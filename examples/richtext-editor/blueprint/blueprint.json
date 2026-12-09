@@ -1,0 +1,345 @@
+{
+	"schemaVersion": 2,
+	"kind": "ts-drp-blueprint-authoring-source",
+	"artifactId": "v3-richtext-editor.v1",
+	"runtimeProfile": "ecmascript-2024-sync-v1",
+	"operationDiscriminator": "action",
+	"workBudgetProfile": "blueprint-work-budget-v1",
+	"operations": [
+		{
+			"name": "applicationBatch",
+			"reducerBinding": "applicationBatchReducer",
+			"maxCanonicalOperationBytes": 65536,
+			"argumentSchema": {
+				"kind": "closed-record",
+				"fields": [
+					{
+						"name": "batch",
+						"required": true,
+						"type": "canonical-object"
+					}
+				]
+			}
+		},
+		{
+			"name": "causalJoin",
+			"reducerBinding": "causalJoinReducer",
+			"maxCanonicalOperationBytes": 65536,
+			"argumentSchema": {
+				"kind": "closed-record",
+				"fields": []
+			}
+		},
+		{
+			"name": "installRoster",
+			"reducerBinding": "installRosterReducer",
+			"maxCanonicalOperationBytes": 65536,
+			"argumentSchema": {
+				"kind": "closed-record",
+				"fields": [
+					{
+						"name": "roster",
+						"required": true,
+						"type": "canonical-object"
+					}
+				]
+			}
+		},
+		{
+			"name": "migrationActivation",
+			"reducerBinding": "migrationActivationReducer",
+			"maxCanonicalOperationBytes": 65536,
+			"argumentSchema": {
+				"kind": "closed-record",
+				"fields": [
+					{
+						"name": "decision",
+						"required": true,
+						"type": "canonical-object"
+					}
+				]
+			}
+		},
+		{
+			"name": "migrationRecord",
+			"reducerBinding": "migrationRecordReducer",
+			"maxCanonicalOperationBytes": 65536,
+			"argumentSchema": {
+				"kind": "closed-record",
+				"fields": [
+					{
+						"name": "record",
+						"required": true,
+						"type": "canonical-object"
+					}
+				]
+			}
+		},
+		{
+			"name": "rtCompact",
+			"reducerBinding": "rtCompactReducer",
+			"maxCanonicalOperationBytes": 65536,
+			"argumentSchema": {
+				"kind": "closed-record",
+				"fields": [
+					{
+						"name": "base",
+						"required": true,
+						"type": "canonical-object"
+					},
+					{
+						"name": "epoch",
+						"required": true,
+						"type": "safe-integer"
+					}
+				]
+			}
+		},
+		{
+			"name": "rtEdit",
+			"reducerBinding": "rtEditReducer",
+			"maxCanonicalOperationBytes": 65536,
+			"argumentSchema": {
+				"kind": "closed-record",
+				"fields": [
+					{
+						"name": "id",
+						"required": true,
+						"type": "string"
+					},
+					{
+						"name": "op",
+						"required": true,
+						"type": "canonical-object"
+					}
+				]
+			}
+		}
+	],
+	"conformance": {
+		"corpusVersion": "v3-richtext-editor-v1",
+		"seed": "v3-richtext-editor-conformance-2026-12-09",
+		"initialState": {
+			"version": 1,
+			"creatorAuthor": "1111111111111111111111111111111111111111111111111111111111111111",
+			"creatorPeerId": "peer:creator",
+			"roster": [],
+			"baseEpoch": 0,
+			"base": {
+				"epoch": 0,
+				"text": "",
+				"marks": []
+			},
+			"ops": []
+		},
+		"prCases": [
+			{
+				"id": "roster-writer-noop",
+				"action": "installRoster",
+				"arguments": {
+					"roster": {
+						"entries": [
+							{
+								"author": "1111111111111111111111111111111111111111111111111111111111111111",
+								"peerId": "peer:creator",
+								"order": 0
+							},
+							{
+								"author": "2222222222222222222222222222222222222222222222222222222222222222",
+								"peerId": "peer:writer",
+								"order": 1
+							}
+						]
+					}
+				},
+				"executionContext": {
+					"author": "2222222222222222222222222222222222222222222222222222222222222222"
+				}
+			},
+			{
+				"id": "roster-creator",
+				"action": "installRoster",
+				"arguments": {
+					"roster": {
+						"entries": [
+							{
+								"author": "1111111111111111111111111111111111111111111111111111111111111111",
+								"peerId": "peer:creator",
+								"order": 0
+							},
+							{
+								"author": "2222222222222222222222222222222222222222222222222222222222222222",
+								"peerId": "peer:writer",
+								"order": 1
+							}
+						]
+					}
+				},
+				"executionContext": {
+					"author": "1111111111111111111111111111111111111111111111111111111111111111"
+				}
+			},
+			{
+				"id": "causal-join",
+				"action": "causalJoin",
+				"arguments": {}
+			},
+			{
+				"id": "rt-edit-insert",
+				"action": "rtEdit",
+				"arguments": {
+					"id": "edit:0",
+					"op": {
+						"action": "insert",
+						"fallbackOffset": -0,
+						"itemId": [
+							"1111111111111111111111111111111111111111111111111111111111111111",
+							0
+						],
+						"opId": [
+							1,
+							"1111111111111111111111111111111111111111111111111111111111111111",
+							0
+						],
+						"originLeft": null,
+						"originRight": null,
+						"sourceEpoch": 0,
+						"text": "Hello DRP"
+					}
+				},
+				"executionContext": {
+					"author": "1111111111111111111111111111111111111111111111111111111111111111"
+				}
+			},
+			{
+				"id": "rt-batch",
+				"action": "applicationBatch",
+				"arguments": {
+					"batch": {
+						"version": 1,
+						"entries": [
+							{
+								"logicalTime": 1,
+								"operation": {
+									"action": "rtEdit",
+									"id": "edit:1",
+									"op": {
+										"action": "insert",
+										"fallbackOffset": 9,
+										"itemId": [
+											"1111111111111111111111111111111111111111111111111111111111111111",
+											9
+										],
+										"opId": [
+											2,
+											"1111111111111111111111111111111111111111111111111111111111111111",
+											9
+										],
+										"originLeft": [
+											"1111111111111111111111111111111111111111111111111111111111111111",
+											8
+										],
+										"originRight": null,
+										"sourceEpoch": 0,
+										"text": "!"
+									}
+								}
+							},
+							{
+								"logicalTime": 2,
+								"operation": {
+									"action": "rtEdit",
+									"id": "edit:2",
+									"op": {
+										"action": "delete",
+										"fallbackEnd": 10,
+										"fallbackStart": 9,
+										"opId": [
+											3,
+											"1111111111111111111111111111111111111111111111111111111111111111",
+											10
+										],
+										"sourceEpoch": 0,
+										"targets": [
+											[
+												"1111111111111111111111111111111111111111111111111111111111111111",
+												9,
+												1
+											]
+										]
+									}
+								}
+							}
+						]
+					}
+				},
+				"executionContext": {
+					"author": "1111111111111111111111111111111111111111111111111111111111111111"
+				}
+			},
+			{
+				"id": "rt-compact",
+				"action": "rtCompact",
+				"arguments": {
+					"epoch": 1,
+					"base": {
+						"epoch": 1,
+						"text": "Hello DRP",
+						"marks": []
+					}
+				},
+				"executionContext": {
+					"author": "1111111111111111111111111111111111111111111111111111111111111111"
+				}
+			},
+			{
+				"id": "migration-record",
+				"action": "migrationRecord",
+				"arguments": {
+					"record": {
+						"kind": "ts-drp-v3-room-migration-record",
+						"version": 1
+					}
+				}
+			},
+			{
+				"id": "migration-activation",
+				"action": "migrationActivation",
+				"arguments": {
+					"decision": {
+						"kind": "inert-test"
+					}
+				}
+			}
+		],
+		"nightlyAdditionalCases": [
+			{
+				"id": "rt-edit-unicode",
+				"action": "rtEdit",
+				"arguments": {
+					"id": "edit:unicode",
+					"op": {
+						"action": "insert",
+						"fallbackOffset": 0,
+						"itemId": [
+							"2222222222222222222222222222222222222222222222222222222222222222",
+							0
+						],
+						"opId": [
+							4,
+							"2222222222222222222222222222222222222222222222222222222222222222",
+							0
+						],
+						"originLeft": null,
+						"originRight": null,
+						"sourceEpoch": 1,
+						"text": "✨"
+					}
+				},
+				"executionContext": {
+					"author": "2222222222222222222222222222222222222222222222222222222222222222"
+				}
+			}
+		]
+	}
+}

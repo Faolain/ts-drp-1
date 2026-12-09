@@ -1,0 +1,406 @@
+/**
+ * Interactive Rich-Text DOM surface + Peritext mark renderer + live remote cursor overlay.
+ *
+ * Bridges a real browser `contenteditable` editor surface directly to `@ts-drp/blueprints`'s
+ * `v3-richtext.v1` state via structural ProseMirror `ReplaceStep`s, `captureRelativeCursor`,
+ * and `resolveRelativeCursor`.
+ */
+import {
+	captureRelativeCursor,
+	type CompactedMarkSpan,
+	type ProseMirrorStepLike,
+	type RemotePeerCursor,
+	resolveRelativeCursor,
+	type RichTextMarkType,
+	type RichTextState,
+} from "@ts-drp/blueprints";
+
+export interface LocalSelectionRange {
+	readonly anchor: number;
+	readonly head: number;
+	readonly start: number;
+	readonly end: number;
+}
+
+export interface RichTextSurfaceOptions {
+	readonly editorEl: HTMLElement;
+	readonly cursorOverlayEl: HTMLElement;
+	readonly onLocalSteps: (steps: readonly ProseMirrorStepLike[]) => void;
+	readonly onSelectionChange: (selection: LocalSelectionRange) => void;
+}
+
+export interface RichTextSurfaceController {
+	render(state: RichTextState, visibleText: string, marks: readonly CompactedMarkSpan[]): void;
+	renderRemoteCursors(cursors: ReadonlyMap<string, RemotePeerCursor>): void;
+	getSelection(): LocalSelectionRange;
+	setSelection(anchor: number, head?: number): void;
+	destroy(): void;
+}
+
+interface TextSegment {
+	readonly start: number;
+	readonly end: number;
+	readonly text: string;
+	readonly marks: readonly CompactedMarkSpan[];
+}
+
+function sanitizeHref(raw: string): string {
+	const trimmed = raw.trim();
+	if (/^(https?:|mailto:)/iu.test(trimmed)) return trimmed;
+	return "#";
+}
+
+function sliceTextByMarks(visibleText: string, marks: readonly CompactedMarkSpan[]): readonly TextSegment[] {
+	const len = visibleText.length;
+	if (len === 0) return [];
+	const boundaries = new Set<number>([0, len]);
+	for (const mark of marks) {
+		const s = Math.max(0, Math.min(mark.start, len));
+		const e = Math.max(s, Math.min(mark.end, len));
+		if (e > s) {
+			boundaries.add(s);
+			boundaries.add(e);
+		}
+	}
+	const sorted = [...boundaries].sort((a, b) => a - b);
+	const segments: TextSegment[] = [];
+	for (let i = 0; i + 1 < sorted.length; i += 1) {
+		const start = sorted[i]!;
+		const end = sorted[i + 1]!;
+		if (end <= start) continue;
+		const active = marks.filter((m) => m.start <= start && m.end >= end);
+		segments.push({ start, end, text: visibleText.slice(start, end), marks: active });
+	}
+	return segments;
+}
+
+function createMarkedNode(segment: TextSegment): Node {
+	let node: Node = document.createTextNode(segment.text);
+	const order: readonly RichTextMarkType[] = ["bold", "italic", "underline", "strike", "code", "link", "comment"];
+	for (const markType of order) {
+		const found = segment.marks.find((m) => m.markType === markType);
+		if (found === undefined) continue;
+		let wrapper: HTMLElement;
+		switch (markType) {
+			case "bold":
+				wrapper = document.createElement("strong");
+				break;
+			case "italic":
+				wrapper = document.createElement("em");
+				break;
+			case "underline":
+				wrapper = document.createElement("u");
+				break;
+			case "strike":
+				wrapper = document.createElement("s");
+				break;
+			case "code":
+				wrapper = document.createElement("code");
+				wrapper.className = "rt-inline-code";
+				break;
+			case "link": {
+				const anchor = document.createElement("a");
+				anchor.className = "rt-inline-link";
+				anchor.href = sanitizeHref(found.attrs?.href ?? "https://drp.tech");
+				anchor.target = "_blank";
+				anchor.rel = "noopener noreferrer";
+				wrapper = anchor;
+				break;
+			}
+			case "comment":
+				wrapper = document.createElement("mark");
+				wrapper.className = "rt-inline-comment";
+				if (found.attrs?.commentId !== undefined) {
+					wrapper.dataset.commentId = found.attrs.commentId;
+					wrapper.title = `Comment: ${found.attrs.commentId}`;
+				}
+				break;
+		}
+		wrapper.appendChild(node);
+		node = wrapper;
+	}
+	return node;
+}
+
+function computeMinimalReplaceStep(prevText: string, nextText: string): ProseMirrorStepLike | null {
+	if (prevText === nextText) return null;
+	let prefix = 0;
+	const minLen = Math.min(prevText.length, nextText.length);
+	while (prefix < minLen && prevText.charCodeAt(prefix) === nextText.charCodeAt(prefix)) {
+		prefix += 1;
+	}
+	let prevEnd = prevText.length;
+	let nextEnd = nextText.length;
+	while (
+		prevEnd > prefix &&
+		nextEnd > prefix &&
+		prevText.charCodeAt(prevEnd - 1) === nextText.charCodeAt(nextEnd - 1)
+	) {
+		prevEnd -= 1;
+		nextEnd -= 1;
+	}
+	return Object.freeze({
+		stepType: "replace" as const,
+		from: prefix,
+		to: prevEnd,
+		text: nextText.slice(prefix, nextEnd),
+	});
+}
+
+function readPlainTextFromEditor(editorEl: HTMLElement): string {
+	let out = "";
+	const walker = document.createTreeWalker(editorEl, NodeFilter.SHOW_TEXT);
+	let current = walker.nextNode();
+	while (current !== null) {
+		out += current.nodeValue ?? "";
+		current = walker.nextNode();
+	}
+	return out.replace(/\u200B/gu, "");
+}
+
+function domPointToOffset(editorEl: HTMLElement, targetNode: Node, targetOffset: number): number | null {
+	if (!editorEl.contains(targetNode)) return null;
+	if (targetNode === editorEl) {
+		let total = 0;
+		for (let i = 0; i < targetOffset && i < editorEl.childNodes.length; i += 1) {
+			total += (editorEl.childNodes[i]?.textContent ?? "").length;
+		}
+		return total;
+	}
+	const range = document.createRange();
+	range.setStart(editorEl, 0);
+	range.setEnd(targetNode, targetOffset);
+	return range.toString().replace(/\u200B/gu, "").length;
+}
+
+function offsetToDomPoint(editorEl: HTMLElement, offset: number): Readonly<{ node: Node; offset: number }> {
+	const clamped = Math.max(0, offset);
+	const walker = document.createTreeWalker(editorEl, NodeFilter.SHOW_TEXT);
+	let remaining = clamped;
+	let current = walker.nextNode();
+	let lastText: Node | null = null;
+	while (current !== null) {
+		const text = current.nodeValue ?? "";
+		if (remaining <= text.length) {
+			return { node: current, offset: remaining };
+		}
+		remaining -= text.length;
+		lastText = current;
+		current = walker.nextNode();
+	}
+	if (lastText !== null) {
+		return { node: lastText, offset: (lastText.nodeValue ?? "").length };
+	}
+	return { node: editorEl, offset: 0 };
+}
+
+export function createRichTextSurface(options: RichTextSurfaceOptions): RichTextSurfaceController {
+	const { editorEl, cursorOverlayEl, onLocalSteps, onSelectionChange } = options;
+	let lastState: RichTextState | null = null;
+	let lastRenderedText = "";
+	let lastRenderedMarksJson = "";
+	let lastSelection: LocalSelectionRange = { anchor: 0, head: 0, start: 0, end: 0 };
+	let latestCursors: ReadonlyMap<string, RemotePeerCursor> = new Map();
+	let rendering = false;
+
+	const readDomSelection = (): LocalSelectionRange => {
+		const sel = window.getSelection();
+		if (sel === null || sel.rangeCount === 0 || sel.anchorNode === null || sel.focusNode === null) {
+			return lastSelection;
+		}
+		const a = domPointToOffset(editorEl, sel.anchorNode, sel.anchorOffset);
+		const h = domPointToOffset(editorEl, sel.focusNode, sel.focusOffset);
+		if (a === null || h === null) return lastSelection;
+		const maxLen = lastRenderedText.length;
+		const anchor = Math.max(0, Math.min(a, maxLen));
+		const head = Math.max(0, Math.min(h, maxLen));
+		return {
+			anchor,
+			head,
+			start: Math.min(anchor, head),
+			end: Math.max(anchor, head),
+		};
+	};
+
+	const applyDomSelection = (anchor: number, head: number): void => {
+		const maxLen = lastRenderedText.length;
+		const a = Math.max(0, Math.min(anchor, maxLen));
+		const h = Math.max(0, Math.min(head, maxLen));
+		lastSelection = { anchor: a, head: h, start: Math.min(a, h), end: Math.max(a, h) };
+		if (document.activeElement !== editorEl) return;
+		const sel = window.getSelection();
+		if (sel === null) return;
+		const startPt = offsetToDomPoint(editorEl, a);
+		const endPt = offsetToDomPoint(editorEl, h);
+		try {
+			sel.setBaseAndExtent(startPt.node, startPt.offset, endPt.node, endPt.offset);
+		} catch {
+			const range = document.createRange();
+			range.setStart(startPt.node, startPt.offset);
+			range.setEnd(endPt.node, endPt.offset);
+			sel.removeAllRanges();
+			sel.addRange(range);
+		}
+	};
+
+	const paintRemoteCursors = (): void => {
+		cursorOverlayEl.replaceChildren();
+		const overlayRect = cursorOverlayEl.getBoundingClientRect();
+		if (overlayRect.width === 0 && overlayRect.height === 0) return;
+
+		for (const cursor of latestCursors.values()) {
+			const start = Math.max(0, Math.min(Math.min(cursor.resolvedAnchor, cursor.resolvedHead), lastRenderedText.length));
+			const end = Math.max(start, Math.min(Math.max(cursor.resolvedAnchor, cursor.resolvedHead), lastRenderedText.length));
+
+			if (end > start && lastRenderedText.length > 0) {
+				const range = document.createRange();
+				const startPt = offsetToDomPoint(editorEl, start);
+				const endPt = offsetToDomPoint(editorEl, end);
+				range.setStart(startPt.node, startPt.offset);
+				range.setEnd(endPt.node, endPt.offset);
+				for (const rect of Array.from(range.getClientRects())) {
+					const hl = document.createElement("div");
+					hl.className = "rt-remote-selection";
+					hl.dataset.peerSender = cursor.sender;
+					hl.style.left = `${rect.left - overlayRect.left}px`;
+					hl.style.top = `${rect.top - overlayRect.top}px`;
+					hl.style.width = `${Math.max(2, rect.width)}px`;
+					hl.style.height = `${Math.max(16, rect.height)}px`;
+					hl.style.backgroundColor = `${cursor.color}38`;
+					cursorOverlayEl.appendChild(hl);
+				}
+			}
+
+			// Draw caret + floating peer badge at head offset.
+			const headOffset = Math.max(0, Math.min(cursor.resolvedHead, lastRenderedText.length));
+			let caretLeft = 18;
+			let caretTop = 18;
+			let caretHeight = 22;
+			if (lastRenderedText.length > 0) {
+				const pt = offsetToDomPoint(editorEl, headOffset);
+				const caretRange = document.createRange();
+				caretRange.setStart(pt.node, pt.offset);
+				caretRange.collapse(true);
+				const rects = caretRange.getClientRects();
+				const rect = rects[0] ?? caretRange.getBoundingClientRect();
+				if (rect.height > 0 || rect.left > 0 || rect.top > 0) {
+					caretLeft = rect.left - overlayRect.left;
+					caretTop = rect.top - overlayRect.top;
+					caretHeight = Math.max(18, rect.height || 22);
+				}
+			} else {
+				const edRect = editorEl.getBoundingClientRect();
+				caretLeft = edRect.left - overlayRect.left + 20;
+				caretTop = edRect.top - overlayRect.top + 18;
+			}
+
+			const caret = document.createElement("div");
+			caret.className = "rt-remote-caret";
+			caret.dataset.testid = "remote-peer-caret";
+			caret.dataset.peerSender = cursor.sender;
+			caret.dataset.peerName = cursor.name || cursor.sender.slice(0, 8);
+			caret.style.left = `${caretLeft}px`;
+			caret.style.top = `${caretTop}px`;
+			caret.style.height = `${caretHeight}px`;
+			caret.style.backgroundColor = cursor.color;
+
+			const label = document.createElement("span");
+			label.className = "rt-remote-caret-label";
+			label.style.backgroundColor = cursor.color;
+			label.textContent = cursor.name || cursor.sender.slice(0, 8);
+			caret.appendChild(label);
+			cursorOverlayEl.appendChild(caret);
+		}
+	};
+
+	const handleInput = (): void => {
+		if (rendering) return;
+		const domText = readPlainTextFromEditor(editorEl);
+		const step = computeMinimalReplaceStep(lastRenderedText, domText);
+		lastSelection = readDomSelection();
+		onSelectionChange(lastSelection);
+		if (step !== null) {
+			lastRenderedText = domText;
+			onLocalSteps([step]);
+		}
+	};
+
+	const handleSelection = (): void => {
+		if (rendering) return;
+		const next = readDomSelection();
+		if (next.anchor !== lastSelection.anchor || next.head !== lastSelection.head) {
+			lastSelection = next;
+			onSelectionChange(next);
+		}
+	};
+
+	const handleKeyDown = (event: KeyboardEvent): void => {
+		if (event.key === "Enter") {
+			event.preventDefault();
+			const sel = readDomSelection();
+			const step: ProseMirrorStepLike = Object.freeze({
+				stepType: "replace" as const,
+				from: sel.start,
+				to: sel.end,
+				text: "\n",
+			});
+			const nextPos = sel.start + 1;
+			lastSelection = { anchor: nextPos, head: nextPos, start: nextPos, end: nextPos };
+			onLocalSteps([step]);
+			onSelectionChange(lastSelection);
+		}
+	};
+
+	editorEl.addEventListener("input", handleInput);
+	editorEl.addEventListener("keydown", handleKeyDown);
+	document.addEventListener("selectionchange", handleSelection);
+	window.addEventListener("resize", paintRemoteCursors);
+
+	return {
+		render(state: RichTextState, visibleText: string, marks: readonly CompactedMarkSpan[]): void {
+			const marksJson = JSON.stringify(marks);
+			if (visibleText === lastRenderedText && marksJson === lastRenderedMarksJson && lastState !== null) {
+				lastState = state;
+				paintRemoteCursors();
+				return;
+			}
+			const relCursor =
+				lastState !== null ? captureRelativeCursor(lastState, lastSelection.anchor, lastSelection.head) : null;
+			const resolved = relCursor !== null ? resolveRelativeCursor(state, relCursor) : lastSelection;
+
+			rendering = true;
+			try {
+				const frag = document.createDocumentFragment();
+				const segments = sliceTextByMarks(visibleText, marks);
+				for (const seg of segments) {
+					frag.appendChild(createMarkedNode(seg));
+				}
+				editorEl.replaceChildren(frag);
+				lastState = state;
+				lastRenderedText = visibleText;
+				lastRenderedMarksJson = marksJson;
+				applyDomSelection(resolved.anchor, resolved.head);
+			} finally {
+				rendering = false;
+			}
+			paintRemoteCursors();
+		},
+		renderRemoteCursors(cursors: ReadonlyMap<string, RemotePeerCursor>): void {
+			latestCursors = cursors;
+			paintRemoteCursors();
+		},
+		getSelection(): LocalSelectionRange {
+			return lastSelection;
+		},
+		setSelection(anchor: number, head = anchor): void {
+			applyDomSelection(anchor, head);
+			onSelectionChange(lastSelection);
+		},
+		destroy(): void {
+			editorEl.removeEventListener("input", handleInput);
+			editorEl.removeEventListener("keydown", handleKeyDown);
+			document.removeEventListener("selectionchange", handleSelection);
+			window.removeEventListener("resize", paintRemoteCursors);
+		},
+	};
+}

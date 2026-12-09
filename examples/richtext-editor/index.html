@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>ts-drp v3 — Live Collaborative Rich-Text Editor</title>
+		<link rel="stylesheet" href="./src/styles.css" />
+	</head>
+	<body>
+		<div class="app-shell">
+			<header class="topbar">
+				<div class="brand">
+					<span class="brand-dot"></span>
+					<h1>ts-drp <code>v3-richtext.v1</code></h1>
+					<span id="roleBadge" class="pill pill-role">IDLE</span>
+					<span id="storageBadge" class="pill pill-storage" data-testid="storage-backend">opfs-sqlite-strict</span>
+				</div>
+				<div class="hud-metrics">
+					<div class="metric">
+						<span class="metric-label">Epoch</span>
+						<span id="epochValue" class="metric-value" data-testid="hud-epoch">0</span>
+					</div>
+					<div class="metric">
+						<span class="metric-label">YATA Runs</span>
+						<span id="runsValue" class="metric-value" data-testid="hud-runs">0</span>
+					</div>
+					<div class="metric">
+						<span class="metric-label">Tombstones</span>
+						<span id="tombstonesValue" class="metric-value" data-testid="hud-tombstones">0</span>
+					</div>
+					<div class="metric">
+						<span class="metric-label">Compaction</span>
+						<span id="tombstoneDeltaValue" class="metric-value" data-testid="hud-compaction-delta">0 cuts</span>
+					</div>
+					<div class="metric">
+						<span class="metric-label">State</span>
+						<span id="stateBytesValue" class="metric-value">0 B</span>
+					</div>
+					<div class="metric">
+						<span class="metric-label">Cursor v4</span>
+						<span id="cursorWireValue" class="metric-value" data-testid="hud-cursor-wire">v4 idle</span>
+					</div>
+					<div class="metric">
+						<span class="metric-label">Cursors</span>
+						<span id="cursorFramesValue" class="metric-value">0 tx / 0 rx</span>
+					</div>
+					<div class="metric">
+						<span class="metric-label">Peers</span>
+						<span id="peersCountValue" class="metric-value">0 room / 0 net</span>
+					</div>
+					<div class="metric">
+						<span class="metric-label">Peer ID</span>
+						<span id="peerIdValue" class="metric-value mono">—</span>
+					</div>
+				</div>
+			</header>
+
+			<div id="statusBanner" class="status-banner" data-testid="status-banner">
+				Ready. Copy Member Enrollment into Creator tab, click Create, then paste Invite in Member tab.
+			</div>
+
+			<main class="workspace-grid">
+				<section class="editor-column">
+					<div class="toolbar">
+						<div class="toolbar-group" role="group" aria-label="Peritext formatting marks">
+							<button type="button" class="tb-btn" data-mark-type="bold" data-testid="mark-bold" title="Bold (expand: after)"><strong>B</strong></button>
+							<button type="button" class="tb-btn" data-mark-type="italic" data-testid="mark-italic" title="Italic (expand: after)"><em>I</em></button>
+							<button type="button" class="tb-btn" data-mark-type="underline" data-testid="mark-underline" title="Underline (expand: after)"><u>U</u></button>
+							<button type="button" class="tb-btn" data-mark-type="strike" data-testid="mark-strike" title="Strike (expand: after)"><s>S</s></button>
+							<button type="button" class="tb-btn" data-mark-type="code" data-testid="mark-code" title="Code (expand: none)"><code>&lt;/&gt;</code></button>
+							<button type="button" class="tb-btn" data-mark-type="link" data-testid="mark-link" title="Link (expand: none)">Link</button>
+							<button type="button" class="tb-btn" data-mark-type="comment" data-testid="mark-comment" title="Comment (expand: none)">Comment</button>
+						</div>
+						<div class="toolbar-right">
+							<label class="name-field">
+								<span>Name</span>
+								<input id="displayNameInput" type="text" maxlength="16" placeholder="Peer name" />
+							</label>
+							<span id="selectionReadout" class="selection-readout">Ln offset 0</span>
+							<button
+								id="rolloverBtn"
+								type="button"
+								class="btn-primary"
+								data-testid="btn-compact-epoch"
+								disabled
+							>
+								Seal &amp; Compact Epoch (N &rarr; 0)
+							</button>
+						</div>
+					</div>
+
+					<div class="editor-stage">
+						<div id="cursorOverlay" class="cursor-overlay" aria-hidden="true"></div>
+						<div
+							id="editorSurface"
+							class="editor-surface disabled"
+							data-testid="editor-surface"
+							spellcheck="false"
+							data-placeholder="Create or join a room to start collaborative rich-text editing..."
+						></div>
+					</div>
+				</section>
+
+				<aside class="side-column">
+					<section class="panel">
+						<h2>Room Setup (WebRTC + OPFS)</h2>
+						<div class="field">
+							<div class="field-row">
+								<label for="enrollmentText">Your Enrollment</label>
+								<button id="copyEnrollmentBtn" type="button" class="btn-sm">Copy</button>
+							</div>
+							<textarea id="enrollmentText" rows="2" readonly></textarea>
+						</div>
+						<div class="field">
+							<label for="memberEnrollmentsInput">Member Enrollments (Creator)</label>
+							<textarea
+								id="memberEnrollmentsInput"
+								rows="2"
+								placeholder="Paste Member Enrollment(s)..."
+							></textarea>
+							<button id="createRoomBtn" type="button" class="btn-primary full" data-testid="btn-create-room">
+								Create Room
+							</button>
+						</div>
+						<div class="field">
+							<div class="field-row">
+								<label for="inviteText">Room Invite</label>
+								<button id="copyInviteBtn" type="button" class="btn-sm">Copy Invite</button>
+							</div>
+							<textarea id="inviteText" rows="2" readonly></textarea>
+						</div>
+						<div class="field">
+							<label for="joinInviteInput">Join Invite (Member)</label>
+							<textarea id="joinInviteInput" rows="2" placeholder="Paste Room Invite..."></textarea>
+							<button id="joinRoomBtn" type="button" class="btn-secondary full" data-testid="btn-join-room">
+								Join Room
+							</button>
+						</div>
+					</section>
+
+					<section class="panel">
+						<div class="panel-head">
+							<h2>Host Migration (Phase 5)</h2>
+							<span id="hmFailoverBadge" class="pill pill-failover" data-testid="host-migration-failover-badge" hidden>
+								FAILOVER ACTIVE
+							</span>
+						</div>
+						<div class="hm-pills">
+							<span id="hmTopologyPill" class="pill" data-testid="host-migration-topology">Solo (1/1)</span>
+							<span id="hmEpochValue" class="pill" data-testid="host-migration-epoch">Ep 0 · 1 signer</span>
+							<span id="hmRolePill" class="pill" data-testid="host-migration-role">Leader</span>
+						</div>
+						<div class="field">
+							<label for="hmPeerSelect">Target Peer</label>
+							<select id="hmPeerSelect"></select>
+						</div>
+						<div class="hm-buttons">
+							<button id="hmBackupBtn" type="button" class="btn-sm" data-testid="btn-backup-1of2" disabled>
+								+ Backup (1/2)
+							</button>
+							<button id="hmQuorum23Btn" type="button" class="btn-sm" data-testid="btn-quorum-2of3" disabled>
+								2/3 Quorum
+							</button>
+							<button id="hmBft34Btn" type="button" class="btn-sm" data-testid="btn-bft-3of4" disabled>
+								3/4 BFT
+							</button>
+							<button id="hmHandoffBtn" type="button" class="btn-sm" data-testid="btn-handoff-1of1" disabled>
+								Handoff (1/1)
+							</button>
+						</div>
+					</section>
+
+					<section class="panel">
+						<div class="panel-head">
+							<h2>Version History &amp; Key Erasure (7a/7c)</h2>
+						</div>
+						<div id="archiveRootValue" class="archive-root" data-testid="archive-merkle-root">
+							No closed epochs yet
+						</div>
+						<div id="archiveList" class="archive-list" data-testid="archive-list"></div>
+						<div id="archivePreview" class="archive-preview" data-testid="archive-preview">
+							<div class="archive-preview-header">Snapshot Inspector</div>
+							<div class="archive-preview-body">Select a closed epoch above to verify its RFC 9162 Merkle proof and decrypt its drp-columnar-v1 content chunk.</div>
+						</div>
+					</section>
+				</aside>
+			</main>
+		</div>
+		<script type="module" src="./src/index.ts"></script>
+	</body>
+</html>

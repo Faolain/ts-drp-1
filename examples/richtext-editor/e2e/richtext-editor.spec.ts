@@ -1,0 +1,450 @@
+import { expect, type Page, test } from "@playwright/test";
+
+import type { RichTextDebugApi, RichTextPageTelemetry } from "../src/richtext-page";
+import type { RichTextRoomSnapshot } from "../src/richtext-room";
+
+async function openEditorPage(page: Page, errors: string[]): Promise<void> {
+	page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+	page.on("console", (msg) => {
+		if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+	});
+	await page.goto("/");
+	await page.waitForFunction(
+		() => Boolean((window as typeof window & { __richtextDebug?: RichTextDebugApi }).__richtextDebug),
+		undefined,
+		{ timeout: 30_000 }
+	);
+}
+
+async function readTelemetry(page: Page): Promise<RichTextPageTelemetry> {
+	return page.evaluate(() => {
+		const api = window.__richtextDebug;
+		if (api === undefined) throw new Error("__richtextDebug missing");
+		return api.telemetry();
+	});
+}
+
+async function readSnapshot(page: Page, refresh = false): Promise<RichTextRoomSnapshot> {
+	return page.evaluate((shouldRefresh) => {
+		const api = window.__richtextDebug;
+		if (api === undefined) throw new Error("__richtextDebug missing");
+		return shouldRefresh ? api.refresh() : Promise.resolve(api.snapshot());
+	}, refresh);
+}
+
+async function connectCreatorAndMember(
+	creatorPage: Page,
+	memberPage: Page
+): Promise<Readonly<{ readonly creatorPeerId: string; readonly memberPeerId: string }>> {
+	await expect.poll(async () => (await readTelemetry(creatorPage)).dialable, { timeout: 30_000 }).toBe(true);
+	await expect.poll(async () => (await readTelemetry(memberPage)).dialable, { timeout: 30_000 }).toBe(true);
+	await expect
+		.poll(
+			async () =>
+				creatorPage.evaluate(async () => {
+					const session = await window.__richtextDebug?.session();
+					const events = (session?.controlPlaneEvents ?? []) as readonly { kind?: string; outcome?: string }[];
+					return events.some(
+						(event) =>
+							event.kind === "rendezvous-registration" && (event.outcome === "accepted" || event.outcome === "partial")
+					);
+				}),
+			{ timeout: 20_000 }
+		)
+		.toBe(true);
+
+	const [creatorInit, memberInit] = await Promise.all([readSnapshot(creatorPage), readSnapshot(memberPage)]);
+
+	const created = await creatorPage.evaluate((enrollment) => {
+		const api = window.__richtextDebug;
+		if (api === undefined) throw new Error("creator __richtextDebug missing");
+		return api.create(enrollment);
+	}, memberInit.enrollment);
+	expect(created.ready).toBe(true);
+	expect(created.role).toBe("creator");
+
+	const joined = await memberPage.evaluate((inv) => {
+		const api = window.__richtextDebug;
+		if (api === undefined) throw new Error("member __richtextDebug missing");
+		return api.join(inv);
+	}, created.invite);
+	expect(joined.ready).toBe(true);
+	expect(joined.role).toBe("member");
+
+	await expect
+		.poll(async () => (await readSnapshot(creatorPage, true)).connectedRoomPeers.length, { timeout: 30_000 })
+		.toBeGreaterThanOrEqual(1);
+	await expect
+		.poll(async () => (await readSnapshot(memberPage, true)).connectedRoomPeers.length, { timeout: 30_000 })
+		.toBeGreaterThanOrEqual(1);
+
+	await expect
+		.poll(
+			async () => {
+				const c = (await readSnapshot(creatorPage, true)).hostMigration;
+				const m = (await readSnapshot(memberPage, true)).hostMigration;
+				return c.ready && m.ready && c.availablePeers.some((p) => p.peerId === memberInit.localPeerId && p.connected);
+			},
+			{ timeout: 30_000 }
+		)
+		.toBe(true);
+
+	return Object.freeze({ creatorPeerId: creatorInit.localPeerId, memberPeerId: memberInit.localPeerId });
+}
+
+test.beforeEach(async ({ request }) => {
+	await request.post("http://127.0.0.1:4175/grid-control/registry/reset");
+	await Promise.all([request.post("http://127.0.0.1:51000/start"), request.post("http://127.0.0.1:51002/start")]);
+});
+
+test.afterEach(async ({ request }) => {
+	await Promise.allSettled([
+		request.post("http://127.0.0.1:4175/grid-control/registry/reset"),
+		request.post("http://127.0.0.1:51000/start"),
+		request.post("http://127.0.0.1:51002/start"),
+	]);
+});
+
+test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cursors (<= 73 B) on opfs-sqlite-strict and compact tombstones N -> 0", async ({
+	browser,
+}) => {
+	test.setTimeout(180_000);
+	const creatorErrors: string[] = [];
+	const memberErrors: string[] = [];
+
+	const creatorContext = await browser.newContext();
+	const memberContext = await browser.newContext();
+
+	try {
+		const creatorPage = await creatorContext.newPage();
+		const memberPage = await memberContext.newPage();
+
+		await Promise.all([openEditorPage(creatorPage, creatorErrors), openEditorPage(memberPage, memberErrors)]);
+		const { creatorPeerId, memberPeerId } = await connectCreatorAndMember(creatorPage, memberPage);
+
+		const [cTel0, mTel0] = await Promise.all([readTelemetry(creatorPage), readTelemetry(memberPage)]);
+		expect(cTel0.mode).toBe("worker");
+		expect(mTel0.mode).toBe("worker");
+		expect(cTel0.storageBackend).toBe("opfs-sqlite-strict");
+		expect(mTel0.storageBackend).toBe("opfs-sqlite-strict");
+		expect(cTel0.crossOriginIsolated).toBe(false);
+		expect(mTel0.crossOriginIsolated).toBe(false);
+
+		// Creator inserts initial sentence & Member sees it.
+		await creatorPage.evaluate(() =>
+			window.__richtextDebug?.applyEdit({ kind: "insert", offset: 0, text: "Hello temporary DRP rich-text!" })
+		);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 20_000 })
+			.toBe("Hello temporary DRP rich-text!");
+
+		// Concurrent edits: Member deletes "temporary " (creating 10 tombstones!) and applies Bold + Italic + Link;
+		// Creator concurrently inserts " world" at the end and applies Code mark.
+		await Promise.all([
+			memberPage.evaluate(async () => {
+				await window.__richtextDebug?.applyEdit({ kind: "delete", start: 6, end: 16 });
+				await window.__richtextDebug?.applyEdit({ kind: "addMark", start: 0, end: 5, markType: "bold" });
+				await window.__richtextDebug?.applyEdit({ kind: "addMark", start: 6, end: 9, markType: "italic" });
+				await window.__richtextDebug?.applyEdit({
+					kind: "addMark",
+					start: 6,
+					end: 9,
+					markType: "link",
+					attrs: { href: "https://drp.tech" },
+				});
+			}),
+			creatorPage.evaluate(async () => {
+				await window.__richtextDebug?.applyEdit({ kind: "insert", offset: 30, text: " zero-tombstones" });
+			}),
+		]);
+
+		const expectedText = "Hello DRP rich-text! zero-tombstones";
+		await expect
+			.poll(async () => (await readSnapshot(creatorPage, true)).visibleText, { timeout: 20_000 })
+			.toBe(expectedText);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 20_000 })
+			.toBe(expectedText);
+
+		// Verify converged marks (Bold, Italic, Link) on both peers!
+		await expect
+			.poll(
+				async () => {
+					const cMarks = (await readSnapshot(creatorPage, true)).marks;
+					const mMarks = (await readSnapshot(memberPage, true)).marks;
+					return (
+						cMarks.length >= 3 &&
+						JSON.stringify(cMarks) === JSON.stringify(mMarks) &&
+						cMarks.some((m) => m.markType === "bold") &&
+						cMarks.some((m) => m.markType === "italic") &&
+						cMarks.some((m) => m.markType === "link" && m.attrs?.href === "https://drp.tech")
+					);
+				},
+				{ timeout: 20_000 }
+			)
+			.toBe(true);
+
+		// Verify tombstones > 0 before hard epoch compaction!
+		const preCompactCreator = await readSnapshot(creatorPage, true);
+		const preCompactMember = await readSnapshot(memberPage, true);
+		expect(preCompactCreator.tombstones).toBeGreaterThan(0);
+		expect(preCompactMember.tombstones).toBeGreaterThan(0);
+
+		// Publish live v4 cursor/selections and verify remote sync with wire frame <= 73 B!
+		await Promise.all([
+			creatorPage.evaluate(() => window.__richtextDebug?.setCursor(0, 5)),
+			memberPage.evaluate(() => window.__richtextDebug?.setCursor(6, 9)),
+		]);
+
+		await expect
+			.poll(
+				async () => {
+					const tel = await readTelemetry(creatorPage);
+					return tel.remoteCursors[memberPeerId] !== undefined && (tel.lastRecvCursorWireBytes ?? 999) <= 73;
+				},
+				{ timeout: 20_000 }
+			)
+			.toBe(true);
+		await expect
+			.poll(
+				async () => {
+					const tel = await readTelemetry(memberPage);
+					return tel.remoteCursors[creatorPeerId] !== undefined && (tel.lastRecvCursorWireBytes ?? 999) <= 73;
+				},
+				{ timeout: 20_000 }
+			)
+			.toBe(true);
+
+		const [cTelCursor, mTelCursor] = await Promise.all([readTelemetry(creatorPage), readTelemetry(memberPage)]);
+		expect(cTelCursor.lastRecvCursorWireBytes).not.toBeNull();
+		expect(cTelCursor.lastRecvCursorWireBytes!).toBeLessThanOrEqual(73);
+		expect(mTelCursor.lastRecvCursorWireBytes).not.toBeNull();
+		expect(mTelCursor.lastRecvCursorWireBytes!).toBeLessThanOrEqual(73);
+
+		// Trigger live hard epoch rollover and verify Tombstones drop N -> 0 on BOTH peers with exact text + marks preserved!
+		const rolloverResult = await creatorPage.evaluate(() => window.__richtextDebug?.triggerRollover());
+		expect(rolloverResult).toBeDefined();
+		expect(rolloverResult!.epoch).toBeGreaterThanOrEqual(1);
+		expect(rolloverResult!.tombstonesBefore).toBeGreaterThan(0);
+		expect(rolloverResult!.tombstonesAfter).toBe(0);
+
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).epoch, { timeout: 25_000 })
+			.toBeGreaterThanOrEqual(1);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).tombstones, { timeout: 20_000 })
+			.toBe(0);
+
+		const postCreator = await readSnapshot(creatorPage, true);
+		const postMember = await readSnapshot(memberPage, true);
+		expect(postCreator.tombstones).toBe(0);
+		expect(postMember.tombstones).toBe(0);
+		expect(postCreator.visibleText).toBe(expectedText);
+		expect(postMember.visibleText).toBe(expectedText);
+		expect(postCreator.marks).toEqual(postMember.marks);
+
+		console.log(
+			JSON.stringify({
+				scenario: "richtext-e2e-test1-sync-cursors-compaction",
+				storageBackend: cTel0.storageBackend,
+				crossOriginIsolated: cTel0.crossOriginIsolated,
+				tombstonesBefore: rolloverResult!.tombstonesBefore,
+				tombstonesAfterCreator: postCreator.tombstones,
+				tombstonesAfterMember: postMember.tombstones,
+				rolloverMs: rolloverResult!.rolloverMs,
+				cursorWireBytesCreatorRecv: cTelCursor.lastRecvCursorWireBytes,
+				cursorWireBytesMemberRecv: mTelCursor.lastRecvCursorWireBytes,
+				marksCount: postCreator.marks.length,
+			})
+		);
+
+		expect(creatorErrors).toEqual([]);
+		expect(memberErrors).toEqual([]);
+	} finally {
+		await Promise.allSettled([creatorContext.close(), memberContext.close()]);
+	}
+});
+
+test("Test 2: Live + Backup (1/2) host failover — Creator closes tab abruptly, Member promotes to Leader and continues rich-text editing", async ({
+	browser,
+}) => {
+	test.setTimeout(180_000);
+	const creatorErrors: string[] = [];
+	const memberErrors: string[] = [];
+
+	const creatorContext = await browser.newContext();
+	const memberContext = await browser.newContext();
+	let creatorClosed = false;
+
+	try {
+		const creatorPage = await creatorContext.newPage();
+		const memberPage = await memberContext.newPage();
+
+		await Promise.all([openEditorPage(creatorPage, creatorErrors), openEditorPage(memberPage, memberErrors)]);
+		const { memberPeerId } = await connectCreatorAndMember(creatorPage, memberPage);
+
+		await creatorPage.evaluate(() =>
+			window.__richtextDebug?.applyEdit({ kind: "insert", offset: 0, text: "Before failover." })
+		);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 20_000 })
+			.toBe("Before failover.");
+
+		// 1. Click "+ Backup (1/2)" in Creator's live HUD.
+		const backupBtn = creatorPage.getByTestId("btn-backup-1of2");
+		await expect(backupBtn).toBeEnabled({ timeout: 15_000 });
+		await backupBtn.click();
+
+		await expect(creatorPage.getByTestId("host-migration-topology")).toHaveText("1-of-2 Backup", { timeout: 20_000 });
+		await expect(memberPage.getByTestId("host-migration-topology")).toHaveText("1-of-2 Backup", { timeout: 20_000 });
+		await expect(memberPage.getByTestId("host-migration-role")).toHaveText("Backup", { timeout: 10_000 });
+
+		const preFailover = await readSnapshot(memberPage, true);
+		expect(preFailover.hostMigration.epoch).toBe(1);
+		expect(preFailover.hostMigration.signerPeers).toContain(memberPeerId);
+
+		// 2. Abruptly close Creator's tab!
+		await creatorPage.close();
+		await creatorContext.close();
+		creatorClosed = true;
+
+		// 3. Member automatically runs pacemaker failover -> promotes to Leader!
+		await expect(memberPage.getByTestId("host-migration-failover-badge")).toBeVisible({ timeout: 25_000 });
+		await expect(memberPage.getByTestId("host-migration-role")).toHaveText("Leader", { timeout: 15_000 });
+		await expect(memberPage.getByTestId("host-migration-epoch")).toContainText("Ep 2", { timeout: 15_000 });
+
+		// 4. Member continues rich-text editing & marks after Creator is gone, then seals next epoch!
+		await memberPage.evaluate(async () => {
+			await window.__richtextDebug?.applyEdit({ kind: "insert", offset: 16, text: " Continued by backup!" });
+			await window.__richtextDebug?.applyEdit({ kind: "addMark", start: 17, end: 26, markType: "bold" });
+		});
+
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 15_000 })
+			.toBe("Before failover. Continued by backup!");
+
+		const sealedNext = await memberPage.evaluate(() => window.__richtextDebug?.triggerRollover());
+		expect(sealedNext?.epoch).toBeGreaterThanOrEqual(3);
+		await expect(memberPage.getByTestId("host-migration-epoch")).toContainText("Ep 3", { timeout: 15_000 });
+
+		const postSnap = await readSnapshot(memberPage, true);
+		expect(postSnap.visibleText).toBe("Before failover. Continued by backup!");
+		expect(postSnap.marks.some((m) => m.markType === "bold")).toBe(true);
+
+		console.log(
+			JSON.stringify({
+				scenario: "richtext-e2e-test2-backup-failover",
+				preFailoverEpoch: preFailover.hostMigration.epoch,
+				postFailoverEpoch: postSnap.hostMigration.epoch,
+				failoverCount: postSnap.hostMigration.failoverCount,
+				visibleText: postSnap.visibleText,
+			})
+		);
+
+		expect(creatorErrors).toEqual([]);
+		expect(memberErrors).toEqual([]);
+	} finally {
+		if (!creatorClosed) {
+			await creatorContext.close().catch(() => undefined);
+		}
+		await memberContext.close().catch(() => undefined);
+	}
+});
+
+test("Test 3: Live Phase 7a/7c version history browse + cryptographic DEK key erasure fail-closed while live editing continues", async ({
+	browser,
+}) => {
+	test.setTimeout(180_000);
+	const creatorErrors: string[] = [];
+	const memberErrors: string[] = [];
+
+	const creatorContext = await browser.newContext();
+	const memberContext = await browser.newContext();
+
+	try {
+		const creatorPage = await creatorContext.newPage();
+		const memberPage = await memberContext.newPage();
+
+		await Promise.all([openEditorPage(creatorPage, creatorErrors), openEditorPage(memberPage, memberErrors)]);
+		await connectCreatorAndMember(creatorPage, memberPage);
+
+		// Epoch 0 edits -> seal & archive Epoch 0.
+		await creatorPage.evaluate(() =>
+			window.__richtextDebug?.applyEdit({ kind: "insert", offset: 0, text: "Epoch 0 confidential draft." })
+		);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 20_000 })
+			.toBe("Epoch 0 confidential draft.");
+
+		await creatorPage.evaluate(() => window.__richtextDebug?.triggerRollover());
+		await expect
+			.poll(async () => (await readSnapshot(creatorPage, true)).archive.entries.length, { timeout: 20_000 })
+			.toBeGreaterThanOrEqual(1);
+
+		// Epoch 1 edits -> seal & archive Epoch 1.
+		await creatorPage.evaluate(() =>
+			window.__richtextDebug?.applyEdit({ kind: "replaceRange", start: 0, end: 27, text: "Epoch 1 public revision." })
+		);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 20_000 })
+			.toBe("Epoch 1 public revision.");
+
+		await creatorPage.evaluate(() => window.__richtextDebug?.triggerRollover());
+		await expect
+			.poll(async () => (await readSnapshot(creatorPage, true)).archive.entries.length, { timeout: 20_000 })
+			.toBeGreaterThanOrEqual(2);
+
+		// 1. Inspect archived Epoch 0 (drp-columnar-v1 v2 content-only + RFC 9162 Merkle proof).
+		const readEp0Before = await creatorPage.evaluate(() => window.__richtextDebug?.readArchivedEpoch(0));
+		expect(readEp0Before?.status).toBe("ok");
+		expect(readEp0Before?.merkleVerified).toBe(true);
+		expect(readEp0Before?.text).toBe("Epoch 0 confidential draft.");
+		expect(readEp0Before?.contentChunkBytes).toBeGreaterThan(0);
+
+		// 2. Trigger Phase 7c cryptographic DEK key erasure on Epoch 0 via UI button!
+		const eraseBtn = creatorPage.getByTestId("btn-erase-epoch-0");
+		await expect(eraseBtn).toBeEnabled({ timeout: 10_000 });
+		await eraseBtn.click();
+
+		await expect(creatorPage.getByTestId("archive-preview")).toHaveAttribute("data-status", "erased", {
+			timeout: 10_000,
+		});
+		await expect(creatorPage.getByTestId("archive-preview")).toHaveAttribute("data-merkle-verified", "true");
+
+		// 3. Programmatically verify Epoch 0 is permanently irrecoverable (fail-closed) while Epoch 1 remains readable!
+		const readEp0After = await creatorPage.evaluate(() => window.__richtextDebug?.readArchivedEpoch(0));
+		expect(readEp0After?.status).toBe("erased");
+		expect(readEp0After?.merkleVerified).toBe(true);
+		expect(readEp0After?.text).toBeNull();
+
+		const readEp1 = await creatorPage.evaluate(() => window.__richtextDebug?.readArchivedEpoch(1));
+		expect(readEp1?.status).toBe("ok");
+		expect(readEp1?.merkleVerified).toBe(true);
+		expect(readEp1?.text).toBe("Epoch 1 public revision.");
+
+		// 4. Verify live editing in Epoch 2 continues seamlessly across both peers!
+		await memberPage.evaluate(() =>
+			window.__richtextDebug?.applyEdit({ kind: "insert", offset: 24, text: " Live epoch 2!" })
+		);
+		await expect
+			.poll(async () => (await readSnapshot(creatorPage, true)).visibleText, { timeout: 20_000 })
+			.toBe("Epoch 1 public revision. Live epoch 2!");
+
+		console.log(
+			JSON.stringify({
+				scenario: "richtext-e2e-test3-archive-and-7c-erasure",
+				epoch0V2ContentBytes: readEp0Before!.contentChunkBytes,
+				epoch0RawV1Bytes: readEp0Before!.rawV1Bytes,
+				epoch0PostErasureStatus: readEp0After!.status,
+				epoch0MerkleVerified: readEp0After!.merkleVerified,
+				epoch1Readable: readEp1!.status === "ok",
+				liveEpoch2Text: (await readSnapshot(creatorPage, true)).visibleText,
+			})
+		);
+
+		expect(creatorErrors).toEqual([]);
+		expect(memberErrors).toEqual([]);
+	} finally {
+		await Promise.allSettled([creatorContext.close(), memberContext.close()]);
+	}
+});

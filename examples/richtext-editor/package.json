@@ -1,0 +1,35 @@
+{
+	"name": "ts-drp-example-richtext-editor",
+	"version": "0.11.0",
+	"private": true,
+	"type": "module",
+	"license": "MIT",
+	"scripts": {
+		"build": "vite build",
+		"typecheck": "tsc --noEmit",
+		"clean": "rm -rf dist/ node_modules/",
+		"demo": "node demo/serve.mjs",
+		"dev": "vite serve",
+		"start": "vite preview --host --port 4183",
+		"e2e": "playwright test --config playwright.config.ts"
+	},
+	"dependencies": {
+		"@ts-drp/blueprint-catalog": "workspace:*",
+		"@ts-drp/blueprints": "workspace:*",
+		"@ts-drp/canonical": "workspace:*",
+		"@ts-drp/compaction": "workspace:*",
+		"@ts-drp/ephemeral": "workspace:*",
+		"@ts-drp/example-browser-network": "workspace:*",
+		"@ts-drp/example-v3-room": "workspace:*",
+		"@ts-drp/node": "workspace:*",
+		"@ts-drp/room-worker": "workspace:*",
+		"@ts-drp/storage-browser": "workspace:*",
+		"@ts-drp/types": "workspace:*"
+	},
+	"devDependencies": {
+		"@types/node": "^22.5.4",
+		"typescript": "^5.5.4",
+		"vite": "^6.2.7",
+		"vite-plugin-node-polyfills": "^0.22.0"
+	}
+}
