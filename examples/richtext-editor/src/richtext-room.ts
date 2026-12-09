@@ -19,7 +19,7 @@ import {
 	deriveNextAuthorSeq,
 	type PeritextExpandPolicy,
 	type ProseMirrorStepLike,
-	proseMirrorTransactionToRichTextOps,
+	prosemirrorStepsToRichTextOps,
 	type RichTextBaseSnapshot,
 	type RichTextEditOperation,
 	type RichTextMarkAttrs,
@@ -554,7 +554,7 @@ export function createRichTextRoom(
 			rollover = policy;
 
 			const { databaseName } = await prepareV3RoomPlayerDatabase({
-				application: "richtext",
+				application: "chat",
 				objectId: selectedDocId,
 				author: localAuthor,
 			});
@@ -710,9 +710,7 @@ export function createRichTextRoom(
 			const ops: RichTextEditOperation[] = [];
 
 			if (edit.kind === "proseMirrorSteps") {
-				const converted = proseMirrorTransactionToRichTextOps(workingState, localAuthor, seq, {
-					steps: edit.steps,
-				});
+				const converted = prosemirrorStepsToRichTextOps(workingState, localAuthor, seq, edit.steps);
 				ops.push(...converted.ops);
 			} else if (edit.kind === "insert") {
 				if (edit.text.length > 0) {

@@ -1,24 +1,45 @@
 import {
+	allowsInsecureNetworkFixture,
 	type BrowserNetworkEnv,
-	buildLegacyBrowserNetworkConfig,
-	buildModularBrowserNetworkConfig,
-	isModularBrowserNetworkEnv,
-} from "@ts-drp/example-browser-network";
-import type { DRPNetworkNodeConfig } from "@ts-drp/types";
+	buildModularNetworkConfig,
+	isModularNetworkEnv,
+	parseRelayOperatorGroups,
+} from "@ts-drp/example-browser-network/config";
+import type { DRPNodeConfig } from "@ts-drp/types";
 
-export const DEFAULT_RICHTEXT_NAMESPACE = "drp-network:v1:cmljaHRleHQtZWRpdG9yLWxvY2FsLWRlbW8";
+export { allowsInsecureNetworkFixture, buildModularNetworkConfig, isModularNetworkEnv, parseRelayOperatorGroups };
 
-export function isModularNetworkEnv(
-	env: Pick<BrowserNetworkEnv, "networkMode" | "rendezvousEndpoints" | "nostrRelays">
-): boolean {
-	return isModularBrowserNetworkEnv(env);
+export interface RichTextNetworkEnv extends BrowserNetworkEnv {
+	readonly bootstrapPeers: string;
+	readonly discoveryInterval: number;
 }
 
-export function getRichTextNetworkConfigFromEnv(env: BrowserNetworkEnv): DRPNetworkNodeConfig {
-	return isModularNetworkEnv(env)
-		? buildModularBrowserNetworkConfig(env, {
-				defaultNamespace: DEFAULT_RICHTEXT_NAMESPACE,
-				storageNamespace: "ts-drp:richtext-editor:v1",
-			})
-		: buildLegacyBrowserNetworkConfig(env);
+export function getRichTextNetworkConfigFromEnv(environment: RichTextNetworkEnv): DRPNodeConfig {
+	if (isModularNetworkEnv(environment)) return buildModularNetworkConfig(environment);
+
+	const config: DRPNodeConfig = {
+		network_config: {
+			browser_metrics: false,
+			control_plane: { peer_selection: { expected_replicas: 50 } },
+		},
+	};
+
+	if (environment.bootstrapPeers) {
+		config.network_config = {
+			...config.network_config,
+			bootstrap_peers: environment.bootstrapPeers.split(","),
+		};
+	}
+
+	if (environment.discoveryInterval > 0) {
+		config.network_config = {
+			...config.network_config,
+			pubsub: {
+				...config.network_config?.pubsub,
+				peer_discovery_interval: environment.discoveryInterval,
+			},
+		};
+	}
+
+	return config;
 }

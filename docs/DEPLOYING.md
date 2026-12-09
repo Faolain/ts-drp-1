@@ -469,3 +469,45 @@ const pager = createVerifiedArchivePager({
 	extract: (record) => ({ key: record.vertexDigest, value: record }),
 });
 ```
+
+### 5. Zero-COOP/COEP browser durability (`opfs-sqlite-strict`)
+
+In browsers, `@ts-drp/example-v3-room`'s `createV3RoomSession` defaults to `storageBackend: "auto"`:
+
+- **Inside a DedicatedWorker (`@ts-drp/room-worker`):** auto-selects **`opfs-sqlite-strict`** — a single 24-table SQLite-WASM database (`@sqlite.org/sqlite-wasm` `opfs-sahpool` VFS) backed by OS-level exclusive `FileSystemSyncAccessHandle` locks and `PRAGMA synchronous=FULL`. Because `opfs-sahpool` avoids `SharedArrayBuffer`, **static hosts do not need `Cross-Origin-Opener-Policy` or `Cross-Origin-Embedder-Policy` headers** (`crossOriginIsolated: false`).
+- **Outside a worker (or on browsers without OPFS sync handles):** automatically falls back to **`idb-strict`** on the single-DB IndexedDB room host.
+- **Split-brain & exclusive-lock contracts (non-obvious invariants):** initial backend selection is serialized across tabs and workers via `navigator.locks`. Once a room is created on `opfs-sqlite-strict`, reopening it outside a DedicatedWorker refuses fail-closed (`OPFS_UNSUPPORTED`) rather than silently creating an empty IndexedDB copy; opening the same room concurrently from two workers fails closed with `OPFS_LOCK_CONTENTION`. The host floor (`room-head`) remains on its own IndexedDB authority (G6/G24).
+- **Bundler requirement (Vite):** exclude `@sqlite.org/sqlite-wasm` from `optimizeDeps` so Vite does not strip the sibling `.wasm` asset:
+
+```ts
+export default defineConfig({
+	build: { target: "esnext" },
+	worker: { format: "es", plugins: () => [nodePolyfills()] },
+	optimizeDeps: { exclude: ["@sqlite.org/sqlite-wasm"] },
+});
+```
+
+### 6. Columnar Archive v2 (`drp-columnar-v1`) & Phase 7c cryptographic erasure
+
+Prefer `schemaVersion: 2` (`buildArchiveSegmentV2` / `encryptArchiveSegmentV2` / `commitEncryptedArchiveSegmentsV2` in `@ts-drp/compaction`) for new archives:
+
+- **Split content & signature chunks:** `drp-columnar-v1` packs compressed vertex content separately from raw 64-byte Ed25519 signatures. On a 1,000,000-message archive this cuts total storage **`9.25×`** (`663.6 MiB → 71.72 MiB`) and cuts 3-page content-only scrollback wire **`60.4×`** (`1.985 MiB → 33.63 KiB`, `0 B` cold-join bootstrap) while keeping full RFC 9162 Merkle inclusion verification and on-demand full Ed25519 audit.
+- **Compress-before-AEAD & per-epoch DEK erasure:** `encryptArchiveSegmentV2` encrypts each chunk under a per-segment 256-bit AES-256-GCM DEK (`ArchiveKeyRing`), shrinking ciphertexts `8.56×–47.1×` over v1. Calling `eraseEpochKeys` shreds a closed epoch's DEKs in ~`3.7 µs`: mirrors can still verify blind Merkle integrity (`verifyEncryptedArchiveSegmentV2Blind`), while decryption deterministically returns `{ status: "erased", merkleVerified: true }` and live room epochs continue uninterrupted.
+
+### 7. High-concurrency & compact wire profiles (`SV v2`, `v4` Ephemeral, 256-writer proofs)
+
+- **Compact authenticated ephemeral (`wireVersion: 4`):** Pass `wireVersion: 4` in `EphemeralChannelOptions` (used by `examples/richtext-editor` and supported by `createV3RoomEphemeralManager`) to bind frames via a compact 32-byte context tag instead of raw epoch+anchor+ACL digests — cutting live rich-text cursors to **`47–56 B`** (`<= 73 B`) and 128 Hz 3D poses to **`74 B`** while preserving epoch/ACL auth, rate limits, and zero-drop rollover rebinding.
+- **256-writer sync & proof headroom:** Wave 3 enables `SV v2` (`124–325 B` across 64–256 writers, `1 RTT`, `0×` duplicate ops), Binary ACL v4 (`3.3×` smaller), compact frontiers (`31–33×` smaller), and columnar snapshots v2 (`5.3–15.2×` smaller), keeping **256 concurrent writers under the `1.25 MiB` ordinary proof cap (`1.168 MiB`)** and `4.00 MiB` maintenance cap (`2.843 MiB`). See [docs/production-hardening/benchmarks-c21/README.md](production-hardening/benchmarks-c21/README.md) for the verified scaling tables.
+
+### 8. Running & deploying collaborative rich-text (`v3-richtext.v1` / `examples/richtext-editor`)
+
+`@ts-drp/blueprints` exports `v3-richtext.v1` (epoch-compacted YATA/RGA + all 7 Peritext marks with `0` tombstones after every epoch cut) along with structural ProseMirror/TipTap, CodeMirror 6, and `ephemeral-cursors` (`v4`) adapters.
+
+[`examples/richtext-editor`](../examples/richtext-editor) demonstrates the complete stack in the browser (`v3-richtext.v1` + `v4` cursors + `opfs-sqlite-strict` + Phase 5 live host failover + Phase 7a/7c columnar version history & DEK key erasure):
+
+```bash
+pnpm --filter ts-drp-example-richtext-editor demo    # local modular stack on http://127.0.0.1:4183
+pnpm --filter ts-drp-example-richtext-editor e2e     # 3-test Chromium Playwright E2E suite
+```
+
+For production static hosting, build `examples/richtext-editor` with the same `VITE_*` modular network environment variables shown in Tier 2 above (`pnpm --filter ts-drp-example-richtext-editor build`). No COOP/COEP headers are required.

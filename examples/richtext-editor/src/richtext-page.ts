@@ -156,10 +156,7 @@ function requiredEl<T extends HTMLElement>(id: string): T {
 }
 
 function topologyLabel(hm: HostMigrationState): string {
-	if (hm.topology === "solo") return "Solo (1/1)";
-	if (hm.topology === "backup-1-of-2") return "1-of-2 Backup";
-	if (hm.topology === "quorum-2-of-3") return "2-of-3 Quorum";
-	return "3-of-4 BFT";
+	return hm.topologyLabel;
 }
 
 function roleLabel(role: HostMigrationState["localRole"]): string {
@@ -449,7 +446,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 			}
 		}
 
-		const canMutate = currentSnap.ready && hm.ready && hm.isLocalHostAuthority;
+		const canMutate = currentSnap.ready && hm.ready && hm.localRole === "leader" && hm.pendingAction === null;
 		hmBackupBtn.disabled = !canMutate || connectedTargets.length < 1;
 		hmHandoffBtn.disabled = !canMutate || connectedTargets.length < 1;
 		hmQuorum23Btn.disabled = !canMutate || connectedTargets.length < 2;
@@ -480,7 +477,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		enrollmentText.value = currentSnap.enrollment;
 		inviteText.value = currentSnap.invite;
 
-		const isActiveHost = currentSnap.role === "creator" || currentSnap.hostMigration.isLocalHostAuthority;
+		const isActiveHost = currentSnap.role === "creator" || currentSnap.hostMigration.localRole === "leader";
 		rolloverBtn.disabled = !currentSnap.ready || !isActiveHost;
 		editorEl.contentEditable = currentSnap.ready ? "true" : "false";
 		editorEl.classList.toggle("disabled", !currentSnap.ready);

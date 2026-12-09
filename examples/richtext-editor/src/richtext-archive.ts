@@ -37,6 +37,7 @@ const ARCHIVE_LIMITS: ArchiveLimits = Object.freeze({
 	maxSegmentBytes: 2 * 1024 * 1024,
 	chunkBytes: 65_536,
 	maxChunks: 64,
+	maxSegments: 1_024,
 	maxIndexEntries: 1_024,
 });
 
@@ -185,12 +186,15 @@ export class RichTextArchiveManager {
 		});
 
 		const dek = generateSegmentDek();
-		this.#keyRing.setSegmentKey({
+		const imported = this.#keyRing.importSegmentKey({
 			roomId: this.#roomId,
 			epoch: input.epoch,
 			segmentIndex,
 			dek,
 		});
+		if (!imported.ok) {
+			throw new Error(`Failed to register segment DEK: ${imported.detail}`);
+		}
 
 		const envelope = await encryptArchiveSegmentV2({
 			roomId: this.#roomId,
@@ -296,10 +300,10 @@ export class RichTextArchiveManager {
 			objectId: this.#objectId,
 			epoch: stored.epoch,
 			startOrdinal: stored.envelope.startOrdinal,
-			expectedRecordCount: stored.recordCount,
+			recordCount: stored.recordCount,
 			maxDecompressedBytes: ARCHIVE_LIMITS.maxSegmentBytes,
 		});
-		const first = contentRecords[0];
+		const first = contentRecords.records[0];
 		if (first === undefined) {
 			return Object.freeze({
 				status: "error",

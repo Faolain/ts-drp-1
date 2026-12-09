@@ -96,7 +96,7 @@ export async function mainOnMainThread(): Promise<void> {
 					class: frame.class,
 					key: frame.key,
 					payload: frame.payload,
-					...(frame.sequence === undefined ? {} : { sequence: frame.sequence }),
+					sequence: frame.sequence,
 				});
 			}),
 		onProjection: (listener) => {
