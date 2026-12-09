@@ -32,41 +32,39 @@ async function readSnapshot(page: Page, refresh = false): Promise<RichTextRoomSn
 	}, refresh);
 }
 
+async function waitForPeerReady(page: Page): Promise<void> {
+	await expect.poll(async () => (await readTelemetry(page)).dialable, { timeout: 30_000 }).toBe(true);
+	await expect
+		.poll(
+			async () =>
+				page.evaluate(async () => {
+					const session = (await window.__richtextDebug?.session()) as
+						| {
+								readonly controlPlaneEvents?: readonly { readonly kind?: string; readonly outcome?: string }[];
+								readonly relayReservations?: readonly unknown[];
+						  }
+						| undefined;
+					const reservations = session?.relayReservations ?? [];
+					const events = session?.controlPlaneEvents ?? [];
+					return (
+						reservations.length >= 1 &&
+						events.some((event) => event.kind === "rendezvous-registration" && event.outcome === "accepted")
+					);
+				}),
+			{ timeout: 20_000 }
+		)
+		.toBe(true);
+	await expect
+		.poll(async () => (await readTelemetry(page)).networkPeers.length, { timeout: 20_000 })
+		.toBeGreaterThanOrEqual(1);
+}
+
 async function connectCreatorAndMember(
 	creatorPage: Page,
 	memberPage: Page
 ): Promise<Readonly<{ readonly creatorPeerId: string; readonly memberPeerId: string }>> {
-	await expect.poll(async () => (await readTelemetry(creatorPage)).dialable, { timeout: 30_000 }).toBe(true);
-	await expect.poll(async () => (await readTelemetry(memberPage)).dialable, { timeout: 30_000 }).toBe(true);
-	await expect
-		.poll(
-			async () =>
-				creatorPage.evaluate(async () => {
-					const session = await window.__richtextDebug?.session();
-					const events = (session?.controlPlaneEvents ?? []) as readonly { kind?: string; outcome?: string }[];
-					return events.some((event) => event.kind === "rendezvous-registration" && event.outcome === "accepted");
-				}),
-			{ timeout: 20_000 }
-		)
-		.toBe(true);
-	await expect
-		.poll(
-			async () =>
-				memberPage.evaluate(async () => {
-					const session = await window.__richtextDebug?.session();
-					const events = (session?.controlPlaneEvents ?? []) as readonly { kind?: string; outcome?: string }[];
-					return events.some((event) => event.kind === "rendezvous-registration" && event.outcome === "accepted");
-				}),
-			{ timeout: 20_000 }
-		)
-		.toBe(true);
-
-	await expect
-		.poll(async () => (await readTelemetry(creatorPage)).networkPeers.length, { timeout: 20_000 })
-		.toBeGreaterThanOrEqual(1);
-	await expect
-		.poll(async () => (await readTelemetry(memberPage)).networkPeers.length, { timeout: 20_000 })
-		.toBeGreaterThanOrEqual(1);
+	await waitForPeerReady(creatorPage);
+	await waitForPeerReady(memberPage);
 
 	const [creatorInit, memberInit] = await Promise.all([readSnapshot(creatorPage), readSnapshot(memberPage)]);
 
@@ -112,6 +110,14 @@ test.beforeEach(async ({ request }) => {
 	await Promise.all([request.post("http://127.0.0.1:51000/start"), request.post("http://127.0.0.1:51002/start")]);
 });
 
+test.afterEach(async ({ request }) => {
+	await Promise.allSettled([
+		request.post("http://127.0.0.1:4175/grid-control/registry/reset"),
+		request.post("http://127.0.0.1:51000/start"),
+		request.post("http://127.0.0.1:51002/start"),
+	]);
+});
+
 test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cursors (<= 73 B) on opfs-sqlite-strict and compact tombstones N -> 0", async ({
 	browser,
 }) => {
@@ -126,7 +132,9 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 		const creatorPage = await creatorContext.newPage();
 		const memberPage = await memberContext.newPage();
 
-		await Promise.all([openEditorPage(creatorPage, creatorErrors), openEditorPage(memberPage, memberErrors)]);
+		await openEditorPage(creatorPage, creatorErrors);
+		await waitForPeerReady(creatorPage);
+		await openEditorPage(memberPage, memberErrors);
 		const { creatorPeerId, memberPeerId } = await connectCreatorAndMember(creatorPage, memberPage);
 
 		const [cTel0, mTel0] = await Promise.all([readTelemetry(creatorPage), readTelemetry(memberPage)]);
@@ -286,7 +294,9 @@ test("Test 2: Live + Backup (1/2) host failover — Creator closes tab abruptly,
 		const creatorPage = await creatorContext.newPage();
 		const memberPage = await memberContext.newPage();
 
-		await Promise.all([openEditorPage(creatorPage, creatorErrors), openEditorPage(memberPage, memberErrors)]);
+		await openEditorPage(creatorPage, creatorErrors);
+		await waitForPeerReady(creatorPage);
+		await openEditorPage(memberPage, memberErrors);
 		const { memberPeerId } = await connectCreatorAndMember(creatorPage, memberPage);
 
 		await creatorPage.evaluate(() =>
@@ -380,7 +390,9 @@ test("Test 3: Live Phase 7a/7c version history browse + cryptographic DEK key er
 		const creatorPage = await creatorContext.newPage();
 		const memberPage = await memberContext.newPage();
 
-		await Promise.all([openEditorPage(creatorPage, creatorErrors), openEditorPage(memberPage, memberErrors)]);
+		await openEditorPage(creatorPage, creatorErrors);
+		await waitForPeerReady(creatorPage);
+		await openEditorPage(memberPage, memberErrors);
 		await connectCreatorAndMember(creatorPage, memberPage);
 
 		// Epoch 0 edits -> seal & archive Epoch 0.

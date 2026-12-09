@@ -142,7 +142,7 @@ async function loadPersistedArchive(dbName: string): Promise<PersistedArchiveRec
 }
 
 async function savePersistedArchive(dbName: string, record: PersistedArchiveRecord): Promise<void> {
-	const db = await openArchiveIdb(dbName).catch(() => null);
+	const db = await openArchiveIdb(dbName);
 	if (db === null) return;
 	try {
 		await new Promise<void>((resolve, reject) => {
@@ -212,6 +212,8 @@ export class RichTextArchiveManager {
 	#stored: StoredArchivedEpoch[] = [];
 	#committedTree: CommittedEncryptedArchiveTree | null = null;
 	#nextOrdinal = 0;
+	#mutationQueue: Promise<unknown> = Promise.resolve();
+	#inFlightEpochs = new Map<number, Promise<ArchivedEpochSummary>>();
 
 	constructor(
 		roomId: string,
@@ -225,27 +227,35 @@ export class RichTextArchiveManager {
 		this.#signVertexDigest = signVertexDigest;
 	}
 
+	#serializeMutation<T>(task: () => Promise<T>): Promise<T> {
+		const next = this.#mutationQueue.then(task, task);
+		this.#mutationQueue = next.catch(() => undefined);
+		return next;
+	}
+
 	/** Restores any durably persisted archive segments, DEKs, and Phase 7c erasure tombstones from IndexedDB. */
-	async hydrate(): Promise<void> {
-		const persisted = await loadPersistedArchive(this.#dbName).catch(() => null);
-		if (persisted === null) return;
-		this.#keyRing = ArchiveKeyRing.deserialize(new Uint8Array(persisted.keyRingBytes));
-		this.#nextOrdinal = persisted.nextOrdinal;
-		this.#stored = persisted.stored.map((item) => {
-			const tombstone = this.#keyRing.getErasureTombstone({
-				roomId: this.#roomId,
-				epoch: item.epoch,
-				segmentIndex: item.segmentIndex,
+	hydrate(): Promise<void> {
+		return this.#serializeMutation(async () => {
+			const persisted = await loadPersistedArchive(this.#dbName).catch(() => null);
+			if (persisted === null) return;
+			this.#keyRing = ArchiveKeyRing.deserialize(new Uint8Array(persisted.keyRingBytes));
+			this.#nextOrdinal = persisted.nextOrdinal;
+			this.#stored = persisted.stored.map((item) => {
+				const tombstone = this.#keyRing.getErasureTombstone({
+					roomId: this.#roomId,
+					epoch: item.epoch,
+					segmentIndex: item.segmentIndex,
+				});
+				return {
+					...item,
+					erased: item.erased || tombstone !== undefined,
+					erasedAtMs: item.erasedAtMs ?? tombstone?.erasedAtMs ?? null,
+				};
 			});
-			return {
-				...item,
-				erased: item.erased || tombstone !== undefined,
-				erasedAtMs: item.erasedAtMs ?? tombstone?.erasedAtMs ?? null,
-			};
+			if (this.#stored.length > 0) {
+				this.#committedTree = await commitEncryptedArchiveSegmentsV2(this.#stored.map((item) => item.envelope));
+			}
 		});
-		if (this.#stored.length > 0) {
-			this.#committedTree = await commitEncryptedArchiveSegmentsV2(this.#stored.map((item) => item.envelope));
-		}
 	}
 
 	async #persist(): Promise<void> {
@@ -255,86 +265,107 @@ export class RichTextArchiveManager {
 			keyRingBytes: this.#keyRing.serialize(),
 			stored: this.#stored.map((item) => ({ ...item })),
 		};
-		await savePersistedArchive(this.#dbName, payload).catch((error: unknown) => {
-			console.warn("Rich-text archive persistence skipped", error);
-		});
+		await savePersistedArchive(this.#dbName, payload);
 	}
 
 	/** Archives a closed epoch snapshot into an Ed25519-signed `drp-columnar-v1` v2 segment + RFC 9162 Merkle tree. */
-	async archiveClosedEpoch(
+	archiveClosedEpoch(
 		input: Readonly<{
 			epoch: number;
 			author: string;
 			base: RichTextBaseSnapshot;
 		}>
 	): Promise<ArchivedEpochSummary> {
-		const existing = this.#stored.find((entry) => entry.epoch === input.epoch);
-		if (existing !== undefined) {
-			return this.#toSummary(existing);
+		const inFlight = this.#inFlightEpochs.get(input.epoch);
+		if (inFlight !== undefined) {
+			return inFlight;
 		}
-		const segmentIndex = this.#stored.length;
-		const ordinal = this.#nextOrdinal;
-		this.#nextOrdinal += 1;
+		const pending = this.#serializeMutation(async () => {
+			const existing = this.#stored.find((entry) => entry.epoch === input.epoch);
+			if (existing !== undefined) {
+				return this.#toSummary(existing);
+			}
+			const segmentIndex = this.#stored.length;
+			const ordinal = this.#nextOrdinal;
 
-		const { record, rawV1Bytes } = await buildSignedArchiveRecordForSnapshot({
-			objectId: this.#objectId,
-			epoch: input.epoch,
-			ordinal,
-			author: input.author,
-			base: input.base,
-			signVertexDigest: this.#signVertexDigest,
+			const { record, rawV1Bytes } = await buildSignedArchiveRecordForSnapshot({
+				objectId: this.#objectId,
+				epoch: input.epoch,
+				ordinal,
+				author: input.author,
+				base: input.base,
+				signVertexDigest: this.#signVertexDigest,
+			});
+
+			const segment = buildArchiveSegmentV2({
+				objectId: this.#objectId,
+				epoch: input.epoch,
+				records: [record],
+				limits: ARCHIVE_LIMITS,
+			});
+
+			const dek = generateSegmentDek();
+			const envelope = await encryptArchiveSegmentV2({
+				roomId: this.#roomId,
+				objectId: this.#objectId,
+				epoch: input.epoch,
+				segmentIndex,
+				segment,
+				dek,
+			});
+
+			const v2ContentBytes = envelope.encryptedChunks
+				.slice(0, envelope.contentChunkCount)
+				.reduce((sum, ch) => sum + ch.ciphertext.byteLength, 0);
+			const v2TotalCiphertextBytes = envelope.encryptedChunks.reduce((sum, ch) => sum + ch.ciphertext.byteLength, 0);
+
+			const stored: StoredArchivedEpoch = {
+				epoch: input.epoch,
+				segmentIndex,
+				recordCount: segment.recordCount,
+				textLength: input.base.text.length,
+				markCount: input.base.marks.length,
+				rawV1Bytes,
+				v2ContentBytes,
+				v2TotalCiphertextBytes,
+				envelope,
+				archivedAtMs: Date.now(),
+				erased: false,
+				erasedAtMs: null,
+			};
+
+			const prevKeyRingBytes = this.#keyRing.serialize();
+			const prevTree = this.#committedTree;
+			const prevOrdinal = this.#nextOrdinal;
+			const imported = this.#keyRing.importSegmentKey({
+				roomId: this.#roomId,
+				epoch: input.epoch,
+				segmentIndex,
+				dek,
+			});
+			if (!imported.ok) {
+				throw new Error(`Failed to register segment DEK: ${imported.detail}`);
+			}
+			this.#nextOrdinal = ordinal + 1;
+			this.#stored.push(stored);
+			try {
+				this.#committedTree = await commitEncryptedArchiveSegmentsV2(this.#stored.map((item) => item.envelope));
+				await this.#persist();
+			} catch (error) {
+				this.#stored.pop();
+				this.#nextOrdinal = prevOrdinal;
+				this.#committedTree = prevTree;
+				this.#keyRing = ArchiveKeyRing.deserialize(prevKeyRingBytes);
+				throw error;
+			}
+			return this.#toSummary(stored);
+		}).finally(() => {
+			if (this.#inFlightEpochs.get(input.epoch) === pending) {
+				this.#inFlightEpochs.delete(input.epoch);
+			}
 		});
-
-		const segment = buildArchiveSegmentV2({
-			objectId: this.#objectId,
-			epoch: input.epoch,
-			records: [record],
-			limits: ARCHIVE_LIMITS,
-		});
-
-		const dek = generateSegmentDek();
-		const imported = this.#keyRing.importSegmentKey({
-			roomId: this.#roomId,
-			epoch: input.epoch,
-			segmentIndex,
-			dek,
-		});
-		if (!imported.ok) {
-			throw new Error(`Failed to register segment DEK: ${imported.detail}`);
-		}
-
-		const envelope = await encryptArchiveSegmentV2({
-			roomId: this.#roomId,
-			objectId: this.#objectId,
-			epoch: input.epoch,
-			segmentIndex,
-			segment,
-			dek,
-		});
-
-		const v2ContentBytes = envelope.encryptedChunks
-			.slice(0, envelope.contentChunkCount)
-			.reduce((sum, ch) => sum + ch.ciphertext.byteLength, 0);
-		const v2TotalCiphertextBytes = envelope.encryptedChunks.reduce((sum, ch) => sum + ch.ciphertext.byteLength, 0);
-
-		const stored: StoredArchivedEpoch = {
-			epoch: input.epoch,
-			segmentIndex,
-			recordCount: segment.recordCount,
-			textLength: input.base.text.length,
-			markCount: input.base.marks.length,
-			rawV1Bytes,
-			v2ContentBytes,
-			v2TotalCiphertextBytes,
-			envelope,
-			archivedAtMs: Date.now(),
-			erased: false,
-			erasedAtMs: null,
-		};
-		this.#stored.push(stored);
-		this.#committedTree = await commitEncryptedArchiveSegmentsV2(this.#stored.map((item) => item.envelope));
-		await this.#persist();
-		return this.#toSummary(stored);
+		this.#inFlightEpochs.set(input.epoch, pending);
+		return pending;
 	}
 
 	/**
@@ -342,6 +373,7 @@ export class RichTextArchiveManager {
 	 * of the archived epoch segment. Returns `{ status: "erased", merkleVerified: true }` if erased.
 	 */
 	async readEpoch(epoch: number): Promise<ArchivedEpochReadResult> {
+		await this.#mutationQueue;
 		const idx = this.#stored.findIndex((item) => item.epoch === epoch);
 		if (idx === -1 || this.#committedTree === null) {
 			return Object.freeze({
@@ -458,25 +490,42 @@ export class RichTextArchiveManager {
 		});
 	}
 
-	/** Permanently erases all DEKs for `epoch` via Phase 7c cryptographic key erasure and persists tombstones. */
-	async eraseEpoch(epoch: number): Promise<Readonly<{ erasedCount: number; erasedAtMs: number; epoch: number }>> {
-		const erasedAtMs = Date.now();
-		const outcome = eraseEpochKeys(this.#keyRing, {
-			roomId: this.#roomId,
-			epoch,
-			erasedAtMs,
-		});
-		for (const item of this.#stored) {
-			if (item.epoch === epoch) {
-				item.erased = true;
-				item.erasedAtMs = erasedAtMs;
+	/** Permanently erases all DEKs for `epoch` via Phase 7c cryptographic key erasure and persists tombstones durably. */
+	eraseEpoch(epoch: number): Promise<Readonly<{ erasedCount: number; erasedAtMs: number; epoch: number }>> {
+		return this.#serializeMutation(async () => {
+			const prevKeyRingBytes = this.#keyRing.serialize();
+			const prevFlags = this.#stored.map((item) => ({ erased: item.erased, erasedAtMs: item.erasedAtMs }));
+			const erasedAtMs = Date.now();
+			const outcome = eraseEpochKeys(this.#keyRing, {
+				roomId: this.#roomId,
+				epoch,
+				erasedAtMs,
+			});
+			for (const item of this.#stored) {
+				if (item.epoch === epoch) {
+					item.erased = true;
+					item.erasedAtMs = erasedAtMs;
+				}
 			}
-		}
-		await this.#persist();
-		return Object.freeze({
-			erasedCount: outcome.erasedCount,
-			erasedAtMs,
-			epoch,
+			try {
+				await this.#persist();
+			} catch (error) {
+				this.#keyRing = ArchiveKeyRing.deserialize(prevKeyRingBytes);
+				for (let i = 0; i < this.#stored.length; i += 1) {
+					const item = this.#stored[i];
+					const prev = prevFlags[i];
+					if (item !== undefined && prev !== undefined) {
+						item.erased = prev.erased;
+						item.erasedAtMs = prev.erasedAtMs;
+					}
+				}
+				throw error;
+			}
+			return Object.freeze({
+				erasedCount: outcome.erasedCount,
+				erasedAtMs,
+				epoch,
+			});
 		});
 	}
 

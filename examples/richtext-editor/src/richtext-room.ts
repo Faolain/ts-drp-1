@@ -1221,9 +1221,21 @@ function foldRichTextOperations(
 
 	// `authenticatedBase.epoch` is ALREADY the successor's authoritative epoch; do NOT add 1.
 	const targetEpoch = authenticatedBase === undefined ? 0 : authenticatedBase.epoch;
-	const sortedBaseOps = [...baseWire.ops].sort(compareStoredOps);
+	// Replay inherited ops grouped by `sourceEpoch` ascending, compacting across each automatic epoch
+	// boundary so repeated automatic rollovers (0 -> 1 -> 2 -> ...) reconstruct deterministically
+	// without `sourceEpoch > rtState.epoch` mismatches, while keeping `baseWire` byte-identical to `authenticatedBase`.
+	const sortedBaseOps = [...baseWire.ops].sort((left, right) => {
+		const leftEpoch = left.op.sourceEpoch ?? baseWire.base.epoch;
+		const rightEpoch = right.op.sourceEpoch ?? baseWire.base.epoch;
+		if (leftEpoch !== rightEpoch) return leftEpoch - rightEpoch;
+		return compareStoredOps(left, right);
+	});
 	let rtState = richTextStateFromBase(baseWire.base, baseWire.base.epoch);
 	for (const stored of sortedBaseOps) {
+		const opEpoch = stored.op.sourceEpoch ?? rtState.epoch;
+		while (rtState.epoch < opEpoch) {
+			rtState = descriptor.compactEpoch(rtState);
+		}
 		const opToApply =
 			stored.op.sourceEpoch === rtState.epoch ? stored.op : rebaseDisplacedRichTextOp(rtState, stored.op);
 		if (opToApply !== null) {
@@ -1232,8 +1244,10 @@ function foldRichTextOperations(
 	}
 	// Hard epoch compaction on boundary transition: guarantees N -> 0 tombstones even on automatic rollovers
 	// (when rtCompact wasn't explicitly issued), while keeping `baseWire` byte-identical to `authenticatedBase`.
-	if (authenticatedBase !== undefined && rtState.epoch < targetEpoch) {
-		rtState = descriptor.compactEpoch(rtState);
+	if (authenticatedBase !== undefined) {
+		while (rtState.epoch < targetEpoch) {
+			rtState = descriptor.compactEpoch(rtState);
+		}
 	}
 
 	return applyOperationsIntoProjection(operations, creatorAuthor, creatorPeerId, baseWire, rtState, []);

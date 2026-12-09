@@ -390,6 +390,8 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		}
 	};
 
+	let pendingDirectSelection: LocalSelectionRange | null = null;
+
 	const handleKeyDown = (event: KeyboardEvent): void => {
 		if (event.key === "Enter") {
 			event.preventDefault();
@@ -401,7 +403,8 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 				text: "\n",
 			});
 			const nextPos = sel.start + 1;
-			lastSelection = { anchor: nextPos, head: nextPos, start: nextPos, end: nextPos };
+			pendingDirectSelection = { anchor: nextPos, head: nextPos, start: nextPos, end: nextPos };
+			lastSelection = pendingDirectSelection;
 			onLocalSteps([step]);
 			onSelectionChange(lastSelection);
 		}
@@ -420,9 +423,15 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 				paintRemoteCursors();
 				return;
 			}
-			const relCursor =
-				lastState !== null ? captureRelativeCursor(lastState, lastSelection.anchor, lastSelection.head) : null;
-			const resolved = relCursor !== null ? resolveRelativeCursor(state, relCursor) : lastSelection;
+			let resolved: Readonly<{ anchor: number; head: number }>;
+			if (pendingDirectSelection !== null) {
+				resolved = pendingDirectSelection;
+				pendingDirectSelection = null;
+			} else {
+				const relCursor =
+					lastState !== null ? captureRelativeCursor(lastState, lastSelection.anchor, lastSelection.head) : null;
+				resolved = relCursor !== null ? resolveRelativeCursor(state, relCursor) : lastSelection;
+			}
 
 			rendering = true;
 			try {

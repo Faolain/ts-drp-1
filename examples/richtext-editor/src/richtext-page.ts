@@ -342,6 +342,15 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		optimisticSeq = Math.max(sameEpoch ? optimisticSeq : 0, deriveNextAuthorSeq(nextState, snap.localAuthor));
 	};
 
+	const renderEditorView = (): void => {
+		const viewState = pendingOptimisticBatches.size > 0 ? optimisticState : currentSnap.richTextState;
+		const viewText =
+			pendingOptimisticBatches.size > 0 ? pageDescriptor.getVisibleText(viewState) : currentSnap.visibleText;
+		const viewMarks = pendingOptimisticBatches.size > 0 ? pageDescriptor.getMarks(viewState) : currentSnap.marks;
+		surface.render(viewState, viewText, viewMarks);
+		surface.renderRemoteCursors(cursorSync.getPeerCursors(viewState));
+	};
+
 	const enqueueAnchoredSteps = (steps: readonly ProseMirrorStepLike[]): void => {
 		if (!currentSnap.ready || steps.length === 0) return;
 		const converted = prosemirrorStepsToRichTextOps(optimisticState, currentSnap.localAuthor, optimisticSeq, steps);
@@ -349,13 +358,15 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		optimisticState = converted.nextState;
 		optimisticSeq = converted.nextSeq;
 		void enqueueEdit({ kind: "precomputedOps", ops: converted.ops });
+		renderEditorView();
 	};
 
 	const publishSelectionCursor = (sel: LocalSelectionRange): void => {
 		selectionReadout.textContent =
 			sel.start === sel.end ? `Ln offset ${sel.head}` : `Selected [${sel.start}..${sel.end})`;
 		if (!currentSnap.ready) return;
-		void cursorSync.publishCursor(currentSnap.richTextState, sel.anchor, sel.head);
+		const viewState = pendingOptimisticBatches.size > 0 ? optimisticState : currentSnap.richTextState;
+		void cursorSync.publishCursor(viewState, sel.anchor, sel.head);
 	};
 
 	const surface = createRichTextSurface({
@@ -543,8 +554,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	const applySnapshot = (snap: RichTextRoomSnapshot): void => {
 		currentSnap = snap;
 		syncOptimisticState(snap);
-		surface.render(snap.richTextState, snap.visibleText, snap.marks);
-		surface.renderRemoteCursors(cursorSync.getPeerCursors(snap.richTextState));
+		renderEditorView();
 		renderHud();
 	};
 
@@ -559,9 +569,9 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 				setStatus("Select a range of text first to toggle formatting.", true);
 				return;
 			}
-			const existingMark = currentSnap.marks.find(
-				(m) => m.markType === markType && m.start <= sel.start && m.end >= sel.end
-			);
+			const activeMarks =
+				pendingOptimisticBatches.size > 0 ? pageDescriptor.getMarks(optimisticState) : currentSnap.marks;
+			const existingMark = activeMarks.find((m) => m.markType === markType && m.start <= sel.start && m.end >= sel.end);
 			let op: RichTextEditOperation;
 			if (existingMark !== undefined) {
 				// Remove existing mark directly using its existing attrs without prompting for fresh attrs.
@@ -598,6 +608,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 			optimisticState = applyRichTextOperation(optimisticState, op);
 			optimisticSeq += 1;
 			void enqueueEdit({ kind: "precomputedOps", ops: [op] });
+			renderEditorView();
 		});
 	}
 
