@@ -1704,7 +1704,11 @@ async function startRelayHub(relayHost, relayPort, expectedShards) {
 		throw new TypeError("R10_RELAY_ADDRESS_INVALID");
 	}
 
+	let fatalError;
 	const callRpc = (socket, method, params = {}, timeoutMs = 240_000) => {
+		if (fatalError !== undefined) {
+			return Promise.reject(fatalError);
+		}
 		if (socket === undefined || socket.destroyed) {
 			return Promise.reject(new TypeError(`R10_RPC_SOCKET_UNAVAILABLE:${method}`));
 		}
@@ -1734,10 +1738,13 @@ async function startRelayHub(relayHost, relayPort, expectedShards) {
 	};
 
 	const failAll = (error) => {
-		readyReject(error);
+		if (fatalError === undefined) {
+			fatalError = error;
+		}
+		readyReject(fatalError);
 		for (const [id, pending] of pendingRpcs) {
 			pendingRpcs.delete(id);
-			pending.reject(error);
+			pending.reject(fatalError);
 		}
 	};
 
@@ -1878,6 +1885,9 @@ export async function runR10ShardedCoordinator(options) {
 			storageLayout,
 			...extraArgs,
 		];
+		if (abortSignal?.aborted) {
+			throw new Error("R10_SHARDED_ABORTED_BY_COORDINATOR");
+		}
 		const child = spawn(process.execPath, childArgs, {
 			cwd: REPOSITORY_ROOT,
 			env: process.env,

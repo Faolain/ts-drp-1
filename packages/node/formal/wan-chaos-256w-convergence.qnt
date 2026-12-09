@@ -107,6 +107,7 @@ module wanChaos256wConvergence {
   var ephSenderSeq: int
   var ephReceiverMaxSeq: int
   var ephAcceptedSeqs: Set[int]
+  var ephAcceptedAtRecvEpoch: int -> int
   var ephInFlightSeqs: Set[int]
   var ephFrameEpoch: int -> int
   var ephFrameAuthorized: int -> bool
@@ -154,6 +155,7 @@ module wanChaos256wConvergence {
     ephSenderSeq' = 0,
     ephReceiverMaxSeq' = 0,
     ephAcceptedSeqs' = Set(),
+    ephAcceptedAtRecvEpoch' = EPH_POSITIVE_SEQS.mapBy(_ => 0),
     ephInFlightSeqs' = Set(),
     ephFrameEpoch' = EPH_POSITIVE_SEQS.mapBy(_ => 0),
     ephFrameAuthorized' = EPH_POSITIVE_SEQS.mapBy(_ => false),
@@ -203,6 +205,7 @@ module wanChaos256wConvergence {
     ephSenderSeq' = ephSenderSeq,
     ephReceiverMaxSeq' = ephReceiverMaxSeq,
     ephAcceptedSeqs' = ephAcceptedSeqs,
+    ephAcceptedAtRecvEpoch' = ephAcceptedAtRecvEpoch,
     ephInFlightSeqs' = ephInFlightSeqs,
     ephFrameEpoch' = ephFrameEpoch,
     ephFrameAuthorized' = ephFrameAuthorized,
@@ -417,6 +420,7 @@ module wanChaos256wConvergence {
       ephSenderSeq' = ephSenderSeq,
       ephReceiverMaxSeq' = ephReceiverMaxSeq,
       ephAcceptedSeqs' = ephAcceptedSeqs,
+      ephAcceptedAtRecvEpoch' = ephAcceptedAtRecvEpoch,
       ephInFlightSeqs' = ephInFlightSeqs,
       ephFrameEpoch' = ephFrameEpoch,
       ephFrameAuthorized' = ephFrameAuthorized,
@@ -451,6 +455,7 @@ module wanChaos256wConvergence {
     ephSenderSeq' = ephSenderSeq,
     ephReceiverMaxSeq' = ephReceiverMaxSeq,
     ephAcceptedSeqs' = ephAcceptedSeqs,
+    ephAcceptedAtRecvEpoch' = ephAcceptedAtRecvEpoch,
     ephInFlightSeqs' = ephInFlightSeqs,
     ephFrameEpoch' = ephFrameEpoch,
     ephFrameAuthorized' = ephFrameAuthorized,
@@ -483,6 +488,7 @@ module wanChaos256wConvergence {
       ephFrameAuthorized' = ephFrameAuthorized.set(nextSeq, authorized),
       ephReceiverMaxSeq' = ephReceiverMaxSeq,
       ephAcceptedSeqs' = ephAcceptedSeqs,
+      ephAcceptedAtRecvEpoch' = ephAcceptedAtRecvEpoch,
       ephSenderEpoch' = ephSenderEpoch,
       ephReceiverEpoch' = ephReceiverEpoch,
       unchangedWanSv,
@@ -516,6 +522,7 @@ module wanChaos256wConvergence {
     all {
       ephReceiverMaxSeq' = (if (accepted) seqNum else ephReceiverMaxSeq),
       ephAcceptedSeqs' = (if (accepted) ephAcceptedSeqs.union(Set(seqNum)) else ephAcceptedSeqs),
+      ephAcceptedAtRecvEpoch' = (if (accepted) ephAcceptedAtRecvEpoch.set(seqNum, ephReceiverEpoch) else ephAcceptedAtRecvEpoch),
       ephInFlightSeqs' = (if (duplicateOnWire) ephInFlightSeqs else ephInFlightSeqs.exclude(Set(seqNum))),
       ephFrameEpoch' = ephFrameEpoch,
       ephFrameAuthorized' = ephFrameAuthorized,
@@ -547,6 +554,7 @@ module wanChaos256wConvergence {
     ephSenderSeq' = ephSenderSeq,
     ephReceiverMaxSeq' = ephReceiverMaxSeq,
     ephAcceptedSeqs' = ephAcceptedSeqs,
+    ephAcceptedAtRecvEpoch' = ephAcceptedAtRecvEpoch,
     ephSenderEpoch' = ephSenderEpoch,
     ephReceiverEpoch' = ephReceiverEpoch,
     unchangedWanSv,
@@ -702,6 +710,7 @@ module wanChaos256wConvergence {
     seqNum < ephReceiverMaxSeq,
     ephReceiverMaxSeq' = seqNum,
     ephAcceptedSeqs' = ephAcceptedSeqs,
+    ephAcceptedAtRecvEpoch' = ephAcceptedAtRecvEpoch,
     ephInFlightSeqs' = ephInFlightSeqs.exclude(Set(seqNum)),
     ephFrameEpoch' = ephFrameEpoch,
     ephFrameAuthorized' = ephFrameAuthorized,
@@ -729,6 +738,7 @@ module wanChaos256wConvergence {
     seqNum > ephReceiverMaxSeq,
     ephReceiverMaxSeq' = seqNum,
     ephAcceptedSeqs' = ephAcceptedSeqs.union(Set(seqNum)),
+    ephAcceptedAtRecvEpoch' = ephAcceptedAtRecvEpoch.set(seqNum, ephReceiverEpoch),
     ephInFlightSeqs' = ephInFlightSeqs.exclude(Set(seqNum)),
     ephFrameEpoch' = ephFrameEpoch,
     ephFrameAuthorized' = ephFrameAuthorized,
@@ -788,7 +798,15 @@ module wanChaos256wConvergence {
   }
 
   val invEphemeralMonotoneUnderReorder = all {
-    ephAcceptedSeqs.forall(s => ephFrameAuthorized.get(s) and s <= ephReceiverMaxSeq),
+    ephAcceptedSeqs.forall(s =>
+      ephFrameAuthorized.get(s) and
+      s <= ephReceiverMaxSeq and
+      (
+        ephFrameEpoch.get(s) == ephAcceptedAtRecvEpoch.get(s) or
+        ephFrameEpoch.get(s) == ephAcceptedAtRecvEpoch.get(s) + 1 or
+        ephFrameEpoch.get(s) + 1 == ephAcceptedAtRecvEpoch.get(s)
+      )
+    ),
     ephReceiverMaxSeq <= ephSenderSeq,
     ephReceiverEpoch <= ephSenderEpoch,
     ephSenderEpoch <= curEpoch,
@@ -826,6 +844,7 @@ module wanChaos256wConvergence {
     ephSenderSeq.in(EPH_SEQS),
     ephReceiverMaxSeq.in(EPH_SEQS),
     ephAcceptedSeqs.in(EPH_POSITIVE_SEQS.powerset()),
+    ephAcceptedAtRecvEpoch.in(EPH_POSITIVE_SEQS.setOfMaps(EPOCHS)),
     ephInFlightSeqs.in(EPH_POSITIVE_SEQS.powerset()),
     ephFrameEpoch.in(EPH_POSITIVE_SEQS.setOfMaps(EPOCHS)),
     ephFrameAuthorized.in(EPH_POSITIVE_SEQS.setOfMaps(Bool)),

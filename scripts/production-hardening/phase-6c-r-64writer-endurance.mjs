@@ -180,6 +180,9 @@ export function evaluateR10Report(report) {
 	} = report;
 
 	if (!R10_SUPPORTED_WRITERS.includes(writers)) throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
+	if (report.mode !== undefined && report.mode !== "single" && report.mode !== "sharded") {
+		throw new TypeError(`R10_MODE_INVALID:${String(report.mode)}`);
+	}
 	const zoneCount = writers / R10_WRITERS;
 	if (zoneCount > 1 && report.mode === "single") {
 		throw new TypeError(`R10_SINGLE_MODE_WRITERS_UNSUPPORTED:${String(writers)}`);
@@ -189,7 +192,11 @@ export function evaluateR10Report(report) {
 	if (zoneCount > 1 && topology !== "multi-zone-sharded") {
 		throw new TypeError(`R10_TOPOLOGY_WRITER_MISMATCH:${String(topology)}:zones=${String(zoneCount)}`);
 	}
-	if (zoneCount === 1 && topology === "multi-zone-sharded") {
+	if (
+		zoneCount === 1 &&
+		topology !== "single-room-single-process" &&
+		topology !== "single-room-sharded"
+	) {
 		throw new TypeError(`R10_TOPOLOGY_WRITER_MISMATCH:${String(topology)}:zones=1`);
 	}
 	if (zoneCount === 1 && report.mode === "single" && topology !== "single-room-single-process") {
