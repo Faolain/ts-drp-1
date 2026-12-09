@@ -1567,6 +1567,8 @@ async function startRelayHub(relayHost, relayPort, expectedShards) {
 		readyResolve = resolvePromise;
 		readyReject = rejectPromise;
 	});
+	// Prevent unhandledRejection if failAll() fires before the caller reaches `await hub.allConnected`.
+	allConnected.catch(() => undefined);
 
 	const checkReady = () => {
 		if (creatorSocket !== undefined && shardSockets.size === expectedShards) {

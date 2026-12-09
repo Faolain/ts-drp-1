@@ -18634,6 +18634,7 @@
 					"main": "wanChaos256wConvergence",
 					"tests": [
 						"testWanLossReorderSvRecovery",
+						"testOrdinaryPostHealDeliveryConvergence",
 						"testAsymmetricPartitionBftFailoverAndCatchup",
 						"testEphemeralReorderDuplicateAndEpochRollover",
 						"test256WriterProofCapBounded"

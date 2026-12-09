@@ -288,16 +288,18 @@ module wanChaos256wConvergence {
     // or a previously undelivered earlier op arrives after a numerically greater op was already delivered.
     val isInFlightReorder = wanInFlightOps.exists(earlier => earlier < op and not(minorityOps.contains(earlier)))
     val isLateUndeliveredReorder = not(minorityOps.contains(op)) and minorityOps.exists(later => later > op)
+    val nextMinorityOps = minorityOps.union(Set(op))
+    val nextDroppedOps = wanDroppedOps.exclude(Set(op))
     all {
       majorityOps' = majorityOps,
-      minorityOps' = minorityOps.union(Set(op)),
+      minorityOps' = nextMinorityOps,
       // If duplicated on wire, keep in flight so a subsequent duplicate delivery can be observed.
       wanInFlightOps' = (if (duplicateOnWire) wanInFlightOps else wanInFlightOps.exclude(Set(op))),
-      wanDroppedOps' = wanDroppedOps.exclude(Set(op)),
+      wanDroppedOps' = nextDroppedOps,
       wanPartitioned' = wanPartitioned,
       wanLastDelayMs' = wanLastDelayMs,
-      svRequested' = svRequested,
-      convergenceClaimed' = convergenceClaimed,
+      svRequested' = (if (nextMinorityOps == majorityOps and nextDroppedOps == Set()) false else svRequested),
+      convergenceClaimed' = (convergenceClaimed or (nextMinorityOps == majorityOps and nextDroppedOps == Set())),
       everWanReordered' = (everWanReordered or isInFlightReorder or isLateUndeliveredReorder),
       everWanDuplicated' = (everWanDuplicated or minorityOps.contains(op)),
       everEphReordered' = everEphReordered,
@@ -985,6 +987,29 @@ module wanChaos256wConvergence {
         assert(ephFrameEpoch.get(2) == 1),
         assert(not(ephAcceptedSeqs.contains(3))),
         assert(ephReceiverMaxSeq == 2),
+        unchangedWanSv,
+        unchangedBft,
+        unchangedEph,
+        unchangedProof,
+        unchangedAudit,
+        unchangedWitnesses,
+      })
+
+  run testOrdinaryPostHealDeliveryConvergence =
+    init
+      .then(actStartWanPartition)
+      .then(actIssueWanOp(1, 100))
+      .then(actIssueWanOp(2, 150))
+      .then(actHealWanPartition)
+      // Ordinary post-heal delivery (with reordering) closes the gap without needing SV v2 catch-up.
+      .then(actWanDeliverOp(2, false))
+      .then(actWanDeliverOp(1, false))
+      .then(all {
+        assert(invWanConvergenceAfterHeal),
+        assert(convergenceClaimed),
+        assert(everWanReordered),
+        assert(minorityOps == Set(1, 2)),
+        assert(wanDroppedOps == Set()),
         unchangedWanSv,
         unchangedBft,
         unchangedEph,
