@@ -18193,6 +18193,439 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/storage-browser/formal/browser-opfs-sqlite-strict.qnt",
+			"modules": [
+				{
+					"main": "browserOpfsSqliteStrict",
+					"step": "step",
+					"tests": [
+						"opfsAtomicCommitTest",
+						"workerCrashRollbackAndHandoverTest",
+						"idbFallbackPreservedTest",
+						"dualWorkerHandleViolatesTest",
+						"unflushedCommitViolatesTest",
+						"splitBrainBackendViolatesTest",
+						"halfStagedCrashViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"reachedOpfsAtomicCommit",
+								"reachedWorkerCrashRollback",
+								"reachedSecondWorkerRefused",
+								"reachedIdbFallbackPreserved"
+							],
+							"samples": 2000,
+							"maxSteps": 32,
+							"claim": "rows 519-524: DedicatedWorker opfs-sahpool SQLite-WASM enforces OS-level single-writer exclusivity (G12), single-commit BEGIN IMMEDIATE + synchronous SyncAccessHandle.flush() crash-atomicity (G1/G14/G15), and zero split-brain backend selection between idb-strict and opfs-sqlite-strict"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepDualWorkerHandleMutant",
+							"invariants": [
+								"invExclusiveSahpoolLock"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnflushedCommitMutant",
+							"invariants": [
+								"invStrictFlushDurability"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSplitBrainBackendMutant",
+							"invariants": [
+								"invNoSplitBrainBackend"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepHalfStagedCrashMutant",
+							"invariants": [
+								"invAtomicSingleCommit"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepDualWorkerHandleMutant",
+							"invariants": [
+								"invExclusiveSahpoolLock"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnflushedCommitMutant",
+							"invariants": [
+								"invStrictFlushDurability"
+							],
+							"maxSteps": 7,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSplitBrainBackendMutant",
+							"invariants": [
+								"invNoSplitBrainBackend"
+							],
+							"maxSteps": 4,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepHalfStagedCrashMutant",
+							"invariants": [
+								"invAtomicSingleCommit"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/protocol-v3/formal/binary-acl-v4-and-columnar-snapshot-v2.qnt",
+			"modules": [
+				{
+					"main": "binaryAclV4AndColumnarSnapshotV2",
+					"step": "step",
+					"tests": [
+						"soundLifecycle256WritersTest",
+						"midEpochSwitchMutantTest",
+						"roleEscalationMutantTest",
+						"oobAclIndexMutantTest",
+						"zipBombMutantTest",
+						"lossySnapshotMutantTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"witnessAclV4ActivatedAnd256Writers",
+								"witnessCompactFrontierVerified",
+								"witnessColumnarSnapshotV2VerifiedAndZipBombRejected"
+							],
+							"samples": 2000,
+							"maxSteps": 24,
+							"claim": "row 525: Wave 3 Rank 11 Binary-Digest ACL v4 + Compact ACL-Indexed Frontiers + Columnar Snapshot Payload v2 preserves exact v3/v4 authorization bijection, SB9 epoch-boundary activation gate, ACL-digest-bound frontier exactness, bounded deflate-raw decompression, bit-exact snapshot integrity, and 64/128/256-writer proof-cap headroom"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepMidEpochSwitchMutant",
+							"invariants": [
+								"invEpochBoundaryActivation"
+							],
+							"samples": 1000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepRoleEscalationMutant",
+							"invariants": [
+								"invAclAuthEquivalence"
+							],
+							"samples": 1000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepOobAclIndexMutant",
+							"invariants": [
+								"invCompactFrontierExactness"
+							],
+							"samples": 1000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepZipBombMutant",
+							"invariants": [
+								"invBoundedSnapshotDecompression"
+							],
+							"samples": 1000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepLossySnapshotMutant",
+							"invariants": [
+								"invSnapshotBitExactIntegrity"
+							],
+							"samples": 1000,
+							"maxSteps": 20
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepMidEpochSwitchMutant",
+							"invariants": [
+								"invEpochBoundaryActivation"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepRoleEscalationMutant",
+							"invariants": [
+								"invAclAuthEquivalence"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepOobAclIndexMutant",
+							"invariants": [
+								"invCompactFrontierExactness"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepZipBombMutant",
+							"invariants": [
+								"invBoundedSnapshotDecompression"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepLossySnapshotMutant",
+							"invariants": [
+								"invSnapshotBitExactIntegrity"
+							],
+							"maxSteps": 5,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
+		},
+		{
+			"file": "packages/blueprints/formal/richtext-yata-peritext-epoch.qnt",
+			"modules": [
+				{
+					"main": "richtextYataPeritextEpoch",
+					"step": "step",
+					"tests": [
+						"concurrentYataDifferentDeliveryOrdersConvergeTest",
+						"epochCompactionZeroTombstonesAndPeritextMarkTest",
+						"displacedEditRebaseAcrossEpochCutConvergesTest",
+						"mutantNonCommutativeTieBreakViolatesTest",
+						"mutantRetainTombstoneOnCompactViolatesTest",
+						"mutantInvalidMarkBoundsViolatesTest",
+						"mutantNonDeterministicRebaseViolatesTest",
+						"mutantDropMarkOnCompactViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"witnessConcurrentYataConverged",
+								"witnessZeroTombstoneCompaction",
+								"witnessCompactedPeritextMark",
+								"witnessDisplacedRebaseConverged"
+							],
+							"samples": 5000,
+							"maxSteps": 35
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNonCommutativeTieBreakMutant",
+							"invariants": [
+								"invStrongEventualConsistency"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepRetainTombstoneOnCompactMutant",
+							"invariants": [
+								"invZeroTombstonesAfterCompaction"
+							],
+							"samples": 2000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepInvalidMarkBoundsMutant",
+							"invariants": [
+								"invPeritextMarkBoundsValid"
+							],
+							"samples": 2000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNonDeterministicRebaseMutant",
+							"invariants": [
+								"invDisplacedRebaseConvergent"
+							],
+							"samples": 2000,
+							"maxSteps": 35
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepDropMarkOnCompactMutant",
+							"invariants": [
+								"invZeroTombstonesAfterCompaction"
+							],
+							"samples": 2000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepNonCommutativeTieBreakMutant",
+							"invariants": [
+								"invStrongEventualConsistency"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepRetainTombstoneOnCompactMutant",
+							"invariants": [
+								"invZeroTombstonesAfterCompaction"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepInvalidMarkBoundsMutant",
+							"invariants": [
+								"invPeritextMarkBoundsValid"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepNonDeterministicRebaseMutant",
+							"invariants": [
+								"invDisplacedRebaseConvergent"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepDropMarkOnCompactMutant",
+							"invariants": [
+								"invZeroTombstonesAfterCompaction"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }

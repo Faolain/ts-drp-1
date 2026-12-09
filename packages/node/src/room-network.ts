@@ -40,6 +40,7 @@ import {
 	encodeAuthorSvDeltaBatch,
 } from "./internal/author-sequence-vector.js";
 
+const HISTORY_CONTROL_PREFIX = "/ts-drp/room-history/1/";
 const HISTORY_TOPIC_DOMAIN = new TextEncoder().encode("ts-drp-room-history-request-v1\u0000");
 const HISTORY_REQUEST = new TextEncoder().encode("ts-drp-room-history-request-v1");
 // SB9 (Owner #35, row 144): advisory room-level capability advertisement on controlId.
@@ -376,6 +377,10 @@ interface RoomRegistration {
 	/** SB9: local author identity advertised for authorSequenceBlocks support, and peer-advertised authors. */
 	advertisedAuthor: string | undefined;
 	readonly sequenceBlocksSupportedAuthors: Set<string>;
+	readonly capabilityAdvertisedPeers: Set<string>;
+	readonly capabilityAdvertInflightPeers: Map<string, symbol>;
+	readonly svV2AdvertisedPeers: Set<string>;
+	readonly svV2AdvertInflightPeers: Map<string, symbol>;
 	/** Phase 7a: optional bounded archive manifest/segment responder backed by local archive custody. */
 	archiveHandler: ArchiveSegmentWireHandler | undefined;
 	readonly archiveControllers: Set<AbortController>;
@@ -476,6 +481,10 @@ export class NodeRoomNetworkAdapter {
 					this.#summaryPeers.delete(peerId);
 					for (const registration of this.#byObjectId.values()) {
 						registration.svV2Peers.delete(peerId);
+						registration.capabilityAdvertisedPeers.delete(peerId);
+						registration.capabilityAdvertInflightPeers.delete(peerId);
+						registration.svV2AdvertisedPeers.delete(peerId);
+						registration.svV2AdvertInflightPeers.delete(peerId);
 						registration.svLastProgressKey.delete(peerId);
 						registration.svPendingRequests.delete(peerId);
 						registration.svDeltaOverflowRetries.delete(peerId);
@@ -646,6 +655,10 @@ export class NodeRoomNetworkAdapter {
 		registration.archiveHandler = undefined;
 		registration.svSync = undefined;
 		registration.svV2Peers.clear();
+		registration.capabilityAdvertisedPeers.clear();
+		registration.capabilityAdvertInflightPeers.clear();
+		registration.svV2AdvertisedPeers.clear();
+		registration.svV2AdvertInflightPeers.clear();
 		registration.svLastProgressKey.clear();
 		registration.svInflightPeers.clear();
 		registration.svPendingRequests.clear();
@@ -785,6 +798,10 @@ export class NodeRoomNetworkAdapter {
 			selectionSendTail: Promise.resolve(),
 			advertisedAuthor: undefined,
 			sequenceBlocksSupportedAuthors: new Set(),
+			capabilityAdvertisedPeers: new Set(),
+			capabilityAdvertInflightPeers: new Map(),
+			svV2AdvertisedPeers: new Set(),
+			svV2AdvertInflightPeers: new Map(),
 			archiveHandler: undefined,
 			archiveControllers: new Set(),
 			archiveJobs: new Set(),
@@ -796,10 +813,11 @@ export class NodeRoomNetworkAdapter {
 			this.#networkNode.subscribe(registration.controlId);
 			const subscribePeerConnections = this.#networkNode.subscribeToPeerConnections;
 			if (typeof subscribePeerConnections === "function") {
-				registration.unsubscribePeerConnections = subscribePeerConnections.call(this.#networkNode, () => {
+				registration.unsubscribePeerConnections = subscribePeerConnections.call(this.#networkNode, (peerId) => {
+					const target = typeof peerId === "string" && peerId.length > 0 ? peerId : undefined;
 					void this.#request(registration);
-					this.#sendCapabilityAdvertisement(registration);
-					this.#sendSvV2CapabilityAdvertisement(registration);
+					this.#sendCapabilityAdvertisement(registration, target, false, true);
+					this.#sendSvV2CapabilityAdvertisement(registration, target, false, true);
 				});
 			}
 		} catch (error) {
@@ -932,7 +950,12 @@ export class NodeRoomNetworkAdapter {
 		}
 		if (message.type !== MessageType.MESSAGE_TYPE_CUSTOM) return false;
 		const registration = this.#byControlId.get(message.objectId);
-		if (registration === undefined || registration.closed) return false;
+		if (registration === undefined || registration.closed) {
+			// `/ts-drp/room-history/1/<digest>` is exclusively owned by NodeRoomNetworkAdapter.
+			// No MessageQueueManager queue ever exists for room control topics, so consume late,
+			// pre-join, or relay-directed control frames instead of throwing `Queue ... not found`.
+			return message.objectId.startsWith(HISTORY_CONTROL_PREFIX);
+		}
 		if (startsWithBytes(message.data, CAPABILITY_ADVERT_PREFIX)) {
 			this.#handleCapabilityAdvertisement(registration, message);
 			return true;
@@ -980,7 +1003,12 @@ export class NodeRoomNetworkAdapter {
 		return true;
 	}
 
-	#sendCapabilityAdvertisement(registration: RoomRegistration): void {
+	#sendCapabilityAdvertisement(
+		registration: RoomRegistration,
+		targetPeerId?: string,
+		force = false,
+		includeConnectedOutstanding = false
+	): void {
 		if (registration.closed || registration.advertisedAuthor === undefined) return;
 		const payload = concatBytes(
 			CAPABILITY_ADVERT_PREFIX,
@@ -992,9 +1020,44 @@ export class NodeRoomNetworkAdapter {
 			sender: this.#networkNode.peerId,
 			type: MessageType.MESSAGE_TYPE_CUSTOM,
 		});
-		const peers = this.#networkNode.getAllPeers().filter((peer) => peer !== this.#networkNode.peerId);
-		for (const peer of peers) {
-			void this.#networkNode.sendMessage(peer, message).catch(() => undefined);
+		const peerSet = new Set<string>();
+		if (targetPeerId !== undefined) peerSet.add(targetPeerId);
+		if (targetPeerId === undefined || includeConnectedOutstanding) {
+			for (const peer of this.#networkNode.getAllPeers()) {
+				if (peer !== this.#networkNode.peerId) peerSet.add(peer);
+			}
+		}
+		for (const peer of peerSet) {
+			if (peer === this.#networkNode.peerId) continue;
+			if (
+				this.#summaryPeersScoped &&
+				!force &&
+				(registration.capabilityAdvertisedPeers.has(peer) || registration.capabilityAdvertInflightPeers.has(peer))
+			) {
+				continue;
+			}
+			const attemptToken = Symbol("capability-advert-attempt");
+			if (this.#summaryPeersScoped) {
+				registration.capabilityAdvertInflightPeers.set(peer, attemptToken);
+			}
+			void this.#networkNode
+				.sendMessage(peer, message)
+				.then(() => {
+					if (
+						this.#summaryPeersScoped &&
+						!registration.closed &&
+						registration.capabilityAdvertInflightPeers.get(peer) === attemptToken &&
+						registration.capabilityAdvertisedPeers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS
+					) {
+						registration.capabilityAdvertisedPeers.add(peer);
+					}
+				})
+				.catch(() => undefined)
+				.finally(() => {
+					if (registration.capabilityAdvertInflightPeers.get(peer) === attemptToken) {
+						registration.capabilityAdvertInflightPeers.delete(peer);
+					}
+				});
 		}
 	}
 
@@ -2058,7 +2121,12 @@ export class NodeRoomNetworkAdapter {
 	 * @param peerId - The peer it goes to.
 	 * @returns The request message.
 	 */
-	#sendSvV2CapabilityAdvertisement(registration: RoomRegistration, targetPeerId?: string): void {
+	#sendSvV2CapabilityAdvertisement(
+		registration: RoomRegistration,
+		targetPeerId?: string,
+		force = false,
+		includeConnectedOutstanding = false
+	): void {
 		if (registration.closed || registration.svSync === undefined || !this.#summaryPeersScoped) return;
 		const payload = concatBytes(AUTHOR_SV_V2_CAPABILITY_PREFIX, Uint8Array.of(AUTHOR_SV_V2_VERSION));
 		const message = Message.create({
@@ -2067,13 +2135,37 @@ export class NodeRoomNetworkAdapter {
 			sender: this.#networkNode.peerId,
 			type: MessageType.MESSAGE_TYPE_CUSTOM,
 		});
-		const peers =
-			targetPeerId !== undefined
-				? [targetPeerId]
-				: this.#networkNode.getAllPeers().filter((peer) => peer !== this.#networkNode.peerId);
-		for (const peer of peers) {
+		const peerSet = new Set<string>();
+		if (targetPeerId !== undefined) peerSet.add(targetPeerId);
+		if (targetPeerId === undefined || includeConnectedOutstanding) {
+			for (const peer of this.#networkNode.getAllPeers()) {
+				if (peer !== this.#networkNode.peerId) peerSet.add(peer);
+			}
+		}
+		for (const peer of peerSet) {
 			if (peer === this.#networkNode.peerId) continue;
-			void this.#networkNode.sendMessage(peer, message).catch(() => undefined);
+			if (!force && (registration.svV2AdvertisedPeers.has(peer) || registration.svV2AdvertInflightPeers.has(peer))) {
+				continue;
+			}
+			const attemptToken = Symbol("sv-v2-advert-attempt");
+			registration.svV2AdvertInflightPeers.set(peer, attemptToken);
+			void this.#networkNode
+				.sendMessage(peer, message)
+				.then(() => {
+					if (
+						!registration.closed &&
+						registration.svV2AdvertInflightPeers.get(peer) === attemptToken &&
+						registration.svV2AdvertisedPeers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS
+					) {
+						registration.svV2AdvertisedPeers.add(peer);
+					}
+				})
+				.catch(() => undefined)
+				.finally(() => {
+					if (registration.svV2AdvertInflightPeers.get(peer) === attemptToken) {
+						registration.svV2AdvertInflightPeers.delete(peer);
+					}
+				});
 		}
 	}
 
@@ -2118,7 +2210,7 @@ export class NodeRoomNetworkAdapter {
 		) {
 			registration.svV2Peers.add(auth.sender);
 			if (registration.svSync !== undefined && auth.sender !== this.#networkNode.peerId) {
-				this.#sendSvV2CapabilityAdvertisement(registration, auth.sender);
+				this.#sendSvV2CapabilityAdvertisement(registration, auth.sender, true);
 			}
 		}
 	}
@@ -3013,7 +3105,7 @@ function historyRequestOf(
 }
 
 function historyControlId(objectId: string): string {
-	return `/ts-drp/room-history/1/${bytesToHex(sha256(concatBytes(HISTORY_TOPIC_DOMAIN, new TextEncoder().encode(objectId))))}`;
+	return `${HISTORY_CONTROL_PREFIX}${bytesToHex(sha256(concatBytes(HISTORY_TOPIC_DOMAIN, new TextEncoder().encode(objectId))))}`;
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {

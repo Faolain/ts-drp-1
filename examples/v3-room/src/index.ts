@@ -15,11 +15,24 @@ import {
 	createBrowserRoomDurableIssuanceStore,
 	createBrowserRoomLiveJournalStore,
 	createBrowserRoomSnapshotQuarantineStore,
+	createOpfsBrowserRoomAheDurableStore,
+	createOpfsBrowserRoomDurableIssuanceStore,
+	createOpfsBrowserRoomLiveJournalStore,
+	createOpfsBrowserRoomSnapshotQuarantineStore,
+	detectOpfsSahpoolSupport,
+	normalizeOpfsRoomDatabaseName,
 	openBrowserRoomRetirement,
 	openBrowserRoomSealEvidenceStore,
 	openBrowserRoomSealSigningStore,
 	openBrowserRoomSealVoteStore,
+	openOpfsBrowserRoomRetirement,
+	openOpfsBrowserRoomSealEvidenceStore,
+	openOpfsBrowserRoomSealSigningStore,
+	openOpfsBrowserRoomSealVoteStore,
+	opfsRoomDirectoryExists,
+	OpfsSqliteError,
 	prepareBrowserRoomDatabase,
+	prepareOpfsBrowserRoomDatabase,
 } from "@ts-drp/storage-browser/maintenance";
 import { createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
 import { openBrowserSealEvidenceStore } from "@ts-drp/storage-browser/seal-evidence";
@@ -267,11 +280,52 @@ export function createBrowserV3RoomDatabaseStorageHost(
 	});
 }
 
+export type BrowserRoomStorageBackend = "auto" | "opfs-sqlite-strict" | "idb-strict";
+
+/**
+ * OPFS SQLite-WASM (`opfs-sahpool`) strict room database host (DedicatedWorker, zero COOP/COEP).
+ * Every room owner shares ONE 24-table SQLite database backed by OS-level exclusive
+ * `FileSystemSyncAccessHandle` locks and `PRAGMA synchronous=FULL` (`SyncAccessHandle.flush()`).
+ * The host floor (`--room-head`) stays on its separate authority per G6/G24.
+ */
+export function createOpfsBrowserV3RoomDatabaseStorageHost(
+	options: Readonly<{ roomRetention?: true }> = {}
+): V3RoomStorageHost {
+	const prepared = new Map<string, Promise<void>>();
+	const room = async (name: string): Promise<string> => {
+		const databaseName = name.endsWith(ROOM_AHE_SUFFIX) ? name.slice(0, -ROOM_AHE_SUFFIX.length) : name;
+		let ready = prepared.get(databaseName);
+		if (ready === undefined) {
+			ready = prepareOpfsBrowserRoomDatabase({ databaseName }).then(() => undefined);
+			prepared.set(databaseName, ready);
+			ready.catch(() => prepared.delete(databaseName));
+		}
+		await ready;
+		return databaseName;
+	};
+	return Object.freeze({
+		openAhe: async (name: string) => createOpfsBrowserRoomAheDurableStore({ databaseName: await room(name) }),
+		openIssuance: async (name: string) =>
+			createOpfsBrowserRoomDurableIssuanceStore({ databaseName: await room(name) }),
+		openJournal: async (name: string) => createOpfsBrowserRoomLiveJournalStore({ databaseName: await room(name) }),
+		openSnapshots: async (name: string) =>
+			createOpfsBrowserRoomSnapshotQuarantineStore({ databaseName: await room(name) }),
+		openSealVote: async (name: string) => openOpfsBrowserRoomSealVoteStore({ databaseName: await room(name) }),
+		openSealEvidence: async (name: string) => openOpfsBrowserRoomSealEvidenceStore({ databaseName: await room(name) }),
+		openCreatorSigningStores: async (name: string) =>
+			openOpfsBrowserRoomSealSigningStore({ databaseName: await room(name) }),
+		openRoomRetirement: (name: string) => openOpfsBrowserRoomRetirement({ databaseName: name }),
+		openRoomHead: (databaseName: string, initialization: V3RoomHeadInitialization) =>
+			createBrowserRoomHeadAuthority({ databaseName, initialization }),
+		...(options.roomRetention === true ? { roomRetention: true as const } : {}),
+	});
+}
+
 export type CreateV3RoomSessionInput<Projection extends V3RoomProjectionAuthority = V3RoomProjectionAuthority> = Omit<
 	HostRoomInput<Projection>,
 	"storageHost"
 > &
-	Readonly<{ storageHost?: V3RoomStorageHost }>;
+	Readonly<{ storageHost?: V3RoomStorageHost; storageBackend?: BrowserRoomStorageBackend }>;
 
 // The six-database layout's per-room databases besides `name` itself (the issuance
 // database is named by the issuance primary name).
@@ -317,7 +371,11 @@ async function existingDatabases(names: readonly string[]): Promise<ReadonlyMap<
  * @returns The layout.
  */
 async function existingRoomLayout(
-	input: Pick<CreateV3RoomSessionInput, "databaseName" | "issuanceDatabaseName" | "rebaseSourceStorage">
+	input: Readonly<{
+		databaseName: string;
+		issuanceDatabaseName?: string | undefined;
+		rebaseSourceStorage?: Readonly<{ databaseName: string }> | undefined;
+	}>
 ): Promise<ExistingRoomLayout> {
 	const own = input.databaseName;
 	const source = input.rebaseSourceStorage?.databaseName;
@@ -337,24 +395,245 @@ async function existingRoomLayout(
 // room database with retention and the scheduled lull (the owner's choice, 2026-10-21).
 const NEW_ROOM_LAYOUT: Exclude<ExistingRoomLayout, "new"> = "room";
 
+function resolveRequestedStorageBackend(explicit?: BrowserRoomStorageBackend): BrowserRoomStorageBackend {
+	if (explicit !== undefined) return explicit;
+	const globalPref = Reflect.get(globalThis, "__TS_DRP_STORAGE_BACKEND__");
+	if (globalPref === "auto" || globalPref === "opfs-sqlite-strict" || globalPref === "idb-strict") {
+		return globalPref;
+	}
+	try {
+		const search = globalThis.location?.search;
+		if (typeof search === "string" && search.length > 1) {
+			const param = new URLSearchParams(search).get("storageBackend");
+			if (param === "auto" || param === "opfs-sqlite-strict" || param === "idb-strict") {
+				return param;
+			}
+		}
+	} catch {
+		// Ignore environments without location.
+	}
+	return "auto";
+}
+
+async function withRoomBackendSelectionLock<T>(
+	databaseNames: readonly string[],
+	fn: () => Promise<T>
+): Promise<T> {
+	const uniqueSorted = [...new Set(databaseNames.map((n) => normalizeOpfsRoomDatabaseName(n)))].sort();
+	const locks = globalThis.navigator?.locks;
+	if (locks === undefined || typeof locks.request !== "function") {
+		const opfsPossibleInContext =
+			detectOpfsSahpoolSupport() || typeof globalThis.navigator?.storage?.getDirectory === "function";
+		if (opfsPossibleInContext) {
+			throw new OpfsSqliteError(
+				"OPFS_UNSUPPORTED",
+				"Web Locks (navigator.locks) are required to serialize cross-context OPFS/IDB backend selection"
+			);
+		}
+		return fn();
+	}
+	if (uniqueSorted.length === 0) {
+		return fn();
+	}
+	const acquireNext = (index: number): Promise<T> => {
+		if (index >= uniqueSorted.length) return fn();
+		return locks.request(
+			`ts-drp-room-backend-select:${uniqueSorted[index]!}`,
+			{ mode: "exclusive" },
+			() => acquireNext(index + 1)
+		);
+	};
+	return acquireNext(0);
+}
+
 /**
- * Selects native IndexedDB mechanics for the browser application boundary.
- * External head freshness, application catalog and signer selection stay explicit.
- * Without an explicit `storageHost`, a room opens on the host it was created on: one in
- * the room database on the room database with retention (and the scheduled lull, unless
- * the application passes `recoveryPoolScheduledLull: false`), one in six databases on the
- * six-database host, unchanged. Nothing is migrated.
- * @param input - Existing application and host-acquired room authority.
- * @returns The shared SDK room lifecycle, with no browser-only protocol owner.
+ * Selects native browser storage mechanics (`opfs-sqlite-strict` in DedicatedWorker with
+ * `opfs-sahpool` or `idb-strict` fallback) with strict split-brain prevention
+ * (`invNoSplitBrainBackend`):
+ * - Initial backend selection and database preparation are serialized per room across
+ *   main-thread and DedicatedWorker contexts via Web Locks (`navigator.locks`) so two
+ *   contexts can never concurrently create independent IDB and OPFS databases for the same room.
+ * - An existing IndexedDB room (six-database or version-7 room DB) ALWAYS reopens on IDB.
+ * - An existing OPFS SQLite room ALWAYS reopens on OPFS SQLite (refusing fail-closed if
+ *   reopened outside a DedicatedWorker rather than silently creating an empty IDB room).
+ * - A new room uses `opfs-sqlite-strict` when explicitly requested or when `storageBackend` is
+ *   `"auto"` and `detectOpfsSahpoolSupport()` holds; otherwise it uses `idb-strict`.
  */
 export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
 	input: CreateV3RoomSessionInput<Projection>
 ): Promise<V3RoomSession<Projection>> {
 	if (input.storageHost !== undefined) return openHostRoom({ ...input, storageHost: input.storageHost });
-	const existing = await existingRoomLayout(input);
-	const layout = existing === "new" ? NEW_ROOM_LAYOUT : existing;
-	if (layout === "six-database")
+
+	const lockNames: string[] = [input.databaseName];
+	if (typeof input.issuanceDatabaseName === "string" && input.issuanceDatabaseName.length > 0) {
+		lockNames.push(input.issuanceDatabaseName);
+	}
+	if (
+		typeof input.rebaseSourceStorage?.databaseName === "string" &&
+		input.rebaseSourceStorage.databaseName.length > 0
+	) {
+		lockNames.push(input.rebaseSourceStorage.databaseName);
+	}
+
+	const selected = await withRoomBackendSelectionLock(lockNames, async () => {
+		const issuanceName =
+			typeof input.issuanceDatabaseName === "string" &&
+			input.issuanceDatabaseName.length > 0 &&
+			input.issuanceDatabaseName !== input.databaseName
+				? input.issuanceDatabaseName
+				: undefined;
+		const ownIdb = await existingRoomLayout({
+			databaseName: input.databaseName,
+		});
+		const sourceIdb =
+			input.rebaseSourceStorage?.databaseName === undefined
+				? ("new" as const)
+				: await existingRoomLayout({ databaseName: input.rebaseSourceStorage.databaseName });
+		const issuanceIdb =
+			issuanceName === undefined
+				? ("new" as const)
+				: await existingRoomLayout({ databaseName: issuanceName });
+		const ownOpfs = await opfsRoomDirectoryExists(input.databaseName);
+		const sourceOpfs =
+			input.rebaseSourceStorage?.databaseName === undefined
+				? false
+				: await opfsRoomDirectoryExists(input.rebaseSourceStorage.databaseName);
+		const issuanceOpfs = issuanceName === undefined ? false : await opfsRoomDirectoryExists(issuanceName);
+
+		// Split-brain guard: a single room cannot exist in both IndexedDB and OPFS SQLite simultaneously.
+		if (ownIdb !== "new" && ownOpfs) {
+			throw new OpfsSqliteError(
+				"OPFS_SPLIT_BRAIN",
+				`room ${input.databaseName} exists in both IndexedDB and OPFS SQLite storage`
+			);
+		}
+		if (sourceIdb !== "new" && sourceOpfs) {
+			throw new OpfsSqliteError(
+				"OPFS_SPLIT_BRAIN",
+				`rebase source ${input.rebaseSourceStorage?.databaseName ?? ""} exists in both IndexedDB and OPFS SQLite storage`
+			);
+		}
+		if (issuanceIdb !== "new" && issuanceOpfs) {
+			throw new OpfsSqliteError(
+				"OPFS_SPLIT_BRAIN",
+				`issuance database ${issuanceName ?? ""} exists in both IndexedDB and OPFS SQLite storage`
+			);
+		}
+		// Split-brain guard: rebasing or pairing an OPFS room with an IndexedDB room/issuance store is incompatible.
+		const anyOpfs = ownOpfs || sourceOpfs || issuanceOpfs;
+		const anyIdb = ownIdb !== "new" || sourceIdb !== "new" || issuanceIdb !== "new";
+		if (anyOpfs && anyIdb) {
+			throw new OpfsSqliteError(
+				"OPFS_BACKEND_MISMATCH",
+				"cannot combine incompatible IndexedDB and OPFS SQLite room, rebase, or issuance backends"
+			);
+		}
+
+		// Split-brain guard: existing IndexedDB rooms never silently switch to OPFS.
+		if (ownIdb === "six-database") {
+			if (issuanceName !== undefined && issuanceIdb === "new" && typeof globalThis.indexedDB !== "undefined") {
+				const issuanceMarker = await createBrowserDurableIssuanceStore({
+					primaryDatabaseName: issuanceName,
+				});
+				await issuanceMarker.close();
+			}
+			return { kind: "six-database" as const };
+		}
+		if (ownIdb === "new" && !ownOpfs && (sourceIdb === "six-database" || issuanceIdb === "six-database")) {
+			// Persist the inherited six-database layout markers before releasing the selection lock
+			// so a concurrent open without rebaseSourceStorage/issuanceDatabaseName cannot create a split-brain OPFS room.
+			if (typeof globalThis.indexedDB !== "undefined") {
+				const markerStore = await createBrowserAheDurableStore({
+					databaseName: `${input.databaseName}${ROOM_AHE_SUFFIX}`,
+				});
+				await markerStore.close();
+				if (issuanceName !== undefined && issuanceIdb === "new") {
+					const issuanceMarker = await createBrowserDurableIssuanceStore({
+						primaryDatabaseName: issuanceName,
+					});
+					await issuanceMarker.close();
+				}
+			}
+			return { kind: "six-database" as const };
+		}
+		if (ownIdb === "room") {
+			if (issuanceName !== undefined && issuanceIdb === "new" && typeof globalThis.indexedDB !== "undefined") {
+				await prepareBrowserRoomDatabase({ databaseName: issuanceName });
+			}
+			return { kind: "idb-room" as const };
+		}
+		if (sourceIdb === "room" || issuanceIdb === "room") {
+			if (typeof globalThis.indexedDB !== "undefined") {
+				await prepareBrowserRoomDatabase({ databaseName: input.databaseName });
+				if (issuanceName !== undefined && issuanceIdb === "new") {
+					await prepareBrowserRoomDatabase({ databaseName: issuanceName });
+				}
+			}
+			return { kind: "idb-room" as const };
+		}
+
+		const opfsSupported = detectOpfsSahpoolSupport();
+		// Split-brain guard: existing OPFS SQLite room never silently falls back to an empty IDB DB.
+		if (anyOpfs) {
+			if (!opfsSupported) {
+				throw new OpfsSqliteError(
+					"OPFS_UNSUPPORTED",
+					"room exists in OPFS SQLite storage and cannot be opened outside a DedicatedWorker"
+				);
+			}
+			if (!ownOpfs) {
+				await prepareOpfsBrowserRoomDatabase({ databaseName: input.databaseName });
+			}
+			if (issuanceName !== undefined && !issuanceOpfs) {
+				await prepareOpfsBrowserRoomDatabase({ databaseName: issuanceName });
+			}
+			return { kind: "opfs-room" as const };
+		}
+
+		const requested = resolveRequestedStorageBackend(input.storageBackend);
+		if (requested === "opfs-sqlite-strict") {
+			if (!opfsSupported) {
+				throw new OpfsSqliteError(
+					"OPFS_UNSUPPORTED",
+					"opfs-sqlite-strict storage backend requested but OPFS SyncAccessHandle is unavailable"
+				);
+			}
+			await prepareOpfsBrowserRoomDatabase({ databaseName: input.databaseName });
+			if (issuanceName !== undefined) {
+				await prepareOpfsBrowserRoomDatabase({ databaseName: issuanceName });
+			}
+			return { kind: "opfs-room" as const };
+		}
+
+		if (requested === "auto" && opfsSupported) {
+			await prepareOpfsBrowserRoomDatabase({ databaseName: input.databaseName });
+			if (issuanceName !== undefined) {
+				await prepareOpfsBrowserRoomDatabase({ databaseName: issuanceName });
+			}
+			return { kind: "opfs-room" as const };
+		}
+
+		const layout = NEW_ROOM_LAYOUT;
+		void layout;
+		if (typeof globalThis.indexedDB !== "undefined") {
+			await prepareBrowserRoomDatabase({ databaseName: input.databaseName });
+			if (issuanceName !== undefined) {
+				await prepareBrowserRoomDatabase({ databaseName: issuanceName });
+			}
+		}
+		return { kind: "idb-room" as const };
+	});
+
+	if (selected.kind === "six-database") {
 		return openHostRoom({ ...input, storageHost: createBrowserV3SixDatabaseStorageHost() });
+	}
+	if (selected.kind === "opfs-room") {
+		return openHostRoom({
+			...input,
+			storageHost: createOpfsBrowserV3RoomDatabaseStorageHost({ roomRetention: true }),
+			recoveryPoolScheduledLull: input.recoveryPoolScheduledLull ?? true,
+		});
+	}
 	return openHostRoom({
 		...input,
 		storageHost: createBrowserV3RoomDatabaseStorageHost({ roomRetention: true }),

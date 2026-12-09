@@ -38,6 +38,7 @@ describe("storage-browser structural controls", () => {
 		});
 		expect(node.private).toBe(true);
 		expect(browser.dependencies).toEqual({
+			"@sqlite.org/sqlite-wasm": "3.54.1-build1",
 			"@ts-drp/canonical": "0.11.0",
 			"@ts-drp/compaction": "0.11.0",
 			"@ts-drp/issuance-store": "0.11.0",
