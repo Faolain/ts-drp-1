@@ -496,17 +496,28 @@ interface ValidatedIssuedRowCacheEntry {
 	readonly row: NativeIssuedRow;
 }
 
+interface ValidatedIssuedRowCache {
+	readonly entries: Map<string, ValidatedIssuedRowCacheEntry>;
+	bytes: number;
+}
+
 const ISSUED_ROW_CACHE_MAX_ENTRIES = 4_096;
+const ISSUED_ROW_CACHE_MAX_BYTES = 2_097_152;
 
-const sessionIssuedRowCaches = new WeakMap<SqliteSyncDb, Map<string, ValidatedIssuedRowCacheEntry>>();
+const sessionIssuedRowCaches = new WeakMap<SqliteSyncDb, ValidatedIssuedRowCache>();
 
-function getSessionIssuedRowCache(db: SqliteSyncDb): Map<string, ValidatedIssuedRowCacheEntry> {
+function getSessionIssuedRowCache(db: SqliteSyncDb): ValidatedIssuedRowCache {
 	let cache = sessionIssuedRowCaches.get(db);
 	if (cache === undefined) {
-		cache = new Map<string, ValidatedIssuedRowCacheEntry>();
+		cache = { entries: new Map<string, ValidatedIssuedRowCacheEntry>(), bytes: 0 };
 		sessionIssuedRowCaches.set(db, cache);
 	}
 	return cache;
+}
+
+function clearSessionIssuedRowCache(cache: ValidatedIssuedRowCache): void {
+	cache.entries.clear();
+	cache.bytes = 0;
 }
 
 function cloneIssuanceRetirementRows(rows: IssuanceRetirementRows): IssuanceRetirementRows {
@@ -569,7 +580,7 @@ function cloneIssuanceRetirementRows(rows: IssuanceRetirementRows): IssuanceReti
 	});
 }
 
-function copyIssuedRow(raw: unknown, cache?: Map<string, ValidatedIssuedRowCacheEntry>): NativeIssuedRow | undefined {
+function copyIssuedRow(raw: unknown, cache?: ValidatedIssuedRowCache): NativeIssuedRow | undefined {
 	if (typeof raw !== "object" || raw === null) return undefined;
 	const objectId = Reflect.get(raw, "object_id");
 	const author = Reflect.get(raw, "author");
@@ -584,14 +595,14 @@ function copyIssuedRow(raw: unknown, cache?: Map<string, ValidatedIssuedRowCache
 	) {
 		return undefined;
 	}
+	const cacheKey = JSON.stringify([objectId, author, authorSequence]);
 	if (
 		cache !== undefined &&
 		rawPreimage instanceof Uint8Array &&
 		rawDigest instanceof Uint8Array &&
 		rawSignature instanceof Uint8Array
 	) {
-		const key = JSON.stringify([objectId, author, authorSequence]);
-		const cached = cache.get(key);
+		const cached = cache.entries.get(cacheKey);
 		if (
 			cached !== undefined &&
 			bytesEqual(cached.preimage, rawPreimage) &&
@@ -621,15 +632,23 @@ function copyIssuedRow(raw: unknown, cache?: Map<string, ValidatedIssuedRowCache
 		signature,
 	});
 	if (cache !== undefined) {
-		if (cache.size >= ISSUED_ROW_CACHE_MAX_ENTRIES) {
-			cache.clear();
+		const rowBytes = canonicalPreimageBytes.byteLength + digest.byteLength + signature.byteLength + 128;
+		if (rowBytes <= ISSUED_ROW_CACHE_MAX_BYTES) {
+			const prev = cache.entries.get(cacheKey);
+			if (prev !== undefined) {
+				cache.bytes = Math.max(0, cache.bytes - (prev.preimage.byteLength + prev.digest.byteLength + prev.signature.byteLength + 128));
+			}
+			if (cache.entries.size >= ISSUED_ROW_CACHE_MAX_ENTRIES || cache.bytes + rowBytes > ISSUED_ROW_CACHE_MAX_BYTES) {
+				clearSessionIssuedRowCache(cache);
+			}
+			cache.entries.set(cacheKey, {
+				preimage: canonicalPreimageBytes,
+				digest,
+				signature,
+				row,
+			});
+			cache.bytes += rowBytes;
 		}
-		cache.set(JSON.stringify([objectId, author, authorSequence]), {
-			preimage: canonicalPreimageBytes,
-			digest,
-			signature,
-			row,
-		});
 	}
 	return row;
 }
@@ -803,7 +822,7 @@ function readRetirementRowsInTx(
 	objectId: string,
 	limits?: Readonly<{ readonly maxRows: number; readonly maxBytes: number }>,
 	cacheOptions?: Readonly<{
-		readonly issuedCache?: Map<string, ValidatedIssuedRowCacheEntry>;
+		readonly issuedCache?: ValidatedIssuedRowCache;
 		readonly getCachedPlan?: (scope: DurableIssueScope) => SettlementPlan | null | undefined;
 		readonly statsOut?: { rowCount: number; approxBytes: number };
 	}>
@@ -1724,6 +1743,16 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			`UPDATE ${t.outbox} SET publish_state='published' WHERE object_id=? AND author=? AND author_sequence=? AND digest=? AND publish_state='pending'`
 		);
 		for (const [, mark] of snapshot) {
+			// Preserve settlement expiry/publication exclusivity even when another facade recorded
+			// an authenticated expiry before this buffered mark was flushed.
+			const plan = readSettlementPlanCachedInTx(db, { objectId: mark.objectId, author: mark.author });
+			if (plan !== null) {
+				try {
+					assertSettlementExpiryPublicationExclusive(plan, mark.authorSequence);
+				} catch {
+					continue;
+				}
+			}
 			const res = stmt.run(mark.objectId, mark.author, mark.authorSequence, mark.digest);
 			if (res.changes > 0) {
 				count += res.changes;
@@ -3286,6 +3315,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				input.scope.author,
 				input.throughAuthorSequence
 			);
+			session.onWriteCommit(() => {
+				clearSessionIssuedRowCache(issuedRowCache);
+			});
 
 			if (lineage.present) {
 				db.prepare(`UPDATE ${t.lineages} SET pruned_through_author_sequence=? WHERE object_id=? AND author=?`).run(
@@ -3888,7 +3920,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					closed = true;
 					activeBlocks.clear();
 					pendingPublishedMarks.clear();
-					issuedRowCache.clear();
+					clearSessionIssuedRowCache(issuedRowCache);
 					readIssuedCache.clear();
 					readIssuedCacheBytes = 0;
 					readOutboxPageCache.clear();

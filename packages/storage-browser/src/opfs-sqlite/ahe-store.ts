@@ -1278,7 +1278,28 @@ export async function createOpfsBrowserRoomAheDurableStore(
 	};
 
 	let readCommandCacheRev = -1;
+	let readCommandCacheBytes = 0;
+	const AHE_CACHE_MAX_ENTRY_BYTES = 262_144;
+	const AHE_CACHE_MAX_TOTAL_BYTES = 1_048_576;
 	const readCommandCache = new Map<string, StoreResult<unknown>>();
+	const estimateAheValueBytes = (value: unknown): number => {
+		if (value === null || value === undefined) return 32;
+		if (value instanceof Uint8Array) return value.byteLength + 64;
+		if (typeof value === "string") return value.length * 2 + 32;
+		if (Array.isArray(value)) {
+			let sum = 64;
+			for (const item of value) sum += estimateAheValueBytes(item);
+			return sum;
+		}
+		if (typeof value === "object") {
+			let sum = 64;
+			for (const v of Object.values(value as Record<string, unknown>)) {
+				sum += estimateAheValueBytes(v);
+			}
+			return sum;
+		}
+		return 16;
+	};
 
 	const runCommand = async (raw: unknown): Promise<StoreResult<unknown>> => {
 		const prepared = prepareStorageAdapterCommand(raw);
@@ -1363,6 +1384,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			if (canCacheRead) {
 				if (readCommandCacheRev !== rev) {
 					readCommandCache.clear();
+					readCommandCacheBytes = 0;
 					readCommandCacheRev = rev;
 				}
 				if (cmd.command.kind === "readHead") {
@@ -1381,7 +1403,11 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			}
 			const res = session.runReadSync(executeInTx);
 			if (canCacheRead && cacheKey !== undefined && res.ok && session.ownerRevision("ahe") === rev && readCommandCache.size < 512) {
-				readCommandCache.set(cacheKey, cloneAheReadValue(res));
+				const entryBytes = estimateAheValueBytes(res.value);
+				if (entryBytes <= AHE_CACHE_MAX_ENTRY_BYTES && readCommandCacheBytes + entryBytes <= AHE_CACHE_MAX_TOTAL_BYTES) {
+					readCommandCache.set(cacheKey, cloneAheReadValue(res));
+					readCommandCacheBytes += entryBytes;
+				}
 			}
 			return res;
 		} catch (cause) {
@@ -1852,6 +1878,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 	};
 
 	let boundedReadCacheRev = -1;
+	let boundedReadCacheBytes = 0;
 	const boundedReadCache = new Map<string, unknown>();
 
 	const loadBoundedReadCached = (db: SqliteSyncDb, request: BoundedReadRequest): unknown => {
@@ -1861,6 +1888,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		const rev = session.ownerRevision("ahe");
 		if (rev !== boundedReadCacheRev) {
 			boundedReadCache.clear();
+			boundedReadCacheBytes = 0;
 			boundedReadCacheRev = rev;
 		}
 		let cacheKey: string | undefined;
@@ -1894,18 +1922,22 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 		const loaded = loadOpfsBoundedReadRequest(db, request);
 		if (cacheKey !== undefined && boundedReadCache.size < 512) {
-			if (request.kind === "blob" && loaded instanceof Uint8Array) {
-				boundedReadCache.set(cacheKey, new Uint8Array(loaded));
-			} else if (request.kind === "keys" && Array.isArray(loaded)) {
-				boundedReadCache.set(cacheKey, loaded.slice());
-			} else if ((request.kind === "head" || request.kind === "generation") && loaded !== null && typeof loaded === "object") {
-				const rec = loaded as { record?: unknown };
-				boundedReadCache.set(cacheKey, {
-					...rec,
-					record: rec.record instanceof Uint8Array ? new Uint8Array(rec.record) : rec.record,
-				});
-			} else {
-				boundedReadCache.set(cacheKey, loaded);
+			const entryBytes = estimateAheValueBytes(loaded);
+			if (entryBytes <= AHE_CACHE_MAX_ENTRY_BYTES && boundedReadCacheBytes + entryBytes <= AHE_CACHE_MAX_TOTAL_BYTES) {
+				if (request.kind === "blob" && loaded instanceof Uint8Array) {
+					boundedReadCache.set(cacheKey, new Uint8Array(loaded));
+				} else if (request.kind === "keys" && Array.isArray(loaded)) {
+					boundedReadCache.set(cacheKey, loaded.slice());
+				} else if ((request.kind === "head" || request.kind === "generation") && loaded !== null && typeof loaded === "object") {
+					const rec = loaded as { record?: unknown };
+					boundedReadCache.set(cacheKey, {
+						...rec,
+						record: rec.record instanceof Uint8Array ? new Uint8Array(rec.record) : rec.record,
+					});
+				} else {
+					boundedReadCache.set(cacheKey, loaded);
+				}
+				boundedReadCacheBytes += entryBytes;
 			}
 		}
 		return loaded;
@@ -2134,7 +2166,9 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			recoveryCertificates.clear();
 			aheRetirementImageCache.clear();
 			boundedReadCache.clear();
+			boundedReadCacheBytes = 0;
 			readCommandCache.clear();
+			readCommandCacheBytes = 0;
 			session.releaseRef();
 		},
 	};

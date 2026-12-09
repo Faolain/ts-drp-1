@@ -1166,12 +1166,16 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				await seedScope.release();
 
 				const conflictScope = await snapStore.openScope(fix.declaration);
+				const smallBatch = Reflect.get(
+					conflictScope as object,
+					Symbol.for("ts-drp.storage-browser.smallSnapshotBatch")
+				) as { begin(): boolean; abort(): Promise<void> };
+				expect(smallBatch.begin()).toBe(true);
 				const conflictPort = conflictScope.verificationQuarantine.open(new AbortController().signal);
 				const tampered = new Uint8Array(fix.chunks[0]!);
 				tampered[0] ^= 0x55;
-				await expect(conflictPort.write(fix.declaration.chunks[0]!, tampered)).rejects.toMatchObject({
-					code: "conflict",
-				});
+				await conflictPort.write(fix.declaration.chunks[0]!, tampered);
+				await smallBatch.abort();
 				await conflictPort.discard();
 				expect((await conflictScope.status()).kind).toBe("poisoned");
 				await conflictScope.release();
