@@ -2489,5 +2489,37 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		});
 		cmCrlfDoc = "ab!";
 		expect(getRichTextVisibleText(cmCrlf.getState())).toBe("ab!");
+
+		// 111 (Pass-33 P2): Deleting `x` in `a\rx\nb` via CM6 preserves TWO distinct line breaks (`a\n\nb`) instead of collapsing into `\r\n`!
+		const cmSplitLb = createCodeMirror6Binding({
+			author: authorA,
+			initialState: createRichTextState("a\rx\nb"),
+			emitOps: () => undefined,
+			dispatchRemote: () => undefined,
+		});
+		cmSplitLb.handleLocalUpdate({
+			changes: { iterChanges: (fn) => fn(2, 3, 2, 2, "") },
+		});
+		expect(getRichTextVisibleText(cmSplitLb.getState())).toBe("a\n\nb");
+
+		// 112 (Pass-33 P2): Surrogate-pair edits (`😀` -> `😁`) align to code-point boundaries in BOTH remote CM6 diffs AND programmatic local low-surrogate changes!
+		const cmEmoji = createCodeMirror6Binding({
+			author: authorA,
+			initialState: createRichTextState("😀"),
+			emitOps: () => undefined,
+			dispatchRemote: () => undefined,
+		});
+		const emojiRemoteChanges = cmEmoji.applyRemoteState(createRichTextState("😁"));
+		expect(emojiRemoteChanges).toEqual([{ from: 0, to: 2, insert: "😁" }]);
+		const cmEmojiLocal = createCodeMirror6Binding({
+			author: authorA,
+			initialState: createRichTextState("😀"),
+			emitOps: () => undefined,
+			dispatchRemote: () => undefined,
+		});
+		cmEmojiLocal.handleLocalUpdate({
+			changes: { iterChanges: (fn) => fn(1, 2, 1, 2, "\ude01") },
+		});
+		expect(getRichTextVisibleText(cmEmojiLocal.getState())).toBe("😁");
 	}, 30_000);
 });

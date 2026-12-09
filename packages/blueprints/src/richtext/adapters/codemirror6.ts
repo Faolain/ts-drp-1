@@ -46,6 +46,14 @@ export interface CodeMirrorUpdateLike {
 	annotation?(key: string): unknown;
 }
 
+function isHighSurrogate(code: number): boolean {
+	return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+	return code >= 0xdc00 && code <= 0xdfff;
+}
+
 /** Normalize line endings (`\r\n` and `\r` -> `\n`) to match CodeMirror 6's internal document model. */
 function normalizeCodeMirrorText(text: string): string {
 	return text.includes("\r") ? text.replace(/\r\n|\r/g, "\n") : text;
@@ -111,12 +119,43 @@ export function codeMirrorChangeSetToRichTextOps(
 
 	changeSet.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
 		const rawInsert = typeof inserted === "string" ? inserted : inserted.toString();
-		const insertText = normalizeCodeMirrorText(rawInsert);
+		let insertText = normalizeCodeMirrorText(rawInsert);
 		const rawFromA = cmOffsetToRawOffset(rawInitialText, fromA);
 		const rawToA = cmOffsetToRawOffset(rawInitialText, toA);
-		const from = Math.max(0, rawFromA + offsetDelta);
-		const to = Math.max(from, rawToA + offsetDelta);
+		let from = Math.max(0, rawFromA + offsetDelta);
+		let to = Math.max(from, rawToA + offsetDelta);
 		if (from === to && insertText.length === 0) return;
+
+		const curText = getRichTextVisibleText(state);
+		// 1. Expand mid-surrogate replacements to whole UTF-16 code-point boundaries so programmatic partial-emoji edits succeed cleanly.
+		if (
+			from > 0 &&
+			from < curText.length &&
+			isHighSurrogate(curText.charCodeAt(from - 1)) &&
+			isLowSurrogate(curText.charCodeAt(from))
+		) {
+			from -= 1;
+			insertText = curText.charAt(from) + insertText;
+		}
+		if (
+			to > 0 &&
+			to < curText.length &&
+			isHighSurrogate(curText.charCodeAt(to - 1)) &&
+			isLowSurrogate(curText.charCodeAt(to))
+		) {
+			insertText += curText.charAt(to);
+			to += 1;
+		}
+		// 2. Prevent a local edit from juxtaposing a preceding standalone `\r` with a following `\n` (which would collapse two line breaks into CRLF!).
+		if (
+			from > 0 &&
+			curText.charCodeAt(from - 1) === 13 &&
+			((insertText.length > 0 && insertText.charCodeAt(0) === 10) ||
+				(insertText.length === 0 && to < curText.length && curText.charCodeAt(to) === 10))
+		) {
+			from -= 1;
+			insertText = "\n" + insertText;
+		}
 
 		if (from === to && insertText.length > 0) {
 			const op = buildInsertOp(state, author, seq, from, insertText);
@@ -134,7 +173,7 @@ export function codeMirrorChangeSetToRichTextOps(
 			state = applyRichTextOperation(state, op);
 			ops.push(op);
 		}
-		offsetDelta += insertText.length - (rawToA - rawFromA);
+		offsetDelta += insertText.length - (to - from);
 	});
 
 	return Object.freeze({ ops: Object.freeze(ops), nextState: state, nextSeq: seq });
@@ -186,12 +225,32 @@ export function richTextDeltaToCodeMirrorChanges(
 	while (prefix < minLen && prevText.charCodeAt(prefix) === nextText.charCodeAt(prefix)) {
 		prefix += 1;
 	}
+	// Never split a UTF-16 surrogate pair at the diff prefix boundary!
+	if (
+		prefix > 0 &&
+		((prefix < prevLen && isHighSurrogate(prevText.charCodeAt(prefix - 1)) && isLowSurrogate(prevText.charCodeAt(prefix))) ||
+			(prefix < nextLen && isHighSurrogate(nextText.charCodeAt(prefix - 1)) && isLowSurrogate(nextText.charCodeAt(prefix))))
+	) {
+		prefix -= 1;
+	}
 	let suffix = 0;
 	while (
 		suffix < minLen - prefix &&
 		prevText.charCodeAt(prevLen - 1 - suffix) === nextText.charCodeAt(nextLen - 1 - suffix)
 	) {
 		suffix += 1;
+	}
+	// Never split a UTF-16 surrogate pair at the diff suffix boundary!
+	if (
+		suffix > 0 &&
+		((prevLen - suffix > 0 &&
+			isHighSurrogate(prevText.charCodeAt(prevLen - suffix - 1)) &&
+			isLowSurrogate(prevText.charCodeAt(prevLen - suffix))) ||
+			(nextLen - suffix > 0 &&
+				isHighSurrogate(nextText.charCodeAt(nextLen - suffix - 1)) &&
+				isLowSurrogate(nextText.charCodeAt(nextLen - suffix))))
+	) {
+		suffix -= 1;
 	}
 	const from = prefix;
 	const to = prevLen - suffix;
