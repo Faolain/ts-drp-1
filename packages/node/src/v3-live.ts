@@ -20680,6 +20680,7 @@ async function issueOneVertex(
 										const maintenanceContext = maintenanceAdmission.context;
 										if (
 											canCoalesceOrdinaryIssueJournal &&
+											maintenanceAdmission.journalContext !== undefined &&
 											typeof ordinaryOpfsCoordinator.captureCreatorRoomCurrencyDigest === "function" &&
 											typeof maintenanceAdmission.captureFloorBeforeEndWrite === "function" &&
 											typeof maintenanceAdmission.reacquireAndVerifyFloor === "function"

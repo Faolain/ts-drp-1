@@ -566,7 +566,25 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 	>();
 
 	let durableSnapshotCacheRev = -1;
+	let durableSnapshotCacheBytes = 0;
+	const DURABLE_SNAPSHOT_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+	const DURABLE_SNAPSHOT_CACHE_MAX_ENTRY_BYTES = 1 * 1024 * 1024;
 	const durableSnapshotCache = new Map<string, ReturnType<typeof loadDurableSnapshot>>();
+
+	const estimateDurableSnapshotBytes = (durable: ReturnType<typeof loadDurableSnapshot>): number => {
+		let bytes =
+			256 +
+			durable.scope.exactCanonicalAnchorPreimageBytes.byteLength +
+			durable.scope.detachedAnchorSignature.byteLength +
+			durable.scope.exactCanonicalParametersCarrierBytes.byteLength;
+		for (const row of durable.rows) {
+			bytes += 128;
+			if (row.sourceKind === "received") {
+				bytes += row.exactCanonicalPreimageBytes.byteLength + row.detachedSignature.byteLength;
+			}
+		}
+		return bytes;
+	};
 
 	const readCachedJournalImageDigest = (
 		db: SqliteSyncDb,
@@ -597,6 +615,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		const rev = session.ownerRevision("journal");
 		if (rev !== durableSnapshotCacheRev) {
 			durableSnapshotCache.clear();
+			durableSnapshotCacheBytes = 0;
 			durableSnapshotCacheRev = rev;
 		}
 		const key = JSON.stringify([scope.objectId, scope.epoch, scope.anchorDigest]);
@@ -605,10 +624,18 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			return cached;
 		}
 		const durable = loadDurableSnapshot(db, scope, header);
-		if (durableSnapshotCache.size >= 16) {
-			durableSnapshotCache.clear();
+		const entryBytes = estimateDurableSnapshotBytes(durable);
+		if (entryBytes <= DURABLE_SNAPSHOT_CACHE_MAX_ENTRY_BYTES) {
+			if (
+				durableSnapshotCache.size >= 16 ||
+				durableSnapshotCacheBytes + entryBytes > DURABLE_SNAPSHOT_CACHE_MAX_BYTES
+			) {
+				durableSnapshotCache.clear();
+				durableSnapshotCacheBytes = 0;
+			}
+			durableSnapshotCache.set(key, durable);
+			durableSnapshotCacheBytes += entryBytes;
 		}
-		durableSnapshotCache.set(key, durable);
 		return durable;
 	};
 
@@ -1617,6 +1644,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			await readReservations.releaseAll();
 			retirementImageCache.clear();
 			durableSnapshotCache.clear();
+			durableSnapshotCacheBytes = 0;
 			session.releaseRef();
 		},
 	});

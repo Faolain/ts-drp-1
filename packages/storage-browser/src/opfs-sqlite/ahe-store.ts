@@ -1711,6 +1711,8 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 	};
 
+	const cloneExpectedHead = (head: ExpectedHead): ExpectedHead => Object.freeze({ ...head });
+
 	const setCachedAheRetirementImage = (
 		objectId: StorageObjectId,
 		entry: Readonly<{
@@ -1728,7 +1730,13 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		if (aheRetirementImageCache.size >= 64) {
 			aheRetirementImageCache.clear();
 		}
-		aheRetirementImageCache.set(objectId, entry);
+		aheRetirementImageCache.set(
+			objectId,
+			Object.freeze({
+				...entry,
+				head: cloneExpectedHead(entry.head),
+			})
+		);
 	};
 
 	const acquireRetirementControlWithTx = async (
@@ -1751,9 +1759,14 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				if (rec === null) return undefined;
 				const cached = tx === undefined && !session.inTransaction ? aheRetirementImageCache.get(parsed.value) : undefined;
 				if (cached !== undefined && cached.revision === session.ownerRevision("ahe")) {
-					return { control: rec.control, bytes: rec.bytes, head: cached.head, imageDigest: cached.imageDigest };
+					return {
+						control: rec.control,
+						bytes: rec.bytes,
+						head: cloneExpectedHead(cached.head),
+						imageDigest: cached.imageDigest,
+					};
 				}
-				const head = readHeadForRetirementInTx(db, parsed.value);
+				const head = cloneExpectedHead(readHeadForRetirementInTx(db, parsed.value));
 				const admitted = admitOpfsAheRetirementControl(db, parsed.value, rec.bytes);
 				if (!admitted.ok) throw { __retRefusal: admitted };
 				if (tx === undefined && !session.inTransaction) {
@@ -1768,7 +1781,12 @@ export async function createOpfsBrowserRoomAheDurableStore(
 						})
 					);
 				}
-				return { control: rec.control, bytes: rec.bytes, head, imageDigest: admitted.value.imageDigest };
+				return {
+					control: rec.control,
+					bytes: rec.bytes,
+					head: cloneExpectedHead(head),
+					imageDigest: admitted.value.imageDigest,
+				};
 			});
 			const loaded =
 				existingLoaded ??
@@ -1857,7 +1875,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				ok: true as const,
 				value: Object.freeze({
 					control: cached.control,
-					head: cached.head,
+					head: cloneExpectedHead(cached.head),
 					imageDigest: cached.imageDigest,
 					metadataBytes: cached.metadataBytes,
 				}),
@@ -1865,7 +1883,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 		const computed = session.runReadSync((db) => {
 			const rec = readOpfsAheRetirementControlRecord(db, objectId);
-			const head = readHeadForRetirementInTx(db, objectId);
+			const head = cloneExpectedHead(readHeadForRetirementInTx(db, objectId));
 			const admitted = admitOpfsAheRetirementControl(db, objectId, rec?.bytes ?? null);
 			if (!admitted.ok) return admitted;
 			return {
@@ -1887,7 +1905,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			ok: true as const,
 			value: Object.freeze({
 				control: computed.value.control,
-				head: computed.value.head,
+				head: cloneExpectedHead(computed.value.head),
 				imageDigest: computed.value.imageDigest,
 				metadataBytes: computed.value.metadataBytes,
 			}),
