@@ -18626,6 +18626,135 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/compaction/formal/bulk-wasm-accelerator-equivalence.qnt",
+			"modules": [
+				{
+					"main": "bulkWasmAcceleratorEquivalence",
+					"step": "step",
+					"tests": [
+						"soundWasmDeflateAndFallbackParityTest",
+						"soundBatchVerifyAndPoisonFallbackTest",
+						"skipNonMalleablePrecheckMutantTest",
+						"acceptOnBatchRejectMutantTest",
+						"divergentDeflateOutputMutantTest",
+						"unboundedWasmAllocMutantTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"witnessWasmDeflateBitExactAndFallback",
+								"witnessBatchVerifyAllValidAndPoisonFallback",
+								"witnessOverLimitRejected"
+							],
+							"samples": 2000,
+							"maxSteps": 24,
+							"claim": "rows 575-580: Wave 4 Rank 13 coarse-grained bulk WASM accelerator preserves bit-exact RFC 1951 deflate-raw parity with pure-TS fallback (identical chunkDigest/archiveIndexRoot), strict zip215:false non-malleable batch Ed25519 verification with mandatory per-signature fallback, and strictly bounded linear-memory scratch allocation"
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepSkipNonMalleablePrecheckMutant",
+							"invariants": [
+								"invBatchVerifyStrictSoundness"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepAcceptOnBatchRejectMutant",
+							"invariants": [
+								"invBatchVerifyStrictSoundness"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepDivergentDeflateOutputMutant",
+							"invariants": [
+								"invBitExactDeflateParity"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepUnboundedWasmAllocMutant",
+							"invariants": [
+								"invBoundedWasmScratchMemory"
+							],
+							"samples": 500,
+							"maxSteps": 16
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepSkipNonMalleablePrecheckMutant",
+							"invariants": [
+								"invBatchVerifyStrictSoundness"
+							],
+							"maxSteps": 3,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepAcceptOnBatchRejectMutant",
+							"invariants": [
+								"invBatchVerifyStrictSoundness"
+							],
+							"maxSteps": 3,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepDivergentDeflateOutputMutant",
+							"invariants": [
+								"invBitExactDeflateParity"
+							],
+							"maxSteps": 3,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepUnboundedWasmAllocMutant",
+							"invariants": [
+								"invBoundedWasmScratchMemory"
+							],
+							"maxSteps": 3,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }

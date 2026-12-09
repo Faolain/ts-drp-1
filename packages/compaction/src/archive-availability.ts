@@ -9,6 +9,10 @@ import {
 } from "./archive.js";
 import { copyExactByteCarrier } from "./exact-byte-carrier.js";
 import type { InclusionProof } from "./types.js";
+import {
+	type Ed25519BatchVerifyOptions,
+	verifyArchiveSignatureBatchStrict,
+} from "./wasm-accelerator/index.js";
 
 const DIGEST_RE = /^[0-9a-f]{64}$/u;
 const RECEIPT_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 64 });
@@ -854,6 +858,235 @@ export async function verifyArchiveAvailabilityReceipt(
 		}),
 		settlementProfile: input.settlementProfile ?? "profile-agnostic",
 	});
+}
+
+/**
+ * Verifies a batch of Phase 7b-r availability receipts fail-closed using the coarse single-call
+ * WASM Ed25519 batch verifier (`zip215: false` strictly pre-checked) with mandatory per-receipt
+ * fallback on any invalid signature.
+ * @param inputs - Candidate availability receipt verification inputs.
+ * @param options - Optional batch verification tuning (for example `minBatchSize`).
+ * @returns Per-input verification results in input order, identical to `verifyArchiveAvailabilityReceipt`.
+ */
+export async function verifyArchiveAvailabilityReceiptBatch(
+	inputs: readonly VerifyArchiveAvailabilityReceiptInput[],
+	options?: Ed25519BatchVerifyOptions
+): Promise<readonly ArchiveAvailabilityReceiptVerificationResult[]> {
+	const count = inputs.length;
+	if (count === 0) return Object.freeze([]);
+
+	const results = new Array<ArchiveAvailabilityReceiptVerificationResult | undefined>(count);
+	const pendingSigIndices: number[] = [];
+	const pendingReceipts: SignedArchiveAvailabilityReceipt[] = [];
+	const pendingProfiles: Array<ArchiveSettlementProfile | "profile-agnostic"> = [];
+	const batchItems: Array<Readonly<{ signature: Uint8Array; message: Uint8Array; publicKey: Uint8Array }>> = [];
+
+	// Phase 1: Validate all structural, canonical, room/root/range, mirror authorization, TTL,
+	// and strict `zip215: false` Ed25519 byte pre-checks BEFORE batch signature verification.
+	for (let i = 0; i < count; i++) {
+		const input = inputs[i]!;
+		if (
+			!isPlainRecord(input) ||
+			!isNonEmptyId(input.expectedRoomId) ||
+			!isDigest(input.expectedArchiveRootDigest) ||
+			!isSafeInt(input.nowMs, 0) ||
+			!(input.authorizedMirrors instanceof Map)
+		) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_MALFORMED",
+				detail: "invalid verification input parameters",
+			});
+			continue;
+		}
+		const raw = input.receipt;
+		if (!isPlainRecord(raw) || raw.profileId !== ARCHIVE_AVAILABILITY_RECEIPT_PROFILE_ID) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_MALFORMED",
+				detail: "receipt envelope or profileId is invalid",
+			});
+			continue;
+		}
+		let exactCanonicalPayloadBytes: Uint8Array;
+		let signature: Uint8Array;
+		let mirrorPublicKey: Uint8Array;
+		try {
+			exactCanonicalPayloadBytes = copyExactByteCarrier(raw.exactCanonicalPayloadBytes, "receipt payload bytes", {
+				maxBytes: RECEIPT_LIMITS.maxBytes,
+			});
+			signature = copyExactByteCarrier(raw.signature, "receipt signature", { maxBytes: 64 });
+			mirrorPublicKey = copyExactByteCarrier(raw.mirrorPublicKey, "receipt public key", { maxBytes: 32 });
+		} catch {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_MALFORMED",
+				detail: "receipt byte carriers are malformed",
+			});
+			continue;
+		}
+		if (signature.byteLength !== 64 || mirrorPublicKey.byteLength !== 32) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_MALFORMED",
+				detail: "receipt signature or public key has invalid byte length",
+			});
+			continue;
+		}
+		const declaredPayload = captureReceiptPayload(raw.payload);
+		if (declaredPayload === null) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_MALFORMED",
+				detail: "receipt payload fields are invalid",
+			});
+			continue;
+		}
+		let decodedPayload: ArchiveAvailabilityReceiptPayload | null;
+		try {
+			const { value: decoded, exact } = decodeCanonicalExactness(exactCanonicalPayloadBytes, RECEIPT_LIMITS);
+			if (!exact && compareBytes(encodeCanonical(decoded, RECEIPT_LIMITS), exactCanonicalPayloadBytes) !== 0) {
+				results[i] = Object.freeze({
+					ok: false,
+					code: "RECEIPT_NON_CANONICAL",
+					detail: "receipt payload bytes are not canonical",
+				});
+				continue;
+			}
+			decodedPayload = captureReceiptPayload(decoded);
+		} catch {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_NON_CANONICAL",
+				detail: "receipt payload failed canonical decoding",
+			});
+			continue;
+		}
+		if (decodedPayload === null || !sameReceiptPayload(decodedPayload, declaredPayload)) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_NON_CANONICAL",
+				detail: "receipt payload object disagrees with exactCanonicalPayloadBytes",
+			});
+			continue;
+		}
+		if (decodedPayload.roomId !== input.expectedRoomId) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_WRONG_ROOM",
+				detail: `receipt roomId ${decodedPayload.roomId} does not match expected ${input.expectedRoomId}`,
+			});
+			continue;
+		}
+		if (decodedPayload.archiveRootDigest !== input.expectedArchiveRootDigest) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_WRONG_ROOT",
+				detail: "receipt archiveRootDigest does not match pinned archive root",
+			});
+			continue;
+		}
+		if (
+			(input.expectedFromEpoch !== undefined && decodedPayload.fromEpoch !== input.expectedFromEpoch) ||
+			(input.expectedToEpoch !== undefined && decodedPayload.toEpoch !== input.expectedToEpoch) ||
+			(input.expectedSegmentCount !== undefined && decodedPayload.segmentCount !== input.expectedSegmentCount)
+		) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_WRONG_RANGE",
+				detail: "receipt epoch range or segmentCount does not match pinned archive range",
+			});
+			continue;
+		}
+		const authorizedKey = input.authorizedMirrors.get(decodedPayload.mirrorPeerId);
+		if (
+			authorizedKey === undefined ||
+			!(authorizedKey instanceof Uint8Array) ||
+			authorizedKey.byteLength !== 32 ||
+			compareBytes(authorizedKey, mirrorPublicKey) !== 0
+		) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_UNAUTHORIZED_MIRROR",
+				detail: `mirror ${decodedPayload.mirrorPeerId} is not authorized or public key mismatches`,
+			});
+			continue;
+		}
+		if (decodedPayload.expiresAtMs <= input.nowMs) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_EXPIRED",
+				detail: `receipt expired at ${decodedPayload.expiresAtMs} <= now ${input.nowMs}`,
+			});
+			continue;
+		}
+		if (decodedPayload.issuedAtMs > input.nowMs) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_NOT_YET_VALID",
+				detail: `receipt issuedAtMs ${decodedPayload.issuedAtMs} is in the future relative to ${input.nowMs}`,
+			});
+			continue;
+		}
+		if (
+			input.maxReceiptTtlMs !== undefined &&
+			isSafeInt(input.maxReceiptTtlMs, 1) &&
+			decodedPayload.expiresAtMs - decodedPayload.issuedAtMs > input.maxReceiptTtlMs
+		) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_TTL_EXCEEDED",
+				detail: "receipt TTL exceeds policy maxReceiptTtlMs",
+			});
+			continue;
+		}
+		if (ed25519StrictPreRefused(signature, mirrorPublicKey)) {
+			results[i] = Object.freeze({
+				ok: false,
+				code: "RECEIPT_INVALID_SIGNATURE",
+				detail: "Ed25519 signature or public key failed strict byte validation",
+			});
+			continue;
+		}
+
+		const digest = hashDomain(ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN, exactCanonicalPayloadBytes);
+		pendingSigIndices.push(i);
+		pendingReceipts.push(
+			Object.freeze({
+				profileId: ARCHIVE_AVAILABILITY_RECEIPT_PROFILE_ID,
+				payload: decodedPayload,
+				exactCanonicalPayloadBytes,
+				signature,
+				mirrorPublicKey,
+			})
+		);
+		pendingProfiles.push(input.settlementProfile ?? "profile-agnostic");
+		batchItems.push({ signature, message: digest, publicKey: mirrorPublicKey });
+	}
+
+	// Phase 2: Coarse single-call strict batch Ed25519 verification with mandatory per-signature fallback.
+	if (batchItems.length > 0) {
+		const batchRes = await verifyArchiveSignatureBatchStrict(batchItems, options);
+		const failedSet = new Set(batchRes.failedIndices);
+		for (let b = 0; b < batchItems.length; b++) {
+			const origIdx = pendingSigIndices[b]!;
+			if (failedSet.has(b)) {
+				results[origIdx] = Object.freeze({
+					ok: false,
+					code: "RECEIPT_INVALID_SIGNATURE",
+					detail: "Ed25519 signature verification failed",
+				});
+			} else {
+				results[origIdx] = Object.freeze({
+					ok: true,
+					receipt: pendingReceipts[b]!,
+					settlementProfile: pendingProfiles[b]!,
+				});
+			}
+		}
+	}
+
+	return Object.freeze(results as ArchiveAvailabilityReceiptVerificationResult[]);
 }
 
 /**

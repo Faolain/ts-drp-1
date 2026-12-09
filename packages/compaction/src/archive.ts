@@ -20,6 +20,11 @@ import { CompactMerkleAccumulator, verifyInclusion } from "./ct-merkle.js";
 import { copyExactByteCarrier } from "./exact-byte-carrier.js";
 import { deriveCloseSetHistoryCommitment, type CloseSetHistoryCommitmentInput } from "./history-commitment.js";
 import type { AccumulatorSnapshot, InclusionProof } from "./types.js";
+import {
+	type Ed25519BatchVerifyOptions,
+	type Ed25519BatchVerifyResult,
+	verifyArchiveSignatureBatchStrict,
+} from "./wasm-accelerator/index.js";
 
 const DIGEST = /^[0-9a-f]{64}$/u;
 const INDEX_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 32 });
@@ -1783,4 +1788,74 @@ export function readArchiveSegment(
 	}>
 ): readonly ArchiveRecord[] {
 	return readArchiveSegmentWithDescriptor(input).records;
+}
+
+/** Result of coarse batch Ed25519 signature audit over archived segment records. */
+export interface ArchiveSegmentSignatureAuditResult extends Ed25519BatchVerifyResult {
+	readonly failedOrdinals: readonly number[];
+}
+
+/**
+ * Audits all detached Ed25519 signatures of decoded archive segment records in a coarse single-call
+ * WASM Pippenger/Bos-Coster batch (`zip215: false` strictly pre-checked) with mandatory per-signature
+ * fallback identifying exact failing indices & ordinals on any poisoned signature.
+ */
+export async function verifyArchiveSegmentSignaturesBatch(
+	input: Readonly<{
+		records: readonly ArchiveRecord[];
+		resolvePublicKey: (record: ArchiveRecord, index: number) => Uint8Array | null;
+		options?: Ed25519BatchVerifyOptions | undefined;
+	}>
+): Promise<ArchiveSegmentSignatureAuditResult> {
+	const { records, resolvePublicKey, options } = input;
+	const count = records.length;
+	if (count === 0) {
+		return Object.freeze({
+			allValid: true,
+			verifiedCount: 0,
+			failedIndices: Object.freeze([]),
+			failedOrdinals: Object.freeze([]),
+			backend: "wasm-batch",
+		});
+	}
+
+	const invalidKeyIndices: number[] = [];
+	const validKeyOrigIndices: number[] = [];
+	const items: Array<Readonly<{ signature: Uint8Array; message: Uint8Array; publicKey: Uint8Array }>> = [];
+
+	for (let i = 0; i < count; i++) {
+		const rec = records[i]!;
+		const publicKey = resolvePublicKey(rec, i);
+		if (publicKey === null || !(publicKey instanceof Uint8Array) || publicKey.byteLength !== 32) {
+			invalidKeyIndices.push(i);
+			continue;
+		}
+		validKeyOrigIndices.push(i);
+		items.push({
+			signature: rec.detachedSignature,
+			message: digestReceivedVertexPreimage(rec.exactCanonicalPreimageBytes),
+			publicKey,
+		});
+	}
+
+	const failedIndices: number[] = [...invalidKeyIndices];
+	let backend: "wasm-batch" | "per-signature-fallback" = invalidKeyIndices.length === 0 ? "wasm-batch" : "per-signature-fallback";
+
+	if (items.length > 0) {
+		const batchRes = await verifyArchiveSignatureBatchStrict(items, options);
+		if (batchRes.backend === "per-signature-fallback") backend = "per-signature-fallback";
+		for (let f = 0; f < batchRes.failedIndices.length; f++) {
+			failedIndices.push(validKeyOrigIndices[batchRes.failedIndices[f]!]!);
+		}
+	}
+
+	failedIndices.sort((a, b) => a - b);
+	const failedOrdinals = failedIndices.map((idx) => records[idx]!.ordinal);
+	return Object.freeze({
+		allValid: failedIndices.length === 0,
+		verifiedCount: count - failedIndices.length,
+		failedIndices: Object.freeze(failedIndices),
+		failedOrdinals: Object.freeze(failedOrdinals),
+		backend,
+	});
 }

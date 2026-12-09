@@ -40,10 +40,12 @@ export {
 	readArchiveSegment,
 	readArchiveSegmentContentOnly,
 	verifyArchiveIndexEntry,
+	verifyArchiveSegmentSignaturesBatch,
 } from "./archive.js";
 export type {
 	ArchiveLimits,
 	ArchiveSegmentChunkPlan,
+	ArchiveSegmentSignatureAuditResult,
 	ClosedArchiveSourceRecord,
 	ArchiveRecord,
 	ArchiveChunk,
@@ -102,6 +104,7 @@ export {
 	signArchiveAvailabilityReceipt,
 	validateArchiveAvailabilityPolicy,
 	verifyArchiveAvailabilityReceipt,
+	verifyArchiveAvailabilityReceiptBatch,
 	verifyArchiveSegmentBlobAgainstRoot,
 	verifyArchiveSegmentIntegrityFast,
 } from "./archive-availability.js";
@@ -184,3 +187,25 @@ export type {
 	CloseSetHistoryCommitmentInput,
 	CloseSetHistoryEntry,
 } from "./history-commitment.js";
+export {
+	BULK_WASM_BYTE_LENGTH,
+	BULK_WASM_SHA256,
+	DEFAULT_ED25519_MIN_BATCH_SIZE,
+	MAX_WASM_COLUMNAR_RECORDS,
+	MAX_WASM_COLUMNAR_SLAB_BYTES,
+	MAX_WASM_DEFLATE_INPUT_BYTES,
+	MAX_WASM_ED25519_BATCH_SIZE,
+	deflateRawWasm,
+	ed25519StrictPrecheckBytes,
+	isWasmAcceleratorAvailable,
+	packColumnarArchiveSegmentWasm,
+	verifyArchiveSignatureBatchStrict,
+	verifyEd25519BatchStrictSync,
+} from "./wasm-accelerator/index.js";
+export type {
+	ColumnarPackWasmRecordInput,
+	ColumnarPackWasmResult,
+	Ed25519BatchVerifyItem,
+	Ed25519BatchVerifyOptions,
+	Ed25519BatchVerifyResult,
+} from "./wasm-accelerator/index.js";
