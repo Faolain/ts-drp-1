@@ -622,16 +622,25 @@ export function createRichTextRoom(
 						sealEpoch: async (): ReturnType<V3RoomSession<RichTextRoomProjection>["sealEpoch"]> => {
 							if (manualRolloverInFlight === undefined) {
 								const beforeEpoch = boundSession.authority()?.epoch ?? currentEpoch;
+								const targetBaseEpoch = beforeEpoch + 1;
 								const preSealState = projection.richTextState;
 								const clearedIds = projection.blueprintState.ops.map((item) => item.id);
-								if (clearedIds.length > 0 || descriptor.getTombstoneCount(preSealState) > 0) {
+								const alreadyCompactedForCut =
+									projection.blueprintState.base.epoch >= targetBaseEpoch &&
+									clearedIds.length === 0 &&
+									descriptor.getTombstoneCount(preSealState) === 0;
+								if (!alreadyCompactedForCut && (clearedIds.length > 0 || descriptor.getTombstoneCount(preSealState) > 0)) {
 									const compacted = descriptor.compactEpoch(preSealState);
+									const normalizedBase = Object.freeze({
+										...compacted.base,
+										epoch: targetBaseEpoch,
+									});
 									await boundSession.issue(
 										Object.freeze({
 											action: "rtCompact",
-											epoch: beforeEpoch + 1,
+											epoch: targetBaseEpoch,
 											payload: Object.freeze({
-												base: compacted.base,
+												base: normalizedBase,
 												clearedIds: Object.freeze(clearedIds),
 											}),
 										})
@@ -914,22 +923,36 @@ export function createRichTextRoom(
 
 				await rollover?.settled();
 				const beforeEpoch = selected.authority()?.epoch ?? currentEpoch;
+				const targetBaseEpoch = beforeEpoch + 1;
 				const preSealState = projection.richTextState;
 				const clearedIds = projection.blueprintState.ops.map((item) => item.id);
-				const compacted = descriptor.compactEpoch(preSealState);
+				const alreadyCompactedForCut =
+					projection.blueprintState.base.epoch >= targetBaseEpoch &&
+					clearedIds.length === 0 &&
+					descriptor.getTombstoneCount(preSealState) === 0;
 
 				// Commit compacted zero-tombstone base synchronously (no async await before seal!)
 				// carrying exact `clearedIds` so any concurrent remote edit arriving mid-cut survives untouched.
-				await selected.issue(
-					Object.freeze({
-						action: "rtCompact",
-						epoch: beforeEpoch + 1,
-						payload: Object.freeze({
-							base: compacted.base,
-							clearedIds: Object.freeze(clearedIds),
-						}),
-					})
-				);
+				// Retry-safe: if a prior attempt committed `rtCompact` for `targetBaseEpoch` before `sealEpoch`
+				// failed, reuse that compaction (or clamp `base.epoch` to `targetBaseEpoch`) instead of advancing
+				// the document CRDT epoch past the authenticated room epoch.
+				if (!alreadyCompactedForCut) {
+					const compacted = descriptor.compactEpoch(preSealState);
+					const normalizedBase = Object.freeze({
+						...compacted.base,
+						epoch: targetBaseEpoch,
+					});
+					await selected.issue(
+						Object.freeze({
+							action: "rtCompact",
+							epoch: targetBaseEpoch,
+							payload: Object.freeze({
+								base: normalizedBase,
+								clearedIds: Object.freeze(clearedIds),
+							}),
+						})
+					);
+				}
 				await selected.sealEpoch();
 				const offer = await selected.exportCreatorSuccessor();
 				await selected.adoptCreatorSuccessor();
@@ -1179,7 +1202,10 @@ function applyOperationsIntoProjection(
 			if (!seenOpIds.has(id)) {
 				seenOpIds.add(id);
 				ops.push(Object.freeze({ author, id, op: editOp }));
-				rtState = applyRichTextOperation(rtState, editOp);
+				const opToApply = editOp.sourceEpoch === rtState.epoch ? editOp : rebaseDisplacedRichTextOp(rtState, editOp);
+				if (opToApply !== null) {
+					rtState = applyRichTextOperation(rtState, opToApply);
+				}
 			}
 			return;
 		}

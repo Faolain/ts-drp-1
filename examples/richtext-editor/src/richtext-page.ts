@@ -14,6 +14,7 @@ import {
 	deriveNextAuthorSeq,
 	type ProseMirrorStepLike,
 	prosemirrorStepsToRichTextOps,
+	rebaseDisplacedRichTextOp,
 	RICHTEXT_CURSOR_EPHEMERAL_KEY,
 	type RichTextEditOperation,
 	type RichTextEphemeralChannelLike,
@@ -332,11 +333,15 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		const sameEpoch = snap.epoch === optimisticEpoch;
 		optimisticEpoch = snap.epoch;
 		let nextState = snap.richTextState;
-		if (sameEpoch && pendingOptimisticBatches.size > 0) {
+		if (pendingOptimisticBatches.size > 0) {
 			for (const batch of pendingOptimisticBatches) {
 				for (const op of batch) {
 					try {
-						nextState = applyRichTextOperation(nextState, op);
+						const opToApply =
+							op.sourceEpoch === nextState.epoch ? op : rebaseDisplacedRichTextOp(nextState, op);
+						if (opToApply !== null) {
+							nextState = applyRichTextOperation(nextState, opToApply);
+						}
 					} catch {
 						// Op will be rebased by the worker against the authoritative state.
 					}

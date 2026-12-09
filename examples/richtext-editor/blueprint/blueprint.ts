@@ -78,14 +78,89 @@ function compareText(left: string, right: string): number {
 function validHex64(value: unknown): value is string {
 	return typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
 }
-function validOpId(value: unknown): value is OpIdTuple {
+function keysSubsetOf(value: unknown, allowed: readonly string[]): value is BlueprintRecord {
+	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
+	const record = value as BlueprintRecord;
+	for (const key in record) {
+		if (!allowed.includes(key)) return false;
+	}
+	return true;
+}
+function validItemId(value: unknown, allowBase: boolean): boolean {
+	return (
+		isCanonicalArray(value) &&
+		value.length === 2 &&
+		typeof value[0] === "string" &&
+		(allowBase ? value[0].length === 0 || validHex64(value[0]) : validHex64(value[0])) &&
+		isSafeInteger(value[1]) &&
+		value[1] >= 0
+	);
+}
+function validDeleteTarget(value: unknown): boolean {
+	if (!isCanonicalArray(value) || value.length !== 3) return false;
+	const targetAuthor = value[0];
+	const startSeq = value[1];
+	const len = value[2];
+	return (
+		typeof targetAuthor === "string" &&
+		(targetAuthor.length === 0 || validHex64(targetAuthor)) &&
+		isSafeInteger(startSeq) &&
+		startSeq >= 0 &&
+		isSafeInteger(len) &&
+		len >= 1 &&
+		startSeq <= 9007199254740991 - len
+	);
+}
+function validTargetList(value: unknown, requireNonEmpty: boolean): boolean {
+	if (!isCanonicalArray(value)) return false;
+	if (requireNonEmpty && value.length === 0) return false;
+	if (value.length > 4096) return false;
+	for (const entry of value) {
+		if (!validDeleteTarget(entry)) return false;
+	}
+	return true;
+}
+function validAnchor(value: unknown): boolean {
+	if (!exactKeys(value, ["itemId", "side"])) return false;
+	const side = value.side;
+	if (side === "start" || side === "end") {
+		return value.itemId === null;
+	}
+	if (side === "before" || side === "after") {
+		return validItemId(value.itemId, true);
+	}
+	return false;
+}
+function validMarkType(value: unknown): boolean {
+	return (
+		value === "bold" ||
+		value === "italic" ||
+		value === "underline" ||
+		value === "strike" ||
+		value === "code" ||
+		value === "link" ||
+		value === "comment"
+	);
+}
+function validMarkAttrs(value: unknown): boolean {
+	if (value === undefined) return true;
+	if (!keysSubsetOf(value, ["commentId", "href"])) return false;
+	if ("href" in value && (typeof value.href !== "string" || value.href.length > 2048)) return false;
+	if ("commentId" in value && (typeof value.commentId !== "string" || value.commentId.length > 256)) return false;
+	return true;
+}
+function validExpand(value: unknown): boolean {
+	return value === undefined || value === "after" || value === "before" || value === "both" || value === "none";
+}
+function validOpId(value: unknown, expectedAuthor?: string): value is OpIdTuple {
 	return (
 		isCanonicalArray(value) &&
 		value.length === 3 &&
 		isSafeInteger(value[0]) &&
 		value[0] >= 0 &&
 		typeof value[1] === "string" &&
-		value[1].length > 0 &&
+		validHex64(value[1]) &&
+		(expectedAuthor === undefined || value[1] === expectedAuthor) &&
 		isSafeInteger(value[2]) &&
 		value[2] >= 0
 	);
@@ -99,20 +174,142 @@ function compareStoredOps(left: StoredOp, right: StoredOp): number {
 	if (a[2] !== b[2]) return a[2] < b[2] ? -1 : 1;
 	return compareText(left.id, right.id);
 }
-function validEditOp(value: unknown): value is EditOp {
+function validInsertPayload(value: unknown, author: string): boolean {
+	if (!exactKeys(value, ["itemId", "originLeft", "originRight", "text"])) return false;
+	if (!validItemId(value.itemId, false)) return false;
+	const itemId = value.itemId as readonly [string, number];
+	if (itemId[0] !== author) return false;
+	if (typeof value.text !== "string" || value.text.length === 0 || value.text.length > 65536) return false;
+	if (itemId[1] > 9007199254740991 - value.text.length) return false;
+	if (value.originLeft !== null && !validItemId(value.originLeft, true)) return false;
+	if (value.originRight !== null && !validItemId(value.originRight, true)) return false;
+	return true;
+}
+function validEditOp(value: unknown, author: string): value is EditOp {
 	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
 	const record = value as BlueprintRecord;
 	const action = record.action;
-	if (
-		action !== "insert" &&
-		action !== "delete" &&
-		action !== "addMark" &&
-		action !== "removeMark" &&
-		action !== "replaceRange"
-	) {
-		return false;
+	if (!validOpId(record.opId, author)) return false;
+	if (!isSafeInteger(record.sourceEpoch) || record.sourceEpoch < 0) return false;
+	if (action === "insert") {
+		if (
+			!exactKeys(record, [
+				"action",
+				"fallbackOffset",
+				"itemId",
+				"opId",
+				"originLeft",
+				"originRight",
+				"sourceEpoch",
+				"text",
+			])
+		) {
+			return false;
+		}
+		if (!isSafeInteger(record.fallbackOffset) || record.fallbackOffset < 0) return false;
+		if (!validItemId(record.itemId, false)) return false;
+		const itemId = record.itemId as readonly [string, number];
+		if (itemId[0] !== author) return false;
+		if (typeof record.text !== "string" || record.text.length === 0 || record.text.length > 65536) return false;
+		if (itemId[1] > 9007199254740991 - record.text.length) return false;
+		if (record.originLeft !== null && !validItemId(record.originLeft, true)) return false;
+		if (record.originRight !== null && !validItemId(record.originRight, true)) return false;
+		return true;
 	}
-	return validOpId(record.opId);
+	if (action === "delete") {
+		if (!exactKeys(record, ["action", "fallbackEnd", "fallbackStart", "opId", "sourceEpoch", "targets"])) {
+			return false;
+		}
+		return (
+			isSafeInteger(record.fallbackStart) &&
+			record.fallbackStart >= 0 &&
+			isSafeInteger(record.fallbackEnd) &&
+			record.fallbackEnd >= record.fallbackStart &&
+			validTargetList(record.targets, true)
+		);
+	}
+	if (action === "addMark" || action === "removeMark") {
+		const allowed =
+			action === "addMark"
+				? [
+						"action",
+						"attrs",
+						"coveredTargets",
+						"end",
+						"expand",
+						"fallbackEnd",
+						"fallbackStart",
+						"markType",
+						"opId",
+						"sourceEpoch",
+						"start",
+					]
+				: [
+						"action",
+						"attrs",
+						"coveredTargets",
+						"end",
+						"fallbackEnd",
+						"fallbackStart",
+						"markType",
+						"observedBoundaryDeletes",
+						"opId",
+						"sourceEpoch",
+						"start",
+					];
+		if (!keysSubsetOf(record, allowed)) return false;
+		if (
+			!validMarkType(record.markType) ||
+			!validAnchor(record.start) ||
+			!validAnchor(record.end) ||
+			!isSafeInteger(record.fallbackStart) ||
+			record.fallbackStart < 0 ||
+			!isSafeInteger(record.fallbackEnd) ||
+			record.fallbackEnd < record.fallbackStart
+		) {
+			return false;
+		}
+		if ("attrs" in record && !validMarkAttrs(record.attrs)) return false;
+		if (action === "addMark" && "expand" in record && !validExpand(record.expand)) return false;
+		if ("coveredTargets" in record && !validTargetList(record.coveredTargets, false)) return false;
+		if (
+			action === "removeMark" &&
+			"observedBoundaryDeletes" in record &&
+			!validTargetList(record.observedBoundaryDeletes, false)
+		) {
+			return false;
+		}
+		return true;
+	}
+	if (action === "replaceRange") {
+		if (
+			!keysSubsetOf(record, [
+				"action",
+				"deleteTargets",
+				"fallbackEnd",
+				"fallbackStart",
+				"insert",
+				"opId",
+				"sourceEpoch",
+			])
+		) {
+			return false;
+		}
+		if (
+			!isSafeInteger(record.fallbackStart) ||
+			record.fallbackStart < 0 ||
+			!isSafeInteger(record.fallbackEnd) ||
+			record.fallbackEnd < record.fallbackStart ||
+			!validTargetList(record.deleteTargets, false)
+		) {
+			return false;
+		}
+		const hasInsert = "insert" in record;
+		if (hasInsert && !validInsertPayload(record.insert, author)) return false;
+		const deleteTargets = record.deleteTargets as readonly unknown[];
+		return deleteTargets.length > 0 || hasInsert;
+	}
+	return false;
 }
 function validBaseSnapshot(value: unknown): value is BaseSnapshot {
 	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
@@ -241,17 +438,17 @@ function applyRichTextEditor(rawState: unknown, rawOperation: unknown, author: u
 		return canonicalValue({ state: canonicalValue({ ...state, hosts: canonicalValue(nextHosts) }), output: operation });
 	}
 	if (action === "rtEdit") {
+		if (!validHex64(author)) {
+			reject("v3 richtext rtEdit author is unavailable");
+		}
 		if (
 			!exactKeys(operation, ["action", "id", "op"]) ||
 			typeof operation.id !== "string" ||
 			operation.id.length === 0 ||
 			operation.id.length > 128 ||
-			!validEditOp(operation.op)
+			!validEditOp(operation.op, author)
 		) {
 			reject("v3 richtext rtEdit operation is invalid");
-		}
-		if (!validHex64(author)) {
-			reject("v3 richtext rtEdit author is unavailable");
 		}
 		const opId = operation.id;
 		const editOp = operation.op;
