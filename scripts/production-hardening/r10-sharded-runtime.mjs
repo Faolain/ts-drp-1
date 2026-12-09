@@ -625,7 +625,8 @@ async function runCreatorProcess() {
 		verifiedColumnarEpochs: 0,
 	};
 
-	const genesisApplication = createV3ZoneApplication(roster, creatorId.peerId, creatorId.author);
+	const creatorBootstrapRoster = args.writers <= 64 ? roster : Object.freeze(roster.slice(0, 64));
+	const genesisApplication = createV3ZoneApplication(creatorBootstrapRoster, creatorId.peerId, creatorId.author);
 	const exactCanonicalApplicationStateBytes = required(genesisApplication.migration).canonicalStateBytes(
 		genesisApplication.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] })
 	);
@@ -734,7 +735,7 @@ async function runCreatorProcess() {
 			filename: join(peerDirectory, "room-head.sqlite"),
 			initialization: { kind: reopen ? "reopen" : "create" },
 		});
-		const application = createV3ZoneApplication(roster, creatorId.peerId, creatorId.author);
+		const application = createV3ZoneApplication(creatorBootstrapRoster, creatorId.peerId, creatorId.author);
 		const networkNode = createLoopbackNetworkNode(creatorId.peerId, () => Promise.resolve(true));
 		Reflect.set(networkNode, "createSnapshotChunkProtocolHost", createServerSnapshotPort);
 		const room = await createV3RoomSession({

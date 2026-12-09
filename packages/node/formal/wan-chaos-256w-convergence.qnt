@@ -368,16 +368,17 @@ module wanChaos256wConvergence {
     curEpoch < MAX_EPOCH,
     sealedCut.get(curEpoch) == 0,
     val qcSigners = if (wanPartitioned) 3 else 4
+    val minorityOnlineAndCaughtUp = (not(wanPartitioned)) and (minorityEpoch == curEpoch)
     all {
       qcSigners >= QUORUM,
       curEpoch' = curEpoch + 1,
       sealedCut' = sealedCut.set(curEpoch, cutVal),
       sealedQcCount' = sealedQcCount.set(curEpoch, qcSigners),
-      minorityEpoch' = (if (wanPartitioned) minorityEpoch else curEpoch + 1),
-      minorityCut' = (if (wanPartitioned) minorityCut else minorityCut.set(curEpoch, cutVal)),
-      // Advance ephemeral sender epoch on majority (receiver stays at minorityEpoch until install).
+      minorityEpoch' = (if (minorityOnlineAndCaughtUp) curEpoch + 1 else minorityEpoch),
+      minorityCut' = (if (minorityOnlineAndCaughtUp) minorityCut.set(curEpoch, cutVal) else minorityCut),
+      // Advance ephemeral sender epoch on majority (receiver stays at minorityEpoch until caught up).
       ephSenderEpoch' = curEpoch + 1,
-      ephReceiverEpoch' = (if (wanPartitioned) ephReceiverEpoch else curEpoch + 1),
+      ephReceiverEpoch' = (if (minorityOnlineAndCaughtUp) curEpoch + 1 else ephReceiverEpoch),
       ephSenderSeq' = ephSenderSeq,
       ephReceiverMaxSeq' = ephReceiverMaxSeq,
       ephInFlightSeqs' = ephInFlightSeqs,

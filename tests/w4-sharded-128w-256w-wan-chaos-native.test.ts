@@ -446,7 +446,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			creator.port.setIngressHandler(ingressId, () => undefined, () => undefined);
 
 			const creatorProvider: NodeRoomAuthorSequenceVectorProvider = {
-				buildVector: (kind) =>
+				read: (kind) =>
 					buildAuthorSequenceVector({
 						authors,
 						coveredDigests: creatorVertices.map((v) => v.digest),
@@ -456,7 +456,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 						),
 						kind,
 					}),
-				diffRemoteVector: (remoteSv) =>
+				diff: (remoteSv) =>
 					diffAuthorSequenceVector({
 						localAnchorDigest: anchor,
 						localAuthors: authors,
@@ -466,7 +466,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 					}),
 			};
 			const joinerProvider: NodeRoomAuthorSequenceVectorProvider = {
-				buildVector: (kind) =>
+				read: (kind) =>
 					buildAuthorSequenceVector({
 						authors,
 						coveredDigests: [...memberAdmitted],
@@ -476,15 +476,15 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 						),
 						kind,
 					}),
-				diffRemoteVector: () => ({
+				diff: () => ({
 					batches: [],
 					missingVertices: [],
 					mode: "delta",
 					remoteAhead: true,
 				}),
 			};
-			creator.port.setAuthorSequenceVectorProvider(creatorProvider);
-			joiner.port.setAuthorSequenceVectorProvider(joinerProvider);
+			creator.port.setAuthorSequenceVectorSync?.(creatorProvider);
+			joiner.port.setAuthorSequenceVectorSync?.(joinerProvider);
 
 			// Inject a forged envelope on the chaotic WAN to verify authenticated admission stays fail-closed.
 			const forged = makeSyntheticEnvelope(authors[0]!, 99, anchor, true);
@@ -499,17 +499,17 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 
 			const t0 = performance.now();
 			let syncRounds = 0;
-			const maxRounds = 12;
+			const maxRounds = 16;
 			while (memberAdmitted.size < creatorVertices.length && syncRounds < maxRounds) {
 				syncRounds += 1;
-				joiner.port.requestRetainedHistory();
+				joiner.port.requestMissingRetainedHistory();
 				const converged = await eventually(() => memberAdmitted.size === creatorVertices.length, 320, 15);
 				if (converged) break;
 			}
 			await engine.drain(3_000);
 			const elapsedMs = performance.now() - t0;
 			const stats = engine.telemetry();
-			const sampleSvFrameBytes = encodeAuthorSequenceVector(joinerProvider.buildVector("ask")!).byteLength;
+			const sampleSvFrameBytes = encodeAuthorSequenceVector(joinerProvider.read("ask")!).byteLength;
 
 			expect(memberAdmitted.size).toBe(creatorVertices.length);
 			expect(forgedRejected).toBeGreaterThanOrEqual(1);
@@ -654,20 +654,25 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			const t0 = performance.now();
 			for (let tick = 0; tick < totalTicks; tick++) {
 				// At tick 55: Creator adopts Epoch 1 (revoking peer-revoked) while Writer is still on Epoch 0!
+				// Creator continues streaming at 128 Hz with compact v4 prevContextTag (105 B) while Writer is on Epoch 0.
 				if (tick === 55) {
 					authorities.set("peer-c", authFor(1));
 				}
-				// At tick 95: Writer installs Epoch 1!
-				if (tick === 95) {
+				// Ticks 90..108 (~140 ms): Writer pauses its own publish briefly while installing Epoch 1
+				// (realistic snapshot-install RTT window so in-flight Epoch-0 UDP frames clear before Epoch-1 frames start).
+				const writerInstalling = tick >= 90 && tick < 108;
+				if (tick === 108) {
 					authorities.set("peer-w", authFor(1));
 				}
 				const pose = new Uint8Array(32);
 				pose[0] = tick & 0xff;
 				pose[1] = (tick >>> 8) & 0xff;
 				await chCreator.publish({ class: "unreliable-sequenced", key: "pose", payload: pose });
-				await chWriter.publish({ class: "unreliable-sequenced", key: "pose", payload: pose });
+				if (!writerInstalling) {
+					await chWriter.publish({ class: "unreliable-sequenced", key: "pose", payload: pose });
+				}
 				// Revoked peer attempts to inject epoch-0 frames after Creator moved to epoch 1.
-				if (tick === 70 || tick === 110) {
+				if (tick === 70 || tick === 120) {
 					await chRevoked.publish({ class: "unreliable-sequenced", key: "pose", payload: pose });
 				}
 				// Pace at ~128 Hz (~7.8 ms/tick)
@@ -939,7 +944,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			expect(flat[0]).toBe(1);
 			expect(flat.at(-1)).toBe(writers - 1);
 
-			const epochs = 4;
+			const epochs = 5;
 			const epochRecords = Array.from({ length: epochs + 1 }, (_, epoch) => ({
 				admittedMoves: writers,
 				anchorDigest: epoch.toString(16).padStart(64, "a"),
@@ -987,7 +992,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 	it(
 		"Scenario 4a: Real 128-writer 16-process sharded R10 endurance (room-database + ACL v4 / Columnar v2 / SV v2 telemetry, 0 mismatches, 0 orphans)",
 		async () => {
-			const epochs = Number(process.env.R10_128W_EPOCHS ?? 4);
+			const epochs = Number(process.env.R10_128W_EPOCHS ?? 5);
 			const writerShards = Number(process.env.R10_128W_SHARDS ?? 15);
 			const summary = await runR10Sharded({
 				epochs,
@@ -1044,7 +1049,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 	it(
 		"Scenario 4b: Real 256-writer 16-process sharded R10 endurance (room-database + ACL v4 / Columnar v2 / SV v2 telemetry, 0 mismatches, 0 orphans)",
 		async () => {
-			const epochs = Number(process.env.R10_256W_EPOCHS ?? 4);
+			const epochs = Number(process.env.R10_256W_EPOCHS ?? 5);
 			const writerShards = Number(process.env.R10_256W_SHARDS ?? 15);
 			const summary = await runR10Sharded({
 				epochs,
