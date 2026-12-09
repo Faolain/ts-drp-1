@@ -40,12 +40,34 @@ export {
 	type RoomWorkerFrameMeterReading,
 } from "./frame-meter.js";
 
+export type RoomWorkerStorageBackend = "auto" | "opfs-sqlite-strict" | "idb-strict";
+
+const STORAGE_BACKEND_SEED_KEY = "__ts_drp_storage_backend__";
+
+function resolvePageStorageBackend(explicit?: RoomWorkerStorageBackend): RoomWorkerStorageBackend | undefined {
+	if (explicit !== undefined) return explicit;
+	try {
+		const search = globalThis.location?.search;
+		if (typeof search === "string" && search.length > 1) {
+			const param = new URLSearchParams(search).get("storageBackend");
+			if (param === "auto" || param === "opfs-sqlite-strict" || param === "idb-strict") {
+				return param;
+			}
+		}
+	} catch {
+		// Ignore non-browser environments without location.
+	}
+	return undefined;
+}
+
 export interface OpenRoomWorkerOptions<Commands extends CommandMap = CommandMap>
 	extends Omit<RoomWorkerClientOptions<Commands>, "port" | "rtc" | "onStopped" | "storage"> {
 	/** Creates the app's worker: `new Worker(new URL("./room.worker.ts", import.meta.url), { type: "module" })`. */
 	spawn(): Worker;
 	/** localStorage keys the worker's storage mirrors (the browser-local peer cache key, say). */
 	readonly localStorageKeys?: readonly string[];
+	/** Durable storage backend preference for the DedicatedWorker ("auto" | "opfs-sqlite-strict" | "idb-strict"). */
+	readonly storageBackend?: RoomWorkerStorageBackend;
 	/** Uncaught errors inside the worker (default console.error). They do not stop the room. */
 	onWorkerError?(message: string): void;
 	/**
@@ -125,12 +147,19 @@ export interface RoomWorkerHandle<Commands extends CommandMap = CommandMap> exte
 	terminate(reason?: string): void;
 }
 
-function pageStorage(keys: readonly string[]): RoomWorkerPageStorage {
-	const allowed = new Set(keys);
+function pageStorage(
+	keys: readonly string[] | undefined,
+	storageBackend: RoomWorkerStorageBackend | undefined
+): RoomWorkerPageStorage | undefined {
+	if (keys === undefined && storageBackend === undefined) return undefined;
+	const allowed = new Set(keys ?? []);
 	const entries: [string, string][] = [];
 	for (const key of allowed) {
 		const value = localStorage.getItem(key);
 		if (value !== null) entries.push([key, value]);
+	}
+	if (storageBackend !== undefined) {
+		entries.push([STORAGE_BACKEND_SEED_KEY, storageBackend]);
 	}
 	return {
 		entries,
@@ -167,10 +196,11 @@ export function openRoomWorker<Commands extends CommandMap = CommandMap>(
 		worker.terminate();
 		rtcHost.close();
 	};
+	const seededStorage = pageStorage(options.localStorageKeys, resolvePageStorageBackend(options.storageBackend));
 	const client = createRoomWorkerClient<Commands>({
 		...options,
 		port: options.meter === undefined ? (worker as unknown as RoomWorkerPort) : meteredPort(worker, options.meter),
-		...(options.localStorageKeys === undefined ? {} : { storage: pageStorage(options.localStorageKeys) }),
+		...(seededStorage === undefined ? {} : { storage: seededStorage }),
 		rtc: { receive: (message) => rtcHost.receive(message) },
 		...(options.meter?.stream !== undefined && options.meter.command !== undefined
 			? { measure: options.meter as RoomWorkerMeasure }

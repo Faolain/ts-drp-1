@@ -15,11 +15,23 @@ import {
 	createBrowserRoomDurableIssuanceStore,
 	createBrowserRoomLiveJournalStore,
 	createBrowserRoomSnapshotQuarantineStore,
+	createOpfsBrowserRoomAheDurableStore,
+	createOpfsBrowserRoomDurableIssuanceStore,
+	createOpfsBrowserRoomLiveJournalStore,
+	createOpfsBrowserRoomSnapshotQuarantineStore,
+	detectOpfsSahpoolSupport,
 	openBrowserRoomRetirement,
 	openBrowserRoomSealEvidenceStore,
 	openBrowserRoomSealSigningStore,
 	openBrowserRoomSealVoteStore,
+	openOpfsBrowserRoomRetirement,
+	openOpfsBrowserRoomSealEvidenceStore,
+	openOpfsBrowserRoomSealSigningStore,
+	openOpfsBrowserRoomSealVoteStore,
+	opfsRoomDirectoryExists,
+	OpfsSqliteError,
 	prepareBrowserRoomDatabase,
+	prepareOpfsBrowserRoomDatabase,
 } from "@ts-drp/storage-browser/maintenance";
 import { createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
 import { openBrowserSealEvidenceStore } from "@ts-drp/storage-browser/seal-evidence";
@@ -267,11 +279,52 @@ export function createBrowserV3RoomDatabaseStorageHost(
 	});
 }
 
+export type BrowserRoomStorageBackend = "auto" | "opfs-sqlite-strict" | "idb-strict";
+
+/**
+ * OPFS SQLite-WASM (`opfs-sahpool`) strict room database host (DedicatedWorker, zero COOP/COEP).
+ * Every room owner shares ONE 24-table SQLite database backed by OS-level exclusive
+ * `FileSystemSyncAccessHandle` locks and `PRAGMA synchronous=FULL` (`SyncAccessHandle.flush()`).
+ * The host floor (`--room-head`) stays on its separate authority per G6/G24.
+ */
+export function createOpfsBrowserV3RoomDatabaseStorageHost(
+	options: Readonly<{ roomRetention?: true }> = {}
+): V3RoomStorageHost {
+	const prepared = new Map<string, Promise<void>>();
+	const room = async (name: string): Promise<string> => {
+		const databaseName = name.endsWith(ROOM_AHE_SUFFIX) ? name.slice(0, -ROOM_AHE_SUFFIX.length) : name;
+		let ready = prepared.get(databaseName);
+		if (ready === undefined) {
+			ready = prepareOpfsBrowserRoomDatabase({ databaseName }).then(() => undefined);
+			prepared.set(databaseName, ready);
+			ready.catch(() => prepared.delete(databaseName));
+		}
+		await ready;
+		return databaseName;
+	};
+	return Object.freeze({
+		openAhe: async (name: string) => createOpfsBrowserRoomAheDurableStore({ databaseName: await room(name) }),
+		openIssuance: async (name: string) =>
+			createOpfsBrowserRoomDurableIssuanceStore({ databaseName: await room(name) }),
+		openJournal: async (name: string) => createOpfsBrowserRoomLiveJournalStore({ databaseName: await room(name) }),
+		openSnapshots: async (name: string) =>
+			createOpfsBrowserRoomSnapshotQuarantineStore({ databaseName: await room(name) }),
+		openSealVote: async (name: string) => openOpfsBrowserRoomSealVoteStore({ databaseName: await room(name) }),
+		openSealEvidence: async (name: string) => openOpfsBrowserRoomSealEvidenceStore({ databaseName: await room(name) }),
+		openCreatorSigningStores: async (name: string) =>
+			openOpfsBrowserRoomSealSigningStore({ databaseName: await room(name) }),
+		openRoomRetirement: (name: string) => openOpfsBrowserRoomRetirement({ databaseName: name }),
+		openRoomHead: (databaseName: string, initialization: V3RoomHeadInitialization) =>
+			createBrowserRoomHeadAuthority({ databaseName, initialization }),
+		...(options.roomRetention === true ? { roomRetention: true as const } : {}),
+	});
+}
+
 export type CreateV3RoomSessionInput<Projection extends V3RoomProjectionAuthority = V3RoomProjectionAuthority> = Omit<
 	HostRoomInput<Projection>,
 	"storageHost"
 > &
-	Readonly<{ storageHost?: V3RoomStorageHost }>;
+	Readonly<{ storageHost?: V3RoomStorageHost; storageBackend?: BrowserRoomStorageBackend }>;
 
 // The six-database layout's per-room databases besides `name` itself (the issuance
 // database is named by the issuance primary name).
@@ -337,24 +390,103 @@ async function existingRoomLayout(
 // room database with retention and the scheduled lull (the owner's choice, 2026-10-21).
 const NEW_ROOM_LAYOUT: Exclude<ExistingRoomLayout, "new"> = "room";
 
+function resolveRequestedStorageBackend(explicit?: BrowserRoomStorageBackend): BrowserRoomStorageBackend {
+	if (explicit !== undefined) return explicit;
+	const globalPref = Reflect.get(globalThis, "__TS_DRP_STORAGE_BACKEND__");
+	if (globalPref === "auto" || globalPref === "opfs-sqlite-strict" || globalPref === "idb-strict") {
+		return globalPref;
+	}
+	try {
+		const search = globalThis.location?.search;
+		if (typeof search === "string" && search.length > 1) {
+			const param = new URLSearchParams(search).get("storageBackend");
+			if (param === "auto" || param === "opfs-sqlite-strict" || param === "idb-strict") {
+				return param;
+			}
+		}
+	} catch {
+		// Ignore environments without location.
+	}
+	return "auto";
+}
+
+async function existingOpfsRoom(
+	input: Pick<CreateV3RoomSessionInput, "databaseName" | "rebaseSourceStorage">
+): Promise<boolean> {
+	if (await opfsRoomDirectoryExists(input.databaseName)) return true;
+	const source = input.rebaseSourceStorage?.databaseName;
+	if (source !== undefined && (await opfsRoomDirectoryExists(source))) return true;
+	return false;
+}
+
 /**
- * Selects native IndexedDB mechanics for the browser application boundary.
- * External head freshness, application catalog and signer selection stay explicit.
- * Without an explicit `storageHost`, a room opens on the host it was created on: one in
- * the room database on the room database with retention (and the scheduled lull, unless
- * the application passes `recoveryPoolScheduledLull: false`), one in six databases on the
- * six-database host, unchanged. Nothing is migrated.
- * @param input - Existing application and host-acquired room authority.
- * @returns The shared SDK room lifecycle, with no browser-only protocol owner.
+ * Selects native browser storage mechanics (`opfs-sqlite-strict` in DedicatedWorker with
+ * `opfs-sahpool` or `idb-strict` fallback) with strict split-brain prevention
+ * (`invNoSplitBrainBackend`):
+ * - An existing IndexedDB room (six-database or version-7 room DB) ALWAYS reopens on IDB.
+ * - An existing OPFS SQLite room ALWAYS reopens on OPFS SQLite (refusing fail-closed if
+ *   reopened outside a DedicatedWorker rather than silently creating an empty IDB room).
+ * - A new room uses `opfs-sqlite-strict` when explicitly requested or when `storageBackend` is
+ *   `"auto"` and `detectOpfsSahpoolSupport()` holds; otherwise it uses `idb-strict`.
  */
 export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
 	input: CreateV3RoomSessionInput<Projection>
 ): Promise<V3RoomSession<Projection>> {
 	if (input.storageHost !== undefined) return openHostRoom({ ...input, storageHost: input.storageHost });
 	const existing = await existingRoomLayout(input);
-	const layout = existing === "new" ? NEW_ROOM_LAYOUT : existing;
-	if (layout === "six-database")
+	// Split-brain guard: existing IndexedDB rooms never silently switch to OPFS.
+	if (existing === "six-database")
 		return openHostRoom({ ...input, storageHost: createBrowserV3SixDatabaseStorageHost() });
+	if (existing === "room") {
+		return openHostRoom({
+			...input,
+			storageHost: createBrowserV3RoomDatabaseStorageHost({ roomRetention: true }),
+			recoveryPoolScheduledLull: input.recoveryPoolScheduledLull ?? true,
+		});
+	}
+
+	const opfsSupported = detectOpfsSahpoolSupport();
+	const opfsExists = await existingOpfsRoom(input);
+	// Split-brain guard: existing OPFS SQLite room never silently falls back to an empty IDB DB.
+	if (opfsExists) {
+		if (!opfsSupported) {
+			throw new OpfsSqliteError(
+				"OPFS_UNSUPPORTED",
+				"room exists in OPFS SQLite storage and cannot be opened outside a DedicatedWorker"
+			);
+		}
+		return openHostRoom({
+			...input,
+			storageHost: createOpfsBrowserV3RoomDatabaseStorageHost({ roomRetention: true }),
+			recoveryPoolScheduledLull: input.recoveryPoolScheduledLull ?? true,
+		});
+	}
+
+	const requested = resolveRequestedStorageBackend(input.storageBackend);
+	if (requested === "opfs-sqlite-strict") {
+		if (!opfsSupported) {
+			throw new OpfsSqliteError(
+				"OPFS_UNSUPPORTED",
+				"opfs-sqlite-strict storage backend requested but OPFS SyncAccessHandle is unavailable"
+			);
+		}
+		return openHostRoom({
+			...input,
+			storageHost: createOpfsBrowserV3RoomDatabaseStorageHost({ roomRetention: true }),
+			recoveryPoolScheduledLull: input.recoveryPoolScheduledLull ?? true,
+		});
+	}
+
+	if (requested === "auto" && opfsSupported) {
+		return openHostRoom({
+			...input,
+			storageHost: createOpfsBrowserV3RoomDatabaseStorageHost({ roomRetention: true }),
+			recoveryPoolScheduledLull: input.recoveryPoolScheduledLull ?? true,
+		});
+	}
+
+	const layout = NEW_ROOM_LAYOUT;
+	void layout;
 	return openHostRoom({
 		...input,
 		storageHost: createBrowserV3RoomDatabaseStorageHost({ roomRetention: true }),

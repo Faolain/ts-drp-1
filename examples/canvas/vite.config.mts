@@ -11,6 +11,7 @@ export default defineConfig({
 	// The room worker (src/canvas-worker.ts) is a module worker.
 	worker: { format: "es", plugins: () => [nodePolyfills()] },
 	optimizeDeps: {
+		exclude: ["@sqlite.org/sqlite-wasm"],
 		esbuildOptions: {
 			target: "esnext",
 		},

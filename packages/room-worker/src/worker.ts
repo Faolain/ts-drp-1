@@ -42,6 +42,8 @@ export interface ServeRoomWorkerOptions {
 	readonly errors?: readonly RoomWorkerErrorCodec[];
 	/** Globals the room needs here (default ROOM_WORKER_REQUIRED_GLOBALS). */
 	readonly requires?: readonly string[];
+	/** Optional storage backend preference ("auto" default selects OPFS SQLite when supported, else IDB). */
+	readonly storageBackend?: RoomWorkerServerOptions["storageBackend"];
 	readonly beforeOpen?: RoomWorkerServerOptions["beforeOpen"];
 }
 
@@ -74,6 +76,7 @@ export function serveRoomWorker(options: ServeRoomWorkerOptions): RoomWorkerServ
 		app,
 		errors: () => [...(options.errors ?? []), ...loadedErrors],
 		missing,
+		storageBackend: options.storageBackend ?? "auto",
 		...(options.beforeOpen === undefined ? {} : { beforeOpen: options.beforeOpen }),
 		rtc,
 	});

@@ -94,8 +94,20 @@ const ROOM_WORKER = process.env.BROWSER_FPS_ROOM_WORKER !== "0";
 /** The apps whose shipped page hosts the room in a room worker by default. */
 const ROOM_WORKER_APPS: ReadonlySet<string> = new Set(["grid", "canvas", "chat"]);
 const roomWorkerFor = (app: string): boolean => ROOM_WORKER && ROOM_WORKER_APPS.has(app);
+const STORAGE_BACKEND = process.env.BROWSER_FPS_STORAGE_BACKEND ?? "";
+if (
+	STORAGE_BACKEND !== "" &&
+	STORAGE_BACKEND !== "auto" &&
+	STORAGE_BACKEND !== "opfs-sqlite-strict" &&
+	STORAGE_BACKEND !== "idb-strict"
+) {
+	throw new Error(`BROWSER_FPS_STORAGE_BACKEND ${STORAGE_BACKEND}`);
+}
 /** The page query that selects the run's runtime for an app. */
-const runtimeQuery = (app: string): string => (roomWorkerFor(app) ? "?roomWorkerMeter" : "?mainThread");
+const runtimeQuery = (app: string): string => {
+	const base = roomWorkerFor(app) ? "?roomWorkerMeter" : "?mainThread";
+	return STORAGE_BACKEND === "" ? base : `${base}&storageBackend=${STORAGE_BACKEND}`;
+};
 const TRACE_EPOCHS = (process.env.BROWSER_FPS_TRACE_EPOCHS ?? "")
 	.split("-")
 	.filter((value) => value !== "")
@@ -287,7 +299,15 @@ function gridDriver(): AppDriver {
 			peer.set("member", memberView.localPeerId);
 			await creator.fill("#zoneMemberEnrollment", memberView.enrollment);
 			await creator.click("#createGrid");
-			await expect.poll(async () => (await zone(creator)).ready, { timeout: 60_000 }).toBe(true);
+			await expect
+				.poll(
+					async () => {
+						const view = await zone(creator);
+						return view.ready && view.invite.length > 0;
+					},
+					{ timeout: 60_000 }
+				)
+				.toBe(true);
 			const created = await zone(creator);
 			await member.fill("#gridInput", created.invite);
 			await member.click("#joinGrid");
