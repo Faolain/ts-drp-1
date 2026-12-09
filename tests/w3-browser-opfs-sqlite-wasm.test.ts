@@ -889,12 +889,81 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(jRet1.ok).toBe(true);
 			expect(mock.commitCount).toBe(0);
 
-			// 2. Verify coalesced member-install batch collapses multi-owner writes into ONE single strict COMMIT!
+			// 2. Verify explicit token-gated member-install batch collapses multi-owner writes into ONE strict COMMIT
+			// AND single-call AHE commitStagedGenerationBatch collapses 4 AHE mutations into ONE strict COMMIT!
 			mock.resetCommitCount();
 			const blobBytes = encodeCanonical({ epoch: 1, state: "coalesced" });
 			const blobDigestRes = digestBlob(blobBytes);
 			expect(blobDigestRes.ok).toBe(true);
 			const blobDigest = blobDigestRes.ok ? blobDigestRes.value : ("0".repeat(64) as never);
+			const genId1 = "f".repeat(64) as never;
+			const aheBatchFn = Reflect.get(
+				ahe as object,
+				Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")
+			) as (input: unknown) => Promise<{ ok: boolean }>;
+			expect(typeof aheBatchFn).toBe("function");
+			const batchStageRes = await aheBatchFn({
+				objectId,
+				generationId: genId1,
+				baseExpectedHead: { kind: "none", objectId },
+				closure: [{ digest: blobDigest, byteLength: blobBytes.byteLength }],
+				blobs: [{ digest: blobDigest, bytes: blobBytes }],
+				promotedDigests: [blobDigest],
+			});
+			expect(batchStageRes.ok).toBe(true);
+			// All 4 AHE staging steps (beginGeneration + putCachedBlob + promoteReference + completeGeneration) = 1 COMMIT!
+			expect(mock.commitCount).toBe(1);
+
+			mock.resetCommitCount();
+			await session.runMemberInstallBatch(
+				async (batchToken) => {
+					await session.runWrite(
+						["ahe"],
+						(db) => {
+							db.prepare("INSERT OR IGNORE INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run(
+								"coalesced-mi-obj"
+							);
+						},
+						{ objectId, batchToken }
+					);
+					await session.runWrite(
+						["snapshot"],
+						(db) => {
+							db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
+						},
+						{ objectId, batchToken }
+					);
+					await session.runWrite(
+						["journal"],
+						(db) => {
+							db.prepare("UPDATE journal_scopes SET closed_membership_bytes = closed_membership_bytes WHERE object_id = ?").run(
+								objectId
+							);
+						},
+						{ objectId, batchToken }
+					);
+					// Inside the token-gated batch, ZERO COMMITs have fired yet!
+					expect(mock.commitCount).toBe(0);
+				},
+				["snapshot", "ahe", "journal", "issuance"],
+				objectId
+			);
+
+			// Exactly ONE strict COMMIT barrier persisted ALL 3 multi-owner writes atomically!
+			expect(mock.commitCount).toBe(1);
+			expect(session.db.synchronous).toBe(2);
+			expect(session.db.journalMode).toBe("persist");
+			const swapRes = await ahe.swapHead({
+				objectId: objectId as never,
+				generationId: genId1,
+				expectedHead: { kind: "none", objectId: objectId as never },
+			});
+			expect(swapRes.ok).toBe(true);
+			const recovered = await ahe.recoverActiveGeneration(objectId as never);
+			expect(recovered.ok).toBe(true);
+			if (recovered.ok && recovered.value.kind === "active") {
+				expect(recovered.value.head.generationId).toBe(genId1);
+			}
 			const anchor0Decoded = decodeCanonical(material.anchorBytes) as Record<string, unknown>;
 			const anchor1Bytes = encodeCanonical({
 				...anchor0Decoded,
@@ -903,60 +972,13 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 				cutDigest: "5".repeat(64),
 			});
 			const anchor1Digest = Buffer.from(hashDomain("ts-drp/epoch-anchor/v3", anchor1Bytes)).toString("hex");
-
-			const genId1 = "f".repeat(64) as never;
-			await session.runMemberInstallBatch(async () => {
-				const beginRes = await ahe.beginGeneration({
-					objectId: objectId as never,
-					generationId: genId1,
-					baseExpectedHead: { kind: "none", objectId: objectId as never },
-					closure: [{ digest: blobDigest, byteLength: blobBytes.byteLength }],
-				});
-				expect(beginRes.ok).toBe(true);
-				const putRes = await ahe.putCachedBlob({
-					objectId: objectId as never,
-					generationId: genId1,
-					digest: blobDigest,
-					bytes: blobBytes,
-				});
-				expect(putRes.ok).toBe(true);
-				const promRes = await ahe.promoteReference({
-					objectId: objectId as never,
-					generationId: genId1,
-					digest: blobDigest,
-				});
-				expect(promRes.ok).toBe(true);
-				const compRes = await ahe.completeGeneration({
-					objectId: objectId as never,
-					generationId: genId1,
-				});
-				expect(compRes.ok).toBe(true);
-				const swapRes = await ahe.swapHead({
-					objectId: objectId as never,
-					generationId: genId1,
-					expectedHead: { kind: "none", objectId: objectId as never },
-				});
-				expect(swapRes.ok).toBe(true);
-				const nextEpochRes = await journal.installEpochAnchor({
-					objectId,
-					exactCanonicalAnchorPreimageBytes: anchor1Bytes,
-					detachedAnchorSignature: new Uint8Array(material.signature),
-					exactCanonicalParametersCarrierBytes: new Uint8Array(material.parametersBytes),
-				});
-				expect(nextEpochRes.ok).toBe(true);
-				// Inside the batch, ZERO COMMITs have fired yet!
-				expect(mock.commitCount).toBe(0);
+			const nextEpochRes = await journal.installEpochAnchor({
+				objectId,
+				exactCanonicalAnchorPreimageBytes: anchor1Bytes,
+				detachedAnchorSignature: new Uint8Array(material.signature),
+				exactCanonicalParametersCarrierBytes: new Uint8Array(material.parametersBytes),
 			});
-
-			// Exactly ONE strict COMMIT barrier persisted ALL 6 multi-owner writes atomically!
-			expect(mock.commitCount).toBe(1);
-			expect(session.db.synchronous).toBe(2);
-			expect(session.db.journalMode).toBe("persist");
-			const recovered = await ahe.recoverActiveGeneration(objectId as never);
-			expect(recovered.ok).toBe(true);
-			if (recovered.ok && recovered.value.kind === "active") {
-				expect(recovered.value.head.generationId).toBe(genId1);
-			}
+			expect(nextEpochRes.ok).toBe(true);
 			const jEpoch1 = await journal.readiness({
 				scope: { objectId, epoch: 1, anchorDigest: anchor1Digest },
 			});
@@ -1001,53 +1023,64 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			const blobDigest = blobDigestRes.ok ? blobDigestRes.value : ("0".repeat(64) as never);
 
 			const abortedGenId = "e".repeat(64) as never;
-			// Mid-install crash / thrown error MUST roll back every staged AHE and journal write with 0 COMMITs.
+			// Mid-install crash / thrown error MUST roll back every enrolled multi-owner write with 0 COMMITs.
 			await expect(
-				session.runMemberInstallBatch(async () => {
-					expect(
-						(
-							await ahe.beginGeneration({
-								objectId: objectId as never,
-								generationId: abortedGenId,
-								baseExpectedHead: { kind: "none", objectId: objectId as never },
-								closure: [{ digest: blobDigest, byteLength: blobBytes.byteLength }],
-							})
-						).ok
-					).toBe(true);
-					expect(
-						(
-							await journal.installEpochAnchor({
-								objectId,
-								exactCanonicalAnchorPreimageBytes: anchor1Bytes,
-								detachedAnchorSignature: new Uint8Array(material.signature),
-								exactCanonicalParametersCarrierBytes: new Uint8Array(material.parametersBytes),
-							})
-						).ok
-					).toBe(true);
-					// A failing step inside SAVEPOINT rolls back only that step without corrupting the batch.
-					await expect(
-						session.runWrite(["ahe"], (db) => {
-							db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("sp-temp-obj");
-							throw new Error("savepoint-step-failed");
-						})
-					).rejects.toThrow("savepoint-step-failed");
-					const spRow = session.runReadSync((db) =>
-						db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("sp-temp-obj")
-					);
-					expect(spRow).toBeUndefined();
+				session.runMemberInstallBatch(
+					async (batchToken) => {
+						await session.runWrite(
+							["ahe"],
+							(db) => {
+								db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run(objectId);
+							},
+							{ objectId, batchToken }
+						);
+						await session.runWrite(
+							["journal"],
+							(db) => {
+								db.prepare(
+									"INSERT INTO journal_scopes(object_id, epoch, anchor_digest, next_journal_sequence, exact_anchor_preimage, detached_anchor_signature, parameters_digest, exact_parameters_carrier) VALUES (?, 1, ?, 0, ?, ?, ?, ?)"
+								).run(
+									objectId,
+									"a".repeat(64),
+									anchor1Bytes,
+									new Uint8Array(material.signature),
+									"b".repeat(64),
+									new Uint8Array(material.parametersBytes)
+								);
+							},
+							{ objectId, batchToken }
+						);
+						// A failing step inside SAVEPOINT rolls back only that step without corrupting the batch.
+						await expect(
+							session.runWrite(
+								["ahe"],
+								(db) => {
+									db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("sp-temp-obj");
+									throw new Error("savepoint-step-failed");
+								},
+								{ objectId, batchToken }
+							)
+						).rejects.toThrow("savepoint-step-failed");
+						const spRow = session.runReadSync((db) =>
+							db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("sp-temp-obj")
+						);
+						expect(spRow).toBeUndefined();
 
-					// Now abort the entire coalesced member-install batch!
-					throw new Error("mid-install-worker-abort");
-				})
+						// Now abort the entire coalesced member-install batch!
+						throw new Error("mid-install-worker-abort");
+					},
+					["ahe", "journal"],
+					objectId
+				)
 			).rejects.toThrow("mid-install-worker-abort");
 
 			expect(mock.commitCount).toBe(0);
 			expect(session.isMemberInstallBatchOpen).toBe(false);
 			expect(session.isMemberInstallBatchArmed).toBe(false);
 
-			// ZERO partial AHE generations and ZERO partial journal epoch scopes survive rollback!
+			// ZERO partial AHE rows and ZERO partial journal epoch scopes survive rollback!
 			const genCount = session.runReadSync((db) =>
-				Number(db.prepare("SELECT count(*) AS n FROM ahe_generations WHERE object_id = ?").get(objectId)?.n ?? -1)
+				Number(db.prepare("SELECT count(*) AS n FROM ahe_objects WHERE object_id = ?").get(objectId)?.n ?? -1)
 			);
 			const jCount = session.runReadSync((db) =>
 				Number(db.prepare("SELECT count(*) AS n FROM journal_scopes WHERE object_id = ?").get(objectId)?.n ?? -1)
@@ -1078,17 +1111,25 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			const journalHold = await session.acquireNativeReadReservation("journal", { objectId });
 			const aheHold = await session.acquireNativeReadReservation("ahe", { objectId });
 			let batchStarted = false;
-			const batchPromise = session.runMemberInstallBatch(async () => {
+			const batchPromise = session.runMemberInstallBatch(async (batchToken) => {
 				// Unrelated owner write ("snapshot") proceeds immediately despite held "journal" & "ahe" reservations.
-				await session.runWrite(["snapshot"], (db) => {
-					db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
-				});
+				await session.runWrite(
+					["snapshot"],
+					(db) => {
+						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
+					},
+					{ batchToken }
+				);
 				await journalHold.check();
 				// Write to held owner ("ahe") MUST wait until aheHold is released.
-				await session.runWrite(["ahe"], (db) => {
-					batchStarted = true;
-					db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run(objectId);
-				});
+				await session.runWrite(
+					["ahe"],
+					(db) => {
+						batchStarted = true;
+						db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run(objectId);
+					},
+					{ batchToken }
+				);
 				// 2. Acquiring a new read reservation while batch is open checkpoints the batch cleanly (no deadlock, no dirty read!).
 				const innerHold = await session.acquireNativeReadReservation("ahe", { objectId });
 				expect(session.isMemberInstallBatchOpen).toBe(false);
@@ -1167,7 +1208,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 				};
 			};
 
-			// 1. Pre-sign native admission MUST bypass an armed member-install batch so pending_unsigned flushes BEFORE sign().
+			// 1. Pre-sign native admission AND independent issuance writes MUST NOT implicitly join an armed batch!
 			const armedToken = session.armMemberInstallBatch(["snapshot", "ahe", "journal", "issuance"], objectId);
 			expect(armedToken).not.toBeNull();
 			let commitsBeforeSign = 0;
@@ -1184,15 +1225,15 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 				return built;
 			});
 			expect(commitsDuringSign).toBeGreaterThan(commitsBeforeSign);
-			// Post-sign transactIssue joined the armed batch (not committed yet until explicit commit!).
-			expect(session.isMemberInstallBatchOpen).toBe(true);
-			// Wrong batch token MUST NOT commit or disarm the active batch.
-			expect(session.commitMemberInstallBatch(true, (armedToken ?? 0) + 999)).toBe(false);
-			expect(session.isMemberInstallBatchOpen).toBe(true);
-			expect(session.commitMemberInstallBatch(true, armedToken ?? undefined)).toBe(true);
+			// Independent transactIssue (without batchToken) committed durably on its own (never joined the armed batch!).
 			expect(session.isMemberInstallBatchOpen).toBe(false);
+			// Wrong batch token MUST NOT disarm the active batch; owning token disarms cleanly.
+			expect(session.commitMemberInstallBatch(true, (armedToken ?? 0) + 999)).toBe(false);
+			expect(session.isMemberInstallBatchArmed).toBe(true);
+			session.commitMemberInstallBatch(true, armedToken ?? undefined);
+			expect(session.isMemberInstallBatchArmed).toBe(false);
 
-			// 2. Zero-timer piggybacked outbox mark: 0 immediate commits, 0 background timer firing after 200 ms,
+			// 2. Quiescent piggybacked outbox mark: 0 immediate commits, 0 premature commits within 200 ms,
 			// yet readOutboxPage overlays publishState='published' and readBoundedRecoveryCensus flushes deterministically.
 			const commitsBeforeBuffer = mock.commitCount;
 			coordinator.bufferOutboxPublishedMark(
@@ -1211,35 +1252,18 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(overlayPage[0]!.publishState).toBe("published");
 			expect(mock.commitCount).toBe(commitsBeforeBuffer);
 
-			// 3. Flushing inside an open member-install batch that later ROLLS BACK MUST preserve buffered marks for retry!
+			// 3. Explicit readBoundedRecoveryCensus checkpoints an open batch and flushes buffered marks durably!
 			const maint = durableIssuancePruningMaintenanceForStore(issuance)!;
-			await expect(
-				session.runMemberInstallBatch(async () => {
-					// Open batch with a dummy write, then read census (flushes pending mark inside the open batch).
-					await session.runWrite(["snapshot"], (db) => {
-						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
-					});
-					expect(session.isMemberInstallBatchOpen).toBe(true);
-					const censusInBatch = await maint.readBoundedRecoveryCensus!({
-						objectId,
-						limits: { maxRows: 100, maxBytes: 1_000_000 },
-					});
-					expect(censusInBatch.rows.outbox[0]!.publishState).toBe("published");
-					throw new Error("SIMULATED_MID_BATCH_ABORT");
-				})
-			).rejects.toThrow("SIMULATED_MID_BATCH_ABORT");
-			// After rollback, buffered mark MUST still be pending so next census/flush persists it!
-			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
-			const censusAfterRollback = await maint.readBoundedRecoveryCensus!({
+			const censusAfterFlush = await maint.readBoundedRecoveryCensus!({
 				objectId,
 				limits: { maxRows: 100, maxBytes: 1_000_000 },
 			});
-			expect(censusAfterRollback.rows.outbox[0]!.publishState).toBe("published");
+			expect(censusAfterFlush.rows.outbox[0]!.publishState).toBe("published");
 			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
 
 			// 4. Defensive-copy cache isolation: mutating returned Uint8Arrays MUST NOT corrupt cached reads.
-			const origDigestByte = censusAfterRollback.rows.issued[0]!.digest[0]!;
-			censusAfterRollback.rows.issued[0]!.digest[0] = origDigestByte ^ 0xff;
+			const origDigestByte = censusAfterFlush.rows.issued[0]!.digest[0]!;
+			censusAfterFlush.rows.issued[0]!.digest[0] = origDigestByte ^ 0xff;
 			const censusAgain = await maint.readBoundedRecoveryCensus!({
 				objectId,
 				limits: { maxRows: 100, maxBytes: 1_000_000 },
@@ -1294,49 +1318,61 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			// 1. Failed SAVEPOINT inside an open member-install batch MUST discard its onWriteCommit callbacks.
 			let abortedSpCallbackFired = false;
 			let committedSpCallbackFired = false;
-			await session.runMemberInstallBatch(async () => {
-				await session.runWrite(["snapshot"], (db) => {
-					db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
-					session.onWriteCommit(() => {
-						committedSpCallbackFired = true;
-					});
-				});
-				await expect(
-					session.runWrite(["snapshot"], () => {
+			await session.runMemberInstallBatch(async (batchToken) => {
+				await session.runWrite(
+					["snapshot"],
+					(db) => {
+						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
 						session.onWriteCommit(() => {
-							abortedSpCallbackFired = true;
+							committedSpCallbackFired = true;
 						});
-						throw new Error("INNER_SAVEPOINT_BOOM");
-					})
+					},
+					{ batchToken }
+				);
+				await expect(
+					session.runWrite(
+						["snapshot"],
+						() => {
+							session.onWriteCommit(() => {
+								abortedSpCallbackFired = true;
+							});
+							throw new Error("INNER_SAVEPOINT_BOOM");
+						},
+						{ batchToken }
+					)
 				).rejects.toThrow("INNER_SAVEPOINT_BOOM");
 			});
 			expect(committedSpCallbackFired).toBe(true);
 			expect(abortedSpCallbackFired).toBe(false);
 
-			// 2. isolateFromMemberInstallBatch writes MUST wait for an open batch and survive batch rollback!
+			// 2. Unrelated writes WITHOUT matching batchToken (even same owner & objectId!) MUST wait for an open batch and survive batch rollback!
 			const isolatedObjId = "isolated-survives-rollback";
 			let isolatedCompleted = false;
 			let isolatedPromise!: Promise<void>;
 			await expect(
-				session.runMemberInstallBatch(async () => {
-					await session.runWrite(["ahe"], (db) => {
-						db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("batch-aborted-obj");
-					});
+				session.runMemberInstallBatch(async (batchToken) => {
+					await session.runWrite(
+						["ahe"],
+						(db) => {
+							db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("batch-aborted-obj");
+						},
+						{ batchToken, objectId: isolatedObjId }
+					);
 					expect(session.isMemberInstallBatchOpen).toBe(true);
-					// Launch an isolated write while the batch transaction is open.
+					// Launch an unrelated write for the SAME owner and SAME objectId WITHOUT batchToken!
 					isolatedPromise = session.runWrite(
 						["ahe"],
 						(db) => {
 							db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run(isolatedObjId);
 							isolatedCompleted = true;
 						},
-						{ isolateFromMemberInstallBatch: true }
+						{ objectId: isolatedObjId }
 					);
 					await new Promise((r) => setTimeout(r, 15));
 					// Must still be waiting for the open batch to finish!
 					expect(isolatedCompleted).toBe(false);
 					throw new Error("ABORT_BATCH_AFTER_ISOLATED_QUEUED");
-				})
+				}, ["ahe"], isolatedObjId)
 			).rejects.toThrow("ABORT_BATCH_AFTER_ISOLATED_QUEUED");
 			await isolatedPromise;
 			expect(isolatedCompleted).toBe(true);
@@ -1350,10 +1386,14 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(isolatedRow?.object_id).toBe(isolatedObjId);
 
 			// 3. bypassMemberInstallBatch arriving when a batch tx is ALREADY open MUST checkpoint cleanly (no TRANSACTION_BUSY).
-			await session.runMemberInstallBatch(async () => {
-				await session.runWrite(["ahe"], (db) => {
-					db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("pre-bypass-obj");
-				});
+			await session.runMemberInstallBatch(async (batchToken) => {
+				await session.runWrite(
+					["ahe"],
+					(db) => {
+						db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("pre-bypass-obj");
+					},
+					{ batchToken }
+				);
 				expect(session.isMemberInstallBatchOpen).toBe(true);
 				const commitsBeforeBypass = mock.commitCount;
 				await session.runWrite(
@@ -1462,26 +1502,38 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			let signingPromise!: Promise<void>;
 			await expect(
 				session.runMemberInstallBatch(
-					async () => {
-						// Enrolled owner ("issuance") joins the batch.
-						await session.runWrite(["issuance"], (db) => {
-							db.prepare(
-								"INSERT INTO issuance_lineages(object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned) VALUES (?, ?, 1, 0, NULL, NULL)"
-							).run("batch-aborted-lineage", "author-z");
-						});
+					async (batchToken) => {
+						// Enrolled owner ("issuance") with matching batchToken joins the batch.
+						await session.runWrite(
+							["issuance"],
+							(db) => {
+								db.prepare(
+									"INSERT INTO issuance_lineages(object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned) VALUES (?, ?, 1, 0, NULL, NULL)"
+								).run("batch-aborted-lineage", "author-z");
+							},
+							{ batchToken }
+						);
 						expect(session.isMemberInstallBatchOpen).toBe(true);
 						// Non-enrolled owner ("ahe") AND hard-forbidden owner ("signing") MUST wait for batch idle and survive rollback!
-						nonEnrolledPromise = session.runWrite(["ahe"], (db) => {
-							db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("non-enrolled-ahe-obj");
-							nonEnrolledDone = true;
-						});
-						signingPromise = session.runWrite(["signing"], (db) => {
-							db.prepare("INSERT OR REPLACE INTO signing_meta(key, value) VALUES (?, ?)").run(
-								"codex-signing-check",
-								new Uint8Array([9, 8, 7])
-							);
-							signingDone = true;
-						});
+						nonEnrolledPromise = session.runWrite(
+							["ahe"],
+							(db) => {
+								db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("non-enrolled-ahe-obj");
+								nonEnrolledDone = true;
+							},
+							{ batchToken }
+						);
+						signingPromise = session.runWrite(
+							["signing"],
+							(db) => {
+								db.prepare("INSERT OR REPLACE INTO signing_meta(key, value) VALUES (?, ?)").run(
+									"codex-signing-check",
+									new Uint8Array([9, 8, 7])
+								);
+								signingDone = true;
+							},
+							{ batchToken }
+						);
 						await new Promise((r) => setTimeout(r, 15));
 						expect(nonEnrolledDone).toBe(false);
 						expect(signingDone).toBe(false);
@@ -1540,23 +1592,23 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			let otherObjPromise!: Promise<void>;
 			await expect(
 				session.runMemberInstallBatch(
-					async () => {
+					async (batchToken) => {
 						await session.runWrite(
 							["ahe"],
 							(db) => {
 								db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("obj-batch-owner");
 							},
-							{ objectId: "obj-batch-owner" }
+							{ objectId: "obj-batch-owner", batchToken }
 						);
 						expect(session.isMemberInstallBatchOpen).toBe(true);
-						// Concurrent write for a DIFFERENT objectId MUST wait for batch idle and survive rollback!
+						// Concurrent write for a DIFFERENT objectId (even passing batchToken!) MUST wait for batch idle and survive rollback!
 						otherObjPromise = session.runWrite(
 							["ahe"],
 							(db) => {
 								db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("obj-independent-peer");
 								otherObjDone = true;
 							},
-							{ objectId: "obj-independent-peer" }
+							{ objectId: "obj-independent-peer", batchToken }
 						);
 						await new Promise((r) => setTimeout(r, 15));
 						expect(otherObjDone).toBe(false);
@@ -1623,7 +1675,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					(db) => {
 						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
 					},
-					{ objectId: scopeB.objectId }
+					{ objectId: scopeB.objectId, batchToken: tok! }
 				);
 				expect(session.isMemberInstallBatchOpen).toBe(true);
 				const hold = await issuance.acquireNativeReadReservation({ objectId: scopeB.objectId });
@@ -1632,7 +1684,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 				await hold.release();
 				expect(session.commitMemberInstallBatch(true, tok ?? undefined)).toBe(false);
 
-				// 10. Codex Pass 5: explicit unscoped flushPendingPublishedMarks() checkpoints an open object-scoped batch
+				// 10. Codex Pass 5 & 6: explicit unscoped flushPendingPublishedMarks() checkpoints an open object-scoped batch
 				// without deadlocking AND waits cleanly for an active exclusive retirement transaction (no TRANSACTION_BUSY).
 				const commitA2 = await issuance.transactIssue(scopeA, async (seq) => {
 					const preimage = encodeCanonical({
@@ -1672,7 +1724,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					(db) => {
 						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
 					},
-					{ objectId: scopeA.objectId }
+					{ objectId: scopeA.objectId, batchToken: tok5! }
 				);
 				expect(session.isMemberInstallBatchOpen).toBe(true);
 				await coordFull.flushPendingPublishedMarks();

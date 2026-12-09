@@ -1153,9 +1153,6 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						return true;
 					});
 					if (alreadyRetained) {
-						if (certBytes !== null && session.isMemberInstallBatchArmed) {
-							session.commitMemberInstallBatchForObject(scopeKey.objectId, true);
-						}
 						return;
 					}
 				}
@@ -1236,12 +1233,6 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						delSuperseded.run(candKey.objectId, candKey.epoch, candKey.anchor, candKey.manifestDigest, candInc);
 					}
 				}, { objectId: scopeKey.objectId });
-				// When retaining a received successor certificate inside a coalesced member-install batch,
-				// commit the entire multi-owner receive custody (snapshot + journal closed-membership +
-				// issuance settlement plan + recovery retention) in ONE flushed BEGIN IMMEDIATE barrier.
-				if (certBytes !== null && (session.isMemberInstallBatchOpen || session.isMemberInstallBatchArmed)) {
-					session.commitMemberInstallBatchForObject(scopeKey.objectId, true);
-				}
 			},
 			cancel: async (o?: Readonly<{ signal?: AbortSignal }>): Promise<void> => {
 				assertScopeOpen();

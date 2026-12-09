@@ -1736,12 +1736,16 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		options?: Readonly<{ isolateFromMemberInstallBatch?: boolean; bypassMemberInstallBatch?: boolean; objectId?: string }>
 	): Promise<void> => {
 		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
+		const isExplicitBypass =
+			options?.isolateFromMemberInstallBatch !== true &&
+			(options?.bypassMemberInstallBatch === true || options?.objectId === undefined);
+		const checkedSnapshot = [...pendingPublishedMarks.entries()];
 		const hasUnflushedInDb = await session.runRead((db): boolean => {
 			const t = OPFS_ROOM_TABLES.issuance;
 			const stmt = db.prepare(
 				`SELECT 1 FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=? AND digest=? AND publish_state='pending'`
 			);
-			for (const mark of pendingPublishedMarks.values()) {
+			for (const [, mark] of checkedSnapshot) {
 				if (stmt.get(mark.objectId, mark.author, mark.authorSequence, mark.digest) !== undefined) {
 					return true;
 				}
@@ -1750,18 +1754,27 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		});
 		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
 		if (!hasUnflushedInDb) {
+			// If an explicit bypass flush sees marks already applied inside an uncommitted open batch,
+			// checkpoint that batch before clearing/returning so those marks are durably persisted.
+			if (isExplicitBypass && session.isMemberInstallBatchOpen) {
+				session.checkpointMemberInstallBatch();
+			}
 			if (!session.inTransaction) {
-				pendingPublishedMarks.clear();
-				idlePublishTimerEligible = false;
+				for (const [key, mark] of checkedSnapshot) {
+					if (pendingPublishedMarks.get(key) === mark) {
+						pendingPublishedMarks.delete(key);
+					}
+				}
+				if (pendingPublishedMarks.size === 0) {
+					idlePublishTimerEligible = false;
+				}
 			}
 			return;
 		}
 		const writeOptions =
 			options?.isolateFromMemberInstallBatch === true
 				? { isolateFromMemberInstallBatch: true }
-				: options?.objectId !== undefined && options?.bypassMemberInstallBatch !== true
-					? { objectId: options.objectId }
-					: { bypassMemberInstallBatch: true };
+				: { bypassMemberInstallBatch: true };
 		await session.runWrite(
 			["issuance"],
 			(db) => {

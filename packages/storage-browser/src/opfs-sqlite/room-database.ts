@@ -483,22 +483,21 @@ export class OpfsRoomDatabaseSession {
 	}
 
 	async runMemberInstallBatch<T>(
-		fn: () => Promise<T>,
+		fn: (batchToken: number) => Promise<T>,
 		allowedOwners: readonly OpfsRoomOwner[] = ["snapshot", "ahe", "journal", "issuance"],
 		objectId?: string
 	): Promise<T> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 		const token = this.armMemberInstallBatch(allowedOwners, objectId);
+		if (token === null) {
+			throw new OpfsSqliteError("TRANSACTION_BUSY", "OPFS room session member-install batch is already active");
+		}
 		try {
-			const result = await fn();
-			if (token !== null) {
-				this.commitMemberInstallBatch(true, token);
-			}
+			const result = await fn(token);
+			this.commitMemberInstallBatch(true, token);
 			return result;
 		} catch (error) {
-			if (token !== null) {
-				this.rollbackMemberInstallBatch(token);
-			}
+			this.rollbackMemberInstallBatch(token);
 			throw error;
 		}
 	}
@@ -685,15 +684,20 @@ export class OpfsRoomDatabaseSession {
 			bypassMemberInstallBatch?: boolean;
 			isolateFromMemberInstallBatch?: boolean;
 			objectId?: string;
+			batchToken?: number;
 		}>
 	): Promise<T> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 		const explicitlyIsolated = options?.isolateFromMemberInstallBatch === true;
 		const explicitlyBypassed = options?.bypassMemberInstallBatch === true;
+		// Require explicit batchToken ownership for batch enrollment: unrelated writes (even for the
+		// same owner and objectId) NEVER implicitly join an armed batch or risk losing durability.
 		const ownersEligibleForBatch = (): boolean =>
 			this.#memberInstallBatchArmed &&
 			!explicitlyIsolated &&
 			!explicitlyBypassed &&
+			options?.batchToken !== undefined &&
+			options.batchToken === this.#activeBatchToken &&
 			owners.length > 0 &&
 			owners.every((o) => o !== "signing" && this.#batchAllowedOwners.has(o)) &&
 			(this.#batchObjectId === undefined ||
@@ -1221,15 +1225,6 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 		resolveCoordinator?(issuanceStore: unknown, liveJournalStore: unknown): unknown;
 		flushStorePublishedMarks?(issuanceStore: unknown): Promise<void>;
 		readMaintenanceSnapshot?(liveJournalStore: unknown, objectId: string): Promise<OpfsRoomMaintenanceSnapshot | undefined>;
-		armMemberInstallBatch?(
-			liveJournalStore: unknown,
-			allowedOwners?: readonly OpfsRoomOwner[],
-			objectId?: string
-		): number | null;
-		commitMemberInstallBatch?(liveJournalStore: unknown, token?: number): boolean;
-		checkpointMemberInstallBatch?(liveJournalStore: unknown, token?: number): boolean;
-		checkpointMemberInstallBatchForObject?(liveJournalStore: unknown, objectId: string): boolean;
-		rollbackMemberInstallBatch?(liveJournalStore: unknown, token?: number): boolean;
 	}>;
 
 	const previous = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
@@ -1338,70 +1333,11 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 		return previous?.readMaintenanceSnapshot?.(liveJournalStore, objectId);
 	};
 
-	const armMemberInstallBatch = (
-		liveJournalStore: unknown,
-		allowedOwners?: readonly OpfsRoomOwner[],
-		objectId?: string
-	): number | null => {
-		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
-			const journal = opfsJournalParticipants.get(liveJournalStore);
-			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
-				return journal.session.armMemberInstallBatch(allowedOwners, objectId);
-			}
-		}
-		return previous?.armMemberInstallBatch?.(liveJournalStore, allowedOwners, objectId) ?? null;
-	};
-
-	const commitMemberInstallBatch = (liveJournalStore: unknown, token?: number): boolean => {
-		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
-			const journal = opfsJournalParticipants.get(liveJournalStore);
-			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
-				return journal.session.commitMemberInstallBatch(true, token);
-			}
-		}
-		return previous?.commitMemberInstallBatch?.(liveJournalStore, token) ?? false;
-	};
-
-	const checkpointMemberInstallBatch = (liveJournalStore: unknown, token?: number): boolean => {
-		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
-			const journal = opfsJournalParticipants.get(liveJournalStore);
-			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
-				return journal.session.checkpointMemberInstallBatch(token);
-			}
-		}
-		return previous?.checkpointMemberInstallBatch?.(liveJournalStore, token) ?? false;
-	};
-
-	const checkpointMemberInstallBatchForObject = (liveJournalStore: unknown, objectId: string): boolean => {
-		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
-			const journal = opfsJournalParticipants.get(liveJournalStore);
-			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
-				return journal.session.checkpointMemberInstallBatchForObject(objectId);
-			}
-		}
-		return previous?.checkpointMemberInstallBatchForObject?.(liveJournalStore, objectId) ?? false;
-	};
-
-	const rollbackMemberInstallBatch = (liveJournalStore: unknown, token?: number): boolean => {
-		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
-			const journal = opfsJournalParticipants.get(liveJournalStore);
-			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
-				return journal.session.rollbackMemberInstallBatch(token);
-			}
-		}
-		return previous?.rollbackMemberInstallBatch?.(liveJournalStore, token) ?? false;
-	};
-
 	const chainedRegistry = Object.freeze({
 		...(previous ?? {}),
 		resolveCoordinator: resolveOpfsCoordinator,
 		flushStorePublishedMarks,
 		readMaintenanceSnapshot,
-		armMemberInstallBatch,
-		commitMemberInstallBatch,
-		checkpointMemberInstallBatch,
-		checkpointMemberInstallBatchForObject,
-		rollbackMemberInstallBatch,
 	});
 
 	Object.defineProperty(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL, {

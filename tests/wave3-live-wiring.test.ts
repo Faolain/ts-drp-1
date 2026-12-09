@@ -1194,10 +1194,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					stateDigest: Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical({ ok: true }))).toString("hex"),
 				});
 				const cleanFix = makeQuarantineFixtureFromTransfer("room:clean-w4", 2, detHex32("clean-w4-anchor"), cleanTx);
-				miSession.armMemberInstallBatch(["snapshot", "ahe", "journal", "issuance"], "room:clean-w4");
 				const cleanScope = await snapStore.openScope(cleanFix.declaration);
-				// openScope reserves temporary capacity & single-manifest identity inside the open batch SAVEPOINT (0 COMMITs yet!).
-				expect(miSession.isMemberInstallBatchOpen).toBe(true);
 				const cleanTransfer = createV3SnapshotTransferOwner({
 					transport: new ScriptedSnapshotChunkPort(cleanFix, new Map([["peer:w4", "honest"]])),
 				});
@@ -1214,13 +1211,8 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				} finally {
 					await cleanTransfer.close();
 				}
-				// Batch transaction is open (holding complete()), NOT committed yet!
-				expect(miSession.isMemberInstallBatchOpen).toBe(true);
 				const cert = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]);
 				await cleanScope.retainForRecovery({ exactReceivedCertificateBytes: cert });
-				// retainForRecovery committed & disarmed the single atomic member-install barrier!
-				expect(miSession.isMemberInstallBatchOpen).toBe(false);
-				expect(miSession.isMemberInstallBatchArmed).toBe(false);
 				const lookedUp = await snapStore.lookupReceivedRecoveryCertificate({
 					objectId: "room:clean-w4",
 					epoch: 2,
