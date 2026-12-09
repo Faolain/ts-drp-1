@@ -13,15 +13,18 @@
 //
 // Proved invariants (`inductiveSafety => safety` for all depths 0..infinity via Apalache):
 //   1. invWanConvergenceAfterHeal:
-//        Once WAN partitions heal, SV v2 delta recovery reconciles all dropped/delayed ops
-//        so honest peers converge with zero silent drops (`minorityOps == majorityOps`).
+//        Post-heal SV v2 recovery safety/completeness: convergence is never claimed while
+//        partitioned or while WAN-dropped ops remain unrecovered (`minorityOps == majorityOps`,
+//        `wanDroppedOps == Set()`, zero silent drops). Reachability of post-heal recovery after
+//        injected packet loss + reordering is verified by `witnessWanLossReorderedAndRecovered`.
 //   2. invBftSafetyUnderWanPartition:
 //        Under asymmetric WAN partition isolating minority signer 0 (`<= f = 1`), the minority
 //        NEVER seals a conflicting epoch (`< QUORUM`); the majority (`>= 2f+1 = 3`) seals
 //        safely and the minority catches up monotonically to the exact committed cut history.
 //   3. invEphemeralMonotoneUnderReorder:
 //        Reordered or duplicated v4 ephemeral frames NEVER regress receiver sequence state
-//        and NEVER bypass epoch/ACL authority checks across live rollovers.
+//        (`ephAcceptedSeqs.forall(s => s <= ephReceiverMaxSeq)`) and NEVER bypass epoch/ACL
+//        authority checks across live rollovers.
 //   4. invProofCapUnder256Writers:
 //        Parameterized over the externally measured Wave 3 Rank 11 carrier bounds (Row 529,
 //        `binary-acl-v4-and-columnar-snapshot-v2`): scaling beyond 64 writers to 128 or 256
@@ -52,28 +55,30 @@ module wanChaos256wConvergence {
 
   pure val ORD_PROOF_CAP_BYTES = 1310720
   pure val MAINT_PROOF_CAP_BYTES = 4194304
-  pure val REACHABLE_SAFE_ORD_PROOFS = Set(470000, 690000, 1040000, 1073641)
-  pure val REACHABLE_SAFE_MAINT_PROOFS = Set(620000, 940000, 1245696, 1580000)
+  // Conservative 1 KiB-rounded upper bounds matching Row 529 measured Wave 3 Rank 11 carriers
+  // (64w: 0.443 / 0.863 MiB; 128w: 0.685 / 1.523 MiB; 256w: 1.168 / 2.843 MiB) plus live 64w v3 baseline.
+  pure val REACHABLE_SAFE_ORD_PROOFS = Set(465000, 719000, 1073641, 1225000)
+  pure val REACHABLE_SAFE_MAINT_PROOFS = Set(905000, 1245696, 1597000, 2982000)
 
   pure def maxInt(a: int, b: int): int =
     if (a >= b) a else b
 
   pure def ordProofBytesFor(v4Enabled: bool, writers: int): int =
     if (v4Enabled) (
-      if (writers == 64) 470000
-      else if (writers == 128) 690000
-      else 1040000
+      if (writers == 64) 465000
+      else if (writers == 128) 719000
+      else 1225000
     ) else (
       if (writers == 64) 1073641
       else if (writers == 128) 1680000
-      else 2890000
+      else 1931000
     )
 
   pure def maintProofBytesFor(v4Enabled: bool, writers: int): int =
     if (v4Enabled) (
-      if (writers == 64) 620000
-      else if (writers == 128) 940000
-      else 1580000
+      if (writers == 64) 905000
+      else if (writers == 128) 1597000
+      else 2982000
     ) else (
       if (writers == 64) 1245696
       else if (writers == 128) 2250000
@@ -100,6 +105,7 @@ module wanChaos256wConvergence {
   // ---- v4 Ephemeral Monotonicity & Rollover Continuity State ----
   var ephSenderSeq: int
   var ephReceiverMaxSeq: int
+  var ephAcceptedSeqs: Set[int]
   var ephInFlightSeqs: Set[int]
   var ephFrameEpoch: int -> int
   var ephSenderEpoch: int
@@ -114,7 +120,6 @@ module wanChaos256wConvergence {
   // ---- Audit flags (always false in safe mode; tripped only by violation mutants) ----
   var everSilentDrop: bool
   var everMinorityForgedQc: bool
-  var everEphemeralRegressed: bool
 
   // ---- Non-vacuity witness flags ----
   var everWanLossRecovered: bool
@@ -144,6 +149,7 @@ module wanChaos256wConvergence {
 
     ephSenderSeq' = 0,
     ephReceiverMaxSeq' = 0,
+    ephAcceptedSeqs' = Set(),
     ephInFlightSeqs' = Set(),
     ephFrameEpoch' = EPH_POSITIVE_SEQS.mapBy(_ => 0),
     ephSenderEpoch' = 0,
@@ -156,7 +162,6 @@ module wanChaos256wConvergence {
 
     everSilentDrop' = false,
     everMinorityForgedQc' = false,
-    everEphemeralRegressed' = false,
 
     everWanLossRecovered' = false,
     everWanReordered' = false,
@@ -190,6 +195,7 @@ module wanChaos256wConvergence {
   action unchangedEph = all {
     ephSenderSeq' = ephSenderSeq,
     ephReceiverMaxSeq' = ephReceiverMaxSeq,
+    ephAcceptedSeqs' = ephAcceptedSeqs,
     ephInFlightSeqs' = ephInFlightSeqs,
     ephFrameEpoch' = ephFrameEpoch,
     ephSenderEpoch' = ephSenderEpoch,
@@ -206,7 +212,6 @@ module wanChaos256wConvergence {
   action unchangedAudit = all {
     everSilentDrop' = everSilentDrop,
     everMinorityForgedQc' = everMinorityForgedQc,
-    everEphemeralRegressed' = everEphemeralRegressed,
   }
 
   action unchangedWitnesses = all {
@@ -388,6 +393,7 @@ module wanChaos256wConvergence {
       ephReceiverEpoch' = (if (minorityOnlineAndCaughtUp) curEpoch + 1 else ephReceiverEpoch),
       ephSenderSeq' = ephSenderSeq,
       ephReceiverMaxSeq' = ephReceiverMaxSeq,
+      ephAcceptedSeqs' = ephAcceptedSeqs,
       ephInFlightSeqs' = ephInFlightSeqs,
       ephFrameEpoch' = ephFrameEpoch,
       everMajorityBftFailover' = (everMajorityBftFailover or wanPartitioned),
@@ -418,6 +424,7 @@ module wanChaos256wConvergence {
     ephSenderEpoch' = ephSenderEpoch,
     ephSenderSeq' = ephSenderSeq,
     ephReceiverMaxSeq' = ephReceiverMaxSeq,
+    ephAcceptedSeqs' = ephAcceptedSeqs,
     ephInFlightSeqs' = ephInFlightSeqs,
     ephFrameEpoch' = ephFrameEpoch,
     everMinorityCaughtUp' = true,
@@ -443,6 +450,7 @@ module wanChaos256wConvergence {
       ephInFlightSeqs' = ephInFlightSeqs.union(Set(nextSeq)),
       ephFrameEpoch' = ephFrameEpoch.set(nextSeq, ephSenderEpoch),
       ephReceiverMaxSeq' = ephReceiverMaxSeq,
+      ephAcceptedSeqs' = ephAcceptedSeqs,
       ephSenderEpoch' = ephSenderEpoch,
       ephReceiverEpoch' = ephReceiverEpoch,
       unchangedWanSv,
@@ -468,6 +476,7 @@ module wanChaos256wConvergence {
     val isStaleOrDup = seqNum <= ephReceiverMaxSeq
     all {
       ephReceiverMaxSeq' = (if (accepted) seqNum else ephReceiverMaxSeq),
+      ephAcceptedSeqs' = (if (accepted) ephAcceptedSeqs.union(Set(seqNum)) else ephAcceptedSeqs),
       ephInFlightSeqs' = (if (duplicateOnWire) ephInFlightSeqs else ephInFlightSeqs.exclude(Set(seqNum))),
       ephFrameEpoch' = ephFrameEpoch,
       ephSenderSeq' = ephSenderSeq,
@@ -494,6 +503,7 @@ module wanChaos256wConvergence {
     ephFrameEpoch' = ephFrameEpoch,
     ephSenderSeq' = ephSenderSeq,
     ephReceiverMaxSeq' = ephReceiverMaxSeq,
+    ephAcceptedSeqs' = ephAcceptedSeqs,
     ephSenderEpoch' = ephSenderEpoch,
     ephReceiverEpoch' = ephReceiverEpoch,
     unchangedWanSv,
@@ -602,7 +612,6 @@ module wanChaos256wConvergence {
     minorityOps' = minorityOps,
     svRequested' = false,
     everMinorityForgedQc' = everMinorityForgedQc,
-    everEphemeralRegressed' = everEphemeralRegressed,
     unchangedBft,
     unchangedEph,
     unchangedProof,
@@ -628,7 +637,6 @@ module wanChaos256wConvergence {
       sealedQcCount' = sealedQcCount,
       everMinorityForgedQc' = true,
       everSilentDrop' = everSilentDrop,
-      everEphemeralRegressed' = everEphemeralRegressed,
       unchangedWanSv,
       unchangedEph,
       unchangedProof,
@@ -642,18 +650,18 @@ module wanChaos256wConvergence {
   }
 
   // Mutant 3: Reordered/stale v4 ephemeral frame overwrites receiver maxSeq (regress!).
+  // Fails invEphemeralMonotoneUnderReorder strictly via state history (ephAcceptedSeqs), not a flag.
   action actEphemeralRegressOnReorderBug(seqNum: int): bool = all {
     ephInFlightSeqs.contains(seqNum),
     seqNum < ephReceiverMaxSeq,
     ephReceiverMaxSeq' = seqNum,
+    ephAcceptedSeqs' = ephAcceptedSeqs,
     ephInFlightSeqs' = ephInFlightSeqs.exclude(Set(seqNum)),
     ephFrameEpoch' = ephFrameEpoch,
     ephSenderSeq' = ephSenderSeq,
     ephSenderEpoch' = ephSenderEpoch,
     ephReceiverEpoch' = ephReceiverEpoch,
-    everEphemeralRegressed' = true,
-    everSilentDrop' = everSilentDrop,
-    everMinorityForgedQc' = everMinorityForgedQc,
+    unchangedAudit,
     unchangedWanSv,
     unchangedBft,
     unchangedProof,
@@ -706,7 +714,7 @@ module wanChaos256wConvergence {
   }
 
   val invEphemeralMonotoneUnderReorder = all {
-    not(everEphemeralRegressed),
+    ephAcceptedSeqs.forall(s => s <= ephReceiverMaxSeq),
     ephReceiverMaxSeq <= ephSenderSeq,
     ephReceiverEpoch <= ephSenderEpoch,
     ephSenderEpoch <= curEpoch,
@@ -743,6 +751,7 @@ module wanChaos256wConvergence {
     minorityCut.in(EPOCHS.setOfMaps(CUT_VALS)),
     ephSenderSeq.in(EPH_SEQS),
     ephReceiverMaxSeq.in(EPH_SEQS),
+    ephAcceptedSeqs.in(EPH_POSITIVE_SEQS.powerset()),
     ephInFlightSeqs.in(EPH_POSITIVE_SEQS.powerset()),
     ephFrameEpoch.in(EPH_POSITIVE_SEQS.setOfMaps(EPOCHS)),
     ephSenderEpoch.in(EPOCHS),
@@ -753,7 +762,6 @@ module wanChaos256wConvergence {
     peakMaintProofBytes.in(REACHABLE_SAFE_MAINT_PROOFS),
     everSilentDrop.in(Bool),
     everMinorityForgedQc.in(Bool),
-    everEphemeralRegressed.in(Bool),
     everWanLossRecovered.in(Bool),
     everWanReordered.in(Bool),
     everWanDuplicated.in(Bool),
@@ -771,6 +779,7 @@ module wanChaos256wConvergence {
     wanInFlightOps.subseteq(majorityOps),
     wanDroppedOps.subseteq(majorityOps),
     ephInFlightSeqs.forall(s => s >= 1 and s <= ephSenderSeq),
+    (ephReceiverMaxSeq > 0) implies ephAcceptedSeqs.contains(ephReceiverMaxSeq),
     EPH_POSITIVE_SEQS.forall(s => (s <= ephSenderSeq) implies (ephFrameEpoch.get(s) <= ephSenderEpoch)),
     EPH_POSITIVE_SEQS.forall(s => (s > ephSenderSeq) implies (ephFrameEpoch.get(s) == 0)),
     EPOCHS.forall(e =>

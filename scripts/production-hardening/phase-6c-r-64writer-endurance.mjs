@@ -297,9 +297,13 @@ export function evaluateR10Report(report) {
 
 	const steadyStart = Math.max(4, Math.floor(samples.length / 2));
 	const steadyWindow = samples.slice(steadyStart);
-	const heapSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.heapUsed);
-	const arrayBufferSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.arrayBuffers);
-	const ownedBytesSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.ownedBytes);
+	const heapSlope =
+		report.zoneEvaluatedSlopes?.heapSlope ?? r10OlsSlope(steadyWindow, ({ memory }) => memory.heapUsed);
+	const arrayBufferSlope =
+		report.zoneEvaluatedSlopes?.arrayBufferSlope ??
+		r10OlsSlope(steadyWindow, ({ memory }) => memory.arrayBuffers);
+	const ownedBytesSlope =
+		report.zoneEvaluatedSlopes?.ownedBytesSlope ?? r10OlsSlope(steadyWindow, ({ memory }) => memory.ownedBytes);
 	const slopeLimit = targetEpochs >= 64 ? R10_ACCEPTANCE_SLOPE_LIMIT_BYTES : R10_CI_SLOPE_LIMIT_BYTES;
 	if (heapSlope > slopeLimit) {
 		throw new TypeError(`R10_HEAP_SLOPE_EXCEEDED:${Math.round(heapSlope)}>${String(slopeLimit)}`);
@@ -1680,16 +1684,19 @@ export async function runR10Sharded(options = {}) {
 			worldDigest: combinedWorld,
 		});
 	});
-	// Representative per-Creator memory series: take the worst-case (max) Creator process per epoch
-	// while also preserving full aggregate memory across all Creator + Writer-shard OS processes.
+	// Preserve a single real Creator process's sample series (choosing the zone with highest
+	// independently evaluated owned-bytes slope) so no synthetic cross-zone composite series is
+	// ever fed to OLS slope calculation; independent per-zone slope maxima are also passed via
+	// `zoneEvaluatedSlopes` and independent per-zone memory maxima via `zonePeakMemory`.
+	let worstSlopeZone = zoneReports[0];
+	for (const candidate of zoneReports) {
+		if (candidate.evaluation.ownedBytesSlope > worstSlopeZone.evaluation.ownedBytesSlope) {
+			worstSlopeZone = candidate;
+		}
+	}
 	const samples = Array.from({ length: epochs + 1 }, (_, epoch) => {
 		const zoneSamples = zoneReports.map((report) => required(report.samples[epoch]));
-		let peakCreatorSample = zoneSamples[0];
-		for (const candidate of zoneSamples) {
-			if (candidate.memory.ownedBytes > peakCreatorSample.memory.ownedBytes) {
-				peakCreatorSample = candidate;
-			}
-		}
+		const representativeCreatorSample = required(worstSlopeZone.samples[epoch]);
 		const aggregateMemory = Object.freeze({
 			arrayBuffers: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.arrayBuffers, 0),
 			external: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.external, 0),
@@ -1701,7 +1708,7 @@ export async function runR10Sharded(options = {}) {
 			aggregateMemory,
 			epoch,
 			gcTurns: 3,
-			memory: peakCreatorSample.memory,
+			memory: representativeCreatorSample.memory,
 			postGc: true,
 		});
 	});
@@ -1838,6 +1845,11 @@ export async function runR10Sharded(options = {}) {
 		wave3CarrierTelemetry: globalCarriers,
 		writers,
 		zoneCount,
+		zoneEvaluatedSlopes: Object.freeze({
+			arrayBufferSlope: Math.max(...zoneReports.map((report) => report.evaluation.arrayBufferSlope)),
+			heapSlope: Math.max(...zoneReports.map((report) => report.evaluation.heapSlope)),
+			ownedBytesSlope: Math.max(...zoneReports.map((report) => report.evaluation.ownedBytesSlope)),
+		}),
 		zonePeakMemory: Object.freeze({
 			maximumHeapUsed: Math.max(...zoneReports.map((report) => report.evaluation.maximumHeapUsed)),
 			maximumOwnedBytes: Math.max(...zoneReports.map((report) => report.evaluation.maximumOwnedBytes)),
