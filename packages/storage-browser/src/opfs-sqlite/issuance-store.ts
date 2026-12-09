@@ -2121,14 +2121,43 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	});
 	Object.freeze(readBoundedRecoveryCensus);
 
+	const signReleases = new Set<() => Promise<void>>();
+
 	const withNativeSignAdmission = async (rawInput: unknown, sign: () => Promise<Uint8Array>): Promise<Uint8Array> => {
 		assertOpen();
-		if (typeof sign !== "function") throw invalid("sign must be a function");
-		const input = captureIssuanceNativeSignInput(rawInput);
-		const lineage = session.runReadSync((db) => readNativeLineage(db, input.scope));
-		if (lineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "issuance lineage is exhausted");
-		void joinIssuanceNativeSign;
-		return sign();
+		const captured = captureIssuanceNativeSignInput(rawInput);
+		if (typeof sign !== "function") throw invalid("native sign continuation must be a function");
+		if (session.hasReadHold("issuance")) {
+			throw issuanceRetirementRefusal("issuance native read view already held");
+		}
+		const held = await session.acquireNativeReadReservation("issuance", { objectId: captured.scope.objectId });
+		const release = (): Promise<void> => held.release();
+		signReleases.add(release);
+		try {
+			return await joinIssuanceNativeSign(
+				async () => {
+					assertOpen();
+					await held.check();
+					session.runReadSync((db) => {
+						const lineage = readNativeLineage(db, captured.scope);
+						if (lineage.exhausted || lineage.next !== captured.sequence) {
+							throw issuanceRetirementRefusal("native sign lineage changed");
+						}
+						assertIssuanceRetirementRecordAllowed(
+							db,
+							captured.scope,
+							captured.sequence,
+							captured.bytes,
+							captured.digest
+						);
+					});
+				},
+				release,
+				sign
+			);
+		} finally {
+			signReleases.delete(release);
+		}
 	};
 
 	const readRetirementPlanBefore = async (input: Readonly<{ objectId: string }>): Promise<Uint8Array | null> => {
@@ -2390,6 +2419,16 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		}
 		const seq = block.cursor;
 		const signed = await input.buildAndSign(seq);
+		assertOpen();
+		const currentBlock = activeBlocks.get(key);
+		if (
+			currentBlock !== block ||
+			currentBlock.cursor !== seq ||
+			currentBlock.to !== block.to ||
+			currentBlock.unsaved.length >= SEQUENCE_BLOCK_MAX_UNSAVED_ROWS
+		) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "active sequence block changed during signing");
+		}
 		const validated = copyAndValidateDurableIssueCommit(signed, scope, seq);
 		if (validated.envelope.canonicalPreimageBytes.byteLength > block.maxRowBytes) {
 			throw failure("ISSUANCE_COMMIT_INVALID", "signed row exceeds reserved maxRowBytes");
@@ -2405,11 +2444,12 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const scope = copyDurableIssueScope(input.scope);
 		const key = sequenceBlockScopeKey(scope);
 		const block = activeBlocks.get(key);
+		const usingBufferedUnsaved = input.commits === undefined;
 		const commits: DurableIssueCommit[] =
 			input.commits !== undefined
 				? input.commits.map((c) => copyAndValidateDurableIssueCommit(c, scope, c.authorSequence))
 				: block !== undefined
-					? block.unsaved.splice(0, block.unsaved.length)
+					? [...block.unsaved]
 					: [];
 		if (commits.length === 0) return Object.freeze([]);
 
@@ -2418,37 +2458,94 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 		await session.runWrite(["issuance"], (db) => {
 			flushPendingPublishedMarksInTx(db);
+			const lineage = readNativeLineage(db, scope);
+			if (lineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "issuance lineage is exhausted");
+			const sb = readSequenceBlockLineageInTx(db, scope);
+			if (sb === null) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "no active sequence block lineage for flushIssued");
+			}
+			const sorted = [...commits].sort((a, b) => a.authorSequence - b.authorSequence);
+			let expectedNext = sb.issuedThrough;
+			for (const c of sorted) {
+				if (c.authorSequence < 0 || c.authorSequence >= lineage.next) {
+					throw failure("ISSUANCE_RETRY_REQUIRED", "flushed sequence lies outside reserved block");
+				}
+				if (c.envelope.canonicalPreimageBytes.byteLength > sb.reservedMaxRowBytes) {
+					throw failure("ISSUANCE_COMMIT_INVALID", "flushed row exceeds reserved maxRowBytes");
+				}
+				if (c.authorSequence >= sb.issuedThrough) {
+					if (c.authorSequence !== expectedNext) {
+						throw failure("ISSUANCE_RETRY_REQUIRED", "flushed sequence block commits must be contiguous");
+					}
+					expectedNext++;
+				}
+			}
+			const checkRec = db.prepare(
+				`SELECT canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence=?`
+			);
 			const insRec = db.prepare(
-				`INSERT OR IGNORE INTO ${t.issuedRecords}(object_id, author, author_sequence, canonical_preimage, digest, signature) VALUES (?, ?, ?, ?, ?, ?)`
+				`INSERT INTO ${t.issuedRecords}(object_id, author, author_sequence, canonical_preimage, digest, signature) VALUES (?, ?, ?, ?, ?, ?)`
+			);
+			const checkOut = db.prepare(
+				`SELECT digest FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=?`
 			);
 			const insOut = db.prepare(
-				`INSERT OR IGNORE INTO ${t.outbox}(object_id, author, author_sequence, digest, publish_state) VALUES (?, ?, ?, ?, ?)`
+				`INSERT INTO ${t.outbox}(object_id, author, author_sequence, digest, publish_state) VALUES (?, ?, ?, ?, ?)`
 			);
 			let maxSeq = -1;
-			for (const c of commits) {
-				assertIssuanceRetirementRecordAllowed(
-					db,
-					scope,
-					c.authorSequence,
-					c.envelope.canonicalPreimageBytes,
-					c.envelope.digest
-				);
-				insRec.run(
-					scope.objectId,
-					scope.author,
-					c.authorSequence,
-					c.envelope.canonicalPreimageBytes,
-					c.envelope.digest,
-					c.envelope.signature
-				);
-				insOut.run(scope.objectId, scope.author, c.authorSequence, c.envelope.digest, publishState);
+			for (const c of sorted) {
+				const existing = checkRec.get(scope.objectId, scope.author, c.authorSequence);
+				if (existing !== undefined) {
+					if (
+						!(existing.canonical_preimage instanceof Uint8Array) ||
+						!bytesEqual(existing.canonical_preimage, c.envelope.canonicalPreimageBytes) ||
+						String(existing.digest) !== c.envelope.digest ||
+						!(existing.signature instanceof Uint8Array) ||
+						!bytesEqual(existing.signature, c.envelope.signature)
+					) {
+						throw failure("ISSUANCE_COMMIT_INVALID", "flushed record conflicts with stored issued record");
+					}
+				} else {
+					assertIssuanceRetirementRecordAllowed(
+						db,
+						scope,
+						c.authorSequence,
+						c.envelope.canonicalPreimageBytes,
+						c.envelope.digest
+					);
+					insRec.run(
+						scope.objectId,
+						scope.author,
+						c.authorSequence,
+						c.envelope.canonicalPreimageBytes,
+						c.envelope.digest,
+						c.envelope.signature
+					);
+					if (checkOut.get(scope.objectId, scope.author, c.authorSequence) === undefined) {
+						insOut.run(scope.objectId, scope.author, c.authorSequence, c.envelope.digest, publishState);
+					}
+				}
 				if (c.authorSequence > maxSeq) maxSeq = c.authorSequence;
 			}
 			if (maxSeq >= 0) {
+				const newIssuedThrough = Math.max(sb.issuedThrough, maxSeq + 1);
+				const remaining = Math.max(0, lineage.next - newIssuedThrough);
+				const remainingBytes =
+					remaining > 0 ? sequenceBlockCapacityChargeBytes(remaining, sb.reservedMaxRowBytes, true) : 0;
 				db.prepare(
-					`UPDATE ${t.sequenceBlockLineages} SET issued_through = MAX(issued_through, ?) WHERE object_id=? AND author=?`
-				).run(maxSeq + 1, scope.objectId, scope.author);
+					`UPDATE ${t.sequenceBlockLineages} SET issued_through=?, reserved_capacity_bytes=? WHERE object_id=? AND author=?`
+				).run(newIssuedThrough, remainingBytes, scope.objectId, scope.author);
 				bumpRetirementControlRevisionInTx(db, scope.objectId);
+			}
+			if (usingBufferedUnsaved && block !== undefined) {
+				const flushedSeqs = new Set(sorted.map((c) => c.authorSequence));
+				session.onWriteCommit(() => {
+					const remainingUnsaved = block.unsaved.filter((u) => !flushedSeqs.has(u.authorSequence));
+					block.unsaved.splice(0, block.unsaved.length, ...remainingUnsaved);
+					if (block.cursor >= block.to && block.unsaved.length === 0 && activeBlocks.get(key) === block) {
+						activeBlocks.delete(key);
+					}
+				});
 			}
 		});
 		return Object.freeze(commits.map((c) => cloneDurableIssueCommit(c)));
@@ -2462,6 +2559,16 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const scope = copyDurableIssueScope(input.scope);
 		const nextBlockSize = input.nextBlockSize ?? 0;
 		const maxRowBytes = input.maxRowBytes ?? SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES;
+		if (
+			!Number.isSafeInteger(nextBlockSize) ||
+			nextBlockSize < 0 ||
+			nextBlockSize > SEQUENCE_BLOCK_MAX_SIZE ||
+			!Number.isSafeInteger(maxRowBytes) ||
+			maxRowBytes < SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES ||
+			maxRowBytes > SEQUENCE_BLOCK_MAX_ROW_BYTES
+		) {
+			throw invalid("invalid gap/reservation bounds");
+		}
 		await flushPendingPublishedMarks();
 
 		const t = OPFS_ROOM_TABLES.issuance;
@@ -2490,11 +2597,43 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 		const nextFrom = gapSequence + 1;
 		const nextTo = nextFrom + nextBlockSize;
+		if (!isValidDurableAuthorSequence(nextTo)) {
+			throw failure("ISSUANCE_EXHAUSTED", "sequence block exceeds max safe integer");
+		}
 		const chargeBytes =
 			nextBlockSize > 0 ? sequenceBlockCapacityChargeBytes(nextBlockSize, maxRowBytes, true) : 0;
 		const strictOnly = input.strictOnly === true || nextBlockSize === 1 ? 1 : 0;
 
 		await session.runWrite(["issuance"], (db) => {
+			const liveLineage = readNativeLineage(db, scope);
+			const liveSb = readSequenceBlockLineageInTx(db, scope);
+			if (liveLineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "lineage is exhausted");
+			if (liveLineage.pendingUnsigned !== undefined) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "unresolved pending unsigned intent blocks gap recovery");
+			}
+			const liveGapFrom = liveSb?.issuedThrough ?? liveLineage.next;
+			if (liveGapFrom !== gapFrom || liveLineage.next !== gapTo) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "sequence block lineage changed before gap commit");
+			}
+			const gapMaxRowBytes = liveSb?.reservedMaxRowBytes ?? maxRowBytes;
+			const abandonedChargeBytes = sequenceBlockCapacityChargeBytes(gapTo - gapFrom, gapMaxRowBytes, true);
+			const gapRecordBytes =
+				validatedGap.envelope.canonicalPreimageBytes.byteLength +
+				validatedGap.envelope.digest.length +
+				validatedGap.envelope.signature.byteLength;
+			const usage = computeObjectUsageInTx(db, scope.objectId, scope);
+			const addedRows = 2 + nextBlockSize * 2 + 2;
+			const addedBytes = gapRecordBytes + abandonedChargeBytes + chargeBytes;
+			if (
+				usage.totalRows + addedRows > ISSUANCE_RETIREMENT_LIMITS.maxRows ||
+				usage.totalBytes + addedBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes
+			) {
+				throw createDurableIssuanceFailure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"gap recovery and sequence block reservation exceed issuance store limits",
+					"resource-exhausted"
+				);
+			}
 			assertIssuanceRetirementRecordAllowed(
 				db,
 				scope,
@@ -2518,7 +2657,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 			db.prepare(
 				`INSERT OR REPLACE INTO ${t.sequenceBlockGaps}(object_id, author, gap_from, gap_to, gap_sequence, max_row_bytes) VALUES (?, ?, ?, ?, ?, ?)`
-			).run(scope.objectId, scope.author, gapFrom, gapTo, gapSequence, state.sb?.reservedMaxRowBytes ?? maxRowBytes);
+			).run(scope.objectId, scope.author, gapFrom, gapTo, gapSequence, gapMaxRowBytes);
 
 			db.prepare(`UPDATE ${t.lineages} SET next=?, pending_unsigned=NULL WHERE object_id=? AND author=?`).run(
 				nextTo,
@@ -2627,6 +2766,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		});
 	};
 
+	let closePromise: Promise<void> | undefined;
+
 	const store: DurableIssuanceStore & NativeReadReservationPort = Object.freeze({
 		acquireNativeReadReservation: (input: Readonly<{ objectId: string }>) => {
 			assertOpen();
@@ -2634,20 +2775,29 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			return session.acquireNativeReadReservation("issuance", input);
 		},
 		close: async () => {
-			if (closed) return;
-			try {
-				await flushPendingPublishedMarks();
-			} catch {
-				// Best-effort flush before close.
-			}
-			if (idlePublishFlushTimer !== undefined) {
-				clearTimeout(idlePublishFlushTimer);
-				idlePublishFlushTimer = undefined;
-			}
-			closed = true;
-			activeBlocks.clear();
-			pendingPublishedMarks.clear();
-			session.releaseRef();
+			if (closePromise !== undefined) return closePromise;
+			closePromise = (async () => {
+				try {
+					await flushPendingPublishedMarks();
+				} catch {
+					// Best-effort flush before close.
+				}
+				if (idlePublishFlushTimer !== undefined) {
+					clearTimeout(idlePublishFlushTimer);
+					idlePublishFlushTimer = undefined;
+				}
+				for (const release of [...signReleases]) {
+					await release().catch(() => undefined);
+				}
+				signReleases.clear();
+				if (!closed) {
+					closed = true;
+					activeBlocks.clear();
+					pendingPublishedMarks.clear();
+					session.releaseRef();
+				}
+			})();
+			return closePromise;
 		},
 		compareAndMarkOutboxPublished,
 		readIssued,
@@ -2723,32 +2873,71 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				(input.commits[input.commits.length - 1] as DurableIssueCommit).authorSequence < lineage.next;
 
 			if (inReservedSequenceBlock) {
+				const validatedEntries = input.commits.map((rawEntry) => {
+					const entry = rawEntry as DurableIssueCommit;
+					return copyAndValidateDurableIssueCommit(entry, scope, entry.authorSequence);
+				});
+				const sorted = [...validatedEntries].sort((a, b) => a.authorSequence - b.authorSequence);
+				let expectedNext = sbLineage.issuedThrough;
+				for (const validated of sorted) {
+					if (validated.authorSequence < 0 || validated.authorSequence >= lineage.next) {
+						throw failure("ISSUANCE_RETRY_REQUIRED", "coordinated commit lies outside reserved block");
+					}
+					if (validated.envelope.canonicalPreimageBytes.byteLength > sbLineage.reservedMaxRowBytes) {
+						throw failure("ISSUANCE_COMMIT_INVALID", "coordinated row exceeds reserved maxRowBytes");
+					}
+					if (validated.authorSequence >= sbLineage.issuedThrough) {
+						if (validated.authorSequence !== expectedNext) {
+							throw failure("ISSUANCE_RETRY_REQUIRED", "coordinated sequence block commits must be contiguous");
+						}
+						expectedNext++;
+					}
+				}
+				const checkRec = db.prepare(
+					`SELECT canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence=?`
+				);
 				const insRec = db.prepare(
-					`INSERT OR IGNORE INTO ${t.issuedRecords}(object_id, author, author_sequence, canonical_preimage, digest, signature) VALUES (?, ?, ?, ?, ?, ?)`
+					`INSERT INTO ${t.issuedRecords}(object_id, author, author_sequence, canonical_preimage, digest, signature) VALUES (?, ?, ?, ?, ?, ?)`
+				);
+				const checkOut = db.prepare(
+					`SELECT digest FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=?`
 				);
 				const insOut = db.prepare(
-					`INSERT OR IGNORE INTO ${t.outbox}(object_id, author, author_sequence, digest, publish_state) VALUES (?, ?, ?, ?, ?)`
+					`INSERT INTO ${t.outbox}(object_id, author, author_sequence, digest, publish_state) VALUES (?, ?, ?, ?, ?)`
 				);
 				let maxSeq = -1;
-				for (const rawEntry of input.commits) {
-					const entry = rawEntry as DurableIssueCommit;
-					const validated = copyAndValidateDurableIssueCommit(entry, scope, entry.authorSequence);
-					assertIssuanceRetirementRecordAllowed(
-						db,
-						scope,
-						validated.authorSequence,
-						validated.envelope.canonicalPreimageBytes,
-						validated.envelope.digest
-					);
-					insRec.run(
-						scope.objectId,
-						scope.author,
-						validated.authorSequence,
-						validated.envelope.canonicalPreimageBytes,
-						validated.envelope.digest,
-						validated.envelope.signature
-					);
-					insOut.run(scope.objectId, scope.author, validated.authorSequence, validated.envelope.digest, publishState);
+				for (const validated of sorted) {
+					const existing = checkRec.get(scope.objectId, scope.author, validated.authorSequence);
+					if (existing !== undefined) {
+						if (
+							!(existing.canonical_preimage instanceof Uint8Array) ||
+							!bytesEqual(existing.canonical_preimage, validated.envelope.canonicalPreimageBytes) ||
+							String(existing.digest) !== validated.envelope.digest ||
+							!(existing.signature instanceof Uint8Array) ||
+							!bytesEqual(existing.signature, validated.envelope.signature)
+						) {
+							throw failure("ISSUANCE_COMMIT_INVALID", "coordinated record conflicts with stored issued record");
+						}
+					} else {
+						assertIssuanceRetirementRecordAllowed(
+							db,
+							scope,
+							validated.authorSequence,
+							validated.envelope.canonicalPreimageBytes,
+							validated.envelope.digest
+						);
+						insRec.run(
+							scope.objectId,
+							scope.author,
+							validated.authorSequence,
+							validated.envelope.canonicalPreimageBytes,
+							validated.envelope.digest,
+							validated.envelope.signature
+						);
+						if (checkOut.get(scope.objectId, scope.author, validated.authorSequence) === undefined) {
+							insOut.run(scope.objectId, scope.author, validated.authorSequence, validated.envelope.digest, publishState);
+						}
+					}
 					if (validated.authorSequence > maxSeq) maxSeq = validated.authorSequence;
 					committed.push(cloneDurableIssueCommit(validated));
 				}
@@ -2765,12 +2954,15 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				const blockKey = sequenceBlockScopeKey(scope);
 				const block = activeBlocks.get(blockKey);
 				if (block !== undefined && maxSeq >= 0) {
-					const remainingUnsaved = block.unsaved.filter((u) => u.authorSequence > maxSeq);
-					block.unsaved.splice(0, block.unsaved.length, ...remainingUnsaved);
-					if (block.cursor <= maxSeq) block.cursor = maxSeq + 1;
-					if (block.cursor >= block.to && block.unsaved.length === 0) {
-						activeBlocks.delete(blockKey);
-					}
+					const committedMaxSeq = maxSeq;
+					session.onWriteCommit(() => {
+						const remainingUnsaved = block.unsaved.filter((u) => u.authorSequence > committedMaxSeq);
+						block.unsaved.splice(0, block.unsaved.length, ...remainingUnsaved);
+						if (block.cursor <= committedMaxSeq) block.cursor = committedMaxSeq + 1;
+						if (block.cursor >= block.to && block.unsaved.length === 0 && activeBlocks.get(blockKey) === block) {
+							activeBlocks.delete(blockKey);
+						}
+					});
 				}
 			} else {
 				for (const rawEntry of input.commits) {

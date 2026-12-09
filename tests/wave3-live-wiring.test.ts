@@ -26,6 +26,7 @@ import {
 } from "@ts-drp/blueprints";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
+	createOpfsBrowserRoomDurableIssuanceStore,
 	createOpfsBrowserRoomSnapshotQuarantineStore,
 	opfsRoomDirectoryExists,
 	opfsRoomIdentity,
@@ -759,6 +760,18 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					expect(afterRollbackCount).toBe(beforeCount);
 				} finally {
 					txSession.releaseRef();
+				}
+
+				// Codex Pass 5 regression: concurrent OPFS issuance store close() is idempotent and releases ref once!
+				const issA = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: "room-beta" });
+				const issB = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: "room-beta" });
+				try {
+					await Promise.all([issA.close(), issA.close()]);
+					// Sibling issB MUST remain open and readable after double close of issA!
+					const lineage = await issB.readLineage({ author: detHex32("pass5-author"), objectId: "room:beta" });
+					expect(lineage.next).toBe(0);
+				} finally {
+					await issB.close();
 				}
 			} finally {
 				await transfer.close();
