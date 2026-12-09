@@ -3425,12 +3425,19 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				throw failure("ISSUANCE_RETRY_REQUIRED", "cannot prune unpublished outbox entries");
 			}
 
-			const minRow = db
+			const prunedIssuedRows = db
 				.prepare(
-					`SELECT min(author_sequence) AS m FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence <= ?`
+					`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence <= ? ORDER BY author_sequence`
 				)
-				.get(input.scope.objectId, input.scope.author, input.throughAuthorSequence);
-			const deletedFrom = typeof minRow?.m === "number" ? minRow.m : null;
+				.all(input.scope.objectId, input.scope.author, input.throughAuthorSequence);
+			let deletedFrom: number | null = null;
+			for (const row of prunedIssuedRows) {
+				const parsed = copyIssuedRow(row, issuedRowCache);
+				if (parsed === undefined) {
+					throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored issued record is malformed");
+				}
+				if (deletedFrom === null) deletedFrom = parsed.authorSequence;
+			}
 
 			db.prepare(`DELETE FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence <= ?`).run(
 				input.scope.objectId,
