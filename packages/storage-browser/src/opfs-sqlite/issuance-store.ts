@@ -1157,7 +1157,7 @@ export async function acquireOpfsIssuanceRetirement(
 	const runRead = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
 		tx !== undefined ? tx.runRead(fn) : session.runRead(fn);
 	const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
-		tx !== undefined ? tx.runWrite(["issuance"], fn) : session.runWrite(["issuance"], fn, { objectId });
+		tx !== undefined ? tx.runWrite(["issuance"], fn) : session.runWrite(["issuance"], fn);
 
 	// Read-first fast path: once the issuance retirement control record exists, acquiring
 	// a control read performs zero SQLite writes / fsyncs.
@@ -1432,9 +1432,19 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	const activeBlocks = new Map<string, ActiveInMemoryBlock>();
 	const issuedRowCache = getSessionIssuedRowCache(session.db);
 	let readIssuedCacheRev = -1;
+	let readIssuedCacheBytes = 0;
+	const READ_ISSUED_CACHE_MAX_BYTES = 1_048_576;
 	const readIssuedCache = new Map<string, DurableIssueCommit | null>();
 	let readOutboxPageCacheRev = -1;
+	let readOutboxPageCacheBytes = 0;
+	const READ_OUTBOX_PAGE_CACHE_MAX_PAGES = 32;
+	const READ_OUTBOX_PAGE_CACHE_MAX_BYTES = 1_048_576;
 	const readOutboxPageCache = new Map<string, readonly DurableIssuanceOutboxRecord[]>();
+	const estimateCommitBytes = (commit: DurableIssueCommit): number =>
+		commit.envelope.canonicalPreimageBytes.byteLength +
+		commit.envelope.digest.byteLength +
+		commit.envelope.signature.byteLength +
+		256;
 	let settlementPlanCacheRev = -1;
 	const settlementPlanCache = new Map<
 		string,
@@ -1551,7 +1561,13 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			const oldLineage = cachedPreCensus.rows.lineages.find(
 				(row) => row.objectId === scope.objectId && row.author === scope.author
 			);
-			if (oldLineage !== undefined) {
+			if (
+				oldLineage !== undefined &&
+				!oldLineage.exhausted &&
+				oldLineage.sequenceBlockIssuedThrough === undefined &&
+				oldLineage.next === nextSeq &&
+				newPending.authorSequence === nextSeq
+			) {
 				const newLineage = { ...oldLineage, pendingUnsigned: newPending };
 				const rowLimits = {
 					maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
@@ -2205,7 +2221,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 						activeBlocks.delete(activeKey);
 					}
 				});
-			}, { objectId: scope.objectId });
+			});
 			return cloneDurableIssueCommit(validated);
 		}
 
@@ -2230,14 +2246,10 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			throw invalid("native issue candidate differs from admitted unsigned bytes");
 		}
 
-		await session.runWrite(
-			["issuance"],
-			(db) => {
-				flushPendingPublishedMarksInTx(db);
-				commitIssueInTx(db, scope, validated, "pending");
-			},
-			{ objectId: scope.objectId }
-		);
+		await session.runWrite(["issuance"], (db) => {
+			flushPendingPublishedMarksInTx(db);
+			commitIssueInTx(db, scope, validated, "pending");
+		});
 		return cloneDurableIssueCommit(validated);
 	};
 
@@ -2595,7 +2607,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				);
 			}
 			bumpRetirementControlRevisionInTx(db, input.scope.objectId);
-		}, { objectId: input.scope.objectId });
+		});
 
 		return Object.freeze(validated.map((c) => cloneDurableIssueCommit(c)));
 	};
@@ -2721,7 +2733,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			if (res.changes === 1) {
 				bumpRetirementControlRevisionInTx(db, scope.objectId);
 			}
-		}, { objectId: scope.objectId });
+		});
 	};
 
 	const readIssued = async (
@@ -2740,6 +2752,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		if (canUseCache) {
 			if (readIssuedCacheRev !== rev) {
 				readIssuedCache.clear();
+				readIssuedCacheBytes = 0;
 				readIssuedCacheRev = rev;
 			}
 			if (readIssuedCache.has(cacheKey)) {
@@ -2790,7 +2803,11 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			return issuedCommitFromRow(parsedIssued);
 		});
 		if (canUseCache && session.ownerRevision("issuance") === rev && readIssuedCache.size < ISSUED_ROW_CACHE_MAX_ENTRIES) {
-			readIssuedCache.set(cacheKey, result === null ? null : cloneDurableIssueCommit(result));
+			const entryBytes = result === null ? 64 : estimateCommitBytes(result);
+			if (readIssuedCacheBytes + entryBytes <= READ_ISSUED_CACHE_MAX_BYTES) {
+				readIssuedCache.set(cacheKey, result === null ? null : cloneDurableIssueCommit(result));
+				readIssuedCacheBytes += entryBytes;
+			}
 		}
 		return result;
 	};
@@ -2825,6 +2842,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		if (canUseCache) {
 			if (readOutboxPageCacheRev !== rev) {
 				readOutboxPageCache.clear();
+				readOutboxPageCacheBytes = 0;
 				readOutboxPageCacheRev = rev;
 			}
 			const cachedPage = readOutboxPageCache.get(pageKey);
@@ -2901,8 +2919,10 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				) {
 					continue;
 				}
+				// Under a native read hold, preserve durable SQLite outbox state consistent with
+				// readBoundedRecoveryCensus rather than overlaying uncommitted buffered marks.
 				const bufferedMark =
-					pendingPublishedMarks.size > 0
+					pendingPublishedMarks.size > 0 && !session.hasReadHold("issuance")
 						? pendingPublishedMarks.get(JSON.stringify([outRow.objectId, outRow.author, outRow.authorSequence]))
 						: undefined;
 				const effectivePublishState =
@@ -2918,18 +2938,25 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			return Object.freeze(records);
 		});
-		if (canUseCache && session.ownerRevision("issuance") === rev && readOutboxPageCache.size < 256) {
-			readOutboxPageCache.set(
-				pageKey,
-				Object.freeze(
-					result.map((entry) =>
-						Object.freeze({
-							commit: cloneDurableIssueCommit(entry.commit),
-							publishState: entry.publishState,
-						})
+		if (canUseCache && session.ownerRevision("issuance") === rev && readOutboxPageCache.size < READ_OUTBOX_PAGE_CACHE_MAX_PAGES) {
+			let pageBytes = 128;
+			for (const entry of result) {
+				pageBytes += estimateCommitBytes(entry.commit);
+			}
+			if (readOutboxPageCacheBytes + pageBytes <= READ_OUTBOX_PAGE_CACHE_MAX_BYTES) {
+				readOutboxPageCache.set(
+					pageKey,
+					Object.freeze(
+						result.map((entry) =>
+							Object.freeze({
+								commit: cloneDurableIssueCommit(entry.commit),
+								publishState: entry.publishState,
+							})
+						)
 					)
-				)
-			);
+				);
+				readOutboxPageCacheBytes += pageBytes;
+			}
 		}
 		return result;
 	};
@@ -3011,7 +3038,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			bumpRetirementControlRevisionInTx(db, input.scope.objectId);
 			return cloneSettlementPlan(input.plan);
-		}, { objectId: input.scope.objectId });
+		});
 	};
 
 	// ============================================================================
@@ -3273,7 +3300,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				{ next: lineage.next, exhausted: lineage.exhausted },
 				deletedFrom
 			);
-		}, { objectId: input.scope.objectId });
+		});
 	};
 
 	// ============================================================================
@@ -3863,7 +3890,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					pendingPublishedMarks.clear();
 					issuedRowCache.clear();
 					readIssuedCache.clear();
+					readIssuedCacheBytes = 0;
 					readOutboxPageCache.clear();
+					readOutboxPageCacheBytes = 0;
 					settlementPlanCache.clear();
 					recoveryCensusCache.clear();
 					session.releaseRef();

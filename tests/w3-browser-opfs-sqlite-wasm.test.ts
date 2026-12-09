@@ -1129,6 +1129,22 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(overlayPage[0]!.publishState).toBe("published");
 			expect(mock.commitCount).toBe(commitsBeforeBuffer);
 
+			// Under an active issuance native read hold, readOutboxPage MUST report the durable SQLite
+			// 'pending' state consistent with readBoundedRecoveryCensus (no optimistic overlay divergence).
+			const outboxHold = await issuance.acquireNativeReadReservation({ objectId: scopeA.objectId });
+			try {
+				coordinator.bufferOutboxPublishedMark(
+					{ scope: scopeB, authorSequence: 0, digest: new Uint8Array(commitB.envelope.digest) },
+					true
+				);
+				const heldOutboxB = await issuance.readOutboxPage({ scope: scopeB, limit: 10 });
+				expect(heldOutboxB).toHaveLength(1);
+				expect(heldOutboxB[0]!.publishState).toBe("pending");
+				await outboxHold.check();
+			} finally {
+				await outboxHold.release();
+			}
+
 			const retS = await openOpfsBrowserRoomRetirement({ databaseName: dbName });
 			await retS.acquireIssuance({ objectId: scopeA.objectId }, issuance);
 			await retS.commit();

@@ -709,7 +709,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				scope: Object.freeze({ ...scope }),
 				parametersDigest,
 			});
-		}, { objectId: scope.objectId });
+		});
 	};
 
 	const appendAccepted = async (rawInput: AppendAcceptedVertexInput): Promise<AppendAcceptedVertexResult> => {
@@ -933,7 +933,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				idempotent: false,
 				...(nativeImage === undefined ? {} : { nativeImage }),
 			});
-		}, { objectId: candidate.scope.objectId });
+		});
 	};
 
 	const appendLocalBatchInTx = (
@@ -1061,7 +1061,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				rows: res.journalRows,
 				nativeImage: res.journalNativeImage!,
 			});
-		}, { objectId: captured.value.scope.objectId });
+		});
 	};
 
 	const readiness = async (rawInput: LiveJournalReadinessInput): Promise<LiveJournalReadinessResult> => {
@@ -1202,7 +1202,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				scope: Object.freeze({ ...scope }),
 				parametersDigest,
 			});
-		}, { objectId: scope.objectId });
+		});
 	};
 
 	const readPage = async (rawInput: LiveJournalPageInput): Promise<LiveJournalPageResult> => {
@@ -1382,7 +1382,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 					controlBytes: nextCtrlBytes,
 				}),
 			});
-		}, { objectId: input.scope.objectId });
+		});
 	};
 
 	const enrolledRetirementObservations = new WeakMap<
@@ -1492,7 +1492,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		const runRead = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
 			tx !== undefined ? tx.runRead(fn) : session.runRead(fn);
 		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
-			tx !== undefined ? tx.runWrite(["journal"], fn) : session.runWrite(["journal"], fn, { objectId });
+			tx !== undefined ? tx.runWrite(["journal"], fn) : session.runWrite(["journal"], fn);
 		const existingLoaded = await runRead((db) => {
 			const rec = readOpfsJournalRetirementControlRecord(db, objectId);
 			if (rec === null) return undefined;

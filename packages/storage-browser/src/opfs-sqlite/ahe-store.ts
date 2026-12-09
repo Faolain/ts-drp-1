@@ -1351,16 +1351,11 @@ export async function createOpfsBrowserRoomAheDurableStore(
 
 		try {
 			if (mutation) {
-				const writeOpts = "objectId" in cmd.command ? { objectId: cmd.command.objectId } : undefined;
-				return await session.runWrite(
-					["ahe"],
-					(db) => {
-						const res = executeInTx(db);
-						if (!res.ok) throw { __aheRefusal: res };
-						return res;
-					},
-					writeOpts
-				);
+				return await session.runWrite(["ahe"], (db) => {
+					const res = executeInTx(db);
+					if (!res.ok) throw { __aheRefusal: res };
+					return res;
+				});
 			}
 			const canCacheRead = !session.inTransaction;
 			const rev = session.ownerRevision("ahe");
@@ -1551,7 +1546,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 						stepResults: Object.freeze(stepResults),
 					}),
 				};
-			}, { objectId: input.objectId });
+			});
 		} catch (cause) {
 			if (cause !== null && typeof cause === "object" && "__batchRefusal" in cause) {
 				return (cause as { __batchRefusal: BrowserAheStagedGenerationBatchResult }).__batchRefusal;
@@ -1604,7 +1599,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 		const refusalSentinel = Symbol("opfs-ahe-retirement-refusal");
 		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
-			tx !== undefined ? tx.runWrite(["ahe"], fn) : session.runWrite(["ahe"], fn, { objectId });
+			tx !== undefined ? tx.runWrite(["ahe"], fn) : session.runWrite(["ahe"], fn);
 		try {
 			return await runWrite((db): StoreResult<AheRetirementControl> => {
 				const rec = readOpfsAheRetirementControlRecord(db, objectId);
@@ -1701,7 +1696,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		const runRead = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
 			tx !== undefined ? tx.runRead(fn) : session.runRead(fn);
 		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
-			tx !== undefined ? tx.runWrite(["ahe"], fn) : session.runWrite(["ahe"], fn, { objectId });
+			tx !== undefined ? tx.runWrite(["ahe"], fn) : session.runWrite(["ahe"], fn);
 		try {
 			// Read-first fast path: once the retirement control record has been born, acquiring
 			// a control read requires zero SQLite writes / fsyncs.

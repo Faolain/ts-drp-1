@@ -14,12 +14,14 @@
 //   3. No split-brain storage backend (`invNoSplitBrainBackend`): a room initialized under
 //      `idb-strict` never silently opens a second empty `opfs-sqlite-strict` database (and vice
 //      versa); `"auto"` selection pins every room to one durable backend for its lifetime.
-//   4. Coalesced `member-install` atomic barrier (`invCoalescedMemberInstallAtomic`):
-//      member snapshot quarantine completion + recovery retention + AHE promotion + live-journal
-//      epoch reset + issuance settlement custody + retirement control advance coalesce onto ONE
-//      `BEGIN IMMEDIATE ... SAVEPOINT ... COMMIT` barrier with synchronous `SyncAccessHandle.flush()`.
-//      A mid-install worker crash leaves ZERO partial promotion/reset (either prior epoch intact
-//      or new epoch completely installed, promoted, and reset).
+//   4. Coalesced AHE staged-generation atomic barrier (`invCoalescedMemberInstallAtomic`):
+//      `AHE_STAGED_GENERATION_BATCH_SYMBOL` (`commitStagedGenerationBatch`, invoked during
+//      epoch rollover / `member-install` generation staging) executes `beginGeneration +
+//      putCachedBlob + promoteReference + completeGeneration` + retirement control revision
+//      advance inside ONE `BEGIN IMMEDIATE ... COMMIT` barrier with synchronous
+//      `SyncAccessHandle.flush()` (`PRAGMA synchronous=FULL`, `PRAGMA journal_mode=PERSIST`).
+//      A mid-staging worker crash leaves ZERO partial begun/blob/promotion state (either prior
+//      generation intact or new generation completely begun, promoted, and completed).
 //
 // Negative-control mutants (each violated in PR simulation and Nightly Apalache):
 //   stepDualWorkerHandleMutant     - lets a second worker open the room concurrently (violates
@@ -30,8 +32,8 @@
 //                                    idb-strict (violates invNoSplitBrainBackend).
 //   stepHalfStagedCrashMutant      - flushes a half-staged AHE generation before atomic commit and
 //                                    crashes (violates invAtomicSingleCommit).
-//   stepPartialMemberInstallMutant - persists member-install snapshot/promotion separately before
-//                                    journal reset and retirement advance commit, then crashes
+//   stepPartialMemberInstallMutant - persists AHE beginGeneration separately before blob promotion
+//                                    and generation completion commit, then crashes
 //                                    (violates invCoalescedMemberInstallAtomic).
 module browserOpfsSqliteStrict {
   pure val WORKERS = Set(1, 2)
@@ -53,9 +55,9 @@ module browserOpfsSqliteStrict {
   var committedIssuanceSeq: int
   var committedJournalSeq: int
   var controlRev: int
-  var installedSnapshotEpoch: int
-  var journalEpoch: int
-  var retirementEpoch: int
+  var aheBegunEpoch: int
+  var ahePromotedEpoch: int
+  var aheCompletedEpoch: int
   var genState: int -> str
 
   // In-flight single-commit BEGIN IMMEDIATE transaction state (uncommitted until flush+commit).
@@ -85,9 +87,9 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq' = 0,
     committedJournalSeq' = 0,
     controlRev' = 0,
-    installedSnapshotEpoch' = 0,
-    journalEpoch' = 0,
-    retirementEpoch' = 0,
+    aheBegunEpoch' = 0,
+    ahePromotedEpoch' = 0,
+    aheCompletedEpoch' = 0,
     genState' = GENS.mapBy(_ => "none"),
     txActive' = false,
     txKind' = "none",
@@ -117,9 +119,9 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq' = committedIssuanceSeq,
     committedJournalSeq' = committedJournalSeq,
     controlRev' = controlRev,
-    installedSnapshotEpoch' = installedSnapshotEpoch,
-    journalEpoch' = journalEpoch,
-    retirementEpoch' = retirementEpoch,
+    aheBegunEpoch' = aheBegunEpoch,
+    ahePromotedEpoch' = ahePromotedEpoch,
+    aheCompletedEpoch' = aheCompletedEpoch,
     genState' = genState,
     txActive' = txActive,
     txKind' = txKind,
@@ -152,9 +154,9 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq' = committedIssuanceSeq,
     committedJournalSeq' = committedJournalSeq,
     controlRev' = controlRev,
-    installedSnapshotEpoch' = installedSnapshotEpoch,
-    journalEpoch' = journalEpoch,
-    retirementEpoch' = retirementEpoch,
+    aheBegunEpoch' = aheBegunEpoch,
+    ahePromotedEpoch' = ahePromotedEpoch,
+    aheCompletedEpoch' = aheCompletedEpoch,
     genState' = genState,
     txActive' = txActive,
     txKind' = txKind,
@@ -185,9 +187,9 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq' = committedIssuanceSeq,
     committedJournalSeq' = committedJournalSeq,
     controlRev' = controlRev,
-    installedSnapshotEpoch' = installedSnapshotEpoch,
-    journalEpoch' = journalEpoch,
-    retirementEpoch' = retirementEpoch,
+    aheBegunEpoch' = aheBegunEpoch,
+    ahePromotedEpoch' = ahePromotedEpoch,
+    aheCompletedEpoch' = aheCompletedEpoch,
     genState' = genState,
     txActive' = txActive,
     txKind' = txKind,
@@ -216,9 +218,9 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq' = committedIssuanceSeq,
     committedJournalSeq' = committedJournalSeq,
     controlRev' = controlRev,
-    installedSnapshotEpoch' = installedSnapshotEpoch,
-    journalEpoch' = journalEpoch,
-    retirementEpoch' = retirementEpoch,
+    aheBegunEpoch' = aheBegunEpoch,
+    ahePromotedEpoch' = ahePromotedEpoch,
+    aheCompletedEpoch' = aheCompletedEpoch,
     genState' = genState,
     txActive' = txActive,
     txKind' = txKind,
@@ -250,9 +252,9 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq' = committedIssuanceSeq,
     committedJournalSeq' = committedJournalSeq,
     controlRev' = controlRev,
-    installedSnapshotEpoch' = installedSnapshotEpoch,
-    journalEpoch' = journalEpoch,
-    retirementEpoch' = retirementEpoch,
+    aheBegunEpoch' = aheBegunEpoch,
+    ahePromotedEpoch' = ahePromotedEpoch,
+    aheCompletedEpoch' = aheCompletedEpoch,
     genState' = genState,
     txActive' = true,
     txKind' = "ordinary",
@@ -268,9 +270,10 @@ module browserOpfsSqliteStrict {
     everIdbFallbackPreserved' = everIdbFallbackPreserved,
   }
 
-  // Start one coalesced `member-install` atomic `BEGIN IMMEDIATE` barrier on the exclusive OPFS
-  // SQLite handle (`snapshot quarantine + AHE promotion + live-journal reset + issuance +
-  // retirement control advance` executed via nested `SAVEPOINT`s inside ONE flushed commit).
+  // Start one coalesced AHE staged-generation atomic `BEGIN IMMEDIATE` barrier on the exclusive
+  // OPFS SQLite handle (`beginGeneration + putCachedBlob + promoteReference + completeGeneration`
+  // + retirement control revision advance inside ONE flushed commit, matching
+  // `AHE_STAGED_GENERATION_BATCH_SYMBOL`).
   action beginMemberInstallBatch(w: int): bool = all {
     WORKERS.contains(w),
     opfsExists,
@@ -286,9 +289,9 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq' = committedIssuanceSeq,
     committedJournalSeq' = committedJournalSeq,
     controlRev' = controlRev,
-    installedSnapshotEpoch' = installedSnapshotEpoch,
-    journalEpoch' = journalEpoch,
-    retirementEpoch' = retirementEpoch,
+    aheBegunEpoch' = aheBegunEpoch,
+    ahePromotedEpoch' = ahePromotedEpoch,
+    aheCompletedEpoch' = aheCompletedEpoch,
     genState' = genState,
     txActive' = true,
     txKind' = "member-install",
@@ -304,10 +307,9 @@ module browserOpfsSqliteStrict {
     everIdbFallbackPreserved' = everIdbFallbackPreserved,
   }
 
-  // Advance in-transaction work (inside `SAVEPOINT`s; durable state remains untouched until
-  // flushed COMMIT in fixed mode):
-  //   1 -> 2: stage snapshot quarantine / AHE generation + blobs + promoted references
-  //   2 -> 3: stage coordinated issuance + live-journal epoch reset + retirement control update
+  // Advance in-transaction work (durable state remains untouched until flushed COMMIT in fixed mode):
+  //   1 -> 2: stage AHE generation record (`beginGeneration`) & cached blobs (`putCachedBlob`)
+  //   2 -> 3: promote closure references (`promoteReference`), complete generation (`completeGeneration`) & advance control revision
   //   3 -> 4: synchronous `FileSystemSyncAccessHandle.flush()` (`PRAGMA synchronous=FULL`, `PERSIST`)
   action stageTxStep(mode: str): bool = all {
     txActive,
@@ -320,13 +322,13 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq' = committedIssuanceSeq,
     committedJournalSeq' = committedJournalSeq,
     controlRev' = controlRev,
-    installedSnapshotEpoch' =
+    aheBegunEpoch' =
       if (mode == "partialMemberInstall" and txKind == "member-install" and txStep == 1)
         txGen
       else
-        installedSnapshotEpoch,
-    journalEpoch' = journalEpoch,
-    retirementEpoch' = retirementEpoch,
+        aheBegunEpoch,
+    ahePromotedEpoch' = ahePromotedEpoch,
+    aheCompletedEpoch' = aheCompletedEpoch,
     genState' =
       if (mode == "halfStagedCrash" and txStep == 1)
         genState.set(txGen, "staged")
@@ -361,9 +363,9 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq' = txGen,
     committedJournalSeq' = txGen,
     controlRev' = txGen,
-    installedSnapshotEpoch' = txGen,
-    journalEpoch' = txGen,
-    retirementEpoch' = txGen,
+    aheBegunEpoch' = txGen,
+    ahePromotedEpoch' = txGen,
+    aheCompletedEpoch' = txGen,
     genState' = genState.set(txGen, "complete"),
     txActive' = false,
     txKind' = "none",
@@ -394,9 +396,9 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq' = committedIssuanceSeq,
     committedJournalSeq' = committedJournalSeq,
     controlRev' = controlRev,
-    installedSnapshotEpoch' = installedSnapshotEpoch,
-    journalEpoch' = journalEpoch,
-    retirementEpoch' = retirementEpoch,
+    aheBegunEpoch' = aheBegunEpoch,
+    ahePromotedEpoch' = ahePromotedEpoch,
+    aheCompletedEpoch' = aheCompletedEpoch,
     genState' = genState,
     txActive' = if (txActive and txWorker == w) false else txActive,
     txKind' = if (txActive and txWorker == w) "none" else txKind,
@@ -465,9 +467,9 @@ module browserOpfsSqliteStrict {
   }
 
   val invCoalescedMemberInstallAtomic: bool = and {
-    installedSnapshotEpoch == committedGen,
-    journalEpoch == committedGen,
-    retirementEpoch == committedGen,
+    aheBegunEpoch == committedGen,
+    ahePromotedEpoch == committedGen,
+    aheCompletedEpoch == committedGen,
   }
 
   val safety: bool = and {
@@ -488,9 +490,9 @@ module browserOpfsSqliteStrict {
     committedIssuanceSeq == committedGen,
     committedJournalSeq == committedGen,
     controlRev == committedGen,
-    installedSnapshotEpoch == committedGen,
-    journalEpoch == committedGen,
-    retirementEpoch == committedGen,
+    aheBegunEpoch == committedGen,
+    ahePromotedEpoch == committedGen,
+    aheCompletedEpoch == committedGen,
     genState == GENS.mapBy(g => if (g <= committedGen) "complete" else "none"),
     txActive.in(Bool),
     TX_KINDS.contains(txKind),
@@ -549,9 +551,9 @@ module browserOpfsSqliteStrict {
         committedIssuanceSeq == 1 and
         committedJournalSeq == 1 and
         controlRev == 1 and
-        installedSnapshotEpoch == 1 and
-        journalEpoch == 1 and
-        retirementEpoch == 1 and
+        aheBegunEpoch == 1 and
+        ahePromotedEpoch == 1 and
+        aheCompletedEpoch == 1 and
         everOpfsAtomicCommit and
         safety and
         inductiveSafety
@@ -568,9 +570,9 @@ module browserOpfsSqliteStrict {
       .then(closeOpfsWorker(1))
       .expect(
         committedGen == 1 and
-        installedSnapshotEpoch == 1 and
-        journalEpoch == 1 and
-        retirementEpoch == 1 and
+        aheBegunEpoch == 1 and
+        ahePromotedEpoch == 1 and
+        aheCompletedEpoch == 1 and
         controlRev == 1 and
         everCoalescedMemberInstallCommit and
         safety and
@@ -592,9 +594,9 @@ module browserOpfsSqliteStrict {
       .then(commitTx("fixed"))
       .expect(
         committedGen == 1 and
-        installedSnapshotEpoch == 1 and
-        journalEpoch == 1 and
-        retirementEpoch == 1 and
+        aheBegunEpoch == 1 and
+        ahePromotedEpoch == 1 and
+        aheCompletedEpoch == 1 and
         everMemberInstallCrashRollback and
         everCoalescedMemberInstallCommit and
         safety and
@@ -666,9 +668,9 @@ module browserOpfsSqliteStrict {
       .then(workerCrash(1))
       .expect(
         committedGen == 0 and
-        installedSnapshotEpoch == 1 and
-        journalEpoch == 0 and
-        retirementEpoch == 0 and
+        aheBegunEpoch == 1 and
+        ahePromotedEpoch == 0 and
+        aheCompletedEpoch == 0 and
         not(invCoalescedMemberInstallAtomic)
       )
 }

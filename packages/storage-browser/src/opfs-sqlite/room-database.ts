@@ -509,7 +509,6 @@ export class OpfsRoomDatabaseSession {
 		options?: Readonly<{
 			allowDuringReadHold?: boolean;
 			nonBlocking?: boolean;
-			objectId?: string;
 		}>
 	): Promise<T> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");

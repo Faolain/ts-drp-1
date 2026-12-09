@@ -815,7 +815,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				assertSingleManifestIdentityInTx(db);
 				assertTemporaryAdmissionInTx(db, declaration.totalBytes);
 				ensureScopeInTx(db);
-			}, { objectId: scopeKey.objectId });
+			});
 		}
 
 		const writeChunk = async (
@@ -909,7 +909,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					scopeKey.manifestDigest
 				);
 				return "ok";
-			}, { objectId: scopeKey.objectId });
+			});
 			if (writeOutcome === "poisoned-conflict") {
 				throw failure("conflict", "snapshot chunk conflicts with stored bytes");
 			}
@@ -1107,8 +1107,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 								chunkCount,
 							}),
 						};
-					},
-					{ objectId: scopeKey.objectId }
+					}
 				);
 				if (completeOutcome.kind === "poisoned-conflict") {
 					throw failure("conflict", "snapshot chunk conflicts with stored bytes");
@@ -1223,7 +1222,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						}
 						delSuperseded.run(candKey.objectId, candKey.epoch, candKey.anchor, candKey.manifestDigest, candInc);
 					}
-				}, { objectId: scopeKey.objectId });
+				});
 			},
 			cancel: async (o?: Readonly<{ signal?: AbortSignal }>): Promise<void> => {
 				assertScopeOpen();
@@ -1253,7 +1252,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						scopeKey.manifestDigest,
 						String(row.incarnation)
 					);
-				}, { objectId: scopeKey.objectId });
+				});
 			},
 			release: async (): Promise<void> => {
 				released = true;
@@ -1963,7 +1962,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				recoveryScopes: nextScopes,
 				recoveryContentBytes: nextBytes,
 			});
-		}, { objectId: inventory.objectId });
+		});
 	};
 
 	let retirementImageCacheRev = -1;
@@ -2012,7 +2011,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		const runRead = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
 			tx !== undefined ? tx.runRead(fn) : session.runRead(fn);
 		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
-			tx !== undefined ? tx.runWrite(["snapshot"], fn) : session.runWrite(["snapshot"], fn, { objectId });
+			tx !== undefined ? tx.runWrite(["snapshot"], fn) : session.runWrite(["snapshot"], fn);
 		const existingLoaded = await runRead((db) => {
 			const rec = readSnapshotRetirementControlRecord(db, objectId);
 			if (rec === null) return undefined;
