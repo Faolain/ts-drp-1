@@ -310,6 +310,10 @@ export class OpfsRoomDatabaseSession {
 	#writeDepth = 0;
 	#externalTxActive = false;
 	#externalTxTail: Promise<void> = Promise.resolve();
+	#memberInstallBatchArmed = false;
+	#batchTxActive = false;
+	#batchSavepointSeq = 0;
+	readonly #batchTouchedOwners = new Set<OpfsRoomOwner>();
 	readonly #revisions: Record<OpfsRoomOwner, number> = {
 		ahe: 0,
 		issuance: 0,
@@ -346,6 +350,89 @@ export class OpfsRoomDatabaseSession {
 		return this.#inTransaction;
 	}
 
+	get isMemberInstallBatchArmed(): boolean {
+		return this.#memberInstallBatchArmed;
+	}
+
+	get isMemberInstallBatchOpen(): boolean {
+		return this.#batchTxActive;
+	}
+
+	armMemberInstallBatch(): boolean {
+		if (this.closed || this.#memberInstallBatchArmed || this.#batchTxActive) return false;
+		this.#memberInstallBatchArmed = true;
+		return true;
+	}
+
+	commitMemberInstallBatch(disarm = true): boolean {
+		if (disarm) {
+			this.#memberInstallBatchArmed = false;
+		}
+		if (!this.#batchTxActive) return false;
+		const touched = [...this.#batchTouchedOwners];
+		try {
+			this.db.exec("COMMIT");
+			this.#batchTxActive = false;
+			this.#inTransaction = false;
+			this.#batchTouchedOwners.clear();
+			if (touched.length > 0) this.bumpOwners(touched);
+			const callbacks = this.#pendingCommitCallbacks.splice(0, this.#pendingCommitCallbacks.length);
+			for (const cb of callbacks) cb();
+			return true;
+		} catch (error) {
+			this.#batchTxActive = false;
+			this.#inTransaction = false;
+			this.#batchTouchedOwners.clear();
+			this.#pendingCommitCallbacks.length = 0;
+			try {
+				this.db.exec("ROLLBACK");
+			} catch {
+				// Preserve primary commit error.
+			}
+			if (touched.length > 0) this.bumpOwners(touched);
+			throw error;
+		}
+	}
+
+	checkpointMemberInstallBatch(): boolean {
+		return this.commitMemberInstallBatch(false);
+	}
+
+	rollbackMemberInstallBatch(): boolean {
+		this.#memberInstallBatchArmed = false;
+		if (!this.#batchTxActive) return false;
+		const touched = [...this.#batchTouchedOwners];
+		this.#batchTxActive = false;
+		this.#inTransaction = false;
+		this.#batchTouchedOwners.clear();
+		this.#pendingCommitCallbacks.length = 0;
+		try {
+			this.db.exec("ROLLBACK");
+		} catch {
+			// Best-effort rollback on abort/cleanup.
+		}
+		// Invalidate any owner caches that may have observed uncommitted state inside the batch.
+		if (touched.length > 0) this.bumpOwners(touched);
+		return true;
+	}
+
+	async runMemberInstallBatch<T>(fn: () => Promise<T>): Promise<T> {
+		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+		const armedHere = this.armMemberInstallBatch();
+		try {
+			const result = await fn();
+			if (armedHere) {
+				this.commitMemberInstallBatch(true);
+			}
+			return result;
+		} catch (error) {
+			if (armedHere) {
+				this.rollbackMemberInstallBatch();
+			}
+			throw error;
+		}
+	}
+
 	addRef(): void {
 		if (this.#closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 		this.#refs++;
@@ -369,12 +456,18 @@ export class OpfsRoomDatabaseSession {
 			this.#readWaiters[owner].clear();
 		}
 		if (this.#inTransaction) {
+			this.#memberInstallBatchArmed = false;
+			this.#batchTxActive = false;
+			this.#batchTouchedOwners.clear();
+			this.#pendingCommitCallbacks.length = 0;
 			this.#inTransaction = false;
 			try {
 				this.db.exec("ROLLBACK");
 			} catch {
 				// Best-effort rollback on teardown.
 			}
+		} else {
+			this.#memberInstallBatchArmed = false;
 		}
 		this.db.close();
 	}
@@ -464,6 +557,10 @@ export class OpfsRoomDatabaseSession {
 			await this.#externalTxTail;
 		}
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+		// Never allow a read reservation to pin uncommitted member-install batch state or deadlock turnover.
+		if (this.#batchTxActive) {
+			this.checkpointMemberInstallBatch();
+		}
 		const pinnedRevision = this.#revisions[owner];
 		this.#readHolds[owner]++;
 		let released = false;
@@ -494,20 +591,27 @@ export class OpfsRoomDatabaseSession {
 		return fn(this.db);
 	}
 
+	async runRead<T>(fn: (db: SqliteSyncDb) => T): Promise<T> {
+		while (this.#externalTxActive) {
+			await this.#externalTxTail;
+		}
+		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+		return fn(this.db);
+	}
+
 	async runWrite<T>(
 		owners: readonly OpfsRoomOwner[],
 		fn: (db: SqliteSyncDb) => T,
-		options?: Readonly<{ allowDuringReadHold?: boolean; nonBlocking?: boolean }>
+		options?: Readonly<{ allowDuringReadHold?: boolean; nonBlocking?: boolean; bypassMemberInstallBatch?: boolean }>
 	): Promise<T> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
-		const hasActiveReadHold = (): boolean => owners.some((o) => this.#readHolds[o] > 0);
 		for (;;) {
 			if (this.#externalTxActive) {
 				await this.#externalTxTail;
 				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 				continue;
 			}
-			if (options?.allowDuringReadHold !== true && hasActiveReadHold()) {
+			if (options?.allowDuringReadHold !== true && owners.some((o) => this.#readHolds[o] > 0)) {
 				if (options?.nonBlocking === true) {
 					throw new Error("NATIVE_READ_RESERVATION_BUSY");
 				}
@@ -515,8 +619,36 @@ export class OpfsRoomDatabaseSession {
 				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 				continue;
 			}
-			// Synchronous re-check passed with zero intervening awaits before runWriteSync().
+			// Synchronous re-check passed with zero intervening awaits before opening/joining write tx.
 			break;
+		}
+		if (this.#memberInstallBatchArmed && options?.bypassMemberInstallBatch !== true) {
+			if (!this.#batchTxActive) {
+				this.db.exec("BEGIN IMMEDIATE");
+				this.#inTransaction = true;
+				this.#batchTxActive = true;
+				this.#batchTouchedOwners.clear();
+			}
+			const spName = `opfs_mi_op_${++this.#batchSavepointSeq}`;
+			this.db.exec(`SAVEPOINT ${spName}`);
+			this.#writeDepth++;
+			try {
+				const result = fn(this.db);
+				this.db.exec(`RELEASE SAVEPOINT ${spName}`);
+				for (const owner of owners) this.#batchTouchedOwners.add(owner);
+				this.bumpOwners(owners);
+				return result;
+			} catch (error) {
+				try {
+					this.db.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
+					this.db.exec(`RELEASE SAVEPOINT ${spName}`);
+				} catch {
+					// Preserve primary step error.
+				}
+				throw error;
+			} finally {
+				this.#writeDepth--;
+			}
 		}
 		return this.runWriteSync(owners, fn);
 	}
@@ -537,6 +669,9 @@ export class OpfsRoomDatabaseSession {
 				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 			}
 			// Synchronous re-check passed with zero intervening awaits before arming #externalTxActive.
+			if (this.#batchTxActive) {
+				this.checkpointMemberInstallBatch();
+			}
 			this.#externalTxActive = true;
 			this.db.exec("BEGIN IMMEDIATE");
 			this.#inTransaction = true;
@@ -793,7 +928,7 @@ export interface OpfsIssuanceCoordinatorParticipant {
 			readonly settlementReplacementReserve?: Readonly<{ readonly maxDependencies: number }>;
 		}>
 	): Readonly<{ readonly commits: readonly unknown[]; readonly flushedPublishedMarks: number }>;
-	bufferOutboxPublishedMark(input: unknown): void;
+	bufferOutboxPublishedMark(input: unknown, noIdleTimer?: boolean): void;
 	flushPendingPublishedMarks(): Promise<void>;
 	hasPendingPublishedMarks(): boolean;
 	pauseIdlePublishedFlush(): () => void;
@@ -975,6 +1110,10 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 		resolveCoordinator?(issuanceStore: unknown, liveJournalStore: unknown): unknown;
 		flushStorePublishedMarks?(issuanceStore: unknown): Promise<void>;
 		readMaintenanceSnapshot?(liveJournalStore: unknown, objectId: string): Promise<OpfsRoomMaintenanceSnapshot | undefined>;
+		armMemberInstallBatch?(liveJournalStore: unknown): boolean;
+		commitMemberInstallBatch?(liveJournalStore: unknown): boolean;
+		checkpointMemberInstallBatch?(liveJournalStore: unknown): boolean;
+		rollbackMemberInstallBatch?(liveJournalStore: unknown): boolean;
 	}>;
 
 	const previous = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
@@ -1043,7 +1182,9 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 						if (session.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 						return session.runReadSync((db) => computeRoomCurrencyDigestInTx(db, objectId));
 					},
-					bufferOutboxPublishedMark: (mark: unknown): void => issuance.bufferOutboxPublishedMark(mark),
+					synchronousPiggybackOutboxMarks: true as const,
+					bufferOutboxPublishedMark: (mark: unknown, noIdleTimer?: boolean): void =>
+						issuance.bufferOutboxPublishedMark(mark, noIdleTimer),
 					flushPendingPublishedMarks: () => issuance.flushPendingPublishedMarks(),
 					hasPendingPublishedMarks: (): boolean => issuance.hasPendingPublishedMarks(),
 					pauseIdlePublishedFlush: (): (() => void) => issuance.pauseIdlePublishedFlush(),
@@ -1077,11 +1218,55 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 		return previous?.readMaintenanceSnapshot?.(liveJournalStore, objectId);
 	};
 
+	const armMemberInstallBatch = (liveJournalStore: unknown): boolean => {
+		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
+			const journal = opfsJournalParticipants.get(liveJournalStore);
+			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
+				return journal.session.armMemberInstallBatch();
+			}
+		}
+		return previous?.armMemberInstallBatch?.(liveJournalStore) ?? false;
+	};
+
+	const commitMemberInstallBatch = (liveJournalStore: unknown): boolean => {
+		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
+			const journal = opfsJournalParticipants.get(liveJournalStore);
+			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
+				return journal.session.commitMemberInstallBatch(true);
+			}
+		}
+		return previous?.commitMemberInstallBatch?.(liveJournalStore) ?? false;
+	};
+
+	const checkpointMemberInstallBatch = (liveJournalStore: unknown): boolean => {
+		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
+			const journal = opfsJournalParticipants.get(liveJournalStore);
+			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
+				return journal.session.checkpointMemberInstallBatch();
+			}
+		}
+		return previous?.checkpointMemberInstallBatch?.(liveJournalStore) ?? false;
+	};
+
+	const rollbackMemberInstallBatch = (liveJournalStore: unknown): boolean => {
+		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
+			const journal = opfsJournalParticipants.get(liveJournalStore);
+			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
+				return journal.session.rollbackMemberInstallBatch();
+			}
+		}
+		return previous?.rollbackMemberInstallBatch?.(liveJournalStore) ?? false;
+	};
+
 	const chainedRegistry = Object.freeze({
 		...(previous ?? {}),
 		resolveCoordinator: resolveOpfsCoordinator,
 		flushStorePublishedMarks,
 		readMaintenanceSnapshot,
+		armMemberInstallBatch,
+		commitMemberInstallBatch,
+		checkpointMemberInstallBatch,
+		rollbackMemberInstallBatch,
 	});
 
 	Object.defineProperty(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL, {

@@ -1138,6 +1138,101 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			} finally {
 				await issuanceStore.close();
 			}
+
+			// 5. Track 14a regression: state='poisoned' conflict during armed member-install batch
+			// checkpoints durably BEFORE throwing so a subsequent batch rollback NEVER clears poisoning,
+			// while a clean openScope -> smallSnapshotBatch -> complete -> retainForRecovery commits in 1 barrier!
+			const snapStore = await createOpfsBrowserRoomSnapshotQuarantineStore({ databaseName });
+			const miSession = await acquireOpfsRoomSession(databaseName);
+			try {
+				const acl = makeLatchedAcl("room:poison-w4", 1, 2);
+				const payload = encodeCanonical({ epoch: 1, room: "poison-w4" });
+				const tx = encodeSnapshotTransfer({
+					aclDigest: Buffer.from(hashDomain("ts-drp/latched-acl/v3", encodeCanonical(acl))).toString("hex"),
+					anchor: detHex32("poison-w4-anchor"),
+					epoch: 1,
+					exactCanonicalPayloadBytes: payload,
+					objectId: "room:poison-w4",
+					profile: SNAPSHOT_PROFILE,
+					schemaVersion: 1,
+					stateDigest: Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical({ ok: true }))).toString("hex"),
+				});
+				const fix = makeQuarantineFixtureFromTransfer("room:poison-w4", 1, detHex32("poison-w4-anchor"), tx);
+				// Seed chunk 0 cleanly, then open a second handle under an armed member-install batch and inject conflicting bytes.
+				const seedScope = await snapStore.openScope(fix.declaration);
+				const seedPort = seedScope.verificationQuarantine.open(new AbortController().signal);
+				await seedPort.write(fix.declaration.chunks[0]!, fix.chunks[0]!);
+				await seedPort.discard();
+				await seedScope.release();
+
+				miSession.armMemberInstallBatch();
+				const conflictScope = await snapStore.openScope(fix.declaration);
+				const conflictPort = conflictScope.verificationQuarantine.open(new AbortController().signal);
+				const tampered = new Uint8Array(fix.chunks[0]!);
+				tampered[0] ^= 0x55;
+				await expect(conflictPort.write(fix.declaration.chunks[0]!, tampered)).rejects.toMatchObject({
+					code: "conflict",
+				});
+				await conflictPort.discard();
+				// Even if the caller immediately rolls back the armed batch, state='poisoned' MUST survive!
+				miSession.rollbackMemberInstallBatch();
+				expect((await conflictScope.status()).kind).toBe("poisoned");
+				await conflictScope.release();
+
+				// Clean armed member-install receive: openScope + transfer.receiveBytes (smallSnapshotBatch) +
+				// retainForRecovery commits atomically in ONE barrier on retainForRecovery({ exactReceivedCertificateBytes }).
+				const cleanAcl = makeLatchedAcl("room:clean-w4", 2, 2);
+				const cleanPayload = encodeCanonical({ epoch: 2, room: "clean-w4" });
+				const cleanTx = encodeSnapshotTransfer({
+					aclDigest: Buffer.from(hashDomain("ts-drp/latched-acl/v3", encodeCanonical(cleanAcl))).toString("hex"),
+					anchor: detHex32("clean-w4-anchor"),
+					epoch: 2,
+					exactCanonicalPayloadBytes: cleanPayload,
+					objectId: "room:clean-w4",
+					profile: SNAPSHOT_PROFILE,
+					schemaVersion: 1,
+					stateDigest: Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical({ ok: true }))).toString("hex"),
+				});
+				const cleanFix = makeQuarantineFixtureFromTransfer("room:clean-w4", 2, detHex32("clean-w4-anchor"), cleanTx);
+				miSession.armMemberInstallBatch();
+				const cleanScope = await snapStore.openScope(cleanFix.declaration);
+				// Lazy openScope did NOT open or commit a write transaction yet!
+				expect(miSession.isMemberInstallBatchOpen).toBe(false);
+				const cleanTransfer = createV3SnapshotTransferOwner({
+					transport: new ScriptedSnapshotChunkPort(cleanFix, new Map([["peer:w4", "honest"]])),
+				});
+				try {
+					await cleanTransfer.receiveBytes({
+						acceptedSchemaVersions: [1],
+						authorization: snapshotPeerAuthorization(["peer:w4"]),
+						descriptors: cleanFix.declaration.chunks,
+						exactCanonicalManifestBytes: cleanFix.declaration.exactCanonicalManifestBytes,
+						expectedManifestDigest: cleanFix.manifestDigest,
+						peers: ["peer:w4"],
+						quarantine: cleanScope,
+					});
+				} finally {
+					await cleanTransfer.close();
+				}
+				// Batch transaction is open (holding complete()), NOT committed yet!
+				expect(miSession.isMemberInstallBatchOpen).toBe(true);
+				const cert = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]);
+				await cleanScope.retainForRecovery({ exactReceivedCertificateBytes: cert });
+				// retainForRecovery committed & disarmed the single atomic member-install barrier!
+				expect(miSession.isMemberInstallBatchOpen).toBe(false);
+				expect(miSession.isMemberInstallBatchArmed).toBe(false);
+				const lookedUp = await snapStore.lookupReceivedRecoveryCertificate({
+					objectId: "room:clean-w4",
+					epoch: 2,
+					anchor: detHex32("clean-w4-anchor"),
+				});
+				expect(lookedUp).not.toBeNull();
+				expect(compareBytes(lookedUp!.exactReceivedCertificateBytes, cert)).toBe(0);
+				await cleanScope.release();
+			} finally {
+				await snapStore.close();
+				miSession.releaseRef();
+			}
 		} finally {
 			await Promise.all([aheStore.close(), voteStore.close()]);
 		}

@@ -380,10 +380,10 @@ export async function openOpfsSqliteDatabase(databaseName: string): Promise<Sqli
 		// round-trips into OPFS while preserving synchronous=FULL crash-atomicity on every COMMIT.
 		rawDb.exec("PRAGMA locking_mode = EXCLUSIVE;");
 		rawDb.exec("PRAGMA cache_size = -16384;");
-		// TRUNCATE avoids unlinking/recreating the rollback journal on every commit while
-		// preserving full synchronous=FULL crash-atomicity via SyncAccessHandle.flush()
-		// without requiring WAL shared memory or COOP/COEP headers.
-		rawDb.exec("PRAGMA journal_mode = TRUNCATE;");
+		// PERSIST zeroes the rollback journal header in-place instead of calling SyncAccessHandle.truncate()
+		// (ftruncate + inode/extent metadata fsync on every commit) while preserving 100% synchronous=FULL
+		// crash-atomicity via SyncAccessHandle.flush() without WAL shared memory or COOP/COEP headers.
+		rawDb.exec("PRAGMA journal_mode = PERSIST;");
 		rawDb.exec("PRAGMA synchronous = FULL;");
 		rawDb.exec("PRAGMA temp_store = MEMORY;");
 		const jmStmt = rawDb.prepare("PRAGMA journal_mode;");

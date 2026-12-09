@@ -2837,80 +2837,131 @@ async function stagePreparedGeneration(
 		});
 	}
 	try {
-		const begun = snapshotStoreResult(
-			await captured.store.beginGeneration({
+		const batchCommit = Reflect.get(
+			captured.store as object,
+			Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")
+		);
+		let completedRecord: Readonly<{ readonly closureDigest: string }> | undefined;
+		if (typeof batchCommit === "function") {
+			const batchResult: unknown = await Reflect.apply(batchCommit, captured.store, [
+				{
+					baseExpectedHead: current.head,
+					blobs: [{ bytes: projectionBytesForStage, digest: liveStateRef.digest }],
+					closure: proposedClosure,
+					generationId,
+					objectId: captured.objectId,
+					promotedDigests: proposedClosure.map((ref) => ref.digest),
+				},
+			]);
+			const batchRecord = isObject(batchResult) ? (batchResult as Record<string, unknown>) : undefined;
+			const batchValue =
+				batchRecord !== undefined && isObject(batchRecord.value)
+					? (batchRecord.value as Record<string, unknown>)
+					: undefined;
+			if (batchRecord?.ok !== true || batchValue === undefined) {
+				const failedKind = batchRecord?.failedStepKind;
+				const detail =
+					failedKind === "beginGeneration"
+						? "creator generation staging failed"
+						: failedKind === "putCachedBlob"
+							? "creator projection staging failed"
+							: failedKind === "promoteReference"
+								? "creator reference promotion failed"
+								: "creator generation completion failed";
+				return ObjectFreeze({
+					ok: false as const,
+					result: failure("storage-failed", detail),
+				});
+			}
+			completedRecord = copiedGenerationRecord(batchValue.generation, {
 				baseExpectedHead: current.head,
 				closure: proposedClosure,
 				generationId,
 				objectId: captured.objectId,
-			})
-		);
-		const begunRecord =
-			begun?.ok === true
-				? copiedGenerationRecord(begun.value, {
-						baseExpectedHead: current.head,
-						closure: proposedClosure,
-						generationId,
-						objectId: captured.objectId,
-						state: "Staged",
-					})
-				: undefined;
-		if (begunRecord === undefined || begunRecord.closureDigest !== proposedClosureDigest) {
-			return ObjectFreeze({
-				ok: false as const,
-				result: failure("storage-failed", "creator generation staging failed"),
+				state: "Complete",
 			});
-		}
-		const cached = snapshotStoreResult(
-			await captured.store.putCachedBlob({
-				bytes: projectionBytesForStage,
-				digest: liveStateRef.digest,
-				generationId,
-				objectId: captured.objectId,
-			})
-		);
-		const cachedValue = cached?.ok === true ? snapshotClosedRecord(cached.value, ["inserted"]) : undefined;
-		if (cachedValue === undefined || typeof cachedValue.inserted !== "boolean") {
-			return ObjectFreeze({
-				ok: false as const,
-				result: failure("storage-failed", "creator projection staging failed"),
-			});
-		}
-		let index = 0;
-		while (index < proposedClosure.length) {
-			const promoted = snapshotStoreResult(
-				await captured.store.promoteReference({
-					digest: (proposedClosure[index] as GenerationRef).digest,
+			if (completedRecord === undefined || completedRecord.closureDigest !== proposedClosureDigest) {
+				return ObjectFreeze({
+					ok: false as const,
+					result: failure("storage-failed", "creator generation completion failed"),
+				});
+			}
+		} else {
+			const begun = snapshotStoreResult(
+				await captured.store.beginGeneration({
+					baseExpectedHead: current.head,
+					closure: proposedClosure,
 					generationId,
 					objectId: captured.objectId,
 				})
 			);
-			if (promoted?.ok !== true || promoted.value !== undefined) {
+			const begunRecord =
+				begun?.ok === true
+					? copiedGenerationRecord(begun.value, {
+							baseExpectedHead: current.head,
+							closure: proposedClosure,
+							generationId,
+							objectId: captured.objectId,
+							state: "Staged",
+						})
+					: undefined;
+			if (begunRecord === undefined || begunRecord.closureDigest !== proposedClosureDigest) {
 				return ObjectFreeze({
 					ok: false as const,
-					result: failure("storage-failed", "creator reference promotion failed"),
+					result: failure("storage-failed", "creator generation staging failed"),
 				});
 			}
-			index += 1;
-		}
-		const completed = snapshotStoreResult(
-			await captured.store.completeGeneration({ generationId, objectId: captured.objectId })
-		);
-		const completedRecord =
-			completed?.ok === true
-				? copiedGenerationRecord(completed.value, {
-						baseExpectedHead: current.head,
-						closure: proposedClosure,
+			const cached = snapshotStoreResult(
+				await captured.store.putCachedBlob({
+					bytes: projectionBytesForStage,
+					digest: liveStateRef.digest,
+					generationId,
+					objectId: captured.objectId,
+				})
+			);
+			const cachedValue = cached?.ok === true ? snapshotClosedRecord(cached.value, ["inserted"]) : undefined;
+			if (cachedValue === undefined || typeof cachedValue.inserted !== "boolean") {
+				return ObjectFreeze({
+					ok: false as const,
+					result: failure("storage-failed", "creator projection staging failed"),
+				});
+			}
+			let index = 0;
+			while (index < proposedClosure.length) {
+				const promoted = snapshotStoreResult(
+					await captured.store.promoteReference({
+						digest: (proposedClosure[index] as GenerationRef).digest,
 						generationId,
 						objectId: captured.objectId,
-						state: "Complete",
 					})
-				: undefined;
-		if (completedRecord === undefined || completedRecord.closureDigest !== begunRecord.closureDigest) {
-			return ObjectFreeze({
-				ok: false as const,
-				result: failure("storage-failed", "creator generation completion failed"),
-			});
+				);
+				if (promoted?.ok !== true || promoted.value !== undefined) {
+					return ObjectFreeze({
+						ok: false as const,
+						result: failure("storage-failed", "creator reference promotion failed"),
+					});
+				}
+				index += 1;
+			}
+			const completed = snapshotStoreResult(
+				await captured.store.completeGeneration({ generationId, objectId: captured.objectId })
+			);
+			completedRecord =
+				completed?.ok === true
+					? copiedGenerationRecord(completed.value, {
+							baseExpectedHead: current.head,
+							closure: proposedClosure,
+							generationId,
+							objectId: captured.objectId,
+							state: "Complete",
+						})
+					: undefined;
+			if (completedRecord === undefined || completedRecord.closureDigest !== begunRecord.closureDigest) {
+				return ObjectFreeze({
+					ok: false as const,
+					result: failure("storage-failed", "creator generation completion failed"),
+				});
+			}
 		}
 		const expectedRevision = parseHeadRevision(current.head.revision + 1);
 		if (!expectedRevision.ok) {
@@ -19176,7 +19227,8 @@ interface LiveNodeRoomSingleCommitCoordinator {
 		}>
 	>;
 	captureCreatorRoomCurrencyDigest?(objectId: string): Promise<string>;
-	bufferOutboxPublishedMark(input: DurableOutboxPublicationTransitionInput): void;
+	readonly synchronousPiggybackOutboxMarks?: boolean;
+	bufferOutboxPublishedMark(input: DurableOutboxPublicationTransitionInput, noIdleTimer?: boolean): void;
 	flushPendingPublishedMarks(): Promise<void>;
 	hasPendingPublishedMarks(): boolean;
 	pauseIdlePublishedFlush(): () => void;
@@ -19208,6 +19260,44 @@ async function flushLiveNodeRoomPublishedMarks(issuanceStore: unknown): Promise<
 		| undefined;
 	if (typeof registry?.flushStorePublishedMarks === "function") {
 		await registry.flushStorePublishedMarks(issuanceStore);
+	}
+}
+
+function armLiveOpfsMemberInstallBatch(liveJournalStore: unknown): boolean {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{ armMemberInstallBatch?(journal: unknown): boolean }>
+		| undefined;
+	if (typeof registry?.armMemberInstallBatch === "function") {
+		return registry.armMemberInstallBatch(liveJournalStore);
+	}
+	return false;
+}
+
+function commitLiveOpfsMemberInstallBatch(liveJournalStore: unknown): boolean {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{ commitMemberInstallBatch?(journal: unknown): boolean }>
+		| undefined;
+	if (typeof registry?.commitMemberInstallBatch === "function") {
+		return registry.commitMemberInstallBatch(liveJournalStore);
+	}
+	return false;
+}
+
+function checkpointLiveOpfsMemberInstallBatch(liveJournalStore: unknown): void {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{ checkpointMemberInstallBatch?(journal: unknown): boolean }>
+		| undefined;
+	if (typeof registry?.checkpointMemberInstallBatch === "function") {
+		registry.checkpointMemberInstallBatch(liveJournalStore);
+	}
+}
+
+function rollbackLiveOpfsMemberInstallBatch(liveJournalStore: unknown): void {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{ rollbackMemberInstallBatch?(journal: unknown): boolean }>
+		| undefined;
+	if (typeof registry?.rollbackMemberInstallBatch === "function") {
+		registry.rollbackMemberInstallBatch(liveJournalStore);
 	}
 }
 
@@ -20473,6 +20563,12 @@ async function issueOneVertex(
 	if (hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration);
 	}
+	const armedIssueJournalBatch =
+		!registration.creatorMaintenanceBound &&
+		!requireTerminalAuthorization &&
+		input.settlementCustody === undefined &&
+		armLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+	let issueCommitted = false;
 	try {
 		try {
 			const quotedReplacementContext =
@@ -20755,6 +20851,7 @@ async function issueOneVertex(
 						);
 		}
 		const admitCommitted = commit;
+		issueCommitted = true;
 		return await moveTraced(
 			traceLocalPeer(registration),
 			() => traceLocalMoves(registration, input.operations),
@@ -20770,10 +20867,18 @@ async function issueOneVertex(
 					controlOperation,
 					reservation,
 					requireTerminalAuthorization,
-					maintenanceAdmission
+					maintenanceAdmission,
+					armedIssueJournalBatch
 				)
 		);
 	} finally {
+		if (armedIssueJournalBatch) {
+			if (issueCommitted) {
+				commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+			} else {
+				rollbackLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+			}
+		}
 		await maintenanceAdmission?.release();
 	}
 	} finally {
@@ -20817,7 +20922,8 @@ async function admitCommittedLocalVertex(
 	controlOperation: boolean,
 	reservation: FreshOperationAdmissionReservation | undefined,
 	requireTerminalAuthorization: boolean,
-	maintenanceAdmission: CreatorIssuanceMaintenanceAdmission | undefined
+	maintenanceAdmission: CreatorIssuanceMaintenanceAdmission | undefined,
+	commitOpfsBatchBeforePublish = false
 ): Promise<InternalLocalIssueResult> {
 	const committedFailure: CommittedLocalFailure = (kind, detail) => {
 		registration.operationAdmissionHalted = true;
@@ -20864,7 +20970,13 @@ async function admitCommittedLocalVertex(
 		}
 		if (maintenanceImage !== undefined && (!appended.ok || appended.nativeImage === undefined))
 			throw new TypeError("ordinary local journal postimage is unavailable");
+		if (commitOpfsBatchBeforePublish) {
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		}
 	} catch {
+		if (commitOpfsBatchBeforePublish) {
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		}
 		return committedFailure("journal-rejected", "v3 local issue journal append failed");
 	}
 	if (
@@ -21277,6 +21389,7 @@ async function issueReplacementBatch(
 					if (stop) stoppedAt = index;
 					return !stop;
 				};
+	let armedReplacementCommitBatch = false;
 	try {
 		const maintenance = durableIssuancePruningMaintenanceForStore(creatorOriginalIssuanceStore(registration));
 		if (maintenance?.readBoundedRecoveryCensus === undefined)
@@ -21371,16 +21484,34 @@ async function issueReplacementBatch(
 				});
 				return built.map((commit, index) => ObjectFreeze({ ...commit, planEffect: batchElement(rows, index, "row").planEffect }));
 			});
-		commits = await issuer.issueBatch(
-			{
-				anchor: registration.payload.provenance.anchorDigest,
-				dependencies: tips,
-				epoch: registration.payload.provenance.epoch,
-				objectId: scope.objectId,
-				entries: rows.map((row) => ({ logicalTime: row.logicalTime, operation: row.operation })),
-			},
-			transact
-		);
+		// Coalesce post-sign transactIssueBatch + appendAcceptedLocalBatch into ONE atomic flushed
+		// OPFS COMMIT barrier before wire publication (nativeBatchAdmission bypasses the batch so
+		// pre-sign pending_unsigned still flushes before crypto signing!).
+		armedReplacementCommitBatch = armLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		let batchCommitted = false;
+		try {
+			commits = await issuer.issueBatch(
+				{
+					anchor: registration.payload.provenance.anchorDigest,
+					dependencies: tips,
+					epoch: registration.payload.provenance.epoch,
+					objectId: scope.objectId,
+					entries: rows.map((row) => ({ logicalTime: row.logicalTime, operation: row.operation })),
+				},
+				transact
+			);
+			batchCommitted = true;
+		} catch (error) {
+			if (armedReplacementCommitBatch) {
+				armedReplacementCommitBatch = false;
+				rollbackLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+			}
+			throw error;
+		}
+		if (armedReplacementCommitBatch && !batchCommitted) {
+			armedReplacementCommitBatch = false;
+			rollbackLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		}
 	} catch (error) {
 		const code = isObject(error) ? Reflect.get(error, "code") : undefined;
 		if (code === "ISSUANCE_OUTCOME_UNKNOWN" || cryptoEntered) {
@@ -21413,6 +21544,10 @@ async function issueReplacementBatch(
 	// A chunk the caller stopped committed exactly the rows signed before the stop; their reservations are
 	// kept and the rest released (those rows were never signed and stay unreplaced).
 	if (commits.length !== rows.length && (stoppedAt === undefined || commits.length !== stoppedAt || commits.length < 1)) {
+		if (armedReplacementCommitBatch) {
+			armedReplacementCommitBatch = false;
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		}
 		registration.operationAdmissionHalted = true;
 		return localIssueFailure("issuance-rejected", "v3 replacement batch commit is incomplete");
 	}
@@ -21429,53 +21564,72 @@ async function issueReplacementBatch(
 	};
 	// The chunk's rows journaled in ONE native write (appendAcceptedLocalBatch) and read back once, then each
 	// row admitted in sequence order exactly as admitCommittedLocalVertex admits it after its own append.
-	const journaled = await journalReplacementBatch(
-		registration,
-		rows.slice(0, commits.length).map((row) => row.input),
-		scope,
-		commits.map((_, index) => committedRecord(index)),
-		custody
-	);
+	// Commit any armed OPFS issuance+journal batch immediately after journaling and BEFORE wire publish.
+	let journaled;
+	try {
+		journaled = await journalReplacementBatch(
+			registration,
+			rows.slice(0, commits.length).map((row) => row.input),
+			scope,
+			commits.map((_, index) => committedRecord(index)),
+			custody
+		);
+	} finally {
+		if (armedReplacementCommitBatch) {
+			armedReplacementCommitBatch = false;
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		}
+	}
 	if (journaled !== undefined && "ok" in journaled)
 		return journaled.ok || journaled.kind === "split-required"
 			? localIssueFailure("issuance-rejected", "v3 replacement batch admission is invalid")
 			: journaled;
-	for (let index = 0; index < commits.length; index += 1) {
-		const row = batchElement(rows, index, "row");
-		const admitted =
-			journaled === undefined
-				? await admitCommittedLocalVertex(
-						registration,
-						row.input,
-						scope,
-						committedRecord(index),
-						false,
-						reservations[index],
-						false,
-						undefined
-					)
-				: await finishCommittedLocalVertex(
-						registration,
-						row.input,
-						scope,
-						batchElement(journaled.prepared, index, "prepared row"),
-						{
-							journalSequence: batchElement(journaled.sequences, index, "journal sequence"),
-							nativeImage: index === commits.length - 1 ? journaled.nativeImage : undefined,
-						},
-						false,
-						reservations[index],
-						undefined,
-						haltedLocalFailure(registration)
-					);
-		if (!admitted.ok) {
-			// The rest are durably committed: recovery admits them from the outbox, never re-issues them.
-			registration.operationAdmissionHalted = true;
-			return admitted.kind === "split-required"
-				? localIssueFailure("issuance-rejected", "v3 replacement batch admission is invalid")
-				: admitted;
+	// Coalesce multi-row outbox publication marks for this already-journaled replacement chunk into ONE
+	// flushed OPFS COMMIT barrier (commit-on-finally so already-sent vertices remain marked published).
+	const armedPublishBatch =
+		journaled !== undefined && commits.length > 1 && armLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+	try {
+		for (let index = 0; index < commits.length; index += 1) {
+			const row = batchElement(rows, index, "row");
+			const admitted =
+				journaled === undefined
+					? await admitCommittedLocalVertex(
+							registration,
+							row.input,
+							scope,
+							committedRecord(index),
+							false,
+							reservations[index],
+							false,
+							undefined
+						)
+					: await finishCommittedLocalVertex(
+							registration,
+							row.input,
+							scope,
+							batchElement(journaled.prepared, index, "prepared row"),
+							{
+								journalSequence: batchElement(journaled.sequences, index, "journal sequence"),
+								nativeImage: index === commits.length - 1 ? journaled.nativeImage : undefined,
+							},
+							false,
+							reservations[index],
+							undefined,
+							haltedLocalFailure(registration)
+						);
+			if (!admitted.ok) {
+				// The rest are durably committed: recovery admits them from the outbox, never re-issues them.
+				registration.operationAdmissionHalted = true;
+				return admitted.kind === "split-required"
+					? localIssueFailure("issuance-rejected", "v3 replacement batch admission is invalid")
+					: admitted;
+			}
+			accepted.push(ObjectFreeze({ authorSequence: admitted.authorSequence, digest: admitted.digest }));
 		}
-		accepted.push(ObjectFreeze({ authorSequence: admitted.authorSequence, digest: admitted.digest }));
+	} finally {
+		if (armedPublishBatch) {
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		}
 	}
 	await drainPendingIngress(registration);
 	return ObjectFreeze({
@@ -23942,18 +24096,23 @@ async function publishPending(
 			typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
 				? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
 				: undefined;
+		const useZeroTimerOpfsPiggyback =
+			coordinator !== undefined && coordinator.synchronousPiggybackOutboxMarks === true;
 		if (
 			coordinator !== undefined &&
 			completionRow === undefined &&
 			row.authorSequence > 0 &&
 			registration.terminalState !== "terminal" &&
-			planeAuthorSequenceBlocksEnabled(registration)
+			(planeAuthorSequenceBlocksEnabled(registration) || useZeroTimerOpfsPiggyback)
 		) {
-			coordinator.bufferOutboxPublishedMark({
-				authorSequence: row.authorSequence,
-				digest: new Uint8ArrayConstructor(row.digest),
-				scope: ObjectFreeze({ ...row.scope }),
-			});
+			coordinator.bufferOutboxPublishedMark(
+				{
+					authorSequence: row.authorSequence,
+					digest: new Uint8ArrayConstructor(row.digest),
+					scope: ObjectFreeze({ ...row.scope }),
+				},
+				!planeAuthorSequenceBlocksEnabled(registration)
+			);
 		} else {
 			await registration.issuanceStore.compareAndMarkOutboxPublished({
 				authorSequence: row.authorSequence,
@@ -29537,6 +29696,10 @@ function creatorCloseRegistration(
 				const current = currentRegistration(registration);
 				if (current) {
 					registration.receivedTransition = true;
+					// Arm coalesced OPFS member-install batching so snapshot completion, closed
+					// membership recording, accepted source custody, and recovery retention commit
+					// atomically in ONE flushed BEGIN IMMEDIATE barrier (no-op on IDB/Node stores).
+					armLiveOpfsMemberInstallBatch(registration.liveJournalStore);
 					// The closing plane admits no more ingress, and its received recovery hold
 					// requires an empty pending ingress. Release the retained rows now: the hot
 					// handoff clears them anyway. A released copy counts as lost here; the
@@ -29550,6 +29713,7 @@ function creatorCloseRegistration(
 			});
 		},
 		terminalizeReceived: (): boolean => {
+			rollbackLiveOpfsMemberInstallBatch(registration.liveJournalStore);
 			// Decision row 158: an install that ends with its carry unbound names every carried row to repair.
 			if (registration.installIngressCarry !== undefined) endInstallIngressCarry(registration, "install-ended");
 			if (registration.receivedTransition !== true || registration.terminalState !== "active") return false;
@@ -29562,6 +29726,7 @@ function creatorCloseRegistration(
 			return true;
 		},
 		abortSnapshotStage: (): boolean => {
+			rollbackLiveOpfsMemberInstallBatch(registration.liveJournalStore);
 			if (!currentRegistration(registration) || registration.blueprintFolded || registration.terminalState !== "active")
 				return false;
 			registration.blueprintClosing = false;
@@ -29709,8 +29874,11 @@ function creatorCloseRegistration(
 			snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>,
 			consume: Parameters<V3CreatorCloseRegistration["runReceivedRecoveryMaintenance"]>[2],
 			options?: Parameters<V3CreatorCloseRegistration["runReceivedRecoveryMaintenance"]>[3]
-		) => runCreatorReceivedRecoveryMaintenance(registration,
-			() => sealCreatorReceivedRecoveryDependencies(registration, closePlane, signing, snapshots), consume, options),
+		) => {
+			checkpointLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+			return runCreatorReceivedRecoveryMaintenance(registration,
+				() => sealCreatorReceivedRecoveryDependencies(registration, closePlane, signing, snapshots), consume, options);
+		},
 		// Same FIFO as every turn that holds this store's native writer reservation.
 		inspectQueuedNativeHead: () =>
 			enqueueRegistrationTask(
