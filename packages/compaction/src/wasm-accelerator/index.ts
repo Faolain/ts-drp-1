@@ -1,3 +1,4 @@
+import { sha512 as nobleSha512 } from "@noble/hashes/sha2";
 import { verifyEd25519Async } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 
 import { BULK_WASM_BASE64, BULK_WASM_BYTE_LENGTH, BULK_WASM_SHA256 } from "./bulk-wasm-bytes.js";
@@ -431,18 +432,164 @@ function pointEncodingRefused(bytes: Uint8Array, start: number): boolean {
 }
 
 /**
- * Strict non-malleable `zip215: false` byte pre-check for archival Ed25519 verification:
+ * Strict byte pre-check matching `ts-drp-ed25519-acceptance-v2` (`noble zip215: false`):
  * rejects wrong lengths, `y >= p` or `x = 0` with sign bit for `A` or `R`, malleable `S >= L`,
- * and ALL 8 small-order torsion encodings for both `A` and `R`.
+ * and ALL 8 small-order torsion public keys `A`.
+ */
+function ed25519Zip215FalseByteRefused(signature: Uint8Array, publicKey: Uint8Array): boolean {
+	if (!(signature instanceof Uint8Array) || !(publicKey instanceof Uint8Array)) return true;
+	if (signature.byteLength !== 64 || publicKey.byteLength !== 32) return true;
+	if (pointEncodingRefused(publicKey, 0) || pointEncodingRefused(signature, 0)) return true;
+	if (compareLe32(signature, 32, L_LE, 0xff) >= 0) return true;
+	return SMALL_ORDER_LATIN1.has(latin1Range(publicKey, 0, 32));
+}
+
+/**
+ * Strict non-malleable batch fast-path byte pre-check for coarse WASM Ed25519 verification:
+ * enforces all `ts-drp-ed25519-acceptance-v2` (`zip215: false`) byte checks AND excludes small-order
+ * `R` points from the cofactorless batch fast path (routing any torsion edge cases to the exact
+ * per-signature `zip215: false` fallback).
  */
 export function ed25519StrictPrecheckBytes(signature: Uint8Array, publicKey: Uint8Array): boolean {
-	if (!(signature instanceof Uint8Array) || !(publicKey instanceof Uint8Array)) return false;
-	if (signature.byteLength !== 64 || publicKey.byteLength !== 32) return false;
-	if (pointEncodingRefused(publicKey, 0) || pointEncodingRefused(signature, 0)) return false;
-	if (compareLe32(signature, 32, L_LE, 0xff) >= 0) return false;
-	if (SMALL_ORDER_LATIN1.has(latin1Range(publicKey, 0, 32))) return false;
+	if (ed25519Zip215FalseByteRefused(signature, publicKey)) return false;
 	if (SMALL_ORDER_LATIN1.has(latin1Range(signature, 0, 32))) return false;
 	return true;
+}
+
+// ============================================================================
+// Pure-TypeScript Synchronous Strict `zip215: false` Ed25519 Verifier Fallback
+// Implements the exact `ts-drp-ed25519-acceptance-v2` (`noble zip215: false`)
+// cofactored equation `[8](R + [k]A - [S]B) == O` using BigInt GF(2^255 - 19),
+// guaranteeing genuine synchronous fallback even on browser hosts without WASM.
+// ============================================================================
+
+const ED_P = (BigInt(1) << BigInt(255)) - BigInt(19);
+const ED_L = (BigInt(1) << BigInt(252)) + BigInt("27742317777372353535851937790883648493");
+const ED_D = BigInt("37095705934669439343138083508754565189542113879843219016388785533085940283555");
+const ED_D2 = (ED_D * BigInt(2)) % ED_P;
+const ED_SQRTM1 = BigInt("19681161376707505956807079304988542015446066515923890162744021073123829784752");
+const ED_POW22523_EXP = (ED_P - BigInt(5)) >> BigInt(3);
+const ED_ZERO = BigInt(0);
+const ED_ONE = BigInt(1);
+
+type EdExtPoint = readonly [bigint, bigint, bigint, bigint];
+
+function edModP(x: bigint): bigint {
+	const r = x % ED_P;
+	return r >= ED_ZERO ? r : r + ED_P;
+}
+
+function edModPowP(base: bigint, exp: bigint): bigint {
+	let result = ED_ONE;
+	let b = edModP(base);
+	let e = exp;
+	while (e > ED_ZERO) {
+		if ((e & ED_ONE) === ED_ONE) result = (result * b) % ED_P;
+		b = (b * b) % ED_P;
+		e >>= ED_ONE;
+	}
+	return result;
+}
+
+function edBytesToBigIntLe(bytes: Uint8Array, start: number, len: number): bigint {
+	let out = ED_ZERO;
+	for (let i = len - 1; i >= 0; i--) {
+		out = (out << BigInt(8)) | BigInt(bytes[start + i]!);
+	}
+	return out;
+}
+
+function edDecodePointStrict(bytes: Uint8Array, start: number): EdExtPoint | null {
+	const sign = (bytes[start + 31]! >>> 7) & 1;
+	let y = edBytesToBigIntLe(bytes, start, 32) & ((ED_ONE << BigInt(255)) - ED_ONE);
+	if (y >= ED_P) return null;
+	const y2 = (y * y) % ED_P;
+	const u = edModP(y2 - ED_ONE);
+	const v = edModP(ED_D * y2 + ED_ONE);
+	const v3 = (v * v % ED_P) * v % ED_P;
+	const v7 = ((v3 * v3 % ED_P) * v) % ED_P;
+	let x = (u * v3 % ED_P) * edModPowP((u * v7) % ED_P, ED_POW22523_EXP) % ED_P;
+	const vx2 = (v * ((x * x) % ED_P)) % ED_P;
+	if (vx2 !== u) {
+		if (vx2 !== edModP(-u)) return null;
+		x = (x * ED_SQRTM1) % ED_P;
+	}
+	if (x === ED_ZERO && sign === 1) return null;
+	if (Number(x & ED_ONE) !== sign) x = edModP(-x);
+	return [x, y, ED_ONE, (x * y) % ED_P];
+}
+
+const ED_IDENTITY: EdExtPoint = [ED_ZERO, ED_ONE, ED_ONE, ED_ZERO];
+const ED_BASEPOINT: EdExtPoint = edDecodePointStrict(
+	hexToBytes("5866666666666666666666666666666666666666666666666666666666666666"),
+	0
+)!;
+
+function edAdd(p1: EdExtPoint, p2: EdExtPoint): EdExtPoint {
+	const [X1, Y1, Z1, T1] = p1;
+	const [X2, Y2, Z2, T2] = p2;
+	const A = edModP(Y1 - X1) * edModP(Y2 - X2) % ED_P;
+	const B = edModP(Y1 + X1) * edModP(Y2 + X2) % ED_P;
+	const C = (((T1 * ED_D2) % ED_P) * T2) % ED_P;
+	const D = (BigInt(2) * Z1 * Z2) % ED_P;
+	const E = edModP(B - A);
+	const F = edModP(D - C);
+	const G = edModP(D + C);
+	const H = edModP(B + A);
+	return [(E * F) % ED_P, (G * H) % ED_P, (F * G) % ED_P, (E * H) % ED_P];
+}
+
+function edDouble(p: EdExtPoint): EdExtPoint {
+	const [X1, Y1, Z1] = p;
+	const A = (X1 * X1) % ED_P;
+	const B = (Y1 * Y1) % ED_P;
+	const C = (BigInt(2) * ((Z1 * Z1) % ED_P)) % ED_P;
+	const D = edModP(-A);
+	const xy = edModP(X1 + Y1);
+	const E = edModP(((xy * xy) % ED_P) - A - B);
+	const G = edModP(D + B);
+	const F = edModP(G - C);
+	const H = edModP(D - B);
+	return [(E * F) % ED_P, (G * H) % ED_P, (F * G) % ED_P, (E * H) % ED_P];
+}
+
+function edScalarMul(point: EdExtPoint, scalar: bigint): EdExtPoint {
+	let acc = ED_IDENTITY;
+	let addend = point;
+	let k = scalar;
+	while (k > ED_ZERO) {
+		if ((k & ED_ONE) === ED_ONE) acc = edAdd(acc, addend);
+		addend = edDouble(addend);
+		k >>= ED_ONE;
+	}
+	return acc;
+}
+
+/**
+ * Pure-TypeScript synchronous strict `zip215: false` Ed25519 verifier matching
+ * `ts-drp-ed25519-acceptance-v2` (`@noble/curves` 2.2.0 `zip215: false`).
+ */
+export function verifyEd25519StrictPureTs(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {
+	if (!(message instanceof Uint8Array) || ed25519Zip215FalseByteRefused(signature, publicKey)) {
+		return false;
+	}
+	const R = edDecodePointStrict(signature, 0);
+	const A = edDecodePointStrict(publicKey, 0);
+	if (R === null || A === null) return false;
+	const S = edBytesToBigIntLe(signature, 32, 32);
+	if (S >= ED_L) return false;
+
+	const h = nobleSha512.create();
+	h.update(signature.subarray(0, 32));
+	h.update(publicKey);
+	h.update(message);
+	const k = edBytesToBigIntLe(h.digest(), 0, 64) % ED_L;
+
+	const negS = S === ED_ZERO ? ED_ZERO : ED_L - S;
+	const diff = edAdd(edAdd(R, edScalarMul(A, k)), edScalarMul(ED_BASEPOINT, negS));
+	// Cofactored verification equation `[8](R + [k]A - [S]B) == O`
+	const q = edDouble(edDouble(edDouble(diff)));
+	return q[0] === ED_ZERO && q[1] === q[2];
 }
 
 export interface Ed25519BatchVerifyItem {
@@ -645,13 +792,14 @@ export function verifyEd25519BatchStrictSync(
 	let allChunksUsedBatch = true;
 
 	const verifyOneStrictSync = (item: Ed25519BatchVerifyItem): boolean => {
-		if (!(item.message instanceof Uint8Array) || !ed25519StrictPrecheckBytes(item.signature, item.publicKey)) {
+		if (!(item.message instanceof Uint8Array) || ed25519Zip215FalseByteRefused(item.signature, item.publicKey)) {
 			return false;
 		}
+		// Consistent with `ts-drp-ed25519-acceptance-v2`: a native accept after byte pre-check implies
+		// noble zip215:false accept; any native refusal/absence consults the exact cofactored zip215:false verifier.
 		const nativeAns = verifySingleNativeStrict(item.signature, item.message, item.publicKey);
-		if (nativeAns !== null) return nativeAns;
-		if (wasm !== null) return runWasmBatchChunk(wasm, [item], 0, 1);
-		return false;
+		if (nativeAns === true) return true;
+		return verifyEd25519StrictPureTs(item.signature, item.message, item.publicKey);
 	};
 
 	for (let start = 0; start < count; start += maxBatchSize) {
@@ -714,16 +862,14 @@ export async function verifyArchiveSignatureBatchStrict(
 		for (let i = 0; i < chunkLen; i++) {
 			const idx = start + i;
 			const item = items[idx]!;
-			if (!(item.message instanceof Uint8Array) || !ed25519StrictPrecheckBytes(item.signature, item.publicKey)) {
+			if (!(item.message instanceof Uint8Array) || ed25519Zip215FalseByteRefused(item.signature, item.publicKey)) {
 				failedIndices.push(idx);
 				continue;
 			}
+			// Consistent with `ts-drp-ed25519-acceptance-v2`: native accept after byte pre-check is definitive;
+			// any native refusal/absence consults `@ts-drp/protocol-v3`'s exact `verifyEd25519Async` (`zip215: false`).
 			const nativeAns = verifySingleNativeStrict(item.signature, item.message, item.publicKey);
 			if (nativeAns === true) continue;
-			if (nativeAns === false) {
-				failedIndices.push(idx);
-				continue;
-			}
 			try {
 				const ok = await verifyEd25519Async(item.signature, item.message, item.publicKey);
 				if (!ok) failedIndices.push(idx);

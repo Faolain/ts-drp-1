@@ -201,6 +201,7 @@ export {
 	packColumnarArchiveSegmentWasm,
 	verifyArchiveSignatureBatchStrict,
 	verifyEd25519BatchStrictSync,
+	verifyEd25519StrictPureTs,
 } from "./wasm-accelerator/index.js";
 export type {
 	ColumnarPackWasmRecordInput,

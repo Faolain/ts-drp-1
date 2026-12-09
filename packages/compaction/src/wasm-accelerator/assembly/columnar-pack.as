@@ -507,6 +507,10 @@ export function packColumnarSegmentWasm(
   if (count < 1 || count > MAX_WASM_PACK_RECORDS || maxDecompressedBytes < 1) {
     return PACK_ERR_FALLBACK_TO_TS;
   }
+  const objIdUtf16: i32 = validateStrictUtf8NoBom(objectIdPtr, objectIdLen);
+  if (objIdUtf16 < 1 || objIdUtf16 > 1024) {
+    return PACK_ERR_FALLBACK_TO_TS;
+  }
   initHexLut();
 
   // Clear hash tables with -1 (0xff) in bulk

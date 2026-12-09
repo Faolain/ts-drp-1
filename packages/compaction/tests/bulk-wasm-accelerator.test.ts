@@ -28,8 +28,9 @@ import {
 	verifyArchiveAvailabilityReceipt,
 	verifyArchiveAvailabilityReceiptBatch,
 	verifyArchiveSegmentSignaturesBatch,
-	verifyEd25519BatchStrictSync,
 	verifyArchiveSignatureBatchStrict,
+	verifyEd25519BatchStrictSync,
+	verifyEd25519StrictPureTs,
 	type ArchiveColumnarFullRecord,
 	type ArchiveLimits,
 	type Ed25519BatchVerifyItem,
@@ -387,6 +388,34 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 				forcePureFallback: true,
 			})
 		).toThrow(RangeError);
+
+		// Codex P2 regression: BOM-prefixed objectId falls back to pure-TS and rejects identically (no unreadable segment emitted)
+		const bomObjectId = "\uFEFFroom-bom-test";
+		const { records: bomRecs } = makeVertexRecords({
+			objectId: bomObjectId,
+			epoch: 0,
+			count: 2,
+			authors: ["66".repeat(32)],
+		});
+		expect(() =>
+			encodeColumnarArchiveSegmentChunks({
+				objectId: bomObjectId,
+				epoch: 0,
+				startOrdinal: 0,
+				records: bomRecs,
+				maxDecompressedBytes: 65_536,
+			})
+		).toThrow(TypeError);
+		expect(() =>
+			encodeColumnarArchiveSegmentChunks({
+				objectId: bomObjectId,
+				epoch: 0,
+				startOrdinal: 0,
+				records: bomRecs,
+				maxDecompressedBytes: 65_536,
+				forcePureFallback: true,
+			})
+		).toThrow(TypeError);
 	});
 
 	it("enforces strict zip215:false Ed25519 batch verification against malleated S+L, non-canonical R/A, all 8 small-order torsion points, and 1-of-1,000 poisoned fallback, cross-checked against Keychain", async () => {
@@ -531,10 +560,24 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			expect(pmRes.allValid).toBe(false);
 			expect(pmRes.failedIndices).toEqual([0, 404, 999]);
 
-			// 5. Forced pure fallback parity + bounded options validation
+			// 5. Forced pure fallback parity (both async & genuine pure-TS BigInt sync!) + bounded options validation
 			const forcedRes = await verifyArchiveSignatureBatchStrict(validItems.slice(0, 32), { forcePureFallback: true });
 			expect(forcedRes.allValid).toBe(true);
 			expect(forcedRes.backend).toBe("per-signature-fallback");
+
+			const forcedSyncRes = verifyEd25519BatchStrictSync(validItems.slice(0, 32), { forcePureFallback: true });
+			expect(forcedSyncRes.allValid).toBe(true);
+			expect(forcedSyncRes.backend).toBe("per-signature-fallback");
+
+			// Direct pure-TS BigInt zip215:false parity check (browser sync fallback without WASM or Node crypto)
+			for (let i = 0; i < 16; i++) {
+				const it = validItems[i]!;
+				expect(verifyEd25519StrictPureTs(it.signature, it.message, it.publicKey)).toBe(true);
+			}
+			for (const tc of adversarialCases) {
+				expect(verifyEd25519StrictPureTs(tc.item.signature, tc.item.message, tc.item.publicKey), tc.name).toBe(false);
+			}
+
 			expect(() =>
 				verifyEd25519BatchStrictSync(validItems.slice(0, 16), { maxBatchSize: MAX_WASM_ED25519_BATCH_SIZE + 1 })
 			).toThrow(RangeError);
