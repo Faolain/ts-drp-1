@@ -122,18 +122,40 @@ function createMarkedNode(segment: TextSegment): Node {
 	return node;
 }
 
-function computeMinimalReplaceStep(prevText: string, nextText: string): ProseMirrorStepLike | null {
+function computeMinimalReplaceStep(
+	prevText: string,
+	nextText: string,
+	preSelection?: LocalSelectionRange | null,
+	postSelection?: LocalSelectionRange | null
+): ProseMirrorStepLike | null {
 	if (prevText === nextText) return null;
-	let prefix = 0;
 	const minLen = Math.min(prevText.length, nextText.length);
-	while (prefix < minLen && prevText.charCodeAt(prefix) === nextText.charCodeAt(prefix)) {
+	// Anchor the diff to the browser's pre-mutation and post-mutation caret/selection range so
+	// repeated-character edits (e.g. deleting the first bold 'a' in "aaa") target the intended character.
+	let maxPrefix = minLen;
+	if (preSelection !== undefined && preSelection !== null) {
+		maxPrefix = Math.min(maxPrefix, preSelection.start);
+	}
+	if (postSelection !== undefined && postSelection !== null) {
+		maxPrefix = Math.min(maxPrefix, postSelection.start);
+	}
+	let prefix = 0;
+	while (prefix < maxPrefix && prevText.charCodeAt(prefix) === nextText.charCodeAt(prefix)) {
 		prefix += 1;
+	}
+	let minPrevEnd = prefix;
+	let minNextEnd = prefix;
+	if (preSelection !== undefined && preSelection !== null) {
+		minPrevEnd = Math.max(minPrevEnd, Math.min(prevText.length, preSelection.end));
+	}
+	if (postSelection !== undefined && postSelection !== null) {
+		minNextEnd = Math.max(minNextEnd, Math.min(nextText.length, postSelection.end));
 	}
 	let prevEnd = prevText.length;
 	let nextEnd = nextText.length;
 	while (
-		prevEnd > prefix &&
-		nextEnd > prefix &&
+		prevEnd > minPrevEnd &&
+		nextEnd > minNextEnd &&
 		prevText.charCodeAt(prevEnd - 1) === nextText.charCodeAt(nextEnd - 1)
 	) {
 		prevEnd -= 1;
@@ -369,11 +391,32 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		}
 	};
 
+	let preInputRange: LocalSelectionRange | null = null;
+
+	const handleBeforeInput = (event: InputEvent): void => {
+		if (rendering) return;
+		const ranges = typeof event.getTargetRanges === "function" ? event.getTargetRanges() : [];
+		const target = ranges[0];
+		if (target !== undefined) {
+			const start = domPointToOffset(editorEl, target.startContainer, target.startOffset);
+			const end = domPointToOffset(editorEl, target.endContainer, target.endOffset);
+			if (start !== null && end !== null) {
+				const lo = Math.min(start, end);
+				const hi = Math.max(start, end);
+				preInputRange = { anchor: start, head: end, start: lo, end: hi };
+				return;
+			}
+		}
+		preInputRange = readDomSelection();
+	};
+
 	const handleInput = (): void => {
 		if (rendering) return;
 		const domText = readPlainTextFromEditor(editorEl);
-		const step = computeMinimalReplaceStep(lastRenderedText, domText);
-		lastSelection = readDomSelection();
+		const postSelection = readDomSelection();
+		const step = computeMinimalReplaceStep(lastRenderedText, domText, preInputRange ?? lastSelection, postSelection);
+		preInputRange = null;
+		lastSelection = postSelection;
 		onSelectionChange(lastSelection);
 		if (step !== null) {
 			lastRenderedText = domText;
@@ -410,6 +453,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		}
 	};
 
+	editorEl.addEventListener("beforeinput", handleBeforeInput);
 	editorEl.addEventListener("input", handleInput);
 	editorEl.addEventListener("keydown", handleKeyDown);
 	document.addEventListener("selectionchange", handleSelection);
@@ -462,6 +506,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			onSelectionChange(lastSelection);
 		},
 		destroy(): void {
+			editorEl.removeEventListener("beforeinput", handleBeforeInput);
 			editorEl.removeEventListener("input", handleInput);
 			editorEl.removeEventListener("keydown", handleKeyDown);
 			document.removeEventListener("selectionchange", handleSelection);

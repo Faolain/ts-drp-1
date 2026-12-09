@@ -314,6 +314,11 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 				}
 			});
 		editQueue = task.catch((error: unknown) => {
+			if (precomputed !== undefined) {
+				pendingOptimisticBatches.delete(precomputed);
+				syncOptimisticState(currentSnap);
+				renderEditorView();
+			}
 			setStatus(`Edit failed: ${error instanceof Error ? error.message : String(error)}`, true);
 		});
 		return task;

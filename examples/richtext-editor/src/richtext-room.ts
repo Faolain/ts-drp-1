@@ -610,7 +610,37 @@ export function createRichTextRoom(
 			room = opened;
 			role = isCreator ? "creator" : "member";
 			currentEpoch = opened.authority()?.epoch ?? 0;
-			policy.bind(opened);
+			// Wrap `sealEpoch` for the automatic rollover coordinator so every automatic rollover ALSO
+			// commits `rtCompact` into the authenticated blueprint state, keeping `blueprintState.ops`
+			// bounded across unlimited automatic epoch cuts (not just manual rollovers).
+			const boundSession = opened;
+			const autoRolloverSession: V3RoomSession<RichTextRoomProjection> = isCreator
+				? Object.freeze({
+						...boundSession,
+						sealEpoch: async (): ReturnType<V3RoomSession<RichTextRoomProjection>["sealEpoch"]> => {
+							if (manualRolloverInFlight === undefined) {
+								const beforeEpoch = boundSession.authority()?.epoch ?? currentEpoch;
+								const preSealState = projection.richTextState;
+								const clearedIds = projection.blueprintState.ops.map((item) => item.id);
+								if (clearedIds.length > 0 || descriptor.getTombstoneCount(preSealState) > 0) {
+									const compacted = descriptor.compactEpoch(preSealState);
+									await boundSession.issue(
+										Object.freeze({
+											action: "rtCompact",
+											epoch: beforeEpoch + 1,
+											payload: Object.freeze({
+												base: compacted.base,
+												clearedIds: Object.freeze(clearedIds),
+											}),
+										})
+									);
+								}
+							}
+							return boundSession.sealEpoch();
+						},
+					})
+				: boundSession;
+			policy.bind(autoRolloverSession);
 			delivery.bind(opened);
 			ephemeralManager.openEphemeralChannel(opened);
 			stopRoomAdopted = opened.onAdopted?.((adopted) => {
