@@ -1091,7 +1091,8 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			expect(persisted.ok).toBe(true);
 			if (persisted.ok) {
 				expect(persisted.value.control.active).toBeNull();
-				expect(persisted.value.control.completed?.floorEpoch).toBe(2);
+				expect(persisted.value.control.completed?.throughEpoch).toBe(2);
+				expect(persisted.value.control.completed?.decisionDigest).toBe("d".repeat(64));
 			}
 
 			// 3. Codex Pass 12 regression: OPFS live journal distinguishes wrong-scope from not-installed!
