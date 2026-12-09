@@ -446,21 +446,23 @@ export class OpfsRoomDatabaseSession {
 		options?: Readonly<{ allowDuringReadHold?: boolean; nonBlocking?: boolean }>
 	): Promise<T> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+		const hasActiveReadHold = (): boolean => owners.some((o) => this.#readHolds[o] > 0);
 		for (;;) {
-			while (this.#externalTxActive) {
+			if (this.#externalTxActive) {
 				await this.#externalTxTail;
 				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+				continue;
 			}
-			if (options?.allowDuringReadHold !== true) {
+			if (options?.allowDuringReadHold !== true && hasActiveReadHold()) {
 				if (options?.nonBlocking === true) {
-					for (const o of owners) {
-						if (this.#readHolds[o] > 0) throw new Error("NATIVE_READ_RESERVATION_BUSY");
-					}
-				} else {
-					await this.waitForReadHoldsClear(owners);
+					throw new Error("NATIVE_READ_RESERVATION_BUSY");
 				}
+				await this.waitForReadHoldsClear(owners);
+				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+				continue;
 			}
-			if (!this.#externalTxActive) break;
+			// Synchronous re-check passed with zero intervening awaits before runWriteSync().
+			break;
 		}
 		return this.runWriteSync(owners, fn);
 	}
@@ -470,6 +472,7 @@ export class OpfsRoomDatabaseSession {
 		fn: (db: SqliteSyncDb) => Promise<T>
 	): Promise<T> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+		const hasActiveReadHold = (): boolean => owners.some((o) => this.#readHolds[o] > 0);
 		const previous = this.#externalTxTail;
 		let releaseGate!: () => void;
 		this.#externalTxTail = new Promise<void>((resolve) => {
@@ -478,8 +481,11 @@ export class OpfsRoomDatabaseSession {
 		await previous;
 		try {
 			if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
-			await this.waitForReadHoldsClear(owners);
-			if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+			while (hasActiveReadHold()) {
+				await this.waitForReadHoldsClear(owners);
+				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+			}
+			// Synchronous re-check passed with zero intervening awaits before arming #externalTxActive.
 			this.#externalTxActive = true;
 			try {
 				this.db.exec("BEGIN IMMEDIATE");

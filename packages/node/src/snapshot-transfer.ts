@@ -351,12 +351,14 @@ function validateColumnarV2Chunk0Header(chunk0: Uint8Array, maxDecompressedBytes
 	}
 }
 
+const DEFAULT_ACCEPTED_SCHEMA_VERSIONS: readonly number[] = Object.freeze([1]);
+
 function validateAcceptedSchemaVersion(
 	schemaVersion: number,
 	acceptedSchemaVersions: readonly number[] | undefined
 ): void {
-	if (acceptedSchemaVersions === undefined) return;
-	if (!Array.isArray(acceptedSchemaVersions) || !acceptedSchemaVersions.includes(schemaVersion)) {
+	const accepted = acceptedSchemaVersions ?? DEFAULT_ACCEPTED_SCHEMA_VERSIONS;
+	if (!Array.isArray(accepted) || !accepted.includes(schemaVersion)) {
 		throw failure("manifest-invalid", `snapshot manifest schemaVersion ${schemaVersion} is not accepted`);
 	}
 }

@@ -410,15 +410,6 @@ function resolveRequestedStorageBackend(explicit?: BrowserRoomStorageBackend): B
 	return "auto";
 }
 
-async function existingOpfsRoom(
-	input: Pick<CreateV3RoomSessionInput, "databaseName" | "rebaseSourceStorage">
-): Promise<boolean> {
-	if (await opfsRoomDirectoryExists(input.databaseName)) return true;
-	const source = input.rebaseSourceStorage?.databaseName;
-	if (source !== undefined && (await opfsRoomDirectoryExists(source))) return true;
-	return false;
-}
-
 async function withRoomBackendSelectionLock<T>(databaseName: string, fn: () => Promise<T>): Promise<T> {
 	const locks = globalThis.navigator?.locks;
 	if (locks !== undefined && typeof locks.request === "function") {
@@ -452,18 +443,32 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 			return { kind: "six-database" as const };
 		}
 		if (existing === "room") {
+			if (
+				input.rebaseSourceStorage !== undefined &&
+				typeof globalThis.indexedDB !== "undefined" &&
+				!(await existingDatabases([input.databaseName])).has(input.databaseName)
+			) {
+				await prepareBrowserRoomDatabase({ databaseName: input.databaseName });
+			}
 			return { kind: "idb-room" as const };
 		}
 
 		const opfsSupported = detectOpfsSahpoolSupport();
-		const opfsExists = await existingOpfsRoom(input);
+		const ownOpfsExists = await opfsRoomDirectoryExists(input.databaseName);
+		const sourceOpfsExists =
+			!ownOpfsExists &&
+			input.rebaseSourceStorage?.databaseName !== undefined &&
+			(await opfsRoomDirectoryExists(input.rebaseSourceStorage.databaseName));
 		// Split-brain guard: existing OPFS SQLite room never silently falls back to an empty IDB DB.
-		if (opfsExists) {
+		if (ownOpfsExists || sourceOpfsExists) {
 			if (!opfsSupported) {
 				throw new OpfsSqliteError(
 					"OPFS_UNSUPPORTED",
 					"room exists in OPFS SQLite storage and cannot be opened outside a DedicatedWorker"
 				);
+			}
+			if (!ownOpfsExists) {
+				await prepareOpfsBrowserRoomDatabase({ databaseName: input.databaseName });
 			}
 			return { kind: "opfs-room" as const };
 		}

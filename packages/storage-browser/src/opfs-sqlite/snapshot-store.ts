@@ -610,7 +610,12 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		const t = OPFS_ROOM_TABLES.snapshot;
 
 		let batchActive = false;
+		let released = false;
 		const stagedChunks = new Map<number, Readonly<{ descriptor: SnapshotChunkDescriptor; bytes: Uint8Array }>>();
+		const assertScopeOpen = (): void => {
+			assertOpen();
+			if (released) throw failure("closed", "snapshot quarantine scope is closed");
+		};
 
 		const ensureScopeInTx = (db: SqliteSyncDb): SqlRow => {
 			const existing = db
@@ -665,7 +670,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			rawBytes: Uint8Array,
 			signal?: AbortSignal
 		): Promise<void> => {
-			assertOpen();
+			assertScopeOpen();
 			throwIfAborted(signal);
 			const descriptor = captureDescriptor(rawDescriptor);
 			const expected = declaration.chunks[descriptor.index];
@@ -716,7 +721,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			rawDescriptor: SnapshotChunkDescriptor,
 			signal?: AbortSignal
 		): Promise<Uint8Array | undefined> => {
-			assertOpen();
+			assertScopeOpen();
 			throwIfAborted(signal);
 			const descriptor = captureDescriptor(rawDescriptor);
 			const staged = stagedChunks.get(descriptor.index);
@@ -733,6 +738,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 
 		const verificationQuarantine: SnapshotVerificationQuarantine = Object.freeze({
 			open: (signal: AbortSignal): SnapshotQuarantinePort => {
+				assertScopeOpen();
 				throwIfAborted(signal);
 				return Object.freeze({
 					write: (descriptor: SnapshotChunkDescriptor, body: Uint8Array) => writeChunk(descriptor, body, signal),
@@ -748,14 +754,14 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			scope: scopeKey,
 			verificationQuarantine,
 			missingIndices: async (o?: Readonly<{ signal?: AbortSignal }>): Promise<readonly number[]> => {
-				assertOpen();
+				assertScopeOpen();
 				throwIfAborted(o?.signal);
 				return session.runReadSync((db) =>
 					readMissingIndicesInTx(db, scopeKey, chunkCount, new Set(stagedChunks.keys()))
 				);
 			},
 			status: async (o?: Readonly<{ signal?: AbortSignal }>): Promise<SnapshotQuarantineStatus> => {
-				assertOpen();
+				assertScopeOpen();
 				throwIfAborted(o?.signal);
 				return session.runReadSync((db) => {
 					const row = db
@@ -779,7 +785,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				receipt: SnapshotVerificationReceipt,
 				o?: Readonly<{ signal?: AbortSignal }>
 			): Promise<VerifiedSnapshotQuarantineReference> => {
-				assertOpen();
+				assertScopeOpen();
 				throwIfAborted(o?.signal);
 				let completion: ReturnType<typeof consumeSnapshotVerificationReceipt>;
 				try {
@@ -834,7 +840,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				});
 			},
 			retainForRecovery: async (o?: Readonly<{ signal?: AbortSignal; exactReceivedCertificateBytes?: Uint8Array }>) => {
-				assertOpen();
+				assertScopeOpen();
 				throwIfAborted(o?.signal);
 				const certBytes =
 					o?.exactReceivedCertificateBytes === undefined ? null : new Uint8Array(o.exactReceivedCertificateBytes);
@@ -882,10 +888,10 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				});
 			},
 			cancel: async (o?: Readonly<{ signal?: AbortSignal }>): Promise<void> => {
+				assertScopeOpen();
 				throwIfAborted(o?.signal);
 				batchActive = false;
 				stagedChunks.clear();
-				if (closed || session.closed) return;
 				await session.runWrite(["snapshot"], (db) => {
 					const row = db
 						.prepare(
@@ -900,6 +906,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				});
 			},
 			release: async (): Promise<void> => {
+				released = true;
 				batchActive = false;
 				stagedChunks.clear();
 			},
@@ -910,7 +917,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			enumerable: false,
 			value: Object.freeze({
 				begin: (): boolean => {
-					if (batchActive || closed || session.closed) return false;
+					if (released || batchActive || closed || session.closed) return false;
 					batchActive = true;
 					return true;
 				},

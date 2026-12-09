@@ -1,6 +1,6 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type -- Wave-3 integrated cross-boundary composition suite. */
+/* eslint-disable @typescript-eslint/explicit-function-return-type -- Wave-3 integrated cross-boundary composition & Codex regression suite. */
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -26,6 +26,7 @@ import {
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	createOpfsBrowserRoomSnapshotQuarantineStore,
+	opfsRoomDirectoryExists,
 	opfsRoomIdentity,
 	OpfsSqliteError,
 	prepareOpfsBrowserRoomDatabase,
@@ -41,6 +42,7 @@ import {
 	createShippingV3ChatApplication,
 	type ShippingChatProjection,
 } from "../examples/chat/src/v3-chat-application.js";
+import { createV3RoomSession } from "../examples/v3-room/src/index.js";
 import { NodeRoomNetworkAdapter } from "../packages/node/src/room-network.js";
 import { createV3SnapshotTransferOwner } from "../packages/node/src/snapshot-transfer.js";
 import type { V3RoomAcceptedOperation, V3RoomApplication } from "../packages/node/src/v3-room.js";
@@ -50,7 +52,11 @@ import {
 	encodeColumnarSnapshotV2,
 } from "../packages/protocol-v3/src/columnar-snapshot-v2.js";
 import type { LatchedAclGroup, LatchedAclSnapshot } from "../packages/protocol-v3/src/latched-acl.js";
-import { encodeSnapshotTransfer } from "../packages/protocol-v3/src/snapshot-transfer.js";
+import {
+	decodeSnapshotManifest,
+	encodeSnapshotTransfer,
+} from "../packages/protocol-v3/src/snapshot-transfer.js";
+import { acquireOpfsRoomSession } from "../packages/storage-browser/dist/src/opfs-sqlite/room-database.js";
 import {
 	ScriptedSnapshotChunkPort,
 	snapshotPeerAuthorization,
@@ -101,7 +107,7 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 	const heldLocks = new Set<string>();
 	const existingDirs = new Set<string>();
 
-	const wrapDb = (roomPath: string, raw: DatabaseSync): SqliteSyncDb => {
+	const wrapDb = (databaseName: string, directory: string, raw: DatabaseSync): SqliteSyncDb => {
 		let closed = false;
 		const stmtCache = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
 		const getStmt = (sql: string) => {
@@ -113,11 +119,21 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 			return stmt;
 		};
 		return {
+			backendKind: "injected-test",
+			databaseName,
 			get closed() {
 				return closed;
 			},
+			get journalMode() {
+				return String(
+					(raw.prepare("PRAGMA journal_mode").get() as { journal_mode?: unknown } | undefined)?.journal_mode ??
+						"truncate"
+				);
+			},
 			get synchronous() {
-				return Number((raw.prepare("PRAGMA synchronous").get() as { synchronous?: unknown } | undefined)?.synchronous ?? 0);
+				return Number(
+					(raw.prepare("PRAGMA synchronous").get() as { synchronous?: unknown } | undefined)?.synchronous ?? 2
+				);
 			},
 			exec(sql: string) {
 				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
@@ -139,7 +155,24 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 						const res = getStmt(sql).run(...(params as never[]));
 						return { changes: Number(res.changes) };
 					},
+					*iterate(...params: readonly SqlParamValue[]) {
+						if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
+						for (const row of getStmt(sql).all(...(params as never[])) as SqlRow[]) {
+							yield row;
+						}
+					},
+					finalize() {
+						// Cached per connection.
+					},
 				};
+			},
+			function(name: string, fn: (...args: unknown[]) => unknown) {
+				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
+				raw.function(name, fn as never);
+			},
+			changes() {
+				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
+				return Number((raw.prepare("SELECT changes() AS c").get() as { c?: unknown } | undefined)?.c ?? 0);
 			},
 			close() {
 				if (closed) return;
@@ -148,7 +181,7 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 				try {
 					raw.close();
 				} finally {
-					heldLocks.delete(roomPath);
+					heldLocks.delete(directory);
 				}
 			},
 		};
@@ -156,20 +189,29 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 
 	return {
 		heldLocks,
+		existingDirs,
+		filePathFor(databaseName: string): string {
+			const id = opfsRoomIdentity(databaseName);
+			return join(rootDir, `${id.slug}.sqlite`);
+		},
 		engine: {
 			supported: true,
 			async open(databaseName: string): Promise<SqliteSyncDb> {
 				const id = opfsRoomIdentity(databaseName);
-				if (heldLocks.has(id.roomPath)) {
-					throw new OpfsSqliteError("OPFS_LOCK_CONTENTION", `Room ${id.roomPath} already locked`);
+				if (heldLocks.has(id.directory)) {
+					throw new OpfsSqliteError("OPFS_LOCK_CONTENTION", `Room ${id.directory} already locked`);
 				}
-				const raw = new DatabaseSync(join(rootDir, `${id.hashHex}.sqlite`));
-				heldLocks.add(id.roomPath);
-				existingDirs.add(id.roomPath);
-				return wrapDb(id.roomPath, raw);
+				const filePath = join(rootDir, `${id.slug}.sqlite`);
+				const raw = new DatabaseSync(filePath);
+				raw.exec("PRAGMA foreign_keys = ON");
+				raw.exec("PRAGMA journal_mode = TRUNCATE");
+				raw.exec("PRAGMA synchronous = FULL");
+				heldLocks.add(id.directory);
+				existingDirs.add(id.directory);
+				return wrapDb(databaseName, id.directory, raw);
 			},
-			async directoryExists(databaseName: string): Promise<boolean> {
-				return existingDirs.has(opfsRoomIdentity(databaseName).roomPath);
+			async exists(databaseName: string): Promise<boolean> {
+				return existingDirs.has(opfsRoomIdentity(databaseName).directory);
 			},
 		},
 	};
@@ -181,22 +223,29 @@ function makeQuarantineFixtureFromTransfer(
 	anchor: string,
 	transfer: ReturnType<typeof encodeSnapshotTransfer>
 ): SnapshotQuarantineFixture {
+	const decoded = decodeSnapshotManifest({
+		exactCanonicalManifestBytes: transfer.exactCanonicalManifestBytes,
+		expectedManifestDigest: transfer.manifestDigest,
+		profile: SNAPSHOT_PROFILE,
+	});
+	const scope = Object.freeze({
+		anchor,
+		epoch,
+		manifestDigest: transfer.manifestDigest,
+		objectId,
+	});
+	const totalBytes = transfer.chunks.reduce((sum, c) => sum + c.byteLength, 0);
 	return Object.freeze({
 		chunks: transfer.chunks,
 		declaration: Object.freeze({
-			chunks: transfer.chunks.map((c) => c.descriptor),
+			chunks: decoded.chunks,
 			exactCanonicalManifestBytes: transfer.exactCanonicalManifestBytes,
-			scope: Object.freeze({
-				anchor,
-				epoch,
-				manifestDigest: transfer.manifestDigest,
-				objectId,
-			}),
-			totalBytes: transfer.payloadBytes.byteLength,
+			scope,
+			totalBytes,
 		}),
 		manifestDigest: transfer.manifestDigest,
-		payloadBytes: transfer.payloadBytes,
 		payloadDigest: transfer.payloadDigest,
+		totalBytes,
 	});
 }
 
@@ -228,25 +277,26 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 
 		const preCompactText = getRichTextVisibleText(rt);
 		const preCompactMarks = resolveRichTextMarks(rt);
-		const compacted = compactRichTextEpoch(rt, epoch);
+		const compacted = compactRichTextEpoch(rt);
 		expect(getRichTextTombstoneCount(compacted)).toBe(0);
 		expect(getRichTextVisibleText(compacted)).toBe(preCompactText);
 		expect(resolveRichTextMarks(compacted)).toEqual(preCompactMarks);
 
 		// Verify Track 13c v4 ephemeral cursor framing stays within <= 32 B payload cap across compaction.
-		const relCursor = captureRelativeCursor(rt, 7, 20, authorA, "alice", 1);
+		const relCursor = captureRelativeCursor(rt, 7, 20);
 		const resolvedAfterCompact = resolveRelativeCursor(compacted, relCursor);
 		const cursorBytes = encodeRichTextCursorPayload({
 			anchor: resolvedAfterCompact.anchor,
-			colorIndex: 1,
-			displayName: "alice",
-			epoch,
+			color: "#3b82f6",
+			epoch: compacted.epoch,
 			head: resolvedAfterCompact.head,
+			name: "alice",
 		});
 		expect(cursorBytes.byteLength).toBeLessThanOrEqual(RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES);
 		const decodedCursor = decodeRichTextCursorPayload(cursorBytes);
-		expect(decodedCursor.displayName).toBe("alice");
-		expect(decodedCursor.epoch).toBe(epoch);
+		expect(decodedCursor.name).toBe("alice");
+		expect(decodedCursor.color).toBe("#3b82f6");
+		expect(decodedCursor.epoch).toBe(compacted.epoch);
 
 		// 2. Track 13b: Encode canonical v1 snapshot payload containing 13c Rich-Text state + 64w successor ACL to Columnar v2.
 		const v1PayloadObject = Object.freeze({
@@ -256,8 +306,9 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			archiveIndexRoot,
 			blueprintDigest,
 			epoch,
-			kind: "drp-v3-snapshot-payload" as const,
+			kind: "drp-snapshot-payload" as const,
 			objectId,
+			protocolMajor: 3 as const,
 			schemaVersion: 1 as const,
 		});
 		const v1PayloadBytes = encodeCanonical(v1PayloadObject);
@@ -287,13 +338,14 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		// 3. Track 13a + 13b: Persist & receive v2 snapshot via opfs-sqlite-strict quarantine store & V3SnapshotTransferOwner.
 		const dbName = "w3-live-wiring-opfs-room";
 		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
+		expect(existsSync(mockOpfs.filePathFor(dbName))).toBe(true);
 		const opfsQuarantineStore = await createOpfsBrowserRoomSnapshotQuarantineStore({ databaseName: dbName });
 		const scope = await opfsQuarantineStore.openScope(fixtureV2.declaration);
 		const transport = new ScriptedSnapshotChunkPort(fixtureV2, new Map([["peer:creator", "honest"]]));
 		const transferOwner = createV3SnapshotTransferOwner({ transport });
 
 		try {
-			// Default creator-adoption / governed-freeze boundary MUST reject schemaVersion: 2 when not opted in.
+			// Default creator-adoption / governed-freeze boundary MUST reject schemaVersion: 2 when acceptedSchemaVersions is omitted!
 			await expect(
 				transferOwner.receiveBytes({
 					authorization: snapshotPeerAuthorization(["peer:creator"]),
@@ -353,6 +405,22 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			expect(getRichTextTombstoneCount(restoredPayload.application)).toBe(0);
 			expect(getRichTextVisibleText(restoredPayload.application)).toBe(preCompactText);
 			expect(resolveRichTextMarks(restoredPayload.application)).toEqual(preCompactMarks);
+
+			// Codex Pass 1 regression: releasing a scope handle invalidates it so a stale cancel()
+			// rejects fail-closed and CANNOT delete chunks belonging to a reopened scope!
+			await scope.release();
+			await expect(scope.status()).rejects.toMatchObject({ code: "closed" });
+			await expect(scope.cancel()).rejects.toMatchObject({ code: "closed" });
+			expect(() => scope.verificationQuarantine.open(new AbortController().signal)).toThrow(/closed/i);
+
+			const reopened = await opfsQuarantineStore.openScope(fixtureV2.declaration);
+			try {
+				const reopenedStatus = await reopened.status();
+				expect(reopenedStatus.kind).toBe("verified");
+				expect(reopenedStatus.missingIndices).toEqual([]);
+			} finally {
+				await reopened.release();
+			}
 		} finally {
 			await transferOwner.close();
 			await scope.release();
@@ -414,8 +482,9 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			archiveIndexRoot,
 			blueprintDigest: v6.blueprintDigest,
 			epoch: 0,
-			kind: "drp-v3-snapshot-payload",
+			kind: "drp-snapshot-payload",
 			objectId,
+			protocolMajor: 3,
 			schemaVersion: 1,
 		});
 		const v2Encoded = encodeColumnarSnapshotV2({
@@ -466,7 +535,86 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		expect(postExportProjection.messages[40]!.text).toBe("Post-export continuation fast-path message");
 	});
 
-	it("consumes stale closed-room history control frames in 13a NodeRoomNetworkAdapter without queue errors", async () => {
+	it("enforces OPFS distinct room files, read-hold synchronous re-check before writes, rebase target persistence under lock, and closed-room control-frame consumption", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "w3-live-wiring-reg-"));
+		tempDirs.push(dir);
+		const mockOpfs = createMockOpfsSahpoolEngine(dir);
+		setOpfsSqliteTestEngineForTests(mockOpfs.engine);
+
+		// 1. Distinct OPFS room databases map to distinct slug-backed files on disk!
+		await prepareOpfsBrowserRoomDatabase({ databaseName: "room-alpha" });
+		await prepareOpfsBrowserRoomDatabase({ databaseName: "room-beta" });
+		expect(mockOpfs.filePathFor("room-alpha")).not.toBe(mockOpfs.filePathFor("room-beta"));
+		expect(existsSync(mockOpfs.filePathFor("room-alpha"))).toBe(true);
+		expect(existsSync(mockOpfs.filePathFor("room-beta"))).toBe(true);
+
+		// 2. Read-hold recheck: a write waiting on an exclusive tx or read hold MUST NOT commit
+		//    while a newly acquired NativeReadReservation is active!
+		const session = await acquireOpfsRoomSession("room-alpha");
+		try {
+			const firstHold = await session.acquireNativeReadReservation("journal", {
+				objectId: "room:alpha",
+				epoch: 0,
+				anchor: detHex32("hold-a"),
+			});
+			let writeCommitted = false;
+			const pendingWrite = session.runWrite(["journal"], () => {
+				writeCommitted = true;
+			});
+
+			// Acquire a second read hold before releasing the first; write must still wait!
+			const secondHold = await session.acquireNativeReadReservation("journal", {
+				objectId: "room:alpha",
+				epoch: 0,
+				anchor: detHex32("hold-a"),
+			});
+			await firstHold.release();
+			await new Promise((r) => setTimeout(r, 40));
+			expect(writeCommitted).toBe(false);
+			await expect(secondHold.check()).resolves.toBeUndefined();
+
+			// Also verify runWrite does NOT yield before starting when no read holds exist:
+			// after releasing secondHold, the write commits cleanly.
+			await secondHold.release();
+			await pendingWrite;
+			expect(writeCommitted).toBe(true);
+		} finally {
+			session.release();
+		}
+
+		// 3. Rebase target backend persistence under lock: opening a new target inheriting an existing
+		//    OPFS rebase source persists the target OPFS room BEFORE releasing navigator.locks!
+		let targetExistedInsideLock = false;
+		const prevNavigator = globalThis.navigator;
+		Object.defineProperty(globalThis, "navigator", {
+			configurable: true,
+			value: {
+				locks: {
+					async request(_name: string, _opts: unknown, cb: () => Promise<unknown>) {
+						const res = await cb();
+						targetExistedInsideLock = await opfsRoomDirectoryExists("room-rebase-target");
+						return res;
+					},
+				},
+			},
+		});
+		try {
+			// Opening will select & prepare target inside lock before failing on minimal network/app stubs,
+			// which is all we need to prove the target OPFS database was prepared inside the Web Lock!
+			await createV3RoomSession({
+				application: {} as never,
+				databaseName: "room-rebase-target",
+				networkNode: {} as never,
+				objectId: "room:rebase",
+				peerId: "peer:rebase",
+				rebaseSourceStorage: { databaseName: "room-alpha" },
+			}).catch(() => undefined);
+			expect(targetExistedInsideLock).toBe(true);
+		} finally {
+			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
+		}
+
+		// 4. Track 13a NodeRoomNetworkAdapter consumes stale closed-room history control frames cleanly.
 		const enqueued: string[] = [];
 		const fakeNetworkNode = {
 			peerId: "peer:w3-local",

@@ -108,11 +108,11 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 		existingDirs,
 		filePathFor(databaseName: string): string {
 			const id = opfsRoomIdentity(databaseName);
-			return join(rootDir, `${id.hashHex}.sqlite`);
+			return join(rootDir, `${id.slug}.sqlite`);
 		},
 		openRawForTest(databaseName: string): DatabaseSync {
 			const id = opfsRoomIdentity(databaseName);
-			return new DatabaseSync(join(rootDir, `${id.hashHex}.sqlite`));
+			return new DatabaseSync(join(rootDir, `${id.slug}.sqlite`));
 		},
 		engine: {
 			supported: true,
@@ -126,7 +126,7 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 				}
 				heldLocks.add(id.directory);
 				existingDirs.add(id.directory);
-				const filePath = join(rootDir, `${id.hashHex}.sqlite`);
+				const filePath = join(rootDir, `${id.slug}.sqlite`);
 				const raw = new DatabaseSync(filePath);
 				raw.exec("PRAGMA foreign_keys = ON");
 				raw.exec("PRAGMA journal_mode = TRUNCATE");
