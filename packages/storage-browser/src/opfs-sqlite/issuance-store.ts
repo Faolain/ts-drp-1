@@ -1981,11 +1981,12 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			const capturedContext = captureIssuanceNativeSignContext(context);
 			const validateAndOptionallyPersist = (db: SqliteSyncDb): void => {
+				const flushedMarks = persistPendingUnsigned ? flushPendingPublishedMarksInTx(db) : 0;
 				assertIssuanceRetirementRecordAllowed(db, scope, expectedSequence, captured.bytes, captured.digest);
-				const cachedPreCensus = getCachedRecoveryCensus(
-					scope.objectId,
-					capturedContext?.expectedIssuanceImageDigest === undefined
-				);
+				const cachedPreCensus =
+					flushedMarks === 0
+						? getCachedRecoveryCensus(scope.objectId, capturedContext?.expectedIssuanceImageDigest === undefined)
+						: undefined;
 				if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
 					const priorControl =
 						cachedPreCensus !== undefined
@@ -2012,8 +2013,6 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					}
 				}
 				if (persistPendingUnsigned) {
-					const flushedMarks = flushPendingPublishedMarksInTx(db);
-					const postFlushPreCensus = flushedMarks === 0 ? cachedPreCensus : undefined;
 					const t = OPFS_ROOM_TABLES.issuance;
 					const liveLineage = readNativeLineage(db, scope);
 					if (liveLineage.exhausted || liveLineage.next !== expectedSequence) {
@@ -2078,7 +2077,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 						try {
 							postLogicalBytes = checkPostPendingUnsignedByteBound(
 								db,
-								postFlushPreCensus,
+								cachedPreCensus,
 								scope,
 								expectedSequence,
 								newPending
@@ -2475,6 +2474,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			admittedIntents = captured.map((c) => Object.freeze({ bytes: c.bytes, digest: c.digest }));
 			batchSigning = session
 				.runWrite(["issuance"], (db) => {
+					const flushedBatchMarks = flushPendingPublishedMarksInTx(db);
 					const t = OPFS_ROOM_TABLES.issuance;
 					const liveLineage = readNativeLineage(db, input.scope);
 					if (liveLineage.exhausted || liveLineage.next !== firstSeq) {
@@ -2491,7 +2491,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					if ((livePlan?.revision ?? null) !== input.expectedPlanRevision) {
 						throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
 					}
-					const cachedPreCensus = getCachedRecoveryCensus(input.scope.objectId);
+					const cachedPreCensus = flushedBatchMarks === 0 ? getCachedRecoveryCensus(input.scope.objectId) : undefined;
 					const priorControl =
 						cachedPreCensus !== undefined
 							? cachedPreCensus.controlRec
@@ -2517,8 +2517,6 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							throw issuanceRetirementRefusal("native issuance batch quote currency changed");
 						}
 					}
-					const flushedBatchMarks = flushPendingPublishedMarksInTx(db);
-					const postFlushBatchPreCensus = flushedBatchMarks === 0 ? cachedPreCensus : undefined;
 					for (const item of captured) {
 						assertIssuanceRetirementRecordAllowed(db, input.scope, item.authorSequence, item.bytes, item.digest);
 					}
@@ -2600,7 +2598,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					try {
 						postLogicalBytes = checkPostPendingUnsignedByteBound(
 							db,
-							postFlushBatchPreCensus,
+							cachedPreCensus,
 							input.scope,
 							firstSeq,
 							requested
