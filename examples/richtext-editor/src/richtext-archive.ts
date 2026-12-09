@@ -38,7 +38,6 @@ const ARCHIVE_LIMITS: ArchiveLimits = Object.freeze({
 	chunkBytes: 65_536,
 	maxChunks: 64,
 	maxSegments: 1_024,
-	maxIndexEntries: 1_024,
 });
 
 const DIGEST_BYTES = 32;

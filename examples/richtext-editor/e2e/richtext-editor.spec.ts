@@ -44,10 +44,18 @@ async function connectCreatorAndMember(
 				creatorPage.evaluate(async () => {
 					const session = await window.__richtextDebug?.session();
 					const events = (session?.controlPlaneEvents ?? []) as readonly { kind?: string; outcome?: string }[];
-					return events.some(
-						(event) =>
-							event.kind === "rendezvous-registration" && (event.outcome === "accepted" || event.outcome === "partial")
-					);
+					return events.some((event) => event.kind === "rendezvous-registration" && event.outcome === "accepted");
+				}),
+			{ timeout: 20_000 }
+		)
+		.toBe(true);
+	await expect
+		.poll(
+			async () =>
+				memberPage.evaluate(async () => {
+					const session = await window.__richtextDebug?.session();
+					const events = (session?.controlPlaneEvents ?? []) as readonly { kind?: string; outcome?: string }[];
+					return events.some((event) => event.kind === "rendezvous-registration" && event.outcome === "accepted");
 				}),
 			{ timeout: 20_000 }
 		)

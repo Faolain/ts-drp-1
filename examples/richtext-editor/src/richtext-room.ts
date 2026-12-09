@@ -66,14 +66,14 @@ import { RICHTEXT_ROLLOVER_BUDGET } from "./rollover";
 export const RICHTEXT_ROOM_PARAMETERS = Object.freeze({
 	authorShareMultiplier: 4,
 	authorSequenceBlocks: RICHTEXT_GENESIS_PROFILE.authorSequenceBlocks,
-	maxEpochVertices: 4096,
+	maxEpochVertices: 8192,
 	maxEpochBytes: 8_388_608,
 	maxDependencies: 16,
 	snapshotChunkBytes: 131_072,
-	maxSnapshotBytes: 67_108_864,
-	maxPendingEntries: 2048,
+	maxSnapshotBytes: 268_435_456,
+	maxPendingEntries: 4096,
 	maxPendingBytes: 16_777_216,
-	maxApplicationStateBytes: 262_144,
+	maxApplicationStateBytes: 98_304,
 });
 
 /** `@ts-drp/ephemeral` `wireVersion: 4` compact channel config for 47-56 B live cursor frames. */
@@ -989,37 +989,21 @@ function richTextStateFromBase(base: RichTextBaseSnapshot, targetEpoch: number):
 	});
 }
 
-function foldRichTextOperations(
+function applyOperationsIntoProjection(
 	operations: readonly V3RoomAcceptedOperation[],
 	creatorAuthor: string,
 	creatorPeerId: string,
-	authenticatedBase?: Readonly<{ readonly epoch: number; readonly exactCanonicalApplicationStateBytes: Uint8Array }>
+	initialWire: BlueprintWireState,
+	initialRtState: RichTextState,
+	initialDigests: readonly string[]
 ): RichTextRoomProjection {
-	const baseWire =
-		authenticatedBase === undefined
-			? emptyBlueprintState(creatorAuthor, creatorPeerId)
-			: decodeBlueprintState(authenticatedBase.exactCanonicalApplicationStateBytes);
-
-	let roster = baseWire.roster;
-	let baseEpoch = baseWire.baseEpoch;
-	let base = baseWire.base;
-	let ops = [...baseWire.ops];
+	let roster = initialWire.roster;
+	let baseEpoch = initialWire.baseEpoch;
+	let base = initialWire.base;
+	let ops = [...initialWire.ops];
 	const seenOpIds = new Set(ops.map((item) => item.id));
-	const acceptedDigests = new Set<string>();
-
-	const targetEpoch = authenticatedBase === undefined ? 0 : authenticatedBase.epoch + 1;
-	let rtState = richTextStateFromBase(base, base.epoch);
-	for (const stored of ops) {
-		rtState = applyRichTextOperation(rtState, stored.op);
-	}
-	// Hard epoch compaction on boundary transition: guarantees N -> 0 tombstones even on automatic rollovers!
-	if (authenticatedBase !== undefined && rtState.epoch < targetEpoch) {
-		rtState = descriptor.compactEpoch(rtState);
-		base = rtState.base;
-		baseEpoch = rtState.epoch;
-		ops = [];
-		seenOpIds.clear();
-	}
+	const acceptedDigests = new Set<string>(initialDigests);
+	let rtState = initialRtState;
 
 	const applyOne = (op: Readonly<Record<string, unknown>>, author: string): void => {
 		const action = op.action;
@@ -1045,20 +1029,9 @@ function foldRichTextOperations(
 		if (action === "rtCompact") {
 			const nextBase = op.base as RichTextBaseSnapshot;
 			const nextEpoch = op.epoch as number;
-			// Deterministically compact our own projected state and keep authoritative zero-tombstone base.
-			const compacted = descriptor.compactEpoch(rtState);
-			rtState = Object.freeze({
-				...compacted,
-				epoch: Math.max(nextEpoch, compacted.epoch),
-				base: Object.freeze({
-					...compacted.base,
-					epoch: Math.max(nextEpoch, compacted.epoch),
-					text: nextBase.text,
-					marks: nextBase.marks,
-				}),
-			});
-			baseEpoch = rtState.epoch;
-			base = rtState.base;
+			rtState = richTextStateFromBase(nextBase, nextEpoch);
+			baseEpoch = nextEpoch;
+			base = nextBase;
 			ops = [];
 			seenOpIds.clear();
 			return;
@@ -1099,6 +1072,31 @@ function foldRichTextOperations(
 		blueprintState,
 		richTextState: rtState,
 	});
+}
+
+function foldRichTextOperations(
+	operations: readonly V3RoomAcceptedOperation[],
+	creatorAuthor: string,
+	creatorPeerId: string,
+	authenticatedBase?: Readonly<{ readonly epoch: number; readonly exactCanonicalApplicationStateBytes: Uint8Array }>
+): RichTextRoomProjection {
+	const baseWire =
+		authenticatedBase === undefined
+			? emptyBlueprintState(creatorAuthor, creatorPeerId)
+			: decodeBlueprintState(authenticatedBase.exactCanonicalApplicationStateBytes);
+
+	const targetEpoch = authenticatedBase === undefined ? 0 : authenticatedBase.epoch + 1;
+	let rtState = richTextStateFromBase(baseWire.base, baseWire.base.epoch);
+	for (const stored of baseWire.ops) {
+		rtState = applyRichTextOperation(rtState, stored.op);
+	}
+	// Hard epoch compaction on boundary transition: guarantees N -> 0 tombstones even on automatic rollovers,
+	// while keeping `baseWire` byte-identical to `authenticatedBase` for v3-room's successor base check.
+	if (authenticatedBase !== undefined && rtState.epoch < targetEpoch) {
+		rtState = descriptor.compactEpoch(rtState);
+	}
+
+	return applyOperationsIntoProjection(operations, creatorAuthor, creatorPeerId, baseWire, rtState, []);
 }
 
 function emptyProjection(creatorAuthor: string, creatorPeerId: string): RichTextRoomProjection {
@@ -1168,16 +1166,15 @@ function createRichTextRoomApplication(
 				creatorPeerId,
 				input.authenticatedBase
 			),
-		foldAcceptedOperations: (input: V3RoomProjectionFoldInput<RichTextRoomProjection>) => {
-			const baseWire = input.projection.blueprintState;
-			const next = foldRichTextOperations(input.operations, creatorAuthor, creatorPeerId, {
-				epoch: Math.max(0, baseWire.baseEpoch - 1),
-				exactCanonicalApplicationStateBytes: canonicalBlueprintStateBytes(baseWire),
-			});
-			const digests = new Set<string>(input.projection.acceptedDigests);
-			for (const d of next.acceptedDigests) digests.add(d);
-			return Object.freeze({ ...next, acceptedDigests: Object.freeze([...digests]) });
-		},
+		foldAcceptedOperations: (input: V3RoomProjectionFoldInput<RichTextRoomProjection>) =>
+			applyOperationsIntoProjection(
+				input.operations,
+				creatorAuthor,
+				creatorPeerId,
+				input.projection.blueprintState,
+				input.projection.richTextState,
+				input.projection.acceptedDigests
+			),
 	});
 }
 
