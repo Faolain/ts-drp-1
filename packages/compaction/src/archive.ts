@@ -1831,10 +1831,11 @@ export async function verifyArchiveSegmentSignaturesBatch(
 			continue;
 		}
 		validKeyOrigIndices.push(i);
+		// Snapshot resolved key bytes so callers that reuse a 32-byte scratch buffer cannot alias earlier entries.
 		items.push({
 			signature: rec.detachedSignature,
 			message: digestReceivedVertexPreimage(rec.exactCanonicalPreimageBytes),
-			publicKey,
+			publicKey: new Uint8Array(publicKey),
 		});
 	}
 

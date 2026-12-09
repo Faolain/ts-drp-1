@@ -860,6 +860,11 @@ export async function verifyArchiveAvailabilityReceipt(
 	});
 }
 
+const WEBCRYPTO_ED25519_PROBE_KEY = Uint8Array.from([
+	0x3d, 0x40, 0x17, 0xc3, 0xe8, 0x43, 0x89, 0x5a, 0x92, 0xb7, 0x0a, 0xa7, 0x4d, 0x1b, 0x7e, 0xbc,
+	0x9c, 0x98, 0x2c, 0xcf, 0x2e, 0xc4, 0x96, 0x8c, 0xc0, 0xcd, 0x55, 0xf1, 0x2a, 0xf4, 0x66, 0x0c,
+]);
+
 /**
  * Verifies a batch of Phase 7b-r availability receipts fail-closed using the coarse single-call
  * WASM Ed25519 batch verifier (`zip215: false` strictly pre-checked) with mandatory per-receipt
@@ -1065,9 +1070,20 @@ export async function verifyArchiveAvailabilityReceiptBatch(
 	}
 
 	// Phase 2: Coarse single-call strict batch Ed25519 verification with mandatory per-signature fallback.
-	// Preserve exact parity with `verifyArchiveAvailabilityReceipt` when WebCrypto SubtleCrypto is unavailable.
+	// Preserve exact parity with `verifyArchiveAvailabilityReceipt` on hosts where WebCrypto SubtleCrypto
+	// is missing or does not support Ed25519 key import.
 	if (batchItems.length > 0) {
-		if (globalThis.crypto?.subtle === undefined) {
+		let webCryptoEd25519Supported = false;
+		const subtle = globalThis.crypto?.subtle;
+		if (subtle !== undefined) {
+			try {
+				await getCachedEd25519VerifyKey(subtle, WEBCRYPTO_ED25519_PROBE_KEY);
+				webCryptoEd25519Supported = true;
+			} catch {
+				webCryptoEd25519Supported = false;
+			}
+		}
+		if (!webCryptoEd25519Supported) {
 			for (let b = 0; b < batchItems.length; b++) {
 				results[pendingSigIndices[b]!] = Object.freeze({
 					ok: false,
