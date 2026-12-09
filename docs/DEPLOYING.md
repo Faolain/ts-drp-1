@@ -12,7 +12,7 @@ Before PRD 001, "the network" was two hard‑coded seed multiaddrs compiled into
 `@ts-drp/network`: you deployed nothing and every peer dialed the same seeds.
 That is a single point of failure and a single trust/scoring authority.
 
-After PRD 001 there is **no built‑in network**. A peer must be *told* where to
+After PRD 001 there is **no built‑in network**. A peer must be _told_ where to
 find others. Deploying therefore means **you run the discovery + relay
 infrastructure**, and clients (e.g. the grid web app) are configured to point at
 it. The trade: you lose "zero infrastructure," you gain "survives loss or
@@ -21,13 +21,13 @@ anchor," and no fixed seed is privileged.
 
 The pieces you can deploy:
 
-| Piece | What it is | Package / artifact |
-|---|---|---|
-| **Rendezvous registry** | HTTP service where peers publish signed, expiring records and others discover them | `@ts-drp/rendezvous` (`service.ts`, a `node:http` server) |
-| **Circuit Relay v2 relay** | Relays a first connection between two browsers and brokers the WebRTC hole‑punch | a `DRPNode` with `relay_service.enabled: true` |
-| **Delegated routing endpoint** (optional) | Routing V1 endpoint that tells browsers which relays exist | any Routing V1 server; the demo co‑locates one with the registry |
-| **Membership** | Who is allowed to join (invite token or allowlist) | `@ts-drp/membership` |
-| **The client** | The grid web app (or your own app) | `examples/grid`, configured via `VITE_*` |
+| Piece                                     | What it is                                                                         | Package / artifact                                               |
+| ----------------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| **Rendezvous registry**                   | HTTP service where peers publish signed, expiring records and others discover them | `@ts-drp/rendezvous` (`service.ts`, a `node:http` server)        |
+| **Circuit Relay v2 relay**                | Relays a first connection between two browsers and brokers the WebRTC hole‑punch   | a `DRPNode` with `relay_service.enabled: true`                   |
+| **Delegated routing endpoint** (optional) | Routing V1 endpoint that tells browsers which relays exist                         | any Routing V1 server; the demo co‑locates one with the registry |
+| **Membership**                            | Who is allowed to join (invite token or allowlist)                                 | `@ts-drp/membership`                                             |
+| **The client**                            | The grid web app (or your own app)                                                 | `examples/grid`, configured via `VITE_*`                         |
 
 Clients — the people playing the grid — run **nothing**; browsers are pure
 clients (they cannot host a DHT or a relay). You (the operator) run the
@@ -58,10 +58,10 @@ same as "not WebRTC." The grid's E2E asserts exactly this
 WebRTC, and it correctly stays relayed where hole‑punching cannot work
 (including some headless CI environments).
 
-> **What does NOT give you WebRTC:** the legacy *single fixed seed* setup. Phase 7
+> **What does NOT give you WebRTC:** the legacy _single fixed seed_ setup. Phase 7
 > removed the bootstrap's GossipSub privilege, so two browsers behind one seed no
 > longer discover each other for a direct dial — they only sync because GossipSub
-> gossip propagates *through* the seed's pub/sub. Their grid state converges, but
+> gossip propagates _through_ the seed's pub/sub. Their grid state converges, but
 > there is no direct connection and no WebRTC. Use the modular path (below) for
 > the peer‑to‑peer WebRTC experience.
 
@@ -132,7 +132,7 @@ pnpm --filter ts-drp-example-grid demo:fully-public
 Open the printed `http://127.0.0.1:4174` in two windows and play as above. First
 connection takes ~10–30s (relay reservation → Nostr publish → discovery → WebRTC
 upgrade) and it is the **flakiest** path — it depends on live third-party Nostr
-relays and *ephemeral* AutoTLS relays, so refresh and retry if a run stalls. This
+relays and _ephemeral_ AutoTLS relays, so refresh and retry if a run stalls. This
 is the same topology the `pnpm e2e-test:fully-public` E2E asserts. All defaults
 (`VITE_NOSTR_RELAYS`, `VITE_ROUTING_ENDPOINTS`, `VITE_RENDEZVOUS_NAMESPACE`) are
 env-overridable.
@@ -167,14 +167,14 @@ stable, known Peer ID.
 
 A bounded survey (2026-07) found two distinct tiers:
 
-| Candidate tier | Browser-reachable (valid cert)? | Grants reservation? |
-| --- | --- | --- |
-| The `*.bootstrap.libp2p.io` IPFS nodes (canonical/static) | Yes — valid Let's Encrypt WSS, advertise `/libp2p/circuit/relay/0.2.0/hop` | **No** — `RESERVE` returns `STATUS=200` (`RESERVATION_REFUSED`) to strangers |
-| DHT-discovered **AutoTLS `*.libp2p.direct`** relays (dynamic) | Yes — AutoTLS-issued valid cert over `/tls/ws` (some also `/webrtc-direct`, `/webtransport`) | **Yes** — verified live reservations with DRP's pinned libp2p stack |
+| Candidate tier                                                | Browser-reachable (valid cert)?                                                              | Grants reservation?                                                          |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| The `*.bootstrap.libp2p.io` IPFS nodes (canonical/static)     | Yes — valid Let's Encrypt WSS, advertise `/libp2p/circuit/relay/0.2.0/hop`                   | **No** — `RESERVE` returns `STATUS=200` (`RESERVATION_REFUSED`) to strangers |
+| DHT-discovered **AutoTLS `*.libp2p.direct`** relays (dynamic) | Yes — AutoTLS-issued valid cert over `/tls/ws` (some also `/webrtc-direct`, `/webtransport`) | **Yes** — verified live reservations with DRP's pinned libp2p stack          |
 
 So the canonical IPFS bootstrap nodes are **discovery seeds, not relays** — they
 advertise HOP but refuse reservations to strangers (a deliberate policy). But the
-*dynamic* tier does exist: walking the Amino DHT (AutoRelay-style) surfaces
+_dynamic_ tier does exist: walking the Amino DHT (AutoRelay-style) surfaces
 ephemeral AutoTLS relays that **do** grant browser-usable reservations. This is
 exactly the shape of DRP's **overflow** relay tier — surfaced today by the warm
 `ConnectedHopRelaySource` (`node-connected-hop`) and `DhtRelayProviderSource`
@@ -209,7 +209,7 @@ cold `getClosestPeers` DHT-walk source (`NodeRoutingClosestPeersSource`) was
 throttled to **0** candidates by DRP's conservative public Amino tuning
 (`createAminoHostExtensions`: `alpha:1` + `disjointPaths:1`, single-path
 one-at-a-time queries that never converged within `NodeRouting`'s guard even at a
-60 s deadline — phase-06). Because that Amino config is *shared* with production
+60 s deadline — phase-06). Because that Amino config is _shared_ with production
 rendezvous-anchor queries, relaxing it was a resource tradeoff rather than a free
 flip. Rather than pay that, the cold walk was **removed** and replaced by **warm
 discovery**: `ConnectedHopRelaySource` harvests already-connected peers whose
@@ -219,7 +219,7 @@ config. (`NodeRouting.getClosestPeers` survives as a general DHT primitive.)
 Regardless, these dynamic relays are **ephemeral** (they churn, fill reservation
 pools, impose limits) and **untrusted** (could be an attacker's node), so they are
 best-effort **overflow only**: run **≥2 relays you (or a willing partner)
-operate** as the dependable, operator-diverse floor. (Routing that *finds* relays can
+operate** as the dependable, operator-diverse floor. (Routing that _finds_ relays can
 already use public delegated routing, e.g. `https://delegated-ipfs.dev/routing/v1/`.)
 
 ---
@@ -297,10 +297,10 @@ Yes — two ways, and one of them keeps WebRTC:
   "quick and simple," not for showing off WebRTC.
 - **Co‑located modular (all‑in‑one AND WebRTC).** Run the registry and a relay as
   two processes on **one** host (exactly what `pnpm --filter ts-drp-example-grid
-  demo` does). Browsers discover via the registry, connect via the relay, and
+demo` does). Browsers discover via the registry, connect via the relay, and
   upgrade to direct WebRTC. This is "all‑in‑one" from an ops standpoint — one
   machine — while still giving the peer‑to‑peer experience. The only difference
-  from "before" is you run *registry + relay* instead of *one privileged seed*.
+  from "before" is you run _registry + relay_ instead of _one privileged seed_.
 
 ---
 
@@ -318,9 +318,9 @@ There is **no persistent, global reputation system**, by design.
   `AuthenticatedPeerBehaviorProvider`. By default every peer's app‑score is 0 and
   the mesh relies purely on native v1.1 scoring.
 - **Relay operator diversity** uses evidence‑derived `operatorGroup` (from
-  verified evidence, never the advertisement) — that governs *relay selection*,
+  verified evidence, never the advertisement) — that governs _relay selection_,
   not gossip reputation.
-- **Membership** (invite / allowlist) decides *who is allowed in*; that is
+- **Membership** (invite / allowlist) decides _who is allowed in_; that is
   authorization, kept strictly separate from scoring (Invariant 1: routing and
   scoring never decide authorization).
 
@@ -332,7 +332,7 @@ seam is where one could be added later.
 ## Do I need to run my own nodes?
 
 - **To host a demo people can play:** yes — you run the registry(ies) + relay(s).
-  That is the minimum "owned floor." There is no fixed *seed* in the old coupled
+  That is the minimum "owned floor." There is no fixed _seed_ in the old coupled
   sense, but you do host discovery + relay.
 - **Players:** no — they just open the browser app.
 - **Minimum for a working WebRTC demo:** one host running a registry + a relay
@@ -359,10 +359,7 @@ const node = new DRPNode({
 			ice_servers: [
 				{ urls: ["stun:stun-a.example:3478", "stun:stun-b.example:3478"] },
 				{
-					urls: [
-						"turn:turn-a.example:3478?transport=udp",
-						"turns:turn-a.example:443?transport=tcp",
-					],
+					urls: ["turn:turn-a.example:3478?transport=udp", "turns:turn-a.example:443?transport=tcp"],
 					username: process.env.TURN_USERNAME!,
 					credential: process.env.TURN_CREDENTIAL!,
 				},
@@ -392,12 +389,12 @@ const relayNode = new DRPNode({
 
 By default, `UnreliableWebRtcOwner` caps simultaneous unreliable WebRTC peer links at **`8`** (`DRP_UNRELIABLE_WEBRTC_DEFAULT_MAX_LINKS = 8`), supporting up to **9 players** in a full-mesh room. For larger full-mesh FPS or arena lobbies, configure `network_config.webrtc.max_links` (or `maxLinks` in `createDRPUnreliableWebRtcOwner`) anywhere in **`1..64`** (`DRP_UNRELIABLE_WEBRTC_MAX_LINKS_CEILING = 64`; values `< 1`, `> 64`, or non-integers fail closed).
 
-| `max_links` | Max full-mesh players | RTCPeerConnections / client | Outbound ephemeral BW @ 30 Hz × 100 B | Recommended use |
-| --- | --- | --- | --- | --- |
-| `8` *(default)* | 9 | ≤ 8 | ~24 KB/s | Small squads, co-op boards, mobile/low-end browsers |
-| `16` | 17 | ≤ 16 | ~48 KB/s | Medium 12–16 player FPS arenas (`examples/threejs-arena`) |
-| `32` | 33 | ≤ 32 | ~96 KB/s | Desktop battle-arena lobbies with good upstream |
-| `64` *(ceiling)* | 65 | ≤ 64 | ~192 KB/s | Maximum single-room mesh; monitor browser ICE/DTLS CPU & socket limits |
+| `max_links`      | Max full-mesh players | RTCPeerConnections / client | Outbound ephemeral BW @ 30 Hz × 100 B | Recommended use                                                        |
+| ---------------- | --------------------- | --------------------------- | ------------------------------------- | ---------------------------------------------------------------------- |
+| `8` _(default)_  | 9                     | ≤ 8                         | ~24 KB/s                              | Small squads, co-op boards, mobile/low-end browsers                    |
+| `16`             | 17                    | ≤ 16                        | ~48 KB/s                              | Medium 12–16 player FPS arenas (`examples/threejs-arena`)              |
+| `32`             | 33                    | ≤ 32                        | ~96 KB/s                              | Desktop battle-arena lobbies with good upstream                        |
+| `64` _(ceiling)_ | 65                    | ≤ 64                        | ~192 KB/s                             | Maximum single-room mesh; monitor browser ICE/DTLS CPU & socket limits |
 
 **Tradeoffs:** Each additional link adds one DTLS/SCTP `RTCPeerConnection` and linear fan-out on unreliable state updates (`O(N)` per peer, `O(N²)` room-wide). Beyond **32–64 players**, prefer **spatial zone sharding** below rather than expanding a single full mesh.
 
@@ -413,7 +410,7 @@ By default, `UnreliableWebRtcOwner` caps simultaneous unreliable WebRTC peer lin
 
 For production Node hosts (dedicated room creators, zone authorities, or persistence workers), enable the three verified high-throughput storage capabilities together:
 
-1. **Node SQLite single-DB Slice 14b (`storageLayout: "room-database"`):** Co-locates all 5 room owners (AHE, Snapshot, Journal, Issuance, Signing) in a single WAL + `synchronous=FULL` SQLite database while keeping `room-head` strictly separate (G6/G24). Delivers **4.58x faster** Creator lulls, **2.34x–6.41x faster** Writer lulls, **-93%** fewer `BEGIN IMMEDIATE` transactions, and `1` `.sqlite` file per room instead of `8–9`. *(Note: G25 fail-closed — do not point `room-database` at an existing `legacy-six-store` directory; start fresh rooms on `room-database`.)*
+1. **Node SQLite single-DB Slice 14b (`storageLayout: "room-database"`):** Co-locates all 5 room owners (AHE, Snapshot, Journal, Issuance, Signing) in a single WAL + `synchronous=FULL` SQLite database while keeping `room-head` strictly separate (G6/G24). Delivers **4.58x faster** Creator lulls, **2.34x–6.41x faster** Writer lulls, **-93%** fewer `BEGIN IMMEDIATE` transactions, and `1` `.sqlite` file per room instead of `8–9`. _(Note: G25 fail-closed — do not point `room-database` at an existing `legacy-six-store` directory; start fresh rooms on `room-database`.)_
 
 ```ts
 import { createNodeV3RoomStorageHost } from "@ts-drp/storage-node/v3-room-host";

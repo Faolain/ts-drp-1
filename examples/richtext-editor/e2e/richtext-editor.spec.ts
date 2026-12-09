@@ -225,23 +225,22 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 
 		const [cTelCursor, mTelCursor] = await Promise.all([readTelemetry(creatorPage), readTelemetry(memberPage)]);
 		expect(cTelCursor.lastRecvCursorWireBytes).not.toBeNull();
-		expect(cTelCursor.lastRecvCursorWireBytes!).toBeLessThanOrEqual(73);
+		expect(cTelCursor.lastRecvCursorWireBytes ?? 999).toBeLessThanOrEqual(73);
 		expect(mTelCursor.lastRecvCursorWireBytes).not.toBeNull();
-		expect(mTelCursor.lastRecvCursorWireBytes!).toBeLessThanOrEqual(73);
+		expect(mTelCursor.lastRecvCursorWireBytes ?? 999).toBeLessThanOrEqual(73);
 
 		// Trigger live hard epoch rollover and verify Tombstones drop N -> 0 on BOTH peers with exact text + marks preserved!
 		const rolloverResult = await creatorPage.evaluate(() => window.__richtextDebug?.triggerRollover());
 		expect(rolloverResult).toBeDefined();
-		expect(rolloverResult!.epoch).toBeGreaterThanOrEqual(1);
-		expect(rolloverResult!.tombstonesBefore).toBeGreaterThan(0);
-		expect(rolloverResult!.tombstonesAfter).toBe(0);
+		if (rolloverResult === undefined) throw new Error("expected rolloverResult");
+		expect(rolloverResult.epoch).toBeGreaterThanOrEqual(1);
+		expect(rolloverResult.tombstonesBefore).toBeGreaterThan(0);
+		expect(rolloverResult.tombstonesAfter).toBe(0);
 
 		await expect
 			.poll(async () => (await readSnapshot(memberPage, true)).epoch, { timeout: 25_000 })
 			.toBeGreaterThanOrEqual(1);
-		await expect
-			.poll(async () => (await readSnapshot(memberPage, true)).tombstones, { timeout: 20_000 })
-			.toBe(0);
+		await expect.poll(async () => (await readSnapshot(memberPage, true)).tombstones, { timeout: 20_000 }).toBe(0);
 
 		const postCreator = await readSnapshot(creatorPage, true);
 		const postMember = await readSnapshot(memberPage, true);
@@ -256,10 +255,10 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 				scenario: "richtext-e2e-test1-sync-cursors-compaction",
 				storageBackend: cTel0.storageBackend,
 				crossOriginIsolated: cTel0.crossOriginIsolated,
-				tombstonesBefore: rolloverResult!.tombstonesBefore,
+				tombstonesBefore: rolloverResult.tombstonesBefore,
 				tombstonesAfterCreator: postCreator.tombstones,
 				tombstonesAfterMember: postMember.tombstones,
-				rolloverMs: rolloverResult!.rolloverMs,
+				rolloverMs: rolloverResult.rolloverMs,
 				cursorWireBytesCreatorRecv: cTelCursor.lastRecvCursorWireBytes,
 				cursorWireBytesMemberRecv: mTelCursor.lastRecvCursorWireBytes,
 				marksCount: postCreator.marks.length,
@@ -441,11 +440,11 @@ test("Test 3: Live Phase 7a/7c version history browse + cryptographic DEK key er
 		console.log(
 			JSON.stringify({
 				scenario: "richtext-e2e-test3-archive-and-7c-erasure",
-				epoch0V2ContentBytes: readEp0Before!.contentChunkBytes,
-				epoch0RawV1Bytes: readEp0Before!.rawV1Bytes,
-				epoch0PostErasureStatus: readEp0After!.status,
-				epoch0MerkleVerified: readEp0After!.merkleVerified,
-				epoch1Readable: readEp1!.status === "ok",
+				epoch0V2ContentBytes: readEp0Before?.contentChunkBytes ?? 0,
+				epoch0RawV1Bytes: readEp0Before?.rawV1Bytes ?? 0,
+				epoch0PostErasureStatus: readEp0After?.status ?? "missing",
+				epoch0MerkleVerified: readEp0After?.merkleVerified ?? false,
+				epoch1Readable: readEp1?.status === "ok",
 				liveEpoch2Text: (await readSnapshot(creatorPage, true)).visibleText,
 			})
 		);

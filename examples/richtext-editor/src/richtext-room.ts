@@ -57,11 +57,7 @@ import { detectOpfsSahpoolSupport } from "@ts-drp/storage-browser/maintenance";
 import { type BrowserRoomHeadAuthority, createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-head";
 
 import { RICHTEXT_GENESIS_PROFILE } from "./profile";
-import {
-	type ArchivedEpochReadResult,
-	RichTextArchiveManager,
-	type RichTextArchiveSnapshot,
-} from "./richtext-archive";
+import { type ArchivedEpochReadResult, RichTextArchiveManager, type RichTextArchiveSnapshot } from "./richtext-archive";
 import catalogMaterial from "./richtext-catalog-material.json" with { type: "json" };
 import { RICHTEXT_ROLLOVER_BUDGET } from "./rollover";
 
@@ -217,7 +213,9 @@ export interface RichTextRoomApi {
 		}>
 	>;
 	readArchivedEpoch(epoch: number): Promise<ArchivedEpochReadResult>;
-	eraseArchivedEpoch(epoch: number): Promise<Readonly<{ readonly erasedCount: number; readonly erasedAtMs: number; readonly epoch: number }>>;
+	eraseArchivedEpoch(
+		epoch: number
+	): Promise<Readonly<{ readonly erasedCount: number; readonly erasedAtMs: number; readonly epoch: number }>>;
 	hostMigrationBackup(targetPeerId?: string): Promise<HostMigrationState>;
 	hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
 	hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState>;
@@ -735,15 +733,13 @@ export function createRichTextRoom(
 			const selected = room;
 			if (selected === undefined || closeRequested) throw new TypeError("richtext room is not open");
 			let workingState = projection.richTextState;
-			let seq = deriveNextAuthorSeq(workingState, localAuthor);
+			const seq = deriveNextAuthorSeq(workingState, localAuthor);
 			const ops: RichTextEditOperation[] = [];
 
 			if (edit.kind === "precomputedOps") {
 				for (const rawOp of edit.ops) {
 					const opToApply =
-						rawOp.sourceEpoch === workingState.epoch
-							? rawOp
-							: rebaseDisplacedRichTextOp(workingState, rawOp);
+						rawOp.sourceEpoch === workingState.epoch ? rawOp : rebaseDisplacedRichTextOp(workingState, rawOp);
 					if (opToApply === null) continue;
 					workingState = applyRichTextOperation(workingState, opToApply);
 					ops.push(opToApply);
@@ -765,14 +761,7 @@ export function createRichTextRoom(
 				}
 			} else if (edit.kind === "replaceRange") {
 				if (edit.end > edit.start || edit.text.length > 0) {
-					const op = descriptor.createReplaceRangeOp(
-						workingState,
-						localAuthor,
-						seq,
-						edit.start,
-						edit.end,
-						edit.text
-					);
+					const op = descriptor.createReplaceRangeOp(workingState, localAuthor, seq, edit.start, edit.end, edit.text);
 					workingState = applyRichTextOperation(workingState, op);
 					ops.push(op);
 				}
@@ -842,7 +831,14 @@ export function createRichTextRoom(
 				throw new TypeError("only the active richtext host can trigger an epoch rollover");
 			}
 			if (manualRolloverInFlight !== undefined) return manualRolloverInFlight;
-			const run = (async () => {
+			const run = (async (): Promise<
+				Readonly<{
+					readonly epoch: number;
+					readonly rolloverMs: number;
+					readonly tombstonesBefore: number;
+					readonly tombstonesAfter: number;
+				}>
+			> => {
 				const start = performance.now();
 				const tombstonesBefore = descriptor.getTombstoneCount(projection.richTextState);
 				lastTombstonesBeforeCompaction = tombstonesBefore;
@@ -917,9 +913,9 @@ export function createRichTextRoom(
 			manualRolloverInFlight = run;
 			return run;
 		},
-		async readArchivedEpoch(epoch: number): Promise<ArchivedEpochReadResult> {
+		readArchivedEpoch(epoch: number): Promise<ArchivedEpochReadResult> {
 			if (archiveManager === undefined) {
-				throw new TypeError("richtext room is not open");
+				return Promise.reject(new TypeError("richtext room is not open"));
 			}
 			return archiveManager.readEpoch(epoch);
 		},
@@ -1122,9 +1118,7 @@ function applyOperationsIntoProjection(
 			let nextRt = richTextStateFromBase(payload.base, nextEpoch);
 			for (const surviving of remainingOps) {
 				const rebased =
-					surviving.op.sourceEpoch === nextRt.epoch
-						? surviving.op
-						: rebaseDisplacedRichTextOp(nextRt, surviving.op);
+					surviving.op.sourceEpoch === nextRt.epoch ? surviving.op : rebaseDisplacedRichTextOp(nextRt, surviving.op);
 				if (rebased !== null) {
 					nextRt = applyRichTextOperation(nextRt, rebased);
 				}
@@ -1193,9 +1187,7 @@ function foldRichTextOperations(
 	let rtState = richTextStateFromBase(baseWire.base, baseWire.base.epoch);
 	for (const stored of sortedBaseOps) {
 		const opToApply =
-			stored.op.sourceEpoch === rtState.epoch
-				? stored.op
-				: rebaseDisplacedRichTextOp(rtState, stored.op);
+			stored.op.sourceEpoch === rtState.epoch ? stored.op : rebaseDisplacedRichTextOp(rtState, stored.op);
 		if (opToApply !== null) {
 			rtState = applyRichTextOperation(rtState, opToApply);
 		}
@@ -1270,12 +1262,7 @@ function createRichTextRoomApplication(
 			},
 		}),
 		projectAcceptedOperations: (input: V3RoomProjectionInput) =>
-			foldRichTextOperations(
-				input.currentEpochOperations,
-				creatorAuthor,
-				creatorPeerId,
-				input.authenticatedBase
-			),
+			foldRichTextOperations(input.currentEpochOperations, creatorAuthor, creatorPeerId, input.authenticatedBase),
 		foldAcceptedOperations: (input: V3RoomProjectionFoldInput<RichTextRoomProjection>) =>
 			applyOperationsIntoProjection(
 				input.operations,

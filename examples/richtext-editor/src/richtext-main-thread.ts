@@ -70,12 +70,14 @@ export async function mainOnMainThread(): Promise<void> {
 		hostMigrationHandoff: (targetPeerId) => editorRoom.hostMigrationHandoff(targetPeerId),
 		hostMigrationSeal: () => editorRoom.hostMigrationSeal(),
 		snapshot: () => latestSnap ?? editorRoom.snapshot(),
-		refresh: async () => {
+		refresh: () => {
 			latestSnap = editorRoom.snapshot();
-			return latestSnap;
+			return Promise.resolve(latestSnap);
 		},
-		session: async () =>
-			(modular?.snapshot() as RichTextWorkerSessionSnapshot | undefined) ?? { peerId: node.networkNode.peerId },
+		session: () =>
+			Promise.resolve(
+				(modular?.snapshot() as RichTextWorkerSessionSnapshot | undefined) ?? { peerId: node.networkNode.peerId }
+			),
 		close: async () => {
 			clearInterval(networkTimer);
 			await editorRoom.close();

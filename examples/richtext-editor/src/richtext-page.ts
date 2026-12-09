@@ -14,7 +14,6 @@ import {
 	deriveNextAuthorSeq,
 	type ProseMirrorStepLike,
 	prosemirrorStepsToRichTextOps,
-	type RemotePeerCursor,
 	RICHTEXT_CURSOR_EPHEMERAL_KEY,
 	type RichTextEditOperation,
 	type RichTextEphemeralChannelLike,
@@ -140,7 +139,14 @@ function varUintBytes(value: number): number {
 
 /** Exact `@ts-drp/ephemeral` `wireVersion: 4` compact frame bytes for sequenced key `"c"`. */
 function computeV4CursorWireBytes(epoch: number, sequence: number, payloadBytes: number): number {
-	return V4_FIXED_HEADER_BYTES + varUintBytes(epoch) + varUintBytes(sequence) + 1 + RICHTEXT_CURSOR_EPHEMERAL_KEY.length + payloadBytes;
+	return (
+		V4_FIXED_HEADER_BYTES +
+		varUintBytes(epoch) +
+		varUintBytes(sequence) +
+		1 +
+		RICHTEXT_CURSOR_EPHEMERAL_KEY.length +
+		payloadBytes
+	);
 }
 
 function peerColor(peerId: string): string {
@@ -149,7 +155,7 @@ function peerColor(peerId: string): string {
 		hash ^= peerId.charCodeAt(i);
 		hash = Math.imul(hash, 16777619);
 	}
-	return PEER_PALETTE[Math.abs(hash) % PEER_PALETTE.length]!;
+	return PEER_PALETTE[Math.abs(hash) % PEER_PALETTE.length] ?? "#4da6ff";
 }
 
 function shortId(value: string): string {
@@ -238,22 +244,18 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 
 	const ephemeralAdapter: RichTextEphemeralChannelLike = {
-		publish: async (input) => {
-			if (!currentSnap.ready) return false;
+		publish: (input) => {
+			if (!currentSnap.ready) return Promise.resolve(false);
 			cursorFramesSent += 1;
 			lastSentCursorPayloadBytes = input.payload.byteLength;
-			lastSentCursorWireBytes = computeV4CursorWireBytes(
-				currentSnap.epoch,
-				cursorFramesSent,
-				input.payload.byteLength
-			);
+			lastSentCursorWireBytes = computeV4CursorWireBytes(currentSnap.epoch, cursorFramesSent, input.payload.byteLength);
 			bridge.sendEphemeral({
 				class: input.class,
 				key: input.key,
 				payload: input.payload,
 			});
 			renderHud();
-			return true;
+			return Promise.resolve(true);
 		},
 		subscribe: (listener) =>
 			bridge.subscribeEphemeral((frame) => {
@@ -297,7 +299,9 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 
 	const pendingOptimisticBatches = new Set<readonly RichTextEditOperation[]>();
 
-	const enqueueEdit = (edit: RichTextLocalEditInput): Promise<Readonly<{ readonly issueMs: number; readonly opCount: number }>> => {
+	const enqueueEdit = (
+		edit: RichTextLocalEditInput
+	): Promise<Readonly<{ readonly issueMs: number; readonly opCount: number }>> => {
 		const precomputed = edit.kind === "precomputedOps" ? edit.ops : undefined;
 		if (precomputed !== undefined) {
 			pendingOptimisticBatches.add(precomputed);
@@ -335,10 +339,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 			}
 		}
 		optimisticState = nextState;
-		optimisticSeq = Math.max(
-			sameEpoch ? optimisticSeq : 0,
-			deriveNextAuthorSeq(nextState, snap.localAuthor)
-		);
+		optimisticSeq = Math.max(sameEpoch ? optimisticSeq : 0, deriveNextAuthorSeq(nextState, snap.localAuthor));
 	};
 
 	const enqueueAnchoredSteps = (steps: readonly ProseMirrorStepLike[]): void => {
@@ -667,21 +668,27 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		void bridge
 			.hostMigrationBackup(target)
 			.then(() => setStatus("Promoted peer to 1-of-2 Backup host!"))
-			.catch((error: unknown) => setStatus(`Backup failed: ${error instanceof Error ? error.message : String(error)}`, true));
+			.catch((error: unknown) =>
+				setStatus(`Backup failed: ${error instanceof Error ? error.message : String(error)}`, true)
+			);
 	});
 
 	hmQuorum23Btn.addEventListener("click", () => {
 		void bridge
 			.hostMigrationQuorum2of3()
 			.then(() => setStatus("Upgraded host topology to 2-of-3 Quorum!"))
-			.catch((error: unknown) => setStatus(`Quorum upgrade failed: ${error instanceof Error ? error.message : String(error)}`, true));
+			.catch((error: unknown) =>
+				setStatus(`Quorum upgrade failed: ${error instanceof Error ? error.message : String(error)}`, true)
+			);
 	});
 
 	hmBft34Btn.addEventListener("click", () => {
 		void bridge
 			.hostMigrationBft3of4()
 			.then(() => setStatus("Upgraded host topology to 3-of-4 BFT!"))
-			.catch((error: unknown) => setStatus(`BFT upgrade failed: ${error instanceof Error ? error.message : String(error)}`, true));
+			.catch((error: unknown) =>
+				setStatus(`BFT upgrade failed: ${error instanceof Error ? error.message : String(error)}`, true)
+			);
 	});
 
 	hmHandoffBtn.addEventListener("click", () => {
@@ -689,7 +696,9 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		void bridge
 			.hostMigrationHandoff(target)
 			.then(() => setStatus("Completed clean 1-of-1 host handoff!"))
-			.catch((error: unknown) => setStatus(`Handoff failed: ${error instanceof Error ? error.message : String(error)}`, true));
+			.catch((error: unknown) =>
+				setStatus(`Handoff failed: ${error instanceof Error ? error.message : String(error)}`, true)
+			);
 	});
 
 	const stopProjection = bridge.onProjection((snap) => {

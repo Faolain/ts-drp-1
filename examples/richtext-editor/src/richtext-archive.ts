@@ -157,14 +157,16 @@ async function savePersistedArchive(dbName: string, record: PersistedArchiveReco
 	}
 }
 
-async function buildSignedArchiveRecordForSnapshot(input: Readonly<{
-	objectId: string;
-	epoch: number;
-	ordinal: number;
-	author: string;
-	base: RichTextBaseSnapshot;
-	signVertexDigest: (digestBytes: Uint8Array) => Promise<Uint8Array>;
-}>): Promise<Readonly<{ record: ArchiveRecord; rawV1Bytes: number }>> {
+async function buildSignedArchiveRecordForSnapshot(
+	input: Readonly<{
+		objectId: string;
+		epoch: number;
+		ordinal: number;
+		author: string;
+		base: RichTextBaseSnapshot;
+		signVertexDigest(digestBytes: Uint8Array): Promise<Uint8Array>;
+	}>
+): Promise<Readonly<{ record: ArchiveRecord; rawV1Bytes: number }>> {
 	const anchor = hex(hashDomain("ts-drp/richtext-archive-anchor/v1", encodeCanonical([input.objectId, input.epoch])));
 	const preimage = encodeCanonical({
 		kind: "drp-vertex",
@@ -355,9 +357,23 @@ export class RichTextArchiveManager {
 				message: `Archived epoch ${epoch} not found`,
 			});
 		}
-		const stored = this.#stored[idx]!;
-		const entryBytes = this.#committedTree.entries[idx]!;
-		const proof = this.#committedTree.proofs[idx]!;
+		const stored = this.#stored[idx];
+		const entryBytes = this.#committedTree.entries[idx];
+		const proof = this.#committedTree.proofs[idx];
+		if (stored === undefined || entryBytes === undefined || proof === undefined) {
+			return Object.freeze({
+				status: "error",
+				epoch,
+				merkleVerified: false,
+				merkleRootDigest: this.#committedTree.archiveRootDigest,
+				contentChunkBytes: 0,
+				rawV1Bytes: 0,
+				text: null,
+				marks: Object.freeze([]),
+				erasedAtMs: null,
+				message: `Archived epoch ${epoch} commitment entry missing`,
+			});
+		}
 		const rootDigest = this.#committedTree.archiveRootDigest;
 
 		const decrypted = await decryptArchiveSegmentV2({

@@ -25,8 +25,8 @@ export interface LocalSelectionRange {
 export interface RichTextSurfaceOptions {
 	readonly editorEl: HTMLElement;
 	readonly cursorOverlayEl: HTMLElement;
-	readonly onLocalSteps: (steps: readonly ProseMirrorStepLike[]) => void;
-	readonly onSelectionChange: (selection: LocalSelectionRange) => void;
+	onLocalSteps(steps: readonly ProseMirrorStepLike[]): void;
+	onSelectionChange(selection: LocalSelectionRange): void;
 }
 
 export interface RichTextSurfaceController {
@@ -65,9 +65,9 @@ function sliceTextByMarks(visibleText: string, marks: readonly CompactedMarkSpan
 	const sorted = [...boundaries].sort((a, b) => a - b);
 	const segments: TextSegment[] = [];
 	for (let i = 0; i + 1 < sorted.length; i += 1) {
-		const start = sorted[i]!;
-		const end = sorted[i + 1]!;
-		if (end <= start) continue;
+		const start = sorted[i];
+		const end = sorted[i + 1];
+		if (start === undefined || end === undefined || end <= start) continue;
 		const active = marks.filter((m) => m.start <= start && m.end >= end);
 		segments.push({ start, end, text: visibleText.slice(start, end), marks: active });
 	}
@@ -171,7 +171,8 @@ function readPlainTextFromEditor(editorEl: HTMLElement): string {
 			out += "\n";
 		}
 		for (let i = 0; i < el.childNodes.length; i += 1) {
-			walk(el.childNodes[i]!, false);
+			const child = el.childNodes[i];
+			if (child !== undefined) walk(child, false);
 		}
 	};
 	walk(editorEl, true);
@@ -210,7 +211,8 @@ function domPointToOffset(editorEl: HTMLElement, targetNode: Node, targetOffset:
 		}
 		const limit = node === targetNode ? Math.min(targetOffset, el.childNodes.length) : el.childNodes.length;
 		for (let i = 0; i < limit; i += 1) {
-			walk(el.childNodes[i]!, false);
+			const child = el.childNodes[i];
+			if (child !== undefined) walk(child, false);
 			if (found) return;
 		}
 		if (node === targetNode) {
@@ -297,8 +299,14 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		if (overlayRect.width === 0 && overlayRect.height === 0) return;
 
 		for (const cursor of latestCursors.values()) {
-			const start = Math.max(0, Math.min(Math.min(cursor.resolvedAnchor, cursor.resolvedHead), lastRenderedText.length));
-			const end = Math.max(start, Math.min(Math.max(cursor.resolvedAnchor, cursor.resolvedHead), lastRenderedText.length));
+			const start = Math.max(
+				0,
+				Math.min(Math.min(cursor.resolvedAnchor, cursor.resolvedHead), lastRenderedText.length)
+			);
+			const end = Math.max(
+				start,
+				Math.min(Math.max(cursor.resolvedAnchor, cursor.resolvedHead), lastRenderedText.length)
+			);
 
 			if (end > start && lastRenderedText.length > 0) {
 				const range = document.createRange();

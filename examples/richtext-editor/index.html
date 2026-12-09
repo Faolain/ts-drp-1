@@ -63,13 +63,69 @@
 				<section class="editor-column">
 					<div class="toolbar">
 						<div class="toolbar-group" role="group" aria-label="Peritext formatting marks">
-							<button type="button" class="tb-btn" data-mark-type="bold" data-testid="mark-bold" title="Bold (expand: after)"><strong>B</strong></button>
-							<button type="button" class="tb-btn" data-mark-type="italic" data-testid="mark-italic" title="Italic (expand: after)"><em>I</em></button>
-							<button type="button" class="tb-btn" data-mark-type="underline" data-testid="mark-underline" title="Underline (expand: after)"><u>U</u></button>
-							<button type="button" class="tb-btn" data-mark-type="strike" data-testid="mark-strike" title="Strike (expand: after)"><s>S</s></button>
-							<button type="button" class="tb-btn" data-mark-type="code" data-testid="mark-code" title="Code (expand: none)"><code>&lt;/&gt;</code></button>
-							<button type="button" class="tb-btn" data-mark-type="link" data-testid="mark-link" title="Link (expand: none)">Link</button>
-							<button type="button" class="tb-btn" data-mark-type="comment" data-testid="mark-comment" title="Comment (expand: none)">Comment</button>
+							<button
+								type="button"
+								class="tb-btn"
+								data-mark-type="bold"
+								data-testid="mark-bold"
+								title="Bold (expand: after)"
+							>
+								<strong>B</strong>
+							</button>
+							<button
+								type="button"
+								class="tb-btn"
+								data-mark-type="italic"
+								data-testid="mark-italic"
+								title="Italic (expand: after)"
+							>
+								<em>I</em>
+							</button>
+							<button
+								type="button"
+								class="tb-btn"
+								data-mark-type="underline"
+								data-testid="mark-underline"
+								title="Underline (expand: after)"
+							>
+								<u>U</u>
+							</button>
+							<button
+								type="button"
+								class="tb-btn"
+								data-mark-type="strike"
+								data-testid="mark-strike"
+								title="Strike (expand: after)"
+							>
+								<s>S</s>
+							</button>
+							<button
+								type="button"
+								class="tb-btn"
+								data-mark-type="code"
+								data-testid="mark-code"
+								title="Code (expand: none)"
+							>
+								<code>&lt;/&gt;</code>
+							</button>
+							<button
+								type="button"
+								class="tb-btn"
+								data-mark-type="link"
+								data-testid="mark-link"
+								title="Link (expand: none)"
+							>
+								Link
+							</button>
+							<button
+								type="button"
+								class="tb-btn"
+								data-mark-type="comment"
+								data-testid="mark-comment"
+								title="Comment (expand: none)"
+							>
+								Comment
+							</button>
 						</div>
 						<div class="toolbar-right">
 							<label class="name-field">
@@ -77,13 +133,7 @@
 								<input id="displayNameInput" type="text" maxlength="16" placeholder="Peer name" />
 							</label>
 							<span id="selectionReadout" class="selection-readout">Ln offset 0</span>
-							<button
-								id="rolloverBtn"
-								type="button"
-								class="btn-primary"
-								data-testid="btn-compact-epoch"
-								disabled
-							>
+							<button id="rolloverBtn" type="button" class="btn-primary" data-testid="btn-compact-epoch" disabled>
 								Seal &amp; Compact Epoch (N &rarr; 0)
 							</button>
 						</div>
@@ -113,11 +163,7 @@
 						</div>
 						<div class="field">
 							<label for="memberEnrollmentsInput">Member Enrollments (Creator)</label>
-							<textarea
-								id="memberEnrollmentsInput"
-								rows="2"
-								placeholder="Paste Member Enrollment(s)..."
-							></textarea>
+							<textarea id="memberEnrollmentsInput" rows="2" placeholder="Paste Member Enrollment(s)..."></textarea>
 							<button id="createRoomBtn" type="button" class="btn-primary full" data-testid="btn-create-room">
 								Create Room
 							</button>
@@ -161,9 +207,7 @@
 							<button id="hmQuorum23Btn" type="button" class="btn-sm" data-testid="btn-quorum-2of3" disabled>
 								2/3 Quorum
 							</button>
-							<button id="hmBft34Btn" type="button" class="btn-sm" data-testid="btn-bft-3of4" disabled>
-								3/4 BFT
-							</button>
+							<button id="hmBft34Btn" type="button" class="btn-sm" data-testid="btn-bft-3of4" disabled>3/4 BFT</button>
 							<button id="hmHandoffBtn" type="button" class="btn-sm" data-testid="btn-handoff-1of1" disabled>
 								Handoff (1/1)
 							</button>
@@ -174,13 +218,14 @@
 						<div class="panel-head">
 							<h2>Version History &amp; Key Erasure (7a/7c)</h2>
 						</div>
-						<div id="archiveRootValue" class="archive-root" data-testid="archive-merkle-root">
-							No closed epochs yet
-						</div>
+						<div id="archiveRootValue" class="archive-root" data-testid="archive-merkle-root">No closed epochs yet</div>
 						<div id="archiveList" class="archive-list" data-testid="archive-list"></div>
 						<div id="archivePreview" class="archive-preview" data-testid="archive-preview">
 							<div class="archive-preview-header">Snapshot Inspector</div>
-							<div class="archive-preview-body">Select a closed epoch above to verify its RFC 9162 Merkle proof and decrypt its drp-columnar-v1 content chunk.</div>
+							<div class="archive-preview-body">
+								Select a closed epoch above to verify its RFC 9162 Merkle proof and decrypt its drp-columnar-v1 content
+								chunk.
+							</div>
 						</div>
 					</section>
 				</aside>
