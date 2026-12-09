@@ -387,6 +387,55 @@ importers:
         specifier: ^8.21.0
         version: 8.21.0
 
+  examples/richtext-editor:
+    dependencies:
+      '@ts-drp/blueprint-catalog':
+        specifier: workspace:*
+        version: link:../../packages/blueprint-catalog
+      '@ts-drp/blueprints':
+        specifier: workspace:*
+        version: link:../../packages/blueprints
+      '@ts-drp/canonical':
+        specifier: workspace:*
+        version: link:../../packages/canonical
+      '@ts-drp/compaction':
+        specifier: workspace:*
+        version: link:../../packages/compaction
+      '@ts-drp/ephemeral':
+        specifier: workspace:*
+        version: link:../../packages/ephemeral
+      '@ts-drp/example-browser-network':
+        specifier: workspace:*
+        version: link:../browser-network
+      '@ts-drp/example-v3-room':
+        specifier: workspace:*
+        version: link:../v3-room
+      '@ts-drp/node':
+        specifier: workspace:*
+        version: link:../../packages/node
+      '@ts-drp/room-worker':
+        specifier: workspace:*
+        version: link:../../packages/room-worker
+      '@ts-drp/storage-browser':
+        specifier: workspace:*
+        version: link:../../packages/storage-browser
+      '@ts-drp/types':
+        specifier: workspace:*
+        version: link:../../packages/types
+    devDependencies:
+      '@types/node':
+        specifier: ^22.5.4
+        version: 22.14.0
+      typescript:
+        specifier: ^5.5.4
+        version: 5.8.2
+      vite:
+        specifier: ^6.2.7
+        version: 6.3.4(@types/node@22.14.0)(terser@5.49.0)(tsx@4.19.1)(yaml@2.8.0)
+      vite-plugin-node-polyfills:
+        specifier: ^0.22.0
+        version: 0.22.0(rollup@4.40.1)(vite@6.3.4(@types/node@22.14.0)(terser@5.49.0)(tsx@4.19.1)(yaml@2.8.0))
+
   examples/threejs-arena:
     dependencies:
       '@ts-drp/blueprint-catalog':
