@@ -19265,42 +19265,42 @@ async function flushLiveNodeRoomPublishedMarks(issuanceStore: unknown): Promise<
 
 function armLiveOpfsMemberInstallBatch(
 	liveJournalStore: unknown,
-	allowedOwners?: readonly ("ahe" | "issuance" | "journal" | "snapshot")[]
-): boolean {
+	allowedOwners?: readonly ("ahe" | "issuance" | "journal" | "snapshot")[],
+	objectId?: string
+): number | null {
 	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
-		| Readonly<{ armMemberInstallBatch?(journal: unknown, allowedOwners?: readonly string[]): boolean }>
+		| Readonly<{
+				armMemberInstallBatch?(
+					journal: unknown,
+					allowedOwners?: readonly string[],
+					objectId?: string
+				): number | null;
+		  }>
 		| undefined;
 	if (typeof registry?.armMemberInstallBatch === "function") {
-		return registry.armMemberInstallBatch(liveJournalStore, allowedOwners);
+		return registry.armMemberInstallBatch(liveJournalStore, allowedOwners, objectId);
 	}
-	return false;
+	return null;
 }
 
-function commitLiveOpfsMemberInstallBatch(liveJournalStore: unknown): boolean {
+function commitLiveOpfsMemberInstallBatch(liveJournalStore: unknown, token?: number | null): boolean {
+	if (token === null) return false;
 	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
-		| Readonly<{ commitMemberInstallBatch?(journal: unknown): boolean }>
+		| Readonly<{ commitMemberInstallBatch?(journal: unknown, token?: number): boolean }>
 		| undefined;
 	if (typeof registry?.commitMemberInstallBatch === "function") {
-		return registry.commitMemberInstallBatch(liveJournalStore);
+		return registry.commitMemberInstallBatch(liveJournalStore, token);
 	}
 	return false;
 }
 
-function checkpointLiveOpfsMemberInstallBatch(liveJournalStore: unknown): void {
+function checkpointLiveOpfsMemberInstallBatch(liveJournalStore: unknown, token?: number | null): void {
+	if (token === null) return;
 	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
-		| Readonly<{ checkpointMemberInstallBatch?(journal: unknown): boolean }>
+		| Readonly<{ checkpointMemberInstallBatch?(journal: unknown, token?: number): boolean }>
 		| undefined;
 	if (typeof registry?.checkpointMemberInstallBatch === "function") {
-		registry.checkpointMemberInstallBatch(liveJournalStore);
-	}
-}
-
-function rollbackLiveOpfsMemberInstallBatch(liveJournalStore: unknown): void {
-	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
-		| Readonly<{ rollbackMemberInstallBatch?(journal: unknown): boolean }>
-		| undefined;
-	if (typeof registry?.rollbackMemberInstallBatch === "function") {
-		registry.rollbackMemberInstallBatch(liveJournalStore);
+		registry.checkpointMemberInstallBatch(liveJournalStore, token);
 	}
 }
 
@@ -20566,12 +20566,16 @@ async function issueOneVertex(
 	if (hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration);
 	}
-	const armedIssueJournalBatch =
+	const issueJournalBatchToken =
 		!registration.creatorMaintenanceBound &&
 		!requireTerminalAuthorization &&
-		input.settlementCustody === undefined &&
-		armLiveOpfsMemberInstallBatch(registration.liveJournalStore, ["issuance", "journal"]);
-	let issueCommitted = false;
+		input.settlementCustody === undefined
+			? armLiveOpfsMemberInstallBatch(
+					registration.liveJournalStore,
+					["issuance", "journal"],
+					registration.payload.input.objectId
+				)
+			: null;
 	try {
 		try {
 			const quotedReplacementContext =
@@ -20854,7 +20858,6 @@ async function issueOneVertex(
 						);
 		}
 		const admitCommitted = commit;
-		issueCommitted = true;
 		return await moveTraced(
 			traceLocalPeer(registration),
 			() => traceLocalMoves(registration, input.operations),
@@ -20871,16 +20874,15 @@ async function issueOneVertex(
 					reservation,
 					requireTerminalAuthorization,
 					maintenanceAdmission,
-					armedIssueJournalBatch
+					issueJournalBatchToken
 				)
 		);
 	} finally {
-		if (armedIssueJournalBatch) {
-			if (issueCommitted) {
-				commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
-			} else {
-				rollbackLiveOpfsMemberInstallBatch(registration.liveJournalStore);
-			}
+		if (issueJournalBatchToken !== null) {
+			// Any failing step already rolled back its own SAVEPOINT; committing flushes succeeded
+			// savepoints (or rolls back with 0 fsyncs if 0 savepoints succeeded), never discarding
+			// an already-acknowledged write.
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, issueJournalBatchToken);
 		}
 		await maintenanceAdmission?.release();
 	}
@@ -20926,7 +20928,7 @@ async function admitCommittedLocalVertex(
 	reservation: FreshOperationAdmissionReservation | undefined,
 	requireTerminalAuthorization: boolean,
 	maintenanceAdmission: CreatorIssuanceMaintenanceAdmission | undefined,
-	commitOpfsBatchBeforePublish = false
+	commitOpfsBatchTokenBeforePublish: number | null = null
 ): Promise<InternalLocalIssueResult> {
 	const committedFailure: CommittedLocalFailure = (kind, detail) => {
 		registration.operationAdmissionHalted = true;
@@ -20973,12 +20975,12 @@ async function admitCommittedLocalVertex(
 		}
 		if (maintenanceImage !== undefined && (!appended.ok || appended.nativeImage === undefined))
 			throw new TypeError("ordinary local journal postimage is unavailable");
-		if (commitOpfsBatchBeforePublish) {
-			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		if (commitOpfsBatchTokenBeforePublish !== null) {
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, commitOpfsBatchTokenBeforePublish);
 		}
 	} catch {
-		if (commitOpfsBatchBeforePublish) {
-			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		if (commitOpfsBatchTokenBeforePublish !== null) {
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, commitOpfsBatchTokenBeforePublish);
 		}
 		return committedFailure("journal-rejected", "v3 local issue journal append failed");
 	}
@@ -21392,7 +21394,7 @@ async function issueReplacementBatch(
 					if (stop) stoppedAt = index;
 					return !stop;
 				};
-	let armedReplacementCommitBatch = false;
+	let replacementCommitBatchToken: number | null = null;
 	try {
 		const maintenance = durableIssuancePruningMaintenanceForStore(creatorOriginalIssuanceStore(registration));
 		if (maintenance?.readBoundedRecoveryCensus === undefined)
@@ -21490,10 +21492,11 @@ async function issueReplacementBatch(
 		// Coalesce post-sign transactIssueBatch + appendAcceptedLocalBatch into ONE atomic flushed
 		// OPFS COMMIT barrier before wire publication (nativeBatchAdmission bypasses the batch so
 		// pre-sign pending_unsigned still flushes before crypto signing!).
-		armedReplacementCommitBatch = armLiveOpfsMemberInstallBatch(registration.liveJournalStore, [
-			"issuance",
-			"journal",
-		]);
+		replacementCommitBatchToken = armLiveOpfsMemberInstallBatch(
+			registration.liveJournalStore,
+			["issuance", "journal"],
+			scope.objectId
+		);
 		let batchCommitted = false;
 		try {
 			commits = await issuer.issueBatch(
@@ -21508,15 +21511,17 @@ async function issueReplacementBatch(
 			);
 			batchCommitted = true;
 		} catch (error) {
-			if (armedReplacementCommitBatch) {
-				armedReplacementCommitBatch = false;
-				rollbackLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+			if (replacementCommitBatchToken !== null) {
+				const token = replacementCommitBatchToken;
+				replacementCommitBatchToken = null;
+				commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, token);
 			}
 			throw error;
 		}
-		if (armedReplacementCommitBatch && !batchCommitted) {
-			armedReplacementCommitBatch = false;
-			rollbackLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		if (replacementCommitBatchToken !== null && !batchCommitted) {
+			const token = replacementCommitBatchToken;
+			replacementCommitBatchToken = null;
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, token);
 		}
 	} catch (error) {
 		const code = isObject(error) ? Reflect.get(error, "code") : undefined;
@@ -21550,9 +21555,10 @@ async function issueReplacementBatch(
 	// A chunk the caller stopped committed exactly the rows signed before the stop; their reservations are
 	// kept and the rest released (those rows were never signed and stay unreplaced).
 	if (commits.length !== rows.length && (stoppedAt === undefined || commits.length !== stoppedAt || commits.length < 1)) {
-		if (armedReplacementCommitBatch) {
-			armedReplacementCommitBatch = false;
-			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		if (replacementCommitBatchToken !== null) {
+			const token = replacementCommitBatchToken;
+			replacementCommitBatchToken = null;
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, token);
 		}
 		registration.operationAdmissionHalted = true;
 		return localIssueFailure("issuance-rejected", "v3 replacement batch commit is incomplete");
@@ -21581,9 +21587,10 @@ async function issueReplacementBatch(
 			custody
 		);
 	} finally {
-		if (armedReplacementCommitBatch) {
-			armedReplacementCommitBatch = false;
-			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		if (replacementCommitBatchToken !== null) {
+			const token = replacementCommitBatchToken;
+			replacementCommitBatchToken = null;
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, token);
 		}
 	}
 	if (journaled !== undefined && "ok" in journaled)
@@ -21592,10 +21599,10 @@ async function issueReplacementBatch(
 			: journaled;
 	// Coalesce multi-row outbox publication marks for this already-journaled replacement chunk into ONE
 	// flushed OPFS COMMIT barrier (commit-on-finally so already-sent vertices remain marked published).
-	const armedPublishBatch =
-		journaled !== undefined &&
-		commits.length > 1 &&
-		armLiveOpfsMemberInstallBatch(registration.liveJournalStore, ["issuance"]);
+	const publishBatchToken =
+		journaled !== undefined && commits.length > 1
+			? armLiveOpfsMemberInstallBatch(registration.liveJournalStore, ["issuance"], scope.objectId)
+			: null;
 	try {
 		for (let index = 0; index < commits.length; index += 1) {
 			const row = batchElement(rows, index, "row");
@@ -21635,8 +21642,8 @@ async function issueReplacementBatch(
 			accepted.push(ObjectFreeze({ authorSequence: admitted.authorSequence, digest: admitted.digest }));
 		}
 	} finally {
-		if (armedPublishBatch) {
-			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		if (publishBatchToken !== null) {
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, publishBatchToken);
 		}
 	}
 	await drainPendingIngress(registration);
@@ -29687,6 +29694,14 @@ function creatorCloseRegistration(
 	const previousHistorySnapshot = creatorClosePreviousHistorySnapshot(registration.payload);
 	if (previousHistorySnapshot === undefined) return undefined;
 	let receivedMembership: CreatorReceivedCloseMembershipObservation | undefined;
+	let receivedBatchToken: number | null = null;
+	const commitReceivedBatchIfOwned = (): void => {
+		if (receivedBatchToken !== null) {
+			const token = receivedBatchToken;
+			receivedBatchToken = null;
+			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, token);
+		}
+	};
 	return ObjectFreeze({
 		...(registration.receiveOnly ? { receiveOnly: true as const } : {}),
 		beginReceived: (): Promise<boolean> => {
@@ -29704,15 +29719,14 @@ function creatorCloseRegistration(
 				const current = currentRegistration(registration);
 				if (current) {
 					registration.receivedTransition = true;
-					// Arm coalesced OPFS member-install batching so snapshot completion, closed
-					// membership recording, accepted source custody, and recovery retention commit
-					// atomically in ONE flushed BEGIN IMMEDIATE barrier (no-op on IDB/Node stores).
-					armLiveOpfsMemberInstallBatch(registration.liveJournalStore, [
-						"snapshot",
-						"ahe",
-						"journal",
-						"issuance",
-					]);
+					// Arm coalesced OPFS member-install batching scoped to this objectId so snapshot
+					// completion, closed membership recording, accepted source custody, and recovery
+					// retention commit atomically in ONE flushed BEGIN IMMEDIATE barrier (no-op on IDB/Node).
+					receivedBatchToken = armLiveOpfsMemberInstallBatch(
+						registration.liveJournalStore,
+						["snapshot", "ahe", "journal", "issuance"],
+						registration.payload.input.objectId
+					);
 					// The closing plane admits no more ingress, and its received recovery hold
 					// requires an empty pending ingress. Release the retained rows now: the hot
 					// handoff clears them anyway. A released copy counts as lost here; the
@@ -29726,7 +29740,9 @@ function creatorCloseRegistration(
 			});
 		},
 		terminalizeReceived: (): boolean => {
-			rollbackLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+			// Commit any already-succeeded savepoints (such as resumable chunks or poisoning) and
+			// disarm this batch; if 0 savepoints succeeded, commit disarms with 0 fsyncs.
+			commitReceivedBatchIfOwned();
 			// Decision row 158: an install that ends with its carry unbound names every carried row to repair.
 			if (registration.installIngressCarry !== undefined) endInstallIngressCarry(registration, "install-ended");
 			if (registration.receivedTransition !== true || registration.terminalState !== "active") return false;
@@ -29739,7 +29755,7 @@ function creatorCloseRegistration(
 			return true;
 		},
 		abortSnapshotStage: (): boolean => {
-			rollbackLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+			commitReceivedBatchIfOwned();
 			if (!currentRegistration(registration) || registration.blueprintFolded || registration.terminalState !== "active")
 				return false;
 			registration.blueprintClosing = false;
@@ -29888,7 +29904,7 @@ function creatorCloseRegistration(
 			consume: Parameters<V3CreatorCloseRegistration["runReceivedRecoveryMaintenance"]>[2],
 			options?: Parameters<V3CreatorCloseRegistration["runReceivedRecoveryMaintenance"]>[3]
 		) => {
-			checkpointLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+			checkpointLiveOpfsMemberInstallBatch(registration.liveJournalStore, receivedBatchToken);
 			return runCreatorReceivedRecoveryMaintenance(registration,
 				() => sealCreatorReceivedRecoveryDependencies(registration, closePlane, signing, snapshots), consume, options);
 		},

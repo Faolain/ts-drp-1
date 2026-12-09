@@ -1168,8 +1168,8 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			};
 
 			// 1. Pre-sign native admission MUST bypass an armed member-install batch so pending_unsigned flushes BEFORE sign().
-			const armed = session.armMemberInstallBatch();
-			expect(armed).toBe(true);
+			const armedToken = session.armMemberInstallBatch(["snapshot", "ahe", "journal", "issuance"], objectId);
+			expect(armedToken).not.toBeNull();
 			let commitsBeforeSign = 0;
 			let commitsDuringSign = 0;
 			const c0 = await issuance.transactIssue(scope, async (seq, nativeAdmit) => {
@@ -1186,7 +1186,10 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(commitsDuringSign).toBeGreaterThan(commitsBeforeSign);
 			// Post-sign transactIssue joined the armed batch (not committed yet until explicit commit!).
 			expect(session.isMemberInstallBatchOpen).toBe(true);
-			session.commitMemberInstallBatch(true);
+			// Wrong batch token MUST NOT commit or disarm the active batch.
+			expect(session.commitMemberInstallBatch(true, (armedToken ?? 0) + 999)).toBe(false);
+			expect(session.isMemberInstallBatchOpen).toBe(true);
+			expect(session.commitMemberInstallBatch(true, armedToken ?? undefined)).toBe(true);
 			expect(session.isMemberInstallBatchOpen).toBe(false);
 
 			// 2. Zero-timer piggybacked outbox mark: 0 immediate commits, 0 background timer firing after 200 ms,
@@ -1531,6 +1534,67 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			} finally {
 				await journal2.close();
 			}
+
+			// 8. Codex Pass 3: Object-scoped batch isolates writes for other objectIds & detaches cached retirement controls!
+			let otherObjDone = false;
+			let otherObjPromise!: Promise<void>;
+			await expect(
+				session.runMemberInstallBatch(
+					async () => {
+						await session.runWrite(
+							["ahe"],
+							(db) => {
+								db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("obj-batch-owner");
+							},
+							{ objectId: "obj-batch-owner" }
+						);
+						expect(session.isMemberInstallBatchOpen).toBe(true);
+						// Concurrent write for a DIFFERENT objectId MUST wait for batch idle and survive rollback!
+						otherObjPromise = session.runWrite(
+							["ahe"],
+							(db) => {
+								db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("obj-independent-peer");
+								otherObjDone = true;
+							},
+							{ objectId: "obj-independent-peer" }
+						);
+						await new Promise((r) => setTimeout(r, 15));
+						expect(otherObjDone).toBe(false);
+						throw new Error("ABORT_OBJ_SCOPED_BATCH");
+					},
+					["ahe"],
+					"obj-batch-owner"
+				)
+			).rejects.toThrow("ABORT_OBJ_SCOPED_BATCH");
+			await otherObjPromise;
+			expect(otherObjDone).toBe(true);
+			expect(
+				session.runReadSync((db) =>
+					db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("obj-batch-owner")
+				)
+			).toBeUndefined();
+			expect(
+				session.runReadSync((db) =>
+					db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("obj-independent-peer")
+				)?.object_id
+			).toBe("obj-independent-peer");
+
+			// Verify cached readBoundedRecoveryCensus returns freshly detached retirement controls every time.
+			const retS = await openOpfsBrowserRoomRetirement({ databaseName: dbName });
+			await retS.acquireIssuance({ objectId: scopeA.objectId }, issuance);
+			await retS.commit();
+			const maint3 = durableIssuancePruningMaintenanceForStore(issuance)!;
+			const cA1 = await maint3.readBoundedRecoveryCensus!({
+				objectId: scopeA.objectId,
+				limits: { maxRows: 100, maxBytes: 1_000_000 },
+			});
+			const cA2 = await maint3.readBoundedRecoveryCensus!({
+				objectId: scopeA.objectId,
+				limits: { maxRows: 100, maxBytes: 1_000_000 },
+			});
+			expect(cA1.control).not.toBeNull();
+			expect(cA2.control).not.toBeNull();
+			expect(cA1.control).not.toBe(cA2.control);
 		} finally {
 			await ahe.close();
 			await issuance.close();

@@ -1157,7 +1157,7 @@ export async function acquireOpfsIssuanceRetirement(
 	const runRead = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
 		tx !== undefined ? tx.runRead(fn) : session.runRead(fn);
 	const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
-		tx !== undefined ? tx.runWrite(["issuance"], fn) : session.runWrite(["issuance"], fn);
+		tx !== undefined ? tx.runWrite(["issuance"], fn) : session.runWrite(["issuance"], fn, { objectId });
 
 	// Read-first fast path: once the issuance retirement control record exists, acquiring
 	// a control read performs zero SQLite writes / fsyncs.
@@ -1733,7 +1733,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	};
 
 	const flushPendingPublishedMarks = async (
-		options?: Readonly<{ isolateFromMemberInstallBatch?: boolean }>
+		options?: Readonly<{ isolateFromMemberInstallBatch?: boolean; objectId?: string }>
 	): Promise<void> => {
 		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
 		const hasUnflushedInDb = session.runReadSync((db): boolean => {
@@ -1760,7 +1760,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			(db) => {
 				flushPendingPublishedMarksInTx(db);
 			},
-			options?.isolateFromMemberInstallBatch === true ? { isolateFromMemberInstallBatch: true } : undefined
+			options
 		);
 	};
 
@@ -2205,7 +2205,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 						activeBlocks.delete(activeKey);
 					}
 				});
-			});
+			}, { objectId: scope.objectId });
 			return cloneDurableIssueCommit(validated);
 		}
 
@@ -2230,10 +2230,14 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			throw invalid("native issue candidate differs from admitted unsigned bytes");
 		}
 
-		await session.runWrite(["issuance"], (db) => {
-			flushPendingPublishedMarksInTx(db);
-			commitIssueInTx(db, scope, validated, "pending");
-		});
+		await session.runWrite(
+			["issuance"],
+			(db) => {
+				flushPendingPublishedMarksInTx(db);
+				commitIssueInTx(db, scope, validated, "pending");
+			},
+			{ objectId: scope.objectId }
+		);
 		return cloneDurableIssueCommit(validated);
 	};
 
@@ -2591,7 +2595,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				);
 			}
 			bumpRetirementControlRevisionInTx(db, input.scope.objectId);
-		});
+		}, { objectId: input.scope.objectId });
 
 		return Object.freeze(validated.map((c) => cloneDurableIssueCommit(c)));
 	};
@@ -2717,7 +2721,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			if (res.changes === 1) {
 				bumpRetirementControlRevisionInTx(db, scope.objectId);
 			}
-		});
+		}, { objectId: scope.objectId });
 	};
 
 	const readIssued = async (
@@ -3007,7 +3011,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			bumpRetirementControlRevisionInTx(db, input.scope.objectId);
 			return cloneSettlementPlan(input.plan);
-		});
+		}, { objectId: input.scope.objectId });
 	};
 
 	// ============================================================================
@@ -3019,6 +3023,11 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		Readonly<{ objectId: string; revision: number }>
 	>();
 
+	const detachRetirementControl = (
+		rec: ReturnType<typeof readRetirementControlRecordInTx>
+	): DurableIssuanceRetirementControl | null =>
+		rec === null ? null : decodeIssuanceRetirementControl(new Uint8Array(rec.bytes));
+
 	const readBoundedRecoveryCensusImpl = async (rawInput: unknown): Promise<DurableIssuanceRecoveryCensus> => {
 		assertOpen();
 		postponeIdlePublishFlush();
@@ -3028,7 +3037,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			!session.hasReadHold("issuance") &&
 			(!session.inTransaction || session.isMemberInstallBatchOpen)
 		) {
-			await flushPendingPublishedMarks();
+			await flushPendingPublishedMarks({ objectId: input.objectId });
 		}
 		const currentRev = session.ownerRevision("issuance");
 		const cached = !session.inTransaction ? getCachedRecoveryCensus(input.objectId) : undefined;
@@ -3043,7 +3052,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			observation = Object.freeze({
 				rows: cloneIssuanceRetirementRows(cached.rows),
 				image: cached.image,
-				control: cached.controlRec?.control ?? null,
+				control: detachRetirementControl(cached.controlRec),
 			});
 		} else {
 			observation = session.runReadSync((db) => {
@@ -3086,7 +3095,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				return Object.freeze({
 					rows: cloneIssuanceRetirementRows(frozenRows),
 					image,
-					control: controlRec?.control ?? null,
+					control: detachRetirementControl(controlRec),
 				});
 			});
 		}
@@ -3264,7 +3273,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				{ next: lineage.next, exhausted: lineage.exhausted },
 				deletedFrom
 			);
-		});
+		}, { objectId: input.scope.objectId });
 	};
 
 	// ============================================================================

@@ -832,7 +832,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					assertSingleManifestIdentityInTx(db);
 					assertTemporaryAdmissionInTx(db, declaration.totalBytes);
 					ensureScopeInTx(db);
-				});
+				}, { objectId: scopeKey.objectId });
 			}
 		} else {
 			// Sweep expired temporary rows (including an expired scope for this key), check single-manifest identity,
@@ -862,7 +862,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				assertSingleManifestIdentityInTx(db);
 				assertTemporaryAdmissionInTx(db, declaration.totalBytes);
 				ensureScopeInTx(db);
-			});
+			}, { objectId: scopeKey.objectId });
 		}
 
 		const writeChunk = async (
@@ -956,7 +956,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					scopeKey.manifestDigest
 				);
 				return "ok";
-			});
+			}, { objectId: scopeKey.objectId });
 			if (writeOutcome === "poisoned-conflict") {
 				if (session.isMemberInstallBatchOpen) {
 					session.checkpointMemberInstallBatch();
@@ -1157,7 +1157,8 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 								chunkCount,
 							}),
 						};
-					}
+					},
+					{ objectId: scopeKey.objectId }
 				);
 				if (completeOutcome.kind === "poisoned-conflict") {
 					if (session.isMemberInstallBatchOpen) {
@@ -1281,7 +1282,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						}
 						delSuperseded.run(candKey.objectId, candKey.epoch, candKey.anchor, candKey.manifestDigest, candInc);
 					}
-				});
+				}, { objectId: scopeKey.objectId });
 				// When retaining a received successor certificate inside a coalesced member-install batch,
 				// commit the entire multi-owner receive custody (snapshot + journal closed-membership +
 				// issuance settlement plan + recovery retention) in ONE flushed BEGIN IMMEDIATE barrier.
@@ -1317,7 +1318,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						scopeKey.manifestDigest,
 						String(row.incarnation)
 					);
-				});
+				}, { objectId: scopeKey.objectId });
 			},
 			release: async (): Promise<void> => {
 				released = true;
@@ -1405,7 +1406,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 									scopeKey.manifestDigest
 								);
 							}
-						});
+						}, { bypassMemberInstallBatch: true });
 					} catch {
 						// Preserve the primary abort or transfer failure.
 					}
@@ -2027,7 +2028,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				recoveryScopes: nextScopes,
 				recoveryContentBytes: nextBytes,
 			});
-		});
+		}, { objectId: inventory.objectId });
 	};
 
 	let retirementImageCacheRev = -1;
@@ -2076,7 +2077,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		const runRead = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
 			tx !== undefined ? tx.runRead(fn) : session.runRead(fn);
 		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
-			tx !== undefined ? tx.runWrite(["snapshot"], fn) : session.runWrite(["snapshot"], fn);
+			tx !== undefined ? tx.runWrite(["snapshot"], fn) : session.runWrite(["snapshot"], fn, { objectId });
 		const existingLoaded = await runRead((db) => {
 			const rec = readSnapshotRetirementControlRecord(db, objectId);
 			if (rec === null) return undefined;
