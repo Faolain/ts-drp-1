@@ -810,6 +810,10 @@ export interface OpfsIssuanceCoordinatorParticipant {
 	): Promise<
 		Readonly<{
 			readonly scope: Readonly<{ readonly author: string; readonly objectId: string }>;
+			readonly authorSequence: number;
+			readonly vertexDigest: string;
+			readonly epoch: number;
+			readonly anchorDigest: string;
 			readonly validated: unknown;
 			readonly publicCommit: unknown;
 		}>
@@ -1104,11 +1108,20 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 							throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
 						}
 						const journalInput = input.prepareJournal(prepared.publicCommit);
-						if (
-							journalInput !== undefined &&
-							(journalInput.scope.objectId !== prepared.scope.objectId || journalInput.rows.length !== 1)
-						) {
-							throw new TypeError("single-commit issuance and journal inputs do not correspond");
+						if (journalInput !== undefined) {
+							const journalRow = journalInput.rows[0];
+							if (
+								journalInput.rows.length !== 1 ||
+								journalRow === undefined ||
+								journalInput.scope.objectId !== prepared.scope.objectId ||
+								journalInput.scope.epoch !== prepared.epoch ||
+								journalInput.scope.anchorDigest !== prepared.anchorDigest ||
+								journalRow.author !== prepared.scope.author ||
+								journalRow.authorSequence !== prepared.authorSequence ||
+								journalRow.vertexDigest !== prepared.vertexDigest
+							) {
+								throw new TypeError("single-commit issuance and journal inputs do not match signed preimage");
+							}
 						}
 						const owners: readonly OpfsRoomOwner[] =
 							journalInput !== undefined ? ["issuance", "journal"] : ["issuance"];

@@ -1402,6 +1402,18 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		assertOpen();
 		throwIfAborted(opts?.signal);
 		const now = Date.now();
+		const hasExpired = await session.runRead((db): boolean => {
+			const rows = db
+				.prepare(
+					`SELECT object_id, epoch, anchor, manifest_digest FROM ${OPFS_ROOM_TABLES.snapshot.scopes} WHERE retention='temporary' AND expires_at <= ?`
+				)
+				.all(now);
+			for (const row of rows) {
+				if ((protectedReadScopes.get(scopeKeyStr(scopeFromRow(row))) ?? 0) === 0) return true;
+			}
+			return false;
+		});
+		if (!hasExpired) return 0;
 		return session.runWrite(["snapshot"], (db) => sweepExpiredInTx(db, now));
 	};
 
@@ -1809,8 +1821,8 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			.map((row) => `${scopeKeyStr(row.scope)}:${row.incarnation}:${row.contentBytes}`)
 			.sort();
 		const t = OPFS_ROOM_TABLES.snapshot;
-		return session.runWrite(["snapshot"], (db) => {
-			// Revalidate live inventory against the captured inventory inside the write transaction.
+		const validateLiveInventoryInTx = (db: SqliteSyncDb): Readonly<{ owner: SnapshotOwnerRow; priorFrontier: ReturnType<typeof readSnapshotRetirementControlRecord> }> => {
+			// Revalidate live inventory against the captured inventory inside the transaction.
 			const owner = readSnapshotOwnerRow(db);
 			if (
 				owner.recoveryScopes !== inventory.owner.recoveryScopes ||
@@ -1847,8 +1859,32 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			) {
 				throw failure("stale-scope", "snapshot recovery scopes changed after inventory capture");
 			}
-
-			const priorFrontier = readSnapshotRetirementControlRecord(db, inventory.objectId)?.control ?? null;
+			return { owner, priorFrontier: readSnapshotRetirementControlRecord(db, inventory.objectId) };
+		};
+		if (decision === undefined && retiring.length === 0) {
+			return session.runRead((db) => {
+				const { owner, priorFrontier: priorRec } = validateLiveInventoryInTx(db);
+				const priorFrontier = priorRec?.control ?? null;
+				const frontier = snapshotRetirementContract.turnoverFrontier(priorFrontier, undefined, []);
+				if (
+					inventory.scopes.some(
+						(row) =>
+							protectedSet.has(scopeKeyStr(row.scope)) &&
+							!snapshotRetirementContract.allows(frontier, row.scope, row.incarnation)
+					)
+				) {
+					throw failure("stale-scope", "snapshot role reconciliation contradicts the native protected frontier");
+				}
+				return Object.freeze({
+					retiredScopes: Object.freeze([] as SnapshotQuarantineScopeKey[]),
+					recoveryScopes: owner.recoveryScopes,
+					recoveryContentBytes: owner.recoveryContentBytes,
+				});
+			});
+		}
+		return session.runWrite(["snapshot"], (db) => {
+			const { owner, priorFrontier: priorRec } = validateLiveInventoryInTx(db);
+			const priorFrontier = priorRec?.control ?? null;
 			const frontier = snapshotRetirementContract.turnoverFrontier(
 				priorFrontier,
 				decision,

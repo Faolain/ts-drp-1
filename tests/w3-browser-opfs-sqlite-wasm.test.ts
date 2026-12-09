@@ -1066,13 +1066,19 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			// 1. Collision-free cache keys: delimiter-laden scope fields & filter/cursor tuples NEVER alias!
 			const scopeA = { objectId: "obj:x", author: "y" };
 			const scopeB = { objectId: "obj", author: "x:y" };
-			const buildForScope = (scope: { objectId: string; author: string }, seq: number, tag: string) => {
+			const buildForScope = (
+				scope: { objectId: string; author: string },
+				seq: number,
+				tag: string,
+				anchor = "b".repeat(64),
+				epoch = 0
+			) => {
 				const preimage = encodeCanonical({
-					anchor: "b".repeat(64),
+					anchor,
 					author: scope.author,
 					authorSequence: seq,
-					dependencies: ["b".repeat(64)],
-					epoch: 0,
+					dependencies: [anchor],
+					epoch,
 					kind: "drp-vertex",
 					logicalTime: seq + 1,
 					objectId: scope.objectId,
@@ -1285,7 +1291,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					seq: number,
 					nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
 				) => {
-					const built = buildForScope(atomicScope, seq, "atomic-ok");
+					const built = buildForScope(atomicScope, seq, "atomic-ok", mat.anchorDigest, 0);
 					const sig = nativeSign
 						? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
 						: built.envelope.signature;
@@ -1324,7 +1330,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 						seq: number,
 						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
 					) => {
-						const built = buildForScope(atomicScope, seq, "atomic-stale");
+						const built = buildForScope(atomicScope, seq, "atomic-stale", mat.anchorDigest, 0);
 						const sig = nativeSign
 							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
 							: built.envelope.signature;
@@ -1368,7 +1374,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 						seq: number,
 						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
 					) => {
-						const built = buildForScope(atomicScope2, seq, "atomic-fail");
+						const built = buildForScope(atomicScope2, seq, "atomic-fail", "f".repeat(64), 99);
 						const sig = nativeSign
 							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
 							: built.envelope.signature;
@@ -1412,7 +1418,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 						seq: number,
 						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
 					) => {
-						const built = buildForScope(atomicScope3, seq, "atomic-close");
+						const built = buildForScope(atomicScope3, seq, "atomic-close", mat.anchorDigest, 0);
 						const sig = nativeSign
 							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => {
 									await journal.close();
@@ -1441,6 +1447,43 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(mock.commitCount).toBe(1);
 			expect((await issuance.readLineage(atomicScope3)).next).toBe(0);
 			expect(await issuance.readIssued(atomicScope3, 0)).toBeNull();
+
+			// Mismatched journal scope/anchor vs signed preimage MUST throw before writing either record!
+			const atomicScope4 = { objectId: mat.objectId, author: "author-atomic-mismatch" };
+			mock.resetCommitCount();
+			await expect(
+				coordinator.transactIssueAndJournalAtomic({
+					scope: atomicScope4,
+					buildAndSign: async (
+						seq: number,
+						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+					) => {
+						const built = buildForScope(atomicScope4, seq, "atomic-mismatch", mat.anchorDigest, 0);
+						const sig = nativeSign
+							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+							: built.envelope.signature;
+						return {
+							...built,
+							envelope: { ...built.envelope, signature: sig },
+							issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+							outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+						};
+					},
+					prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+						scope: { objectId: mat.objectId, epoch: 0, anchorDigest: "a".repeat(64) },
+						rows: [
+							{
+								author: atomicScope4.author,
+								authorSequence: committed.authorSequence,
+								vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+							},
+						],
+					}),
+				})
+			).rejects.toThrow("single-commit issuance and journal inputs do not match signed preimage");
+			expect(mock.commitCount).toBe(1);
+			expect((await issuance.readLineage(atomicScope4)).next).toBe(0);
+			expect(await issuance.readIssued(atomicScope4, 0)).toBeNull();
 		} finally {
 			await ahe.close();
 			await journal.close();

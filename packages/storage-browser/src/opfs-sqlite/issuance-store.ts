@@ -1667,6 +1667,21 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	};
 
 	const postponeIdlePublishFlush = (): void => {
+		if (pendingMarksHardDeadlineAt !== undefined && Date.now() >= pendingMarksHardDeadlineAt) {
+			// Hard deadline reached: keep any armed flush timer running (or arm an immediate
+			// flush if none is active) so sustained reads cannot postpone durability indefinitely.
+			if (
+				idlePublishFlushTimer === undefined &&
+				idlePublishTimerEligible &&
+				pendingPublishedMarks.size > 0 &&
+				!closed &&
+				!session.closed &&
+				idlePublishFlushPaused === 0
+			) {
+				scheduleIdlePublishFlush(10);
+			}
+			return;
+		}
 		if (idlePublishFlushTimer !== undefined) {
 			clearTimeout(idlePublishFlushTimer);
 			idlePublishFlushTimer = undefined;
@@ -2163,7 +2178,17 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	const prepareOrdinaryNativeSign = async (
 		rawScope: DurableIssueScope,
 		buildAndSign: DurableBuildAndSign
-	): Promise<Readonly<{ scope: DurableIssueScope; validated: DurableIssueCommit; publicCommit: DurableIssueCommit }>> => {
+	): Promise<
+		Readonly<{
+			scope: DurableIssueScope;
+			authorSequence: number;
+			vertexDigest: string;
+			epoch: number;
+			anchorDigest: string;
+			validated: DurableIssueCommit;
+			publicCommit: DurableIssueCommit;
+		}>
+	> => {
 		assertOpen();
 		assertDurableIssueScope(rawScope);
 		if (typeof buildAndSign !== "function") throw invalid("buildAndSign must be a function");
@@ -2194,8 +2219,19 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		) {
 			throw invalid("native issue candidate differs from admitted unsigned bytes");
 		}
+		const decodedPreimage = decodeCanonical(validated.envelope.canonicalPreimageBytes) as Record<string, unknown>;
+		const epoch = typeof decodedPreimage.epoch === "number" ? decodedPreimage.epoch : -1;
+		const anchorDigest = typeof decodedPreimage.anchor === "string" ? decodedPreimage.anchor : "";
+		let vertexDigest = "";
+		for (let i = 0; i < validated.envelope.digest.length; i++) {
+			vertexDigest += validated.envelope.digest[i]!.toString(16).padStart(2, "0");
+		}
 		return Object.freeze({
 			scope,
+			authorSequence: validated.authorSequence,
+			vertexDigest,
+			epoch,
+			anchorDigest,
 			validated,
 			publicCommit: cloneDurableIssueCommit(validated),
 		});
