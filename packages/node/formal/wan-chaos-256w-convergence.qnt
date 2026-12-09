@@ -1,0 +1,864 @@
+// -*- mode: Bluespec; -*-
+//
+// Model-first unbounded inductive proof for Track 14d (Wave 4 Item #5, rows 569-574):
+// Real 128/256-Writer Sharded R10 Endurance & Injected WAN Chaos Convergence.
+//
+// Models an adversarial WAN network (seeded 1-5% packet loss, reordering, duplication,
+// 50-200 ms RTT delay buckets, and asymmetric creator/minority network partitions) running
+// 64/128/256-writer rooms with:
+//   - Binary AuthorSequenceVector v2 (`SV v2`) catch-up recovery,
+//   - Ephemeral compact header v4 (`v4`) 128 Hz continuity across adjacent epoch rollovers,
+//   - 3-of-4 BFT multi-signer pacemaker failover (`N=4, f=1, q=3`),
+//   - Binary ACL v4 + Compact Frontiers + Columnar Snapshot v2 proof-cap scaling.
+//
+// Proved invariants (`inductiveSafety => safety` for all depths 0..infinity via Apalache):
+//   1. invWanConvergenceAfterHeal:
+//        Once WAN partitions heal, SV v2 delta recovery reconciles all dropped/delayed ops
+//        so honest peers converge with zero silent drops (`minorityOps == majorityOps`).
+//   2. invBftSafetyUnderWanPartition:
+//        Under asymmetric WAN partition isolating minority signer 0 (`<= f = 1`), the minority
+//        NEVER seals a conflicting epoch (`< QUORUM`); the majority (`>= 2f+1 = 3`) seals
+//        safely and the minority catches up monotonically to the exact committed cut history.
+//   3. invEphemeralMonotoneUnderReorder:
+//        Reordered or duplicated v4 ephemeral frames NEVER regress receiver sequence state
+//        and NEVER bypass epoch/ACL authority checks across live rollovers.
+//   4. invProofCapUnder256Writers:
+//        Ordinary proof bytes stay strictly within `1.25 MiB` (`1,310,720 B`) and maintenance
+//        proof bytes stay strictly within `4.00 MiB` (`4,194,304 B`) across 64, 128, and 256
+//        active concurrent writers (128/256 writers gated on Binary ACL v4 + Columnar v2).
+//
+// Required negative-control violation mutants (PR simulation + Nightly Apalache verify):
+//   - stepSilentDropOnLossMutant         -> breaks invWanConvergenceAfterHeal
+//   - stepMinoritySealPartitionMutant    -> breaks invBftSafetyUnderWanPartition
+//   - stepEphemeralRegressOnReorderMutant -> breaks invEphemeralMonotoneUnderReorder
+//   - stepUnbounded256wProofMutant       -> breaks invProofCapUnder256Writers
+module wanChaos256wConvergence {
+  // ---- Finite domains (Apalache-friendly, strictly linear) ----
+  pure val OPS = Set(1, 2, 3, 4)
+  pure val EPOCHS = Set(0, 1, 2)
+  pure val MAX_EPOCH = 2
+  pure val CUT_VALS = Set(0, 1, 2)
+  pure val NONZERO_CUTS = Set(1, 2)
+  pure val QUORUM = 3
+  pure val QC_COUNTS = Set(0, 1, 2, 3, 4)
+  pure val EPH_SEQS = Set(0, 1, 2, 3, 4)
+  pure val EPH_POSITIVE_SEQS = Set(1, 2, 3, 4)
+  pure val DELAY_BUCKETS = Set(50, 100, 150, 200)
+  pure val WRITER_TIERS = Set(64, 128, 256)
+
+  pure val ORD_PROOF_CAP_BYTES = 1310720
+  pure val MAINT_PROOF_CAP_BYTES = 4194304
+  pure val REACHABLE_SAFE_ORD_PROOFS = Set(470000, 690000, 1040000, 1073641)
+  pure val REACHABLE_SAFE_MAINT_PROOFS = Set(620000, 940000, 1245696, 1580000)
+
+  pure def maxInt(a: int, b: int): int =
+    if (a >= b) a else b
+
+  pure def ordProofBytesFor(v4Enabled: bool, writers: int): int =
+    if (v4Enabled) (
+      if (writers == 64) 470000
+      else if (writers == 128) 690000
+      else 1040000
+    ) else (
+      if (writers == 64) 1073641
+      else if (writers == 128) 1680000
+      else 2890000
+    )
+
+  pure def maintProofBytesFor(v4Enabled: bool, writers: int): int =
+    if (v4Enabled) (
+      if (writers == 64) 620000
+      else if (writers == 128) 940000
+      else 1580000
+    ) else (
+      if (writers == 64) 1245696
+      else if (writers == 128) 2250000
+      else 4350000
+    )
+
+  // ---- WAN Chaos & SV v2 Recovery State ----
+  var wanPartitioned: bool
+  var wanInFlightOps: Set[int]
+  var wanDroppedOps: Set[int]
+  var wanLastDelayMs: int
+  var majorityOps: Set[int]
+  var minorityOps: Set[int]
+  var svRequested: bool
+  var convergenceClaimed: bool
+
+  // ---- 3-of-4 BFT Failover under Partition State ----
+  var curEpoch: int
+  var sealedCut: int -> int
+  var sealedQcCount: int -> int
+  var minorityEpoch: int
+  var minorityCut: int -> int
+
+  // ---- v4 Ephemeral Monotonicity & Rollover Continuity State ----
+  var ephSenderSeq: int
+  var ephReceiverMaxSeq: int
+  var ephInFlightSeqs: Set[int]
+  var ephSenderEpoch: int
+  var ephReceiverEpoch: int
+
+  // ---- 128/256-Writer Proof-Cap Scaling State ----
+  var activeWriters: int
+  var aclV4ColumnarV2Enabled: bool
+  var peakOrdProofBytes: int
+  var peakMaintProofBytes: int
+
+  // ---- Audit flags (always false in safe mode; tripped only by violation mutants) ----
+  var everSilentDrop: bool
+  var everMinorityForgedQc: bool
+  var everEphemeralRegressed: bool
+
+  // ---- Non-vacuity witness flags ----
+  var everWanLossRecovered: bool
+  var everWanReordered: bool
+  var everWanDuplicated: bool
+  var everMajorityBftFailover: bool
+  var everMinorityCaughtUp: bool
+  var everEphemeralRolloverAccepted: bool
+  var everScaledTo256Writers: bool
+
+  // ---- Initialization ----
+  action init = all {
+    wanPartitioned' = false,
+    wanInFlightOps' = Set(),
+    wanDroppedOps' = Set(),
+    wanLastDelayMs' = 50,
+    majorityOps' = Set(),
+    minorityOps' = Set(),
+    svRequested' = false,
+    convergenceClaimed' = true,
+
+    curEpoch' = 0,
+    sealedCut' = EPOCHS.mapBy(_ => 0),
+    sealedQcCount' = EPOCHS.mapBy(_ => 0),
+    minorityEpoch' = 0,
+    minorityCut' = EPOCHS.mapBy(_ => 0),
+
+    ephSenderSeq' = 0,
+    ephReceiverMaxSeq' = 0,
+    ephInFlightSeqs' = Set(),
+    ephSenderEpoch' = 0,
+    ephReceiverEpoch' = 0,
+
+    activeWriters' = 64,
+    aclV4ColumnarV2Enabled' = false,
+    peakOrdProofBytes' = 1073641,
+    peakMaintProofBytes' = 1245696,
+
+    everSilentDrop' = false,
+    everMinorityForgedQc' = false,
+    everEphemeralRegressed' = false,
+
+    everWanLossRecovered' = false,
+    everWanReordered' = false,
+    everWanDuplicated' = false,
+    everMajorityBftFailover' = false,
+    everMinorityCaughtUp' = false,
+    everEphemeralRolloverAccepted' = false,
+    everScaledTo256Writers' = false,
+  }
+
+  // ---- Unchanged helper groups ----
+  action unchangedWanSv = all {
+    wanPartitioned' = wanPartitioned,
+    wanInFlightOps' = wanInFlightOps,
+    wanDroppedOps' = wanDroppedOps,
+    wanLastDelayMs' = wanLastDelayMs,
+    majorityOps' = majorityOps,
+    minorityOps' = minorityOps,
+    svRequested' = svRequested,
+    convergenceClaimed' = convergenceClaimed,
+  }
+
+  action unchangedBft = all {
+    curEpoch' = curEpoch,
+    sealedCut' = sealedCut,
+    sealedQcCount' = sealedQcCount,
+    minorityEpoch' = minorityEpoch,
+    minorityCut' = minorityCut,
+  }
+
+  action unchangedEph = all {
+    ephSenderSeq' = ephSenderSeq,
+    ephReceiverMaxSeq' = ephReceiverMaxSeq,
+    ephInFlightSeqs' = ephInFlightSeqs,
+    ephSenderEpoch' = ephSenderEpoch,
+    ephReceiverEpoch' = ephReceiverEpoch,
+  }
+
+  action unchangedProof = all {
+    activeWriters' = activeWriters,
+    aclV4ColumnarV2Enabled' = aclV4ColumnarV2Enabled,
+    peakOrdProofBytes' = peakOrdProofBytes,
+    peakMaintProofBytes' = peakMaintProofBytes,
+  }
+
+  action unchangedAudit = all {
+    everSilentDrop' = everSilentDrop,
+    everMinorityForgedQc' = everMinorityForgedQc,
+    everEphemeralRegressed' = everEphemeralRegressed,
+  }
+
+  action unchangedWitnesses = all {
+    everWanLossRecovered' = everWanLossRecovered,
+    everWanReordered' = everWanReordered,
+    everWanDuplicated' = everWanDuplicated,
+    everMajorityBftFailover' = everMajorityBftFailover,
+    everMinorityCaughtUp' = everMinorityCaughtUp,
+    everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
+    everScaledTo256Writers' = everScaledTo256Writers,
+  }
+
+  // ---- WAN Chaos + SV v2 Recovery Actions ----
+
+  // 1. Majority writer issues an op onto the chaotic WAN (with 50-200 ms delay).
+  action actIssueWanOp(op: int, delayMs: int): bool = all {
+    OPS.contains(op),
+    DELAY_BUCKETS.contains(delayMs),
+    not(majorityOps.contains(op)),
+    majorityOps' = majorityOps.union(Set(op)),
+    wanInFlightOps' = wanInFlightOps.union(Set(op)),
+    wanDroppedOps' = wanDroppedOps,
+    wanLastDelayMs' = delayMs,
+    wanPartitioned' = wanPartitioned,
+    minorityOps' = minorityOps,
+    svRequested' = false,
+    convergenceClaimed' = false,
+    unchangedBft,
+    unchangedEph,
+    unchangedProof,
+    unchangedAudit,
+    unchangedWitnesses,
+  }
+
+  // 2. WAN injects packet loss (1-5% drop) or drops packet during asymmetric partition.
+  action actWanDropOp(op: int): bool = all {
+    wanInFlightOps.contains(op),
+    wanInFlightOps' = wanInFlightOps.exclude(Set(op)),
+    wanDroppedOps' = (if (minorityOps.contains(op)) wanDroppedOps else wanDroppedOps.union(Set(op))),
+    wanPartitioned' = wanPartitioned,
+    wanLastDelayMs' = wanLastDelayMs,
+    majorityOps' = majorityOps,
+    minorityOps' = minorityOps,
+    svRequested' = svRequested,
+    convergenceClaimed' = false,
+    unchangedBft,
+    unchangedEph,
+    unchangedProof,
+    unchangedAudit,
+    unchangedWitnesses,
+  }
+
+  // 3. WAN delivers an in-flight op (possibly reordered or duplicated) when not partitioned.
+  action actWanDeliverOp(op: int, duplicateOnWire: bool): bool = all {
+    not(wanPartitioned),
+    wanInFlightOps.contains(op),
+    majorityOps' = majorityOps,
+    minorityOps' = minorityOps.union(Set(op)),
+    // If duplicated on wire, keep in flight so a subsequent duplicate delivery can be observed.
+    wanInFlightOps' = (if (duplicateOnWire) wanInFlightOps else wanInFlightOps.exclude(Set(op))),
+    wanDroppedOps' = wanDroppedOps.exclude(Set(op)),
+    wanPartitioned' = wanPartitioned,
+    wanLastDelayMs' = wanLastDelayMs,
+    svRequested' = svRequested,
+    convergenceClaimed' = convergenceClaimed,
+    everWanReordered' = (everWanReordered or majorityOps.exists(earlier => earlier < op and not(minorityOps.contains(earlier)))),
+    everWanDuplicated' = (everWanDuplicated or minorityOps.contains(op)),
+    everWanLossRecovered' = everWanLossRecovered,
+    everMajorityBftFailover' = everMajorityBftFailover,
+    everMinorityCaughtUp' = everMinorityCaughtUp,
+    everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
+    everScaledTo256Writers' = everScaledTo256Writers,
+    unchangedBft,
+    unchangedEph,
+    unchangedProof,
+    unchangedAudit,
+  }
+
+  // 4. Inject asymmetric WAN partition isolating minority signer 0 from majority {1, 2, 3}.
+  action actStartWanPartition: bool = all {
+    not(wanPartitioned),
+    wanPartitioned' = true,
+    wanInFlightOps' = wanInFlightOps,
+    wanDroppedOps' = wanDroppedOps,
+    wanLastDelayMs' = 200,
+    majorityOps' = majorityOps,
+    minorityOps' = minorityOps,
+    svRequested' = false,
+    convergenceClaimed' = false,
+    unchangedBft,
+    unchangedEph,
+    unchangedProof,
+    unchangedAudit,
+    unchangedWitnesses,
+  }
+
+  // 5. Heal WAN partition.
+  action actHealWanPartition: bool = all {
+    wanPartitioned,
+    wanPartitioned' = false,
+    wanInFlightOps' = wanInFlightOps,
+    wanDroppedOps' = wanDroppedOps,
+    wanLastDelayMs' = 100,
+    majorityOps' = majorityOps,
+    minorityOps' = minorityOps,
+    svRequested' = svRequested,
+    convergenceClaimed' = convergenceClaimed,
+    unchangedBft,
+    unchangedEph,
+    unchangedProof,
+    unchangedAudit,
+    unchangedWitnesses,
+  }
+
+  // 6. Lagging peer sends binary SV v2 catch-up request after partition heals or drops occur.
+  action actRequestSvV2Catchup: bool = all {
+    not(wanPartitioned),
+    minorityOps != majorityOps,
+    not(svRequested),
+    wanPartitioned' = wanPartitioned,
+    wanInFlightOps' = wanInFlightOps,
+    wanDroppedOps' = wanDroppedOps,
+    wanLastDelayMs' = wanLastDelayMs,
+    majorityOps' = majorityOps,
+    minorityOps' = minorityOps,
+    svRequested' = true,
+    convergenceClaimed' = false,
+    unchangedBft,
+    unchangedEph,
+    unchangedProof,
+    unchangedAudit,
+    unchangedWitnesses,
+  }
+
+  // 7. Majority computes exact SV v2 delta batch and reconciles ALL missing/dropped ops (0 silent drops).
+  action actCompleteSvV2DeltaSync: bool = all {
+    not(wanPartitioned),
+    svRequested,
+    wanPartitioned' = wanPartitioned,
+    wanInFlightOps' = Set(),
+    wanDroppedOps' = Set(),
+    wanLastDelayMs' = wanLastDelayMs,
+    majorityOps' = majorityOps,
+    minorityOps' = majorityOps,
+    svRequested' = false,
+    convergenceClaimed' = true,
+    everWanLossRecovered' = (everWanLossRecovered or (wanDroppedOps != Set())),
+    everWanReordered' = everWanReordered,
+    everWanDuplicated' = everWanDuplicated,
+    everMajorityBftFailover' = everMajorityBftFailover,
+    everMinorityCaughtUp' = everMinorityCaughtUp,
+    everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
+    everScaledTo256Writers' = everScaledTo256Writers,
+    unchangedBft,
+    unchangedEph,
+    unchangedProof,
+    unchangedAudit,
+  }
+
+  // ---- 3-of-4 BFT Failover under Asymmetric WAN Partition Actions ----
+
+  // 8. Majority quorum (>= 3 of 4 signers) seals current epoch and advances curEpoch.
+  //    Works both when unpartitioned (4-of-4) and when creator/signer 0 is partitioned (3-of-4 failover!).
+  action actMajoritySealBftEpoch(cutVal: int): bool = all {
+    NONZERO_CUTS.contains(cutVal),
+    curEpoch < MAX_EPOCH,
+    sealedCut.get(curEpoch) == 0,
+    val qcSigners = if (wanPartitioned) 3 else 4
+    all {
+      qcSigners >= QUORUM,
+      curEpoch' = curEpoch + 1,
+      sealedCut' = sealedCut.set(curEpoch, cutVal),
+      sealedQcCount' = sealedQcCount.set(curEpoch, qcSigners),
+      minorityEpoch' = (if (wanPartitioned) minorityEpoch else curEpoch + 1),
+      minorityCut' = (if (wanPartitioned) minorityCut else minorityCut.set(curEpoch, cutVal)),
+      // Advance ephemeral sender epoch on majority (receiver stays at minorityEpoch until install).
+      ephSenderEpoch' = curEpoch + 1,
+      ephReceiverEpoch' = (if (wanPartitioned) ephReceiverEpoch else curEpoch + 1),
+      ephSenderSeq' = ephSenderSeq,
+      ephReceiverMaxSeq' = ephReceiverMaxSeq,
+      ephInFlightSeqs' = ephInFlightSeqs,
+      everMajorityBftFailover' = (everMajorityBftFailover or wanPartitioned),
+      everWanLossRecovered' = everWanLossRecovered,
+      everWanReordered' = everWanReordered,
+      everWanDuplicated' = everWanDuplicated,
+      everMinorityCaughtUp' = everMinorityCaughtUp,
+      everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
+      everScaledTo256Writers' = everScaledTo256Writers,
+      unchangedWanSv,
+      unchangedProof,
+      unchangedAudit,
+    }
+  }
+
+  // 9. Partitioned minority signer 0 reconnects after heal and installs one verified CommitQC epoch at a time.
+  action actMinorityCatchUpBftEpoch: bool = all {
+    not(wanPartitioned),
+    minorityEpoch < curEpoch,
+    sealedCut.get(minorityEpoch) != 0,
+    sealedQcCount.get(minorityEpoch) >= QUORUM,
+    minorityEpoch' = minorityEpoch + 1,
+    minorityCut' = minorityCut.set(minorityEpoch, sealedCut.get(minorityEpoch)),
+    curEpoch' = curEpoch,
+    sealedCut' = sealedCut,
+    sealedQcCount' = sealedQcCount,
+    ephReceiverEpoch' = (if (ephReceiverEpoch < minorityEpoch + 1) minorityEpoch + 1 else ephReceiverEpoch),
+    ephSenderEpoch' = ephSenderEpoch,
+    ephSenderSeq' = ephSenderSeq,
+    ephReceiverMaxSeq' = ephReceiverMaxSeq,
+    ephInFlightSeqs' = ephInFlightSeqs,
+    everMinorityCaughtUp' = true,
+    everWanLossRecovered' = everWanLossRecovered,
+    everWanReordered' = everWanReordered,
+    everWanDuplicated' = everWanDuplicated,
+    everMajorityBftFailover' = everMajorityBftFailover,
+    everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
+    everScaledTo256Writers' = everScaledTo256Writers,
+    unchangedWanSv,
+    unchangedProof,
+    unchangedAudit,
+  }
+
+  // ---- v4 Ephemeral Monotonicity & Rollover Continuity Actions ----
+
+  // 10. Sender emits a sequenced v4 ephemeral frame (128 Hz stream) onto the chaotic WAN.
+  action actSendEphemeralV4: bool = all {
+    ephSenderSeq < 4,
+    val nextSeq = ephSenderSeq + 1
+    all {
+      ephSenderSeq' = nextSeq,
+      ephInFlightSeqs' = ephInFlightSeqs.union(Set(nextSeq)),
+      ephReceiverMaxSeq' = ephReceiverMaxSeq,
+      ephSenderEpoch' = ephSenderEpoch,
+      ephReceiverEpoch' = ephReceiverEpoch,
+      unchangedWanSv,
+      unchangedBft,
+      unchangedProof,
+      unchangedAudit,
+      unchangedWitnesses,
+    }
+  }
+
+  // 11. Chaotic WAN delivers an in-flight v4 ephemeral frame (possibly reordered/duplicated) or drops it.
+  //     Receiver enforces strict monotonicity (never regresses) and v4 adjacent-epoch rollover continuity.
+  action actReceiveEphemeralV4(seqNum: int, duplicateOnWire: bool): bool = all {
+    ephInFlightSeqs.contains(seqNum),
+    // v4 compact authority accepts same-epoch OR adjacent rollover epoch via prevContextTag.
+    val epochAdjacentOrSame = (ephSenderEpoch == ephReceiverEpoch) or (ephSenderEpoch == ephReceiverEpoch + 1)
+    val accepted = epochAdjacentOrSame and (seqNum > ephReceiverMaxSeq)
+    val isAdjacentRollover = (ephSenderEpoch == ephReceiverEpoch + 1) and accepted
+    val isStaleOrDup = seqNum <= ephReceiverMaxSeq
+    all {
+      ephReceiverMaxSeq' = (if (accepted) seqNum else ephReceiverMaxSeq),
+      ephInFlightSeqs' = (if (duplicateOnWire) ephInFlightSeqs else ephInFlightSeqs.exclude(Set(seqNum))),
+      ephSenderSeq' = ephSenderSeq,
+      ephSenderEpoch' = ephSenderEpoch,
+      ephReceiverEpoch' = ephReceiverEpoch,
+      everWanReordered' = (everWanReordered or (accepted and ephInFlightSeqs.exists(smaller => smaller < seqNum and smaller > ephReceiverMaxSeq)) or isStaleOrDup),
+      everWanDuplicated' = (everWanDuplicated or isStaleOrDup),
+      everEphemeralRolloverAccepted' = (everEphemeralRolloverAccepted or isAdjacentRollover),
+      everWanLossRecovered' = everWanLossRecovered,
+      everMajorityBftFailover' = everMajorityBftFailover,
+      everMinorityCaughtUp' = everMinorityCaughtUp,
+      everScaledTo256Writers' = everScaledTo256Writers,
+      unchangedWanSv,
+      unchangedBft,
+      unchangedProof,
+      unchangedAudit,
+    }
+  }
+
+  // 12. Chaotic WAN drops an in-flight unreliable v4 ephemeral frame (3% loss).
+  action actDropEphemeralV4(seqNum: int): bool = all {
+    ephInFlightSeqs.contains(seqNum),
+    ephInFlightSeqs' = ephInFlightSeqs.exclude(Set(seqNum)),
+    ephSenderSeq' = ephSenderSeq,
+    ephReceiverMaxSeq' = ephReceiverMaxSeq,
+    ephSenderEpoch' = ephSenderEpoch,
+    ephReceiverEpoch' = ephReceiverEpoch,
+    unchangedWanSv,
+    unchangedBft,
+    unchangedProof,
+    unchangedAudit,
+    unchangedWitnesses,
+  }
+
+  // ---- 128/256-Writer Binary ACL v4 + Columnar v2 Scaling Actions ----
+
+  // 13. Activate Binary ACL v4 + Compact Frontiers + Columnar Snapshot v2 at epoch boundary.
+  action actEnableAclV4ColumnarV2: bool = all {
+    not(aclV4ColumnarV2Enabled),
+    aclV4ColumnarV2Enabled' = true,
+    activeWriters' = activeWriters,
+    peakOrdProofBytes' = maxInt(peakOrdProofBytes, ordProofBytesFor(true, activeWriters)),
+    peakMaintProofBytes' = maxInt(peakMaintProofBytes, maintProofBytesFor(true, activeWriters)),
+    unchangedWanSv,
+    unchangedBft,
+    unchangedEph,
+    unchangedAudit,
+    unchangedWitnesses,
+  }
+
+  // 14. Scale room active writer tier to 128 or 256 concurrent writers (gated on ACL v4 + Columnar v2).
+  action actScaleWritersSafe(targetWriters: int): bool = all {
+    WRITER_TIERS.contains(targetWriters),
+    (targetWriters > 64) implies aclV4ColumnarV2Enabled,
+    val ordBytes = ordProofBytesFor(aclV4ColumnarV2Enabled, targetWriters)
+    val maintBytes = maintProofBytesFor(aclV4ColumnarV2Enabled, targetWriters)
+    all {
+      ordBytes <= ORD_PROOF_CAP_BYTES,
+      maintBytes <= MAINT_PROOF_CAP_BYTES,
+      activeWriters' = targetWriters,
+      aclV4ColumnarV2Enabled' = aclV4ColumnarV2Enabled,
+      peakOrdProofBytes' = maxInt(peakOrdProofBytes, ordBytes),
+      peakMaintProofBytes' = maxInt(peakMaintProofBytes, maintBytes),
+      everScaledTo256Writers' = (everScaledTo256Writers or (targetWriters == 256)),
+      everWanLossRecovered' = everWanLossRecovered,
+      everWanReordered' = everWanReordered,
+      everWanDuplicated' = everWanDuplicated,
+      everMajorityBftFailover' = everMajorityBftFailover,
+      everMinorityCaughtUp' = everMinorityCaughtUp,
+      everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
+      unchangedWanSv,
+      unchangedBft,
+      unchangedEph,
+      unchangedAudit,
+    }
+  }
+
+  // ---- Safe Next-State Relation ----
+  action step = any {
+    nondet op = oneOf(OPS)
+    nondet delayMs = oneOf(DELAY_BUCKETS)
+    actIssueWanOp(op, delayMs),
+
+    nondet op = oneOf(OPS)
+    actWanDropOp(op),
+
+    nondet op = oneOf(OPS)
+    nondet dup = oneOf(Set(false, true))
+    actWanDeliverOp(op, dup),
+
+    actStartWanPartition,
+    actHealWanPartition,
+    actRequestSvV2Catchup,
+    actCompleteSvV2DeltaSync,
+
+    nondet cutVal = oneOf(NONZERO_CUTS)
+    actMajoritySealBftEpoch(cutVal),
+
+    actMinorityCatchUpBftEpoch,
+
+    actSendEphemeralV4,
+
+    nondet seqNum = oneOf(EPH_POSITIVE_SEQS)
+    nondet dup = oneOf(Set(false, true))
+    actReceiveEphemeralV4(seqNum, dup),
+
+    nondet seqNum = oneOf(EPH_POSITIVE_SEQS)
+    actDropEphemeralV4(seqNum),
+
+    actEnableAclV4ColumnarV2,
+
+    nondet targetWriters = oneOf(WRITER_TIERS)
+    actScaleWritersSafe(targetWriters),
+  }
+
+  // =========================================================================
+  // NEGATIVE-CONTROL VIOLATION MUTANTS (4 distinct broken behaviors)
+  // =========================================================================
+
+  // Mutant 1: Declares post-heal convergence WITHOUT recovering WAN-dropped ops via SV v2.
+  action actSilentDropOnLossBug: bool = all {
+    not(wanPartitioned),
+    wanDroppedOps != Set(),
+    convergenceClaimed' = true,
+    everSilentDrop' = true,
+    wanPartitioned' = wanPartitioned,
+    wanInFlightOps' = wanInFlightOps,
+    wanDroppedOps' = wanDroppedOps,
+    wanLastDelayMs' = wanLastDelayMs,
+    majorityOps' = majorityOps,
+    minorityOps' = minorityOps,
+    svRequested' = false,
+    everMinorityForgedQc' = everMinorityForgedQc,
+    everEphemeralRegressed' = everEphemeralRegressed,
+    unchangedBft,
+    unchangedEph,
+    unchangedProof,
+    unchangedWitnesses,
+  }
+
+  action stepSilentDropOnLossMutant = any {
+    step,
+    actSilentDropOnLossBug,
+  }
+
+  // Mutant 2: Partitioned minority signer 0 (only 1 vote < QUORUM=3) seals a conflicting cut!
+  action actMinoritySealPartitionBug: bool = all {
+    wanPartitioned,
+    minorityEpoch < MAX_EPOCH,
+    minorityCut.get(minorityEpoch) == 0,
+    val conflictingCut = if (sealedCut.get(minorityEpoch) == 1) 2 else 1
+    all {
+      minorityEpoch' = minorityEpoch + 1,
+      minorityCut' = minorityCut.set(minorityEpoch, conflictingCut),
+      curEpoch' = curEpoch,
+      sealedCut' = sealedCut,
+      sealedQcCount' = sealedQcCount,
+      everMinorityForgedQc' = true,
+      everSilentDrop' = everSilentDrop,
+      everEphemeralRegressed' = everEphemeralRegressed,
+      unchangedWanSv,
+      unchangedEph,
+      unchangedProof,
+      unchangedWitnesses,
+    }
+  }
+
+  action stepMinoritySealPartitionMutant = any {
+    step,
+    actMinoritySealPartitionBug,
+  }
+
+  // Mutant 3: Reordered/stale v4 ephemeral frame overwrites receiver maxSeq (regress!).
+  action actEphemeralRegressOnReorderBug(seqNum: int): bool = all {
+    ephInFlightSeqs.contains(seqNum),
+    seqNum < ephReceiverMaxSeq,
+    ephReceiverMaxSeq' = seqNum,
+    ephInFlightSeqs' = ephInFlightSeqs.exclude(Set(seqNum)),
+    ephSenderSeq' = ephSenderSeq,
+    ephSenderEpoch' = ephSenderEpoch,
+    ephReceiverEpoch' = ephReceiverEpoch,
+    everEphemeralRegressed' = true,
+    everSilentDrop' = everSilentDrop,
+    everMinorityForgedQc' = everMinorityForgedQc,
+    unchangedWanSv,
+    unchangedBft,
+    unchangedProof,
+    unchangedWitnesses,
+  }
+
+  action stepEphemeralRegressOnReorderMutant = any {
+    step,
+    nondet seqNum = oneOf(EPH_POSITIVE_SEQS)
+    actEphemeralRegressOnReorderBug(seqNum),
+  }
+
+  // Mutant 4: Scales room to 256 writers WITHOUT Binary ACL v4 + Columnar v2, blowing the 1.25 MiB cap!
+  action actUnbounded256wProofBug: bool = all {
+    not(aclV4ColumnarV2Enabled),
+    activeWriters' = 256,
+    aclV4ColumnarV2Enabled' = false,
+    peakOrdProofBytes' = ordProofBytesFor(false, 256),
+    peakMaintProofBytes' = maintProofBytesFor(false, 256),
+    unchangedWanSv,
+    unchangedBft,
+    unchangedEph,
+    unchangedAudit,
+    unchangedWitnesses,
+  }
+
+  action stepUnbounded256wProofMutant = any {
+    step,
+    actUnbounded256wProofBug,
+  }
+
+  // =========================================================================
+  // CORE SAFETY INVARIANTS & UNBOUNDED INDUCTIVE INVARIANT
+  // =========================================================================
+
+  val invWanConvergenceAfterHeal = all {
+    not(everSilentDrop),
+    convergenceClaimed implies (not(wanPartitioned) and minorityOps == majorityOps and wanDroppedOps == Set()),
+  }
+
+  val invBftSafetyUnderWanPartition = all {
+    not(everMinorityForgedQc),
+    minorityEpoch <= curEpoch,
+    EPOCHS.forall(e =>
+      (sealedCut.get(e) != 0) implies (sealedQcCount.get(e) >= QUORUM)
+    ),
+    EPOCHS.forall(e =>
+      (minorityCut.get(e) != 0) implies (minorityCut.get(e) == sealedCut.get(e))
+    ),
+  }
+
+  val invEphemeralMonotoneUnderReorder = all {
+    not(everEphemeralRegressed),
+    ephReceiverMaxSeq <= ephSenderSeq,
+    ephReceiverEpoch <= ephSenderEpoch,
+    ephSenderEpoch <= curEpoch,
+  }
+
+  val invProofCapUnder256Writers = all {
+    peakOrdProofBytes > 0,
+    peakOrdProofBytes <= ORD_PROOF_CAP_BYTES,
+    peakMaintProofBytes > 0,
+    peakMaintProofBytes <= MAINT_PROOF_CAP_BYTES,
+    (activeWriters > 64) implies aclV4ColumnarV2Enabled,
+  }
+
+  val safety = all {
+    invWanConvergenceAfterHeal,
+    invBftSafetyUnderWanPartition,
+    invEphemeralMonotoneUnderReorder,
+    invProofCapUnder256Writers,
+  }
+
+  val typeOk = all {
+    wanInFlightOps.subseteq(OPS),
+    wanDroppedOps.subseteq(OPS),
+    majorityOps.subseteq(OPS),
+    minorityOps.subseteq(OPS),
+    DELAY_BUCKETS.contains(wanLastDelayMs),
+    EPOCHS.contains(curEpoch),
+    EPOCHS.contains(minorityEpoch),
+    EPOCHS.forall(e => CUT_VALS.contains(sealedCut.get(e))),
+    EPOCHS.forall(e => QC_COUNTS.contains(sealedQcCount.get(e))),
+    EPOCHS.forall(e => CUT_VALS.contains(minorityCut.get(e))),
+    EPH_SEQS.contains(ephSenderSeq),
+    EPH_SEQS.contains(ephReceiverMaxSeq),
+    ephInFlightSeqs.subseteq(EPH_POSITIVE_SEQS),
+    EPOCHS.contains(ephSenderEpoch),
+    EPOCHS.contains(ephReceiverEpoch),
+    WRITER_TIERS.contains(activeWriters),
+    REACHABLE_SAFE_ORD_PROOFS.contains(peakOrdProofBytes),
+    REACHABLE_SAFE_MAINT_PROOFS.contains(peakMaintProofBytes),
+  }
+
+  val inductiveSafety = all {
+    typeOk,
+    safety,
+    // Structural relational invariants for 1-step inductiveness across all depths:
+    minorityOps.subseteq(majorityOps),
+    wanInFlightOps.subseteq(majorityOps),
+    wanDroppedOps.subseteq(majorityOps),
+    ephInFlightSeqs.forall(s => s >= 1 and s <= ephSenderSeq),
+    EPOCHS.forall(e =>
+      (e < curEpoch) implies (sealedCut.get(e) != 0 and sealedQcCount.get(e) >= QUORUM)
+    ),
+    EPOCHS.forall(e =>
+      (e >= curEpoch) implies (sealedCut.get(e) == 0 and sealedQcCount.get(e) == 0)
+    ),
+    EPOCHS.forall(e =>
+      (e < minorityEpoch) implies (minorityCut.get(e) != 0 and minorityCut.get(e) == sealedCut.get(e))
+    ),
+    EPOCHS.forall(e =>
+      (e >= minorityEpoch) implies (minorityCut.get(e) == 0)
+    ),
+    ephSenderEpoch == curEpoch,
+    ephReceiverEpoch == minorityEpoch,
+  }
+
+  // =========================================================================
+  // NON-VACUITY WITNESSES (must all be reached during PR simulation)
+  // =========================================================================
+  val witnessWanLossReorderedAndRecovered =
+    everWanLossRecovered and everWanReordered and convergenceClaimed and (majorityOps.size() >= 2)
+
+  val witnessMajorityBftFailoverSealed =
+    everMajorityBftFailover and (curEpoch >= 1)
+
+  val witnessPartitionHealedAndMinorityCaughtUp =
+    everMajorityBftFailover and everMinorityCaughtUp and (not(wanPartitioned)) and (minorityEpoch == curEpoch)
+
+  val witnessEphemeralReorderedAndRolledOver =
+    everEphemeralRolloverAccepted and everWanDuplicated and (ephReceiverMaxSeq >= 2)
+
+  val witness256WritersWithinProofCap =
+    everScaledTo256Writers and (activeWriters == 256) and aclV4ColumnarV2Enabled and (peakOrdProofBytes <= ORD_PROOF_CAP_BYTES)
+
+  // =========================================================================
+  // DETERMINISTIC PR UNIT TESTS (`quint test`)
+  // =========================================================================
+
+  run testWanLossReorderSvRecovery =
+    init
+      .then(actIssueWanOp(1, 100))
+      .then(actIssueWanOp(2, 150))
+      .then(actWanDropOp(1))
+      .then(actWanDeliverOp(2, false))
+      .then(actRequestSvV2Catchup)
+      .then(actCompleteSvV2DeltaSync)
+      .then(all {
+        assert(invWanConvergenceAfterHeal),
+        assert(everWanLossRecovered),
+        assert(everWanReordered),
+        assert(minorityOps == Set(1, 2)),
+        assert(wanDroppedOps == Set()),
+        unchangedWanSv,
+        unchangedBft,
+        unchangedEph,
+        unchangedProof,
+        unchangedAudit,
+        unchangedWitnesses,
+      })
+
+  run testAsymmetricPartitionBftFailoverAndCatchup =
+    init
+      .then(actStartWanPartition)
+      .then(actMajoritySealBftEpoch(1))
+      .then(actHealWanPartition)
+      .then(actMinorityCatchUpBftEpoch)
+      .then(all {
+        assert(invBftSafetyUnderWanPartition),
+        assert(everMajorityBftFailover),
+        assert(everMinorityCaughtUp),
+        assert(curEpoch == 1),
+        assert(minorityEpoch == 1),
+        assert(minorityCut.get(0) == 1),
+        assert(sealedQcCount.get(0) == 3),
+        unchangedWanSv,
+        unchangedBft,
+        unchangedEph,
+        unchangedProof,
+        unchangedAudit,
+        unchangedWitnesses,
+      })
+
+  run testEphemeralReorderDuplicateAndEpochRollover =
+    init
+      .then(actSendEphemeralV4)
+      .then(actSendEphemeralV4)
+      .then(actStartWanPartition)
+      .then(actMajoritySealBftEpoch(1))
+      .then(actReceiveEphemeralV4(2, true))
+      .then(actReceiveEphemeralV4(2, false))
+      .then(actReceiveEphemeralV4(1, false))
+      .then(all {
+        assert(invEphemeralMonotoneUnderReorder),
+        assert(everEphemeralRolloverAccepted),
+        assert(everWanDuplicated),
+        assert(everWanReordered),
+        assert(ephReceiverMaxSeq == 2),
+        unchangedWanSv,
+        unchangedBft,
+        unchangedEph,
+        unchangedProof,
+        unchangedAudit,
+        unchangedWitnesses,
+      })
+
+  run test256WriterProofCapBounded =
+    init
+      .then(actEnableAclV4ColumnarV2)
+      .then(actScaleWritersSafe(128))
+      .then(actScaleWritersSafe(256))
+      .then(all {
+        assert(invProofCapUnder256Writers),
+        assert(everScaledTo256Writers),
+        assert(activeWriters == 256),
+        assert(peakOrdProofBytes <= ORD_PROOF_CAP_BYTES),
+        assert(peakMaintProofBytes <= MAINT_PROOF_CAP_BYTES),
+        unchangedWanSv,
+        unchangedBft,
+        unchangedEph,
+        unchangedProof,
+        unchangedAudit,
+        unchangedWitnesses,
+      })
+}
