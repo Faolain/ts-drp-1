@@ -1674,7 +1674,19 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		appendInTx: (db, input) => {
 			const blocked = unavailable();
 			if (blocked !== undefined) throw new Error(`LIVE_JOURNAL_APPEND_FAILED:${blocked.kind}`);
-			const res = appendLocalBatchInTx(db, input);
+			const captured = captureLocalBatchJournalAppendInput({
+				scope: input.scope,
+				rows: input.rows,
+				...(input.expectedNativeImage === undefined ? {} : { expectedNativeImage: input.expectedNativeImage }),
+			});
+			if (!captured.ok) throw new Error(`LIVE_JOURNAL_APPEND_FAILED:${captured.kind}`);
+			const res = appendLocalBatchInTx(db, {
+				scope: captured.value.scope,
+				rows: captured.value.rows,
+				...(captured.value.expectedNativeImage === undefined
+					? {}
+					: { expectedNativeImage: captured.value.expectedNativeImage }),
+			});
 			if (!res.ok) throw new Error(`LIVE_JOURNAL_APPEND_FAILED:${res.kind}`);
 			return Object.freeze({
 				journalRows: res.journalRows,
