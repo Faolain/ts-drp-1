@@ -1065,23 +1065,34 @@ export async function verifyArchiveAvailabilityReceiptBatch(
 	}
 
 	// Phase 2: Coarse single-call strict batch Ed25519 verification with mandatory per-signature fallback.
+	// Preserve exact parity with `verifyArchiveAvailabilityReceipt` when WebCrypto SubtleCrypto is unavailable.
 	if (batchItems.length > 0) {
-		const batchRes = await verifyArchiveSignatureBatchStrict(batchItems, options);
-		const failedSet = new Set(batchRes.failedIndices);
-		for (let b = 0; b < batchItems.length; b++) {
-			const origIdx = pendingSigIndices[b]!;
-			if (failedSet.has(b)) {
-				results[origIdx] = Object.freeze({
+		if (globalThis.crypto?.subtle === undefined) {
+			for (let b = 0; b < batchItems.length; b++) {
+				results[pendingSigIndices[b]!] = Object.freeze({
 					ok: false,
 					code: "RECEIPT_INVALID_SIGNATURE",
-					detail: "Ed25519 signature verification failed",
+					detail: "Ed25519 signature verification threw",
 				});
-			} else {
-				results[origIdx] = Object.freeze({
-					ok: true,
-					receipt: pendingReceipts[b]!,
-					settlementProfile: pendingProfiles[b]!,
-				});
+			}
+		} else {
+			const batchRes = await verifyArchiveSignatureBatchStrict(batchItems, options);
+			const failedSet = new Set(batchRes.failedIndices);
+			for (let b = 0; b < batchItems.length; b++) {
+				const origIdx = pendingSigIndices[b]!;
+				if (failedSet.has(b)) {
+					results[origIdx] = Object.freeze({
+						ok: false,
+						code: "RECEIPT_INVALID_SIGNATURE",
+						detail: "Ed25519 signature verification failed",
+					});
+				} else {
+					results[origIdx] = Object.freeze({
+						ok: true,
+						receipt: pendingReceipts[b]!,
+						settlementProfile: pendingProfiles[b]!,
+					});
+				}
 			}
 		}
 	}

@@ -24,6 +24,7 @@ import {
 	generateArchiveMirrorKeyPair,
 	inflateRawBoundedPure,
 	isWasmAcceleratorAvailable,
+	packColumnarArchiveSegmentWasm,
 	signArchiveAvailabilityReceipt,
 	verifyArchiveAvailabilityReceipt,
 	verifyArchiveAvailabilityReceiptBatch,
@@ -287,6 +288,22 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 
 		for (const sc of scenarios) {
 			const { records } = makeVertexRecords(sc);
+			const directWasm = packColumnarArchiveSegmentWasm({
+				objectId: sc.objectId,
+				epoch: sc.epoch,
+				startOrdinal: 0,
+				records,
+				maxDecompressedBytes: limits.maxSegmentBytes,
+				encObjectId: encodeCanonical(sc.objectId),
+				encEpoch: encodeCanonical(sc.epoch),
+			});
+			// Prove supported fixtures genuinely execute the WASM packer (while Float64 falls back transparently).
+			if (sc.withFloat64 === true) {
+				expect(directWasm, sc.name).toBeNull();
+			} else {
+				expect(directWasm, sc.name).not.toBeNull();
+			}
+
 			const pure = encodeColumnarArchiveSegmentChunks({
 				objectId: sc.objectId,
 				epoch: sc.epoch,
@@ -305,6 +322,10 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			expect(wasm.uncompressedContentBytes).toBe(pure.uncompressedContentBytes);
 			expect(compareBytes(wasm.contentChunk, pure.contentChunk)).toBe(0);
 			expect(compareBytes(wasm.signatureChunk, pure.signatureChunk)).toBe(0);
+			if (directWasm !== null) {
+				expect(compareBytes(directWasm.contentChunk, pure.contentChunk)).toBe(0);
+				expect(compareBytes(directWasm.signatureChunk, pure.signatureChunk)).toBe(0);
+			}
 
 			// Full round-trip decode matches original records bit-for-bit
 			const decoded = decodeColumnarArchiveSegmentChunks({
@@ -683,5 +704,20 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			}
 		}
 		expect(batchReceipts[17]!.ok).toBe(false);
+
+		// Codex P2 parity: when WebCrypto SubtleCrypto is unavailable, batch and single receipt verifiers both fail closed
+		const origCrypto = globalThis.crypto;
+		Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true, writable: true });
+		try {
+			const singleNoSubtle = await verifyArchiveAvailabilityReceipt(inputs[0]!);
+			const batchNoSubtle = await verifyArchiveAvailabilityReceiptBatch([inputs[0]!]);
+			expect(singleNoSubtle.ok).toBe(false);
+			expect(batchNoSubtle[0]!.ok).toBe(false);
+			if (!singleNoSubtle.ok && !batchNoSubtle[0]!.ok) {
+				expect(batchNoSubtle[0]!.code).toBe(singleNoSubtle.code);
+			}
+		} finally {
+			Object.defineProperty(globalThis, "crypto", { value: origCrypto, configurable: true, writable: true });
+		}
 	});
 });

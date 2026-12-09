@@ -555,11 +555,12 @@ export function packColumnarSegmentWasm(
     rBuf = prePtr;
     rEnd = preLen;
     rPos = 0;
-    rItems = 0;
 
     if (preLen < 2 || load<u8>(prePtr) != 0x08) return PACK_ERR_FALLBACK_TO_TS;
     const fieldCount: u8 = load<u8>(prePtr + 1);
     if (fieldCount != 10 && fieldCount != 11) return PACK_ERR_FALLBACK_TO_TS;
+    // Account for enclosing vertex object + keys + scalar fields before validating nested operation/settlement.
+    rItems = 1 + (<i32>fieldCount) * 4;
     rPos = 2;
 
     // kind + "drp-vertex" + epoch key
@@ -664,6 +665,8 @@ export function packColumnarSegmentWasm(
     if (!readCanonicalVarUint()) return PACK_ERR_FALLBACK_TO_TS;
     const depCount: i32 = <i32>rLastU64;
     if (depCount < 1 || totalDepRefs + depCount > MAX_TOTAL_DEPS) return PACK_ERR_FALLBACK_TO_TS;
+    if (depCount * 2 > MAX_CANONICAL_ITEMS - rItems) return PACK_ERR_FALLBACK_TO_TS;
+    rItems += depCount * 2;
     if (depCount * 66 > rEnd - rPos) return PACK_ERR_FALLBACK_TO_TS;
 
     let prevDepHexPtr: usize = 0;

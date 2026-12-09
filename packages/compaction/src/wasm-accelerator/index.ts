@@ -179,9 +179,10 @@ export function deflateRawWasm(
 
 	const storedMaxSize = len + Math.max(1, Math.ceil(len / 65535)) * 5;
 	const outCap = storedMaxSize + 16;
-	const alignedInLen = (len + 7) & ~7;
+	const alignedInLen = Math.ceil(len / 8) * 8;
 	const needed = alignedInLen + outCap;
 	const maxSlab = maxInputBytes + maxInputBytes + Math.ceil(maxInputBytes / 65535) * 5 + 128;
+	if (needed > Math.min(maxSlab, MAX_WASM_COLUMNAR_SLAB_BYTES)) return pureFallback(input);
 
 	const base = wasm.ensureScratchBytes(needed, Math.min(maxSlab, MAX_WASM_COLUMNAR_SLAB_BYTES));
 	if (base === 0) return pureFallback(input);
@@ -320,14 +321,16 @@ export function packColumnarArchiveSegmentWasm(input: Readonly<{
 			return null;
 		}
 		totalPreimageBytes += rec.exactCanonicalPreimageBytes.byteLength;
+		if (totalPreimageBytes > MAX_WASM_COLUMNAR_SLAB_BYTES) return null;
 	}
 
+	if (maxDecompressedBytes > MAX_WASM_COLUMNAR_SLAB_BYTES) return null;
 	const objectIdUtf8 = TEXT_ENCODER.encode(objectId);
 	const metaBytes = 64;
-	const headerBlobBytes = (objectIdUtf8.byteLength + encEpoch.byteLength + encObjectId.byteLength + 15) & ~7;
-	const recTableBytes = (count * 40 + 7) & ~7;
-	const alignedPreimages = (totalPreimageBytes + 7) & ~7;
-	const alignedBody = (maxDecompressedBytes + 7) & ~7;
+	const headerBlobBytes = Math.ceil((objectIdUtf8.byteLength + encEpoch.byteLength + encObjectId.byteLength + 8) / 8) * 8;
+	const recTableBytes = Math.ceil((count * 40) / 8) * 8;
+	const alignedPreimages = Math.ceil(totalPreimageBytes / 8) * 8;
+	const alignedBody = Math.ceil(maxDecompressedBytes / 8) * 8;
 	const outCap = maxDecompressedBytes + Math.max(1, Math.ceil(maxDecompressedBytes / 65535)) * 5 + 64;
 	const totalNeeded = metaBytes + headerBlobBytes + recTableBytes + alignedPreimages + alignedBody + outCap;
 
@@ -721,10 +724,11 @@ function runWasmBatchChunk(
 			return false;
 		}
 		totalMsgBytes += item.message.byteLength;
+		if (totalMsgBytes > MAX_WASM_COLUMNAR_SLAB_BYTES) return false;
 	}
 
-	const entriesBytes = (chunkLen * 120 + 15) & ~15;
-	const msgsBytes = (totalMsgBytes + 15) & ~15;
+	const entriesBytes = Math.ceil((chunkLen * 120) / 16) * 16;
+	const msgsBytes = Math.ceil(totalMsgBytes / 16) * 16;
 	// workPtr needs: count*160 (R) + count*160 (A) + count*32 (c_j) + count*36 (rDigits) + (count+1)*68 (aDigits)
 	const workBytes = chunkLen * 456 + 256;
 	const totalNeeded = entriesBytes + msgsBytes + workBytes;
