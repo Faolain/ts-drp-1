@@ -1408,6 +1408,43 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			);
 			expect(pendingRow?.pending_unsigned instanceof Uint8Array).toBe(true);
 
+			// Mismatched journal scope/anchor vs signed preimage MUST throw before writing either record!
+			const atomicScope4 = { objectId: mat.objectId, author: "author-atomic-mismatch" };
+			mock.resetCommitCount();
+			await expect(
+				coordinator.transactIssueAndJournalAtomic({
+					scope: atomicScope4,
+					buildAndSign: async (
+						seq: number,
+						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+					) => {
+						const built = buildForScope(atomicScope4, seq, "atomic-mismatch", mat.anchorDigest, 0);
+						const sig = nativeSign
+							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+							: built.envelope.signature;
+						return {
+							...built,
+							envelope: { ...built.envelope, signature: sig },
+							issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+							outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+						};
+					},
+					prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+						scope: { objectId: mat.objectId, epoch: 0, anchorDigest: "a".repeat(64) },
+						rows: [
+							{
+								author: atomicScope4.author,
+								authorSequence: committed.authorSequence,
+								vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+							},
+						],
+					}),
+				})
+			).rejects.toThrow("single-commit issuance and journal inputs do not match signed preimage");
+			expect(mock.commitCount).toBe(1);
+			expect((await issuance.readLineage(atomicScope4)).next).toBe(0);
+			expect(await issuance.readIssued(atomicScope4, 0)).toBeNull();
+
 			// Closing the journal mid-signing MUST refuse inside the atomic tx (store-closed) and roll back BOTH stores!
 			const atomicScope3 = { objectId: mat.objectId, author: "author-atomic-close" };
 			mock.resetCommitCount();
@@ -1447,43 +1484,6 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(mock.commitCount).toBe(1);
 			expect((await issuance.readLineage(atomicScope3)).next).toBe(0);
 			expect(await issuance.readIssued(atomicScope3, 0)).toBeNull();
-
-			// Mismatched journal scope/anchor vs signed preimage MUST throw before writing either record!
-			const atomicScope4 = { objectId: mat.objectId, author: "author-atomic-mismatch" };
-			mock.resetCommitCount();
-			await expect(
-				coordinator.transactIssueAndJournalAtomic({
-					scope: atomicScope4,
-					buildAndSign: async (
-						seq: number,
-						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
-					) => {
-						const built = buildForScope(atomicScope4, seq, "atomic-mismatch", mat.anchorDigest, 0);
-						const sig = nativeSign
-							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
-							: built.envelope.signature;
-						return {
-							...built,
-							envelope: { ...built.envelope, signature: sig },
-							issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
-							outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
-						};
-					},
-					prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
-						scope: { objectId: mat.objectId, epoch: 0, anchorDigest: "a".repeat(64) },
-						rows: [
-							{
-								author: atomicScope4.author,
-								authorSequence: committed.authorSequence,
-								vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
-							},
-						],
-					}),
-				})
-			).rejects.toThrow("single-commit issuance and journal inputs do not match signed preimage");
-			expect(mock.commitCount).toBe(1);
-			expect((await issuance.readLineage(atomicScope4)).next).toBe(0);
-			expect(await issuance.readIssued(atomicScope4, 0)).toBeNull();
 		} finally {
 			await ahe.close();
 			await journal.close();
