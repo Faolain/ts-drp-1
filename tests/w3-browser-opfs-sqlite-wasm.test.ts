@@ -1450,6 +1450,87 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					expect(Object.isFrozen(head2.value)).toBe(true);
 				}
 			}
+
+			// 6. Codex Pass 2: Explicit owner enrollment — signing & non-enrolled owners NEVER join an armed batch.
+			expect(() => session.armMemberInstallBatch(["signing"])).toThrow(/signing owner cannot join/iu);
+			let nonEnrolledDone = false;
+			let signingDone = false;
+			let nonEnrolledPromise!: Promise<void>;
+			let signingPromise!: Promise<void>;
+			await expect(
+				session.runMemberInstallBatch(
+					async () => {
+						// Enrolled owner ("issuance") joins the batch.
+						await session.runWrite(["issuance"], (db) => {
+							db.prepare(
+								"INSERT INTO issuance_lineages(object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned) VALUES (?, ?, 1, 0, NULL, NULL)"
+							).run("batch-aborted-lineage", "author-z");
+						});
+						expect(session.isMemberInstallBatchOpen).toBe(true);
+						// Non-enrolled owner ("ahe") AND hard-forbidden owner ("signing") MUST wait for batch idle and survive rollback!
+						nonEnrolledPromise = session.runWrite(["ahe"], (db) => {
+							db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("non-enrolled-ahe-obj");
+							nonEnrolledDone = true;
+						});
+						signingPromise = session.runWrite(["signing"], (db) => {
+							db.prepare("INSERT OR REPLACE INTO signing_meta(key, value) VALUES (?, ?)").run(
+								"codex-signing-check",
+								new Uint8Array([9, 8, 7])
+							);
+							signingDone = true;
+						});
+						await new Promise((r) => setTimeout(r, 15));
+						expect(nonEnrolledDone).toBe(false);
+						expect(signingDone).toBe(false);
+						throw new Error("ABORT_OWNER_SCOPED_BATCH");
+					},
+					["issuance", "journal"]
+				)
+			).rejects.toThrow("ABORT_OWNER_SCOPED_BATCH");
+			await Promise.all([nonEnrolledPromise, signingPromise]);
+			expect(nonEnrolledDone).toBe(true);
+			expect(signingDone).toBe(true);
+			expect(
+				session.runReadSync((db) =>
+					db.prepare("SELECT object_id FROM issuance_lineages WHERE object_id = ?").get("batch-aborted-lineage")
+				)
+			).toBeUndefined();
+			expect(
+				session.runReadSync((db) =>
+					db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("non-enrolled-ahe-obj")
+				)?.object_id
+			).toBe("non-enrolled-ahe-obj");
+			expect(
+				session.runReadSync((db) => db.prepare("SELECT key FROM signing_meta WHERE key = ?").get("codex-signing-check"))
+					?.key
+			).toBe("codex-signing-check");
+
+			// 7. Codex Pass 2: Buffered outbox marks eventually persist to SQLite once the room is idle!
+			const journal2 = await createOpfsBrowserRoomLiveJournalStore({ databaseName: dbName });
+			try {
+				const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
+					resolveCoordinator(i: unknown, j: unknown): {
+						bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
+						hasPendingPublishedMarks(): boolean;
+					};
+				};
+				const coord2 = registry.resolveCoordinator(issuance, journal2);
+				coord2.bufferOutboxPublishedMark(
+					{ scope: scopeA, authorSequence: 0, digest: new Uint8Array(commitA.envelope.digest) },
+					35
+				);
+				expect(coord2.hasPendingPublishedMarks()).toBe(true);
+				await new Promise((r) => setTimeout(r, 100));
+				expect(coord2.hasPendingPublishedMarks()).toBe(false);
+				const persistedOutboxState = session.runReadSync((db) =>
+					db
+						.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = 0")
+						.get(scopeA.objectId, scopeA.author)
+				);
+				expect(persistedOutboxState?.publish_state).toBe("published");
+			} finally {
+				await journal2.close();
+			}
 		} finally {
 			await ahe.close();
 			await issuance.close();

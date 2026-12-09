@@ -19263,12 +19263,15 @@ async function flushLiveNodeRoomPublishedMarks(issuanceStore: unknown): Promise<
 	}
 }
 
-function armLiveOpfsMemberInstallBatch(liveJournalStore: unknown): boolean {
+function armLiveOpfsMemberInstallBatch(
+	liveJournalStore: unknown,
+	allowedOwners?: readonly ("ahe" | "issuance" | "journal" | "snapshot")[]
+): boolean {
 	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
-		| Readonly<{ armMemberInstallBatch?(journal: unknown): boolean }>
+		| Readonly<{ armMemberInstallBatch?(journal: unknown, allowedOwners?: readonly string[]): boolean }>
 		| undefined;
 	if (typeof registry?.armMemberInstallBatch === "function") {
-		return registry.armMemberInstallBatch(liveJournalStore);
+		return registry.armMemberInstallBatch(liveJournalStore, allowedOwners);
 	}
 	return false;
 }
@@ -20567,7 +20570,7 @@ async function issueOneVertex(
 		!registration.creatorMaintenanceBound &&
 		!requireTerminalAuthorization &&
 		input.settlementCustody === undefined &&
-		armLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		armLiveOpfsMemberInstallBatch(registration.liveJournalStore, ["issuance", "journal"]);
 	let issueCommitted = false;
 	try {
 		try {
@@ -21487,7 +21490,10 @@ async function issueReplacementBatch(
 		// Coalesce post-sign transactIssueBatch + appendAcceptedLocalBatch into ONE atomic flushed
 		// OPFS COMMIT barrier before wire publication (nativeBatchAdmission bypasses the batch so
 		// pre-sign pending_unsigned still flushes before crypto signing!).
-		armedReplacementCommitBatch = armLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		armedReplacementCommitBatch = armLiveOpfsMemberInstallBatch(registration.liveJournalStore, [
+			"issuance",
+			"journal",
+		]);
 		let batchCommitted = false;
 		try {
 			commits = await issuer.issueBatch(
@@ -21587,7 +21593,9 @@ async function issueReplacementBatch(
 	// Coalesce multi-row outbox publication marks for this already-journaled replacement chunk into ONE
 	// flushed OPFS COMMIT barrier (commit-on-finally so already-sent vertices remain marked published).
 	const armedPublishBatch =
-		journaled !== undefined && commits.length > 1 && armLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+		journaled !== undefined &&
+		commits.length > 1 &&
+		armLiveOpfsMemberInstallBatch(registration.liveJournalStore, ["issuance"]);
 	try {
 		for (let index = 0; index < commits.length; index += 1) {
 			const row = batchElement(rows, index, "row");
@@ -29699,7 +29707,12 @@ function creatorCloseRegistration(
 					// Arm coalesced OPFS member-install batching so snapshot completion, closed
 					// membership recording, accepted source custody, and recovery retention commit
 					// atomically in ONE flushed BEGIN IMMEDIATE barrier (no-op on IDB/Node stores).
-					armLiveOpfsMemberInstallBatch(registration.liveJournalStore);
+					armLiveOpfsMemberInstallBatch(registration.liveJournalStore, [
+						"snapshot",
+						"ahe",
+						"journal",
+						"issuance",
+					]);
 					// The closing plane admits no more ingress, and its received recovery hold
 					// requires an empty pending ingress. Release the retained rows now: the hot
 					// handoff clears them anyway. A released copy counts as lost here; the

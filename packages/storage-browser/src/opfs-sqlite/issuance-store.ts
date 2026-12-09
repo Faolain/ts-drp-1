@@ -521,6 +521,9 @@ function cloneIssuanceRetirementRows(rows: IssuanceRetirementRows): IssuanceReti
 								...l.pendingUnsigned,
 								canonicalPreimageBytes: new Uint8Array(l.pendingUnsigned.canonicalPreimageBytes),
 								digest: new Uint8Array(l.pendingUnsigned.digest),
+								...(l.pendingUnsigned.planEffect === undefined
+									? {}
+									: { planEffect: copySettlementPlanEffect(l.pendingUnsigned.planEffect)! }),
 								...(l.pendingUnsigned.exactCanonicalPlanBytes === undefined
 									? {}
 									: { exactCanonicalPlanBytes: new Uint8Array(l.pendingUnsigned.exactCanonicalPlanBytes) }),
@@ -533,6 +536,9 @@ function cloneIssuanceRetirementRows(rows: IssuanceRetirementRows): IssuanceReti
 														...f,
 														canonicalPreimageBytes: new Uint8Array(f.canonicalPreimageBytes),
 														digest: new Uint8Array(f.digest),
+														...(f.planEffect === undefined
+															? {}
+															: { planEffect: copySettlementPlanEffect(f.planEffect)! }),
 													})
 												)
 											),
@@ -1578,8 +1584,10 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	let idlePublishFlushTimer: ReturnType<typeof setTimeout> | undefined;
 	let idlePublishFlushPaused = 0;
 	let idlePublishTimerEligible = false;
+	let activeIdleFlushDelayMs = 150;
+	const QUIESCENT_OUTBOX_FLUSH_DELAY_MS = 1500;
 
-	const scheduleIdlePublishFlush = (delayMs = 150): void => {
+	const scheduleIdlePublishFlush = (delayMs = activeIdleFlushDelayMs): void => {
 		if (
 			closed ||
 			session.closed ||
@@ -1600,7 +1608,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				pendingPublishedMarks.size === 0 ||
 				session.hasReadHold("issuance") ||
 				session.isMemberInstallBatchArmed ||
-				session.isMemberInstallBatchOpen
+				session.isMemberInstallBatchOpen ||
+				session.inTransaction
 			) {
 				if (
 					idlePublishTimerEligible &&
@@ -1609,7 +1618,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					!session.closed &&
 					idlePublishFlushPaused === 0
 				) {
-					scheduleIdlePublishFlush(150);
+					scheduleIdlePublishFlush(activeIdleFlushDelayMs);
 				}
 				return;
 			}
@@ -1629,11 +1638,11 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			!session.closed &&
 			idlePublishFlushPaused === 0
 		) {
-			scheduleIdlePublishFlush(150);
+			scheduleIdlePublishFlush(activeIdleFlushDelayMs);
 		}
 	};
 
-	const bufferOutboxPublishedMark = (rawInput: unknown, noIdleTimer = false): void => {
+	const bufferOutboxPublishedMark = (rawInput: unknown, quiescentOrDelay: boolean | number = false): void => {
 		if (closed || session.closed || typeof rawInput !== "object" || rawInput === null) return;
 		const input = rawInput as Partial<DurableOutboxPublicationTransitionInput>;
 		if (input.scope === undefined || !isValidDurableAuthorSequence(input.authorSequence)) return;
@@ -1651,10 +1660,19 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				digest,
 			})
 		);
-		if (!noIdleTimer) {
+		const requestedDelay =
+			typeof quiescentOrDelay === "number" && Number.isFinite(quiescentOrDelay) && quiescentOrDelay > 0
+				? Math.max(10, Math.floor(quiescentOrDelay))
+				: quiescentOrDelay === true
+					? QUIESCENT_OUTBOX_FLUSH_DELAY_MS
+					: 150;
+		if (!idlePublishTimerEligible) {
+			activeIdleFlushDelayMs = requestedDelay;
 			idlePublishTimerEligible = true;
-			scheduleIdlePublishFlush();
+		} else {
+			activeIdleFlushDelayMs = Math.min(activeIdleFlushDelayMs, requestedDelay);
 		}
+		postponeIdlePublishFlush();
 	};
 
 	const hasPendingPublishedMarks = (): boolean => pendingPublishedMarks.size > 0;
@@ -2707,6 +2725,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		authorSequence: number
 	): Promise<DurableIssueCommit | null> => {
 		assertOpen();
+		postponeIdlePublishFlush();
 		assertDurableIssueScope(rawScope);
 		if (!isValidDurableAuthorSequence(authorSequence)) throw invalid("authorSequence must be valid");
 		const scope = copyDurableIssueScope(rawScope);
@@ -2913,6 +2932,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 	const readSettlementPlan = async (rawScope: DurableIssueScope): Promise<SettlementPlan | null> => {
 		assertOpen();
+		postponeIdlePublishFlush();
 		assertDurableIssueScope(rawScope);
 		const scope = copyDurableIssueScope(rawScope);
 		const cached = !session.inTransaction ? getCachedSettlementPlan(scope) : undefined;

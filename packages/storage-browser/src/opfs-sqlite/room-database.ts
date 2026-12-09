@@ -314,6 +314,7 @@ export class OpfsRoomDatabaseSession {
 	#batchTxActive = false;
 	#batchSavepointSeq = 0;
 	#batchIdleWaiters: Set<() => void> = new Set();
+	readonly #batchAllowedOwners = new Set<OpfsRoomOwner>();
 	readonly #batchTouchedOwners = new Set<OpfsRoomOwner>();
 	readonly #revisions: Record<OpfsRoomOwner, number> = {
 		ahe: 0,
@@ -359,8 +360,18 @@ export class OpfsRoomDatabaseSession {
 		return this.#batchTxActive;
 	}
 
-	armMemberInstallBatch(): boolean {
+	armMemberInstallBatch(
+		allowedOwners: readonly OpfsRoomOwner[] = ["snapshot", "ahe", "journal", "issuance"]
+	): boolean {
 		if (this.closed || this.#memberInstallBatchArmed || this.#batchTxActive) return false;
+		if (allowedOwners.length === 0) return false;
+		for (const owner of allowedOwners) {
+			if (owner === "signing") {
+				throw new TypeError("signing owner cannot join a coalesced OPFS batch");
+			}
+		}
+		this.#batchAllowedOwners.clear();
+		for (const owner of allowedOwners) this.#batchAllowedOwners.add(owner);
 		this.#memberInstallBatchArmed = true;
 		return true;
 	}
@@ -375,6 +386,7 @@ export class OpfsRoomDatabaseSession {
 	commitMemberInstallBatch(disarm = true): boolean {
 		if (disarm) {
 			this.#memberInstallBatchArmed = false;
+			this.#batchAllowedOwners.clear();
 		}
 		if (!this.#batchTxActive) return false;
 		const touched = [...this.#batchTouchedOwners];
@@ -410,6 +422,7 @@ export class OpfsRoomDatabaseSession {
 
 	rollbackMemberInstallBatch(): boolean {
 		this.#memberInstallBatchArmed = false;
+		this.#batchAllowedOwners.clear();
 		if (!this.#batchTxActive) return false;
 		const touched = [...this.#batchTouchedOwners];
 		this.#batchTxActive = false;
@@ -427,9 +440,12 @@ export class OpfsRoomDatabaseSession {
 		return true;
 	}
 
-	async runMemberInstallBatch<T>(fn: () => Promise<T>): Promise<T> {
+	async runMemberInstallBatch<T>(
+		fn: () => Promise<T>,
+		allowedOwners: readonly OpfsRoomOwner[] = ["snapshot", "ahe", "journal", "issuance"]
+	): Promise<T> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
-		const armedHere = this.armMemberInstallBatch();
+		const armedHere = this.armMemberInstallBatch(allowedOwners);
 		try {
 			const result = await fn();
 			if (armedHere) {
@@ -468,6 +484,7 @@ export class OpfsRoomDatabaseSession {
 		}
 		if (this.#inTransaction) {
 			this.#memberInstallBatchArmed = false;
+			this.#batchAllowedOwners.clear();
 			this.#batchTxActive = false;
 			this.#batchTouchedOwners.clear();
 			this.#pendingCommitCallbacks.length = 0;
@@ -479,6 +496,7 @@ export class OpfsRoomDatabaseSession {
 			}
 		} else {
 			this.#memberInstallBatchArmed = false;
+			this.#batchAllowedOwners.clear();
 		}
 		this.#notifyBatchIdle();
 		this.db.close();
@@ -622,15 +640,25 @@ export class OpfsRoomDatabaseSession {
 		}>
 	): Promise<T> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
-		const isolated = options?.isolateFromMemberInstallBatch === true;
-		const bypass = isolated || options?.bypassMemberInstallBatch === true;
+		const explicitlyIsolated = options?.isolateFromMemberInstallBatch === true;
+		const explicitlyBypassed = options?.bypassMemberInstallBatch === true;
+		const ownersEligibleForBatch = (): boolean =>
+			this.#memberInstallBatchArmed &&
+			!explicitlyIsolated &&
+			!explicitlyBypassed &&
+			owners.length > 0 &&
+			owners.every((o) => o !== "signing" && this.#batchAllowedOwners.has(o));
 		for (;;) {
 			if (this.#externalTxActive) {
 				await this.#externalTxTail;
 				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 				continue;
 			}
-			if (isolated && this.#batchTxActive) {
+			// Any isolated or non-enrolled write (including signing evidence writes) MUST wait for an open
+			// batch transaction to commit/rollback rather than piggybacking into it or aborting with it.
+			const mustWaitForBatchIdle =
+				this.#batchTxActive && (explicitlyIsolated || (!explicitlyBypassed && !ownersEligibleForBatch()));
+			if (mustWaitForBatchIdle) {
 				await new Promise<void>((resolve) => {
 					this.#batchIdleWaiters.add(resolve);
 				});
@@ -648,7 +676,7 @@ export class OpfsRoomDatabaseSession {
 			// Synchronous re-check passed with zero intervening awaits before opening/joining write tx.
 			break;
 		}
-		if (this.#memberInstallBatchArmed && !bypass) {
+		if (ownersEligibleForBatch()) {
 			if (!this.#batchTxActive) {
 				this.db.exec("BEGIN IMMEDIATE");
 				this.#inTransaction = true;
@@ -961,7 +989,7 @@ export interface OpfsIssuanceCoordinatorParticipant {
 			readonly settlementReplacementReserve?: Readonly<{ readonly maxDependencies: number }>;
 		}>
 	): Readonly<{ readonly commits: readonly unknown[]; readonly flushedPublishedMarks: number }>;
-	bufferOutboxPublishedMark(input: unknown, noIdleTimer?: boolean): void;
+	bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
 	flushPendingPublishedMarks(): Promise<void>;
 	hasPendingPublishedMarks(): boolean;
 	pauseIdlePublishedFlush(): () => void;
@@ -1143,7 +1171,7 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 		resolveCoordinator?(issuanceStore: unknown, liveJournalStore: unknown): unknown;
 		flushStorePublishedMarks?(issuanceStore: unknown): Promise<void>;
 		readMaintenanceSnapshot?(liveJournalStore: unknown, objectId: string): Promise<OpfsRoomMaintenanceSnapshot | undefined>;
-		armMemberInstallBatch?(liveJournalStore: unknown): boolean;
+		armMemberInstallBatch?(liveJournalStore: unknown, allowedOwners?: readonly OpfsRoomOwner[]): boolean;
 		commitMemberInstallBatch?(liveJournalStore: unknown): boolean;
 		checkpointMemberInstallBatch?(liveJournalStore: unknown): boolean;
 		rollbackMemberInstallBatch?(liveJournalStore: unknown): boolean;
@@ -1220,8 +1248,8 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 						return session.runReadSync((db) => computeRoomCurrencyDigestInTx(db, objectId));
 					},
 					synchronousPiggybackOutboxMarks: true as const,
-					bufferOutboxPublishedMark: (mark: unknown, noIdleTimer?: boolean): void =>
-						issuance.bufferOutboxPublishedMark(mark, noIdleTimer),
+					bufferOutboxPublishedMark: (mark: unknown, quiescentOrDelay?: boolean | number): void =>
+						issuance.bufferOutboxPublishedMark(mark, quiescentOrDelay),
 					flushPendingPublishedMarks: () => issuance.flushPendingPublishedMarks(),
 					hasPendingPublishedMarks: (): boolean => issuance.hasPendingPublishedMarks(),
 					pauseIdlePublishedFlush: (): (() => void) => issuance.pauseIdlePublishedFlush(),
@@ -1255,14 +1283,17 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 		return previous?.readMaintenanceSnapshot?.(liveJournalStore, objectId);
 	};
 
-	const armMemberInstallBatch = (liveJournalStore: unknown): boolean => {
+	const armMemberInstallBatch = (
+		liveJournalStore: unknown,
+		allowedOwners?: readonly OpfsRoomOwner[]
+	): boolean => {
 		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
 			const journal = opfsJournalParticipants.get(liveJournalStore);
 			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
-				return journal.session.armMemberInstallBatch();
+				return journal.session.armMemberInstallBatch(allowedOwners);
 			}
 		}
-		return previous?.armMemberInstallBatch?.(liveJournalStore) ?? false;
+		return previous?.armMemberInstallBatch?.(liveJournalStore, allowedOwners) ?? false;
 	};
 
 	const commitMemberInstallBatch = (liveJournalStore: unknown): boolean => {
