@@ -329,7 +329,7 @@ export function createRichTextRoom(
 	let localEditCounter = 0;
 	let sessionNonce = randomHex(8);
 	let lastTombstonesBeforeCompaction: number | null = null;
-	let lastArchivedState: RichTextState = projection.richTextState;
+	const lastStateByEpoch = new Map<number, RichTextState>();
 	let closeRequested = false;
 	let opening: Promise<RichTextRoomSnapshot> | undefined;
 	let closing: Promise<void> | undefined;
@@ -366,7 +366,12 @@ export function createRichTextRoom(
 		}
 		projection = value;
 		if (descriptor.getVisibleText(value.richTextState).length > 0 || value.richTextState.runs.length > 0) {
-			lastArchivedState = value.richTextState;
+			lastStateByEpoch.set(value.richTextState.epoch, value.richTextState);
+			while (lastStateByEpoch.size > 4) {
+				const oldestKey = lastStateByEpoch.keys().next().value;
+				if (oldestKey === undefined) break;
+				lastStateByEpoch.delete(oldestKey);
+			}
 		}
 		acceptedOperationDigest = digest("ts-drp/richtext-accepted/v1", encodeCanonical(value.acceptedDigests));
 	};
@@ -389,15 +394,18 @@ export function createRichTextRoom(
 	const applyEpochAdvance = (nextEpoch: number): boolean => {
 		if (!Number.isSafeInteger(nextEpoch) || nextEpoch <= currentEpoch) return false;
 		const closedEpoch = currentEpoch;
-		const snapshotForArchive = lastArchivedState;
+		const snapshotForArchive = lastStateByEpoch.get(closedEpoch);
+		lastStateByEpoch.delete(closedEpoch);
 		currentEpoch = nextEpoch;
 		rollovers += 1;
 		if (!ephemeralManager.closed()) {
 			ephemeralManager.onRollover(nextEpoch);
 		}
-		void archiveClosedEpochIfNeeded(closedEpoch, snapshotForArchive)
-			.then(() => emit())
-			.catch((error: unknown) => console.warn("Rich-text epoch archival failed", error));
+		if (snapshotForArchive !== undefined) {
+			void archiveClosedEpochIfNeeded(closedEpoch, snapshotForArchive)
+				.then(() => emit())
+				.catch((error: unknown) => console.warn("Rich-text epoch archival failed", error));
+		}
 		return true;
 	};
 
@@ -459,8 +467,8 @@ export function createRichTextRoom(
 	};
 
 	const resetState = (): void => {
+		lastStateByEpoch.clear();
 		installProjection(emptyProjection(localAuthor, localPeerId));
-		lastArchivedState = projection.richTextState;
 		archiveManager = undefined;
 		docId = "";
 		invite = "";

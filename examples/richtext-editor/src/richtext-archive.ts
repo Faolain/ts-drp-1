@@ -521,10 +521,18 @@ export class RichTextArchiveManager {
 				epoch,
 				erasedAtMs,
 			});
+			let canonicalErasedAtMs = erasedAtMs;
 			for (const item of this.#stored) {
 				if (item.epoch === epoch) {
+					const tombstone = this.#keyRing.getErasureTombstone({
+						roomId: this.#roomId,
+						epoch,
+						segmentIndex: item.segmentIndex,
+					});
+					const itemErasedAtMs = tombstone?.erasedAtMs ?? item.erasedAtMs ?? erasedAtMs;
 					item.erased = true;
-					item.erasedAtMs = erasedAtMs;
+					item.erasedAtMs = itemErasedAtMs;
+					canonicalErasedAtMs = itemErasedAtMs;
 				}
 			}
 			try {
@@ -543,7 +551,7 @@ export class RichTextArchiveManager {
 			}
 			return Object.freeze({
 				erasedCount: outcome.erasedCount,
-				erasedAtMs,
+				erasedAtMs: canonicalErasedAtMs,
 				epoch,
 			});
 		});
