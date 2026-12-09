@@ -14,12 +14,14 @@ import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/byte
 import {
 	applyRichTextOperation,
 	type CompactedMarkSpan,
+	compareOpId,
 	createRichTextState,
 	createV3RichTextDescriptor,
 	deriveNextAuthorSeq,
 	type PeritextExpandPolicy,
 	type ProseMirrorStepLike,
 	prosemirrorStepsToRichTextOps,
+	rebaseDisplacedRichTextOp,
 	type RichTextBaseSnapshot,
 	type RichTextEditOperation,
 	type RichTextMarkAttrs,
@@ -109,6 +111,7 @@ interface BlueprintWireState {
 	readonly creatorAuthor: string;
 	readonly creatorPeerId: string;
 	readonly roster: readonly Readonly<Enrollment & { readonly order: number }>[];
+	readonly hosts: readonly string[];
 	readonly baseEpoch: number;
 	readonly base: RichTextBaseSnapshot;
 	readonly ops: readonly StoredBlueprintOp[];
@@ -144,7 +147,8 @@ export type RichTextLocalEditInput =
 			readonly markType: RichTextMarkType;
 			readonly attrs?: RichTextMarkAttrs;
 	  }>
-	| Readonly<{ readonly kind: "proseMirrorSteps"; readonly steps: readonly ProseMirrorStepLike[] }>;
+	| Readonly<{ readonly kind: "proseMirrorSteps"; readonly steps: readonly ProseMirrorStepLike[] }>
+	| Readonly<{ readonly kind: "precomputedOps"; readonly ops: readonly RichTextEditOperation[] }>;
 
 export interface RichTextEphemeralTelemetry {
 	readonly wireVersion: 4;
@@ -324,6 +328,7 @@ export function createRichTextRoom(
 	let lastIssueMs: number | null = null;
 	let issueCount = 0;
 	let localEditCounter = 0;
+	let sessionNonce = randomHex(8);
 	let lastTombstonesBeforeCompaction: number | null = null;
 	let lastArchivedState: RichTextState = projection.richTextState;
 	let closeRequested = false;
@@ -468,6 +473,7 @@ export function createRichTextRoom(
 		lastIssueMs = null;
 		issueCount = 0;
 		localEditCounter = 0;
+		sessionNonce = randomHex(8);
 		lastTombstonesBeforeCompaction = null;
 	};
 
@@ -479,7 +485,10 @@ export function createRichTextRoom(
 	): Promise<RichTextRoomSnapshot> => {
 		resetState();
 		docId = selectedDocId;
-		archiveManager = new RichTextArchiveManager(selectedDocId, selectedDocId);
+		archiveManager = new RichTextArchiveManager(selectedDocId, selectedDocId, localAuthor, (digestBytes) =>
+			node.keychain.signWithLocalAuthor(digestBytes)
+		);
+		await archiveManager.hydrate();
 		let opened: V3RoomSession<RichTextRoomProjection> | undefined;
 		let headToClose: BrowserRoomHeadAuthority | undefined;
 		try {
@@ -652,6 +661,23 @@ export function createRichTextRoom(
 		return attempt;
 	};
 
+	const authorizeSignerHosts = async (signerPeers: readonly string[]): Promise<void> => {
+		const selected = room;
+		if (selected === undefined || closeRequested) return;
+		const knownHosts = new Set(projection.blueprintState.hosts);
+		for (const peerId of signerPeers) {
+			const entry = projection.roster.find((m) => m.peerId === peerId);
+			if (entry === undefined || knownHosts.has(entry.author)) continue;
+			knownHosts.add(entry.author);
+			await (rollover ?? selected).issue(
+				Object.freeze({
+					action: "rtAuthorizeHost",
+					hostAuthor: entry.author,
+				})
+			);
+		}
+	};
+
 	return Object.freeze({
 		ephemeralManager,
 		create(memberEnrollments: string | readonly string[]): Promise<RichTextRoomSnapshot> {
@@ -703,13 +729,26 @@ export function createRichTextRoom(
 		async applyEdit(
 			edit: RichTextLocalEditInput
 		): Promise<Readonly<{ readonly issueMs: number; readonly opCount: number }>> {
+			if (manualRolloverInFlight !== undefined) {
+				await manualRolloverInFlight.catch(() => undefined);
+			}
 			const selected = room;
 			if (selected === undefined || closeRequested) throw new TypeError("richtext room is not open");
 			let workingState = projection.richTextState;
 			let seq = deriveNextAuthorSeq(workingState, localAuthor);
 			const ops: RichTextEditOperation[] = [];
 
-			if (edit.kind === "proseMirrorSteps") {
+			if (edit.kind === "precomputedOps") {
+				for (const rawOp of edit.ops) {
+					const opToApply =
+						rawOp.sourceEpoch === workingState.epoch
+							? rawOp
+							: rebaseDisplacedRichTextOp(workingState, rawOp);
+					if (opToApply === null) continue;
+					workingState = applyRichTextOperation(workingState, opToApply);
+					ops.push(opToApply);
+				}
+			} else if (edit.kind === "proseMirrorSteps") {
 				const converted = prosemirrorStepsToRichTextOps(workingState, localAuthor, seq, edit.steps);
 				ops.push(...converted.ops);
 			} else if (edit.kind === "insert") {
@@ -775,7 +814,7 @@ export function createRichTextRoom(
 			const start = performance.now();
 			for (const op of ops) {
 				localEditCounter += 1;
-				const id = `${localAuthor.slice(0, 12)}:e${currentEpoch}:${localEditCounter}`;
+				const id = `${localAuthor.slice(0, 12)}:e${currentEpoch}:${sessionNonce}:${localEditCounter}`;
 				await (rollover ?? selected).issue(Object.freeze({ action: "rtEdit", id, op }));
 				void hostMigration?.recordOperation({
 					key: `rt:${id}`,
@@ -810,16 +849,24 @@ export function createRichTextRoom(
 
 				if (role !== "creator" && hostMigration !== undefined) {
 					const beforeEpoch = currentEpoch;
-					const compacted = descriptor.compactEpoch(projection.richTextState);
-					await archiveClosedEpochIfNeeded(beforeEpoch, projection.richTextState);
-					const sealed = await hostMigration.sealEpoch("richtext:host-migration-rollover");
-					const rolloverMs = Math.round((performance.now() - start) * 100) / 100;
-					installProjection(
+					const preSealState = projection.richTextState;
+					const clearedIds = projection.blueprintState.ops.map((item) => item.id);
+					const compacted = descriptor.compactEpoch(preSealState);
+					// Authoritatively commit rtCompact into the room session before sealing the host-migration epoch!
+					await (rollover ?? selected).issue(
 						Object.freeze({
-							...projection,
-							richTextState: compacted,
+							action: "rtCompact",
+							epoch: beforeEpoch + 1,
+							payload: Object.freeze({
+								base: compacted.base,
+								clearedIds: Object.freeze(clearedIds),
+							}),
 						})
 					);
+					const sealed = await hostMigration.sealEpoch("richtext:host-migration-rollover");
+					currentEpoch = Math.max(currentEpoch + 1, sealed.epoch);
+					await archiveClosedEpochIfNeeded(beforeEpoch, preSealState);
+					const rolloverMs = Math.round((performance.now() - start) * 100) / 100;
 					emit();
 					return Object.freeze({
 						epoch: sealed.epoch,
@@ -832,21 +879,26 @@ export function createRichTextRoom(
 				await rollover?.settled();
 				const beforeEpoch = selected.authority()?.epoch ?? currentEpoch;
 				const preSealState = projection.richTextState;
+				const clearedIds = projection.blueprintState.ops.map((item) => item.id);
 				const compacted = descriptor.compactEpoch(preSealState);
-				await archiveClosedEpochIfNeeded(beforeEpoch, preSealState);
 
-				// Commit compacted zero-tombstone base before sealing epoch E -> E+1.
+				// Commit compacted zero-tombstone base synchronously (no async await before seal!)
+				// carrying exact `clearedIds` so any concurrent remote edit arriving mid-cut survives untouched.
 				await selected.issue(
 					Object.freeze({
 						action: "rtCompact",
 						epoch: beforeEpoch + 1,
-						base: compacted.base,
+						payload: Object.freeze({
+							base: compacted.base,
+							clearedIds: Object.freeze(clearedIds),
+						}),
 					})
 				);
 				await selected.sealEpoch();
 				const offer = await selected.exportCreatorSuccessor();
 				await selected.adoptCreatorSuccessor();
 				const nextEpoch = selected.authority()?.epoch ?? beforeEpoch + 1;
+				await archiveClosedEpochIfNeeded(beforeEpoch, preSealState);
 				if (nextEpoch > beforeEpoch) {
 					recordEpochTransition(nextEpoch);
 				}
@@ -877,31 +929,35 @@ export function createRichTextRoom(
 			if (archiveManager === undefined) {
 				throw new TypeError("richtext room is not open");
 			}
-			const result = archiveManager.eraseEpoch(epoch);
+			const result = await archiveManager.eraseEpoch(epoch);
 			emit();
 			return result;
 		},
 		async hostMigrationBackup(targetPeerId?: string): Promise<HostMigrationState> {
 			if (hostMigration === undefined || closeRequested) throw new TypeError("richtext room is not open");
 			const next = await hostMigration.addBackupHost(targetPeerId);
+			await authorizeSignerHosts(next.signerPeers);
 			emit();
 			return next;
 		},
 		async hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
 			if (hostMigration === undefined || closeRequested) throw new TypeError("richtext room is not open");
 			const next = await hostMigration.upgradeToLobbyQuorum(targetPeerIds);
+			await authorizeSignerHosts(next.signerPeers);
 			emit();
 			return next;
 		},
 		async hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
 			if (hostMigration === undefined || closeRequested) throw new TypeError("richtext room is not open");
 			const next = await hostMigration.upgradeToBft(targetPeerIds);
+			await authorizeSignerHosts(next.signerPeers);
 			emit();
 			return next;
 		},
 		async hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState> {
 			if (hostMigration === undefined || closeRequested) throw new TypeError("richtext room is not open");
 			const next = await hostMigration.handoffHost(targetPeerId);
+			await authorizeSignerHosts(next.signerPeers);
 			emit();
 			return next;
 		},
@@ -949,10 +1005,22 @@ function emptyBlueprintState(creatorAuthor: string, creatorPeerId: string): Blue
 		creatorAuthor,
 		creatorPeerId,
 		roster: Object.freeze([]),
+		hosts: Object.freeze([creatorAuthor]),
 		baseEpoch: 0,
 		base: Object.freeze({ epoch: 0, text: "", marks: Object.freeze([]) }),
 		ops: Object.freeze([]),
 	});
+}
+
+function compareStoredOps(left: StoredBlueprintOp, right: StoredBlueprintOp): number {
+	const opCmp = compareOpId(left.op.opId, right.op.opId);
+	return opCmp !== 0 ? opCmp : compareText(left.id, right.id);
+}
+
+function randomHex(byteCount: number): string {
+	const buf = new Uint8Array(byteCount);
+	crypto.getRandomValues(buf);
+	return hex(buf);
 }
 
 function canonicalBlueprintStateBytes(state: BlueprintWireState): Uint8Array {
@@ -998,12 +1066,15 @@ function applyOperationsIntoProjection(
 	initialDigests: readonly string[]
 ): RichTextRoomProjection {
 	let roster = initialWire.roster;
+	let hosts = initialWire.hosts.length === 0 ? Object.freeze([creatorAuthor]) : initialWire.hosts;
 	let baseEpoch = initialWire.baseEpoch;
 	let base = initialWire.base;
 	let ops = [...initialWire.ops];
 	const seenOpIds = new Set(ops.map((item) => item.id));
 	const acceptedDigests = new Set<string>(initialDigests);
 	let rtState = initialRtState;
+
+	const isAuthorizedHost = (author: string): boolean => author === creatorAuthor || hosts.includes(author);
 
 	const applyOne = (op: Readonly<Record<string, unknown>>, author: string): void => {
 		const action = op.action;
@@ -1013,6 +1084,16 @@ function applyOperationsIntoProjection(
 				if (Array.isArray(rosterObj?.entries)) {
 					roster = Object.freeze([...rosterObj.entries].sort((a, b) => a.order - b.order));
 				}
+			}
+			return;
+		}
+		if (action === "rtAuthorizeHost") {
+			if (!isAuthorizedHost(author)) {
+				throw new TypeError("v3 richtext rtAuthorizeHost requires active host authority");
+			}
+			const hostAuthor = op.hostAuthor as string;
+			if (!hosts.includes(hostAuthor)) {
+				hosts = Object.freeze([...hosts, hostAuthor].sort(compareText));
 			}
 			return;
 		}
@@ -1027,13 +1108,33 @@ function applyOperationsIntoProjection(
 			return;
 		}
 		if (action === "rtCompact") {
-			const nextBase = op.base as RichTextBaseSnapshot;
+			if (!isAuthorizedHost(author)) {
+				throw new TypeError("v3 richtext rtCompact requires active host authority");
+			}
 			const nextEpoch = op.epoch as number;
-			rtState = richTextStateFromBase(nextBase, nextEpoch);
+			const payload = op.payload as Readonly<{
+				readonly base: RichTextBaseSnapshot;
+				readonly clearedIds: readonly string[];
+			}>;
+			const cleared = new Set(payload.clearedIds);
+			const remainingOps = ops.filter((existing) => !cleared.has(existing.id));
+			remainingOps.sort(compareStoredOps);
+			let nextRt = richTextStateFromBase(payload.base, nextEpoch);
+			for (const surviving of remainingOps) {
+				const rebased =
+					surviving.op.sourceEpoch === nextRt.epoch
+						? surviving.op
+						: rebaseDisplacedRichTextOp(nextRt, surviving.op);
+				if (rebased !== null) {
+					nextRt = applyRichTextOperation(nextRt, rebased);
+				}
+			}
+			rtState = nextRt;
 			baseEpoch = nextEpoch;
-			base = nextBase;
-			ops = [];
+			base = payload.base;
+			ops = remainingOps;
 			seenOpIds.clear();
+			for (const surviving of ops) seenOpIds.add(surviving.id);
 			return;
 		}
 		if (action === "applicationBatch") {
@@ -1051,12 +1152,13 @@ function applyOperationsIntoProjection(
 		applyOne(accepted.operation, accepted.author);
 	}
 
-	ops.sort((left, right) => compareText(left.id, right.id));
+	ops.sort(compareStoredOps);
 	const blueprintState: BlueprintWireState = Object.freeze({
 		version: 1 as const,
 		creatorAuthor,
 		creatorPeerId,
 		roster,
+		hosts,
 		baseEpoch,
 		base,
 		ops: Object.freeze(ops),
@@ -1085,13 +1187,21 @@ function foldRichTextOperations(
 			? emptyBlueprintState(creatorAuthor, creatorPeerId)
 			: decodeBlueprintState(authenticatedBase.exactCanonicalApplicationStateBytes);
 
-	const targetEpoch = authenticatedBase === undefined ? 0 : authenticatedBase.epoch + 1;
+	// `authenticatedBase.epoch` is ALREADY the successor's authoritative epoch; do NOT add 1.
+	const targetEpoch = authenticatedBase === undefined ? 0 : authenticatedBase.epoch;
+	const sortedBaseOps = [...baseWire.ops].sort(compareStoredOps);
 	let rtState = richTextStateFromBase(baseWire.base, baseWire.base.epoch);
-	for (const stored of baseWire.ops) {
-		rtState = applyRichTextOperation(rtState, stored.op);
+	for (const stored of sortedBaseOps) {
+		const opToApply =
+			stored.op.sourceEpoch === rtState.epoch
+				? stored.op
+				: rebaseDisplacedRichTextOp(rtState, stored.op);
+		if (opToApply !== null) {
+			rtState = applyRichTextOperation(rtState, opToApply);
+		}
 	}
-	// Hard epoch compaction on boundary transition: guarantees N -> 0 tombstones even on automatic rollovers,
-	// while keeping `baseWire` byte-identical to `authenticatedBase` for v3-room's successor base check.
+	// Hard epoch compaction on boundary transition: guarantees N -> 0 tombstones even on automatic rollovers
+	// (when rtCompact wasn't explicitly issued), while keeping `baseWire` byte-identical to `authenticatedBase`.
 	if (authenticatedBase !== undefined && rtState.epoch < targetEpoch) {
 		rtState = descriptor.compactEpoch(rtState);
 	}

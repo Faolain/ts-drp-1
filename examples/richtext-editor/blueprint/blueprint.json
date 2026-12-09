@@ -8,7 +8,7 @@
 	"operations": [
 		{
 			"name": "applicationBatch",
-			"reducerBinding": "applicationBatchReducer",
+			"reducerBinding": "applicationBatch_reducer",
 			"maxCanonicalOperationBytes": 65536,
 			"argumentSchema": {
 				"kind": "closed-record",
@@ -23,7 +23,7 @@
 		},
 		{
 			"name": "causalJoin",
-			"reducerBinding": "causalJoinReducer",
+			"reducerBinding": "causalJoin_reducer",
 			"maxCanonicalOperationBytes": 65536,
 			"argumentSchema": {
 				"kind": "closed-record",
@@ -32,7 +32,7 @@
 		},
 		{
 			"name": "installRoster",
-			"reducerBinding": "installRosterReducer",
+			"reducerBinding": "installRoster_reducer",
 			"maxCanonicalOperationBytes": 65536,
 			"argumentSchema": {
 				"kind": "closed-record",
@@ -47,7 +47,7 @@
 		},
 		{
 			"name": "migrationActivation",
-			"reducerBinding": "migrationActivationReducer",
+			"reducerBinding": "migrationActivation_reducer",
 			"maxCanonicalOperationBytes": 65536,
 			"argumentSchema": {
 				"kind": "closed-record",
@@ -62,7 +62,7 @@
 		},
 		{
 			"name": "migrationRecord",
-			"reducerBinding": "migrationRecordReducer",
+			"reducerBinding": "migrationRecord_reducer",
 			"maxCanonicalOperationBytes": 65536,
 			"argumentSchema": {
 				"kind": "closed-record",
@@ -76,28 +76,43 @@
 			}
 		},
 		{
-			"name": "rtCompact",
-			"reducerBinding": "rtCompactReducer",
+			"name": "rtAuthorizeHost",
+			"reducerBinding": "rtAuthorizeHost_reducer",
 			"maxCanonicalOperationBytes": 65536,
 			"argumentSchema": {
 				"kind": "closed-record",
 				"fields": [
 					{
-						"name": "base",
+						"name": "hostAuthor",
 						"required": true,
-						"type": "canonical-object"
-					},
+						"type": "string"
+					}
+				]
+			}
+		},
+		{
+			"name": "rtCompact",
+			"reducerBinding": "rtCompact_reducer",
+			"maxCanonicalOperationBytes": 65536,
+			"argumentSchema": {
+				"kind": "closed-record",
+				"fields": [
 					{
 						"name": "epoch",
 						"required": true,
 						"type": "safe-integer"
+					},
+					{
+						"name": "payload",
+						"required": true,
+						"type": "canonical-object"
 					}
 				]
 			}
 		},
 		{
 			"name": "rtEdit",
-			"reducerBinding": "rtEditReducer",
+			"reducerBinding": "rtEdit_reducer",
 			"maxCanonicalOperationBytes": 65536,
 			"argumentSchema": {
 				"kind": "closed-record",
@@ -117,13 +132,16 @@
 		}
 	],
 	"conformance": {
-		"corpusVersion": "v3-richtext-editor-v1",
+		"corpusVersion": "v3-richtext-editor-v2",
 		"seed": "v3-richtext-editor-conformance-2026-12-09",
 		"initialState": {
 			"version": 1,
 			"creatorAuthor": "1111111111111111111111111111111111111111111111111111111111111111",
 			"creatorPeerId": "peer:creator",
 			"roster": [],
+			"hosts": [
+				"1111111111111111111111111111111111111111111111111111111111111111"
+			],
 			"baseEpoch": 0,
 			"base": {
 				"epoch": 0,
@@ -174,6 +192,16 @@
 							}
 						]
 					}
+				},
+				"executionContext": {
+					"author": "1111111111111111111111111111111111111111111111111111111111111111"
+				}
+			},
+			{
+				"id": "authorize-backup-host",
+				"action": "rtAuthorizeHost",
+				"arguments": {
+					"hostAuthor": "2222222222222222222222222222222222222222222222222222222222222222"
 				},
 				"executionContext": {
 					"author": "1111111111111111111111111111111111111111111111111111111111111111"
@@ -282,10 +310,17 @@
 				"action": "rtCompact",
 				"arguments": {
 					"epoch": 1,
-					"base": {
-						"epoch": 1,
-						"text": "Hello DRP",
-						"marks": []
+					"payload": {
+						"base": {
+							"epoch": 1,
+							"text": "Hello DRP",
+							"marks": []
+						},
+						"clearedIds": [
+							"edit:0",
+							"edit:1",
+							"edit:2"
+						]
 					}
 				},
 				"executionContext": {

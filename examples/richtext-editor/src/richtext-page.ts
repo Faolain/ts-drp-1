@@ -8,9 +8,15 @@
  * - Publishes clean `window.__richtextDebug` test hook for real-browser Playwright E2E
  */
 import {
+	applyRichTextOperation,
 	createRichTextEphemeralCursorSync,
+	createV3RichTextDescriptor,
+	deriveNextAuthorSeq,
+	type ProseMirrorStepLike,
+	prosemirrorStepsToRichTextOps,
 	type RemotePeerCursor,
 	RICHTEXT_CURSOR_EPHEMERAL_KEY,
+	type RichTextEditOperation,
 	type RichTextEphemeralChannelLike,
 	type RichTextMarkAttrs,
 	type RichTextMarkType,
@@ -25,6 +31,7 @@ import type { RichTextWorkerNetwork, RichTextWorkerSessionSnapshot } from "./ric
 
 const PEER_PALETTE = ["#38bdf8", "#f472b6", "#34d399", "#fbbf24", "#a78bfa", "#fb7185"] as const;
 const V4_FIXED_HEADER_BYTES = 34;
+const pageDescriptor = createV3RichTextDescriptor("");
 
 export interface RichTextTransportBridge {
 	readonly mode: "worker" | "main-thread";
@@ -288,12 +295,59 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 	displayNameInput.addEventListener("change", rebuildCursorSync);
 
+	const pendingOptimisticBatches = new Set<readonly RichTextEditOperation[]>();
+
 	const enqueueEdit = (edit: RichTextLocalEditInput): Promise<Readonly<{ readonly issueMs: number; readonly opCount: number }>> => {
-		const task = editQueue.then(() => bridge.applyEdit(edit));
+		const precomputed = edit.kind === "precomputedOps" ? edit.ops : undefined;
+		if (precomputed !== undefined) {
+			pendingOptimisticBatches.add(precomputed);
+		}
+		const task = editQueue
+			.then(() => bridge.applyEdit(edit))
+			.finally(() => {
+				if (precomputed !== undefined) {
+					pendingOptimisticBatches.delete(precomputed);
+				}
+			});
 		editQueue = task.catch((error: unknown) => {
 			setStatus(`Edit failed: ${error instanceof Error ? error.message : String(error)}`, true);
 		});
 		return task;
+	};
+
+	let optimisticState = currentSnap.richTextState;
+	let optimisticEpoch = currentSnap.epoch;
+	let optimisticSeq = deriveNextAuthorSeq(optimisticState, currentSnap.localAuthor);
+
+	const syncOptimisticState = (snap: RichTextRoomSnapshot): void => {
+		const sameEpoch = snap.epoch === optimisticEpoch;
+		optimisticEpoch = snap.epoch;
+		let nextState = snap.richTextState;
+		if (sameEpoch && pendingOptimisticBatches.size > 0) {
+			for (const batch of pendingOptimisticBatches) {
+				for (const op of batch) {
+					try {
+						nextState = applyRichTextOperation(nextState, op);
+					} catch {
+						// Op will be rebased by the worker against the authoritative state.
+					}
+				}
+			}
+		}
+		optimisticState = nextState;
+		optimisticSeq = Math.max(
+			sameEpoch ? optimisticSeq : 0,
+			deriveNextAuthorSeq(nextState, snap.localAuthor)
+		);
+	};
+
+	const enqueueAnchoredSteps = (steps: readonly ProseMirrorStepLike[]): void => {
+		if (!currentSnap.ready || steps.length === 0) return;
+		const converted = prosemirrorStepsToRichTextOps(optimisticState, currentSnap.localAuthor, optimisticSeq, steps);
+		if (converted.ops.length === 0) return;
+		optimisticState = converted.nextState;
+		optimisticSeq = converted.nextSeq;
+		void enqueueEdit({ kind: "precomputedOps", ops: converted.ops });
 	};
 
 	const publishSelectionCursor = (sel: LocalSelectionRange): void => {
@@ -307,8 +361,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		editorEl,
 		cursorOverlayEl,
 		onLocalSteps: (steps) => {
-			if (!currentSnap.ready) return;
-			void enqueueEdit({ kind: "proseMirrorSteps", steps });
+			enqueueAnchoredSteps(steps);
 		},
 		onSelectionChange: (sel) => {
 			publishSelectionCursor(sel);
@@ -488,6 +541,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 
 	const applySnapshot = (snap: RichTextRoomSnapshot): void => {
 		currentSnap = snap;
+		syncOptimisticState(snap);
 		surface.render(snap.richTextState, snap.visibleText, snap.marks);
 		surface.renderRemoteCursors(cursorSync.getPeerCursors(snap.richTextState));
 		renderHud();
@@ -504,23 +558,45 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 				setStatus("Select a range of text first to toggle formatting.", true);
 				return;
 			}
-			let attrs: RichTextMarkAttrs | undefined;
-			if (markType === "link") {
-				const href = window.prompt("Link URL (https://...)", "https://drp.tech")?.trim();
-				if (!href) return;
-				attrs = { href };
-			} else if (markType === "comment") {
-				const commentId = window.prompt("Comment ID", `c-${Date.now() % 10_000}`)?.trim();
-				if (!commentId) return;
-				attrs = { commentId };
-			}
-			const alreadyMarked = currentSnap.marks.some(
+			const existingMark = currentSnap.marks.find(
 				(m) => m.markType === markType && m.start <= sel.start && m.end >= sel.end
 			);
-			const edit: RichTextLocalEditInput = alreadyMarked
-				? { kind: "removeMark", start: sel.start, end: sel.end, markType, ...(attrs === undefined ? {} : { attrs }) }
-				: { kind: "addMark", start: sel.start, end: sel.end, markType, ...(attrs === undefined ? {} : { attrs }) };
-			void enqueueEdit(edit);
+			let op: RichTextEditOperation;
+			if (existingMark !== undefined) {
+				// Remove existing mark directly using its existing attrs without prompting for fresh attrs.
+				op = pageDescriptor.createRemoveMarkOp(
+					optimisticState,
+					currentSnap.localAuthor,
+					optimisticSeq,
+					sel.start,
+					sel.end,
+					markType,
+					existingMark.attrs
+				);
+			} else {
+				let attrs: RichTextMarkAttrs | undefined;
+				if (markType === "link") {
+					const href = window.prompt("Link URL (https://...)", "https://drp.tech")?.trim();
+					if (!href) return;
+					attrs = { href };
+				} else if (markType === "comment") {
+					const commentId = window.prompt("Comment ID", `c-${Date.now() % 10_000}`)?.trim();
+					if (!commentId) return;
+					attrs = { commentId };
+				}
+				op = pageDescriptor.createAddMarkOp(
+					optimisticState,
+					currentSnap.localAuthor,
+					optimisticSeq,
+					sel.start,
+					sel.end,
+					markType,
+					attrs
+				);
+			}
+			optimisticState = applyRichTextOperation(optimisticState, op);
+			optimisticSeq += 1;
+			void enqueueEdit({ kind: "precomputedOps", ops: [op] });
 		});
 	}
 

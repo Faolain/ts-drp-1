@@ -147,30 +147,78 @@ function computeMinimalReplaceStep(prevText: string, nextText: string): ProseMir
 	});
 }
 
+const BLOCK_TAGS = new Set(["DIV", "P", "LI", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "PRE"]);
+
+function normalizeLineEndings(value: string): string {
+	return value.replace(/\r\n?/gu, "\n");
+}
+
 function readPlainTextFromEditor(editorEl: HTMLElement): string {
 	let out = "";
-	const walker = document.createTreeWalker(editorEl, NodeFilter.SHOW_TEXT);
-	let current = walker.nextNode();
-	while (current !== null) {
-		out += current.nodeValue ?? "";
-		current = walker.nextNode();
-	}
-	return out.replace(/\u200B/gu, "");
+	const walk = (node: Node, isRoot: boolean): void => {
+		if (node.nodeType === Node.TEXT_NODE) {
+			out += normalizeLineEndings(node.nodeValue ?? "");
+			return;
+		}
+		if (node.nodeType !== Node.ELEMENT_NODE) return;
+		const el = node as HTMLElement;
+		if (el.tagName === "BR") {
+			out += "\n";
+			return;
+		}
+		const isBlock = !isRoot && BLOCK_TAGS.has(el.tagName);
+		if (isBlock && out.length > 0 && !out.endsWith("\n")) {
+			out += "\n";
+		}
+		for (let i = 0; i < el.childNodes.length; i += 1) {
+			walk(el.childNodes[i]!, false);
+		}
+	};
+	walk(editorEl, true);
+	return out;
 }
 
 function domPointToOffset(editorEl: HTMLElement, targetNode: Node, targetOffset: number): number | null {
 	if (!editorEl.contains(targetNode)) return null;
-	if (targetNode === editorEl) {
-		let total = 0;
-		for (let i = 0; i < targetOffset && i < editorEl.childNodes.length; i += 1) {
-			total += (editorEl.childNodes[i]?.textContent ?? "").length;
+	let count = 0;
+	let found = false;
+	const walk = (node: Node, isRoot: boolean): void => {
+		if (found) return;
+		if (node === targetNode && node.nodeType === Node.TEXT_NODE) {
+			count += normalizeLineEndings((node.nodeValue ?? "").slice(0, targetOffset)).length;
+			found = true;
+			return;
 		}
-		return total;
-	}
-	const range = document.createRange();
-	range.setStart(editorEl, 0);
-	range.setEnd(targetNode, targetOffset);
-	return range.toString().replace(/\u200B/gu, "").length;
+		if (node.nodeType === Node.TEXT_NODE) {
+			count += normalizeLineEndings(node.nodeValue ?? "").length;
+			return;
+		}
+		if (node.nodeType !== Node.ELEMENT_NODE) return;
+		const el = node as HTMLElement;
+		if (el.tagName === "BR") {
+			if (node === targetNode && targetOffset === 0) {
+				found = true;
+				return;
+			}
+			count += 1;
+			if (node === targetNode) found = true;
+			return;
+		}
+		const isBlock = !isRoot && BLOCK_TAGS.has(el.tagName);
+		if (isBlock && count > 0) {
+			count += 1;
+		}
+		const limit = node === targetNode ? Math.min(targetOffset, el.childNodes.length) : el.childNodes.length;
+		for (let i = 0; i < limit; i += 1) {
+			walk(el.childNodes[i]!, false);
+			if (found) return;
+		}
+		if (node === targetNode) {
+			found = true;
+		}
+	};
+	walk(editorEl, true);
+	return count;
 }
 
 function offsetToDomPoint(editorEl: HTMLElement, offset: number): Readonly<{ node: Node; offset: number }> {

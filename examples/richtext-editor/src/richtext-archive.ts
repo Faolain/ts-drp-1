@@ -1,19 +1,14 @@
 /**
  * Real Phase 7a/7c Closed-Epoch Version History & Cryptographic Key Erasure manager.
  *
- * Every sealed epoch is packaged into a genuine `drp-columnar-v1` (`schemaVersion: 2`)
- * archive segment via `buildArchiveSegmentV2`, encrypted with a fresh 256-bit per-epoch
- * AES-256-GCM DEK (`generateSegmentDek` + `encryptArchiveSegmentV2`), and committed into
- * an RFC 9162 Merkle tree (`commitEncryptedArchiveSegmentsV2`).
- *
- * Browsing a historical epoch verifies the Merkle inclusion proof blind
- * (`verifyEncryptedArchiveSegmentV2Blind`) and decrypts ONLY the compact compressed
- * `contentChunk` (`decryptArchiveSegmentV2(..., { mode: "content-only" })` +
- * `decodeColumnarArchiveContentChunk`).
- *
- * Triggering Phase 7c key erasure (`eraseEpochKeys`) permanently destroys the epoch's
- * DEK while keeping the Merkle commitment intact so future reads fail closed with
- * `{ status: "erased", merkleVerified: true }`.
+ * - Every sealed epoch is signed with a real Ed25519 detached signature via `signVertexDigest`
+ *   (backed by the room node's `keychain.signWithLocalAuthor`) and packaged into a genuine
+ *   `drp-columnar-v1` (`schemaVersion: 2`) archive segment via `buildArchiveSegmentV2`.
+ * - Each segment is encrypted with a fresh 256-bit per-epoch AES-256-GCM DEK (`generateSegmentDek`
+ *   + `encryptArchiveSegmentV2`) and committed into an RFC 9162 Merkle tree (`commitEncryptedArchiveSegmentsV2`).
+ * - Archive envelopes, serialized `ArchiveKeyRing` (active DEKs + monotonic Phase 7c erasure
+ *   tombstones), and metadata persist durably in IndexedDB per `(objectId, localAuthor)` so
+ *   reopening the room preserves both readable epochs and irreversible erasures.
  */
 import type { CompactedMarkSpan, RichTextBaseSnapshot } from "@ts-drp/blueprints";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
@@ -40,8 +35,8 @@ const ARCHIVE_LIMITS: ArchiveLimits = Object.freeze({
 	maxSegments: 1_024,
 });
 
-const DIGEST_BYTES = 32;
-const SIG_BYTES = 64;
+const IDB_STORE_NAME = "archiveState";
+const IDB_STATE_KEY = "v1";
 
 export interface ArchivedEpochSummary {
 	readonly epoch: number;
@@ -94,17 +89,82 @@ interface StoredArchivedEpoch {
 	erasedAtMs: number | null;
 }
 
+interface PersistedArchiveRecord {
+	readonly version: 1;
+	readonly nextOrdinal: number;
+	readonly keyRingBytes: Uint8Array;
+	readonly stored: readonly StoredArchivedEpoch[];
+}
+
 function hex(bytes: Uint8Array): string {
 	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function buildArchiveRecordForSnapshot(input: Readonly<{
+function archiveDatabaseName(objectId: string, author: string): string {
+	return (
+		"ts-drp-v3-richtext-archive--" +
+		hex(hashDomain("ts-drp/richtext-archive-db/v1", new TextEncoder().encode(`${objectId}\u0000${author}`)))
+	);
+}
+
+async function openArchiveIdb(dbName: string): Promise<IDBDatabase | null> {
+	const factory = Reflect.get(globalThis, "indexedDB") as IDBFactory | undefined;
+	if (factory === undefined) return null;
+	return new Promise<IDBDatabase>((resolve, reject) => {
+		const req = factory.open(dbName, 1);
+		req.onupgradeneeded = (): void => {
+			const db = req.result;
+			if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+				db.createObjectStore(IDB_STORE_NAME);
+			}
+		};
+		req.onsuccess = (): void => resolve(req.result);
+		req.onerror = (): void => reject(req.error ?? new Error("RICHTEXT_ARCHIVE_IDB_OPEN_FAILED"));
+	});
+}
+
+async function loadPersistedArchive(dbName: string): Promise<PersistedArchiveRecord | null> {
+	const db = await openArchiveIdb(dbName).catch(() => null);
+	if (db === null) return null;
+	try {
+		return await new Promise<PersistedArchiveRecord | null>((resolve, reject) => {
+			const tx = db.transaction(IDB_STORE_NAME, "readonly");
+			const req = tx.objectStore(IDB_STORE_NAME).get(IDB_STATE_KEY);
+			req.onsuccess = (): void => {
+				const value = req.result as PersistedArchiveRecord | undefined;
+				resolve(value !== undefined && value.version === 1 ? value : null);
+			};
+			req.onerror = (): void => reject(req.error ?? new Error("RICHTEXT_ARCHIVE_IDB_READ_FAILED"));
+		});
+	} finally {
+		db.close();
+	}
+}
+
+async function savePersistedArchive(dbName: string, record: PersistedArchiveRecord): Promise<void> {
+	const db = await openArchiveIdb(dbName).catch(() => null);
+	if (db === null) return;
+	try {
+		await new Promise<void>((resolve, reject) => {
+			const tx = db.transaction(IDB_STORE_NAME, "readwrite");
+			tx.objectStore(IDB_STORE_NAME).put(record, IDB_STATE_KEY);
+			tx.oncomplete = (): void => resolve();
+			tx.onerror = (): void => reject(tx.error ?? new Error("RICHTEXT_ARCHIVE_IDB_WRITE_FAILED"));
+			tx.onabort = (): void => reject(tx.error ?? new Error("RICHTEXT_ARCHIVE_IDB_ABORTED"));
+		});
+	} finally {
+		db.close();
+	}
+}
+
+async function buildSignedArchiveRecordForSnapshot(input: Readonly<{
 	objectId: string;
 	epoch: number;
 	ordinal: number;
 	author: string;
 	base: RichTextBaseSnapshot;
-}>): Readonly<{ record: ArchiveRecord; rawV1Bytes: number }> {
+	signVertexDigest: (digestBytes: Uint8Array) => Promise<Uint8Array>;
+}>): Promise<Readonly<{ record: ArchiveRecord; rawV1Bytes: number }>> {
 	const anchor = hex(hashDomain("ts-drp/richtext-archive-anchor/v1", encodeCanonical([input.objectId, input.epoch])));
 	const preimage = encodeCanonical({
 		kind: "drp-vertex",
@@ -123,13 +183,12 @@ function buildArchiveRecordForSnapshot(input: Readonly<{
 			marks: input.base.marks,
 		},
 	});
-	const vertexDigest = hex(hashDomain("ts-drp/vertex/v3", preimage));
-	// Deterministic 64-byte signature material bound to vertex digest for v2 columnar signatureChunk layout.
-	const sigHalfA = hashDomain("ts-drp/richtext-archive-sig-a/v1", preimage);
-	const sigHalfB = hashDomain("ts-drp/richtext-archive-sig-b/v1", preimage);
-	const detachedSignature = new Uint8Array(SIG_BYTES);
-	detachedSignature.set(sigHalfA.subarray(0, DIGEST_BYTES), 0);
-	detachedSignature.set(sigHalfB.subarray(0, DIGEST_BYTES), DIGEST_BYTES);
+	const vertexDigestBytes = hashDomain("ts-drp/vertex/v3", preimage);
+	const vertexDigest = hex(vertexDigestBytes);
+	const detachedSignature = new Uint8Array(await input.signVertexDigest(vertexDigestBytes));
+	if (detachedSignature.byteLength !== 64) {
+		throw new TypeError("archive record Ed25519 signature must be 64 bytes");
+	}
 	const record: ArchiveRecord = Object.freeze({
 		ordinal: input.ordinal,
 		vertexDigest,
@@ -145,22 +204,68 @@ function buildArchiveRecordForSnapshot(input: Readonly<{
 export class RichTextArchiveManager {
 	readonly #roomId: string;
 	readonly #objectId: string;
-	readonly #keyRing = new ArchiveKeyRing();
-	readonly #stored: StoredArchivedEpoch[] = [];
+	readonly #dbName: string;
+	readonly #signVertexDigest: (digestBytes: Uint8Array) => Promise<Uint8Array>;
+	#keyRing = new ArchiveKeyRing();
+	#stored: StoredArchivedEpoch[] = [];
 	#committedTree: CommittedEncryptedArchiveTree | null = null;
 	#nextOrdinal = 0;
 
-	constructor(roomId: string, objectId: string) {
+	constructor(
+		roomId: string,
+		objectId: string,
+		localAuthor: string,
+		signVertexDigest: (digestBytes: Uint8Array) => Promise<Uint8Array>
+	) {
 		this.#roomId = roomId;
 		this.#objectId = objectId;
+		this.#dbName = archiveDatabaseName(objectId, localAuthor);
+		this.#signVertexDigest = signVertexDigest;
 	}
 
-	/** Archives a closed epoch snapshot into an encrypted `drp-columnar-v1` v2 segment + RFC 9162 Merkle tree. */
-	async archiveClosedEpoch(input: Readonly<{
-		epoch: number;
-		author: string;
-		base: RichTextBaseSnapshot;
-	}>): Promise<ArchivedEpochSummary> {
+	/** Restores any durably persisted archive segments, DEKs, and Phase 7c erasure tombstones from IndexedDB. */
+	async hydrate(): Promise<void> {
+		const persisted = await loadPersistedArchive(this.#dbName).catch(() => null);
+		if (persisted === null) return;
+		this.#keyRing = ArchiveKeyRing.deserialize(new Uint8Array(persisted.keyRingBytes));
+		this.#nextOrdinal = persisted.nextOrdinal;
+		this.#stored = persisted.stored.map((item) => {
+			const tombstone = this.#keyRing.getErasureTombstone({
+				roomId: this.#roomId,
+				epoch: item.epoch,
+				segmentIndex: item.segmentIndex,
+			});
+			return {
+				...item,
+				erased: item.erased || tombstone !== undefined,
+				erasedAtMs: item.erasedAtMs ?? tombstone?.erasedAtMs ?? null,
+			};
+		});
+		if (this.#stored.length > 0) {
+			this.#committedTree = await commitEncryptedArchiveSegmentsV2(this.#stored.map((item) => item.envelope));
+		}
+	}
+
+	async #persist(): Promise<void> {
+		const payload: PersistedArchiveRecord = {
+			version: 1,
+			nextOrdinal: this.#nextOrdinal,
+			keyRingBytes: this.#keyRing.serialize(),
+			stored: this.#stored.map((item) => ({ ...item })),
+		};
+		await savePersistedArchive(this.#dbName, payload).catch((error: unknown) => {
+			console.warn("Rich-text archive persistence skipped", error);
+		});
+	}
+
+	/** Archives a closed epoch snapshot into an Ed25519-signed `drp-columnar-v1` v2 segment + RFC 9162 Merkle tree. */
+	async archiveClosedEpoch(
+		input: Readonly<{
+			epoch: number;
+			author: string;
+			base: RichTextBaseSnapshot;
+		}>
+	): Promise<ArchivedEpochSummary> {
 		const existing = this.#stored.find((entry) => entry.epoch === input.epoch);
 		if (existing !== undefined) {
 			return this.#toSummary(existing);
@@ -169,12 +274,13 @@ export class RichTextArchiveManager {
 		const ordinal = this.#nextOrdinal;
 		this.#nextOrdinal += 1;
 
-		const { record, rawV1Bytes } = buildArchiveRecordForSnapshot({
+		const { record, rawV1Bytes } = await buildSignedArchiveRecordForSnapshot({
 			objectId: this.#objectId,
 			epoch: input.epoch,
 			ordinal,
 			author: input.author,
 			base: input.base,
+			signVertexDigest: this.#signVertexDigest,
 		});
 
 		const segment = buildArchiveSegmentV2({
@@ -225,6 +331,7 @@ export class RichTextArchiveManager {
 		};
 		this.#stored.push(stored);
 		this.#committedTree = await commitEncryptedArchiveSegmentsV2(this.#stored.map((item) => item.envelope));
+		await this.#persist();
 		return this.#toSummary(stored);
 	}
 
@@ -335,8 +442,8 @@ export class RichTextArchiveManager {
 		});
 	}
 
-	/** Permanently erases all DEKs for `epoch` via Phase 7c cryptographic key erasure. */
-	eraseEpoch(epoch: number): Readonly<{ erasedCount: number; erasedAtMs: number; epoch: number }> {
+	/** Permanently erases all DEKs for `epoch` via Phase 7c cryptographic key erasure and persists tombstones. */
+	async eraseEpoch(epoch: number): Promise<Readonly<{ erasedCount: number; erasedAtMs: number; epoch: number }>> {
 		const erasedAtMs = Date.now();
 		const outcome = eraseEpochKeys(this.#keyRing, {
 			roomId: this.#roomId,
@@ -349,6 +456,7 @@ export class RichTextArchiveManager {
 				item.erasedAtMs = erasedAtMs;
 			}
 		}
+		await this.#persist();
 		return Object.freeze({
 			erasedCount: outcome.erasedCount,
 			erasedAtMs,

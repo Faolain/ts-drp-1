@@ -1,74 +1,139 @@
 // Pure deterministic canonical-input transition owner for the `v3-richtext-editor.v1` demo blueprint.
-// Full YATA/RGA + Peritext projection and zero-tombstone epoch compaction execute deterministically
-// via `@ts-drp/blueprints` (`v3-richtext.v1`) on top of these authenticated room operations.
-function reject(message) {
+// Enforces:
+// - Authenticated host authority (`hosts`) for `rtAuthorizeHost` and `rtCompact`
+// - Causal Lamport `(lamport, author, seq, id)` ordering of stored `rtEdit` operations
+// - Concurrent-edit preservation via `clearedIds` during `rtCompact`
+
+type BlueprintRecord = Record<string, unknown>;
+type RosterEntry = { readonly author: string; readonly peerId: string; readonly order: number };
+type OpIdTuple = readonly [number, string, number];
+type EditOp = BlueprintRecord & { readonly action: string; readonly opId: OpIdTuple };
+type StoredOp = { readonly author: string; readonly id: string; readonly op: EditOp };
+type BaseSnapshot = BlueprintRecord & {
+	readonly epoch: number;
+	readonly text: string;
+	readonly marks: readonly unknown[];
+};
+type BlueprintState = {
+	readonly version: number;
+	readonly creatorAuthor: string;
+	readonly creatorPeerId: string;
+	readonly roster: readonly RosterEntry[];
+	readonly hosts: readonly string[];
+	readonly baseEpoch: number;
+	readonly base: BaseSnapshot;
+	readonly ops: readonly StoredOp[];
+};
+type ReducerResult = { readonly state: BlueprintState; readonly output: unknown };
+type ReducerInput = {
+	readonly state: unknown;
+	readonly operation: unknown;
+	readonly executionContext?: { readonly author?: unknown };
+};
+
+function reject(message: string): never {
 	throw message;
 }
-function canonicalValue(value) {
+function canonicalValue<T>(value: T): T {
 	return value;
 }
-function isSafeInteger(value) {
+function isSafeInteger(value: unknown): value is number {
 	return typeof value === "number" && value % 1 === 0 && value >= -9007199254740991 && value <= 9007199254740991;
 }
-function isCanonicalBytes(value) {
-	return value !== null && typeof value === "object" && typeof value.subarray === "function";
+function isCanonicalBytes(value: unknown): boolean {
+	return value !== null && typeof value === "object" && typeof (value as BlueprintRecord).subarray === "function";
 }
-function isCanonicalArray(value) {
+function isCanonicalArray(value: unknown): value is readonly unknown[] {
 	if (value === null || typeof value !== "object" || isCanonicalBytes(value)) return false;
+	const record = value as BlueprintRecord;
 	let count = 0;
-	for (const key in value) {
+	for (const key in record) {
 		if (key !== "" + count) return false;
 		count += 1;
 	}
-	return count === value.length;
+	return count === record.length;
 }
-function exactKeys(value, keys) {
+function exactKeys(value: unknown, keys: readonly string[]): value is BlueprintRecord {
 	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
+	const record = value as BlueprintRecord;
 	let count = 0;
-	for (const key in value) {
+	for (const key in record) {
 		if (!keys.includes(key)) return false;
 		count += 1;
 	}
 	return count === keys.length;
 }
-function identitySet() {
-	const values = [];
+function identitySet<T>(): { has(value: T): boolean; add(value: T): void } {
+	const values: T[] = [];
 	return {
-		has: (value) => values.includes(value),
-		add: (value) => {
+		has: (value: T): boolean => values.includes(value),
+		add: (value: T): void => {
 			values.push(value);
 		},
 	};
 }
-function compareText(left, right) {
+function compareText(left: string, right: string): number {
 	return left < right ? -1 : left > right ? 1 : 0;
 }
-function validEditOp(value) {
-	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
-	const action = value.action;
+function validHex64(value: unknown): value is string {
+	return typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
+}
+function validOpId(value: unknown): value is OpIdTuple {
 	return (
-		action === "insert" ||
-		action === "delete" ||
-		action === "addMark" ||
-		action === "removeMark" ||
-		action === "replaceRange"
+		isCanonicalArray(value) &&
+		value.length === 3 &&
+		isSafeInteger(value[0]) &&
+		value[0] >= 0 &&
+		typeof value[1] === "string" &&
+		value[1].length > 0 &&
+		isSafeInteger(value[2]) &&
+		value[2] >= 0
 	);
 }
-function validBaseSnapshot(value) {
-	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
-	return isSafeInteger(value.epoch) && value.epoch >= 0 && typeof value.text === "string" && isCanonicalArray(value.marks);
+function compareStoredOps(left: StoredOp, right: StoredOp): number {
+	const a = left.op.opId;
+	const b = right.op.opId;
+	if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+	const authCmp = compareText(a[1], b[1]);
+	if (authCmp !== 0) return authCmp;
+	if (a[2] !== b[2]) return a[2] < b[2] ? -1 : 1;
+	return compareText(left.id, right.id);
 }
-function rosterValue(value, creatorAuthor, creatorPeerId) {
+function validEditOp(value: unknown): value is EditOp {
+	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
+	const record = value as BlueprintRecord;
+	const action = record.action;
+	if (
+		action !== "insert" &&
+		action !== "delete" &&
+		action !== "addMark" &&
+		action !== "removeMark" &&
+		action !== "replaceRange"
+	) {
+		return false;
+	}
+	return validOpId(record.opId);
+}
+function validBaseSnapshot(value: unknown): value is BaseSnapshot {
+	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
+	const record = value as BlueprintRecord;
+	return (
+		isSafeInteger(record.epoch) &&
+		record.epoch >= 0 &&
+		typeof record.text === "string" &&
+		isCanonicalArray(record.marks)
+	);
+}
+function rosterValue(value: unknown, creatorAuthor: string, creatorPeerId: string): readonly RosterEntry[] | undefined {
 	if (!isCanonicalArray(value) || value.length === 0) return undefined;
-	const entries = [];
-	const authors = identitySet();
-	const peers = identitySet();
-	const orders = identitySet();
+	const entries: RosterEntry[] = [];
+	const authors = identitySet<string>();
+	const peers = identitySet<string>();
+	const orders = identitySet<number>();
 	for (const member of value) {
 		if (
 			!exactKeys(member, ["author", "peerId", "order"]) ||
-			typeof member.author !== "string" ||
-			!/^[0-9a-f]{64}$/u.test(member.author) ||
+			!validHex64(member.author) ||
 			typeof member.peerId !== "string" ||
 			member.peerId.length === 0 ||
 			!isSafeInteger(member.order) ||
@@ -76,43 +141,60 @@ function rosterValue(value, creatorAuthor, creatorPeerId) {
 			authors.has(member.author) ||
 			peers.has(member.peerId) ||
 			orders.has(member.order)
-		)
+		) {
 			return undefined;
+		}
 		authors.add(member.author);
 		peers.add(member.peerId);
 		orders.add(member.order);
 		entries.push(canonicalValue({ author: member.author, peerId: member.peerId, order: member.order }));
 	}
 	entries.sort((left, right) => left.order - right.order);
-	return entries[0].order === 0 && entries[0].author === creatorAuthor && entries[0].peerId === creatorPeerId
+	const first = entries[0];
+	return first !== undefined && first.order === 0 && first.author === creatorAuthor && first.peerId === creatorPeerId
 		? canonicalValue(entries)
 		: undefined;
 }
-function applyRichTextEditor(state, operation, author) {
+function isAuthorizedHost(state: BlueprintState, author: string): boolean {
+	if (author === state.creatorAuthor) return true;
+	for (const host of state.hosts) {
+		if (host === author) return true;
+	}
+	return false;
+}
+function isBlueprintState(value: unknown): value is BlueprintState {
+	return (
+		exactKeys(value, ["version", "creatorAuthor", "creatorPeerId", "roster", "hosts", "baseEpoch", "base", "ops"]) &&
+		value.version === 1 &&
+		validHex64(value.creatorAuthor) &&
+		typeof value.creatorPeerId === "string" &&
+		value.creatorPeerId.length > 0 &&
+		isCanonicalArray(value.roster) &&
+		isCanonicalArray(value.hosts) &&
+		isSafeInteger(value.baseEpoch) &&
+		value.baseEpoch >= 0 &&
+		validBaseSnapshot(value.base) &&
+		isCanonicalArray(value.ops)
+	);
+}
+function applyRichTextEditor(rawState: unknown, rawOperation: unknown, author: unknown): ReducerResult {
 	if (
-		!exactKeys(state, ["version", "creatorAuthor", "creatorPeerId", "roster", "baseEpoch", "base", "ops"]) ||
-		state.version !== 1 ||
-		typeof state.creatorAuthor !== "string" ||
-		!/^[0-9a-f]{64}$/u.test(state.creatorAuthor) ||
-		typeof state.creatorPeerId !== "string" ||
-		state.creatorPeerId.length === 0 ||
-		!isCanonicalArray(state.roster) ||
-		!isSafeInteger(state.baseEpoch) ||
-		state.baseEpoch < 0 ||
-		!validBaseSnapshot(state.base) ||
-		!isCanonicalArray(state.ops) ||
-		operation === null ||
-		typeof operation !== "object" ||
-		isCanonicalArray(operation)
+		!isBlueprintState(rawState) ||
+		rawOperation === null ||
+		typeof rawOperation !== "object" ||
+		isCanonicalArray(rawOperation) ||
+		isCanonicalBytes(rawOperation)
 	) {
 		reject("v3 richtext editor state is invalid");
 	}
+	const state = rawState;
+	const operation = rawOperation as BlueprintRecord;
 	const action = operation.action;
 	if (action === "join" || action === "causalJoin" || action === "$drp.author-fence.v1") {
 		return canonicalValue({ state, output: null });
 	}
 	if (action === "installRoster") {
-		if (typeof author !== "string" || !/^[0-9a-f]{64}$/u.test(author)) {
+		if (!validHex64(author)) {
 			reject("v3 richtext editor execution context is unavailable");
 		}
 		if (author !== state.creatorAuthor) return canonicalValue({ state, output: operation });
@@ -124,16 +206,39 @@ function applyRichTextEditor(state, operation, author) {
 			roster === undefined ||
 			(state.roster.length !== 0 &&
 				(state.roster.length !== roster.length ||
-					state.roster.some(
-						(member, index) =>
-							member.author !== roster[index].author ||
-							member.peerId !== roster[index].peerId ||
-							member.order !== roster[index].order
-					)))
+					state.roster.some((member, index) => {
+						const next = roster[index];
+						return (
+							next === undefined ||
+							member.author !== next.author ||
+							member.peerId !== next.peerId ||
+							member.order !== next.order
+						);
+					})))
 		) {
 			reject("v3 richtext editor roster conflicts");
 		}
-		return canonicalValue({ state: canonicalValue({ ...state, roster }), output: operation });
+		const hosts = state.hosts.length === 0 ? canonicalValue([state.creatorAuthor]) : state.hosts;
+		return canonicalValue({ state: canonicalValue({ ...state, roster, hosts }), output: operation });
+	}
+	if (action === "rtAuthorizeHost") {
+		if (!validHex64(author) || !isAuthorizedHost(state, author)) {
+			reject("v3 richtext rtAuthorizeHost requires active host authority");
+		}
+		if (!exactKeys(operation, ["action", "hostAuthor"]) || !validHex64(operation.hostAuthor)) {
+			reject("v3 richtext rtAuthorizeHost operation is invalid");
+		}
+		const hostAuthor = operation.hostAuthor;
+		const inRoster = state.roster.some((member) => member.author === hostAuthor);
+		if (!inRoster && hostAuthor !== state.creatorAuthor) {
+			reject("v3 richtext rtAuthorizeHost target is not in roster");
+		}
+		if (isAuthorizedHost(state, hostAuthor)) {
+			return canonicalValue({ state, output: operation });
+		}
+		const nextHosts = state.hosts.concat([hostAuthor]);
+		nextHosts.sort(compareText);
+		return canonicalValue({ state: canonicalValue({ ...state, hosts: canonicalValue(nextHosts) }), output: operation });
 	}
 	if (action === "rtEdit") {
 		if (
@@ -145,31 +250,49 @@ function applyRichTextEditor(state, operation, author) {
 		) {
 			reject("v3 richtext rtEdit operation is invalid");
 		}
-		if (typeof author !== "string" || !/^[0-9a-f]{64}$/u.test(author)) {
+		if (!validHex64(author)) {
 			reject("v3 richtext rtEdit author is unavailable");
 		}
-		if (state.ops.some((existing) => existing.id === operation.id)) {
+		const opId = operation.id;
+		const editOp = operation.op;
+		if (state.ops.some((existing) => existing.id === opId)) {
 			return canonicalValue({ state, output: operation });
 		}
-		const ops = state.ops.concat([canonicalValue({ author, id: operation.id, op: operation.op })]);
-		ops.sort((left, right) => compareText(left.id, right.id));
+		const ops = state.ops.concat([canonicalValue({ author, id: opId, op: editOp })]);
+		ops.sort(compareStoredOps);
 		return canonicalValue({ state: canonicalValue({ ...state, ops: canonicalValue(ops) }), output: operation });
 	}
 	if (action === "rtCompact") {
+		if (!validHex64(author) || !isAuthorizedHost(state, author)) {
+			reject("v3 richtext rtCompact requires active host authority");
+		}
 		if (
-			!exactKeys(operation, ["action", "epoch", "base"]) ||
+			!exactKeys(operation, ["action", "epoch", "payload"]) ||
 			!isSafeInteger(operation.epoch) ||
 			operation.epoch < state.baseEpoch ||
-			!validBaseSnapshot(operation.base)
+			!exactKeys(operation.payload, ["base", "clearedIds"]) ||
+			!validBaseSnapshot(operation.payload.base) ||
+			!isCanonicalArray(operation.payload.clearedIds)
 		) {
 			reject("v3 richtext rtCompact operation is invalid");
+		}
+		const cleared = identitySet<string>();
+		for (const id of operation.payload.clearedIds) {
+			if (typeof id !== "string" || id.length === 0) reject("v3 richtext rtCompact clearedIds invalid");
+			cleared.add(id);
+		}
+		const remainingOps: StoredOp[] = [];
+		for (const entry of state.ops) {
+			if (!cleared.has(entry.id)) {
+				remainingOps.push(entry);
+			}
 		}
 		return canonicalValue({
 			state: canonicalValue({
 				...state,
 				baseEpoch: operation.epoch,
-				base: operation.base,
-				ops: canonicalValue([]),
+				base: operation.payload.base,
+				ops: canonicalValue(remainingOps),
 			}),
 			output: operation,
 		});
@@ -187,7 +310,7 @@ function applyRichTextEditor(state, operation, author) {
 		}
 		let prior = -1;
 		let next = state;
-		const output = [];
+		const output: unknown[] = [];
 		for (const entry of operation.batch.entries) {
 			if (
 				!exactKeys(entry, ["logicalTime", "operation"]) ||
@@ -196,7 +319,8 @@ function applyRichTextEditor(state, operation, author) {
 				entry.logicalTime <= prior ||
 				entry.operation === null ||
 				typeof entry.operation !== "object" ||
-				entry.operation.action !== "rtEdit"
+				isCanonicalArray(entry.operation) ||
+				(entry.operation as BlueprintRecord).action !== "rtEdit"
 			) {
 				reject("invalid richtext application batch entry");
 			}
@@ -208,7 +332,11 @@ function applyRichTextEditor(state, operation, author) {
 		return canonicalValue({ state: next, output: canonicalValue(output) });
 	}
 	if (action === "migrationRecord") {
-		if (!exactKeys(operation, ["action", "record"]) || operation.record === null || typeof operation.record !== "object") {
+		if (
+			!exactKeys(operation, ["action", "record"]) ||
+			operation.record === null ||
+			typeof operation.record !== "object"
+		) {
 			reject("invalid migration record");
 		}
 		return canonicalValue({ state, output: null });
@@ -226,27 +354,30 @@ function applyRichTextEditor(state, operation, author) {
 	}
 	reject("v3 richtext editor operation is invalid");
 }
-function richtextEditorReducer(input) {
+function richtextEditorReducer(input: ReducerInput): ReducerResult {
 	return applyRichTextEditor(input.state, input.operation, input.executionContext?.author);
 }
-function applicationBatchReducer(input) {
+function applicationBatch_reducer(input: ReducerInput): ReducerResult {
 	return richtextEditorReducer(input);
 }
-function causalJoinReducer(input) {
+function causalJoin_reducer(input: ReducerInput): ReducerResult {
 	return richtextEditorReducer(input);
 }
-function installRosterReducer(input) {
+function installRoster_reducer(input: ReducerInput): ReducerResult {
 	return richtextEditorReducer(input);
 }
-function migrationActivationReducer(input) {
+function migrationActivation_reducer(input: ReducerInput): ReducerResult {
 	return richtextEditorReducer(input);
 }
-function migrationRecordReducer(input) {
+function migrationRecord_reducer(input: ReducerInput): ReducerResult {
 	return richtextEditorReducer(input);
 }
-function rtCompactReducer(input) {
+function rtAuthorizeHost_reducer(input: ReducerInput): ReducerResult {
 	return richtextEditorReducer(input);
 }
-function rtEditReducer(input) {
+function rtCompact_reducer(input: ReducerInput): ReducerResult {
+	return richtextEditorReducer(input);
+}
+function rtEdit_reducer(input: ReducerInput): ReducerResult {
 	return richtextEditorReducer(input);
 }
