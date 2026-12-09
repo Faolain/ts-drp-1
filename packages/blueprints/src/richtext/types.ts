@@ -208,6 +208,213 @@ export type RichTextEditOperation =
 
 export type RichTextOperation = RichTextEditOperation | RichTextCompactEpochOperation;
 
+/** Compact integer op codes for `v3-richtext.v1` compact wire operations. */
+export const RICHTEXT_COMPACT_OP_CODES = Object.freeze({
+	insert: 0 as const,
+	delete: 1 as const,
+	addMark: 2 as const,
+	removeMark: 3 as const,
+	replaceRange: 4 as const,
+});
+
+export type RichTextCompactOpCode = (typeof RICHTEXT_COMPACT_OP_CODES)[keyof typeof RICHTEXT_COMPACT_OP_CODES];
+
+/**
+ * Compact YATA item reference bound to an authenticated `envelopeAuthor`:
+ * - `null`: document boundary / absent origin
+ * - `seq >= 0`: `[effectiveAuthor, seq]` (same writer as the authenticated envelope)
+ * - `neg <= -1`: `["", -neg - 1]` (compacted epoch base character)
+ * - `[otherAuthor, seq]`: foreign active-epoch writer (`otherAuthor !== ""` and `otherAuthor !== effectiveAuthor`)
+ */
+export type RichTextCompactItemRef = null | number | readonly [author: string, seq: number];
+
+/**
+ * Compact YATA delete / covered-target reference bound to an authenticated `envelopeAuthor`:
+ * - `seq >= 0`: `[effectiveAuthor, seq, 1]` (single-char own delete)
+ * - `neg <= -1`: `["", -neg - 1, 1]` (single-char base delete)
+ * - `[seqOrNeg, len]` (`len > 1`): multi-char own (`>= 0`) or base (`<= -1`) target
+ * - `[otherAuthor, startSeq, len]`: foreign active-epoch writer target
+ */
+export type RichTextCompactTargetRef =
+	| number
+	| readonly [seqOrNeg: number, len: number]
+	| readonly [author: string, startSeq: number, len: number];
+
+/**
+ * Compact Peritext boundary anchor reference:
+ * - `0`: `{ side: "start", itemId: null }`
+ * - `1`: `{ side: "end", itemId: null }`
+ * - `[0, itemRef]`: `{ side: "before", itemId }`
+ * - `[1, itemRef]`: `{ side: "after", itemId }`
+ */
+export type RichTextCompactAnchorRef =
+	| 0
+	| 1
+	| readonly [sideCode: 0 | 1, itemRef: Exclude<RichTextCompactItemRef, null>];
+
+/**
+ * Compact epoch binding:
+ * - `sourceEpoch >= 0`: fresh op owned directly by `envelopeAuthor`
+ * - `[targetEpoch, origEpoch]` (`0 <= origEpoch < targetEpoch`): rebased op owned by `${envelopeAuthor}\u001fe${origEpoch}`
+ */
+export type RichTextCompactEpochRef = number | readonly [targetEpoch: number, origEpoch: number];
+
+export type RichTextCompactInsertTuple = readonly [
+	opCode: 0,
+	lamport: number,
+	seq: number,
+	originLeft: RichTextCompactItemRef,
+	originRight: RichTextCompactItemRef,
+	text: string,
+	epochRef: RichTextCompactEpochRef,
+	fallbackOffset: number,
+];
+
+export type RichTextCompactDeleteTuple = readonly [
+	opCode: 1,
+	lamport: number,
+	seq: number,
+	targets: readonly RichTextCompactTargetRef[],
+	epochRef: RichTextCompactEpochRef,
+	fallbackStart: number,
+	fallbackLen: number,
+];
+
+export type RichTextCompactAddMarkTuple =
+	| readonly [
+			opCode: 2,
+			lamport: number,
+			seq: number,
+			markCode: number,
+			start: RichTextCompactAnchorRef,
+			end: RichTextCompactAnchorRef,
+			epochRef: RichTextCompactEpochRef,
+			fallbackStart: number,
+			fallbackLen: number,
+	  ]
+	| readonly [
+			opCode: 2,
+			lamport: number,
+			seq: number,
+			markCode: number,
+			start: RichTextCompactAnchorRef,
+			end: RichTextCompactAnchorRef,
+			epochRef: RichTextCompactEpochRef,
+			fallbackStart: number,
+			fallbackLen: number,
+			attrsVal: string | null,
+	  ]
+	| readonly [
+			opCode: 2,
+			lamport: number,
+			seq: number,
+			markCode: number,
+			start: RichTextCompactAnchorRef,
+			end: RichTextCompactAnchorRef,
+			epochRef: RichTextCompactEpochRef,
+			fallbackStart: number,
+			fallbackLen: number,
+			attrsVal: string | null,
+			expandCode: number | null,
+	  ]
+	| readonly [
+			opCode: 2,
+			lamport: number,
+			seq: number,
+			markCode: number,
+			start: RichTextCompactAnchorRef,
+			end: RichTextCompactAnchorRef,
+			epochRef: RichTextCompactEpochRef,
+			fallbackStart: number,
+			fallbackLen: number,
+			attrsVal: string | null,
+			expandCode: number | null,
+			coveredTargets: readonly RichTextCompactTargetRef[],
+	  ];
+
+export type RichTextCompactRemoveMarkTuple =
+	| readonly [
+			opCode: 3,
+			lamport: number,
+			seq: number,
+			markCode: number,
+			start: RichTextCompactAnchorRef,
+			end: RichTextCompactAnchorRef,
+			epochRef: RichTextCompactEpochRef,
+			fallbackStart: number,
+			fallbackLen: number,
+	  ]
+	| readonly [
+			opCode: 3,
+			lamport: number,
+			seq: number,
+			markCode: number,
+			start: RichTextCompactAnchorRef,
+			end: RichTextCompactAnchorRef,
+			epochRef: RichTextCompactEpochRef,
+			fallbackStart: number,
+			fallbackLen: number,
+			attrsVal: string | null,
+	  ]
+	| readonly [
+			opCode: 3,
+			lamport: number,
+			seq: number,
+			markCode: number,
+			start: RichTextCompactAnchorRef,
+			end: RichTextCompactAnchorRef,
+			epochRef: RichTextCompactEpochRef,
+			fallbackStart: number,
+			fallbackLen: number,
+			attrsVal: string | null,
+			coveredTargets: readonly RichTextCompactTargetRef[] | null,
+	  ]
+	| readonly [
+			opCode: 3,
+			lamport: number,
+			seq: number,
+			markCode: number,
+			start: RichTextCompactAnchorRef,
+			end: RichTextCompactAnchorRef,
+			epochRef: RichTextCompactEpochRef,
+			fallbackStart: number,
+			fallbackLen: number,
+			attrsVal: string | null,
+			coveredTargets: readonly RichTextCompactTargetRef[] | null,
+			observedBoundaryDeletes: readonly RichTextCompactTargetRef[],
+	  ];
+
+export type RichTextCompactReplaceRangeTuple = readonly [
+	opCode: 4,
+	lamport: number,
+	seq: number,
+	deleteTargets: readonly RichTextCompactTargetRef[],
+	insert: readonly [originLeft: RichTextCompactItemRef, originRight: RichTextCompactItemRef, text: string] | null,
+	epochRef: RichTextCompactEpochRef,
+	fallbackStart: number,
+	fallbackLen: number,
+];
+
+/** Pure compact tuple wire representation (omits redundant 64-hex author; ~22–45 B on the wire). */
+export type RichTextCompactTupleOperation =
+	| RichTextCompactInsertTuple
+	| RichTextCompactDeleteTuple
+	| RichTextCompactAddMarkTuple
+	| RichTextCompactRemoveMarkTuple
+	| RichTextCompactReplaceRangeTuple;
+
+/** Action-discriminated compact wire operation compatible with `@ts-drp/protocol-v3` reducer dispatch + `executionContext.author`. */
+export interface RichTextCompactActionOperation {
+	readonly action: "insert" | "delete" | "addMark" | "removeMark" | "replaceRange";
+	readonly c: readonly unknown[];
+}
+
+/** Union of all accepted `v3-richtext.v1` wire operation formats (verbose v1 object, compact tuple, or compact action envelope). */
+export type RichTextWireOperation =
+	| RichTextOperation
+	| RichTextCompactTupleOperation
+	| RichTextCompactActionOperation;
+
 export const RICHTEXT_LIMITS = Object.freeze({
 	maxTextLength: 262_144,
 	maxTotalRunChars: 327_680,

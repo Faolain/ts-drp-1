@@ -18485,11 +18485,15 @@
 						"concurrentYataDifferentDeliveryOrdersConvergeTest",
 						"epochCompactionZeroTombstonesAndPeritextMarkTest",
 						"displacedEditRebaseAcrossEpochCutConvergesTest",
+						"compactOpMixedStreamConvergesTest",
+						"cursorFastPathAndFallbackEquivalenceTest",
 						"mutantNonCommutativeTieBreakViolatesTest",
 						"mutantRetainTombstoneOnCompactViolatesTest",
 						"mutantInvalidMarkBoundsViolatesTest",
 						"mutantNonDeterministicRebaseViolatesTest",
-						"mutantDropMarkOnCompactViolatesTest"
+						"mutantDropMarkOnCompactViolatesTest",
+						"mutantStaleCursorMisplaceViolatesTest",
+						"mutantCompactAuthorSpoofViolatesTest"
 					],
 					"checks": [
 						{
@@ -18502,7 +18506,9 @@
 								"witnessConcurrentYataConverged",
 								"witnessZeroTombstoneCompaction",
 								"witnessCompactedPeritextMark",
-								"witnessDisplacedRebaseConverged"
+								"witnessDisplacedRebaseConverged",
+								"witnessCompactOpMixedStreamConverged",
+								"witnessCursorHitAndFallback"
 							],
 							"samples": 5000,
 							"maxSteps": 35
@@ -18556,6 +18562,26 @@
 							],
 							"samples": 2000,
 							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepStaleCursorMisplaceMutant",
+							"invariants": [
+								"invCursorCacheEquivalence"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepCompactAuthorSpoofMutant",
+							"invariants": [
+								"invCompactAuthorEnvelopeBound"
+							],
+							"samples": 2000,
+							"maxSteps": 15
 						},
 						{
 							"kind": "verify",
@@ -18620,6 +18646,28 @@
 								"invZeroTombstonesAfterCompaction"
 							],
 							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepStaleCursorMisplaceMutant",
+							"invariants": [
+								"invCursorCacheEquivalence"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepCompactAuthorSpoofMutant",
+							"invariants": [
+								"invCompactAuthorEnvelopeBound"
+							],
+							"maxSteps": 4,
 							"expect": "violation",
 							"timeoutMs": 1800000
 						}
