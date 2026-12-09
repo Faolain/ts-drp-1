@@ -6739,9 +6739,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		ingressRefusedSinceLullRepair = true;
 	});
 	const readDurableIssuedLineage = async (
-		scope: Readonly<{ author: string; objectId: string }>
+		scope: Readonly<{ author: string; objectId: string }>,
+		knownLineage?: Readonly<{ exhausted: boolean; next: number }>
 	): Promise<Readonly<{ exhausted: boolean; next: number }>> => {
-		const lineage = await issuanceStore.readLineage(scope);
+		const lineage = knownLineage ?? (await issuanceStore.readLineage(scope));
 		const sb = durableIssuanceSequenceBlocksForStore(issuanceStore);
 		if (sb === undefined) return lineage;
 		const sbState = await sb.inspectSequenceBlockState(scope);
@@ -8437,7 +8438,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	 * @param candidates - The moves to judge.
 	 * @returns The lineage head read, and each candidate's superseding move, in order.
 	 */
-	const readDurableIssuedHead = async (): Promise<number> => (await readDurableIssuedLineage(settlementScope)).next;
+	const readDurableIssuedHead = async (
+		knownLineage?: Readonly<{ exhausted: boolean; next: number }>
+	): Promise<number> => (await readDurableIssuedLineage(settlementScope, knownLineage)).next;
 	const newerOwnMovesOf = async (
 		owner: keyof typeof supersessionFloors,
 		plan: RoomSettlementPlan | null,
@@ -9526,7 +9529,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (activeHandle === undefined) throw new TypeError("v3 room live plane is unavailable");
 		const prior = await issuanceStore.readSettlementPlan(settlementScope);
 		const lineage = await issuanceStore.readLineage(settlementScope);
-		const issuedHead = await readDurableIssuedHead();
+		const issuedHead = await readDurableIssuedHead(lineage);
 		if (
 			prior === null ||
 			lineage.exhausted ||
@@ -9584,7 +9587,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			assertSessionOpen();
 			const unchangedPlan = await issuanceStore.readSettlementPlan(settlementScope);
 			const unchangedLineage = await issuanceStore.readLineage(settlementScope);
-			const unchangedIssuedHead = await readDurableIssuedHead();
+			const unchangedIssuedHead = await readDurableIssuedHead(unchangedLineage);
 			if (
 				unchangedPlan === null ||
 				!canonicalValuesEqual(unchangedPlan, prior) ||

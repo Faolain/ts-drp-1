@@ -13,6 +13,7 @@ export default defineConfig({
 	plugins: [nodePolyfills()],
 	worker: { format: "es", plugins: () => [nodePolyfills()] },
 	optimizeDeps: {
+		exclude: ["@sqlite.org/sqlite-wasm"],
 		esbuildOptions: {
 			target: "esnext",
 		},

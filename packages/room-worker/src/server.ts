@@ -107,6 +107,8 @@ export interface RoomWorkerServerOptions {
 			post(message: unknown, transfer?: Transferable[]): void;
 		}>
 	): void | Promise<void>;
+	/** Optional default storage backend in worker scope ("auto" | "opfs-sqlite-strict" | "idb-strict"). */
+	readonly storageBackend?: "auto" | "opfs-sqlite-strict" | "idb-strict";
 	/** Receives the page's RTC bridge messages. */
 	readonly rtc?: Readonly<{ receive(message: unknown): void }>;
 }
@@ -494,6 +496,14 @@ export function createRoomWorkerServer(options: RoomWorkerServerOptions): RoomWo
 			return;
 		}
 		const context = makeContext(message);
+		const seededBackend = context.storage.getItem("__ts_drp_storage_backend__");
+		const resolvedBackend =
+			seededBackend === "auto" || seededBackend === "opfs-sqlite-strict" || seededBackend === "idb-strict"
+				? seededBackend
+				: options.storageBackend;
+		if (resolvedBackend !== undefined) {
+			Reflect.set(globalThis, "__TS_DRP_STORAGE_BACKEND__", resolvedBackend);
+		}
 		try {
 			await options.beforeOpen?.({
 				init: message.init,

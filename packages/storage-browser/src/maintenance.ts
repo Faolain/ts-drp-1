@@ -46,6 +46,35 @@ export {
 	openBrowserRoomSealVoteStore,
 } from "./seal-signing.js";
 export { createBrowserRoomSnapshotQuarantineStore } from "./snapshot-transfer.js";
+export {
+	createOpfsBrowserRoomAheDurableStore,
+	createOpfsBrowserRoomDurableIssuanceStore,
+	createOpfsBrowserRoomLiveJournalStore,
+	createOpfsBrowserRoomSnapshotQuarantineStore,
+	detectOpfsSahpoolSupport,
+	type InjectedOpfsSqliteTestEngine,
+	normalizeOpfsRoomDatabaseName,
+	OPFS_ROOM_DATABASE_VERSION,
+	OPFS_ROOM_OWNERS,
+	OPFS_ROOM_TABLE_DEFINITIONS,
+	OPFS_ROOM_TABLES,
+	type OpfsRoomMaintenanceSnapshot,
+	type OpfsRoomOwner,
+	opfsRoomDirectoryExists,
+	opfsRoomIdentity,
+	OpfsSqliteError,
+	openOpfsBrowserRoomRetirement,
+	openOpfsBrowserRoomSealEvidenceStore,
+	openOpfsBrowserRoomSealSigningStore,
+	openOpfsBrowserRoomSealVoteStore,
+	prepareOpfsBrowserRoomDatabase,
+	setOpfsSqliteTestEngineForTests,
+	type SqliteSyncDb,
+	type SqliteSyncStatement,
+	type SqlParamValue,
+	type SqlRow,
+	verifyOpfsRoomDatabaseCatalog,
+} from "./opfs-sqlite/index.js";
 
 /**
  * Resolves reclamation authority only for the exact genuine browser AHE facade.
