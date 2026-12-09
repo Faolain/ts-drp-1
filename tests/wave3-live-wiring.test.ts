@@ -464,11 +464,11 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				}) as V3RoomAcceptedOperation
 			);
 		}
-		projection = app.foldAcceptedOperations({ previous: projection, newlyAcceptedOperations: ops });
+		projection = app.foldAcceptedOperations({ operations: ops, projection });
 		expect(projection.messages).toHaveLength(40);
 
 		// Export canonicalStateBytes() (Track 13c fix preserves continuation WeakMap proofs!).
-		const exportedBytes = app.canonicalStateBytes(projection);
+		const exportedBytes = app.migration!.canonicalStateBytes(projection);
 		const exportedState = decodeCanonical(exportedBytes);
 
 		// Wrap Chat v6 state in a snapshot and transcode through Track 13b Columnar Snapshot v2.
@@ -513,8 +513,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		// Follow-up single-lane fold AFTER canonicalStateBytes() remains consistent and preserves valid projection.
 		seq += 1;
 		const postExportProjection = app.foldAcceptedOperations({
-			previous: projection,
-			newlyAcceptedOperations: [
+			operations: [
 				Object.freeze({
 					author: aclV3.members[0]!.author,
 					authorSequence: seq,
@@ -530,6 +529,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					vertexDigest: detHex32(`w3-chat-vertex:${seq}`),
 				}) as V3RoomAcceptedOperation,
 			],
+			projection,
 		});
 		expect(postExportProjection.messages).toHaveLength(41);
 		expect(postExportProjection.messages[40]!.text).toBe("Post-export continuation fast-path message");
@@ -554,8 +554,6 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		try {
 			const firstHold = await session.acquireNativeReadReservation("journal", {
 				objectId: "room:alpha",
-				epoch: 0,
-				anchor: detHex32("hold-a"),
 			});
 			let writeCommitted = false;
 			const pendingWrite = session.runWrite(["journal"], () => {
@@ -565,27 +563,26 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			// Acquire a second read hold before releasing the first; write must still wait!
 			const secondHold = await session.acquireNativeReadReservation("journal", {
 				objectId: "room:alpha",
-				epoch: 0,
-				anchor: detHex32("hold-a"),
 			});
 			await firstHold.release();
 			await new Promise((r) => setTimeout(r, 40));
 			expect(writeCommitted).toBe(false);
 			await expect(secondHold.check()).resolves.toBeUndefined();
 
-			// Also verify runWrite does NOT yield before starting when no read holds exist:
-			// after releasing secondHold, the write commits cleanly.
+			// After releasing secondHold, the write commits cleanly.
 			await secondHold.release();
 			await pendingWrite;
 			expect(writeCommitted).toBe(true);
 		} finally {
-			session.release();
+			session.releaseRef();
 		}
 
-		// 3. Rebase target backend persistence under lock: opening a new target inheriting an existing
-		//    OPFS rebase source persists the target OPFS room BEFORE releasing navigator.locks!
+		// 3. Rebase target backend persistence under lock & incompatible backend mismatch guard:
+		//    Opening a new target inheriting an existing OPFS rebase source persists the target OPFS room
+		//    BEFORE releasing navigator.locks; rebasing an existing OPFS target from an existing IDB source refuses!
 		let targetExistedInsideLock = false;
 		const prevNavigator = globalThis.navigator;
+		const prevIndexedDB = globalThis.indexedDB;
 		Object.defineProperty(globalThis, "navigator", {
 			configurable: true,
 			value: {
@@ -599,8 +596,6 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			},
 		});
 		try {
-			// Opening will select & prepare target inside lock before failing on minimal network/app stubs,
-			// which is all we need to prove the target OPFS database was prepared inside the Web Lock!
 			await createV3RoomSession({
 				application: {} as never,
 				databaseName: "room-rebase-target",
@@ -610,11 +605,106 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				rebaseSourceStorage: { databaseName: "room-alpha" },
 			}).catch(() => undefined);
 			expect(targetExistedInsideLock).toBe(true);
+
+			// Incompatible backend mismatch: existing OPFS room-alpha rebasing from existing IDB room must fail closed!
+			Object.defineProperty(globalThis, "indexedDB", {
+				configurable: true,
+				value: {
+					databases: async () => [{ name: "legacy-idb-source", version: 7 }],
+				},
+			});
+			await expect(
+				createV3RoomSession({
+					application: {} as never,
+					databaseName: "room-alpha",
+					networkNode: {} as never,
+					objectId: "room:rebase",
+					peerId: "peer:rebase",
+					rebaseSourceStorage: { databaseName: "legacy-idb-source" },
+				})
+			).rejects.toMatchObject({ code: "OPFS_BACKEND_MISMATCH" });
 		} finally {
+			Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: prevIndexedDB });
 			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
 		}
 
-		// 4. Track 13a NodeRoomNetworkAdapter consumes stale closed-room history control frames cleanly.
+		// 4. Codex Pass 2 OPFS quarantine hardening: immutable recovery certificate custody & stale incarnation guard!
+		const qStore = await createOpfsBrowserRoomSnapshotQuarantineStore({ databaseName: "room-beta" });
+		try {
+			const acl = makeLatchedAcl("room:beta", 1, 4);
+			const payload = encodeCanonical({
+				acl,
+				anchor: detHex32("beta-anchor"),
+				application: { ok: true },
+				archiveIndexRoot: detHex32("beta-archive"),
+				blueprintDigest: detHex32("beta-bp"),
+				epoch: 0,
+				kind: "drp-snapshot-payload",
+				objectId: "room:beta",
+				protocolMajor: 3,
+				schemaVersion: 1,
+			});
+			const tx = encodeSnapshotTransfer({
+				aclDigest: Buffer.from(hashDomain("ts-drp/latched-acl/v3", encodeCanonical(acl))).toString("hex"),
+				anchor: detHex32("beta-anchor"),
+				epoch: 0,
+				exactCanonicalPayloadBytes: payload,
+				objectId: "room:beta",
+				profile: SNAPSHOT_PROFILE,
+				schemaVersion: 1,
+				stateDigest: Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical({ ok: true }))).toString("hex"),
+			});
+			const fix = makeQuarantineFixtureFromTransfer("room:beta", 0, detHex32("beta-anchor"), tx);
+
+			// Stale incarnation guard: handle1 writes chunk 0 (materializing incarnation A), handle2 cancels
+			// and re-opens incarnation B; stale unreleased handle1 MUST fail with stale-scope!
+			const handle1 = await qStore.openScope(fix.declaration);
+			const p1 = handle1.verificationQuarantine.open(new AbortController().signal);
+			await p1.write(fix.declaration.chunks[0]!, fix.chunks[0]!);
+			await p1.discard();
+			const handle2 = await qStore.openScope(fix.declaration);
+			await handle2.cancel();
+			await handle2.release();
+			const handle3 = await qStore.openScope(fix.declaration);
+			const p3 = handle3.verificationQuarantine.open(new AbortController().signal);
+			await p3.write(fix.declaration.chunks[0]!, fix.chunks[0]!);
+			await p3.discard();
+
+			await expect(handle1.cancel()).rejects.toMatchObject({ code: "stale-scope" });
+			await expect(handle1.status()).rejects.toMatchObject({ code: "stale-scope" });
+			await handle1.release();
+
+			// Verify handle3's incarnation B survived untouched and verify immutable recovery certificate custody!
+			const transfer = createV3SnapshotTransferOwner({
+				transport: new ScriptedSnapshotChunkPort(fix, new Map([["peer:c", "honest"]])),
+			});
+			try {
+				await transfer.receiveBytes({
+					acceptedSchemaVersions: [1],
+					authorization: snapshotPeerAuthorization(["peer:c"]),
+					descriptors: fix.declaration.chunks,
+					exactCanonicalManifestBytes: fix.declaration.exactCanonicalManifestBytes,
+					expectedManifestDigest: fix.manifestDigest,
+					peers: ["peer:c"],
+					quarantine: handle3,
+				});
+				const certA = new Uint8Array([1, 2, 3, 4]);
+				const certB = new Uint8Array([9, 8, 7, 6]);
+				await handle3.retainForRecovery({ exactReceivedCertificateBytes: certA });
+				// Idempotent re-retain with identical bytes succeeds; different cert MUST throw conflict!
+				await expect(handle3.retainForRecovery({ exactReceivedCertificateBytes: certA })).resolves.toBeUndefined();
+				await expect(handle3.retainForRecovery({ exactReceivedCertificateBytes: certB })).rejects.toMatchObject({
+					code: "conflict",
+				});
+			} finally {
+				await transfer.close();
+				await handle3.release();
+			}
+		} finally {
+			await qStore.close();
+		}
+
+		// 5. Track 13a NodeRoomNetworkAdapter consumes stale closed-room history control frames cleanly.
 		const enqueued: string[] = [];
 		const fakeNetworkNode = {
 			peerId: "peer:w3-local",

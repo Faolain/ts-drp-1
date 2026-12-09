@@ -437,37 +437,65 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 	if (input.storageHost !== undefined) return openHostRoom({ ...input, storageHost: input.storageHost });
 
 	const selected = await withRoomBackendSelectionLock(input.databaseName, async () => {
-		const existing = await existingRoomLayout(input);
+		const ownIdb = await existingRoomLayout({
+			databaseName: input.databaseName,
+			issuanceDatabaseName: input.issuanceDatabaseName,
+		});
+		const sourceIdb =
+			input.rebaseSourceStorage?.databaseName === undefined
+				? ("new" as const)
+				: await existingRoomLayout({ databaseName: input.rebaseSourceStorage.databaseName });
+		const ownOpfs = await opfsRoomDirectoryExists(input.databaseName);
+		const sourceOpfs =
+			input.rebaseSourceStorage?.databaseName === undefined
+				? false
+				: await opfsRoomDirectoryExists(input.rebaseSourceStorage.databaseName);
+
+		// Split-brain guard: a single room cannot exist in both IndexedDB and OPFS SQLite simultaneously.
+		if (ownIdb !== "new" && ownOpfs) {
+			throw new OpfsSqliteError(
+				"OPFS_SPLIT_BRAIN",
+				`room ${input.databaseName} exists in both IndexedDB and OPFS SQLite storage`
+			);
+		}
+		if (sourceIdb !== "new" && sourceOpfs) {
+			throw new OpfsSqliteError(
+				"OPFS_SPLIT_BRAIN",
+				`rebase source ${input.rebaseSourceStorage?.databaseName ?? ""} exists in both IndexedDB and OPFS SQLite storage`
+			);
+		}
+		// Split-brain guard: rebasing between an existing OPFS room and an existing IndexedDB room is incompatible.
+		if ((ownOpfs && sourceIdb !== "new") || (ownIdb !== "new" && sourceOpfs)) {
+			throw new OpfsSqliteError(
+				"OPFS_BACKEND_MISMATCH",
+				"cannot rebase between incompatible IndexedDB and OPFS SQLite storage backends"
+			);
+		}
+
 		// Split-brain guard: existing IndexedDB rooms never silently switch to OPFS.
-		if (existing === "six-database") {
+		if (ownIdb === "six-database" || (ownIdb === "new" && !ownOpfs && sourceIdb === "six-database")) {
 			return { kind: "six-database" as const };
 		}
-		if (existing === "room") {
-			if (
-				input.rebaseSourceStorage !== undefined &&
-				typeof globalThis.indexedDB !== "undefined" &&
-				!(await existingDatabases([input.databaseName])).has(input.databaseName)
-			) {
+		if (ownIdb === "room") {
+			return { kind: "idb-room" as const };
+		}
+		if (sourceIdb === "room") {
+			if (typeof globalThis.indexedDB !== "undefined") {
 				await prepareBrowserRoomDatabase({ databaseName: input.databaseName });
 			}
 			return { kind: "idb-room" as const };
 		}
 
 		const opfsSupported = detectOpfsSahpoolSupport();
-		const ownOpfsExists = await opfsRoomDirectoryExists(input.databaseName);
-		const sourceOpfsExists =
-			!ownOpfsExists &&
-			input.rebaseSourceStorage?.databaseName !== undefined &&
-			(await opfsRoomDirectoryExists(input.rebaseSourceStorage.databaseName));
 		// Split-brain guard: existing OPFS SQLite room never silently falls back to an empty IDB DB.
-		if (ownOpfsExists || sourceOpfsExists) {
+		if (ownOpfs || sourceOpfs) {
 			if (!opfsSupported) {
 				throw new OpfsSqliteError(
 					"OPFS_UNSUPPORTED",
 					"room exists in OPFS SQLite storage and cannot be opened outside a DedicatedWorker"
 				);
 			}
-			if (!ownOpfsExists) {
+			if (!ownOpfs) {
 				await prepareOpfsBrowserRoomDatabase({ databaseName: input.databaseName });
 			}
 			return { kind: "opfs-room" as const };
