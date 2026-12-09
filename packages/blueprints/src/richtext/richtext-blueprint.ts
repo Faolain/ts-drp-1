@@ -16,6 +16,13 @@ import {
 	type RichTextBaseRemapSpan,
 	type RichTextBaseSnapshot,
 	type RichTextPrevRemap,
+	type RichTextCompactActionOperation,
+	type RichTextCompactAddMarkTuple,
+	type RichTextCompactDeleteTuple,
+	type RichTextCompactInsertTuple,
+	type RichTextCompactRemoveMarkTuple,
+	type RichTextCompactReplaceRangeTuple,
+	type RichTextCompactTupleOperation,
 	type RichTextDeleteOperation,
 	type RichTextDeleteTarget,
 	type RichTextEditOperation,
@@ -28,8 +35,20 @@ import {
 	type RichTextRemoveMarkOperation,
 	type RichTextReplaceRangeOperation,
 	type RichTextState,
+	type RichTextWireOperation,
 	type YataRun,
 } from "./types.js";
+import {
+	buildCompactAddMarkOp,
+	buildCompactDeleteOp,
+	buildCompactInsertOp,
+	buildCompactRemoveMarkOp,
+	buildCompactReplaceRangeOp,
+	decodeCompactRichTextOp,
+	encodeCompactRichTextActionOp,
+	encodeCompactRichTextOp,
+	isCompactRichTextOperation,
+} from "./compact-ops.js";
 import {
 	applyRichTextOperation,
 	assertValidAuthor,
@@ -45,6 +64,7 @@ import {
 	getRichTextTombstoneCount,
 	getRichTextVisibleLength,
 	getRichTextVisibleText,
+	markProvedRichTextOp,
 	rebaseDisplacedRichTextOp,
 	resolveRichTextMarks,
 } from "./yata-peritext.js";
@@ -395,8 +415,22 @@ export function captureRichTextState(value: unknown): RichTextState {
 	return captured;
 }
 
-/** Strictly capture and deep-freeze an untrusted `RichTextOperation`. */
-export function captureRichTextOperation(value: unknown): RichTextOperation {
+/**
+ * Strictly capture and deep-freeze an untrusted `RichTextWireOperation` (verbose v1 object,
+ * compact tuple, or compact action envelope). Compact wire formats require `envelopeAuthor`
+ * and strictly bind `opId[1]` and `itemId[0]` to it.
+ */
+export function captureRichTextOperation(
+	value: unknown,
+	envelopeAuthor?: string,
+	options?: Readonly<{ authorPrevalidated?: boolean }>
+): RichTextOperation {
+	if (isCompactRichTextOperation(value)) {
+		if (envelopeAuthor === undefined) {
+			throw new TypeError("compact rich-text operation requires authenticated envelope author");
+		}
+		return decodeCompactRichTextOp(value, envelopeAuthor, options);
+	}
 	if (value === null || typeof value !== "object" || Array.isArray(value)) {
 		throw new TypeError("invalid rich-text operation");
 	}
@@ -420,29 +454,33 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 				"sourceEpoch",
 				"fallbackOffset",
 			]);
-			return Object.freeze({
-				action: "insert" as const,
-				opId: captureOpId(rec.opId),
-				itemId: captureItemId(rec.itemId, false),
-				originLeft: captureNullableItemId(rec.originLeft),
-				originRight: captureNullableItemId(rec.originRight),
-				text: assertValidUnicodeString(rec.text as string, "insert text", RICHTEXT_LIMITS.maxInsertLength),
-				sourceEpoch: captureInt(rec.sourceEpoch, 0),
-				fallbackOffset: captureInt(rec.fallbackOffset, 0, RICHTEXT_LIMITS.maxTotalRunChars),
-			}) as RichTextInsertOperation;
+			return markProvedRichTextOp(
+				Object.freeze({
+					action: "insert" as const,
+					opId: captureOpId(rec.opId),
+					itemId: captureItemId(rec.itemId, false),
+					originLeft: captureNullableItemId(rec.originLeft),
+					originRight: captureNullableItemId(rec.originRight),
+					text: assertValidUnicodeString(rec.text as string, "insert text", RICHTEXT_LIMITS.maxInsertLength),
+					sourceEpoch: captureInt(rec.sourceEpoch, 0),
+					fallbackOffset: captureInt(rec.fallbackOffset, 0, RICHTEXT_LIMITS.maxTotalRunChars),
+				}) as RichTextInsertOperation
+			);
 		}
 		case "delete": {
 			const rec = captureRecord(value, ["action", "opId", "targets", "sourceEpoch", "fallbackStart", "fallbackEnd"]);
 			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTotalRunChars);
 			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTotalRunChars);
-			return Object.freeze({
-				action: "delete" as const,
-				opId: captureOpId(rec.opId),
-				targets: captureDeleteTargets(rec.targets),
-				sourceEpoch: captureInt(rec.sourceEpoch, 0),
-				fallbackStart,
-				fallbackEnd,
-			}) as RichTextDeleteOperation;
+			return markProvedRichTextOp(
+				Object.freeze({
+					action: "delete" as const,
+					opId: captureOpId(rec.opId),
+					targets: captureDeleteTargets(rec.targets),
+					sourceEpoch: captureInt(rec.sourceEpoch, 0),
+					fallbackStart,
+					fallbackEnd,
+				}) as RichTextDeleteOperation
+			);
 		}
 		case "addMark": {
 			const rec = captureRecord(
@@ -459,19 +497,21 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTotalRunChars);
 			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTotalRunChars);
 			const coveredTargets = rec.coveredTargets !== undefined ? captureDeleteTargets(rec.coveredTargets) : undefined;
-			return Object.freeze({
-				action: "addMark" as const,
-				opId: captureOpId(rec.opId),
-				markType,
-				start: captureAnchor(rec.start),
-				end: captureAnchor(rec.end),
-				...(attrs !== undefined ? { attrs } : {}),
-				...(expand !== undefined ? { expand: expand as PeritextExpandPolicy } : {}),
-				sourceEpoch: captureInt(rec.sourceEpoch, 0),
-				fallbackStart,
-				fallbackEnd,
-				...(coveredTargets !== undefined ? { coveredTargets } : {}),
-			}) as RichTextAddMarkOperation;
+			return markProvedRichTextOp(
+				Object.freeze({
+					action: "addMark" as const,
+					opId: captureOpId(rec.opId),
+					markType,
+					start: captureAnchor(rec.start),
+					end: captureAnchor(rec.end),
+					...(attrs !== undefined ? { attrs } : {}),
+					...(expand !== undefined ? { expand: expand as PeritextExpandPolicy } : {}),
+					sourceEpoch: captureInt(rec.sourceEpoch, 0),
+					fallbackStart,
+					fallbackEnd,
+					...(coveredTargets !== undefined ? { coveredTargets } : {}),
+				}) as RichTextAddMarkOperation
+			);
 		}
 		case "removeMark": {
 			const rec = captureRecord(
@@ -486,19 +526,21 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 			const coveredTargets = rec.coveredTargets !== undefined ? captureDeleteTargets(rec.coveredTargets) : undefined;
 			const observedBoundaryDeletes =
 				rec.observedBoundaryDeletes !== undefined ? captureDeleteTargets(rec.observedBoundaryDeletes) : undefined;
-			return Object.freeze({
-				action: "removeMark" as const,
-				opId: captureOpId(rec.opId),
-				markType,
-				start: captureAnchor(rec.start),
-				end: captureAnchor(rec.end),
-				...(attrs !== undefined ? { attrs } : {}),
-				sourceEpoch: captureInt(rec.sourceEpoch, 0),
-				fallbackStart,
-				fallbackEnd,
-				...(coveredTargets !== undefined ? { coveredTargets } : {}),
-				...(observedBoundaryDeletes !== undefined ? { observedBoundaryDeletes } : {}),
-			}) as RichTextRemoveMarkOperation;
+			return markProvedRichTextOp(
+				Object.freeze({
+					action: "removeMark" as const,
+					opId: captureOpId(rec.opId),
+					markType,
+					start: captureAnchor(rec.start),
+					end: captureAnchor(rec.end),
+					...(attrs !== undefined ? { attrs } : {}),
+					sourceEpoch: captureInt(rec.sourceEpoch, 0),
+					fallbackStart,
+					fallbackEnd,
+					...(coveredTargets !== undefined ? { coveredTargets } : {}),
+					...(observedBoundaryDeletes !== undefined ? { observedBoundaryDeletes } : {}),
+				}) as RichTextRemoveMarkOperation
+			);
 		}
 		case "replaceRange": {
 			const rec = captureRecord(
@@ -525,15 +567,17 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 					text: assertValidUnicodeString(iRec.text as string, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength),
 				});
 			}
-			return Object.freeze({
-				action: "replaceRange" as const,
-				opId: captureOpId(rec.opId),
-				deleteTargets: captureDeleteTargets(rec.deleteTargets),
-				...(insertSpec !== undefined ? { insert: insertSpec } : {}),
-				sourceEpoch: captureInt(rec.sourceEpoch, 0),
-				fallbackStart,
-				fallbackEnd,
-			}) as RichTextReplaceRangeOperation;
+			return markProvedRichTextOp(
+				Object.freeze({
+					action: "replaceRange" as const,
+					opId: captureOpId(rec.opId),
+					deleteTargets: captureDeleteTargets(rec.deleteTargets),
+					...(insertSpec !== undefined ? { insert: insertSpec } : {}),
+					sourceEpoch: captureInt(rec.sourceEpoch, 0),
+					fallbackStart,
+					fallbackEnd,
+				}) as RichTextReplaceRangeOperation
+			);
 		}
 		default:
 			throw new TypeError(`unknown rich-text operation action: ${actionDesc.value}`);
@@ -543,6 +587,7 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 export interface RichTextReducerInput {
 	readonly state: unknown;
 	readonly operation: unknown;
+	readonly executionContext?: Readonly<{ readonly author: string }>;
 }
 
 export interface RichTextReducerResult {
@@ -550,11 +595,45 @@ export interface RichTextReducerResult {
 	readonly output: unknown;
 }
 
+function captureExecutionContextAuthor(input: RichTextReducerInput): string | undefined {
+	if (input === null || typeof input !== "object") return undefined;
+	const ctxDesc = Object.getOwnPropertyDescriptor(input, "executionContext");
+	if (ctxDesc === undefined) return undefined;
+	if (!("value" in ctxDesc)) throw new TypeError("rich-text executionContext accessor refused");
+	if (ctxDesc.value === undefined) return undefined;
+	const ctxRec = captureRecord(ctxDesc.value, ["author"]);
+	const author = ctxRec.author;
+	if (typeof author !== "string") throw new TypeError("invalid rich-text executionContext author");
+	return assertValidAuthor(author, false, false);
+}
+
+function assertOperationOwnedByEnvelope(operation: RichTextEditOperation, envelopeAuthor: string): void {
+	const isOwned = (crdtAuthor: string): boolean =>
+		crdtAuthor === envelopeAuthor || crdtAuthor.startsWith(`${envelopeAuthor}\u001fe`);
+	if (!isOwned(operation.opId[1])) {
+		throw new TypeError("rich-text operation opId author does not match authenticated writer");
+	}
+	if (operation.action === "insert" && !isOwned(operation.itemId[0])) {
+		throw new TypeError("rich-text insert itemId author does not match authenticated writer");
+	}
+	if (
+		operation.action === "replaceRange" &&
+		operation.insert !== undefined &&
+		!isOwned(operation.insert.itemId[0])
+	) {
+		throw new TypeError("rich-text replaceRange insert itemId author does not match authenticated writer");
+	}
+}
+
 function runRichTextReducer(input: RichTextReducerInput): RichTextReducerResult {
 	const state = captureRichTextState(input.state);
-	const op = captureRichTextOperation(input.operation);
+	const envelopeAuthor = captureExecutionContextAuthor(input);
+	const op = captureRichTextOperation(input.operation, envelopeAuthor);
 	if (op.action === "compactEpoch") {
 		throw new TypeError("compactEpoch is reserved for authenticated epoch cuts, not active-epoch operations");
+	}
+	if (envelopeAuthor !== undefined) {
+		assertOperationOwnedByEnvelope(op, envelopeAuthor);
 	}
 	const next = applyRichTextOperation(state, op);
 	provedRichTextStates.add(next);
@@ -574,6 +653,7 @@ function batchReducer(input: RichTextReducerInput): RichTextReducerResult {
 	const entries = captureDenseArray(batchRec.entries);
 	if (entries.length < 2 || entries.length > 64) throw new TypeError("invalid rich-text batch size");
 	let state = captureRichTextState(input.state);
+	const envelopeAuthor = captureExecutionContextAuthor(input);
 	let priorTime = -1;
 	const outputs: unknown[] = [];
 	for (const rawEntry of entries) {
@@ -581,9 +661,12 @@ function batchReducer(input: RichTextReducerInput): RichTextReducerResult {
 		const logicalTime = captureInt(entry.logicalTime, 0);
 		if (logicalTime <= priorTime) throw new TypeError("non-increasing batch logicalTime");
 		priorTime = logicalTime;
-		const op = captureRichTextOperation(entry.operation);
+		const op = captureRichTextOperation(entry.operation, envelopeAuthor);
 		if (op.action === "compactEpoch") {
 			throw new TypeError("compactEpoch is reserved for authenticated epoch cuts, not active-epoch batches");
+		}
+		if (envelopeAuthor !== undefined) {
+			assertOperationOwnedByEnvelope(op, envelopeAuthor);
 		}
 		state = applyRichTextOperation(state, op);
 		provedRichTextStates.add(state);
@@ -626,7 +709,7 @@ export interface RichTextAcceptedOperation {
 	readonly author: string;
 	readonly epoch: number;
 	readonly operationIndex: number;
-	readonly operation: RichTextOperation;
+	readonly operation: RichTextWireOperation;
 }
 
 export type RichTextRetryLedger = Map<string, Uint8Array>;
@@ -696,6 +779,38 @@ export interface V3RichTextDescriptor {
 		end: number,
 		insertText: string
 	): RichTextReplaceRangeOperation;
+	encodeCompactOp(op: RichTextEditOperation, envelopeAuthor: string): RichTextCompactTupleOperation;
+	encodeCompactActionOp(op: RichTextEditOperation, envelopeAuthor: string): RichTextCompactActionOperation;
+	decodeCompactOp(raw: unknown, envelopeAuthor: string): RichTextEditOperation;
+	createCompactInsertOp(state: RichTextState, author: string, seq: number, offset: number, text: string): RichTextCompactInsertTuple;
+	createCompactDeleteOp(state: RichTextState, author: string, seq: number, start: number, end: number): RichTextCompactDeleteTuple;
+	createCompactAddMarkOp(
+		state: RichTextState,
+		author: string,
+		seq: number,
+		start: number,
+		end: number,
+		markType: RichTextMarkType,
+		attrs?: RichTextMarkAttrs,
+		expand?: PeritextExpandPolicy
+	): RichTextCompactAddMarkTuple;
+	createCompactRemoveMarkOp(
+		state: RichTextState,
+		author: string,
+		seq: number,
+		start: number,
+		end: number,
+		markType: RichTextMarkType,
+		attrs?: RichTextMarkAttrs
+	): RichTextCompactRemoveMarkTuple;
+	createCompactReplaceRangeOp(
+		state: RichTextState,
+		author: string,
+		seq: number,
+		start: number,
+		end: number,
+		insertText: string
+	): RichTextCompactReplaceRangeTuple;
 }
 
 /**
@@ -720,16 +835,37 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 		return state;
 	};
 
+	const retryFingerprintBytes = (author: string, operation: RichTextEditOperation): Uint8Array => {
+		// Derive retry fingerprint strictly from the already-captured deep-frozen `operation` (zero Proxy TOCTOU!).
+		// Uses canonical compact tuple encoding when representable (~4x-6x smaller & faster, and consistent across verbose/compact retries).
+		const canUseCompact =
+			(operation.action !== "insert" ||
+				(operation.itemId[0] === operation.opId[1] && operation.itemId[1] === operation.opId[2])) &&
+			(operation.action !== "replaceRange" ||
+				operation.insert === undefined ||
+				(operation.insert.itemId[0] === operation.opId[1] && operation.insert.itemId[1] === operation.opId[2]));
+		if (canUseCompact) {
+			try {
+				return encodeCanonical([author, encodeCompactRichTextOp(operation, author, { authorPrevalidated: true })], RETRY_LIMITS);
+			} catch {
+				// Fall through to full verbose canonical fingerprint for non-compactable legacy edge cases.
+			}
+		}
+		return encodeCanonical({ author, operation }, RETRY_LIMITS);
+	};
+
 	const applyOperations = (
 		initial: RichTextState,
 		epoch: number,
 		operations: readonly RichTextAcceptedOperation[],
 		seen: RichTextRetryLedger
 	): RichTextState => {
+		const opCount = operations.length;
+		if (opCount === 0) return initial;
 		let state = initial;
-		// Stage new retry entries atomically; commit into `seen` ONLY if the entire batch succeeds!
-		const staged = new Map<string, Uint8Array>();
-		for (let i = 0; i < operations.length; i += 1) {
+		// Fast single-op streaming path: avoids allocating a `staged` Map on every keystroke while preserving 100% atomicity!
+		const staged = opCount > 1 ? new Map<string, Uint8Array>() : undefined;
+		for (let i = 0; i < opCount; i += 1) {
 			const row = operations[i]!;
 			if (
 				typeof row.vertexDigest !== "string" ||
@@ -742,28 +878,14 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 			) {
 				throw new TypeError("invalid authenticated rich-text operation identity");
 			}
-			const operation = captureRichTextOperation(row.operation);
+			const operation = captureRichTextOperation(row.operation, row.author, { authorPrevalidated: true });
 			if (operation.action === "compactEpoch") {
 				throw new TypeError("compactEpoch is reserved for authenticated epoch cuts, not active-epoch operations");
 			}
-			const isOwnedByWriter = (crdtAuthor: string): boolean =>
-				crdtAuthor === row.author || crdtAuthor.startsWith(`${row.author}\u001fe`);
-			if (!isOwnedByWriter(operation.opId[1])) {
-				throw new TypeError("rich-text operation opId author does not match authenticated writer");
-			}
-			if (operation.action === "insert" && !isOwnedByWriter(operation.itemId[0])) {
-				throw new TypeError("rich-text insert itemId author does not match authenticated writer");
-			}
-			if (
-				operation.action === "replaceRange" &&
-				operation.insert !== undefined &&
-				!isOwnedByWriter(operation.insert.itemId[0])
-			) {
-				throw new TypeError("rich-text replaceRange insert itemId author does not match authenticated writer");
-			}
+			assertOperationOwnedByEnvelope(operation, row.author);
 			const key = `${row.vertexDigest}:${row.operationIndex}`;
-			const bytes = encodeCanonical({ author: row.author, operation }, RETRY_LIMITS);
-			const prior = staged.get(key) ?? seen.get(key);
+			const bytes = retryFingerprintBytes(row.author, operation);
+			const prior = staged !== undefined ? (staged.get(key) ?? seen.get(key)) : seen.get(key);
 			if (prior !== undefined) {
 				if (prior.byteLength !== bytes.byteLength || !prior.every((b, idx) => b === bytes[idx])) {
 					throw new TypeError("rich-text authenticated retry conflicts");
@@ -772,10 +894,16 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 			}
 			state = applyRichTextOperation(state, operation);
 			provedRichTextStates.add(state);
-			staged.set(key, bytes);
+			if (staged !== undefined) {
+				staged.set(key, bytes);
+			} else {
+				seen.set(key, bytes);
+			}
 		}
-		for (const [key, bytes] of staged.entries()) {
-			seen.set(key, bytes);
+		if (staged !== undefined) {
+			for (const [key, bytes] of staged.entries()) {
+				seen.set(key, bytes);
+			}
 		}
 		return state;
 	};
@@ -846,5 +974,13 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 		createAddMarkOp: buildAddMarkOp,
 		createRemoveMarkOp: buildRemoveMarkOp,
 		createReplaceRangeOp: buildReplaceRangeOp,
+		encodeCompactOp: encodeCompactRichTextOp,
+		encodeCompactActionOp: encodeCompactRichTextActionOp,
+		decodeCompactOp: decodeCompactRichTextOp,
+		createCompactInsertOp: buildCompactInsertOp,
+		createCompactDeleteOp: buildCompactDeleteOp,
+		createCompactAddMarkOp: buildCompactAddMarkOp,
+		createCompactRemoveMarkOp: buildCompactRemoveMarkOp,
+		createCompactReplaceRangeOp: buildCompactReplaceRangeOp,
 	});
 }

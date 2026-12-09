@@ -4,6 +4,11 @@ import { describe, expect, test } from "vitest";
 import {
 	applyRichTextOperation,
 	buildAddMarkOp,
+	buildCompactAddMarkOp,
+	buildCompactDeleteOp,
+	buildCompactInsertOp,
+	buildCompactRemoveMarkOp,
+	buildCompactReplaceRangeOp,
 	buildDeleteOp,
 	buildInsertOp,
 	buildRemoveMarkOp,
@@ -11,14 +16,23 @@ import {
 	captureRichTextOperation,
 	captureRichTextState,
 	compactRichTextEpoch,
+	createCodeMirror6Binding,
 	createRichTextState,
+	createTipTapProseMirrorBinding,
 	createV3RichTextDescriptor,
+	decodeCompactRichTextOp,
+	encodeCompactRichTextActionOp,
+	encodeCompactRichTextOp,
 	getRichTextTombstoneCount,
+	getRichTextVisibleLength,
 	getRichTextVisibleText,
+	rebaseDisplacedRichTextOp,
 	resolveRichTextMarks,
 	richTextBlueprint,
 	richTextSyncBlueprint,
 	type RichTextAcceptedOperation,
+	type RichTextCompactTupleOperation,
+	type RichTextEditOperation,
 } from "../src/richtext/index.js";
 
 const AUTHOR_A = "a".repeat(64);
@@ -188,5 +202,237 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 
 		const desc = createV3RichTextDescriptor();
 		expect(() => desc.restoreState(encodeCanonical({ ...state, extra: 1 }))).toThrow(TypeError);
+	});
+
+	test("compact wire format round-trips all 5 edit ops, shrinks keystroke delta >=4x, and converges identically across mixed streams", () => {
+		const desc = createV3RichTextDescriptor("hello world");
+		let sVerbose = desc.initialState;
+		let sCompactTuple = desc.initialState;
+		let sCompactAction = desc.initialState;
+		const rVerbose = new Map<string, Uint8Array>();
+		const rTuple = new Map<string, Uint8Array>();
+
+		const ops: Array<{ author: string; op: RichTextEditOperation }> = [
+			{ author: AUTHOR_A, op: buildInsertOp(sVerbose, AUTHOR_A, 0, 11, "!") },
+		];
+		sVerbose = applyRichTextOperation(sVerbose, ops[0]!.op);
+		ops.push({ author: AUTHOR_B, op: buildInsertOp(sVerbose, AUTHOR_B, 0, 5, " brave") });
+		sVerbose = applyRichTextOperation(sVerbose, ops[1]!.op);
+		ops.push({ author: AUTHOR_A, op: buildInsertOp(sVerbose, AUTHOR_A, 1, 18, "?") });
+		sVerbose = applyRichTextOperation(sVerbose, ops[2]!.op);
+		ops.push({ author: AUTHOR_A, op: buildDeleteOp(sVerbose, AUTHOR_A, 2, 0, 1) });
+		sVerbose = applyRichTextOperation(sVerbose, ops[3]!.op);
+		ops.push({ author: AUTHOR_A, op: buildAddMarkOp(sVerbose, AUTHOR_A, 3, 0, 5, "bold") });
+		sVerbose = applyRichTextOperation(sVerbose, ops[4]!.op);
+		ops.push({
+			author: AUTHOR_B,
+			op: buildAddMarkOp(sVerbose, AUTHOR_B, 1, 5, 11, "link", { href: "https://drp.tech" }, "both"),
+		});
+		sVerbose = applyRichTextOperation(sVerbose, ops[5]!.op);
+		ops.push({
+			author: AUTHOR_A,
+			op: buildAddMarkOp(sVerbose, AUTHOR_A, 4, 5, 11, "comment", { commentId: "c-99" }),
+		});
+		sVerbose = applyRichTextOperation(sVerbose, ops[6]!.op);
+		ops.push({ author: AUTHOR_A, op: buildRemoveMarkOp(sVerbose, AUTHOR_A, 5, 0, 17, "bold") });
+		sVerbose = applyRichTextOperation(sVerbose, ops[7]!.op);
+		ops.push({ author: AUTHOR_B, op: buildReplaceRangeOp(sVerbose, AUTHOR_B, 2, 1, 4, "i") });
+		sVerbose = applyRichTextOperation(sVerbose, ops[8]!.op);
+
+		// Verify lossless round-trip AND single-keystroke wire byte reduction (>= 4x smaller than verbose v1).
+		const keystrokeVerboseBytes = encodeCanonical(ops[2]!.op).byteLength;
+		const keystrokeTupleBytes = encodeCanonical(encodeCompactRichTextOp(ops[2]!.op, AUTHOR_A)).byteLength;
+		const keystrokeActionBytes = encodeCanonical(encodeCompactRichTextActionOp(ops[2]!.op, AUTHOR_A)).byteLength;
+		expect(keystrokeTupleBytes).toBeLessThanOrEqual(45);
+		expect(keystrokeActionBytes).toBeLessThanOrEqual(65);
+		expect(keystrokeVerboseBytes / keystrokeTupleBytes).toBeGreaterThanOrEqual(4);
+
+		// Direct compact builders match encodeCompactRichTextOp(build*Op(...)).
+		expect(buildCompactInsertOp(desc.initialState, AUTHOR_A, 0, 11, "!")).toEqual(
+			encodeCompactRichTextOp(ops[0]!.op, AUTHOR_A)
+		);
+		expect(buildCompactDeleteOp(sVerbose, AUTHOR_A, 10, 0, 2)).toEqual(
+			encodeCompactRichTextOp(buildDeleteOp(sVerbose, AUTHOR_A, 10, 0, 2), AUTHOR_A)
+		);
+		expect(buildCompactAddMarkOp(sVerbose, AUTHOR_A, 11, 0, 4, "italic")).toEqual(
+			encodeCompactRichTextOp(buildAddMarkOp(sVerbose, AUTHOR_A, 11, 0, 4, "italic"), AUTHOR_A)
+		);
+		expect(buildCompactRemoveMarkOp(sVerbose, AUTHOR_A, 12, 0, 4, "italic")).toEqual(
+			encodeCompactRichTextOp(buildRemoveMarkOp(sVerbose, AUTHOR_A, 12, 0, 4, "italic"), AUTHOR_A)
+		);
+		expect(buildCompactReplaceRangeOp(sVerbose, AUTHOR_A, 13, 0, 2, "Z")).toEqual(
+			encodeCompactRichTextOp(buildReplaceRangeOp(sVerbose, AUTHOR_A, 13, 0, 2, "Z"), AUTHOR_A)
+		);
+
+		let sProjectedVerbose = desc.initialState;
+		for (let i = 0; i < ops.length; i += 1) {
+			const { author, op } = ops[i]!;
+			const compactTuple = encodeCompactRichTextOp(op, author);
+			const compactAction = encodeCompactRichTextActionOp(op, author);
+			expect(decodeCompactRichTextOp(compactTuple, author)).toEqual(op);
+			expect(decodeCompactRichTextOp(compactAction, author)).toEqual(op);
+
+			const vd = i.toString(16).padStart(64, "0");
+			sProjectedVerbose = desc.continueAcceptedOperations({
+				epoch: 0,
+				state: sProjectedVerbose,
+				retries: rVerbose,
+				operations: [{ vertexDigest: vd, author, epoch: 0, operationIndex: 0, operation: op }],
+			});
+			// Apply compact tuple via descriptor, then retry the same vertex with verbose op (must deduplicate cleanly!).
+			sCompactTuple = desc.continueAcceptedOperations({
+				epoch: 0,
+				state: sCompactTuple,
+				retries: rTuple,
+				operations: [
+					{ vertexDigest: vd, author, epoch: 0, operationIndex: 0, operation: compactTuple },
+					{ vertexDigest: vd, author, epoch: 0, operationIndex: 0, operation: op },
+				],
+			});
+			// Apply compact action envelope via blueprint reducer + executionContext.author.
+			const reducer = richTextBlueprint.reducers[compactAction.action];
+			sCompactAction = reducer({
+				state: sCompactAction,
+				operation: compactAction,
+				executionContext: { author },
+			}).state;
+		}
+
+		expect(desc.canonicalStateBytes(sCompactTuple)).toEqual(desc.canonicalStateBytes(sProjectedVerbose));
+		expect(desc.canonicalStateBytes(sCompactAction)).toEqual(desc.canonicalStateBytes(sProjectedVerbose));
+
+		// Already-rebased displaced op round-trips losslessly with `[targetEpoch, origEpoch]` binding!
+		const compacted = compactRichTextEpoch(sVerbose);
+		const displaced = rebaseDisplacedRichTextOp(compacted, ops[0]!.op)!;
+		const compactDisplaced = encodeCompactRichTextOp(displaced, AUTHOR_A);
+		expect(decodeCompactRichTextOp(compactDisplaced, AUTHOR_A)).toEqual(displaced);
+	});
+
+	test("refuses compact author spoofing, missing envelopeAuthor, non-canonical tuples, and Proxy TOCTOU", () => {
+		const desc = createV3RichTextDescriptor("abc");
+		const opA = buildInsertOp(desc.initialState, AUTHOR_A, 0, 3, "d");
+		const compactA = encodeCompactRichTextOp(opA, AUTHOR_A);
+
+		// Compact op decoded without envelopeAuthor fails closed.
+		expect(() => captureRichTextOperation(compactA)).toThrow(TypeError);
+		expect(() =>
+			richTextBlueprint.reducers.insert({
+				state: desc.initialState,
+				operation: encodeCompactRichTextActionOp(opA, AUTHOR_A),
+			})
+		).toThrow(TypeError);
+
+		// Encoding an op under a different envelopeAuthor fails closed.
+		expect(() => encodeCompactRichTextOp(opA, AUTHOR_B)).toThrow(TypeError);
+
+		// Decoding compact op under AUTHOR_B binds strictly to AUTHOR_B (never AUTHOR_A).
+		const decodedUnderB = decodeCompactRichTextOp(compactA, AUTHOR_B);
+		expect(decodedUnderB.opId[1]).toBe(AUTHOR_B);
+		if (decodedUnderB.action === "insert") {
+			expect(decodedUnderB.itemId[0]).toBe(AUTHOR_B);
+		}
+
+		// Non-canonical compact tuples are rejected.
+		expect(() => decodeCompactRichTextOp([0, 1, 0, [AUTHOR_A, 0], null, "x", 0, 1], AUTHOR_A)).toThrow(TypeError);
+		expect(() => decodeCompactRichTextOp([0, 1, 0, ["", 0], null, "x", 0, 1], AUTHOR_A)).toThrow(TypeError);
+		expect(() => decodeCompactRichTextOp([1, 1, 0, [[0, 1]], 0, 0, 1], AUTHOR_A)).toThrow(TypeError);
+		expect(() => decodeCompactRichTextOp([2, 1, 0, 0, 0, 1, 0, 0, 3, null], AUTHOR_A)).toThrow(TypeError);
+		expect(() => decodeCompactRichTextOp([2, 1, 0, 0, 0, 1, 0, 0, 3, null, 0], AUTHOR_A)).toThrow(TypeError);
+		expect(() => decodeCompactRichTextOp([0, 1, 0, null, null, "x", [1, 1], 0], AUTHOR_A)).toThrow(TypeError);
+
+		// Hostile Proxy flipping values between reads cannot cause TOCTOU divergence in retry ledger or ownership check.
+		let reads = 0;
+		const proxyTuple = new Proxy([...compactA], {
+			get(target, prop, receiver) {
+				if (prop === "5") {
+					reads += 1;
+					return reads === 1 ? "d" : "EVIL";
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+		});
+		const retries = new Map<string, Uint8Array>();
+		const afterProxy = desc.projectAcceptedOperations({
+			epoch: 0,
+			retries,
+			operations: [
+				{
+					vertexDigest: "f".repeat(64),
+					author: AUTHOR_A,
+					epoch: 0,
+					operationIndex: 0,
+					operation: proxyTuple as unknown as RichTextCompactTupleOperation,
+				},
+			],
+		});
+		expect(getRichTextVisibleText(afterProxy)).toBe("abcd");
+		// Retrying with the genuine applied op (`"d"`) matches the retry ledger; `"EVIL"` conflicts!
+		expect(() =>
+			desc.continueAcceptedOperations({
+				epoch: 0,
+				state: afterProxy,
+				retries,
+				operations: [
+					{ vertexDigest: "f".repeat(64), author: AUTHOR_A, epoch: 0, operationIndex: 0, operation: compactA },
+				],
+			})
+		).not.toThrow();
+		const evilOp = encodeCompactRichTextOp(buildInsertOp(desc.initialState, AUTHOR_A, 0, 3, "EVIL"), AUTHOR_A);
+		expect(() =>
+			desc.continueAcceptedOperations({
+				epoch: 0,
+				state: afterProxy,
+				retries,
+				operations: [
+					{ vertexDigest: "f".repeat(64), author: AUTHOR_A, epoch: 0, operationIndex: 0, operation: evilOp },
+				],
+			})
+		).toThrow(TypeError);
+	});
+
+	test("immutable branching and editor adapters preserve exact state with single-owner cursor cache and emitCompactOps", () => {
+		const s0 = createRichTextState("hello");
+		const op1 = buildInsertOp(s0, AUTHOR_A, 0, 5, " world");
+		const s1 = applyRichTextOperation(s0, op1);
+		// Querying and branching from `s0` AFTER `s1` stole `s0`'s cache stays 100% exact!
+		expect(getRichTextVisibleLength(s0)).toBe(5);
+		expect(getRichTextVisibleText(s0)).toBe("hello");
+		const op2 = buildInsertOp(s0, AUTHOR_B, 0, 0, "say ");
+		const s2 = applyRichTextOperation(s0, op2);
+		expect(getRichTextVisibleText(s2)).toBe("say hello");
+		expect(getRichTextVisibleText(s1)).toBe("hello world");
+
+		// Both TipTap/ProseMirror and CodeMirror 6 adapters emit compact wire tuples when `emitCompactOps` is provided.
+		const pmCompact: RichTextCompactTupleOperation[] = [];
+		const pmBinding = createTipTapProseMirrorBinding({
+			author: AUTHOR_A,
+			initialState: s0,
+			emitOps: () => {},
+			emitCompactOps: (ops) => pmCompact.push(...ops),
+			applyRemoteSteps: () => {},
+		});
+		pmBinding.handleLocalTransaction({ steps: [{ stepType: "replace", from: 5, to: 5, text: "!" }] });
+		expect(pmCompact).toHaveLength(1);
+		expect(pmCompact[0]![0]).toBe(0);
+		expect(encodeCanonical(pmCompact[0]!).byteLength).toBeLessThanOrEqual(45);
+
+		const cmCompact: RichTextCompactTupleOperation[] = [];
+		const cmBinding = createCodeMirror6Binding({
+			author: AUTHOR_A,
+			initialState: s0,
+			emitOps: () => {},
+			emitCompactOps: (ops) => cmCompact.push(...ops),
+			dispatchRemote: () => {},
+		});
+		cmBinding.handleLocalUpdate({
+			changes: {
+				iterChanges(fn) {
+					fn(5, 5, 5, 6, "?");
+				},
+			},
+		});
+		expect(cmCompact).toHaveLength(1);
+		expect(cmCompact[0]![0]).toBe(0);
+		expect(encodeCanonical(cmCompact[0]!).byteLength).toBeLessThanOrEqual(45);
 	});
 });

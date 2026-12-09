@@ -1,11 +1,13 @@
 import {
 	type CompactedMarkSpan,
 	RICHTEXT_MARK_TYPES,
+	type RichTextCompactTupleOperation,
 	type RichTextEditOperation,
 	type RichTextMarkAttrs,
 	type RichTextMarkType,
 	type RichTextState,
 } from "../types.js";
+import { encodeCompactRichTextOps } from "../compact-ops.js";
 import {
 	applyRichTextOperation,
 	buildAddMarkOp,
@@ -756,6 +758,8 @@ export interface TipTapProseMirrorBindingConfig {
 	readonly initialSeq?: number;
 	readonly docOffset?: number;
 	readonly emitOps: (ops: readonly RichTextEditOperation[]) => void;
+	/** Optional compact wire-format emitter (omits redundant 64-hex author string; 4x-17x smaller per op). */
+	readonly emitCompactOps?: (ops: readonly RichTextCompactTupleOperation[]) => void;
 	readonly applyRemoteSteps: (steps: readonly RemoteProseMirrorStep[], metaKey: typeof PROSEMIRROR_REMOTE_META_KEY) => void;
 }
 
@@ -785,6 +789,9 @@ export function createTipTapProseMirrorBinding(config: TipTapProseMirrorBindingC
 			seq = translated.nextSeq;
 			if (translated.ops.length > 0) {
 				config.emitOps(translated.ops);
+				if (config.emitCompactOps !== undefined) {
+					config.emitCompactOps(encodeCompactRichTextOps(translated.ops, config.author));
+				}
 			}
 			return translated.ops;
 		},

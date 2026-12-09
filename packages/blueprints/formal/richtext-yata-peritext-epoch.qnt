@@ -1,13 +1,14 @@
 // -*- mode: Bluespec; -*-
 //
-// Model-first unbounded inductive proof for Track 13c (Wave 3 Rank 12):
-// Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (`v3-richtext.v1`).
+// Model-first unbounded inductive proof for Track 13c (Wave 3 Rank 12) + Track 14b (Wave 4 Item #2):
+// Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blueprint (`v3-richtext.v1`)
+// with Envelope-Authenticated Compact Wire Ops & Incremental YATA Cursor Cache.
 //
 // Proves inductively for all depths (infinity) in Apalache:
 //   1. `invStrongEventualConsistency`: Any two replicas applying the same set of
-//      active-epoch YATA/RGA text ops (inserts + deletes) and Peritext mark ops
-//      in any causal delivery order derive identical YATA item order, identical
-//      visible text length, and identical active Peritext marks.
+//      active-epoch YATA/RGA text ops (verbose v1 or compact wire format, inserts + deletes)
+//      and Peritext mark ops in any causal delivery order derive identical YATA item order,
+//      identical visible text length, and identical active Peritext marks.
 //   2. `invZeroTombstonesAfterCompaction`: Hard epoch compaction (`compactEpoch`)
 //      flattens all non-deleted items into clean `baseTextLen` + canonical merged
 //      `baseMarkStart..baseMarkEnd` spans with strictly 0 tombstones and exact
@@ -17,6 +18,14 @@
 //   4. `invDisplacedRebaseConvergent`: Displaced edits authored against epoch E
 //      arriving after epoch E+1 compacted rebase deterministically onto E+1's
 //      compacted base so all replicas converge identically within `[0, baseTextLen]`.
+//   5. `invCompactAuthorEnvelopeBound`: Compact op decoding (`decodeCompactOp`)
+//      derives author strictly from the authenticated Ed25519 vertex envelope
+//      (`row.author`), making author spoofing impossible while preserving exact SEC
+//      equivalence across verbose, compact, and mixed-format streams.
+//   6. `invCursorCacheEquivalence`: Using the incremental YATA cursor cache on
+//      local/remote apply (falling back to exact lookup whenever `originLeft` or
+//      `originRight` misses the cursor, on concurrent conflict, or after epoch
+//      compaction) ALWAYS yields bit-exact document order identical to cold fold.
 module richtextYataPeritextEpoch {
   // Active-epoch YATA item universe:
   //   item 1: author 0, originLeft=0, originRight=99 (concurrent with item 2)
@@ -25,6 +34,7 @@ module richtextYataPeritextEpoch {
   pure val ITEM_IDS: Set[int] = Set(1, 2, 3)
   pure val ITEM_POWERSET: Set[Set[int]] = ITEM_IDS.powerset()
   pure val SLOT_VALS: Set[int] = Set(0, 1, 2, 3)
+  pure val AUTHOR_OPT_SET: Set[int] = Set(-1, 0, 1)
 
   // Active-epoch Peritext mark ops:
   //   markOp 1: addMark(bold, full active span, opId=1)
@@ -38,6 +48,32 @@ module richtextYataPeritextEpoch {
   pure val TOMB_SET: Set[int] = Set(0, 1, 2, 3)
   pure val DISP_EPOCH_SET: Set[int] = Set(-1, 0, 1)
   pure val BOOL_SET: Set[bool] = Set(false, true)
+
+  // Canonical item metadata (author and YATA originLeft).
+  pure def itemAuthor(itemId: int): int =
+    if (itemId == 2) 1 else 0
+
+  pure def itemOriginLeft(itemId: int): int =
+    if (itemId == 3) 1 else 0
+
+  // Envelope-authenticated compact op decoder: binds decoded author strictly to the
+  // authenticated vertex envelope `envelopeAuthor` (omitting redundant inline author).
+  pure def decodeCompactOpAuthor(envelopeAuthor: int): int =
+    envelopeAuthor
+
+  pure def compactEnvelopeAdmits(itemId: int, envelopeAuthor: int): bool =
+    itemId.in(ITEM_IDS) and envelopeAuthor == itemAuthor(itemId)
+
+  // Incremental YATA cursor fast-path predicate:
+  // A cached cursor hint `cursorItem` is eligible for O(1) adjacent integration ONLY when
+  // `cursorItem` is still live in `applied` AND matches `itemOriginLeft(itemId)`.
+  // Any miss (cursor invalidated by compaction, different originLeft, or concurrent shift)
+  // MUST fall back to exact YATA lookup (`yataSlot0/1/2`).
+  pure def cursorMatchesOriginLeft(applied: Set[int], cursorItem: int, itemId: int): bool = and {
+    cursorItem != 0,
+    applied.contains(cursorItem),
+    itemOriginLeft(itemId) == cursorItem,
+  }
 
   // Canonical YATA ordering over any causally closed subset of ITEM_IDS.
   // Because item 3 has originLeft=1 and originRight=99 while item 2 has originLeft=0,
@@ -55,6 +91,17 @@ module richtextYataPeritextEpoch {
   pure def yataSlot2(applied: Set[int]): int =
     if (applied.contains(1) and applied.contains(2) and applied.contains(3)) 2
     else 0
+
+  // Cursor-accelerated slot placement when `cursorMatchesOriginLeft(applied, cursorItem, itemId)` holds:
+  // item 3 attaches immediately right of cursor item 1 (slot 1), shifting any concurrent item 2 to slot 2.
+  pure def cursorFastSlot0(applied: Set[int], s0: int, itemId: int): int =
+    if (itemId == 3 and applied.contains(1)) s0 else yataSlot0(applied.union(Set(itemId)))
+
+  pure def cursorFastSlot1(applied: Set[int], itemId: int): int =
+    if (itemId == 3 and applied.contains(1)) 3 else yataSlot1(applied.union(Set(itemId)))
+
+  pure def cursorFastSlot2(applied: Set[int], s1: int, itemId: int): int =
+    if (itemId == 3 and applied.contains(1)) s1 else yataSlot2(applied.union(Set(itemId)))
 
   // Causal admissibility for active-epoch items: item 3 requires originLeft=1 to be present.
   pure def causallyClosed(applied: Set[int]): bool =
@@ -112,21 +159,31 @@ module richtextYataPeritextEpoch {
   var lastCompactedFromMarkEnd: int
   var compactedEver: bool
 
-  // Replica 1 active-epoch state.
+  // Replica 1 active-epoch state + incremental cursor cache + compact wire audit state.
   var r1Applied: Set[int]
   var r1Deleted: Set[int]
   var r1Marks: Set[int]
   var r1S0: int
   var r1S1: int
   var r1S2: int
+  var r1CursorItem: int
+  var r1LastEnvAuthor: int
+  var r1LastDecodedAuthor: int
+  var r1UsedCompact: bool
+  var r1CursorHitEver: bool
 
-  // Replica 2 active-epoch state.
+  // Replica 2 active-epoch state + incremental cursor cache + compact wire audit state.
   var r2Applied: Set[int]
   var r2Deleted: Set[int]
   var r2Marks: Set[int]
   var r2S0: int
   var r2S1: int
   var r2S2: int
+  var r2CursorItem: int
+  var r2LastEnvAuthor: int
+  var r2LastDecodedAuthor: int
+  var r2UsedVerbose: bool
+  var r2CursorFallbackEver: bool
 
   // Displaced offline edit authored against an earlier epoch and rebased into a newer epoch.
   var displacedEpoch: int
@@ -154,12 +211,22 @@ module richtextYataPeritextEpoch {
     r1S0' = 0,
     r1S1' = 0,
     r1S2' = 0,
+    r1CursorItem' = 0,
+    r1LastEnvAuthor' = -1,
+    r1LastDecodedAuthor' = -1,
+    r1UsedCompact' = false,
+    r1CursorHitEver' = false,
     r2Applied' = Set(),
     r2Deleted' = Set(),
     r2Marks' = Set(),
     r2S0' = 0,
     r2S1' = 0,
     r2S2' = 0,
+    r2CursorItem' = 0,
+    r2LastEnvAuthor' = -1,
+    r2LastDecodedAuthor' = -1,
+    r2UsedVerbose' = false,
+    r2CursorFallbackEver' = false,
     displacedEpoch' = -1,
     displacedOrigPos' = -1,
     r1RebasedPos' = -1,
@@ -170,17 +237,23 @@ module richtextYataPeritextEpoch {
   // HONEST PROTOCOL ACTIONS
   // ============================================================================
 
-  // Replica 1 applies a causally ready YATA insert item using deterministic tie-breaking.
+  // Replica 1 applies a verbose v1 YATA insert item using cursor fast-path when matched, else exact YATA lookup.
   action r1Insert(itemId: int): bool = all {
     itemId.in(ITEM_IDS),
     not(r1Applied.contains(itemId)),
     (itemId != 3) or r1Applied.contains(1),
     val nextApplied = r1Applied.union(Set(itemId))
+    val hit = cursorMatchesOriginLeft(r1Applied, r1CursorItem, itemId)
     all {
       r1Applied' = nextApplied,
-      r1S0' = yataSlot0(nextApplied),
-      r1S1' = yataSlot1(nextApplied),
-      r1S2' = yataSlot2(nextApplied),
+      r1S0' = if (hit) cursorFastSlot0(r1Applied, r1S0, itemId) else yataSlot0(nextApplied),
+      r1S1' = if (hit) cursorFastSlot1(r1Applied, itemId) else yataSlot1(nextApplied),
+      r1S2' = if (hit) cursorFastSlot2(r1Applied, r1S1, itemId) else yataSlot2(nextApplied),
+      r1CursorItem' = itemId,
+      r1CursorHitEver' = (r1CursorHitEver or hit),
+      r1LastEnvAuthor' = r1LastEnvAuthor,
+      r1LastDecodedAuthor' = r1LastDecodedAuthor,
+      r1UsedCompact' = r1UsedCompact,
       r1Deleted' = r1Deleted,
       r1Marks' = r1Marks,
       r2Applied' = r2Applied,
@@ -189,6 +262,11 @@ module richtextYataPeritextEpoch {
       r2S0' = r2S0,
       r2S1' = r2S1,
       r2S2' = r2S2,
+      r2CursorItem' = r2CursorItem,
+      r2LastEnvAuthor' = r2LastEnvAuthor,
+      r2LastDecodedAuthor' = r2LastDecodedAuthor,
+      r2UsedVerbose' = r2UsedVerbose,
+      r2CursorFallbackEver' = r2CursorFallbackEver,
       epoch' = epoch,
       baseTextLen' = baseTextLen,
       baseMarkStart' = baseMarkStart,
@@ -205,17 +283,71 @@ module richtextYataPeritextEpoch {
     }
   }
 
-  // Replica 2 applies a causally ready YATA insert item using deterministic tie-breaking.
+  // Replica 1 decodes & applies an envelope-authenticated compact wire insert op (author bound strictly to envelopeAuthor).
+  action r1InsertCompact(itemId: int, envAuthor: int): bool = all {
+    compactEnvelopeAdmits(itemId, envAuthor),
+    not(r1Applied.contains(itemId)),
+    (itemId != 3) or r1Applied.contains(1),
+    val decodedAuthor = decodeCompactOpAuthor(envAuthor)
+    val nextApplied = r1Applied.union(Set(itemId))
+    val hit = cursorMatchesOriginLeft(r1Applied, r1CursorItem, itemId)
+    all {
+      r1Applied' = nextApplied,
+      r1S0' = if (hit) cursorFastSlot0(r1Applied, r1S0, itemId) else yataSlot0(nextApplied),
+      r1S1' = if (hit) cursorFastSlot1(r1Applied, itemId) else yataSlot1(nextApplied),
+      r1S2' = if (hit) cursorFastSlot2(r1Applied, r1S1, itemId) else yataSlot2(nextApplied),
+      r1CursorItem' = itemId,
+      r1CursorHitEver' = (r1CursorHitEver or hit),
+      r1LastEnvAuthor' = envAuthor,
+      r1LastDecodedAuthor' = decodedAuthor,
+      r1UsedCompact' = true,
+      r1Deleted' = r1Deleted,
+      r1Marks' = r1Marks,
+      r2Applied' = r2Applied,
+      r2Deleted' = r2Deleted,
+      r2Marks' = r2Marks,
+      r2S0' = r2S0,
+      r2S1' = r2S1,
+      r2S2' = r2S2,
+      r2CursorItem' = r2CursorItem,
+      r2LastEnvAuthor' = r2LastEnvAuthor,
+      r2LastDecodedAuthor' = r2LastDecodedAuthor,
+      r2UsedVerbose' = r2UsedVerbose,
+      r2CursorFallbackEver' = r2CursorFallbackEver,
+      epoch' = epoch,
+      baseTextLen' = baseTextLen,
+      baseMarkStart' = baseMarkStart,
+      baseMarkEnd' = baseMarkEnd,
+      baseTombstones' = baseTombstones,
+      lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+      compactedEver' = compactedEver,
+      displacedEpoch' = displacedEpoch,
+      displacedOrigPos' = displacedOrigPos,
+      r1RebasedPos' = r1RebasedPos,
+      r2RebasedPos' = r2RebasedPos,
+    }
+  }
+
+  // Replica 2 applies a verbose v1 YATA insert item using cursor fast-path when matched, falling back on miss.
   action r2Insert(itemId: int): bool = all {
     itemId.in(ITEM_IDS),
     not(r2Applied.contains(itemId)),
     (itemId != 3) or r2Applied.contains(1),
     val nextApplied = r2Applied.union(Set(itemId))
+    val hit = cursorMatchesOriginLeft(r2Applied, r2CursorItem, itemId)
+    val fallbackOnNonEmpty = not(hit) and r2CursorItem != 0
     all {
       r2Applied' = nextApplied,
-      r2S0' = yataSlot0(nextApplied),
-      r2S1' = yataSlot1(nextApplied),
-      r2S2' = yataSlot2(nextApplied),
+      r2S0' = if (hit) cursorFastSlot0(r2Applied, r2S0, itemId) else yataSlot0(nextApplied),
+      r2S1' = if (hit) cursorFastSlot1(r2Applied, itemId) else yataSlot1(nextApplied),
+      r2S2' = if (hit) cursorFastSlot2(r2Applied, r2S1, itemId) else yataSlot2(nextApplied),
+      r2CursorItem' = itemId,
+      r2UsedVerbose' = true,
+      r2CursorFallbackEver' = (r2CursorFallbackEver or fallbackOnNonEmpty),
+      r2LastEnvAuthor' = r2LastEnvAuthor,
+      r2LastDecodedAuthor' = r2LastDecodedAuthor,
       r2Deleted' = r2Deleted,
       r2Marks' = r2Marks,
       r1Applied' = r1Applied,
@@ -224,6 +356,59 @@ module richtextYataPeritextEpoch {
       r1S0' = r1S0,
       r1S1' = r1S1,
       r1S2' = r1S2,
+      r1CursorItem' = r1CursorItem,
+      r1LastEnvAuthor' = r1LastEnvAuthor,
+      r1LastDecodedAuthor' = r1LastDecodedAuthor,
+      r1UsedCompact' = r1UsedCompact,
+      r1CursorHitEver' = r1CursorHitEver,
+      epoch' = epoch,
+      baseTextLen' = baseTextLen,
+      baseMarkStart' = baseMarkStart,
+      baseMarkEnd' = baseMarkEnd,
+      baseTombstones' = baseTombstones,
+      lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+      compactedEver' = compactedEver,
+      displacedEpoch' = displacedEpoch,
+      displacedOrigPos' = displacedOrigPos,
+      r1RebasedPos' = r1RebasedPos,
+      r2RebasedPos' = r2RebasedPos,
+    }
+  }
+
+  // Replica 2 decodes & applies an envelope-authenticated compact wire insert op.
+  action r2InsertCompact(itemId: int, envAuthor: int): bool = all {
+    compactEnvelopeAdmits(itemId, envAuthor),
+    not(r2Applied.contains(itemId)),
+    (itemId != 3) or r2Applied.contains(1),
+    val decodedAuthor = decodeCompactOpAuthor(envAuthor)
+    val nextApplied = r2Applied.union(Set(itemId))
+    val hit = cursorMatchesOriginLeft(r2Applied, r2CursorItem, itemId)
+    val fallbackOnNonEmpty = not(hit) and r2CursorItem != 0
+    all {
+      r2Applied' = nextApplied,
+      r2S0' = if (hit) cursorFastSlot0(r2Applied, r2S0, itemId) else yataSlot0(nextApplied),
+      r2S1' = if (hit) cursorFastSlot1(r2Applied, itemId) else yataSlot1(nextApplied),
+      r2S2' = if (hit) cursorFastSlot2(r2Applied, r2S1, itemId) else yataSlot2(nextApplied),
+      r2CursorItem' = itemId,
+      r2UsedVerbose' = r2UsedVerbose,
+      r2CursorFallbackEver' = (r2CursorFallbackEver or fallbackOnNonEmpty),
+      r2LastEnvAuthor' = envAuthor,
+      r2LastDecodedAuthor' = decodedAuthor,
+      r2Deleted' = r2Deleted,
+      r2Marks' = r2Marks,
+      r1Applied' = r1Applied,
+      r1Deleted' = r1Deleted,
+      r1Marks' = r1Marks,
+      r1S0' = r1S0,
+      r1S1' = r1S1,
+      r1S2' = r1S2,
+      r1CursorItem' = r1CursorItem,
+      r1LastEnvAuthor' = r1LastEnvAuthor,
+      r1LastDecodedAuthor' = r1LastDecodedAuthor,
+      r1UsedCompact' = r1UsedCompact,
+      r1CursorHitEver' = r1CursorHitEver,
       epoch' = epoch,
       baseTextLen' = baseTextLen,
       baseMarkStart' = baseMarkStart,
@@ -251,20 +436,30 @@ module richtextYataPeritextEpoch {
     r1S0' = r1S0,
     r1S1' = r1S1,
     r1S2' = r1S2,
+    r1CursorItem' = r1CursorItem,
+    r1LastEnvAuthor' = r1LastEnvAuthor,
+    r1LastDecodedAuthor' = r1LastDecodedAuthor,
+    r1UsedCompact' = r1UsedCompact,
+    r1CursorHitEver' = r1CursorHitEver,
     r2Applied' = r2Applied,
     r2Deleted' = r2Deleted,
     r2Marks' = r2Marks,
     r2S0' = r2S0,
     r2S1' = r2S1,
     r2S2' = r2S2,
+    r2CursorItem' = r2CursorItem,
+    r2LastEnvAuthor' = r2LastEnvAuthor,
+    r2LastDecodedAuthor' = r2LastDecodedAuthor,
+    r2UsedVerbose' = r2UsedVerbose,
+    r2CursorFallbackEver' = r2CursorFallbackEver,
     epoch' = epoch,
     baseTextLen' = baseTextLen,
     baseMarkStart' = baseMarkStart,
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
-      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
-      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+    lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+    lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     displacedEpoch' = displacedEpoch,
     displacedOrigPos' = displacedOrigPos,
@@ -283,20 +478,30 @@ module richtextYataPeritextEpoch {
     r2S0' = r2S0,
     r2S1' = r2S1,
     r2S2' = r2S2,
+    r2CursorItem' = r2CursorItem,
+    r2LastEnvAuthor' = r2LastEnvAuthor,
+    r2LastDecodedAuthor' = r2LastDecodedAuthor,
+    r2UsedVerbose' = r2UsedVerbose,
+    r2CursorFallbackEver' = r2CursorFallbackEver,
     r1Applied' = r1Applied,
     r1Deleted' = r1Deleted,
     r1Marks' = r1Marks,
     r1S0' = r1S0,
     r1S1' = r1S1,
     r1S2' = r1S2,
+    r1CursorItem' = r1CursorItem,
+    r1LastEnvAuthor' = r1LastEnvAuthor,
+    r1LastDecodedAuthor' = r1LastDecodedAuthor,
+    r1UsedCompact' = r1UsedCompact,
+    r1CursorHitEver' = r1CursorHitEver,
     epoch' = epoch,
     baseTextLen' = baseTextLen,
     baseMarkStart' = baseMarkStart,
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
-      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
-      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+    lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+    lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     displacedEpoch' = displacedEpoch,
     displacedOrigPos' = displacedOrigPos,
@@ -314,20 +519,30 @@ module richtextYataPeritextEpoch {
     r1S0' = r1S0,
     r1S1' = r1S1,
     r1S2' = r1S2,
+    r1CursorItem' = r1CursorItem,
+    r1LastEnvAuthor' = r1LastEnvAuthor,
+    r1LastDecodedAuthor' = r1LastDecodedAuthor,
+    r1UsedCompact' = r1UsedCompact,
+    r1CursorHitEver' = r1CursorHitEver,
     r2Applied' = r2Applied,
     r2Deleted' = r2Deleted,
     r2Marks' = r2Marks,
     r2S0' = r2S0,
     r2S1' = r2S1,
     r2S2' = r2S2,
+    r2CursorItem' = r2CursorItem,
+    r2LastEnvAuthor' = r2LastEnvAuthor,
+    r2LastDecodedAuthor' = r2LastDecodedAuthor,
+    r2UsedVerbose' = r2UsedVerbose,
+    r2CursorFallbackEver' = r2CursorFallbackEver,
     epoch' = epoch,
     baseTextLen' = baseTextLen,
     baseMarkStart' = baseMarkStart,
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
-      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
-      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+    lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+    lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     displacedEpoch' = displacedEpoch,
     displacedOrigPos' = displacedOrigPos,
@@ -345,20 +560,30 @@ module richtextYataPeritextEpoch {
     r2S0' = r2S0,
     r2S1' = r2S1,
     r2S2' = r2S2,
+    r2CursorItem' = r2CursorItem,
+    r2LastEnvAuthor' = r2LastEnvAuthor,
+    r2LastDecodedAuthor' = r2LastDecodedAuthor,
+    r2UsedVerbose' = r2UsedVerbose,
+    r2CursorFallbackEver' = r2CursorFallbackEver,
     r1Applied' = r1Applied,
     r1Deleted' = r1Deleted,
     r1Marks' = r1Marks,
     r1S0' = r1S0,
     r1S1' = r1S1,
     r1S2' = r1S2,
+    r1CursorItem' = r1CursorItem,
+    r1LastEnvAuthor' = r1LastEnvAuthor,
+    r1LastDecodedAuthor' = r1LastDecodedAuthor,
+    r1UsedCompact' = r1UsedCompact,
+    r1CursorHitEver' = r1CursorHitEver,
     epoch' = epoch,
     baseTextLen' = baseTextLen,
     baseMarkStart' = baseMarkStart,
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
-      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
-      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+    lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+    lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     displacedEpoch' = displacedEpoch,
     displacedOrigPos' = displacedOrigPos,
@@ -382,8 +607,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
-      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
-      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+    lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+    lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     r1Applied' = r1Applied,
     r1Deleted' = r1Deleted,
@@ -391,22 +616,32 @@ module richtextYataPeritextEpoch {
     r1S0' = r1S0,
     r1S1' = r1S1,
     r1S2' = r1S2,
+    r1CursorItem' = r1CursorItem,
+    r1LastEnvAuthor' = r1LastEnvAuthor,
+    r1LastDecodedAuthor' = r1LastDecodedAuthor,
+    r1UsedCompact' = r1UsedCompact,
+    r1CursorHitEver' = r1CursorHitEver,
     r2Applied' = r2Applied,
     r2Deleted' = r2Deleted,
     r2Marks' = r2Marks,
     r2S0' = r2S0,
     r2S1' = r2S1,
     r2S2' = r2S2,
+    r2CursorItem' = r2CursorItem,
+    r2LastEnvAuthor' = r2LastEnvAuthor,
+    r2LastDecodedAuthor' = r2LastDecodedAuthor,
+    r2UsedVerbose' = r2UsedVerbose,
+    r2CursorFallbackEver' = r2CursorFallbackEver,
   }
 
   // Hard epoch compaction: flattens converged active-epoch YATA items and Peritext marks
-  // into flat `baseTextLen` + canonical merged `[baseMarkStart, baseMarkEnd)` with 0 tombstones.
+  // into flat `baseTextLen` + canonical merged `[baseMarkStart, baseMarkEnd)` with 0 tombstones,
+  // and cleanly resets both replicas' incremental cursor caches (`0`).
   action compactEpoch = all {
     epoch < 2,
     r1Applied == r2Applied,
     r1Deleted == r2Deleted,
     r1Marks == r2Marks,
-    // Require any previous epoch's displaced rebase to settle or only rebase against the new cut cleanly.
     r1RebasedPos == -1,
     r2RebasedPos == -1,
     val visLen = visibleDocLen(baseTextLen, r1Applied, r1Deleted)
@@ -428,12 +663,22 @@ module richtextYataPeritextEpoch {
       r1S0' = 0,
       r1S1' = 0,
       r1S2' = 0,
+      r1CursorItem' = 0,
+      r1LastEnvAuthor' = r1LastEnvAuthor,
+      r1LastDecodedAuthor' = r1LastDecodedAuthor,
+      r1UsedCompact' = r1UsedCompact,
+      r1CursorHitEver' = r1CursorHitEver,
       r2Applied' = Set(),
       r2Deleted' = Set(),
       r2Marks' = Set(),
       r2S0' = 0,
       r2S1' = 0,
       r2S2' = 0,
+      r2CursorItem' = 0,
+      r2LastEnvAuthor' = r2LastEnvAuthor,
+      r2LastDecodedAuthor' = r2LastDecodedAuthor,
+      r2UsedVerbose' = r2UsedVerbose,
+      r2CursorFallbackEver' = r2CursorFallbackEver,
       displacedEpoch' = displacedEpoch,
       displacedOrigPos' = displacedOrigPos,
       r1RebasedPos' = -1,
@@ -456,8 +701,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
-      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
-      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+    lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+    lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     r1Applied' = r1Applied,
     r1Deleted' = r1Deleted,
@@ -465,12 +710,22 @@ module richtextYataPeritextEpoch {
     r1S0' = r1S0,
     r1S1' = r1S1,
     r1S2' = r1S2,
+    r1CursorItem' = r1CursorItem,
+    r1LastEnvAuthor' = r1LastEnvAuthor,
+    r1LastDecodedAuthor' = r1LastDecodedAuthor,
+    r1UsedCompact' = r1UsedCompact,
+    r1CursorHitEver' = r1CursorHitEver,
     r2Applied' = r2Applied,
     r2Deleted' = r2Deleted,
     r2Marks' = r2Marks,
     r2S0' = r2S0,
     r2S1' = r2S1,
     r2S2' = r2S2,
+    r2CursorItem' = r2CursorItem,
+    r2LastEnvAuthor' = r2LastEnvAuthor,
+    r2LastDecodedAuthor' = r2LastDecodedAuthor,
+    r2UsedVerbose' = r2UsedVerbose,
+    r2CursorFallbackEver' = r2CursorFallbackEver,
   }
 
   // Replica 2 deterministically rebases a displaced edit from epoch E < current epoch onto compacted base.
@@ -488,8 +743,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
-      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
-      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+    lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+    lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     r1Applied' = r1Applied,
     r1Deleted' = r1Deleted,
@@ -497,19 +752,33 @@ module richtextYataPeritextEpoch {
     r1S0' = r1S0,
     r1S1' = r1S1,
     r1S2' = r1S2,
+    r1CursorItem' = r1CursorItem,
+    r1LastEnvAuthor' = r1LastEnvAuthor,
+    r1LastDecodedAuthor' = r1LastDecodedAuthor,
+    r1UsedCompact' = r1UsedCompact,
+    r1CursorHitEver' = r1CursorHitEver,
     r2Applied' = r2Applied,
     r2Deleted' = r2Deleted,
     r2Marks' = r2Marks,
     r2S0' = r2S0,
     r2S1' = r2S1,
     r2S2' = r2S2,
+    r2CursorItem' = r2CursorItem,
+    r2LastEnvAuthor' = r2LastEnvAuthor,
+    r2LastDecodedAuthor' = r2LastDecodedAuthor,
+    r2UsedVerbose' = r2UsedVerbose,
+    r2CursorFallbackEver' = r2CursorFallbackEver,
   }
 
   action step = any {
     nondet itemId = ITEM_IDS.oneOf()
     r1Insert(itemId),
     nondet itemId = ITEM_IDS.oneOf()
+    r1InsertCompact(itemId, itemAuthor(itemId)),
+    nondet itemId = ITEM_IDS.oneOf()
     r2Insert(itemId),
+    nondet itemId = ITEM_IDS.oneOf()
+    r2InsertCompact(itemId, itemAuthor(itemId)),
     nondet itemId = ITEM_IDS.oneOf()
     r1Delete(itemId),
     nondet itemId = ITEM_IDS.oneOf()
@@ -526,7 +795,7 @@ module richtextYataPeritextEpoch {
   }
 
   // ============================================================================
-  // MUTANTS (each breaks exactly one safety invariant)
+  // MUTANTS (each breaks its targeted safety invariant)
   // ============================================================================
 
   // Mutant 1: Replica 2 breaks concurrent YATA tie by arrival order (appending 1 after 2) -> diverges from Replica 1.
@@ -537,6 +806,11 @@ module richtextYataPeritextEpoch {
     r2S0' = 2,
     r2S1' = 1,
     r2S2' = 0,
+    r2CursorItem' = 1,
+    r2LastEnvAuthor' = r2LastEnvAuthor,
+    r2LastDecodedAuthor' = r2LastDecodedAuthor,
+    r2UsedVerbose' = r2UsedVerbose,
+    r2CursorFallbackEver' = r2CursorFallbackEver,
     r2Deleted' = r2Deleted,
     r2Marks' = r2Marks,
     r1Applied' = r1Applied,
@@ -545,14 +819,19 @@ module richtextYataPeritextEpoch {
     r1S0' = r1S0,
     r1S1' = r1S1,
     r1S2' = r1S2,
+    r1CursorItem' = r1CursorItem,
+    r1LastEnvAuthor' = r1LastEnvAuthor,
+    r1LastDecodedAuthor' = r1LastDecodedAuthor,
+    r1UsedCompact' = r1UsedCompact,
+    r1CursorHitEver' = r1CursorHitEver,
     epoch' = epoch,
     baseTextLen' = baseTextLen,
     baseMarkStart' = baseMarkStart,
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
-      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
-      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+    lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+    lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     displacedEpoch' = displacedEpoch,
     displacedOrigPos' = displacedOrigPos,
@@ -588,12 +867,22 @@ module richtextYataPeritextEpoch {
       r1S0' = 0,
       r1S1' = 0,
       r1S2' = 0,
+      r1CursorItem' = 0,
+      r1LastEnvAuthor' = r1LastEnvAuthor,
+      r1LastDecodedAuthor' = r1LastDecodedAuthor,
+      r1UsedCompact' = r1UsedCompact,
+      r1CursorHitEver' = r1CursorHitEver,
       r2Applied' = Set(),
       r2Deleted' = Set(),
       r2Marks' = Set(),
       r2S0' = 0,
       r2S1' = 0,
       r2S2' = 0,
+      r2CursorItem' = 0,
+      r2LastEnvAuthor' = r2LastEnvAuthor,
+      r2LastDecodedAuthor' = r2LastDecodedAuthor,
+      r2UsedVerbose' = r2UsedVerbose,
+      r2CursorFallbackEver' = r2CursorFallbackEver,
       displacedEpoch' = displacedEpoch,
       displacedOrigPos' = displacedOrigPos,
       r1RebasedPos' = -1,
@@ -630,12 +919,22 @@ module richtextYataPeritextEpoch {
       r1S0' = 0,
       r1S1' = 0,
       r1S2' = 0,
+      r1CursorItem' = 0,
+      r1LastEnvAuthor' = r1LastEnvAuthor,
+      r1LastDecodedAuthor' = r1LastDecodedAuthor,
+      r1UsedCompact' = r1UsedCompact,
+      r1CursorHitEver' = r1CursorHitEver,
       r2Applied' = Set(),
       r2Deleted' = Set(),
       r2Marks' = Set(),
       r2S0' = 0,
       r2S1' = 0,
       r2S2' = 0,
+      r2CursorItem' = 0,
+      r2LastEnvAuthor' = r2LastEnvAuthor,
+      r2LastDecodedAuthor' = r2LastDecodedAuthor,
+      r2UsedVerbose' = r2UsedVerbose,
+      r2CursorFallbackEver' = r2CursorFallbackEver,
       displacedEpoch' = displacedEpoch,
       displacedOrigPos' = displacedOrigPos,
       r1RebasedPos' = -1,
@@ -671,12 +970,22 @@ module richtextYataPeritextEpoch {
       r1S0' = r1S0,
       r1S1' = r1S1,
       r1S2' = r1S2,
+      r1CursorItem' = r1CursorItem,
+      r1LastEnvAuthor' = r1LastEnvAuthor,
+      r1LastDecodedAuthor' = r1LastDecodedAuthor,
+      r1UsedCompact' = r1UsedCompact,
+      r1CursorHitEver' = r1CursorHitEver,
       r2Applied' = r2Applied,
       r2Deleted' = r2Deleted,
       r2Marks' = r2Marks,
       r2S0' = r2S0,
       r2S1' = r2S1,
       r2S2' = r2S2,
+      r2CursorItem' = r2CursorItem,
+      r2LastEnvAuthor' = r2LastEnvAuthor,
+      r2LastDecodedAuthor' = r2LastDecodedAuthor,
+      r2UsedVerbose' = r2UsedVerbose,
+      r2CursorFallbackEver' = r2CursorFallbackEver,
     }
   }
 
@@ -709,16 +1018,114 @@ module richtextYataPeritextEpoch {
       r1S0' = 0,
       r1S1' = 0,
       r1S2' = 0,
+      r1CursorItem' = 0,
+      r1LastEnvAuthor' = r1LastEnvAuthor,
+      r1LastDecodedAuthor' = r1LastDecodedAuthor,
+      r1UsedCompact' = r1UsedCompact,
+      r1CursorHitEver' = r1CursorHitEver,
       r2Applied' = Set(),
       r2Deleted' = Set(),
       r2Marks' = Set(),
       r2S0' = 0,
       r2S1' = 0,
       r2S2' = 0,
+      r2CursorItem' = 0,
+      r2LastEnvAuthor' = r2LastEnvAuthor,
+      r2LastDecodedAuthor' = r2LastDecodedAuthor,
+      r2UsedVerbose' = r2UsedVerbose,
+      r2CursorFallbackEver' = r2CursorFallbackEver,
       displacedEpoch' = displacedEpoch,
       displacedOrigPos' = displacedOrigPos,
       r1RebasedPos' = -1,
       r2RebasedPos' = -1,
+    }
+  }
+
+  // Mutant 6 (Track 14b): Replica 2 blindly trusts a stale cursor (pointing at item 2) when item 3
+  // (whose originLeft=1) arrives, misplacing item 3 at slot 2 after item 2 (`1, 2, 3`) instead of `1, 3, 2`!
+  action mutantStaleCursorMisplace = all {
+    r2Applied == Set(1, 2),
+    r2CursorItem == 2,
+    r2S0 == 1,
+    r2S1 == 2,
+    r2Applied' = Set(1, 2, 3),
+    r2S0' = 1,
+    r2S1' = 2,
+    r2S2' = 3,
+    r2CursorItem' = 3,
+    r2LastEnvAuthor' = r2LastEnvAuthor,
+    r2LastDecodedAuthor' = r2LastDecodedAuthor,
+    r2UsedVerbose' = r2UsedVerbose,
+    r2CursorFallbackEver' = r2CursorFallbackEver,
+    r2Deleted' = r2Deleted,
+    r2Marks' = r2Marks,
+    r1Applied' = r1Applied,
+    r1Deleted' = r1Deleted,
+    r1Marks' = r1Marks,
+    r1S0' = r1S0,
+    r1S1' = r1S1,
+    r1S2' = r1S2,
+    r1CursorItem' = r1CursorItem,
+    r1LastEnvAuthor' = r1LastEnvAuthor,
+    r1LastDecodedAuthor' = r1LastDecodedAuthor,
+    r1UsedCompact' = r1UsedCompact,
+    r1CursorHitEver' = r1CursorHitEver,
+    epoch' = epoch,
+    baseTextLen' = baseTextLen,
+    baseMarkStart' = baseMarkStart,
+    baseMarkEnd' = baseMarkEnd,
+    baseTombstones' = baseTombstones,
+    lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+    lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+    lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+    compactedEver' = compactedEver,
+    displacedEpoch' = displacedEpoch,
+    displacedOrigPos' = displacedOrigPos,
+    r1RebasedPos' = r1RebasedPos,
+    r2RebasedPos' = r2RebasedPos,
+  }
+
+  // Mutant 7 (Track 14b): Compact op decoder fails to bind decoded author to authenticated vertex
+  // envelope (`envAuthor = 1` submits spoofed item 1 claiming `decodedAuthor = 0`).
+  action mutantCompactAuthorSpoof = all {
+    not(r2Applied.contains(1)),
+    val nextApplied = r2Applied.union(Set(1))
+    all {
+      r2Applied' = nextApplied,
+      r2S0' = yataSlot0(nextApplied),
+      r2S1' = yataSlot1(nextApplied),
+      r2S2' = yataSlot2(nextApplied),
+      r2CursorItem' = 1,
+      r2LastEnvAuthor' = 1,
+      r2LastDecodedAuthor' = 0,
+      r2UsedVerbose' = r2UsedVerbose,
+      r2CursorFallbackEver' = r2CursorFallbackEver,
+      r2Deleted' = r2Deleted,
+      r2Marks' = r2Marks,
+      r1Applied' = r1Applied,
+      r1Deleted' = r1Deleted,
+      r1Marks' = r1Marks,
+      r1S0' = r1S0,
+      r1S1' = r1S1,
+      r1S2' = r1S2,
+      r1CursorItem' = r1CursorItem,
+      r1LastEnvAuthor' = r1LastEnvAuthor,
+      r1LastDecodedAuthor' = r1LastDecodedAuthor,
+      r1UsedCompact' = r1UsedCompact,
+      r1CursorHitEver' = r1CursorHitEver,
+      epoch' = epoch,
+      baseTextLen' = baseTextLen,
+      baseMarkStart' = baseMarkStart,
+      baseMarkEnd' = baseMarkEnd,
+      baseTombstones' = baseTombstones,
+      lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
+      compactedEver' = compactedEver,
+      displacedEpoch' = displacedEpoch,
+      displacedOrigPos' = displacedOrigPos,
+      r1RebasedPos' = r1RebasedPos,
+      r2RebasedPos' = r2RebasedPos,
     }
   }
 
@@ -727,6 +1134,8 @@ module richtextYataPeritextEpoch {
   action stepInvalidMarkBoundsMutant = any { step, mutantInvalidMarkBounds }
   action stepNonDeterministicRebaseMutant = any { step, mutantNonDeterministicRebase }
   action stepDropMarkOnCompactMutant = any { step, mutantDropMarkOnCompact }
+  action stepStaleCursorMisplaceMutant = any { step, mutantStaleCursorMisplace }
+  action stepCompactAuthorSpoofMutant = any { step, mutantCompactAuthorSpoof }
 
   // ============================================================================
   // SAFETY INVARIANTS & UNBOUNDED INDUCTIVE INVARIANT
@@ -772,11 +1181,29 @@ module richtextYataPeritextEpoch {
     (r1RebasedPos >= 0 and r2RebasedPos >= 0) implies (r1RebasedPos == r2RebasedPos),
   }
 
+  val invCompactAuthorEnvelopeBound: bool = and {
+    r1LastEnvAuthor == r1LastDecodedAuthor,
+    r2LastEnvAuthor == r2LastDecodedAuthor,
+  }
+
+  val invCursorCacheEquivalence: bool = and {
+    (r1CursorItem == 0) or r1Applied.contains(r1CursorItem),
+    (r2CursorItem == 0) or r2Applied.contains(r2CursorItem),
+    r1S0 == yataSlot0(r1Applied),
+    r1S1 == yataSlot1(r1Applied),
+    r1S2 == yataSlot2(r1Applied),
+    r2S0 == yataSlot0(r2Applied),
+    r2S1 == yataSlot1(r2Applied),
+    r2S2 == yataSlot2(r2Applied),
+  }
+
   val safety: bool = and {
     invStrongEventualConsistency,
     invZeroTombstonesAfterCompaction,
     invPeritextMarkBoundsValid,
     invDisplacedRebaseConvergent,
+    invCompactAuthorEnvelopeBound,
+    invCursorCacheEquivalence,
   }
 
   val typeOK: bool = and {
@@ -795,12 +1222,22 @@ module richtextYataPeritextEpoch {
     r1S0.in(SLOT_VALS),
     r1S1.in(SLOT_VALS),
     r1S2.in(SLOT_VALS),
+    r1CursorItem.in(SLOT_VALS),
+    r1LastEnvAuthor.in(AUTHOR_OPT_SET),
+    r1LastDecodedAuthor.in(AUTHOR_OPT_SET),
+    r1UsedCompact.in(BOOL_SET),
+    r1CursorHitEver.in(BOOL_SET),
     r2Applied.in(ITEM_POWERSET),
     r2Deleted.in(ITEM_POWERSET),
     r2Marks.in(MARK_POWERSET),
     r2S0.in(SLOT_VALS),
     r2S1.in(SLOT_VALS),
     r2S2.in(SLOT_VALS),
+    r2CursorItem.in(SLOT_VALS),
+    r2LastEnvAuthor.in(AUTHOR_OPT_SET),
+    r2LastDecodedAuthor.in(AUTHOR_OPT_SET),
+    r2UsedVerbose.in(BOOL_SET),
+    r2CursorFallbackEver.in(BOOL_SET),
     displacedEpoch.in(DISP_EPOCH_SET),
     displacedOrigPos.in(BOUND_OPT_SET),
     r1RebasedPos.in(BOUND_OPT_SET),
@@ -814,12 +1251,6 @@ module richtextYataPeritextEpoch {
     causallyClosed(r2Applied),
     r1Deleted.subseteq(r1Applied),
     r2Deleted.subseteq(r2Applied),
-    r1S0 == yataSlot0(r1Applied),
-    r1S1 == yataSlot1(r1Applied),
-    r1S2 == yataSlot2(r1Applied),
-    r2S0 == yataSlot0(r2Applied),
-    r2S1 == yataSlot1(r2Applied),
-    r2S2 == yataSlot2(r2Applied),
     (displacedEpoch == -1) implies (displacedOrigPos == -1 and r1RebasedPos == -1 and r2RebasedPos == -1),
     (displacedEpoch >= 0) implies (displacedEpoch <= epoch and displacedOrigPos >= 0),
     (epoch == 0) implies (not(compactedEver) and baseTextLen == 0 and baseMarkStart == -1 and baseMarkEnd == -1),
@@ -858,6 +1289,23 @@ module richtextYataPeritextEpoch {
     r1RebasedPos == r2RebasedPos,
   }
 
+  val witnessCompactOpMixedStreamConverged: bool = and {
+    r1UsedCompact,
+    r2UsedVerbose,
+    r1Applied == Set(1, 2, 3),
+    r2Applied == Set(1, 2, 3),
+    r1S0 == r2S0 and r1S1 == r2S1 and r1S2 == r2S2,
+  }
+
+  val witnessCursorHitAndFallback: bool = and {
+    r1CursorHitEver,
+    r2CursorFallbackEver,
+    r1Applied == Set(1, 2, 3),
+    r2Applied == Set(1, 2, 3),
+    r1S0 == 1 and r1S1 == 3 and r1S2 == 2,
+    r2S0 == 1 and r2S1 == 3 and r2S2 == 2,
+  }
+
   // ============================================================================
   // UNIT RUN TESTS (PR tier)
   // ============================================================================
@@ -893,6 +1341,7 @@ module richtextYataPeritextEpoch {
         assert(witnessZeroTombstoneCompaction),
         assert(witnessCompactedPeritextMark),
         assert(baseTextLen == 1 and baseMarkStart == 0 and baseMarkEnd == 1 and baseTombstones == 0),
+        assert(r1CursorItem == 0 and r2CursorItem == 0),
         init,
       })
 
@@ -912,6 +1361,36 @@ module richtextYataPeritextEpoch {
         assert(invDisplacedRebaseConvergent),
         assert(witnessDisplacedRebaseConverged),
         assert(r1RebasedPos == 1 and r2RebasedPos == 1),
+        init,
+      })
+
+  run compactOpMixedStreamConvergesTest =
+    init
+      .then(r1InsertCompact(1, 0))
+      .then(r1InsertCompact(3, 0))
+      .then(r1InsertCompact(2, 1))
+      .then(r2Insert(2))
+      .then(r2Insert(1))
+      .then(r2Insert(3))
+      .then(all {
+        assert(invCompactAuthorEnvelopeBound),
+        assert(invStrongEventualConsistency),
+        assert(witnessCompactOpMixedStreamConverged),
+        init,
+      })
+
+  run cursorFastPathAndFallbackEquivalenceTest =
+    init
+      .then(r1Insert(1))
+      .then(r1Insert(3))
+      .then(r1Insert(2))
+      .then(r2Insert(1))
+      .then(r2Insert(2))
+      .then(r2Insert(3))
+      .then(all {
+        assert(invCursorCacheEquivalence),
+        assert(invStrongEventualConsistency),
+        assert(witnessCursorHitAndFallback),
         init,
       })
 
@@ -976,6 +1455,24 @@ module richtextYataPeritextEpoch {
       .then(mutantDropMarkOnCompact)
       .then(all {
         assert(not(invZeroTombstonesAfterCompaction)),
+        init,
+      })
+
+  run mutantStaleCursorMisplaceViolatesTest =
+    init
+      .then(r2Insert(1))
+      .then(r2Insert(2))
+      .then(mutantStaleCursorMisplace)
+      .then(all {
+        assert(not(invCursorCacheEquivalence)),
+        init,
+      })
+
+  run mutantCompactAuthorSpoofViolatesTest =
+    init
+      .then(mutantCompactAuthorSpoof)
+      .then(all {
+        assert(not(invCompactAuthorEnvelopeBound)),
         init,
       })
 }

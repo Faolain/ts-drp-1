@@ -1,4 +1,10 @@
-import { type PeritextAnchor, type RichTextEditOperation, type RichTextState } from "../types.js";
+import {
+	type PeritextAnchor,
+	type RichTextCompactTupleOperation,
+	type RichTextEditOperation,
+	type RichTextState,
+} from "../types.js";
+import { encodeCompactRichTextOps } from "../compact-ops.js";
 import {
 	applyRichTextOperation,
 	buildAddMarkOp,
@@ -400,6 +406,8 @@ export interface CodeMirror6BindingConfig {
 	readonly initialState: RichTextState;
 	readonly initialSeq?: number;
 	readonly emitOps: (ops: readonly RichTextEditOperation[]) => void;
+	/** Optional compact wire-format emitter (omits redundant 64-hex author string; 4x-17x smaller per op). */
+	readonly emitCompactOps?: (ops: readonly RichTextCompactTupleOperation[]) => void;
 	readonly dispatchRemote: (
 		changes: readonly CodeMirrorChangeSpec[],
 		mappedSelection: CodeMirrorSelectionRange | undefined,
@@ -437,6 +445,9 @@ export function createCodeMirror6Binding(config: CodeMirror6BindingConfig): Code
 			seq = translated.nextSeq;
 			if (translated.ops.length > 0) {
 				config.emitOps(translated.ops);
+				if (config.emitCompactOps !== undefined) {
+					config.emitCompactOps(encodeCompactRichTextOps(translated.ops, config.author));
+				}
 			}
 			return translated.ops;
 		},
