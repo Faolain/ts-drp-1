@@ -879,12 +879,9 @@ async function runCreatorProcess() {
 				frontiers: epochFrontiers,
 				objectId: args.objectId,
 			});
-			const v2Decoded = decodeColumnarSnapshotV2({
-				compressedBytes: v2Snapshot.compressedBytes,
+			const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
 				expectedAclDigest: v2Snapshot.aclDigest,
-				expectedAnchor: currentAnchorDigest,
-				expectedEpoch: epoch,
-				expectedObjectId: args.objectId,
+				expectedPayloadDigest: v2Snapshot.payloadDigest,
 				maxDecompressedBytes: 16 * 1024 * 1024,
 			});
 			if (!v2Decoded.ok) {
