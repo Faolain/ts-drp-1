@@ -1303,9 +1303,15 @@ function integrateInsertIntoRuns(
 	}
 
 	// O(1) Verified Cursor Coalesce Fast Path (works at end OR anywhere in the middle of the document!):
-	// Eligible ONLY when `originLeft` is the last char of verified `runs[k]`, `originRight` matches
-	// `runs[k].originRight`, no concurrent item sits in `(k, originRight)`, and `runs[k + 1]` cannot right-coalesce.
-	if (originLeft !== null && originLeft[0] === itemAuthor && originLeft[1] === itemSeq - 1 && runs.length > 0) {
+	// Disabled for authors in `overlapAuthors` (legacy overlapping snapshots) so origin resolution stays 100% cache-history independent.
+	const allowCursorCoalesce = prevIndex === undefined || !prevIndex.overlapAuthors.has(itemAuthor);
+	if (
+		allowCursorCoalesce &&
+		originLeft !== null &&
+		originLeft[0] === itemAuthor &&
+		originLeft[1] === itemSeq - 1 &&
+		runs.length > 0
+	) {
 		let k = prevIndex !== undefined ? (prevIndex.lastRunByAuthor.get(itemAuthor) ?? -1) : runs.length - 1;
 		if (k < 0 || k >= runs.length || runs[k]!.id[0] !== itemAuthor || runs[k]!.id[1] + runs[k]!.len !== itemSeq) {
 			k = runs.length - 1;
@@ -1346,8 +1352,9 @@ function integrateInsertIntoRuns(
 	}
 	let preRightIdx = -1;
 	if (originRight !== null) {
+		const canUseAdjacentRightHint = prevIndex === undefined || !prevIndex.overlapAuthors.has(originRight[0]);
 		// Check adjacent runs first (O(1) hit for non-conflicting mid-doc inserts!).
-		if (leftIdx >= 0) {
+		if (canUseAdjacentRightHint && leftIdx >= 0) {
 			const lr = runs[leftIdx]!;
 			if (lr.id[0] === originRight[0] && originRight[1] >= lr.id[1] && originRight[1] < lr.id[1] + lr.len) {
 				preRightIdx = leftIdx;
@@ -1357,7 +1364,7 @@ function integrateInsertIntoRuns(
 					preRightIdx = leftIdx + 1;
 				}
 			}
-		} else if (runs.length > 0) {
+		} else if (canUseAdjacentRightHint && runs.length > 0) {
 			const r0 = runs[0]!;
 			if (r0.id[0] === originRight[0] && originRight[1] >= r0.id[1] && originRight[1] < r0.id[1] + r0.len) {
 				preRightIdx = 0;
@@ -3781,10 +3788,14 @@ function applyInsertedIndexMutation(
 		}
 	} else if (outcome.kind === "insertSingle") {
 		const idx = outcome.idx;
-		if (idx < runs.length - 1) {
-			shiftIndexEntries(index, idx, 1);
+		if (index.overlapAuthors.has(itemAuthor)) {
+			rebuildByAuthorFromRuns(index, runs);
+		} else {
+			if (idx < runs.length - 1) {
+				shiftIndexEntries(index, idx, 1);
+			}
+			insertRunIdxIntoByAuthor(index.byAuthor, runs, idx);
 		}
-		insertRunIdxIntoByAuthor(index.byAuthor, runs, idx);
 		index.lastRunByAuthor.set(itemAuthor, idx);
 		index.prefixDirtyFrom = Math.min(index.prefixDirtyFrom, idx + 1);
 		if (index.lastVisRunIdx >= idx) {

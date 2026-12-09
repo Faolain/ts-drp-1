@@ -557,5 +557,31 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		expect(resolveAnchorToVisibleOffset(afterSplitLegacyWarm, { side: "before", itemId: [AUTHOR_A, 2] })).toBe(
 			resolveAnchorToVisibleOffset(afterSplitLegacyCold, { side: "before", itemId: [AUTHOR_A, 2] })
 		);
+
+		// Codex Pass-5 P1: disable cursor coalescing for authors in `overlapAuthors` so warm and cold apply converge identically!
+		const legacyOverlap2 = Object.freeze({
+			...sOverlap,
+			runs: Object.freeze([
+				Object.freeze({ id: Object.freeze([AUTHOR_A, 2] as const), len: 4, text: "WXYZ", originLeft: null, originRight: null, deleted: false }),
+				Object.freeze({ id: Object.freeze([AUTHOR_A, 4] as const), len: 2, text: "uv", originLeft: null, originRight: null, deleted: false }),
+			]),
+		});
+		const opP = buildInsertOp(legacyOverlap2, AUTHOR_A, 0, 0, "p");
+		const opZ = Object.freeze({
+			action: "insert" as const,
+			opId: Object.freeze([10, AUTHOR_A, 6] as const),
+			itemId: Object.freeze([AUTHOR_A, 6] as const),
+			originLeft: Object.freeze([AUTHOR_A, 5] as const),
+			originRight: null,
+			text: "z",
+			sourceEpoch: 0,
+			fallbackOffset: 7,
+		});
+		const warm1 = applyRichTextOperation(legacyOverlap2, opP);
+		const warm2 = applyRichTextOperation(warm1, opZ);
+		const cold1 = applyRichTextOperation(Object.freeze({ ...legacyOverlap2 }), opP);
+		const cold2 = applyRichTextOperation(Object.freeze({ ...cold1 }), opZ);
+		expect(getRichTextVisibleText(warm2)).toBe(getRichTextVisibleText(cold2));
+		expect(warm2).toEqual(cold2);
 	});
 });
