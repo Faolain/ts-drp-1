@@ -180,6 +180,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 
 	let closed = false;
 	let totalSent = 0;
+	let lossEvaluatedAttempts = 0;
 	let delivered = 0;
 	let droppedLoss = 0;
 	let droppedPartition = 0;
@@ -270,9 +271,12 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 			return Object.freeze({ delayMs: 0, duplicated: false, outcome: "dropped-partition" as const });
 		}
 
-		if (input.bypassLoss !== true && config.packetLossRate > 0 && rng() < config.packetLossRate) {
-			droppedLoss += 1;
-			return Object.freeze({ delayMs: 0, duplicated: false, outcome: "dropped-loss" as const });
+		if (input.bypassLoss !== true) {
+			lossEvaluatedAttempts += 1;
+			if (config.packetLossRate > 0 && rng() < config.packetLossRate) {
+				droppedLoss += 1;
+				return Object.freeze({ delayMs: 0, duplicated: false, outcome: "dropped-loss" as const });
+			}
 		}
 
 		const key = linkKeyOf(input.from, input.to);
@@ -351,7 +355,6 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 		const oneWayP50Ms = percentile(observedOneWayMs, 0.5);
 		const oneWayP95Ms = percentile(observedOneWayMs, 0.95);
 		const oneWayMaxMs = observedOneWayMs.length === 0 ? 0 : Math.max(...observedOneWayMs);
-		const nonPartitionedAttempts = Math.max(0, totalSent - droppedPartition);
 		return Object.freeze({
 			bytesDelivered,
 			bytesSent,
@@ -359,7 +362,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 			droppedLoss,
 			droppedPartition,
 			duplicated,
-			effectiveLossRate: nonPartitionedAttempts === 0 ? 0 : droppedLoss / nonPartitionedAttempts,
+			effectiveLossRate: lossEvaluatedAttempts === 0 ? 0 : droppedLoss / lossEvaluatedAttempts,
 			estimatedRttP50Ms: oneWayP50Ms * 2,
 			estimatedRttP95Ms: oneWayP95Ms * 2,
 			inFlight: pendingTimers.size,

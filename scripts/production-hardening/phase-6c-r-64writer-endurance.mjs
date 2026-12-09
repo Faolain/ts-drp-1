@@ -172,13 +172,30 @@ export function evaluateR10Report(report) {
 
 	if (!R10_SUPPORTED_WRITERS.includes(writers)) throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
 	const zoneCount = writers / R10_WRITERS;
+	const topology = report.topology ?? (zoneCount === 1 ? "single-room-sharded" : "multi-zone-sharded");
+	const proofScope =
+		report.proofScope ??
+		(zoneCount === 1 ? "single-room-live-v3" : "per-zone-64w-live-v3-plus-global-wave3-carriers");
 	const minOfflineCohortSize = R10_OFFLINE_COHORT_SIZE * zoneCount;
+	const maxOfflineCohortSize = (R10_WRITERS - 1) * zoneCount;
 	const minDisplacedPerEpoch = R10_DISPLACED_PER_EPOCH * zoneCount;
-	if (!Number.isSafeInteger(offlineCohortSize) || offlineCohortSize < minOfflineCohortSize) {
-		throw new TypeError(`R10_OFFLINE_COHORT_SIZE_INVALID:${String(offlineCohortSize)}<${String(minOfflineCohortSize)}`);
+	if (
+		!Number.isSafeInteger(offlineCohortSize) ||
+		offlineCohortSize < minOfflineCohortSize ||
+		offlineCohortSize > maxOfflineCohortSize
+	) {
+		throw new TypeError(
+			`R10_OFFLINE_COHORT_SIZE_INVALID:${String(offlineCohortSize)} not in [${String(minOfflineCohortSize)},${String(maxOfflineCohortSize)}]`
+		);
 	}
-	if (!Number.isSafeInteger(displacedPerEpoch) || displacedPerEpoch < minDisplacedPerEpoch) {
-		throw new TypeError(`R10_DISPLACED_PER_EPOCH_INVALID:${String(displacedPerEpoch)}<${String(minDisplacedPerEpoch)}`);
+	if (
+		!Number.isSafeInteger(displacedPerEpoch) ||
+		displacedPerEpoch < minDisplacedPerEpoch ||
+		displacedPerEpoch > offlineCohortSize
+	) {
+		throw new TypeError(
+			`R10_DISPLACED_PER_EPOCH_INVALID:${String(displacedPerEpoch)} not in [${String(minDisplacedPerEpoch)},${String(offlineCohortSize)}]`
+		);
 	}
 	if (!Number.isSafeInteger(targetEpochs) || targetEpochs < 4) {
 		throw new TypeError(`R10_TARGET_EPOCHS_INVALID:${String(targetEpochs)}`);
@@ -289,7 +306,9 @@ export function evaluateR10Report(report) {
 	const maximumRss = Math.max(...samples.map(({ memory }) => memory.rss));
 
 	return Object.freeze({
-		acceptanceEligible: targetEpochs >= R10_ACCEPTANCE_EPOCHS,
+		// Same-room R10 acceptance eligibility applies strictly to single-room runs, never multi-zone throughput runs.
+		acceptanceEligible:
+			targetEpochs >= R10_ACCEPTANCE_EPOCHS && zoneCount === 1 && topology !== "multi-zone-sharded",
 		arrayBufferSlope,
 		completedTransitions,
 		creatorRestarts,
@@ -304,13 +323,16 @@ export function evaluateR10Report(report) {
 		ownedBytesSlope,
 		peakMaintenanceProofBytes,
 		peakOrdinaryProofBytes,
+		proofScope,
 		semanticDigest,
 		slopeLimit,
 		steadyWindowEpochs: steadyWindow.length,
 		steadyWindowStartEpoch: steadyStart,
+		topology,
 		totalDisplacedRecovered,
 		totalMovesAdmitted,
 		totalOfflineCohortReturns,
+		zoneCount,
 	});
 }
 
@@ -1507,10 +1529,18 @@ export async function runR10Sharded(options = {}) {
 	const relayHost = options.relayHost ?? process.env.R10_RELAY_HOST ?? "127.0.0.1";
 	const relayPort = options.relayPort ?? Number(process.env.R10_RELAY_PORT ?? 0);
 	const remoteHosts = options.remoteHosts ?? [];
-	if (!Number.isSafeInteger(offlineCohortSize) || offlineCohortSize < R10_OFFLINE_COHORT_SIZE) {
+	if (
+		!Number.isSafeInteger(offlineCohortSize) ||
+		offlineCohortSize < R10_OFFLINE_COHORT_SIZE ||
+		offlineCohortSize > R10_WRITERS - 1
+	) {
 		throw new TypeError(`R10_OFFLINE_COHORT_SIZE_INVALID:${String(offlineCohortSize)}`);
 	}
-	if (!Number.isSafeInteger(displacedPerEpoch) || displacedPerEpoch < R10_DISPLACED_PER_EPOCH) {
+	if (
+		!Number.isSafeInteger(displacedPerEpoch) ||
+		displacedPerEpoch < R10_DISPLACED_PER_EPOCH ||
+		displacedPerEpoch > offlineCohortSize
+	) {
 		throw new TypeError(`R10_DISPLACED_PER_EPOCH_INVALID:${String(displacedPerEpoch)}`);
 	}
 	if (!R10_STORAGE_LAYOUTS.includes(storageLayout)) {
@@ -1560,6 +1590,7 @@ export async function runR10Sharded(options = {}) {
 	const baseShardsPerZone = Math.floor(writerShards / zoneCount);
 	const extraShards = writerShards % zoneCount;
 	const abortController = new AbortController();
+	let initiatingError;
 	const settledZones = await Promise.allSettled(
 		Array.from({ length: zoneCount }, (_, zoneIndex) =>
 			runR10ShardedCoordinator({
@@ -1583,12 +1614,16 @@ export async function runR10Sharded(options = {}) {
 				verbose: Boolean(options.verbose),
 				writerShards: baseShardsPerZone + (zoneIndex < extraShards ? 1 : 0),
 			}).catch((error) => {
+				if (initiatingError === undefined) initiatingError = error;
 				abortController.abort();
 				throw error;
 			})
 		)
 	);
 	const firstFailure = settledZones.find((entry) => entry.status === "rejected");
+	if (initiatingError !== undefined) {
+		throw initiatingError;
+	}
 	if (firstFailure !== undefined) {
 		throw firstFailure.reason;
 	}
@@ -1661,8 +1696,17 @@ export async function runR10Sharded(options = {}) {
 		wirePubBytes: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.wirePubBytes, 0),
 		wirePubFrames: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.wirePubFrames, 0),
 	});
-	const maxMetric = (select) => Math.max(...zoneReports.map((report) => select(report.latenciesMs)));
-	const avgMetric = (select) => zoneReports.reduce((acc, report) => acc + select(report.latenciesMs), 0) / zoneCount;
+	const poolSeries = (field) => zoneReports.flatMap((report) => [...(report.rawLatencySeries?.[field] ?? [])]);
+	const pooledAdopt = poolSeries("adoptLatenciesMs");
+	const pooledEventLoopP99 = poolSeries("eventLoopP99Ms");
+	const pooledExport = poolSeries("exportLatenciesMs");
+	const pooledInstallWave = poolSeries("installWaveLatenciesMs");
+	const pooledIssueWave = poolSeries("issueWaveLatenciesMs");
+	const pooledLull = poolSeries("lullLatenciesMs");
+	const pooledSeal = poolSeries("sealLatenciesMs");
+	const pooledWriterInstall = poolSeries("writerInstallLatenciesMs");
+	const pooledWriterLull = poolSeries("writerLullLatenciesMs");
+	const pooledWriterReopen = poolSeries("writerReopenLatenciesMs");
 
 	let peakMaintZone = zoneReports[0];
 	let peakOrdZone = zoneReports[0];
@@ -1683,37 +1727,37 @@ export async function runR10Sharded(options = {}) {
 		epochRecords,
 		issuanceBookObservations: zoneReports.reduce((acc, report) => acc + report.issuanceBookObservations, 0),
 		latenciesMs: Object.freeze({
-			adoptMax: maxMetric((l) => l.adoptMax),
-			adoptP50: avgMetric((l) => l.adoptP50),
-			adoptP95: maxMetric((l) => l.adoptP95),
-			adoptP99: maxMetric((l) => l.adoptP99),
-			eventLoopP99Max: maxMetric((l) => l.eventLoopP99Max),
-			eventLoopP99Median: avgMetric((l) => l.eventLoopP99Median),
-			exportP50: avgMetric((l) => l.exportP50),
-			exportP95: maxMetric((l) => l.exportP95),
-			installWaveMax: maxMetric((l) => l.installWaveMax),
-			installWaveP50: avgMetric((l) => l.installWaveP50),
-			installWaveP95: maxMetric((l) => l.installWaveP95),
-			issueWaveMax: maxMetric((l) => l.issueWaveMax),
-			issueWaveP50: avgMetric((l) => l.issueWaveP50),
-			issueWaveP95: maxMetric((l) => l.issueWaveP95),
-			lullMax: maxMetric((l) => l.lullMax),
-			lullP50: avgMetric((l) => l.lullP50),
-			lullP95: maxMetric((l) => l.lullP95),
-			lullP99: maxMetric((l) => l.lullP99),
-			sealMax: maxMetric((l) => l.sealMax),
-			sealP50: avgMetric((l) => l.sealP50),
-			sealP95: maxMetric((l) => l.sealP95),
-			sealP99: maxMetric((l) => l.sealP99),
-			writerInstallMax: maxMetric((l) => l.writerInstallMax),
-			writerInstallP50: avgMetric((l) => l.writerInstallP50),
-			writerInstallP95: maxMetric((l) => l.writerInstallP95),
-			writerLullMax: maxMetric((l) => l.writerLullMax),
-			writerLullP50: avgMetric((l) => l.writerLullP50),
-			writerLullP95: maxMetric((l) => l.writerLullP95),
-			writerReopenMax: maxMetric((l) => l.writerReopenMax),
-			writerReopenP50: avgMetric((l) => l.writerReopenP50),
-			writerReopenP95: maxMetric((l) => l.writerReopenP95),
+			adoptMax: Math.max(0, ...pooledAdopt),
+			adoptP50: percentile(pooledAdopt, 0.5),
+			adoptP95: percentile(pooledAdopt, 0.95),
+			adoptP99: percentile(pooledAdopt, 0.99),
+			eventLoopP99Max: Math.max(0, ...pooledEventLoopP99),
+			eventLoopP99Median: percentile(pooledEventLoopP99, 0.5),
+			exportP50: percentile(pooledExport, 0.5),
+			exportP95: percentile(pooledExport, 0.95),
+			installWaveMax: Math.max(0, ...pooledInstallWave),
+			installWaveP50: percentile(pooledInstallWave, 0.5),
+			installWaveP95: percentile(pooledInstallWave, 0.95),
+			issueWaveMax: Math.max(0, ...pooledIssueWave),
+			issueWaveP50: percentile(pooledIssueWave, 0.5),
+			issueWaveP95: percentile(pooledIssueWave, 0.95),
+			lullMax: Math.max(0, ...pooledLull),
+			lullP50: percentile(pooledLull, 0.5),
+			lullP95: percentile(pooledLull, 0.95),
+			lullP99: percentile(pooledLull, 0.99),
+			sealMax: Math.max(0, ...pooledSeal),
+			sealP50: percentile(pooledSeal, 0.5),
+			sealP95: percentile(pooledSeal, 0.95),
+			sealP99: percentile(pooledSeal, 0.99),
+			writerInstallMax: Math.max(0, ...pooledWriterInstall),
+			writerInstallP50: percentile(pooledWriterInstall, 0.5),
+			writerInstallP95: percentile(pooledWriterInstall, 0.95),
+			writerLullMax: Math.max(0, ...pooledWriterLull),
+			writerLullP50: percentile(pooledWriterLull, 0.5),
+			writerLullP95: percentile(pooledWriterLull, 0.95),
+			writerReopenMax: Math.max(0, ...pooledWriterReopen),
+			writerReopenP50: percentile(pooledWriterReopen, 0.5),
+			writerReopenP95: percentile(pooledWriterReopen, 0.95),
 		}),
 		mode: "sharded",
 		offlineCohortSize: offlineCohortSize * zoneCount,
@@ -1873,7 +1917,7 @@ async function runParent() {
 			`elapsed=${(summary.elapsedMs / 1000).toFixed(1)}s (${(summary.elapsedMs / 1000 / summary.targetEpochs).toFixed(2)}s/epoch)\n`
 	);
 	process.stdout.write(
-		`${JSON.stringify({ evaluation, latenciesMs, mode: summary.mode, semanticDigest: summary.semanticDigest, sharded: summary.sharded, storageLayout: summary.storageLayout })}\n`
+		`${JSON.stringify({ evaluation, latenciesMs, mode: summary.mode, proofScope: evaluation.proofScope, semanticDigest: summary.semanticDigest, sharded: summary.sharded, storageLayout: summary.storageLayout, topology: evaluation.topology, zoneCount: evaluation.zoneCount })}\n`
 	);
 }
 

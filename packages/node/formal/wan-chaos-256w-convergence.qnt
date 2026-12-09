@@ -453,6 +453,7 @@ module wanChaos256wConvergence {
   //     Receiver evaluates authority against the frame's RETAINED emission epoch (`ephFrameEpoch.get(seqNum)`),
   //     enforces strict monotonicity (never regresses), and accepts adjacent-epoch rollover via v4 prevContextTag.
   action actReceiveEphemeralV4(seqNum: int, duplicateOnWire: bool): bool = all {
+    not(wanPartitioned),
     ephInFlightSeqs.contains(seqNum),
     val frameEpoch = ephFrameEpoch.get(seqNum)
     // v4 compact authority accepts same-epoch OR adjacent rollover epoch via prevContextTag,
@@ -856,6 +857,7 @@ module wanChaos256wConvergence {
       .then(actStartWanPartition)
       .then(actMajoritySealBftEpoch(1))
       .then(actSendEphemeralV4)
+      .then(actHealWanPartition)
       .then(actReceiveEphemeralV4(2, true))
       .then(actReceiveEphemeralV4(2, false))
       .then(actReceiveEphemeralV4(1, false))

@@ -953,7 +953,13 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		await expect(runR10Sharded({ offlineCohortSize: 0, writers: 64 })).rejects.toThrow(
 			"R10_OFFLINE_COHORT_SIZE_INVALID"
 		);
+		await expect(runR10Sharded({ offlineCohortSize: 64, writers: 64 })).rejects.toThrow(
+			"R10_OFFLINE_COHORT_SIZE_INVALID"
+		);
 		await expect(runR10Sharded({ displacedPerEpoch: 0, writers: 64 })).rejects.toThrow(
+			"R10_DISPLACED_PER_EPOCH_INVALID"
+		);
+		await expect(runR10Sharded({ displacedPerEpoch: 12, offlineCohortSize: 8, writers: 64 })).rejects.toThrow(
 			"R10_DISPLACED_PER_EPOCH_INVALID"
 		);
 		for (const [writers, shards] of [
@@ -1013,6 +1019,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			const evalResult = evaluateR10Report(validReport);
 			expect(evalResult.digestMismatches).toBe(0);
 			expect(evalResult.ordinaryProofHeadroomBytes).toBeGreaterThan(0);
+			expect(evalResult.topology).toBe(zoneCount === 1 ? "single-room-sharded" : "multi-zone-sharded");
+			expect(evalResult.acceptanceEligible).toBe(false);
 
 			// Evaluator must reject zero/under-minimum offline cohort or displaced workloads fail-closed.
 			expect(() =>
