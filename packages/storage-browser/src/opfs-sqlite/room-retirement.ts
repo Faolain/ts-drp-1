@@ -41,6 +41,7 @@ import {
 	acquireOpfsRoomSession,
 	normalizeOpfsRoomDatabaseName,
 	OPFS_ROOM_OWNERS,
+	type OpfsExclusiveWriteTx,
 	type OpfsRoomDatabaseSession,
 } from "./room-database.js";
 import {
@@ -216,6 +217,8 @@ export async function openOpfsBrowserRoomRetirement(
 	const databaseName = normalizeOpfsRoomDatabaseName(input.databaseName);
 	const session = await acquireOpfsRoomSession(databaseName);
 	let closed = false;
+	let activeTx: OpfsExclusiveWriteTx | null = null;
+	let savepointSeq = 0;
 
 	const assertOpen = (): void => {
 		if (closed || session.closed) {
@@ -317,7 +320,14 @@ export async function openOpfsBrowserRoomRetirement(
 			) {
 				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "labels");
 			}
-			return session.runExclusiveWriteTransaction(OPFS_ROOM_OWNERS, async () => {
+			const openedHere = activeTx === null;
+			if (openedHere) {
+				activeTx = await session.beginExclusiveWriteTransaction(OPFS_ROOM_OWNERS);
+			}
+			const tx = activeTx!;
+			const savepointName = `opfs_retention_${++savepointSeq}`;
+			tx.db.exec(`SAVEPOINT ${savepointName}`);
+			try {
 				const book = createRoomRetentionProofBook(bounds.maxChargedBytes);
 				const drafts = await draftAllOwners(session, databaseName, owners, selection, book, options?.snapshotAuthority);
 				const planned = decisionOf(selection, drafts);
@@ -342,6 +352,8 @@ export async function openOpfsBrowserRoomRetirement(
 					drafts,
 					new Map([...targets].map(([owner, target]) => [owner, target.digest]))
 				);
+				tx.db.exec(`RELEASE SAVEPOINT ${savepointName}`);
+				// Leave activeTx open until caller invokes checkpoint() or commit(), so abort() rolls back cleanly.
 				return Object.freeze({
 					decision,
 					decisionDigest: labels.decisionDigest,
@@ -352,20 +364,53 @@ export async function openOpfsBrowserRoomRetirement(
 						Object.fromEntries([...targets].map(([owner, target]) => [owner, target.control]))
 					) as RoomRetentionApplied["controls"],
 				});
-			});
+			} catch (error) {
+				try {
+					tx.db.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+					tx.db.exec(`RELEASE SAVEPOINT ${savepointName}`);
+				} catch {
+					// Preserve primary error.
+				}
+				if (openedHere && activeTx === tx) {
+					activeTx = null;
+					tx.rollback();
+				}
+				throw error;
+			}
 		},
 		checkpoint: async (): Promise<void> => {
 			assertOpen();
+			if (activeTx !== null) {
+				const tx = activeTx;
+				activeTx = null;
+				tx.commit();
+			}
 		},
 		commit: async (): Promise<void> => {
 			if (closed) return;
 			closed = true;
-			session.releaseRef();
+			try {
+				if (activeTx !== null) {
+					const tx = activeTx;
+					activeTx = null;
+					tx.commit();
+				}
+			} finally {
+				session.releaseRef();
+			}
 		},
 		abort: async (_cause?: unknown): Promise<void> => {
 			if (closed) return;
 			closed = true;
-			session.releaseRef();
+			try {
+				if (activeTx !== null) {
+					const tx = activeTx;
+					activeTx = null;
+					tx.rollback();
+				}
+			} finally {
+				session.releaseRef();
+			}
 		},
 	});
 }

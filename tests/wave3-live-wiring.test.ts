@@ -731,11 +731,34 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 						await expect(
 							qStorePeer.acquireRecoveryRetirementExclusion!({ scopes: [fix.declaration.scope] })
 						).rejects.toMatchObject({ code: "recovery-owned" });
+
+						// Codex Pass 4 regression: closing sibling qStorePeer MUST NOT clear qStore's active exclusion!
+						await qStorePeer.close();
+						await expect(
+							qStore.acquireRecoveryRetirementExclusion!({ scopes: [fix.declaration.scope] })
+						).rejects.toMatchObject({ code: "recovery-owned" });
 					} finally {
 						await ex1.release();
 					}
 				} finally {
 					await qStorePeer.close();
+				}
+
+				// Codex Pass 4 regression: deferred exclusive write tx rollback discards uncommitted changes cleanly!
+				const txSession = await acquireOpfsRoomSession("room-beta");
+				try {
+					const beforeCount = Number(
+						txSession.runReadSync((db) => db.prepare("SELECT COUNT(*) AS c FROM snapshot_scopes_v2").get())?.c ?? 0
+					);
+					const tx = await txSession.beginExclusiveWriteTransaction(["snapshot"]);
+					tx.db.prepare("DELETE FROM snapshot_scopes_v2").run();
+					tx.rollback();
+					const afterRollbackCount = Number(
+						txSession.runReadSync((db) => db.prepare("SELECT COUNT(*) AS c FROM snapshot_scopes_v2").get())?.c ?? 0
+					);
+					expect(afterRollbackCount).toBe(beforeCount);
+				} finally {
+					txSession.releaseRef();
 				}
 			} finally {
 				await transfer.close();

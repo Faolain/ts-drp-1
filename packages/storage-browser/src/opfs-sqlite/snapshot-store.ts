@@ -582,6 +582,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 	const session = await acquireOpfsRoomSession(options.databaseName);
 	let closed = false;
 	const { activeExclusions, protectedReadScopes } = getSnapshotSessionLocks(session);
+	const ownedProtectionReleases = new Set<() => void>();
 
 	const assertOpen = (): void => {
 		if (closed || session.closed) throw failure("closed", "OPFS snapshot quarantine store is closed");
@@ -803,6 +804,15 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					descriptor.byteLength,
 					bytes
 				);
+				db.prepare(
+					`UPDATE ${t.scopes} SET expires_at=? WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND retention='temporary'`
+				).run(
+					Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
+					scopeKey.objectId,
+					scopeKey.epoch,
+					scopeKey.anchor,
+					scopeKey.manifestDigest
+				);
 			});
 		};
 
@@ -905,10 +915,30 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				return session.runWrite(["snapshot"], (db) => {
 					ensureScopeInTx(db);
 					if (stagedChunks.size > 0) {
-						const insertChunk = db.prepare(
-							`INSERT OR REPLACE INTO ${t.chunks} (object_id, epoch, anchor, manifest_digest, chunk_index, chunk_digest, byte_length, exact_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+						const checkChunk = db.prepare(
+							`SELECT chunk_digest, exact_bytes FROM ${t.chunks} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=?`
 						);
+						const insertChunk = db.prepare(
+							`INSERT INTO ${t.chunks} (object_id, epoch, anchor, manifest_digest, chunk_index, chunk_digest, byte_length, exact_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+						);
+						let insertedNewChunk = false;
 						for (const entry of stagedChunks.values()) {
+							const existing = checkChunk.get(
+								scopeKey.objectId,
+								scopeKey.epoch,
+								scopeKey.anchor,
+								scopeKey.manifestDigest,
+								entry.descriptor.index
+							);
+							if (existing !== undefined) {
+								if (
+									String(existing.chunk_digest) !== entry.descriptor.digest ||
+									compareBytes(copyBytes(existing.exact_bytes), entry.bytes) !== 0
+								) {
+									throw failure("conflict", "snapshot chunk conflicts with stored bytes");
+								}
+								continue;
+							}
 							insertChunk.run(
 								scopeKey.objectId,
 								scopeKey.epoch,
@@ -918,6 +948,18 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 								entry.descriptor.digest,
 								entry.descriptor.byteLength,
 								entry.bytes
+							);
+							insertedNewChunk = true;
+						}
+						if (insertedNewChunk) {
+							db.prepare(
+								`UPDATE ${t.scopes} SET expires_at=? WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND retention='temporary'`
+							).run(
+								Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
+								scopeKey.objectId,
+								scopeKey.epoch,
+								scopeKey.anchor,
+								scopeKey.manifestDigest
 							);
 						}
 						stagedChunks.clear();
@@ -1173,6 +1215,15 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		const pinnedIncarnation = String(row.incarnation);
 		protectedReadScopes.set(keyStr, (protectedReadScopes.get(keyStr) ?? 0) + 1);
 		let released = false;
+		const releaseReadLock = (): void => {
+			if (released) return;
+			released = true;
+			ownedProtectionReleases.delete(releaseReadLock);
+			const next = (protectedReadScopes.get(keyStr) ?? 1) - 1;
+			if (next <= 0) protectedReadScopes.delete(keyStr);
+			else protectedReadScopes.set(keyStr, next);
+		};
+		ownedProtectionReleases.add(releaseReadLock);
 		const reader: SnapshotRecoveryChunkReader = Object.freeze({
 			read: async (descriptor: SnapshotChunkDescriptor, readOpts?: Readonly<{ signal?: AbortSignal }>) => {
 				assertOpen();
@@ -1197,11 +1248,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				});
 			},
 			release: async () => {
-				if (released) return;
-				released = true;
-				const next = (protectedReadScopes.get(keyStr) ?? 1) - 1;
-				if (next <= 0) protectedReadScopes.delete(keyStr);
-				else protectedReadScopes.set(keyStr, next);
+				releaseReadLock();
 			},
 		});
 		return Object.freeze({
@@ -1233,6 +1280,15 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		});
 		protectedReadScopes.set(keyStr, (protectedReadScopes.get(keyStr) ?? 0) + 1);
 		let released = false;
+		const releaseDepLock = (): void => {
+			if (released) return;
+			released = true;
+			ownedProtectionReleases.delete(releaseDepLock);
+			const next = (protectedReadScopes.get(keyStr) ?? 1) - 1;
+			if (next <= 0) protectedReadScopes.delete(keyStr);
+			else protectedReadScopes.set(keyStr, next);
+		};
+		ownedProtectionReleases.add(releaseDepLock);
 		const protection: SnapshotRecoveryProtection = Object.freeze({
 			check: async () => {
 				if (released || closed || session.closed) {
@@ -1253,11 +1309,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				}
 			},
 			release: async () => {
-				if (released) return;
-				released = true;
-				const next = (protectedReadScopes.get(keyStr) ?? 1) - 1;
-				if (next <= 0) protectedReadScopes.delete(keyStr);
-				else protectedReadScopes.set(keyStr, next);
+				releaseDepLock();
 			},
 		});
 		return Object.freeze({ kind: "held" as const, protection });
@@ -1280,14 +1332,19 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		}
 		activeExclusions.add(keys);
 		let released = false;
+		const releaseExclLock = (): void => {
+			if (released) return;
+			released = true;
+			ownedProtectionReleases.delete(releaseExclLock);
+			activeExclusions.delete(keys);
+		};
+		ownedProtectionReleases.add(releaseExclLock);
 		return Object.freeze({
 			check: async () => {
 				if (released || closed || session.closed) throw failure("stale-scope", "snapshot exclusion released");
 			},
 			release: async () => {
-				if (released) return;
-				released = true;
-				activeExclusions.delete(keys);
+				releaseExclLock();
 			},
 		});
 	};
@@ -1738,8 +1795,10 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		close: async () => {
 			if (closed) return;
 			closed = true;
-			activeExclusions.clear();
-			protectedReadScopes.clear();
+			for (const releaseOwned of [...ownedProtectionReleases]) {
+				releaseOwned();
+			}
+			ownedProtectionReleases.clear();
 			retirementImageCache.clear();
 			session.releaseRef();
 		},

@@ -287,6 +287,12 @@ function initializeOpfsRoomDatabaseSchema(db: SqliteSyncDb): void {
 // Ref-Counted Single-Connection Room Session (Exclusive per-room SAHPool)
 // ============================================================================
 
+export interface OpfsExclusiveWriteTx {
+	readonly db: SqliteSyncDb;
+	commit(): void;
+	rollback(): void;
+}
+
 export class OpfsRoomDatabaseSession {
 	readonly databaseName: string;
 	readonly db: SqliteSyncDb;
@@ -467,10 +473,7 @@ export class OpfsRoomDatabaseSession {
 		return this.runWriteSync(owners, fn);
 	}
 
-	async runExclusiveWriteTransaction<T>(
-		owners: readonly OpfsRoomOwner[],
-		fn: (db: SqliteSyncDb) => Promise<T>
-	): Promise<T> {
+	async beginExclusiveWriteTransaction(owners: readonly OpfsRoomOwner[]): Promise<OpfsExclusiveWriteTx> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 		const hasActiveReadHold = (): boolean => owners.some((o) => this.#readHolds[o] > 0);
 		const previous = this.#externalTxTail;
@@ -487,31 +490,71 @@ export class OpfsRoomDatabaseSession {
 			}
 			// Synchronous re-check passed with zero intervening awaits before arming #externalTxActive.
 			this.#externalTxActive = true;
+			this.db.exec("BEGIN IMMEDIATE");
+			this.#inTransaction = true;
+		} catch (error) {
+			this.#externalTxActive = false;
+			this.#inTransaction = false;
+			releaseGate();
+			throw error;
+		}
+		let finished = false;
+		const finish = (shouldCommit: boolean): void => {
+			if (finished) return;
+			finished = true;
 			try {
-				this.db.exec("BEGIN IMMEDIATE");
-				this.#inTransaction = true;
-				const result = await fn(this.db);
 				if (this.#inTransaction) {
-					this.db.exec("COMMIT");
-					this.#inTransaction = false;
-					this.bumpOwners(owners);
+					if (shouldCommit) {
+						this.db.exec("COMMIT");
+						this.#inTransaction = false;
+						this.bumpOwners(owners);
+						const callbacks = this.#pendingCommitCallbacks.splice(0, this.#pendingCommitCallbacks.length);
+						for (const cb of callbacks) cb();
+					} else {
+						this.#inTransaction = false;
+						this.#pendingCommitCallbacks.length = 0;
+						try {
+							this.db.exec("ROLLBACK");
+						} catch {
+							// Preserve caller rollback path.
+						}
+					}
 				}
-				return result;
 			} catch (error) {
 				if (this.#inTransaction) {
 					this.#inTransaction = false;
+					this.#pendingCommitCallbacks.length = 0;
 					try {
 						this.db.exec("ROLLBACK");
 					} catch {
-						// Preserve primary error.
+						// Preserve primary commit error.
 					}
 				}
 				throw error;
 			} finally {
 				this.#externalTxActive = false;
+				releaseGate();
 			}
-		} finally {
-			releaseGate();
+		};
+		return Object.freeze({
+			db: this.db,
+			commit: () => finish(true),
+			rollback: () => finish(false),
+		});
+	}
+
+	async runExclusiveWriteTransaction<T>(
+		owners: readonly OpfsRoomOwner[],
+		fn: (db: SqliteSyncDb) => Promise<T>
+	): Promise<T> {
+		const tx = await this.beginExclusiveWriteTransaction(owners);
+		try {
+			const result = await fn(tx.db);
+			tx.commit();
+			return result;
+		} catch (error) {
+			tx.rollback();
+			throw error;
 		}
 	}
 
