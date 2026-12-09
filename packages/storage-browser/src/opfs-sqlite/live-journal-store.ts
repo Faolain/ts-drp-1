@@ -21,7 +21,6 @@ import {
 	createJournalRetirementImageCapture,
 	createLiveJournalSnapshotValidation,
 	decideLiveJournalDuplicate,
-	decodeJournalRetirementControl,
 	decodeJournalRetirementNativeCarriers,
 	deriveLiveJournalSnapshot,
 	deriveLiveJournalSnapshotReadiness,
@@ -257,7 +256,7 @@ function advanceJournalControlOnMutation(db: SqliteSyncDb, control: LiveJournalR
 	const next = advanceJournalRetirementMutationControl(control);
 	const encoded = encodeJournalRetirementControl(next);
 	db.prepare(
-		`UPDATE ${OPFS_ROOM_TABLES.journal.retirementControls} SET record = ? WHERE object_id = ?`
+		`UPDATE ${OPFS_ROOM_TABLES.journal.retirementControls} SET record = ?, plan_record = NULL WHERE object_id = ?`
 	).run(encoded, control.objectId);
 	return encoded;
 }

@@ -1357,6 +1357,33 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							exactCanonicalPlanBytes,
 						});
 					}
+					const encodeAndVerifyPendingIntent = (incarnation: string): Uint8Array => {
+						const intentRecord = {
+							kind: "v3-issuance-pending-unsigned-1" as const,
+							incarnation,
+							authorSequence: expectedSequence,
+							canonicalPreimageBytes: captured.bytes,
+							digest: captured.digest,
+							phase: "entered" as const,
+							...(settlementFields === undefined ? {} : settlementFields),
+						};
+						// Validate the complete intent BEFORE encoding or persisting it so an oversized
+						// marker can never be written and later poison readNativeLineage().
+						captureIssuancePendingUnsignedIntent(intentRecord, scope);
+						try {
+							return encodeCanonical(intentRecord, {
+								maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
+								maxDepth: 16,
+								maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
+							});
+						} catch {
+							throw createDurableIssuanceFailure(
+								"ISSUANCE_RETRY_REQUIRED",
+								"pending unsigned intent exceeds issuance byte limit",
+								"resource-exhausted"
+							);
+						}
+					};
 					if (liveLineage.pendingUnsigned !== undefined) {
 						const sameIntent =
 							liveLineage.pendingUnsigned.authorSequence === expectedSequence &&
@@ -1381,32 +1408,24 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							);
 						}
 						if (liveLineage.pendingUnsigned.phase !== "entered") {
-							const enteredBytes = encodeCanonical({
-								kind: "v3-issuance-pending-unsigned-1",
-								incarnation: liveLineage.pendingUnsigned.incarnation,
-								authorSequence: expectedSequence,
-								canonicalPreimageBytes: captured.bytes,
-								digest: captured.digest,
-								phase: "entered",
-								...(settlementFields === undefined ? {} : settlementFields),
-							});
+							const enteredBytes = encodeAndVerifyPendingIntent(liveLineage.pendingUnsigned.incarnation);
 							db.prepare(`UPDATE ${t.lineages} SET pending_unsigned=? WHERE object_id=? AND author=?`).run(
 								enteredBytes,
 								scope.objectId,
 								scope.author
 							);
+							const postImage = issuanceRetirementImage(readRetirementRowsInTx(db, scope.objectId), scope.objectId);
+							if (postImage.logicalBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes) {
+								throw createDurableIssuanceFailure(
+									"ISSUANCE_RETRY_REQUIRED",
+									"pending unsigned intent exceeds issuance recovery census byte limit",
+									"resource-exhausted"
+								);
+							}
 							bumpRetirementControlRevisionInTx(db, scope.objectId);
 						}
 					} else {
-						const enteredBytes = encodeCanonical({
-							kind: "v3-issuance-pending-unsigned-1",
-							incarnation: randomHex(32),
-							authorSequence: expectedSequence,
-							canonicalPreimageBytes: captured.bytes,
-							digest: captured.digest,
-							phase: "entered",
-							...(settlementFields === undefined ? {} : settlementFields),
-						});
+						const enteredBytes = encodeAndVerifyPendingIntent(randomHex(32));
 						if (liveLineage.present) {
 							db.prepare(`UPDATE ${t.lineages} SET pending_unsigned=? WHERE object_id=? AND author=?`).run(
 								enteredBytes,
@@ -1417,6 +1436,14 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							db.prepare(
 								`INSERT INTO ${t.lineages}(object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned) VALUES (?, ?, ?, 0, NULL, ?)`
 							).run(scope.objectId, scope.author, expectedSequence, enteredBytes);
+						}
+						const postImage = issuanceRetirementImage(readRetirementRowsInTx(db, scope.objectId), scope.objectId);
+						if (postImage.logicalBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes) {
+							throw createDurableIssuanceFailure(
+								"ISSUANCE_RETRY_REQUIRED",
+								"pending unsigned intent exceeds issuance recovery census byte limit",
+								"resource-exhausted"
+							);
 						}
 						bumpRetirementControlRevisionInTx(db, scope.objectId);
 					}
