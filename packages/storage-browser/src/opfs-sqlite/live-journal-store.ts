@@ -571,15 +571,23 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 	const DURABLE_SNAPSHOT_CACHE_MAX_ENTRY_BYTES = 1 * 1024 * 1024;
 	const durableSnapshotCache = new Map<string, ReturnType<typeof loadDurableSnapshot>>();
 
-	const estimateDurableSnapshotBytes = (durable: ReturnType<typeof loadDurableSnapshot>): number => {
-		let bytes =
-			256 +
-			durable.scope.exactCanonicalAnchorPreimageBytes.byteLength +
-			durable.scope.detachedAnchorSignature.byteLength +
-			durable.scope.exactCanonicalParametersCarrierBytes.byteLength;
+	const estimateDurableSnapshotBytes = (durable: ReturnType<typeof loadDurableSnapshot>): number | undefined => {
+		const anchor = durable.scope.exactCanonicalAnchorPreimageBytes;
+		const sig = durable.scope.detachedAnchorSignature;
+		const params = durable.scope.exactCanonicalParametersCarrierBytes;
+		if (!(anchor instanceof Uint8Array) || !(sig instanceof Uint8Array) || !(params instanceof Uint8Array)) {
+			return undefined;
+		}
+		let bytes = 256 + anchor.byteLength + sig.byteLength + params.byteLength;
 		for (const row of durable.rows) {
 			bytes += 128;
 			if (row.sourceKind === "received") {
+				if (
+					!(row.exactCanonicalPreimageBytes instanceof Uint8Array) ||
+					!(row.detachedSignature instanceof Uint8Array)
+				) {
+					return undefined;
+				}
 				bytes += row.exactCanonicalPreimageBytes.byteLength + row.detachedSignature.byteLength;
 			}
 		}
@@ -625,7 +633,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		}
 		const durable = loadDurableSnapshot(db, scope, header);
 		const entryBytes = estimateDurableSnapshotBytes(durable);
-		if (entryBytes <= DURABLE_SNAPSHOT_CACHE_MAX_ENTRY_BYTES) {
+		if (entryBytes !== undefined && entryBytes <= DURABLE_SNAPSHOT_CACHE_MAX_ENTRY_BYTES) {
 			if (
 				durableSnapshotCache.size >= 16 ||
 				durableSnapshotCacheBytes + entryBytes > DURABLE_SNAPSHOT_CACHE_MAX_BYTES
