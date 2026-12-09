@@ -236,10 +236,13 @@ module wanChaos256wConvergence {
 
   // ---- WAN Chaos + SV v2 Recovery Actions ----
 
-  // 1. Majority writer issues an op onto the chaotic WAN (with 50-200 ms delay).
+  // 1. Majority writer issues the next sequential op onto the chaotic WAN (with 50-200 ms delay).
+  //    Issuing in strictly increasing sequence order (`op == majorityOps.size() + 1`) ensures op IDs
+  //    reflect true transmission order so out-of-order delivery detection is exact.
   action actIssueWanOp(op: int, delayMs: int): bool = all {
     OPS.contains(op),
     DELAY_BUCKETS.contains(delayMs),
+    op == majorityOps.size() + 1,
     not(majorityOps.contains(op)),
     majorityOps' = majorityOps.union(Set(op)),
     wanInFlightOps' = wanInFlightOps.union(Set(op)),

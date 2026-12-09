@@ -904,6 +904,21 @@ async function runCreatorProcess() {
 			if (v2Decoded.snapshot.binaryAclV4?.aclDigest !== v2Snapshot.binaryAclV4Digest) {
 				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_ACL_V4_MISMATCH:epoch=${epoch}`);
 			}
+			const decodedFrontiers = v2Decoded.snapshot.compactFrontiers;
+			if (decodedFrontiers === null || decodedFrontiers.entries.length !== epochFrontiers.length) {
+				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_FRONTIERS_MISSING:epoch=${epoch}`);
+			}
+			for (let fIdx = 0; fIdx < epochFrontiers.length; fIdx += 1) {
+				const [expectedAuthor, expectedAdmEpoch, expectedSeq] = epochFrontiers[fIdx];
+				const actualEntry = decodedFrontiers.entries[fIdx];
+				if (
+					actualEntry.author !== expectedAuthor ||
+					actualEntry.admissionEpoch !== expectedAdmEpoch ||
+					actualEntry.admittedAuthorSequence !== expectedSeq
+				) {
+					throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_FRONTIER_MISMATCH:epoch=${epoch}:idx=${fIdx}`);
+				}
+			}
 			const heldSeqs = new Map(sortedAuthors.map((author) => [author, Array.from({ length: epoch + 1 }, (_, s) => s)]));
 			const svV2 = buildAuthorSequenceVector({
 				authors: sortedAuthors,
@@ -1888,6 +1903,11 @@ export async function runR10ShardedCoordinator(options) {
 	};
 	const onExternalAbort = () => {
 		shuttingDown = true;
+		for (const entry of children) {
+			if (entry.child.exitCode === null && entry.child.signalCode === null) {
+				entry.child.kill("SIGTERM");
+			}
+		}
 		hub.failAll(new Error("R10_SHARDED_ABORTED_BY_COORDINATOR"));
 	};
 	const registerOwnSignalHandlers = abortSignal === undefined;

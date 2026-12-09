@@ -1553,6 +1553,21 @@ for (let ep = 0; ep <= targetEpochs; ep += 1) {
 	if (v2Decoded.snapshot.binaryAclV4?.aclDigest !== v2Snapshot.binaryAclV4Digest) {
 		throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_ACL_V4_MISMATCH:epoch=\${ep}\`);
 	}
+	const decodedFrontiers = v2Decoded.snapshot.compactFrontiers;
+	if (decodedFrontiers === null || decodedFrontiers.entries.length !== frontiers.length) {
+		throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_FRONTIERS_MISSING:epoch=\${ep}\`);
+	}
+	for (let fIdx = 0; fIdx < frontiers.length; fIdx += 1) {
+		const [expectedAuthor, expectedAdmEpoch, expectedSeq] = frontiers[fIdx];
+		const actualEntry = decodedFrontiers.entries[fIdx];
+		if (
+			actualEntry.author !== expectedAuthor ||
+			actualEntry.admissionEpoch !== expectedAdmEpoch ||
+			actualEntry.admittedAuthorSequence !== expectedSeq
+		) {
+			throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_FRONTIER_MISMATCH:epoch=\${ep}:idx=\${fIdx}\`);
+		}
+	}
 	lastSnapshotV1Bytes = v1Bytes;
 	lastSnapshotV2Bytes = v2Snapshot.compressedBytes.byteLength;
 	totalSnapshotV1Bytes += v1Bytes;
