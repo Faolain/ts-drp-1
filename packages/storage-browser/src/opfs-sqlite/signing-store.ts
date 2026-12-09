@@ -855,6 +855,7 @@ async function acquireOpfsSigningDependencyObservation(
 
 export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ databaseName: string }>) {
 	const session = await acquireOpfsRoomSession(options.databaseName);
+	try {
 	let closed = false;
 	const incarnation = session.runReadSync(() => session.readIncarnation());
 
@@ -1849,6 +1850,10 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 		vote: voteFacet,
 		evidence: evidenceFacet,
 	});
+	} catch (error) {
+		session.releaseRef();
+		throw error;
+	}
 }
 
 export async function openOpfsBrowserRoomSealVoteStore(options: Readonly<{ databaseName: string }>) {

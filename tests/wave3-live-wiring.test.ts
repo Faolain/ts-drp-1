@@ -762,17 +762,39 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					txSession.releaseRef();
 				}
 
-				// Codex Pass 5 regression: concurrent OPFS issuance store close() is idempotent and releases ref once!
+				// Codex Pass 5 & 6 regression: concurrent OPFS issuance store close() is idempotent,
+				// releases ref once, AND releases its owned native read reservations so writes are never blocked!
 				const issA = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: "room-beta" });
 				const issB = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: "room-beta" });
 				try {
+					const issHold = await (
+						issA as unknown as {
+							acquireNativeReadReservation(input: Readonly<{ objectId: string }>): Promise<{
+								check(): Promise<void>;
+								release(): Promise<void>;
+							}>;
+						}
+					).acquireNativeReadReservation({ objectId: "room:beta" });
 					await Promise.all([issA.close(), issA.close()]);
+					// Hold owned by closed issA MUST be invalidated and released!
+					await expect(issHold.check()).rejects.toThrow(/NATIVE_READ_RESERVATION_RELEASED/);
 					// Sibling issB MUST remain open and readable after double close of issA!
 					const lineage = await issB.readLineage({ author: detHex32("pass5-author"), objectId: "room:beta" });
 					expect(lineage.next).toBe(0);
 				} finally {
 					await issB.close();
 				}
+
+				// Codex Pass 6 regression: snapshot retirement control read uses snapshotRetirementContract.createRead()
+				// so release() revokes custody cleanly!
+				const retRead = await qStore.acquireRetirementControl!({ objectId: "room:beta" });
+				await retRead.release();
+				await expect(
+					retRead.abortPrepared({
+						decisionDigest: detHex32("d"),
+						sourceProofDigest: detHex32("s"),
+					})
+				).rejects.toMatchObject({ code: "stale-scope" });
 			} finally {
 				await transfer.close();
 				await handle3.release();

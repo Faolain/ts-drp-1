@@ -1226,6 +1226,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 	let closed = false;
 	let poisoned = false;
 	const recoveryCertificates = new Map<StorageObjectId, string>();
+	const readReservations = session.createFacadeReadReservationTracker("ahe");
 
 	const ensureCertificateInTx = (db: SqliteSyncDb, objectId: StorageObjectId, required: boolean): StoreResult<undefined> => {
 		const head = readHeadForRetirementInTx(db, objectId);
@@ -1536,7 +1537,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				};
 				if (mutation !== undefined) {
 					if (mutation.kind === "reclaim") {
-						applyAheReclamationInTx(db, mutation, true);
+						applyAheReclamationInTx(db, mutation.source.reclamation, true);
 					} else {
 						const cmds = aheRetirementNativeCommands(mutation);
 						for (const rawCmd of cmds) {
@@ -1932,10 +1933,11 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
 			}
 		},
-		acquireNativeReadReservation: (input) => session.acquireNativeReadReservation("ahe", input),
+		acquireNativeReadReservation: (input) => readReservations.acquire(input),
 		close: async (): Promise<void> => {
 			if (closed) return;
 			closed = true;
+			await readReservations.releaseAll();
 			recoveryCertificates.clear();
 			aheRetirementImageCache.clear();
 			session.releaseRef();

@@ -2499,7 +2499,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					if (
 						!(existing.canonical_preimage instanceof Uint8Array) ||
 						!bytesEqual(existing.canonical_preimage, c.envelope.canonicalPreimageBytes) ||
-						String(existing.digest) !== c.envelope.digest ||
+						!(existing.digest instanceof Uint8Array) ||
+						!bytesEqual(existing.digest, c.envelope.digest) ||
 						!(existing.signature instanceof Uint8Array) ||
 						!bytesEqual(existing.signature, c.envelope.signature)
 					) {
@@ -2767,16 +2768,18 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	};
 
 	let closePromise: Promise<void> | undefined;
+	const readReservations = session.createFacadeReadReservationTracker("issuance");
 
 	const store: DurableIssuanceStore & NativeReadReservationPort = Object.freeze({
 		acquireNativeReadReservation: (input: Readonly<{ objectId: string }>) => {
 			assertOpen();
 			postponeIdlePublishFlush();
-			return session.acquireNativeReadReservation("issuance", input);
+			return readReservations.acquire(input);
 		},
 		close: async () => {
 			if (closePromise !== undefined) return closePromise;
 			closePromise = (async () => {
+				await readReservations.releaseAll();
 				try {
 					await flushPendingPublishedMarks();
 				} catch {
@@ -2912,7 +2915,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 						if (
 							!(existing.canonical_preimage instanceof Uint8Array) ||
 							!bytesEqual(existing.canonical_preimage, validated.envelope.canonicalPreimageBytes) ||
-							String(existing.digest) !== validated.envelope.digest ||
+							!(existing.digest instanceof Uint8Array) ||
+							!bytesEqual(existing.digest, validated.envelope.digest) ||
 							!(existing.signature instanceof Uint8Array) ||
 							!bytesEqual(existing.signature, validated.envelope.signature)
 						) {

@@ -685,6 +685,10 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
 			if (existing !== undefined) {
 				assertIncarnationMatches(existing, true);
+				const ctrl = readSnapshotRetirementControlRecord(db, scopeKey.objectId)?.control ?? null;
+				if (!snapshotRetirementContract.allows(ctrl, scopeKey, String(existing.incarnation))) {
+					throw failure("stale-scope", "snapshot scope is retired");
+				}
 				if (
 					compareBytes(copyBytes(existing.exact_manifest_bytes), declaration.exactCanonicalManifestBytes) !== 0 ||
 					Number(existing.total_bytes) !== declaration.totalBytes ||
@@ -696,6 +700,10 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			}
 			if (boundIncarnation !== null) {
 				throw failure("stale-scope", "snapshot quarantine scope incarnation is no longer present");
+			}
+			const ctrl = readSnapshotRetirementControlRecord(db, scopeKey.objectId)?.control ?? null;
+			if (!snapshotRetirementContract.allows(ctrl, scopeKey, undefined)) {
+				throw failure("stale-scope", "snapshot scope is retired");
 			}
 			const now = Date.now();
 			sweepExpiredInTx(db, now);
@@ -1701,46 +1709,21 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			const image = computeSnapshotRetirementImage(db, objectId);
 			return Object.freeze({ control: rec.control, image });
 		});
-		return Object.freeze<SnapshotRetirementControlRead>({
-			control: loaded.control,
-			image: loaded.image,
-			prepareFence: async (preparation) => {
-				assertOpen();
-				return session.runWrite(["snapshot"], (db) => {
-					const rec = readSnapshotRetirementControlRecord(db, objectId);
-					if (rec === null || rec.control.revision !== loaded.control.revision) {
-						throw failure("stale-scope", "snapshot retirement control changed");
-					}
-					const next: SnapshotRetirementControl = {
-						...rec.control,
-						revision: rec.control.revision + 1,
-						sequence: rec.control.sequence + 1,
-						active: { sequence: rec.control.sequence + 1, preparation },
-					};
-					db.prepare(`UPDATE ${OPFS_ROOM_TABLES.snapshot.retirementControls} SET record=? WHERE object_id=?`).run(
-						snapshotRetirementContract.encodeControl(next),
-						objectId
-					);
-					return next;
-				});
-			},
-			abortPrepared: async (req) => {
+		const expectedBytes = snapshotRetirementContract.encodeControl(loaded.control);
+		return snapshotRetirementContract.createRead(
+			loaded.control,
+			loaded.image,
+			async (next) => {
 				assertOpen();
 				return session.runWrite(["snapshot"], (db) => {
 					const rec = readSnapshotRetirementControlRecord(db, objectId);
 					if (
 						rec === null ||
-						rec.control.active === null ||
-						rec.control.active.preparation.decisionDigest !== req.decisionDigest ||
-						rec.control.active.preparation.sourceProofDigest !== req.sourceProofDigest
+						compareBytes(rec.bytes, expectedBytes) !== 0 ||
+						computeSnapshotRetirementImage(db, objectId).imageDigest !== loaded.image.imageDigest
 					) {
-						throw failure("stale-scope", "snapshot retirement abort mismatch");
+						throw failure("stale-scope", "snapshot retirement native image changed");
 					}
-					const next: SnapshotRetirementControl = {
-						...rec.control,
-						revision: rec.control.revision + 1,
-						active: null,
-					};
 					db.prepare(`UPDATE ${OPFS_ROOM_TABLES.snapshot.retirementControls} SET record=? WHERE object_id=?`).run(
 						snapshotRetirementContract.encodeControl(next),
 						objectId
@@ -1748,33 +1731,8 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					return next;
 				});
 			},
-			commitPrepared: async (req) => {
-				assertOpen();
-				return session.runWrite(["snapshot"], (db) => {
-					const rec = readSnapshotRetirementControlRecord(db, objectId);
-					if (
-						rec === null ||
-						rec.control.active === null ||
-						rec.control.active.preparation.decisionDigest !== req.decisionDigest ||
-						rec.control.active.preparation.sourceProofDigest !== req.sourceProofDigest
-					) {
-						throw failure("stale-scope", "snapshot retirement commit mismatch");
-					}
-					const next: SnapshotRetirementControl = {
-						...rec.control,
-						revision: rec.control.revision + 1,
-						active: null,
-						completed: rec.control.active.preparation,
-					};
-					db.prepare(`UPDATE ${OPFS_ROOM_TABLES.snapshot.retirementControls} SET record=? WHERE object_id=?`).run(
-						snapshotRetirementContract.encodeControl(next),
-						objectId
-					);
-					return next;
-				});
-			},
-			release: async () => undefined,
-		});
+			async () => undefined
+		);
 	};
 
 	const storeObj: SnapshotRecoveryStore<SnapshotVerificationReceipt> = Object.freeze({

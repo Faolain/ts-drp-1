@@ -18,6 +18,7 @@ import {
 	captureLocalBatchJournalAppendInput,
 	captureSourceBoundJournalAppendInput,
 	createJournalRetirementControlRead,
+	createJournalRetirementDrainSourceMemo,
 	createJournalRetirementImageCapture,
 	createLiveJournalSnapshotValidation,
 	decideLiveJournalDuplicate,
@@ -30,6 +31,8 @@ import {
 	type InstallLiveJournalGenesisResult,
 	journalClosedMembershipCanExtend,
 	journalRetirementAllows,
+	journalRetirementCanonicalRow,
+	type JournalRetirementDrainRow,
 	journalRetirementImage,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalAcceptedRow,
@@ -54,6 +57,7 @@ import {
 	type LiveJournalSignedAnchorReadInput,
 	type LiveJournalSignedAnchorReadResult,
 	type LiveJournalSnapshotToken,
+	reconstructJournalRetirementDrainSource,
 } from "@ts-drp/live-journal";
 import {
 	roomRetentionControlDigest,
@@ -163,6 +167,28 @@ export function readOpfsJournalRetirementControlRecord(
 			: decodeJournalRetirementNativeCarriers(bytes);
 	if (control.objectId !== objectId) throw new TypeError("journal retirement control object mismatch");
 	return Object.freeze({ control, bytes, planBytes });
+}
+
+function opfsJournalRetirementFrame(selected: JournalRetirementDrainRow): Uint8Array {
+	if (selected.row.exactCanonicalNativeFrameBytes !== undefined) {
+		return selected.row.exactCanonicalNativeFrameBytes.slice();
+	}
+	return journalRetirementCanonicalRow(
+		"accepted_entries",
+		[selected.scope.objectId, selected.scope.epoch, selected.scope.anchorDigest, selected.row.journalSequence],
+		{
+			object_id: selected.scope.objectId,
+			epoch: selected.scope.epoch,
+			anchor_digest: selected.scope.anchorDigest,
+			journal_sequence: selected.row.journalSequence,
+			source_kind: "local-issued",
+			vertex_digest: selected.row.vertexDigest,
+			received_preimage: null,
+			received_signature: null,
+			local_author: selected.row.author,
+			local_author_sequence: selected.row.authorSequence,
+		}
+	);
 }
 
 export function captureOpfsJournalRetirementImage(
@@ -489,6 +515,8 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 ): Promise<DurableLiveJournalStore & NativeReadReservationPort> {
 	const session = await acquireOpfsRoomSession(options.databaseName);
 	const snapshotValidation = createLiveJournalSnapshotValidation();
+	const drainSourceMemo = createJournalRetirementDrainSourceMemo();
+	const readReservations = session.createFacadeReadReservationTracker("journal");
 	let closed = false;
 	let poisoned = false;
 
@@ -834,6 +862,10 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		if (!captured.ok) return captured;
 		const scope = captured.value as LiveJournalScope;
 		return session.runReadSync((db): LiveJournalReadinessResult => {
+			const controlRec = readOpfsJournalRetirementControlRecord(db, scope.objectId);
+			if (controlRec !== null && !journalRetirementAllows(controlRec.control, scope)) {
+				return Object.freeze({ ok: false, kind: "stale-snapshot" });
+			}
 			const header = readScopeHeaderRow(db, scope);
 			if (header === undefined) return Object.freeze({ ok: true, ready: false, kind: "not-installed" });
 			const durable = loadDurableSnapshot(db, scope, header);
@@ -972,6 +1004,10 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			limit: number;
 		}>;
 		return session.runReadSync((db): LiveJournalPageResult => {
+			const controlRec = readOpfsJournalRetirementControlRecord(db, page.scope.objectId);
+			if (controlRec !== null && !journalRetirementAllows(controlRec.control, page.scope)) {
+				return Object.freeze({ ok: false, kind: "stale-snapshot" });
+			}
 			const header = readScopeHeaderRow(db, page.scope);
 			if (header === undefined) return Object.freeze({ ok: false, kind: "not-installed" });
 			const durable = loadDurableSnapshot(db, page.scope, header);
@@ -1139,11 +1175,19 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			carriers.push(new Uint8Array(entry.controlRec.bytes));
 			if (entry.controlRec.planBytes !== null) carriers.push(new Uint8Array(entry.controlRec.planBytes));
 		}
+		const drainSource = reconstructJournalRetirementDrainSource(
+			entry.controlRec?.control ?? null,
+			entry.image,
+			entry.frames,
+			opfsJournalRetirementFrame,
+			drainSourceMemo
+		);
 		const observation: LiveJournalRetirementImageObservation = Object.freeze({
 			control: entry.controlRec?.control ?? null,
 			exactCanonicalControlCarriers: Object.freeze(carriers),
 			image: entry.image,
 			canonicalRows: Object.freeze(entry.frames.map((frame) => new Uint8Array(frame))),
+			...(drainSource === undefined ? {} : { drainSource }),
 		});
 		if (session.hasReadHold("journal")) {
 			enrolledRetirementObservations.set(observation, Object.freeze({ objectId, revision: currentRev }));
@@ -1224,6 +1268,13 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		});
 
 		let currentControlBytes = loaded.bytes;
+		const drainSource = reconstructJournalRetirementDrainSource(
+			loaded.control,
+			loaded.image,
+			loaded.frames,
+			opfsJournalRetirementFrame,
+			drainSourceMemo
+		);
 		return Object.freeze({
 			ok: true as const,
 			value: createJournalRetirementControlRead(
@@ -1268,7 +1319,8 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 						return Object.freeze({ ok: true as const, value: next });
 					});
 				},
-				loaded.frames
+				loaded.frames,
+				drainSource
 			),
 		});
 	};
@@ -1287,11 +1339,11 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		recordClosedMembership,
 		readRetirementImage,
 		acquireRetirementControl,
-		acquireNativeReadReservation: (input: Readonly<{ objectId: string }>) =>
-			session.acquireNativeReadReservation("journal", input),
+		acquireNativeReadReservation: (input: Readonly<{ objectId: string }>) => readReservations.acquire(input),
 		close: async () => {
 			if (closed) return;
 			closed = true;
+			await readReservations.releaseAll();
 			retirementImageCache.clear();
 			session.releaseRef();
 		},

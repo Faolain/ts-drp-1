@@ -410,6 +410,46 @@ export class OpfsRoomDatabaseSession {
 		}
 	}
 
+	createFacadeReadReservationTracker(
+		owner: OpfsRoomOwner
+	): Readonly<{
+		acquire(input: unknown): Promise<NativeReadReservation>;
+		releaseAll(): Promise<void>;
+	}> {
+		const held = new Set<NativeReadReservation>();
+		let facadeClosed = false;
+		return Object.freeze({
+			acquire: async (input: unknown): Promise<NativeReadReservation> => {
+				if (facadeClosed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS store facade is closed");
+				const raw = await this.acquireNativeReadReservation(owner, input);
+				if (facadeClosed) {
+					await raw.release();
+					throw new OpfsSqliteError("STORE_CLOSED", "OPFS store facade is closed");
+				}
+				const wrapped: NativeReadReservation = Object.freeze({
+					check: async (): Promise<void> => {
+						if (facadeClosed) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
+						await raw.check();
+					},
+					release: async (): Promise<void> => {
+						held.delete(wrapped);
+						await raw.release();
+					},
+				});
+				held.add(wrapped);
+				return wrapped;
+			},
+			releaseAll: async (): Promise<void> => {
+				facadeClosed = true;
+				const active = [...held];
+				held.clear();
+				for (const res of active) {
+					await res.release().catch(() => undefined);
+				}
+			},
+		});
+	}
+
 	async acquireNativeReadReservation(owner: OpfsRoomOwner, input: unknown): Promise<NativeReadReservation> {
 		captureNativeReadReservationInput(input);
 		while (this.#externalTxActive) {
