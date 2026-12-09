@@ -26,8 +26,11 @@ import {
 } from "@ts-drp/blueprints";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
+	createOpfsBrowserRoomAheDurableStore,
 	createOpfsBrowserRoomDurableIssuanceStore,
 	createOpfsBrowserRoomSnapshotQuarantineStore,
+	openOpfsBrowserRoomRetirement,
+	openOpfsBrowserRoomSealVoteStore,
 	opfsRoomDirectoryExists,
 	opfsRoomIdentity,
 	OpfsSqliteError,
@@ -37,6 +40,13 @@ import {
 	type SqlParamValue,
 	type SqlRow,
 } from "@ts-drp/storage-browser/maintenance";
+import {
+	aheRetirementGenerationIdentity,
+	digestBlob,
+	encodeGenerationRecordV1,
+	type AheRetirementPreparation,
+	type StorageObjectId,
+} from "@ts-drp/storage";
 import { Message, MessageType } from "@ts-drp/types";
 
 import { openShippingChatCatalogs } from "../examples/chat/src/chat-catalogs.js";
@@ -919,5 +929,149 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		});
 		expect(handled).toBe(true);
 		expect(enqueued).toEqual([]);
+	});
+
+	it("binds OPFS room retirement acquisitions and transitions to the session transaction (Codex Pass 11)", async () => {
+		const mockOpfs = installNodeSqliteOpfsEngine();
+		const databaseName = "w3-retirement-tx-rollback";
+		const objectId = `room-retire:${"a".repeat(32)}` as StorageObjectId;
+		await prepareOpfsBrowserRoomDatabase({ databaseName });
+
+		const aheStore = await createOpfsBrowserRoomAheDurableStore({ databaseName });
+		const voteStore = await openOpfsBrowserRoomSealVoteStore({ databaseName });
+		try {
+			const generationId = "b".repeat(64) as never;
+			const bytes = Uint8Array.of(1, 2, 3);
+			const digestRes = digestBlob(bytes);
+			if (!digestRes.ok) throw new Error(digestRes.reason);
+			const digest = digestRes.value;
+			expect(
+				(
+					await aheStore.beginGeneration({
+						objectId,
+						generationId,
+						baseExpectedHead: { kind: "none", objectId },
+						closure: [{ digest, byteLength: bytes.length }],
+					})
+				).ok
+			).toBe(true);
+			expect((await aheStore.putCachedBlob({ objectId, generationId, digest, bytes })).ok).toBe(true);
+			expect((await aheStore.promoteReference({ objectId, generationId, digest })).ok).toBe(true);
+			expect((await aheStore.completeGeneration({ objectId, generationId })).ok).toBe(true);
+			const swapped = await aheStore.swapHead({
+				objectId,
+				generationId,
+				expectedHead: { kind: "none", objectId },
+			});
+			if (!swapped.ok) throw new Error(swapped.reason);
+			const head = swapped.value.head;
+			const generation = {
+				objectId,
+				generationId,
+				state: "Adopted" as const,
+				baseExpectedHead: { kind: "none" as const, objectId },
+				closureDigest: head.closureDigest,
+				closure: [{ digest, byteLength: bytes.length }],
+			};
+			const recordDigestRes = digestBlob(encodeGenerationRecordV1(generation));
+			if (!recordDigestRes.ok) throw new Error(recordDigestRes.reason);
+			const preparation: AheRetirementPreparation = {
+				head,
+				floorEpoch: 2,
+				floorAnchor: "c".repeat(64),
+				decisionDigest: "d".repeat(64),
+				sourceProofDigest: "e".repeat(64),
+				generationRecordDigests: [recordDigestRes.value],
+				snapshotScopes: [],
+				protectedIndices: [],
+				retireIndices: [],
+				domains: Array.from(
+					{ length: 8 },
+					(_, index) =>
+						[2 ** index, new Uint8Array(32), new Uint8Array(32), 0, new Uint8Array(32), new Uint8Array(32), 0] as const
+				),
+			};
+			const generations = {
+				recordDigests: [recordDigestRes.value],
+				identities: [{ generationId, identityDigest: aheRetirementGenerationIdentity(generation) }],
+				protectedIndices: [0],
+				retireIndices: [],
+			};
+
+			// 1. Abort rolls back AHE birth + prepared fence + Issuance birth + prepared fence + Signing prepared fence!
+			const abortedSession = await openOpfsBrowserRoomRetirement({ databaseName });
+			const aheRead = await abortedSession.acquireAhe(aheStore, objectId);
+			expect(aheRead.ok).toBe(true);
+			if (!aheRead.ok) throw new Error(aheRead.reason);
+			expect((await aheRead.value.prepareBound({ preparation, generations })).ok).toBe(true);
+
+			const issuanceRead = await abortedSession.acquireIssuance({ objectId });
+			await issuanceRead.prepareFence({
+				throughEpoch: 3,
+				decisionDigest: "d".repeat(64),
+				sourceProofDigest: "e".repeat(64),
+				protectedRecords: [],
+			});
+
+			const signingRead = await abortedSession.acquireSigning({ objectId }, true, voteStore);
+			expect(
+				(
+					await signingRead.prepareFence({
+						throughEpoch: 3,
+						protectedEpochs: [],
+						decisionDigest: "d".repeat(64),
+						sourceProofDigest: "e".repeat(64),
+					})
+				).ok
+			).toBe(true);
+
+			await abortedSession.abort(new Error("test abort"));
+
+			// Nothing from the aborted retirement session may be persisted!
+			expect(await aheStore.readRetirementImage!(objectId)).toEqual({ ok: false, reason: "INVALID_ARGUMENT" });
+			const freshSigning = await voteStore.acquireRecoveryRetirementObservation({ objectId });
+			expect(freshSigning.control.active).toBeNull();
+			expect(freshSigning.control.revision).toBe(0);
+			await freshSigning.release();
+
+			// 2. Commit persists AHE prepare + commit atomically, and checkpoint invalidates pre-checkpoint read handles.
+			const committedSession = await openOpfsBrowserRoomRetirement({ databaseName });
+			const prepRead = await committedSession.acquireAhe(aheStore, objectId);
+			if (!prepRead.ok) throw new Error(prepRead.reason);
+			expect((await prepRead.value.prepareBound({ preparation, generations })).ok).toBe(true);
+			const staleRead = await committedSession.acquireAhe(aheStore, objectId);
+			if (!staleRead.ok) throw new Error(staleRead.reason);
+			expect(staleRead.value.control.active).not.toBeNull();
+			await committedSession.checkpoint();
+			// Read acquired before checkpoint() must refuse mutation after checkpoint().
+			expect(
+				await staleRead.value.commitPrepared({
+					decisionDigest: "d".repeat(64),
+					sourceProofDigest: "e".repeat(64),
+				})
+			).toEqual({ ok: false, reason: "READ_STALE_ROLE_VIEW" });
+
+			const commitRead = await committedSession.acquireAhe(aheStore, objectId);
+			if (!commitRead.ok) throw new Error(commitRead.reason);
+			expect(
+				(
+					await commitRead.value.commitPrepared({
+						decisionDigest: "d".repeat(64),
+						sourceProofDigest: "e".repeat(64),
+					})
+				).ok
+			).toBe(true);
+			await committedSession.commit();
+
+			const persisted = await aheStore.readRetirementImage!(objectId);
+			expect(persisted.ok).toBe(true);
+			if (persisted.ok) {
+				expect(persisted.value.control.active).toBeNull();
+				expect(persisted.value.control.completed?.floorEpoch).toBe(2);
+			}
+		} finally {
+			await Promise.all([aheStore.close(), voteStore.close()]);
+		}
+		expect(mockOpfs.heldLocks.size).toBe(0);
 	});
 });

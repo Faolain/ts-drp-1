@@ -29,19 +29,28 @@ import {
 	retentionStale,
 } from "../internal/room-retention.js";
 
-import { prepareOpfsAheRetentionSection, resolveOpfsRoomAheSession } from "./ahe-store.js";
-import { OpfsSqliteError } from "./engine.js";
+import {
+	acquireOpfsRoomAheRetirement,
+	prepareOpfsAheRetentionSection,
+	resolveOpfsRoomAheSession,
+} from "./ahe-store.js";
+import { OpfsSqliteError, type SqliteSyncDb } from "./engine.js";
 import {
 	acquireOpfsIssuanceRetirement,
 	isOpfsRoomIssuanceStore,
 	prepareOpfsIssuanceRetentionSection,
 } from "./issuance-store.js";
-import { prepareOpfsJournalRetentionSection, resolveOpfsRoomJournalSession } from "./live-journal-store.js";
+import {
+	acquireOpfsRoomJournalRetirement,
+	prepareOpfsJournalRetentionSection,
+	resolveOpfsRoomJournalSession,
+} from "./live-journal-store.js";
 import {
 	acquireOpfsRoomSession,
 	normalizeOpfsRoomDatabaseName,
 	OPFS_ROOM_OWNERS,
 	type OpfsExclusiveWriteTx,
+	type OpfsRetirementTransaction,
 	type OpfsRoomDatabaseSession,
 } from "./room-database.js";
 import {
@@ -49,7 +58,11 @@ import {
 	prepareOpfsSigningRetentionSection,
 	resolveOpfsRoomSigningSession,
 } from "./signing-store.js";
-import { prepareOpfsSnapshotRetentionSection, resolveOpfsRoomSnapshotSession } from "./snapshot-store.js";
+import {
+	acquireOpfsRoomSnapshotRetirement,
+	prepareOpfsSnapshotRetentionSection,
+	resolveOpfsRoomSnapshotSession,
+} from "./snapshot-store.js";
 
 function checkLimits(limits: RoomRetentionTransactionLimits | undefined): RoomRetentionTransactionLimits {
 	if (limits === undefined) return ROOM_RETENTION_LIMITS;
@@ -218,6 +231,7 @@ export async function openOpfsBrowserRoomRetirement(
 	const session = await acquireOpfsRoomSession(databaseName);
 	let closed = false;
 	let activeTx: OpfsExclusiveWriteTx | null = null;
+	let txEpoch = 0;
 	let savepointSeq = 0;
 
 	const assertOpen = (): void => {
@@ -226,36 +240,79 @@ export async function openOpfsBrowserRoomRetirement(
 		}
 	};
 
+	const ensureTx = async (): Promise<OpfsExclusiveWriteTx> => {
+		assertOpen();
+		if (activeTx === null) {
+			activeTx = await session.beginExclusiveWriteTransaction(OPFS_ROOM_OWNERS);
+			txEpoch++;
+		}
+		return activeTx;
+	};
+
+	const finishActiveTx = (shouldCommit: boolean): void => {
+		if (activeTx === null) return;
+		const tx = activeTx;
+		activeTx = null;
+		txEpoch++;
+		if (shouldCommit) {
+			tx.commit();
+		} else {
+			tx.rollback();
+		}
+	};
+
+	const txRunner: OpfsRetirementTransaction = Object.freeze({
+		runRead: async <T>(fn: (db: SqliteSyncDb) => T): Promise<T> => {
+			const tx = await ensureTx();
+			return fn(tx.db);
+		},
+		runReadSync: <T>(fn: (db: SqliteSyncDb) => T): T => {
+			assertOpen();
+			if (activeTx === null) {
+				throw new OpfsSqliteError("TRANSACTION_BUSY", "OPFS room retirement transaction is not active");
+			}
+			return fn(activeTx.db);
+		},
+		runWrite: async <T>(_owners: readonly (typeof OPFS_ROOM_OWNERS)[number][], fn: (db: SqliteSyncDb) => T): Promise<T> => {
+			const tx = await ensureTx();
+			const savepointName = `opfs_ret_op_${++savepointSeq}`;
+			tx.db.exec(`SAVEPOINT ${savepointName}`);
+			try {
+				const result = fn(tx.db);
+				tx.db.exec(`RELEASE SAVEPOINT ${savepointName}`);
+				return result;
+			} catch (error) {
+				try {
+					tx.db.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+					tx.db.exec(`RELEASE SAVEPOINT ${savepointName}`);
+				} catch {
+					// Preserve primary error.
+				}
+				throw error;
+			}
+		},
+		captureTxEpoch: (): number => txEpoch,
+		isTxEpochCurrent: (epoch: number): boolean => !closed && !session.closed && activeTx !== null && txEpoch === epoch,
+	});
+
 	return Object.freeze<BrowserRoomRetirement>({
 		acquireAhe: async (store: AheDurableStore, objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> => {
 			assertOpen();
-			const resolved = resolveOpfsRoomAheSession(store, databaseName);
-			if (resolved === undefined) throw new TypeError("RETENTION_FOREIGN_OWNER");
-			const acquireFn = (store as unknown as { acquireRetirementControl?(id: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> }).acquireRetirementControl;
-			if (typeof acquireFn !== "function") throw new TypeError("RETENTION_FOREIGN_OWNER");
-			return acquireFn(objectId);
+			return acquireOpfsRoomAheRetirement(store, databaseName, objectId, txRunner);
 		},
 		acquireSnapshot: async (
 			store: unknown,
 			request: Readonly<{ objectId: string }>
 		): Promise<SnapshotRetirementControlRead> => {
 			assertOpen();
-			const resolved = resolveOpfsRoomSnapshotSession(store, databaseName);
-			if (resolved === undefined) throw new TypeError("RETENTION_FOREIGN_OWNER");
-			const acquireFn = (store as { acquireRetirementControl?(req: Readonly<{ objectId: string }>): Promise<SnapshotRetirementControlRead> }).acquireRetirementControl;
-			if (typeof acquireFn !== "function") throw new TypeError("RETENTION_FOREIGN_OWNER");
-			return acquireFn(request);
+			return acquireOpfsRoomSnapshotRetirement(store, databaseName, request, txRunner);
 		},
 		acquireJournal: async (
 			store: unknown,
 			request: Readonly<{ objectId: string }>
 		): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> => {
 			assertOpen();
-			const resolved = resolveOpfsRoomJournalSession(store, databaseName);
-			if (resolved === undefined) throw new TypeError("RETENTION_FOREIGN_OWNER");
-			const acquireFn = (store as { acquireRetirementControl?(req: Readonly<{ objectId: string }>): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> }).acquireRetirementControl;
-			if (typeof acquireFn !== "function") throw new TypeError("RETENTION_FOREIGN_OWNER");
-			return acquireFn(request);
+			return acquireOpfsRoomJournalRetirement(store, databaseName, request, txRunner);
 		},
 		acquireIssuance: async (
 			request: Readonly<{ objectId: string }>,
@@ -265,7 +322,7 @@ export async function openOpfsBrowserRoomRetirement(
 			if (store !== undefined && !isOpfsRoomIssuanceStore(store, databaseName)) {
 				throw new TypeError("RETENTION_FOREIGN_OWNER");
 			}
-			return acquireOpfsIssuanceRetirement(session, request);
+			return acquireOpfsIssuanceRetirement(session, request, txRunner, store);
 		},
 		acquireSigning: async (
 			request: Readonly<{ objectId: string }>,
@@ -279,7 +336,7 @@ export async function openOpfsBrowserRoomRetirement(
 				if (resolved === undefined) throw new TypeError("RETENTION_FOREIGN_OWNER");
 				incarnation = resolved.incarnation;
 			}
-			return acquireOpfsSigningRetirementObservation(session, incarnation, request, recovery ?? false);
+			return acquireOpfsSigningRetirementObservation(session, incarnation, request, recovery ?? false, txRunner, store);
 		},
 		planRetention: async (
 			owners: BrowserRoomRetentionOwners,
@@ -289,6 +346,7 @@ export async function openOpfsBrowserRoomRetirement(
 			assertOpen();
 			checkSelection(selection);
 			const bounds = checkLimits(limits);
+			await ensureTx();
 			const book = createRoomRetentionProofBook(bounds.maxChargedBytes);
 			const drafts = await draftAllOwners(session, databaseName, owners, selection, book);
 			const decision = decisionOf(selection, drafts);
@@ -321,10 +379,7 @@ export async function openOpfsBrowserRoomRetirement(
 				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "labels");
 			}
 			const openedHere = activeTx === null;
-			if (openedHere) {
-				activeTx = await session.beginExclusiveWriteTransaction(OPFS_ROOM_OWNERS);
-			}
-			const tx = activeTx!;
+			const tx = await ensureTx();
 			const savepointName = `opfs_retention_${++savepointSeq}`;
 			tx.db.exec(`SAVEPOINT ${savepointName}`);
 			try {
@@ -372,29 +427,20 @@ export async function openOpfsBrowserRoomRetirement(
 					// Preserve primary error.
 				}
 				if (openedHere && activeTx === tx) {
-					activeTx = null;
-					tx.rollback();
+					finishActiveTx(false);
 				}
 				throw error;
 			}
 		},
 		checkpoint: async (): Promise<void> => {
 			assertOpen();
-			if (activeTx !== null) {
-				const tx = activeTx;
-				activeTx = null;
-				tx.commit();
-			}
+			finishActiveTx(true);
 		},
 		commit: async (): Promise<void> => {
 			if (closed) return;
 			closed = true;
 			try {
-				if (activeTx !== null) {
-					const tx = activeTx;
-					activeTx = null;
-					tx.commit();
-				}
+				finishActiveTx(true);
 			} finally {
 				session.releaseRef();
 			}
@@ -403,11 +449,7 @@ export async function openOpfsBrowserRoomRetirement(
 			if (closed) return;
 			closed = true;
 			try {
-				if (activeTx !== null) {
-					const tx = activeTx;
-					activeTx = null;
-					tx.rollback();
-				}
+				finishActiveTx(false);
 			} finally {
 				session.releaseRef();
 			}

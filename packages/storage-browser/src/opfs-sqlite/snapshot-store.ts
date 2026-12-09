@@ -49,6 +49,7 @@ import { OpfsSqliteError, randomHex, type SqliteSyncDb, type SqlRow } from "./en
 import {
 	acquireOpfsRoomSession,
 	OPFS_ROOM_TABLES,
+	type OpfsRetirementTransaction,
 	type OpfsRoomDatabaseSession,
 } from "./room-database.js";
 
@@ -67,6 +68,10 @@ const snapshotSessions = new WeakMap<
 		session: OpfsRoomDatabaseSession;
 		isClosed(): boolean;
 		hasActiveExclusion(scopes: readonly SnapshotQuarantineScopeKey[]): boolean;
+		acquireRetirementInTx(
+			input: Readonly<{ objectId: string }>,
+			tx: OpfsRetirementTransaction
+		): Promise<SnapshotRetirementControlRead>;
 	}>
 >();
 
@@ -81,6 +86,21 @@ export function resolveOpfsRoomSnapshotSession(
 	const entry = snapshotSessions.get(store);
 	if (entry === undefined || entry.isClosed() || entry.session.databaseName !== databaseName) return undefined;
 	return { session: entry.session, hasActiveExclusion: entry.hasActiveExclusion };
+}
+
+export async function acquireOpfsRoomSnapshotRetirement(
+	store: unknown,
+	databaseName: string,
+	input: Readonly<{ objectId: string }>,
+	tx: OpfsRetirementTransaction
+): Promise<SnapshotRetirementControlRead> {
+	if (store === null || typeof store !== "object") throw new TypeError("RETENTION_FOREIGN_OWNER");
+	const entry = snapshotSessions.get(store);
+	if (entry === undefined || entry.session.databaseName !== databaseName) {
+		throw new TypeError("RETENTION_FOREIGN_OWNER");
+	}
+	if (entry.isClosed()) throw failure("closed", "snapshot store is closed");
+	return entry.acquireRetirementInTx(input, tx);
 }
 
 function scopeKeyStr(scope: SnapshotQuarantineScopeKey): string {
@@ -1892,12 +1912,15 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		return observation;
 	};
 
-	const acquireRetirementControl = async (
-		input: Readonly<{ objectId: string }>
+	const acquireRetirementControlWithTx = async (
+		input: Readonly<{ objectId: string }>,
+		tx?: OpfsRetirementTransaction
 	): Promise<SnapshotRetirementControlRead> => {
 		assertOpen();
 		const objectId = input.objectId;
-		const loaded = await session.runWrite(["snapshot"], (db) => {
+		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
+			tx !== undefined ? tx.runWrite(["snapshot"], fn) : session.runWrite(["snapshot"], fn);
+		const loaded = await runWrite((db) => {
 			let rec = readSnapshotRetirementControlRecord(db, objectId);
 			if (rec === null) {
 				const created: SnapshotRetirementControl = {
@@ -1919,13 +1942,17 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			const image = computeSnapshotRetirementImage(db, objectId);
 			return Object.freeze({ control: rec.control, image });
 		});
+		const pinnedEpoch = tx?.captureTxEpoch();
 		const expectedBytes = snapshotRetirementContract.encodeControl(loaded.control);
 		return snapshotRetirementContract.createRead(
 			loaded.control,
 			loaded.image,
 			async (next) => {
 				assertOpen();
-				return session.runWrite(["snapshot"], (db) => {
+				if (tx !== undefined && !tx.isTxEpochCurrent(pinnedEpoch!)) {
+					throw failure("stale-scope", "snapshot retirement transaction ended");
+				}
+				return runWrite((db) => {
 					const rec = readSnapshotRetirementControlRecord(db, objectId);
 					if (
 						rec === null ||
@@ -1944,6 +1971,8 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			async () => undefined
 		);
 	};
+	const acquireRetirementControl = (input: Readonly<{ objectId: string }>): Promise<SnapshotRetirementControlRead> =>
+		acquireRetirementControlWithTx(input);
 
 	const storeObj: SnapshotRecoveryStore<SnapshotVerificationReceipt> = Object.freeze({
 		openScope,
@@ -1978,6 +2007,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			session,
 			isClosed: () => closed,
 			hasActiveExclusion,
+			acquireRetirementInTx: (input, tx) => acquireRetirementControlWithTx(input, tx),
 		})
 	);
 	return storeObj;

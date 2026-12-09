@@ -136,6 +136,7 @@ import { randomHex, type SqliteSyncDb } from "./engine.js";
 import {
 	acquireOpfsRoomSession,
 	OPFS_ROOM_TABLES,
+	type OpfsRetirementTransaction,
 	type OpfsRoomDatabaseSession,
 	registerOpfsIssuanceCoordinatorParticipant,
 } from "./room-database.js";
@@ -877,12 +878,23 @@ export function isOpfsRoomIssuanceStore(store: unknown, databaseName: string): b
 
 export async function acquireOpfsIssuanceRetirement(
 	session: OpfsRoomDatabaseSession,
-	input: Readonly<{ objectId: string }>
+	input: Readonly<{ objectId: string }>,
+	tx?: OpfsRetirementTransaction,
+	store?: unknown
 ): Promise<DurableIssuanceRetirementControlRead> {
 	const objectId = captureIssuanceRetirementObject(input);
 	const t = OPFS_ROOM_TABLES.issuance;
+	const storeEntry = store !== undefined && typeof store === "object" && store !== null ? opfsIssuanceSessions.get(store) : undefined;
+	const assertStoreOpen = (): void => {
+		if (storeEntry !== undefined && storeEntry.isClosed()) {
+			throw new Error("STORE_CLOSED");
+		}
+	};
+	assertStoreOpen();
+	const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
+		tx !== undefined ? tx.runWrite(["issuance"], fn) : session.runWrite(["issuance"], fn);
 
-	const snapshot = await session.runWrite(["issuance"], (db) => {
+	const snapshot = await runWrite((db) => {
 		const existing = readRetirementControlRecordInTx(db, objectId);
 		const rows = readRetirementRowsInTx(db, objectId);
 		const image = issuanceRetirementImage(rows, objectId);
@@ -896,11 +908,16 @@ export async function acquireOpfsIssuanceRetirement(
 		}
 		return { control, image, rows, expectedBytes: encodeIssuanceRetirementControl(control) };
 	});
+	const pinnedEpoch = tx?.captureTxEpoch();
 
 	return createIssuanceRetirementControlRead(snapshot.control, snapshot.image, async (next, prep) => {
+		assertStoreOpen();
+		if (tx !== undefined && !tx.isTxEpochCurrent(pinnedEpoch!)) {
+			throw issuanceRetirementRefusal("issuance retirement transaction ended");
+		}
 		const expectedRows = issuanceRetirementTransitionRows(snapshot.control, next, snapshot.rows);
 		const expectedImage = issuanceRetirementImage(expectedRows, objectId);
-		return session.runWrite(["issuance"], (db) => {
+		return runWrite((db) => {
 			const live = readRetirementControlRecordInTx(db, objectId);
 			const liveRows = readRetirementRowsInTx(db, objectId);
 			if (

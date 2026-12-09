@@ -72,6 +72,7 @@ import { bytesToHex, OpfsSqliteError, type SqliteSyncDb } from "./engine.js";
 import {
 	acquireOpfsRoomSession,
 	OPFS_ROOM_TABLES,
+	type OpfsRetirementTransaction,
 	type OpfsRoomDatabaseSession,
 } from "./room-database.js";
 
@@ -644,18 +645,44 @@ export async function acquireOpfsSigningRetirementObservation(
 	session: OpfsRoomDatabaseSession,
 	incarnation: string,
 	input: Readonly<{ objectId: string }>,
-	allowAbsent = false
+	allowAbsent = false,
+	tx?: OpfsRetirementTransaction,
+	store?: unknown
 ): Promise<SigningRetirementObservation> {
 	const objectId = input.objectId;
-	const reservation = await session.acquireNativeReadReservation("signing", { objectId });
+	const storeEntry = store !== undefined && typeof store === "object" && store !== null ? signingSessions.get(store) : undefined;
+	const isStoreClosed = (): boolean => storeEntry !== undefined && storeEntry.isClosed();
+	if (isStoreClosed()) throw new Error("STORE_CLOSED");
+
 	let image: OpfsSigningImage;
-	try {
-		image = loadCachedOpfsSigningImage(session, objectId, incarnation, allowAbsent);
-		await reservation.check();
-	} catch (error) {
-		await reservation.release().catch(() => undefined);
-		throw error;
+	let pinnedEpoch: number | undefined;
+	let reservation: Readonly<{ check(): Promise<void>; release(): Promise<void> }>;
+	if (tx !== undefined) {
+		image = await tx.runRead((db) => loadOpfsSigningImage(db, objectId, incarnation, allowAbsent));
+		pinnedEpoch = tx.captureTxEpoch();
+		reservation = Object.freeze({
+			check: async (): Promise<void> => {
+				if (isStoreClosed() || !tx.isTxEpochCurrent(pinnedEpoch!)) {
+					throw new Error("NATIVE_READ_RESERVATION_STALE");
+				}
+			},
+			release: async (): Promise<void> => undefined,
+		});
+	} else {
+		const rawReservation = await session.acquireNativeReadReservation("signing", { objectId });
+		try {
+			image = loadCachedOpfsSigningImage(session, objectId, incarnation, allowAbsent);
+			await rawReservation.check();
+		} catch (error) {
+			await rawReservation.release().catch(() => undefined);
+			throw error;
+		}
+		reservation = rawReservation;
 	}
+	const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
+		tx !== undefined ? tx.runWrite(["signing"], fn) : session.runWrite(["signing"], fn);
+	const runReadSync = <T>(fn: (db: SqliteSyncDb) => T): T =>
+		tx !== undefined ? tx.runReadSync(fn) : session.runReadSync(fn);
 	let live = true;
 	let used = false;
 	let releaseTask: Promise<void> | undefined;
@@ -672,8 +699,11 @@ export async function acquireOpfsSigningRetirementObservation(
 		if (!live || used) return Object.freeze({ ok: false as const, reason: "READ_RELEASED" });
 		used = true;
 		await release();
-		if (session.closed) return Object.freeze({ ok: false as const, reason: "STORE_CLOSED" });
-		return session.runWrite(["signing"], (db) => {
+		if (session.closed || isStoreClosed()) return Object.freeze({ ok: false as const, reason: "STORE_CLOSED" });
+		if (tx !== undefined && !tx.isTxEpochCurrent(pinnedEpoch!)) {
+			return Object.freeze({ ok: false as const, reason: "STALE_RETIREMENT_CONTROL" });
+		}
+		return runWrite((db) => {
 			const actual = loadOpfsSigningImage(db, objectId, incarnation, allowAbsent);
 			try {
 				if (actual.digest !== image.digest) {
@@ -708,8 +738,11 @@ export async function acquireOpfsSigningRetirementObservation(
 		if (!live || used) return Object.freeze({ ok: false as const, reason: "READ_RELEASED" });
 		used = true;
 		await release();
-		if (session.closed) return Object.freeze({ ok: false as const, reason: "STORE_CLOSED" });
-		return session.runWrite(["signing"], (db) => {
+		if (session.closed || isStoreClosed()) return Object.freeze({ ok: false as const, reason: "STORE_CLOSED" });
+		if (tx !== undefined && !tx.isTxEpochCurrent(pinnedEpoch!)) {
+			return Object.freeze({ ok: false as const, reason: "STALE_RETIREMENT_CONTROL" });
+		}
+		return runWrite((db) => {
 			const actual = loadOpfsSigningImage(db, objectId, incarnation, allowAbsent);
 			try {
 				if (actual.digest !== image.digest) {
@@ -783,7 +816,7 @@ export async function acquireOpfsSigningRetirementObservation(
 			if (this !== observation) throw new TypeError("FOREIGN_SIGNING_OBSERVATION");
 			if (!live || used) return Object.freeze({ ok: false as const, reason: "READ_RELEASED" });
 			await reservation.check();
-			const res = session.runReadSync((db) => checkOpfsSigningScopeInTx(db, objectId, incarnation, scopeInput));
+			const res = runReadSync((db) => checkOpfsSigningScopeInTx(db, objectId, incarnation, scopeInput));
 			await reservation.check();
 			return res;
 		},

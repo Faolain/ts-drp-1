@@ -293,6 +293,14 @@ export interface OpfsExclusiveWriteTx {
 	rollback(): void;
 }
 
+export interface OpfsRetirementTransaction {
+	readonly runRead: <T>(fn: (db: SqliteSyncDb) => T) => Promise<T>;
+	readonly runReadSync: <T>(fn: (db: SqliteSyncDb) => T) => T;
+	readonly runWrite: <T>(owners: readonly OpfsRoomOwner[], fn: (db: SqliteSyncDb) => T) => Promise<T>;
+	readonly captureTxEpoch: () => number;
+	readonly isTxEpochCurrent: (epoch: number) => boolean;
+}
+
 export class OpfsRoomDatabaseSession {
 	readonly databaseName: string;
 	readonly db: SqliteSyncDb;

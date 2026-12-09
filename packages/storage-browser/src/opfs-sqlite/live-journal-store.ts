@@ -83,11 +83,22 @@ import { randomHex, type SqliteSyncDb, type SqlRow } from "./engine.js";
 import {
 	acquireOpfsRoomSession,
 	OPFS_ROOM_TABLES,
+	type OpfsRetirementTransaction,
 	type OpfsRoomDatabaseSession,
 	registerOpfsJournalCoordinatorParticipant,
 } from "./room-database.js";
 
-const journalSessions = new WeakMap<object, Readonly<{ session: OpfsRoomDatabaseSession; isClosed(): boolean }>>();
+const journalSessions = new WeakMap<
+	object,
+	Readonly<{
+		session: OpfsRoomDatabaseSession;
+		isClosed(): boolean;
+		acquireRetirementInTx(
+			rawInput: Readonly<{ objectId: string }>,
+			tx: OpfsRetirementTransaction
+		): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>>;
+	}>
+>();
 
 export function resolveOpfsRoomJournalSession(
 	store: unknown,
@@ -97,6 +108,21 @@ export function resolveOpfsRoomJournalSession(
 	const entry = journalSessions.get(store);
 	if (entry === undefined || entry.isClosed() || entry.session.databaseName !== databaseName) return undefined;
 	return entry.session;
+}
+
+export async function acquireOpfsRoomJournalRetirement(
+	store: unknown,
+	databaseName: string,
+	rawInput: Readonly<{ objectId: string }>,
+	tx: OpfsRetirementTransaction
+): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> {
+	if (store === null || typeof store !== "object") throw new TypeError("RETENTION_FOREIGN_OWNER");
+	const entry = journalSessions.get(store);
+	if (entry === undefined || entry.session.databaseName !== databaseName) {
+		throw new TypeError("RETENTION_FOREIGN_OWNER");
+	}
+	if (entry.isClosed()) return Object.freeze({ ok: false as const, kind: "store-closed" as const });
+	return entry.acquireRetirementInTx(rawInput, tx);
 }
 
 const SCOPE_SELECT_COLS =
@@ -1231,8 +1257,9 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 	});
 	Object.freeze(readRetirementImage);
 
-	const acquireRetirementControl = async (
-		rawInput: Readonly<{ objectId: string }>
+	const acquireRetirementControlWithTx = async (
+		rawInput: Readonly<{ objectId: string }>,
+		tx?: OpfsRetirementTransaction
 	): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> => {
 		const blocked = unavailable();
 		if (blocked !== undefined) return blocked;
@@ -1243,7 +1270,9 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			return Object.freeze({ ok: false, kind: "malformed-input" });
 		}
 		const t = OPFS_ROOM_TABLES.journal;
-		const loaded = await session.runWrite(["journal"], (db) => {
+		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
+			tx !== undefined ? tx.runWrite(["journal"], fn) : session.runWrite(["journal"], fn);
+		const loaded = await runWrite((db) => {
 			let rec = readOpfsJournalRetirementControlRecord(db, objectId);
 			if (rec === null) {
 				const born = captureJournalRetirementControl({
@@ -1266,6 +1295,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			const image = captureOpfsJournalRetirementImage(db, objectId, frames);
 			return Object.freeze({ control: rec.control, bytes: rec.bytes, image, frames });
 		});
+		const pinnedEpoch = tx?.captureTxEpoch();
 
 		let currentControlBytes = loaded.bytes;
 		const drainSource = reconstructJournalRetirementDrainSource(
@@ -1283,7 +1313,10 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				async (next, deletions, nextCarriers) => {
 					const b = unavailable();
 					if (b !== undefined) return b;
-					return session.runWrite(["journal"], (db) => {
+					if (tx !== undefined && !tx.isTxEpochCurrent(pinnedEpoch!)) {
+						return Object.freeze({ ok: false as const, kind: "retirement-stale" as const });
+					}
+					return runWrite((db) => {
 						const live = readOpfsJournalRetirementControlRecord(db, objectId);
 						if (live === null || !sameControlBytes(live.bytes, currentControlBytes)) {
 							return Object.freeze({ ok: false as const, kind: "retirement-stale" as const });
@@ -1324,6 +1357,10 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			),
 		});
 	};
+	const acquireRetirementControl = (
+		rawInput: Readonly<{ objectId: string }>
+	): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> =>
+		acquireRetirementControlWithTx(rawInput);
 
 	const storeObj: DurableLiveJournalStore & NativeReadReservationPort = Object.freeze({
 		installGenesis: (input: InstallLiveJournalGenesisInput) => installScope("install", input),
@@ -1349,7 +1386,14 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		},
 	});
 
-	journalSessions.set(storeObj, Object.freeze({ session, isClosed: () => closed }));
+	journalSessions.set(
+		storeObj,
+		Object.freeze({
+			session,
+			isClosed: () => closed,
+			acquireRetirementInTx: (rawInput, tx) => acquireRetirementControlWithTx(rawInput, tx),
+		})
+	);
 
 	registerOpfsJournalCoordinatorParticipant(storeObj, {
 		session,

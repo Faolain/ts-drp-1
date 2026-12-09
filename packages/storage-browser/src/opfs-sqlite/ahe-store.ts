@@ -125,6 +125,7 @@ import { bytesToHex, randomHex, type SqliteSyncDb, type SqlRow } from "./engine.
 import {
 	acquireOpfsRoomSession,
 	OPFS_ROOM_TABLES,
+	type OpfsRetirementTransaction,
 	type OpfsRoomDatabaseSession,
 } from "./room-database.js";
 
@@ -144,7 +145,17 @@ const RETENTION_IMAGE_LIMITS = Object.freeze({
 const RETENTION_IMAGE_DOMAIN = "ts-drp-storage/retirement-image/v1";
 const RETENTION_INCARNATION_DOMAIN = "ts-drp/closed-snapshot-incarnation/v1";
 
-const aheSessions = new WeakMap<object, Readonly<{ session: OpfsRoomDatabaseSession; isClosed(): boolean }>>();
+const aheSessions = new WeakMap<
+	object,
+	Readonly<{
+		session: OpfsRoomDatabaseSession;
+		isClosed(): boolean;
+		acquireRetirementInTx(
+			objectId: StorageObjectId,
+			tx: OpfsRetirementTransaction
+		): Promise<StoreResult<AheRetirementControlRead>>;
+	}>
+>();
 
 export function resolveOpfsRoomAheSession(
 	store: unknown,
@@ -154,6 +165,21 @@ export function resolveOpfsRoomAheSession(
 	const entry = aheSessions.get(store);
 	if (entry === undefined || entry.isClosed() || entry.session.databaseName !== databaseName) return undefined;
 	return entry.session;
+}
+
+export async function acquireOpfsRoomAheRetirement(
+	store: unknown,
+	databaseName: string,
+	objectId: StorageObjectId,
+	tx: OpfsRetirementTransaction
+): Promise<StoreResult<AheRetirementControlRead>> {
+	if (store === null || typeof store !== "object") throw new TypeError("RETENTION_FOREIGN_OWNER");
+	const entry = aheSessions.get(store);
+	if (entry === undefined || entry.session.databaseName !== databaseName) {
+		throw new TypeError("RETENTION_FOREIGN_OWNER");
+	}
+	if (entry.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
+	return entry.acquireRetirementInTx(objectId, tx);
 }
 
 function dbBytes(value: unknown): Uint8Array {
@@ -1508,13 +1534,20 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		expectedHeadFp: string,
 		expectedImageDigest: string,
 		next: AheRetirementControl,
-		mutation?: AheRetirementNativeMutation
+		mutation?: AheRetirementNativeMutation,
+		tx?: OpfsRetirementTransaction,
+		pinnedEpoch?: number
 	): Promise<StoreResult<AheRetirementControl>> => {
 		if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
 		if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+		if (tx !== undefined && !tx.isTxEpochCurrent(pinnedEpoch!)) {
+			return { ok: false, reason: "READ_STALE_ROLE_VIEW" };
+		}
 		const refusalSentinel = Symbol("opfs-ahe-retirement-refusal");
+		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
+			tx !== undefined ? tx.runWrite(["ahe"], fn) : session.runWrite(["ahe"], fn);
 		try {
-			return await session.runWrite(["ahe"], (db): StoreResult<AheRetirementControl> => {
+			return await runWrite((db): StoreResult<AheRetirementControl> => {
 				const rec = readOpfsAheRetirementControlRecord(db, objectId);
 				const head = readHeadForRetirementInTx(db, objectId);
 				if (
@@ -1590,13 +1623,18 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 	};
 
-	const acquireRetirementControl = async (objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> => {
+	const acquireRetirementControlWithTx = async (
+		objectId: StorageObjectId,
+		tx?: OpfsRetirementTransaction
+	): Promise<StoreResult<AheRetirementControlRead>> => {
 		const parsed = parseStorageObjectId(objectId);
 		if (!parsed.ok) return { ok: false, reason: "INVALID_ARGUMENT" };
 		if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
 		if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
+			tx !== undefined ? tx.runWrite(["ahe"], fn) : session.runWrite(["ahe"], fn);
 		try {
-			const loaded = await session.runWrite(["ahe"], (db) => {
+			const loaded = await runWrite((db) => {
 				let rec = readOpfsAheRetirementControlRecord(db, parsed.value);
 				let birth = false;
 				if (rec === null) {
@@ -1624,6 +1662,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				}
 				return { control: rec.control, bytes: rec.bytes, head, imageDigest: admitted.value.imageDigest };
 			});
+			const pinnedEpoch = tx?.captureTxEpoch();
 			return {
 				ok: true,
 				value: createAheRetirementControlRead(
@@ -1637,7 +1676,9 @@ export async function createOpfsBrowserRoomAheDurableStore(
 							headFingerprint(loaded.head),
 							loaded.imageDigest,
 							next,
-							mutation
+							mutation,
+							tx,
+							pinnedEpoch
 						),
 					storeObj
 				),
@@ -1654,6 +1695,8 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
 		}
 	};
+	const acquireRetirementControl = (objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> =>
+		acquireRetirementControlWithTx(objectId);
 
 	const aheRetirementImageCache = new Map<
 		string,
@@ -1898,7 +1941,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			try {
 				const res = readCachedAheRetirementImage(parsed.value);
 				if (!res.ok) return res;
-				if (res.value.control === null) return { ok: false as const, reason: "RETIREMENT_CONTROL_ABSENT" as never };
+				if (res.value.control === null) return { ok: false as const, reason: "INVALID_ARGUMENT" as const };
 				return {
 					ok: true as const,
 					value: Object.freeze({
@@ -1959,6 +2002,13 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		},
 	});
 
-	aheSessions.set(storeObj, Object.freeze({ session, isClosed: () => closed }));
+	aheSessions.set(
+		storeObj,
+		Object.freeze({
+			session,
+			isClosed: () => closed,
+			acquireRetirementInTx: (objectId, tx) => acquireRetirementControlWithTx(objectId, tx),
+		})
+	);
 	return storeObj;
 }

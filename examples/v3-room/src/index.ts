@@ -467,12 +467,12 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 	const selected = await withRoomBackendSelectionLock(lockNames, async () => {
 		const issuanceName =
 			typeof input.issuanceDatabaseName === "string" &&
-			normalizeOpfsRoomDatabaseName(input.issuanceDatabaseName) !== normalizeOpfsRoomDatabaseName(input.databaseName)
+			input.issuanceDatabaseName.length > 0 &&
+			input.issuanceDatabaseName !== input.databaseName
 				? input.issuanceDatabaseName
 				: undefined;
 		const ownIdb = await existingRoomLayout({
 			databaseName: input.databaseName,
-			issuanceDatabaseName: input.issuanceDatabaseName,
 		});
 		const sourceIdb =
 			input.rebaseSourceStorage?.databaseName === undefined
@@ -522,7 +522,7 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 		if (ownIdb === "six-database") {
 			if (issuanceName !== undefined && issuanceIdb === "new" && typeof globalThis.indexedDB !== "undefined") {
 				const issuanceMarker = await createBrowserDurableIssuanceStore({
-					databaseName: `${issuanceName}${SIX_DATABASE_ISSUANCE_SUFFIX}`,
+					primaryDatabaseName: issuanceName,
 				});
 				await issuanceMarker.close();
 			}
@@ -538,7 +538,7 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 				await markerStore.close();
 				if (issuanceName !== undefined && issuanceIdb === "new") {
 					const issuanceMarker = await createBrowserDurableIssuanceStore({
-						databaseName: `${issuanceName}${SIX_DATABASE_ISSUANCE_SUFFIX}`,
+						primaryDatabaseName: issuanceName,
 					});
 					await issuanceMarker.close();
 				}
