@@ -1115,10 +1115,11 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 						const journalInput = input.prepareJournal(prepared.publicCommit);
 						if (journalInput === undefined) {
 							// Keep issuance and journal preparation atomic: when journal preparation declines
-							// the signed vertex, leave the durable pending_unsigned intent intact without
-							// committing an issuance-only record.
+							// the signed vertex, leave the durable pending_unsigned intent intact and return
+							// an explicit uncommitted refusal rather than claiming a durable commit.
 							return Object.freeze({
-								commit: prepared.publicCommit,
+								committed: false as const,
+								candidateCommit: prepared.publicCommit,
 								flushedPublishedMarks: 0,
 							});
 						}
@@ -1152,6 +1153,7 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 														: new Uint8Array(journalInput.expectedNativeImage.controlBytes),
 											}),
 										}),
+								...(journalInput.includeNativeImage === true ? { includeNativeImage: true } : {}),
 							});
 						const capturedRow = capturedJournalInput.rows[0];
 						if (
@@ -1184,6 +1186,7 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 							});
 							const appended = journal.appendInTx(db, capturedJournalInput);
 							return Object.freeze({
+								committed: true as const,
 								commit: issued.commits[0],
 								journalRows: appended.journalRows,
 								...(appended.journalNativeImage === undefined

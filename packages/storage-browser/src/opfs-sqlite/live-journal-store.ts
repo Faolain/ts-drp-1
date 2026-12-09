@@ -1686,6 +1686,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				...(captured.value.expectedNativeImage === undefined
 					? {}
 					: { expectedNativeImage: captured.value.expectedNativeImage }),
+				...(input.includeNativeImage === true ? { includeNativeImage: true } : {}),
 			});
 			if (!res.ok) throw new Error(`LIVE_JOURNAL_APPEND_FAILED:${res.kind}`);
 			return Object.freeze({

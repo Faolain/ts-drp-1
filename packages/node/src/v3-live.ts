@@ -19249,15 +19249,21 @@ interface LiveNodeRoomSingleCommitCoordinator {
 			readonly expectedCreatorRoomCurrencyDigest?: () => string | undefined;
 		}>
 	): Promise<
-		Readonly<{
-			readonly commit: DurableIssueCommit;
-			readonly journalRows?: readonly Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>[];
-			readonly journalNativeImage?: Readonly<{
-				readonly imageDigest: string;
-				readonly controlBytes: Uint8Array | null;
-			}>;
-			readonly flushedPublishedMarks: number;
-		}>
+		| Readonly<{
+				readonly committed: true;
+				readonly commit: DurableIssueCommit;
+				readonly journalRows: readonly Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>[];
+				readonly journalNativeImage?: Readonly<{
+					readonly imageDigest: string;
+					readonly controlBytes: Uint8Array | null;
+				}>;
+				readonly flushedPublishedMarks: number;
+		  }>
+		| Readonly<{
+				readonly committed: false;
+				readonly candidateCommit: DurableIssueCommit;
+				readonly flushedPublishedMarks: number;
+		  }>
 	>;
 	captureCreatorRoomCurrencyDigest?(objectId: string): Promise<string>;
 	bufferOutboxPublishedMark(input: DurableOutboxPublicationTransitionInput): void;
@@ -20787,12 +20793,13 @@ async function issueOneVertex(
 					);
 					registration.writeBehindBlockCursor = undefined;
 					registration.writeBehindBlockEnd = undefined;
-					if (atomic.journalRows !== undefined) {
-						atomicJournalResult = ObjectFreeze({
-							journalRows: atomic.journalRows,
-							...(atomic.journalNativeImage === undefined ? {} : { journalNativeImage: atomic.journalNativeImage }),
-						});
+					if (!atomic.committed) {
+						return protocolCommit(atomic.candidateCommit);
 					}
+					atomicJournalResult = ObjectFreeze({
+						journalRows: atomic.journalRows,
+						...(atomic.journalNativeImage === undefined ? {} : { journalNativeImage: atomic.journalNativeImage }),
+					});
 					return protocolCommit(atomic.commit);
 				}
 				const committed = await moveTraced(
