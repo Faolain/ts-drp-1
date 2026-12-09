@@ -2352,18 +2352,20 @@ function rebaseMarkBoundaryAnchor(
 					(baseCandidate === null ||
 						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate] as const)) < 0);
 				if (useActive && activeCandidate !== null) {
-					// Narrow only if a compacted base character sits strictly before `activeCandidate`;
-					// otherwise keep `"start"` so subsequent offline insertions before `activeCandidate` remain suppressed.
-					if (baseLen > 0 && compareItemOrderInState(targetState, Object.freeze(["", 0] as const), activeCandidate) < 0) {
+					// Narrow using the immutable base gap boundary only when compacted base sits strictly before `activeCandidate`;
+					// anchoring `after ["", gapK - 1]` excludes preceding base text while keeping boundary suppression across `activeCandidate`'s gap!
+					const gapK = getActiveBaseGap(targetState, activeCandidate, fallbackPos);
+					if (gapK > 0) {
 						return {
 							resolved: true,
 							mappedPos: null,
-							anchor: Object.freeze({ side: "before" as const, itemId: activeCandidate }),
+							anchor: Object.freeze({ side: "after" as const, itemId: Object.freeze(["", gapK - 1] as const) }),
 						};
 					}
 				} else if (baseCandidate !== null && baseCandidate > 0) {
 					const pos = alignOffsetToCodePointBoundary(baseText, baseCandidate);
-					return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, expand) };
+					// Anchor `after ["", pos - 1]` so unrelated preceding base text stays untouched while insertions into the gap before `pos` stay suppressed!
+					return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, "before") };
 				}
 			}
 			if (isRemove && rawAnchor.side === "end") {
@@ -2374,21 +2376,20 @@ function rebaseMarkBoundaryAnchor(
 					(baseCandidate === null ||
 						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate - 1] as const)) > 0);
 				if (useActive && activeCandidate !== null) {
-					// Narrow only if a compacted base character sits strictly after `activeCandidate`;
-					// otherwise keep `"end"` so dependent offline insertions after `activeCandidate` remain unformatted!
-					if (
-						baseLen > 0 &&
-						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseLen - 1] as const)) < 0
-					) {
+					// Narrow using the immutable base gap boundary only when compacted base sits strictly after `activeCandidate`;
+					// anchoring `before ["", gapK]` excludes trailing base text while keeping boundary suppression across `activeCandidate`'s gap!
+					const gapK = getActiveBaseGap(targetState, activeCandidate, fallbackPos);
+					if (gapK < baseLen) {
 						return {
 							resolved: true,
 							mappedPos: null,
-							anchor: Object.freeze({ side: "after" as const, itemId: activeCandidate }),
+							anchor: Object.freeze({ side: "before" as const, itemId: Object.freeze(["", gapK] as const) }),
 						};
 					}
 				} else if (baseCandidate !== null && baseCandidate < baseLen) {
 					const pos = alignRangeEndToCodePointBoundary(baseText, 0, baseCandidate);
-					return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
+					// Anchor `before ["", pos]` so unrelated trailing base text stays untouched while offline insertions after `pos - 1` (e.g. after deleting suffix `b`) stay suppressed!
+					return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, "after") };
 				}
 			}
 		} else {

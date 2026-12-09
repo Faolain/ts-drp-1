@@ -2655,5 +2655,25 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		});
 		p37Cm.applyRemoteState(p37AuthHello);
 		expect(p37CmSel).toEqual({ anchor: 2, head: 2 });
+
+		// 122 (Pass-38 P1): End-boundary `removeMark` after deleting suffix `b` preserves suppression for offline insertion `X` across compaction (`ab` -> bold -> del `b` -> removeBold `a` -> insert `X` => unformatted `aX`)!
+		const p38Ab = createRichTextState("ab");
+		const p38BoldAb = buildAddMarkOp(p38Ab, authorB, 0, 0, 2, "bold");
+		let p38Off = applyRichTextOperation(p38Ab, p38BoldAb);
+		const p38DelB = buildDeleteOp(p38Off, authorB, 1, 1, 2);
+		p38Off = applyRichTextOperation(p38Off, p38DelB);
+		const p38RemA = buildRemoveMarkOp(p38Off, authorB, 2, 0, 1, "bold");
+		p38Off = applyRichTextOperation(p38Off, p38RemA);
+		const p38InsX = buildInsertOp(p38Off, authorB, 3, 1, "X");
+		p38Off = applyRichTextOperation(p38Off, p38InsX);
+		expect(getRichTextVisibleText(p38Off)).toBe("aX");
+		expect(resolveRichTextMarks(p38Off)).toEqual([]);
+		let p38Replayed = compactRichTextEpoch(p38Ab);
+		p38Replayed = applyRichTextOperation(p38Replayed, p38BoldAb);
+		p38Replayed = applyRichTextOperation(p38Replayed, p38DelB);
+		p38Replayed = applyRichTextOperation(p38Replayed, p38RemA);
+		p38Replayed = applyRichTextOperation(p38Replayed, p38InsX);
+		expect(getRichTextVisibleText(p38Replayed)).toBe("aX");
+		expect(resolveRichTextMarks(p38Replayed)).toEqual([]);
 	}, 30_000);
 });
