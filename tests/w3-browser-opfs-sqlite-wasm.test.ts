@@ -1508,6 +1508,62 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(mock.commitCount).toBe(1);
 			expect((await issuance.readLineage(atomicScope3)).next).toBe(0);
 			expect(await issuance.readIssued(atomicScope3, 0)).toBeNull();
+
+			// 7. Closing issuance store while a native signing callback is stalled AND buffered published
+			// marks exist MUST release signing reservations before flushing (no shutdown deadlock!).
+			const closeScope = { objectId: scopeA.objectId, author: "author-close-sign" };
+			const closeCommit = await issuance.transactIssue(closeScope, async (seq) => buildForScope(closeScope, seq, "C0"));
+			coordinator.bufferOutboxPublishedMark(
+				{
+					scope: closeScope,
+					authorSequence: closeCommit.authorSequence,
+					digest: new Uint8Array(closeCommit.envelope.digest),
+				},
+				true
+			);
+			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
+			const nextBuilt = buildForScope(closeScope, 1, "C1");
+			let enteredSign!: () => void;
+			const enteredSignP = new Promise<void>((resolve) => {
+				enteredSign = resolve;
+			});
+			let releaseStalledSign!: () => void;
+			const stalledSignP = new Promise<void>((resolve) => {
+				releaseStalledSign = resolve;
+			});
+			const stalledIssueP = issuance
+				.transactIssue(closeScope, async (_seq, nativeSign) => {
+					const sig = nativeSign
+						? await nativeSign(nextBuilt.envelope.canonicalPreimageBytes, async () => {
+								enteredSign();
+								await stalledSignP;
+								return nextBuilt.envelope.signature;
+							})
+						: nextBuilt.envelope.signature;
+					return {
+						...nextBuilt,
+						envelope: { ...nextBuilt.envelope, signature: sig },
+						issuedRecord: { ...nextBuilt.issuedRecord, envelope: { ...nextBuilt.envelope, signature: sig } },
+						outboxEntry: { ...nextBuilt.outboxEntry, envelope: { ...nextBuilt.envelope, signature: sig } },
+					};
+				})
+				.catch((error: unknown) => error);
+			await enteredSignP;
+			// Close MUST resolve promptly without waiting for stalledSignP, AND flush closeCommit!
+			const closeRace = await Promise.race([
+				issuance.close().then(() => "closed" as const),
+				new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 1500)),
+			]);
+			expect(closeRace).toBe("closed");
+			const persistedClose = session.runReadSync((db) =>
+				db
+					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.get(closeScope.objectId, closeScope.author, closeCommit.authorSequence)
+			);
+			expect(persistedClose?.publish_state).toBe("published");
+			releaseStalledSign();
+			const stalledResult = await stalledIssueP;
+			expect(stalledResult).toBeInstanceOf(Error);
 		} finally {
 			await ahe.close();
 			await journal.close();

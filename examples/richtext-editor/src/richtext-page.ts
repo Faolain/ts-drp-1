@@ -357,9 +357,24 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 	};
 
 	const enqueueAnchoredSteps = (steps: readonly ProseMirrorStepLike[]): void => {
-		if (!currentSnap.ready || steps.length === 0) return;
-		const converted = prosemirrorStepsToRichTextOps(optimisticState, currentSnap.localAuthor, optimisticSeq, steps);
-		if (converted.ops.length === 0) return;
+		if (steps.length === 0) return;
+		if (!currentSnap.ready) {
+			renderEditorView();
+			return;
+		}
+		let converted: ReturnType<typeof prosemirrorStepsToRichTextOps>;
+		try {
+			converted = prosemirrorStepsToRichTextOps(optimisticState, currentSnap.localAuthor, optimisticSeq, steps);
+		} catch (error) {
+			syncOptimisticState(currentSnap);
+			renderEditorView();
+			setStatus(`Edit rejected: ${error instanceof Error ? error.message : String(error)}`, true);
+			return;
+		}
+		if (converted.ops.length === 0) {
+			renderEditorView();
+			return;
+		}
 		optimisticState = converted.nextState;
 		optimisticSeq = converted.nextSeq;
 		void enqueueEdit({ kind: "precomputedOps", ops: converted.ops });

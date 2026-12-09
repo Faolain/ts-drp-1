@@ -410,18 +410,34 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		preInputRange = readDomSelection();
 	};
 
+	let pendingLocalSelection: Readonly<{
+		readonly expectedText: string;
+		readonly selection: LocalSelectionRange;
+		readonly fallbackSelection: LocalSelectionRange;
+	}> | null = null;
+
 	const handleInput = (): void => {
 		if (rendering) return;
 		const domText = readPlainTextFromEditor(editorEl);
 		const postSelection = readDomSelection();
-		const step = computeMinimalReplaceStep(lastRenderedText, domText, preInputRange ?? lastSelection, postSelection);
+		const prevSelection = preInputRange ?? lastSelection;
+		const step = computeMinimalReplaceStep(lastRenderedText, domText, prevSelection, postSelection);
 		preInputRange = null;
 		lastSelection = postSelection;
-		onSelectionChange(lastSelection);
 		if (step !== null) {
 			lastRenderedText = domText;
-			onLocalSteps([step]);
+			pendingLocalSelection = {
+				expectedText: domText,
+				selection: postSelection,
+				fallbackSelection: prevSelection,
+			};
+			try {
+				onLocalSteps([step]);
+			} finally {
+				pendingLocalSelection = null;
+			}
 		}
+		onSelectionChange(lastSelection);
 	};
 
 	const handleSelection = (): void => {
@@ -432,8 +448,6 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			onSelectionChange(next);
 		}
 	};
-
-	let pendingDirectSelection: LocalSelectionRange | null = null;
 
 	const handleKeyDown = (event: KeyboardEvent): void => {
 		if (event.key === "Enter") {
@@ -446,9 +460,18 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 				text: "\n",
 			});
 			const nextPos = sel.start + 1;
-			pendingDirectSelection = { anchor: nextPos, head: nextPos, start: nextPos, end: nextPos };
-			lastSelection = pendingDirectSelection;
-			onLocalSteps([step]);
+			const nextSelection: LocalSelectionRange = { anchor: nextPos, head: nextPos, start: nextPos, end: nextPos };
+			pendingLocalSelection = {
+				expectedText: `${lastRenderedText.slice(0, sel.start)}\n${lastRenderedText.slice(sel.end)}`,
+				selection: nextSelection,
+				fallbackSelection: sel,
+			};
+			lastSelection = nextSelection;
+			try {
+				onLocalSteps([step]);
+			} finally {
+				pendingLocalSelection = null;
+			}
 			onSelectionChange(lastSelection);
 		}
 	};
@@ -464,13 +487,23 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			const marksJson = JSON.stringify(marks);
 			if (visibleText === lastRenderedText && marksJson === lastRenderedMarksJson && lastState !== null) {
 				lastState = state;
+				pendingLocalSelection = null;
 				paintRemoteCursors();
 				return;
 			}
 			let resolved: Readonly<{ anchor: number; head: number }>;
-			if (pendingDirectSelection !== null) {
-				resolved = pendingDirectSelection;
-				pendingDirectSelection = null;
+			if (pendingLocalSelection !== null) {
+				const pending = pendingLocalSelection;
+				pendingLocalSelection = null;
+				if (visibleText === pending.expectedText) {
+					resolved = pending.selection;
+				} else {
+					const relCursor =
+						lastState !== null
+							? captureRelativeCursor(lastState, pending.fallbackSelection.anchor, pending.fallbackSelection.head)
+							: null;
+					resolved = relCursor !== null ? resolveRelativeCursor(state, relCursor) : pending.fallbackSelection;
+				}
 			} else {
 				const relCursor =
 					lastState !== null ? captureRelativeCursor(lastState, lastSelection.anchor, lastSelection.head) : null;

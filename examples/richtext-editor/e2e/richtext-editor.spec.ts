@@ -257,6 +257,39 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 		expect(postMember.visibleText).toBe(expectedText);
 		expect(postCreator.marks).toEqual(postMember.marks);
 
+		// Regression 1: typing multiple characters inside a Bold span MUST preserve post-edit caret
+		// across mark-expansion re-renders (no +1 caret shift!).
+		await creatorPage.locator('[data-testid="editor-surface"]').click();
+		await creatorPage.evaluate(() => window.__richtextDebug?.setCursor(2, 2));
+		await creatorPage.keyboard.type("XY");
+		const expectedAfterBoldType = "HeXYllo DRP rich-text! zero-tombstones";
+		await expect
+			.poll(async () => (await readSnapshot(creatorPage, true)).visibleText, { timeout: 20_000 })
+			.toBe(expectedAfterBoldType);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 20_000 })
+			.toBe(expectedAfterBoldType);
+
+		// Regression 2: an oversized paste (> 65,536 chars) that fails synchronous step conversion
+		// MUST be caught cleanly (0 console/page errors) and restore the authoritative editor DOM!
+		const domAfterRejectedPaste = await creatorPage.evaluate(() => {
+			const editor = document.querySelector('[data-testid="editor-surface"]') as HTMLElement | null;
+			if (editor === null) throw new Error("editor surface missing");
+			const huge = "Z".repeat(70_000);
+			editor.appendChild(document.createTextNode(huge));
+			editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: huge }));
+			return editor.textContent ?? "";
+		});
+		expect(domAfterRejectedPaste).toBe(expectedAfterBoldType);
+		await creatorPage.keyboard.type("!");
+		const expectedAfterPasteRecovery = "HeXY!llo DRP rich-text! zero-tombstones";
+		await expect
+			.poll(async () => (await readSnapshot(creatorPage, true)).visibleText, { timeout: 20_000 })
+			.toBe(expectedAfterPasteRecovery);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 20_000 })
+			.toBe(expectedAfterPasteRecovery);
+
 		console.log(
 			JSON.stringify({
 				scenario: "richtext-e2e-test1-sync-cursors-compaction",

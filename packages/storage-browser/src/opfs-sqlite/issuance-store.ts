@@ -1448,6 +1448,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 ): Promise<DurableIssuanceStore & NativeReadReservationPort> {
 	const session = await acquireOpfsRoomSession(options.databaseName);
 	let closed = false;
+	let closing = false;
 	const activeBlocks = new Map<string, ActiveInMemoryBlock>();
 	const issuedRowCache = getSessionIssuedRowCache(session.db);
 	let readIssuedCacheRev = -1;
@@ -1632,6 +1633,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	const scheduleIdlePublishFlush = (delayMs = nextIdleFlushDelayMs()): void => {
 		if (
 			closed ||
+			closing ||
 			session.closed ||
 			!idlePublishTimerEligible ||
 			idlePublishFlushPaused > 0 ||
@@ -1757,7 +1759,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	};
 
 	const assertOpen = (): void => {
-		if (closed || session.closed) {
+		if (closed || closing || session.closed) {
 			throw failure("ISSUANCE_STORE_CLOSED", "OPFS issuance store is closed");
 		}
 	};
@@ -4049,8 +4051,17 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		},
 		close: async () => {
 			if (closePromise !== undefined) return closePromise;
+			closing = true;
 			closePromise = (async () => {
+				if (idlePublishFlushTimer !== undefined) {
+					clearTimeout(idlePublishFlushTimer);
+					idlePublishFlushTimer = undefined;
+				}
 				await readReservations.releaseAll();
+				for (const release of [...signReleases]) {
+					await release().catch(() => undefined);
+				}
+				signReleases.clear();
 				try {
 					await flushPendingPublishedMarks();
 				} catch {
