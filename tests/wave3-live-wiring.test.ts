@@ -1109,13 +1109,13 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				});
 				expect(installed.ok).toBe(true);
 				expect(
-					await journalStore.readiness({ objectId: material.objectId, epoch: 0, anchorDigest: wrongAnchor })
+					await journalStore.readiness({ scope: { objectId: material.objectId, epoch: 0, anchorDigest: wrongAnchor } })
 				).toEqual({
 					ok: false,
 					kind: "wrong-scope",
 				});
 				expect(
-					await journalStore.readiness({ objectId: material.objectId, epoch: 1, anchorDigest: wrongAnchor })
+					await journalStore.readiness({ scope: { objectId: material.objectId, epoch: 1, anchorDigest: wrongAnchor } })
 				).toEqual({
 					ok: true,
 					ready: false,
