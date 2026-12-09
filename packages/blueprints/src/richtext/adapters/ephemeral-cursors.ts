@@ -397,9 +397,21 @@ export function captureRelativeCursor(
 	});
 }
 
+function hasRelativeAnchorInState(state: RichTextState, anchor: PeritextAnchor): boolean {
+	if (anchor.side === "start" || anchor.side === "end" || anchor.itemId === null) return true;
+	const [author, seq] = anchor.itemId;
+	if (author === "") return seq >= 0 && seq < state.base.text.length;
+	for (let i = 0; i < state.runs.length; i += 1) {
+		const run = state.runs[i]!;
+		if (run.id[0] === author && seq >= run.id[1] && seq < run.id[1] + run.len) return true;
+	}
+	return false;
+}
+
 /**
  * Resolve a `RichTextRelativeCursor` back to visible `{ anchor, head }` offsets on `state`.
- * Uses exact YATA anchor resolution within the same epoch, and deterministic clamped fallback across epoch rollovers.
+ * Uses exact YATA anchor resolution within the same epoch when the referenced item exists,
+ * and deterministic clamped fallback when an item has not yet arrived or across epoch rollovers.
  */
 export function resolveRelativeCursor(
 	state: RichTextState,
@@ -412,9 +424,15 @@ export function resolveRelativeCursor(
 			head: Math.max(0, Math.min(rel.headFallbackOffset, visLen)),
 		});
 	}
+	const anchor = hasRelativeAnchorInState(state, rel.anchor)
+		? resolveAnchorToVisibleOffset(state, rel.anchor)
+		: rel.anchorFallbackOffset;
+	const head = hasRelativeAnchorInState(state, rel.head)
+		? resolveAnchorToVisibleOffset(state, rel.head)
+		: rel.headFallbackOffset;
 	return Object.freeze({
-		anchor: Math.max(0, Math.min(resolveAnchorToVisibleOffset(state, rel.anchor), visLen)),
-		head: Math.max(0, Math.min(resolveAnchorToVisibleOffset(state, rel.head), visLen)),
+		anchor: Math.max(0, Math.min(anchor, visLen)),
+		head: Math.max(0, Math.min(head, visLen)),
 	});
 }
 

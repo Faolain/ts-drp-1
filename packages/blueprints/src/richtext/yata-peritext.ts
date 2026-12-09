@@ -2317,6 +2317,51 @@ function inspectCoveredTargets(
 	};
 }
 
+/**
+ * Find the end index `k ∈ [0, pos]` of the rightmost compacted non-base (`author !== ""`) span strictly before `pos`.
+ * Returns `0` when all base characters in `[0, pos)` originated from the prior epoch's base (`""`) or on identity cuts,
+ * so offline document-start `removeMark` preserves start-boundary suppression across deleted source-epoch prefixes.
+ */
+function findLastCompactedNonBaseEndBefore(targetState: RichTextState, srcEpoch: number, pos: number): number {
+	if (pos <= 0) return 0;
+	if (srcEpoch !== targetState.epoch - 1) return pos;
+	const remap = targetState.base.prevBaseRemap;
+	if (remap === undefined) return 0;
+	const { authors, spans } = remap;
+	let lastEnd = 0;
+	for (let i = 0; i < spans.length; i += 1) {
+		const [authorIdx, _oldStart, newStart, len] = spans[i]!;
+		if (newStart >= pos) break;
+		if (authors[authorIdx] !== "") {
+			const end = Math.min(newStart + len, pos);
+			if (end > lastEnd) lastEnd = end;
+		}
+	}
+	return lastEnd;
+}
+
+/**
+ * Find the start index `k ∈ [pos, baseLen]` of the leftmost compacted non-base (`author !== ""`) span at or after `pos`.
+ * Returns `baseLen` when all base characters in `[pos, baseLen)` originated from the prior epoch's base (`""`) or on identity cuts,
+ * so offline document-end `removeMark` preserves end-boundary suppression across deleted source-epoch suffixes.
+ */
+function findFirstCompactedNonBaseStartAfter(targetState: RichTextState, srcEpoch: number, pos: number): number {
+	const baseLen = targetState.base.text.length;
+	if (pos >= baseLen) return baseLen;
+	if (srcEpoch !== targetState.epoch - 1) return pos;
+	const remap = targetState.base.prevBaseRemap;
+	if (remap === undefined) return baseLen;
+	const { authors, spans } = remap;
+	for (let i = 0; i < spans.length; i += 1) {
+		const [authorIdx, _oldStart, newStart, len] = spans[i]!;
+		if (newStart + len <= pos) continue;
+		if (authors[authorIdx] !== "") {
+			return Math.max(newStart, pos);
+		}
+	}
+	return baseLen;
+}
+
 /** Rebase a Peritext mark boundary anchor, tracking survival AND exact mapped base position for non-empty span checks. */
 function rebaseMarkBoundaryAnchor(
 	targetState: RichTextState,
@@ -2351,21 +2396,18 @@ function rebaseMarkBoundaryAnchor(
 					activeCandidate !== null &&
 					(baseCandidate === null ||
 						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate] as const)) < 0);
-				if (useActive && activeCandidate !== null) {
-					// Narrow using the immutable base gap boundary only when compacted base sits strictly before `activeCandidate`;
-					// anchoring `after ["", gapK - 1]` excludes preceding base text while keeping boundary suppression across `activeCandidate`'s gap!
-					const gapK = getActiveBaseGap(targetState, activeCandidate, fallbackPos);
-					if (gapK > 0) {
-						return {
-							resolved: true,
-							mappedPos: null,
-							anchor: Object.freeze({ side: "after" as const, itemId: Object.freeze(["", gapK - 1] as const) }),
-						};
+				const boundaryPos =
+					useActive && activeCandidate !== null
+						? getActiveBaseGap(targetState, activeCandidate, fallbackPos)
+						: baseCandidate;
+				if (boundaryPos !== null && boundaryPos > 0) {
+					// Narrow ONLY past compacted non-base (`author !== ""`) text prepended online before `boundaryPos`,
+					// keeping `"start"` across deleted source-epoch base prefixes so offline insertions at 0 stay suppressed!
+					const nonBaseEnd = findLastCompactedNonBaseEndBefore(targetState, srcEpoch, boundaryPos);
+					if (nonBaseEnd > 0) {
+						const pos = alignOffsetToCodePointBoundary(baseText, nonBaseEnd);
+						return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, "before") };
 					}
-				} else if (baseCandidate !== null && baseCandidate > 0) {
-					const pos = alignOffsetToCodePointBoundary(baseText, baseCandidate);
-					// Anchor `after ["", pos - 1]` so unrelated preceding base text stays untouched while insertions into the gap before `pos` stay suppressed!
-					return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, "before") };
 				}
 			}
 			if (isRemove && rawAnchor.side === "end") {
@@ -2375,21 +2417,18 @@ function rebaseMarkBoundaryAnchor(
 					activeCandidate !== null &&
 					(baseCandidate === null ||
 						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate - 1] as const)) > 0);
-				if (useActive && activeCandidate !== null) {
-					// Narrow using the immutable base gap boundary only when compacted base sits strictly after `activeCandidate`;
-					// anchoring `before ["", gapK]` excludes trailing base text while keeping boundary suppression across `activeCandidate`'s gap!
-					const gapK = getActiveBaseGap(targetState, activeCandidate, fallbackPos);
-					if (gapK < baseLen) {
-						return {
-							resolved: true,
-							mappedPos: null,
-							anchor: Object.freeze({ side: "before" as const, itemId: Object.freeze(["", gapK] as const) }),
-						};
+				const boundaryPos =
+					useActive && activeCandidate !== null
+						? getActiveBaseGap(targetState, activeCandidate, fallbackPos)
+						: baseCandidate;
+				if (boundaryPos !== null && boundaryPos < baseLen) {
+					// Narrow ONLY before compacted non-base (`author !== ""`) text appended online at/after `boundaryPos`,
+					// keeping `"end"` across deleted source-epoch base suffixes so offline insertions at end stay suppressed!
+					const nonBaseStart = findFirstCompactedNonBaseStartAfter(targetState, srcEpoch, boundaryPos);
+					if (nonBaseStart < baseLen) {
+						const pos = alignRangeEndToCodePointBoundary(baseText, 0, nonBaseStart);
+						return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, "after") };
 					}
-				} else if (baseCandidate !== null && baseCandidate < baseLen) {
-					const pos = alignRangeEndToCodePointBoundary(baseText, 0, baseCandidate);
-					// Anchor `before ["", pos]` so unrelated trailing base text stays untouched while offline insertions after `pos - 1` (e.g. after deleting suffix `b`) stay suppressed!
-					return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, "after") };
 				}
 			}
 		} else {

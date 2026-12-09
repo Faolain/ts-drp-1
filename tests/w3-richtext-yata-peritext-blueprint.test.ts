@@ -2675,5 +2675,31 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		p38Replayed = applyRichTextOperation(p38Replayed, p38InsX);
 		expect(getRichTextVisibleText(p38Replayed)).toBe("aX");
 		expect(resolveRichTextMarks(p38Replayed)).toEqual([]);
+
+		// 123 (Pass-39 P1): Document-start `removeMark` after deleting prefix `a` preserves start-boundary suppression across compaction (`ab` -> bold both -> del `a` -> removeBold `b` -> insert `X` at 0 => unformatted `Xb`)!
+		const p39Ab = createRichTextState("ab");
+		const p39BoldBoth = buildAddMarkOp(p39Ab, authorB, 0, 0, 2, "bold", undefined, "both");
+		let p39Off = applyRichTextOperation(p39Ab, p39BoldBoth);
+		const p39DelA = buildDeleteOp(p39Off, authorB, 1, 0, 1);
+		p39Off = applyRichTextOperation(p39Off, p39DelA);
+		const p39RemB = buildRemoveMarkOp(p39Off, authorB, 2, 0, 1, "bold");
+		p39Off = applyRichTextOperation(p39Off, p39RemB);
+		const p39InsX = buildInsertOp(p39Off, authorB, 3, 0, "X");
+		p39Off = applyRichTextOperation(p39Off, p39InsX);
+		expect(getRichTextVisibleText(p39Off)).toBe("Xb");
+		expect(resolveRichTextMarks(p39Off)).toEqual([]);
+		let p39Replayed = compactRichTextEpoch(p39Ab);
+		p39Replayed = applyRichTextOperation(p39Replayed, p39BoldBoth);
+		p39Replayed = applyRichTextOperation(p39Replayed, p39DelA);
+		p39Replayed = applyRichTextOperation(p39Replayed, p39RemB);
+		p39Replayed = applyRichTextOperation(p39Replayed, p39InsX);
+		expect(getRichTextVisibleText(p39Replayed)).toBe("Xb");
+		expect(resolveRichTextMarks(p39Replayed)).toEqual([]);
+
+		// 124 (Pass-39 P2): `resolveRelativeCursor` uses clamped fallback offset when a same-epoch anchor item has not yet arrived (`heXllo` caret 3 resolved on `hello` => 3, not 5)!
+		const p39Hello = createRichTextState("hello");
+		const p39HeXllo = applyRichTextOperation(p39Hello, buildInsertOp(p39Hello, authorA, 0, 2, "X"));
+		const p39Rel = captureRelativeCursor(p39HeXllo, 3, 3);
+		expect(resolveRelativeCursor(p39Hello, p39Rel)).toEqual({ anchor: 3, head: 3 });
 	}, 30_000);
 });
