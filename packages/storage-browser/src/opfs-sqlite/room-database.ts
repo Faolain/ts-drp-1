@@ -804,6 +804,16 @@ export interface OpfsIssuanceCoordinatorParticipant {
 			readonly settlementReplacementReserve?: Readonly<{ readonly maxDependencies: number }>;
 		}>
 	): Readonly<{ readonly commits: readonly unknown[]; readonly flushedPublishedMarks: number }>;
+	prepareNativeSign(
+		rawScope: unknown,
+		buildAndSign: unknown
+	): Promise<
+		Readonly<{
+			readonly scope: Readonly<{ readonly author: string; readonly objectId: string }>;
+			readonly validated: unknown;
+			readonly publicCommit: unknown;
+		}>
+	>;
 	bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
 	flushPendingPublishedMarks(): Promise<void>;
 	hasPendingPublishedMarks(): boolean;
@@ -1014,6 +1024,28 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 				Reflect.get(liveJournalStore, "appendAcceptedLocalBatch") === journal.originalAppendAcceptedLocalBatch
 			) {
 				const session = issuance.session;
+				const roomCurrencyCache = new Map<
+					string,
+					{ aheRev: number; snapRev: number; signRev: number; digest: string }
+				>();
+				const getRoomCurrencyDigestInTx = (db: SqliteSyncDb, objectId: string): string => {
+					const aheRev = session.ownerRevision("ahe");
+					const snapRev = session.ownerRevision("snapshot");
+					const signRev = session.ownerRevision("signing");
+					const cached = roomCurrencyCache.get(objectId);
+					if (
+						cached !== undefined &&
+						cached.aheRev === aheRev &&
+						cached.snapRev === snapRev &&
+						cached.signRev === signRev
+					) {
+						return cached.digest;
+					}
+					const digest = computeRoomCurrencyDigestInTx(db, objectId);
+					if (roomCurrencyCache.size >= 32) roomCurrencyCache.clear();
+					roomCurrencyCache.set(objectId, { aheRev, snapRev, signRev, digest });
+					return digest;
+				};
 				return Object.freeze({
 					roomFilename: session.databaseName,
 					commitSingleAtomic: async (input: {
@@ -1035,7 +1067,7 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 							["issuance", "journal"],
 							(db) => {
 								if (input.expectedCreatorRoomCurrencyDigest !== undefined) {
-									const actual = computeRoomCurrencyDigestInTx(db, input.issuance.scope.objectId);
+									const actual = getRoomCurrencyDigestInTx(db, input.issuance.scope.objectId);
 									if (actual !== input.expectedCreatorRoomCurrencyDigest) {
 										throw new Error("CREATOR_ROOM_CURRENCY_STALE");
 									}
@@ -1053,11 +1085,59 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 							}
 						);
 					},
+					transactIssueAndJournalAtomic: async (input: {
+						readonly scope: Readonly<{ readonly author: string; readonly objectId: string }>;
+						readonly buildAndSign: unknown;
+						readonly prepareJournal: (
+							commit: unknown
+						) => Parameters<OpfsJournalCoordinatorParticipant["appendInTx"]>[1] | undefined;
+						readonly expectedCreatorRoomCurrencyDigest?: () => string | undefined;
+					}) => {
+						if (issuance.isClosed() || journal.isClosed() || session.closed) {
+							throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
+						}
+						const prepared = await issuance.prepareNativeSign(input.scope, input.buildAndSign);
+						const journalInput = input.prepareJournal(prepared.publicCommit);
+						if (
+							journalInput !== undefined &&
+							(journalInput.scope.objectId !== prepared.scope.objectId || journalInput.rows.length !== 1)
+						) {
+							throw new TypeError("single-commit issuance and journal inputs do not correspond");
+						}
+						const owners: readonly OpfsRoomOwner[] =
+							journalInput !== undefined ? ["issuance", "journal"] : ["issuance"];
+						return session.runWrite(owners, (db) => {
+							const expectedDigest = input.expectedCreatorRoomCurrencyDigest?.();
+							if (expectedDigest !== undefined) {
+								const actual = getRoomCurrencyDigestInTx(db, prepared.scope.objectId);
+								if (actual !== expectedDigest) {
+									throw new Error("CREATOR_ROOM_CURRENCY_STALE");
+								}
+							}
+							const issued = issuance.commitInTx(db, {
+								scope: prepared.scope,
+								commits: [prepared.validated],
+								publishState: "pending",
+							});
+							const appended = journalInput === undefined ? undefined : journal.appendInTx(db, journalInput);
+							return Object.freeze({
+								commit: issued.commits[0],
+								...(appended === undefined
+									? {}
+									: {
+											journalRows: appended.journalRows,
+											...(appended.journalNativeImage === undefined
+												? {}
+												: { journalNativeImage: appended.journalNativeImage }),
+										}),
+								flushedPublishedMarks: issued.flushedPublishedMarks,
+							});
+						});
+					},
 					captureCreatorRoomCurrencyDigest: async (objectId: string): Promise<string> => {
 						if (session.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
-						return session.runReadSync((db) => computeRoomCurrencyDigestInTx(db, objectId));
+						return session.runReadSync((db) => getRoomCurrencyDigestInTx(db, objectId));
 					},
-					synchronousPiggybackOutboxMarks: true as const,
 					bufferOutboxPublishedMark: (mark: unknown, quiescentOrDelay?: boolean | number): void =>
 						issuance.bufferOutboxPublishedMark(mark, quiescentOrDelay),
 					flushPendingPublishedMarks: () => issuance.flushPendingPublishedMarks(),

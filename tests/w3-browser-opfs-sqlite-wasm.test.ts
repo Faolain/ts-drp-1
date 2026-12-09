@@ -805,7 +805,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 		}
 	});
 
-	it("coalesces multi-owner member-install writes into <= 1 strict COMMIT barrier and eliminates no-op read COMMITs", async () => {
+	it("coalesces AHE staged-generation barrier into 1 strict COMMIT and eliminates no-op read COMMITs", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-mi-batch-"));
 		tempDirs.push(dir);
 		const mock = createMockOpfsSahpoolEngine(dir);
@@ -1050,14 +1050,18 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 		try {
 			const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
 				resolveCoordinator(i: unknown, j: unknown): {
-					synchronousPiggybackOutboxMarks?: boolean;
+					transactIssueAndJournalAtomic(input: unknown): Promise<{
+						commit: { authorSequence: number; envelope: { digest: Uint8Array } };
+						journalRows?: readonly { journalSequence: number; vertexDigest: string }[];
+					}>;
+					captureCreatorRoomCurrencyDigest(objectId: string): Promise<string>;
 					bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
 					hasPendingPublishedMarks(): boolean;
 					flushPendingPublishedMarks(): Promise<void>;
 				};
 			};
 			const coordinator = registry.resolveCoordinator(issuance, journal);
-			expect(coordinator.synchronousPiggybackOutboxMarks).toBe(true);
+			expect(typeof coordinator.transactIssueAndJournalAtomic).toBe("function");
 
 			// 1. Collision-free cache keys: delimiter-laden scope fields & filter/cursor tuples NEVER alias!
 			const scopeA = { objectId: "obj:x", author: "y" };
@@ -1259,6 +1263,144 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					expect(Object.isFrozen(head2.value)).toBe(true);
 				}
 			}
+
+			// 6. transactIssueAndJournalAtomic: commits issuance + journal in 2 strict COMMITs
+			// (pre-sign pending_unsigned + post-sign atomic issuance+journal) and rolls back BOTH
+			// issuance & journal (preserving durable pending_unsigned) on journal failure or stale currency!
+			const mat = createLiveJournalMaterial();
+			const atomicScope = { objectId: mat.objectId, author: "author-atomic" };
+			const jScope = { objectId: mat.objectId, epoch: 0, anchorDigest: mat.anchorDigest };
+			const installed = await journal.installGenesis({
+				objectId: mat.objectId,
+				exactCanonicalAnchorPreimageBytes: new Uint8Array(mat.anchorBytes),
+				detachedAnchorSignature: new Uint8Array(mat.signature),
+				exactCanonicalParametersCarrierBytes: new Uint8Array(mat.parametersBytes),
+			});
+			expect(installed.ok).toBe(true);
+			mock.resetCommitCount();
+			const currencyBefore = await coordinator.captureCreatorRoomCurrencyDigest(mat.objectId);
+			const atomicRes = await coordinator.transactIssueAndJournalAtomic({
+				scope: atomicScope,
+				buildAndSign: async (
+					seq: number,
+					nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+				) => {
+					const built = buildForScope(atomicScope, seq, "atomic-ok");
+					const sig = nativeSign
+						? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+						: built.envelope.signature;
+					return {
+						...built,
+						envelope: { ...built.envelope, signature: sig },
+						issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+						outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+					};
+				},
+				prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+					scope: jScope,
+					rows: [
+						{
+							author: atomicScope.author,
+							authorSequence: committed.authorSequence,
+							vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+						},
+					],
+				}),
+				expectedCreatorRoomCurrencyDigest: () => currencyBefore,
+			});
+			// Exactly 2 strict COMMITs: #1 pending_unsigned before sign, #2 atomic issuance+journal!
+			expect(mock.commitCount).toBe(2);
+			expect(atomicRes.commit.authorSequence).toBe(0);
+			expect(atomicRes.journalRows).toHaveLength(1);
+			expect(atomicRes.journalRows![0]!.journalSequence).toBe(0);
+			expect((await issuance.readLineage(atomicScope)).next).toBe(1);
+
+			// Stale creator room currency digest rolls back BOTH issuance and journal, leaving durable pending_unsigned!
+			mock.resetCommitCount();
+			await expect(
+				coordinator.transactIssueAndJournalAtomic({
+					scope: atomicScope,
+					buildAndSign: async (
+						seq: number,
+						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+					) => {
+						const built = buildForScope(atomicScope, seq, "atomic-stale");
+						const sig = nativeSign
+							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+							: built.envelope.signature;
+						return {
+							...built,
+							envelope: { ...built.envelope, signature: sig },
+							issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+							outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+						};
+					},
+					prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+						scope: jScope,
+						rows: [
+							{
+								author: atomicScope.author,
+								authorSequence: committed.authorSequence,
+								vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+							},
+						],
+					}),
+					expectedCreatorRoomCurrencyDigest: () => "0".repeat(64),
+				})
+			).rejects.toThrow("CREATOR_ROOM_CURRENCY_STALE");
+			expect(mock.commitCount).toBe(1);
+			expect((await issuance.readLineage(atomicScope)).next).toBe(1);
+			expect(await issuance.readIssued(atomicScope, 1)).toBeNull();
+			const pendingAfterStale = session.runReadSync((db) =>
+				db
+					.prepare("SELECT pending_unsigned FROM issuance_lineages WHERE object_id = ? AND author = ?")
+					.get(atomicScope.objectId, atomicScope.author)
+			);
+			expect(pendingAfterStale?.pending_unsigned instanceof Uint8Array).toBe(true);
+
+			// Journal append failure on a fresh scope rolls back BOTH issuance and journal, leaving durable pending_unsigned!
+			const atomicScope2 = { objectId: mat.objectId, author: "author-atomic-fail" };
+			mock.resetCommitCount();
+			await expect(
+				coordinator.transactIssueAndJournalAtomic({
+					scope: atomicScope2,
+					buildAndSign: async (
+						seq: number,
+						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+					) => {
+						const built = buildForScope(atomicScope2, seq, "atomic-fail");
+						const sig = nativeSign
+							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+							: built.envelope.signature;
+						return {
+							...built,
+							envelope: { ...built.envelope, signature: sig },
+							issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+							outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+						};
+					},
+					prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+						scope: { objectId: mat.objectId, epoch: 99, anchorDigest: "f".repeat(64) },
+						rows: [
+							{
+								author: atomicScope2.author,
+								authorSequence: committed.authorSequence,
+								vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+							},
+						],
+					}),
+				})
+			).rejects.toThrow("LIVE_JOURNAL_APPEND_FAILED");
+			// Only COMMIT #1 (pre-sign pending_unsigned) committed; atomic issuance+journal rolled back!
+			expect(mock.commitCount).toBe(1);
+			expect((await issuance.readLineage(atomicScope2)).next).toBe(0);
+			expect(await issuance.readIssued(atomicScope2, 0)).toBeNull();
+			const pendingRow = session.runReadSync((db) =>
+				db
+					.prepare("SELECT pending_unsigned FROM issuance_lineages WHERE object_id = ? AND author = ?")
+					.get(atomicScope2.objectId, atomicScope2.author)
+			);
+			expect(pendingRow?.pending_unsigned instanceof Uint8Array).toBe(true);
 		} finally {
 			await ahe.close();
 			await journal.close();

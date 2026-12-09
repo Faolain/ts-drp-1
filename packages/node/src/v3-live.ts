@@ -19226,9 +19226,41 @@ interface LiveNodeRoomSingleCommitCoordinator {
 			readonly flushedPublishedMarks: number;
 		}>
 	>;
+	transactIssueAndJournalAtomic?(
+		input: Readonly<{
+			readonly scope: DurableIssueScope;
+			readonly buildAndSign: DurableBuildAndSign;
+			readonly prepareJournal: (
+				commit: DurableIssueCommit
+			) =>
+				| Readonly<{
+						readonly scope: LiveJournalScope;
+						readonly rows: readonly Readonly<{
+							readonly author: string;
+							readonly authorSequence: number;
+							readonly vertexDigest: string;
+						}>[];
+						readonly expectedNativeImage?: Readonly<{
+							readonly imageDigest: string;
+							readonly controlBytes: Uint8Array | null;
+						}>;
+				  }>
+				| undefined;
+			readonly expectedCreatorRoomCurrencyDigest?: () => string | undefined;
+		}>
+	): Promise<
+		Readonly<{
+			readonly commit: DurableIssueCommit;
+			readonly journalRows?: readonly Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>[];
+			readonly journalNativeImage?: Readonly<{
+				readonly imageDigest: string;
+				readonly controlBytes: Uint8Array | null;
+			}>;
+			readonly flushedPublishedMarks: number;
+		}>
+	>;
 	captureCreatorRoomCurrencyDigest?(objectId: string): Promise<string>;
-	readonly synchronousPiggybackOutboxMarks?: boolean;
-	bufferOutboxPublishedMark(input: DurableOutboxPublicationTransitionInput, noIdleTimer?: boolean): void;
+	bufferOutboxPublishedMark(input: DurableOutboxPublicationTransitionInput): void;
 	flushPendingPublishedMarks(): Promise<void>;
 	hasPendingPublishedMarks(): boolean;
 	pauseIdlePublishedFlush(): () => void;
@@ -20525,6 +20557,36 @@ async function issueOneVertex(
 	if (hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration);
 	}
+	const ordinaryOpfsCoordinator =
+		sequenceBlocksCap === undefined &&
+		!requireTerminalAuthorization &&
+		input.settlementCustody === undefined &&
+		planEffect?.kind !== "fence" &&
+		typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
+			? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
+			: undefined;
+	const canCoalesceOrdinaryIssueJournal =
+		ordinaryOpfsCoordinator !== undefined &&
+		typeof ordinaryOpfsCoordinator.transactIssueAndJournalAtomic === "function";
+	let creatorFloorHold: Readonly<{ release(): Promise<void> }> | undefined;
+	let creatorRoomCurrencyDigest: string | undefined;
+	let maintenanceEndWriteCalled = false;
+	let disableJournalCoalesce = false;
+	let atomicPrepared: PreparedCommittedLocalVertex | undefined;
+	let atomicPreparedFailure: InternalLocalIssueResult | undefined;
+	let atomicJournalResult:
+		| Readonly<{
+				readonly journalRows: readonly Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>[];
+				readonly journalNativeImage?: Readonly<{
+					readonly imageDigest: string;
+					readonly controlBytes: Uint8Array | null;
+				}>;
+		  }>
+		| undefined;
+	const atomicCommittedFailure: CommittedLocalFailure = (kind, detail) => {
+		registration.operationAdmissionHalted = true;
+		return localIssueFailure(kind, detail);
+	};
 	try {
 		try {
 			const quotedReplacementContext =
@@ -20616,6 +20678,30 @@ async function issueOneVertex(
 										)
 											throw new TypeError("replacement/maintenance native currency differs");
 										const maintenanceContext = maintenanceAdmission.context;
+										if (
+											canCoalesceOrdinaryIssueJournal &&
+											typeof ordinaryOpfsCoordinator.captureCreatorRoomCurrencyDigest === "function" &&
+											typeof maintenanceAdmission.captureFloorBeforeEndWrite === "function" &&
+											typeof maintenanceAdmission.reacquireAndVerifyFloor === "function"
+										) {
+											creatorRoomCurrencyDigest = await ordinaryOpfsCoordinator.captureCreatorRoomCurrencyDigest(
+												selectedScope.objectId
+											);
+											const expectedFloorBytes = await maintenanceAdmission.captureFloorBeforeEndWrite();
+											const signature = await moveTraced(
+												traceLocalPeer(registration),
+												() => traceLocalMoves(registration, input.operations),
+												"live.issue.native-sign-admission",
+												"wait",
+												"native-sign-admission",
+												() => nativeSignAdmission(bytes, sourceSign, maintenanceContext)
+											);
+											await maintenanceAdmission.endWrite();
+											maintenanceEndWriteCalled = true;
+											creatorFloorHold = await maintenanceAdmission.reacquireAndVerifyFloor(expectedFloorBytes);
+											return signature;
+										}
+										disableJournalCoalesce = true;
 										return moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.native-sign-admission", "wait", "native-sign-admission",
 											() => nativeSignAdmission(bytes, sourceSign, maintenanceContext));
 									}
@@ -20685,6 +20771,63 @@ async function issueOneVertex(
 					registration.writeBehindBlockEnd = undefined;
 					await maintenanceAdmission?.endWrite();
 					return protocolCommit(committed);
+				}
+				if (canCoalesceOrdinaryIssueJournal) {
+					const atomic = await moveTraced(
+						traceLocalPeer(registration),
+						() => traceLocalMoves(registration, input.operations),
+						"live.issue.txn",
+						"wait",
+						"issuance-txn",
+						() =>
+							ordinaryOpfsCoordinator.transactIssueAndJournalAtomic!({
+								scope: selectedScope,
+								buildAndSign: buildInNativeJob,
+								prepareJournal: (committed) => {
+									if (disableJournalCoalesce) return undefined;
+									const proto = protocolCommit(committed);
+									const prepared = prepareCommittedLocalVertex(
+										registration,
+										input,
+										selectedScope,
+										proto,
+										controlOperation,
+										false,
+										atomicCommittedFailure
+									);
+									if ("ok" in prepared) {
+										atomicPreparedFailure = prepared;
+										return undefined;
+									}
+									atomicPrepared = prepared;
+									const maintenanceJournal = maintenanceAdmission?.journalContext;
+									return ObjectFreeze({
+										rows: [
+											ObjectFreeze({
+												author: selectedScope.author,
+												authorSequence: prepared.row.authorSequence,
+												vertexDigest: prepared.authenticated.digest,
+											}),
+										],
+										scope: liveJournalScope(registration.payload),
+										...(maintenanceJournal === undefined ? {} : { expectedNativeImage: maintenanceJournal }),
+									});
+								},
+								expectedCreatorRoomCurrencyDigest: () => creatorRoomCurrencyDigest,
+							})
+					);
+					registration.writeBehindBlockCursor = undefined;
+					registration.writeBehindBlockEnd = undefined;
+					if (!maintenanceEndWriteCalled) {
+						await maintenanceAdmission?.endWrite();
+					}
+					if (atomic.journalRows !== undefined) {
+						atomicJournalResult = ObjectFreeze({
+							journalRows: atomic.journalRows,
+							...(atomic.journalNativeImage === undefined ? {} : { journalNativeImage: atomic.journalNativeImage }),
+						});
+					}
+					return protocolCommit(atomic.commit);
 				}
 				const committed = await moveTraced(
 					traceLocalPeer(registration),
@@ -20798,13 +20941,51 @@ async function issueOneVertex(
 							`v3 local operation would pass the room's application state limit (${registration.payload.parameters.maxApplicationStateBytes} bytes)`
 						)
 				: signerResolved
-					? localIssueFailure("admission-rejected", "v3 local issue signature was not admitted")
+					? error instanceof Error && error.message.startsWith("LIVE_JOURNAL_APPEND_FAILED:")
+						? localIssueFailure("journal-rejected", "v3 local issue journal append failed")
+						: localIssueFailure("admission-rejected", "v3 local issue signature was not admitted")
 					: localIssueFailure(
 							"issuance-rejected",
 							// A Writer's (or creator's) own store bound is the same typed capacity refusal.
 							`v3 local issue transaction failed: ${issuanceCapacityRefusalOf(error) ??
 								(error instanceof Error ? error.message : String(error))}`
 						);
+		}
+		if (atomicPreparedFailure !== undefined) {
+			return atomicPreparedFailure;
+		}
+		if (atomicJournalResult !== undefined && atomicPrepared !== undefined) {
+			const ownJournalRow = atomicJournalResult.journalRows[0];
+			if (ownJournalRow === undefined) {
+				return atomicCommittedFailure("journal-rejected", "v3 local issue single-commit journal row missing");
+			}
+			if (maintenanceAdmission?.journalContext !== undefined && atomicJournalResult.journalNativeImage === undefined) {
+				return atomicCommittedFailure("journal-rejected", "ordinary local journal postimage is unavailable");
+			}
+			const preparedAtomic = atomicPrepared;
+			const journalNativeImage = atomicJournalResult.journalNativeImage;
+			return await moveTraced(
+				traceLocalPeer(registration),
+				() => traceLocalMoves(registration, input.operations),
+				"live.issue.admit.finish",
+				"cpu",
+				undefined,
+				() =>
+					finishCommittedLocalVertex(
+						registration,
+						input,
+						scope,
+						preparedAtomic,
+						ObjectFreeze({
+							journalSequence: ownJournalRow.journalSequence,
+							...(journalNativeImage === undefined ? {} : { nativeImage: journalNativeImage }),
+						}),
+						controlOperation,
+						reservation,
+						maintenanceAdmission,
+						atomicCommittedFailure
+					)
+			);
 		}
 		const admitCommitted = commit;
 		return await moveTraced(
@@ -20826,7 +21007,13 @@ async function issueOneVertex(
 				)
 		);
 	} finally {
-		await maintenanceAdmission?.release();
+		try {
+			await creatorFloorHold?.release();
+		} finally {
+			creatorFloorHold = undefined;
+			await maintenanceAdmission?.release();
+			maintenanceAdmission = undefined;
+		}
 	}
 	} finally {
 		closeDecodeScope?.();
@@ -23994,23 +24181,18 @@ async function publishPending(
 			typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
 				? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
 				: undefined;
-		const useZeroTimerOpfsPiggyback =
-			coordinator !== undefined && coordinator.synchronousPiggybackOutboxMarks === true;
 		if (
 			coordinator !== undefined &&
 			completionRow === undefined &&
 			row.authorSequence > 0 &&
 			registration.terminalState !== "terminal" &&
-			(planeAuthorSequenceBlocksEnabled(registration) || useZeroTimerOpfsPiggyback)
+			planeAuthorSequenceBlocksEnabled(registration)
 		) {
-			coordinator.bufferOutboxPublishedMark(
-				{
-					authorSequence: row.authorSequence,
-					digest: new Uint8ArrayConstructor(row.digest),
-					scope: ObjectFreeze({ ...row.scope }),
-				},
-				!planeAuthorSequenceBlocksEnabled(registration)
-			);
+			coordinator.bufferOutboxPublishedMark({
+				authorSequence: row.authorSequence,
+				digest: new Uint8ArrayConstructor(row.digest),
+				scope: ObjectFreeze({ ...row.scope }),
+			});
 		} else {
 			await registration.issuanceStore.compareAndMarkOutboxPublished({
 				authorSequence: row.authorSequence,

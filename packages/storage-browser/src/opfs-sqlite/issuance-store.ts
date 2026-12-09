@@ -1761,13 +1761,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			// an authenticated expiry before this buffered mark was flushed.
 			const plan = readSettlementPlanCachedInTx(db, { objectId: mark.objectId, author: mark.author });
 			if (plan !== null) {
-				try {
-					assertSettlementExpiryPublicationExclusive(plan, [
-						{ authorSequence: mark.authorSequence, publishState: "published" },
-					]);
-				} catch {
-					continue;
-				}
+				assertSettlementExpiryPublicationExclusive(plan, [
+					{ authorSequence: mark.authorSequence, publishState: "published" },
+				]);
 			}
 			const res = stmt.run(mark.objectId, mark.author, mark.authorSequence, mark.digest);
 			if (res.changes > 0) {
@@ -2145,6 +2141,47 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			admission,
 			getAdmitted: () => admitted,
 			join: () => signing,
+		});
+	};
+
+	const prepareOrdinaryNativeSign = async (
+		rawScope: DurableIssueScope,
+		buildAndSign: DurableBuildAndSign
+	): Promise<Readonly<{ scope: DurableIssueScope; validated: DurableIssueCommit; publicCommit: DurableIssueCommit }>> => {
+		assertOpen();
+		assertDurableIssueScope(rawScope);
+		if (typeof buildAndSign !== "function") throw invalid("buildAndSign must be a function");
+		const scope = copyDurableIssueScope(rawScope);
+		const lineage = session.runReadSync((db) => readNativeLineage(db, scope));
+		if (lineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "issuance lineage is exhausted");
+		const activeBlock = activeBlocks.get(sequenceBlockScopeKey(scope));
+		if (activeBlock !== undefined && activeBlock.unsaved.length === 0 && activeBlock.cursor < activeBlock.to) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "active sequence block requires sequence-block commit path");
+		}
+		const seq = lineage.next;
+		const nativeGate = createSingleNativeSignAdmission(scope, seq, true);
+		let signed: DurableIssueCommit;
+		try {
+			signed = await buildAndSign(seq, nativeGate.admission);
+			const joined = nativeGate.join();
+			if (joined !== undefined) await joined;
+		} catch (error) {
+			await nativeGate.join()?.catch(() => undefined);
+			throw error;
+		}
+		const validated = copyAndValidateDurableIssueCommit(signed, scope, seq);
+		const admitted = nativeGate.getAdmitted();
+		if (
+			admitted !== undefined &&
+			(!issuanceRetirementBytesEqual(validated.envelope.canonicalPreimageBytes, admitted.bytes) ||
+				!issuanceRetirementBytesEqual(validated.envelope.digest, admitted.digest))
+		) {
+			throw invalid("native issue candidate differs from admitted unsigned bytes");
+		}
+		return Object.freeze({
+			scope,
+			validated,
+			publicCommit: cloneDurableIssueCommit(validated),
 		});
 	};
 
@@ -4133,6 +4170,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			return Object.freeze({ commits: Object.freeze(committed), flushedPublishedMarks });
 		},
+		prepareNativeSign: (rawScope, buildAndSign) =>
+			prepareOrdinaryNativeSign(rawScope as DurableIssueScope, buildAndSign as DurableBuildAndSign),
 		bufferOutboxPublishedMark,
 		flushPendingPublishedMarks,
 		hasPendingPublishedMarks,
