@@ -20559,6 +20559,7 @@ async function issueOneVertex(
 	}
 	const ordinaryOpfsCoordinator =
 		sequenceBlocksCap === undefined &&
+		!registration.creatorMaintenanceBound &&
 		!requireTerminalAuthorization &&
 		input.settlementCustody === undefined &&
 		planEffect?.kind !== "fence" &&
@@ -20568,10 +20569,6 @@ async function issueOneVertex(
 	const canCoalesceOrdinaryIssueJournal =
 		ordinaryOpfsCoordinator !== undefined &&
 		typeof ordinaryOpfsCoordinator.transactIssueAndJournalAtomic === "function";
-	let creatorFloorHold: Readonly<{ release(): Promise<void> }> | undefined;
-	let creatorRoomCurrencyDigest: string | undefined;
-	let maintenanceEndWriteCalled = false;
-	let disableJournalCoalesce = false;
 	let atomicPrepared: PreparedCommittedLocalVertex | undefined;
 	let atomicPreparedFailure: InternalLocalIssueResult | undefined;
 	let atomicJournalResult:
@@ -20678,31 +20675,6 @@ async function issueOneVertex(
 										)
 											throw new TypeError("replacement/maintenance native currency differs");
 										const maintenanceContext = maintenanceAdmission.context;
-										if (
-											canCoalesceOrdinaryIssueJournal &&
-											maintenanceAdmission.journalContext !== undefined &&
-											typeof ordinaryOpfsCoordinator.captureCreatorRoomCurrencyDigest === "function" &&
-											typeof maintenanceAdmission.captureFloorBeforeEndWrite === "function" &&
-											typeof maintenanceAdmission.reacquireAndVerifyFloor === "function"
-										) {
-											creatorRoomCurrencyDigest = await ordinaryOpfsCoordinator.captureCreatorRoomCurrencyDigest(
-												selectedScope.objectId
-											);
-											const expectedFloorBytes = await maintenanceAdmission.captureFloorBeforeEndWrite();
-											const signature = await moveTraced(
-												traceLocalPeer(registration),
-												() => traceLocalMoves(registration, input.operations),
-												"live.issue.native-sign-admission",
-												"wait",
-												"native-sign-admission",
-												() => nativeSignAdmission(bytes, sourceSign, maintenanceContext)
-											);
-											await maintenanceAdmission.endWrite();
-											maintenanceEndWriteCalled = true;
-											creatorFloorHold = await maintenanceAdmission.reacquireAndVerifyFloor(expectedFloorBytes);
-											return signature;
-										}
-										disableJournalCoalesce = true;
 										return moveTraced(traceLocalPeer(registration), () => traceLocalMoves(registration, input.operations), "live.issue.native-sign-admission", "wait", "native-sign-admission",
 											() => nativeSignAdmission(bytes, sourceSign, maintenanceContext));
 									}
@@ -20785,7 +20757,6 @@ async function issueOneVertex(
 								scope: selectedScope,
 								buildAndSign: buildInNativeJob,
 								prepareJournal: (committed) => {
-									if (disableJournalCoalesce) return undefined;
 									const proto = protocolCommit(committed);
 									const prepared = prepareCommittedLocalVertex(
 										registration,
@@ -20801,7 +20772,6 @@ async function issueOneVertex(
 										return undefined;
 									}
 									atomicPrepared = prepared;
-									const maintenanceJournal = maintenanceAdmission?.journalContext;
 									return ObjectFreeze({
 										rows: [
 											ObjectFreeze({
@@ -20811,17 +20781,12 @@ async function issueOneVertex(
 											}),
 										],
 										scope: liveJournalScope(registration.payload),
-										...(maintenanceJournal === undefined ? {} : { expectedNativeImage: maintenanceJournal }),
 									});
 								},
-								expectedCreatorRoomCurrencyDigest: () => creatorRoomCurrencyDigest,
 							})
 					);
 					registration.writeBehindBlockCursor = undefined;
 					registration.writeBehindBlockEnd = undefined;
-					if (!maintenanceEndWriteCalled) {
-						await maintenanceAdmission?.endWrite();
-					}
 					if (atomic.journalRows !== undefined) {
 						atomicJournalResult = ObjectFreeze({
 							journalRows: atomic.journalRows,
@@ -21008,13 +20973,8 @@ async function issueOneVertex(
 				)
 		);
 	} finally {
-		try {
-			await creatorFloorHold?.release();
-		} finally {
-			creatorFloorHold = undefined;
-			await maintenanceAdmission?.release();
-			maintenanceAdmission = undefined;
-		}
+		await maintenanceAdmission?.release();
+		maintenanceAdmission = undefined;
 	}
 	} finally {
 		closeDecodeScope?.();

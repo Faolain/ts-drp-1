@@ -1222,8 +1222,22 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(flushDone).toBe(true);
 			// commitA3 was NOT checked by the first flush, so it MUST still be pending until explicitly flushed!
 			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
+			await coordinator.flushPendingPublishedMarks();
+			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
+			const persistedA3 = session.runReadSync((db) =>
+				db
+					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.get(scopeA.objectId, scopeA.author, commitA3.authorSequence)
+			);
+			expect(persistedA3?.publish_state).toBe("published");
+
 			// Explicit flushPendingPublishedMarks MUST wait for an active issuance read hold and persist!
+			const commitA4 = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A4"));
 			const raceHold = await issuance.acquireNativeReadReservation({ objectId: scopeA.objectId });
+			coordinator.bufferOutboxPublishedMark(
+				{ scope: scopeA, authorSequence: commitA4.authorSequence, digest: new Uint8Array(commitA4.envelope.digest) },
+				true
+			);
 			let raceFlushDone = false;
 			const raceFlushP = coordinator.flushPendingPublishedMarks().then(() => {
 				raceFlushDone = true;
@@ -1234,12 +1248,12 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			await raceFlushP;
 			expect(raceFlushDone).toBe(true);
 			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
-			const persistedA3 = session.runReadSync((db) =>
+			const persistedA4 = session.runReadSync((db) =>
 				db
 					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
-					.get(scopeA.objectId, scopeA.author, commitA3.authorSequence)
+					.get(scopeA.objectId, scopeA.author, commitA4.authorSequence)
 			);
-			expect(persistedA3?.publish_state).toBe("published");
+			expect(persistedA4?.publish_state).toBe("published");
 
 			// 5. Detached AHE getBlob / readGenerationPage / readHead cache clones.
 			const aheObj = `ahe-detach:${"7".repeat(32)}` as never;
