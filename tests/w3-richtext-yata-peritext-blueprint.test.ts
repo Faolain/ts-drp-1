@@ -2701,5 +2701,43 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const p39HeXllo = applyRichTextOperation(p39Hello, buildInsertOp(p39Hello, authorA, 0, 2, "X"));
 		const p39Rel = captureRelativeCursor(p39HeXllo, 3, 3);
 		expect(resolveRelativeCursor(p39Hello, p39Rel)).toEqual({ anchor: 3, head: 3 });
+
+		// 125 (Pass-40 P2): Deleting an active-epoch prefix `X` (or suffix `Z`) before `removeMark` preserves start/end boundary suppression across compaction (`Xb` -> del `X` -> removeBold `b` -> insert `Y` at 0 => unformatted `Yb`, and symmetric `bZ` => `bY`)!
+		let p40Xb = createRichTextState("b");
+		p40Xb = applyRichTextOperation(p40Xb, buildInsertOp(p40Xb, authorA, 0, 0, "X"));
+		p40Xb = applyRichTextOperation(p40Xb, buildAddMarkOp(p40Xb, authorA, 1, 0, 2, "bold", undefined, "both"));
+		const p40DelX = buildDeleteOp(p40Xb, authorB, 0, 0, 1);
+		let p40Off = applyRichTextOperation(p40Xb, p40DelX);
+		const p40RemB = buildRemoveMarkOp(p40Off, authorB, 1, 0, 1, "bold");
+		p40Off = applyRichTextOperation(p40Off, p40RemB);
+		const p40InsY = buildInsertOp(p40Off, authorB, 2, 0, "Y");
+		p40Off = applyRichTextOperation(p40Off, p40InsY);
+		expect(getRichTextVisibleText(p40Off)).toBe("Yb");
+		expect(resolveRichTextMarks(p40Off)).toEqual([]);
+		let p40Replayed = compactRichTextEpoch(p40Xb);
+		p40Replayed = applyRichTextOperation(p40Replayed, p40DelX);
+		p40Replayed = applyRichTextOperation(p40Replayed, p40RemB);
+		p40Replayed = applyRichTextOperation(p40Replayed, p40InsY);
+		expect(getRichTextVisibleText(p40Replayed)).toBe("Yb");
+		expect(resolveRichTextMarks(p40Replayed)).toEqual([]);
+
+		// Symmetric end-boundary active suffix case (`bZ` -> del `Z` -> removeBold `b` -> insert `Y` at end => unformatted `bY`).
+		let p40bZ = createRichTextState("b");
+		p40bZ = applyRichTextOperation(p40bZ, buildInsertOp(p40bZ, authorA, 0, 1, "Z"));
+		p40bZ = applyRichTextOperation(p40bZ, buildAddMarkOp(p40bZ, authorA, 1, 0, 2, "bold", undefined, "both"));
+		const p40DelZ = buildDeleteOp(p40bZ, authorB, 0, 1, 2);
+		let p40EndOff = applyRichTextOperation(p40bZ, p40DelZ);
+		const p40RemEndB = buildRemoveMarkOp(p40EndOff, authorB, 1, 0, 1, "bold");
+		p40EndOff = applyRichTextOperation(p40EndOff, p40RemEndB);
+		const p40InsEndY = buildInsertOp(p40EndOff, authorB, 2, 1, "Y");
+		p40EndOff = applyRichTextOperation(p40EndOff, p40InsEndY);
+		expect(getRichTextVisibleText(p40EndOff)).toBe("bY");
+		expect(resolveRichTextMarks(p40EndOff)).toEqual([]);
+		let p40EndReplayed = compactRichTextEpoch(p40bZ);
+		p40EndReplayed = applyRichTextOperation(p40EndReplayed, p40DelZ);
+		p40EndReplayed = applyRichTextOperation(p40EndReplayed, p40RemEndB);
+		p40EndReplayed = applyRichTextOperation(p40EndReplayed, p40InsEndY);
+		expect(getRichTextVisibleText(p40EndReplayed)).toBe("bY");
+		expect(resolveRichTextMarks(p40EndReplayed)).toEqual([]);
 	}, 30_000);
 });

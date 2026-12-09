@@ -477,13 +477,15 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 			const rec = captureRecord(
 				value,
 				["action", "opId", "markType", "start", "end", "sourceEpoch", "fallbackStart", "fallbackEnd"],
-				["attrs", "coveredTargets"]
+				["attrs", "coveredTargets", "observedBoundaryDeletes"]
 			);
 			const markType = captureMarkType(rec.markType);
 			const attrs = captureAttrs(markType, rec.attrs);
 			const fallbackStart = captureInt(rec.fallbackStart, 0, RICHTEXT_LIMITS.maxTotalRunChars);
 			const fallbackEnd = captureInt(rec.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTotalRunChars);
 			const coveredTargets = rec.coveredTargets !== undefined ? captureDeleteTargets(rec.coveredTargets) : undefined;
+			const observedBoundaryDeletes =
+				rec.observedBoundaryDeletes !== undefined ? captureDeleteTargets(rec.observedBoundaryDeletes) : undefined;
 			return Object.freeze({
 				action: "removeMark" as const,
 				opId: captureOpId(rec.opId),
@@ -495,6 +497,7 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 				fallbackStart,
 				fallbackEnd,
 				...(coveredTargets !== undefined ? { coveredTargets } : {}),
+				...(observedBoundaryDeletes !== undefined ? { observedBoundaryDeletes } : {}),
 			}) as RichTextRemoveMarkOperation;
 		}
 		case "replaceRange": {

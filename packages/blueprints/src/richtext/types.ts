@@ -176,6 +176,8 @@ export interface RichTextRemoveMarkOperation {
 	readonly fallbackEnd: number;
 	/** Optional covered `[author, startSeq, len]` item runs in epoch `sourceEpoch` for exact displaced-edit survival & interior recovery. */
 	readonly coveredTargets?: readonly RichTextDeleteTarget[];
+	/** Optional tombstoned leading/trailing item runs observed at doc boundaries when `start="start"` or `end="end"`. */
+	readonly observedBoundaryDeletes?: readonly RichTextDeleteTarget[];
 }
 
 export interface RichTextReplaceRangeOperation {

@@ -2317,12 +2317,96 @@ function inspectCoveredTargets(
 	};
 }
 
+/** Collect tombstoned non-base runs sitting strictly before visible offset 0 and/or strictly after visible end `visLen`. */
+function collectBoundaryDeletedNonBaseRuns(
+	state: RichTextState,
+	includeLeading: boolean,
+	includeTrailing: boolean
+): readonly RichTextDeleteTarget[] | undefined {
+	if ((!includeLeading && !includeTrailing) || state.runs.length === 0) return undefined;
+	const index = getRuntimeIndex(state);
+	const runs = index.effectiveRuns;
+	const out: RichTextDeleteTarget[] = [];
+	if (includeLeading) {
+		for (let i = 0; i < runs.length; i += 1) {
+			const run = runs[i]!;
+			if (!run.deleted) break;
+			if (run.id[0] !== "") {
+				out.push(Object.freeze([run.id[0], run.id[1], run.len] as const));
+			}
+		}
+	}
+	if (includeTrailing) {
+		const trailing: RichTextDeleteTarget[] = [];
+		for (let i = runs.length - 1; i >= 0; i -= 1) {
+			const run = runs[i]!;
+			if (!run.deleted) break;
+			if (run.id[0] !== "") {
+				trailing.push(Object.freeze([run.id[0], run.id[1], run.len] as const));
+			}
+		}
+		for (let i = trailing.length - 1; i >= 0; i -= 1) {
+			out.push(trailing[i]!);
+		}
+	}
+	return out.length > 0 ? Object.freeze(out) : undefined;
+}
+
+/** Return the highest/lowest uncovered `newIdx` (or -1) inside compacted span `[oldStart, oldStart + effLen)` after subtracting `observedDeletes`. */
+function findUncoveredSpanEdge(
+	author: string,
+	oldStart: number,
+	newStart: number,
+	effLen: number,
+	observedDeletes: readonly RichTextDeleteTarget[] | undefined,
+	side: "first" | "last"
+): number {
+	if (effLen <= 0) return -1;
+	if (observedDeletes === undefined || observedDeletes.length === 0) {
+		return side === "first" ? newStart : newStart + effLen;
+	}
+	const oldEnd = oldStart + effLen;
+	const coveredIntervals: Array<readonly [number, number]> = [];
+	for (let i = 0; i < observedDeletes.length; i += 1) {
+		const [obsAuthor, obsStart, obsLen] = observedDeletes[i]!;
+		if (obsAuthor !== author) continue;
+		const ovStart = Math.max(oldStart, obsStart);
+		const ovEnd = Math.min(oldEnd, obsStart + obsLen);
+		if (ovStart < ovEnd) coveredIntervals.push([ovStart, ovEnd]);
+	}
+	if (coveredIntervals.length === 0) {
+		return side === "first" ? newStart : newStart + effLen;
+	}
+	coveredIntervals.sort((a, b) => a[0] - b[0]);
+	if (side === "first") {
+		let cur = oldStart;
+		for (let i = 0; i < coveredIntervals.length; i += 1) {
+			const [s, e] = coveredIntervals[i]!;
+			if (s > cur) return newStart + (cur - oldStart);
+			if (e > cur) cur = e;
+		}
+		return cur < oldEnd ? newStart + (cur - oldStart) : -1;
+	}
+	let cur = oldEnd;
+	for (let i = coveredIntervals.length - 1; i >= 0; i -= 1) {
+		const [s, e] = coveredIntervals[i]!;
+		if (e < cur) return newStart + (cur - oldStart);
+		if (s < cur) cur = s;
+	}
+	return cur > oldStart ? newStart + (cur - oldStart) : -1;
+}
+
 /**
- * Find the end index `k ∈ [0, pos]` of the rightmost compacted non-base (`author !== ""`) span strictly before `pos`.
- * Returns `0` when all base characters in `[0, pos)` originated from the prior epoch's base (`""`) or on identity cuts,
- * so offline document-start `removeMark` preserves start-boundary suppression across deleted source-epoch prefixes.
+ * Find the end index `k ∈ [0, pos]` of the rightmost compacted non-base (`author !== ""`) span strictly before `pos`
+ * that was NOT already observed & deleted by the offline author (`observedDeletes`).
+ * Returns `0` when all preceding characters were source-epoch base or already-observed deletions.
  */
-function findLastCompactedNonBaseEndBefore(targetState: RichTextState, srcEpoch: number, pos: number): number {
+function findLastCompactedNonBaseEndBefore(
+	targetState: RichTextState,
+	srcEpoch: number,
+	pos: number,
+	observedDeletes?: readonly RichTextDeleteTarget[]
+): number {
 	if (pos <= 0) return 0;
 	if (srcEpoch !== targetState.epoch - 1) return pos;
 	const remap = targetState.base.prevBaseRemap;
@@ -2330,22 +2414,29 @@ function findLastCompactedNonBaseEndBefore(targetState: RichTextState, srcEpoch:
 	const { authors, spans } = remap;
 	let lastEnd = 0;
 	for (let i = 0; i < spans.length; i += 1) {
-		const [authorIdx, _oldStart, newStart, len] = spans[i]!;
+		const [authorIdx, oldStart, newStart, len] = spans[i]!;
 		if (newStart >= pos) break;
-		if (authors[authorIdx] !== "") {
-			const end = Math.min(newStart + len, pos);
-			if (end > lastEnd) lastEnd = end;
+		const author = authors[authorIdx]!;
+		if (author !== "") {
+			const effLen = Math.min(newStart + len, pos) - newStart;
+			const uncoveredEnd = findUncoveredSpanEdge(author, oldStart, newStart, effLen, observedDeletes, "last");
+			if (uncoveredEnd > lastEnd) lastEnd = uncoveredEnd;
 		}
 	}
 	return lastEnd;
 }
 
 /**
- * Find the start index `k ∈ [pos, baseLen]` of the leftmost compacted non-base (`author !== ""`) span at or after `pos`.
- * Returns `baseLen` when all base characters in `[pos, baseLen)` originated from the prior epoch's base (`""`) or on identity cuts,
- * so offline document-end `removeMark` preserves end-boundary suppression across deleted source-epoch suffixes.
+ * Find the start index `k ∈ [pos, baseLen]` of the leftmost compacted non-base (`author !== ""`) span at or after `pos`
+ * that was NOT already observed & deleted by the offline author (`observedDeletes`).
+ * Returns `baseLen` when all trailing characters were source-epoch base or already-observed deletions.
  */
-function findFirstCompactedNonBaseStartAfter(targetState: RichTextState, srcEpoch: number, pos: number): number {
+function findFirstCompactedNonBaseStartAfter(
+	targetState: RichTextState,
+	srcEpoch: number,
+	pos: number,
+	observedDeletes?: readonly RichTextDeleteTarget[]
+): number {
 	const baseLen = targetState.base.text.length;
 	if (pos >= baseLen) return baseLen;
 	if (srcEpoch !== targetState.epoch - 1) return pos;
@@ -2353,10 +2444,14 @@ function findFirstCompactedNonBaseStartAfter(targetState: RichTextState, srcEpoc
 	if (remap === undefined) return baseLen;
 	const { authors, spans } = remap;
 	for (let i = 0; i < spans.length; i += 1) {
-		const [authorIdx, _oldStart, newStart, len] = spans[i]!;
+		const [authorIdx, oldStart, newStart, len] = spans[i]!;
 		if (newStart + len <= pos) continue;
-		if (authors[authorIdx] !== "") {
-			return Math.max(newStart, pos);
+		const author = authors[authorIdx]!;
+		if (author !== "") {
+			const trim = Math.max(0, pos - newStart);
+			const effLen = len - trim;
+			const uncoveredStart = findUncoveredSpanEdge(author, oldStart + trim, newStart + trim, effLen, observedDeletes, "first");
+			if (uncoveredStart >= 0) return uncoveredStart;
 		}
 	}
 	return baseLen;
@@ -2372,7 +2467,8 @@ function rebaseMarkBoundaryAnchor(
 	isStart: boolean,
 	covered: CoveredTargetSurvival,
 	isRemove: boolean,
-	opAuthor: string
+	opAuthor: string,
+	observedBoundaryDeletes?: readonly RichTextDeleteTarget[]
 ): Readonly<{ resolved: boolean; mappedPos: number | null; anchor: PeritextAnchor }> {
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
@@ -2401,9 +2497,9 @@ function rebaseMarkBoundaryAnchor(
 						? getActiveBaseGap(targetState, activeCandidate, fallbackPos)
 						: baseCandidate;
 				if (boundaryPos !== null && boundaryPos > 0) {
-					// Narrow ONLY past compacted non-base (`author !== ""`) text prepended online before `boundaryPos`,
-					// keeping `"start"` across deleted source-epoch base prefixes so offline insertions at 0 stay suppressed!
-					const nonBaseEnd = findLastCompactedNonBaseEndBefore(targetState, srcEpoch, boundaryPos);
+					// Narrow ONLY past compacted non-base (`author !== ""`) text inserted concurrently online before `boundaryPos`,
+					// skipping source-epoch base and already-observed deleted boundary items so offline insertions at 0 stay suppressed!
+					const nonBaseEnd = findLastCompactedNonBaseEndBefore(targetState, srcEpoch, boundaryPos, observedBoundaryDeletes);
 					if (nonBaseEnd > 0) {
 						const pos = alignOffsetToCodePointBoundary(baseText, nonBaseEnd);
 						return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, "before") };
@@ -2422,9 +2518,9 @@ function rebaseMarkBoundaryAnchor(
 						? getActiveBaseGap(targetState, activeCandidate, fallbackPos)
 						: baseCandidate;
 				if (boundaryPos !== null && boundaryPos < baseLen) {
-					// Narrow ONLY before compacted non-base (`author !== ""`) text appended online at/after `boundaryPos`,
-					// keeping `"end"` across deleted source-epoch base suffixes so offline insertions at end stay suppressed!
-					const nonBaseStart = findFirstCompactedNonBaseStartAfter(targetState, srcEpoch, boundaryPos);
+					// Narrow ONLY before compacted non-base (`author !== ""`) text inserted concurrently online at/after `boundaryPos`,
+					// skipping source-epoch base and already-observed deleted boundary items so offline insertions at end stay suppressed!
+					const nonBaseStart = findFirstCompactedNonBaseStartAfter(targetState, srcEpoch, boundaryPos, observedBoundaryDeletes);
 					if (nonBaseStart < baseLen) {
 						const pos = alignRangeEndToCodePointBoundary(baseText, 0, nonBaseStart);
 						return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, "after") };
@@ -2765,8 +2861,30 @@ export function rebaseDisplacedRichTextOp(
 			const end = clampEnd(start, op.fallbackEnd);
 			const covered = inspectCoveredTargets(targetState, op.coveredTargets, srcEpoch);
 			if (covered.provided && !covered.hasSurvivor) return null;
-			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, "none", true, covered, true, op.opId[1]);
-			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, "none", false, covered, true, op.opId[1]);
+			const resStart = rebaseMarkBoundaryAnchor(
+				targetState,
+				op.start,
+				srcEpoch,
+				start,
+				"none",
+				true,
+				covered,
+				true,
+				op.opId[1],
+				op.observedBoundaryDeletes
+			);
+			const resEnd = rebaseMarkBoundaryAnchor(
+				targetState,
+				op.end,
+				srcEpoch,
+				end,
+				"none",
+				false,
+				covered,
+				true,
+				op.opId[1],
+				op.observedBoundaryDeletes
+			);
 			const hasSurvivingInterior =
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
 			// Drop marks if either endpoint is completely unmapped (deleted active item or retired epoch — never guess with stale fallback offsets!)
@@ -3097,6 +3215,11 @@ export function buildRemoveMarkOp(
 		from < to && to === visLen ? Object.freeze({ side: "end" as const, itemId: null }) : anchors.end;
 	const normalizedAttrs = attrs !== undefined ? normalizeAttrs(markType, attrs) : undefined;
 	const coveredTargets = from < to ? getDeleteTargetsForRange(state, from, to) : undefined;
+	const observedBoundaryDeletes = collectBoundaryDeletedNonBaseRuns(
+		state,
+		startAnchor.side === "start",
+		endAnchor.side === "end"
+	);
 	const lamport = state.maxLamport + 1;
 	return Object.freeze({
 		action: "removeMark" as const,
@@ -3109,6 +3232,7 @@ export function buildRemoveMarkOp(
 		fallbackStart: from,
 		fallbackEnd: to,
 		...(coveredTargets !== undefined && coveredTargets.length > 0 ? { coveredTargets } : {}),
+		...(observedBoundaryDeletes !== undefined ? { observedBoundaryDeletes } : {}),
 	});
 }
 
