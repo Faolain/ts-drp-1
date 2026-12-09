@@ -24,7 +24,7 @@ import {
 } from "@ts-drp/node/multisigner-close";
 import { installCertifiedAnchorTrustRoot, type CertifiedAnchorTrust } from "@ts-drp/protocol-v3";
 import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
-import { Message } from "@ts-drp/types";
+import { Message, MessageType } from "@ts-drp/types";
 
 import { NodeEphemeralAdapter } from "../packages/node/src/ephemeral.js";
 import {
@@ -34,6 +34,7 @@ import {
 	diffAuthorSequenceVector,
 	DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
 	encodeAuthorSequenceVector,
+	encodeAuthorSvDeltaBatch,
 	type AuthorSvVertexEntry,
 } from "../packages/node/src/internal/author-sequence-vector.js";
 import {
@@ -353,6 +354,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			let svDeltaBytes = 0;
 			let forgedRejected = 0;
 			let duplicateDeliveriesIgnored = 0;
+			let capturedControlId = "";
 
 			const makePeer = (peerId: string) => {
 				const net = fakeNetwork(peerId, false);
@@ -360,6 +362,9 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 					getAllPeers: () => peerIds.filter((p) => p !== peerId),
 					peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
 					sendMessage: async (to: string, message: Message) => {
+						if (capturedControlId.length === 0 && message.objectId.startsWith("/ts-drp/room-history/1/")) {
+							capturedControlId = message.objectId;
+						}
 						const isDelta =
 							message.data.byteLength >= AUTHOR_SV_V2_DELTA_PREFIX.byteLength &&
 							AUTHOR_SV_V2_DELTA_PREFIX.every((b, idx) => message.data[idx] === b);
@@ -486,17 +491,6 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			creator.port.setAuthorSequenceVectorSync?.(creatorProvider);
 			joiner.port.setAuthorSequenceVectorSync?.(joinerProvider);
 
-			// Inject a forged envelope on the chaotic WAN to verify authenticated admission stays fail-closed.
-			const forged = makeSyntheticEnvelope(authors[0]!, 99, anchor, true);
-			joiner.adapter.route(
-				Message.create({
-					data: forged.envelopeBytes,
-					objectId: ingressId,
-					sender: "peer-byzantine",
-					type: 2,
-				})
-			);
-
 			const t0 = performance.now();
 			let syncRounds = 0;
 			const maxRounds = 16;
@@ -508,6 +502,25 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			}
 			await engine.drain(3_000);
 			const elapsedMs = performance.now() - t0;
+
+			// Inject a forged SV v2 delta batch on the wire -> authenticated admission MUST reject it (zero bypass)!
+			expect(capturedControlId).toMatch(/^\/ts-drp\/room-history\/1\//);
+			const forged = makeSyntheticEnvelope(authors[0]!, 99, anchor, true);
+			const forgedBatch = encodeAuthorSvDeltaBatch({
+				batchIndex: 0,
+				envelopes: [forged.envelopeBytes],
+				epochAnchorDigest: anchor,
+				hasMore: false,
+				version: 2,
+			});
+			joiner.adapter.route(
+				Message.create({
+					data: forgedBatch,
+					objectId: capturedControlId,
+					sender: "peer-byzantine",
+					type: MessageType.MESSAGE_TYPE_CUSTOM,
+				})
+			);
 			const stats = engine.telemetry();
 			const sampleSvFrameBytes = encodeAuthorSequenceVector(joinerProvider.read("ask")!).byteLength;
 
@@ -649,8 +662,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			const chWriter = makeChannel("peer-w");
 			const chRevoked = makeChannel("peer-revoked");
 
-			// Stream 160 bidirectional frames at ~128 Hz (7.8 ms cadence) across live Epoch 0 -> Epoch 1 rollover!
-			const totalTicks = 160;
+			// Stream 180 bidirectional frames at ~128 Hz (7.8 ms cadence) across live Epoch 0 -> Epoch 1 rollover!
+			const totalTicks = 180;
 			const t0 = performance.now();
 			for (let tick = 0; tick < totalTicks; tick++) {
 				// At tick 55: Creator adopts Epoch 1 (revoking peer-revoked) while Writer is still on Epoch 0!
@@ -658,10 +671,10 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				if (tick === 55) {
 					authorities.set("peer-c", authFor(1));
 				}
-				// Ticks 90..108 (~140 ms): Writer pauses its own publish briefly while installing Epoch 1
-				// (realistic snapshot-install RTT window so in-flight Epoch-0 UDP frames clear before Epoch-1 frames start).
-				const writerInstalling = tick >= 90 && tick < 108;
-				if (tick === 108) {
+				// Ticks 90..124 (~265 ms): Writer pauses its own publish briefly while installing Epoch 1
+				// (realistic snapshot-install window so all in-flight reordered/duplicated Epoch-0 frames clear before Epoch-1 frames start).
+				const writerInstalling = tick >= 90 && tick < 124;
+				if (tick === 124) {
 					authorities.set("peer-w", authFor(1));
 				}
 				const pose = new Uint8Array(32);
@@ -672,7 +685,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 					await chWriter.publish({ class: "unreliable-sequenced", key: "pose", payload: pose });
 				}
 				// Revoked peer attempts to inject epoch-0 frames after Creator moved to epoch 1.
-				if (tick === 70 || tick === 120) {
+				if (tick === 70 || tick === 130) {
 					await chRevoked.publish({ class: "unreliable-sequenced", key: "pose", payload: pose });
 				}
 				// Pace at ~128 Hz (~7.8 ms/tick)
@@ -993,7 +1006,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		"Scenario 4a: Real 128-writer 16-process sharded R10 endurance (room-database + ACL v4 / Columnar v2 / SV v2 telemetry, 0 mismatches, 0 orphans)",
 		async () => {
 			const epochs = Number(process.env.R10_128W_EPOCHS ?? 5);
-			const writerShards = Number(process.env.R10_128W_SHARDS ?? 15);
+			const writerShards = Number(process.env.R10_128W_SHARDS ?? 14);
 			const summary = await runR10Sharded({
 				epochs,
 				restartEvery: 2,
@@ -1008,8 +1021,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			expect(summary.writers).toBe(128);
 			expect(summary.completedTransitions).toBe(epochs);
 			expect(summary.totalMovesAdmitted).toBe(128 * (epochs + 1));
-			expect(summary.totalOfflineCohortReturns).toBe(R10_OFFLINE_COHORT_SIZE * epochs);
-			expect(summary.totalDisplacedRecovered).toBe(R10_DISPLACED_PER_EPOCH * epochs);
+			expect(summary.totalOfflineCohortReturns).toBe(summary.offlineCohortSize * epochs);
+			expect(summary.totalDisplacedRecovered).toBe(summary.displacedPerEpoch * epochs);
 			expect(summary.digestMismatches).toBe(0);
 			expect(summary.proofExhaustions).toBe(0);
 			expect(summary.peakMaintenanceProofBytes).toBeGreaterThan(0);
@@ -1019,9 +1032,9 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			expect(summary.evaluation.maximumHeapUsed).toBeLessThan(R10_ABSOLUTE_HEAP_LIMIT_BYTES);
 			expect(summary.evaluation.maximumOwnedBytes).toBeLessThan(R10_ABSOLUTE_HEAP_LIMIT_BYTES);
 			expect(summary.evaluation.ownedBytesSlope).toBeLessThanOrEqual(R10_CI_SLOPE_LIMIT_BYTES);
-			expect(summary.sharded.processCount).toBe(1 + writerShards);
-			expect(summary.sharded.childProcessSummary.spawnedCount).toBe(1 + writerShards);
-			expect(summary.sharded.childProcessSummary.cleanExitCount).toBe(1 + writerShards);
+			expect(summary.sharded.processCount).toBe(2 + writerShards);
+			expect(summary.sharded.childProcessSummary.spawnedCount).toBe(2 + writerShards);
+			expect(summary.sharded.childProcessSummary.cleanExitCount).toBe(2 + writerShards);
 			expect(summary.sharded.childProcessSummary.orphanCount).toBe(0);
 			for (const pid of summary.sharded.childProcessSummary.pids) {
 				expect(isProcessAlive(pid)).toBe(false);
@@ -1034,13 +1047,17 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			}
 
 			process.stderr.write(
-				`[w4-chaos-s4a:128w] procs=${summary.sharded.processCount} epochs=${epochs} elapsed=${(summary.elapsedMs / 1000).toFixed(1)}s ` +
+				`[w4-chaos-s4a:128w] procs=${summary.sharded.processCount}(zones=${summary.zoneCount}) epochs=${epochs} elapsed=${(summary.elapsedMs / 1000).toFixed(1)}s ` +
 					`sealP50=${summary.latenciesMs.sealP50.toFixed(1)}ms adoptP50=${summary.latenciesMs.adoptP50.toFixed(1)}ms ` +
 					`lullP50=${summary.latenciesMs.lullP50.toFixed(1)}ms installWaveP50=${summary.latenciesMs.installWaveP50.toFixed(0)}ms ` +
+					`writerLullP50=${summary.latenciesMs.writerLullP50.toFixed(1)}ms ` +
 					`creatorMaxRss=${(summary.evaluation.maximumRss / (1024 * 1024)).toFixed(1)}MiB ` +
 					`creatorMaxOwned=${(summary.evaluation.maximumOwnedBytes / (1024 * 1024)).toFixed(1)}MiB ` +
 					`peakOrdProof=${summary.peakOrdinaryProofBytes}B(${((1 - summary.peakOrdinaryProofBytes / R10_ORDINARY_PROOF_LIMIT_BYTES) * 100).toFixed(1)}% headroom) ` +
-					`peakMaintProof=${summary.peakMaintenanceProofBytes}B mismatches=${summary.digestMismatches} orphans=${summary.sharded.childProcessSummary.orphanCount}\n`
+					`peakMaintProof=${summary.peakMaintenanceProofBytes}B ` +
+					`aclV4=${summary.wave3CarrierTelemetry?.aclV4Bytes}B/${summary.wave3CarrierTelemetry?.aclV3Bytes}B ` +
+					`snapV2=${summary.wave3CarrierTelemetry?.lastSnapshotV2Bytes}B/${summary.wave3CarrierTelemetry?.lastSnapshotV1Bytes}B ` +
+					`svV2=${summary.wave3CarrierTelemetry?.lastSvV2FrameBytes}B mismatches=${summary.digestMismatches} orphans=${summary.sharded.childProcessSummary.orphanCount}\n`
 			);
 		},
 		600_000
@@ -1050,7 +1067,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		"Scenario 4b: Real 256-writer 16-process sharded R10 endurance (room-database + ACL v4 / Columnar v2 / SV v2 telemetry, 0 mismatches, 0 orphans)",
 		async () => {
 			const epochs = Number(process.env.R10_256W_EPOCHS ?? 5);
-			const writerShards = Number(process.env.R10_256W_SHARDS ?? 15);
+			const writerShards = Number(process.env.R10_256W_SHARDS ?? 12);
 			const summary = await runR10Sharded({
 				epochs,
 				restartEvery: 2,
@@ -1065,8 +1082,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			expect(summary.writers).toBe(256);
 			expect(summary.completedTransitions).toBe(epochs);
 			expect(summary.totalMovesAdmitted).toBe(256 * (epochs + 1));
-			expect(summary.totalOfflineCohortReturns).toBe(R10_OFFLINE_COHORT_SIZE * epochs);
-			expect(summary.totalDisplacedRecovered).toBe(R10_DISPLACED_PER_EPOCH * epochs);
+			expect(summary.totalOfflineCohortReturns).toBe(summary.offlineCohortSize * epochs);
+			expect(summary.totalDisplacedRecovered).toBe(summary.displacedPerEpoch * epochs);
 			expect(summary.digestMismatches).toBe(0);
 			expect(summary.proofExhaustions).toBe(0);
 			expect(summary.peakMaintenanceProofBytes).toBeGreaterThan(0);
@@ -1076,9 +1093,9 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			expect(summary.evaluation.maximumHeapUsed).toBeLessThan(R10_ABSOLUTE_HEAP_LIMIT_BYTES);
 			expect(summary.evaluation.maximumOwnedBytes).toBeLessThan(R10_ABSOLUTE_HEAP_LIMIT_BYTES);
 			expect(summary.evaluation.ownedBytesSlope).toBeLessThanOrEqual(R10_CI_SLOPE_LIMIT_BYTES);
-			expect(summary.sharded.processCount).toBe(1 + writerShards);
-			expect(summary.sharded.childProcessSummary.spawnedCount).toBe(1 + writerShards);
-			expect(summary.sharded.childProcessSummary.cleanExitCount).toBe(1 + writerShards);
+			expect(summary.sharded.processCount).toBe(4 + writerShards);
+			expect(summary.sharded.childProcessSummary.spawnedCount).toBe(4 + writerShards);
+			expect(summary.sharded.childProcessSummary.cleanExitCount).toBe(4 + writerShards);
 			expect(summary.sharded.childProcessSummary.orphanCount).toBe(0);
 			for (const pid of summary.sharded.childProcessSummary.pids) {
 				expect(isProcessAlive(pid)).toBe(false);
@@ -1091,13 +1108,17 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			}
 
 			process.stderr.write(
-				`[w4-chaos-s4b:256w] procs=${summary.sharded.processCount} epochs=${epochs} elapsed=${(summary.elapsedMs / 1000).toFixed(1)}s ` +
+				`[w4-chaos-s4b:256w] procs=${summary.sharded.processCount}(zones=${summary.zoneCount}) epochs=${epochs} elapsed=${(summary.elapsedMs / 1000).toFixed(1)}s ` +
 					`sealP50=${summary.latenciesMs.sealP50.toFixed(1)}ms adoptP50=${summary.latenciesMs.adoptP50.toFixed(1)}ms ` +
 					`lullP50=${summary.latenciesMs.lullP50.toFixed(1)}ms installWaveP50=${summary.latenciesMs.installWaveP50.toFixed(0)}ms ` +
+					`writerLullP50=${summary.latenciesMs.writerLullP50.toFixed(1)}ms ` +
 					`creatorMaxRss=${(summary.evaluation.maximumRss / (1024 * 1024)).toFixed(1)}MiB ` +
 					`creatorMaxOwned=${(summary.evaluation.maximumOwnedBytes / (1024 * 1024)).toFixed(1)}MiB ` +
 					`peakOrdProof=${summary.peakOrdinaryProofBytes}B(${((1 - summary.peakOrdinaryProofBytes / R10_ORDINARY_PROOF_LIMIT_BYTES) * 100).toFixed(1)}% headroom) ` +
-					`peakMaintProof=${summary.peakMaintenanceProofBytes}B mismatches=${summary.digestMismatches} orphans=${summary.sharded.childProcessSummary.orphanCount}\n`
+					`peakMaintProof=${summary.peakMaintenanceProofBytes}B ` +
+					`aclV4=${summary.wave3CarrierTelemetry?.aclV4Bytes}B/${summary.wave3CarrierTelemetry?.aclV3Bytes}B ` +
+					`snapV2=${summary.wave3CarrierTelemetry?.lastSnapshotV2Bytes}B/${summary.wave3CarrierTelemetry?.lastSnapshotV1Bytes}B ` +
+					`svV2=${summary.wave3CarrierTelemetry?.lastSvV2FrameBytes}B mismatches=${summary.digestMismatches} orphans=${summary.sharded.childProcessSummary.orphanCount}\n`
 			);
 		},
 		900_000

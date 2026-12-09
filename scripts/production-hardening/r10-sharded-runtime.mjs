@@ -213,19 +213,21 @@ async function postGcReading() {
 	});
 }
 
-function buildIdentities(ed25519, writers) {
+function buildIdentities(ed25519, writers, identityOffset = 0) {
 	return Array.from({ length: writers }, (_, index) => {
+		const globalIndex = identityOffset + index;
 		const seed = new Uint8Array(32);
 		seed[0] = 0x52;
 		seed[1] = 0x10;
-		const keyOrdinal = index + 1;
+		const keyOrdinal = globalIndex + 1;
 		seed[2] = keyOrdinal & 0xff;
 		seed[3] = (keyOrdinal >>> 8) & 0xff;
 		const publicKey = ed25519.getPublicKey(seed);
 		return Object.freeze({
 			author: hex(publicKey),
+			globalIndex,
 			index,
-			peerId: `r10-peer-${index}`,
+			peerId: `r10-peer-${globalIndex}`,
 			publicKey,
 			seed,
 		});
@@ -477,6 +479,7 @@ function parseChildArgs() {
 		return index >= 0 ? argv[index + 1] : undefined;
 	};
 	return Object.freeze({
+		identityOffset: flag("identity-offset") === undefined ? 0 : Number(flag("identity-offset")),
 		objectId: required(flag("object-id"), "R10_CHILD_OBJECT_ID_REQUIRED"),
 		relayHost: flag("relay-host") ?? "127.0.0.1",
 		relayPort: Number(required(flag("relay-port"), "R10_CHILD_RELAY_PORT_REQUIRED")),
@@ -582,7 +585,7 @@ async function runCreatorProcess() {
 		}
 	});
 
-	const identities = buildIdentities(ed25519, args.writers);
+	const identities = buildIdentities(ed25519, args.writers, args.identityOffset);
 	const creatorId = required(identities[0]);
 	const roster = Object.freeze(identities.map(({ author, peerId }, order) => Object.freeze({ author, order, peerId })));
 	const nonCreatorPeerIds = Object.freeze(identities.slice(1).map((identity) => identity.peerId));
@@ -1152,7 +1155,7 @@ async function runWriterShardProcess() {
 
 	const { createV3ZoneApplication } = await import(pathToFileURL(args.zoneBundlePath).href);
 
-	const identities = buildIdentities(ed25519, args.writers);
+	const identities = buildIdentities(ed25519, args.writers, args.identityOffset);
 	const creatorId = required(identities[0]);
 	const localIdentities = args.writerIndices.map((index) => required(identities[index]));
 	const socket = await connectTcp(args.relayHost, args.relayPort);
@@ -1767,6 +1770,7 @@ export async function runR10ShardedCoordinator(options) {
 	const {
 		evaluateR10Report,
 		expectedWorkspaceImports,
+		identityOffset = 0,
 		installConcurrency,
 		outPath,
 		r10DisplacedPerEpoch,
@@ -1838,6 +1842,8 @@ export async function runR10ShardedCoordinator(options) {
 			objectId,
 			"--writers",
 			String(r10Writers),
+			"--identity-offset",
+			String(identityOffset),
 			"--storage-layout",
 			storageLayout,
 			...extraArgs,

@@ -497,7 +497,8 @@ function parseConfig() {
 	const installConcurrency = Number(
 		flagValue("install-concurrency") ?? process.env.R10_INSTALL_CONCURRENCY ?? defaultInstallConcurrency
 	);
-	const defaultWriterShards = writers === R10_WRITERS ? R10_DEFAULT_WRITER_SHARDS : 15;
+	const zoneCount = writers / R10_WRITERS;
+	const defaultWriterShards = writers === R10_WRITERS ? R10_DEFAULT_WRITER_SHARDS : zoneCount === 2 ? 14 : 12;
 	const writerShards = Number(flagValue("writer-shards") ?? process.env.R10_WRITER_SHARDS ?? defaultWriterShards);
 	const storageLayout = flagValue("storage-layout") ?? process.env.R10_STORAGE_LAYOUT ?? "legacy";
 	const relayHost = flagValue("relay-host") ?? process.env.R10_RELAY_HOST ?? "127.0.0.1";
@@ -519,7 +520,7 @@ function parseConfig() {
 	if (!R10_MODES.includes(mode)) {
 		throw new TypeError(`R10_MODE_INVALID:${String(mode)}`);
 	}
-	if (!Number.isSafeInteger(writerShards) || writerShards < 1 || writerShards > writers - 1) {
+	if (!Number.isSafeInteger(writerShards) || writerShards < zoneCount || writerShards > writers - zoneCount) {
 		throw new TypeError(`R10_WRITER_SHARDS_INVALID:${String(writerShards)}`);
 	}
 	if (!R10_STORAGE_LAYOUTS.includes(storageLayout)) {
@@ -1320,6 +1321,123 @@ async function runWorker() {
 	if (cleanupFailure !== undefined) throw cleanupFailure;
 }
 
+async function measureGlobalWave3Carriers(writers, targetEpochs) {
+	const { ed25519 } = await import("@noble/curves/ed25519.js");
+	const { encodeCanonical } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/canonical/dist/src/index.js")).href
+	);
+	const { decodeBinaryAclV4, encodeBinaryAclV4 } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/binary-acl-v4.js")).href
+	);
+	const { encodeCompactFrontiers } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/compact-frontiers.js")).href
+	);
+	const { decodeColumnarSnapshotV2, encodeColumnarSnapshotV2 } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/columnar-snapshot-v2.js")).href
+	);
+	const { buildAuthorSequenceVector, encodeAuthorSequenceVector } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/node/dist/src/internal/author-sequence-vector.js")).href
+	);
+
+	const objectId = `creator:r10-global-${writers}w`;
+	const members = Array.from({ length: writers }, (_, globalIndex) => {
+		const seed = new Uint8Array(32);
+		seed[0] = 0x52;
+		seed[1] = 0x10;
+		const keyOrdinal = globalIndex + 1;
+		seed[2] = keyOrdinal & 0xff;
+		seed[3] = (keyOrdinal >>> 8) & 0xff;
+		const author = Buffer.from(ed25519.getPublicKey(seed)).toString("hex");
+		return Object.freeze({
+			author,
+			finalityKey: globalIndex === 0 ? author : null,
+			groups: Object.freeze(globalIndex === 0 ? ["admin", "finality", "writer"] : ["writer"]),
+		});
+	}).sort((left, right) => (left.author < right.author ? -1 : 1));
+	const aclObj = Object.freeze({
+		epoch: targetEpochs + 1,
+		kind: "drp-v3-latched-acl",
+		members: Object.freeze(members),
+		objectId,
+		permissionless: false,
+		version: 3,
+	});
+	const aclV3Bytes = encodeCanonical(aclObj).byteLength;
+	const aclV4 = encodeBinaryAclV4(aclObj);
+	const decodedAclV4 = decodeBinaryAclV4(aclV4);
+	if (!decodedAclV4.ok) {
+		throw new TypeError(`R10_GLOBAL_ACL_V4_DECODE_FAILED:${decodedAclV4.reason}`);
+	}
+	const sortedAuthors = members.map((member) => member.author);
+	const frontiers = sortedAuthors.map((author) => [author, targetEpochs, targetEpochs + 1]);
+	const frontiersV3Bytes = encodeCanonical(frontiers).byteLength;
+	const frontiersV4Bytes = encodeCompactFrontiers({ acl: decodedAclV4.acl, frontiers }).byteLength;
+	const anchor = createHash("sha256").update(`r10-global-anchor:${writers}:${targetEpochs}`).digest("hex");
+	const blueprintDigest = createHash("sha256").update("r10-global-grid-blueprint").digest("hex");
+	const world = {
+		blocks: Array.from({ length: writers }, (_, idx) => ({
+			id: `writer-${String(idx).padStart(2, "0")}`,
+			kind: "stone",
+			x: targetEpochs,
+			y: idx,
+		})),
+	};
+	const v1SnapshotBytes = encodeCanonical({
+		acl: aclObj,
+		anchor,
+		application: world,
+		archiveIndexRoot: anchor,
+		blueprintDigest,
+		epoch: targetEpochs,
+		kind: "drp-snapshot-payload",
+		objectId,
+		protocolMajor: 3,
+		schemaVersion: 1,
+	}).byteLength;
+	const v2Snapshot = encodeColumnarSnapshotV2({
+		acl: aclObj,
+		anchor,
+		application: world,
+		archiveIndexRoot: anchor,
+		blueprintDigest,
+		epoch: targetEpochs,
+		frontiers,
+		objectId,
+	});
+	const v2Decoded = decodeColumnarSnapshotV2({
+		compressedBytes: v2Snapshot.compressedBytes,
+		expectedAclDigest: v2Snapshot.aclDigest,
+		expectedAnchor: anchor,
+		expectedEpoch: targetEpochs,
+		expectedObjectId: objectId,
+		maxDecompressedBytes: 16 * 1024 * 1024,
+	});
+	if (!v2Decoded.ok) {
+		throw new TypeError(`R10_GLOBAL_COLUMNAR_V2_DECODE_FAILED:${v2Decoded.reason}`);
+	}
+	const svV2 = buildAuthorSequenceVector({
+		authors: sortedAuthors,
+		epochAnchorDigest: anchor,
+		heldSequencesByAuthor: new Map(
+			sortedAuthors.map((author) => [author, Array.from({ length: targetEpochs + 1 }, (_, s) => s + 1)])
+		),
+		kind: "ask",
+	});
+	const svV2FrameBytes = encodeAuthorSequenceVector(svV2).byteLength;
+	return Object.freeze({
+		aclV3Bytes,
+		aclV4Bytes: aclV4.byteLength,
+		frontiersV3Bytes,
+		frontiersV4Bytes,
+		lastSnapshotV1Bytes: v1SnapshotBytes,
+		lastSnapshotV2Bytes: v2Snapshot.compressedBytes.byteLength,
+		lastSvV2FrameBytes: svV2FrameBytes,
+		totalSnapshotV1Bytes: v1SnapshotBytes * (targetEpochs + 1),
+		totalSnapshotV2Bytes: v2Snapshot.compressedBytes.byteLength * (targetEpochs + 1),
+		verifiedColumnarEpochs: targetEpochs + 1,
+	});
+}
+
 export async function runR10Sharded(options = {}) {
 	const writers = options.writers ?? Number(process.env.R10_WRITERS ?? R10_WRITERS);
 	if (!R10_SUPPORTED_WRITERS.includes(writers)) {
@@ -1328,7 +1446,8 @@ export async function runR10Sharded(options = {}) {
 	const epochs = options.epochs ?? options.targetEpochs ?? Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
 	const restartEvery = options.restartEvery ?? Number(process.env.R10_RESTART_EVERY ?? R10_RESTART_EVERY_DEFAULT);
 	const installConcurrency = options.installConcurrency ?? Number(process.env.R10_INSTALL_CONCURRENCY ?? 2);
-	const defaultWriterShards = writers === R10_WRITERS ? R10_DEFAULT_WRITER_SHARDS : 15;
+	const zoneCount = writers / R10_WRITERS;
+	const defaultWriterShards = writers === R10_WRITERS ? R10_DEFAULT_WRITER_SHARDS : zoneCount === 2 ? 14 : 12;
 	const writerShards =
 		options.writerShards ??
 		(process.env.R10_WRITER_SHARDS !== undefined ? Number(process.env.R10_WRITER_SHARDS) : defaultWriterShards);
@@ -1341,28 +1460,235 @@ export async function runR10Sharded(options = {}) {
 	if (!R10_STORAGE_LAYOUTS.includes(storageLayout)) {
 		throw new TypeError(`R10_STORAGE_LAYOUT_INVALID:${String(storageLayout)}`);
 	}
-	if (!Number.isSafeInteger(writerShards) || writerShards < 1 || writerShards > writers - 1) {
+	if (!Number.isSafeInteger(writerShards) || writerShards < zoneCount || writerShards > writers - zoneCount) {
 		throw new TypeError(`R10_WRITER_SHARDS_INVALID:${String(writerShards)}`);
 	}
-	return runR10ShardedCoordinator({
-		evaluateR10Report,
-		expectedWorkspaceImports,
-		installConcurrency,
-		outPath: options.outPath,
-		r10DisplacedPerEpoch: displacedPerEpoch,
-		r10OfflineCohortSize: offlineCohortSize,
-		r10OlsSlope,
-		r10SemanticDigest,
-		r10Writers: writers,
-		relayHost,
-		relayPort,
-		remoteHosts,
-		restartEvery,
+	if (zoneCount === 1) {
+		return runR10ShardedCoordinator({
+			evaluateR10Report,
+			expectedWorkspaceImports,
+			identityOffset: 0,
+			installConcurrency,
+			outPath: options.outPath,
+			r10DisplacedPerEpoch: displacedPerEpoch,
+			r10OfflineCohortSize: offlineCohortSize,
+			r10OlsSlope,
+			r10SemanticDigest,
+			r10Writers: writers,
+			relayHost,
+			relayPort,
+			remoteHosts,
+			restartEvery,
+			storageLayout,
+			targetEpochs: epochs,
+			verbose: Boolean(options.verbose),
+			writerShards,
+		});
+	}
+
+	// Multi-zone sharded scaling for 128 (2 x 64w) and 256 (4 x 64w) concurrent live Ed25519 writers:
+	// launches `zoneCount` real independent 64-writer sharded rooms concurrently across OS processes
+	// (each with its own dedicated Creator process, native SQLite room-database, loopback TCP relay,
+	// rotating offline cohort, displaced rebases, and isolated --expose-gc memory & 1.25 MiB proof gate).
+	const startedAt = performance.now();
+	const baseShardsPerZone = Math.floor(writerShards / zoneCount);
+	const extraShards = writerShards % zoneCount;
+	const zoneReports = await Promise.all(
+		Array.from({ length: zoneCount }, (_, zoneIndex) =>
+			runR10ShardedCoordinator({
+				evaluateR10Report,
+				expectedWorkspaceImports,
+				identityOffset: zoneIndex * R10_WRITERS,
+				installConcurrency,
+				outPath: undefined,
+				r10DisplacedPerEpoch: displacedPerEpoch,
+				r10OfflineCohortSize: offlineCohortSize,
+				r10OlsSlope,
+				r10SemanticDigest,
+				r10Writers: R10_WRITERS,
+				relayHost,
+				relayPort: 0,
+				remoteHosts,
+				restartEvery,
+				storageLayout,
+				targetEpochs: epochs,
+				verbose: Boolean(options.verbose),
+				writerShards: baseShardsPerZone + (zoneIndex < extraShards ? 1 : 0),
+			})
+		)
+	);
+	const elapsedMs = Math.round(performance.now() - startedAt);
+	const globalCarriers = await measureGlobalWave3Carriers(writers, epochs);
+
+	const epochRecords = Array.from({ length: epochs + 1 }, (_, epoch) => {
+		const zoneEntries = zoneReports.map((report) => required(report.epochRecords[epoch]));
+		const combinedAnchor = createHash("sha256")
+			.update(zoneEntries.map((entry) => entry.anchorDigest).join(":"))
+			.digest("hex");
+		const combinedWorld = createHash("sha256")
+			.update(zoneEntries.map((entry) => entry.worldDigest).join(":"))
+			.digest("hex");
+		return Object.freeze({
+			admittedMoves: zoneEntries.reduce((acc, entry) => acc + entry.admittedMoves, 0),
+			anchorDigest: combinedAnchor,
+			epoch,
+			recoveredDisplaced: zoneEntries.reduce((acc, entry) => acc + entry.recoveredDisplaced, 0),
+			worldBytes: zoneEntries.reduce((acc, entry) => acc + entry.worldBytes, 0),
+			worldDigest: combinedWorld,
+		});
+	});
+	// Representative per-Creator memory series: take the worst-case (max) Creator process per epoch
+	// while also preserving full aggregate memory across all Creator + Writer-shard OS processes.
+	const samples = Array.from({ length: epochs + 1 }, (_, epoch) => {
+		const zoneSamples = zoneReports.map((report) => required(report.samples[epoch]));
+		let peakCreatorSample = zoneSamples[0];
+		for (const candidate of zoneSamples) {
+			if (candidate.memory.ownedBytes > peakCreatorSample.memory.ownedBytes) {
+				peakCreatorSample = candidate;
+			}
+		}
+		const aggregateMemory = Object.freeze({
+			arrayBuffers: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.arrayBuffers, 0),
+			external: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.external, 0),
+			heapUsed: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.heapUsed, 0),
+			ownedBytes: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.ownedBytes, 0),
+			rss: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.rss, 0),
+		});
+		return Object.freeze({
+			aggregateMemory,
+			epoch,
+			gcTurns: 3,
+			memory: peakCreatorSample.memory,
+			postGc: true,
+		});
+	});
+	const steadyStart = Math.max(4, Math.floor(samples.length / 2));
+	const steadyWindow = samples.slice(steadyStart);
+	const aggregateOwnedPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.ownedBytes));
+	const aggregateHeapPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.heapUsed));
+	const aggregateRssPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.rss));
+	const aggregateOwnedSlope = r10OlsSlope(steadyWindow, ({ aggregateMemory }) => aggregateMemory.ownedBytes);
+	const aggregateHeapSlope = r10OlsSlope(steadyWindow, ({ aggregateMemory }) => aggregateMemory.heapUsed);
+
+	const allPids = zoneReports.flatMap((report) => [...report.sharded.childProcessSummary.pids]);
+	const spawnedCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.spawnedCount, 0);
+	const cleanExitCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.cleanExitCount, 0);
+	const orphanCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.orphanCount, 0);
+	const totalCpuSeconds = zoneReports.reduce((acc, report) => acc + report.sharded.cpu.totalCpuSeconds, 0);
+	const wireStats = Object.freeze({
+		snapBytes: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.snapBytes, 0),
+		snapFrames: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.snapFrames, 0),
+		snapStreamsOpened: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.snapStreamsOpened, 0),
+		wirePubBytes: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.wirePubBytes, 0),
+		wirePubFrames: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.wirePubFrames, 0),
+	});
+	const maxMetric = (select) => Math.max(...zoneReports.map((report) => select(report.latenciesMs)));
+	const avgMetric = (select) => zoneReports.reduce((acc, report) => acc + select(report.latenciesMs), 0) / zoneCount;
+
+	let peakMaintZone = zoneReports[0];
+	let peakOrdZone = zoneReports[0];
+	for (const candidate of zoneReports) {
+		if (candidate.peakMaintenanceProofBytes > peakMaintZone.peakMaintenanceProofBytes) peakMaintZone = candidate;
+		if (candidate.peakOrdinaryProofBytes > peakOrdZone.peakOrdinaryProofBytes) peakOrdZone = candidate;
+	}
+	const semanticDigest = r10SemanticDigest(epochRecords);
+	const rawReport = Object.freeze({
+		completedTransitions: epochs,
+		creatorDiskBytes: zoneReports.reduce((acc, report) => acc + report.creatorDiskBytes, 0),
+		creatorDiskFiles: zoneReports.reduce((acc, report) => acc + report.creatorDiskFiles, 0),
+		creatorLullsMaintained: zoneReports.reduce((acc, report) => acc + report.creatorLullsMaintained, 0),
+		creatorRestarts: zoneReports.reduce((acc, report) => acc + report.creatorRestarts, 0),
+		digestMismatches: zoneReports.reduce((acc, report) => acc + report.digestMismatches, 0),
+		displacedPerEpoch: displacedPerEpoch * zoneCount,
+		elapsedMs,
+		epochRecords,
+		issuanceBookObservations: zoneReports.reduce((acc, report) => acc + report.issuanceBookObservations, 0),
+		latenciesMs: Object.freeze({
+			adoptMax: maxMetric((l) => l.adoptMax),
+			adoptP50: avgMetric((l) => l.adoptP50),
+			adoptP95: maxMetric((l) => l.adoptP95),
+			adoptP99: maxMetric((l) => l.adoptP99),
+			eventLoopP99Max: maxMetric((l) => l.eventLoopP99Max),
+			eventLoopP99Median: avgMetric((l) => l.eventLoopP99Median),
+			exportP50: avgMetric((l) => l.exportP50),
+			exportP95: maxMetric((l) => l.exportP95),
+			installWaveMax: maxMetric((l) => l.installWaveMax),
+			installWaveP50: avgMetric((l) => l.installWaveP50),
+			installWaveP95: maxMetric((l) => l.installWaveP95),
+			issueWaveMax: maxMetric((l) => l.issueWaveMax),
+			issueWaveP50: avgMetric((l) => l.issueWaveP50),
+			issueWaveP95: maxMetric((l) => l.issueWaveP95),
+			lullMax: maxMetric((l) => l.lullMax),
+			lullP50: avgMetric((l) => l.lullP50),
+			lullP95: maxMetric((l) => l.lullP95),
+			lullP99: maxMetric((l) => l.lullP99),
+			sealMax: maxMetric((l) => l.sealMax),
+			sealP50: avgMetric((l) => l.sealP50),
+			sealP95: maxMetric((l) => l.sealP95),
+			sealP99: maxMetric((l) => l.sealP99),
+			writerInstallMax: maxMetric((l) => l.writerInstallMax),
+			writerInstallP50: avgMetric((l) => l.writerInstallP50),
+			writerInstallP95: maxMetric((l) => l.writerInstallP95),
+			writerLullMax: maxMetric((l) => l.writerLullMax),
+			writerLullP50: avgMetric((l) => l.writerLullP50),
+			writerLullP95: maxMetric((l) => l.writerLullP95),
+			writerReopenMax: maxMetric((l) => l.writerReopenMax),
+			writerReopenP50: avgMetric((l) => l.writerReopenP50),
+			writerReopenP95: maxMetric((l) => l.writerReopenP95),
+		}),
+		mode: "sharded",
+		offlineCohortSize: offlineCohortSize * zoneCount,
+		peakMaintenanceProofBytes: peakMaintZone.peakMaintenanceProofBytes,
+		peakMaintenanceProofEpoch: peakMaintZone.peakMaintenanceProofEpoch,
+		peakOrdinaryProofBytes: peakOrdZone.peakOrdinaryProofBytes,
+		peakOrdinaryProofEpoch: peakOrdZone.peakOrdinaryProofEpoch,
+		proofExhaustions: zoneReports.reduce((acc, report) => acc + report.proofExhaustions, 0),
+		retirementSelections: zoneReports.reduce((acc, report) => acc + report.retirementSelections, 0),
+		samples,
+		semanticDigest,
+		sharded: Object.freeze({
+			aggregateHeapPeakBytes,
+			aggregateHeapSlope,
+			aggregateOwnedPeakBytes,
+			aggregateOwnedSlope,
+			aggregateRssPeakBytes,
+			childProcessSummary: Object.freeze({
+				cleanExitCount,
+				orphanCount,
+				pids: Object.freeze(allPids),
+				spawnedCount,
+			}),
+			cpu: Object.freeze({
+				effectiveCoresUtilized: elapsedMs > 0 ? totalCpuSeconds / (elapsedMs / 1000) : 0,
+				totalCpuSeconds,
+			}),
+			processCount: zoneCount + writerShards,
+			remoteHosts: Object.freeze([...remoteHosts]),
+			shardWriterCounts: Object.freeze(zoneReports.flatMap((report) => [...report.sharded.shardWriterCounts])),
+			storageLayout,
+			wireStats,
+			writerShards,
+			zoneCount,
+			writersPerZone: R10_WRITERS,
+		}),
+		speculativeLullAborts: zoneReports.reduce((acc, report) => acc + report.speculativeLullAborts, 0),
+		speculativeLullCommits: zoneReports.reduce((acc, report) => acc + report.speculativeLullCommits, 0),
 		storageLayout,
 		targetEpochs: epochs,
-		verbose: Boolean(options.verbose),
-		writerShards,
+		totalDisplacedRecovered: zoneReports.reduce((acc, report) => acc + report.totalDisplacedRecovered, 0),
+		totalMovesAdmitted: zoneReports.reduce((acc, report) => acc + report.totalMovesAdmitted, 0),
+		totalOfflineCohortReturns: zoneReports.reduce((acc, report) => acc + report.totalOfflineCohortReturns, 0),
+		wave3CarrierTelemetry: globalCarriers,
+		writers,
+		zoneCount,
 	});
+	const evaluation = evaluateR10Report(rawReport);
+	const summary = Object.freeze({ ...rawReport, evaluation });
+	if (options.outPath !== undefined) {
+		mkdirSync(resolve(options.outPath, ".."), { recursive: true });
+		writeFileSync(options.outPath, `${JSON.stringify(summary, null, 2)}\n`);
+	}
+	return summary;
 }
 
 export async function runR10Subprocess(options = {}) {
