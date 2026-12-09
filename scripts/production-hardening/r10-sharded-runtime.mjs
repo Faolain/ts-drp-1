@@ -863,9 +863,13 @@ async function runCreatorProcess() {
 				epoch === 0 ? creatorInvite.pinnedGenesisAnchorDigest : required(creator.room.authority()).anchorDigest;
 			const blueprintDigest = required(genesisApplication.catalog.blueprintDigests[0]);
 			const epochAcl = { ...latchedAclObject, epoch: epoch + 1 };
+			const epochAclV4Decoded = decodeBinaryAclV4(encodeBinaryAclV4(epochAcl));
+			if (!epochAclV4Decoded.ok) {
+				throw new TypeError(`R10_EPOCH_ACL_V4_DECODE_FAILED:${String(epoch)}:${epochAclV4Decoded.reason}`);
+			}
 			const epochFrontiers = sortedAuthors.map((author) => [author, epoch, epoch + 1]);
 			const frontiersV3 = encodeCanonical(epochFrontiers);
-			const frontiersV4 = encodeCompactFrontiers({ acl: decodedBinaryAclV4.acl, frontiers: epochFrontiers });
+			const frontiersV4 = encodeCompactFrontiers({ acl: epochAclV4Decoded.acl, frontiers: epochFrontiers });
 			const v1SnapshotBytes = encodeCanonical({
 				acl: epochAcl,
 				anchor: currentAnchorDigest,

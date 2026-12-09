@@ -274,28 +274,34 @@ module wanChaos256wConvergence {
   action actWanDeliverOp(op: int, duplicateOnWire: bool): bool = all {
     not(wanPartitioned),
     wanInFlightOps.contains(op),
-    majorityOps' = majorityOps,
-    minorityOps' = minorityOps.union(Set(op)),
-    // If duplicated on wire, keep in flight so a subsequent duplicate delivery can be observed.
-    wanInFlightOps' = (if (duplicateOnWire) wanInFlightOps else wanInFlightOps.exclude(Set(op))),
-    wanDroppedOps' = wanDroppedOps.exclude(Set(op)),
-    wanPartitioned' = wanPartitioned,
-    wanLastDelayMs' = wanLastDelayMs,
-    svRequested' = svRequested,
-    convergenceClaimed' = convergenceClaimed,
-    everWanReordered' = (everWanReordered or majorityOps.exists(earlier => earlier < op and not(minorityOps.contains(earlier)))),
-    everWanDuplicated' = (everWanDuplicated or minorityOps.contains(op)),
-    everEphReordered' = everEphReordered,
-    everEphDuplicated' = everEphDuplicated,
-    everWanLossRecovered' = everWanLossRecovered,
-    everMajorityBftFailover' = everMajorityBftFailover,
-    everMinorityCaughtUp' = everMinorityCaughtUp,
-    everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
-    everScaledTo256Writers' = everScaledTo256Writers,
-    unchangedBft,
-    unchangedEph,
-    unchangedProof,
-    unchangedAudit,
+    // True packet reordering: either an earlier op is still in flight when a later op arrives,
+    // or a previously undelivered earlier op arrives after a numerically greater op was already delivered.
+    val isInFlightReorder = wanInFlightOps.exists(earlier => earlier < op and not(minorityOps.contains(earlier)))
+    val isLateUndeliveredReorder = not(minorityOps.contains(op)) and minorityOps.exists(later => later > op)
+    all {
+      majorityOps' = majorityOps,
+      minorityOps' = minorityOps.union(Set(op)),
+      // If duplicated on wire, keep in flight so a subsequent duplicate delivery can be observed.
+      wanInFlightOps' = (if (duplicateOnWire) wanInFlightOps else wanInFlightOps.exclude(Set(op))),
+      wanDroppedOps' = wanDroppedOps.exclude(Set(op)),
+      wanPartitioned' = wanPartitioned,
+      wanLastDelayMs' = wanLastDelayMs,
+      svRequested' = svRequested,
+      convergenceClaimed' = convergenceClaimed,
+      everWanReordered' = (everWanReordered or isInFlightReorder or isLateUndeliveredReorder),
+      everWanDuplicated' = (everWanDuplicated or minorityOps.contains(op)),
+      everEphReordered' = everEphReordered,
+      everEphDuplicated' = everEphDuplicated,
+      everWanLossRecovered' = everWanLossRecovered,
+      everMajorityBftFailover' = everMajorityBftFailover,
+      everMinorityCaughtUp' = everMinorityCaughtUp,
+      everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
+      everScaledTo256Writers' = everScaledTo256Writers,
+      unchangedBft,
+      unchangedEph,
+      unchangedProof,
+      unchangedAudit,
+    }
   }
 
   // 4. Inject asymmetric WAN partition isolating minority signer 0 from majority {1, 2, 3}.
@@ -846,7 +852,10 @@ module wanChaos256wConvergence {
     init
       .then(actIssueWanOp(1, 100))
       .then(actIssueWanOp(2, 150))
+      .then(actIssueWanOp(3, 200))
       .then(actWanDropOp(1))
+      // Deliver op 3 while op 2 is still in flight (true out-of-order delivery), then deliver late op 2.
+      .then(actWanDeliverOp(3, false))
       .then(actWanDeliverOp(2, false))
       .then(actRequestSvV2Catchup)
       .then(actCompleteSvV2DeltaSync)
@@ -854,7 +863,7 @@ module wanChaos256wConvergence {
         assert(invWanConvergenceAfterHeal),
         assert(everWanLossRecovered),
         assert(everWanReordered),
-        assert(minorityOps == Set(1, 2)),
+        assert(minorityOps == Set(1, 2, 3)),
         assert(wanDroppedOps == Set()),
         unchangedWanSv,
         unchangedBft,

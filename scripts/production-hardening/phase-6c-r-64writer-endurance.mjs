@@ -303,7 +303,7 @@ export function evaluateR10Report(report) {
 	let heapSlope = sampleHeapSlope;
 	let arrayBufferSlope = sampleArrayBufferSlope;
 	let ownedBytesSlope = sampleOwnedBytesSlope;
-	if (report.topology === "multi-zone-sharded" && report.zoneEvaluatedSlopes !== undefined) {
+	if (topology === "multi-zone-sharded" && report.zoneEvaluatedSlopes !== undefined) {
 		const zoneSlopes = report.zoneEvaluatedSlopes;
 		if (
 			typeof zoneSlopes !== "object" ||
@@ -330,18 +330,30 @@ export function evaluateR10Report(report) {
 		throw new TypeError(`R10_ARRAY_BUFFER_SLOPE_EXCEEDED:${Math.round(arrayBufferSlope)}>${String(slopeLimit)}`);
 	}
 
-	const maximumHeapUsed = Math.max(
-		...samples.map(({ memory }) => memory.heapUsed),
-		report.zonePeakMemory?.maximumHeapUsed ?? 0
-	);
-	const maximumOwnedBytes = Math.max(
-		...samples.map(({ memory }) => memory.ownedBytes),
-		report.zonePeakMemory?.maximumOwnedBytes ?? 0
-	);
-	const maximumRss = Math.max(
-		...samples.map(({ memory }) => memory.rss),
-		report.zonePeakMemory?.maximumRss ?? 0
-	);
+	let zonePeakHeap = 0;
+	let zonePeakOwned = 0;
+	let zonePeakRss = 0;
+	if (topology === "multi-zone-sharded" && report.zonePeakMemory !== undefined) {
+		const zonePeak = report.zonePeakMemory;
+		if (
+			typeof zonePeak !== "object" ||
+			zonePeak === null ||
+			!Number.isFinite(zonePeak.maximumHeapUsed) ||
+			zonePeak.maximumHeapUsed < 0 ||
+			!Number.isFinite(zonePeak.maximumOwnedBytes) ||
+			zonePeak.maximumOwnedBytes < 0 ||
+			!Number.isFinite(zonePeak.maximumRss) ||
+			zonePeak.maximumRss < 0
+		) {
+			throw new TypeError("R10_ZONE_PEAK_MEMORY_INVALID");
+		}
+		zonePeakHeap = zonePeak.maximumHeapUsed;
+		zonePeakOwned = zonePeak.maximumOwnedBytes;
+		zonePeakRss = zonePeak.maximumRss;
+	}
+	const maximumHeapUsed = Math.max(...samples.map(({ memory }) => memory.heapUsed), zonePeakHeap);
+	const maximumOwnedBytes = Math.max(...samples.map(({ memory }) => memory.ownedBytes), zonePeakOwned);
+	const maximumRss = Math.max(...samples.map(({ memory }) => memory.rss), zonePeakRss);
 	if (maximumHeapUsed >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
 		throw new TypeError(`R10_HEAP_ABSOLUTE_EXCEEDED:${String(maximumHeapUsed)}`);
 	}
@@ -1455,9 +1467,12 @@ let verifiedColumnarEpochs = 0;
 let lastSvV2FrameBytes = 0;
 for (let ep = 0; ep <= targetEpochs; ep += 1) {
 	const epAcl = Object.freeze({ ...aclObj, epoch: ep + 1 });
+	const epAclV4 = encodeBinaryAclV4(epAcl);
+	const epDecodedAclV4 = decodeBinaryAclV4(epAclV4);
+	if (!epDecodedAclV4.ok) throw new TypeError(\`R10_GLOBAL_EPOCH_ACL_V4_DECODE_FAILED:\${ep}:\${epDecodedAclV4.reason}\`);
 	const frontiers = sortedAuthors.map((author) => [author, ep, ep + 1]);
 	frontiersV3Bytes = encodeCanonical(frontiers).byteLength;
-	frontiersV4Bytes = encodeCompactFrontiers({ acl: decodedAclV4.acl, frontiers }).byteLength;
+	frontiersV4Bytes = encodeCompactFrontiers({ acl: epDecodedAclV4.acl, frontiers }).byteLength;
 	const anchor = createHash("sha256").update(\`r10-global-anchor:\${writers}:\${ep}\`).digest("hex");
 	const world = {
 		blocks: Array.from({ length: writers }, (_, idx) => ({
@@ -1643,6 +1658,9 @@ export async function runR10Sharded(options = {}) {
 	const parentCpuStart = process.cpuUsage();
 	const baseShardsPerZone = Math.floor(writerShards / zoneCount);
 	const extraShards = writerShards % zoneCount;
+	if (!Number.isInteger(relayPort) || relayPort < 0 || (relayPort > 0 && relayPort + zoneCount - 1 > 65_535)) {
+		throw new RangeError(`R10_MULTI_ZONE_RELAY_PORT_INVALID:${String(relayPort)}:zones=${String(zoneCount)}`);
+	}
 	const abortController = new AbortController();
 	let initiatingError;
 	const settledZones = await Promise.allSettled(
@@ -1660,7 +1678,7 @@ export async function runR10Sharded(options = {}) {
 				r10SemanticDigest,
 				r10Writers: R10_WRITERS,
 				relayHost,
-				relayPort: 0,
+				relayPort: relayPort === 0 ? 0 : relayPort + zoneIndex,
 				remoteHosts,
 				restartEvery,
 				storageLayout,
