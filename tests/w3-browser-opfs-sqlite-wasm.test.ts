@@ -1222,7 +1222,17 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(flushDone).toBe(true);
 			// commitA3 was NOT checked by the first flush, so it MUST still be pending until explicitly flushed!
 			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
-			await coordinator.flushPendingPublishedMarks();
+			// Explicit flushPendingPublishedMarks MUST wait for an active issuance read hold and persist!
+			const raceHold = await issuance.acquireNativeReadReservation({ objectId: scopeA.objectId });
+			let raceFlushDone = false;
+			const raceFlushP = coordinator.flushPendingPublishedMarks().then(() => {
+				raceFlushDone = true;
+			});
+			await new Promise((r) => setTimeout(r, 15));
+			expect(raceFlushDone).toBe(false);
+			await raceHold.release();
+			await raceFlushP;
+			expect(raceFlushDone).toBe(true);
 			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
 			const persistedA3 = session.runReadSync((db) =>
 				db

@@ -1814,7 +1814,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	};
 
 	const flushPendingPublishedMarks = async (): Promise<void> => {
-		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
+		if (pendingPublishedMarks.size === 0 || closed || session.closed) return;
 		const checkedSnapshot = [...pendingPublishedMarks.entries()];
 		const hasUnflushedInDb = await session.runRead((db): boolean => {
 			const t = OPFS_ROOM_TABLES.issuance;
@@ -1828,7 +1828,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			return false;
 		});
-		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
+		if (pendingPublishedMarks.size === 0 || closed || session.closed) return;
 		if (!hasUnflushedInDb) {
 			if (!session.inTransaction) {
 				for (const [key, mark] of checkedSnapshot) {
@@ -2755,6 +2755,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		assertDurableIssueScope(input.scope);
 		const scope = copyDurableIssueScope(input.scope);
 		if (!isValidDurableAuthorSequence(input.authorSequence)) throw invalid("authorSequence must be valid");
+		const authorSequence = input.authorSequence;
 		const expectedDigest = copyDurableIssuanceBytes(input.digest);
 		if (expectedDigest === undefined) throw invalid("digest must be non-empty bytes");
 
@@ -2768,16 +2769,16 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					.prepare(
 						`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=?`
 					)
-					.get(scope.objectId, scope.author, input.authorSequence);
+					.get(scope.objectId, scope.author, authorSequence);
 				if (rawOutbox === undefined || rawOutbox.publish_state !== "published") return false;
 				const lineage = readNativeLineage(db, scope);
 				const rawIssued = db
 					.prepare(
 						`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence=?`
 					)
-					.get(scope.objectId, scope.author, input.authorSequence);
-				const consumed = durableIssuanceLineageConsumed(lineage, input.authorSequence);
-				const pruned = durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, input.authorSequence);
+					.get(scope.objectId, scope.author, authorSequence);
+				const consumed = durableIssuanceLineageConsumed(lineage, authorSequence);
+				const pruned = durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, authorSequence);
 				if (rawIssued === undefined || !consumed || pruned) return false;
 				const parsedIssued = copyIssuedRow(rawIssued, issuedRowCache);
 				const parsedOutbox = copyOutboxRow(rawOutbox);
@@ -2792,14 +2793,14 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				assertIssuanceRetirementRecordAllowed(
 					db,
 					scope,
-					input.authorSequence,
+					authorSequence,
 					parsedIssued.canonicalPreimageBytes,
 					parsedIssued.digest
 				);
 				const plan = readSettlementPlanCachedInTx(db, scope, true);
 				if (plan !== null) {
 					assertSettlementExpiryPublicationExclusive(plan, [
-						{ authorSequence: input.authorSequence, publishState: "published" },
+						{ authorSequence, publishState: "published" },
 					]);
 				}
 				return true;
@@ -2815,18 +2816,18 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				.prepare(
 					`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence=?`
 				)
-				.get(scope.objectId, scope.author, input.authorSequence);
+				.get(scope.objectId, scope.author, authorSequence);
 			const rawOutbox = db
 				.prepare(
 					`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=?`
 				)
-				.get(scope.objectId, scope.author, input.authorSequence);
+				.get(scope.objectId, scope.author, authorSequence);
 
-			const consumed = durableIssuanceLineageConsumed(lineage, input.authorSequence);
-			const pruned = durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, input.authorSequence);
+			const consumed = durableIssuanceLineageConsumed(lineage, authorSequence);
+			const pruned = durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, authorSequence);
 			if (rawIssued === undefined && rawOutbox === undefined) {
 				if (!consumed) throw invalid("publication address has never been issued");
-				if (pruned) throw createDurableIssuanceRecordPrunedError(scope, input.authorSequence);
+				if (pruned) throw createDurableIssuanceRecordPrunedError(scope, authorSequence);
 				throw failure("ISSUANCE_RECOVERY_CORRUPT", "publication closure is incomplete or malformed");
 			}
 			if (rawIssued === undefined || rawOutbox === undefined || !consumed || pruned) {
@@ -2844,7 +2845,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			assertIssuanceRetirementRecordAllowed(
 				db,
 				scope,
-				input.authorSequence,
+				authorSequence,
 				parsedIssued.canonicalPreimageBytes,
 				parsedIssued.digest
 			);
@@ -2855,7 +2856,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			const plan = readSettlementPlanCachedInTx(db, scope);
 			if (plan !== null) {
 				assertSettlementExpiryPublicationExclusive(plan, [
-					{ authorSequence: input.authorSequence, publishState: "published" },
+					{ authorSequence, publishState: "published" },
 				]);
 			}
 			if (parsedOutbox.publishState === "published") return;
@@ -2864,7 +2865,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				.prepare(
 					`UPDATE ${t.outbox} SET publish_state='published' WHERE object_id=? AND author=? AND author_sequence=? AND publish_state='pending'`
 				)
-				.run(scope.objectId, scope.author, input.authorSequence);
+				.run(scope.objectId, scope.author, authorSequence);
 			if (res.changes === 1) {
 				bumpRetirementControlRevisionInTx(db, scope.objectId);
 			}
