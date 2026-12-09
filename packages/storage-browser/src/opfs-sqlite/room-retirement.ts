@@ -231,6 +231,7 @@ export async function openOpfsBrowserRoomRetirement(
 	const session = await acquireOpfsRoomSession(databaseName);
 	let closed = false;
 	let activeTx: OpfsExclusiveWriteTx | null = null;
+	let openingTx: Promise<OpfsExclusiveWriteTx> | null = null;
 	let txEpoch = 0;
 	let savepointSeq = 0;
 
@@ -242,14 +243,37 @@ export async function openOpfsBrowserRoomRetirement(
 
 	const ensureTx = async (): Promise<OpfsExclusiveWriteTx> => {
 		assertOpen();
-		if (activeTx === null) {
-			activeTx = await session.beginExclusiveWriteTransaction(OPFS_ROOM_OWNERS);
-			txEpoch++;
+		if (activeTx !== null) return activeTx;
+		if (openingTx === null) {
+			const pending = session.beginExclusiveWriteTransaction(OPFS_ROOM_OWNERS).then(
+				(tx) => {
+					if (openingTx === pending) openingTx = null;
+					if (closed || session.closed) {
+						tx.rollback();
+						throw new OpfsSqliteError("STORE_CLOSED", "OPFS room retirement session is closed");
+					}
+					activeTx = tx;
+					txEpoch++;
+					return tx;
+				},
+				(error) => {
+					if (openingTx === pending) openingTx = null;
+					throw error;
+				}
+			);
+			openingTx = pending;
 		}
-		return activeTx;
+		return openingTx;
 	};
 
-	const finishActiveTx = (shouldCommit: boolean): void => {
+	const finishActiveTx = async (shouldCommit: boolean): Promise<void> => {
+		if (openingTx !== null) {
+			try {
+				await openingTx;
+			} catch {
+				// Opening transaction already failed or rolled back on close.
+			}
+		}
 		if (activeTx === null) return;
 		const tx = activeTx;
 		activeTx = null;
@@ -378,7 +402,7 @@ export async function openOpfsBrowserRoomRetirement(
 			) {
 				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "labels");
 			}
-			const openedHere = activeTx === null;
+			const openedHere = activeTx === null && openingTx === null;
 			const tx = await ensureTx();
 			const savepointName = `opfs_retention_${++savepointSeq}`;
 			tx.db.exec(`SAVEPOINT ${savepointName}`);
@@ -427,20 +451,20 @@ export async function openOpfsBrowserRoomRetirement(
 					// Preserve primary error.
 				}
 				if (openedHere && activeTx === tx) {
-					finishActiveTx(false);
+					await finishActiveTx(false);
 				}
 				throw error;
 			}
 		},
 		checkpoint: async (): Promise<void> => {
 			assertOpen();
-			finishActiveTx(true);
+			await finishActiveTx(true);
 		},
 		commit: async (): Promise<void> => {
 			if (closed) return;
 			closed = true;
 			try {
-				finishActiveTx(true);
+				await finishActiveTx(true);
 			} finally {
 				session.releaseRef();
 			}
@@ -449,7 +473,7 @@ export async function openOpfsBrowserRoomRetirement(
 			if (closed) return;
 			closed = true;
 			try {
-				finishActiveTx(false);
+				await finishActiveTx(false);
 			} finally {
 				session.releaseRef();
 			}

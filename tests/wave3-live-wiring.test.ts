@@ -28,6 +28,7 @@ import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-
 import {
 	createOpfsBrowserRoomAheDurableStore,
 	createOpfsBrowserRoomDurableIssuanceStore,
+	createOpfsBrowserRoomLiveJournalStore,
 	createOpfsBrowserRoomSnapshotQuarantineStore,
 	openOpfsBrowserRoomRetirement,
 	openOpfsBrowserRoomSealVoteStore,
@@ -656,6 +657,18 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					peerId: "peer:rebase",
 				})
 			).rejects.toMatchObject({ code: "OPFS_BACKEND_MISMATCH" });
+
+			// Codex Pass 12 regression: uncoordinated OPFS/IDB backend selection without navigator.locks must fail closed!
+			Object.defineProperty(globalThis, "navigator", { configurable: true, value: undefined });
+			await expect(
+				createV3RoomSession({
+					application: {} as never,
+					databaseName: "room-uncoordinated",
+					networkNode: {} as never,
+					objectId: "room:uncoordinated",
+					peerId: "peer:uncoordinated",
+				})
+			).rejects.toMatchObject({ code: "OPFS_UNSUPPORTED" });
 		} finally {
 			Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: prevIndexedDB });
 			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
@@ -998,14 +1011,18 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				retireIndices: [],
 			};
 
-			// 1. Abort rolls back AHE birth + prepared fence + Issuance birth + prepared fence + Signing prepared fence!
+			// 1. Concurrent acquisitions coalesce onto ONE transaction without deadlock (Codex Pass 12)
+			//    and abort rolls back AHE + Issuance + Signing mutations cleanly!
 			const abortedSession = await openOpfsBrowserRoomRetirement({ databaseName });
-			const aheRead = await abortedSession.acquireAhe(aheStore, objectId);
+			const [aheRead, issuanceRead, signingRead] = await Promise.all([
+				abortedSession.acquireAhe(aheStore, objectId),
+				abortedSession.acquireIssuance({ objectId }),
+				abortedSession.acquireSigning({ objectId }, true, voteStore),
+			]);
 			expect(aheRead.ok).toBe(true);
 			if (!aheRead.ok) throw new Error(aheRead.reason);
 			expect((await aheRead.value.prepareBound({ preparation, generations })).ok).toBe(true);
 
-			const issuanceRead = await abortedSession.acquireIssuance({ objectId });
 			await issuanceRead.prepareFence({
 				throughEpoch: 3,
 				decisionDigest: "d".repeat(64),
@@ -1013,7 +1030,6 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				protectedRecords: [],
 			});
 
-			const signingRead = await abortedSession.acquireSigning({ objectId }, true, voteStore);
 			expect(
 				(
 					await signingRead.prepareFence({
@@ -1068,6 +1084,33 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			if (persisted.ok) {
 				expect(persisted.value.control.active).toBeNull();
 				expect(persisted.value.control.completed?.floorEpoch).toBe(2);
+			}
+
+			// 3. Codex Pass 12 regression: OPFS live journal distinguishes wrong-scope from not-installed!
+			const journalStore = await createOpfsBrowserRoomLiveJournalStore({ databaseName });
+			try {
+				const params = encodeCanonical({ kind: "w3-params" });
+				const preimage = encodeCanonical({ kind: "w3-anchor", epoch: 0 });
+				const anchorDigest = Buffer.from(hashDomain("ts-drp/epoch-anchor/v3", preimage)).toString("hex");
+				const wrongAnchor = detHex32("wrong-anchor");
+				const installed = await journalStore.installGenesis({
+					scope: { objectId, epoch: 0, anchorDigest },
+					exactCanonicalAnchorPreimageBytes: preimage,
+					detachedAnchorSignature: new Uint8Array(64).fill(7),
+					exactCanonicalParametersCarrierBytes: params,
+				});
+				expect(installed.ok).toBe(true);
+				expect(await journalStore.readiness({ objectId, epoch: 0, anchorDigest: wrongAnchor })).toEqual({
+					ok: false,
+					kind: "wrong-scope",
+				});
+				expect(await journalStore.readiness({ objectId, epoch: 1, anchorDigest: wrongAnchor })).toEqual({
+					ok: true,
+					ready: false,
+					kind: "not-installed",
+				});
+			} finally {
+				await journalStore.close();
 			}
 		} finally {
 			await Promise.all([aheStore.close(), voteStore.close()]);

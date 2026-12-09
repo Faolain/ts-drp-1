@@ -256,6 +256,14 @@ function readScopeHeaderRow(db: SqliteSyncDb, scope: LiveJournalScope): SqlRow |
 		.get(scope.objectId, scope.epoch, scope.anchorDigest);
 }
 
+function hasInstalledEpochScope(db: SqliteSyncDb, scope: Pick<LiveJournalScope, "objectId" | "epoch">): boolean {
+	return (
+		db
+			.prepare(`SELECT 1 FROM ${OPFS_ROOM_TABLES.journal.scopes} WHERE object_id = ? AND epoch = ? LIMIT 1`)
+			.get(scope.objectId, scope.epoch) !== undefined
+	);
+}
+
 function toAcceptedRow(row: SqlRow): LiveJournalAcceptedRow {
 	const scope: LiveJournalScope = Object.freeze({
 		objectId: String(row.object_id),
@@ -655,7 +663,12 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				return Object.freeze({ ok: false, kind: "retirement-fenced" });
 			}
 			const header = readScopeHeaderRow(db, candidate.scope);
-			if (header === undefined) return Object.freeze({ ok: false, kind: "not-installed" });
+			if (header === undefined) {
+				return Object.freeze({
+					ok: false,
+					kind: hasInstalledEpochScope(db, candidate.scope) ? "wrong-scope" : "not-installed",
+				});
+			}
 
 			const byDigestRaw = db
 				.prepare(
@@ -788,7 +801,12 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			return Object.freeze({ ok: false, kind: "retirement-fenced" });
 		}
 		const header = readScopeHeaderRow(db, input.scope);
-		if (header === undefined) return Object.freeze({ ok: false, kind: "not-installed" });
+		if (header === undefined) {
+			return Object.freeze({
+				ok: false,
+				kind: hasInstalledEpochScope(db, input.scope) ? "wrong-scope" : "not-installed",
+			});
+		}
 
 		let seq = Number(header.next_journal_sequence);
 		const inserted: Array<Readonly<{ journalSequence: number; vertexDigest: string }>> = [];
@@ -893,7 +911,11 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				return Object.freeze({ ok: false, kind: "stale-snapshot" });
 			}
 			const header = readScopeHeaderRow(db, scope);
-			if (header === undefined) return Object.freeze({ ok: true, ready: false, kind: "not-installed" });
+			if (header === undefined) {
+				return hasInstalledEpochScope(db, scope)
+					? Object.freeze({ ok: false, kind: "wrong-scope" })
+					: Object.freeze({ ok: true, ready: false, kind: "not-installed" });
+			}
 			const durable = loadDurableSnapshot(db, scope, header);
 			const derived = deriveLiveJournalSnapshotReadiness({ durable, validation: snapshotValidation } as never);
 			if (!derived.ok) {
@@ -1035,7 +1057,12 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				return Object.freeze({ ok: false, kind: "stale-snapshot" });
 			}
 			const header = readScopeHeaderRow(db, page.scope);
-			if (header === undefined) return Object.freeze({ ok: false, kind: "not-installed" });
+			if (header === undefined) {
+				return Object.freeze({
+					ok: false,
+					kind: hasInstalledEpochScope(db, page.scope) ? "wrong-scope" : "not-installed",
+				});
+			}
 			const durable = loadDurableSnapshot(db, page.scope, header);
 			const derived = deriveLiveJournalSnapshot({
 				durable,

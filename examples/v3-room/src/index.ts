@@ -421,7 +421,18 @@ async function withRoomBackendSelectionLock<T>(
 ): Promise<T> {
 	const uniqueSorted = [...new Set(databaseNames.map((n) => normalizeOpfsRoomDatabaseName(n)))].sort();
 	const locks = globalThis.navigator?.locks;
-	if (locks === undefined || typeof locks.request !== "function" || uniqueSorted.length === 0) {
+	if (locks === undefined || typeof locks.request !== "function") {
+		const opfsPossibleInContext =
+			detectOpfsSahpoolSupport() || typeof globalThis.navigator?.storage?.getDirectory === "function";
+		if (opfsPossibleInContext) {
+			throw new OpfsSqliteError(
+				"OPFS_UNSUPPORTED",
+				"Web Locks (navigator.locks) are required to serialize cross-context OPFS/IDB backend selection"
+			);
+		}
+		return fn();
+	}
+	if (uniqueSorted.length === 0) {
 		return fn();
 	}
 	const acquireNext = (index: number): Promise<T> => {

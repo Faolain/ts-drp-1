@@ -1923,9 +1923,6 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					if (postImage.logicalBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes) {
 						throwCapacityRefusal("byte");
 					}
-					if (postImage.rowCount > ISSUANCE_RETIREMENT_LIMITS.maxRows) {
-						throwCapacityRefusal("row");
-					}
 					bumpRetirementControlRevisionInTx(db, input.scope.objectId);
 				})
 				.then(async (): Promise<readonly Uint8Array[]> => {
@@ -2962,7 +2959,13 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 
 			const gaps = readSequenceBlockGapsInTx(db, scope);
-			const covering = findCoveringGapRange(gaps, candidate.authorSequence);
+			const coveringRange = findCoveringGapRange(gaps, candidate.authorSequence);
+			const covering =
+				coveringRange === undefined
+					? undefined
+					: gaps.find(
+							(g) => g.startSequence === coveringRange.startSequence && g.endSequence === coveringRange.endSequence
+						);
 			const sb = readSequenceBlockLineageInTx(db, scope);
 			const active = activeBlocks.get(sequenceBlockScopeKey(scope));
 			const inOwedRange =
