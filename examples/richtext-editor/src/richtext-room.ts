@@ -334,6 +334,7 @@ export function createRichTextRoom(
 	let sessionNonce = randomHex(8);
 	let lastTombstonesBeforeCompaction: number | null = null;
 	const pendingArchives = new Map<number, RichTextBaseSnapshot>();
+	const committedArchiveEpochs = new Set<number>();
 	let closeRequested = false;
 	let opening: Promise<RichTextRoomSnapshot> | undefined;
 	let closing: Promise<void> | undefined;
@@ -362,8 +363,7 @@ export function createRichTextRoom(
 
 	const enqueuePendingArchiveBase = (closedEpoch: number, base: RichTextBaseSnapshot): void => {
 		if (closedEpoch < 0) return;
-		const manager = archiveManager;
-		if (manager !== undefined && manager.snapshot().entries.some((entry) => entry.epoch === closedEpoch)) {
+		if (committedArchiveEpochs.has(closedEpoch)) {
 			pendingArchives.delete(closedEpoch);
 			return;
 		}
@@ -387,6 +387,7 @@ export function createRichTextRoom(
 				base,
 			});
 			if (archiveManager === manager) {
+				committedArchiveEpochs.add(epoch);
 				pendingArchives.delete(epoch);
 				archived += 1;
 			}
@@ -504,6 +505,7 @@ export function createRichTextRoom(
 
 	const resetState = (): void => {
 		pendingArchives.clear();
+		committedArchiveEpochs.clear();
 		installProjection(emptyProjection(localAuthor, localPeerId));
 		archiveManager = undefined;
 		docId = "";
@@ -1357,7 +1359,8 @@ function foldRichTextOperations(
 		}
 		if (targetEpoch > 0) {
 			const closedEpoch = targetEpoch - 1;
-			const closedBase = rtState.runs.length > 0 ? descriptor.compactEpoch(rtState).base : rtState.base;
+			const closedBase =
+				rtState.runs.length > 0 || rtState.markOps.length > 0 ? descriptor.compactEpoch(rtState).base : rtState.base;
 			authenticatedClosedBase = Object.freeze({
 				closedEpoch,
 				base: Object.freeze({

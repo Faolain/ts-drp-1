@@ -522,7 +522,11 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 		await bridge.refresh();
 		const check = await bridge.readArchivedEpoch(epoch);
 		renderArchivePreview(check);
-		setStatus(`Phase 7c DEK erased for Epoch ${epoch} (${res.erasedCount} key shredded; fail-closed verified).`);
+		if (check.status === "erased" && check.merkleVerified) {
+			setStatus(`Phase 7c DEK erased for Epoch ${epoch} (${res.erasedCount} key shredded; fail-closed verified).`);
+		} else {
+			setStatus(`Phase 7c erasure verification failed for Epoch ${epoch}: ${check.message}`, true);
+		}
 		return res;
 	};
 
