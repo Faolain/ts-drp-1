@@ -37,6 +37,7 @@ import {
 	buildReplaceRangeOp,
 	getAlignedInsertContextAtOffset,
 	markProvedRichTextOp,
+	nextSafeRichTextLamport,
 	utf8ByteLength,
 } from "./yata-peritext.js";
 
@@ -893,7 +894,7 @@ export function buildCompactInsertOp(
 	const safeSeq = captureInt(seq, 0);
 	assertValidUnicodeString(text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
 	const { clamped, originLeft, originRight } = getAlignedInsertContextAtOffset(state, offset);
-	const lamport = state.maxLamport + 1;
+	const lamport = nextSafeRichTextLamport(state);
 	return Object.freeze([
 		RICHTEXT_COMPACT_OP_CODES.insert,
 		lamport,

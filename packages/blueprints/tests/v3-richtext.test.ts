@@ -28,6 +28,7 @@ import {
 	getRichTextVisibleLength,
 	getRichTextVisibleText,
 	rebaseDisplacedRichTextOp,
+	resolveAnchorToVisibleOffset,
 	resolveRichTextMarks,
 	richTextBlueprint,
 	richTextSyncBlueprint,
@@ -477,5 +478,42 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		expect(() => buildAddMarkOp(s0, AUTHOR_A, 0, 0, 3, "bold", undefined, "bogus" as never)).toThrow(TypeError);
 		expect(() => buildRemoveMarkOp(s0, AUTHOR_A, 0, 0, 3.5, "bold")).toThrow(TypeError);
 		expect(() => buildReplaceRangeOp(s0, AUTHOR_A, 0, 1.25, 3, "y")).toThrow(TypeError);
+
+		// Codex Pass-2 P1: overlapping same-author insert ranges are rejected idempotently AND externally crafted
+		// overlapping states resolve anchors identically between warm and cold caches!
+		let sOverlap = createRichTextState("ab");
+		sOverlap = applyRichTextOperation(sOverlap, buildInsertOp(sOverlap, AUTHOR_A, 4, 1, "uvwxyz"));
+		sOverlap = applyRichTextOperation(sOverlap, buildInsertOp(sOverlap, AUTHOR_A, 2, 0, "XYZ"));
+		expect(getRichTextVisibleText(sOverlap)).toBe("auvwxyzb");
+		expect(resolveAnchorToVisibleOffset(sOverlap, { side: "before", itemId: [AUTHOR_A, 4] })).toBe(
+			resolveAnchorToVisibleOffset(Object.freeze({ ...sOverlap }), { side: "before", itemId: [AUTHOR_A, 4] })
+		);
+		const craftedOverlap = Object.freeze({
+			...sOverlap,
+			runs: Object.freeze([
+				Object.freeze({ id: Object.freeze([AUTHOR_A, 2] as const), len: 3, text: "XYZ", originLeft: null, originRight: null, deleted: false }),
+				Object.freeze({ id: Object.freeze([AUTHOR_A, 4] as const), len: 2, text: "uv", originLeft: null, originRight: null, deleted: false }),
+			]),
+		});
+		expect(resolveAnchorToVisibleOffset(craftedOverlap, { side: "before", itemId: [AUTHOR_A, 4] })).toBe(
+			resolveAnchorToVisibleOffset(Object.freeze({ ...craftedOverlap }), { side: "before", itemId: [AUTHOR_A, 4] })
+		);
+
+		// Codex Pass-2 P2: Lamport overflow at MAX_SAFE_INTEGER is refused by all builders!
+		const maxLamportState = Object.freeze({ ...s0, maxLamport: Number.MAX_SAFE_INTEGER });
+		expect(() => buildInsertOp(maxLamportState, AUTHOR_A, 0, 0, "a")).toThrow(TypeError);
+		expect(() => buildCompactInsertOp(maxLamportState, AUTHOR_A, 0, 0, "a")).toThrow(TypeError);
+		expect(() => buildDeleteOp(maxLamportState, AUTHOR_A, 0, 0, 1)).toThrow(TypeError);
+		expect(() => buildAddMarkOp(maxLamportState, AUTHOR_A, 0, 0, 1, "bold")).toThrow(TypeError);
+		expect(() => buildRemoveMarkOp(maxLamportState, AUTHOR_A, 0, 0, 1, "bold")).toThrow(TypeError);
+		expect(() => buildReplaceRangeOp(maxLamportState, AUTHOR_A, 0, 0, 1, "a")).toThrow(TypeError);
+
+		// Codex Pass-2 P3: compact insert rejects fractional/NaN/Infinity offsets even on empty or all-tombstoned docs!
+		const emptyDoc = createRichTextState("");
+		expect(() => buildCompactInsertOp(emptyDoc, AUTHOR_A, 0, 0.5, "a")).toThrow(TypeError);
+		expect(() => buildCompactInsertOp(emptyDoc, AUTHOR_A, 0, Number.NaN, "a")).toThrow(TypeError);
+		expect(() => buildCompactInsertOp(emptyDoc, AUTHOR_A, 0, Number.POSITIVE_INFINITY, "a")).toThrow(TypeError);
+		const allDeletedDoc = applyRichTextOperation(s0, buildDeleteOp(s0, AUTHOR_A, 0, 0, 6));
+		expect(() => buildCompactInsertOp(allDeletedDoc, AUTHOR_A, 1, 0.5, "a")).toThrow(TypeError);
 	});
 });

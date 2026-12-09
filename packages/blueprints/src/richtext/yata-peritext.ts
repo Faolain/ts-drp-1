@@ -36,6 +36,15 @@ function assertSafeIntegerOffset(value: number, label: string): number {
 	return Object.is(value, -0) ? 0 : value;
 }
 
+/** Validate `state.maxLamport` and return `state.maxLamport + 1` strictly within safe integer bounds. */
+export function nextSafeRichTextLamport(state: RichTextState): number {
+	const cur = state.maxLamport;
+	if (typeof cur !== "number" || !Number.isSafeInteger(cur) || cur < 0 || cur >= Number.MAX_SAFE_INTEGER) {
+		throw new TypeError("invalid opId");
+	}
+	return cur + 1;
+}
+
 /** Derived in-memory runtime index + YATA cursor cache held weakly beside a frozen `RichTextState`. Never authority. */
 interface RichTextRuntimeIndex {
 	visibleLength: number;
@@ -48,6 +57,8 @@ interface RichTextRuntimeIndex {
 	prefixDirtyFrom: number;
 	/** Per-author sorted list of run indices (ascending `effectiveRuns[idx].id[1]`) for O(log K) item lookup. */
 	byAuthor: Map<string, number[]>;
+	/** Authors that have overlapping sequence intervals (only possible in externally crafted states; disables hint ambiguity). */
+	overlapAuthors: Set<string>;
 	/** Per-author exclusive max seq (`max(run.id[1] + run.len)`) for O(1) idempotency checks. */
 	authorMaxSeq: Map<string, number>;
 	/** Verified hint: most recently touched run index per author for O(1) cursor insert/delete. */
@@ -313,6 +324,7 @@ function buildRuntimeIndexFromRuns(effectiveRuns: readonly YataRun[]): RichTextR
 	const rLen = effectiveRuns.length;
 	const prefixVisible = new Int32Array(Math.max(16, (rLen + 1) * 2));
 	const byAuthor = new Map<string, number[]>();
+	const overlapAuthors = new Set<string>();
 	const authorMaxSeq = new Map<string, number>();
 	const lastRunByAuthor = new Map<string, number>();
 	let visible = 0;
@@ -343,18 +355,28 @@ function buildRuntimeIndexFromRuns(effectiveRuns: readonly YataRun[]): RichTextR
 		}
 	}
 	prefixVisible[rLen] = visible;
-	// Sort each author's run index list by ascending `run.id[1]` for binary search.
-	for (const list of byAuthor.values()) {
+	// Sort each author's run index list by ascending `(run.id[1], runIdx)` and detect any overlapping intervals.
+	for (const [author, list] of byAuthor.entries()) {
 		if (list.length > 1) {
 			let sorted = true;
 			for (let i = 1; i < list.length; i += 1) {
-				if (effectiveRuns[list[i - 1]!]!.id[1] > effectiveRuns[list[i]!]!.id[1]) {
+				const prevSeq = effectiveRuns[list[i - 1]!]!.id[1];
+				const curSeq = effectiveRuns[list[i]!]!.id[1];
+				if (prevSeq > curSeq || (prevSeq === curSeq && list[i - 1]! > list[i]!)) {
 					sorted = false;
 					break;
 				}
 			}
 			if (!sorted) {
-				list.sort((a, b) => effectiveRuns[a]!.id[1] - effectiveRuns[b]!.id[1]);
+				list.sort((a, b) => effectiveRuns[a]!.id[1] - effectiveRuns[b]!.id[1] || a - b);
+			}
+			for (let i = 1; i < list.length; i += 1) {
+				const prev = effectiveRuns[list[i - 1]!]!;
+				const cur = effectiveRuns[list[i]!]!;
+				if (prev.id[1] + prev.len > cur.id[1]) {
+					overlapAuthors.add(author);
+					break;
+				}
 			}
 		}
 	}
@@ -366,6 +388,7 @@ function buildRuntimeIndexFromRuns(effectiveRuns: readonly YataRun[]): RichTextR
 		prefixVisible,
 		prefixDirtyFrom: rLen + 1,
 		byAuthor,
+		overlapAuthors,
 		authorMaxSeq,
 		lastRunByAuthor,
 		lastVisRunIdx: -1,
@@ -423,6 +446,7 @@ function ensurePrefixVisible(index: RichTextRuntimeIndex): Int32Array {
 /** Rebuild `index.byAuthor` and `index.authorMaxSeq` cleanly from `runs` after rare multi-split/conflict/bulk mutations. */
 function rebuildByAuthorFromRuns(index: RichTextRuntimeIndex, runs: readonly YataRun[]): void {
 	index.byAuthor.clear();
+	index.overlapAuthors.clear();
 	index.authorMaxSeq.clear();
 	index.lastRunByAuthor.clear();
 	for (let i = 0; i < runs.length; i += 1) {
@@ -442,17 +466,27 @@ function rebuildByAuthorFromRuns(index: RichTextRuntimeIndex, runs: readonly Yat
 			list.push(i);
 		}
 	}
-	for (const list of index.byAuthor.values()) {
+	for (const [author, list] of index.byAuthor.entries()) {
 		if (list.length > 1) {
 			let sorted = true;
 			for (let i = 1; i < list.length; i += 1) {
-				if (runs[list[i - 1]!]!.id[1] > runs[list[i]!]!.id[1]) {
+				const prevSeq = runs[list[i - 1]!]!.id[1];
+				const curSeq = runs[list[i]!]!.id[1];
+				if (prevSeq > curSeq || (prevSeq === curSeq && list[i - 1]! > list[i]!)) {
 					sorted = false;
 					break;
 				}
 			}
 			if (!sorted) {
-				list.sort((a, b) => runs[a]!.id[1] - runs[b]!.id[1]);
+				list.sort((a, b) => runs[a]!.id[1] - runs[b]!.id[1] || a - b);
+			}
+			for (let i = 1; i < list.length; i += 1) {
+				const prev = runs[list[i - 1]!]!;
+				const cur = runs[list[i]!]!;
+				if (prev.id[1] + prev.len > cur.id[1]) {
+					index.overlapAuthors.add(author);
+					break;
+				}
 			}
 		}
 	}
@@ -512,11 +546,65 @@ function findRunContainingInArray(runs: readonly YataRun[], id: RichTextItemId):
 	return -1;
 }
 
+/** Check whether `[author, startSeq, startSeq + len)` overlaps any existing run of `author` in `runs` (linear). */
+function hasOverlappingRunInArray(runs: readonly YataRun[], author: string, startSeq: number, len: number): boolean {
+	const endSeq = startSeq + len;
+	for (let i = 0; i < runs.length; i += 1) {
+		const run = runs[i]!;
+		if (run.id[0] === author && run.id[1] < endSeq && run.id[1] + run.len > startSeq) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/** Check whether `[author, startSeq, startSeq + len)` overlaps any existing run of `author` using `byAuthor` (O(log K)). */
+function hasOverlappingRunIndexed(index: RichTextRuntimeIndex, author: string, startSeq: number, len: number): boolean {
+	const list = index.byAuthor.get(author);
+	if (list === undefined || list.length === 0) return false;
+	const endSeq = startSeq + len;
+	const runs = index.effectiveRuns;
+	if (index.overlapAuthors.has(author)) {
+		for (let i = 0; i < list.length; i += 1) {
+			const run = runs[list[i]!]!;
+			if (run.id[1] >= endSeq) break;
+			if (run.id[1] + run.len > startSeq) return true;
+		}
+		return false;
+	}
+	// Non-overlapping sorted intervals: binary search for the first run with `run.id[1] + run.len > startSeq`.
+	let lo = 0;
+	let hi = list.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		const run = runs[list[mid]!]!;
+		if (run.id[1] + run.len <= startSeq) lo = mid + 1;
+		else hi = mid;
+	}
+	if (lo >= list.length) return false;
+	return runs[list[lo]!]!.id[1] < endSeq;
+}
+
 /** Find run index containing `[author, seq]` using verified O(1) cursor hint first, then O(log K) cached author binary search. */
 function findRunContainingIndexed(index: RichTextRuntimeIndex, id: RichTextItemId): number {
 	const targetAuthor = id[0];
 	const targetSeq = id[1];
 	const runs = index.effectiveRuns;
+	if (index.overlapAuthors.has(targetAuthor)) {
+		// Deterministic lowest-runIdx lookup for externally crafted overlapping states (never cache-history dependent!).
+		const list = index.byAuthor.get(targetAuthor);
+		if (list === undefined || list.length === 0) return -1;
+		let best = -1;
+		for (let i = 0; i < list.length; i += 1) {
+			const runIdx = list[i]!;
+			const run = runs[runIdx]!;
+			if (run.id[1] > targetSeq) break;
+			if (targetSeq < run.id[1] + run.len && (best < 0 || runIdx < best)) {
+				best = runIdx;
+			}
+		}
+		return best;
+	}
 	const hint = index.lastRunByAuthor.get(targetAuthor);
 	if (hint !== undefined && hint >= 0 && hint < runs.length) {
 		const hr = runs[hint]!;
@@ -855,6 +943,7 @@ export function getAlignedInsertContextAtOffset(
 	state: RichTextState,
 	offset: number
 ): Readonly<{ clamped: number; originLeft: RichTextItemId | null; originRight: RichTextItemId | null }> {
+	const safeOffset = assertSafeIntegerOffset(offset, "insert offset");
 	const index = getRuntimeIndex(state);
 	const runs = index.effectiveRuns;
 	const visLen = index.visibleLength;
@@ -869,7 +958,6 @@ export function getAlignedInsertContextAtOffset(
 			originRight: Object.freeze([firstRun.id[0], firstRun.id[1]] as const),
 		};
 	}
-	const safeOffset = assertSafeIntegerOffset(offset, "insert offset");
 	let clamped = safeOffset <= 0 ? 0 : safeOffset >= visLen ? visLen : safeOffset;
 	if (clamped === 0) {
 		const firstRun = runs[0]!;
@@ -1204,13 +1292,13 @@ function integrateInsertIntoRuns(
 	const itemAuthor = itemId[0];
 	const itemSeq = itemId[1];
 
-	// O(1) idempotency check via cached `authorMaxSeq` (falls back to O(log K) / linear check when seq < maxSeq).
+	// O(1) idempotency & overlap check via cached `authorMaxSeq` (falls back to O(log K) / linear interval check when seq < maxSeq).
 	if (prevIndex !== undefined) {
 		const maxSeq = prevIndex.authorMaxSeq.get(itemAuthor) ?? 0;
-		if (itemSeq < maxSeq && findRunContainingIndexed(prevIndex, itemId) >= 0) {
+		if (itemSeq < maxSeq && hasOverlappingRunIndexed(prevIndex, itemAuthor, itemSeq, newLen)) {
 			return { changed: false };
 		}
-	} else if (findRunContainingInArray(runs, itemId) >= 0) {
+	} else if (hasOverlappingRunInArray(runs, itemAuthor, itemSeq, newLen)) {
 		return { changed: false };
 	}
 
@@ -1477,6 +1565,7 @@ function tryIndexedSingleRunDelete(
 	prevIndex: RichTextRuntimeIndex
 ): DeleteIntegrationOutcome | null {
 	if (len <= 0) return { changed: false };
+	if (prevIndex.overlapAuthors.has(author)) return null;
 	const endSeq = startSeq + len;
 	let singleIdx = -1;
 	const hint = prevIndex.lastRunByAuthor.get(author);
@@ -4049,7 +4138,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 			const isExistingInsert =
 				insItemId !== undefined &&
 				insItemId[1] < (prevIndex.authorMaxSeq.get(insItemId[0]) ?? 0) &&
-				findRunContainingIndexed(prevIndex, insItemId) >= 0;
+				hasOverlappingRunIndexed(prevIndex, insItemId[0], insItemId[1], insText.length);
 			const expectedAddedLen = insItemId !== undefined && !isExistingInsert ? insText.length : 0;
 			if (prevIndex.totalRunChars + expectedAddedLen > RICHTEXT_LIMITS.maxTotalRunChars) {
 				throw new TypeError("rich text maxTotalRunChars exceeded (compact epoch required)");
@@ -4122,7 +4211,7 @@ export function buildInsertOp(
 	const safeOffset = assertSafeIntegerOffset(offset, "insert offset");
 	assertValidUnicodeString(text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
 	const { clamped, originLeft, originRight } = getAlignedInsertContextAtOffset(state, safeOffset);
-	const lamport = state.maxLamport + 1;
+	const lamport = nextSafeRichTextLamport(state);
 	return markProvedRichTextOp(
 		Object.freeze({
 			action: "insert" as const,
@@ -4151,7 +4240,7 @@ export function buildDeleteOp(
 	const from = alignVisibleOffset(state, safeStart);
 	const to = safeEnd <= safeStart ? from : alignVisibleRangeEnd(state, from, safeEnd);
 	const targets = getDeleteTargetsForRange(state, from, to);
-	const lamport = state.maxLamport + 1;
+	const lamport = nextSafeRichTextLamport(state);
 	return markProvedRichTextOp(
 		Object.freeze({
 			action: "delete" as const,
@@ -4188,7 +4277,7 @@ export function buildAddMarkOp(
 	const anchors = getPeritextAnchorsForRange(state, from, to, effectiveExpand);
 	const coveredTargets = from < to ? getDeleteTargetsForRange(state, from, to) : undefined;
 	const normalizedAttrs = normalizeAttrs(markType, attrs, true);
-	const lamport = state.maxLamport + 1;
+	const lamport = nextSafeRichTextLamport(state);
 	return markProvedRichTextOp(
 		Object.freeze({
 			action: "addMark" as const,
@@ -4237,7 +4326,7 @@ export function buildRemoveMarkOp(
 		startAnchor.side === "start",
 		endAnchor.side === "end"
 	);
-	const lamport = state.maxLamport + 1;
+	const lamport = nextSafeRichTextLamport(state);
 	return markProvedRichTextOp(
 		Object.freeze({
 			action: "removeMark" as const,
@@ -4271,7 +4360,7 @@ export function buildReplaceRangeOp(
 	const from = alignVisibleOffset(state, safeStart);
 	const to = safeEnd <= safeStart ? from : alignVisibleRangeEnd(state, from, safeEnd);
 	const deleteTargets = getDeleteTargetsForRange(state, from, to);
-	const lamport = state.maxLamport + 1;
+	const lamport = nextSafeRichTextLamport(state);
 	let insertSpec:
 		| Readonly<{
 				itemId: RichTextItemId;
