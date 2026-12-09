@@ -3020,14 +3020,29 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				}
 				// Under a native read hold, preserve durable SQLite outbox state consistent with
 				// readBoundedRecoveryCensus rather than overlaying uncommitted buffered marks.
+				// Even outside a read hold, verify settlement expiry/publication exclusivity
+				// against the current durable plan before overlaying a buffered mark.
 				const bufferedMark =
 					pendingPublishedMarks.size > 0 && !session.hasReadHold("issuance")
 						? pendingPublishedMarks.get(JSON.stringify([outRow.objectId, outRow.author, outRow.authorSequence]))
 						: undefined;
-				const effectivePublishState =
-					bufferedMark !== undefined && bytesEqual(bufferedMark.digest, outRow.digest)
-						? ("published" as const)
-						: outRow.publishState;
+				let effectivePublishState = outRow.publishState;
+				if (bufferedMark !== undefined && bytesEqual(bufferedMark.digest, outRow.digest)) {
+					const plan = readSettlementPlanCachedInTx(db, { objectId: outRow.objectId, author: outRow.author });
+					let overlayAllowed = true;
+					if (plan !== null) {
+						try {
+							assertSettlementExpiryPublicationExclusive(plan, [
+								{ authorSequence: outRow.authorSequence, publishState: "published" },
+							]);
+						} catch {
+							overlayAllowed = false;
+						}
+					}
+					if (overlayAllowed) {
+						effectivePublishState = "published";
+					}
+				}
 				records.push(
 					Object.freeze({
 						commit: issuedCommitFromRow(issRow),

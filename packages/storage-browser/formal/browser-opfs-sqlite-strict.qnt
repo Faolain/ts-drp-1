@@ -243,7 +243,7 @@ module browserOpfsSqliteStrict {
     activeBackend == "opfs-sqlite-strict",
     sahHolders.contains(w),
     not(txActive),
-    committedGen < MAX_COMMIT,
+    committedIssuanceSeq < MAX_COMMIT,
     idbExists' = idbExists,
     opfsExists' = opfsExists,
     activeBackend' = activeBackend,
@@ -259,7 +259,7 @@ module browserOpfsSqliteStrict {
     txActive' = true,
     txKind' = "ordinary",
     txWorker' = w,
-    txGen' = committedGen + 1,
+    txGen' = committedIssuanceSeq + 1,
     txStep' = 1,
     everUnflushedCommit' = everUnflushedCommit,
     everOpfsAtomicCommit' = everOpfsAtomicCommit,
@@ -319,7 +319,11 @@ module browserOpfsSqliteStrict {
     activeBackend' = activeBackend,
     sahHolders' = sahHolders,
     committedGen' = committedGen,
-    committedIssuanceSeq' = committedIssuanceSeq,
+    committedIssuanceSeq' =
+      if (mode == "halfStagedCrash" and txKind == "ordinary" and txStep == 1)
+        txGen
+      else
+        committedIssuanceSeq,
     committedJournalSeq' = committedJournalSeq,
     controlRev' = controlRev,
     aheBegunEpoch' =
@@ -330,7 +334,7 @@ module browserOpfsSqliteStrict {
     ahePromotedEpoch' = ahePromotedEpoch,
     aheCompletedEpoch' = aheCompletedEpoch,
     genState' =
-      if (mode == "halfStagedCrash" and txStep == 1)
+      if (mode == "halfStagedCrash" and txKind == "member-install" and txStep == 1)
         genState.set(txGen, "staged")
       else
         genState,
@@ -359,14 +363,14 @@ module browserOpfsSqliteStrict {
     opfsExists' = opfsExists,
     activeBackend' = activeBackend,
     sahHolders' = sahHolders,
-    committedGen' = txGen,
-    committedIssuanceSeq' = txGen,
-    committedJournalSeq' = txGen,
-    controlRev' = txGen,
-    aheBegunEpoch' = txGen,
-    ahePromotedEpoch' = txGen,
-    aheCompletedEpoch' = txGen,
-    genState' = genState.set(txGen, "complete"),
+    committedGen' = if (txKind == "member-install") txGen else committedGen,
+    committedIssuanceSeq' = if (txKind == "ordinary") txGen else committedIssuanceSeq,
+    committedJournalSeq' = if (txKind == "ordinary") txGen else committedJournalSeq,
+    controlRev' = controlRev + 1,
+    aheBegunEpoch' = if (txKind == "member-install") txGen else aheBegunEpoch,
+    ahePromotedEpoch' = if (txKind == "member-install") txGen else ahePromotedEpoch,
+    aheCompletedEpoch' = if (txKind == "member-install") txGen else aheCompletedEpoch,
+    genState' = if (txKind == "member-install") genState.set(txGen, "complete") else genState,
     txActive' = false,
     txKind' = "none",
     txWorker' = 0,
@@ -457,9 +461,8 @@ module browserOpfsSqliteStrict {
   }
 
   val invAtomicSingleCommit: bool = and {
-    committedIssuanceSeq == committedGen,
-    committedJournalSeq == committedGen,
-    controlRev == committedGen,
+    committedIssuanceSeq == committedJournalSeq,
+    controlRev == committedIssuanceSeq + committedGen,
     GENS.forall(g =>
       if (g <= committedGen) genState.get(g) == "complete"
       else genState.get(g) == "none"
@@ -487,9 +490,9 @@ module browserOpfsSqliteStrict {
     BACKENDS.contains(activeBackend),
     sahHolders.in(WORKERS.powerset()),
     committedGen.in(0.to(MAX_COMMIT)),
-    committedIssuanceSeq == committedGen,
-    committedJournalSeq == committedGen,
-    controlRev == committedGen,
+    committedIssuanceSeq.in(0.to(MAX_COMMIT)),
+    committedJournalSeq == committedIssuanceSeq,
+    controlRev == committedIssuanceSeq + committedGen,
     aheBegunEpoch == committedGen,
     ahePromotedEpoch == committedGen,
     aheCompletedEpoch == committedGen,
@@ -497,7 +500,11 @@ module browserOpfsSqliteStrict {
     txActive.in(Bool),
     TX_KINDS.contains(txKind),
     txWorker.in(0.to(2)),
-    txGen == (if (txActive) committedGen + 1 else 0),
+    txGen == (
+      if (not(txActive)) 0
+      else if (txKind == "ordinary") committedIssuanceSeq + 1
+      else committedGen + 1
+    ),
     txStep.in(0.to(4)),
     everUnflushedCommit == false,
     everOpfsAtomicCommit.in(Bool),
@@ -508,6 +515,9 @@ module browserOpfsSqliteStrict {
     everIdbFallbackPreserved.in(Bool),
     not(opfsExists) implies (
       committedGen == 0 and
+      committedIssuanceSeq == 0 and
+      committedJournalSeq == 0 and
+      controlRev == 0 and
       sahHolders == Set() and
       not(txActive)
     ),
@@ -547,13 +557,13 @@ module browserOpfsSqliteStrict {
       .then(commitTx("fixed"))
       .then(closeOpfsWorker(1))
       .expect(
-        committedGen == 1 and
+        committedGen == 0 and
         committedIssuanceSeq == 1 and
         committedJournalSeq == 1 and
         controlRev == 1 and
-        aheBegunEpoch == 1 and
-        ahePromotedEpoch == 1 and
-        aheCompletedEpoch == 1 and
+        aheBegunEpoch == 0 and
+        ahePromotedEpoch == 0 and
+        aheCompletedEpoch == 0 and
         everOpfsAtomicCommit and
         safety and
         inductiveSafety
@@ -567,13 +577,20 @@ module browserOpfsSqliteStrict {
       .then(stageTxStep("fixed"))
       .then(stageTxStep("fixed"))
       .then(commitTx("fixed"))
+      .then(beginImmediateTx(1))
+      .then(stageTxStep("fixed"))
+      .then(stageTxStep("fixed"))
+      .then(stageTxStep("fixed"))
+      .then(commitTx("fixed"))
       .then(closeOpfsWorker(1))
       .expect(
         committedGen == 1 and
+        committedIssuanceSeq == 1 and
+        committedJournalSeq == 1 and
         aheBegunEpoch == 1 and
         ahePromotedEpoch == 1 and
         aheCompletedEpoch == 1 and
-        controlRev == 1 and
+        controlRev == 2 and
         everCoalescedMemberInstallCommit and
         safety and
         inductiveSafety
@@ -618,7 +635,9 @@ module browserOpfsSqliteStrict {
       .then(stageTxStep("fixed"))
       .then(commitTx("fixed"))
       .expect(
-        committedGen == 1 and
+        committedIssuanceSeq == 1 and
+        committedJournalSeq == 1 and
+        committedGen == 0 and
         everSecondWorkerRefused and
         everWorkerCrashRollback and
         everOpfsAtomicCommit and
@@ -658,7 +677,7 @@ module browserOpfsSqliteStrict {
       .then(beginImmediateTx(1))
       .then(stageTxStep("halfStagedCrash"))
       .then(workerCrash(1))
-      .expect(committedGen == 0 and genState.get(1) == "staged" and not(invAtomicSingleCommit))
+      .expect(committedIssuanceSeq == 1 and committedJournalSeq == 0 and not(invAtomicSingleCommit))
 
   run partialMemberInstallViolatesTest =
     init

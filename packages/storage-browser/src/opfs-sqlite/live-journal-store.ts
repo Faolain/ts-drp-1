@@ -1402,6 +1402,10 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			return Object.freeze({ ok: false, kind: "malformed-input" });
 		}
 		const currentRev = session.ownerRevision("journal");
+		if (currentRev !== retirementImageCacheRev) {
+			retirementImageCache.clear();
+			retirementImageCacheRev = currentRev;
+		}
 		let entry = retirementImageCache.get(objectId);
 		if (entry === undefined || entry.revision !== currentRev) {
 			entry = session.runReadSync((db) => {
