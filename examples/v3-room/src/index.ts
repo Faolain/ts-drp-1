@@ -520,16 +520,28 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 
 		// Split-brain guard: existing IndexedDB rooms never silently switch to OPFS.
 		if (ownIdb === "six-database") {
+			if (issuanceName !== undefined && issuanceIdb === "new" && typeof globalThis.indexedDB !== "undefined") {
+				const issuanceMarker = await createBrowserDurableIssuanceStore({
+					databaseName: `${issuanceName}${SIX_DATABASE_ISSUANCE_SUFFIX}`,
+				});
+				await issuanceMarker.close();
+			}
 			return { kind: "six-database" as const };
 		}
 		if (ownIdb === "new" && !ownOpfs && (sourceIdb === "six-database" || issuanceIdb === "six-database")) {
-			// Persist the inherited six-database layout marker before releasing the selection lock
+			// Persist the inherited six-database layout markers before releasing the selection lock
 			// so a concurrent open without rebaseSourceStorage/issuanceDatabaseName cannot create a split-brain OPFS room.
 			if (typeof globalThis.indexedDB !== "undefined") {
 				const markerStore = await createBrowserAheDurableStore({
 					databaseName: `${input.databaseName}${ROOM_AHE_SUFFIX}`,
 				});
 				await markerStore.close();
+				if (issuanceName !== undefined && issuanceIdb === "new") {
+					const issuanceMarker = await createBrowserDurableIssuanceStore({
+						databaseName: `${issuanceName}${SIX_DATABASE_ISSUANCE_SUFFIX}`,
+					});
+					await issuanceMarker.close();
+				}
 			}
 			return { kind: "six-database" as const };
 		}

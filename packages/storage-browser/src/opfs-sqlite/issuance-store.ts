@@ -1,4 +1,4 @@
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 import {
 	applySettlementPlanEffect,
@@ -200,6 +200,64 @@ function failure(
 	message: string
 ) {
 	return createDurableIssuanceFailure(code, message);
+}
+
+async function verifyOpfsAdoptedVertex(
+	canonicalPreimageBytes: Uint8Array,
+	digest: Uint8Array,
+	signature: Uint8Array,
+	scope: DurableIssueScope,
+	authorSequence: number,
+	expectedAnchor: string,
+	authorPublicKey: Uint8Array
+): Promise<boolean> {
+	const computedDigest = hashDomain("ts-drp/vertex/v3", canonicalPreimageBytes);
+	if (computedDigest.byteLength !== digest.byteLength || !bytesEqual(computedDigest, digest)) {
+		return false;
+	}
+	let decoded: unknown;
+	try {
+		decoded = decodeCanonical(canonicalPreimageBytes);
+		const reencoded = encodeCanonical(decoded);
+		if (reencoded.byteLength !== canonicalPreimageBytes.byteLength || !bytesEqual(reencoded, canonicalPreimageBytes)) {
+			return false;
+		}
+	} catch {
+		return false;
+	}
+	if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) return false;
+	const rec = decoded as Record<string, unknown>;
+	if (
+		rec.kind !== "drp-vertex" ||
+		rec.protocolMajor !== 3 ||
+		rec.objectId !== scope.objectId ||
+		rec.author !== scope.author ||
+		rec.authorSequence !== authorSequence ||
+		rec.anchor !== expectedAnchor ||
+		typeof rec.epoch !== "number" ||
+		!Number.isSafeInteger(rec.epoch) ||
+		rec.epoch < 0 ||
+		typeof rec.logicalTime !== "number" ||
+		!Number.isSafeInteger(rec.logicalTime) ||
+		rec.logicalTime < 0 ||
+		!Array.isArray(rec.dependencies) ||
+		rec.dependencies.length === 0 ||
+		rec.dependencies.some((dep) => typeof dep !== "string" || !/^[0-9a-f]{64}$/u.test(dep)) ||
+		typeof rec.operation !== "object" ||
+		rec.operation === null ||
+		Array.isArray(rec.operation)
+	) {
+		return false;
+	}
+	try {
+		const keyBytes = new Uint8Array(authorPublicKey);
+		const sigBytes = new Uint8Array(signature);
+		const msgBytes = new Uint8Array(computedDigest);
+		const key = await globalThis.crypto.subtle.importKey("raw", keyBytes, { name: "Ed25519" }, false, ["verify"]);
+		return await globalThis.crypto.subtle.verify("Ed25519", key, sigBytes, msgBytes);
+	} catch {
+		return false;
+	}
 }
 
 function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
@@ -1208,6 +1266,13 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const t = OPFS_ROOM_TABLES.issuance;
 		const lineage = readNativeLineage(db, scope);
 		if (lineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "issuance lineage is exhausted");
+		const sb = readSequenceBlockLineageInTx(db, scope);
+		if (sb !== null && sb.issuedThrough < lineage.next) {
+			throw failure(
+				"ISSUANCE_RETRY_REQUIRED",
+				"unresolved sequence block tail must be closed before ordinary issuance"
+			);
+		}
 		if (commit.authorSequence !== lineage.next) {
 			throw failure("ISSUANCE_RETRY_REQUIRED", `expected sequence ${lineage.next}, got ${commit.authorSequence}`);
 		}
@@ -1718,48 +1783,148 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				};
 			});
 			assertDurableIssueBatchEffects(captured.map((c) => c.planEffect));
-			session.runReadSync((db) => {
-				const liveLineage = readNativeLineage(db, input.scope);
-				if (liveLineage.exhausted || liveLineage.next !== firstSeq) {
-					throw issuanceRetirementRefusal("native batch lineage changed");
-				}
-				const livePlan = readSettlementPlanInTx(db, input.scope);
-				if ((livePlan?.revision ?? null) !== input.expectedPlanRevision) {
-					throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
-				}
-				if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
-					const rows = readRetirementRowsInTx(db, input.scope.objectId);
-					const priorControl = readRetirementControlRecordInTx(db, input.scope.objectId);
-					const expectedControl = capturedContext.expectedIssuanceControlBytes;
-					if (
-						issuanceRetirementImage(rows, input.scope.objectId).imageDigest !==
-							capturedContext.expectedIssuanceImageDigest ||
-						(expectedControl === null || expectedControl === undefined
-							? priorControl !== null
-							: priorControl === null || !issuanceRetirementBytesEqual(priorControl.bytes, expectedControl))
-					) {
-						throw issuanceRetirementRefusal("native issuance batch quote currency changed");
-					}
-				}
-				for (const item of captured) {
-					assertIssuanceRetirementRecordAllowed(db, input.scope, item.authorSequence, item.bytes, item.digest);
-				}
-			});
 			admittedIntents = captured.map((c) => Object.freeze({ bytes: c.bytes, digest: c.digest }));
-			batchSigning = (async (): Promise<readonly Uint8Array[]> => {
-				const signatures: Uint8Array[] = [];
-				for (let i = 0; i < captured.length; i++) {
-					if (i > 0 && proceed !== undefined && proceed(i) !== true) break;
-					assertOpen();
-					const sig = await sign(i);
-					assertOpen();
-					if (!(sig instanceof Uint8Array) || sig.byteLength !== 64) {
-						throw invalid("native registered signature is malformed");
+			batchSigning = session
+				.runWrite(["issuance"], (db) => {
+					const t = OPFS_ROOM_TABLES.issuance;
+					const liveLineage = readNativeLineage(db, input.scope);
+					if (liveLineage.exhausted || liveLineage.next !== firstSeq) {
+						throw issuanceRetirementRefusal("native batch lineage changed");
 					}
-					signatures.push(new Uint8Array(sig));
-				}
-				return Object.freeze(signatures);
-			})();
+					const liveSb = readSequenceBlockLineageInTx(db, input.scope);
+					if (liveSb !== null && liveSb.issuedThrough < liveLineage.next) {
+						throw failure(
+							"ISSUANCE_RETRY_REQUIRED",
+							"unresolved sequence block tail must be closed before batch issuance"
+						);
+					}
+					const livePlan = readSettlementPlanInTx(db, input.scope);
+					if ((livePlan?.revision ?? null) !== input.expectedPlanRevision) {
+						throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
+					}
+					const priorControl = readRetirementControlRecordInTx(db, input.scope.objectId);
+					if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
+						const rows = readRetirementRowsInTx(db, input.scope.objectId);
+						const expectedControl = capturedContext.expectedIssuanceControlBytes;
+						if (
+							issuanceRetirementImage(rows, input.scope.objectId).imageDigest !==
+								capturedContext.expectedIssuanceImageDigest ||
+							(expectedControl === null || expectedControl === undefined
+								? priorControl !== null
+								: priorControl === null || !issuanceRetirementBytesEqual(priorControl.bytes, expectedControl))
+						) {
+							throw issuanceRetirementRefusal("native issuance batch quote currency changed");
+						}
+					}
+					for (const item of captured) {
+						assertIssuanceRetirementRecordAllowed(db, input.scope, item.authorSequence, item.bytes, item.digest);
+					}
+					const withEffects = captured[0]!.planEffect !== undefined;
+					if (withEffects && livePlan === null) {
+						throw issuanceRetirementRefusal("native batch settlement plan is unavailable");
+					}
+					const incarnation =
+						liveLineage.pendingUnsigned?.incarnation ?? priorControl?.control.incarnation ?? randomHex(32);
+					const [head, ...rest] = captured;
+					const followingIntents = rest.map((entry) => ({
+						authorSequence: entry.authorSequence,
+						canonicalPreimageBytes: entry.bytes,
+						digest: entry.digest,
+						...(entry.planEffect === undefined ? {} : { planEffect: entry.planEffect }),
+					}));
+					const capacitySizingPattern = /exceed|budget|limit|maxBytes|maxRows|too large/iu;
+					const throwCapacityRefusal = (kind: "byte" | "row"): never => {
+						throw createDurableIssuanceFailure(
+							"ISSUANCE_RETRY_REQUIRED",
+							`unsigned postimage exceeds ${kind} bound`,
+							"resource-exhausted"
+						);
+					};
+					let encodedIntent: Uint8Array;
+					let requested: DurableIssuancePendingUnsignedIntent;
+					try {
+						const intentRecord = {
+							kind: "v3-issuance-pending-unsigned-1" as const,
+							incarnation,
+							authorSequence: head!.authorSequence,
+							canonicalPreimageBytes: head!.bytes,
+							digest: head!.digest,
+							phase: "entered" as const,
+							...(withEffects
+								? {
+										planEffect: head!.planEffect,
+										exactCanonicalPlanBytes: encodeCanonical(livePlan, {
+											maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
+											maxDepth: 12,
+											maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
+										}),
+									}
+								: {}),
+							...(followingIntents.length === 0 ? {} : { followingIntents }),
+						};
+						requested = captureIssuancePendingUnsignedIntent(intentRecord, input.scope);
+						encodedIntent = encodeCanonical(intentRecord, {
+							maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
+							maxDepth: 16,
+							maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
+						});
+					} catch (error) {
+						const msg = error instanceof Error ? error.message : String(error);
+						if (capacitySizingPattern.test(msg)) {
+							throwCapacityRefusal(/row/iu.test(msg) ? "row" : "byte");
+						}
+						throw error;
+					}
+					if (liveLineage.pendingUnsigned !== undefined) {
+						const existingEntered = encodeCanonical({ ...liveLineage.pendingUnsigned, phase: "entered" });
+						const requestedEntered = encodeCanonical({ ...requested, phase: "entered" });
+						if (!bytesEqual(existingEntered, requestedEntered)) {
+							throw issuanceRetirementRefusal("another unsigned intent owns the selected ordinal");
+						}
+					}
+					if (liveLineage.present) {
+						db.prepare(`UPDATE ${t.lineages} SET pending_unsigned=? WHERE object_id=? AND author=?`).run(
+							encodedIntent,
+							input.scope.objectId,
+							input.scope.author
+						);
+					} else {
+						db.prepare(
+							`INSERT INTO ${t.lineages}(object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned) VALUES (?, ?, ?, 0, NULL, ?)`
+						).run(input.scope.objectId, input.scope.author, firstSeq, encodedIntent);
+					}
+					let postImage: ReturnType<typeof issuanceRetirementImage>;
+					try {
+						postImage = issuanceRetirementImage(readRetirementRowsInTx(db, input.scope.objectId), input.scope.objectId);
+					} catch (error) {
+						const msg = error instanceof Error ? error.message : String(error);
+						if (capacitySizingPattern.test(msg)) {
+							throwCapacityRefusal(/row/iu.test(msg) ? "row" : "byte");
+						}
+						throw error;
+					}
+					if (postImage.logicalBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes) {
+						throwCapacityRefusal("byte");
+					}
+					if (postImage.rowCount > ISSUANCE_RETIREMENT_LIMITS.maxRows) {
+						throwCapacityRefusal("row");
+					}
+					bumpRetirementControlRevisionInTx(db, input.scope.objectId);
+				})
+				.then(async (): Promise<readonly Uint8Array[]> => {
+					const signatures: Uint8Array[] = [];
+					for (let i = 0; i < captured.length; i++) {
+						if (i > 0 && proceed !== undefined && proceed(i) !== true) break;
+						assertOpen();
+						const sig = await sign(i);
+						assertOpen();
+						if (!(sig instanceof Uint8Array) || sig.byteLength !== 64) {
+							throw invalid("native registered signature is malformed");
+						}
+						signatures.push(new Uint8Array(sig));
+					}
+					return Object.freeze(signatures);
+				});
 			void batchSigning.catch(() => undefined);
 			return batchSigning;
 		};
@@ -1794,8 +1959,22 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			if (liveLineage.exhausted || liveLineage.next !== firstSeq) {
 				throw failure("ISSUANCE_RETRY_REQUIRED", "lineage moved during batch sign");
 			}
+			const liveSb = readSequenceBlockLineageInTx(db, input.scope);
+			if (liveSb !== null && liveSb.issuedThrough < liveLineage.next) {
+				throw failure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"unresolved sequence block tail must be closed before batch commit"
+				);
+			}
 			if (liveLineage.pendingUnsigned !== undefined) {
-				throw failure("ISSUANCE_RETRY_REQUIRED", "unresolved pending unsigned intent blocks batch issuance");
+				if (
+					admittedIntents === undefined ||
+					liveLineage.pendingUnsigned.authorSequence !== firstSeq ||
+					!bytesEqual(liveLineage.pendingUnsigned.canonicalPreimageBytes, admittedIntents[0]!.bytes) ||
+					!bytesEqual(liveLineage.pendingUnsigned.digest, admittedIntents[0]!.digest)
+				) {
+					throw failure("ISSUANCE_RETRY_REQUIRED", "unresolved pending unsigned intent blocks batch issuance");
+				}
 			}
 			const existingPlan = readSettlementPlanInTx(db, input.scope);
 			if ((existingPlan?.revision ?? null) !== input.expectedPlanRevision) {
@@ -2444,7 +2623,6 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const scope = copyDurableIssueScope(input.scope);
 		const key = sequenceBlockScopeKey(scope);
 		const block = activeBlocks.get(key);
-		const usingBufferedUnsaved = input.commits === undefined;
 		const commits: DurableIssueCommit[] =
 			input.commits !== undefined
 				? input.commits.map((c) => copyAndValidateDurableIssueCommit(c, scope, c.authorSequence))
@@ -2538,11 +2716,13 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				).run(newIssuedThrough, remainingBytes, scope.objectId, scope.author);
 				bumpRetirementControlRevisionInTx(db, scope.objectId);
 			}
-			if (usingBufferedUnsaved && block !== undefined) {
+			if (block !== undefined && maxSeq >= 0) {
 				const flushedSeqs = new Set(sorted.map((c) => c.authorSequence));
+				const committedMaxSeq = maxSeq;
 				session.onWriteCommit(() => {
 					const remainingUnsaved = block.unsaved.filter((u) => !flushedSeqs.has(u.authorSequence));
 					block.unsaved.splice(0, block.unsaved.length, ...remainingUnsaved);
+					if (block.cursor <= committedMaxSeq) block.cursor = committedMaxSeq + 1;
 					if (block.cursor >= block.to && block.unsaved.length === 0 && activeBlocks.get(key) === block) {
 						activeBlocks.delete(key);
 					}
@@ -2701,8 +2881,19 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 	const adoptIssued = async (input: DurableIssuanceAdoptIssuedInput): Promise<DurableIssuanceAdoptIssuedResult> => {
 		assertOpen();
+		if (typeof input !== "object" || input === null) throw invalid("adoptIssued input is malformed");
 		assertDurableIssueScope(input.scope);
+		if (!isValidDurableAuthorSequence(input.authorSequence)) {
+			throw invalid("adoptIssued authorSequence must be a safe ordinal");
+		}
+		if (!(input.authorPublicKey instanceof Uint8Array) || input.authorPublicKey.byteLength !== 32) {
+			throw invalid("adoptIssued authorPublicKey must be a 32-byte raw Ed25519 key");
+		}
+		if (typeof input.expectedAnchor !== "string" || !/^[0-9a-f]{64}$/u.test(input.expectedAnchor)) {
+			throw invalid("adoptIssued expectedAnchor must be a 64-char hex digest");
+		}
 		const scope = copyDurableIssueScope(input.scope);
+		const publicKeyCopy = new Uint8Array(input.authorPublicKey);
 		const candidate = copyAndValidateDurableIssueCommit(
 			{
 				authorSequence: input.authorSequence,
@@ -2713,9 +2904,29 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			scope,
 			input.authorSequence
 		);
+		const verified = await verifyOpfsAdoptedVertex(
+			candidate.envelope.canonicalPreimageBytes,
+			candidate.envelope.digest,
+			candidate.envelope.signature,
+			scope,
+			input.authorSequence,
+			input.expectedAnchor,
+			publicKeyCopy
+		);
+		assertOpen();
+		if (!verified) {
+			throw invalid("adoptIssued signature or canonical vertex preimage failed verification");
+		}
 		const t = OPFS_ROOM_TABLES.issuance;
 
 		return session.runWrite(["issuance"], (db) => {
+			const lineage = readNativeLineage(db, scope);
+			if (
+				lineage.prunedThroughAuthorSequence !== null &&
+				candidate.authorSequence <= lineage.prunedThroughAuthorSequence
+			) {
+				throw failure("ISSUANCE_RECORD_PRUNED", "authorSequence has already been pruned");
+			}
 			const existing = db
 				.prepare(
 					`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence=?`
@@ -2735,8 +2946,21 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 			const gaps = readSequenceBlockGapsInTx(db, scope);
 			const covering = findCoveringGapRange(gaps, candidate.authorSequence);
-			if (covering === undefined) {
-				throw failure("ISSUANCE_COMMIT_INVALID", "authorSequence is not inside a recorded gap range");
+			const sb = readSequenceBlockLineageInTx(db, scope);
+			const active = activeBlocks.get(sequenceBlockScopeKey(scope));
+			const inOwedRange =
+				active === undefined &&
+				sb !== null &&
+				sb.issuedThrough < lineage.next &&
+				candidate.authorSequence >= sb.issuedThrough &&
+				candidate.authorSequence < lineage.next;
+			const allowedMaxRowBytes =
+				covering !== undefined ? covering.maxRowBytes : inOwedRange ? sb.reservedMaxRowBytes : undefined;
+			if (allowedMaxRowBytes === undefined) {
+				throw invalid("adoptIssued sequence is outside any durable abandoned range");
+			}
+			if (candidate.envelope.canonicalPreimageBytes.byteLength > allowedMaxRowBytes) {
+				throw invalid("adoptIssued row exceeds abandoned block maxRowBytes");
 			}
 			assertIssuanceRetirementRecordAllowed(
 				db,
