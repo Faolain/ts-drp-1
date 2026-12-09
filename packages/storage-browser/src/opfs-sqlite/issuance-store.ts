@@ -2963,9 +2963,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			const covering =
 				coveringRange === undefined
 					? undefined
-					: gaps.find(
-							(g) => g.startSequence === coveringRange.startSequence && g.endSequence === coveringRange.endSequence
-						);
+					: gaps.find((g) => g.from === coveringRange.from && g.to === coveringRange.to);
 			const sb = readSequenceBlockLineageInTx(db, scope);
 			const active = activeBlocks.get(sequenceBlockScopeKey(scope));
 			const inOwedRange =
@@ -3060,7 +3058,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		readBoundedRecoveryCensus,
 		readOrdinarySignMaterialByteLength: issuanceUnsignedOwnMaterialByteLength,
 		withNativeSignAdmission,
-		acquireRetirementControl: (input: Readonly<{ objectId: string }>) => acquireOpfsIssuanceRetirement(session, input),
+		acquireRetirementControl: (input: Readonly<{ objectId: string }>) =>
+			acquireOpfsIssuanceRetirement(session, input, undefined, store),
 		readRetirementPlanBefore,
 		inspectPruningState,
 		pruneAuthenticatedSettledPrefix: (input: unknown) => prunePrefixInternal(input, true),

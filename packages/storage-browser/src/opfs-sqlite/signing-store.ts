@@ -647,7 +647,8 @@ export async function acquireOpfsSigningRetirementObservation(
 	input: Readonly<{ objectId: string }>,
 	allowAbsent = false,
 	tx?: OpfsRetirementTransaction,
-	store?: unknown
+	store?: unknown,
+	acquireReservation?: (input: unknown) => Promise<Readonly<{ check(): Promise<void>; release(): Promise<void> }>>
 ): Promise<SigningRetirementObservation> {
 	const objectId = input.objectId;
 	const storeEntry = store !== undefined && typeof store === "object" && store !== null ? signingSessions.get(store) : undefined;
@@ -669,7 +670,9 @@ export async function acquireOpfsSigningRetirementObservation(
 			release: async (): Promise<void> => undefined,
 		});
 	} else {
-		const rawReservation = await session.acquireNativeReadReservation("signing", { objectId });
+		const rawReservation = await (acquireReservation !== undefined
+			? acquireReservation({ objectId })
+			: session.acquireNativeReadReservation("signing", { objectId }));
 		try {
 			image = loadCachedOpfsSigningImage(session, objectId, incarnation, allowAbsent);
 			await rawReservation.check();
@@ -855,9 +858,19 @@ export async function acquireOpfsSigningRetirementObservation(
 async function acquireOpfsSigningDependencyObservation(
 	session: OpfsRoomDatabaseSession,
 	incarnation: string,
-	input: Readonly<{ objectId: string }>
+	input: Readonly<{ objectId: string }>,
+	store?: unknown,
+	acquireReservation?: (input: unknown) => Promise<Readonly<{ check(): Promise<void>; release(): Promise<void> }>>
 ): Promise<SigningDependencyObservation> {
-	const obs = await acquireOpfsSigningRetirementObservation(session, incarnation, input, true);
+	const obs = await acquireOpfsSigningRetirementObservation(
+		session,
+		incarnation,
+		input,
+		true,
+		undefined,
+		store,
+		acquireReservation
+	);
 	const read: SigningDependencyObservation = Object.freeze({
 		control: obs.control,
 		imageDigest: obs.imageDigest,
@@ -891,6 +904,7 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 	try {
 	let closed = false;
 	const incarnation = session.runReadSync(() => session.readIncarnation());
+	const readReservations = session.createFacadeReadReservationTracker("signing");
 
 	const assertOpen = (): void => {
 		if (closed || session.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS signing store is closed");
@@ -959,14 +973,30 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 
 	const acquireSigningDependencyObservation = (input: Readonly<{ objectId: string }>): Promise<SigningDependencyObservation> => {
 		assertOpen();
-		return acquireOpfsSigningDependencyObservation(session, incarnation, input);
+		return acquireOpfsSigningDependencyObservation(session, incarnation, input, evidenceStore, readReservations.acquire);
 	};
 
 	const evidenceStore: CreatorCloseEvidenceStore = mintCreatorCloseEvidenceStore({
 		acquireRecoveryRetirementObservation: (input) =>
-			acquireOpfsSigningRetirementObservation(session, incarnation, input, true),
+			acquireOpfsSigningRetirementObservation(
+				session,
+				incarnation,
+				input,
+				true,
+				undefined,
+				evidenceStore,
+				readReservations.acquire
+			),
 		acquireRetirementObservation: (input) =>
-			acquireOpfsSigningRetirementObservation(session, incarnation, input, false),
+			acquireOpfsSigningRetirementObservation(
+				session,
+				incarnation,
+				input,
+				false,
+				undefined,
+				evidenceStore,
+				readReservations.acquire
+			),
 		acquireSigningDependencyObservation,
 		put: (record, expectedPhase) => putEvidence(record, expectedPhase),
 		readAll: () => readAllEvidence(),
@@ -1722,14 +1752,14 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 	const voteStore: SealStorePort = mintSealStorePort({
 		acquireSigningDependencyObservation: (input: Readonly<{ objectId: string }>) => {
 			assertOpen();
-			return acquireOpfsSigningDependencyObservation(session, incarnation, input);
+			return acquireOpfsSigningDependencyObservation(session, incarnation, input, voteStore, readReservations.acquire);
 		},
 		acquireSigningAdmission: async (enrollment: unknown): Promise<SigningNativeRead> => {
 			assertOpen();
 			const scoped = resolveSealVoterEnrollment(enrollment);
 			if (scoped === undefined) throw new TypeError("UNTRUSTED_VOTER_ENROLLMENT");
 			if (scoped.expectedIncarnation !== incarnation) throw new Error("STORAGE_LOSS");
-			const reservation = await session.acquireNativeReadReservation("signing", { objectId: scoped.objectId });
+			const reservation = await readReservations.acquire({ objectId: scoped.objectId });
 			let released = false;
 			const admission: SigningNativeRead = Object.freeze({
 				incarnation,
@@ -1759,9 +1789,25 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 			return admission;
 		},
 		acquireRetirementObservation: (input) =>
-			acquireOpfsSigningRetirementObservation(session, incarnation, input, false),
+			acquireOpfsSigningRetirementObservation(
+				session,
+				incarnation,
+				input,
+				false,
+				undefined,
+				voteStore,
+				readReservations.acquire
+			),
 		acquireRecoveryRetirementObservation: (input) =>
-			acquireOpfsSigningRetirementObservation(session, incarnation, input, true),
+			acquireOpfsSigningRetirementObservation(
+				session,
+				incarnation,
+				input,
+				true,
+				undefined,
+				voteStore,
+				readReservations.acquire
+			),
 		commitQc: (enrollment: unknown, qc: unknown) => {
 			const scoped = resolveSealVoterEnrollment(enrollment);
 			return scoped === undefined
@@ -1814,6 +1860,7 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 	const close = async (): Promise<void> => {
 		if (closed) return;
 		closed = true;
+		await readReservations.releaseAll();
 		session.releaseRef();
 	};
 

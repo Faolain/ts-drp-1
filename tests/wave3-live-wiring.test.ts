@@ -1017,7 +1017,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			const [aheRead, issuanceRead, signingRead] = await Promise.all([
 				abortedSession.acquireAhe(aheStore, objectId),
 				abortedSession.acquireIssuance({ objectId }),
-				abortedSession.acquireSigning({ objectId }, true, voteStore),
+				abortedSession.acquireSigning({ objectId }, true, voteStore.store),
 			]);
 			expect(aheRead.ok).toBe(true);
 			if (!aheRead.ok) throw new Error(aheRead.reason);
@@ -1045,10 +1045,15 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 
 			// Nothing from the aborted retirement session may be persisted!
 			expect(await aheStore.readRetirementImage!(objectId)).toEqual({ ok: false, reason: "INVALID_ARGUMENT" });
-			const freshSigning = await voteStore.acquireRecoveryRetirementObservation({ objectId });
-			expect(freshSigning.control.active).toBeNull();
-			expect(freshSigning.control.revision).toBe(0);
-			await freshSigning.release();
+			const verifySession = await openOpfsBrowserRoomRetirement({ databaseName });
+			try {
+				const freshSigning = await verifySession.acquireSigning({ objectId }, true, voteStore.store);
+				expect(freshSigning.control.active).toBeNull();
+				expect(freshSigning.control.revision).toBe(0);
+				await freshSigning.release();
+			} finally {
+				await verifySession.abort();
+			}
 
 			// 2. Commit persists AHE prepare + commit atomically, and checkpoint invalidates pre-checkpoint read handles.
 			const committedSession = await openOpfsBrowserRoomRetirement({ databaseName });

@@ -1467,7 +1467,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				assertOpen();
 				if (released) throw failure("closed", "snapshot recovery reader is released");
 				throwIfAborted(readOpts?.signal);
-				const c = captureDescriptor(descriptor);
+				const c = captureDescriptor(descriptor, declaration);
 				return session.runReadSync((db) => {
 					const liveScope = db
 						.prepare(
