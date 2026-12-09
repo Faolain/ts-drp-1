@@ -290,6 +290,26 @@ test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cu
 			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 20_000 })
 			.toBe(expectedAfterPasteRecovery);
 
+		// Regression 3: pasting formatted HTML into an unmarked region MUST normalize the local DOM
+		// back to canonical shared marks (no lingering unshared <b> tag locally!).
+		const unsharedBoldCount = await creatorPage.evaluate(() => {
+			const editor = document.querySelector('[data-testid="editor-surface"]') as HTMLElement | null;
+			if (editor === null) throw new Error("editor surface missing");
+			const bold = document.createElement("b");
+			bold.textContent = " plain";
+			editor.appendChild(bold);
+			editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: " plain" }));
+			return editor.querySelectorAll("b").length;
+		});
+		expect(unsharedBoldCount).toBe(0);
+		const expectedAfterHtmlPaste = `${expectedAfterPasteRecovery} plain`;
+		await expect
+			.poll(async () => (await readSnapshot(creatorPage, true)).visibleText, { timeout: 20_000 })
+			.toBe(expectedAfterHtmlPaste);
+		await expect
+			.poll(async () => (await readSnapshot(memberPage, true)).visibleText, { timeout: 20_000 })
+			.toBe(expectedAfterHtmlPaste);
+
 		console.log(
 			JSON.stringify({
 				scenario: "richtext-e2e-test1-sync-cursors-compaction",

@@ -124,7 +124,7 @@ async function openArchiveIdb(dbName: string): Promise<IDBDatabase | null> {
 }
 
 async function loadPersistedArchive(dbName: string): Promise<PersistedArchiveRecord | null> {
-	const db = await openArchiveIdb(dbName).catch(() => null);
+	const db = await openArchiveIdb(dbName);
 	if (db === null) return null;
 	try {
 		return await new Promise<PersistedArchiveRecord | null>((resolve, reject) => {
@@ -132,7 +132,15 @@ async function loadPersistedArchive(dbName: string): Promise<PersistedArchiveRec
 			const req = tx.objectStore(IDB_STORE_NAME).get(IDB_STATE_KEY);
 			req.onsuccess = (): void => {
 				const value = req.result as PersistedArchiveRecord | undefined;
-				resolve(value !== undefined && value.version === 1 ? value : null);
+				if (value === undefined) {
+					resolve(null);
+					return;
+				}
+				if (typeof value !== "object" || value === null || value.version !== 1) {
+					reject(new Error("RICHTEXT_ARCHIVE_IDB_CORRUPT_RECORD"));
+					return;
+				}
+				resolve(value);
 			};
 			req.onerror = (): void => reject(req.error ?? new Error("RICHTEXT_ARCHIVE_IDB_READ_FAILED"));
 		});
@@ -212,6 +220,7 @@ export class RichTextArchiveManager {
 	#stored: StoredArchivedEpoch[] = [];
 	#committedTree: CommittedEncryptedArchiveTree | null = null;
 	#nextOrdinal = 0;
+	#hydrated = false;
 	#mutationQueue: Promise<unknown> = Promise.resolve();
 	#inFlightEpochs = new Map<number, Promise<ArchivedEpochSummary>>();
 
@@ -233,11 +242,10 @@ export class RichTextArchiveManager {
 		return next;
 	}
 
-	/** Restores any durably persisted archive segments, DEKs, and Phase 7c erasure tombstones from IndexedDB. */
-	hydrate(): Promise<void> {
-		return this.#serializeMutation(async () => {
-			const persisted = await loadPersistedArchive(this.#dbName).catch(() => null);
-			if (persisted === null) return;
+	async #ensureHydratedUnlocked(): Promise<void> {
+		if (this.#hydrated) return;
+		const persisted = await loadPersistedArchive(this.#dbName);
+		if (persisted !== null) {
 			this.#keyRing = ArchiveKeyRing.deserialize(new Uint8Array(persisted.keyRingBytes));
 			this.#nextOrdinal = persisted.nextOrdinal;
 			this.#stored = persisted.stored.map((item) => {
@@ -255,7 +263,13 @@ export class RichTextArchiveManager {
 			if (this.#stored.length > 0) {
 				this.#committedTree = await commitEncryptedArchiveSegmentsV2(this.#stored.map((item) => item.envelope));
 			}
-		});
+		}
+		this.#hydrated = true;
+	}
+
+	/** Restores any durably persisted archive segments, DEKs, and Phase 7c erasure tombstones from IndexedDB. */
+	hydrate(): Promise<void> {
+		return this.#serializeMutation(() => this.#ensureHydratedUnlocked());
 	}
 
 	async #persist(): Promise<void> {
@@ -281,6 +295,7 @@ export class RichTextArchiveManager {
 			return inFlight;
 		}
 		const pending = this.#serializeMutation(async () => {
+			await this.#ensureHydratedUnlocked();
 			const existing = this.#stored.find((entry) => entry.epoch === input.epoch);
 			if (existing !== undefined) {
 				return this.#toSummary(existing);
@@ -373,7 +388,11 @@ export class RichTextArchiveManager {
 	 * of the archived epoch segment. Returns `{ status: "erased", merkleVerified: true }` if erased.
 	 */
 	async readEpoch(epoch: number): Promise<ArchivedEpochReadResult> {
-		await this.#mutationQueue;
+		if (!this.#hydrated) {
+			await this.hydrate();
+		} else {
+			await this.#mutationQueue;
+		}
 		const idx = this.#stored.findIndex((item) => item.epoch === epoch);
 		if (idx === -1 || this.#committedTree === null) {
 			return Object.freeze({
@@ -493,6 +512,7 @@ export class RichTextArchiveManager {
 	/** Permanently erases all DEKs for `epoch` via Phase 7c cryptographic key erasure and persists tombstones durably. */
 	eraseEpoch(epoch: number): Promise<Readonly<{ erasedCount: number; erasedAtMs: number; epoch: number }>> {
 		return this.#serializeMutation(async () => {
+			await this.#ensureHydratedUnlocked();
 			const prevKeyRingBytes = this.#keyRing.serialize();
 			const prevFlags = this.#stored.map((item) => ({ erased: item.erased, erasedAtMs: item.erasedAtMs }));
 			const erasedAtMs = Date.now();

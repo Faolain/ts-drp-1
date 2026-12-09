@@ -270,12 +270,14 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	const { editorEl, cursorOverlayEl, onLocalSteps, onSelectionChange } = options;
 	let lastState: RichTextState | null = null;
 	let lastRenderedText = "";
+	let lastRenderedMarks: readonly CompactedMarkSpan[] = Object.freeze([]);
 	let lastRenderedMarksJson = "";
+	let domDirtyFromNativeInput = false;
 	let lastSelection: LocalSelectionRange = { anchor: 0, head: 0, start: 0, end: 0 };
 	let latestCursors: ReadonlyMap<string, RemotePeerCursor> = new Map();
 	let rendering = false;
 
-	const readDomSelection = (): LocalSelectionRange => {
+	const readDomSelection = (maxLen = lastRenderedText.length): LocalSelectionRange => {
 		const sel = window.getSelection();
 		if (sel === null || sel.rangeCount === 0 || sel.anchorNode === null || sel.focusNode === null) {
 			return lastSelection;
@@ -283,7 +285,6 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		const a = domPointToOffset(editorEl, sel.anchorNode, sel.anchorOffset);
 		const h = domPointToOffset(editorEl, sel.focusNode, sel.focusOffset);
 		if (a === null || h === null) return lastSelection;
-		const maxLen = lastRenderedText.length;
 		const anchor = Math.max(0, Math.min(a, maxLen));
 		const head = Math.max(0, Math.min(h, maxLen));
 		return {
@@ -395,6 +396,10 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 
 	const handleBeforeInput = (event: InputEvent): void => {
 		if (rendering) return;
+		if (event.inputType.startsWith("format")) {
+			event.preventDefault();
+			return;
+		}
 		const ranges = typeof event.getTargetRanges === "function" ? event.getTargetRanges() : [];
 		const target = ranges[0];
 		if (target !== undefined) {
@@ -416,14 +421,45 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		readonly fallbackSelection: LocalSelectionRange;
 	}> | null = null;
 
-	const handleInput = (): void => {
+	const renderCanonicalDom = (
+		state: RichTextState,
+		visibleText: string,
+		marks: readonly CompactedMarkSpan[],
+		marksJson: string,
+		resolved: Readonly<{ anchor: number; head: number }>
+	): void => {
+		rendering = true;
+		try {
+			const frag = document.createDocumentFragment();
+			const segments = sliceTextByMarks(visibleText, marks);
+			for (const seg of segments) {
+				frag.appendChild(createMarkedNode(seg));
+			}
+			editorEl.replaceChildren(frag);
+			lastState = state;
+			lastRenderedText = visibleText;
+			lastRenderedMarks = marks;
+			lastRenderedMarksJson = marksJson;
+			domDirtyFromNativeInput = false;
+			applyDomSelection(resolved.anchor, resolved.head);
+		} finally {
+			rendering = false;
+		}
+		paintRemoteCursors();
+	};
+
+	const handleInput = (event: Event): void => {
 		if (rendering) return;
+		const isComposing = "isComposing" in event && (event as InputEvent).isComposing === true;
 		const domText = readPlainTextFromEditor(editorEl);
-		const postSelection = readDomSelection();
+		const postSelection = readDomSelection(domText.length);
 		const prevSelection = preInputRange ?? lastSelection;
 		const step = computeMinimalReplaceStep(lastRenderedText, domText, prevSelection, postSelection);
 		preInputRange = null;
 		lastSelection = postSelection;
+		if (!isComposing) {
+			domDirtyFromNativeInput = true;
+		}
 		if (step !== null) {
 			lastRenderedText = domText;
 			pendingLocalSelection = {
@@ -436,6 +472,8 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			} finally {
 				pendingLocalSelection = null;
 			}
+		} else if (!isComposing && lastState !== null) {
+			renderCanonicalDom(lastState, lastRenderedText, lastRenderedMarks, lastRenderedMarksJson, postSelection);
 		}
 		onSelectionChange(lastSelection);
 	};
@@ -478,6 +516,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 
 	editorEl.addEventListener("beforeinput", handleBeforeInput);
 	editorEl.addEventListener("input", handleInput);
+	editorEl.addEventListener("compositionend", handleInput);
 	editorEl.addEventListener("keydown", handleKeyDown);
 	document.addEventListener("selectionchange", handleSelection);
 	window.addEventListener("resize", paintRemoteCursors);
@@ -485,7 +524,12 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	return {
 		render(state: RichTextState, visibleText: string, marks: readonly CompactedMarkSpan[]): void {
 			const marksJson = JSON.stringify(marks);
-			if (visibleText === lastRenderedText && marksJson === lastRenderedMarksJson && lastState !== null) {
+			if (
+				!domDirtyFromNativeInput &&
+				visibleText === lastRenderedText &&
+				marksJson === lastRenderedMarksJson &&
+				lastState !== null
+			) {
 				lastState = state;
 				pendingLocalSelection = null;
 				paintRemoteCursors();
@@ -510,22 +554,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 				resolved = relCursor !== null ? resolveRelativeCursor(state, relCursor) : lastSelection;
 			}
 
-			rendering = true;
-			try {
-				const frag = document.createDocumentFragment();
-				const segments = sliceTextByMarks(visibleText, marks);
-				for (const seg of segments) {
-					frag.appendChild(createMarkedNode(seg));
-				}
-				editorEl.replaceChildren(frag);
-				lastState = state;
-				lastRenderedText = visibleText;
-				lastRenderedMarksJson = marksJson;
-				applyDomSelection(resolved.anchor, resolved.head);
-			} finally {
-				rendering = false;
-			}
-			paintRemoteCursors();
+			renderCanonicalDom(state, visibleText, marks, marksJson, resolved);
 		},
 		renderRemoteCursors(cursors: ReadonlyMap<string, RemotePeerCursor>): void {
 			latestCursors = cursors;
@@ -541,6 +570,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		destroy(): void {
 			editorEl.removeEventListener("beforeinput", handleBeforeInput);
 			editorEl.removeEventListener("input", handleInput);
+			editorEl.removeEventListener("compositionend", handleInput);
 			editorEl.removeEventListener("keydown", handleKeyDown);
 			document.removeEventListener("selectionchange", handleSelection);
 			window.removeEventListener("resize", paintRemoteCursors);

@@ -488,7 +488,9 @@ export function createRichTextRoom(
 		archiveManager = new RichTextArchiveManager(selectedDocId, selectedDocId, localAuthor, (digestBytes) =>
 			node.keychain.signWithLocalAuthor(digestBytes)
 		);
-		await archiveManager.hydrate();
+		await archiveManager
+			.hydrate()
+			.catch((error: unknown) => console.warn("Rich-text archive hydration deferred after read error", error));
 		let opened: V3RoomSession<RichTextRoomProjection> | undefined;
 		let headToClose: BrowserRoomHeadAuthority | undefined;
 		try {
@@ -893,7 +895,11 @@ export function createRichTextRoom(
 					);
 					const sealed = await hostMigration.sealEpoch("richtext:host-migration-rollover");
 					currentEpoch = Math.max(currentEpoch + 1, sealed.epoch);
-					await archiveClosedEpochIfNeeded(beforeEpoch, preSealState);
+					try {
+						await archiveClosedEpochIfNeeded(beforeEpoch, preSealState);
+					} catch (error) {
+						console.warn("Rich-text epoch archival failed after failover rollover", error);
+					}
 					const rolloverMs = Math.round((performance.now() - start) * 100) / 100;
 					emit();
 					return Object.freeze({
@@ -926,11 +932,15 @@ export function createRichTextRoom(
 				const offer = await selected.exportCreatorSuccessor();
 				await selected.adoptCreatorSuccessor();
 				const nextEpoch = selected.authority()?.epoch ?? beforeEpoch + 1;
-				await archiveClosedEpochIfNeeded(beforeEpoch, preSealState);
+				await delivery?.publish(offer, nextEpoch);
+				try {
+					await archiveClosedEpochIfNeeded(beforeEpoch, preSealState);
+				} catch (error) {
+					console.warn("Rich-text epoch archival failed after rollover publish", error);
+				}
 				if (nextEpoch > beforeEpoch) {
 					recordEpochTransition(nextEpoch);
 				}
-				await delivery?.publish(offer, nextEpoch);
 				const rolloverMs = Math.round((performance.now() - start) * 100) / 100;
 				emit();
 				return Object.freeze({
