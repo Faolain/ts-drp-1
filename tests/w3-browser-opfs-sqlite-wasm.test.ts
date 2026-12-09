@@ -1401,6 +1401,46 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					.get(atomicScope2.objectId, atomicScope2.author)
 			);
 			expect(pendingRow?.pending_unsigned instanceof Uint8Array).toBe(true);
+
+			// Closing the journal mid-signing MUST refuse inside the atomic tx (store-closed) and roll back BOTH stores!
+			const atomicScope3 = { objectId: mat.objectId, author: "author-atomic-close" };
+			mock.resetCommitCount();
+			await expect(
+				coordinator.transactIssueAndJournalAtomic({
+					scope: atomicScope3,
+					buildAndSign: async (
+						seq: number,
+						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+					) => {
+						const built = buildForScope(atomicScope3, seq, "atomic-close");
+						const sig = nativeSign
+							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => {
+									await journal.close();
+									return built.envelope.signature;
+								})
+							: built.envelope.signature;
+						return {
+							...built,
+							envelope: { ...built.envelope, signature: sig },
+							issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+							outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+						};
+					},
+					prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+						scope: jScope,
+						rows: [
+							{
+								author: atomicScope3.author,
+								authorSequence: committed.authorSequence,
+								vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+							},
+						],
+					}),
+				})
+			).rejects.toThrow("LIVE_JOURNAL_APPEND_FAILED:store-closed");
+			expect(mock.commitCount).toBe(1);
+			expect((await issuance.readLineage(atomicScope3)).next).toBe(0);
+			expect(await issuance.readIssued(atomicScope3, 0)).toBeNull();
 		} finally {
 			await ahe.close();
 			await journal.close();

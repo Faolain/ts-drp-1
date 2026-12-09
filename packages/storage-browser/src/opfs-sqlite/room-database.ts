@@ -1066,6 +1066,9 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 						return session.runWrite(
 							["issuance", "journal"],
 							(db) => {
+								if (issuance.isClosed() || session.closed) {
+									throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
+								}
 								if (input.expectedCreatorRoomCurrencyDigest !== undefined) {
 									const actual = getRoomCurrencyDigestInTx(db, input.issuance.scope.objectId);
 									if (actual !== input.expectedCreatorRoomCurrencyDigest) {
@@ -1097,6 +1100,9 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 							throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
 						}
 						const prepared = await issuance.prepareNativeSign(input.scope, input.buildAndSign);
+						if (issuance.isClosed() || session.closed) {
+							throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
+						}
 						const journalInput = input.prepareJournal(prepared.publicCommit);
 						if (
 							journalInput !== undefined &&
@@ -1107,6 +1113,9 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 						const owners: readonly OpfsRoomOwner[] =
 							journalInput !== undefined ? ["issuance", "journal"] : ["issuance"];
 						return session.runWrite(owners, (db) => {
+							if (issuance.isClosed() || session.closed) {
+								throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
+							}
 							const expectedDigest = input.expectedCreatorRoomCurrencyDigest?.();
 							if (expectedDigest !== undefined) {
 								const actual = getRoomCurrencyDigestInTx(db, prepared.scope.objectId);

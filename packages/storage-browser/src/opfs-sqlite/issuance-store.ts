@@ -1747,7 +1747,10 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		}
 	};
 
-	const flushPendingPublishedMarksInTx = (db: SqliteSyncDb): number => {
+	const flushPendingPublishedMarksInTx = (
+		db: SqliteSyncDb,
+		onConflict?: (error: unknown) => void
+	): number => {
 		if (pendingPublishedMarks.size === 0) return 0;
 		const t = OPFS_ROOM_TABLES.issuance;
 		let count = 0;
@@ -1758,12 +1761,19 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		);
 		for (const [, mark] of snapshot) {
 			// Preserve settlement expiry/publication exclusivity even when another facade recorded
-			// an authenticated expiry before this buffered mark was flushed.
+			// an authenticated expiry before this buffered mark was flushed. Never commit the
+			// prohibited transition, and never let one expired mark wedge unrelated writes:
+			// evict the superseded mark on commit and surface the conflict to explicit flush callers.
 			const plan = readSettlementPlanCachedInTx(db, { objectId: mark.objectId, author: mark.author });
 			if (plan !== null) {
-				assertSettlementExpiryPublicationExclusive(plan, [
-					{ authorSequence: mark.authorSequence, publishState: "published" },
-				]);
+				try {
+					assertSettlementExpiryPublicationExclusive(plan, [
+						{ authorSequence: mark.authorSequence, publishState: "published" },
+					]);
+				} catch (conflictError) {
+					onConflict?.(conflictError);
+					continue;
+				}
 			}
 			const res = stmt.run(mark.objectId, mark.author, mark.authorSequence, mark.digest);
 			if (res.changes > 0) {
@@ -1817,9 +1827,15 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			return;
 		}
+		let firstConflict: unknown;
 		await session.runWrite(["issuance"], (db) => {
-			flushPendingPublishedMarksInTx(db);
+			flushPendingPublishedMarksInTx(db, (error) => {
+				firstConflict ??= error;
+			});
 		});
+		if (firstConflict !== undefined) {
+			throw firstConflict;
+		}
 	};
 
 	const commitIssueInTx = (

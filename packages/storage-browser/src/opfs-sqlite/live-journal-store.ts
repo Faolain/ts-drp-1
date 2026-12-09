@@ -1632,6 +1632,8 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		originalAppendAcceptedLocalBatch: storeObj.appendAcceptedLocalBatch,
 		isClosed: () => closed,
 		appendInTx: (db, input) => {
+			const blocked = unavailable();
+			if (blocked !== undefined) throw new Error(`LIVE_JOURNAL_APPEND_FAILED:${blocked.kind}`);
 			const res = appendLocalBatchInTx(db, input);
 			if (!res.ok) throw new Error(`LIVE_JOURNAL_APPEND_FAILED:${res.kind}`);
 			return Object.freeze({
