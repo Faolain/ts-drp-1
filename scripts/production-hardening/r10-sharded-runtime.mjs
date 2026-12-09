@@ -218,7 +218,9 @@ function buildIdentities(ed25519, writers) {
 		const seed = new Uint8Array(32);
 		seed[0] = 0x52;
 		seed[1] = 0x10;
-		seed[2] = index + 1;
+		const keyOrdinal = index + 1;
+		seed[2] = keyOrdinal & 0xff;
+		seed[3] = (keyOrdinal >>> 8) & 0xff;
 		const publicKey = ed25519.getPublicKey(seed);
 		return Object.freeze({
 			author: hex(publicKey),
@@ -515,6 +517,18 @@ async function runCreatorProcess() {
 	const { createV3ZoneApplication, GRID_ZONE_ROOM_PARAMETERS, GRID_ZONE_STATE_LIMIT_BYTES } = await import(
 		pathToFileURL(args.zoneBundlePath).href
 	);
+	const { decodeBinaryAclV4, encodeBinaryAclV4 } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/binary-acl-v4.js")).href
+	);
+	const { encodeCompactFrontiers } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/compact-frontiers.js")).href
+	);
+	const { decodeColumnarSnapshotV2, encodeColumnarSnapshotV2 } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/columnar-snapshot-v2.js")).href
+	);
+	const { buildAuthorSequenceVector, encodeAuthorSequenceVector } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/node/dist/src/internal/author-sequence-vector.js")).href
+	);
 
 	const R10_MAINTENANCE_PROOF_LIMIT_BYTES = 4_194_304;
 	const R10_ORDINARY_PROOF_LIMIT_BYTES = 1_310_720;
@@ -573,20 +587,43 @@ async function runCreatorProcess() {
 	const roster = Object.freeze(identities.map(({ author, peerId }, order) => Object.freeze({ author, order, peerId })));
 	const nonCreatorPeerIds = Object.freeze(identities.slice(1).map((identity) => identity.peerId));
 
-	const exactCanonicalLatchedAclBytes = encodeCanonical({
+	const latchedAclObject = Object.freeze({
 		epoch: 0,
 		kind: "drp-v3-latched-acl",
-		members: identities
-			.map(({ author }, index) => ({
-				author,
-				finalityKey: index === 0 ? author : null,
-				groups: index === 0 ? ["admin", "finality", "writer"] : ["writer"],
-			}))
-			.sort((left, right) => (left.author < right.author ? -1 : 1)),
+		members: Object.freeze(
+			identities
+				.map(({ author }, index) =>
+					Object.freeze({
+						author,
+						finalityKey: index === 0 ? author : null,
+						groups: Object.freeze(index === 0 ? ["admin", "finality", "writer"] : ["writer"]),
+					})
+				)
+				.sort((left, right) => (left.author < right.author ? -1 : 1))
+		),
 		objectId: args.objectId,
 		permissionless: false,
 		version: 3,
 	});
+	const exactCanonicalLatchedAclBytes = encodeCanonical(latchedAclObject);
+	const binaryAclV4Bytes = encodeBinaryAclV4(latchedAclObject);
+	const decodedBinaryAclV4 = decodeBinaryAclV4(binaryAclV4Bytes);
+	if (!decodedBinaryAclV4.ok) {
+		throw new TypeError(`R10_BINARY_ACL_V4_DECODE_FAILED:${decodedBinaryAclV4.reason}`);
+	}
+	const sortedAuthors = Object.freeze(latchedAclObject.members.map((member) => member.author));
+	const carrierTelemetry = {
+		aclV3Bytes: exactCanonicalLatchedAclBytes.byteLength,
+		aclV4Bytes: binaryAclV4Bytes.byteLength,
+		frontiersV3Bytes: 0,
+		frontiersV4Bytes: 0,
+		lastSnapshotV1Bytes: 0,
+		lastSnapshotV2Bytes: 0,
+		lastSvV2FrameBytes: 0,
+		totalSnapshotV1Bytes: 0,
+		totalSnapshotV2Bytes: 0,
+		verifiedColumnarEpochs: 0,
+	};
 
 	const genesisApplication = createV3ZoneApplication(roster, creatorId.peerId, creatorId.author);
 	const exactCanonicalApplicationStateBytes = required(genesisApplication.migration).canonicalStateBytes(
@@ -664,7 +701,7 @@ async function runCreatorProcess() {
 				set.delete(entry);
 				if (set.size === 0) admissionWaiters.delete(digest);
 				rejectPromise(new TypeError(`R10_CREATOR_ADMISSION_TIMEOUT:${digest.slice(0, 12)}`));
-			}, 60_000);
+			}, 120_000);
 			set.add(entry);
 		});
 	};
@@ -811,7 +848,62 @@ async function runCreatorProcess() {
 			const worldDigest = hex(hashDomain("ts-drp/state/v3", creatorStateBytes));
 			const currentAnchorDigest =
 				epoch === 0 ? creatorInvite.pinnedGenesisAnchorDigest : required(creator.room.authority()).anchorDigest;
+			const blueprintDigest = required(genesisApplication.catalog.blueprintDigests[0]);
+			const epochAcl = { ...latchedAclObject, epoch: epoch + 1 };
+			const epochFrontiers = sortedAuthors.map((author) => [author, epoch, epoch + 1]);
+			const frontiersV3 = encodeCanonical(epochFrontiers);
+			const frontiersV4 = encodeCompactFrontiers({ acl: decodedBinaryAclV4.acl, frontiers: epochFrontiers });
+			const v1SnapshotBytes = encodeCanonical({
+				acl: epochAcl,
+				anchor: currentAnchorDigest,
+				application: decodedWorld,
+				archiveIndexRoot: currentAnchorDigest,
+				blueprintDigest,
+				epoch,
+				kind: "drp-snapshot-payload",
+				objectId: args.objectId,
+				protocolMajor: 3,
+				schemaVersion: 1,
+			});
+			const v2Snapshot = encodeColumnarSnapshotV2({
+				acl: epochAcl,
+				anchor: currentAnchorDigest,
+				application: decodedWorld,
+				archiveIndexRoot: currentAnchorDigest,
+				blueprintDigest,
+				epoch,
+				frontiers: epochFrontiers,
+				objectId: args.objectId,
+			});
+			const v2Decoded = decodeColumnarSnapshotV2({
+				compressedBytes: v2Snapshot.compressedBytes,
+				expectedAclDigest: v2Snapshot.aclDigest,
+				expectedAnchor: currentAnchorDigest,
+				expectedEpoch: epoch,
+				expectedObjectId: args.objectId,
+				maxDecompressedBytes: 16 * 1024 * 1024,
+			});
+			if (!v2Decoded.ok) {
+				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_DECODE_FAILED:epoch=${epoch}:${v2Decoded.reason}`);
+			}
+			const heldSeqs = new Map(sortedAuthors.map((author) => [author, Array.from({ length: epoch + 1 }, (_, s) => s + 1)]));
+			const svV2 = buildAuthorSequenceVector({
+				authors: sortedAuthors,
+				epochAnchorDigest: currentAnchorDigest,
+				heldSequencesByAuthor: heldSeqs,
+				kind: "ask",
+			});
+			const svV2Frame = encodeAuthorSequenceVector(svV2);
+			carrierTelemetry.frontiersV3Bytes = frontiersV3.byteLength;
+			carrierTelemetry.frontiersV4Bytes = frontiersV4.byteLength;
+			carrierTelemetry.lastSnapshotV1Bytes = v1SnapshotBytes.byteLength;
+			carrierTelemetry.lastSnapshotV2Bytes = v2Snapshot.compressedBytes.byteLength;
+			carrierTelemetry.lastSvV2FrameBytes = svV2Frame.byteLength;
+			carrierTelemetry.totalSnapshotV1Bytes += v1SnapshotBytes.byteLength;
+			carrierTelemetry.totalSnapshotV2Bytes += v2Snapshot.compressedBytes.byteLength;
+			carrierTelemetry.verifiedColumnarEpochs += 1;
 			return {
+				carrierTelemetry: { ...carrierTelemetry },
 				decodedWorld,
 				epochRecord: {
 					admittedMoves: args.writers,
@@ -1082,7 +1174,7 @@ async function runWriterShardProcess() {
 			const timer = setTimeout(() => {
 				pendingPubAcks.delete(id);
 				rejectPromise(new TypeError(`R10_WIRE_PUB_ACK_TIMEOUT:shard=${args.shardIndex}:peer=${senderPeerId}`));
-			}, 90_000);
+			}, 120_000);
 			pendingPubAcks.set(id, {
 				resolve: (ack) => {
 					clearTimeout(timer);
@@ -1579,7 +1671,7 @@ async function startRelayHub(relayHost, relayPort, expectedShards) {
 		throw new TypeError("R10_RELAY_ADDRESS_INVALID");
 	}
 
-	const callRpc = (socket, method, params = {}, timeoutMs = 180_000) => {
+	const callRpc = (socket, method, params = {}, timeoutMs = 240_000) => {
 		if (socket === undefined || socket.destroyed) {
 			return Promise.reject(new TypeError(`R10_RPC_SOCKET_UNAVAILABLE:${method}`));
 		}
@@ -1808,6 +1900,7 @@ export async function runR10ShardedCoordinator(options) {
 		speculativeLullCommits: 0,
 	});
 	let latestCreatorCpu = { system: 0, user: 0 };
+	let latestCarrierTelemetry = null;
 	const latestShardCpus = Array.from({ length: writerShards }, () => ({ system: 0, user: 0 }));
 
 	try {
@@ -1850,6 +1943,7 @@ export async function runR10ShardedCoordinator(options) {
 
 			const verified = await hub.callCreator("verifyCreatorEpoch", { epoch, pendingDisplacedKeys });
 			totalDisplacedRecovered += verified.recoveredThisEpoch;
+			latestCarrierTelemetry = verified.carrierTelemetry ?? latestCarrierTelemetry;
 			pendingDisplacedKeys = [];
 			epochRecords.push(Object.freeze(verified.epochRecord));
 
@@ -2005,13 +2099,13 @@ export async function runR10ShardedCoordinator(options) {
 			if (verbose || epoch % 10 === 0 || epoch === targetEpochs) {
 				const wire = hub.wireStats();
 				process.stderr.write(
-					`[r10-8proc] epoch=${epoch}/${targetEpochs} ` +
-						`issue64=${issueWaveMs.toFixed(0)}ms seal=${sealMs.toFixed(1)}ms adopt=${adoptMs.toFixed(1)}ms lull=${lullMs.toFixed(1)}ms ` +
-						`install63=${installWaveMs.toFixed(0)}ms (inst=${epochInstCount > 0 ? (epochInstSum / epochInstCount).toFixed(0) : "0"}ms lull=${epochInstCount > 0 ? (epochLullSum / epochInstCount).toFixed(0) : "0"}ms reop=${epochReopCount > 0 ? (epochReopSum / epochReopCount).toFixed(0) : "0"}ms) ` +
+					`[r10-${1 + writerShards}proc:${r10Writers}w] epoch=${epoch}/${targetEpochs} ` +
+						`issue${r10Writers}=${issueWaveMs.toFixed(0)}ms seal=${sealMs.toFixed(1)}ms adopt=${adoptMs.toFixed(1)}ms lull=${lullMs.toFixed(1)}ms ` +
+						`install${r10Writers - 1}=${installWaveMs.toFixed(0)}ms (inst=${epochInstCount > 0 ? (epochInstSum / epochInstCount).toFixed(0) : "0"}ms lull=${epochInstCount > 0 ? (epochLullSum / epochInstCount).toFixed(0) : "0"}ms reop=${epochReopCount > 0 ? (epochReopSum / epochReopCount).toFixed(0) : "0"}ms) ` +
 						`elP99=${creatorSample.elP99Ms.toFixed(1)}ms ` +
 						`creatorOwned=${(creatorSample.memory.ownedBytes / BYTES_PER_MIB).toFixed(1)}MiB ` +
 						`creatorHeap=${(creatorSample.memory.heapUsed / BYTES_PER_MIB).toFixed(1)}MiB ` +
-						`agg8Owned=${(aggregateMemory.ownedBytes / BYTES_PER_MIB).toFixed(1)}MiB ` +
+						`agg${1 + writerShards}Owned=${(aggregateMemory.ownedBytes / BYTES_PER_MIB).toFixed(1)}MiB ` +
 						`maintProofPeak=${(finalProofStats.peakMaintenanceProofBytes / BYTES_PER_MIB).toFixed(2)}MiB ` +
 						`ordProofPeak=${(finalProofStats.peakOrdinaryProofBytes / 1024).toFixed(0)}KiB ` +
 						`wire=${(wire.wirePubBytes / 1024).toFixed(0)}KiB+${(wire.snapBytes / BYTES_PER_MIB).toFixed(1)}MiB ` +
@@ -2112,6 +2206,7 @@ export async function runR10ShardedCoordinator(options) {
 			creatorLullsMaintained,
 			creatorRestarts,
 			digestMismatches,
+			displacedPerEpoch: r10DisplacedPerEpoch,
 			elapsedMs,
 			epochRecords,
 			issuanceBookObservations: finalProofStats.issuanceBookObservations,
@@ -2189,6 +2284,8 @@ export async function runR10ShardedCoordinator(options) {
 			totalDisplacedRecovered,
 			totalMovesAdmitted,
 			totalOfflineCohortReturns,
+			offlineCohortSize: r10OfflineCohortSize,
+			wave3CarrierTelemetry: latestCarrierTelemetry === null ? null : Object.freeze({ ...latestCarrierTelemetry }),
 			writers: r10Writers,
 		});
 

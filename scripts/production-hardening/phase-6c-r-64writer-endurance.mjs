@@ -33,6 +33,7 @@ export { partitionWriterIndices };
 // `--expose-gc` post-GC heap sampling, exact `maintenanceProofBytes` / `ordinaryProofBytes`
 // headroom tracking, and exact SHA-256 semantic digest convergence across creator and all writers.
 export const R10_WRITERS = 64;
+export const R10_SUPPORTED_WRITERS = Object.freeze([64, 128, 256]);
 export const R10_OFFLINE_COHORT_SIZE = 8;
 export const R10_DISPLACED_PER_EPOCH = 2;
 export const R10_DEFAULT_CI_EPOCHS = 8;
@@ -156,6 +157,8 @@ export function evaluateR10Report(report) {
 		totalMovesAdmitted,
 		totalOfflineCohortReturns,
 		totalDisplacedRecovered,
+		offlineCohortSize = R10_OFFLINE_COHORT_SIZE,
+		displacedPerEpoch = R10_DISPLACED_PER_EPOCH,
 		creatorRestarts,
 		creatorLullsMaintained,
 		digestMismatches,
@@ -167,24 +170,24 @@ export function evaluateR10Report(report) {
 		semanticDigest,
 	} = report;
 
-	if (writers !== R10_WRITERS) throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
+	if (!R10_SUPPORTED_WRITERS.includes(writers)) throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
 	if (!Number.isSafeInteger(targetEpochs) || targetEpochs < 4) {
 		throw new TypeError(`R10_TARGET_EPOCHS_INVALID:${String(targetEpochs)}`);
 	}
 	if (completedTransitions !== targetEpochs) {
 		throw new TypeError(`R10_TRANSITIONS_INCOMPLETE:${String(completedTransitions)}/${String(targetEpochs)}`);
 	}
-	const expectedMoves = R10_WRITERS * (targetEpochs + 1);
+	const expectedMoves = writers * (targetEpochs + 1);
 	if (totalMovesAdmitted !== expectedMoves) {
 		throw new TypeError(`R10_MOVES_ACCOUNTING_INVALID:${String(totalMovesAdmitted)}!=${String(expectedMoves)}`);
 	}
-	const expectedOfflineReturns = R10_OFFLINE_COHORT_SIZE * targetEpochs;
+	const expectedOfflineReturns = offlineCohortSize * targetEpochs;
 	if (totalOfflineCohortReturns !== expectedOfflineReturns) {
 		throw new TypeError(
 			`R10_OFFLINE_RETURNS_INVALID:${String(totalOfflineCohortReturns)}!=${String(expectedOfflineReturns)}`
 		);
 	}
-	const expectedDisplaced = R10_DISPLACED_PER_EPOCH * targetEpochs;
+	const expectedDisplaced = displacedPerEpoch * targetEpochs;
 	if (totalDisplacedRecovered !== expectedDisplaced) {
 		throw new TypeError(
 			`R10_DISPLACED_REBASE_INVALID:${String(totalDisplacedRecovered)}!=${String(expectedDisplaced)}`
@@ -481,6 +484,10 @@ function parseConfig() {
 		const index = argv.indexOf(`--${name}`);
 		return index >= 0 ? argv[index + 1] : undefined;
 	};
+	const writers = Number(flagValue("writers") ?? process.env.R10_WRITERS ?? R10_WRITERS);
+	if (!R10_SUPPORTED_WRITERS.includes(writers)) {
+		throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
+	}
 	const targetEpochs = Number(flagValue("epochs") ?? process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
 	const restartEvery = Number(flagValue("restart-every") ?? process.env.R10_RESTART_EVERY ?? R10_RESTART_EVERY_DEFAULT);
 	const outPath = flagValue("out") ?? process.env.R10_OUT;
@@ -490,7 +497,8 @@ function parseConfig() {
 	const installConcurrency = Number(
 		flagValue("install-concurrency") ?? process.env.R10_INSTALL_CONCURRENCY ?? defaultInstallConcurrency
 	);
-	const writerShards = Number(flagValue("writer-shards") ?? process.env.R10_WRITER_SHARDS ?? R10_DEFAULT_WRITER_SHARDS);
+	const defaultWriterShards = writers === R10_WRITERS ? R10_DEFAULT_WRITER_SHARDS : 15;
+	const writerShards = Number(flagValue("writer-shards") ?? process.env.R10_WRITER_SHARDS ?? defaultWriterShards);
 	const storageLayout = flagValue("storage-layout") ?? process.env.R10_STORAGE_LAYOUT ?? "legacy";
 	const relayHost = flagValue("relay-host") ?? process.env.R10_RELAY_HOST ?? "127.0.0.1";
 	const relayPort = Number(flagValue("relay-port") ?? process.env.R10_RELAY_PORT ?? 0);
@@ -511,7 +519,7 @@ function parseConfig() {
 	if (!R10_MODES.includes(mode)) {
 		throw new TypeError(`R10_MODE_INVALID:${String(mode)}`);
 	}
-	if (!Number.isSafeInteger(writerShards) || writerShards < 1 || writerShards > R10_WRITERS - 1) {
+	if (!Number.isSafeInteger(writerShards) || writerShards < 1 || writerShards > writers - 1) {
 		throw new TypeError(`R10_WRITER_SHARDS_INVALID:${String(writerShards)}`);
 	}
 	if (!R10_STORAGE_LAYOUTS.includes(storageLayout)) {
@@ -532,6 +540,7 @@ function parseConfig() {
 		targetEpochs,
 		verbose,
 		writerShards,
+		writers,
 	});
 }
 
@@ -1312,10 +1321,19 @@ async function runWorker() {
 }
 
 export async function runR10Sharded(options = {}) {
+	const writers = options.writers ?? Number(process.env.R10_WRITERS ?? R10_WRITERS);
+	if (!R10_SUPPORTED_WRITERS.includes(writers)) {
+		throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
+	}
 	const epochs = options.epochs ?? options.targetEpochs ?? Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
 	const restartEvery = options.restartEvery ?? Number(process.env.R10_RESTART_EVERY ?? R10_RESTART_EVERY_DEFAULT);
 	const installConcurrency = options.installConcurrency ?? Number(process.env.R10_INSTALL_CONCURRENCY ?? 2);
-	const writerShards = options.writerShards ?? Number(process.env.R10_WRITER_SHARDS ?? R10_DEFAULT_WRITER_SHARDS);
+	const defaultWriterShards = writers === R10_WRITERS ? R10_DEFAULT_WRITER_SHARDS : 15;
+	const writerShards =
+		options.writerShards ??
+		(process.env.R10_WRITER_SHARDS !== undefined ? Number(process.env.R10_WRITER_SHARDS) : defaultWriterShards);
+	const offlineCohortSize = options.offlineCohortSize ?? R10_OFFLINE_COHORT_SIZE;
+	const displacedPerEpoch = options.displacedPerEpoch ?? R10_DISPLACED_PER_EPOCH;
 	const storageLayout = options.storageLayout ?? process.env.R10_STORAGE_LAYOUT ?? "legacy";
 	const relayHost = options.relayHost ?? process.env.R10_RELAY_HOST ?? "127.0.0.1";
 	const relayPort = options.relayPort ?? Number(process.env.R10_RELAY_PORT ?? 0);
@@ -1323,16 +1341,19 @@ export async function runR10Sharded(options = {}) {
 	if (!R10_STORAGE_LAYOUTS.includes(storageLayout)) {
 		throw new TypeError(`R10_STORAGE_LAYOUT_INVALID:${String(storageLayout)}`);
 	}
+	if (!Number.isSafeInteger(writerShards) || writerShards < 1 || writerShards > writers - 1) {
+		throw new TypeError(`R10_WRITER_SHARDS_INVALID:${String(writerShards)}`);
+	}
 	return runR10ShardedCoordinator({
 		evaluateR10Report,
 		expectedWorkspaceImports,
 		installConcurrency,
 		outPath: options.outPath,
-		r10DisplacedPerEpoch: R10_DISPLACED_PER_EPOCH,
-		r10OfflineCohortSize: R10_OFFLINE_COHORT_SIZE,
+		r10DisplacedPerEpoch: displacedPerEpoch,
+		r10OfflineCohortSize: offlineCohortSize,
 		r10OlsSlope,
 		r10SemanticDigest,
-		r10Writers: R10_WRITERS,
+		r10Writers: writers,
 		relayHost,
 		relayPort,
 		remoteHosts,
