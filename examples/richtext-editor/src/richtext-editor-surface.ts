@@ -230,16 +230,21 @@ function domPointToOffset(editorEl: HTMLElement, targetNode: Node, targetOffset:
 	if (!editorEl.contains(targetNode)) return null;
 	if (isEmptyEditorPlaceholder(editorEl)) return 0;
 	let count = 0;
+	let endsWithNewline = false;
 	let found = false;
 	const walk = (node: Node, isRoot: boolean): void => {
 		if (found) return;
 		if (node === targetNode && node.nodeType === Node.TEXT_NODE) {
-			count += normalizeLineEndings((node.nodeValue ?? "").slice(0, targetOffset)).length;
+			const normalized = normalizeLineEndings((node.nodeValue ?? "").slice(0, targetOffset));
+			count += normalized.length;
+			if (normalized.length > 0) endsWithNewline = normalized.endsWith("\n");
 			found = true;
 			return;
 		}
 		if (node.nodeType === Node.TEXT_NODE) {
-			count += normalizeLineEndings(node.nodeValue ?? "").length;
+			const normalized = normalizeLineEndings(node.nodeValue ?? "");
+			count += normalized.length;
+			if (normalized.length > 0) endsWithNewline = normalized.endsWith("\n");
 			return;
 		}
 		if (node.nodeType !== Node.ELEMENT_NODE) return;
@@ -250,12 +255,14 @@ function domPointToOffset(editorEl: HTMLElement, targetNode: Node, targetOffset:
 				return;
 			}
 			count += 1;
+			endsWithNewline = true;
 			if (node === targetNode) found = true;
 			return;
 		}
 		const isBlock = !isRoot && BLOCK_TAGS.has(el.tagName);
-		if (isBlock && count > 0) {
+		if (isBlock && count > 0 && !endsWithNewline) {
 			count += 1;
+			endsWithNewline = true;
 		}
 		const limit = node === targetNode ? Math.min(targetOffset, el.childNodes.length) : el.childNodes.length;
 		for (let i = 0; i < limit; i += 1) {
@@ -419,9 +426,10 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	};
 
 	let preInputRange: LocalSelectionRange | null = null;
+	let composing = false;
 
 	const handleBeforeInput = (event: InputEvent): void => {
-		if (rendering) return;
+		if (rendering || composing || event.isComposing) return;
 		if (event.inputType.startsWith("format")) {
 			event.preventDefault();
 			return;
@@ -445,6 +453,12 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		readonly expectedText: string;
 		readonly selection: LocalSelectionRange;
 		readonly fallbackSelection: LocalSelectionRange;
+	}> | null = null;
+
+	let deferredRender: Readonly<{
+		readonly state: RichTextState;
+		readonly visibleText: string;
+		readonly marks: readonly CompactedMarkSpan[];
 	}> | null = null;
 
 	const renderCanonicalDom = (
@@ -474,18 +488,70 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		paintRemoteCursors();
 	};
 
+	const renderState = (state: RichTextState, visibleText: string, marks: readonly CompactedMarkSpan[]): void => {
+		if (composing) {
+			deferredRender = { state, visibleText, marks };
+			return;
+		}
+		deferredRender = null;
+		const marksJson = JSON.stringify(marks);
+		if (
+			!domDirtyFromNativeInput &&
+			visibleText === lastRenderedText &&
+			marksJson === lastRenderedMarksJson &&
+			lastState !== null
+		) {
+			lastState = state;
+			pendingLocalSelection = null;
+			paintRemoteCursors();
+			return;
+		}
+		let resolved: Readonly<{ anchor: number; head: number }>;
+		if (pendingLocalSelection !== null) {
+			const pending = pendingLocalSelection;
+			pendingLocalSelection = null;
+			if (visibleText === pending.expectedText) {
+				resolved = pending.selection;
+			} else {
+				const relCursor =
+					lastState !== null
+						? captureRelativeCursor(lastState, pending.fallbackSelection.anchor, pending.fallbackSelection.head)
+						: null;
+				resolved = relCursor !== null ? resolveRelativeCursor(state, relCursor) : pending.fallbackSelection;
+			}
+		} else {
+			const relCursor =
+				lastState !== null ? captureRelativeCursor(lastState, lastSelection.anchor, lastSelection.head) : null;
+			resolved = relCursor !== null ? resolveRelativeCursor(state, relCursor) : lastSelection;
+		}
+
+		renderCanonicalDom(state, visibleText, marks, marksJson, resolved);
+	};
+
+	const handleCompositionStart = (): void => {
+		if (rendering) return;
+		composing = true;
+		preInputRange = readDomSelection();
+	};
+
 	const handleInput = (event: Event): void => {
 		if (rendering) return;
-		const isComposing = "isComposing" in event && (event as InputEvent).isComposing === true;
+		const isCompositionEnd = event.type === "compositionend";
+		if (isCompositionEnd) {
+			composing = false;
+		}
+		const isComposing =
+			!isCompositionEnd && (composing || ("isComposing" in event && (event as InputEvent).isComposing === true));
+		if (isComposing) return;
 		const domText = readPlainTextFromEditor(editorEl);
 		const postSelection = readDomSelection(domText.length);
 		const prevSelection = preInputRange ?? lastSelection;
 		const step = computeMinimalReplaceStep(lastRenderedText, domText, prevSelection, postSelection);
 		preInputRange = null;
 		lastSelection = postSelection;
-		if (!isComposing) {
-			domDirtyFromNativeInput = true;
-		}
+		domDirtyFromNativeInput = true;
+		const pendingDeferred = deferredRender;
+		deferredRender = null;
 		if (step !== null) {
 			lastRenderedText = domText;
 			pendingLocalSelection = {
@@ -498,14 +564,16 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 			} finally {
 				pendingLocalSelection = null;
 			}
-		} else if (!isComposing && lastState !== null) {
+		} else if (pendingDeferred !== null) {
+			renderState(pendingDeferred.state, pendingDeferred.visibleText, pendingDeferred.marks);
+		} else if (lastState !== null) {
 			renderCanonicalDom(lastState, lastRenderedText, lastRenderedMarks, lastRenderedMarksJson, postSelection);
 		}
 		onSelectionChange(lastSelection);
 	};
 
 	const handleSelection = (): void => {
-		if (rendering) return;
+		if (rendering || composing) return;
 		const next = readDomSelection();
 		if (next.anchor !== lastSelection.anchor || next.head !== lastSelection.head) {
 			lastSelection = next;
@@ -514,7 +582,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	};
 
 	const handleKeyDown = (event: KeyboardEvent): void => {
-		if (event.key === "Enter" && !event.isComposing) {
+		if (event.key === "Enter" && !composing && !event.isComposing) {
 			event.preventDefault();
 			const sel = readDomSelection();
 			const step: ProseMirrorStepLike = Object.freeze({
@@ -541,6 +609,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	};
 
 	editorEl.addEventListener("beforeinput", handleBeforeInput);
+	editorEl.addEventListener("compositionstart", handleCompositionStart);
 	editorEl.addEventListener("input", handleInput);
 	editorEl.addEventListener("compositionend", handleInput);
 	editorEl.addEventListener("keydown", handleKeyDown);
@@ -549,38 +618,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 
 	return {
 		render(state: RichTextState, visibleText: string, marks: readonly CompactedMarkSpan[]): void {
-			const marksJson = JSON.stringify(marks);
-			if (
-				!domDirtyFromNativeInput &&
-				visibleText === lastRenderedText &&
-				marksJson === lastRenderedMarksJson &&
-				lastState !== null
-			) {
-				lastState = state;
-				pendingLocalSelection = null;
-				paintRemoteCursors();
-				return;
-			}
-			let resolved: Readonly<{ anchor: number; head: number }>;
-			if (pendingLocalSelection !== null) {
-				const pending = pendingLocalSelection;
-				pendingLocalSelection = null;
-				if (visibleText === pending.expectedText) {
-					resolved = pending.selection;
-				} else {
-					const relCursor =
-						lastState !== null
-							? captureRelativeCursor(lastState, pending.fallbackSelection.anchor, pending.fallbackSelection.head)
-							: null;
-					resolved = relCursor !== null ? resolveRelativeCursor(state, relCursor) : pending.fallbackSelection;
-				}
-			} else {
-				const relCursor =
-					lastState !== null ? captureRelativeCursor(lastState, lastSelection.anchor, lastSelection.head) : null;
-				resolved = relCursor !== null ? resolveRelativeCursor(state, relCursor) : lastSelection;
-			}
-
-			renderCanonicalDom(state, visibleText, marks, marksJson, resolved);
+			renderState(state, visibleText, marks);
 		},
 		renderRemoteCursors(cursors: ReadonlyMap<string, RemotePeerCursor>): void {
 			latestCursors = cursors;
@@ -595,6 +633,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 		},
 		destroy(): void {
 			editorEl.removeEventListener("beforeinput", handleBeforeInput);
+			editorEl.removeEventListener("compositionstart", handleCompositionStart);
 			editorEl.removeEventListener("input", handleInput);
 			editorEl.removeEventListener("compositionend", handleInput);
 			editorEl.removeEventListener("keydown", handleKeyDown);
