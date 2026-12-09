@@ -3792,29 +3792,33 @@ function applyInsertedIndexMutation(
 		}
 	} else if (outcome.kind === "splitAndInsert") {
 		const s = outcome.splitIdx;
-		shiftIndexEntries(index, s + 1, 2);
 		const leftAuthor = runs[s]!.id[0];
-		const leftList = index.byAuthor.get(leftAuthor)!;
-		const leftSeq = runs[s]!.id[1];
-		let lo = 0;
-		let hi = leftList.length - 1;
-		let posOfS = -1;
-		while (lo <= hi) {
-			const mid = (lo + hi) >>> 1;
-			const curSeq = runs[leftList[mid]!]!.id[1];
-			if (curSeq < leftSeq) lo = mid + 1;
-			else if (curSeq > leftSeq) hi = mid - 1;
-			else {
-				posOfS = mid;
-				break;
-			}
-		}
-		if (posOfS >= 0) {
-			leftList.splice(posOfS + 1, 0, s + 2);
+		if (index.overlapAuthors.has(leftAuthor) || index.overlapAuthors.has(itemAuthor)) {
+			rebuildByAuthorFromRuns(index, runs);
 		} else {
-			insertRunIdxIntoByAuthor(index.byAuthor, runs, s + 2);
+			shiftIndexEntries(index, s + 1, 2);
+			const leftList = index.byAuthor.get(leftAuthor)!;
+			const leftSeq = runs[s]!.id[1];
+			let lo = 0;
+			let hi = leftList.length - 1;
+			let posOfS = -1;
+			while (lo <= hi) {
+				const mid = (lo + hi) >>> 1;
+				const curSeq = runs[leftList[mid]!]!.id[1];
+				if (curSeq < leftSeq) lo = mid + 1;
+				else if (curSeq > leftSeq) hi = mid - 1;
+				else {
+					posOfS = mid;
+					break;
+				}
+			}
+			if (posOfS >= 0) {
+				leftList.splice(posOfS + 1, 0, s + 2);
+			} else {
+				insertRunIdxIntoByAuthor(index.byAuthor, runs, s + 2);
+			}
+			insertRunIdxIntoByAuthor(index.byAuthor, runs, s + 1);
 		}
-		insertRunIdxIntoByAuthor(index.byAuthor, runs, s + 1);
 		index.lastRunByAuthor.set(itemAuthor, s + 1);
 		index.prefixDirtyFrom = Math.min(index.prefixDirtyFrom, s + 1);
 		if (index.lastVisRunIdx >= s) {

@@ -541,5 +541,21 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		expect(() => decodeCompactRichTextOp([2, 1, 0, 0, 0, 1, 0, 0, 2, undefined], AUTHOR_A)).toThrow(TypeError);
 		expect(() => decodeCompactRichTextOp([3, 1, 0, 0, 0, 1, 0, 0, 2, undefined], AUTHOR_A)).toThrow(TypeError);
 		expect(() => decodeCompactRichTextOp([2, 1, 0, 0, 0, 1, 0, 0, 2, undefined, 2], AUTHOR_A)).toThrow(TypeError);
+
+		// Codex Pass-4 P2: splitting a legacy overlapping run preserves sorted `byAuthor` order across warm and cold caches!
+		const legacyOverlap = Object.freeze({
+			...sOverlap,
+			runs: Object.freeze([
+				Object.freeze({ id: Object.freeze([AUTHOR_A, 0] as const), len: 4, text: "abcd", originLeft: null, originRight: null, deleted: false }),
+				Object.freeze({ id: Object.freeze([AUTHOR_A, 1] as const), len: 2, text: "xy", originLeft: null, originRight: null, deleted: false }),
+			]),
+		});
+		expect(getRichTextVisibleLength(legacyOverlap)).toBe(6); // warm index
+		const splitLegacyOp = buildInsertOp(legacyOverlap, AUTHOR_B, 0, 2, "Z");
+		const afterSplitLegacyWarm = applyRichTextOperation(legacyOverlap, splitLegacyOp);
+		const afterSplitLegacyCold = Object.freeze({ ...afterSplitLegacyWarm });
+		expect(resolveAnchorToVisibleOffset(afterSplitLegacyWarm, { side: "before", itemId: [AUTHOR_A, 2] })).toBe(
+			resolveAnchorToVisibleOffset(afterSplitLegacyCold, { side: "before", itemId: [AUTHOR_A, 2] })
+		);
 	});
 });
