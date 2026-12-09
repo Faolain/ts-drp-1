@@ -2553,5 +2553,24 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			steps: [{ stepType: "replace", from: 2, to: 3, text: "\ude01" }],
 		});
 		expect(getRichTextVisibleText(pmEmojiLocal.getState())).toBe("😁");
+
+		// 115 (Pass-35 P2): Consecutive `\r\r` + `\n` insert at offset 2 via CM6 normalizes the entire CR run to `\n\n\n` (3 line breaks!) while preserving per-char marks!
+		let dblCrState = createRichTextState("\r\r");
+		dblCrState = applyRichTextOperation(dblCrState, buildAddMarkOp(dblCrState, authorB, 0, 0, 1, "bold"));
+		dblCrState = applyRichTextOperation(dblCrState, buildAddMarkOp(dblCrState, authorB, 1, 1, 2, "italic"));
+		const cmDblCr = createCodeMirror6Binding({
+			author: authorA,
+			initialState: dblCrState,
+			emitOps: () => undefined,
+			dispatchRemote: () => undefined,
+		});
+		cmDblCr.handleLocalUpdate({
+			changes: { iterChanges: (fn) => fn(2, 2, 2, 3, "\n") },
+		});
+		expect(getRichTextVisibleText(cmDblCr.getState())).toBe("\n\n\n");
+		expect(resolveRichTextMarks(cmDblCr.getState())).toEqual([
+			{ start: 0, end: 1, markType: "bold" },
+			{ start: 1, end: 2, markType: "italic" },
+		]);
 	}, 30_000);
 });

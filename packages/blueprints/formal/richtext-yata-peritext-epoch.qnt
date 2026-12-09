@@ -108,6 +108,8 @@ module richtextYataPeritextEpoch {
   var baseMarkEnd: int
   var baseTombstones: int
   var lastCompactedFromVisibleLen: int
+  var lastCompactedFromMarkStart: int
+  var lastCompactedFromMarkEnd: int
   var compactedEver: bool
 
   // Replica 1 active-epoch state.
@@ -143,6 +145,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = -1,
     baseTombstones' = 0,
     lastCompactedFromVisibleLen' = 0,
+    lastCompactedFromMarkStart' = -1,
+    lastCompactedFromMarkEnd' = -1,
     compactedEver' = false,
     r1Applied' = Set(),
     r1Deleted' = Set(),
@@ -191,6 +195,8 @@ module richtextYataPeritextEpoch {
       baseMarkEnd' = baseMarkEnd,
       baseTombstones' = baseTombstones,
       lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
       compactedEver' = compactedEver,
       displacedEpoch' = displacedEpoch,
       displacedOrigPos' = displacedOrigPos,
@@ -224,6 +230,8 @@ module richtextYataPeritextEpoch {
       baseMarkEnd' = baseMarkEnd,
       baseTombstones' = baseTombstones,
       lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
       compactedEver' = compactedEver,
       displacedEpoch' = displacedEpoch,
       displacedOrigPos' = displacedOrigPos,
@@ -255,6 +263,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     displacedEpoch' = displacedEpoch,
     displacedOrigPos' = displacedOrigPos,
@@ -285,6 +295,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     displacedEpoch' = displacedEpoch,
     displacedOrigPos' = displacedOrigPos,
@@ -314,6 +326,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     displacedEpoch' = displacedEpoch,
     displacedOrigPos' = displacedOrigPos,
@@ -343,6 +357,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     displacedEpoch' = displacedEpoch,
     displacedOrigPos' = displacedOrigPos,
@@ -366,6 +382,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     r1Applied' = r1Applied,
     r1Deleted' = r1Deleted,
@@ -401,6 +419,8 @@ module richtextYataPeritextEpoch {
       baseMarkEnd' = nextMEnd,
       baseTombstones' = 0,
       lastCompactedFromVisibleLen' = visLen,
+      lastCompactedFromMarkStart' = nextMStart,
+      lastCompactedFromMarkEnd' = nextMEnd,
       compactedEver' = true,
       r1Applied' = Set(),
       r1Deleted' = Set(),
@@ -436,6 +456,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     r1Applied' = r1Applied,
     r1Deleted' = r1Deleted,
@@ -466,6 +488,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     r1Applied' = r1Applied,
     r1Deleted' = r1Deleted,
@@ -527,6 +551,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd' = baseMarkEnd,
     baseTombstones' = baseTombstones,
     lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
     compactedEver' = compactedEver,
     displacedEpoch' = displacedEpoch,
     displacedOrigPos' = displacedOrigPos,
@@ -553,6 +579,8 @@ module richtextYataPeritextEpoch {
       baseMarkEnd' = nextMEnd,
       baseTombstones' = r1Deleted.size(),
       lastCompactedFromVisibleLen' = visLen,
+      lastCompactedFromMarkStart' = nextMStart,
+      lastCompactedFromMarkEnd' = nextMEnd,
       compactedEver' = true,
       r1Applied' = Set(),
       r1Deleted' = Set(),
@@ -593,6 +621,8 @@ module richtextYataPeritextEpoch {
       baseMarkEnd' = unClampedEnd,
       baseTombstones' = 0,
       lastCompactedFromVisibleLen' = visLen,
+      lastCompactedFromMarkStart' = 0,
+      lastCompactedFromMarkEnd' = unClampedEnd,
       compactedEver' = true,
       r1Applied' = Set(),
       r1Deleted' = Set(),
@@ -632,6 +662,8 @@ module richtextYataPeritextEpoch {
       baseMarkEnd' = baseMarkEnd,
       baseTombstones' = baseTombstones,
       lastCompactedFromVisibleLen' = lastCompactedFromVisibleLen,
+      lastCompactedFromMarkStart' = lastCompactedFromMarkStart,
+      lastCompactedFromMarkEnd' = lastCompactedFromMarkEnd,
       compactedEver' = compactedEver,
       r1Applied' = r1Applied,
       r1Deleted' = r1Deleted,
@@ -648,10 +680,53 @@ module richtextYataPeritextEpoch {
     }
   }
 
+  // Mutant 5: Hard epoch compaction discards valid active formatting (`baseMarkStart' = -1, baseMarkEnd' = -1`).
+  action mutantDropMarkOnCompact = all {
+    epoch < 2,
+    r1Applied == r2Applied,
+    r1Deleted == r2Deleted,
+    r1Marks == r2Marks,
+    r1RebasedPos == -1,
+    r2RebasedPos == -1,
+    val visLen = visibleDocLen(baseTextLen, r1Applied, r1Deleted)
+    val nextMStart = resolvedMarkStart(baseMarkStart, baseMarkEnd, visLen, r1Marks)
+    val nextMEnd = resolvedMarkEnd(baseMarkStart, baseMarkEnd, visLen, r1Marks)
+    all {
+      nextMStart >= 0,
+      nextMStart < nextMEnd,
+      epoch' = epoch + 1,
+      baseTextLen' = visLen,
+      baseMarkStart' = -1,
+      baseMarkEnd' = -1,
+      baseTombstones' = 0,
+      lastCompactedFromVisibleLen' = visLen,
+      lastCompactedFromMarkStart' = nextMStart,
+      lastCompactedFromMarkEnd' = nextMEnd,
+      compactedEver' = true,
+      r1Applied' = Set(),
+      r1Deleted' = Set(),
+      r1Marks' = Set(),
+      r1S0' = 0,
+      r1S1' = 0,
+      r1S2' = 0,
+      r2Applied' = Set(),
+      r2Deleted' = Set(),
+      r2Marks' = Set(),
+      r2S0' = 0,
+      r2S1' = 0,
+      r2S2' = 0,
+      displacedEpoch' = displacedEpoch,
+      displacedOrigPos' = displacedOrigPos,
+      r1RebasedPos' = -1,
+      r2RebasedPos' = -1,
+    }
+  }
+
   action stepNonCommutativeTieBreakMutant = any { step, mutantNonCommutativeTieBreak }
   action stepRetainTombstoneOnCompactMutant = any { step, mutantRetainTombstoneOnCompact }
   action stepInvalidMarkBoundsMutant = any { step, mutantInvalidMarkBounds }
   action stepNonDeterministicRebaseMutant = any { step, mutantNonDeterministicRebase }
+  action stepDropMarkOnCompactMutant = any { step, mutantDropMarkOnCompact }
 
   // ============================================================================
   // SAFETY INVARIANTS & UNBOUNDED INDUCTIVE INVARIANT
@@ -672,7 +747,11 @@ module richtextYataPeritextEpoch {
 
   val invZeroTombstonesAfterCompaction: bool = and {
     baseTombstones == 0,
-    compactedEver implies (baseTextLen == lastCompactedFromVisibleLen),
+    compactedEver implies (
+      baseTextLen == lastCompactedFromVisibleLen and
+      baseMarkStart == lastCompactedFromMarkStart and
+      baseMarkEnd == lastCompactedFromMarkEnd
+    ),
   }
 
   val invPeritextMarkBoundsValid: bool =
@@ -707,6 +786,8 @@ module richtextYataPeritextEpoch {
     baseMarkEnd.in(BOUND_OPT_SET),
     baseTombstones.in(TOMB_SET),
     lastCompactedFromVisibleLen.in(LEN_SET),
+    lastCompactedFromMarkStart.in(BOUND_OPT_SET),
+    lastCompactedFromMarkEnd.in(BOUND_OPT_SET),
     compactedEver.in(BOOL_SET),
     r1Applied.in(ITEM_POWERSET),
     r1Deleted.in(ITEM_POWERSET),
@@ -883,6 +964,18 @@ module richtextYataPeritextEpoch {
       .then(mutantNonDeterministicRebase)
       .then(all {
         assert(not(invDisplacedRebaseConvergent)),
+        init,
+      })
+
+  run mutantDropMarkOnCompactViolatesTest =
+    init
+      .then(r1Insert(1))
+      .then(r1ApplyMark(1))
+      .then(r2Insert(1))
+      .then(r2ApplyMark(1))
+      .then(mutantDropMarkOnCompact)
+      .then(all {
+        assert(not(invZeroTombstonesAfterCompaction)),
         init,
       })
 }

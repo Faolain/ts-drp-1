@@ -18207,7 +18207,8 @@
 						"mutantNonCommutativeTieBreakViolatesTest",
 						"mutantRetainTombstoneOnCompactViolatesTest",
 						"mutantInvalidMarkBoundsViolatesTest",
-						"mutantNonDeterministicRebaseViolatesTest"
+						"mutantNonDeterministicRebaseViolatesTest",
+						"mutantDropMarkOnCompactViolatesTest"
 					],
 					"checks": [
 						{
@@ -18266,6 +18267,16 @@
 							"maxSteps": 35
 						},
 						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepDropMarkOnCompactMutant",
+							"invariants": [
+								"invZeroTombstonesAfterCompaction"
+							],
+							"samples": 2000,
+							"maxSteps": 30
+						},
+						{
 							"kind": "verify",
 							"init": "init",
 							"inductiveInvariant": "inductiveSafety",
@@ -18315,6 +18326,17 @@
 							"step": "stepNonDeterministicRebaseMutant",
 							"invariants": [
 								"invDisplacedRebaseConvergent"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepDropMarkOnCompactMutant",
+							"invariants": [
+								"invZeroTombstonesAfterCompaction"
 							],
 							"maxSteps": 6,
 							"expect": "violation",

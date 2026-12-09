@@ -148,9 +148,12 @@ export function codeMirrorChangeSetToRichTextOps(
 			insertText += curText.charAt(to);
 			to += 1;
 		}
-		// 2. Prevent a local edit from juxtaposing a preceding standalone `\r` with a following `\n` (which would collapse two line breaks into CRLF!).
+		// 2. Prevent a local edit from juxtaposing any preceding standalone `\r` sequence with a following `\n`
+		//    (which would collapse distinct line breaks into CRLF!), preserving active marks across every rewritten `\r`.
 		let preservedCrMarks:
 			| readonly Readonly<{
+					start: number;
+					end: number;
 					markType: import("../types.js").RichTextMarkType;
 					attrs?: import("../types.js").RichTextMarkAttrs;
 					expand?: import("../types.js").PeritextExpandPolicy;
@@ -162,9 +165,23 @@ export function codeMirrorChangeSetToRichTextOps(
 			((insertText.length > 0 && insertText.charCodeAt(0) === 10) ||
 				(insertText.length === 0 && to < curText.length && curText.charCodeAt(to) === 10))
 		) {
-			from -= 1;
-			insertText = "\n" + insertText;
-			const crMarks = resolveRichTextMarks(state).filter((sp) => sp.start <= from && sp.end >= from + 1);
+			let crStart = from;
+			while (crStart > 0 && curText.charCodeAt(crStart - 1) === 13) {
+				crStart -= 1;
+			}
+			const crCount = from - crStart;
+			const origCrEnd = from;
+			from = crStart;
+			insertText = "\n".repeat(crCount) + insertText;
+			const crMarks = resolveRichTextMarks(state)
+				.filter((sp) => sp.end > crStart && sp.start < origCrEnd)
+				.map((sp) => ({
+					start: Math.max(sp.start, crStart),
+					end: Math.min(sp.end, origCrEnd),
+					markType: sp.markType,
+					...(sp.attrs !== undefined ? { attrs: sp.attrs } : {}),
+					...(sp.expand !== undefined ? { expand: sp.expand } : {}),
+				}));
 			if (crMarks.length > 0) {
 				preservedCrMarks = crMarks;
 			}
@@ -192,14 +209,14 @@ export function codeMirrorChangeSetToRichTextOps(
 				const sp = preservedCrMarks[m]!;
 				const alreadyActive = activeNow.some(
 					(cur) =>
-						cur.start <= from &&
-						cur.end >= from + 1 &&
+						cur.start <= sp.start &&
+						cur.end >= sp.end &&
 						cur.markType === sp.markType &&
 						cur.attrs?.href === sp.attrs?.href &&
 						cur.attrs?.commentId === sp.attrs?.commentId
 				);
 				if (!alreadyActive) {
-					const markOp = buildAddMarkOp(state, author, seq, from, from + 1, sp.markType, sp.attrs, sp.expand);
+					const markOp = buildAddMarkOp(state, author, seq, sp.start, sp.end, sp.markType, sp.attrs, sp.expand);
 					seq += 1;
 					state = applyRichTextOperation(state, markOp);
 					ops.push(markOp);
