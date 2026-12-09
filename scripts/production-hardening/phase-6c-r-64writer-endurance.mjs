@@ -219,6 +219,29 @@ export function evaluateR10Report(report) {
 	if (completedTransitions !== targetEpochs) {
 		throw new TypeError(`R10_TRANSITIONS_INCOMPLETE:${String(completedTransitions)}/${String(targetEpochs)}`);
 	}
+	if (topology === "multi-zone-sharded") {
+		const carriers = report.wave3CarrierTelemetry;
+		if (carriers === undefined) {
+			throw new TypeError("R10_WAVE3_CARRIERS_REQUIRED");
+		}
+		if (
+			typeof carriers !== "object" ||
+			carriers === null ||
+			carriers.writers !== writers ||
+			carriers.verifiedColumnarEpochs !== targetEpochs + 1 ||
+			!Number.isFinite(carriers.aclV4Bytes) ||
+			carriers.aclV4Bytes <= 0 ||
+			!Number.isFinite(carriers.frontiersV4Bytes) ||
+			carriers.frontiersV4Bytes <= 0 ||
+			!Number.isFinite(carriers.lastSnapshotV2Bytes) ||
+			carriers.lastSnapshotV2Bytes <= 0 ||
+			!Number.isFinite(carriers.svV2FrameBytes) ||
+			carriers.svV2FrameBytes <= 0
+		) {
+			throw new TypeError("R10_WAVE3_CARRIERS_INVALID");
+		}
+	}
+
 	const expectedMoves = writers * (targetEpochs + 1);
 	if (totalMovesAdmitted !== expectedMoves) {
 		throw new TypeError(`R10_MOVES_ACCOUNTING_INVALID:${String(totalMovesAdmitted)}!=${String(expectedMoves)}`);
@@ -1675,35 +1698,54 @@ export async function runR10Sharded(options = {}) {
 	}
 	const abortController = new AbortController();
 	let initiatingError;
-	const settledZones = await Promise.allSettled(
-		Array.from({ length: zoneCount }, (_, zoneIndex) =>
-			runR10ShardedCoordinator({
-				abortSignal: abortController.signal,
-				evaluateR10Report,
-				expectedWorkspaceImports,
-				identityOffset: zoneIndex * R10_WRITERS,
-				installConcurrency,
-				outPath: undefined,
-				r10DisplacedPerEpoch: displacedPerEpoch,
-				r10OfflineCohortSize: offlineCohortSize,
-				r10OlsSlope,
-				r10SemanticDigest,
-				r10Writers: R10_WRITERS,
-				relayHost,
-				relayPort: relayPort === 0 ? 0 : relayPort + zoneIndex,
-				remoteHosts,
-				restartEvery,
-				storageLayout,
-				targetEpochs: epochs,
-				verbose: Boolean(options.verbose),
-				writerShards: baseShardsPerZone + (zoneIndex < extraShards ? 1 : 0),
-			}).catch((error) => {
-				if (initiatingError === undefined) initiatingError = error;
-				abortController.abort();
-				throw error;
-			})
-		)
-	);
+	let receivedSignal;
+	const onMultiZoneSignal = (signal) => {
+		receivedSignal = signal;
+		if (initiatingError === undefined) {
+			initiatingError = new Error(`R10_MULTI_ZONE_INTERRUPTED:${String(signal)}`);
+		}
+		abortController.abort();
+	};
+	process.once("SIGINT", onMultiZoneSignal);
+	process.once("SIGTERM", onMultiZoneSignal);
+	let settledZones;
+	try {
+		settledZones = await Promise.allSettled(
+			Array.from({ length: zoneCount }, (_, zoneIndex) =>
+				runR10ShardedCoordinator({
+					abortSignal: abortController.signal,
+					evaluateR10Report,
+					expectedWorkspaceImports,
+					identityOffset: zoneIndex * R10_WRITERS,
+					installConcurrency,
+					outPath: undefined,
+					r10DisplacedPerEpoch: displacedPerEpoch,
+					r10OfflineCohortSize: offlineCohortSize,
+					r10OlsSlope,
+					r10SemanticDigest,
+					r10Writers: R10_WRITERS,
+					relayHost,
+					relayPort: relayPort === 0 ? 0 : relayPort + zoneIndex,
+					remoteHosts,
+					restartEvery,
+					storageLayout,
+					targetEpochs: epochs,
+					verbose: Boolean(options.verbose),
+					writerShards: baseShardsPerZone + (zoneIndex < extraShards ? 1 : 0),
+				}).catch((error) => {
+					if (initiatingError === undefined) initiatingError = error;
+					abortController.abort();
+					throw error;
+				})
+			)
+		);
+	} finally {
+		process.off("SIGINT", onMultiZoneSignal);
+		process.off("SIGTERM", onMultiZoneSignal);
+	}
+	if (receivedSignal !== undefined) {
+		process.exit(1);
+	}
 	const firstFailure = settledZones.find((entry) => entry.status === "rejected");
 	if (initiatingError !== undefined) {
 		throw initiatingError;

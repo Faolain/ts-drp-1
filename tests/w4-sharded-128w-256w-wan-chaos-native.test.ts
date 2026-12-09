@@ -1174,6 +1174,28 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				totalMovesAdmitted: writers * (epochs + 1),
 				totalOfflineCohortReturns: R10_OFFLINE_COHORT_SIZE * zoneCount * epochs,
 				writers,
+				...(zoneCount > 1
+					? {
+							wave3CarrierTelemetry: {
+								aclV4Bytes: writers * 33,
+								frontiersV4Bytes: writers * 8,
+								lastSnapshotV2Bytes: writers * 42,
+								svV2FrameBytes: writers + 61,
+								verifiedColumnarEpochs: epochs + 1,
+								writers,
+							},
+							zoneEvaluatedSlopes: {
+								arrayBufferSlope: 0,
+								heapSlope: 0,
+								ownedBytesSlope: 0,
+							},
+							zonePeakMemory: {
+								maximumHeapUsed: 90_000_000,
+								maximumOwnedBytes: 94_000_000,
+								maximumRss: 160_000_000,
+							},
+						}
+					: {}),
 			};
 			const evalResult = evaluateR10Report(validReport);
 			expect(evalResult.digestMismatches).toBe(0);
@@ -1183,6 +1205,16 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			if (zoneCount === 1) {
 				const singleProcEval = evaluateR10Report({ ...validReport, mode: "single" });
 				expect(singleProcEval.topology).toBe("single-room-single-process");
+			} else {
+				expect(() => evaluateR10Report({ ...validReport, zoneEvaluatedSlopes: undefined })).toThrow(
+					"R10_ZONE_EVALUATED_SLOPES_REQUIRED"
+				);
+				expect(() => evaluateR10Report({ ...validReport, zonePeakMemory: undefined })).toThrow(
+					"R10_ZONE_PEAK_MEMORY_REQUIRED"
+				);
+				expect(() => evaluateR10Report({ ...validReport, wave3CarrierTelemetry: undefined })).toThrow(
+					"R10_WAVE3_CARRIERS_REQUIRED"
+				);
 			}
 
 			// Evaluator must reject zero/under-minimum offline cohort or displaced workloads fail-closed.

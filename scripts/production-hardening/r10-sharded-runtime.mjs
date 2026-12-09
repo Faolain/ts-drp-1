@@ -1890,6 +1890,7 @@ export async function runR10ShardedCoordinator(options) {
 		shuttingDown = true;
 		hub.failAll(new Error("R10_SHARDED_ABORTED_BY_COORDINATOR"));
 	};
+	const registerOwnSignalHandlers = abortSignal === undefined;
 	if (abortSignal !== undefined) {
 		if (abortSignal.aborted) {
 			onExternalAbort();
@@ -1897,8 +1898,10 @@ export async function runR10ShardedCoordinator(options) {
 			abortSignal.addEventListener("abort", onExternalAbort, { once: true });
 		}
 	}
-	process.once("SIGINT", onParentSignal);
-	process.once("SIGTERM", onParentSignal);
+	if (registerOwnSignalHandlers) {
+		process.once("SIGINT", onParentSignal);
+		process.once("SIGTERM", onParentSignal);
+	}
 
 	const sealLatenciesMs = [];
 	const adoptLatenciesMs = [];
@@ -2353,8 +2356,10 @@ export async function runR10ShardedCoordinator(options) {
 	} finally {
 		shuttingDown = true;
 		abortSignal?.removeEventListener("abort", onExternalAbort);
-		process.off("SIGINT", onParentSignal);
-		process.off("SIGTERM", onParentSignal);
+		if (registerOwnSignalHandlers) {
+			process.off("SIGINT", onParentSignal);
+			process.off("SIGTERM", onParentSignal);
+		}
 		for (const entry of children) {
 			if (entry.child.exitCode === null && entry.child.signalCode === null) {
 				entry.child.kill("SIGTERM");
