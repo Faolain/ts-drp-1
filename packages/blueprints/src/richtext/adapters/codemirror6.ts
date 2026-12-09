@@ -4,6 +4,7 @@ import {
 	buildAddMarkOp,
 	buildDeleteOp,
 	buildInsertOp,
+	buildRemoveMarkOp,
 	buildReplaceRangeOp,
 	deriveNextAuthorSeq,
 	getRichTextVisibleText,
@@ -149,15 +150,19 @@ export function codeMirrorChangeSetToRichTextOps(
 			to += 1;
 		}
 		// 2. Prevent a local edit from juxtaposing any preceding standalone `\r` sequence with a following `\n`
-		//    (which would collapse distinct line breaks into CRLF!), preserving active marks across every rewritten `\r`.
-		let preservedCrMarks:
-			| readonly Readonly<{
+		//    (which would collapse distinct line breaks into CRLF!), reconciling BOTH restored AND inherited marks.
+		let rewrittenCrRange:
+			| Readonly<{
 					start: number;
 					end: number;
-					markType: import("../types.js").RichTextMarkType;
-					attrs?: import("../types.js").RichTextMarkAttrs;
-					expand?: import("../types.js").PeritextExpandPolicy;
-			  }>[]
+					marks: readonly Readonly<{
+						start: number;
+						end: number;
+						markType: import("../types.js").RichTextMarkType;
+						attrs?: import("../types.js").RichTextMarkAttrs;
+						expand?: import("../types.js").PeritextExpandPolicy;
+					}>[];
+			  }>
 			| undefined;
 		if (
 			from > 0 &&
@@ -182,9 +187,7 @@ export function codeMirrorChangeSetToRichTextOps(
 					...(sp.attrs !== undefined ? { attrs: sp.attrs } : {}),
 					...(sp.expand !== undefined ? { expand: sp.expand } : {}),
 				}));
-			if (crMarks.length > 0) {
-				preservedCrMarks = crMarks;
-			}
+			rewrittenCrRange = { start: crStart, end: origCrEnd, marks: crMarks };
 		}
 
 		if (from === to && insertText.length > 0) {
@@ -203,11 +206,47 @@ export function codeMirrorChangeSetToRichTextOps(
 			state = applyRichTextOperation(state, op);
 			ops.push(op);
 		}
-		if (preservedCrMarks !== undefined) {
+		if (rewrittenCrRange !== undefined) {
 			const activeNow = resolveRichTextMarks(state);
-			for (let m = 0; m < preservedCrMarks.length; m += 1) {
-				const sp = preservedCrMarks[m]!;
-				const alreadyActive = activeNow.some(
+			// First remove any inherited marks (e.g. expand="after" from preceding character) not originally on the rewritten `\r` chars.
+			for (let a = 0; a < activeNow.length; a += 1) {
+				const cur = activeNow[a]!;
+				const ovStart = Math.max(cur.start, rewrittenCrRange.start);
+				const ovEnd = Math.min(cur.end, rewrittenCrRange.end);
+				if (ovStart >= ovEnd) continue;
+				const matchingWanted = rewrittenCrRange.marks
+					.filter(
+						(sp) =>
+							sp.markType === cur.markType &&
+							sp.attrs?.href === cur.attrs?.href &&
+							sp.attrs?.commentId === cur.attrs?.commentId &&
+							sp.end > ovStart &&
+							sp.start < ovEnd
+					)
+					.sort((x, y) => x.start - y.start);
+				let cursor = ovStart;
+				for (let w = 0; w < matchingWanted.length; w += 1) {
+					const want = matchingWanted[w]!;
+					if (want.start > cursor) {
+						const remOp = buildRemoveMarkOp(state, author, seq, cursor, want.start, cur.markType, cur.attrs);
+						seq += 1;
+						state = applyRichTextOperation(state, remOp);
+						ops.push(remOp);
+					}
+					if (want.end > cursor) cursor = want.end;
+				}
+				if (cursor < ovEnd) {
+					const remOp = buildRemoveMarkOp(state, author, seq, cursor, ovEnd, cur.markType, cur.attrs);
+					seq += 1;
+					state = applyRichTextOperation(state, remOp);
+					ops.push(remOp);
+				}
+			}
+			// Then restore any original `\r` marks missing after replacement.
+			const activeAfterRem = resolveRichTextMarks(state);
+			for (let m = 0; m < rewrittenCrRange.marks.length; m += 1) {
+				const sp = rewrittenCrRange.marks[m]!;
+				const alreadyActive = activeAfterRem.some(
 					(cur) =>
 						cur.start <= sp.start &&
 						cur.end >= sp.end &&

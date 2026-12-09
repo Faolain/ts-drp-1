@@ -2572,5 +2572,49 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			{ start: 0, end: 1, markType: "bold" },
 			{ start: 1, end: 2, markType: "italic" },
 		]);
+
+		// 116 (Pass-36 P1): Displaced `bold(X, expand="both")` inserted between `a` and `b` survives identity epoch cut even though both base anchors map to offset 1!
+		const p36Ab = createRichTextState("ab");
+		const p36InsX = buildInsertOp(p36Ab, authorB, 0, 1, "X");
+		const p36WithX = applyRichTextOperation(p36Ab, p36InsX);
+		const p36BoldX = buildAddMarkOp(p36WithX, authorB, 1, 1, 2, "bold", undefined, "both");
+		const p36AbCut = compactRichTextEpoch(p36Ab);
+		const p36Merged = applyRichTextOperation(applyRichTextOperation(p36AbCut, p36InsX), p36BoldX);
+		expect(getRichTextVisibleText(p36Merged)).toBe("aXb");
+		expect(resolveRichTextMarks(p36Merged)).toEqual([{ start: 1, end: 2, markType: "bold", expand: "both" }]);
+
+		// 117 (Pass-36 P2): Displaced end-boundary `removeMark` preserves boundary suppression for dependent offline insertions when no compacted base sits after it!
+		const p36A = createRichTextState("a");
+		const p36OffX = buildInsertOp(p36A, authorB, 0, 1, "X");
+		let p36Off = applyRichTextOperation(p36A, p36OffX);
+		const p36OffBold = buildAddMarkOp(p36Off, authorB, 1, 1, 2, "bold");
+		p36Off = applyRichTextOperation(p36Off, p36OffBold);
+		const p36OffUnbold = buildRemoveMarkOp(p36Off, authorB, 2, 1, 2, "bold");
+		p36Off = applyRichTextOperation(p36Off, p36OffUnbold);
+		const p36OffY = buildInsertOp(p36Off, authorB, 3, 2, "Y");
+		p36Off = applyRichTextOperation(p36Off, p36OffY);
+		expect(resolveRichTextMarks(p36Off)).toEqual([]);
+		let p36Replayed = compactRichTextEpoch(p36A);
+		p36Replayed = applyRichTextOperation(p36Replayed, p36OffX);
+		p36Replayed = applyRichTextOperation(p36Replayed, p36OffBold);
+		p36Replayed = applyRichTextOperation(p36Replayed, p36OffUnbold);
+		p36Replayed = applyRichTextOperation(p36Replayed, p36OffY);
+		expect(getRichTextVisibleText(p36Replayed)).toBe("aXY");
+		expect(resolveRichTextMarks(p36Replayed)).toEqual([]);
+
+		// 118 (Pass-36 P2): Rewriting `\r` -> `\n` in CM6 when ONLY preceding `a` is bold (`a\rx\nb` delete `x`) does NOT leak bold onto the rewritten newline!
+		let p36BoldA = createRichTextState("a\rx\nb");
+		p36BoldA = applyRichTextOperation(p36BoldA, buildAddMarkOp(p36BoldA, authorB, 0, 0, 1, "bold"));
+		const cmBoldA = createCodeMirror6Binding({
+			author: authorA,
+			initialState: p36BoldA,
+			emitOps: () => undefined,
+			dispatchRemote: () => undefined,
+		});
+		cmBoldA.handleLocalUpdate({
+			changes: { iterChanges: (fn) => fn(2, 3, 2, 2, "") },
+		});
+		expect(getRichTextVisibleText(cmBoldA.getState())).toBe("a\n\nb");
+		expect(resolveRichTextMarks(cmBoldA.getState())).toEqual([{ start: 0, end: 1, markType: "bold" }]);
 	}, 30_000);
 });

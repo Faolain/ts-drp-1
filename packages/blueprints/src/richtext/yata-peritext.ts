@@ -2337,13 +2337,16 @@ function rebaseMarkBoundaryAnchor(
 					(baseCandidate === null ||
 						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate] as const)) < 0);
 				if (useActive && activeCandidate !== null) {
-					return {
-						resolved: true,
-						mappedPos: null,
-						anchor: Object.freeze({ side: "before" as const, itemId: activeCandidate }),
-					};
-				}
-				if (baseCandidate !== null && baseCandidate > 0) {
+					// Narrow only if a compacted base character sits strictly before `activeCandidate`;
+					// otherwise keep `"start"` so subsequent offline insertions before `activeCandidate` remain suppressed.
+					if (baseLen > 0 && compareItemOrderInState(targetState, Object.freeze(["", 0] as const), activeCandidate) < 0) {
+						return {
+							resolved: true,
+							mappedPos: null,
+							anchor: Object.freeze({ side: "before" as const, itemId: activeCandidate }),
+						};
+					}
+				} else if (baseCandidate !== null && baseCandidate > 0) {
 					const pos = alignOffsetToCodePointBoundary(baseText, baseCandidate);
 					return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, expand) };
 				}
@@ -2356,13 +2359,19 @@ function rebaseMarkBoundaryAnchor(
 					(baseCandidate === null ||
 						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate - 1] as const)) > 0);
 				if (useActive && activeCandidate !== null) {
-					return {
-						resolved: true,
-						mappedPos: null,
-						anchor: Object.freeze({ side: "after" as const, itemId: activeCandidate }),
-					};
-				}
-				if (baseCandidate !== null && baseCandidate < baseLen) {
+					// Narrow only if a compacted base character sits strictly after `activeCandidate`;
+					// otherwise keep `"end"` so dependent offline insertions after `activeCandidate` remain unformatted!
+					if (
+						baseLen > 0 &&
+						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseLen - 1] as const)) < 0
+					) {
+						return {
+							resolved: true,
+							mappedPos: null,
+							anchor: Object.freeze({ side: "after" as const, itemId: activeCandidate }),
+						};
+					}
+				} else if (baseCandidate !== null && baseCandidate < baseLen) {
 					const pos = alignRangeEndToCodePointBoundary(baseText, 0, baseCandidate);
 					return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, expand) };
 				}
@@ -2629,8 +2638,9 @@ export function rebaseDisplacedRichTextOp(
 			// or if neither endpoint survived and no surviving base characters sit strictly between the mapped gap coordinates.
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
 			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
-			// Admission depends ONLY on immutable compacted remap coordinates (never current active visible offsets -> 100% delivery-order-independent!).
+			// Admission depends ONLY on immutable compacted remap coordinates & monotone active-run presence (never active visible offsets).
 			const collapsedMappedRange =
+				covered.firstActive === null &&
 				op.start.side !== "start" &&
 				op.end.side !== "end" &&
 				resStart.mappedPos !== null &&
@@ -2684,8 +2694,9 @@ export function rebaseDisplacedRichTextOp(
 			// or if neither endpoint survived and no surviving base characters sit strictly between the mapped gap coordinates.
 			const startUnmapped = !resStart.resolved && resStart.mappedPos === null;
 			const endUnmapped = !resEnd.resolved && resEnd.mappedPos === null;
-			// Admission depends ONLY on immutable compacted remap coordinates (never current active visible offsets -> 100% delivery-order-independent!).
+			// Admission depends ONLY on immutable compacted remap coordinates & monotone active-run presence (never active visible offsets).
 			const collapsedMappedRange =
+				covered.firstActive === null &&
 				op.start.side !== "start" &&
 				op.end.side !== "end" &&
 				resStart.mappedPos !== null &&
