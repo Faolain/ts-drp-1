@@ -489,18 +489,133 @@ function readNativeLineage(db: SqliteSyncDb, scope: DurableIssueScope): NativeLi
 	};
 }
 
-function copyIssuedRow(raw: unknown): NativeIssuedRow | undefined {
+interface ValidatedIssuedRowCacheEntry {
+	readonly preimage: Uint8Array;
+	readonly digest: Uint8Array;
+	readonly signature: Uint8Array;
+	readonly row: NativeIssuedRow;
+}
+
+interface ValidatedIssuedRowCache {
+	readonly entries: Map<string, ValidatedIssuedRowCacheEntry>;
+	bytes: number;
+}
+
+const ISSUED_ROW_CACHE_MAX_ENTRIES = 4_096;
+const ISSUED_ROW_CACHE_MAX_BYTES = 2_097_152;
+
+const sessionIssuedRowCaches = new WeakMap<SqliteSyncDb, ValidatedIssuedRowCache>();
+
+function getSessionIssuedRowCache(db: SqliteSyncDb): ValidatedIssuedRowCache {
+	let cache = sessionIssuedRowCaches.get(db);
+	if (cache === undefined) {
+		cache = { entries: new Map<string, ValidatedIssuedRowCacheEntry>(), bytes: 0 };
+		sessionIssuedRowCaches.set(db, cache);
+	}
+	return cache;
+}
+
+function clearSessionIssuedRowCache(cache: ValidatedIssuedRowCache): void {
+	cache.entries.clear();
+	cache.bytes = 0;
+}
+
+function cloneIssuanceRetirementRows(rows: IssuanceRetirementRows): IssuanceRetirementRows {
+	return Object.freeze({
+		lineages: Object.freeze(
+			rows.lineages.map((l) =>
+				l.pendingUnsigned === undefined
+					? Object.freeze({ ...l })
+					: Object.freeze({
+							...l,
+							pendingUnsigned: Object.freeze({
+								...l.pendingUnsigned,
+								canonicalPreimageBytes: new Uint8Array(l.pendingUnsigned.canonicalPreimageBytes),
+								digest: new Uint8Array(l.pendingUnsigned.digest),
+								...(l.pendingUnsigned.planEffect === undefined
+									? {}
+									: { planEffect: copySettlementPlanEffect(l.pendingUnsigned.planEffect)! }),
+								...(l.pendingUnsigned.exactCanonicalPlanBytes === undefined
+									? {}
+									: { exactCanonicalPlanBytes: new Uint8Array(l.pendingUnsigned.exactCanonicalPlanBytes) }),
+								...(l.pendingUnsigned.followingIntents === undefined
+									? {}
+									: {
+											followingIntents: Object.freeze(
+												l.pendingUnsigned.followingIntents.map((f) =>
+													Object.freeze({
+														...f,
+														canonicalPreimageBytes: new Uint8Array(f.canonicalPreimageBytes),
+														digest: new Uint8Array(f.digest),
+														...(f.planEffect === undefined
+															? {}
+															: { planEffect: copySettlementPlanEffect(f.planEffect)! }),
+													})
+												)
+											),
+										}),
+							}),
+						})
+			)
+		),
+		issued: Object.freeze(
+			rows.issued.map((r) =>
+				Object.freeze({
+					...r,
+					canonicalPreimageBytes: new Uint8Array(r.canonicalPreimageBytes),
+					digest: new Uint8Array(r.digest),
+					signature: new Uint8Array(r.signature),
+				})
+			)
+		),
+		outbox: Object.freeze(
+			rows.outbox.map((o) =>
+				Object.freeze({
+					...o,
+					digest: new Uint8Array(o.digest),
+				})
+			)
+		),
+		plans: Object.freeze(rows.plans.map((p) => cloneSettlementPlan(p))),
+	});
+}
+
+function copyIssuedRow(raw: unknown, cache?: ValidatedIssuedRowCache): NativeIssuedRow | undefined {
 	if (typeof raw !== "object" || raw === null) return undefined;
 	const objectId = Reflect.get(raw, "object_id");
 	const author = Reflect.get(raw, "author");
 	const authorSequence = Reflect.get(raw, "author_sequence");
-	const canonicalPreimageBytes = copyDurableIssuanceBytes(Reflect.get(raw, "canonical_preimage"));
-	const digest = copyDurableIssuanceBytes(Reflect.get(raw, "digest"));
-	const signature = copyDurableIssuanceBytes(Reflect.get(raw, "signature"));
+	const rawPreimage = Reflect.get(raw, "canonical_preimage");
+	const rawDigest = Reflect.get(raw, "digest");
+	const rawSignature = Reflect.get(raw, "signature");
 	if (
 		!isValidDurableScopeField(objectId) ||
 		!isValidDurableScopeField(author) ||
-		!isValidDurableAuthorSequence(authorSequence) ||
+		!isValidDurableAuthorSequence(authorSequence)
+	) {
+		return undefined;
+	}
+	const cacheKey = JSON.stringify([objectId, author, authorSequence]);
+	if (
+		cache !== undefined &&
+		rawPreimage instanceof Uint8Array &&
+		rawDigest instanceof Uint8Array &&
+		rawSignature instanceof Uint8Array
+	) {
+		const cached = cache.entries.get(cacheKey);
+		if (
+			cached !== undefined &&
+			bytesEqual(cached.preimage, rawPreimage) &&
+			bytesEqual(cached.digest, rawDigest) &&
+			bytesEqual(cached.signature, rawSignature)
+		) {
+			return cached.row;
+		}
+	}
+	const canonicalPreimageBytes = copyDurableIssuanceBytes(rawPreimage);
+	const digest = copyDurableIssuanceBytes(rawDigest);
+	const signature = copyDurableIssuanceBytes(rawSignature);
+	if (
 		canonicalPreimageBytes === undefined ||
 		digest === undefined ||
 		signature === undefined ||
@@ -508,7 +623,34 @@ function copyIssuedRow(raw: unknown): NativeIssuedRow | undefined {
 	) {
 		return undefined;
 	}
-	return { author, authorSequence, canonicalPreimageBytes, digest, objectId, signature };
+	const row: NativeIssuedRow = Object.freeze({
+		author,
+		authorSequence,
+		canonicalPreimageBytes,
+		digest,
+		objectId,
+		signature,
+	});
+	if (cache !== undefined) {
+		const rowBytes = canonicalPreimageBytes.byteLength + digest.byteLength + signature.byteLength + 128;
+		if (rowBytes <= ISSUED_ROW_CACHE_MAX_BYTES) {
+			const prev = cache.entries.get(cacheKey);
+			if (prev !== undefined) {
+				cache.bytes = Math.max(0, cache.bytes - (prev.preimage.byteLength + prev.digest.byteLength + prev.signature.byteLength + 128));
+			}
+			if (cache.entries.size >= ISSUED_ROW_CACHE_MAX_ENTRIES || cache.bytes + rowBytes > ISSUED_ROW_CACHE_MAX_BYTES) {
+				clearSessionIssuedRowCache(cache);
+			}
+			cache.entries.set(cacheKey, {
+				preimage: canonicalPreimageBytes,
+				digest,
+				signature,
+				row,
+			});
+			cache.bytes += rowBytes;
+		}
+	}
+	return row;
 }
 
 function copyOutboxRow(raw: unknown): NativeOutboxRow | undefined {
@@ -678,11 +820,17 @@ function assertIssuanceRetirementRecordAllowed(
 function readRetirementRowsInTx(
 	db: SqliteSyncDb,
 	objectId: string,
-	limits?: Readonly<{ readonly maxRows: number; readonly maxBytes: number }>
+	limits?: Readonly<{ readonly maxRows: number; readonly maxBytes: number }>,
+	cacheOptions?: Readonly<{
+		readonly issuedCache?: ValidatedIssuedRowCache;
+		readonly getCachedPlan?: (scope: DurableIssueScope) => SettlementPlan | null | undefined;
+		readonly statsOut?: { rowCount: number; approxBytes: number };
+	}>
 ): IssuanceRetirementRows {
 	const t = OPFS_ROOM_TABLES.issuance;
 	const maxRows = limits?.maxRows;
 	const maxBytes = limits?.maxBytes;
+	let preTotalBytes = 0;
 	if (limits !== undefined) {
 		let preCount = 0;
 		for (const tbl of [t.lineages, t.issuedRecords, t.outbox, t.settlementPlans] as const) {
@@ -715,7 +863,8 @@ function readRetirementRowsInTx(
 				.prepare(`SELECT coalesce(sum(length(pending_unsigned)),0) AS n FROM ${t.lineages} WHERE object_id=?`)
 				.get(objectId)?.n ?? 0
 		);
-		if (preIssuedBytes + preOutboxBytes + prePlanBytes + prePendingBytes > limits.maxBytes) {
+		preTotalBytes = preIssuedBytes + preOutboxBytes + prePlanBytes + prePendingBytes;
+		if (preTotalBytes > limits.maxBytes) {
 			throw issuanceRetirementRefusal("issuance recovery census exceeds byte entitlement");
 		}
 	}
@@ -808,8 +957,9 @@ function readRetirementRowsInTx(
 					)
 					.all(objectId, issLim);
 	const issued: NativeIssuedRow[] = [];
+	const issuedCache = cacheOptions?.issuedCache ?? getSessionIssuedRowCache(db);
 	for (const r of issuedRows) {
-		const parsed = copyIssuedRow(r);
+		const parsed = copyIssuedRow(r, issuedCache);
 		if (parsed === undefined) throw failure("ISSUANCE_RECOVERY_CORRUPT", "issued row malformed");
 		chargeRow(parsed.canonicalPreimageBytes.byteLength + parsed.digest.byteLength + parsed.signature.byteLength);
 		issued.push(parsed);
@@ -850,17 +1000,56 @@ function readRetirementRowsInTx(
 					)
 					.all(objectId, planLim);
 	const plans: SettlementPlan[] = [];
+	const getCachedPlan = cacheOptions?.getCachedPlan;
 	for (const r of planRows) {
 		chargeRow(typeof r.entries_json === "string" ? r.entries_json.length : 0);
 		if (!isValidDurableScopeField(r.object_id) || !isValidDurableScopeField(r.author)) {
 			throw failure("ISSUANCE_RECOVERY_CORRUPT", "plan row key malformed");
 		}
-		const decoded = decodeSettlementPlanRow(r, { objectId: r.object_id, author: r.author });
+		const planScope = { objectId: r.object_id, author: r.author };
+		const cachedPlan = getCachedPlan?.(planScope);
+		const decoded =
+			cachedPlan !== undefined && cachedPlan !== null && cachedPlan.revision === r.revision && cachedPlan.fenceSequence === r.fence_sequence
+				? cachedPlan
+				: decodeSettlementPlanRow(r, planScope);
 		if (decoded === undefined) throw failure("ISSUANCE_RECOVERY_CORRUPT", "settlement plan row malformed");
 		plans.push(decoded);
 	}
 
+	if (cacheOptions?.statsOut !== undefined) {
+		cacheOptions.statsOut.rowCount = rowCount;
+		cacheOptions.statsOut.approxBytes = Math.max(preTotalBytes, approxBytes);
+	}
+
 	return { lineages, issued, outbox, plans };
+}
+
+function readAllSettlementPlansInTx(
+	db: SqliteSyncDb,
+	objectId: string,
+	getCachedPlan?: (scope: DurableIssueScope) => SettlementPlan | null | undefined
+): SettlementPlan[] {
+	const t = OPFS_ROOM_TABLES.issuance;
+	const planRows = db
+		.prepare(
+			`SELECT object_id, author, revision, fence_sequence, entries_json FROM ${t.settlementPlans} WHERE object_id=? ORDER BY author`
+		)
+		.all(objectId);
+	const plans: SettlementPlan[] = [];
+	for (const r of planRows) {
+		if (!isValidDurableScopeField(r.object_id) || !isValidDurableScopeField(r.author)) {
+			throw failure("ISSUANCE_RECOVERY_CORRUPT", "plan row key malformed");
+		}
+		const planScope = { objectId: r.object_id, author: r.author };
+		const cachedPlan = getCachedPlan?.(planScope);
+		const decoded =
+			cachedPlan !== undefined && cachedPlan !== null && cachedPlan.revision === r.revision && cachedPlan.fenceSequence === r.fence_sequence
+				? cachedPlan
+				: decodeSettlementPlanRow(r, planScope);
+		if (decoded === undefined) throw failure("ISSUANCE_RECOVERY_CORRUPT", "settlement plan row malformed");
+		plans.push(decoded);
+	}
+	return plans;
 }
 
 function sequenceBlockScopeKey(scope: DurableIssueScope): string {
@@ -945,7 +1134,13 @@ function computeObjectUsageInTx(
 
 const opfsIssuanceSessions = new WeakMap<
 	object,
-	Readonly<{ session: OpfsRoomDatabaseSession; isClosed: () => boolean }>
+	Readonly<{
+		session: OpfsRoomDatabaseSession;
+		isClosed: () => boolean;
+		flushPendingMarks: () => Promise<void>;
+		flushPendingInTx: (db: SqliteSyncDb) => number;
+		hasPendingMarks: () => boolean;
+	}>
 >();
 
 export function isOpfsRoomIssuanceStore(store: unknown, databaseName: string): boolean {
@@ -969,23 +1164,45 @@ export async function acquireOpfsIssuanceRetirement(
 		}
 	};
 	assertStoreOpen();
+	if (storeEntry !== undefined && storeEntry.hasPendingMarks()) {
+		if (tx !== undefined) {
+			await tx.runWrite(["issuance"], (db) => {
+				storeEntry.flushPendingInTx(db);
+			});
+		} else {
+			await storeEntry.flushPendingMarks();
+		}
+	}
+	const runRead = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
+		tx !== undefined ? tx.runRead(fn) : session.runRead(fn);
 	const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
 		tx !== undefined ? tx.runWrite(["issuance"], fn) : session.runWrite(["issuance"], fn);
 
-	const snapshot = await runWrite((db) => {
+	// Read-first fast path: once the issuance retirement control record exists, acquiring
+	// a control read performs zero SQLite writes / fsyncs.
+	const existingSnapshot = await runRead((db) => {
 		const existing = readRetirementControlRecordInTx(db, objectId);
+		if (existing === null) return undefined;
 		const rows = readRetirementRowsInTx(db, objectId);
 		const image = issuanceRetirementImage(rows, objectId);
-		let control = existing?.control ?? null;
-		if (control === null) {
-			control = issuanceControlBirth(objectId);
-			db.prepare(`INSERT INTO ${t.retirementControls}(object_id, record) VALUES (?, ?)`).run(
-				objectId,
-				encodeIssuanceRetirementControl(control)
-			);
-		}
-		return { control, image, rows, expectedBytes: encodeIssuanceRetirementControl(control) };
+		return { control: existing.control, image, rows, expectedBytes: existing.bytes };
 	});
+	const snapshot =
+		existingSnapshot ??
+		(await runWrite((db) => {
+			const existing = readRetirementControlRecordInTx(db, objectId);
+			const rows = readRetirementRowsInTx(db, objectId);
+			const image = issuanceRetirementImage(rows, objectId);
+			let control = existing?.control ?? null;
+			if (control === null) {
+				control = issuanceControlBirth(objectId);
+				db.prepare(`INSERT INTO ${t.retirementControls}(object_id, record) VALUES (?, ?)`).run(
+					objectId,
+					encodeIssuanceRetirementControl(control)
+				);
+			}
+			return { control, image, rows, expectedBytes: encodeIssuanceRetirementControl(control) };
+		}));
 	const pinnedEpoch = tx?.captureTxEpoch();
 
 	return createIssuanceRetirementControlRead(snapshot.control, snapshot.image, async (next, prep) => {
@@ -1232,27 +1449,216 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	const session = await acquireOpfsRoomSession(options.databaseName);
 	let closed = false;
 	const activeBlocks = new Map<string, ActiveInMemoryBlock>();
+	const issuedRowCache = getSessionIssuedRowCache(session.db);
+	let readIssuedCacheRev = -1;
+	let readIssuedCacheBytes = 0;
+	const READ_ISSUED_CACHE_MAX_BYTES = 1_048_576;
+	const readIssuedCache = new Map<string, DurableIssueCommit | null>();
+	let readOutboxPageCacheRev = -1;
+	let readOutboxPageCacheBytes = 0;
+	const READ_OUTBOX_PAGE_CACHE_MAX_PAGES = 32;
+	const READ_OUTBOX_PAGE_CACHE_MAX_BYTES = 1_048_576;
+	const readOutboxPageCache = new Map<string, readonly DurableIssuanceOutboxRecord[]>();
+	const estimateCommitBytes = (commit: DurableIssueCommit): number =>
+		commit.envelope.canonicalPreimageBytes.byteLength +
+		commit.envelope.digest.byteLength +
+		commit.envelope.signature.byteLength +
+		256;
+	let settlementPlanCacheRev = -1;
+	const settlementPlanCache = new Map<
+		string,
+		Readonly<{ revision: number; plan: SettlementPlan | null }>
+	>();
+	let recoveryCensusCacheRev = -1;
+	const recoveryCensusCache = new Map<
+		string,
+		Readonly<{
+			revision: number;
+			rows: IssuanceRetirementRows;
+			image: ReturnType<typeof issuanceRetirementImage>;
+			controlRec: ReturnType<typeof readRetirementControlRecordInTx>;
+			rowCount: number;
+			approxBytes: number;
+		}>
+	>();
+
+	const getCachedSettlementPlan = (scope: DurableIssueScope): SettlementPlan | null | undefined => {
+		const rev = session.ownerRevision("issuance");
+		if (rev !== settlementPlanCacheRev) {
+			settlementPlanCache.clear();
+			settlementPlanCacheRev = rev;
+			return undefined;
+		}
+		const cached = settlementPlanCache.get(JSON.stringify([scope.objectId, scope.author]));
+		if (cached !== undefined && cached.revision === rev) {
+			return cached.plan;
+		}
+		return undefined;
+	};
+
+	const readSettlementPlanCachedInTx = (
+		db: SqliteSyncDb,
+		scope: DurableIssueScope,
+		canPopulate = false
+	): SettlementPlan | null => {
+		const rev = session.ownerRevision("issuance");
+		if (rev !== settlementPlanCacheRev) {
+			settlementPlanCache.clear();
+			settlementPlanCacheRev = rev;
+		}
+		const key = JSON.stringify([scope.objectId, scope.author]);
+		const cached = settlementPlanCache.get(key);
+		if (cached !== undefined && cached.revision === rev) {
+			return cached.plan;
+		}
+		const plan = readSettlementPlanInTx(db, scope);
+		if (canPopulate && !session.inTransaction) {
+			if (settlementPlanCache.size >= 256) {
+				settlementPlanCache.clear();
+			}
+			settlementPlanCache.set(key, Object.freeze({ revision: rev, plan }));
+		}
+		return plan;
+	};
+
+	const getCachedRecoveryCensus = (objectId: string, allowPendingMarks = false) => {
+		if (!allowPendingMarks && pendingPublishedMarks.size !== 0) return undefined;
+		const rev = session.ownerRevision("issuance");
+		if (rev !== recoveryCensusCacheRev) {
+			recoveryCensusCache.clear();
+			recoveryCensusCacheRev = rev;
+			return undefined;
+		}
+		const cached = recoveryCensusCache.get(objectId);
+		if (cached !== undefined && cached.revision === rev) {
+			return cached;
+		}
+		return undefined;
+	};
+
+	const rowsWithUpdatedPendingUnsigned = (
+		baseRows: IssuanceRetirementRows,
+		scope: DurableIssueScope,
+		nextSeq: number,
+		pending: DurableIssuancePendingUnsignedIntent
+	): IssuanceRetirementRows => {
+		let found = false;
+		const nextLineages = baseRows.lineages.map((row) => {
+			if (row.objectId === scope.objectId && row.author === scope.author) {
+				found = true;
+				return { ...row, pendingUnsigned: pending };
+			}
+			return row;
+		});
+		if (!found) {
+			nextLineages.push({
+				objectId: scope.objectId,
+				author: scope.author,
+				next: nextSeq,
+				exhausted: false,
+				prunedThroughAuthorSequence: null,
+				pendingUnsigned: pending,
+			});
+			nextLineages.sort((a, b) => (a.author < b.author ? -1 : a.author > b.author ? 1 : 0));
+		}
+		return {
+			lineages: nextLineages,
+			issued: baseRows.issued,
+			outbox: baseRows.outbox,
+			plans: baseRows.plans,
+		};
+	};
+
+	const checkPostPendingUnsignedByteBound = (
+		db: SqliteSyncDb,
+		cachedPreCensus: ReturnType<typeof getCachedRecoveryCensus>,
+		scope: DurableIssueScope,
+		nextSeq: number,
+		newPending: DurableIssuancePendingUnsignedIntent
+	): number => {
+		if (cachedPreCensus !== undefined) {
+			const oldLineage = cachedPreCensus.rows.lineages.find(
+				(row) => row.objectId === scope.objectId && row.author === scope.author
+			);
+			if (
+				oldLineage !== undefined &&
+				!oldLineage.exhausted &&
+				oldLineage.sequenceBlockIssuedThrough === undefined &&
+				oldLineage.next === nextSeq &&
+				newPending.authorSequence === nextSeq
+			) {
+				const newLineage = { ...oldLineage, pendingUnsigned: newPending };
+				const rowLimits = {
+					maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
+					maxDepth: 14,
+					maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
+				};
+				const oldLen = encodeCanonical(oldLineage, rowLimits).byteLength;
+				const newLen = encodeCanonical(newLineage, rowLimits).byteLength;
+				const exactLogicalBytes = cachedPreCensus.image.logicalBytes - oldLen + newLen;
+				if (exactLogicalBytes <= ISSUANCE_RETIREMENT_LIMITS.maxBytes - 64) {
+					return exactLogicalBytes;
+				}
+			}
+			const postRows = rowsWithUpdatedPendingUnsigned(cachedPreCensus.rows, scope, nextSeq, newPending);
+			return issuanceRetirementImage(postRows, scope.objectId).logicalBytes;
+		}
+		return issuanceRetirementImage(
+			readRetirementRowsInTx(db, scope.objectId, undefined, {
+				issuedCache: issuedRowCache,
+				getCachedPlan: getCachedSettlementPlan,
+			}),
+			scope.objectId
+		).logicalBytes;
+	};
+
 	const pendingPublishedMarks = new Map<
 		string,
 		Readonly<{ objectId: string; author: string; authorSequence: number; digest: Uint8Array }>
 	>();
 	let idlePublishFlushTimer: ReturnType<typeof setTimeout> | undefined;
 	let idlePublishFlushPaused = 0;
+	let idlePublishTimerEligible = false;
+	let activeIdleFlushDelayMs = 150;
+	let pendingMarksHardDeadlineAt: number | undefined;
+	const QUIESCENT_OUTBOX_FLUSH_DELAY_MS = 1500;
+	const MAX_OUTBOX_FLUSH_DEADLINE_MS = 5000;
 
-	const scheduleIdlePublishFlush = (delayMs = 150): void => {
-		if (closed || session.closed || idlePublishFlushPaused > 0 || pendingPublishedMarks.size === 0) return;
+	const nextIdleFlushDelayMs = (): number => {
+		if (pendingMarksHardDeadlineAt === undefined) return activeIdleFlushDelayMs;
+		return Math.max(10, Math.min(activeIdleFlushDelayMs, pendingMarksHardDeadlineAt - Date.now()));
+	};
+
+	const scheduleIdlePublishFlush = (delayMs = nextIdleFlushDelayMs()): void => {
+		if (
+			closed ||
+			session.closed ||
+			!idlePublishTimerEligible ||
+			idlePublishFlushPaused > 0 ||
+			pendingPublishedMarks.size === 0
+		) {
+			return;
+		}
 		if (idlePublishFlushTimer !== undefined) return;
 		idlePublishFlushTimer = setTimeout(() => {
 			idlePublishFlushTimer = undefined;
 			if (
+				!idlePublishTimerEligible ||
 				idlePublishFlushPaused > 0 ||
 				closed ||
 				session.closed ||
 				pendingPublishedMarks.size === 0 ||
-				session.hasReadHold("issuance")
+				session.hasReadHold("issuance") ||
+				session.inTransaction
 			) {
-				if (pendingPublishedMarks.size > 0 && !closed && !session.closed && idlePublishFlushPaused === 0) {
-					scheduleIdlePublishFlush(150);
+				if (
+					idlePublishTimerEligible &&
+					pendingPublishedMarks.size > 0 &&
+					!closed &&
+					!session.closed &&
+					idlePublishFlushPaused === 0
+				) {
+					scheduleIdlePublishFlush(nextIdleFlushDelayMs());
 				}
 				return;
 			}
@@ -1261,16 +1667,37 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	};
 
 	const postponeIdlePublishFlush = (): void => {
+		if (pendingMarksHardDeadlineAt !== undefined && Date.now() >= pendingMarksHardDeadlineAt) {
+			// Hard deadline reached: keep any armed flush timer running (or arm an immediate
+			// flush if none is active) so sustained reads cannot postpone durability indefinitely.
+			if (
+				idlePublishFlushTimer === undefined &&
+				idlePublishTimerEligible &&
+				pendingPublishedMarks.size > 0 &&
+				!closed &&
+				!session.closed &&
+				idlePublishFlushPaused === 0
+			) {
+				scheduleIdlePublishFlush(10);
+			}
+			return;
+		}
 		if (idlePublishFlushTimer !== undefined) {
 			clearTimeout(idlePublishFlushTimer);
 			idlePublishFlushTimer = undefined;
 		}
-		if (pendingPublishedMarks.size > 0 && !closed && !session.closed && idlePublishFlushPaused === 0) {
-			scheduleIdlePublishFlush(150);
+		if (
+			idlePublishTimerEligible &&
+			pendingPublishedMarks.size > 0 &&
+			!closed &&
+			!session.closed &&
+			idlePublishFlushPaused === 0
+		) {
+			scheduleIdlePublishFlush(nextIdleFlushDelayMs());
 		}
 	};
 
-	const bufferOutboxPublishedMark = (rawInput: unknown): void => {
+	const bufferOutboxPublishedMark = (rawInput: unknown, quiescentOrDelay: boolean | number = false): void => {
 		if (closed || session.closed || typeof rawInput !== "object" || rawInput === null) return;
 		const input = rawInput as Partial<DurableOutboxPublicationTransitionInput>;
 		if (input.scope === undefined || !isValidDurableAuthorSequence(input.authorSequence)) return;
@@ -1278,7 +1705,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const scope = copyDurableIssueScope(input.scope);
 		const digest = copyDurableIssuanceBytes(input.digest);
 		if (digest === undefined) return;
-		const key = `${scope.objectId}\0${scope.author}\0${input.authorSequence}`;
+		const key = JSON.stringify([scope.objectId, scope.author, input.authorSequence]);
+		const wasEmpty = pendingPublishedMarks.size === 0;
 		pendingPublishedMarks.set(
 			key,
 			Object.freeze({
@@ -1288,7 +1716,25 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				digest,
 			})
 		);
-		scheduleIdlePublishFlush();
+		const requestedDelay =
+			typeof quiescentOrDelay === "number" && Number.isFinite(quiescentOrDelay) && quiescentOrDelay > 0
+				? Math.max(10, Math.floor(quiescentOrDelay))
+				: quiescentOrDelay === true
+					? QUIESCENT_OUTBOX_FLUSH_DELAY_MS
+					: 150;
+		const maxDeadline = Date.now() + Math.max(requestedDelay, MAX_OUTBOX_FLUSH_DEADLINE_MS);
+		if (wasEmpty || pendingMarksHardDeadlineAt === undefined) {
+			pendingMarksHardDeadlineAt = maxDeadline;
+		} else {
+			pendingMarksHardDeadlineAt = Math.min(pendingMarksHardDeadlineAt, maxDeadline);
+		}
+		if (!idlePublishTimerEligible) {
+			activeIdleFlushDelayMs = requestedDelay;
+			idlePublishTimerEligible = true;
+		} else {
+			activeIdleFlushDelayMs = Math.min(activeIdleFlushDelayMs, requestedDelay);
+		}
+		postponeIdlePublishFlush();
 	};
 
 	const hasPendingPublishedMarks = (): boolean => pendingPublishedMarks.size > 0;
@@ -1316,7 +1762,10 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		}
 	};
 
-	const flushPendingPublishedMarksInTx = (db: SqliteSyncDb): number => {
+	const flushPendingPublishedMarksInTx = (
+		db: SqliteSyncDb,
+		onConflict?: (error: unknown) => void
+	): number => {
 		if (pendingPublishedMarks.size === 0) return 0;
 		const t = OPFS_ROOM_TABLES.issuance;
 		let count = 0;
@@ -1326,6 +1775,21 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			`UPDATE ${t.outbox} SET publish_state='published' WHERE object_id=? AND author=? AND author_sequence=? AND digest=? AND publish_state='pending'`
 		);
 		for (const [, mark] of snapshot) {
+			// Preserve settlement expiry/publication exclusivity even when another facade recorded
+			// an authenticated expiry before this buffered mark was flushed. Never commit the
+			// prohibited transition, and never let one expired mark wedge unrelated writes:
+			// evict the superseded mark on commit and surface the conflict to explicit flush callers.
+			const plan = readSettlementPlanCachedInTx(db, { objectId: mark.objectId, author: mark.author });
+			if (plan !== null) {
+				try {
+					assertSettlementExpiryPublicationExclusive(plan, [
+						{ authorSequence: mark.authorSequence, publishState: "published" },
+					]);
+				} catch (conflictError) {
+					onConflict?.(conflictError);
+					continue;
+				}
+			}
 			const res = stmt.run(mark.objectId, mark.author, mark.authorSequence, mark.digest);
 			if (res.changes > 0) {
 				count += res.changes;
@@ -1341,15 +1805,52 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					pendingPublishedMarks.delete(key);
 				}
 			}
+			if (pendingPublishedMarks.size === 0) {
+				idlePublishTimerEligible = false;
+				pendingMarksHardDeadlineAt = undefined;
+			}
 		});
 		return count;
 	};
 
 	const flushPendingPublishedMarks = async (): Promise<void> => {
-		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
-		await session.runWrite(["issuance"], (db) => {
-			flushPendingPublishedMarksInTx(db);
+		if (pendingPublishedMarks.size === 0 || closed || session.closed) return;
+		const checkedSnapshot = [...pendingPublishedMarks.entries()];
+		const hasUnflushedInDb = await session.runRead((db): boolean => {
+			const t = OPFS_ROOM_TABLES.issuance;
+			const stmt = db.prepare(
+				`SELECT 1 FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=? AND digest=? AND publish_state='pending'`
+			);
+			for (const [, mark] of checkedSnapshot) {
+				if (stmt.get(mark.objectId, mark.author, mark.authorSequence, mark.digest) !== undefined) {
+					return true;
+				}
+			}
+			return false;
 		});
+		if (pendingPublishedMarks.size === 0 || closed || session.closed) return;
+		if (!hasUnflushedInDb) {
+			if (!session.inTransaction) {
+				for (const [key, mark] of checkedSnapshot) {
+					if (pendingPublishedMarks.get(key) === mark) {
+						pendingPublishedMarks.delete(key);
+					}
+				}
+				if (pendingPublishedMarks.size === 0) {
+					idlePublishTimerEligible = false;
+				}
+			}
+			return;
+		}
+		let firstConflict: unknown;
+		await session.runWrite(["issuance"], (db) => {
+			flushPendingPublishedMarksInTx(db, (error) => {
+				firstConflict ??= error;
+			});
+		});
+		if (firstConflict !== undefined) {
+			throw firstConflict;
+		}
 	};
 
 	const commitIssueInTx = (
@@ -1395,7 +1896,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 		let nextPlan: SettlementPlan | null = null;
 		if (commit.planEffect !== undefined) {
-			const existingPlan = readSettlementPlanInTx(db, scope);
+			const existingPlan = readSettlementPlanCachedInTx(db, scope);
 			if (existingPlan === null) {
 				throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan missing for issuance effect");
 			}
@@ -1447,6 +1948,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				scope.objectId,
 				scope.author
 			);
+			settlementPlanCache.delete(JSON.stringify([scope.objectId, scope.author]));
 		}
 
 		bumpRetirementControlRevisionInTx(db, scope.objectId);
@@ -1479,13 +1981,30 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			const capturedContext = captureIssuanceNativeSignContext(context);
 			const validateAndOptionallyPersist = (db: SqliteSyncDb): void => {
+				const flushedMarks = persistPendingUnsigned ? flushPendingPublishedMarksInTx(db) : 0;
 				assertIssuanceRetirementRecordAllowed(db, scope, expectedSequence, captured.bytes, captured.digest);
+				const cachedPreCensus =
+					flushedMarks === 0
+						? getCachedRecoveryCensus(scope.objectId, capturedContext?.expectedIssuanceImageDigest === undefined)
+						: undefined;
 				if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
-					const rows = readRetirementRowsInTx(db, scope.objectId);
-					const priorControl = readRetirementControlRecordInTx(db, scope.objectId);
+					const priorControl =
+						cachedPreCensus !== undefined
+							? cachedPreCensus.controlRec
+							: readRetirementControlRecordInTx(db, scope.objectId);
+					const actualImageDigest =
+						cachedPreCensus !== undefined
+							? cachedPreCensus.image.imageDigest
+							: issuanceRetirementImage(
+									readRetirementRowsInTx(db, scope.objectId, undefined, {
+										issuedCache: issuedRowCache,
+										getCachedPlan: getCachedSettlementPlan,
+									}),
+									scope.objectId
+								).imageDigest;
 					const expectedControl = capturedContext.expectedIssuanceControlBytes;
 					if (
-						issuanceRetirementImage(rows, scope.objectId).imageDigest !== capturedContext.expectedIssuanceImageDigest ||
+						actualImageDigest !== capturedContext.expectedIssuanceImageDigest ||
 						(expectedControl === null || expectedControl === undefined
 							? priorControl !== null
 							: priorControl === null || !issuanceRetirementBytesEqual(priorControl.bytes, expectedControl))
@@ -1503,7 +2022,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 						| Readonly<{ planEffect: NonNullable<DurableIssueCommit["planEffect"]>; exactCanonicalPlanBytes: Uint8Array }>
 						| undefined;
 					if (capturedContext?.planEffect !== undefined) {
-						const existingPlan = readSettlementPlanInTx(db, scope);
+						const existingPlan = readSettlementPlanCachedInTx(db, scope);
 						if (existingPlan === null) {
 							throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan missing for entered signing intent");
 						}
@@ -1525,7 +2044,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							"resource-exhausted"
 						);
 					};
-					const encodeAndVerifyPendingIntent = (incarnation: string): Uint8Array => {
+					const encodeAndVerifyPendingIntent = (
+						incarnation: string
+					): Readonly<{ bytes: Uint8Array; pending: DurableIssuancePendingUnsignedIntent }> => {
 						const intentRecord = {
 							kind: "v3-issuance-pending-unsigned-1" as const,
 							incarnation,
@@ -1536,12 +2057,13 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							...(settlementFields === undefined ? {} : settlementFields),
 						};
 						try {
-							captureIssuancePendingUnsignedIntent(intentRecord, scope);
-							return encodeCanonical(intentRecord, {
+							const pending = captureIssuancePendingUnsignedIntent(intentRecord, scope);
+							const bytes = encodeCanonical(intentRecord, {
 								maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
 								maxDepth: 16,
 								maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
 							});
+							return { bytes, pending };
 						} catch (error) {
 							const msg = error instanceof Error ? error.message : String(error);
 							if (capacitySizingPattern.test(msg)) {
@@ -1550,10 +2072,16 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							throw error;
 						}
 					};
-					const verifyPostIntentCensus = (): void => {
-						let postImage: ReturnType<typeof issuanceRetirementImage>;
+					const verifyPostIntentCensus = (newPending: DurableIssuancePendingUnsignedIntent): void => {
+						let postLogicalBytes: number;
 						try {
-							postImage = issuanceRetirementImage(readRetirementRowsInTx(db, scope.objectId), scope.objectId);
+							postLogicalBytes = checkPostPendingUnsignedByteBound(
+								db,
+								cachedPreCensus,
+								scope,
+								expectedSequence,
+								newPending
+							);
 						} catch (error) {
 							const msg = error instanceof Error ? error.message : String(error);
 							if (capacitySizingPattern.test(msg)) {
@@ -1561,7 +2089,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							}
 							throw error;
 						}
-						if (postImage.logicalBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes) {
+						if (postLogicalBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes) {
 							throwCapacityRefusal("byte");
 						}
 					};
@@ -1589,29 +2117,29 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							);
 						}
 						if (liveLineage.pendingUnsigned.phase !== "entered") {
-							const enteredBytes = encodeAndVerifyPendingIntent(liveLineage.pendingUnsigned.incarnation);
+							const entered = encodeAndVerifyPendingIntent(liveLineage.pendingUnsigned.incarnation);
 							db.prepare(`UPDATE ${t.lineages} SET pending_unsigned=? WHERE object_id=? AND author=?`).run(
-								enteredBytes,
+								entered.bytes,
 								scope.objectId,
 								scope.author
 							);
-							verifyPostIntentCensus();
+							verifyPostIntentCensus(entered.pending);
 							bumpRetirementControlRevisionInTx(db, scope.objectId);
 						}
 					} else {
-						const enteredBytes = encodeAndVerifyPendingIntent(randomHex(32));
+						const entered = encodeAndVerifyPendingIntent(randomHex(32));
 						if (liveLineage.present) {
 							db.prepare(`UPDATE ${t.lineages} SET pending_unsigned=? WHERE object_id=? AND author=?`).run(
-								enteredBytes,
+								entered.bytes,
 								scope.objectId,
 								scope.author
 							);
 						} else {
 							db.prepare(
 								`INSERT INTO ${t.lineages}(object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned) VALUES (?, ?, ?, 0, NULL, ?)`
-							).run(scope.objectId, scope.author, expectedSequence, enteredBytes);
+							).run(scope.objectId, scope.author, expectedSequence, entered.bytes);
 						}
-						verifyPostIntentCensus();
+						verifyPostIntentCensus(entered.pending);
 						bumpRetirementControlRevisionInTx(db, scope.objectId);
 					}
 				}
@@ -1620,6 +2148,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			const prepareStep = persistPendingUnsigned
 				? // Persist durable entered-intent BEFORE invoking the signer so worker death after
 					// signing and before commit can never reuse this ordinal for different bytes.
+					// Always bypass any active coalesced batch so entered-intent is flushed pre-sign.
 					session.runWrite(["issuance"], validateAndOptionallyPersist)
 				: Promise.resolve().then(() => {
 						session.runReadSync(validateAndOptionallyPersist);
@@ -1647,6 +2176,68 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		});
 	};
 
+	const prepareOrdinaryNativeSign = async (
+		rawScope: DurableIssueScope,
+		buildAndSign: DurableBuildAndSign
+	): Promise<
+		Readonly<{
+			scope: DurableIssueScope;
+			authorSequence: number;
+			vertexDigest: string;
+			epoch: number;
+			anchorDigest: string;
+			validated: DurableIssueCommit;
+			publicCommit: DurableIssueCommit;
+		}>
+	> => {
+		assertOpen();
+		assertDurableIssueScope(rawScope);
+		if (typeof buildAndSign !== "function") throw invalid("buildAndSign must be a function");
+		const scope = copyDurableIssueScope(rawScope);
+		const lineage = session.runReadSync((db) => readNativeLineage(db, scope));
+		if (lineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "issuance lineage is exhausted");
+		const activeBlock = activeBlocks.get(sequenceBlockScopeKey(scope));
+		if (activeBlock !== undefined && activeBlock.unsaved.length === 0 && activeBlock.cursor < activeBlock.to) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "active sequence block requires sequence-block commit path");
+		}
+		const seq = lineage.next;
+		const nativeGate = createSingleNativeSignAdmission(scope, seq, true);
+		let signed: DurableIssueCommit;
+		try {
+			signed = await buildAndSign(seq, nativeGate.admission);
+			const joined = nativeGate.join();
+			if (joined !== undefined) await joined;
+		} catch (error) {
+			await nativeGate.join()?.catch(() => undefined);
+			throw error;
+		}
+		const validated = copyAndValidateDurableIssueCommit(signed, scope, seq);
+		const admitted = nativeGate.getAdmitted();
+		if (
+			admitted !== undefined &&
+			(!issuanceRetirementBytesEqual(validated.envelope.canonicalPreimageBytes, admitted.bytes) ||
+				!issuanceRetirementBytesEqual(validated.envelope.digest, admitted.digest))
+		) {
+			throw invalid("native issue candidate differs from admitted unsigned bytes");
+		}
+		const decodedPreimage = decodeCanonical(validated.envelope.canonicalPreimageBytes) as Record<string, unknown>;
+		const epoch = typeof decodedPreimage.epoch === "number" ? decodedPreimage.epoch : -1;
+		const anchorDigest = typeof decodedPreimage.anchor === "string" ? decodedPreimage.anchor : "";
+		let vertexDigest = "";
+		for (let i = 0; i < validated.envelope.digest.length; i++) {
+			vertexDigest += validated.envelope.digest[i]!.toString(16).padStart(2, "0");
+		}
+		return Object.freeze({
+			scope,
+			authorSequence: validated.authorSequence,
+			vertexDigest,
+			epoch,
+			anchorDigest,
+			validated,
+			publicCommit: cloneDurableIssueCommit(validated),
+		});
+	};
+
 	const transactIssue = async (
 		rawScope: DurableIssueScope,
 		buildAndSign: DurableBuildAndSign
@@ -1655,7 +2246,6 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		assertDurableIssueScope(rawScope);
 		if (typeof buildAndSign !== "function") throw invalid("buildAndSign must be a function");
 		const scope = copyDurableIssueScope(rawScope);
-		await flushPendingPublishedMarks();
 
 		const lineage = session.runReadSync((db) => readNativeLineage(db, scope));
 		if (lineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "issuance lineage is exhausted");
@@ -1685,6 +2275,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 
 			await session.runWrite(["issuance"], (db) => {
+				flushPendingPublishedMarksInTx(db);
 				const t = OPFS_ROOM_TABLES.issuance;
 				const current = readNativeLineage(db, scope);
 				const sbLineage = readSequenceBlockLineageInTx(db, scope);
@@ -1708,7 +2299,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				);
 				let nextPlan: SettlementPlan | null = null;
 				if (validated.planEffect !== undefined) {
-					const existingPlan = readSettlementPlanInTx(db, scope);
+					const existingPlan = readSettlementPlanCachedInTx(db, scope);
 					if (existingPlan === null) {
 						throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan missing for issuance effect");
 					}
@@ -1792,6 +2383,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		}
 
 		await session.runWrite(["issuance"], (db) => {
+			flushPendingPublishedMarksInTx(db);
 			commitIssueInTx(db, scope, validated, "pending");
 		});
 		return cloneDurableIssueCommit(validated);
@@ -1804,7 +2396,6 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		assertOpen();
 		const input = captureDurableIssueBatchInput(rawInput);
 		if (typeof buildAndSign !== "function") throw invalid("buildAndSign must be a function");
-		await flushPendingPublishedMarks();
 
 		const state = session.runReadSync((db) => {
 			const lineage = readNativeLineage(db, input.scope);
@@ -1883,6 +2474,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			admittedIntents = captured.map((c) => Object.freeze({ bytes: c.bytes, digest: c.digest }));
 			batchSigning = session
 				.runWrite(["issuance"], (db) => {
+					const flushedBatchMarks = flushPendingPublishedMarksInTx(db);
 					const t = OPFS_ROOM_TABLES.issuance;
 					const liveLineage = readNativeLineage(db, input.scope);
 					if (liveLineage.exhausted || liveLineage.next !== firstSeq) {
@@ -1895,17 +2487,29 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							"unresolved sequence block tail must be closed before batch issuance"
 						);
 					}
-					const livePlan = readSettlementPlanInTx(db, input.scope);
+					const livePlan = readSettlementPlanCachedInTx(db, input.scope);
 					if ((livePlan?.revision ?? null) !== input.expectedPlanRevision) {
 						throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
 					}
-					const priorControl = readRetirementControlRecordInTx(db, input.scope.objectId);
+					const cachedPreCensus = flushedBatchMarks === 0 ? getCachedRecoveryCensus(input.scope.objectId) : undefined;
+					const priorControl =
+						cachedPreCensus !== undefined
+							? cachedPreCensus.controlRec
+							: readRetirementControlRecordInTx(db, input.scope.objectId);
 					if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
-						const rows = readRetirementRowsInTx(db, input.scope.objectId);
+						const actualImageDigest =
+							cachedPreCensus !== undefined
+								? cachedPreCensus.image.imageDigest
+								: issuanceRetirementImage(
+										readRetirementRowsInTx(db, input.scope.objectId, undefined, {
+											issuedCache: issuedRowCache,
+											getCachedPlan: getCachedSettlementPlan,
+										}),
+										input.scope.objectId
+									).imageDigest;
 						const expectedControl = capturedContext.expectedIssuanceControlBytes;
 						if (
-							issuanceRetirementImage(rows, input.scope.objectId).imageDigest !==
-								capturedContext.expectedIssuanceImageDigest ||
+							actualImageDigest !== capturedContext.expectedIssuanceImageDigest ||
 							(expectedControl === null || expectedControl === undefined
 								? priorControl !== null
 								: priorControl === null || !issuanceRetirementBytesEqual(priorControl.bytes, expectedControl))
@@ -1990,9 +2594,15 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							`INSERT INTO ${t.lineages}(object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned) VALUES (?, ?, ?, 0, NULL, ?)`
 						).run(input.scope.objectId, input.scope.author, firstSeq, encodedIntent);
 					}
-					let postImage: ReturnType<typeof issuanceRetirementImage>;
+					let postLogicalBytes: number;
 					try {
-						postImage = issuanceRetirementImage(readRetirementRowsInTx(db, input.scope.objectId), input.scope.objectId);
+						postLogicalBytes = checkPostPendingUnsignedByteBound(
+							db,
+							cachedPreCensus,
+							input.scope,
+							firstSeq,
+							requested
+						);
 					} catch (error) {
 						const msg = error instanceof Error ? error.message : String(error);
 						if (capacitySizingPattern.test(msg)) {
@@ -2000,7 +2610,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 						}
 						throw error;
 					}
-					if (postImage.logicalBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes) {
+					if (postLogicalBytes > ISSUANCE_RETIREMENT_LIMITS.maxBytes) {
 						throwCapacityRefusal("byte");
 					}
 					bumpRetirementControlRevisionInTx(db, input.scope.objectId);
@@ -2048,6 +2658,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		}
 
 		await session.runWrite(["issuance"], (db) => {
+			flushPendingPublishedMarksInTx(db);
 			const t = OPFS_ROOM_TABLES.issuance;
 			const liveLineage = readNativeLineage(db, input.scope);
 			if (liveLineage.exhausted || liveLineage.next !== firstSeq) {
@@ -2070,7 +2681,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					throw failure("ISSUANCE_RETRY_REQUIRED", "unresolved pending unsigned intent blocks batch issuance");
 				}
 			}
-			const existingPlan = readSettlementPlanInTx(db, input.scope);
+			const existingPlan = readSettlementPlanCachedInTx(db, input.scope);
 			if ((existingPlan?.revision ?? null) !== input.expectedPlanRevision) {
 				throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed during batch sign");
 			}
@@ -2146,8 +2757,58 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		assertDurableIssueScope(input.scope);
 		const scope = copyDurableIssueScope(input.scope);
 		if (!isValidDurableAuthorSequence(input.authorSequence)) throw invalid("authorSequence must be valid");
+		const authorSequence = input.authorSequence;
 		const expectedDigest = copyDurableIssuanceBytes(input.digest);
 		if (expectedDigest === undefined) throw invalid("digest must be non-empty bytes");
+
+		// Read-first fast path: if no buffered published marks are pending and this row is already
+		// validly marked published, skip opening a BEGIN IMMEDIATE / fsync transaction.
+		// Check publish_state first so the 99% 'pending' path avoids decoding issued/plan rows twice.
+		if (pendingPublishedMarks.size === 0) {
+			const alreadyPublished = await session.runRead((db): boolean => {
+				const t = OPFS_ROOM_TABLES.issuance;
+				const rawOutbox = db
+					.prepare(
+						`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=?`
+					)
+					.get(scope.objectId, scope.author, authorSequence);
+				if (rawOutbox === undefined || rawOutbox.publish_state !== "published") return false;
+				const lineage = readNativeLineage(db, scope);
+				const rawIssued = db
+					.prepare(
+						`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence=?`
+					)
+					.get(scope.objectId, scope.author, authorSequence);
+				const consumed = durableIssuanceLineageConsumed(lineage, authorSequence);
+				const pruned = durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, authorSequence);
+				if (rawIssued === undefined || !consumed || pruned) return false;
+				const parsedIssued = copyIssuedRow(rawIssued, issuedRowCache);
+				const parsedOutbox = copyOutboxRow(rawOutbox);
+				if (
+					parsedIssued === undefined ||
+					parsedOutbox === undefined ||
+					!bytesEqual(parsedIssued.digest, parsedOutbox.digest) ||
+					!bytesEqual(parsedIssued.digest, expectedDigest)
+				) {
+					return false;
+				}
+				assertIssuanceRetirementRecordAllowed(
+					db,
+					scope,
+					authorSequence,
+					parsedIssued.canonicalPreimageBytes,
+					parsedIssued.digest
+				);
+				const plan = readSettlementPlanCachedInTx(db, scope, true);
+				if (plan !== null) {
+					assertSettlementExpiryPublicationExclusive(plan, [
+						{ authorSequence, publishState: "published" },
+					]);
+				}
+				return true;
+			});
+			if (alreadyPublished) return;
+		}
 
 		await session.runWrite(["issuance"], (db) => {
 			flushPendingPublishedMarksInTx(db);
@@ -2157,37 +2818,36 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				.prepare(
 					`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence=?`
 				)
-				.get(scope.objectId, scope.author, input.authorSequence);
+				.get(scope.objectId, scope.author, authorSequence);
 			const rawOutbox = db
 				.prepare(
 					`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence=?`
 				)
-				.get(scope.objectId, scope.author, input.authorSequence);
+				.get(scope.objectId, scope.author, authorSequence);
 
-			const consumed = durableIssuanceLineageConsumed(lineage, input.authorSequence);
-			const pruned = durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, input.authorSequence);
+			const consumed = durableIssuanceLineageConsumed(lineage, authorSequence);
+			const pruned = durableIssuanceAddressIsPruned(lineage.prunedThroughAuthorSequence, authorSequence);
 			if (rawIssued === undefined && rawOutbox === undefined) {
 				if (!consumed) throw invalid("publication address has never been issued");
-				if (pruned) throw createDurableIssuanceRecordPrunedError(scope, input.authorSequence);
+				if (pruned) throw createDurableIssuanceRecordPrunedError(scope, authorSequence);
 				throw failure("ISSUANCE_RECOVERY_CORRUPT", "publication closure is incomplete or malformed");
 			}
 			if (rawIssued === undefined || rawOutbox === undefined || !consumed || pruned) {
 				throw failure("ISSUANCE_RECOVERY_CORRUPT", "publication closure is incomplete or malformed");
 			}
-			const parsedIssued = copyIssuedRow(rawIssued);
+			const parsedIssued = copyIssuedRow(rawIssued, issuedRowCache);
 			const parsedOutbox = copyOutboxRow(rawOutbox);
 			if (
 				parsedIssued === undefined ||
 				parsedOutbox === undefined ||
-				!bytesEqual(parsedIssued.digest, parsedOutbox.digest) ||
-				!durablePreimageMatchesScopeAndSequence(parsedIssued.canonicalPreimageBytes, scope, input.authorSequence)
+				!bytesEqual(parsedIssued.digest, parsedOutbox.digest)
 			) {
 				throw failure("ISSUANCE_RECOVERY_CORRUPT", "publication closure is incomplete or malformed");
 			}
 			assertIssuanceRetirementRecordAllowed(
 				db,
 				scope,
-				input.authorSequence,
+				authorSequence,
 				parsedIssued.canonicalPreimageBytes,
 				parsedIssued.digest
 			);
@@ -2195,10 +2855,10 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				throw invalid("publication digest does not identify the issued closure");
 			}
 
-			const plan = readSettlementPlanInTx(db, scope);
+			const plan = readSettlementPlanCachedInTx(db, scope);
 			if (plan !== null) {
 				assertSettlementExpiryPublicationExclusive(plan, [
-					{ authorSequence: input.authorSequence, publishState: "published" },
+					{ authorSequence, publishState: "published" },
 				]);
 			}
 			if (parsedOutbox.publishState === "published") return;
@@ -2207,7 +2867,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				.prepare(
 					`UPDATE ${t.outbox} SET publish_state='published' WHERE object_id=? AND author=? AND author_sequence=? AND publish_state='pending'`
 				)
-				.run(scope.objectId, scope.author, input.authorSequence);
+				.run(scope.objectId, scope.author, authorSequence);
 			if (res.changes === 1) {
 				bumpRetirementControlRevisionInTx(db, scope.objectId);
 			}
@@ -2219,11 +2879,27 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		authorSequence: number
 	): Promise<DurableIssueCommit | null> => {
 		assertOpen();
+		postponeIdlePublishFlush();
 		assertDurableIssueScope(rawScope);
 		if (!isValidDurableAuthorSequence(authorSequence)) throw invalid("authorSequence must be valid");
 		const scope = copyDurableIssueScope(rawScope);
 
-		return session.runReadSync((db) => {
+		const canUseCache = !session.inTransaction;
+		const rev = session.ownerRevision("issuance");
+		const cacheKey = JSON.stringify([scope.objectId, scope.author, authorSequence]);
+		if (canUseCache) {
+			if (readIssuedCacheRev !== rev) {
+				readIssuedCache.clear();
+				readIssuedCacheBytes = 0;
+				readIssuedCacheRev = rev;
+			}
+			if (readIssuedCache.has(cacheKey)) {
+				const cached = readIssuedCache.get(cacheKey)!;
+				return cached === null ? null : cloneDurableIssueCommit(cached);
+			}
+		}
+
+		const result = session.runReadSync((db) => {
 			const t = OPFS_ROOM_TABLES.issuance;
 			const rawIssued = db
 				.prepare(
@@ -2251,7 +2927,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				}
 				return null;
 			}
-			const parsedIssued = rawIssued === undefined ? undefined : copyIssuedRow(rawIssued);
+			const parsedIssued = rawIssued === undefined ? undefined : copyIssuedRow(rawIssued, issuedRowCache);
 			const parsedOutbox = rawOutbox === undefined ? undefined : copyOutboxRow(rawOutbox);
 			if (
 				parsedIssued === undefined ||
@@ -2264,6 +2940,14 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			return issuedCommitFromRow(parsedIssued);
 		});
+		if (canUseCache && session.ownerRevision("issuance") === rev && readIssuedCache.size < ISSUED_ROW_CACHE_MAX_ENTRIES) {
+			const entryBytes = result === null ? 64 : estimateCommitBytes(result);
+			if (readIssuedCacheBytes + entryBytes <= READ_ISSUED_CACHE_MAX_BYTES) {
+				readIssuedCache.set(cacheKey, result === null ? null : cloneDurableIssueCommit(result));
+				readIssuedCacheBytes += entryBytes;
+			}
+		}
+		return result;
 	};
 
 	const readLineage = async (rawScope: DurableIssueScope): Promise<DurableLineage> => {
@@ -2286,7 +2970,33 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const scopeFilter = input?.scope !== undefined ? copyDurableIssueScope(input.scope) : undefined;
 		const afterKey = input?.afterKey ?? null;
 
-		return session.runReadSync((db) => {
+		const canUseCache = !session.inTransaction && pendingPublishedMarks.size === 0;
+		const rev = session.ownerRevision("issuance");
+		const pageKey = JSON.stringify([
+			scopeFilter === undefined ? null : [scopeFilter.objectId, scopeFilter.author],
+			afterKey,
+			limit,
+		]);
+		if (canUseCache) {
+			if (readOutboxPageCacheRev !== rev) {
+				readOutboxPageCache.clear();
+				readOutboxPageCacheBytes = 0;
+				readOutboxPageCacheRev = rev;
+			}
+			const cachedPage = readOutboxPageCache.get(pageKey);
+			if (cachedPage !== undefined) {
+				return Object.freeze(
+					cachedPage.map((entry) =>
+						Object.freeze({
+							commit: cloneDurableIssueCommit(entry.commit),
+							publishState: entry.publishState,
+						})
+					)
+				);
+			}
+		}
+
+		const result = session.runReadSync((db) => {
 			const t = OPFS_ROOM_TABLES.issuance;
 			let where = "";
 			const params: Array<string | number> = [];
@@ -2327,14 +3037,17 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					digest: r.outbox_digest,
 					publish_state: r.publish_state,
 				});
-				const issRow = copyIssuedRow({
-					object_id: r.object_id,
-					author: r.author,
-					author_sequence: r.author_sequence,
-					canonical_preimage: r.canonical_preimage,
-					digest: r.digest,
-					signature: r.signature,
-				});
+				const issRow = copyIssuedRow(
+					{
+						object_id: r.object_id,
+						author: r.author,
+						author_sequence: r.author_sequence,
+						canonical_preimage: r.canonical_preimage,
+						digest: r.digest,
+						signature: r.signature,
+					},
+					issuedRowCache
+				);
 				if (outRow === undefined || issRow === undefined || !bytesEqual(outRow.digest, issRow.digest)) {
 					throw failure("ISSUANCE_RECOVERY_CORRUPT", "outbox/issued record pair is inconsistent");
 				}
@@ -2344,23 +3057,74 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				) {
 					continue;
 				}
+				// Under a native read hold, preserve durable SQLite outbox state consistent with
+				// readBoundedRecoveryCensus rather than overlaying uncommitted buffered marks.
+				// Even outside a read hold, verify settlement expiry/publication exclusivity
+				// against the current durable plan before overlaying a buffered mark.
+				const bufferedMark =
+					pendingPublishedMarks.size > 0 && !session.hasReadHold("issuance")
+						? pendingPublishedMarks.get(JSON.stringify([outRow.objectId, outRow.author, outRow.authorSequence]))
+						: undefined;
+				let effectivePublishState = outRow.publishState;
+				if (bufferedMark !== undefined && bytesEqual(bufferedMark.digest, outRow.digest)) {
+					const plan = readSettlementPlanCachedInTx(db, { objectId: outRow.objectId, author: outRow.author });
+					let overlayAllowed = true;
+					if (plan !== null) {
+						try {
+							assertSettlementExpiryPublicationExclusive(plan, [
+								{ authorSequence: outRow.authorSequence, publishState: "published" },
+							]);
+						} catch {
+							overlayAllowed = false;
+						}
+					}
+					if (overlayAllowed) {
+						effectivePublishState = "published";
+					}
+				}
 				records.push(
 					Object.freeze({
 						commit: issuedCommitFromRow(issRow),
-						publishState: outRow.publishState,
+						publishState: effectivePublishState,
 					})
 				);
 			}
 			return Object.freeze(records);
 		});
+		if (canUseCache && session.ownerRevision("issuance") === rev && readOutboxPageCache.size < READ_OUTBOX_PAGE_CACHE_MAX_PAGES) {
+			let pageBytes = 128;
+			for (const entry of result) {
+				pageBytes += estimateCommitBytes(entry.commit);
+			}
+			if (readOutboxPageCacheBytes + pageBytes <= READ_OUTBOX_PAGE_CACHE_MAX_BYTES) {
+				readOutboxPageCache.set(
+					pageKey,
+					Object.freeze(
+						result.map((entry) =>
+							Object.freeze({
+								commit: cloneDurableIssueCommit(entry.commit),
+								publishState: entry.publishState,
+							})
+						)
+					)
+				);
+				readOutboxPageCacheBytes += pageBytes;
+			}
+		}
+		return result;
 	};
 
 	const readSettlementPlan = async (rawScope: DurableIssueScope): Promise<SettlementPlan | null> => {
 		assertOpen();
+		postponeIdlePublishFlush();
 		assertDurableIssueScope(rawScope);
 		const scope = copyDurableIssueScope(rawScope);
+		const cached = !session.inTransaction ? getCachedSettlementPlan(scope) : undefined;
+		if (cached !== undefined) {
+			return cached === null ? null : cloneSettlementPlan(cached);
+		}
 		return session.runReadSync((db) => {
-			const plan = readSettlementPlanInTx(db, scope);
+			const plan = readSettlementPlanCachedInTx(db, scope, true);
 			return plan === null ? null : cloneSettlementPlan(plan);
 		});
 	};
@@ -2368,11 +3132,16 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	const transactWriteSettlementPlan = async (rawInput: unknown): Promise<SettlementPlan> => {
 		assertOpen();
 		const input = captureSettlementPlanWriteInput(rawInput);
-		await flushPendingPublishedMarks();
+		// Flush buffered publication marks independently BEFORE attempting the settlement-plan write,
+		// so a rejected expiry plan rollback can never lose publication evidence that justified rejection.
+		if (pendingPublishedMarks.size > 0) {
+			await flushPendingPublishedMarks();
+		}
 
 		return session.runWrite(["issuance"], (db) => {
+			const flushed = flushPendingPublishedMarksInTx(db);
 			const t = OPFS_ROOM_TABLES.issuance;
-			const existing = readSettlementPlanInTx(db, input.scope);
+			const existing = readSettlementPlanCachedInTx(db, input.scope);
 			if (input.expectedRevision === null) {
 				if (existing !== null) {
 					throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan already exists");
@@ -2404,7 +3173,14 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 
 			const rec = readRetirementControlRecordInTx(db, input.scope.objectId);
 			if (rec !== null) {
-				const rows = readRetirementRowsInTx(db, input.scope.objectId);
+				const cached = flushed === 0 ? getCachedRecoveryCensus(input.scope.objectId) : undefined;
+				const rows =
+					cached !== undefined
+						? cached.rows
+						: readRetirementRowsInTx(db, input.scope.objectId, undefined, {
+								issuedCache: issuedRowCache,
+								getCachedPlan: getCachedSettlementPlan,
+							});
 				assertIssuanceRetirementPlanAllowed(rec.control, input.plan, rows);
 			}
 
@@ -2432,24 +3208,82 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		Readonly<{ objectId: string; revision: number }>
 	>();
 
+	const detachRetirementControl = (
+		rec: ReturnType<typeof readRetirementControlRecordInTx>
+	): DurableIssuanceRetirementControl | null =>
+		rec === null ? null : decodeIssuanceRetirementControl(new Uint8Array(rec.bytes));
+
 	const readBoundedRecoveryCensusImpl = async (rawInput: unknown): Promise<DurableIssuanceRecoveryCensus> => {
 		assertOpen();
 		postponeIdlePublishFlush();
 		const input = captureDurableIssuanceRecoveryCensusInput(rawInput);
+		if (
+			pendingPublishedMarks.size > 0 &&
+			!session.hasReadHold("issuance") &&
+			!session.inTransaction
+		) {
+			await flushPendingPublishedMarks();
+		}
 		const currentRev = session.ownerRevision("issuance");
-		const observation = session.runReadSync((db) => {
-			const rows = readRetirementRowsInTx(db, input.objectId, input.limits);
-			const controlRec = readRetirementControlRecordInTx(db, input.objectId);
-			const image = issuanceRetirementImage(rows, input.objectId);
-			if (image.logicalBytes > input.limits.maxBytes) {
+		const cached = !session.inTransaction ? getCachedRecoveryCensus(input.objectId) : undefined;
+		let observation: DurableIssuanceRecoveryCensus;
+		if (cached !== undefined && cached.revision === currentRev) {
+			if (cached.rowCount > input.limits.maxRows) {
+				throw issuanceRetirementRefusal("issuance recovery census exceeds row entitlement");
+			}
+			if (cached.approxBytes > input.limits.maxBytes || cached.image.logicalBytes > input.limits.maxBytes) {
 				throw issuanceRetirementRefusal("issuance recovery census exceeds byte entitlement");
 			}
-			return Object.freeze({
-				rows,
-				image,
-				control: controlRec?.control ?? null,
+			observation = Object.freeze({
+				rows: cloneIssuanceRetirementRows(cached.rows),
+				image: cached.image,
+				control: detachRetirementControl(cached.controlRec),
 			});
-		});
+		} else {
+			observation = session.runReadSync((db) => {
+				const statsOut = { rowCount: 0, approxBytes: 0 };
+				const rows = readRetirementRowsInTx(db, input.objectId, input.limits, {
+					issuedCache: issuedRowCache,
+					getCachedPlan: getCachedSettlementPlan,
+					statsOut,
+				});
+				const controlRec = readRetirementControlRecordInTx(db, input.objectId);
+				const image = issuanceRetirementImage(rows, input.objectId);
+				if (image.logicalBytes > input.limits.maxBytes) {
+					throw issuanceRetirementRefusal("issuance recovery census exceeds byte entitlement");
+				}
+				const frozenRows: IssuanceRetirementRows = Object.freeze({
+					lineages: Object.freeze(rows.lineages),
+					issued: Object.freeze(rows.issued),
+					outbox: Object.freeze(rows.outbox),
+					plans: Object.freeze(rows.plans),
+				});
+				if (!session.inTransaction && pendingPublishedMarks.size === 0) {
+					if (recoveryCensusCacheRev !== currentRev) {
+						recoveryCensusCache.clear();
+						recoveryCensusCacheRev = currentRev;
+					} else if (recoveryCensusCache.size >= 64) {
+						recoveryCensusCache.clear();
+					}
+					recoveryCensusCache.set(
+						input.objectId,
+						Object.freeze({
+							revision: currentRev,
+							rows: frozenRows,
+							image,
+							controlRec,
+							rowCount: statsOut.rowCount,
+							approxBytes: statsOut.approxBytes,
+						})
+					);
+				}
+				return Object.freeze({
+					rows: cloneIssuanceRetirementRows(frozenRows),
+					image,
+					control: detachRetirementControl(controlRec),
+				});
+			});
+		}
 		if (session.hasReadHold("issuance")) {
 			enrolledRecoveryCensus.set(observation, Object.freeze({ objectId: input.objectId, revision: currentRev }));
 		}
@@ -2551,9 +3385,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	): Promise<DurableIssuancePruningReceipt> => {
 		assertOpen();
 		const input = captureDurableIssuancePruningInput(rawInput);
-		await flushPendingPublishedMarks();
 
 		return session.runWrite(["issuance"], (db) => {
+			flushPendingPublishedMarksInTx(db);
 			const t = OPFS_ROOM_TABLES.issuance;
 			const lineage = readNativeLineage(db, input.scope);
 			if (!durableIssuanceLineagesEqual({ next: lineage.next, exhausted: lineage.exhausted }, input.expectedLineage)) {
@@ -2562,7 +3396,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			if (lineage.prunedThroughAuthorSequence !== input.expectedPrunedThroughAuthorSequence) {
 				throw failure("ISSUANCE_RETRY_REQUIRED", "pruning watermark changed before pruning");
 			}
-			const plan = readSettlementPlanInTx(db, input.scope);
+			const plan = readSettlementPlanCachedInTx(db, input.scope);
 			if (authenticatedOnly && plan !== null) {
 				if (!settlementPlanPermitsAuthenticatedPruning(plan)) {
 					throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan does not permit authenticated pruning");
@@ -2572,8 +3406,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			const controlRec = readRetirementControlRecordInTx(db, input.scope.objectId);
 			if (controlRec !== null) {
 				assertIssuanceRetirementPruningAllowed(controlRec.control, input.scope, fromSeq, input.throughAuthorSequence);
-				const rows = readRetirementRowsInTx(db, input.scope.objectId);
-				assertIssuanceInheritedTargetPruningAllowed(rows.plans, input.scope, fromSeq, input.throughAuthorSequence);
+				const plans = readAllSettlementPlansInTx(db, input.scope.objectId, getCachedSettlementPlan);
+				assertIssuanceInheritedTargetPruningAllowed(plans, input.scope, fromSeq, input.throughAuthorSequence);
 			}
 			const floor = lineage.prunedThroughAuthorSequence;
 			if (floor !== null && input.throughAuthorSequence <= floor) {
@@ -2584,21 +3418,40 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				);
 			}
 
-			const unpub = db
+			const prunedOutboxRows = db
 				.prepare(
-					`SELECT count(*) AS n FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence <= ? AND publish_state != 'published'`
+					`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence <= ? ORDER BY author_sequence`
 				)
-				.get(input.scope.objectId, input.scope.author, input.throughAuthorSequence)?.n;
-			if (typeof unpub === "number" && unpub > 0) {
-				throw failure("ISSUANCE_RETRY_REQUIRED", "cannot prune unpublished outbox entries");
+				.all(input.scope.objectId, input.scope.author, input.throughAuthorSequence);
+			const outboxDigestBySeq = new Map<number, Uint8Array>();
+			for (const row of prunedOutboxRows) {
+				const parsed = copyOutboxRow(row);
+				if (parsed === undefined) {
+					throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored outbox row is malformed");
+				}
+				if (parsed.publishState !== "published") {
+					throw failure("ISSUANCE_RETRY_REQUIRED", "cannot prune unpublished outbox entries");
+				}
+				outboxDigestBySeq.set(parsed.authorSequence, parsed.digest);
 			}
 
-			const minRow = db
+			const prunedIssuedRows = db
 				.prepare(
-					`SELECT min(author_sequence) AS m FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence <= ?`
+					`SELECT object_id, author, author_sequence, canonical_preimage, digest, signature FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence <= ? ORDER BY author_sequence`
 				)
-				.get(input.scope.objectId, input.scope.author, input.throughAuthorSequence);
-			const deletedFrom = typeof minRow?.m === "number" ? minRow.m : null;
+				.all(input.scope.objectId, input.scope.author, input.throughAuthorSequence);
+			let deletedFrom: number | null = null;
+			for (const row of prunedIssuedRows) {
+				const parsed = copyIssuedRow(row, issuedRowCache);
+				if (parsed === undefined) {
+					throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored issued record is malformed");
+				}
+				const outboxDigest = outboxDigestBySeq.get(parsed.authorSequence);
+				if (outboxDigest !== undefined && !bytesEqual(parsed.digest, outboxDigest)) {
+					throw failure("ISSUANCE_RECOVERY_CORRUPT", "outbox digest differs from issued record");
+				}
+				if (deletedFrom === null) deletedFrom = parsed.authorSequence;
+			}
 
 			db.prepare(`DELETE FROM ${t.issuedRecords} WHERE object_id=? AND author=? AND author_sequence <= ?`).run(
 				input.scope.objectId,
@@ -2610,6 +3463,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				input.scope.author,
 				input.throughAuthorSequence
 			);
+			session.onWriteCommit(() => {
+				clearSessionIssuedRowCache(issuedRowCache);
+			});
 
 			if (lineage.present) {
 				db.prepare(`UPDATE ${t.lineages} SET pruned_through_author_sequence=? WHERE object_id=? AND author=?`).run(
@@ -2686,12 +3542,11 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		) {
 			throw invalid("invalid sequence block reservation bounds");
 		}
-		await flushPendingPublishedMarks();
-
 		const key = sequenceBlockScopeKey(scope);
 		const t = OPFS_ROOM_TABLES.issuance;
 
 		const reserved = await session.runWrite(["issuance"], (db) => {
+			flushPendingPublishedMarksInTx(db);
 			const lineage = readNativeLineage(db, scope);
 			if (lineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "lineage is exhausted");
 			if (lineage.pendingUnsigned !== undefined) {
@@ -2932,8 +3787,6 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		) {
 			throw invalid("invalid gap/reservation bounds");
 		}
-		await flushPendingPublishedMarks();
-
 		const t = OPFS_ROOM_TABLES.issuance;
 		const key = sequenceBlockScopeKey(scope);
 		activeBlocks.delete(key);
@@ -2968,6 +3821,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const strictOnly = input.strictOnly === true || nextBlockSize === 1 ? 1 : 0;
 
 		await session.runWrite(["issuance"], (db) => {
+			flushPendingPublishedMarksInTx(db);
 			const liveLineage = readNativeLineage(db, scope);
 			const liveSb = readSequenceBlockLineageInTx(db, scope);
 			if (liveLineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "lineage is exhausted");
@@ -3181,9 +4035,16 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	const readReservations = session.createFacadeReadReservationTracker("issuance");
 
 	const store: DurableIssuanceStore & NativeReadReservationPort = Object.freeze({
-		acquireNativeReadReservation: (input: Readonly<{ objectId: string }>) => {
+		acquireNativeReadReservation: async (input: Readonly<{ objectId: string }>) => {
 			assertOpen();
 			postponeIdlePublishFlush();
+			if (
+				pendingPublishedMarks.size > 0 &&
+				!session.hasReadHold("issuance") &&
+				!session.inTransaction
+			) {
+				await flushPendingPublishedMarks();
+			}
 			return readReservations.acquire(input);
 		},
 		close: async () => {
@@ -3207,6 +4068,14 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					closed = true;
 					activeBlocks.clear();
 					pendingPublishedMarks.clear();
+					pendingMarksHardDeadlineAt = undefined;
+					clearSessionIssuedRowCache(issuedRowCache);
+					readIssuedCache.clear();
+					readIssuedCacheBytes = 0;
+					readOutboxPageCache.clear();
+					readOutboxPageCacheBytes = 0;
+					settlementPlanCache.clear();
+					recoveryCensusCache.clear();
 					session.releaseRef();
 				}
 			})();
@@ -3249,7 +4118,13 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		throw new TypeError("OPFS issuance sequence blocks were already bound");
 	}
 
-	const meta = Object.freeze({ session, isClosed: () => closed });
+	const meta = Object.freeze({
+		session,
+		isClosed: () => closed,
+		flushPendingMarks: flushPendingPublishedMarks,
+		flushPendingInTx: flushPendingPublishedMarksInTx,
+		hasPendingMarks: hasPendingPublishedMarks,
+	});
 	opfsIssuanceSessions.set(store, meta);
 	opfsIssuanceSessions.set(maintenance, meta);
 
@@ -3389,6 +4264,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			return Object.freeze({ commits: Object.freeze(committed), flushedPublishedMarks });
 		},
+		prepareNativeSign: (rawScope, buildAndSign) =>
+			prepareOrdinaryNativeSign(rawScope as DurableIssueScope, buildAndSign as DurableBuildAndSign),
 		bufferOutboxPublishedMark,
 		flushPendingPublishedMarks,
 		hasPendingPublishedMarks,

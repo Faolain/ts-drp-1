@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	createOpfsBrowserRoomAheDurableStore,
 	createOpfsBrowserRoomDurableIssuanceStore,
@@ -32,6 +32,8 @@ import {
 	createV3RoomSession,
 } from "../examples/v3-room/src/index.js";
 import { Message, MessageType } from "@ts-drp/types";
+import { digestBlob } from "@ts-drp/storage";
+import { createLiveJournalMaterial } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
 
 const ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for(
 	"ts-drp.storage-node.roomSingleCommitCoordinator.v1"
@@ -48,6 +50,7 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 	const heldLocks = new Set<string>();
 	const existingDirs = new Set<string>();
 	const rawDbs = new Map<string, DatabaseSync>();
+	let commitCount = 0;
 
 	const wrapDb = (roomPath: string, filePath: string, raw: DatabaseSync): SqliteSyncDb => {
 		let closed = false;
@@ -61,6 +64,13 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 			return stmt;
 		};
 		return {
+			backendKind: "injected-test",
+			databaseName: roomPath,
+			get journalMode() {
+				return String(
+					(raw.prepare("PRAGMA journal_mode").get() as { journal_mode?: unknown } | undefined)?.journal_mode ?? "persist"
+				);
+			},
 			get closed() {
 				return closed;
 			},
@@ -69,6 +79,9 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 			},
 			exec(sql: string) {
 				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
+				if (sql.trim().toUpperCase() === "COMMIT") {
+					commitCount++;
+				}
 				raw.exec(sql);
 			},
 			prepare(sql: string) {
@@ -87,7 +100,24 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 						const res = getStmt(sql).run(...(params as never[]));
 						return { changes: Number(res.changes) };
 					},
+					*iterate(...params: readonly SqlParamValue[]) {
+						if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
+						for (const row of getStmt(sql).all(...(params as never[])) as SqlRow[]) {
+							yield row;
+						}
+					},
+					finalize() {
+						// Cached per connection.
+					},
 				};
+			},
+			function(name: string, fn: (...args: unknown[]) => unknown) {
+				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
+				raw.function(name, fn as never);
+			},
+			changes() {
+				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
+				return Number((raw.prepare("SELECT changes() AS c").get() as { c?: unknown } | undefined)?.c ?? 0);
 			},
 			close() {
 				if (closed) return;
@@ -106,6 +136,12 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 	return {
 		heldLocks,
 		existingDirs,
+		get commitCount(): number {
+			return commitCount;
+		},
+		resetCommitCount(): void {
+			commitCount = 0;
+		},
 		filePathFor(databaseName: string): string {
 			const id = opfsRoomIdentity(databaseName);
 			return join(rootDir, `${id.slug}.sqlite`);
@@ -129,7 +165,7 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 				const filePath = join(rootDir, `${id.slug}.sqlite`);
 				const raw = new DatabaseSync(filePath);
 				raw.exec("PRAGMA foreign_keys = ON");
-				raw.exec("PRAGMA journal_mode = TRUNCATE");
+				raw.exec("PRAGMA journal_mode = PERSIST");
 				raw.exec("PRAGMA synchronous = FULL");
 				rawDbs.set(id.directory, raw);
 				return wrapDb(id.directory, filePath, raw);
@@ -756,5 +792,728 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 		} finally {
 			await adapter.closeAll();
 		}
+	});
+});
+
+describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, zero-noop writes & custody", () => {
+	const tempDirs: string[] = [];
+
+	afterEach(() => {
+		setOpfsSqliteTestEngineForTests(undefined);
+		while (tempDirs.length > 0) {
+			rmSync(tempDirs.pop()!, { force: true, recursive: true });
+		}
+	});
+
+	it("coalesces AHE staged-generation barrier into 1 strict COMMIT and eliminates no-op read COMMITs", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-mi-batch-"));
+		tempDirs.push(dir);
+		const mock = createMockOpfsSahpoolEngine(dir);
+		setOpfsSqliteTestEngineForTests(mock.engine);
+
+		const dbName = "w4-mi-batch-room";
+		const material = createLiveJournalMaterial();
+		const objectId = material.objectId;
+		const anchor0 = material.anchorDigest;
+		const author = "c".repeat(64);
+
+		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
+		const session = await acquireOpfsRoomSession(dbName);
+		const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName: dbName });
+		const journal = await createOpfsBrowserRoomLiveJournalStore({ databaseName: dbName });
+		const issuance = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: dbName });
+		const snapshot = await createOpfsBrowserRoomSnapshotQuarantineStore({ databaseName: dbName });
+
+		try {
+			// Seed epoch 0 journal scope + 1 accepted vertex + birth retirement controls once.
+			const genesisRes = await journal.installGenesis({
+				objectId,
+				exactCanonicalAnchorPreimageBytes: new Uint8Array(material.anchorBytes),
+				detachedAnchorSignature: new Uint8Array(material.signature),
+				exactCanonicalParametersCarrierBytes: new Uint8Array(material.parametersBytes),
+			});
+			expect(genesisRes.ok).toBe(true);
+			const vertexBytes = encodeCanonical({
+				anchor: anchor0,
+				author,
+				authorSequence: 0,
+				dependencies: [anchor0],
+				epoch: 0,
+				kind: "drp-vertex",
+				logicalTime: 1,
+				objectId,
+				operation: { action: "noop" },
+				protocolMajor: 3,
+			});
+			const vertexDigest = Buffer.from(hashDomain("ts-drp/vertex/v3", vertexBytes)).toString("hex");
+			const appendRes = await journal.appendAccepted({
+				scope: { objectId, epoch: 0, anchorDigest: anchor0 },
+				sourceKind: "received",
+				vertexDigest,
+				exactCanonicalPreimageBytes: vertexBytes,
+				detachedSignature: new Uint8Array(material.signature),
+			});
+			expect(appendRes.ok).toBe(true);
+
+			// Birth retirement controls once across snapshot, journal, and issuance.
+			const snapRet0 = await snapshot.acquireRetirementControl({ objectId });
+			await snapRet0.release?.();
+			const jRet0 = await journal.acquireRetirementControl({ objectId });
+			expect(jRet0.ok).toBe(true);
+			const retSession = await openOpfsBrowserRoomRetirement({ databaseName: dbName });
+			await retSession.acquireIssuance({ objectId }, issuance);
+			await retSession.commit();
+
+			// 1. Verify read-first idempotency & post-birth acquireRetirementControl perform ZERO COMMITs!
+			mock.resetCommitCount();
+			const idempGenesis = await journal.installGenesis({
+				objectId,
+				exactCanonicalAnchorPreimageBytes: new Uint8Array(material.anchorBytes),
+				detachedAnchorSignature: new Uint8Array(material.signature),
+				exactCanonicalParametersCarrierBytes: new Uint8Array(material.parametersBytes),
+			});
+			expect(idempGenesis).toMatchObject({ ok: true, idempotent: true });
+			for (let i = 0; i < 10; i++) {
+				const dup = await journal.appendAccepted({
+					scope: { objectId, epoch: 0, anchorDigest: anchor0 },
+					sourceKind: "received",
+					vertexDigest,
+					exactCanonicalPreimageBytes: vertexBytes,
+					detachedSignature: new Uint8Array(material.signature),
+				});
+				expect(dup).toMatchObject({ ok: true, idempotent: true });
+			}
+			const snapRet1 = await snapshot.acquireRetirementControl({ objectId });
+			await snapRet1.release?.();
+			const jRet1 = await journal.acquireRetirementControl({ objectId });
+			expect(jRet1.ok).toBe(true);
+			expect(mock.commitCount).toBe(0);
+
+			// 2. Verify single-call AHE commitStagedGenerationBatch collapses 4 AHE staging mutations into ONE strict COMMIT
+			// AND PRAGMA journal_mode=PERSIST + synchronous=FULL are enforced!
+			mock.resetCommitCount();
+			const blobBytes = encodeCanonical({ epoch: 1, state: "coalesced" });
+			const blobDigestRes = digestBlob(blobBytes);
+			expect(blobDigestRes.ok).toBe(true);
+			const blobDigest = blobDigestRes.ok ? blobDigestRes.value : ("0".repeat(64) as never);
+			const genId1 = "f".repeat(64) as never;
+			const aheBatchFn = Reflect.get(
+				ahe as object,
+				Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")
+			) as (input: unknown) => Promise<{ ok: boolean; failedStepKind?: string }>;
+			expect(typeof aheBatchFn).toBe("function");
+			const batchStageRes = await aheBatchFn({
+				objectId,
+				generationId: genId1,
+				baseExpectedHead: { kind: "none", objectId },
+				closure: [{ digest: blobDigest, byteLength: blobBytes.byteLength }],
+				blobs: [{ digest: blobDigest, bytes: blobBytes }],
+				promotedDigests: [blobDigest],
+			});
+			expect(batchStageRes.ok).toBe(true);
+			// All 4 AHE staging steps (beginGeneration + putCachedBlob + promoteReference + completeGeneration) = 1 COMMIT!
+			expect(mock.commitCount).toBe(1);
+			expect(session.db.synchronous).toBe(2);
+			expect(session.db.journalMode).toBe("persist");
+
+			const swapRes = await ahe.swapHead({
+				objectId: objectId as never,
+				generationId: genId1,
+				expectedHead: { kind: "none", objectId: objectId as never },
+			});
+			expect(swapRes.ok).toBe(true);
+			const recovered = await ahe.recoverActiveGeneration(objectId as never);
+			expect(recovered.ok).toBe(true);
+			if (recovered.ok && recovered.value.kind === "active") {
+				expect(recovered.value.head.generationId).toBe(genId1);
+			}
+			const anchor0Decoded = decodeCanonical(material.anchorBytes) as Record<string, unknown>;
+			const anchor1Bytes = encodeCanonical({
+				...anchor0Decoded,
+				epoch: 1,
+				previousAnchor: anchor0,
+				cutDigest: "5".repeat(64),
+			});
+			const anchor1Digest = Buffer.from(hashDomain("ts-drp/epoch-anchor/v3", anchor1Bytes)).toString("hex");
+			const nextEpochRes = await journal.installEpochAnchor({
+				objectId,
+				exactCanonicalAnchorPreimageBytes: anchor1Bytes,
+				detachedAnchorSignature: new Uint8Array(material.signature),
+				exactCanonicalParametersCarrierBytes: new Uint8Array(material.parametersBytes),
+			});
+			expect(nextEpochRes.ok).toBe(true);
+			const jEpoch1 = await journal.readiness({
+				scope: { objectId, epoch: 1, anchorDigest: anchor1Digest },
+			});
+			expect(jEpoch1).toMatchObject({ ok: true, ready: true });
+		} finally {
+			await snapshot.close();
+			await issuance.close();
+			await journal.close();
+			await ahe.close();
+			session.releaseRef();
+		}
+		expect(mock.heldLocks.size).toBe(0);
+	});
+
+	it("rolls back failed AHE staged generation batch and exclusive multi-owner transactions atomically with 0 partial rows", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-mi-rollback-"));
+		tempDirs.push(dir);
+		const mock = createMockOpfsSahpoolEngine(dir);
+		setOpfsSqliteTestEngineForTests(mock.engine);
+
+		const dbName = "w4-mi-rollback-room";
+		const material = createLiveJournalMaterial();
+		const objectId = material.objectId;
+
+		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
+		const session = await acquireOpfsRoomSession(dbName);
+		const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName: dbName });
+
+		try {
+			mock.resetCommitCount();
+			const blobBytes = encodeCanonical({ epoch: 1, state: "will-abort" });
+			const blobDigestRes = digestBlob(blobBytes);
+			expect(blobDigestRes.ok).toBe(true);
+			const blobDigest = blobDigestRes.ok ? blobDigestRes.value : ("0".repeat(64) as never);
+			const missingDigest = "9".repeat(64) as never;
+			const abortedGenId = "e".repeat(64) as never;
+
+			// 1. AHE staged generation batch failing at promoteReference MUST roll back beginGeneration + putCachedBlob atomically!
+			const aheBatchFn = Reflect.get(
+				ahe as object,
+				Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")
+			) as (input: unknown) => Promise<{ ok: boolean; failedStepKind?: string }>;
+			const failedBatch = await aheBatchFn({
+				objectId,
+				generationId: abortedGenId,
+				baseExpectedHead: { kind: "none", objectId },
+				closure: [
+					{ digest: blobDigest, byteLength: blobBytes.byteLength },
+					{ digest: missingDigest, byteLength: 16 },
+				],
+				blobs: [{ digest: blobDigest, bytes: blobBytes }],
+				promotedDigests: [blobDigest, missingDigest],
+			});
+			expect(failedBatch.ok).toBe(false);
+			expect(mock.commitCount).toBe(0);
+			const genCount = session.runReadSync((db) =>
+				Number(db.prepare("SELECT count(*) AS n FROM ahe_generations WHERE object_id = ?").get(objectId)?.n ?? -1)
+			);
+			const blobCount = session.runReadSync((db) =>
+				Number(db.prepare("SELECT count(*) AS n FROM ahe_blobs WHERE digest = ?").get(blobDigest)?.n ?? -1)
+			);
+			expect(genCount).toBe(0);
+			expect(blobCount).toBe(0);
+
+			// 2. Exclusive multi-owner transaction abort rolls back all writes and blocks concurrent reads/writes cleanly.
+			let concurrentReadFinished = false;
+			let concurrentReadPromise!: Promise<unknown>;
+			await expect(
+				session.runExclusiveWriteTransaction(["ahe", "journal"], async (db) => {
+					db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("ext-aborted-obj");
+					// Concurrent runRead MUST wait for exclusive tx to finish (never sees uncommitted dirty state!).
+					concurrentReadPromise = session.runRead((rdb) => {
+						const row = rdb.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("ext-aborted-obj");
+						concurrentReadFinished = true;
+						return row;
+					});
+					await new Promise((r) => setTimeout(r, 15));
+					expect(concurrentReadFinished).toBe(false);
+					throw new Error("mid-install-worker-abort");
+				})
+			).rejects.toThrow("mid-install-worker-abort");
+			const observedAfterRollback = await concurrentReadPromise;
+			expect(concurrentReadFinished).toBe(true);
+			expect(observedAfterRollback).toBeUndefined();
+			expect(mock.commitCount).toBe(0);
+		} finally {
+			await ahe.close();
+			session.releaseRef();
+		}
+		expect(mock.heldLocks.size).toBe(0);
+	});
+
+	it("preserves quiescent outbox piggyback marks, collision-free cache keys, detached AHE/issuance reads & exclusive flush serialization", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-codex-hardening-"));
+		tempDirs.push(dir);
+		const mock = createMockOpfsSahpoolEngine(dir);
+		setOpfsSqliteTestEngineForTests(mock.engine);
+
+		const dbName = "w4-codex-hardening-room";
+		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
+		const session = await acquireOpfsRoomSession(dbName);
+		const issuance = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: dbName });
+		const journal = await createOpfsBrowserRoomLiveJournalStore({ databaseName: dbName });
+		const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName: dbName });
+
+		try {
+			const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
+				resolveCoordinator(i: unknown, j: unknown): {
+					transactIssueAndJournalAtomic(input: unknown): Promise<{
+						commit: { authorSequence: number; envelope: { digest: Uint8Array } };
+						journalRows?: readonly { journalSequence: number; vertexDigest: string }[];
+					}>;
+					captureCreatorRoomCurrencyDigest(objectId: string): Promise<string>;
+					bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
+					hasPendingPublishedMarks(): boolean;
+					flushPendingPublishedMarks(): Promise<void>;
+				};
+			};
+			const coordinator = registry.resolveCoordinator(issuance, journal);
+			expect(typeof coordinator.transactIssueAndJournalAtomic).toBe("function");
+
+			// 1. Collision-free cache keys: delimiter-laden scope fields & filter/cursor tuples NEVER alias!
+			const scopeA = { objectId: "obj:x", author: "y" };
+			const scopeB = { objectId: "obj", author: "x:y" };
+			const buildForScope = (
+				scope: { objectId: string; author: string },
+				seq: number,
+				tag: string,
+				anchor = "b".repeat(64),
+				epoch = 0
+			) => {
+				const preimage = encodeCanonical({
+					anchor,
+					author: scope.author,
+					authorSequence: seq,
+					dependencies: [anchor],
+					epoch,
+					kind: "drp-vertex",
+					logicalTime: seq + 1,
+					objectId: scope.objectId,
+					operation: { action: tag },
+					protocolMajor: 3,
+				});
+				const digest = hashDomain("ts-drp/vertex/v3", preimage);
+				const signature = new Uint8Array(64).fill(tag === "A" ? 0x11 : tag === "B" ? 0x22 : 0x33);
+				const envelope = { canonicalPreimageBytes: preimage, digest, signature };
+				return {
+					authorSequence: seq,
+					envelope,
+					issuedRecord: { authorSequence: seq, envelope, scope },
+					outboxEntry: { authorSequence: seq, envelope, scope },
+				};
+			};
+			const commitA = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A"));
+			const commitB = await issuance.transactIssue(scopeB, async (seq) => buildForScope(scopeB, seq, "B"));
+			const readA1 = await issuance.readIssued(scopeA, 0);
+			const readB1 = await issuance.readIssued(scopeB, 0);
+			const readA2 = await issuance.readIssued(scopeA, 0);
+			const readB2 = await issuance.readIssued(scopeB, 0);
+			expect(readA1?.envelope.signature[0]).toBe(0x11);
+			expect(readB1?.envelope.signature[0]).toBe(0x22);
+			expect(readA2?.envelope.signature[0]).toBe(0x11);
+			expect(readB2?.envelope.signature[0]).toBe(0x22);
+			// Mutating returned readIssued bytes MUST NOT corrupt cached reads.
+			readA1!.envelope.digest[0] = readA1!.envelope.digest[0]! ^ 0xff;
+			const readA3 = await issuance.readIssued(scopeA, 0);
+			expect(Buffer.from(readA3!.envelope.digest).toString("hex")).toBe(
+				Buffer.from(commitA.envelope.digest).toString("hex")
+			);
+			const outboxAll = await issuance.readOutboxPage({ limit: 10 });
+			const outboxA = await issuance.readOutboxPage({ scope: scopeA, limit: 10 });
+			const outboxB = await issuance.readOutboxPage({ scope: scopeB, limit: 10 });
+			const outboxAfterB = await issuance.readOutboxPage({ afterKey: [scopeB.objectId, scopeB.author, 0], limit: 10 });
+			expect(outboxAll).toHaveLength(2);
+			expect(outboxA).toHaveLength(1);
+			expect(outboxB).toHaveLength(1);
+			expect(outboxAfterB).toHaveLength(1);
+			expect(outboxA[0]!.commit.envelope.signature[0]).toBe(0x11);
+			expect(outboxB[0]!.commit.envelope.signature[0]).toBe(0x22);
+			expect(outboxAfterB[0]!.commit.envelope.signature[0]).toBe(0x11);
+
+			// 2. Quiescent piggybacked outbox mark: 0 immediate commits, 0 premature commits within 200 ms,
+			// readOutboxPage overlays 'published', and readBoundedRecoveryCensus flushes deterministically.
+			const commitsBeforeBuffer = mock.commitCount;
+			coordinator.bufferOutboxPublishedMark(
+				{ scope: scopeA, authorSequence: 0, digest: new Uint8Array(commitA.envelope.digest) },
+				true
+			);
+			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
+			expect(mock.commitCount).toBe(commitsBeforeBuffer);
+			await new Promise((r) => setTimeout(r, 200));
+			expect(mock.commitCount).toBe(commitsBeforeBuffer);
+			const overlayPage = await issuance.readOutboxPage({ scope: scopeA, limit: 10 });
+			expect(overlayPage).toHaveLength(1);
+			expect(overlayPage[0]!.publishState).toBe("published");
+			expect(mock.commitCount).toBe(commitsBeforeBuffer);
+
+			// Under an active issuance native read hold, readOutboxPage MUST report the durable SQLite
+			// 'pending' state consistent with readBoundedRecoveryCensus (no optimistic overlay divergence).
+			const outboxHold = await issuance.acquireNativeReadReservation({ objectId: scopeA.objectId });
+			try {
+				coordinator.bufferOutboxPublishedMark(
+					{ scope: scopeB, authorSequence: 0, digest: new Uint8Array(commitB.envelope.digest) },
+					true
+				);
+				const heldOutboxB = await issuance.readOutboxPage({ scope: scopeB, limit: 10 });
+				expect(heldOutboxB).toHaveLength(1);
+				expect(heldOutboxB[0]!.publishState).toBe("pending");
+				await outboxHold.check();
+			} finally {
+				await outboxHold.release();
+			}
+
+			const retS = await openOpfsBrowserRoomRetirement({ databaseName: dbName });
+			await retS.acquireIssuance({ objectId: scopeA.objectId }, issuance);
+			await retS.commit();
+			const maint = durableIssuancePruningMaintenanceForStore(issuance)!;
+			const cA1 = await maint.readBoundedRecoveryCensus!({
+				objectId: scopeA.objectId,
+				limits: { maxRows: 100, maxBytes: 1_000_000 },
+			});
+			expect(cA1.rows.outbox[0]!.publishState).toBe("published");
+			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
+			// Defensive-copy census isolation (bytes + freshly decoded retirement control).
+			const origDigestByte = cA1.rows.issued[0]!.digest[0]!;
+			cA1.rows.issued[0]!.digest[0] = origDigestByte ^ 0xff;
+			const cA2 = await maint.readBoundedRecoveryCensus!({
+				objectId: scopeA.objectId,
+				limits: { maxRows: 100, maxBytes: 1_000_000 },
+			});
+			expect(cA2.rows.issued[0]!.digest[0]).toBe(origDigestByte);
+			expect(cA1.control).not.toBeNull();
+			expect(cA2.control).not.toBeNull();
+			expect(cA1.control).not.toBe(cA2.control);
+
+			// 3. Quiescent idle flush persists buffered outbox marks durably once idle!
+			coordinator.bufferOutboxPublishedMark(
+				{ scope: scopeB, authorSequence: 0, digest: new Uint8Array(commitB.envelope.digest) },
+				35
+			);
+			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
+			await new Promise((r) => setTimeout(r, 100));
+			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
+			const persistedB = session.runReadSync((db) =>
+				db
+					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = 0")
+					.get(scopeB.objectId, scopeB.author)
+			);
+			expect(persistedB?.publish_state).toBe("published");
+
+			// 4. flushPendingPublishedMarks waits cleanly for an active exclusive tx AND preserves newly added marks!
+			const commitA2 = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A2"));
+			const commitA3 = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A3"));
+			// Mark commitA2 as already published in DB, then buffer commitA2 so precheck sees !hasUnflushedInDb.
+			await issuance.compareAndMarkOutboxPublished({
+				scope: scopeA,
+				authorSequence: commitA2.authorSequence,
+				digest: new Uint8Array(commitA2.envelope.digest),
+			});
+			coordinator.bufferOutboxPublishedMark(
+				{ scope: scopeA, authorSequence: commitA2.authorSequence, digest: new Uint8Array(commitA2.envelope.digest) },
+				true
+			);
+			const extTx = await session.beginExclusiveWriteTransaction(["snapshot"]);
+			let flushDone = false;
+			const flushP = coordinator.flushPendingPublishedMarks().then(() => {
+				flushDone = true;
+			});
+			await new Promise((r) => setTimeout(r, 15));
+			expect(flushDone).toBe(false);
+			// Buffer commitA3 while flushP is blocked on extTx: flushP MUST NOT clear commitA3!
+			coordinator.bufferOutboxPublishedMark(
+				{ scope: scopeA, authorSequence: commitA3.authorSequence, digest: new Uint8Array(commitA3.envelope.digest) },
+				true
+			);
+			extTx.commit();
+			await flushP;
+			expect(flushDone).toBe(true);
+			// commitA3 was NOT checked by the first flush, so it MUST still be pending until explicitly flushed!
+			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
+			await coordinator.flushPendingPublishedMarks();
+			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
+			const persistedA3 = session.runReadSync((db) =>
+				db
+					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.get(scopeA.objectId, scopeA.author, commitA3.authorSequence)
+			);
+			expect(persistedA3?.publish_state).toBe("published");
+
+			// Explicit flushPendingPublishedMarks MUST wait for an active issuance read hold and persist!
+			const commitA4 = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A4"));
+			const raceHold = await issuance.acquireNativeReadReservation({ objectId: scopeA.objectId });
+			coordinator.bufferOutboxPublishedMark(
+				{ scope: scopeA, authorSequence: commitA4.authorSequence, digest: new Uint8Array(commitA4.envelope.digest) },
+				true
+			);
+			let raceFlushDone = false;
+			const raceFlushP = coordinator.flushPendingPublishedMarks().then(() => {
+				raceFlushDone = true;
+			});
+			await new Promise((r) => setTimeout(r, 15));
+			expect(raceFlushDone).toBe(false);
+			await raceHold.release();
+			await raceFlushP;
+			expect(raceFlushDone).toBe(true);
+			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
+			const persistedA4 = session.runReadSync((db) =>
+				db
+					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.get(scopeA.objectId, scopeA.author, commitA4.authorSequence)
+			);
+			expect(persistedA4?.publish_state).toBe("published");
+
+			// 5. Detached AHE getBlob / readGenerationPage / readHead cache clones.
+			const aheObj = `ahe-detach:${"7".repeat(32)}` as never;
+			const genId = "c".repeat(64) as never;
+			const blob = new Uint8Array([10, 20, 30, 40]);
+			const dRes = digestBlob(blob);
+			expect(dRes.ok).toBe(true);
+			if (dRes.ok) {
+				await ahe.beginGeneration({
+					objectId: aheObj,
+					generationId: genId,
+					baseExpectedHead: { kind: "none", objectId: aheObj },
+					closure: [{ digest: dRes.value, byteLength: blob.byteLength }],
+				});
+				await ahe.putCachedBlob({ objectId: aheObj, generationId: genId, digest: dRes.value, bytes: blob });
+				const g1 = await ahe.getBlob(dRes.value);
+				expect(g1.ok && g1.value !== null).toBe(true);
+				if (g1.ok && g1.value !== null) g1.value[0] = 0xff;
+				const g2 = await ahe.getBlob(dRes.value);
+				expect(g2.ok && g2.value !== null && g2.value[0]).toBe(10);
+
+				const page1 = await ahe.readGenerationPage({ objectId: aheObj, limit: 10 });
+				const page2 = await ahe.readGenerationPage({ objectId: aheObj, limit: 10 });
+				expect(page1.ok && page2.ok).toBe(true);
+				if (page1.ok && page2.ok) {
+					expect(page1.value).not.toBe(page2.value);
+					expect(page1.value.generations).not.toBe(page2.value.generations);
+					expect(page1.value.generations[0]).not.toBe(page2.value.generations[0]);
+					expect(Object.isFrozen(page2.value.generations)).toBe(true);
+					expect(Object.isFrozen(page2.value.generations[0]!.closure)).toBe(true);
+				}
+				const head1 = await ahe.readHead(aheObj);
+				const head2 = await ahe.readHead(aheObj);
+				expect(head1.ok && head2.ok).toBe(true);
+				if (head1.ok && head2.ok) {
+					expect(head1.value).not.toBe(head2.value);
+					expect(Object.isFrozen(head2.value)).toBe(true);
+				}
+			}
+
+			// 6. transactIssueAndJournalAtomic: commits issuance + journal in 2 strict COMMITs
+			// (pre-sign pending_unsigned + post-sign atomic issuance+journal) and rolls back BOTH
+			// issuance & journal (preserving durable pending_unsigned) on journal failure or stale currency!
+			const mat = createLiveJournalMaterial();
+			const atomicScope = { objectId: mat.objectId, author: "author-atomic" };
+			const jScope = { objectId: mat.objectId, epoch: 0, anchorDigest: mat.anchorDigest };
+			const installed = await journal.installGenesis({
+				objectId: mat.objectId,
+				exactCanonicalAnchorPreimageBytes: new Uint8Array(mat.anchorBytes),
+				detachedAnchorSignature: new Uint8Array(mat.signature),
+				exactCanonicalParametersCarrierBytes: new Uint8Array(mat.parametersBytes),
+			});
+			expect(installed.ok).toBe(true);
+			mock.resetCommitCount();
+			const currencyBefore = await coordinator.captureCreatorRoomCurrencyDigest(mat.objectId);
+			const atomicRes = await coordinator.transactIssueAndJournalAtomic({
+				scope: atomicScope,
+				buildAndSign: async (
+					seq: number,
+					nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+				) => {
+					const built = buildForScope(atomicScope, seq, "atomic-ok", mat.anchorDigest, 0);
+					const sig = nativeSign
+						? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+						: built.envelope.signature;
+					return {
+						...built,
+						envelope: { ...built.envelope, signature: sig },
+						issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+						outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+					};
+				},
+				prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+					scope: jScope,
+					rows: [
+						{
+							author: atomicScope.author,
+							authorSequence: committed.authorSequence,
+							vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+						},
+					],
+				}),
+				expectedCreatorRoomCurrencyDigest: () => currencyBefore,
+			});
+			// Exactly 2 strict COMMITs: #1 pending_unsigned before sign, #2 atomic issuance+journal!
+			expect(mock.commitCount).toBe(2);
+			expect(atomicRes.commit.authorSequence).toBe(0);
+			expect(atomicRes.journalRows).toHaveLength(1);
+			expect(atomicRes.journalRows![0]!.journalSequence).toBe(0);
+			expect((await issuance.readLineage(atomicScope)).next).toBe(1);
+
+			// Stale creator room currency digest rolls back BOTH issuance and journal, leaving durable pending_unsigned!
+			mock.resetCommitCount();
+			await expect(
+				coordinator.transactIssueAndJournalAtomic({
+					scope: atomicScope,
+					buildAndSign: async (
+						seq: number,
+						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+					) => {
+						const built = buildForScope(atomicScope, seq, "atomic-stale", mat.anchorDigest, 0);
+						const sig = nativeSign
+							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+							: built.envelope.signature;
+						return {
+							...built,
+							envelope: { ...built.envelope, signature: sig },
+							issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+							outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+						};
+					},
+					prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+						scope: jScope,
+						rows: [
+							{
+								author: atomicScope.author,
+								authorSequence: committed.authorSequence,
+								vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+							},
+						],
+					}),
+					expectedCreatorRoomCurrencyDigest: () => "0".repeat(64),
+				})
+			).rejects.toThrow("CREATOR_ROOM_CURRENCY_STALE");
+			expect(mock.commitCount).toBe(1);
+			expect((await issuance.readLineage(atomicScope)).next).toBe(1);
+			expect(await issuance.readIssued(atomicScope, 1)).toBeNull();
+			const pendingAfterStale = session.runReadSync((db) =>
+				db
+					.prepare("SELECT pending_unsigned FROM issuance_lineages WHERE object_id = ? AND author = ?")
+					.get(atomicScope.objectId, atomicScope.author)
+			);
+			expect(pendingAfterStale?.pending_unsigned instanceof Uint8Array).toBe(true);
+
+			// Journal append failure on a fresh scope rolls back BOTH issuance and journal, leaving durable pending_unsigned!
+			const atomicScope2 = { objectId: mat.objectId, author: "author-atomic-fail" };
+			mock.resetCommitCount();
+			await expect(
+				coordinator.transactIssueAndJournalAtomic({
+					scope: atomicScope2,
+					buildAndSign: async (
+						seq: number,
+						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+					) => {
+						const built = buildForScope(atomicScope2, seq, "atomic-fail", "f".repeat(64), 99);
+						const sig = nativeSign
+							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+							: built.envelope.signature;
+						return {
+							...built,
+							envelope: { ...built.envelope, signature: sig },
+							issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+							outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+						};
+					},
+					prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+						scope: { objectId: mat.objectId, epoch: 99, anchorDigest: "f".repeat(64) },
+						rows: [
+							{
+								author: atomicScope2.author,
+								authorSequence: committed.authorSequence,
+								vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+							},
+						],
+					}),
+				})
+			).rejects.toThrow("LIVE_JOURNAL_APPEND_FAILED");
+			// Only COMMIT #1 (pre-sign pending_unsigned) committed; atomic issuance+journal rolled back!
+			expect(mock.commitCount).toBe(1);
+			expect((await issuance.readLineage(atomicScope2)).next).toBe(0);
+			expect(await issuance.readIssued(atomicScope2, 0)).toBeNull();
+			const pendingRow = session.runReadSync((db) =>
+				db
+					.prepare("SELECT pending_unsigned FROM issuance_lineages WHERE object_id = ? AND author = ?")
+					.get(atomicScope2.objectId, atomicScope2.author)
+			);
+			expect(pendingRow?.pending_unsigned instanceof Uint8Array).toBe(true);
+
+			// Mismatched journal scope/anchor vs signed preimage MUST throw before writing either record!
+			const atomicScope4 = { objectId: mat.objectId, author: "author-atomic-mismatch" };
+			mock.resetCommitCount();
+			await expect(
+				coordinator.transactIssueAndJournalAtomic({
+					scope: atomicScope4,
+					buildAndSign: async (
+						seq: number,
+						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+					) => {
+						const built = buildForScope(atomicScope4, seq, "atomic-mismatch", mat.anchorDigest, 0);
+						const sig = nativeSign
+							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+							: built.envelope.signature;
+						return {
+							...built,
+							envelope: { ...built.envelope, signature: sig },
+							issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+							outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+						};
+					},
+					prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+						scope: { objectId: mat.objectId, epoch: 0, anchorDigest: "a".repeat(64) },
+						rows: [
+							{
+								author: atomicScope4.author,
+								authorSequence: committed.authorSequence,
+								vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+							},
+						],
+					}),
+				})
+			).rejects.toThrow("single-commit issuance and journal inputs do not match signed preimage");
+			expect(mock.commitCount).toBe(1);
+			expect((await issuance.readLineage(atomicScope4)).next).toBe(0);
+			expect(await issuance.readIssued(atomicScope4, 0)).toBeNull();
+
+			// Closing the journal mid-signing MUST refuse inside the atomic tx (store-closed) and roll back BOTH stores!
+			const atomicScope3 = { objectId: mat.objectId, author: "author-atomic-close" };
+			mock.resetCommitCount();
+			await expect(
+				coordinator.transactIssueAndJournalAtomic({
+					scope: atomicScope3,
+					buildAndSign: async (
+						seq: number,
+						nativeSign?: (bytes: Uint8Array, sign: () => Promise<Uint8Array>) => Promise<Uint8Array>
+					) => {
+						const built = buildForScope(atomicScope3, seq, "atomic-close", mat.anchorDigest, 0);
+						const sig = nativeSign
+							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => {
+									await journal.close();
+									return built.envelope.signature;
+								})
+							: built.envelope.signature;
+						return {
+							...built,
+							envelope: { ...built.envelope, signature: sig },
+							issuedRecord: { ...built.issuedRecord, envelope: { ...built.envelope, signature: sig } },
+							outboxEntry: { ...built.outboxEntry, envelope: { ...built.envelope, signature: sig } },
+						};
+					},
+					prepareJournal: (committed: { authorSequence: number; envelope: { digest: Uint8Array } }) => ({
+						scope: jScope,
+						rows: [
+							{
+								author: atomicScope3.author,
+								authorSequence: committed.authorSequence,
+								vertexDigest: Buffer.from(committed.envelope.digest).toString("hex"),
+							},
+						],
+					}),
+				})
+			).rejects.toThrow("LIVE_JOURNAL_APPEND_FAILED:store-closed");
+			expect(mock.commitCount).toBe(1);
+			expect((await issuance.readLineage(atomicScope3)).next).toBe(0);
+			expect(await issuance.readIssued(atomicScope3, 0)).toBeNull();
+		} finally {
+			await ahe.close();
+			await journal.close();
+			await issuance.close();
+			session.releaseRef();
+		}
+		expect(mock.heldLocks.size).toBe(0);
 	});
 });

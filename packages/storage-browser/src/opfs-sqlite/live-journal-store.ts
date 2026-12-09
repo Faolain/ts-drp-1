@@ -554,6 +554,99 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 	let closed = false;
 	let poisoned = false;
 
+	let retirementImageCacheRev = -1;
+	const retirementImageCache = new Map<
+		string,
+		Readonly<{
+			revision: number;
+			controlRec: ReturnType<typeof readOpfsJournalRetirementControlRecord>;
+			image: ReturnType<typeof captureOpfsJournalRetirementImage>;
+			frames: readonly Uint8Array[];
+		}>
+	>();
+
+	let durableSnapshotCacheRev = -1;
+	let durableSnapshotCacheBytes = 0;
+	const DURABLE_SNAPSHOT_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+	const DURABLE_SNAPSHOT_CACHE_MAX_ENTRY_BYTES = 1 * 1024 * 1024;
+	const durableSnapshotCache = new Map<string, ReturnType<typeof loadDurableSnapshot>>();
+
+	const estimateDurableSnapshotBytes = (durable: ReturnType<typeof loadDurableSnapshot>): number | undefined => {
+		const anchor = durable.scope.exactCanonicalAnchorPreimageBytes;
+		const sig = durable.scope.detachedAnchorSignature;
+		const params = durable.scope.exactCanonicalParametersCarrierBytes;
+		if (!(anchor instanceof Uint8Array) || !(sig instanceof Uint8Array) || !(params instanceof Uint8Array)) {
+			return undefined;
+		}
+		let bytes = 256 + anchor.byteLength + sig.byteLength + params.byteLength;
+		for (const row of durable.rows) {
+			bytes += 128;
+			if (row.sourceKind === "received") {
+				if (
+					!(row.exactCanonicalPreimageBytes instanceof Uint8Array) ||
+					!(row.detachedSignature instanceof Uint8Array)
+				) {
+					return undefined;
+				}
+				bytes += row.exactCanonicalPreimageBytes.byteLength + row.detachedSignature.byteLength;
+			}
+		}
+		return bytes;
+	};
+
+	const readCachedJournalImageDigest = (
+		db: SqliteSyncDb,
+		objectId: string
+	): Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }> => {
+		const currentRev = session.ownerRevision("journal");
+		if (currentRev !== retirementImageCacheRev) {
+			retirementImageCache.clear();
+			retirementImageCacheRev = currentRev;
+		}
+		const cached = retirementImageCache.get(objectId);
+		if (cached !== undefined && cached.revision === currentRev) {
+			return { imageDigest: cached.image.imageDigest, controlBytes: cached.controlRec?.bytes ?? null };
+		}
+		const controlRec = readOpfsJournalRetirementControlRecord(db, objectId);
+		const img = captureOpfsJournalRetirementImage(db, objectId);
+		return { imageDigest: img.imageDigest, controlBytes: controlRec?.bytes ?? null };
+	};
+
+	const loadDurableSnapshotCached = (
+		db: SqliteSyncDb,
+		scope: LiveJournalScope,
+		header: SqlRow
+	): ReturnType<typeof loadDurableSnapshot> => {
+		if (session.inTransaction) {
+			return loadDurableSnapshot(db, scope, header);
+		}
+		const rev = session.ownerRevision("journal");
+		if (rev !== durableSnapshotCacheRev) {
+			durableSnapshotCache.clear();
+			durableSnapshotCacheBytes = 0;
+			durableSnapshotCacheRev = rev;
+		}
+		const key = JSON.stringify([scope.objectId, scope.epoch, scope.anchorDigest]);
+		const cached = durableSnapshotCache.get(key);
+		if (cached !== undefined) {
+			return cached;
+		}
+		const durable = loadDurableSnapshot(db, scope, header);
+		const entryBytes = estimateDurableSnapshotBytes(durable);
+		if (entryBytes !== undefined && entryBytes <= DURABLE_SNAPSHOT_CACHE_MAX_ENTRY_BYTES) {
+			if (
+				durableSnapshotCache.size >= 16 ||
+				durableSnapshotCacheBytes + entryBytes > DURABLE_SNAPSHOT_CACHE_MAX_BYTES
+			) {
+				durableSnapshotCache.clear();
+				durableSnapshotCacheBytes = 0;
+			}
+			durableSnapshotCache.set(key, durable);
+			durableSnapshotCacheBytes += entryBytes;
+		}
+		return durable;
+	};
+
 	const unavailable = (): Readonly<{ ok: false; kind: LiveJournalFailureKind }> | undefined => {
 		if (closed || session.closed) return Object.freeze({ ok: false as const, kind: "store-closed" as const });
 		if (poisoned) return Object.freeze({ ok: false as const, kind: "store-poisoned" as const });
@@ -580,6 +673,33 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		}>;
 		const scope = stored.scope;
 		const t = OPFS_ROOM_TABLES.journal;
+
+		// Read-first fast path: idempotent re-installs (e.g., predecessor scope validation during
+		// activateCreatorSuccessorLive) and fenced/conflicting scopes return without opening a write tx.
+		const precheck = await session.runRead((db): InstallLiveJournalGenesisResult | undefined => {
+			const controlRec = readOpfsJournalRetirementControlRecord(db, scope.objectId);
+			if (controlRec !== null && !journalRetirementAllows(controlRec.control, scope)) {
+				return Object.freeze({ ok: false, kind: "retirement-fenced" });
+			}
+			const existing = readScopeHeaderRow(db, scope);
+			if (existing === undefined) return undefined;
+			const same =
+				compareBytes(copyBlobOrNull(existing.exact_anchor_preimage)!, stored.exactCanonicalAnchorPreimageBytes) === 0 &&
+				compareBytes(copyBlobOrNull(existing.detached_anchor_signature)!, stored.detachedAnchorSignature) === 0 &&
+				String(existing.parameters_digest) === parametersDigest &&
+				compareBytes(
+					copyBlobOrNull(existing.exact_parameters_carrier)!,
+					stored.exactCanonicalParametersCarrierBytes
+				) === 0;
+			if (!same) return Object.freeze({ ok: false, kind: "genesis-conflict" });
+			return Object.freeze({
+				ok: true,
+				idempotent: true,
+				scope: Object.freeze({ ...scope }),
+				parametersDigest,
+			});
+		});
+		if (precheck !== undefined) return precheck;
 
 		return session.runWrite(["journal"], (db): InstallLiveJournalGenesisResult => {
 			const controlRec = readOpfsJournalRetirementControlRecord(db, scope.objectId);
@@ -648,16 +768,96 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		}
 		const t = OPFS_ROOM_TABLES.journal;
 
-		return session.runWrite(["journal"], (db): AppendAcceptedVertexResult => {
+		// Read-first fast path: idempotent replays (e.g., predecessor epoch validation during
+		// activateCreatorSuccessorLive) and read-detectable refusals avoid opening a write tx / fsync.
+		// Check duplicate index rows first so non-duplicate appends avoid scanning retirement images twice.
+		const precheck = await session.runRead((db): AppendAcceptedVertexResult | undefined => {
+			const byDigestRaw = db
+				.prepare(
+					`SELECT ${ENTRY_SELECT_COLS} FROM ${t.acceptedEntries} WHERE object_id = ? AND epoch = ? AND anchor_digest = ? AND vertex_digest = ?`
+				)
+				.get(candidate.scope.objectId, candidate.scope.epoch, candidate.scope.anchorDigest, candidate.vertexDigest);
+			const byRefRaw =
+				candidate.sourceKind === "local-issued"
+					? db
+							.prepare(
+								`SELECT ${ENTRY_SELECT_COLS} FROM ${t.acceptedEntries} WHERE object_id = ? AND epoch = ? AND anchor_digest = ? AND local_author = ? AND local_author_sequence = ?`
+							)
+							.get(
+								candidate.scope.objectId,
+								candidate.scope.epoch,
+								candidate.scope.anchorDigest,
+								candidate.author,
+								candidate.authorSequence
+							)
+					: undefined;
+			if (byDigestRaw === undefined && byRefRaw === undefined) {
+				return undefined;
+			}
 			const controlRec = readOpfsJournalRetirementControlRecord(db, candidate.scope.objectId);
+			let cachedDigest: string | undefined;
 			if (expectedNativeImage !== undefined) {
-				const img = captureOpfsJournalRetirementImage(db, candidate.scope.objectId);
+				const actual = readCachedJournalImageDigest(db, candidate.scope.objectId);
 				if (
-					img.imageDigest !== expectedNativeImage.imageDigest ||
+					actual.imageDigest !== expectedNativeImage.imageDigest ||
 					!sameControlBytes(controlRec?.bytes ?? null, expectedNativeImage.controlBytes)
 				) {
 					return Object.freeze({ ok: false, kind: "retirement-stale" });
 				}
+				cachedDigest = actual.imageDigest;
+			}
+			if (controlRec !== null && !journalRetirementAllows(controlRec.control, candidate.scope)) {
+				return Object.freeze({ ok: false, kind: "retirement-fenced" });
+			}
+			const header = readScopeHeaderRow(db, candidate.scope);
+			if (header === undefined) {
+				return Object.freeze({
+					ok: false,
+					kind: hasInstalledEpochScope(db, candidate.scope) ? "wrong-scope" : "not-installed",
+				});
+			}
+			const decision = decideLiveJournalDuplicate({
+				candidate,
+				digestRow: byDigestRaw === undefined ? null : toAcceptedRow(byDigestRaw),
+				referenceRow: byRefRaw === undefined ? null : toAcceptedRow(byRefRaw),
+			});
+			if (decision.action === "conflict") {
+				return Object.freeze({ ok: false, kind: "evidence-conflict" });
+			}
+			if (decision.action === "idempotent") {
+				const nativeImage =
+					expectedNativeImage === undefined
+						? undefined
+						: Object.freeze({
+								imageDigest: cachedDigest ?? readCachedJournalImageDigest(db, candidate.scope.objectId).imageDigest,
+								controlBytes: controlRec?.bytes ? new Uint8Array(controlRec.bytes) : null,
+							});
+				return Object.freeze({
+					ok: true,
+					scope: Object.freeze({ ...candidate.scope }),
+					journalSequence: decision.journalSequence,
+					vertexDigest: candidate.vertexDigest,
+					sourceKind: decision.sourceKind,
+					idempotent: true,
+					...(nativeImage === undefined ? {} : { nativeImage }),
+				});
+			}
+			return undefined;
+		});
+		if (precheck !== undefined) return precheck;
+
+		return session.runWrite(["journal"], (db): AppendAcceptedVertexResult => {
+			const controlRec = readOpfsJournalRetirementControlRecord(db, candidate.scope.objectId);
+			let preImageDigest: string | undefined;
+			if (expectedNativeImage !== undefined) {
+				const actual = readCachedJournalImageDigest(db, candidate.scope.objectId);
+				if (
+					actual.imageDigest !== expectedNativeImage.imageDigest ||
+					!sameControlBytes(controlRec?.bytes ?? null, expectedNativeImage.controlBytes)
+				) {
+					return Object.freeze({ ok: false, kind: "retirement-stale" });
+				}
+				preImageDigest = actual.imageDigest;
 			}
 			if (controlRec !== null && !journalRetirementAllows(controlRec.control, candidate.scope)) {
 				return Object.freeze({ ok: false, kind: "retirement-fenced" });
@@ -704,7 +904,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 					expectedNativeImage === undefined
 						? undefined
 						: Object.freeze({
-								imageDigest: captureOpfsJournalRetirementImage(db, candidate.scope.objectId).imageDigest,
+								imageDigest: preImageDigest ?? readCachedJournalImageDigest(db, candidate.scope.objectId).imageDigest,
 								controlBytes: controlRec?.bytes ? new Uint8Array(controlRec.bytes) : null,
 							});
 				return Object.freeze({
@@ -789,9 +989,9 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		const t = OPFS_ROOM_TABLES.journal;
 		const controlRec = readOpfsJournalRetirementControlRecord(db, input.scope.objectId);
 		if (input.expectedNativeImage !== undefined) {
-			const img = captureOpfsJournalRetirementImage(db, input.scope.objectId);
+			const actual = readCachedJournalImageDigest(db, input.scope.objectId);
 			if (
-				img.imageDigest !== input.expectedNativeImage.imageDigest ||
+				actual.imageDigest !== input.expectedNativeImage.imageDigest ||
 				!sameControlBytes(controlRec?.bytes ?? null, input.expectedNativeImage.controlBytes)
 			) {
 				return Object.freeze({ ok: false, kind: "retirement-stale" });
@@ -824,7 +1024,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		const seenDigests = new Set<string>();
 		const seenRefs = new Set<string>();
 		for (const row of input.rows) {
-			const refKey = `${row.author}\0${row.authorSequence}`;
+			const refKey = JSON.stringify([row.author, row.authorSequence]);
 			if (
 				seenDigests.has(row.vertexDigest) ||
 				seenRefs.has(refKey) ||
@@ -916,7 +1116,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 					? Object.freeze({ ok: false, kind: "wrong-scope" })
 					: Object.freeze({ ok: true, ready: false, kind: "not-installed" });
 			}
-			const durable = loadDurableSnapshot(db, scope, header);
+			const durable = loadDurableSnapshotCached(db, scope, header);
 			const derived = deriveLiveJournalSnapshotReadiness({ durable, validation: snapshotValidation } as never);
 			if (!derived.ok) {
 				poisoned = true;
@@ -1063,7 +1263,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 					kind: hasInstalledEpochScope(db, page.scope) ? "wrong-scope" : "not-installed",
 				});
 			}
-			const durable = loadDurableSnapshot(db, page.scope, header);
+			const durable = loadDurableSnapshotCached(db, page.scope, header);
 			const derived = deriveLiveJournalSnapshot({
 				durable,
 				validation: snapshotValidation,
@@ -1075,7 +1275,17 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				return Object.freeze({ ok: false, kind: derived.kind });
 			}
 			const rows = derived.rows.filter((r) => r.journalSequence > page.afterSequence);
-			const selected = Object.freeze(rows.slice(0, page.limit));
+			const selected = Object.freeze(
+				rows.slice(0, page.limit).map((r) =>
+					r.sourceKind === "received"
+						? Object.freeze({
+								...r,
+								exactCanonicalPreimageBytes: new Uint8Array(r.exactCanonicalPreimageBytes),
+								detachedSignature: new Uint8Array(r.detachedSignature),
+							})
+						: r
+				)
+			);
 			const nextSequence =
 				selected.length < rows.length ? (selected[selected.length - 1]?.journalSequence ?? null) : null;
 			return Object.freeze({
@@ -1132,6 +1342,33 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			return Object.freeze({ ok: false, kind: "malformed-input" });
 		}
 		const t = OPFS_ROOM_TABLES.journal;
+		// Read-first fast path: idempotent closed-membership recording skips BEGIN IMMEDIATE / fsync.
+		const precheck = await session.runRead((db) => {
+			const controlRec = readOpfsJournalRetirementControlRecord(db, input.scope.objectId);
+			const img = captureOpfsJournalRetirementImage(db, input.scope.objectId);
+			if (
+				img.imageDigest !== input.expectedNativeImage.imageDigest ||
+				!sameControlBytes(controlRec?.bytes ?? null, input.expectedNativeImage.controlBytes)
+			) {
+				return Object.freeze({ ok: false as const, kind: "retirement-stale" as const });
+			}
+			const header = readScopeHeaderRow(db, input.scope);
+			if (header === undefined) return Object.freeze({ ok: false as const, kind: "not-installed" as const });
+			const existing = copyBlobOrNull(header.closed_membership_bytes);
+			if (existing !== null && compareBytes(existing, input.exactCanonicalMembershipBytes) === 0) {
+				return Object.freeze({
+					ok: true as const,
+					value: Object.freeze({
+						idempotent: true,
+						imageDigest: img.imageDigest,
+						controlBytes: controlRec?.bytes ? new Uint8Array(controlRec.bytes) : null,
+					}),
+				});
+			}
+			return undefined;
+		});
+		if (precheck !== undefined) return precheck;
+
 		return session.runWrite(["journal"], (db) => {
 			const controlRec = readOpfsJournalRetirementControlRecord(db, input.scope.objectId);
 			const img = captureOpfsJournalRetirementImage(db, input.scope.objectId);
@@ -1183,16 +1420,6 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		});
 	};
 
-	const retirementImageCache = new Map<
-		string,
-		Readonly<{
-			revision: number;
-			controlRec: ReturnType<typeof readOpfsJournalRetirementControlRecord>;
-			image: ReturnType<typeof captureOpfsJournalRetirementImage>;
-			frames: readonly Uint8Array[];
-		}>
-	>();
-
 	const enrolledRetirementObservations = new WeakMap<
 		LiveJournalRetirementImageObservation,
 		Readonly<{ objectId: string; revision: number }>
@@ -1210,6 +1437,10 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			return Object.freeze({ ok: false, kind: "malformed-input" });
 		}
 		const currentRev = session.ownerRevision("journal");
+		if (currentRev !== retirementImageCacheRev) {
+			retirementImageCache.clear();
+			retirementImageCacheRev = currentRev;
+		}
 		let entry = retirementImageCache.get(objectId);
 		if (entry === undefined || entry.revision !== currentRev) {
 			entry = session.runReadSync((db) => {
@@ -1297,31 +1528,42 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			return Object.freeze({ ok: false, kind: "malformed-input" });
 		}
 		const t = OPFS_ROOM_TABLES.journal;
+		const runRead = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
+			tx !== undefined ? tx.runRead(fn) : session.runRead(fn);
 		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
 			tx !== undefined ? tx.runWrite(["journal"], fn) : session.runWrite(["journal"], fn);
-		const loaded = await runWrite((db) => {
-			let rec = readOpfsJournalRetirementControlRecord(db, objectId);
-			if (rec === null) {
-				const born = captureJournalRetirementControl({
-					kind: "v3-live-journal-retirement-control-1",
-					objectId,
-					incarnation: randomHex(32),
-					revision: 0,
-					sequence: 0,
-					active: null,
-					completed: null,
-				});
-				const bytes = encodeJournalRetirementControl(born);
-				db.prepare(`INSERT INTO ${t.retirementControls} (object_id, record, plan_record) VALUES (?, ?, NULL)`).run(
-					objectId,
-					bytes
-				);
-				rec = Object.freeze({ control: born, bytes, planBytes: null });
-			}
+		const existingLoaded = await runRead((db) => {
+			const rec = readOpfsJournalRetirementControlRecord(db, objectId);
+			if (rec === null) return undefined;
 			const frames: Uint8Array[] = [];
 			const image = captureOpfsJournalRetirementImage(db, objectId, frames);
 			return Object.freeze({ control: rec.control, bytes: rec.bytes, image, frames });
 		});
+		const loaded =
+			existingLoaded ??
+			(await runWrite((db) => {
+				let rec = readOpfsJournalRetirementControlRecord(db, objectId);
+				if (rec === null) {
+					const born = captureJournalRetirementControl({
+						kind: "v3-live-journal-retirement-control-1",
+						objectId,
+						incarnation: randomHex(32),
+						revision: 0,
+						sequence: 0,
+						active: null,
+						completed: null,
+					});
+					const bytes = encodeJournalRetirementControl(born);
+					db.prepare(`INSERT INTO ${t.retirementControls} (object_id, record, plan_record) VALUES (?, ?, NULL)`).run(
+						objectId,
+						bytes
+					);
+					rec = Object.freeze({ control: born, bytes, planBytes: null });
+				}
+				const frames: Uint8Array[] = [];
+				const image = captureOpfsJournalRetirementImage(db, objectId, frames);
+				return Object.freeze({ control: rec.control, bytes: rec.bytes, image, frames });
+			}));
 		const pinnedEpoch = tx?.captureTxEpoch();
 
 		let currentControlBytes = loaded.bytes;
@@ -1409,6 +1651,8 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			closed = true;
 			await readReservations.releaseAll();
 			retirementImageCache.clear();
+			durableSnapshotCache.clear();
+			durableSnapshotCacheBytes = 0;
 			session.releaseRef();
 		},
 	});
@@ -1428,7 +1672,22 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		originalAppendAcceptedLocalBatch: storeObj.appendAcceptedLocalBatch,
 		isClosed: () => closed,
 		appendInTx: (db, input) => {
-			const res = appendLocalBatchInTx(db, input);
+			const blocked = unavailable();
+			if (blocked !== undefined) throw new Error(`LIVE_JOURNAL_APPEND_FAILED:${blocked.kind}`);
+			const captured = captureLocalBatchJournalAppendInput({
+				scope: input.scope,
+				rows: input.rows,
+				...(input.expectedNativeImage === undefined ? {} : { expectedNativeImage: input.expectedNativeImage }),
+			});
+			if (!captured.ok) throw new Error(`LIVE_JOURNAL_APPEND_FAILED:${captured.kind}`);
+			const res = appendLocalBatchInTx(db, {
+				scope: captured.value.scope,
+				rows: captured.value.rows,
+				...(captured.value.expectedNativeImage === undefined
+					? {}
+					: { expectedNativeImage: captured.value.expectedNativeImage }),
+				...(input.includeNativeImage === true ? { includeNativeImage: true } : {}),
+			});
 			if (!res.ok) throw new Error(`LIVE_JOURNAL_APPEND_FAILED:${res.kind}`);
 			return Object.freeze({
 				journalRows: res.journalRows,

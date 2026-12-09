@@ -120,6 +120,7 @@ function makeLatchedAcl(objectId: string, epoch: number, writerCount: number): L
 function createMockOpfsSahpoolEngine(rootDir: string) {
 	const heldLocks = new Set<string>();
 	const existingDirs = new Set<string>();
+	let commitCount = 0;
 
 	const wrapDb = (databaseName: string, directory: string, raw: DatabaseSync): SqliteSyncDb => {
 		let closed = false;
@@ -151,6 +152,7 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 			},
 			exec(sql: string) {
 				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
+				if (/^\s*COMMIT\b/iu.test(sql)) commitCount += 1;
 				raw.exec(sql);
 			},
 			prepare(sql: string) {
@@ -203,6 +205,12 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 
 	return {
 		heldLocks,
+		get commitCount() {
+			return commitCount;
+		},
+		resetCommitCount() {
+			commitCount = 0;
+		},
 		existingDirs,
 		filePathFor(databaseName: string): string {
 			const id = opfsRoomIdentity(databaseName);
@@ -1137,6 +1145,105 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				).rejects.toThrow(/never been issued/i);
 			} finally {
 				await issuanceStore.close();
+			}
+
+			// 5. Track 14a regression: state='poisoned' conflict during smallSnapshotBatch
+			// persists durably even after smallBatch.abort(), while clean transfer.receiveBytes
+			// batches all chunk writes + complete() into 1 strict COMMIT and repeat retainForRecovery is 0 COMMITs!
+			const snapStore = await createOpfsBrowserRoomSnapshotQuarantineStore({ databaseName });
+			const miSession = await acquireOpfsRoomSession(databaseName);
+			try {
+				const acl = makeLatchedAcl("room:poison-w4", 1, 2);
+				const payload = encodeCanonical({ epoch: 1, room: "poison-w4" });
+				const tx = encodeSnapshotTransfer({
+					aclDigest: Buffer.from(hashDomain("ts-drp/latched-acl/v3", encodeCanonical(acl))).toString("hex"),
+					anchor: detHex32("poison-w4-anchor"),
+					epoch: 1,
+					exactCanonicalPayloadBytes: payload,
+					objectId: "room:poison-w4",
+					profile: SNAPSHOT_PROFILE,
+					schemaVersion: 1,
+					stateDigest: Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical({ ok: true }))).toString("hex"),
+				});
+				const fix = makeQuarantineFixtureFromTransfer("room:poison-w4", 1, detHex32("poison-w4-anchor"), tx);
+				// Seed chunk 0 cleanly, then open a second handle under an armed member-install batch and inject conflicting bytes.
+				const seedScope = await snapStore.openScope(fix.declaration);
+				const seedPort = seedScope.verificationQuarantine.open(new AbortController().signal);
+				await seedPort.write(fix.declaration.chunks[0]!, fix.chunks[0]!);
+				await seedPort.discard();
+				await seedScope.release();
+
+				const conflictScope = await snapStore.openScope(fix.declaration);
+				const smallBatch = Reflect.get(
+					conflictScope as object,
+					Symbol.for("ts-drp.storage-browser.smallSnapshotBatch")
+				) as { begin(): boolean; abort(): Promise<void> };
+				expect(smallBatch.begin()).toBe(true);
+				const conflictPort = conflictScope.verificationQuarantine.open(new AbortController().signal);
+				const tampered = new Uint8Array(fix.chunks[0]!);
+				tampered[0] ^= 0x55;
+				await conflictPort.write(fix.declaration.chunks[0]!, tampered);
+				await smallBatch.abort();
+				await conflictPort.discard();
+				expect((await conflictScope.status()).kind).toBe("poisoned");
+				await conflictScope.release();
+
+				// Clean receive: openScope (1 COMMIT) + transfer.receiveBytes via smallSnapshotBatch (1 COMMIT)
+				// + retainForRecovery (1 COMMIT), and idempotent repeat retainForRecovery performs 0 COMMITs!
+				const cleanAcl = makeLatchedAcl("room:clean-w4", 2, 2);
+				const cleanPayload = encodeCanonical({ epoch: 2, room: "clean-w4" });
+				const cleanTx = encodeSnapshotTransfer({
+					aclDigest: Buffer.from(hashDomain("ts-drp/latched-acl/v3", encodeCanonical(cleanAcl))).toString("hex"),
+					anchor: detHex32("clean-w4-anchor"),
+					epoch: 2,
+					exactCanonicalPayloadBytes: cleanPayload,
+					objectId: "room:clean-w4",
+					profile: SNAPSHOT_PROFILE,
+					schemaVersion: 1,
+					stateDigest: Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical({ ok: true }))).toString("hex"),
+				});
+				const cleanFix = makeQuarantineFixtureFromTransfer("room:clean-w4", 2, detHex32("clean-w4-anchor"), cleanTx);
+				mockOpfs.resetCommitCount();
+				const cleanScope = await snapStore.openScope(cleanFix.declaration);
+				expect(mockOpfs.commitCount).toBe(1);
+				const cleanTransfer = createV3SnapshotTransferOwner({
+					transport: new ScriptedSnapshotChunkPort(cleanFix, new Map([["peer:w4", "honest"]])),
+				});
+				try {
+					mockOpfs.resetCommitCount();
+					await cleanTransfer.receiveBytes({
+						acceptedSchemaVersions: [1],
+						authorization: snapshotPeerAuthorization(["peer:w4"]),
+						descriptors: cleanFix.declaration.chunks,
+						exactCanonicalManifestBytes: cleanFix.declaration.exactCanonicalManifestBytes,
+						expectedManifestDigest: cleanFix.manifestDigest,
+						peers: ["peer:w4"],
+						quarantine: cleanScope,
+					});
+					// smallSnapshotBatch coalesces all chunk writes + complete() into ONE strict COMMIT!
+					expect(mockOpfs.commitCount).toBe(1);
+				} finally {
+					await cleanTransfer.close();
+				}
+				const cert = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]);
+				mockOpfs.resetCommitCount();
+				await cleanScope.retainForRecovery({ exactReceivedCertificateBytes: cert });
+				expect(mockOpfs.commitCount).toBe(1);
+				// Idempotent repeat retainForRecovery performs 0 COMMITs!
+				mockOpfs.resetCommitCount();
+				await cleanScope.retainForRecovery({ exactReceivedCertificateBytes: cert });
+				expect(mockOpfs.commitCount).toBe(0);
+				const lookedUp = await snapStore.lookupReceivedRecoveryCertificate({
+					objectId: "room:clean-w4",
+					epoch: 2,
+					anchor: detHex32("clean-w4-anchor"),
+				});
+				expect(lookedUp).not.toBeNull();
+				expect(compareBytes(lookedUp!.exactReceivedCertificateBytes, cert)).toBe(0);
+				await cleanScope.release();
+			} finally {
+				await snapStore.close();
+				miSession.releaseRef();
 			}
 		} finally {
 			await Promise.all([aheStore.close(), voteStore.close()]);
