@@ -1502,6 +1502,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		scope: DurableIssueScope,
 		canPopulate = false
 	): SettlementPlan | null => {
+		if (session.inTransaction) {
+			return readSettlementPlanInTx(db, scope);
+		}
 		const rev = session.ownerRevision("issuance");
 		if (rev !== settlementPlanCacheRev) {
 			settlementPlanCache.clear();
@@ -1513,7 +1516,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			return cached.plan;
 		}
 		const plan = readSettlementPlanInTx(db, scope);
-		if (canPopulate && !session.inTransaction) {
+		if (canPopulate) {
 			if (settlementPlanCache.size >= 256) {
 				settlementPlanCache.clear();
 			}

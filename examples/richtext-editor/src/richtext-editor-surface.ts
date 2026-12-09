@@ -488,7 +488,7 @@ export function createRichTextSurface(options: RichTextSurfaceOptions): RichText
 	};
 
 	const handleKeyDown = (event: KeyboardEvent): void => {
-		if (event.key === "Enter") {
+		if (event.key === "Enter" && !event.isComposing) {
 			event.preventDefault();
 			const sel = readDomSelection();
 			const step: ProseMirrorStepLike = Object.freeze({

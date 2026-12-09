@@ -675,6 +675,8 @@ export function createRichTextRoom(
 			delivery = undefined;
 			await opened?.close().catch(() => undefined);
 			await headToClose?.close().catch(() => undefined);
+			await ownedHead?.close().catch(() => undefined);
+			ownedHead = undefined;
 			room = undefined;
 			resetState();
 			throw error;
