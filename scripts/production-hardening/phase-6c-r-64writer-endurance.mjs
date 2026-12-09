@@ -181,6 +181,9 @@ export function evaluateR10Report(report) {
 
 	if (!R10_SUPPORTED_WRITERS.includes(writers)) throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
 	const zoneCount = writers / R10_WRITERS;
+	if (zoneCount > 1 && report.mode === "single") {
+		throw new TypeError(`R10_SINGLE_MODE_WRITERS_UNSUPPORTED:${String(writers)}`);
+	}
 	const singleZoneTopology = report.mode === "single" ? "single-room-single-process" : "single-room-sharded";
 	const topology = report.topology ?? (zoneCount === 1 ? singleZoneTopology : "multi-zone-sharded");
 	if (zoneCount > 1 && topology !== "multi-zone-sharded") {
@@ -189,9 +192,18 @@ export function evaluateR10Report(report) {
 	if (zoneCount === 1 && topology === "multi-zone-sharded") {
 		throw new TypeError(`R10_TOPOLOGY_WRITER_MISMATCH:${String(topology)}:zones=1`);
 	}
-	const proofScope =
-		report.proofScope ??
-		(zoneCount === 1 ? "single-room-live-v3" : "per-zone-64w-live-v3-plus-global-wave3-carriers");
+	if (zoneCount === 1 && report.mode === "single" && topology !== "single-room-single-process") {
+		throw new TypeError(`R10_TOPOLOGY_MODE_MISMATCH:${String(topology)}:mode=single`);
+	}
+	if (zoneCount === 1 && report.mode === "sharded" && topology !== "single-room-sharded") {
+		throw new TypeError(`R10_TOPOLOGY_MODE_MISMATCH:${String(topology)}:mode=sharded`);
+	}
+	const expectedProofScope =
+		zoneCount === 1 ? "single-room-live-v3" : "per-zone-64w-live-v3-plus-global-wave3-carriers";
+	const proofScope = report.proofScope ?? expectedProofScope;
+	if (proofScope !== expectedProofScope) {
+		throw new TypeError(`R10_PROOF_SCOPE_MISMATCH:${String(proofScope)}!=${expectedProofScope}`);
+	}
 	const minOfflineCohortSize = R10_OFFLINE_COHORT_SIZE * zoneCount;
 	const maxOfflineCohortSize = (R10_WRITERS - 1) * zoneCount;
 	const minDisplacedPerEpoch = R10_DISPLACED_PER_EPOCH * zoneCount;
@@ -1957,6 +1969,9 @@ export async function runR10Sharded(options = {}) {
 		sharded: Object.freeze({
 			aggregateHeapPeakBytes,
 			aggregateHeapSlope,
+			// Zones advance epochs asynchronously; aggregateMemory fields sum epoch-indexed zone samples
+			// rather than wall-clock-synchronized concurrent snapshots.
+			aggregateMemorySampling: "epoch-indexed-sum-across-async-zones",
 			aggregateOwnedPeakBytes,
 			aggregateOwnedSlope,
 			aggregateRssPeakBytes,

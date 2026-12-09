@@ -843,8 +843,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			await engine.drain(3_000);
 			const elapsedMs = performance.now() - t0;
 
-			// Also verify cross-room contextTag mismatch detection still rejects cleanly.
-			const roomBTag = computeEphemeralContextTag({ ...authorities.get("peer-w")!, objectId: "room:other-room" });
+			// Capture steady-stream stats before testing explicit cross-room contextTag mismatch rejection.
 			const cStats = chCreator.stats();
 			const wStats = chWriter.stats();
 			const wan = engine.telemetry();
@@ -852,12 +851,49 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			const wDelivered = deliveredByPeer.get("peer-w")!.filter((f) => f.sender === "peer-c").length;
 
 			const honestCreatorAuthMismatches = cStats.authorityMismatch - cStats.unauthorized;
-			expect(roomBTag.byteLength).toBe(32);
 			expect(sequenceRegressions).toBe(0);
 			expect(honestCreatorAuthMismatches).toBe(0);
 			expect(wStats.authorityMismatch).toBe(0);
 			expect(cStats.unauthorized).toBeGreaterThanOrEqual(1);
 			expect(cStats.stale + wStats.stale).toBeGreaterThan(0);
+
+			// Explicitly verify cross-room contextTag mismatch rejection on the live receiver.
+			const roomATag = computeEphemeralContextTag(authorities.get("peer-w")!);
+			const roomBTag = computeEphemeralContextTag({ ...authorities.get("peer-w")!, objectId: "room:other-room" });
+			expect(roomBTag.byteLength).toBe(32);
+			expect(hex(roomBTag)).not.toBe(hex(roomATag));
+			let capturedOtherRoomFrame: Uint8Array | undefined;
+			const chOtherRoom = createEphemeralChannel(
+				{
+					authorForPeer: (p: string) => roster.get(p),
+					authorizedPeers: () => ["peer-w"],
+					currentAuthority: () => ({ ...authorities.get("peer-c")!, objectId: "room:other-room" }),
+					isAuthorized: () => true,
+					isCurrentWriter: () => true,
+					localPeerId: "peer-c",
+					maxEnvelopeBytes: () => 1_200,
+					onMessage: () => () => undefined,
+					onPeerDisconnect: () => () => undefined,
+					send: (input: { bytes: Uint8Array }) => {
+						capturedOtherRoomFrame = Uint8Array.from(input.bytes);
+						return Promise.resolve(true);
+					},
+				} as Parameters<typeof createEphemeralChannel>[0],
+				{
+					maxMessageBytes: 512,
+					maxSequencedKeys: 8,
+					maxSequencedSenders: 8,
+					wireVersion: 4,
+				}
+			);
+			closers.push(() => chOtherRoom.close());
+			await chOtherRoom.publish({ class: "unreliable-sequenced", key: "pose", payload: new Uint8Array(32) });
+			expect(capturedOtherRoomFrame).toBeDefined();
+			bus.send("peer-c", "peer-w", capturedOtherRoomFrame!, { bypassLoss: true });
+			await engine.drain(2_000);
+			// Cross-room frame with valid sender but wrong room contextTag must be rejected as authorityMismatch!
+			expect(chWriter.stats().authorityMismatch).toBeGreaterThanOrEqual(1);
+			expect(deliveredByPeer.get("peer-w")!.filter((f) => f.sender === "peer-c").length).toBe(wDelivered);
 			expect(steadyV4Bytes).toBe(73);
 			expect(rolloverV4Bytes).toBe(105);
 			expect(wan.droppedLoss).toBeGreaterThan(0);
