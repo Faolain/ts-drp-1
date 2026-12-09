@@ -171,6 +171,15 @@ export function evaluateR10Report(report) {
 	} = report;
 
 	if (!R10_SUPPORTED_WRITERS.includes(writers)) throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
+	const zoneCount = writers / R10_WRITERS;
+	const minOfflineCohortSize = R10_OFFLINE_COHORT_SIZE * zoneCount;
+	const minDisplacedPerEpoch = R10_DISPLACED_PER_EPOCH * zoneCount;
+	if (!Number.isSafeInteger(offlineCohortSize) || offlineCohortSize < minOfflineCohortSize) {
+		throw new TypeError(`R10_OFFLINE_COHORT_SIZE_INVALID:${String(offlineCohortSize)}<${String(minOfflineCohortSize)}`);
+	}
+	if (!Number.isSafeInteger(displacedPerEpoch) || displacedPerEpoch < minDisplacedPerEpoch) {
+		throw new TypeError(`R10_DISPLACED_PER_EPOCH_INVALID:${String(displacedPerEpoch)}<${String(minDisplacedPerEpoch)}`);
+	}
 	if (!Number.isSafeInteger(targetEpochs) || targetEpochs < 4) {
 		throw new TypeError(`R10_TARGET_EPOCHS_INVALID:${String(targetEpochs)}`);
 	}
@@ -519,6 +528,9 @@ function parseConfig() {
 	}
 	if (!R10_MODES.includes(mode)) {
 		throw new TypeError(`R10_MODE_INVALID:${String(mode)}`);
+	}
+	if (mode === "single" && writers !== R10_WRITERS) {
+		throw new TypeError(`R10_SINGLE_MODE_WRITERS_UNSUPPORTED:${String(writers)}`);
 	}
 	if (!Number.isSafeInteger(writerShards) || writerShards < zoneCount || writerShards > writers - zoneCount) {
 		throw new TypeError(`R10_WRITER_SHARDS_INVALID:${String(writerShards)}`);
@@ -1354,7 +1366,7 @@ const members = Array.from({ length: writers }, (_, globalIndex) => {
 	});
 }).sort((left, right) => (left.author < right.author ? -1 : 1));
 const aclObj = Object.freeze({
-	epoch: targetEpochs + 1,
+	epoch: 1,
 	kind: "drp-v3-latched-acl",
 	members: Object.freeze(members),
 	objectId,
@@ -1366,67 +1378,84 @@ const aclV4 = encodeBinaryAclV4(aclObj);
 const decodedAclV4 = decodeBinaryAclV4(aclV4);
 if (!decodedAclV4.ok) throw new TypeError(\`R10_GLOBAL_ACL_V4_DECODE_FAILED:\${decodedAclV4.reason}\`);
 const sortedAuthors = members.map((member) => member.author);
-const frontiers = sortedAuthors.map((author) => [author, targetEpochs, targetEpochs + 1]);
-const frontiersV3Bytes = encodeCanonical(frontiers).byteLength;
-const frontiersV4Bytes = encodeCompactFrontiers({ acl: decodedAclV4.acl, frontiers }).byteLength;
-const anchor = createHash("sha256").update(\`r10-global-anchor:\${writers}:\${targetEpochs}\`).digest("hex");
 const blueprintDigest = createHash("sha256").update("r10-global-grid-blueprint").digest("hex");
-const world = {
-	blocks: Array.from({ length: writers }, (_, idx) => ({
-		id: \`writer-\${String(idx).padStart(2, "0")}\`,
-		kind: "stone",
-		x: targetEpochs,
-		y: idx,
-	})),
-};
-const v1SnapshotBytes = encodeCanonical({
-	acl: aclObj,
-	anchor,
-	application: world,
-	archiveIndexRoot: anchor,
-	blueprintDigest,
-	epoch: targetEpochs,
-	kind: "drp-snapshot-payload",
-	objectId,
-	protocolMajor: 3,
-	schemaVersion: 1,
-}).byteLength;
-const v2Snapshot = encodeColumnarSnapshotV2({
-	acl: aclObj,
-	anchor,
-	application: world,
-	archiveIndexRoot: anchor,
-	blueprintDigest,
-	epoch: targetEpochs,
-	frontiers,
-	objectId,
-});
-const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
-	expectedAclDigest: v2Snapshot.aclDigest,
-	expectedPayloadDigest: v2Snapshot.payloadDigest,
-	maxDecompressedBytes: 16 * 1024 * 1024,
-});
-if (!v2Decoded.ok) throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_DECODE_FAILED:\${v2Decoded.reason}\`);
-const svV2 = buildAuthorSequenceVector({
-	authors: sortedAuthors,
-	epochAnchorDigest: anchor,
-	heldSequencesByAuthor: new Map(
-		sortedAuthors.map((author) => [author, Array.from({ length: targetEpochs + 1 }, (_, s) => s + 1)])
-	),
-	kind: "ask",
-});
-const svV2FrameBytes = encodeAuthorSequenceVector(svV2).byteLength;
+let frontiersV3Bytes = 0;
+let frontiersV4Bytes = 0;
+let lastSnapshotV1Bytes = 0;
+let lastSnapshotV2Bytes = 0;
+let totalSnapshotV1Bytes = 0;
+let totalSnapshotV2Bytes = 0;
+let verifiedColumnarEpochs = 0;
+let lastSvV2FrameBytes = 0;
+for (let ep = 0; ep <= targetEpochs; ep += 1) {
+	const epAcl = Object.freeze({ ...aclObj, epoch: ep + 1 });
+	const frontiers = sortedAuthors.map((author) => [author, ep, ep + 1]);
+	frontiersV3Bytes = encodeCanonical(frontiers).byteLength;
+	frontiersV4Bytes = encodeCompactFrontiers({ acl: decodedAclV4.acl, frontiers }).byteLength;
+	const anchor = createHash("sha256").update(\`r10-global-anchor:\${writers}:\${ep}\`).digest("hex");
+	const world = {
+		blocks: Array.from({ length: writers }, (_, idx) => ({
+			id: \`writer-\${String(idx).padStart(2, "0")}\`,
+			kind: "stone",
+			x: ep,
+			y: idx,
+		})),
+	};
+	const v1Bytes = encodeCanonical({
+		acl: epAcl,
+		anchor,
+		application: world,
+		archiveIndexRoot: anchor,
+		blueprintDigest,
+		epoch: ep,
+		kind: "drp-snapshot-payload",
+		objectId,
+		protocolMajor: 3,
+		schemaVersion: 1,
+	}).byteLength;
+	const v2Snapshot = encodeColumnarSnapshotV2({
+		acl: epAcl,
+		anchor,
+		application: world,
+		archiveIndexRoot: anchor,
+		blueprintDigest,
+		epoch: ep,
+		frontiers,
+		objectId,
+	});
+	const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
+		expectedAclDigest: v2Snapshot.aclDigest,
+		expectedPayloadDigest: v2Snapshot.payloadDigest,
+		maxDecompressedBytes: 16 * 1024 * 1024,
+	});
+	if (!v2Decoded.ok) throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_DECODE_FAILED:epoch=\${ep}:\${v2Decoded.reason}\`);
+	lastSnapshotV1Bytes = v1Bytes;
+	lastSnapshotV2Bytes = v2Snapshot.compressedBytes.byteLength;
+	totalSnapshotV1Bytes += v1Bytes;
+	totalSnapshotV2Bytes += v2Snapshot.compressedBytes.byteLength;
+	verifiedColumnarEpochs += 1;
+	// Contiguous sequences start at 0 (matches buildAuthorSequenceVector zero-based coverage semantics).
+	const svV2 = buildAuthorSequenceVector({
+		authors: sortedAuthors,
+		epochAnchorDigest: anchor,
+		heldSequencesByAuthor: new Map(
+			sortedAuthors.map((author) => [author, Array.from({ length: ep + 1 }, (_, s) => s)])
+		),
+		kind: "ask",
+	});
+	lastSvV2FrameBytes = encodeAuthorSequenceVector(svV2).byteLength;
+}
 process.stdout.write(JSON.stringify({
 	aclV3Bytes,
 	aclV4Bytes: aclV4.byteLength,
 	frontiersV3Bytes,
 	frontiersV4Bytes,
-	lastSnapshotV1Bytes: v1SnapshotBytes,
-	lastSnapshotV2Bytes: v2Snapshot.compressedBytes.byteLength,
-	lastSvV2FrameBytes: svV2FrameBytes,
-	totalSnapshotV1Bytes: v1SnapshotBytes * (targetEpochs + 1),
-	totalSnapshotV2Bytes: v2Snapshot.compressedBytes.byteLength * (targetEpochs + 1),
-	verifiedColumnarEpochs: targetEpochs + 1,
+	lastSnapshotV1Bytes,
+	lastSnapshotV2Bytes,
+	lastSvV2FrameBytes,
+	totalSnapshotV1Bytes,
+	totalSnapshotV2Bytes,
+	verifiedColumnarEpochs,
 }));
 `;
 	const child = spawn(process.execPath, [importHook, "--input-type=module", "-e", probeScript], {
@@ -1478,6 +1507,12 @@ export async function runR10Sharded(options = {}) {
 	const relayHost = options.relayHost ?? process.env.R10_RELAY_HOST ?? "127.0.0.1";
 	const relayPort = options.relayPort ?? Number(process.env.R10_RELAY_PORT ?? 0);
 	const remoteHosts = options.remoteHosts ?? [];
+	if (!Number.isSafeInteger(offlineCohortSize) || offlineCohortSize < R10_OFFLINE_COHORT_SIZE) {
+		throw new TypeError(`R10_OFFLINE_COHORT_SIZE_INVALID:${String(offlineCohortSize)}`);
+	}
+	if (!Number.isSafeInteger(displacedPerEpoch) || displacedPerEpoch < R10_DISPLACED_PER_EPOCH) {
+		throw new TypeError(`R10_DISPLACED_PER_EPOCH_INVALID:${String(displacedPerEpoch)}`);
+	}
 	if (!R10_STORAGE_LAYOUTS.includes(storageLayout)) {
 		throw new TypeError(`R10_STORAGE_LAYOUT_INVALID:${String(storageLayout)}`);
 	}
@@ -1485,7 +1520,7 @@ export async function runR10Sharded(options = {}) {
 		throw new TypeError(`R10_WRITER_SHARDS_INVALID:${String(writerShards)}`);
 	}
 	if (zoneCount === 1) {
-		return runR10ShardedCoordinator({
+		const singleZone = await runR10ShardedCoordinator({
 			evaluateR10Report,
 			expectedWorkspaceImports,
 			identityOffset: 0,
@@ -1505,18 +1540,30 @@ export async function runR10Sharded(options = {}) {
 			verbose: Boolean(options.verbose),
 			writerShards,
 		});
+		return Object.freeze({
+			...singleZone,
+			proofScope: "single-room-live-v3",
+			topology: "single-room-sharded",
+			zoneCount: 1,
+		});
 	}
 
 	// Multi-zone sharded scaling for 128 (2 x 64w) and 256 (4 x 64w) concurrent live Ed25519 writers:
 	// launches `zoneCount` real independent 64-writer sharded rooms concurrently across OS processes
 	// (each with its own dedicated Creator process, native SQLite room-database, loopback TCP relay,
 	// rotating offline cohort, displaced rebases, and isolated --expose-gc memory & 1.25 MiB proof gate).
+	// Explicitly classified as `topology: "multi-zone-sharded"` with per-zone live v3 proof budgets
+	// paired with per-epoch global 128w/256w Binary ACL v4 + Compact Frontiers + Columnar v2 + SV v2
+	// carrier verification (`proofScope: "per-zone-64w-live-v3-plus-global-wave3-carriers"`).
 	const startedAt = performance.now();
+	const parentCpuStart = process.cpuUsage();
 	const baseShardsPerZone = Math.floor(writerShards / zoneCount);
 	const extraShards = writerShards % zoneCount;
-	const zoneReports = await Promise.all(
+	const abortController = new AbortController();
+	const settledZones = await Promise.allSettled(
 		Array.from({ length: zoneCount }, (_, zoneIndex) =>
 			runR10ShardedCoordinator({
+				abortSignal: abortController.signal,
 				evaluateR10Report,
 				expectedWorkspaceImports,
 				identityOffset: zoneIndex * R10_WRITERS,
@@ -1535,10 +1582,20 @@ export async function runR10Sharded(options = {}) {
 				targetEpochs: epochs,
 				verbose: Boolean(options.verbose),
 				writerShards: baseShardsPerZone + (zoneIndex < extraShards ? 1 : 0),
+			}).catch((error) => {
+				abortController.abort();
+				throw error;
 			})
 		)
 	);
+	const firstFailure = settledZones.find((entry) => entry.status === "rejected");
+	if (firstFailure !== undefined) {
+		throw firstFailure.reason;
+	}
+	const zoneReports = settledZones.map((entry) => entry.value);
 	const elapsedMs = Math.round(performance.now() - startedAt);
+	const parentCpu = process.cpuUsage(parentCpuStart);
+	const parentCpuSeconds = (parentCpu.user + parentCpu.system) / 1e6;
 	const globalCarriers = await measureGlobalWave3Carriers(writers, epochs);
 
 	const epochRecords = Array.from({ length: epochs + 1 }, (_, epoch) => {
@@ -1595,7 +1652,8 @@ export async function runR10Sharded(options = {}) {
 	const spawnedCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.spawnedCount, 0);
 	const cleanExitCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.cleanExitCount, 0);
 	const orphanCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.orphanCount, 0);
-	const totalCpuSeconds = zoneReports.reduce((acc, report) => acc + report.sharded.cpu.totalCpuSeconds, 0);
+	const childCpuSeconds = zoneReports.reduce((acc, report) => acc + report.sharded.cpu.childCpuSeconds, 0);
+	const totalCpuSeconds = parentCpuSeconds + childCpuSeconds;
 	const wireStats = Object.freeze({
 		snapBytes: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.snapBytes, 0),
 		snapFrames: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.snapFrames, 0),
@@ -1680,6 +1738,8 @@ export async function runR10Sharded(options = {}) {
 				spawnedCount,
 			}),
 			cpu: Object.freeze({
+				childCpuSeconds,
+				coordinatorCpuSeconds: parentCpuSeconds,
 				effectiveCoresUtilized: elapsedMs > 0 ? totalCpuSeconds / (elapsedMs / 1000) : 0,
 				totalCpuSeconds,
 			}),
@@ -1699,6 +1759,8 @@ export async function runR10Sharded(options = {}) {
 		totalDisplacedRecovered: zoneReports.reduce((acc, report) => acc + report.totalDisplacedRecovered, 0),
 		totalMovesAdmitted: zoneReports.reduce((acc, report) => acc + report.totalMovesAdmitted, 0),
 		totalOfflineCohortReturns: zoneReports.reduce((acc, report) => acc + report.totalOfflineCohortReturns, 0),
+		proofScope: "per-zone-64w-live-v3-plus-global-wave3-carriers",
+		topology: "multi-zone-sharded",
 		wave3CarrierTelemetry: globalCarriers,
 		writers,
 		zoneCount,
@@ -1716,6 +1778,10 @@ export async function runR10Subprocess(options = {}) {
 	const mode = options.mode ?? process.env.R10_MODE ?? "single";
 	if (mode === "sharded") {
 		return runR10Sharded(options);
+	}
+	const writers = options.writers ?? Number(process.env.R10_WRITERS ?? R10_WRITERS);
+	if (writers !== R10_WRITERS) {
+		throw new TypeError(`R10_SINGLE_MODE_WRITERS_UNSUPPORTED:${String(writers)}`);
 	}
 	const epochs = options.epochs ?? options.targetEpochs ?? Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
 	const restartEvery = options.restartEvery ?? Number(process.env.R10_RESTART_EVERY ?? R10_RESTART_EVERY_DEFAULT);

@@ -887,7 +887,7 @@ async function runCreatorProcess() {
 			if (!v2Decoded.ok) {
 				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_DECODE_FAILED:epoch=${epoch}:${v2Decoded.reason}`);
 			}
-			const heldSeqs = new Map(sortedAuthors.map((author) => [author, Array.from({ length: epoch + 1 }, (_, s) => s + 1)]));
+			const heldSeqs = new Map(sortedAuthors.map((author) => [author, Array.from({ length: epoch + 1 }, (_, s) => s)]));
 			const svV2 = buildAuthorSequenceVector({
 				authors: sortedAuthors,
 				epochAnchorDigest: currentAnchorDigest,
@@ -1765,6 +1765,7 @@ function sumMemories(entries) {
 // connected over real loopback TCP sockets.
 export async function runR10ShardedCoordinator(options) {
 	const {
+		abortSignal,
 		evaluateR10Report,
 		expectedWorkspaceImports,
 		identityOffset = 0,
@@ -1868,6 +1869,17 @@ export async function runR10ShardedCoordinator(options) {
 		}
 		process.exit(1);
 	};
+	const onExternalAbort = () => {
+		shuttingDown = true;
+		hub.failAll(new Error("R10_SHARDED_ABORTED_BY_COORDINATOR"));
+	};
+	if (abortSignal !== undefined) {
+		if (abortSignal.aborted) {
+			onExternalAbort();
+		} else {
+			abortSignal.addEventListener("abort", onExternalAbort, { once: true });
+		}
+	}
 	process.once("SIGINT", onParentSignal);
 	process.once("SIGTERM", onParentSignal);
 
@@ -2170,13 +2182,13 @@ export async function runR10ShardedCoordinator(options) {
 
 		const elapsedMs = Math.round(performance.now() - startedAt);
 		const coordinatorCpu = process.cpuUsage(coordinatorCpuStart);
-		const totalCpuMicros =
-			coordinatorCpu.user +
-			coordinatorCpu.system +
+		const coordinatorCpuSeconds = (coordinatorCpu.user + coordinatorCpu.system) / 1e6;
+		const childCpuMicros =
 			latestCreatorCpu.user +
 			latestCreatorCpu.system +
 			latestShardCpus.reduce((acc, entry) => acc + entry.user + entry.system, 0);
-		const totalCpuSeconds = totalCpuMicros / 1e6;
+		const childCpuSeconds = childCpuMicros / 1e6;
+		const totalCpuSeconds = coordinatorCpuSeconds + childCpuSeconds;
 		const effectiveCoresUtilized = elapsedMs > 0 ? totalCpuSeconds / (elapsedMs / 1000) : 0;
 
 		const aggregateOwnedPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.ownedBytes));
@@ -2269,6 +2281,8 @@ export async function runR10ShardedCoordinator(options) {
 					spawnedCount: children.length,
 				}),
 				cpu: Object.freeze({
+					childCpuSeconds,
+					coordinatorCpuSeconds,
 					effectiveCoresUtilized,
 					totalCpuSeconds,
 				}),
@@ -2309,6 +2323,7 @@ export async function runR10ShardedCoordinator(options) {
 		return summary;
 	} finally {
 		shuttingDown = true;
+		abortSignal?.removeEventListener("abort", onExternalAbort);
 		process.off("SIGINT", onParentSignal);
 		process.off("SIGTERM", onParentSignal);
 		for (const entry of children) {

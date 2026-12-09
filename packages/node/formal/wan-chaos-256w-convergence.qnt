@@ -97,6 +97,7 @@ module wanChaos256wConvergence {
   var ephSenderSeq: int
   var ephReceiverMaxSeq: int
   var ephInFlightSeqs: Set[int]
+  var ephFrameEpoch: int -> int
   var ephSenderEpoch: int
   var ephReceiverEpoch: int
 
@@ -140,6 +141,7 @@ module wanChaos256wConvergence {
     ephSenderSeq' = 0,
     ephReceiverMaxSeq' = 0,
     ephInFlightSeqs' = Set(),
+    ephFrameEpoch' = EPH_POSITIVE_SEQS.mapBy(_ => 0),
     ephSenderEpoch' = 0,
     ephReceiverEpoch' = 0,
 
@@ -185,6 +187,7 @@ module wanChaos256wConvergence {
     ephSenderSeq' = ephSenderSeq,
     ephReceiverMaxSeq' = ephReceiverMaxSeq,
     ephInFlightSeqs' = ephInFlightSeqs,
+    ephFrameEpoch' = ephFrameEpoch,
     ephSenderEpoch' = ephSenderEpoch,
     ephReceiverEpoch' = ephReceiverEpoch,
   }
@@ -382,6 +385,7 @@ module wanChaos256wConvergence {
       ephSenderSeq' = ephSenderSeq,
       ephReceiverMaxSeq' = ephReceiverMaxSeq,
       ephInFlightSeqs' = ephInFlightSeqs,
+      ephFrameEpoch' = ephFrameEpoch,
       everMajorityBftFailover' = (everMajorityBftFailover or wanPartitioned),
       everWanLossRecovered' = everWanLossRecovered,
       everWanReordered' = everWanReordered,
@@ -411,6 +415,7 @@ module wanChaos256wConvergence {
     ephSenderSeq' = ephSenderSeq,
     ephReceiverMaxSeq' = ephReceiverMaxSeq,
     ephInFlightSeqs' = ephInFlightSeqs,
+    ephFrameEpoch' = ephFrameEpoch,
     everMinorityCaughtUp' = true,
     everWanLossRecovered' = everWanLossRecovered,
     everWanReordered' = everWanReordered,
@@ -425,13 +430,14 @@ module wanChaos256wConvergence {
 
   // ---- v4 Ephemeral Monotonicity & Rollover Continuity Actions ----
 
-  // 10. Sender emits a sequenced v4 ephemeral frame (128 Hz stream) onto the chaotic WAN.
+  // 10. Sender emits a sequenced v4 ephemeral frame (128 Hz stream) stamped with its emission epoch.
   action actSendEphemeralV4: bool = all {
     ephSenderSeq < 4,
     val nextSeq = ephSenderSeq + 1
     all {
       ephSenderSeq' = nextSeq,
       ephInFlightSeqs' = ephInFlightSeqs.union(Set(nextSeq)),
+      ephFrameEpoch' = ephFrameEpoch.set(nextSeq, ephSenderEpoch),
       ephReceiverMaxSeq' = ephReceiverMaxSeq,
       ephSenderEpoch' = ephSenderEpoch,
       ephReceiverEpoch' = ephReceiverEpoch,
@@ -443,18 +449,22 @@ module wanChaos256wConvergence {
     }
   }
 
-  // 11. Chaotic WAN delivers an in-flight v4 ephemeral frame (possibly reordered/duplicated) or drops it.
-  //     Receiver enforces strict monotonicity (never regresses) and v4 adjacent-epoch rollover continuity.
+  // 11. Chaotic WAN delivers an in-flight v4 ephemeral frame (possibly reordered/duplicated).
+  //     Receiver evaluates authority against the frame's RETAINED emission epoch (`ephFrameEpoch.get(seqNum)`),
+  //     enforces strict monotonicity (never regresses), and accepts adjacent-epoch rollover via v4 prevContextTag.
   action actReceiveEphemeralV4(seqNum: int, duplicateOnWire: bool): bool = all {
     ephInFlightSeqs.contains(seqNum),
-    // v4 compact authority accepts same-epoch OR adjacent rollover epoch via prevContextTag.
-    val epochAdjacentOrSame = (ephSenderEpoch == ephReceiverEpoch) or (ephSenderEpoch == ephReceiverEpoch + 1)
+    val frameEpoch = ephFrameEpoch.get(seqNum)
+    // v4 compact authority accepts same-epoch OR adjacent rollover epoch via prevContextTag,
+    // and rejects stale frames whose emission epoch is strictly behind ephReceiverEpoch.
+    val epochAdjacentOrSame = (frameEpoch == ephReceiverEpoch) or (frameEpoch == ephReceiverEpoch + 1)
     val accepted = epochAdjacentOrSame and (seqNum > ephReceiverMaxSeq)
-    val isAdjacentRollover = (ephSenderEpoch == ephReceiverEpoch + 1) and accepted
+    val isAdjacentRollover = (frameEpoch == ephReceiverEpoch + 1) and accepted
     val isStaleOrDup = seqNum <= ephReceiverMaxSeq
     all {
       ephReceiverMaxSeq' = (if (accepted) seqNum else ephReceiverMaxSeq),
       ephInFlightSeqs' = (if (duplicateOnWire) ephInFlightSeqs else ephInFlightSeqs.exclude(Set(seqNum))),
+      ephFrameEpoch' = ephFrameEpoch,
       ephSenderSeq' = ephSenderSeq,
       ephSenderEpoch' = ephSenderEpoch,
       ephReceiverEpoch' = ephReceiverEpoch,
@@ -476,6 +486,7 @@ module wanChaos256wConvergence {
   action actDropEphemeralV4(seqNum: int): bool = all {
     ephInFlightSeqs.contains(seqNum),
     ephInFlightSeqs' = ephInFlightSeqs.exclude(Set(seqNum)),
+    ephFrameEpoch' = ephFrameEpoch,
     ephSenderSeq' = ephSenderSeq,
     ephReceiverMaxSeq' = ephReceiverMaxSeq,
     ephSenderEpoch' = ephSenderEpoch,
@@ -631,6 +642,7 @@ module wanChaos256wConvergence {
     seqNum < ephReceiverMaxSeq,
     ephReceiverMaxSeq' = seqNum,
     ephInFlightSeqs' = ephInFlightSeqs.exclude(Set(seqNum)),
+    ephFrameEpoch' = ephFrameEpoch,
     ephSenderSeq' = ephSenderSeq,
     ephSenderEpoch' = ephSenderEpoch,
     ephReceiverEpoch' = ephReceiverEpoch,
@@ -727,6 +739,7 @@ module wanChaos256wConvergence {
     ephSenderSeq.in(EPH_SEQS),
     ephReceiverMaxSeq.in(EPH_SEQS),
     ephInFlightSeqs.in(EPH_POSITIVE_SEQS.powerset()),
+    ephFrameEpoch.in(EPH_POSITIVE_SEQS.setOfMaps(EPOCHS)),
     ephSenderEpoch.in(EPOCHS),
     ephReceiverEpoch.in(EPOCHS),
     activeWriters.in(WRITER_TIERS),
@@ -753,6 +766,8 @@ module wanChaos256wConvergence {
     wanInFlightOps.subseteq(majorityOps),
     wanDroppedOps.subseteq(majorityOps),
     ephInFlightSeqs.forall(s => s >= 1 and s <= ephSenderSeq),
+    EPH_POSITIVE_SEQS.forall(s => (s <= ephSenderSeq) implies (ephFrameEpoch.get(s) <= ephSenderEpoch)),
+    EPH_POSITIVE_SEQS.forall(s => (s > ephSenderSeq) implies (ephFrameEpoch.get(s) == 0)),
     EPOCHS.forall(e =>
       (e < curEpoch) implies (sealedCut.get(e) != 0 and sealedQcCount.get(e) >= QUORUM)
     ),
@@ -838,9 +853,9 @@ module wanChaos256wConvergence {
   run testEphemeralReorderDuplicateAndEpochRollover =
     init
       .then(actSendEphemeralV4)
-      .then(actSendEphemeralV4)
       .then(actStartWanPartition)
       .then(actMajoritySealBftEpoch(1))
+      .then(actSendEphemeralV4)
       .then(actReceiveEphemeralV4(2, true))
       .then(actReceiveEphemeralV4(2, false))
       .then(actReceiveEphemeralV4(1, false))
@@ -849,6 +864,8 @@ module wanChaos256wConvergence {
         assert(everEphemeralRolloverAccepted),
         assert(everWanDuplicated),
         assert(everWanReordered),
+        assert(ephFrameEpoch.get(1) == 0),
+        assert(ephFrameEpoch.get(2) == 1),
         assert(ephReceiverMaxSeq == 2),
         unchangedWanSv,
         unchangedBft,

@@ -61,6 +61,7 @@ import {
 	R10_SUPPORTED_WRITERS,
 	r10SemanticDigest,
 	runR10Sharded,
+	runR10Subprocess,
 } from "../scripts/production-hardening/phase-6c-r-64writer-endurance.mjs";
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 
@@ -943,12 +944,22 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		45_000
 	);
 
-	it("validates parameterized 64/128/256-writer sharded partitioning and fail-closed evaluator bounds", () => {
+	it("validates parameterized 64/128/256-writer sharded partitioning, mandatory workload minimums, and fail-closed evaluator bounds", async () => {
 		expect(R10_SUPPORTED_WRITERS).toEqual([64, 128, 256]);
+		// Rejects larger writer counts in single-process mode fail-closed.
+		await expect(runR10Subprocess({ mode: "single", writers: 128 })).rejects.toThrow(
+			"R10_SINGLE_MODE_WRITERS_UNSUPPORTED"
+		);
+		await expect(runR10Sharded({ offlineCohortSize: 0, writers: 64 })).rejects.toThrow(
+			"R10_OFFLINE_COHORT_SIZE_INVALID"
+		);
+		await expect(runR10Sharded({ displacedPerEpoch: 0, writers: 64 })).rejects.toThrow(
+			"R10_DISPLACED_PER_EPOCH_INVALID"
+		);
 		for (const [writers, shards] of [
 			[64, 7],
-			[128, 15],
-			[256, 15],
+			[128, 14],
+			[256, 12],
 		] as const) {
 			const parts = partitionWriterIndices(writers, shards);
 			expect(parts).toHaveLength(shards);
@@ -958,12 +969,13 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			expect(flat[0]).toBe(1);
 			expect(flat.at(-1)).toBe(writers - 1);
 
+			const zoneCount = writers / 64;
 			const epochs = 5;
 			const epochRecords = Array.from({ length: epochs + 1 }, (_, epoch) => ({
 				admittedMoves: writers,
 				anchorDigest: epoch.toString(16).padStart(64, "a"),
 				epoch,
-				recoveredDisplaced: epoch === 0 ? 0 : R10_DISPLACED_PER_EPOCH,
+				recoveredDisplaced: epoch === 0 ? 0 : R10_DISPLACED_PER_EPOCH * zoneCount,
 				worldBytes: 32_768,
 				worldDigest: epoch.toString(16).padStart(64, "b"),
 			}));
@@ -979,32 +991,41 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				},
 				postGc: true,
 			}));
-			const evalResult = evaluateR10Report({
+			const validReport = {
 				completedTransitions: epochs,
-				creatorLullsMaintained: 2,
-				creatorRestarts: 2,
+				creatorLullsMaintained: 2 * zoneCount,
+				creatorRestarts: 2 * zoneCount,
 				digestMismatches: 0,
-				displacedPerEpoch: R10_DISPLACED_PER_EPOCH,
+				displacedPerEpoch: R10_DISPLACED_PER_EPOCH * zoneCount,
 				epochRecords,
-				offlineCohortSize: R10_OFFLINE_COHORT_SIZE,
+				offlineCohortSize: R10_OFFLINE_COHORT_SIZE * zoneCount,
 				peakMaintenanceProofBytes: 1_500_000,
 				peakOrdinaryProofBytes: 1_040_000,
 				proofExhaustions: 0,
 				samples,
 				semanticDigest: r10SemanticDigest(epochRecords),
 				targetEpochs: epochs,
-				totalDisplacedRecovered: R10_DISPLACED_PER_EPOCH * epochs,
+				totalDisplacedRecovered: R10_DISPLACED_PER_EPOCH * zoneCount * epochs,
 				totalMovesAdmitted: writers * (epochs + 1),
-				totalOfflineCohortReturns: R10_OFFLINE_COHORT_SIZE * epochs,
+				totalOfflineCohortReturns: R10_OFFLINE_COHORT_SIZE * zoneCount * epochs,
 				writers,
-			});
+			};
+			const evalResult = evaluateR10Report(validReport);
 			expect(evalResult.digestMismatches).toBe(0);
 			expect(evalResult.ordinaryProofHeadroomBytes).toBeGreaterThan(0);
+
+			// Evaluator must reject zero/under-minimum offline cohort or displaced workloads fail-closed.
+			expect(() =>
+				evaluateR10Report({ ...validReport, offlineCohortSize: 0, totalOfflineCohortReturns: 0 })
+			).toThrow("R10_OFFLINE_COHORT_SIZE_INVALID");
+			expect(() =>
+				evaluateR10Report({ ...validReport, displacedPerEpoch: 0, totalDisplacedRecovered: 0 })
+			).toThrow("R10_DISPLACED_PER_EPOCH_INVALID");
 		}
 	});
 
 	it(
-		"Scenario 4a: Real 128-writer 16-process sharded R10 endurance (room-database + ACL v4 / Columnar v2 / SV v2 telemetry, 0 mismatches, 0 orphans)",
+		"Scenario 4a: Real 128-writer 16-process multi-zone sharded R10 endurance (2x64w concurrent zones on room-database + global 128w ACL v4 / Columnar v2 / SV v2 carriers, 0 mismatches, 0 orphans)",
 		async () => {
 			const epochs = Number(process.env.R10_128W_EPOCHS ?? 5);
 			const writerShards = Number(process.env.R10_128W_SHARDS ?? 14);
@@ -1018,8 +1039,11 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			});
 
 			expect(summary.mode).toBe("sharded");
+			expect(summary.topology).toBe("multi-zone-sharded");
+			expect(summary.proofScope).toBe("per-zone-64w-live-v3-plus-global-wave3-carriers");
 			expect(summary.storageLayout).toBe("room-database");
 			expect(summary.writers).toBe(128);
+			expect(summary.zoneCount).toBe(2);
 			expect(summary.completedTransitions).toBe(epochs);
 			expect(summary.totalMovesAdmitted).toBe(128 * (epochs + 1));
 			expect(summary.totalOfflineCohortReturns).toBe(summary.offlineCohortSize * epochs);
@@ -1065,7 +1089,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 	);
 
 	it(
-		"Scenario 4b: Real 256-writer 16-process sharded R10 endurance (room-database + ACL v4 / Columnar v2 / SV v2 telemetry, 0 mismatches, 0 orphans)",
+		"Scenario 4b: Real 256-writer 16-process multi-zone sharded R10 endurance (4x64w concurrent zones on room-database + global 256w ACL v4 / Columnar v2 / SV v2 carriers, 0 mismatches, 0 orphans)",
 		async () => {
 			const epochs = Number(process.env.R10_256W_EPOCHS ?? 5);
 			const writerShards = Number(process.env.R10_256W_SHARDS ?? 12);
@@ -1079,8 +1103,11 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			});
 
 			expect(summary.mode).toBe("sharded");
+			expect(summary.topology).toBe("multi-zone-sharded");
+			expect(summary.proofScope).toBe("per-zone-64w-live-v3-plus-global-wave3-carriers");
 			expect(summary.storageLayout).toBe("room-database");
 			expect(summary.writers).toBe(256);
+			expect(summary.zoneCount).toBe(4);
 			expect(summary.completedTransitions).toBe(epochs);
 			expect(summary.totalMovesAdmitted).toBe(256 * (epochs + 1));
 			expect(summary.totalOfflineCohortReturns).toBe(summary.offlineCohortSize * epochs);
