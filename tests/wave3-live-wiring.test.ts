@@ -1194,10 +1194,10 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					stateDigest: Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical({ ok: true }))).toString("hex"),
 				});
 				const cleanFix = makeQuarantineFixtureFromTransfer("room:clean-w4", 2, detHex32("clean-w4-anchor"), cleanTx);
-				miSession.armMemberInstallBatch();
+				miSession.armMemberInstallBatch(["snapshot", "ahe", "journal", "issuance"], "room:clean-w4");
 				const cleanScope = await snapStore.openScope(cleanFix.declaration);
-				// Lazy openScope did NOT open or commit a write transaction yet!
-				expect(miSession.isMemberInstallBatchOpen).toBe(false);
+				// openScope reserves temporary capacity & single-manifest identity inside the open batch SAVEPOINT (0 COMMITs yet!).
+				expect(miSession.isMemberInstallBatchOpen).toBe(true);
 				const cleanTransfer = createV3SnapshotTransferOwner({
 					transport: new ScriptedSnapshotChunkPort(cleanFix, new Map([["peer:w4", "honest"]])),
 				});

@@ -19304,6 +19304,15 @@ function checkpointLiveOpfsMemberInstallBatch(liveJournalStore: unknown, token?:
 	}
 }
 
+function checkpointLiveOpfsMemberInstallBatchForObject(liveJournalStore: unknown, objectId: string): void {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{ checkpointMemberInstallBatchForObject?(journal: unknown, objectId: string): boolean }>
+		| undefined;
+	if (typeof registry?.checkpointMemberInstallBatchForObject === "function") {
+		registry.checkpointMemberInstallBatchForObject(liveJournalStore, objectId);
+	}
+}
+
 function hasPendingWriteBehindWork(registration: V3PlaneRegistration): boolean {
 	return (registration.writeBehindUnsaved?.length ?? 0) > 0 || registration.writeBehindFlushInFlight !== undefined;
 }
@@ -20977,10 +20986,14 @@ async function admitCommittedLocalVertex(
 			throw new TypeError("ordinary local journal postimage is unavailable");
 		if (commitOpfsBatchTokenBeforePublish !== null) {
 			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, commitOpfsBatchTokenBeforePublish);
+		} else {
+			checkpointLiveOpfsMemberInstallBatchForObject(registration.liveJournalStore, scope.objectId);
 		}
 	} catch {
 		if (commitOpfsBatchTokenBeforePublish !== null) {
 			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, commitOpfsBatchTokenBeforePublish);
+		} else {
+			checkpointLiveOpfsMemberInstallBatchForObject(registration.liveJournalStore, scope.objectId);
 		}
 		return committedFailure("journal-rejected", "v3 local issue journal append failed");
 	}
@@ -21591,6 +21604,8 @@ async function issueReplacementBatch(
 			const token = replacementCommitBatchToken;
 			replacementCommitBatchToken = null;
 			commitLiveOpfsMemberInstallBatch(registration.liveJournalStore, token);
+		} else {
+			checkpointLiveOpfsMemberInstallBatchForObject(registration.liveJournalStore, scope.objectId);
 		}
 	}
 	if (journaled !== undefined && "ok" in journaled)

@@ -1595,6 +1595,45 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(cA1.control).not.toBeNull();
 			expect(cA2.control).not.toBeNull();
 			expect(cA1.control).not.toBe(cA2.control);
+
+			// 9. Codex Pass 4: acquireNativeReadReservation with pending buffered marks inside an open object-scoped batch
+			// MUST checkpoint cleanly without deadlocking, and commitMemberInstallBatchForObject rejects foreign objectIds.
+			const journal3 = await createOpfsBrowserRoomLiveJournalStore({ databaseName: dbName });
+			try {
+				const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
+					resolveCoordinator(i: unknown, j: unknown): {
+						bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
+						hasPendingPublishedMarks(): boolean;
+					};
+				};
+				const coord3 = registry.resolveCoordinator(issuance, journal3);
+				coord3.bufferOutboxPublishedMark(
+					{ scope: scopeB, authorSequence: 0, digest: new Uint8Array(commitB.envelope.digest) },
+					true
+				);
+				expect(coord3.hasPendingPublishedMarks()).toBe(true);
+				const tok = session.armMemberInstallBatch(["issuance", "snapshot"], scopeB.objectId);
+				expect(tok).not.toBeNull();
+				// Foreign objectId MUST NOT commit or disarm scopeB's armed batch!
+				expect(session.commitMemberInstallBatchForObject("foreign-object-id", true)).toBe(false);
+				expect(session.isMemberInstallBatchArmed).toBe(true);
+				// Open the batch transaction with an enrolled write, then call acquireNativeReadReservation (must not deadlock!).
+				await session.runWrite(
+					["snapshot"],
+					(db) => {
+						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
+					},
+					{ objectId: scopeB.objectId }
+				);
+				expect(session.isMemberInstallBatchOpen).toBe(true);
+				const hold = await issuance.acquireNativeReadReservation({ objectId: scopeB.objectId });
+				expect(session.isMemberInstallBatchOpen).toBe(false);
+				expect(coord3.hasPendingPublishedMarks()).toBe(false);
+				await hold.release();
+				expect(session.commitMemberInstallBatch(true, tok ?? undefined)).toBe(false);
+			} finally {
+				await journal3.close();
+			}
 		} finally {
 			await ahe.close();
 			await issuance.close();

@@ -1733,7 +1733,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	};
 
 	const flushPendingPublishedMarks = async (
-		options?: Readonly<{ isolateFromMemberInstallBatch?: boolean; objectId?: string }>
+		options?: Readonly<{ isolateFromMemberInstallBatch?: boolean; bypassMemberInstallBatch?: boolean; objectId?: string }>
 	): Promise<void> => {
 		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
 		const hasUnflushedInDb = session.runReadSync((db): boolean => {
@@ -3836,7 +3836,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				!session.hasReadHold("issuance") &&
 				(!session.inTransaction || session.isMemberInstallBatchOpen)
 			) {
-				await flushPendingPublishedMarks();
+				await flushPendingPublishedMarks({ bypassMemberInstallBatch: true });
 			}
 			return readReservations.acquire(input);
 		},
@@ -3845,7 +3845,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			closePromise = (async () => {
 				await readReservations.releaseAll();
 				try {
-					await flushPendingPublishedMarks();
+					await flushPendingPublishedMarks({ bypassMemberInstallBatch: true });
 				} catch {
 					// Best-effort flush before close.
 				}

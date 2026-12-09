@@ -787,56 +787,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				throw failure("conflict", "snapshot scope declaration conflicts with stored row");
 			}
 			boundIncarnation = String(existingRow.incarnation);
-		} else if (session.isMemberInstallBatchArmed) {
-			// During a coalesced member-install batch, avoid opening a separate BEGIN IMMEDIATE /
-			// fsync before network chunk pull when no expired temporary rows need sweeping: validate
-			// retirement fence, single-manifest identity, and temporary capacity in runRead, then let
-			// ensureScopeInTx() materialize the scope atomically inside complete() / writeChunk().
-			const needsSweep = await session.runRead((db): boolean => {
-				const now = Date.now();
-				const expired = db
-					.prepare(`SELECT 1 FROM ${t.scopes} WHERE retention='temporary' AND expires_at <= ? LIMIT 1`)
-					.get(now);
-				if (expired !== undefined) return true;
-				const ctrl = readSnapshotRetirementControlRecord(db, scopeKey.objectId)?.control ?? null;
-				if (!snapshotRetirementContract.allows(ctrl, scopeKey, undefined)) {
-					throw failure("stale-scope", "snapshot scope is retired");
-				}
-				assertSingleManifestIdentityInTx(db);
-				assertTemporaryAdmissionInTx(db, declaration.totalBytes);
-				return false;
-			});
-			if (needsSweep) {
-				await session.runWrite(["snapshot"], (db) => {
-					const now = Date.now();
-					sweepExpiredInTx(db, now);
-					const recheck = db
-						.prepare(
-							`SELECT state, retention, expires_at, incarnation, exact_manifest_bytes, total_bytes, chunk_count FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`
-						)
-						.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
-					if (recheck !== undefined) {
-						if (String(recheck.retention) === "temporary" && Number(recheck.expires_at) <= now) {
-							throw failure("expired", "temporary snapshot quarantine has expired");
-						}
-						if (
-							compareBytes(copyBytes(recheck.exact_manifest_bytes), declaration.exactCanonicalManifestBytes) !== 0 ||
-							Number(recheck.total_bytes) !== declaration.totalBytes ||
-							Number(recheck.chunk_count) !== chunkCount
-						) {
-							throw failure("conflict", "snapshot scope declaration conflicts with stored row");
-						}
-						boundIncarnation = String(recheck.incarnation);
-						return;
-					}
-					assertSingleManifestIdentityInTx(db);
-					assertTemporaryAdmissionInTx(db, declaration.totalBytes);
-					ensureScopeInTx(db);
-				}, { objectId: scopeKey.objectId });
-			}
 		} else {
 			// Sweep expired temporary rows (including an expired scope for this key), check single-manifest identity,
-			// and enforce temporary admission cap up-front.
+			// and enforce temporary admission cap up-front (joins an armed member-install batch via SAVEPOINT with 0 extra COMMITs).
 			await session.runWrite(["snapshot"], (db) => {
 				const now = Date.now();
 				sweepExpiredInTx(db, now);
@@ -1201,7 +1154,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					});
 					if (alreadyRetained) {
 						if (certBytes !== null && session.isMemberInstallBatchArmed) {
-							session.commitMemberInstallBatch(true);
+							session.commitMemberInstallBatchForObject(scopeKey.objectId, true);
 						}
 						return;
 					}
@@ -1287,7 +1240,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				// commit the entire multi-owner receive custody (snapshot + journal closed-membership +
 				// issuance settlement plan + recovery retention) in ONE flushed BEGIN IMMEDIATE barrier.
 				if (certBytes !== null && (session.isMemberInstallBatchOpen || session.isMemberInstallBatchArmed)) {
-					session.commitMemberInstallBatch(true);
+					session.commitMemberInstallBatchForObject(scopeKey.objectId, true);
 				}
 			},
 			cancel: async (o?: Readonly<{ signal?: AbortSignal }>): Promise<void> => {

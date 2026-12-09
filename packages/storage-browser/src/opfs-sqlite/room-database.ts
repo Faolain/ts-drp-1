@@ -445,6 +445,18 @@ export class OpfsRoomDatabaseSession {
 		return this.commitMemberInstallBatch(false, expectedToken);
 	}
 
+	commitMemberInstallBatchForObject(objectId: string, disarm = true): boolean {
+		if (!this.#memberInstallBatchArmed && !this.#batchTxActive) return false;
+		if (this.#batchObjectId !== undefined && this.#batchObjectId !== objectId) return false;
+		return this.commitMemberInstallBatch(disarm);
+	}
+
+	checkpointMemberInstallBatchForObject(objectId: string): boolean {
+		if (!this.#batchTxActive) return false;
+		if (this.#batchObjectId !== undefined && this.#batchObjectId !== objectId) return false;
+		return this.commitMemberInstallBatch(false);
+	}
+
 	rollbackMemberInstallBatch(expectedToken?: number): boolean {
 		if (expectedToken !== undefined && this.#activeBatchToken !== expectedToken) {
 			return false;
@@ -1216,6 +1228,7 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 		): number | null;
 		commitMemberInstallBatch?(liveJournalStore: unknown, token?: number): boolean;
 		checkpointMemberInstallBatch?(liveJournalStore: unknown, token?: number): boolean;
+		checkpointMemberInstallBatchForObject?(liveJournalStore: unknown, objectId: string): boolean;
 		rollbackMemberInstallBatch?(liveJournalStore: unknown, token?: number): boolean;
 	}>;
 
@@ -1359,6 +1372,16 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 		return previous?.checkpointMemberInstallBatch?.(liveJournalStore, token) ?? false;
 	};
 
+	const checkpointMemberInstallBatchForObject = (liveJournalStore: unknown, objectId: string): boolean => {
+		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
+			const journal = opfsJournalParticipants.get(liveJournalStore);
+			if (journal !== undefined && !journal.isClosed() && !journal.session.closed) {
+				return journal.session.checkpointMemberInstallBatchForObject(objectId);
+			}
+		}
+		return previous?.checkpointMemberInstallBatchForObject?.(liveJournalStore, objectId) ?? false;
+	};
+
 	const rollbackMemberInstallBatch = (liveJournalStore: unknown, token?: number): boolean => {
 		if (liveJournalStore !== null && typeof liveJournalStore === "object") {
 			const journal = opfsJournalParticipants.get(liveJournalStore);
@@ -1377,6 +1400,7 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 		armMemberInstallBatch,
 		commitMemberInstallBatch,
 		checkpointMemberInstallBatch,
+		checkpointMemberInstallBatchForObject,
 		rollbackMemberInstallBatch,
 	});
 
