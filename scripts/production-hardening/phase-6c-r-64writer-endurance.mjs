@@ -297,13 +297,28 @@ export function evaluateR10Report(report) {
 
 	const steadyStart = Math.max(4, Math.floor(samples.length / 2));
 	const steadyWindow = samples.slice(steadyStart);
-	const heapSlope =
-		report.zoneEvaluatedSlopes?.heapSlope ?? r10OlsSlope(steadyWindow, ({ memory }) => memory.heapUsed);
-	const arrayBufferSlope =
-		report.zoneEvaluatedSlopes?.arrayBufferSlope ??
-		r10OlsSlope(steadyWindow, ({ memory }) => memory.arrayBuffers);
-	const ownedBytesSlope =
-		report.zoneEvaluatedSlopes?.ownedBytesSlope ?? r10OlsSlope(steadyWindow, ({ memory }) => memory.ownedBytes);
+	const sampleHeapSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.heapUsed);
+	const sampleArrayBufferSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.arrayBuffers);
+	const sampleOwnedBytesSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.ownedBytes);
+	let heapSlope = sampleHeapSlope;
+	let arrayBufferSlope = sampleArrayBufferSlope;
+	let ownedBytesSlope = sampleOwnedBytesSlope;
+	if (report.topology === "multi-zone-sharded" && report.zoneEvaluatedSlopes !== undefined) {
+		const zoneSlopes = report.zoneEvaluatedSlopes;
+		if (
+			typeof zoneSlopes !== "object" ||
+			zoneSlopes === null ||
+			!Number.isFinite(zoneSlopes.heapSlope) ||
+			!Number.isFinite(zoneSlopes.arrayBufferSlope) ||
+			!Number.isFinite(zoneSlopes.ownedBytesSlope)
+		) {
+			throw new TypeError("R10_ZONE_EVALUATED_SLOPES_INVALID");
+		}
+		// Never allow supplemental multi-zone metadata to mask excessive growth in recorded samples.
+		heapSlope = Math.max(sampleHeapSlope, zoneSlopes.heapSlope);
+		arrayBufferSlope = Math.max(sampleArrayBufferSlope, zoneSlopes.arrayBufferSlope);
+		ownedBytesSlope = Math.max(sampleOwnedBytesSlope, zoneSlopes.ownedBytesSlope);
+	}
 	const slopeLimit = targetEpochs >= 64 ? R10_ACCEPTANCE_SLOPE_LIMIT_BYTES : R10_CI_SLOPE_LIMIT_BYTES;
 	if (heapSlope > slopeLimit) {
 		throw new TypeError(`R10_HEAP_SLOPE_EXCEEDED:${Math.round(heapSlope)}>${String(slopeLimit)}`);
@@ -1589,7 +1604,7 @@ export async function runR10Sharded(options = {}) {
 			expectedWorkspaceImports,
 			identityOffset: 0,
 			installConcurrency,
-			outPath: options.outPath,
+			outPath: undefined,
 			r10DisplacedPerEpoch: displacedPerEpoch,
 			r10OfflineCohortSize: offlineCohortSize,
 			r10OlsSlope,
@@ -1604,12 +1619,17 @@ export async function runR10Sharded(options = {}) {
 			verbose: Boolean(options.verbose),
 			writerShards,
 		});
-		return Object.freeze({
+		const summary = Object.freeze({
 			...singleZone,
 			proofScope: "single-room-live-v3",
 			topology: "single-room-sharded",
 			zoneCount: 1,
 		});
+		if (options.outPath !== undefined) {
+			mkdirSync(resolve(options.outPath, ".."), { recursive: true });
+			writeFileSync(options.outPath, `${JSON.stringify(summary, null, 2)}\n`);
+		}
+		return summary;
 	}
 
 	// Multi-zone sharded scaling for 128 (2 x 64w) and 256 (4 x 64w) concurrent live Ed25519 writers:

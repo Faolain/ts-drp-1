@@ -291,6 +291,18 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				seed: 1,
 			})
 		).toThrow("WAN_CHAOS_INVALID_PACKET_LOSS_RATE");
+		for (const badSeed of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, 0x1_0000_0000]) {
+			expect(() =>
+				createWanChaosEngine({
+					duplicateRate: 0,
+					maxRttMs: 100,
+					minRttMs: 50,
+					packetLossRate: 0,
+					reorderRate: 0,
+					seed: badSeed,
+				})
+			).toThrow("WAN_CHAOS_INVALID_SEED");
+		}
 
 		const a = createWanChaosEngine({
 			duplicateRate: 0.1,
@@ -349,6 +361,34 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		expect(received[1]![1]).toBe(0x22);
 		expect(received[1]![2]).toBe(0x33);
 		expect(received[1]![3]).toBe(0x44);
+
+		// Burst partition that begins and immediately heals while a packet is in flight must drop it.
+		const burstEngine = createWanChaosEngine({
+			duplicateRate: 0,
+			jitterMs: 0,
+			maxRttMs: 160,
+			minRttMs: 160,
+			packetLossRate: 0,
+			reorderRate: 0,
+			seed: 0x14d889,
+		});
+		closers.push(() => burstEngine.close());
+		let deliveredDuringBurst = 0;
+		burstEngine.transmit({
+			byteLength: 16,
+			deliver: () => {
+				deliveredDuringBurst += 1;
+			},
+			from: "peer-a",
+			payload: "in-flight",
+			to: "peer-b",
+		});
+		expect(burstEngine.telemetry().inFlight).toBe(1);
+		burstEngine.partitionPeers(["peer-a"]);
+		burstEngine.healAll();
+		await burstEngine.drain(2_000);
+		expect(deliveredDuringBurst).toBe(0);
+		expect(burstEngine.telemetry().droppedPartition).toBe(1);
 	});
 
 	it(

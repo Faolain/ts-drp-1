@@ -156,6 +156,9 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 	if (!Number.isFinite(timeScale) || timeScale <= 0 || timeScale > 1.0) {
 		throw new RangeError(`WAN_CHAOS_INVALID_TIME_SCALE:${String(timeScale)}`);
 	}
+	if (!Number.isInteger(rawConfig.seed) || rawConfig.seed < 0 || rawConfig.seed > 0xffff_ffff) {
+		throw new RangeError(`WAN_CHAOS_INVALID_SEED:${String(rawConfig.seed)}`);
+	}
 
 	const config: Readonly<Required<WanChaosConfig>> = Object.freeze({
 		duplicateRate: rawConfig.duplicateRate,
@@ -165,7 +168,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 		packetLossRate: rawConfig.packetLossRate,
 		reorderRate: rawConfig.reorderRate,
 		reorderSkewMs,
-		seed: rawConfig.seed >>> 0,
+		seed: rawConfig.seed,
 		timeScale,
 	});
 
@@ -174,7 +177,11 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 	const blockedLinks = new Set<string>();
 	const linkSendSeq = new Map<string, number>();
 	const linkMaxDeliveredSeq = new Map<string, number>();
-	const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+	const pendingDeliveries = new Set<{
+		readonly from: string;
+		readonly to: string;
+		readonly timer: ReturnType<typeof setTimeout>;
+	}>();
 	const drainWaiters = new Set<() => void>();
 	const observedOneWayMs: number[] = [];
 
@@ -199,12 +206,23 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 	};
 
 	const notifyDrainIfIdle = (): void => {
-		if (pendingTimers.size === 0 && drainWaiters.size > 0) {
+		if (pendingDeliveries.size === 0 && drainWaiters.size > 0) {
 			for (const waiter of [...drainWaiters]) {
 				drainWaiters.delete(waiter);
 				waiter();
 			}
 		}
+	};
+
+	const dropBlockedInFlight = (): void => {
+		for (const entry of [...pendingDeliveries]) {
+			if (isBlocked(entry.from, entry.to)) {
+				clearTimeout(entry.timer);
+				pendingDeliveries.delete(entry);
+				droppedPartition += 1;
+			}
+		}
+		notifyDrainIfIdle();
 	};
 
 	const sampleOneWayDelayMs = (addReorderSkew: boolean): number => {
@@ -227,14 +245,21 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 		deliver: (payload: T, meta: WanDeliveryMeta) => void
 	): void => {
 		const timerMs = Math.max(0, Math.round(delayMs * config.timeScale));
-		const timer = setTimeout(() => {
-			pendingTimers.delete(timer);
+		const entry: { readonly from: string; readonly to: string; timer: ReturnType<typeof setTimeout> } = {
+			from,
+			timer: undefined as unknown as ReturnType<typeof setTimeout>,
+			to,
+		};
+		entry.timer = setTimeout(() => {
+			if (!pendingDeliveries.delete(entry)) {
+				return;
+			}
 			if (closed) {
 				notifyDrainIfIdle();
 				return;
 			}
-			// Re-check partition at delivery time so packets caught in flight when a burst partition
-			// fires are dropped just like a real WAN blackhole.
+			// Re-check partition at delivery time as a defense-in-depth guard alongside immediate
+			// in-flight blackholing in `dropBlockedInFlight()`.
 			if (isBlocked(from, to)) {
 				droppedPartition += 1;
 				notifyDrainIfIdle();
@@ -258,7 +283,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 				notifyDrainIfIdle();
 			}
 		}, timerMs);
-		pendingTimers.add(timer);
+		pendingDeliveries.add(entry);
 	};
 
 	const transmit = <T>(input: WanTransmitInput<T>): WanTransmitResult => {
@@ -302,6 +327,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 
 	const partitionPeers = (peers: readonly string[]): void => {
 		for (const peer of peers) isolatedPeers.add(peer);
+		dropBlockedInFlight();
 	};
 
 	const blockDirection = (fromPeers: readonly string[], toPeers: readonly string[]): void => {
@@ -310,6 +336,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 				if (from !== to) blockedLinks.add(linkKeyOf(from, to));
 			}
 		}
+		dropBlockedInFlight();
 	};
 
 	const healPeers = (peers?: readonly string[]): void => {
@@ -334,7 +361,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 	};
 
 	const drain = (timeoutMs = 15_000): Promise<boolean> => {
-		if (pendingTimers.size === 0) return Promise.resolve(true);
+		if (pendingDeliveries.size === 0) return Promise.resolve(true);
 		return new Promise((resolve) => {
 			let settled = false;
 			const onIdle = (): void => {
@@ -367,7 +394,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 			effectiveLossRate: lossEvaluatedAttempts === 0 ? 0 : droppedLoss / lossEvaluatedAttempts,
 			estimatedRttP50Ms: oneWayP50Ms * 2,
 			estimatedRttP95Ms: oneWayP95Ms * 2,
-			inFlight: pendingTimers.size,
+			inFlight: pendingDeliveries.size,
 			oneWayMaxMs,
 			oneWayP50Ms,
 			oneWayP95Ms,
@@ -380,10 +407,10 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 	const close = (): void => {
 		if (closed) return;
 		closed = true;
-		for (const timer of pendingTimers) {
-			clearTimeout(timer);
+		for (const entry of pendingDeliveries) {
+			clearTimeout(entry.timer);
 		}
-		pendingTimers.clear();
+		pendingDeliveries.clear();
 		notifyDrainIfIdle();
 	};
 

@@ -125,6 +125,8 @@ module wanChaos256wConvergence {
   var everWanLossRecovered: bool
   var everWanReordered: bool
   var everWanDuplicated: bool
+  var everEphReordered: bool
+  var everEphDuplicated: bool
   var everMajorityBftFailover: bool
   var everMinorityCaughtUp: bool
   var everEphemeralRolloverAccepted: bool
@@ -166,6 +168,8 @@ module wanChaos256wConvergence {
     everWanLossRecovered' = false,
     everWanReordered' = false,
     everWanDuplicated' = false,
+    everEphReordered' = false,
+    everEphDuplicated' = false,
     everMajorityBftFailover' = false,
     everMinorityCaughtUp' = false,
     everEphemeralRolloverAccepted' = false,
@@ -218,6 +222,8 @@ module wanChaos256wConvergence {
     everWanLossRecovered' = everWanLossRecovered,
     everWanReordered' = everWanReordered,
     everWanDuplicated' = everWanDuplicated,
+    everEphReordered' = everEphReordered,
+    everEphDuplicated' = everEphDuplicated,
     everMajorityBftFailover' = everMajorityBftFailover,
     everMinorityCaughtUp' = everMinorityCaughtUp,
     everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
@@ -279,6 +285,8 @@ module wanChaos256wConvergence {
     convergenceClaimed' = convergenceClaimed,
     everWanReordered' = (everWanReordered or majorityOps.exists(earlier => earlier < op and not(minorityOps.contains(earlier)))),
     everWanDuplicated' = (everWanDuplicated or minorityOps.contains(op)),
+    everEphReordered' = everEphReordered,
+    everEphDuplicated' = everEphDuplicated,
     everWanLossRecovered' = everWanLossRecovered,
     everMajorityBftFailover' = everMajorityBftFailover,
     everMinorityCaughtUp' = everMinorityCaughtUp,
@@ -361,6 +369,8 @@ module wanChaos256wConvergence {
     everWanLossRecovered' = (everWanLossRecovered or (wanDroppedOps != Set())),
     everWanReordered' = everWanReordered,
     everWanDuplicated' = everWanDuplicated,
+    everEphReordered' = everEphReordered,
+    everEphDuplicated' = everEphDuplicated,
     everMajorityBftFailover' = everMajorityBftFailover,
     everMinorityCaughtUp' = everMinorityCaughtUp,
     everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
@@ -400,6 +410,8 @@ module wanChaos256wConvergence {
       everWanLossRecovered' = everWanLossRecovered,
       everWanReordered' = everWanReordered,
       everWanDuplicated' = everWanDuplicated,
+      everEphReordered' = everEphReordered,
+      everEphDuplicated' = everEphDuplicated,
       everMinorityCaughtUp' = everMinorityCaughtUp,
       everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
       everScaledTo256Writers' = everScaledTo256Writers,
@@ -431,6 +443,8 @@ module wanChaos256wConvergence {
     everWanLossRecovered' = everWanLossRecovered,
     everWanReordered' = everWanReordered,
     everWanDuplicated' = everWanDuplicated,
+    everEphReordered' = everEphReordered,
+    everEphDuplicated' = everEphDuplicated,
     everMajorityBftFailover' = everMajorityBftFailover,
     everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
     everScaledTo256Writers' = everScaledTo256Writers,
@@ -473,7 +487,9 @@ module wanChaos256wConvergence {
     val epochAdjacentOrSame = (frameEpoch == ephReceiverEpoch) or (frameEpoch == ephReceiverEpoch + 1)
     val accepted = epochAdjacentOrSame and (seqNum > ephReceiverMaxSeq)
     val isAdjacentRollover = (frameEpoch == ephReceiverEpoch + 1) and accepted
-    val isStaleOrDup = seqNum <= ephReceiverMaxSeq
+    val isTrueDup = ephAcceptedSeqs.contains(seqNum)
+    val isUnseenStale = (seqNum < ephReceiverMaxSeq) and not(ephAcceptedSeqs.contains(seqNum))
+    val isOutOfOrderAdvance = accepted and ephInFlightSeqs.exists(smaller => smaller < seqNum and smaller > ephReceiverMaxSeq)
     all {
       ephReceiverMaxSeq' = (if (accepted) seqNum else ephReceiverMaxSeq),
       ephAcceptedSeqs' = (if (accepted) ephAcceptedSeqs.union(Set(seqNum)) else ephAcceptedSeqs),
@@ -482,10 +498,12 @@ module wanChaos256wConvergence {
       ephSenderSeq' = ephSenderSeq,
       ephSenderEpoch' = ephSenderEpoch,
       ephReceiverEpoch' = ephReceiverEpoch,
-      everWanReordered' = (everWanReordered or (accepted and ephInFlightSeqs.exists(smaller => smaller < seqNum and smaller > ephReceiverMaxSeq)) or isStaleOrDup),
-      everWanDuplicated' = (everWanDuplicated or isStaleOrDup),
+      everEphReordered' = (everEphReordered or isOutOfOrderAdvance or isUnseenStale),
+      everEphDuplicated' = (everEphDuplicated or isTrueDup),
       everEphemeralRolloverAccepted' = (everEphemeralRolloverAccepted or isAdjacentRollover),
       everWanLossRecovered' = everWanLossRecovered,
+      everWanReordered' = everWanReordered,
+      everWanDuplicated' = everWanDuplicated,
       everMajorityBftFailover' = everMajorityBftFailover,
       everMinorityCaughtUp' = everMinorityCaughtUp,
       everScaledTo256Writers' = everScaledTo256Writers,
@@ -546,6 +564,8 @@ module wanChaos256wConvergence {
       everWanLossRecovered' = everWanLossRecovered,
       everWanReordered' = everWanReordered,
       everWanDuplicated' = everWanDuplicated,
+      everEphReordered' = everEphReordered,
+      everEphDuplicated' = everEphDuplicated,
       everMajorityBftFailover' = everMajorityBftFailover,
       everMinorityCaughtUp' = everMinorityCaughtUp,
       everEphemeralRolloverAccepted' = everEphemeralRolloverAccepted,
@@ -765,6 +785,8 @@ module wanChaos256wConvergence {
     everWanLossRecovered.in(Bool),
     everWanReordered.in(Bool),
     everWanDuplicated.in(Bool),
+    everEphReordered.in(Bool),
+    everEphDuplicated.in(Bool),
     everMajorityBftFailover.in(Bool),
     everMinorityCaughtUp.in(Bool),
     everEphemeralRolloverAccepted.in(Bool),
@@ -811,7 +833,7 @@ module wanChaos256wConvergence {
     everMajorityBftFailover and everMinorityCaughtUp and (not(wanPartitioned)) and (minorityEpoch == curEpoch)
 
   val witnessEphemeralReorderedAndRolledOver =
-    everEphemeralRolloverAccepted and everWanDuplicated and (ephReceiverMaxSeq >= 2)
+    everEphemeralRolloverAccepted and everEphReordered and everEphDuplicated and (ephReceiverMaxSeq >= 2)
 
   val witness256WritersWithinProofCap =
     everScaledTo256Writers and (activeWriters == 256) and aclV4ColumnarV2Enabled and (peakOrdProofBytes <= ORD_PROOF_CAP_BYTES)
@@ -877,8 +899,8 @@ module wanChaos256wConvergence {
       .then(all {
         assert(invEphemeralMonotoneUnderReorder),
         assert(everEphemeralRolloverAccepted),
-        assert(everWanDuplicated),
-        assert(everWanReordered),
+        assert(everEphDuplicated),
+        assert(everEphReordered),
         assert(ephFrameEpoch.get(1) == 0),
         assert(ephFrameEpoch.get(2) == 1),
         assert(ephReceiverMaxSeq == 2),
