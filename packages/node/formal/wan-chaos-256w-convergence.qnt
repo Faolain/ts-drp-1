@@ -23,9 +23,13 @@
 //        Reordered or duplicated v4 ephemeral frames NEVER regress receiver sequence state
 //        and NEVER bypass epoch/ACL authority checks across live rollovers.
 //   4. invProofCapUnder256Writers:
-//        Ordinary proof bytes stay strictly within `1.25 MiB` (`1,310,720 B`) and maintenance
-//        proof bytes stay strictly within `4.00 MiB` (`4,194,304 B`) across 64, 128, and 256
-//        active concurrent writers (128/256 writers gated on Binary ACL v4 + Columnar v2).
+//        Parameterized over the externally measured Wave 3 Rank 11 carrier bounds (Row 529,
+//        `binary-acl-v4-and-columnar-snapshot-v2`): scaling beyond 64 writers to 128 or 256
+//        active concurrent writers is gated on Binary ACL v4 + Compact Frontiers + Columnar
+//        Snapshot v2 so modeled ordinary proof bytes stay within `1.25 MiB` (`1,310,720 B`)
+//        and maintenance proof bytes stay within `4.00 MiB` (`4,194,304 B`).
+//        (Note: live multi-zone R10 currently measures per-zone 64w v3 proof caps plus
+//        global 128w/256w v4/v2 carrier verification until v3-live migrates its internal proof book.)
 //
 // Required negative-control violation mutants (PR simulation + Nightly Apalache verify):
 //   - stepSilentDropOnLossMutant         -> breaks invWanConvergenceAfterHeal

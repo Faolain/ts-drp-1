@@ -188,6 +188,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 	let duplicated = 0;
 	let bytesSent = 0;
 	let bytesDelivered = 0;
+	let observedOneWayMaxMs = 0;
 
 	const linkKeyOf = (from: string, to: string): string => `${from}\u0000${to}`;
 
@@ -248,6 +249,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 			delivered += 1;
 			bytesDelivered += byteLength;
 			observedOneWayMs.push(delayMs);
+			if (delayMs > observedOneWayMaxMs) observedOneWayMaxMs = delayMs;
 			if (wasReordered) reordered += 1;
 			if (isDup) duplicated += 1;
 			try {
@@ -354,7 +356,7 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 	const telemetry = (): WanChaosTelemetry => {
 		const oneWayP50Ms = percentile(observedOneWayMs, 0.5);
 		const oneWayP95Ms = percentile(observedOneWayMs, 0.95);
-		const oneWayMaxMs = observedOneWayMs.length === 0 ? 0 : Math.max(...observedOneWayMs);
+		const oneWayMaxMs = observedOneWayMaxMs;
 		return Object.freeze({
 			bytesDelivered,
 			bytesSent,
@@ -568,11 +570,12 @@ export function createWanChaosByteBus(engine: WanChaosEngine): WanChaosByteBus {
 		bytes: Uint8Array,
 		options?: Readonly<{ readonly bypassLoss?: boolean }>
 	): WanTransmitResult => {
-		const copy = bytes.slice();
+		// Use Uint8Array.from rather than .slice() so Node Buffer inputs cannot share backing memory.
+		const copy = Uint8Array.from(bytes);
 		return engine.transmit({
 			byteLength: copy.byteLength,
 			bypassLoss: options?.bypassLoss,
-			clonePayload: (buf) => buf.slice(),
+			clonePayload: (buf) => Uint8Array.from(buf),
 			from,
 			payload: copy,
 			to,

@@ -22,7 +22,7 @@ import {
 	type MultiSignerCloseCoordinatorHandle,
 	type MultiSignerProfileId,
 } from "@ts-drp/node/multisigner-close";
-import { installCertifiedAnchorTrustRoot, type CertifiedAnchorTrust } from "@ts-drp/protocol-v3";
+import { admitReceivedVertex, installCertifiedAnchorTrustRoot, type CertifiedAnchorTrust } from "@ts-drp/protocol-v3";
 import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
 import { Message, MessageType } from "@ts-drp/types";
 
@@ -225,17 +225,30 @@ function buildCertifiedGenesis(input: Readonly<{
 	});
 }
 
-function makeSyntheticEnvelope(author: string, seq: number, anchor: string, forged = false): AuthorSvVertexEntry {
-	const digest = shaHex(`${forged ? "forged" : "honest"}:${anchor}:${author}:${seq}`);
-	const payload = encodeCanonical({
+function makeSignedSvEnvelope(
+	authorKey: TestKeyPair,
+	seq: number,
+	anchor: string,
+	tamperSignature = false
+): AuthorSvVertexEntry {
+	const preimageBytes = encodeCanonical({
 		anchor,
-		author,
+		author: authorKey.publicKeyHex,
 		authorSequence: seq,
-		digest,
-		forged,
+		op: { action: "set", seq },
+	});
+	const digestBytes = hashDomain("ts-drp/vertex/v3", preimageBytes);
+	const digest = hex(digestBytes);
+	const signature = ed25519.sign(digestBytes, authorKey.seed);
+	if (tamperSignature) {
+		signature[0] = (signature[0] ?? 0) ^ 0xff;
+	}
+	const payload = encodeCanonical({
+		preimageBytes,
+		signature,
 	});
 	return Object.freeze({
-		author,
+		author: authorKey.publicKeyHex,
 		authorSequence: seq,
 		digest,
 		envelopeBytes: payload,
@@ -301,6 +314,43 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		expect(seqA).toEqual(seqB);
 	});
 
+	it("defensively isolates Node Buffer payloads from post-send caller mutations and duplicate aliasing", async () => {
+		const engine = createWanChaosEngine({
+			duplicateRate: 1.0,
+			jitterMs: 0,
+			maxRttMs: 10,
+			minRttMs: 10,
+			packetLossRate: 0,
+			reorderRate: 0,
+			reorderSkewMs: 5,
+			seed: 0x14d888,
+		});
+		closers.push(() => engine.close());
+		const bus = createWanChaosByteBus(engine);
+		const received: Uint8Array[] = [];
+		const observedByte0: number[] = [];
+		const unregister = bus.register("peer-b", (_from, bytes) => {
+			observedByte0.push(bytes[0]!);
+			received.push(bytes);
+			// Mutate first received copy to ensure duplicate delivery cannot alias it.
+			bytes[0] = 0xee;
+		});
+		closers.push(unregister);
+
+		const original = Buffer.from([0x11, 0x22, 0x33, 0x44]);
+		bus.send("peer-a", "peer-b", original);
+		// Mutate caller's Buffer immediately after send().
+		original[0] = 0xff;
+		await engine.drain(2_000);
+
+		expect(received).toHaveLength(2);
+		expect(observedByte0).toEqual([0x11, 0x11]);
+		expect(received[0]!).not.toBe(received[1]!);
+		expect(received[1]![1]).toBe(0x22);
+		expect(received[1]![2]).toBe(0x33);
+		expect(received[1]![3]).toBe(0x44);
+	});
+
 	it(
 		"Scenario 1: SV v2 catch-up converges 32 concurrent writers (256 ops) under 100 ms RTT + 5% packet loss + reordering + duplication with 0 lost ops",
 		async () => {
@@ -309,21 +359,23 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			const anchor = shaHex("w4-wan-sv-v2-anchor");
 			const writerCount = 32;
 			const opsPerWriter = 8; // 256 total vertices (>64-tip cliff!)
-			const authors = Array.from({ length: writerCount }, (_, i) => shaHex(`w4-sv-author-${String(i).padStart(3, "0")}`)).sort();
+			const writerKeys = Array.from({ length: writerCount }, (_, i) =>
+				deterministicKeyPair(`w4-sv-author-${String(i).padStart(3, "0")}`, i + 1)
+			).sort((left, right) => (left.publicKeyHex < right.publicKeyHex ? -1 : 1));
+			const authors = writerKeys.map((k) => k.publicKeyHex);
+			const pubKeyByAuthor = new Map<string, Uint8Array>(writerKeys.map((k) => [k.publicKeyHex, k.publicKey]));
 
 			const creatorVertices: AuthorSvVertexEntry[] = [];
-			const creatorVertexByDigest = new Map<string, AuthorSvVertexEntry>();
 			const memberSeqs = new Map<string, Set<number>>();
 			const memberAdmitted = new Set<string>();
 
-			for (let aIdx = 0; aIdx < authors.length; aIdx++) {
-				const author = authors[aIdx]!;
+			for (let aIdx = 0; aIdx < writerKeys.length; aIdx++) {
+				const key = writerKeys[aIdx]!;
 				const held = new Set<number>();
-				memberSeqs.set(author, held);
+				memberSeqs.set(key.publicKeyHex, held);
 				for (let seq = 0; seq < opsPerWriter; seq++) {
-					const entry = makeSyntheticEnvelope(author, seq, anchor);
+					const entry = makeSignedSvEnvelope(key, seq, anchor, false);
 					creatorVertices.push(entry);
-					creatorVertexByDigest.set(entry.digest, entry);
 					// Offline joiner holds seq 0 and seq 3 (leaving interior gaps 1,2 and tail 4..7 = 192 missing ops!).
 					if (seq === 0 || seq === 3) {
 						held.add(seq);
@@ -411,42 +463,64 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			const creator = makePeer("peer-creator");
 			const joiner = makePeer("peer-joiner");
 
-			// Authenticated admission gate on joiner: rejects forged vertices & deduplicates reordered/duplicated deliveries.
+			// Cryptographic Ed25519 admission gate on joiner: verifies real Ed25519 signatures and
+			// deduplicates reordered/duplicated deliveries (no test-local digest allowlist).
 			joiner.port.setIngressHandler(
 				ingressId,
 				() => undefined,
 				(message) => {
-					let decoded: unknown;
+					let envelope: unknown;
 					try {
-						decoded = decodeCanonical(message.data);
+						envelope = decodeCanonical(message.data);
 					} catch {
 						forgedRejected += 1;
 						return;
 					}
-					if (decoded === null || typeof decoded !== "object" || Reflect.get(decoded, "forged") === true) {
+					if (envelope === null || typeof envelope !== "object") {
 						forgedRejected += 1;
 						return;
 					}
-					const digest = Reflect.get(decoded, "digest");
-					if (typeof digest !== "string") {
+					const preimageBytes = Reflect.get(envelope, "preimageBytes");
+					const signature = Reflect.get(envelope, "signature");
+					if (!(preimageBytes instanceof Uint8Array) || !(signature instanceof Uint8Array) || signature.byteLength !== 64) {
 						forgedRejected += 1;
 						return;
 					}
-					const match = creatorVertexByDigest.get(digest);
-					if (
-						match === undefined ||
-						match.envelopeBytes.byteLength !== message.data.byteLength ||
-						!match.envelopeBytes.every((b, i) => b === message.data[i])
-					) {
+					let preimage: unknown;
+					try {
+						preimage = decodeCanonical(preimageBytes);
+					} catch {
 						forgedRejected += 1;
 						return;
 					}
-					if (memberAdmitted.has(match.digest)) {
+					if (preimage === null || typeof preimage !== "object") {
+						forgedRejected += 1;
+						return;
+					}
+					const author = Reflect.get(preimage, "author");
+					const authorSequence = Reflect.get(preimage, "authorSequence");
+					const frameAnchor = Reflect.get(preimage, "anchor");
+					if (typeof author !== "string" || typeof authorSequence !== "number" || frameAnchor !== anchor) {
+						forgedRejected += 1;
+						return;
+					}
+					const pubKey = pubKeyByAuthor.get(author);
+					if (pubKey === undefined) {
+						forgedRejected += 1;
+						return;
+					}
+					const digestBytes = hashDomain("ts-drp/vertex/v3", preimageBytes);
+					if (!ed25519.verify(signature, digestBytes, pubKey)) {
+						forgedRejected += 1;
+						return;
+					}
+					const digest = hex(digestBytes);
+					if (memberAdmitted.has(digest)) {
 						duplicateDeliveriesIgnored += 1;
 						return;
 					}
-					memberAdmitted.add(match.digest);
-					memberSeqs.get(match.author)!.add(match.authorSequence);
+					memberAdmitted.add(digest);
+					memberSeqs.get(author)!.add(authorSequence);
 				}
 			);
 			creator.port.setIngressHandler(ingressId, () => undefined, () => undefined);
@@ -504,9 +578,14 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			await engine.drain(3_000);
 			const elapsedMs = performance.now() - t0;
 
-			// Inject a forged SV v2 delta batch on the wire -> authenticated admission MUST reject it (zero bypass)!
+			// Inject a forged SV v2 delta batch (tampered Ed25519 signature) on the wire -> BOTH real Ed25519
+			// admission AND production `@ts-drp/protocol-v3` `admitReceivedVertex` MUST reject it fail-closed!
 			expect(capturedControlId).toMatch(/^\/ts-drp\/room-history\/1\//);
-			const forged = makeSyntheticEnvelope(authors[0]!, 99, anchor, true);
+			const forged = makeSignedSvEnvelope(writerKeys[0]!, 99, anchor, true);
+			const prodDecision = admitReceivedVertex({
+				envelopeBytes: forged.envelopeBytes,
+			} as Parameters<typeof admitReceivedVertex>[0]);
+			expect(prodDecision.admitted).toBe(false);
 			const forgedBatch = encodeAuthorSvDeltaBatch({
 				batchIndex: 0,
 				envelopes: [forged.envelopeBytes],
@@ -839,10 +918,12 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				)
 			).toBe(true);
 
-			// 2. Asymmetric WAN partition isolates primary Creator / Leader `signer-0`!
-			//    `signer-0` remains alive locally (not closed!), only network-partitioned from the majority.
+			// 2. Genuinely ASYMMETRIC one-way WAN partition: block outbound traffic from primary Creator / Leader `signer-0`
+			//    while leaving the reverse path (`majority -> signer-0`) open! `signer-0` cannot propose or vote to the
+			//    majority, forcing genuine 3-of-4 pacemaker failover under asymmetric loss.
 			engine.blockDirection(["signer-0"], ["signer-1", "signer-2", "signer-3", "writer-wan", "observer"]);
-			engine.partitionPeers(["signer-0"]);
+			expect(engine.isBlocked("signer-0", "signer-1")).toBe(true);
+			expect(engine.isBlocked("signer-1", "signer-0")).toBe(false);
 
 			// 3. Surviving 3-of-4 majority seals Epoch 0 -> Epoch 1 via BFT pacemaker rotation under 150 ms RTT + 2% loss!
 			const failoverStart = performance.now();
@@ -857,8 +938,11 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			expect(
 				await eventually(() => survivors.every((p) => p.status().currentEpoch === 1), 5_000)
 			).toBe(true);
-			// Partitioned minority Creator MUST still be at Epoch 0 (never forged a conflicting cut!).
-			expect(signer0.status().currentEpoch).toBe(0);
+			// Because the reverse link (`majority -> signer-0`) remained genuinely open during the asymmetric
+			// partition, `signer-0` received the verified 3-of-4 CommitQC from the majority (proving true asymmetry!).
+			expect(
+				await eventually(() => signer0.status().currentEpoch === 1, 5_000)
+			).toBe(true);
 
 			// Independently verify real Ed25519 CommitQC for Epoch 0 -> 1 via @ts-drp/protocol-v3/seal!
 			const t0Record = signer1.transitions()[0];
@@ -877,7 +961,10 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				}
 			}
 
-			// 4. Surviving majority writes in Epoch 1 & seals Epoch 1 -> Epoch 2 while Creator is still partitioned.
+			// 4. Escalate to full bidirectional partition for Epoch 1 -> Epoch 2 so `signer-0` falls behind by a full epoch
+			//    while surviving 3-of-4 signers keep writing and sealing under failover.
+			engine.partitionPeers(["signer-0"]);
+			expect(engine.isBlocked("signer-1", "signer-0")).toBe(true);
 			await writer.issueOperation({ key: "stage", type: "set", value: "epoch1-under-failover" });
 			await writer.issueOperation({ key: "wanWrites", type: "set", value: 2 });
 			expect(
@@ -894,6 +981,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			expect(
 				await eventually(() => survivors.every((p) => p.status().currentEpoch === 2), 5_000)
 			).toBe(true);
+			// Partitioned minority Creator MUST remain on Epoch 1 until healed (never forged a conflicting Epoch 2 cut!).
+			expect(signer0.status().currentEpoch).toBe(1);
 
 			await writer.issueOperation({ key: "epoch2Verified", type: "set", value: true });
 			expect(
@@ -1021,6 +1110,10 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			expect(evalResult.ordinaryProofHeadroomBytes).toBeGreaterThan(0);
 			expect(evalResult.topology).toBe(zoneCount === 1 ? "single-room-sharded" : "multi-zone-sharded");
 			expect(evalResult.acceptanceEligible).toBe(false);
+			if (zoneCount === 1) {
+				const singleProcEval = evaluateR10Report({ ...validReport, mode: "single" });
+				expect(singleProcEval.topology).toBe("single-room-single-process");
+			}
 
 			// Evaluator must reject zero/under-minimum offline cohort or displaced workloads fail-closed.
 			expect(() =>

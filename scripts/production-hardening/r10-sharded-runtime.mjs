@@ -40,6 +40,15 @@ function required(value, label = "R10_SHARDED_REQUIRED_VALUE") {
 	return value;
 }
 
+function maxOf(values) {
+	let max = 0;
+	for (let i = 0; i < values.length; i += 1) {
+		const v = values[i];
+		if (v > max) max = v;
+	}
+	return max;
+}
+
 function percentile(values, p) {
 	if (values.length === 0) return 0;
 	const sorted = [...values].sort((left, right) => left - right);
@@ -880,12 +889,15 @@ async function runCreatorProcess() {
 				objectId: args.objectId,
 			});
 			const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
-				expectedAclDigest: v2Snapshot.aclDigest,
+				expectedAclDigest: v2Snapshot.canonicalAclV3Digest,
 				expectedPayloadDigest: v2Snapshot.payloadDigest,
 				maxDecompressedBytes: 16 * 1024 * 1024,
 			});
 			if (!v2Decoded.ok) {
 				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_DECODE_FAILED:epoch=${epoch}:${v2Decoded.reason}`);
+			}
+			if (v2Decoded.binaryAclV4Digest !== v2Snapshot.binaryAclV4Digest) {
+				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_ACL_V4_MISMATCH:epoch=${epoch}`);
 			}
 			const heldSeqs = new Map(sortedAuthors.map((author) => [author, Array.from({ length: epoch + 1 }, (_, s) => s)]));
 			const svV2 = buildAuthorSequenceVector({
@@ -2227,35 +2239,35 @@ export async function runR10ShardedCoordinator(options) {
 			epochRecords,
 			issuanceBookObservations: finalProofStats.issuanceBookObservations,
 			latenciesMs: Object.freeze({
-				adoptMax: Math.max(0, ...adoptLatenciesMs),
+				adoptMax: maxOf(adoptLatenciesMs),
 				adoptP50: percentile(adoptLatenciesMs, 0.5),
 				adoptP95: percentile(adoptLatenciesMs, 0.95),
 				adoptP99: percentile(adoptLatenciesMs, 0.99),
-				eventLoopP99Max: Math.max(0, ...eventLoopP99Ms),
+				eventLoopP99Max: maxOf(eventLoopP99Ms),
 				eventLoopP99Median: percentile(eventLoopP99Ms, 0.5),
 				exportP50: percentile(exportLatenciesMs, 0.5),
 				exportP95: percentile(exportLatenciesMs, 0.95),
-				installWaveMax: Math.max(0, ...installWaveLatenciesMs),
+				installWaveMax: maxOf(installWaveLatenciesMs),
 				installWaveP50: percentile(installWaveLatenciesMs, 0.5),
 				installWaveP95: percentile(installWaveLatenciesMs, 0.95),
-				issueWaveMax: Math.max(0, ...issueWaveLatenciesMs),
+				issueWaveMax: maxOf(issueWaveLatenciesMs),
 				issueWaveP50: percentile(issueWaveLatenciesMs, 0.5),
 				issueWaveP95: percentile(issueWaveLatenciesMs, 0.95),
-				lullMax: Math.max(0, ...lullLatenciesMs),
+				lullMax: maxOf(lullLatenciesMs),
 				lullP50: percentile(lullLatenciesMs, 0.5),
 				lullP95: percentile(lullLatenciesMs, 0.95),
 				lullP99: percentile(lullLatenciesMs, 0.99),
-				sealMax: Math.max(0, ...sealLatenciesMs),
+				sealMax: maxOf(sealLatenciesMs),
 				sealP50: percentile(sealLatenciesMs, 0.5),
 				sealP95: percentile(sealLatenciesMs, 0.95),
 				sealP99: percentile(sealLatenciesMs, 0.99),
-				writerInstallMax: Math.max(0, ...writerInstallLatenciesMs),
+				writerInstallMax: maxOf(writerInstallLatenciesMs),
 				writerInstallP50: percentile(writerInstallLatenciesMs, 0.5),
 				writerInstallP95: percentile(writerInstallLatenciesMs, 0.95),
-				writerLullMax: Math.max(0, ...writerLullLatenciesMs),
+				writerLullMax: maxOf(writerLullLatenciesMs),
 				writerLullP50: percentile(writerLullLatenciesMs, 0.5),
 				writerLullP95: percentile(writerLullLatenciesMs, 0.95),
-				writerReopenMax: Math.max(0, ...writerReopenLatenciesMs),
+				writerReopenMax: maxOf(writerReopenLatenciesMs),
 				writerReopenP50: percentile(writerReopenLatenciesMs, 0.5),
 				writerReopenP95: percentile(writerReopenLatenciesMs, 0.95),
 			}),

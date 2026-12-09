@@ -107,6 +107,15 @@ function required(value, label = "R10_REQUIRED_VALUE") {
 	return value;
 }
 
+function maxOf(values) {
+	let max = 0;
+	for (let i = 0; i < values.length; i += 1) {
+		const v = values[i];
+		if (v > max) max = v;
+	}
+	return max;
+}
+
 function percentile(values, p) {
 	if (values.length === 0) return 0;
 	const sorted = [...values].sort((left, right) => left - right);
@@ -172,7 +181,8 @@ export function evaluateR10Report(report) {
 
 	if (!R10_SUPPORTED_WRITERS.includes(writers)) throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
 	const zoneCount = writers / R10_WRITERS;
-	const topology = report.topology ?? (zoneCount === 1 ? "single-room-sharded" : "multi-zone-sharded");
+	const singleZoneTopology = report.mode === "single" ? "single-room-single-process" : "single-room-sharded";
+	const topology = report.topology ?? (zoneCount === 1 ? singleZoneTopology : "multi-zone-sharded");
 	const proofScope =
 		report.proofScope ??
 		(zoneCount === 1 ? "single-room-live-v3" : "per-zone-64w-live-v3-plus-global-wave3-carriers");
@@ -1446,11 +1456,14 @@ for (let ep = 0; ep <= targetEpochs; ep += 1) {
 		objectId,
 	});
 	const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
-		expectedAclDigest: v2Snapshot.aclDigest,
+		expectedAclDigest: v2Snapshot.canonicalAclV3Digest,
 		expectedPayloadDigest: v2Snapshot.payloadDigest,
 		maxDecompressedBytes: 16 * 1024 * 1024,
 	});
 	if (!v2Decoded.ok) throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_DECODE_FAILED:epoch=\${ep}:\${v2Decoded.reason}\`);
+	if (v2Decoded.binaryAclV4Digest !== v2Snapshot.binaryAclV4Digest) {
+		throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_ACL_V4_MISMATCH:epoch=\${ep}\`);
+	}
 	lastSnapshotV1Bytes = v1Bytes;
 	lastSnapshotV2Bytes = v2Snapshot.compressedBytes.byteLength;
 	totalSnapshotV1Bytes += v1Bytes;
@@ -1727,35 +1740,35 @@ export async function runR10Sharded(options = {}) {
 		epochRecords,
 		issuanceBookObservations: zoneReports.reduce((acc, report) => acc + report.issuanceBookObservations, 0),
 		latenciesMs: Object.freeze({
-			adoptMax: Math.max(0, ...pooledAdopt),
+			adoptMax: maxOf(pooledAdopt),
 			adoptP50: percentile(pooledAdopt, 0.5),
 			adoptP95: percentile(pooledAdopt, 0.95),
 			adoptP99: percentile(pooledAdopt, 0.99),
-			eventLoopP99Max: Math.max(0, ...pooledEventLoopP99),
+			eventLoopP99Max: maxOf(pooledEventLoopP99),
 			eventLoopP99Median: percentile(pooledEventLoopP99, 0.5),
 			exportP50: percentile(pooledExport, 0.5),
 			exportP95: percentile(pooledExport, 0.95),
-			installWaveMax: Math.max(0, ...pooledInstallWave),
+			installWaveMax: maxOf(pooledInstallWave),
 			installWaveP50: percentile(pooledInstallWave, 0.5),
 			installWaveP95: percentile(pooledInstallWave, 0.95),
-			issueWaveMax: Math.max(0, ...pooledIssueWave),
+			issueWaveMax: maxOf(pooledIssueWave),
 			issueWaveP50: percentile(pooledIssueWave, 0.5),
 			issueWaveP95: percentile(pooledIssueWave, 0.95),
-			lullMax: Math.max(0, ...pooledLull),
+			lullMax: maxOf(pooledLull),
 			lullP50: percentile(pooledLull, 0.5),
 			lullP95: percentile(pooledLull, 0.95),
 			lullP99: percentile(pooledLull, 0.99),
-			sealMax: Math.max(0, ...pooledSeal),
+			sealMax: maxOf(pooledSeal),
 			sealP50: percentile(pooledSeal, 0.5),
 			sealP95: percentile(pooledSeal, 0.95),
 			sealP99: percentile(pooledSeal, 0.99),
-			writerInstallMax: Math.max(0, ...pooledWriterInstall),
+			writerInstallMax: maxOf(pooledWriterInstall),
 			writerInstallP50: percentile(pooledWriterInstall, 0.5),
 			writerInstallP95: percentile(pooledWriterInstall, 0.95),
-			writerLullMax: Math.max(0, ...pooledWriterLull),
+			writerLullMax: maxOf(pooledWriterLull),
 			writerLullP50: percentile(pooledWriterLull, 0.5),
 			writerLullP95: percentile(pooledWriterLull, 0.95),
-			writerReopenMax: Math.max(0, ...pooledWriterReopen),
+			writerReopenMax: maxOf(pooledWriterReopen),
 			writerReopenP50: percentile(pooledWriterReopen, 0.5),
 			writerReopenP95: percentile(pooledWriterReopen, 0.95),
 		}),
