@@ -3416,13 +3416,21 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				);
 			}
 
-			const unpub = db
+			const prunedOutboxRows = db
 				.prepare(
-					`SELECT count(*) AS n FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence <= ? AND publish_state != 'published'`
+					`SELECT object_id, author, author_sequence, digest, publish_state FROM ${t.outbox} WHERE object_id=? AND author=? AND author_sequence <= ? ORDER BY author_sequence`
 				)
-				.get(input.scope.objectId, input.scope.author, input.throughAuthorSequence)?.n;
-			if (typeof unpub === "number" && unpub > 0) {
-				throw failure("ISSUANCE_RETRY_REQUIRED", "cannot prune unpublished outbox entries");
+				.all(input.scope.objectId, input.scope.author, input.throughAuthorSequence);
+			const outboxDigestBySeq = new Map<number, Uint8Array>();
+			for (const row of prunedOutboxRows) {
+				const parsed = copyOutboxRow(row);
+				if (parsed === undefined) {
+					throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored outbox row is malformed");
+				}
+				if (parsed.publishState !== "published") {
+					throw failure("ISSUANCE_RETRY_REQUIRED", "cannot prune unpublished outbox entries");
+				}
+				outboxDigestBySeq.set(parsed.authorSequence, parsed.digest);
 			}
 
 			const prunedIssuedRows = db
@@ -3435,6 +3443,10 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				const parsed = copyIssuedRow(row, issuedRowCache);
 				if (parsed === undefined) {
 					throw failure("ISSUANCE_RECOVERY_CORRUPT", "stored issued record is malformed");
+				}
+				const outboxDigest = outboxDigestBySeq.get(parsed.authorSequence);
+				if (outboxDigest !== undefined && !bytesEqual(parsed.digest, outboxDigest)) {
+					throw failure("ISSUANCE_RECOVERY_CORRUPT", "outbox digest differs from issued record");
 				}
 				if (deletedFrom === null) deletedFrom = parsed.authorSequence;
 			}

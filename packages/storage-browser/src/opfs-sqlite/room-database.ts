@@ -1113,24 +1113,60 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 							throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
 						}
 						const journalInput = input.prepareJournal(prepared.publicCommit);
-						if (journalInput !== undefined) {
-							const journalRow = journalInput.rows[0];
-							if (
-								journalInput.rows.length !== 1 ||
-								journalRow === undefined ||
-								journalInput.scope.objectId !== prepared.scope.objectId ||
-								journalInput.scope.epoch !== prepared.epoch ||
-								journalInput.scope.anchorDigest !== prepared.anchorDigest ||
-								journalRow.author !== prepared.scope.author ||
-								journalRow.authorSequence !== prepared.authorSequence ||
-								journalRow.vertexDigest !== prepared.vertexDigest
-							) {
-								throw new TypeError("single-commit issuance and journal inputs do not match signed preimage");
-							}
+						if (journalInput === undefined) {
+							// Keep issuance and journal preparation atomic: when journal preparation declines
+							// the signed vertex, leave the durable pending_unsigned intent intact without
+							// committing an issuance-only record.
+							return Object.freeze({
+								commit: prepared.publicCommit,
+								flushedPublishedMarks: 0,
+							});
 						}
-						const owners: readonly OpfsRoomOwner[] =
-							journalInput !== undefined ? ["issuance", "journal"] : ["issuance"];
-						return session.runWrite(owners, (db) => {
+						const journalRow = journalInput.rows[0];
+						const capturedJournalInput: Parameters<OpfsJournalCoordinatorParticipant["appendInTx"]>[1] =
+							Object.freeze({
+								scope: Object.freeze({
+									objectId: journalInput.scope.objectId,
+									epoch: journalInput.scope.epoch,
+									anchorDigest: journalInput.scope.anchorDigest,
+								}),
+								rows: Object.freeze(
+									journalRow === undefined
+										? []
+										: [
+												Object.freeze({
+													author: journalRow.author,
+													authorSequence: journalRow.authorSequence,
+													vertexDigest: journalRow.vertexDigest,
+												}),
+											]
+								),
+								...(journalInput.expectedNativeImage === undefined
+									? {}
+									: {
+											expectedNativeImage: Object.freeze({
+												imageDigest: journalInput.expectedNativeImage.imageDigest,
+												controlBytes:
+													journalInput.expectedNativeImage.controlBytes === null
+														? null
+														: new Uint8Array(journalInput.expectedNativeImage.controlBytes),
+											}),
+										}),
+							});
+						const capturedRow = capturedJournalInput.rows[0];
+						if (
+							journalInput.rows.length !== 1 ||
+							capturedRow === undefined ||
+							capturedJournalInput.scope.objectId !== prepared.scope.objectId ||
+							capturedJournalInput.scope.epoch !== prepared.epoch ||
+							capturedJournalInput.scope.anchorDigest !== prepared.anchorDigest ||
+							capturedRow.author !== prepared.scope.author ||
+							capturedRow.authorSequence !== prepared.authorSequence ||
+							capturedRow.vertexDigest !== prepared.vertexDigest
+						) {
+							throw new TypeError("single-commit issuance and journal inputs do not match signed preimage");
+						}
+						return session.runWrite(["issuance", "journal"], (db) => {
 							if (issuance.isClosed() || session.closed) {
 								throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
 							}
@@ -1146,17 +1182,13 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 								commits: [prepared.validated],
 								publishState: "pending",
 							});
-							const appended = journalInput === undefined ? undefined : journal.appendInTx(db, journalInput);
+							const appended = journal.appendInTx(db, capturedJournalInput);
 							return Object.freeze({
 								commit: issued.commits[0],
-								...(appended === undefined
+								journalRows: appended.journalRows,
+								...(appended.journalNativeImage === undefined
 									? {}
-									: {
-											journalRows: appended.journalRows,
-											...(appended.journalNativeImage === undefined
-												? {}
-												: { journalNativeImage: appended.journalNativeImage }),
-										}),
+									: { journalNativeImage: appended.journalNativeImage }),
 								flushedPublishedMarks: issued.flushedPublishedMarks,
 							});
 						});
