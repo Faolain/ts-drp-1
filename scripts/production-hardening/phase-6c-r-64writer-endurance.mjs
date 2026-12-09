@@ -1322,117 +1322,141 @@ async function runWorker() {
 }
 
 async function measureGlobalWave3Carriers(writers, targetEpochs) {
-	const { ed25519 } = await import("@noble/curves/ed25519.js");
-	const { encodeCanonical } = await import(
-		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/canonical/dist/src/index.js")).href
-	);
-	const { decodeBinaryAclV4, encodeBinaryAclV4 } = await import(
-		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/binary-acl-v4.js")).href
-	);
-	const { encodeCompactFrontiers } = await import(
-		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/compact-frontiers.js")).href
-	);
-	const { decodeColumnarSnapshotV2, encodeColumnarSnapshotV2 } = await import(
-		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/columnar-snapshot-v2.js")).href
-	);
-	const { buildAuthorSequenceVector, encodeAuthorSequenceVector } = await import(
-		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/node/dist/src/internal/author-sequence-vector.js")).href
-	);
+	// Execute against the exact built dist/ ESM artifacts in native Node (avoids Vitest's tslib transform quirk).
+	const importHook = workspacePackageImportHook({ expectedImports: expectedWorkspaceImports() });
+	const probeScript = `
+import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+const root = process.env.R10_REPO_ROOT;
+const writers = Number(process.env.R10_PROBE_WRITERS);
+const targetEpochs = Number(process.env.R10_PROBE_EPOCHS);
+const { ed25519 } = await import("@noble/curves/ed25519.js");
+const { encodeCanonical } = await import("@ts-drp/canonical");
+const { decodeBinaryAclV4, encodeBinaryAclV4 } = await import(pathToFileURL(resolve(root, "packages/protocol-v3/dist/src/binary-acl-v4.js")).href);
+const { encodeCompactFrontiers } = await import(pathToFileURL(resolve(root, "packages/protocol-v3/dist/src/compact-frontiers.js")).href);
+const { decodeColumnarSnapshotV2, encodeColumnarSnapshotV2 } = await import(pathToFileURL(resolve(root, "packages/protocol-v3/dist/src/columnar-snapshot-v2.js")).href);
+const { buildAuthorSequenceVector, encodeAuthorSequenceVector } = await import(pathToFileURL(resolve(root, "packages/node/dist/src/internal/author-sequence-vector.js")).href);
 
-	const objectId = `creator:r10-global-${writers}w`;
-	const members = Array.from({ length: writers }, (_, globalIndex) => {
-		const seed = new Uint8Array(32);
-		seed[0] = 0x52;
-		seed[1] = 0x10;
-		const keyOrdinal = globalIndex + 1;
-		seed[2] = keyOrdinal & 0xff;
-		seed[3] = (keyOrdinal >>> 8) & 0xff;
-		const author = Buffer.from(ed25519.getPublicKey(seed)).toString("hex");
-		return Object.freeze({
-			author,
-			finalityKey: globalIndex === 0 ? author : null,
-			groups: Object.freeze(globalIndex === 0 ? ["admin", "finality", "writer"] : ["writer"]),
-		});
-	}).sort((left, right) => (left.author < right.author ? -1 : 1));
-	const aclObj = Object.freeze({
-		epoch: targetEpochs + 1,
-		kind: "drp-v3-latched-acl",
-		members: Object.freeze(members),
-		objectId,
-		permissionless: false,
-		version: 3,
-	});
-	const aclV3Bytes = encodeCanonical(aclObj).byteLength;
-	const aclV4 = encodeBinaryAclV4(aclObj);
-	const decodedAclV4 = decodeBinaryAclV4(aclV4);
-	if (!decodedAclV4.ok) {
-		throw new TypeError(`R10_GLOBAL_ACL_V4_DECODE_FAILED:${decodedAclV4.reason}`);
-	}
-	const sortedAuthors = members.map((member) => member.author);
-	const frontiers = sortedAuthors.map((author) => [author, targetEpochs, targetEpochs + 1]);
-	const frontiersV3Bytes = encodeCanonical(frontiers).byteLength;
-	const frontiersV4Bytes = encodeCompactFrontiers({ acl: decodedAclV4.acl, frontiers }).byteLength;
-	const anchor = createHash("sha256").update(`r10-global-anchor:${writers}:${targetEpochs}`).digest("hex");
-	const blueprintDigest = createHash("sha256").update("r10-global-grid-blueprint").digest("hex");
-	const world = {
-		blocks: Array.from({ length: writers }, (_, idx) => ({
-			id: `writer-${String(idx).padStart(2, "0")}`,
-			kind: "stone",
-			x: targetEpochs,
-			y: idx,
-		})),
-	};
-	const v1SnapshotBytes = encodeCanonical({
-		acl: aclObj,
-		anchor,
-		application: world,
-		archiveIndexRoot: anchor,
-		blueprintDigest,
-		epoch: targetEpochs,
-		kind: "drp-snapshot-payload",
-		objectId,
-		protocolMajor: 3,
-		schemaVersion: 1,
-	}).byteLength;
-	const v2Snapshot = encodeColumnarSnapshotV2({
-		acl: aclObj,
-		anchor,
-		application: world,
-		archiveIndexRoot: anchor,
-		blueprintDigest,
-		epoch: targetEpochs,
-		frontiers,
-		objectId,
-	});
-	const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
-		expectedAclDigest: v2Snapshot.aclDigest,
-		expectedPayloadDigest: v2Snapshot.payloadDigest,
-		maxDecompressedBytes: 16 * 1024 * 1024,
-	});
-	if (!v2Decoded.ok) {
-		throw new TypeError(`R10_GLOBAL_COLUMNAR_V2_DECODE_FAILED:${v2Decoded.reason}`);
-	}
-	const svV2 = buildAuthorSequenceVector({
-		authors: sortedAuthors,
-		epochAnchorDigest: anchor,
-		heldSequencesByAuthor: new Map(
-			sortedAuthors.map((author) => [author, Array.from({ length: targetEpochs + 1 }, (_, s) => s + 1)])
-		),
-		kind: "ask",
-	});
-	const svV2FrameBytes = encodeAuthorSequenceVector(svV2).byteLength;
+const objectId = \`creator:r10-global-\${writers}w\`;
+const members = Array.from({ length: writers }, (_, globalIndex) => {
+	const seed = new Uint8Array(32);
+	seed[0] = 0x52;
+	seed[1] = 0x10;
+	const keyOrdinal = globalIndex + 1;
+	seed[2] = keyOrdinal & 0xff;
+	seed[3] = (keyOrdinal >>> 8) & 0xff;
+	const author = Buffer.from(ed25519.getPublicKey(seed)).toString("hex");
 	return Object.freeze({
-		aclV3Bytes,
-		aclV4Bytes: aclV4.byteLength,
-		frontiersV3Bytes,
-		frontiersV4Bytes,
-		lastSnapshotV1Bytes: v1SnapshotBytes,
-		lastSnapshotV2Bytes: v2Snapshot.compressedBytes.byteLength,
-		lastSvV2FrameBytes: svV2FrameBytes,
-		totalSnapshotV1Bytes: v1SnapshotBytes * (targetEpochs + 1),
-		totalSnapshotV2Bytes: v2Snapshot.compressedBytes.byteLength * (targetEpochs + 1),
-		verifiedColumnarEpochs: targetEpochs + 1,
+		author,
+		finalityKey: globalIndex === 0 ? author : null,
+		groups: Object.freeze(globalIndex === 0 ? ["admin", "finality", "writer"] : ["writer"]),
 	});
+}).sort((left, right) => (left.author < right.author ? -1 : 1));
+const aclObj = Object.freeze({
+	epoch: targetEpochs + 1,
+	kind: "drp-v3-latched-acl",
+	members: Object.freeze(members),
+	objectId,
+	permissionless: false,
+	version: 3,
+});
+const aclV3Bytes = encodeCanonical(aclObj).byteLength;
+const aclV4 = encodeBinaryAclV4(aclObj);
+const decodedAclV4 = decodeBinaryAclV4(aclV4);
+if (!decodedAclV4.ok) throw new TypeError(\`R10_GLOBAL_ACL_V4_DECODE_FAILED:\${decodedAclV4.reason}\`);
+const sortedAuthors = members.map((member) => member.author);
+const frontiers = sortedAuthors.map((author) => [author, targetEpochs, targetEpochs + 1]);
+const frontiersV3Bytes = encodeCanonical(frontiers).byteLength;
+const frontiersV4Bytes = encodeCompactFrontiers({ acl: decodedAclV4.acl, frontiers }).byteLength;
+const anchor = createHash("sha256").update(\`r10-global-anchor:\${writers}:\${targetEpochs}\`).digest("hex");
+const blueprintDigest = createHash("sha256").update("r10-global-grid-blueprint").digest("hex");
+const world = {
+	blocks: Array.from({ length: writers }, (_, idx) => ({
+		id: \`writer-\${String(idx).padStart(2, "0")}\`,
+		kind: "stone",
+		x: targetEpochs,
+		y: idx,
+	})),
+};
+const v1SnapshotBytes = encodeCanonical({
+	acl: aclObj,
+	anchor,
+	application: world,
+	archiveIndexRoot: anchor,
+	blueprintDigest,
+	epoch: targetEpochs,
+	kind: "drp-snapshot-payload",
+	objectId,
+	protocolMajor: 3,
+	schemaVersion: 1,
+}).byteLength;
+const v2Snapshot = encodeColumnarSnapshotV2({
+	acl: aclObj,
+	anchor,
+	application: world,
+	archiveIndexRoot: anchor,
+	blueprintDigest,
+	epoch: targetEpochs,
+	frontiers,
+	objectId,
+});
+const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
+	expectedAclDigest: v2Snapshot.aclDigest,
+	expectedPayloadDigest: v2Snapshot.payloadDigest,
+	maxDecompressedBytes: 16 * 1024 * 1024,
+});
+if (!v2Decoded.ok) throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_DECODE_FAILED:\${v2Decoded.reason}\`);
+const svV2 = buildAuthorSequenceVector({
+	authors: sortedAuthors,
+	epochAnchorDigest: anchor,
+	heldSequencesByAuthor: new Map(
+		sortedAuthors.map((author) => [author, Array.from({ length: targetEpochs + 1 }, (_, s) => s + 1)])
+	),
+	kind: "ask",
+});
+const svV2FrameBytes = encodeAuthorSequenceVector(svV2).byteLength;
+process.stdout.write(JSON.stringify({
+	aclV3Bytes,
+	aclV4Bytes: aclV4.byteLength,
+	frontiersV3Bytes,
+	frontiersV4Bytes,
+	lastSnapshotV1Bytes: v1SnapshotBytes,
+	lastSnapshotV2Bytes: v2Snapshot.compressedBytes.byteLength,
+	lastSvV2FrameBytes: svV2FrameBytes,
+	totalSnapshotV1Bytes: v1SnapshotBytes * (targetEpochs + 1),
+	totalSnapshotV2Bytes: v2Snapshot.compressedBytes.byteLength * (targetEpochs + 1),
+	verifiedColumnarEpochs: targetEpochs + 1,
+}));
+`;
+	const child = spawn(process.execPath, [importHook, "--input-type=module", "-e", probeScript], {
+		cwd: REPOSITORY_ROOT,
+		env: {
+			...process.env,
+			R10_PROBE_EPOCHS: String(targetEpochs),
+			R10_PROBE_WRITERS: String(writers),
+			R10_REPO_ROOT: REPOSITORY_ROOT,
+		},
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	let stdout = "";
+	let stderr = "";
+	child.stdout.setEncoding("utf8");
+	child.stderr.setEncoding("utf8");
+	child.stdout.on("data", (chunk) => {
+		stdout += chunk;
+	});
+	child.stderr.on("data", (chunk) => {
+		stderr += chunk;
+	});
+	const exitCode = await new Promise((done, fail) => {
+		child.once("error", fail);
+		child.once("exit", (code, signal) => done(code ?? (signal !== null ? 1 : 0)));
+	});
+	if (exitCode !== 0) {
+		throw new Error(`R10_GLOBAL_CARRIER_PROBE_FAILED:${String(exitCode)}:${stderr.trim()}`);
+	}
+	return Object.freeze(JSON.parse(stdout));
 }
 
 export async function runR10Sharded(options = {}) {
