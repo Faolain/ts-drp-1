@@ -33,6 +33,7 @@ export { partitionWriterIndices };
 // `--expose-gc` post-GC heap sampling, exact `maintenanceProofBytes` / `ordinaryProofBytes`
 // headroom tracking, and exact SHA-256 semantic digest convergence across creator and all writers.
 export const R10_WRITERS = 64;
+export const R10_SUPPORTED_WRITERS = Object.freeze([64, 128, 256]);
 export const R10_OFFLINE_COHORT_SIZE = 8;
 export const R10_DISPLACED_PER_EPOCH = 2;
 export const R10_DEFAULT_CI_EPOCHS = 8;
@@ -106,6 +107,15 @@ function required(value, label = "R10_REQUIRED_VALUE") {
 	return value;
 }
 
+function maxOf(values) {
+	let max = 0;
+	for (let i = 0; i < values.length; i += 1) {
+		const v = values[i];
+		if (v > max) max = v;
+	}
+	return max;
+}
+
 function percentile(values, p) {
 	if (values.length === 0) return 0;
 	const sorted = [...values].sort((left, right) => left - right);
@@ -156,6 +166,8 @@ export function evaluateR10Report(report) {
 		totalMovesAdmitted,
 		totalOfflineCohortReturns,
 		totalDisplacedRecovered,
+		offlineCohortSize = R10_OFFLINE_COHORT_SIZE,
+		displacedPerEpoch = R10_DISPLACED_PER_EPOCH,
 		creatorRestarts,
 		creatorLullsMaintained,
 		digestMismatches,
@@ -167,24 +179,99 @@ export function evaluateR10Report(report) {
 		semanticDigest,
 	} = report;
 
-	if (writers !== R10_WRITERS) throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
+	if (!R10_SUPPORTED_WRITERS.includes(writers)) throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
+	if (report.mode !== undefined && report.mode !== "single" && report.mode !== "sharded") {
+		throw new TypeError(`R10_MODE_INVALID:${String(report.mode)}`);
+	}
+	const zoneCount = writers / R10_WRITERS;
+	if (zoneCount > 1 && report.mode === "single") {
+		throw new TypeError(`R10_SINGLE_MODE_WRITERS_UNSUPPORTED:${String(writers)}`);
+	}
+	const singleZoneTopology = report.mode === "single" ? "single-room-single-process" : "single-room-sharded";
+	const topology = report.topology ?? (zoneCount === 1 ? singleZoneTopology : "multi-zone-sharded");
+	if (zoneCount > 1 && topology !== "multi-zone-sharded") {
+		throw new TypeError(`R10_TOPOLOGY_WRITER_MISMATCH:${String(topology)}:zones=${String(zoneCount)}`);
+	}
+	if (
+		zoneCount === 1 &&
+		topology !== "single-room-single-process" &&
+		topology !== "single-room-sharded"
+	) {
+		throw new TypeError(`R10_TOPOLOGY_WRITER_MISMATCH:${String(topology)}:zones=1`);
+	}
+	if (zoneCount === 1 && report.mode === "single" && topology !== "single-room-single-process") {
+		throw new TypeError(`R10_TOPOLOGY_MODE_MISMATCH:${String(topology)}:mode=single`);
+	}
+	if (zoneCount === 1 && report.mode === "sharded" && topology !== "single-room-sharded") {
+		throw new TypeError(`R10_TOPOLOGY_MODE_MISMATCH:${String(topology)}:mode=sharded`);
+	}
+	const expectedProofScope =
+		zoneCount === 1 ? "single-room-live-v3" : "per-zone-64w-live-v3-plus-global-wave3-carriers";
+	const proofScope = report.proofScope ?? expectedProofScope;
+	if (proofScope !== expectedProofScope) {
+		throw new TypeError(`R10_PROOF_SCOPE_MISMATCH:${String(proofScope)}!=${expectedProofScope}`);
+	}
+	const minOfflineCohortSize = R10_OFFLINE_COHORT_SIZE * zoneCount;
+	const maxOfflineCohortSize = (R10_WRITERS - 1) * zoneCount;
+	const minDisplacedPerEpoch = R10_DISPLACED_PER_EPOCH * zoneCount;
+	if (
+		!Number.isSafeInteger(offlineCohortSize) ||
+		offlineCohortSize < minOfflineCohortSize ||
+		offlineCohortSize > maxOfflineCohortSize
+	) {
+		throw new TypeError(
+			`R10_OFFLINE_COHORT_SIZE_INVALID:${String(offlineCohortSize)} not in [${String(minOfflineCohortSize)},${String(maxOfflineCohortSize)}]`
+		);
+	}
+	if (
+		!Number.isSafeInteger(displacedPerEpoch) ||
+		displacedPerEpoch < minDisplacedPerEpoch ||
+		displacedPerEpoch > offlineCohortSize
+	) {
+		throw new TypeError(
+			`R10_DISPLACED_PER_EPOCH_INVALID:${String(displacedPerEpoch)} not in [${String(minDisplacedPerEpoch)},${String(offlineCohortSize)}]`
+		);
+	}
 	if (!Number.isSafeInteger(targetEpochs) || targetEpochs < 4) {
 		throw new TypeError(`R10_TARGET_EPOCHS_INVALID:${String(targetEpochs)}`);
 	}
 	if (completedTransitions !== targetEpochs) {
 		throw new TypeError(`R10_TRANSITIONS_INCOMPLETE:${String(completedTransitions)}/${String(targetEpochs)}`);
 	}
-	const expectedMoves = R10_WRITERS * (targetEpochs + 1);
+	if (topology === "multi-zone-sharded") {
+		const carriers = report.wave3CarrierTelemetry;
+		if (carriers === undefined) {
+			throw new TypeError("R10_WAVE3_CARRIERS_REQUIRED");
+		}
+		if (
+			typeof carriers !== "object" ||
+			carriers === null ||
+			carriers.writers !== writers ||
+			carriers.verifiedColumnarEpochs !== targetEpochs + 1 ||
+			!Number.isFinite(carriers.aclV4Bytes) ||
+			carriers.aclV4Bytes <= 0 ||
+			!Number.isFinite(carriers.frontiersV4Bytes) ||
+			carriers.frontiersV4Bytes <= 0 ||
+			!Number.isFinite(carriers.lastSnapshotV2Bytes) ||
+			carriers.lastSnapshotV2Bytes <= 0 ||
+			!Number.isFinite(carriers.lastSvV2FrameBytes) ||
+			carriers.lastSvV2FrameBytes <= 0
+		) {
+			throw new TypeError("R10_WAVE3_CARRIERS_INVALID");
+		}
+	}
+
+	const expectedMoves = writers * (targetEpochs + 1);
 	if (totalMovesAdmitted !== expectedMoves) {
 		throw new TypeError(`R10_MOVES_ACCOUNTING_INVALID:${String(totalMovesAdmitted)}!=${String(expectedMoves)}`);
 	}
-	const expectedOfflineReturns = R10_OFFLINE_COHORT_SIZE * targetEpochs;
+	const expectedOfflineReturns = offlineCohortSize * targetEpochs;
 	if (totalOfflineCohortReturns !== expectedOfflineReturns) {
 		throw new TypeError(
 			`R10_OFFLINE_RETURNS_INVALID:${String(totalOfflineCohortReturns)}!=${String(expectedOfflineReturns)}`
 		);
 	}
-	const expectedDisplaced = R10_DISPLACED_PER_EPOCH * targetEpochs;
+	const expectedDisplaced = displacedPerEpoch * targetEpochs;
 	if (totalDisplacedRecovered !== expectedDisplaced) {
 		throw new TypeError(
 			`R10_DISPLACED_REBASE_INVALID:${String(totalDisplacedRecovered)}!=${String(expectedDisplaced)}`
@@ -236,31 +323,68 @@ export function evaluateR10Report(report) {
 		seenAnchors.add(entry.anchorDigest);
 	}
 
-	if (!Array.isArray(samples) || samples.length !== targetEpochs + 1) {
-		throw new TypeError("R10_HEAP_SAMPLES_COUNT_INVALID");
-	}
-	for (let index = 0; index < samples.length; index += 1) {
-		const sample = samples[index];
-		if (sample.epoch !== index || sample.postGc !== true || sample.gcTurns < 3) {
-			throw new TypeError(`R10_HEAP_SAMPLE_INVALID:${String(index)}`);
+	const validateSampleSeries = (series, labelPrefix) => {
+		if (!Array.isArray(series) || series.length !== targetEpochs + 1) {
+			throw new TypeError(`${labelPrefix}R10_HEAP_SAMPLES_COUNT_INVALID`);
 		}
-		const { heapUsed, arrayBuffers, ownedBytes } = sample.memory;
-		if (ownedBytes !== heapUsed + arrayBuffers) {
-			throw new TypeError(`R10_OWNED_BYTES_ACCOUNTING_INVALID:${String(index)}`);
+		for (let index = 0; index < series.length; index += 1) {
+			const sample = series[index];
+			if (sample.epoch !== index || sample.postGc !== true || sample.gcTurns < 3) {
+				throw new TypeError(`${labelPrefix}R10_HEAP_SAMPLE_INVALID:${String(index)}`);
+			}
+			const { heapUsed, arrayBuffers, ownedBytes, rss } = sample.memory;
+			if (!Number.isFinite(heapUsed) || !Number.isFinite(arrayBuffers) || !Number.isFinite(ownedBytes) || !Number.isFinite(rss)) {
+				throw new TypeError(`${labelPrefix}R10_MEMORY_ACCOUNTING_INVALID:${String(index)}`);
+			}
+			if (ownedBytes !== heapUsed + arrayBuffers) {
+				throw new TypeError(`${labelPrefix}R10_OWNED_BYTES_ACCOUNTING_INVALID:${String(index)}`);
+			}
+			if (heapUsed >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
+				throw new TypeError(`${labelPrefix}R10_HEAP_ABSOLUTE_EXCEEDED:${String(heapUsed)}`);
+			}
+			if (ownedBytes >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
+				throw new TypeError(`${labelPrefix}R10_OWNED_BYTES_ABSOLUTE_EXCEEDED:${String(ownedBytes)}`);
+			}
 		}
-		if (heapUsed >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
-			throw new TypeError(`R10_HEAP_ABSOLUTE_EXCEEDED:${String(heapUsed)}`);
-		}
-		if (ownedBytes >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
-			throw new TypeError(`R10_OWNED_BYTES_ABSOLUTE_EXCEEDED:${String(ownedBytes)}`);
-		}
-	}
+		const localSteadyStart = Math.max(4, Math.floor(series.length / 2));
+		const localSteadyWindow = series.slice(localSteadyStart);
+		return {
+			arrayBufferSlope: r10OlsSlope(localSteadyWindow, ({ memory }) => memory.arrayBuffers),
+			heapSlope: r10OlsSlope(localSteadyWindow, ({ memory }) => memory.heapUsed),
+			maximumHeapUsed: Math.max(...series.map(({ memory }) => memory.heapUsed)),
+			maximumOwnedBytes: Math.max(...series.map(({ memory }) => memory.ownedBytes)),
+			maximumRss: Math.max(...series.map(({ memory }) => memory.rss)),
+			ownedBytesSlope: r10OlsSlope(localSteadyWindow, ({ memory }) => memory.ownedBytes),
+			steadyStart: localSteadyStart,
+			steadyWindowLength: localSteadyWindow.length,
+		};
+	};
 
-	const steadyStart = Math.max(4, Math.floor(samples.length / 2));
+	const primaryStats = validateSampleSeries(samples, "");
+	const steadyStart = primaryStats.steadyStart;
 	const steadyWindow = samples.slice(steadyStart);
-	const heapSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.heapUsed);
-	const arrayBufferSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.arrayBuffers);
-	const ownedBytesSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.ownedBytes);
+	let heapSlope = primaryStats.heapSlope;
+	let arrayBufferSlope = primaryStats.arrayBufferSlope;
+	let ownedBytesSlope = primaryStats.ownedBytesSlope;
+	let maximumHeapUsed = primaryStats.maximumHeapUsed;
+	let maximumOwnedBytes = primaryStats.maximumOwnedBytes;
+	let maximumRss = primaryStats.maximumRss;
+	if (topology === "multi-zone-sharded") {
+		if (!Array.isArray(report.zoneSamples) || report.zoneSamples.length !== zoneCount) {
+			throw new TypeError("R10_ZONE_SAMPLES_REQUIRED");
+		}
+		// Independently recompute slopes and absolute peaks from every zone's raw samples without
+		// trusting precomputed summary metadata.
+		for (let z = 0; z < report.zoneSamples.length; z += 1) {
+			const zoneStats = validateSampleSeries(report.zoneSamples[z], `ZONE_${String(z)}:`);
+			heapSlope = Math.max(heapSlope, zoneStats.heapSlope);
+			arrayBufferSlope = Math.max(arrayBufferSlope, zoneStats.arrayBufferSlope);
+			ownedBytesSlope = Math.max(ownedBytesSlope, zoneStats.ownedBytesSlope);
+			maximumHeapUsed = Math.max(maximumHeapUsed, zoneStats.maximumHeapUsed);
+			maximumOwnedBytes = Math.max(maximumOwnedBytes, zoneStats.maximumOwnedBytes);
+			maximumRss = Math.max(maximumRss, zoneStats.maximumRss);
+		}
+	}
 	const slopeLimit = targetEpochs >= 64 ? R10_ACCEPTANCE_SLOPE_LIMIT_BYTES : R10_CI_SLOPE_LIMIT_BYTES;
 	if (heapSlope > slopeLimit) {
 		throw new TypeError(`R10_HEAP_SLOPE_EXCEEDED:${Math.round(heapSlope)}>${String(slopeLimit)}`);
@@ -271,13 +395,17 @@ export function evaluateR10Report(report) {
 	if (arrayBufferSlope > slopeLimit) {
 		throw new TypeError(`R10_ARRAY_BUFFER_SLOPE_EXCEEDED:${Math.round(arrayBufferSlope)}>${String(slopeLimit)}`);
 	}
-
-	const maximumHeapUsed = Math.max(...samples.map(({ memory }) => memory.heapUsed));
-	const maximumOwnedBytes = Math.max(...samples.map(({ memory }) => memory.ownedBytes));
-	const maximumRss = Math.max(...samples.map(({ memory }) => memory.rss));
+	if (maximumHeapUsed >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
+		throw new TypeError(`R10_HEAP_ABSOLUTE_EXCEEDED:${String(maximumHeapUsed)}`);
+	}
+	if (maximumOwnedBytes >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
+		throw new TypeError(`R10_OWNED_BYTES_ABSOLUTE_EXCEEDED:${String(maximumOwnedBytes)}`);
+	}
 
 	return Object.freeze({
-		acceptanceEligible: targetEpochs >= R10_ACCEPTANCE_EPOCHS,
+		// Same-room R10 acceptance eligibility applies strictly to single-room runs, never multi-zone throughput runs.
+		acceptanceEligible:
+			targetEpochs >= R10_ACCEPTANCE_EPOCHS && zoneCount === 1 && topology !== "multi-zone-sharded",
 		arrayBufferSlope,
 		completedTransitions,
 		creatorRestarts,
@@ -292,13 +420,16 @@ export function evaluateR10Report(report) {
 		ownedBytesSlope,
 		peakMaintenanceProofBytes,
 		peakOrdinaryProofBytes,
+		proofScope,
 		semanticDigest,
 		slopeLimit,
 		steadyWindowEpochs: steadyWindow.length,
 		steadyWindowStartEpoch: steadyStart,
+		topology,
 		totalDisplacedRecovered,
 		totalMovesAdmitted,
 		totalOfflineCohortReturns,
+		zoneCount,
 	});
 }
 
@@ -481,6 +612,10 @@ function parseConfig() {
 		const index = argv.indexOf(`--${name}`);
 		return index >= 0 ? argv[index + 1] : undefined;
 	};
+	const writers = Number(flagValue("writers") ?? process.env.R10_WRITERS ?? R10_WRITERS);
+	if (!R10_SUPPORTED_WRITERS.includes(writers)) {
+		throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
+	}
 	const targetEpochs = Number(flagValue("epochs") ?? process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
 	const restartEvery = Number(flagValue("restart-every") ?? process.env.R10_RESTART_EVERY ?? R10_RESTART_EVERY_DEFAULT);
 	const outPath = flagValue("out") ?? process.env.R10_OUT;
@@ -490,7 +625,9 @@ function parseConfig() {
 	const installConcurrency = Number(
 		flagValue("install-concurrency") ?? process.env.R10_INSTALL_CONCURRENCY ?? defaultInstallConcurrency
 	);
-	const writerShards = Number(flagValue("writer-shards") ?? process.env.R10_WRITER_SHARDS ?? R10_DEFAULT_WRITER_SHARDS);
+	const zoneCount = writers / R10_WRITERS;
+	const defaultWriterShards = writers === R10_WRITERS ? R10_DEFAULT_WRITER_SHARDS : zoneCount === 2 ? 14 : 12;
+	const writerShards = Number(flagValue("writer-shards") ?? process.env.R10_WRITER_SHARDS ?? defaultWriterShards);
 	const storageLayout = flagValue("storage-layout") ?? process.env.R10_STORAGE_LAYOUT ?? "legacy";
 	const relayHost = flagValue("relay-host") ?? process.env.R10_RELAY_HOST ?? "127.0.0.1";
 	const relayPort = Number(flagValue("relay-port") ?? process.env.R10_RELAY_PORT ?? 0);
@@ -511,7 +648,10 @@ function parseConfig() {
 	if (!R10_MODES.includes(mode)) {
 		throw new TypeError(`R10_MODE_INVALID:${String(mode)}`);
 	}
-	if (!Number.isSafeInteger(writerShards) || writerShards < 1 || writerShards > R10_WRITERS - 1) {
+	if (mode === "single" && writers !== R10_WRITERS) {
+		throw new TypeError(`R10_SINGLE_MODE_WRITERS_UNSUPPORTED:${String(writers)}`);
+	}
+	if (!Number.isSafeInteger(writerShards) || writerShards < zoneCount || writerShards > writers - zoneCount) {
 		throw new TypeError(`R10_WRITER_SHARDS_INVALID:${String(writerShards)}`);
 	}
 	if (!R10_STORAGE_LAYOUTS.includes(storageLayout)) {
@@ -532,6 +672,7 @@ function parseConfig() {
 		targetEpochs,
 		verbose,
 		writerShards,
+		writers,
 	});
 }
 
@@ -1311,43 +1452,577 @@ async function runWorker() {
 	if (cleanupFailure !== undefined) throw cleanupFailure;
 }
 
+async function measureGlobalWave3Carriers(writers, targetEpochs, abortSignal) {
+	if (abortSignal?.aborted) {
+		throw new Error("R10_GLOBAL_CARRIER_PROBE_ABORTED");
+	}
+	// Execute against the exact built dist/ ESM artifacts in native Node (avoids Vitest's tslib transform quirk).
+	const importHook = workspacePackageImportHook({ expectedImports: expectedWorkspaceImports() });
+	const probeScript = `
+import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+const root = process.env.R10_REPO_ROOT;
+const writers = Number(process.env.R10_PROBE_WRITERS);
+const targetEpochs = Number(process.env.R10_PROBE_EPOCHS);
+const { ed25519 } = await import("@noble/curves/ed25519.js");
+const { encodeCanonical, hashDomain } = await import("@ts-drp/canonical");
+const { decodeBinaryAclV4, encodeBinaryAclV4 } = await import(pathToFileURL(resolve(root, "packages/protocol-v3/dist/src/binary-acl-v4.js")).href);
+const { encodeCompactFrontiers } = await import(pathToFileURL(resolve(root, "packages/protocol-v3/dist/src/compact-frontiers.js")).href);
+const { decodeColumnarSnapshotV2, encodeColumnarSnapshotV2 } = await import(pathToFileURL(resolve(root, "packages/protocol-v3/dist/src/columnar-snapshot-v2.js")).href);
+const { buildAuthorSequenceVector, encodeAuthorSequenceVector } = await import(pathToFileURL(resolve(root, "packages/node/dist/src/internal/author-sequence-vector.js")).href);
+
+const objectId = \`creator:r10-global-\${writers}w\`;
+const members = Array.from({ length: writers }, (_, globalIndex) => {
+	const seed = new Uint8Array(32);
+	seed[0] = 0x52;
+	seed[1] = 0x10;
+	const keyOrdinal = globalIndex + 1;
+	seed[2] = keyOrdinal & 0xff;
+	seed[3] = (keyOrdinal >>> 8) & 0xff;
+	const author = Buffer.from(ed25519.getPublicKey(seed)).toString("hex");
+	return Object.freeze({
+		author,
+		finalityKey: globalIndex === 0 ? author : null,
+		groups: Object.freeze(globalIndex === 0 ? ["admin", "finality", "writer"] : ["writer"]),
+	});
+}).sort((left, right) => (left.author < right.author ? -1 : 1));
+const aclObj = Object.freeze({
+	epoch: 1,
+	kind: "drp-v3-latched-acl",
+	members: Object.freeze(members),
+	objectId,
+	permissionless: false,
+	version: 3,
+});
+const aclV3Bytes = encodeCanonical(aclObj).byteLength;
+const aclV4 = encodeBinaryAclV4(aclObj);
+const decodedAclV4 = decodeBinaryAclV4(aclV4);
+if (!decodedAclV4.ok) throw new TypeError(\`R10_GLOBAL_ACL_V4_DECODE_FAILED:\${decodedAclV4.reason}\`);
+const sortedAuthors = members.map((member) => member.author);
+const blueprintDigest = createHash("sha256").update("r10-global-grid-blueprint").digest("hex");
+let frontiersV3Bytes = 0;
+let frontiersV4Bytes = 0;
+let lastSnapshotV1Bytes = 0;
+let lastSnapshotV2Bytes = 0;
+let totalSnapshotV1Bytes = 0;
+let totalSnapshotV2Bytes = 0;
+let verifiedColumnarEpochs = 0;
+let lastSvV2FrameBytes = 0;
+for (let ep = 0; ep <= targetEpochs; ep += 1) {
+	const epAcl = Object.freeze({ ...aclObj, epoch: ep + 1 });
+	const epAclV4 = encodeBinaryAclV4(epAcl);
+	const epDecodedAclV4 = decodeBinaryAclV4(epAclV4);
+	if (!epDecodedAclV4.ok) throw new TypeError(\`R10_GLOBAL_EPOCH_ACL_V4_DECODE_FAILED:\${ep}:\${epDecodedAclV4.reason}\`);
+	const frontiers = sortedAuthors.map((author) => [author, ep, ep + 1]);
+	frontiersV3Bytes = encodeCanonical(frontiers).byteLength;
+	frontiersV4Bytes = encodeCompactFrontiers({ acl: epDecodedAclV4.acl, frontiers }).byteLength;
+	const anchor = createHash("sha256").update(\`r10-global-anchor:\${writers}:\${ep}\`).digest("hex");
+	const world = {
+		blocks: Array.from({ length: writers }, (_, idx) => ({
+			id: \`writer-\${String(idx).padStart(2, "0")}\`,
+			kind: "stone",
+			x: ep,
+			y: idx,
+		})),
+	};
+	const v1Bytes = encodeCanonical({
+		acl: epAcl,
+		anchor,
+		application: world,
+		archiveIndexRoot: anchor,
+		blueprintDigest,
+		epoch: ep,
+		kind: "drp-snapshot-payload",
+		objectId,
+		protocolMajor: 3,
+		schemaVersion: 1,
+	}).byteLength;
+	const v2Snapshot = encodeColumnarSnapshotV2({
+		acl: epAcl,
+		anchor,
+		application: world,
+		archiveIndexRoot: anchor,
+		blueprintDigest,
+		epoch: ep,
+		frontiers,
+		objectId,
+	});
+	const worldDigest = Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical(world))).toString("hex");
+	const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
+		expectedAclDigest: v2Snapshot.canonicalAclV3Digest,
+		expectedPayloadDigest: v2Snapshot.payloadDigest,
+		expectedStateDigest: worldDigest,
+		maxDecompressedBytes: 16 * 1024 * 1024,
+	});
+	if (!v2Decoded.ok) throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_DECODE_FAILED:epoch=\${ep}:\${v2Decoded.reason}\`);
+	if (v2Decoded.snapshot.binaryAclV4?.aclDigest !== v2Snapshot.binaryAclV4Digest) {
+		throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_ACL_V4_MISMATCH:epoch=\${ep}\`);
+	}
+	const decodedFrontiers = v2Decoded.snapshot.compactFrontiers;
+	if (decodedFrontiers === null || decodedFrontiers.entries.length !== frontiers.length) {
+		throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_FRONTIERS_MISSING:epoch=\${ep}\`);
+	}
+	for (let fIdx = 0; fIdx < frontiers.length; fIdx += 1) {
+		const [expectedAuthor, expectedAdmEpoch, expectedSeq] = frontiers[fIdx];
+		const actualEntry = decodedFrontiers.entries[fIdx];
+		if (
+			actualEntry.author !== expectedAuthor ||
+			actualEntry.admissionEpoch !== expectedAdmEpoch ||
+			actualEntry.admittedAuthorSequence !== expectedSeq
+		) {
+			throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_FRONTIER_MISMATCH:epoch=\${ep}:idx=\${fIdx}\`);
+		}
+	}
+	lastSnapshotV1Bytes = v1Bytes;
+	lastSnapshotV2Bytes = v2Snapshot.compressedBytes.byteLength;
+	totalSnapshotV1Bytes += v1Bytes;
+	totalSnapshotV2Bytes += v2Snapshot.compressedBytes.byteLength;
+	verifiedColumnarEpochs += 1;
+	// Contiguous sequences start at 0 (matches buildAuthorSequenceVector zero-based coverage semantics).
+	const svV2 = buildAuthorSequenceVector({
+		authors: sortedAuthors,
+		epochAnchorDigest: anchor,
+		heldSequencesByAuthor: new Map(
+			sortedAuthors.map((author) => [author, Array.from({ length: ep + 1 }, (_, s) => s)])
+		),
+		kind: "ask",
+	});
+	lastSvV2FrameBytes = encodeAuthorSequenceVector(svV2).byteLength;
+}
+process.stdout.write(JSON.stringify({
+	aclV3Bytes,
+	aclV4Bytes: aclV4.byteLength,
+	frontiersV3Bytes,
+	frontiersV4Bytes,
+	lastSnapshotV1Bytes,
+	lastSnapshotV2Bytes,
+	lastSvV2FrameBytes,
+	totalSnapshotV1Bytes,
+	totalSnapshotV2Bytes,
+	verifiedColumnarEpochs,
+	writers,
+}));
+`;
+	const child = spawn(process.execPath, [importHook, "--input-type=module", "-e", probeScript], {
+		cwd: REPOSITORY_ROOT,
+		env: {
+			...process.env,
+			R10_PROBE_EPOCHS: String(targetEpochs),
+			R10_PROBE_WRITERS: String(writers),
+			R10_REPO_ROOT: REPOSITORY_ROOT,
+		},
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	const onAbort = () => {
+		if (child.exitCode === null && child.signalCode === null) {
+			child.kill("SIGTERM");
+			setTimeout(() => {
+				if (child.exitCode === null && child.signalCode === null) {
+					child.kill("SIGKILL");
+				}
+			}, 1_000).unref();
+		}
+	};
+	if (abortSignal !== undefined) {
+		if (abortSignal.aborted) {
+			onAbort();
+		} else {
+			abortSignal.addEventListener("abort", onAbort, { once: true });
+		}
+	}
+	let stdout = "";
+	let stderr = "";
+	child.stdout.setEncoding("utf8");
+	child.stderr.setEncoding("utf8");
+	child.stdout.on("data", (chunk) => {
+		stdout += chunk;
+	});
+	child.stderr.on("data", (chunk) => {
+		stderr += chunk;
+	});
+	let exitCode;
+	try {
+		exitCode = await new Promise((done, fail) => {
+			child.once("error", fail);
+			child.once("close", (code, signal) => done(code ?? (signal !== null ? 1 : 0)));
+		});
+	} finally {
+		abortSignal?.removeEventListener("abort", onAbort);
+	}
+	if (abortSignal?.aborted) {
+		throw new Error("R10_GLOBAL_CARRIER_PROBE_ABORTED");
+	}
+	if (exitCode !== 0) {
+		throw new Error(`R10_GLOBAL_CARRIER_PROBE_FAILED:${String(exitCode)}:${stderr.trim()}`);
+	}
+	return Object.freeze(JSON.parse(stdout));
+}
+
 export async function runR10Sharded(options = {}) {
+	const writers = options.writers ?? Number(process.env.R10_WRITERS ?? R10_WRITERS);
+	if (!R10_SUPPORTED_WRITERS.includes(writers)) {
+		throw new TypeError(`R10_WRITER_COUNT_INVALID:${String(writers)}`);
+	}
 	const epochs = options.epochs ?? options.targetEpochs ?? Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
 	const restartEvery = options.restartEvery ?? Number(process.env.R10_RESTART_EVERY ?? R10_RESTART_EVERY_DEFAULT);
 	const installConcurrency = options.installConcurrency ?? Number(process.env.R10_INSTALL_CONCURRENCY ?? 2);
-	const writerShards = options.writerShards ?? Number(process.env.R10_WRITER_SHARDS ?? R10_DEFAULT_WRITER_SHARDS);
+	const zoneCount = writers / R10_WRITERS;
+	const defaultWriterShards = writers === R10_WRITERS ? R10_DEFAULT_WRITER_SHARDS : zoneCount === 2 ? 14 : 12;
+	const writerShards =
+		options.writerShards ??
+		(process.env.R10_WRITER_SHARDS !== undefined ? Number(process.env.R10_WRITER_SHARDS) : defaultWriterShards);
+	const offlineCohortSize = options.offlineCohortSize ?? R10_OFFLINE_COHORT_SIZE;
+	const displacedPerEpoch = options.displacedPerEpoch ?? R10_DISPLACED_PER_EPOCH;
 	const storageLayout = options.storageLayout ?? process.env.R10_STORAGE_LAYOUT ?? "legacy";
 	const relayHost = options.relayHost ?? process.env.R10_RELAY_HOST ?? "127.0.0.1";
 	const relayPort = options.relayPort ?? Number(process.env.R10_RELAY_PORT ?? 0);
 	const remoteHosts = options.remoteHosts ?? [];
+	if (
+		!Number.isSafeInteger(offlineCohortSize) ||
+		offlineCohortSize < R10_OFFLINE_COHORT_SIZE ||
+		offlineCohortSize > R10_WRITERS - 1
+	) {
+		throw new TypeError(`R10_OFFLINE_COHORT_SIZE_INVALID:${String(offlineCohortSize)}`);
+	}
+	if (
+		!Number.isSafeInteger(displacedPerEpoch) ||
+		displacedPerEpoch < R10_DISPLACED_PER_EPOCH ||
+		displacedPerEpoch > offlineCohortSize
+	) {
+		throw new TypeError(`R10_DISPLACED_PER_EPOCH_INVALID:${String(displacedPerEpoch)}`);
+	}
 	if (!R10_STORAGE_LAYOUTS.includes(storageLayout)) {
 		throw new TypeError(`R10_STORAGE_LAYOUT_INVALID:${String(storageLayout)}`);
 	}
-	return runR10ShardedCoordinator({
-		evaluateR10Report,
-		expectedWorkspaceImports,
-		installConcurrency,
-		outPath: options.outPath,
-		r10DisplacedPerEpoch: R10_DISPLACED_PER_EPOCH,
-		r10OfflineCohortSize: R10_OFFLINE_COHORT_SIZE,
-		r10OlsSlope,
-		r10SemanticDigest,
-		r10Writers: R10_WRITERS,
-		relayHost,
-		relayPort,
-		remoteHosts,
-		restartEvery,
+	if (!Number.isSafeInteger(writerShards) || writerShards < zoneCount || writerShards > writers - zoneCount) {
+		throw new TypeError(`R10_WRITER_SHARDS_INVALID:${String(writerShards)}`);
+	}
+	if (zoneCount === 1) {
+		const singleZone = await runR10ShardedCoordinator({
+			evaluateR10Report,
+			expectedWorkspaceImports,
+			identityOffset: 0,
+			installConcurrency,
+			outPath: undefined,
+			r10DisplacedPerEpoch: displacedPerEpoch,
+			r10OfflineCohortSize: offlineCohortSize,
+			r10OlsSlope,
+			r10SemanticDigest,
+			r10Writers: writers,
+			relayHost,
+			relayPort,
+			remoteHosts,
+			restartEvery,
+			storageLayout,
+			targetEpochs: epochs,
+			verbose: Boolean(options.verbose),
+			writerShards,
+		});
+		const summary = Object.freeze({
+			...singleZone,
+			proofScope: "single-room-live-v3",
+			topology: "single-room-sharded",
+			zoneCount: 1,
+		});
+		if (options.outPath !== undefined) {
+			mkdirSync(resolve(options.outPath, ".."), { recursive: true });
+			writeFileSync(options.outPath, `${JSON.stringify(summary, null, 2)}\n`);
+		}
+		return summary;
+	}
+
+	// Multi-zone sharded scaling for 128 (2 x 64w) and 256 (4 x 64w) concurrent live Ed25519 writers:
+	// launches `zoneCount` real independent 64-writer sharded rooms concurrently across OS processes
+	// (each with its own dedicated Creator process, native SQLite room-database, loopback TCP relay,
+	// rotating offline cohort, displaced rebases, and isolated --expose-gc memory & 1.25 MiB proof gate).
+	// Explicitly classified as `topology: "multi-zone-sharded"` with per-zone live v3 proof budgets
+	// paired with per-epoch global 128w/256w Binary ACL v4 + Compact Frontiers + Columnar v2 + SV v2
+	// carrier verification (`proofScope: "per-zone-64w-live-v3-plus-global-wave3-carriers"`).
+	const startedAt = performance.now();
+	const parentCpuStart = process.cpuUsage();
+	const baseShardsPerZone = Math.floor(writerShards / zoneCount);
+	const extraShards = writerShards % zoneCount;
+	if (!Number.isInteger(relayPort) || relayPort < 0 || (relayPort > 0 && relayPort + zoneCount - 1 > 65_535)) {
+		throw new RangeError(`R10_MULTI_ZONE_RELAY_PORT_INVALID:${String(relayPort)}:zones=${String(zoneCount)}`);
+	}
+	const abortController = new AbortController();
+	let initiatingError;
+	let receivedSignal;
+	const onMultiZoneSignal = (signal) => {
+		receivedSignal = signal;
+		if (initiatingError === undefined) {
+			initiatingError = new Error(`R10_MULTI_ZONE_INTERRUPTED:${String(signal)}`);
+		}
+		abortController.abort();
+	};
+	process.once("SIGINT", onMultiZoneSignal);
+	process.once("SIGTERM", onMultiZoneSignal);
+	let settledZones;
+	let zoneReports;
+	let elapsedMs;
+	let parentCpuSeconds;
+	let globalCarriers;
+	try {
+		settledZones = await Promise.allSettled(
+			Array.from({ length: zoneCount }, (_, zoneIndex) =>
+				runR10ShardedCoordinator({
+					abortSignal: abortController.signal,
+					evaluateR10Report,
+					expectedWorkspaceImports,
+					identityOffset: zoneIndex * R10_WRITERS,
+					installConcurrency,
+					outPath: undefined,
+					r10DisplacedPerEpoch: displacedPerEpoch,
+					r10OfflineCohortSize: offlineCohortSize,
+					r10OlsSlope,
+					r10SemanticDigest,
+					r10Writers: R10_WRITERS,
+					relayHost,
+					relayPort: relayPort === 0 ? 0 : relayPort + zoneIndex,
+					remoteHosts,
+					restartEvery,
+					storageLayout,
+					targetEpochs: epochs,
+					verbose: Boolean(options.verbose),
+					writerShards: baseShardsPerZone + (zoneIndex < extraShards ? 1 : 0),
+				}).catch((error) => {
+					if (initiatingError === undefined) initiatingError = error;
+					abortController.abort();
+					throw error;
+				})
+			)
+		);
+		if (receivedSignal === undefined) {
+			const firstFailure = settledZones.find((entry) => entry.status === "rejected");
+			if (initiatingError !== undefined) {
+				throw initiatingError;
+			}
+			if (firstFailure !== undefined) {
+				throw firstFailure.reason;
+			}
+			zoneReports = settledZones.map((entry) => entry.value);
+			elapsedMs = Math.round(performance.now() - startedAt);
+			const parentCpu = process.cpuUsage(parentCpuStart);
+			parentCpuSeconds = (parentCpu.user + parentCpu.system) / 1e6;
+			try {
+				globalCarriers = await measureGlobalWave3Carriers(writers, epochs, abortController.signal);
+			} catch (error) {
+				if (receivedSignal === undefined) {
+					throw error;
+				}
+			}
+		}
+	} finally {
+		process.off("SIGINT", onMultiZoneSignal);
+		process.off("SIGTERM", onMultiZoneSignal);
+	}
+	if (receivedSignal !== undefined) {
+		process.exit(1);
+	}
+
+	const epochRecords = Array.from({ length: epochs + 1 }, (_, epoch) => {
+		const zoneEntries = zoneReports.map((report) => required(report.epochRecords[epoch]));
+		const combinedAnchor = createHash("sha256")
+			.update(zoneEntries.map((entry) => entry.anchorDigest).join(":"))
+			.digest("hex");
+		const combinedWorld = createHash("sha256")
+			.update(zoneEntries.map((entry) => entry.worldDigest).join(":"))
+			.digest("hex");
+		return Object.freeze({
+			admittedMoves: zoneEntries.reduce((acc, entry) => acc + entry.admittedMoves, 0),
+			anchorDigest: combinedAnchor,
+			epoch,
+			recoveredDisplaced: zoneEntries.reduce((acc, entry) => acc + entry.recoveredDisplaced, 0),
+			worldBytes: zoneEntries.reduce((acc, entry) => acc + entry.worldBytes, 0),
+			worldDigest: combinedWorld,
+		});
+	});
+	// Preserve a single real Creator process's sample series (choosing the zone with highest
+	// independently evaluated owned-bytes slope) so no synthetic cross-zone composite series is
+	// ever fed to OLS slope calculation; independent per-zone slope maxima are also passed via
+	// `zoneEvaluatedSlopes` and independent per-zone memory maxima via `zonePeakMemory`.
+	let worstSlopeZone = zoneReports[0];
+	for (const candidate of zoneReports) {
+		if (candidate.evaluation.ownedBytesSlope > worstSlopeZone.evaluation.ownedBytesSlope) {
+			worstSlopeZone = candidate;
+		}
+	}
+	const samples = Array.from({ length: epochs + 1 }, (_, epoch) => {
+		const zoneSamples = zoneReports.map((report) => required(report.samples[epoch]));
+		const representativeCreatorSample = required(worstSlopeZone.samples[epoch]);
+		const aggregateMemory = Object.freeze({
+			arrayBuffers: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.arrayBuffers, 0),
+			external: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.external, 0),
+			heapUsed: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.heapUsed, 0),
+			ownedBytes: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.ownedBytes, 0),
+			rss: zoneSamples.reduce((acc, s) => acc + s.aggregateMemory.rss, 0),
+		});
+		return Object.freeze({
+			aggregateMemory,
+			epoch,
+			gcTurns: 3,
+			memory: representativeCreatorSample.memory,
+			postGc: true,
+		});
+	});
+	const steadyStart = Math.max(4, Math.floor(samples.length / 2));
+	const steadyWindow = samples.slice(steadyStart);
+	const aggregateOwnedPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.ownedBytes));
+	const aggregateHeapPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.heapUsed));
+	const aggregateRssPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.rss));
+	const aggregateOwnedSlope = r10OlsSlope(steadyWindow, ({ aggregateMemory }) => aggregateMemory.ownedBytes);
+	const aggregateHeapSlope = r10OlsSlope(steadyWindow, ({ aggregateMemory }) => aggregateMemory.heapUsed);
+
+	const allPids = zoneReports.flatMap((report) => [...report.sharded.childProcessSummary.pids]);
+	const spawnedCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.spawnedCount, 0);
+	const cleanExitCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.cleanExitCount, 0);
+	const orphanCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.orphanCount, 0);
+	const childCpuSeconds = zoneReports.reduce((acc, report) => acc + report.sharded.cpu.childCpuSeconds, 0);
+	const totalCpuSeconds = parentCpuSeconds + childCpuSeconds;
+	const wireStats = Object.freeze({
+		snapBytes: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.snapBytes, 0),
+		snapFrames: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.snapFrames, 0),
+		snapStreamsOpened: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.snapStreamsOpened, 0),
+		wirePubBytes: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.wirePubBytes, 0),
+		wirePubFrames: zoneReports.reduce((acc, report) => acc + report.sharded.wireStats.wirePubFrames, 0),
+	});
+	const poolSeries = (field) => zoneReports.flatMap((report) => [...(report.rawLatencySeries?.[field] ?? [])]);
+	const pooledAdopt = poolSeries("adoptLatenciesMs");
+	const pooledEventLoopP99 = poolSeries("eventLoopP99Ms");
+	const pooledExport = poolSeries("exportLatenciesMs");
+	const pooledInstallWave = poolSeries("installWaveLatenciesMs");
+	const pooledIssueWave = poolSeries("issueWaveLatenciesMs");
+	const pooledLull = poolSeries("lullLatenciesMs");
+	const pooledSeal = poolSeries("sealLatenciesMs");
+	const pooledWriterInstall = poolSeries("writerInstallLatenciesMs");
+	const pooledWriterLull = poolSeries("writerLullLatenciesMs");
+	const pooledWriterReopen = poolSeries("writerReopenLatenciesMs");
+
+	let peakMaintZone = zoneReports[0];
+	let peakOrdZone = zoneReports[0];
+	for (const candidate of zoneReports) {
+		if (candidate.peakMaintenanceProofBytes > peakMaintZone.peakMaintenanceProofBytes) peakMaintZone = candidate;
+		if (candidate.peakOrdinaryProofBytes > peakOrdZone.peakOrdinaryProofBytes) peakOrdZone = candidate;
+	}
+	const semanticDigest = r10SemanticDigest(epochRecords);
+	const rawReport = Object.freeze({
+		completedTransitions: epochs,
+		creatorDiskBytes: zoneReports.reduce((acc, report) => acc + report.creatorDiskBytes, 0),
+		creatorDiskFiles: zoneReports.reduce((acc, report) => acc + report.creatorDiskFiles, 0),
+		creatorLullsMaintained: zoneReports.reduce((acc, report) => acc + report.creatorLullsMaintained, 0),
+		creatorRestarts: zoneReports.reduce((acc, report) => acc + report.creatorRestarts, 0),
+		digestMismatches: zoneReports.reduce((acc, report) => acc + report.digestMismatches, 0),
+		displacedPerEpoch: displacedPerEpoch * zoneCount,
+		elapsedMs,
+		epochRecords,
+		issuanceBookObservations: zoneReports.reduce((acc, report) => acc + report.issuanceBookObservations, 0),
+		latenciesMs: Object.freeze({
+			adoptMax: maxOf(pooledAdopt),
+			adoptP50: percentile(pooledAdopt, 0.5),
+			adoptP95: percentile(pooledAdopt, 0.95),
+			adoptP99: percentile(pooledAdopt, 0.99),
+			eventLoopP99Max: maxOf(pooledEventLoopP99),
+			eventLoopP99Median: percentile(pooledEventLoopP99, 0.5),
+			exportP50: percentile(pooledExport, 0.5),
+			exportP95: percentile(pooledExport, 0.95),
+			installWaveMax: maxOf(pooledInstallWave),
+			installWaveP50: percentile(pooledInstallWave, 0.5),
+			installWaveP95: percentile(pooledInstallWave, 0.95),
+			issueWaveMax: maxOf(pooledIssueWave),
+			issueWaveP50: percentile(pooledIssueWave, 0.5),
+			issueWaveP95: percentile(pooledIssueWave, 0.95),
+			lullMax: maxOf(pooledLull),
+			lullP50: percentile(pooledLull, 0.5),
+			lullP95: percentile(pooledLull, 0.95),
+			lullP99: percentile(pooledLull, 0.99),
+			sealMax: maxOf(pooledSeal),
+			sealP50: percentile(pooledSeal, 0.5),
+			sealP95: percentile(pooledSeal, 0.95),
+			sealP99: percentile(pooledSeal, 0.99),
+			writerInstallMax: maxOf(pooledWriterInstall),
+			writerInstallP50: percentile(pooledWriterInstall, 0.5),
+			writerInstallP95: percentile(pooledWriterInstall, 0.95),
+			writerLullMax: maxOf(pooledWriterLull),
+			writerLullP50: percentile(pooledWriterLull, 0.5),
+			writerLullP95: percentile(pooledWriterLull, 0.95),
+			writerReopenMax: maxOf(pooledWriterReopen),
+			writerReopenP50: percentile(pooledWriterReopen, 0.5),
+			writerReopenP95: percentile(pooledWriterReopen, 0.95),
+		}),
+		mode: "sharded",
+		offlineCohortSize: offlineCohortSize * zoneCount,
+		peakMaintenanceProofBytes: peakMaintZone.peakMaintenanceProofBytes,
+		peakMaintenanceProofEpoch: peakMaintZone.peakMaintenanceProofEpoch,
+		peakOrdinaryProofBytes: peakOrdZone.peakOrdinaryProofBytes,
+		peakOrdinaryProofEpoch: peakOrdZone.peakOrdinaryProofEpoch,
+		proofExhaustions: zoneReports.reduce((acc, report) => acc + report.proofExhaustions, 0),
+		retirementSelections: zoneReports.reduce((acc, report) => acc + report.retirementSelections, 0),
+		samples,
+		semanticDigest,
+		sharded: Object.freeze({
+			aggregateHeapPeakBytes,
+			aggregateHeapSlope,
+			// Zones advance epochs asynchronously; aggregateMemory fields sum epoch-indexed zone samples
+			// rather than wall-clock-synchronized concurrent snapshots.
+			aggregateMemorySampling: "epoch-indexed-sum-across-async-zones",
+			aggregateOwnedPeakBytes,
+			aggregateOwnedSlope,
+			aggregateRssPeakBytes,
+			childProcessSummary: Object.freeze({
+				cleanExitCount,
+				orphanCount,
+				pids: Object.freeze(allPids),
+				spawnedCount,
+			}),
+			cpu: Object.freeze({
+				childCpuSeconds,
+				coordinatorCpuSeconds: parentCpuSeconds,
+				effectiveCoresUtilized: elapsedMs > 0 ? totalCpuSeconds / (elapsedMs / 1000) : 0,
+				totalCpuSeconds,
+			}),
+			processCount: zoneCount + writerShards,
+			remoteHosts: Object.freeze([...remoteHosts]),
+			shardWriterCounts: Object.freeze(zoneReports.flatMap((report) => [...report.sharded.shardWriterCounts])),
+			storageLayout,
+			wireStats,
+			writerShards,
+			zoneCount,
+			writersPerZone: R10_WRITERS,
+		}),
+		speculativeLullAborts: zoneReports.reduce((acc, report) => acc + report.speculativeLullAborts, 0),
+		speculativeLullCommits: zoneReports.reduce((acc, report) => acc + report.speculativeLullCommits, 0),
 		storageLayout,
 		targetEpochs: epochs,
-		verbose: Boolean(options.verbose),
-		writerShards,
+		totalDisplacedRecovered: zoneReports.reduce((acc, report) => acc + report.totalDisplacedRecovered, 0),
+		totalMovesAdmitted: zoneReports.reduce((acc, report) => acc + report.totalMovesAdmitted, 0),
+		totalOfflineCohortReturns: zoneReports.reduce((acc, report) => acc + report.totalOfflineCohortReturns, 0),
+		proofScope: "per-zone-64w-live-v3-plus-global-wave3-carriers",
+		topology: "multi-zone-sharded",
+		wave3CarrierTelemetry: globalCarriers,
+		writers,
+		zoneCount,
+		// Preserve each zone's raw post-GC Creator sample series so evaluateR10Report() can
+		// independently recompute every zone's OLS slope and absolute ceiling from persisted reports.
+		zoneSamples: Object.freeze(zoneReports.map((report) => report.samples)),
 	});
+	const evaluation = evaluateR10Report(rawReport);
+	const summary = Object.freeze({ ...rawReport, evaluation });
+	if (options.outPath !== undefined) {
+		mkdirSync(resolve(options.outPath, ".."), { recursive: true });
+		writeFileSync(options.outPath, `${JSON.stringify(summary, null, 2)}\n`);
+	}
+	return summary;
 }
 
 export async function runR10Subprocess(options = {}) {
 	const mode = options.mode ?? process.env.R10_MODE ?? "single";
 	if (mode === "sharded") {
 		return runR10Sharded(options);
+	}
+	const writers = options.writers ?? Number(process.env.R10_WRITERS ?? R10_WRITERS);
+	if (writers !== R10_WRITERS) {
+		throw new TypeError(`R10_SINGLE_MODE_WRITERS_UNSUPPORTED:${String(writers)}`);
 	}
 	const epochs = options.epochs ?? options.targetEpochs ?? Number(process.env.R10_EPOCHS ?? R10_DEFAULT_CI_EPOCHS);
 	const restartEvery = options.restartEvery ?? Number(process.env.R10_RESTART_EVERY ?? R10_RESTART_EVERY_DEFAULT);
@@ -1360,6 +2035,8 @@ export async function runR10Subprocess(options = {}) {
 		importHook,
 		fileURLToPath(import.meta.url),
 		"worker",
+		"--writers",
+		String(writers),
 		"--epochs",
 		String(epochs),
 		"--restart-every",
@@ -1439,7 +2116,7 @@ async function runParent() {
 			`elapsed=${(summary.elapsedMs / 1000).toFixed(1)}s (${(summary.elapsedMs / 1000 / summary.targetEpochs).toFixed(2)}s/epoch)\n`
 	);
 	process.stdout.write(
-		`${JSON.stringify({ evaluation, latenciesMs, mode: summary.mode, semanticDigest: summary.semanticDigest, sharded: summary.sharded, storageLayout: summary.storageLayout })}\n`
+		`${JSON.stringify({ evaluation, latenciesMs, mode: summary.mode, proofScope: evaluation.proofScope, semanticDigest: summary.semanticDigest, sharded: summary.sharded, storageLayout: summary.storageLayout, topology: evaluation.topology, zoneCount: evaluation.zoneCount })}\n`
 	);
 }
 

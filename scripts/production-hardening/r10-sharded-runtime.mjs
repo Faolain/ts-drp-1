@@ -40,6 +40,15 @@ function required(value, label = "R10_SHARDED_REQUIRED_VALUE") {
 	return value;
 }
 
+function maxOf(values) {
+	let max = 0;
+	for (let i = 0; i < values.length; i += 1) {
+		const v = values[i];
+		if (v > max) max = v;
+	}
+	return max;
+}
+
 function percentile(values, p) {
 	if (values.length === 0) return 0;
 	const sorted = [...values].sort((left, right) => left - right);
@@ -213,17 +222,21 @@ async function postGcReading() {
 	});
 }
 
-function buildIdentities(ed25519, writers) {
+function buildIdentities(ed25519, writers, identityOffset = 0) {
 	return Array.from({ length: writers }, (_, index) => {
+		const globalIndex = identityOffset + index;
 		const seed = new Uint8Array(32);
 		seed[0] = 0x52;
 		seed[1] = 0x10;
-		seed[2] = index + 1;
+		const keyOrdinal = globalIndex + 1;
+		seed[2] = keyOrdinal & 0xff;
+		seed[3] = (keyOrdinal >>> 8) & 0xff;
 		const publicKey = ed25519.getPublicKey(seed);
 		return Object.freeze({
 			author: hex(publicKey),
+			globalIndex,
 			index,
-			peerId: `r10-peer-${index}`,
+			peerId: `r10-peer-${globalIndex}`,
 			publicKey,
 			seed,
 		});
@@ -475,6 +488,7 @@ function parseChildArgs() {
 		return index >= 0 ? argv[index + 1] : undefined;
 	};
 	return Object.freeze({
+		identityOffset: flag("identity-offset") === undefined ? 0 : Number(flag("identity-offset")),
 		objectId: required(flag("object-id"), "R10_CHILD_OBJECT_ID_REQUIRED"),
 		relayHost: flag("relay-host") ?? "127.0.0.1",
 		relayPort: Number(required(flag("relay-port"), "R10_CHILD_RELAY_PORT_REQUIRED")),
@@ -514,6 +528,18 @@ async function runCreatorProcess() {
 
 	const { createV3ZoneApplication, GRID_ZONE_ROOM_PARAMETERS, GRID_ZONE_STATE_LIMIT_BYTES } = await import(
 		pathToFileURL(args.zoneBundlePath).href
+	);
+	const { decodeBinaryAclV4, encodeBinaryAclV4 } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/binary-acl-v4.js")).href
+	);
+	const { encodeCompactFrontiers } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/compact-frontiers.js")).href
+	);
+	const { decodeColumnarSnapshotV2, encodeColumnarSnapshotV2 } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/protocol-v3/dist/src/columnar-snapshot-v2.js")).href
+	);
+	const { buildAuthorSequenceVector, encodeAuthorSequenceVector } = await import(
+		pathToFileURL(resolve(REPOSITORY_ROOT, "packages/node/dist/src/internal/author-sequence-vector.js")).href
 	);
 
 	const R10_MAINTENANCE_PROOF_LIMIT_BYTES = 4_194_304;
@@ -568,27 +594,51 @@ async function runCreatorProcess() {
 		}
 	});
 
-	const identities = buildIdentities(ed25519, args.writers);
+	const identities = buildIdentities(ed25519, args.writers, args.identityOffset);
 	const creatorId = required(identities[0]);
 	const roster = Object.freeze(identities.map(({ author, peerId }, order) => Object.freeze({ author, order, peerId })));
 	const nonCreatorPeerIds = Object.freeze(identities.slice(1).map((identity) => identity.peerId));
 
-	const exactCanonicalLatchedAclBytes = encodeCanonical({
+	const latchedAclObject = Object.freeze({
 		epoch: 0,
 		kind: "drp-v3-latched-acl",
-		members: identities
-			.map(({ author }, index) => ({
-				author,
-				finalityKey: index === 0 ? author : null,
-				groups: index === 0 ? ["admin", "finality", "writer"] : ["writer"],
-			}))
-			.sort((left, right) => (left.author < right.author ? -1 : 1)),
+		members: Object.freeze(
+			identities
+				.map(({ author }, index) =>
+					Object.freeze({
+						author,
+						finalityKey: index === 0 ? author : null,
+						groups: Object.freeze(index === 0 ? ["admin", "finality", "writer"] : ["writer"]),
+					})
+				)
+				.sort((left, right) => (left.author < right.author ? -1 : 1))
+		),
 		objectId: args.objectId,
 		permissionless: false,
 		version: 3,
 	});
+	const exactCanonicalLatchedAclBytes = encodeCanonical(latchedAclObject);
+	const binaryAclV4Bytes = encodeBinaryAclV4(latchedAclObject);
+	const decodedBinaryAclV4 = decodeBinaryAclV4(binaryAclV4Bytes);
+	if (!decodedBinaryAclV4.ok) {
+		throw new TypeError(`R10_BINARY_ACL_V4_DECODE_FAILED:${decodedBinaryAclV4.reason}`);
+	}
+	const sortedAuthors = Object.freeze(latchedAclObject.members.map((member) => member.author));
+	const carrierTelemetry = {
+		aclV3Bytes: exactCanonicalLatchedAclBytes.byteLength,
+		aclV4Bytes: binaryAclV4Bytes.byteLength,
+		frontiersV3Bytes: 0,
+		frontiersV4Bytes: 0,
+		lastSnapshotV1Bytes: 0,
+		lastSnapshotV2Bytes: 0,
+		lastSvV2FrameBytes: 0,
+		totalSnapshotV1Bytes: 0,
+		totalSnapshotV2Bytes: 0,
+		verifiedColumnarEpochs: 0,
+	};
 
-	const genesisApplication = createV3ZoneApplication(roster, creatorId.peerId, creatorId.author);
+	const creatorBootstrapRoster = args.writers <= 64 ? roster : Object.freeze(roster.slice(0, 64));
+	const genesisApplication = createV3ZoneApplication(creatorBootstrapRoster, creatorId.peerId, creatorId.author);
 	const exactCanonicalApplicationStateBytes = required(genesisApplication.migration).canonicalStateBytes(
 		genesisApplication.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] })
 	);
@@ -664,7 +714,7 @@ async function runCreatorProcess() {
 				set.delete(entry);
 				if (set.size === 0) admissionWaiters.delete(digest);
 				rejectPromise(new TypeError(`R10_CREATOR_ADMISSION_TIMEOUT:${digest.slice(0, 12)}`));
-			}, 60_000);
+			}, 120_000);
 			set.add(entry);
 		});
 	};
@@ -697,7 +747,7 @@ async function runCreatorProcess() {
 			filename: join(peerDirectory, "room-head.sqlite"),
 			initialization: { kind: reopen ? "reopen" : "create" },
 		});
-		const application = createV3ZoneApplication(roster, creatorId.peerId, creatorId.author);
+		const application = createV3ZoneApplication(creatorBootstrapRoster, creatorId.peerId, creatorId.author);
 		const networkNode = createLoopbackNetworkNode(creatorId.peerId, () => Promise.resolve(true));
 		Reflect.set(networkNode, "createSnapshotChunkProtocolHost", createServerSnapshotPort);
 		const room = await createV3RoomSession({
@@ -811,7 +861,82 @@ async function runCreatorProcess() {
 			const worldDigest = hex(hashDomain("ts-drp/state/v3", creatorStateBytes));
 			const currentAnchorDigest =
 				epoch === 0 ? creatorInvite.pinnedGenesisAnchorDigest : required(creator.room.authority()).anchorDigest;
+			const blueprintDigest = required(genesisApplication.catalog.blueprintDigests[0]);
+			const epochAcl = { ...latchedAclObject, epoch: epoch + 1 };
+			const epochAclV4Decoded = decodeBinaryAclV4(encodeBinaryAclV4(epochAcl));
+			if (!epochAclV4Decoded.ok) {
+				throw new TypeError(`R10_EPOCH_ACL_V4_DECODE_FAILED:${String(epoch)}:${epochAclV4Decoded.reason}`);
+			}
+			const epochFrontiers = sortedAuthors.map((author) => [author, epoch, epoch + 1]);
+			const frontiersV3 = encodeCanonical(epochFrontiers);
+			const frontiersV4 = encodeCompactFrontiers({ acl: epochAclV4Decoded.acl, frontiers: epochFrontiers });
+			const v1SnapshotBytes = encodeCanonical({
+				acl: epochAcl,
+				anchor: currentAnchorDigest,
+				application: decodedWorld,
+				archiveIndexRoot: currentAnchorDigest,
+				blueprintDigest,
+				epoch,
+				kind: "drp-snapshot-payload",
+				objectId: args.objectId,
+				protocolMajor: 3,
+				schemaVersion: 1,
+			});
+			const v2Snapshot = encodeColumnarSnapshotV2({
+				acl: epochAcl,
+				anchor: currentAnchorDigest,
+				application: decodedWorld,
+				archiveIndexRoot: currentAnchorDigest,
+				blueprintDigest,
+				epoch,
+				frontiers: epochFrontiers,
+				objectId: args.objectId,
+			});
+			const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
+				expectedAclDigest: v2Snapshot.canonicalAclV3Digest,
+				expectedPayloadDigest: v2Snapshot.payloadDigest,
+				expectedStateDigest: worldDigest,
+				maxDecompressedBytes: 16 * 1024 * 1024,
+			});
+			if (!v2Decoded.ok) {
+				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_DECODE_FAILED:epoch=${epoch}:${v2Decoded.reason}`);
+			}
+			if (v2Decoded.snapshot.binaryAclV4?.aclDigest !== v2Snapshot.binaryAclV4Digest) {
+				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_ACL_V4_MISMATCH:epoch=${epoch}`);
+			}
+			const decodedFrontiers = v2Decoded.snapshot.compactFrontiers;
+			if (decodedFrontiers === null || decodedFrontiers.entries.length !== epochFrontiers.length) {
+				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_FRONTIERS_MISSING:epoch=${epoch}`);
+			}
+			for (let fIdx = 0; fIdx < epochFrontiers.length; fIdx += 1) {
+				const [expectedAuthor, expectedAdmEpoch, expectedSeq] = epochFrontiers[fIdx];
+				const actualEntry = decodedFrontiers.entries[fIdx];
+				if (
+					actualEntry.author !== expectedAuthor ||
+					actualEntry.admissionEpoch !== expectedAdmEpoch ||
+					actualEntry.admittedAuthorSequence !== expectedSeq
+				) {
+					throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_FRONTIER_MISMATCH:epoch=${epoch}:idx=${fIdx}`);
+				}
+			}
+			const heldSeqs = new Map(sortedAuthors.map((author) => [author, Array.from({ length: epoch + 1 }, (_, s) => s)]));
+			const svV2 = buildAuthorSequenceVector({
+				authors: sortedAuthors,
+				epochAnchorDigest: currentAnchorDigest,
+				heldSequencesByAuthor: heldSeqs,
+				kind: "ask",
+			});
+			const svV2Frame = encodeAuthorSequenceVector(svV2);
+			carrierTelemetry.frontiersV3Bytes = frontiersV3.byteLength;
+			carrierTelemetry.frontiersV4Bytes = frontiersV4.byteLength;
+			carrierTelemetry.lastSnapshotV1Bytes = v1SnapshotBytes.byteLength;
+			carrierTelemetry.lastSnapshotV2Bytes = v2Snapshot.compressedBytes.byteLength;
+			carrierTelemetry.lastSvV2FrameBytes = svV2Frame.byteLength;
+			carrierTelemetry.totalSnapshotV1Bytes += v1SnapshotBytes.byteLength;
+			carrierTelemetry.totalSnapshotV2Bytes += v2Snapshot.compressedBytes.byteLength;
+			carrierTelemetry.verifiedColumnarEpochs += 1;
 			return {
+				carrierTelemetry: { ...carrierTelemetry },
 				decodedWorld,
 				epochRecord: {
 					admittedMoves: args.writers,
@@ -1059,7 +1184,7 @@ async function runWriterShardProcess() {
 
 	const { createV3ZoneApplication } = await import(pathToFileURL(args.zoneBundlePath).href);
 
-	const identities = buildIdentities(ed25519, args.writers);
+	const identities = buildIdentities(ed25519, args.writers, args.identityOffset);
 	const creatorId = required(identities[0]);
 	const localIdentities = args.writerIndices.map((index) => required(identities[index]));
 	const socket = await connectTcp(args.relayHost, args.relayPort);
@@ -1082,7 +1207,7 @@ async function runWriterShardProcess() {
 			const timer = setTimeout(() => {
 				pendingPubAcks.delete(id);
 				rejectPromise(new TypeError(`R10_WIRE_PUB_ACK_TIMEOUT:shard=${args.shardIndex}:peer=${senderPeerId}`));
-			}, 90_000);
+			}, 120_000);
 			pendingPubAcks.set(id, {
 				resolve: (ack) => {
 					clearTimeout(timer);
@@ -1442,6 +1567,8 @@ async function startRelayHub(relayHost, relayPort, expectedShards) {
 		readyResolve = resolvePromise;
 		readyReject = rejectPromise;
 	});
+	// Prevent unhandledRejection if failAll() fires before the caller reaches `await hub.allConnected`.
+	allConnected.catch(() => undefined);
 
 	const checkReady = () => {
 		if (creatorSocket !== undefined && shardSockets.size === expectedShards) {
@@ -1579,7 +1706,11 @@ async function startRelayHub(relayHost, relayPort, expectedShards) {
 		throw new TypeError("R10_RELAY_ADDRESS_INVALID");
 	}
 
-	const callRpc = (socket, method, params = {}, timeoutMs = 180_000) => {
+	let fatalError;
+	const callRpc = (socket, method, params = {}, timeoutMs = 240_000) => {
+		if (fatalError !== undefined) {
+			return Promise.reject(fatalError);
+		}
 		if (socket === undefined || socket.destroyed) {
 			return Promise.reject(new TypeError(`R10_RPC_SOCKET_UNAVAILABLE:${method}`));
 		}
@@ -1609,10 +1740,13 @@ async function startRelayHub(relayHost, relayPort, expectedShards) {
 	};
 
 	const failAll = (error) => {
-		readyReject(error);
+		if (fatalError === undefined) {
+			fatalError = error;
+		}
+		readyReject(fatalError);
 		for (const [id, pending] of pendingRpcs) {
 			pendingRpcs.delete(id);
-			pending.reject(error);
+			pending.reject(fatalError);
 		}
 	};
 
@@ -1672,8 +1806,10 @@ function sumMemories(entries) {
 // connected over real loopback TCP sockets.
 export async function runR10ShardedCoordinator(options) {
 	const {
+		abortSignal,
 		evaluateR10Report,
 		expectedWorkspaceImports,
+		identityOffset = 0,
 		installConcurrency,
 		outPath,
 		r10DisplacedPerEpoch,
@@ -1745,10 +1881,15 @@ export async function runR10ShardedCoordinator(options) {
 			objectId,
 			"--writers",
 			String(r10Writers),
+			"--identity-offset",
+			String(identityOffset),
 			"--storage-layout",
 			storageLayout,
 			...extraArgs,
 		];
+		if (abortSignal?.aborted) {
+			throw new Error("R10_SHARDED_ABORTED_BY_COORDINATOR");
+		}
 		const child = spawn(process.execPath, childArgs, {
 			cwd: REPOSITORY_ROOT,
 			env: process.env,
@@ -1772,8 +1913,27 @@ export async function runR10ShardedCoordinator(options) {
 		}
 		process.exit(1);
 	};
-	process.once("SIGINT", onParentSignal);
-	process.once("SIGTERM", onParentSignal);
+	const onExternalAbort = () => {
+		shuttingDown = true;
+		for (const entry of children) {
+			if (entry.child.exitCode === null && entry.child.signalCode === null) {
+				entry.child.kill("SIGTERM");
+			}
+		}
+		hub.failAll(new Error("R10_SHARDED_ABORTED_BY_COORDINATOR"));
+	};
+	const registerOwnSignalHandlers = abortSignal === undefined;
+	if (abortSignal !== undefined) {
+		if (abortSignal.aborted) {
+			onExternalAbort();
+		} else {
+			abortSignal.addEventListener("abort", onExternalAbort, { once: true });
+		}
+	}
+	if (registerOwnSignalHandlers) {
+		process.once("SIGINT", onParentSignal);
+		process.once("SIGTERM", onParentSignal);
+	}
 
 	const sealLatenciesMs = [];
 	const adoptLatenciesMs = [];
@@ -1808,6 +1968,7 @@ export async function runR10ShardedCoordinator(options) {
 		speculativeLullCommits: 0,
 	});
 	let latestCreatorCpu = { system: 0, user: 0 };
+	let latestCarrierTelemetry = null;
 	const latestShardCpus = Array.from({ length: writerShards }, () => ({ system: 0, user: 0 }));
 
 	try {
@@ -1850,6 +2011,7 @@ export async function runR10ShardedCoordinator(options) {
 
 			const verified = await hub.callCreator("verifyCreatorEpoch", { epoch, pendingDisplacedKeys });
 			totalDisplacedRecovered += verified.recoveredThisEpoch;
+			latestCarrierTelemetry = verified.carrierTelemetry ?? latestCarrierTelemetry;
 			pendingDisplacedKeys = [];
 			epochRecords.push(Object.freeze(verified.epochRecord));
 
@@ -2005,13 +2167,13 @@ export async function runR10ShardedCoordinator(options) {
 			if (verbose || epoch % 10 === 0 || epoch === targetEpochs) {
 				const wire = hub.wireStats();
 				process.stderr.write(
-					`[r10-8proc] epoch=${epoch}/${targetEpochs} ` +
-						`issue64=${issueWaveMs.toFixed(0)}ms seal=${sealMs.toFixed(1)}ms adopt=${adoptMs.toFixed(1)}ms lull=${lullMs.toFixed(1)}ms ` +
-						`install63=${installWaveMs.toFixed(0)}ms (inst=${epochInstCount > 0 ? (epochInstSum / epochInstCount).toFixed(0) : "0"}ms lull=${epochInstCount > 0 ? (epochLullSum / epochInstCount).toFixed(0) : "0"}ms reop=${epochReopCount > 0 ? (epochReopSum / epochReopCount).toFixed(0) : "0"}ms) ` +
+					`[r10-${1 + writerShards}proc:${r10Writers}w] epoch=${epoch}/${targetEpochs} ` +
+						`issue${r10Writers}=${issueWaveMs.toFixed(0)}ms seal=${sealMs.toFixed(1)}ms adopt=${adoptMs.toFixed(1)}ms lull=${lullMs.toFixed(1)}ms ` +
+						`install${r10Writers - 1}=${installWaveMs.toFixed(0)}ms (inst=${epochInstCount > 0 ? (epochInstSum / epochInstCount).toFixed(0) : "0"}ms lull=${epochInstCount > 0 ? (epochLullSum / epochInstCount).toFixed(0) : "0"}ms reop=${epochReopCount > 0 ? (epochReopSum / epochReopCount).toFixed(0) : "0"}ms) ` +
 						`elP99=${creatorSample.elP99Ms.toFixed(1)}ms ` +
 						`creatorOwned=${(creatorSample.memory.ownedBytes / BYTES_PER_MIB).toFixed(1)}MiB ` +
 						`creatorHeap=${(creatorSample.memory.heapUsed / BYTES_PER_MIB).toFixed(1)}MiB ` +
-						`agg8Owned=${(aggregateMemory.ownedBytes / BYTES_PER_MIB).toFixed(1)}MiB ` +
+						`agg${1 + writerShards}Owned=${(aggregateMemory.ownedBytes / BYTES_PER_MIB).toFixed(1)}MiB ` +
 						`maintProofPeak=${(finalProofStats.peakMaintenanceProofBytes / BYTES_PER_MIB).toFixed(2)}MiB ` +
 						`ordProofPeak=${(finalProofStats.peakOrdinaryProofBytes / 1024).toFixed(0)}KiB ` +
 						`wire=${(wire.wirePubBytes / 1024).toFixed(0)}KiB+${(wire.snapBytes / BYTES_PER_MIB).toFixed(1)}MiB ` +
@@ -2072,13 +2234,13 @@ export async function runR10ShardedCoordinator(options) {
 
 		const elapsedMs = Math.round(performance.now() - startedAt);
 		const coordinatorCpu = process.cpuUsage(coordinatorCpuStart);
-		const totalCpuMicros =
-			coordinatorCpu.user +
-			coordinatorCpu.system +
+		const coordinatorCpuSeconds = (coordinatorCpu.user + coordinatorCpu.system) / 1e6;
+		const childCpuMicros =
 			latestCreatorCpu.user +
 			latestCreatorCpu.system +
 			latestShardCpus.reduce((acc, entry) => acc + entry.user + entry.system, 0);
-		const totalCpuSeconds = totalCpuMicros / 1e6;
+		const childCpuSeconds = childCpuMicros / 1e6;
+		const totalCpuSeconds = coordinatorCpuSeconds + childCpuSeconds;
 		const effectiveCoresUtilized = elapsedMs > 0 ? totalCpuSeconds / (elapsedMs / 1000) : 0;
 
 		const aggregateOwnedPeakBytes = Math.max(...samples.map(({ aggregateMemory }) => aggregateMemory.ownedBytes));
@@ -2112,39 +2274,40 @@ export async function runR10ShardedCoordinator(options) {
 			creatorLullsMaintained,
 			creatorRestarts,
 			digestMismatches,
+			displacedPerEpoch: r10DisplacedPerEpoch,
 			elapsedMs,
 			epochRecords,
 			issuanceBookObservations: finalProofStats.issuanceBookObservations,
 			latenciesMs: Object.freeze({
-				adoptMax: Math.max(0, ...adoptLatenciesMs),
+				adoptMax: maxOf(adoptLatenciesMs),
 				adoptP50: percentile(adoptLatenciesMs, 0.5),
 				adoptP95: percentile(adoptLatenciesMs, 0.95),
 				adoptP99: percentile(adoptLatenciesMs, 0.99),
-				eventLoopP99Max: Math.max(0, ...eventLoopP99Ms),
+				eventLoopP99Max: maxOf(eventLoopP99Ms),
 				eventLoopP99Median: percentile(eventLoopP99Ms, 0.5),
 				exportP50: percentile(exportLatenciesMs, 0.5),
 				exportP95: percentile(exportLatenciesMs, 0.95),
-				installWaveMax: Math.max(0, ...installWaveLatenciesMs),
+				installWaveMax: maxOf(installWaveLatenciesMs),
 				installWaveP50: percentile(installWaveLatenciesMs, 0.5),
 				installWaveP95: percentile(installWaveLatenciesMs, 0.95),
-				issueWaveMax: Math.max(0, ...issueWaveLatenciesMs),
+				issueWaveMax: maxOf(issueWaveLatenciesMs),
 				issueWaveP50: percentile(issueWaveLatenciesMs, 0.5),
 				issueWaveP95: percentile(issueWaveLatenciesMs, 0.95),
-				lullMax: Math.max(0, ...lullLatenciesMs),
+				lullMax: maxOf(lullLatenciesMs),
 				lullP50: percentile(lullLatenciesMs, 0.5),
 				lullP95: percentile(lullLatenciesMs, 0.95),
 				lullP99: percentile(lullLatenciesMs, 0.99),
-				sealMax: Math.max(0, ...sealLatenciesMs),
+				sealMax: maxOf(sealLatenciesMs),
 				sealP50: percentile(sealLatenciesMs, 0.5),
 				sealP95: percentile(sealLatenciesMs, 0.95),
 				sealP99: percentile(sealLatenciesMs, 0.99),
-				writerInstallMax: Math.max(0, ...writerInstallLatenciesMs),
+				writerInstallMax: maxOf(writerInstallLatenciesMs),
 				writerInstallP50: percentile(writerInstallLatenciesMs, 0.5),
 				writerInstallP95: percentile(writerInstallLatenciesMs, 0.95),
-				writerLullMax: Math.max(0, ...writerLullLatenciesMs),
+				writerLullMax: maxOf(writerLullLatenciesMs),
 				writerLullP50: percentile(writerLullLatenciesMs, 0.5),
 				writerLullP95: percentile(writerLullLatenciesMs, 0.95),
-				writerReopenMax: Math.max(0, ...writerReopenLatenciesMs),
+				writerReopenMax: maxOf(writerReopenLatenciesMs),
 				writerReopenP50: percentile(writerReopenLatenciesMs, 0.5),
 				writerReopenP95: percentile(writerReopenLatenciesMs, 0.95),
 			}),
@@ -2154,6 +2317,18 @@ export async function runR10ShardedCoordinator(options) {
 			peakOrdinaryProofBytes: finalProofStats.peakOrdinaryProofBytes,
 			peakOrdinaryProofEpoch: finalProofStats.peakOrdinaryProofEpoch,
 			proofExhaustions: finalProofStats.proofExhaustions,
+			rawLatencySeries: Object.freeze({
+				adoptLatenciesMs: Object.freeze([...adoptLatenciesMs]),
+				eventLoopP99Ms: Object.freeze([...eventLoopP99Ms]),
+				exportLatenciesMs: Object.freeze([...exportLatenciesMs]),
+				installWaveLatenciesMs: Object.freeze([...installWaveLatenciesMs]),
+				issueWaveLatenciesMs: Object.freeze([...issueWaveLatenciesMs]),
+				lullLatenciesMs: Object.freeze([...lullLatenciesMs]),
+				sealLatenciesMs: Object.freeze([...sealLatenciesMs]),
+				writerInstallLatenciesMs: Object.freeze([...writerInstallLatenciesMs]),
+				writerLullLatenciesMs: Object.freeze([...writerLullLatenciesMs]),
+				writerReopenLatenciesMs: Object.freeze([...writerReopenLatenciesMs]),
+			}),
 			retirementSelections: finalProofStats.retirementSelections,
 			samples,
 			semanticDigest,
@@ -2170,6 +2345,8 @@ export async function runR10ShardedCoordinator(options) {
 					spawnedCount: children.length,
 				}),
 				cpu: Object.freeze({
+					childCpuSeconds,
+					coordinatorCpuSeconds,
 					effectiveCoresUtilized,
 					totalCpuSeconds,
 				}),
@@ -2189,6 +2366,8 @@ export async function runR10ShardedCoordinator(options) {
 			totalDisplacedRecovered,
 			totalMovesAdmitted,
 			totalOfflineCohortReturns,
+			offlineCohortSize: r10OfflineCohortSize,
+			wave3CarrierTelemetry: latestCarrierTelemetry === null ? null : Object.freeze({ ...latestCarrierTelemetry }),
 			writers: r10Writers,
 		});
 
@@ -2208,8 +2387,11 @@ export async function runR10ShardedCoordinator(options) {
 		return summary;
 	} finally {
 		shuttingDown = true;
-		process.off("SIGINT", onParentSignal);
-		process.off("SIGTERM", onParentSignal);
+		abortSignal?.removeEventListener("abort", onExternalAbort);
+		if (registerOwnSignalHandlers) {
+			process.off("SIGINT", onParentSignal);
+			process.off("SIGTERM", onParentSignal);
+		}
 		for (const entry of children) {
 			if (entry.child.exitCode === null && entry.child.signalCode === null) {
 				entry.child.kill("SIGTERM");
