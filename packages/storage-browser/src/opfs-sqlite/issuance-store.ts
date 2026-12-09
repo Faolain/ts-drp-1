@@ -2012,6 +2012,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					}
 				}
 				if (persistPendingUnsigned) {
+					const flushedMarks = flushPendingPublishedMarksInTx(db);
+					const postFlushPreCensus = flushedMarks === 0 ? cachedPreCensus : undefined;
 					const t = OPFS_ROOM_TABLES.issuance;
 					const liveLineage = readNativeLineage(db, scope);
 					if (liveLineage.exhausted || liveLineage.next !== expectedSequence) {
@@ -2076,7 +2078,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 						try {
 							postLogicalBytes = checkPostPendingUnsignedByteBound(
 								db,
-								cachedPreCensus,
+								postFlushPreCensus,
 								scope,
 								expectedSequence,
 								newPending
@@ -2515,6 +2517,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							throw issuanceRetirementRefusal("native issuance batch quote currency changed");
 						}
 					}
+					const flushedBatchMarks = flushPendingPublishedMarksInTx(db);
+					const postFlushBatchPreCensus = flushedBatchMarks === 0 ? cachedPreCensus : undefined;
 					for (const item of captured) {
 						assertIssuanceRetirementRecordAllowed(db, input.scope, item.authorSequence, item.bytes, item.digest);
 					}
@@ -2596,7 +2600,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					try {
 						postLogicalBytes = checkPostPendingUnsignedByteBound(
 							db,
-							cachedPreCensus,
+							postFlushBatchPreCensus,
 							input.scope,
 							firstSeq,
 							requested
