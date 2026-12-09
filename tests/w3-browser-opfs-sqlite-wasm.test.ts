@@ -889,8 +889,8 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(jRet1.ok).toBe(true);
 			expect(mock.commitCount).toBe(0);
 
-			// 2. Verify explicit token-gated member-install batch collapses multi-owner writes into ONE strict COMMIT
-			// AND single-call AHE commitStagedGenerationBatch collapses 4 AHE mutations into ONE strict COMMIT!
+			// 2. Verify single-call AHE commitStagedGenerationBatch collapses 4 AHE staging mutations into ONE strict COMMIT
+			// AND PRAGMA journal_mode=PERSIST + synchronous=FULL are enforced!
 			mock.resetCommitCount();
 			const blobBytes = encodeCanonical({ epoch: 1, state: "coalesced" });
 			const blobDigestRes = digestBlob(blobBytes);
@@ -900,7 +900,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			const aheBatchFn = Reflect.get(
 				ahe as object,
 				Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")
-			) as (input: unknown) => Promise<{ ok: boolean }>;
+			) as (input: unknown) => Promise<{ ok: boolean; failedStepKind?: string }>;
 			expect(typeof aheBatchFn).toBe("function");
 			const batchStageRes = await aheBatchFn({
 				objectId,
@@ -913,46 +913,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(batchStageRes.ok).toBe(true);
 			// All 4 AHE staging steps (beginGeneration + putCachedBlob + promoteReference + completeGeneration) = 1 COMMIT!
 			expect(mock.commitCount).toBe(1);
-
-			mock.resetCommitCount();
-			await session.runMemberInstallBatch(
-				async (batchToken) => {
-					await session.runWrite(
-						["ahe"],
-						(db) => {
-							db.prepare("INSERT OR IGNORE INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run(
-								"coalesced-mi-obj"
-							);
-						},
-						{ objectId, batchToken }
-					);
-					await session.runWrite(
-						["snapshot"],
-						(db) => {
-							db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
-						},
-						{ objectId, batchToken }
-					);
-					await session.runWrite(
-						["journal"],
-						(db) => {
-							db.prepare("UPDATE journal_scopes SET closed_membership_bytes = closed_membership_bytes WHERE object_id = ?").run(
-								objectId
-							);
-						},
-						{ objectId, batchToken }
-					);
-					// Inside the token-gated batch, ZERO COMMITs have fired yet!
-					expect(mock.commitCount).toBe(0);
-				},
-				["snapshot", "ahe", "journal", "issuance"],
-				objectId
-			);
-
-			// Exactly ONE strict COMMIT barrier persisted ALL 3 multi-owner writes atomically!
-			expect(mock.commitCount).toBe(1);
 			expect(session.db.synchronous).toBe(2);
 			expect(session.db.journalMode).toBe("persist");
+
 			const swapRes = await ahe.swapHead({
 				objectId: objectId as never,
 				generationId: genId1,
@@ -993,7 +956,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 		expect(mock.heldLocks.size).toBe(0);
 	});
 
-	it("rolls back all uncommitted member-install batch writes atomically on mid-install abort and isolates SAVEPOINT errors", async () => {
+	it("rolls back failed AHE staged generation batch and exclusive multi-owner transactions atomically with 0 partial rows", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-mi-rollback-"));
 		tempDirs.push(dir);
 		const mock = createMockOpfsSahpoolEngine(dir);
@@ -1002,18 +965,10 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 		const dbName = "w4-mi-rollback-room";
 		const material = createLiveJournalMaterial();
 		const objectId = material.objectId;
-		const anchor0Decoded = decodeCanonical(material.anchorBytes) as Record<string, unknown>;
-		const anchor1Bytes = encodeCanonical({
-			...anchor0Decoded,
-			epoch: 1,
-			previousAnchor: material.anchorDigest,
-			cutDigest: "6".repeat(64),
-		});
 
 		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
 		const session = await acquireOpfsRoomSession(dbName);
 		const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName: dbName });
-		const journal = await createOpfsBrowserRoomLiveJournalStore({ databaseName: dbName });
 
 		try {
 			mock.resetCommitCount();
@@ -1021,288 +976,65 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			const blobDigestRes = digestBlob(blobBytes);
 			expect(blobDigestRes.ok).toBe(true);
 			const blobDigest = blobDigestRes.ok ? blobDigestRes.value : ("0".repeat(64) as never);
-
+			const missingDigest = "9".repeat(64) as never;
 			const abortedGenId = "e".repeat(64) as never;
-			// Mid-install crash / thrown error MUST roll back every enrolled multi-owner write with 0 COMMITs.
-			await expect(
-				session.runMemberInstallBatch(
-					async (batchToken) => {
-						await session.runWrite(
-							["ahe"],
-							(db) => {
-								db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run(objectId);
-							},
-							{ objectId, batchToken }
-						);
-						await session.runWrite(
-							["journal"],
-							(db) => {
-								db.prepare(
-									"INSERT INTO journal_scopes(object_id, epoch, anchor_digest, next_journal_sequence, exact_anchor_preimage, detached_anchor_signature, parameters_digest, exact_parameters_carrier) VALUES (?, 1, ?, 0, ?, ?, ?, ?)"
-								).run(
-									objectId,
-									"a".repeat(64),
-									anchor1Bytes,
-									new Uint8Array(material.signature),
-									"b".repeat(64),
-									new Uint8Array(material.parametersBytes)
-								);
-							},
-							{ objectId, batchToken }
-						);
-						// A failing step inside SAVEPOINT rolls back only that step without corrupting the batch.
-						await expect(
-							session.runWrite(
-								["ahe"],
-								(db) => {
-									db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("sp-temp-obj");
-									throw new Error("savepoint-step-failed");
-								},
-								{ objectId, batchToken }
-							)
-						).rejects.toThrow("savepoint-step-failed");
-						const spRow = session.runReadSync((db) =>
-							db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("sp-temp-obj")
-						);
-						expect(spRow).toBeUndefined();
 
-						// Now abort the entire coalesced member-install batch!
-						throw new Error("mid-install-worker-abort");
-					},
-					["ahe", "journal"],
-					objectId
-				)
-			).rejects.toThrow("mid-install-worker-abort");
-
+			// 1. AHE staged generation batch failing at promoteReference MUST roll back beginGeneration + putCachedBlob atomically!
+			const aheBatchFn = Reflect.get(
+				ahe as object,
+				Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")
+			) as (input: unknown) => Promise<{ ok: boolean; failedStepKind?: string }>;
+			const failedBatch = await aheBatchFn({
+				objectId,
+				generationId: abortedGenId,
+				baseExpectedHead: { kind: "none", objectId },
+				closure: [
+					{ digest: blobDigest, byteLength: blobBytes.byteLength },
+					{ digest: missingDigest, byteLength: 16 },
+				],
+				blobs: [{ digest: blobDigest, bytes: blobBytes }],
+				promotedDigests: [blobDigest, missingDigest],
+			});
+			expect(failedBatch.ok).toBe(false);
 			expect(mock.commitCount).toBe(0);
-			expect(session.isMemberInstallBatchOpen).toBe(false);
-			expect(session.isMemberInstallBatchArmed).toBe(false);
-
-			// ZERO partial AHE rows and ZERO partial journal epoch scopes survive rollback!
 			const genCount = session.runReadSync((db) =>
-				Number(db.prepare("SELECT count(*) AS n FROM ahe_objects WHERE object_id = ?").get(objectId)?.n ?? -1)
+				Number(db.prepare("SELECT count(*) AS n FROM ahe_generations WHERE object_id = ?").get(objectId)?.n ?? -1)
 			);
-			const jCount = session.runReadSync((db) =>
-				Number(db.prepare("SELECT count(*) AS n FROM journal_scopes WHERE object_id = ?").get(objectId)?.n ?? -1)
+			const blobCount = session.runReadSync((db) =>
+				Number(db.prepare("SELECT count(*) AS n FROM ahe_blobs WHERE digest = ?").get(blobDigest)?.n ?? -1)
 			);
 			expect(genCount).toBe(0);
-			expect(jCount).toBe(0);
-		} finally {
-			await journal.close();
-			await ahe.close();
-			session.releaseRef();
-		}
-		expect(mock.heldLocks.size).toBe(0);
-	});
+			expect(blobCount).toBe(0);
 
-	it("preserves read-hold synchronous re-check and deadlock-free checkpointing when read reservations intersect a member-install batch", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-mi-custody-"));
-		tempDirs.push(dir);
-		const mock = createMockOpfsSahpoolEngine(dir);
-		setOpfsSqliteTestEngineForTests(mock.engine);
-
-		const dbName = "w4-mi-custody-room";
-		const objectId = `creator-w4-cust:${"3".repeat(32)}`;
-		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
-		const session = await acquireOpfsRoomSession(dbName);
-		try {
-			// 1. A held read reservation MUST delay a coalesced write to that SAME owner until released,
-			// while allowing unrelated owners (e.g., issuance publish marks while journal is held) to proceed without deadlock.
-			const journalHold = await session.acquireNativeReadReservation("journal", { objectId });
-			const aheHold = await session.acquireNativeReadReservation("ahe", { objectId });
-			let batchStarted = false;
-			const batchPromise = session.runMemberInstallBatch(async (batchToken) => {
-				// Unrelated owner write ("snapshot") proceeds immediately despite held "journal" & "ahe" reservations.
-				await session.runWrite(
-					["snapshot"],
-					(db) => {
-						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
-					},
-					{ batchToken }
-				);
-				await journalHold.check();
-				// Write to held owner ("ahe") MUST wait until aheHold is released.
-				await session.runWrite(
-					["ahe"],
-					(db) => {
-						batchStarted = true;
-						db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run(objectId);
-					},
-					{ batchToken }
-				);
-				// 2. Acquiring a new read reservation while batch is open checkpoints the batch cleanly (no deadlock, no dirty read!).
-				const innerHold = await session.acquireNativeReadReservation("ahe", { objectId });
-				expect(session.isMemberInstallBatchOpen).toBe(false);
-				await innerHold.check();
-				await innerHold.release();
-			});
-
-			await new Promise((r) => setTimeout(r, 15));
-			expect(batchStarted).toBe(false);
-			await journalHold.check();
-			await aheHold.release();
-			await batchPromise;
-			expect(batchStarted).toBe(true);
-			await journalHold.check();
-			await journalHold.release();
-
-			const persisted = session.runReadSync((db) =>
-				db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get(objectId)
-			);
-			expect(persisted?.object_id).toBe(objectId);
-		} finally {
-			session.releaseRef();
-		}
-		expect(mock.heldLocks.size).toBe(0);
-	});
-
-	it("preserves zero-timer outbox piggyback marks, rollback safety, pre-sign admission durability, and defensive-copy cache isolation", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-piggyback-"));
-		tempDirs.push(dir);
-		const mock = createMockOpfsSahpoolEngine(dir);
-		setOpfsSqliteTestEngineForTests(mock.engine);
-
-		const dbName = "w4-piggyback-room";
-		const objectId = `creator-w4-piggy:${"4".repeat(32)}`;
-		const author = "member-author-1";
-		const scope = { objectId, author };
-		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
-
-		const issuance = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: dbName });
-		const journal = await createOpfsBrowserRoomLiveJournalStore({ databaseName: dbName });
-		const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName: dbName });
-		const session = await acquireOpfsRoomSession(dbName);
-		try {
-			const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
-				resolveCoordinator(i: unknown, j: unknown): {
-					synchronousPiggybackOutboxMarks?: boolean;
-					bufferOutboxPublishedMark(input: unknown, noIdleTimer?: boolean): void;
-					hasPendingPublishedMarks(): boolean;
-					flushPendingPublishedMarks(): Promise<void>;
-				};
-			};
-			const coordinator = registry.resolveCoordinator(issuance, journal);
-			expect(coordinator.synchronousPiggybackOutboxMarks).toBe(true);
-
-			const buildCommit = (seq: number) => {
-				const preimage = encodeCanonical({
-					anchor: "a".repeat(64),
-					author,
-					authorSequence: seq,
-					dependencies: ["a".repeat(64)],
-					epoch: 0,
-					kind: "drp-vertex",
-					logicalTime: seq + 1,
-					objectId,
-					operation: { action: "put", seq },
-					protocolMajor: 3,
-				});
-				const digest = hashDomain("ts-drp/vertex/v3", preimage);
-				const signature = new Uint8Array(64).fill(seq + 1);
-				const envelope = { canonicalPreimageBytes: preimage, digest, signature };
-				return {
-					authorSequence: seq,
-					envelope,
-					issuedRecord: { authorSequence: seq, envelope, scope },
-					outboxEntry: { authorSequence: seq, envelope, scope },
-				};
-			};
-
-			// 1. Pre-sign native admission AND independent issuance writes MUST NOT implicitly join an armed batch!
-			const armedToken = session.armMemberInstallBatch(["snapshot", "ahe", "journal", "issuance"], objectId);
-			expect(armedToken).not.toBeNull();
-			let commitsBeforeSign = 0;
-			let commitsDuringSign = 0;
-			const c0 = await issuance.transactIssue(scope, async (seq, nativeAdmit) => {
-				const built = buildCommit(seq);
-				commitsBeforeSign = mock.commitCount;
-				if (nativeAdmit !== undefined) {
-					await nativeAdmit(built.envelope.canonicalPreimageBytes, async () => {
-						commitsDuringSign = mock.commitCount;
-						return built.envelope.signature;
+			// 2. Exclusive multi-owner transaction abort rolls back all writes and blocks concurrent reads/writes cleanly.
+			let concurrentReadFinished = false;
+			let concurrentReadPromise!: Promise<unknown>;
+			await expect(
+				session.runExclusiveWriteTransaction(["ahe", "journal"], async (db) => {
+					db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("ext-aborted-obj");
+					// Concurrent runRead MUST wait for exclusive tx to finish (never sees uncommitted dirty state!).
+					concurrentReadPromise = session.runRead((rdb) => {
+						const row = rdb.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("ext-aborted-obj");
+						concurrentReadFinished = true;
+						return row;
 					});
-				}
-				return built;
-			});
-			expect(commitsDuringSign).toBeGreaterThan(commitsBeforeSign);
-			// Independent transactIssue (without batchToken) committed durably on its own (never joined the armed batch!).
-			expect(session.isMemberInstallBatchOpen).toBe(false);
-			// Wrong batch token MUST NOT disarm the active batch; owning token disarms cleanly.
-			expect(session.commitMemberInstallBatch(true, (armedToken ?? 0) + 999)).toBe(false);
-			expect(session.isMemberInstallBatchArmed).toBe(true);
-			session.commitMemberInstallBatch(true, armedToken ?? undefined);
-			expect(session.isMemberInstallBatchArmed).toBe(false);
-
-			// 2. Quiescent piggybacked outbox mark: 0 immediate commits, 0 premature commits within 200 ms,
-			// yet readOutboxPage overlays publishState='published' and readBoundedRecoveryCensus flushes deterministically.
-			const commitsBeforeBuffer = mock.commitCount;
-			coordinator.bufferOutboxPublishedMark(
-				{ scope, authorSequence: c0.authorSequence, digest: new Uint8Array(c0.envelope.digest) },
-				true
-			);
-			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
-			expect(mock.commitCount).toBe(commitsBeforeBuffer);
-
-			await new Promise((r) => setTimeout(r, 200));
-			expect(mock.commitCount).toBe(commitsBeforeBuffer);
-			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
-
-			const overlayPage = await issuance.readOutboxPage({ scope, limit: 10 });
-			expect(overlayPage).toHaveLength(1);
-			expect(overlayPage[0]!.publishState).toBe("published");
-			expect(mock.commitCount).toBe(commitsBeforeBuffer);
-
-			// 3. Explicit readBoundedRecoveryCensus checkpoints an open batch and flushes buffered marks durably!
-			const maint = durableIssuancePruningMaintenanceForStore(issuance)!;
-			const censusAfterFlush = await maint.readBoundedRecoveryCensus!({
-				objectId,
-				limits: { maxRows: 100, maxBytes: 1_000_000 },
-			});
-			expect(censusAfterFlush.rows.outbox[0]!.publishState).toBe("published");
-			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
-
-			// 4. Defensive-copy cache isolation: mutating returned Uint8Arrays MUST NOT corrupt cached reads.
-			const origDigestByte = censusAfterFlush.rows.issued[0]!.digest[0]!;
-			censusAfterFlush.rows.issued[0]!.digest[0] = origDigestByte ^ 0xff;
-			const censusAgain = await maint.readBoundedRecoveryCensus!({
-				objectId,
-				limits: { maxRows: 100, maxBytes: 1_000_000 },
-			});
-			expect(censusAgain.rows.issued[0]!.digest[0]).toBe(origDigestByte);
-
-			const issuedRead1 = await issuance.readIssued(scope, c0.authorSequence);
-			expect(issuedRead1).not.toBeNull();
-			const origIssuedByte = issuedRead1!.envelope.digest[0]!;
-			issuedRead1!.envelope.digest[0] = origIssuedByte ^ 0xff;
-			const issuedRead2 = await issuance.readIssued(scope, c0.authorSequence);
-			expect(issuedRead2!.envelope.digest[0]).toBe(origIssuedByte);
-
-			// Verify AHE getBlob cache defensive copy.
-			const blobPayload = new Uint8Array([10, 20, 30, 40]);
-			const blobDigestRes = digestBlob(blobPayload);
-			expect(blobDigestRes.ok).toBe(true);
-			if (blobDigestRes.ok) {
-				const genId = "a".repeat(64);
-				await ahe.beginGeneration({ objectId, generationId: genId, baseExpectedHead: { kind: "none", objectId }, closure: [{ digest: blobDigestRes.value, byteLength: blobPayload.byteLength }] });
-				await ahe.putCachedBlob({ objectId, generationId: genId, digest: blobDigestRes.value, bytes: blobPayload });
-				const g1 = await ahe.getBlob(blobDigestRes.value);
-				expect(g1.ok && g1.value !== null).toBe(true);
-				if (g1.ok && g1.value !== null) {
-					g1.value[0] = 0xff;
-				}
-				const g2 = await ahe.getBlob(blobDigestRes.value);
-				expect(g2.ok && g2.value !== null && g2.value[0]).toBe(10);
-			}
+					await new Promise((r) => setTimeout(r, 15));
+					expect(concurrentReadFinished).toBe(false);
+					throw new Error("mid-install-worker-abort");
+				})
+			).rejects.toThrow("mid-install-worker-abort");
+			const observedAfterRollback = await concurrentReadPromise;
+			expect(concurrentReadFinished).toBe(true);
+			expect(observedAfterRollback).toBeUndefined();
+			expect(mock.commitCount).toBe(0);
 		} finally {
 			await ahe.close();
-			await journal.close();
-			await issuance.close();
 			session.releaseRef();
 		}
 		expect(mock.heldLocks.size).toBe(0);
 	});
 
-	it("enforces Codex batch isolation, savepoint callback rollback, open-batch bypass checkpointing, collision-free cache keys, and detached AHE reads", async () => {
+	it("preserves quiescent outbox piggyback marks, collision-free cache keys, detached AHE/issuance reads & exclusive flush serialization", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "opfs-w4-codex-hardening-"));
 		tempDirs.push(dir);
 		const mock = createMockOpfsSahpoolEngine(dir);
@@ -1312,130 +1044,49 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 		await prepareOpfsBrowserRoomDatabase({ databaseName: dbName });
 		const session = await acquireOpfsRoomSession(dbName);
 		const issuance = await createOpfsBrowserRoomDurableIssuanceStore({ databaseName: dbName });
+		const journal = await createOpfsBrowserRoomLiveJournalStore({ databaseName: dbName });
 		const ahe = await createOpfsBrowserRoomAheDurableStore({ databaseName: dbName });
 
 		try {
-			// 1. Failed SAVEPOINT inside an open member-install batch MUST discard its onWriteCommit callbacks.
-			let abortedSpCallbackFired = false;
-			let committedSpCallbackFired = false;
-			await session.runMemberInstallBatch(async (batchToken) => {
-				await session.runWrite(
-					["snapshot"],
-					(db) => {
-						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
-						session.onWriteCommit(() => {
-							committedSpCallbackFired = true;
-						});
-					},
-					{ batchToken }
-				);
-				await expect(
-					session.runWrite(
-						["snapshot"],
-						() => {
-							session.onWriteCommit(() => {
-								abortedSpCallbackFired = true;
-							});
-							throw new Error("INNER_SAVEPOINT_BOOM");
-						},
-						{ batchToken }
-					)
-				).rejects.toThrow("INNER_SAVEPOINT_BOOM");
-			});
-			expect(committedSpCallbackFired).toBe(true);
-			expect(abortedSpCallbackFired).toBe(false);
+			const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
+				resolveCoordinator(i: unknown, j: unknown): {
+					synchronousPiggybackOutboxMarks?: boolean;
+					bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
+					hasPendingPublishedMarks(): boolean;
+					flushPendingPublishedMarks(): Promise<void>;
+				};
+			};
+			const coordinator = registry.resolveCoordinator(issuance, journal);
+			expect(coordinator.synchronousPiggybackOutboxMarks).toBe(true);
 
-			// 2. Unrelated writes WITHOUT matching batchToken (even same owner & objectId!) MUST wait for an open batch and survive batch rollback!
-			const isolatedObjId = "isolated-survives-rollback";
-			let isolatedCompleted = false;
-			let isolatedPromise!: Promise<void>;
-			await expect(
-				session.runMemberInstallBatch(async (batchToken) => {
-					await session.runWrite(
-						["ahe"],
-						(db) => {
-							db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("batch-aborted-obj");
-						},
-						{ batchToken, objectId: isolatedObjId }
-					);
-					expect(session.isMemberInstallBatchOpen).toBe(true);
-					// Launch an unrelated write for the SAME owner and SAME objectId WITHOUT batchToken!
-					isolatedPromise = session.runWrite(
-						["ahe"],
-						(db) => {
-							db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run(isolatedObjId);
-							isolatedCompleted = true;
-						},
-						{ objectId: isolatedObjId }
-					);
-					await new Promise((r) => setTimeout(r, 15));
-					// Must still be waiting for the open batch to finish!
-					expect(isolatedCompleted).toBe(false);
-					throw new Error("ABORT_BATCH_AFTER_ISOLATED_QUEUED");
-				}, ["ahe"], isolatedObjId)
-			).rejects.toThrow("ABORT_BATCH_AFTER_ISOLATED_QUEUED");
-			await isolatedPromise;
-			expect(isolatedCompleted).toBe(true);
-			const abortedRow = session.runReadSync((db) =>
-				db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("batch-aborted-obj")
-			);
-			const isolatedRow = session.runReadSync((db) =>
-				db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get(isolatedObjId)
-			);
-			expect(abortedRow).toBeUndefined();
-			expect(isolatedRow?.object_id).toBe(isolatedObjId);
-
-			// 3. bypassMemberInstallBatch arriving when a batch tx is ALREADY open MUST checkpoint cleanly (no TRANSACTION_BUSY).
-			await session.runMemberInstallBatch(async (batchToken) => {
-				await session.runWrite(
-					["ahe"],
-					(db) => {
-						db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("pre-bypass-obj");
-					},
-					{ batchToken }
-				);
-				expect(session.isMemberInstallBatchOpen).toBe(true);
-				const commitsBeforeBypass = mock.commitCount;
-				await session.runWrite(
-					["ahe"],
-					(db) => {
-						db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("bypass-obj");
-					},
-					{ bypassMemberInstallBatch: true }
-				);
-				// Checkpoint committed the open batch + bypass committed its own durable tx (2 commits, 0 TRANSACTION_BUSY).
-				expect(mock.commitCount).toBe(commitsBeforeBypass + 2);
-				expect(session.isMemberInstallBatchOpen).toBe(false);
-			});
-
-			// 4. Collision-free cache keys: delimiter-laden scope fields & filter/cursor tuples NEVER alias in issuance read caches!
+			// 1. Collision-free cache keys: delimiter-laden scope fields & filter/cursor tuples NEVER alias!
 			const scopeA = { objectId: "obj:x", author: "y" };
 			const scopeB = { objectId: "obj", author: "x:y" };
-			const buildForScope = (scope: { objectId: string; author: string }, tag: string) => {
+			const buildForScope = (scope: { objectId: string; author: string }, seq: number, tag: string) => {
 				const preimage = encodeCanonical({
 					anchor: "b".repeat(64),
 					author: scope.author,
-					authorSequence: 0,
+					authorSequence: seq,
 					dependencies: ["b".repeat(64)],
 					epoch: 0,
 					kind: "drp-vertex",
-					logicalTime: 1,
+					logicalTime: seq + 1,
 					objectId: scope.objectId,
 					operation: { action: tag },
 					protocolMajor: 3,
 				});
 				const digest = hashDomain("ts-drp/vertex/v3", preimage);
-				const signature = new Uint8Array(64).fill(tag === "A" ? 0x11 : 0x22);
+				const signature = new Uint8Array(64).fill(tag === "A" ? 0x11 : tag === "B" ? 0x22 : 0x33);
 				const envelope = { canonicalPreimageBytes: preimage, digest, signature };
 				return {
-					authorSequence: 0,
+					authorSequence: seq,
 					envelope,
-					issuedRecord: { authorSequence: 0, envelope, scope },
-					outboxEntry: { authorSequence: 0, envelope, scope },
+					issuedRecord: { authorSequence: seq, envelope, scope },
+					outboxEntry: { authorSequence: seq, envelope, scope },
 				};
 			};
-			const commitA = await issuance.transactIssue(scopeA, async () => buildForScope(scopeA, "A"));
-			const commitB = await issuance.transactIssue(scopeB, async () => buildForScope(scopeB, "B"));
+			const commitA = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A"));
+			const commitB = await issuance.transactIssue(scopeB, async (seq) => buildForScope(scopeB, seq, "B"));
 			const readA1 = await issuance.readIssued(scopeA, 0);
 			const readB1 = await issuance.readIssued(scopeB, 0);
 			const readA2 = await issuance.readIssued(scopeA, 0);
@@ -1444,11 +1095,11 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(readB1?.envelope.signature[0]).toBe(0x22);
 			expect(readA2?.envelope.signature[0]).toBe(0x11);
 			expect(readB2?.envelope.signature[0]).toBe(0x22);
-			expect(Buffer.from(readA2!.envelope.digest).toString("hex")).toBe(
+			// Mutating returned readIssued bytes MUST NOT corrupt cached reads.
+			readA1!.envelope.digest[0] = readA1!.envelope.digest[0]! ^ 0xff;
+			const readA3 = await issuance.readIssued(scopeA, 0);
+			expect(Buffer.from(readA3!.envelope.digest).toString("hex")).toBe(
 				Buffer.from(commitA.envelope.digest).toString("hex")
-			);
-			expect(Buffer.from(readB2!.envelope.digest).toString("hex")).toBe(
-				Buffer.from(commitB.envelope.digest).toString("hex")
 			);
 			const outboxAll = await issuance.readOutboxPage({ limit: 10 });
 			const outboxA = await issuance.readOutboxPage({ scope: scopeA, limit: 10 });
@@ -1462,10 +1113,102 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(outboxB[0]!.commit.envelope.signature[0]).toBe(0x22);
 			expect(outboxAfterB[0]!.commit.envelope.signature[0]).toBe(0x11);
 
-			// 5. Detached AHE readGenerationPage / readHead cache clones return distinct frozen objects every time.
+			// 2. Quiescent piggybacked outbox mark: 0 immediate commits, 0 premature commits within 200 ms,
+			// readOutboxPage overlays 'published', and readBoundedRecoveryCensus flushes deterministically.
+			const commitsBeforeBuffer = mock.commitCount;
+			coordinator.bufferOutboxPublishedMark(
+				{ scope: scopeA, authorSequence: 0, digest: new Uint8Array(commitA.envelope.digest) },
+				true
+			);
+			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
+			expect(mock.commitCount).toBe(commitsBeforeBuffer);
+			await new Promise((r) => setTimeout(r, 200));
+			expect(mock.commitCount).toBe(commitsBeforeBuffer);
+			const overlayPage = await issuance.readOutboxPage({ scope: scopeA, limit: 10 });
+			expect(overlayPage).toHaveLength(1);
+			expect(overlayPage[0]!.publishState).toBe("published");
+			expect(mock.commitCount).toBe(commitsBeforeBuffer);
+
+			const retS = await openOpfsBrowserRoomRetirement({ databaseName: dbName });
+			await retS.acquireIssuance({ objectId: scopeA.objectId }, issuance);
+			await retS.commit();
+			const maint = durableIssuancePruningMaintenanceForStore(issuance)!;
+			const cA1 = await maint.readBoundedRecoveryCensus!({
+				objectId: scopeA.objectId,
+				limits: { maxRows: 100, maxBytes: 1_000_000 },
+			});
+			expect(cA1.rows.outbox[0]!.publishState).toBe("published");
+			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
+			// Defensive-copy census isolation (bytes + freshly decoded retirement control).
+			const origDigestByte = cA1.rows.issued[0]!.digest[0]!;
+			cA1.rows.issued[0]!.digest[0] = origDigestByte ^ 0xff;
+			const cA2 = await maint.readBoundedRecoveryCensus!({
+				objectId: scopeA.objectId,
+				limits: { maxRows: 100, maxBytes: 1_000_000 },
+			});
+			expect(cA2.rows.issued[0]!.digest[0]).toBe(origDigestByte);
+			expect(cA1.control).not.toBeNull();
+			expect(cA2.control).not.toBeNull();
+			expect(cA1.control).not.toBe(cA2.control);
+
+			// 3. Quiescent idle flush persists buffered outbox marks durably once idle!
+			coordinator.bufferOutboxPublishedMark(
+				{ scope: scopeB, authorSequence: 0, digest: new Uint8Array(commitB.envelope.digest) },
+				35
+			);
+			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
+			await new Promise((r) => setTimeout(r, 100));
+			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
+			const persistedB = session.runReadSync((db) =>
+				db
+					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = 0")
+					.get(scopeB.objectId, scopeB.author)
+			);
+			expect(persistedB?.publish_state).toBe("published");
+
+			// 4. flushPendingPublishedMarks waits cleanly for an active exclusive tx AND preserves newly added marks!
+			const commitA2 = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A2"));
+			const commitA3 = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A3"));
+			// Mark commitA2 as already published in DB, then buffer commitA2 so precheck sees !hasUnflushedInDb.
+			await issuance.compareAndMarkOutboxPublished({
+				scope: scopeA,
+				authorSequence: commitA2.authorSequence,
+				digest: new Uint8Array(commitA2.envelope.digest),
+			});
+			coordinator.bufferOutboxPublishedMark(
+				{ scope: scopeA, authorSequence: commitA2.authorSequence, digest: new Uint8Array(commitA2.envelope.digest) },
+				true
+			);
+			const extTx = await session.beginExclusiveWriteTransaction(["snapshot"]);
+			let flushDone = false;
+			const flushP = coordinator.flushPendingPublishedMarks().then(() => {
+				flushDone = true;
+			});
+			await new Promise((r) => setTimeout(r, 15));
+			expect(flushDone).toBe(false);
+			// Buffer commitA3 while flushP is blocked on extTx: flushP MUST NOT clear commitA3!
+			coordinator.bufferOutboxPublishedMark(
+				{ scope: scopeA, authorSequence: commitA3.authorSequence, digest: new Uint8Array(commitA3.envelope.digest) },
+				true
+			);
+			extTx.commit();
+			await flushP;
+			expect(flushDone).toBe(true);
+			// commitA3 was NOT checked by the first flush, so it MUST still be pending until explicitly flushed!
+			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
+			await coordinator.flushPendingPublishedMarks();
+			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
+			const persistedA3 = session.runReadSync((db) =>
+				db
+					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.get(scopeA.objectId, scopeA.author, commitA3.authorSequence)
+			);
+			expect(persistedA3?.publish_state).toBe("published");
+
+			// 5. Detached AHE getBlob / readGenerationPage / readHead cache clones.
 			const aheObj = `ahe-detach:${"7".repeat(32)}` as never;
 			const genId = "c".repeat(64) as never;
-			const blob = new Uint8Array([1, 2, 3, 4]);
+			const blob = new Uint8Array([10, 20, 30, 40]);
 			const dRes = digestBlob(blob);
 			expect(dRes.ok).toBe(true);
 			if (dRes.ok) {
@@ -1475,6 +1218,13 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					baseExpectedHead: { kind: "none", objectId: aheObj },
 					closure: [{ digest: dRes.value, byteLength: blob.byteLength }],
 				});
+				await ahe.putCachedBlob({ objectId: aheObj, generationId: genId, digest: dRes.value, bytes: blob });
+				const g1 = await ahe.getBlob(dRes.value);
+				expect(g1.ok && g1.value !== null).toBe(true);
+				if (g1.ok && g1.value !== null) g1.value[0] = 0xff;
+				const g2 = await ahe.getBlob(dRes.value);
+				expect(g2.ok && g2.value !== null && g2.value[0]).toBe(10);
+
 				const page1 = await ahe.readGenerationPage({ objectId: aheObj, limit: 10 });
 				const page2 = await ahe.readGenerationPage({ objectId: aheObj, limit: 10 });
 				expect(page1.ok && page2.ok).toBe(true);
@@ -1493,289 +1243,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					expect(Object.isFrozen(head2.value)).toBe(true);
 				}
 			}
-
-			// 6. Codex Pass 2: Explicit owner enrollment — signing & non-enrolled owners NEVER join an armed batch.
-			expect(() => session.armMemberInstallBatch(["signing"])).toThrow(/signing owner cannot join/iu);
-			let nonEnrolledDone = false;
-			let signingDone = false;
-			let nonEnrolledPromise!: Promise<void>;
-			let signingPromise!: Promise<void>;
-			await expect(
-				session.runMemberInstallBatch(
-					async (batchToken) => {
-						// Enrolled owner ("issuance") with matching batchToken joins the batch.
-						await session.runWrite(
-							["issuance"],
-							(db) => {
-								db.prepare(
-									"INSERT INTO issuance_lineages(object_id, author, next, exhausted, pruned_through_author_sequence, pending_unsigned) VALUES (?, ?, 1, 0, NULL, NULL)"
-								).run("batch-aborted-lineage", "author-z");
-							},
-							{ batchToken }
-						);
-						expect(session.isMemberInstallBatchOpen).toBe(true);
-						// Non-enrolled owner ("ahe") AND hard-forbidden owner ("signing") MUST wait for batch idle and survive rollback!
-						nonEnrolledPromise = session.runWrite(
-							["ahe"],
-							(db) => {
-								db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("non-enrolled-ahe-obj");
-								nonEnrolledDone = true;
-							},
-							{ batchToken }
-						);
-						signingPromise = session.runWrite(
-							["signing"],
-							(db) => {
-								db.prepare("INSERT OR REPLACE INTO signing_meta(key, value) VALUES (?, ?)").run(
-									"codex-signing-check",
-									new Uint8Array([9, 8, 7])
-								);
-								signingDone = true;
-							},
-							{ batchToken }
-						);
-						await new Promise((r) => setTimeout(r, 15));
-						expect(nonEnrolledDone).toBe(false);
-						expect(signingDone).toBe(false);
-						throw new Error("ABORT_OWNER_SCOPED_BATCH");
-					},
-					["issuance", "journal"]
-				)
-			).rejects.toThrow("ABORT_OWNER_SCOPED_BATCH");
-			await Promise.all([nonEnrolledPromise, signingPromise]);
-			expect(nonEnrolledDone).toBe(true);
-			expect(signingDone).toBe(true);
-			expect(
-				session.runReadSync((db) =>
-					db.prepare("SELECT object_id FROM issuance_lineages WHERE object_id = ?").get("batch-aborted-lineage")
-				)
-			).toBeUndefined();
-			expect(
-				session.runReadSync((db) =>
-					db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("non-enrolled-ahe-obj")
-				)?.object_id
-			).toBe("non-enrolled-ahe-obj");
-			expect(
-				session.runReadSync((db) => db.prepare("SELECT key FROM signing_meta WHERE key = ?").get("codex-signing-check"))
-					?.key
-			).toBe("codex-signing-check");
-
-			// 7. Codex Pass 2: Buffered outbox marks eventually persist to SQLite once the room is idle!
-			const journal2 = await createOpfsBrowserRoomLiveJournalStore({ databaseName: dbName });
-			try {
-				const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
-					resolveCoordinator(i: unknown, j: unknown): {
-						bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
-						hasPendingPublishedMarks(): boolean;
-					};
-				};
-				const coord2 = registry.resolveCoordinator(issuance, journal2);
-				coord2.bufferOutboxPublishedMark(
-					{ scope: scopeA, authorSequence: 0, digest: new Uint8Array(commitA.envelope.digest) },
-					35
-				);
-				expect(coord2.hasPendingPublishedMarks()).toBe(true);
-				await new Promise((r) => setTimeout(r, 100));
-				expect(coord2.hasPendingPublishedMarks()).toBe(false);
-				const persistedOutboxState = session.runReadSync((db) =>
-					db
-						.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = 0")
-						.get(scopeA.objectId, scopeA.author)
-				);
-				expect(persistedOutboxState?.publish_state).toBe("published");
-			} finally {
-				await journal2.close();
-			}
-
-			// 8. Codex Pass 3: Object-scoped batch isolates writes for other objectIds & detaches cached retirement controls!
-			let otherObjDone = false;
-			let otherObjPromise!: Promise<void>;
-			await expect(
-				session.runMemberInstallBatch(
-					async (batchToken) => {
-						await session.runWrite(
-							["ahe"],
-							(db) => {
-								db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("obj-batch-owner");
-							},
-							{ objectId: "obj-batch-owner", batchToken }
-						);
-						expect(session.isMemberInstallBatchOpen).toBe(true);
-						// Concurrent write for a DIFFERENT objectId (even passing batchToken!) MUST wait for batch idle and survive rollback!
-						otherObjPromise = session.runWrite(
-							["ahe"],
-							(db) => {
-								db.prepare("INSERT INTO ahe_objects(object_id, head_record) VALUES (?, NULL)").run("obj-independent-peer");
-								otherObjDone = true;
-							},
-							{ objectId: "obj-independent-peer", batchToken }
-						);
-						await new Promise((r) => setTimeout(r, 15));
-						expect(otherObjDone).toBe(false);
-						throw new Error("ABORT_OBJ_SCOPED_BATCH");
-					},
-					["ahe"],
-					"obj-batch-owner"
-				)
-			).rejects.toThrow("ABORT_OBJ_SCOPED_BATCH");
-			await otherObjPromise;
-			expect(otherObjDone).toBe(true);
-			expect(
-				session.runReadSync((db) =>
-					db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("obj-batch-owner")
-				)
-			).toBeUndefined();
-			expect(
-				session.runReadSync((db) =>
-					db.prepare("SELECT object_id FROM ahe_objects WHERE object_id = ?").get("obj-independent-peer")
-				)?.object_id
-			).toBe("obj-independent-peer");
-
-			// Verify cached readBoundedRecoveryCensus returns freshly detached retirement controls every time.
-			const retS = await openOpfsBrowserRoomRetirement({ databaseName: dbName });
-			await retS.acquireIssuance({ objectId: scopeA.objectId }, issuance);
-			await retS.commit();
-			const maint3 = durableIssuancePruningMaintenanceForStore(issuance)!;
-			const cA1 = await maint3.readBoundedRecoveryCensus!({
-				objectId: scopeA.objectId,
-				limits: { maxRows: 100, maxBytes: 1_000_000 },
-			});
-			const cA2 = await maint3.readBoundedRecoveryCensus!({
-				objectId: scopeA.objectId,
-				limits: { maxRows: 100, maxBytes: 1_000_000 },
-			});
-			expect(cA1.control).not.toBeNull();
-			expect(cA2.control).not.toBeNull();
-			expect(cA1.control).not.toBe(cA2.control);
-
-			// 9. Codex Pass 4: acquireNativeReadReservation with pending buffered marks inside an open object-scoped batch
-			// MUST checkpoint cleanly without deadlocking, and commitMemberInstallBatchForObject rejects foreign objectIds.
-			const journal3 = await createOpfsBrowserRoomLiveJournalStore({ databaseName: dbName });
-			try {
-				const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
-					resolveCoordinator(i: unknown, j: unknown): {
-						bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
-						hasPendingPublishedMarks(): boolean;
-					};
-				};
-				const coord3 = registry.resolveCoordinator(issuance, journal3);
-				coord3.bufferOutboxPublishedMark(
-					{ scope: scopeB, authorSequence: 0, digest: new Uint8Array(commitB.envelope.digest) },
-					true
-				);
-				expect(coord3.hasPendingPublishedMarks()).toBe(true);
-				const tok = session.armMemberInstallBatch(["issuance", "snapshot"], scopeB.objectId);
-				expect(tok).not.toBeNull();
-				// Foreign objectId MUST NOT commit or disarm scopeB's armed batch!
-				expect(session.commitMemberInstallBatchForObject("foreign-object-id", true)).toBe(false);
-				expect(session.isMemberInstallBatchArmed).toBe(true);
-				// Open the batch transaction with an enrolled write, then call acquireNativeReadReservation (must not deadlock!).
-				await session.runWrite(
-					["snapshot"],
-					(db) => {
-						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
-					},
-					{ objectId: scopeB.objectId, batchToken: tok! }
-				);
-				expect(session.isMemberInstallBatchOpen).toBe(true);
-				const hold = await issuance.acquireNativeReadReservation({ objectId: scopeB.objectId });
-				expect(session.isMemberInstallBatchOpen).toBe(false);
-				expect(coord3.hasPendingPublishedMarks()).toBe(false);
-				await hold.release();
-				expect(session.commitMemberInstallBatch(true, tok ?? undefined)).toBe(false);
-
-				// 10. Codex Pass 5 & 6: explicit unscoped flushPendingPublishedMarks() checkpoints an open object-scoped batch
-				// without deadlocking AND waits cleanly for an active exclusive retirement transaction (no TRANSACTION_BUSY).
-				const commitA2 = await issuance.transactIssue(scopeA, async (seq) => {
-					const preimage = encodeCanonical({
-						anchor: "b".repeat(64),
-						author: scopeA.author,
-						authorSequence: seq,
-						dependencies: ["b".repeat(64)],
-						epoch: 0,
-						kind: "drp-vertex",
-						logicalTime: seq + 2,
-						objectId: scopeA.objectId,
-						operation: { action: "p5" },
-						protocolMajor: 3,
-					});
-					const digest = hashDomain("ts-drp/vertex/v3", preimage);
-					const signature = new Uint8Array(64).fill(0x33);
-					const envelope = { canonicalPreimageBytes: preimage, digest, signature };
-					return {
-						authorSequence: seq,
-						envelope,
-						issuedRecord: { authorSequence: seq, envelope, scope: scopeA },
-						outboxEntry: { authorSequence: seq, envelope, scope: scopeA },
-					};
-				});
-				const coordFull = registry.resolveCoordinator(issuance, journal3) as {
-					bufferOutboxPublishedMark(input: unknown, quiescentOrDelay?: boolean | number): void;
-					flushPendingPublishedMarks(): Promise<void>;
-					hasPendingPublishedMarks(): boolean;
-				};
-				coordFull.bufferOutboxPublishedMark(
-					{ scope: scopeA, authorSequence: commitA2.authorSequence, digest: new Uint8Array(commitA2.envelope.digest) },
-					true
-				);
-				const tok5 = session.armMemberInstallBatch(["snapshot"], scopeA.objectId);
-				await session.runWrite(
-					["snapshot"],
-					(db) => {
-						db.prepare("UPDATE snapshot_owner_v2 SET max_recovery_scopes = max_recovery_scopes WHERE id = 1").run();
-					},
-					{ objectId: scopeA.objectId, batchToken: tok5! }
-				);
-				expect(session.isMemberInstallBatchOpen).toBe(true);
-				await coordFull.flushPendingPublishedMarks();
-				expect(session.isMemberInstallBatchOpen).toBe(false);
-				expect(coordFull.hasPendingPublishedMarks()).toBe(false);
-				session.commitMemberInstallBatch(true, tok5 ?? undefined);
-
-				// Re-buffer a pending mark and verify flushPendingPublishedMarks waits for an active exclusive write tx.
-				const commitA3 = await issuance.transactIssue(scopeA, async (seq) => {
-					const preimage = encodeCanonical({
-						anchor: "b".repeat(64),
-						author: scopeA.author,
-						authorSequence: seq,
-						dependencies: ["b".repeat(64)],
-						epoch: 0,
-						kind: "drp-vertex",
-						logicalTime: seq + 3,
-						objectId: scopeA.objectId,
-						operation: { action: "p5-ext" },
-						protocolMajor: 3,
-					});
-					const digest = hashDomain("ts-drp/vertex/v3", preimage);
-					const signature = new Uint8Array(64).fill(0x44);
-					const envelope = { canonicalPreimageBytes: preimage, digest, signature };
-					return {
-						authorSequence: seq,
-						envelope,
-						issuedRecord: { authorSequence: seq, envelope, scope: scopeA },
-						outboxEntry: { authorSequence: seq, envelope, scope: scopeA },
-					};
-				});
-				coordFull.bufferOutboxPublishedMark(
-					{ scope: scopeA, authorSequence: commitA3.authorSequence, digest: new Uint8Array(commitA3.envelope.digest) },
-					true
-				);
-				const extTx = await session.beginExclusiveWriteTransaction(["snapshot"]);
-				let flushFinished = false;
-				const flushPromise = coordFull.flushPendingPublishedMarks().then(() => {
-					flushFinished = true;
-				});
-				await new Promise((r) => setTimeout(r, 15));
-				expect(flushFinished).toBe(false);
-				extTx.commit();
-				await flushPromise;
-				expect(flushFinished).toBe(true);
-				expect(coordFull.hasPendingPublishedMarks()).toBe(false);
-			} finally {
-				await journal3.close();
-			}
 		} finally {
 			await ahe.close();
+			await journal.close();
 			await issuance.close();
 			session.releaseRef();
 		}

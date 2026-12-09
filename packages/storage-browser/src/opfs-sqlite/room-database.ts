@@ -310,15 +310,6 @@ export class OpfsRoomDatabaseSession {
 	#writeDepth = 0;
 	#externalTxActive = false;
 	#externalTxTail: Promise<void> = Promise.resolve();
-	#memberInstallBatchArmed = false;
-	#batchTxActive = false;
-	#batchSavepointSeq = 0;
-	#batchTokenSeq = 0;
-	#activeBatchToken: number | null = null;
-	#batchObjectId: string | undefined = undefined;
-	#batchIdleWaiters: Set<() => void> = new Set();
-	readonly #batchAllowedOwners = new Set<OpfsRoomOwner>();
-	readonly #batchTouchedOwners = new Set<OpfsRoomOwner>();
 	readonly #revisions: Record<OpfsRoomOwner, number> = {
 		ahe: 0,
 		issuance: 0,
@@ -355,153 +346,6 @@ export class OpfsRoomDatabaseSession {
 		return this.#inTransaction;
 	}
 
-	get isMemberInstallBatchArmed(): boolean {
-		return this.#memberInstallBatchArmed;
-	}
-
-	get isMemberInstallBatchOpen(): boolean {
-		return this.#batchTxActive;
-	}
-
-	armMemberInstallBatch(
-		allowedOwners: readonly OpfsRoomOwner[] = ["snapshot", "ahe", "journal", "issuance"],
-		objectId?: string
-	): number | null {
-		if (this.closed || this.#memberInstallBatchArmed || this.#batchTxActive) return null;
-		if (allowedOwners.length === 0) return null;
-		for (const owner of allowedOwners) {
-			if (owner === "signing") {
-				throw new TypeError("signing owner cannot join a coalesced OPFS batch");
-			}
-		}
-		this.#batchAllowedOwners.clear();
-		for (const owner of allowedOwners) this.#batchAllowedOwners.add(owner);
-		this.#batchObjectId = objectId;
-		const token = ++this.#batchTokenSeq;
-		this.#activeBatchToken = token;
-		this.#memberInstallBatchArmed = true;
-		return token;
-	}
-
-	#notifyBatchIdle(): void {
-		if (this.#batchIdleWaiters.size === 0) return;
-		const waiters = [...this.#batchIdleWaiters];
-		this.#batchIdleWaiters.clear();
-		for (const wake of waiters) wake();
-	}
-
-	commitMemberInstallBatch(disarm = true, expectedToken?: number): boolean {
-		if (expectedToken !== undefined && this.#activeBatchToken !== expectedToken) {
-			return false;
-		}
-		if (disarm) {
-			this.#memberInstallBatchArmed = false;
-			this.#activeBatchToken = null;
-			this.#batchObjectId = undefined;
-			this.#batchAllowedOwners.clear();
-		}
-		if (!this.#batchTxActive) return false;
-		const touched = [...this.#batchTouchedOwners];
-		// If no SAVEPOINT succeeded inside the open transaction, roll back the empty tx with 0 fsyncs.
-		if (touched.length === 0) {
-			this.#batchTxActive = false;
-			this.#inTransaction = false;
-			this.#pendingCommitCallbacks.length = 0;
-			try {
-				this.db.exec("ROLLBACK");
-			} catch {
-				// Best-effort cleanup of empty tx.
-			}
-			this.#notifyBatchIdle();
-			return false;
-		}
-		try {
-			this.db.exec("COMMIT");
-			this.#batchTxActive = false;
-			this.#inTransaction = false;
-			this.#batchTouchedOwners.clear();
-			this.bumpOwners(touched);
-			const callbacks = this.#pendingCommitCallbacks.splice(0, this.#pendingCommitCallbacks.length);
-			for (const cb of callbacks) cb();
-			this.#notifyBatchIdle();
-			return true;
-		} catch (error) {
-			this.#batchTxActive = false;
-			this.#inTransaction = false;
-			this.#batchTouchedOwners.clear();
-			this.#pendingCommitCallbacks.length = 0;
-			try {
-				this.db.exec("ROLLBACK");
-			} catch {
-				// Preserve primary commit error.
-			}
-			this.bumpOwners(touched);
-			this.#notifyBatchIdle();
-			throw error;
-		}
-	}
-
-	checkpointMemberInstallBatch(expectedToken?: number): boolean {
-		return this.commitMemberInstallBatch(false, expectedToken);
-	}
-
-	commitMemberInstallBatchForObject(objectId: string, disarm = true): boolean {
-		if (!this.#memberInstallBatchArmed && !this.#batchTxActive) return false;
-		if (this.#batchObjectId !== undefined && this.#batchObjectId !== objectId) return false;
-		return this.commitMemberInstallBatch(disarm);
-	}
-
-	checkpointMemberInstallBatchForObject(objectId: string): boolean {
-		if (!this.#batchTxActive) return false;
-		if (this.#batchObjectId !== undefined && this.#batchObjectId !== objectId) return false;
-		return this.commitMemberInstallBatch(false);
-	}
-
-	rollbackMemberInstallBatch(expectedToken?: number): boolean {
-		if (expectedToken !== undefined && this.#activeBatchToken !== expectedToken) {
-			return false;
-		}
-		this.#memberInstallBatchArmed = false;
-		this.#activeBatchToken = null;
-		this.#batchObjectId = undefined;
-		this.#batchAllowedOwners.clear();
-		if (!this.#batchTxActive) return false;
-		const touched = [...this.#batchTouchedOwners];
-		this.#batchTxActive = false;
-		this.#inTransaction = false;
-		this.#batchTouchedOwners.clear();
-		this.#pendingCommitCallbacks.length = 0;
-		try {
-			this.db.exec("ROLLBACK");
-		} catch {
-			// Best-effort rollback on abort/cleanup.
-		}
-		// Invalidate any owner caches that may have observed uncommitted state inside the batch.
-		if (touched.length > 0) this.bumpOwners(touched);
-		this.#notifyBatchIdle();
-		return true;
-	}
-
-	async runMemberInstallBatch<T>(
-		fn: (batchToken: number) => Promise<T>,
-		allowedOwners: readonly OpfsRoomOwner[] = ["snapshot", "ahe", "journal", "issuance"],
-		objectId?: string
-	): Promise<T> {
-		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
-		const token = this.armMemberInstallBatch(allowedOwners, objectId);
-		if (token === null) {
-			throw new OpfsSqliteError("TRANSACTION_BUSY", "OPFS room session member-install batch is already active");
-		}
-		try {
-			const result = await fn(token);
-			this.commitMemberInstallBatch(true, token);
-			return result;
-		} catch (error) {
-			this.rollbackMemberInstallBatch(token);
-			throw error;
-		}
-	}
-
 	addRef(): void {
 		if (this.#closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 		this.#refs++;
@@ -525,12 +369,6 @@ export class OpfsRoomDatabaseSession {
 			this.#readWaiters[owner].clear();
 		}
 		if (this.#inTransaction) {
-			this.#memberInstallBatchArmed = false;
-			this.#activeBatchToken = null;
-			this.#batchObjectId = undefined;
-			this.#batchAllowedOwners.clear();
-			this.#batchTxActive = false;
-			this.#batchTouchedOwners.clear();
 			this.#pendingCommitCallbacks.length = 0;
 			this.#inTransaction = false;
 			try {
@@ -538,13 +376,7 @@ export class OpfsRoomDatabaseSession {
 			} catch {
 				// Best-effort rollback on teardown.
 			}
-		} else {
-			this.#memberInstallBatchArmed = false;
-			this.#activeBatchToken = null;
-			this.#batchObjectId = undefined;
-			this.#batchAllowedOwners.clear();
 		}
-		this.#notifyBatchIdle();
 		this.db.close();
 	}
 
@@ -633,10 +465,6 @@ export class OpfsRoomDatabaseSession {
 			await this.#externalTxTail;
 		}
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
-		// Never allow a read reservation to pin uncommitted member-install batch state or deadlock turnover.
-		if (this.#batchTxActive) {
-			this.checkpointMemberInstallBatch();
-		}
 		const pinnedRevision = this.#revisions[owner];
 		this.#readHolds[owner]++;
 		let released = false;
@@ -681,41 +509,13 @@ export class OpfsRoomDatabaseSession {
 		options?: Readonly<{
 			allowDuringReadHold?: boolean;
 			nonBlocking?: boolean;
-			bypassMemberInstallBatch?: boolean;
-			isolateFromMemberInstallBatch?: boolean;
 			objectId?: string;
-			batchToken?: number;
 		}>
 	): Promise<T> {
 		if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
-		const explicitlyIsolated = options?.isolateFromMemberInstallBatch === true;
-		const explicitlyBypassed = options?.bypassMemberInstallBatch === true;
-		// Require explicit batchToken ownership for batch enrollment: unrelated writes (even for the
-		// same owner and objectId) NEVER implicitly join an armed batch or risk losing durability.
-		const ownersEligibleForBatch = (): boolean =>
-			this.#memberInstallBatchArmed &&
-			!explicitlyIsolated &&
-			!explicitlyBypassed &&
-			options?.batchToken !== undefined &&
-			options.batchToken === this.#activeBatchToken &&
-			owners.length > 0 &&
-			owners.every((o) => o !== "signing" && this.#batchAllowedOwners.has(o)) &&
-			(this.#batchObjectId === undefined ||
-				(options?.objectId !== undefined && options.objectId === this.#batchObjectId));
 		for (;;) {
 			if (this.#externalTxActive) {
 				await this.#externalTxTail;
-				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
-				continue;
-			}
-			// Any isolated or non-enrolled write (including signing evidence writes) MUST wait for an open
-			// batch transaction to commit/rollback rather than piggybacking into it or aborting with it.
-			const mustWaitForBatchIdle =
-				this.#batchTxActive && (explicitlyIsolated || (!explicitlyBypassed && !ownersEligibleForBatch()));
-			if (mustWaitForBatchIdle) {
-				await new Promise<void>((resolve) => {
-					this.#batchIdleWaiters.add(resolve);
-				});
 				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 				continue;
 			}
@@ -727,43 +527,8 @@ export class OpfsRoomDatabaseSession {
 				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 				continue;
 			}
-			// Synchronous re-check passed with zero intervening awaits before opening/joining write tx.
+			// Synchronous re-check passed with zero intervening awaits before opening write tx.
 			break;
-		}
-		if (ownersEligibleForBatch()) {
-			if (!this.#batchTxActive) {
-				this.db.exec("BEGIN IMMEDIATE");
-				this.#inTransaction = true;
-				this.#batchTxActive = true;
-				this.#batchTouchedOwners.clear();
-			}
-			const spName = `opfs_mi_op_${++this.#batchSavepointSeq}`;
-			const callbackMark = this.#pendingCommitCallbacks.length;
-			this.db.exec(`SAVEPOINT ${spName}`);
-			this.#writeDepth++;
-			try {
-				const result = fn(this.db);
-				this.db.exec(`RELEASE SAVEPOINT ${spName}`);
-				for (const owner of owners) this.#batchTouchedOwners.add(owner);
-				this.bumpOwners(owners);
-				return result;
-			} catch (error) {
-				this.#pendingCommitCallbacks.length = callbackMark;
-				try {
-					this.db.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
-					this.db.exec(`RELEASE SAVEPOINT ${spName}`);
-				} catch {
-					// Preserve primary step error.
-				}
-				throw error;
-			} finally {
-				this.#writeDepth--;
-			}
-		}
-		// Establish a durable transaction boundary if a non-isolated bypass (e.g., pre-sign admission)
-		// arrives while a batch transaction is already open, preventing TRANSACTION_BUSY.
-		if (this.#batchTxActive) {
-			this.checkpointMemberInstallBatch();
 		}
 		return this.runWriteSync(owners, fn);
 	}
@@ -784,9 +549,6 @@ export class OpfsRoomDatabaseSession {
 				if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 			}
 			// Synchronous re-check passed with zero intervening awaits before arming #externalTxActive.
-			if (this.#batchTxActive) {
-				this.checkpointMemberInstallBatch();
-			}
 			this.#externalTxActive = true;
 			this.db.exec("BEGIN IMMEDIATE");
 			this.#inTransaction = true;
@@ -1289,8 +1051,7 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 										: { journalNativeImage: appended.journalNativeImage }),
 									flushedPublishedMarks: issued.flushedPublishedMarks,
 								});
-							},
-							{ isolateFromMemberInstallBatch: true }
+							}
 						);
 					},
 					captureCreatorRoomCurrencyDigest: async (objectId: string): Promise<string> => {

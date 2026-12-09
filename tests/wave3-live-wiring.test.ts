@@ -1165,7 +1165,6 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				await seedPort.discard();
 				await seedScope.release();
 
-				miSession.armMemberInstallBatch();
 				const conflictScope = await snapStore.openScope(fix.declaration);
 				const conflictPort = conflictScope.verificationQuarantine.open(new AbortController().signal);
 				const tampered = new Uint8Array(fix.chunks[0]!);
@@ -1174,13 +1173,10 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					code: "conflict",
 				});
 				await conflictPort.discard();
-				// Even if the caller immediately rolls back the armed batch, state='poisoned' MUST survive!
-				miSession.rollbackMemberInstallBatch();
 				expect((await conflictScope.status()).kind).toBe("poisoned");
 				await conflictScope.release();
 
-				// Clean armed member-install receive: openScope + transfer.receiveBytes (smallSnapshotBatch) +
-				// retainForRecovery commits atomically in ONE barrier on retainForRecovery({ exactReceivedCertificateBytes }).
+				// Clean receive: openScope + transfer.receiveBytes (smallSnapshotBatch) + retainForRecovery persists certificate.
 				const cleanAcl = makeLatchedAcl("room:clean-w4", 2, 2);
 				const cleanPayload = encodeCanonical({ epoch: 2, room: "clean-w4" });
 				const cleanTx = encodeSnapshotTransfer({

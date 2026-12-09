@@ -1607,8 +1607,6 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				session.closed ||
 				pendingPublishedMarks.size === 0 ||
 				session.hasReadHold("issuance") ||
-				session.isMemberInstallBatchArmed ||
-				session.isMemberInstallBatchOpen ||
 				session.inTransaction
 			) {
 				if (
@@ -1622,7 +1620,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				}
 				return;
 			}
-			void flushPendingPublishedMarks({ isolateFromMemberInstallBatch: true }).catch(() => undefined);
+			void flushPendingPublishedMarks().catch(() => undefined);
 		}, delayMs);
 	};
 
@@ -1732,13 +1730,8 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		return count;
 	};
 
-	const flushPendingPublishedMarks = async (
-		options?: Readonly<{ isolateFromMemberInstallBatch?: boolean; bypassMemberInstallBatch?: boolean; objectId?: string }>
-	): Promise<void> => {
+	const flushPendingPublishedMarks = async (): Promise<void> => {
 		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
-		const isExplicitBypass =
-			options?.isolateFromMemberInstallBatch !== true &&
-			(options?.bypassMemberInstallBatch === true || options?.objectId === undefined);
 		const checkedSnapshot = [...pendingPublishedMarks.entries()];
 		const hasUnflushedInDb = await session.runRead((db): boolean => {
 			const t = OPFS_ROOM_TABLES.issuance;
@@ -1754,11 +1747,6 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		});
 		if (pendingPublishedMarks.size === 0 || closed || session.closed || session.hasReadHold("issuance")) return;
 		if (!hasUnflushedInDb) {
-			// If an explicit bypass flush sees marks already applied inside an uncommitted open batch,
-			// checkpoint that batch before clearing/returning so those marks are durably persisted.
-			if (isExplicitBypass && session.isMemberInstallBatchOpen) {
-				session.checkpointMemberInstallBatch();
-			}
 			if (!session.inTransaction) {
 				for (const [key, mark] of checkedSnapshot) {
 					if (pendingPublishedMarks.get(key) === mark) {
@@ -1771,17 +1759,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			return;
 		}
-		const writeOptions =
-			options?.isolateFromMemberInstallBatch === true
-				? { isolateFromMemberInstallBatch: true }
-				: { bypassMemberInstallBatch: true };
-		await session.runWrite(
-			["issuance"],
-			(db) => {
-				flushPendingPublishedMarksInTx(db);
-			},
-			writeOptions
-		);
+		await session.runWrite(["issuance"], (db) => {
+			flushPendingPublishedMarksInTx(db);
+		});
 	};
 
 	const commitIssueInTx = (
@@ -2079,7 +2059,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				? // Persist durable entered-intent BEFORE invoking the signer so worker death after
 					// signing and before commit can never reuse this ordinal for different bytes.
 					// Always bypass any active coalesced batch so entered-intent is flushed pre-sign.
-					session.runWrite(["issuance"], validateAndOptionallyPersist, { bypassMemberInstallBatch: true })
+					session.runWrite(["issuance"], validateAndOptionallyPersist)
 				: Promise.resolve().then(() => {
 						session.runReadSync(validateAndOptionallyPersist);
 					});
@@ -2485,7 +2465,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 						throwCapacityRefusal("byte");
 					}
 					bumpRetirementControlRevisionInTx(db, input.scope.objectId);
-				}, { bypassMemberInstallBatch: true })
+				})
 				.then(async (): Promise<readonly Uint8Array[]> => {
 					const signatures: Uint8Array[] = [];
 					for (let i = 0; i < captured.length; i++) {
@@ -3055,9 +3035,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		if (
 			pendingPublishedMarks.size > 0 &&
 			!session.hasReadHold("issuance") &&
-			(!session.inTransaction || session.isMemberInstallBatchOpen)
+			!session.inTransaction
 		) {
-			await flushPendingPublishedMarks({ objectId: input.objectId });
+			await flushPendingPublishedMarks();
 		}
 		const currentRev = session.ownerRevision("issuance");
 		const cached = !session.inTransaction ? getCachedRecoveryCensus(input.objectId) : undefined;
@@ -3854,9 +3834,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			if (
 				pendingPublishedMarks.size > 0 &&
 				!session.hasReadHold("issuance") &&
-				(!session.inTransaction || session.isMemberInstallBatchOpen)
+				!session.inTransaction
 			) {
-				await flushPendingPublishedMarks({ bypassMemberInstallBatch: true });
+				await flushPendingPublishedMarks();
 			}
 			return readReservations.acquire(input);
 		},
@@ -3865,7 +3845,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			closePromise = (async () => {
 				await readReservations.releaseAll();
 				try {
-					await flushPendingPublishedMarks({ bypassMemberInstallBatch: true });
+					await flushPendingPublishedMarks();
 				} catch {
 					// Best-effort flush before close.
 				}

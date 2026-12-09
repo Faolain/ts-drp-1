@@ -911,9 +911,6 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				return "ok";
 			}, { objectId: scopeKey.objectId });
 			if (writeOutcome === "poisoned-conflict") {
-				if (session.isMemberInstallBatchOpen) {
-					session.checkpointMemberInstallBatch();
-				}
 				throw failure("conflict", "snapshot chunk conflicts with stored bytes");
 			}
 		};
@@ -1114,9 +1111,6 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					{ objectId: scopeKey.objectId }
 				);
 				if (completeOutcome.kind === "poisoned-conflict") {
-					if (session.isMemberInstallBatchOpen) {
-						session.checkpointMemberInstallBatch();
-					}
 					throw failure("conflict", "snapshot chunk conflicts with stored bytes");
 				}
 				return completeOutcome.ref;
@@ -1126,35 +1120,32 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				throwIfAborted(o?.signal);
 				const certBytes =
 					o?.exactReceivedCertificateBytes === undefined ? null : new Uint8Array(o.exactReceivedCertificateBytes);
-				// Read-first fast path when already durably retained for recovery with identical certificate
-				// and no coalesced member-install batch needs committing.
-				if (!session.isMemberInstallBatchOpen) {
-					const alreadyRetained = await session.runRead((db): boolean => {
-						const row = db
-							.prepare(`SELECT state, retention, incarnation, received_certificate_bytes FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
-							.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
-						if (row === undefined || String(row.retention) !== "recovery" || String(row.state) !== "verified") {
-							return false;
-						}
-						assertIncarnationMatches(row, true);
-						const existingCert =
-							row.received_certificate_bytes instanceof Uint8Array
-								? copyBytes(row.received_certificate_bytes)
-								: null;
-						if (
-							certBytes !== null &&
-							(existingCert === null || compareBytes(existingCert, certBytes) !== 0)
-						) {
-							throw failure(
-								existingCert === null ? "recovery-owned" : "conflict",
-								"received recovery certificate cannot be added or replaced"
-							);
-						}
-						return true;
-					});
-					if (alreadyRetained) {
-						return;
+				// Read-first fast path when already durably retained for recovery with identical certificate.
+				const alreadyRetained = await session.runRead((db): boolean => {
+					const row = db
+						.prepare(`SELECT state, retention, incarnation, received_certificate_bytes FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
+						.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
+					if (row === undefined || String(row.retention) !== "recovery" || String(row.state) !== "verified") {
+						return false;
 					}
+					assertIncarnationMatches(row, true);
+					const existingCert =
+						row.received_certificate_bytes instanceof Uint8Array
+							? copyBytes(row.received_certificate_bytes)
+							: null;
+					if (
+						certBytes !== null &&
+						(existingCert === null || compareBytes(existingCert, certBytes) !== 0)
+					) {
+						throw failure(
+							existingCert === null ? "recovery-owned" : "conflict",
+							"received recovery certificate cannot be added or replaced"
+						);
+					}
+					return true;
+				});
+				if (alreadyRetained) {
+					return;
 				}
 				await session.runWrite(["snapshot"], (db) => {
 					const row = db
@@ -1350,7 +1341,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 									scopeKey.manifestDigest
 								);
 							}
-						}, { bypassMemberInstallBatch: true });
+						});
 					} catch {
 						// Preserve the primary abort or transfer failure.
 					}
