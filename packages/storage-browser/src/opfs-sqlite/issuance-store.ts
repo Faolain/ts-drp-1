@@ -3129,6 +3129,11 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	const transactWriteSettlementPlan = async (rawInput: unknown): Promise<SettlementPlan> => {
 		assertOpen();
 		const input = captureSettlementPlanWriteInput(rawInput);
+		// Flush buffered publication marks independently BEFORE attempting the settlement-plan write,
+		// so a rejected expiry plan rollback can never lose publication evidence that justified rejection.
+		if (pendingPublishedMarks.size > 0) {
+			await flushPendingPublishedMarks();
+		}
 
 		return session.runWrite(["issuance"], (db) => {
 			const flushed = flushPendingPublishedMarksInTx(db);

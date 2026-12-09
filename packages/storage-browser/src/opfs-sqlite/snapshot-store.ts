@@ -1821,7 +1821,12 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			.map((row) => `${scopeKeyStr(row.scope)}:${row.incarnation}:${row.contentBytes}`)
 			.sort();
 		const t = OPFS_ROOM_TABLES.snapshot;
-		const validateLiveInventoryInTx = (db: SqliteSyncDb): Readonly<{ owner: SnapshotOwnerRow; priorFrontier: ReturnType<typeof readSnapshotRetirementControlRecord> }> => {
+		const validateLiveInventoryInTx = (
+			db: SqliteSyncDb
+		): Readonly<{
+			owner: ReturnType<typeof readSnapshotOwnerRow>;
+			priorFrontier: ReturnType<typeof readSnapshotRetirementControlRecord>;
+		}> => {
 			// Revalidate live inventory against the captured inventory inside the transaction.
 			const owner = readSnapshotOwnerRow(db);
 			if (
