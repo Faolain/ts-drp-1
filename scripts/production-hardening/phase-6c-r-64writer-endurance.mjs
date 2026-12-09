@@ -235,8 +235,8 @@ export function evaluateR10Report(report) {
 			carriers.frontiersV4Bytes <= 0 ||
 			!Number.isFinite(carriers.lastSnapshotV2Bytes) ||
 			carriers.lastSnapshotV2Bytes <= 0 ||
-			!Number.isFinite(carriers.svV2FrameBytes) ||
-			carriers.svV2FrameBytes <= 0
+			!Number.isFinite(carriers.lastSvV2FrameBytes) ||
+			carriers.lastSvV2FrameBytes <= 0
 		) {
 			throw new TypeError("R10_WAVE3_CARRIERS_INVALID");
 		}
@@ -1446,7 +1446,10 @@ async function runWorker() {
 	if (cleanupFailure !== undefined) throw cleanupFailure;
 }
 
-async function measureGlobalWave3Carriers(writers, targetEpochs) {
+async function measureGlobalWave3Carriers(writers, targetEpochs, abortSignal) {
+	if (abortSignal?.aborted) {
+		throw new Error("R10_GLOBAL_CARRIER_PROBE_ABORTED");
+	}
 	// Execute against the exact built dist/ ESM artifacts in native Node (avoids Vitest's tslib transform quirk).
 	const importHook = workspacePackageImportHook({ expectedImports: expectedWorkspaceImports() });
 	const probeScript = `
@@ -1577,6 +1580,7 @@ process.stdout.write(JSON.stringify({
 	totalSnapshotV1Bytes,
 	totalSnapshotV2Bytes,
 	verifiedColumnarEpochs,
+	writers,
 }));
 `;
 	const child = spawn(process.execPath, [importHook, "--input-type=module", "-e", probeScript], {
@@ -1589,6 +1593,23 @@ process.stdout.write(JSON.stringify({
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
+	const onAbort = () => {
+		if (child.exitCode === null && child.signalCode === null) {
+			child.kill("SIGTERM");
+			setTimeout(() => {
+				if (child.exitCode === null && child.signalCode === null) {
+					child.kill("SIGKILL");
+				}
+			}, 1_000).unref();
+		}
+	};
+	if (abortSignal !== undefined) {
+		if (abortSignal.aborted) {
+			onAbort();
+		} else {
+			abortSignal.addEventListener("abort", onAbort, { once: true });
+		}
+	}
 	let stdout = "";
 	let stderr = "";
 	child.stdout.setEncoding("utf8");
@@ -1599,10 +1620,18 @@ process.stdout.write(JSON.stringify({
 	child.stderr.on("data", (chunk) => {
 		stderr += chunk;
 	});
-	const exitCode = await new Promise((done, fail) => {
-		child.once("error", fail);
-		child.once("exit", (code, signal) => done(code ?? (signal !== null ? 1 : 0)));
-	});
+	let exitCode;
+	try {
+		exitCode = await new Promise((done, fail) => {
+			child.once("error", fail);
+			child.once("close", (code, signal) => done(code ?? (signal !== null ? 1 : 0)));
+		});
+	} finally {
+		abortSignal?.removeEventListener("abort", onAbort);
+	}
+	if (abortSignal?.aborted) {
+		throw new Error("R10_GLOBAL_CARRIER_PROBE_ABORTED");
+	}
 	if (exitCode !== 0) {
 		throw new Error(`R10_GLOBAL_CARRIER_PROBE_FAILED:${String(exitCode)}:${stderr.trim()}`);
 	}
@@ -1709,6 +1738,10 @@ export async function runR10Sharded(options = {}) {
 	process.once("SIGINT", onMultiZoneSignal);
 	process.once("SIGTERM", onMultiZoneSignal);
 	let settledZones;
+	let zoneReports;
+	let elapsedMs;
+	let parentCpuSeconds;
+	let globalCarriers;
 	try {
 		settledZones = await Promise.allSettled(
 			Array.from({ length: zoneCount }, (_, zoneIndex) =>
@@ -1739,6 +1772,26 @@ export async function runR10Sharded(options = {}) {
 				})
 			)
 		);
+		if (receivedSignal === undefined) {
+			const firstFailure = settledZones.find((entry) => entry.status === "rejected");
+			if (initiatingError !== undefined) {
+				throw initiatingError;
+			}
+			if (firstFailure !== undefined) {
+				throw firstFailure.reason;
+			}
+			zoneReports = settledZones.map((entry) => entry.value);
+			elapsedMs = Math.round(performance.now() - startedAt);
+			const parentCpu = process.cpuUsage(parentCpuStart);
+			parentCpuSeconds = (parentCpu.user + parentCpu.system) / 1e6;
+			try {
+				globalCarriers = await measureGlobalWave3Carriers(writers, epochs, abortController.signal);
+			} catch (error) {
+				if (receivedSignal === undefined) {
+					throw error;
+				}
+			}
+		}
 	} finally {
 		process.off("SIGINT", onMultiZoneSignal);
 		process.off("SIGTERM", onMultiZoneSignal);
@@ -1746,18 +1799,6 @@ export async function runR10Sharded(options = {}) {
 	if (receivedSignal !== undefined) {
 		process.exit(1);
 	}
-	const firstFailure = settledZones.find((entry) => entry.status === "rejected");
-	if (initiatingError !== undefined) {
-		throw initiatingError;
-	}
-	if (firstFailure !== undefined) {
-		throw firstFailure.reason;
-	}
-	const zoneReports = settledZones.map((entry) => entry.value);
-	const elapsedMs = Math.round(performance.now() - startedAt);
-	const parentCpu = process.cpuUsage(parentCpuStart);
-	const parentCpuSeconds = (parentCpu.user + parentCpu.system) / 1e6;
-	const globalCarriers = await measureGlobalWave3Carriers(writers, epochs);
 
 	const epochRecords = Array.from({ length: epochs + 1 }, (_, epoch) => {
 		const zoneEntries = zoneReports.map((report) => required(report.epochRecords[epoch]));

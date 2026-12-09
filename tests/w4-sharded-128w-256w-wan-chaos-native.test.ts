@@ -1180,7 +1180,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 								aclV4Bytes: writers * 33,
 								frontiersV4Bytes: writers * 8,
 								lastSnapshotV2Bytes: writers * 42,
-								svV2FrameBytes: writers + 61,
+								lastSvV2FrameBytes: writers + 61,
 								verifiedColumnarEpochs: epochs + 1,
 								writers,
 							},
