@@ -2739,5 +2739,50 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		p40EndReplayed = applyRichTextOperation(p40EndReplayed, p40InsEndY);
 		expect(getRichTextVisibleText(p40EndReplayed)).toBe("bY");
 		expect(resolveRichTextMarks(p40EndReplayed)).toEqual([]);
+
+		// 126 (Pass-41 P1): `projectAcceptedOperations` binds CRDT `opId` and `itemId` authors to the authenticated Ed25519 `row.author` (including displaced `\u001fe<epoch>` namespace)!
+		const p41Desc = createV3RichTextDescriptor();
+		const spoofedInsert = buildInsertOp(p41Desc.initialState, authorB, 0, 0, "spoof");
+		expect(() =>
+			p41Desc.projectAcceptedOperations({
+				epoch: 0,
+				operations: [
+					{
+						vertexDigest: "a".repeat(64),
+						author: authorA,
+						epoch: 0,
+						operationIndex: 0,
+						operation: spoofedInsert,
+					},
+				],
+			})
+		).toThrow(TypeError);
+		const legitInsert = buildInsertOp(p41Desc.initialState, authorA, 0, 0, "ok");
+		const rebasedLegit = rebaseDisplacedRichTextOp(compactRichTextEpoch(p41Desc.initialState), legitInsert)!;
+		expect(() =>
+			p41Desc.projectAcceptedOperations({
+				epoch: 1,
+				base: { epoch: 0, state: p41Desc.initialState },
+				operations: [
+					{
+						vertexDigest: "b".repeat(64),
+						author: authorA,
+						epoch: 1,
+						operationIndex: 0,
+						operation: rebasedLegit,
+					},
+				],
+			})
+		).not.toThrow();
+
+		// 127 (Pass-41 P2): Zero-width range inside a UTF-16 surrogate pair (`[1, 1)` on `"😀"`) stays collapsed across `buildReplaceRangeOp`, `buildDeleteOp`, and `buildAddMarkOp`!
+		const p41Emoji = createRichTextState("😀");
+		const p41Repl = buildReplaceRangeOp(p41Emoji, authorA, 0, 1, 1, "X");
+		expect(p41Repl.deleteTargets).toEqual([]);
+		expect(getRichTextVisibleText(applyRichTextOperation(p41Emoji, p41Repl))).toBe("X😀");
+		const p41Del = buildDeleteOp(p41Emoji, authorA, 1, 1, 1);
+		expect(p41Del.targets).toEqual([]);
+		const p41Mk = buildAddMarkOp(p41Emoji, authorA, 2, 1, 1, "bold");
+		expect(resolveRichTextMarks(applyRichTextOperation(p41Emoji, p41Mk))).toEqual([]);
 	}, 30_000);
 });

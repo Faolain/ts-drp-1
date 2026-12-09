@@ -746,6 +746,21 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 			if (operation.action === "compactEpoch") {
 				throw new TypeError("compactEpoch is reserved for authenticated epoch cuts, not active-epoch operations");
 			}
+			const isOwnedByWriter = (crdtAuthor: string): boolean =>
+				crdtAuthor === row.author || crdtAuthor.startsWith(`${row.author}\u001fe`);
+			if (!isOwnedByWriter(operation.opId[1])) {
+				throw new TypeError("rich-text operation opId author does not match authenticated writer");
+			}
+			if (operation.action === "insert" && !isOwnedByWriter(operation.itemId[0])) {
+				throw new TypeError("rich-text insert itemId author does not match authenticated writer");
+			}
+			if (
+				operation.action === "replaceRange" &&
+				operation.insert !== undefined &&
+				!isOwnedByWriter(operation.insert.itemId[0])
+			) {
+				throw new TypeError("rich-text replaceRange insert itemId author does not match authenticated writer");
+			}
 			const key = `${row.vertexDigest}:${row.operationIndex}`;
 			const bytes = encodeCanonical({ author: row.author, operation }, RETRY_LIMITS);
 			const prior = staged.get(key) ?? seen.get(key);

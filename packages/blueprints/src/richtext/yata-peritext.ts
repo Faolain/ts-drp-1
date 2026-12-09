@@ -2762,7 +2762,8 @@ export function rebaseDisplacedRichTextOp(
 	const baseText = targetState.base.text;
 	const baseLen = baseText.length;
 	const clampPoint = (pos: number): number => alignOffsetToCodePointBoundary(baseText, pos);
-	const clampEnd = (start: number, pos: number): number => alignRangeEndToCodePointBoundary(baseText, start, pos);
+	const clampEnd = (rawStart: number, alignedStart: number, rawEnd: number): number =>
+		rawEnd <= rawStart ? alignedStart : alignRangeEndToCodePointBoundary(baseText, alignedStart, rawEnd);
 
 	switch (op.action) {
 		case "insert": {
@@ -2789,7 +2790,7 @@ export function rebaseDisplacedRichTextOp(
 			const targets = rebaseDeleteTargets(targetState, op.targets, srcEpoch, op.fallbackStart, op.fallbackEnd);
 			if (targets.length === 0) return null;
 			const start = clampPoint(op.fallbackStart);
-			const end = clampEnd(start, op.fallbackEnd);
+			const end = clampEnd(op.fallbackStart, start, op.fallbackEnd);
 			return Object.freeze({
 				action: "delete" as const,
 				opId: nsOpId,
@@ -2801,7 +2802,7 @@ export function rebaseDisplacedRichTextOp(
 		}
 		case "addMark": {
 			const start = clampPoint(op.fallbackStart);
-			const end = clampEnd(start, op.fallbackEnd);
+			const end = clampEnd(op.fallbackStart, start, op.fallbackEnd);
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
 			const covered = inspectCoveredTargets(targetState, op.coveredTargets, srcEpoch);
 			if (covered.provided && !covered.hasSurvivor) return null;
@@ -2858,7 +2859,7 @@ export function rebaseDisplacedRichTextOp(
 		}
 		case "removeMark": {
 			const start = clampPoint(op.fallbackStart);
-			const end = clampEnd(start, op.fallbackEnd);
+			const end = clampEnd(op.fallbackStart, start, op.fallbackEnd);
 			const covered = inspectCoveredTargets(targetState, op.coveredTargets, srcEpoch);
 			if (covered.provided && !covered.hasSurvivor) return null;
 			const resStart = rebaseMarkBoundaryAnchor(
@@ -2935,7 +2936,7 @@ export function rebaseDisplacedRichTextOp(
 		}
 		case "replaceRange": {
 			const start = clampPoint(op.fallbackStart);
-			const end = clampEnd(start, op.fallbackEnd);
+			const end = clampEnd(op.fallbackStart, start, op.fallbackEnd);
 			const deleteTargets = rebaseDeleteTargets(
 				targetState,
 				op.deleteTargets,
@@ -3147,7 +3148,7 @@ export function buildDeleteOp(
 ): RichTextDeleteOperation {
 	assertValidAuthor(author, false, false);
 	const from = alignVisibleOffset(state, start);
-	const to = alignVisibleRangeEnd(state, from, end);
+	const to = end <= start ? from : alignVisibleRangeEnd(state, from, end);
 	const targets = getDeleteTargetsForRange(state, from, to);
 	const lamport = state.maxLamport + 1;
 	return Object.freeze({
@@ -3172,7 +3173,7 @@ export function buildAddMarkOp(
 ): RichTextAddMarkOperation {
 	assertValidAuthor(author, false, false);
 	const from = alignVisibleOffset(state, start);
-	const to = alignVisibleRangeEnd(state, from, end);
+	const to = end <= start ? from : alignVisibleRangeEnd(state, from, end);
 	const effectiveExpand = expand ?? PERITEXT_DEFAULT_EXPAND[markType];
 	const anchors = getPeritextAnchorsForRange(state, from, to, effectiveExpand);
 	const coveredTargets = from < to ? getDeleteTargetsForRange(state, from, to) : undefined;
@@ -3205,7 +3206,7 @@ export function buildRemoveMarkOp(
 	assertValidAuthor(author, false, false);
 	const visLen = getRichTextVisibleLength(state);
 	const from = alignVisibleOffset(state, start);
-	const to = alignVisibleRangeEnd(state, from, end);
+	const to = end <= start ? from : alignVisibleRangeEnd(state, from, end);
 	const anchors = getPeritextAnchorsForRange(state, from, to, "none");
 	// When removing a mark all the way to the document start or end, anchor on the document boundary
 	// so older `expand: "before" | "after" | "both"` marks do not leak formatting past the removed boundary.
@@ -3247,7 +3248,7 @@ export function buildReplaceRangeOp(
 	assertValidAuthor(author, false, false);
 	assertValidUnicodeString(insertText, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength);
 	const from = alignVisibleOffset(state, start);
-	const to = alignVisibleRangeEnd(state, from, end);
+	const to = end <= start ? from : alignVisibleRangeEnd(state, from, end);
 	const deleteTargets = getDeleteTargetsForRange(state, from, to);
 	const lamport = state.maxLamport + 1;
 	let insertSpec:
