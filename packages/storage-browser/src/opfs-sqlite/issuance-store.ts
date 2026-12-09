@@ -1620,9 +1620,16 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 	let idlePublishFlushPaused = 0;
 	let idlePublishTimerEligible = false;
 	let activeIdleFlushDelayMs = 150;
+	let pendingMarksHardDeadlineAt: number | undefined;
 	const QUIESCENT_OUTBOX_FLUSH_DELAY_MS = 1500;
+	const MAX_OUTBOX_FLUSH_DEADLINE_MS = 5000;
 
-	const scheduleIdlePublishFlush = (delayMs = activeIdleFlushDelayMs): void => {
+	const nextIdleFlushDelayMs = (): number => {
+		if (pendingMarksHardDeadlineAt === undefined) return activeIdleFlushDelayMs;
+		return Math.max(10, Math.min(activeIdleFlushDelayMs, pendingMarksHardDeadlineAt - Date.now()));
+	};
+
+	const scheduleIdlePublishFlush = (delayMs = nextIdleFlushDelayMs()): void => {
 		if (
 			closed ||
 			session.closed ||
@@ -1651,7 +1658,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					!session.closed &&
 					idlePublishFlushPaused === 0
 				) {
-					scheduleIdlePublishFlush(activeIdleFlushDelayMs);
+					scheduleIdlePublishFlush(nextIdleFlushDelayMs());
 				}
 				return;
 			}
@@ -1671,7 +1678,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			!session.closed &&
 			idlePublishFlushPaused === 0
 		) {
-			scheduleIdlePublishFlush(activeIdleFlushDelayMs);
+			scheduleIdlePublishFlush(nextIdleFlushDelayMs());
 		}
 	};
 
@@ -1684,6 +1691,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const digest = copyDurableIssuanceBytes(input.digest);
 		if (digest === undefined) return;
 		const key = JSON.stringify([scope.objectId, scope.author, input.authorSequence]);
+		const wasEmpty = pendingPublishedMarks.size === 0;
 		pendingPublishedMarks.set(
 			key,
 			Object.freeze({
@@ -1699,6 +1707,12 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 				: quiescentOrDelay === true
 					? QUIESCENT_OUTBOX_FLUSH_DELAY_MS
 					: 150;
+		const maxDeadline = Date.now() + Math.max(requestedDelay, MAX_OUTBOX_FLUSH_DEADLINE_MS);
+		if (wasEmpty || pendingMarksHardDeadlineAt === undefined) {
+			pendingMarksHardDeadlineAt = maxDeadline;
+		} else {
+			pendingMarksHardDeadlineAt = Math.min(pendingMarksHardDeadlineAt, maxDeadline);
+		}
 		if (!idlePublishTimerEligible) {
 			activeIdleFlushDelayMs = requestedDelay;
 			idlePublishTimerEligible = true;
@@ -1748,7 +1762,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			const plan = readSettlementPlanCachedInTx(db, { objectId: mark.objectId, author: mark.author });
 			if (plan !== null) {
 				try {
-					assertSettlementExpiryPublicationExclusive(plan, mark.authorSequence);
+					assertSettlementExpiryPublicationExclusive(plan, [
+						{ authorSequence: mark.authorSequence, publishState: "published" },
+					]);
 				} catch {
 					continue;
 				}
@@ -1770,6 +1786,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			}
 			if (pendingPublishedMarks.size === 0) {
 				idlePublishTimerEligible = false;
+				pendingMarksHardDeadlineAt = undefined;
 			}
 		});
 		return count;
@@ -3920,6 +3937,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					closed = true;
 					activeBlocks.clear();
 					pendingPublishedMarks.clear();
+					pendingMarksHardDeadlineAt = undefined;
 					clearSessionIssuedRowCache(issuedRowCache);
 					readIssuedCache.clear();
 					readIssuedCacheBytes = 0;
