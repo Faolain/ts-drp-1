@@ -61,6 +61,13 @@ async function connectCreatorAndMember(
 		)
 		.toBe(true);
 
+	await expect
+		.poll(async () => (await readTelemetry(creatorPage)).networkPeers.length, { timeout: 20_000 })
+		.toBeGreaterThanOrEqual(1);
+	await expect
+		.poll(async () => (await readTelemetry(memberPage)).networkPeers.length, { timeout: 20_000 })
+		.toBeGreaterThanOrEqual(1);
+
 	const [creatorInit, memberInit] = await Promise.all([readSnapshot(creatorPage), readSnapshot(memberPage)]);
 
 	const created = await creatorPage.evaluate((enrollment) => {
@@ -103,14 +110,6 @@ async function connectCreatorAndMember(
 test.beforeEach(async ({ request }) => {
 	await request.post("http://127.0.0.1:4175/grid-control/registry/reset");
 	await Promise.all([request.post("http://127.0.0.1:51000/start"), request.post("http://127.0.0.1:51002/start")]);
-});
-
-test.afterEach(async ({ request }) => {
-	await Promise.allSettled([
-		request.post("http://127.0.0.1:4175/grid-control/registry/reset"),
-		request.post("http://127.0.0.1:51000/start"),
-		request.post("http://127.0.0.1:51002/start"),
-	]);
 });
 
 test("Test 1: 2 Chromium peers sync v3-richtext.v1 text + Peritext marks + v4 cursors (<= 73 B) on opfs-sqlite-strict and compact tombstones N -> 0", async ({
@@ -305,6 +304,15 @@ test("Test 2: Live + Backup (1/2) host failover — Creator closes tab abruptly,
 		await expect(creatorPage.getByTestId("host-migration-topology")).toHaveText("1-of-2 Backup", { timeout: 20_000 });
 		await expect(memberPage.getByTestId("host-migration-topology")).toHaveText("1-of-2 Backup", { timeout: 20_000 });
 		await expect(memberPage.getByTestId("host-migration-role")).toHaveText("Backup", { timeout: 10_000 });
+		await expect
+			.poll(
+				async () => {
+					const snap = await readSnapshot(memberPage, true);
+					return snap.authorizedHosts.includes(snap.localAuthor);
+				},
+				{ timeout: 15_000 }
+			)
+			.toBe(true);
 
 		const preFailover = await readSnapshot(memberPage, true);
 		expect(preFailover.hostMigration.epoch).toBe(1);

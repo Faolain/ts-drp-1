@@ -176,6 +176,7 @@ export interface RichTextRoomSnapshot {
 	readonly epoch: number;
 	readonly hostMigration: HostMigrationState;
 	readonly archive: RichTextArchiveSnapshot;
+	readonly authorizedHosts: readonly string[];
 	readonly invite: string;
 	readonly issueCount: number;
 	readonly lastIssueMs: number | null;
@@ -440,6 +441,7 @@ export function createRichTextRoom(
 			epoch: currentEpoch,
 			hostMigration: hostMigration?.state() ?? emptyHostMigrationState(localPeerId),
 			archive: archiveManager?.snapshot() ?? emptyArchiveSnapshot(),
+			authorizedHosts: Object.freeze([...projection.blueprintState.hosts]),
 			invite,
 			issueCount,
 			lastIssueMs,
@@ -931,6 +933,15 @@ export function createRichTextRoom(
 		},
 		async hostMigrationBackup(targetPeerId?: string): Promise<HostMigrationState> {
 			if (hostMigration === undefined || closeRequested) throw new TypeError("richtext room is not open");
+			const candidatePeers =
+				targetPeerId !== undefined
+					? [targetPeerId]
+					: hostMigration
+							.state()
+							.availablePeers.filter((peer) => peer.connected)
+							.slice(0, 1)
+							.map((peer) => peer.peerId);
+			await authorizeSignerHosts(candidatePeers);
 			const next = await hostMigration.addBackupHost(targetPeerId);
 			await authorizeSignerHosts(next.signerPeers);
 			emit();
@@ -938,6 +949,15 @@ export function createRichTextRoom(
 		},
 		async hostMigrationQuorum2of3(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
 			if (hostMigration === undefined || closeRequested) throw new TypeError("richtext room is not open");
+			const candidatePeers =
+				targetPeerIds !== undefined
+					? targetPeerIds
+					: hostMigration
+							.state()
+							.availablePeers.filter((peer) => peer.connected)
+							.slice(0, 2)
+							.map((peer) => peer.peerId);
+			await authorizeSignerHosts(candidatePeers);
 			const next = await hostMigration.upgradeToLobbyQuorum(targetPeerIds);
 			await authorizeSignerHosts(next.signerPeers);
 			emit();
@@ -945,6 +965,15 @@ export function createRichTextRoom(
 		},
 		async hostMigrationBft3of4(targetPeerIds?: readonly string[]): Promise<HostMigrationState> {
 			if (hostMigration === undefined || closeRequested) throw new TypeError("richtext room is not open");
+			const candidatePeers =
+				targetPeerIds !== undefined
+					? targetPeerIds
+					: hostMigration
+							.state()
+							.availablePeers.filter((peer) => peer.connected)
+							.slice(0, 3)
+							.map((peer) => peer.peerId);
+			await authorizeSignerHosts(candidatePeers);
 			const next = await hostMigration.upgradeToBft(targetPeerIds);
 			await authorizeSignerHosts(next.signerPeers);
 			emit();
@@ -952,6 +981,15 @@ export function createRichTextRoom(
 		},
 		async hostMigrationHandoff(targetPeerId?: string): Promise<HostMigrationState> {
 			if (hostMigration === undefined || closeRequested) throw new TypeError("richtext room is not open");
+			const candidatePeers =
+				targetPeerId !== undefined
+					? [targetPeerId]
+					: hostMigration
+							.state()
+							.availablePeers.filter((peer) => peer.connected)
+							.slice(0, 1)
+							.map((peer) => peer.peerId);
+			await authorizeSignerHosts(candidatePeers);
 			const next = await hostMigration.handoffHost(targetPeerId);
 			await authorizeSignerHosts(next.signerPeers);
 			emit();
