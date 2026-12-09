@@ -14,6 +14,7 @@ import {
 	captureRelativeCursor,
 	compactRichTextEpoch,
 	createRichTextState,
+	createV3RichTextDescriptor,
 	decodeRichTextCursorPayload,
 	encodeRichTextCursorPayload,
 	getRichTextTombstoneCount,
@@ -541,12 +542,21 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		const mockOpfs = createMockOpfsSahpoolEngine(dir);
 		setOpfsSqliteTestEngineForTests(mockOpfs.engine);
 
-		// 1. Distinct OPFS room databases map to distinct slug-backed files on disk!
+		// 1. Distinct OPFS room databases map to distinct slug-backed files on disk,
+		//    and --ahe suffix normalizes consistently across existence checks and opens!
 		await prepareOpfsBrowserRoomDatabase({ databaseName: "room-alpha" });
 		await prepareOpfsBrowserRoomDatabase({ databaseName: "room-beta" });
 		expect(mockOpfs.filePathFor("room-alpha")).not.toBe(mockOpfs.filePathFor("room-beta"));
 		expect(existsSync(mockOpfs.filePathFor("room-alpha"))).toBe(true);
 		expect(existsSync(mockOpfs.filePathFor("room-beta"))).toBe(true);
+		expect(await opfsRoomDirectoryExists("room-alpha--ahe")).toBe(true);
+		expect(opfsRoomIdentity("room-alpha--ahe").slug).toBe(opfsRoomIdentity("room-alpha").slug);
+
+		// Codex Pass 3 regression: v3-richtext.v1 descriptor batchableOperationActions are strictly ascending.
+		const rtDesc = createV3RichTextDescriptor();
+		for (let i = 1; i < rtDesc.batchableOperationActions.length; i += 1) {
+			expect(rtDesc.batchableOperationActions[i - 1]! < rtDesc.batchableOperationActions[i]!).toBe(true);
+		}
 
 		// 2. Read-hold recheck: a write waiting on an exclusive tx or read hold MUST NOT commit
 		//    while a newly acquired NativeReadReservation is active!
@@ -696,6 +706,37 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				await expect(handle3.retainForRecovery({ exactReceivedCertificateBytes: certB })).rejects.toMatchObject({
 					code: "conflict",
 				});
+
+				// Codex Pass 3 regression: shared recovery locks across sibling store facades AND
+				// released recovery reader invalidation!
+				const qStorePeer = await createOpfsBrowserRoomSnapshotQuarantineStore({ databaseName: "room-beta" });
+				try {
+					const readAcq = await qStore.acquireRecoveryRead!(fix.declaration);
+					expect(readAcq.kind).toBe("present");
+					if (readAcq.kind !== "present") throw new Error("expected present recovery read");
+					// Sibling facade MUST NOT acquire retirement exclusion while qStore holds recovery read!
+					await expect(
+						qStorePeer.acquireRecoveryRetirementExclusion!({ scopes: [fix.declaration.scope] })
+					).rejects.toMatchObject({ code: "recovery-owned" });
+					// Reading while held succeeds; reading after release() MUST fail closed!
+					expect(await readAcq.reader.read(fix.declaration.chunks[0]!)).toBeDefined();
+					await readAcq.reader.release();
+					await expect(readAcq.reader.read(fix.declaration.chunks[0]!)).rejects.toMatchObject({
+						code: "closed",
+					});
+
+					// Overlapping retirement exclusion across sibling facades MUST fail closed!
+					const ex1 = await qStore.acquireRecoveryRetirementExclusion!({ scopes: [fix.declaration.scope] });
+					try {
+						await expect(
+							qStorePeer.acquireRecoveryRetirementExclusion!({ scopes: [fix.declaration.scope] })
+						).rejects.toMatchObject({ code: "recovery-owned" });
+					} finally {
+						await ex1.release();
+					}
+				} finally {
+					await qStorePeer.close();
+				}
 			} finally {
 				await transfer.close();
 				await handle3.release();

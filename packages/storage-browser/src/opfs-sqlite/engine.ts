@@ -66,7 +66,11 @@ export function opfsRoomIdentity(databaseName: string): Readonly<{
 	if (typeof databaseName !== "string" || databaseName.length === 0 || databaseName.includes("\0")) {
 		throw new TypeError("INVALID_DATABASE_NAME");
 	}
-	const digest = sha256Hex("ts-drp-opfs-room-dir-v1", TEXT_ENCODER.encode(databaseName));
+	const normalized =
+		databaseName.endsWith("--ahe") && databaseName.length > 5
+			? databaseName.slice(0, -5)
+			: databaseName;
+	const digest = sha256Hex("ts-drp-opfs-room-dir-v1", TEXT_ENCODER.encode(normalized));
 	const slug = digest.slice(0, 32);
 	return Object.freeze({
 		slug,

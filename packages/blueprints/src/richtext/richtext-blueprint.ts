@@ -649,7 +649,7 @@ export interface V3RichTextDescriptor {
 	readonly artifactId: typeof RICHTEXT_ARTIFACT_ID;
 	readonly runtimeProfile: typeof RICHTEXT_RUNTIME_PROFILE;
 	readonly initialState: RichTextState;
-	readonly batchableOperationActions: readonly ["insert", "delete", "addMark", "removeMark", "replaceRange"];
+	readonly batchableOperationActions: readonly ["addMark", "delete", "insert", "removeMark", "replaceRange"];
 	readonly displacementPolicies: Readonly<{
 		insert: "rebase";
 		delete: "rebase";
@@ -823,7 +823,7 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 		artifactId: RICHTEXT_ARTIFACT_ID,
 		runtimeProfile: RICHTEXT_RUNTIME_PROFILE,
 		initialState,
-		batchableOperationActions: Object.freeze(["insert", "delete", "addMark", "removeMark", "replaceRange"] as const),
+		batchableOperationActions: Object.freeze(["addMark", "delete", "insert", "removeMark", "replaceRange"] as const),
 		displacementPolicies: Object.freeze({
 			insert: "rebase" as const,
 			delete: "rebase" as const,

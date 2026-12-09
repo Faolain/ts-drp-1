@@ -20,6 +20,7 @@ import {
 	createOpfsBrowserRoomLiveJournalStore,
 	createOpfsBrowserRoomSnapshotQuarantineStore,
 	detectOpfsSahpoolSupport,
+	normalizeOpfsRoomDatabaseName,
 	openBrowserRoomRetirement,
 	openBrowserRoomSealEvidenceStore,
 	openBrowserRoomSealSigningStore,
@@ -370,7 +371,11 @@ async function existingDatabases(names: readonly string[]): Promise<ReadonlyMap<
  * @returns The layout.
  */
 async function existingRoomLayout(
-	input: Pick<CreateV3RoomSessionInput, "databaseName" | "issuanceDatabaseName" | "rebaseSourceStorage">
+	input: Readonly<{
+		databaseName: string;
+		issuanceDatabaseName?: string | undefined;
+		rebaseSourceStorage?: Readonly<{ databaseName: string }> | undefined;
+	}>
 ): Promise<ExistingRoomLayout> {
 	const own = input.databaseName;
 	const source = input.rebaseSourceStorage?.databaseName;
@@ -411,9 +416,10 @@ function resolveRequestedStorageBackend(explicit?: BrowserRoomStorageBackend): B
 }
 
 async function withRoomBackendSelectionLock<T>(databaseName: string, fn: () => Promise<T>): Promise<T> {
+	const normalized = normalizeOpfsRoomDatabaseName(databaseName);
 	const locks = globalThis.navigator?.locks;
 	if (locks !== undefined && typeof locks.request === "function") {
-		return locks.request(`ts-drp-room-backend-select:${databaseName}`, { mode: "exclusive" }, fn);
+		return locks.request(`ts-drp-room-backend-select:${normalized}`, { mode: "exclusive" }, fn);
 	}
 	return fn();
 }
@@ -473,7 +479,18 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 		}
 
 		// Split-brain guard: existing IndexedDB rooms never silently switch to OPFS.
-		if (ownIdb === "six-database" || (ownIdb === "new" && !ownOpfs && sourceIdb === "six-database")) {
+		if (ownIdb === "six-database") {
+			return { kind: "six-database" as const };
+		}
+		if (ownIdb === "new" && !ownOpfs && sourceIdb === "six-database") {
+			// Persist the inherited six-database layout marker before releasing the selection lock
+			// so a concurrent open without rebaseSourceStorage cannot create a split-brain OPFS room.
+			if (typeof globalThis.indexedDB !== "undefined") {
+				const markerStore = await createBrowserAheDurableStore({
+					databaseName: `${input.databaseName}${ROOM_AHE_SUFFIX}`,
+				});
+				await markerStore.close();
+			}
 			return { kind: "six-database" as const };
 		}
 		if (ownIdb === "room") {

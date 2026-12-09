@@ -557,13 +557,31 @@ export async function prepareOpfsSnapshotRetentionSection(input: Readonly<{
 // OPFS SQLite Snapshot Quarantine Store Facade
 // ============================================================================
 
+interface SnapshotSessionLocks {
+	readonly activeExclusions: Set<ReadonlySet<string>>;
+	readonly protectedReadScopes: Map<string, number>;
+}
+
+const sessionSnapshotLocks = new WeakMap<OpfsRoomDatabaseSession, SnapshotSessionLocks>();
+
+function getSnapshotSessionLocks(session: OpfsRoomDatabaseSession): SnapshotSessionLocks {
+	let locks = sessionSnapshotLocks.get(session);
+	if (locks === undefined) {
+		locks = Object.freeze({
+			activeExclusions: new Set<ReadonlySet<string>>(),
+			protectedReadScopes: new Map<string, number>(),
+		});
+		sessionSnapshotLocks.set(session, locks);
+	}
+	return locks;
+}
+
 export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 	options: Readonly<{ databaseName: string }>
 ): Promise<SnapshotRecoveryStore<SnapshotVerificationReceipt>> {
 	const session = await acquireOpfsRoomSession(options.databaseName);
 	let closed = false;
-	const activeExclusions = new Set<ReadonlySet<string>>();
-	const protectedReadScopes = new Map<string, number>();
+	const { activeExclusions, protectedReadScopes } = getSnapshotSessionLocks(session);
 
 	const assertOpen = (): void => {
 		if (closed || session.closed) throw failure("closed", "OPFS snapshot quarantine store is closed");
@@ -1147,21 +1165,36 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		if (row === undefined || String(row.state) === "poisoned") {
 			return Object.freeze({ kind: "missing" as const });
 		}
+		for (const ex of activeExclusions) {
+			if (ex.has(keyStr)) {
+				throw failure("recovery-owned", "snapshot scope is excluded for retirement");
+			}
+		}
+		const pinnedIncarnation = String(row.incarnation);
 		protectedReadScopes.set(keyStr, (protectedReadScopes.get(keyStr) ?? 0) + 1);
 		let released = false;
 		const reader: SnapshotRecoveryChunkReader = Object.freeze({
 			read: async (descriptor: SnapshotChunkDescriptor, readOpts?: Readonly<{ signal?: AbortSignal }>) => {
 				assertOpen();
+				if (released) throw failure("closed", "snapshot recovery reader is released");
 				throwIfAborted(readOpts?.signal);
 				const c = captureDescriptor(descriptor);
-				const chunkRow = session.runReadSync((db) =>
-					db
+				return session.runReadSync((db) => {
+					const liveScope = db
+						.prepare(
+							`SELECT incarnation FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`
+						)
+						.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
+					if (liveScope === undefined || String(liveScope.incarnation) !== pinnedIncarnation) {
+						throw failure("stale-scope", "snapshot recovery scope incarnation changed");
+					}
+					const chunkRow = db
 						.prepare(
 							`SELECT exact_bytes FROM ${t.chunks} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=?`
 						)
-						.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest, c.index)
-				);
-				return chunkRow === undefined ? undefined : copyBytes(chunkRow.exact_bytes);
+						.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest, c.index);
+					return chunkRow === undefined ? undefined : copyBytes(chunkRow.exact_bytes);
+				});
 			},
 			release: async () => {
 				if (released) return;
@@ -1238,6 +1271,11 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		for (const k of keys) {
 			if ((protectedReadScopes.get(k) ?? 0) > 0) {
 				throw failure("recovery-owned", "cannot exclude snapshot scope while recovery read is active");
+			}
+			for (const existing of activeExclusions) {
+				if (existing.has(k)) {
+					throw failure("recovery-owned", "snapshot scope is already excluded for retirement");
+				}
 			}
 		}
 		activeExclusions.add(keys);
