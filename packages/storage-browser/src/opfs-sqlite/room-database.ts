@@ -835,6 +835,18 @@ function computeRoomCurrencyDigestInTx(db: SqliteSyncDb, objectId: string): stri
 		.all(objectId)) {
 		pushField("ahe_gen", [row.generation_id, row.record]);
 	}
+	for (const row of db
+		.prepare("SELECT generation_id, digest FROM ahe_promotions WHERE object_id = ? ORDER BY generation_id, digest")
+		.all(objectId)) {
+		pushField("ahe_promo", [row.generation_id, row.digest]);
+	}
+	for (const row of db
+		.prepare(
+			"SELECT b.digest, b.bytes FROM ahe_blobs b WHERE b.digest IN (SELECT digest FROM ahe_promotions WHERE object_id = ?) ORDER BY b.digest"
+		)
+		.all(objectId)) {
+		pushField("ahe_blob", [row.digest, row.bytes]);
+	}
 	const aheCtrl = db.prepare("SELECT record FROM ahe_retirement_controls WHERE object_id = ?").get(objectId);
 	pushField("ahe_ctrl", aheCtrl?.record ?? null);
 	const snapOwner = db
@@ -845,10 +857,38 @@ function computeRoomCurrencyDigestInTx(db: SqliteSyncDb, objectId: string): stri
 	pushField("snap_owner", snapOwner ?? null);
 	for (const row of db
 		.prepare(
-			"SELECT epoch, anchor, manifest_digest, state, retention, incarnation FROM snapshot_scopes_v2 WHERE object_id = ? ORDER BY epoch, anchor, manifest_digest"
+			"SELECT epoch, anchor, manifest_digest, exact_manifest_bytes, total_bytes, chunk_count, expires_at, state, retention, incarnation, descriptors, received_certificate_bytes FROM snapshot_scopes_v2 WHERE object_id = ? ORDER BY epoch, anchor, manifest_digest"
 		)
 		.all(objectId)) {
-		pushField("snap_scope", [row.epoch, row.anchor, row.manifest_digest, row.state, row.retention, row.incarnation]);
+		pushField("snap_scope", [
+			row.epoch,
+			row.anchor,
+			row.manifest_digest,
+			row.exact_manifest_bytes,
+			row.total_bytes,
+			row.chunk_count,
+			row.expires_at,
+			row.state,
+			row.retention,
+			row.incarnation,
+			row.descriptors,
+			row.received_certificate_bytes,
+		]);
+	}
+	for (const row of db
+		.prepare(
+			"SELECT epoch, anchor, manifest_digest, chunk_index, chunk_digest, byte_length, exact_bytes FROM snapshot_chunks_v2 WHERE object_id = ? ORDER BY epoch, anchor, manifest_digest, chunk_index"
+		)
+		.all(objectId)) {
+		pushField("snap_chunk", [
+			row.epoch,
+			row.anchor,
+			row.manifest_digest,
+			row.chunk_index,
+			row.chunk_digest,
+			row.byte_length,
+			row.exact_bytes,
+		]);
 	}
 	const snapCtrl = db.prepare("SELECT record FROM snapshot_retirement_controls WHERE object_id = ?").get(objectId);
 	pushField("snap_ctrl", snapCtrl?.record ?? null);

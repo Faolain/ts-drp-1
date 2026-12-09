@@ -823,8 +823,11 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				stagedChunks.set(descriptor.index, Object.freeze({ descriptor, bytes: new Uint8Array(bytes) }));
 				return;
 			}
-			await session.runWrite(["snapshot"], (db) => {
-				ensureScopeInTx(db);
+			const writeOutcome = await session.runWrite(["snapshot"], (db): "ok" | "poisoned-conflict" => {
+				const scopeRow = ensureScopeInTx(db);
+				if (String(scopeRow.state) === "poisoned") {
+					throw failure("poisoned", "snapshot quarantine is poisoned");
+				}
 				const existing = db
 					.prepare(
 						`SELECT chunk_digest, exact_bytes FROM ${t.chunks} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=?`
@@ -835,9 +838,21 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						String(existing.chunk_digest) !== descriptor.digest ||
 						compareBytes(copyBytes(existing.exact_bytes), bytes) !== 0
 					) {
+						if (String(scopeRow.retention) === "temporary") {
+							db.prepare(
+								`UPDATE ${t.scopes} SET state='poisoned' WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND incarnation=?`
+							).run(
+								scopeKey.objectId,
+								scopeKey.epoch,
+								scopeKey.anchor,
+								scopeKey.manifestDigest,
+								String(scopeRow.incarnation)
+							);
+							return "poisoned-conflict";
+						}
 						throw failure("conflict", "snapshot chunk conflicts with stored bytes");
 					}
-					return;
+					return "ok";
 				}
 				db.prepare(
 					`INSERT INTO ${t.chunks} (object_id, epoch, anchor, manifest_digest, chunk_index, chunk_digest, byte_length, exact_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
@@ -860,7 +875,11 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					scopeKey.anchor,
 					scopeKey.manifestDigest
 				);
+				return "ok";
 			});
+			if (writeOutcome === "poisoned-conflict") {
+				throw failure("conflict", "snapshot chunk conflicts with stored bytes");
+			}
 		};
 
 		const readChunk = async (
@@ -959,72 +978,99 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				) {
 					throw failure("receipt-invalid", "snapshot verification completion does not match the scope");
 				}
-				return session.runWrite(["snapshot"], (db) => {
-					ensureScopeInTx(db);
-					if (stagedChunks.size > 0) {
-						const checkChunk = db.prepare(
-							`SELECT chunk_digest, exact_bytes FROM ${t.chunks} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=?`
-						);
-						const insertChunk = db.prepare(
-							`INSERT INTO ${t.chunks} (object_id, epoch, anchor, manifest_digest, chunk_index, chunk_digest, byte_length, exact_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-						);
-						let insertedNewChunk = false;
-						for (const entry of stagedChunks.values()) {
-							const existing = checkChunk.get(
-								scopeKey.objectId,
-								scopeKey.epoch,
-								scopeKey.anchor,
-								scopeKey.manifestDigest,
-								entry.descriptor.index
+				const completeOutcome = await session.runWrite(
+					["snapshot"],
+					(db): { kind: "poisoned-conflict" } | { kind: "verified"; ref: VerifiedSnapshotQuarantineReference } => {
+						const scopeRow = ensureScopeInTx(db);
+						if (String(scopeRow.state) === "poisoned") {
+							throw failure("poisoned", "snapshot quarantine is poisoned");
+						}
+						if (stagedChunks.size > 0) {
+							const checkChunk = db.prepare(
+								`SELECT chunk_digest, exact_bytes FROM ${t.chunks} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=?`
 							);
-							if (existing !== undefined) {
-								if (
-									String(existing.chunk_digest) !== entry.descriptor.digest ||
-									compareBytes(copyBytes(existing.exact_bytes), entry.bytes) !== 0
-								) {
-									throw failure("conflict", "snapshot chunk conflicts with stored bytes");
+							const insertChunk = db.prepare(
+								`INSERT INTO ${t.chunks} (object_id, epoch, anchor, manifest_digest, chunk_index, chunk_digest, byte_length, exact_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+							);
+							let insertedNewChunk = false;
+							for (const entry of stagedChunks.values()) {
+								const existing = checkChunk.get(
+									scopeKey.objectId,
+									scopeKey.epoch,
+									scopeKey.anchor,
+									scopeKey.manifestDigest,
+									entry.descriptor.index
+								);
+								if (existing !== undefined) {
+									if (
+										String(existing.chunk_digest) !== entry.descriptor.digest ||
+										compareBytes(copyBytes(existing.exact_bytes), entry.bytes) !== 0
+									) {
+										if (String(scopeRow.retention) === "temporary") {
+											db.prepare(
+												`UPDATE ${t.scopes} SET state='poisoned' WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND incarnation=?`
+											).run(
+												scopeKey.objectId,
+												scopeKey.epoch,
+												scopeKey.anchor,
+												scopeKey.manifestDigest,
+												String(scopeRow.incarnation)
+											);
+											stagedChunks.clear();
+											batchActive = false;
+											return { kind: "poisoned-conflict" };
+										}
+										throw failure("conflict", "snapshot chunk conflicts with stored bytes");
+									}
+									continue;
 								}
-								continue;
+								insertChunk.run(
+									scopeKey.objectId,
+									scopeKey.epoch,
+									scopeKey.anchor,
+									scopeKey.manifestDigest,
+									entry.descriptor.index,
+									entry.descriptor.digest,
+									entry.descriptor.byteLength,
+									entry.bytes
+								);
+								insertedNewChunk = true;
 							}
-							insertChunk.run(
-								scopeKey.objectId,
-								scopeKey.epoch,
-								scopeKey.anchor,
-								scopeKey.manifestDigest,
-								entry.descriptor.index,
-								entry.descriptor.digest,
-								entry.descriptor.byteLength,
-								entry.bytes
-							);
-							insertedNewChunk = true;
+							if (insertedNewChunk) {
+								db.prepare(
+									`UPDATE ${t.scopes} SET expires_at=? WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND retention='temporary'`
+								).run(
+									Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
+									scopeKey.objectId,
+									scopeKey.epoch,
+									scopeKey.anchor,
+									scopeKey.manifestDigest
+								);
+							}
+							stagedChunks.clear();
 						}
-						if (insertedNewChunk) {
-							db.prepare(
-								`UPDATE ${t.scopes} SET expires_at=? WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND retention='temporary'`
-							).run(
-								Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
-								scopeKey.objectId,
-								scopeKey.epoch,
-								scopeKey.anchor,
-								scopeKey.manifestDigest
-							);
+						batchActive = false;
+						const missing = readMissingIndicesInTx(db, scopeKey, chunkCount);
+						if (missing.length !== 0) {
+							throw failure("incomplete", "snapshot quarantine is incomplete");
 						}
-						stagedChunks.clear();
+						db.prepare(
+							`UPDATE ${t.scopes} SET state='verified' WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`
+						).run(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
+						return {
+							kind: "verified",
+							ref: Object.freeze({
+								scope: scopeKey,
+								exactByteLength: declaration.totalBytes,
+								chunkCount,
+							}),
+						};
 					}
-					batchActive = false;
-					const missing = readMissingIndicesInTx(db, scopeKey, chunkCount);
-					if (missing.length !== 0) {
-						throw failure("incomplete", "snapshot quarantine is incomplete");
-					}
-					db.prepare(
-						`UPDATE ${t.scopes} SET state='verified' WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`
-					).run(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
-					return Object.freeze({
-						scope: scopeKey,
-						exactByteLength: declaration.totalBytes,
-						chunkCount,
-					});
-				});
+				);
+				if (completeOutcome.kind === "poisoned-conflict") {
+					throw failure("conflict", "snapshot chunk conflicts with stored bytes");
+				}
+				return completeOutcome.ref;
 			},
 			retainForRecovery: async (o?: Readonly<{ signal?: AbortSignal; exactReceivedCertificateBytes?: Uint8Array }>) => {
 				assertScopeOpen();
@@ -1036,10 +1082,19 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						.prepare(`SELECT * FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
 						.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
 					assertIncarnationMatches(row, true);
-					if (row === undefined || String(row.state) !== "verified") {
+					if (row === undefined) {
 						throw failure("incomplete", "cannot retain unverified snapshot for recovery");
 					}
+					if (String(row.state) === "poisoned") {
+						throw failure("poisoned", "snapshot quarantine is poisoned");
+					}
 					const wasRecovery = String(row.retention) === "recovery";
+					if (!wasRecovery && String(row.retention) === "temporary" && Number(row.expires_at) <= Date.now()) {
+						throw failure("expired", "temporary snapshot quarantine has expired");
+					}
+					if (String(row.state) !== "verified") {
+						throw failure("incomplete", "cannot retain unverified snapshot for recovery");
+					}
 					const existingCert =
 						row.received_certificate_bytes instanceof Uint8Array
 							? copyBytes(row.received_certificate_bytes)
@@ -1124,8 +1179,76 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					return true;
 				},
 				abort: async (): Promise<void> => {
+					const entries = [...stagedChunks.values()];
 					batchActive = false;
 					stagedChunks.clear();
+					if (entries.length === 0 || released || closed || session.closed) return;
+					try {
+						await session.runWrite(["snapshot"], (db) => {
+							const scopeRow = ensureScopeInTx(db);
+							if (String(scopeRow.state) !== "open") return;
+							const checkChunk = db.prepare(
+								`SELECT chunk_digest, exact_bytes FROM ${t.chunks} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=?`
+							);
+							const insertChunk = db.prepare(
+								`INSERT INTO ${t.chunks} (object_id, epoch, anchor, manifest_digest, chunk_index, chunk_digest, byte_length, exact_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+							);
+							let insertedNewChunk = false;
+							for (const entry of entries) {
+								const existing = checkChunk.get(
+									scopeKey.objectId,
+									scopeKey.epoch,
+									scopeKey.anchor,
+									scopeKey.manifestDigest,
+									entry.descriptor.index
+								);
+								if (existing !== undefined) {
+									if (
+										String(existing.chunk_digest) !== entry.descriptor.digest ||
+										compareBytes(copyBytes(existing.exact_bytes), entry.bytes) !== 0
+									) {
+										if (String(scopeRow.retention) === "temporary") {
+											db.prepare(
+												`UPDATE ${t.scopes} SET state='poisoned' WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND incarnation=?`
+											).run(
+												scopeKey.objectId,
+												scopeKey.epoch,
+												scopeKey.anchor,
+												scopeKey.manifestDigest,
+												String(scopeRow.incarnation)
+											);
+										}
+										return;
+									}
+									continue;
+								}
+								insertChunk.run(
+									scopeKey.objectId,
+									scopeKey.epoch,
+									scopeKey.anchor,
+									scopeKey.manifestDigest,
+									entry.descriptor.index,
+									entry.descriptor.digest,
+									entry.descriptor.byteLength,
+									entry.bytes
+								);
+								insertedNewChunk = true;
+							}
+							if (insertedNewChunk) {
+								db.prepare(
+									`UPDATE ${t.scopes} SET expires_at=? WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND retention='temporary'`
+								).run(
+									Date.now() + SNAPSHOT_QUARANTINE_RETENTION_MS,
+									scopeKey.objectId,
+									scopeKey.epoch,
+									scopeKey.anchor,
+									scopeKey.manifestDigest
+								);
+							}
+						});
+					} catch {
+						// Preserve the primary abort or transfer failure.
+					}
 				},
 			}),
 			writable: false,

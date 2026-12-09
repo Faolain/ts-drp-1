@@ -851,8 +851,18 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				const truncPort = truncScope.verificationQuarantine.open(new AbortController().signal);
 				try {
 					await expect(
-						truncPort.write(truncFix.declaration.chunks[0]!, truncFix.chunks[0]!.subarray(0, 1))
+						truncPort.write(truncFix.declaration.chunks[0]!, new Uint8Array(truncFix.chunks[0]!.subarray(0, 1)))
 					).rejects.toMatchObject({ code: "malformed-input" });
+
+					// Codex Pass 8 regression: conflicting chunk write poisons temporary quarantine scope!
+					await truncPort.write(truncFix.declaration.chunks[0]!, truncFix.chunks[0]!);
+					const conflictingChunk = new Uint8Array(truncFix.chunks[0]!);
+					conflictingChunk[0] ^= 0xff;
+					await expect(truncPort.write(truncFix.declaration.chunks[0]!, conflictingChunk)).rejects.toMatchObject({
+						code: "conflict",
+					});
+					const poisonedStatus = await truncScope.status();
+					expect(poisonedStatus.kind).toBe("poisoned");
 				} finally {
 					await truncPort.discard();
 					await truncScope.release();

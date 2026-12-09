@@ -415,13 +415,24 @@ function resolveRequestedStorageBackend(explicit?: BrowserRoomStorageBackend): B
 	return "auto";
 }
 
-async function withRoomBackendSelectionLock<T>(databaseName: string, fn: () => Promise<T>): Promise<T> {
-	const normalized = normalizeOpfsRoomDatabaseName(databaseName);
+async function withRoomBackendSelectionLock<T>(
+	databaseNames: readonly string[],
+	fn: () => Promise<T>
+): Promise<T> {
+	const uniqueSorted = [...new Set(databaseNames.map((n) => normalizeOpfsRoomDatabaseName(n)))].sort();
 	const locks = globalThis.navigator?.locks;
-	if (locks !== undefined && typeof locks.request === "function") {
-		return locks.request(`ts-drp-room-backend-select:${normalized}`, { mode: "exclusive" }, fn);
+	if (locks === undefined || typeof locks.request !== "function" || uniqueSorted.length === 0) {
+		return fn();
 	}
-	return fn();
+	const acquireNext = (index: number): Promise<T> => {
+		if (index >= uniqueSorted.length) return fn();
+		return locks.request(
+			`ts-drp-room-backend-select:${uniqueSorted[index]!}`,
+			{ mode: "exclusive" },
+			() => acquireNext(index + 1)
+		);
+	};
+	return acquireNext(0);
 }
 
 /**
@@ -442,7 +453,18 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 ): Promise<V3RoomSession<Projection>> {
 	if (input.storageHost !== undefined) return openHostRoom({ ...input, storageHost: input.storageHost });
 
-	const selected = await withRoomBackendSelectionLock(input.databaseName, async () => {
+	const lockNames: string[] = [input.databaseName];
+	if (typeof input.issuanceDatabaseName === "string" && input.issuanceDatabaseName.length > 0) {
+		lockNames.push(input.issuanceDatabaseName);
+	}
+	if (
+		typeof input.rebaseSourceStorage?.databaseName === "string" &&
+		input.rebaseSourceStorage.databaseName.length > 0
+	) {
+		lockNames.push(input.rebaseSourceStorage.databaseName);
+	}
+
+	const selected = await withRoomBackendSelectionLock(lockNames, async () => {
 		const issuanceName =
 			typeof input.issuanceDatabaseName === "string" &&
 			normalizeOpfsRoomDatabaseName(input.issuanceDatabaseName) !== normalizeOpfsRoomDatabaseName(input.databaseName)
@@ -512,11 +534,17 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 			return { kind: "six-database" as const };
 		}
 		if (ownIdb === "room") {
+			if (issuanceName !== undefined && issuanceIdb === "new" && typeof globalThis.indexedDB !== "undefined") {
+				await prepareBrowserRoomDatabase({ databaseName: issuanceName });
+			}
 			return { kind: "idb-room" as const };
 		}
 		if (sourceIdb === "room" || issuanceIdb === "room") {
 			if (typeof globalThis.indexedDB !== "undefined") {
 				await prepareBrowserRoomDatabase({ databaseName: input.databaseName });
+				if (issuanceName !== undefined && issuanceIdb === "new") {
+					await prepareBrowserRoomDatabase({ databaseName: issuanceName });
+				}
 			}
 			return { kind: "idb-room" as const };
 		}
@@ -533,6 +561,9 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 			if (!ownOpfs) {
 				await prepareOpfsBrowserRoomDatabase({ databaseName: input.databaseName });
 			}
+			if (issuanceName !== undefined && !issuanceOpfs) {
+				await prepareOpfsBrowserRoomDatabase({ databaseName: issuanceName });
+			}
 			return { kind: "opfs-room" as const };
 		}
 
@@ -545,11 +576,17 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 				);
 			}
 			await prepareOpfsBrowserRoomDatabase({ databaseName: input.databaseName });
+			if (issuanceName !== undefined) {
+				await prepareOpfsBrowserRoomDatabase({ databaseName: issuanceName });
+			}
 			return { kind: "opfs-room" as const };
 		}
 
 		if (requested === "auto" && opfsSupported) {
 			await prepareOpfsBrowserRoomDatabase({ databaseName: input.databaseName });
+			if (issuanceName !== undefined) {
+				await prepareOpfsBrowserRoomDatabase({ databaseName: issuanceName });
+			}
 			return { kind: "opfs-room" as const };
 		}
 
@@ -557,6 +594,9 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 		void layout;
 		if (typeof globalThis.indexedDB !== "undefined") {
 			await prepareBrowserRoomDatabase({ databaseName: input.databaseName });
+			if (issuanceName !== undefined) {
+				await prepareBrowserRoomDatabase({ databaseName: issuanceName });
+			}
 		}
 		return { kind: "idb-room" as const };
 	});
