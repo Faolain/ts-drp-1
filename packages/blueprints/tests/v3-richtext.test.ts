@@ -23,6 +23,7 @@ import {
 	decodeCompactRichTextOp,
 	encodeCompactRichTextActionOp,
 	encodeCompactRichTextOp,
+	getItemIdAtVisibleOffset,
 	getRichTextTombstoneCount,
 	getRichTextVisibleLength,
 	getRichTextVisibleText,
@@ -434,5 +435,47 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		expect(cmCompact).toHaveLength(1);
 		expect(cmCompact[0]![0]).toBe(0);
 		expect(encodeCanonical(cmCompact[0]!).byteLength).toBeLessThanOrEqual(45);
+	});
+
+	test("regression: multi-run concurrent delete invalidates prefix cache before run split & builders reject non-integer offsets", () => {
+		// Codex Pass-1 P1: inserting "X" inside "abcdef" splits base run, then concurrent delete of "bcde"
+		// spans both halves starting inside the first run; warm index lookup must match cold uncached fold!
+		const s0 = createRichTextState("abcdef");
+		const insX = buildInsertOp(s0, AUTHOR_A, 0, 3, "X");
+		const delBcde = buildDeleteOp(s0, AUTHOR_B, 0, 1, 5);
+		const s1 = applyRichTextOperation(s0, insX);
+		// Warm the prefix cache on `s1` before applying the concurrent multi-run delete.
+		expect(getItemIdAtVisibleOffset(s1, 0)).toEqual(["", 0]);
+		expect(getItemIdAtVisibleOffset(s1, 3)).toEqual([AUTHOR_A, 0]);
+		expect(getItemIdAtVisibleOffset(s1, 6)).toEqual(["", 5]);
+
+		const s2Warm = applyRichTextOperation(s1, delBcde);
+		const s2Cold = Object.freeze({ ...s2Warm });
+		expect(getRichTextVisibleText(s2Warm)).toBe("aXf");
+		expect(getRichTextVisibleLength(s2Warm)).toBe(3);
+		for (let i = 0; i < 3; i += 1) {
+			expect(getItemIdAtVisibleOffset(s2Warm, i)).toEqual(getItemIdAtVisibleOffset(s2Cold, i));
+		}
+		expect(getItemIdAtVisibleOffset(s2Warm, 0)).toEqual(["", 0]);
+		expect(getItemIdAtVisibleOffset(s2Warm, 1)).toEqual([AUTHOR_A, 0]);
+		expect(getItemIdAtVisibleOffset(s2Warm, 2)).toEqual(["", 5]);
+
+		// Subsequent edit on warm `s2Warm` must target the exact same characters as cold `s2Cold`.
+		const followWarm = buildDeleteOp(s2Warm, AUTHOR_A, 1, 1, 2);
+		const followCold = buildDeleteOp(s2Cold, AUTHOR_A, 1, 1, 2);
+		expect(followWarm).toEqual(followCold);
+		expect(getRichTextVisibleText(applyRichTextOperation(s2Warm, followWarm))).toBe("af");
+
+		// Codex Pass-1 P2: builders reject fractional / NaN / Infinity offsets and invalid expand BEFORE marking proved!
+		expect(() => buildInsertOp(s0, AUTHOR_A, 0, 1.5, "z")).toThrow(TypeError);
+		expect(() => buildInsertOp(s0, AUTHOR_A, 0, Number.NaN, "z")).toThrow(TypeError);
+		expect(() => buildInsertOp(s0, AUTHOR_A, 0, Number.POSITIVE_INFINITY, "z")).toThrow(TypeError);
+		expect(() => buildCompactInsertOp(s0, AUTHOR_A, 0, 1.5, "z")).toThrow(TypeError);
+		expect(() => buildDeleteOp(s0, AUTHOR_A, 0, 0.5, 2)).toThrow(TypeError);
+		expect(() => buildDeleteOp(s0, AUTHOR_A, 0, 0, 2.5)).toThrow(TypeError);
+		expect(() => buildAddMarkOp(s0, AUTHOR_A, 0, 0.5, 3, "bold")).toThrow(TypeError);
+		expect(() => buildAddMarkOp(s0, AUTHOR_A, 0, 0, 3, "bold", undefined, "bogus" as never)).toThrow(TypeError);
+		expect(() => buildRemoveMarkOp(s0, AUTHOR_A, 0, 0, 3.5, "bold")).toThrow(TypeError);
+		expect(() => buildReplaceRangeOp(s0, AUTHOR_A, 0, 1.25, 3, "y")).toThrow(TypeError);
 	});
 });

@@ -27,6 +27,14 @@ import {
 } from "./types.js";
 
 const MARK_TYPE_SET: ReadonlySet<string> = new Set(RICHTEXT_MARK_TYPES);
+const EXPAND_POLICY_SET: ReadonlySet<string> = new Set(["after", "before", "both", "none"]);
+
+function assertSafeIntegerOffset(value: number, label: string): number {
+	if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+		throw new TypeError(`invalid rich-text ${label}`);
+	}
+	return Object.is(value, -0) ? 0 : value;
+}
 
 /** Derived in-memory runtime index + YATA cursor cache held weakly beside a frozen `RichTextState`. Never authority. */
 interface RichTextRuntimeIndex {
@@ -861,7 +869,8 @@ export function getAlignedInsertContextAtOffset(
 			originRight: Object.freeze([firstRun.id[0], firstRun.id[1]] as const),
 		};
 	}
-	let clamped = offset <= 0 ? 0 : offset >= visLen ? visLen : offset;
+	const safeOffset = assertSafeIntegerOffset(offset, "insert offset");
+	let clamped = safeOffset <= 0 ? 0 : safeOffset >= visLen ? visLen : safeOffset;
 	if (clamped === 0) {
 		const firstRun = runs[0]!;
 		return {
@@ -1288,6 +1297,7 @@ function integrateInsertIntoRuns(
 	// Resolve and split at `originRight` (so `runs[rightIdx]` starts exactly at `originRight`).
 	let rightIdx = runs.length;
 	let didSplitRight = false;
+	let splitRightBeforeLeft = false;
 	if (originRight !== null && preRightIdx >= 0) {
 		let foundRight: number;
 		if (!didSplitLeft) {
@@ -1306,6 +1316,7 @@ function integrateInsertIntoRuns(
 			const offsetInRight = originRight[1] - rightRun.id[1];
 			if (offsetInRight > 0) {
 				splitRunInPlace(runs, foundRight, offsetInRight);
+				if (foundRight <= leftIdx) splitRightBeforeLeft = true;
 				rightIdx = foundRight + 1;
 				didSplitRight = true;
 			} else {
@@ -1431,7 +1442,9 @@ function integrateInsertIntoRuns(
 	return {
 		changed: true,
 		kind: "rebuild",
-		dirtyFrom: Math.max(0, leftIdx >= 0 ? leftIdx : Math.min(dest, survivingIdx)),
+		dirtyFrom: splitRightBeforeLeft
+			? 0
+			: Math.max(0, leftIdx >= 0 ? Math.min(leftIdx, dest, survivingIdx) : Math.min(dest, survivingIdx)),
 		touchedIdx: Math.min(survivingIdx, runs.length - 1),
 	};
 }
@@ -1614,6 +1627,7 @@ function integrateDeleteIntoRuns(
 					continue;
 				}
 				if (startSeq > runStart) {
+					if (i < minDirty) minDirty = i;
 					splitRunInPlace(runs, i, startSeq - runStart);
 					i += 1;
 					continue;
@@ -4105,8 +4119,9 @@ export function buildInsertOp(
 ): RichTextInsertOperation {
 	assertValidAuthor(author, false, false);
 	const safeSeq = normalizeNonNegSeq(seq);
+	const safeOffset = assertSafeIntegerOffset(offset, "insert offset");
 	assertValidUnicodeString(text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
-	const { clamped, originLeft, originRight } = getAlignedInsertContextAtOffset(state, offset);
+	const { clamped, originLeft, originRight } = getAlignedInsertContextAtOffset(state, safeOffset);
 	const lamport = state.maxLamport + 1;
 	return markProvedRichTextOp(
 		Object.freeze({
@@ -4131,8 +4146,10 @@ export function buildDeleteOp(
 ): RichTextDeleteOperation {
 	assertValidAuthor(author, false, false);
 	const safeSeq = normalizeNonNegSeq(seq);
-	const from = alignVisibleOffset(state, start);
-	const to = end <= start ? from : alignVisibleRangeEnd(state, from, end);
+	const safeStart = assertSafeIntegerOffset(start, "delete start");
+	const safeEnd = assertSafeIntegerOffset(end, "delete end");
+	const from = alignVisibleOffset(state, safeStart);
+	const to = safeEnd <= safeStart ? from : alignVisibleRangeEnd(state, from, safeEnd);
 	const targets = getDeleteTargetsForRange(state, from, to);
 	const lamport = state.maxLamport + 1;
 	return markProvedRichTextOp(
@@ -4159,9 +4176,14 @@ export function buildAddMarkOp(
 ): RichTextAddMarkOperation {
 	assertValidAuthor(author, false, false);
 	const safeSeq = normalizeNonNegSeq(seq);
+	const safeStart = assertSafeIntegerOffset(start, "addMark start");
+	const safeEnd = assertSafeIntegerOffset(end, "addMark end");
 	if (!MARK_TYPE_SET.has(markType)) throw new TypeError(`unsupported markType: ${String(markType)}`);
-	const from = alignVisibleOffset(state, start);
-	const to = end <= start ? from : alignVisibleRangeEnd(state, from, end);
+	if (expand !== undefined && (typeof expand !== "string" || !EXPAND_POLICY_SET.has(expand))) {
+		throw new TypeError("invalid Peritext expand policy");
+	}
+	const from = alignVisibleOffset(state, safeStart);
+	const to = safeEnd <= safeStart ? from : alignVisibleRangeEnd(state, from, safeEnd);
 	const effectiveExpand = expand ?? PERITEXT_DEFAULT_EXPAND[markType];
 	const anchors = getPeritextAnchorsForRange(state, from, to, effectiveExpand);
 	const coveredTargets = from < to ? getDeleteTargetsForRange(state, from, to) : undefined;
@@ -4195,10 +4217,12 @@ export function buildRemoveMarkOp(
 ): RichTextRemoveMarkOperation {
 	assertValidAuthor(author, false, false);
 	const safeSeq = normalizeNonNegSeq(seq);
+	const safeStart = assertSafeIntegerOffset(start, "removeMark start");
+	const safeEnd = assertSafeIntegerOffset(end, "removeMark end");
 	if (!MARK_TYPE_SET.has(markType)) throw new TypeError(`unsupported markType: ${String(markType)}`);
 	const visLen = getRichTextVisibleLength(state);
-	const from = alignVisibleOffset(state, start);
-	const to = end <= start ? from : alignVisibleRangeEnd(state, from, end);
+	const from = alignVisibleOffset(state, safeStart);
+	const to = safeEnd <= safeStart ? from : alignVisibleRangeEnd(state, from, safeEnd);
 	const anchors = getPeritextAnchorsForRange(state, from, to, "none");
 	// When removing a mark all the way to the document start or end, anchor on the document boundary
 	// so older `expand: "before" | "after" | "both"` marks do not leak formatting past the removed boundary.
@@ -4241,9 +4265,11 @@ export function buildReplaceRangeOp(
 ): RichTextReplaceRangeOperation {
 	assertValidAuthor(author, false, false);
 	const safeSeq = normalizeNonNegSeq(seq);
+	const safeStart = assertSafeIntegerOffset(start, "replaceRange start");
+	const safeEnd = assertSafeIntegerOffset(end, "replaceRange end");
 	assertValidUnicodeString(insertText, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength);
-	const from = alignVisibleOffset(state, start);
-	const to = end <= start ? from : alignVisibleRangeEnd(state, from, end);
+	const from = alignVisibleOffset(state, safeStart);
+	const to = safeEnd <= safeStart ? from : alignVisibleRangeEnd(state, from, safeEnd);
 	const deleteTargets = getDeleteTargetsForRange(state, from, to);
 	const lamport = state.maxLamport + 1;
 	let insertSpec:
