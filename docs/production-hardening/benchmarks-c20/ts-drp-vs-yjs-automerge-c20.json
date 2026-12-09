@@ -1,0 +1,1944 @@
+{
+  "metadata": {
+    "track": "Track 12e — Wave 1 + Wave 2 (cand/int7-c20) Apples-to-Apples vs Yjs@13.6.33 & Automerge@3.5.0",
+    "measuredAtUtc": "2026-12-08T18:46:00Z",
+    "tsDrpCommitSha": "da7f761ef374c5025cbe50e84eb940039f7b1eb4",
+    "tsDrpBranchRef": "codex/phase3a1b-p6-golden-path (cand/int7-c20 785629b7d)",
+    "baselineCommitSha": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+    "host": {
+      "boxId": "bx_33jetwpv",
+      "os": "Ubuntu 24.04.4 LTS (Linux 6.8.0-117-generic x86_64)",
+      "cpu": "AMD EPYC (8 vCPU x86_64)",
+      "ram": "15.62 GiB",
+      "node": "v22.23.4",
+      "pnpm": "12.26.0 / 10.24.0",
+      "playwright": "1.65.2",
+      "chromium": "159.0.8154.6",
+      "firefox": "159.0"
+    },
+    "npmVersions": {
+      "yjs": "13.6.33",
+      "y-protocols": "1.0.7",
+      "lib0": "0.2.120",
+      "@automerge/automerge": "3.5.0",
+      "better-sqlite3": "13.2.0"
+    },
+    "repoModified": false,
+    "tmpDirCleaned": true,
+    "hostCpuSteal": {
+      "mainSuiteActiveWindow": {
+        "samples": 1080,
+        "meanStealPct": 0.0227,
+        "maxStealPct": 3.1,
+        "meanIowaitPct": 0.0417,
+        "maxIowaitPct": 5.5,
+        "void": false,
+        "note": "Active execution window 13:28:12-13:46:12 UTC before [LEG-B-DONE] (excluding idle y-protocols keepalive tail)."
+      },
+      "w1aGridV3AndChatV6CleanMicroLeg": {
+        "samples": 4,
+        "meanStealPct": 0.0925,
+        "p95StealPct": 0.25,
+        "maxStealPct": 0.25,
+        "meanIowaitPct": 0,
+        "maxIowaitPct": 0,
+        "void": false
+      },
+      "tsDrpNativeReferenceLegA2": {
+        "samples": 24,
+        "meanStealPct": 0.0054,
+        "p95StealPct": 0,
+        "maxStealPct": 0.13,
+        "meanIowaitPct": 0.9242,
+        "maxIowaitPct": 3.52,
+        "void": false
+      },
+      "tsDrpPhase7a1MReference": {
+        "samples": 171,
+        "meanStealPct": 0.0143,
+        "p95StealPct": 0.13,
+        "maxStealPct": 0.25,
+        "meanIowaitPct": 1.3693,
+        "maxIowaitPct": 3.69,
+        "void": false
+      }
+    }
+  },
+  "workload1_singleOpHotPath": {
+    "tier1A_rawUnsignedInMemory": {
+      "grid24x24_1000ops": {
+        "yjsGcFalse": {
+          "local": {
+            "n": 1000,
+            "meanUs": 19.01,
+            "p50Us": 14.55,
+            "p95Us": 23.64,
+            "p99Us": 40.32,
+            "maxUs": 1954.13
+          },
+          "remoteApply": {
+            "n": 1000,
+            "meanUs": 14.97,
+            "p50Us": 13.5,
+            "p95Us": 23.85,
+            "p99Us": 42.85,
+            "maxUs": 107.17
+          },
+          "wireDeltaP50Bytes": 64,
+          "finalSnapBytes": 86747
+        },
+        "yjsGcTrue": {
+          "local": {
+            "n": 1000,
+            "meanUs": 16.97,
+            "p50Us": 15.16,
+            "p95Us": 28.63,
+            "p99Us": 54.86,
+            "maxUs": 125.02
+          },
+          "remoteApply": {
+            "n": 1000,
+            "meanUs": 18.7,
+            "p50Us": 13.77,
+            "p95Us": 26.37,
+            "p99Us": 54.83,
+            "maxUs": 1556.76
+          },
+          "wireDeltaP50Bytes": 64,
+          "finalSnapBytes": 42659
+        },
+        "tsDrpZoneV2": {
+          "local": {
+            "n": 1000,
+            "meanUs": 113.37,
+            "p50Us": 100.67,
+            "p95Us": 141.07,
+            "p99Us": 622.63,
+            "maxUs": 867.98
+          },
+          "remoteApply": {
+            "n": 1000,
+            "meanUs": 109.84,
+            "p50Us": 99.93,
+            "p95Us": 143.87,
+            "p99Us": 225.91,
+            "maxUs": 1548.72
+          },
+          "wireDeltaP50Bytes": 61,
+          "finalSnapBytes": 23758,
+          "genuineMutations": "1200/1200"
+        },
+        "tsDrpZoneV3Chunked": {
+          "local": {
+            "n": 1000,
+            "meanUs": 18.98,
+            "p50Us": 16.54,
+            "p95Us": 26.37,
+            "p99Us": 44.04,
+            "maxUs": 1546.81
+          },
+          "remoteApply": {
+            "n": 1000,
+            "meanUs": 20.59,
+            "p50Us": 16.49,
+            "p95Us": 27.89,
+            "p99Us": 44.19,
+            "maxUs": 2962.49
+          },
+          "wireDeltaP50Bytes": 61,
+          "finalSnapBytes": 23878,
+          "genuineMutations": "1118/1200"
+        },
+        "automerge": {
+          "local": {
+            "n": 1000,
+            "meanUs": 942.61,
+            "p50Us": 925.2,
+            "p95Us": 1084.28,
+            "p99Us": 1359.75,
+            "maxUs": 1786.62
+          },
+          "remoteApply": {
+            "n": 1000,
+            "meanUs": 1155.62,
+            "p50Us": 1097.17,
+            "p95Us": 1483.71,
+            "p99Us": 2678.93,
+            "maxUs": 3645.24
+          },
+          "wireDeltaP50Bytes": 206,
+          "finalSnapBytes": 39282
+        }
+      },
+      "chat32KiB_1000ops": {
+        "yjsGcTrue": {
+          "local": {
+            "n": 1000,
+            "meanUs": 24.96,
+            "p50Us": 19.93,
+            "p95Us": 40.56,
+            "p99Us": 98.81,
+            "maxUs": 795.78
+          },
+          "remoteApply": {
+            "n": 1000,
+            "meanUs": 18.08,
+            "p50Us": 15.18,
+            "p95Us": 28.35,
+            "p99Us": 48.24,
+            "maxUs": 793.96
+          },
+          "wireDeltaP50Bytes": 99,
+          "finalSnapBytes": 19920
+        },
+        "yjsGcFalse": {
+          "local": {
+            "n": 1000,
+            "meanUs": 18.17,
+            "p50Us": 16.31,
+            "p95Us": 26.16,
+            "p99Us": 51.61,
+            "maxUs": 231.59
+          },
+          "remoteApply": {
+            "n": 1000,
+            "meanUs": 15.95,
+            "p50Us": 11.81,
+            "p95Us": 17.2,
+            "p99Us": 48.16,
+            "maxUs": 1421.49
+          },
+          "wireDeltaP50Bytes": 99,
+          "finalSnapBytes": 89067
+        },
+        "tsDrpChatV6FoldLight": {
+          "local": {
+            "n": 200,
+            "meanUs": 172,
+            "p50Us": 157.73,
+            "p95Us": 266.07,
+            "p99Us": 391.8,
+            "maxUs": 2079
+          },
+          "remoteApply": {
+            "n": 200,
+            "meanUs": 210.73,
+            "p50Us": 156.44,
+            "p95Us": 245.65,
+            "p99Us": 482.65,
+            "maxUs": 10426.28
+          },
+          "wireDeltaP50Bytes": 108,
+          "finalSnapBytes": 12244,
+          "activeMessages": 196
+        },
+        "tsDrpChatV6FoldHeavyReclaim": {
+          "local": {
+            "n": 1000,
+            "meanUs": 123.85,
+            "p50Us": 99,
+            "p95Us": 176.13,
+            "p99Us": 278.7,
+            "maxUs": 7152.46
+          },
+          "remoteApply": {
+            "n": 1000,
+            "meanUs": 125.39,
+            "p50Us": 96.39,
+            "p95Us": 167.61,
+            "p99Us": 464.01,
+            "maxUs": 5553.14
+          },
+          "wireDeltaP50Bytes": 109,
+          "finalSnapBytes": 12305,
+          "activeMessages": 195
+        },
+        "automerge": {
+          "local": {
+            "n": 1000,
+            "meanUs": 608,
+            "p50Us": 577.77,
+            "p95Us": 687.68,
+            "p99Us": 966.2,
+            "maxUs": 3842.75
+          },
+          "remoteApply": {
+            "n": 1000,
+            "meanUs": 728.97,
+            "p50Us": 714.74,
+            "p95Us": 857.09,
+            "p99Us": 995.8,
+            "maxUs": 3101.01
+          },
+          "wireDeltaP50Bytes": 257,
+          "finalSnapBytes": 36432
+        }
+      }
+    },
+    "tier1B_productionCrashSafeAndSigned": {
+      "sqlitePragmas": "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000;",
+      "crypto": "node:crypto native OpenSSL Ed25519",
+      "primitives": {
+        "sign": {
+          "n": 1000,
+          "meanUs": 42.17,
+          "p50Us": 40.72,
+          "p95Us": 50.22,
+          "p99Us": 55.31,
+          "maxUs": 123.27
+        },
+        "verify": {
+          "n": 1000,
+          "meanUs": 129.02,
+          "p50Us": 125.82,
+          "p95Us": 143.01,
+          "p99Us": 152.08,
+          "maxUs": 223.57
+        }
+      },
+      "yjsAndAutomergeMeasuredGrid": {
+        "yjsStrict": {
+          "localSubmitToSend": {
+            "n": 80,
+            "meanMs": 2.418,
+            "p50Ms": 2.281,
+            "p95Ms": 3.178,
+            "p99Ms": 5.592,
+            "maxMs": 5.592
+          },
+          "remoteVerifyApplyPersist": {
+            "n": 80,
+            "meanMs": 2.493,
+            "p50Ms": 2.325,
+            "p95Ms": 3.327,
+            "p99Ms": 4.285,
+            "maxMs": 4.285
+          }
+        },
+        "yjsWriteBehindK16": {
+          "localSubmitToSend": {
+            "n": 80,
+            "meanMs": 0.115,
+            "p50Ms": 0.114,
+            "p95Ms": 0.204,
+            "p99Ms": 0.356,
+            "maxMs": 0.356
+          },
+          "remoteVerifyApplyPersist": {
+            "n": 80,
+            "meanMs": 0.259,
+            "p50Ms": 0.282,
+            "p95Ms": 0.395,
+            "p99Ms": 0.456,
+            "maxMs": 0.456
+          },
+          "localBatchFlush": {
+            "n": 5,
+            "meanMs": 2.489,
+            "p50Ms": 2.425,
+            "p95Ms": 2.884,
+            "p99Ms": 2.884,
+            "maxMs": 2.884
+          },
+          "remoteBatchFlush": {
+            "n": 5,
+            "meanMs": 2.324,
+            "p50Ms": 2.307,
+            "p95Ms": 2.793,
+            "p99Ms": 2.793,
+            "maxMs": 2.793
+          }
+        },
+        "automergeStrict": {
+          "localSubmitToSend": {
+            "n": 80,
+            "meanMs": 3.723,
+            "p50Ms": 3.897,
+            "p95Ms": 4.726,
+            "p99Ms": 5.136,
+            "maxMs": 5.136
+          },
+          "remoteVerifyApplyPersist": {
+            "n": 80,
+            "meanMs": 3.971,
+            "p50Ms": 4.088,
+            "p95Ms": 5.326,
+            "p99Ms": 6.477,
+            "maxMs": 6.477
+          }
+        },
+        "automergeWriteBehindK16": {
+          "localSubmitToSend": {
+            "n": 80,
+            "meanMs": 0.965,
+            "p50Ms": 0.904,
+            "p95Ms": 1.061,
+            "p99Ms": 3.04,
+            "maxMs": 3.04
+          },
+          "remoteVerifyApplyPersist": {
+            "n": 80,
+            "meanMs": 1.074,
+            "p50Ms": 1.076,
+            "p95Ms": 1.226,
+            "p99Ms": 1.407,
+            "maxMs": 1.407
+          },
+          "localBatchFlush": {
+            "n": 5,
+            "meanMs": 3.236,
+            "p50Ms": 3.23,
+            "p95Ms": 3.62,
+            "p99Ms": 3.62,
+            "maxMs": 3.62
+          },
+          "remoteBatchFlush": {
+            "n": 5,
+            "meanMs": 2.551,
+            "p50Ms": 2.565,
+            "p95Ms": 3.071,
+            "p99Ms": 3.071,
+            "maxMs": 3.071
+          }
+        }
+      },
+      "yjsAndAutomergeMeasuredChat": {
+        "yjsStrict": {
+          "localSubmitToSend": {
+            "n": 80,
+            "meanMs": 2.426,
+            "p50Ms": 2.405,
+            "p95Ms": 2.938,
+            "p99Ms": 3.389,
+            "maxMs": 3.389
+          },
+          "remoteVerifyApplyPersist": {
+            "n": 80,
+            "meanMs": 2.562,
+            "p50Ms": 2.577,
+            "p95Ms": 3.153,
+            "p99Ms": 4.129,
+            "maxMs": 4.129
+          }
+        },
+        "yjsWriteBehindK16": {
+          "localSubmitToSend": {
+            "n": 80,
+            "meanMs": 0.136,
+            "p50Ms": 0.122,
+            "p95Ms": 0.21,
+            "p99Ms": 0.407,
+            "maxMs": 0.407
+          },
+          "remoteVerifyApplyPersist": {
+            "n": 80,
+            "meanMs": 0.313,
+            "p50Ms": 0.29,
+            "p95Ms": 0.383,
+            "p99Ms": 0.463,
+            "maxMs": 0.463
+          },
+          "localBatchFlush": {
+            "n": 5,
+            "meanMs": 3.035,
+            "p50Ms": 2.665,
+            "p95Ms": 5.316,
+            "p99Ms": 5.316,
+            "maxMs": 5.316
+          },
+          "remoteBatchFlush": {
+            "n": 5,
+            "meanMs": 2.414,
+            "p50Ms": 2.361,
+            "p95Ms": 2.955,
+            "p99Ms": 2.955,
+            "maxMs": 2.955
+          }
+        },
+        "automergeStrict": {
+          "localSubmitToSend": {
+            "n": 80,
+            "meanMs": 3.353,
+            "p50Ms": 3.279,
+            "p95Ms": 4.065,
+            "p99Ms": 6.036,
+            "maxMs": 6.036
+          },
+          "remoteVerifyApplyPersist": {
+            "n": 80,
+            "meanMs": 3.514,
+            "p50Ms": 3.457,
+            "p95Ms": 3.913,
+            "p99Ms": 6.701,
+            "maxMs": 6.701
+          }
+        },
+        "automergeWriteBehindK16": {
+          "localSubmitToSend": {
+            "n": 80,
+            "meanMs": 0.554,
+            "p50Ms": 0.519,
+            "p95Ms": 0.761,
+            "p99Ms": 1.24,
+            "maxMs": 1.24
+          },
+          "remoteVerifyApplyPersist": {
+            "n": 80,
+            "meanMs": 0.627,
+            "p50Ms": 0.608,
+            "p95Ms": 0.882,
+            "p99Ms": 0.93,
+            "maxMs": 0.93
+          },
+          "localBatchFlush": {
+            "n": 5,
+            "meanMs": 2.119,
+            "p50Ms": 2.165,
+            "p95Ms": 2.364,
+            "p99Ms": 2.364,
+            "maxMs": 2.364
+          },
+          "remoteBatchFlush": {
+            "n": 5,
+            "meanMs": 1.82,
+            "p50Ms": 1.905,
+            "p95Ms": 2.199,
+            "p99Ms": 2.199,
+            "maxMs": 2.199
+          }
+        }
+      },
+      "tsDrpFullProtocolV3_c20_sameBox": {
+        "strictLegacyWriter30": {
+          "role": "writer",
+          "mode": "strictLegacy(room-database, no-seq-blocks)",
+          "moves": 30,
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 21.311,
+            "p50": 21.071,
+            "p95": 27.604,
+            "p99": 29.108,
+            "min": 17.128,
+            "max": 29.108
+          },
+          "issueMs": {
+            "n": 30,
+            "mean": 24.501,
+            "p50": 24.316,
+            "p95": 30.82,
+            "p99": 33.51,
+            "min": 20.064,
+            "max": 33.51
+          },
+          "preSendSqliteCommits": {
+            "n": 30,
+            "mean": 8,
+            "p50": 8,
+            "p95": 8,
+            "p99": 8,
+            "min": 8,
+            "max": 8,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          },
+          "totalMoveCommits": {
+            "n": 30,
+            "mean": 11,
+            "p50": 11,
+            "p95": 11,
+            "p99": 11,
+            "min": 11,
+            "max": 11,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          },
+          "totalMoveBeginImmediate": {
+            "n": 30,
+            "mean": 5,
+            "p50": 5,
+            "p95": 5,
+            "p99": 5,
+            "min": 5,
+            "max": 5,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          }
+        },
+        "strictLegacyCreator30": {
+          "role": "creator",
+          "mode": "strictLegacy(room-database, no-seq-blocks)",
+          "moves": 30,
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 40.676,
+            "p50": 40.492,
+            "p95": 45.697,
+            "p99": 52.396,
+            "min": 33.78,
+            "max": 52.396
+          },
+          "issueMs": {
+            "n": 30,
+            "mean": 43.782,
+            "p50": 43.519,
+            "p95": 47.89,
+            "p99": 55.357,
+            "min": 36.431,
+            "max": 55.357
+          },
+          "preSendSqliteCommits": {
+            "n": 30,
+            "mean": 26,
+            "p50": 26,
+            "p95": 26,
+            "p99": 26,
+            "min": 26,
+            "max": 26,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          },
+          "totalMoveCommits": {
+            "n": 30,
+            "mean": 29,
+            "p50": 29,
+            "p95": 29,
+            "p99": 29,
+            "min": 29,
+            "max": 29,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          },
+          "totalMoveBeginImmediate": {
+            "n": 30,
+            "mean": 6,
+            "p50": 6,
+            "p95": 6,
+            "p99": 6,
+            "min": 6,
+            "max": 6,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          }
+        },
+        "strictSingleCommitWriter30": {
+          "role": "writer",
+          "mode": "strictSingleCommit(room-database, authorSequenceBlocks:1)",
+          "moves": 30,
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 10.885,
+            "p50": 10.422,
+            "p95": 14.586,
+            "p99": 14.818,
+            "min": 8.627,
+            "max": 14.818
+          },
+          "issueMs": {
+            "n": 30,
+            "mean": 11.109,
+            "p50": 10.616,
+            "p95": 14.805,
+            "p99": 15.041,
+            "min": 8.823,
+            "max": 15.041
+          },
+          "preSendSqliteCommits": {
+            "n": 30,
+            "mean": 4,
+            "p50": 4,
+            "p95": 4,
+            "p99": 4,
+            "min": 4,
+            "max": 4,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          },
+          "totalMoveCommits": {
+            "n": 30,
+            "mean": 5,
+            "p50": 5,
+            "p95": 5,
+            "p99": 5,
+            "min": 5,
+            "max": 5,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          },
+          "totalMoveBeginImmediate": {
+            "n": 30,
+            "mean": 1,
+            "p50": 1,
+            "p95": 1,
+            "p99": 1,
+            "min": 1,
+            "max": 1,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          }
+        },
+        "strictSingleCommitCreator30": {
+          "role": "creator",
+          "mode": "strictSingleCommit(room-database, authorSequenceBlocks:1)",
+          "moves": 30,
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 31.615,
+            "p50": 30.401,
+            "p95": 38.743,
+            "p99": 39.265,
+            "min": 26.672,
+            "max": 39.265
+          },
+          "issueMs": {
+            "n": 30,
+            "mean": 31.834,
+            "p50": 30.656,
+            "p95": 39.04,
+            "p99": 39.591,
+            "min": 26.883,
+            "max": 39.591
+          },
+          "preSendSqliteCommits": {
+            "n": 30,
+            "mean": 20,
+            "p50": 20,
+            "p95": 20,
+            "p99": 20,
+            "min": 20,
+            "max": 20,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          },
+          "totalMoveCommits": {
+            "n": 30,
+            "mean": 21,
+            "p50": 21,
+            "p95": 21,
+            "p99": 21,
+            "min": 21,
+            "max": 21,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          },
+          "totalMoveBeginImmediate": {
+            "n": 30,
+            "mean": 3,
+            "p50": 3,
+            "p95": 3,
+            "p99": 3,
+            "min": 3,
+            "max": 3,
+            "zeroCommitMoves": 0,
+            "totalMoves": 30
+          }
+        },
+        "writeBehindWriterBurst30": {
+          "role": "writer",
+          "mode": "writeBehind(room-database, authorSequenceBlocks:1, burst)",
+          "moves": 30,
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 3.18,
+            "p50": 1.966,
+            "p95": 10.669,
+            "p99": 13.009,
+            "min": 1.718,
+            "max": 13.009
+          },
+          "issueMs": {
+            "n": 30,
+            "mean": 3.261,
+            "p50": 2.029,
+            "p95": 10.753,
+            "p99": 13.093,
+            "min": 1.763,
+            "max": 13.093
+          },
+          "preSendSqliteCommits": {
+            "n": 30,
+            "mean": 0.167,
+            "p50": 0,
+            "p95": 1,
+            "p99": 2,
+            "min": 0,
+            "max": 2,
+            "zeroCommitMoves": 26,
+            "totalMoves": 30
+          },
+          "totalMoveCommits": {
+            "n": 30,
+            "mean": 0.167,
+            "p50": 0,
+            "p95": 1,
+            "p99": 2,
+            "min": 0,
+            "max": 2,
+            "zeroCommitMoves": 26,
+            "totalMoves": 30
+          },
+          "totalMoveBeginImmediate": {
+            "n": 30,
+            "mean": 0.167,
+            "p50": 0,
+            "p95": 1,
+            "p99": 2,
+            "min": 0,
+            "max": 2,
+            "zeroCommitMoves": 26,
+            "totalMoves": 30
+          }
+        },
+        "writeBehindCreatorBurst30": {
+          "role": "creator",
+          "mode": "writeBehind(room-database, authorSequenceBlocks:1, burst)",
+          "moves": 30,
+          "submitToSendMs": {
+            "n": 30,
+            "mean": 3.456,
+            "p50": 2.046,
+            "p95": 10.023,
+            "p99": 12.282,
+            "min": 1.751,
+            "max": 12.282
+          },
+          "issueMs": {
+            "n": 30,
+            "mean": 3.508,
+            "p50": 2.114,
+            "p95": 10.115,
+            "p99": 12.344,
+            "min": 1.788,
+            "max": 12.344
+          },
+          "preSendSqliteCommits": {
+            "n": 30,
+            "mean": 0.333,
+            "p50": 0,
+            "p95": 2,
+            "p99": 3,
+            "min": 0,
+            "max": 3,
+            "zeroCommitMoves": 25,
+            "totalMoves": 30
+          },
+          "totalMoveCommits": {
+            "n": 30,
+            "mean": 0.333,
+            "p50": 0,
+            "p95": 2,
+            "p99": 3,
+            "min": 0,
+            "max": 3,
+            "zeroCommitMoves": 25,
+            "totalMoves": 30
+          },
+          "totalMoveBeginImmediate": {
+            "n": 30,
+            "mean": 0.167,
+            "p50": 0,
+            "p95": 1,
+            "p99": 2,
+            "min": 0,
+            "max": 2,
+            "zeroCommitMoves": 26,
+            "totalMoves": 30
+          }
+        },
+        "writeBehindWriterPaced60Hz48": {
+          "role": "writer",
+          "mode": "writeBehind(room-database, authorSequenceBlocks:1, paced@60Hz)",
+          "moves": 48,
+          "submitToSendMs": {
+            "n": 48,
+            "mean": 3.897,
+            "p50": 3.9,
+            "p95": 4.677,
+            "p99": 8.45,
+            "min": 1.936,
+            "max": 8.45
+          },
+          "issueMs": {
+            "n": 48,
+            "mean": 3.996,
+            "p50": 3.979,
+            "p95": 4.778,
+            "p99": 8.56,
+            "min": 1.999,
+            "max": 8.56
+          },
+          "preSendSqliteCommits": {
+            "n": 48,
+            "mean": 0.042,
+            "p50": 0,
+            "p95": 0,
+            "p99": 2,
+            "min": 0,
+            "max": 2,
+            "zeroCommitMoves": 47,
+            "totalMoves": 48
+          },
+          "totalMoveCommits": {
+            "n": 48,
+            "mean": 0.042,
+            "p50": 0,
+            "p95": 0,
+            "p99": 2,
+            "min": 0,
+            "max": 2,
+            "zeroCommitMoves": 47,
+            "totalMoves": 48
+          },
+          "totalMoveBeginImmediate": {
+            "n": 48,
+            "mean": 0.042,
+            "p50": 0,
+            "p95": 0,
+            "p99": 2,
+            "min": 0,
+            "max": 2,
+            "zeroCommitMoves": 47,
+            "totalMoves": 48
+          }
+        },
+        "writeBehindCreatorPaced60Hz48": {
+          "role": "creator",
+          "mode": "writeBehind(room-database, authorSequenceBlocks:1, paced@60Hz)",
+          "moves": 48,
+          "submitToSendMs": {
+            "n": 48,
+            "mean": 4.432,
+            "p50": 4.555,
+            "p95": 5.596,
+            "p99": 9.329,
+            "min": 2.326,
+            "max": 9.329
+          },
+          "issueMs": {
+            "n": 48,
+            "mean": 4.534,
+            "p50": 4.679,
+            "p95": 5.715,
+            "p99": 9.424,
+            "min": 2.385,
+            "max": 9.424
+          },
+          "preSendSqliteCommits": {
+            "n": 48,
+            "mean": 0.604,
+            "p50": 1,
+            "p95": 1,
+            "p99": 3,
+            "min": 0,
+            "max": 3,
+            "zeroCommitMoves": 21,
+            "totalMoves": 48
+          },
+          "totalMoveCommits": {
+            "n": 48,
+            "mean": 0.604,
+            "p50": 1,
+            "p95": 1,
+            "p99": 3,
+            "min": 0,
+            "max": 3,
+            "zeroCommitMoves": 21,
+            "totalMoves": 48
+          },
+          "totalMoveBeginImmediate": {
+            "n": 48,
+            "mean": 0.042,
+            "p50": 0,
+            "p95": 0,
+            "p99": 2,
+            "min": 0,
+            "max": 2,
+            "zeroCommitMoves": 47,
+            "totalMoves": 48
+          }
+        }
+      }
+    }
+  },
+  "workload2_ephemeral128HzMovement": {
+    "measured1280PosesAnd10kGrowth": {
+      "tsDrpEphemeralV3Binary32B": {
+        "wireVersion": 3,
+        "mode": "binary-32B",
+        "e2eCpu": {
+          "n": 1280,
+          "meanUs": 12.92,
+          "p50Us": 8.84,
+          "p95Us": 18.45,
+          "p99Us": 58.86,
+          "maxUs": 1815.46
+        },
+        "wireBytesP50": 125,
+        "delivered": 1280,
+        "docGrowthAt1280Bytes": 0,
+        "docGrowthAt10000Bytes": 0
+      },
+      "tsDrpEphemeralV4CompactBinary32B": {
+        "wireVersion": 4,
+        "mode": "binary-32B",
+        "e2eCpu": {
+          "n": 1280,
+          "meanUs": 10.59,
+          "p50Us": 9.33,
+          "p95Us": 16.27,
+          "p99Us": 40.84,
+          "maxUs": 246.85
+        },
+        "wireBytesP50": 74,
+        "delivered": 1280,
+        "docGrowthAt1280Bytes": 0,
+        "docGrowthAt10000Bytes": 0
+      },
+      "tsDrpEphemeralV3CanonicalObj": {
+        "wireVersion": 3,
+        "mode": "canonical-obj",
+        "e2eCpu": {
+          "n": 1280,
+          "meanUs": 20.75,
+          "p50Us": 17.17,
+          "p95Us": 29.87,
+          "p99Us": 63.68,
+          "maxUs": 3922.39
+        },
+        "wireBytesP50": 146,
+        "delivered": 1280,
+        "docGrowthAt1280Bytes": 0,
+        "docGrowthAt10000Bytes": 0
+      },
+      "tsDrpEphemeralV4CompactCanonicalObj": {
+        "wireVersion": 4,
+        "mode": "canonical-obj",
+        "e2eCpu": {
+          "n": 1280,
+          "meanUs": 12.88,
+          "p50Us": 11.07,
+          "p95Us": 19.6,
+          "p99Us": 41.47,
+          "maxUs": 235.61
+        },
+        "wireBytesP50": 95,
+        "delivered": 1280,
+        "docGrowthAt1280Bytes": 0,
+        "docGrowthAt10000Bytes": 0
+      },
+      "yjsAwareness": {
+        "e2eCpu": {
+          "n": 1280,
+          "meanUs": 11.32,
+          "p50Us": 9,
+          "p95Us": 13.84,
+          "p99Us": 34.78,
+          "maxUs": 1261.94
+        },
+        "wireBytesP50": 90,
+        "docGrowthAt1280Bytes": 0,
+        "docGrowthAt10000Bytes": 0
+      },
+      "yjsMapGcTrue": {
+        "e2eCpu": {
+          "n": 1280,
+          "meanUs": 44.44,
+          "p50Us": 37.41,
+          "p95Us": 71.21,
+          "p99Us": 151.6,
+          "maxUs": 2419.5
+        },
+        "wireBytesP50": 102,
+        "docGrowthAt1280Bytes": 112,
+        "docGrowthAt10000Bytes": 112
+      },
+      "yjsMapGcFalse": {
+        "e2eCpu": {
+          "n": 1280,
+          "meanUs": 24.85,
+          "p50Us": 19.11,
+          "p95Us": 29.93,
+          "p99Us": 47.68,
+          "maxUs": 1843.08
+        },
+        "wireBytesP50": 102,
+        "docGrowthAt1280Bytes": 92198,
+        "docGrowthAt10000Bytes": 720910
+      },
+      "automergeOverwrite": {
+        "e2eCpu": {
+          "n": 1280,
+          "meanUs": 819.6,
+          "p50Us": 781.25,
+          "p95Us": 1105.1,
+          "p99Us": 2399.07,
+          "maxUs": 3413.93
+        },
+        "wireBytesP50": 208,
+        "docGrowthAt1280Bytes": 10552,
+        "docGrowthAt10000Bytes": 84587
+      }
+    },
+    "tsDrpRollover128HzReference_sameBox_c20": {
+      "vitestGate": {
+        "passed": true,
+        "ticks": 128,
+        "delivered": 130,
+        "coalesced": 30,
+        "mismatches": 0,
+        "rateLimited": 0,
+        "latencyMs": {
+          "p50": 0.107,
+          "p95": 0.183,
+          "p99": 0.344,
+          "max": 0.354
+        }
+      },
+      "v3VsV4CompactRollover": {
+        "v3": {
+          "wireVersion": 3,
+          "payloadBytes": 32,
+          "steadyStateWireFrameBytes": 125,
+          "adjacentRolloverWireFrameBytes": 189,
+          "ticks": 256,
+          "delivered": 256,
+          "rolloverRebinds": 2,
+          "sustainedDrops": 0,
+          "authorityMismatch": 0,
+          "rateLimited": 0,
+          "stale": 0,
+          "malformed": 0,
+          "senderDropped": 0,
+          "deliveryLatencyMs": {
+            "n": 256,
+            "mean": 0.164,
+            "p50": 0.138,
+            "p95": 0.231,
+            "p99": 0.784,
+            "min": 0.052,
+            "max": 3.349
+          }
+        },
+        "v4Compact": {
+          "wireVersion": 4,
+          "payloadBytes": 32,
+          "steadyStateWireFrameBytes": 73,
+          "adjacentRolloverWireFrameBytes": 106,
+          "ticks": 256,
+          "delivered": 256,
+          "rolloverRebinds": 2,
+          "sustainedDrops": 0,
+          "authorityMismatch": 0,
+          "rateLimited": 0,
+          "stale": 0,
+          "malformed": 0,
+          "senderDropped": 0,
+          "deliveryLatencyMs": {
+            "n": 256,
+            "mean": 0.14,
+            "p50": 0.128,
+            "p95": 0.198,
+            "p99": 0.633,
+            "min": 0.055,
+            "max": 1.003
+          }
+        }
+      }
+    }
+  },
+  "workload3_longHistoryScaling_1kTo100k": {
+    "grid24x24": {
+      "tsDrpZoneV3EpochCompacted": {
+        "ok": true,
+        "data": {
+          "mode": "w3-grid",
+          "engine": "ts-drp-v3-genuine-mutations",
+          "genuineMutations": "100000/100000",
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "serializedBytes": 23884,
+              "hydrateMs": 0.635,
+              "perOpP50Us": 28.86,
+              "rssMiB": 179.65,
+              "heapUsedMiB": 45.08,
+              "externalMiB": 3.44,
+              "hydratedBlocks": 576
+            },
+            {
+              "ops": 10000,
+              "serializedBytes": 23885,
+              "hydrateMs": 0.309,
+              "perOpP50Us": 12.96,
+              "rssMiB": 181.65,
+              "heapUsedMiB": 51.77,
+              "externalMiB": 3.53,
+              "hydratedBlocks": 576
+            },
+            {
+              "ops": 50000,
+              "serializedBytes": 23881,
+              "hydrateMs": 0.352,
+              "perOpP50Us": 14.03,
+              "rssMiB": 181.77,
+              "heapUsedMiB": 44.39,
+              "externalMiB": 3.49,
+              "hydratedBlocks": 576
+            },
+            {
+              "ops": 100000,
+              "serializedBytes": 23881,
+              "hydrateMs": 0.678,
+              "perOpP50Us": 21.2,
+              "rssMiB": 181.77,
+              "heapUsedMiB": 44.29,
+              "externalMiB": 3.53,
+              "hydratedBlocks": 576
+            }
+          ]
+        }
+      },
+      "yjsGcTrue": {
+        "ok": true,
+        "data": {
+          "mode": "w3-grid",
+          "engine": "yjs-gc-true",
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "serializedBytes": 38555,
+              "hydrateMs": 13.737,
+              "perOpP50Us": 13.82,
+              "rssMiB": 140.45,
+              "heapUsedMiB": 17.67,
+              "externalMiB": 5.12
+            },
+            {
+              "ops": 10000,
+              "serializedBytes": 120131,
+              "hydrateMs": 24.268,
+              "perOpP50Us": 4.61,
+              "rssMiB": 161.32,
+              "heapUsedMiB": 33.53,
+              "externalMiB": 5.38
+            },
+            {
+              "ops": 50000,
+              "serializedBytes": 513173,
+              "hydrateMs": 124.438,
+              "perOpP50Us": 4.4,
+              "rssMiB": 186.79,
+              "heapUsedMiB": 42.33,
+              "externalMiB": 5.56
+            },
+            {
+              "ops": 100000,
+              "serializedBytes": 1013173,
+              "hydrateMs": 169.688,
+              "perOpP50Us": 4.07,
+              "rssMiB": 228.23,
+              "heapUsedMiB": 93.46,
+              "externalMiB": 6.27
+            }
+          ]
+        }
+      },
+      "yjsGcFalse": {
+        "ok": true,
+        "data": {
+          "mode": "w3-grid",
+          "engine": "yjs-gc-false",
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "serializedBytes": 56088,
+              "hydrateMs": 11.772,
+              "perOpP50Us": 12.49,
+              "rssMiB": 142.63,
+              "heapUsedMiB": 18.77,
+              "externalMiB": 5.09
+            },
+            {
+              "ops": 10000,
+              "serializedBytes": 512397,
+              "hydrateMs": 39.941,
+              "perOpP50Us": 3.61,
+              "rssMiB": 163.63,
+              "heapUsedMiB": 32.7,
+              "externalMiB": 6.26
+            },
+            {
+              "ops": 50000,
+              "serializedBytes": 2605438,
+              "hydrateMs": 174.294,
+              "perOpP50Us": 3.71,
+              "rssMiB": 207.43,
+              "heapUsedMiB": 68.89,
+              "externalMiB": 10.43
+            },
+            {
+              "ops": 100000,
+              "serializedBytes": 5230439,
+              "hydrateMs": 429.004,
+              "perOpP50Us": 3.87,
+              "rssMiB": 296.44,
+              "heapUsedMiB": 109.46,
+              "externalMiB": 15.41
+            }
+          ]
+        }
+      },
+      "automerge": {
+        "ok": true,
+        "data": {
+          "mode": "w3-grid",
+          "engine": "automerge",
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "serializedBytes": 25945,
+              "hydrateMs": 52.438,
+              "perOpP50Us": 811.13,
+              "rssMiB": 185.96,
+              "heapUsedMiB": 26.34,
+              "externalMiB": 8.84,
+              "loadedKeys": 576
+            },
+            {
+              "ops": 10000,
+              "serializedBytes": 218049,
+              "hydrateMs": 225.906,
+              "perOpP50Us": 812.4,
+              "rssMiB": 206.02,
+              "heapUsedMiB": 18.24,
+              "externalMiB": 45.9,
+              "loadedKeys": 576
+            },
+            {
+              "ops": 50000,
+              "serializedBytes": 1075027,
+              "hydrateMs": 1418.164,
+              "perOpP50Us": 863.38,
+              "rssMiB": 373.03,
+              "heapUsedMiB": 16.29,
+              "externalMiB": 206.02,
+              "loadedKeys": 576
+            },
+            {
+              "ops": 100000,
+              "serializedBytes": 2192814,
+              "hydrateMs": 4781.891,
+              "perOpP50Us": 940.85,
+              "rssMiB": 593.53,
+              "heapUsedMiB": 16.24,
+              "externalMiB": 422.22,
+              "loadedKeys": 576
+            }
+          ]
+        }
+      }
+    },
+    "chat32KiBWindow": {
+      "tsDrpChatV6EpochCompacted": {
+        "ok": true,
+        "data": {
+          "mode": "w3-chat",
+          "engine": "ts-drp-chat-v6",
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "serializedBytes": 13416,
+              "hydrateMs": 4.814,
+              "perOpP50Us": 117.96,
+              "rssMiB": 162.63,
+              "heapUsedMiB": 33.1,
+              "externalMiB": 5.55,
+              "activeMessages": 184
+            },
+            {
+              "ops": 10000,
+              "serializedBytes": 13822,
+              "hydrateMs": 1.518,
+              "perOpP50Us": 72.09,
+              "rssMiB": 277.63,
+              "heapUsedMiB": 132.91,
+              "externalMiB": 5.42,
+              "activeMessages": 182
+            },
+            {
+              "ops": 50000,
+              "serializedBytes": 14032,
+              "hydrateMs": 1.86,
+              "perOpP50Us": 75.83,
+              "rssMiB": 307.27,
+              "heapUsedMiB": 66.34,
+              "externalMiB": 5.23,
+              "activeMessages": 180
+            },
+            {
+              "ops": 100000,
+              "serializedBytes": 14034,
+              "hydrateMs": 1.376,
+              "perOpP50Us": 46.81,
+              "rssMiB": 282.96,
+              "heapUsedMiB": 47.83,
+              "externalMiB": 5.22,
+              "activeMessages": 180
+            }
+          ]
+        }
+      },
+      "yjsGcTrue1Writer": {
+        "ok": true,
+        "data": {
+          "mode": "w3-chat",
+          "engine": "yjs-gc-true-1w",
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "serializedBytes": 20955,
+              "hydrateMs": 2.863,
+              "perOpP50Us": 21.02,
+              "rssMiB": 140.77,
+              "heapUsedMiB": 22.04,
+              "externalMiB": 5.03,
+              "activeMessages": 252
+            },
+            {
+              "ops": 10000,
+              "serializedBytes": 21119,
+              "hydrateMs": 2.84,
+              "perOpP50Us": 6.3,
+              "rssMiB": 160.02,
+              "heapUsedMiB": 31.63,
+              "externalMiB": 5.05,
+              "activeMessages": 248
+            },
+            {
+              "ops": 50000,
+              "serializedBytes": 21268,
+              "hydrateMs": 1.759,
+              "perOpP50Us": 6.29,
+              "rssMiB": 161.65,
+              "heapUsedMiB": 32.96,
+              "externalMiB": 5.07,
+              "activeMessages": 244
+            },
+            {
+              "ops": 100000,
+              "serializedBytes": 21270,
+              "hydrateMs": 1.284,
+              "perOpP50Us": 6.64,
+              "rssMiB": 163.4,
+              "heapUsedMiB": 34.94,
+              "externalMiB": 5.09,
+              "activeMessages": 244
+            }
+          ]
+        }
+      },
+      "yjsGcTrue8Writers": {
+        "ok": true,
+        "data": {
+          "mode": "w3-chat",
+          "engine": "yjs-gc-true-8w",
+          "cappedAt": 31005,
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "elapsedMs": 209.8,
+              "serializedBytes": 28997,
+              "hydrateMs": 4.231,
+              "rssMiB": 164.05,
+              "heapUsedMiB": 32.59,
+              "externalMiB": 5.14,
+              "hit35sCap": false
+            },
+            {
+              "ops": 10000,
+              "elapsedMs": 3712.1,
+              "serializedBytes": 109019,
+              "hydrateMs": 20.42,
+              "rssMiB": 192.8,
+              "heapUsedMiB": 54.2,
+              "externalMiB": 5.22,
+              "hit35sCap": false
+            },
+            {
+              "ops": 25000,
+              "elapsedMs": 21978,
+              "serializedBytes": 242282,
+              "hydrateMs": 40.343,
+              "rssMiB": 243.34,
+              "heapUsedMiB": 124.69,
+              "externalMiB": 5.19,
+              "hit35sCap": false
+            },
+            {
+              "ops": 31005,
+              "elapsedMs": 35000.6,
+              "serializedBytes": 295577,
+              "hydrateMs": 45.122,
+              "rssMiB": 247.84,
+              "heapUsedMiB": 95.8,
+              "externalMiB": 5.5,
+              "hit35sCap": true
+            }
+          ]
+        }
+      },
+      "yjsGcFalse1Writer": {
+        "ok": true,
+        "data": {
+          "mode": "w3-chat",
+          "engine": "yjs-gc-false-1w",
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "serializedBytes": 82823,
+              "hydrateMs": 8.489,
+              "perOpP50Us": 15.81,
+              "rssMiB": 140.95,
+              "heapUsedMiB": 25.03,
+              "externalMiB": 5.16,
+              "activeMessages": 252
+            },
+            {
+              "ops": 10000,
+              "serializedBytes": 847825,
+              "hydrateMs": 15.46,
+              "perOpP50Us": 11.23,
+              "rssMiB": 162.82,
+              "heapUsedMiB": 25.4,
+              "externalMiB": 7.44,
+              "activeMessages": 248
+            },
+            {
+              "ops": 50000,
+              "serializedBytes": 4327828,
+              "hydrateMs": 67.364,
+              "perOpP50Us": 252.7,
+              "rssMiB": 218.05,
+              "heapUsedMiB": 95.68,
+              "externalMiB": 8.94,
+              "activeMessages": 244
+            },
+            {
+              "ops": 100000,
+              "serializedBytes": 8677830,
+              "hydrateMs": 137.218,
+              "perOpP50Us": 482.25,
+              "rssMiB": 224.32,
+              "heapUsedMiB": 102.3,
+              "externalMiB": 13.09,
+              "activeMessages": 244
+            }
+          ]
+        }
+      },
+      "automerge": {
+        "ok": true,
+        "data": {
+          "mode": "w3-chat",
+          "engine": "automerge",
+          "checkpoints": [
+            {
+              "ops": 1000,
+              "serializedBytes": 29769,
+              "hydrateMs": 74.842,
+              "perOpP50Us": 510.66,
+              "rssMiB": 184.45,
+              "heapUsedMiB": 19.71,
+              "externalMiB": 13.7,
+              "activeMessages": 252
+            },
+            {
+              "ops": 10000,
+              "serializedBytes": 292718,
+              "hydrateMs": 528.898,
+              "perOpP50Us": 578.06,
+              "rssMiB": 280.22,
+              "heapUsedMiB": 14.92,
+              "externalMiB": 93.72,
+              "activeMessages": 248
+            },
+            {
+              "ops": 50000,
+              "serializedBytes": 1430350,
+              "hydrateMs": 3424.592,
+              "perOpP50Us": 1164.27,
+              "rssMiB": 640.75,
+              "heapUsedMiB": 14.79,
+              "externalMiB": 460.18,
+              "activeMessages": 244
+            },
+            {
+              "ops": 100000,
+              "serializedBytes": 2779036,
+              "hydrateMs": 12602.135,
+              "perOpP50Us": 1881.89,
+              "rssMiB": 1104.63,
+              "heapUsedMiB": 14.8,
+              "externalMiB": 923.9,
+              "activeMessages": 244
+            }
+          ]
+        }
+      }
+    }
+  },
+  "workload4_1MChatColdJoinAndPagination": {
+    "measuredYjsAndAutomerge": {
+      "yjs1Tx_100k": {
+        "engine": "yjs-1tx",
+        "messages": 100000,
+        "build": {
+          "phase": "build",
+          "engine": "yjs-1tx",
+          "messages": 100000,
+          "buildMs": 29446.75,
+          "serializedBytes": 7077799,
+          "serializedMiB": 6.75,
+          "rssMiB": 289.46,
+          "heapUsedMiB": 169.31,
+          "externalMiB": 24.06
+        },
+        "hydrate": {
+          "phase": "hydrate",
+          "engine": "yjs-1tx",
+          "messages": 100000,
+          "serializedBytes": 7077799,
+          "serializedMiB": 6.75,
+          "hydrateMs": 185.29,
+          "rssMiB": 170.61,
+          "heapUsedMiB": 41.69,
+          "externalMiB": 11.74
+        }
+      },
+      "yjs1Tx_250k": {
+        "engine": "yjs-1tx",
+        "messages": 250000,
+        "build": {
+          "ok": false,
+          "timeout": true
+        }
+      },
+      "yjsChunk1000_500k": {
+        "engine": "yjs-chunk1000",
+        "messages": 500000,
+        "build": {
+          "phase": "build",
+          "engine": "yjs-chunk1000",
+          "messages": 500000,
+          "buildMs": 1612.11,
+          "serializedBytes": 36277787,
+          "serializedMiB": 34.597,
+          "rssMiB": 327.88,
+          "heapUsedMiB": 185.18,
+          "externalMiB": 89.41
+        },
+        "hydrate": {
+          "phase": "hydrate",
+          "engine": "yjs-chunk1000",
+          "messages": 500000,
+          "serializedBytes": 36277787,
+          "serializedMiB": 34.597,
+          "hydrateMs": 852.26,
+          "rssMiB": 265.58,
+          "heapUsedMiB": 89.35,
+          "externalMiB": 39.41
+        }
+      },
+      "yjsChunk1000_1M": {
+        "engine": "yjs-chunk1000",
+        "messages": 1000000,
+        "build": {
+          "phase": "build",
+          "engine": "yjs-chunk1000",
+          "messages": 1000000,
+          "buildMs": 5296.4,
+          "serializedBytes": 72777775,
+          "serializedMiB": 69.406,
+          "rssMiB": 496.98,
+          "heapUsedMiB": 210.65,
+          "externalMiB": 174.22
+        },
+        "hydrate": {
+          "phase": "hydrate",
+          "engine": "yjs-chunk1000",
+          "messages": 1000000,
+          "serializedBytes": 72777775,
+          "serializedMiB": 69.406,
+          "hydrateMs": 1769.03,
+          "rssMiB": 387.85,
+          "heapUsedMiB": 179.29,
+          "externalMiB": 74.22
+        }
+      },
+      "automerge1Change_10k": {
+        "engine": "automerge-1change",
+        "messages": 10000,
+        "build": {
+          "phase": "build",
+          "engine": "automerge-1change",
+          "messages": 10000,
+          "buildMs": 16796.56,
+          "serializedBytes": 275054,
+          "serializedMiB": 0.262,
+          "rssMiB": 195.28,
+          "heapUsedMiB": 43.64,
+          "externalMiB": 17.89
+        },
+        "hydrate": {
+          "phase": "hydrate",
+          "engine": "automerge-1change",
+          "messages": 10000,
+          "serializedBytes": 275054,
+          "serializedMiB": 0.262,
+          "hydrateMs": 667.41,
+          "rssMiB": 225.7,
+          "heapUsedMiB": 32.09,
+          "externalMiB": 63.45
+        }
+      },
+      "automerge1Change_25k": {
+        "engine": "automerge-1change",
+        "messages": 25000,
+        "build": {
+          "ok": false,
+          "timeout": true
+        }
+      },
+      "automergeBulk1000_25k": {
+        "engine": "automerge-bulk1000",
+        "messages": 25000,
+        "build": {
+          "phase": "build",
+          "engine": "automerge-bulk1000",
+          "messages": 25000,
+          "buildMs": 13346.83,
+          "serializedBytes": 689144,
+          "serializedMiB": 0.657,
+          "rssMiB": 229.13,
+          "heapUsedMiB": 64.89,
+          "externalMiB": 39.85
+        },
+        "hydrate": {
+          "phase": "hydrate",
+          "engine": "automerge-bulk1000",
+          "messages": 25000,
+          "serializedBytes": 689144,
+          "serializedMiB": 0.657,
+          "hydrateMs": 1509.62,
+          "rssMiB": 320.88,
+          "heapUsedMiB": 34.27,
+          "externalMiB": 142.22
+        }
+      },
+      "automergeBulk1000_50k": {
+        "engine": "automerge-bulk1000",
+        "messages": 50000,
+        "build": {
+          "phase": "build",
+          "engine": "automerge-bulk1000",
+          "messages": 50000,
+          "buildMs": 40521.16,
+          "serializedBytes": 1374752,
+          "serializedMiB": 1.311,
+          "rssMiB": 298.73,
+          "heapUsedMiB": 106.86,
+          "externalMiB": 71.19
+        },
+        "hydrate": {
+          "phase": "hydrate",
+          "engine": "automerge-bulk1000",
+          "messages": 50000,
+          "serializedBytes": 1374752,
+          "serializedMiB": 1.311,
+          "hydrateMs": 2990.39,
+          "rssMiB": 475.73,
+          "heapUsedMiB": 42.86,
+          "externalMiB": 282.56
+        }
+      },
+      "automergeBulk1000_100k": {
+        "engine": "automerge-bulk1000",
+        "messages": 100000,
+        "build": {
+          "ok": false,
+          "timeout": true
+        }
+      }
+    },
+    "tsDrpPhase7a1MColdJoinReference_sameBox_c20": {
+      "passed": true,
+      "testsPassed": 4,
+      "schemaVersion1": {
+        "totalMessages": 1000000,
+        "epochs": 200,
+        "segments": 1000,
+        "totalArchiveBytes": 695801438,
+        "bootstrapArchiveBytes": 0,
+        "pagedLeaves": [
+          999,
+          500,
+          0
+        ],
+        "pagedTransferredBytes": 2081132,
+        "pagedTransferPct": 0.2991,
+        "buildMs": 70138,
+        "pagingLatencyMs": 165.36,
+        "rssMiB": 519.5,
+        "cachedPagesAfter3Loads": 2,
+        "maxCachePages": 2,
+        "tamperRefused": true
+      },
+      "schemaVersion2Columnar": {
+        "schemaVersion": 2,
+        "totalMessages": 1000000,
+        "epochs": 200,
+        "segments": 1000,
+        "totalArchiveBytes": 75204358,
+        "totalArchiveMiB": 71.72,
+        "bytesPerMsg": 75.2,
+        "totalContentChunkMiB": 9.93,
+        "totalSignatureChunkMiB": 61.04,
+        "bootstrapArchiveBytes": 0,
+        "scrollback3PageBytes": 34437,
+        "scrollback3PageKiB": 33.63,
+        "scrollbackBytesPerMsg": 11.48,
+        "scrollbackPagingLatencyMs": 94.45,
+        "fullAudit3PageBytes": 226437,
+        "fullAudit3PageKiB": 221.13,
+        "fullAuditPagingLatencyMs": 93.24,
+        "buildMs": 85415
+      },
+      "v2VsV1Ratios": {
+        "totalArchiveCompressionX": 9.25,
+        "scrollback3PageBytesReductionX": 60.43,
+        "fullAudit3PageBytesReductionX": 9.19,
+        "scrollbackLatencySpeedupX": 1.75,
+        "fullAuditLatencySpeedupX": 1.77
+      }
+    }
+  },
+  "workload5_64WritersConcurrentConvergence": {
+    "measuredUnsignedInMemorySingleProcess": {
+      "yjsGcTrue": {
+        "converged": true,
+        "uniqueDigests": 1,
+        "totalWallMs": 2929.34,
+        "localWritesMs": 390.46,
+        "remoteSyncApplyMs": 2466.93,
+        "totalFanoutWireBytes": 10326141,
+        "perPeerReceivedBytes": 161346,
+        "finalSinglePeerSnapBytes": 67304,
+        "stateVector64WritersBytes": 379,
+        "rssMiB": 456.94
+      },
+      "yjsGcFalse": {
+        "converged": true,
+        "uniqueDigests": 1,
+        "totalWallMs": 2468.75,
+        "localWritesMs": 178.24,
+        "remoteSyncApplyMs": 2245.39,
+        "totalFanoutWireBytes": 10334331,
+        "perPeerReceivedBytes": 161474,
+        "finalSinglePeerSnapBytes": 149035,
+        "stateVector64WritersBytes": 382,
+        "rssMiB": 523.69
+      },
+      "automerge": {
+        "converged": true,
+        "uniqueDigests": 1,
+        "totalWallMs": 195320.09,
+        "localWritesMs": 6477.45,
+        "remoteSyncApplyMs": 188839.57,
+        "totalFanoutWireBytes": 143986752,
+        "perPeerReceivedBytes": 2249793,
+        "finalSinglePeerSnapBytes": 31453,
+        "initialSyncMessage64WritersBytes": 10065,
+        "rssMiB": 811.77
+      },
+      "syncFrameComparison64Writers": {
+        "tsDrpSvV2NoFingerprintBytes": 124,
+        "tsDrpSvV2WithFingerprintBytes": 132
+      }
+    },
+    "tsDrpSvV2AndBloomSync_sameBox_c20": {
+      "writers": 64,
+      "totalVertices": 256,
+      "missingOps": 32,
+      "v1KnownDigestFrameBytes": 14926,
+      "svV2FrameBytesWithFingerprint": 132,
+      "svV2FrameBytesNoFingerprint": 124,
+      "svV2DiffMode": "delta",
+      "svV2OfferedCount": 32,
+      "svV2DuplicateOffers": 0,
+      "svV2CatchUpRttsFor32Ops": 1,
+      "svV2BuildAndEncode": {
+        "name": "svV2.build+encode(64w)",
+        "iterations": 5000,
+        "totalMs": 4884.918,
+        "usPerOp": 976.984,
+        "opsPerSec": 1024
+      },
+      "svV2Decode": {
+        "name": "svV2.decode(64w)",
+        "iterations": 20000,
+        "totalMs": 38.033,
+        "usPerOp": 1.902,
+        "opsPerSec": 525858
+      },
+      "svV2Diff": {
+        "name": "svV2.diff(64w,256v,32missing)",
+        "iterations": 5000,
+        "totalMs": 6101.869,
+        "usPerOp": 1220.374,
+        "opsPerSec": 819
+      },
+      "bloomSync64Heads": {
+        "exactHeadsCanonicalBytes": 4235,
+        "bloomWireBytes": 105,
+        "compressionRatio": 40.33,
+        "planMode": "bloom-filtered",
+        "planOfferedCount": 32,
+        "buildAndEncode": {
+          "name": "bloomSync.create+encode(64heads)",
+          "iterations": 5000,
+          "totalMs": 1939.486,
+          "usPerOp": 387.897,
+          "opsPerSec": 2578
+        },
+        "decodeAndPlan": {
+          "name": "bloomSync.decode+plan(64heads)",
+          "iterations": 5000,
+          "totalMs": 2726.46,
+          "usPerOp": 545.292,
+          "opsPerSec": 1834
+        }
+      },
+      "bloomSync256Heads": {
+        "exactHeadsCanonicalBytes": 16908,
+        "bloomWireBytes": 345,
+        "compressionRatio": 49.01,
+        "planMode": "bloom-filtered",
+        "planOfferedCount": 31,
+        "buildAndEncode": {
+          "name": "bloomSync.create+encode(256heads)",
+          "iterations": 2000,
+          "totalMs": 3328.402,
+          "usPerOp": 1664.201,
+          "opsPerSec": 601
+        },
+        "decodeAndPlan": {
+          "name": "bloomSync.decode+plan(256heads)",
+          "iterations": 2000,
+          "totalMs": 3639.307,
+          "usPerOp": 1819.653,
+          "opsPerSec": 550
+        }
+      }
+    }
+  }
+}
