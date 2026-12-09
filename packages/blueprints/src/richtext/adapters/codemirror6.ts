@@ -1,4 +1,4 @@
-import { type RichTextEditOperation, type RichTextState } from "../types.js";
+import { type PeritextAnchor, type RichTextEditOperation, type RichTextState } from "../types.js";
 import {
 	applyRichTextOperation,
 	buildAddMarkOp,
@@ -8,9 +8,10 @@ import {
 	buildReplaceRangeOp,
 	deriveNextAuthorSeq,
 	getRichTextVisibleText,
+	resolveAnchorToVisibleOffset,
 	resolveRichTextMarks,
 } from "../yata-peritext.js";
-import { captureRelativeCursor, resolveRelativeCursor } from "./ephemeral-cursors.js";
+import { captureRelativeCursor } from "./ephemeral-cursors.js";
 
 /** Annotation identifier tagging remote CodeMirror 6 transactions (prevents feedback loops). */
 export const CODEMIRROR_REMOTE_ANNOTATION = "ts-drp-richtext-remote" as const;
@@ -268,6 +269,20 @@ export function codeMirrorChangeSetToRichTextOps(
 	return Object.freeze({ ops: Object.freeze(ops), nextState: state, nextSeq: seq });
 }
 
+/** Check whether a captured Peritext anchor still exists in `state` (false when speculative local items were rolled back!). */
+function hasCursorAnchorInState(state: RichTextState, anchor: PeritextAnchor): boolean {
+	if (anchor.side === "start" || anchor.side === "end" || anchor.itemId === null) return true;
+	const [author, seq] = anchor.itemId;
+	if (author === "") return seq >= 0 && seq < state.base.text.length;
+	for (let i = 0; i < state.runs.length; i += 1) {
+		const run = state.runs[i]!;
+		if (run.id[0] === author && seq >= run.id[1] && seq < run.id[1] + run.len) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /** Map a single cursor offset across a replacement `[from, to) -> insertedLen`. */
 export function mapOffsetAcrossChange(offset: number, from: number, to: number, insertedLen: number): number {
 	if (offset <= from) return offset;
@@ -296,11 +311,13 @@ export function richTextDeltaToCodeMirrorChanges(
 				cmOffsetToRawOffset(prevRaw, selection.anchor),
 				cmOffsetToRawOffset(prevRaw, selection.head)
 			);
-			const resolved = resolveRelativeCursor(nextState, rel);
-			unchangedMappedSel = Object.freeze({
-				anchor: rawOffsetToCmOffset(nextRaw, resolved.anchor),
-				head: rawOffsetToCmOffset(nextRaw, resolved.head),
-			});
+			const nextAnchor = hasCursorAnchorInState(nextState, rel.anchor)
+				? rawOffsetToCmOffset(nextRaw, resolveAnchorToVisibleOffset(nextState, rel.anchor))
+				: Math.max(0, Math.min(selection.anchor, nextText.length));
+			const nextHead = hasCursorAnchorInState(nextState, rel.head)
+				? rawOffsetToCmOffset(nextRaw, resolveAnchorToVisibleOffset(nextState, rel.head))
+				: Math.max(0, Math.min(selection.head, nextText.length));
+			unchangedMappedSel = Object.freeze({ anchor: nextAnchor, head: nextHead });
 		}
 		return Object.freeze({
 			changes: Object.freeze([]),
@@ -349,17 +366,20 @@ export function richTextDeltaToCodeMirrorChanges(
 	let mappedSelection: CodeMirrorSelectionRange | undefined;
 	if (selection !== undefined) {
 		if (prevState.epoch === nextState.epoch) {
-			// Same epoch: exact YATA relative-position resolution preserves selection across disjoint edits & CRLF!
+			// Same epoch: use exact YATA relative-position resolution when the anchor exists in `nextState`,
+			// and fall back to text-change offset mapping when speculative local items were rolled back!
 			const rel = captureRelativeCursor(
 				prevState,
 				cmOffsetToRawOffset(prevRaw, selection.anchor),
 				cmOffsetToRawOffset(prevRaw, selection.head)
 			);
-			const resolved = resolveRelativeCursor(nextState, rel);
-			mappedSelection = Object.freeze({
-				anchor: rawOffsetToCmOffset(nextRaw, resolved.anchor),
-				head: rawOffsetToCmOffset(nextRaw, resolved.head),
-			});
+			const mappedAnchor = hasCursorAnchorInState(nextState, rel.anchor)
+				? rawOffsetToCmOffset(nextRaw, resolveAnchorToVisibleOffset(nextState, rel.anchor))
+				: Math.max(0, Math.min(mapOffsetAcrossChange(selection.anchor, from, to, insert.length), nextLen));
+			const mappedHead = hasCursorAnchorInState(nextState, rel.head)
+				? rawOffsetToCmOffset(nextRaw, resolveAnchorToVisibleOffset(nextState, rel.head))
+				: Math.max(0, Math.min(mapOffsetAcrossChange(selection.head, from, to, insert.length), nextLen));
+			mappedSelection = Object.freeze({ anchor: mappedAnchor, head: mappedHead });
 		} else {
 			// Cross-epoch rollover: fallback to change-offset mapping clamped to new CodeMirror document bounds.
 			mappedSelection = Object.freeze({

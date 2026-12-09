@@ -301,6 +301,7 @@ function collectFragmentTextAndMarks(
 					const markType = extractMarkType(rawMark);
 					if (markType === null) continue;
 					const attrs = extractMarkAttrs(markType, rawMark);
+					if ((markType === "link" || markType === "comment") && attrs === undefined) continue;
 					marks.push(Object.freeze({ markType, ...(attrs !== undefined ? { attrs } : {}) }));
 				}
 			}
@@ -418,6 +419,7 @@ export function prosemirrorStepsToRichTextOps(
 			const markType = extractMarkType(mark);
 			if (markType === null || from >= to) continue;
 			const attrs = extractMarkAttrs(markType, mark);
+			if ((markType === "link" || markType === "comment") && attrs === undefined) continue;
 			const op = buildAddMarkOp(state, author, seq, from, to, markType, attrs);
 			seq += 1;
 			state = applyRichTextOperation(state, op);

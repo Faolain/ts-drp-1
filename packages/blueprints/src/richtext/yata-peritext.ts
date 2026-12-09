@@ -176,8 +176,20 @@ export function markAttrsEqual(a: RichTextMarkAttrs | undefined, b: RichTextMark
 	return a.href === b.href && a.commentId === b.commentId;
 }
 
-function normalizeAttrs(markType: RichTextMarkType, attrs: RichTextMarkAttrs | undefined): RichTextMarkAttrs | undefined {
-	if (attrs === undefined) return undefined;
+function normalizeAttrs(
+	markType: RichTextMarkType,
+	attrs: RichTextMarkAttrs | undefined,
+	requireParameterized = false
+): RichTextMarkAttrs | undefined {
+	if (attrs === undefined) {
+		if (requireParameterized && markType === "link") {
+			throw new TypeError("link mark requires non-empty href");
+		}
+		if (requireParameterized && markType === "comment") {
+			throw new TypeError("comment mark requires non-empty commentId");
+		}
+		return undefined;
+	}
 	if (markType === "link") {
 		if (typeof attrs.href !== "string" || attrs.href.length === 0) {
 			throw new TypeError("link mark requires non-empty href");
@@ -2149,42 +2161,45 @@ function rebaseInsertOriginPair(
 			}
 		}
 	} else {
-		const getActiveBaseGap = (id: RichTextItemId): number => {
-			const index = getRuntimeIndex(targetState);
-			const r = findRunContainingIndexed(index, id);
-			if (r < 0) return fallbackPos;
-			const baseRunIndices = index.byAuthor.get("");
-			if (baseRunIndices === undefined || baseRunIndices.length === 0) return baseLen;
-			let lo = 0;
-			let hi = baseRunIndices.length;
-			while (lo < hi) {
-				const mid = (lo + hi) >>> 1;
-				if (baseRunIndices[mid]! <= r) lo = mid + 1;
-				else hi = mid;
-			}
-			return lo < baseRunIndices.length ? index.effectiveRuns[baseRunIndices[lo]!]!.id[1] : baseLen;
-		};
 		if (!isLeftBaseOrNull && isRightBaseOrNull) {
-			const gapK = getActiveBaseGap(originLeft!);
+			const gapK = getActiveBaseGap(targetState, originLeft!, fallbackPos);
 			const rightBase = originRight === null ? baseLen : originRight[1];
 			if (rightBase !== gapK) {
 				originRight = gapK < baseLen ? Object.freeze(["", gapK] as const) : null;
 			}
 		} else if (isLeftBaseOrNull && !isRightBaseOrNull) {
-			const gapK = getActiveBaseGap(originRight!);
+			const gapK = getActiveBaseGap(targetState, originRight!, fallbackPos);
 			const leftBase = originLeft === null ? -1 : originLeft[1];
 			if (leftBase !== gapK - 1) {
 				originLeft = gapK > 0 ? Object.freeze(["", gapK - 1] as const) : null;
 			}
 		} else {
-			const gapL = getActiveBaseGap(originLeft!);
-			const gapR = getActiveBaseGap(originRight!);
+			const gapL = getActiveBaseGap(targetState, originLeft!, fallbackPos);
+			const gapR = getActiveBaseGap(targetState, originRight!, fallbackPos);
 			if (gapL !== gapR) {
 				originRight = gapL < baseLen ? Object.freeze(["", gapL] as const) : null;
 			}
 		}
 	}
 	return { originLeft, originRight };
+}
+
+/** Return the immutable compacted base gap index `k ∈ [0, baseLen]` containing active run `id` (between `b_{k-1}` and `b_k`). */
+function getActiveBaseGap(targetState: RichTextState, id: RichTextItemId, fallbackPos: number): number {
+	const baseLen = targetState.base.text.length;
+	const index = getRuntimeIndex(targetState);
+	const r = findRunContainingIndexed(index, id);
+	if (r < 0) return fallbackPos;
+	const baseRunIndices = index.byAuthor.get("");
+	if (baseRunIndices === undefined || baseRunIndices.length === 0) return baseLen;
+	let lo = 0;
+	let hi = baseRunIndices.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >>> 1;
+		if (baseRunIndices[mid]! <= r) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo < baseRunIndices.length ? index.effectiveRuns[baseRunIndices[lo]!]!.id[1] : baseLen;
 }
 
 interface CoveredTargetSurvival {
@@ -2436,6 +2451,18 @@ function rebaseMarkBoundaryAnchor(
 					(baseCandidate === null ||
 						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate] as const)) < 0);
 				if (useActive && activeCandidate !== null) {
+					if (expand === "before" || expand === "both") {
+						// Preserve `expand: "before" | "both"` deterministically using the immutable left base boundary of `activeCandidate`'s gap!
+						const gapK = getActiveBaseGap(targetState, activeCandidate, fallbackPos);
+						return {
+							resolved: true,
+							mappedPos: null,
+							anchor:
+								gapK > 0
+									? Object.freeze({ side: "after" as const, itemId: Object.freeze(["", gapK - 1] as const) })
+									: Object.freeze({ side: "start" as const, itemId: null }),
+						};
+					}
 					return {
 						resolved: true,
 						mappedPos: null,
@@ -2454,6 +2481,18 @@ function rebaseMarkBoundaryAnchor(
 					(baseCandidate === null ||
 						compareItemOrderInState(targetState, activeCandidate, Object.freeze(["", baseCandidate - 1] as const)) > 0);
 				if (useActive && activeCandidate !== null) {
+					if (expand === "after" || expand === "both") {
+						// Preserve `expand: "after" | "both"` deterministically using the immutable right base boundary of `activeCandidate`'s gap!
+						const gapK = getActiveBaseGap(targetState, activeCandidate, fallbackPos);
+						return {
+							resolved: true,
+							mappedPos: null,
+							anchor:
+								gapK < baseLen
+									? Object.freeze({ side: "before" as const, itemId: Object.freeze(["", gapK] as const) })
+									: Object.freeze({ side: "end" as const, itemId: null }),
+						};
+					}
 					return {
 						resolved: true,
 						mappedPos: null,
@@ -2847,7 +2886,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 		case "addMark":
 		case "removeMark": {
 			if (!MARK_TYPE_SET.has(op.markType)) throw new TypeError(`unsupported markType: ${String(op.markType)}`);
-			const attrs = normalizeAttrs(op.markType, op.attrs);
+			const attrs = normalizeAttrs(op.markType, op.attrs, op.action === "addMark");
 			const markOp: PeritextMarkOp = Object.freeze({
 				opId: freezeOpId(op.opId),
 				kind: op.action,
@@ -2979,7 +3018,7 @@ export function buildAddMarkOp(
 	const effectiveExpand = expand ?? PERITEXT_DEFAULT_EXPAND[markType];
 	const anchors = getPeritextAnchorsForRange(state, from, to, effectiveExpand);
 	const coveredTargets = from < to ? getDeleteTargetsForRange(state, from, to) : undefined;
-	const normalizedAttrs = normalizeAttrs(markType, attrs);
+	const normalizedAttrs = normalizeAttrs(markType, attrs, true);
 	const lamport = state.maxLamport + 1;
 	return Object.freeze({
 		action: "addMark" as const,

@@ -2616,5 +2616,44 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		});
 		expect(getRichTextVisibleText(cmBoldA.getState())).toBe("a\n\nb");
 		expect(resolveRichTextMarks(cmBoldA.getState())).toEqual([{ start: 0, end: 1, markType: "bold" }]);
+
+		// 119 (Pass-37 P2): Preserves Peritext `expand="after"` policy when rebasing a deleted end anchor onto a surviving active item!
+		const p37Ab = createRichTextState("ab");
+		const p37InsX = buildInsertOp(p37Ab, authorB, 0, 1, "X");
+		let p37Off = applyRichTextOperation(p37Ab, p37InsX);
+		const p37BoldX = buildAddMarkOp(p37Off, authorB, 1, 1, 2, "bold");
+		p37Off = applyRichTextOperation(p37Off, p37BoldX);
+		const p37InsY = buildInsertOp(p37Off, authorB, 2, 2, "Y");
+		// Online deletes `b` and compacts to `a`.
+		const p37OnlineCut = compactRichTextEpoch(applyRichTextOperation(p37Ab, buildDeleteOp(p37Ab, authorA, 0, 1, 2)));
+		expect(getRichTextVisibleText(p37OnlineCut)).toBe("a");
+		let p37Replayed = applyRichTextOperation(p37OnlineCut, p37InsX);
+		p37Replayed = applyRichTextOperation(p37Replayed, p37BoldX);
+		p37Replayed = applyRichTextOperation(p37Replayed, p37InsY);
+		expect(getRichTextVisibleText(p37Replayed)).toBe("aXY");
+		expect(resolveRichTextMarks(p37Replayed)).toEqual([{ start: 1, end: 3, markType: "bold" }]);
+
+		// 120 (Pass-37 P2): Parameterized mark additions (`link`, `comment`) require non-empty `href`/`commentId`, while attribute-free `removeMark` remains valid!
+		const p37Hello = createRichTextState("hello");
+		expect(() => buildAddMarkOp(p37Hello, authorA, 0, 0, 5, "link")).toThrow(TypeError);
+		expect(() => buildAddMarkOp(p37Hello, authorA, 0, 0, 5, "comment")).toThrow(TypeError);
+		expect(() => buildRemoveMarkOp(p37Hello, authorA, 0, 0, 5, "link")).not.toThrow();
+		expect(() => buildRemoveMarkOp(p37Hello, authorA, 0, 0, 5, "comment")).not.toThrow();
+
+		// 121 (Pass-37 P2): Same-epoch rollback in CodeMirror 6 falls back to text-change mapping when speculative cursor anchor is missing (`heXllo` -> `hello`, caret 3 -> 2)!
+		const p37AuthHello = createRichTextState("hello");
+		let p37CmSel: CodeMirrorSelectionRange = { anchor: 3, head: 3 };
+		const p37Speculative = applyRichTextOperation(p37AuthHello, buildInsertOp(p37AuthHello, authorA, 0, 2, "X"));
+		const p37Cm = createCodeMirror6Binding({
+			author: authorA,
+			initialState: p37Speculative,
+			emitOps: () => undefined,
+			getSelection: () => p37CmSel,
+			dispatchRemote: (_changes, mappedSel) => {
+				if (mappedSel !== undefined) p37CmSel = mappedSel;
+			},
+		});
+		p37Cm.applyRemoteState(p37AuthHello);
+		expect(p37CmSel).toEqual({ anchor: 2, head: 2 });
 	}, 30_000);
 });

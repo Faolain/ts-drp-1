@@ -156,8 +156,16 @@ function captureMarkType(value: unknown): RichTextMarkType {
 	return value as RichTextMarkType;
 }
 
-function captureAttrs(markType: RichTextMarkType, value: unknown): RichTextMarkAttrs | undefined {
-	if (value === undefined) return undefined;
+function captureAttrs(
+	markType: RichTextMarkType,
+	value: unknown,
+	requireParameterized = false
+): RichTextMarkAttrs | undefined {
+	if (value === undefined) {
+		if (requireParameterized && markType === "link") throw new TypeError("link mark requires non-empty href");
+		if (requireParameterized && markType === "comment") throw new TypeError("comment mark requires non-empty commentId");
+		return undefined;
+	}
 	if (markType === "link") {
 		const rec = captureRecord(value, ["href"]);
 		const href = rec.href;
@@ -264,7 +272,7 @@ export function captureRichTextState(value: unknown): RichTextState {
 		const end = captureInt(mRec.end, 0, baseText.length);
 		if (start >= end) throw new TypeError("invalid compacted mark span bounds");
 		const markType = captureMarkType(mRec.markType);
-		const attrs = captureAttrs(markType, mRec.attrs);
+		const attrs = captureAttrs(markType, mRec.attrs, true);
 		if (attrs !== undefined) {
 			totalMarkAttrChars += (attrs.href?.length ?? 0) + (attrs.commentId?.length ?? 0);
 		}
@@ -296,7 +304,7 @@ export function captureRichTextState(value: unknown): RichTextState {
 			if (remove !== undefined && remove !== true) {
 				throw new TypeError("invalid compacted boundary mark remove flag");
 			}
-			const attrs = captureAttrs(markType, bRec.attrs);
+			const attrs = captureAttrs(markType, bRec.attrs, remove !== true);
 			if (remove === true && attrs !== undefined) {
 				throw new TypeError("suppressed boundary mark cannot carry attrs");
 			}
@@ -354,7 +362,7 @@ export function captureRichTextState(value: unknown): RichTextState {
 			throw new TypeError("invalid Peritext markOp kind");
 		}
 		const markType = captureMarkType(moRec.markType);
-		const attrs = captureAttrs(markType, moRec.attrs);
+		const attrs = captureAttrs(markType, moRec.attrs, moRec.kind === "addMark");
 		if (attrs !== undefined) {
 			totalMarkAttrChars += (attrs.href?.length ?? 0) + (attrs.commentId?.length ?? 0);
 		}
@@ -443,7 +451,7 @@ export function captureRichTextOperation(value: unknown): RichTextOperation {
 				["attrs", "expand", "coveredTargets"]
 			);
 			const markType = captureMarkType(rec.markType);
-			const attrs = captureAttrs(markType, rec.attrs);
+			const attrs = captureAttrs(markType, rec.attrs, true);
 			const expand = rec.expand;
 			if (expand !== undefined && (typeof expand !== "string" || !EXPAND_SET.has(expand))) {
 				throw new TypeError("invalid Peritext expand policy");
