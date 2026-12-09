@@ -1339,11 +1339,41 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 					if (liveLineage.exhausted || liveLineage.next !== expectedSequence) {
 						throw failure("ISSUANCE_RETRY_REQUIRED", "issuance lineage moved before entering sign");
 					}
+					let settlementFields:
+						| Readonly<{ planEffect: NonNullable<DurableIssueCommit["planEffect"]>; exactCanonicalPlanBytes: Uint8Array }>
+						| undefined;
+					if (capturedContext?.planEffect !== undefined) {
+						const existingPlan = readSettlementPlanInTx(db, scope);
+						if (existingPlan === null) {
+							throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan missing for entered signing intent");
+						}
+						const exactCanonicalPlanBytes = encodeCanonical(existingPlan, {
+							maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes,
+							maxDepth: 12,
+							maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
+						});
+						settlementFields = Object.freeze({
+							planEffect: capturedContext.planEffect,
+							exactCanonicalPlanBytes,
+						});
+					}
 					if (liveLineage.pendingUnsigned !== undefined) {
 						const sameIntent =
 							liveLineage.pendingUnsigned.authorSequence === expectedSequence &&
 							issuanceRetirementBytesEqual(liveLineage.pendingUnsigned.canonicalPreimageBytes, captured.bytes) &&
-							issuanceRetirementBytesEqual(liveLineage.pendingUnsigned.digest, captured.digest);
+							issuanceRetirementBytesEqual(liveLineage.pendingUnsigned.digest, captured.digest) &&
+							(settlementFields === undefined
+								? liveLineage.pendingUnsigned.planEffect === undefined
+								: liveLineage.pendingUnsigned.planEffect !== undefined &&
+									liveLineage.pendingUnsigned.exactCanonicalPlanBytes !== undefined &&
+									issuanceRetirementBytesEqual(
+										encodeCanonical(liveLineage.pendingUnsigned.planEffect),
+										encodeCanonical(settlementFields.planEffect)
+									) &&
+									issuanceRetirementBytesEqual(
+										liveLineage.pendingUnsigned.exactCanonicalPlanBytes,
+										settlementFields.exactCanonicalPlanBytes
+									));
 						if (!sameIntent) {
 							throw failure(
 								"ISSUANCE_COMMIT_INVALID",
@@ -1358,6 +1388,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 								canonicalPreimageBytes: captured.bytes,
 								digest: captured.digest,
 								phase: "entered",
+								...(settlementFields === undefined ? {} : settlementFields),
 							});
 							db.prepare(`UPDATE ${t.lineages} SET pending_unsigned=? WHERE object_id=? AND author=?`).run(
 								enteredBytes,
@@ -1374,6 +1405,7 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 							canonicalPreimageBytes: captured.bytes,
 							digest: captured.digest,
 							phase: "entered",
+							...(settlementFields === undefined ? {} : settlementFields),
 						});
 						if (liveLineage.present) {
 							db.prepare(`UPDATE ${t.lineages} SET pending_unsigned=? WHERE object_id=? AND author=?`).run(
@@ -1584,6 +1616,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			return { lineage, plan };
 		});
 		if (state.lineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "issuance lineage is exhausted");
+		if (state.lineage.pendingUnsigned !== undefined) {
+			throw failure("ISSUANCE_RETRY_REQUIRED", "unresolved pending unsigned intent blocks batch issuance");
+		}
 		if ((state.plan?.revision ?? null) !== input.expectedPlanRevision) {
 			throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed before batch sign");
 		}
@@ -1724,6 +1759,9 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 			const liveLineage = readNativeLineage(db, input.scope);
 			if (liveLineage.exhausted || liveLineage.next !== firstSeq) {
 				throw failure("ISSUANCE_RETRY_REQUIRED", "lineage moved during batch sign");
+			}
+			if (liveLineage.pendingUnsigned !== undefined) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "unresolved pending unsigned intent blocks batch issuance");
 			}
 			const existingPlan = readSettlementPlanInTx(db, input.scope);
 			if ((existingPlan?.revision ?? null) !== input.expectedPlanRevision) {
@@ -2232,7 +2270,13 @@ export async function createOpfsBrowserRoomDurableIssuanceStore(
 		const reserved = await session.runWrite(["issuance"], (db) => {
 			const lineage = readNativeLineage(db, scope);
 			if (lineage.exhausted) throw failure("ISSUANCE_EXHAUSTED", "lineage is exhausted");
+			if (lineage.pendingUnsigned !== undefined) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "unresolved pending unsigned intent blocks sequence reservation");
+			}
 			const existingSb = readSequenceBlockLineageInTx(db, scope);
+			if (existingSb !== null && existingSb.issuedThrough < lineage.next) {
+				throw failure("ISSUANCE_RETRY_REQUIRED", "abandoned sequence block range must be closed with a gap record first");
+			}
 			const from = lineage.next;
 			const to = from + blockSize;
 			if (!isValidDurableAuthorSequence(to)) {

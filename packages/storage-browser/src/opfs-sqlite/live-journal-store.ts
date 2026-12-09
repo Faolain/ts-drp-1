@@ -22,6 +22,7 @@ import {
 	createLiveJournalSnapshotValidation,
 	decideLiveJournalDuplicate,
 	decodeJournalRetirementControl,
+	decodeJournalRetirementNativeCarriers,
 	deriveLiveJournalSnapshot,
 	deriveLiveJournalSnapshotReadiness,
 	type DurableLiveJournalStore,
@@ -156,9 +157,13 @@ export function readOpfsJournalRetirementControlRecord(
 	if (row === undefined) return null;
 	if (!(row.record instanceof Uint8Array)) throw new TypeError("corrupt journal retirement control");
 	const bytes = new Uint8Array(row.record);
-	const control = decodeJournalRetirementControl(bytes);
+	const planBytes = copyBlobOrNull(row.plan_record);
+	const control =
+		planBytes !== null
+			? decodeJournalRetirementNativeCarriers(bytes, planBytes)
+			: decodeJournalRetirementNativeCarriers(bytes);
 	if (control.objectId !== objectId) throw new TypeError("journal retirement control object mismatch");
-	return Object.freeze({ control, bytes, planBytes: copyBlobOrNull(row.plan_record) });
+	return Object.freeze({ control, bytes, planBytes });
 }
 
 export function captureOpfsJournalRetirementImage(

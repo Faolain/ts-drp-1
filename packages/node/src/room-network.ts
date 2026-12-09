@@ -378,9 +378,9 @@ interface RoomRegistration {
 	advertisedAuthor: string | undefined;
 	readonly sequenceBlocksSupportedAuthors: Set<string>;
 	readonly capabilityAdvertisedPeers: Set<string>;
-	readonly capabilityAdvertInflightPeers: Set<string>;
+	readonly capabilityAdvertInflightPeers: Map<string, symbol>;
 	readonly svV2AdvertisedPeers: Set<string>;
-	readonly svV2AdvertInflightPeers: Set<string>;
+	readonly svV2AdvertInflightPeers: Map<string, symbol>;
 	/** Phase 7a: optional bounded archive manifest/segment responder backed by local archive custody. */
 	archiveHandler: ArchiveSegmentWireHandler | undefined;
 	readonly archiveControllers: Set<AbortController>;
@@ -799,9 +799,9 @@ export class NodeRoomNetworkAdapter {
 			advertisedAuthor: undefined,
 			sequenceBlocksSupportedAuthors: new Set(),
 			capabilityAdvertisedPeers: new Set(),
-			capabilityAdvertInflightPeers: new Set(),
+			capabilityAdvertInflightPeers: new Map(),
 			svV2AdvertisedPeers: new Set(),
-			svV2AdvertInflightPeers: new Set(),
+			svV2AdvertInflightPeers: new Map(),
 			archiveHandler: undefined,
 			archiveControllers: new Set(),
 			archiveJobs: new Set(),
@@ -1028,8 +1028,9 @@ export class NodeRoomNetworkAdapter {
 			) {
 				continue;
 			}
+			const attemptToken = Symbol("capability-advert-attempt");
 			if (this.#summaryPeersScoped) {
-				registration.capabilityAdvertInflightPeers.add(peer);
+				registration.capabilityAdvertInflightPeers.set(peer, attemptToken);
 			}
 			void this.#networkNode
 				.sendMessage(peer, message)
@@ -1037,6 +1038,7 @@ export class NodeRoomNetworkAdapter {
 					if (
 						this.#summaryPeersScoped &&
 						!registration.closed &&
+						registration.capabilityAdvertInflightPeers.get(peer) === attemptToken &&
 						registration.capabilityAdvertisedPeers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS
 					) {
 						registration.capabilityAdvertisedPeers.add(peer);
@@ -1044,7 +1046,9 @@ export class NodeRoomNetworkAdapter {
 				})
 				.catch(() => undefined)
 				.finally(() => {
-					registration.capabilityAdvertInflightPeers.delete(peer);
+					if (registration.capabilityAdvertInflightPeers.get(peer) === attemptToken) {
+						registration.capabilityAdvertInflightPeers.delete(peer);
+					}
 				});
 		}
 	}
@@ -2127,12 +2131,14 @@ export class NodeRoomNetworkAdapter {
 			if (!force && (registration.svV2AdvertisedPeers.has(peer) || registration.svV2AdvertInflightPeers.has(peer))) {
 				continue;
 			}
-			registration.svV2AdvertInflightPeers.add(peer);
+			const attemptToken = Symbol("sv-v2-advert-attempt");
+			registration.svV2AdvertInflightPeers.set(peer, attemptToken);
 			void this.#networkNode
 				.sendMessage(peer, message)
 				.then(() => {
 					if (
 						!registration.closed &&
+						registration.svV2AdvertInflightPeers.get(peer) === attemptToken &&
 						registration.svV2AdvertisedPeers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS
 					) {
 						registration.svV2AdvertisedPeers.add(peer);
@@ -2140,7 +2146,9 @@ export class NodeRoomNetworkAdapter {
 				})
 				.catch(() => undefined)
 				.finally(() => {
-					registration.svV2AdvertInflightPeers.delete(peer);
+					if (registration.svV2AdvertInflightPeers.get(peer) === attemptToken) {
+						registration.svV2AdvertInflightPeers.delete(peer);
+					}
 				});
 		}
 	}

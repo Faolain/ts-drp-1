@@ -481,9 +481,9 @@ export class OpfsRoomDatabaseSession {
 			await this.waitForReadHoldsClear(owners);
 			if (this.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
 			this.#externalTxActive = true;
-			this.db.exec("BEGIN IMMEDIATE");
-			this.#inTransaction = true;
 			try {
+				this.db.exec("BEGIN IMMEDIATE");
+				this.#inTransaction = true;
 				const result = await fn(this.db);
 				if (this.#inTransaction) {
 					this.db.exec("COMMIT");

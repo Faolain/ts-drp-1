@@ -163,7 +163,7 @@ function makeFakeNetworkNode(peerId: string) {
 				if (idx >= 0) connectHandlers.splice(idx, 1);
 			};
 		},
-		subscribeToPeerDisconnections: (cb: (peer: string) => void) => {
+		subscribeToPeerDisconnects: (cb: (peer: string) => void) => {
 			disconnectHandlers.push(cb);
 			return () => {
 				const idx = disconnectHandlers.indexOf(cb);
@@ -744,6 +744,15 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 			await new Promise((r) => setTimeout(r, 15));
 			expect(attempts).toBe(2);
 			expect(fake.directSent.filter((m) => m.to === "peer-flaky").length).toBe(1);
+			// Third connect event WITHOUT disconnect is suppressed by per-connection deduplication!
+			fake.simulateConnect("peer-flaky");
+			await new Promise((r) => setTimeout(r, 15));
+			expect(attempts).toBe(2);
+			// After disconnect + reconnect, fresh advertisement is sent again!
+			fake.simulateDisconnect("peer-flaky");
+			fake.simulateConnect("peer-flaky");
+			await new Promise((r) => setTimeout(r, 15));
+			expect(attempts).toBe(3);
 		} finally {
 			await adapter.closeAll();
 		}
