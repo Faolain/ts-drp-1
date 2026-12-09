@@ -18343,6 +18343,158 @@
 					]
 				}
 			]
+		},
+		{
+			"file": "packages/blueprints/formal/richtext-yata-peritext-epoch.qnt",
+			"modules": [
+				{
+					"main": "richtextYataPeritextEpoch",
+					"step": "step",
+					"tests": [
+						"concurrentYataDifferentDeliveryOrdersConvergeTest",
+						"epochCompactionZeroTombstonesAndPeritextMarkTest",
+						"displacedEditRebaseAcrossEpochCutConvergesTest",
+						"mutantNonCommutativeTieBreakViolatesTest",
+						"mutantRetainTombstoneOnCompactViolatesTest",
+						"mutantInvalidMarkBoundsViolatesTest",
+						"mutantNonDeterministicRebaseViolatesTest",
+						"mutantDropMarkOnCompactViolatesTest"
+					],
+					"checks": [
+						{
+							"kind": "hold",
+							"init": "init",
+							"invariants": [
+								"safety"
+							],
+							"witnesses": [
+								"witnessConcurrentYataConverged",
+								"witnessZeroTombstoneCompaction",
+								"witnessCompactedPeritextMark",
+								"witnessDisplacedRebaseConverged"
+							],
+							"samples": 5000,
+							"maxSteps": 35
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNonCommutativeTieBreakMutant",
+							"invariants": [
+								"invStrongEventualConsistency"
+							],
+							"samples": 2000,
+							"maxSteps": 25
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepRetainTombstoneOnCompactMutant",
+							"invariants": [
+								"invZeroTombstonesAfterCompaction"
+							],
+							"samples": 2000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepInvalidMarkBoundsMutant",
+							"invariants": [
+								"invPeritextMarkBoundsValid"
+							],
+							"samples": 2000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepNonDeterministicRebaseMutant",
+							"invariants": [
+								"invDisplacedRebaseConvergent"
+							],
+							"samples": 2000,
+							"maxSteps": 35
+						},
+						{
+							"kind": "violate",
+							"init": "init",
+							"step": "stepDropMarkOnCompactMutant",
+							"invariants": [
+								"invZeroTombstonesAfterCompaction"
+							],
+							"samples": 2000,
+							"maxSteps": 30
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"inductiveInvariant": "inductiveSafety",
+							"invariants": [
+								"safety"
+							],
+							"maxSteps": 1,
+							"expect": "hold",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepNonCommutativeTieBreakMutant",
+							"invariants": [
+								"invStrongEventualConsistency"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepRetainTombstoneOnCompactMutant",
+							"invariants": [
+								"invZeroTombstonesAfterCompaction"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepInvalidMarkBoundsMutant",
+							"invariants": [
+								"invPeritextMarkBoundsValid"
+							],
+							"maxSteps": 8,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepNonDeterministicRebaseMutant",
+							"invariants": [
+								"invDisplacedRebaseConvergent"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						},
+						{
+							"kind": "verify",
+							"init": "init",
+							"step": "stepDropMarkOnCompactMutant",
+							"invariants": [
+								"invZeroTombstonesAfterCompaction"
+							],
+							"maxSteps": 6,
+							"expect": "violation",
+							"timeoutMs": 1800000
+						}
+					]
+				}
+			]
 		}
 	]
 }
