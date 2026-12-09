@@ -316,52 +316,67 @@ export function evaluateR10Report(report) {
 		seenAnchors.add(entry.anchorDigest);
 	}
 
-	if (!Array.isArray(samples) || samples.length !== targetEpochs + 1) {
-		throw new TypeError("R10_HEAP_SAMPLES_COUNT_INVALID");
-	}
-	for (let index = 0; index < samples.length; index += 1) {
-		const sample = samples[index];
-		if (sample.epoch !== index || sample.postGc !== true || sample.gcTurns < 3) {
-			throw new TypeError(`R10_HEAP_SAMPLE_INVALID:${String(index)}`);
+	const validateSampleSeries = (series, labelPrefix) => {
+		if (!Array.isArray(series) || series.length !== targetEpochs + 1) {
+			throw new TypeError(`${labelPrefix}R10_HEAP_SAMPLES_COUNT_INVALID`);
 		}
-		const { heapUsed, arrayBuffers, ownedBytes } = sample.memory;
-		if (ownedBytes !== heapUsed + arrayBuffers) {
-			throw new TypeError(`R10_OWNED_BYTES_ACCOUNTING_INVALID:${String(index)}`);
+		for (let index = 0; index < series.length; index += 1) {
+			const sample = series[index];
+			if (sample.epoch !== index || sample.postGc !== true || sample.gcTurns < 3) {
+				throw new TypeError(`${labelPrefix}R10_HEAP_SAMPLE_INVALID:${String(index)}`);
+			}
+			const { heapUsed, arrayBuffers, ownedBytes, rss } = sample.memory;
+			if (!Number.isFinite(heapUsed) || !Number.isFinite(arrayBuffers) || !Number.isFinite(ownedBytes) || !Number.isFinite(rss)) {
+				throw new TypeError(`${labelPrefix}R10_MEMORY_ACCOUNTING_INVALID:${String(index)}`);
+			}
+			if (ownedBytes !== heapUsed + arrayBuffers) {
+				throw new TypeError(`${labelPrefix}R10_OWNED_BYTES_ACCOUNTING_INVALID:${String(index)}`);
+			}
+			if (heapUsed >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
+				throw new TypeError(`${labelPrefix}R10_HEAP_ABSOLUTE_EXCEEDED:${String(heapUsed)}`);
+			}
+			if (ownedBytes >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
+				throw new TypeError(`${labelPrefix}R10_OWNED_BYTES_ABSOLUTE_EXCEEDED:${String(ownedBytes)}`);
+			}
 		}
-		if (heapUsed >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
-			throw new TypeError(`R10_HEAP_ABSOLUTE_EXCEEDED:${String(heapUsed)}`);
-		}
-		if (ownedBytes >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
-			throw new TypeError(`R10_OWNED_BYTES_ABSOLUTE_EXCEEDED:${String(ownedBytes)}`);
-		}
-	}
+		const localSteadyStart = Math.max(4, Math.floor(series.length / 2));
+		const localSteadyWindow = series.slice(localSteadyStart);
+		return {
+			arrayBufferSlope: r10OlsSlope(localSteadyWindow, ({ memory }) => memory.arrayBuffers),
+			heapSlope: r10OlsSlope(localSteadyWindow, ({ memory }) => memory.heapUsed),
+			maximumHeapUsed: Math.max(...series.map(({ memory }) => memory.heapUsed)),
+			maximumOwnedBytes: Math.max(...series.map(({ memory }) => memory.ownedBytes)),
+			maximumRss: Math.max(...series.map(({ memory }) => memory.rss)),
+			ownedBytesSlope: r10OlsSlope(localSteadyWindow, ({ memory }) => memory.ownedBytes),
+			steadyStart: localSteadyStart,
+			steadyWindowLength: localSteadyWindow.length,
+		};
+	};
 
-	const steadyStart = Math.max(4, Math.floor(samples.length / 2));
+	const primaryStats = validateSampleSeries(samples, "");
+	const steadyStart = primaryStats.steadyStart;
 	const steadyWindow = samples.slice(steadyStart);
-	const sampleHeapSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.heapUsed);
-	const sampleArrayBufferSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.arrayBuffers);
-	const sampleOwnedBytesSlope = r10OlsSlope(steadyWindow, ({ memory }) => memory.ownedBytes);
-	let heapSlope = sampleHeapSlope;
-	let arrayBufferSlope = sampleArrayBufferSlope;
-	let ownedBytesSlope = sampleOwnedBytesSlope;
+	let heapSlope = primaryStats.heapSlope;
+	let arrayBufferSlope = primaryStats.arrayBufferSlope;
+	let ownedBytesSlope = primaryStats.ownedBytesSlope;
+	let maximumHeapUsed = primaryStats.maximumHeapUsed;
+	let maximumOwnedBytes = primaryStats.maximumOwnedBytes;
+	let maximumRss = primaryStats.maximumRss;
 	if (topology === "multi-zone-sharded") {
-		const zoneSlopes = report.zoneEvaluatedSlopes;
-		if (zoneSlopes === undefined) {
-			throw new TypeError("R10_ZONE_EVALUATED_SLOPES_REQUIRED");
+		if (!Array.isArray(report.zoneSamples) || report.zoneSamples.length !== zoneCount) {
+			throw new TypeError("R10_ZONE_SAMPLES_REQUIRED");
 		}
-		if (
-			typeof zoneSlopes !== "object" ||
-			zoneSlopes === null ||
-			!Number.isFinite(zoneSlopes.heapSlope) ||
-			!Number.isFinite(zoneSlopes.arrayBufferSlope) ||
-			!Number.isFinite(zoneSlopes.ownedBytesSlope)
-		) {
-			throw new TypeError("R10_ZONE_EVALUATED_SLOPES_INVALID");
+		// Independently recompute slopes and absolute peaks from every zone's raw samples without
+		// trusting precomputed summary metadata.
+		for (let z = 0; z < report.zoneSamples.length; z += 1) {
+			const zoneStats = validateSampleSeries(report.zoneSamples[z], `ZONE_${String(z)}:`);
+			heapSlope = Math.max(heapSlope, zoneStats.heapSlope);
+			arrayBufferSlope = Math.max(arrayBufferSlope, zoneStats.arrayBufferSlope);
+			ownedBytesSlope = Math.max(ownedBytesSlope, zoneStats.ownedBytesSlope);
+			maximumHeapUsed = Math.max(maximumHeapUsed, zoneStats.maximumHeapUsed);
+			maximumOwnedBytes = Math.max(maximumOwnedBytes, zoneStats.maximumOwnedBytes);
+			maximumRss = Math.max(maximumRss, zoneStats.maximumRss);
 		}
-		// Never allow supplemental multi-zone metadata to mask excessive growth in recorded samples.
-		heapSlope = Math.max(sampleHeapSlope, zoneSlopes.heapSlope);
-		arrayBufferSlope = Math.max(sampleArrayBufferSlope, zoneSlopes.arrayBufferSlope);
-		ownedBytesSlope = Math.max(sampleOwnedBytesSlope, zoneSlopes.ownedBytesSlope);
 	}
 	const slopeLimit = targetEpochs >= 64 ? R10_ACCEPTANCE_SLOPE_LIMIT_BYTES : R10_CI_SLOPE_LIMIT_BYTES;
 	if (heapSlope > slopeLimit) {
@@ -373,34 +388,6 @@ export function evaluateR10Report(report) {
 	if (arrayBufferSlope > slopeLimit) {
 		throw new TypeError(`R10_ARRAY_BUFFER_SLOPE_EXCEEDED:${Math.round(arrayBufferSlope)}>${String(slopeLimit)}`);
 	}
-
-	let zonePeakHeap = 0;
-	let zonePeakOwned = 0;
-	let zonePeakRss = 0;
-	if (topology === "multi-zone-sharded") {
-		const zonePeak = report.zonePeakMemory;
-		if (zonePeak === undefined) {
-			throw new TypeError("R10_ZONE_PEAK_MEMORY_REQUIRED");
-		}
-		if (
-			typeof zonePeak !== "object" ||
-			zonePeak === null ||
-			!Number.isFinite(zonePeak.maximumHeapUsed) ||
-			zonePeak.maximumHeapUsed < 0 ||
-			!Number.isFinite(zonePeak.maximumOwnedBytes) ||
-			zonePeak.maximumOwnedBytes < 0 ||
-			!Number.isFinite(zonePeak.maximumRss) ||
-			zonePeak.maximumRss < 0
-		) {
-			throw new TypeError("R10_ZONE_PEAK_MEMORY_INVALID");
-		}
-		zonePeakHeap = zonePeak.maximumHeapUsed;
-		zonePeakOwned = zonePeak.maximumOwnedBytes;
-		zonePeakRss = zonePeak.maximumRss;
-	}
-	const maximumHeapUsed = Math.max(...samples.map(({ memory }) => memory.heapUsed), zonePeakHeap);
-	const maximumOwnedBytes = Math.max(...samples.map(({ memory }) => memory.ownedBytes), zonePeakOwned);
-	const maximumRss = Math.max(...samples.map(({ memory }) => memory.rss), zonePeakRss);
 	if (maximumHeapUsed >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
 		throw new TypeError(`R10_HEAP_ABSOLUTE_EXCEEDED:${String(maximumHeapUsed)}`);
 	}
@@ -2008,16 +1995,9 @@ export async function runR10Sharded(options = {}) {
 		wave3CarrierTelemetry: globalCarriers,
 		writers,
 		zoneCount,
-		zoneEvaluatedSlopes: Object.freeze({
-			arrayBufferSlope: Math.max(...zoneReports.map((report) => report.evaluation.arrayBufferSlope)),
-			heapSlope: Math.max(...zoneReports.map((report) => report.evaluation.heapSlope)),
-			ownedBytesSlope: Math.max(...zoneReports.map((report) => report.evaluation.ownedBytesSlope)),
-		}),
-		zonePeakMemory: Object.freeze({
-			maximumHeapUsed: Math.max(...zoneReports.map((report) => report.evaluation.maximumHeapUsed)),
-			maximumOwnedBytes: Math.max(...zoneReports.map((report) => report.evaluation.maximumOwnedBytes)),
-			maximumRss: Math.max(...zoneReports.map((report) => report.evaluation.maximumRss)),
-		}),
+		// Preserve each zone's raw post-GC Creator sample series so evaluateR10Report() can
+		// independently recompute every zone's OLS slope and absolute ceiling from persisted reports.
+		zoneSamples: Object.freeze(zoneReports.map((report) => report.samples)),
 	});
 	const evaluation = evaluateR10Report(rawReport);
 	const summary = Object.freeze({ ...rawReport, evaluation });

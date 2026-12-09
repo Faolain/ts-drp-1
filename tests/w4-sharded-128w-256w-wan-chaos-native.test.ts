@@ -389,6 +389,26 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		await burstEngine.drain(2_000);
 		expect(deliveredDuringBurst).toBe(0);
 		expect(burstEngine.telemetry().droppedPartition).toBe(1);
+
+		// Partial heal of one peer out of a multi-peer isolated group newly partitions it from the
+		// still-isolated peer and must drop in-flight packets between them immediately.
+		burstEngine.partitionPeers(["peer-a", "peer-b"]);
+		let deliveredAcrossPartialHeal = 0;
+		burstEngine.transmit({
+			byteLength: 16,
+			deliver: () => {
+				deliveredAcrossPartialHeal += 1;
+			},
+			from: "peer-a",
+			payload: "within-minority",
+			to: "peer-b",
+		});
+		expect(burstEngine.telemetry().inFlight).toBe(1);
+		burstEngine.healPeers(["peer-a"]);
+		burstEngine.healPeers(["peer-b"]);
+		await burstEngine.drain(2_000);
+		expect(deliveredAcrossPartialHeal).toBe(0);
+		expect(burstEngine.telemetry().droppedPartition).toBe(2);
 	});
 
 	it(
@@ -1220,16 +1240,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 								verifiedColumnarEpochs: epochs + 1,
 								writers,
 							},
-							zoneEvaluatedSlopes: {
-								arrayBufferSlope: 0,
-								heapSlope: 0,
-								ownedBytesSlope: 0,
-							},
-							zonePeakMemory: {
-								maximumHeapUsed: 90_000_000,
-								maximumOwnedBytes: 94_000_000,
-								maximumRss: 160_000_000,
-							},
+							zoneSamples: Array.from({ length: zoneCount }, () => samples),
 						}
 					: {}),
 			};
@@ -1242,12 +1253,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				const singleProcEval = evaluateR10Report({ ...validReport, mode: "single" });
 				expect(singleProcEval.topology).toBe("single-room-single-process");
 			} else {
-				expect(() => evaluateR10Report({ ...validReport, zoneEvaluatedSlopes: undefined })).toThrow(
-					"R10_ZONE_EVALUATED_SLOPES_REQUIRED"
-				);
-				expect(() => evaluateR10Report({ ...validReport, zonePeakMemory: undefined })).toThrow(
-					"R10_ZONE_PEAK_MEMORY_REQUIRED"
-				);
+				expect(() => evaluateR10Report({ ...validReport, zoneSamples: undefined })).toThrow("R10_ZONE_SAMPLES_REQUIRED");
 				expect(() => evaluateR10Report({ ...validReport, wave3CarrierTelemetry: undefined })).toThrow(
 					"R10_WAVE3_CARRIERS_REQUIRED"
 				);
@@ -1324,7 +1330,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 					`svV2=${summary.wave3CarrierTelemetry?.lastSvV2FrameBytes}B mismatches=${summary.digestMismatches} orphans=${summary.sharded.childProcessSummary.orphanCount}\n`
 			);
 		},
-		600_000
+		Math.max(600_000, Number(process.env.R10_128W_EPOCHS ?? 5) * 45_000)
 	);
 
 	it(
@@ -1388,6 +1394,6 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 					`svV2=${summary.wave3CarrierTelemetry?.lastSvV2FrameBytes}B mismatches=${summary.digestMismatches} orphans=${summary.sharded.childProcessSummary.orphanCount}\n`
 			);
 		},
-		900_000
+		Math.max(900_000, Number(process.env.R10_256W_EPOCHS ?? 5) * 60_000)
 	);
 });

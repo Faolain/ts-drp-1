@@ -353,6 +353,9 @@ export function createWanChaosEngine(rawConfig: WanChaosConfig): WanChaosEngine 
 				blockedLinks.delete(link);
 			}
 		}
+		// Partial healing of one peer out of a multi-peer isolated group newly partitions it from
+		// peers that remain isolated; drop any in-flight packets on those newly blocked links.
+		dropBlockedInFlight();
 	};
 
 	const healAll = (): void => {
