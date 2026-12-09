@@ -311,9 +311,24 @@ export function evaluateR10Report(report) {
 		throw new TypeError(`R10_ARRAY_BUFFER_SLOPE_EXCEEDED:${Math.round(arrayBufferSlope)}>${String(slopeLimit)}`);
 	}
 
-	const maximumHeapUsed = Math.max(...samples.map(({ memory }) => memory.heapUsed));
-	const maximumOwnedBytes = Math.max(...samples.map(({ memory }) => memory.ownedBytes));
-	const maximumRss = Math.max(...samples.map(({ memory }) => memory.rss));
+	const maximumHeapUsed = Math.max(
+		...samples.map(({ memory }) => memory.heapUsed),
+		report.zonePeakMemory?.maximumHeapUsed ?? 0
+	);
+	const maximumOwnedBytes = Math.max(
+		...samples.map(({ memory }) => memory.ownedBytes),
+		report.zonePeakMemory?.maximumOwnedBytes ?? 0
+	);
+	const maximumRss = Math.max(
+		...samples.map(({ memory }) => memory.rss),
+		report.zonePeakMemory?.maximumRss ?? 0
+	);
+	if (maximumHeapUsed >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
+		throw new TypeError(`R10_HEAP_ABSOLUTE_EXCEEDED:${String(maximumHeapUsed)}`);
+	}
+	if (maximumOwnedBytes >= R10_ABSOLUTE_HEAP_LIMIT_BYTES) {
+		throw new TypeError(`R10_OWNED_BYTES_ABSOLUTE_EXCEEDED:${String(maximumOwnedBytes)}`);
+	}
 
 	return Object.freeze({
 		// Same-room R10 acceptance eligibility applies strictly to single-room runs, never multi-zone throughput runs.
@@ -1376,7 +1391,7 @@ const root = process.env.R10_REPO_ROOT;
 const writers = Number(process.env.R10_PROBE_WRITERS);
 const targetEpochs = Number(process.env.R10_PROBE_EPOCHS);
 const { ed25519 } = await import("@noble/curves/ed25519.js");
-const { encodeCanonical } = await import("@ts-drp/canonical");
+const { encodeCanonical, hashDomain } = await import("@ts-drp/canonical");
 const { decodeBinaryAclV4, encodeBinaryAclV4 } = await import(pathToFileURL(resolve(root, "packages/protocol-v3/dist/src/binary-acl-v4.js")).href);
 const { encodeCompactFrontiers } = await import(pathToFileURL(resolve(root, "packages/protocol-v3/dist/src/compact-frontiers.js")).href);
 const { decodeColumnarSnapshotV2, encodeColumnarSnapshotV2 } = await import(pathToFileURL(resolve(root, "packages/protocol-v3/dist/src/columnar-snapshot-v2.js")).href);
@@ -1455,13 +1470,15 @@ for (let ep = 0; ep <= targetEpochs; ep += 1) {
 		frontiers,
 		objectId,
 	});
+	const worldDigest = Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical(world))).toString("hex");
 	const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
 		expectedAclDigest: v2Snapshot.canonicalAclV3Digest,
 		expectedPayloadDigest: v2Snapshot.payloadDigest,
+		expectedStateDigest: worldDigest,
 		maxDecompressedBytes: 16 * 1024 * 1024,
 	});
 	if (!v2Decoded.ok) throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_DECODE_FAILED:epoch=\${ep}:\${v2Decoded.reason}\`);
-	if (v2Decoded.binaryAclV4Digest !== v2Snapshot.binaryAclV4Digest) {
+	if (v2Decoded.snapshot.binaryAclV4?.aclDigest !== v2Snapshot.binaryAclV4Digest) {
 		throw new TypeError(\`R10_GLOBAL_COLUMNAR_V2_ACL_V4_MISMATCH:epoch=\${ep}\`);
 	}
 	lastSnapshotV1Bytes = v1Bytes;
@@ -1821,6 +1838,11 @@ export async function runR10Sharded(options = {}) {
 		wave3CarrierTelemetry: globalCarriers,
 		writers,
 		zoneCount,
+		zonePeakMemory: Object.freeze({
+			maximumHeapUsed: Math.max(...zoneReports.map((report) => report.evaluation.maximumHeapUsed)),
+			maximumOwnedBytes: Math.max(...zoneReports.map((report) => report.evaluation.maximumOwnedBytes)),
+			maximumRss: Math.max(...zoneReports.map((report) => report.evaluation.maximumRss)),
+		}),
 	});
 	const evaluation = evaluateR10Report(rawReport);
 	const summary = Object.freeze({ ...rawReport, evaluation });
@@ -1851,6 +1873,8 @@ export async function runR10Subprocess(options = {}) {
 		importHook,
 		fileURLToPath(import.meta.url),
 		"worker",
+		"--writers",
+		String(writers),
 		"--epochs",
 		String(epochs),
 		"--restart-every",

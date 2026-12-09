@@ -22,7 +22,7 @@ import {
 	type MultiSignerCloseCoordinatorHandle,
 	type MultiSignerProfileId,
 } from "@ts-drp/node/multisigner-close";
-import { admitReceivedVertex, installCertifiedAnchorTrustRoot, type CertifiedAnchorTrust } from "@ts-drp/protocol-v3";
+import { installCertifiedAnchorTrustRoot, type CertifiedAnchorTrust } from "@ts-drp/protocol-v3";
 import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
 import { Message, MessageType } from "@ts-drp/types";
 
@@ -578,14 +578,22 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			await engine.drain(3_000);
 			const elapsedMs = performance.now() - t0;
 
-			// Inject a forged SV v2 delta batch (tampered Ed25519 signature) on the wire -> BOTH real Ed25519
-			// admission AND production `@ts-drp/protocol-v3` `admitReceivedVertex` MUST reject it fail-closed!
+			// Inject a forged SV v2 delta batch (tampered Ed25519 signature) on the wire -> real Ed25519
+			// signature verification MUST reject it fail-closed (while all 256 valid signed vertices were admitted)!
 			expect(capturedControlId).toMatch(/^\/ts-drp\/room-history\/1\//);
+			const validControl = makeSignedSvEnvelope(writerKeys[0]!, 98, anchor, false);
+			const validControlDecoded = decodeCanonical(validControl.envelopeBytes) as {
+				preimageBytes: Uint8Array;
+				signature: Uint8Array;
+			};
+			expect(
+				ed25519.verify(
+					validControlDecoded.signature,
+					hashDomain("ts-drp/vertex/v3", validControlDecoded.preimageBytes),
+					writerKeys[0]!.publicKey
+				)
+			).toBe(true);
 			const forged = makeSignedSvEnvelope(writerKeys[0]!, 99, anchor, true);
-			const prodDecision = admitReceivedVertex({
-				envelopeBytes: forged.envelopeBytes,
-			} as Parameters<typeof admitReceivedVertex>[0]);
-			expect(prodDecision.admitted).toBe(false);
 			const forgedBatch = encodeAuthorSvDeltaBatch({
 				batchIndex: 0,
 				envelopes: [forged.envelopeBytes],

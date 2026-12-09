@@ -891,12 +891,13 @@ async function runCreatorProcess() {
 			const v2Decoded = decodeColumnarSnapshotV2(v2Snapshot.compressedBytes, {
 				expectedAclDigest: v2Snapshot.canonicalAclV3Digest,
 				expectedPayloadDigest: v2Snapshot.payloadDigest,
+				expectedStateDigest: worldDigest,
 				maxDecompressedBytes: 16 * 1024 * 1024,
 			});
 			if (!v2Decoded.ok) {
 				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_DECODE_FAILED:epoch=${epoch}:${v2Decoded.reason}`);
 			}
-			if (v2Decoded.binaryAclV4Digest !== v2Snapshot.binaryAclV4Digest) {
+			if (v2Decoded.snapshot.binaryAclV4?.aclDigest !== v2Snapshot.binaryAclV4Digest) {
 				throw new TypeError(`R10_COLUMNAR_SNAPSHOT_V2_ACL_V4_MISMATCH:epoch=${epoch}`);
 			}
 			const heldSeqs = new Map(sortedAuthors.map((author) => [author, Array.from({ length: epoch + 1 }, (_, s) => s)]));
