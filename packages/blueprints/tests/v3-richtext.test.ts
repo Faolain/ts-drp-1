@@ -603,5 +603,34 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 				fallbackOffset: 0,
 			})
 		).toThrow(TypeError);
+		// Codex Pass-8 P2: captureRichTextOperation also rejects sequence-range overflow before marking proved!
+		expect(() =>
+			captureRichTextOperation({
+				action: "insert",
+				opId: [1, AUTHOR_A, Number.MAX_SAFE_INTEGER],
+				itemId: [AUTHOR_A, Number.MAX_SAFE_INTEGER],
+				originLeft: null,
+				originRight: null,
+				text: "ab",
+				sourceEpoch: 0,
+				fallbackOffset: 0,
+			})
+		).toThrow(TypeError);
+		expect(() =>
+			captureRichTextOperation({
+				action: "replaceRange",
+				opId: [1, AUTHOR_A, Number.MAX_SAFE_INTEGER],
+				deleteTargets: [],
+				insert: {
+					itemId: [AUTHOR_A, Number.MAX_SAFE_INTEGER],
+					originLeft: null,
+					originRight: null,
+					text: "ab",
+				},
+				sourceEpoch: 0,
+				fallbackStart: 0,
+				fallbackEnd: 0,
+			})
+		).toThrow(TypeError);
 	});
 });

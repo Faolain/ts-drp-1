@@ -454,14 +454,19 @@ export function captureRichTextOperation(
 				"sourceEpoch",
 				"fallbackOffset",
 			]);
+			const itemId = captureItemId(rec.itemId, false);
+			const text = assertValidUnicodeString(rec.text as string, "insert text", RICHTEXT_LIMITS.maxInsertLength);
+			if (itemId[1] > Number.MAX_SAFE_INTEGER - text.length) {
+				throw new TypeError("rich-text item sequence range exceeds MAX_SAFE_INTEGER");
+			}
 			return markProvedRichTextOp(
 				Object.freeze({
 					action: "insert" as const,
 					opId: captureOpId(rec.opId),
-					itemId: captureItemId(rec.itemId, false),
+					itemId,
 					originLeft: captureNullableItemId(rec.originLeft),
 					originRight: captureNullableItemId(rec.originRight),
-					text: assertValidUnicodeString(rec.text as string, "insert text", RICHTEXT_LIMITS.maxInsertLength),
+					text,
 					sourceEpoch: captureInt(rec.sourceEpoch, 0),
 					fallbackOffset: captureInt(rec.fallbackOffset, 0, RICHTEXT_LIMITS.maxTotalRunChars),
 				}) as RichTextInsertOperation
@@ -560,11 +565,20 @@ export function captureRichTextOperation(
 				| undefined;
 			if (rec.insert !== undefined) {
 				const iRec = captureRecord(rec.insert, ["itemId", "originLeft", "originRight", "text"]);
+				const insertItemId = captureItemId(iRec.itemId, false);
+				const insertText = assertValidUnicodeString(
+					iRec.text as string,
+					"replaceRange insert text",
+					RICHTEXT_LIMITS.maxInsertLength
+				);
+				if (insertItemId[1] > Number.MAX_SAFE_INTEGER - insertText.length) {
+					throw new TypeError("rich-text item sequence range exceeds MAX_SAFE_INTEGER");
+				}
 				insertSpec = Object.freeze({
-					itemId: captureItemId(iRec.itemId, false),
+					itemId: insertItemId,
 					originLeft: captureNullableItemId(iRec.originLeft),
 					originRight: captureNullableItemId(iRec.originRight),
-					text: assertValidUnicodeString(iRec.text as string, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength),
+					text: insertText,
 				});
 			}
 			return markProvedRichTextOp(
