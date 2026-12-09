@@ -15,6 +15,7 @@ import {
 	type UntrustedArchivePageFetchResult,
 	type UntrustedArchivePageSource,
 	verifyArchiveIndexEntry,
+	verifyArchiveSegmentSignaturesBatch,
 } from "@ts-drp/compaction";
 import type { SnapshotChunkProtocolPort, SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
 import {
@@ -1612,6 +1613,7 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		let finalArchiveRoot = EMPTY_ROOT_HEX;
 		let totalContentChunkBytes = 0;
 		let totalSignatureChunkBytes = 0;
+		let segmentBuildMs = 0;
 
 		for (let epoch = 0; epoch < EPOCH_COUNT; epoch++) {
 			if (epoch > 0 && epoch % 20 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1663,12 +1665,14 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 					};
 					dependency = vertexDigest;
 				}
+				const segStartMs = performance.now();
 				const seg = buildArchiveSegmentV2({
 					objectId: OBJECT_ID,
 					epoch,
 					records,
 					limits,
 				});
+				segmentBuildMs += performance.now() - segStartMs;
 				expect(seg.chunks).toHaveLength(2);
 				totalContentChunkBytes += seg.chunks[0]!.bytes.byteLength;
 				totalSignatureChunkBytes += seg.chunks[1]!.bytes.byteLength;
@@ -1916,6 +1920,23 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 		const fullAuditStats = auditClient.inspect();
 		const fullAudit3PageKiB = Number((fullAuditStats.transferredBytes / 1024).toFixed(2));
 
+		// 3) Coarse WASM Batch Ed25519 Audit over all 1,000 genuinely signed records of leaf 500!
+		const pubKeyRaw = new Uint8Array(keyPair.publicKey.export({ format: "der", type: "spki" }).subarray(-32));
+		expect(auditMiddle.ok).toBe(true);
+		let batchAudit1000SigsMs = 0;
+		if (auditMiddle.ok) {
+			const batchStartMs = performance.now();
+			const batchAudit = await verifyArchiveSegmentSignaturesBatch({
+				records: auditMiddle.page.records,
+				resolvePublicKey: () => pubKeyRaw,
+			});
+			batchAudit1000SigsMs = Number((performance.now() - batchStartMs).toFixed(2));
+			expect(batchAudit.allValid).toBe(true);
+			expect(batchAudit.verifiedCount).toBe(RECORDS_PER_SEGMENT);
+			expect(batchAudit.failedIndices).toEqual([]);
+			expect(batchAudit.backend).toBe("wasm-batch");
+		}
+
 		console.info(
 			`[PHASE7A-1M-V2-COLUMNAR-GATE] ${JSON.stringify({
 				schemaVersion: 2,
@@ -1935,6 +1956,8 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 				fullAudit3PageBytes: fullAuditStats.transferredBytes,
 				fullAudit3PageKiB,
 				fullAuditPagingLatencyMs,
+				batchAudit1000SigsMs,
+				segmentBuildMs: Math.round(segmentBuildMs),
 				buildMs,
 			})}`
 		);
