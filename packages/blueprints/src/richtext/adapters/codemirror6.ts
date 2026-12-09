@@ -1,11 +1,13 @@
 import { type RichTextEditOperation, type RichTextState } from "../types.js";
 import {
 	applyRichTextOperation,
+	buildAddMarkOp,
 	buildDeleteOp,
 	buildInsertOp,
 	buildReplaceRangeOp,
 	deriveNextAuthorSeq,
 	getRichTextVisibleText,
+	resolveRichTextMarks,
 } from "../yata-peritext.js";
 import { captureRelativeCursor, resolveRelativeCursor } from "./ephemeral-cursors.js";
 
@@ -147,6 +149,13 @@ export function codeMirrorChangeSetToRichTextOps(
 			to += 1;
 		}
 		// 2. Prevent a local edit from juxtaposing a preceding standalone `\r` with a following `\n` (which would collapse two line breaks into CRLF!).
+		let preservedCrMarks:
+			| readonly Readonly<{
+					markType: import("../types.js").RichTextMarkType;
+					attrs?: import("../types.js").RichTextMarkAttrs;
+					expand?: import("../types.js").PeritextExpandPolicy;
+			  }>[]
+			| undefined;
 		if (
 			from > 0 &&
 			curText.charCodeAt(from - 1) === 13 &&
@@ -155,6 +164,10 @@ export function codeMirrorChangeSetToRichTextOps(
 		) {
 			from -= 1;
 			insertText = "\n" + insertText;
+			const crMarks = resolveRichTextMarks(state).filter((sp) => sp.start <= from && sp.end >= from + 1);
+			if (crMarks.length > 0) {
+				preservedCrMarks = crMarks;
+			}
 		}
 
 		if (from === to && insertText.length > 0) {
@@ -172,6 +185,26 @@ export function codeMirrorChangeSetToRichTextOps(
 			seq += insertText.length;
 			state = applyRichTextOperation(state, op);
 			ops.push(op);
+		}
+		if (preservedCrMarks !== undefined) {
+			const activeNow = resolveRichTextMarks(state);
+			for (let m = 0; m < preservedCrMarks.length; m += 1) {
+				const sp = preservedCrMarks[m]!;
+				const alreadyActive = activeNow.some(
+					(cur) =>
+						cur.start <= from &&
+						cur.end >= from + 1 &&
+						cur.markType === sp.markType &&
+						cur.attrs?.href === sp.attrs?.href &&
+						cur.attrs?.commentId === sp.attrs?.commentId
+				);
+				if (!alreadyActive) {
+					const markOp = buildAddMarkOp(state, author, seq, from, from + 1, sp.markType, sp.attrs, sp.expand);
+					seq += 1;
+					state = applyRichTextOperation(state, markOp);
+					ops.push(markOp);
+				}
+			}
 		}
 		offsetDelta += insertText.length - (to - from);
 	});

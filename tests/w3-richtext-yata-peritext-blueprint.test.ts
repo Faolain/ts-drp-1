@@ -2521,5 +2521,37 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			changes: { iterChanges: (fn) => fn(1, 2, 1, 2, "\ude01") },
 		});
 		expect(getRichTextVisibleText(cmEmojiLocal.getState())).toBe("😁");
+
+		// 113 (Pass-34 P2): Preserves marks on a standalone `\r` when CM6 rewrites `\rx` -> `\n` to avoid collapsing `\r\n`!
+		let boldCrState = createRichTextState("a\rx\nb");
+		boldCrState = applyRichTextOperation(boldCrState, buildAddMarkOp(boldCrState, authorB, 0, 1, 2, "bold"));
+		const cmBoldCr = createCodeMirror6Binding({
+			author: authorA,
+			initialState: boldCrState,
+			emitOps: () => undefined,
+			dispatchRemote: () => undefined,
+		});
+		cmBoldCr.handleLocalUpdate({
+			changes: { iterChanges: (fn) => fn(2, 3, 2, 2, "") },
+		});
+		expect(getRichTextVisibleText(cmBoldCr.getState())).toBe("a\n\nb");
+		expect(resolveRichTextMarks(cmBoldCr.getState())).toEqual([{ start: 1, end: 2, markType: "bold" }]);
+
+		// 114 (Pass-34 P2): ProseMirror adapter aligns surrogate-pair replacements (`😀` -> `😁`) in BOTH remote diffs AND programmatic local low-surrogate steps!
+		const pmEmojiRemote = richTextDeltaToProseMirrorSteps(createRichTextState("😀"), createRichTextState("😁"), {
+			docOffset: 1,
+		});
+		expect(pmEmojiRemote).toEqual([{ stepType: "replace", from: 1, to: 3, text: "😁", unmarked: true }]);
+		const pmEmojiLocal = createTipTapProseMirrorBinding({
+			author: authorA,
+			initialState: createRichTextState("😀"),
+			docOffset: 1,
+			emitOps: () => undefined,
+			applyRemoteSteps: () => undefined,
+		});
+		pmEmojiLocal.handleLocalTransaction({
+			steps: [{ stepType: "replace", from: 2, to: 3, text: "\ude01" }],
+		});
+		expect(getRichTextVisibleText(pmEmojiLocal.getState())).toBe("😁");
 	}, 30_000);
 });

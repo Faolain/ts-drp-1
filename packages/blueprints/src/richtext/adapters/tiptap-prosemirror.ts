@@ -242,6 +242,14 @@ function classifyProseMirrorStep(step: ProseMirrorStepLike): "addMark" | "remove
 	return "other";
 }
 
+function isHighSurrogate(code: number): boolean {
+	return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+	return code >= 0xdc00 && code <= 0xdfff;
+}
+
 /** Standard `prosemirror-schema-basic` mark name aliases (`strong` ↔ `bold`, `em` ↔ `italic`). */
 const PROSEMIRROR_MARK_ALIASES: Readonly<Record<string, RichTextMarkType>> = Object.freeze({
 	strong: "bold",
@@ -432,20 +440,48 @@ export function prosemirrorStepsToRichTextOps(
 
 		// ReplaceStep (insert, delete, or replaceRange) + any marks carried on the inserted slice!
 		const payload = extractReplacePayload(step as ProseMirrorReplaceStepLike);
-		const insertText = payload.text;
-		if (from === to && insertText.length === 0) continue;
-		if (from === to && insertText.length > 0) {
-			const op = buildInsertOp(state, author, seq, from, insertText);
+		let replFrom = from;
+		let replTo = to;
+		let insertText = payload.text;
+		if (replFrom === replTo && insertText.length === 0) continue;
+
+		// Expand mid-surrogate replacements to whole UTF-16 code-point boundaries so programmatic partial-emoji edits succeed cleanly.
+		let expandedLeft = 0;
+		let expandedRight = 0;
+		const curText = getRichTextVisibleText(state);
+		if (
+			replFrom > 0 &&
+			replFrom < curText.length &&
+			isHighSurrogate(curText.charCodeAt(replFrom - 1)) &&
+			isLowSurrogate(curText.charCodeAt(replFrom))
+		) {
+			replFrom -= 1;
+			insertText = curText.charAt(replFrom) + insertText;
+			expandedLeft = 1;
+		}
+		if (
+			replTo > 0 &&
+			replTo < curText.length &&
+			isHighSurrogate(curText.charCodeAt(replTo - 1)) &&
+			isLowSurrogate(curText.charCodeAt(replTo))
+		) {
+			insertText += curText.charAt(replTo);
+			replTo += 1;
+			expandedRight = 1;
+		}
+
+		if (replFrom === replTo && insertText.length > 0) {
+			const op = buildInsertOp(state, author, seq, replFrom, insertText);
 			seq += insertText.length;
 			state = applyRichTextOperation(state, op);
 			ops.push(op);
 		} else if (insertText.length === 0) {
-			const op = buildDeleteOp(state, author, seq, from, to);
+			const op = buildDeleteOp(state, author, seq, replFrom, replTo);
 			seq += 1;
 			state = applyRichTextOperation(state, op);
 			ops.push(op);
 		} else {
-			const op = buildReplaceRangeOp(state, author, seq, from, to, insertText);
+			const op = buildReplaceRangeOp(state, author, seq, replFrom, replTo, insertText);
 			seq += insertText.length;
 			state = applyRichTextOperation(state, op);
 			ops.push(op);
@@ -457,8 +493,8 @@ export function prosemirrorStepsToRichTextOps(
 			for (let s = 0; s < payload.segments.length; s += 1) {
 				const seg = payload.segments[s]!;
 				if (!seg.hasExplicitMarks) continue;
-				const segFrom = from + seg.start;
-				const segTo = from + seg.end;
+				const segFrom = replFrom + (s === 0 ? 0 : expandedLeft) + seg.start;
+				const segTo = replFrom + expandedLeft + seg.end + (s === payload.segments.length - 1 ? expandedRight : 0);
 				for (let a = 0; a < activeAfterInsert.length; a += 1) {
 					const activeSpan = activeAfterInsert[a]!;
 					if (activeSpan.end <= segFrom || activeSpan.start >= segTo) continue;
@@ -517,12 +553,32 @@ function diffPlainText(prevText: string, nextText: string): Readonly<{ from: num
 	while (prefix < minLen && prevText.charCodeAt(prefix) === nextText.charCodeAt(prefix)) {
 		prefix += 1;
 	}
+	// Never split a UTF-16 surrogate pair at the diff prefix boundary!
+	if (
+		prefix > 0 &&
+		((prefix < prevLen && isHighSurrogate(prevText.charCodeAt(prefix - 1)) && isLowSurrogate(prevText.charCodeAt(prefix))) ||
+			(prefix < nextLen && isHighSurrogate(nextText.charCodeAt(prefix - 1)) && isLowSurrogate(nextText.charCodeAt(prefix))))
+	) {
+		prefix -= 1;
+	}
 	let suffix = 0;
 	while (
 		suffix < minLen - prefix &&
 		prevText.charCodeAt(prevLen - 1 - suffix) === nextText.charCodeAt(nextLen - 1 - suffix)
 	) {
 		suffix += 1;
+	}
+	// Never split a UTF-16 surrogate pair at the diff suffix boundary!
+	if (
+		suffix > 0 &&
+		((prevLen - suffix > 0 &&
+			isHighSurrogate(prevText.charCodeAt(prevLen - suffix - 1)) &&
+			isLowSurrogate(prevText.charCodeAt(prevLen - suffix))) ||
+			(nextLen - suffix > 0 &&
+				isHighSurrogate(nextText.charCodeAt(nextLen - suffix - 1)) &&
+				isLowSurrogate(nextText.charCodeAt(nextLen - suffix))))
+	) {
+		suffix -= 1;
 	}
 	return {
 		from: prefix,
