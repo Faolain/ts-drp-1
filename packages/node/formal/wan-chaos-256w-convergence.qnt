@@ -38,6 +38,7 @@
 //   - stepSilentDropOnLossMutant         -> breaks invWanConvergenceAfterHeal
 //   - stepMinoritySealPartitionMutant    -> breaks invBftSafetyUnderWanPartition
 //   - stepEphemeralRegressOnReorderMutant -> breaks invEphemeralMonotoneUnderReorder
+//   - stepEphemeralBypassAuthMutant      -> breaks invEphemeralMonotoneUnderReorder (ACL/contextTag bypass)
 //   - stepUnbounded256wProofMutant       -> breaks invProofCapUnder256Writers
 module wanChaos256wConvergence {
   // ---- Finite domains (Apalache-friendly, strictly linear) ----
@@ -108,6 +109,7 @@ module wanChaos256wConvergence {
   var ephAcceptedSeqs: Set[int]
   var ephInFlightSeqs: Set[int]
   var ephFrameEpoch: int -> int
+  var ephFrameAuthorized: int -> bool
   var ephSenderEpoch: int
   var ephReceiverEpoch: int
 
@@ -154,6 +156,7 @@ module wanChaos256wConvergence {
     ephAcceptedSeqs' = Set(),
     ephInFlightSeqs' = Set(),
     ephFrameEpoch' = EPH_POSITIVE_SEQS.mapBy(_ => 0),
+    ephFrameAuthorized' = EPH_POSITIVE_SEQS.mapBy(_ => false),
     ephSenderEpoch' = 0,
     ephReceiverEpoch' = 0,
 
@@ -202,6 +205,7 @@ module wanChaos256wConvergence {
     ephAcceptedSeqs' = ephAcceptedSeqs,
     ephInFlightSeqs' = ephInFlightSeqs,
     ephFrameEpoch' = ephFrameEpoch,
+    ephFrameAuthorized' = ephFrameAuthorized,
     ephSenderEpoch' = ephSenderEpoch,
     ephReceiverEpoch' = ephReceiverEpoch,
   }
@@ -412,6 +416,7 @@ module wanChaos256wConvergence {
       ephAcceptedSeqs' = ephAcceptedSeqs,
       ephInFlightSeqs' = ephInFlightSeqs,
       ephFrameEpoch' = ephFrameEpoch,
+      ephFrameAuthorized' = ephFrameAuthorized,
       everMajorityBftFailover' = (everMajorityBftFailover or wanPartitioned),
       everWanLossRecovered' = everWanLossRecovered,
       everWanReordered' = everWanReordered,
@@ -445,6 +450,7 @@ module wanChaos256wConvergence {
     ephAcceptedSeqs' = ephAcceptedSeqs,
     ephInFlightSeqs' = ephInFlightSeqs,
     ephFrameEpoch' = ephFrameEpoch,
+    ephFrameAuthorized' = ephFrameAuthorized,
     everMinorityCaughtUp' = true,
     everWanLossRecovered' = everWanLossRecovered,
     everWanReordered' = everWanReordered,
@@ -461,14 +467,17 @@ module wanChaos256wConvergence {
 
   // ---- v4 Ephemeral Monotonicity & Rollover Continuity Actions ----
 
-  // 10. Sender emits a sequenced v4 ephemeral frame (128 Hz stream) stamped with its emission epoch.
-  action actSendEphemeralV4: bool = all {
+  // 10. Sender emits a sequenced v4 ephemeral frame (128 Hz stream) stamped with its emission epoch
+  //     and ACL/context-tag authorization status (`authorized = true` for honest ACL writer with valid
+  //     contextTag/prevContextTag; `authorized = false` for revoked/forged-context sender).
+  action actSendEphemeralV4(authorized: bool): bool = all {
     ephSenderSeq < 4,
     val nextSeq = ephSenderSeq + 1
     all {
       ephSenderSeq' = nextSeq,
       ephInFlightSeqs' = ephInFlightSeqs.union(Set(nextSeq)),
       ephFrameEpoch' = ephFrameEpoch.set(nextSeq, ephSenderEpoch),
+      ephFrameAuthorized' = ephFrameAuthorized.set(nextSeq, authorized),
       ephReceiverMaxSeq' = ephReceiverMaxSeq,
       ephAcceptedSeqs' = ephAcceptedSeqs,
       ephSenderEpoch' = ephSenderEpoch,
@@ -482,17 +491,22 @@ module wanChaos256wConvergence {
   }
 
   // 11. Chaotic WAN delivers an in-flight v4 ephemeral frame (possibly reordered/duplicated).
-  //     Receiver evaluates authority against the frame's RETAINED emission epoch (`ephFrameEpoch.get(seqNum)`),
-  //     enforces strict monotonicity (never regresses), and accepts adjacent-epoch rollover via v4 prevContextTag.
+  //     Receiver evaluates BOTH ACL/context-tag authority (`ephFrameAuthorized.get(seqNum)`) AND the
+  //     frame's RETAINED emission epoch (`ephFrameEpoch.get(seqNum)`): accepting same-epoch, forward
+  //     adjacent rollover (`prevContextTag`, frameEpoch == ephReceiverEpoch + 1), or previous-authority
+  //     adjacent rollover (`frameEpoch + 1 == ephReceiverEpoch`), while rejecting unauthorized frames,
+  //     frames >1 epoch behind, and non-monotonic/duplicate sequences.
   action actReceiveEphemeralV4(seqNum: int, duplicateOnWire: bool): bool = all {
     not(wanPartitioned),
     ephInFlightSeqs.contains(seqNum),
     val frameEpoch = ephFrameEpoch.get(seqNum)
-    // v4 compact authority accepts same-epoch OR adjacent rollover epoch via prevContextTag,
-    // and rejects stale frames whose emission epoch is strictly behind ephReceiverEpoch.
-    val epochAdjacentOrSame = (frameEpoch == ephReceiverEpoch) or (frameEpoch == ephReceiverEpoch + 1)
-    val accepted = epochAdjacentOrSame and (seqNum > ephReceiverMaxSeq)
-    val isAdjacentRollover = (frameEpoch == ephReceiverEpoch + 1) and accepted
+    val isAuthorized = ephFrameAuthorized.get(seqNum)
+    val epochAdjacentOrSame =
+      (frameEpoch == ephReceiverEpoch) or
+      (frameEpoch == ephReceiverEpoch + 1) or
+      (frameEpoch + 1 == ephReceiverEpoch)
+    val accepted = isAuthorized and epochAdjacentOrSame and (seqNum > ephReceiverMaxSeq)
+    val isAdjacentRollover = (frameEpoch != ephReceiverEpoch) and accepted
     val isTrueDup = ephAcceptedSeqs.contains(seqNum)
     val isUnseenStale = (seqNum < ephReceiverMaxSeq) and not(ephAcceptedSeqs.contains(seqNum))
     val isOutOfOrderAdvance = accepted and ephInFlightSeqs.exists(smaller => smaller < seqNum and smaller > ephReceiverMaxSeq)
@@ -501,6 +515,7 @@ module wanChaos256wConvergence {
       ephAcceptedSeqs' = (if (accepted) ephAcceptedSeqs.union(Set(seqNum)) else ephAcceptedSeqs),
       ephInFlightSeqs' = (if (duplicateOnWire) ephInFlightSeqs else ephInFlightSeqs.exclude(Set(seqNum))),
       ephFrameEpoch' = ephFrameEpoch,
+      ephFrameAuthorized' = ephFrameAuthorized,
       ephSenderSeq' = ephSenderSeq,
       ephSenderEpoch' = ephSenderEpoch,
       ephReceiverEpoch' = ephReceiverEpoch,
@@ -525,6 +540,7 @@ module wanChaos256wConvergence {
     ephInFlightSeqs.contains(seqNum),
     ephInFlightSeqs' = ephInFlightSeqs.exclude(Set(seqNum)),
     ephFrameEpoch' = ephFrameEpoch,
+    ephFrameAuthorized' = ephFrameAuthorized,
     ephSenderSeq' = ephSenderSeq,
     ephReceiverMaxSeq' = ephReceiverMaxSeq,
     ephAcceptedSeqs' = ephAcceptedSeqs,
@@ -605,7 +621,8 @@ module wanChaos256wConvergence {
 
     actMinorityCatchUpBftEpoch,
 
-    actSendEphemeralV4,
+    nondet authorized = oneOf(Set(true, false))
+    actSendEphemeralV4(authorized),
 
     nondet seqNum = oneOf(EPH_POSITIVE_SEQS)
     nondet dup = oneOf(Set(false, true))
@@ -684,6 +701,7 @@ module wanChaos256wConvergence {
     ephAcceptedSeqs' = ephAcceptedSeqs,
     ephInFlightSeqs' = ephInFlightSeqs.exclude(Set(seqNum)),
     ephFrameEpoch' = ephFrameEpoch,
+    ephFrameAuthorized' = ephFrameAuthorized,
     ephSenderSeq' = ephSenderSeq,
     ephSenderEpoch' = ephSenderEpoch,
     ephReceiverEpoch' = ephReceiverEpoch,
@@ -698,6 +716,33 @@ module wanChaos256wConvergence {
     step,
     nondet seqNum = oneOf(EPH_POSITIVE_SEQS)
     actEphemeralRegressOnReorderBug(seqNum),
+  }
+
+  // Mutant 4: Receiver accepts an unauthorized (revoked ACL / mismatched contextTag) v4 ephemeral frame!
+  action actEphemeralBypassAuthBug(seqNum: int): bool = all {
+    not(wanPartitioned),
+    ephInFlightSeqs.contains(seqNum),
+    not(ephFrameAuthorized.get(seqNum)),
+    seqNum > ephReceiverMaxSeq,
+    ephReceiverMaxSeq' = seqNum,
+    ephAcceptedSeqs' = ephAcceptedSeqs.union(Set(seqNum)),
+    ephInFlightSeqs' = ephInFlightSeqs.exclude(Set(seqNum)),
+    ephFrameEpoch' = ephFrameEpoch,
+    ephFrameAuthorized' = ephFrameAuthorized,
+    ephSenderSeq' = ephSenderSeq,
+    ephSenderEpoch' = ephSenderEpoch,
+    ephReceiverEpoch' = ephReceiverEpoch,
+    unchangedAudit,
+    unchangedWanSv,
+    unchangedBft,
+    unchangedProof,
+    unchangedWitnesses,
+  }
+
+  action stepEphemeralBypassAuthMutant = any {
+    step,
+    nondet seqNum = oneOf(EPH_POSITIVE_SEQS)
+    actEphemeralBypassAuthBug(seqNum),
   }
 
   // Mutant 4: Scales room to 256 writers WITHOUT Binary ACL v4 + Columnar v2, blowing the 1.25 MiB cap!
@@ -740,7 +785,7 @@ module wanChaos256wConvergence {
   }
 
   val invEphemeralMonotoneUnderReorder = all {
-    ephAcceptedSeqs.forall(s => s <= ephReceiverMaxSeq),
+    ephAcceptedSeqs.forall(s => ephFrameAuthorized.get(s) and s <= ephReceiverMaxSeq),
     ephReceiverMaxSeq <= ephSenderSeq,
     ephReceiverEpoch <= ephSenderEpoch,
     ephSenderEpoch <= curEpoch,
@@ -780,6 +825,7 @@ module wanChaos256wConvergence {
     ephAcceptedSeqs.in(EPH_POSITIVE_SEQS.powerset()),
     ephInFlightSeqs.in(EPH_POSITIVE_SEQS.powerset()),
     ephFrameEpoch.in(EPH_POSITIVE_SEQS.setOfMaps(EPOCHS)),
+    ephFrameAuthorized.in(EPH_POSITIVE_SEQS.setOfMaps(Bool)),
     ephSenderEpoch.in(EPOCHS),
     ephReceiverEpoch.in(EPOCHS),
     activeWriters.in(WRITER_TIERS),
@@ -810,6 +856,7 @@ module wanChaos256wConvergence {
     (ephReceiverMaxSeq > 0) implies ephAcceptedSeqs.contains(ephReceiverMaxSeq),
     EPH_POSITIVE_SEQS.forall(s => (s <= ephSenderSeq) implies (ephFrameEpoch.get(s) <= ephSenderEpoch)),
     EPH_POSITIVE_SEQS.forall(s => (s > ephSenderSeq) implies (ephFrameEpoch.get(s) == 0)),
+    EPH_POSITIVE_SEQS.forall(s => (s > ephSenderSeq) implies not(ephFrameAuthorized.get(s))),
     EPOCHS.forall(e =>
       (e < curEpoch) implies (sealedCut.get(e) != 0 and sealedQcCount.get(e) >= QUORUM)
     ),
@@ -897,14 +944,16 @@ module wanChaos256wConvergence {
 
   run testEphemeralReorderDuplicateAndEpochRollover =
     init
-      .then(actSendEphemeralV4)
+      .then(actSendEphemeralV4(true))
       .then(actStartWanPartition)
       .then(actMajoritySealBftEpoch(1))
-      .then(actSendEphemeralV4)
+      .then(actSendEphemeralV4(true))
+      .then(actSendEphemeralV4(false))
       .then(actHealWanPartition)
       .then(actReceiveEphemeralV4(2, true))
       .then(actReceiveEphemeralV4(2, false))
       .then(actReceiveEphemeralV4(1, false))
+      .then(actReceiveEphemeralV4(3, false))
       .then(all {
         assert(invEphemeralMonotoneUnderReorder),
         assert(everEphemeralRolloverAccepted),
@@ -912,6 +961,7 @@ module wanChaos256wConvergence {
         assert(everEphReordered),
         assert(ephFrameEpoch.get(1) == 0),
         assert(ephFrameEpoch.get(2) == 1),
+        assert(not(ephAcceptedSeqs.contains(3))),
         assert(ephReceiverMaxSeq == 2),
         unchangedWanSv,
         unchangedBft,

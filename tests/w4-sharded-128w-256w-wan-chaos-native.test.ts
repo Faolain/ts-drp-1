@@ -717,6 +717,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			let sequenceRegressions = 0;
 			let steadyV4Bytes = 0;
 			let rolloverV4Bytes = 0;
+			let rolloverEpoch1ToEpoch0Delivered = 0;
+			let rolloverEpoch0ToEpoch1Delivered = 0;
 
 			const makeChannel = (peerId: string) => {
 				let onIngress: ((ingress: EphemeralIngress) => void) | undefined;
@@ -775,6 +777,14 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				ch.subscribe((frame) => {
 					const list = deliveredByPeer.get(peerId);
 					if (list !== undefined) list.push(frame);
+					const receiverEpoch = authorities.get(peerId)!.epoch;
+					const senderEpoch = frame.payload[2]!;
+					if (peerId === "peer-w" && frame.sender === "peer-c" && receiverEpoch === 0 && senderEpoch === 1) {
+						rolloverEpoch1ToEpoch0Delivered += 1;
+					}
+					if (peerId === "peer-c" && frame.sender === "peer-w" && receiverEpoch === 1 && senderEpoch === 0) {
+						rolloverEpoch0ToEpoch1Delivered += 1;
+					}
 					const pairKey = `${peerId}<-${frame.sender}:${frame.key ?? ""}`;
 					const prev = maxSeqByReceiverSender.get(pairKey) ?? 0;
 					if (frame.sequence <= prev) {
@@ -805,16 +815,25 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				if (tick === 124) {
 					authorities.set("peer-w", authFor(1));
 				}
-				const pose = new Uint8Array(32);
-				pose[0] = tick & 0xff;
-				pose[1] = (tick >>> 8) & 0xff;
-				await chCreator.publish({ class: "unreliable-sequenced", key: "pose", payload: pose });
+				const poseCreator = new Uint8Array(32);
+				poseCreator[0] = tick & 0xff;
+				poseCreator[1] = (tick >>> 8) & 0xff;
+				poseCreator[2] = authorities.get("peer-c")!.epoch;
+				await chCreator.publish({ class: "unreliable-sequenced", key: "pose", payload: poseCreator });
 				if (!writerInstalling) {
-					await chWriter.publish({ class: "unreliable-sequenced", key: "pose", payload: pose });
+					const poseWriter = new Uint8Array(32);
+					poseWriter[0] = tick & 0xff;
+					poseWriter[1] = (tick >>> 8) & 0xff;
+					poseWriter[2] = authorities.get("peer-w")!.epoch;
+					await chWriter.publish({ class: "unreliable-sequenced", key: "pose", payload: poseWriter });
 				}
 				// Revoked peer attempts to inject epoch-0 frames after Creator moved to epoch 1.
 				if (tick === 70 || tick === 130) {
-					await chRevoked.publish({ class: "unreliable-sequenced", key: "pose", payload: pose });
+					const poseRevoked = new Uint8Array(32);
+					poseRevoked[0] = tick & 0xff;
+					poseRevoked[1] = (tick >>> 8) & 0xff;
+					poseRevoked[2] = authorities.get("peer-revoked")!.epoch;
+					await chRevoked.publish({ class: "unreliable-sequenced", key: "pose", payload: poseRevoked });
 				}
 				// Pace at ~128 Hz (~7.8 ms/tick)
 				const targetElapsed = ((tick + 1) * 1000) / 128;
@@ -845,13 +864,16 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			expect(wan.reordered).toBeGreaterThan(0);
 			expect(wan.duplicated).toBeGreaterThan(0);
 			// Even under 3% loss + 35% reordering (where older overtaken frames are dropped as stale),
-			// high continuity is maintained across the live rollover!
+			// high continuity is maintained across the live rollover, including verified adjacent-epoch deliveries!
+			expect(rolloverEpoch1ToEpoch0Delivered).toBeGreaterThan(0);
+			expect(rolloverEpoch0ToEpoch1Delivered).toBeGreaterThan(0);
 			expect(cDelivered).toBeGreaterThanOrEqual(Math.floor(totalTicks * 0.45));
 			expect(wDelivered).toBeGreaterThanOrEqual(Math.floor(totalTicks * 0.55));
 
 			process.stderr.write(
 				`[w4-chaos-s2:eph-v4] ticks=${totalTicks} hz=${(totalTicks / (elapsedMs / 1000)).toFixed(1)} elapsed=${elapsedMs.toFixed(0)}ms ` +
-					`delivered(c<-w=${cDelivered},w<-c=${wDelivered}) seqRegressions=${sequenceRegressions} ` +
+					`delivered(c<-w=${cDelivered},w<-c=${wDelivered},rollover1->0=${rolloverEpoch1ToEpoch0Delivered},rollover0->1=${rolloverEpoch0ToEpoch1Delivered}) ` +
+					`seqRegressions=${sequenceRegressions} ` +
 					`honestAuthMismatch=${honestCreatorAuthMismatches + wStats.authorityMismatch} staleRejected=${cStats.stale + wStats.stale} ` +
 					`revokedUnauth=${cStats.unauthorized} wireBytes(steady=${steadyV4Bytes}B,rollover=${rolloverV4Bytes}B) ` +
 					`wanRttP50/P95=${wan.estimatedRttP50Ms.toFixed(1)}/${wan.estimatedRttP95Ms.toFixed(1)}ms dropped=${wan.droppedLoss} reordered=${wan.reordered} dup=${wan.duplicated}\n`

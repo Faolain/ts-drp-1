@@ -183,6 +183,12 @@ export function evaluateR10Report(report) {
 	const zoneCount = writers / R10_WRITERS;
 	const singleZoneTopology = report.mode === "single" ? "single-room-single-process" : "single-room-sharded";
 	const topology = report.topology ?? (zoneCount === 1 ? singleZoneTopology : "multi-zone-sharded");
+	if (zoneCount > 1 && topology !== "multi-zone-sharded") {
+		throw new TypeError(`R10_TOPOLOGY_WRITER_MISMATCH:${String(topology)}:zones=${String(zoneCount)}`);
+	}
+	if (zoneCount === 1 && topology === "multi-zone-sharded") {
+		throw new TypeError(`R10_TOPOLOGY_WRITER_MISMATCH:${String(topology)}:zones=1`);
+	}
 	const proofScope =
 		report.proofScope ??
 		(zoneCount === 1 ? "single-room-live-v3" : "per-zone-64w-live-v3-plus-global-wave3-carriers");
@@ -303,8 +309,11 @@ export function evaluateR10Report(report) {
 	let heapSlope = sampleHeapSlope;
 	let arrayBufferSlope = sampleArrayBufferSlope;
 	let ownedBytesSlope = sampleOwnedBytesSlope;
-	if (topology === "multi-zone-sharded" && report.zoneEvaluatedSlopes !== undefined) {
+	if (topology === "multi-zone-sharded") {
 		const zoneSlopes = report.zoneEvaluatedSlopes;
+		if (zoneSlopes === undefined) {
+			throw new TypeError("R10_ZONE_EVALUATED_SLOPES_REQUIRED");
+		}
 		if (
 			typeof zoneSlopes !== "object" ||
 			zoneSlopes === null ||
@@ -333,8 +342,11 @@ export function evaluateR10Report(report) {
 	let zonePeakHeap = 0;
 	let zonePeakOwned = 0;
 	let zonePeakRss = 0;
-	if (topology === "multi-zone-sharded" && report.zonePeakMemory !== undefined) {
+	if (topology === "multi-zone-sharded") {
 		const zonePeak = report.zonePeakMemory;
+		if (zonePeak === undefined) {
+			throw new TypeError("R10_ZONE_PEAK_MEMORY_REQUIRED");
+		}
 		if (
 			typeof zonePeak !== "object" ||
 			zonePeak === null ||
