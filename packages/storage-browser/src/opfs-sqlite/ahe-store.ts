@@ -1716,7 +1716,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		entry: Readonly<{
 			revision: number;
 			control: AheRetirementControl | null;
-			head: AheHeadState;
+			head: ExpectedHead;
 			imageDigest: string;
 			metadataBytes: number;
 		}>

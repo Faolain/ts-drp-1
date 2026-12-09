@@ -991,6 +991,10 @@ export function readOpfsMaintenanceSnapshotInTx(db: SqliteSyncDb, objectId: stri
 }
 
 let coordinatorInstalled = false;
+const sessionRoomCurrencyCaches = new WeakMap<
+	OpfsRoomDatabaseSession,
+	Map<string, { aheRev: number; snapRev: number; signRev: number; digest: string }>
+>();
 
 function ensureOpfsCoordinatorRegistryInstalled(): void {
 	if (coordinatorInstalled) return;
@@ -1028,10 +1032,11 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 				Reflect.get(liveJournalStore, "appendAcceptedLocalBatch") === journal.originalAppendAcceptedLocalBatch
 			) {
 				const session = issuance.session;
-				const roomCurrencyCache = new Map<
-					string,
-					{ aheRev: number; snapRev: number; signRev: number; digest: string }
-				>();
+				let roomCurrencyCache = sessionRoomCurrencyCaches.get(session);
+				if (roomCurrencyCache === undefined) {
+					roomCurrencyCache = new Map();
+					sessionRoomCurrencyCaches.set(session, roomCurrencyCache);
+				}
 				const getRoomCurrencyDigestInTx = (db: SqliteSyncDb, objectId: string): string => {
 					const aheRev = session.ownerRevision("ahe");
 					const snapRev = session.ownerRevision("snapshot");
