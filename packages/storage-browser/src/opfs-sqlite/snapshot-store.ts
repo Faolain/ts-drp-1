@@ -789,7 +789,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			boundIncarnation = String(existingRow.incarnation);
 		} else {
 			// Sweep expired temporary rows (including an expired scope for this key), check single-manifest identity,
-			// and enforce temporary admission cap up-front.
+			// and enforce temporary admission cap up-front (joins an armed member-install batch via SAVEPOINT with 0 extra COMMITs).
 			await session.runWrite(["snapshot"], (db) => {
 				const now = Date.now();
 				sweepExpiredInTx(db, now);
@@ -1119,6 +1119,33 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				throwIfAborted(o?.signal);
 				const certBytes =
 					o?.exactReceivedCertificateBytes === undefined ? null : new Uint8Array(o.exactReceivedCertificateBytes);
+				// Read-first fast path when already durably retained for recovery with identical certificate.
+				const alreadyRetained = await session.runRead((db): boolean => {
+					const row = db
+						.prepare(`SELECT state, retention, incarnation, received_certificate_bytes FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
+						.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
+					if (row === undefined || String(row.retention) !== "recovery" || String(row.state) !== "verified") {
+						return false;
+					}
+					assertIncarnationMatches(row, true);
+					const existingCert =
+						row.received_certificate_bytes instanceof Uint8Array
+							? copyBytes(row.received_certificate_bytes)
+							: null;
+					if (
+						certBytes !== null &&
+						(existingCert === null || compareBytes(existingCert, certBytes) !== 0)
+					) {
+						throw failure(
+							existingCert === null ? "recovery-owned" : "conflict",
+							"received recovery certificate cannot be added or replaced"
+						);
+					}
+					return true;
+				});
+				if (alreadyRetained) {
+					return;
+				}
 				await session.runWrite(["snapshot"], (db) => {
 					const row = db
 						.prepare(`SELECT * FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
@@ -1375,6 +1402,18 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		assertOpen();
 		throwIfAborted(opts?.signal);
 		const now = Date.now();
+		const hasExpired = await session.runRead((db): boolean => {
+			const rows = db
+				.prepare(
+					`SELECT object_id, epoch, anchor, manifest_digest FROM ${OPFS_ROOM_TABLES.snapshot.scopes} WHERE retention='temporary' AND expires_at <= ?`
+				)
+				.all(now);
+			for (const row of rows) {
+				if ((protectedReadScopes.get(scopeKeyStr(scopeFromRow(row))) ?? 0) === 0) return true;
+			}
+			return false;
+		});
+		if (!hasExpired) return 0;
 		return session.runWrite(["snapshot"], (db) => sweepExpiredInTx(db, now));
 	};
 
@@ -1587,12 +1626,48 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		});
 	};
 
+	let recoveryRoleInventoryCacheRev = -1;
+	const recoveryRoleInventoryCache = new Map<
+		string,
+		Readonly<{
+			revision: number;
+			owner: SnapshotRecoveryOwnerStatus;
+			scopes: SnapshotRecoveryRoleInventory["scopes"];
+			legacyScopes: NonNullable<SnapshotRecoveryRoleInventory["legacyScopes"]>;
+		}>
+	>();
+
 	const captureRecoveryRoleInventory = async (
 		input: Readonly<{ objectId: string }>,
 		opts?: Readonly<{ signal?: AbortSignal }>
 	): Promise<SnapshotRecoveryRoleInventory> => {
 		assertOpen();
 		throwIfAborted(opts?.signal);
+		const canUseCache = !session.inTransaction;
+		const rev = session.ownerRevision("snapshot");
+		if (canUseCache && rev !== recoveryRoleInventoryCacheRev) {
+			recoveryRoleInventoryCache.clear();
+			recoveryRoleInventoryCacheRev = rev;
+		}
+		const cached = canUseCache ? recoveryRoleInventoryCache.get(input.objectId) : undefined;
+		if (cached !== undefined && cached.revision === rev) {
+			const custody = Object.freeze({});
+			capturedInventories.set(
+				custody,
+				Object.freeze({
+					objectId: input.objectId,
+					owner: cached.owner,
+					scopes: cached.scopes,
+					legacyScopes: cached.legacyScopes,
+				})
+			);
+			return Object.freeze({
+				custody,
+				owner: cached.owner,
+				scopes: cached.scopes,
+				...(cached.legacyScopes.length === 0 ? {} : { legacyScopes: cached.legacyScopes }),
+			});
+		}
 		const t = OPFS_ROOM_TABLES.snapshot;
 		return session.runReadSync((db) => {
 			const owner = readSnapshotOwnerRow(db);
@@ -1656,21 +1731,37 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						: ("classification-required" as const),
 				...(parsedIntent === undefined ? {} : { classificationIntent: parsedIntent }),
 			});
+			const frozenScopes = Object.freeze(scopes);
+			const frozenLegacyScopes = Object.freeze(legacyScopes);
+			if (canUseCache && session.ownerRevision("snapshot") === rev) {
+				if (recoveryRoleInventoryCache.size >= 64) {
+					recoveryRoleInventoryCache.clear();
+				}
+				recoveryRoleInventoryCache.set(
+					input.objectId,
+					Object.freeze({
+						revision: rev,
+						owner: ownerStatus,
+						scopes: frozenScopes,
+						legacyScopes: frozenLegacyScopes,
+					})
+				);
+			}
 			const custody = Object.freeze({});
 			capturedInventories.set(
 				custody,
 				Object.freeze({
 					objectId: input.objectId,
 					owner: ownerStatus,
-					scopes: Object.freeze(scopes),
-					legacyScopes: Object.freeze(legacyScopes),
+					scopes: frozenScopes,
+					legacyScopes: frozenLegacyScopes,
 				})
 			);
 			return Object.freeze({
 				custody,
 				owner: ownerStatus,
-				scopes: Object.freeze(scopes),
-				...(legacyScopes.length === 0 ? {} : { legacyScopes: Object.freeze(legacyScopes) }),
+				scopes: frozenScopes,
+				...(frozenLegacyScopes.length === 0 ? {} : { legacyScopes: frozenLegacyScopes }),
 			});
 		});
 	};
@@ -1730,8 +1821,13 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			.map((row) => `${scopeKeyStr(row.scope)}:${row.incarnation}:${row.contentBytes}`)
 			.sort();
 		const t = OPFS_ROOM_TABLES.snapshot;
-		return session.runWrite(["snapshot"], (db) => {
-			// Revalidate live inventory against the captured inventory inside the write transaction.
+		const validateLiveInventoryInTx = (
+			db: SqliteSyncDb
+		): Readonly<{
+			owner: ReturnType<typeof readSnapshotOwnerRow>;
+			priorFrontier: ReturnType<typeof readSnapshotRetirementControlRecord>;
+		}> => {
+			// Revalidate live inventory against the captured inventory inside the transaction.
 			const owner = readSnapshotOwnerRow(db);
 			if (
 				owner.recoveryScopes !== inventory.owner.recoveryScopes ||
@@ -1768,8 +1864,35 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			) {
 				throw failure("stale-scope", "snapshot recovery scopes changed after inventory capture");
 			}
-
-			const priorFrontier = readSnapshotRetirementControlRecord(db, inventory.objectId)?.control ?? null;
+			return { owner, priorFrontier: readSnapshotRetirementControlRecord(db, inventory.objectId) };
+		};
+		if (decision === undefined && retiring.length === 0) {
+			return session.runRead((db) => {
+				const { owner, priorFrontier: priorRec } = validateLiveInventoryInTx(db);
+				const priorFrontier = priorRec?.control ?? null;
+				const frontier = snapshotRetirementContract.turnoverFrontier(priorFrontier, undefined, []);
+				if (
+					inventory.scopes.some(
+						(row) =>
+							protectedSet.has(scopeKeyStr(row.scope)) &&
+							!snapshotRetirementContract.allows(frontier, row.scope, row.incarnation)
+					)
+				) {
+					throw failure("stale-scope", "snapshot role reconciliation contradicts the native protected frontier");
+				}
+				if (owner.recoveryScopes < 0 || owner.recoveryContentBytes < 0) {
+					throw failure("poisoned", "snapshot role accounting would underflow");
+				}
+				return Object.freeze({
+					retiredScopes: Object.freeze([] as SnapshotQuarantineScopeKey[]),
+					recoveryScopes: owner.recoveryScopes,
+					recoveryContentBytes: owner.recoveryContentBytes,
+				});
+			});
+		}
+		return session.runWrite(["snapshot"], (db) => {
+			const { owner, priorFrontier: priorRec } = validateLiveInventoryInTx(db);
+			const priorFrontier = priorRec?.control ?? null;
 			const frontier = snapshotRetirementContract.turnoverFrontier(
 				priorFrontier,
 				decision,
@@ -1886,6 +2009,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		});
 	};
 
+	let retirementImageCacheRev = -1;
 	const retirementImageCache = new Map<
 		string,
 		Readonly<{ revision: number; observation: SnapshotRetirementImageObservation }>
@@ -1895,8 +2019,13 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		input: Readonly<{ objectId: string }>
 	): Promise<SnapshotRetirementImageObservation> => {
 		assertOpen();
+		const canUseCache = !session.inTransaction;
 		const currentRev = session.ownerRevision("snapshot");
-		const cached = retirementImageCache.get(input.objectId);
+		if (canUseCache && currentRev !== retirementImageCacheRev) {
+			retirementImageCache.clear();
+			retirementImageCacheRev = currentRev;
+		}
+		const cached = canUseCache ? retirementImageCache.get(input.objectId) : undefined;
 		if (cached !== undefined && cached.revision === currentRev) {
 			return cached.observation;
 		}
@@ -1908,7 +2037,12 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				image,
 			});
 		});
-		retirementImageCache.set(input.objectId, Object.freeze({ revision: currentRev, observation }));
+		if (canUseCache && session.ownerRevision("snapshot") === currentRev) {
+			if (retirementImageCache.size >= 64) {
+				retirementImageCache.clear();
+			}
+			retirementImageCache.set(input.objectId, Object.freeze({ revision: currentRev, observation }));
+		}
 		return observation;
 	};
 
@@ -1918,30 +2052,40 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 	): Promise<SnapshotRetirementControlRead> => {
 		assertOpen();
 		const objectId = input.objectId;
+		const runRead = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
+			tx !== undefined ? tx.runRead(fn) : session.runRead(fn);
 		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
 			tx !== undefined ? tx.runWrite(["snapshot"], fn) : session.runWrite(["snapshot"], fn);
-		const loaded = await runWrite((db) => {
-			let rec = readSnapshotRetirementControlRecord(db, objectId);
-			if (rec === null) {
-				const created: SnapshotRetirementControl = {
-					kind: "snapshot-retirement-control-1",
-					objectId,
-					incarnation: randomHex(32),
-					revision: 0,
-					sequence: 0,
-					active: null,
-					completed: null,
-				};
-				const bytes = snapshotRetirementContract.encodeControl(created);
-				db.prepare(`INSERT INTO ${OPFS_ROOM_TABLES.snapshot.retirementControls} (object_id, record) VALUES (?, ?)`).run(
-					objectId,
-					bytes
-				);
-				rec = Object.freeze({ control: created, bytes });
-			}
+		const existingLoaded = await runRead((db) => {
+			const rec = readSnapshotRetirementControlRecord(db, objectId);
+			if (rec === null) return undefined;
 			const image = computeSnapshotRetirementImage(db, objectId);
 			return Object.freeze({ control: rec.control, image });
 		});
+		const loaded =
+			existingLoaded ??
+			(await runWrite((db) => {
+				let rec = readSnapshotRetirementControlRecord(db, objectId);
+				if (rec === null) {
+					const created: SnapshotRetirementControl = {
+						kind: "snapshot-retirement-control-1",
+						objectId,
+						incarnation: randomHex(32),
+						revision: 0,
+						sequence: 0,
+						active: null,
+						completed: null,
+					};
+					const bytes = snapshotRetirementContract.encodeControl(created);
+					db.prepare(`INSERT INTO ${OPFS_ROOM_TABLES.snapshot.retirementControls} (object_id, record) VALUES (?, ?)`).run(
+						objectId,
+						bytes
+					);
+					rec = Object.freeze({ control: created, bytes });
+				}
+				const image = computeSnapshotRetirementImage(db, objectId);
+				return Object.freeze({ control: rec.control, image });
+			}));
 		const pinnedEpoch = tx?.captureTxEpoch();
 		const expectedBytes = snapshotRetirementContract.encodeControl(loaded.control);
 		return snapshotRetirementContract.createRead(
@@ -1997,6 +2141,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			}
 			ownedProtectionReleases.clear();
 			retirementImageCache.clear();
+			recoveryRoleInventoryCache.clear();
 			session.releaseRef();
 		},
 	});

@@ -4,6 +4,7 @@ import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { vertexCanonicalBytes } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 
 import { copyExactByteCarrier } from "./exact-byte-carrier.js";
+import { deflateRawWasm, packColumnarArchiveSegmentWasm } from "./wasm-accelerator/index.js";
 
 /** Archive segment schema version (`1` = legacy canonical v1 default, `2` = Automerge-style columnar `drp-columnar-v1`). */
 export type ArchiveSchemaVersion = 1 | 2;
@@ -682,9 +683,10 @@ export function deflateRawPure(input: Uint8Array): Uint8Array {
 /**
  * Compresses bytes deterministically with RFC 1951 `deflate-raw` so Node and browser runtimes
  * always produce bit-identical `contentChunk` bytes, `segmentDigest`, and RFC 9162 `archiveIndexRoot`.
+ * Uses the coarse single-call WASM kernel with automatic pure-TS fallback (`deflateRawPure`).
  */
 export function compressDeflateRaw(input: Uint8Array): Uint8Array {
-	return deflateRawPure(input);
+	return deflateRawWasm(input, deflateRawPure);
 }
 
 /**
@@ -1153,8 +1155,9 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 	startOrdinal: number;
 	records: readonly ArchiveColumnarFullRecord[];
 	maxDecompressedBytes: number;
+	forcePureFallback?: boolean | undefined;
 }>): EncodedColumnarSegmentChunks {
-	const { objectId, epoch, startOrdinal, records, maxDecompressedBytes } = input;
+	const { objectId, epoch, startOrdinal, records, maxDecompressedBytes, forcePureFallback } = input;
 	if (typeof objectId !== "string" || objectId.length < 1 || objectId.length > 1024) {
 		throw new TypeError("columnar archive objectId is invalid");
 	}
@@ -1167,6 +1170,23 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 	}
 	if (!Array.isArray(records) || records.length < 1) {
 		throw new TypeError("columnar archive requires at least one record");
+	}
+
+	const encObjectId = encodeCanonical(objectId);
+	const encEpoch = encodeCanonical(epoch);
+
+	// Coarse single-call WASM columnar packer + in-place deterministic deflate-raw (100% bit-exact with pure-TS).
+	if (forcePureFallback !== true) {
+		const wasmPacked = packColumnarArchiveSegmentWasm({
+			objectId,
+			epoch,
+			startOrdinal,
+			records,
+			maxDecompressedBytes,
+			encObjectId,
+			encEpoch,
+		});
+		if (wasmPacked !== null) return wasmPacked;
 	}
 
 	const count = records.length;
@@ -1204,8 +1224,6 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 	let hasAnyRawFallback = false;
 	let runningBodyBytesLowerBound = 16 + objectId.length;
 
-	const encObjectId = encodeCanonical(objectId);
-	const encEpoch = encodeCanonical(epoch);
 	const canonicalLimits = { maxBytes: maxDecompressedBytes, maxDepth: 128, maxItems: 1_000_000 };
 
 	for (let i = 0; i < count; i++) {
@@ -1436,7 +1454,7 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 		);
 	}
 
-	const deflated = compressDeflateRaw(uncompressedBody);
+	const deflated = forcePureFallback === true ? deflateRawPure(uncompressedBody) : compressDeflateRaw(uncompressedBody);
 	const framed = new ByteWriter(INTERNAL_COLUMNAR_MAGIC.byteLength + 1 + 9 + deflated.byteLength);
 	framed.writeBytes(INTERNAL_COLUMNAR_MAGIC);
 	framed.writeU8(CODEC_DEFLATE_RAW);

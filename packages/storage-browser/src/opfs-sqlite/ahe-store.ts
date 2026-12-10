@@ -204,6 +204,19 @@ function isMutation(kind: StorageAdapterCommand["kind"]): boolean {
 	return kind !== "readHead" && kind !== "readGenerationPage" && kind !== "getBlob";
 }
 
+function cloneAheReadValue<T>(value: T): T {
+	if (value === null || typeof value !== "object") return value;
+	if (value instanceof Uint8Array) return new Uint8Array(value) as unknown as T;
+	if (Array.isArray(value)) {
+		return Object.freeze(value.map((item) => cloneAheReadValue(item))) as unknown as T;
+	}
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+		out[k] = cloneAheReadValue(v);
+	}
+	return Object.freeze(out) as unknown as T;
+}
+
 // ============================================================================
 // Bounded Read & Retirement Control SQL Helpers
 // ============================================================================
@@ -1264,6 +1277,30 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		return { ok: true, value: undefined };
 	};
 
+	let readCommandCacheRev = -1;
+	let readCommandCacheBytes = 0;
+	const AHE_CACHE_MAX_ENTRY_BYTES = 262_144;
+	const AHE_CACHE_MAX_TOTAL_BYTES = 1_048_576;
+	const readCommandCache = new Map<string, StoreResult<unknown>>();
+	const estimateAheValueBytes = (value: unknown): number => {
+		if (value === null || value === undefined) return 32;
+		if (value instanceof Uint8Array) return value.byteLength + 64;
+		if (typeof value === "string") return value.length * 2 + 32;
+		if (Array.isArray(value)) {
+			let sum = 64;
+			for (const item of value) sum += estimateAheValueBytes(item);
+			return sum;
+		}
+		if (typeof value === "object") {
+			let sum = 64;
+			for (const v of Object.values(value as Record<string, unknown>)) {
+				sum += estimateAheValueBytes(v);
+			}
+			return sum;
+		}
+		return 16;
+	};
+
 	const runCommand = async (raw: unknown): Promise<StoreResult<unknown>> => {
 		const prepared = prepareStorageAdapterCommand(raw);
 		if (!prepared.ok) return prepared;
@@ -1341,7 +1378,38 @@ export async function createOpfsBrowserRoomAheDurableStore(
 					return res;
 				});
 			}
-			return session.runReadSync(executeInTx);
+			const canCacheRead = !session.inTransaction;
+			const rev = session.ownerRevision("ahe");
+			let cacheKey: string | undefined;
+			if (canCacheRead) {
+				if (readCommandCacheRev !== rev) {
+					readCommandCache.clear();
+					readCommandCacheBytes = 0;
+					readCommandCacheRev = rev;
+				}
+				if (cmd.command.kind === "readHead") {
+					cacheKey = JSON.stringify(["rh", cmd.command.objectId]);
+				} else if (cmd.command.kind === "getBlob") {
+					cacheKey = JSON.stringify(["gb", cmd.command.digest]);
+				} else if (cmd.command.kind === "readGenerationPage") {
+					cacheKey = JSON.stringify(["rgp", cmd.command.objectId, cmd.command.cursor ?? null, cmd.command.limit]);
+				}
+				if (cacheKey !== undefined) {
+					const cached = readCommandCache.get(cacheKey);
+					if (cached !== undefined) {
+						return cloneAheReadValue(cached);
+					}
+				}
+			}
+			const res = session.runReadSync(executeInTx);
+			if (canCacheRead && cacheKey !== undefined && res.ok && session.ownerRevision("ahe") === rev && readCommandCache.size < 512) {
+				const entryBytes = estimateAheValueBytes(res.value);
+				if (entryBytes <= AHE_CACHE_MAX_ENTRY_BYTES && readCommandCacheBytes + entryBytes <= AHE_CACHE_MAX_TOTAL_BYTES) {
+					readCommandCache.set(cacheKey, cloneAheReadValue(res));
+					readCommandCacheBytes += entryBytes;
+				}
+			}
+			return res;
 		} catch (cause) {
 			if (cause !== null && typeof cause === "object" && "__aheRefusal" in cause) {
 				return (cause as { __aheRefusal: StoreResult<unknown> }).__aheRefusal;
@@ -1518,6 +1586,18 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 	};
 
+	let aheRetirementImageCacheRev = -1;
+	const aheRetirementImageCache = new Map<
+		string,
+		Readonly<{
+			revision: number;
+			control: AheRetirementControl | null;
+			head: ExpectedHead;
+			imageDigest: string;
+			metadataBytes: number;
+		}>
+	>();
+
 	const readHeadForRetirementInTx = (db: SqliteSyncDb, objectId: StorageObjectId): ExpectedHead => {
 		const row = db
 			.prepare(`SELECT head_record FROM ${OPFS_ROOM_TABLES.ahe.objects} WHERE object_id = ?`)
@@ -1558,16 +1638,24 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				) {
 					return { ok: false, reason: "READ_STALE_ROLE_VIEW" };
 				}
-				const admitted = admitOpfsAheRetirementControl(db, objectId, rec.bytes);
-				if (!admitted.ok) return admitted;
-				if (admitted.value.imageDigest !== expectedImageDigest) {
-					return { ok: false, reason: "READ_STALE_ROLE_VIEW" };
-				}
 				const abortError = (refusal: StoreResult<AheRetirementControl>): Error => {
 					const err = new Error("OPFS AHE retirement mutation refused");
 					Reflect.set(err, refusalSentinel, refusal);
 					return err;
 				};
+				const cachedImage =
+					tx === undefined ? aheRetirementImageCache.get(objectId) : undefined;
+				const currentImageDigest =
+					cachedImage !== undefined && cachedImage.revision === session.ownerRevision("ahe")
+						? cachedImage.imageDigest
+						: (() => {
+								const admitted = admitOpfsAheRetirementControl(db, objectId, rec.bytes);
+								if (!admitted.ok) throw abortError(admitted);
+								return admitted.value.imageDigest;
+							})();
+				if (currentImageDigest !== expectedImageDigest) {
+					return { ok: false, reason: "READ_STALE_ROLE_VIEW" };
+				}
 				if (mutation !== undefined) {
 					if (mutation.kind === "reclaim") {
 						applyAheReclamationInTx(db, mutation.source.reclamation, true);
@@ -1623,6 +1711,34 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 	};
 
+	const cloneExpectedHead = (head: ExpectedHead): ExpectedHead => Object.freeze({ ...head });
+
+	const setCachedAheRetirementImage = (
+		objectId: StorageObjectId,
+		entry: Readonly<{
+			revision: number;
+			control: AheRetirementControl | null;
+			head: ExpectedHead;
+			imageDigest: string;
+			metadataBytes: number;
+		}>
+	): void => {
+		if (entry.revision !== aheRetirementImageCacheRev) {
+			aheRetirementImageCache.clear();
+			aheRetirementImageCacheRev = entry.revision;
+		}
+		if (aheRetirementImageCache.size >= 64) {
+			aheRetirementImageCache.clear();
+		}
+		aheRetirementImageCache.set(
+			objectId,
+			Object.freeze({
+				...entry,
+				head: cloneExpectedHead(entry.head),
+			})
+		);
+	};
+
 	const acquireRetirementControlWithTx = async (
 		objectId: StorageObjectId,
 		tx?: OpfsRetirementTransaction
@@ -1631,37 +1747,77 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		if (!parsed.ok) return { ok: false, reason: "INVALID_ARGUMENT" };
 		if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
 		if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+		const runRead = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
+			tx !== undefined ? tx.runRead(fn) : session.runRead(fn);
 		const runWrite = <T>(fn: (db: SqliteSyncDb) => T): Promise<T> =>
 			tx !== undefined ? tx.runWrite(["ahe"], fn) : session.runWrite(["ahe"], fn);
 		try {
-			const loaded = await runWrite((db) => {
-				let rec = readOpfsAheRetirementControlRecord(db, parsed.value);
-				let birth = false;
-				if (rec === null) {
-					birth = true;
-					const created: AheRetirementControl = {
-						kind: "ahe-retirement-control-2",
-						objectId: parsed.value,
-						incarnation: randomHex(32),
-						revision: 0,
-						sequence: 0,
-						active: null,
-						completed: null,
+			// Read-first fast path: once the retirement control record has been born, acquiring
+			// a control read requires zero SQLite writes / fsyncs.
+			const existingLoaded = await runRead((db) => {
+				const rec = readOpfsAheRetirementControlRecord(db, parsed.value);
+				if (rec === null) return undefined;
+				const cached = tx === undefined && !session.inTransaction ? aheRetirementImageCache.get(parsed.value) : undefined;
+				if (cached !== undefined && cached.revision === session.ownerRevision("ahe")) {
+					return {
+						control: rec.control,
+						bytes: rec.bytes,
+						head: cloneExpectedHead(cached.head),
+						imageDigest: cached.imageDigest,
 					};
-					const bytes = encodeAheRetirementControl(created);
-					rec = Object.freeze({ control: created, bytes });
 				}
-				const head = readHeadForRetirementInTx(db, parsed.value);
+				const head = cloneExpectedHead(readHeadForRetirementInTx(db, parsed.value));
 				const admitted = admitOpfsAheRetirementControl(db, parsed.value, rec.bytes);
 				if (!admitted.ok) throw { __retRefusal: admitted };
-				if (birth) {
-					db.prepare(`INSERT INTO ${OPFS_ROOM_TABLES.ahe.retirementControls} (object_id, record) VALUES (?, ?)`).run(
+				if (tx === undefined && !session.inTransaction) {
+					setCachedAheRetirementImage(
 						parsed.value,
-						rec.bytes
+						Object.freeze({
+							revision: session.ownerRevision("ahe"),
+							control: rec.control,
+							head,
+							imageDigest: admitted.value.imageDigest,
+							metadataBytes: rec.bytes.byteLength,
+						})
 					);
 				}
-				return { control: rec.control, bytes: rec.bytes, head, imageDigest: admitted.value.imageDigest };
+				return {
+					control: rec.control,
+					bytes: rec.bytes,
+					head: cloneExpectedHead(head),
+					imageDigest: admitted.value.imageDigest,
+				};
 			});
+			const loaded =
+				existingLoaded ??
+				(await runWrite((db) => {
+					let rec = readOpfsAheRetirementControlRecord(db, parsed.value);
+					let birth = false;
+					if (rec === null) {
+						birth = true;
+						const created: AheRetirementControl = {
+							kind: "ahe-retirement-control-2",
+							objectId: parsed.value,
+							incarnation: randomHex(32),
+							revision: 0,
+							sequence: 0,
+							active: null,
+							completed: null,
+						};
+						const bytes = encodeAheRetirementControl(created);
+						rec = Object.freeze({ control: created, bytes });
+					}
+					const head = readHeadForRetirementInTx(db, parsed.value);
+					const admitted = admitOpfsAheRetirementControl(db, parsed.value, rec.bytes);
+					if (!admitted.ok) throw { __retRefusal: admitted };
+					if (birth) {
+						db.prepare(`INSERT INTO ${OPFS_ROOM_TABLES.ahe.retirementControls} (object_id, record) VALUES (?, ?)`).run(
+							parsed.value,
+							rec.bytes
+						);
+					}
+					return { control: rec.control, bytes: rec.bytes, head, imageDigest: admitted.value.imageDigest };
+				}));
 			const pinnedEpoch = tx?.captureTxEpoch();
 			return {
 				ok: true,
@@ -1698,17 +1854,6 @@ export async function createOpfsBrowserRoomAheDurableStore(
 	const acquireRetirementControl = (objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> =>
 		acquireRetirementControlWithTx(objectId);
 
-	const aheRetirementImageCache = new Map<
-		string,
-		Readonly<{
-			revision: number;
-			control: AheRetirementControl | null;
-			head: ExpectedHead;
-			imageDigest: string;
-			metadataBytes: number;
-		}>
-	>();
-
 	const readCachedAheRetirementImage = (
 		objectId: StorageObjectId
 	): StoreResult<
@@ -1720,13 +1865,17 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}>
 	> => {
 		const currentRev = session.ownerRevision("ahe");
-		const cached = aheRetirementImageCache.get(objectId);
+		if (currentRev !== aheRetirementImageCacheRev) {
+			aheRetirementImageCache.clear();
+			aheRetirementImageCacheRev = currentRev;
+		}
+		const cached = !session.inTransaction ? aheRetirementImageCache.get(objectId) : undefined;
 		if (cached !== undefined && cached.revision === currentRev) {
 			return {
 				ok: true as const,
 				value: Object.freeze({
 					control: cached.control,
-					head: cached.head,
+					head: cloneExpectedHead(cached.head),
 					imageDigest: cached.imageDigest,
 					metadataBytes: cached.metadataBytes,
 				}),
@@ -1734,7 +1883,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 		}
 		const computed = session.runReadSync((db) => {
 			const rec = readOpfsAheRetirementControlRecord(db, objectId);
-			const head = readHeadForRetirementInTx(db, objectId);
+			const head = cloneExpectedHead(readHeadForRetirementInTx(db, objectId));
 			const admitted = admitOpfsAheRetirementControl(db, objectId, rec?.bytes ?? null);
 			if (!admitted.ok) return admitted;
 			return {
@@ -1749,16 +1898,84 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			};
 		});
 		if (!computed.ok) return computed;
-		aheRetirementImageCache.set(objectId, computed.value);
+		if (!session.inTransaction && session.ownerRevision("ahe") === currentRev) {
+			setCachedAheRetirementImage(objectId, computed.value);
+		}
 		return {
 			ok: true as const,
 			value: Object.freeze({
 				control: computed.value.control,
-				head: computed.value.head,
+				head: cloneExpectedHead(computed.value.head),
 				imageDigest: computed.value.imageDigest,
 				metadataBytes: computed.value.metadataBytes,
 			}),
 		};
+	};
+
+	let boundedReadCacheRev = -1;
+	let boundedReadCacheBytes = 0;
+	const boundedReadCache = new Map<string, unknown>();
+
+	const loadBoundedReadCached = (db: SqliteSyncDb, request: BoundedReadRequest): unknown => {
+		if (session.inTransaction) {
+			return loadOpfsBoundedReadRequest(db, request);
+		}
+		const rev = session.ownerRevision("ahe");
+		if (rev !== boundedReadCacheRev) {
+			boundedReadCache.clear();
+			boundedReadCacheBytes = 0;
+			boundedReadCacheRev = rev;
+		}
+		let cacheKey: string | undefined;
+		if (request.kind === "head") {
+			cacheKey = JSON.stringify(["h", request.objectId]);
+		} else if (request.kind === "keys") {
+			cacheKey = JSON.stringify(["k", request.objectId]);
+		} else if (request.kind === "generation") {
+			cacheKey = JSON.stringify(["g", request.objectId, request.generationId]);
+		} else if (request.kind === "blob") {
+			cacheKey = JSON.stringify(["b", request.digest]);
+		} else if (request.kind === "promotion") {
+			cacheKey = JSON.stringify(["p", request.objectId, request.generationId, request.digest]);
+		}
+		if (cacheKey !== undefined && boundedReadCache.has(cacheKey)) {
+			const cached = boundedReadCache.get(cacheKey);
+			if (request.kind === "blob") {
+				return cached instanceof Uint8Array ? new Uint8Array(cached) : cached;
+			}
+			if (request.kind === "keys" && Array.isArray(cached)) {
+				return cached.slice();
+			}
+			if ((request.kind === "head" || request.kind === "generation") && cached !== null && typeof cached === "object") {
+				const rec = cached as { record?: unknown };
+				return {
+					...rec,
+					record: rec.record instanceof Uint8Array ? new Uint8Array(rec.record) : rec.record,
+				};
+			}
+			return cached;
+		}
+		const loaded = loadOpfsBoundedReadRequest(db, request);
+		if (cacheKey !== undefined && boundedReadCache.size < 512) {
+			const entryBytes = estimateAheValueBytes(loaded);
+			if (entryBytes <= AHE_CACHE_MAX_ENTRY_BYTES && boundedReadCacheBytes + entryBytes <= AHE_CACHE_MAX_TOTAL_BYTES) {
+				if (request.kind === "blob" && loaded instanceof Uint8Array) {
+					boundedReadCache.set(cacheKey, new Uint8Array(loaded));
+				} else if (request.kind === "keys" && Array.isArray(loaded)) {
+					boundedReadCache.set(cacheKey, loaded.slice());
+				} else if ((request.kind === "head" || request.kind === "generation") && loaded !== null && typeof loaded === "object") {
+					const rec = loaded as { record?: unknown };
+					boundedReadCache.set(cacheKey, {
+						...rec,
+						record: rec.record instanceof Uint8Array ? new Uint8Array(rec.record) : rec.record,
+					});
+				} else {
+					boundedReadCache.set(cacheKey, loaded);
+				}
+				boundedReadCacheBytes += entryBytes;
+			}
+		}
+		return loaded;
 	};
 
 	const storeObj: BrowserAheDurableStore = {
@@ -1828,7 +2045,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				const res = session.runReadSync((db) => {
 					const steps = boundedActiveReadSteps(prepared.value);
 					let step = steps.next();
-					while (!step.done) step = steps.next(loadOpfsBoundedReadRequest(db, step.value as BoundedReadRequest));
+					while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
 					return step.value;
 				});
 				if (!res.ok) {
@@ -1845,7 +2062,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 							return session.runReadSync((db) => {
 								const steps = boundedHeadSteps(head.objectId);
 								let step = steps.next();
-								while (!step.done) step = steps.next(loadOpfsBoundedReadRequest(db, step.value as BoundedReadRequest));
+								while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
 								return step.value;
 							});
 						} catch (cause) {
@@ -1878,7 +2095,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				const res = session.runReadSync((db) => {
 					const steps = boundedRecoveryRoleReadSteps(prepared.value);
 					let step = steps.next();
-					while (!step.done) step = steps.next(loadOpfsBoundedReadRequest(db, step.value as BoundedReadRequest));
+					while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
 					return step.value;
 				});
 				if (!res.ok) {
@@ -1894,7 +2111,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 						try {
 							return session.runReadSync((db) => {
 								let step = steps.next();
-								while (!step.done) step = steps.next(loadOpfsBoundedReadRequest(db, step.value as BoundedReadRequest));
+								while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
 								return step.value;
 							});
 						} catch (cause) {
@@ -1983,6 +2200,10 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			await readReservations.releaseAll();
 			recoveryCertificates.clear();
 			aheRetirementImageCache.clear();
+			boundedReadCache.clear();
+			boundedReadCacheBytes = 0;
+			readCommandCache.clear();
+			readCommandCacheBytes = 0;
 			session.releaseRef();
 		},
 	};

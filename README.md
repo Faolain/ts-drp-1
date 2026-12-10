@@ -1,107 +1,71 @@
 > [!WARNING]
-> This repository is a fork of Topology original ts-drp, and it's in the middle of being restructured. Use it with caution.
+> This repository is a fork of Topology's original `ts-drp`, restructured around the Protocol v3 local-first architecture.
 
 # Overview
 
-This is the official TypeScript implementation of Distributed Real-Time Programs (DRP). DRP is a local-first decentralized protocol for real-time applications. It is built on top of libp2p and with a similar design with CRDTs.
+`ts-drp` is the TypeScript implementation of Distributed Real-Time Programs (DRP) — a local-first, Byzantine-authenticated decentralized protocol for real-time collaborative applications built on libp2p and WebRTC.
 
-# Specifications
+Unlike unsigned CRDT libraries, every DRP room binds edits, membership, and ephemeral presence to cryptographically signed epoch anchors and deterministic blueprints. Hard epoch compaction eliminates tombstones at every epoch boundary (`O(1)` live state regardless of room lifetime), while cold history moves to content-addressed, Merkle-verified archives.
 
-The specifications of DRP are shared across different client implementations and can be found in the [specs repository](https://github.com/drp-tech/specs). Currently the specifications are starting to be written based on this implementation.
+## Key Capabilities (Wave 1–3)
 
-# Packages
+- **Zero-COOP/COEP Browser Durability (`opfs-sqlite-strict`):** DedicatedWorker SQLite-WASM (`opfs-sahpool`) backed by OS-level exclusive `FileSystemSyncAccessHandle` locks and `synchronous=FULL` durability — runs on ordinary static hosts with `crossOriginIsolated: false` and falls back to `idb-strict` outside workers.
+- **Zero-Tombstone Collaborative Rich-Text (`v3-richtext.v1`):** Epoch-compacted YATA/RGA + all 7 Peritext mark types (`bold`, `italic`, `underline`, `strike`, `code`, `link`, `comment`), with structural ProseMirror/TipTap, CodeMirror 6, and compact cursor adapters in [`packages/blueprints`](packages/blueprints).
+- **Compact Authenticated Ephemeral Streaming (`@ts-drp/ephemeral` `v4`):** Epoch- and ACL-bound unreliable WebRTC channels carrying `47–56 B` live rich-text cursors and `74 B` 128 Hz 3D poses with DoS rate limiting and zero-drop rollover rebinding.
+- **256-Writer Proof-Cap Scaling:** Binary ACL v4, compact frontiers, columnar snapshots v2, and `SV v2` (`124–325 B` sync frames across 64–256 writers) keep 256 concurrent writers under the `1.25 MiB` ordinary proof cap (`1.168 MiB`).
+- **Merkle-Verified Columnar Archival & Erasure (Phase 7a/7b/7c):** `drp-columnar-v1` v2 splits compressed content from signatures (`9.25×` smaller 1M-message archives, `60×` less wire for content-only scrollback, `0 B` cold-join bootstrap) with compress-before-AEAD AES-256-GCM encryption and `3.7 µs` irreversible per-epoch DEK erasure.
+- **Live Host Migration (Phase 5):** Seamless topology upgrades (`+ Backup 1/2`, `2/3 Quorum`, `3/4 BFT`, `Handoff 1/1`) with automatic pacemaker failover when a creator tab closes.
 
-This repository is a monorepo that contains the following packages:
+Full apples-to-apples measurements (including `Yjs@13.6.33` and `@automerge/automerge@3.5.0` comparisons across Grid, Chat, 128 Hz poses, 1M-message cold join, 256-writer sync, 10k-edit rich-text, and real-browser 30-epoch worker gates) live in [docs/production-hardening/benchmarks-c21/README.md](docs/production-hardening/benchmarks-c21/README.md).
 
-| Package    | Description                                     |
-| ---------- | ----------------------------------------------- |
-| blueprints | Blueprints of some DRPs that can be freely used |
-| logger     | Logger for the whole project                    |
-| network    | Network middleware to abstract libp2p           |
-| node       | Node for interacting with DRPs library and CLI  |
-| object     | DRP objects structure implementation            |
+# Specifications & Architecture
 
-# Examples
+- Protocol specifications: [drp-tech/specs](https://github.com/drp-tech/specs)
+- Deployment, modular WebRTC, OPFS storage, archival mirrors, and scaling recipes: [docs/DEPLOYING.md](docs/DEPLOYING.md)
+- Cross-browser testing contracts: [docs/cross-browser-testing.md](docs/cross-browser-testing.md)
+- Real-time latency engineering log & decision registry: [docs/realtime-latency/README.md](docs/realtime-latency/README.md)
 
-All the examples are located in the `examples` directory.
+# Monorepo Layout
+
+Workspace packages live under [`packages/`](packages) (core protocol v3, canonical codec, compaction/archival, ephemeral channels, blueprints, keychain, libp2p network/node, room-worker, and Node/browser storage backends).
+
+Playable browser and Node demos live under [`examples/`](examples):
+
+- [`examples/richtext-editor`](examples/richtext-editor) — flagship collaborative rich-text editor (`v3-richtext.v1`, `v4` cursors, `N → 0` tombstone compaction, `opfs-sqlite-strict`, host failover, Phase 7a/7c history & erasure): `pnpm --filter ts-drp-example-richtext-editor demo`
+- [`examples/threejs-arena`](examples/threejs-arena) — 3D WebGL multiplayer arena (`60–128 Hz` ephemeral poses, Reserved Sequence Blocks, live host failover): `pnpm --filter ts-drp-example-threejs-arena demo`
+- [`examples/grid`](examples/grid), [`examples/canvas`](examples/canvas), [`examples/chat`](examples/chat) — modular WebRTC v3 room reference apps
 
 # Usage
 
-This workspace has all packages and examples linked together, so you can run the following commands to start the development:
-
 ```bash
-# pnpm
 pnpm install
 ```
 
-The postinstall script will build all the packages. In case you have errors, please manually build every package inside the folder `packages`.
+`postinstall` verifies native dependencies, checks workspace cycles, and builds workspace packages. Run `pnpm -r build` to build all packages and Vite example bundles, and `pnpm typecheck` to typecheck the workspace.
 
 # Testing
 
-Cross-browser expectations, WebRTC evidence, and test-lifecycle constraints for
-the grid example are documented in
-[Cross-browser grid testing](docs/cross-browser-testing.md).
-
-`pnpm e2e-test` runs the grid browser end-to-end against **local fixtures**
-(local rendezvous registries + delegated routing + circuit relays) and is the
-CI-gated run.
-
-For an on-demand run whose **discovery** goes over real public **Nostr** relays
-(`wss://relay.damus.io`, `wss://nos.lol`) across Chromium/Firefox/WebKit:
+Cross-browser expectations, WebRTC evidence, and test-lifecycle constraints are documented in [docs/cross-browser-testing.md](docs/cross-browser-testing.md).
 
 ```bash
-pnpm e2e-test:public-infra
+pnpm test                                              # Vitest unit & integration suites
+pnpm e2e-test                                          # CI-gated modular Grid E2E (local fixtures)
+pnpm --filter ts-drp-example-richtext-editor e2e       # Live Rich-Text Editor E2E (Chromium, OPFS, failover, 7a/7c)
+pnpm --filter ts-drp-example-threejs-arena e2e         # Three.js 3D Arena WebGL E2E
 ```
 
-Caveats: this **sends traffic to third-party relays**, is **not** a CI gate, and
-is inherently flakier than the local run. In this run only **discovery** is
-public; **connectivity** (circuit relays) still uses local operator-diverse
-relays — a browser _can_ reserve a public relay (see below), but this test keeps
-connectivity local for reliability and reproducibility. Override
-`VITE_NOSTR_RELAYS` to point elsewhere and `VITE_RENDEZVOUS_NAMESPACE` to isolate a
-run. See
-[docs/DEPLOYING.md](docs/DEPLOYING.md#infra-independent-discovery-via-nostr) for
-the full public-infra story and the connectivity-half constraints.
+### Opt-In Public-Infrastructure Runs
 
-The full "boot on public infra with no DRP-operated relay" story can be exercised
-fully-publicly at the **node** level (a node, unlike a browser, can harvest a relay
-from its own connected peers):
+The commands below send traffic to third-party public infrastructure (public Nostr relays `wss://relay.damus.io`, `wss://nos.lol` and/or public delegated routing `delegated-ipfs.dev`), are **not** CI gates, and are inherently flakier than local-fixture runs. See [docs/DEPLOYING.md](docs/DEPLOYING.md#infra-independent-discovery-via-nostr) for the full discovery/connectivity model and `VITE_*` overrides.
 
 ```bash
-pnpm test:public-relay-live    # one node reserves a real public relay (~2–5 s)
-pnpm test:public-convergence   # two nodes converge a grid object, fully public (~6–12 s)
+pnpm e2e-test:public-infra     # public Nostr discovery + local relays (Chromium/Firefox/WebKit)
+pnpm e2e-test:fully-public     # two browsers fully public: Nostr discovery + public AutoTLS relays
+pnpm test:public-relay-live    # Node reserves a real public Circuit Relay v2 (~2-5 s)
+pnpm test:public-convergence   # two Nodes converge over public Nostr + public relay (~6-12 s)
 ```
-
-`test:public-relay-live` boots a DRP node against the canonical public Amino
-bootstrappers and asserts it reserves a **real public Circuit Relay v2** node via
-the warm connected-peer HOP harvest. `test:public-convergence` goes end to end:
-**two** DRP nodes each reserve a public relay, publish to and discover each other
-over **public Nostr**, connect through a public relay (upgrading to WebRTC — the
-relayed link is _limited_ and DRP's sync will not run on it directly), and sync a
-shared grid object to identical state.
-
-Both are opt-in (`RUN_PUBLIC_LIVE=true`), skipped in the normal suite, **send real
-traffic to public infrastructure**, and are **not** CI gates. The relay checks do
-not assert the granted relay is browser-usable (the native store takes the first
-HOP grant, often node-only tcp/quic).
-
-**Two browsers now converge fully-publicly** — discovery over real public Nostr,
-connectivity via a real public relay found through public delegated routing
-(`delegated-ipfs.dev` surfaces AutoTLS `*.libp2p.direct` relays that DRP's
-RelayPolicy reserves), **no DRP-operated infra at all**:
-
-```bash
-pnpm e2e-test:fully-public
-```
-
-Like the other public runs it's **opt-in**, **not** a CI gate, and inherently
-flakier (live third-party Nostr + ephemeral AutoTLS relays). Getting here fixed a
-real bug — DRP published its raw unbounded address set, so a many-addressed public
-relay blew the record's address limit and registration failed forever; the record
-is now address-bounded (keeping the WebRTC dial path) and public relay reservation
-uses WAN-appropriate deadlines. See
-[docs/DEPLOYING.md](docs/DEPLOYING.md#infra-independent-discovery-via-nostr).
 
 # Known Issues
 
-- Peers won't be able to connect with each other if either one of them is behind a VPN.
+- Peers behind strict VPNs or symmetric NATs without operator-configured TURN (`network_config.webrtc.ice_servers`) cannot establish direct WebRTC data channels and fall back to relayed connectivity.
+- Firefox `opfs-sqlite-strict` `member-install` I/O fsync spikes can still cause occasional >5 s rollover windows on heavy Grid workloads while preserving 100% conservation and zero errors (see [benchmarks-c21](docs/production-hardening/benchmarks-c21/README.md)).

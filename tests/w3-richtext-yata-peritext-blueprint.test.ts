@@ -1,3 +1,4 @@
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
 	applyRemoteStepsToProseMirrorTransaction,
 	applyRichTextOperation,
@@ -14,7 +15,10 @@ import {
 	createRichTextState,
 	createTipTapProseMirrorBinding,
 	createV3RichTextDescriptor,
+	decodeCompactRichTextOp,
 	decodeRichTextCursorPayload,
+	encodeCompactRichTextActionOp,
+	encodeCompactRichTextOp,
 	encodeRichTextCursorPayload,
 	getRichTextTombstoneCount,
 	getRichTextVisibleLength,
@@ -2785,4 +2789,192 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const p41Mk = buildAddMarkOp(p41Emoji, authorA, 2, 1, 1, "bold");
 		expect(resolveRichTextMarks(applyRichTextOperation(p41Emoji, p41Mk))).toEqual([]);
 	}, 30_000);
+
+	it("50,000-op randomized differential fuzz: compact wire + incremental cursor cache matches verbose + cold uncached fold bit-for-bit across 8 writers, all 7 marks, 10 epoch cuts, and displaced rebases", () => {
+		const desc = createV3RichTextDescriptor("Seed text for 50k rich-text differential fuzz. ");
+		const writers = Array.from({ length: 8 }, (_, i) => (i + 1).toString(16).repeat(64));
+		const seqs = new Int32Array(8);
+		let seed = 0x50cafe14;
+		const nextRand = (): number => {
+			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+			return seed;
+		};
+		const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789 .,!?";
+
+		// Replica 1: compact wire tuple + incremental YATA cursor-cached fold.
+		let sCompactCached: RichTextState = desc.initialState;
+		// Replica 2: verbose v1 ops + cold uncached fold (breaks WeakMap cache identity on verified checkpoints + full window!).
+		let sVerboseCold: RichTextState = desc.initialState;
+		// Replica 3: descriptor `continueAcceptedOperations` receiving mixed compact tuples & compact action envelopes.
+		let sDescriptorMixed: RichTextState = desc.initialState;
+		let descRetries = new Map<string, Uint8Array>();
+
+		const assertBytesEqual = (a: Uint8Array, b: Uint8Array): void => {
+			expect(a.byteLength).toBe(b.byteLength);
+			for (let k = 0; k < a.byteLength; k += 1) {
+				if (a[k] !== b[k]) {
+					throw new Error(`canonical byte mismatch at offset ${k}: ${a[k]} !== ${b[k]}`);
+				}
+			}
+		};
+
+		const displacedQueue: Array<{ author: string; op: RichTextEditOperation }> = [];
+		const TOTAL_OPS = 50_000;
+		const EPOCHS = 10;
+		const OPS_PER_EPOCH = TOTAL_OPS / EPOCHS;
+		let appliedCount = 0;
+		let displacedApplied = 0;
+
+		for (let ep = 0; ep < EPOCHS; ep += 1) {
+			for (let i = 0; i < OPS_PER_EPOCH; i += 1) {
+				const globalIdx = ep * OPS_PER_EPOCH + i;
+				const wIdx = nextRand() & 7;
+				const author = writers[wIdx]!;
+				const visLen = getRichTextVisibleLength(sCompactCached);
+				const roll = nextRand() % 100;
+
+				let op: RichTextEditOperation;
+				if (roll < 55 || visLen < 24) {
+					// Mix sequential typing (end), mid-doc typing, and random offset inserts.
+					const posRoll = nextRand() % 10;
+					const pos = posRoll < 4 ? visLen : posRoll < 7 ? Math.floor(visLen / 2) : nextRand() % (visLen + 1);
+					const chLen = 1 + (nextRand() % 3);
+					let txt = "";
+					for (let c = 0; c < chLen; c += 1) txt += alphabet[nextRand() % alphabet.length]!;
+					op = buildInsertOp(sCompactCached, author, seqs[wIdx]!, pos, txt);
+					seqs[wIdx]! += txt.length;
+				} else if (roll < 82) {
+					const delLen = 1 + (nextRand() % 3);
+					const start = nextRand() % Math.max(1, visLen - delLen);
+					op = buildDeleteOp(sCompactCached, author, seqs[wIdx]!, start, start + delLen);
+					seqs[wIdx]! += 1;
+				} else if (roll < 90) {
+					const delLen = 1 + (nextRand() % 2);
+					const start = nextRand() % Math.max(1, visLen - delLen);
+					const txt = alphabet[nextRand() % alphabet.length]!;
+					op = buildReplaceRangeOp(sCompactCached, author, seqs[wIdx]!, start, start + delLen, txt);
+					seqs[wIdx]! += txt.length;
+				} else if (roll < 97) {
+					const start = nextRand() % Math.max(1, visLen - 8);
+					const end = start + 1 + (nextRand() % Math.min(8, visLen - start));
+					const markType = RICHTEXT_MARK_TYPES[nextRand() % RICHTEXT_MARK_TYPES.length]!;
+					const attrs =
+						markType === "link"
+							? { href: `https://drp.tech/${globalIdx % 17}` }
+							: markType === "comment"
+								? { commentId: `c-${globalIdx % 23}` }
+								: undefined;
+					op = buildAddMarkOp(sCompactCached, author, seqs[wIdx]!, start, end, markType, attrs);
+					seqs[wIdx]! += 1;
+				} else {
+					const start = nextRand() % Math.max(1, visLen - 8);
+					const end = start + 1 + (nextRand() % Math.min(8, visLen - start));
+					const markType = RICHTEXT_MARK_TYPES[nextRand() % RICHTEXT_MARK_TYPES.length]!;
+					const attrs =
+						markType === "link" && nextRand() % 2 === 0
+							? { href: `https://drp.tech/${globalIdx % 17}` }
+							: undefined;
+					op = buildRemoveMarkOp(sCompactCached, author, seqs[wIdx]!, start, end, markType, attrs);
+					seqs[wIdx]! += 1;
+				}
+
+				// Capture 3 displaced offline edits near the end of each epoch to replay after epoch compaction!
+				if (ep < EPOCHS - 1 && i >= OPS_PER_EPOCH - 3) {
+					displacedQueue.push({ author, op });
+					continue;
+				}
+
+				// Encode to compact wire tuple, canonical wire round-trip, and decode bound to `author`.
+				const compactTuple = encodeCompactRichTextOp(op, author);
+				const wireBytes = encodeCanonical(compactTuple);
+				const decodedCompact = decodeCompactRichTextOp(decodeCanonical(wireBytes), author);
+				if (decodedCompact.action !== op.action || decodedCompact.opId[0] !== op.opId[0] || decodedCompact.opId[1] !== author) {
+					throw new Error(`compact decode mismatch at op ${globalIdx}`);
+				}
+				if (globalIdx < 200 || globalIdx % 250 === 0) {
+					expect(decodedCompact).toEqual(op);
+				}
+
+				// Apply on Replica 1 (compact + incremental cursor cache).
+				sCompactCached = applyRichTextOperation(sCompactCached, decodedCompact);
+
+				// Apply on Replica 2 (verbose v1 + cold uncached fold: break WeakMap cache on first 500 ops & every 50th op!).
+				const coldInput: RichTextState =
+					globalIdx < 500 || globalIdx % 50 === 0 ? Object.freeze({ ...sVerboseCold }) : sVerboseCold;
+				sVerboseCold = applyRichTextOperation(coldInput, op);
+
+				// Apply on Replica 3 (descriptor `continueAcceptedOperations` with mixed tuple + action envelope).
+				const wireOp = globalIdx % 2 === 0 ? compactTuple : encodeCompactRichTextActionOp(op, author);
+				sDescriptorMixed = desc.continueAcceptedOperations({
+					epoch: ep,
+					state: sDescriptorMixed,
+					retries: descRetries,
+					operations: [
+						{
+							vertexDigest: globalIdx.toString(16).padStart(64, "0"),
+							author,
+							epoch: ep,
+							operationIndex: 0,
+							operation: wireOp,
+						},
+					],
+				});
+				appliedCount += 1;
+			}
+
+			// Verify bit-for-bit convergence before hard epoch compaction!
+			expect(getRichTextVisibleText(sCompactCached)).toBe(getRichTextVisibleText(sVerboseCold));
+			const preCompactColdBytes = desc.canonicalStateBytes(sVerboseCold);
+			assertBytesEqual(desc.canonicalStateBytes(sCompactCached), preCompactColdBytes);
+			assertBytesEqual(desc.canonicalStateBytes(sDescriptorMixed), preCompactColdBytes);
+
+			// Hard epoch compaction: strictly 0 tombstones!
+			sCompactCached = desc.compactEpoch(sCompactCached);
+			sVerboseCold = compactRichTextEpoch(Object.freeze({ ...sVerboseCold }));
+			sDescriptorMixed = desc.compactEpoch(sDescriptorMixed);
+			descRetries = new Map<string, Uint8Array>();
+
+			expect(getRichTextTombstoneCount(sCompactCached)).toBe(0);
+			expect(sCompactCached.runs).toHaveLength(0);
+			expect(sCompactCached.markOps).toHaveLength(0);
+			const postCompactColdBytes = desc.canonicalStateBytes(sVerboseCold);
+			assertBytesEqual(desc.canonicalStateBytes(sCompactCached), postCompactColdBytes);
+			assertBytesEqual(desc.canonicalStateBytes(sDescriptorMixed), postCompactColdBytes);
+
+			// Replay displaced offline edits from prior epoch onto new compacted epoch (both verbose & compact)!
+			while (displacedQueue.length > 0) {
+				const item = displacedQueue.shift()!;
+				const compactDisp = encodeCompactRichTextOp(item.op, item.author);
+				const decodedDisp = decodeCompactRichTextOp(decodeCanonical(encodeCanonical(compactDisp)), item.author);
+				sCompactCached = applyRichTextOperation(sCompactCached, decodedDisp);
+				sVerboseCold = applyRichTextOperation(Object.freeze({ ...sVerboseCold }), item.op);
+				sDescriptorMixed = desc.continueAcceptedOperations({
+					epoch: ep + 1,
+					state: sDescriptorMixed,
+					retries: descRetries,
+					operations: [
+						{
+							vertexDigest: (1_000_000 + displacedApplied).toString(16).padStart(64, "0"),
+							author: item.author,
+							epoch: ep + 1,
+							operationIndex: 0,
+							operation: compactDisp,
+						},
+					],
+				});
+				displacedApplied += 1;
+			}
+			const postDispColdBytes = desc.canonicalStateBytes(sVerboseCold);
+			assertBytesEqual(desc.canonicalStateBytes(sCompactCached), postDispColdBytes);
+			assertBytesEqual(desc.canonicalStateBytes(sDescriptorMixed), postDispColdBytes);
+		}
+
+		expect(appliedCount + displacedApplied).toBe(TOTAL_OPS);
+		expect(displacedApplied).toBe((EPOCHS - 1) * 3);
+		expect(sCompactCached.epoch).toBe(EPOCHS);
+		expect(getRichTextTombstoneCount(sCompactCached)).toBe(0);
+		const finalColdBytes = desc.canonicalStateBytes(sVerboseCold);
+		assertBytesEqual(desc.canonicalStateBytes(sCompactCached), finalColdBytes);
+		assertBytesEqual(desc.canonicalStateBytes(sDescriptorMixed), finalColdBytes);
+	}, 60_000);
 });

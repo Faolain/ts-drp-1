@@ -2837,80 +2837,131 @@ async function stagePreparedGeneration(
 		});
 	}
 	try {
-		const begun = snapshotStoreResult(
-			await captured.store.beginGeneration({
+		const batchCommit = Reflect.get(
+			captured.store as object,
+			Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")
+		);
+		let completedRecord: Readonly<{ readonly closureDigest: string }> | undefined;
+		if (typeof batchCommit === "function") {
+			const batchResult: unknown = await Reflect.apply(batchCommit, captured.store, [
+				{
+					baseExpectedHead: current.head,
+					blobs: [{ bytes: projectionBytesForStage, digest: liveStateRef.digest }],
+					closure: proposedClosure,
+					generationId,
+					objectId: captured.objectId,
+					promotedDigests: proposedClosure.map((ref) => ref.digest),
+				},
+			]);
+			const batchRecord = isObject(batchResult) ? (batchResult as Record<string, unknown>) : undefined;
+			const batchValue =
+				batchRecord !== undefined && isObject(batchRecord.value)
+					? (batchRecord.value as Record<string, unknown>)
+					: undefined;
+			if (batchRecord?.ok !== true || batchValue === undefined) {
+				const failedKind = batchRecord?.failedStepKind;
+				const detail =
+					failedKind === "beginGeneration"
+						? "creator generation staging failed"
+						: failedKind === "putCachedBlob"
+							? "creator projection staging failed"
+							: failedKind === "promoteReference"
+								? "creator reference promotion failed"
+								: "creator generation completion failed";
+				return ObjectFreeze({
+					ok: false as const,
+					result: failure("storage-failed", detail),
+				});
+			}
+			completedRecord = copiedGenerationRecord(batchValue.generation, {
 				baseExpectedHead: current.head,
 				closure: proposedClosure,
 				generationId,
 				objectId: captured.objectId,
-			})
-		);
-		const begunRecord =
-			begun?.ok === true
-				? copiedGenerationRecord(begun.value, {
-						baseExpectedHead: current.head,
-						closure: proposedClosure,
-						generationId,
-						objectId: captured.objectId,
-						state: "Staged",
-					})
-				: undefined;
-		if (begunRecord === undefined || begunRecord.closureDigest !== proposedClosureDigest) {
-			return ObjectFreeze({
-				ok: false as const,
-				result: failure("storage-failed", "creator generation staging failed"),
+				state: "Complete",
 			});
-		}
-		const cached = snapshotStoreResult(
-			await captured.store.putCachedBlob({
-				bytes: projectionBytesForStage,
-				digest: liveStateRef.digest,
-				generationId,
-				objectId: captured.objectId,
-			})
-		);
-		const cachedValue = cached?.ok === true ? snapshotClosedRecord(cached.value, ["inserted"]) : undefined;
-		if (cachedValue === undefined || typeof cachedValue.inserted !== "boolean") {
-			return ObjectFreeze({
-				ok: false as const,
-				result: failure("storage-failed", "creator projection staging failed"),
-			});
-		}
-		let index = 0;
-		while (index < proposedClosure.length) {
-			const promoted = snapshotStoreResult(
-				await captured.store.promoteReference({
-					digest: (proposedClosure[index] as GenerationRef).digest,
+			if (completedRecord === undefined || completedRecord.closureDigest !== proposedClosureDigest) {
+				return ObjectFreeze({
+					ok: false as const,
+					result: failure("storage-failed", "creator generation completion failed"),
+				});
+			}
+		} else {
+			const begun = snapshotStoreResult(
+				await captured.store.beginGeneration({
+					baseExpectedHead: current.head,
+					closure: proposedClosure,
 					generationId,
 					objectId: captured.objectId,
 				})
 			);
-			if (promoted?.ok !== true || promoted.value !== undefined) {
+			const begunRecord =
+				begun?.ok === true
+					? copiedGenerationRecord(begun.value, {
+							baseExpectedHead: current.head,
+							closure: proposedClosure,
+							generationId,
+							objectId: captured.objectId,
+							state: "Staged",
+						})
+					: undefined;
+			if (begunRecord === undefined || begunRecord.closureDigest !== proposedClosureDigest) {
 				return ObjectFreeze({
 					ok: false as const,
-					result: failure("storage-failed", "creator reference promotion failed"),
+					result: failure("storage-failed", "creator generation staging failed"),
 				});
 			}
-			index += 1;
-		}
-		const completed = snapshotStoreResult(
-			await captured.store.completeGeneration({ generationId, objectId: captured.objectId })
-		);
-		const completedRecord =
-			completed?.ok === true
-				? copiedGenerationRecord(completed.value, {
-						baseExpectedHead: current.head,
-						closure: proposedClosure,
+			const cached = snapshotStoreResult(
+				await captured.store.putCachedBlob({
+					bytes: projectionBytesForStage,
+					digest: liveStateRef.digest,
+					generationId,
+					objectId: captured.objectId,
+				})
+			);
+			const cachedValue = cached?.ok === true ? snapshotClosedRecord(cached.value, ["inserted"]) : undefined;
+			if (cachedValue === undefined || typeof cachedValue.inserted !== "boolean") {
+				return ObjectFreeze({
+					ok: false as const,
+					result: failure("storage-failed", "creator projection staging failed"),
+				});
+			}
+			let index = 0;
+			while (index < proposedClosure.length) {
+				const promoted = snapshotStoreResult(
+					await captured.store.promoteReference({
+						digest: (proposedClosure[index] as GenerationRef).digest,
 						generationId,
 						objectId: captured.objectId,
-						state: "Complete",
 					})
-				: undefined;
-		if (completedRecord === undefined || completedRecord.closureDigest !== begunRecord.closureDigest) {
-			return ObjectFreeze({
-				ok: false as const,
-				result: failure("storage-failed", "creator generation completion failed"),
-			});
+				);
+				if (promoted?.ok !== true || promoted.value !== undefined) {
+					return ObjectFreeze({
+						ok: false as const,
+						result: failure("storage-failed", "creator reference promotion failed"),
+					});
+				}
+				index += 1;
+			}
+			const completed = snapshotStoreResult(
+				await captured.store.completeGeneration({ generationId, objectId: captured.objectId })
+			);
+			completedRecord =
+				completed?.ok === true
+					? copiedGenerationRecord(completed.value, {
+							baseExpectedHead: current.head,
+							closure: proposedClosure,
+							generationId,
+							objectId: captured.objectId,
+							state: "Complete",
+						})
+					: undefined;
+			if (completedRecord === undefined || completedRecord.closureDigest !== begunRecord.closureDigest) {
+				return ObjectFreeze({
+					ok: false as const,
+					result: failure("storage-failed", "creator generation completion failed"),
+				});
+			}
 		}
 		const expectedRevision = parseHeadRevision(current.head.revision + 1);
 		if (!expectedRevision.ok) {
@@ -19175,6 +19226,45 @@ interface LiveNodeRoomSingleCommitCoordinator {
 			readonly flushedPublishedMarks: number;
 		}>
 	>;
+	transactIssueAndJournalAtomic?(
+		input: Readonly<{
+			readonly scope: DurableIssueScope;
+			readonly buildAndSign: DurableBuildAndSign;
+			readonly prepareJournal: (
+				commit: DurableIssueCommit
+			) =>
+				| Readonly<{
+						readonly scope: LiveJournalScope;
+						readonly rows: readonly Readonly<{
+							readonly author: string;
+							readonly authorSequence: number;
+							readonly vertexDigest: string;
+						}>[];
+						readonly expectedNativeImage?: Readonly<{
+							readonly imageDigest: string;
+							readonly controlBytes: Uint8Array | null;
+						}>;
+				  }>
+				| undefined;
+			readonly expectedCreatorRoomCurrencyDigest?: () => string | undefined;
+		}>
+	): Promise<
+		| Readonly<{
+				readonly committed: true;
+				readonly commit: DurableIssueCommit;
+				readonly journalRows: readonly Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>[];
+				readonly journalNativeImage?: Readonly<{
+					readonly imageDigest: string;
+					readonly controlBytes: Uint8Array | null;
+				}>;
+				readonly flushedPublishedMarks: number;
+		  }>
+		| Readonly<{
+				readonly committed: false;
+				readonly candidateCommit: DurableIssueCommit;
+				readonly flushedPublishedMarks: number;
+		  }>
+	>;
 	captureCreatorRoomCurrencyDigest?(objectId: string): Promise<string>;
 	bufferOutboxPublishedMark(input: DurableOutboxPublicationTransitionInput): void;
 	flushPendingPublishedMarks(): Promise<void>;
@@ -20473,6 +20563,33 @@ async function issueOneVertex(
 	if (hasPendingWriteBehindWork(registration)) {
 		await flushWriteBehindPrefix(registration);
 	}
+	const ordinaryOpfsCoordinator =
+		sequenceBlocksCap === undefined &&
+		!registration.creatorMaintenanceBound &&
+		!requireTerminalAuthorization &&
+		input.settlementCustody === undefined &&
+		planEffect?.kind !== "fence" &&
+		typeof resolveLiveNodeRoomSingleCommitCoordinator === "function"
+			? resolveLiveNodeRoomSingleCommitCoordinator(registration.issuanceStore, registration.liveJournalStore)
+			: undefined;
+	const canCoalesceOrdinaryIssueJournal =
+		ordinaryOpfsCoordinator !== undefined &&
+		typeof ordinaryOpfsCoordinator.transactIssueAndJournalAtomic === "function";
+	let atomicPrepared: PreparedCommittedLocalVertex | undefined;
+	let atomicPreparedFailure: InternalLocalIssueResult | undefined;
+	let atomicJournalResult:
+		| Readonly<{
+				readonly journalRows: readonly Readonly<{ readonly journalSequence: number; readonly vertexDigest: string }>[];
+				readonly journalNativeImage?: Readonly<{
+					readonly imageDigest: string;
+					readonly controlBytes: Uint8Array | null;
+				}>;
+		  }>
+		| undefined;
+	const atomicCommittedFailure: CommittedLocalFailure = (kind, detail) => {
+		registration.operationAdmissionHalted = true;
+		return localIssueFailure(kind, detail);
+	};
 	try {
 		try {
 			const quotedReplacementContext =
@@ -20634,6 +20751,57 @@ async function issueOneVertex(
 					await maintenanceAdmission?.endWrite();
 					return protocolCommit(committed);
 				}
+				if (canCoalesceOrdinaryIssueJournal) {
+					const atomic = await moveTraced(
+						traceLocalPeer(registration),
+						() => traceLocalMoves(registration, input.operations),
+						"live.issue.txn",
+						"wait",
+						"issuance-txn",
+						() =>
+							ordinaryOpfsCoordinator.transactIssueAndJournalAtomic!({
+								scope: selectedScope,
+								buildAndSign: buildInNativeJob,
+								prepareJournal: (committed) => {
+									const proto = protocolCommit(committed);
+									const prepared = prepareCommittedLocalVertex(
+										registration,
+										input,
+										selectedScope,
+										proto,
+										controlOperation,
+										false,
+										atomicCommittedFailure
+									);
+									if ("ok" in prepared) {
+										atomicPreparedFailure = prepared;
+										return undefined;
+									}
+									atomicPrepared = prepared;
+									return ObjectFreeze({
+										rows: [
+											ObjectFreeze({
+												author: selectedScope.author,
+												authorSequence: prepared.row.authorSequence,
+												vertexDigest: prepared.authenticated.digest,
+											}),
+										],
+										scope: liveJournalScope(registration.payload),
+									});
+								},
+							})
+					);
+					registration.writeBehindBlockCursor = undefined;
+					registration.writeBehindBlockEnd = undefined;
+					if (!atomic.committed) {
+						return protocolCommit(atomic.candidateCommit);
+					}
+					atomicJournalResult = ObjectFreeze({
+						journalRows: atomic.journalRows,
+						...(atomic.journalNativeImage === undefined ? {} : { journalNativeImage: atomic.journalNativeImage }),
+					});
+					return protocolCommit(atomic.commit);
+				}
 				const committed = await moveTraced(
 					traceLocalPeer(registration),
 					() => traceLocalMoves(registration, input.operations),
@@ -20746,13 +20914,51 @@ async function issueOneVertex(
 							`v3 local operation would pass the room's application state limit (${registration.payload.parameters.maxApplicationStateBytes} bytes)`
 						)
 				: signerResolved
-					? localIssueFailure("admission-rejected", "v3 local issue signature was not admitted")
+					? error instanceof Error && error.message.startsWith("LIVE_JOURNAL_APPEND_FAILED:")
+						? localIssueFailure("journal-rejected", "v3 local issue journal append failed")
+						: localIssueFailure("admission-rejected", "v3 local issue signature was not admitted")
 					: localIssueFailure(
 							"issuance-rejected",
 							// A Writer's (or creator's) own store bound is the same typed capacity refusal.
 							`v3 local issue transaction failed: ${issuanceCapacityRefusalOf(error) ??
 								(error instanceof Error ? error.message : String(error))}`
 						);
+		}
+		if (atomicPreparedFailure !== undefined) {
+			return atomicPreparedFailure;
+		}
+		if (atomicJournalResult !== undefined && atomicPrepared !== undefined) {
+			const ownJournalRow = atomicJournalResult.journalRows[0];
+			if (ownJournalRow === undefined) {
+				return atomicCommittedFailure("journal-rejected", "v3 local issue single-commit journal row missing");
+			}
+			if (maintenanceAdmission?.journalContext !== undefined && atomicJournalResult.journalNativeImage === undefined) {
+				return atomicCommittedFailure("journal-rejected", "ordinary local journal postimage is unavailable");
+			}
+			const preparedAtomic = atomicPrepared;
+			const journalNativeImage = atomicJournalResult.journalNativeImage;
+			return await moveTraced(
+				traceLocalPeer(registration),
+				() => traceLocalMoves(registration, input.operations),
+				"live.issue.admit.finish",
+				"cpu",
+				undefined,
+				() =>
+					finishCommittedLocalVertex(
+						registration,
+						input,
+						scope,
+						preparedAtomic,
+						ObjectFreeze({
+							journalSequence: ownJournalRow.journalSequence,
+							...(journalNativeImage === undefined ? {} : { nativeImage: journalNativeImage }),
+						}),
+						controlOperation,
+						reservation,
+						maintenanceAdmission,
+						atomicCommittedFailure
+					)
+			);
 		}
 		const admitCommitted = commit;
 		return await moveTraced(
@@ -20775,6 +20981,7 @@ async function issueOneVertex(
 		);
 	} finally {
 		await maintenanceAdmission?.release();
+		maintenanceAdmission = undefined;
 	}
 	} finally {
 		closeDecodeScope?.();
@@ -29709,8 +29916,9 @@ function creatorCloseRegistration(
 			snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>,
 			consume: Parameters<V3CreatorCloseRegistration["runReceivedRecoveryMaintenance"]>[2],
 			options?: Parameters<V3CreatorCloseRegistration["runReceivedRecoveryMaintenance"]>[3]
-		) => runCreatorReceivedRecoveryMaintenance(registration,
-			() => sealCreatorReceivedRecoveryDependencies(registration, closePlane, signing, snapshots), consume, options),
+		) =>
+			runCreatorReceivedRecoveryMaintenance(registration,
+				() => sealCreatorReceivedRecoveryDependencies(registration, closePlane, signing, snapshots), consume, options),
 		// Same FIFO as every turn that holds this store's native writer reservation.
 		inspectQueuedNativeHead: () =>
 			enqueueRegistrationTask(
