@@ -213,7 +213,10 @@ async function signFixtureCarrier(
 		signature: Uint8Array | undefined;
 	try {
 		const enrollment = mintSealVoterEnrollment({ ...identity, expectedIncarnation: browser.observation.incarnation });
-		bindSealSigningRequest(request, nativeSigningAdmissionFactory(browser.store as unknown as SourceSealStorePort, enrollment));
+		bindSealSigningRequest(
+			request,
+			nativeSigningAdmissionFactory(browser.store as unknown as SourceSealStorePort, enrollment)
+		);
 		signature = await signSealRegisteredDigest({ request, signer });
 	} catch (cause) {
 		failed = true;
@@ -492,51 +495,84 @@ async function runStalledPacemakerAdmission(databaseName: string): Promise<unkno
 	const original = Object.getOwnPropertyDescriptor(Ed25519PrivateKey.prototype, "sign");
 	if (original === undefined || typeof original.value !== "function") throw new Error("original signer required");
 	let unblock!: () => void, entered!: () => void;
-	const gate = new Promise<void>((resolve) => { unblock = resolve; });
-	const began = new Promise<void>((resolve) => { entered = resolve; });
-	let signEntries = 0, proposalSettled = false, stopSettled = false;
+	const gate = new Promise<void>((resolve) => {
+		unblock = resolve;
+	});
+	const began = new Promise<void>((resolve) => {
+		entered = resolve;
+	});
+	let signEntries = 0,
+		proposalSettled = false,
+		stopSettled = false;
 	const tasks: Promise<unknown>[] = [];
 	const settled: { kind: string; result: unknown }[] = [];
 	try {
 		const bundle = await exactProposalBundle(opened.exactCanonicalCutValueBytes);
 		const qc = await exactQc(opened.exactCanonicalCutValueBytes, "prepare", 0);
-		Object.defineProperty(Ed25519PrivateKey.prototype, "sign", { ...original,
-			value: async function(this: Ed25519PrivateKey, ...args: Parameters<Ed25519PrivateKey["sign"]>) {
-				signEntries++; entered(); await gate;
+		Object.defineProperty(Ed25519PrivateKey.prototype, "sign", {
+			...original,
+			value: async function (this: Ed25519PrivateKey, ...args: Parameters<Ed25519PrivateKey["sign"]>) {
+				signEntries++;
+				entered();
+				await gate;
 				return Reflect.apply(original.value, this, args);
 			},
 		});
-		const proposal = opened.pacemaker.observeProposalBundle(bundle).then(value => { proposalSettled = true; return value; });
+		const proposal = opened.pacemaker.observeProposalBundle(bundle).then((value) => {
+			proposalSettled = true;
+			return value;
+		});
 		tasks.push(proposal);
 		await began;
 		const before = opened.voter.status();
 		// These buffers are already outside the original protocol record limit.
 		// They must refuse before entering a stalled queue, not after its drain.
 		for (let index = 0; index < 4; index++) {
-			tasks.push(opened.pacemaker.observePrepareQc(new Uint8Array(65537)).then(result => {
-				settled.push({ kind: "oversized", result }); return result;
-			}));
+			tasks.push(
+				opened.pacemaker.observePrepareQc(new Uint8Array(65537)).then((result) => {
+					settled.push({ kind: "oversized", result });
+					return result;
+				})
+			);
 		}
 		for (let index = 0; index < 40; index++) {
-			tasks.push(opened.pacemaker.observePrepareQc(qc).then(result => {
-				settled.push({ kind: "bounded", result }); return result;
-			}));
+			tasks.push(
+				opened.pacemaker.observePrepareQc(qc).then((result) => {
+					settled.push({ kind: "bounded", result });
+					return result;
+				})
+			);
 		}
 		// Queue custody must be private: every already admitted QC still verifies
 		// after its caller mutates the original buffer during the entered job.
 		qc.fill(0);
 		// Let immediate promise results settle without servicing the signing gate.
-		await new Promise(resolve => setTimeout(resolve, 0));
-		const beforeRelease = { settled: structuredClone(settled), proposalSettled, signEntries,
-			voterUnchanged: JSON.stringify(opened.voter.status()) === JSON.stringify(before) };
-		const stopped = opened.pacemaker.stop().then(() => { stopSettled = true; });
-		await new Promise(resolve => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		const beforeRelease = {
+			settled: structuredClone(settled),
+			proposalSettled,
+			signEntries,
+			voterUnchanged: JSON.stringify(opened.voter.status()) === JSON.stringify(before),
+		};
+		const stopped = opened.pacemaker.stop().then(() => {
+			stopSettled = true;
+		});
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		const stopBeforeRelease = stopSettled;
 		const afterStop = await opened.pacemaker.observePrepareQc(qc);
 		unblock();
 		await Promise.all([...tasks, stopped]);
-		return { beforeRelease, stopBeforeRelease, afterStop, proposal: await proposal,
-			settled, signEntries, stopSettled, status: opened.pacemaker.status(), events };
+		return {
+			beforeRelease,
+			stopBeforeRelease,
+			afterStop,
+			proposal: await proposal,
+			settled,
+			signEntries,
+			stopSettled,
+			status: opened.pacemaker.status(),
+			events,
+		};
 	} finally {
 		unblock();
 		await Promise.allSettled(tasks);
@@ -551,47 +587,87 @@ async function runStalledDirectVoter(databaseName: string): Promise<unknown> {
 	const original = Object.getOwnPropertyDescriptor(Ed25519PrivateKey.prototype, "sign");
 	if (original === undefined || typeof original.value !== "function") throw new Error("original signer required");
 	let unblock!: () => void, entered!: () => void;
-	const gate = new Promise<void>(resolve => { unblock = resolve; });
-	const began = new Promise<void>(resolve => { entered = resolve; });
-	let signEntries = 0, iteratorCalls = 0, getterCalls = 0, voteSettled = false;
+	const gate = new Promise<void>((resolve) => {
+		unblock = resolve;
+	});
+	const began = new Promise<void>((resolve) => {
+		entered = resolve;
+	});
+	let signEntries = 0,
+		iteratorCalls = 0,
+		getterCalls = 0,
+		voteSettled = false;
 	const tasks: Promise<unknown>[] = [];
 	try {
 		const qc = await exactQc(opened.exactCanonicalCutValueBytes, "prepare", 0);
 		const cut = Uint8Array.from(opened.exactCanonicalCutValueBytes);
-		Object.defineProperty(cut, Symbol.iterator, { value: function* () {
-			iteratorCalls++;
-			for (let index = 0; index < cut.byteLength; index++) yield cut[index];
-		} });
-		Object.defineProperty(Ed25519PrivateKey.prototype, "sign", { ...original,
-			value: async function(this: Ed25519PrivateKey, ...args: Parameters<Ed25519PrivateKey["sign"]>) {
-				signEntries++; entered(); await gate;
+		Object.defineProperty(cut, Symbol.iterator, {
+			value: function* () {
+				iteratorCalls++;
+				for (let index = 0; index < cut.byteLength; index++) yield cut[index];
+			},
+		});
+		Object.defineProperty(Ed25519PrivateKey.prototype, "sign", {
+			...original,
+			value: async function (this: Ed25519PrivateKey, ...args: Parameters<Ed25519PrivateKey["sign"]>) {
+				signEntries++;
+				entered();
+				await gate;
 				return Reflect.apply(original.value, this, args);
 			},
 		});
 		const originalStatus = opened.voter.status();
-		const vote = opened.voter.vote({ exactCanonicalCutValueBytes: cut,
-			expectedRevision: originalStatus.revision, phase: "prepare", round: 0
-		}).then(result => { voteSettled = true; return result; });
+		const vote = opened.voter
+			.vote({ exactCanonicalCutValueBytes: cut, expectedRevision: originalStatus.revision, phase: "prepare", round: 0 })
+			.then((result) => {
+				voteSettled = true;
+				return result;
+			});
 		tasks.push(vote);
 		await began;
 		// All public direct entry points must refuse at their existing active
 		// owner before reading or retaining new caller-controlled arguments.
-		const unexpectedRead = () => { getterCalls++; return new Uint8Array(65537); };
+		const unexpectedRead = () => {
+			getterCalls++;
+			return new Uint8Array(65537);
+		};
 		const refs = Array.from({ length: 10 }, () => [
-			opened.voter.vote(Object.defineProperty({ expectedRevision: originalStatus.revision, phase: "prepare" as const,
-				round: 0 } as { exactCanonicalCutValueBytes: Uint8Array; expectedRevision: number; phase: "prepare"; round: number },
-				"exactCanonicalCutValueBytes", { get: unexpectedRead })),
-			opened.voter.persistQc(Object.defineProperty({} as { exactCanonicalQcBytes: Uint8Array },
-				"exactCanonicalQcBytes", { get: unexpectedRead })),
-			opened.voter.roundChange(Object.defineProperty({round: 1} as {expectedRevision: number; round: number},
-				"expectedRevision", {get: unexpectedRead})),
-			opened.voter.retireDetails(Object.defineProperty({} as {expectedRevision: number},
-				"expectedRevision", {get: unexpectedRead})),
+			opened.voter.vote(
+				Object.defineProperty(
+					{ expectedRevision: originalStatus.revision, phase: "prepare" as const, round: 0 } as {
+						exactCanonicalCutValueBytes: Uint8Array;
+						expectedRevision: number;
+						phase: "prepare";
+						round: number;
+					},
+					"exactCanonicalCutValueBytes",
+					{ get: unexpectedRead }
+				)
+			),
+			opened.voter.persistQc(
+				Object.defineProperty({} as { exactCanonicalQcBytes: Uint8Array }, "exactCanonicalQcBytes", {
+					get: unexpectedRead,
+				})
+			),
+			opened.voter.roundChange(
+				Object.defineProperty({ round: 1 } as { expectedRevision: number; round: number }, "expectedRevision", {
+					get: unexpectedRead,
+				})
+			),
+			opened.voter.retireDetails(
+				Object.defineProperty({} as { expectedRevision: number }, "expectedRevision", { get: unexpectedRead })
+			),
 		]).flat();
 		tasks.push(...refs);
 		const refused = await Promise.all(refs);
-		const beforeRelease = { iteratorCalls, getterCalls, signEntries, voteSettled,
-			voterUnchanged: JSON.stringify(originalStatus) === JSON.stringify(opened.voter.status()), refused };
+		const beforeRelease = {
+			iteratorCalls,
+			getterCalls,
+			signEntries,
+			voteSettled,
+			voterUnchanged: JSON.stringify(originalStatus) === JSON.stringify(opened.voter.status()),
+			refused,
+		};
 		// Original complete bytes are already private; caller mutation cannot
 		// change the paused registered digest or durable vote.
 		cut.fill(0);
@@ -611,7 +687,8 @@ async function runStalledDirectVoter(databaseName: string): Promise<unknown> {
 async function runStalledPacemakerTimer(databaseName: string): Promise<unknown> {
 	const events: unknown[] = [];
 	const opened = await openHarness(databaseName, events);
-	let foreign: IDBDatabase | undefined, held = true;
+	let foreign: IDBDatabase | undefined,
+		held = true;
 	let joined: Promise<void> | undefined;
 	const tasks: Promise<unknown>[] = [];
 	try {
@@ -624,9 +701,10 @@ async function runStalledPacemakerTimer(databaseName: string): Promise<unknown> 
 			request.onsuccess = () => resolve(request.result);
 			request.onerror = () => reject(request.error);
 		});
-		const transaction = foreign.transaction(["storageMeta", "signerState"], "readwrite", {durability: "strict"});
+		const transaction = foreign.transaction(["storageMeta", "signerState"], "readwrite", { durability: "strict" });
 		joined = new Promise<void>((resolve, reject) => {
-			transaction.oncomplete = () => resolve(); transaction.onabort = () => reject(transaction.error);
+			transaction.oncomplete = () => resolve();
+			transaction.onabort = () => reject(transaction.error);
 		});
 		await new Promise<void>((resolve, reject) => {
 			let first = true;
@@ -635,24 +713,36 @@ async function runStalledPacemakerTimer(databaseName: string): Promise<unknown> 
 				request.onerror = () => reject(request.error);
 				request.onsuccess = () => {
 					if (held) pump();
-					if (first) { first = false; resolve(); }
+					if (first) {
+						first = false;
+						resolve();
+					}
 				};
 			};
 			pump();
 		});
 		let settled = 0;
-		for (let index = 0; index < 32; index++) tasks.push(opened.pacemaker.observePrepareQc(qc).then(value => { settled++; return value; }));
-		await new Promise(resolve => setTimeout(resolve, 1200));
-		const beforeRelease = {settled, round: opened.pacemaker.status().round};
-		held = false; await joined;
+		for (let index = 0; index < 32; index++)
+			tasks.push(
+				opened.pacemaker.observePrepareQc(qc).then((value) => {
+					settled++;
+					return value;
+				})
+			);
+		await new Promise((resolve) => setTimeout(resolve, 1200));
+		const beforeRelease = { settled, round: opened.pacemaker.status().round };
+		held = false;
+		await joined;
 		const results = await Promise.all(tasks);
-		await new Promise(resolve => setTimeout(resolve, 1200));
-		return {beforeRelease, results, status: opened.pacemaker.status(), events};
+		await new Promise((resolve) => setTimeout(resolve, 1200));
+		return { beforeRelease, results, status: opened.pacemaker.status(), events };
 	} finally {
-		held = false; await joined;
+		held = false;
+		await joined;
 		await Promise.allSettled(tasks);
 		foreign?.close();
-		await opened.pacemaker.stop(); await opened.browser.close();
+		await opened.pacemaker.stop();
+		await opened.browser.close();
 	}
 }
 
@@ -660,36 +750,79 @@ async function runPacemakerCaptureBounds(databaseName: string): Promise<unknown>
 	const opened = await openHarness(databaseName, []);
 	try {
 		const authority = opened.authority as SealAuthority;
-		let iteratorCalls = 0, getterCalls = 0;
+		let iteratorCalls = 0,
+			getterCalls = 0;
 		const exact = new Uint8Array(65536).fill(7);
-		Object.defineProperty(exact, Symbol.iterator, {value: () => {iteratorCalls++; throw new Error("untrusted iterator");}});
-		const positive = captureSealObservationInput({authority,kind: "qc",value: exact});
-		const oversized = captureSealObservationInput({authority,kind: "qc",value: new Uint8Array(65537)});
+		Object.defineProperty(exact, Symbol.iterator, {
+			value: () => {
+				iteratorCalls++;
+				throw new Error("untrusted iterator");
+			},
+		});
+		const positive = captureSealObservationInput({ authority, kind: "qc", value: exact });
+		const oversized = captureSealObservationInput({ authority, kind: "qc", value: new Uint8Array(65537) });
 		if (!positive.ok || !(positive.value instanceof Uint8Array)) throw new Error("native backing capture refused");
 		exact.fill(0);
-		const carrier = {exactCanonicalRoundChangeBytes: new Uint8Array(65536).fill(3),signature: new Uint8Array(64).fill(4),
-			ignoredMetadata: new Uint8Array(65537)};
-		const proposal = {exactCanonicalCutValueBytes: new Uint8Array(65536),exactCanonicalLeaderVotePreimageBytes: new Uint8Array(65536),
-			exactCanonicalProposalBytes: new Uint8Array(65536),leaderVoteSignature: new Uint8Array(64),
-			newRoundCertificate: [carrier,carrier,carrier]};
-		const captured = captureSealObservationInput({authority,kind: "proposal",value: proposal});
+		const carrier = {
+			exactCanonicalRoundChangeBytes: new Uint8Array(65536).fill(3),
+			signature: new Uint8Array(64).fill(4),
+			ignoredMetadata: new Uint8Array(65537),
+		};
+		const proposal = {
+			exactCanonicalCutValueBytes: new Uint8Array(65536),
+			exactCanonicalLeaderVotePreimageBytes: new Uint8Array(65536),
+			exactCanonicalProposalBytes: new Uint8Array(65536),
+			leaderVoteSignature: new Uint8Array(64),
+			newRoundCertificate: [carrier, carrier, carrier],
+		};
+		const captured = captureSealObservationInput({ authority, kind: "proposal", value: proposal });
 		if (!captured.ok || captured.value instanceof Uint8Array) throw new Error("complete quorum capture refused");
-		const certificate = captured.value.newRoundCertificate as Record<string,Uint8Array>[];
-		const bytes = [captured.value.exactCanonicalCutValueBytes,captured.value.exactCanonicalLeaderVotePreimageBytes,
-			captured.value.exactCanonicalProposalBytes,captured.value.leaderVoteSignature,...certificate.flatMap(row=>
-				[row.exactCanonicalRoundChangeBytes,row.signature])] as Uint8Array[];
-		carrier.exactCanonicalRoundChangeBytes.fill(0);carrier.signature.fill(0);
-		const wrongCount = captureSealObservationInput({authority,kind: "proposal",value: {...proposal,newRoundCertificate: [carrier,carrier]}});
-		const accessor = {...proposal};
-		Object.defineProperty(accessor,"exactCanonicalCutValueBytes",{enumerable:true,get(){getterCalls++;return new Uint8Array(65536);}});
-		const accessorRefusal = captureSealObservationInput({authority,kind:"proposal",value:accessor});
-		return {iteratorCalls,getterCalls,qcCopiedBytes:positive.value.byteLength,qcPrivate:positive.value.every(byte=>byte===7),
-			oversized,wrongCount,accessorRefusal,certificateCount:certificate.length,
-			proposalCopiedBytes:bytes.reduce((sum,value)=>sum+value.byteLength,0),
-			certificatePrivate:certificate.every(row=>row.exactCanonicalRoundChangeBytes.every(byte=>byte===3)&&row.signature.every(byte=>byte===4)),
-			metadataDiscarded:certificate.every(row=>!Object.hasOwn(row,"ignoredMetadata")),
-			qualification:"Representation capture only; zero carriers here are not authenticated, accepted, signed or delivered. Genuine queued/QC native controls establish those separate owners."};
-	} finally {await opened.pacemaker.stop();await opened.browser.close();}
+		const certificate = captured.value.newRoundCertificate as Record<string, Uint8Array>[];
+		const bytes = [
+			captured.value.exactCanonicalCutValueBytes,
+			captured.value.exactCanonicalLeaderVotePreimageBytes,
+			captured.value.exactCanonicalProposalBytes,
+			captured.value.leaderVoteSignature,
+			...certificate.flatMap((row) => [row.exactCanonicalRoundChangeBytes, row.signature]),
+		] as Uint8Array[];
+		carrier.exactCanonicalRoundChangeBytes.fill(0);
+		carrier.signature.fill(0);
+		const wrongCount = captureSealObservationInput({
+			authority,
+			kind: "proposal",
+			value: { ...proposal, newRoundCertificate: [carrier, carrier] },
+		});
+		const accessor = { ...proposal };
+		Object.defineProperty(accessor, "exactCanonicalCutValueBytes", {
+			enumerable: true,
+			get() {
+				getterCalls++;
+				return new Uint8Array(65536);
+			},
+		});
+		const accessorRefusal = captureSealObservationInput({ authority, kind: "proposal", value: accessor });
+		return {
+			iteratorCalls,
+			getterCalls,
+			qcCopiedBytes: positive.value.byteLength,
+			qcPrivate: positive.value.every((byte) => byte === 7),
+			oversized,
+			wrongCount,
+			accessorRefusal,
+			certificateCount: certificate.length,
+			proposalCopiedBytes: bytes.reduce((sum, value) => sum + value.byteLength, 0),
+			certificatePrivate: certificate.every(
+				(row) =>
+					row.exactCanonicalRoundChangeBytes.every((byte) => byte === 3) && row.signature.every((byte) => byte === 4)
+			),
+			metadataDiscarded: certificate.every((row) => !Object.hasOwn(row, "ignoredMetadata")),
+			qualification:
+				"Representation capture only; zero carriers here are not authenticated, accepted, signed or delivered. Genuine queued/QC native controls establish those separate owners.",
+		};
+	} finally {
+		await opened.pacemaker.stop();
+		await opened.browser.close();
+	}
 }
 
 async function runCertificateSelection(): Promise<unknown> {

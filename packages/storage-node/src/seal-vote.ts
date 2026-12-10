@@ -447,11 +447,10 @@ export async function openNodeSealVoteStore(
 			if (plainRecord(result) && result.ok === true) {
 				// QC persistence is the delivery receipt only for its exact local
 				// member. Commit the ACK with the QC, including exact lost-ACK retry.
-				const key = voteKey({...admitted, phase: admitted.phase as "prepare" | "commit"});
+				const key = voteKey({ ...admitted, phase: admitted.phase as "prepare" | "commit" });
 				const pending = database.get("voteOutbox", key as SigningKey);
-				if (plainRecord(pending) && pending.dispatched === false &&
-					storedSealQcContainsVote(decoded, pending))
-					writeNativeRow("voteOutbox", {...pending, dispatched: true}, false);
+				if (plainRecord(pending) && pending.dispatched === false && storedSealQcContainsVote(decoded, pending))
+					writeNativeRow("voteOutbox", { ...pending, dispatched: true }, false);
 				readSqliteSigningImage(database, admitted.objectId as string);
 			}
 			return result;

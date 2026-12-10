@@ -9,9 +9,7 @@ import {
 	type CreatorIssuanceRetirementSigningRequest,
 	mintCreatorIssuanceRetirementSigningRequest,
 } from "./internal/creator-issuance-retirement-signing-request.js";
-import {
-	resolveCreatorAnchorTrustMaterial,
-} from "./internal/seal-authority-custody.js";
+import { resolveCreatorAnchorTrustMaterial } from "./internal/seal-authority-custody.js";
 import { settlementProfileFor } from "./settlement-profile.js";
 import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "./internal/creator-settlement-limits.js";
 export { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "./internal/creator-settlement-limits.js";
@@ -263,8 +261,13 @@ function failure(reason: string): Readonly<{ ok: false; reason: string }> {
  * not validate or mint trust, signatures, settlement or admitted frontiers. */
 export function creatorAuthorIssuanceFrontierFields(
 	input: Readonly<Record<string, unknown>>,
-	current: Readonly<{currentAnchorDigest: unknown; currentEpoch: unknown; genesisAnchorDigest: unknown; objectId: unknown}>,
-	successor: Readonly<{currentAnchorDigest: unknown; currentEpoch: unknown}>,
+	current: Readonly<{
+		currentAnchorDigest: unknown;
+		currentEpoch: unknown;
+		genesisAnchorDigest: unknown;
+		objectId: unknown;
+	}>,
+	successor: Readonly<{ currentAnchorDigest: unknown; currentEpoch: unknown }>,
 	frontiers: unknown
 ): Readonly<Record<string, unknown>> {
 	return Object.freeze({
@@ -713,8 +716,13 @@ function copiedSettlementIdentity(value: CreatorAuthorSettlementIdentity): Creat
  * callers retain every original trust/profile/frontier/signature validator. */
 export function creatorAuthorSettlementFields(
 	input: Readonly<Record<string, unknown>>,
-	current: Readonly<{currentAnchorDigest: unknown; currentEpoch: unknown; genesisAnchorDigest: unknown; objectId: unknown}>,
-	successor: Readonly<{currentAnchorDigest: unknown; currentEpoch: unknown}>,
+	current: Readonly<{
+		currentAnchorDigest: unknown;
+		currentEpoch: unknown;
+		genesisAnchorDigest: unknown;
+		objectId: unknown;
+	}>,
+	successor: Readonly<{ currentAnchorDigest: unknown; currentEpoch: unknown }>,
 	frontiers: unknown
 ): Readonly<Record<string, unknown>> {
 	return Object.freeze({

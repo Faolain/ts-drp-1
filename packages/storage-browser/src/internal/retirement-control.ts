@@ -152,23 +152,36 @@ export class BrowserBoundedReadPrefetch {
 	}
 	/** Membership of ONE exact promotion key from one complete key read of the
 	 * object's promotion range; undefined when that read is not complete. */
-	async promotion(transaction: IDBTransaction, objectId: string, generationId: string, digest: string):
-		Promise<boolean | undefined> {
+	async promotion(
+		transaction: IDBTransaction,
+		objectId: string,
+		generationId: string,
+		digest: string
+	): Promise<boolean | undefined> {
 		if (transaction !== this.#transaction) return undefined;
 		let keys = this.#promotions.get(objectId);
 		if (keys === undefined) {
 			const limit = AHE_LOCAL_CONTROL_CENSUS_LIMITS.maxPromotions + 1;
 			const read = this.#issue(() =>
-				transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_PROMOTIONS_STORE)).getAllKeys(exactObjectKeyRange(objectId), limit));
+				transaction
+					.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_PROMOTIONS_STORE))
+					.getAllKeys(exactObjectKeyRange(objectId), limit)
+			);
 			if (read === undefined) return undefined;
 			// Any incomplete or failed read leaves each step to its own exact getKey.
-			keys = read.then((rows) => {
-				const all = rows as IDBValidKey[];
-				if (all.length >= limit) return undefined;
-				// Only an all-string stored key can equal an all-string requested key.
-				return new Set(all.flatMap((key) =>
-					Array.isArray(key) && key.every((part) => typeof part === "string") ? [JSON.stringify(key)] : []));
-			}, () => undefined);
+			keys = read.then(
+				(rows) => {
+					const all = rows as IDBValidKey[];
+					if (all.length >= limit) return undefined;
+					// Only an all-string stored key can equal an all-string requested key.
+					return new Set(
+						all.flatMap((key) =>
+							Array.isArray(key) && key.every((part) => typeof part === "string") ? [JSON.stringify(key)] : []
+						)
+					);
+				},
+				() => undefined
+			);
 			this.#promotions.set(objectId, keys);
 		}
 		const set = await keys;
@@ -185,7 +198,9 @@ export class BrowserBoundedReadPrefetch {
 	#fill(): void {
 		while (this.#blobs.size < BLOB_PREFETCH_WINDOW && this.#queued.length !== 0) {
 			const digest = this.#queued.shift()!;
-			const pending = this.#issue(() => this.#transaction.objectStore(roomStoreName(this.#transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(digest));
+			const pending = this.#issue(() =>
+				this.#transaction.objectStore(roomStoreName(this.#transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(digest)
+			);
 			if (pending === undefined) {
 				this.#queued.length = 0;
 				return;
@@ -235,7 +250,9 @@ export async function loadBrowserBoundedReadRequest(
 		// gets this driver issues next; send them ahead in this transaction.
 		prefetch?.blobs(
 			transaction,
-			request.references.map((reference) => reference.digest).filter((digest) => txBlobs === undefined || !txBlobs.has(digest))
+			request.references
+				.map((reference) => reference.digest)
+				.filter((digest) => txBlobs === undefined || !txBlobs.has(digest))
 		);
 		return true;
 	}
@@ -268,7 +285,9 @@ export async function loadBrowserBoundedReadRequest(
 			}
 			const pending =
 				prefetch?.takeBlob(transaction, reference.digest) ??
-				requestValue(transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(reference.digest));
+				requestValue(
+					transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(reference.digest)
+				);
 			prefetch?.retainBlob(transaction, reference.digest, pending);
 			const row = await pending;
 			if (row === undefined) {
@@ -307,7 +326,9 @@ export async function loadBrowserBoundedReadRequest(
 		// One bounded native key read returns the same ordered prefix the former
 		// key cursor walked from [objectId] until its first foreign key.
 		const keys = await requestValue(
-			transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE)).getAllKeys(exactObjectKeyRange(request.objectId), limit)
+			transaction
+				.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE))
+				.getAllKeys(exactObjectKeyRange(request.objectId), limit)
 		);
 		const values: unknown[] = [];
 		for (const key of keys) {
@@ -336,7 +357,9 @@ export async function loadBrowserBoundedReadRequest(
 			return txBlobs.get(request.digest) ?? null;
 		}
 		const row = await (prefetch?.takeBlob(transaction, request.digest) ??
-			requestValue(transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(request.digest)));
+			requestValue(
+				transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(request.digest)
+			));
 		if (row === undefined) {
 			txBlobs?.set(request.digest, null);
 			return null;
@@ -348,7 +371,9 @@ export async function loadBrowserBoundedReadRequest(
 		return bytes;
 	}
 	const head = request.kind === "head";
-	const row = await ((head ? undefined : prefetch?.takeGeneration(transaction, request.objectId, request.generationId)) ??
+	const row = await ((head
+		? undefined
+		: prefetch?.takeGeneration(transaction, request.objectId, request.generationId)) ??
 		requestValue(
 			transaction
 				.objectStore(roomStoreName(transaction.db, "ahe", head ? PHASE_2D_OBJECTS_STORE : PHASE_2D_GENERATIONS_STORE))
@@ -384,7 +409,9 @@ export async function readBrowserRetirementControl(
 	} catch {
 		throw new PersistedStorageError("UNSUPPORTED_STORAGE_SCHEMA");
 	}
-	const row = await requestValue(transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_5C_STORAGE_META_STORE)).get(controlKey(objectId)));
+	const row = await requestValue(
+		transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_5C_STORAGE_META_STORE)).get(controlKey(objectId))
+	);
 	if (row === undefined) return null;
 	if (!exactRow(row, ["key", "record"]) || property(row, "key") !== controlKey(objectId))
 		throw new PersistedStorageError("NON_CANONICAL_RECORD");

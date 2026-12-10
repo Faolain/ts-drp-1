@@ -73,18 +73,23 @@ export function createSigningStorageCodec(
 			check(value, limits = controlLimits) {
 				// A spent remaining-byte allowance must take the original encoder's
 				// refusal, not the capture API's stricter limit-configuration error.
-				if (!Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 1)
-					return canonicalWidth(value, limits);
+				if (!Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 1) return canonicalWidth(value, limits);
 				const result = encoding.capture(parts(value), limits);
 				captured.set(value, result);
 				return result.byteLength;
 			},
 			equal(left, right) {
 				if (!Number.isSafeInteger(controlLimits.maxBytes) || controlLimits.maxBytes < 1) return equal(left, right);
-				return compareBytes(encoding.encode(parts(left), controlLimits), encoding.encode(parts(right), controlLimits)) === 0;
+				return (
+					compareBytes(encoding.encode(parts(left), controlLimits), encoding.encode(parts(right), controlLimits)) === 0
+				);
 			},
 		};
-		try { return action(scope); } finally { encoding.release(); }
+		try {
+			return action(scope);
+		} finally {
+			encoding.release();
+		}
 	}
 	type EncodingScope = {
 		check(value: object, limits?: typeof controlLimits): number;
@@ -113,7 +118,12 @@ export function createSigningStorageCodec(
 		return Object.fromEntries(keys.map((key) => [key, descriptors[key].value]));
 	}
 
-	function preparation(value: unknown, objectId: string | undefined, allowSummary: boolean, scope: EncodingScope): SigningRetirementPreparation {
+	function preparation(
+		value: unknown,
+		objectId: string | undefined,
+		allowSummary: boolean,
+		scope: EncodingScope
+	): SigningRetirementPreparation {
 		const hasSummary = plainRecord(value) && Object.hasOwn(value, "summarySource");
 		if (hasSummary && (!allowSummary || objectId === undefined)) throw new TypeError("INVALID_SIGNING_PREPARATION");
 		const row = record(value, [
@@ -149,7 +159,9 @@ export function createSigningStorageCodec(
 			protectedEpochs: Object.freeze(holes),
 			decisionDigest: row.decisionDigest,
 			sourceProofDigest: row.sourceProofDigest,
-			...(hasSummary && objectId !== undefined ? { summarySource: summarySource(row.summarySource, objectId, scope) } : {}),
+			...(hasSummary && objectId !== undefined
+				? { summarySource: summarySource(row.summarySource, objectId, scope) }
+				: {}),
 		});
 		if (
 			captured.summarySource !== undefined &&
@@ -171,7 +183,13 @@ export function createSigningStorageCodec(
 		);
 	}
 
-	function control(value: unknown, objectId: string, incarnation: string, allowDrain: boolean, scope: EncodingScope): SigningRetirementControl {
+	function control(
+		value: unknown,
+		objectId: string,
+		incarnation: string,
+		allowDrain: boolean,
+		scope: EncodingScope
+	): SigningRetirementControl {
 		const hasDrain = plainRecord(value) && Object.hasOwn(value, "drain");
 		const row = record(value, [
 			"kind",
@@ -266,7 +284,12 @@ export function createSigningStorageCodec(
 		return canonicalValuesEqual(left, right, controlLimits);
 	}
 
-	function evidencePlan(value: unknown, objectId: string, incarnation: string, scope: EncodingScope): SigningEvidenceRetirementPlan {
+	function evidencePlan(
+		value: unknown,
+		objectId: string,
+		incarnation: string,
+		scope: EncodingScope
+	): SigningEvidenceRetirementPlan {
 		const row = record(value, ["baseControl", "entries", "sourceDataDigest"]);
 		const baseControl = control(row.baseControl, objectId, incarnation, false, scope);
 		if (
@@ -344,7 +367,11 @@ export function createSigningStorageCodec(
 		if (!safe(length) || length === 0 || length > 65_536 || Reflect.ownKeys(descriptors).length !== length + 1)
 			throw new Error("INVALID_SIGNING_DRAIN_PLAN");
 		const entries: SigningSummaryRetirementEntry[] = [];
-		let charged = scope.check({ eligibilityFence, sourceDataDigest: row.sourceDataDigest, resumeBasisDigest: row.resumeBasisDigest });
+		let charged = scope.check({
+			eligibilityFence,
+			sourceDataDigest: row.sourceDataDigest,
+			resumeBasisDigest: row.resumeBasisDigest,
+		});
 		for (let index = 0; index < length; index++) {
 			const descriptor = descriptors[String(index)];
 			if (descriptor === undefined || !("value" in descriptor) || !descriptor.enumerable)
@@ -402,7 +429,12 @@ export function createSigningStorageCodec(
 		return captured;
 	}
 
-	function summaryPlan(value: unknown, objectId: string, incarnation: string, scope: EncodingScope): SigningSummaryRetirementPlan {
+	function summaryPlan(
+		value: unknown,
+		objectId: string,
+		incarnation: string,
+		scope: EncodingScope
+	): SigningSummaryRetirementPlan {
 		const row = record(value, [
 			"kind",
 			"baseControl",
@@ -419,7 +451,8 @@ export function createSigningStorageCodec(
 				resumeBasisDigest: row.resumeBasisDigest,
 				eligibilityFence: row.eligibilityFence,
 			},
-			objectId, scope
+			objectId,
+			scope
 		);
 		if (
 			row.kind !== "signing-summary-retirement-plan-2" ||
@@ -478,14 +511,19 @@ export function createSigningStorageCodec(
 	return Object.freeze<SigningStorageCodec>({
 		plainRecord,
 		record,
-		preparation: (value, objectId, allowSummary = true) => withEncoding(scope => preparation(value, objectId, allowSummary, scope)),
+		preparation: (value, objectId, allowSummary = true) =>
+			withEncoding((scope) => preparation(value, objectId, allowSummary, scope)),
 		monotone,
-		control: (value, objectId, incarnation, allowDrain = true) => withEncoding(scope => control(value, objectId, incarnation, allowDrain, scope)),
+		control: (value, objectId, incarnation, allowDrain = true) =>
+			withEncoding((scope) => control(value, objectId, incarnation, allowDrain, scope)),
 		equal,
-		evidencePlan: (value, objectId, incarnation) => withEncoding(scope => evidencePlan(value, objectId, incarnation, scope)),
-		summarySource: (value, objectId) => withEncoding(scope => summarySource(value, objectId, scope)),
-		summaryPlan: (value, objectId, incarnation) => withEncoding(scope => summaryPlan(value, objectId, incarnation, scope)),
-		retirementDrainPlan: (value, objectId, incarnation) => withEncoding(scope => retirementDrainPlan(value, objectId, incarnation, scope)),
+		evidencePlan: (value, objectId, incarnation) =>
+			withEncoding((scope) => evidencePlan(value, objectId, incarnation, scope)),
+		summarySource: (value, objectId) => withEncoding((scope) => summarySource(value, objectId, scope)),
+		summaryPlan: (value, objectId, incarnation) =>
+			withEncoding((scope) => summaryPlan(value, objectId, incarnation, scope)),
+		retirementDrainPlan: (value, objectId, incarnation) =>
+			withEncoding((scope) => retirementDrainPlan(value, objectId, incarnation, scope)),
 		idle,
 		retired,
 		summaryMaintenancePending,

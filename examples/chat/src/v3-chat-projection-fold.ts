@@ -44,13 +44,16 @@ export function shippingChatProjector<Projection extends object>(
 		let state = initial;
 		for (const row of rows) {
 			if (row.operation.action === "acl") continue;
-			state = applyPreparedBlueprintOperationShared({
-				expectedBlueprintDigest: input.blueprintDigest,
-				preparedBlueprintRuntime: input.runtime,
-				state,
-				operation: row.operation,
-				executionContext: { author: row.author },
-			}, { crossCheck: persistentDebug() }).state;
+			state = applyPreparedBlueprintOperationShared(
+				{
+					expectedBlueprintDigest: input.blueprintDigest,
+					preparedBlueprintRuntime: input.runtime,
+					state,
+					operation: row.operation,
+					executionContext: { author: row.author },
+				},
+				{ crossCheck: persistentDebug() }
+			).state;
 		}
 		return state;
 	};

@@ -112,7 +112,9 @@ it("received rows fill the plane's input jobs at a roll; the room's own settleme
 	// row; the pool refuses past its bound).
 	for (let sequence = 2; sequence < 2 + 2 * MAX_ADMITTED_INPUT_JOBS; sequence++)
 		routeV3RetainedIngress(p.handle, await p.row(sequence));
-	expect(p.census().admittedInputJobs, "precondition: received rows hold every input job").toBe(MAX_ADMITTED_INPUT_JOBS);
+	expect(p.census().admittedInputJobs, "precondition: received rows hold every input job").toBe(
+		MAX_ADMITTED_INPUT_JOBS
+	);
 	// A caller move is refused there: received rows keep their 32-job bound, unchanged.
 	const move = await p.handle.issueLocal({
 		operations: [Object.freeze({ logicalTime: 3, operation: Object.freeze({ action: "add", value: 78 }) })],
@@ -126,7 +128,10 @@ it("received rows fill the plane's input jobs at a roll; the room's own settleme
 		operations: [Object.freeze({ logicalTime: 3, operation: Object.freeze({ action: "add", value: 79 }) })],
 		signRegisteredVertexDigest: (digest: Uint8Array) => p.fixture.signRegisteredVertexDigest(digest),
 	});
-	const early = await Promise.race([fence.then((result) => ({ settled: result })), sleep(200).then(() => "queued" as const)]);
+	const early = await Promise.race([
+		fence.then((result) => ({ settled: result })),
+		sleep(200).then(() => "queued" as const),
+	]);
 	expect(early, "admitted behind the held FIFO, not refused for input capacity").toBe("queued");
 	expect(p.census().admittedInputJobs, "it consumed no input job").toBe(MAX_ADMITTED_INPUT_JOBS);
 	p.release();

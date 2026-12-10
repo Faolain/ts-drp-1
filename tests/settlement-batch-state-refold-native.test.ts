@@ -33,7 +33,14 @@ const FILL_PER_EPOCH = 16;
 const LIMIT_ERROR = /application state limit/u;
 const FLAG_US = 5000;
 
-type ChainEvent = { kind: string; rows: number; admitted: boolean; durationUs: number; stateBytes?: number; receiver?: string };
+type ChainEvent = {
+	kind: string;
+	rows: number;
+	admitted: boolean;
+	durationUs: number;
+	stateBytes?: number;
+	receiver?: string;
+};
 
 const explain = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const block = (ordinal: number, kind = "stone") => ({
@@ -142,7 +149,10 @@ it("a batched drain chunk at the 32 KiB state limit: chain refold cost per chunk
 		chunks: events.length,
 		rows: events.reduce((sum, event) => sum + event.rows, 0),
 		refused: events.filter((event) => !event.admitted).length,
-		stateBytes: { min: Math.min(...events.map((event) => event.stateBytes ?? Infinity)), max: Math.max(0, ...events.map((event) => event.stateBytes ?? 0)) },
+		stateBytes: {
+			min: Math.min(...events.map((event) => event.stateBytes ?? Infinity)),
+			max: Math.max(0, ...events.map((event) => event.stateBytes ?? 0)),
+		},
 		chunkUs: { p50: percentile(durations, 0.5), p95: percentile(durations, 0.95), max: Math.max(0, ...durations) },
 		installUs: { p50: percentile(totals, 0.5), p95: percentile(totals, 0.95), max: Math.max(0, ...totals) },
 		over5ms: durations.filter((value) => value > FLAG_US).length,
@@ -154,7 +164,11 @@ it("a batched drain chunk at the 32 KiB state limit: chain refold cost per chunk
 	console.log(`BATCH_REFOLD_INSTALLS ${JSON.stringify(perInstall)}`);
 	if (summary.over5ms > 0) console.log(`BATCH_REFOLD_FLAG ${summary.over5ms} chunk refolds over 5 ms at 32 KiB`);
 	// The chunks went through the batch and the multi-row state check judged each one.
-	expect(summary.batches, "the lost re-placements were replayed in batched chunks").toBeGreaterThanOrEqual(MEASURE_EPOCHS);
-	expect(events.length, "every batched multi-row chunk was judged by the chain refold").toBeGreaterThanOrEqual(MEASURE_EPOCHS);
+	expect(summary.batches, "the lost re-placements were replayed in batched chunks").toBeGreaterThanOrEqual(
+		MEASURE_EPOCHS
+	);
+	expect(events.length, "every batched multi-row chunk was judged by the chain refold").toBeGreaterThanOrEqual(
+		MEASURE_EPOCHS
+	);
 	expect(summary.refused, "re-placements never grow the state").toBe(0);
 }, 1_800_000);

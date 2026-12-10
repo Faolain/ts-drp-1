@@ -1,10 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import {
-	type BinaryAclV4,
-	binaryAclV4ToLatchedAclV3,
-	decodeBinaryAclV4,
-	encodeBinaryAclV4,
-} from "./binary-acl-v4.js";
+import { type BinaryAclV4, binaryAclV4ToLatchedAclV3, decodeBinaryAclV4, encodeBinaryAclV4 } from "./binary-acl-v4.js";
 import {
 	type CompactFrontierEntryInput,
 	type DecodedCompactFrontiers,
@@ -94,16 +89,12 @@ const TypedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(TypedArrayPro
 const LENGTH_BASE = [
 	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
 ];
-const LENGTH_EXTRA = [
-	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
+const LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
 const DIST_BASE = [
 	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
 	8193, 12289, 16385, 24577,
 ];
-const DIST_EXTRA = [
-	0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
-];
+const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 interface HuffmanTable {
@@ -207,7 +198,7 @@ function deflateRawStoredPure(input: Uint8Array): Uint8Array {
 		out[outPos++] = b === blockCount - 1 ? 1 : 0;
 		out[outPos++] = len & 0xff;
 		out[outPos++] = (len >>> 8) & 0xff;
-		const nlen = (~len) & 0xffff;
+		const nlen = ~len & 0xffff;
 		out[outPos++] = nlen & 0xff;
 		out[outPos++] = (nlen >>> 8) & 0xff;
 		out.set(input.subarray(inPos, inPos + len), outPos);
@@ -262,7 +253,7 @@ export function deflateSnapshotRawDeterministic(input: Uint8Array): Uint8Array {
 	const prev = new Int32Array(winMask + 1).fill(-1);
 	const maxChain = 12;
 
-	const hash3 = (p: number): number => (((input[p]! << 10) ^ (input[p + 1]! << 5) ^ input[p + 2]!) & hashMask);
+	const hash3 = (p: number): number => ((input[p]! << 10) ^ (input[p + 1]! << 5) ^ input[p + 2]!) & hashMask;
 
 	let pos = 0;
 	while (pos < len) {
@@ -591,7 +582,7 @@ class BinaryWriter {
 		this.#grow(9);
 		let v = value;
 		while (v >= 0x80) {
-			this.#buf[this.#pos++] = (v % 0x80) | 0x80;
+			this.#buf[this.#pos++] = v % 0x80 | 0x80;
 			v = Math.floor(v / 0x80);
 		}
 		this.#buf[this.#pos++] = v;
@@ -1188,7 +1179,9 @@ function copySafePrefix(value: unknown, maxPrefixBytes: number): Uint8Array | un
 export function inspectColumnarSnapshotV2Header(
 	bytes: Uint8Array,
 	maxDecompressedBytes = COLUMNAR_SNAPSHOT_V2_DEFAULT_MAX_DECOMPRESSED_BYTES
-): Readonly<{ readonly ok: false; readonly reason: DecodeColumnarSnapshotV2FailureReason }> | Readonly<{ readonly ok: true; readonly header: ColumnarSnapshotV2HeaderInfo }> {
+):
+	| Readonly<{ readonly ok: false; readonly reason: DecodeColumnarSnapshotV2FailureReason }>
+	| Readonly<{ readonly ok: true; readonly header: ColumnarSnapshotV2HeaderInfo }> {
 	if (!Number.isSafeInteger(maxDecompressedBytes) || maxDecompressedBytes < 1) {
 		return Object.freeze({ ok: false, reason: "malformed-input" });
 	}
@@ -1321,10 +1314,7 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 		const verified = decodeBinaryAclV4(candidateBinaryAcl, {
 			expectedObjectId: input.objectId,
 		});
-		if (
-			!verified.ok ||
-			(verified.acl.epoch !== input.epoch && verified.acl.epoch !== input.epoch + 1)
-		) {
+		if (!verified.ok || (verified.acl.epoch !== input.epoch && verified.acl.epoch !== input.epoch + 1)) {
 			throw new TypeError(
 				`failed to encode Binary ACL v4 for snapshot: ${!verified.ok ? verified.reason : "epoch-mismatch"}`
 			);
@@ -1379,7 +1369,9 @@ export function encodeColumnarSnapshotV2(input: EncodeColumnarSnapshotV2Input): 
 
 	writer.writeVarUint(tables.keys.length);
 	if (tables.keys.length > COLUMNAR_SNAPSHOT_V2_MAX_ITEMS) {
-		throw new RangeError(`columnar snapshot key table (${tables.keys.length}) exceeds maxItems (${COLUMNAR_SNAPSHOT_V2_MAX_ITEMS})`);
+		throw new RangeError(
+			`columnar snapshot key table (${tables.keys.length}) exceeds maxItems (${COLUMNAR_SNAPSHOT_V2_MAX_ITEMS})`
+		);
 	}
 	for (const k of tables.keys) writer.writeString(k);
 
@@ -1508,7 +1500,10 @@ export function decodeColumnarSnapshotV2(
 	) {
 		return Object.freeze({ ok: false, reason: "malformed-input" });
 	}
-	if (options?.expectedSchemaVersion !== undefined && options.expectedSchemaVersion !== COLUMNAR_SNAPSHOT_V2_SCHEMA_VERSION) {
+	if (
+		options?.expectedSchemaVersion !== undefined &&
+		options.expectedSchemaVersion !== COLUMNAR_SNAPSHOT_V2_SCHEMA_VERSION
+	) {
 		return Object.freeze({ ok: false, reason: "schema-version-mismatch" });
 	}
 	if (options?.expectedPayloadDigest !== undefined && !HEX64_RE.test(options.expectedPayloadDigest)) {

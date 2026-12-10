@@ -258,14 +258,16 @@ export interface EncryptedArchiveSegmentEnvelope {
 	readonly envelopeDigest: string;
 }
 
-function computeCiphertextDigest(input: Readonly<{
-	roomId: string;
-	epoch: number;
-	segmentIndex: number;
-	schemaVersion: number;
-	iv: Uint8Array;
-	ciphertext: Uint8Array;
-}>): string {
+function computeCiphertextDigest(
+	input: Readonly<{
+		roomId: string;
+		epoch: number;
+		segmentIndex: number;
+		schemaVersion: number;
+		iv: Uint8Array;
+		ciphertext: Uint8Array;
+	}>
+): string {
 	return bytesToHex(
 		hashDomain(
 			ARCHIVE_SEGMENT_CIPHERTEXT_DOMAIN,
@@ -699,7 +701,10 @@ export class ArchiveKeyRing {
 		}
 		const epId = epochKeyMapId(input.roomId, input.epoch);
 		if (!this.#erasedEpochs.has(epId)) {
-			this.#erasedEpochs.set(epId, Object.freeze({ roomId: input.roomId, epoch: input.epoch, erasedAtMs: input.erasedAtMs }));
+			this.#erasedEpochs.set(
+				epId,
+				Object.freeze({ roomId: input.roomId, epoch: input.epoch, erasedAtMs: input.erasedAtMs })
+			);
 		}
 		return Object.freeze({ erasedCount, tombstones: Object.freeze(tombstones) });
 	}
@@ -815,13 +820,23 @@ export class ArchiveKeyRing {
 		}
 		const ring = new ArchiveKeyRing();
 		for (const item of decoded.erasedBeforeEpoch) {
-			if (!isPlainRecord(item) || !isRoomId(item.roomId) || !isSafeInt(item.beforeEpoch, 0) || !isSafeInt(item.erasedAtMs, 0)) {
+			if (
+				!isPlainRecord(item) ||
+				!isRoomId(item.roomId) ||
+				!isSafeInt(item.beforeEpoch, 0) ||
+				!isSafeInt(item.erasedAtMs, 0)
+			) {
 				throw new TypeError("invalid erasedBeforeEpoch entry in key ring snapshot");
 			}
 			ring.eraseBeforeEpoch({ roomId: item.roomId, beforeEpoch: item.beforeEpoch, erasedAtMs: item.erasedAtMs });
 		}
 		for (const item of decoded.erasedEpochs) {
-			if (!isPlainRecord(item) || !isRoomId(item.roomId) || !isSafeInt(item.epoch, 0) || !isSafeInt(item.erasedAtMs, 0)) {
+			if (
+				!isPlainRecord(item) ||
+				!isRoomId(item.roomId) ||
+				!isSafeInt(item.epoch, 0) ||
+				!isSafeInt(item.erasedAtMs, 0)
+			) {
 				throw new TypeError("invalid erasedEpochs entry in key ring snapshot");
 			}
 			ring.eraseEpochKeys({ roomId: item.roomId, epoch: item.epoch, erasedAtMs: item.erasedAtMs });
@@ -946,11 +961,13 @@ export async function decryptArchiveSegment(
 	input: Readonly<{
 		envelope: EncryptedArchiveSegmentEnvelope;
 		keyRing: ArchiveKeyRing;
-		merkleVerification?: Readonly<{
-			exactCanonicalEntryBytes: Uint8Array;
-			proof: InclusionProof;
-			expectedArchiveRootDigest: string;
-		}> | undefined;
+		merkleVerification?:
+			| Readonly<{
+					exactCanonicalEntryBytes: Uint8Array;
+					proof: InclusionProof;
+					expectedArchiveRootDigest: string;
+			  }>
+			| undefined;
 	}>
 ): Promise<DecryptArchiveSegmentResult> {
 	const env = input.envelope;
@@ -1012,9 +1029,7 @@ export async function decryptArchiveSegment(
 			segmentIndex: env.segmentIndex,
 			erasedAtMs: tombstone.erasedAtMs,
 			merkleVerified,
-			message: merkleVerified
-				? "Historical segment erased (integrity verified)"
-				: "Historical segment erased",
+			message: merkleVerified ? "Historical segment erased (integrity verified)" : "Historical segment erased",
 		});
 	}
 
@@ -1089,13 +1104,15 @@ export async function decryptArchiveSegment(
  * Prevents swapping `contentChunk` <-> `signatureChunk`, cross-segment/cross-epoch replay,
  * and `schemaVersion: 2 -> 1` downgrade attacks.
  */
-export function buildArchiveChunkAad(input: Readonly<{
-	objectId: string;
-	epoch: number;
-	startOrdinal: number;
-	chunkIndex: number;
-	schemaVersion: ArchiveSchemaVersion;
-}>): Uint8Array {
+export function buildArchiveChunkAad(
+	input: Readonly<{
+		objectId: string;
+		epoch: number;
+		startOrdinal: number;
+		chunkIndex: number;
+		schemaVersion: ArchiveSchemaVersion;
+	}>
+): Uint8Array {
 	if (
 		!isRoomId(input.objectId) ||
 		!isSafeInt(input.epoch, 0) ||
@@ -1254,15 +1271,17 @@ function captureV2Envelope(raw: unknown): EncryptedArchiveSegmentV2Envelope | nu
 	}
 }
 
-function computeV2ChunkCiphertextDigest(input: Readonly<{
-	objectId: string;
-	epoch: number;
-	startOrdinal: number;
-	chunkIndex: number;
-	schemaVersion: ArchiveSchemaVersion;
-	iv: Uint8Array;
-	ciphertext: Uint8Array;
-}>): string {
+function computeV2ChunkCiphertextDigest(
+	input: Readonly<{
+		objectId: string;
+		epoch: number;
+		startOrdinal: number;
+		chunkIndex: number;
+		schemaVersion: ArchiveSchemaVersion;
+		iv: Uint8Array;
+		ciphertext: Uint8Array;
+	}>
+): string {
 	return bytesToHex(
 		hashDomain(
 			ARCHIVE_COLUMNAR_CIPHERTEXT_DOMAIN,
@@ -1279,15 +1298,17 @@ function computeV2ChunkCiphertextDigest(input: Readonly<{
 	);
 }
 
-function computeV2SegmentCiphertextDigest(input: Readonly<{
-	roomId: string;
-	objectId: string;
-	epoch: number;
-	segmentIndex: number;
-	startOrdinal: number;
-	contentChunkCount: number;
-	chunkCiphertextDigests: readonly string[];
-}>): string {
+function computeV2SegmentCiphertextDigest(
+	input: Readonly<{
+		roomId: string;
+		objectId: string;
+		epoch: number;
+		segmentIndex: number;
+		startOrdinal: number;
+		contentChunkCount: number;
+		chunkCiphertextDigests: readonly string[];
+	}>
+): string {
 	return bytesToHex(
 		hashDomain(
 			ARCHIVE_COLUMNAR_CIPHERTEXT_DOMAIN,
@@ -1310,15 +1331,17 @@ function computeV2SegmentCiphertextDigest(input: Readonly<{
  * `contentChunk`(s) and raw `signatureChunk`(s) via WebCrypto AES-256-GCM (compress-before-AEAD),
  * binding `(objectId, epoch, startOrdinal, chunkIndex, schemaVersion: 2)` into each chunk's AAD.
  */
-export async function encryptArchiveSegmentV2(input: Readonly<{
-	roomId: string;
-	objectId: string;
-	epoch: number;
-	segmentIndex: number;
-	segment: Pick<ArchiveSegment, "startOrdinal" | "endOrdinal" | "recordCount" | "chunks">;
-	dek: Uint8Array;
-	ivs?: readonly Uint8Array[] | undefined;
-}>): Promise<EncryptedArchiveSegmentV2Envelope> {
+export async function encryptArchiveSegmentV2(
+	input: Readonly<{
+		roomId: string;
+		objectId: string;
+		epoch: number;
+		segmentIndex: number;
+		segment: Pick<ArchiveSegment, "startOrdinal" | "endOrdinal" | "recordCount" | "chunks">;
+		dek: Uint8Array;
+		ivs?: readonly Uint8Array[] | undefined;
+	}>
+): Promise<EncryptedArchiveSegmentV2Envelope> {
 	if (
 		!isRoomId(input.roomId) ||
 		!isRoomId(input.objectId) ||
@@ -1561,7 +1584,9 @@ function verifyCapturedV2EnvelopeInternal(env: EncryptedArchiveSegmentV2Envelope
 			V2_ENVELOPE_LIMITS
 		);
 		if (compareBytes(expectedEnvelopeBytes, env.exactCanonicalEnvelopeBytes) !== 0) return false;
-		return bytesToHex(hashDomain(ARCHIVE_COLUMNAR_ENVELOPE_DOMAIN, env.exactCanonicalEnvelopeBytes)) === env.envelopeDigest;
+		return (
+			bytesToHex(hashDomain(ARCHIVE_COLUMNAR_ENVELOPE_DOMAIN, env.exactCanonicalEnvelopeBytes)) === env.envelopeDigest
+		);
 	} catch {
 		return false;
 	}
@@ -1571,12 +1596,14 @@ function verifyCapturedV2EnvelopeInternal(env: EncryptedArchiveSegmentV2Envelope
  * Verifies a `schemaVersion: 2` encrypted columnar segment envelope's per-chunk ciphertext digests,
  * canonical envelope digest, and RFC 9162 Merkle inclusion WITHOUT possessing decryption keys.
  */
-export function verifyEncryptedArchiveSegmentV2Blind(input: Readonly<{
-	envelope: EncryptedArchiveSegmentV2Envelope;
-	exactCanonicalEntryBytes: Uint8Array;
-	proof: InclusionProof;
-	expectedArchiveRootDigest: string;
-}>): boolean {
+export function verifyEncryptedArchiveSegmentV2Blind(
+	input: Readonly<{
+		envelope: EncryptedArchiveSegmentV2Envelope;
+		exactCanonicalEntryBytes: Uint8Array;
+		proof: InclusionProof;
+		expectedArchiveRootDigest: string;
+	}>
+): boolean {
 	try {
 		if (!DIGEST_RE.test(input.expectedArchiveRootDigest)) return false;
 		const env = captureV2Envelope(input.envelope);
@@ -1627,16 +1654,20 @@ export type DecryptArchiveSegmentV2Result =
  * Cryptographic key erasure renders BOTH chunks permanently irrecoverable while returning a clean
  * `{ status: "erased", merkleVerified }` tombstone.
  */
-export async function decryptArchiveSegmentV2(input: Readonly<{
-	envelope: EncryptedArchiveSegmentV2Envelope;
-	keyRing: ArchiveKeyRing;
-	mode?: "full" | "content-only" | undefined;
-	merkleVerification?: Readonly<{
-		exactCanonicalEntryBytes: Uint8Array;
-		proof: InclusionProof;
-		expectedArchiveRootDigest: string;
-	}> | undefined;
-}>): Promise<DecryptArchiveSegmentV2Result> {
+export async function decryptArchiveSegmentV2(
+	input: Readonly<{
+		envelope: EncryptedArchiveSegmentV2Envelope;
+		keyRing: ArchiveKeyRing;
+		mode?: "full" | "content-only" | undefined;
+		merkleVerification?:
+			| Readonly<{
+					exactCanonicalEntryBytes: Uint8Array;
+					proof: InclusionProof;
+					expectedArchiveRootDigest: string;
+			  }>
+			| undefined;
+	}>
+): Promise<DecryptArchiveSegmentV2Result> {
 	// Capture an isolated, immutable owned copy BEFORE verification & async WebCrypto decryption
 	// so caller mutations during await cannot cause TOCTOU drift or OOM allocations.
 	const env = captureV2Envelope(input.envelope);
@@ -1683,9 +1714,7 @@ export async function decryptArchiveSegmentV2(input: Readonly<{
 			segmentIndex: env.segmentIndex,
 			erasedAtMs: tombstone.erasedAtMs,
 			merkleVerified,
-			message: merkleVerified
-				? "Historical segment erased (integrity verified)"
-				: "Historical segment erased",
+			message: merkleVerified ? "Historical segment erased (integrity verified)" : "Historical segment erased",
 		});
 	}
 

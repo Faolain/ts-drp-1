@@ -2,7 +2,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import * as rollover from "../examples/v3-room/src/rollover.js";
-import { createV3RoomWriterCapacity, V3_ROOM_WRITER_CAPACITY_AUTHORS_MAX } from "../examples/v3-room/src/writer-capacity.js";
+import {
+	createV3RoomWriterCapacity,
+	V3_ROOM_WRITER_CAPACITY_AUTHORS_MAX,
+} from "../examples/v3-room/src/writer-capacity.js";
 
 // fix/capacity-refusal-prompt-roll: the creator forecasts each settlement Writer's own admission from the
 // rows it admitted and rolls before it ends (capacity), or when a Writer past half of it falls silent
@@ -58,7 +61,9 @@ const view = (author: string, epoch: number, authorSequence: number) => ({
 	digest: new Uint8Array(32),
 });
 
-function create(options: { writerCapacity?: boolean; profileId?: "creator-trusted-v1" | "creator-trusted-settlement-v1" } = {}) {
+function create(
+	options: { writerCapacity?: boolean; profileId?: "creator-trusted-v1" | "creator-trusted-settlement-v1" } = {}
+) {
 	const events: rollover.V3RoomRolloverEvent[] = [];
 	const profileId = options.profileId ?? SETTLEMENT;
 	const policy = rollover.createV3RoomRolloverPolicy({
@@ -172,7 +177,8 @@ it("counts the epoch's own rows from the Writer's contiguous sequences", () => {
 it("keeps at most V3_ROOM_WRITER_CAPACITY_AUTHORS_MAX authors, dropping the least recently active", () => {
 	let now = 0;
 	const capacity = createV3RoomWriterCapacity({ objectId: OBJECT, maxDependencies: 16, now: () => now++ });
-	for (let author = 0; author < V3_ROOM_WRITER_CAPACITY_AUTHORS_MAX; author++) capacity.observe(view(hex(author), 1, 0), 1);
+	for (let author = 0; author < V3_ROOM_WRITER_CAPACITY_AUTHORS_MAX; author++)
+		capacity.observe(view(hex(author), 1, 0), 1);
 	// Author 0 moves again; the next new author drops author 1, the least recently active.
 	capacity.observe(view(hex(0), 1, 1), 1);
 	capacity.observe(view(hex(100_000), 1, 0), 1);

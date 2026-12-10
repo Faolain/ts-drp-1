@@ -42,7 +42,12 @@ const acl = encodeCanonical({
 const v6 = openShippingChatCatalogs().shared;
 
 let seq = 0;
-const makeOp = (author: string, id: string, text: string, displayTimeMs = 1_791_662_400_000): V3RoomAcceptedOperation => {
+const makeOp = (
+	author: string,
+	id: string,
+	text: string,
+	displayTimeMs = 1_791_662_400_000
+): V3RoomAcceptedOperation => {
 	seq += 1;
 	return Object.freeze({
 		author,
@@ -424,7 +429,12 @@ describe("Chat v6 zero-copy continuation & shared-state fast-path differential c
 		// Measure pre-export fold latency at full steady-state window.
 		const preSamplesUs: number[] = [];
 		for (let i = 0; i < 60; i += 1) {
-			const op = makeOp(writers[i % writers.length] as string, `pre-${i}`, `msg ${i} ${"x".repeat(40)}`, 1_791_662_600_000 + i);
+			const op = makeOp(
+				writers[i % writers.length] as string,
+				`pre-${i}`,
+				`msg ${i} ${"x".repeat(40)}`,
+				1_791_662_600_000 + i
+			);
 			const t0 = performance.now();
 			projection = app.foldAcceptedOperations({ projection, operations: [op] });
 			preSamplesUs.push((performance.now() - t0) * 1000);

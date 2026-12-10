@@ -26,7 +26,9 @@ afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 });
 
-const WRITER_ISSUANCE = createHash("sha256").update(JSON.stringify(["issuance", "peer-1"])).digest("hex");
+const WRITER_ISSUANCE = createHash("sha256")
+	.update(JSON.stringify(["issuance", "peer-1"]))
+	.digest("hex");
 const OWNER_STATUS_SQL = "SELECT COUNT(*) AS count FROM snapshot_owner_v2";
 const block = (id: string, x: number) => ({ action: "placeBlock", id, kind: "stone", x, y: 0 });
 
@@ -36,9 +38,11 @@ function planState(entriesJson: string): Readonly<{ pendingReplay: boolean; hand
 	const entries = (
 		Array.isArray(decoded)
 			? decoded
-			: (decodeCanonical(new Uint8Array(Buffer.from((decoded as { bytes: string }).bytes, "base64"))) as {
-					entries: unknown[];
-				}).entries
+			: (
+					decodeCanonical(new Uint8Array(Buffer.from((decoded as { bytes: string }).bytes, "base64"))) as {
+						entries: unknown[];
+					}
+				).entries
 	) as { disposition?: string; replacementSequence?: number | null; handedBack?: unknown }[];
 	return {
 		pendingReplay: entries.some(
@@ -72,7 +76,8 @@ function snapshotReadinessFault(failures: number) {
 				}[];
 				const states = rows.map((row) => ({ fenced: row.fence_sequence !== null, ...planState(row.entries_json) }));
 				if (states.some((state) => state.handedBack)) fault.armed = false;
-				else if (states.some((state) => state.fenced && state.pendingReplay)) fault.armed = fault.thrown < fault.failures;
+				else if (states.some((state) => state.fenced && state.pendingReplay))
+					fault.armed = fault.thrown < fault.failures;
 			} finally {
 				fault.inside = false;
 			}
@@ -185,7 +190,10 @@ it("a replay refused transiently past the install's retries is handed back once 
 	await room.deliver();
 	await room.rollover(3);
 	expect(room.ids(room.creator)).toEqual(["w-0", "w-2"]);
-	expect(room.status().undelivered.map((move) => move.operations[0]?.id), "listed once").toEqual(["lost-1"]);
+	expect(
+		room.status().undelivered.map((move) => move.operations[0]?.id),
+		"listed once"
+	).toEqual(["lost-1"]);
 	// Offered again, the move lands exactly once and its record is consumed.
 	const move = required(given[0]);
 	await room.writer.room.issue(required(move.operations[0]), { handBack: move.handBack });

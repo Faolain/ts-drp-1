@@ -112,8 +112,8 @@ export function hasExpectedPhysicalSchema(connection: DatabaseSync, version: 0 |
 		cachedStatement(
 			connection,
 			"SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' OR type='index' ORDER BY type,name LIMIT ?"
-		)
-		.all(expectedNames.length * 2 + 1 + nativeLocalSessionSchemaExtraRows(connection)) as DatabaseRow[]);
+		).all(expectedNames.length * 2 + 1 + nativeLocalSessionSchemaExtraRows(connection)) as DatabaseRow[]
+	);
 	const expectedIndexNames = expectedNames
 		.filter((name) => name !== "retirement_controls")
 		.map((name) => `sqlite_autoindex_${name}_1`);

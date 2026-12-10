@@ -40,12 +40,14 @@ export type CreatorRecoveryPoolOptions = Readonly<{
  * @param input - Point observations of the native pool and generation page.
  * @returns Whether early turnover would remove close-time inline maintenance.
  */
-export function creatorRecoveryPoolPressure(input: Readonly<{
-	recoveryScopes: number;
-	maxRecoveryScopes: number;
-	generations: number;
-	maxObjectGenerations: number;
-}>): boolean {
+export function creatorRecoveryPoolPressure(
+	input: Readonly<{
+		recoveryScopes: number;
+		maxRecoveryScopes: number;
+		generations: number;
+		maxObjectGenerations: number;
+	}>
+): boolean {
 	return input.recoveryScopes >= input.maxRecoveryScopes || input.generations > input.maxObjectGenerations - 2;
 }
 
@@ -60,10 +62,16 @@ export type CreatorEarlyTurnoverToken = Readonly<{ epoch: number; control: Uint8
  * @returns Token, or undefined when the control is not a completed idle control.
  */
 export function captureCreatorEarlyTurnoverToken(
-	epoch: number, control: AheRetirementControl | null
+	epoch: number,
+	control: AheRetirementControl | null
 ): CreatorEarlyTurnoverToken | undefined {
-	if (control === null || control.active !== null || control.completed?.domains === undefined ||
-		control.completed.generationDrain?.phase === "pending") return undefined;
+	if (
+		control === null ||
+		control.active !== null ||
+		control.completed?.domains === undefined ||
+		control.completed.generationDrain?.phase === "pending"
+	)
+		return undefined;
 	return Object.freeze({ epoch, control: encodeAheRetirementControl(control) });
 }
 
@@ -75,18 +83,20 @@ export function captureCreatorEarlyTurnoverToken(
  * @param input - Close-time durable and process-local observations.
  * @returns Whether the close must rerun original reconciliation.
  */
-export function creatorCloseRetirementResumeRequired(input: Readonly<{
-	reconciliationPending: boolean;
-	reconstructionPresent: boolean;
-	intent: AheRetirementControl | null;
-	currentEpoch: number;
-	earlyTurnover?: CreatorEarlyTurnoverToken;
-}>): boolean {
+export function creatorCloseRetirementResumeRequired(
+	input: Readonly<{
+		reconciliationPending: boolean;
+		reconstructionPresent: boolean;
+		intent: AheRetirementControl | null;
+		currentEpoch: number;
+		earlyTurnover?: CreatorEarlyTurnoverToken;
+	}>
+): boolean {
 	const { intent } = input;
 	if (input.reconciliationPending || input.reconstructionPresent) return true;
 	if (intent?.active !== null && intent?.active !== undefined) return true;
-	const completedAtBoundary = intent?.completed?.domains !== undefined &&
-		intent.completed.throughEpoch + 1 === input.currentEpoch;
+	const completedAtBoundary =
+		intent?.completed?.domains !== undefined && intent.completed.throughEpoch + 1 === input.currentEpoch;
 	if (!completedAtBoundary) return false;
 	const token = input.earlyTurnover;
 	if (token === undefined || token.epoch !== input.currentEpoch) return true;

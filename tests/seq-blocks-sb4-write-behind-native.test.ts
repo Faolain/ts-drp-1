@@ -118,9 +118,12 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 
 			// Deliver flushed rows (including bootstrap + fence + all 6 moves) to Creator and verify 100% state convergence!
 			await creator.receive(flushedRows, 1);
-			expect(creator.room.projection().blocks.map((b) => b.id).sort()).toEqual(
-				Array.from({ length: 6 }, (_, i) => `writer-blk-${i}`).sort()
-			);
+			expect(
+				creator.room
+					.projection()
+					.blocks.map((b) => b.id)
+					.sort()
+			).toEqual(Array.from({ length: 6 }, (_, i) => `writer-blk-${i}`).sort());
 			expect(capturedMessages.length).toBeGreaterThanOrEqual(6);
 		} finally {
 			trackingCommits = false;

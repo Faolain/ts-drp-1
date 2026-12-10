@@ -182,9 +182,7 @@ export async function replayCheckedTrace(
 		for (const state of trace.states) {
 			const actual = await driver.apply(state);
 			if (!matchesState(state, actual)) {
-				throw new Error(
-					`TRACE_STATE_MISMATCH:${state["#meta"].index}:${JSON.stringify({ actual, expected: state })}`
-				);
+				throw new Error(`TRACE_STATE_MISMATCH:${state["#meta"].index}:${JSON.stringify({ actual, expected: state })}`);
 			}
 		}
 		return driver.events();
@@ -315,8 +313,7 @@ export function checkedTraceToQuintModule(trace: ItfTrace, importPath: string): 
 	const expressions = [`initN(${initial.n})`];
 	for (const state of trace.states) {
 		expressions.push(...actionsForState(state));
-		const modelValueDigest =
-			state.lastEvent === "proposal" && state.valueDigest === "" ? "value-X" : state.valueDigest;
+		const modelValueDigest = state.lastEvent === "proposal" && state.valueDigest === "" ? "value-X" : state.valueDigest;
 		const value = JSON.stringify(modelValueDigest);
 		expressions.push(
 			`check(state.enteredRound.get("A") == ${state.round} and state.phase.get("A") == "${state.phase}" and state.revision == ${state.durableRevision} and state.futureRounds.size() == ${state.futureBucketCount} and state.durableOutbox.size() == ${state.pendingRoundChangeCount} and state.durablePrepareQcs.size() == ${state.durablePrepareQcCount} and state.durableCommitQcs.size() == ${state.durableCommitQcCount} and (if (state.finalizedValue.get("A") != EMPTY) state.finalizedValue.get("A") else if (state.lockedValue.get("A") != EMPTY) state.lockedValue.get("A") else state.proposedValue.get("A")) == ${value})`

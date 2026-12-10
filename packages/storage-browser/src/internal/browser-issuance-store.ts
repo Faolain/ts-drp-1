@@ -629,7 +629,9 @@ function transactionResult(transaction: IDBTransaction): Promise<void> {
 function strictTransaction(database: IDBDatabase, mode: IDBTransactionMode): IDBTransaction {
 	let transaction: IDBTransaction;
 	try {
-		transaction = database.transaction(roomStoreNames(database, "issuance", STORE_NAMES), mode, { durability: "strict" });
+		transaction = database.transaction(roomStoreNames(database, "issuance", STORE_NAMES), mode, {
+			durability: "strict",
+		});
 	} catch (error) {
 		throw mapSubstrateError(error, "strict issuance transaction is unavailable");
 	}
@@ -763,12 +765,19 @@ function copyNativeSettlementPlan(value: unknown, scope: DurableIssueScope): Set
 	const hasContexts = typeof value === "object" && value !== null && Object.hasOwn(value, "sourceContexts");
 	const hasHandBacks = typeof value === "object" && value !== null && Object.hasOwn(value, "handBacks");
 	const hasMemberFrontier = typeof value === "object" && value !== null && Object.hasOwn(value, "memberFrontier");
-	const hasCompletedSourceCustody = typeof value === "object" && value !== null && Object.hasOwn(value, "completedSourceCustody");
+	const hasCompletedSourceCustody =
+		typeof value === "object" && value !== null && Object.hasOwn(value, "completedSourceCustody");
 	const hasReissueOrigins = typeof value === "object" && value !== null && Object.hasOwn(value, "reissueOrigins");
 	const hasSourceAuthorities = typeof value === "object" && value !== null && Object.hasOwn(value, "sourceAuthorities");
 	if (
-		!isClosedDurableIssuanceRecord(value, ["author", "entries", "fenceSequence", "objectId", "revision",
-			...(hasContexts ? ["sourceContexts"] : []), ...(hasHandBacks ? ["handBacks"] : []),
+		!isClosedDurableIssuanceRecord(value, [
+			"author",
+			"entries",
+			"fenceSequence",
+			"objectId",
+			"revision",
+			...(hasContexts ? ["sourceContexts"] : []),
+			...(hasHandBacks ? ["handBacks"] : []),
 			...(hasMemberFrontier ? ["memberFrontier"] : []),
 			...(hasCompletedSourceCustody ? ["completedSourceCustody"] : []),
 			...(hasReissueOrigins ? ["reissueOrigins"] : []),
@@ -853,7 +862,9 @@ async function browserRetirementControl(
 	transaction: IDBTransaction,
 	objectId: string
 ): Promise<DurableIssuanceRetirementControl | null> {
-	const raw: unknown = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls")).get(objectId));
+	const raw: unknown = await requestResult(
+		transaction.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls")).get(objectId)
+	);
 	if (raw === undefined) return null;
 	if (!isClosedDurableIssuanceRecord(raw, ["objectId", "record"]) || raw.objectId !== objectId)
 		throw issuanceRetirementRefusal("issuance retirement control unclassified");
@@ -867,7 +878,11 @@ async function browserRetirementRows(
 ): Promise<IssuanceRetirementRows> {
 	const names = ["lineages", "issuedRecords", "issuanceOutbox", "settlementPlans"] as const;
 	const range = IDBKeyRange.bound([objectId], [objectId, []]);
-	const counts = await Promise.all(names.map((name) => requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", name)).count(range))));
+	const counts = await Promise.all(
+		names.map((name) =>
+			requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", name)).count(range))
+		)
+	);
 	const count = counts.reduce((total, rows) => total + rows, 0);
 	if (count > limits.maxRows) throw issuanceRetirementRefusal("issuance retirement native census exceeds bound");
 	let bytes = 0;
@@ -887,10 +902,21 @@ async function browserRetirementRows(
 			if (!row) throw issuanceRetirementRefusal("issuance retirement native row unclassified");
 			if (seed !== undefined) {
 				const address = name === "settlementPlans" ? Reflect.get(row as object, "scope") : row;
-				const expected = typeof address === "object" && address !== null ?
-					[Reflect.get(address, "objectId"), Reflect.get(address, "author"),
-						...(name === "issuedRecords" || name === "issuanceOutbox" ? [Reflect.get(address, "authorSequence")] : [])] : [];
-				if (!Array.isArray(key) || key.length !== expected.length || !key.every((part, index) => part === expected[index]))
+				const expected =
+					typeof address === "object" && address !== null
+						? [
+								Reflect.get(address, "objectId"),
+								Reflect.get(address, "author"),
+								...(name === "issuedRecords" || name === "issuanceOutbox"
+									? [Reflect.get(address, "authorSequence")]
+									: []),
+							]
+						: [];
+				if (
+					!Array.isArray(key) ||
+					key.length !== expected.length ||
+					!key.every((part, index) => part === expected[index])
+				)
 					seed.keysMatch = false;
 			}
 			bytes += canonicalWidth(row, {
@@ -898,8 +924,7 @@ async function browserRetirementRows(
 				maxDepth: 16,
 				maxItems: ISSUANCE_RETIREMENT_LIMITS.maxRows * 32,
 			});
-			if (bytes > limits.maxBytes)
-				throw issuanceRetirementRefusal("issuance retirement native image exceeds bound");
+			if (bytes > limits.maxBytes) throw issuanceRetirementRefusal("issuance retirement native image exceeds bound");
 			if (seed !== undefined) seed.encodedRowBytes = bytes;
 			output.push(row);
 		};
@@ -921,7 +946,9 @@ async function browserRetirementRows(
 	// When total rows across all stores fit inside one bounded page (count + 1 <= 32), fetch all
 	// non-empty stores in one parallel IDB batch via the governed page helper, then validate and
 	// charge in the exact original store and key order so uncharged materialization stays <= 32 rows.
-	let prefetchedByStore: Map<(typeof names)[number], Readonly<{ values: readonly unknown[]; keys: readonly IDBValidKey[] }>> | undefined;
+	let prefetchedByStore:
+		| Map<(typeof names)[number], Readonly<{ values: readonly unknown[]; keys: readonly IDBValidKey[] }>>
+		| undefined;
 	if (count > 0 && count <= 31) {
 		const active = names.filter((name) => counts[names.indexOf(name)]! > 0);
 		if (active.length > 1) {
@@ -1008,8 +1035,12 @@ function browserRetirementPlanBeforeKey(objectId: string): string {
  * @param next - The proposed control.
  * @param rows - The native rows before the transition.
  */
-async function browserWriteRetirementPlanBefore(transaction: IDBTransaction, current: DurableIssuanceRetirementControl,
-	next: DurableIssuanceRetirementControl, rows: IssuanceRetirementRows): Promise<void> {
+async function browserWriteRetirementPlanBefore(
+	transaction: IDBTransaction,
+	current: DurableIssuanceRetirementControl,
+	next: DurableIssuanceRetirementControl,
+	rows: IssuanceRetirementRows
+): Promise<void> {
 	const planBefore = issuanceRetirementTransitionPlanBefore(current, next, rows);
 	if (planBefore === undefined) return;
 	const store = transaction.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls"));
@@ -1024,21 +1055,33 @@ async function browserWriteRetirementPlanBefore(transaction: IDBTransaction, cur
  * @param objectId - The addressed object.
  * @returns The exact side-row bytes, or null.
  */
-async function browserReadRetirementPlanBefore(transaction: IDBTransaction, objectId: string): Promise<Uint8Array | null> {
-	const raw: unknown = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance",
-		"retirementControls")).get(browserRetirementPlanBeforeKey(objectId)));
+async function browserReadRetirementPlanBefore(
+	transaction: IDBTransaction,
+	objectId: string
+): Promise<Uint8Array | null> {
+	const raw: unknown = await requestResult(
+		transaction
+			.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls"))
+			.get(browserRetirementPlanBeforeKey(objectId))
+	);
 	if (raw === undefined) return null;
 	const record = typeof raw === "object" && raw !== null ? Reflect.get(raw, "record") : undefined;
 	if (!(record instanceof Uint8Array)) throw issuanceRetirementRefusal("issuance retirement plan before is malformed");
 	return new Uint8Array(record);
 }
 
-async function browserWriteRetirementPlanChanges(transaction: IDBTransaction,
-	before: IssuanceRetirementRows, after: IssuanceRetirementRows): Promise<void> {
+async function browserWriteRetirementPlanChanges(
+	transaction: IDBTransaction,
+	before: IssuanceRetirementRows,
+	after: IssuanceRetirementRows
+): Promise<void> {
 	for (let index = 0; index < before.plans.length; index++) {
 		if (before.plans[index] === after.plans[index]) continue;
-		await requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans"))
-			.put(nativeSettlementPlan(after.plans[index]!)));
+		await requestResult(
+			transaction
+				.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans"))
+				.put(nativeSettlementPlan(after.plans[index]!))
+		);
 	}
 }
 
@@ -1050,24 +1093,39 @@ interface HeldIssuanceRecoveryImage {
 	readonly rows: IssuanceRetirementRows;
 	readonly image: DurableIssuanceRecoveryCensus["image"];
 	readonly encodedRowBytes: number;
-	readonly limits: Readonly<{maxRows: number; maxBytes: number}>;
+	readonly limits: Readonly<{ maxRows: number; maxBytes: number }>;
 	readonly lineages: ReadonlyMap<string, IssuanceRetirementRows["lineages"][number]>;
 	readonly issued: ReadonlyMap<string, ReadonlyMap<number, NativeIssuedRecord>>;
 	readonly outbox: ReadonlyMap<string, ReadonlyMap<number, NativeOutboxRecord>>;
 	readonly plans: ReadonlyMap<string, SettlementPlan>;
 	readonly globalOutboxComplete: boolean;
 	// Consumed by the original reader only; cleared with this exact held basis.
-	readonly enrollment: {value?: Readonly<{observation: WeakRef<DurableIssuanceRecoveryCensus>;
-		input: DurableIssuanceRecoveryCensusInput; exactValueBytes: Uint8Array}>};
+	readonly enrollment: {
+		value?: Readonly<{
+			observation: WeakRef<DurableIssuanceRecoveryCensus>;
+			input: DurableIssuanceRecoveryCensusInput;
+			exactValueBytes: Uint8Array;
+		}>;
+	};
 }
 
 function copyRecoveryCensusRows(rows: IssuanceRetirementRows): IssuanceRetirementRows {
 	return {
-		lineages: rows.lineages.map(row => ({...row, ...(row.pendingUnsigned === undefined ? {} : {
-			pendingUnsigned: captureIssuancePendingUnsignedIntent(row.pendingUnsigned, copyDurableIssueScope(row)) })})),
-		issued: rows.issued.map(row => ({...row, canonicalPreimageBytes: new Uint8Array(row.canonicalPreimageBytes),
-			digest: new Uint8Array(row.digest), signature: new Uint8Array(row.signature)})),
-		outbox: rows.outbox.map(row => ({...row, digest: new Uint8Array(row.digest)})),
+		lineages: rows.lineages.map((row) => ({
+			...row,
+			...(row.pendingUnsigned === undefined
+				? {}
+				: {
+						pendingUnsigned: captureIssuancePendingUnsignedIntent(row.pendingUnsigned, copyDurableIssueScope(row)),
+					}),
+		})),
+		issued: rows.issued.map((row) => ({
+			...row,
+			canonicalPreimageBytes: new Uint8Array(row.canonicalPreimageBytes),
+			digest: new Uint8Array(row.digest),
+			signature: new Uint8Array(row.signature),
+		})),
+		outbox: rows.outbox.map((row) => ({ ...row, digest: new Uint8Array(row.digest) })),
 		plans: rows.plans.map(cloneSettlementPlan),
 	};
 }
@@ -1122,17 +1180,30 @@ class BrowserIssuanceImplementation {
 		if (!isValidDurableScopeField(objectId)) throw invalid("reservation objectId is malformed");
 		const held = await this.#readReservations.acquire({ objectId });
 		let transaction: IDBTransaction | undefined;
-		try { transaction = this.#readReservations.view(); }
-		catch (primary) {
-			try { await held.release(); }
-			catch (cleanup) { throw new AggregateError([primary, cleanup], "native issuance read acquisition cleanup failed", {cause: primary}); }
+		try {
+			transaction = this.#readReservations.view();
+		} catch (primary) {
+			try {
+				await held.release();
+			} catch (cleanup) {
+				throw new AggregateError([primary, cleanup], "native issuance read acquisition cleanup failed", {
+					cause: primary,
+				});
+			}
 			throw primary;
 		}
 		let releaseTask: Promise<void> | undefined;
-		return Object.freeze({check: () => held.check(), release: () => releaseTask ??= (async () => {
-			try { await held.release(); }
-			finally { if (this.#heldRecoveryImage?.transaction === transaction) this.#heldRecoveryImage = undefined; }
-		})()});
+		return Object.freeze({
+			check: () => held.check(),
+			release: () =>
+				(releaseTask ??= (async () => {
+					try {
+						await held.release();
+					} finally {
+						if (this.#heldRecoveryImage?.transaction === transaction) this.#heldRecoveryImage = undefined;
+					}
+				})()),
+		});
 	}
 
 	validateSharedReadReservation(objectId: string): void {
@@ -1140,7 +1211,9 @@ class BrowserIssuanceImplementation {
 		if (!isValidDurableScopeField(objectId)) throw invalid("reservation objectId is malformed");
 	}
 
-	wrapSharedReadReservation(handle: import("@ts-drp/storage").NativeReadReservation): import("@ts-drp/storage").NativeReadReservation {
+	wrapSharedReadReservation(
+		handle: import("@ts-drp/storage").NativeReadReservation
+	): import("@ts-drp/storage").NativeReadReservation {
 		const transaction = this.#readReservations.view();
 		let releaseTask: Promise<void> | undefined;
 		return Object.freeze({
@@ -1172,37 +1245,69 @@ class BrowserIssuanceImplementation {
 					const prior = this.#recoveryImage(transaction, captured.objectId);
 					// A smaller entitlement retains the original native read/codec
 					// refusal order, rather than projecting a new refusal from a cache.
-					const existing = prior !== undefined && captured.limits.maxRows >= prior.limits.maxRows &&
-						captured.limits.maxBytes >= prior.limits.maxBytes ? prior : undefined;
-					const seed = {keysMatch: true, encodedRowBytes: 0};
+					const existing =
+						prior !== undefined &&
+						captured.limits.maxRows >= prior.limits.maxRows &&
+						captured.limits.maxBytes >= prior.limits.maxBytes
+							? prior
+							: undefined;
+					const seed = { keysMatch: true, encodedRowBytes: 0 };
 					if (existing !== undefined) {
-						if (existing.image.lineageCount + existing.image.issuedCount + existing.image.outboxCount + existing.image.planCount > captured.limits.maxRows)
+						if (
+							existing.image.lineageCount +
+								existing.image.issuedCount +
+								existing.image.outboxCount +
+								existing.image.planCount >
+							captured.limits.maxRows
+						)
 							throw issuanceRetirementRefusal("issuance retirement native census exceeds bound");
 						if (existing.encodedRowBytes > captured.limits.maxBytes)
 							throw issuanceRetirementRefusal("issuance retirement native image exceeds bound");
 					}
 					const controlPending = browserRetirementControl(transaction, captured.objectId);
 					void controlPending.catch(() => undefined);
-					const rows = existing?.rows ?? await browserRetirementRows(transaction, captured.objectId, captured.limits, seed);
+					const rows =
+						existing?.rows ?? (await browserRetirementRows(transaction, captured.objectId, captured.limits, seed));
 					const image = existing?.image ?? issuanceRetirementImage(rows, captured.objectId);
 					const control = await controlPending;
 					if (image.logicalBytes > captured.limits.maxBytes)
 						throw issuanceRetirementRefusal("issuance recovery census exceeds byte entitlement");
 					await terminal;
 					this.#assertAvailable();
-					if (existing === undefined && isNativeReadReservationTransaction(transaction) &&
-						this.#heldRecoveryImage === undefined && seed.keysMatch)
-						await this.#captureRecoveryImage(transaction, captured.objectId, rows, image, seed.encodedRowBytes, captured.limits);
+					if (
+						existing === undefined &&
+						isNativeReadReservationTransaction(transaction) &&
+						this.#heldRecoveryImage === undefined &&
+						seed.keysMatch
+					)
+						await this.#captureRecoveryImage(
+							transaction,
+							captured.objectId,
+							rows,
+							image,
+							seed.encodedRowBytes,
+							captured.limits
+						);
 					// Ordinary transactions have already emitted completion at terminal;
 					// only a held view has an additional, fresh native currency check.
 					if (isNativeReadReservationTransaction(transaction)) await transactionResult(transaction);
 					this.#assertAvailable();
-					const observation = { rows: this.#heldRecoveryImage?.rows === rows ? copyRecoveryCensusRows(rows) : rows, image, control };
+					const observation = {
+						rows: this.#heldRecoveryImage?.rows === rows ? copyRecoveryCensusRows(rows) : rows,
+						image,
+						control,
+					};
 					const basis = this.#heldRecoveryImage;
 					if (basis?.transaction === transaction && basis.objectId === captured.objectId) {
-						try { basis.enrollment.value = Object.freeze({observation: new WeakRef(observation), input: captured,
-							exactValueBytes: encodeCanonical(observation)}); }
-						catch { basis.enrollment.value = undefined; } // Optional reuse never narrows the original full read.
+						try {
+							basis.enrollment.value = Object.freeze({
+								observation: new WeakRef(observation),
+								input: captured,
+								exactValueBytes: encodeCanonical(observation),
+							});
+						} catch {
+							basis.enrollment.value = undefined;
+						} // Optional reuse never narrows the original full read.
 					}
 					return observation;
 				} catch (error) {
@@ -1221,33 +1326,50 @@ class BrowserIssuanceImplementation {
 		);
 	}
 
-	captureRecoveryCensusCurrentProbe(input: DurableIssuanceRecoveryCensusInput,
-		observation: DurableIssuanceRecoveryCensus): DurableIssuanceRecoveryCensusCurrentProbe | undefined {
+	captureRecoveryCensusCurrentProbe(
+		input: DurableIssuanceRecoveryCensusInput,
+		observation: DurableIssuanceRecoveryCensus
+	): DurableIssuanceRecoveryCensusCurrentProbe | undefined {
 		this.#assertAvailable();
-		const basis = this.#heldRecoveryImage, enrollment = basis?.enrollment.value;
-		if (basis === undefined || enrollment === undefined || enrollment.observation.deref() !== observation) return undefined;
+		const basis = this.#heldRecoveryImage,
+			enrollment = basis?.enrollment.value;
+		if (basis === undefined || enrollment === undefined || enrollment.observation.deref() !== observation)
+			return undefined;
 		try {
 			const captured = captureDurableIssuanceRecoveryCensusInput(input);
-			if (!isClosedDurableIssuanceRecord(observation, ["rows", "image", "control"]) ||
-				captured.objectId !== enrollment.input.objectId || captured.limits.maxRows !== enrollment.input.limits.maxRows ||
+			if (
+				!isClosedDurableIssuanceRecord(observation, ["rows", "image", "control"]) ||
+				captured.objectId !== enrollment.input.objectId ||
+				captured.limits.maxRows !== enrollment.input.limits.maxRows ||
 				captured.limits.maxBytes !== enrollment.input.limits.maxBytes ||
 				nativeReadReservationTransaction(this.#database) !== basis.transaction ||
-				!issuanceRetirementBytesEqual(encodeCanonical(observation), enrollment.exactValueBytes)) return undefined;
-		} catch { return undefined; } // Copied, mutated or wrong-entitlement data cannot enroll.
+				!issuanceRetirementBytesEqual(encodeCanonical(observation), enrollment.exactValueBytes)
+			)
+				return undefined;
+		} catch {
+			return undefined;
+		} // Copied, mutated or wrong-entitlement data cannot enroll.
 		basis.enrollment.value = undefined;
-		const reference = new WeakRef(basis), transactionReference = new WeakRef(basis.transaction), objectId = basis.objectId;
+		const reference = new WeakRef(basis),
+			transactionReference = new WeakRef(basis.transaction),
+			objectId = basis.objectId;
 		const implementation = this;
 		const probe: DurableIssuanceRecoveryCensusCurrentProbe = Object.freeze({
 			checkCurrent: function (this: DurableIssuanceRecoveryCensusCurrentProbe): Promise<boolean> {
 				if (this !== probe) return Promise.reject(invalid("native census probe is foreign"));
-				return implementation.#trackRetirement(implementation.#checkRecoveryCensusCurrent(reference, transactionReference, objectId));
+				return implementation.#trackRetirement(
+					implementation.#checkRecoveryCensusCurrent(reference, transactionReference, objectId)
+				);
 			},
 		});
 		return probe;
 	}
 
-	async #checkRecoveryCensusCurrent(reference: WeakRef<HeldIssuanceRecoveryImage>, transactionReference: WeakRef<IDBTransaction>,
-		objectId: string): Promise<boolean> {
+	async #checkRecoveryCensusCurrent(
+		reference: WeakRef<HeldIssuanceRecoveryImage>,
+		transactionReference: WeakRef<IDBTransaction>,
+		objectId: string
+	): Promise<boolean> {
 		this.#assertAvailable();
 		const transaction = transactionReference.deref();
 		if (transaction === undefined || nativeReadReservationTransaction(this.#database) !== transaction) return false;
@@ -1260,38 +1382,64 @@ class BrowserIssuanceImplementation {
 		this.#assertAvailable();
 		if (nativeReadReservationTransaction(this.#database) !== transaction) return false;
 		const basis = reference.deref();
-		return basis !== undefined && this.#heldRecoveryImage === basis && basis.transaction === transaction && basis.objectId === objectId;
+		return (
+			basis !== undefined &&
+			this.#heldRecoveryImage === basis &&
+			basis.transaction === transaction &&
+			basis.objectId === objectId
+		);
 	}
 
 	#recoveryImage(transaction: IDBTransaction, objectId: string): HeldIssuanceRecoveryImage | undefined {
 		this.#assertAvailable();
 		const image = this.#heldRecoveryImage;
-		return isNativeReadReservationTransaction(transaction) && image?.transaction === transaction && image.objectId === objectId ? image : undefined;
+		return isNativeReadReservationTransaction(transaction) &&
+			image?.transaction === transaction &&
+			image.objectId === objectId
+			? image
+			: undefined;
 	}
 
-	async #captureRecoveryImage(transaction: IDBTransaction, objectId: string, rows: IssuanceRetirementRows,
-		image: DurableIssuanceRecoveryCensus["image"], encodedRowBytes: number,
-		limits: Readonly<{maxRows: number; maxBytes: number}>): Promise<void> {
+	async #captureRecoveryImage(
+		transaction: IDBTransaction,
+		objectId: string,
+		rows: IssuanceRetirementRows,
+		image: DurableIssuanceRecoveryCensus["image"],
+		encodedRowBytes: number,
+		limits: Readonly<{ maxRows: number; maxBytes: number }>
+	): Promise<void> {
 		// The original image has already validated native schema, preimage,
 		// lineage/watermark, plan and every issued-to-outbox pair. Validate the
 		// reverse direction and exact addresses before these data replace reads.
-		const lineages = new Map(rows.lineages.map(row => [row.author, row]));
-		const plans = new Map(rows.plans.map(row => [row.scope.author, row]));
-		const indexRows = <T extends {readonly author: string; readonly authorSequence: number}>(values: readonly T[]) => {
+		const lineages = new Map(rows.lineages.map((row) => [row.author, row]));
+		const plans = new Map(rows.plans.map((row) => [row.scope.author, row]));
+		const indexRows = <T extends { readonly author: string; readonly authorSequence: number }>(
+			values: readonly T[]
+		) => {
 			const index = new Map<string, Map<number, T>>();
 			for (const row of values) {
 				let author = index.get(row.author);
-				if (author === undefined) index.set(row.author, author = new Map());
+				if (author === undefined) index.set(row.author, (author = new Map()));
 				if (author.has(row.authorSequence)) return undefined;
 				author.set(row.authorSequence, row);
 			}
 			return index;
 		};
-		const issued = indexRows(rows.issued), outbox = indexRows(rows.outbox);
-		if (issued === undefined || outbox === undefined || lineages.size !== rows.lineages.length || plans.size !== rows.plans.length ||
-			rows.outbox.some(row => !issued.get(row.author)?.has(row.authorSequence))) return;
-		const counted = await Promise.allSettled(["lineages", "issuedRecords", "issuanceOutbox"].map(name =>
-			requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", name)).count())));
+		const issued = indexRows(rows.issued),
+			outbox = indexRows(rows.outbox);
+		if (
+			issued === undefined ||
+			outbox === undefined ||
+			lineages.size !== rows.lineages.length ||
+			plans.size !== rows.plans.length ||
+			rows.outbox.some((row) => !issued.get(row.author)?.has(row.authorSequence))
+		)
+			return;
+		const counted = await Promise.allSettled(
+			["lineages", "issuedRecords", "issuanceOutbox"].map((name) =>
+				requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", name)).count())
+			)
+		);
 		const counts: number[] = [];
 		for (const result of counted) {
 			if (result.status === "rejected") throw result.reason;
@@ -1300,9 +1448,21 @@ class BrowserIssuanceImplementation {
 		await transactionResult(transaction);
 		this.#assertAvailable();
 		if (this.#heldRecoveryImage !== undefined) return;
-		this.#heldRecoveryImage = Object.freeze({transaction, objectId, rows, image, encodedRowBytes, limits, lineages, enrollment: {},
-			issued, outbox, plans, globalOutboxComplete: counts[0] === rows.lineages.length &&
-				counts[1] === rows.issued.length && counts[2] === rows.outbox.length});
+		this.#heldRecoveryImage = Object.freeze({
+			transaction,
+			objectId,
+			rows,
+			image,
+			encodedRowBytes,
+			limits,
+			lineages,
+			enrollment: {},
+			issued,
+			outbox,
+			plans,
+			globalOutboxComplete:
+				counts[0] === rows.lineages.length && counts[1] === rows.issued.length && counts[2] === rows.outbox.length,
+		});
 	}
 
 	#trackRetirement<T>(operation: Promise<T>): Promise<T> {
@@ -1332,7 +1492,9 @@ class BrowserIssuanceImplementation {
 					await this.#runReservedRead(async () => {
 						const transaction = this.#startTransaction("readonly");
 						const raw = await requestResult(
-							transaction.objectStore(roomStoreName(transaction.db, "issuance", "lineages")).get([captured.scope.objectId, captured.scope.author])
+							transaction
+								.objectStore(roomStoreName(transaction.db, "issuance", "lineages"))
+								.get([captured.scope.objectId, captured.scope.author])
 						);
 						const lineage =
 							raw === undefined
@@ -1356,7 +1518,8 @@ class BrowserIssuanceImplementation {
 	async readRetirementPlanBefore(input: { readonly objectId: string }): Promise<Uint8Array | null> {
 		this.#assertAvailable();
 		const objectId = captureIssuanceRetirementObject(input);
-		const transaction = this.#startTransaction("readonly"), terminal = transactionResult(transaction);
+		const transaction = this.#startTransaction("readonly"),
+			terminal = transactionResult(transaction);
 		try {
 			const bytes = await browserReadRetirementPlanBefore(transaction, objectId);
 			await terminal;
@@ -1406,7 +1569,9 @@ class BrowserIssuanceImplementation {
 				)
 					throw issuanceRetirementRefusal("issuance retirement birth stale");
 				await requestResult(
-					transaction.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls")).add({ objectId, record: encodeIssuanceRetirementControl(born) })
+					transaction
+						.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls"))
+						.add({ objectId, record: encodeIssuanceRetirementControl(born) })
 				);
 				await terminal;
 			} catch (error) {
@@ -1471,7 +1636,9 @@ class BrowserIssuanceImplementation {
 			await browserWriteRetirementPlanBefore(transaction, current, next, rows);
 			await browserWriteRetirementPlanChanges(transaction, rows, targetRows);
 			await requestResult(
-				transaction.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls")).put({ objectId, record: encodeIssuanceRetirementControl(next) })
+				transaction
+					.objectStore(roomStoreName(transaction.db, "issuance", "retirementControls"))
+					.put({ objectId, record: encodeIssuanceRetirementControl(next) })
 			);
 			await terminal;
 		} catch (error) {
@@ -1588,10 +1755,16 @@ class BrowserIssuanceImplementation {
 		try {
 			const key = [captured.scope.objectId, captured.scope.author, captured.authorSequence];
 			const rawLineage = await requestResult(
-				transaction.objectStore(roomStoreName(transaction.db, "issuance", "lineages")).get([captured.scope.objectId, captured.scope.author])
+				transaction
+					.objectStore(roomStoreName(transaction.db, "issuance", "lineages"))
+					.get([captured.scope.objectId, captured.scope.author])
 			);
-			const rawIssued = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuedRecords")).get(key));
-			const rawOutbox = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuanceOutbox")).get(key));
+			const rawIssued = await requestResult(
+				transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuedRecords")).get(key)
+			);
+			const rawOutbox = await requestResult(
+				transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuanceOutbox")).get(key)
+			);
 			let observation: TerminalReadback;
 			try {
 				observation = this.#terminalFromRaw(captured.scope, rawLineage, rawIssued, rawOutbox);
@@ -1625,15 +1798,23 @@ class BrowserIssuanceImplementation {
 				reason = this.#latchCorruption("publication closure is incomplete or malformed");
 			}
 			if (reason === undefined && (status === "pending" || status === "published")) {
-				const rawPlan = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans"))
-					.get([captured.scope.objectId, captured.scope.author]));
+				const rawPlan = await requestResult(
+					transaction
+						.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans"))
+						.get([captured.scope.objectId, captured.scope.author])
+				);
 				const plan = rawPlan === undefined ? null : copyNativeSettlementPlan(rawPlan, captured.scope);
 				if (plan === undefined) reason = this.#latchCorruption("stored settlement plan is malformed");
 				else {
 					try {
-						assertSettlementExpiryPublicationExclusive(plan, [{authorSequence: captured.authorSequence, publishState: "published"}]);
+						assertSettlementExpiryPublicationExclusive(plan, [
+							{ authorSequence: captured.authorSequence, publishState: "published" },
+						]);
 					} catch (error) {
-						reason = error instanceof Error ? error : issuanceRetirementRefusal("settlement source expiry and publication are exclusive");
+						reason =
+							error instanceof Error
+								? error
+								: issuanceRetirementRefusal("settlement source expiry and publication are exclusive");
 					}
 				}
 			}
@@ -1680,9 +1861,15 @@ class BrowserIssuanceImplementation {
 				const lineage = image.lineages.get(detached.author);
 				await transactionResult(transaction);
 				this.#assertAvailable();
-				return lineage === undefined ? {exhausted: false, next: 0} : {exhausted: lineage.exhausted, next: lineage.next};
+				return lineage === undefined
+					? { exhausted: false, next: 0 }
+					: { exhausted: lineage.exhausted, next: lineage.next };
 			}
-			const raw = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "lineages")).get([detached.objectId, detached.author]));
+			const raw = await requestResult(
+				transaction
+					.objectStore(roomStoreName(transaction.db, "issuance", "lineages"))
+					.get([detached.objectId, detached.author])
+			);
 			await transactionResult(transaction);
 			if (raw === undefined) return { exhausted: false, next: 0 };
 			const lineage = copyNativeLineage(raw, detached);
@@ -1710,7 +1897,9 @@ class BrowserIssuanceImplementation {
 				return plan === undefined ? null : cloneSettlementPlan(plan);
 			}
 			const raw = await requestResult(
-				transaction.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans")).get([detached.objectId, detached.author])
+				transaction
+					.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans"))
+					.get([detached.objectId, detached.author])
 			);
 			await transactionResult(transaction);
 			if (raw === undefined) return null;
@@ -1756,11 +1945,14 @@ class BrowserIssuanceImplementation {
 				const states: { authorSequence: number; publishState: "pending" | "published" }[] = [];
 				for (const entry of captured.plan.entries) {
 					if (entry.sourceObjectId !== undefined || !settlementEntryIsAuthenticatedExpiry(entry)) continue;
-					const raw: unknown = await requestResult(outbox.get([captured.scope.objectId, captured.scope.author, entry.sourceSequence]));
+					const raw: unknown = await requestResult(
+						outbox.get([captured.scope.objectId, captured.scope.author, entry.sourceSequence])
+					);
 					if (raw === undefined) continue;
 					const state: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "publishState") : undefined;
-					if (state !== "pending" && state !== "published") throw this.#latchCorruption("stored outbox publication state is malformed");
-					states.push({authorSequence: entry.sourceSequence, publishState: state});
+					if (state !== "pending" && state !== "published")
+						throw this.#latchCorruption("stored outbox publication state is malformed");
+					states.push({ authorSequence: entry.sourceSequence, publishState: state });
 				}
 				assertSettlementExpiryPublicationExclusive(captured.plan, states);
 				const retired = await browserRetirementControl(transaction, captured.scope.objectId);
@@ -1819,7 +2011,11 @@ class BrowserIssuanceImplementation {
 			const [rawIssued, rawOutbox, rawLineage] = await Promise.all([
 				requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuedRecords")).get(key)),
 				requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuanceOutbox")).get(key)),
-				requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "lineages")).get([detached.objectId, detached.author])),
+				requestResult(
+					transaction
+						.objectStore(roomStoreName(transaction.db, "issuance", "lineages"))
+						.get([detached.objectId, detached.author])
+				),
 			]);
 			await transactionResult(transaction);
 			const lineage =
@@ -1875,15 +2071,23 @@ class BrowserIssuanceImplementation {
 		const transaction = this.#startTransaction("readonly");
 		try {
 			const image = this.#heldRecoveryImage;
-			if (image?.transaction === transaction && isNativeReadReservationTransaction(transaction) &&
-				(image.globalOutboxComplete || (parsed.scope?.objectId === image.objectId && this.#validatedOutboxReadImages.has(transaction)))) {
+			if (
+				image?.transaction === transaction &&
+				isNativeReadReservationTransaction(transaction) &&
+				(image.globalOutboxComplete ||
+					(parsed.scope?.objectId === image.objectId && this.#validatedOutboxReadImages.has(transaction)))
+			) {
 				const records: DurableIssuanceOutboxRecord[] = [];
 				for (const row of image.rows.outbox) {
 					if (parsed.scope !== undefined && !this.#sameScope(row, parsed.scope)) continue;
-					if (parsed.afterKey !== null && compareDurableIssuanceCompoundKeys(this.#issuedKey(row), parsed.afterKey) <= 0) continue;
+					if (
+						parsed.afterKey !== null &&
+						compareDurableIssuanceCompoundKeys(this.#issuedKey(row), parsed.afterKey) <= 0
+					)
+						continue;
 					const issued = image.issued.get(row.author)?.get(row.authorSequence);
 					if (issued === undefined) throw this.#latchCorruption("outbox has no matching issued record");
-					records.push({commit: commitFromIssued(issued), publishState: row.publishState});
+					records.push({ commit: commitFromIssued(issued), publishState: row.publishState });
 					if (records.length === parsed.limit) break;
 				}
 				await transactionResult(transaction);
@@ -2052,7 +2256,9 @@ class BrowserIssuanceImplementation {
 		} else if (parsed.afterKey !== null) {
 			range = IDBKeyRange.lowerBound([...parsed.afterKey], true);
 		}
-		const rawRows = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuanceOutbox")).getAll(range, parsed.limit));
+		const rawRows = await requestResult(
+			transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuanceOutbox")).getAll(range, parsed.limit)
+		);
 		const result: DurableIssuanceOutboxRecord[] = [];
 		for (const raw of rawRows) {
 			const row = copyNativeOutbox(raw);
@@ -2104,7 +2310,9 @@ class BrowserIssuanceImplementation {
 		let turn: ReturnType<typeof issuanceWriteTurn> | undefined;
 		try {
 			let rows = await browserRetirementRows(marker, scope.objectId);
-			const raw = await requestResult(marker.objectStore(roomStoreName(marker.db, "issuance", "lineages")).get([scope.objectId, scope.author]));
+			const raw = await requestResult(
+				marker.objectStore(roomStoreName(marker.db, "issuance", "lineages")).get([scope.objectId, scope.author])
+			);
 			const lineage =
 				raw === undefined
 					? { next: 0, exhausted: false, prunedThroughAuthorSequence: null }
@@ -2129,8 +2337,7 @@ class BrowserIssuanceImplementation {
 				)
 					throw issuanceRetirementRefusal("native issuance quote currency changed");
 			}
-			if (control === null)
-				control = issuanceRetirementControlBirth(scope.objectId);
+			if (control === null) control = issuanceRetirementControlBirth(scope.objectId);
 			const plan =
 				capturedContext?.planEffect === undefined ? undefined : rows.plans.find((p) => this.#sameScope(p.scope, scope));
 			if (capturedContext?.planEffect !== undefined && plan === undefined)
@@ -2191,7 +2398,9 @@ class BrowserIssuanceImplementation {
 					? undefined
 					: {
 							imageDigest: pendingImage.imageDigest,
-							controlBytes: encodeIssuanceRetirementControl(writes ? advanceIssuanceRetirementControl(control) : control),
+							controlBytes: encodeIssuanceRetirementControl(
+								writes ? advanceIssuanceRetirementControl(control) : control
+							),
 						};
 			// Queue the job writer BEFORE the entered intent can join: no writer interposes between the
 			// durable intent and this attempt's job.
@@ -2207,10 +2416,18 @@ class BrowserIssuanceImplementation {
 			const observationJoined = observedTerminal;
 			const key = [scope.objectId, scope.author, pending.authorSequence];
 			readback = Promise.all([
-				requestResult(observation.objectStore(roomStoreName(observation.db, "issuance", "lineages")).get([scope.objectId, scope.author])),
+				requestResult(
+					observation
+						.objectStore(roomStoreName(observation.db, "issuance", "lineages"))
+						.get([scope.objectId, scope.author])
+				),
 				requestResult(observation.objectStore(roomStoreName(observation.db, "issuance", "issuedRecords")).get(key)),
 				requestResult(observation.objectStore(roomStoreName(observation.db, "issuance", "issuanceOutbox")).get(key)),
-				requestResult(observation.objectStore(roomStoreName(observation.db, "issuance", "settlementPlans")).get([scope.objectId, scope.author])),
+				requestResult(
+					observation
+						.objectStore(roomStoreName(observation.db, "issuance", "settlementPlans"))
+						.get([scope.objectId, scope.author])
+				),
 			]).then(
 				async (values) => {
 					await observationJoined;
@@ -2300,7 +2517,9 @@ class BrowserIssuanceImplementation {
 			await owned.turn.run(async () => {
 				this.#assertAvailable();
 				const raw = await requestResult(
-					owned.transaction.objectStore(roomStoreName(owned.transaction.db, "issuance", "lineages")).get([detached.objectId, detached.author])
+					owned.transaction
+						.objectStore(roomStoreName(owned.transaction.db, "issuance", "lineages"))
+						.get([detached.objectId, detached.author])
 				);
 				const current = copyNativeLineage(raw, detached);
 				const control = await browserRetirementControl(owned.transaction, detached.objectId);
@@ -2417,10 +2636,12 @@ class BrowserIssuanceImplementation {
 					const actualControlBytes = control === null ? null : encodeIssuanceRetirementControl(control);
 					const expectedControlBytes = capturedContext.expectedIssuanceControlBytes ?? null;
 					if (
-						issuanceRetirementImage(rows, detached.objectId).imageDigest !== capturedContext.expectedIssuanceImageDigest ||
+						issuanceRetirementImage(rows, detached.objectId).imageDigest !==
+							capturedContext.expectedIssuanceImageDigest ||
 						(actualControlBytes === null
 							? expectedControlBytes !== null
-							: expectedControlBytes === null || !issuanceRetirementBytesEqual(actualControlBytes, expectedControlBytes))
+							: expectedControlBytes === null ||
+								!issuanceRetirementBytesEqual(actualControlBytes, expectedControlBytes))
 					) {
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
 					}
@@ -2506,7 +2727,9 @@ class BrowserIssuanceImplementation {
 			const newIssuedThrough = targetSequence + 1;
 			const remaining = Math.max(0, current.next - newIssuedThrough);
 			const remainingBytes =
-				remaining > 0 ? sequenceBlockCapacityChargeBytes(remaining, current.sequenceBlock.reservedMaxRowBytes, true) : 0;
+				remaining > 0
+					? sequenceBlockCapacityChargeBytes(remaining, current.sequenceBlock.reservedMaxRowBytes, true)
+					: 0;
 			const nextRecord = {
 				...detached,
 				exhausted: false,
@@ -2574,7 +2797,9 @@ class BrowserIssuanceImplementation {
 		const first = durableIssueBatchFirstSequence(prior, count);
 		if (((await this.readSettlementPlan(scope))?.revision ?? null) !== expectedPlanRevision)
 			throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
-		let job: { transaction: IDBTransaction; terminal: Promise<void>; turn: ReturnType<typeof issuanceWriteTurn> } | undefined;
+		let job:
+			| { transaction: IDBTransaction; terminal: Promise<void>; turn: ReturnType<typeof issuanceWriteTurn> }
+			| undefined;
 		let marker: DurableIssuancePendingUnsignedIntent | undefined;
 		let markerJoined = false;
 		let inheritedEntered = false;
@@ -2597,7 +2822,8 @@ class BrowserIssuanceImplementation {
 				intents.length !== count
 			)
 				throw invalid("native batch sign input changed");
-			if (this.#readReservations.view()) throw issuanceRetirementRefusal("join issuance native read view before signing");
+			if (this.#readReservations.view())
+				throw issuanceRetirementRefusal("join issuance native read view before signing");
 			const capturedContext =
 				context === undefined
 					? undefined
@@ -2610,15 +2836,27 @@ class BrowserIssuanceImplementation {
 								: { expectedIssuanceControlBytes: context.expectedIssuanceControlBytes }),
 						});
 			const captured = intents.map((intent, index) => {
-				if (!isClosedDurableIssuanceRecord(intent, ["exactCanonicalUnsignedVertexBytes",
-					...(Object.hasOwn(intent ?? {}, "planEffect") ? ["planEffect"] : [])]))
+				if (
+					!isClosedDurableIssuanceRecord(intent, [
+						"exactCanonicalUnsignedVertexBytes",
+						...(Object.hasOwn(intent ?? {}, "planEffect") ? ["planEffect"] : []),
+					])
+				)
 					throw invalid("native batch intent is malformed");
-				const bytes = captureIssuanceNativeSignInput({ scope, exactCanonicalUnsignedVertexBytes: intent.exactCanonicalUnsignedVertexBytes });
+				const bytes = captureIssuanceNativeSignInput({
+					scope,
+					exactCanonicalUnsignedVertexBytes: intent.exactCanonicalUnsignedVertexBytes,
+				});
 				if (bytes.sequence !== first + index) throw invalid("native batch intent sequence changed");
 				const planEffect = intent.planEffect === undefined ? undefined : copySettlementPlanEffect(intent.planEffect);
-				if (intent.planEffect !== undefined && planEffect === undefined) throw invalid("native batch intent effect is malformed");
-				return { authorSequence: bytes.sequence, canonicalPreimageBytes: bytes.bytes, digest: bytes.digest,
-					...(planEffect === undefined ? {} : { planEffect }) };
+				if (intent.planEffect !== undefined && planEffect === undefined)
+					throw invalid("native batch intent effect is malformed");
+				return {
+					authorSequence: bytes.sequence,
+					canonicalPreimageBytes: bytes.bytes,
+					digest: bytes.digest,
+					...(planEffect === undefined ? {} : { planEffect }),
+				};
 			});
 			assertDurableIssueBatchEffects(captured.map((intent) => intent.planEffect));
 			const markerTransaction = this.#startTransaction("readwrite"),
@@ -2628,11 +2866,14 @@ class BrowserIssuanceImplementation {
 				const lineages = markerTransaction.objectStore(roomStoreName(markerTransaction.db, "issuance", "lineages"));
 				const raw = await requestResult(lineages.get([scope.objectId, scope.author]));
 				const lineage =
-					raw === undefined ? { next: 0, exhausted: false, prunedThroughAuthorSequence: null } : copyNativeLineage(raw, scope);
+					raw === undefined
+						? { next: 0, exhausted: false, prunedThroughAuthorSequence: null }
+						: copyNativeLineage(raw, scope);
 				if (!lineage) throw this.#latchCorruption("stored lineage is malformed");
 				const existing = "pendingUnsigned" in lineage ? lineage.pendingUnsigned : undefined;
 				inheritedEntered = existing?.phase === "entered";
-				if (!durableIssuanceLineagesEqual(lineage, prior)) throw issuanceRetirementRefusal("native batch lineage changed");
+				if (!durableIssuanceLineagesEqual(lineage, prior))
+					throw issuanceRetirementRefusal("native batch lineage changed");
 				let rows = await browserRetirementRows(markerTransaction, scope.objectId);
 				const priorControl = await browserRetirementControl(markerTransaction, scope.objectId);
 				if (capturedContext?.expectedIssuanceImageDigest !== undefined) {
@@ -2650,7 +2891,8 @@ class BrowserIssuanceImplementation {
 				if ((plan?.revision ?? null) !== expectedPlanRevision)
 					throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
 				const withEffects = captured[0]!.planEffect !== undefined;
-				if (withEffects && plan === null) throw issuanceRetirementRefusal("native batch settlement plan is unavailable");
+				if (withEffects && plan === null)
+					throw issuanceRetirementRefusal("native batch settlement plan is unavailable");
 				const control = priorControl ?? issuanceRetirementControlBirth(scope.objectId);
 				const [head, ...following] = captured;
 				const requested = captureIssuancePendingUnsignedIntent(
@@ -2672,14 +2914,22 @@ class BrowserIssuanceImplementation {
 				if (raw === undefined) rows = { ...rows, lineages: [...rows.lineages, { ...scope, ...lineage }] };
 				const markedRows = {
 					...rows,
-					lineages: rows.lineages.map((row) => (this.#sameScope(row, scope) ? { ...row, pendingUnsigned: requested } : row)),
+					lineages: rows.lineages.map((row) =>
+						this.#sameScope(row, scope) ? { ...row, pendingUnsigned: requested } : row
+					),
 				};
 				// The whole batch is charged once, before its marker: the marker postimage itself and every
 				// eventual pair plus the plan after every effect. A refusal writes nothing and signs nothing.
 				issuanceRetirementImageBound(markedRows, scope.objectId);
 				issuanceUnsignedBatchPostimageCharge(markedRows, scope, requested);
 				for (const intent of captured)
-					await browserRetirementRow(markerTransaction, scope, intent.authorSequence, intent.canonicalPreimageBytes, intent.digest);
+					await browserRetirementRow(
+						markerTransaction,
+						scope,
+						intent.authorSequence,
+						intent.canonicalPreimageBytes,
+						intent.digest
+					);
 				this.#assertAvailable();
 				if (existing === undefined || existing.phase !== "entered") {
 					if (priorControl === null)
@@ -2716,7 +2966,9 @@ class BrowserIssuanceImplementation {
 			await owned.turn.run(async () => {
 				this.#assertAvailable();
 				const raw = await requestResult(
-					owned.transaction.objectStore(roomStoreName(owned.transaction.db, "issuance", "lineages")).get([scope.objectId, scope.author])
+					owned.transaction
+						.objectStore(roomStoreName(owned.transaction.db, "issuance", "lineages"))
+						.get([scope.objectId, scope.author])
 				);
 				const current = copyNativeLineage(raw, scope);
 				const control = await browserRetirementControl(owned.transaction, scope.objectId);
@@ -2750,7 +3002,9 @@ class BrowserIssuanceImplementation {
 		});
 		void this.#trackRetirement(joined);
 		try {
-			const built = await buildAndSign(first, (intents, sign, context, proceed) => admit(intents, sign, context, proceed));
+			const built = await buildAndSign(first, (intents, sign, context, proceed) =>
+				admit(intents, sign, context, proceed)
+			);
 			// A stopped batch commits exactly the prefix it signed, matching the marker's first intents.
 			const signed = signing === undefined ? undefined : await signing;
 			const committed = signed === undefined ? count : signed.length;
@@ -2815,16 +3069,17 @@ class BrowserIssuanceImplementation {
 			const plans = transaction.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans"));
 			const rawPrior = await requestResult(lineages.get([scope.objectId, scope.author]));
 			const current =
-				rawPrior === undefined ? { exhausted: false, next: 0, prunedThroughAuthorSequence: null } : copyNativeLineage(rawPrior, scope);
+				rawPrior === undefined
+					? { exhausted: false, next: 0, prunedThroughAuthorSequence: null }
+					: copyNativeLineage(rawPrior, scope);
 			if (current === undefined) refuse(this.#latchCorruption("stored lineage is malformed"));
 			if (!durableIssuanceLineagesEqual(current!, prior) || current!.next !== first)
 				refuse(createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "author sequence changed while signing"));
-			if (this.#closed) refuse(createDurableIssuanceFailure("ISSUANCE_STORE_CLOSED", "durable issuance store is closed"));
+			if (this.#closed)
+				refuse(createDurableIssuanceFailure("ISSUANCE_STORE_CLOSED", "durable issuance store is closed"));
 			const pending = current !== undefined && "pendingUnsigned" in current ? current.pendingUnsigned : undefined;
 			if (
-				marker === undefined
-					? pending !== undefined
-					: pending === undefined || !canonicalValuesEqual(pending, marker)
+				marker === undefined ? pending !== undefined : pending === undefined || !canonicalValuesEqual(pending, marker)
 			)
 				refuse(issuanceRetirementRefusal("issued batch does not own the exact unsigned intents"));
 			for (const candidate of candidates)
@@ -2873,7 +3128,11 @@ class BrowserIssuanceImplementation {
 				try {
 					const retired = await browserRetirementControl(transaction, scope.objectId);
 					if (retired)
-						assertIssuanceRetirementPlanAllowed(retired, expectedPlan, await browserRetirementRows(transaction, scope.objectId));
+						assertIssuanceRetirementPlanAllowed(
+							retired,
+							expectedPlan,
+							await browserRetirementRows(transaction, scope.objectId)
+						);
 				} catch (error) {
 					refuse(error instanceof Error ? error : issuanceRetirementRefusal("settlement plan effect refused"));
 				}
@@ -2916,7 +3175,8 @@ class BrowserIssuanceImplementation {
 			throw new DurableIssuanceUnknownOutcomeError(scope, { cause: failure ?? error });
 		}
 		if (present === 0) {
-			if (failure !== undefined && marker === undefined) throw mapSubstrateError(failure, "issuance batch write failed");
+			if (failure !== undefined && marker === undefined)
+				throw mapSubstrateError(failure, "issuance batch write failed");
 			throw new DurableIssuanceUnknownOutcomeError(scope, { cause: failure });
 		}
 		if (present !== candidates.length) throw this.#latchCorruption("batch committed partially");
@@ -2936,7 +3196,11 @@ class BrowserIssuanceImplementation {
 			return this.#runReservedRead(() => this.inspectPruningState(detached));
 		const transaction = this.#startTransaction("readonly");
 		try {
-			const raw = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "lineages")).get([detached.objectId, detached.author]));
+			const raw = await requestResult(
+				transaction
+					.objectStore(roomStoreName(transaction.db, "issuance", "lineages"))
+					.get([detached.objectId, detached.author])
+			);
 			await transactionResult(transaction);
 			const lineage =
 				raw === undefined
@@ -3392,12 +3656,20 @@ class BrowserIssuanceImplementation {
 		const transaction = this.#startTransaction("readonly");
 		const key = [scope.objectId, scope.author, authorSequence];
 		const [rawLineage, rawIssued, rawOutbox, rawPlan] = await Promise.all([
-			requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "lineages")).get([scope.objectId, scope.author])),
+			requestResult(
+				transaction
+					.objectStore(roomStoreName(transaction.db, "issuance", "lineages"))
+					.get([scope.objectId, scope.author])
+			),
 			requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuedRecords")).get(key)),
 			requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "issuanceOutbox")).get(key)),
 			candidate?.planEffect === undefined
 				? Promise.resolve(undefined)
-				: requestResult(transaction.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans")).get([scope.objectId, scope.author])),
+				: requestResult(
+						transaction
+							.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans"))
+							.get([scope.objectId, scope.author])
+					),
 		]);
 		await transactionResult(transaction);
 		const observation = this.#terminalFromRaw(scope, rawLineage, rawIssued, rawOutbox);
@@ -3745,7 +4017,10 @@ class BrowserIssuanceImplementation {
 		const captured = captureReserveBlockInput(input);
 		const key = sequenceBlockScopeKey(captured.scope);
 		const existingActive = this.#activeBlocks.get(key);
-		if (existingActive !== undefined && (existingActive.cursor < existingActive.to || existingActive.unsaved.length > 0)) {
+		if (
+			existingActive !== undefined &&
+			(existingActive.cursor < existingActive.to || existingActive.unsaved.length > 0)
+		) {
 			throw createDurableIssuanceFailure(
 				"ISSUANCE_RETRY_REQUIRED",
 				"active sequence block still has unconsumed or unflushed rows"
@@ -4051,15 +4326,16 @@ class BrowserIssuanceImplementation {
 			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
 			const currentSb = current.sequenceBlock;
 			if (currentSb === undefined || currentSb.issuedThrough !== from || current.next !== to) {
-				throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "sequence block state changed while signing gap record");
+				throw createDurableIssuanceFailure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"sequence block state changed while signing gap record"
+				);
 			}
 			if (current.exhausted || gapSequence + 1 + nextBlockSize > Number.MAX_SAFE_INTEGER) {
 				throw createDurableIssuanceFailure("ISSUANCE_EXHAUSTED", "author sequence lineage cannot advance past gap");
 			}
-			const nextPrecharge =
-				nextBlockSize > 0 ? sequenceBlockCapacityChargeBytes(nextBlockSize, maxRowBytes, true) : 0;
-			const abandonedSlackBytes =
-				(to - from) * (currentSb.reservedMaxRowBytes + SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES);
+			const nextPrecharge = nextBlockSize > 0 ? sequenceBlockCapacityChargeBytes(nextBlockSize, maxRowBytes, true) : 0;
+			const abandonedSlackBytes = (to - from) * (currentSb.reservedMaxRowBytes + SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES);
 			const abandonedSlackRows = (to - from) * 2;
 			const usage = await this.#computeSequenceBlockObjectUsage(transaction, detached.objectId, detached);
 			if (
@@ -4208,7 +4484,10 @@ class BrowserIssuanceImplementation {
 				throw createDurableIssuanceRecordPrunedError(detached, input.authorSequence);
 			}
 			const sb = current.sequenceBlock;
-			const covering = sb === undefined ? undefined : (findCoveringGapRange(sb.gaps, input.authorSequence) as StoredBrowserSequenceBlockGap | undefined);
+			const covering =
+				sb === undefined
+					? undefined
+					: (findCoveringGapRange(sb.gaps, input.authorSequence) as StoredBrowserSequenceBlockGap | undefined);
 			const active = this.#activeBlocks.get(sequenceBlockScopeKey(detached));
 			const inOwedRange =
 				active === undefined &&
@@ -4549,19 +4828,26 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 				// Rule H: the selection's floor (present exactly when it selected under control-2).
 				const floorEpoch = chosen.floorEpoch;
 				const preparation = (labels: Readonly<{ decisionDigest: string; sourceProofDigest: string }>) =>
-					issuanceRetirementPreparationWithPlanRewrite(control, captureIssuanceRetirementPreparation({
-						decisionDigest: labels.decisionDigest,
-						sourceProofDigest: labels.sourceProofDigest,
-						throughEpoch: through,
-						...(floorEpoch === undefined ? {} : { floorEpoch }),
-						protectedRecords,
-					}), rows);
+					issuanceRetirementPreparationWithPlanRewrite(
+						control,
+						captureIssuanceRetirementPreparation({
+							decisionDigest: labels.decisionDigest,
+							sourceProofDigest: labels.sourceProofDigest,
+							throughEpoch: through,
+							...(floorEpoch === undefined ? {} : { floorEpoch }),
+							protectedRecords,
+						}),
+						rows
+					);
 				const current = control;
 				const probe = preparation({ decisionDigest: "0".repeat(64), sourceProofDigest: "0".repeat(64) });
 				// The original preparation row law, label-independent, before anything is written.
 				try {
-					if (current.completed !== null && (probe.throughEpoch < current.completed.throughEpoch ||
-						issuanceRetirementFloor(probe) < issuanceRetirementFloor(current.completed)))
+					if (
+						current.completed !== null &&
+						(probe.throughEpoch < current.completed.throughEpoch ||
+							issuanceRetirementFloor(probe) < issuanceRetirementFloor(current.completed))
+					)
 						return retentionStale("issuance:advance");
 					assertIssuanceRetirementPreparationRows(current, probe, rows);
 				} catch (cause) {
@@ -4570,15 +4856,24 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 				}
 				const targetRows = issuanceRetirementCommitRows(current, probe, rows);
 				book.charge("issuance", canonicalWidth(probe));
-				const rewrites = Object.freeze(rows.plans.flatMap((before, index) => {
-					const after = targetRows.plans[index]!;
-					if (after === before) return [];
-					const key = [objectId, after.scope.author], value = nativeSettlementPlan(after);
-					chargeRetentionRow(book, "issuance", "settlementPlans", key, value);
-					return [Object.freeze({store: "settlementPlans", key,
-						before: retentionValueDigest("settlementPlans", key, nativeSettlementPlan(before)),
-						after: retentionValueDigest("settlementPlans", key, value), value})];
-				}));
+				const rewrites = Object.freeze(
+					rows.plans.flatMap((before, index) => {
+						const after = targetRows.plans[index]!;
+						if (after === before) return [];
+						const key = [objectId, after.scope.author],
+							value = nativeSettlementPlan(after);
+						chargeRetentionRow(book, "issuance", "settlementPlans", key, value);
+						return [
+							Object.freeze({
+								store: "settlementPlans",
+								key,
+								before: retentionValueDigest("settlementPlans", key, nativeSettlementPlan(before)),
+								after: retentionValueDigest("settlementPlans", key, value),
+								value,
+							}),
+						];
+					})
+				);
 				const { revision: _revision, ...state } = current;
 				let planBefore: Uint8Array | null | undefined;
 				const section: RoomRetentionSectionDraft = Object.freeze({
@@ -4592,10 +4887,16 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 					compose: async (labels: RoomRetentionLabels) => {
 						let committed: DurableIssuanceRetirementControl;
 						try {
-							const prepared = await createIssuanceRetirementControlRead(current, image, async (next) => next).prepareFence(
-								preparation(labels)
-							);
-							committed = await createIssuanceRetirementControlRead(prepared, image, async (next) => next).commitPrepared();
+							const prepared = await createIssuanceRetirementControlRead(
+								current,
+								image,
+								async (next) => next
+							).prepareFence(preparation(labels));
+							committed = await createIssuanceRetirementControlRead(
+								prepared,
+								image,
+								async (next) => next
+							).commitPrepared();
 							planBefore = issuanceRetirementTransitionPlanBefore(prepared, committed, rows);
 						} catch {
 							return retentionStale("issuance:transition");
@@ -4612,14 +4913,18 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 						session.run(async (writer) => {
 							for (const row of rewrites) {
 								writeBook.write({ kind: "rewrite", owner: "issuance", store: "settlementPlans" });
-								await requestResult(writer.objectStore(roomStoreName(writer.db, "issuance", "settlementPlans")).put(row.value));
+								await requestResult(
+									writer.objectStore(roomStoreName(writer.db, "issuance", "settlementPlans")).put(row.value)
+								);
 							}
 							writeBook.write({ kind: "control", owner: "issuance" });
 							const controls = writer.objectStore(roomStoreName(writer.db, "issuance", "retirementControls"));
 							// Rule A: the committed preparation's BEFORE images (or none) in the same transaction.
 							if (planBefore === null) await requestResult(controls.delete(browserRetirementPlanBeforeKey(objectId)));
 							else if (planBefore !== undefined)
-								await requestResult(controls.put({ objectId: browserRetirementPlanBeforeKey(objectId), record: planBefore }));
+								await requestResult(
+									controls.put({ objectId: browserRetirementPlanBeforeKey(objectId), record: planBefore })
+								);
 							// A birth never overwrites: a row created since the re-plan fails the transaction.
 							await requestResult(birth ? controls.add(target.value) : controls.put(target.value));
 						}),
@@ -4630,7 +4935,8 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 }
 
 function captureRoomOptions(value: unknown): string {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalid("options must be a plain record");
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		throw invalid("options must be a plain record");
 	const keys = Reflect.ownKeys(value);
 	const descriptor = Object.getOwnPropertyDescriptor(value, "databaseName");
 	if (
@@ -4678,12 +4984,18 @@ async function createIssuanceStoreOver(
 		});
 		const store = Object.freeze(rawStore);
 		implementationByStore.set(store, implementation);
-		const readBoundedRecoveryCensus: DurableIssuanceRecoveryCensusReader = input => implementation.readBoundedRecoveryCensus(input);
-		Object.defineProperty(readBoundedRecoveryCensus, "captureCurrentProbe", {value: function (this: DurableIssuanceRecoveryCensusReader,
-			input: DurableIssuanceRecoveryCensusInput, observation: DurableIssuanceRecoveryCensus): DurableIssuanceRecoveryCensusCurrentProbe | undefined {
-			if (this !== readBoundedRecoveryCensus) return undefined;
-			return implementation.captureRecoveryCensusCurrentProbe(input, observation);
-		}});
+		const readBoundedRecoveryCensus: DurableIssuanceRecoveryCensusReader = (input) =>
+			implementation.readBoundedRecoveryCensus(input);
+		Object.defineProperty(readBoundedRecoveryCensus, "captureCurrentProbe", {
+			value: function (
+				this: DurableIssuanceRecoveryCensusReader,
+				input: DurableIssuanceRecoveryCensusInput,
+				observation: DurableIssuanceRecoveryCensus
+			): DurableIssuanceRecoveryCensusCurrentProbe | undefined {
+				if (this !== readBoundedRecoveryCensus) return undefined;
+				return implementation.captureRecoveryCensusCurrentProbe(input, observation);
+			},
+		});
 		Object.freeze(readBoundedRecoveryCensus);
 		const maintenance = Object.freeze({
 			readBoundedRecoveryCensus,
@@ -4691,7 +5003,8 @@ async function createIssuanceStoreOver(
 				implementation.withNativeSignAdmission(input, sign),
 			acquireRetirementControl: (input: { readonly objectId: string }) =>
 				implementation.acquireRetirementControl(input),
-			readRetirementPlanBefore: (input: { readonly objectId: string }) => implementation.readRetirementPlanBefore(input),
+			readRetirementPlanBefore: (input: { readonly objectId: string }) =>
+				implementation.readRetirementPlanBefore(input),
 			inspectPruningState: (scope: DurableIssueScope) => implementation.inspectPruningState(scope),
 			pruneAuthenticatedSettledPrefix: (input: unknown) => implementation.pruneAuthenticatedSettledPrefix(input),
 			prunePublishedPrefix: (input: unknown) => implementation.prunePublishedPrefix(input),

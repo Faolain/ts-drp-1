@@ -19,12 +19,7 @@ import { type Profiler, Session } from "node:inspector";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 
-import {
-	type AppKind,
-	closeLongRooms,
-	type RoleEndpoint,
-	runLongRoom,
-} from "./fixtures/track-m-apps/app-long-room.js";
+import { type AppKind, closeLongRooms, type RoleEndpoint, runLongRoom } from "./fixtures/track-m-apps/app-long-room.js";
 
 afterEach(async () => {
 	expect(await closeLongRooms()).toEqual([]);
@@ -198,10 +193,38 @@ it(`live step cost by position after the epoch boundary (${APP}, ${ROLLOVER} rol
 		out[key] = {
 			n: group.length,
 			rows: Math.round((100 * group.reduce((sum, s) => sum + s.rows, 0)) / group.length) / 100,
-			wallP50: Math.round(100 * quantile(group.map((s) => s.wallMs), 0.5)) / 100,
-			wallP95: Math.round(100 * quantile(group.map((s) => s.wallMs), 0.95)) / 100,
-			cpuP50: Math.round(100 * quantile(group.map((s) => s.cpuMs), 0.5)) / 100,
-			cpuP95: Math.round(100 * quantile(group.map((s) => s.cpuMs), 0.95)) / 100,
+			wallP50:
+				Math.round(
+					100 *
+						quantile(
+							group.map((s) => s.wallMs),
+							0.5
+						)
+				) / 100,
+			wallP95:
+				Math.round(
+					100 *
+						quantile(
+							group.map((s) => s.wallMs),
+							0.95
+						)
+				) / 100,
+			cpuP50:
+				Math.round(
+					100 *
+						quantile(
+							group.map((s) => s.cpuMs),
+							0.5
+						)
+				) / 100,
+			cpuP95:
+				Math.round(
+					100 *
+						quantile(
+							group.map((s) => s.cpuMs),
+							0.95
+						)
+				) / 100,
 		};
 	console.info(
 		`LIVE_STEPS ${JSON.stringify({

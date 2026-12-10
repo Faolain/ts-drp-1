@@ -62,7 +62,9 @@ function carrier(
  * @param blueprintDigest - The digest the certified cut and its anchor carry.
  * @returns The open result.
  */
-function openWithDigest(blueprintDigest: string): ReturnType<CreatorCloseCandidateModules["creator"]["openCreatorSuccessorTrust"]> {
+function openWithDigest(
+	blueprintDigest: string
+): ReturnType<CreatorCloseCandidateModules["creator"]["openCreatorSuccessorTrust"]> {
 	const opened = modules.seal.openSealAuthority({
 		signerPublicKey: hexBytes(CREATOR_PUBLIC_KEY_HEX),
 		trust: fixture.currentTrust,

@@ -199,12 +199,10 @@ describe("Phase 2l-c genuine Node issuance process death", () => {
 				expect.soft(message.changes, `${tuple.id}/${message.edge}`).toBe(1);
 				expect.soft(message.parameters?.length, `${tuple.id}/${message.edge}/parameters`).toBeGreaterThan(0);
 				if (tuple.scenario === "existing-lineage" && message.edge === "lineage-write") {
-					expect
-						.soft(message.sql?.trim().replace(/\s+/gu, " "), `${tuple.id}/exact-prior-sql`)
-						.toMatch(
-							// The CAS also clears the unsigned intent it consumes (ea4eb158).
-							/^UPDATE lineages SET next\s*=\s*\?,\s*exhausted\s*=\s*\?,\s*pending_unsigned\s*=\s*NULL WHERE object_id\s*=\s*\? AND author\s*=\s*\? AND next\s*=\s*\? AND exhausted\s*=\s*\?$/iu
-						);
+					expect.soft(message.sql?.trim().replace(/\s+/gu, " "), `${tuple.id}/exact-prior-sql`).toMatch(
+						// The CAS also clears the unsigned intent it consumes (ea4eb158).
+						/^UPDATE lineages SET next\s*=\s*\?,\s*exhausted\s*=\s*\?,\s*pending_unsigned\s*=\s*NULL WHERE object_id\s*=\s*\? AND author\s*=\s*\? AND next\s*=\s*\? AND exhausted\s*=\s*\?$/iu
+					);
 					expect
 						.soft(message.parameters, `${tuple.id}/exact-prior-parameters`)
 						.toEqual([2, 0, "room:alpha", "alice", 1, 0]);

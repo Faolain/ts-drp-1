@@ -63,19 +63,29 @@ const ENTRIES = Object.freeze([
 	entry(4, { disposition: "transform", replacementProgress: PROGRESS, replacementSequence: 8 }),
 ]);
 const gained = (sequences: readonly number[], digest: Uint8Array) =>
-	ENTRIES.map(value => sequences.includes(value.sourceSequence) ? { ...value, sourceContextDigest: digest } : value);
-const plan = (revision: number, input: Readonly<{
-	entries?: readonly unknown[];
-	contexts?: readonly Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }>[];
-	memberFrontier?: Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }>;
-}> = {}) =>
+	ENTRIES.map((value) =>
+		sequences.includes(value.sourceSequence) ? { ...value, sourceContextDigest: digest } : value
+	);
+const plan = (
+	revision: number,
+	input: Readonly<{
+		entries?: readonly unknown[];
+		contexts?: readonly Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }>[];
+		memberFrontier?: Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }>;
+	}> = {}
+) =>
 	Object.freeze({
 		entries: Object.freeze([...(input.entries ?? ENTRIES)]),
 		fenceSequence: 4,
-		...(input.contexts === undefined || input.contexts.length === 0 ? {} : {
-			sourceContexts: Object.freeze([...input.contexts].sort((a, b) =>
-				Buffer.from(a.digest).toString("hex").localeCompare(Buffer.from(b.digest).toString("hex")))),
-		}),
+		...(input.contexts === undefined || input.contexts.length === 0
+			? {}
+			: {
+					sourceContexts: Object.freeze(
+						[...input.contexts].sort((a, b) =>
+							Buffer.from(a.digest).toString("hex").localeCompare(Buffer.from(b.digest).toString("hex"))
+						)
+					),
+				}),
 		...(input.memberFrontier === undefined ? {} : { memberFrontier: input.memberFrontier }),
 		revision,
 		scope: SCOPE,
@@ -90,7 +100,11 @@ const snapshot = (value: unknown): unknown => {
 	if (Array.isArray(value)) return value.map(snapshot);
 	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, snapshot(item)]));
 };
-const failure = async (promise: Promise<unknown>) => promise.then(() => undefined, (error: unknown) => error);
+const failure = async (promise: Promise<unknown>) =>
+	promise.then(
+		() => undefined,
+		(error: unknown) => error
+	);
 const code = (error: unknown) => (error !== null && typeof error === "object" ? Reflect.get(error, "code") : undefined);
 
 interface Store {
@@ -103,7 +117,9 @@ let browserId = 0;
 async function openStore(kind: "browser" | "memory" | "node", directory?: string): Promise<Store> {
 	if (kind === "memory") return createEphemeralDurableIssuanceStore() as unknown as Store;
 	if (kind === "browser")
-		return (await createBrowserDurableIssuanceStore({ primaryDatabaseName: `member-frontier-${browserId++}` })) as unknown as Store;
+		return (await createBrowserDurableIssuanceStore({
+			primaryDatabaseName: `member-frontier-${browserId++}`,
+		})) as unknown as Store;
 	const selected = directory ?? (await mkdtemp(join(tmpdir(), "member-frontier-store-")));
 	if (directory === undefined) directories.push(selected);
 	return createNodeDurableIssuanceStore({ primaryFilename: join(selected, "primary.sqlite") }) as unknown as Store;
@@ -115,7 +131,8 @@ afterEach(async () => {
 describe("settlement member frontier and completed-entry custody contract", () => {
 	it("copies a member frontier exactly and refuses malformed ones", () => {
 		expect(snapshot(copySettlementPlan(plan(0, { memberFrontier: FRONTIER }), SCOPE))).toEqual(
-			snapshot(plan(0, { memberFrontier: FRONTIER })));
+			snapshot(plan(0, { memberFrontier: FRONTIER }))
+		);
 		const oversize = context(1, SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES + 1);
 		for (const bad of [
 			{ digest: new Uint8Array(32), exactCanonicalContextBytes: FRONTIER.exactCanonicalContextBytes },
@@ -132,12 +149,19 @@ describe("settlement member frontier and completed-entry custody contract", () =
 		it(`${kind}: the frontier and a completed entry's context are written once, never changed or cleared`, async () => {
 			const store = await openStore(kind);
 			const refused = async (candidate: unknown, revision: number) =>
-				expect(code(await failure(store.transactWriteSettlementPlan({ expectedRevision: revision, plan: candidate, scope: SCOPE }))),
-					JSON.stringify(snapshot(candidate)).slice(0, 160)).toBe("ISSUANCE_RETRY_REQUIRED");
+				expect(
+					code(
+						await failure(
+							store.transactWriteSettlementPlan({ expectedRevision: revision, plan: candidate, scope: SCOPE })
+						)
+					),
+					JSON.stringify(snapshot(candidate)).slice(0, 160)
+				).toBe("ISSUANCE_RETRY_REQUIRED");
 			try {
 				await store.transactWriteSettlementPlan({ expectedRevision: null, plan: plan(0), scope: SCOPE });
 				// Terminal entries (expire, inherited) never gain a context.
-				for (const sequence of [2, 3]) await refused(plan(1, { entries: gained([sequence], DISPLACED.digest), contexts: [DISPLACED] }), 0);
+				for (const sequence of [2, 3])
+					await refused(plan(1, { entries: gained([sequence], DISPLACED.digest), contexts: [DISPLACED] }), 0);
 				// The removing close: the frontier and the completed entry's displaced context, once.
 				await store.transactWriteSettlementPlan({ expectedRevision: 0, plan: withCustody(1), scope: SCOPE });
 				expect(snapshot(await store.readSettlementPlan(SCOPE))).toEqual(snapshot(withCustody(1)));
@@ -145,7 +169,10 @@ describe("settlement member frontier and completed-entry custody contract", () =
 				await refused(withCustody(2, OTHER_DISPLACED), 1);
 				await refused(withCustody(2, DISPLACED, OTHER_FRONTIER), 1);
 				await refused(plan(2, { entries: gained([1, 4], DISPLACED.digest), contexts: [DISPLACED] }), 1);
-				await refused(plan(2, { entries: gained([1], DISPLACED.digest), contexts: [DISPLACED], memberFrontier: FRONTIER }), 1);
+				await refused(
+					plan(2, { entries: gained([1], DISPLACED.digest), contexts: [DISPLACED], memberFrontier: FRONTIER }),
+					1
+				);
 				await refused(plan(2, { memberFrontier: FRONTIER }), 1);
 				// Rewriting both unchanged is a valid later plan write; the completed entry stays completed.
 				await store.transactWriteSettlementPlan({ expectedRevision: 1, plan: withCustody(2), scope: SCOPE });
@@ -166,8 +193,9 @@ describe("settlement member frontier and completed-entry custody contract", () =
 		store = await openStore("node", directory);
 		try {
 			expect(snapshot(await store.readSettlementPlan(SCOPE))).toEqual(snapshot(withCustody(1)));
-			expect(code(await failure(store.transactWriteSettlementPlan({ expectedRevision: 1, plan: plan(2), scope: SCOPE }))))
-				.toBe("ISSUANCE_RETRY_REQUIRED");
+			expect(
+				code(await failure(store.transactWriteSettlementPlan({ expectedRevision: 1, plan: plan(2), scope: SCOPE })))
+			).toBe("ISSUANCE_RETRY_REQUIRED");
 		} finally {
 			await store.close();
 		}
@@ -178,8 +206,11 @@ describe("settlement member frontier and completed-entry custody contract", () =
 // authorized author took custody of a completed entry's source (the replacement may be lost too). It is
 // exactly `true`, written once and never cleared; older readers refuse the field at open (closed record).
 describe("settlement completed-source custody marker", () => {
-	const marked = (revision: number) => Object.freeze({ ...plan(revision, { entries: gained([1], DISPLACED.digest), contexts: [DISPLACED] }),
-		completedSourceCustody: true });
+	const marked = (revision: number) =>
+		Object.freeze({
+			...plan(revision, { entries: gained([1], DISPLACED.digest), contexts: [DISPLACED] }),
+			completedSourceCustody: true,
+		});
 	it("copies the marker exactly and refuses any other value", () => {
 		expect(snapshot(copySettlementPlan(marked(0), SCOPE))).toEqual(snapshot(marked(0)));
 		for (const bad of [false, 1, "true", null, {}])
@@ -193,8 +224,9 @@ describe("settlement completed-source custody marker", () => {
 				await store.transactWriteSettlementPlan({ expectedRevision: 0, plan: marked(1), scope: SCOPE });
 				expect(snapshot(await store.readSettlementPlan(SCOPE))).toEqual(snapshot(marked(1)));
 				const cleared = plan(2, { entries: gained([1], DISPLACED.digest), contexts: [DISPLACED] });
-				expect(code(await failure(store.transactWriteSettlementPlan({ expectedRevision: 1, plan: cleared, scope: SCOPE }))))
-					.toBe("ISSUANCE_RETRY_REQUIRED");
+				expect(
+					code(await failure(store.transactWriteSettlementPlan({ expectedRevision: 1, plan: cleared, scope: SCOPE })))
+				).toBe("ISSUANCE_RETRY_REQUIRED");
 				await store.transactWriteSettlementPlan({ expectedRevision: 1, plan: marked(2), scope: SCOPE });
 				expect(snapshot(await store.readSettlementPlan(SCOPE))).toEqual(snapshot(marked(2)));
 			} finally {

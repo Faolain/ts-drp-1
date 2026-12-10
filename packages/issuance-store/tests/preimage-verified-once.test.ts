@@ -46,24 +46,39 @@ let fixtureSeed = 0;
 function scope(): Readonly<{ objectId: string; author: string }> {
 	return { objectId: `preimage-room-${++fixtureSeed}`, author: `writer-${fixtureSeed}` };
 }
-function preimage(owner: Readonly<{ objectId: string; author: string }>, authorSequence: number, epoch: number): Uint8Array {
-	return encodeCanonical({ author: owner.author, authorSequence, epoch, kind: "drp-vertex", objectId: owner.objectId,
-		protocolMajor: 3 });
+function preimage(
+	owner: Readonly<{ objectId: string; author: string }>,
+	authorSequence: number,
+	epoch: number
+): Uint8Array {
+	return encodeCanonical({
+		author: owner.author,
+		authorSequence,
+		epoch,
+		kind: "drp-vertex",
+		objectId: owner.objectId,
+		protocolMajor: 3,
+	});
 }
 function rows(owner: Readonly<{ objectId: string; author: string }>, count: number): IssuanceRetirementRows {
 	const commits = Array.from({ length: count }, (_, sequence) => d109bCommit(owner, sequence, sequence));
 	return {
 		lineages: [{ ...owner, next: count, exhausted: false, prunedThroughAuthorSequence: null }],
 		issued: commits.map((commit) => ({ ...owner, authorSequence: commit.authorSequence, ...commit.envelope })),
-		outbox: commits.map((commit) => ({ ...owner, authorSequence: commit.authorSequence,
-			digest: commit.envelope.digest, publishState: "published" as const })),
+		outbox: commits.map((commit) => ({
+			...owner,
+			authorSequence: commit.authorSequence,
+			digest: commit.envelope.digest,
+			publishState: "published" as const,
+		})),
 		plans: [],
 	};
 }
 
 describe("durable preimage verify-once work counts", () => {
 	it("decodes each issued preimage once across repeated retirement images", () => {
-		const owner = scope(), source = rows(owner, 8);
+		const owner = scope(),
+			source = rows(owner, 8);
 		const first = issuanceRetirementImage(source, owner.objectId);
 		const repeated = decodes(() => {
 			for (let read = 0; read < 6; read++) expect(issuanceRetirementImage(source, owner.objectId)).toEqual(first);
@@ -73,7 +88,8 @@ describe("durable preimage verify-once work counts", () => {
 	});
 
 	it("shares one decode between the ordinal check and the epoch read of the same bytes", () => {
-		const owner = scope(), bytes = preimage(owner, 3, 2);
+		const owner = scope(),
+			bytes = preimage(owner, 3, 2);
 		const total = decodes(() => {
 			for (let read = 0; read < 6; read++) {
 				expect(durablePreimageMatchesScopeAndSequence(bytes, owner, 3)).toBe(true);
@@ -85,16 +101,20 @@ describe("durable preimage verify-once work counts", () => {
 	});
 
 	it("reuses a verified preimage read through a fresh copy of the same bytes", () => {
-		const owner = scope(), bytes = preimage(owner, 1, 1);
+		const owner = scope(),
+			bytes = preimage(owner, 1, 1);
 		expect(decodeDurableIssuancePreimage(bytes, owner, 1)).toEqual({ epoch: 1 });
-		expect(decodes(() => expect(decodeDurableIssuancePreimage(new Uint8Array(bytes), owner, 1)).toEqual({ epoch: 1 })))
-			.toBe(0);
+		expect(
+			decodes(() => expect(decodeDurableIssuancePreimage(new Uint8Array(bytes), owner, 1)).toEqual({ epoch: 1 }))
+		).toBe(0);
 	});
 });
 
 describe("durable preimage verify-once soundness", () => {
 	it("judges each distinct byte string on its own, including same-length neighbours", () => {
-		const owner = scope(), first = preimage(owner, 4, 1), second = preimage(owner, 5, 1);
+		const owner = scope(),
+			first = preimage(owner, 4, 1),
+			second = preimage(owner, 5, 1);
 		expect(second.byteLength).toBe(first.byteLength);
 		expect(decodeDurableIssuancePreimage(first, owner, 4)).toEqual({ epoch: 1 });
 		expect(decodes(() => expect(decodeDurableIssuancePreimage(second, owner, 4)).toBeUndefined())).toBe(1);
@@ -106,7 +126,8 @@ describe("durable preimage verify-once soundness", () => {
 	});
 
 	it("never memoizes an undecodable or non-record preimage", () => {
-		const owner = scope(), valid = preimage(owner, 2, 2);
+		const owner = scope(),
+			valid = preimage(owner, 2, 2);
 		const truncated = valid.subarray(0, valid.byteLength - 1).slice();
 		const list = encodeCanonical([owner.author, 2, 2]);
 		for (const refused of [truncated, list, new Uint8Array(0)]) {
@@ -124,25 +145,70 @@ describe("durable preimage verify-once soundness", () => {
 	it("refuses non-scalar or mistyped header fields exactly as a fresh decode does", () => {
 		const owner = scope();
 		const variants = [
-			{ author: [owner.author], authorSequence: 1, epoch: 1, kind: "drp-vertex", objectId: owner.objectId, protocolMajor: 3 },
-			{ author: owner.author, authorSequence: "1", epoch: 1, kind: "drp-vertex", objectId: owner.objectId, protocolMajor: 3 },
-			{ author: owner.author, authorSequence: 1, epoch: -1, kind: "drp-vertex", objectId: owner.objectId, protocolMajor: 3 },
-			{ author: owner.author, authorSequence: 1, epoch: { n: 1 }, kind: "drp-vertex", objectId: owner.objectId, protocolMajor: 3 },
-			{ author: owner.author, authorSequence: 1, epoch: 1, kind: "drp-anchor", objectId: owner.objectId, protocolMajor: 3 },
-			{ author: owner.author, authorSequence: 1, epoch: 1, kind: "drp-vertex", objectId: owner.objectId, protocolMajor: 2 },
+			{
+				author: [owner.author],
+				authorSequence: 1,
+				epoch: 1,
+				kind: "drp-vertex",
+				objectId: owner.objectId,
+				protocolMajor: 3,
+			},
+			{
+				author: owner.author,
+				authorSequence: "1",
+				epoch: 1,
+				kind: "drp-vertex",
+				objectId: owner.objectId,
+				protocolMajor: 3,
+			},
+			{
+				author: owner.author,
+				authorSequence: 1,
+				epoch: -1,
+				kind: "drp-vertex",
+				objectId: owner.objectId,
+				protocolMajor: 3,
+			},
+			{
+				author: owner.author,
+				authorSequence: 1,
+				epoch: { n: 1 },
+				kind: "drp-vertex",
+				objectId: owner.objectId,
+				protocolMajor: 3,
+			},
+			{
+				author: owner.author,
+				authorSequence: 1,
+				epoch: 1,
+				kind: "drp-anchor",
+				objectId: owner.objectId,
+				protocolMajor: 3,
+			},
+			{
+				author: owner.author,
+				authorSequence: 1,
+				epoch: 1,
+				kind: "drp-vertex",
+				objectId: owner.objectId,
+				protocolMajor: 2,
+			},
 		];
 		for (const variant of variants) {
 			const bytes = encodeCanonical(variant);
 			for (let read = 0; read < 2; read++) {
 				expect(decodeDurableIssuancePreimage(bytes, owner, 1)).toBeUndefined();
 				expect(durablePreimageMatchesScopeAndSequence(bytes, owner, 1)).toBe(
-					variant.author === owner.author && variant.authorSequence === 1);
+					variant.author === owner.author && variant.authorSequence === 1
+				);
 			}
 		}
 	});
 
 	it("never lets a mutated input or result poison a later read", () => {
-		const owner = scope(), bytes = preimage(owner, 6, 3), pristine = bytes.slice();
+		const owner = scope(),
+			bytes = preimage(owner, 6, 3),
+			pristine = bytes.slice();
 		const first = decodeDurableIssuancePreimage(bytes, owner, 6);
 		expect(first).toEqual({ epoch: 3 });
 		expect(Object.isFrozen(first)).toBe(true);
@@ -159,17 +225,28 @@ describe("durable preimage verify-once soundness", () => {
 	});
 
 	it("bounds retained preimages and verifies an evicted one again", () => {
-		const owner = scope(), oldest = preimage(owner, 0, 0);
+		const owner = scope(),
+			oldest = preimage(owner, 0, 0);
 		expect(decodeDurableIssuancePreimage(oldest, owner, 0)).toEqual({ epoch: 0 });
-		for (let sequence = 1; sequence <= 1024; sequence++) decodeDurableIssuancePreimage(preimage(owner, sequence, 0), owner, sequence);
+		for (let sequence = 1; sequence <= 1024; sequence++)
+			decodeDurableIssuancePreimage(preimage(owner, sequence, 0), owner, sequence);
 		expect(decodes(() => expect(decodeDurableIssuancePreimage(oldest, owner, 0)).toEqual({ epoch: 0 }))).toBe(1);
 		// A preimage larger than the whole byte bound is verified but never retained.
-		const huge = encodeCanonical({ author: owner.author, authorSequence: 9, epoch: 0, kind: "drp-vertex",
-			objectId: owner.objectId, padding: new Uint8Array(4 * 1024 * 1024 + 1), protocolMajor: 3 });
-		expect(decodes(() => {
-			expect(decodeDurableIssuancePreimage(huge, owner, 9)).toEqual({ epoch: 0 });
-			expect(decodeDurableIssuancePreimage(huge, owner, 9)).toEqual({ epoch: 0 });
-		})).toBe(2);
+		const huge = encodeCanonical({
+			author: owner.author,
+			authorSequence: 9,
+			epoch: 0,
+			kind: "drp-vertex",
+			objectId: owner.objectId,
+			padding: new Uint8Array(4 * 1024 * 1024 + 1),
+			protocolMajor: 3,
+		});
+		expect(
+			decodes(() => {
+				expect(decodeDurableIssuancePreimage(huge, owner, 9)).toEqual({ epoch: 0 });
+				expect(decodeDurableIssuancePreimage(huge, owner, 9)).toEqual({ epoch: 0 });
+			})
+		).toBe(2);
 		// And it did not evict the recently verified entries to make room.
 		expect(decodes(() => expect(decodeDurableIssuancePreimage(oldest, owner, 0)).toEqual({ epoch: 0 }))).toBe(0);
 	});

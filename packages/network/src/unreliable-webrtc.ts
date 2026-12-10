@@ -893,7 +893,8 @@ class UnreliableWebRtcOwner implements DRPUnreliableWebRtcOwner {
 		if (
 			this.#signaling.localPeerId >= peerId ||
 			this.#physicalPeerConnectionCount() >= this.#maxLinks ||
-			(!this.#hasAdmission(peerId) && this.#logicalAdmissionCount() + this.#pendingPeerConnections.size >= this.#maxLinks)
+			(!this.#hasAdmission(peerId) &&
+				this.#logicalAdmissionCount() + this.#pendingPeerConnections.size >= this.#maxLinks)
 		) {
 			return staleOpen ? existing : undefined;
 		}

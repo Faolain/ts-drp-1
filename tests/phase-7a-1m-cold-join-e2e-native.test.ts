@@ -1674,8 +1674,8 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 				});
 				segmentBuildMs += performance.now() - segStartMs;
 				expect(seg.chunks).toHaveLength(2);
-				totalContentChunkBytes += seg.chunks[0]!.bytes.byteLength;
-				totalSignatureChunkBytes += seg.chunks[1]!.bytes.byteLength;
+				totalContentChunkBytes += required(seg.chunks[0], "content chunk").bytes.byteLength;
+				totalSignatureChunkBytes += required(seg.chunks[1], "signature chunk").bytes.byteLength;
 
 				const segmentRef: ArchiveArtifactRef = {
 					kind: "segment",
@@ -1812,7 +1812,10 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 			extract: (rec) => {
 				const dec = decodeCanonical(rec.exactCanonicalPreimageBytes) as Record<string, unknown>;
 				const op = dec.operation as Record<string, unknown>;
-				return { key: `${String(dec.author)}/${String(op.clientOperationId)}`, value: { id: String(op.clientOperationId), text: String(op.text) } };
+				return {
+					key: `${String(dec.author)}/${String(op.clientOperationId)}`,
+					value: { id: String(op.clientOperationId), text: String(op.text) },
+				};
 			},
 		});
 		expect(
@@ -1859,13 +1862,25 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 
 		// 2) Full Cryptographic Audit over live NodeRoomNetworkAdapter + createChatArchiveHistoryClient (fetches BOTH chunks + verifies Ed25519!)
 		const linked = createLinkedRoomNetworkPair("creator-1m-v2-peer", "cold-joiner-1m-v2-peer");
-		const creatorPort = linked.adapterA.open(OBJECT_ID, "creator-1m-v2-peer", () => Promise.resolve(), () => undefined);
-		const joinerPort = linked.adapterB.open(OBJECT_ID, "creator-1m-v2-peer", () => Promise.resolve(), () => undefined);
+		const creatorPort = linked.adapterA.open(
+			OBJECT_ID,
+			"creator-1m-v2-peer",
+			() => Promise.resolve(),
+			() => undefined
+		);
+		const joinerPort = linked.adapterB.open(
+			OBJECT_ID,
+			"creator-1m-v2-peer",
+			() => Promise.resolve(),
+			() => undefined
+		);
 		creatorPort.setArchiveSegmentHandler?.(storageProvider);
 		const fullTransport: ArchiveSegmentTransport = {
 			getManifest: (req) =>
-				joinerPort.requestArchiveManifest?.("creator-1m-v2-peer", req.signal === undefined ? {} : { signal: req.signal }) ??
-				Promise.resolve(null),
+				joinerPort.requestArchiveManifest?.(
+					"creator-1m-v2-peer",
+					req.signal === undefined ? {} : { signal: req.signal }
+				) ?? Promise.resolve(null),
 			getSegment: (req) =>
 				joinerPort.requestArchiveSegment?.(
 					"creator-1m-v2-peer",

@@ -141,18 +141,34 @@ test("R8 initial outbox validation streams the global closure without whole-stor
 	}
 });
 
-test("R8 issuer current probe stays original exact-held native currency without data credit or detached release", async ({ page }, info) => {
+test("R8 issuer current probe stays original exact-held native currency without data credit or detached release", async ({
+	page,
+}, info) => {
 	const url = server.issueTransitionURL("phase-2l-b.html");
 	try {
 		await page.goto(url, { waitUntil: "load" });
 		await page.waitForFunction(() => typeof window.phase2lBR8IssuanceCurrentProbe === "function");
 		const result = (await page.evaluate(() => window.phase2lBR8IssuanceCurrentProbe())) as JsonRecord;
-		await info.attach("r8-issuer-exact-held-current-probe", { body: JSON.stringify(result), contentType: "application/json" });
+		await info.attach("r8-issuer-exact-held-current-probe", {
+			body: JSON.stringify(result),
+			contentType: "application/json",
+		});
 		expect(result.ok, JSON.stringify(result)).toBe(true);
-		const value = result.value as JsonRecord, seed = value.seedWork as JsonRecord;
+		const value = result.value as JsonRecord,
+			seed = value.seedWork as JsonRecord;
 		expect(seed.transactions).toHaveLength(1);
 		expect(seed.cursorRows).toEqual({ lineages: 1, issuedRecords: 3, issuanceOutbox: 3, settlementPlans: 1 });
-		expect(value.probeRefusals).toEqual({ nonheld: true, copied: true, forged: true, foreignReceiver: true, wrongObject: true, wrongLimits: true, wrongByteLimit: true, mutated: true, consumed: true });
+		expect(value.probeRefusals).toEqual({
+			nonheld: true,
+			copied: true,
+			forged: true,
+			foreignReceiver: true,
+			wrongObject: true,
+			wrongLimits: true,
+			wrongByteLimit: true,
+			mutated: true,
+			consumed: true,
+		});
 		expect(value.probeSurface).toEqual({ keys: ["checkCurrent"], frozen: true });
 		expect(value.foreignProbeReceiver).toMatchObject({ code: "ISSUANCE_INVALID_ARGUMENT" });
 		expect(value.current).toBe(true);
@@ -162,11 +178,19 @@ test("R8 issuer current probe stays original exact-held native currency without 
 		expect(current.calls).toEqual({});
 		expect(current.cursorRows).toEqual({});
 		expect(value.otherObjectFallback).toEqual({ rows: 1 });
-		expect((value.otherObjectFallbackWork as JsonRecord).cursorRows).toEqual({ lineages: 1, issuedRecords: 1, issuanceOutbox: 1 });
+		expect((value.otherObjectFallbackWork as JsonRecord).cursorRows).toEqual({
+			lineages: 1,
+			issuedRecords: 1,
+			issuanceOutbox: 1,
+		});
 		expect(value.lowerRows).toMatchObject({ code: "ISSUANCE_RETRY_REQUIRED" });
-		expect(Object.keys((value.lowerRowsWork as JsonRecord).calls as JsonRecord).some(key => key.startsWith("count:"))).toBe(true);
+		expect(
+			Object.keys((value.lowerRowsWork as JsonRecord).calls as JsonRecord).some((key) => key.startsWith("count:"))
+		).toBe(true);
 		expect(value.lowerBytes).toMatchObject({ code: "ISSUANCE_SUBSTRATE_FAILURE", retryClass: "transient" });
-		expect(Object.keys((value.lowerBytesWork as JsonRecord).calls as JsonRecord).some(key => key.startsWith("openCursor:"))).toBe(true);
+		expect(
+			Object.keys((value.lowerBytesWork as JsonRecord).calls as JsonRecord).some((key) => key.startsWith("openCursor:"))
+		).toBe(true);
 		expect(value.currentAfterRefusals).toBe(true);
 		expect(value.released).toBe(false);
 		expect(value.replaced).toBe(false);
@@ -175,7 +199,7 @@ test("R8 issuer current probe stays original exact-held native currency without 
 		expect((value.newBookWork as JsonRecord).transactions).not.toEqual(seed.transactions);
 		expect((value.newBookWork as JsonRecord).cursorRows).toEqual(seed.cursorRows); // Identical bytes never replace new-book admission.
 		const controls = value.joinedProbeControls as JsonRecord[];
-		expect(controls.map(row => row.mode)).toEqual(["release", "abort", "close"]);
+		expect(controls.map((row) => row.mode)).toEqual(["release", "abort", "close"]);
 		for (const row of controls) {
 			expect(row.midpoint).toMatchObject({ stopJoined: false, delivered: false });
 			expect(row.revokedProbe).not.toMatchObject({ resolved: true, current: true });
@@ -185,7 +209,9 @@ test("R8 issuer current probe stays original exact-held native currency without 
 			}
 			expect((row.admission as JsonRecord).code).not.toBe("RESOLVED");
 			expect((row.admissionWork as JsonRecord).calls).toEqual({});
-			expect(row.delivered).toBe(true); expect(row.stopJoined).toBe(true); expect(row.writerRead).toBe(true);
+			expect(row.delivered).toBe(true);
+			expect(row.stopJoined).toBe(true);
+			expect(row.writerRead).toBe(true);
 			expect(row.checked).not.toMatchObject({ resolved: true, current: true });
 			if (row.mode === "abort") {
 				expect((row.checked as JsonRecord).resolved).toBe(false);
@@ -198,7 +224,12 @@ test("R8 issuer current probe stays original exact-held native currency without 
 		expect(value.oldBookAfterCorruption).toBe(false);
 		expect((value.corruptNewBookWork as JsonRecord).cursorRows).toEqual(seed.cursorRows);
 		expect(value.foreignCorruption).toMatchObject({ code: "ISSUANCE_RECOVERY_CORRUPT" });
-		expect(Object.values((value.foreignScanWork as JsonRecord).cursorRows as Record<string, number>).reduce((sum, count) => sum + count, 0)).toBeGreaterThan(0);
+		expect(
+			Object.values((value.foreignScanWork as JsonRecord).cursorRows as Record<string, number>).reduce(
+				(sum, count) => sum + count,
+				0
+			)
+		).toBeGreaterThan(0);
 		expect(value.poisonedProbe).toMatchObject({ code: "ISSUANCE_RECOVERY_CORRUPT" });
 		expect(value.poisonedCapture).toMatchObject({ code: "ISSUANCE_RECOVERY_CORRUPT" });
 		expect(value.foreignSticky).toMatchObject({ code: "ISSUANCE_RECOVERY_CORRUPT" });
@@ -215,12 +246,10 @@ test("R8 outbox cursor validation preserves off-page poison, ordering and detach
 		await page.goto(url, { waitUntil: "load" });
 		await page.waitForFunction(() => typeof window.phase2lBR8OutboxStreamingControls === "function");
 		const value = (await page.evaluate(() => window.phase2lBR8OutboxStreamingControls())) as JsonRecord;
-		await test
-			.info()
-			.attach("r8-outbox-streaming-controls", {
-				body: Buffer.from(JSON.stringify(value)),
-				contentType: "application/json",
-			});
+		await test.info().attach("r8-outbox-streaming-controls", {
+			body: Buffer.from(JSON.stringify(value)),
+			contentType: "application/json",
+		});
 		const failures = value.failures as JsonRecord[];
 		expect(failures).toHaveLength(18);
 		for (const failure of failures) expect(failure).toMatchObject({ code: "ISSUANCE_RECOVERY_CORRUPT", sticky: true });
@@ -493,43 +522,83 @@ test("R8 foreign SAME-intent completion preserves consumed-ordinal uncertainty b
 	}
 });
 
-test("R8 same native held census reuses bounded facts without crossing copies limits objects or release", async ({ page }, info) => {
+test("R8 same native held census reuses bounded facts without crossing copies limits objects or release", async ({
+	page,
+}, info) => {
 	const url = server.issueTransitionURL("phase-2l-b.html");
 	try {
 		await page.goto(url, { waitUntil: "load" });
 		await page.waitForFunction(() => typeof window.phase2lBR8HeldCensusFacts === "function");
 		const result = (await page.evaluate(() => window.phase2lBR8HeldCensusFacts())) as JsonRecord;
-		await info.attach("r8-same-held-native-census-facts", { body: JSON.stringify(result), contentType: "application/json" });
+		await info.attach("r8-same-held-native-census-facts", {
+			body: JSON.stringify(result),
+			contentType: "application/json",
+		});
 		expect(result.ok, JSON.stringify(result)).toBe(true);
 		const value = result.value as JsonRecord;
-		const seed = value.seedWork as JsonRecord, repeated = value.repeatCensusWork as JsonRecord;
+		const seed = value.seedWork as JsonRecord,
+			repeated = value.repeatCensusWork as JsonRecord;
 		for (const phase of ["unheldBefore", "unheldAfter"] as const) {
-			expect(value[phase]).toEqual({ rows: 3, imageMatches: true, rowsetMatches: true, controlMatches: true, signature: true });
+			expect(value[phase]).toEqual({
+				rows: 3,
+				imageMatches: true,
+				rowsetMatches: true,
+				controlMatches: true,
+				signature: true,
+			});
 			const work = value[phase + "Work"] as JsonRecord;
 			expect(work.transactions).toHaveLength(1);
 			expect(work.completedTransactions).toEqual(work.transactions); // Actual native complete, not a synthetic join.
 			expect(work.abortedTransactions).toEqual([]);
 			expect(work.cursorRows).toEqual({ lineages: 1, issuedRecords: 3, issuanceOutbox: 3, settlementPlans: 1 });
-			expect(work.calls).toEqual({ "count:lineages": 1, "count:issuedRecords": 1, "count:issuanceOutbox": 1, "count:settlementPlans": 1,
-				"openCursor:lineages": 1, "openCursor:issuedRecords": 1, "openCursor:issuanceOutbox": 1, "openCursor:settlementPlans": 1, "get:retirementControls": 1 });
+			expect(work.calls).toEqual({
+				"count:lineages": 1,
+				"count:issuedRecords": 1,
+				"count:issuanceOutbox": 1,
+				"count:settlementPlans": 1,
+				"openCursor:lineages": 1,
+				"openCursor:issuedRecords": 1,
+				"openCursor:issuanceOutbox": 1,
+				"openCursor:settlementPlans": 1,
+				"get:retirementControls": 1,
+			});
 			expect(work.transactions).not.toEqual(seed.transactions); // No held-image credit crosses native transaction identity.
 		}
-		expect((value.unheldBeforeWork as JsonRecord).transactions).not.toEqual((value.unheldAfterWork as JsonRecord).transactions);
+		expect((value.unheldBeforeWork as JsonRecord).transactions).not.toEqual(
+			(value.unheldAfterWork as JsonRecord).transactions
+		);
 		expect(seed.cursorRows).toEqual({ lineages: 1, issuedRecords: 3, issuanceOutbox: 3, settlementPlans: 1 });
 		expect(seed.transactions).toHaveLength(1);
 		expect(repeated.transactions).toEqual(seed.transactions);
 		expect(repeated.cursorRows).toEqual({});
 		const repeatCalls = repeated.calls as Record<string, number>;
-		expect(Object.entries(repeatCalls).filter(([key]) => /^(count|openCursor|getAll|getAllKeys):/u.test(key))).toEqual([]);
+		expect(Object.entries(repeatCalls).filter(([key]) => /^(count|openCursor|getAll|getAllKeys):/u.test(key))).toEqual(
+			[]
+		);
 		expect(repeatCalls["get:retirementControls"]).toBe(1); // Fresh native control, not cached authority.
 		const pointWork = value.pointPlanLineageWork as JsonRecord;
 		expect(pointWork.transactions).toEqual(seed.transactions);
 		expect(pointWork.calls).toEqual({}); // getKey currency/lifetime work is intentionally not removed/count-credited.
-		expect(value.copyIsolation).toMatchObject({ census: true, control: true, point: true, plan: true, lineage: true, signature: true });
+		expect(value.copyIsolation).toMatchObject({
+			census: true,
+			control: true,
+			point: true,
+			plan: true,
+			lineage: true,
+			signature: true,
+		});
 		expect(value.pages).toEqual({ next: [2], isolated: true });
-		expect((value.firstPageWork as JsonRecord).cursorRows).toEqual({ lineages: 2, issuedRecords: 4, issuanceOutbox: 4 });
+		expect((value.firstPageWork as JsonRecord).cursorRows).toEqual({
+			lineages: 2,
+			issuedRecords: 4,
+			issuanceOutbox: 4,
+		});
 		expect(value.otherObject).toEqual({ rows: 1, differentImage: true, signature: true });
-		expect((value.otherObjectWork as JsonRecord).cursorRows).toEqual({ lineages: 1, issuedRecords: 1, issuanceOutbox: 1 });
+		expect((value.otherObjectWork as JsonRecord).cursorRows).toEqual({
+			lineages: 1,
+			issuedRecords: 1,
+			issuanceOutbox: 1,
+		});
 		expect(value.lowerRows).toMatchObject({ code: "ISSUANCE_RETRY_REQUIRED" });
 		expect(value.lowerBytes).toMatchObject({ code: "ISSUANCE_SUBSTRATE_FAILURE", retryClass: "transient" }); // Original read boundary maps the smaller-limit codec refusal.
 		expect(value.limitsPreserve).toBe(true);
@@ -537,27 +606,51 @@ test("R8 same native held census reuses bounded facts without crossing copies li
 		expect(value.readControlsZeroCrypto).toBe(true);
 		expect(value.readControlsNativeUnchanged).toBe(true);
 		const controls = value.joinedControls as JsonRecord[];
-		expect(controls.map(row => row.mode)).toEqual(["release", "abort", "close"]);
+		expect(controls.map((row) => row.mode)).toEqual(["release", "abort", "close"]);
 		for (const row of controls) {
 			expect(row.midpoint).toMatchObject({ stopJoined: false, readDelivered: false });
 			expect((row.admission as JsonRecord).code).not.toBe("RESOLVED");
 			expect((row.admissionWork as JsonRecord).calls).toEqual({});
-			expect(row.stopJoined).toBe(true); expect(row.writerRead).toBe(true);
+			expect(row.stopJoined).toBe(true);
+			expect(row.writerRead).toBe(true);
 			if (row.mode === "close") {
 				expect((row.midpoint as JsonRecord).writerRead).toBe(false);
 				expect(row.read).toMatchObject({ code: "ISSUANCE_STORE_CLOSED" });
 			} // Release/abort joins admitted work; no stronger cancellation policy is inferred.
 		}
-		expect(value.refresh).toEqual({ sequence: 3, rows: 4, next: 4, newImage: true, published: true, oneNewSignature: true, signature: true });
+		expect(value.refresh).toEqual({
+			sequence: 3,
+			rows: 4,
+			next: 4,
+			newImage: true,
+			published: true,
+			oneNewSignature: true,
+			signature: true,
+		});
 		expect(value.sameConnectionRefresh).toEqual({ rows: 4, newImage: true, published: true });
-		expect((value.sameConnectionRefreshWork as JsonRecord).cursorRows).toEqual({ lineages: 1, issuedRecords: 4, issuanceOutbox: 4, settlementPlans: 1 });
-		expect((value.refreshWork as JsonRecord).cursorRows).toEqual({ lineages: 1, issuedRecords: 4, issuanceOutbox: 4, settlementPlans: 1 });
+		expect((value.sameConnectionRefreshWork as JsonRecord).cursorRows).toEqual({
+			lineages: 1,
+			issuedRecords: 4,
+			issuanceOutbox: 4,
+			settlementPlans: 1,
+		});
+		expect((value.refreshWork as JsonRecord).cursorRows).toEqual({
+			lineages: 1,
+			issuedRecords: 4,
+			issuanceOutbox: 4,
+			settlementPlans: 1,
+		});
 		expect(value.actualNativeWrite).toBe(true);
 		expect(value.continuation).toEqual({ sequence: 4, signature: true });
 		expect(value.foreignExcluded).toEqual({ foreignRead: false, foreignCommitted: false });
 		expect(value.foreignCorruption).toMatchObject({ code: "ISSUANCE_RECOVERY_CORRUPT" });
 		expect(value.foreignSticky).toMatchObject({ code: "ISSUANCE_RECOVERY_CORRUPT" });
-		expect(Object.values((value.foreignScanWork as JsonRecord).cursorRows as Record<string, number>).reduce((sum, count) => sum + count, 0)).toBeGreaterThan(0);
+		expect(
+			Object.values((value.foreignScanWork as JsonRecord).cursorRows as Record<string, number>).reduce(
+				(sum, count) => sum + count,
+				0
+			)
+		).toBeGreaterThan(0);
 		expect(value.cryptoEntries).toBe(6);
 		expect(value.cleanup).toEqual(["reservation:joined", "store:joined", "database:deleted"]);
 	} finally {

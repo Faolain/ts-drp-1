@@ -45,8 +45,22 @@ const SELF_TEST = {
 
 /** RFC 8410 PKCS#8 PrivateKeyInfo DER prefix for a raw 32-byte Ed25519 seed. */
 const PKCS8_PREFIX = Uint8Array.of(
-	0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
-	0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20
+	0x30,
+	0x2e,
+	0x02,
+	0x01,
+	0x00,
+	0x30,
+	0x05,
+	0x06,
+	0x03,
+	0x2b,
+	0x65,
+	0x70,
+	0x04,
+	0x22,
+	0x04,
+	0x20
 );
 
 const KEY_LIMIT = 256;
@@ -70,7 +84,8 @@ function stateFor(subtle: SubtleCrypto): SubtleVerifyState {
 
 function bytesOfHex(hex: string): Uint8Array<ArrayBuffer> {
 	const out = new Uint8Array(new ArrayBuffer(hex.length / 2));
-	for (let index = 0; index < out.length; index++) out[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+	for (let index = 0; index < out.length; index++)
+		out[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
 	return out;
 }
 
@@ -132,9 +147,13 @@ async function runVerifySelfTest(subtle: SubtleCrypto): Promise<boolean> {
 async function runSignSelfTest(subtle: SubtleCrypto): Promise<boolean> {
 	if (typeof subtle.sign !== "function") return false;
 	try {
-		const key = await subtle.importKey("pkcs8", ed25519SeedToPkcs8(bytesOfHex(SELF_TEST.seed)), { name: "Ed25519" }, false, [
-			"sign",
-		]);
+		const key = await subtle.importKey(
+			"pkcs8",
+			ed25519SeedToPkcs8(bytesOfHex(SELF_TEST.seed)),
+			{ name: "Ed25519" },
+			false,
+			["sign"]
+		);
 		const raw = new Uint8Array(await subtle.sign({ name: "Ed25519" }, key, bytesOfHex(SELF_TEST.message)));
 		const expected = bytesOfHex(SELF_TEST.signature);
 		if (raw.byteLength !== expected.byteLength) return false;
@@ -179,9 +198,7 @@ function cachedPublicKey(subtle: SubtleCrypto, publicKey: Uint8Array): Promise<C
 	const existing = state.publicKeys.get(id);
 	if (existing !== undefined) return existing;
 	const bytes = toExactBufferBytes(publicKey);
-	const imported = subtle
-		.importKey("raw", bytes, { name: "Ed25519" }, false, ["verify"])
-		.catch(() => null);
+	const imported = subtle.importKey("raw", bytes, { name: "Ed25519" }, false, ["verify"]).catch(() => null);
 	if (state.publicKeys.size >= KEY_LIMIT) {
 		const oldest = state.publicKeys.keys().next();
 		if (oldest.done !== true) state.publicKeys.delete(oldest.value);

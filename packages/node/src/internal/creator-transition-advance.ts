@@ -4,7 +4,10 @@ import type { DetachedClosureCandidate } from "@ts-drp/control-plane";
 import { inspectCreatorTrustAdvance } from "@ts-drp/control-plane/creator-trust-advance";
 import { inspectBoundedCreatorTrustAdvance } from "@ts-drp/control-plane/creator-trust-checkpoint-advance";
 import { type CurrentAnchorTrust, openCurrentAnchorTrust } from "@ts-drp/protocol-v3";
-import { openCreatorSettlementSourceTrust, readCreatorSettlementSourceAnchor } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import {
+	openCreatorSettlementSourceTrust,
+	readCreatorSettlementSourceAnchor,
+} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import {
 	CREATOR_AUTHOR_ISSUANCE_FRONTIERS_GENESIS_SENTINEL,
 	CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND,
@@ -21,7 +24,12 @@ import {
 	type VerifiedCreatorAuthorIssuanceFrontiers,
 	type VerifiedCreatorAuthorSettlement,
 } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
-import { decodeCreatorReattachmentCheckpoint, encodeCreatorReattachmentCheckpoint, openCreatorCheckpointTrust, openCreatorForwardPromotionCheckpointTrust } from "@ts-drp/protocol-v3/creator-checkpoint";
+import {
+	decodeCreatorReattachmentCheckpoint,
+	encodeCreatorReattachmentCheckpoint,
+	openCreatorCheckpointTrust,
+	openCreatorForwardPromotionCheckpointTrust,
+} from "@ts-drp/protocol-v3/creator-checkpoint";
 import {
 	inspectCreatorClosedCutSuccessorBinding,
 	inspectCreatorForwardPromotionClosedCutSuccessorBinding,
@@ -74,12 +82,35 @@ import {
 
 import { backgroundCheckpoint } from "./cooperative-work.js";
 import { openCreatorCloseHistory } from "./creator-close-history.js";
-import { creatorMemberFrontierWidth, recordCreatorMemberFrontierWidth, resolveCreatorSourceCustody, type VerifiedCreatorSourceCustody } from "./creator-source-custody.js";
-import { deriveReceivedCreatorTransitionCandidates, matchesCreatorAdoptionReferences } from "./creator-adoption-references.js";
-import { consumeCreatorRecoveryRoleRetiredReadback, createCreatorClosedRollbackProofAccounting } from "./creator-closed-rollback-data.js";
-import { canonicalCreatorDataRecord, createCreatorCanonicalSyntaxReader, creatorDataDigest, creatorPromotedSnapshotProjectionMatches, creatorSnapshotProjectionMatches, creatorSnapshotProjectionAuthorityMatches, validateCreatorSnapshotData } from "./creator-snapshot-data.js";
+import {
+	creatorMemberFrontierWidth,
+	recordCreatorMemberFrontierWidth,
+	resolveCreatorSourceCustody,
+	type VerifiedCreatorSourceCustody,
+} from "./creator-source-custody.js";
+import {
+	deriveReceivedCreatorTransitionCandidates,
+	matchesCreatorAdoptionReferences,
+} from "./creator-adoption-references.js";
+import {
+	consumeCreatorRecoveryRoleRetiredReadback,
+	createCreatorClosedRollbackProofAccounting,
+} from "./creator-closed-rollback-data.js";
+import {
+	canonicalCreatorDataRecord,
+	createCreatorCanonicalSyntaxReader,
+	creatorDataDigest,
+	creatorPromotedSnapshotProjectionMatches,
+	creatorSnapshotProjectionMatches,
+	creatorSnapshotProjectionAuthorityMatches,
+	validateCreatorSnapshotData,
+} from "./creator-snapshot-data.js";
 
-const CREATOR_SNAPSHOT_PROFILE = Object.freeze({ maxManifestBytes: 212_387, maxSnapshotBytes: 268_435_456, snapshotChunkBytes: 131_072 });
+const CREATOR_SNAPSHOT_PROFILE = Object.freeze({
+	maxManifestBytes: 212_387,
+	maxSnapshotBytes: 268_435_456,
+	snapshotChunkBytes: 131_072,
+});
 
 /** Current-point authority only. It never classifies operations from skipped local epochs. */
 export interface VerifiedCreatorCheckpointAttachment {
@@ -117,54 +148,97 @@ const checkpointAttachments = new WeakMap<VerifiedCreatorCheckpointAttachment, C
  * @param input - Original local trust/head plus exact remote carriers and snapshot bytes.
  * @returns A private checkpoint capability or a fail-closed reason.
  */
-export function openCreatorCheckpointAttachment(input: unknown): Readonly<
-	{ ok: true; capability: VerifiedCreatorCheckpointAttachment } | { ok: false; reason: string }
-> {
-	const fail = (reason: string): Readonly<{ ok: false; reason: string }> => Object.freeze({ok: false, reason});
+export function openCreatorCheckpointAttachment(
+	input: unknown
+): Readonly<{ ok: true; capability: VerifiedCreatorCheckpointAttachment } | { ok: false; reason: string }> {
+	const fail = (reason: string): Readonly<{ ok: false; reason: string }> => Object.freeze({ ok: false, reason });
 	try {
-		const fields = capturePromotionRecord(input, ["localBaseHead", "localTrust",
-			"exactCanonicalGenesisAnchorPreimageBytes", "detachedGenesisSignature",
-			"exactCanonicalReattachmentCheckpointBytes", "exactCanonicalCutValueBytes", "exactCanonicalCommitQcBytes",
-			"exactCanonicalTrustStateRecordBytes", "exactCanonicalSnapshotManifestBytes", "exactCanonicalSnapshotPayloadBytes",
-			"exactCanonicalSettlementBytes"]);
+		const fields = capturePromotionRecord(input, [
+			"localBaseHead",
+			"localTrust",
+			"exactCanonicalGenesisAnchorPreimageBytes",
+			"detachedGenesisSignature",
+			"exactCanonicalReattachmentCheckpointBytes",
+			"exactCanonicalCutValueBytes",
+			"exactCanonicalCommitQcBytes",
+			"exactCanonicalTrustStateRecordBytes",
+			"exactCanonicalSnapshotManifestBytes",
+			"exactCanonicalSnapshotPayloadBytes",
+			"exactCanonicalSettlementBytes",
+		]);
 		if (fields === undefined) return fail("CHECKPOINT_INPUT_INVALID");
-		const localTrust = fields.localTrust as CurrentAnchorTrust, local = resolveSealRecoveryTrust(localTrust);
-		const headFields = capturePromotionRecord(fields.localBaseHead,
-			["kind", "objectId", "revision", "generationId", "closureDigest"]);
+		const localTrust = fields.localTrust as CurrentAnchorTrust,
+			local = resolveSealRecoveryTrust(localTrust);
+		const headFields = capturePromotionRecord(fields.localBaseHead, [
+			"kind",
+			"objectId",
+			"revision",
+			"generationId",
+			"closureDigest",
+		]);
 		if (local === undefined || headFields === undefined) return fail("CHECKPOINT_LOCAL_SOURCE_INVALID");
 		const head = decodeHeadRecordV1(encodeHeadRecordV1(headFields as unknown as PresentHead), "head");
 		if (!head.ok || head.value.kind !== "present" || head.value.objectId !== local.objectId)
 			return fail("CHECKPOINT_LOCAL_SOURCE_INVALID");
-		const {localBaseHead: _head, localTrust: _trust, ...remote} = fields;
-		const opened = openCreatorCheckpointPoint({...remote, expectedObjectId: local.objectId,
-			pinnedGenesisAnchorDigest: local.genesisAnchorDigest});
+		const { localBaseHead: _head, localTrust: _trust, ...remote } = fields;
+		const opened = openCreatorCheckpointPoint({
+			...remote,
+			expectedObjectId: local.objectId,
+			pinnedGenesisAnchorDigest: local.genesisAnchorDigest,
+		});
 		if (!opened.ok) return opened;
 		const point = checkpointPoints.get(opened.capability);
 		const target = point === undefined ? undefined : resolveSealRecoveryTrust(point.target.trust);
 		const localAnchor = canonicalCreatorDataRecord(local.exactCanonicalCurrentAnchorPreimageBytes);
-		const targetAnchor = target === undefined ? undefined : canonicalCreatorDataRecord(target.exactCanonicalCurrentAnchorPreimageBytes);
-		if (point === undefined || localAnchor === undefined || targetAnchor === undefined ||
-			point.target.trust.currentEpoch <= local.currentEpoch + 1 || point.target.trust.profileId !== localTrust.profileId ||
-			localAnchor.blueprintDigest !== targetAnchor.blueprintDigest) return fail("CHECKPOINT_TARGET_INVALID");
+		const targetAnchor =
+			target === undefined ? undefined : canonicalCreatorDataRecord(target.exactCanonicalCurrentAnchorPreimageBytes);
+		if (
+			point === undefined ||
+			localAnchor === undefined ||
+			targetAnchor === undefined ||
+			point.target.trust.currentEpoch <= local.currentEpoch + 1 ||
+			point.target.trust.profileId !== localTrust.profileId ||
+			localAnchor.blueprintDigest !== targetAnchor.blueprintDigest
+		)
+			return fail("CHECKPOINT_TARGET_INVALID");
 		const capability = Object.freeze({}) as VerifiedCreatorCheckpointAttachment;
-		checkpointAttachments.set(capability, Object.freeze({...point, kind: "checkpoint", sourceClassification: "unknown",
-			localBase: Object.freeze({head: Object.freeze({...head.value}), trust: localTrust})}));
-		return Object.freeze({ok: true, capability});
-	} catch {return fail("CHECKPOINT_INPUT_INVALID");}
+		checkpointAttachments.set(
+			capability,
+			Object.freeze({
+				...point,
+				kind: "checkpoint",
+				sourceClassification: "unknown",
+				localBase: Object.freeze({ head: Object.freeze({ ...head.value }), trust: localTrust }),
+			})
+		);
+		return Object.freeze({ ok: true, capability });
+	} catch {
+		return fail("CHECKPOINT_INPUT_INVALID");
+	}
 }
 
 const CHECKPOINT_PROOF_KIND = "creator-reattachment-proof-1";
-function checkpointProofFields(point: Readonly<{exactCanonicalPredecessorTrustStateRecordBytes: Uint8Array;
-	exactCanonicalPredecessorSettlementBytes: Uint8Array}>): Readonly<Record<string, unknown>> {
-	return {kind: CHECKPOINT_PROOF_KIND, version: 1,
+function checkpointProofFields(
+	point: Readonly<{
+		exactCanonicalPredecessorTrustStateRecordBytes: Uint8Array;
+		exactCanonicalPredecessorSettlementBytes: Uint8Array;
+	}>
+): Readonly<Record<string, unknown>> {
+	return {
+		kind: CHECKPOINT_PROOF_KIND,
+		version: 1,
 		exactCanonicalPredecessorTrustStateRecordBytes: point.exactCanonicalPredecessorTrustStateRecordBytes,
-		exactCanonicalPredecessorSettlementBytes: point.exactCanonicalPredecessorSettlementBytes};
+		exactCanonicalPredecessorSettlementBytes: point.exactCanonicalPredecessorSettlementBytes,
+	};
 }
 /** Exact canonical maximum for the existing 8KiB trust and 32KiB settlement
  * domains. The ACL already has its own independently charged native reference. */
-export const CREATOR_CHECKPOINT_PROOF_MAX_BYTES = canonicalWidth(checkpointProofFields({
-	exactCanonicalPredecessorTrustStateRecordBytes: new Uint8Array(8192),
-	exactCanonicalPredecessorSettlementBytes: new Uint8Array(CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES)}));
+export const CREATOR_CHECKPOINT_PROOF_MAX_BYTES = canonicalWidth(
+	checkpointProofFields({
+		exactCanonicalPredecessorTrustStateRecordBytes: new Uint8Array(8192),
+		exactCanonicalPredecessorSettlementBytes: new Uint8Array(CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES),
+	})
+);
 
 /** Reconstructs transport syntax from the exact native proof and closed ACL;
  * callers still open the complete signed point with the original verifier. */
@@ -173,38 +247,71 @@ export function reconstructCreatorReattachmentCheckpoint(closure: CreatorTransit
 		// One decode per candidate, inside this call only: it answers the three selections
 		// (uniqueCreatorTransitionCandidate's decode-only rule) and, through its exactness, the
 		// canonical-form reads of the selected records (canonicalCreatorDataRecord's rule).
-		const parsed = closure.candidates.map(candidate => parseReattachmentCandidate(candidate.bytes));
+		const parsed = closure.candidates.map((candidate) => parseReattachmentCandidate(candidate.bytes));
 		const unique = (kind: string): number | undefined => {
-			let found: number | undefined, count = 0;
-			parsed.forEach((entry, index) => { if (entry !== undefined && entry.record.kind === kind) { found = index; count++; } });
+			let found: number | undefined,
+				count = 0;
+			parsed.forEach((entry, index) => {
+				if (entry !== undefined && entry.record.kind === kind) {
+					found = index;
+					count++;
+				}
+			});
 			return count === 1 ? found : undefined;
 		};
 		const canonical = (index: number | undefined): Readonly<Record<string, unknown>> | undefined => {
-			const entry = index === undefined ? undefined : parsed[index], candidate = index === undefined ? undefined : closure.candidates[index];
-			return entry === undefined || candidate === undefined ? undefined
-				: entry.exact ? entry.record : canonicalCreatorDataRecord(candidate.bytes);
+			const entry = index === undefined ? undefined : parsed[index],
+				candidate = index === undefined ? undefined : closure.candidates[index];
+			return entry === undefined || candidate === undefined
+				? undefined
+				: entry.exact
+					? entry.record
+					: canonicalCreatorDataRecord(candidate.bytes);
 		};
-		const proofIndex = unique(CHECKPOINT_PROOF_KIND), aclIndex = unique("drp-v3-latched-acl");
+		const proofIndex = unique(CHECKPOINT_PROOF_KIND),
+			aclIndex = unique("drp-v3-latched-acl");
 		const proof = proofIndex === undefined ? undefined : closure.candidates[proofIndex];
 		const acl = aclIndex === undefined ? undefined : closure.candidates[aclIndex];
-		if (proof === undefined || acl === undefined || proof.bytes.byteLength > CREATOR_CHECKPOINT_PROOF_MAX_BYTES ||
-			!exactCreatorTransitionOccurrence(closure.closure, proof) || !exactCreatorTransitionOccurrence(closure.closure, acl)) return undefined;
-		const record = capturePromotionRecord(canonical(proofIndex), ["kind", "version",
-			"exactCanonicalPredecessorTrustStateRecordBytes", "exactCanonicalPredecessorSettlementBytes"]);
+		if (
+			proof === undefined ||
+			acl === undefined ||
+			proof.bytes.byteLength > CREATOR_CHECKPOINT_PROOF_MAX_BYTES ||
+			!exactCreatorTransitionOccurrence(closure.closure, proof) ||
+			!exactCreatorTransitionOccurrence(closure.closure, acl)
+		)
+			return undefined;
+		const record = capturePromotionRecord(canonical(proofIndex), [
+			"kind",
+			"version",
+			"exactCanonicalPredecessorTrustStateRecordBytes",
+			"exactCanonicalPredecessorSettlementBytes",
+		]);
 		if (record === undefined || record.kind !== CHECKPOINT_PROOF_KIND || record.version !== 1) return undefined;
 		const trust = capturePromotionBytes(record.exactCanonicalPredecessorTrustStateRecordBytes, 8192),
-			settlement = capturePromotionBytes(record.exactCanonicalPredecessorSettlementBytes, CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES);
+			settlement = capturePromotionBytes(
+				record.exactCanonicalPredecessorSettlementBytes,
+				CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES
+			);
 		if (trust === undefined || settlement === undefined) return undefined;
 		const currentIndex = unique("drp-anchor-trust-state"),
 			currentEpoch = canonical(currentIndex)?.currentEpoch,
 			previousEpoch = canonicalCreatorDataRecord(trust)?.currentEpoch;
 		// An adjacent successor can retain an older immutable proof reference.
 		// It is not that successor's checkpoint representation.
-		if (typeof currentEpoch !== "number" || previousEpoch !== currentEpoch - 1 ||
-			canonical(aclIndex)?.epoch !== previousEpoch) return undefined;
-		return encodeCreatorReattachmentCheckpoint({exactCanonicalPredecessorTrustStateRecordBytes: trust,
-			exactCanonicalPredecessorSettlementBytes: settlement, exactCanonicalPredecessorAclBytes: acl.bytes});
-	} catch {return undefined;}
+		if (
+			typeof currentEpoch !== "number" ||
+			previousEpoch !== currentEpoch - 1 ||
+			canonical(aclIndex)?.epoch !== previousEpoch
+		)
+			return undefined;
+		return encodeCreatorReattachmentCheckpoint({
+			exactCanonicalPredecessorTrustStateRecordBytes: trust,
+			exactCanonicalPredecessorSettlementBytes: settlement,
+			exactCanonicalPredecessorAclBytes: acl.bytes,
+		});
+	} catch {
+		return undefined;
+	}
 }
 
 /**
@@ -215,10 +322,15 @@ export function reconstructCreatorReattachmentCheckpoint(closure: CreatorTransit
  * @param bytes - One candidate's bytes.
  * @returns The record and its exactness, or undefined for a non-record or a refused decode.
  */
-function parseReattachmentCandidate(bytes: Uint8Array): Readonly<{ record: Readonly<Record<string, unknown>>; exact: boolean }> | undefined {
+function parseReattachmentCandidate(
+	bytes: Uint8Array
+): Readonly<{ record: Readonly<Record<string, unknown>>; exact: boolean }> | undefined {
 	try {
-		const plain = bytes instanceof Uint8Array && Object.getPrototypeOf(bytes) === Uint8Array.prototype &&
-			!["buffer", "byteLength", "byteOffset", "length"].some(name => Object.hasOwn(bytes, name)) && bytes.buffer instanceof ArrayBuffer;
+		const plain =
+			bytes instanceof Uint8Array &&
+			Object.getPrototypeOf(bytes) === Uint8Array.prototype &&
+			!["buffer", "byteLength", "byteOffset", "length"].some((name) => Object.hasOwn(bytes, name)) &&
+			bytes.buffer instanceof ArrayBuffer;
 		const { value, exact } = plain ? decodeCanonicalExactness(bytes) : { value: decodeCanonical(bytes), exact: false };
 		return value !== null && typeof value === "object" && !Array.isArray(value)
 			? { record: value as Readonly<Record<string, unknown>>, exact }
@@ -230,22 +342,35 @@ function parseReattachmentCandidate(bytes: Uint8Array): Readonly<{ record: Reado
 
 /** A signed remote point carries snapshot authority independently of the local
  * CAS attachment. Historical custody cannot manufacture an active old session. */
-export interface VerifiedCreatorCheckpointPoint {readonly __verifiedCreatorCheckpointPoint?: never}
-export type CreatorCheckpointPointIdentity = Omit<CreatorCheckpointAttachmentIdentity, "kind" | "localBase" | "sourceClassification">;
+export interface VerifiedCreatorCheckpointPoint {
+	readonly __verifiedCreatorCheckpointPoint?: never;
+}
+export type CreatorCheckpointPointIdentity = Omit<
+	CreatorCheckpointAttachmentIdentity,
+	"kind" | "localBase" | "sourceClassification"
+>;
 const checkpointPoints = new WeakMap<VerifiedCreatorCheckpointPoint, CreatorCheckpointPointIdentity>();
 
 /** Opens the same fixed-creator point for original attachment and retained
  * historical snapshot roles. Native lineage and floor currency remain caller-owned. */
-export function openCreatorCheckpointPoint(input: unknown): Readonly<
-	{ ok: true; capability: VerifiedCreatorCheckpointPoint } | { ok: false; reason: string }
-> {
+export function openCreatorCheckpointPoint(
+	input: unknown
+): Readonly<{ ok: true; capability: VerifiedCreatorCheckpointPoint } | { ok: false; reason: string }> {
 	const fail = (reason: string): Readonly<{ ok: false; reason: string }> => Object.freeze({ ok: false, reason });
 	try {
-		const fields = capturePromotionRecord(input, ["expectedObjectId", "pinnedGenesisAnchorDigest",
-			"exactCanonicalGenesisAnchorPreimageBytes", "detachedGenesisSignature",
-			"exactCanonicalReattachmentCheckpointBytes", "exactCanonicalCutValueBytes", "exactCanonicalCommitQcBytes",
-			"exactCanonicalTrustStateRecordBytes", "exactCanonicalSnapshotManifestBytes", "exactCanonicalSnapshotPayloadBytes",
-			"exactCanonicalSettlementBytes"]);
+		const fields = capturePromotionRecord(input, [
+			"expectedObjectId",
+			"pinnedGenesisAnchorDigest",
+			"exactCanonicalGenesisAnchorPreimageBytes",
+			"detachedGenesisSignature",
+			"exactCanonicalReattachmentCheckpointBytes",
+			"exactCanonicalCutValueBytes",
+			"exactCanonicalCommitQcBytes",
+			"exactCanonicalTrustStateRecordBytes",
+			"exactCanonicalSnapshotManifestBytes",
+			"exactCanonicalSnapshotPayloadBytes",
+			"exactCanonicalSettlementBytes",
+		]);
 		if (fields === undefined) return fail("CHECKPOINT_INPUT_INVALID");
 		if (typeof fields.expectedObjectId !== "string" || typeof fields.pinnedGenesisAnchorDigest !== "string")
 			return fail("CHECKPOINT_INPUT_INVALID");
@@ -256,12 +381,23 @@ export function openCreatorCheckpointPoint(input: unknown): Readonly<
 		const qcBytes = capturePromotionBytes(fields.exactCanonicalCommitQcBytes, 65_536);
 		const trustBytes = capturePromotionBytes(fields.exactCanonicalTrustStateRecordBytes, 8192);
 		const settlementBytes = capturePromotionBytes(fields.exactCanonicalSettlementBytes, 32_768);
-		if (point === undefined || genesis === undefined || genesisSignature === undefined || cutBytes === undefined ||
-			qcBytes === undefined || trustBytes === undefined || settlementBytes === undefined)
+		if (
+			point === undefined ||
+			genesis === undefined ||
+			genesisSignature === undefined ||
+			cutBytes === undefined ||
+			qcBytes === undefined ||
+			trustBytes === undefined ||
+			settlementBytes === undefined
+		)
 			return fail("CHECKPOINT_CARRIERS_INVALID");
 		const trustRecord = canonicalCreatorDataRecord(trustBytes);
-		if (trustRecord === undefined || typeof trustRecord.currentEpoch !== "number" ||
-			typeof trustRecord.currentAnchorDigest !== "string") return fail("CHECKPOINT_TARGET_INVALID");
+		if (
+			trustRecord === undefined ||
+			typeof trustRecord.currentEpoch !== "number" ||
+			typeof trustRecord.currentAnchorDigest !== "string"
+		)
+			return fail("CHECKPOINT_TARGET_INVALID");
 		const checkpoint = openCreatorCheckpointTrust({
 			detachedGenesisSignature: genesisSignature,
 			exactCanonicalGenesisAnchorPreimageBytes: genesis,
@@ -269,53 +405,96 @@ export function openCreatorCheckpointPoint(input: unknown): Readonly<
 			exactCanonicalCurrentTrustStateRecordBytes: trustBytes,
 			exactCanonicalCutValueBytes: cutBytes,
 			exactCanonicalPredecessorTrustStateRecordBytes: point.exactCanonicalPredecessorTrustStateRecordBytes,
-			expectedCurrentHead: { objectId: fields.expectedObjectId, epoch: trustRecord.currentEpoch,
-				currentAnchorDigest: trustRecord.currentAnchorDigest },
+			expectedCurrentHead: {
+				objectId: fields.expectedObjectId,
+				epoch: trustRecord.currentEpoch,
+				currentAnchorDigest: trustRecord.currentAnchorDigest,
+			},
 			expectedObjectId: fields.expectedObjectId,
 			pinnedGenesisAnchorDigest: fields.pinnedGenesisAnchorDigest,
 		});
 		if (!checkpoint.ok) return fail(`CHECKPOINT_${checkpoint.reason}`);
 		const predecessor = resolveSealRecoveryTrust(checkpoint.predecessorTrust);
 		const target = resolveSealRecoveryTrust(checkpoint.currentTrust);
-		const predecessorAnchor = predecessor === undefined ? undefined : canonicalCreatorDataRecord(predecessor.exactCanonicalCurrentAnchorPreimageBytes);
-		const targetAnchor = target === undefined ? undefined : canonicalCreatorDataRecord(target.exactCanonicalCurrentAnchorPreimageBytes);
+		const predecessorAnchor =
+			predecessor === undefined
+				? undefined
+				: canonicalCreatorDataRecord(predecessor.exactCanonicalCurrentAnchorPreimageBytes);
+		const targetAnchor =
+			target === undefined ? undefined : canonicalCreatorDataRecord(target.exactCanonicalCurrentAnchorPreimageBytes);
 		const cut = canonicalCreatorDataRecord(cutBytes);
-		if (predecessor === undefined || target === undefined || predecessorAnchor === undefined ||
-			targetAnchor === undefined || cut === undefined || checkpoint.currentTrust.currentEpoch < 2 ||
-			settlementProfileFor(checkpoint.currentTrust.profileId) !== "v1" || Object.hasOwn(cut, "forwardPromotion"))
+		if (
+			predecessor === undefined ||
+			target === undefined ||
+			predecessorAnchor === undefined ||
+			targetAnchor === undefined ||
+			cut === undefined ||
+			checkpoint.currentTrust.currentEpoch < 2 ||
+			settlementProfileFor(checkpoint.currentTrust.profileId) !== "v1" ||
+			Object.hasOwn(cut, "forwardPromotion")
+		)
 			return fail("CHECKPOINT_TARGET_INVALID");
 		const predecessorAcl = openCanonicalLatchedAclSnapshot({
 			exactCanonicalLatchedAclBytes: point.exactCanonicalPredecessorAclBytes,
-			expectedAclDigest: String(predecessorAnchor.aclDigest), expectedEpoch: predecessor.currentEpoch,
-			expectedObjectId: fields.expectedObjectId, expectedProfileId: checkpoint.predecessorTrust.profileId,
+			expectedAclDigest: String(predecessorAnchor.aclDigest),
+			expectedEpoch: predecessor.currentEpoch,
+			expectedObjectId: fields.expectedObjectId,
+			expectedProfileId: checkpoint.predecessorTrust.profileId,
 		});
 		if (!predecessorAcl.ok) return fail("CHECKPOINT_PREDECESSOR_ACL_INVALID");
-		const manifestBytes = capturePromotionBytes(fields.exactCanonicalSnapshotManifestBytes, CREATOR_SNAPSHOT_PROFILE.maxManifestBytes);
+		const manifestBytes = capturePromotionBytes(
+			fields.exactCanonicalSnapshotManifestBytes,
+			CREATOR_SNAPSHOT_PROFILE.maxManifestBytes
+		);
 		const parameters = canonicalCreatorDataRecord(encodeCanonical(cut.parameters));
-		const maximumPayloadBytes = Math.min(Number(parameters?.maxSnapshotBytes), CREATOR_SNAPSHOT_PROFILE.maxSnapshotBytes);
+		const maximumPayloadBytes = Math.min(
+			Number(parameters?.maxSnapshotBytes),
+			CREATOR_SNAPSHOT_PROFILE.maxSnapshotBytes
+		);
 		if (manifestBytes === undefined || !Number.isSafeInteger(maximumPayloadBytes) || maximumPayloadBytes < 1)
 			return fail("CHECKPOINT_SNAPSHOT_INVALID");
-		const manifest = decodeSnapshotManifest({ exactCanonicalManifestBytes: manifestBytes,
-			expectedManifestDigest: String(cut.snapshotManifestDigest), profile: CREATOR_SNAPSHOT_PROFILE });
-		if (manifest.manifest.objectId !== fields.expectedObjectId || manifest.manifest.epoch !== predecessor.currentEpoch ||
-			manifest.manifest.anchor !== predecessor.currentAnchorDigest) return fail("CHECKPOINT_SNAPSHOT_INVALID");
+		const manifest = decodeSnapshotManifest({
+			exactCanonicalManifestBytes: manifestBytes,
+			expectedManifestDigest: String(cut.snapshotManifestDigest),
+			profile: CREATOR_SNAPSHOT_PROFILE,
+		});
+		if (
+			manifest.manifest.objectId !== fields.expectedObjectId ||
+			manifest.manifest.epoch !== predecessor.currentEpoch ||
+			manifest.manifest.anchor !== predecessor.currentAnchorDigest
+		)
+			return fail("CHECKPOINT_SNAPSHOT_INVALID");
 		const payloadBytes = capturePromotionBytes(fields.exactCanonicalSnapshotPayloadBytes, maximumPayloadBytes);
 		if (payloadBytes === undefined) return fail("CHECKPOINT_SNAPSHOT_INVALID");
 		let payloadOffset = 0;
 		for (const chunk of manifest.chunks) {
 			const end = payloadOffset + chunk.byteLength;
-			if (end > payloadBytes.byteLength || snapshotChunkDigest(chunk.index, payloadBytes.subarray(payloadOffset, end)) !== chunk.digest)
+			if (
+				end > payloadBytes.byteLength ||
+				snapshotChunkDigest(chunk.index, payloadBytes.subarray(payloadOffset, end)) !== chunk.digest
+			)
 				return fail("CHECKPOINT_SNAPSHOT_INVALID");
 			payloadOffset = end;
 		}
 		if (payloadOffset !== payloadBytes.byteLength) return fail("CHECKPOINT_SNAPSHOT_INVALID");
-		const snapshot = payloadBytes === undefined ? undefined : validateCreatorSnapshotData(payloadBytes, manifestBytes, cut, checkpoint.currentTrust.profileId);
-		if (snapshot === undefined || creatorDataDigest("ts-drp/snapshot-manifest/v3", manifestBytes) !== cut.snapshotManifestDigest ||
-			snapshot.manifest.stateDigest !== targetAnchor.stateDigest || snapshot.manifest.aclDigest !== targetAnchor.aclDigest)
+		const snapshot =
+			payloadBytes === undefined
+				? undefined
+				: validateCreatorSnapshotData(payloadBytes, manifestBytes, cut, checkpoint.currentTrust.profileId);
+		if (
+			snapshot === undefined ||
+			creatorDataDigest("ts-drp/snapshot-manifest/v3", manifestBytes) !== cut.snapshotManifestDigest ||
+			snapshot.manifest.stateDigest !== targetAnchor.stateDigest ||
+			snapshot.manifest.aclDigest !== targetAnchor.aclDigest
+		)
 			return fail("CHECKPOINT_SNAPSHOT_INVALID");
-		const targetAcl = openCanonicalLatchedAclSnapshot({ exactCanonicalLatchedAclBytes: snapshot.successorAclBytes,
-			expectedAclDigest: String(targetAnchor.aclDigest), expectedEpoch: target.currentEpoch,
-			expectedObjectId: fields.expectedObjectId, expectedProfileId: checkpoint.currentTrust.profileId });
+		const targetAcl = openCanonicalLatchedAclSnapshot({
+			exactCanonicalLatchedAclBytes: snapshot.successorAclBytes,
+			expectedAclDigest: String(targetAnchor.aclDigest),
+			expectedEpoch: target.currentEpoch,
+			expectedObjectId: fields.expectedObjectId,
+			expectedProfileId: checkpoint.currentTrust.profileId,
+		});
 		if (!targetAcl.ok) return fail("CHECKPOINT_TARGET_ACL_INVALID");
 		const previousRecord = canonicalCreatorDataRecord(point.exactCanonicalPredecessorSettlementBytes);
 		if (previousRecord === undefined) return fail("CHECKPOINT_PREDECESSOR_SETTLEMENT_INVALID");
@@ -329,51 +508,97 @@ export function openCreatorCheckpointPoint(input: unknown): Readonly<
 			expectedSnapshotManifestDigest: previousRecord.snapshotManifestDigest,
 		});
 		const previousIdentity = previous.ok ? resolveCreatorAuthorSettlement(previous.capability) : undefined;
-		const qcDigest = digestBlob(qcBytes), previousDigest = digestBlob(point.exactCanonicalPredecessorSettlementBytes);
-		if (!previous.ok || previousIdentity === undefined || !qcDigest.ok || !previousDigest.ok ||
+		const qcDigest = digestBlob(qcBytes),
+			previousDigest = digestBlob(point.exactCanonicalPredecessorSettlementBytes);
+		if (
+			!previous.ok ||
+			previousIdentity === undefined ||
+			!qcDigest.ok ||
+			!previousDigest.ok ||
 			previousIdentity.closedEpoch !== predecessor.currentEpoch - 1 ||
 			previousIdentity.closedAnchorDigest !== predecessorAnchor.previousAnchor ||
-			previousIdentity.historyRoot !== predecessorAnchor.historyRoot || previousIdentity.historySize !== predecessorAnchor.historySize)
+			previousIdentity.historyRoot !== predecessorAnchor.historyRoot ||
+			previousIdentity.historySize !== predecessorAnchor.historySize
+		)
 			return fail("CHECKPOINT_PREDECESSOR_SETTLEMENT_INVALID");
 		const cutValueDigest = creatorDataDigest("ts-drp/hard-epoch-cut/v3", cutBytes);
-		const proposed = openCreatorAuthorSettlement({ exactCanonicalRecordBytes: settlementBytes,
+		const proposed = openCreatorAuthorSettlement({
+			exactCanonicalRecordBytes: settlementBytes,
 			floorTrust: checkpoint.currentTrust,
 			expectedCommitQcRef: { digest: qcDigest.value, byteLength: qcBytes.byteLength },
 			expectedCurrentAclDigest: predecessorAnchor.aclDigest,
 			expectedSuccessorAclDigest: targetAnchor.aclDigest,
 			expectedCutValueDigest: cutValueDigest,
-			expectedSnapshotManifestDigest: cut.snapshotManifestDigest });
+			expectedSnapshotManifestDigest: cut.snapshotManifestDigest,
+		});
 		const identity = proposed.ok ? resolveCreatorAuthorSettlement(proposed.capability) : undefined;
-		if (!proposed.ok || identity === undefined || identity.closedEpoch !== predecessor.currentEpoch ||
+		if (
+			!proposed.ok ||
+			identity === undefined ||
+			identity.closedEpoch !== predecessor.currentEpoch ||
 			identity.closedAnchorDigest !== predecessor.currentAnchorDigest ||
-			identity.historyRoot !== cut.historyRoot || identity.historySize !== cut.historySize)
+			identity.historyRoot !== cut.historyRoot ||
+			identity.historySize !== cut.historySize
+		)
 			return fail("CHECKPOINT_SETTLEMENT_INVALID");
-		const advance = inspectCreatorAuthorSettlementAdvance({ currentAcl: predecessorAcl.snapshot, successorAcl: targetAcl.snapshot,
-			predecessor: { candidateDigest: previousDigest.value, closedEpoch: previousIdentity.closedEpoch,
-				successorEpoch: previousIdentity.successorEpoch, frontiers: previousIdentity.frontiers },
-			proposed: { closedEpoch: identity.closedEpoch, successorEpoch: identity.successorEpoch, frontiers: identity.frontiers,
-				priorCheckpointDigest: identity.priorCheckpointDigest, priorCheckpointKind: identity.priorCheckpointKind } });
+		const advance = inspectCreatorAuthorSettlementAdvance({
+			currentAcl: predecessorAcl.snapshot,
+			successorAcl: targetAcl.snapshot,
+			predecessor: {
+				candidateDigest: previousDigest.value,
+				closedEpoch: previousIdentity.closedEpoch,
+				successorEpoch: previousIdentity.successorEpoch,
+				frontiers: previousIdentity.frontiers,
+			},
+			proposed: {
+				closedEpoch: identity.closedEpoch,
+				successorEpoch: identity.successorEpoch,
+				frontiers: identity.frontiers,
+				priorCheckpointDigest: identity.priorCheckpointDigest,
+				priorCheckpointKind: identity.priorCheckpointKind,
+			},
+		});
 		if (!advance.ok) return fail(advance.reason);
 		const capability = Object.freeze({}) as VerifiedCreatorCheckpointPoint;
 		// Reuse the final closure's existing closed ACL. The compact proof keeps
 		// only the bounded remote trust/settlement bytes in the seventh slot;
 		// it is not a second current trust or a native intermediate generation.
 		const pointProofBytes = encodeCanonical(checkpointProofFields(point));
-		const proofCandidates = [cutBytes, qcBytes, trustBytes, settlementBytes, pointProofBytes].map(bytes => {
+		const proofCandidates = [cutBytes, qcBytes, trustBytes, settlementBytes, pointProofBytes].map((bytes) => {
 			const digest = digestBlob(bytes);
 			if (!digest.ok) throw new TypeError("checkpoint proof reference is invalid");
-			return Object.freeze({bytes: Uint8Array.from(bytes), ref: Object.freeze({digest: digest.value, byteLength: bytes.byteLength})});
+			return Object.freeze({
+				bytes: Uint8Array.from(bytes),
+				ref: Object.freeze({ digest: digest.value, byteLength: bytes.byteLength }),
+			});
 		});
-		checkpointPoints.set(capability, Object.freeze({
-			proofCandidates: Object.freeze(proofCandidates),
-			remoteCheckpoint: Object.freeze({ predecessorTrust: checkpoint.predecessorTrust,
-				exactCanonicalCheckpointBytes: Uint8Array.from(fields.exactCanonicalReattachmentCheckpointBytes as Uint8Array),
-				exactCanonicalPredecessorAclBytes: Uint8Array.from(point.exactCanonicalPredecessorAclBytes), settlement: previous.capability }),
-			target: Object.freeze({ trust: checkpoint.currentTrust, exactCanonicalLatchedAclBytes: Uint8Array.from(snapshot.successorAclBytes),
-				settlement: proposed.capability, manifestDigest: String(cut.snapshotManifestDigest),
-				payloadDigest: String(snapshot.manifest.payloadDigest), stateDigest: String(snapshot.manifest.stateDigest), cutValueDigest }) }));
+		checkpointPoints.set(
+			capability,
+			Object.freeze({
+				proofCandidates: Object.freeze(proofCandidates),
+				remoteCheckpoint: Object.freeze({
+					predecessorTrust: checkpoint.predecessorTrust,
+					exactCanonicalCheckpointBytes: Uint8Array.from(
+						fields.exactCanonicalReattachmentCheckpointBytes as Uint8Array
+					),
+					exactCanonicalPredecessorAclBytes: Uint8Array.from(point.exactCanonicalPredecessorAclBytes),
+					settlement: previous.capability,
+				}),
+				target: Object.freeze({
+					trust: checkpoint.currentTrust,
+					exactCanonicalLatchedAclBytes: Uint8Array.from(snapshot.successorAclBytes),
+					settlement: proposed.capability,
+					manifestDigest: String(cut.snapshotManifestDigest),
+					payloadDigest: String(snapshot.manifest.payloadDigest),
+					stateDigest: String(snapshot.manifest.stateDigest),
+					cutValueDigest,
+				}),
+			})
+		);
 		return Object.freeze({ ok: true, capability });
-	} catch { return fail("CHECKPOINT_INPUT_INVALID"); }
+	} catch {
+		return fail("CHECKPOINT_INPUT_INVALID");
+	}
 }
 
 /**
@@ -381,69 +606,131 @@ export function openCreatorCheckpointPoint(input: unknown): Readonly<
  * @param capability - Checkpoint authority produced by this transition owner.
  * @returns Bound local/remote/target identities, never skipped-source commitment.
  */
-export function resolveCreatorCheckpointAttachment(capability: VerifiedCreatorCheckpointAttachment): CreatorCheckpointAttachmentIdentity | undefined {
+export function resolveCreatorCheckpointAttachment(
+	capability: VerifiedCreatorCheckpointAttachment
+): CreatorCheckpointAttachmentIdentity | undefined {
 	const material = checkpointAttachments.get(capability);
-	return material === undefined ? undefined : Object.freeze({ ...material,
-		localBase: Object.freeze({ ...material.localBase, head: Object.freeze({ ...material.localBase.head }) }),
-		proofCandidates: Object.freeze(material.proofCandidates.map(candidate => Object.freeze({
-			bytes: Uint8Array.from(candidate.bytes), ref: Object.freeze({...candidate.ref})}))),
-		remoteCheckpoint: Object.freeze({ ...material.remoteCheckpoint,
-			exactCanonicalCheckpointBytes: Uint8Array.from(material.remoteCheckpoint.exactCanonicalCheckpointBytes),
-			exactCanonicalPredecessorAclBytes: Uint8Array.from(material.remoteCheckpoint.exactCanonicalPredecessorAclBytes) }),
-		target: Object.freeze({ ...material.target, exactCanonicalLatchedAclBytes: Uint8Array.from(material.target.exactCanonicalLatchedAclBytes) }) });
+	return material === undefined
+		? undefined
+		: Object.freeze({
+				...material,
+				localBase: Object.freeze({ ...material.localBase, head: Object.freeze({ ...material.localBase.head }) }),
+				proofCandidates: Object.freeze(
+					material.proofCandidates.map((candidate) =>
+						Object.freeze({
+							bytes: Uint8Array.from(candidate.bytes),
+							ref: Object.freeze({ ...candidate.ref }),
+						})
+					)
+				),
+				remoteCheckpoint: Object.freeze({
+					...material.remoteCheckpoint,
+					exactCanonicalCheckpointBytes: Uint8Array.from(material.remoteCheckpoint.exactCanonicalCheckpointBytes),
+					exactCanonicalPredecessorAclBytes: Uint8Array.from(
+						material.remoteCheckpoint.exactCanonicalPredecessorAclBytes
+					),
+				}),
+				target: Object.freeze({
+					...material.target,
+					exactCanonicalLatchedAclBytes: Uint8Array.from(material.target.exactCanonicalLatchedAclBytes),
+				}),
+			});
 }
 
 /** Resolves only point capabilities produced by the original checkpoint verifier. */
-export function resolveCreatorCheckpointPoint(capability: VerifiedCreatorCheckpointPoint): CreatorCheckpointPointIdentity | undefined {
+export function resolveCreatorCheckpointPoint(
+	capability: VerifiedCreatorCheckpointPoint
+): CreatorCheckpointPointIdentity | undefined {
 	const point = checkpointPoints.get(capability);
-	return point === undefined ? undefined : Object.freeze({...point,
-		proofCandidates: Object.freeze(point.proofCandidates.map(candidate => Object.freeze({bytes: Uint8Array.from(candidate.bytes),
-			ref: Object.freeze({...candidate.ref})}))),
-		remoteCheckpoint: Object.freeze({...point.remoteCheckpoint,
-			exactCanonicalCheckpointBytes: Uint8Array.from(point.remoteCheckpoint.exactCanonicalCheckpointBytes),
-			exactCanonicalPredecessorAclBytes: Uint8Array.from(point.remoteCheckpoint.exactCanonicalPredecessorAclBytes)}),
-		target: Object.freeze({...point.target, exactCanonicalLatchedAclBytes: Uint8Array.from(point.target.exactCanonicalLatchedAclBytes)})});
+	return point === undefined
+		? undefined
+		: Object.freeze({
+				...point,
+				proofCandidates: Object.freeze(
+					point.proofCandidates.map((candidate) =>
+						Object.freeze({ bytes: Uint8Array.from(candidate.bytes), ref: Object.freeze({ ...candidate.ref }) })
+					)
+				),
+				remoteCheckpoint: Object.freeze({
+					...point.remoteCheckpoint,
+					exactCanonicalCheckpointBytes: Uint8Array.from(point.remoteCheckpoint.exactCanonicalCheckpointBytes),
+					exactCanonicalPredecessorAclBytes: Uint8Array.from(point.remoteCheckpoint.exactCanonicalPredecessorAclBytes),
+				}),
+				target: Object.freeze({
+					...point.target,
+					exactCanonicalLatchedAclBytes: Uint8Array.from(point.target.exactCanonicalLatchedAclBytes),
+				}),
+			});
 }
 
 /** Exact logical point closure. The actual local base remains an independently checked native CAS owner. */
-export function inspectCreatorCheckpointTransition(input: Readonly<{
-	checkpoint: VerifiedCreatorCheckpointAttachment;
-	localHead: PresentHead;
-	currentTrust: CurrentAnchorTrust;
-	current: CreatorTransitionClosure;
-	proposed: CreatorTransitionClosure;
-}>): boolean {
+export function inspectCreatorCheckpointTransition(
+	input: Readonly<{
+		checkpoint: VerifiedCreatorCheckpointAttachment;
+		localHead: PresentHead;
+		currentTrust: CurrentAnchorTrust;
+		current: CreatorTransitionClosure;
+		proposed: CreatorTransitionClosure;
+	}>
+): boolean {
 	try {
 		const point = checkpointAttachments.get(input.checkpoint);
-		if (point === undefined || point.localBase.trust !== input.currentTrust ||
-			compareBytes(encodeHeadRecordV1(point.localBase.head), encodeHeadRecordV1(input.localHead)) !== 0) return false;
+		if (
+			point === undefined ||
+			point.localBase.trust !== input.currentTrust ||
+			compareBytes(encodeHeadRecordV1(point.localBase.head), encodeHeadRecordV1(input.localHead)) !== 0
+		)
+			return false;
 		const exactClosure = (closure: CreatorTransitionClosure): boolean => {
-			if (closure.closure.length !== closure.candidates.length ||
+			if (
+				closure.closure.length !== closure.candidates.length ||
 				closure.closure.length > AHE_BOUNDED_READ_LIMITS.maxClosureReferences ||
-				new Set(closure.closure.map(ref => ref.digest)).size !== closure.closure.length) return false;
-			return closure.candidates.every(candidate => exactCandidate(candidate) &&
-				closure.closure.some(ref => sameRef(ref, candidate.ref)));
+				new Set(closure.closure.map((ref) => ref.digest)).size !== closure.closure.length
+			)
+				return false;
+			return closure.candidates.every(
+				(candidate) => exactCandidate(candidate) && closure.closure.some((ref) => sameRef(ref, candidate.ref))
+			);
 		};
 		const localDigest = digestClosure(input.current.closure);
-		if (!exactClosure(input.current) || !exactClosure(input.proposed) || !localDigest.ok ||
-			localDigest.value !== input.localHead.closureDigest) return false;
-		const projection = input.current.candidates.filter(candidate => {
+		if (
+			!exactClosure(input.current) ||
+			!exactClosure(input.proposed) ||
+			!localDigest.ok ||
+			localDigest.value !== input.localHead.closureDigest
+		)
+			return false;
+		const projection = input.current.candidates.filter((candidate) => {
 			const value = canonicalCreatorDataRecord(candidate.bytes);
-			return value?.kind === (input.currentTrust.currentEpoch === 0 ? "v3-live-generation-1" : "v3-live-generation-2") &&
-				value.objectId === input.currentTrust.objectId && value.epoch === input.currentTrust.currentEpoch;
+			return (
+				value?.kind === (input.currentTrust.currentEpoch === 0 ? "v3-live-generation-1" : "v3-live-generation-2") &&
+				value.objectId === input.currentTrust.objectId &&
+				value.epoch === input.currentTrust.currentEpoch
+			);
 		});
 		if (projection.length !== 1 || input.proposed.candidates.length !== point.proofCandidates.length + 2) return false;
 		const retainedProjection = projection[0]!;
 		for (const candidate of [...point.proofCandidates, retainedProjection]) {
-			const actual = input.proposed.candidates.filter(value => sameRef(value.ref, candidate.ref));
+			const actual = input.proposed.candidates.filter((value) => sameRef(value.ref, candidate.ref));
 			if (actual.length !== 1 || compareBytes(actual[0]!.bytes, candidate.bytes) !== 0) return false;
 		}
-		const history = input.proposed.candidates.filter(candidate => canonicalCreatorDataRecord(candidate.bytes)?.kind === "creator-close-history-1");
+		const history = input.proposed.candidates.filter(
+			(candidate) => canonicalCreatorDataRecord(candidate.bytes)?.kind === "creator-close-history-1"
+		);
 		const cut = point.proofCandidates[0]!;
 		const cutRecord = canonicalCreatorDataRecord(cut.bytes);
-		return history.length === 1 && openCreatorCloseHistory({bytes: history[0]!.bytes,
-			exactCanonicalCutValueBytes: cut.bytes, historyRoot: cutRecord?.historyRoot, historySize: cutRecord?.historySize}) !== undefined;
-	} catch { return false; }
+		return (
+			history.length === 1 &&
+			openCreatorCloseHistory({
+				bytes: history[0]!.bytes,
+				exactCanonicalCutValueBytes: cut.bytes,
+				historyRoot: cutRecord?.historyRoot,
+				historySize: cutRecord?.historySize,
+			}) !== undefined
+		);
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -557,16 +844,19 @@ export interface CreatorHistoricalIssuanceIdentity {
 	readonly successorEpoch: number;
 }
 
-const verifiedHistoricalIssuance = new WeakMap<VerifiedCreatorHistoricalIssuance, Readonly<{
-	identity: CreatorHistoricalIssuanceIdentity;
-	exactCanonicalLatchedAclBytes: Uint8Array;
-	exactCanonicalSourceAnchorPreimageBytes?: Uint8Array;
-	detachedSourceAnchorSignature?: Uint8Array;
-	profileId: string;
-	settlement?: VerifiedCreatorAuthorSettlement;
-	/** The verbatim signed material of a member's settlement frontier (settlement branch only). */
-	memberFrontier?: MemberFrontierMaterial;
-}>>();
+const verifiedHistoricalIssuance = new WeakMap<
+	VerifiedCreatorHistoricalIssuance,
+	Readonly<{
+		identity: CreatorHistoricalIssuanceIdentity;
+		exactCanonicalLatchedAclBytes: Uint8Array;
+		exactCanonicalSourceAnchorPreimageBytes?: Uint8Array;
+		detachedSourceAnchorSignature?: Uint8Array;
+		profileId: string;
+		settlement?: VerifiedCreatorAuthorSettlement;
+		/** The verbatim signed material of a member's settlement frontier (settlement branch only). */
+		memberFrontier?: MemberFrontierMaterial;
+	}>
+>();
 
 export interface VerifiedCreatorMemberFrontier {
 	readonly __verifiedCreatorMemberFrontier?: never;
@@ -574,15 +864,38 @@ export interface VerifiedCreatorMemberFrontier {
 
 const MEMBER_FRONTIER_KIND = "creator-settlement-member-frontier-1";
 const MEMBER_FRONTIER_DOMAIN = "ts-drp/settlement-source-context/v1";
-const MEMBER_FRONTIER_KEYS = ["kind", "version", "anchorPreimage", "anchorSignature", "settlementBytes", "cutBytes", "qcBytes"] as const;
+const MEMBER_FRONTIER_KEYS = [
+	"kind",
+	"version",
+	"anchorPreimage",
+	"anchorSignature",
+	"settlementBytes",
+	"cutBytes",
+	"qcBytes",
+] as const;
 const memberFrontierLimits = { maxBytes: 131_072, maxDepth: 2, maxItems: 32 };
 const verifiedMemberFrontiers = new WeakMap<VerifiedCreatorMemberFrontier, CreatorHistoricalIssuanceIdentity>();
 
-type MemberFrontierMaterial = Readonly<{ settlementBytes: Uint8Array; cutBytes: Uint8Array; qcBytes: Uint8Array;
-	anchorPreimage: Uint8Array; anchorSignature: Uint8Array }>;
-const encodeMemberFrontier = (frontier: MemberFrontierMaterial): Uint8Array => encodeCanonical({ kind: MEMBER_FRONTIER_KIND,
-	version: 1, anchorPreimage: frontier.anchorPreimage, anchorSignature: frontier.anchorSignature,
-	settlementBytes: frontier.settlementBytes, cutBytes: frontier.cutBytes, qcBytes: frontier.qcBytes }, memberFrontierLimits);
+type MemberFrontierMaterial = Readonly<{
+	settlementBytes: Uint8Array;
+	cutBytes: Uint8Array;
+	qcBytes: Uint8Array;
+	anchorPreimage: Uint8Array;
+	anchorSignature: Uint8Array;
+}>;
+const encodeMemberFrontier = (frontier: MemberFrontierMaterial): Uint8Array =>
+	encodeCanonical(
+		{
+			kind: MEMBER_FRONTIER_KIND,
+			version: 1,
+			anchorPreimage: frontier.anchorPreimage,
+			anchorSignature: frontier.anchorSignature,
+			settlementBytes: frontier.settlementBytes,
+			cutBytes: frontier.cutBytes,
+			qcBytes: frontier.qcBytes,
+		},
+		memberFrontierLimits
+	);
 
 type SettlementFrontier = readonly [author: string, admissionEpoch: number, terminalThrough: number | null];
 
@@ -834,7 +1147,10 @@ export function inspectCreatorAuthorSettlementAdvance(
 
 type CreatorTransitionSyntax = ReturnType<typeof createCreatorCanonicalSyntaxReader>;
 
-function record(candidate: DetachedClosureCandidate, syntax?: CreatorTransitionSyntax): Readonly<Record<string, unknown>> | undefined {
+function record(
+	candidate: DetachedClosureCandidate,
+	syntax?: CreatorTransitionSyntax
+): Readonly<Record<string, unknown>> | undefined {
 	try {
 		// The original selector is decode-only, NOT canonicalCreatorDataRecord.
 		// Full-field users receive the existing syntax owner's detached copy.
@@ -847,11 +1163,18 @@ function record(candidate: DetachedClosureCandidate, syntax?: CreatorTransitionS
 	}
 }
 
-function candidateSelection(candidate: DetachedClosureCandidate, syntax?: CreatorTransitionSyntax): Readonly<Record<string, unknown>> | undefined {
+function candidateSelection(
+	candidate: DetachedClosureCandidate,
+	syntax?: CreatorTransitionSyntax
+): Readonly<Record<string, unknown>> | undefined {
 	return syntax === undefined ? record(candidate) : syntax.selection(candidate.bytes);
 }
 
-function candidateMetadata(candidate: DetachedClosureCandidate, syntax?: CreatorTransitionSyntax, includeCurrentAnchor = false): Readonly<Record<string, unknown>> | undefined {
+function candidateMetadata(
+	candidate: DetachedClosureCandidate,
+	syntax?: CreatorTransitionSyntax,
+	includeCurrentAnchor = false
+): Readonly<Record<string, unknown>> | undefined {
 	return syntax === undefined ? record(candidate) : syntax.metadata(candidate.bytes, includeCurrentAnchor);
 }
 
@@ -904,16 +1227,31 @@ function hex(bytes: Uint8Array): string {
 	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function retirementCandidates(closure: CreatorTransitionClosure, syntax?: CreatorTransitionSyntax): readonly DetachedClosureCandidate[] {
-	return closure.candidates.filter((candidate) => candidateSelection(candidate, syntax)?.kind === CREATOR_ISSUANCE_RETIREMENT_KIND);
+function retirementCandidates(
+	closure: CreatorTransitionClosure,
+	syntax?: CreatorTransitionSyntax
+): readonly DetachedClosureCandidate[] {
+	return closure.candidates.filter(
+		(candidate) => candidateSelection(candidate, syntax)?.kind === CREATOR_ISSUANCE_RETIREMENT_KIND
+	);
 }
 
-function aggregateCandidates(closure: CreatorTransitionClosure, syntax?: CreatorTransitionSyntax): readonly DetachedClosureCandidate[] {
-	return closure.candidates.filter((candidate) => candidateSelection(candidate, syntax)?.kind === CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND);
+function aggregateCandidates(
+	closure: CreatorTransitionClosure,
+	syntax?: CreatorTransitionSyntax
+): readonly DetachedClosureCandidate[] {
+	return closure.candidates.filter(
+		(candidate) => candidateSelection(candidate, syntax)?.kind === CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND
+	);
 }
 
-function settlementCandidates(closure: CreatorTransitionClosure, syntax?: CreatorTransitionSyntax): readonly DetachedClosureCandidate[] {
-	return closure.candidates.filter((candidate) => candidateSelection(candidate, syntax)?.kind === CREATOR_AUTHOR_SETTLEMENT_KIND);
+function settlementCandidates(
+	closure: CreatorTransitionClosure,
+	syntax?: CreatorTransitionSyntax
+): readonly DetachedClosureCandidate[] {
+	return closure.candidates.filter(
+		(candidate) => candidateSelection(candidate, syntax)?.kind === CREATOR_AUTHOR_SETTLEMENT_KIND
+	);
 }
 
 /**
@@ -929,7 +1267,11 @@ export function exactCreatorTransitionOccurrence(
 	return closure.filter((ref) => sameRef(ref, candidate.ref)).length === 1;
 }
 
-function currentAnchorAclDigest(closure: CreatorTransitionClosure, trust: CurrentAnchorTrust, syntax?: CreatorTransitionSyntax): string | undefined {
+function currentAnchorAclDigest(
+	closure: CreatorTransitionClosure,
+	trust: CurrentAnchorTrust,
+	syntax?: CreatorTransitionSyntax
+): string | undefined {
 	const trustCandidate = uniqueCreatorTransitionCandidate(
 		closure.candidates,
 		"drp-anchor-trust-state",
@@ -980,7 +1322,10 @@ function currentAnchorAclDigest(closure: CreatorTransitionClosure, trust: Curren
  * @returns Unique validated evidence, or undefined on ambiguity or refusal.
  */
 export function openCreatorTransitionRetirement(
-	candidate: DetachedClosureCandidate, floorTrust: CurrentAnchorTrust, cut: DetachedClosureCandidate, qc: DetachedClosureCandidate
+	candidate: DetachedClosureCandidate,
+	floorTrust: CurrentAnchorTrust,
+	cut: DetachedClosureCandidate,
+	qc: DetachedClosureCandidate
 ): ReturnType<typeof openCreatorTransitionRetirementOwned> {
 	return openCreatorTransitionRetirementOwned(candidate, floorTrust, cut, qc);
 }
@@ -1035,7 +1380,10 @@ function openCreatorTransitionRetirementOwned(
  * @returns Unique validated evidence, or undefined on ambiguity or refusal.
  */
 export function openCreatorTransitionAggregate(
-	candidate: DetachedClosureCandidate, floorTrust: CurrentAnchorTrust, cut: DetachedClosureCandidate, qc: DetachedClosureCandidate,
+	candidate: DetachedClosureCandidate,
+	floorTrust: CurrentAnchorTrust,
+	cut: DetachedClosureCandidate,
+	qc: DetachedClosureCandidate,
 	currentAuthority: Readonly<{ readonly acl?: DetachedClosureCandidate; readonly trust?: CurrentAnchorTrust }>
 ): ReturnType<typeof openCreatorTransitionAggregateOwned> {
 	return openCreatorTransitionAggregateOwned(candidate, floorTrust, cut, qc, currentAuthority);
@@ -1111,7 +1459,10 @@ function openCreatorTransitionAggregateOwned(
  * @returns Unique validated evidence, or undefined on ambiguity or refusal.
  */
 export function openCreatorTransitionSettlement(
-	candidate: DetachedClosureCandidate, floorTrust: CurrentAnchorTrust, cut: DetachedClosureCandidate, qc: DetachedClosureCandidate,
+	candidate: DetachedClosureCandidate,
+	floorTrust: CurrentAnchorTrust,
+	cut: DetachedClosureCandidate,
+	qc: DetachedClosureCandidate,
 	expectedCurrentAclDigest: string
 ): ReturnType<typeof openCreatorTransitionSettlementOwned> {
 	return openCreatorTransitionSettlementOwned(candidate, floorTrust, cut, qc, expectedCurrentAclDigest);
@@ -1241,14 +1592,28 @@ export function openVerifiedCreatorHistoricalIssuance(
 		// no latest frontier, membership, inclusion, noninclusion or Writer role.
 		if (selected === undefined && evidence.settlement !== undefined && input.retainedSourceCustody !== undefined) {
 			const retained = resolveCreatorSourceCustody(input.retainedSourceCustody);
-			const sourceWriter = retained === undefined ? undefined : authorizeLatchedApplicationWrite({author: input.author, snapshot: retained.acl});
-			if (retained !== undefined && retained.trust.objectId === input.floorTrust.objectId &&
-				retained.trust.genesisAnchorDigest === input.floorTrust.genesisAnchorDigest && retained.trust.currentEpoch <= closedEpoch &&
-				sourceWriter?.ok && sourceWriter.authorized) {
+			const sourceWriter =
+				retained === undefined
+					? undefined
+					: authorizeLatchedApplicationWrite({ author: input.author, snapshot: retained.acl });
+			if (
+				retained !== undefined &&
+				retained.trust.objectId === input.floorTrust.objectId &&
+				retained.trust.genesisAnchorDigest === input.floorTrust.genesisAnchorDigest &&
+				retained.trust.currentEpoch <= closedEpoch &&
+				sourceWriter?.ok &&
+				sourceWriter.authorized
+			) {
 				const identity = evidence.settlement.identity;
-				selected = Object.freeze({author: input.author, admittedAuthorSequence: null,
-					closedEpoch: identity.closedEpoch, closedAnchorDigest: identity.closedAnchorDigest,
-					objectId: identity.objectId, successorEpoch: identity.successorEpoch, successorAnchorDigest: identity.successorAnchorDigest});
+				selected = Object.freeze({
+					author: input.author,
+					admittedAuthorSequence: null,
+					closedEpoch: identity.closedEpoch,
+					closedAnchorDigest: identity.closedAnchorDigest,
+					objectId: identity.objectId,
+					successorEpoch: identity.successorEpoch,
+					successorAnchorDigest: identity.successorAnchorDigest,
+				});
 			}
 		}
 		if (
@@ -1260,31 +1625,54 @@ export function openVerifiedCreatorHistoricalIssuance(
 			return undefined;
 		}
 		const capability = Object.freeze({}) as VerifiedCreatorHistoricalIssuance;
-		const closedTrustCandidate = uniqueCreatorTransitionCandidate(input.closure.candidates, "drp-anchor-trust-state", closedEpoch);
+		const closedTrustCandidate = uniqueCreatorTransitionCandidate(
+			input.closure.candidates,
+			"drp-anchor-trust-state",
+			closedEpoch
+		);
 		const closedTrustRecord = closedTrustCandidate === undefined ? undefined : record(closedTrustCandidate);
-		const sourceMaterial = input.sourceTrust?.objectId === selected.objectId && input.sourceTrust.currentEpoch === selected.closedEpoch &&
-			input.sourceTrust.currentAnchorDigest === selected.closedAnchorDigest ? readCreatorSettlementSourceAnchor(input.sourceTrust) : undefined;
+		const sourceMaterial =
+			input.sourceTrust?.objectId === selected.objectId &&
+			input.sourceTrust.currentEpoch === selected.closedEpoch &&
+			input.sourceTrust.currentAnchorDigest === selected.closedAnchorDigest
+				? readCreatorSettlementSourceAnchor(input.sourceTrust)
+				: undefined;
 		const sourceAnchor = sourceMaterial?.anchorPreimage ?? closedTrustRecord?.exactCanonicalCurrentAnchorPreimageBytes;
 		const sourceSignature = sourceMaterial?.anchorSignature ?? closedTrustRecord?.detachedCurrentAnchorSignature;
-		verifiedHistoricalIssuance.set(capability, Object.freeze({identity:selected,exactCanonicalLatchedAclBytes:new Uint8Array(acl.bytes),profileId:input.floorTrust.profileId,
-			...(sourceAnchor instanceof Uint8Array && sourceSignature instanceof Uint8Array ? {
-				exactCanonicalSourceAnchorPreimageBytes: new Uint8Array(sourceAnchor), detachedSourceAnchorSignature: new Uint8Array(sourceSignature),
-			} : {}),
-			...(evidence.settlement === undefined ? {} : {settlement:evidence.settlement.capability}),
-			...(input.captureMemberFrontier === true && evidence.settlement !== undefined && selected.admissionEpoch !== undefined &&
+		verifiedHistoricalIssuance.set(
+			capability,
+			Object.freeze({
+				identity: selected,
+				exactCanonicalLatchedAclBytes: new Uint8Array(acl.bytes),
+				profileId: input.floorTrust.profileId,
+				...(sourceAnchor instanceof Uint8Array && sourceSignature instanceof Uint8Array
+					? {
+							exactCanonicalSourceAnchorPreimageBytes: new Uint8Array(sourceAnchor),
+							detachedSourceAnchorSignature: new Uint8Array(sourceSignature),
+						}
+					: {}),
+				...(evidence.settlement === undefined ? {} : { settlement: evidence.settlement.capability }),
+				...(input.captureMemberFrontier === true &&
+				evidence.settlement !== undefined &&
+				selected.admissionEpoch !== undefined &&
 				selected.admittedAuthorSequence !== null
-				? (() => {
-						const anchor = readCreatorSettlementSourceAnchor(input.floorTrust);
-						if (anchor === undefined) return {};
-						const memberFrontier = Object.freeze({
-							settlementBytes: new Uint8Array(evidence.settlement.candidate.bytes), cutBytes: new Uint8Array(evidence.cut.bytes),
-							qcBytes: new Uint8Array(evidence.qc.bytes), anchorPreimage: new Uint8Array(anchor.anchorPreimage),
-							anchorSignature: new Uint8Array(anchor.anchorSignature)});
-						// Sizing charges exactly this record from here on (G21).
-						recordCreatorMemberFrontierWidth(input.floorTrust, encodeMemberFrontier(memberFrontier).byteLength);
-						return {memberFrontier};
-					})()
-				: {})}));
+					? (() => {
+							const anchor = readCreatorSettlementSourceAnchor(input.floorTrust);
+							if (anchor === undefined) return {};
+							const memberFrontier = Object.freeze({
+								settlementBytes: new Uint8Array(evidence.settlement.candidate.bytes),
+								cutBytes: new Uint8Array(evidence.cut.bytes),
+								qcBytes: new Uint8Array(evidence.qc.bytes),
+								anchorPreimage: new Uint8Array(anchor.anchorPreimage),
+								anchorSignature: new Uint8Array(anchor.anchorSignature),
+							});
+							// Sizing charges exactly this record from here on (G21).
+							recordCreatorMemberFrontierWidth(input.floorTrust, encodeMemberFrontier(memberFrontier).byteLength);
+							return { memberFrontier };
+						})()
+					: {}),
+			})
+		);
 		return capability;
 	} catch {
 		return undefined;
@@ -1312,20 +1700,29 @@ export function resolveVerifiedCreatorHistoricalIssuance(
  * @param currentTrust - The plane's current trust (the anchor must open under it).
  * @returns The context, or undefined when the capability carries no member frontier.
  */
-export function captureCreatorMemberFrontier(capability: VerifiedCreatorHistoricalIssuance,
-	currentTrust: CurrentAnchorTrust): Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }> | undefined {
+export function captureCreatorMemberFrontier(
+	capability: VerifiedCreatorHistoricalIssuance,
+	currentTrust: CurrentAnchorTrust
+): Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }> | undefined {
 	const material = verifiedHistoricalIssuance.get(capability);
 	const frontier = material?.memberFrontier;
 	if (material === undefined || frontier === undefined) return undefined;
 	const bytes = encodeMemberFrontier(frontier);
 	// Persist only what sizing charged: the width registered for the installed anchor.
 	if (creatorMemberFrontierWidth(currentTrust) !== bytes.byteLength) return undefined;
-	const context = Object.freeze({ digest: hashDomain(MEMBER_FRONTIER_DOMAIN, bytes), exactCanonicalContextBytes: bytes });
+	const context = Object.freeze({
+		digest: hashDomain(MEMBER_FRONTIER_DOMAIN, bytes),
+		exactCanonicalContextBytes: bytes,
+	});
 	const reopened = openCreatorMemberFrontier({ currentTrust, context, author: material.identity.author });
 	const identity = reopened === undefined ? undefined : resolveCreatorMemberFrontier(reopened);
-	return identity === undefined || identity.admittedAuthorSequence !== material.identity.admittedAuthorSequence ||
-		identity.admissionEpoch !== material.identity.admissionEpoch || identity.closedEpoch !== material.identity.closedEpoch ||
-		identity.successorEpoch !== material.identity.successorEpoch ? undefined : context;
+	return identity === undefined ||
+		identity.admittedAuthorSequence !== material.identity.admittedAuthorSequence ||
+		identity.admissionEpoch !== material.identity.admissionEpoch ||
+		identity.closedEpoch !== material.identity.closedEpoch ||
+		identity.successorEpoch !== material.identity.successorEpoch
+		? undefined
+		: context;
 }
 
 /**
@@ -1336,41 +1733,76 @@ export function captureCreatorMemberFrontier(capability: VerifiedCreatorHistoric
  * @param input - Installed trust, the persisted context, and the plan's author.
  * @returns A private capability, or undefined on any refusal.
  */
-export function openCreatorMemberFrontier(input: Readonly<{
-	currentTrust: CurrentAnchorTrust;
-	context: Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }>;
-	author: string;
-}>): VerifiedCreatorMemberFrontier | undefined {
+export function openCreatorMemberFrontier(
+	input: Readonly<{
+		currentTrust: CurrentAnchorTrust;
+		context: Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }>;
+		author: string;
+	}>
+): VerifiedCreatorMemberFrontier | undefined {
 	try {
 		const bytes = new Uint8Array(input.context.exactCanonicalContextBytes);
-		if (bytes.byteLength === 0 || bytes.byteLength > memberFrontierLimits.maxBytes ||
-			compareBytes(hashDomain(MEMBER_FRONTIER_DOMAIN, bytes), input.context.digest) !== 0) return undefined;
+		if (
+			bytes.byteLength === 0 ||
+			bytes.byteLength > memberFrontierLimits.maxBytes ||
+			compareBytes(hashDomain(MEMBER_FRONTIER_DOMAIN, bytes), input.context.digest) !== 0
+		)
+			return undefined;
 		const decoded = decodeCanonical(bytes, memberFrontierLimits) as Record<string, unknown>;
-		if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded) ||
-			Object.keys(decoded).length !== MEMBER_FRONTIER_KEYS.length || MEMBER_FRONTIER_KEYS.some(key => !Object.hasOwn(decoded, key)) ||
-			decoded.kind !== MEMBER_FRONTIER_KIND || decoded.version !== 1 ||
-			compareBytes(encodeCanonical(decoded, memberFrontierLimits), bytes) !== 0) return undefined;
-		const field = (name: string): Uint8Array | undefined => decoded[name] instanceof Uint8Array ? new Uint8Array(decoded[name]) : undefined;
-		const anchorPreimage = field("anchorPreimage"), anchorSignature = field("anchorSignature");
-		const settlementBytes = field("settlementBytes"), cutBytes = field("cutBytes"), qcBytes = field("qcBytes");
-		if (anchorPreimage === undefined || anchorSignature === undefined || settlementBytes === undefined ||
-			cutBytes === undefined || qcBytes === undefined) return undefined;
+		if (
+			decoded === null ||
+			typeof decoded !== "object" ||
+			Array.isArray(decoded) ||
+			Object.keys(decoded).length !== MEMBER_FRONTIER_KEYS.length ||
+			MEMBER_FRONTIER_KEYS.some((key) => !Object.hasOwn(decoded, key)) ||
+			decoded.kind !== MEMBER_FRONTIER_KIND ||
+			decoded.version !== 1 ||
+			compareBytes(encodeCanonical(decoded, memberFrontierLimits), bytes) !== 0
+		)
+			return undefined;
+		const field = (name: string): Uint8Array | undefined =>
+			decoded[name] instanceof Uint8Array ? new Uint8Array(decoded[name]) : undefined;
+		const anchorPreimage = field("anchorPreimage"),
+			anchorSignature = field("anchorSignature");
+		const settlementBytes = field("settlementBytes"),
+			cutBytes = field("cutBytes"),
+			qcBytes = field("qcBytes");
+		if (
+			anchorPreimage === undefined ||
+			anchorSignature === undefined ||
+			settlementBytes === undefined ||
+			cutBytes === undefined ||
+			qcBytes === undefined
+		)
+			return undefined;
 		const current = input.currentTrust;
-		const trust = openCreatorSettlementSourceTrust(current, anchorPreimage, anchorSignature, current.objectId,
-			current.genesisAnchorDigest);
+		const trust = openCreatorSettlementSourceTrust(
+			current,
+			anchorPreimage,
+			anchorSignature,
+			current.objectId,
+			current.genesisAnchorDigest
+		);
 		if (trust === undefined || trust.currentEpoch < 1 || trust.currentEpoch > current.currentEpoch) return undefined;
 		const candidate = (value: Uint8Array): DetachedClosureCandidate | undefined => {
 			const digest = digestBlob(value);
-			return digest.ok ? Object.freeze({ bytes: value, ref: Object.freeze({ digest: digest.value, byteLength: value.byteLength }) }) : undefined;
+			return digest.ok
+				? Object.freeze({ bytes: value, ref: Object.freeze({ digest: digest.value, byteLength: value.byteLength }) })
+				: undefined;
 		};
-		const settlement = candidate(settlementBytes), cut = candidate(cutBytes), qc = candidate(qcBytes);
+		const settlement = candidate(settlementBytes),
+			cut = candidate(cutBytes),
+			qc = candidate(qcBytes);
 		const currentAclDigest = settlement === undefined ? undefined : record(settlement)?.currentAclDigest;
-		if (settlement === undefined || cut === undefined || qc === undefined || typeof currentAclDigest !== "string") return undefined;
+		if (settlement === undefined || cut === undefined || qc === undefined || typeof currentAclDigest !== "string")
+			return undefined;
 		const qcRecord = record(qc);
-		if (qcRecord?.kind !== "drp-seal-qc" || qcRecord.phase !== "commit" || qcRecord.epoch !== trust.currentEpoch - 1) return undefined;
+		if (qcRecord?.kind !== "drp-seal-qc" || qcRecord.phase !== "commit" || qcRecord.epoch !== trust.currentEpoch - 1)
+			return undefined;
 		const opened = openCreatorTransitionSettlementOwned(settlement, trust, cut, qc, currentAclDigest);
 		const frontier = opened === undefined ? undefined : frontierFor(opened.capability, input.author);
-		if (opened === undefined || frontier === undefined || frontier[0] !== input.author || frontier[2] === null) return undefined;
+		if (opened === undefined || frontier === undefined || frontier[0] !== input.author || frontier[2] === null)
+			return undefined;
 		const identity: CreatorHistoricalIssuanceIdentity = Object.freeze({
 			admissionEpoch: frontier[1],
 			admittedAuthorSequence: frontier[2],
@@ -1381,8 +1813,12 @@ export function openCreatorMemberFrontier(input: Readonly<{
 			successorAnchorDigest: opened.identity.successorAnchorDigest,
 			successorEpoch: opened.identity.successorEpoch,
 		});
-		if (identity.objectId !== current.objectId || identity.successorEpoch !== trust.currentEpoch ||
-			identity.successorAnchorDigest !== trust.currentAnchorDigest) return undefined;
+		if (
+			identity.objectId !== current.objectId ||
+			identity.successorEpoch !== trust.currentEpoch ||
+			identity.successorAnchorDigest !== trust.currentAnchorDigest
+		)
+			return undefined;
 		const capability = Object.freeze({}) as VerifiedCreatorMemberFrontier;
 		verifiedMemberFrontiers.set(capability, identity);
 		return capability;
@@ -1396,7 +1832,9 @@ export function openCreatorMemberFrontier(input: Readonly<{
  * @param capability - Capability returned by openCreatorMemberFrontier.
  * @returns The identity, or undefined for foreign custody.
  */
-export function resolveCreatorMemberFrontier(capability: VerifiedCreatorMemberFrontier): CreatorHistoricalIssuanceIdentity | undefined {
+export function resolveCreatorMemberFrontier(
+	capability: VerifiedCreatorMemberFrontier
+): CreatorHistoricalIssuanceIdentity | undefined {
 	const identity = verifiedMemberFrontiers.get(capability);
 	return identity === undefined ? undefined : Object.freeze({ ...identity });
 }
@@ -1404,14 +1842,23 @@ export function resolveCreatorMemberFrontier(capability: VerifiedCreatorMemberFr
 /** Original closed ACL retained by its genuine historical owner; not current-role authority. */
 export function resolveVerifiedHistoricalSourceAcl(
 	capability: VerifiedCreatorHistoricalIssuance,
-	source: Readonly<{epoch:number;anchor:string;objectId:string}>
+	source: Readonly<{ epoch: number; anchor: string; objectId: string }>
 ): LatchedAclSnapshot | undefined {
 	const material = verifiedHistoricalIssuance.get(capability);
-	if (material === undefined || material.identity.closedEpoch !== source.epoch ||
-		material.identity.closedAnchorDigest !== source.anchor || material.identity.objectId !== source.objectId) return undefined;
-	const opened = openCanonicalLatchedAclSnapshot({exactCanonicalLatchedAclBytes:new Uint8Array(material.exactCanonicalLatchedAclBytes),
-		expectedAclDigest: hex(hashDomain("ts-drp/latched-acl/v3",material.exactCanonicalLatchedAclBytes)),
-		expectedEpoch:source.epoch,expectedObjectId:source.objectId,expectedProfileId:material.profileId});
+	if (
+		material === undefined ||
+		material.identity.closedEpoch !== source.epoch ||
+		material.identity.closedAnchorDigest !== source.anchor ||
+		material.identity.objectId !== source.objectId
+	)
+		return undefined;
+	const opened = openCanonicalLatchedAclSnapshot({
+		exactCanonicalLatchedAclBytes: new Uint8Array(material.exactCanonicalLatchedAclBytes),
+		expectedAclDigest: hex(hashDomain("ts-drp/latched-acl/v3", material.exactCanonicalLatchedAclBytes)),
+		expectedEpoch: source.epoch,
+		expectedObjectId: source.objectId,
+		expectedProfileId: material.profileId,
+	});
 	return opened.ok ? opened.snapshot : undefined;
 }
 
@@ -1425,8 +1872,8 @@ export function resolveVerifiedHistoricalSourceAcl(
  */
 export function resolveVerifiedHistoricalSettlementFrontiers(
 	capability: VerifiedCreatorHistoricalIssuance,
-	source: Readonly<{epoch:number;anchor:string;objectId:string}>,
-	target: Readonly<{epoch:number;anchor:string;objectId:string;profileId:string}>,
+	source: Readonly<{ epoch: number; anchor: string; objectId: string }>,
+	target: Readonly<{ epoch: number; anchor: string; objectId: string; profileId: string }>,
 	authors: readonly string[]
 ): readonly SettlementFrontier[] | undefined {
 	try {
@@ -1435,20 +1882,28 @@ export function resolveVerifiedHistoricalSettlementFrontiers(
 		const closed = capturePromotionRecord(source, ["epoch", "anchor", "objectId"]);
 		const successor = capturePromotionRecord(target, ["epoch", "anchor", "objectId", "profileId"]);
 		const requested = capturePromotionArray(authors, 256);
-		if (closed === undefined || successor === undefined || requested === undefined ||
-			requested.some(author => typeof author !== "string") ||
+		if (
+			closed === undefined ||
+			successor === undefined ||
+			requested === undefined ||
+			requested.some((author) => typeof author !== "string") ||
 			material.identity.closedEpoch !== closed.epoch ||
 			material.identity.closedAnchorDigest !== closed.anchor ||
 			material.identity.objectId !== closed.objectId ||
 			material.identity.successorEpoch !== successor.epoch ||
 			material.identity.successorAnchorDigest !== successor.anchor ||
-			material.identity.objectId !== successor.objectId || material.profileId !== successor.profileId)
+			material.identity.objectId !== successor.objectId ||
+			material.profileId !== successor.profileId
+		)
 			return undefined;
-		if (resolveVerifiedHistoricalSourceAcl(capability, {
-			epoch: material.identity.closedEpoch,
-			anchor: material.identity.closedAnchorDigest,
-			objectId: material.identity.objectId,
-		}) === undefined) return undefined;
+		if (
+			resolveVerifiedHistoricalSourceAcl(capability, {
+				epoch: material.identity.closedEpoch,
+				anchor: material.identity.closedAnchorDigest,
+				objectId: material.identity.objectId,
+			}) === undefined
+		)
+			return undefined;
 		const output: SettlementFrontier[] = [];
 		for (const author of requested as readonly string[]) {
 			const frontier = frontierFor(material.settlement, author);
@@ -1463,14 +1918,21 @@ export function resolveVerifiedHistoricalSettlementFrontiers(
 /** Exact original signed context retained by the authenticated native closed owner. */
 export function resolveVerifiedHistoricalSourceContext(
 	capability: VerifiedCreatorHistoricalIssuance,
-	source: Readonly<{epoch:number;anchor:string;objectId:string}>
-): Readonly<{anchorPreimage: Uint8Array; anchorSignature: Uint8Array; aclBytes: Uint8Array}> | undefined {
+	source: Readonly<{ epoch: number; anchor: string; objectId: string }>
+): Readonly<{ anchorPreimage: Uint8Array; anchorSignature: Uint8Array; aclBytes: Uint8Array }> | undefined {
 	const material = verifiedHistoricalIssuance.get(capability);
-	if (material?.exactCanonicalSourceAnchorPreimageBytes === undefined || material.detachedSourceAnchorSignature === undefined ||
+	if (
+		material?.exactCanonicalSourceAnchorPreimageBytes === undefined ||
+		material.detachedSourceAnchorSignature === undefined ||
 		resolveVerifiedHistoricalSourceAcl(capability, source) === undefined ||
-		hex(hashDomain("ts-drp/epoch-anchor/v3", material.exactCanonicalSourceAnchorPreimageBytes)) !== source.anchor) return undefined;
-	return Object.freeze({anchorPreimage: new Uint8Array(material.exactCanonicalSourceAnchorPreimageBytes),
-		anchorSignature: new Uint8Array(material.detachedSourceAnchorSignature), aclBytes: new Uint8Array(material.exactCanonicalLatchedAclBytes)});
+		hex(hashDomain("ts-drp/epoch-anchor/v3", material.exactCanonicalSourceAnchorPreimageBytes)) !== source.anchor
+	)
+		return undefined;
+	return Object.freeze({
+		anchorPreimage: new Uint8Array(material.exactCanonicalSourceAnchorPreimageBytes),
+		anchorSignature: new Uint8Array(material.detachedSourceAnchorSignature),
+		aclBytes: new Uint8Array(material.exactCanonicalLatchedAclBytes),
+	});
 }
 
 /**
@@ -1492,7 +1954,10 @@ export function resolveVerifiedHistoricalSourceFrontier(
 		: Object.freeze({ admissionEpoch: frontier[1], terminalThrough: frontier[2] });
 }
 
-function authenticatedRetirementPair(input: InspectCreatorTransitionAdvanceInput, syntax?: CreatorTransitionSyntax):
+function authenticatedRetirementPair(
+	input: InspectCreatorTransitionAdvanceInput,
+	syntax?: CreatorTransitionSyntax
+):
 	| Readonly<{
 			readonly current?: DetachedClosureCandidate;
 			readonly currentIdentity?: CreatorIssuanceRetirementIdentity;
@@ -1533,7 +1998,8 @@ function authenticatedRetirementPair(input: InspectCreatorTransitionAdvanceInput
 		proposedRetirement,
 		input.successorTrust,
 		proposedCut,
-		proposedQc, syntax
+		proposedQc,
+		syntax
 	);
 	if (
 		openedProposed === undefined ||
@@ -1564,7 +2030,13 @@ function authenticatedRetirementPair(input: InspectCreatorTransitionAdvanceInput
 		syntax
 	);
 	if (retiringCut === undefined || retiringQc === undefined) return undefined;
-	const openedCurrent = openCreatorTransitionRetirementOwned(currentCandidate, input.currentTrust, retiringCut, retiringQc, syntax);
+	const openedCurrent = openCreatorTransitionRetirementOwned(
+		currentCandidate,
+		input.currentTrust,
+		retiringCut,
+		retiringQc,
+		syntax
+	);
 	return openedCurrent !== undefined &&
 		openedProposed.identity.author === openedCurrent.identity.author &&
 		openedProposed.identity.priorRetirementCandidateDigest === currentCandidate.ref.digest &&
@@ -1586,7 +2058,11 @@ function authenticatedRetirementPair(input: InspectCreatorTransitionAdvanceInput
  * @returns Genuine signed evidence, or undefined on ambiguity/binding failure.
  */
 export function openCreatorTransitionClosedCutEvidence(
-	input: Readonly<{ closure: CreatorTransitionClosure; floorTrust: CurrentAnchorTrust; currentTrust?: CurrentAnchorTrust }>
+	input: Readonly<{
+		closure: CreatorTransitionClosure;
+		floorTrust: CurrentAnchorTrust;
+		currentTrust?: CurrentAnchorTrust;
+	}>
 ): ReturnType<typeof openCreatorTransitionClosedCutEvidenceOwned> {
 	return openCreatorTransitionClosedCutEvidenceOwned(input);
 }
@@ -1614,15 +2090,14 @@ function openCreatorTransitionClosedCutEvidenceOwned(
 	// the reader compares mutable input bytes on every repeated syntax access.
 	const syntax = sharedSyntax ?? createCreatorCanonicalSyntaxReader();
 	const record = (candidate: DetachedClosureCandidate) => syntax.selection(candidate.bytes);
-	const select = (
-		candidates: readonly DetachedClosureCandidate[], kind: string, epoch?: number, phase?: string
-	) => uniqueCreatorTransitionCandidate(candidates, kind, epoch, phase, syntax);
+	const select = (candidates: readonly DetachedClosureCandidate[], kind: string, epoch?: number, phase?: string) =>
+		uniqueCreatorTransitionCandidate(candidates, kind, epoch, phase, syntax);
 	const retirementCandidates = (closure: CreatorTransitionClosure) =>
-		closure.candidates.filter(candidate => record(candidate)?.kind === CREATOR_ISSUANCE_RETIREMENT_KIND);
+		closure.candidates.filter((candidate) => record(candidate)?.kind === CREATOR_ISSUANCE_RETIREMENT_KIND);
 	const aggregateCandidates = (closure: CreatorTransitionClosure) =>
-		closure.candidates.filter(candidate => record(candidate)?.kind === CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND);
+		closure.candidates.filter((candidate) => record(candidate)?.kind === CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND);
 	const settlementCandidates = (closure: CreatorTransitionClosure) =>
-		closure.candidates.filter(candidate => record(candidate)?.kind === CREATOR_AUTHOR_SETTLEMENT_KIND);
+		closure.candidates.filter((candidate) => record(candidate)?.kind === CREATOR_AUTHOR_SETTLEMENT_KIND);
 	const epoch = input.floorTrust.currentEpoch - 1;
 	const cut = select(input.closure.candidates, "drp-hard-epoch-cut", epoch);
 	const qc = select(input.closure.candidates, "drp-seal-qc", epoch, "commit");
@@ -1677,7 +2152,8 @@ function openCreatorTransitionClosedCutEvidenceOwned(
 		input.floorTrust,
 		cut,
 		qc,
-		input.currentTrust === undefined ? { acl } : { trust: input.currentTrust }, syntax
+		input.currentTrust === undefined ? { acl } : { trust: input.currentTrust },
+		syntax
 	);
 	return opened === undefined
 		? undefined
@@ -1713,9 +2189,16 @@ function authenticatedAggregatePair(
 		sameRef(candidate.ref, input.proofRefs[1] as GenerationRef)
 	);
 	if (proposedCut === undefined || proposedQc === undefined) return undefined;
-	const openedProposed = openCreatorTransitionAggregateOwned(proposed, input.successorTrust, proposedCut, proposedQc, {
-		trust: input.currentTrust,
-	}, syntax);
+	const openedProposed = openCreatorTransitionAggregateOwned(
+		proposed,
+		input.successorTrust,
+		proposedCut,
+		proposedQc,
+		{
+			trust: input.currentTrust,
+		},
+		syntax
+	);
 	if (
 		openedProposed === undefined ||
 		openedProposed.identity.closedEpoch !== input.currentTrust.currentEpoch ||
@@ -1737,13 +2220,38 @@ function authenticatedAggregatePair(
 	const current = currentMatches[0] as DetachedClosureCandidate;
 	if (!exactCreatorTransitionOccurrence(input.current.closure, current)) return undefined;
 	const closedEpoch = input.currentTrust.currentEpoch - 1;
-	const currentCut = uniqueCreatorTransitionCandidate(input.current.candidates, "drp-hard-epoch-cut", closedEpoch, undefined, syntax);
-	const currentQc = uniqueCreatorTransitionCandidate(input.current.candidates, "drp-seal-qc", closedEpoch, "commit", syntax);
-	const currentAcl = uniqueCreatorTransitionCandidate(input.current.candidates, "drp-v3-latched-acl", closedEpoch, undefined, syntax);
+	const currentCut = uniqueCreatorTransitionCandidate(
+		input.current.candidates,
+		"drp-hard-epoch-cut",
+		closedEpoch,
+		undefined,
+		syntax
+	);
+	const currentQc = uniqueCreatorTransitionCandidate(
+		input.current.candidates,
+		"drp-seal-qc",
+		closedEpoch,
+		"commit",
+		syntax
+	);
+	const currentAcl = uniqueCreatorTransitionCandidate(
+		input.current.candidates,
+		"drp-v3-latched-acl",
+		closedEpoch,
+		undefined,
+		syntax
+	);
 	if (currentCut === undefined || currentQc === undefined || currentAcl === undefined) return undefined;
-	const openedCurrent = openCreatorTransitionAggregateOwned(current, input.currentTrust, currentCut, currentQc, {
-		acl: currentAcl,
-	}, syntax);
+	const openedCurrent = openCreatorTransitionAggregateOwned(
+		current,
+		input.currentTrust,
+		currentCut,
+		currentQc,
+		{
+			acl: currentAcl,
+		},
+		syntax
+	);
 	if (openedCurrent === undefined || openedProposed.identity.priorAggregateCandidateDigest !== current.ref.digest) {
 		return undefined;
 	}
@@ -1765,8 +2273,10 @@ function authenticatedSettlementPair(
 			readonly proposed: DetachedClosureCandidate;
 	  }>
 	| undefined {
-	const open = (...args: Parameters<typeof openCreatorTransitionSettlement>) => openSettlement === openCreatorTransitionSettlement
-		? openCreatorTransitionSettlementOwned(...args, syntax) : openSettlement(...args);
+	const open = (...args: Parameters<typeof openCreatorTransitionSettlement>) =>
+		openSettlement === openCreatorTransitionSettlement
+			? openCreatorTransitionSettlementOwned(...args, syntax)
+			: openSettlement(...args);
 	if (
 		settlementProfileFor(input.currentTrust.profileId) !== "v1" ||
 		settlementProfileFor(input.successorTrust.profileId) !== "v1" ||
@@ -1796,13 +2306,7 @@ function authenticatedSettlementPair(
 	);
 	const currentAclDigest = currentAnchorAclDigest(input.current, input.currentTrust, syntax);
 	if (proposedCut === undefined || proposedQc === undefined || currentAclDigest === undefined) return undefined;
-	const openedProposed = open(
-		proposed,
-		input.successorTrust,
-		proposedCut,
-		proposedQc,
-		currentAclDigest
-	);
+	const openedProposed = open(proposed, input.successorTrust, proposedCut, proposedQc, currentAclDigest);
 	if (
 		openedProposed === undefined ||
 		openedProposed.identity.closedEpoch !== input.currentTrust.currentEpoch ||
@@ -1865,9 +2369,27 @@ function authenticatedSettlementPair(
 	const current = currentMatches[0] as DetachedClosureCandidate;
 	if (!exactCreatorTransitionOccurrence(input.current.closure, current)) return undefined;
 	const closedEpoch = input.currentTrust.currentEpoch - 1;
-	const currentCut = uniqueCreatorTransitionCandidate(input.current.candidates, "drp-hard-epoch-cut", closedEpoch, undefined, syntax);
-	const currentQc = uniqueCreatorTransitionCandidate(input.current.candidates, "drp-seal-qc", closedEpoch, "commit", syntax);
-	const currentAcl = uniqueCreatorTransitionCandidate(input.current.candidates, "drp-v3-latched-acl", closedEpoch, undefined, syntax);
+	const currentCut = uniqueCreatorTransitionCandidate(
+		input.current.candidates,
+		"drp-hard-epoch-cut",
+		closedEpoch,
+		undefined,
+		syntax
+	);
+	const currentQc = uniqueCreatorTransitionCandidate(
+		input.current.candidates,
+		"drp-seal-qc",
+		closedEpoch,
+		"commit",
+		syntax
+	);
+	const currentAcl = uniqueCreatorTransitionCandidate(
+		input.current.candidates,
+		"drp-v3-latched-acl",
+		closedEpoch,
+		undefined,
+		syntax
+	);
 	if (currentCut === undefined || currentQc === undefined || currentAcl === undefined || !exactCandidate(currentAcl)) {
 		return undefined;
 	}
@@ -1946,8 +2468,12 @@ function transitionMemoData(value: unknown, keys: readonly string[]): Readonly<R
 }
 
 function transitionMemoArray(value: unknown): readonly unknown[] | undefined {
-	if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype ||
-		Reflect.ownKeys(value).length !== value.length + 1) return undefined;
+	if (
+		!Array.isArray(value) ||
+		Object.getPrototypeOf(value) !== Array.prototype ||
+		Reflect.ownKeys(value).length !== value.length + 1
+	)
+		return undefined;
 	const items: unknown[] = [];
 	for (let index = 0; index < value.length; index++) {
 		const descriptor = Reflect.getOwnPropertyDescriptor(value, index);
@@ -1965,12 +2491,19 @@ const TRANSITION_MEMO_VIEW_OVERRIDES = ["buffer", "byteLength", "byteOffset", "l
 
 /** Ordinary unshared views only: instrumented or exotic carriers keep the original path. */
 function transitionMemoBytesOf(value: unknown): Uint8Array | undefined {
-	return value instanceof Uint8Array && Object.getPrototypeOf(value) === Uint8Array.prototype &&
-		!TRANSITION_MEMO_VIEW_OVERRIDES.some((name) => Object.hasOwn(value, name)) && value.buffer instanceof ArrayBuffer
-		? value : undefined;
+	return value instanceof Uint8Array &&
+		Object.getPrototypeOf(value) === Uint8Array.prototype &&
+		!TRANSITION_MEMO_VIEW_OVERRIDES.some((name) => Object.hasOwn(value, name)) &&
+		value.buffer instanceof ArrayBuffer
+		? value
+		: undefined;
 }
 
-function transitionMemoKey(input: unknown): Readonly<{ key: string; bytes: readonly Uint8Array[]; proposed: unknown; lineage: string; epoch: number }> | undefined {
+function transitionMemoKey(
+	input: unknown
+):
+	| Readonly<{ key: string; bytes: readonly Uint8Array[]; proposed: unknown; lineage: string; epoch: number }>
+	| undefined {
 	const fields = ["current", "currentTrust", "mode", "proofRefs", "proposed", "successorTrust"];
 	const hasAcl = typeof input === "object" && input !== null && Reflect.ownKeys(input).includes("settlementAcl");
 	const record = transitionMemoData(input, hasAcl ? [...fields, "settlementAcl"] : fields);
@@ -1983,31 +2516,65 @@ function transitionMemoKey(input: unknown): Readonly<{ key: string; bytes: reado
 		const data = transitionMemoData(value, ["digest", "byteLength"]);
 		// Fixed-width hex digests and non-negative safe integers keep the key
 		// injective: no caller-chosen text can imitate the "|"/":" framing.
-		if (data === undefined || typeof data.digest !== "string" || !/^[0-9a-f]{64}$/u.test(data.digest) ||
-			!transitionMemoInteger(data.byteLength)) return false;
+		if (
+			data === undefined ||
+			typeof data.digest !== "string" ||
+			!/^[0-9a-f]{64}$/u.test(data.digest) ||
+			!transitionMemoInteger(data.byteLength)
+		)
+			return false;
 		parts.push(`${data.digest}:${data.byteLength}`);
 		return true;
 	};
 	const trust = (value: unknown): boolean => {
-		const data = transitionMemoData(value, ["currentAnchorDigest", "currentEpoch", "genesisAnchorDigest", "objectId", "profileId"]);
-		if (data === undefined || !transitionMemoInteger(data.currentEpoch) ||
-			![data.currentAnchorDigest, data.genesisAnchorDigest, data.objectId, data.profileId].every((field) => typeof field === "string"))
+		const data = transitionMemoData(value, [
+			"currentAnchorDigest",
+			"currentEpoch",
+			"genesisAnchorDigest",
+			"objectId",
+			"profileId",
+		]);
+		if (
+			data === undefined ||
+			!transitionMemoInteger(data.currentEpoch) ||
+			![data.currentAnchorDigest, data.genesisAnchorDigest, data.objectId, data.profileId].every(
+				(field) => typeof field === "string"
+			)
+		)
 			return false;
 		const material = resolveSealRecoveryTrust(value as CurrentAnchorTrust);
 		if (material === undefined) return false;
-		parts.push(`T${JSON.stringify([data.currentAnchorDigest, data.currentEpoch, data.genesisAnchorDigest, data.objectId, data.profileId,
-			material.currentAnchorDigest, material.currentEpoch, material.genesisAnchorDigest, material.objectId, material.quorum])}`);
+		parts.push(
+			`T${JSON.stringify([
+				data.currentAnchorDigest,
+				data.currentEpoch,
+				data.genesisAnchorDigest,
+				data.objectId,
+				data.profileId,
+				material.currentAnchorDigest,
+				material.currentEpoch,
+				material.genesisAnchorDigest,
+				material.objectId,
+				material.quorum,
+			])}`
+		);
 		if (lineage === undefined) {
 			lineage = JSON.stringify([data.genesisAnchorDigest, data.objectId]);
 			epoch = data.currentEpoch;
 		}
-		bytes.push(material.publicKey, material.exactCanonicalCurrentAnchorPreimageBytes, material.detachedCurrentAnchorSignature,
-			material.exactCanonicalProfileBytes, material.exactCanonicalSignerSetBytes);
+		bytes.push(
+			material.publicKey,
+			material.exactCanonicalCurrentAnchorPreimageBytes,
+			material.detachedCurrentAnchorSignature,
+			material.exactCanonicalProfileBytes,
+			material.exactCanonicalSignerSetBytes
+		);
 		return true;
 	};
 	const closure = (value: unknown): boolean => {
 		const data = transitionMemoData(value, ["candidates", "closure"]);
-		const refs = transitionMemoArray(data?.closure), candidates = transitionMemoArray(data?.candidates);
+		const refs = transitionMemoArray(data?.closure),
+			candidates = transitionMemoArray(data?.candidates);
 		if (refs === undefined || candidates === undefined) return false;
 		parts.push(`C${refs.length}`);
 		if (!refs.every(ref)) return false;
@@ -2028,7 +2595,8 @@ function transitionMemoKey(input: unknown): Readonly<{ key: string; bytes: reado
 		if (record.settlementAcl === undefined) parts.push("A-");
 		else {
 			const acl = transitionMemoData(record.settlementAcl, ["current", "successor"]);
-			const current = transitionMemoBytesOf(acl?.current), successor = transitionMemoBytesOf(acl?.successor);
+			const current = transitionMemoBytesOf(acl?.current),
+				successor = transitionMemoBytesOf(acl?.successor);
 			if (current === undefined || successor === undefined) return undefined;
 			parts.push("A+");
 			bytes.push(current, successor);
@@ -2059,8 +2627,11 @@ function inspectCreatorTransitionAdvanceExact(
 	}
 	if (memo === undefined) return inspectCreatorTransitionAdvance(input);
 	const known = transitionMemo.get(memo.key);
-	if (known !== undefined && known.bytes.length === memo.bytes.length &&
-		known.bytes.every((bytes, index) => sameTransitionMemoBytes(bytes, memo.bytes[index]!))) {
+	if (
+		known !== undefined &&
+		known.bytes.length === memo.bytes.length &&
+		known.bytes.every((bytes, index) => sameTransitionMemoBytes(bytes, memo.bytes[index]!))
+	) {
 		transitionMemo.delete(memo.key);
 		transitionMemo.set(memo.key, known);
 		return Object.freeze({ kind: known.kind, ok: true as const, proposed: memo.proposed as CreatorTransitionClosure });
@@ -2072,11 +2643,20 @@ function inspectCreatorTransitionAdvanceExact(
 		transitionMemo.delete(memo.key);
 		transitionMemoBytes -= known.retained;
 	}
-	transitionMemo.set(memo.key, Object.freeze({ bytes: Object.freeze(memo.bytes.map((bytes) => bytes.slice())), retained, kind: result.kind,
-		lineage: memo.lineage, epoch: memo.epoch }));
+	transitionMemo.set(
+		memo.key,
+		Object.freeze({
+			bytes: Object.freeze(memo.bytes.map((bytes) => bytes.slice())),
+			retained,
+			kind: result.kind,
+			lineage: memo.lineage,
+			epoch: memo.epoch,
+		})
+	);
 	transitionMemoBytes += retained;
 	let newest = memo.epoch;
-	for (const entry of transitionMemo.values()) if (entry.lineage === memo.lineage && entry.epoch > newest) newest = entry.epoch;
+	for (const entry of transitionMemo.values())
+		if (entry.lineage === memo.lineage && entry.epoch > newest) newest = entry.epoch;
 	for (const [key, entry] of transitionMemo)
 		if (entry.lineage === memo.lineage && entry.epoch <= newest - TRANSITION_MEMO_EPOCHS) {
 			transitionMemo.delete(key);
@@ -2142,8 +2722,12 @@ function inspectCreatorTransitionAdvanceOwned(
 			(candidate) => candidateSelection(candidate, syntax)?.kind === "drp-anchor-trust-state"
 		);
 		const historyKind = "creator-close-history-1";
-		const oldHistory = input.current.candidates.filter((candidate) => candidateSelection(candidate, syntax)?.kind === historyKind);
-		const histories = input.proposed.candidates.filter((candidate) => candidateSelection(candidate, syntax)?.kind === historyKind);
+		const oldHistory = input.current.candidates.filter(
+			(candidate) => candidateSelection(candidate, syntax)?.kind === historyKind
+		);
+		const histories = input.proposed.candidates.filter(
+			(candidate) => candidateSelection(candidate, syntax)?.kind === historyKind
+		);
 		const newCut = input.proposed.candidates.find((candidate) =>
 			sameRef(candidate.ref, input.proofRefs[0] as GenerationRef)
 		);
@@ -2197,7 +2781,13 @@ function inspectCreatorTransitionAdvanceOwned(
 				: failure(result.reason);
 		}
 		const retiringEpoch = trust.currentEpoch - 1;
-		const retiringCut = uniqueCreatorTransitionCandidate(input.current.candidates, "drp-hard-epoch-cut", retiringEpoch, undefined, syntax);
+		const retiringCut = uniqueCreatorTransitionCandidate(
+			input.current.candidates,
+			"drp-hard-epoch-cut",
+			retiringEpoch,
+			undefined,
+			syntax
+		);
 		const retiringQc = uniqueCreatorTransitionCandidate(
 			input.current.candidates,
 			"drp-seal-qc",
@@ -2205,7 +2795,13 @@ function inspectCreatorTransitionAdvanceOwned(
 			"commit",
 			syntax
 		);
-		const retiringAcl = uniqueCreatorTransitionCandidate(input.current.candidates, "drp-v3-latched-acl", retiringEpoch, undefined, syntax);
+		const retiringAcl = uniqueCreatorTransitionCandidate(
+			input.current.candidates,
+			"drp-v3-latched-acl",
+			retiringEpoch,
+			undefined,
+			syntax
+		);
 		if (retiringCut === undefined || retiringQc === undefined || retiringAcl === undefined) {
 			return failure("RETIRING_PROOF_REFS_INVALID");
 		}
@@ -2284,7 +2880,13 @@ export function prepareCreatorTransitionAdvanceRecheck(input: InspectCreatorTran
 		material: NonNullable<ReturnType<typeof resolveSealRecoveryTrust>>;
 	}>;
 	let original: InspectCreatorTransitionAdvanceInput | undefined = input;
-	let basis: Readonly<{ current: CreatorTransitionClosure; proposed: CreatorTransitionClosure; refs: readonly GenerationRef[] }> | undefined;
+	let basis:
+		| Readonly<{
+				current: CreatorTransitionClosure;
+				proposed: CreatorTransitionClosure;
+				refs: readonly GenerationRef[];
+		  }>
+		| undefined;
 	let facts: readonly Fact[] = [];
 	const opened: { args: Arguments; result: Opening }[] = [];
 	const initial = inspectCreatorTransitionAdvanceOwned(input, (...args) => {
@@ -2311,70 +2913,128 @@ export function prepareCreatorTransitionAdvanceRecheck(input: InspectCreatorTran
 					const [candidate, trust, cut, qc, aclDigest] = opening.args;
 					const copy = (item: DetachedClosureCandidate): DetachedClosureCandidate | undefined =>
 						candidates.find((value) => sameRef(value.ref, item.ref) && compareBytes(value.bytes, item.bytes) === 0);
-					const copiedCandidate = copy(candidate), copiedCut = copy(cut), copiedQc = copy(qc);
+					const copiedCandidate = copy(candidate),
+						copiedCut = copy(cut),
+						copiedQc = copy(qc);
 					// Original nominal trust custody supplies detached immutable input
 					// material; no candidate schema or copied trust can manufacture it.
 					const material = resolveSealRecoveryTrust(trust);
-					if (copiedCandidate === undefined || copiedCut === undefined || copiedQc === undefined || material === undefined ||
-						!openSealAuthority({ trust, signerPublicKey: material.publicKey }).ok)
+					if (
+						copiedCandidate === undefined ||
+						copiedCut === undefined ||
+						copiedQc === undefined ||
+						material === undefined ||
+						!openSealAuthority({ trust, signerPublicKey: material.publicKey }).ok
+					)
 						throw new TypeError("settlement frame capture unavailable");
-					if (![material.publicKey, material.exactCanonicalCurrentAnchorPreimageBytes, material.detachedCurrentAnchorSignature,
-						material.exactCanonicalProfileBytes, material.exactCanonicalSignerSetBytes].every(charge))
+					if (
+						![
+							material.publicKey,
+							material.exactCanonicalCurrentAnchorPreimageBytes,
+							material.detachedCurrentAnchorSignature,
+							material.exactCanonicalProfileBytes,
+							material.exactCanonicalSignerSetBytes,
+						].every(charge)
+					)
 						throw new TypeError("settlement frame capture budget exceeded");
-					captured.push(Object.freeze({
-						args: [copiedCandidate, trust, copiedCut, copiedQc, aclDigest] as Arguments,
-						capability: opening.result.capability,
-						trust: Object.freeze({ currentEpoch: trust.currentEpoch, currentAnchorDigest: trust.currentAnchorDigest,
-							objectId: trust.objectId, genesisAnchorDigest: trust.genesisAnchorDigest, profileId: trust.profileId }),
-						material,
-					}));
+					captured.push(
+						Object.freeze({
+							args: [copiedCandidate, trust, copiedCut, copiedQc, aclDigest] as Arguments,
+							capability: opening.result.capability,
+							trust: Object.freeze({
+								currentEpoch: trust.currentEpoch,
+								currentAnchorDigest: trust.currentAnchorDigest,
+								objectId: trust.objectId,
+								genesisAnchorDigest: trust.genesisAnchorDigest,
+								profileId: trust.profileId,
+							}),
+							material,
+						})
+					);
 				}
 				basis = Object.freeze({ current, proposed, refs: refs as GenerationRef[] });
 				facts = Object.freeze(captured);
 			}
-		} catch { basis = undefined; facts = []; }
+		} catch {
+			basis = undefined;
+			facts = [];
+		}
 	}
 	opened.length = 0;
 	const sameClosure = (a: CreatorTransitionClosure, b: CreatorTransitionClosure): boolean =>
-		a.closure.length === b.closure.length && a.candidates.length === b.candidates.length &&
+		a.closure.length === b.closure.length &&
+		a.candidates.length === b.candidates.length &&
 		a.closure.every((ref, index) => sameRef(ref, b.closure[index] as GenerationRef)) &&
-		a.candidates.every((item, index) => sameRef(item.ref, (b.candidates[index] as DetachedClosureCandidate).ref) &&
-			compareBytes(item.bytes, (b.candidates[index] as DetachedClosureCandidate).bytes) === 0);
+		a.candidates.every(
+			(item, index) =>
+				sameRef(item.ref, (b.candidates[index] as DetachedClosureCandidate).ref) &&
+				compareBytes(item.bytes, (b.candidates[index] as DetachedClosureCandidate).bytes) === 0
+		);
 	return Object.freeze({
 		initial,
-		recheck(settlementAcl: InspectCreatorTransitionAdvanceInput["settlementAcl"]): InspectCreatorTransitionAdvanceResult {
+		recheck(
+			settlementAcl: InspectCreatorTransitionAdvanceInput["settlementAcl"]
+		): InspectCreatorTransitionAdvanceResult {
 			if (original === undefined) return failure("TRUST_CLOSURE_INVALID");
 			const late = { ...original, settlementAcl };
 			try {
-				if (basis === undefined || !sameClosure(original.current, basis.current) || !sameClosure(original.proposed, basis.proposed) ||
-					original.proofRefs.length !== basis.refs.length || !original.proofRefs.every((ref, index) => sameRef(ref, basis?.refs[index] as GenerationRef)))
+				if (
+					basis === undefined ||
+					!sameClosure(original.current, basis.current) ||
+					!sameClosure(original.proposed, basis.proposed) ||
+					original.proofRefs.length !== basis.refs.length ||
+					!original.proofRefs.every((ref, index) => sameRef(ref, basis?.refs[index] as GenerationRef))
+				)
 					return inspectCreatorTransitionAdvance(late);
 				return inspectCreatorTransitionAdvanceOwned(late, (candidate, trust, cut, qc, aclDigest) => {
-					const fact = facts.find(({ args, trust: capturedTrust }) => args[1] === trust && args[4] === aclDigest &&
-						trust.currentEpoch === capturedTrust.currentEpoch && trust.currentAnchorDigest === capturedTrust.currentAnchorDigest &&
-						trust.objectId === capturedTrust.objectId && trust.genesisAnchorDigest === capturedTrust.genesisAnchorDigest && trust.profileId === capturedTrust.profileId &&
-						[candidate, cut, qc].every((item, index) => {
-							const captured = args[index === 0 ? 0 : index + 1] as DetachedClosureCandidate;
-							return sameRef(item.ref, captured.ref) && compareBytes(item.bytes, captured.bytes) === 0;
-						}));
+					const fact = facts.find(
+						({ args, trust: capturedTrust }) =>
+							args[1] === trust &&
+							args[4] === aclDigest &&
+							trust.currentEpoch === capturedTrust.currentEpoch &&
+							trust.currentAnchorDigest === capturedTrust.currentAnchorDigest &&
+							trust.objectId === capturedTrust.objectId &&
+							trust.genesisAnchorDigest === capturedTrust.genesisAnchorDigest &&
+							trust.profileId === capturedTrust.profileId &&
+							[candidate, cut, qc].every((item, index) => {
+								const captured = args[index === 0 ? 0 : index + 1] as DetachedClosureCandidate;
+								return sameRef(item.ref, captured.ref) && compareBytes(item.bytes, captured.bytes) === 0;
+							})
+					);
 					const material = fact === undefined ? undefined : resolveSealRecoveryTrust(trust);
-					if (fact === undefined || material === undefined || material.currentEpoch !== fact.material.currentEpoch ||
-						material.currentAnchorDigest !== fact.material.currentAnchorDigest || material.genesisAnchorDigest !== fact.material.genesisAnchorDigest ||
-						material.objectId !== fact.material.objectId || material.quorum !== fact.material.quorum ||
+					if (
+						fact === undefined ||
+						material === undefined ||
+						material.currentEpoch !== fact.material.currentEpoch ||
+						material.currentAnchorDigest !== fact.material.currentAnchorDigest ||
+						material.genesisAnchorDigest !== fact.material.genesisAnchorDigest ||
+						material.objectId !== fact.material.objectId ||
+						material.quorum !== fact.material.quorum ||
 						compareBytes(material.publicKey, fact.material.publicKey) !== 0 ||
-						compareBytes(material.exactCanonicalCurrentAnchorPreimageBytes, fact.material.exactCanonicalCurrentAnchorPreimageBytes) !== 0 ||
+						compareBytes(
+							material.exactCanonicalCurrentAnchorPreimageBytes,
+							fact.material.exactCanonicalCurrentAnchorPreimageBytes
+						) !== 0 ||
 						compareBytes(material.detachedCurrentAnchorSignature, fact.material.detachedCurrentAnchorSignature) !== 0 ||
 						compareBytes(material.exactCanonicalProfileBytes, fact.material.exactCanonicalProfileBytes) !== 0 ||
 						compareBytes(material.exactCanonicalSignerSetBytes, fact.material.exactCanonicalSignerSetBytes) !== 0 ||
-						!openSealAuthority({ trust, signerPublicKey: material.publicKey }).ok)
+						!openSealAuthority({ trust, signerPublicKey: material.publicKey }).ok
+					)
 						return openCreatorTransitionSettlement(candidate, trust, cut, qc, aclDigest);
 					const identity = resolveCreatorAuthorSettlement(fact.capability);
-					return identity === undefined ? openCreatorTransitionSettlement(candidate, trust, cut, qc, aclDigest)
+					return identity === undefined
+						? openCreatorTransitionSettlement(candidate, trust, cut, qc, aclDigest)
 						: Object.freeze({ candidate, identity, capability: fact.capability });
 				});
-			} catch { return inspectCreatorTransitionAdvance(late); }
+			} catch {
+				return inspectCreatorTransitionAdvance(late);
+			}
 		},
-		release(): void { original = undefined; basis = undefined; facts = []; },
+		release(): void {
+			original = undefined;
+			basis = undefined;
+			facts = [];
+		},
 	});
 }
 
@@ -3274,9 +3934,7 @@ export function resolveCreatorSnapshotRecoveryRoleTransfer(
  * @param input - Genuine current trust, exact original source closure, native chain and pin.
  * @returns Retrospective source and predecessor trusts and charged derived bytes, or a whole refusal.
  */
-export function openCreatorSnapshotRecoverySourceTrust(
-	input: unknown
-): Readonly<
+export function openCreatorSnapshotRecoverySourceTrust(input: unknown): Readonly<
 	| { ok: false; reason: string }
 	| {
 			ok: true;
@@ -3291,50 +3949,126 @@ export function openCreatorSnapshotRecoverySourceTrust(
 /** Original historical settlement-snapshot law used by promotion: a signed
  * successor authenticates its immutable closed data without reviving its erased
  * predecessor. Native role membership and currency remain the caller's work. */
-export function openCreatorOrdinaryHistoricalSnapshotSource(input: Readonly<{
-	creatorTrust: CurrentAnchorTrust; closure: CreatorTransitionClosure; exactCanonicalPinnedGenesisTrustStateRecordBytes: Uint8Array;
-}>) {
+export function openCreatorOrdinaryHistoricalSnapshotSource(
+	input: Readonly<{
+		creatorTrust: CurrentAnchorTrust;
+		closure: CreatorTransitionClosure;
+		exactCanonicalPinnedGenesisTrustStateRecordBytes: Uint8Array;
+	}>
+) {
 	try {
-		const pinBytes = input.exactCanonicalPinnedGenesisTrustStateRecordBytes, pin = canonicalCreatorDataRecord(pinBytes);
+		const pinBytes = input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
+			pin = canonicalCreatorDataRecord(pinBytes);
 		if (pin === undefined || !genuineRecoveryTrust(input.creatorTrust, pinBytes)) return undefined;
 		// One synchronous opener owns syntax for all of its selectors, including the closed-cut evidence's
 		// (this call's own reader, never kept past the call). Every selected candidate's exact bytes are
 		// still opened and authenticated below.
 		const syntax = createCreatorCanonicalSyntaxReader();
-		const carrier = uniqueCreatorTransitionCandidate(input.closure.candidates, "drp-anchor-trust-state", undefined, undefined, syntax),
+		const carrier = uniqueCreatorTransitionCandidate(
+				input.closure.candidates,
+				"drp-anchor-trust-state",
+				undefined,
+				undefined,
+				syntax
+			),
 			value = carrier === undefined ? undefined : canonicalCreatorDataRecord(carrier.bytes);
-		if (!(value?.exactCanonicalCurrentAnchorPreimageBytes instanceof Uint8Array) ||
-			!(value.detachedCurrentAnchorSignature instanceof Uint8Array)) return undefined;
-		const trust = openCreatorSettlementSourceTrust(input.creatorTrust, value.exactCanonicalCurrentAnchorPreimageBytes,
-			value.detachedCurrentAnchorSignature, input.creatorTrust.objectId, input.creatorTrust.genesisAnchorDigest);
-		if (trust === undefined || trust.currentEpoch < 1 || settlementProfileFor(trust.profileId) !== "v1" ||
-			compareBytes(carrier!.bytes, encodeCanonical({...pin, currentEpoch: trust.currentEpoch, currentAnchorDigest: trust.currentAnchorDigest,
-				exactCanonicalCurrentAnchorPreimageBytes: value.exactCanonicalCurrentAnchorPreimageBytes,
-				detachedCurrentAnchorSignature: value.detachedCurrentAnchorSignature})) !== 0) return undefined;
-		const evidence = openCreatorTransitionClosedCutEvidenceOwned({closure: input.closure, floorTrust: trust}, syntax);
-		const binding = evidence === undefined ? undefined : inspectCreatorClosedCutSuccessorBinding({successorTrust: trust,
-			exactCanonicalCutValueBytes: evidence.cut.bytes});
-		const acl = uniqueCreatorTransitionCandidate(input.closure.candidates, "drp-v3-latched-acl", trust.currentEpoch - 1, undefined, syntax),
-			projection = uniqueCreatorTransitionCandidate(input.closure.candidates, "v3-live-generation-2", trust.currentEpoch, undefined, syntax);
-		if (evidence === undefined || evidence.representation !== "settlement" || evidence.currentAclDigest === undefined ||
-			binding?.ok !== true || binding.cut.forwardPromotion !== undefined || acl === undefined || projection === undefined ||
-			!openCanonicalLatchedAclSnapshot({exactCanonicalLatchedAclBytes: acl.bytes, expectedAclDigest: evidence.currentAclDigest,
-				expectedEpoch: trust.currentEpoch - 1, expectedObjectId: trust.objectId, expectedProfileId: trust.profileId}).ok ||
-			!creatorSnapshotProjectionAuthorityMatches(canonicalCreatorDataRecord(projection.bytes)!, binding.successorAnchor, trust.currentAnchorDigest))
+		if (
+			!(value?.exactCanonicalCurrentAnchorPreimageBytes instanceof Uint8Array) ||
+			!(value.detachedCurrentAnchorSignature instanceof Uint8Array)
+		)
 			return undefined;
-		return Object.freeze({trust, evidence, binding, closedAclBytes: acl.bytes, closedAclDigest: evidence.currentAclDigest,
-			projection: canonicalCreatorDataRecord(projection.bytes)!});
-	} catch {return undefined;}
+		const trust = openCreatorSettlementSourceTrust(
+			input.creatorTrust,
+			value.exactCanonicalCurrentAnchorPreimageBytes,
+			value.detachedCurrentAnchorSignature,
+			input.creatorTrust.objectId,
+			input.creatorTrust.genesisAnchorDigest
+		);
+		if (
+			trust === undefined ||
+			trust.currentEpoch < 1 ||
+			settlementProfileFor(trust.profileId) !== "v1" ||
+			compareBytes(
+				carrier!.bytes,
+				encodeCanonical({
+					...pin,
+					currentEpoch: trust.currentEpoch,
+					currentAnchorDigest: trust.currentAnchorDigest,
+					exactCanonicalCurrentAnchorPreimageBytes: value.exactCanonicalCurrentAnchorPreimageBytes,
+					detachedCurrentAnchorSignature: value.detachedCurrentAnchorSignature,
+				})
+			) !== 0
+		)
+			return undefined;
+		const evidence = openCreatorTransitionClosedCutEvidenceOwned({ closure: input.closure, floorTrust: trust }, syntax);
+		const binding =
+			evidence === undefined
+				? undefined
+				: inspectCreatorClosedCutSuccessorBinding({
+						successorTrust: trust,
+						exactCanonicalCutValueBytes: evidence.cut.bytes,
+					});
+		const acl = uniqueCreatorTransitionCandidate(
+				input.closure.candidates,
+				"drp-v3-latched-acl",
+				trust.currentEpoch - 1,
+				undefined,
+				syntax
+			),
+			projection = uniqueCreatorTransitionCandidate(
+				input.closure.candidates,
+				"v3-live-generation-2",
+				trust.currentEpoch,
+				undefined,
+				syntax
+			);
+		if (
+			evidence === undefined ||
+			evidence.representation !== "settlement" ||
+			evidence.currentAclDigest === undefined ||
+			binding?.ok !== true ||
+			binding.cut.forwardPromotion !== undefined ||
+			acl === undefined ||
+			projection === undefined ||
+			!openCanonicalLatchedAclSnapshot({
+				exactCanonicalLatchedAclBytes: acl.bytes,
+				expectedAclDigest: evidence.currentAclDigest,
+				expectedEpoch: trust.currentEpoch - 1,
+				expectedObjectId: trust.objectId,
+				expectedProfileId: trust.profileId,
+			}).ok ||
+			!creatorSnapshotProjectionAuthorityMatches(
+				canonicalCreatorDataRecord(projection.bytes)!,
+				binding.successorAnchor,
+				trust.currentAnchorDigest
+			)
+		)
+			return undefined;
+		return Object.freeze({
+			trust,
+			evidence,
+			binding,
+			closedAclBytes: acl.bytes,
+			closedAclDigest: evidence.currentAclDigest,
+			projection: canonicalCreatorDataRecord(projection.bytes)!,
+		});
+	} catch {
+		return undefined;
+	}
 }
 
 type CreatorRecoverySourceResult = ReturnType<typeof openCreatorSnapshotRecoverySourceTrust>;
-type CreatorRecoveryEnvelope = Readonly<{objectId: string; exactCanonicalAnchorPreimageBytes: Uint8Array;
-	detachedAnchorSignature: Uint8Array; exactCanonicalParametersCarrierBytes: Uint8Array}>;
+type CreatorRecoveryEnvelope = Readonly<{
+	objectId: string;
+	exactCanonicalAnchorPreimageBytes: Uint8Array;
+	detachedAnchorSignature: Uint8Array;
+	exactCanonicalParametersCarrierBytes: Uint8Array;
+}>;
 type CreatorRecoveryVerifiedBranch = Readonly<{
 	currentTrust: CurrentAnchorTrust;
 	envelopes: readonly (CreatorRecoveryEnvelope | undefined)[];
-	chain: Extract<ReturnType<typeof inspectCreatorHistoricalAnchorChain>, {ok: true}>;
-	pin: Extract<ReturnType<typeof openCurrentAnchorTrust>, {ok: true}>;
+	chain: Extract<ReturnType<typeof inspectCreatorHistoricalAnchorChain>, { ok: true }>;
+	pin: Extract<ReturnType<typeof openCurrentAnchorTrust>, { ok: true }>;
 	pinRecord: NonNullable<ReturnType<typeof canonicalCreatorDataRecord>>;
 	pinBytes: Uint8Array;
 }>;
@@ -3343,18 +4077,33 @@ type CreatorRecoveryVerifiedBranch = Readonly<{
  * Runs one pure signature/closure opener: the original, or the close's authentication replay
  * (creator-close-authentication-replay.ts), which answers only an identical input.
  */
-export type CreatorAuthenticationOpener = <A extends readonly unknown[], R>(name: string, open: (...args: A) => R, ...args: A) => R;
+export type CreatorAuthenticationOpener = <A extends readonly unknown[], R>(
+	name: string,
+	open: (...args: A) => R,
+	...args: A
+) => R;
 
-function verifyCreatorRecoveryBranch(currentTrust: CurrentAnchorTrust,
-	envelopes: readonly (CreatorRecoveryEnvelope | undefined)[], pinBytes: Uint8Array,
-	syntax?: CreatorTransitionSyntax, authenticate: CreatorAuthenticationOpener = (_name, open, ...args) => open(...args)): CreatorRecoveryVerifiedBranch | undefined {
-	const chain = inspectCreatorHistoricalAnchorChain({currentTrust, envelopes});
-	const pinRecord = syntax === undefined ? canonicalCreatorDataRecord(pinBytes) : syntax.record(pinBytes), pin = authenticate("recovery-branch-pin-trust", openCurrentAnchorTrust, {
-		exactCanonicalTrustStateRecordBytes: pinBytes, expectedObjectId: currentTrust.objectId,
-		pinnedGenesisAnchorDigest: currentTrust.genesisAnchorDigest,
-	});
-	return chain.ok && pin.ok && pin.trust.currentEpoch === 0 && pinRecord !== undefined &&
-		pin.trust.profileId === currentTrust.profileId ? {currentTrust, envelopes, chain, pin, pinRecord, pinBytes} : undefined;
+function verifyCreatorRecoveryBranch(
+	currentTrust: CurrentAnchorTrust,
+	envelopes: readonly (CreatorRecoveryEnvelope | undefined)[],
+	pinBytes: Uint8Array,
+	syntax?: CreatorTransitionSyntax,
+	authenticate: CreatorAuthenticationOpener = (_name, open, ...args) => open(...args)
+): CreatorRecoveryVerifiedBranch | undefined {
+	const chain = inspectCreatorHistoricalAnchorChain({ currentTrust, envelopes });
+	const pinRecord = syntax === undefined ? canonicalCreatorDataRecord(pinBytes) : syntax.record(pinBytes),
+		pin = authenticate("recovery-branch-pin-trust", openCurrentAnchorTrust, {
+			exactCanonicalTrustStateRecordBytes: pinBytes,
+			expectedObjectId: currentTrust.objectId,
+			pinnedGenesisAnchorDigest: currentTrust.genesisAnchorDigest,
+		});
+	return chain.ok &&
+		pin.ok &&
+		pin.trust.currentEpoch === 0 &&
+		pinRecord !== undefined &&
+		pin.trust.profileId === currentTrust.profileId
+		? { currentTrust, envelopes, chain, pin, pinRecord, pinBytes }
+		: undefined;
 }
 
 /** One original acquisition/finite maintenance job's immutable signed evidence, not native authority.
@@ -3364,58 +4113,114 @@ function verifyCreatorRecoveryBranch(currentTrust: CurrentAnchorTrust,
  * Changed branches replace the inventory. Overflow is an uncached original
  * verification, never an admission refusal or proof credit. No native image,
  * floor, progress, inventory or retirement capability is retained here. */
-function createCreatorRecoveryEvidenceOwner(authenticate: CreatorAuthenticationOpener = (_name, open, ...args) => open(...args)) {
+function createCreatorRecoveryEvidenceOwner(
+	authenticate: CreatorAuthenticationOpener = (_name, open, ...args) => open(...args)
+) {
 	const syntax = createCreatorCanonicalSyntaxReader();
 	let branch: CreatorRecoveryVerifiedBranch | undefined;
 	let context: CurrentAnchorTrust | undefined;
 	let retainedBytes = 0;
-	const sources: {closure: CreatorTransitionClosure; result: Extract<CreatorRecoverySourceResult, {ok: true}>}[] = [];
-	const branchBytes = (value: CreatorRecoveryVerifiedBranch): number => value.pinBytes.byteLength + value.envelopes.reduce(
-		(sum, envelope) => sum + (envelope === undefined ? 0 : envelope.exactCanonicalAnchorPreimageBytes.byteLength +
-			envelope.detachedAnchorSignature.byteLength + envelope.exactCanonicalParametersCarrierBytes.byteLength), 0);
-	const sameBranch = (currentTrust: CurrentAnchorTrust, envelopes: readonly (CreatorRecoveryEnvelope | undefined)[], pinBytes: Uint8Array) =>
-		branch !== undefined && context !== undefined &&
-		context.objectId === currentTrust.objectId && context.currentEpoch === currentTrust.currentEpoch &&
-		context.currentAnchorDigest === currentTrust.currentAnchorDigest && context.genesisAnchorDigest === currentTrust.genesisAnchorDigest &&
-		context.profileId === currentTrust.profileId && compareBytes(branch.pinBytes, pinBytes) === 0 &&
-		branch.envelopes.length === envelopes.length && branch.envelopes.every((old, index) => {
+	const sources: { closure: CreatorTransitionClosure; result: Extract<CreatorRecoverySourceResult, { ok: true }> }[] =
+		[];
+	const branchBytes = (value: CreatorRecoveryVerifiedBranch): number =>
+		value.pinBytes.byteLength +
+		value.envelopes.reduce(
+			(sum, envelope) =>
+				sum +
+				(envelope === undefined
+					? 0
+					: envelope.exactCanonicalAnchorPreimageBytes.byteLength +
+						envelope.detachedAnchorSignature.byteLength +
+						envelope.exactCanonicalParametersCarrierBytes.byteLength),
+			0
+		);
+	const sameBranch = (
+		currentTrust: CurrentAnchorTrust,
+		envelopes: readonly (CreatorRecoveryEnvelope | undefined)[],
+		pinBytes: Uint8Array
+	) =>
+		branch !== undefined &&
+		context !== undefined &&
+		context.objectId === currentTrust.objectId &&
+		context.currentEpoch === currentTrust.currentEpoch &&
+		context.currentAnchorDigest === currentTrust.currentAnchorDigest &&
+		context.genesisAnchorDigest === currentTrust.genesisAnchorDigest &&
+		context.profileId === currentTrust.profileId &&
+		compareBytes(branch.pinBytes, pinBytes) === 0 &&
+		branch.envelopes.length === envelopes.length &&
+		branch.envelopes.every((old, index) => {
 			const current = envelopes[index];
-			return old !== undefined && current !== undefined && old.objectId === current.objectId &&
+			return (
+				old !== undefined &&
+				current !== undefined &&
+				old.objectId === current.objectId &&
 				compareBytes(old.exactCanonicalAnchorPreimageBytes, current.exactCanonicalAnchorPreimageBytes) === 0 &&
 				compareBytes(old.detachedAnchorSignature, current.detachedAnchorSignature) === 0 &&
-				compareBytes(old.exactCanonicalParametersCarrierBytes, current.exactCanonicalParametersCarrierBytes) === 0;
+				compareBytes(old.exactCanonicalParametersCarrierBytes, current.exactCanonicalParametersCarrierBytes) === 0
+			);
 		});
 	const sameClosure = (a: CreatorTransitionClosure, b: CreatorTransitionClosure): boolean =>
-		a.closure.length === b.closure.length && a.candidates.length === b.candidates.length &&
+		a.closure.length === b.closure.length &&
+		a.candidates.length === b.candidates.length &&
 		a.closure.every((ref, index) => sameRef(ref, b.closure[index]!)) &&
-		a.candidates.every((candidate, index) => sameRef(candidate.ref, b.candidates[index]!.ref) &&
-			compareBytes(candidate.bytes, b.candidates[index]!.bytes) === 0);
-	const detachedResult = (result: Extract<CreatorRecoverySourceResult, {ok: true}>) => Object.freeze({
-		...result, derivedPredecessorTrustStateRecordBytes: result.derivedPredecessorTrustStateRecordBytes.slice(),
-	});
+		a.candidates.every(
+			(candidate, index) =>
+				sameRef(candidate.ref, b.candidates[index]!.ref) &&
+				compareBytes(candidate.bytes, b.candidates[index]!.bytes) === 0
+		);
+	const detachedResult = (result: Extract<CreatorRecoverySourceResult, { ok: true }>) =>
+		Object.freeze({
+			...result,
+			derivedPredecessorTrustStateRecordBytes: result.derivedPredecessorTrustStateRecordBytes.slice(),
+		});
 	return Object.freeze({
 		syntax,
 		authenticate,
-		branch(currentTrust: CurrentAnchorTrust, envelopes: readonly (CreatorRecoveryEnvelope | undefined)[], pinBytes: Uint8Array) {
+		branch(
+			currentTrust: CurrentAnchorTrust,
+			envelopes: readonly (CreatorRecoveryEnvelope | undefined)[],
+			pinBytes: Uint8Array
+		) {
 			if (sameBranch(currentTrust, envelopes, pinBytes)) return branch;
-			branch = undefined; context = undefined; sources.length = 0; retainedBytes = 0;
+			branch = undefined;
+			context = undefined;
+			sources.length = 0;
+			retainedBytes = 0;
 			const verified = verifyCreatorRecoveryBranch(currentTrust, envelopes, pinBytes, syntax, authenticate);
 			if (verified !== undefined && branchBytes(verified) <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes) {
-				branch = verified; context = Object.freeze({...currentTrust}); retainedBytes = branchBytes(verified);
+				branch = verified;
+				context = Object.freeze({ ...currentTrust });
+				retainedBytes = branchBytes(verified);
 			}
 			return verified;
 		},
-		source(verified: CreatorRecoveryVerifiedBranch, closure: CreatorTransitionClosure,
-			charge: (bytes: Uint8Array) => boolean): CreatorRecoverySourceResult {
-			const previous = verified === branch ? sources.find(source => sameClosure(source.closure, closure)) : undefined;
-			if (previous !== undefined) return charge(previous.result.derivedPredecessorTrustStateRecordBytes)
-				? detachedResult(previous.result) : failure("RECOVERY_ROLE_INPUT_INVALID");
-			const result = openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({...verified, closure}, charge, syntax, authenticate);
-			const bytes = closure.candidates.reduce((sum, candidate) => sum + candidate.bytes.byteLength, 0) +
+		source(
+			verified: CreatorRecoveryVerifiedBranch,
+			closure: CreatorTransitionClosure,
+			charge: (bytes: Uint8Array) => boolean
+		): CreatorRecoverySourceResult {
+			const previous = verified === branch ? sources.find((source) => sameClosure(source.closure, closure)) : undefined;
+			if (previous !== undefined)
+				return charge(previous.result.derivedPredecessorTrustStateRecordBytes)
+					? detachedResult(previous.result)
+					: failure("RECOVERY_ROLE_INPUT_INVALID");
+			const result = openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch(
+				{ ...verified, closure },
+				charge,
+				syntax,
+				authenticate
+			);
+			const bytes =
+				closure.candidates.reduce((sum, candidate) => sum + candidate.bytes.byteLength, 0) +
 				(result.ok ? result.derivedPredecessorTrustStateRecordBytes.byteLength : 0);
-			if (result.ok && verified === branch && sources.length < AHE_BOUNDED_READ_LIMITS.maxObjectGenerations &&
-				bytes <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes) {
-				sources.push({closure, result: detachedResult(result)}); retainedBytes += bytes;
+			if (
+				result.ok &&
+				verified === branch &&
+				sources.length < AHE_BOUNDED_READ_LIMITS.maxObjectGenerations &&
+				bytes <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes
+			) {
+				sources.push({ closure, result: detachedResult(result) });
+				retainedBytes += bytes;
 			}
 			return result;
 		},
@@ -3432,26 +4237,40 @@ export function createCreatorSnapshotRecoveryEvidenceJob(authenticate?: CreatorA
 	return Object.freeze({
 		// The original acquisition borrows this genuine job-owned DATA reader;
 		// no caller can inject parsed records or an alternative syntax provider.
-		get syntax(): CreatorTransitionSyntax | undefined { return owner?.syntax; },
-		sourceTrust: (input: unknown): CreatorRecoverySourceResult => openCreatorSnapshotRecoverySourceTrustOwned(input, owner),
+		get syntax(): CreatorTransitionSyntax | undefined {
+			return owner?.syntax;
+		},
+		sourceTrust: (input: unknown): CreatorRecoverySourceResult =>
+			openCreatorSnapshotRecoverySourceTrustOwned(input, owner),
 		readback: (input: unknown): ReturnType<typeof openCreatorSnapshotRecoveryRoleReadback> =>
 			openCreatorSnapshotRecoveryRoleReadbackOwned(input, owner),
-		release: (): void => {owner?.syntax.release(); owner = undefined;},
+		release: (): void => {
+			owner?.syntax.release();
+			owner = undefined;
+		},
 	});
 }
 
 function openCreatorSnapshotRecoverySourceTrustOwned(
-	input: unknown, evidence?: CreatorRecoveryEvidenceOwner
+	input: unknown,
+	evidence?: CreatorRecoveryEvidenceOwner
 ): CreatorRecoverySourceResult {
 	try {
-		const adjacent = capturePromotionRecord(input, ["currentTrust", "closure", "predecessorClosure",
-			"exactCanonicalPinnedGenesisTrustStateRecordBytes"]);
-		const c = adjacent === undefined ? capturePromotionRecord(input, [
+		const adjacent = capturePromotionRecord(input, [
 			"currentTrust",
 			"closure",
-			"anchorChain",
+			"predecessorClosure",
 			"exactCanonicalPinnedGenesisTrustStateRecordBytes",
-		]) : {...adjacent, anchorChain: []};
+		]);
+		const c =
+			adjacent === undefined
+				? capturePromotionRecord(input, [
+						"currentTrust",
+						"closure",
+						"anchorChain",
+						"exactCanonicalPinnedGenesisTrustStateRecordBytes",
+					])
+				: { ...adjacent, anchorChain: [] };
 		if (c === undefined) return failure("RECOVERY_ROLE_INPUT_INVALID");
 		const ledger = createCreatorClosedRollbackProofAccounting([]),
 			charge = (bytes: Uint8Array): boolean => ledger.charge(bytes);
@@ -3465,7 +4284,8 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 		// evidence job owns one, else this call's own, never kept past the call). Every selected candidate's exact
 		// bytes are still opened and authenticated below.
 		const syntax = evidence?.syntax ?? createCreatorCanonicalSyntaxReader();
-		const authenticate: CreatorAuthenticationOpener = evidence?.authenticate ?? ((_name, open, ...args) => open(...args));
+		const authenticate: CreatorAuthenticationOpener =
+			evidence?.authenticate ?? ((_name, open, ...args) => open(...args));
 		// A received point's exact native capsule authenticates its historical
 		// snapshot identity independently of absent remote epochs. This creates
 		// no local CAS, writable session, replay or retirement authorization.
@@ -3473,53 +4293,128 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 		if (pointBytes !== undefined) {
 			const bytes = pointBytes;
 			const point = bytes === undefined ? undefined : decodeCreatorReattachmentCheckpoint(bytes);
-			const pinRecord = canonicalCreatorDataRecord(pinBytes), currentTrust = c.currentTrust as CurrentAnchorTrust;
-			const carrier = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state", undefined, undefined, syntax),
+			const pinRecord = canonicalCreatorDataRecord(pinBytes),
+				currentTrust = c.currentTrust as CurrentAnchorTrust;
+			const carrier = uniqueCreatorTransitionCandidate(
+					closure.candidates,
+					"drp-anchor-trust-state",
+					undefined,
+					undefined,
+					syntax
+				),
 				trustRecord = carrier === undefined ? undefined : canonicalCreatorDataRecord(carrier.bytes),
 				n = Number(trustRecord?.currentEpoch);
 			const cut = uniqueCreatorTransitionCandidate(closure.candidates, "drp-hard-epoch-cut", n - 1, undefined, syntax),
 				qc = uniqueCreatorTransitionCandidate(closure.candidates, "drp-seal-qc", n - 1, "commit", syntax),
 				projection = uniqueCreatorTransitionCandidate(closure.candidates, "v3-live-generation-2", n, undefined, syntax),
 				acl = uniqueCreatorTransitionCandidate(closure.candidates, "drp-v3-latched-acl", n - 1, undefined, syntax),
-				settlement = uniqueCreatorTransitionCandidate(closure.candidates, CREATOR_AUTHOR_SETTLEMENT_KIND, undefined, undefined, syntax);
-			if (point === undefined || pinRecord === undefined || carrier === undefined || trustRecord === undefined ||
-				cut === undefined || qc === undefined || projection === undefined || acl === undefined || settlement === undefined ||
-				!Number.isSafeInteger(n) || n < 2 || n > currentTrust.currentEpoch ||
+				settlement = uniqueCreatorTransitionCandidate(
+					closure.candidates,
+					CREATOR_AUTHOR_SETTLEMENT_KIND,
+					undefined,
+					undefined,
+					syntax
+				);
+			if (
+				point === undefined ||
+				pinRecord === undefined ||
+				carrier === undefined ||
+				trustRecord === undefined ||
+				cut === undefined ||
+				qc === undefined ||
+				projection === undefined ||
+				acl === undefined ||
+				settlement === undefined ||
+				!Number.isSafeInteger(n) ||
+				n < 2 ||
+				n > currentTrust.currentEpoch ||
 				(n === currentTrust.currentEpoch && trustRecord.currentAnchorDigest !== currentTrust.currentAnchorDigest) ||
-				closure.candidates.length !== 7) return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const opened = authenticate("checkpoint-trust", openCreatorCheckpointTrust, {detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
+				closure.candidates.length !== 7
+			)
+				return failure("RECOVERY_ROLE_SOURCE_INVALID");
+			const opened = authenticate("checkpoint-trust", openCreatorCheckpointTrust, {
+				detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 				exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
-				exactCanonicalCommitQcBytes: qc.bytes, exactCanonicalCutValueBytes: cut.bytes,
+				exactCanonicalCommitQcBytes: qc.bytes,
+				exactCanonicalCutValueBytes: cut.bytes,
 				exactCanonicalCurrentTrustStateRecordBytes: carrier.bytes,
 				exactCanonicalPredecessorTrustStateRecordBytes: point.exactCanonicalPredecessorTrustStateRecordBytes,
-				expectedCurrentHead: {objectId: currentTrust.objectId, epoch: n, currentAnchorDigest: String(trustRecord.currentAnchorDigest)},
-				expectedObjectId: currentTrust.objectId, pinnedGenesisAnchorDigest: currentTrust.genesisAnchorDigest});
-			if (!opened.ok || opened.currentTrust.profileId !== currentTrust.profileId) return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const target = resolveSealRecoveryTrust(opened.currentTrust), predecessor = resolveSealRecoveryTrust(opened.predecessorTrust);
-			const targetAnchor = target === undefined ? undefined : canonicalCreatorDataRecord(target.exactCanonicalCurrentAnchorPreimageBytes),
-				previousAnchor = predecessor === undefined ? undefined : canonicalCreatorDataRecord(predecessor.exactCanonicalCurrentAnchorPreimageBytes);
-			const closed = canonicalCreatorDataRecord(cut.bytes), projected = canonicalCreatorDataRecord(projection.bytes),
+				expectedCurrentHead: {
+					objectId: currentTrust.objectId,
+					epoch: n,
+					currentAnchorDigest: String(trustRecord.currentAnchorDigest),
+				},
+				expectedObjectId: currentTrust.objectId,
+				pinnedGenesisAnchorDigest: currentTrust.genesisAnchorDigest,
+			});
+			if (!opened.ok || opened.currentTrust.profileId !== currentTrust.profileId)
+				return failure("RECOVERY_ROLE_SOURCE_INVALID");
+			const target = resolveSealRecoveryTrust(opened.currentTrust),
+				predecessor = resolveSealRecoveryTrust(opened.predecessorTrust);
+			const targetAnchor =
+					target === undefined
+						? undefined
+						: canonicalCreatorDataRecord(target.exactCanonicalCurrentAnchorPreimageBytes),
+				previousAnchor =
+					predecessor === undefined
+						? undefined
+						: canonicalCreatorDataRecord(predecessor.exactCanonicalCurrentAnchorPreimageBytes);
+			const closed = canonicalCreatorDataRecord(cut.bytes),
+				projected = canonicalCreatorDataRecord(projection.bytes),
 				priorRecord = canonicalCreatorDataRecord(point.exactCanonicalPredecessorSettlementBytes);
-			if (targetAnchor === undefined || previousAnchor === undefined || closed === undefined || projected === undefined ||
-				priorRecord === undefined || !creatorSnapshotProjectionAuthorityMatches(projected, targetAnchor, opened.currentTrust.currentAnchorDigest) ||
+			if (
+				targetAnchor === undefined ||
+				previousAnchor === undefined ||
+				closed === undefined ||
+				projected === undefined ||
+				priorRecord === undefined ||
+				!creatorSnapshotProjectionAuthorityMatches(projected, targetAnchor, opened.currentTrust.currentAnchorDigest) ||
 				projected.snapshotManifestDigest !== closed.snapshotManifestDigest ||
-				!openCanonicalLatchedAclSnapshot({exactCanonicalLatchedAclBytes: acl.bytes, expectedAclDigest: String(previousAnchor.aclDigest),
-					expectedEpoch: n - 1, expectedObjectId: currentTrust.objectId, expectedProfileId: currentTrust.profileId}).ok ||
-				openCreatorTransitionClosedCutEvidence({closure, floorTrust: opened.currentTrust, currentTrust: opened.predecessorTrust}) === undefined)
+				!openCanonicalLatchedAclSnapshot({
+					exactCanonicalLatchedAclBytes: acl.bytes,
+					expectedAclDigest: String(previousAnchor.aclDigest),
+					expectedEpoch: n - 1,
+					expectedObjectId: currentTrust.objectId,
+					expectedProfileId: currentTrust.profileId,
+				}).ok ||
+				openCreatorTransitionClosedCutEvidence({
+					closure,
+					floorTrust: opened.currentTrust,
+					currentTrust: opened.predecessorTrust,
+				}) === undefined
+			)
 				return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const prior = openCreatorAuthorSettlement({exactCanonicalRecordBytes: point.exactCanonicalPredecessorSettlementBytes,
-				floorTrust: opened.predecessorTrust, expectedCommitQcRef: priorRecord.commitQcRef,
-				expectedCurrentAclDigest: priorRecord.currentAclDigest, expectedSuccessorAclDigest: previousAnchor.aclDigest,
-				expectedCutValueDigest: priorRecord.cutValueDigest, expectedSnapshotManifestDigest: priorRecord.snapshotManifestDigest});
+			const prior = openCreatorAuthorSettlement({
+				exactCanonicalRecordBytes: point.exactCanonicalPredecessorSettlementBytes,
+				floorTrust: opened.predecessorTrust,
+				expectedCommitQcRef: priorRecord.commitQcRef,
+				expectedCurrentAclDigest: priorRecord.currentAclDigest,
+				expectedSuccessorAclDigest: previousAnchor.aclDigest,
+				expectedCutValueDigest: priorRecord.cutValueDigest,
+				expectedSnapshotManifestDigest: priorRecord.snapshotManifestDigest,
+			});
 			const priorIdentity = prior.ok ? resolveCreatorAuthorSettlement(prior.capability) : undefined;
-			const proposed = canonicalCreatorDataRecord(settlement.bytes), priorDigest = digestBlob(point.exactCanonicalPredecessorSettlementBytes);
-			if (!prior.ok || priorIdentity === undefined || !priorDigest.ok || proposed?.priorCheckpointDigest !== priorDigest.value ||
-				proposed.priorCheckpointKind !== "settled-v1" || priorIdentity.closedEpoch !== n - 2 ||
-				priorIdentity.closedAnchorDigest !== previousAnchor.previousAnchor || priorIdentity.historyRoot !== previousAnchor.historyRoot ||
-				priorIdentity.historySize !== previousAnchor.historySize || !charge(point.exactCanonicalPredecessorTrustStateRecordBytes))
+			const proposed = canonicalCreatorDataRecord(settlement.bytes),
+				priorDigest = digestBlob(point.exactCanonicalPredecessorSettlementBytes);
+			if (
+				!prior.ok ||
+				priorIdentity === undefined ||
+				!priorDigest.ok ||
+				proposed?.priorCheckpointDigest !== priorDigest.value ||
+				proposed.priorCheckpointKind !== "settled-v1" ||
+				priorIdentity.closedEpoch !== n - 2 ||
+				priorIdentity.closedAnchorDigest !== previousAnchor.previousAnchor ||
+				priorIdentity.historyRoot !== previousAnchor.historyRoot ||
+				priorIdentity.historySize !== previousAnchor.historySize ||
+				!charge(point.exactCanonicalPredecessorTrustStateRecordBytes)
+			)
 				return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			return Object.freeze({ok: true, trust: opened.currentTrust, predecessorTrust: opened.predecessorTrust,
-				derivedPredecessorTrustStateRecordBytes: point.exactCanonicalPredecessorTrustStateRecordBytes});
+			return Object.freeze({
+				ok: true,
+				trust: opened.currentTrust,
+				predecessorTrust: opened.predecessorTrust,
+				derivedPredecessorTrustStateRecordBytes: point.exactCanonicalPredecessorTrustStateRecordBytes,
+			});
 		}
 		const branchTrust = c.currentTrust as CurrentAnchorTrust;
 		if (adjacent !== undefined) {
@@ -3527,42 +4422,115 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 			// signed-branch verifier. Its own signed anchor authenticates DATA;
 			// the caller separately owns the current native partition and floor.
 			const predecessor = capturePromotionClosure(adjacent.predecessorClosure, charge);
-			const carrier = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state", undefined, undefined, syntax),
+			const carrier = uniqueCreatorTransitionCandidate(
+					closure.candidates,
+					"drp-anchor-trust-state",
+					undefined,
+					undefined,
+					syntax
+				),
 				own = carrier === undefined ? undefined : canonicalCreatorDataRecord(carrier.bytes),
-				parent = predecessor === undefined ? undefined : uniqueCreatorTransitionCandidate(predecessor.candidates, "drp-anchor-trust-state", undefined, undefined, syntax),
+				parent =
+					predecessor === undefined
+						? undefined
+						: uniqueCreatorTransitionCandidate(
+								predecessor.candidates,
+								"drp-anchor-trust-state",
+								undefined,
+								undefined,
+								syntax
+							),
 				parentRecord = parent === undefined ? undefined : canonicalCreatorDataRecord(parent.bytes);
-			if (!(own?.exactCanonicalCurrentAnchorPreimageBytes instanceof Uint8Array) ||
-				!(own.detachedCurrentAnchorSignature instanceof Uint8Array) || parent === undefined || parentRecord === undefined)
+			if (
+				!(own?.exactCanonicalCurrentAnchorPreimageBytes instanceof Uint8Array) ||
+				!(own.detachedCurrentAnchorSignature instanceof Uint8Array) ||
+				parent === undefined ||
+				parentRecord === undefined
+			)
 				return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const ownTrust = authenticate("settlement-source-trust", openCreatorSettlementSourceTrust, branchTrust, own.exactCanonicalCurrentAnchorPreimageBytes,
-				own.detachedCurrentAnchorSignature, branchTrust.objectId, branchTrust.genesisAnchorDigest);
+			const ownTrust = authenticate(
+				"settlement-source-trust",
+				openCreatorSettlementSourceTrust,
+				branchTrust,
+				own.exactCanonicalCurrentAnchorPreimageBytes,
+				own.detachedCurrentAnchorSignature,
+				branchTrust.objectId,
+				branchTrust.genesisAnchorDigest
+			);
 			const pinRecord = canonicalCreatorDataRecord(pinBytes);
-			if (ownTrust === undefined || pinRecord === undefined || ownTrust.currentEpoch < 1 || ownTrust.currentEpoch > branchTrust.currentEpoch ||
-				(ownTrust.currentEpoch === branchTrust.currentEpoch && ownTrust.currentAnchorDigest !== branchTrust.currentAnchorDigest) ||
-				parentRecord.currentEpoch !== ownTrust.currentEpoch - 1 || compareBytes(carrier!.bytes, encodeCanonical({...pinRecord,
-					currentEpoch: ownTrust.currentEpoch, currentAnchorDigest: ownTrust.currentAnchorDigest,
-					exactCanonicalCurrentAnchorPreimageBytes: own.exactCanonicalCurrentAnchorPreimageBytes,
-					detachedCurrentAnchorSignature: own.detachedCurrentAnchorSignature})) !== 0)
+			if (
+				ownTrust === undefined ||
+				pinRecord === undefined ||
+				ownTrust.currentEpoch < 1 ||
+				ownTrust.currentEpoch > branchTrust.currentEpoch ||
+				(ownTrust.currentEpoch === branchTrust.currentEpoch &&
+					ownTrust.currentAnchorDigest !== branchTrust.currentAnchorDigest) ||
+				parentRecord.currentEpoch !== ownTrust.currentEpoch - 1 ||
+				compareBytes(
+					carrier!.bytes,
+					encodeCanonical({
+						...pinRecord,
+						currentEpoch: ownTrust.currentEpoch,
+						currentAnchorDigest: ownTrust.currentAnchorDigest,
+						exactCanonicalCurrentAnchorPreimageBytes: own.exactCanonicalCurrentAnchorPreimageBytes,
+						detachedCurrentAnchorSignature: own.detachedCurrentAnchorSignature,
+					})
+				) !== 0
+			)
 				return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const cut = uniqueCreatorTransitionCandidate(closure.candidates, "drp-hard-epoch-cut", ownTrust.currentEpoch - 1, undefined, syntax),
-				qc = uniqueCreatorTransitionCandidate(closure.candidates, "drp-seal-qc", ownTrust.currentEpoch - 1, "commit", syntax);
-			if (cut === undefined || qc === undefined || !charge(parent.bytes)) return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const pin = authenticate("pin-trust", openCurrentAnchorTrust, {exactCanonicalTrustStateRecordBytes: pinBytes, expectedObjectId: branchTrust.objectId,
-				pinnedGenesisAnchorDigest: branchTrust.genesisAnchorDigest});
+			const cut = uniqueCreatorTransitionCandidate(
+					closure.candidates,
+					"drp-hard-epoch-cut",
+					ownTrust.currentEpoch - 1,
+					undefined,
+					syntax
+				),
+				qc = uniqueCreatorTransitionCandidate(
+					closure.candidates,
+					"drp-seal-qc",
+					ownTrust.currentEpoch - 1,
+					"commit",
+					syntax
+				);
+			if (cut === undefined || qc === undefined || !charge(parent.bytes))
+				return failure("RECOVERY_ROLE_SOURCE_INVALID");
+			const pin = authenticate("pin-trust", openCurrentAnchorTrust, {
+				exactCanonicalTrustStateRecordBytes: pinBytes,
+				expectedObjectId: branchTrust.objectId,
+				pinnedGenesisAnchorDigest: branchTrust.genesisAnchorDigest,
+			});
 			if (!pin.ok || (ownTrust.currentEpoch === 1 && compareBytes(parent.bytes, pinBytes) !== 0))
 				return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const opened = ownTrust.currentEpoch === 1 ? authenticate("successor-trust", openCreatorSuccessorTrust, {currentTrust: pin.trust,
-				exactCanonicalTrustStateRecordBytes: carrier!.bytes, exactCanonicalCutValueBytes: cut.bytes, exactCanonicalCommitQcBytes: qc.bytes}) :
-				authenticate("checkpoint-trust", openCreatorCheckpointTrust, {detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
-					exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
-					exactCanonicalPredecessorTrustStateRecordBytes: parent.bytes, exactCanonicalCurrentTrustStateRecordBytes: carrier!.bytes,
-					exactCanonicalCutValueBytes: cut.bytes, exactCanonicalCommitQcBytes: qc.bytes,
-					expectedObjectId: branchTrust.objectId, pinnedGenesisAnchorDigest: branchTrust.genesisAnchorDigest,
-					expectedCurrentHead: {objectId: ownTrust.objectId, epoch: ownTrust.currentEpoch, currentAnchorDigest: ownTrust.currentAnchorDigest}});
+			const opened =
+				ownTrust.currentEpoch === 1
+					? authenticate("successor-trust", openCreatorSuccessorTrust, {
+							currentTrust: pin.trust,
+							exactCanonicalTrustStateRecordBytes: carrier!.bytes,
+							exactCanonicalCutValueBytes: cut.bytes,
+							exactCanonicalCommitQcBytes: qc.bytes,
+						})
+					: authenticate("checkpoint-trust", openCreatorCheckpointTrust, {
+							detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
+							exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
+							exactCanonicalPredecessorTrustStateRecordBytes: parent.bytes,
+							exactCanonicalCurrentTrustStateRecordBytes: carrier!.bytes,
+							exactCanonicalCutValueBytes: cut.bytes,
+							exactCanonicalCommitQcBytes: qc.bytes,
+							expectedObjectId: branchTrust.objectId,
+							pinnedGenesisAnchorDigest: branchTrust.genesisAnchorDigest,
+							expectedCurrentHead: {
+								objectId: ownTrust.objectId,
+								epoch: ownTrust.currentEpoch,
+								currentAnchorDigest: ownTrust.currentAnchorDigest,
+							},
+						});
 			if (!opened.ok) return failure(`RECOVERY_ROLE_SOURCE_INVALID:adjacent:${opened.reason}`);
-			return Object.freeze({ok: true, trust: "trust" in opened ? opened.trust : opened.currentTrust,
+			return Object.freeze({
+				ok: true,
+				trust: "trust" in opened ? opened.trust : opened.currentTrust,
 				predecessorTrust: "predecessorTrust" in opened ? opened.predecessorTrust : pin.trust,
-				derivedPredecessorTrustStateRecordBytes: parent.bytes});
+				derivedPredecessorTrustStateRecordBytes: parent.bytes,
+			});
 		}
 		const envelopes = values.map((value) => {
 			const e = capturePromotionRecord(value, [
@@ -3589,10 +4557,13 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 		});
 		if (envelopes.some((value) => value === undefined)) return failure("RECOVERY_ROLE_ANCHOR_INVALID");
 		const currentTrust = branchTrust,
-			branch = evidence === undefined ? verifyCreatorRecoveryBranch(currentTrust, envelopes, pinBytes)
-				: evidence.branch(currentTrust, envelopes, pinBytes);
+			branch =
+				evidence === undefined
+					? verifyCreatorRecoveryBranch(currentTrust, envelopes, pinBytes)
+					: evidence.branch(currentTrust, envelopes, pinBytes);
 		if (branch === undefined) return failure("RECOVERY_ROLE_ANCHOR_INVALID");
-		return evidence === undefined ? openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({...branch, closure}, charge, syntax)
+		return evidence === undefined
+			? openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({ ...branch, closure }, charge, syntax)
 			: evidence.source(branch, closure, charge);
 	} catch {
 		return failure("RECOVERY_ROLE_INPUT_INVALID");
@@ -3608,10 +4579,17 @@ function openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch(
 	input: Readonly<{
 		closure: CreatorTransitionClosure;
 		currentTrust: CurrentAnchorTrust;
-		envelopes: readonly (Readonly<{objectId: string; exactCanonicalAnchorPreimageBytes: Uint8Array;
-			detachedAnchorSignature: Uint8Array; exactCanonicalParametersCarrierBytes: Uint8Array}> | undefined)[];
-		chain: Extract<ReturnType<typeof inspectCreatorHistoricalAnchorChain>, {ok: true}>;
-		pin: Extract<ReturnType<typeof openCurrentAnchorTrust>, {ok: true}>;
+		envelopes: readonly (
+			| Readonly<{
+					objectId: string;
+					exactCanonicalAnchorPreimageBytes: Uint8Array;
+					detachedAnchorSignature: Uint8Array;
+					exactCanonicalParametersCarrierBytes: Uint8Array;
+			  }>
+			| undefined
+		)[];
+		chain: Extract<ReturnType<typeof inspectCreatorHistoricalAnchorChain>, { ok: true }>;
+		pin: Extract<ReturnType<typeof openCurrentAnchorTrust>, { ok: true }>;
 		pinRecord: NonNullable<ReturnType<typeof canonicalCreatorDataRecord>>;
 		pinBytes: Uint8Array;
 	}>,
@@ -3620,16 +4598,26 @@ function openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch(
 	authenticate: CreatorAuthenticationOpener = (_name, open, ...args) => open(...args)
 ): ReturnType<typeof openCreatorSnapshotRecoverySourceTrust> {
 	try {
-		const {closure, currentTrust, envelopes, chain, pin, pinRecord, pinBytes} = input;
-		const carrier = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state", undefined, undefined, syntax),
+		const { closure, currentTrust, envelopes, chain, pin, pinRecord, pinBytes } = input;
+		const carrier = uniqueCreatorTransitionCandidate(
+				closure.candidates,
+				"drp-anchor-trust-state",
+				undefined,
+				undefined,
+				syntax
+			),
 			recordValue = carrier === undefined ? undefined : record(carrier, syntax),
 			n = Number(recordValue?.currentEpoch);
 		const identity = chain.identities.find((value) => value.epoch === n),
 			previousIdentity = chain.identities.find((value) => value.epoch === n - 1),
 			predecessorEnvelope = envelopes.find(
 				(value) =>
-					value !== undefined && (syntax === undefined ? canonicalCreatorDataRecord(value.exactCanonicalAnchorPreimageBytes)
-						: syntax.canonicalSelection(value.exactCanonicalAnchorPreimageBytes))?.epoch === n - 1
+					value !== undefined &&
+					(syntax === undefined
+						? canonicalCreatorDataRecord(value.exactCanonicalAnchorPreimageBytes)
+						: syntax.canonicalSelection(value.exactCanonicalAnchorPreimageBytes)
+					)?.epoch ===
+						n - 1
 			);
 		const cut = uniqueCreatorTransitionCandidate(closure.candidates, "drp-hard-epoch-cut", n - 1, undefined, syntax),
 			qc = uniqueCreatorTransitionCandidate(closure.candidates, "drp-seal-qc", n - 1, "commit", syntax);
@@ -3672,22 +4660,27 @@ function openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch(
 							exactCanonicalCutValueBytes: cut.bytes,
 							exactCanonicalCommitQcBytes: qc.bytes,
 						})
-					: authenticate(forwardPromotion ? "verified-branch-forward-promotion-checkpoint-trust" : "verified-branch-checkpoint-trust",
-						forwardPromotion ? openCreatorForwardPromotionCheckpointTrust : openCreatorCheckpointTrust, {
-							detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
-							exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
-							exactCanonicalPredecessorTrustStateRecordBytes: derived,
-							exactCanonicalCurrentTrustStateRecordBytes: carrier.bytes,
-							exactCanonicalCutValueBytes: cut.bytes,
-							exactCanonicalCommitQcBytes: qc.bytes,
-							expectedObjectId: currentTrust.objectId,
-							pinnedGenesisAnchorDigest: currentTrust.genesisAnchorDigest,
-							expectedCurrentHead: {
-								objectId: currentTrust.objectId,
-								epoch: n,
-								currentAnchorDigest: identity.anchorDigest,
-							},
-						});
+					: authenticate(
+							forwardPromotion
+								? "verified-branch-forward-promotion-checkpoint-trust"
+								: "verified-branch-checkpoint-trust",
+							forwardPromotion ? openCreatorForwardPromotionCheckpointTrust : openCreatorCheckpointTrust,
+							{
+								detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
+								exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
+								exactCanonicalPredecessorTrustStateRecordBytes: derived,
+								exactCanonicalCurrentTrustStateRecordBytes: carrier.bytes,
+								exactCanonicalCutValueBytes: cut.bytes,
+								exactCanonicalCommitQcBytes: qc.bytes,
+								expectedObjectId: currentTrust.objectId,
+								pinnedGenesisAnchorDigest: currentTrust.genesisAnchorDigest,
+								expectedCurrentHead: {
+									objectId: currentTrust.objectId,
+									epoch: n,
+									currentAnchorDigest: identity.anchorDigest,
+								},
+							}
+						);
 		const trust = opened.ok ? ("trust" in opened ? opened.trust : opened.currentTrust) : undefined;
 		const predecessorTrust = opened.ok
 			? "predecessorTrust" in opened
@@ -3715,13 +4708,14 @@ function openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch(
 
 /** Local recovery roles are derived from a genuine current attachment and
  * exact native base edges. They are not a creator-signed remote epoch list. */
-export interface CreatorNativeCheckpointRecoveryRoles extends Omit<CreatorSnapshotRecoveryRoles, "kind" | "operationalSources"> {
+export interface CreatorNativeCheckpointRecoveryRoles
+	extends Omit<CreatorSnapshotRecoveryRoles, "kind" | "operationalSources"> {
 	readonly kind: "creator-native-checkpoint-recovery-roles";
 	readonly operationalSources: readonly [];
 	readonly additionalRollbackSources: readonly PromotionSource[];
 }
 export interface CreatorNativeCheckpointAbsenceBasis {
-	readonly currentHead: Readonly<{objectId: string; epoch: number; currentAnchorDigest: string}>;
+	readonly currentHead: Readonly<{ objectId: string; epoch: number; currentAnchorDigest: string }>;
 	readonly survivorScope: CreatorSnapshotRecoveryScope;
 	readonly protectedScopes: readonly CreatorSnapshotRecoveryScope[];
 	readonly certificateDigest: string;
@@ -3735,23 +4729,44 @@ export interface CreatorNativeCheckpointRecoveryIdentity {
 	readonly certificateDigest: string;
 	readonly signedCertificateDigest?: string;
 }
-const nativeCheckpointRecoveryTransfers = new WeakMap<VerifiedCreatorSnapshotRecoveryRoleTransfer, CreatorNativeCheckpointRecoveryIdentity>();
+const nativeCheckpointRecoveryTransfers = new WeakMap<
+	VerifiedCreatorSnapshotRecoveryRoleTransfer,
+	CreatorNativeCheckpointRecoveryIdentity
+>();
 
 /** Resolves only the original role owner's native checkpoint variant. A signed
  * point or a caller-provided partition has no entry in this capability table. */
-export function resolveCreatorNativeCheckpointRecoveryTransfer(value: VerifiedCreatorSnapshotRecoveryRoleTransfer): CreatorNativeCheckpointRecoveryIdentity | undefined {
+export function resolveCreatorNativeCheckpointRecoveryTransfer(
+	value: VerifiedCreatorSnapshotRecoveryRoleTransfer
+): CreatorNativeCheckpointRecoveryIdentity | undefined {
 	const found = nativeCheckpointRecoveryTransfers.get(value);
-	return found === undefined ? undefined : Object.freeze({...found,
-		nativeHead: Object.freeze({...found.nativeHead}),
-		protectedHeads: Object.freeze(found.protectedHeads.map(head => Object.freeze({...head}))),
-		historicalAbsenceBases: Object.freeze(found.historicalAbsenceBases.map(basis => Object.freeze({...basis,
-			currentHead: Object.freeze({...basis.currentHead}), survivorScope: Object.freeze({...basis.survivorScope}),
-			protectedScopes: Object.freeze(basis.protectedScopes.map(scope => Object.freeze({...scope})))}))),
-		roles: Object.freeze({...found.roles, currentClose: Object.freeze({...found.roles.currentClose}),
-			previousClose: found.roles.previousClose === null ? null : Object.freeze({...found.roles.previousClose}),
-			operationalSources: Object.freeze([] as const),
-			additionalRollbackSources: Object.freeze(found.roles.additionalRollbackSources.map(source => Object.freeze({...source}))),
-			classifiedScopes: Object.freeze(found.roles.classifiedScopes.map(scope => Object.freeze({...scope})))})});
+	return found === undefined
+		? undefined
+		: Object.freeze({
+				...found,
+				nativeHead: Object.freeze({ ...found.nativeHead }),
+				protectedHeads: Object.freeze(found.protectedHeads.map((head) => Object.freeze({ ...head }))),
+				historicalAbsenceBases: Object.freeze(
+					found.historicalAbsenceBases.map((basis) =>
+						Object.freeze({
+							...basis,
+							currentHead: Object.freeze({ ...basis.currentHead }),
+							survivorScope: Object.freeze({ ...basis.survivorScope }),
+							protectedScopes: Object.freeze(basis.protectedScopes.map((scope) => Object.freeze({ ...scope }))),
+						})
+					)
+				),
+				roles: Object.freeze({
+					...found.roles,
+					currentClose: Object.freeze({ ...found.roles.currentClose }),
+					previousClose: found.roles.previousClose === null ? null : Object.freeze({ ...found.roles.previousClose }),
+					operationalSources: Object.freeze([] as const),
+					additionalRollbackSources: Object.freeze(
+						found.roles.additionalRollbackSources.map((source) => Object.freeze({ ...source }))
+					),
+					classifiedScopes: Object.freeze(found.roles.classifiedScopes.map((scope) => Object.freeze({ ...scope }))),
+				}),
+			});
 }
 
 /**
@@ -3765,15 +4780,19 @@ export function resolveCreatorNativeCheckpointRecoveryTransfer(value: VerifiedCr
  * @returns Whether it is such a genuine capability.
  */
 export function isCreatorAuthenticationCapability(value: object): boolean {
-	return checkpointAttachments.has(value as VerifiedCreatorCheckpointAttachment) ||
+	return (
+		checkpointAttachments.has(value as VerifiedCreatorCheckpointAttachment) ||
 		checkpointPoints.has(value as VerifiedCreatorCheckpointPoint) ||
 		recoveryRoleTransfers.has(value as VerifiedCreatorSnapshotRecoveryRoleTransfer) ||
 		nativeCheckpointRecoveryTransfers.has(value as VerifiedCreatorSnapshotRecoveryRoleTransfer) ||
 		resolveSealRecoveryTrust(value as CurrentAnchorTrust) !== undefined ||
-		resolveCreatorAuthorSettlement(value as VerifiedCreatorAuthorSettlement) !== undefined;
+		resolveCreatorAuthorSettlement(value as VerifiedCreatorAuthorSettlement) !== undefined
+	);
 }
 
-function openNativeCheckpointRecoveryRoleReadback(captured: Readonly<Record<string, unknown>>): ReturnType<typeof openCreatorSnapshotRecoveryRoleReadback> {
+function openNativeCheckpointRecoveryRoleReadback(
+	captured: Readonly<Record<string, unknown>>
+): ReturnType<typeof openCreatorSnapshotRecoveryRoleReadback> {
 	const steps = nativeCheckpointRecoveryRoleReadbackSteps(captured);
 	for (;;) {
 		const next = steps.next();
@@ -3824,55 +4843,118 @@ function* nativeCheckpointRecoveryRoleReadbackSteps(
 		const attachment = checkpointAttachments.get(captured.checkpoint as VerifiedCreatorCheckpointAttachment);
 		const adjacent = captured.kind === "native-local-recovery" && captured.checkpoint === null;
 		const pinBytes = capturePromotionBytes(captured.exactCanonicalPinnedGenesisTrustStateRecordBytes, 8192);
-		const headBytes = capturePromotionBytes(captured.exactCanonicalNativeHeadBytes, AHE_BOUNDED_READ_LIMITS.maxHeadBytes);
+		const headBytes = capturePromotionBytes(
+			captured.exactCanonicalNativeHeadBytes,
+			AHE_BOUNDED_READ_LIMITS.maxHeadBytes
+		);
 		const values = capturePromotionArray(captured.sourceMaterials, AHE_BOUNDED_READ_LIMITS.maxObjectGenerations);
-		if ((!adjacent && (attachment === undefined || attachment.target.trust !== captured.currentTrust)) || pinBytes === undefined ||
-			headBytes === undefined || values === undefined || !genuineRecoveryTrust(captured.currentTrust, pinBytes))
+		if (
+			(!adjacent && (attachment === undefined || attachment.target.trust !== captured.currentTrust)) ||
+			pinBytes === undefined ||
+			headBytes === undefined ||
+			values === undefined ||
+			!genuineRecoveryTrust(captured.currentTrust, pinBytes)
+		)
 			return failure("RECOVERY_ROLE_TRUST_INVALID");
 		const currentTrust = captured.currentTrust as CurrentAnchorTrust;
-		const head = decodeHeadRecordV1(headBytes, "head"), pinRecord = canonicalCreatorDataRecord(pinBytes);
-		if (!head.ok || head.value.kind !== "present" || pinRecord === undefined || head.value.objectId !== currentTrust.objectId)
+		const head = decodeHeadRecordV1(headBytes, "head"),
+			pinRecord = canonicalCreatorDataRecord(pinBytes);
+		if (
+			!head.ok ||
+			head.value.kind !== "present" ||
+			pinRecord === undefined ||
+			head.value.objectId !== currentTrust.objectId
+		)
 			return failure("RECOVERY_ROLE_LINEAGE_INVALID");
-		const ledger = createCreatorClosedRollbackProofAccounting([]), charge = (bytes: Uint8Array): boolean => ledger.charge(bytes);
-		const rows: {generation: GenerationRecord; closure: CreatorTransitionClosure; trust?: CurrentAnchorTrust;
-			scope?: CreatorSnapshotRecoveryScope; source?: PromotionSource; live: boolean}[] = [];
-		const materials: {generation: GenerationRecord; closure: CreatorTransitionClosure; snapshot: unknown}[] = [];
+		const ledger = createCreatorClosedRollbackProofAccounting([]),
+			charge = (bytes: Uint8Array): boolean => ledger.charge(bytes);
+		const rows: {
+			generation: GenerationRecord;
+			closure: CreatorTransitionClosure;
+			trust?: CurrentAnchorTrust;
+			scope?: CreatorSnapshotRecoveryScope;
+			source?: PromotionSource;
+			live: boolean;
+		}[] = [];
+		const materials: { generation: GenerationRecord; closure: CreatorTransitionClosure; snapshot: unknown }[] = [];
 		for (const value of values) {
 			const material = capturePromotionRecord(value, ["exactCanonicalGenerationBytes", "closure", "snapshot"]);
-			const generationBytes = capturePromotionBytes(material?.exactCanonicalGenerationBytes, AHE_BOUNDED_READ_LIMITS.maxGenerationBytes, charge);
+			const generationBytes = capturePromotionBytes(
+				material?.exactCanonicalGenerationBytes,
+				AHE_BOUNDED_READ_LIMITS.maxGenerationBytes,
+				charge
+			);
 			const generation = generationBytes === undefined ? undefined : decodeGenerationRecordV1(generationBytes);
 			const closure = capturePromotionClosure(material?.closure, charge);
-			if (material === undefined || generation === undefined || !generation.ok || closure === undefined ||
-				generation.value.objectId !== head.value.objectId || !["Adopted", "Superseded"].includes(generation.value.state) ||
-				!samePromotionValue(generation.value.closure, closure.closure)) return failure("RECOVERY_ROLE_LINEAGE_INVALID");
-			materials.push({generation: generation.value, closure, snapshot: material.snapshot});
+			if (
+				material === undefined ||
+				generation === undefined ||
+				!generation.ok ||
+				closure === undefined ||
+				generation.value.objectId !== head.value.objectId ||
+				!["Adopted", "Superseded"].includes(generation.value.state) ||
+				!samePromotionValue(generation.value.closure, closure.closure)
+			)
+				return failure("RECOVERY_ROLE_LINEAGE_INVALID");
+			materials.push({ generation: generation.value, closure, snapshot: material.snapshot });
 		}
 		for (const material of materials) {
 			yield;
-			const {generation, closure} = material;
+			const { generation, closure } = material;
 			const carrier = uniqueCreatorTransitionCandidate(closure.candidates, "drp-anchor-trust-state"),
-				carrierRecord = carrier === undefined ? undefined : canonicalCreatorDataRecord(carrier.bytes), epoch = Number(carrierRecord?.currentEpoch);
-			if (carrier === undefined || !Number.isSafeInteger(epoch) || epoch < 0) return failure("RECOVERY_ROLE_SOURCE_INVALID");
+				carrierRecord = carrier === undefined ? undefined : canonicalCreatorDataRecord(carrier.bytes),
+				epoch = Number(carrierRecord?.currentEpoch);
+			if (carrier === undefined || !Number.isSafeInteger(epoch) || epoch < 0)
+				return failure("RECOVERY_ROLE_SOURCE_INVALID");
 			if (epoch === 0) {
-				if (compareBytes(carrier.bytes, pinBytes) !== 0 || material.snapshot !== null) return failure("RECOVERY_ROLE_SOURCE_INVALID");
+				if (compareBytes(carrier.bytes, pinBytes) !== 0 || material.snapshot !== null)
+					return failure("RECOVERY_ROLE_SOURCE_INVALID");
 				const projection = uniqueCreatorTransitionCandidate(closure.candidates, "v3-live-generation-1", 0);
-				const pinAnchor = pinRecord.exactCanonicalCurrentAnchorPreimageBytes instanceof Uint8Array ?
-					canonicalCreatorDataRecord(pinRecord.exactCanonicalCurrentAnchorPreimageBytes) : undefined;
-				if (closure.candidates.length !== (projection === undefined ? 1 : 2) || (projection !== undefined &&
-					(pinAnchor === undefined || !creatorSnapshotProjectionAuthorityMatches(canonicalCreatorDataRecord(projection.bytes)!,
-						pinAnchor, currentTrust.genesisAnchorDigest)))) return failure("RECOVERY_ROLE_SOURCE_INVALID");
-				rows.push({generation, closure, live: projection !== undefined}); continue;
+				const pinAnchor =
+					pinRecord.exactCanonicalCurrentAnchorPreimageBytes instanceof Uint8Array
+						? canonicalCreatorDataRecord(pinRecord.exactCanonicalCurrentAnchorPreimageBytes)
+						: undefined;
+				if (
+					closure.candidates.length !== (projection === undefined ? 1 : 2) ||
+					(projection !== undefined &&
+						(pinAnchor === undefined ||
+							!creatorSnapshotProjectionAuthorityMatches(
+								canonicalCreatorDataRecord(projection.bytes)!,
+								pinAnchor,
+								currentTrust.genesisAnchorDigest
+							)))
+				)
+					return failure("RECOVERY_ROLE_SOURCE_INVALID");
+				rows.push({ generation, closure, live: projection !== undefined });
+				continue;
 			}
 			const checkpointBytes = reconstructCreatorReattachmentCheckpoint(closure);
 			const base = generation.baseExpectedHead;
-			const parent = base.kind !== "present" ? undefined : materials.find(row => row.generation.generationId === base.generationId &&
-				row.generation.objectId === base.objectId && row.generation.closureDigest === base.closureDigest);
+			const parent =
+				base.kind !== "present"
+					? undefined
+					: materials.find(
+							(row) =>
+								row.generation.generationId === base.generationId &&
+								row.generation.objectId === base.objectId &&
+								row.generation.closureDigest === base.closureDigest
+						);
 			const historicalOnly = checkpointBytes === undefined && parent === undefined;
-			const historical = historicalOnly ? openCreatorOrdinaryHistoricalSnapshotSource({creatorTrust: currentTrust, closure,
-				exactCanonicalPinnedGenesisTrustStateRecordBytes: pinBytes}) : undefined;
-			const opened = historicalOnly ? undefined : openCreatorSnapshotRecoverySourceTrustOwned({currentTrust: currentTrust, closure,
-				...(checkpointBytes === undefined ? {predecessorClosure: parent?.closure} : {anchorChain: []}),
-				exactCanonicalPinnedGenesisTrustStateRecordBytes: pinBytes});
+			const historical = historicalOnly
+				? openCreatorOrdinaryHistoricalSnapshotSource({
+						creatorTrust: currentTrust,
+						closure,
+						exactCanonicalPinnedGenesisTrustStateRecordBytes: pinBytes,
+					})
+				: undefined;
+			const opened = historicalOnly
+				? undefined
+				: openCreatorSnapshotRecoverySourceTrustOwned({
+						currentTrust: currentTrust,
+						closure,
+						...(checkpointBytes === undefined ? { predecessorClosure: parent?.closure } : { anchorChain: [] }),
+						exactCanonicalPinnedGenesisTrustStateRecordBytes: pinBytes,
+					});
 			if (opened?.ok === false) return opened;
 			const sourceTrust = historical?.trust ?? (opened?.ok === true ? opened.trust : undefined);
 			if (sourceTrust === undefined || sourceTrust.currentEpoch !== epoch || epoch > currentTrust.currentEpoch)
@@ -3887,128 +4969,276 @@ function* nativeCheckpointRecoveryRoleReadbackSteps(
 			let source: PromotionSource | undefined;
 			if (material.snapshot !== null) {
 				const snapshot = capturePromotionSnapshot(material.snapshot);
-				if (snapshot === undefined || !charge(snapshot.exactCanonicalManifestBytes) || !charge(snapshot.exactCanonicalPayloadBytes))
+				if (
+					snapshot === undefined ||
+					!charge(snapshot.exactCanonicalManifestBytes) ||
+					!charge(snapshot.exactCanonicalPayloadBytes)
+				)
 					return failure("RECOVERY_ROLE_SNAPSHOT_INVALID");
 				if (checkpointBytes === undefined) {
 					const data = promotionSnapshotData(snapshot, cutRecord, currentTrust.profileId),
-						binding = inspectCreatorClosedCutSuccessorBinding({successorTrust: sourceTrust, exactCanonicalCutValueBytes: cut.bytes}),
+						binding = inspectCreatorClosedCutSuccessorBinding({
+							successorTrust: sourceTrust,
+							exactCanonicalCutValueBytes: cut.bytes,
+						}),
 						projection = uniqueCreatorTransitionCandidate(closure.candidates, "v3-live-generation-2", epoch),
 						closedAcl = uniqueCreatorTransitionCandidate(closure.candidates, "drp-v3-latched-acl", epoch - 1),
-						evidence = openCreatorTransitionClosedCutEvidence({closure, floorTrust: sourceTrust,
-							...(opened?.ok === true ? {currentTrust: opened.predecessorTrust} : {})});
+						evidence = openCreatorTransitionClosedCutEvidence({
+							closure,
+							floorTrust: sourceTrust,
+							...(opened?.ok === true ? { currentTrust: opened.predecessorTrust } : {}),
+						});
 					const previous = opened?.ok !== true ? undefined : resolveSealRecoveryTrust(opened.predecessorTrust),
-						previousAnchor = previous === undefined ? undefined : canonicalCreatorDataRecord(previous.exactCanonicalCurrentAnchorPreimageBytes);
-					const proposedCandidates = parent === undefined ? undefined : deriveReceivedCreatorTransitionCandidates(
-						parent.closure.candidates, closure.candidates, epoch - 1);
-					const proposed = proposedCandidates === undefined ? undefined : {candidates: proposedCandidates,
-						closure: proposedCandidates.map(({ref}) => ref)};
+						previousAnchor =
+							previous === undefined
+								? undefined
+								: canonicalCreatorDataRecord(previous.exactCanonicalCurrentAnchorPreimageBytes);
+					const proposedCandidates =
+						parent === undefined
+							? undefined
+							: deriveReceivedCreatorTransitionCandidates(parent.closure.candidates, closure.candidates, epoch - 1);
+					const proposed =
+						proposedCandidates === undefined
+							? undefined
+							: { candidates: proposedCandidates, closure: proposedCandidates.map(({ ref }) => ref) };
 					const closedAclDigest = historical?.closedAclDigest ?? previousAnchor?.aclDigest;
-					if (data === undefined || !binding.ok || projection === undefined || closedAcl === undefined ||
-						evidence === undefined || typeof closedAclDigest !== "string" ||
-						!creatorSnapshotProjectionMatches(canonicalCreatorDataRecord(projection.bytes)!,
-							binding.successorAnchor, sourceTrust.currentAnchorDigest, scope.manifestDigest, data.manifest) ||
-						(!historicalOnly && (parent === undefined || proposed === undefined || opened?.ok !== true ||
-							!proposedCandidates!.every(candidate => charge(candidate.bytes)) ||
-							!inspectCreatorTransitionAdvance({current: parent.closure, proposed, currentTrust: opened.predecessorTrust,
-								successorTrust: sourceTrust, mode: "verify", proofRefs: [cut.ref, qc.ref],
-								settlementAcl: {current: closedAcl.bytes, successor: data.successorAclBytes}}).ok)))
+					if (
+						data === undefined ||
+						!binding.ok ||
+						projection === undefined ||
+						closedAcl === undefined ||
+						evidence === undefined ||
+						typeof closedAclDigest !== "string" ||
+						!creatorSnapshotProjectionMatches(
+							canonicalCreatorDataRecord(projection.bytes)!,
+							binding.successorAnchor,
+							sourceTrust.currentAnchorDigest,
+							scope.manifestDigest,
+							data.manifest
+						) ||
+						(!historicalOnly &&
+							(parent === undefined ||
+								proposed === undefined ||
+								opened?.ok !== true ||
+								!proposedCandidates!.every((candidate) => charge(candidate.bytes)) ||
+								!inspectCreatorTransitionAdvance({
+									current: parent.closure,
+									proposed,
+									currentTrust: opened.predecessorTrust,
+									successorTrust: sourceTrust,
+									mode: "verify",
+									proofRefs: [cut.ref, qc.ref],
+									settlementAcl: { current: closedAcl.bytes, successor: data.successorAclBytes },
+								}).ok))
+					)
 						return failure("RECOVERY_ROLE_SNAPSHOT_INVALID");
-					source = Object.freeze({closedEpoch: epoch - 1, closedAnchorDigest: scope.anchor, successorEpoch: epoch,
-						successorAnchorDigest: sourceTrust.currentAnchorDigest, cutValueDigest: creatorDataDigest("ts-drp/hard-epoch-cut/v3", cut.bytes),
-						cutRef: cut.ref, commitQcRef: qc.ref, manifestRef: {digest: scope.manifestDigest, byteLength: snapshot.exactCanonicalManifestBytes.byteLength},
-						payloadDigest: String(data.manifest.payloadDigest), stateDigest: String(cutRecord.stateDigest), closedAclDigest,
-						snapshotAclDigest: String(cutRecord.aclDigest), checkpointRepresentation: evidence.representation, checkpointRefs: promotionControls(evidence)});
+					source = Object.freeze({
+						closedEpoch: epoch - 1,
+						closedAnchorDigest: scope.anchor,
+						successorEpoch: epoch,
+						successorAnchorDigest: sourceTrust.currentAnchorDigest,
+						cutValueDigest: creatorDataDigest("ts-drp/hard-epoch-cut/v3", cut.bytes),
+						cutRef: cut.ref,
+						commitQcRef: qc.ref,
+						manifestRef: { digest: scope.manifestDigest, byteLength: snapshot.exactCanonicalManifestBytes.byteLength },
+						payloadDigest: String(data.manifest.payloadDigest),
+						stateDigest: String(cutRecord.stateDigest),
+						closedAclDigest,
+						snapshotAclDigest: String(cutRecord.aclDigest),
+						checkpointRepresentation: evidence.representation,
+						checkpointRefs: promotionControls(evidence),
+					});
 				} else {
-				const point = openCreatorCheckpointPoint({expectedObjectId: head.value.objectId,
-					pinnedGenesisAnchorDigest: currentTrust.genesisAnchorDigest,
-					exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
-					detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
-					exactCanonicalReattachmentCheckpointBytes: checkpointBytes,
-					exactCanonicalCutValueBytes: cut.bytes, exactCanonicalCommitQcBytes: qc.bytes,
-					exactCanonicalTrustStateRecordBytes: carrier.bytes, exactCanonicalSettlementBytes: settlement.bytes,
-					exactCanonicalSnapshotManifestBytes: snapshot.exactCanonicalManifestBytes,
-					exactCanonicalSnapshotPayloadBytes: snapshot.exactCanonicalPayloadBytes});
-				const identity = point.ok ? checkpointPoints.get(point.capability) : undefined;
-				const manifest = canonicalCreatorDataRecord(snapshot.exactCanonicalManifestBytes);
-				if (!point.ok || identity === undefined || manifest === undefined) return failure("RECOVERY_ROLE_SNAPSHOT_INVALID");
-				const previous = resolveSealRecoveryTrust(identity.remoteCheckpoint.predecessorTrust),
-					previousAnchor = previous === undefined ? undefined : canonicalCreatorDataRecord(previous.exactCanonicalCurrentAnchorPreimageBytes);
-				if (previousAnchor === undefined) return failure("RECOVERY_ROLE_SOURCE_INVALID");
-				source = Object.freeze({closedEpoch: epoch - 1, closedAnchorDigest: scope.anchor, successorEpoch: epoch,
-					successorAnchorDigest: identity.target.trust.currentAnchorDigest, cutValueDigest: identity.target.cutValueDigest,
-					cutRef: cut.ref, commitQcRef: qc.ref, manifestRef: {digest: scope.manifestDigest, byteLength: snapshot.exactCanonicalManifestBytes.byteLength},
-					payloadDigest: String(manifest.payloadDigest), stateDigest: String(cutRecord.stateDigest), closedAclDigest: String(previousAnchor.aclDigest),
-					snapshotAclDigest: String(cutRecord.aclDigest), checkpointRepresentation: "settlement",
-					checkpointRefs: [[CREATOR_AUTHOR_SETTLEMENT_KIND, settlement.ref] as const]});
+					const point = openCreatorCheckpointPoint({
+						expectedObjectId: head.value.objectId,
+						pinnedGenesisAnchorDigest: currentTrust.genesisAnchorDigest,
+						exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
+						detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
+						exactCanonicalReattachmentCheckpointBytes: checkpointBytes,
+						exactCanonicalCutValueBytes: cut.bytes,
+						exactCanonicalCommitQcBytes: qc.bytes,
+						exactCanonicalTrustStateRecordBytes: carrier.bytes,
+						exactCanonicalSettlementBytes: settlement.bytes,
+						exactCanonicalSnapshotManifestBytes: snapshot.exactCanonicalManifestBytes,
+						exactCanonicalSnapshotPayloadBytes: snapshot.exactCanonicalPayloadBytes,
+					});
+					const identity = point.ok ? checkpointPoints.get(point.capability) : undefined;
+					const manifest = canonicalCreatorDataRecord(snapshot.exactCanonicalManifestBytes);
+					if (!point.ok || identity === undefined || manifest === undefined)
+						return failure("RECOVERY_ROLE_SNAPSHOT_INVALID");
+					const previous = resolveSealRecoveryTrust(identity.remoteCheckpoint.predecessorTrust),
+						previousAnchor =
+							previous === undefined
+								? undefined
+								: canonicalCreatorDataRecord(previous.exactCanonicalCurrentAnchorPreimageBytes);
+					if (previousAnchor === undefined) return failure("RECOVERY_ROLE_SOURCE_INVALID");
+					source = Object.freeze({
+						closedEpoch: epoch - 1,
+						closedAnchorDigest: scope.anchor,
+						successorEpoch: epoch,
+						successorAnchorDigest: identity.target.trust.currentAnchorDigest,
+						cutValueDigest: identity.target.cutValueDigest,
+						cutRef: cut.ref,
+						commitQcRef: qc.ref,
+						manifestRef: { digest: scope.manifestDigest, byteLength: snapshot.exactCanonicalManifestBytes.byteLength },
+						payloadDigest: String(manifest.payloadDigest),
+						stateDigest: String(cutRecord.stateDigest),
+						closedAclDigest: String(previousAnchor.aclDigest),
+						snapshotAclDigest: String(cutRecord.aclDigest),
+						checkpointRepresentation: "settlement",
+						checkpointRefs: [[CREATOR_AUTHOR_SETTLEMENT_KIND, settlement.ref] as const],
+					});
 				}
 			}
-			rows.push({generation, closure, trust: sourceTrust, scope, source, live: true});
+			rows.push({ generation, closure, trust: sourceTrust, scope, source, live: true });
 		}
-		if (new Set(rows.map(row => row.generation.generationId)).size !== rows.length) return failure("RECOVERY_ROLE_LINEAGE_INVALID");
+		if (new Set(rows.map((row) => row.generation.generationId)).size !== rows.length)
+			return failure("RECOVERY_ROLE_LINEAGE_INVALID");
 		const nativeHead = head.value;
-		const current = rows.find(row => row.generation.generationId === nativeHead.generationId);
-		if (current === undefined || current.generation.state !== "Adopted" || current.generation.closureDigest !== head.value.closureDigest ||
+		const current = rows.find((row) => row.generation.generationId === nativeHead.generationId);
+		if (
+			current === undefined ||
+			current.generation.state !== "Adopted" ||
+			current.generation.closureDigest !== head.value.closureDigest ||
 			current.generation.baseExpectedHead.kind !== "present" ||
-			head.value.revision !== current.generation.baseExpectedHead.revision + 1 || current.trust?.currentEpoch !== currentTrust.currentEpoch ||
-			current.trust.currentAnchorDigest !== currentTrust.currentAnchorDigest) return failure("RECOVERY_ROLE_LINEAGE_INVALID");
+			head.value.revision !== current.generation.baseExpectedHead.revision + 1 ||
+			current.trust?.currentEpoch !== currentTrust.currentEpoch ||
+			current.trust.currentAnchorDigest !== currentTrust.currentAnchorDigest
+		)
+			return failure("RECOVERY_ROLE_LINEAGE_INVALID");
 		if (adjacent) {
 			// A received adjacent publication retains its actual native parent. Its
 			// original signed edge and full snapshot were verified above; a point
 			// publication still requires its nominal attachment to that exact parent.
 			const base = current.generation.baseExpectedHead;
-			const parent = rows.find(row => row.generation.generationId === base.generationId &&
-				row.generation.objectId === base.objectId && row.generation.closureDigest === base.closureDigest);
-			const parentCarrier = parent === undefined ? undefined : uniqueCreatorTransitionCandidate(parent.closure.candidates, "drp-anchor-trust-state");
-			if (reconstructCreatorReattachmentCheckpoint(current.closure) !== undefined || parentCarrier === undefined ||
-				Number(canonicalCreatorDataRecord(parentCarrier.bytes)?.currentEpoch) + 1 !== currentTrust.currentEpoch)
+			const parent = rows.find(
+				(row) =>
+					row.generation.generationId === base.generationId &&
+					row.generation.objectId === base.objectId &&
+					row.generation.closureDigest === base.closureDigest
+			);
+			const parentCarrier =
+				parent === undefined
+					? undefined
+					: uniqueCreatorTransitionCandidate(parent.closure.candidates, "drp-anchor-trust-state");
+			if (
+				reconstructCreatorReattachmentCheckpoint(current.closure) !== undefined ||
+				parentCarrier === undefined ||
+				Number(canonicalCreatorDataRecord(parentCarrier.bytes)?.currentEpoch) + 1 !== currentTrust.currentEpoch
+			)
 				return failure("RECOVERY_ROLE_LINEAGE_INVALID");
-		} else if (attachment === undefined || compareBytes(encodeHeadRecordV1(current.generation.baseExpectedHead),
-			encodeHeadRecordV1(attachment.localBase.head)) !== 0) return failure("RECOVERY_ROLE_LINEAGE_INVALID");
-		const protectedRows = [current], protectedHeads = [head.value];
+		} else if (
+			attachment === undefined ||
+			compareBytes(
+				encodeHeadRecordV1(current.generation.baseExpectedHead),
+				encodeHeadRecordV1(attachment.localBase.head)
+			) !== 0
+		)
+			return failure("RECOVERY_ROLE_LINEAGE_INVALID");
+		const protectedRows = [current],
+			protectedHeads = [head.value];
 		for (let depth = 0; depth < 2; depth++) {
 			const base = protectedRows[depth]?.generation.baseExpectedHead;
 			if (base?.kind !== "present") break;
-			const row = rows.find(row => row.generation.generationId === base.generationId);
-			if (row === undefined || row.generation.state !== "Superseded" || row.generation.objectId !== base.objectId ||
-				row.generation.closureDigest !== base.closureDigest || protectedRows.includes(row)) return failure("RECOVERY_ROLE_LINEAGE_INVALID");
+			const row = rows.find((row) => row.generation.generationId === base.generationId);
+			if (
+				row === undefined ||
+				row.generation.state !== "Superseded" ||
+				row.generation.objectId !== base.objectId ||
+				row.generation.closureDigest !== base.closureDigest ||
+				protectedRows.includes(row)
+			)
+				return failure("RECOVERY_ROLE_LINEAGE_INVALID");
 			if (!row.live) break;
-			protectedRows.push(row); protectedHeads.push(base);
+			protectedRows.push(row);
+			protectedHeads.push(base);
 		}
-		if (protectedRows.length < 2 || protectedRows.some(row => row.scope !== undefined && row.source === undefined))
+		if (protectedRows.length < 2 || protectedRows.some((row) => row.scope !== undefined && row.source === undefined))
 			return failure("RECOVERY_ROLE_SNAPSHOT_INVALID");
-		const positive = protectedRows.filter(row => row.scope !== undefined);
+		const positive = protectedRows.filter((row) => row.scope !== undefined);
 		const currentClose = positive[0]?.scope;
 		if (currentClose === undefined) return failure("RECOVERY_ROLE_SOURCE_INVALID");
-		const roles: CreatorNativeCheckpointRecoveryRoles = Object.freeze({kind: "creator-native-checkpoint-recovery-roles", version: 1,
-			genesisAnchorDigest: currentTrust.genesisAnchorDigest, currentClose,
-			previousClose: positive[1]?.scope ?? null, operationalSources: Object.freeze([] as const),
-			additionalRollbackSources: Object.freeze(positive.slice(2).map(row => row.source!)),
-			classifiedScopes: Object.freeze(rows.filter(row => row.scope !== undefined && !protectedRows.includes(row)).map(row => row.scope!))});
-		const certificateDigest = creatorDataDigest("ts-drp/native-checkpoint-recovery-roles/v1", encodeCanonical({
-			genesisAnchorDigest: roles.genesisAnchorDigest, currentAnchorDigest: currentTrust.currentAnchorDigest,
-			nativeHead: head.value}));
+		const roles: CreatorNativeCheckpointRecoveryRoles = Object.freeze({
+			kind: "creator-native-checkpoint-recovery-roles",
+			version: 1,
+			genesisAnchorDigest: currentTrust.genesisAnchorDigest,
+			currentClose,
+			previousClose: positive[1]?.scope ?? null,
+			operationalSources: Object.freeze([] as const),
+			additionalRollbackSources: Object.freeze(positive.slice(2).map((row) => row.source!)),
+			classifiedScopes: Object.freeze(
+				rows.filter((row) => row.scope !== undefined && !protectedRows.includes(row)).map((row) => row.scope!)
+			),
+		});
+		const certificateDigest = creatorDataDigest(
+			"ts-drp/native-checkpoint-recovery-roles/v1",
+			encodeCanonical({
+				genesisAnchorDigest: roles.genesisAnchorDigest,
+				currentAnchorDigest: currentTrust.currentAnchorDigest,
+				nativeHead: head.value,
+			})
+		);
 		// A historical native receipt identifies an immutable publication, never
 		// its now-pruned predecessor ancestry. Its facts establish absence only;
 		// the CURRENT native partition still owns every present scope decision.
 		const historicalAbsenceBases: CreatorNativeCheckpointAbsenceBasis[] = [];
 		for (let index = 1; index < protectedRows.length; index++) {
-			const row = protectedRows[index]!, nativeHead = protectedHeads[index]!;
+			const row = protectedRows[index]!,
+				nativeHead = protectedHeads[index]!;
 			if (row.trust === undefined || row.scope === undefined) continue;
-			historicalAbsenceBases.push(Object.freeze({currentHead: Object.freeze({objectId: head.value.objectId,
-				epoch: row.trust.currentEpoch, currentAnchorDigest: row.trust.currentAnchorDigest}),
-				survivorScope: row.scope, protectedScopes: Object.freeze(protectedRows.flatMap(item => item.scope === undefined ? [] : [item.scope])),
-				certificateDigest: creatorDataDigest("ts-drp/native-checkpoint-recovery-roles/v1", encodeCanonical({
-					genesisAnchorDigest: roles.genesisAnchorDigest, currentAnchorDigest: row.trust.currentAnchorDigest, nativeHead})),
-				...(reconstructCreatorReattachmentCheckpoint(row.closure) === undefined ? {signedCertificateDigest:
-					creatorDataDigest("ts-drp/hard-epoch-cut/v3", uniqueCreatorTransitionCandidate(row.closure.candidates, "drp-hard-epoch-cut")!.bytes)} : {})}));
+			historicalAbsenceBases.push(
+				Object.freeze({
+					currentHead: Object.freeze({
+						objectId: head.value.objectId,
+						epoch: row.trust.currentEpoch,
+						currentAnchorDigest: row.trust.currentAnchorDigest,
+					}),
+					survivorScope: row.scope,
+					protectedScopes: Object.freeze(
+						protectedRows.flatMap((item) => (item.scope === undefined ? [] : [item.scope]))
+					),
+					certificateDigest: creatorDataDigest(
+						"ts-drp/native-checkpoint-recovery-roles/v1",
+						encodeCanonical({
+							genesisAnchorDigest: roles.genesisAnchorDigest,
+							currentAnchorDigest: row.trust.currentAnchorDigest,
+							nativeHead,
+						})
+					),
+					...(reconstructCreatorReattachmentCheckpoint(row.closure) === undefined
+						? {
+								signedCertificateDigest: creatorDataDigest(
+									"ts-drp/hard-epoch-cut/v3",
+									uniqueCreatorTransitionCandidate(row.closure.candidates, "drp-hard-epoch-cut")!.bytes
+								),
+							}
+						: {}),
+				})
+			);
 		}
 		const transfer = Object.freeze({}) as VerifiedCreatorSnapshotRecoveryRoleTransfer;
-		nativeCheckpointRecoveryTransfers.set(transfer, Object.freeze({roles, nativeHead: head.value,
-			protectedHeads: Object.freeze(protectedHeads), historicalAbsenceBases: Object.freeze(historicalAbsenceBases), certificateDigest,
-			...(adjacent ? {signedCertificateDigest: creatorDataDigest("ts-drp/hard-epoch-cut/v3",
-				uniqueCreatorTransitionCandidate(current.closure.candidates, "drp-hard-epoch-cut")!.bytes)} : {})}));
-		return Object.freeze({ok: true, transfer});
-	} catch {return failure("RECOVERY_ROLE_INPUT_INVALID");}
+		nativeCheckpointRecoveryTransfers.set(
+			transfer,
+			Object.freeze({
+				roles,
+				nativeHead: head.value,
+				protectedHeads: Object.freeze(protectedHeads),
+				historicalAbsenceBases: Object.freeze(historicalAbsenceBases),
+				certificateDigest,
+				...(adjacent
+					? {
+							signedCertificateDigest: creatorDataDigest(
+								"ts-drp/hard-epoch-cut/v3",
+								uniqueCreatorTransitionCandidate(current.closure.candidates, "drp-hard-epoch-cut")!.bytes
+							),
+						}
+					: {}),
+			})
+		);
+		return Object.freeze({ ok: true, transfer });
+	} catch {
+		return failure("RECOVERY_ROLE_INPUT_INVALID");
+	}
 }
 
 /**
@@ -4027,11 +5257,18 @@ export function openCreatorSnapshotRecoveryRoleReadback(
 }
 
 function openCreatorSnapshotRecoveryRoleReadbackOwned(
-	input: unknown, evidenceOwner?: CreatorRecoveryEvidenceOwner
+	input: unknown,
+	evidenceOwner?: CreatorRecoveryEvidenceOwner
 ): ReturnType<typeof openCreatorSnapshotRecoveryRoleReadback> {
 	try {
-		const checkpoint = capturePromotionRecord(input, ["kind", "checkpoint", "currentTrust", "exactCanonicalNativeHeadBytes",
-			"sourceMaterials", "exactCanonicalPinnedGenesisTrustStateRecordBytes"]);
+		const checkpoint = capturePromotionRecord(input, [
+			"kind",
+			"checkpoint",
+			"currentTrust",
+			"exactCanonicalNativeHeadBytes",
+			"sourceMaterials",
+			"exactCanonicalPinnedGenesisTrustStateRecordBytes",
+		]);
 		if (checkpoint?.kind === "native-checkpoint-recovery" || checkpoint?.kind === "native-local-recovery")
 			return openNativeCheckpointRecoveryRoleReadback(checkpoint);
 		const keys = [
@@ -4082,9 +5319,8 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 		// across its repeated metadata reads; exact byte comparisons, detached
 		// full values and every original independent opener remain unchanged.
 		const syntax = evidenceOwner?.syntax ?? createCreatorCanonicalSyntaxReader();
-		const select = (
-			candidates: readonly DetachedClosureCandidate[], kind: string, epoch?: number, phase?: string
-		) => uniqueCreatorTransitionCandidate(candidates, kind, epoch, phase, syntax);
+		const select = (candidates: readonly DetachedClosureCandidate[], kind: string, epoch?: number, phase?: string) =>
+			uniqueCreatorTransitionCandidate(candidates, kind, epoch, phase, syntax);
 		const carrier = select(current.candidates, "drp-anchor-trust-state", n),
 			cut = select(current.candidates, "drp-hard-epoch-cut", n - 1),
 			qc = select(current.candidates, "drp-seal-qc", n - 1, "commit"),
@@ -4114,7 +5350,8 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 			!samePromotionValue(roles.previousClose, recoveryScopeForCut(priorRecord))
 		)
 			return failure("RECOVERY_ROLE_TRANSFER_INVALID");
-		const authenticate: CreatorAuthenticationOpener = evidenceOwner?.authenticate ?? ((_name, open, ...args) => open(...args));
+		const authenticate: CreatorAuthenticationOpener =
+			evidenceOwner?.authenticate ?? ((_name, open, ...args) => open(...args));
 		const opened = authenticate("readback-checkpoint-trust", openCreatorCheckpointTrust, {
 			detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 			exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,
@@ -4161,15 +5398,19 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 		const closedAcl = select(live.candidates, "drp-v3-latched-acl", n - 1);
 		if (closedAcl === undefined || compareBytes(closedAcl.bytes, priorData.successorAclBytes) !== 0)
 			return failure("RECOVERY_ROLE_LINEAGE_INVALID:acl");
-		const continuity = inspectCreatorTransitionAdvanceOwned({
-			current: predecessor,
-			proposed: current,
-			currentTrust: priorTrust,
-			successorTrust: currentTrust,
-			mode: "verify",
-			proofRefs: [cut.ref, qc.ref],
-			settlementAcl: { current: priorData.successorAclBytes, successor: latestData.successorAclBytes },
-		}, openCreatorTransitionSettlement, syntax);
+		const continuity = inspectCreatorTransitionAdvanceOwned(
+			{
+				current: predecessor,
+				proposed: current,
+				currentTrust: priorTrust,
+				successorTrust: currentTrust,
+				mode: "verify",
+				proofRefs: [cut.ref, qc.ref],
+				settlementAcl: { current: priorData.successorAclBytes, successor: latestData.successorAclBytes },
+			},
+			openCreatorTransitionSettlement,
+			syntax
+		);
 		if (!continuity.ok) return failure(`RECOVERY_ROLE_LINEAGE_INVALID:advance:${continuity.reason}`);
 		if (Object.hasOwn(captured, "currentLive")) {
 			const oldProjection = select(current.candidates, "v3-live-generation-2", n - 1),
@@ -4180,18 +5421,23 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 				priorProjection === undefined ||
 				newProjection === undefined ||
 				!sameRef(oldProjection.ref, priorProjection.ref) ||
-				live.candidates.filter((value) => candidateSelection(value, syntax)?.kind === "v3-live-generation-2").length !== 1 ||
-				current.candidates.filter((value) => candidateSelection(value, syntax)?.kind === "v3-live-generation-2").length !== 1
+				live.candidates.filter((value) => candidateSelection(value, syntax)?.kind === "v3-live-generation-2").length !==
+					1 ||
+				current.candidates.filter((value) => candidateSelection(value, syntax)?.kind === "v3-live-generation-2")
+					.length !== 1
 			)
 				return failure("RECOVERY_ROLE_PROJECTION_INVALID:bridge");
 			if (
-				!matchesCreatorAdoptionReferences({
-					pendingReferences: current.closure,
-					predecessorLiveRef: oldProjection.ref,
-					exactCanonicalProjectionBytes: newProjection.bytes,
-					exactCanonicalCutValueBytes: cut.bytes,
-					predecessorExactCanonicalLatchedAclBytes: closedAcl.bytes,
-				}, live.closure)
+				!matchesCreatorAdoptionReferences(
+					{
+						pendingReferences: current.closure,
+						predecessorLiveRef: oldProjection.ref,
+						exactCanonicalProjectionBytes: newProjection.bytes,
+						exactCanonicalCutValueBytes: cut.bytes,
+						predecessorExactCanonicalLatchedAclBytes: closedAcl.bytes,
+					},
+					live.closure
+				)
 			)
 				return failure("RECOVERY_ROLE_LINEAGE_INVALID");
 		}
@@ -4232,8 +5478,10 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 				: undefined;
 		});
 		if (envelopes.some((e) => e === undefined)) return failure("RECOVERY_ROLE_ANCHOR_INVALID");
-		const verifiedBranch = evidenceOwner === undefined ? verifyCreatorRecoveryBranch(currentTrust, envelopes, pinBytes)
-			: evidenceOwner.branch(currentTrust, envelopes, pinBytes);
+		const verifiedBranch =
+			evidenceOwner === undefined
+				? verifyCreatorRecoveryBranch(currentTrust, envelopes, pinBytes)
+				: evidenceOwner.branch(currentTrust, envelopes, pinBytes);
 		if (verifiedBranch === undefined) return failure("RECOVERY_ROLE_ANCHOR_INVALID");
 		const identities = new Map(verifiedBranch.chain.identities.map((identity) => [identity.epoch, identity]));
 		const materials = new Map<
@@ -4266,11 +5514,17 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 				cRecord?.profileId !== currentTrust.profileId
 			)
 				return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const trust = evidenceOwner === undefined ? openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({
-				...verifiedBranch, closure,
-			}, charge) : evidenceOwner.source(verifiedBranch, closure, charge);
-			if (!trust.ok)
-				return failure("RECOVERY_ROLE_SOURCE_INVALID");
+			const trust =
+				evidenceOwner === undefined
+					? openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch(
+							{
+								...verifiedBranch,
+								closure,
+							},
+							charge
+						)
+					: evidenceOwner.source(verifiedBranch, closure, charge);
+			if (!trust.ok) return failure("RECOVERY_ROLE_SOURCE_INVALID");
 			const evidence = openCreatorTransitionClosedCutEvidenceOwned({ closure, floorTrust: trust.trust }, syntax);
 			const sourceCut = evidence === undefined ? undefined : record(evidence.cut, syntax);
 			if (evidence === undefined || sourceCut === undefined || sourceCut.previousAnchor !== closedIdentity.anchorDigest)
@@ -4284,7 +5538,8 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 			const scope = recoveryScopeForCut(sourceCut),
 				key = recoveryScopeKey(scope);
 			if (materials.has(key)) return failure("RECOVERY_ROLE_SOURCE_INVALID");
-			const data = snapshot === null ? undefined : promotionSnapshotData(snapshot, sourceCut, currentTrust.profileId, syntax);
+			const data =
+				snapshot === null ? undefined : promotionSnapshotData(snapshot, sourceCut, currentTrust.profileId, syntax);
 			if (
 				snapshot !== null &&
 				(data === undefined ||

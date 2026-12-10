@@ -790,7 +790,9 @@ describe("Canvas and Chat constant bounds against the room's application state l
 		const quoted = projection?.quoteWithoutApplicationCandidate()?.byteLength;
 		expect(quoted).toBeDefined();
 		const widest = descriptor.canonicalStateBytes(widestCanvas(width, height)).byteLength;
-		console.log(`CANVAS_ROOM_BOUND ${JSON.stringify({ width, height, quoted, widest, limit: ROOM_APPLICATION_STATE_BYTES })}`);
+		console.log(
+			`CANVAS_ROOM_BOUND ${JSON.stringify({ width, height, quoted, widest, limit: ROOM_APPLICATION_STATE_BYTES })}`
+		);
 		if (expected === "used") {
 			expect(quoted!).toBeLessThanOrEqual(ROOM_APPLICATION_STATE_BYTES);
 			// It admits every move: the widest state the capture admits is within it, so within L.

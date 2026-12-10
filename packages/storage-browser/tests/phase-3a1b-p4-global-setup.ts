@@ -23,10 +23,10 @@ function candidatePlugin(packageDirectory: string, mutateSharedDecisions = false
 				}));
 				// The mutant must exercise the same current TS owner, not a stale
 				// adjacent generated .js sibling when its source barrel imports .js.
-				builder.onResolve({filter: /^\..*\.js$/}, ({path: requested, importer}) => {
+				builder.onResolve({ filter: /^\..*\.js$/ }, ({ path: requested, importer }) => {
 					if (!importer.startsWith(path.dirname(shared) + path.sep)) return undefined;
 					const source = path.resolve(path.dirname(importer), requested).replace(/\.js$/, ".ts");
-					return fs.existsSync(source) ? {path: source} : undefined;
+					return fs.existsSync(source) ? { path: source } : undefined;
 				});
 			}
 			builder.onResolve({ filter: /internal\/live-journal-observation(?:\.js)?$/ }, ({ importer }) =>

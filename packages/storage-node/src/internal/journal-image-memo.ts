@@ -151,8 +151,12 @@ export class JournalRetirementImageMemo {
 		const copies = ownedFrames ? frames?.slice() : frames?.map((frame) => frame.slice());
 		for (const frame of copies ?? []) bytes += VALUE_OVERHEAD + frame.byteLength;
 		if (bytes > this.#maxBytes) return undefined;
-		const entry: JournalImageEntry = Object.freeze({ rows: Object.freeze([...rows]), image,
-			frames: copies === undefined ? undefined : Object.freeze(copies), bytes });
+		const entry: JournalImageEntry = Object.freeze({
+			rows: Object.freeze([...rows]),
+			image,
+			frames: copies === undefined ? undefined : Object.freeze(copies),
+			bytes,
+		});
 		this.#entries.set(objectId, entry);
 		this.#bytes += bytes;
 		if (currency !== undefined) this.#currencies.set(objectId, currency);
@@ -272,7 +276,10 @@ function valueBytes(value: unknown): number {
  * @param row - The exact captured row, after any membership substitution.
  * @returns A frozen key with private byte copies, or undefined for any other value.
  */
-export function journalImageRowKey(table: string, row: Readonly<Record<string, unknown>>): JournalImageRowKey | undefined {
+export function journalImageRowKey(
+	table: string,
+	row: Readonly<Record<string, unknown>>
+): JournalImageRowKey | undefined {
 	const key: unknown[] = [table];
 	for (const column of Object.keys(row)) {
 		const value = row[column];
@@ -289,7 +296,11 @@ export function journalImageRowKey(table: string, row: Readonly<Record<string, u
  * @param row - The exact captured row, after any membership substitution.
  * @returns Whether table, column order and every value are identical.
  */
-export function journalImageRowMatches(key: JournalImageRowKey, table: string, row: Readonly<Record<string, unknown>>): boolean {
+export function journalImageRowMatches(
+	key: JournalImageRowKey,
+	table: string,
+	row: Readonly<Record<string, unknown>>
+): boolean {
 	const columns = Object.keys(row);
 	if (key.length !== 1 + 2 * columns.length || key[0] !== table) return false;
 	for (let index = 0; index < columns.length; index++) {

@@ -55,11 +55,17 @@ function planState(entriesJson: string): Readonly<{ handedBack: boolean; records
 }
 
 async function scenario(directory: string, reopen: boolean) {
-	const fixture = await readinessHoldRoom({ directory, writers: 1, createOperationAdmissionPolicy: doomingPolicy as never });
+	const fixture = await readinessHoldRoom({
+		directory,
+		writers: 1,
+		createOperationAdmissionPolicy: doomingPolicy as never,
+	});
 	const creator = await fixture.open(0, { reopen });
 	const writer = await fixture.open(1, { reopen });
 	const cursorFile = join(directory, "delivered.json");
-	let delivered: number | null = existsSync(cursorFile) ? (JSON.parse(readFileSync(cursorFile, "utf8")) as number | null) : null;
+	let delivered: number | null = existsSync(cursorFile)
+		? (JSON.parse(readFileSync(cursorFile, "utf8")) as number | null)
+		: null;
 	const setDelivered = (value: number | null): void => {
 		delivered = value;
 		writeFileSync(cursorFile, JSON.stringify(value));
@@ -83,7 +89,9 @@ async function scenario(directory: string, reopen: boolean) {
 	const records = async () => {
 		const store = await host.openIssuance("peer-1");
 		try {
-			return ((await store.readSettlementPlan(scope))?.handBacks ?? []).filter((record) => record.reissueSequence === null);
+			return ((await store.readSettlementPlan(scope))?.handBacks ?? []).filter(
+				(record) => record.reissueSequence === null
+			);
 		} finally {
 			await store.close();
 		}

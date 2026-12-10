@@ -7,7 +7,10 @@ import { describe, expect, it, vi } from "vitest";
 import { contract } from "./fixtures/phase-3a0-v3/controlled-anchor-trust.js";
 import { createGenuinePreparedV3Fixture } from "./fixtures/phase-3a1b-p3/live-fixture.js";
 import { createRecoveryInput, fakeNetwork, recover } from "./fixtures/phase-4b-v3/live-snapshot.js";
-import { runNativeHistoricalReplacement, runNativeReplacementMissingSource } from "./fixtures/phase-6b-d110c-0c1f5b0b/node-settlement-contract.js";
+import {
+	runNativeHistoricalReplacement,
+	runNativeReplacementMissingSource,
+} from "./fixtures/phase-6b-d110c-0c1f5b0b/node-settlement-contract.js";
 import {
 	activateV3LivePlane,
 	bindV3BlueprintLivePlane,
@@ -38,59 +41,131 @@ describe("Phase 4a live blueprint fold", () => {
 			],
 		});
 	}, 30_000);
-	 it("diagnostic portable source membership refuses newly fabricated correctly signed old-context intent",async()=>{
-		const result=await runNativeHistoricalReplacement(true,false,false,false,false,true);
-		console.log("native-fabricated-source-membership",JSON.stringify(result));
-		expect(result.diagnostic).toEqual({journal:0,sink:0});
-	},30_000);
-	 it("source-bound remote former Writer fallback retains native refusal and reopens with fresh recipient admission",async()=>{
-		const result=await runNativeHistoricalReplacement(true,false,false,false,true);
-		console.log("native-portable-source-fallback",JSON.stringify(result));
-		expect(result.persistedPreparation).toEqual(expect.objectContaining({entries:[expect.objectContaining({disposition:"transform",replacementSequence:null,transformRefusal:expect.objectContaining({kind:"admission-refused",reason:"capacity"})})]}));
-		expect(result.plan).toEqual(expect.objectContaining({entries:[expect.objectContaining({disposition:"transform",replacementSequence:3,transformRefusal:expect.objectContaining({kind:"admission-refused",reason:"capacity"})})]}));
-		expect((result.admission as {refusals:number;committed:number}).refusals).toBeGreaterThan(0);
-		expect((result.admission as {refusals:number;committed:number}).committed).toBeGreaterThan(0);
-		expect((result.admission as {targetRefusals:number}).targetRefusals).toBe(1);
-		expect(result.remote,JSON.stringify(result)).toEqual(expect.objectContaining({accepted:{journal:1,sink:1},deliveredOperations:[{action:"add",value:10}],duplicate:{journal:1,sink:1},reopened:true,continuation:expect.objectContaining({ok:true})}));
-		for(const outcome of Object.values((result.remote as {negativeResults:Record<string,unknown>}).negativeResults))expect(outcome).toEqual({journal:0,sink:0});
-	},30_000);
-	it("source-bound remote replacement joins pending graph work when fence arrives later",async()=>{
-		const result=await runNativeHistoricalReplacement(true,false,false,true);
-		expect(result.remote,JSON.stringify(result)).toEqual(expect.objectContaining({queued:{journal:0,sink:0},accepted:{journal:1,sink:1},duplicate:{journal:1,sink:1},reopened:true,continuation:expect.objectContaining({ok:true})}));
-	},30_000);
-	it("source-bound remote replacement refuses moved native whole-floor before received effects",async()=>{
-		const result=await runNativeHistoricalReplacement(true,false,true);
-		expect(result.remote,JSON.stringify(result)).toEqual(expect.objectContaining({staleFloor:{journal:0,sink:0,unchanged:true}}));
-	},30_000);
-	it("source-bound remote replacement recovers exact native commit after interrupted acknowledgement",async()=>{
-		const result=await runNativeHistoricalReplacement(true,true);
-		console.log("native-portable-source-interrupted",JSON.stringify(result));
-		expect(result.remote,JSON.stringify(result)).toEqual(expect.objectContaining({interrupted:{journal:1,sink:0},accepted:{journal:1,sink:1},duplicate:{journal:1,sink:1},reopened:true,continuation:expect.objectContaining({ok:true})}));
-		for(const outcome of Object.values((result.remote as {negativeResults:Record<string,unknown>}).negativeResults))expect(outcome).toEqual({journal:0,sink:0});
-	},30_000);
-	it("source-bound remote former Writer replacement persists and reopens with independent native recipient",async()=>{
-		const result=await runNativeHistoricalReplacement(true);
-		console.log("native-portable-source-replacement",JSON.stringify(result));
-		expect(result.remote,JSON.stringify(result)).toEqual(expect.objectContaining({accepted:{journal:1,sink:1},duplicate:{journal:1,sink:1},reopened:true,continuation:expect.objectContaining({ok:true})}));
-		for(const outcome of Object.values((result.remote as {negativeResults:Record<string,unknown>}).negativeResults))expect(outcome).toEqual({journal:0,sink:0});
-	},30_000);
-	it("source-bound browser owners functional preparation preserves historical Referee intervals",async()=>{
-		const {runSourceBinding}=await import("./fixtures/startup-discovery/r8-source-binding.js");
-		const value=await runSourceBinding("r8-functional-"+crypto.randomUUID());
-		expect(value,JSON.stringify(value)).toEqual(expect.objectContaining({prefix:expect.objectContaining({ok:true}),suffix:expect.objectContaining({ok:true}),newSignCalls:0,negativeSignCalls:0,signCalls:2}));
-	},30_000);
+	it("diagnostic portable source membership refuses newly fabricated correctly signed old-context intent", async () => {
+		const result = await runNativeHistoricalReplacement(true, false, false, false, false, true);
+		console.log("native-fabricated-source-membership", JSON.stringify(result));
+		expect(result.diagnostic).toEqual({ journal: 0, sink: 0 });
+	}, 30_000);
+	it("source-bound remote former Writer fallback retains native refusal and reopens with fresh recipient admission", async () => {
+		const result = await runNativeHistoricalReplacement(true, false, false, false, true);
+		console.log("native-portable-source-fallback", JSON.stringify(result));
+		expect(result.persistedPreparation).toEqual(
+			expect.objectContaining({
+				entries: [
+					expect.objectContaining({
+						disposition: "transform",
+						replacementSequence: null,
+						transformRefusal: expect.objectContaining({ kind: "admission-refused", reason: "capacity" }),
+					}),
+				],
+			})
+		);
+		expect(result.plan).toEqual(
+			expect.objectContaining({
+				entries: [
+					expect.objectContaining({
+						disposition: "transform",
+						replacementSequence: 3,
+						transformRefusal: expect.objectContaining({ kind: "admission-refused", reason: "capacity" }),
+					}),
+				],
+			})
+		);
+		expect((result.admission as { refusals: number; committed: number }).refusals).toBeGreaterThan(0);
+		expect((result.admission as { refusals: number; committed: number }).committed).toBeGreaterThan(0);
+		expect((result.admission as { targetRefusals: number }).targetRefusals).toBe(1);
+		expect(result.remote, JSON.stringify(result)).toEqual(
+			expect.objectContaining({
+				accepted: { journal: 1, sink: 1 },
+				deliveredOperations: [{ action: "add", value: 10 }],
+				duplicate: { journal: 1, sink: 1 },
+				reopened: true,
+				continuation: expect.objectContaining({ ok: true }),
+			})
+		);
+		for (const outcome of Object.values(
+			(result.remote as { negativeResults: Record<string, unknown> }).negativeResults
+		))
+			expect(outcome).toEqual({ journal: 0, sink: 0 });
+	}, 30_000);
+	it("source-bound remote replacement joins pending graph work when fence arrives later", async () => {
+		const result = await runNativeHistoricalReplacement(true, false, false, true);
+		expect(result.remote, JSON.stringify(result)).toEqual(
+			expect.objectContaining({
+				queued: { journal: 0, sink: 0 },
+				accepted: { journal: 1, sink: 1 },
+				duplicate: { journal: 1, sink: 1 },
+				reopened: true,
+				continuation: expect.objectContaining({ ok: true }),
+			})
+		);
+	}, 30_000);
+	it("source-bound remote replacement refuses moved native whole-floor before received effects", async () => {
+		const result = await runNativeHistoricalReplacement(true, false, true);
+		expect(result.remote, JSON.stringify(result)).toEqual(
+			expect.objectContaining({ staleFloor: { journal: 0, sink: 0, unchanged: true } })
+		);
+	}, 30_000);
+	it("source-bound remote replacement recovers exact native commit after interrupted acknowledgement", async () => {
+		const result = await runNativeHistoricalReplacement(true, true);
+		console.log("native-portable-source-interrupted", JSON.stringify(result));
+		expect(result.remote, JSON.stringify(result)).toEqual(
+			expect.objectContaining({
+				interrupted: { journal: 1, sink: 0 },
+				accepted: { journal: 1, sink: 1 },
+				duplicate: { journal: 1, sink: 1 },
+				reopened: true,
+				continuation: expect.objectContaining({ ok: true }),
+			})
+		);
+		for (const outcome of Object.values(
+			(result.remote as { negativeResults: Record<string, unknown> }).negativeResults
+		))
+			expect(outcome).toEqual({ journal: 0, sink: 0 });
+	}, 30_000);
+	it("source-bound remote former Writer replacement persists and reopens with independent native recipient", async () => {
+		const result = await runNativeHistoricalReplacement(true);
+		console.log("native-portable-source-replacement", JSON.stringify(result));
+		expect(result.remote, JSON.stringify(result)).toEqual(
+			expect.objectContaining({
+				accepted: { journal: 1, sink: 1 },
+				duplicate: { journal: 1, sink: 1 },
+				reopened: true,
+				continuation: expect.objectContaining({ ok: true }),
+			})
+		);
+		for (const outcome of Object.values(
+			(result.remote as { negativeResults: Record<string, unknown> }).negativeResults
+		))
+			expect(outcome).toEqual({ journal: 0, sink: 0 });
+	}, 30_000);
+	it("source-bound browser owners functional preparation preserves historical Referee intervals", async () => {
+		const { runSourceBinding } = await import("./fixtures/startup-discovery/r8-source-binding.js");
+		const value = await runSourceBinding("r8-functional-" + crypto.randomUUID());
+		expect(value, JSON.stringify(value)).toEqual(
+			expect.objectContaining({
+				prefix: expect.objectContaining({ ok: true }),
+				suffix: expect.objectContaining({ ok: true }),
+				newSignCalls: 0,
+				negativeSignCalls: 0,
+				signCalls: 2,
+			})
+		);
+	}, 30_000);
 	it("source-bound local replacement preserves genuine historical former Writer current Referee", async () => {
-		const result=await runNativeHistoricalReplacement();
-		console.log("native-historical-source-replacement",JSON.stringify(result));
-		expect(result.replacement,JSON.stringify(result)).toEqual(expect.objectContaining({ok:true,authorSequence:3}));
+		const result = await runNativeHistoricalReplacement();
+		console.log("native-historical-source-replacement", JSON.stringify(result));
+		expect(result.replacement, JSON.stringify(result)).toEqual(
+			expect.objectContaining({ ok: true, authorSequence: 3 })
+		);
 		expect(result.signerCalls).toBe(1);
 		expect(result.localReopened).toBe(true);
 		expect(result.custodyRefusals).toEqual([
-			expect.objectContaining({ok:false,detail:"creator issuance ACL authority is invalid"}),
-			expect.objectContaining({ok:false,detail:"creator issuance possession proof failed"}),
-			expect.objectContaining({ok:false,detail:"creator issuance lineage is invalid"}),
+			expect.objectContaining({ ok: false, detail: "creator issuance ACL authority is invalid" }),
+			expect.objectContaining({ ok: false, detail: "creator issuance possession proof failed" }),
+			expect.objectContaining({ ok: false, detail: "creator issuance lineage is invalid" }),
 		]);
-	},30_000);
+	}, 30_000);
 	it("source-bound local replacement refuses unrelated native candidate despite exact signed Admin source", async () => {
 		const result = await runNativeReplacementMissingSource(true);
 		console.log("native-unrelated-source-replacement", JSON.stringify(result));

@@ -12,15 +12,20 @@ const ledger = process.env.ROLLBACK_PROMOTION_MODULE_LEDGER;
 const sha = (bytes: string | Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 export default mergeConfig(base, {
-	plugins: [{
-		name: "rollback-promotion-loaded-module-ledger",
-		enforce: "post" as const,
-		transform(code: string, id: string) {
-			if (ledger === undefined) return;
-			const file = id.split("?")[0]!;
-			if (!file.startsWith(root + "/packages/") && !file.startsWith(root + "/examples/")) return;
-			const fileSha = existsSync(file) ? sha(readFileSync(file)) : null;
-			appendFileSync(ledger, JSON.stringify({ file: path.relative(root, file), fileSha, transformedSha: sha(code) }) + "\n");
+	plugins: [
+		{
+			name: "rollback-promotion-loaded-module-ledger",
+			enforce: "post" as const,
+			transform(code: string, id: string) {
+				if (ledger === undefined) return;
+				const file = id.split("?")[0]!;
+				if (!file.startsWith(root + "/packages/") && !file.startsWith(root + "/examples/")) return;
+				const fileSha = existsSync(file) ? sha(readFileSync(file)) : null;
+				appendFileSync(
+					ledger,
+					JSON.stringify({ file: path.relative(root, file), fileSha, transformedSha: sha(code) }) + "\n"
+				);
+			},
 		},
-	}],
+	],
 });

@@ -56,7 +56,14 @@ it("durable worker round trips per operation are the designed minimum (move and 
 		const value = await durableHostStatistics();
 		return value.calls;
 	};
-	const roles = await openLongRoom({ app: "grid", host: "node", recipient: "writer", creatorLull: true, epochs: 1, moves: 1 });
+	const roles = await openLongRoom({
+		app: "grid",
+		host: "node",
+		recipient: "writer",
+		creatorLull: true,
+		epochs: 1,
+		moves: 1,
+	});
 	const { creator, recipient } = roles;
 	type Role = "creator" | "writer";
 	const endpoint = (role: Role): RoleEndpoint => (role === "creator" ? creator : recipient);
@@ -102,8 +109,9 @@ it("durable worker round trips per operation are the designed minimum (move and 
 			endpoint(role).issue(epoch, ordinals[role]++)
 		);
 		await sleep(30);
-		await count(counted ? (role === "creator" ? "writerAdmitsCreatorMove" : "creatorAdmitsWriterMove") : undefined, async () =>
-			visible(role, (await deliver(role)).at(-1))
+		await count(
+			counted ? (role === "creator" ? "writerAdmitsCreatorMove" : "creatorAdmitsWriterMove") : undefined,
+			async () => visible(role, (await deliver(role)).at(-1))
 		);
 		await sleep(30);
 	};

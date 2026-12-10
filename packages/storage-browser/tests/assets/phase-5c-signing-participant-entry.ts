@@ -573,8 +573,13 @@ async function run(name: string, scenario: string): Promise<unknown> {
  * failure. A genuine successful vote check supplies the causal barrier; the
  * timer is only an emergency rescue, never transaction keepalive or evidence. */
 async function runSigningAcquisitionCycle(name: string): Promise<unknown> {
-	const events: string[] = [], transactions: {id: number; mode: string; stage: string; terminal?: string}[] = [];
-	let stage = "open", emergency = false, writerStarted = false, writerFinished = false, evidenceDelivered = false;
+	const events: string[] = [],
+		transactions: { id: number; mode: string; stage: string; terminal?: string }[] = [];
+	let stage = "open",
+		emergency = false,
+		writerStarted = false,
+		writerFinished = false,
+		evidenceDelivered = false;
 	let vote: Awaited<ReturnType<typeof openBrowserSealVoteStore>> | undefined;
 	let evidence: Awaited<ReturnType<typeof openBrowserSealEvidenceStore>> | undefined;
 	let foreign: IDBDatabase | undefined, writer: IDBTransaction | undefined;
@@ -582,133 +587,253 @@ async function runSigningAcquisitionCycle(name: string): Promise<unknown> {
 	let evidenceTask: Promise<SigningDependencyObservation> | undefined, writerTask: Promise<void> | undefined;
 	let before: unknown, after: unknown, observation: unknown, primary: string | undefined;
 	const originalTransaction = IDBDatabase.prototype.transaction;
-	const cleanup: {label: string; status: string; reason?: string}[] = [];
+	const cleanup: { label: string; status: string; reason?: string }[] = [];
 	let watchdog: ReturnType<typeof setTimeout> | undefined;
 	const rescue = (): void => {
-		emergency = true; events.push("emergency-rescue");
-		try { writer?.abort(); } catch { /* Original native terminal owns the result. */ }
+		emergency = true;
+		events.push("emergency-rescue");
+		try {
+			writer?.abort();
+		} catch {
+			/* Original native terminal owns the result. */
+		}
 		void voteRead?.release().catch(() => undefined);
 		void evidenceRead?.release().catch(() => undefined);
 		void vote?.close().catch(() => undefined);
 		void evidence?.close().catch(() => undefined);
 	};
 	try {
-		vote = await openBrowserSealVoteStore({databaseName: name});
-		evidence = await openBrowserSealEvidenceStore({databaseName: name});
+		vote = await openBrowserSealVoteStore({ databaseName: name });
+		evidence = await openBrowserSealEvidenceStore({ databaseName: name });
 		foreign = await request(indexedDB.open(name));
 		before = await nativeImage(name);
-		const votePort = resolveSealStorePort(vote.store), evidencePort = resolveCreatorCloseEvidenceStore(evidence.store);
-		if (votePort?.acquireSigningDependencyObservation === undefined || evidencePort?.acquireSigningDependencyObservation === undefined)
+		const votePort = resolveSealStorePort(vote.store),
+			evidencePort = resolveCreatorCloseEvidenceStore(evidence.store);
+		if (
+			votePort?.acquireSigningDependencyObservation === undefined ||
+			evidencePort?.acquireSigningDependencyObservation === undefined
+		)
 			throw new Error("NATIVE_SIGNING_DEPENDENCY_PORT_REQUIRED");
 		IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>) {
 			const tx = Reflect.apply(originalTransaction, this, args) as IDBTransaction;
 			if (this.name === name) {
-				const row = {id: transactions.length + 1, mode: tx.mode, stage, terminal: undefined as string | undefined};
-				transactions.push(row); events.push(`native-create:${row.id}:${stage}`);
-				tx.addEventListener("complete", () => {row.terminal = "complete"; events.push(`native-complete:${row.id}`);}, {once: true});
-				tx.addEventListener("abort", () => {row.terminal = "abort"; events.push(`native-abort:${row.id}`);}, {once: true});
+				const row = { id: transactions.length + 1, mode: tx.mode, stage, terminal: undefined as string | undefined };
+				transactions.push(row);
+				events.push(`native-create:${row.id}:${stage}`);
+				tx.addEventListener(
+					"complete",
+					() => {
+						row.terminal = "complete";
+						events.push(`native-complete:${row.id}`);
+					},
+					{ once: true }
+				);
+				tx.addEventListener(
+					"abort",
+					() => {
+						row.terminal = "abort";
+						events.push(`native-abort:${row.id}`);
+					},
+					{ once: true }
+				);
 			}
 			return tx;
 		};
 		watchdog = setTimeout(rescue, 8000);
 		stage = "vote-ro";
-		voteRead = await votePort.acquireSigningDependencyObservation({objectId});
-		const voteRows = voteRead.readExactCanonicalRows(); events.push("vote-delivered");
+		voteRead = await votePort.acquireSigningDependencyObservation({ objectId });
+		const voteRows = voteRead.readExactCanonicalRows();
+		events.push("vote-delivered");
 		stage = "foreign-rw";
-		writer = foreign.transaction("storageMeta", "readwrite", {durability: "strict"});
-		writerTask = terminal(writer).then(() => {writerFinished = true; events.push("foreign-complete");});
+		writer = foreign.transaction("storageMeta", "readwrite", { durability: "strict" });
+		writerTask = terminal(writer).then(() => {
+			writerFinished = true;
+			events.push("foreign-complete");
+		});
 		void writerTask.catch(() => undefined);
-		const meta = writer.objectStore("storageMeta"), read = meta.get("incarnation");
-		read.addEventListener("success", () => {
-			writerStarted = true; events.push("foreign-read-started");
-			meta.put(read.result); // Exact no-op write: scheduling witness, no logical mutation.
-		}, {once: true});
+		const meta = writer.objectStore("storageMeta"),
+			read = meta.get("incarnation");
+		read.addEventListener(
+			"success",
+			() => {
+				writerStarted = true;
+				events.push("foreign-read-started");
+				meta.put(read.result); // Exact no-op write: scheduling witness, no logical mutation.
+			},
+			{ once: true }
+		);
 		stage = "evidence-ro";
-		evidenceTask = evidencePort.acquireSigningDependencyObservation({objectId}).then(value => {
-			evidenceRead = value; evidenceDelivered = true; events.push("evidence-delivered"); return value;
+		evidenceTask = evidencePort.acquireSigningDependencyObservation({ objectId }).then((value) => {
+			evidenceRead = value;
+			evidenceDelivered = true;
+			events.push("evidence-delivered");
+			return value;
 		});
 		void evidenceTask.catch(() => undefined);
-		await voteRead.check(); events.push("vote-check-after-evidence-request");
-		observation = {writerStarted, writerFinished, evidenceDelivered, emergency,
-			transactions: transactions.map(row => ({...row}))};
-		stage = "rescue-by-vote-release"; events.push("vote-release-request");
-		await voteRead.release(); voteRead = undefined; events.push("vote-release-joined");
+		await voteRead.check();
+		events.push("vote-check-after-evidence-request");
+		observation = {
+			writerStarted,
+			writerFinished,
+			evidenceDelivered,
+			emergency,
+			transactions: transactions.map((row) => ({ ...row })),
+		};
+		stage = "rescue-by-vote-release";
+		events.push("vote-release-request");
+		await voteRead.release();
+		voteRead = undefined;
+		events.push("vote-release-joined");
 		await writerTask;
 		const joinedEvidence = await evidenceTask;
 		await joinedEvidence.check();
 		const evidenceRows = joinedEvidence.readExactCanonicalRows();
-		if (voteRows.length !== evidenceRows.length || voteRows.some((bytes, index) =>
-			bytes.length !== evidenceRows[index]!.length || bytes.some((value, offset) => value !== evidenceRows[index]![offset])))
+		if (
+			voteRows.length !== evidenceRows.length ||
+			voteRows.some(
+				(bytes, index) =>
+					bytes.length !== evidenceRows[index]!.length ||
+					bytes.some((value, offset) => value !== evidenceRows[index]![offset])
+			)
+		)
 			throw new Error("NOOP_WRITER_CHANGED_CAPTURED_SIGNING_ROWS");
 		events.push("evidence-check-joined");
-		await joinedEvidence.release(); evidenceRead = undefined;
+		await joinedEvidence.release();
+		evidenceRead = undefined;
 		events.push("evidence-release-joined");
-	} catch (cause) { primary = String(cause); rescue(); }
-	finally {
+	} catch (cause) {
+		primary = String(cause);
+		rescue();
+	} finally {
 		if (watchdog !== undefined) clearTimeout(watchdog);
-		if (!writerFinished) {try { writer?.abort(); } catch { /* Already terminal. */ }}
+		if (!writerFinished) {
+			try {
+				writer?.abort();
+			} catch {
+				/* Already terminal. */
+			}
+		}
 		const work = [
-			["vote-read", () => voteRead?.release()], ["evidence-read", () => evidenceRead?.release()],
-			["vote-owner", () => vote?.close()], ["evidence-owner", () => evidence?.close()],
+			["vote-read", () => voteRead?.release()],
+			["evidence-read", () => evidenceRead?.release()],
+			["vote-owner", () => vote?.close()],
+			["evidence-owner", () => evidence?.close()],
 			["evidence-acquisition", () => evidenceTask?.then(() => undefined)],
 			["foreign-writer", () => writerTask],
 		] as const;
-		const results = await Promise.allSettled(work.map(async ([, close]) => {await close();}));
-		for (const [index, result] of results.entries()) cleanup.push({label: work[index]![0], status: result.status,
-			...(result.status === "rejected" ? {reason: String(result.reason)} : {})});
+		const results = await Promise.allSettled(
+			work.map(async ([, close]) => {
+				await close();
+			})
+		);
+		for (const [index, result] of results.entries())
+			cleanup.push({
+				label: work[index]![0],
+				status: result.status,
+				...(result.status === "rejected" ? { reason: String(result.reason) } : {}),
+			});
 		IDBDatabase.prototype.transaction = originalTransaction;
 		foreign?.close();
 	}
 	if (primary === undefined) after = await nativeImage(name);
-	return {observation, events, transactions, cleanup, emergency, writerStarted, writerFinished, evidenceDelivered,
-		before, after, ...(primary === undefined ? {} : {primary})};
+	return {
+		observation,
+		events,
+		transactions,
+		cleanup,
+		emergency,
+		writerStarted,
+		writerFinished,
+		evidenceDelivered,
+		before,
+		after,
+		...(primary === undefined ? {} : { primary }),
+	};
 }
 
 /** Same race under one genuine native owner. Synthetic mechanical signer row:
  * this verifies custody/progress, not its signature or retirement eligibility. */
 async function runSharedSigningAcquisition(name: string, retirement = false): Promise<unknown> {
-	const pair = await openBrowserSealSigningStore({databaseName: name});
+	const pair = await openBrowserSealSigningStore({ databaseName: name });
 	const raw = await request(indexedDB.open(name));
-	const votes = resolveSealStorePort(pair.vote.store), evidence = resolveCreatorCloseEvidenceStore(pair.evidence.store);
-	if (votes?.acquireSigningDependencyObservation === undefined || evidence?.acquireSigningDependencyObservation === undefined)
+	const votes = resolveSealStorePort(pair.vote.store),
+		evidence = resolveCreatorCloseEvidenceStore(pair.evidence.store);
+	if (
+		votes?.acquireSigningDependencyObservation === undefined ||
+		evidence?.acquireSigningDependencyObservation === undefined
+	)
 		throw Error("SHARED_SIGNING_NATIVE_PORT_REQUIRED");
-	const seed = raw.transaction("signerState", "readwrite", {durability: "strict"}), seeded = terminal(seed);
-	seed.objectStore("signerState").put({objectId, epoch: 0, signerId, enteredRound: 0, revision: 0});
+	const seed = raw.transaction("signerState", "readwrite", { durability: "strict" }),
+		seeded = terminal(seed);
+	seed.objectStore("signerState").put({ objectId, epoch: 0, signerId, enteredRound: 0, revision: 0 });
 	await seeded;
 	const before = await nativeImage(name);
-	const originalTransaction = IDBDatabase.prototype.transaction, originalGet = IDBObjectStore.prototype.get;
+	const originalTransaction = IDBDatabase.prototype.transaction,
+		originalGet = IDBObjectStore.prototype.get;
 	const originalCursor = IDBObjectStore.prototype.openKeyCursor;
-	let stage = "vote", imageReads = 0, writerStarted = false, writerFinished = false, emergency = false;
+	let stage = "vote",
+		imageReads = 0,
+		writerStarted = false,
+		writerFinished = false,
+		emergency = false;
 	let vote: SigningDependencyObservation | undefined, peer: SigningDependencyObservation | undefined;
 	let writer: IDBTransaction | undefined, writerTask: Promise<void> | undefined;
-	const transactions: {mode: string; stage: string; terminal?: string}[] = [];
-	const events: string[] = [], checks: Record<string, unknown> = {};
-	const acquireVote = (address = objectId) => retirement
-		? votes.acquireRetirementObservation!({objectId: address}) : votes.acquireSigningDependencyObservation!({objectId: address});
-	const acquireEvidence = (address = objectId) => retirement
-		? evidence.acquireRetirementObservation!({objectId: address}) : evidence.acquireSigningDependencyObservation!({objectId: address});
-	const sameRows = (a: readonly Uint8Array[], b: readonly Uint8Array[]): boolean => a.length === b.length &&
-		a.every((bytes, index) => bytes.length === b[index]!.length && bytes.every((value, offset) => value === b[index]![offset]));
-	IDBDatabase.prototype.transaction = function(this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>) {
+	const transactions: { mode: string; stage: string; terminal?: string }[] = [];
+	const events: string[] = [],
+		checks: Record<string, unknown> = {};
+	const acquireVote = (address = objectId) =>
+		retirement
+			? votes.acquireRetirementObservation!({ objectId: address })
+			: votes.acquireSigningDependencyObservation!({ objectId: address });
+	const acquireEvidence = (address = objectId) =>
+		retirement
+			? evidence.acquireRetirementObservation!({ objectId: address })
+			: evidence.acquireSigningDependencyObservation!({ objectId: address });
+	const sameRows = (a: readonly Uint8Array[], b: readonly Uint8Array[]): boolean =>
+		a.length === b.length &&
+		a.every(
+			(bytes, index) => bytes.length === b[index]!.length && bytes.every((value, offset) => value === b[index]![offset])
+		);
+	IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>) {
 		const tx = Reflect.apply(originalTransaction, this, args) as IDBTransaction;
 		if (this.name === name) {
-			const item = {mode: tx.mode, stage, terminal: undefined as string | undefined}; transactions.push(item);
-			tx.addEventListener("complete", () => {item.terminal = "complete";}, {once: true});
-			tx.addEventListener("abort", () => {item.terminal = "abort";}, {once: true});
+			const item = { mode: tx.mode, stage, terminal: undefined as string | undefined };
+			transactions.push(item);
+			tx.addEventListener(
+				"complete",
+				() => {
+					item.terminal = "complete";
+				},
+				{ once: true }
+			);
+			tx.addEventListener(
+				"abort",
+				() => {
+					item.terminal = "abort";
+				},
+				{ once: true }
+			);
 		}
 		return tx;
 	};
-	IDBObjectStore.prototype.get = function(this: IDBObjectStore, ...args: Parameters<IDBObjectStore["get"]>) {
+	IDBObjectStore.prototype.get = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["get"]>) {
 		if (this.transaction.db.name === name && this.transaction.mode === "readonly") imageReads++;
 		return Reflect.apply(originalGet, this, args) as IDBRequest;
 	};
-	IDBObjectStore.prototype.openKeyCursor = function(this: IDBObjectStore, ...args: Parameters<IDBObjectStore["openKeyCursor"]>) {
+	IDBObjectStore.prototype.openKeyCursor = function (
+		this: IDBObjectStore,
+		...args: Parameters<IDBObjectStore["openKeyCursor"]>
+	) {
 		if (this.transaction.db.name === name && this.transaction.mode === "readonly") imageReads++;
 		return Reflect.apply(originalCursor, this, args) as IDBRequest;
 	};
 	const rescue = setTimeout(() => {
 		emergency = true;
-		try {writer?.abort();} catch { /* Already terminal. */ }
+		try {
+			writer?.abort();
+		} catch {
+			/* Already terminal. */
+		}
 		void pair.close().catch(() => undefined);
 	}, 8000);
 	let primary: string | undefined;
@@ -718,31 +843,52 @@ async function runSharedSigningAcquisition(name: string, retirement = false): Pr
 		const originalRows = vote.readExactCanonicalRows();
 		checks.rowCount = originalRows.length;
 		stage = "foreign";
-		writer = raw.transaction("storageMeta", "readwrite", {durability: "strict"});
-		writerTask = terminal(writer).then(() => {writerFinished = true; events.push("writer-joined");});
+		writer = raw.transaction("storageMeta", "readwrite", { durability: "strict" });
+		writerTask = terminal(writer).then(() => {
+			writerFinished = true;
+			events.push("writer-joined");
+		});
 		void writerTask.catch(() => undefined);
-		const meta = writer.objectStore("storageMeta"), read = meta.get("incarnation");
-		read.addEventListener("success", () => {writerStarted = true; meta.put(read.result);}, {once: true});
-		stage = "evidence"; imageReads = 0;
+		const meta = writer.objectStore("storageMeta"),
+			read = meta.get("incarnation");
+		read.addEventListener(
+			"success",
+			() => {
+				writerStarted = true;
+				meta.put(read.result);
+			},
+			{ once: true }
+		);
+		stage = "evidence";
+		imageReads = 0;
 		peer = await acquireEvidence();
 		checks.secondImageReads = imageReads;
-		await peer.check(); await vote.check();
+		await peer.check();
+		await vote.check();
 		checks.writerExcludedWithBoth = !writerStarted && !writerFinished;
 		checks.sameCompleteRows = sameRows(originalRows, peer.readExactCanonicalRows());
 		originalRows[0]![0] ^= 255;
-		checks.detachedRows = !sameRows(originalRows, peer.readExactCanonicalRows()) &&
+		checks.detachedRows =
+			!sameRows(originalRows, peer.readExactCanonicalRows()) &&
 			sameRows(vote.readExactCanonicalRows(), peer.readExactCanonicalRows());
 		const refuses = async (operation: () => Promise<unknown>): Promise<boolean> => {
-			try {await operation(); return false;} catch {return true;}
+			try {
+				await operation();
+				return false;
+			} catch {
+				return true;
+			}
 		};
 		checks.duplicateVoteRefused = await refuses(() => acquireVote());
 		checks.duplicateEvidenceRefused = await refuses(() => acquireEvidence());
 		checks.foreignObjectRefused = await refuses(() => acquireEvidence("foreign"));
 		if (retirement) {
-			checks.mixedPurposeRefused = await refuses(() => votes.acquireSigningDependencyObservation!({objectId}));
+			checks.mixedPurposeRefused = await refuses(() => votes.acquireSigningDependencyObservation!({ objectId }));
 			checks.mutationBeforeJoin = await (peer as SigningRetirementObservation).prepareFence(proposal(0, [0]));
 		}
-		await vote.release(); vote = undefined; events.push("vote-child-joined");
+		await vote.release();
+		vote = undefined;
+		events.push("vote-child-joined");
 		checks.releasedRoleRefused = await refuses(() => acquireVote());
 		await peer.check();
 		checks.writerExcludedAfterFirstRelease = !writerStarted && !writerFinished;
@@ -755,24 +901,34 @@ async function runSharedSigningAcquisition(name: string, retirement = false): Pr
 			checks.mutationRevokesRead = await refuses(() => peer!.check());
 			checks.mutationOneUse = await (peer as SigningRetirementObservation).prepareFence(proposal(0, [0]));
 		}
-		await peer.release(); peer = undefined; events.push("evidence-child-joined");
+		await peer.release();
+		peer = undefined;
+		events.push("evidence-child-joined");
 		await writerTask;
 		if (retirement) {
 			stage = "readback";
-			vote = await acquireVote(); peer = await acquireEvidence();
-			await vote.check(); await peer.check();
+			vote = await acquireVote();
+			peer = await acquireEvidence();
+			await vote.check();
+			await peer.check();
 			checks.freshReadback = vote.control.active?.preparation;
 			checks.sameReadback = sameRows(vote.readExactCanonicalRows(), peer.readExactCanonicalRows());
-			await vote.release(); vote = undefined; await peer.release(); peer = undefined;
+			await vote.release();
+			vote = undefined;
+			await peer.release();
+			peer = undefined;
 		}
 		await pair.close();
 		checks.closedRefused = await refuses(() => acquireVote());
-	} catch (cause) {primary = String(cause);}
-	finally {
+	} catch (cause) {
+		primary = String(cause);
+	} finally {
 		const joined = await Promise.allSettled([vote?.release(), peer?.release()]);
-		checks.childCleanupJoined = joined.every(result => result.status === "fulfilled");
-		try {await pair.close(); await writerTask;}
-		finally {
+		checks.childCleanupJoined = joined.every((result) => result.status === "fulfilled");
+		try {
+			await pair.close();
+			await writerTask;
+		} finally {
 			clearTimeout(rescue);
 			IDBDatabase.prototype.transaction = originalTransaction;
 			IDBObjectStore.prototype.get = originalGet;
@@ -780,8 +936,17 @@ async function runSharedSigningAcquisition(name: string, retirement = false): Pr
 			raw.close();
 		}
 	}
-	return {checks, transactions, events, emergency, writerStarted, writerFinished, before, after: await nativeImage(name),
-		...(primary === undefined ? {} : {primary})};
+	return {
+		checks,
+		transactions,
+		events,
+		emergency,
+		writerStarted,
+		writerFinished,
+		before,
+		after: await nativeImage(name),
+		...(primary === undefined ? {} : { primary }),
+	};
 }
 
 declare global {

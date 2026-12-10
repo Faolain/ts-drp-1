@@ -305,8 +305,7 @@ export function createOpfsBrowserV3RoomDatabaseStorageHost(
 	};
 	return Object.freeze({
 		openAhe: async (name: string) => createOpfsBrowserRoomAheDurableStore({ databaseName: await room(name) }),
-		openIssuance: async (name: string) =>
-			createOpfsBrowserRoomDurableIssuanceStore({ databaseName: await room(name) }),
+		openIssuance: async (name: string) => createOpfsBrowserRoomDurableIssuanceStore({ databaseName: await room(name) }),
 		openJournal: async (name: string) => createOpfsBrowserRoomLiveJournalStore({ databaseName: await room(name) }),
 		openSnapshots: async (name: string) =>
 			createOpfsBrowserRoomSnapshotQuarantineStore({ databaseName: await room(name) }),
@@ -415,10 +414,7 @@ function resolveRequestedStorageBackend(explicit?: BrowserRoomStorageBackend): B
 	return "auto";
 }
 
-async function withRoomBackendSelectionLock<T>(
-	databaseNames: readonly string[],
-	fn: () => Promise<T>
-): Promise<T> {
+async function withRoomBackendSelectionLock<T>(databaseNames: readonly string[], fn: () => Promise<T>): Promise<T> {
 	const uniqueSorted = [...new Set(databaseNames.map((n) => normalizeOpfsRoomDatabaseName(n)))].sort();
 	const locks = globalThis.navigator?.locks;
 	if (locks === undefined || typeof locks.request !== "function") {
@@ -437,10 +433,8 @@ async function withRoomBackendSelectionLock<T>(
 	}
 	const acquireNext = (index: number): Promise<T> => {
 		if (index >= uniqueSorted.length) return fn();
-		return locks.request(
-			`ts-drp-room-backend-select:${uniqueSorted[index]!}`,
-			{ mode: "exclusive" },
-			() => acquireNext(index + 1)
+		return locks.request(`ts-drp-room-backend-select:${uniqueSorted[index]!}`, { mode: "exclusive" }, () =>
+			acquireNext(index + 1)
 		);
 	};
 	return acquireNext(0);
@@ -490,9 +484,7 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 				? ("new" as const)
 				: await existingRoomLayout({ databaseName: input.rebaseSourceStorage.databaseName });
 		const issuanceIdb =
-			issuanceName === undefined
-				? ("new" as const)
-				: await existingRoomLayout({ databaseName: issuanceName });
+			issuanceName === undefined ? ("new" as const) : await existingRoomLayout({ databaseName: issuanceName });
 		const ownOpfs = await opfsRoomDirectoryExists(input.databaseName);
 		const sourceOpfs =
 			input.rebaseSourceStorage?.databaseName === undefined

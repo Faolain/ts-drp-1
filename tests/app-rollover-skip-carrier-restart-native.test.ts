@@ -10,7 +10,12 @@ import { afterEach, expect, it } from "vitest";
 
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
 import { openRole } from "./fixtures/track-m-apps/long-room-core.js";
-import { fromBase64, type RoleEndpoint, successorWire, type WireRow } from "./fixtures/track-m-apps/long-room-driver.js";
+import {
+	fromBase64,
+	type RoleEndpoint,
+	successorWire,
+	type WireRow,
+} from "./fixtures/track-m-apps/long-room-driver.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
 // fix/skip-scope-carrier: a skip install asks the creator for the departed epoch's carrier (its Cut,
@@ -117,13 +122,23 @@ async function follow(wire: ReturnType<typeof successorWire>, writer: RoleEndpoi
 function journalRetirement(directory: string, name: string) {
 	const file = join(
 		directory,
-		`${createHash("sha256").update(JSON.stringify(["journal", name])).digest("hex")}.sqlite.drp-live-journal-v1.sqlite`
+		`${createHash("sha256")
+			.update(JSON.stringify(["journal", name]))
+			.digest("hex")}.sqlite.drp-live-journal-v1.sqlite`
 	);
 	if (!existsSync(file))
-		return { scopes: [] as number[], protectedScopes: [] as number[], activeProtected: [] as number[], membership: [] as number[] };
+		return {
+			scopes: [] as number[],
+			protectedScopes: [] as number[],
+			activeProtected: [] as number[],
+			membership: [] as number[],
+		};
 	const db = new DatabaseSync(file, { readOnly: true });
 	try {
-		const scopes = db.prepare("SELECT epoch FROM scopes ORDER BY epoch").all().map((row) => Number(row.epoch));
+		const scopes = db
+			.prepare("SELECT epoch FROM scopes ORDER BY epoch")
+			.all()
+			.map((row) => Number(row.epoch));
 		// The scopes whose closed membership the Writer holds: what makes a scope's received rows collectible.
 		const membership = db
 			.prepare("SELECT epoch FROM scopes WHERE closed_membership_bytes IS NOT NULL ORDER BY epoch")
@@ -223,8 +238,14 @@ async function skipFollow(restart: boolean) {
 	}
 }
 
-it("a Writer whose skip installs reach a restarted creator still retires each scope it departed from", () =>
-	skipFollow(true), 1_800_000);
+it(
+	"a Writer whose skip installs reach a restarted creator still retires each scope it departed from",
+	() => skipFollow(true),
+	1_800_000
+);
 
-it("a Writer whose skip installs reach the same creator retires each scope it departed from (control)", () =>
-	skipFollow(false), 1_800_000);
+it(
+	"a Writer whose skip installs reach the same creator retires each scope it departed from (control)",
+	() => skipFollow(false),
+	1_800_000
+);

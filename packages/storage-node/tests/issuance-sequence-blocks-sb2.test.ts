@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { DurableIssueCommit, DurableIssueScope, DurableIssuanceStore } from "@ts-drp/issuance-store";
-import { durableIssuancePruningMaintenanceForStore, ISSUANCE_RETIREMENT_LIMITS } from "@ts-drp/issuance-store/maintenance";
+import {
+	durableIssuancePruningMaintenanceForStore,
+	ISSUANCE_RETIREMENT_LIMITS,
+} from "@ts-drp/issuance-store/maintenance";
 import {
 	AUTHOR_GAP_ACTION,
 	digestReceivedVertexPreimage,
@@ -413,9 +416,9 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 
 		// 2. G22 capacity check: block pre-charge exceeding ISSUANCE_RETIREMENT_LIMITS.maxBytes is refused before commit.
 		// 64 rows * 16_384 = 1_048_640 -> with row overhead + gap record exceeds maxBytes (1_048_640)!
-		await expect(
-			blocks!.reserveBlock({ blockSize: 64, maxRowBytes: 16_384, scope: SCOPE })
-		).rejects.toMatchObject({ code: "ISSUANCE_RETRY_REQUIRED" });
+		await expect(blocks!.reserveBlock({ blockSize: 64, maxRowBytes: 16_384, scope: SCOPE })).rejects.toMatchObject({
+			code: "ISSUANCE_RETRY_REQUIRED",
+		});
 		// Failed reserve rolled back cleanly: store stays at schema version 6 and next === 0!
 		expect(await store.readLineage(SCOPE)).toEqual({ exhausted: false, next: 0 });
 

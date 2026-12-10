@@ -142,8 +142,14 @@ it("steady creator moves eliminate 6x observation carrier encodes and O(issued) 
 	//     1 newly added issued row on creator.admit; unchanged rows.issued hit the exact-bytes memo);
 	//   - totalSettlementDecodes: flat O(1) <= 12 per round regardless of retained issued depth.
 	expect(carrierEncodesPerRound, "observation carrier encodes per round (was 12)").toBe(0);
-	expect(issuedRowDecodesPerRound, "readOrdinarySettlementCapacity issued-row decodes per round (was O(issued))").toBeLessThanOrEqual(2);
-	expect(totalSettlementDecodesPerRound, "readOrdinarySettlementCapacity total decodes per round (flat O(1))").toBeLessThanOrEqual(12);
+	expect(
+		issuedRowDecodesPerRound,
+		"readOrdinarySettlementCapacity issued-row decodes per round (was O(issued))"
+	).toBeLessThanOrEqual(2);
+	expect(
+		totalSettlementDecodesPerRound,
+		"readOrdinarySettlementCapacity total decodes per round (flat O(1))"
+	).toBeLessThanOrEqual(12);
 }, 120_000);
 
 it("TS_DRP_DEBUG_QUOTE_STATE=1 cross-checks carrier widths and preimage memo hits with zero divergence", async () => {

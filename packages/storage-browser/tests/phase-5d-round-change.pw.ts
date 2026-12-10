@@ -1,4 +1,13 @@
-import { type BrowserContext, type BrowserType, chromium, expect, firefox, type Page, test, webkit } from "@playwright/test";
+import {
+	type BrowserContext,
+	type BrowserType,
+	chromium,
+	expect,
+	firefox,
+	type Page,
+	test,
+	webkit,
+} from "@playwright/test";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -64,8 +73,12 @@ type OwnedHarness = Readonly<{
 }>;
 async function loadOwnedHarness(): Promise<OwnedHarness> {
 	const [owned, check] = await Promise.all([
-		import(`${OWNED_HARNESS_DIRECTORY}/owned-process-03.js`) as Promise<Pick<OwnedHarness, "killOwnedRecipient" | "launchOwned" | "publicProcessRecord">>,
-		import(`${OWNED_HARNESS_DIRECTORY}/owned-crash-process-check-02.js`) as Promise<Pick<OwnedHarness, "checkOriginalChildDeath" | "closeAndJoinOriginal" | "retainedError">>,
+		import(`${OWNED_HARNESS_DIRECTORY}/owned-process-03.js`) as Promise<
+			Pick<OwnedHarness, "killOwnedRecipient" | "launchOwned" | "publicProcessRecord">
+		>,
+		import(`${OWNED_HARNESS_DIRECTORY}/owned-crash-process-check-02.js`) as Promise<
+			Pick<OwnedHarness, "checkOriginalChildDeath" | "closeAndJoinOriginal" | "retainedError">
+		>,
 	]);
 	return { ...owned, ...check };
 }
@@ -296,74 +309,140 @@ test("stop drains the active transition and fences all later effects", async ({ 
 	expect(result.statusWhenStopResolved).toMatchObject({ phase: "stopped" });
 });
 
-test("bounds observations behind an entered stalled native signing job and joins before stop", async ({page}, info) => {
+test("bounds observations behind an entered stalled native signing job and joins before stop", async ({
+	page,
+}, info) => {
 	await page.goto(server?.origin ?? "about:blank");
-	const result = await page.evaluate(databaseName => window.phase5dPacemaker.runStalledPacemakerAdmission(databaseName),
-		`phase5d-stalled-admission-${crypto.randomUUID()}`) as {
-		beforeRelease: { settled: {kind: string; result: {ok: boolean; reason?: string}}[]; proposalSettled: boolean; signEntries: number; voterUnchanged: boolean };
-		stopBeforeRelease: boolean; afterStop: unknown; proposal: unknown; signEntries: number; stopSettled: boolean;
-		settled: {kind: string; result: {ok: boolean; reason?: string}}[]; status: {phase: string};
+	const result = (await page.evaluate(
+		(databaseName) => window.phase5dPacemaker.runStalledPacemakerAdmission(databaseName),
+		`phase5d-stalled-admission-${crypto.randomUUID()}`
+	)) as {
+		beforeRelease: {
+			settled: { kind: string; result: { ok: boolean; reason?: string } }[];
+			proposalSettled: boolean;
+			signEntries: number;
+			voterUnchanged: boolean;
+		};
+		stopBeforeRelease: boolean;
+		afterStop: unknown;
+		proposal: unknown;
+		signEntries: number;
+		stopSettled: boolean;
+		settled: { kind: string; result: { ok: boolean; reason?: string } }[];
+		status: { phase: string };
 	};
-	await info.attach("stalled-pacemaker-admission", {body: Buffer.from(JSON.stringify(result)),contentType: "application/json"});
+	await info.attach("stalled-pacemaker-admission", {
+		body: Buffer.from(JSON.stringify(result)),
+		contentType: "application/json",
+	});
 	expect(result.beforeRelease.signEntries).toBe(1);
 	expect(result.beforeRelease.proposalSettled).toBe(false);
 	expect(result.beforeRelease.voterUnchanged).toBe(true);
-	expect(result.beforeRelease.settled.filter(row => row.kind === "oversized")).toHaveLength(4);
-	expect(result.beforeRelease.settled.filter(row => row.kind === "oversized").every(row => !row.result.ok)).toBe(true);
+	expect(result.beforeRelease.settled.filter((row) => row.kind === "oversized")).toHaveLength(4);
+	expect(result.beforeRelease.settled.filter((row) => row.kind === "oversized").every((row) => !row.result.ok)).toBe(
+		true
+	);
 	//32 total admitted jobs includes the one entered proposal:31 queued QCs.
-	expect(result.beforeRelease.settled.filter(row => row.kind === "bounded")).toHaveLength(9);
-	expect(result.beforeRelease.settled.filter(row => row.kind === "bounded").every(row =>
-		!row.result.ok && row.result.reason === "QUEUE_CAPACITY")).toBe(true);
+	expect(result.beforeRelease.settled.filter((row) => row.kind === "bounded")).toHaveLength(9);
+	expect(
+		result.beforeRelease.settled
+			.filter((row) => row.kind === "bounded")
+			.every((row) => !row.result.ok && row.result.reason === "QUEUE_CAPACITY")
+	).toBe(true);
 	expect(result.stopBeforeRelease).toBe(false);
-	expect(result.afterStop).toEqual({ok: false, reason: "STOPPED"});
-	expect(result.proposal).toMatchObject({ok: true});
-	expect(result.settled.filter(row => row.kind === "bounded" && row.result.ok)).toHaveLength(31);
+	expect(result.afterStop).toEqual({ ok: false, reason: "STOPPED" });
+	expect(result.proposal).toMatchObject({ ok: true });
+	expect(result.settled.filter((row) => row.kind === "bounded" && row.result.ok)).toHaveLength(31);
 	expect(result.signEntries).toBe(2);
 	expect(result.stopSettled).toBe(true);
 	expect(result.status.phase).toBe("stopped");
 });
 
-test("bounds direct voter work while native signing stalls without invoking caller byte iterators", async ({page}, info) => {
+test("bounds direct voter work while native signing stalls without invoking caller byte iterators", async ({
+	page,
+}, info) => {
 	await page.goto(server?.origin ?? "about:blank");
-	const result = await page.evaluate(databaseName => window.phase5dPacemaker.runStalledDirectVoter(databaseName),
-		`phase5d-direct-stalled-${crypto.randomUUID()}`) as {
-		beforeRelease: {iteratorCalls: number; getterCalls: number; signEntries: number; voteSettled: boolean;
-			voterUnchanged: boolean; refused: {ok: boolean; reason: string}[]};
-		completedVote: {ok: boolean}; completedQc: {ok: boolean}; signEntries: number;
-		status: {durablePrepareQcCount: number; lockedValueDigest: string | null};
+	const result = (await page.evaluate(
+		(databaseName) => window.phase5dPacemaker.runStalledDirectVoter(databaseName),
+		`phase5d-direct-stalled-${crypto.randomUUID()}`
+	)) as {
+		beforeRelease: {
+			iteratorCalls: number;
+			getterCalls: number;
+			signEntries: number;
+			voteSettled: boolean;
+			voterUnchanged: boolean;
+			refused: { ok: boolean; reason: string }[];
+		};
+		completedVote: { ok: boolean };
+		completedQc: { ok: boolean };
+		signEntries: number;
+		status: { durablePrepareQcCount: number; lockedValueDigest: string | null };
 	};
-	await info.attach("stalled-direct-voter", {body:Buffer.from(JSON.stringify(result)),contentType:"application/json"});
-	expect(result.beforeRelease).toMatchObject({iteratorCalls:0,getterCalls:0,signEntries:1,voteSettled:false,voterUnchanged:true});
+	await info.attach("stalled-direct-voter", {
+		body: Buffer.from(JSON.stringify(result)),
+		contentType: "application/json",
+	});
+	expect(result.beforeRelease).toMatchObject({
+		iteratorCalls: 0,
+		getterCalls: 0,
+		signEntries: 1,
+		voteSettled: false,
+		voterUnchanged: true,
+	});
 	expect(result.beforeRelease.refused).toHaveLength(40);
-	expect(result.beforeRelease.refused.every(value => !value.ok && value.reason === "BUSY")).toBe(true);
-	expect(result.completedVote).toMatchObject({ok:true});
-	expect(result.completedQc).toMatchObject({ok:true});
+	expect(result.beforeRelease.refused.every((value) => !value.ok && value.reason === "BUSY")).toBe(true);
+	expect(result.completedVote).toMatchObject({ ok: true });
+	expect(result.completedQc).toMatchObject({ ok: true });
 	expect(result.signEntries).toBe(1);
 	expect(result.status.durablePrepareQcCount).toBe(1);
 	expect(result.status.lockedValueDigest).not.toBeNull();
 });
 
-test("rearms a capacity-refused timer after unchanged native QC work joins", async ({page}, info) => {
+test("rearms a capacity-refused timer after unchanged native QC work joins", async ({ page }, info) => {
 	await page.goto(server?.origin ?? "about:blank");
-	const result = await page.evaluate(databaseName => window.phase5dPacemaker.runStalledPacemakerTimer(databaseName),
-		`phase5d-stalled-timer-${crypto.randomUUID()}`) as {
-		beforeRelease: {settled: number; round: number}; results: {ok: boolean}[]; status: {round: number};
+	const result = (await page.evaluate(
+		(databaseName) => window.phase5dPacemaker.runStalledPacemakerTimer(databaseName),
+		`phase5d-stalled-timer-${crypto.randomUUID()}`
+	)) as {
+		beforeRelease: { settled: number; round: number };
+		results: { ok: boolean }[];
+		status: { round: number };
 	};
-	await info.attach("stalled-pacemaker-timer", {body: Buffer.from(JSON.stringify(result)),contentType: "application/json"});
-	expect(result.beforeRelease).toEqual({settled: 0, round: 0});
+	await info.attach("stalled-pacemaker-timer", {
+		body: Buffer.from(JSON.stringify(result)),
+		contentType: "application/json",
+	});
+	expect(result.beforeRelease).toEqual({ settled: 0, round: 0 });
 	expect(result.results).toHaveLength(32);
-	expect(result.results.every(row => row.ok)).toBe(true);
+	expect(result.results.every((row) => row.ok)).toBe(true);
 	expect(result.status.round).toBeGreaterThanOrEqual(1);
 });
 
-test("captures original record byte and authenticated quorum boundaries without caller iterators or metadata", async ({page}, info) => {
+test("captures original record byte and authenticated quorum boundaries without caller iterators or metadata", async ({
+	page,
+}, info) => {
 	await page.goto(server?.origin ?? "about:blank");
-	const result = await page.evaluate(databaseName => window.phase5dPacemaker.runPacemakerCaptureBounds(databaseName),
-		`phase5d-capture-bounds-${crypto.randomUUID()}`) as Record<string,unknown>;
-	await info.attach("pacemaker-capture-boundaries",{body:Buffer.from(JSON.stringify(result)),contentType:"application/json"});
-	expect(result).toMatchObject({iteratorCalls:0,getterCalls:0,qcCopiedBytes:65536,qcPrivate:true,
-		certificateCount:3,proposalCopiedBytes:393472,certificatePrivate:true,metadataDiscarded:true});
-	for(const key of ["oversized","wrongCount","accessorRefusal"]) expect(result[key]).toEqual({ok:false,reason:"malformed-input"});
+	const result = (await page.evaluate(
+		(databaseName) => window.phase5dPacemaker.runPacemakerCaptureBounds(databaseName),
+		`phase5d-capture-bounds-${crypto.randomUUID()}`
+	)) as Record<string, unknown>;
+	await info.attach("pacemaker-capture-boundaries", {
+		body: Buffer.from(JSON.stringify(result)),
+		contentType: "application/json",
+	});
+	expect(result).toMatchObject({
+		iteratorCalls: 0,
+		getterCalls: 0,
+		qcCopiedBytes: 65536,
+		qcPrivate: true,
+		certificateCount: 3,
+		proposalCopiedBytes: 393472,
+		certificatePrivate: true,
+		metadataDiscarded: true,
+	});
+	for (const key of ["oversized", "wrongCount", "accessorRefusal"])
+		expect(result[key]).toEqual({ ok: false, reason: "malformed-input" });
 });
 
 test("selects the greatest nested prepare QC, ties by digest, and rejects same-round value conflict", async ({

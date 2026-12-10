@@ -57,7 +57,6 @@ import { nativeReadReservationProofCounts } from "../src/internal/native-read-re
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import type { LiveJournalRetirementImageReader } from "@ts-drp/live-journal";
 
-
 /**
  * The canonical native scope row as the journal captures it: an absent closed membership
  * (NULL closed_membership_bytes, ea4eb158/9b41a0e4) is omitted, so a scope without one has
@@ -71,16 +70,35 @@ function canonicalScopeRow<T extends Record<string, unknown>>(row: T): T {
 	return copy;
 }
 test("journal invocation capture preserves original SQL image, frames, NULLs and detached lifetimes", () => {
-	const capture = createJournalRetirementImageCapture(), source = Uint8Array.of(7, 9),
-		scope = {object_id: "room", epoch: 2, anchor_digest: "a", next_journal_sequence: 1,
-			exact_anchor_preimage: source, closed_membership_bytes: null},
-		row = {object_id: "room", epoch: 2, anchor_digest: "a", journal_sequence: 0,
-			source_kind: "received", received_preimage: source, vertex_digest: null, local_author: null},
-		key = ["room", 2, "a"], expectedImage = journalRetirementImage([scope], [row]);
-	const scopeFrame = capture.append("scopes", scope, key), rowFrame = capture.append("accepted_entries", row, [...key, 0]);
+	const capture = createJournalRetirementImageCapture(),
+		source = Uint8Array.of(7, 9),
+		scope = {
+			object_id: "room",
+			epoch: 2,
+			anchor_digest: "a",
+			next_journal_sequence: 1,
+			exact_anchor_preimage: source,
+			closed_membership_bytes: null,
+		},
+		row = {
+			object_id: "room",
+			epoch: 2,
+			anchor_digest: "a",
+			journal_sequence: 0,
+			source_kind: "received",
+			received_preimage: source,
+			vertex_digest: null,
+			local_author: null,
+		},
+		key = ["room", 2, "a"],
+		expectedImage = journalRetirementImage([scope], [row]);
+	const scopeFrame = capture.append("scopes", scope, key),
+		rowFrame = capture.append("accepted_entries", row, [...key, 0]);
 	expect(scopeFrame).toEqual(journalRetirementCanonicalRow("scopes", key, scope));
 	expect(rowFrame).toEqual(journalRetirementCanonicalRow("accepted_entries", [...key, 0], row));
-	source.fill(99); scopeFrame!.fill(0); rowFrame!.fill(0);
+	source.fill(99);
+	scopeFrame!.fill(0);
+	rowFrame!.fill(0);
 	expect(capture.finish()).toEqual(expectedImage);
 	expect(() => capture.finish()).toThrow("retirement-released");
 	expect(() => capture.append("scopes", scope)).toThrow("retirement-released");
@@ -90,35 +108,57 @@ test("journal invocation capture preserves original SQL image, frames, NULLs and
 test("journal invocation capture defers RAW depth until after standalone rows and preserves malformed refusals", () => {
 	let nested: unknown = null;
 	for (let i = 0; i < 14; i++) nested = [nested];
-	const deep = {payload: nested}, capture = createJournalRetirementImageCapture();
+	const deep = { payload: nested },
+		capture = createJournalRetirementImageCapture();
 	expect(() => journalRetirementRowCharge(deep)).not.toThrow();
 	capture.append("accepted_entries", deep);
 	expect(() => capture.finish()).toThrow("canonical value exceeds maximum nesting depth");
 	expect(() => journalRetirementImage([], [deep])).toThrow("canonical value exceeds maximum nesting depth");
 	const later = createJournalRetirementImageCapture();
 	later.append("accepted_entries", deep);
-	expect(() => later.append("accepted_entries", {bad: Infinity})).toThrow("NaN and Infinity are outside the canonical domain");
+	expect(() => later.append("accepted_entries", { bad: Infinity })).toThrow(
+		"NaN and Infinity are outside the canonical domain"
+	);
 	expect(() => later.finish()).toThrow("retirement-released");
-	const outcome = (run: () => unknown) => {try {run(); return null;} catch (error) {
-		return error instanceof Error ? [error.constructor.name, error.message] : error;
-	}};
-	class Outside { value = 1; }
-	for (const row of [{bad: "\ud800"}, new Outside(), {payload: new Array(129).fill(null)},
-		Object.defineProperty({}, "bad", {enumerable: true, get() {throw Error("not called");}})]) {
+	const outcome = (run: () => unknown) => {
+		try {
+			run();
+			return null;
+		} catch (error) {
+			return error instanceof Error ? [error.constructor.name, error.message] : error;
+		}
+	};
+	class Outside {
+		value = 1;
+	}
+	for (const row of [
+		{ bad: "\ud800" },
+		new Outside(),
+		{ payload: new Array(129).fill(null) },
+		Object.defineProperty({}, "bad", {
+			enumerable: true,
+			get() {
+				throw Error("not called");
+			},
+		}),
+	]) {
 		const owner = createJournalRetirementImageCapture();
-		expect(outcome(() => owner.append("accepted_entries", row))).toEqual(outcome(() => journalRetirementRowCharge(row)));
+		expect(outcome(() => owner.append("accepted_entries", row))).toEqual(
+			outcome(() => journalRetirementRowCharge(row))
+		);
 		owner.release();
 	}
 });
 
 test("journal invocation capture enforces original whole-image byte ceiling after standalone charge", () => {
 	const limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes;
-	let row = {object_id: "room", payload: new Uint8Array(limit - 200)};
-	const overhead = encodeCanonical({scopes: [], rows: [row]}).byteLength - row.payload.byteLength;
-	row = {...row, payload: new Uint8Array(limit - overhead + 1)};
+	let row = { object_id: "room", payload: new Uint8Array(limit - 200) };
+	const overhead = encodeCanonical({ scopes: [], rows: [row] }).byteLength - row.payload.byteLength;
+	row = { ...row, payload: new Uint8Array(limit - overhead + 1) };
 	expect(journalRetirementRowCharge(row)).toBeLessThanOrEqual(limit);
 	expect(() => journalRetirementImage([], [row])).toThrow("retirement-fenced");
-	const capture = createJournalRetirementImageCapture(); capture.append("accepted_entries", row);
+	const capture = createJournalRetirementImageCapture();
+	capture.append("accepted_entries", row);
 	expect(() => capture.finish()).toThrow("retirement-fenced");
 	expect(() => capture.finish()).toThrow("retirement-released");
 });
@@ -133,12 +173,17 @@ test("journal held current probe uses exact producer custody and fresh native ch
 	const filename = join(directory, "journal.sqlite");
 	const store = createRetirementStore({ primaryFilename: filename });
 	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
-	const current = anchorMaterial(0), selector = {objectId: current.scope.objectId};
+	const current = anchorMaterial(0),
+		selector = { objectId: current.scope.objectId };
 	let lease: NativeReadReservation | undefined;
 	const originalPrepare = DatabaseSync.prototype.prepare;
-	let imageReads = 0, nativeChecks = 0;
+	let imageReads = 0,
+		nativeChecks = 0;
 	const debug = process.env.TS_DRP_DEBUG_QUOTE_STATE === "1";
-	const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+	const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+		this: DatabaseSync,
+		sql: string
+	) {
 		if (/FROM (?:scopes|accepted_entries) WHERE object_id=\? ORDER BY epoch/u.test(sql)) imageReads++;
 		if (sql === "SELECT name FROM sqlite_schema LIMIT 1") nativeChecks++;
 		return originalPrepare.call(this, sql);
@@ -164,7 +209,7 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		return acquired;
 	};
 	try {
-		expect(await store.installGenesis(current.install)).toMatchObject({ok: true});
+		expect(await store.installGenesis(current.install)).toMatchObject({ ok: true });
 		const read = store.readRetirementImage;
 		expect(Object.isFrozen(read)).toBe(true);
 		expect(typeof read.captureCurrentProbe).toBe("function");
@@ -184,8 +229,8 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		const reads = imageReads;
 		const checks = nativeChecks;
 		const states = nativeStates();
-		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
-		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
+		expect(await probe!.checkCurrent()).toEqual({ ok: true, value: null });
+		expect(await probe!.checkCurrent()).toEqual({ ok: true, value: null });
 		expect(imageReads).toBe(reads);
 		// Exactly one fresh native proof of the held lease per check; a statement only in debug mode.
 		expect(nativeStates() - states).toBe(2);
@@ -194,19 +239,20 @@ test("journal held current probe uses exact producer custody and fresh native ch
 		expect(imageReads).toBe(reads);
 		raw.exec("PRAGMA busy_timeout=1");
 		expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow();
-		const other = {objectId: current.scope.objectId === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64)};
-		expect(await read(other)).toEqual({ok: false, kind: "not-installed"});
+		const other = { objectId: current.scope.objectId === "f".repeat(64) ? "e".repeat(64) : "f".repeat(64) };
+		expect(await read(other)).toEqual({ ok: false, kind: "not-installed" });
 		const afterEvictionChecks = nativeChecks;
 		const afterEvictionStates = nativeStates();
-		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-stale"});
+		expect(await probe!.checkCurrent()).toEqual({ ok: false, kind: "retirement-stale" });
 		expect(nativeStates()).toBe(afterEvictionStates + 1);
 		expect(nativeChecks).toBe(afterEvictionChecks + (debug ? 1 : 0));
 		const beforeReplacement = imageReads;
 		const release = lease.release();
-		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-released"});
-		await release; lease = undefined;
+		expect(await probe!.checkCurrent()).toEqual({ ok: false, kind: "retirement-released" });
+		await release;
+		lease = undefined;
 		lease = await acquireLease();
-		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-released"});
+		expect(await probe!.checkCurrent()).toEqual({ ok: false, kind: "retirement-released" });
 		const replaced = must(await read(selector));
 		// The replacement lease's capture: rows unchanged since they were verified (same currency).
 		expect(imageReads).toBe(beforeReplacement);
@@ -229,30 +275,37 @@ test("journal held current probe uses exact producer custody and fresh native ch
 	} finally {
 		spy.mockRestore();
 		execSpy.mockRestore();
-		await lease?.release(); raw.close(); await store.close();
-		await rm(directory, {recursive: true, force: true});
+		await lease?.release();
+		raw.close();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
 	}
 });
 
 test("journal held probe refuses copied, rebound and mutated observations while detached recaptures remain exact", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-held-probe-mutation-"));
-	const store = createRetirementStore({primaryFilename: join(directory, "journal.sqlite")});
-	const current = anchorMaterial(0), selector = {objectId: current.scope.objectId};
+	const store = createRetirementStore({ primaryFilename: join(directory, "journal.sqlite") });
+	const current = anchorMaterial(0),
+		selector = { objectId: current.scope.objectId };
 	let lease: NativeReadReservation | undefined;
 	try {
 		succeed(await store.installGenesis(current.install));
-		const control = must(await store.acquireRetirementControl(selector)); await control.release();
+		const control = must(await store.acquireRetirementControl(selector));
+		await control.release();
 		const read = store.readRetirementImage;
 		lease = await store.acquireNativeReadReservation(selector);
 		const original = must(await read(selector));
-		expect(read.captureCurrentProbe?.call(read, {...original})).toBeUndefined();
+		expect(read.captureCurrentProbe?.call(read, { ...original })).toBeUndefined();
 		expect(read.captureCurrentProbe?.call(read.bind(store), original)).toBeUndefined();
-		const wrapper: LiveJournalRetirementImageReader = input => read(input);
+		const wrapper: LiveJournalRetirementImageReader = (input) => read(input);
 		expect(wrapper.captureCurrentProbe).toBeUndefined();
 		expect(read.captureCurrentProbe?.call(wrapper, original)).toBeUndefined();
 		const probe = read.captureCurrentProbe?.call(read, original);
 		expect(probe).toBeDefined();
-		expect(await probe!.checkCurrent.call({checkCurrent: probe!.checkCurrent})).toEqual({ok: false, kind: "malformed-input"});
+		expect(await probe!.checkCurrent.call({ checkCurrent: probe!.checkCurrent })).toEqual({
+			ok: false,
+			kind: "malformed-input",
+		});
 		const rowMutated = must(await read(selector));
 		rowMutated.canonicalRows[0]!.fill(0);
 		expect(read.captureCurrentProbe?.call(read, rowMutated)).toBeUndefined();
@@ -260,81 +313,102 @@ test("journal held probe refuses copied, rebound and mutated observations while 
 		carrierMutated.exactCanonicalControlCarriers[0]!.fill(0);
 		expect(read.captureCurrentProbe?.call(read, carrierMutated)).toBeUndefined();
 		expect(must(await read(selector))).toEqual(original);
-		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
+		expect(await probe!.checkCurrent()).toEqual({ ok: true, value: null });
 	} finally {
-		await lease?.release(); await store.close();
-		await rm(directory, {recursive: true, force: true});
+		await lease?.release();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
 	}
 });
 
 test("journal held probe release and reopen retain raw-corruption refusal and transparent-wrapper semantics", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-held-probe-reopen-"));
-	const filename = join(directory, "journal.sqlite"), current = anchorMaterial(0), selector = {objectId: current.scope.objectId};
-	const store = createRetirementStore({primaryFilename: filename});
+	const filename = join(directory, "journal.sqlite"),
+		current = anchorMaterial(0),
+		selector = { objectId: current.scope.objectId };
+	const store = createRetirementStore({ primaryFilename: filename });
 	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
 	let lease: NativeReadReservation | undefined;
 	try {
 		succeed(await store.installGenesis(current.install));
 		const read = store.readRetirementImage;
-		const wrapper: LiveJournalRetirementImageReader = input => read(input);
-		Object.defineProperty(wrapper, "captureCurrentProbe", {value: function (this: LiveJournalRetirementImageReader, observation: Parameters<NonNullable<LiveJournalRetirementImageReader["captureCurrentProbe"]>>[0]) {
-			return this === wrapper ? read.captureCurrentProbe?.call(read, observation) : undefined;
-		}});
+		const wrapper: LiveJournalRetirementImageReader = (input) => read(input);
+		Object.defineProperty(wrapper, "captureCurrentProbe", {
+			value: function (
+				this: LiveJournalRetirementImageReader,
+				observation: Parameters<NonNullable<LiveJournalRetirementImageReader["captureCurrentProbe"]>>[0]
+			) {
+				return this === wrapper ? read.captureCurrentProbe?.call(read, observation) : undefined;
+			},
+		});
 		Object.freeze(wrapper);
 		lease = await store.acquireNativeReadReservation(selector);
 		const captured = must(await wrapper(selector));
 		const probe = wrapper.captureCurrentProbe?.call(wrapper, captured);
 		expect(probe).toBeDefined();
-		expect(await probe!.checkCurrent()).toEqual({ok: true, value: null});
-		await lease.release(); lease = undefined;
+		expect(await probe!.checkCurrent()).toEqual({ ok: true, value: null });
+		await lease.release();
+		lease = undefined;
 		raw.function("journal_retirement_allows", (_objectId, _epoch, _anchorDigest) => 1);
 		raw.prepare("UPDATE scopes SET closed_membership_bytes=X'' WHERE object_id=?").run(selector.objectId);
-		expect(await read(selector)).toEqual({ok: false, kind: "retirement-fenced"});
+		expect(await read(selector)).toEqual({ ok: false, kind: "retirement-fenced" });
 		lease = await store.acquireNativeReadReservation(selector);
-		expect(await read(selector)).toEqual({ok: false, kind: "retirement-fenced"});
-		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "retirement-released"});
-		await lease.release(); lease = undefined;
+		expect(await read(selector)).toEqual({ ok: false, kind: "retirement-fenced" });
+		expect(await probe!.checkCurrent()).toEqual({ ok: false, kind: "retirement-released" });
+		await lease.release();
+		lease = undefined;
 		raw.prepare("UPDATE scopes SET closed_membership_bytes=NULL WHERE object_id=?").run(selector.objectId);
 		expect(must(await read(selector))).toEqual(captured);
 		await store.close();
-		expect(await probe!.checkCurrent()).toEqual({ok: false, kind: "store-closed"});
-		const reopened = createRetirementStore({primaryFilename: filename, initialization: "reopen"});
+		expect(await probe!.checkCurrent()).toEqual({ ok: false, kind: "store-closed" });
+		const reopened = createRetirementStore({ primaryFilename: filename, initialization: "reopen" });
 		try {
 			expect(must(await reopened.readRetirementImage(selector))).toEqual(captured);
-			expect(reopened.readRetirementImage.captureCurrentProbe?.call(reopened.readRetirementImage, captured)).toBeUndefined();
-		} finally { await reopened.close(); }
+			expect(
+				reopened.readRetirementImage.captureCurrentProbe?.call(reopened.readRetirementImage, captured)
+			).toBeUndefined();
+		} finally {
+			await reopened.close();
+		}
 	} finally {
-		await lease?.release(); raw.close(); await store.close();
-		await rm(directory, {recursive: true, force: true});
+		await lease?.release();
+		raw.close();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
 	}
 });
 
 test("journal held probe joins admitted native checks but refuses delivery after close", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-held-probe-close-"));
-	const store = createRetirementStore({primaryFilename: join(directory, "journal.sqlite")});
-	const current = anchorMaterial(0), selector = {objectId: current.scope.objectId};
+	const store = createRetirementStore({ primaryFilename: join(directory, "journal.sqlite") });
+	const current = anchorMaterial(0),
+		selector = { objectId: current.scope.objectId };
 	let lease: NativeReadReservation | undefined;
 	try {
 		succeed(await store.installGenesis(current.install));
 		lease = await store.acquireNativeReadReservation(selector);
-		const read = store.readRetirementImage, captured = must(await read(selector));
+		const read = store.readRetirementImage,
+			captured = must(await read(selector));
 		const probe = read.captureCurrentProbe?.call(read, captured);
 		expect(probe).toBeDefined();
 		const pending = probe!.checkCurrent();
 		const closing = store.close();
-		expect(await pending).toEqual({ok: false, kind: "store-closed"});
+		expect(await pending).toEqual({ ok: false, kind: "store-closed" });
 		await closing;
-		expect(await read(selector)).toEqual({ok: false, kind: "store-closed"});
+		expect(await read(selector)).toEqual({ ok: false, kind: "store-closed" });
 	} finally {
-		await lease?.release(); await store.close();
-		await rm(directory, {recursive: true, force: true});
+		await lease?.release();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
 	}
 });
 
 test("journal held probes retain no released image union in one synchronous-native microtask job", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-held-probe-retention-"));
-	const filename = join(directory, "journal.sqlite"), current = anchorMaterial(0), selector = {objectId: current.scope.objectId};
-	const store = createRetirementStore({primaryFilename: filename});
+	const filename = join(directory, "journal.sqlite"),
+		current = anchorMaterial(0),
+		selector = { objectId: current.scope.objectId };
+	const store = createRetirementStore({ primaryFilename: filename });
 	try {
 		succeed(await store.installGenesis(current.install));
 		const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
@@ -342,12 +416,24 @@ test("journal held probes retain no released image union in one synchronous-nati
 			raw.function("journal_retirement_allows", (_objectId, _epoch, _anchorDigest) => 1);
 			// Mechanical native carrier fixture only, not authenticated parameters.
 			// Large enough to expose retained *released* frame unions deterministically.
-			raw.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE object_id=?").run(new Uint8Array(131_072), selector.objectId);
-		} finally { raw.close(); }
+			raw
+				.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE object_id=?")
+				.run(new Uint8Array(131_072), selector.objectId);
+		} finally {
+			raw.close();
+		}
 		await store.close();
 		const output = join(directory, "retention-child.mjs");
-		await build({bundle: true, platform: "node", format: "esm", target: "node22", outfile: output,
-			stdin: {resolveDir: import.meta.dirname, sourcefile: "journal-probe-retention-child.ts", contents: `
+		await build({
+			bundle: true,
+			platform: "node",
+			format: "esm",
+			target: "node22",
+			outfile: output,
+			stdin: {
+				resolveDir: import.meta.dirname,
+				sourcefile: "journal-probe-retention-child.ts",
+				contents: `
 				import { createNodeDurableLiveJournalStore } from "../src/live-journal.ts";
 				const store = createNodeDurableLiveJournalStore({primaryFilename: process.argv[2], initialization: "reopen"});
 				const selector = {objectId: process.argv[3]}, probes = [];
@@ -374,21 +460,28 @@ test("journal held probes retain no released image union in one synchronous-nati
 				}
 				console.log(JSON.stringify({before, after, retained: after - before, imageBytes, probes: probes.length}));
 				await store.close();
-			`}});
+			`,
+			},
+		});
 		// Count reachable backing stores, not dead buffers awaiting V8's concurrent
 		// sweeper. This diagnostic-only flag changes neither production GC nor the
 		// same-job/no-yield lifetime bound; the original leaking producer still fails.
-		const child = spawnSync(process.execPath, ["--expose-gc", "--no-concurrent-array-buffer-sweeping", output, filename, selector.objectId], {encoding: "utf8", timeout: 15_000});
+		const child = spawnSync(
+			process.execPath,
+			["--expose-gc", "--no-concurrent-array-buffer-sweeping", output, filename, selector.objectId],
+			{ encoding: "utf8", timeout: 15_000 }
+		);
 		expect(child.error).toBeUndefined();
 		expect(child.status, child.stderr).toBe(0);
-		const result = JSON.parse(child.stdout.trim()) as {retained: number; imageBytes: number; probes: number};
+		const result = JSON.parse(child.stdout.trim()) as { retained: number; imageBytes: number; probes: number };
 		console.info("native held probe released-image retention", result);
 		expect(result.probes).toBe(24);
 		// Fixture-scaled lifetime bound, not a new product memory/performance limit:
 		// retaining 24 ended images is forbidden; a last stack-local image is harmless.
 		expect(result.retained, child.stdout).toBeLessThan(result.imageBytes * 4);
 	} finally {
-		await store.close(); await rm(directory, {recursive: true, force: true});
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
 	}
 });
 
@@ -396,8 +489,16 @@ test("journal syntax owner releases its private encoded plan even when an ended 
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-syntax-release-"));
 	try {
 		const output = join(directory, "syntax-release-child.mjs");
-		await build({bundle: true, platform: "node", format: "esm", target: "node22", outfile: output,
-			stdin: {resolveDir: import.meta.dirname, sourcefile: "journal-syntax-release-child.ts", contents: `
+		await build({
+			bundle: true,
+			platform: "node",
+			format: "esm",
+			target: "node22",
+			outfile: output,
+			stdin: {
+				resolveDir: import.meta.dirname,
+				sourcefile: "journal-syntax-release-child.ts",
+				contents: `
 				import {createJournalRetirementControlCodec as makeSyntaxOwner, encodeJournalRetirementNativeCarriers as makeNativeBytes}
 					from "../../live-journal/src/retirement.ts";
 				const OriginalWeakRef = globalThis.WeakRef, references = [];
@@ -428,12 +529,16 @@ test("journal syntax owner releases its private encoded plan even when an ended 
 				if(references[0].deref()!==undefined)throw Error("ended view retained the private encoded plan");
 				if(view.control.drain.plan.prefixes[0].rows.length!==1)throw Error("public detached control lost");
 				console.log("released private syntax; public ended view remains readable");
-			`}});
-		const child = spawnSync(process.execPath, ["--expose-gc", output], {encoding: "utf8", timeout: 15_000});
+			`,
+			},
+		});
+		const child = spawnSync(process.execPath, ["--expose-gc", output], { encoding: "utf8", timeout: 15_000 });
 		expect(child.error).toBeUndefined();
 		expect(child.status, child.stderr).toBe(0);
 		expect(child.stdout).toContain("released private syntax");
-	} finally {await rm(directory, {recursive: true, force: true});}
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
 });
 
 test("journal source-bound append derives its post-image from its own delta; a foreign write, a reopen and a rollback capture in full", async () => {
@@ -588,60 +693,117 @@ test("journal source-bound append derives its post-image from its own delta; a f
 
 test("journal source-bound append refuses an oversized actual postwrite image before commit and can continue", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-postwrite-budget-"));
-	const filename = join(directory, "journal.sqlite"), old = anchorMaterial(0), current = anchorMaterial(1), selector = {objectId: current.scope.objectId};
-	const store = createRetirementStore({primaryFilename: filename});
+	const filename = join(directory, "journal.sqlite"),
+		old = anchorMaterial(0),
+		current = anchorMaterial(1),
+		selector = { objectId: current.scope.objectId };
+	const store = createRetirementStore({ primaryFilename: filename });
 	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
 	try {
-		succeed(await store.installGenesis(old.install)); succeed(await store.installEpochAnchor(current.install));
+		succeed(await store.installGenesis(old.install));
+		succeed(await store.installEpochAnchor(current.install));
 		raw.function("journal_retirement_allows", (_objectId, _epoch, _anchorDigest) => 1);
 		const original = raw.prepare("SELECT * FROM scopes WHERE epoch=0").get()!;
-		const {closed_membership_bytes: _absent, ...normalized} = original;
-		const empty = {...normalized, exact_parameters_carrier: new Uint8Array()};
-		const {closed_membership_bytes: _currentAbsent, ...currentNative} = raw.prepare("SELECT * FROM scopes WHERE epoch=1").get()!;
+		const { closed_membership_bytes: _absent, ...normalized } = original;
+		const empty = { ...normalized, exact_parameters_carrier: new Uint8Array() };
+		const { closed_membership_bytes: _currentAbsent, ...currentNative } = raw
+			.prepare("SELECT * FROM scopes WHERE epoch=1")
+			.get()!;
 		const limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes;
-		const emptyBytes = encodeCanonical({scopes: [empty, currentNative], rows: []}, {maxBytes: limit}).byteLength;
-		const candidate = {scope: current.scope, sourceKind: "local-issued" as const, author: "creator", authorSequence: 0, vertexDigest: "a".repeat(64)};
-		const nativeCandidate = {object_id: current.scope.objectId, epoch: current.scope.epoch, anchor_digest: current.scope.anchorDigest,
-			journal_sequence: 0, source_kind: "local-issued", vertex_digest: candidate.vertexDigest, received_preimage: null,
-			received_signature: null, local_author: candidate.author, local_author_sequence: candidate.authorSequence};
+		const emptyBytes = encodeCanonical({ scopes: [empty, currentNative], rows: [] }, { maxBytes: limit }).byteLength;
+		const candidate = {
+			scope: current.scope,
+			sourceKind: "local-issued" as const,
+			author: "creator",
+			authorSequence: 0,
+			vertexDigest: "a".repeat(64),
+		};
+		const nativeCandidate = {
+			object_id: current.scope.objectId,
+			epoch: current.scope.epoch,
+			anchor_digest: current.scope.anchorDigest,
+			journal_sequence: 0,
+			source_kind: "local-issued",
+			vertex_digest: candidate.vertexDigest,
+			received_preimage: null,
+			received_signature: null,
+			local_author: candidate.author,
+			local_author_sequence: candidate.authorSequence,
+		};
 		const candidateBytes = journalRetirementRowCharge(nativeCandidate);
 		// The new length needs a three-byte varuint rather than the empty one.
-		raw.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE epoch=0").run(new Uint8Array(limit - emptyBytes - 2 - candidateBytes + 1));
+		raw
+			.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE epoch=0")
+			.run(new Uint8Array(limit - emptyBytes - 2 - candidateBytes + 1));
 		const before = must(await store.readRetirementImage(selector));
 		expect(before.image.byteCharge).toBe(limit - candidateBytes + 1);
-		const nativeHeader = (decodeCanonical(before.canonicalRows[0]!, {maxBytes: limit}) as [unknown, unknown, Record<string, unknown>])[2];
-		const postHeaders = [nativeHeader, {...currentNative, next_journal_sequence: 1}];
-		expect(postHeaders.reduce((sum, row) => sum + journalRetirementRowCharge(row), candidateBytes)).toBeLessThanOrEqual(limit);
-		expect(encodeCanonical({scopes: postHeaders, rows: [nativeCandidate]}, {maxBytes: limit + 1024}).byteLength).toBe(limit + 1);
-		expect(await store.appendAccepted({...candidate, expectedNativeImage: {imageDigest: before.image.imageDigest, controlBytes: null}}))
-			.toEqual({ok: false, kind: "retirement-fenced"});
+		const nativeHeader = (
+			decodeCanonical(before.canonicalRows[0]!, { maxBytes: limit }) as [unknown, unknown, Record<string, unknown>]
+		)[2];
+		const postHeaders = [nativeHeader, { ...currentNative, next_journal_sequence: 1 }];
+		expect(postHeaders.reduce((sum, row) => sum + journalRetirementRowCharge(row), candidateBytes)).toBeLessThanOrEqual(
+			limit
+		);
+		expect(
+			encodeCanonical({ scopes: postHeaders, rows: [nativeCandidate] }, { maxBytes: limit + 1024 }).byteLength
+		).toBe(limit + 1);
+		expect(
+			await store.appendAccepted({
+				...candidate,
+				expectedNativeImage: { imageDigest: before.image.imageDigest, controlBytes: null },
+			})
+		).toEqual({ ok: false, kind: "retirement-fenced" });
 		expect(raw.prepare("SELECT count(*) AS n FROM accepted_entries").get()?.n).toBe(0);
 		expect(raw.prepare("SELECT next_journal_sequence FROM scopes").get()?.next_journal_sequence).toBe(0);
 		expect(must(await store.readRetirementImage(selector))).toEqual(before);
-		raw.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE epoch=0").run(original.exact_parameters_carrier as Uint8Array);
+		raw
+			.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE epoch=0")
+			.run(original.exact_parameters_carrier as Uint8Array);
 		const restored = must(await store.readRetirementImage(selector));
-		expect(await store.appendAccepted({...candidate, expectedNativeImage: {imageDigest: restored.image.imageDigest, controlBytes: null}}))
-			.toMatchObject({ok: true, idempotent: false});
-	} finally { raw.close(); await store.close(); await rm(directory, {recursive: true, force: true}); }
+		expect(
+			await store.appendAccepted({
+				...candidate,
+				expectedNativeImage: { imageDigest: restored.image.imageDigest, controlBytes: null },
+			})
+		).toMatchObject({ ok: true, idempotent: false });
+	} finally {
+		raw.close();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
+	}
 });
 
 test("journal source-bound append whose image fits but whose frames do not still commits exactly as a frameless capture", async () => {
 	// A frameless capture also keeps its rows' frames for the next point read. Frames have their own byte
 	// ceiling: a capture refused only there must be redone frameless, not refuse the append.
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-frame-ceiling-"));
-	const filename = join(directory, "journal.sqlite"), old = anchorMaterial(0), current = anchorMaterial(1), selector = {objectId: current.scope.objectId};
-	const store = createRetirementStore({primaryFilename: filename});
+	const filename = join(directory, "journal.sqlite"),
+		old = anchorMaterial(0),
+		current = anchorMaterial(1),
+		selector = { objectId: current.scope.objectId };
+	const store = createRetirementStore({ primaryFilename: filename });
 	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
 	const limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes;
 	const frameBytes = (rows: readonly Uint8Array[]): number => rows.reduce((sum, bytes) => sum + bytes.byteLength, 0);
-	const candidate = (sequence: number) => ({scope: current.scope, sourceKind: "local-issued" as const, author: "creator",
-		authorSequence: sequence, vertexDigest: sequence.toString(16).repeat(64).slice(0, 64)});
+	const candidate = (sequence: number) => ({
+		scope: current.scope,
+		sourceKind: "local-issued" as const,
+		author: "creator",
+		authorSequence: sequence,
+		vertexDigest: sequence.toString(16).repeat(64).slice(0, 64),
+	});
 	try {
-		succeed(await store.installGenesis(old.install)); succeed(await store.installEpochAnchor(current.install));
+		succeed(await store.installGenesis(old.install));
+		succeed(await store.installEpochAnchor(current.install));
 		raw.function("journal_retirement_allows", (_objectId, _epoch, _anchorDigest) => 1);
 		// One appended row's frame width (the next row's frame has the same width).
 		const empty = must(await store.readRetirementImage(selector));
-		succeed(await store.appendAccepted({...candidate(0), expectedNativeImage: {imageDigest: empty.image.imageDigest, controlBytes: null}}));
+		succeed(
+			await store.appendAccepted({
+				...candidate(0),
+				expectedNativeImage: { imageDigest: empty.image.imageDigest, controlBytes: null },
+			})
+		);
 		const one = must(await store.readRetirementImage(selector));
 		const rowFrame = frameBytes(one.canonicalRows) - frameBytes(empty.canonicalRows);
 		// Size the old scope's carrier so the frames after the next append are one byte over the ceiling:
@@ -649,37 +811,52 @@ test("journal source-bound append whose image fits but whose frames do not still
 		const half = Math.floor(limit / 2);
 		raw.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE epoch=0").run(new Uint8Array(half));
 		const sized = must(await store.readRetirementImage(selector));
-		raw.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE epoch=0")
+		raw
+			.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE epoch=0")
 			.run(new Uint8Array(half + limit + 1 - (frameBytes(sized.canonicalRows) + rowFrame)));
 		const before = must(await store.readRetirementImage(selector));
 		expect(frameBytes(before.canonicalRows) + rowFrame).toBe(limit + 1);
-		const appended = await store.appendAccepted({...candidate(1), expectedNativeImage: {imageDigest: before.image.imageDigest, controlBytes: null}});
-		expect(appended).toMatchObject({ok: true, idempotent: false});
+		const appended = await store.appendAccepted({
+			...candidate(1),
+			expectedNativeImage: { imageDigest: before.image.imageDigest, controlBytes: null },
+		});
+		expect(appended).toMatchObject({ ok: true, idempotent: false });
 		if (!appended.ok || appended.nativeImage === undefined) throw new Error("source-bound append refused");
 		expect(raw.prepare("SELECT count(*) AS n FROM accepted_entries").get()?.n).toBe(2);
 		// The image itself fits; only a framed point read is over its ceiling, as before.
-		expect(await store.readRetirementImage(selector)).toMatchObject({ok: false});
+		expect(await store.readRetirementImage(selector)).toMatchObject({ ok: false });
 		const rows = raw.prepare("SELECT * FROM accepted_entries ORDER BY journal_sequence").all();
 		expect(rows.map((row) => row.local_author_sequence)).toEqual([0, 1]);
 		// Shrinking the carrier makes the same rows readable with frames; the image then matches its own capture.
 		raw.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE epoch=0").run(new Uint8Array(half));
 		const after = must(await store.readRetirementImage(selector));
 		expect(after.image.rowCount).toBe(2);
-	} finally { raw.close(); await store.close(); await rm(directory, {recursive: true, force: true}); }
+	} finally {
+		raw.close();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
+	}
 });
 
 test("journal source-bound append compares complete postcommit historical rows and recovers exact continuation", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-postwrite-interference-"));
-	const filename = join(directory, "journal.sqlite"), old = anchorMaterial(0), current = anchorMaterial(1), selector = {objectId: current.scope.objectId};
-	let store = createRetirementStore({primaryFilename: filename});
+	const filename = join(directory, "journal.sqlite"),
+		old = anchorMaterial(0),
+		current = anchorMaterial(1),
+		selector = { objectId: current.scope.objectId };
+	let store = createRetirementStore({ primaryFilename: filename });
 	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
 	const originalExec = DatabaseSync.prototype.exec;
 	try {
-		succeed(await store.installGenesis(old.install)); succeed(await store.installEpochAnchor(current.install));
+		succeed(await store.installGenesis(old.install));
+		succeed(await store.installEpochAnchor(current.install));
 		raw.function("journal_retirement_allows", (_objectId, _epoch, _anchorDigest) => 1);
 		const before = must(await store.readRetirementImage(selector));
 		const digest = raw.prepare("SELECT parameters_digest FROM scopes WHERE epoch=0").get()!.parameters_digest;
-		let writer: DatabaseSync | undefined, committed = false, readonlyBegins = 0, changed = 0;
+		let writer: DatabaseSync | undefined,
+			committed = false,
+			readonlyBegins = 0,
+			changed = 0;
 		DatabaseSync.prototype.exec = function (sql: string): void {
 			Reflect.apply(originalExec, this, [sql]);
 			if (sql === "BEGIN IMMEDIATE") writer = this;
@@ -689,43 +866,95 @@ test("journal source-bound append compares complete postcommit historical rows a
 				raw.prepare("UPDATE scopes SET parameters_digest=? WHERE epoch=0").run("f".repeat(64));
 			}
 		};
-		const candidate = {scope: current.scope, sourceKind: "local-issued" as const, author: "creator", authorSequence: 0, vertexDigest: "a".repeat(64)};
+		const candidate = {
+			scope: current.scope,
+			sourceKind: "local-issued" as const,
+			author: "creator",
+			authorSequence: 0,
+			vertexDigest: "a".repeat(64),
+		};
 		let refused;
-		try { refused = await store.appendAccepted({...candidate, expectedNativeImage: {imageDigest: before.image.imageDigest, controlBytes: null}}); }
-		finally { DatabaseSync.prototype.exec = originalExec; }
+		try {
+			refused = await store.appendAccepted({
+				...candidate,
+				expectedNativeImage: { imageDigest: before.image.imageDigest, controlBytes: null },
+			});
+		} finally {
+			DatabaseSync.prototype.exec = originalExec;
+		}
 		expect(changed).toBe(1);
-		expect(refused).toEqual({ok: false, kind: "outcome-unknown"});
+		expect(refused).toEqual({ ok: false, kind: "outcome-unknown" });
 		expect(raw.prepare("SELECT count(*) AS n FROM accepted_entries").get()?.n).toBe(1);
 		raw.prepare("UPDATE scopes SET parameters_digest=? WHERE epoch=0").run(digest as string);
-		await store.close(); store = createRetirementStore({primaryFilename: filename, initialization: "reopen"});
+		await store.close();
+		store = createRetirementStore({ primaryFilename: filename, initialization: "reopen" });
 		const recovered = must(await store.readRetirementImage(selector));
-		expect(await store.appendAccepted({...candidate, expectedNativeImage: {imageDigest: recovered.image.imageDigest, controlBytes: null}}))
-			.toMatchObject({ok: true, idempotent: true});
+		expect(
+			await store.appendAccepted({
+				...candidate,
+				expectedNativeImage: { imageDigest: recovered.image.imageDigest, controlBytes: null },
+			})
+		).toMatchObject({ ok: true, idempotent: true });
 		const retry = must(await store.readRetirementImage(selector));
-		expect(await store.appendAccepted({...candidate, authorSequence: 1, vertexDigest: "b".repeat(64),
-			expectedNativeImage: {imageDigest: retry.image.imageDigest, controlBytes: null}})).toMatchObject({ok: true, idempotent: false});
-	} finally { DatabaseSync.prototype.exec = originalExec; raw.close(); await store.close(); await rm(directory, {recursive: true, force: true}); }
+		expect(
+			await store.appendAccepted({
+				...candidate,
+				authorSequence: 1,
+				vertexDigest: "b".repeat(64),
+				expectedNativeImage: { imageDigest: retry.image.imageDigest, controlBytes: null },
+			})
+		).toMatchObject({ ok: true, idempotent: false });
+	} finally {
+		DatabaseSync.prototype.exec = originalExec;
+		raw.close();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
+	}
 });
 
 test("journal source-bound postwrite admission validates malformed historical native values before effects commit", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-postwrite-malformed-"));
-	const filename = join(directory, "journal.sqlite"), old = anchorMaterial(0), current = anchorMaterial(1), selector = {objectId: current.scope.objectId};
-	const store = createRetirementStore({primaryFilename: filename});
+	const filename = join(directory, "journal.sqlite"),
+		old = anchorMaterial(0),
+		current = anchorMaterial(1),
+		selector = { objectId: current.scope.objectId };
+	const store = createRetirementStore({ primaryFilename: filename });
 	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
 	try {
-		succeed(await store.installGenesis(old.install)); succeed(await store.installEpochAnchor(current.install));
+		succeed(await store.installGenesis(old.install));
+		succeed(await store.installEpochAnchor(current.install));
 		raw.function("journal_retirement_allows", (_objectId, _epoch, _anchorDigest) => 1);
 		const before = must(await store.readRetirementImage(selector));
-		raw.exec("CREATE TRIGGER postwrite_malformed_test AFTER INSERT ON accepted_entries BEGIN UPDATE scopes SET next_journal_sequence=1e999 WHERE epoch=0; END");
-		const candidate = {scope: current.scope, sourceKind: "local-issued" as const, author: "creator", authorSequence: 0, vertexDigest: "a".repeat(64)};
-		expect(await store.appendAccepted({...candidate, expectedNativeImage: {imageDigest: before.image.imageDigest, controlBytes: null}}))
-			.toEqual({ok: false, kind: "substrate-failure"});
+		raw.exec(
+			"CREATE TRIGGER postwrite_malformed_test AFTER INSERT ON accepted_entries BEGIN UPDATE scopes SET next_journal_sequence=1e999 WHERE epoch=0; END"
+		);
+		const candidate = {
+			scope: current.scope,
+			sourceKind: "local-issued" as const,
+			author: "creator",
+			authorSequence: 0,
+			vertexDigest: "a".repeat(64),
+		};
+		expect(
+			await store.appendAccepted({
+				...candidate,
+				expectedNativeImage: { imageDigest: before.image.imageDigest, controlBytes: null },
+			})
+		).toEqual({ ok: false, kind: "substrate-failure" });
 		expect(raw.prepare("SELECT count(*) AS n FROM accepted_entries").get()?.n).toBe(0);
 		expect(must(await store.readRetirementImage(selector))).toEqual(before);
 		raw.exec("DROP TRIGGER postwrite_malformed_test");
-		expect(await store.appendAccepted({...candidate, expectedNativeImage: {imageDigest: before.image.imageDigest, controlBytes: null}}))
-			.toMatchObject({ok: true, idempotent: false});
-	} finally { raw.close(); await store.close(); await rm(directory, {recursive: true, force: true}); }
+		expect(
+			await store.appendAccepted({
+				...candidate,
+				expectedNativeImage: { imageDigest: before.image.imageDigest, controlBytes: null },
+			})
+		).toMatchObject({ ok: true, idempotent: false });
+	} finally {
+		raw.close();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
+	}
 });
 
 /** The value of a successful store result. */
@@ -751,166 +980,308 @@ function createRetirementStore(...args: Parameters<typeof createNodeDurableLiveJ
 
 test("closed membership extends exact legacy evidence with native currency, bounded image and reopen", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-membership-upgrade-"));
-	const primaryFilename = join(directory, "journal.sqlite"), current = anchorMaterial(0);
+	const primaryFilename = join(directory, "journal.sqlite"),
+		current = anchorMaterial(0);
 	let store = createRetirementStore({ primaryFilename });
 	const selector = { objectId: current.scope.objectId };
 	const image = async () => must(await store.readRetirementImage(selector));
-	const currency = (view: Awaited<ReturnType<typeof image>>) => ({imageDigest: view.image.imageDigest,
-		controlBytes: view.control === null ? null : encodeJournalRetirementControl(view.control)});
+	const currency = (view: Awaited<ReturnType<typeof image>>) => ({
+		imageDigest: view.image.imageDigest,
+		controlBytes: view.control === null ? null : encodeJournalRetirementControl(view.control),
+	});
 	// Mechanical native evidence only; the protocol owner authenticates it separately.
-	const original = encodeCanonical({kind: "creator-close-membership-1", marker: 1});
-	const fields = {kind: "creator-received-close-membership-1", exactCanonicalMembershipBytes: original,
-		exactCanonicalCutValueBytes: Uint8Array.of(1), exactCanonicalCommitQcBytes: Uint8Array.of(2),
-		exactCanonicalSuccessorTrustStateRecordBytes: Uint8Array.of(3)};
+	const original = encodeCanonical({ kind: "creator-close-membership-1", marker: 1 });
+	const fields = {
+		kind: "creator-received-close-membership-1",
+		exactCanonicalMembershipBytes: original,
+		exactCanonicalCutValueBytes: Uint8Array.of(1),
+		exactCanonicalCommitQcBytes: Uint8Array.of(2),
+		exactCanonicalSuccessorTrustStateRecordBytes: Uint8Array.of(3),
+	};
 	const extended = encodeCanonical(fields);
 	const record = (bytes: Uint8Array, expectedNativeImage: ReturnType<typeof currency>) =>
-		store.recordClosedMembership!({scope: current.scope, exactCanonicalMembershipBytes: bytes, expectedNativeImage});
-	try {
-		expect(await store.installGenesis(current.install)).toMatchObject({ok: true});
-		const empty = await image();
-		expect(await record(original, currency(empty))).toMatchObject({ok: true, value: {idempotent: false}});
-		const legacy = await image();
-		expect(await record(extended, currency(empty))).toEqual({ok: false, kind: "retirement-stale"});
-		expect(await record(encodeCanonical({...fields, exactCanonicalMembershipBytes:
-			encodeCanonical({kind: "creator-close-membership-1", marker: 2})}), currency(legacy)))
-			.toEqual({ok: false, kind: "evidence-conflict"});
-		const overhead = extended.byteLength - 1;
-		const overImage = encodeCanonical({...fields, exactCanonicalCommitQcBytes:
-			new Uint8Array(LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes - overhead - 16)},
-			{maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32});
-		expect(await record(overImage, currency(legacy))).toMatchObject({ok: false});
-		expect(await image()).toEqual(legacy);
-		expect(await record(extended, currency(legacy))).toMatchObject({ok: true, value: {idempotent: false}});
-		const upgraded = await image();
-		expect(upgraded.image.byteCharge).toBeGreaterThan(legacy.image.byteCharge);
-		await store.close(); store = createRetirementStore({primaryFilename, initialization: "reopen"});
-		expect(await image()).toEqual(upgraded);
-		expect(await record(extended, currency(upgraded))).toMatchObject({ok: true, value: {idempotent: true}});
-		expect(await record(original, currency(upgraded))).toEqual({ok: false, kind: "evidence-conflict"});
-		expect(await record(encodeCanonical({...fields, exactCanonicalCommitQcBytes: Uint8Array.of(9)}), currency(upgraded)))
-			.toEqual({ok: false, kind: "evidence-conflict"});
-	} finally { await store.close(); await rm(directory, {recursive: true, force: true}); }
-});
-
-// Native encoding conformance for the new received-candidate branch. Real
-// per-author signatures do not make these fixture anchors/ACL portable authority.
-// This is not the integrated128-Writer admission/drainability acceptance test.
-test.each([[64, 0], [128, 0], [128, 2]])("R10 received append capacity widths preserve full native bytes for %i authors with %i local continuations", async (writers, continuationCount) => {
-	const directory = await mkdtemp(join(tmpdir(), "ts-drp-received-capacity-widths-"));
-	const store = createRetirementStore({ primaryFilename: join(directory, "journal.sqlite") });
-	const current = anchorMaterial(0), successor = anchorMaterial(1);
-	const fields = decodeCanonical(Uint8Array.from(Buffer.from(archived.vertexHex, "hex"))) as Record<string, unknown>;
-	const issuer = "f".repeat(64);
-	const local = (authorSequence: number, scope = current.scope) => ({
-		scope, sourceKind: "local-issued" as const, author: issuer, authorSequence,
-		vertexDigest: Buffer.from(hashDomain("ts-drp/vertex/v3", encodeCanonical({ issuer, authorSequence, epoch: scope.epoch }))).toString("hex"),
-	});
-	const received = (ordinal: number) => {
-		const seed = new Uint8Array(32).fill(ordinal + 1);
-		const publicKey = ed25519.getPublicKey(seed);
-		const bytes = encodeCanonical({ ...fields, objectId: current.scope.objectId, epoch: current.scope.epoch,
-			anchor: current.scope.anchorDigest, author: Buffer.from(publicKey).toString("hex"), authorSequence: 0,
-			logicalTime: ordinal + 1, operation: { action: "receivedCapacityFixture", payload: "x".repeat(4096) } });
-		const digest = hashDomain("ts-drp/vertex/v3", bytes);
-		const signature = ed25519.sign(digest, seed);
-		expect(ed25519.verify(signature, digest, publicKey)).toBe(true);
-		return { scope: current.scope, sourceKind: "received" as const, vertexDigest: Buffer.from(digest).toString("hex"),
-			exactCanonicalPreimageBytes: bytes, detachedSignature: signature };
-	};
-	const browserFrames = (frames: readonly Uint8Array[]) => frames.map((bytes) => {
-		const [table, key, row] = decodeCanonical(bytes) as [string, unknown[], Record<string, unknown>];
-		const value = table === "scopes" ? {
-			objectId: row.object_id, epoch: row.epoch, anchorDigest: row.anchor_digest,
-			nextJournalSequence: row.next_journal_sequence, exactCanonicalAnchorPreimageBytes: row.exact_anchor_preimage,
-			detachedAnchorSignature: row.detached_anchor_signature, parametersDigest: row.parameters_digest,
-			exactCanonicalParametersCarrierBytes: row.exact_parameters_carrier,
-		} : row.source_kind === "received" ? {
-			objectId: row.object_id, epoch: row.epoch, anchorDigest: row.anchor_digest, journalSequence: row.journal_sequence,
-			sourceKind: "received", vertexDigest: row.vertex_digest,
-			exactCanonicalPreimageBytes: row.received_preimage, detachedSignature: row.received_signature,
-		} : {
-			objectId: row.object_id, epoch: row.epoch, anchorDigest: row.anchor_digest, journalSequence: row.journal_sequence,
-			sourceKind: "local-issued", vertexDigest: row.vertex_digest, localAuthor: row.local_author,
-			localAuthorSequence: row.local_author_sequence,
-		};
-		return encodeCanonical([table === "scopes" ? table : "acceptedEntries", key, value]);
-	});
-	const check = (width: JournalFutureNativeWidths | undefined, frames: readonly Uint8Array[]) => {
-		const decoded = frames.map(bytes => decodeCanonical(bytes) as [string, unknown, unknown]);
-		expect(width).toEqual({
-			scopeCount: decoded.filter(frame => frame[0] === "scopes").length,
-			rowCount: decoded.filter(frame => frame[0] !== "scopes").length,
-			canonicalRowBytes: frames.map(bytes => bytes.byteLength),
-			canonicalRowsBytes: encodeCanonical(frames).byteLength,
-			nativeImageBytes: encodeCanonical({ scopes: decoded.filter(frame => frame[0] === "scopes").map(frame => frame[2]),
-				rows: decoded.filter(frame => frame[0] !== "scopes").map(frame => frame[2]) }).byteLength,
-		});
-	};
+		store.recordClosedMembership!({ scope: current.scope, exactCanonicalMembershipBytes: bytes, expectedNativeImage });
 	try {
 		expect(await store.installGenesis(current.install)).toMatchObject({ ok: true });
-		expect(await store.appendAccepted(local(0))).toMatchObject({ ok: true, idempotent: false });
-		for (let ordinal = 0; ordinal < writers - 1; ordinal++)
-			expect(await store.appendAccepted(received(ordinal))).toMatchObject({ ok: true, idempotent: false });
-		const before = must(await store.readRetirementImage({ objectId: current.scope.objectId }));
-		const candidate = received(writers - 1);
-		const unsigned = { objectId: successor.install.objectId,
-			exactCanonicalAnchorPreimageBytes: successor.install.exactCanonicalAnchorPreimageBytes,
-			exactCanonicalParametersCarrierBytes: successor.install.exactCanonicalParametersCarrierBytes };
-		const continuations = Array.from({ length: continuationCount }, (_, index) => local(index + 1));
-		const fence = { author: issuer, authorSequence: continuationCount + 1 };
-		const options = { localIssuerBasis: { objectId: current.scope.objectId, author: issuer, nextAuthorSequence: 1 } };
-		const predicted = journalFutureAppendPostimageWidths(before.canonicalRows, candidate, unsigned, fence, continuations, options);
-		const browser = journalFutureAppendPostimageWidths(browserFrames(before.canonicalRows), candidate, unsigned, fence, continuations, options);
-		expect(must(await store.readRetirementImage({ objectId: current.scope.objectId }))).toEqual(before);
-		expect(() => journalFutureAppendPostimageWidths(before.canonicalRows,
-			{ ...candidate, vertexDigest: "0".repeat(64) }, unsigned, fence, continuations, options)).toThrow();
-		expect(must(await store.readRetirementImage({ objectId: current.scope.objectId }))).toEqual(before);
-		expect(await store.appendAccepted(candidate)).toMatchObject({ ok: true, idempotent: false });
-		for (const continuation of continuations)
-			expect(await store.appendAccepted(continuation)).toMatchObject({ ok: true, idempotent: false });
-		const appended = must(await store.readRetirementImage({ objectId: current.scope.objectId }));
-		check(predicted.afterLocal, appended.canonicalRows);
-		check(browser.afterLocal, browserFrames(appended.canonicalRows));
-		expect(() => journalFutureAppendPostimageWidths(appended.canonicalRows, candidate, unsigned, fence, continuations, options)).toThrow();
-		expect(await store.installEpochAnchor(successor.install)).toMatchObject({ ok: true, idempotent: false });
-		const installed = must(await store.readRetirementImage({ objectId: current.scope.objectId }));
-		check(predicted.afterSuccessor, installed.canonicalRows);
-		check(browser.afterSuccessor, browserFrames(installed.canonicalRows));
-		expect(await store.appendAccepted(local(fence.authorSequence, successor.scope))).toMatchObject({ ok: true, idempotent: false });
-		const final = must(await store.readRetirementImage({ objectId: current.scope.objectId }));
-		check(predicted.afterSuccessorLocal, final.canonicalRows);
-		check(browser.afterSuccessorLocal, browserFrames(final.canonicalRows));
-		// fix/maintenance-image-capacity (j22, bx_6ytwadfw): readiness reserves exactly the horizon the successor's
-		// mandatory fence quote checks. That quote is this same function from the post-install journal (preclose:
-		// no membership), so the ordinary quote's fenceHorizon equals its after-successor phases, on both shapes.
-		const next = anchorMaterial(2);
-		const nextUnsigned = { objectId: next.install.objectId,
-			exactCanonicalAnchorPreimageBytes: next.install.exactCanonicalAnchorPreimageBytes,
-			exactCanonicalParametersCarrierBytes: next.install.exactCanonicalParametersCarrierBytes };
-		const fenceAppend = local(fence.authorSequence, successor.scope), nextFence = { author: issuer, authorSequence: fence.authorSequence + 1 };
-		for (const [frames, shape] of [[(rows: readonly Uint8Array[]) => rows, "sqlite"], [browserFrames, "browser"]] as const) {
-			const horizon = journalFutureAppendPostimageWidths(frames(before.canonicalRows), candidate, unsigned, fence, continuations,
-				{ ...options, fenceHorizon: true }).fenceHorizon;
-			const fenceQuote = journalFutureAppendPostimageWidths(frames(installed.canonicalRows), fenceAppend, nextUnsigned, nextFence);
-			expect(horizon, shape).toEqual({ afterSuccessor: fenceQuote.afterSuccessor, afterSuccessorLocal: fenceQuote.afterSuccessorLocal });
-		}
-		expect(() => journalFutureAppendPostimageWidths(before.canonicalRows, candidate, unsigned, fence, continuations,
-			{ ...options, fenceHorizon: 1 as unknown as boolean })).toThrow("malformed-input");
-		expect(journalFutureAppendPostimageWidths(before.canonicalRows, candidate, unsigned, fence, continuations,
-			{ ...options, fenceHorizon: false }).fenceHorizon).toBeUndefined();
-		const nativeRows = final.canonicalRows.map(bytes => decodeCanonical(bytes) as [string, unknown, Record<string, unknown>]);
-		expect(nativeRows.filter(([table, , row]) => table !== "scopes" && row.source_kind === "received")).toHaveLength(writers);
-		expect(nativeRows.filter(([table, , row]) => table !== "scopes" && row.source_kind === "local-issued")).toHaveLength(2 + continuationCount);
-		writeSync(1, `R10_RECEIVED_CAPACITY_WIDTHS ${JSON.stringify({ writers, continuationCount, payloadBytes: 4096,
-			beforeNativeBytes: before.image.byteCharge, afterNativeBytes: appended.image.byteCharge,
-			candidatePreimageBytes: candidate.exactCanonicalPreimageBytes.byteLength,
-			candidateSignatureBytes: candidate.detachedSignature.byteLength, finalNativeBytes: final.image.byteCharge,
-			componentConformanceOnly: true, browserShapeOnly: true })}\n`);
+		const empty = await image();
+		expect(await record(original, currency(empty))).toMatchObject({ ok: true, value: { idempotent: false } });
+		const legacy = await image();
+		expect(await record(extended, currency(empty))).toEqual({ ok: false, kind: "retirement-stale" });
+		expect(
+			await record(
+				encodeCanonical({
+					...fields,
+					exactCanonicalMembershipBytes: encodeCanonical({ kind: "creator-close-membership-1", marker: 2 }),
+				}),
+				currency(legacy)
+			)
+		).toEqual({ ok: false, kind: "evidence-conflict" });
+		const overhead = extended.byteLength - 1;
+		const overImage = encodeCanonical(
+			{
+				...fields,
+				exactCanonicalCommitQcBytes: new Uint8Array(LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes - overhead - 16),
+			},
+			{ maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32 }
+		);
+		expect(await record(overImage, currency(legacy))).toMatchObject({ ok: false });
+		expect(await image()).toEqual(legacy);
+		expect(await record(extended, currency(legacy))).toMatchObject({ ok: true, value: { idempotent: false } });
+		const upgraded = await image();
+		expect(upgraded.image.byteCharge).toBeGreaterThan(legacy.image.byteCharge);
+		await store.close();
+		store = createRetirementStore({ primaryFilename, initialization: "reopen" });
+		expect(await image()).toEqual(upgraded);
+		expect(await record(extended, currency(upgraded))).toMatchObject({ ok: true, value: { idempotent: true } });
+		expect(await record(original, currency(upgraded))).toEqual({ ok: false, kind: "evidence-conflict" });
+		expect(
+			await record(encodeCanonical({ ...fields, exactCanonicalCommitQcBytes: Uint8Array.of(9) }), currency(upgraded))
+		).toEqual({ ok: false, kind: "evidence-conflict" });
 	} finally {
 		await store.close();
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+// Native encoding conformance for the new received-candidate branch. Real
+// per-author signatures do not make these fixture anchors/ACL portable authority.
+// This is not the integrated128-Writer admission/drainability acceptance test.
+test.each([
+	[64, 0],
+	[128, 0],
+	[128, 2],
+])(
+	"R10 received append capacity widths preserve full native bytes for %i authors with %i local continuations",
+	async (writers, continuationCount) => {
+		const directory = await mkdtemp(join(tmpdir(), "ts-drp-received-capacity-widths-"));
+		const store = createRetirementStore({ primaryFilename: join(directory, "journal.sqlite") });
+		const current = anchorMaterial(0),
+			successor = anchorMaterial(1);
+		const fields = decodeCanonical(Uint8Array.from(Buffer.from(archived.vertexHex, "hex"))) as Record<string, unknown>;
+		const issuer = "f".repeat(64);
+		const local = (authorSequence: number, scope = current.scope) => ({
+			scope,
+			sourceKind: "local-issued" as const,
+			author: issuer,
+			authorSequence,
+			vertexDigest: Buffer.from(
+				hashDomain("ts-drp/vertex/v3", encodeCanonical({ issuer, authorSequence, epoch: scope.epoch }))
+			).toString("hex"),
+		});
+		const received = (ordinal: number) => {
+			const seed = new Uint8Array(32).fill(ordinal + 1);
+			const publicKey = ed25519.getPublicKey(seed);
+			const bytes = encodeCanonical({
+				...fields,
+				objectId: current.scope.objectId,
+				epoch: current.scope.epoch,
+				anchor: current.scope.anchorDigest,
+				author: Buffer.from(publicKey).toString("hex"),
+				authorSequence: 0,
+				logicalTime: ordinal + 1,
+				operation: { action: "receivedCapacityFixture", payload: "x".repeat(4096) },
+			});
+			const digest = hashDomain("ts-drp/vertex/v3", bytes);
+			const signature = ed25519.sign(digest, seed);
+			expect(ed25519.verify(signature, digest, publicKey)).toBe(true);
+			return {
+				scope: current.scope,
+				sourceKind: "received" as const,
+				vertexDigest: Buffer.from(digest).toString("hex"),
+				exactCanonicalPreimageBytes: bytes,
+				detachedSignature: signature,
+			};
+		};
+		const browserFrames = (frames: readonly Uint8Array[]) =>
+			frames.map((bytes) => {
+				const [table, key, row] = decodeCanonical(bytes) as [string, unknown[], Record<string, unknown>];
+				const value =
+					table === "scopes"
+						? {
+								objectId: row.object_id,
+								epoch: row.epoch,
+								anchorDigest: row.anchor_digest,
+								nextJournalSequence: row.next_journal_sequence,
+								exactCanonicalAnchorPreimageBytes: row.exact_anchor_preimage,
+								detachedAnchorSignature: row.detached_anchor_signature,
+								parametersDigest: row.parameters_digest,
+								exactCanonicalParametersCarrierBytes: row.exact_parameters_carrier,
+							}
+						: row.source_kind === "received"
+							? {
+									objectId: row.object_id,
+									epoch: row.epoch,
+									anchorDigest: row.anchor_digest,
+									journalSequence: row.journal_sequence,
+									sourceKind: "received",
+									vertexDigest: row.vertex_digest,
+									exactCanonicalPreimageBytes: row.received_preimage,
+									detachedSignature: row.received_signature,
+								}
+							: {
+									objectId: row.object_id,
+									epoch: row.epoch,
+									anchorDigest: row.anchor_digest,
+									journalSequence: row.journal_sequence,
+									sourceKind: "local-issued",
+									vertexDigest: row.vertex_digest,
+									localAuthor: row.local_author,
+									localAuthorSequence: row.local_author_sequence,
+								};
+				return encodeCanonical([table === "scopes" ? table : "acceptedEntries", key, value]);
+			});
+		const check = (width: JournalFutureNativeWidths | undefined, frames: readonly Uint8Array[]) => {
+			const decoded = frames.map((bytes) => decodeCanonical(bytes) as [string, unknown, unknown]);
+			expect(width).toEqual({
+				scopeCount: decoded.filter((frame) => frame[0] === "scopes").length,
+				rowCount: decoded.filter((frame) => frame[0] !== "scopes").length,
+				canonicalRowBytes: frames.map((bytes) => bytes.byteLength),
+				canonicalRowsBytes: encodeCanonical(frames).byteLength,
+				nativeImageBytes: encodeCanonical({
+					scopes: decoded.filter((frame) => frame[0] === "scopes").map((frame) => frame[2]),
+					rows: decoded.filter((frame) => frame[0] !== "scopes").map((frame) => frame[2]),
+				}).byteLength,
+			});
+		};
+		try {
+			expect(await store.installGenesis(current.install)).toMatchObject({ ok: true });
+			expect(await store.appendAccepted(local(0))).toMatchObject({ ok: true, idempotent: false });
+			for (let ordinal = 0; ordinal < writers - 1; ordinal++)
+				expect(await store.appendAccepted(received(ordinal))).toMatchObject({ ok: true, idempotent: false });
+			const before = must(await store.readRetirementImage({ objectId: current.scope.objectId }));
+			const candidate = received(writers - 1);
+			const unsigned = {
+				objectId: successor.install.objectId,
+				exactCanonicalAnchorPreimageBytes: successor.install.exactCanonicalAnchorPreimageBytes,
+				exactCanonicalParametersCarrierBytes: successor.install.exactCanonicalParametersCarrierBytes,
+			};
+			const continuations = Array.from({ length: continuationCount }, (_, index) => local(index + 1));
+			const fence = { author: issuer, authorSequence: continuationCount + 1 };
+			const options = { localIssuerBasis: { objectId: current.scope.objectId, author: issuer, nextAuthorSequence: 1 } };
+			const predicted = journalFutureAppendPostimageWidths(
+				before.canonicalRows,
+				candidate,
+				unsigned,
+				fence,
+				continuations,
+				options
+			);
+			const browser = journalFutureAppendPostimageWidths(
+				browserFrames(before.canonicalRows),
+				candidate,
+				unsigned,
+				fence,
+				continuations,
+				options
+			);
+			expect(must(await store.readRetirementImage({ objectId: current.scope.objectId }))).toEqual(before);
+			expect(() =>
+				journalFutureAppendPostimageWidths(
+					before.canonicalRows,
+					{ ...candidate, vertexDigest: "0".repeat(64) },
+					unsigned,
+					fence,
+					continuations,
+					options
+				)
+			).toThrow();
+			expect(must(await store.readRetirementImage({ objectId: current.scope.objectId }))).toEqual(before);
+			expect(await store.appendAccepted(candidate)).toMatchObject({ ok: true, idempotent: false });
+			for (const continuation of continuations)
+				expect(await store.appendAccepted(continuation)).toMatchObject({ ok: true, idempotent: false });
+			const appended = must(await store.readRetirementImage({ objectId: current.scope.objectId }));
+			check(predicted.afterLocal, appended.canonicalRows);
+			check(browser.afterLocal, browserFrames(appended.canonicalRows));
+			expect(() =>
+				journalFutureAppendPostimageWidths(appended.canonicalRows, candidate, unsigned, fence, continuations, options)
+			).toThrow();
+			expect(await store.installEpochAnchor(successor.install)).toMatchObject({ ok: true, idempotent: false });
+			const installed = must(await store.readRetirementImage({ objectId: current.scope.objectId }));
+			check(predicted.afterSuccessor, installed.canonicalRows);
+			check(browser.afterSuccessor, browserFrames(installed.canonicalRows));
+			expect(await store.appendAccepted(local(fence.authorSequence, successor.scope))).toMatchObject({
+				ok: true,
+				idempotent: false,
+			});
+			const final = must(await store.readRetirementImage({ objectId: current.scope.objectId }));
+			check(predicted.afterSuccessorLocal, final.canonicalRows);
+			check(browser.afterSuccessorLocal, browserFrames(final.canonicalRows));
+			// fix/maintenance-image-capacity (j22, bx_6ytwadfw): readiness reserves exactly the horizon the successor's
+			// mandatory fence quote checks. That quote is this same function from the post-install journal (preclose:
+			// no membership), so the ordinary quote's fenceHorizon equals its after-successor phases, on both shapes.
+			const next = anchorMaterial(2);
+			const nextUnsigned = {
+				objectId: next.install.objectId,
+				exactCanonicalAnchorPreimageBytes: next.install.exactCanonicalAnchorPreimageBytes,
+				exactCanonicalParametersCarrierBytes: next.install.exactCanonicalParametersCarrierBytes,
+			};
+			const fenceAppend = local(fence.authorSequence, successor.scope),
+				nextFence = { author: issuer, authorSequence: fence.authorSequence + 1 };
+			for (const [frames, shape] of [
+				[(rows: readonly Uint8Array[]) => rows, "sqlite"],
+				[browserFrames, "browser"],
+			] as const) {
+				const horizon = journalFutureAppendPostimageWidths(
+					frames(before.canonicalRows),
+					candidate,
+					unsigned,
+					fence,
+					continuations,
+					{ ...options, fenceHorizon: true }
+				).fenceHorizon;
+				const fenceQuote = journalFutureAppendPostimageWidths(
+					frames(installed.canonicalRows),
+					fenceAppend,
+					nextUnsigned,
+					nextFence
+				);
+				expect(horizon, shape).toEqual({
+					afterSuccessor: fenceQuote.afterSuccessor,
+					afterSuccessorLocal: fenceQuote.afterSuccessorLocal,
+				});
+			}
+			expect(() =>
+				journalFutureAppendPostimageWidths(before.canonicalRows, candidate, unsigned, fence, continuations, {
+					...options,
+					fenceHorizon: 1 as unknown as boolean,
+				})
+			).toThrow("malformed-input");
+			expect(
+				journalFutureAppendPostimageWidths(before.canonicalRows, candidate, unsigned, fence, continuations, {
+					...options,
+					fenceHorizon: false,
+				}).fenceHorizon
+			).toBeUndefined();
+			const nativeRows = final.canonicalRows.map(
+				(bytes) => decodeCanonical(bytes) as [string, unknown, Record<string, unknown>]
+			);
+			expect(nativeRows.filter(([table, , row]) => table !== "scopes" && row.source_kind === "received")).toHaveLength(
+				writers
+			);
+			expect(
+				nativeRows.filter(([table, , row]) => table !== "scopes" && row.source_kind === "local-issued")
+			).toHaveLength(2 + continuationCount);
+			writeSync(
+				1,
+				`R10_RECEIVED_CAPACITY_WIDTHS ${JSON.stringify({
+					writers,
+					continuationCount,
+					payloadBytes: 4096,
+					beforeNativeBytes: before.image.byteCharge,
+					afterNativeBytes: appended.image.byteCharge,
+					candidatePreimageBytes: candidate.exactCanonicalPreimageBytes.byteLength,
+					candidateSignatureBytes: candidate.detachedSignature.byteLength,
+					finalNativeBytes: final.image.byteCharge,
+					componentConformanceOnly: true,
+					browserShapeOnly: true,
+				})}\n`
+			);
+		} finally {
+			await store.close();
+			await rm(directory, { recursive: true, force: true });
+		}
+	}
+);
 
 test("R9 complete current journal continuation widths match native append then successor fence", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-continuation-widths-"));
@@ -1407,9 +1778,9 @@ test("R8 journal future local and successor widths match native codecs across va
 				expect(installed.image.byteCharge).toBe(predicted.afterSuccessor.nativeImageBytes);
 				expect(predicted.afterLocal.canonicalRowBytes).toHaveLength(128);
 				expect(predicted.afterSuccessor.canonicalRowBytes).toHaveLength(129);
-				expect(() => journalFutureAppendPostimageWidths(after.canonicalRows, local(ordinal), unsignedSuccessor)).toThrow(
-					"malformed-input"
-				);
+				expect(() =>
+					journalFutureAppendPostimageWidths(after.canonicalRows, local(ordinal), unsignedSuccessor)
+				).toThrow("malformed-input");
 				expect(() =>
 					journalFutureAppendPostimageWidths(before.canonicalRows, local(ordinal), {
 						...unsignedSuccessor,
@@ -1443,7 +1814,7 @@ test("journal noncreating retirement image preserves exact source through contro
 		const expected = scopes.map((row) => {
 			// The native v3 schema represents absent membership as SQL NULL; the
 			// established canonical frame omits that absent optional field.
-			const {closed_membership_bytes, ...frame} = row;
+			const { closed_membership_bytes, ...frame } = row;
 			expect(closed_membership_bytes).toBeNull();
 			return encodeCanonical(["scopes", [row.object_id, row.epoch, row.anchor_digest], frame]);
 		});
@@ -1861,23 +2232,30 @@ test.each(["local", "received", "mixed"] as const)(
 			// but still reads both actual native carriers on every call. Warm syntax
 			// must neither mask a changed/corrupt plan nor grant access to old rows.
 			for (let i = 0; i < 3; i++) {
-				const replay = await store.readiness({scope: current.scope});
+				const replay = await store.readiness({ scope: current.scope });
 				if (!replay.ok || !replay.ready) throw Error("protected replay unavailable during drain");
-				expect(await store.readPage({scope: current.scope, snapshot: replay.snapshot, afterSequence: null, limit: 16}))
-					.toMatchObject({ok: true, rows: [expect.objectContaining({journalSequence: 0})], nextSequence: null});
-				expect(await store.readiness({scope: old.scope})).toEqual({ok: false, kind: "stale-snapshot"});
+				expect(
+					await store.readPage({ scope: current.scope, snapshot: replay.snapshot, afterSequence: null, limit: 16 })
+				).toMatchObject({ ok: true, rows: [expect.objectContaining({ journalSequence: 0 })], nextSequence: null });
+				expect(await store.readiness({ scope: old.scope })).toEqual({ ok: false, kind: "stale-snapshot" });
 			}
-			for (const badPlan of [null, Uint8Array.of(0), encodeCanonical({...plan, sourceImage: {...plan.sourceImage, byteCharge: 0}})]) {
+			for (const badPlan of [
+				null,
+				Uint8Array.of(0),
+				encodeCanonical({ ...plan, sourceImage: { ...plan.sourceImage, byteCharge: 0 } }),
+			]) {
 				raw.prepare("UPDATE retirement_controls SET plan_record=?").run(badPlan);
-				expect((await store.readiness({scope: current.scope})).ok).toBe(false);
+				expect((await store.readiness({ scope: current.scope })).ok).toBe(false);
 				raw.prepare("UPDATE retirement_controls SET plan_record=?").run(native.plan_record as Uint8Array);
-				expect(await store.readiness({scope: current.scope})).toMatchObject({ok: true, ready: true, rowCount: 1});
+				expect(await store.readiness({ scope: current.scope })).toMatchObject({ ok: true, ready: true, rowCount: 1 });
 			}
 			// The one-use syntax owner prepares exact postimage carriers once. They
 			// must still describe its isolated private plan after every public byte
 			// leaf is changed; this mechanical check does not authorize SQL deletion.
 			let postimages = 0;
-			const syntax = createJournalRetirementControlRead(initial.control!, initial.image,
+			const syntax = createJournalRetirementControlRead(
+				initial.control!,
+				initial.image,
 				async (next, deletions, carriers) => {
 					postimages++;
 					const expected = encodeJournalRetirementNativeCarriers(next);
@@ -1885,14 +2263,17 @@ test.each(["local", "received", "mixed"] as const)(
 					expect(carriers.planBytes).toEqual(native.plan_record);
 					expect(decodeJournalRetirementNativeCarriers(carriers.controlBytes, carriers.planBytes)).toEqual(next);
 					expect(deletions).toHaveLength(16);
-					expect(next.drain).toMatchObject({cursor: 16, batches: 1});
-					return {ok: true, value: next};
-				}, initial.canonicalRows, initial.drainSource);
-			syntax.exactCanonicalControlCarriers.forEach(bytes => bytes.fill(0));
+					expect(next.drain).toMatchObject({ cursor: 16, batches: 1 });
+					return { ok: true, value: next };
+				},
+				initial.canonicalRows,
+				initial.drainSource
+			);
+			syntax.exactCanonicalControlCarriers.forEach((bytes) => bytes.fill(0));
 			for (const prefix of syntax.control.drain!.plan.prefixes)
 				for (const row of prefix.rows) row.exactCanonicalNativeFrameBytes?.fill(0);
 			must(await syntax.drainBatch());
-			expect(await syntax.drainBatch()).toEqual({ok: false, kind: "retirement-released"});
+			expect(await syntax.drainBatch()).toEqual({ ok: false, kind: "retirement-released" });
 			await syntax.release();
 			expect(postimages).toBe(1);
 			expect(must(await store.readRetirementImage(selector))).toEqual(initial);
@@ -1900,37 +2281,52 @@ test.each(["local", "received", "mixed"] as const)(
 			// Exposed observations, carriers and adapter callback leaves cannot poison it.
 			const codec = createJournalRetirementControlCodec();
 			const parsed = codec.decode(native.record, native.plan_record);
-			expect(codec.readFence(native.record, native.plan_record, current.scope)).toEqual({objectId: selector.objectId, allowed: true});
-			expect(codec.readFence(native.record, native.plan_record, old.scope)).toEqual({objectId: selector.objectId, allowed: false});
-			expect(codec.readFence(native.record, native.plan_record, {...current.scope, objectId: "foreign"}))
-				.toEqual({objectId: selector.objectId, allowed: false});
+			expect(codec.readFence(native.record, native.plan_record, current.scope)).toEqual({
+				objectId: selector.objectId,
+				allowed: true,
+			});
+			expect(codec.readFence(native.record, native.plan_record, old.scope)).toEqual({
+				objectId: selector.objectId,
+				allowed: false,
+			});
+			expect(codec.readFence(native.record, native.plan_record, { ...current.scope, objectId: "foreign" })).toEqual({
+				objectId: selector.objectId,
+				allowed: false,
+			});
 			expect(codec.encode(parsed)).toEqual(initialCarriers);
 			for (const prefix of parsed.drain!.plan.prefixes)
 				for (const row of prefix.rows) row.exactCanonicalNativeFrameBytes?.fill(0);
 			if (variant !== "local") expect(() => codec.encode(parsed)).toThrow();
 			const fresh = codec.decode(native.record, native.plan_record);
 			expect(fresh).toEqual(initial.control);
-			const carrier = codec.encode(fresh); carrier.planBytes!.fill(0);
+			const carrier = codec.encode(fresh);
+			carrier.planBytes!.fill(0);
 			expect(codec.decode(native.record, native.plan_record)).toEqual(initial.control);
 			const input = codec.decode(native.record, native.plan_record);
-			const isolated = codec.createRead(input, initial.image, async (next, deletions, carriers) => {
-				for (const prefix of next.drain!.plan.prefixes)
-					for (const row of prefix.rows) row.exactCanonicalNativeFrameBytes?.fill(0);
-				for (const selected of deletions ?? [])
-					if ("row" in selected) selected.row.exactCanonicalNativeFrameBytes?.fill(0);
-				carriers.planBytes!.fill(0);
-				return {ok: false, kind: "substrate-failure"};
-			}, initial.canonicalRows, initial.drainSource);
-			expect(await isolated.drainBatch()).toEqual({ok: false, kind: "substrate-failure"});
+			const isolated = codec.createRead(
+				input,
+				initial.image,
+				async (next, deletions, carriers) => {
+					for (const prefix of next.drain!.plan.prefixes)
+						for (const row of prefix.rows) row.exactCanonicalNativeFrameBytes?.fill(0);
+					for (const selected of deletions ?? [])
+						if ("row" in selected) selected.row.exactCanonicalNativeFrameBytes?.fill(0);
+					carriers.planBytes!.fill(0);
+					return { ok: false, kind: "substrate-failure" };
+				},
+				initial.canonicalRows,
+				initial.drainSource
+			);
+			expect(await isolated.drainBatch()).toEqual({ ok: false, kind: "substrate-failure" });
 			await isolated.release();
 			expect(codec.decode(native.record, native.plan_record)).toEqual(initial.control);
 			const compact = decodeCanonical(native.record as Uint8Array) as Record<string, unknown>;
 			const compactProgress = compact.drain as Record<string, unknown>;
 			for (const altered of [
-				{...compact, objectId: `${old.scope.objectId}-foreign`},
-				{...compact, incarnation: "0".repeat(64)},
-				{...compact, revision: 0},
-				{...compact, drain: {...compactProgress, cursor: 1}},
+				{ ...compact, objectId: `${old.scope.objectId}-foreign` },
+				{ ...compact, incarnation: "0".repeat(64) },
+				{ ...compact, revision: 0 },
+				{ ...compact, drain: { ...compactProgress, cursor: 1 } },
 			]) {
 				expect(() => codec.decode(encodeCanonical(altered), native.plan_record)).toThrow();
 				expect(codec.decode(native.record, native.plan_record)).toEqual(initial.control);
@@ -1939,8 +2335,14 @@ test.each(["local", "received", "mixed"] as const)(
 			expect(() => codec.readFence(native.record, native.plan_record, current.scope)).toThrow("retirement-released");
 			expect(() => codec.decode(native.record, native.plan_record)).toThrow("retirement-released");
 			expect(() => codec.encode(fresh)).toThrow("retirement-released");
-			expect(() => codec.createRead(fresh, initial.image, async () => ({ok: false, kind: "substrate-failure"}),
-				initial.canonicalRows)).toThrow("retirement-released");
+			expect(() =>
+				codec.createRead(
+					fresh,
+					initial.image,
+					async () => ({ ok: false, kind: "substrate-failure" }),
+					initial.canonicalRows
+				)
+			).toThrow("retirement-released");
 			const progress = decodeCanonical(native.record as Uint8Array) as Record<string, unknown>;
 			const descriptor = progress.drain as Record<string, unknown>;
 			expect(progress).toEqual(
@@ -1966,18 +2368,32 @@ test.each(["local", "received", "mixed"] as const)(
 			// carriers; poisoning either cannot remove a row or acknowledge progress.
 			for (const [controlBytes, planBytes] of [
 				[native.record, null],
-				[encodeCanonical({...progress, incarnation: "0".repeat(64)}), native.plan_record],
+				[encodeCanonical({ ...progress, incarnation: "0".repeat(64) }), native.plan_record],
 				// Syntactically valid advanced progress cannot invent already-deleted
 				// rows: the original fresh native reconstruction must still refuse.
-				[encodeCanonical({...progress, revision: initial.control!.revision + 1,
-					drain: {...descriptor, cursor: 16, batches: 1}}), native.plan_record],
-				[...(() => {
-					const altered = encodeJournalRetirementNativeCarriers({...initial.control!, drain: {
-						...initial.control!.drain!, plan: {...initial.control!.drain!.plan,
-							sourceImage: {...initial.image, imageDigest: "0".repeat(64)}},
-					}});
-					return [altered.controlBytes, altered.planBytes!] as const;
-				})()],
+				[
+					encodeCanonical({
+						...progress,
+						revision: initial.control!.revision + 1,
+						drain: { ...descriptor, cursor: 16, batches: 1 },
+					}),
+					native.plan_record,
+				],
+				[
+					...(() => {
+						const altered = encodeJournalRetirementNativeCarriers({
+							...initial.control!,
+							drain: {
+								...initial.control!.drain!,
+								plan: {
+									...initial.control!.drain!.plan,
+									sourceImage: { ...initial.image, imageDigest: "0".repeat(64) },
+								},
+							},
+						});
+						return [altered.controlBytes, altered.planBytes!] as const;
+					})(),
+				],
 				[encodeCanonical({ ...progress, drain: { ...descriptor, planDigest: "0".repeat(64) } }), native.plan_record],
 				[native.record, encodeCanonical({ ...plan, sourceImage: { ...plan.sourceImage, byteCharge: 0 } })],
 				[native.record, new Uint8Array(LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES)],
@@ -2026,8 +2442,9 @@ test.each(["local", "received", "mixed"] as const)(
 				// A validated public control is still untrusted at the next public
 				// codec call: its exposed typed-array leaves can be changed. Neither
 				// that change nor carrier mutation may change the private CAS plan.
-				const exposed = batch.control.drain!.plan.prefixes[0]!.rows
-					.find(row => row.exactCanonicalNativeFrameBytes !== undefined)!;
+				const exposed = batch.control.drain!.plan.prefixes[0]!.rows.find(
+					(row) => row.exactCanonicalNativeFrameBytes !== undefined
+				)!;
 				exposed.exactCanonicalNativeFrameBytes!.fill(0);
 				expect(() => encodeJournalRetirementControl(batch.control)).toThrow();
 				expect(() => encodeJournalRetirementNativeCarriers(batch.control)).toThrow();
@@ -2429,11 +2846,17 @@ test("AHE admission image observes absent control without native birth", async (
 		} finally {
 			await view.release();
 		}
-		const acquire = Reflect.get(store, "acquireNativeReadReservation") as
-			(input: {objectId: string}) => Promise<NativeReadReservation>;
+		const acquire = Reflect.get(store, "acquireNativeReadReservation") as (input: {
+			objectId: string;
+		}) => Promise<NativeReadReservation>;
 		const originalPrepare = DatabaseSync.prototype.prepare;
-		let measuring = false, rawReads = 0, revisionReads = 0;
-		const prepare = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+		let measuring = false,
+			rawReads = 0,
+			revisionReads = 0;
+		const prepare = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+			this: DatabaseSync,
+			sql: string
+		) {
 			if (measuring && /\bFROM\s+"?(?:blobs|generations|promotions)\b/iu.test(sql)) rawReads++;
 			// Witness of the path: a read through the connection's revision memo reads the revision; a held-image
 			// answer under a lease (#heldRetirementImage) reads nothing at all.
@@ -2441,24 +2864,33 @@ test("AHE admission image observes absent control without native birth", async (
 			return Reflect.apply(originalPrepare, this, [sql]);
 		});
 		const measured = async () => {
-			rawReads = 0; revisionReads = 0; measuring = true;
-			try {return {value: await reopened.call(store, objectId), rawReads, revisionReads};}
-			finally {measuring = false;}
+			rawReads = 0;
+			revisionReads = 0;
+			measuring = true;
+			try {
+				return { value: await reopened.call(store, objectId), rawReads, revisionReads };
+			} finally {
+				measuring = false;
+			}
 		};
 		// The read before this lease ran on the same connection at the same exact revision (G11: the
 		// connection's total_changes/data_version/schema_version bracket; delta OQ2). Nothing changed since, so the
 		// first read under a fresh lease answers that read's image without a raw read.
 		const preLease = must(await reopened.call(store, objectId));
 		try {
-			held = await acquire.call(store, {objectId});
-			const first = await measured(), repeated = await measured();
-			expect(first.rawReads).toBe(0); expect(repeated.rawReads).toBe(0);
+			held = await acquire.call(store, { objectId });
+			const first = await measured(),
+				repeated = await measured();
+			expect(first.rawReads).toBe(0);
+			expect(repeated.rawReads).toBe(0);
 			expect(must(first.value)).toEqual(preLease);
 			// The first read under the lease goes through the revision memo; the repeat is the held image.
 			expect(first.revisionReads).toBeGreaterThan(0);
 			expect(repeated.revisionReads).toBe(0);
-			const firstValue = must(first.value), repeatedValue = must(repeated.value);
-			expect(repeatedValue).toEqual(firstValue); expect(repeatedValue.head).not.toBe(firstValue.head);
+			const firstValue = must(first.value),
+				repeatedValue = must(repeated.value);
+			expect(repeatedValue).toEqual(firstValue);
+			expect(repeatedValue.head).not.toBe(firstValue.head);
 			expect(repeatedValue.control).not.toBe(firstValue.control);
 			if (firstValue.control === null) throw new Error("AHE_HELD_CONTROL_NOT_BORN");
 			// A public DTO cannot alter the private admitted image (the original
@@ -2467,8 +2899,10 @@ test("AHE admission image observes absent control without native birth", async (
 			expect(must((await measured()).value)).toEqual(repeatedValue);
 			raw.exec("PRAGMA busy_timeout=0");
 			expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow("database is locked");
-			await held.check(); await held.release();
-			await expect(held.check()).rejects.toThrow("RELEASED"); held = undefined;
+			await held.check();
+			await held.release();
+			await expect(held.check()).rejects.toThrow("RELEASED");
+			held = undefined;
 			// A FOREIGN connection commits between leases: our connection made no change (total_changes
 			// unchanged) but its data_version moved, so the next lease must take the raw path and see the new image.
 			const own = Reflect.get(store, "connection") as DatabaseSync;
@@ -2493,21 +2927,26 @@ test("AHE admission image observes absent control without native birth", async (
 			// Release-for-write ends the admitted lease. The next lease must scan
 			// the complete newly changed image, not reuse an old scalar digest.
 			raw.prepare("DELETE FROM blobs WHERE digest=?").run(stagedDigest);
-			held = await acquire.call(store, {objectId});
-			const afterWrite = await measured(); expect(afterWrite.rawReads).toBeGreaterThan(0);
+			held = await acquire.call(store, { objectId });
+			const afterWrite = await measured();
+			expect(afterWrite.rawReads).toBeGreaterThan(0);
 			expect(must(afterWrite.value).imageDigest).not.toBe(repeatedValue.imageDigest);
 			expect((await measured()).rawReads).toBe(0);
-			await held.release(); held = undefined;
+			await held.release();
+			held = undefined;
 			// Actual same-count corruption BEFORE acquisition must still take the
 			// original raw bounded admission path and preserve its exact refusal.
 			raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(Uint8Array.of(255), digest);
-			const originalRefusal = await reopened.call(store, objectId); expect(originalRefusal.ok).toBe(false);
-			held = await acquire.call(store, {objectId});
-			const corrupt = await measured(); expect(corrupt.rawReads).toBeGreaterThan(0);
+			const originalRefusal = await reopened.call(store, objectId);
+			expect(originalRefusal.ok).toBe(false);
+			held = await acquire.call(store, { objectId });
+			const corrupt = await measured();
+			expect(corrupt.rawReads).toBeGreaterThan(0);
 			expect(corrupt.value).toEqual(originalRefusal);
-			await held.release(); held = undefined;
+			await held.release();
+			held = undefined;
 			raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(bytes, digest);
-			held = await acquire.call(store, {objectId});
+			held = await acquire.call(store, { objectId });
 			const restored = await measured();
 			expect(restored.rawReads).toBeGreaterThan(0);
 			// Delta C1: the AHE store's reservation owner keeps a cleanly released connection idle (keepIdle), so a
@@ -2521,7 +2960,10 @@ test("AHE admission image observes absent control without native birth", async (
 				await held.release();
 				await expect(held.check()).rejects.toThrow("RELEASED");
 				expect(closes).not.toHaveBeenCalled();
-			} finally {closes.mockRestore(); held = undefined;}
+			} finally {
+				closes.mockRestore();
+				held = undefined;
+			}
 			// No lease means no reuse of the held image: the read after the failure goes through the connection's
 			// revision memo (it reads the revision), not the held-image path. The reservation's failed close was on
 			// another connection; nothing changed in the file, so the G11 revision bracket of the AHE connection
@@ -2530,7 +2972,7 @@ test("AHE admission image observes absent control without native birth", async (
 			expect(afterFailure.revisionReads).toBeGreaterThan(0);
 			expect(afterFailure.rawReads).toBe(0);
 			expect(afterFailure.value).toEqual(restored.value);
-			held = await acquire.call(store, {objectId});
+			held = await acquire.call(store, { objectId });
 			const freshLease = await measured();
 			expect(freshLease.rawReads).toBe(0);
 			expect(freshLease.value).toEqual(restored.value);
@@ -2539,13 +2981,17 @@ test("AHE admission image observes absent control without native birth", async (
 			// A foreign raw write after the failed release (the staged closure's blob returns): the next read under a
 			// fresh lease takes the raw path and answers the new image.
 			raw.prepare("INSERT INTO blobs(digest,bytes) VALUES (?,?)").run(stagedDigest, stagedBytes);
-			held = await acquire.call(store, {objectId});
+			held = await acquire.call(store, { objectId });
 			const foreignAfterFailure = await measured();
 			expect(foreignAfterFailure.rawReads).toBeGreaterThan(0);
 			expect(must(foreignAfterFailure.value).imageDigest).not.toBe(must(restored.value).imageDigest);
-			await store.close(); await expect(held.check()).rejects.toThrow("RELEASED");
-			await held.release(); held = undefined;
-		} finally {prepare.mockRestore();}
+			await store.close();
+			await expect(held.check()).rejects.toThrow("RELEASED");
+			await held.release();
+			held = undefined;
+		} finally {
+			prepare.mockRestore();
+		}
 		expect(await reopened.call(store, objectId)).toEqual({ ok: false, reason: "STORE_CLOSED" });
 	} finally {
 		await held?.release();
@@ -2564,16 +3010,21 @@ test("AHE idle read reservation connection: its native close failure is the stor
 	const filename = join(directory, "store.sqlite");
 	const store = createSqliteAheDurableStore({ filename });
 	const objectId = must(parseStorageObjectId(`idle-reservation:${"e".repeat(32)}`));
-	const acquire = Reflect.get(store, "acquireNativeReadReservation") as
-		(input: {objectId: string}) => Promise<NativeReadReservation>;
-	const originalPrepare = DatabaseSync.prototype.prepare, originalClose = DatabaseSync.prototype.close;
+	const acquire = Reflect.get(store, "acquireNativeReadReservation") as (input: {
+		objectId: string;
+	}) => Promise<NativeReadReservation>;
+	const originalPrepare = DatabaseSync.prototype.prepare,
+		originalClose = DatabaseSync.prototype.close;
 	const reservationConnections = new Set<DatabaseSync>();
-	const prepare = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+	const prepare = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+		this: DatabaseSync,
+		sql: string
+	) {
 		if (sql === "SELECT name FROM sqlite_schema LIMIT 1") reservationConnections.add(this);
 		return Reflect.apply(originalPrepare, this, [sql]);
 	});
 	const closeFailure = new Error("controlled native reservation close failure");
-	const failed = {native: undefined as DatabaseSync | undefined};
+	const failed = { native: undefined as DatabaseSync | undefined };
 	let close: ReturnType<typeof vi.spyOn> | undefined;
 	try {
 		const first = await acquire.call(store, { objectId });
@@ -3369,41 +3820,94 @@ test("R10 exact empty header drain joins bounded batches and reconstructs origin
 	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
 	try {
 		expect(await store.installGenesis(materials[0]!.install)).toMatchObject({ ok: true });
-		for (const material of materials.slice(1)) expect(await store.installEpochAnchor(material.install)).toMatchObject({ ok: true });
-		expect(await store.appendAccepted({ scope: materials[1]!.scope, sourceKind: "local-issued", author: "creator", authorSequence: 0, vertexDigest: "a".repeat(64) })).toMatchObject({ ok: true });
+		for (const material of materials.slice(1))
+			expect(await store.installEpochAnchor(material.install)).toMatchObject({ ok: true });
+		expect(
+			await store.appendAccepted({
+				scope: materials[1]!.scope,
+				sourceKind: "local-issued",
+				author: "creator",
+				authorSequence: 0,
+				vertexDigest: "a".repeat(64),
+			})
+		).toMatchObject({ ok: true });
 		const prepare = must(await store.acquireRetirementControl(selector));
-		must(await prepare.prepareFence({ throughEpoch: 18, protectedScopes: [materials[18]!.scope], decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64) }));
+		must(
+			await prepare.prepareFence({
+				throughEpoch: 18,
+				protectedScopes: [materials[18]!.scope],
+				decisionDigest: "e".repeat(64),
+				sourceProofDigest: "f".repeat(64),
+			})
+		);
 		await prepare.release();
 		const commit = must(await store.acquireRetirementControl(selector));
-		must(await commit.commitPrepared()); await commit.release();
+		must(await commit.commitPrepared());
+		await commit.release();
 		const source = must(await store.readRetirementImage(selector));
 		if (source.control === null) throw new Error("original floor missing");
-		const rows = source.canonicalRows.flatMap(bytes => {
+		const rows = source.canonicalRows.flatMap((bytes) => {
 			const [table, , row] = decodeCanonical(bytes) as [string, unknown, Record<string, unknown>];
-			return table === "accepted_entries" ? [{ journalSequence: row.journal_sequence as number, vertexDigest: row.vertex_digest as string,
-				author: row.local_author as string, authorSequence: row.local_author_sequence as number, nativeFrameDigest: journalRetirementFrameDigest(bytes) }] : [];
+			return table === "accepted_entries"
+				? [
+						{
+							journalSequence: row.journal_sequence as number,
+							vertexDigest: row.vertex_digest as string,
+							author: row.local_author as string,
+							authorSequence: row.local_author_sequence as number,
+							nativeFrameDigest: journalRetirementFrameDigest(bytes),
+						},
+					]
+				: [];
 		});
-		const headers = source.canonicalRows.flatMap(bytes => {
+		const headers = source.canonicalRows.flatMap((bytes) => {
 			const [table, key] = decodeCanonical(bytes) as [string, unknown[]];
 			return table === "scopes" && typeof key[1] === "number" && key[1] >= 2 && key[1] <= 17
-				? [{ scope: materials[key[1]]!.scope, exactCanonicalNativeFrameBytes: bytes }] : [];
+				? [{ scope: materials[key[1]]!.scope, exactCanonicalNativeFrameBytes: bytes }]
+				: [];
 		});
-		const plan = { baseControl: source.control, sourceImage: source.image, prefixes: [{ scope: materials[1]!.scope, highWatermark: 1, rows }],
-			retiredEmptyHeaders: headers, protectedHeaderScopes: [materials[0]!.scope, materials[18]!.scope, materials[19]!.scope] };
-		const foreignProtected = Array.from({ length: 8 }, (_, index) => ({ ...materials[18]!.scope, objectId: `foreign-source-${index}` }));
-		expect(captureJournalRetirementDrainPlan({ ...plan, protectedHeaderScopes: [...plan.protectedHeaderScopes, ...foreignProtected] }).protectedHeaderScopes)
-			.toEqual([...plan.protectedHeaderScopes, ...foreignProtected]);
+		const plan = {
+			baseControl: source.control,
+			sourceImage: source.image,
+			prefixes: [{ scope: materials[1]!.scope, highWatermark: 1, rows }],
+			retiredEmptyHeaders: headers,
+			protectedHeaderScopes: [materials[0]!.scope, materials[18]!.scope, materials[19]!.scope],
+		};
+		const foreignProtected = Array.from({ length: 8 }, (_, index) => ({
+			...materials[18]!.scope,
+			objectId: `foreign-source-${index}`,
+		}));
+		expect(
+			captureJournalRetirementDrainPlan({
+				...plan,
+				protectedHeaderScopes: [...plan.protectedHeaderScopes, ...foreignProtected],
+			}).protectedHeaderScopes
+		).toEqual([...plan.protectedHeaderScopes, ...foreignProtected]);
 		for (const altered of [
 			{ ...plan, protectedHeaderScopes: [...plan.protectedHeaderScopes, headers[0]!.scope] },
 			{ ...plan, retiredEmptyHeaders: [...headers, headers[0]!] },
-			{ ...plan, retiredEmptyHeaders: [{ scope: materials[0]!.scope, exactCanonicalNativeFrameBytes: source.canonicalRows[0]! }] },
-			{ ...plan, retiredEmptyHeaders: [{ ...headers[0]!, exactCanonicalNativeFrameBytes: headers[1]!.exactCanonicalNativeFrameBytes }] },
-		]) expect(() => captureJournalRetirementDrainPlan(altered)).toThrow("malformed-input");
-		const begin = must(await store.acquireRetirementControl(selector)); must(await begin.beginDrain(plan)); await begin.release();
+			{
+				...plan,
+				retiredEmptyHeaders: [{ scope: materials[0]!.scope, exactCanonicalNativeFrameBytes: source.canonicalRows[0]! }],
+			},
+			{
+				...plan,
+				retiredEmptyHeaders: [
+					{ ...headers[0]!, exactCanonicalNativeFrameBytes: headers[1]!.exactCanonicalNativeFrameBytes },
+				],
+			},
+		])
+			expect(() => captureJournalRetirementDrainPlan(altered)).toThrow("malformed-input");
+		const begin = must(await store.acquireRetirementControl(selector));
+		must(await begin.beginDrain(plan));
+		await begin.release();
 		const entered = must(await store.readRetirementImage(selector));
-		raw.exec("CREATE TRIGGER header_drain_test_abort BEFORE DELETE ON scopes WHEN OLD.epoch=3 BEGIN SELECT RAISE(ABORT,'header-drain-test-abort'); END");
+		raw.exec(
+			"CREATE TRIGGER header_drain_test_abort BEFORE DELETE ON scopes WHEN OLD.epoch=3 BEGIN SELECT RAISE(ABORT,'header-drain-test-abort'); END"
+		);
 		const aborted = must(await store.acquireRetirementControl(selector));
-		expect(await aborted.drainBatch()).toEqual({ ok: false, kind: "substrate-failure" }); await aborted.release();
+		expect(await aborted.drainBatch()).toEqual({ ok: false, kind: "substrate-failure" });
+		await aborted.release();
 		expect(must(await store.readRetirementImage(selector))).toEqual(entered);
 		raw.exec("DROP TRIGGER header_drain_test_abort");
 		const first = must(await store.acquireRetirementControl(selector));
@@ -3411,75 +3915,162 @@ test("R10 exact empty header drain joins bounded batches and reconstructs origin
 		// bytes; a fresh public encode refuses it, but private CAS remains exact.
 		first.control.drain!.plan.retiredEmptyHeaders![0]!.exactCanonicalNativeFrameBytes.fill(0);
 		expect(() => encodeJournalRetirementNativeCarriers(first.control)).toThrow();
-		must(await first.drainBatch()); await first.release();
+		must(await first.drainBatch());
+		await first.release();
 		const partial = must(await store.readRetirementImage(selector));
 		expect(partial.control?.drain).toMatchObject({ cursor: 16, batches: 1 });
 		expect(partial.image).toMatchObject({ scopeCount: 5, rowCount: 0 });
-		expect(partial.drainSource).toEqual({ control: source.control, image: source.image, canonicalRows: source.canonicalRows });
-		expect(await store.appendAccepted({ scope: materials[19]!.scope, sourceKind: "local-issued", author: "creator", authorSequence: 1, vertexDigest: "b".repeat(64) })).toMatchObject({ ok: false, kind: "retirement-fenced" });
+		expect(partial.drainSource).toEqual({
+			control: source.control,
+			image: source.image,
+			canonicalRows: source.canonicalRows,
+		});
+		expect(
+			await store.appendAccepted({
+				scope: materials[19]!.scope,
+				sourceKind: "local-issued",
+				author: "creator",
+				authorSequence: 1,
+				vertexDigest: "b".repeat(64),
+			})
+		).toMatchObject({ ok: false, kind: "retirement-fenced" });
 		expect(must(await store.readRetirementImage(selector))).toEqual(partial);
-		await store.close(); store = createRetirementStore({ primaryFilename: filename, initialization: "reopen" });
+		await store.close();
+		store = createRetirementStore({ primaryFilename: filename, initialization: "reopen" });
 		expect(must(await store.readRetirementImage(selector))).toEqual(partial);
-		const last = must(await store.acquireRetirementControl(selector)); must(await last.drainBatch()); await last.release();
+		const last = must(await store.acquireRetirementControl(selector));
+		must(await last.drainBatch());
+		await last.release();
 		const complete = must(await store.readRetirementImage(selector));
 		expect(complete.control?.drain).toMatchObject({ cursor: 17, batches: 2 });
 		expect(complete.image).toMatchObject({ scopeCount: 4, rowCount: 0 });
 		expect(complete.drainSource).toEqual(partial.drainSource);
-		expect(await store.readSignedAnchorEnvelope({ scope: materials[2]!.scope, maxBytes: 262144 })).toMatchObject({ ok: true, kind: "missing" });
-		for (const epoch of [0, 1, 18, 19]) expect(await store.readSignedAnchorEnvelope({ scope: materials[epoch]!.scope, maxBytes: 262144 })).toMatchObject({ ok: true, kind: "present" });
-		expect(await store.installEpochAnchor(materials[2]!.install)).toMatchObject({ ok: false, kind: "retirement-fenced" });
-		expect(await store.appendAccepted({ scope: materials[19]!.scope, sourceKind: "local-issued", author: "creator", authorSequence: 1, vertexDigest: "b".repeat(64) })).toMatchObject({ ok: true });
+		expect(await store.readSignedAnchorEnvelope({ scope: materials[2]!.scope, maxBytes: 262144 })).toMatchObject({
+			ok: true,
+			kind: "missing",
+		});
+		for (const epoch of [0, 1, 18, 19])
+			expect(await store.readSignedAnchorEnvelope({ scope: materials[epoch]!.scope, maxBytes: 262144 })).toMatchObject({
+				ok: true,
+				kind: "present",
+			});
+		expect(await store.installEpochAnchor(materials[2]!.install)).toMatchObject({
+			ok: false,
+			kind: "retirement-fenced",
+		});
+		expect(
+			await store.appendAccepted({
+				scope: materials[19]!.scope,
+				sourceKind: "local-issued",
+				author: "creator",
+				authorSequence: 1,
+				vertexDigest: "b".repeat(64),
+			})
+		).toMatchObject({ ok: true });
 		const advanced = must(await store.readRetirementImage(selector));
-		expect(advanced.control?.drain).toBeNull(); expect(advanced.drainSource).toBeUndefined();
+		expect(advanced.control?.drain).toBeNull();
+		expect(advanced.drainSource).toBeUndefined();
 		expect(advanced.control?.completed).toEqual(source.control.completed);
-	} finally { raw.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
+	} finally {
+		raw.close();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
+	}
 });
 
 test("journal fresh native indexes preserve reconstruction and public transition duplicate, key and child refusals", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-reconstruction-index-"));
-	const store = createRetirementStore({primaryFilename: join(directory, "journal.sqlite")});
-	const old = anchorMaterial(0), empty = anchorMaterial(1), current = anchorMaterial(2), selector = {objectId: old.scope.objectId};
+	const store = createRetirementStore({ primaryFilename: join(directory, "journal.sqlite") });
+	const old = anchorMaterial(0),
+		empty = anchorMaterial(1),
+		current = anchorMaterial(2),
+		selector = { objectId: old.scope.objectId };
 	try {
 		succeed(await store.installGenesis(old.install));
 		for (const material of [empty, current]) succeed(await store.installEpochAnchor(material.install));
-		for (const scope of [old.scope, current.scope]) succeed(await store.appendAccepted({scope, sourceKind: "local-issued",
-			author: "creator", authorSequence: 0, vertexDigest: "a".repeat(64)}));
+		for (const scope of [old.scope, current.scope])
+			succeed(
+				await store.appendAccepted({
+					scope,
+					sourceKind: "local-issued",
+					author: "creator",
+					authorSequence: 0,
+					vertexDigest: "a".repeat(64),
+				})
+			);
 		const prepare = must(await store.acquireRetirementControl(selector));
-		must(await prepare.prepareFence({throughEpoch: 1, protectedScopes: [], decisionDigest: "b".repeat(64),
-			sourceProofDigest: "c".repeat(64)})); await prepare.release();
-		const commit = must(await store.acquireRetirementControl(selector)); must(await commit.commitPrepared()); await commit.release();
+		must(
+			await prepare.prepareFence({
+				throughEpoch: 1,
+				protectedScopes: [],
+				decisionDigest: "b".repeat(64),
+				sourceProofDigest: "c".repeat(64),
+			})
+		);
+		await prepare.release();
+		const commit = must(await store.acquireRetirementControl(selector));
+		must(await commit.commitPrepared());
+		await commit.release();
 		const source = must(await store.readRetirementImage(selector));
 		if (source.control === null) throw Error("original completed control missing");
-		const oldFrame = source.canonicalRows.find(bytes => {
+		const oldFrame = source.canonicalRows.find((bytes) => {
 			const [table, key] = decodeCanonical(bytes) as [string, unknown[]];
 			return table === "accepted_entries" && key[1] === old.scope.epoch;
 		})!;
 		const [table, key, row] = decodeCanonical(oldFrame) as [string, unknown[], Record<string, unknown>];
-		const plan = {baseControl: source.control, sourceImage: source.image, prefixes: [{scope: old.scope,
-			highWatermark: 1, rows: [{journalSequence: 0, vertexDigest: row.vertex_digest as string, author: "creator",
-				authorSequence: 0, nativeFrameDigest: journalRetirementFrameDigest(oldFrame)}]}]};
+		const plan = {
+			baseControl: source.control,
+			sourceImage: source.image,
+			prefixes: [
+				{
+					scope: old.scope,
+					highWatermark: 1,
+					rows: [
+						{
+							journalSequence: 0,
+							vertexDigest: row.vertex_digest as string,
+							author: "creator",
+							authorSequence: 0,
+							nativeFrameDigest: journalRetirementFrameDigest(oldFrame),
+						},
+					],
+				},
+			],
+		};
 		const begin = must(await store.acquireRetirementControl(selector));
-		must(await begin.beginDrain(plan)); await begin.release();
+		must(await begin.beginDrain(plan));
+		await begin.release();
 		const pending = must(await store.readRetirementImage(selector));
 		if (pending.control?.drain == null) throw Error("original pending drain missing");
-		const reconstruct = (frames: readonly Uint8Array[]) => reconstructJournalRetirementDrainSource(
-			pending.control, pending.image, frames, () => {throw Error("no removed row should need reconstruction");});
+		const reconstruct = (frames: readonly Uint8Array[]) =>
+			reconstructJournalRetirementDrainSource(pending.control, pending.image, frames, () => {
+				throw Error("no removed row should need reconstruction");
+			});
 		const complete = reconstruct(pending.canonicalRows);
-		expect(complete).toEqual({control: source.control, image: source.image, canonicalRows: source.canonicalRows});
+		expect(complete).toEqual({ control: source.control, image: source.image, canonicalRows: source.canonicalRows });
 		for (const duplicate of [oldFrame.slice(), encodeCanonical(["acceptedEntries", key, row])])
 			expect(() => reconstruct([...pending.canonicalRows, duplicate])).toThrow("retirement-stale");
 		const wrongKey = encodeCanonical([table, [...key.slice(0, 3), 1], row]);
-		expect(() => reconstruct(pending.canonicalRows.map(bytes =>
-			bytes.length === oldFrame.length && bytes.every((value, index) => value === oldFrame[index])
-				? wrongKey : bytes))).toThrow("retirement-stale");
+		expect(() =>
+			reconstruct(
+				pending.canonicalRows.map((bytes) =>
+					bytes.length === oldFrame.length && bytes.every((value, index) => value === oldFrame[index])
+						? wrongKey
+						: bytes
+				)
+			)
+		).toThrow("retirement-stale");
 		const imageOf = (frames: readonly Uint8Array[]) => {
-			const decoded = frames.map(bytes => decodeCanonical(bytes) as [string, unknown[], unknown]);
-			return journalRetirementImage(decoded.filter(frame => frame[0] === "scopes").map(frame => frame[2]),
-				decoded.filter(frame => frame[0] !== "scopes").map(frame => frame[2]));
+			const decoded = frames.map((bytes) => decodeCanonical(bytes) as [string, unknown[], unknown]);
+			return journalRetirementImage(
+				decoded.filter((frame) => frame[0] === "scopes").map((frame) => frame[2]),
+				decoded.filter((frame) => frame[0] !== "scopes").map((frame) => frame[2])
+			);
 		};
 		let comparisons = 0;
-		const compare: Parameters<typeof createJournalRetirementControlRead>[2] = async next => {
-			comparisons++; return {ok: true, value: next};
+		const compare: Parameters<typeof createJournalRetirementControlRead>[2] = async (next) => {
+			comparisons++;
+			return { ok: true, value: next };
 		};
 		// These are deliberately corrupted public images, not native SQL states.
 		// Both same-spelling and alias duplicates must remain ambiguous, and a
@@ -3487,105 +4078,201 @@ test("journal fresh native indexes preserve reconstruction and public transition
 		for (const frames of [
 			[...source.canonicalRows, oldFrame.slice()],
 			[...source.canonicalRows, encodeCanonical(["acceptedEntries", key, row])],
-			source.canonicalRows.map(bytes => bytes.length === oldFrame.length && bytes.every((value, index) => value === oldFrame[index]) ? wrongKey : bytes),
+			source.canonicalRows.map((bytes) =>
+				bytes.length === oldFrame.length && bytes.every((value, index) => value === oldFrame[index]) ? wrongKey : bytes
+			),
 		]) {
-			const image = imageOf(frames), entering = createJournalRetirementControlRead(source.control, image, compare, frames);
-			expect(await entering.beginDrain({...plan, sourceImage: image})).toEqual({ok: false, kind: "retirement-transition"});
+			const image = imageOf(frames),
+				entering = createJournalRetirementControlRead(source.control, image, compare, frames);
+			expect(await entering.beginDrain({ ...plan, sourceImage: image })).toEqual({
+				ok: false,
+				kind: "retirement-transition",
+			});
 			await entering.release();
-			const draining = createJournalRetirementControlRead({...pending.control, drain: {...pending.control.drain,
-				residualImageDigest: image.imageDigest}}, image, compare, frames);
-			expect(await draining.drainBatch()).toEqual({ok: false, kind: "retirement-transition"});
+			const draining = createJournalRetirementControlRead(
+				{ ...pending.control, drain: { ...pending.control.drain, residualImageDigest: image.imageDigest } },
+				image,
+				compare,
+				frames
+			);
+			expect(await draining.drainBatch()).toEqual({ ok: false, kind: "retirement-transition" });
 			await draining.release();
 		}
-		const emptyFrame = source.canonicalRows.find(bytes => {
+		const emptyFrame = source.canonicalRows.find((bytes) => {
 			const [kind, address] = decodeCanonical(bytes) as [string, unknown[]];
 			return kind === "scopes" && address[1] === empty.scope.epoch;
 		})!;
-		const child = journalRetirementCanonicalRow(table, [empty.scope.objectId, empty.scope.epoch, empty.scope.anchorDigest, 0],
-			{...row, epoch: empty.scope.epoch, anchor_digest: empty.scope.anchorDigest});
-		const withChild = [...source.canonicalRows, child], childImage = imageOf(withChild), headerPlan = {
-			baseControl: source.control, sourceImage: childImage, prefixes: [],
-			retiredEmptyHeaders: [{scope: empty.scope, exactCanonicalNativeFrameBytes: emptyFrame}],
-			protectedHeaderScopes: [old.scope, current.scope],
-		};
+		const child = journalRetirementCanonicalRow(
+			table,
+			[empty.scope.objectId, empty.scope.epoch, empty.scope.anchorDigest, 0],
+			{ ...row, epoch: empty.scope.epoch, anchor_digest: empty.scope.anchorDigest }
+		);
+		const withChild = [...source.canonicalRows, child],
+			childImage = imageOf(withChild),
+			headerPlan = {
+				baseControl: source.control,
+				sourceImage: childImage,
+				prefixes: [],
+				retiredEmptyHeaders: [{ scope: empty.scope, exactCanonicalNativeFrameBytes: emptyFrame }],
+				protectedHeaderScopes: [old.scope, current.scope],
+			};
 		const enteringHeader = createJournalRetirementControlRead(source.control, childImage, compare, withChild);
-		expect(await enteringHeader.beginDrain(headerPlan)).toEqual({ok: false, kind: "retirement-transition"});
+		expect(await enteringHeader.beginDrain(headerPlan)).toEqual({ ok: false, kind: "retirement-transition" });
 		await enteringHeader.release();
-		const drainingHeader = createJournalRetirementControlRead({...source.control,
-			kind: "v3-live-journal-retirement-control-2", revision: source.control.revision + 1,
-			drain: {plan: headerPlan, cursor: 0, batches: 0, residualImageDigest: childImage.imageDigest}},
-		childImage, compare, withChild);
-		expect(await drainingHeader.drainBatch()).toEqual({ok: false, kind: "retirement-transition"});
+		const drainingHeader = createJournalRetirementControlRead(
+			{
+				...source.control,
+				kind: "v3-live-journal-retirement-control-2",
+				revision: source.control.revision + 1,
+				drain: { plan: headerPlan, cursor: 0, batches: 0, residualImageDigest: childImage.imageDigest },
+			},
+			childImage,
+			compare,
+			withChild
+		);
+		expect(await drainingHeader.drainBatch()).toEqual({ ok: false, kind: "retirement-transition" });
 		await drainingHeader.release();
 		expect(comparisons).toBe(0);
 		expect(must(await store.readRetirementImage(selector))).toEqual(pending);
-		const before = complete!.canonicalRows.map(bytes => bytes.slice());
+		const before = complete!.canonicalRows.map((bytes) => bytes.slice());
 		for (const bytes of pending.canonicalRows) bytes.fill(0);
 		expect(complete!.canonicalRows).toEqual(before);
 		expect(must(await store.readRetirementImage(selector)).canonicalRows).toEqual(source.canonicalRows);
-	} finally {await store.close(); await rm(directory, {recursive: true, force: true});}
+	} finally {
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
+	}
 });
 
 // Native local checkpoint conformance, not protocol membership/deletion authority.
 test("R10 completed journal drain acknowledgement compacts only terminal metadata before the next append", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-drain-ack-")), filename = join(directory, "journal.sqlite");
-	let store = createRetirementStore({primaryFilename: filename});
-	const old = anchorMaterial(0), current = anchorMaterial(1), selector = {objectId: old.scope.objectId};
+	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-drain-ack-")),
+		filename = join(directory, "journal.sqlite");
+	let store = createRetirementStore({ primaryFilename: filename });
+	const old = anchorMaterial(0),
+		current = anchorMaterial(1),
+		selector = { objectId: old.scope.objectId };
 	const raw = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
 	try {
-		succeed(await store.installGenesis(old.install)); succeed(await store.installEpochAnchor(current.install));
-		succeed(await store.appendAccepted({scope: old.scope, sourceKind: "local-issued", author: "creator",
-			authorSequence: 0, vertexDigest: "a".repeat(64)}));
+		succeed(await store.installGenesis(old.install));
+		succeed(await store.installEpochAnchor(current.install));
+		succeed(
+			await store.appendAccepted({
+				scope: old.scope,
+				sourceKind: "local-issued",
+				author: "creator",
+				authorSequence: 0,
+				vertexDigest: "a".repeat(64),
+			})
+		);
 		const prepare = must(await store.acquireRetirementControl(selector));
-		must(await prepare.prepareFence({throughEpoch: 1, protectedScopes: [current.scope],
-			decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64)})); await prepare.release();
-		const commit = must(await store.acquireRetirementControl(selector)); must(await commit.commitPrepared()); await commit.release();
+		must(
+			await prepare.prepareFence({
+				throughEpoch: 1,
+				protectedScopes: [current.scope],
+				decisionDigest: "e".repeat(64),
+				sourceProofDigest: "f".repeat(64),
+			})
+		);
+		await prepare.release();
+		const commit = must(await store.acquireRetirementControl(selector));
+		must(await commit.commitPrepared());
+		await commit.release();
 		const source = must(await store.readRetirementImage(selector));
 		if (source.control === null) throw Error("original preparation missing");
-		const rows = source.canonicalRows.flatMap(bytes => {
+		const rows = source.canonicalRows.flatMap((bytes) => {
 			const [table, , row] = decodeCanonical(bytes) as [string, unknown, Record<string, unknown>];
-			return table !== "accepted_entries" ? [] : [{journalSequence: row.journal_sequence as number,
-				vertexDigest: row.vertex_digest as string, author: row.local_author as string,
-				authorSequence: row.local_author_sequence as number, nativeFrameDigest: journalRetirementFrameDigest(bytes)}];
+			return table !== "accepted_entries"
+				? []
+				: [
+						{
+							journalSequence: row.journal_sequence as number,
+							vertexDigest: row.vertex_digest as string,
+							author: row.local_author as string,
+							authorSequence: row.local_author_sequence as number,
+							nativeFrameDigest: journalRetirementFrameDigest(bytes),
+						},
+					];
 		});
 		const beforeDrain = must(await store.acquireRetirementControl(selector));
-		expect(await beforeDrain.acknowledgeCompletedDrain()).toEqual({ok: false, kind: "retirement-transition"});
-		must(await beforeDrain.beginDrain({baseControl: source.control, sourceImage: source.image,
-			prefixes: [{scope: old.scope, highWatermark: 1, rows}]})); await beforeDrain.release();
+		expect(await beforeDrain.acknowledgeCompletedDrain()).toEqual({ ok: false, kind: "retirement-transition" });
+		must(
+			await beforeDrain.beginDrain({
+				baseControl: source.control,
+				sourceImage: source.image,
+				prefixes: [{ scope: old.scope, highWatermark: 1, rows }],
+			})
+		);
+		await beforeDrain.release();
 		const partial = must(await store.acquireRetirementControl(selector));
-		expect(await partial.acknowledgeCompletedDrain()).toEqual({ok: false, kind: "retirement-transition"});
-		must(await partial.drainBatch()); await partial.release();
+		expect(await partial.acknowledgeCompletedDrain()).toEqual({ ok: false, kind: "retirement-transition" });
+		must(await partial.drainBatch());
+		await partial.release();
 		const completed = must(await store.readRetirementImage(selector));
-		expect(completed.control?.drain?.cursor).toBe(1); expect(completed.drainSource).toBeDefined();
+		expect(completed.control?.drain?.cursor).toBe(1);
+		expect(completed.drainSource).toBeDefined();
 		const headers = raw.prepare("SELECT * FROM scopes ORDER BY epoch,anchor_digest").all();
-		await store.close(); store = createRetirementStore({primaryFilename: filename, initialization: "reopen"});
+		await store.close();
+		store = createRetirementStore({ primaryFilename: filename, initialization: "reopen" });
 		expect(must(await store.readRetirementImage(selector))).toEqual(completed);
-		raw.exec("CREATE TRIGGER ack_test_abort BEFORE UPDATE ON retirement_controls WHEN OLD.plan_record IS NOT NULL AND NEW.plan_record IS NULL BEGIN SELECT RAISE(ABORT,'ack-test-abort'); END");
+		raw.exec(
+			"CREATE TRIGGER ack_test_abort BEFORE UPDATE ON retirement_controls WHEN OLD.plan_record IS NOT NULL AND NEW.plan_record IS NULL BEGIN SELECT RAISE(ABORT,'ack-test-abort'); END"
+		);
 		const aborted = must(await store.acquireRetirementControl(selector));
-		expect(await aborted.acknowledgeCompletedDrain()).toEqual({ok: false, kind: "substrate-failure"}); await aborted.release();
+		expect(await aborted.acknowledgeCompletedDrain()).toEqual({ ok: false, kind: "substrate-failure" });
+		await aborted.release();
 		expect(must(await store.readRetirementImage(selector))).toEqual(completed);
 		raw.exec("DROP TRIGGER ack_test_abort");
-		const stale = must(await store.acquireRetirementControl(selector)), ack = must(await store.acquireRetirementControl(selector));
-		expect(await ack.acknowledgeCompletedDrain.call({...ack})).toEqual({ok: false, kind: "malformed-input"});
+		const stale = must(await store.acquireRetirementControl(selector)),
+			ack = must(await store.acquireRetirementControl(selector));
+		expect(await ack.acknowledgeCompletedDrain.call({ ...ack })).toEqual({ ok: false, kind: "malformed-input" });
 		const result = must(await ack.acknowledgeCompletedDrain());
 		// Track 50 candidate B: the drained scope's closed witness stays owed until the next genuine mutation.
-		expect(result).toEqual({...completed.control, revision: completed.control!.revision + 1, drain: null, owedScopes: [old.scope]});
-		expect(await ack.acknowledgeCompletedDrain()).toEqual({ok: false, kind: "retirement-released"}); await ack.release();
-		expect(await stale.acknowledgeCompletedDrain()).toEqual({ok: false, kind: "retirement-stale"}); await stale.release();
+		expect(result).toEqual({
+			...completed.control,
+			revision: completed.control!.revision + 1,
+			drain: null,
+			owedScopes: [old.scope],
+		});
+		expect(await ack.acknowledgeCompletedDrain()).toEqual({ ok: false, kind: "retirement-released" });
+		await ack.release();
+		expect(await stale.acknowledgeCompletedDrain()).toEqual({ ok: false, kind: "retirement-stale" });
+		await stale.release();
 		const compact = must(await store.readRetirementImage(selector));
-		expect(compact.image).toEqual(completed.image); expect(compact.canonicalRows).toEqual(completed.canonicalRows);
-		expect(compact.drainSource).toBeUndefined(); expect(compact.exactCanonicalControlCarriers).toHaveLength(1);
+		expect(compact.image).toEqual(completed.image);
+		expect(compact.canonicalRows).toEqual(completed.canonicalRows);
+		expect(compact.drainSource).toBeUndefined();
+		expect(compact.exactCanonicalControlCarriers).toHaveLength(1);
 		expect(raw.prepare("SELECT plan_record FROM retirement_controls").get()?.plan_record).toBeNull();
 		expect(raw.prepare("SELECT * FROM scopes ORDER BY epoch,anchor_digest").all()).toEqual(headers);
-		await store.close(); store = createRetirementStore({primaryFilename: filename, initialization: "reopen"});
+		await store.close();
+		store = createRetirementStore({ primaryFilename: filename, initialization: "reopen" });
 		expect(must(await store.readRetirementImage(selector))).toEqual(compact);
-		expect(await store.appendAccepted({scope: old.scope, sourceKind: "local-issued", author: "creator",
-			authorSequence: 1, vertexDigest: "b".repeat(64)})).toEqual({ok: false, kind: "retirement-fenced"});
-		succeed(await store.appendAccepted({scope: current.scope, sourceKind: "local-issued", author: "creator",
-			authorSequence: 1, vertexDigest: "c".repeat(64)}));
+		expect(
+			await store.appendAccepted({
+				scope: old.scope,
+				sourceKind: "local-issued",
+				author: "creator",
+				authorSequence: 1,
+				vertexDigest: "b".repeat(64),
+			})
+		).toEqual({ ok: false, kind: "retirement-fenced" });
+		succeed(
+			await store.appendAccepted({
+				scope: current.scope,
+				sourceKind: "local-issued",
+				author: "creator",
+				authorSequence: 1,
+				vertexDigest: "c".repeat(64),
+			})
+		);
 		expect(must(await store.readRetirementImage(selector)).control?.completed).toEqual(source.control.completed);
 		expect(must(await store.readRetirementImage(selector)).control?.owedScopes).toBeUndefined();
-	} finally {raw.close(); await store.close(); await rm(directory, {recursive: true, force: true});}
+	} finally {
+		raw.close();
+		await store.close();
+		await rm(directory, { recursive: true, force: true });
+	}
 });
 
 test("R10 completed journal drain widths match actual mutation and retain protected membership", async () => {

@@ -613,62 +613,92 @@ describe("D.109d receipt-gated installed-v3 runtime reclamation RED", () => {
 		}
 	);
 
-	it.skipIf(!readiness.ready)("checks reclamation receipt membership linearly without skipping refusal precedence", async () => {
-		const fixture = await openD109dHotFixture();
-		try {
-			const receipts = await createD109dReceipts(fixture);
-			const candidate = await d109dCandidate();
-			if (candidate.reclaimInstalledV3Runtime === undefined) throw new TypeError("D109D_CANDIDATE_MISSING");
-			// These enlarged, self-consistent inputs exercise preparation only. They
-			// are not authenticated native deletion receipts and must never release
-			// a runtime owner. Genuine native receipts still complete below.
-			const ids = Array.from({ length: 2048 }, (_, index) => `f1${index.toString(16).padStart(62, "0")}`);
-			const ahe = { ...receipts.aheReceipt, deletedGenerationIds: [...ids], reclaimedGenerationIds: [...ids] };
-			const subject = new Set(ids);
-			const originalIncludes = Array.prototype.includes;
-			const originalHas = Set.prototype.has;
-			let membershipComparisons = 0;
-			let subsetScans = 0;
-			let captured: Promise<unknown>;
+	it.skipIf(!readiness.ready)(
+		"checks reclamation receipt membership linearly without skipping refusal precedence",
+		async () => {
+			const fixture = await openD109dHotFixture();
 			try {
-				Array.prototype.includes = function (search: unknown, from?: number): boolean {
-					if (from === undefined && this.length === ids.length && originalHas.call(subject, search)) {
-						subsetScans += 1;
-						for (let index = 0; index < this.length; index += 1) {
-							membershipComparisons += 1;
-							if (this[index] === search) return true;
+				const receipts = await createD109dReceipts(fixture);
+				const candidate = await d109dCandidate();
+				if (candidate.reclaimInstalledV3Runtime === undefined) throw new TypeError("D109D_CANDIDATE_MISSING");
+				// These enlarged, self-consistent inputs exercise preparation only. They
+				// are not authenticated native deletion receipts and must never release
+				// a runtime owner. Genuine native receipts still complete below.
+				const ids = Array.from({ length: 2048 }, (_, index) => `f1${index.toString(16).padStart(62, "0")}`);
+				const ahe = { ...receipts.aheReceipt, deletedGenerationIds: [...ids], reclaimedGenerationIds: [...ids] };
+				const subject = new Set(ids);
+				const originalIncludes = Array.prototype.includes;
+				const originalHas = Set.prototype.has;
+				let membershipComparisons = 0;
+				let subsetScans = 0;
+				let captured: Promise<unknown>;
+				try {
+					Array.prototype.includes = function (search: unknown, from?: number): boolean {
+						if (from === undefined && this.length === ids.length && originalHas.call(subject, search)) {
+							subsetScans += 1;
+							for (let index = 0; index < this.length; index += 1) {
+								membershipComparisons += 1;
+								if (this[index] === search) return true;
+							}
+							return false;
 						}
-						return false;
-					}
-					return originalIncludes.call(this, search, from);
+						return originalIncludes.call(this, search, from);
 					};
-				Set.prototype.has = function (search: unknown): boolean {
-					if (originalHas.call(subject, search)) membershipComparisons += 1;
-					return originalHas.call(this, search);
-				};
-				// Receipt capture and consistency checking precede the first await.
-				captured = candidate.reclaimInstalledV3Runtime({ aheReceipt: ahe, issuanceReceipt: receipts.issuanceReceipt, successor: {} });
+					Set.prototype.has = function (search: unknown): boolean {
+						if (originalHas.call(subject, search)) membershipComparisons += 1;
+						return originalHas.call(this, search);
+					};
+					// Receipt capture and consistency checking precede the first await.
+					captured = candidate.reclaimInstalledV3Runtime({
+						aheReceipt: ahe,
+						issuanceReceipt: receipts.issuanceReceipt,
+						successor: {},
+					});
+				} finally {
+					Array.prototype.includes = originalIncludes;
+					Set.prototype.has = originalHas;
+				}
+				expect(await captured!).toMatchObject({ ok: false, code: "D109D_IDENTITY_MISMATCH" });
+				for (const mutant of [
+					{ ...ahe, deletedGenerationIds: [...ids.slice(0, -1), "f2" + "0".repeat(62)] },
+					{ ...ahe, reclaimedGenerationIds: [...ids.slice(0, -1), ids[0]] },
+					{ ...ahe, deletedGenerationIds: [...ids.slice(0, -1), ids[0]] },
+				]) {
+					await expectCode(
+						() =>
+							candidate.reclaimInstalledV3Runtime!({
+								aheReceipt: mutant,
+								issuanceReceipt: receipts.issuanceReceipt,
+								successor: {},
+							}),
+						"D109D_RECEIPT_MISMATCH"
+					);
+				}
+				await expectCode(
+					() =>
+						candidate.reclaimInstalledV3Runtime!({
+							aheReceipt: { ...ahe, reclaimedGenerationIds: ["invalid"] },
+							issuanceReceipt: receipts.issuanceReceipt,
+							successor: {},
+						}),
+					"D109D_INVALID_ARGUMENT"
+				);
+				expect(await reclaim(fixture, receipts)).toMatchObject({ ok: true, replay: false });
+				console.info(
+					JSON.stringify({
+						site: "reclamation-receipt-preparation",
+						entries: ids.length,
+						subsetScans,
+						membershipComparisons,
+					})
+				);
+				expect(subsetScans).toBe(0);
+				expect(membershipComparisons).toBe(ids.length * 2);
 			} finally {
-				Array.prototype.includes = originalIncludes;
-				Set.prototype.has = originalHas;
+				await fixture.close();
 			}
-			expect(await captured!).toMatchObject({ ok: false, code: "D109D_IDENTITY_MISMATCH" });
-			for (const mutant of [
-				{ ...ahe, deletedGenerationIds: [...ids.slice(0, -1), "f2" + "0".repeat(62)] },
-				{ ...ahe, reclaimedGenerationIds: [...ids.slice(0, -1), ids[0]] },
-				{ ...ahe, deletedGenerationIds: [...ids.slice(0, -1), ids[0]] },
-			]) {
-				await expectCode(() => candidate.reclaimInstalledV3Runtime!({ aheReceipt: mutant, issuanceReceipt: receipts.issuanceReceipt, successor: {} }), "D109D_RECEIPT_MISMATCH");
-			}
-			await expectCode(() => candidate.reclaimInstalledV3Runtime!({ aheReceipt: { ...ahe, reclaimedGenerationIds: ["invalid"] }, issuanceReceipt: receipts.issuanceReceipt, successor: {} }), "D109D_INVALID_ARGUMENT");
-			expect(await reclaim(fixture, receipts)).toMatchObject({ ok: true, replay: false });
-			console.info(JSON.stringify({ site: "reclamation-receipt-preparation", entries: ids.length, subsetScans, membershipComparisons }));
-			expect(subsetScans).toBe(0);
-			expect(membershipComparisons).toBe(ids.length * 2);
-		} finally {
-			await fixture.close();
 		}
-	});
+	);
 
 	it.skipIf(!readiness.ready)("enforces the exact refusal matrix and precedence with zero writes", async () => {
 		const fixture = await openD109dHotFixture();

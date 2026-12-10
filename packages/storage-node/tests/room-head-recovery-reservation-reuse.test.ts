@@ -52,7 +52,10 @@ test("an account lease's unfenced recovery reservation excludes the fence writer
 	const prepare = DatabaseSync.prototype.prepare;
 	const connections = new WeakSet<DatabaseSync>();
 	let opens = 0;
-	const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+	const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+		this: DatabaseSync,
+		sql: string
+	) {
 		if (sql === CHECK && !connections.has(this)) {
 			connections.add(this);
 			opens++;

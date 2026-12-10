@@ -47,7 +47,13 @@ const names = [
 	"derivePolicyReplacement",
 	"derivePolicySettlement",
 	"settlementOwnRowWindowExpired",
-	...["displacedSourceFor", "keptDisplacedSources", "settlementSourceAuthorityFor", "settlementSourceAuthorityRecordFor", "refreshSettlementSourceAuthorities"].filter(present),
+	...[
+		"displacedSourceFor",
+		"keptDisplacedSources",
+		"settlementSourceAuthorityFor",
+		"settlementSourceAuthorityRecordFor",
+		"refreshSettlementSourceAuthorities",
+	].filter(present),
 ];
 const code = names.map(declaration).join("\n");
 
@@ -64,8 +70,10 @@ const context = {
 	sameBytes: (a: Uint8Array, b: Uint8Array): boolean => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0,
 	currentRegistration: () => true,
 	// Premise: an authorization is a Writer list (the real check is authorizeLatchedApplicationWrite).
-	isV3ApplicationAuthorAuthorized: (authorization: { writers?: string[]; value?: { writers: string[] } }, author: string) =>
-		(authorization.writers ?? authorization.value?.writers ?? []).includes(author),
+	isV3ApplicationAuthorAuthorized: (
+		authorization: { writers?: string[]; value?: { writers: string[] } },
+		author: string
+	) => (authorization.writers ?? authorization.value?.writers ?? []).includes(author),
 	verifiedNestedNativeSources: new WeakSet(),
 	// No verified historical owner names a source older than the immediately closed epoch.
 	resolveVerifiedHistoricalSourceAcl: () => undefined,
@@ -91,12 +99,23 @@ const context = {
 	// Premise (tests/creator-source-authority-record.test.ts authenticates the real bytes): a record's
 	// bytes name its epoch, anchor and Writers; "forged" bytes do not open.
 	openCreatorSourceAuthority: (_trust: unknown, bytes: Uint8Array) => {
-		const value = JSON.parse(Buffer.from(bytes).toString("utf8")) as { epoch: number; anchor: string; writers: string[]; forged?: true };
-		return value.forged === true ? undefined : {
-			trust: { currentEpoch: value.epoch, currentAnchorDigest: value.anchor },
-			acl: { permissionless: false, members: value.writers.map((author) => ({ author, groups: ["writer"] })), writers: value.writers },
-			context: { digest: Uint8Array.of(value.epoch), exactCanonicalContextBytes: bytes },
+		const value = JSON.parse(Buffer.from(bytes).toString("utf8")) as {
+			epoch: number;
+			anchor: string;
+			writers: string[];
+			forged?: true;
 		};
+		return value.forged === true
+			? undefined
+			: {
+					trust: { currentEpoch: value.epoch, currentAnchorDigest: value.anchor },
+					acl: {
+						permissionless: false,
+						members: value.writers.map((author) => ({ author, groups: ["writer"] })),
+						writers: value.writers,
+					},
+					context: { digest: Uint8Array.of(value.epoch), exactCanonicalContextBytes: bytes },
+				};
 	},
 };
 const functions = Function(
@@ -226,12 +245,17 @@ describe("rule R blocker (c): the source authority of a row displaced more than 
 	const recordBytes = (epoch: number, writers: string[] = [writer], extra: Record<string, unknown> = {}) =>
 		new Uint8Array(Buffer.from(JSON.stringify({ epoch, anchor: `anchor-${epoch}`, writers, ...extra })));
 	const sourceRecord = (epoch: number, writers?: string[], extra?: Record<string, unknown>) => ({
-		sourceEpoch: epoch, sources: [7], digest: Uint8Array.of(epoch, ...(extra === undefined ? [] : [0xee])),
-		exactCanonicalAuthorityBytes: recordBytes(epoch, writers, extra) });
+		sourceEpoch: epoch,
+		sources: [7],
+		digest: Uint8Array.of(epoch, ...(extra === undefined ? [] : [0xee])),
+		exactCanonicalAuthorityBytes: recordBytes(epoch, writers, extra),
+	});
 	const coldReopened = (records: readonly unknown[]) => {
 		const value: Record<string, unknown> = registration();
 		const refresh = functions.refreshSettlementSourceAuthorities;
-		expect(refresh, "refreshSettlementSourceAuthorities (the plane authenticates the plan's records)").toBeTypeOf("function");
+		expect(refresh, "refreshSettlementSourceAuthorities (the plane authenticates the plan's records)").toBeTypeOf(
+			"function"
+		);
 		refresh!(value, { sourceAuthorities: records });
 		return value;
 	};
@@ -241,7 +265,9 @@ describe("rule R blocker (c): the source authority of a row displaced more than 
 			disposition: "rebase",
 			operations: [{ ...move, rebased: true }],
 		});
-		expect(derive(coldReopened([sourceRecord(3), sourceRecord(4)]), displaced(3))).toMatchObject({ disposition: "rebase" });
+		expect(derive(coldReopened([sourceRecord(3), sourceRecord(4)]), displaced(3))).toMatchObject({
+			disposition: "rebase",
+		});
 		// The plane's own displaced epoch still uses its displaced source.
 		expect(derive(coldReopened([sourceRecord(4)]), displaced(5))).toMatchObject({ disposition: "rebase" });
 	});
@@ -250,7 +276,9 @@ describe("rule R blocker (c): the source authority of a row displaced more than 
 		// The author was not a Writer in the source epoch.
 		expect(() => derive(coldReopened([sourceRecord(4, ["someone-else"])]), displaced(4))).toThrow(UNAVAILABLE);
 		// Bytes that do not open, a record of another epoch, a row signed on another anchor.
-		expect(() => derive(coldReopened([sourceRecord(4, [writer], { forged: true })]), displaced(4))).toThrow(UNAVAILABLE);
+		expect(() => derive(coldReopened([sourceRecord(4, [writer], { forged: true })]), displaced(4))).toThrow(
+			UNAVAILABLE
+		);
 		expect(() => derive(coldReopened([sourceRecord(3)]), displaced(4))).toThrow(UNAVAILABLE);
 		expect(() => derive(coldReopened([sourceRecord(4)]), displaced(4, "anchor-forked"))).toThrow(UNAVAILABLE);
 		// A record whose bytes name another epoch than its sourceEpoch, or the plane's own epoch: ignored.

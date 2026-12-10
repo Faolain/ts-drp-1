@@ -33,7 +33,12 @@ const parsed = ts.createSourceFile(path.pathname, source, ts.ScriptTarget.Latest
 function closure(name: string): string {
 	const found: string[] = [];
 	const visit = (node: ts.Node): void => {
-		if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name && node.initializer !== undefined)
+		if (
+			ts.isVariableDeclaration(node) &&
+			ts.isIdentifier(node.name) &&
+			node.name.text === name &&
+			node.initializer !== undefined
+		)
 			found.push(node.initializer.getText(parsed));
 		ts.forEachChild(node, visit);
 	};
@@ -68,7 +73,8 @@ function harness(): Harness {
 	const context = {
 		issuanceStore: store,
 		settlementScope: SCOPE,
-		sameBytes: (left: Uint8Array, right: Uint8Array): boolean => Buffer.compare(Buffer.from(left), Buffer.from(right)) === 0,
+		sameBytes: (left: Uint8Array, right: Uint8Array): boolean =>
+			Buffer.compare(Buffer.from(left), Buffer.from(right)) === 0,
 		bytes: (value: Uint8Array): Uint8Array => new Uint8Array(value),
 		encodeCanonical,
 		settlementHandBacksAtOrigin,
@@ -78,13 +84,19 @@ function harness(): Harness {
 	const made = Function(
 		...Object.keys(context),
 		`"use strict"; let windowDeferredMoves = 0;${
-			ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
+			ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+				.outputText
 		} return { handBackRefusedReplay, deferred: () => windowDeferredMoves };`
 	)(...Object.values(context)) as { handBackRefusedReplay: Harness["handBack"]; deferred: () => number };
 	return { store, handBack: made.handBackRefusedReplay, deferred: made.deferred };
 }
 const displaced = (sequence: number, epoch: number) =>
-	Object.freeze({ authorSequence: sequence, vertexDigest: digestOf(sequence), epoch, intents: [{ operation: move(sequence) }] });
+	Object.freeze({
+		authorSequence: sequence,
+		vertexDigest: digestOf(sequence),
+		epoch,
+		intents: [{ operation: move(sequence) }],
+	});
 async function seed(store: Harness["store"], records: readonly unknown[] | undefined): Promise<void> {
 	await store.transactWriteSettlementPlan({
 		expectedRevision: null,

@@ -58,6 +58,25 @@ const trackP2cHarnessFixtures = ["tests/fixtures/track-p2-c/child-preload.mjs"];
 const trackP2eExactSourceFixtures = ["tests/fixtures/track-p2-e/message-register/blueprint.ts"];
 const trackP2eExactArtifactFixtures = ["tests/fixtures/track-p2-e/message-register/artifact.mjs"];
 const trackP2eHarnessFixtures = ["tests/fixtures/track-p2-e/build-synthetic-bundle.mjs"];
+// Byte-pinned compiled blueprint artifacts and catalog-pinned authoring sources verified by
+// tests/blueprint-runtime-profile-rebuild.test.ts and tests/phase-3h-chat-zone-migration-red.test.ts.
+const pinnedBlueprintPrettierExclusions = [
+	"examples/chat/capacity-blueprint/blueprint.ts",
+	"examples/chat/shares-v6-blueprint/blueprint.ts",
+	"examples/grid/blueprint/blueprint.ts",
+	"examples/grid/src/zone-state-artifact.mjs",
+	"examples/grid/src/zone-state-predecessor-artifact.mjs",
+	"examples/grid/src/zone-state-v3-artifact.mjs",
+	"examples/threejs-arena/src/zone-blueprint/zone-state-artifact.mjs",
+	"examples/threejs-arena/src/zone-blueprint/zone-state-predecessor-artifact.mjs",
+	"packages/blueprints/blueprint/canvas/blueprint.ts",
+	"packages/blueprints/src/v3-canvas-artifact.mjs",
+];
+// Plain-ESM Node test harness fixtures shadowed by sibling .d.mts files in tsconfig.eslint.json.
+const siblingDtsShadowedMjsFixtures = [
+	"packages/storage-node/tests/fixtures/phase-3a1b-p4-node-preload.mjs",
+	"packages/storage-node/tests/fixtures/phase-3a1b-p4-node-sql-classifier.mjs",
+];
 
 /** @type {import("typescript-eslint").ConfigArray} */
 const config = tsLintConfig(
@@ -75,6 +94,11 @@ const config = tsLintConfig(
 			"**/bundle/*",
 			"**/coverage/*",
 			"packages/protocol-v2/conformance/ahe-reference/**",
+			// Gitignored historical agent logs (10k+ review/run artifacts, never product or test code).
+			"**/.logs/**",
+			// SHA-256 byte-pinned v1 snapshot-transfer fixtures (packages/storage-node/tests/snapshot-recovery-owner-red.test.ts).
+			"packages/storage-browser/tests/fixtures/legacy-snapshot-transfer.mjs",
+			"packages/storage-node/tests/fixtures/legacy-snapshot-transfer.mjs",
 			"**/.network-spike-raw/*",
 			"**/.tldr/*",
 			"**/flamegraph.*",
@@ -371,6 +395,22 @@ const config = tsLintConfig(
 		},
 	},
 	{
+		files: pinnedBlueprintPrettierExclusions,
+		rules: {
+			"prettier/prettier": "off",
+		},
+	},
+	{
+		files: siblingDtsShadowedMjsFixtures,
+		...configs.disableTypeChecked,
+	},
+	{
+		files: ["packages/storage-node/tests/fixtures/phase-3a1b-p4-node-sql-classifier.mjs"],
+		rules: {
+			"@typescript-eslint/explicit-function-return-type": "off",
+		},
+	},
+	{
 		files: ["examples/threejs-arena/**/*.{ts,tsx,mts,js,mjs}"],
 		languageOptions: {
 			parserOptions: {
@@ -379,7 +419,7 @@ const config = tsLintConfig(
 		},
 	},
 	{
-		files: ["packages/protocol-v2/**/*.{ts,tsx,mts}"],
+		files: ["packages/protocol-v2/{src,tests}/**/*.{ts,tsx,mts}"],
 		languageOptions: {
 			parserOptions: {
 				project: "./packages/protocol-v2/tsconfig.json",

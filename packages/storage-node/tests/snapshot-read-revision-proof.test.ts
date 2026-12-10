@@ -68,7 +68,12 @@ function countReadTransactions(): { count(): number; restore(): void } {
 		if (/^\s*BEGIN(?:\s+DEFERRED)?\s*;?\s*$/iu.test(sql)) begins++;
 		Reflect.apply(original, this, [sql]);
 	};
-	return { count: () => begins, restore: () => { DatabaseSync.prototype.exec = original; } };
+	return {
+		count: () => begins,
+		restore: () => {
+			DatabaseSync.prototype.exec = original;
+		},
+	};
 }
 
 describe("snapshot store reads proven by an unchanged revision open no transaction", () => {
@@ -116,7 +121,11 @@ describe("snapshot store reads proven by an unchanged revision open no transacti
 		await retain(store, "slice-one");
 		const first = await store.readRetirementAdmissionImage({ objectId: "slice-one" });
 		const snapshot = structuredClone(first);
-		try { Reflect.set(first, "image", "caller-mutated"); } catch { /* frozen is fine */ }
+		try {
+			Reflect.set(first, "image", "caller-mutated");
+		} catch {
+			/* frozen is fine */
+		}
 		expect(await store.readRetirementAdmissionImage({ objectId: "slice-one" })).toEqual(snapshot);
 	});
 });

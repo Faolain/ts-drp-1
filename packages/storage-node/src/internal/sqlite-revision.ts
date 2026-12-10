@@ -122,7 +122,13 @@ export class HeldRevision {
  * @returns The copy and its retained byte size, or undefined for any other shape.
  */
 function copied(value: unknown): { value: unknown; bytes: number } | undefined {
-	if (value === null || value === undefined || typeof value === "boolean" || typeof value === "number" || typeof value === "string")
+	if (
+		value === null ||
+		value === undefined ||
+		typeof value === "boolean" ||
+		typeof value === "number" ||
+		typeof value === "string"
+	)
 		return { value, bytes: typeof value === "string" ? value.length * 2 : 8 };
 	if (value instanceof Uint8Array) return { value: Uint8Array.prototype.slice.call(value), bytes: value.byteLength };
 	if (Array.isArray(value)) {
@@ -218,7 +224,8 @@ export class RevisionReadMemo {
 	public begin(database: DatabaseSync, hold?: object): void {
 		this.#current = false;
 		// Outside an explicit transaction the reads would not share one snapshot.
-		if ((database as { isTransaction?: boolean }).isTransaction === false) throw new Error("SQLITE_REVISION_OUTSIDE_TRANSACTION");
+		if ((database as { isTransaction?: boolean }).isTransaction === false)
+			throw new Error("SQLITE_REVISION_OUTSIDE_TRANSACTION");
 		const revision = this.#revisionOf(database, hold);
 		this.#hold = hold;
 		if (revision !== this.#revision) this.clear();

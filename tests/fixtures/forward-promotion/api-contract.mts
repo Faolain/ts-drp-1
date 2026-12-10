@@ -1,18 +1,23 @@
-import type { CurrentAnchorTrust } from '@ts-drp/protocol-v3';
+import type { CurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import {
-  prepareCreatorForwardPromotion, prepareCreatorForwardPromotionSuccessor,
-  completeCreatorForwardPromotionSuccessor, openCreatorForwardPromotionSuccessorTrust,
-  type CreatorForwardPromotionPreparation, type CreatorForwardPromotionAnchorPreparation,
-  type VerifiedCreatorClose, type CreatorAnchorPreparation,
-} from '@ts-drp/protocol-v3/creator-close';
+	prepareCreatorForwardPromotion,
+	prepareCreatorForwardPromotionSuccessor,
+	completeCreatorForwardPromotionSuccessor,
+	openCreatorForwardPromotionSuccessorTrust,
+	type CreatorForwardPromotionPreparation,
+	type CreatorForwardPromotionAnchorPreparation,
+	type VerifiedCreatorClose,
+	type CreatorAnchorPreparation,
+} from "@ts-drp/protocol-v3/creator-close";
 import {
-  openCreatorForwardPromotion, resolveCreatorForwardPromotion,
-  type VerifiedCreatorForwardPromotion,
-} from '../../../packages/node/src/internal/creator-transition-advance.js';
-import type { CreatorSuccessorLiveMaterial } from '../../../packages/node/src/internal/creator-successor-live.js';
-import type { CreatorAnchorSigningRequest } from '@ts-drp/protocol-v3/internal/creator-anchor-signing-request';
-import type { SealAuthority } from '@ts-drp/protocol-v3/seal';
-import type { PromotionFixture } from './promotion.mjs';
+	openCreatorForwardPromotion,
+	resolveCreatorForwardPromotion,
+	type VerifiedCreatorForwardPromotion,
+} from "../../../packages/node/src/internal/creator-transition-advance.js";
+import type { CreatorSuccessorLiveMaterial } from "../../../packages/node/src/internal/creator-successor-live.js";
+import type { CreatorAnchorSigningRequest } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
+import type { SealAuthority } from "@ts-drp/protocol-v3/seal";
+import type { PromotionFixture } from "./promotion.mjs";
 
 declare const fixture: PromotionFixture;
 declare const authority: SealAuthority;
@@ -22,25 +27,33 @@ declare const decision: VerifiedCreatorForwardPromotion;
 
 const authored = prepareCreatorForwardPromotion(fixture.preparationInput);
 if (authored.ok) {
-  const prepared: CreatorForwardPromotionPreparation = authored.promotion;
-  const bytes: Uint8Array = authored.exactCanonicalCutValueBytes;
-  const digest: string = authored.valueDigest;
-  void [prepared, bytes, digest];
+	const prepared: CreatorForwardPromotionPreparation = authored.promotion;
+	const bytes: Uint8Array = authored.exactCanonicalCutValueBytes;
+	const digest: string = authored.valueDigest;
+	void [prepared, bytes, digest];
 }
-const next = prepareCreatorForwardPromotionSuccessor({ authority, promotion, exactCanonicalCommitQcBytes: fixture.qc.bytes });
+const next = prepareCreatorForwardPromotionSuccessor({
+	authority,
+	promotion,
+	exactCanonicalCommitQcBytes: fixture.qc.bytes,
+});
 if (next.ok) {
-  const request: CreatorAnchorSigningRequest = next.signingRequest;
-  const prepared: CreatorForwardPromotionAnchorPreparation = next.preparation;
-  void [request, prepared];
+	const request: CreatorAnchorSigningRequest = next.signingRequest;
+	const prepared: CreatorForwardPromotionAnchorPreparation = next.preparation;
+	void [request, prepared];
 }
 completeCreatorForwardPromotionSuccessor({ preparation, detachedSignature: new Uint8Array(64) });
-openCreatorForwardPromotionSuccessorTrust({ currentTrust: fixture.input.currentTrust, exactCanonicalCutValueBytes: fixture.cut.bytes,
-  exactCanonicalCommitQcBytes: fixture.qc.bytes, exactCanonicalTrustStateRecordBytes: fixture.nextRecord.bytes });
+openCreatorForwardPromotionSuccessorTrust({
+	currentTrust: fixture.input.currentTrust,
+	exactCanonicalCutValueBytes: fixture.cut.bytes,
+	exactCanonicalCommitQcBytes: fixture.qc.bytes,
+	exactCanonicalTrustStateRecordBytes: fixture.nextRecord.bytes,
+});
 const opened = openCreatorForwardPromotion(fixture.input);
 if (opened.ok) {
-  const genuine: VerifiedCreatorForwardPromotion = opened.promotion;
-  const identity = resolveCreatorForwardPromotion(genuine);
-  void identity;
+	const genuine: VerifiedCreatorForwardPromotion = opened.promotion;
+	const identity = resolveCreatorForwardPromotion(genuine);
+	void identity;
 }
 // New fieldless decisions must still have nominal, foreign-refusing custody.
 // @ts-expect-error observer facts cannot mint a decision

@@ -2,12 +2,23 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { createCurrentAnchorTrustStore } from "@ts-drp/control-plane";
 import type { DurableIssuanceOutboxRecord, DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
-import { bindDurableIssuancePruningMaintenance, durableIssuancePruningMaintenanceForStore, ISSUANCE_RETIREMENT_LIMITS } from "@ts-drp/issuance-store/maintenance";
+import {
+	bindDurableIssuancePruningMaintenance,
+	durableIssuancePruningMaintenanceForStore,
+	ISSUANCE_RETIREMENT_LIMITS,
+} from "@ts-drp/issuance-store/maintenance";
 import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
 import { MessageQueueManager } from "@ts-drp/message-queue";
 import { type AheDurableStore, parseStorageObjectId, type StorageObjectId } from "@ts-drp/storage";
 import { type DRPNetworkNode, Message, MessageType, V3Envelope } from "@ts-drp/types";
-import { mkdtempSync, removeFixtureDirectory, tmpdir, createFixtureAheStore, createFixtureIssuanceStore, createFixtureJournalStore } from "./native-backend.js";
+import {
+	mkdtempSync,
+	removeFixtureDirectory,
+	tmpdir,
+	createFixtureAheStore,
+	createFixtureIssuanceStore,
+	createFixtureJournalStore,
+} from "./native-backend.js";
 import path from "node:path";
 
 import { createV3ChatApplication } from "../../../examples/v3-chat/src/index.js";
@@ -1192,7 +1203,7 @@ export async function runSharedPlaneScenario(
 				await reopenedStore.close();
 			}
 		}
-		const snapshotStore = targetStore ?? await createFixtureIssuanceStore({ primaryFilename: lineageFilename });
+		const snapshotStore = targetStore ?? (await createFixtureIssuanceStore({ primaryFilename: lineageFilename }));
 		try {
 			const lineage = await snapshotStore.readLineage(scope);
 			return Object.freeze({
@@ -1384,9 +1395,12 @@ export async function runTerminalCommitScenario(): Promise<TerminalCommitScenari
 				signRegisteredVertexDigest: (digest) =>
 					Promise.resolve(ed25519.sign(new Uint8Array(digest), hexBytes(plane.privateKeySeedHex))),
 			});
-			await Promise.race([earlierSinkStarted, earlierIssuePromise.then(result => {
-				if (!result.ok) throw new TypeError(`terminal earlier issue refused before sink: ${JSON.stringify(result)}`);
-			})]);
+			await Promise.race([
+				earlierSinkStarted,
+				earlierIssuePromise.then((result) => {
+					if (!result.ok) throw new TypeError(`terminal earlier issue refused before sink: ${JSON.stringify(result)}`);
+				}),
+			]);
 			const beginPromise = Promise.resolve(
 				Reflect.apply(Reflect.get(activated.handle, "beginTerminalTransition") as () => unknown, activated.handle, [])
 			);
@@ -2066,44 +2080,86 @@ export async function runTerminalPreEffectScenario(
 								]),
 								signRegisteredVertexDigest: (digest: Uint8Array) => {
 									signerCalls += 1;
-									if (kind === "signer-rejection") return Promise.reject(new TypeError("controlled terminal signer rejection"));
+									if (kind === "signer-rejection")
+										return Promise.reject(new TypeError("controlled terminal signer rejection"));
 									return Promise.resolve(ed25519.sign(new Uint8Array(digest), hexBytes(plane.privateKeySeedHex)));
 								},
 							}),
 						]
 					);
 					if (kind === "signer-rejection") {
-						resumeAfterRejectedSigner = Reflect.apply(Reflect.get(terminalCapability as object, "resume") as () => unknown, terminalCapability, []);
-						warmBeginAfterRejectedSigner = await Reflect.apply(Reflect.get(activated.handle, "beginTerminalTransition") as () => unknown, activated.handle, []);
+						resumeAfterRejectedSigner = Reflect.apply(
+							Reflect.get(terminalCapability as object, "resume") as () => unknown,
+							terminalCapability,
+							[]
+						);
+						warmBeginAfterRejectedSigner = await Reflect.apply(
+							Reflect.get(activated.handle, "beginTerminalTransition") as () => unknown,
+							activated.handle,
+							[]
+						);
 						activated.handle.deactivate();
 						const native = durableIssuancePruningMaintenanceForStore(store);
-						if (native?.readBoundedRecoveryCensus === undefined) throw new TypeError("terminal native recovery census is unavailable");
-						const before = encodeCanonical(await native.readBoundedRecoveryCensus({objectId, limits: ISSUANCE_RETIREMENT_LIMITS}));
-						await journal.close(); await store.close();
+						if (native?.readBoundedRecoveryCensus === undefined)
+							throw new TypeError("terminal native recovery census is unavailable");
+						const before = encodeCanonical(
+							await native.readBoundedRecoveryCensus({ objectId, limits: ISSUANCE_RETIREMENT_LIMITS })
+						);
+						await journal.close();
+						await store.close();
 						journal = await installJournal(plane);
-						store = await createFixtureIssuanceStore({primaryFilename: path.join(directory,"issuance")});
+						store = await createFixtureIssuanceStore({ primaryFilename: path.join(directory, "issuance") });
 						const coldCapability = await plane.prepareAgain();
-						coldRecovery = await recoverV3LiveReplica({capability: coldCapability,
-							classifyTerminalVertex: (input: never) => terminalClassifier(plane.author,input),
+						coldRecovery = await recoverV3LiveReplica({
+							capability: coldCapability,
+							classifyTerminalVertex: (input: never) => terminalClassifier(plane.author, input),
 							exactCanonicalLatchedAclBytes: plane.exactCanonicalLatchedAclBytes,
-							issuanceScope: scope, issuanceStore: store, liveJournalStore: journal} as never);
-						if (Reflect.get(coldRecovery as object,"ok") !== true) throw new TypeError("terminal uncertain cold recovery failed");
+							issuanceScope: scope,
+							issuanceStore: store,
+							liveJournalStore: journal,
+						} as never);
+						if (Reflect.get(coldRecovery as object, "ok") !== true)
+							throw new TypeError("terminal uncertain cold recovery failed");
 						const reopenedNative = durableIssuancePruningMaintenanceForStore(store);
-						if (reopenedNative?.readBoundedRecoveryCensus === undefined) throw new TypeError("terminal cold native census is unavailable");
-						const after = encodeCanonical(await reopenedNative.readBoundedRecoveryCensus({objectId,limits:ISSUANCE_RETIREMENT_LIMITS}));
+						if (reopenedNative?.readBoundedRecoveryCensus === undefined)
+							throw new TypeError("terminal cold native census is unavailable");
+						const after = encodeCanonical(
+							await reopenedNative.readBoundedRecoveryCensus({ objectId, limits: ISSUANCE_RETIREMENT_LIMITS })
+						);
 						nativeImagePreservedAcrossCold = bytesHex(before) === bytesHex(after);
-						const cold = activateV3LivePlane({capability: Reflect.get(coldRecovery as object,"capability") as never,
-							messageQueueManager: new MessageQueueManager<Message>({logConfig:{level:"silent"}}),
-							networkNode: network("terminal-signer-cold",[]),onAdmittedVertex:()=>Object.freeze({kind:"terminal-accepted" as const})});
+						const cold = activateV3LivePlane({
+							capability: Reflect.get(coldRecovery as object, "capability") as never,
+							messageQueueManager: new MessageQueueManager<Message>({ logConfig: { level: "silent" } }),
+							networkNode: network("terminal-signer-cold", []),
+							onAdmittedVertex: () => Object.freeze({ kind: "terminal-accepted" as const }),
+						});
 						if (!cold.ok) throw new TypeError("terminal uncertain cold activation failed");
 						try {
-							coldBegin = await Reflect.apply(Reflect.get(cold.handle,"beginTerminalTransition") as () => unknown,cold.handle,[]);
-							const retryCapability = Reflect.get(coldBegin as object,"capability");
-							sameIntentRetry = await Reflect.apply(Reflect.get(retryCapability as object,"publishTerminal") as (input:unknown)=>unknown,retryCapability,[{
-								operations:[{logicalTime:9,operation:{action:"migrationActivation",decision:{version:1}}}],
-								signRegisteredVertexDigest:(digest:Uint8Array)=>{signerCalls+=1;return Promise.resolve(ed25519.sign(new Uint8Array(digest),hexBytes(plane.privateKeySeedHex)));}}]);
+							coldBegin = await Reflect.apply(
+								Reflect.get(cold.handle, "beginTerminalTransition") as () => unknown,
+								cold.handle,
+								[]
+							);
+							const retryCapability = Reflect.get(coldBegin as object, "capability");
+							sameIntentRetry = await Reflect.apply(
+								Reflect.get(retryCapability as object, "publishTerminal") as (input: unknown) => unknown,
+								retryCapability,
+								[
+									{
+										operations: [
+											{ logicalTime: 9, operation: { action: "migrationActivation", decision: { version: 1 } } },
+										],
+										signRegisteredVertexDigest: (digest: Uint8Array) => {
+											signerCalls += 1;
+											return Promise.resolve(ed25519.sign(new Uint8Array(digest), hexBytes(plane.privateKeySeedHex)));
+										},
+									},
+								]
+							);
 							signerCallsAfterRetry = signerCalls;
-						} finally {cold.handle.deactivate();}
+						} finally {
+							cold.handle.deactivate();
+						}
 					}
 				}
 			} finally {
@@ -2118,8 +2174,13 @@ export async function runTerminalPreEffectScenario(
 			recovery,
 			signerCalls,
 			terminalCandidateByteCharge,
-			resumeAfterRejectedSigner, warmBeginAfterRejectedSigner, coldRecovery, coldBegin, sameIntentRetry,
-			nativeImagePreservedAcrossCold, signerCallsAfterRetry,
+			resumeAfterRejectedSigner,
+			warmBeginAfterRejectedSigner,
+			coldRecovery,
+			coldBegin,
+			sameIntentRetry,
+			nativeImagePreservedAcrossCold,
+			signerCallsAfterRetry,
 		});
 	} finally {
 		await journal?.close();
@@ -2390,8 +2451,9 @@ export async function runCrossObjectActivationScenario(
 						action: "migrationActivation",
 						decision: Object.freeze({
 							targetAnchorDigest: target.anchorDigest,
-							targetBlueprintDigest: (decodeCanonical(target.exactCanonicalAnchorPreimageBytes) as { blueprintDigest: string })
-								.blueprintDigest,
+							targetBlueprintDigest: (
+								decodeCanonical(target.exactCanonicalAnchorPreimageBytes) as { blueprintDigest: string }
+							).blueprintDigest,
 							targetObjectId,
 							version: 1,
 						}),
@@ -2469,9 +2531,13 @@ export async function runCrossObjectActivationScenario(
 			const activated = activateV3LivePlane({
 				capability: Reflect.get(recovery, "capability") as never,
 				messageQueueManager: new MessageQueueManager<Message>({ logConfig: { level: "silent" } }),
-				networkNode: {...targetNetwork, publishMessage: async (...args: Parameters<typeof targetNetwork.publishMessage>) => {
-					await pausePublication?.(); return targetNetwork.publishMessage(...args);
-				}},
+				networkNode: {
+					...targetNetwork,
+					publishMessage: async (...args: Parameters<typeof targetNetwork.publishMessage>) => {
+						await pausePublication?.();
+						return targetNetwork.publishMessage(...args);
+					},
+				},
 				onAdmittedVertex: () => Object.freeze({ kind: "continue" as const }),
 			});
 			if (!activated.ok) throw new TypeError(`Phase 3h cross-object activation failed: ${activated.kind}`);
@@ -2494,41 +2560,99 @@ export async function runCrossObjectActivationScenario(
 							authorSequence: Reflect.get(selected as object, "authorSequence") as number,
 							digest: Reflect.get(selected as object, "vertexDigest") as string,
 							// The original scalar selector permits unrelated properties.
-							ignoredCallerMetadata: {mustNotBecomeProtocolInput:true},
+							ignoredCallerMetadata: { mustNotBecomeProtocolInput: true },
 						};
 						if (completionMode === "stalled") {
 							let unblock!: () => void, entered!: () => void;
-							const gate = new Promise<void>(resolve => {unblock=resolve;}), began = new Promise<void>(resolve => {entered=resolve;});
+							const gate = new Promise<void>((resolve) => {
+									unblock = resolve;
+								}),
+								began = new Promise<void>((resolve) => {
+									entered = resolve;
+								});
 							const pending: Promise<unknown>[] = [];
 							try {
-								pausePublication = async () => {entered();await gate;};
-								const publication = activated.handle.publishPending(); pending.push(publication);
-								await Promise.race([began,publication.then(() => {throw new Error("original native target publisher did not enter");})]);
-								const originalInput = {...completionInput};
-								const firstCut = Array.from({length:40}, () => activated.handle.completeRebaseSource(completionInput)); pending.push(...firstCut);
-								const wrong = activated.handle.completeRebaseSource({...originalInput,digest:"0".repeat(64)}); pending.push(wrong);
-								const secondCut = Array.from({length:40}, () => activated.handle.completeRebaseSource(completionInput)); pending.push(...secondCut);
+								pausePublication = async () => {
+									entered();
+									await gate;
+								};
+								const publication = activated.handle.publishPending();
+								pending.push(publication);
+								await Promise.race([
+									began,
+									publication.then(() => {
+										throw new Error("original native target publisher did not enter");
+									}),
+								]);
+								const originalInput = { ...completionInput };
+								const firstCut = Array.from({ length: 40 }, () =>
+									activated.handle.completeRebaseSource(completionInput)
+								);
+								pending.push(...firstCut);
+								const wrong = activated.handle.completeRebaseSource({ ...originalInput, digest: "0".repeat(64) });
+								pending.push(wrong);
+								const secondCut = Array.from({ length: 40 }, () =>
+									activated.handle.completeRebaseSource(completionInput)
+								);
+								pending.push(...secondCut);
 								let reenteredPublication: ReturnType<typeof activated.handle.republishRetained> | undefined;
-								const reentrantInput = new Proxy({...originalInput}, {get(target,key,receiver) {
-									if(key==="authorSequence")reenteredPublication=activated.handle.republishRetained();return Reflect.get(target,key,receiver);
-								}});
-								const reentrantCompletion=activated.handle.completeRebaseSource(reentrantInput);pending.push(reentrantCompletion);
-								if(reenteredPublication===undefined)throw new Error("original completion capture did not inspect its input before waiting");
+								const reentrantInput = new Proxy(
+									{ ...originalInput },
+									{
+										get(target, key, receiver) {
+											if (key === "authorSequence") reenteredPublication = activated.handle.republishRetained();
+											return Reflect.get(target, key, receiver);
+										},
+									}
+								);
+								const reentrantCompletion = activated.handle.completeRebaseSource(reentrantInput);
+								pending.push(reentrantCompletion);
+								if (reenteredPublication === undefined)
+									throw new Error("original completion capture did not inspect its input before waiting");
 								pending.push(reenteredPublication);
-								const afterReentry=Array.from({length:40},()=>activated.handle.completeRebaseSource(originalInput));pending.push(...afterReentry);
-								completionInput.digest="0".repeat(64);
-								const before = await sourceStore.readOutboxPage({scope:sourceScope,limit:16});
-								const beforeRelease = {firstCutFlights:new Set(firstCut).size,secondCutFlights:new Set(secondCut).size,
-									distinctCuts:firstCut[0]!==secondCut[0],reentrantCompletionIsFresh:reentrantCompletion!==secondCut[0],
-									afterReentryFlights:new Set(afterReentry).size,afterReentryIsFresh:afterReentry[0]!==reentrantCompletion,
-									sourceStates:before.map(row => ({authorSequence:row.commit.authorSequence,state:row.publishState}))};
-								unblock(); await Promise.all(pending);pausePublication=undefined;
-								targetPublication=await publication; completion=await firstCut[0];
-								const after=await sourceStore.readOutboxPage({scope:sourceScope,limit:16});
-								stalledCompletion={beforeRelease,firstCut:await Promise.all(firstCut),secondCut:await Promise.all(secondCut),wrong:await wrong,
-									reentrantCompletion:await reentrantCompletion,reenteredPublication:await reenteredPublication,afterReentry:await Promise.all(afterReentry),
-									afterSourceStates:after.map(row => ({authorSequence:row.commit.authorSequence,state:row.publishState})),sourceSequence:originalInput.authorSequence};
-							} finally {unblock();await Promise.allSettled(pending);pausePublication=undefined;}
+								const afterReentry = Array.from({ length: 40 }, () =>
+									activated.handle.completeRebaseSource(originalInput)
+								);
+								pending.push(...afterReentry);
+								completionInput.digest = "0".repeat(64);
+								const before = await sourceStore.readOutboxPage({ scope: sourceScope, limit: 16 });
+								const beforeRelease = {
+									firstCutFlights: new Set(firstCut).size,
+									secondCutFlights: new Set(secondCut).size,
+									distinctCuts: firstCut[0] !== secondCut[0],
+									reentrantCompletionIsFresh: reentrantCompletion !== secondCut[0],
+									afterReentryFlights: new Set(afterReentry).size,
+									afterReentryIsFresh: afterReentry[0] !== reentrantCompletion,
+									sourceStates: before.map((row) => ({
+										authorSequence: row.commit.authorSequence,
+										state: row.publishState,
+									})),
+								};
+								unblock();
+								await Promise.all(pending);
+								pausePublication = undefined;
+								targetPublication = await publication;
+								completion = await firstCut[0];
+								const after = await sourceStore.readOutboxPage({ scope: sourceScope, limit: 16 });
+								stalledCompletion = {
+									beforeRelease,
+									firstCut: await Promise.all(firstCut),
+									secondCut: await Promise.all(secondCut),
+									wrong: await wrong,
+									reentrantCompletion: await reentrantCompletion,
+									reenteredPublication: await reenteredPublication,
+									afterReentry: await Promise.all(afterReentry),
+									afterSourceStates: after.map((row) => ({
+										authorSequence: row.commit.authorSequence,
+										state: row.publishState,
+									})),
+									sourceSequence: originalInput.authorSequence,
+								};
+							} finally {
+								unblock();
+								await Promise.allSettled(pending);
+								pausePublication = undefined;
+							}
 						} else {
 							targetPublication = await activated.handle.publishPending();
 							completion = await activated.handle.completeRebaseSource(completionInput);

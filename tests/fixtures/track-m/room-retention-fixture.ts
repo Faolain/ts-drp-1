@@ -369,7 +369,11 @@ export async function transition(fixture: LullFixture, creator: OpenedRoom, reci
 	await creator.room.adoptCreatorSuccessor();
 	const transfer = await delivery(fixture, creator);
 	Reflect.set(recipient.networkNode, "createSnapshotChunkProtocolHost", () => transfer.port);
-	await recipient.room.installCreatorSuccessor({ offer: transfer.offer, peers: transfer.peers, ...creatorCurrency(creator.room) });
+	await recipient.room.installCreatorSuccessor({
+		offer: transfer.offer,
+		peers: transfer.peers,
+		...creatorCurrency(creator.room),
+	});
 	expect(recipient.room.authority()).toMatchObject({ epoch: epoch + 1, objectId: fixture.objectId });
 }
 

@@ -17,23 +17,32 @@ const testShard = process.env.VITEST_WORKER_ID === undefined ? process.env.TEST_
 const shardReporters = ["default", "blob", ...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions"] : [])];
 
 const config = defineConfig({
-	plugins: [{
-		name: "current-native-source-routing",
-		enforce: "pre",
-		resolveId(id: string, importer?: string) {
-			if (!importer || !id.startsWith(".") || !id.endsWith(".js")) return;
-			const source = path.resolve(path.dirname(importer), id.slice(0, -3) + ".ts");
-			if (source.startsWith(__dirname + "/") && existsSync(source)) return source;
+	plugins: [
+		{
+			name: "current-native-source-routing",
+			enforce: "pre",
+			resolveId(id: string, importer?: string) {
+				if (!importer || !id.startsWith(".") || !id.endsWith(".js")) return;
+				const source = path.resolve(path.dirname(importer), id.slice(0, -3) + ".ts");
+				if (source.startsWith(__dirname + "/") && existsSync(source)) return source;
+			},
 		},
-	}, tsconfigPaths({
-		// Frozen evidence is not a current TypeScript project. Preserve it, but
-		// do not crawl its intentionally partial historical configurations.
-		skip: (directory) => path.basename(directory) === ".logs",
-	})],
+		tsconfigPaths({
+			// Frozen evidence is not a current TypeScript project. Preserve it, but
+			// do not crawl its intentionally partial historical configurations.
+			skip: (directory) => path.basename(directory) === ".logs",
+		}),
+	],
 	resolve: {
 		alias: {
-			"@ts-drp/protocol-v3/internal/owned-signing-request": path.resolve(__dirname, "packages/protocol-v3/src/internal/owned-signing-request.ts"),
-			"@ts-drp/protocol-v3/internal/creator-source-expiry": path.resolve(__dirname, "packages/protocol-v3/src/internal/creator-source-expiry.ts"),
+			"@ts-drp/protocol-v3/internal/owned-signing-request": path.resolve(
+				__dirname,
+				"packages/protocol-v3/src/internal/owned-signing-request.ts"
+			),
+			"@ts-drp/protocol-v3/internal/creator-source-expiry": path.resolve(
+				__dirname,
+				"packages/protocol-v3/src/internal/creator-source-expiry.ts"
+			),
 			"@ts-drp/storage/snapshot-transfer": path.resolve(__dirname, "packages/storage/src/snapshot-transfer.ts"),
 			"@ts-drp/network/snapshot-transfer": path.resolve(__dirname, "packages/network/src/snapshot-transfer.ts"),
 			"@ts-drp/example-v3-room": path.resolve(__dirname, "examples/v3-room/src/index.ts"),
@@ -53,10 +62,7 @@ const config = defineConfig({
 				__dirname,
 				"packages/protocol-v3/src/settlement-profile.ts"
 			),
-			"@ts-drp/protocol-v3/room-parameters": path.resolve(
-				__dirname,
-				"packages/protocol-v3/src/room-parameters.ts"
-			),
+			"@ts-drp/protocol-v3/room-parameters": path.resolve(__dirname, "packages/protocol-v3/src/room-parameters.ts"),
 			"@ts-drp/control-plane/creator-trust-checkpoint-advance": path.resolve(
 				__dirname,
 				"packages/control-plane/src/creator-trust-checkpoint-advance.ts"

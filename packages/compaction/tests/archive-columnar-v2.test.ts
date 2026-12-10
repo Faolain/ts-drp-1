@@ -184,11 +184,7 @@ function makeEpochFixture(input: {
 	}
 
 	const frontier =
-		branchA !== null && branchB !== null
-			? [branchA, branchB].sort()
-			: branchA !== null
-				? [branchA]
-				: [joinTip];
+		branchA !== null && branchB !== null ? [branchA, branchB].sort() : branchA !== null ? [branchA] : [joinTip];
 	const close: CloseSetHistoryCommitmentInput = {
 		exactCanonicalEpochAnchorPreimageBytes: anchorBytes,
 		vertices,
@@ -278,7 +274,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			let v = claimedLen;
 			let p = ARCHIVE_COLUMNAR_MAGIC.byteLength + 1;
 			while (v >= 0x80) {
-				header[p++] = (v % 0x80) | 0x80;
+				header[p++] = v % 0x80 | 0x80;
 				v = Math.floor(v / 0x80);
 			}
 			header[p++] = v;
@@ -313,9 +309,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 	it("passes 1,024-case random multi-author DAG fuzz suite with 100% bit-exact canonical round-trip and Ed25519 signature verification", () => {
 		const rng = makeRng(0xc010a202);
 		const keyPairs = Array.from({ length: 8 }, () => generateKeyPairSync("ed25519"));
-		const hexAuthors = Array.from({ length: 64 }, (_, i) =>
-			hex(hashDomain("fuzz-author/v1", Uint8Array.of(i)))
-		);
+		const hexAuthors = Array.from({ length: 64 }, (_, i) => hex(hashDomain("fuzz-author/v1", Uint8Array.of(i))));
 		const textAuthors = ["writer-0", "writer-alpha", "creator:node-9", "peer-unicode-🚀"];
 
 		const TOTAL_CASES = 1024;
@@ -343,9 +337,10 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 
 			for (let i = 0; i < recordCount; i++) {
 				const aSlot = rng.nextInt(numAuthors);
-				const author = useMixedAuthors && aSlot % 2 === 0
-					? textAuthors[aSlot % textAuthors.length]!
-					: hexAuthors[(tc + aSlot) % hexAuthors.length]!;
+				const author =
+					useMixedAuthors && aSlot % 2 === 0
+						? textAuthors[aSlot % textAuthors.length]!
+						: hexAuthors[(tc + aSlot) % hexAuthors.length]!;
 				const prevSeq = authorSeqs.get(author);
 				const authorSequence =
 					prevSeq === undefined
@@ -418,10 +413,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				const digestBytes = digestReceivedVertexPreimage(preimage);
 				const vertexDigest = hex(digestBytes);
 				const kp = keyPairs[i % keyPairs.length]!;
-				const detachedSignature =
-					i === 0
-						? new Uint8Array(sign(null, digestBytes, kp.privateKey))
-						: rng.nextBytes(64);
+				const detachedSignature = i === 0 ? new Uint8Array(sign(null, digestBytes, kp.privateKey)) : rng.nextBytes(64);
 				seenDigests.push(vertexDigest);
 				records.push(
 					Object.freeze({
@@ -467,7 +459,9 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			for (let i = 0; i < recordCount; i++) {
 				expect(fullDecoded[i]!.ordinal).toBe(records[i]!.ordinal);
 				expect(fullDecoded[i]!.vertexDigest).toBe(records[i]!.vertexDigest);
-				expect(compareBytes(fullDecoded[i]!.exactCanonicalPreimageBytes, records[i]!.exactCanonicalPreimageBytes)).toBe(0);
+				expect(compareBytes(fullDecoded[i]!.exactCanonicalPreimageBytes, records[i]!.exactCanonicalPreimageBytes)).toBe(
+					0
+				);
 				expect(compareBytes(fullDecoded[i]!.detachedSignature, records[i]!.detachedSignature)).toBe(0);
 			}
 			// Genuine Ed25519 signature verification on record 0!
@@ -504,10 +498,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				expect(contentDecoded.records[i]!.ordinal).toBe(records[i]!.ordinal);
 				expect(contentDecoded.records[i]!.vertexDigest).toBe(records[i]!.vertexDigest);
 				expect(
-					compareBytes(
-						contentDecoded.records[i]!.exactCanonicalPreimageBytes,
-						records[i]!.exactCanonicalPreimageBytes
-					)
+					compareBytes(contentDecoded.records[i]!.exactCanonicalPreimageBytes, records[i]!.exactCanonicalPreimageBytes)
 				).toBe(0);
 			}
 		}
@@ -719,24 +710,27 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 		expect(
 			await fetchVerifiedArchiveContentPage({ pin, leafIndex: v2Leaf, source: badContentSource, limits })
 		).toMatchObject({ ok: false, code: "ARCHIVE_PROOF_INVALID" });
-		expect(
-			await fetchVerifiedArchivePage({ pin, leafIndex: v2Leaf, source: badContentSource, limits })
-		).toMatchObject({ ok: false, code: "ARCHIVE_PROOF_INVALID" });
+		expect(await fetchVerifiedArchivePage({ pin, leafIndex: v2Leaf, source: badContentSource, limits })).toMatchObject({
+			ok: false,
+			code: "ARCHIVE_PROOF_INVALID",
+		});
 
 		// Adversarial 2: Tampered signatureChunk refused unconditionally in full audit mode!
 		const badSigSource = makeSource("signature");
-		expect(
-			await fetchVerifiedArchivePage({ pin, leafIndex: v2Leaf, source: badSigSource, limits })
-		).toMatchObject({ ok: false, code: "ARCHIVE_PROOF_INVALID" });
+		expect(await fetchVerifiedArchivePage({ pin, leafIndex: v2Leaf, source: badSigSource, limits })).toMatchObject({
+			ok: false,
+			code: "ARCHIVE_PROOF_INVALID",
+		});
 
 		// Adversarial 3: Swapped chunk from another segment refused unconditionally!
 		const swappedSource = makeSource("swap");
 		expect(
 			await fetchVerifiedArchiveContentPage({ pin, leafIndex: v2Leaf, source: swappedSource, limits })
 		).toMatchObject({ ok: false, code: "ARCHIVE_PROOF_INVALID" });
-		expect(
-			await fetchVerifiedArchivePage({ pin, leafIndex: v2Leaf, source: swappedSource, limits })
-		).toMatchObject({ ok: false, code: "ARCHIVE_PROOF_INVALID" });
+		expect(await fetchVerifiedArchivePage({ pin, leafIndex: v2Leaf, source: swappedSource, limits })).toMatchObject({
+			ok: false,
+			code: "ARCHIVE_PROOF_INVALID",
+		});
 
 		// Adversarial 4: Truncated/corrupted raw chunks refused cleanly!
 		const v2Seg = allSegments[v2Leaf]!;

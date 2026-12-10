@@ -345,11 +345,20 @@ it("a Writer whose creator never adopts ends its install with a typed material e
 			(error: unknown) => ({ ok: false as const, error, at: performance.now() })
 		);
 	await until(() => room.link.requests.length === 1, "the Writer's first material request");
-	const outcome = await Promise.race([installing, sleep(INSTALL_DEADLINE_MS + 30_000).then(() => "still pending" as const)]);
-	const error = typeof outcome === "object" && !outcome.ok ? (outcome.error as { name?: string; stage?: string }) : undefined;
+	const outcome = await Promise.race([
+		installing,
+		sleep(INSTALL_DEADLINE_MS + 30_000).then(() => "still pending" as const),
+	]);
+	const error =
+		typeof outcome === "object" && !outcome.ok ? (outcome.error as { name?: string; stage?: string }) : undefined;
 	console.log(
 		`TRACK_X_INSTALL_DEADLINE ${JSON.stringify({
-			outcome: typeof outcome === "string" ? outcome : outcome.ok ? "ok" : `${error?.name}: ${String((outcome.error as Error)?.message).slice(0, 200)}`,
+			outcome:
+				typeof outcome === "string"
+					? outcome
+					: outcome.ok
+						? "ok"
+						: `${error?.name}: ${String((outcome.error as Error)?.message).slice(0, 200)}`,
 			endedMs: typeof outcome === "string" ? null : Math.round(outcome.at - started),
 			requests: room.link.requests.length,
 		})}`

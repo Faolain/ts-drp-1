@@ -38,18 +38,23 @@ afterEach(async () => {
 
 /** The Writer's native issuance image (every row of every table), read-only. */
 function nativeImage(directory: string) {
-	const prefix = createHash("sha256").update(JSON.stringify(["issuance", "peer-1"])).digest("hex");
+	const prefix = createHash("sha256")
+		.update(JSON.stringify(["issuance", "peer-1"]))
+		.digest("hex");
 	const files = readdirSync(directory)
 		.filter((name) => name.startsWith(prefix) && name.endsWith(".drp-issuance-v1.sqlite"))
 		.sort();
-	if (files.length !== 1) throw new Error(`the Writer's issuance store is not unique: ${JSON.stringify(readdirSync(directory))}`);
+	if (files.length !== 1)
+		throw new Error(`the Writer's issuance store is not unique: ${JSON.stringify(readdirSync(directory))}`);
 	return Object.fromEntries(
 		files.map((name) => {
 			const database = new DatabaseSync(join(directory, name), { readOnly: true });
 			try {
-				const tables = (database.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all() as {
-					name: string;
-				}[]).map((row) => row.name);
+				const tables = (
+					database.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all() as {
+						name: string;
+					}[]
+				).map((row) => row.name);
 				return [
 					name,
 					Object.fromEntries(
@@ -74,11 +79,17 @@ function nativeImage(directory: string) {
 }
 
 async function room(directory: string, reopen: boolean) {
-	const fixture = await readinessHoldRoom({ directory, writers: 1, createOperationAdmissionPolicy: doomingPolicy as never });
+	const fixture = await readinessHoldRoom({
+		directory,
+		writers: 1,
+		createOperationAdmissionPolicy: doomingPolicy as never,
+	});
 	const creator = await fixture.open(0, { reopen });
 	const writer = await fixture.open(1, { reopen });
 	const cursorFile = join(directory, "delivered.json");
-	let delivered: number | null = existsSync(cursorFile) ? (JSON.parse(readFileSync(cursorFile, "utf8")) as number | null) : null;
+	let delivered: number | null = existsSync(cursorFile)
+		? (JSON.parse(readFileSync(cursorFile, "utf8")) as number | null)
+		: null;
 	const save = (): void => writeFileSync(cursorFile, JSON.stringify(delivered));
 	const deliver = async (): Promise<void> => {
 		const rows: readonly DurableIssuanceOutboxRecord[] = await fixture.publishedAfter(1, delivered);
@@ -112,51 +123,60 @@ async function room(directory: string, reopen: boolean) {
 
 const chain = (cause: unknown): string[] => {
 	const parts: string[] = [];
-	for (let value: unknown = cause; value instanceof Error && parts.length < 8; value = value.cause) parts.push(value.message);
+	for (let value: unknown = cause; value instanceof Error && parts.length < 8; value = value.cause)
+		parts.push(value.message);
 	return parts;
 };
 
-it.runIf(PHASE === "setup")("setup: a Writer's refused replay is handed back at an install", async () => {
-	const directory = required(DIRECTORY);
-	const peers = await room(directory, false);
-	await peers.writer.room.issue(block("w-0", 0));
-	await peers.deliver();
-	await peers.rollover(1);
-	await peers.deliver();
-	await peers.writer.room.issue(block("doomed-1", 1));
-	await peers.lose();
-	await peers.rollover(2);
-	const undelivered = required(peers.writer.room.settlementStatus?.()).undelivered;
-	expect(undelivered.map((move) => move.operations[0]?.id)).toEqual(["doomed-1"]);
-	writeFileSync(join(directory, "image-setup.json"), JSON.stringify(nativeImage(directory)));
-	console.info(`REFUSED_REPLAY_VERSION setup ${JSON.stringify(undelivered)}`);
-}, 300_000);
+it.runIf(PHASE === "setup")(
+	"setup: a Writer's refused replay is handed back at an install",
+	async () => {
+		const directory = required(DIRECTORY);
+		const peers = await room(directory, false);
+		await peers.writer.room.issue(block("w-0", 0));
+		await peers.deliver();
+		await peers.rollover(1);
+		await peers.deliver();
+		await peers.writer.room.issue(block("doomed-1", 1));
+		await peers.lose();
+		await peers.rollover(2);
+		const undelivered = required(peers.writer.room.settlementStatus?.()).undelivered;
+		expect(undelivered.map((move) => move.operations[0]?.id)).toEqual(["doomed-1"]);
+		writeFileSync(join(directory, "image-setup.json"), JSON.stringify(nativeImage(directory)));
+		console.info(`REFUSED_REPLAY_VERSION setup ${JSON.stringify(undelivered)}`);
+	},
+	300_000
+);
 
-it.runIf(PHASE === "continue")("continue: reopen the same stores and keep installing", async () => {
-	const directory = required(DIRECTORY);
-	const label = required(process.env.REFUSED_REPLAY_VERSION_LABEL);
-	const log: unknown[] = [];
-	let ok = true;
-	try {
-		const peers = await room(directory, true);
-		log.push({ label: "reopened", epoch: peers.writer.room.authority()?.epoch });
-		await peers.deliver();
-		await peers.writer.room.issue(block("w-2", 2));
-		await peers.deliver();
-		await peers.rollover(3);
-		await peers.deliver();
-		await peers.rollover(4);
-		const listed = required(peers.writer.room.settlementStatus?.()).undelivered.map((move) => move.operations[0]?.id);
-		log.push({ label: "continued", creator: peers.ids(peers.creator), writer: peers.ids(peers.writer), listed });
-		expect(peers.ids(peers.creator)).toEqual(["w-0", "w-2"]);
-		expect(listed).toEqual(["doomed-1"]);
-	} catch (cause) {
-		ok = false;
-		log.push({ label: "failed", error: chain(cause) });
-	}
-	writeFileSync(join(directory, `continue-${label}.json`), JSON.stringify({ ok, log }));
-	writeFileSync(join(directory, `image-${label}.json`), JSON.stringify(nativeImage(directory)));
-	for (const row of log) console.info(`REFUSED_REPLAY_VERSION continue ${label} ${JSON.stringify(row)}`);
-	if (process.env.REFUSED_REPLAY_VERSION_EXPECT === "refused") expect(ok).toBe(false);
-	else expect(ok).toBe(true);
-}, 300_000);
+it.runIf(PHASE === "continue")(
+	"continue: reopen the same stores and keep installing",
+	async () => {
+		const directory = required(DIRECTORY);
+		const label = required(process.env.REFUSED_REPLAY_VERSION_LABEL);
+		const log: unknown[] = [];
+		let ok = true;
+		try {
+			const peers = await room(directory, true);
+			log.push({ label: "reopened", epoch: peers.writer.room.authority()?.epoch });
+			await peers.deliver();
+			await peers.writer.room.issue(block("w-2", 2));
+			await peers.deliver();
+			await peers.rollover(3);
+			await peers.deliver();
+			await peers.rollover(4);
+			const listed = required(peers.writer.room.settlementStatus?.()).undelivered.map((move) => move.operations[0]?.id);
+			log.push({ label: "continued", creator: peers.ids(peers.creator), writer: peers.ids(peers.writer), listed });
+			expect(peers.ids(peers.creator)).toEqual(["w-0", "w-2"]);
+			expect(listed).toEqual(["doomed-1"]);
+		} catch (cause) {
+			ok = false;
+			log.push({ label: "failed", error: chain(cause) });
+		}
+		writeFileSync(join(directory, `continue-${label}.json`), JSON.stringify({ ok, log }));
+		writeFileSync(join(directory, `image-${label}.json`), JSON.stringify(nativeImage(directory)));
+		for (const row of log) console.info(`REFUSED_REPLAY_VERSION continue ${label} ${JSON.stringify(row)}`);
+		if (process.env.REFUSED_REPLAY_VERSION_EXPECT === "refused") expect(ok).toBe(false);
+		else expect(ok).toBe(true);
+	},
+	300_000
+);

@@ -2203,11 +2203,7 @@ export class NodeRoomNetworkAdapter {
 			return;
 		}
 		const alreadyKnown = registration.svV2Peers.has(auth.sender);
-		if (
-			this.#summaryPeersScoped &&
-			!alreadyKnown &&
-			registration.svV2Peers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS
-		) {
+		if (this.#summaryPeersScoped && !alreadyKnown && registration.svV2Peers.size < MAX_ADVERTISED_CAPABILITY_AUTHORS) {
 			registration.svV2Peers.add(auth.sender);
 			if (registration.svSync !== undefined && auth.sender !== this.#networkNode.peerId) {
 				this.#sendSvV2CapabilityAdvertisement(registration, auth.sender, true);
@@ -2250,10 +2246,7 @@ export class NodeRoomNetworkAdapter {
 		sv: AuthorSequenceVector,
 		rawData: Uint8Array
 	): void {
-		if (
-			registration.svPendingRequests.has(sender) ||
-			registration.svPendingRequests.size < MAX_SV_V2_INFLIGHT_JOBS
-		) {
+		if (registration.svPendingRequests.has(sender) || registration.svPendingRequests.size < MAX_SV_V2_INFLIGHT_JOBS) {
 			const prior = registration.svPendingRequests.get(sender);
 			const mergedSv = prior?.sv.kind === "ask" && sv.kind === "reply" ? { ...sv, kind: "ask" as const } : sv;
 			registration.svPendingRequests.set(sender, { sv: mergedSv, rawData: new Uint8Array(rawData) });
@@ -2621,11 +2614,7 @@ export class NodeRoomNetworkAdapter {
 		return true;
 	}
 
-	#queueSvOverflowPeer(
-		registration: RoomRegistration,
-		peerId: string,
-		kind: AuthorSequenceVectorKind
-	): void {
+	#queueSvOverflowPeer(registration: RoomRegistration, peerId: string, kind: AuthorSequenceVectorKind): void {
 		const existing = registration.svDeltaOverflowPeers.get(peerId);
 		if (existing !== undefined) {
 			if (existing !== "ask" && kind === "ask") {

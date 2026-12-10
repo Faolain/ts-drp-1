@@ -81,11 +81,19 @@ async function appendWork(rows: number): Promise<Readonly<{ append: Work; readba
 	const readImage = store.readRetirementImage.bind(store);
 	const sourceBound = async (ordinal: number) => {
 		const before = must(await readImage(selector));
-		const appended = await store.appendAccepted({ scope: current.scope, sourceKind: "local-issued", author: "creator",
-			authorSequence: ordinal, vertexDigest: ordinal.toString(16).padStart(64, "a"),
-			expectedNativeImage: { imageDigest: before.image.imageDigest,
-				controlBytes: before.control === null ? null : encodeJournalRetirementControl(before.control) } });
-		if (!appended.ok || appended.nativeImage === undefined) throw new Error(`source-bound append refused: ${JSON.stringify(appended)}`);
+		const appended = await store.appendAccepted({
+			scope: current.scope,
+			sourceKind: "local-issued",
+			author: "creator",
+			authorSequence: ordinal,
+			vertexDigest: ordinal.toString(16).padStart(64, "a"),
+			expectedNativeImage: {
+				imageDigest: before.image.imageDigest,
+				controlBytes: before.control === null ? null : encodeJournalRetirementControl(before.control),
+			},
+		});
+		if (!appended.ok || appended.nativeImage === undefined)
+			throw new Error(`source-bound append refused: ${JSON.stringify(appended)}`);
 		return appended;
 	};
 	const measured = async <T>(operation: () => Promise<T>): Promise<[T, Work]> => {
@@ -99,8 +107,15 @@ async function appendWork(rows: number): Promise<Readonly<{ append: Work; readba
 	try {
 		expect(await store.installGenesis(current.install)).toMatchObject({ ok: true });
 		for (let ordinal = 0; ordinal < rows - 1; ordinal++)
-			expect(await store.appendAccepted({ scope: current.scope, sourceKind: "local-issued", author: "creator",
-				authorSequence: ordinal, vertexDigest: ordinal.toString(16).padStart(64, "0") })).toMatchObject({ ok: true });
+			expect(
+				await store.appendAccepted({
+					scope: current.scope,
+					sourceKind: "local-issued",
+					author: "creator",
+					authorSequence: ordinal,
+					vertexDigest: ordinal.toString(16).padStart(64, "0"),
+				})
+			).toMatchObject({ ok: true });
 		// A first source-bound append settles the steady state (addressed watermark, verified image).
 		await sourceBound(rows - 1);
 		const [appended, append] = await measured(() => sourceBound(rows));
@@ -139,27 +154,49 @@ describe("a derived append postimage equals a full native capture", () => {
 			current = anchorMaterial(1),
 			selector = { objectId: current.scope.objectId };
 		const store = createNodeDurableLiveJournalStore({ primaryFilename: join(directory, "journal.sqlite") });
-		if (!store.readRetirementImage || !store.acquireRetirementControl) throw new Error("journal retirement unavailable");
+		if (!store.readRetirementImage || !store.acquireRetirementControl)
+			throw new Error("journal retirement unavailable");
 		const readImage = store.readRetirementImage.bind(store);
 		const previous = process.env.TS_DRP_DEBUG_QUOTE_STATE;
 		process.env.TS_DRP_DEBUG_QUOTE_STATE = "1";
 		try {
 			expect(await store.installGenesis(old.install)).toMatchObject({ ok: true });
 			for (let ordinal = 0; ordinal < 3; ordinal++)
-				expect(await store.appendAccepted({ scope: old.scope, sourceKind: "local-issued", author: "creator",
-					authorSequence: ordinal, vertexDigest: ordinal.toString(16).padStart(64, "0") })).toMatchObject({ ok: true });
+				expect(
+					await store.appendAccepted({
+						scope: old.scope,
+						sourceKind: "local-issued",
+						author: "creator",
+						authorSequence: ordinal,
+						vertexDigest: ordinal.toString(16).padStart(64, "0"),
+					})
+				).toMatchObject({ ok: true });
 			expect(await store.installEpochAnchor(current.install)).toMatchObject({ ok: true });
 			for (let ordinal = 0; ordinal < 2; ordinal++)
-				expect(await store.appendAccepted({ scope: current.scope, sourceKind: "local-issued", author: "creator",
-					authorSequence: ordinal, vertexDigest: ordinal.toString(16).padStart(64, "1") })).toMatchObject({ ok: true });
+				expect(
+					await store.appendAccepted({
+						scope: current.scope,
+						sourceKind: "local-issued",
+						author: "creator",
+						authorSequence: ordinal,
+						vertexDigest: ordinal.toString(16).padStart(64, "1"),
+					})
+				).toMatchObject({ ok: true });
 			// The store's retirement control is settled; each append also advances it (outside the image).
 			await must(await store.acquireRetirementControl(selector)).release();
 			const sourceBound = async (scope: typeof current.scope, ordinal: number, digit: string) => {
 				const before = must(await readImage(selector));
-				const appended = await store.appendAccepted({ scope, sourceKind: "local-issued", author: "creator",
-					authorSequence: ordinal, vertexDigest: ordinal.toString(16).padStart(64, digit),
-					expectedNativeImage: { imageDigest: before.image.imageDigest,
-						controlBytes: before.control === null ? null : encodeJournalRetirementControl(before.control) } });
+				const appended = await store.appendAccepted({
+					scope,
+					sourceKind: "local-issued",
+					author: "creator",
+					authorSequence: ordinal,
+					vertexDigest: ordinal.toString(16).padStart(64, digit),
+					expectedNativeImage: {
+						imageDigest: before.image.imageDigest,
+						controlBytes: before.control === null ? null : encodeJournalRetirementControl(before.control),
+					},
+				});
 				return appended;
 			};
 			const start = journalOwnAppendImageCounts();
@@ -167,7 +204,10 @@ describe("a derived append postimage equals a full native capture", () => {
 			expect(appendedCurrent).toMatchObject({ ok: true });
 			const appendedOld = await sourceBound(old.scope, 3, "3");
 			const counts = journalOwnAppendImageCounts();
-			console.info("cross-checked append derivations", JSON.stringify({ start, counts, oldScopeAppend: appendedOld.ok }));
+			console.info(
+				"cross-checked append derivations",
+				JSON.stringify({ start, counts, oldScopeAppend: appendedOld.ok })
+			);
 			// Every derivation was captured in full and compared (a divergence throws and the append fails).
 			expect(counts.crossChecked - start.crossChecked).toBe(counts.derived - start.derived);
 			expect(counts.derived - start.derived).toBe(appendedOld.ok ? 2 : 1);

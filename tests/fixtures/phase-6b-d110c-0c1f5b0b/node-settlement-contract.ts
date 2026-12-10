@@ -25,15 +25,29 @@ import { createNodeDurableIssuanceStore } from "../../../packages/storage-node/s
 import { createNodeDurableLiveJournalStore } from "../../../packages/storage-node/src/live-journal.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
 import { createNodeSnapshotQuarantineStore } from "../../../packages/storage-node/src/snapshot-transfer.js";
-import { createCreatorSuccessorMaterialServer, readCreatorSuccessorExport, receiveCreatorSuccessorAdoption } from "../../../packages/node/src/creator-adoption.js";
-import { stageCreatorSuccessorAdoption, publishStagedCreatorSuccessorAdoption } from "../../../packages/node/src/creator-adoption-stage.js";
+import {
+	createCreatorSuccessorMaterialServer,
+	readCreatorSuccessorExport,
+	receiveCreatorSuccessorAdoption,
+} from "../../../packages/node/src/creator-adoption.js";
+import {
+	stageCreatorSuccessorAdoption,
+	publishStagedCreatorSuccessorAdoption,
+} from "../../../packages/node/src/creator-adoption-stage.js";
 import { parseStorageObjectId, type AheDurableStore } from "../../../packages/storage/src/index.js";
-import type { SnapshotChunkProtocolPort, SnapshotChunkProtocolStream } from "../../../packages/network/src/snapshot-transfer.js";
+import type {
+	SnapshotChunkProtocolPort,
+	SnapshotChunkProtocolStream,
+} from "../../../packages/network/src/snapshot-transfer.js";
 import { ScriptedSnapshotChunkPort } from "../phase-4c-v3/snapshot-pull-transport.js";
 import { createGenuinePreparedV3Fixture } from "../phase-3a1b-p3/live-fixture.js";
 import { fakeNetwork, recover } from "../phase-4b-v3/live-snapshot.js";
 import { contract, hexBytes } from "../phase-3a0-v3/controlled-anchor-trust.js";
-import { commitGenuineCreatorAdoptionFixture, defaultCreatorAdoptionFixtureModules, openGenuineCreatorAdoptionFixture } from "../phase-6a-v3/creator-adoption-contract.js";
+import {
+	commitGenuineCreatorAdoptionFixture,
+	defaultCreatorAdoptionFixtureModules,
+	openGenuineCreatorAdoptionFixture,
+} from "../phase-6a-v3/creator-adoption-contract.js";
 
 export const AUTHOR_FENCE_ACTION = "$drp.author-fence.v1";
 
@@ -162,10 +176,14 @@ export async function runNativeHistoricalReplacement(
 		if (!bootstrapPublished.ok)
 			throw new TypeError(`historical pinned bootstrap publication refused:${bootstrapPublished.kind}`);
 		const sourceIssued = await old.issueLocal({
-			operations: chunked ? chunkIntents.map((operation, index) => ({ logicalTime: 2 + index, operation })) : splitProgress ? [
-				{ logicalTime: 2, operation: { action: "add", value: 10 } },
-				{ logicalTime: 3, operation: { action: "add", value: 20 } },
-			] : [{ logicalTime: 2, operation: { action: "add", value: 10 } }],
+			operations: chunked
+				? chunkIntents.map((operation, index) => ({ logicalTime: 2 + index, operation }))
+				: splitProgress
+					? [
+							{ logicalTime: 2, operation: { action: "add", value: 10 } },
+							{ logicalTime: 3, operation: { action: "add", value: 20 } },
+						]
+					: [{ logicalTime: 2, operation: { action: "add", value: 10 } }],
 			signRegisteredVertexDigest: signer,
 		});
 		if (!sourceIssued.ok) throw new TypeError(`historical source ordinary issue refused:${sourceIssued.kind}`);
@@ -222,33 +240,34 @@ export async function runNativeHistoricalReplacement(
 			stable,
 		});
 		if (!installedFloor.ok) throw new TypeError("historical native successor floor refused");
-		const openCurrent = (overrides: Partial<Parameters<typeof reopenCreatorSuccessorAdoption>[0]> = {}) => reopenCreatorSuccessorAdoption({
-			authenticationProfile: "creator-only",
-			author: follower,
-			catalog: original.catalog,
-			detachedSignature: original.detachedAnchorSignature,
-			exactCanonicalAnchorPreimageBytes: original.exactCanonicalAnchorPreimageBytes,
-			exactCanonicalParametersCarrierBytes: original.exactCanonicalParametersCarrierBytes,
-			exactCanonicalPinnedGenesisBootstrapOperationBytes: encodeCanonical({ action: "add", value: 0 }),
-			expectedRoomHead: {
-				objectId: original.objectId,
-				epoch: nextEpoch,
-				currentAnchorDigest: trust.successorAnchorDigest,
-			},
-			issuanceStore,
-			liveJournalStore: journal,
-			messageQueueManager: new MessageQueueManager<Message>({ logConfig: { level: "silent" } }),
-			networkNode: fakeNetwork(`historical-current-${crypto.randomUUID()}`),
-			onAdmittedVertex: () => {},
-			pinnedGenesisAnchorDigest: original.anchorDigest,
-			signRegisteredVertexDigest: signer,
-			snapshotStore: creator.evidence.snapshotStore,
-			store: creator.evidence.aheBackend,
-			settlementFloor: floor,
-			settlementPolicy,
-			...(fallback ? { createOperationAdmissionPolicy } : {}),
-			...overrides,
-		});
+		const openCurrent = (overrides: Partial<Parameters<typeof reopenCreatorSuccessorAdoption>[0]> = {}) =>
+			reopenCreatorSuccessorAdoption({
+				authenticationProfile: "creator-only",
+				author: follower,
+				catalog: original.catalog,
+				detachedSignature: original.detachedAnchorSignature,
+				exactCanonicalAnchorPreimageBytes: original.exactCanonicalAnchorPreimageBytes,
+				exactCanonicalParametersCarrierBytes: original.exactCanonicalParametersCarrierBytes,
+				exactCanonicalPinnedGenesisBootstrapOperationBytes: encodeCanonical({ action: "add", value: 0 }),
+				expectedRoomHead: {
+					objectId: original.objectId,
+					epoch: nextEpoch,
+					currentAnchorDigest: trust.successorAnchorDigest,
+				},
+				issuanceStore,
+				liveJournalStore: journal,
+				messageQueueManager: new MessageQueueManager<Message>({ logConfig: { level: "silent" } }),
+				networkNode: fakeNetwork(`historical-current-${crypto.randomUUID()}`),
+				onAdmittedVertex: () => {},
+				pinnedGenesisAnchorDigest: original.anchorDigest,
+				signRegisteredVertexDigest: signer,
+				snapshotStore: creator.evidence.snapshotStore,
+				store: creator.evidence.aheBackend,
+				settlementFloor: floor,
+				settlementPolicy,
+				...(fallback ? { createOperationAdmissionPolicy } : {}),
+				...overrides,
+			});
 		const reopened = await openCurrent();
 		if (reopened.ok !== true) {
 			console.log("historical-native-reopen", reopened, successor, trust);
@@ -348,46 +367,113 @@ export async function runNativeHistoricalReplacement(
 			});
 		}
 		const persistedPreparation = await issuanceStore.readSettlementPlan(scope);
-		const splitIntentDigest = hashDomain("ts-drp/settlement-replacement-intents/v1",
-			encodeCanonical([{action:"add",value:10},{action:"add",value:20}]));
+		const splitIntentDigest = hashDomain(
+			"ts-drp/settlement-replacement-intents/v1",
+			encodeCanonical([
+				{ action: "add", value: 10 },
+				{ action: "add", value: 20 },
+			])
+		);
 		const chunkIntentDigest = hashDomain("ts-drp/settlement-replacement-intents/v1", encodeCanonical(chunkIntents));
 		if (chunked) {
 			const plan = await issuanceStore.readSettlementPlan(scope);
 			if (plan === null) throw new TypeError("chunk source native plan missing");
-			await issuanceStore.transactWriteSettlementPlan({ scope, expectedRevision: plan.revision,
-				plan: { ...plan, revision: plan.revision + 1, entries: plan.entries.map((entry) => entry.sourceSequence === 1 ?
-					{ ...entry, replacementProgress: { version: 1, intentCount: chunkIntents.length, intentDigest: chunkIntentDigest, chunks: [] } } : entry) } });
+			await issuanceStore.transactWriteSettlementPlan({
+				scope,
+				expectedRevision: plan.revision,
+				plan: {
+					...plan,
+					revision: plan.revision + 1,
+					entries: plan.entries.map((entry) =>
+						entry.sourceSequence === 1
+							? {
+									...entry,
+									replacementProgress: {
+										version: 1,
+										intentCount: chunkIntents.length,
+										intentDigest: chunkIntentDigest,
+										chunks: [],
+									},
+								}
+							: entry
+					),
+				},
+			});
 		}
-		const chunkEffect = chunked ? { kind: "replacement" as const, sourceSequence: 1, fromIntent: 0, throughIntent: chunkIntents.length, intentDigest: chunkIntentDigest } : undefined;
+		const chunkEffect = chunked
+			? {
+					kind: "replacement" as const,
+					sourceSequence: 1,
+					fromIntent: 0,
+					throughIntent: chunkIntents.length,
+					intentDigest: chunkIntentDigest,
+				}
+			: undefined;
 		const chunkOperations = chunkIntents.map((operation, index) => ({ logicalTime: 6 + 2 * index, operation }));
 		const chunkPlanBefore = chunked ? await issuanceStore.readSettlementPlan(scope) : undefined;
-		if(splitProgress) {
-			const plan=await issuanceStore.readSettlementPlan(scope);
-			if(plan===null)throw new TypeError("split source native plan missing");
-			await issuanceStore.transactWriteSettlementPlan({scope,expectedRevision:plan.revision,
-				plan:{...plan,revision:plan.revision+1,entries:plan.entries.map(entry=>entry.sourceSequence===1?
-					{...entry,replacementProgress:{version:1,intentCount:2,intentDigest:splitIntentDigest,chunks:[]}}:entry)}});
+		if (splitProgress) {
+			const plan = await issuanceStore.readSettlementPlan(scope);
+			if (plan === null) throw new TypeError("split source native plan missing");
+			await issuanceStore.transactWriteSettlementPlan({
+				scope,
+				expectedRevision: plan.revision,
+				plan: {
+					...plan,
+					revision: plan.revision + 1,
+					entries: plan.entries.map((entry) =>
+						entry.sourceSequence === 1
+							? {
+									...entry,
+									replacementProgress: { version: 1, intentCount: 2, intentDigest: splitIntentDigest, chunks: [] },
+								}
+							: entry
+					),
+				},
+			});
 		}
-		if (remote) await source.authorizeReplacement(async ({digest}) => ed25519.sign(digest, hexBytes(contract.privateKeySeedHex)));
+		if (remote)
+			await source.authorizeReplacement(async ({ digest }) =>
+				ed25519.sign(digest, hexBytes(contract.privateKeySeedHex))
+			);
 		let signerCalls = 0;
 		const replacement = await source.issueReplacement({
 			operations: chunked ? chunkOperations : [{ logicalTime: 6, operation: { action: "add", value: 10 } }],
-			planEffect: chunkEffect !== undefined ? chunkEffect : splitProgress ? {kind:"replacement",sourceSequence:1,fromIntent:0,throughIntent:1,intentDigest:splitIntentDigest} :
-				{ kind: "replacement", sourceSequence: 1 },
+			planEffect:
+				chunkEffect !== undefined
+					? chunkEffect
+					: splitProgress
+						? {
+								kind: "replacement",
+								sourceSequence: 1,
+								fromIntent: 0,
+								throughIntent: 1,
+								intentDigest: splitIntentDigest,
+							}
+						: { kind: "replacement", sourceSequence: 1 },
 			signRegisteredVertexDigest: async (value) => {
 				signerCalls++;
 				return signer(value);
 			},
 		});
 		let finalSplitReplacement: Awaited<ReturnType<typeof source.issueReplacement>> | undefined;
-		if(splitProgress) {
-			if(!replacement.ok)throw new TypeError(`native first split chunk refused:${JSON.stringify(replacement)}`);
-			finalSplitReplacement=await source.issueReplacement({
-				operations:[{logicalTime:7,operation:{action:"add",value:20}}],
-				planEffect:{kind:"replacement",sourceSequence:1,fromIntent:1,throughIntent:2,intentDigest:splitIntentDigest},
-				signRegisteredVertexDigest:async value=>{signerCalls++;return signer(value);},
+		if (splitProgress) {
+			if (!replacement.ok) throw new TypeError(`native first split chunk refused:${JSON.stringify(replacement)}`);
+			finalSplitReplacement = await source.issueReplacement({
+				operations: [{ logicalTime: 7, operation: { action: "add", value: 20 } }],
+				planEffect: {
+					kind: "replacement",
+					sourceSequence: 1,
+					fromIntent: 1,
+					throughIntent: 2,
+					intentDigest: splitIntentDigest,
+				},
+				signRegisteredVertexDigest: async (value) => {
+					signerCalls++;
+					return signer(value);
+				},
 			});
-			if(!finalSplitReplacement.ok)throw new TypeError(`native final split chunk refused:${JSON.stringify(finalSplitReplacement)}`);
+			if (!finalSplitReplacement.ok)
+				throw new TypeError(`native final split chunk refused:${JSON.stringify(finalSplitReplacement)}`);
 		}
 		// Same-epoch retry of an already linked source through the same genuine owner:
 		// it must refuse without issuing or advancing the lineage.
@@ -705,9 +791,14 @@ export async function runNativeHistoricalReplacement(
 					proof = vertex.settlementSource as Record<string, unknown>;
 				mutate(vertex, proof);
 				if (creatorReselect) {
-					const selection:Record<string,unknown>={};
-					for(const [key,value] of Object.entries(proof))if(key!=="creatorSelectionSignature"&&key!=="fromIntent"&&key!=="throughIntent")selection[key]=value;
-					proof.creatorSelectionSignature=ed25519.sign(hashDomain("ts-drp/settlement-source-selection/v1",encodeCanonical(selection)),hexBytes(contract.privateKeySeedHex));
+					const selection: Record<string, unknown> = {};
+					for (const [key, value] of Object.entries(proof))
+						if (key !== "creatorSelectionSignature" && key !== "fromIntent" && key !== "throughIntent")
+							selection[key] = value;
+					proof.creatorSelectionSignature = ed25519.sign(
+						hashDomain("ts-drp/settlement-source-selection/v1", encodeCanonical(selection)),
+						hexBytes(contract.privateKeySeedHex)
+					);
 				}
 				const previous = { journal: journalCount(), sink: sink.mock.calls.length };
 				await sendSigned(vertex, seed);
@@ -716,27 +807,57 @@ export async function runNativeHistoricalReplacement(
 					sink: sink.mock.calls.length - previous.sink,
 				};
 			};
-			if(fabricatedMembership){
-				await reject("fabricatedAcceptedMembership",(vertex,proof)=>{
-					const originalSource=decodeCanonical(proof.sourcePreimage as Uint8Array) as Record<string,unknown>;
-					originalSource.operation={action:"add",value:11};
-					const preimage=encodeCanonical(originalSource),digest=hashDomain("ts-drp/vertex/v3",preimage);
-					proof.sourcePreimage=preimage;
-					proof.sourceSignature=ed25519.sign(digest,hexBytes(followerSeed));
-					proof.sourceDigest=Buffer.from(digest).toString("hex");
-					proof.intentDigest=Buffer.from(hashDomain("ts-drp/settlement-replacement-intents/v1",encodeCanonical([{action:"add",value:11}]))).toString("hex");
-					vertex.operation={action:"add",value:11};
+			if (fabricatedMembership) {
+				await reject("fabricatedAcceptedMembership", (vertex, proof) => {
+					const originalSource = decodeCanonical(proof.sourcePreimage as Uint8Array) as Record<string, unknown>;
+					originalSource.operation = { action: "add", value: 11 };
+					const preimage = encodeCanonical(originalSource),
+						digest = hashDomain("ts-drp/vertex/v3", preimage);
+					proof.sourcePreimage = preimage;
+					proof.sourceSignature = ed25519.sign(digest, hexBytes(followerSeed));
+					proof.sourceDigest = Buffer.from(digest).toString("hex");
+					proof.intentDigest = Buffer.from(
+						hashDomain("ts-drp/settlement-replacement-intents/v1", encodeCanonical([{ action: "add", value: 11 }]))
+					).toString("hex");
+					vertex.operation = { action: "add", value: 11 };
 				});
-				return {diagnostic:negativeResults.fabricatedAcceptedMembership,directory};
+				return { diagnostic: negativeResults.fabricatedAcceptedMembership, directory };
 			}
 			await reject("foreignSource", (_vertex, proof) => {
 				proof.sourceObjectId = "creator:" + "bb".repeat(16);
 			});
-			await reject("absentCreatorSelection",(_vertex,proof)=>{proof.creatorSelectionSignature=null;});
-			await reject("foreignCreatorSelection",(_vertex,proof)=>{proof.creatorSelectionSignature=ed25519.sign(new Uint8Array(32),hexBytes(receiverSeed));});
-			await reject("selectedForeignSource",(_vertex,proof)=>{proof.sourceObjectId="creator:"+"bb".repeat(16);},followerSeed,true);
-			await reject("selectedMissingDependency",(_vertex,proof)=>{proof.dependencyVertices=[];},followerSeed,true);
-			await reject("selectedAlteredSourceAcl",(_vertex,proof)=>{const acl=decodeCanonical(proof.sourceAclBytes as Uint8Array) as Record<string,unknown>;acl.epoch=1;proof.sourceAclBytes=encodeCanonical(acl);},followerSeed,true);
+			await reject("absentCreatorSelection", (_vertex, proof) => {
+				proof.creatorSelectionSignature = null;
+			});
+			await reject("foreignCreatorSelection", (_vertex, proof) => {
+				proof.creatorSelectionSignature = ed25519.sign(new Uint8Array(32), hexBytes(receiverSeed));
+			});
+			await reject(
+				"selectedForeignSource",
+				(_vertex, proof) => {
+					proof.sourceObjectId = "creator:" + "bb".repeat(16);
+				},
+				followerSeed,
+				true
+			);
+			await reject(
+				"selectedMissingDependency",
+				(_vertex, proof) => {
+					proof.dependencyVertices = [];
+				},
+				followerSeed,
+				true
+			);
+			await reject(
+				"selectedAlteredSourceAcl",
+				(_vertex, proof) => {
+					const acl = decodeCanonical(proof.sourceAclBytes as Uint8Array) as Record<string, unknown>;
+					acl.epoch = 1;
+					proof.sourceAclBytes = encodeCanonical(acl);
+				},
+				followerSeed,
+				true
+			);
 			await reject("foreignSourceAnchor", (_vertex, proof) => {
 				proof.sourceAnchor = "bb".repeat(32);
 			});
@@ -857,22 +978,36 @@ export async function runNativeHistoricalReplacement(
 				...(queued === undefined ? {} : { queued }),
 			};
 		}
-		let localReopened=false;
-		let custodyRefusals:readonly unknown[]|undefined;
-		if(!remote && replacement.ok) {
+		let localReopened = false;
+		let custodyRefusals: readonly unknown[] | undefined;
+		if (!remote && replacement.ok) {
 			await current.deactivate();
-			const foreignSeed="44".repeat(32), foreignAuthor=Buffer.from(ed25519.getPublicKey(hexBytes(foreignSeed))).toString("hex");
-			custodyRefusals=[
-				await openCurrent({author:foreignAuthor,signRegisteredVertexDigest:async digest=>ed25519.sign(digest,hexBytes(foreignSeed))}),
-				await openCurrent({signRegisteredVertexDigest:async digest=>ed25519.sign(digest,hexBytes(foreignSeed))}),
-				await openCurrent({issuanceStore:{...issuanceStore,readLineage:async selectedScope=>({...await issuanceStore.readLineage(selectedScope),next:-1})}}),
+			const foreignSeed = "44".repeat(32),
+				foreignAuthor = Buffer.from(ed25519.getPublicKey(hexBytes(foreignSeed))).toString("hex");
+			custodyRefusals = [
+				await openCurrent({
+					author: foreignAuthor,
+					signRegisteredVertexDigest: async (digest) => ed25519.sign(digest, hexBytes(foreignSeed)),
+				}),
+				await openCurrent({
+					signRegisteredVertexDigest: async (digest) => ed25519.sign(digest, hexBytes(foreignSeed)),
+				}),
+				await openCurrent({
+					issuanceStore: {
+						...issuanceStore,
+						readLineage: async (selectedScope) => ({ ...(await issuanceStore.readLineage(selectedScope)), next: -1 }),
+					},
+				}),
 			];
-			const cold=await openCurrent();
-			if(!cold.ok)throw new TypeError(`local nonportable exact native replay refused:${JSON.stringify(cold)}`);
-			current=cold.handle;
-			localReopened=true;
-			const after=await current.issueLocal({operations:[{logicalTime:9,operation:{action:"add",value:11}}],signRegisteredVertexDigest:signer});
-			if(after.ok)throw new TypeError("local native recovery granted unauthorized NEW work");
+			const cold = await openCurrent();
+			if (!cold.ok) throw new TypeError(`local nonportable exact native replay refused:${JSON.stringify(cold)}`);
+			current = cold.handle;
+			localReopened = true;
+			const after = await current.issueLocal({
+				operations: [{ logicalTime: 9, operation: { action: "add", value: 11 } }],
+				signRegisteredVertexDigest: signer,
+			});
+			if (after.ok) throw new TypeError("local native recovery granted unauthorized NEW work");
 		}
 		return {
 			localReopened,
@@ -882,18 +1017,24 @@ export async function runNativeHistoricalReplacement(
 			persistedPreparation,
 			sourceIssued,
 			replacement,
-			...(finalSplitReplacement===undefined?{}:{finalSplitReplacement}),
+			...(finalSplitReplacement === undefined ? {} : { finalSplitReplacement }),
 			...(linkedRetry === undefined ? {} : { linkedRetry }),
-			...(chunkEffect === undefined || !replacement.ok ? {} : {
-				progressChunk: {
-					effect: chunkEffect,
-					operations: chunkOperations,
-					planBefore: chunkPlanBefore,
-					planAfter: await issuanceStore.readSettlementPlan(scope),
-					row: await issuanceStore.readIssued(scope, replacement.authorSequence),
-					history: await Promise.all(Array.from({ length: replacement.authorSequence }, (_, sequence) => issuanceStore.readIssued(scope, sequence))),
-				},
-			}),
+			...(chunkEffect === undefined || !replacement.ok
+				? {}
+				: {
+						progressChunk: {
+							effect: chunkEffect,
+							operations: chunkOperations,
+							planBefore: chunkPlanBefore,
+							planAfter: await issuanceStore.readSettlementPlan(scope),
+							row: await issuanceStore.readIssued(scope, replacement.authorSequence),
+							history: await Promise.all(
+								Array.from({ length: replacement.authorSequence }, (_, sequence) =>
+									issuanceStore.readIssued(scope, sequence)
+								)
+							),
+						},
+					}),
 			signerCalls,
 			ordinaryNew,
 			newSignerCalls,

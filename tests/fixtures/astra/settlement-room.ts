@@ -362,5 +362,9 @@ export async function settlementTransition(
 	await creator.room.adoptCreatorSuccessor();
 	const transfer = await settlementDelivery(fixture);
 	Reflect.set(recipient.networkNode, "createSnapshotChunkProtocolHost", () => transfer.port);
-	await recipient.room.installCreatorSuccessor({ offer: transfer.offer, peers: transfer.peers, ...creatorCurrency(creator.room) });
+	await recipient.room.installCreatorSuccessor({
+		offer: transfer.offer,
+		peers: transfer.peers,
+		...creatorCurrency(creator.room),
+	});
 }

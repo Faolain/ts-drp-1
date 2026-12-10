@@ -23,10 +23,7 @@ import {
 	encodeColumnarSnapshotV2,
 	transcodeV1SnapshotPayloadToColumnarV2,
 } from "../packages/protocol-v3/src/columnar-snapshot-v2.js";
-import {
-	decodeCompactFrontiers,
-	encodeCompactFrontiers,
-} from "../packages/protocol-v3/src/compact-frontiers.js";
+import { decodeCompactFrontiers, encodeCompactFrontiers } from "../packages/protocol-v3/src/compact-frontiers.js";
 import {
 	type LatchedAclGroup,
 	type LatchedAclOperation,
@@ -37,10 +34,7 @@ import {
 	deriveNextLatchedSignerSet,
 	openCanonicalLatchedAclSnapshot,
 } from "../packages/protocol-v3/src/latched-acl.js";
-import {
-	decodeSnapshotManifest,
-	encodeSnapshotTransfer,
-} from "../packages/protocol-v3/src/snapshot-transfer.js";
+import { decodeSnapshotManifest, encodeSnapshotTransfer } from "../packages/protocol-v3/src/snapshot-transfer.js";
 import { createNodeSnapshotQuarantineStore } from "../packages/storage-node/src/snapshot-transfer.js";
 import {
 	ScriptedSnapshotChunkPort,
@@ -85,9 +79,7 @@ function buildWriterAcl(writerCount: number, epoch: number, objectId: string): L
 		Object.freeze({
 			author,
 			finalityKey: index === 0 ? author : null,
-			groups: Object.freeze(
-				index === 0 ? (["admin", "finality", "writer"] as const) : (["writer"] as const)
-			),
+			groups: Object.freeze(index === 0 ? (["admin", "finality", "writer"] as const) : (["writer"] as const)),
 		})
 	);
 	return Object.freeze({
@@ -437,7 +429,9 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 
 			const storeV1 = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-v1.sqlite") });
 			const storeV2 = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-v2.sqlite") });
-			const storeBomb = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-bomb.sqlite") });
+			const storeBomb = await createNodeSnapshotQuarantineStore({
+				primaryFilename: join(dir, "quarantine-bomb.sqlite"),
+			});
 			const fixV1 = makeQuarantineFixtureFromTransfer(objectId, epoch, anchor, transferV1);
 			const fixV2 = makeQuarantineFixtureFromTransfer(objectId, epoch, anchor, transferV2);
 
@@ -630,7 +624,9 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			expect(compareBytes(encodeCanonical(backV3), v3Bytes)).toBe(0);
 
 			// Exact signer set & authorization parity on random member + outsider
-			expect(deriveBinaryAclV4SignerSet(v4Res.acl)).toEqual(deriveNextLatchedSignerSet({ snapshot: openedV3.snapshot }));
+			expect(deriveBinaryAclV4SignerSet(v4Res.acl)).toEqual(
+				deriveNextLatchedSignerSet({ snapshot: openedV3.snapshot })
+			);
 			const sampleAuthor = authors[Math.floor(rng() * count)]!;
 			const outsider = detHex32(`fuzz-outsider:${t}`);
 			for (const a of [sampleAuthor, outsider]) {
@@ -663,7 +659,8 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			const subset = acl.members.filter(() => rng() < 0.6);
 			const includeHeads = rng() < 0.35;
 			const entries = subset.map((m) => ({
-				admittedAuthorSequence: rng() < 0.15 ? null : rng() < 0.05 ? Number.MAX_SAFE_INTEGER : Math.floor(rng() * 100_000),
+				admittedAuthorSequence:
+					rng() < 0.15 ? null : rng() < 0.05 ? Number.MAX_SAFE_INTEGER : Math.floor(rng() * 100_000),
 				author: m.author,
 				headDigest: includeHeads && rng() < 0.8 ? detHex32(`fh:${t}:${m.author}`) : null,
 			}));

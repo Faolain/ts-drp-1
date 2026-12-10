@@ -121,19 +121,22 @@ export type SealObservationKind = "qc" | "proposal" | "round-change";
  * remain at their original transition owners. Certificate cardinality is the
  * genuine authority's quorum, not an invented smaller supported signer set.
  */
-export function captureSealObservationInput(input: Readonly<{
-	authority: SealAuthority;
-	kind: SealObservationKind;
-	value: unknown;
-}>):
+export function captureSealObservationInput(
+	input: Readonly<{
+		authority: SealAuthority;
+		kind: SealObservationKind;
+		value: unknown;
+	}>
+):
 	| Readonly<{ ok: true; value: Uint8Array | Readonly<Record<string, unknown>> }>
 	| Readonly<{ ok: false; reason: string }> {
 	try {
 		const state = authorityStates.get(input.authority);
 		if (state === undefined) return failure("untrusted-context");
-		if (input.kind === "qc") return Object.freeze({ok: true, value: copyExactBytes(input.value)});
+		if (input.kind === "qc") return Object.freeze({ ok: true, value: copyExactBytes(input.value) });
 		const captureRecord = (value: unknown, keys: readonly string[], exact = true): Record<string, unknown> => {
-			if (!plainRecord(value) || (exact && !exactRecordKeys(value, keys))) throw new TypeError("invalid observation record");
+			if (!plainRecord(value) || (exact && !exactRecordKeys(value, keys)))
+				throw new TypeError("invalid observation record");
 			const record: Record<string, unknown> = {};
 			for (const key of keys) {
 				const descriptor = Object.getOwnPropertyDescriptor(value, key);
@@ -144,14 +147,21 @@ export function captureSealObservationInput(input: Readonly<{
 		};
 		const roundChange = (value: unknown, exact = true): Readonly<Record<string, unknown>> => {
 			const record = captureRecord(value, ["exactCanonicalRoundChangeBytes", "signature"], exact);
-			return Object.freeze({exactCanonicalRoundChangeBytes: copyExactBytes(record.exactCanonicalRoundChangeBytes),
-				signature: copyExactBytes(record.signature, 64, 64)});
+			return Object.freeze({
+				exactCanonicalRoundChangeBytes: copyExactBytes(record.exactCanonicalRoundChangeBytes),
+				signature: copyExactBytes(record.signature, 64, 64),
+			});
 		};
-		if (input.kind === "round-change") return Object.freeze({ok: true, value: roundChange(input.value)});
+		if (input.kind === "round-change") return Object.freeze({ ok: true, value: roundChange(input.value) });
 		if (input.kind !== "proposal") return failure("malformed-input");
-		const keys = ["exactCanonicalCutValueBytes", "exactCanonicalLeaderVotePreimageBytes",
-			"exactCanonicalProposalBytes", "leaderVoteSignature"];
-		if (Object.getOwnPropertyDescriptor(input.value, "newRoundCertificate") !== undefined) keys.push("newRoundCertificate");
+		const keys = [
+			"exactCanonicalCutValueBytes",
+			"exactCanonicalLeaderVotePreimageBytes",
+			"exactCanonicalProposalBytes",
+			"leaderVoteSignature",
+		];
+		if (Object.getOwnPropertyDescriptor(input.value, "newRoundCertificate") !== undefined)
+			keys.push("newRoundCertificate");
 		const record = captureRecord(input.value, keys);
 		let certificate: readonly Readonly<Record<string, unknown>>[] | undefined;
 		if (keys.includes("newRoundCertificate")) {
@@ -168,13 +178,16 @@ export function captureSealObservationInput(input: Readonly<{
 			}
 			certificate = Object.freeze(entries);
 		}
-		return Object.freeze({ok: true, value: Object.freeze({
-			exactCanonicalCutValueBytes: copyExactBytes(record.exactCanonicalCutValueBytes),
-			exactCanonicalLeaderVotePreimageBytes: copyExactBytes(record.exactCanonicalLeaderVotePreimageBytes),
-			exactCanonicalProposalBytes: copyExactBytes(record.exactCanonicalProposalBytes),
-			leaderVoteSignature: copyExactBytes(record.leaderVoteSignature, 64, 64),
-			...(certificate === undefined ? {} : {newRoundCertificate: certificate}),
-		})});
+		return Object.freeze({
+			ok: true,
+			value: Object.freeze({
+				exactCanonicalCutValueBytes: copyExactBytes(record.exactCanonicalCutValueBytes),
+				exactCanonicalLeaderVotePreimageBytes: copyExactBytes(record.exactCanonicalLeaderVotePreimageBytes),
+				exactCanonicalProposalBytes: copyExactBytes(record.exactCanonicalProposalBytes),
+				leaderVoteSignature: copyExactBytes(record.leaderVoteSignature, 64, 64),
+				...(certificate === undefined ? {} : { newRoundCertificate: certificate }),
+			}),
+		});
 	} catch {
 		return failure("malformed-input");
 	}
@@ -284,11 +297,7 @@ function validateRegisteredRecord(kindName: string, value: unknown): value is Re
 						key === ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER &&
 						value[key] === ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION
 					) &&
-					!(
-						kindName === "cutValue" &&
-						key === "nextQuorum" &&
-						safeInteger(value[key], 1, 8)
-					))
+					!(kindName === "cutValue" && key === "nextQuorum" && safeInteger(value[key], 1, 8)))
 		) ||
 		kind.fields.some(({ name, required }) => required && !Object.hasOwn(value, name))
 	) {
@@ -432,7 +441,9 @@ export function openSealAuthority(
  * @param trust - Original current-trust capability.
  * @returns Detached material from the original trust owner, or no material for a foreign capability.
  */
-export function resolveSealRecoveryTrust(trust: CurrentAnchorTrust): ReturnType<typeof resolveCreatorAnchorTrustMaterial> {
+export function resolveSealRecoveryTrust(
+	trust: CurrentAnchorTrust
+): ReturnType<typeof resolveCreatorAnchorTrustMaterial> {
 	return resolveCreatorAnchorTrustMaterial(trust);
 }
 
@@ -546,11 +557,17 @@ export function prepareSealVote(
 	}
 }
 
-function voteSignatureFailure(state: SealAuthorityState, signerId: string, bytes: Uint8Array, signature: Uint8Array): string | undefined {
+function voteSignatureFailure(
+	state: SealAuthorityState,
+	signerId: string,
+	bytes: Uint8Array,
+	signature: Uint8Array
+): string | undefined {
 	const publicKey = state.publicKeys.get(signerId);
 	if (publicKey === undefined) return "unauthorized-signer";
 	return verifyEd25519(signature, hashDomain(registry.kinds.sealVote?.domain ?? "", bytes), publicKey)
-		? undefined : "invalid-signature";
+		? undefined
+		: "invalid-signature";
 }
 
 /**
@@ -558,11 +575,24 @@ function voteSignatureFailure(state: SealAuthorityState, signerId: string, bytes
  * @param input - Original authority and exact signed vote carrier.
  * @returns Authenticated vote identity or the original typed refusal.
  */
-export function verifySealVoteCarrier(input: Readonly<{
-	authority: SealAuthority;
-	exactCanonicalPreimageBytes: Uint8Array;
-	signature: Uint8Array;
-}>): Readonly<{ ok: false; reason: string } | { ok: true; epoch: number; objectId: string; phase: SealPhase; round: number; signerId: string; valueDigest: string }> {
+export function verifySealVoteCarrier(
+	input: Readonly<{
+		authority: SealAuthority;
+		exactCanonicalPreimageBytes: Uint8Array;
+		signature: Uint8Array;
+	}>
+): Readonly<
+	| { ok: false; reason: string }
+	| {
+			ok: true;
+			epoch: number;
+			objectId: string;
+			phase: SealPhase;
+			round: number;
+			signerId: string;
+			valueDigest: string;
+	  }
+> {
 	try {
 		if (!plainRecord(input) || !exactRecordKeys(input, ["authority", "exactCanonicalPreimageBytes", "signature"]))
 			return failure("malformed-input");
@@ -570,19 +600,44 @@ export function verifySealVoteCarrier(input: Readonly<{
 		if (state === undefined) return failure("untrusted-context");
 		const bytes = copyExactBytes(input.exactCanonicalPreimageBytes);
 		const vote = decodeExactRecord(bytes, "sealVote");
-		if (vote === undefined || vote.objectId !== state.objectId || vote.epoch !== state.epoch ||
-			!safeInteger(vote.round, 0) || (vote.phase !== "prepare" && vote.phase !== "commit") ||
-			typeof vote.signerId !== "string" || typeof vote.proposalDigest !== "string")
+		if (
+			vote === undefined ||
+			vote.objectId !== state.objectId ||
+			vote.epoch !== state.epoch ||
+			!safeInteger(vote.round, 0) ||
+			(vote.phase !== "prepare" && vote.phase !== "commit") ||
+			typeof vote.signerId !== "string" ||
+			typeof vote.proposalDigest !== "string"
+		)
 			return failure("vote-tuple-mismatch");
-		const expected = bytesToHex(hashDomain(registry.kinds.sealProposal?.domain ?? "", encodeCanonical({
-			epoch: state.epoch, kind: "drp-seal-proposal", objectId: state.objectId,
-			round: vote.round, valueDigest: vote.proposalDigest,
-		})));
+		const expected = bytesToHex(
+			hashDomain(
+				registry.kinds.sealProposal?.domain ?? "",
+				encodeCanonical({
+					epoch: state.epoch,
+					kind: "drp-seal-proposal",
+					objectId: state.objectId,
+					round: vote.round,
+					valueDigest: vote.proposalDigest,
+				})
+			)
+		);
 		if (vote.proposalHash !== expected) return failure("proposal-hash-mismatch");
 		const reason = voteSignatureFailure(state, vote.signerId, bytes, copyExactBytes(input.signature, 64, 64));
-		return reason === undefined ? Object.freeze({ok: true as const, epoch: state.epoch, objectId: state.objectId,
-			phase: vote.phase, round: vote.round, signerId: vote.signerId, valueDigest: vote.proposalDigest}) : failure(reason);
-	} catch { return failure("malformed-input"); }
+		return reason === undefined
+			? Object.freeze({
+					ok: true as const,
+					epoch: state.epoch,
+					objectId: state.objectId,
+					phase: vote.phase,
+					round: vote.round,
+					signerId: vote.signerId,
+					valueDigest: vote.proposalDigest,
+				})
+			: failure(reason);
+	} catch {
+		return failure("malformed-input");
+	}
 }
 
 /**

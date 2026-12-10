@@ -64,7 +64,12 @@ function countCloses(): { count(): number; restore(): void } {
 		closes++;
 		Reflect.apply(original, this, []);
 	};
-	return { count: () => closes, restore: () => { DatabaseSync.prototype.close = original; } };
+	return {
+		count: () => closes,
+		restore: () => {
+			DatabaseSync.prototype.close = original;
+		},
+	};
 }
 
 /** A second ordinary writer: BEGIN IMMEDIATE without waiting reports whether the writer slot is free. */

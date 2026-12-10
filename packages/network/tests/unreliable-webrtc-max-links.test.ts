@@ -307,9 +307,7 @@ describe("configurable unreliable WebRTC maxLinks (Track 7b)", () => {
 
 		const centerRoute = center.owner.openUnreliableWebRtcRoute("arena:large-fps");
 		const centerReceived: Array<{ bytes: Uint8Array; sender: string }> = [];
-		centerRoute.onMessage((ingress) =>
-			centerReceived.push({ bytes: ingress.bytes.slice(), sender: ingress.sender })
-		);
+		centerRoute.onMessage((ingress) => centerReceived.push({ bytes: ingress.bytes.slice(), sender: ingress.sender }));
 
 		const sixteenPeers = remotes.slice(0, 16).map((r) => r.peerId);
 		await centerRoute.reconcile(sixteenPeers);
@@ -342,7 +340,12 @@ describe("configurable unreliable WebRTC maxLinks (Track 7b)", () => {
 		expect(senders.size).toBe(16);
 
 		// 17th peer exceeds maxLinks=16 and is refused fail-closed (no 17th RTCPeerConnection).
-		expect(await centerRoute.send(remotes.slice(0, 17).map((r) => r.peerId), Uint8Array.of(1))).toBe(false);
+		expect(
+			await centerRoute.send(
+				remotes.slice(0, 17).map((r) => r.peerId),
+				Uint8Array.of(1)
+			)
+		).toBe(false);
 		expect(await centerRoute.send([remotes[16]!.peerId], Uint8Array.of(1))).toBe(false);
 		expect(center.peerConnections.filter((pc) => pc.connectionState !== "closed")).toHaveLength(16);
 

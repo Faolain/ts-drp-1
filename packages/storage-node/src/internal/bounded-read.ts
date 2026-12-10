@@ -52,11 +52,10 @@ export function loadNodeBoundedReadRequest(connection: DatabaseSync, request: Re
 	}
 	if (request.kind === "promotion")
 		return (
-			cachedStatement(connection, `SELECT 1 FROM ${t.promotions} WHERE object_id=? AND generation_id=? AND digest=?`).get(
-				request.objectId,
-				request.generationId,
-				request.digest
-			) !== undefined
+			cachedStatement(
+				connection,
+				`SELECT 1 FROM ${t.promotions} WHERE object_id=? AND generation_id=? AND digest=?`
+			).get(request.objectId, request.generationId, request.digest) !== undefined
 		);
 	const blob = request.kind === "blob",
 		head = request.kind === "head";

@@ -75,16 +75,20 @@ export function acquireSqliteSigningLease(
 	}
 	shared.references++;
 	const captured = shared;
-	const retirement = new SqliteSigningRetirementOwner(captured.database, async (): Promise<void> => {
-		captured.references--;
-		if (captured.references !== 0) return;
-		captured.closing = true;
-		try {
-			await captured.database.close();
-		} finally {
-			if (databases.get(key) === captured) databases.delete(key);
-		}
-	}, session);
+	const retirement = new SqliteSigningRetirementOwner(
+		captured.database,
+		async (): Promise<void> => {
+			captured.references--;
+			if (captured.references !== 0) return;
+			captured.closing = true;
+			try {
+				await captured.database.close();
+			} finally {
+				if (databases.get(key) === captured) databases.delete(key);
+			}
+		},
+		session
+	);
 	let closed = false;
 	return Object.freeze({
 		database: captured.database,
@@ -93,7 +97,9 @@ export function acquireSqliteSigningLease(
 			try {
 				session?.assertCurrent();
 				if (closed) throw new Error("STORE_CLOSED");
-				return session ? session.run(() => captured.database.transact(write, operation)) : Promise.resolve(captured.database.transact(write, operation));
+				return session
+					? session.run(() => captured.database.transact(write, operation))
+					: Promise.resolve(captured.database.transact(write, operation));
 			} catch (cause) {
 				return Promise.reject(cause);
 			}

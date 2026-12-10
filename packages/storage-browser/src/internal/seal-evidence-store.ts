@@ -1,4 +1,4 @@
-import {openSigningBackend, type SigningBackend} from "./signing-backend.js";
+import { openSigningBackend, type SigningBackend } from "./signing-backend.js";
 import { compareBytes } from "@ts-drp/canonical";
 import {
 	copyCreatorCloseEvidenceRecord,
@@ -21,9 +21,7 @@ import {
 } from "@ts-drp/seal/internal/storage-port";
 export type { PeerSealEvidence } from "@ts-drp/seal/internal/storage-port";
 
-import {
-	PHASE_5E_SEAL_EVIDENCE_STORE,
-} from "./schema-idb.js";
+import { PHASE_5E_SEAL_EVIDENCE_STORE } from "./schema-idb.js";
 import { readSigningFrontier, VOTE_TRANSACTION_STORES } from "./seal-vote-store.js";
 import { signingMutationRefusal } from "./signing-retirement.js";
 
@@ -83,8 +81,11 @@ export async function openInternalSealEvidenceStore(
 }
 
 /** Builds only mechanical storage methods over the original private backend. */
-export function createInternalSealEvidenceStore(backend: SigningBackend, sharedDependencies = false): InternalSealEvidenceStore {
-	const {database, incarnation, participant} = backend;
+export function createInternalSealEvidenceStore(
+	backend: SigningBackend,
+	sharedDependencies = false
+): InternalSealEvidenceStore {
+	const { database, incarnation, participant } = backend;
 	const writePeerEvidence = async (
 		value: PeerSealEvidence
 	): Promise<Readonly<{ duplicate: boolean; ok: true } | { ok: false; reason: string }>> => {
@@ -181,9 +182,13 @@ export function createInternalSealEvidenceStore(backend: SigningBackend, sharedD
 		acquireRetirementObservation: (input: Readonly<{ objectId: string }>) =>
 			sharedDependencies ? participant.acquireSharedRetirement(input, "evidence") : participant.acquire(input),
 		acquireRecoveryRetirementObservation: (input: Readonly<{ objectId: string }>) =>
-			sharedDependencies ? participant.acquireSharedRetirement(input, "evidence", true) : participant.acquireRecovery(input),
+			sharedDependencies
+				? participant.acquireSharedRetirement(input, "evidence", true)
+				: participant.acquireRecovery(input),
 		acquireSigningDependencyObservation: (input: Readonly<{ objectId: string }>) =>
-			sharedDependencies ? participant.acquireSharedDependency(input, "evidence") : participant.acquireDependency(input),
+			sharedDependencies
+				? participant.acquireSharedDependency(input, "evidence")
+				: participant.acquireDependency(input),
 		incarnation,
 		async put(
 			record: CreatorCloseEvidenceRecord,

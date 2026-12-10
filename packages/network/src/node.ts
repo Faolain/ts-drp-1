@@ -146,7 +146,11 @@ import {
 } from "./unreliable-webrtc.js";
 
 /** The length-prefixed stream decoder's refusals of a frame outside its byte bound. */
-const BOUND_ERRORS: ReadonlySet<string> = new Set(["InvalidDataLengthError", "InvalidDataLengthLengthError", "InvalidMessageLengthError"]);
+const BOUND_ERRORS: ReadonlySet<string> = new Set([
+	"InvalidDataLengthError",
+	"InvalidDataLengthLengthError",
+	"InvalidMessageLengthError",
+]);
 
 export * from "./stream.js";
 export {
@@ -1479,9 +1483,9 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				circuitRelayTransport(),
 				webRTC(rtcConfiguration === undefined ? {} : { rtcConfiguration }),
 				webSockets(),
-			].map((factory) =>
-				wrapFactory(factory as (components: object) => ReturnType<typeof factory>)
-			) as NonNullable<Libp2pOptions["transports"]>,
+			].map((factory) => wrapFactory(factory as (components: object) => ReturnType<typeof factory>)) as NonNullable<
+				Libp2pOptions["transports"]
+			>,
 		};
 		const publicComponents = this._config?.control_plane?.rollout?.public_components;
 		const rollout = Object.freeze({

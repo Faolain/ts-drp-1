@@ -21,8 +21,7 @@ function hexToBytes(hex: string): Uint8Array {
 }
 
 function referenceEncodeV1(frame: EphemeralFrame): Uint8Array {
-	const code =
-		frame.class === "unreliable-unordered" ? 1 : frame.class === "unreliable-sequenced" ? 2 : 3;
+	const code = frame.class === "unreliable-unordered" ? 1 : frame.class === "unreliable-sequenced" ? 2 : 3;
 	const keyBytes = frame.key === null ? new Uint8Array(0) : new TextEncoder().encode(frame.key);
 	const out = new Uint8Array(16 + keyBytes.byteLength + frame.payload.byteLength);
 	const view = new DataView(out.buffer);

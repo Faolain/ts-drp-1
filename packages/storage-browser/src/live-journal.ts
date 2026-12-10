@@ -103,11 +103,7 @@ import {
 	retentionStale,
 	retentionValueDigest,
 } from "./internal/room-retention.js";
-import {
-	openBrowserRoomOwnerConnection,
-	roomStoreName,
-	roomStoreNames,
-} from "./internal/schema-idb.js";
+import { openBrowserRoomOwnerConnection, roomStoreName, roomStoreNames } from "./internal/schema-idb.js";
 
 type StoredScope = Readonly<{
 	readonly scope: LiveJournalScope;
@@ -215,10 +211,16 @@ function transactionComplete(transaction: IDBTransaction): Promise<void> {
 	});
 }
 
-function strictTransaction(database: IDBDatabase, logical: string | string[], mode: IDBTransactionMode): IDBTransaction {
+function strictTransaction(
+	database: IDBDatabase,
+	logical: string | string[],
+	mode: IDBTransactionMode
+): IDBTransaction {
 	// Logical journal store names; a room connection names them in the journal namespace (14a).
 	const stores =
-		typeof logical === "string" ? roomStoreName(database, "journal", logical) : roomStoreNames(database, "journal", logical);
+		typeof logical === "string"
+			? roomStoreName(database, "journal", logical)
+			: roomStoreNames(database, "journal", logical);
 	const transaction =
 		mode === "readonly"
 			? nativeReadonlyTransaction(database, stores)
@@ -374,7 +376,10 @@ function retirementControl(
 	objectId: string,
 	codec?: ReturnType<typeof createJournalRetirementControlCodec>
 ): LiveJournalRetirementControl | null {
-	if (raw === undefined) {codec?.clear(); return null;}
+	if (raw === undefined) {
+		codec?.clear();
+		return null;
+	}
 	const r = retirementNativeCarriers(raw, objectId);
 	const control = (codec?.decode ?? decodeJournalRetirementNativeCarriers)(r.record, r.planRecord);
 	if (control.objectId !== objectId) throw new CorruptLiveJournalError();
@@ -393,7 +398,7 @@ function nativeRetirementRecord(control: LiveJournalRetirementControl) {
 }
 function capturedNativeRetirementRecord(
 	objectId: string,
-	bytes: Readonly<{controlBytes: Uint8Array; planBytes?: Uint8Array}>
+	bytes: Readonly<{ controlBytes: Uint8Array; planBytes?: Uint8Array }>
 ) {
 	return {
 		objectId,
@@ -407,8 +412,8 @@ function sameRetirementNativeCarriers(a: LiveJournalRetirementControl, b: LiveJo
 	return sameCapturedRetirementNativeCarriers(left, right);
 }
 function sameCapturedRetirementNativeCarriers(
-	left: Readonly<{controlBytes: Uint8Array; planBytes?: Uint8Array}>,
-	right: Readonly<{controlBytes: Uint8Array; planBytes?: Uint8Array}>
+	left: Readonly<{ controlBytes: Uint8Array; planBytes?: Uint8Array }>,
+	right: Readonly<{ controlBytes: Uint8Array; planBytes?: Uint8Array }>
 ): boolean {
 	return (
 		sameBytes(left.controlBytes, right.controlBytes) &&
@@ -450,16 +455,26 @@ function advanceRetirementControl(transaction: IDBTransaction, control: LiveJour
 			);
 		}
 		const next = advanceJournalRetirementMutationControl(control);
-		transaction.objectStore(roomStoreName(transaction.db, "journal", "retirementControls")).put(nativeRetirementRecord(next));
+		transaction
+			.objectStore(roomStoreName(transaction.db, "journal", "retirementControls"))
+			.put(nativeRetirementRecord(next));
 	}
 }
 function admitRetirementMutation(control: LiveJournalRetirementControl | null, selected: LiveJournalScope): void {
 	if (!journalRetirementMutationAllows(control, selected)) throw new Error("retirement-fenced");
 }
-async function checkReplayRetirement(transaction: IDBTransaction, selected: LiveJournalScope,
-	codec: ReturnType<typeof createJournalRetirementControlCodec>): Promise<void> {
-	const raw = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "journal", "retirementControls")).get(selected.objectId));
-	if (raw === undefined) {codec.clear(); return;}
+async function checkReplayRetirement(
+	transaction: IDBTransaction,
+	selected: LiveJournalScope,
+	codec: ReturnType<typeof createJournalRetirementControlCodec>
+): Promise<void> {
+	const raw = await requestResult(
+		transaction.objectStore(roomStoreName(transaction.db, "journal", "retirementControls")).get(selected.objectId)
+	);
+	if (raw === undefined) {
+		codec.clear();
+		return;
+	}
 	const carriers = retirementNativeCarriers(raw, selected.objectId);
 	const fence = codec.readFence(carriers.record, carriers.planRecord, selected);
 	if (fence.objectId !== selected.objectId) throw new CorruptLiveJournalError();
@@ -487,9 +502,9 @@ async function retirementSnapshot(
 		expected: LiveJournalRetirementControl | null;
 		imageDigest: string;
 		next: LiveJournalRetirementControl;
-		nextCarriers?: Readonly<{controlBytes: Uint8Array; planBytes?: Uint8Array}>;
-		expectedCarriers?: Readonly<{controlBytes: Uint8Array; planBytes?: Uint8Array}>;
-	deletions?: readonly JournalRetirementDrainItem[];
+		nextCarriers?: Readonly<{ controlBytes: Uint8Array; planBytes?: Uint8Array }>;
+		expectedCarriers?: Readonly<{ controlBytes: Uint8Array; planBytes?: Uint8Array }>;
+		deletions?: readonly JournalRetirementDrainItem[];
 	}>,
 	captureRows = false,
 	ownedTransaction?: IDBTransaction,
@@ -498,14 +513,17 @@ async function retirementSnapshot(
 	// Read-only source capture borrows the original admitted native turn. A write
 	// still requires its actual owner to revoke and join that view first.
 	if (ownedTransaction === undefined && write === undefined && needsNativeReadReservationTurn(database))
-		return runNativeReservedRead(database, () => retirementSnapshot(database, objectId, write, captureRows, undefined, codec));
+		return runNativeReservedRead(database, () =>
+			retirementSnapshot(database, objectId, write, captureRows, undefined, codec)
+		);
 	if (write !== undefined && nativeReadReservationTransaction(database) !== undefined)
 		throw new Error("retirement-transition");
 	const transaction =
 		ownedTransaction ?? strictTransaction(database, JOURNAL_STORES, write === undefined ? "readonly" : "readwrite");
 	const borrowed = ownedTransaction !== undefined || isNativeReadReservationTransaction(transaction);
 	const terminal = borrowed ? undefined : signedTransactionTerminal(transaction);
-	let result: RetirementSnapshot | undefined, primary: unknown,
+	let result: RetirementSnapshot | undefined,
+		primary: unknown,
 		imageCapture: ReturnType<typeof createJournalRetirementImageCapture> | undefined;
 	try {
 		const range = IDBKeyRange.bound([objectId], [objectId, []]);
@@ -542,7 +560,10 @@ async function retirementSnapshot(
 			});
 			return { rows, frames };
 		};
-		const [scopeCapture, rowCapture] = await Promise.all([collect(scopesStore, scopeCount, "scopes"), collect(rowsStore, rowCount, "acceptedEntries")]);
+		const [scopeCapture, rowCapture] = await Promise.all([
+			collect(scopesStore, scopeCount, "scopes"),
+			collect(rowsStore, rowCount, "acceptedEntries"),
+		]);
 		const scopes = scopeCapture.rows,
 			rows = rowCapture.rows;
 		if (scopes.length !== scopeCount || rows.length !== rowCount) throw new CorruptLiveJournalError();
@@ -556,7 +577,10 @@ async function retirementSnapshot(
 					? control === write.expected
 					: write.expectedCarriers === undefined
 						? sameRetirementNativeCarriers(control, write.expected)
-						: sameCapturedRetirementNativeCarriers((codec?.encode ?? encodeJournalRetirementNativeCarriers)(control), write.expectedCarriers);
+						: sameCapturedRetirementNativeCarriers(
+								(codec?.encode ?? encodeJournalRetirementNativeCarriers)(control),
+								write.expectedCarriers
+							);
 			if (!equal || image.imageDigest !== write.imageDigest) throw new Error("retirement-stale");
 			const drainHeaders = write.next.drain == null ? [] : scopes.map(fromRawScope);
 			if (write.next.drain != null && control?.drain == null) {
@@ -594,12 +618,26 @@ async function retirementSnapshot(
 				for (const selected of write.deletions) {
 					if (selected.scope.objectId !== objectId) throw new Error("retirement-stale");
 					if (!("row" in selected)) {
-						const key = scopeKey(selected.scope), encodedKey = JSON.stringify(key);
-						const found = scopes.filter(raw => indexedDB.cmp(scopeKey(fromRawScope(raw).scope), key) === 0);
-						if (found.length !== 1 || deletingHeaders.has(encodedKey) || rows.some(raw => {
-							const row = raw as RawRow;
-							return row.objectId === objectId && row.epoch === selected.scope.epoch && row.anchorDigest === selected.scope.anchorDigest;
-						}) || !sameBytes(journalRetirementCanonicalRow("scopes", key, found[0]), selected.exactCanonicalNativeFrameBytes)) throw new Error("retirement-stale");
+						const key = scopeKey(selected.scope),
+							encodedKey = JSON.stringify(key);
+						const found = scopes.filter((raw) => indexedDB.cmp(scopeKey(fromRawScope(raw).scope), key) === 0);
+						if (
+							found.length !== 1 ||
+							deletingHeaders.has(encodedKey) ||
+							rows.some((raw) => {
+								const row = raw as RawRow;
+								return (
+									row.objectId === objectId &&
+									row.epoch === selected.scope.epoch &&
+									row.anchorDigest === selected.scope.anchorDigest
+								);
+							}) ||
+							!sameBytes(
+								journalRetirementCanonicalRow("scopes", key, found[0]),
+								selected.exactCanonicalNativeFrameBytes
+							)
+						)
+							throw new Error("retirement-stale");
 						deletingHeaders.add(encodedKey);
 						continue;
 					}
@@ -624,21 +662,28 @@ async function retirementSnapshot(
 					const row = raw as RawRow;
 					return !deleting.has(JSON.stringify([row.objectId, row.epoch, row.anchorDigest, row.journalSequence]));
 				});
-				const residualScopes = scopes.filter(raw => !deletingHeaders.has(JSON.stringify(scopeKey(fromRawScope(raw).scope))));
+				const residualScopes = scopes.filter(
+					(raw) => !deletingHeaders.has(JSON.stringify(scopeKey(fromRawScope(raw).scope)))
+				);
 				if (journalRetirementImage(residualScopes, residual).imageDigest !== state.residualImageDigest)
 					throw new Error("retirement-stale");
 				// Delete detail only: original signed headers/high watermarks remain native.
 				// The same strict transaction atomically publishes the bounded cursor below.
 				await Promise.all(
 					write.deletions.map((selected) =>
-						"row" in selected ? requestResult(rowsStore.delete([...scopeKey(selected.scope), selected.row.journalSequence]))
+						"row" in selected
+							? requestResult(rowsStore.delete([...scopeKey(selected.scope), selected.row.journalSequence]))
 							: requestResult(scopesStore.delete(scopeKey(selected.scope)))
 					)
 				);
 			}
-			await requestResult(controlStore.put(write.nextCarriers === undefined
-				? nativeRetirementRecord(write.next)
-				: capturedNativeRetirementRecord(write.next.objectId, write.nextCarriers)));
+			await requestResult(
+				controlStore.put(
+					write.nextCarriers === undefined
+						? nativeRetirementRecord(write.next)
+						: capturedNativeRetirementRecord(write.next.objectId, write.nextCarriers)
+				)
+			);
 		}
 	} catch (error) {
 		primary = error;
@@ -746,9 +791,17 @@ function validateRetirementRow(rows: readonly unknown[], selected: JournalRetire
 	)
 		throw new Error("retirement-stale");
 }
-function retirementDrainSource(captured: Pick<RetirementSnapshot, "control" | "image" | "frames">,
-	memo: JournalRetirementDrainSourceMemo): LiveJournalRetirementDrainSource | undefined {
-	return reconstructJournalRetirementDrainSource(captured.control, captured.image, captured.frames, retirementFrame, memo);
+function retirementDrainSource(
+	captured: Pick<RetirementSnapshot, "control" | "image" | "frames">,
+	memo: JournalRetirementDrainSourceMemo
+): LiveJournalRetirementDrainSource | undefined {
+	return reconstructJournalRetirementDrainSource(
+		captured.control,
+		captured.image,
+		captured.frames,
+		retirementFrame,
+		memo
+	);
 }
 
 function exactRaw(value: unknown, keys: readonly string[]): Readonly<Record<string, unknown>> | undefined {
@@ -876,8 +929,11 @@ type ReplaySnapshotRead = Readonly<{
 	readonly transaction: IDBTransaction;
 }>;
 
-async function readReplaySnapshot(database: IDBDatabase, scope: LiveJournalScope,
-	codec: ReturnType<typeof createJournalRetirementControlCodec>): Promise<ReplaySnapshotRead> {
+async function readReplaySnapshot(
+	database: IDBDatabase,
+	scope: LiveJournalScope,
+	codec: ReturnType<typeof createJournalRetirementControlCodec>
+): Promise<ReplaySnapshotRead> {
 	if (needsNativeReadReservationTurn(database))
 		return runNativeReservedRead(database, () => readReplaySnapshot(database, scope, codec));
 	const transaction = strictTransaction(database, JOURNAL_STORES, "readonly");
@@ -885,7 +941,9 @@ async function readReplaySnapshot(database: IDBDatabase, scope: LiveJournalScope
 	const scopes = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes"));
 	const scopeRequest = scopes.get(scopeKey(scope));
 	const selectorRequest = scopes.getKey(scopeSelectorRange(scope));
-	const rowsRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries")).getAll(rowRange(scope));
+	const rowsRequest = transaction
+		.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries"))
+		.getAll(rowRange(scope));
 	const [storedScope, selectedKey, rawRows] = await Promise.all([
 		requestResult(scopeRequest),
 		requestResult(selectorRequest),
@@ -931,7 +989,9 @@ async function readReservedReadiness(
 	)
 		return undefined;
 	// A page can retain a valid older prefix token. It is not complete readiness.
-	const raw = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(scope)));
+	const raw = await requestResult(
+		transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(scope))
+	);
 	if (raw === undefined || fromRawScope(raw).nextJournalSequence !== token.highWatermark) return undefined;
 	await transactionComplete(transaction);
 	return Object.freeze({
@@ -1003,8 +1063,10 @@ function failed(kind: LiveJournalFailureKind): Readonly<{ readonly kind: LiveJou
 	return Object.freeze({ kind, ok: false });
 }
 
-function captureAddressedClosure(snapshot: DurableSnapshot,
-	validation?: ReturnType<typeof createLiveJournalSnapshotValidation>): DurableSnapshot | undefined {
+function captureAddressedClosure(
+	snapshot: DurableSnapshot,
+	validation?: ReturnType<typeof createLiveJournalSnapshotValidation>
+): DurableSnapshot | undefined {
 	try {
 		const captured = validateLiveJournalSnapshot({ durable: snapshot, validation } as never);
 		if (captured.ok !== true) return undefined;
@@ -1128,7 +1190,9 @@ async function readEmptyClosure(
 	let result: EmptyClosureRead | typeof READBACK_FENCED | undefined;
 	try {
 		await checkReplayRetirement(transaction, input.scope, codec);
-		const scopeRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(input.scope));
+		const scopeRequest = transaction
+			.objectStore(roomStoreName(transaction.db, "journal", "scopes"))
+			.get(scopeKey(input.scope));
 		// One complete-prefix lower-bound key probe includes nonnumeric sequence keys.
 		const entryRequest = transaction
 			.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries"))
@@ -1164,7 +1228,9 @@ async function historicalAnchorWriter(
 		const entryRequest = transaction
 			.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries"))
 			.getKey(IDBKeyRange.lowerBound(scopeKey(input.scope)));
-		const controlRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "retirementControls")).get(input.scope.objectId);
+		const controlRequest = transaction
+			.objectStore(roomStoreName(transaction.db, "journal", "retirementControls"))
+			.get(input.scope.objectId);
 		const [raw, key, controlRaw] = await Promise.all([
 			requestResult(scopeRequest),
 			requestResult(entryRequest),
@@ -1222,8 +1288,12 @@ function installWriter(database: IDBDatabase, input: StoredScope): Promise<Write
 		let outcome: WriterOutcome | undefined;
 		const scopes = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes"));
 		const request = scopes.get(scopeKey(input.scope));
-		const rowsRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries")).getAll(rowRange(input.scope));
-		const controlRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "retirementControls")).get(input.scope.objectId);
+		const rowsRequest = transaction
+			.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries"))
+			.getAll(rowRange(input.scope));
+		const controlRequest = transaction
+			.objectStore(roomStoreName(transaction.db, "journal", "retirementControls"))
+			.get(input.scope.objectId);
 		let controlLoaded = false;
 		controlRequest.addEventListener(
 			"success",
@@ -1334,7 +1404,9 @@ function appendWriter(
 			outcome = { before, idempotent: false, rejected: kind };
 			transaction.abort();
 		};
-		const controlRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "retirementControls")).get(candidate.scope.objectId);
+		const controlRequest = transaction
+			.objectStore(roomStoreName(transaction.db, "journal", "retirementControls"))
+			.get(candidate.scope.objectId);
 		let controlLoaded = false;
 		controlRequest.addEventListener(
 			"success",
@@ -1803,7 +1875,8 @@ function createJournalStoreOver(
 		write?: Parameters<typeof retirementSnapshot>[2],
 		captureRows = false,
 		ownedTransaction?: IDBTransaction
-	): Promise<RetirementSnapshot> => retirementSnapshot(database, objectId, write, captureRows, ownedTransaction, retirementCodec);
+	): Promise<RetirementSnapshot> =>
+		retirementSnapshot(database, objectId, write, captureRows, ownedTransaction, retirementCodec);
 	database.addEventListener("versionchange", () => {
 		void close().catch(() => undefined);
 	});
@@ -1813,16 +1886,18 @@ function createJournalStoreOver(
 	// native readonly transaction. Never used by mutation or native readback.
 	// The drain's original source, derived once per drain and reused while the residual frames match it exactly.
 	const drainSourceMemo = createJournalRetirementDrainSourceMemo();
-	let heldRetirementImage: Readonly<{
-		transaction: IDBTransaction;
-		objectId: string;
-		controlBytes?: Uint8Array;
-		planBytes?: Uint8Array;
-		image: LiveJournalRetirementImage;
-		frames: readonly Uint8Array[];
-		/** One weak nominal enrollment; no additional retained frame union. */
-		enrollment: {observation?: WeakRef<LiveJournalRetirementImageObservation>};
-	}> | undefined;
+	let heldRetirementImage:
+		| Readonly<{
+				transaction: IDBTransaction;
+				objectId: string;
+				controlBytes?: Uint8Array;
+				planBytes?: Uint8Array;
+				image: LiveJournalRetirementImage;
+				frames: readonly Uint8Array[];
+				/** One weak nominal enrollment; no additional retained frame union. */
+				enrollment: { observation?: WeakRef<LiveJournalRetirementImageObservation> };
+		  }>
+		| undefined;
 	// Pure leaf facts survive native transactions, not native currency. Every
 	// consumer still captures the complete fresh native closure before matching.
 	let snapshotValidation = createLiveJournalSnapshotValidation();
@@ -1860,12 +1935,17 @@ function createJournalStoreOver(
 	// pure validation while this same all-store native RO excludes every writer.
 	let verifiedReplay = new WeakMap<IDBTransaction, Map<string, LiveJournalSnapshotToken>>();
 	const rememberVerifiedReplay = (transaction: IDBTransaction, token: LiveJournalSnapshotToken): void => {
-		if (!isNativeReadReservationTransaction(transaction) || nativeReadReservationTransaction(database) !== transaction ||
-			unavailable() !== undefined) return;
+		if (
+			!isNativeReadReservationTransaction(transaction) ||
+			nativeReadReservationTransaction(database) !== transaction ||
+			unavailable() !== undefined
+		)
+			return;
 		let tokens = verifiedReplay.get(transaction);
 		if (tokens === undefined) {
 			verifiedReplay = new WeakMap();
-			tokens = new Map(); verifiedReplay.set(transaction, tokens);
+			tokens = new Map();
+			verifiedReplay.set(transaction, tokens);
 		}
 		const key = JSON.stringify(scopeKey(token.scope));
 		if (!tokens.has(key) && tokens.size >= LIVE_JOURNAL_RETIREMENT_LIMITS.maxScopes) return;
@@ -1988,7 +2068,11 @@ function createJournalStoreOver(
 		if (outcome.rejected !== undefined) {
 			if (outcome.rejected === "store-poisoned") poison();
 			if (actual === undefined && outcome.rejected !== "store-poisoned") return failed("outcome-unknown");
-			if (actual !== undefined && actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined) {
+			if (
+				actual !== undefined &&
+				actual !== null &&
+				captureAddressedClosure(actual, snapshotValidation) === undefined
+			) {
 				poison();
 				return failed("store-poisoned");
 			}
@@ -2035,7 +2119,9 @@ function createJournalStoreOver(
 		const transaction = strictTransaction(database, JOURNAL_STORES, "readonly");
 		await checkReplayRetirement(transaction, scope, retirementCodec);
 		const entries = transaction.objectStore(roomStoreName(transaction.db, "journal", "acceptedEntries"));
-		const scopeRequest = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(scope));
+		const scopeRequest = transaction
+			.objectStore(roomStoreName(transaction.db, "journal", "scopes"))
+			.get(scopeKey(scope));
 		const rowResults = sequences.map((sequence) => requestResult(entries.get([...scopeKey(scope), sequence])));
 		const [storedScope, rawRows, image] = await Promise.all([
 			requestResult(scopeRequest),
@@ -2068,13 +2154,18 @@ function createJournalStoreOver(
 		} catch {
 			return failed("substrate-failure");
 		}
-		if (outcome.rejected === "retirement-fenced" || outcome.rejected === "retirement-stale") return failed(outcome.rejected);
+		if (outcome.rejected === "retirement-fenced" || outcome.rejected === "retirement-stale")
+			return failed(outcome.rejected);
 		if (outcome.rejected !== undefined) {
 			const actual = await postWriteSnapshot(scope);
 			if (actual === READBACK_FENCED) return failed("retirement-fenced");
 			if (outcome.rejected === "store-poisoned") poison();
 			if (actual === undefined && outcome.rejected !== "store-poisoned") return failed("outcome-unknown");
-			if (actual !== undefined && actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined) {
+			if (
+				actual !== undefined &&
+				actual !== null &&
+				captureAddressedClosure(actual, snapshotValidation) === undefined
+			) {
 				poison();
 				return failed("store-poisoned");
 			}
@@ -2109,7 +2200,8 @@ function createJournalStoreOver(
 			poison();
 			return failed("store-poisoned");
 		}
-		const controlBytes = observed.image.control === null ? null : encodeJournalRetirementControl(observed.image.control);
+		const controlBytes =
+			observed.image.control === null ? null : encodeJournalRetirementControl(observed.image.control);
 		if (
 			observed.image.image.imageDigest !== nativeImage.imageDigest ||
 			(controlBytes === null || nativeImage.controlBytes === null
@@ -2120,7 +2212,9 @@ function createJournalStoreOver(
 		return Object.freeze({
 			ok: true,
 			scope: Object.freeze({ ...scope }),
-			rows: Object.freeze(rows.map((row) => Object.freeze({ journalSequence: row.journalSequence, vertexDigest: row.vertexDigest }))),
+			rows: Object.freeze(
+				rows.map((row) => Object.freeze({ journalSequence: row.journalSequence, vertexDigest: row.vertexDigest }))
+			),
 			nativeImage,
 		});
 	};
@@ -2154,7 +2248,9 @@ function createJournalStoreOver(
 		if (durable === null) return Object.freeze({ kind: "not-installed", ok: true, ready: false });
 		let derived: Readonly<Record<string, unknown>>;
 		try {
-			derived = deriveLiveJournalSnapshotReadiness({ durable, validation: snapshotValidation } as never) as Readonly<Record<string, unknown>>;
+			derived = deriveLiveJournalSnapshotReadiness({ durable, validation: snapshotValidation } as never) as Readonly<
+				Record<string, unknown>
+			>;
 			if (derived.ok !== true) {
 				poison();
 				return failed("store-poisoned");
@@ -2251,7 +2347,9 @@ function createJournalStoreOver(
 		let result: LiveJournalAnchorReadResult;
 		try {
 			const transaction = strictTransaction(database, ["scopes"], "readonly");
-			const request = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(selected.scope));
+			const request = transaction
+				.objectStore(roomStoreName(transaction.db, "journal", "scopes"))
+				.get(scopeKey(selected.scope));
 			const observation = requestResult(request).then((raw: unknown): LiveJournalAnchorReadResult => {
 				if (raw === undefined) return Object.freeze({ kind: "missing", ok: true });
 				// IndexedDB has already cloned the whole row. Inspect only required own fields;
@@ -2299,7 +2397,9 @@ function createJournalStoreOver(
 			const transaction = strictTransaction(database, ["scopes"], "readonly");
 			const terminal = signedTransactionTerminal(transaction);
 			try {
-				const request = transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(captured.value.scope));
+				const request = transaction
+					.objectStore(roomStoreName(transaction.db, "journal", "scopes"))
+					.get(scopeKey(captured.value.scope));
 				result = captureSignedRawScope(captured.value, await requestResult(request));
 			} catch {
 				// A failed request must still join its admitted transaction terminal.
@@ -2329,15 +2429,21 @@ function createJournalStoreOver(
 		});
 	};
 
-	const readClosedMembership: NonNullable<DurableLiveJournalStore["readClosedMembership"]> = async input => {
+	const readClosedMembership: NonNullable<DurableLiveJournalStore["readClosedMembership"]> = async (input) => {
 		const blocked = unavailable();
 		if (blocked !== undefined) return blocked;
 		let selected: ReturnType<typeof captureJournalClosedMembershipReadInput>;
-		try { selected = captureJournalClosedMembershipReadInput(input); }
-		catch { return failed("malformed-input"); }
+		try {
+			selected = captureJournalClosedMembershipReadInput(input);
+		} catch {
+			return failed("malformed-input");
+		}
 		if (needsNativeReadReservationTurn(database)) {
-			try { return await runNativeReservedRead(database, () => readClosedMembership(selected)); }
-			catch { return unavailable() ?? failed("substrate-failure"); }
+			try {
+				return await runNativeReservedRead(database, () => readClosedMembership(selected));
+			} catch {
+				return unavailable() ?? failed("substrate-failure");
+			}
 		}
 		const afterCapture = unavailable();
 		if (afterCapture !== undefined) return afterCapture;
@@ -2346,8 +2452,10 @@ function createJournalStoreOver(
 			const transaction = strictTransaction(database, ["scopes"], "readonly");
 			const terminal = signedTransactionTerminal(transaction);
 			try {
-				const raw: unknown = await requestResult(transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(selected.scope)));
-				if (raw === undefined) result = Object.freeze({ok: true, kind: "missing"});
+				const raw: unknown = await requestResult(
+					transaction.objectStore(roomStoreName(transaction.db, "journal", "scopes")).get(scopeKey(selected.scope))
+				);
+				if (raw === undefined) result = Object.freeze({ ok: true, kind: "missing" });
 				else if (raw === null || typeof raw !== "object" || Array.isArray(raw)) result = failed("store-poisoned");
 				else {
 					const fields: Record<string, unknown> = {};
@@ -2356,13 +2464,20 @@ function createJournalStoreOver(
 						if (d !== undefined && (!("value" in d) || !d.enumerable)) throw new TypeError("invalid native field");
 						fields[key] = d?.value;
 					}
-					result = captureJournalClosedMembershipObservation(selected,
-						{objectId: fields.objectId, epoch: fields.epoch, anchorDigest: fields.anchorDigest}, fields.closedMembershipBytes);
+					result = captureJournalClosedMembershipObservation(
+						selected,
+						{ objectId: fields.objectId, epoch: fields.epoch, anchorDigest: fields.anchorDigest },
+						fields.closedMembershipBytes
+					);
 				}
-			} catch { /* Join the admitted transaction even when its request fails. */ }
+			} catch {
+				/* Join the admitted transaction even when its request fails. */
+			}
 			if (!(await terminal) || result === undefined) return failed("substrate-failure");
 			await nativeReadReservationCheck(transaction);
-		} catch { return failed("substrate-failure"); }
+		} catch {
+			return failed("substrate-failure");
+		}
 		if (!result.ok && result.kind === "store-poisoned") poison();
 		return result;
 	};
@@ -2390,7 +2505,11 @@ function createJournalStoreOver(
 		if (!outcome.admitted) return failed("substrate-failure");
 		let actual: DurableSnapshot | null | undefined;
 		try {
-			const closure = await readEmptyClosure(database, { maxBytes: selected.maxBytes, scope: selected.stored.scope }, retirementCodec);
+			const closure = await readEmptyClosure(
+				database,
+				{ maxBytes: selected.maxBytes, scope: selected.stored.scope },
+				retirementCodec
+			);
 			if (closure === READBACK_FENCED) return failed("retirement-fenced");
 			if (!closure.ok) {
 				if (closure.kind === "store-poisoned") {
@@ -2449,13 +2568,20 @@ function createJournalStoreOver(
 				if (raw === undefined) throw failureError("not-installed");
 				fromRawScope(raw);
 				const row = raw as Record<string, unknown>;
-				if (Object.hasOwn(row, "closedMembershipBytes") &&
-					sameBytes(row.closedMembershipBytes as Uint8Array, selected.exactCanonicalMembershipBytes)) {
+				if (
+					Object.hasOwn(row, "closedMembershipBytes") &&
+					sameBytes(row.closedMembershipBytes as Uint8Array, selected.exactCanonicalMembershipBytes)
+				) {
 					idempotent = true;
 					expectedAfter = { imageDigest: before.image.imageDigest, controlBytes: beforeBytes };
 				} else {
-					if (Object.hasOwn(row, "closedMembershipBytes") &&
-						!journalClosedMembershipCanExtend(row.closedMembershipBytes as Uint8Array, selected.exactCanonicalMembershipBytes))
+					if (
+						Object.hasOwn(row, "closedMembershipBytes") &&
+						!journalClosedMembershipCanExtend(
+							row.closedMembershipBytes as Uint8Array,
+							selected.exactCanonicalMembershipBytes
+						)
+					)
 						throw failureError("evidence-conflict");
 					const control = admitRetirementControl(
 						before.control === null ? undefined : nativeRetirementRecord(before.control),
@@ -2548,17 +2674,21 @@ function createJournalStoreOver(
 			if (afterInput !== undefined) return afterInput;
 			try {
 				const transaction = nativeReadReservationTransaction(database);
-				if (heldRetirementImage !== undefined &&
-					(heldRetirementImage.transaction !== transaction || heldRetirementImage.objectId !== objectId))
+				if (
+					heldRetirementImage !== undefined &&
+					(heldRetirementImage.transaction !== transaction || heldRetirementImage.objectId !== objectId)
+				)
 					heldRetirementImage = undefined;
 				const basis = heldRetirementImage;
 				let captured: Pick<RetirementSnapshot, "control" | "image" | "frames">;
 				if (transaction !== undefined && basis !== undefined) {
 					captured = {
-						control: basis.controlBytes === undefined ? null :
-							retirementCodec.decode(basis.controlBytes.slice(), basis.planBytes?.slice()),
-						image: Object.freeze({...basis.image}),
-						frames: basis.frames.map(bytes => bytes.slice()),
+						control:
+							basis.controlBytes === undefined
+								? null
+								: retirementCodec.decode(basis.controlBytes.slice(), basis.planBytes?.slice()),
+						image: Object.freeze({ ...basis.image }),
+						frames: basis.frames.map((bytes) => bytes.slice()),
 					};
 					// Content is immutable under native exclusion, but currency is not
 					// cached: enter the original request turn and check this exact book.
@@ -2574,18 +2704,26 @@ function createJournalStoreOver(
 					// Do not change an already successful original read's outcome if
 					// its reservation was concurrently released after native readback.
 					let current: IDBTransaction | undefined;
-					try { current = nativeReadReservationTransaction(database); } catch { /* no reusable basis */ }
+					try {
+						current = nativeReadReservationTransaction(database);
+					} catch {
+						/* no reusable basis */
+					}
 					if (current === transaction) {
 						const carriers = captured.control === null ? undefined : retirementCodec.encode(captured.control);
-						const installed = Object.freeze({transaction, objectId,
+						const installed = Object.freeze({
+							transaction,
+							objectId,
 							...(carriers === undefined ? {} : carriers),
-							image: Object.freeze({...captured.image}),
-							frames: Object.freeze(captured.frames.map(bytes => bytes.slice())), enrollment: {}});
+							image: Object.freeze({ ...captured.image }),
+							frames: Object.freeze(captured.frames.map((bytes) => bytes.slice())),
+							enrollment: {},
+						});
 						heldRetirementImage = installed;
 						if (!observedRetirementTransactions.has(transaction)) {
 							observedRetirementTransactions.add(transaction);
-							transaction.addEventListener("abort", invalidateHeldRetirementImage, {once: true});
-							transaction.addEventListener("complete", invalidateHeldRetirementImage, {once: true});
+							transaction.addEventListener("abort", invalidateHeldRetirementImage, { once: true });
+							transaction.addEventListener("complete", invalidateHeldRetirementImage, { once: true });
 						}
 					}
 				}
@@ -2603,9 +2741,13 @@ function createJournalStoreOver(
 					canonicalRows: Object.freeze(captured.frames),
 					...(drainSource === undefined ? {} : { drainSource }),
 				});
-				if (transaction !== undefined && heldRetirementImage?.transaction === transaction && heldRetirementImage.objectId === objectId)
+				if (
+					transaction !== undefined &&
+					heldRetirementImage?.transaction === transaction &&
+					heldRetirementImage.objectId === objectId
+				)
 					heldRetirementImage.enrollment.observation = new WeakRef(observation);
-				return Object.freeze({ok: true, value: observation});
+				return Object.freeze({ ok: true, value: observation });
 			} catch (error) {
 				heldRetirementImage = undefined;
 				return failed(
@@ -2617,13 +2759,19 @@ function createJournalStoreOver(
 		});
 	// Only weak identities escape through a probe. It cannot prolong a retired
 	// frame union or native transaction's lifetime after the original owner joins.
-	const createCurrentProbe = (reference: WeakRef<NonNullable<typeof heldRetirementImage>>,
-		transactionReference: WeakRef<IDBTransaction>, objectId: string): LiveJournalRetirementImageCurrentProbe => {
+	const createCurrentProbe = (
+		reference: WeakRef<NonNullable<typeof heldRetirementImage>>,
+		transactionReference: WeakRef<IDBTransaction>,
+		objectId: string
+	): LiveJournalRetirementImageCurrentProbe => {
 		const probe: LiveJournalRetirementImageCurrentProbe = Object.freeze({
-			checkCurrent: function (this: LiveJournalRetirementImageCurrentProbe): Promise<LiveJournalRetirementResult<null>> {
+			checkCurrent: function (
+				this: LiveJournalRetirementImageCurrentProbe
+			): Promise<LiveJournalRetirementResult<null>> {
 				if (this !== probe) return Promise.resolve(failed("malformed-input"));
 				return trackRetirement(async () => {
-					const blocked = unavailable(); if (blocked !== undefined) return blocked;
+					const blocked = unavailable();
+					if (blocked !== undefined) return blocked;
 					try {
 						const transaction = transactionReference.deref();
 						if (transaction === undefined || nativeReadReservationTransaction(database) !== transaction)
@@ -2631,43 +2779,73 @@ function createJournalStoreOver(
 						// Fresh original native request turn, even on harmless basis
 						// eviction. Never reconstruct/copy the complete journal here.
 						await runNativeReservedRead(database, () => transactionComplete(transaction));
-						const after = unavailable(); if (after !== undefined) return after;
+						const after = unavailable();
+						if (after !== undefined) return after;
 						if (nativeReadReservationTransaction(database) !== transaction) return failed("retirement-released");
 						const basis = reference.deref();
 						return basis !== undefined && heldRetirementImage === basis && basis.objectId === objectId
-							? Object.freeze({ok: true, value: null}) : failed("retirement-stale");
-					} catch { return failed("substrate-failure"); }
+							? Object.freeze({ ok: true, value: null })
+							: failed("retirement-stale");
+					} catch {
+						return failed("substrate-failure");
+					}
 				});
 			},
 		});
 		return probe;
 	};
-	Object.defineProperty(readRetirementImage, "captureCurrentProbe", {value: function (this: LiveJournalRetirementImageReader,
-		observation: LiveJournalRetirementImageObservation): LiveJournalRetirementImageCurrentProbe | undefined {
-		if (this !== readRetirementImage || unavailable() !== undefined) return undefined;
-		const basis = heldRetirementImage;
-		if (basis === undefined || basis.enrollment.observation?.deref() !== observation) return undefined;
-		// Consume the weak enrollment. A later harmless read can enroll another
-		// observation, but an admitted probe remains bound to this SAME basis.
-		basis.enrollment.observation = undefined;
-		try {
-			if (nativeReadReservationTransaction(database) !== basis.transaction) return undefined;
-			const control = basis.controlBytes === undefined ? null :
-				retirementCodec.decode(basis.controlBytes.slice(), basis.planBytes?.slice());
-			const carriers = observation.control === null ? undefined : encodeJournalRetirementNativeCarriers(observation.control);
-			const expectedCarriers = basis.controlBytes === undefined ? [] : [basis.controlBytes, ...(basis.planBytes === undefined ? [] : [basis.planBytes])];
-			if ((carriers === undefined) !== (basis.controlBytes === undefined) || carriers !== undefined &&
-				(!sameBytes(carriers.controlBytes, basis.controlBytes!) || !sameNullableBytes(carriers.planBytes ?? null, basis.planBytes ?? null)) ||
-				observation.exactCanonicalControlCarriers.length !== expectedCarriers.length ||
-				observation.exactCanonicalControlCarriers.some((bytes, index) => !sameBytes(bytes, expectedCarriers[index]!)) ||
-				observation.canonicalRows.length !== basis.frames.length || observation.canonicalRows.some((bytes, index) => !sameBytes(bytes, basis.frames[index]!)) ||
-				!canonicalValuesEqual(observation.image, basis.image)) return undefined;
-			const drainSource = retirementDrainSource({control, image: basis.image, frames: basis.frames}, drainSourceMemo);
-			if ((drainSource === undefined) !== (observation.drainSource === undefined) || drainSource !== undefined &&
-				!canonicalValuesEqual(drainSource, observation.drainSource)) return undefined;
-		} catch { return undefined; } // Mutated/copy/unqualified data cannot mint a current probe.
-		return createCurrentProbe(new WeakRef(basis), new WeakRef(basis.transaction), basis.objectId);
-	}});
+	Object.defineProperty(readRetirementImage, "captureCurrentProbe", {
+		value: function (
+			this: LiveJournalRetirementImageReader,
+			observation: LiveJournalRetirementImageObservation
+		): LiveJournalRetirementImageCurrentProbe | undefined {
+			if (this !== readRetirementImage || unavailable() !== undefined) return undefined;
+			const basis = heldRetirementImage;
+			if (basis === undefined || basis.enrollment.observation?.deref() !== observation) return undefined;
+			// Consume the weak enrollment. A later harmless read can enroll another
+			// observation, but an admitted probe remains bound to this SAME basis.
+			basis.enrollment.observation = undefined;
+			try {
+				if (nativeReadReservationTransaction(database) !== basis.transaction) return undefined;
+				const control =
+					basis.controlBytes === undefined
+						? null
+						: retirementCodec.decode(basis.controlBytes.slice(), basis.planBytes?.slice());
+				const carriers =
+					observation.control === null ? undefined : encodeJournalRetirementNativeCarriers(observation.control);
+				const expectedCarriers =
+					basis.controlBytes === undefined
+						? []
+						: [basis.controlBytes, ...(basis.planBytes === undefined ? [] : [basis.planBytes])];
+				if (
+					(carriers === undefined) !== (basis.controlBytes === undefined) ||
+					(carriers !== undefined &&
+						(!sameBytes(carriers.controlBytes, basis.controlBytes!) ||
+							!sameNullableBytes(carriers.planBytes ?? null, basis.planBytes ?? null))) ||
+					observation.exactCanonicalControlCarriers.length !== expectedCarriers.length ||
+					observation.exactCanonicalControlCarriers.some(
+						(bytes, index) => !sameBytes(bytes, expectedCarriers[index]!)
+					) ||
+					observation.canonicalRows.length !== basis.frames.length ||
+					observation.canonicalRows.some((bytes, index) => !sameBytes(bytes, basis.frames[index]!)) ||
+					!canonicalValuesEqual(observation.image, basis.image)
+				)
+					return undefined;
+				const drainSource = retirementDrainSource(
+					{ control, image: basis.image, frames: basis.frames },
+					drainSourceMemo
+				);
+				if (
+					(drainSource === undefined) !== (observation.drainSource === undefined) ||
+					(drainSource !== undefined && !canonicalValuesEqual(drainSource, observation.drainSource))
+				)
+					return undefined;
+			} catch {
+				return undefined;
+			} // Mutated/copy/unqualified data cannot mint a current probe.
+			return createCurrentProbe(new WeakRef(basis), new WeakRef(basis.transaction), basis.objectId);
+		},
+	});
 	Object.freeze(readRetirementImage);
 	const acquireRetirementControl = (
 		input: Readonly<{ objectId: string }>
@@ -2762,7 +2940,10 @@ function createJournalStoreOver(
 								if (actual.control === null) return failed("outcome-unknown");
 								const expectedImage =
 									deletions === undefined ? captured.image.imageDigest : next.drain?.residualImageDigest;
-								if (sameCapturedRetirementNativeCarriers(retirementCodec.encode(actual.control), nextCarriers) && actual.image.imageDigest === expectedImage)
+								if (
+									sameCapturedRetirementNativeCarriers(retirementCodec.encode(actual.control), nextCarriers) &&
+									actual.image.imageDigest === expectedImage
+								)
 									return { ok: true, value: actual.control };
 								if (
 									sameRetirementNativeCarriers(actual.control, current) &&
@@ -2902,12 +3083,15 @@ function createJournalStoreOver(
 		heldRetirementImage = undefined;
 		verifiedReplay = new WeakMap();
 		const transaction = nativeReadReservationTransaction(database);
-		return Object.freeze({check: () => held.check(), release: () => {
-			// Revoke reuse synchronously, before the native owner joins work.
-			if (heldRetirementImage?.transaction === transaction) heldRetirementImage = undefined;
-			if (transaction !== undefined) verifiedReplay.delete(transaction);
-			return held.release();
-		}});
+		return Object.freeze({
+			check: () => held.check(),
+			release: () => {
+				// Revoke reuse synchronously, before the native owner joins work.
+				if (heldRetirementImage?.transaction === transaction) heldRetirementImage = undefined;
+				if (transaction !== undefined) verifiedReplay.delete(transaction);
+				return held.release();
+			},
+		});
 	};
 	const rawFacade = {
 		readClosedMembership,
@@ -3065,7 +3249,11 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 				retentionStale("journal:drain");
 			// Every ordinary journal mutation advances the revision and clears a completed
 			// drain (LJ advanceJournalRetirementMutationControl); the base is the rest.
-			const { revision: _revision, drain: _drain, ...state } = control as LiveJournalRetirementControl & {
+			const {
+				revision: _revision,
+				drain: _drain,
+				...state
+			} = control as LiveJournalRetirementControl & {
 				drain?: unknown;
 			};
 			const base = birth ? RETENTION_ABSENT_BASE : retentionValueDigest("retirementControls", objectId, state);
@@ -3148,9 +3336,15 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 				const found = headers.filter((header) => sameJournalScope(header.scope, scope));
 				const header = found[0];
 				if (found.length !== 1 || header === undefined) retentionStale("journal:header-missing");
-				if (journalRetirementFrameDigest(journalRetirementCanonicalRow("scopes", header.key, header.raw)) !== retired.nativeFrameDigest)
+				if (
+					journalRetirementFrameDigest(journalRetirementCanonicalRow("scopes", header.key, header.raw)) !==
+					retired.nativeFrameDigest
+				)
 					retentionStale("journal:header-changed");
-				if ((await requestResult(store("acceptedEntries").count(IDBKeyRange.bound(header.key, [...header.key, []])))) !== 0)
+				if (
+					(await requestResult(store("acceptedEntries").count(IDBKeyRange.bound(header.key, [...header.key, []])))) !==
+					0
+				)
 					retentionStale("journal:header-rows");
 				// Only a header the current control already fences: its rows retired earlier.
 				if (journalRetirementAllows(control, scope)) retentionStale("journal:header-unfenced");
@@ -3160,7 +3354,8 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 			for (const prefix of chosen.prefixes) {
 				const scope = prefix.scope,
 					id = JSON.stringify(scopeKey(scope));
-				if (scope.objectId !== objectId || scope.epoch > through || named.has(id)) retentionStale("journal:prefix-scope");
+				if (scope.objectId !== objectId || scope.epoch > through || named.has(id))
+					retentionStale("journal:prefix-scope");
 				named.add(id);
 				const found = headers.filter((header) => sameJournalScope(header.scope, scope));
 				const header = found[0];
@@ -3187,11 +3382,18 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 					} catch {
 						return journalRetentionCorrupt("row");
 					}
-					if (selected === undefined || row.journalSequence !== selected.journalSequence || !sameJournalScope(row.scope, scope))
+					if (
+						selected === undefined ||
+						row.journalSequence !== selected.journalSequence ||
+						!sameJournalScope(row.scope, scope)
+					)
 						retentionStale("journal:prefix-row-key");
 					const key = [...header.key, row.journalSequence];
 					// The exact stored bytes must be the bytes whose membership was verified.
-					if (journalRetirementFrameDigest(journalRetirementCanonicalRow("acceptedEntries", key, raw)) !== selected.nativeFrameDigest)
+					if (
+						journalRetirementFrameDigest(journalRetirementCanonicalRow("acceptedEntries", key, raw)) !==
+						selected.nativeFrameDigest
+					)
 						retentionStale("journal:prefix-row-changed");
 					deletes.push(
 						Object.freeze({
@@ -3227,7 +3429,9 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 							scope.epoch > prior.throughEpoch ||
 							prior.protectedScopes.some((hole) => sameJournalScope(hole, scope)))
 				)
-				.map((scope) => Object.freeze({ objectId: scope.objectId, epoch: scope.epoch, anchorDigest: scope.anchorDigest }));
+				.map((scope) =>
+					Object.freeze({ objectId: scope.objectId, epoch: scope.epoch, anchorDigest: scope.anchorDigest })
+				);
 			if (protectedScopes.length > LIVE_JOURNAL_RETIREMENT_LIMITS.maxScopes)
 				throw new RoomRetentionRefusal("RETENTION_CAPACITY", "journal:protected-scopes");
 			return Object.freeze<RoomRetentionSectionDraft>({
@@ -3237,7 +3441,9 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 				through,
 				deletes: Object.freeze(deletes),
 				rewrites: Object.freeze(rewrites),
-				compose: async (labels: Readonly<{ throughEpoch: number; decisionDigest: string; sourceProofDigest: string }>) => {
+				compose: async (
+					labels: Readonly<{ throughEpoch: number; decisionDigest: string; sourceProofDigest: string }>
+				) => {
 					const preparation = {
 						decisionDigest: labels.decisionDigest,
 						sourceProofDigest: labels.sourceProofDigest,
@@ -3247,7 +3453,8 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 					let committed: LiveJournalRetirementControl;
 					try {
 						// The original prepare (monotone frontier, revision and sequence) then commit.
-						const idle = control.kind === "v3-live-journal-retirement-control-2" ? { ...control, drain: null } : control;
+						const idle =
+							control.kind === "v3-live-journal-retirement-control-2" ? { ...control, drain: null } : control;
 						const prepared = captureJournalRetirementControl({
 							...idle,
 							revision: control.revision + 1,

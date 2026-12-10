@@ -36,7 +36,9 @@ const armPhase3a1bP4NodeDataVersionInterleaves = (
 ).armPhase3a1bP4NodeDataVersionInterleaves;
 
 interface JournalStore {
-	acquireNativeReadReservation(input: Readonly<{ objectId: string }>): Promise<{ check(): Promise<void>; release(): Promise<void> }>;
+	acquireNativeReadReservation(
+		input: Readonly<{ objectId: string }>
+	): Promise<{ check(): Promise<void>; release(): Promise<void> }>;
 	appendAccepted(input: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>>;
 	close(): Promise<void>;
 	installGenesis(input: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>>;
@@ -160,7 +162,10 @@ interface SnapshotValidationObservedCandidate extends Candidate {
 // bundle, using the same bundling seam as the decision-mutant fixture. Every
 // decision still delegates to the original implementation; no global mock or
 // test-supplied validation fact participates in a native read.
-async function loadSnapshotValidationObservedCandidate(label: string, omitValidation = false): Promise<SnapshotValidationObservedCandidate> {
+async function loadSnapshotValidationObservedCandidate(
+	label: string,
+	omitValidation = false
+): Promise<SnapshotValidationObservedCandidate> {
 	const source = path.join(PACKAGE_DIRECTORY, "src/live-journal.ts");
 	const shared = path.resolve(PACKAGE_DIRECTORY, "../live-journal/src/index.ts");
 	const contract = path.resolve(PACKAGE_DIRECTORY, "../live-journal/src/contract.ts");
@@ -172,7 +177,10 @@ async function loadSnapshotValidationObservedCandidate(label: string, omitValida
 		name: observer,
 		setup(builder): void {
 			builder.onResolve({ filter: /^@ts-drp\/live-journal$/ }, () => ({ path: observer, namespace: observer }));
-			builder.onResolve({ filter: /^phase-3a1b-p4-snapshot-validation-observer$/ }, () => ({ path: observer, namespace: observer }));
+			builder.onResolve({ filter: /^phase-3a1b-p4-snapshot-validation-observer$/ }, () => ({
+				path: observer,
+				namespace: observer,
+			}));
 			builder.onResolve({ filter: /^\..*\.js$/ }, ({ path: imported, importer }) => {
 				const current = path.resolve(path.dirname(importer), `${imported.slice(0, -3)}.ts`);
 				if (current.startsWith(path.resolve(PACKAGE_DIRECTORY, "../..") + path.sep) && fs.existsSync(current))
@@ -371,7 +379,11 @@ function takeQueryEvidence(): readonly QueryEvidence[] {
 
 // Test-owned native materialization accounting: records original returned rows,
 // not a SQL-shape estimate or a product hook. Restored after every selected call.
-async function measuredPage(store: JournalStore, input: Readonly<Record<string, unknown>>, method: "readPage" | "readiness" = "readPage"): Promise<{
+async function measuredPage(
+	store: JournalStore,
+	input: Readonly<Record<string, unknown>>,
+	method: "readPage" | "readiness" = "readPage"
+): Promise<{
 	readonly result: Readonly<Record<string, unknown>>;
 	readonly materialized: readonly { readonly sql: string; readonly rows: number }[];
 }> {
@@ -415,21 +427,31 @@ describe("bounded replay pages", () => {
 				expect(ready).toMatchObject({ ok: true, ready: true });
 				// An orphan row is still read before the original absent-header result.
 				foreign.exec("DELETE FROM scopes");
-				const invoke = () => operation === "readiness"
-					? store.readiness({ scope: values.scope })
-					: store.readPage({ scope: values.scope, snapshot: ready.snapshot });
+				const invoke = () =>
+					operation === "readiness"
+						? store.readiness({ scope: values.scope })
+						: store.readPage({ scope: values.scope, snapshot: ready.snapshot });
 				takeQueryEvidence();
 				const result = await observePhase3a1bP4NodeOperation(`absent-scope-${operation}-${name}`, invoke);
-				expect(result, name).toEqual(operation === "readiness"
-					? { kind: "not-installed", ok: true, ready: false }
-					: { kind: "not-installed", ok: false });
+				expect(result, name).toEqual(
+					operation === "readiness"
+						? { kind: "not-installed", ok: true, ready: false }
+						: { kind: "not-installed", ok: false }
+				);
 				const reads = acceptedAll(takeQueryEvidence());
 				expect(reads, name).toHaveLength(1);
-				expect(reads[0].parameters, name).toEqual([values.scope.objectId, values.scope.epoch, values.scope.anchorDigest]);
+				expect(reads[0].parameters, name).toEqual([
+					values.scope.objectId,
+					values.scope.epoch,
+					values.scope.anchorDigest,
+				]);
 				// Requested-row decoding failures retain precedence over absence.
 				foreign.exec("UPDATE accepted_entries SET received_signature=-1");
 				expect(await invoke(), name).toEqual({ kind: "substrate-failure", ok: false });
-			} finally { foreign.close(); await store.close(); }
+			} finally {
+				foreign.close();
+				await store.close();
+			}
 		});
 		it(`preserves original wrong-scope precedence and native row-read law for ${operation}`, async () => {
 			const candidate = await loadCandidate();
@@ -447,18 +469,26 @@ describe("bounded replay pages", () => {
 				foreign.exec("UPDATE scopes SET detached_anchor_signature=-1");
 				const wrong = { ...values.scope, anchorDigest: "f".repeat(64) };
 				takeQueryEvidence();
-				const result = await observePhase3a1bP4NodeOperation(`wrong-scope-${operation}-${name}`, () => operation === "readiness"
-					? store.readiness({ scope: wrong })
-					: store.readPage({ scope: wrong, snapshot: { ...(ready.snapshot as object), scope: wrong } }));
+				const result = await observePhase3a1bP4NodeOperation(`wrong-scope-${operation}-${name}`, () =>
+					operation === "readiness"
+						? store.readiness({ scope: wrong })
+						: store.readPage({ scope: wrong, snapshot: { ...(ready.snapshot as object), scope: wrong } })
+				);
 				expect(result, name).toEqual({ ok: false, kind: "wrong-scope" });
 				const reads = acceptedAll(takeQueryEvidence());
 				expect(reads, name).toHaveLength(1);
 				expect(reads[0].phase, name).toBe("readonly");
 				expect(reads[0].parameters, name).toEqual([wrong.objectId, wrong.epoch, wrong.anchorDigest]);
-			} finally { foreign.close(); await store.close(); }
+			} finally {
+				foreign.close();
+				await store.close();
+			}
 		});
 	}
-	async function populated(label: string, count = 64): Promise<{
+	async function populated(
+		label: string,
+		count = 64
+	): Promise<{
 		readonly store: JournalStore;
 		readonly filename: string;
 		readonly values: ReturnType<typeof exactInputs>;
@@ -535,7 +565,9 @@ describe("bounded replay pages", () => {
 			for (let repeat = 0; repeat < 3; repeat++) {
 				const measured = await measuredPage(store, { scope: values.scope }, "readiness");
 				expect(measured.result).toEqual(ready);
-				expect(measured.materialized, "same fully validated native image must not scan accepted rows again").toEqual([]);
+				expect(measured.materialized, "same fully validated native image must not scan accepted rows again").toEqual(
+					[]
+				);
 				await held.check();
 			}
 		} finally {
@@ -547,17 +579,26 @@ describe("bounded replay pages", () => {
 	it("does not reuse a validated older prefix as complete readiness after own append", async () => {
 		const { store, values, ready } = await populated("readiness-prefix-reuse", 8);
 		try {
-			expect(await store.appendAccepted({ ...values.local, authorSequence: 8,
-				vertexDigest: (8).toString(16).padStart(64, "0") })).toMatchObject({ ok: true });
-			expect(await store.readPage({scope: values.scope, snapshot: ready.snapshot, limit: 1})).toMatchObject({ok: true});
-			const refreshed = await measuredPage(store, {scope: values.scope}, "readiness");
-			expect(refreshed.result).toMatchObject({ok: true, ready: true, rowCount: 9});
+			expect(
+				await store.appendAccepted({
+					...values.local,
+					authorSequence: 8,
+					vertexDigest: (8).toString(16).padStart(64, "0"),
+				})
+			).toMatchObject({ ok: true });
+			expect(await store.readPage({ scope: values.scope, snapshot: ready.snapshot, limit: 1 })).toMatchObject({
+				ok: true,
+			});
+			const refreshed = await measuredPage(store, { scope: values.scope }, "readiness");
+			expect(refreshed.result).toMatchObject({ ok: true, ready: true, rowCount: 9 });
 			expect(refreshed.result.snapshot).not.toEqual(ready.snapshot);
-			expect(refreshed.materialized.map(row => row.rows)).toEqual([9]);
-			const repeated = await measuredPage(store, {scope: values.scope}, "readiness");
+			expect(refreshed.materialized.map((row) => row.rows)).toEqual([9]);
+			const repeated = await measuredPage(store, { scope: values.scope }, "readiness");
 			expect(repeated.result).toEqual(refreshed.result);
 			expect(repeated.materialized).toEqual([]);
-		} finally { await store.close(); }
+		} finally {
+			await store.close();
+		}
 	});
 
 	it("revalidates repeated readiness after foreign off-page corruption", async () => {
@@ -567,13 +608,19 @@ describe("bounded replay pages", () => {
 			// The native catalog requires each connection's own retirement predicate.
 			// This negative intentionally corrupts one unfenced row, not the fence/control.
 			foreign.function("journal_retirement_allows", (objectId, epoch, anchor) =>
-				objectId === values.scope.objectId && epoch === values.scope.epoch && anchor === values.scope.anchorDigest ? 1 : 0);
+				objectId === values.scope.objectId && epoch === values.scope.epoch && anchor === values.scope.anchorDigest
+					? 1
+					: 0
+			);
 			foreign.exec("UPDATE accepted_entries SET vertex_digest='malformed' WHERE journal_sequence=7");
-			const measured = await measuredPage(store, {scope: values.scope}, "readiness");
-			expect(measured.result).toEqual({ok: false, kind: "store-poisoned"});
-			expect(measured.materialized.map(row => row.rows)).toEqual([8]);
-			expect(await store.readiness({scope: values.scope})).toEqual({ok: false, kind: "store-poisoned"});
-		} finally { foreign.close(); await store.close(); }
+			const measured = await measuredPage(store, { scope: values.scope }, "readiness");
+			expect(measured.result).toEqual({ ok: false, kind: "store-poisoned" });
+			expect(measured.materialized.map((row) => row.rows)).toEqual([8]);
+			expect(await store.readiness({ scope: values.scope })).toEqual({ ok: false, kind: "store-poisoned" });
+		} finally {
+			foreign.close();
+			await store.close();
+		}
 	});
 
 	it("preserves prefix tokens across own append and a second public facade append", async () => {
@@ -825,7 +872,8 @@ describe("SQLite bounded snapshot validation ownership", () => {
 			expect(await store.installGenesis(values.install)).toMatchObject({ ok: true });
 			expect(await store.appendAccepted(values.received)).toMatchObject({ ok: true, journalSequence: 0 });
 			expect(await store.appendAccepted({ ...values.local, vertexDigest: "6".repeat(64) })).toMatchObject({
-				ok: true, journalSequence: 1,
+				ok: true,
+				journalSequence: 1,
 			});
 			other = candidate.createNodeDurableLiveJournalStore({ primaryFilename: filename });
 			expect(await other.installGenesis(background.install)).toMatchObject({ ok: true });
@@ -833,18 +881,27 @@ describe("SQLite bounded snapshot validation ownership", () => {
 			const ready = await measuredPage(store, { scope: values.scope }, "readiness");
 			expect(ready.result).toMatchObject({ ok: true, ready: true, rowCount: 2 });
 			expect(ready.materialized).toContainEqual(expect.objectContaining({ rows: 2 }));
-			const readinessObservation = candidate.snapshotValidationObservations.slice(firstObservation)
+			const readinessObservation = candidate.snapshotValidationObservations
+				.slice(firstObservation)
 				.find(({ kind }) => kind === "readiness");
 			const owner = readinessObservation?.validation;
 			expect(owner).toBeDefined();
-			expect(candidate.snapshotValidationObservations.some(({ kind, validation }) => kind === "create" && validation === owner)).toBe(true);
+			expect(
+				candidate.snapshotValidationObservations.some(
+					({ kind, validation }) => kind === "create" && validation === owner
+				)
+			).toBe(true);
 
 			const freshPage = async (authorSequence: number): Promise<Readonly<Record<string, unknown>>> => {
 				// A legal second-facade commit in another scope changes SQLite's
 				// data_version, forcing a complete actual read of unchanged A rows.
-				expect(await other!.appendAccepted({
-					...background.local, authorSequence, vertexDigest: (authorSequence + 10).toString(16).padStart(64, "0"),
-				})).toMatchObject({ ok: true });
+				expect(
+					await other!.appendAccepted({
+						...background.local,
+						authorSequence,
+						vertexDigest: (authorSequence + 10).toString(16).padStart(64, "0"),
+					})
+				).toMatchObject({ ok: true });
 				const before = { ...candidate.snapshotValidationComputations };
 				const from = candidate.snapshotValidationObservations.length;
 				const page = await measuredPage(store, { scope: values.scope, snapshot: ready.result.snapshot, limit: 2 });
@@ -852,7 +909,9 @@ describe("SQLite bounded snapshot validation ownership", () => {
 				expect(page.materialized).toContainEqual(expect.objectContaining({ rows: 2 }));
 				expect(candidate.snapshotValidationComputations).toEqual(before);
 				expect(candidate.snapshotValidationObservations.slice(from)).toContainEqual({
-					kind: "snapshot", objectId: values.scope.objectId, validation: owner,
+					kind: "snapshot",
+					objectId: values.scope.objectId,
+					validation: owner,
 				});
 				return page.result;
 			};
@@ -869,10 +928,13 @@ describe("SQLite bounded snapshot validation ownership", () => {
 			const secondRow = (second.rows as Readonly<Record<string, unknown>>[])[0];
 			expect(secondRow.exactCanonicalPreimageBytes).toEqual(expectedBytes);
 			expect(secondRow.detachedSignature).toEqual(expectedSignature);
-			expect((secondRow.exactCanonicalPreimageBytes as Uint8Array).buffer)
-				.not.toBe((firstRow.exactCanonicalPreimageBytes as Uint8Array).buffer);
+			expect((secondRow.exactCanonicalPreimageBytes as Uint8Array).buffer).not.toBe(
+				(firstRow.exactCanonicalPreimageBytes as Uint8Array).buffer
+			);
 
-			expect(await other.appendAccepted({ ...background.local, authorSequence: 2, vertexDigest: "b".repeat(64) })).toMatchObject({ ok: true });
+			expect(
+				await other.appendAccepted({ ...background.local, authorSequence: 2, vertexDigest: "b".repeat(64) })
+			).toMatchObject({ ok: true });
 			const beforeReadiness = { ...candidate.snapshotValidationComputations };
 			const fromReadiness = candidate.snapshotValidationObservations.length;
 			const refreshed = await measuredPage(store, { scope: values.scope }, "readiness");
@@ -880,22 +942,29 @@ describe("SQLite bounded snapshot validation ownership", () => {
 			expect(refreshed.materialized).toContainEqual(expect.objectContaining({ rows: 2 }));
 			expect(candidate.snapshotValidationComputations).toEqual(beforeReadiness);
 			expect(candidate.snapshotValidationObservations.slice(fromReadiness)).toContainEqual({
-				kind: "readiness", objectId: values.scope.objectId, validation: owner,
+				kind: "readiness",
+				objectId: values.scope.objectId,
+				validation: owner,
 			});
 			const otherOwners = candidate.snapshotValidationObservations
 				.filter(({ objectId, validation }) => objectId === background.scope.objectId && validation !== undefined)
 				.map(({ validation }) => validation);
 			expect(otherOwners.length).toBeGreaterThan(0);
-			expect(otherOwners.every(validation => validation !== undefined && validation !== owner)).toBe(true);
+			expect(otherOwners.every((validation) => validation !== undefined && validation !== owner)).toBe(true);
 
 			await store.close();
 			reopened = candidate.createNodeDurableLiveJournalStore({ primaryFilename: filename });
 			const beforeReopen = { ...candidate.snapshotValidationComputations };
 			const fromReopen = candidate.snapshotValidationObservations.length;
-			const afterReopen = await measuredPage(reopened, { scope: values.scope, snapshot: ready.result.snapshot, limit: 2 });
+			const afterReopen = await measuredPage(reopened, {
+				scope: values.scope,
+				snapshot: ready.result.snapshot,
+				limit: 2,
+			});
 			expect(afterReopen.result).toEqual(second);
 			expect(afterReopen.materialized).toContainEqual(expect.objectContaining({ rows: 2 }));
-			const reopenedOwner = candidate.snapshotValidationObservations.slice(fromReopen)
+			const reopenedOwner = candidate.snapshotValidationObservations
+				.slice(fromReopen)
 				.find(({ kind }) => kind === "snapshot")?.validation;
 			expect(reopenedOwner).toBeDefined();
 			expect(reopenedOwner).not.toBe(owner);
@@ -917,7 +986,10 @@ describe("SQLite bounded snapshot validation ownership", () => {
 			// The baseline only omits the optional fact owner at the original
 			// derivation seam. Both arms run original validation decisions and
 			// identical native writes/reads, not timing or estimated call counts.
-			const candidate = await loadSnapshotValidationObservedCandidate(`snapshot-validation-ab-${omitValidation}`, omitValidation);
+			const candidate = await loadSnapshotValidationObservedCandidate(
+				`snapshot-validation-ab-${omitValidation}`,
+				omitValidation
+			);
 			const filename = primary(`snapshot-validation-ab-${omitValidation}`);
 			const store = candidate.createNodeDurableLiveJournalStore({ primaryFilename: filename });
 			const values = exactInputs();
@@ -926,7 +998,9 @@ describe("SQLite bounded snapshot validation ownership", () => {
 			try {
 				expect(await store.installGenesis(values.install)).toMatchObject({ ok: true });
 				expect(await store.appendAccepted(values.received)).toMatchObject({ ok: true });
-				expect(await store.appendAccepted({ ...values.local, vertexDigest: "6".repeat(64) })).toMatchObject({ ok: true });
+				expect(await store.appendAccepted({ ...values.local, vertexDigest: "6".repeat(64) })).toMatchObject({
+					ok: true,
+				});
 				other = candidate.createNodeDurableLiveJournalStore({ primaryFilename: filename });
 				expect(await other.installGenesis(background.install)).toMatchObject({ ok: true });
 				const ready = await store.readiness({ scope: values.scope });
@@ -934,13 +1008,21 @@ describe("SQLite bounded snapshot validation ownership", () => {
 				const counts: SnapshotValidationComputations[] = [];
 				const results: Readonly<Record<string, unknown>>[] = [];
 				for (const [authorSequence, method] of (["readPage", "readiness"] as const).entries()) {
-					expect(await other.appendAccepted({
-						...background.local, authorSequence, vertexDigest: (authorSequence + 10).toString(16).padStart(64, "0"),
-					})).toMatchObject({ ok: true });
+					expect(
+						await other.appendAccepted({
+							...background.local,
+							authorSequence,
+							vertexDigest: (authorSequence + 10).toString(16).padStart(64, "0"),
+						})
+					).toMatchObject({ ok: true });
 					const before = { ...candidate.snapshotValidationComputations };
-					const read = await measuredPage(store, method === "readiness"
-						? { scope: values.scope }
-						: { scope: values.scope, snapshot: ready.snapshot, limit: 2 }, method);
+					const read = await measuredPage(
+						store,
+						method === "readiness"
+							? { scope: values.scope }
+							: { scope: values.scope, snapshot: ready.snapshot, limit: 2 },
+						method
+					);
 					expect(read.result).toMatchObject({ ok: true });
 					expect(read.materialized).toContainEqual(expect.objectContaining({ rows: 2 }));
 					counts.push({
@@ -966,7 +1048,10 @@ describe("SQLite bounded snapshot validation ownership", () => {
 
 	for (const [label, sql] of [
 		["sequence", "UPDATE accepted_entries SET journal_sequence=3 WHERE journal_sequence=1"],
-		["received-preimage", "UPDATE accepted_entries SET received_preimage=zeroblob(length(received_preimage)) WHERE journal_sequence=0"],
+		[
+			"received-preimage",
+			"UPDATE accepted_entries SET received_preimage=zeroblob(length(received_preimage)) WHERE journal_sequence=0",
+		],
 		[
 			"duplicate",
 			"BEGIN IMMEDIATE; CREATE TABLE corrupted_entries AS SELECT * FROM accepted_entries; DROP TABLE accepted_entries; ALTER TABLE corrupted_entries RENAME TO accepted_entries; UPDATE accepted_entries SET vertex_digest=(SELECT vertex_digest FROM accepted_entries WHERE journal_sequence=0) WHERE journal_sequence=1; COMMIT",
@@ -981,10 +1066,11 @@ describe("SQLite bounded snapshot validation ownership", () => {
 			try {
 				expect(await store.installGenesis(values.install)).toMatchObject({ ok: true });
 				expect(await store.appendAccepted(values.received)).toMatchObject({ ok: true });
-				expect(await store.appendAccepted({ ...values.local, vertexDigest: "6".repeat(64) })).toMatchObject({ ok: true });
+				expect(await store.appendAccepted({ ...values.local, vertexDigest: "6".repeat(64) })).toMatchObject({
+					ok: true,
+				});
 				expect(await store.readiness({ scope: values.scope })).toMatchObject({ ok: true, ready: true, rowCount: 2 });
-				const owner = candidate.snapshotValidationObservations
-					.findLast(({ kind }) => kind === "readiness")?.validation;
+				const owner = candidate.snapshotValidationObservations.findLast(({ kind }) => kind === "readiness")?.validation;
 				expect(owner).toBeDefined();
 				foreign = new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`);
 				// Negative native integrity fixture, matching the current retirement
@@ -997,7 +1083,9 @@ describe("SQLite bounded snapshot validation ownership", () => {
 				expect(measured.materialized).toContainEqual(expect.objectContaining({ rows: 2 }));
 				expect(measured.result).toEqual({ ok: false, kind: "store-poisoned" });
 				expect(candidate.snapshotValidationObservations.slice(from)).toContainEqual({
-					kind: "readiness", objectId: values.scope.objectId, validation: owner,
+					kind: "readiness",
+					objectId: values.scope.objectId,
+					validation: owner,
 				});
 				expect(await store.readiness({ scope: values.scope })).toEqual({ ok: false, kind: "store-poisoned" });
 			} finally {
@@ -1113,12 +1201,14 @@ function rawClosure(primaryFilename: string): {
 }
 
 function corruptReceivedSignature(primaryFilename: string, objectId: string, byteLength = 63): void {
-	const database = allowOutOfBandWrites(new DatabaseSync(`${primaryFilename}.drp-live-journal-v1.sqlite`, {
-		allowExtension: false,
-		enableDoubleQuotedStringLiterals: false,
-		enableForeignKeyConstraints: false,
-		readOnly: false,
-	}));
+	const database = allowOutOfBandWrites(
+		new DatabaseSync(`${primaryFilename}.drp-live-journal-v1.sqlite`, {
+			allowExtension: false,
+			enableDoubleQuotedStringLiterals: false,
+			enableForeignKeyConstraints: false,
+			readOnly: false,
+		})
+	);
 	try {
 		database.exec("BEGIN IMMEDIATE");
 		const update = database
@@ -1150,7 +1240,8 @@ function currentNodeSqliteCatalog(): readonly Record<string, unknown>[] {
 	const fence = (table: string, operation: "DELETE" | "INSERT" | "UPDATE"): Record<string, unknown> => {
 		const allows = (ref: string): string =>
 			`journal_retirement_allows(${ref}.object_id,${ref}.epoch,${ref}.anchor_digest)=0`;
-		const when = operation === "UPDATE" ? `${allows("OLD")} OR ${allows("NEW")}` : allows(operation === "DELETE" ? "OLD" : "NEW");
+		const when =
+			operation === "UPDATE" ? `${allows("OLD")} OR ${allows("NEW")}` : allows(operation === "DELETE" ? "OLD" : "NEW");
 		const name = `retirement_${table}_${operation.toLowerCase()}`;
 		return {
 			name,
@@ -1206,12 +1297,14 @@ function applyNodeReadbackFate(
 	operation: "append" | "install",
 	fate: "exact-old" | "mixed"
 ): void {
-	const database = allowOutOfBandWrites(new DatabaseSync(`${primaryFilename}.drp-live-journal-v1.sqlite`, {
-		allowExtension: false,
-		enableDoubleQuotedStringLiterals: false,
-		enableForeignKeyConstraints: false,
-		readOnly: false,
-	}));
+	const database = allowOutOfBandWrites(
+		new DatabaseSync(`${primaryFilename}.drp-live-journal-v1.sqlite`, {
+			allowExtension: false,
+			enableDoubleQuotedStringLiterals: false,
+			enableForeignKeyConstraints: false,
+			readOnly: false,
+		})
+	);
 	try {
 		database.exec("BEGIN IMMEDIATE");
 		if (operation === "install") {
@@ -1754,7 +1847,9 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 		// The subpath list is a governed, versioned pin (fixtures/package-export-pin.json): every change is a new
 		// version with an append-only history entry citing a decision row of the log. Version 1 is this test's
 		// original list; version 2 adds ./durable-worker (durability E, row 201).
-		const pin = JSON.parse(fs.readFileSync(path.join(PACKAGE_DIRECTORY, "tests/fixtures/package-export-pin.json"), "utf8")) as {
+		const pin = JSON.parse(
+			fs.readFileSync(path.join(PACKAGE_DIRECTORY, "tests/fixtures/package-export-pin.json"), "utf8")
+		) as {
 			version: number;
 			exports: string[];
 			optional: string[];
@@ -1795,7 +1890,10 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 		const rows = new Set([...log.matchAll(/^\| (\d+) \|/gmu)].map((match) => Number(match[1])));
 		for (const entry of pin.history.slice(1)) {
 			expect(entry.row, `history entry ${entry.version} cites no decision row`).not.toBeNull();
-			expect(rows.has(entry.row!), `history entry ${entry.version} cites row ${entry.row}, not in ${pin.decisionLog}`).toBe(true);
+			expect(
+				rows.has(entry.row!),
+				`history entry ${entry.version} cites row ${entry.row}, not in ${pin.decisionLog}`
+			).toBe(true);
 		}
 		expect(Object.keys(manifest.exports ?? {}).sort()).toEqual(
 			[...pin.exports, ...pin.optional.filter((name) => Object.hasOwn(manifest.exports ?? {}, name))].sort()

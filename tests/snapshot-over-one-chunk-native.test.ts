@@ -31,7 +31,8 @@ const LIMIT_ERROR = /application state limit/u;
 it("a legacy room is refused at its 32 KiB state limit before any snapshot passes one chunk; a cold Writer installs it", async () => {
 	const fixture = await readinessHoldRoom();
 	const creator = await fixture.open(0);
-	const stateBytes = (): number => new TextEncoder().encode(JSON.stringify(creator.room.projection().blocks)).byteLength;
+	const stateBytes = (): number =>
+		new TextEncoder().encode(JSON.stringify(creator.room.projection().blocks)).byteLength;
 	let epoch = 0;
 	let placed = 0;
 	let refusal: string | undefined;
@@ -51,11 +52,15 @@ it("a legacy room is refused at its 32 KiB state limit before any snapshot passe
 			expect((sealed as { ok?: boolean }).ok, JSON.stringify(sealed)).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 		} catch (error) {
-			failures.push(`epoch ${epoch} at ${stateBytes()} state bytes: ${error instanceof Error ? error.message : String(error)}`);
+			failures.push(
+				`epoch ${epoch} at ${stateBytes()} state bytes: ${error instanceof Error ? error.message : String(error)}`
+			);
 		}
 		epoch++;
 	}
-	console.log(`SNAPSHOT_LEGACY_LIMIT ${JSON.stringify({ epoch, placed, stateBytes: stateBytes(), refusal, failures })}`);
+	console.log(
+		`SNAPSHOT_LEGACY_LIMIT ${JSON.stringify({ epoch, placed, stateBytes: stateBytes(), refusal, failures })}`
+	);
 	expect(refusal, "the crossing move is refused at the legacy limit").toMatch(LIMIT_ERROR);
 	expect(failures, "every successor is sealed and adopted").toEqual([]);
 	expect(creator.room.authority()?.epoch).toBe(epoch);

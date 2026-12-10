@@ -202,10 +202,16 @@ function transitionHeads(
 		predecessor.objectId === successor.objectId &&
 		predecessor.genesisAnchorDigest === successor.genesisAnchorDigest &&
 		predecessor.genesisAnchorDigest === material.pinnedGenesisAnchorDigest &&
-		(successor.epoch === predecessor.epoch + 1 || (() => {
-			const point = material.checkpoint === undefined ? undefined : resolveCreatorCheckpointAttachment(material.checkpoint);
-			return point !== undefined && point.localBase.trust === material.predecessor.trust && point.target.trust === material.successor.trust;
-		})()) &&
+		(successor.epoch === predecessor.epoch + 1 ||
+			(() => {
+				const point =
+					material.checkpoint === undefined ? undefined : resolveCreatorCheckpointAttachment(material.checkpoint);
+				return (
+					point !== undefined &&
+					point.localBase.trust === material.predecessor.trust &&
+					point.target.trust === material.successor.trust
+				);
+			})()) &&
 		material.predecessor.head.objectId === predecessor.objectId &&
 		material.successor.head.objectId === successor.objectId
 		? Object.freeze({ predecessor, successor })
@@ -628,8 +634,12 @@ export async function reopenCreatorSuccessorAdoption(input: unknown): Promise<Re
 			"creator successor reopen requires an authenticated room-head floor"
 		);
 	}
-	const optional = ["exactCanonicalPinnedGenesisBootstrapOperationBytes", "exactCanonicalGenesisLatchedAclBytes",
-		"settlementPolicy", "settlementFloor"].filter(key => input !== null && typeof input === "object" && Object.hasOwn(input, key));
+	const optional = [
+		"exactCanonicalPinnedGenesisBootstrapOperationBytes",
+		"exactCanonicalGenesisLatchedAclBytes",
+		"settlementPolicy",
+		"settlementFloor",
+	].filter((key) => input !== null && typeof input === "object" && Object.hasOwn(input, key));
 	const captured = captureRuntimeInput(input, [...COLD_KEYS, ...optional]);
 	if (captured === undefined) return failure("malformed-input", "creator successor reopen input is invalid");
 	if (captured.receiveOnly !== undefined && captured.receiveOnly !== true)

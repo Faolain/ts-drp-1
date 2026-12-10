@@ -44,9 +44,13 @@ export interface BlueprintStateMachineInput {
  * a prototype/shape/symbol property, selects a genuine owner's fork capture. */
 class OwnedBlueprintForkInput implements BlueprintStateMachineInput {
 	readonly #source: BlueprintStateMachine;
-	constructor(source: BlueprintStateMachine, readonly exactCanonicalInitialStateBytes: Uint8Array,
+	constructor(
+		source: BlueprintStateMachine,
+		readonly exactCanonicalInitialStateBytes: Uint8Array,
 		readonly expectedBlueprintDigest: string,
-		readonly preparedBlueprintRuntime: PreparedBlueprintRuntime, readonly maxApplicationStateBytes: number) {
+		readonly preparedBlueprintRuntime: PreparedBlueprintRuntime,
+		readonly maxApplicationStateBytes: number
+	) {
 		this.#source = source;
 	}
 	/** Never read on the owned path (the fork takes its source's digest state, hashed lazily); a
@@ -163,7 +167,11 @@ export class BlueprintStateMachine implements IStagedStateMachine<BlueprintState
 		if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
 			applicationStateFailure("configured application byte ceiling is invalid");
 		this.#applicationLimits = Object.freeze({ ...APPLICATION_LIMITS, maxBytes });
-		const initial = decodeInitialState(input.exactCanonicalInitialStateBytes, input.expectedInitialStateDigest, this.#applicationLimits);
+		const initial = decodeInitialState(
+			input.exactCanonicalInitialStateBytes,
+			input.expectedInitialStateDigest,
+			this.#applicationLimits
+		);
 		if (!/^[0-9a-f]{64}$/u.test(input.expectedBlueprintDigest)) {
 			throw new DRPError("BLUEPRINT_DIGEST_MISMATCH", "expected blueprint digest is invalid");
 		}
@@ -209,8 +217,9 @@ export class BlueprintStateMachine implements IStagedStateMachine<BlueprintState
 		// Bytes that decode within the application limits are exactly what
 		// validatedApplicationState(clone) would publish (encoding the decoded
 		// clone reproduces them); otherwise that validation runs for its refusal.
-		const nextState = result.stateWithinLimits ? { bytes: result.exactCanonicalStateBytes } :
-			validatedApplicationState(decodeCanonical(result.exactCanonicalStateBytes), this.#applicationLimits);
+		const nextState = result.stateWithinLimits
+			? { bytes: result.exactCanonicalStateBytes }
+			: validatedApplicationState(decodeCanonical(result.exactCanonicalStateBytes), this.#applicationLimits);
 		const output = validatedApplicationState(result.output, this.#applicationLimits);
 		this.#exactCanonicalStateBytes = nextState.bytes;
 		this.#stateDigest = undefined;
@@ -224,13 +233,20 @@ export class BlueprintStateMachine implements IStagedStateMachine<BlueprintState
 	}
 
 	#digest(): string {
-		return this.#stateDigest ??= stateDigest(this.#exactCanonicalStateBytes);
+		return (this.#stateDigest ??= stateDigest(this.#exactCanonicalStateBytes));
 	}
 
 	fork(): BlueprintStateMachine {
 		// A staging fork does not hash: the digest stays lazy (snapshot or a later fork that has it).
-		const fork = new BlueprintStateMachine(new OwnedBlueprintForkInput(this, this.#exactCanonicalStateBytes,
-			this.#expectedBlueprintDigest, this.#preparedBlueprintRuntime, this.#applicationLimits.maxBytes));
+		const fork = new BlueprintStateMachine(
+			new OwnedBlueprintForkInput(
+				this,
+				this.#exactCanonicalStateBytes,
+				this.#expectedBlueprintDigest,
+				this.#preparedBlueprintRuntime,
+				this.#applicationLimits.maxBytes
+			)
+		);
 		fork.#baseGeneration = this.#generation;
 		fork.#parent = this;
 		return fork;

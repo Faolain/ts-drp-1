@@ -23,9 +23,20 @@ export type {
 	StorageCapacityPort,
 } from "./capacity.js";
 export { createMemoryAheDurableStore } from "./memory.js";
-export type { ArchiveStorageCapacity, ArchiveArtifactRef, ArchiveIndexPosition, ArchiveAppendDeclaration,
-	ArchivePreparedAppend, ArchiveAppendCapacityBound, ArchiveCapacityDeclaration, ArchiveCapacityPromise,
-	ArchiveStorageStatus, ArchiveIndexPageEntry, ArchiveStorageRead, ArchiveStorage } from "./archive.js";
+export type {
+	ArchiveStorageCapacity,
+	ArchiveArtifactRef,
+	ArchiveIndexPosition,
+	ArchiveAppendDeclaration,
+	ArchivePreparedAppend,
+	ArchiveAppendCapacityBound,
+	ArchiveCapacityDeclaration,
+	ArchiveCapacityPromise,
+	ArchiveStorageStatus,
+	ArchiveIndexPageEntry,
+	ArchiveStorageRead,
+	ArchiveStorage,
+} from "./archive.js";
 export type {
 	RoomHead,
 	RoomHeadScope,

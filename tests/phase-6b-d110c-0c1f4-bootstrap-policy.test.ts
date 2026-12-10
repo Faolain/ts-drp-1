@@ -196,7 +196,9 @@ describe("D.110c-0c1f4 exact pinned-genesis bootstrap policy", () => {
 		for (const call of pinnedCalls) {
 			const args = call.split(",").map((argument) => argument.trim());
 			expect(args).toHaveLength(6);
-			expect(args[4]).toMatch(/^(?:[A-Za-z.]+\.)?(?:exactCanonicalPinnedGenesisBootstrapOperationBytes|pinnedBootstrapBytes|bootstrapBytes)$/u);
+			expect(args[4]).toMatch(
+				/^(?:[A-Za-z.]+\.)?(?:exactCanonicalPinnedGenesisBootstrapOperationBytes|pinnedBootstrapBytes|bootstrapBytes)$/u
+			);
 		}
 		for (const required of [
 			"row.authorSequence !== 0",

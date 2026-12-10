@@ -204,22 +204,21 @@ export function deflateRawWasm(
 // Fast Exact Byte Carrier Check (matches `copyExactByteCarrier` contract)
 // ============================================================================
 
+function requireIntrinsicGetter(target: object, property: string): () => unknown {
+	const getter = Object.getOwnPropertyDescriptor(target, property)?.get;
+	if (getter === undefined) {
+		throw new TypeError(`missing intrinsic getter ${property}`);
+	}
+	return getter;
+}
+
 const intrinsicUint8ArrayPrototype = Uint8Array.prototype;
 const intrinsicArrayBufferPrototype = ArrayBuffer.prototype;
 const intrinsicTypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const intrinsicTypedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
-	intrinsicTypedArrayPrototype,
-	"byteLength"
-)!.get!;
-const intrinsicTypedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(
-	intrinsicTypedArrayPrototype,
-	"byteOffset"
-)!.get!;
-const intrinsicTypedArrayBufferGetter = Object.getOwnPropertyDescriptor(intrinsicTypedArrayPrototype, "buffer")!.get!;
-const intrinsicArrayBufferByteLengthGetter = Object.getOwnPropertyDescriptor(
-	intrinsicArrayBufferPrototype,
-	"byteLength"
-)!.get!;
+const intrinsicTypedArrayByteLengthGetter = requireIntrinsicGetter(intrinsicTypedArrayPrototype, "byteLength");
+const intrinsicTypedArrayByteOffsetGetter = requireIntrinsicGetter(intrinsicTypedArrayPrototype, "byteOffset");
+const intrinsicTypedArrayBufferGetter = requireIntrinsicGetter(intrinsicTypedArrayPrototype, "buffer");
+const intrinsicArrayBufferByteLengthGetter = requireIntrinsicGetter(intrinsicArrayBufferPrototype, "byteLength");
 const intrinsicArrayBufferResizableGetter = Object.getOwnPropertyDescriptor(
 	intrinsicArrayBufferPrototype,
 	"resizable"
@@ -231,13 +230,17 @@ function isExactByteCarrierFast(value: unknown, maxBytes: number): value is Uint
 		return false;
 	}
 	for (let i = 0; i < VIEW_OVERRIDES.length; i++) {
-		if (Object.hasOwn(value, VIEW_OVERRIDES[i]!)) return false;
+		if (Object.hasOwn(value, VIEW_OVERRIDES[i])) return false;
 	}
 	try {
 		const byteLength = Reflect.apply(intrinsicTypedArrayByteLengthGetter, value, []) as number;
 		const byteOffset = Reflect.apply(intrinsicTypedArrayByteOffsetGetter, value, []) as number;
 		const buffer = Reflect.apply(intrinsicTypedArrayBufferGetter, value, []) as unknown;
-		if (buffer === null || typeof buffer !== "object" || Object.getPrototypeOf(buffer) !== intrinsicArrayBufferPrototype) {
+		if (
+			buffer === null ||
+			typeof buffer !== "object" ||
+			Object.getPrototypeOf(buffer) !== intrinsicArrayBufferPrototype
+		) {
 			return false;
 		}
 		const bufferByteLength = Reflect.apply(intrinsicArrayBufferByteLengthGetter, buffer, []) as number;
@@ -245,7 +248,9 @@ function isExactByteCarrierFast(value: unknown, maxBytes: number): value is Uint
 			intrinsicArrayBufferResizableGetter === undefined
 				? false
 				: (Reflect.apply(intrinsicArrayBufferResizableGetter, buffer, []) as boolean);
-		return byteLength > 0 && byteLength <= maxBytes && byteOffset === 0 && byteLength === bufferByteLength && !resizable;
+		return (
+			byteLength > 0 && byteLength <= maxBytes && byteOffset === 0 && byteLength === bufferByteLength && !resizable
+		);
 	} catch {
 		return false;
 	}
@@ -261,8 +266,8 @@ function writeHex64To32(hex: string, dst: Uint8Array, dstOffset: number): boolea
 		const c0 = hex.charCodeAt(i << 1);
 		const c1 = hex.charCodeAt((i << 1) + 1);
 		if (c0 >= 128 || c1 >= 128) return false;
-		const hi = HEX_VAL[c0]!;
-		const lo = HEX_VAL[c1]!;
+		const hi = HEX_VAL[c0];
+		const lo = HEX_VAL[c1];
 		if ((hi | lo) < 0) return false;
 		dst[dstOffset + i] = (hi << 4) | lo;
 	}
@@ -290,15 +295,17 @@ export interface ColumnarPackWasmResult {
  * exotic byte carrier, non-standard vertex shape, or exotic canonical tags) so 100% of error
  * semantics and edge-case rawFallback behavior remain identical to pure-TS.
  */
-export function packColumnarArchiveSegmentWasm(input: Readonly<{
-	objectId: string;
-	epoch: number;
-	startOrdinal: number;
-	records: readonly ColumnarPackWasmRecordInput[];
-	maxDecompressedBytes: number;
-	encObjectId: Uint8Array;
-	encEpoch: Uint8Array;
-}>): ColumnarPackWasmResult | null {
+export function packColumnarArchiveSegmentWasm(
+	input: Readonly<{
+		objectId: string;
+		epoch: number;
+		startOrdinal: number;
+		records: readonly ColumnarPackWasmRecordInput[];
+		maxDecompressedBytes: number;
+		encObjectId: Uint8Array;
+		encEpoch: Uint8Array;
+	}>
+): ColumnarPackWasmResult | null {
 	const wasm = getWasmAccelerator();
 	if (wasm === null) return null;
 
@@ -310,7 +317,7 @@ export function packColumnarArchiveSegmentWasm(input: Readonly<{
 
 	let totalPreimageBytes = 0;
 	for (let i = 0; i < count; i++) {
-		const rec = records[i]!;
+		const rec = records[i];
 		if (rec.ordinal !== startOrdinal + i) return null;
 		if (typeof rec.vertexDigest !== "string" || rec.vertexDigest.length !== 64) return null;
 		if (
@@ -327,7 +334,8 @@ export function packColumnarArchiveSegmentWasm(input: Readonly<{
 	if (maxDecompressedBytes > MAX_WASM_COLUMNAR_SLAB_BYTES) return null;
 	const objectIdUtf8 = TEXT_ENCODER.encode(objectId);
 	const metaBytes = 64;
-	const headerBlobBytes = Math.ceil((objectIdUtf8.byteLength + encEpoch.byteLength + encObjectId.byteLength + 8) / 8) * 8;
+	const headerBlobBytes =
+		Math.ceil((objectIdUtf8.byteLength + encEpoch.byteLength + encObjectId.byteLength + 8) / 8) * 8;
 	const recTableBytes = Math.ceil((count * 40) / 8) * 8;
 	const alignedPreimages = Math.ceil(totalPreimageBytes / 8) * 8;
 	const alignedBody = Math.ceil(maxDecompressedBytes / 8) * 8;
@@ -373,7 +381,7 @@ export function packColumnarArchiveSegmentWasm(input: Readonly<{
 	const signatureChunk = new Uint8Array(count * 64);
 	let preCursor = preimagesPtr;
 	for (let i = 0; i < count; i++) {
-		const rec = records[i]!;
+		const rec = records[i];
 		const pre = rec.exactCanonicalPreimageBytes;
 		const preLen = pre.byteLength;
 		const rowOff = recTablePtr + i * 40;
@@ -390,9 +398,7 @@ export function packColumnarArchiveSegmentWasm(input: Readonly<{
 		throw new TypeError("columnar archive vertexDigest does not match preimage");
 	}
 	if (contentChunkLen === PACK_ERR_MAX_DECOMP_EXCEEDED) {
-		throw new RangeError(
-			`columnar archive uncompressed body exceeds maxDecompressedBytes (${maxDecompressedBytes})`
-		);
+		throw new RangeError(`columnar archive uncompressed body exceeds maxDecompressedBytes (${maxDecompressedBytes})`);
 	}
 	if (contentChunkLen < 0 || contentChunkLen === PACK_ERR_FALLBACK_TO_TS) {
 		return null;
@@ -497,21 +503,21 @@ function edModPowP(base: bigint, exp: bigint): bigint {
 function edBytesToBigIntLe(bytes: Uint8Array, start: number, len: number): bigint {
 	let out = ED_ZERO;
 	for (let i = len - 1; i >= 0; i--) {
-		out = (out << BigInt(8)) | BigInt(bytes[start + i]!);
+		out = (out << BigInt(8)) | BigInt(bytes[start + i]);
 	}
 	return out;
 }
 
 function edDecodePointStrict(bytes: Uint8Array, start: number): EdExtPoint | null {
-	const sign = (bytes[start + 31]! >>> 7) & 1;
-	let y = edBytesToBigIntLe(bytes, start, 32) & ((ED_ONE << BigInt(255)) - ED_ONE);
+	const sign = (bytes[start + 31] >>> 7) & 1;
+	const y = edBytesToBigIntLe(bytes, start, 32) & ((ED_ONE << BigInt(255)) - ED_ONE);
 	if (y >= ED_P) return null;
 	const y2 = (y * y) % ED_P;
 	const u = edModP(y2 - ED_ONE);
 	const v = edModP(ED_D * y2 + ED_ONE);
-	const v3 = (v * v % ED_P) * v % ED_P;
-	const v7 = ((v3 * v3 % ED_P) * v) % ED_P;
-	let x = (u * v3 % ED_P) * edModPowP((u * v7) % ED_P, ED_POW22523_EXP) % ED_P;
+	const v3 = (((v * v) % ED_P) * v) % ED_P;
+	const v7 = (((v3 * v3) % ED_P) * v) % ED_P;
+	let x = (((u * v3) % ED_P) * edModPowP((u * v7) % ED_P, ED_POW22523_EXP)) % ED_P;
 	const vx2 = (v * ((x * x) % ED_P)) % ED_P;
 	if (vx2 !== u) {
 		if (vx2 !== edModP(-u)) return null;
@@ -523,16 +529,22 @@ function edDecodePointStrict(bytes: Uint8Array, start: number): EdExtPoint | nul
 }
 
 const ED_IDENTITY: EdExtPoint = [ED_ZERO, ED_ONE, ED_ONE, ED_ZERO];
-const ED_BASEPOINT: EdExtPoint = edDecodePointStrict(
-	hexToBytes("5866666666666666666666666666666666666666666666666666666666666666"),
-	0
-)!;
+const ED_BASEPOINT: EdExtPoint = ((): EdExtPoint => {
+	const decoded = edDecodePointStrict(
+		hexToBytes("5866666666666666666666666666666666666666666666666666666666666666"),
+		0
+	);
+	if (decoded === null) {
+		throw new Error("failed to decode Ed25519 basepoint");
+	}
+	return decoded;
+})();
 
 function edAdd(p1: EdExtPoint, p2: EdExtPoint): EdExtPoint {
 	const [X1, Y1, Z1, T1] = p1;
 	const [X2, Y2, Z2, T2] = p2;
-	const A = edModP(Y1 - X1) * edModP(Y2 - X2) % ED_P;
-	const B = edModP(Y1 + X1) * edModP(Y2 + X2) % ED_P;
+	const A = (edModP(Y1 - X1) * edModP(Y2 - X2)) % ED_P;
+	const B = (edModP(Y1 + X1) * edModP(Y2 + X2)) % ED_P;
 	const C = (((T1 * ED_D2) % ED_P) * T2) % ED_P;
 	const D = (BigInt(2) * Z1 * Z2) % ED_P;
 	const E = edModP(B - A);
@@ -657,7 +669,10 @@ function getNativeEd25519(): NativeCryptoEd25519 | null {
 		const sig = hexToBytes(
 			"92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
 		);
-		if (mod.verify(null, Uint8Array.of(0x72), key, sig) === true && mod.verify(null, Uint8Array.of(0x73), key, sig) === false) {
+		if (
+			mod.verify(null, Uint8Array.of(0x72), key, sig) === true &&
+			mod.verify(null, Uint8Array.of(0x73), key, sig) === false
+		) {
 			resolvedNativeEd25519 = mod;
 		}
 	} catch {
@@ -716,11 +731,8 @@ function runWasmBatchChunk(
 	// Strict byte pre-check EVERY item in the chunk BEFORE touching WASM linear memory.
 	let totalMsgBytes = 0;
 	for (let i = 0; i < chunkLen; i++) {
-		const item = items[startIdx + i]!;
-		if (
-			!(item.message instanceof Uint8Array) ||
-			!ed25519StrictPrecheckBytes(item.signature, item.publicKey)
-		) {
+		const item = items[startIdx + i];
+		if (!(item.message instanceof Uint8Array) || !ed25519StrictPrecheckBytes(item.signature, item.publicKey)) {
 			return false;
 		}
 		totalMsgBytes += item.message.byteLength;
@@ -749,7 +761,7 @@ function runWasmBatchChunk(
 
 	let msgCursor = msgsPtr;
 	for (let i = 0; i < chunkLen; i++) {
-		const item = items[startIdx + i]!;
+		const item = items[startIdx + i];
 		const eOff = entriesPtr + i * 120;
 		memU8.set(item.signature, eOff);
 		memU8.set(item.publicKey, eOff + 64);
@@ -814,7 +826,7 @@ export function verifyEd25519BatchStrictSync(
 		allChunksUsedBatch = false;
 		for (let i = 0; i < chunkLen; i++) {
 			const idx = start + i;
-			if (!verifyOneStrictSync(items[idx]!)) {
+			if (!verifyOneStrictSync(items[idx])) {
 				failedIndices.push(idx);
 			}
 		}
@@ -865,7 +877,7 @@ export async function verifyArchiveSignatureBatchStrict(
 		allChunksUsedBatch = false;
 		for (let i = 0; i < chunkLen; i++) {
 			const idx = start + i;
-			const item = items[idx]!;
+			const item = items[idx];
 			if (!(item.message instanceof Uint8Array) || ed25519Zip215FalseByteRefused(item.signature, item.publicKey)) {
 				failedIndices.push(idx);
 				continue;

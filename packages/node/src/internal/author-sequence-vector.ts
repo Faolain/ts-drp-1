@@ -132,7 +132,7 @@ function pushVarUint(out: number[], value: number): void {
 	}
 	let remaining = value;
 	while (remaining >= 0x80) {
-		out.push((remaining % 0x80) | 0x80);
+		out.push(remaining % 0x80 | 0x80);
 		remaining = Math.floor(remaining / 128);
 	}
 	out.push(remaining);
@@ -366,7 +366,8 @@ function validateAuthorSequenceVector(sv: AuthorSequenceVector): void {
 		throw new RangeError("AuthorSequenceVector highSeqs exceeds AUTHOR_SV_V2_MAX_AUTHORS");
 	}
 	for (const seq of sv.highSeqs) {
-		if (!isSafeNonNegInt(seq)) throw new RangeError("AuthorSequenceVector highSeq entry must be a safe non-negative integer");
+		if (!isSafeNonNegInt(seq))
+			throw new RangeError("AuthorSequenceVector highSeq entry must be a safe non-negative integer");
 	}
 	if (sv.highSeqs.length > 0 && sv.highSeqs[sv.highSeqs.length - 1] === 0) {
 		throw new TypeError("AuthorSequenceVector highSeqs must not have trailing zeros");
@@ -402,7 +403,9 @@ function validateAuthorSequenceVector(sv: AuthorSequenceVector): void {
 		(!(sv.coveredDigestFingerprint instanceof Uint8Array) ||
 			sv.coveredDigestFingerprint.byteLength !== AUTHOR_SV_V2_FINGERPRINT_BYTES)
 	) {
-		throw new TypeError(`AuthorSequenceVector coveredDigestFingerprint must be ${AUTHOR_SV_V2_FINGERPRINT_BYTES} bytes`);
+		throw new TypeError(
+			`AuthorSequenceVector coveredDigestFingerprint must be ${AUTHOR_SV_V2_FINGERPRINT_BYTES} bytes`
+		);
 	}
 }
 
@@ -586,9 +589,7 @@ export function authorSequenceVectorCovers(
 	const highSeq = authorIndex < sv.highSeqs.length ? (sv.highSeqs[authorIndex] as number) : 0;
 	if (seq >= highSeq) return false;
 	const authorGaps =
-		gapsByAuthor !== undefined
-			? gapsByAuthor.get(authorIndex)
-			: sv.gaps.filter((g) => g.authorIndex === authorIndex);
+		gapsByAuthor !== undefined ? gapsByAuthor.get(authorIndex) : sv.gaps.filter((g) => g.authorIndex === authorIndex);
 	if (authorGaps === undefined || authorGaps.length === 0) return true;
 	return !sequenceInGaps(authorGaps, seq);
 }
@@ -609,7 +610,11 @@ export function frameAuthorSvDeltaBatches(
 		throw new TypeError("epochAnchorDigest must be a 64-hex SHA-256 digest");
 	}
 	const maxVerticesPerBatch = input.maxVerticesPerBatch ?? AUTHOR_SV_V2_DEFAULT_BATCH_VERTICES;
-	if (!isSafeNonNegInt(maxVerticesPerBatch) || maxVerticesPerBatch < 1 || maxVerticesPerBatch > AUTHOR_SV_V2_MAX_BATCH_VERTICES) {
+	if (
+		!isSafeNonNegInt(maxVerticesPerBatch) ||
+		maxVerticesPerBatch < 1 ||
+		maxVerticesPerBatch > AUTHOR_SV_V2_MAX_BATCH_VERTICES
+	) {
 		throw new RangeError(`maxVerticesPerBatch must be within 1..${AUTHOR_SV_V2_MAX_BATCH_VERTICES}`);
 	}
 	const maxBatchBytes = input.maxBatchBytes ?? AUTHOR_SV_V2_DEFAULT_BATCH_BYTES;
@@ -632,10 +637,7 @@ export function frameAuthorSvDeltaBatches(
 		if (headerOverhead + itemOverhead > maxBatchBytes) {
 			throw new RangeError("single vertex envelope exceeds maxBatchBytes");
 		}
-		if (
-			current.length >= maxVerticesPerBatch ||
-			(current.length > 0 && currentBytes + itemOverhead > maxBatchBytes)
-		) {
+		if (current.length >= maxVerticesPerBatch || (current.length > 0 && currentBytes + itemOverhead > maxBatchBytes)) {
 			groups.push(current);
 			current = [];
 			currentBytes = headerOverhead;

@@ -4,8 +4,10 @@ import { createNodeDurableLiveJournalStore } from "../../../packages/storage-nod
 import { gap, type GapKind } from "./cases.js";
 
 /** Shared flags: [0] go, [1] done (1 ok, 2 failed). */
-export async function serve(input: Readonly<{ primaryFilename: string; flags: SharedArrayBuffer; kind: GapKind }>,
-	port: MessagePort | null): Promise<void> {
+export async function serve(
+	input: Readonly<{ primaryFilename: string; flags: SharedArrayBuffer; kind: GapKind }>,
+	port: MessagePort | null
+): Promise<void> {
 	const flags = new Int32Array(input.flags);
 	const store = createNodeDurableLiveJournalStore({ primaryFilename: input.primaryFilename, initialization: "reopen" });
 	port?.postMessage("ready");

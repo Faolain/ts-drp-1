@@ -9,10 +9,7 @@ import {
 } from "./archive.js";
 import { copyExactByteCarrier } from "./exact-byte-carrier.js";
 import type { InclusionProof } from "./types.js";
-import {
-	type Ed25519BatchVerifyOptions,
-	verifyArchiveSignatureBatchStrict,
-} from "./wasm-accelerator/index.js";
+import { type Ed25519BatchVerifyOptions, verifyArchiveSignatureBatchStrict } from "./wasm-accelerator/index.js";
 
 const DIGEST_RE = /^[0-9a-f]{64}$/u;
 const RECEIPT_LIMITS = Object.freeze({ maxBytes: 4096, maxDepth: 4, maxItems: 64 });
@@ -55,13 +52,16 @@ export interface DecodedRleAvailabilityBitmap {
 function pushRleVarUint(out: number[], value: number): void {
 	let remaining = value;
 	while (remaining >= 0x80) {
-		out.push((remaining % 0x80) | 0x80);
+		out.push(remaining % 0x80 | 0x80);
 		remaining = Math.floor(remaining / 128);
 	}
 	out.push(remaining);
 }
 
-function readRleVarUint(bytes: Uint8Array, startOffset: number): Readonly<{ value: number; nextOffset: number }> | null {
+function readRleVarUint(
+	bytes: Uint8Array,
+	startOffset: number
+): Readonly<{ value: number; nextOffset: number }> | null {
 	let offset = startOffset;
 	let value = 0;
 	let multiplier = 1;
@@ -86,10 +86,7 @@ function readRleVarUint(bytes: Uint8Array, startOffset: number): Readonly<{ valu
  * @param availableLeafIndices - Available leaf indices, each in `[0, totalSegments)`.
  * @returns Compact canonical RLE-encoded availability bitmap bytes.
  */
-export function encodeRleAvailabilityBitmap(
-	totalSegments: number,
-	availableLeafIndices: Iterable<number>
-): Uint8Array {
+export function encodeRleAvailabilityBitmap(totalSegments: number, availableLeafIndices: Iterable<number>): Uint8Array {
 	if (!isSafeInt(totalSegments, 0) || totalSegments > MAX_RLE_AVAILABILITY_SEGMENTS) {
 		throw new RangeError(`totalSegments must be a safe integer in 0..${MAX_RLE_AVAILABILITY_SEGMENTS}`);
 	}
@@ -255,14 +252,26 @@ export function decodeRleAvailabilityBitmap(
 }
 
 /** Settlement profiles supported uniformly by 7b-r availability receipts. */
-export type ArchiveSettlementProfile =
-	| "creator-trusted-settlement-v1"
-	| "delegated-trusted-v1"
-	| "attested-bft-v1";
+export type ArchiveSettlementProfile = "creator-trusted-settlement-v1" | "delegated-trusted-v1" | "attested-bft-v1";
 
 /** RFC 8410 PKCS#8 DER prefix wrapping a raw 32-byte Ed25519 private key seed. */
 const ED25519_PKCS8_PREFIX = Uint8Array.of(
-	0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20
+	0x30,
+	0x2e,
+	0x02,
+	0x01,
+	0x00,
+	0x30,
+	0x05,
+	0x06,
+	0x03,
+	0x2b,
+	0x65,
+	0x70,
+	0x04,
+	0x22,
+	0x04,
+	0x20
 );
 
 /** p = 2^255 - 19, little-endian (strict non-malleable Ed25519 check). */
@@ -533,7 +542,10 @@ function captureReceiptPayload(value: unknown): ArchiveAvailabilityReceiptPayloa
 		"expiresAtMs",
 	];
 	const ownKeys = Reflect.ownKeys(value);
-	if (ownKeys.length !== expectedKeys.length || ownKeys.some((k) => typeof k !== "string" || !expectedKeys.includes(k))) {
+	if (
+		ownKeys.length !== expectedKeys.length ||
+		ownKeys.some((k) => typeof k !== "string" || !expectedKeys.includes(k))
+	) {
 		return null;
 	}
 	if (
@@ -568,7 +580,10 @@ function captureReceiptPayload(value: unknown): ArchiveAvailabilityReceiptPayloa
 	});
 }
 
-function sameReceiptPayload(left: ArchiveAvailabilityReceiptPayload, right: ArchiveAvailabilityReceiptPayload): boolean {
+function sameReceiptPayload(
+	left: ArchiveAvailabilityReceiptPayload,
+	right: ArchiveAvailabilityReceiptPayload
+): boolean {
 	return (
 		left.version === right.version &&
 		left.kind === right.kind &&
@@ -861,8 +876,8 @@ export async function verifyArchiveAvailabilityReceipt(
 }
 
 const WEBCRYPTO_ED25519_PROBE_KEY = Uint8Array.from([
-	0x3d, 0x40, 0x17, 0xc3, 0xe8, 0x43, 0x89, 0x5a, 0x92, 0xb7, 0x0a, 0xa7, 0x4d, 0x1b, 0x7e, 0xbc,
-	0x9c, 0x98, 0x2c, 0xcf, 0x2e, 0xc4, 0x96, 0x8c, 0xc0, 0xcd, 0x55, 0xf1, 0x2a, 0xf4, 0x66, 0x0c,
+	0x3d, 0x40, 0x17, 0xc3, 0xe8, 0x43, 0x89, 0x5a, 0x92, 0xb7, 0x0a, 0xa7, 0x4d, 0x1b, 0x7e, 0xbc, 0x9c, 0x98, 0x2c,
+	0xcf, 0x2e, 0xc4, 0x96, 0x8c, 0xc0, 0xcd, 0x55, 0xf1, 0x2a, 0xf4, 0x66, 0x0c,
 ]);
 
 /**
@@ -889,7 +904,7 @@ export async function verifyArchiveAvailabilityReceiptBatch(
 	// Phase 1: Validate all structural, canonical, room/root/range, mirror authorization, TTL,
 	// and strict `zip215: false` Ed25519 byte pre-checks BEFORE batch signature verification.
 	for (let i = 0; i < count; i++) {
-		const input = inputs[i]!;
+		const input = inputs[i];
 		if (
 			!isPlainRecord(input) ||
 			!isNonEmptyId(input.expectedRoomId) ||
@@ -1085,7 +1100,7 @@ export async function verifyArchiveAvailabilityReceiptBatch(
 		}
 		if (!webCryptoEd25519Supported) {
 			for (let b = 0; b < batchItems.length; b++) {
-				results[pendingSigIndices[b]!] = Object.freeze({
+				results[pendingSigIndices[b]] = Object.freeze({
 					ok: false,
 					code: "RECEIPT_INVALID_SIGNATURE",
 					detail: "Ed25519 signature verification threw",
@@ -1095,7 +1110,7 @@ export async function verifyArchiveAvailabilityReceiptBatch(
 			const batchRes = await verifyArchiveSignatureBatchStrict(batchItems, options);
 			const failedSet = new Set(batchRes.failedIndices);
 			for (let b = 0; b < batchItems.length; b++) {
-				const origIdx = pendingSigIndices[b]!;
+				const origIdx = pendingSigIndices[b];
 				if (failedSet.has(b)) {
 					results[origIdx] = Object.freeze({
 						ok: false,
@@ -1105,8 +1120,8 @@ export async function verifyArchiveAvailabilityReceiptBatch(
 				} else {
 					results[origIdx] = Object.freeze({
 						ok: true,
-						receipt: pendingReceipts[b]!,
-						settlementProfile: pendingProfiles[b]!,
+						receipt: pendingReceipts[b],
+						settlementProfile: pendingProfiles[b],
 					});
 				}
 			}
@@ -1215,14 +1230,18 @@ export interface ArchiveMirrorRepairInput {
 	 * Optional custom payload verifier (for example blind encrypted-segment verification).
 	 * Defaults to `verifyArchiveSegmentIntegrityFast` (RFC 9162 Merkle inclusion + descriptor/chunk/payload digests).
 	 */
-	readonly verifySegmentBlob?: ((input: Readonly<{
-		roomId: string;
-		archiveRootDigest: string;
-		archiveIndexSize: number;
-		leafIndex: number;
-		blob: ArchiveSegmentBlob;
-		limits: ArchiveLimits;
-	}>) => boolean) | undefined;
+	readonly verifySegmentBlob?:
+		| ((
+				input: Readonly<{
+					roomId: string;
+					archiveRootDigest: string;
+					archiveIndexSize: number;
+					leafIndex: number;
+					blob: ArchiveSegmentBlob;
+					limits: ArchiveLimits;
+				}>
+		  ) => boolean)
+		| undefined;
 }
 
 /**
@@ -1255,11 +1274,7 @@ export function verifyArchiveSegmentIntegrityFast(
 		) {
 			return false;
 		}
-		const entry = verifyAndDecodeArchiveIndexEntry(
-			blob.exactCanonicalEntryBytes,
-			blob.proof,
-			input.archiveRootDigest
-		);
+		const entry = verifyAndDecodeArchiveIndexEntry(blob.exactCanonicalEntryBytes, blob.proof, input.archiveRootDigest);
 		if (entry === null || entry.objectId !== input.roomId || entry.segmentDigest !== blob.segmentDigest) {
 			return false;
 		}
@@ -1302,11 +1317,7 @@ export function verifyArchiveSegmentBlobAgainstRoot(
 		) {
 			return false;
 		}
-		const entry = verifyAndDecodeArchiveIndexEntry(
-			blob.exactCanonicalEntryBytes,
-			blob.proof,
-			input.archiveRootDigest
-		);
+		const entry = verifyAndDecodeArchiveIndexEntry(blob.exactCanonicalEntryBytes, blob.proof, input.archiveRootDigest);
 		if (entry === null || entry.objectId !== input.roomId || entry.segmentDigest !== blob.segmentDigest) {
 			return false;
 		}
@@ -1593,9 +1604,9 @@ export class ArchiveMirrorRepairController {
 		const workers: Promise<void>[] = [];
 		for (let w = 0; w < workerCount; w++) {
 			workers.push(
-				(async () => {
+				(async (): Promise<void> => {
 					while (cursor < leavesToRepair.length) {
-						const nextLeaf = leavesToRepair[cursor++]!;
+						const nextLeaf = leavesToRepair[cursor++];
 						activeWorkers++;
 						if (activeWorkers > maxObservedConcurrency) maxObservedConcurrency = activeWorkers;
 						try {
@@ -1654,9 +1665,7 @@ export class ArchiveMirrorRepairController {
 					Object.freeze({
 						mirrorPeerId: mirror.mirrorPeerId,
 						code: check.ok ? "RECEIPT_UNAUTHORIZED_MIRROR" : check.code,
-						detail: check.ok
-							? "mirror issued refreshed receipt for different mirrorPeerId"
-							: check.detail,
+						detail: check.ok ? "mirror issued refreshed receipt for different mirrorPeerId" : check.detail,
 					})
 				);
 			}

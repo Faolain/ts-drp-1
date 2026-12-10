@@ -37,7 +37,7 @@ const BI_SEVEN = BigInt(7);
 const BI_0X7F = BigInt(0x7f);
 const BI_0X80 = BigInt(0x80);
 const HASH_MAGIC = Uint8Array.of(0x44, 0x52, 0x50, 0x00);
-const VERTEX_DOMAIN_PREFIX = (() => {
+const VERTEX_DOMAIN_PREFIX = ((): Uint8Array => {
 	const domain = TEXT_ENCODER.encode("ts-drp/vertex/v3");
 	const out = new Uint8Array(8 + domain.byteLength);
 	out.set(HASH_MAGIC, 0);
@@ -115,19 +115,19 @@ type HostProcess = {
 	getBuiltinModule?(id: string): unknown;
 };
 
+interface ResolvedVertexSha256 {
+	readonly oneshotHex: ((algorithm: "sha256", data: Uint8Array, outputEncoding: "hex") => string) | null;
+	readonly createHash:
+		| ((algorithm: "sha256") => { update(data: Uint8Array): unknown; digest(encoding: "hex"): string })
+		| null;
+}
+
 let resolvedNativeZlib: NativeZlibModule | null | undefined;
-let resolvedVertexSha256:
-	| {
-			readonly oneshotHex: ((algorithm: "sha256", data: Uint8Array, outputEncoding: "hex") => string) | null;
-			readonly createHash:
-				| ((algorithm: "sha256") => { update(data: Uint8Array): unknown; digest(encoding: "hex"): string })
-				| null;
-	  }
-	| undefined;
+let resolvedVertexSha256: ResolvedVertexSha256 | undefined;
 
 function hex(bytes: Uint8Array): string {
 	let out = "";
-	for (let i = 0; i < bytes.byteLength; i++) out += HEX_TABLE[bytes[i]!]!;
+	for (let i = 0; i < bytes.byteLength; i++) out += HEX_TABLE[bytes[i]];
 	return out;
 }
 
@@ -142,7 +142,7 @@ function hex32ToBytes(value: string): Uint8Array {
 
 function bytes32ToHex(bytes: Uint8Array, offset: number): string {
 	let out = "";
-	for (let i = 0; i < 32; i++) out += HEX_TABLE[bytes[offset + i]!]!;
+	for (let i = 0; i < 32; i++) out += HEX_TABLE[bytes[offset + i]];
 	return out;
 }
 
@@ -161,7 +161,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 	);
 }
 
-function resolveVertexSha256() {
+function resolveVertexSha256(): ResolvedVertexSha256 {
 	if (resolvedVertexSha256 !== undefined) return resolvedVertexSha256;
 	let oneshotHex: ((algorithm: "sha256", data: Uint8Array, outputEncoding: "hex") => string) | null = null;
 	let createHash:
@@ -239,11 +239,7 @@ function resolveNativeZlib(): NativeZlibModule | null {
 		const host = (globalThis as typeof globalThis & { process?: HostProcess }).process;
 		if (typeof host?.getBuiltinModule === "function") {
 			const mod = host.getBuiltinModule("node:zlib") as NativeZlibModule | undefined;
-			if (
-				mod !== undefined &&
-				typeof mod.deflateRawSync === "function" &&
-				typeof mod.inflateRawSync === "function"
-			) {
+			if (mod !== undefined && typeof mod.deflateRawSync === "function" && typeof mod.inflateRawSync === "function") {
 				const probe = TEXT_ENCODER.encode("ts-drp-columnar-v1-probe:".repeat(16));
 				const deflated = mod.deflateRawSync(probe, { level: 6 });
 				const inflated = mod.inflateRawSync(deflated, { maxOutputLength: probe.byteLength }) as Uint8Array;
@@ -275,16 +271,12 @@ function resolveNativeZlib(): NativeZlibModule | null {
 const LENGTH_BASE = [
 	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
 ];
-const LENGTH_EXTRA = [
-	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
+const LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
 const DIST_BASE = [
 	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
 	8193, 12289, 16385, 24577,
 ];
-const DIST_EXTRA = [
-	0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
-];
+const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 interface HuffmanTable {
@@ -297,20 +289,20 @@ function buildHuffmanTable(lengths: Int32Array, numSymbols: number): HuffmanTabl
 	const maxBits = 15;
 	const counts = new Int32Array(maxBits + 1);
 	for (let i = 0; i < numSymbols; i++) {
-		const len = lengths[i]!;
+		const len = lengths[i];
 		if (len < 0 || len > maxBits) throw new RangeError("invalid RFC 1951 Huffman code length");
-		if (len > 0) counts[len]!++;
+		if (len > 0) counts[len]++;
 	}
 	let left = 1;
 	for (let bits = 1; bits <= maxBits; bits++) {
 		left <<= 1;
-		left -= counts[bits]!;
+		left -= counts[bits];
 		if (left < 0) throw new TypeError("oversubscribed RFC 1951 Huffman tree");
 	}
 	// Allow empty or single-symbol distance trees per RFC 1951; reject incomplete non-trivial trees.
 	if (left > 0 && numSymbols > 1) {
 		let totalCodes = 0;
-		for (let b = 1; b <= maxBits; b++) totalCodes += counts[b]!;
+		for (let b = 1; b <= maxBits; b++) totalCodes += counts[b];
 		if (totalCodes > 1 || (totalCodes === 1 && left !== (1 << maxBits) - (1 << (maxBits - 1)))) {
 			// Single-symbol length-1 code leaves half the space unused (permitted for distance trees).
 			if (!(totalCodes === 1 && counts[1] === 1)) {
@@ -322,19 +314,19 @@ function buildHuffmanTable(lengths: Int32Array, numSymbols: number): HuffmanTabl
 	let sum = 0;
 	for (let bits = 1; bits <= maxBits; bits++) {
 		offsets[bits] = sum;
-		sum += counts[bits]!;
+		sum += counts[bits];
 	}
 	const symbols = new Int32Array(sum);
 	for (let sym = 0; sym < numSymbols; sym++) {
-		const len = lengths[sym]!;
+		const len = lengths[sym];
 		if (len > 0) {
-			symbols[offsets[len]!++] = sym;
+			symbols[offsets[len]++] = sym;
 		}
 	}
 	return { maxBits, counts, symbols };
 }
 
-const FIXED_LIT_TABLE: HuffmanTable = (() => {
+const FIXED_LIT_TABLE: HuffmanTable = ((): HuffmanTable => {
 	const lengths = new Int32Array(288);
 	for (let i = 0; i <= 143; i++) lengths[i] = 8;
 	for (let i = 144; i <= 255; i++) lengths[i] = 9;
@@ -343,7 +335,7 @@ const FIXED_LIT_TABLE: HuffmanTable = (() => {
 	return buildHuffmanTable(lengths, 288);
 })();
 
-const FIXED_DIST_TABLE: HuffmanTable = (() => {
+const FIXED_DIST_TABLE: HuffmanTable = ((): HuffmanTable => {
 	const lengths = new Int32Array(32);
 	lengths.fill(5);
 	return buildHuffmanTable(lengths, 32);
@@ -364,7 +356,7 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
 	const readBits = (n: number): number => {
 		while (bitCount < n) {
 			if (bytePos >= input.byteLength) throw new TypeError("truncated deflate-raw bitstream");
-			bitBuf |= input[bytePos++]! << bitCount;
+			bitBuf |= input[bytePos++] << bitCount;
 			bitCount += 8;
 		}
 		const val = bitBuf & ((1 << n) - 1);
@@ -379,9 +371,9 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
 		let index = 0;
 		for (let len = 1; len <= table.maxBits; len++) {
 			code |= readBits(1);
-			const count = table.counts[len]!;
+			const count = table.counts[len];
 			if (code - count < first) {
-				return table.symbols[index + (code - first)]!;
+				return table.symbols[index + (code - first)];
 			}
 			index += count;
 			first = (first + count) << 1;
@@ -416,8 +408,8 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
 			bitBuf = 0;
 			bitCount = 0;
 			if (bytePos + 4 > input.byteLength) throw new TypeError("truncated stored deflate block header");
-			const len = input[bytePos]! | (input[bytePos + 1]! << 8);
-			const nlen = input[bytePos + 2]! | (input[bytePos + 3]! << 8);
+			const len = input[bytePos] | (input[bytePos + 1] << 8);
+			const nlen = input[bytePos + 2] | (input[bytePos + 3] << 8);
 			bytePos += 4;
 			if ((len ^ nlen) !== 0xffff) throw new TypeError("corrupted stored deflate block length complement");
 			if (bytePos + len > input.byteLength) throw new TypeError("truncated stored deflate block body");
@@ -435,7 +427,7 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
 				if (hlit > 286 || hdist > 30) throw new TypeError("invalid dynamic Huffman header counts");
 				const clLengths = new Int32Array(19);
 				for (let i = 0; i < hclen; i++) {
-					clLengths[CL_ORDER[i]!] = readBits(3);
+					clLengths[CL_ORDER[i]] = readBits(3);
 				}
 				const clTable = buildHuffmanTable(clLengths, 19);
 				const totalCodes = hlit + hdist;
@@ -449,7 +441,7 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
 						if (idx === 0) throw new TypeError("invalid Huffman repeat without prior length");
 						const rep = readBits(2) + 3;
 						if (idx + rep > totalCodes) throw new TypeError("Huffman code length repeat overflow");
-						const prev = lengths[idx - 1]!;
+						const prev = lengths[idx - 1];
 						for (let r = 0; r < rep; r++) lengths[idx++] = prev;
 					} else if (sym === 17) {
 						const rep = readBits(3) + 3;
@@ -477,15 +469,15 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
 				} else {
 					const lenIdx = sym - 257;
 					if (lenIdx < 0 || lenIdx >= LENGTH_BASE.length) throw new TypeError("invalid RFC 1951 length symbol");
-					const matchLen = LENGTH_BASE[lenIdx]! + (LENGTH_EXTRA[lenIdx]! > 0 ? readBits(LENGTH_EXTRA[lenIdx]!) : 0);
+					const matchLen = LENGTH_BASE[lenIdx] + (LENGTH_EXTRA[lenIdx] > 0 ? readBits(LENGTH_EXTRA[lenIdx]) : 0);
 					const distSym = decodeSymbol(distTable);
 					if (distSym < 0 || distSym >= DIST_BASE.length) throw new TypeError("invalid RFC 1951 distance symbol");
-					const dist = DIST_BASE[distSym]! + (DIST_EXTRA[distSym]! > 0 ? readBits(DIST_EXTRA[distSym]!) : 0);
+					const dist = DIST_BASE[distSym] + (DIST_EXTRA[distSym] > 0 ? readBits(DIST_EXTRA[distSym]) : 0);
 					if (dist > outPos) throw new TypeError("RFC 1951 back-reference exceeds output history");
 					ensureCapacity(outPos + matchLen);
 					let src = outPos - dist;
 					for (let k = 0; k < matchLen; k++) {
-						out[outPos++] = out[src++]!;
+						out[outPos++] = out[src++];
 					}
 				}
 			}
@@ -510,7 +502,7 @@ function reverseBits(code: number, len: number): number {
 
 const FIXED_LIT_CODES = new Uint16Array(288);
 const FIXED_LIT_BITS = new Uint8Array(288);
-(() => {
+((): void => {
 	for (let i = 0; i <= 143; i++) {
 		FIXED_LIT_CODES[i] = reverseBits(0x30 + i, 8);
 		FIXED_LIT_BITS[i] = 8;
@@ -530,7 +522,7 @@ const FIXED_LIT_BITS = new Uint8Array(288);
 })();
 
 const FIXED_DIST_CODES = new Uint8Array(30);
-(() => {
+((): void => {
 	for (let i = 0; i < 30; i++) FIXED_DIST_CODES[i] = reverseBits(i, 5);
 })();
 
@@ -546,7 +538,7 @@ function deflateRawStoredPure(input: Uint8Array): Uint8Array {
 		out[outPos++] = isFinal; // BFINAL | BTYPE=00
 		out[outPos++] = len & 0xff;
 		out[outPos++] = (len >>> 8) & 0xff;
-		const nlen = (~len) & 0xffff;
+		const nlen = ~len & 0xffff;
 		out[outPos++] = nlen & 0xff;
 		out[outPos++] = (nlen >>> 8) & 0xff;
 		out.set(input.subarray(inPos, inPos + len), outPos);
@@ -605,8 +597,7 @@ export function deflateRawPure(input: Uint8Array): Uint8Array {
 	const prev = new Int32Array(winMask + 1).fill(-1);
 	const maxChain = 12;
 
-	const hash3 = (p: number): number =>
-		(((input[p]! << 10) ^ (input[p + 1]! << 5) ^ input[p + 2]!) & hashMask);
+	const hash3 = (p: number): number => ((input[p] << 10) ^ (input[p + 1] << 5) ^ input[p + 2]) & hashMask;
 
 	let pos = 0;
 	while (pos < len) {
@@ -614,7 +605,7 @@ export function deflateRawPure(input: Uint8Array): Uint8Array {
 		let bestDist = 0;
 		if (pos + 2 < len) {
 			const h = hash3(pos);
-			let candidate = head[h]!;
+			let candidate = head[h];
 			prev[pos & winMask] = candidate;
 			head[h] = pos;
 			const maxMatch = Math.min(258, len - pos);
@@ -637,7 +628,7 @@ export function deflateRawPure(input: Uint8Array): Uint8Array {
 						if (bestLen === maxMatch) break;
 					}
 				}
-				const nextCand = prev[candidate & winMask]!;
+				const nextCand = prev[candidate & winMask];
 				if (nextCand >= candidate) break;
 				candidate = nextCand;
 				chain++;
@@ -645,31 +636,31 @@ export function deflateRawPure(input: Uint8Array): Uint8Array {
 		}
 		if (bestLen >= 3) {
 			let lIdx = 0;
-			while (lIdx + 1 < LENGTH_BASE.length && LENGTH_BASE[lIdx + 1]! <= bestLen) lIdx++;
+			while (lIdx + 1 < LENGTH_BASE.length && LENGTH_BASE[lIdx + 1] <= bestLen) lIdx++;
 			const litSym = 257 + lIdx;
-			writeBits(FIXED_LIT_CODES[litSym]!, FIXED_LIT_BITS[litSym]!);
-			const lExtra = LENGTH_EXTRA[lIdx]!;
-			if (lExtra > 0) writeBits(bestLen - LENGTH_BASE[lIdx]!, lExtra);
+			writeBits(FIXED_LIT_CODES[litSym], FIXED_LIT_BITS[litSym]);
+			const lExtra = LENGTH_EXTRA[lIdx];
+			if (lExtra > 0) writeBits(bestLen - LENGTH_BASE[lIdx], lExtra);
 
 			let dIdx = 0;
-			while (dIdx + 1 < DIST_BASE.length && DIST_BASE[dIdx + 1]! <= bestDist) dIdx++;
-			writeBits(FIXED_DIST_CODES[dIdx]!, 5);
-			const dExtra = DIST_EXTRA[dIdx]!;
-			if (dExtra > 0) writeBits(bestDist - DIST_BASE[dIdx]!, dExtra);
+			while (dIdx + 1 < DIST_BASE.length && DIST_BASE[dIdx + 1] <= bestDist) dIdx++;
+			writeBits(FIXED_DIST_CODES[dIdx], 5);
+			const dExtra = DIST_EXTRA[dIdx];
+			if (dExtra > 0) writeBits(bestDist - DIST_BASE[dIdx], dExtra);
 
 			const end = pos + bestLen;
 			for (let k = pos + 1; k < end && k + 2 < len; k++) {
 				const hk = hash3(k);
-				prev[k & winMask] = head[hk]!;
+				prev[k & winMask] = head[hk];
 				head[hk] = k;
 			}
 			pos = end;
 		} else {
-			const lit = input[pos++]!;
-			writeBits(FIXED_LIT_CODES[lit]!, FIXED_LIT_BITS[lit]!);
+			const lit = input[pos++];
+			writeBits(FIXED_LIT_CODES[lit], FIXED_LIT_BITS[lit]);
 		}
 	}
-	writeBits(FIXED_LIT_CODES[256]!, FIXED_LIT_BITS[256]!);
+	writeBits(FIXED_LIT_CODES[256], FIXED_LIT_BITS[256]);
 	if (bitCount > 0) {
 		ensureOut(1);
 		out[outPos++] = bitBuf & 0xff;
@@ -714,10 +705,7 @@ export function decompressDeflateRawBounded(input: Uint8Array, maxDecompressedBy
 				`archive deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
 			);
 		}
-		if (
-			typeof res.engine?.bytesWritten === "number" &&
-			res.engine.bytesWritten !== input.byteLength
-		) {
+		if (typeof res.engine?.bytesWritten === "number" && res.engine.bytesWritten !== input.byteLength) {
 			throw new TypeError("trailing data after RFC 1951 deflate-raw stream");
 		}
 		return copyIsolated(res.buffer);
@@ -765,7 +753,7 @@ class ByteWriter {
 		this.#grow(9);
 		let v = value;
 		while (v >= 0x80) {
-			this.#buf[this.#pos++] = (v % 0x80) | 0x80;
+			this.#buf[this.#pos++] = v % 0x80 | 0x80;
 			v = Math.floor(v / 0x80);
 		}
 		this.#buf[this.#pos++] = v;
@@ -793,7 +781,7 @@ class ByteWriter {
 		let i = 0;
 		const n = values.length;
 		while (i < n) {
-			const v = values[i]!;
+			const v = values[i];
 			let run = 1;
 			while (i + run < n && values[i + run] === v) run++;
 			if (run >= 2) {
@@ -809,7 +797,7 @@ class ByteWriter {
 				}
 				const litCount = i - start;
 				this.writeZigZag(-litCount);
-				for (let k = start; k < i; k++) this.writeVaruint(values[k]!);
+				for (let k = start; k < i; k++) this.writeVaruint(values[k]);
 			}
 		}
 	}
@@ -818,7 +806,7 @@ class ByteWriter {
 		let i = 0;
 		const n = values.length;
 		while (i < n) {
-			const v = values[i]!;
+			const v = values[i];
 			let run = 1;
 			while (i + run < n && values[i + run] === v) run++;
 			if (run >= 2) {
@@ -834,7 +822,7 @@ class ByteWriter {
 				}
 				const litCount = i - start;
 				this.writeZigZag(-litCount);
-				for (let k = start; k < i; k++) this.writeZigZag(values[k]!);
+				for (let k = start; k < i; k++) this.writeZigZag(values[k]);
 			}
 		}
 	}
@@ -862,7 +850,7 @@ class ByteReader {
 
 	readU8(): number {
 		if (this.#pos >= this.#buf.byteLength) throw new TypeError("columnar archive truncated (u8)");
-		return this.#buf[this.#pos++]!;
+		return this.#buf[this.#pos++];
 	}
 
 	readBytes(length: number): Uint8Array {
@@ -879,7 +867,7 @@ class ByteReader {
 		let shift = BI_ZERO;
 		for (let i = 0; i < 10; i++) {
 			if (this.#pos >= this.#buf.byteLength) throw new TypeError("columnar archive truncated (varuint)");
-			const byte = this.#buf[this.#pos++]!;
+			const byte = this.#buf[this.#pos++];
 			if (i > 0 && byte === 0) throw new TypeError("non-canonical varuint encoding");
 			result |= BigInt(byte & 0x7f) << shift;
 			if ((byte & 0x80) === 0) return result;
@@ -950,7 +938,7 @@ function writeVaruintToArray(value: number, target: Uint8Array, offset: number):
 	let v = value;
 	let pos = offset;
 	while (v >= 0x80) {
-		target[pos++] = (v % 0x80) | 0x80;
+		target[pos++] = v % 0x80 | 0x80;
 		v = Math.floor(v / 0x80);
 	}
 	target[pos++] = v;
@@ -973,7 +961,7 @@ function isExactRegisteredVertexShape(vertex: Readonly<Record<string, unknown>>)
 	const hasSettlementSource = Object.hasOwn(vertex, "settlementSource");
 	if (keys.length !== (hasSettlementSource ? 11 : 10)) return false;
 	for (let i = 0; i < VERTEX_REQUIRED_KEYS.length; i++) {
-		if (!Object.hasOwn(vertex, VERTEX_REQUIRED_KEYS[i]!)) return false;
+		if (!Object.hasOwn(vertex, VERTEX_REQUIRED_KEYS[i])) return false;
 	}
 	if (
 		vertex.kind !== "drp-vertex" ||
@@ -1016,17 +1004,19 @@ function isExactRegisteredVertexShape(vertex: Readonly<Record<string, unknown>>)
  * Splices exact canonical vertex preimage bytes from pre-encoded hoisted components and exact
  * canonical `operation` / optional `settlementSource` bytes in exact `drp-canonical-profile-1` order.
  */
-function assembleCanonicalVertexBytes(input: Readonly<{
-	encEpoch: Uint8Array;
-	encAnchor: Uint8Array;
-	encAuthor: Uint8Array;
-	encObjectId: Uint8Array;
-	opBytes: Uint8Array;
-	logicalTime: number;
-	dependencies: readonly string[];
-	authorSequence: number;
-	settlementSourceBytes: Uint8Array | null;
-}>): Uint8Array {
+function assembleCanonicalVertexBytes(
+	input: Readonly<{
+		encEpoch: Uint8Array;
+		encAnchor: Uint8Array;
+		encAuthor: Uint8Array;
+		encObjectId: Uint8Array;
+		opBytes: Uint8Array;
+		logicalTime: number;
+		dependencies: readonly string[];
+		authorSequence: number;
+		settlementSourceBytes: Uint8Array | null;
+	}>
+): Uint8Array {
 	const encLogicalTime = encodeCanonical(input.logicalTime);
 	const encAuthorSeq = encodeCanonical(input.authorSequence);
 	const fieldCount = input.settlementSourceBytes !== null ? 11 : 10;
@@ -1108,7 +1098,7 @@ function assembleCanonicalVertexBytes(input: Readonly<{
 	out[p++] = TAG_ARRAY;
 	p = writeVaruintToArray(depCount, out, p);
 	for (let i = 0; i < depCount; i++) {
-		const dep = input.dependencies[i]!;
+		const dep = input.dependencies[i];
 		out[p++] = 0x05; // TAG_STRING
 		out[p++] = 64; // varuint(64)
 		for (let c = 0; c < 64; c++) {
@@ -1149,14 +1139,16 @@ function assembleCanonicalVertexBytes(input: Readonly<{
  * Guarantees 100% bit-exact canonical preimage reconstruction (automatically using the per-record
  * raw-preimage fallback column for any non-standard/heterogeneous record shape).
  */
-export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
-	objectId: string;
-	epoch: number;
-	startOrdinal: number;
-	records: readonly ArchiveColumnarFullRecord[];
-	maxDecompressedBytes: number;
-	forcePureFallback?: boolean | undefined;
-}>): EncodedColumnarSegmentChunks {
+export function encodeColumnarArchiveSegmentChunks(
+	input: Readonly<{
+		objectId: string;
+		epoch: number;
+		startOrdinal: number;
+		records: readonly ArchiveColumnarFullRecord[];
+		maxDecompressedBytes: number;
+		forcePureFallback?: boolean | undefined;
+	}>
+): EncodedColumnarSegmentChunks {
 	const { objectId, epoch, startOrdinal, records, maxDecompressedBytes, forcePureFallback } = input;
 	if (typeof objectId !== "string" || objectId.length < 1 || objectId.length > 1024) {
 		throw new TypeError("columnar archive objectId is invalid");
@@ -1227,7 +1219,7 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 	const canonicalLimits = { maxBytes: maxDecompressedBytes, maxDepth: 128, maxItems: 1_000_000 };
 
 	for (let i = 0; i < count; i++) {
-		const rec = records[i]!;
+		const rec = records[i];
 		const expectedOrdinal = startOrdinal + i;
 		if (rec.ordinal !== expectedOrdinal) {
 			throw new TypeError("columnar archive record ordinals must be contiguous");
@@ -1294,8 +1286,8 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 				// Belt-and-suspenders bit-exact parity check before committing to columnar representation.
 				const rebuilt = assembleCanonicalVertexBytes({
 					encEpoch,
-					encAnchor: encAnchorCache[anchorIdx]!,
-					encAuthor: encAuthorCache[authorIdx]!,
+					encAnchor: encAnchorCache[anchorIdx],
+					encAuthor: encAuthorCache[authorIdx],
 					encObjectId,
 					opBytes,
 					logicalTime,
@@ -1317,7 +1309,7 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 
 					depCounts.push(dependencies.length);
 					for (let d = 0; d < dependencies.length; d++) {
-						const dep = dependencies[d]!;
+						const dep = dependencies[d];
 						if (dep === anchor) {
 							depRefs.push(0);
 						} else {
@@ -1389,13 +1381,13 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 	// Anchor dictionary (32-byte raw SHA-256 digests).
 	body.writeVaruint(anchorDict.length);
 	for (let i = 0; i < anchorDict.length; i++) {
-		body.writeBytes(hex32ToBytes(anchorDict[i]!));
+		body.writeBytes(hex32ToBytes(anchorDict[i]));
 	}
 
 	// Author dictionary (32-byte raw binary for 64-char lowercase hex pubkeys; UTF-8 otherwise).
 	body.writeVaruint(authorDict.length);
 	for (let i = 0; i < authorDict.length; i++) {
-		const author = authorDict[i]!;
+		const author = authorDict[i];
 		if (DIGEST_RE.test(author)) {
 			body.writeU8(AUTHOR_TAG_HEX32);
 			body.writeBytes(hex32ToBytes(author));
@@ -1410,7 +1402,7 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 	// External dependency dictionary (32-byte raw SHA-256 digests).
 	body.writeVaruint(extDepDict.length);
 	for (let i = 0; i < extDepDict.length; i++) {
-		body.writeBytes(hex32ToBytes(extDepDict[i]!));
+		body.writeBytes(hex32ToBytes(extDepDict[i]));
 	}
 
 	if (hasAnyRawFallback) {
@@ -1427,12 +1419,12 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 		body.writeRleUint(depRefs);
 		body.writeRleUint(opLengths);
 		for (let i = 0; i < opBytesList.length; i++) {
-			body.writeBytes(opBytesList[i]!);
+			body.writeBytes(opBytesList[i]);
 		}
 		if (hasAnySettlementSource) {
 			body.writeRleUint(settlementPresence);
 			for (let i = 0; i < settlementBytesList.length; i++) {
-				const sb = settlementBytesList[i]!;
+				const sb = settlementBytesList[i];
 				body.writeVaruint(sb.byteLength);
 				body.writeBytes(sb);
 			}
@@ -1441,7 +1433,7 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
 
 	if (hasAnyRawFallback) {
 		for (let i = 0; i < rawFallbackBytesList.length; i++) {
-			const rb = rawFallbackBytesList[i]!;
+			const rb = rawFallbackBytesList[i];
 			body.writeVaruint(rb.byteLength);
 			body.writeBytes(rb);
 		}
@@ -1473,15 +1465,17 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
  * enforcing strict `maxDecompressedBytes` zip-bomb defense, canonical validation, and bit-exact
  * vertex preimage reconstruction without requiring `signatureChunk`.
  */
-export function decodeColumnarArchiveContentChunk(input: Readonly<{
-	contentChunk: Uint8Array;
-	objectId: string;
-	epoch: number;
-	startOrdinal: number;
-	recordCount: number;
-	maxDecompressedBytes: number;
-	expectedAnchor?: string | undefined;
-}>): Readonly<{ records: readonly ArchiveContentRecord[]; allAnchorsMatch: boolean }> {
+export function decodeColumnarArchiveContentChunk(
+	input: Readonly<{
+		contentChunk: Uint8Array;
+		objectId: string;
+		epoch: number;
+		startOrdinal: number;
+		recordCount: number;
+		maxDecompressedBytes: number;
+		expectedAnchor?: string | undefined;
+	}>
+): Readonly<{ records: readonly ArchiveContentRecord[]; allAnchorsMatch: boolean }> {
 	const { contentChunk, objectId, epoch, startOrdinal, recordCount, maxDecompressedBytes, expectedAnchor } = input;
 	if (!Number.isSafeInteger(maxDecompressedBytes) || maxDecompressedBytes < 1) {
 		throw new RangeError("columnar archive maxDecompressedBytes must be positive");
@@ -1609,7 +1603,7 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 	if (hasRawFallback) {
 		rawFallbackFlags = r.readRleUint(recordCount);
 		for (let i = 0; i < recordCount; i++) {
-			const f = rawFallbackFlags[i]!;
+			const f = rawFallbackFlags[i];
 			if (f !== 0 && f !== 1) throw new TypeError("invalid rawFallback flag value");
 			if (f === 1) fallbackCount++;
 		}
@@ -1640,7 +1634,7 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 		depCounts = r.readRleUint(columnarCount);
 		let totalDeps = 0;
 		for (let i = 0; i < columnarCount; i++) {
-			const dc = depCounts[i]!;
+			const dc = depCounts[i];
 			if (dc < 1) throw new TypeError("columnar vertex must have at least one dependency");
 			totalDeps += dc;
 			if (totalDeps > maxDecompressedBytes) throw new RangeError("columnar dependency count exceeds bound");
@@ -1649,7 +1643,7 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 		opLengths = r.readRleUint(columnarCount);
 		let totalOpBytes = 0;
 		for (let i = 0; i < columnarCount; i++) {
-			const ol = opLengths[i]!;
+			const ol = opLengths[i];
 			if (ol < 1 || ol > maxDecompressedBytes - totalOpBytes) {
 				throw new TypeError("columnar operation length out of bounds");
 			}
@@ -1660,7 +1654,7 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 			settlementPresence = r.readRleUint(columnarCount);
 			let presentCount = 0;
 			for (let i = 0; i < columnarCount; i++) {
-				const sp = settlementPresence[i]!;
+				const sp = settlementPresence[i];
 				if (sp !== 0 && sp !== 1) throw new TypeError("invalid settlementSource presence flag");
 				if (sp === 1) presentCount++;
 			}
@@ -1705,7 +1699,7 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 	for (let i = 0; i < recordCount; i++) {
 		const expectedOrdinal = startOrdinal + i;
 		if (rawFallbackFlags !== null && rawFallbackFlags[i] === 1) {
-			const rawSlice = copyIsolated(rawFallbackSlices[fallbackCursor++]!);
+			const rawSlice = copyIsolated(rawFallbackSlices[fallbackCursor++]);
 			const { value: vertex, exact } = decodeCanonicalExactness(rawSlice, canonicalLimits);
 			if (
 				!isPlainObject(vertex) ||
@@ -1732,36 +1726,36 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 		}
 
 		const c = colIdx++;
-		const anchorIdx = anchorIndices[c]!;
-		const authorIdx = authorIndices[c]!;
+		const anchorIdx = anchorIndices[c];
+		const authorIdx = authorIndices[c];
 		if (anchorIdx >= anchorDictLen || authorIdx >= authorDictLen) {
 			throw new TypeError("columnar dictionary index out of range");
 		}
-		const anchor = anchorDict[anchorIdx]!;
+		const anchor = anchorDict[anchorIdx];
 		if (expectedAnchor !== undefined && anchor !== expectedAnchor) {
 			allAnchorsMatch = false;
 		}
 
 		const prevSeq = lastAuthorSeq.get(authorIdx) ?? 0;
-		const nextSeqBi = BigInt(prevSeq) + BigInt(authorSeqDeltas[c]!);
+		const nextSeqBi = BigInt(prevSeq) + BigInt(authorSeqDeltas[c]);
 		if (nextSeqBi < BI_ZERO || nextSeqBi > MAX_SAFE_BIGINT) {
 			throw new TypeError("columnar authorSequence out of valid safe integer range");
 		}
 		const authorSequence = Number(nextSeqBi);
 		lastAuthorSeq.set(authorIdx, authorSequence);
 
-		const nextLogicalTimeBi = BigInt(prevLogicalTime) + BigInt(logicalTimeDeltas[c]!);
+		const nextLogicalTimeBi = BigInt(prevLogicalTime) + BigInt(logicalTimeDeltas[c]);
 		if (nextLogicalTimeBi < BI_ONE || nextLogicalTimeBi > MAX_SAFE_BIGINT) {
 			throw new TypeError("columnar logicalTime out of valid safe integer range");
 		}
 		const logicalTime = Number(nextLogicalTimeBi);
 		prevLogicalTime = logicalTime;
 
-		const dc = depCounts[c]!;
+		const dc = depCounts[c];
 		const dependencies = new Array<string>(dc);
 		let prevDep: string | undefined;
 		for (let d = 0; d < dc; d++) {
-			const code = depRefs[depCursor++]!;
+			const code = depRefs[depCursor++];
 			let dep: string;
 			if (code === 0) {
 				dep = anchor;
@@ -1770,13 +1764,13 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 				if (!Number.isSafeInteger(backOffset) || backOffset < 1 || backOffset > i) {
 					throw new TypeError("columnar dependency back-reference out of range");
 				}
-				dep = decodedDigests[i - backOffset]!;
+				dep = decodedDigests[i - backOffset];
 			} else {
 				const extIdx = code / 2 - 1;
 				if (!Number.isSafeInteger(extIdx) || extIdx < 0 || extIdx >= extDepDictLen) {
 					throw new TypeError("columnar external dependency index out of range");
 				}
-				dep = extDepDict[extIdx]!;
+				dep = extDepDict[extIdx];
 			}
 			if (prevDep !== undefined && !(prevDep < dep)) {
 				throw new TypeError("columnar vertex dependencies are not strictly sorted and unique");
@@ -1785,7 +1779,7 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 			dependencies[d] = dep;
 		}
 
-		const opLen = opLengths[c]!;
+		const opLen = opLengths[c];
 		const opBytes = opBlob.subarray(opOffset, opOffset + opLen);
 		opOffset += opLen;
 		const { value: opVal, exact: opExact } = decodeCanonicalExactness(opBytes, canonicalLimits);
@@ -1795,7 +1789,7 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 
 		let settlementSourceBytes: Uint8Array | null = null;
 		if (hasSettlementSource && settlementPresence[c] === 1) {
-			const sb = settlementSlices[settlementCursor++]!;
+			const sb = settlementSlices[settlementCursor++];
 			const { value: sVal, exact: sExact } = decodeCanonicalExactness(sb, canonicalLimits);
 			if (!isPlainObject(sVal) || (!sExact && compareBytes(encodeCanonical(sVal, canonicalLimits), sb) !== 0)) {
 				throw new TypeError("columnar vertex settlementSource is not a canonical plain object");
@@ -1805,8 +1799,8 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
 
 		const preimage = assembleCanonicalVertexBytes({
 			encEpoch,
-			encAnchor: encAnchorDict[anchorIdx]!,
-			encAuthor: encAuthorDict[authorIdx]!,
+			encAnchor: encAnchorDict[anchorIdx],
+			encAuthor: encAuthorDict[authorIdx],
 			encObjectId,
 			opBytes,
 			logicalTime,
@@ -1831,16 +1825,18 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
  * (`drp-columnar-v1`) segment, returning full `ArchiveColumnarFullRecord` entries with bit-exact
  * canonical preimages and genuine 64-byte Ed25519 signatures.
  */
-export function decodeColumnarArchiveSegmentChunks(input: Readonly<{
-	contentChunk: Uint8Array;
-	signatureChunk: Uint8Array;
-	objectId: string;
-	epoch: number;
-	startOrdinal: number;
-	recordCount: number;
-	maxDecompressedBytes: number;
-	expectedAnchor?: string | undefined;
-}>): Readonly<{ records: readonly ArchiveColumnarFullRecord[]; allAnchorsMatch: boolean }> {
+export function decodeColumnarArchiveSegmentChunks(
+	input: Readonly<{
+		contentChunk: Uint8Array;
+		signatureChunk: Uint8Array;
+		objectId: string;
+		epoch: number;
+		startOrdinal: number;
+		recordCount: number;
+		maxDecompressedBytes: number;
+		expectedAnchor?: string | undefined;
+	}>
+): Readonly<{ records: readonly ArchiveColumnarFullRecord[]; allAnchorsMatch: boolean }> {
 	const expectedSigBytes = input.recordCount * 64;
 	if (input.signatureChunk.byteLength !== expectedSigBytes) {
 		throw new TypeError(
@@ -1850,7 +1846,7 @@ export function decodeColumnarArchiveSegmentChunks(input: Readonly<{
 	const { records: contentRecords, allAnchorsMatch } = decodeColumnarArchiveContentChunk(input);
 	const fullRecords = new Array<ArchiveColumnarFullRecord>(contentRecords.length);
 	for (let i = 0; i < contentRecords.length; i++) {
-		const rec = contentRecords[i]!;
+		const rec = contentRecords[i];
 		// Explicitly copy into an owned plain Uint8Array (Node Buffer.slice() shares underlying memory).
 		const sig = copyIsolated(input.signatureChunk.subarray(i * 64, (i + 1) * 64));
 		fullRecords[i] = Object.freeze({

@@ -59,11 +59,7 @@ describe("Track 11a Wave 1: Multiplexed Multi-Chunk Snapshot Pull", () => {
 		tempDirs.push(dir);
 		const fixture = createSnapshotQuarantineFixture({
 			objectId: "snap-mux-failover-room",
-			chunks: [
-				new Uint8Array(131_072).fill(0x55),
-				new Uint8Array(131_072).fill(0x66),
-				new Uint8Array(1024).fill(0x77),
-			],
+			chunks: [new Uint8Array(131_072).fill(0x55), new Uint8Array(131_072).fill(0x66), new Uint8Array(1024).fill(0x77)],
 		});
 		const store = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "snapshot.sqlite") });
 		const scope = await store.openScope(fixture.declaration);

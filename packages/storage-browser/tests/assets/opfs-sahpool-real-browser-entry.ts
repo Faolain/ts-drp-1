@@ -8,18 +8,23 @@ class WorkerClient {
 
 	constructor() {
 		this.#worker = new Worker("/worker.js", { type: "module" });
-		this.#worker.addEventListener("message", (event: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: { message: string; code?: string } }>) => {
-			const entry = this.#pending.get(event.data.id);
-			if (entry === undefined) return;
-			this.#pending.delete(event.data.id);
-			if (event.data.ok) {
-				entry.resolve(event.data.result);
-			} else {
-				const err = new Error(event.data.error?.message ?? "Worker error");
-				if (event.data.error?.code) Reflect.set(err, "code", event.data.error.code);
-				entry.reject(err);
+		this.#worker.addEventListener(
+			"message",
+			(
+				event: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: { message: string; code?: string } }>
+			) => {
+				const entry = this.#pending.get(event.data.id);
+				if (entry === undefined) return;
+				this.#pending.delete(event.data.id);
+				if (event.data.ok) {
+					entry.resolve(event.data.result);
+				} else {
+					const err = new Error(event.data.error?.message ?? "Worker error");
+					if (event.data.error?.code) Reflect.set(err, "code", event.data.error.code);
+					entry.reject(err);
+				}
 			}
-		});
+		);
 		this.#worker.addEventListener("error", (event) => {
 			for (const entry of this.#pending.values()) {
 				entry.reject(new Error(event.message || "Worker script error"));

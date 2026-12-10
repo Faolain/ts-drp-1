@@ -47,7 +47,10 @@ async function populatedStore(issues: number): Promise<{ store: DurableIssuanceS
 	// Every other row stays unpublished, so a later in-place publish changes a column.
 	for (let epoch = 0; epoch < issues; epoch++) commits.push(await d109bIssue(store, scope, epoch, epoch % 2 === 0));
 	const contextBytes = encodeCanonical({ historicalSource: "row-fact-memo-fixture" });
-	const context = { digest: hashDomain("ts-drp/settlement-source-context/v1", contextBytes), exactCanonicalContextBytes: contextBytes };
+	const context = {
+		digest: hashDomain("ts-drp/settlement-source-context/v1", contextBytes),
+		exactCanonicalContextBytes: contextBytes,
+	};
 	await store.transactWriteSettlementPlan({
 		scope,
 		expectedRevision: null,
@@ -75,13 +78,17 @@ const census = (store: DurableIssuanceStore) =>
 	});
 
 /** The census image computed afresh from its rows (every row encoded; no remembered fact). */
-const freshImage = (rows: Awaited<ReturnType<typeof census>>["rows"]) => ({ ...issuanceRetirementImage(rows, scope.objectId) });
-const sameAsFresh = (value: Awaited<ReturnType<typeof census>>) => expect({ ...value.image }).toEqual(freshImage(value.rows));
+const freshImage = (rows: Awaited<ReturnType<typeof census>>["rows"]) => ({
+	...issuanceRetirementImage(rows, scope.objectId),
+});
+const sameAsFresh = (value: Awaited<ReturnType<typeof census>>) =>
+	expect({ ...value.image }).toEqual(freshImage(value.rows));
 
 it("a repeated census read of an unchanged store encodes no row", async () => {
 	const { store } = await populatedStore(24);
 	const first = await census(store);
-	const rows = first.rows.lineages.length + first.rows.issued.length + first.rows.outbox.length + first.rows.plans.length;
+	const rows =
+		first.rows.lineages.length + first.rows.issued.length + first.rows.outbox.length + first.rows.plans.length;
 	expect(rows).toBeGreaterThanOrEqual(50);
 	for (let read = 0; read < 3; read++) {
 		let encodes = 0;
@@ -122,11 +129,15 @@ it("a column another connection changes in place is read and measured again", as
 	database.function("issuance_retirement_connection", (_objectId) => 1);
 	database.function("issuance_retirement_record", (_o, _a, _s, _p, _d) => 1);
 	const changed = database
-		.prepare("UPDATE issuance_outbox SET publish_state='published' WHERE object_id=? AND author=? AND author_sequence=?")
+		.prepare(
+			"UPDATE issuance_outbox SET publish_state='published' WHERE object_id=? AND author=? AND author_sequence=?"
+		)
 		.run(scope.objectId, pending.author, pending.authorSequence);
 	expect(changed.changes).toBe(1);
 	const after = await census(store);
-	expect(after.rows.outbox.find((row) => row.authorSequence === pending.authorSequence)?.publishState).toBe("published");
+	expect(after.rows.outbox.find((row) => row.authorSequence === pending.authorSequence)?.publishState).toBe(
+		"published"
+	);
 	expect(after.image.imageDigest).not.toBe(before.image.imageDigest);
 	sameAsFresh(after);
 }, 60_000);

@@ -696,18 +696,24 @@ export function createOutcomeCommitAdmissionPolicy(
 	const registry = createOutcomeCommitRegistry({ maxEntries: record.maxEntries as number });
 	const inheritedOutcomes = (state: unknown): readonly VerifiedOutcomeCommit[] => {
 		const values = state !== null && typeof state === "object" ? Reflect.get(state, "outcomes") : undefined;
-		if (!Array.isArray(values) || values.length > (record.maxEntries as number)) throw new TypeError("outcome inherited state is invalid");
+		if (!Array.isArray(values) || values.length > (record.maxEntries as number))
+			throw new TypeError("outcome inherited state is invalid");
 		const ids = new Set<string>();
 		return values.map((operation) => {
 			const proof = operation !== null && typeof operation === "object" ? Reflect.get(operation, "proof") : undefined;
-			const intentBytes = proof !== null && typeof proof === "object" ? Reflect.get(proof, "exactCanonicalIntentBytes") : undefined;
+			const intentBytes =
+				proof !== null && typeof proof === "object" ? Reflect.get(proof, "exactCanonicalIntentBytes") : undefined;
 			const intent = openIntent(intentBytes)?.intent;
 			if (intent === undefined) throw new TypeError("outcome inherited intent is invalid");
 			const verified = verifyOutcomeCommitAdmissionOperation({
-				expectedAclDigest: intent.aclDigest, expectedAnchorDigest: intent.anchorDigest,
-				expectedEpoch: intent.epoch, expectedObjectId: intent.objectId, operation,
+				expectedAclDigest: intent.aclDigest,
+				expectedAnchorDigest: intent.anchorDigest,
+				expectedEpoch: intent.epoch,
+				expectedObjectId: intent.objectId,
+				operation,
 			});
-			if (!verified.ok || ids.has(verified.verified.clientOperationId)) throw new TypeError("outcome inherited proof or identity is invalid");
+			if (!verified.ok || ids.has(verified.verified.clientOperationId))
+				throw new TypeError("outcome inherited proof or identity is invalid");
 			ids.add(verified.verified.clientOperationId);
 			return verified.verified;
 		});
@@ -746,15 +752,28 @@ export function createOutcomeCommitAdmissionPolicy(
 					if (transfer === null || typeof transfer !== "object" || Reflect.get(transfer, "version") !== 2)
 						return Object.freeze({ kind: "rejected" as const });
 					const outcomes = inheritedOutcomes(Reflect.get(transfer, "applicationState"));
-					if (outcomes.length + registry.size > (record.maxEntries as number) ||
-						outcomes.some((outcome) => registry.classify(outcome) !== "fresh")) return Object.freeze({ kind: "conflict" as const });
+					if (
+						outcomes.length + registry.size > (record.maxEntries as number) ||
+						outcomes.some((outcome) => registry.classify(outcome) !== "fresh")
+					)
+						return Object.freeze({ kind: "conflict" as const });
 					let active = true;
-					return Object.freeze({ kind: "fresh" as const, commit(): "committed" {
-						if (!active) throw new TypeError("outcome inherited reservation was consumed");
-						for (const outcome of outcomes) if (registry.commit(outcome) !== "committed") throw new TypeError("outcome inherited registry changed");
-						active = false; return "committed";
-					}, release(): void { active = false; } });
-				} catch { return Object.freeze({ kind: "rejected" as const }); }
+					return Object.freeze({
+						kind: "fresh" as const,
+						commit(): "committed" {
+							if (!active) throw new TypeError("outcome inherited reservation was consumed");
+							for (const outcome of outcomes)
+								if (registry.commit(outcome) !== "committed") throw new TypeError("outcome inherited registry changed");
+							active = false;
+							return "committed";
+						},
+						release(): void {
+							active = false;
+						},
+					});
+				} catch {
+					return Object.freeze({ kind: "rejected" as const });
+				}
 			}
 			if (action === "applicationBatch") {
 				const batch = Reflect.get(operation, "batch");

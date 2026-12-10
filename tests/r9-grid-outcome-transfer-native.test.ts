@@ -365,16 +365,19 @@ async function gridFixture(
 			? owner
 			: Object.freeze({
 					...owner,
-					...(replayFault === undefined ? {} : { openIssuance: async (name: string) => {
-						const store = await owner.openIssuance(name);
-						replayFault.issuance.set(name, store);
-						return store;
-					} }),
+					...(replayFault === undefined
+						? {}
+						: {
+								openIssuance: async (name: string) => {
+									const store = await owner.openIssuance(name);
+									replayFault.issuance.set(name, store);
+									return store;
+								},
+							}),
 					openJournal: async (name: string) => {
 						const journal = await owner.openJournal(name);
 						replayFault?.journals.set(name, journal);
-						const observe =
-							(method: "readRetirementImage" | "readSignedAnchorEnvelope" | "readAnchorPreimage") => {
+						const observe = (method: "readRetirementImage" | "readSignedAnchorEnvelope" | "readAnchorPreimage") => {
 							const producer = required(Reflect.get(journal, method));
 							const authenticObservations = new WeakSet<object>();
 							const observed = async (input: unknown) => {
@@ -386,42 +389,81 @@ async function gridFixture(
 									// native capture, not a second semantic page. Alter only
 									// the actual acquisition read while the fault is enabled;
 									// keep the original seal/census page injector below.
-									if (method === "readRetirementImage" && original.ok && replayFault?.enabled &&
-										stack.includes("acquireCreatorOrdinaryIssuanceMaintenanceProof")) {
-										const frames: [string, [string, number, string, number?], Record<string, unknown>][] = original.value.canonicalRows.map((bytes: Uint8Array) => decodeCanonical(bytes) as
-											[string, [string, number, string, number?], Record<string, unknown>]);
+									if (
+										method === "readRetirementImage" &&
+										original.ok &&
+										replayFault?.enabled &&
+										stack.includes("acquireCreatorOrdinaryIssuanceMaintenanceProof")
+									) {
+										const frames: [string, [string, number, string, number?], Record<string, unknown>][] =
+											original.value.canonicalRows.map(
+												(bytes: Uint8Array) =>
+													decodeCanonical(bytes) as [string, [string, number, string, number?], Record<string, unknown>]
+											);
 										// These original two fault cases run in their genuine
 										// single current scope before seal/adopt. Do not choose
 										// a historical row by an action or an epoch heuristic.
 										const headers = frames.filter(([table]) => table === "scopes");
 										if (headers.length !== 1) throw Error("R10_NATIVE_CURRENT_FAULT_SCOPE_REQUIRED");
-										const scope = headers[0]![1], kind = replayFault.mutation === "signature" ? "received" : "local-issued";
-										const selected = frames.findIndex(([table, key, row]) => table !== "scopes" &&
-											key[0] === scope[0] && key[1] === scope[1] && key[2] === scope[2] &&
-											(row.sourceKind ?? row.source_kind) === kind);
+										const scope = headers[0]![1],
+											kind = replayFault.mutation === "signature" ? "received" : "local-issued";
+										const selected = frames.findIndex(
+											([table, key, row]) =>
+												table !== "scopes" &&
+												key[0] === scope[0] &&
+												key[1] === scope[1] &&
+												key[2] === scope[2] &&
+												(row.sourceKind ?? row.source_kind) === kind
+										);
 										if (selected < 0) throw Error("R10_NATIVE_CENSUS_FAULT_SOURCE_REQUIRED");
-										const [table, key, row] = frames[selected]!, sql = table === "accepted_entries";
+										const [table, key, row] = frames[selected]!,
+											sql = table === "accepted_entries";
 										let altered: Record<string, unknown>;
 										if (kind === "received") {
-											const detachedSignature = Uint8Array.from((row.detachedSignature ?? row.received_signature) as Uint8Array);
+											const detachedSignature = Uint8Array.from(
+												(row.detachedSignature ?? row.received_signature) as Uint8Array
+											);
 											detachedSignature[0] ^= 1;
-											altered = {...row, [sql ? "received_signature" : "detachedSignature"]: detachedSignature};
+											altered = { ...row, [sql ? "received_signature" : "detachedSignature"]: detachedSignature };
 										} else {
 											const issued = await required(replayFault.issuance.get(name)).readIssued(
-												{author: String(row.localAuthor ?? row.local_author), objectId: key[0]},
-												Number(row.localAuthorSequence ?? row.local_author_sequence));
+												{ author: String(row.localAuthor ?? row.local_author), objectId: key[0] },
+												Number(row.localAuthorSequence ?? row.local_author_sequence)
+											);
 											if (issued === null) throw Error("R10_NATIVE_CENSUS_GENUINE_ISSUED_REQUIRED");
-											const preimage = Uint8Array.from(issued.envelope.canonicalPreimageBytes), signature = Uint8Array.from(issued.envelope.signature);
-											if (sql) altered = {...row, source_kind: "received", local_author: null, local_author_sequence: null,
-												received_preimage: preimage, received_signature: signature};
+											const preimage = Uint8Array.from(issued.envelope.canonicalPreimageBytes),
+												signature = Uint8Array.from(issued.envelope.signature);
+											if (sql)
+												altered = {
+													...row,
+													source_kind: "received",
+													local_author: null,
+													local_author_sequence: null,
+													received_preimage: preimage,
+													received_signature: signature,
+												};
 											else {
-												const {localAuthor: _author, localAuthorSequence: _sequence, ...base} = row;
-												altered = {...base, sourceKind: "received", exactCanonicalPreimageBytes: preimage, detachedSignature: signature};
+												const { localAuthor: _author, localAuthorSequence: _sequence, ...base } = row;
+												altered = {
+													...base,
+													sourceKind: "received",
+													exactCanonicalPreimageBytes: preimage,
+													detachedSignature: signature,
+												};
 											}
 										}
 										const changed = journalRetirementCanonicalRow(table, key, altered);
-										result = {...original, value: {...original.value, canonicalRows: Object.freeze(original.value.canonicalRows.map(
-											(bytes: Uint8Array, index: number) => index === selected ? changed : bytes))}};
+										result = {
+											...original,
+											value: {
+												...original.value,
+												canonicalRows: Object.freeze(
+													original.value.canonicalRows.map((bytes: Uint8Array, index: number) =>
+														index === selected ? changed : bytes
+													)
+												),
+											},
+										};
 										replayFault.mutatedReads += 1;
 									}
 									if (method === "readRetirementImage" && result === original && result.ok)
@@ -456,7 +498,8 @@ async function gridFixture(
 										failure: result.ok ? undefined : result,
 										stack: new Error().stack,
 									};
-									if (endurance !== undefined) writeSync(1, `R10_NATIVE_JOURNAL_OBSERVATION ${JSON.stringify(observation)}\n`);
+									if (endurance !== undefined)
+										writeSync(1, `R10_NATIVE_JOURNAL_OBSERVATION ${JSON.stringify(observation)}\n`);
 									return result;
 								} catch (error) {
 									writeSync(
@@ -470,64 +513,92 @@ async function gridFixture(
 							// producer's same-held-image currency port. The producer
 							// still enrolls only its exact observation and checks native
 							// lifetime/currency itself; copied data grants nothing.
-							const probe = method === "readRetirementImage" && Object.isFrozen(producer)
-								? Object.getOwnPropertyDescriptor(producer, "captureCurrentProbe") : undefined;
+							const probe =
+								method === "readRetirementImage" && Object.isFrozen(producer)
+									? Object.getOwnPropertyDescriptor(producer, "captureCurrentProbe")
+									: undefined;
 							if (probe !== undefined && "value" in probe && typeof probe.value === "function") {
-								Object.defineProperty(observed, "captureCurrentProbe", {value: function (
-									this: LiveJournalRetirementImageReader,
-									observation: Parameters<NonNullable<LiveJournalRetirementImageReader["captureCurrentProbe"]>>[0]
-								) {
-									if (this !== observed || Reflect.get(journal, method) !== producer || !authenticObservations.has(observation)) return undefined;
-									return Reflect.apply(probe.value, producer, [observation]);
-								}});
+								Object.defineProperty(observed, "captureCurrentProbe", {
+									value: function (
+										this: LiveJournalRetirementImageReader,
+										observation: Parameters<NonNullable<LiveJournalRetirementImageReader["captureCurrentProbe"]>>[0]
+									) {
+										if (
+											this !== observed ||
+											Reflect.get(journal, method) !== producer ||
+											!authenticObservations.has(observation)
+										)
+											return undefined;
+										return Reflect.apply(probe.value, producer, [observation]);
+									},
+								});
 								return Object.freeze(observed);
 							}
 							return observed;
-							};
+						};
 						return Object.freeze({
 							...journal,
-							...(endurance === undefined && replayFault === undefined ? {} : {
-								readRetirementImage: observe("readRetirementImage"),
-							}),
-							...(endurance === undefined ? {} : {
-								readSignedAnchorEnvelope: observe("readSignedAnchorEnvelope"),
-								readAnchorPreimage: observe("readAnchorPreimage"),
-							}),
-							...(replayFault === undefined ? {} : { readPage: async (input: Parameters<typeof journal.readPage>[0]) => {
-								const stack = new Error().stack ?? "";
-								const page = await journal.readPage(input);
-								if (!page.ok || page.rows.length === 0) return page;
-								if (!replayFault.enabled) {
-									if (stack.includes("sealCreatorDurableReplay") && page.nextSequence === null) replayFault.sealedReads += 1;
-									return page;
-								}
-								// Keep the original post-capture census verification seam,
-								// and the current ordinary owner's fresh native replay read.
-								// Do not force the obsolete full-census admission path just
-								// to inject the same signature/provenance fault.
-								const censusVerification = stack.includes("readCreatorRecoveryDependencyCensus") && stack.includes("verify");
-								const ordinaryVerification = stack.includes("readCreatorReplayRows") && !stack.includes("sealCreatorDurableReplay");
-								if (!censusVerification && !ordinaryVerification) return page;
-								const selected = page.rows.findIndex(row => row.sourceKind ===
-									(replayFault.mutation === "signature" ? "received" : "local-issued"));
-								if (selected < 0) throw new Error("R10_NATIVE_CENSUS_FAULT_SOURCE_REQUIRED");
-								const row = page.rows[selected]!;
-								let altered: typeof row;
-								if (row.sourceKind === "received") {
-									const detachedSignature = Uint8Array.from(row.detachedSignature);
-									detachedSignature[0] ^= 1;
-									altered = { ...row, detachedSignature };
-								} else {
-									const issued = await required(replayFault.issuance.get(name)).readIssued(
-										{ author: row.author, objectId: row.scope.objectId }, row.authorSequence);
-									if (issued === null) throw new Error("R10_NATIVE_CENSUS_GENUINE_ISSUED_REQUIRED");
-									altered = { scope: row.scope, journalSequence: row.journalSequence, vertexDigest: row.vertexDigest,
-										sourceKind: "received", exactCanonicalPreimageBytes: Uint8Array.from(issued.envelope.canonicalPreimageBytes),
-										detachedSignature: Uint8Array.from(issued.envelope.signature) };
-								}
-								replayFault.mutatedReads += 1;
-								return { ...page, rows: page.rows.map((value, index) => index === selected ? altered : value) };
-							} }),
+							...(endurance === undefined && replayFault === undefined
+								? {}
+								: {
+										readRetirementImage: observe("readRetirementImage"),
+									}),
+							...(endurance === undefined
+								? {}
+								: {
+										readSignedAnchorEnvelope: observe("readSignedAnchorEnvelope"),
+										readAnchorPreimage: observe("readAnchorPreimage"),
+									}),
+							...(replayFault === undefined
+								? {}
+								: {
+										readPage: async (input: Parameters<typeof journal.readPage>[0]) => {
+											const stack = new Error().stack ?? "";
+											const page = await journal.readPage(input);
+											if (!page.ok || page.rows.length === 0) return page;
+											if (!replayFault.enabled) {
+												if (stack.includes("sealCreatorDurableReplay") && page.nextSequence === null)
+													replayFault.sealedReads += 1;
+												return page;
+											}
+											// Keep the original post-capture census verification seam,
+											// and the current ordinary owner's fresh native replay read.
+											// Do not force the obsolete full-census admission path just
+											// to inject the same signature/provenance fault.
+											const censusVerification =
+												stack.includes("readCreatorRecoveryDependencyCensus") && stack.includes("verify");
+											const ordinaryVerification =
+												stack.includes("readCreatorReplayRows") && !stack.includes("sealCreatorDurableReplay");
+											if (!censusVerification && !ordinaryVerification) return page;
+											const selected = page.rows.findIndex(
+												(row) => row.sourceKind === (replayFault.mutation === "signature" ? "received" : "local-issued")
+											);
+											if (selected < 0) throw new Error("R10_NATIVE_CENSUS_FAULT_SOURCE_REQUIRED");
+											const row = page.rows[selected]!;
+											let altered: typeof row;
+											if (row.sourceKind === "received") {
+												const detachedSignature = Uint8Array.from(row.detachedSignature);
+												detachedSignature[0] ^= 1;
+												altered = { ...row, detachedSignature };
+											} else {
+												const issued = await required(replayFault.issuance.get(name)).readIssued(
+													{ author: row.author, objectId: row.scope.objectId },
+													row.authorSequence
+												);
+												if (issued === null) throw new Error("R10_NATIVE_CENSUS_GENUINE_ISSUED_REQUIRED");
+												altered = {
+													scope: row.scope,
+													journalSequence: row.journalSequence,
+													vertexDigest: row.vertexDigest,
+													sourceKind: "received",
+													exactCanonicalPreimageBytes: Uint8Array.from(issued.envelope.canonicalPreimageBytes),
+													detachedSignature: Uint8Array.from(issued.envelope.signature),
+												};
+											}
+											replayFault.mutatedReads += 1;
+											return { ...page, rows: page.rows.map((value, index) => (index === selected ? altered : value)) };
+										},
+									}),
 						}) as typeof journal;
 					},
 				});
@@ -573,7 +644,10 @@ async function gridFixture(
 	const approvals: Readonly<Record<string, unknown>>[] = [];
 	const publicationRefusals = new Set<number>();
 	const creatorRooms = new Set<V3RoomSession>();
-	const lastCreatorStatements = new Map<string, NonNullable<ReturnType<NonNullable<V3RoomSession["currencyStatement"]>>>>();
+	const lastCreatorStatements = new Map<
+		string,
+		NonNullable<ReturnType<NonNullable<V3RoomSession["currencyStatement"]>>>
+	>();
 	const open = async (
 		kind: "create" | "reopen",
 		name = "source",
@@ -763,9 +837,15 @@ async function gridFixture(
 			senderIndex = 0
 		) => {
 			if (accepted.has(finalDigest)) return;
-			const reservedFence = endurance !== undefined && Reflect.get(
-				Reflect.get(decodeCanonical(required(rows.at(-1)).commit.envelope.canonicalPreimageBytes) as object,
-					"operation") as object, "action") === "$drp.author-fence.v1";
+			const reservedFence =
+				endurance !== undefined &&
+				Reflect.get(
+					Reflect.get(
+						decodeCanonical(required(rows.at(-1)).commit.envelope.canonicalPreimageBytes) as object,
+						"operation"
+					) as object,
+					"action"
+				) === "$drp.author-fence.v1";
 			const scheduling = reservedFence ? options.fenceReadbackScheduling : undefined;
 			const observationNow = scheduling?.now ?? (() => performance.now());
 			const started = performance.now();
@@ -816,9 +896,19 @@ async function gridFixture(
 								let afterSequence: number | null = null;
 								do {
 									const page = await journal.readPage({ scope, snapshot: ready.snapshot, afterSequence, limit: 128 });
-									lastReadback = { elapsedMs: performance.now() - started, scope, readiness: ready,
-										page: page.ok ? { ok: true, rows: page.rows.length, nextSequence: page.nextSequence,
-											found: page.rows.some(row => row.vertexDigest === finalDigest) } : page };
+									lastReadback = {
+										elapsedMs: performance.now() - started,
+										scope,
+										readiness: ready,
+										page: page.ok
+											? {
+													ok: true,
+													rows: page.rows.length,
+													nextSequence: page.nextSequence,
+													found: page.rows.some((row) => row.vertexDigest === finalDigest),
+												}
+											: page,
+									};
 									if (!page.ok) break;
 									if (page.rows.some((row) => row.vertexDigest === finalDigest)) {
 										accepted.add(finalDigest);
@@ -847,9 +937,17 @@ async function gridFixture(
 				// without publication retries, writer recovery, or early release.
 				await room.queryRetainedHashes({ limit: 1 });
 			} catch (error) {
-				writeSync(1, `R10_NATIVE_DELIVERY_OBSERVATION ${JSON.stringify({ senderIndex, finalDigest,
-					elapsedMs: performance.now() - started, readbackPolls, lastReadback,
-					failure: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : error })}\n`);
+				writeSync(
+					1,
+					`R10_NATIVE_DELIVERY_OBSERVATION ${JSON.stringify({
+						senderIndex,
+						finalDigest,
+						elapsedMs: performance.now() - started,
+						readbackPolls,
+						lastReadback,
+						failure: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : error,
+					})}\n`
+				);
 				throw error;
 			} finally {
 				if (timer !== undefined) clearTimeout(timer);
@@ -928,15 +1026,23 @@ async function gridFixture(
 
 for (const mutation of ["signature", "provenance"] as const) {
 	it(`native Grid final-census ${mutation} tamper refuses before effects and exact work continues`, async () => {
-		const fault: NativeCensusReplayFault = { mutation, enabled: false, sealedReads: 0, mutatedReads: 0,
-			issuance: new Map(), journals: new Map() };
+		const fault: NativeCensusReplayFault = {
+			mutation,
+			enabled: false,
+			sealedReads: 0,
+			mutatedReads: 0,
+			issuance: new Map(),
+			journals: new Map(),
+		};
 		const fixture = await gridFixture(undefined, false, true, false, false, false, undefined, fault);
 		const source = await fixture.open("create", "census-source");
 		const recipient = await fixture.open("create", "census-recipient", fixture.invite, fixture.objectId, { index: 1 });
 		await source.room.issue({ action: "placeBlock", id: "census-local", kind: "stone", x: 1, y: 1 });
 		await recipient.room.issue({ action: "placeBlock", id: "census-remote", kind: "stone", x: 2, y: 1 });
 		const remoteRows = await required(fault.issuance.get("census-recipient")).readOutboxPage({
-			scope: { author: required(fixture.identities[1]).author, objectId: fixture.objectId }, limit: 128 });
+			scope: { author: required(fixture.identities[1]).author, objectId: fixture.objectId },
+			limit: 128,
+		});
 		await source.receiveSignedRows(remoteRows, hex(required(remoteRows.at(-1)).commit.envelope.digest), 1);
 		const journal = required(fault.journals.get("census-source"));
 		const issuance = required(fault.issuance.get("census-source"));
@@ -954,14 +1060,19 @@ for (const mutation of ["signature", "provenance"] as const) {
 		expect(fault.mutatedReads, "final census verification read was actually altered").toBeGreaterThan(0);
 		expect(fixture.signing.calls, "refusal precedes operation signing").toBe(beforeSignatures);
 		expect(await source.room.inspectDurableHead()).toEqual(beforeHead);
-		expect(encodeCanonical(await required(journal.readRetirementImage)({ objectId: fixture.objectId }))).toEqual(beforeJournal);
+		expect(encodeCanonical(await required(journal.readRetirementImage)({ objectId: fixture.objectId }))).toEqual(
+			beforeJournal
+		);
 		expect(await issuance.readLineage(scope)).toEqual(beforeLineage);
 		expect(encodeCanonical(await issuance.readOutboxPage({ scope, limit: 128 }))).toEqual(beforeOutbox);
 		expect(encodeCanonical(source.room.projection())).toEqual(beforeProjection);
 		fault.enabled = false;
 		await source.room.issue(operation);
-		expect(source.room.projection()).toMatchObject({ blocks: expect.arrayContaining([expect.objectContaining({ id: operation.id,
-			kind: operation.kind, x: operation.x, y: operation.y })]) });
+		expect(source.room.projection()).toMatchObject({
+			blocks: expect.arrayContaining([
+				expect.objectContaining({ id: operation.id, kind: operation.kind, x: operation.x, y: operation.y }),
+			]),
+		});
 		expect(await source.room.sealEpoch()).toMatchObject({ ok: true });
 		await source.room.adoptCreatorSuccessor();
 		expect(source.room.authority()).toMatchObject({ epoch: 1 });
@@ -976,10 +1087,14 @@ it("native Grid delivery completion joins received custody before durable-head i
 	const issuance = await fixture.host.openIssuance("head-recipient");
 	let rows;
 	try {
-		rows = await issuance.readOutboxPage({ scope: { objectId: fixture.objectId,
-			author: required(fixture.identities[1]).author }, limit: 128 });
-	} finally { await issuance.close(); }
-	const published = rows.filter(row => row.publishState === "published");
+		rows = await issuance.readOutboxPage({
+			scope: { objectId: fixture.objectId, author: required(fixture.identities[1]).author },
+			limit: 128,
+		});
+	} finally {
+		await issuance.close();
+	}
+	const published = rows.filter((row) => row.publishState === "published");
 	expect(published.length).toBeGreaterThan(0);
 	await source.receiveSignedRows(published, hex(required(published.at(-1)).commit.envelope.digest), 1);
 	const inspected = await source.room.inspectDurableHead();
@@ -998,7 +1113,11 @@ it("native Grid reserved-fence readback checks committed bytes after an expired 
 	const exactNativeFence = async () => {
 		const commit = required(exactFence);
 		const vertex = decodeCanonical(commit.envelope.canonicalPreimageBytes) as Record<string, unknown>;
-		const scope = { objectId: String(vertex.objectId), epoch: Number(vertex.epoch), anchorDigest: String(vertex.anchor) };
+		const scope = {
+			objectId: String(vertex.objectId),
+			epoch: Number(vertex.epoch),
+			anchorDigest: String(vertex.anchor),
+		};
 		const journal = await fixture.host.openJournal("wake-source");
 		try {
 			const ready = await journal.readiness({ scope });
@@ -1006,22 +1125,27 @@ it("native Grid reserved-fence readback checks committed bytes after an expired 
 			if (!ready.ok || !ready.ready) return undefined;
 			const page = await journal.readPage({ scope, snapshot: ready.snapshot, afterSequence: null, limit: 128 });
 			expect(page.ok, "R10_FENCE_WAKE_NATIVE_PAGE").toBe(true);
-			return page.ok ? page.rows.find(row => row.vertexDigest === hex(commit.envelope.digest)) : undefined;
-		} finally { await journal.close(); }
+			return page.ok ? page.rows.find((row) => row.vertexDigest === hex(commit.envelope.digest)) : undefined;
+		} finally {
+			await journal.close();
+		}
 	};
 	const source = await fixture.open("create", "wake-source", fixture.invite, fixture.objectId, {
 		fenceReadbackScheduling: {
 			now: () => observationTime,
-			deferIngress: originalDelivery => { expect(deliver).toBeUndefined(); deliver = originalDelivery; },
+			deferIngress: (originalDelivery) => {
+				expect(deliver).toBeUndefined();
+				deliver = originalDelivery;
+			},
 			wakeAfterMiss: async () => {
 				wakes += 1;
 				expect(wakes, "R10_FENCE_WAKE_FIRST_ACTUAL_NATIVE_MISS").toBe(1);
 				expect(await exactNativeFence()).toBeUndefined();
 				required(deliver)();
 				const deadline = performance.now() + 15_000;
-				while (await exactNativeFence() === undefined) {
+				while ((await exactNativeFence()) === undefined) {
 					if (performance.now() >= deadline) throw new TypeError("R10_FENCE_WAKE_GENUINE_APPEND_TIMEOUT");
-					await new Promise<void>(resolve => setTimeout(resolve, 20));
+					await new Promise<void>((resolve) => setTimeout(resolve, 20));
 				}
 				// Simulate only a delayed observation wake, not authentication, rows,
 				// acknowledgement, native accounting or the original 30-second timer.
@@ -1036,25 +1160,43 @@ it("native Grid reserved-fence readback checks committed bytes after an expired 
 	const issuance = await fixture.host.openIssuance("wake-recipient");
 	let outbox;
 	try {
-		outbox = await issuance.readOutboxPage({ scope: { objectId: fixture.objectId,
-			author: required(fixture.identities[1]).author }, limit: 128 });
-	} finally { await issuance.close(); }
-	const fence = required(outbox.find(row => Reflect.get(
-		Reflect.get(decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as object, "operation") as object,
-		"action") === "$drp.author-fence.v1"));
+		outbox = await issuance.readOutboxPage({
+			scope: { objectId: fixture.objectId, author: required(fixture.identities[1]).author },
+			limit: 128,
+		});
+	} finally {
+		await issuance.close();
+	}
+	const fence = required(
+		outbox.find(
+			(row) =>
+				Reflect.get(
+					Reflect.get(decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as object, "operation") as object,
+					"action"
+				) === "$drp.author-fence.v1"
+		)
+	);
 	expect(fence.publishState).toBe("published");
 	exactFence = fence.commit;
 	// Establish the genuine signed source prefix before observing its fence.
-	const prefix = outbox.filter(row => row.commit.authorSequence < fence.commit.authorSequence);
+	const prefix = outbox.filter((row) => row.commit.authorSequence < fence.commit.authorSequence);
 	if (prefix.length > 0) {
-		expect(prefix.every(row => row.publishState === "published")).toBe(true);
+		expect(prefix.every((row) => row.publishState === "published")).toBe(true);
 		await source.receiveSignedRows(prefix, hex(required(prefix.at(-1)).commit.envelope.digest), 1);
 	}
-	expect(ed25519.verify(fence.commit.envelope.signature, fence.commit.envelope.digest,
-		ed25519.getPublicKey(required(fixture.identities[1]).seed))).toBe(true);
+	expect(
+		ed25519.verify(
+			fence.commit.envelope.signature,
+			fence.commit.envelope.digest,
+			ed25519.getPublicKey(required(fixture.identities[1]).seed)
+		)
+	).toBe(true);
 	let deliveryFailure: unknown;
-	try { await source.receiveSignedRows([fence], hex(fence.commit.envelope.digest), 1); }
-	catch (error) { deliveryFailure = error; }
+	try {
+		await source.receiveSignedRows([fence], hex(fence.commit.envelope.digest), 1);
+	} catch (error) {
+		deliveryFailure = error;
+	}
 	const native = required(await exactNativeFence());
 	expect(native.sourceKind).toBe("received");
 	if (native.sourceKind !== "received") throw new TypeError("R10_FENCE_WAKE_RECEIVED_BYTES_REQUIRED");
@@ -1089,17 +1231,30 @@ it.runIf(process.env.TS_DRP_R10_NATIVE_CAPACITY_128 === "1")(
 			const issuance = await fixture.host.openIssuance(`capacity-peer-${index}`);
 			try {
 				return await issuance.readOutboxPage({
-					scope: { objectId: fixture.objectId, author: required(fixture.identities[index]).author }, limit: 128,
+					scope: { objectId: fixture.objectId, author: required(fixture.identities[index]).author },
+					limit: 128,
 				});
-			} finally { await issuance.close(); }
+			} finally {
+				await issuance.close();
+			}
 		};
 		const flush = async (index: number, epoch: number) => {
-			const published = (await rows(index)).filter(row => row.publishState === "published" &&
-				Reflect.get(decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as object, "epoch") === epoch);
+			const published = (await rows(index)).filter(
+				(row) =>
+					row.publishState === "published" &&
+					Reflect.get(decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as object, "epoch") === epoch
+			);
 			for (const row of published) {
-				expect(hex(hashDomain("ts-drp/vertex/v3", row.commit.envelope.canonicalPreimageBytes))).toBe(hex(row.commit.envelope.digest));
-				expect(ed25519.verify(row.commit.envelope.signature, row.commit.envelope.digest,
-					ed25519.getPublicKey(required(fixture.identities[index]).seed))).toBe(true);
+				expect(hex(hashDomain("ts-drp/vertex/v3", row.commit.envelope.canonicalPreimageBytes))).toBe(
+					hex(row.commit.envelope.digest)
+				);
+				expect(
+					ed25519.verify(
+						row.commit.envelope.signature,
+						row.commit.envelope.digest,
+						ed25519.getPublicKey(required(fixture.identities[index]).seed)
+					)
+				).toBe(true);
 			}
 			if (published.length !== 0)
 				await source.receiveSignedRows(published, hex(required(published.at(-1)).commit.envelope.digest), index);
@@ -1115,21 +1270,33 @@ it.runIf(process.env.TS_DRP_R10_NATIVE_CAPACITY_128 === "1")(
 				const result = await required(journal.readRetirementImage)({ objectId: fixture.objectId });
 				if (!result.ok) throw new TypeError(`R10_CAPACITY_NATIVE_IMAGE_${result.kind}`);
 				return result.value;
-			} finally { await journal.close(); }
+			} finally {
+				await journal.close();
+			}
 		};
 		let delivery: Awaited<ReturnType<typeof recipientSource>> | undefined;
 		const proxy: SnapshotChunkProtocolPort = {
-			localPeerId: "r9-grid-peer-127", connectedPeers: () => ["r9-grid-peer-0"],
-			open: peer => required(delivery).port.open(peer), serve: () => () => undefined,
+			localPeerId: "r9-grid-peer-127",
+			connectedPeers: () => ["r9-grid-peer-0"],
+			open: (peer) => required(delivery).port.open(peer),
+			serve: () => () => undefined,
 			close: () => delivery?.port.close(),
 		};
 		let recipient: Awaited<ReturnType<typeof fixture.open>> | undefined;
-		expect(Reflect.get(fixture.invite.exactCanonicalLatchedAclBytes === undefined ? {} :
-			decodeCanonical(fixture.invite.exactCanonicalLatchedAclBytes) as object, "members")).toHaveLength(128);
+		expect(
+			Reflect.get(
+				fixture.invite.exactCanonicalLatchedAclBytes === undefined
+					? {}
+					: (decodeCanonical(fixture.invite.exactCanonicalLatchedAclBytes) as object),
+				"members"
+			)
+		).toHaveLength(128);
 		await add(source, "capacity-w0", 0);
 		for (let index = 1; index < 128; index++) {
-			const opened = await fixture.open("create", `capacity-peer-${index}`, fixture.invite, fixture.objectId,
-				{ index, ...(index === 127 ? { protocol: proxy } : {}) });
+			const opened = await fixture.open("create", `capacity-peer-${index}`, fixture.invite, fixture.objectId, {
+				index,
+				...(index === 127 ? { protocol: proxy } : {}),
+			});
 			await add(opened, `capacity-w${index}`, index);
 			await flush(index, 0);
 			if (index === 127) recipient = opened;
@@ -1138,7 +1305,7 @@ it.runIf(process.env.TS_DRP_R10_NATIVE_CAPACITY_128 === "1")(
 		}
 		checkWorld(source);
 		const before = await image();
-		const originalEpochZeroRows = before.canonicalRows.filter(bytes => {
+		const originalEpochZeroRows = before.canonicalRows.filter((bytes) => {
 			const [table, , row] = decodeCanonical(bytes) as [string, unknown, Record<string, unknown>];
 			return table !== "scopes" && row.epoch === 0;
 		}).length;
@@ -1158,15 +1325,17 @@ it.runIf(process.env.TS_DRP_R10_NATIVE_CAPACITY_128 === "1")(
 			writeSync(1, `R10_CAPACITY_NATIVE_ROLLOVER ${epoch + 1}\n`);
 		}
 		const after = await image();
-		const remainingEpochZeroRows = after.canonicalRows.filter(bytes => {
+		const remainingEpochZeroRows = after.canonicalRows.filter((bytes) => {
 			const [table, , row] = decodeCanonical(bytes) as [string, unknown, Record<string, unknown>];
 			return table !== "scopes" && row.epoch === 0;
 		}).length;
 		expect(remainingEpochZeroRows, "old accepted bytes physically retired, not only omitted from a quote").toBe(0);
 		const expectedState = state(source);
 		await fixture.stop(required(recipient));
-		recipient = await fixture.open("reopen", "capacity-peer-127", fixture.invite, fixture.objectId,
-			{ index: 127, protocol: proxy });
+		recipient = await fixture.open("reopen", "capacity-peer-127", fixture.invite, fixture.objectId, {
+			index: 127,
+			protocol: proxy,
+		});
 		expect(recipient.room.authority()).toMatchObject({ epoch: 5 });
 		expect(state(recipient)).toEqual(expectedState);
 		await add(recipient, "capacity-recipient-reopened", 133);
@@ -1178,10 +1347,22 @@ it.runIf(process.env.TS_DRP_R10_NATIVE_CAPACITY_128 === "1")(
 		checkWorld(reopened);
 		await add(reopened, "capacity-creator-reopened", 134);
 		checkWorld(reopened);
-		writeSync(1, `R10_CAPACITY_NATIVE_RESULT ${JSON.stringify({ writers: 128, maxConcurrentClients: 2,
-			operations: expected.size, healthyTransitions: 5, originalEpochZeroRows, remainingEpochZeroRows,
-			beforeJournalEncodedCharge: before.image.byteCharge, afterJournalEncodedCharge: after.image.byteCharge,
-			signedEpochParameters: parameters, localSimulatorOnly: true, frozenMemoryAcceptance: false })}\n`);
+		writeSync(
+			1,
+			`R10_CAPACITY_NATIVE_RESULT ${JSON.stringify({
+				writers: 128,
+				maxConcurrentClients: 2,
+				operations: expected.size,
+				healthyTransitions: 5,
+				originalEpochZeroRows,
+				remainingEpochZeroRows,
+				beforeJournalEncodedCharge: before.image.byteCharge,
+				afterJournalEncodedCharge: after.image.byteCharge,
+				signedEpochParameters: parameters,
+				localSimulatorOnly: true,
+				frozenMemoryAcceptance: false,
+			})}\n`
+		);
 	},
 	10_800_000
 );
@@ -1620,7 +1801,8 @@ async function runNativeGridComposition(transitions: number, exactComposition = 
 			!exactComposition ||
 			finalSealDiagnosticAttempted ||
 			required(peers[0]).room.authority()?.epoch !== transitions
-		) return;
+		)
+			return;
 		finalSealDiagnosticAttempted = true;
 		fixture.setNativeStage(`epoch-${transitions}-diagnostic-genuine-seal`);
 		writeSync(1, "R10_NONACCEPTANCE_GENUINE_SEAL_START\n");
@@ -1636,11 +1818,14 @@ async function runNativeGridComposition(transitions: number, exactComposition = 
 				writeSync(1, `R10_NONACCEPTANCE_NEXT_GENUINE_SEAL_RESULT ${JSON.stringify(next)}\n`);
 			}
 		} catch (cause) {
-			writeSync(1, `R10_NONACCEPTANCE_GENUINE_SEAL_FAILURE ${JSON.stringify({
-				name: cause instanceof Error ? cause.name : typeof cause,
-				message: cause instanceof Error ? cause.message : String(cause),
-				stack: cause instanceof Error ? cause.stack : undefined,
-			})}\n`);
+			writeSync(
+				1,
+				`R10_NONACCEPTANCE_GENUINE_SEAL_FAILURE ${JSON.stringify({
+					name: cause instanceof Error ? cause.name : typeof cause,
+					message: cause instanceof Error ? cause.message : String(cause),
+					stack: cause instanceof Error ? cause.stack : undefined,
+				})}\n`
+			);
 		}
 	};
 	const add = async (index: number, id: string, ordinal: number) => {
@@ -2961,8 +3146,8 @@ it("R10 header custody joins genuine same-room close install and persisted conti
 	const expected = encodeCanonical(opened.room.projection());
 	await fixture.stop(opened);
 	const reopened = await fixture.open("reopen");
-		expect(reopened.room.authority()).toMatchObject({ epoch: 3 });
-		expect(encodeCanonical(reopened.room.projection())).toEqual(expected);
+	expect(reopened.room.authority()).toMatchObject({ epoch: 3 });
+	expect(encodeCanonical(reopened.room.projection())).toEqual(expected);
 	await reopened.room.issue(fixture.outcome(reopened.room, "header-custody-reopened"));
 }, 120_000);
 

@@ -30,11 +30,11 @@ import {
 	rebaseDisplacedRichTextOp,
 	resolveAnchorToVisibleOffset,
 	resolveRichTextMarks,
-	richTextBlueprint,
-	richTextSyncBlueprint,
 	type RichTextAcceptedOperation,
+	richTextBlueprint,
 	type RichTextCompactTupleOperation,
 	type RichTextEditOperation,
+	richTextSyncBlueprint,
 } from "../src/richtext/index.js";
 
 const AUTHOR_A = "a".repeat(64);
@@ -59,13 +59,13 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		let state = createRichTextState();
 		const word = "collaborative";
 		for (let i = 0; i < word.length; i += 1) {
-			const op = buildInsertOp(state, AUTHOR_A, i, i, word[i]!);
+			const op = buildInsertOp(state, AUTHOR_A, i, i, word[i]);
 			state = applyRichTextOperation(state, op);
 		}
 		expect(getRichTextVisibleText(state)).toBe("collaborative");
 		// All 13 sequential keystrokes coalesced into 1 run!
 		expect(state.runs).toHaveLength(1);
-		expect(state.runs[0]!.len).toBe(word.length);
+		expect(state.runs[0].len).toBe(word.length);
 
 		// Concurrent insert in the middle splits the run cleanly.
 		const midOp = buildInsertOp(state, AUTHOR_B, 0, 6, "-");
@@ -92,10 +92,7 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 			buildAddMarkOp(state, AUTHOR_A, 5, 6, 11, "link", { href: "https://drp.tech" })
 		);
 		// Comment ("world", [6,11)) -> expand: none
-		state = applyRichTextOperation(
-			state,
-			buildAddMarkOp(state, AUTHOR_A, 6, 6, 11, "comment", { commentId: "c-42" })
-		);
+		state = applyRichTextOperation(state, buildAddMarkOp(state, AUTHOR_A, 6, 6, 11, "comment", { commentId: "c-42" }));
 
 		// Type "!" right after "hello" (index 5): bold/italic/underline/strike EXPAND to [0, 6)!
 		state = applyRichTextOperation(state, buildInsertOp(state, AUTHOR_A, 10, 5, "!"));
@@ -217,41 +214,41 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		const ops: Array<{ author: string; op: RichTextEditOperation }> = [
 			{ author: AUTHOR_A, op: buildInsertOp(sVerbose, AUTHOR_A, 0, 11, "!") },
 		];
-		sVerbose = applyRichTextOperation(sVerbose, ops[0]!.op);
+		sVerbose = applyRichTextOperation(sVerbose, ops[0].op);
 		ops.push({ author: AUTHOR_B, op: buildInsertOp(sVerbose, AUTHOR_B, 0, 5, " brave") });
-		sVerbose = applyRichTextOperation(sVerbose, ops[1]!.op);
+		sVerbose = applyRichTextOperation(sVerbose, ops[1].op);
 		ops.push({ author: AUTHOR_A, op: buildInsertOp(sVerbose, AUTHOR_A, 1, 18, "?") });
-		sVerbose = applyRichTextOperation(sVerbose, ops[2]!.op);
+		sVerbose = applyRichTextOperation(sVerbose, ops[2].op);
 		ops.push({ author: AUTHOR_A, op: buildDeleteOp(sVerbose, AUTHOR_A, 2, 0, 1) });
-		sVerbose = applyRichTextOperation(sVerbose, ops[3]!.op);
+		sVerbose = applyRichTextOperation(sVerbose, ops[3].op);
 		ops.push({ author: AUTHOR_A, op: buildAddMarkOp(sVerbose, AUTHOR_A, 3, 0, 5, "bold") });
-		sVerbose = applyRichTextOperation(sVerbose, ops[4]!.op);
+		sVerbose = applyRichTextOperation(sVerbose, ops[4].op);
 		ops.push({
 			author: AUTHOR_B,
 			op: buildAddMarkOp(sVerbose, AUTHOR_B, 1, 5, 11, "link", { href: "https://drp.tech" }, "both"),
 		});
-		sVerbose = applyRichTextOperation(sVerbose, ops[5]!.op);
+		sVerbose = applyRichTextOperation(sVerbose, ops[5].op);
 		ops.push({
 			author: AUTHOR_A,
 			op: buildAddMarkOp(sVerbose, AUTHOR_A, 4, 5, 11, "comment", { commentId: "c-99" }),
 		});
-		sVerbose = applyRichTextOperation(sVerbose, ops[6]!.op);
+		sVerbose = applyRichTextOperation(sVerbose, ops[6].op);
 		ops.push({ author: AUTHOR_A, op: buildRemoveMarkOp(sVerbose, AUTHOR_A, 5, 0, 17, "bold") });
-		sVerbose = applyRichTextOperation(sVerbose, ops[7]!.op);
+		sVerbose = applyRichTextOperation(sVerbose, ops[7].op);
 		ops.push({ author: AUTHOR_B, op: buildReplaceRangeOp(sVerbose, AUTHOR_B, 2, 1, 4, "i") });
-		sVerbose = applyRichTextOperation(sVerbose, ops[8]!.op);
+		sVerbose = applyRichTextOperation(sVerbose, ops[8].op);
 
 		// Verify lossless round-trip AND single-keystroke wire byte reduction (>= 4x smaller than verbose v1).
-		const keystrokeVerboseBytes = encodeCanonical(ops[2]!.op).byteLength;
-		const keystrokeTupleBytes = encodeCanonical(encodeCompactRichTextOp(ops[2]!.op, AUTHOR_A)).byteLength;
-		const keystrokeActionBytes = encodeCanonical(encodeCompactRichTextActionOp(ops[2]!.op, AUTHOR_A)).byteLength;
+		const keystrokeVerboseBytes = encodeCanonical(ops[2].op).byteLength;
+		const keystrokeTupleBytes = encodeCanonical(encodeCompactRichTextOp(ops[2].op, AUTHOR_A)).byteLength;
+		const keystrokeActionBytes = encodeCanonical(encodeCompactRichTextActionOp(ops[2].op, AUTHOR_A)).byteLength;
 		expect(keystrokeTupleBytes).toBeLessThanOrEqual(45);
 		expect(keystrokeActionBytes).toBeLessThanOrEqual(65);
 		expect(keystrokeVerboseBytes / keystrokeTupleBytes).toBeGreaterThanOrEqual(4);
 
 		// Direct compact builders match encodeCompactRichTextOp(build*Op(...)).
 		expect(buildCompactInsertOp(desc.initialState, AUTHOR_A, 0, 11, "!")).toEqual(
-			encodeCompactRichTextOp(ops[0]!.op, AUTHOR_A)
+			encodeCompactRichTextOp(ops[0].op, AUTHOR_A)
 		);
 		expect(buildCompactDeleteOp(sVerbose, AUTHOR_A, 10, 0, 2)).toEqual(
 			encodeCompactRichTextOp(buildDeleteOp(sVerbose, AUTHOR_A, 10, 0, 2), AUTHOR_A)
@@ -268,7 +265,7 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 
 		let sProjectedVerbose = desc.initialState;
 		for (let i = 0; i < ops.length; i += 1) {
-			const { author, op } = ops[i]!;
+			const { author, op } = ops[i];
 			const compactTuple = encodeCompactRichTextOp(op, author);
 			const compactAction = encodeCompactRichTextActionOp(op, author);
 			expect(decodeCompactRichTextOp(compactTuple, author)).toEqual(op);
@@ -305,7 +302,9 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 
 		// Already-rebased displaced op round-trips losslessly with `[targetEpoch, origEpoch]` binding!
 		const compacted = compactRichTextEpoch(sVerbose);
-		const displaced = rebaseDisplacedRichTextOp(compacted, ops[0]!.op)!;
+		const displaced = rebaseDisplacedRichTextOp(compacted, ops[0].op);
+		expect(displaced).not.toBeNull();
+		if (displaced === null) throw new Error("expected displaced op");
 		const compactDisplaced = encodeCompactRichTextOp(displaced, AUTHOR_A);
 		expect(decodeCompactRichTextOp(compactDisplaced, AUTHOR_A)).toEqual(displaced);
 	});
@@ -345,7 +344,7 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		// Hostile Proxy flipping values between reads cannot cause TOCTOU divergence in retry ledger or ownership check.
 		let reads = 0;
 		const proxyTuple = new Proxy([...compactA], {
-			get(target, prop, receiver) {
+			get(target, prop, receiver): unknown {
 				if (prop === "5") {
 					reads += 1;
 					return reads === 1 ? "d" : "EVIL";
@@ -415,8 +414,8 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		});
 		pmBinding.handleLocalTransaction({ steps: [{ stepType: "replace", from: 5, to: 5, text: "!" }] });
 		expect(pmCompact).toHaveLength(1);
-		expect(pmCompact[0]![0]).toBe(0);
-		expect(encodeCanonical(pmCompact[0]!).byteLength).toBeLessThanOrEqual(45);
+		expect(pmCompact[0][0]).toBe(0);
+		expect(encodeCanonical(pmCompact[0]).byteLength).toBeLessThanOrEqual(45);
 
 		const cmCompact: RichTextCompactTupleOperation[] = [];
 		const cmBinding = createCodeMirror6Binding({
@@ -434,8 +433,8 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 			},
 		});
 		expect(cmCompact).toHaveLength(1);
-		expect(cmCompact[0]![0]).toBe(0);
-		expect(encodeCanonical(cmCompact[0]!).byteLength).toBeLessThanOrEqual(45);
+		expect(cmCompact[0][0]).toBe(0);
+		expect(encodeCanonical(cmCompact[0]).byteLength).toBeLessThanOrEqual(45);
 	});
 
 	test("regression: multi-run concurrent delete invalidates prefix cache before run split & builders reject non-integer offsets", () => {
@@ -491,8 +490,22 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		const craftedOverlap = Object.freeze({
 			...sOverlap,
 			runs: Object.freeze([
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 2] as const), len: 3, text: "XYZ", originLeft: null, originRight: null, deleted: false }),
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 4] as const), len: 2, text: "uv", originLeft: null, originRight: null, deleted: false }),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 2] as const),
+					len: 3,
+					text: "XYZ",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 4] as const),
+					len: 2,
+					text: "uv",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
 			]),
 		});
 		expect(resolveAnchorToVisibleOffset(craftedOverlap, { side: "before", itemId: [AUTHOR_A, 4] })).toBe(
@@ -534,7 +547,9 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		const afterRightSplitCold = Object.freeze({ ...afterRightSplitWarm });
 		expect(getRichTextVisibleText(afterRightSplitWarm)).toBe("abxcd");
 		for (let i = 0; i < 5; i += 1) {
-			expect(getItemIdAtVisibleOffset(afterRightSplitWarm, i)).toEqual(getItemIdAtVisibleOffset(afterRightSplitCold, i));
+			expect(getItemIdAtVisibleOffset(afterRightSplitWarm, i)).toEqual(
+				getItemIdAtVisibleOffset(afterRightSplitCold, i)
+			);
 		}
 
 		// Codex Pass-3 P3: compact mark decoders reject explicit `undefined` attribute slots!
@@ -546,8 +561,22 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		const legacyOverlap = Object.freeze({
 			...sOverlap,
 			runs: Object.freeze([
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 0] as const), len: 4, text: "abcd", originLeft: null, originRight: null, deleted: false }),
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 1] as const), len: 2, text: "xy", originLeft: null, originRight: null, deleted: false }),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 0] as const),
+					len: 4,
+					text: "abcd",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 1] as const),
+					len: 2,
+					text: "xy",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
 			]),
 		});
 		expect(getRichTextVisibleLength(legacyOverlap)).toBe(6); // warm index
@@ -562,8 +591,22 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		const legacyOverlap2 = Object.freeze({
 			...sOverlap,
 			runs: Object.freeze([
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 2] as const), len: 4, text: "WXYZ", originLeft: null, originRight: null, deleted: false }),
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 4] as const), len: 2, text: "uv", originLeft: null, originRight: null, deleted: false }),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 2] as const),
+					len: 4,
+					text: "WXYZ",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 4] as const),
+					len: 2,
+					text: "uv",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
 			]),
 		});
 		const opP = buildInsertOp(legacyOverlap2, AUTHOR_A, 0, 0, "p");
@@ -588,9 +631,9 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		expect(() => buildInsertOp(s0, AUTHOR_A, Number.MAX_SAFE_INTEGER, 0, "ab")).toThrow(TypeError);
 		expect(() => buildCompactInsertOp(s0, AUTHOR_A, Number.MAX_SAFE_INTEGER, 0, "ab")).toThrow(TypeError);
 		expect(() => buildReplaceRangeOp(s0, AUTHOR_A, Number.MAX_SAFE_INTEGER, 0, 1, "ab")).toThrow(TypeError);
-		expect(() =>
-			decodeCompactRichTextOp([0, 1, Number.MAX_SAFE_INTEGER, null, null, "ab", 0, 0], AUTHOR_A)
-		).toThrow(TypeError);
+		expect(() => decodeCompactRichTextOp([0, 1, Number.MAX_SAFE_INTEGER, null, null, "ab", 0, 0], AUTHOR_A)).toThrow(
+			TypeError
+		);
 		expect(() =>
 			applyRichTextOperation(s0, {
 				action: "insert",

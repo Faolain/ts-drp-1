@@ -102,9 +102,7 @@ async function handle(req: WorkerRequest): Promise<unknown> {
 				next: lineage.next,
 				hasRecord0: rec !== null,
 				digestHex:
-					rec !== null
-						? Array.from(rec.envelope.digest, (b) => b.toString(16).padStart(2, "0")).join("")
-						: null,
+					rec !== null ? Array.from(rec.envelope.digest, (b) => b.toString(16).padStart(2, "0")).join("") : null,
 				headKind: head.ok ? head.value.kind : "error",
 			};
 		} finally {

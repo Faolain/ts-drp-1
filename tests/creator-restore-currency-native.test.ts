@@ -131,14 +131,18 @@ const FAMILIES = ["ahe", "issuance", "journal", "snapshots", "signing", "room-he
 const peerFile = (peer: number) => {
 	const prefixes = FAMILIES.flatMap((family) =>
 		[`peer-${peer}`, `peer-${peer}--ahe`].map((name) =>
-			createHash("sha256").update(JSON.stringify([family, name])).digest("hex")
+			createHash("sha256")
+				.update(JSON.stringify([family, name]))
+				.digest("hex")
 		)
 	);
 	return (file: string) => file.startsWith(`peer-${peer}-`) || prefixes.some((prefix) => file.startsWith(prefix));
 };
 const files = (directory: string) => readdirSync(directory).filter((file) => statSync(join(directory, file)).isFile());
 
-async function room(options: { members?: readonly ("genesis" | "late")[]; reach?: "reached" | "unreachable" | "none" } = {}) {
+async function room(
+	options: { members?: readonly ("genesis" | "late")[]; reach?: "reached" | "unreachable" | "none" } = {}
+) {
 	const f = await chatSharesRoomFixture({
 		members: options.members ?? ["genesis"],
 		format: "window",
@@ -180,7 +184,10 @@ async function backedUpCreator(members: readonly "genesis"[] = ["genesis"]) {
 }
 
 /** Every creator row now in the creator's outbox whose sequence the original signed with a different digest. */
-async function conflictingWith(f: Awaited<ReturnType<typeof room>>["f"], original: readonly DurableIssuanceOutboxRecord[]) {
+async function conflictingWith(
+	f: Awaited<ReturnType<typeof room>>["f"],
+	original: readonly DurableIssuanceOutboxRecord[]
+) {
 	const signed = new Map(original.map((row) => [row.commit.authorSequence, hex(row.commit.envelope.digest)]));
 	return (await f.issuedAfter(0, null))
 		.filter((row) => {
@@ -215,7 +222,9 @@ describe("creator restore currency: a restored creator checks the members' view 
 		expect(Reflect.get(restored.room, "creatorCurrency")?.call(restored.room)).toBe("refused");
 		// Sealing is signing too: refused, and the session stays readable.
 		expect(await settle(restored.room.sealEpoch())).toMatch(/V3_ROOM_NOT_YET_CURRENT: creator-superseded/u);
-		expect(restored.room.projection().messages.map((entry) => entry.clientOperationId)).toContain("creator-before-backup");
+		expect(restored.room.projection().messages.map((entry) => entry.clientOperationId)).toContain(
+			"creator-before-backup"
+		);
 		// It stays refused: later moves are refused at once, never signed.
 		expect(await settle(restored.room.issue(message("restored-later")))).toMatch(/creator-superseded/u);
 		expect(await conflictingWith(f, original)).toEqual([]);
@@ -251,7 +260,11 @@ describe("creator restore currency: a restored creator checks the members' view 
 		net.link(CREATOR_PEER, MEMBER_PEER);
 		const view = creatorDelivery(net, f.objectId);
 		const started = performance.now();
-		creator = await f.open(0, { reopen: true, creatorMemberView: memberView(view), creatorRestoreCurrencyBoundMs: 60_000 });
+		creator = await f.open(0, {
+			reopen: true,
+			creatorMemberView: memberView(view),
+			creatorRestoreCurrencyBoundMs: 60_000,
+		});
 		expect(await settle(creator.room.issue(message("creator-after-reopen")))).toBe("issued");
 		const elapsed = Math.round(performance.now() - started);
 		console.info("[creator currency] reopen with a member at the same state: open + first issue in", elapsed, "ms");
@@ -282,7 +295,10 @@ describe("creator restore currency: a restored creator checks the members' view 
 		const connectedAt = Math.round(performance.now() - opened);
 		net.link(CREATOR_PEER, MEMBER_PEER);
 		const outcome = await attempt;
-		console.info("[creator currency] member connects 300 ms after open:", JSON.stringify({ stateBeforeConnect, connectedAt, outcome, decidedAt: Math.round(performance.now() - opened) }));
+		console.info(
+			"[creator currency] member connects 300 ms after open:",
+			JSON.stringify({ stateBeforeConnect, connectedAt, outcome, decidedAt: Math.round(performance.now() - opened) })
+		);
 		expect(stateBeforeConnect).toBe("checking");
 		expect(outcome).toMatch(/V3_ROOM_NOT_YET_CURRENT: creator-superseded/u);
 		expect(currency(restored.room)).toBe("refused");
@@ -304,12 +320,17 @@ describe("creator restore currency: a restored creator checks the members' view 
 		expect(await settle(creator.room.issue(message("creator-solo")))).toBe("issued");
 		const issueMs = Math.round(performance.now() - opened);
 		const state = currency(creator.room);
-		console.info("[creator currency] solo roster reopen:", JSON.stringify({ openMs: Math.round(opened - started), issueMs, state }));
+		console.info(
+			"[creator currency] solo roster reopen:",
+			JSON.stringify({ openMs: Math.round(opened - started), issueMs, state })
+		);
 		expect(issueMs).toBeLessThan(500);
 		expect(state).toBe("provisional");
 		// The finality key still waits for an attested view or the bound from open.
 		expect((await creator.room.sealEpoch()).ok).toBe(true);
-		expect(Math.round(performance.now() - started)).toBeGreaterThanOrEqual(V3_ROOM_CREATOR_RESTORE_CURRENCY_BOUND_MS - 50);
+		expect(Math.round(performance.now() - started)).toBeGreaterThanOrEqual(
+			V3_ROOM_CREATOR_RESTORE_CURRENCY_BOUND_MS - 50
+		);
 	}, 300_000);
 
 	it("[RED-hold] a roster with members and nobody reachable: the first move waits about the hold, not the 5 s bound", async () => {
@@ -327,7 +348,16 @@ describe("creator restore currency: a restored creator checks the members' view 
 		const sealStarted = performance.now();
 		expect((await creator.room.sealEpoch()).ok).toBe(true);
 		const sealedAt = Math.round(performance.now() - started);
-		console.info("[creator currency] roster with members, nobody reachable:", JSON.stringify({ openMs: Math.round(opened - started), issuedAt, state, sealMs: Math.round(performance.now() - sealStarted), sealedAt }));
+		console.info(
+			"[creator currency] roster with members, nobody reachable:",
+			JSON.stringify({
+				openMs: Math.round(opened - started),
+				issuedAt,
+				state,
+				sealMs: Math.round(performance.now() - sealStarted),
+				sealedAt,
+			})
+		);
 		// Held while connectivity is unresolved (the hold counts from open, inside f.open) ...
 		expect(issuedAt).toBeGreaterThanOrEqual(V3_ROOM_CREATOR_RESTORE_HOLD_MS - 50);
 		// ... and not for the finality bound.
@@ -347,7 +377,10 @@ describe("creator restore currency: a restored creator checks the members' view 
 		creator = await f.open(0, { reopen: true, creatorMemberView: memberView(view) });
 		expect(await settle(creator.room.issue(message("creator-offline")))).toBe("issued");
 		const issuedAt = Math.round(performance.now() - started);
-		console.info("[creator currency] transport reached nobody:", JSON.stringify({ issuedAt, state: currency(creator.room) }));
+		console.info(
+			"[creator currency] transport reached nobody:",
+			JSON.stringify({ issuedAt, state: currency(creator.room) })
+		);
 		expect(issuedAt).toBeLessThan(V3_ROOM_CREATOR_RESTORE_HOLD_MS - 500);
 		expect(currency(creator.room)).toBe("provisional");
 	}, 300_000);
@@ -361,7 +394,12 @@ describe("creator restore currency: a restored creator checks the members' view 
 		const original = await f.issuedAfter(0, null);
 		// Only member 3 received the original's moves after the backup.
 		const atBackupSequences = new Set(atBackup.map((row) => row.commit.authorSequence));
-		expect(await members[2]!.receive(original.filter((row) => !atBackupSequences.has(row.commit.authorSequence)), 0)).toBe(true);
+		expect(
+			await members[2]!.receive(
+				original.filter((row) => !atBackupSequences.has(row.commit.authorSequence)),
+				0
+			)
+		).toBe(true);
 		await f.stop(creator);
 		restore();
 		const peers = ["chat-member-1", "chat-member-2", "chat-member-3"];
@@ -372,7 +410,10 @@ describe("creator restore currency: a restored creator checks the members' view 
 		const view = creatorDelivery(net, f.objectId);
 		const restored = await f.open(0, { reopen: true, creatorMemberView: memberView(view) });
 		const outcome = await settle(restored.room.issue(message("restored-with-three-members")));
-		console.info("[creator currency] three members, newer one last:", JSON.stringify({ outcome, state: currency(restored.room) }));
+		console.info(
+			"[creator currency] three members, newer one last:",
+			JSON.stringify({ outcome, state: currency(restored.room) })
+		);
 		expect(await conflictingWith(f, original)).toEqual([]);
 		expect(outcome).toMatch(/V3_ROOM_NOT_YET_CURRENT: creator-superseded/u);
 		expect((await f.issuedAfter(0, null)).length).toBe(backupNext);
@@ -388,7 +429,11 @@ describe("creator restore currency: a restored creator checks the members' view 
 		restore();
 		const view = creatorDelivery(net, f.objectId);
 		// Nobody connected during the hold: the restored copy becomes provisional and signs a move.
-		const restored = await f.open(0, { reopen: true, creatorMemberView: memberView(view), creatorRestoreCurrencyHoldMs: 200 });
+		const restored = await f.open(0, {
+			reopen: true,
+			creatorMemberView: memberView(view),
+			creatorRestoreCurrencyHoldMs: 200,
+		});
 		expect(await settle(restored.room.issue(message("restored-before-the-member-connects")))).toBe("issued");
 		expect(currency(restored.room)).toBe("provisional");
 		// The residual of not holding a lone creator forever: that move takes a sequence the original signed.
@@ -396,14 +441,22 @@ describe("creator restore currency: a restored creator checks the members' view 
 		// The member connects after the hold; the delivery asks it and its view refuses the creator.
 		memberDelivery(net, f.objectId, member.room);
 		net.link(CREATOR_PEER, MEMBER_PEER);
-		for (const deadline = performance.now() + 10_000; currency(restored.room) !== "refused" && performance.now() < deadline; )
+		for (
+			const deadline = performance.now() + 10_000;
+			currency(restored.room) !== "refused" && performance.now() < deadline;
+
+		)
 			await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(currency(restored.room)).toBe("refused");
-		expect(await settle(restored.room.issue(message("restored-after-the-view")))).toMatch(/V3_ROOM_NOT_YET_CURRENT: creator-superseded/u);
+		expect(await settle(restored.room.issue(message("restored-after-the-view")))).toMatch(
+			/V3_ROOM_NOT_YET_CURRENT: creator-superseded/u
+		);
 		expect(await settle(restored.room.sealEpoch())).toMatch(/V3_ROOM_NOT_YET_CURRENT: creator-superseded/u);
 		// Nothing after the view: only the one provisional move beyond the backup.
 		expect((await f.issuedAfter(0, null)).length).toBe(backupNext + 1);
-		expect(restored.room.projection().messages.map((entry) => entry.clientOperationId)).toContain("creator-before-backup");
+		expect(restored.room.projection().messages.map((entry) => entry.clientOperationId)).toContain(
+			"creator-before-backup"
+		);
 	}, 300_000);
 
 	it("[RED-wait] a connected peer that never answers holds the first move only for the hold and its answer window", async () => {
@@ -421,8 +474,13 @@ describe("creator restore currency: a restored creator checks the members' view 
 		const issueStarted = performance.now();
 		expect(await settle(creator.room.issue(message("creator-with-a-silent-peer")))).toBe("issued");
 		const issueMs = Math.round(performance.now() - issueStarted);
-		console.info("[creator currency] silent connected peer:", JSON.stringify({ openMs: Math.round(openMs), issueMs, state: currency(creator.room) }));
-		expect(issueMs + openMs).toBeLessThan(Math.max(V3_ROOM_CREATOR_RESTORE_HOLD_MS, V3_ROOM_CREATOR_RESTORE_ANSWER_BOUND_MS) + 1_000);
+		console.info(
+			"[creator currency] silent connected peer:",
+			JSON.stringify({ openMs: Math.round(openMs), issueMs, state: currency(creator.room) })
+		);
+		expect(issueMs + openMs).toBeLessThan(
+			Math.max(V3_ROOM_CREATOR_RESTORE_HOLD_MS, V3_ROOM_CREATOR_RESTORE_ANSWER_BOUND_MS) + 1_000
+		);
 		expect(currency(creator.room)).toBe("provisional");
 	}, 300_000);
 
@@ -451,7 +509,12 @@ describe("creator restore currency: a restored creator checks the members' view 
 		net.link(CREATOR_PEER, "chat-relay");
 		const view = creatorDelivery(net, f.objectId);
 		// A silent connected peer and a long answer bound keep the check waiting for the whole test.
-		creator = await f.open(0, { reopen: true, creatorMemberView: memberView(view), creatorRestoreCurrencyAnswerBoundMs: 60_000, creatorRestoreCurrencyBoundMs: 60_000 });
+		creator = await f.open(0, {
+			reopen: true,
+			creatorMemberView: memberView(view),
+			creatorRestoreCurrencyAnswerBoundMs: 60_000,
+			creatorRestoreCurrencyBoundMs: 60_000,
+		});
 		expect(currency(creator.room)).toBe("checking");
 		const held = settle(creator.room.issue(message("creator-held")));
 		// Reads answer while it waits.
@@ -461,11 +524,19 @@ describe("creator restore currency: a restored creator checks the members' view 
 		await member.room.issue(message("member-while-creator-checks"));
 		const started = performance.now();
 		expect(await creator.receive(await f.issuedAfter(1, null), 1)).toBe(true);
-		console.info("[creator currency] member move admitted while checking in", Math.round(performance.now() - started), "ms");
-		expect(creator.room.projection().messages.map((entry) => entry.clientOperationId)).toContain("member-while-creator-checks");
+		console.info(
+			"[creator currency] member move admitted while checking in",
+			Math.round(performance.now() - started),
+			"ms"
+		);
+		expect(creator.room.projection().messages.map((entry) => entry.clientOperationId)).toContain(
+			"member-while-creator-checks"
+		);
 		// Its own move is still held: nothing signed.
 		expect(currency(creator.room)).toBe("checking");
-		expect(await Promise.race([held, new Promise((resolve) => setTimeout(() => resolve("still-held"), 200))])).toBe("still-held");
+		expect(await Promise.race([held, new Promise((resolve) => setTimeout(() => resolve("still-held"), 200))])).toBe(
+			"still-held"
+		);
 		await f.stop(creator);
 		expect(await held).toMatch(/closed|NOT_YET_CURRENT|hold/iu);
 	}, 300_000);
@@ -478,7 +549,11 @@ describe("creator restore currency: a restored creator checks the members' view 
 		await f.stop(creator);
 		const view = creatorDelivery(net, f.objectId);
 		const opened = performance.now();
-		creator = await f.open(0, { reopen: true, creatorMemberView: memberView(view), creatorRestoreCurrencyBoundMs: bound });
+		creator = await f.open(0, {
+			reopen: true,
+			creatorMemberView: memberView(view),
+			creatorRestoreCurrencyBoundMs: bound,
+		});
 		const openMs = performance.now() - opened;
 		// No signature has been asked for: the check runs in the background from open.
 		await new Promise((resolve) => setTimeout(resolve, Math.max(0, bound - 1_000 - (performance.now() - opened))));
@@ -489,14 +564,24 @@ describe("creator restore currency: a restored creator checks the members' view 
 		const issueMs = performance.now() - issueStarted;
 		console.info(
 			"[creator currency] bound from open:",
-			JSON.stringify({ bound, openMs: Math.round(openMs), issueAt: Math.round(issueAt), stateAtIssue, issueMs: Math.round(issueMs) })
+			JSON.stringify({
+				bound,
+				openMs: Math.round(openMs),
+				issueAt: Math.round(issueAt),
+				stateAtIssue,
+				issueMs: Math.round(issueMs),
+			})
 		);
 		// Lazily started, the first move would wait the whole bound (>= 6 s); from open it waits about bound - issueAt.
 		expect(issueMs).toBeLessThan(bound / 2);
 		await f.stop(creator);
 		// With no move at all, the check still decides once the bound has passed since open.
 		const again = performance.now();
-		creator = await f.open(0, { reopen: true, creatorMemberView: memberView(view), creatorRestoreCurrencyBoundMs: 1_500 });
+		creator = await f.open(0, {
+			reopen: true,
+			creatorMemberView: memberView(view),
+			creatorRestoreCurrencyBoundMs: 1_500,
+		});
 		await new Promise((resolve) => setTimeout(resolve, Math.max(0, 2_500 - (performance.now() - again))));
 		expect(currency(creator.room)).toBe("current");
 	}, 300_000);
@@ -509,15 +594,34 @@ describe("creator restore currency: a restored creator checks the members' view 
 		const creatorAuthor = f.identities[0]!.author;
 		const limits = { maxBytes: 120 * 1024, maxDepth: 4, maxItems: 64 };
 		const forgedAnchor = encodeCanonical({
-			kind: "drp-epoch-anchor", protocolMajor: 3, objectId: f.objectId, epoch: 99,
-			previousAnchor: "00".repeat(32), cutDigest: "00".repeat(32), stateDigest: "00".repeat(32),
-			aclDigest: "00".repeat(32), historyRoot: "00".repeat(32), historySize: 1, archiveIndexRoot: "00".repeat(32),
-			blueprintDigest: "00".repeat(32), signerSetDigest: "00".repeat(32), parametersDigest: "00".repeat(32),
-			profileDigest: "00".repeat(32), cryptoSuiteId: "ed25519-sha256-v3",
+			kind: "drp-epoch-anchor",
+			protocolMajor: 3,
+			objectId: f.objectId,
+			epoch: 99,
+			previousAnchor: "00".repeat(32),
+			cutDigest: "00".repeat(32),
+			stateDigest: "00".repeat(32),
+			aclDigest: "00".repeat(32),
+			historyRoot: "00".repeat(32),
+			historySize: 1,
+			archiveIndexRoot: "00".repeat(32),
+			blueprintDigest: "00".repeat(32),
+			signerSetDigest: "00".repeat(32),
+			parametersDigest: "00".repeat(32),
+			profileDigest: "00".repeat(32),
+			cryptoSuiteId: "ed25519-sha256-v3",
 		});
 		const forgedVertex = encodeCanonical({
-			kind: "drp-vertex", protocolMajor: 3, objectId: f.objectId, epoch: 0, anchor: "00".repeat(32),
-			author: creatorAuthor, authorSequence: 999, logicalTime: 9, dependencies: [], operation: { action: "x" },
+			kind: "drp-vertex",
+			protocolMajor: 3,
+			objectId: f.objectId,
+			epoch: 0,
+			anchor: "00".repeat(32),
+			author: creatorAuthor,
+			authorSequence: 999,
+			logicalTime: 9,
+			dependencies: [],
+			operation: { action: "x" },
 		});
 		const garbage = new Uint8Array(64).fill(7);
 		// A forging peer: answers any request from the creator with forged evidence, and an unsigned
@@ -527,13 +631,42 @@ describe("creator restore currency: a restored creator checks the members' view 
 		let requests = 0;
 		forger.listen((sender) => {
 			requests++;
-			void forger.send(sender, encodeCanonical({ kind: "ts-drp-v3-room-creator-view", version: 1, objectId: f.objectId,
-				anchor: [forgedAnchor, garbage], vertex: [forgedVertex, garbage] }, limits), new AbortController().signal);
-			void forger.send(sender, encodeCanonical({ kind: "ts-drp-v3-room-currency", version: 1, objectId: f.objectId, epoch: 99,
-				anchorDigest: "ab".repeat(32), frontiers: [[creatorAuthor, 999]] }, limits), new AbortController().signal);
+			void forger.send(
+				sender,
+				encodeCanonical(
+					{
+						kind: "ts-drp-v3-room-creator-view",
+						version: 1,
+						objectId: f.objectId,
+						anchor: [forgedAnchor, garbage],
+						vertex: [forgedVertex, garbage],
+					},
+					limits
+				),
+				new AbortController().signal
+			);
+			void forger.send(
+				sender,
+				encodeCanonical(
+					{
+						kind: "ts-drp-v3-room-currency",
+						version: 1,
+						objectId: f.objectId,
+						epoch: 99,
+						anchorDigest: "ab".repeat(32),
+						frontiers: [[creatorAuthor, 999]],
+					},
+					limits
+				),
+				new AbortController().signal
+			);
 		});
 		const view = creatorDelivery(net, f.objectId);
-		creator = await f.open(0, { reopen: true, creatorMemberView: memberView(view), creatorRestoreCurrencyBoundMs: 3_000 });
+		creator = await f.open(0, {
+			reopen: true,
+			creatorMemberView: memberView(view),
+			creatorRestoreCurrencyBoundMs: 3_000,
+		});
 		expect(await settle(creator.room.issue(message("creator-after-forgery")))).toBe("issued");
 		// Forged material verifies under none of its keys: no answer, not an attested view (provisional).
 		expect(["provisional", "current"]).toContain(currency(creator.room));

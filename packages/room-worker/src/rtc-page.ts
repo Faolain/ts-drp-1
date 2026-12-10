@@ -124,7 +124,9 @@ export interface PageRtcHost {
 export function createPageRtcHost(post: Post): PageRtcHost {
 	const connections = new Map<number, RTCPeerConnection>();
 	const bridgedPorts = new Set<MessagePort>();
-	const bridgeChannel = (channel: RTCDataChannel): { readonly port: MessagePort; readonly meta: BridgedChannelMeta } => {
+	const bridgeChannel = (
+		channel: RTCDataChannel
+	): { readonly port: MessagePort; readonly meta: BridgedChannelMeta } => {
 		const { port1, port2 } = new MessageChannel();
 		bridgedPorts.add(port1);
 		const cleanup = (): void => {

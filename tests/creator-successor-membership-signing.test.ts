@@ -1,7 +1,11 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { expect, it } from "vitest";
-import { CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES, decodeCreatorReattachmentCheckpoint, encodeCreatorReattachmentCheckpoint } from "../packages/protocol-v3/src/creator-checkpoint.js";
+import {
+	CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES,
+	decodeCreatorReattachmentCheckpoint,
+	encodeCreatorReattachmentCheckpoint,
+} from "../packages/protocol-v3/src/creator-checkpoint.js";
 import { CREATOR_CLOSE_HISTORY_MAX_BYTES } from "../packages/node/src/internal/creator-close-history.js";
 import {
 	consumeOwnedSigningRequest,
@@ -71,17 +75,29 @@ it("bounds separately requested checkpoint proof without spending the adjacent m
 	expect(carrier.byteLength).toBe(106_686);
 	expect(carrier.byteLength).toBe(CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES);
 	expect(decodeCreatorReattachmentCheckpoint(carrier)).toEqual(point);
-	const response = { ...base, version: 3, exactCanonicalReattachmentCheckpointBytes: carrier,
+	const response = {
+		...base,
+		version: 3,
+		exactCanonicalReattachmentCheckpointBytes: carrier,
 		exactCanonicalSettlementBytes: new Uint8Array(32_768),
-		exactCanonicalHistoryBytes: new Uint8Array(CREATOR_CLOSE_HISTORY_MAX_BYTES) };
+		exactCanonicalHistoryBytes: new Uint8Array(CREATOR_CLOSE_HISTORY_MAX_BYTES),
+	};
 	// The actual signed frame, not just the three carrier fields, fits the
 	// original request profile. The outer codec bounds any variable routing text.
-	expect(encodeCanonical({ ...response, signature: new Uint8Array(64) }).byteLength)
-		.toBeLessThan(CREATOR_SUCCESSOR_TRANSPORT_LIMITS.maxRequestBytes);
+	expect(encodeCanonical({ ...response, signature: new Uint8Array(64) }).byteLength).toBeLessThan(
+		CREATOR_SUCCESSOR_TRANSPORT_LIMITS.maxRequestBytes
+	);
 	expect(await admitted(response)).toBe("transport");
-	const request = { kind: "creator-successor-material-request", version: 2, materialKind: "checkpoint",
-		nonce: base.nonce, author: base.author, manifestDigest: base.manifestDigest,
-		requesterPeer: base.requesterPeer, sourcePeer: base.sourcePeer };
+	const request = {
+		kind: "creator-successor-material-request",
+		version: 2,
+		materialKind: "checkpoint",
+		nonce: base.nonce,
+		author: base.author,
+		manifestDigest: base.manifestDigest,
+		requesterPeer: base.requesterPeer,
+		sourcePeer: base.sourcePeer,
+	};
 	expect(await admitted(request)).toBe("transport");
 	for (const frame of [
 		{ ...response, version: 2 },
@@ -91,18 +107,36 @@ it("bounds separately requested checkpoint proof without spending the adjacent m
 		{ ...request, version: 1 },
 		{ ...request, materialKind: "arbitrary" },
 		{ ...request, exactCanonicalReattachmentCheckpointBytes: carrier },
-	]) await expect(admitted(frame)).rejects.toThrow();
-	expect(() => encodeCreatorReattachmentCheckpoint({ ...point, exactCanonicalPredecessorAclBytes: new Uint8Array(65_537) })).toThrow();
-	expect(decodeCreatorReattachmentCheckpoint(encodeCanonical({ kind: "creator-reattachment-checkpoint-1", version: 1,
-		...point, extra: true }))).toBeUndefined();
+	])
+		await expect(admitted(frame)).rejects.toThrow();
+	expect(() =>
+		encodeCreatorReattachmentCheckpoint({ ...point, exactCanonicalPredecessorAclBytes: new Uint8Array(65_537) })
+	).toThrow();
+	expect(
+		decodeCreatorReattachmentCheckpoint(
+			encodeCanonical({ kind: "creator-reattachment-checkpoint-1", version: 1, ...point, extra: true })
+		)
+	).toBeUndefined();
 });
 
 it("signs only an exact typed checkpoint unavailable frame", async () => {
-	const unavailable = { kind: "creator-successor-material-unavailable", version: 1, reason: "checkpoint-not-adopted",
-		nonce: base.nonce, author: base.author, manifestDigest: base.manifestDigest,
-		requesterPeer: base.requesterPeer, sourcePeer: base.sourcePeer };
+	const unavailable = {
+		kind: "creator-successor-material-unavailable",
+		version: 1,
+		reason: "checkpoint-not-adopted",
+		nonce: base.nonce,
+		author: base.author,
+		manifestDigest: base.manifestDigest,
+		requesterPeer: base.requesterPeer,
+		sourcePeer: base.sourcePeer,
+	};
 	expect(await admitted(unavailable)).toBe("transport");
-	for (const change of [{ reason: "arbitrary" }, { version: 3 }, { exactCanonicalSettlementBytes: Uint8Array.of(1) },
-		{ exactCanonicalCloseMembershipBytes: Uint8Array.of(1) }, { materialKind: "checkpoint" }])
+	for (const change of [
+		{ reason: "arbitrary" },
+		{ version: 3 },
+		{ exactCanonicalSettlementBytes: Uint8Array.of(1) },
+		{ exactCanonicalCloseMembershipBytes: Uint8Array.of(1) },
+		{ materialKind: "checkpoint" },
+	])
 		await expect(admitted({ ...unavailable, ...change })).rejects.toThrow();
 });

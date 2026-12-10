@@ -165,9 +165,7 @@ async function draftAllOwners(
 		signingIncarnation = session.readIncarnation();
 	}
 
-	let snapshotSurvivors:
-		| readonly Readonly<{ scope: SnapshotQuarantineScopeKey; incarnation: string }>[]
-		| undefined;
+	let snapshotSurvivors: readonly Readonly<{ scope: SnapshotQuarantineScopeKey; incarnation: string }>[] | undefined;
 
 	const drafts: RoomRetentionSectionDraft[] = [];
 	const db = session.db;
@@ -224,7 +222,12 @@ async function draftAllOwners(
 export async function openOpfsBrowserRoomRetirement(
 	input: Readonly<{ databaseName: string }>
 ): Promise<BrowserRoomRetirement> {
-	if (input === null || typeof input !== "object" || typeof input.databaseName !== "string" || input.databaseName.length === 0) {
+	if (
+		input === null ||
+		typeof input !== "object" ||
+		typeof input.databaseName !== "string" ||
+		input.databaseName.length === 0
+	) {
 		throw new TypeError("INVALID_ARGUMENT");
 	}
 	const databaseName = normalizeOpfsRoomDatabaseName(input.databaseName);
@@ -297,7 +300,10 @@ export async function openOpfsBrowserRoomRetirement(
 			}
 			return fn(activeTx.db);
 		},
-		runWrite: async <T>(_owners: readonly (typeof OPFS_ROOM_OWNERS)[number][], fn: (db: SqliteSyncDb) => T): Promise<T> => {
+		runWrite: async <T>(
+			_owners: readonly (typeof OPFS_ROOM_OWNERS)[number][],
+			fn: (db: SqliteSyncDb) => T
+		): Promise<T> => {
 			const tx = await ensureTx();
 			const savepointName = `opfs_ret_op_${++savepointSeq}`;
 			tx.db.exec(`SAVEPOINT ${savepointName}`);
@@ -320,7 +326,10 @@ export async function openOpfsBrowserRoomRetirement(
 	});
 
 	return Object.freeze<BrowserRoomRetirement>({
-		acquireAhe: async (store: AheDurableStore, objectId: StorageObjectId): Promise<StoreResult<AheRetirementControlRead>> => {
+		acquireAhe: async (
+			store: AheDurableStore,
+			objectId: StorageObjectId
+		): Promise<StoreResult<AheRetirementControlRead>> => {
 			assertOpen();
 			return acquireOpfsRoomAheRetirement(store, databaseName, objectId, txRunner);
 		},

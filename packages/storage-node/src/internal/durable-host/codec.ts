@@ -67,7 +67,11 @@ export interface EncodeHooks {
 }
 
 function objectFlags(value: object): number {
-	return (Object.isFrozen(value) ? FROZEN : 0) | (Object.isSealed(value) ? SEALED : 0) | (Object.isExtensible(value) ? 0 : NON_EXTENSIBLE);
+	return (
+		(Object.isFrozen(value) ? FROZEN : 0) |
+		(Object.isSealed(value) ? SEALED : 0) |
+		(Object.isExtensible(value) ? 0 : NON_EXTENSIBLE)
+	);
 }
 
 function propertyFlags(descriptor: PropertyDescriptor): number {
@@ -90,13 +94,20 @@ export function encodeImage(value: unknown, hooks: EncodeHooks = {}): Image {
 	const seen = new Map<object, number>();
 	const encode = (item: unknown, depth: number, home: object | undefined): ImageRef => {
 		if (item === undefined) return { u: 1 };
-		if (item === null || typeof item === "boolean" || typeof item === "number" || typeof item === "string" || typeof item === "bigint")
+		if (
+			item === null ||
+			typeof item === "boolean" ||
+			typeof item === "number" ||
+			typeof item === "string" ||
+			typeof item === "bigint"
+		)
 			return item;
 		if (typeof item === "symbol") return { u: 1 }; // A symbol value has no cross-thread identity.
 		const object = item as object;
 		const known = seen.get(object);
 		if (known !== undefined) return { r: known };
-		if (depth > IMAGE_LIMITS.maxDepth || nodes.length >= IMAGE_LIMITS.maxNodes) throw new RangeError("DURABLE_IMAGE_LIMIT");
+		if (depth > IMAGE_LIMITS.maxDepth || nodes.length >= IMAGE_LIMITS.maxNodes)
+			throw new RangeError("DURABLE_IMAGE_LIMIT");
 		const remote = hooks.ref?.(object);
 		const index = nodes.length;
 		seen.set(object, index);
@@ -120,9 +131,19 @@ export function encodeImage(value: unknown, hooks: EncodeHooks = {}): Image {
 		let node: ImageNode;
 		if (typeof item === "function") {
 			const handle = hooks.fn?.(item, home) ?? -1;
-			node = { k: "fn", h: handle, home: home === undefined ? -1 : (seen.get(home) ?? -1), f: objectFlags(item), props: ownProperties(item, false).filter(([key]) => key !== "length" && key !== "name" && key !== "prototype") };
+			node = {
+				k: "fn",
+				h: handle,
+				home: home === undefined ? -1 : (seen.get(home) ?? -1),
+				f: objectFlags(item),
+				props: ownProperties(item, false).filter(([key]) => key !== "length" && key !== "name" && key !== "prototype"),
+			};
 		} else if (item instanceof Uint8Array) {
-			node = { k: "u8", b: Uint8Array.prototype.slice.call(item), buffer: typeof Buffer !== "undefined" && Buffer.isBuffer(item) };
+			node = {
+				k: "u8",
+				b: Uint8Array.prototype.slice.call(item),
+				buffer: typeof Buffer !== "undefined" && Buffer.isBuffer(item),
+			};
 		} else if (item instanceof Error) {
 			node = {
 				k: "e",
@@ -137,7 +158,8 @@ export function encodeImage(value: unknown, hooks: EncodeHooks = {}): Image {
 			for (let i = 0; i < item.length; i++) {
 				const descriptor = Reflect.getOwnPropertyDescriptor(item, String(i));
 				if (descriptor === undefined) items.push({ h: 1 });
-				else if (!("value" in descriptor)) items.push({ h: 1 }); // accessor element: refused by every capture
+				else if (!("value" in descriptor))
+					items.push({ h: 1 }); // accessor element: refused by every capture
 				else items.push(encode(descriptor.value, depth + 1, item));
 			}
 			node = { k: "a", f: objectFlags(item), items, props: ownProperties(item, true) };
@@ -236,7 +258,9 @@ export function decodeImage(image: Image, hooks: DecodeHooks = {}): unknown {
 			}
 			case "fn": {
 				const homeIndex = item.home;
-				const rebuilt = hooks.fn?.(item.h, () => (homeIndex < 0 ? undefined : (built[homeIndex] as object | undefined))) ?? {
+				const rebuilt = hooks.fn?.(item.h, () =>
+					homeIndex < 0 ? undefined : (built[homeIndex] as object | undefined)
+				) ?? {
 					fn: function remoteFunctionUnavailable(): never {
 						throw new TypeError("DURABLE_REMOTE_CALLBACK_UNSUPPORTED");
 					},
@@ -253,11 +277,26 @@ export function decodeImage(image: Image, hooks: DecodeHooks = {}): unknown {
 				const errorClass = hooks.errors?.get(item.c) ?? BASE_ERRORS.get(item.c) ?? Error;
 				const error = Object.create(errorClass.prototype) as Error;
 				built[index] = error;
-				Object.defineProperty(error, "message", { value: item.message, writable: true, enumerable: false, configurable: true });
+				Object.defineProperty(error, "message", {
+					value: item.message,
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				});
 				if (item.stack !== undefined)
-					Object.defineProperty(error, "stack", { value: item.stack, writable: true, enumerable: false, configurable: true });
+					Object.defineProperty(error, "stack", {
+						value: item.stack,
+						writable: true,
+						enumerable: false,
+						configurable: true,
+					});
 				if (item.name !== errorClass.prototype.constructor.name && !item.props.some(([key]) => key === "name"))
-					Object.defineProperty(error, "name", { value: item.name, writable: true, enumerable: false, configurable: true });
+					Object.defineProperty(error, "name", {
+						value: item.name,
+						writable: true,
+						enumerable: false,
+						configurable: true,
+					});
 				define(error, item.props);
 				return error;
 			}
@@ -274,10 +313,13 @@ export function decodeImage(image: Image, hooks: DecodeHooks = {}): unknown {
 				return array;
 			}
 			case "o": {
-				const object: object = Object.create(item.p === PROTO_OBJECT ? Object.prototype : item.p === PROTO_NULL ? null : FOREIGN_PROTOTYPE);
+				const object: object = Object.create(
+					item.p === PROTO_OBJECT ? Object.prototype : item.p === PROTO_NULL ? null : FOREIGN_PROTOTYPE
+				);
 				built[index] = object;
 				define(object, item.props);
-				for (let i = 0; i < item.s; i++) Object.defineProperty(object, Symbol("durable-image"), { value: undefined, enumerable: true });
+				for (let i = 0; i < item.s; i++)
+					Object.defineProperty(object, Symbol("durable-image"), { value: undefined, enumerable: true });
 				shape(object, item.f);
 				return object;
 			}

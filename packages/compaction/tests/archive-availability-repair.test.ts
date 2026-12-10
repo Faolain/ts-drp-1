@@ -513,11 +513,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		};
 
 		// Local store: leaf 0 healthy, leaf 1 corrupt, leaf 2 missing, leaf 3 healthy.
-		const localStore = createInMemoryLocalStore([
-			fixture.blobs[0]!,
-			corruptBlob(fixture.blobs[1]!),
-			fixture.blobs[3]!,
-		]);
+		const localStore = createInMemoryLocalStore([fixture.blobs[0]!, corruptBlob(fixture.blobs[1]!), fixture.blobs[3]!]);
 
 		const mirrors: readonly ArchiveMirrorRemotePeer[] = [
 			{
@@ -755,8 +751,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		).toBe(false);
 
 		// 2. Wrong pinned archiveRootDigest (1 nibble flipped)
-		const badRoot =
-			(fixture.archiveRootDigest[0] === "0" ? "1" : "0") + fixture.archiveRootDigest.slice(1);
+		const badRoot = (fixture.archiveRootDigest[0] === "0" ? "1" : "0") + fixture.archiveRootDigest.slice(1);
 		expect(verifyArchiveSegmentIntegrityFast({ ...baseInput, archiveRootDigest: badRoot })).toBe(false);
 
 		// 3. Wrong roomId or wrong leafIndex / treeSize
@@ -875,13 +870,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		// 8. Tampered payloadDigest (chunks match chunkDigests & descriptor matches Merkle leaf, ONLY payloadDigest is wrong!)
 		const rawChunk = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]);
 		const fakeChunkDigest = hex(
-			hashDomain(
-				"ts-drp/archive-chunk/v3",
-				encodeCanonical(ROOM_ID),
-				encodeCanonical(0),
-				encodeCanonical(0),
-				rawChunk
-			)
+			hashDomain("ts-drp/archive-chunk/v3", encodeCanonical(ROOM_ID), encodeCanonical(0), encodeCanonical(0), rawChunk)
 		);
 		const wrongPayloadDigest = "ff".repeat(32);
 		const badPayloadDescriptorBytes = encodeCanonical({

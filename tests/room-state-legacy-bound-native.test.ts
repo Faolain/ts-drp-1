@@ -83,7 +83,10 @@ it("a creator's move that would pass 32 KiB is refused at issue, and the room ke
 		}
 	}
 	console.log(`LEGACY_BOUND_CREATOR ${JSON.stringify({ refusal, ordinal, outcomes, seen })}`);
-	expect(outcomes.filter((outcome) => !outcome.endsWith(": ok")), "every epoch seals and adopts").toEqual([]);
+	expect(
+		outcomes.filter((outcome) => !outcome.endsWith(": ok")),
+		"every epoch seals and adopts"
+	).toEqual([]);
 	expect(refusal, "the crossing move is refused with the typed limit error").toMatch(LIMIT_ERROR);
 	// The room keeps rolling at the limit: a move that re-places an existing block (no growth) lands.
 	const epoch = required(creator.room.authority()).epoch;
@@ -108,7 +111,12 @@ it("concurrent Writers whose moves together pass 32 KiB: the creator refuses the
 	let receiving = false;
 	const previous = Reflect.get(globalThis, "__warmProofEvent");
 	Reflect.set(globalThis, "__warmProofEvent", (event: Readonly<Record<string, unknown>>) => {
-		if (event.kind === "application-state-bound" && event.path === "received" && event.admitted === false && receiving) {
+		if (
+			event.kind === "application-state-bound" &&
+			event.path === "received" &&
+			event.admitted === false &&
+			receiving
+		) {
 			creatorRefusals.push(String(event.author));
 			onCreatorRefusal?.();
 		}
@@ -186,5 +194,6 @@ it("concurrent Writers whose moves together pass 32 KiB: the creator refuses the
 	expect(refusals.length, "a Writer refuses its own crossing move once its view reaches the limit").toBeGreaterThan(0);
 	for (const refusal of refusals) expect(refusal).toMatch(LIMIT_ERROR);
 	expect(Math.max(...seen), "no signed state passes the limit").toBeLessThanOrEqual(LIMIT);
-	for (const writer of writers) expect(writer.room.projection().blocks.length, "Writers converge on the creator").toBe(blocks);
+	for (const writer of writers)
+		expect(writer.room.projection().blocks.length, "Writers converge on the creator").toBe(blocks);
 }, 900_000);

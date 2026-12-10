@@ -26,37 +26,45 @@ const childEnv = (name: string, custodyFile: string): NodeJS.ProcessEnv => ({
 });
 describe("bounded recovery role SQLite fresh-process RED", () => {
 	for (const name of ROLE_CASES.filter((name) => supported(name, "sqlite")))
-		it(name, () => {
-			const directory = mkdtempSync(join(tmpdir(), "bounded-role-case-")),
-				filename = join(directory, "store.sqlite"),
-				custodyFile = receiptCustody ?? join(directory, "runtime-custody.jsonl");
-			const invoke = (mode: string): { pid: number; setup?: unknown; result?: unknown } => {
-				const native = spawnSync(process.execPath, ["--import", custody, "--import=tsx", child, mode, filename, name], {
-					encoding: "utf8",
-					timeout: CHILD_TIMEOUT_MS,
-					env: childEnv(name, custodyFile),
-				});
-				expect(native.error, native.stderr).toBeUndefined();
-				expect(native.status, native.stdout + native.stderr).toBe(0);
-				return JSON.parse(native.stdout.trim()) as { pid: number; setup?: unknown; result?: unknown };
-			};
-			try {
-				const setup = invoke("setup"),
-					run = invoke("run");
-				expect(setup.setup).toBeDefined();
-				expect(run.pid).not.toBe(setup.pid);
-				expect(run.pid).not.toBe(process.pid);
-				// The loader hook ran in the children and recorded what they actually executed.
-				expect(readFileSync(custodyFile, "utf8")).toContain(`"pid":${run.pid},`);
-				console.log(JSON.stringify({ lane: "bounded-recovery-role-read", case: name, setupPid: setup.pid, ...run }));
-				expect(run.result, JSON.stringify(run.result)).toMatchObject({
-					case: name,
-					passed: true,
-					downstreamExecuted: true,
-				});
-			} finally {
-				rmSync(directory, { recursive: true, force: true });
-				console.log(JSON.stringify({ case: name, nativeChildrenJoined: true, temporaryDatabaseRemoved: true }));
-			}
-		}, CASE_TIMEOUT_MS);
+		it(
+			name,
+			() => {
+				const directory = mkdtempSync(join(tmpdir(), "bounded-role-case-")),
+					filename = join(directory, "store.sqlite"),
+					custodyFile = receiptCustody ?? join(directory, "runtime-custody.jsonl");
+				const invoke = (mode: string): { pid: number; setup?: unknown; result?: unknown } => {
+					const native = spawnSync(
+						process.execPath,
+						["--import", custody, "--import=tsx", child, mode, filename, name],
+						{
+							encoding: "utf8",
+							timeout: CHILD_TIMEOUT_MS,
+							env: childEnv(name, custodyFile),
+						}
+					);
+					expect(native.error, native.stderr).toBeUndefined();
+					expect(native.status, native.stdout + native.stderr).toBe(0);
+					return JSON.parse(native.stdout.trim()) as { pid: number; setup?: unknown; result?: unknown };
+				};
+				try {
+					const setup = invoke("setup"),
+						run = invoke("run");
+					expect(setup.setup).toBeDefined();
+					expect(run.pid).not.toBe(setup.pid);
+					expect(run.pid).not.toBe(process.pid);
+					// The loader hook ran in the children and recorded what they actually executed.
+					expect(readFileSync(custodyFile, "utf8")).toContain(`"pid":${run.pid},`);
+					console.log(JSON.stringify({ lane: "bounded-recovery-role-read", case: name, setupPid: setup.pid, ...run }));
+					expect(run.result, JSON.stringify(run.result)).toMatchObject({
+						case: name,
+						passed: true,
+						downstreamExecuted: true,
+					});
+				} finally {
+					rmSync(directory, { recursive: true, force: true });
+					console.log(JSON.stringify({ case: name, nativeChildrenJoined: true, temporaryDatabaseRemoved: true }));
+				}
+			},
+			CASE_TIMEOUT_MS
+		);
 });

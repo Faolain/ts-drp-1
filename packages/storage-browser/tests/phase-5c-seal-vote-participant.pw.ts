@@ -28,73 +28,152 @@ test.beforeAll(async () => {
 	});
 });
 test.afterAll(async () => server?.close());
-test("native independent signing facets expose and rescue the same-primary acquisition cycle", async ({page}, info) => {
+test("native independent signing facets expose and rescue the same-primary acquisition cycle", async ({
+	page,
+}, info) => {
 	await page.goto(server.origin);
-	const raw = await page.evaluate(name => window.signingAcquisitionCycle(name), `signing-cycle-${crypto.randomUUID()}`) as {
-		observation: {writerStarted: boolean; writerFinished: boolean; evidenceDelivered: boolean; emergency: boolean;
-			transactions: {stage: string; mode: string; terminal?: string}[]};
-		primary?: string; emergency: boolean; writerStarted: boolean; writerFinished: boolean; evidenceDelivered: boolean;
-		events: string[]; transactions: {id: number; stage: string; mode: string; terminal?: string}[];
-		cleanup: {label: string; status: string; reason?: string}[]; before: unknown; after: unknown;
+	const raw = (await page.evaluate(
+		(name) => window.signingAcquisitionCycle(name),
+		`signing-cycle-${crypto.randomUUID()}`
+	)) as {
+		observation: {
+			writerStarted: boolean;
+			writerFinished: boolean;
+			evidenceDelivered: boolean;
+			emergency: boolean;
+			transactions: { stage: string; mode: string; terminal?: string }[];
+		};
+		primary?: string;
+		emergency: boolean;
+		writerStarted: boolean;
+		writerFinished: boolean;
+		evidenceDelivered: boolean;
+		events: string[];
+		transactions: { id: number; stage: string; mode: string; terminal?: string }[];
+		cleanup: { label: string; status: string; reason?: string }[];
+		before: unknown;
+		after: unknown;
 	};
-	await writeFile(info.outputPath("native-signing-acquisition-cycle.json"), JSON.stringify(raw), {flag: "wx"});
-	expect(raw.primary).toBeUndefined(); expect(raw.emergency).toBe(false);
-	expect(raw.observation).toMatchObject({writerStarted: false, writerFinished: false, evidenceDelivered: false, emergency: false});
-	expect(raw.observation.transactions.map(({stage, mode}) => ({stage, mode}))).toEqual([
-		{stage: "vote-ro", mode: "readonly"}, {stage: "foreign-rw", mode: "readwrite"}, {stage: "evidence-ro", mode: "readonly"}]);
-	expect(raw.observation.transactions.every(row => row.terminal === undefined)).toBe(true);
-	expect(raw.events.indexOf("vote-check-after-evidence-request")).toBeLessThan(raw.events.indexOf("vote-release-request"));
+	await writeFile(info.outputPath("native-signing-acquisition-cycle.json"), JSON.stringify(raw), { flag: "wx" });
+	expect(raw.primary).toBeUndefined();
+	expect(raw.emergency).toBe(false);
+	expect(raw.observation).toMatchObject({
+		writerStarted: false,
+		writerFinished: false,
+		evidenceDelivered: false,
+		emergency: false,
+	});
+	expect(raw.observation.transactions.map(({ stage, mode }) => ({ stage, mode }))).toEqual([
+		{ stage: "vote-ro", mode: "readonly" },
+		{ stage: "foreign-rw", mode: "readwrite" },
+		{ stage: "evidence-ro", mode: "readonly" },
+	]);
+	expect(raw.observation.transactions.every((row) => row.terminal === undefined)).toBe(true);
+	expect(raw.events.indexOf("vote-check-after-evidence-request")).toBeLessThan(
+		raw.events.indexOf("vote-release-request")
+	);
 	expect(raw.events.indexOf("vote-release-request")).toBeLessThan(raw.events.indexOf("foreign-read-started"));
 	expect(raw.events.indexOf("foreign-complete")).toBeLessThan(raw.events.indexOf("evidence-delivered"));
 	expect(raw.events).toContain("evidence-check-joined");
 	expect(raw.writerStarted && raw.writerFinished && raw.evidenceDelivered).toBe(true);
-	expect(raw.transactions.every(row => row.terminal === "complete")).toBe(true);
-	expect(raw.cleanup.every(row => row.status === "fulfilled")).toBe(true);
+	expect(raw.transactions.every((row) => row.terminal === "complete")).toBe(true);
+	expect(raw.cleanup.every((row) => row.status === "fulfilled")).toBe(true);
 	expect(raw.after).toEqual(raw.before);
 });
-test("native shared signing facets acquire once and keep foreign writers excluded until both children join", async ({page}, info) => {
+test("native shared signing facets acquire once and keep foreign writers excluded until both children join", async ({
+	page,
+}, info) => {
 	await page.goto(server.origin);
-	const result = await page.evaluate(name => window.sharedSigningAcquisition(name), `shared-signing-${crypto.randomUUID()}`) as {
-		primary?: string; emergency: boolean; checks: Record<string, unknown>;
-		transactions: {mode: string; stage: string; terminal?: string}[];
-		writerStarted: boolean; writerFinished: boolean; before: unknown; after: unknown;
+	const result = (await page.evaluate(
+		(name) => window.sharedSigningAcquisition(name),
+		`shared-signing-${crypto.randomUUID()}`
+	)) as {
+		primary?: string;
+		emergency: boolean;
+		checks: Record<string, unknown>;
+		transactions: { mode: string; stage: string; terminal?: string }[];
+		writerStarted: boolean;
+		writerFinished: boolean;
+		before: unknown;
+		after: unknown;
 	};
-	await writeFile(info.outputPath("native-shared-signing-acquisition.json"), JSON.stringify(result), {flag: "wx"});
-	expect(result.primary).toBeUndefined(); expect(result.emergency).toBe(false);
-	expect(result.checks.firstImageReads).toBeGreaterThan(0); expect(result.checks.rowCount).toBeGreaterThan(3);
+	await writeFile(info.outputPath("native-shared-signing-acquisition.json"), JSON.stringify(result), { flag: "wx" });
+	expect(result.primary).toBeUndefined();
+	expect(result.emergency).toBe(false);
+	expect(result.checks.firstImageReads).toBeGreaterThan(0);
+	expect(result.checks.rowCount).toBeGreaterThan(3);
 	expect(result.checks.secondImageReads).toBe(0);
-	for (const key of ["writerExcludedWithBoth", "sameCompleteRows", "detachedRows", "duplicateVoteRefused",
-		"duplicateEvidenceRefused", "foreignObjectRefused", "releasedRoleRefused", "writerExcludedAfterFirstRelease",
-		"closedRefused", "childCleanupJoined"]) expect(result.checks[key], key).toBe(true);
-	expect(result.transactions).toEqual([{mode: "readonly", stage: "vote", terminal: "complete"},
-		{mode: "readwrite", stage: "foreign", terminal: "complete"}]);
+	for (const key of [
+		"writerExcludedWithBoth",
+		"sameCompleteRows",
+		"detachedRows",
+		"duplicateVoteRefused",
+		"duplicateEvidenceRefused",
+		"foreignObjectRefused",
+		"releasedRoleRefused",
+		"writerExcludedAfterFirstRelease",
+		"closedRefused",
+		"childCleanupJoined",
+	])
+		expect(result.checks[key], key).toBe(true);
+	expect(result.transactions).toEqual([
+		{ mode: "readonly", stage: "vote", terminal: "complete" },
+		{ mode: "readwrite", stage: "foreign", terminal: "complete" },
+	]);
 	expect(result.writerStarted && result.writerFinished).toBe(true);
 	expect(result.after).toEqual(result.before);
 });
-test("native paired retirement joins sibling custody before original signing CAS and fresh readback", async ({page}, info) => {
+test("native paired retirement joins sibling custody before original signing CAS and fresh readback", async ({
+	page,
+}, info) => {
 	await page.goto(server.origin);
-	const result = await page.evaluate(name => window.sharedSigningAcquisition(name, true), `paired-retirement-${crypto.randomUUID()}`) as {
-		primary?: string; emergency: boolean; checks: Record<string, unknown>;
-		transactions: {mode: string; stage: string; terminal?: string}[];
-		writerStarted: boolean; writerFinished: boolean;
+	const result = (await page.evaluate(
+		(name) => window.sharedSigningAcquisition(name, true),
+		`paired-retirement-${crypto.randomUUID()}`
+	)) as {
+		primary?: string;
+		emergency: boolean;
+		checks: Record<string, unknown>;
+		transactions: { mode: string; stage: string; terminal?: string }[];
+		writerStarted: boolean;
+		writerFinished: boolean;
 	};
-	await writeFile(info.outputPath("native-paired-retirement.json"), JSON.stringify(result), {flag: "wx"});
-	expect(result.primary).toBeUndefined(); expect(result.emergency).toBe(false);
+	await writeFile(info.outputPath("native-paired-retirement.json"), JSON.stringify(result), { flag: "wx" });
+	expect(result.primary).toBeUndefined();
+	expect(result.emergency).toBe(false);
 	expect(result.checks.secondImageReads).toBe(0);
-	for (const key of ["writerExcludedWithBoth", "sameCompleteRows", "detachedRows", "duplicateVoteRefused",
-		"duplicateEvidenceRefused", "foreignObjectRefused", "releasedRoleRefused", "writerExcludedAfterFirstRelease",
-		"mixedPurposeRefused", "mutationRevokesRead", "sameReadback", "closedRefused", "childCleanupJoined"])
+	for (const key of [
+		"writerExcludedWithBoth",
+		"sameCompleteRows",
+		"detachedRows",
+		"duplicateVoteRefused",
+		"duplicateEvidenceRefused",
+		"foreignObjectRefused",
+		"releasedRoleRefused",
+		"writerExcludedAfterFirstRelease",
+		"mixedPurposeRefused",
+		"mutationRevokesRead",
+		"sameReadback",
+		"closedRefused",
+		"childCleanupJoined",
+	])
 		expect(result.checks[key], key).toBe(true);
-	expect(result.checks.mutationBeforeJoin).toEqual({ok: false, reason: "READ_JOIN_REQUIRED"});
-	expect(result.checks.mutationDuringCheck).toEqual({ok: false, reason: "READ_JOIN_REQUIRED"});
-	expect(result.checks.prepareAfterJoin).toMatchObject({ok: true, control: {revision: 1, sequence: 1}});
-	expect(result.checks.mutationOneUse).toEqual({ok: false, reason: "READ_RELEASED"});
-	expect(result.checks.freshReadback).toMatchObject({throughEpoch: 0, protectedEpochs: [0],
-		decisionDigest: "22".repeat(32), sourceProofDigest: "33".repeat(32)});
-	expect(result.transactions).toEqual([{mode: "readonly", stage: "vote", terminal: "complete"},
-		{mode: "readwrite", stage: "foreign", terminal: "complete"},
-		{mode: "readwrite", stage: "retirement", terminal: "complete"},
-		{mode: "readonly", stage: "readback", terminal: "complete"}]);
+	expect(result.checks.mutationBeforeJoin).toEqual({ ok: false, reason: "READ_JOIN_REQUIRED" });
+	expect(result.checks.mutationDuringCheck).toEqual({ ok: false, reason: "READ_JOIN_REQUIRED" });
+	expect(result.checks.prepareAfterJoin).toMatchObject({ ok: true, control: { revision: 1, sequence: 1 } });
+	expect(result.checks.mutationOneUse).toEqual({ ok: false, reason: "READ_RELEASED" });
+	expect(result.checks.freshReadback).toMatchObject({
+		throughEpoch: 0,
+		protectedEpochs: [0],
+		decisionDigest: "22".repeat(32),
+		sourceProofDigest: "33".repeat(32),
+	});
+	expect(result.transactions).toEqual([
+		{ mode: "readonly", stage: "vote", terminal: "complete" },
+		{ mode: "readwrite", stage: "foreign", terminal: "complete" },
+		{ mode: "readwrite", stage: "retirement", terminal: "complete" },
+		{ mode: "readonly", stage: "readback", terminal: "complete" },
+	]);
 	expect(result.writerStarted && result.writerFinished).toBe(true);
 });
 for (const scenario of [

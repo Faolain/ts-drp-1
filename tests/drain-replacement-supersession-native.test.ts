@@ -116,9 +116,9 @@ async function supersessionRoom() {
 		expect(writer.room.authority()?.epoch).toBe(epoch);
 	};
 	const block = (room: typeof creator): string => {
-		const found = (room.room.projection() as { blocks: readonly { id: string; kind: string; x: number }[] }).blocks.find(
-			(value) => value.id === "m-1"
-		);
+		const found = (
+			room.room.projection() as { blocks: readonly { id: string; kind: string; x: number }[] }
+		).blocks.find((value) => value.id === "m-1");
 		return found === undefined ? "absent" : `${found.kind}(${found.x})`;
 	};
 	return { creator, writer, deliver, deliverFenceLoseRest, rollover, block };
@@ -136,7 +136,10 @@ async function settleAfterRuleR(room: Awaited<ReturnType<typeof supersessionRoom
 	await room.rollover(epoch, true);
 	const ruleR = await room.deliverFenceLoseRest();
 	// The setup: rule R stopped the drain after one replacement (the older stone before the fix).
-	expect(ruleR.filter((row) => !row.endsWith(":control")).length, `rule R carries one row: ${JSON.stringify(ruleR)}`).toBe(1);
+	expect(
+		ruleR.filter((row) => !row.endsWith(":control")).length,
+		`rule R carries one row: ${JSON.stringify(ruleR)}`
+	).toBe(1);
 	await room.rollover(epoch + 1);
 	const carried = await room.deliver();
 	await room.rollover(epoch + 2);
@@ -172,12 +175,17 @@ it("a reissued given-back placement is never carried after the member's newer pl
 	refusing = true;
 	await room.rollover(2);
 	const undelivered = required(room.writer.room.settlementStatus?.()).undelivered;
-	expect(undelivered.map((move) => move.operations[0]?.kind), "the stone is given back").toEqual(["stone"]);
+	expect(
+		undelivered.map((move) => move.operations[0]?.kind),
+		"the stone is given back"
+	).toEqual(["stone"]);
 	await room.deliver();
 	await room.rollover(3);
 	await room.deliver();
 	// Epoch 3: the member reissues the given-back stone with its record, then places the block as sand.
-	await room.writer.room.issue(required(undelivered[0]?.operations[0]), { handBack: required(undelivered[0]).handBack });
+	await room.writer.room.issue(required(undelivered[0]?.operations[0]), {
+		handBack: required(undelivered[0]).handBack,
+	});
 	await room.writer.room.issue(place("sand", 2));
 	const settled = await settleAfterRuleR(room, 4);
 	console.log(`DRAIN_SUPERSESSION_REISSUE ${JSON.stringify(settled)}`);

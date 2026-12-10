@@ -7,9 +7,7 @@ import {
 	type CreatorIssuanceRetirementSigningRequest,
 	mintCreatorIssuanceRetirementSigningRequest,
 } from "./internal/creator-issuance-retirement-signing-request.js";
-import {
-	resolveCreatorAnchorTrustMaterial,
-} from "./internal/seal-authority-custody.js";
+import { resolveCreatorAnchorTrustMaterial } from "./internal/seal-authority-custody.js";
 
 export const CREATOR_ISSUANCE_RETIREMENT_KIND = "drp-creator-issuance-retirement-state" as const;
 export const CREATOR_ISSUANCE_RETIREMENT_MAX_RECORD_BYTES = 8192 as const;
@@ -242,14 +240,9 @@ export function creatorRetirementEncodingWidths(
 	)
 		throw new TypeError("invalid retirement sizing fields");
 	const unknown64Width = 1 + 1 + 64; // STRING64 digest or BYTES64 signature.
-	const qcRefWidth =
-		canonicalWidth({ byteLength: commitQcByteLength }) +
-		canonicalWidth("digest") +
-		unknown64Width;
-	const unsignedPreimageByteLength =
-		canonicalWidth(known) + canonicalWidth("commitQcRef") + qcRefWidth;
-	const signedRecordByteLength =
-		unsignedPreimageByteLength + canonicalWidth(signatureField) + unknown64Width;
+	const qcRefWidth = canonicalWidth({ byteLength: commitQcByteLength }) + canonicalWidth("digest") + unknown64Width;
+	const unsignedPreimageByteLength = canonicalWidth(known) + canonicalWidth("commitQcRef") + qcRefWidth;
+	const signedRecordByteLength = unsignedPreimageByteLength + canonicalWidth(signatureField) + unknown64Width;
 	return Object.freeze({ unsignedPreimageByteLength, signedRecordByteLength });
 }
 
@@ -257,8 +250,13 @@ export function creatorRetirementEncodingWidths(
  * projections confer no trust, signing request, checkpoint or retirement grant. */
 export function creatorIssuanceRetirementFields(
 	input: Readonly<Record<string, unknown>>,
-	current: Readonly<{currentAnchorDigest: unknown; currentEpoch: unknown; genesisAnchorDigest: unknown; objectId: unknown}>,
-	successor: Readonly<{currentAnchorDigest: unknown; currentEpoch: unknown}>
+	current: Readonly<{
+		currentAnchorDigest: unknown;
+		currentEpoch: unknown;
+		genesisAnchorDigest: unknown;
+		objectId: unknown;
+	}>,
+	successor: Readonly<{ currentAnchorDigest: unknown; currentEpoch: unknown }>
 ): Readonly<Record<string, unknown>> {
 	return Object.freeze({
 		admittedAuthorSequence: input.admittedAuthorSequence,

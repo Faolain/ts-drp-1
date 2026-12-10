@@ -1,15 +1,32 @@
 import {
- consumeSealDetailRetirementIntent, consumeSealRoundChangeIntent, consumeSealSoloBatchIntent, consumeSealVoteIntent,
- mintSealStorePort, resolveSealVoterEnrollment, type SealStorePort,
+	consumeSealDetailRetirementIntent,
+	consumeSealRoundChangeIntent,
+	consumeSealSoloBatchIntent,
+	consumeSealVoteIntent,
+	mintSealStorePort,
+	resolveSealVoterEnrollment,
+	type SealStorePort,
 } from "@ts-drp/seal/internal/storage-port";
-import {type CreatorCloseEvidenceStore, mintCreatorCloseEvidenceStore} from "@ts-drp/seal/internal/creator-close-intent";
-import {CURRENT_BROWSER_SCHEMA_VERSION} from "./internal/schema-idb.js";
-import {openInternalSealVoteStore, createInternalSealVoteStore, type InternalSealVoteStore} from "./internal/seal-vote-store.js";
-import {openInternalSealEvidenceStore, createInternalSealEvidenceStore, type InternalSealEvidenceStore, type PeerSealEvidence} from "./internal/seal-evidence-store.js";
-import {openSigningBackend} from "./internal/signing-backend.js";
-import {registerBrowserRoomSigningStore} from "./internal/signing-retirement.js";
+import {
+	type CreatorCloseEvidenceStore,
+	mintCreatorCloseEvidenceStore,
+} from "@ts-drp/seal/internal/creator-close-intent";
+import { CURRENT_BROWSER_SCHEMA_VERSION } from "./internal/schema-idb.js";
+import {
+	openInternalSealVoteStore,
+	createInternalSealVoteStore,
+	type InternalSealVoteStore,
+} from "./internal/seal-vote-store.js";
+import {
+	openInternalSealEvidenceStore,
+	createInternalSealEvidenceStore,
+	type InternalSealEvidenceStore,
+	type PeerSealEvidence,
+} from "./internal/seal-evidence-store.js";
+import { openSigningBackend } from "./internal/signing-backend.js";
+import { registerBrowserRoomSigningStore } from "./internal/signing-retirement.js";
 
-export type {PeerSealEvidence} from "./internal/seal-evidence-store.js";
+export type { PeerSealEvidence } from "./internal/seal-evidence-store.js";
 
 /**
  * Opens the public observation/store constructor over the primary browser database.
@@ -36,7 +53,7 @@ export async function openBrowserSealVoteStore(input: Readonly<{ databaseName: s
 	) {
 		throw new TypeError("browser seal-vote input must contain one databaseName");
 	}
-	return buildBrowserSealVoteStore(await openInternalSealVoteStore({databaseName: input.databaseName}));
+	return buildBrowserSealVoteStore(await openInternalSealVoteStore({ databaseName: input.databaseName }));
 }
 
 async function buildBrowserSealVoteStore(internal: InternalSealVoteStore, pairedEvidenceStore?: unknown) {
@@ -142,7 +159,7 @@ export async function openBrowserSealEvidenceStore(input: Readonly<{ databaseNam
 	) {
 		throw new TypeError("browser seal-evidence input must contain one databaseName");
 	}
-	return buildBrowserSealEvidenceStore(await openInternalSealEvidenceStore({databaseName: input.databaseName}));
+	return buildBrowserSealEvidenceStore(await openInternalSealEvidenceStore({ databaseName: input.databaseName }));
 }
 
 async function buildBrowserSealEvidenceStore(internal: InternalSealEvidenceStore) {
@@ -186,8 +203,10 @@ async function buildBrowserSealEvidenceStore(internal: InternalSealEvidenceStore
 			incarnation: internal.incarnation,
 			version: CURRENT_BROWSER_SCHEMA_VERSION,
 		}),
-		persistPeerEvidence: ({ evidence }: Readonly<{evidence: PeerSealEvidence}>) => internal.persistPeerEvidence(evidence),
-		restorePeerEvidence: ({ evidence }: Readonly<{evidence: PeerSealEvidence}>) => internal.restorePeerEvidence(evidence),
+		persistPeerEvidence: ({ evidence }: Readonly<{ evidence: PeerSealEvidence }>) =>
+			internal.persistPeerEvidence(evidence),
+		restorePeerEvidence: ({ evidence }: Readonly<{ evidence: PeerSealEvidence }>) =>
+			internal.restorePeerEvidence(evidence),
 		servePeerEvidence: selectPeerEvidence,
 		store: mintCreatorCloseEvidenceStore({
 			acquireRetirementObservation: (input) => internal.acquireRetirementObservation(input),
@@ -199,28 +218,42 @@ async function buildBrowserSealEvidenceStore(internal: InternalSealEvidenceStore
 	});
 }
 
-
 /** Opens both original signing facets over ONE native connection and lifetime.
  * Facets have no independent close; the returned root revokes and joins both. */
-export async function openBrowserSealSigningStore(input: Readonly<{databaseName: string}>) {
- if (input === null || typeof input !== "object" || Reflect.ownKeys(input).length !== 1 ||
-  typeof input.databaseName !== "string" || input.databaseName.length === 0)
-  throw new TypeError("browser seal-signing input must contain one databaseName");
- return openSigningFacets(await openSigningBackend(input), input);
+export async function openBrowserSealSigningStore(input: Readonly<{ databaseName: string }>) {
+	if (
+		input === null ||
+		typeof input !== "object" ||
+		Reflect.ownKeys(input).length !== 1 ||
+		typeof input.databaseName !== "string" ||
+		input.databaseName.length === 0
+	)
+		throw new TypeError("browser seal-signing input must contain one databaseName");
+	return openSigningFacets(await openSigningBackend(input), input);
 }
 
-async function openSigningFacets(backend: Awaited<ReturnType<typeof openSigningBackend>>,
- input: Readonly<{databaseName: string}>) {
- try {
-  const evidence = await buildBrowserSealEvidenceStore(createInternalSealEvidenceStore(backend, true));
-  const vote = await buildBrowserSealVoteStore(createInternalSealVoteStore(backend, input, true), evidence.store);
-  const {close: _voteClose, ...voteFacet} = vote, {close: _evidenceClose, ...evidenceFacet} = evidence;
-  return Object.freeze({vote: Object.freeze(voteFacet), evidence: Object.freeze(evidenceFacet), close: () => backend.participant.close()});
- } catch (primary) {
-  try { await backend.participant.close(); }
-  catch (cleanup) { throw new AggregateError([primary, cleanup], "combined signing open and release failed", {cause: primary}); }
-  throw primary;
- }
+async function openSigningFacets(
+	backend: Awaited<ReturnType<typeof openSigningBackend>>,
+	input: Readonly<{ databaseName: string }>
+) {
+	try {
+		const evidence = await buildBrowserSealEvidenceStore(createInternalSealEvidenceStore(backend, true));
+		const vote = await buildBrowserSealVoteStore(createInternalSealVoteStore(backend, input, true), evidence.store);
+		const { close: _voteClose, ...voteFacet } = vote,
+			{ close: _evidenceClose, ...evidenceFacet } = evidence;
+		return Object.freeze({
+			vote: Object.freeze(voteFacet),
+			evidence: Object.freeze(evidenceFacet),
+			close: () => backend.participant.close(),
+		});
+	} catch (primary) {
+		try {
+			await backend.participant.close();
+		} catch (cleanup) {
+			throw new AggregateError([primary, cleanup], "combined signing open and release failed", { cause: primary });
+		}
+		throw primary;
+	}
 }
 
 function captureRoomSigningInput(input: Readonly<{ databaseName: string }>, label: string): string {

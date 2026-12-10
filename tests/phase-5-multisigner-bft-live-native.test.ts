@@ -65,12 +65,14 @@ function deterministicKeyPair(id: string, byteFill: number): TestKeyPair {
 	});
 }
 
-function buildCertifiedGenesis(input: Readonly<{
-	readonly objectId: string;
-	readonly profileId: MultiSignerProfileId;
-	readonly quorum: number;
-	readonly signers: readonly TestKeyPair[];
-}>): Readonly<{
+function buildCertifiedGenesis(
+	input: Readonly<{
+		readonly objectId: string;
+		readonly profileId: MultiSignerProfileId;
+		readonly quorum: number;
+		readonly signers: readonly TestKeyPair[];
+	}>
+): Readonly<{
 	readonly anchorDigest: string;
 	readonly installInput: Readonly<{
 		readonly exactCanonicalCertifiedGenesisCertificateBytes: Uint8Array;
@@ -347,543 +349,547 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 		}
 	});
 
-	it(
-		"Test 2 (attested-bft-v1, 3-of-4 signers, f=1 Leader Crash Failover): kills Leader 0 mid-epoch -> pacemaker rotates to Leader 1 -> seals Epoch 1 & Epoch 2 -> Leader 0 reconnects & catches up to Epoch 2",
-		async () => {
-			const dir = mkdtempSync(join(tmpdir(), "ts-drp-ms-bft-failover-"));
-			tempDirs.push(dir);
+	it("Test 2 (attested-bft-v1, 3-of-4 signers, f=1 Leader Crash Failover): kills Leader 0 mid-epoch -> pacemaker rotates to Leader 1 -> seals Epoch 1 & Epoch 2 -> Leader 0 reconnects & catches up to Epoch 2", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ts-drp-ms-bft-failover-"));
+		tempDirs.push(dir);
 
-			const signerKeys = [
-				deterministicKeyPair("signer-0", 21),
-				deterministicKeyPair("signer-1", 22),
-				deterministicKeyPair("signer-2", 23),
-				deterministicKeyPair("signer-3", 24),
-			];
-			const writerKey = deterministicKeyPair("writer-live", 31);
-			const authorizedAuthors = new Map<string, Uint8Array>([[writerKey.publicKeyHex, writerKey.publicKey]]);
+		const signerKeys = [
+			deterministicKeyPair("signer-0", 21),
+			deterministicKeyPair("signer-1", 22),
+			deterministicKeyPair("signer-2", 23),
+			deterministicKeyPair("signer-3", 24),
+		];
+		const writerKey = deterministicKeyPair("writer-live", 31);
+		const authorizedAuthors = new Map<string, Uint8Array>([[writerKey.publicKeyHex, writerKey.publicKey]]);
 
-			const genesis = buildCertifiedGenesis({
-				objectId: "attestedbft:22222222222222222222222222222222",
-				profileId: "attested-bft-v1",
-				quorum: 3,
-				signers: signerKeys,
+		const genesis = buildCertifiedGenesis({
+			objectId: "attestedbft:22222222222222222222222222222222",
+			profileId: "attested-bft-v1",
+			quorum: 3,
+			signers: signerKeys,
+		});
+		const mesh = createInMemoryMultiSignerMesh();
+
+		const openSignerPeer = async (index: number, dbSuffix = ""): Promise<MultiSignerCloseCoordinatorHandle> => {
+			const key = signerKeys[index]!;
+			const installed = installCertifiedAnchorTrustRoot(genesis.installInput);
+			if (!installed.ok) throw new Error(installed.reason);
+			const voteStore = await openNodeSealVoteStore({
+				filename: join(dir, `${key.id}${dbSuffix}.sqlite`),
+				initialization: "create",
 			});
-			const mesh = createInMemoryMultiSignerMesh();
-
-			const openSignerPeer = async (index: number, dbSuffix = ""): Promise<MultiSignerCloseCoordinatorHandle> => {
-				const key = signerKeys[index]!;
-				const installed = installCertifiedAnchorTrustRoot(genesis.installInput);
-				if (!installed.ok) throw new Error(installed.reason);
-				const voteStore = await openNodeSealVoteStore({
-					filename: join(dir, `${key.id}${dbSuffix}.sqlite`),
-					initialization: "create",
-				});
-				closers.push(() => voteStore.close());
-				const finality = await createRecoverableFinalitySigner({ seed: key.seed });
-				const coordinator = await createMultiSignerCloseCoordinator({
-					authorizedAuthors,
-					exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
-					exactCanonicalParametersBytes: PARAMETERS_BYTES,
-					initialTrust: installed.trust,
-					localSigner: {
-						expectedStorageIncarnation: voteStore.observation.incarnation,
-						signer: finality.signer,
-						signerPublicKey: finality.publicKey,
-						store: voteStore.store,
-					},
-					transport: mesh.connect(key.id),
-				});
-				closers.push(() => coordinator.close());
-				return coordinator;
-			};
-
-			const signer0 = await openSignerPeer(0);
-			const signer1 = await openSignerPeer(1);
-			const signer2 = await openSignerPeer(2);
-			const signer3 = await openSignerPeer(3);
-
-			const writerInstalled = installCertifiedAnchorTrustRoot(genesis.installInput);
-			expect(writerInstalled.ok).toBe(true);
-			if (!writerInstalled.ok) return;
-			const writer = await createMultiSignerCloseCoordinator({
+			closers.push(() => voteStore.close());
+			const finality = await createRecoverableFinalitySigner({ seed: key.seed });
+			const coordinator = await createMultiSignerCloseCoordinator({
 				authorizedAuthors,
 				exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
 				exactCanonicalParametersBytes: PARAMETERS_BYTES,
-				initialTrust: writerInstalled.trust,
-				localAuthor: {
-					authorId: writerKey.publicKeyHex,
-					signRegisteredVertexDigest: (digest) => ed25519.sign(digest, writerKey.seed),
+				initialTrust: installed.trust,
+				localSigner: {
+					expectedStorageIncarnation: voteStore.observation.incarnation,
+					signer: finality.signer,
+					signerPublicKey: finality.publicKey,
+					store: voteStore.store,
 				},
-				transport: mesh.connect("writer-live"),
+				transport: mesh.connect(key.id),
 			});
-			closers.push(() => writer.close());
+			closers.push(() => coordinator.close());
+			return coordinator;
+		};
 
-			const observerInstalled = installCertifiedAnchorTrustRoot(genesis.installInput);
-			expect(observerInstalled.ok).toBe(true);
-			if (!observerInstalled.ok) return;
-			const observer = await createMultiSignerCloseCoordinator({
-				authorizedAuthors,
-				exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
-				exactCanonicalParametersBytes: PARAMETERS_BYTES,
-				initialTrust: observerInstalled.trust,
-				transport: mesh.connect("observer"),
-			});
-			closers.push(() => observer.close());
+		const signer0 = await openSignerPeer(0);
+		const signer1 = await openSignerPeer(1);
+		const signer2 = await openSignerPeer(2);
+		const signer3 = await openSignerPeer(3);
 
-			// Active write in Epoch 0 before crash.
-			await writer.issueOperation({ key: "phase", type: "set", value: "epoch-0-before-crash" });
-			await flushMicrotasks();
+		const writerInstalled = installCertifiedAnchorTrustRoot(genesis.installInput);
+		expect(writerInstalled.ok).toBe(true);
+		if (!writerInstalled.ok) return;
+		const writer = await createMultiSignerCloseCoordinator({
+			authorizedAuthors,
+			exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
+			exactCanonicalParametersBytes: PARAMETERS_BYTES,
+			initialTrust: writerInstalled.trust,
+			localAuthor: {
+				authorId: writerKey.publicKeyHex,
+				signRegisteredVertexDigest: (digest) => ed25519.sign(digest, writerKey.seed),
+			},
+			transport: mesh.connect("writer-live"),
+		});
+		closers.push(() => writer.close());
 
-			// CRASH & DISCONNECT primary Creator / Leader 0 mid-epoch!
-			mesh.disconnect("signer-0");
-			await signer0.close();
+		const observerInstalled = installCertifiedAnchorTrustRoot(genesis.installInput);
+		expect(observerInstalled.ok).toBe(true);
+		if (!observerInstalled.ok) return;
+		const observer = await createMultiSignerCloseCoordinator({
+			authorizedAuthors,
+			exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
+			exactCanonicalParametersBytes: PARAMETERS_BYTES,
+			initialTrust: observerInstalled.trust,
+			transport: mesh.connect("observer"),
+		});
+		closers.push(() => observer.close());
 
-			// Surviving peers initiate Epoch 0 close; real pacemaker times out round 0 (1000 ms),
-			// rotates to round 1 (Leader 1), collects q=3 round-changes from Signers 1, 2, 3,
-			// forms real Ed25519 PrepareQC + CommitQC, and installs Epoch 1!
-			const seal0Failover = await signer1.sealEpoch({ closeReason: "leader-failover", timeoutMs: 10_000 });
-			expect(seal0Failover.epoch).toBe(0);
-			expect(seal0Failover.successorEpoch).toBe(1);
-			expect(seal0Failover.round).toBe(1);
-			expect(seal0Failover.leaderId).toBe("signer-1");
-			expect(seal0Failover.failoverOccurred).toBe(true);
-			expect(seal0Failover.profileId).toBe("attested-bft-v1");
-			expect(seal0Failover.quorum).toBe(3);
-			expect(seal0Failover.signerIds).toEqual(["signer-1", "signer-2", "signer-3"]);
-			await flushMicrotasks();
+		// Active write in Epoch 0 before crash.
+		await writer.issueOperation({ key: "phase", type: "set", value: "epoch-0-before-crash" });
+		await flushMicrotasks();
 
-			const survivors = [signer1, signer2, signer3, writer, observer];
-			for (const peer of survivors) {
-				expect(peer.status().currentEpoch).toBe(1);
-				expect(peer.status().currentAnchorDigest).toBe(seal0Failover.successorAnchorDigest);
-				expect(peer.stateDigest()).toBe(seal0Failover.stateDigest);
-				expect(peer.foldedState()).toEqual({ phase: "epoch-0-before-crash" });
-			}
+		// CRASH & DISCONNECT primary Creator / Leader 0 mid-epoch!
+		mesh.disconnect("signer-0");
+		await signer0.close();
 
-			// Surviving peers keep writing in Epoch 1 while Leader 0 is still offline!
-			await writer.issueOperation({ key: "phase", type: "set", value: "epoch-1-under-leader-1" });
-			await writer.issueOperation({ key: "survivorWrite", type: "set", value: 99 });
-			await flushMicrotasks();
+		// Surviving peers initiate Epoch 0 close; real pacemaker times out round 0 (1000 ms),
+		// rotates to round 1 (Leader 1), collects q=3 round-changes from Signers 1, 2, 3,
+		// forms real Ed25519 PrepareQC + CommitQC, and installs Epoch 1!
+		const seal0Failover = await signer1.sealEpoch({ closeReason: "leader-failover", timeoutMs: 10_000 });
+		expect(seal0Failover.epoch).toBe(0);
+		expect(seal0Failover.successorEpoch).toBe(1);
+		expect(seal0Failover.round).toBe(1);
+		expect(seal0Failover.leaderId).toBe("signer-1");
+		expect(seal0Failover.failoverOccurred).toBe(true);
+		expect(seal0Failover.profileId).toBe("attested-bft-v1");
+		expect(seal0Failover.quorum).toBe(3);
+		expect(seal0Failover.signerIds).toEqual(["signer-1", "signer-2", "signer-3"]);
+		await flushMicrotasks();
 
-			// Seal Epoch 1 -> Epoch 2 with Leader 0 still dead (pacemaker fails over again to round 1, Leader 1).
-			const seal1Failover = await signer2.sealEpoch({ closeReason: "leader-failover-2", timeoutMs: 10_000 });
-			expect(seal1Failover.epoch).toBe(1);
-			expect(seal1Failover.successorEpoch).toBe(2);
-			expect(seal1Failover.round).toBe(1);
-			expect(seal1Failover.leaderId).toBe("signer-1");
-			expect(seal1Failover.failoverOccurred).toBe(true);
-			expect(seal1Failover.signerIds).toEqual(["signer-1", "signer-2", "signer-3"]);
-			await flushMicrotasks();
+		const survivors = [signer1, signer2, signer3, writer, observer];
+		for (const peer of survivors) {
+			expect(peer.status().currentEpoch).toBe(1);
+			expect(peer.status().currentAnchorDigest).toBe(seal0Failover.successorAnchorDigest);
+			expect(peer.stateDigest()).toBe(seal0Failover.stateDigest);
+			expect(peer.foldedState()).toEqual({ phase: "epoch-0-before-crash" });
+		}
 
-			// Write in Epoch 2 on surviving peers.
-			await writer.issueOperation({ key: "epoch2Live", type: "set", value: "converged" });
-			await flushMicrotasks();
+		// Surviving peers keep writing in Epoch 1 while Leader 0 is still offline!
+		await writer.issueOperation({ key: "phase", type: "set", value: "epoch-1-under-leader-1" });
+		await writer.issueOperation({ key: "survivorWrite", type: "set", value: 99 });
+		await flushMicrotasks();
 
-			const expectedEpoch2State = {
-				epoch2Live: "converged",
-				phase: "epoch-1-under-leader-1",
-				survivorWrite: 99,
-			};
-			const expectedEpoch2Digest = signer1.stateDigest();
-			for (const peer of survivors) {
-				expect(peer.status().currentEpoch).toBe(2);
-				expect(peer.status().currentAnchorDigest).toBe(seal1Failover.successorAnchorDigest);
-				expect(peer.stateDigest()).toBe(expectedEpoch2Digest);
-				expect(peer.foldedState()).toEqual(expectedEpoch2State);
-			}
+		// Seal Epoch 1 -> Epoch 2 with Leader 0 still dead (pacemaker fails over again to round 1, Leader 1).
+		const seal1Failover = await signer2.sealEpoch({ closeReason: "leader-failover-2", timeoutMs: 10_000 });
+		expect(seal1Failover.epoch).toBe(1);
+		expect(seal1Failover.successorEpoch).toBe(2);
+		expect(seal1Failover.round).toBe(1);
+		expect(seal1Failover.leaderId).toBe("signer-1");
+		expect(seal1Failover.failoverOccurred).toBe(true);
+		expect(seal1Failover.signerIds).toEqual(["signer-1", "signer-2", "signer-3"]);
+		await flushMicrotasks();
 
-			// Former crashed Leader 0 reopens from Epoch 0 storage, reconnects, and catches up cleanly to Epoch 2!
-			mesh.reconnect("signer-0");
-			const reopenedSigner0 = await openSignerPeer(0, "-reopen");
-			expect(reopenedSigner0.status().currentEpoch).toBe(0);
+		// Write in Epoch 2 on surviving peers.
+		await writer.issueOperation({ key: "epoch2Live", type: "set", value: "converged" });
+		await flushMicrotasks();
 
-			const caughtUpEpoch = await reopenedSigner0.requestCatchUp({ timeoutMs: 5_000 });
-			await flushMicrotasks();
-			expect(caughtUpEpoch).toBe(2);
-			expect(reopenedSigner0.status().currentEpoch).toBe(2);
-			expect(reopenedSigner0.status().currentAnchorDigest).toBe(seal1Failover.successorAnchorDigest);
-			expect(reopenedSigner0.stateDigest()).toBe(expectedEpoch2Digest);
-			expect(reopenedSigner0.foldedState()).toEqual(expectedEpoch2State);
-			expect(reopenedSigner0.transitions()).toHaveLength(2);
-		},
-		20_000
-	);
+		const expectedEpoch2State = {
+			epoch2Live: "converged",
+			phase: "epoch-1-under-leader-1",
+			survivorWrite: 99,
+		};
+		const expectedEpoch2Digest = signer1.stateDigest();
+		for (const peer of survivors) {
+			expect(peer.status().currentEpoch).toBe(2);
+			expect(peer.status().currentAnchorDigest).toBe(seal1Failover.successorAnchorDigest);
+			expect(peer.stateDigest()).toBe(expectedEpoch2Digest);
+			expect(peer.foldedState()).toEqual(expectedEpoch2State);
+		}
 
-	it(
-		"Test 3 (Byzantine Equivocation & Forged Quorum Refusal): rejects conflicting proposals, double-votes, sub-quorum QCs, duplicate signers, tampered signatures, and PrepareQC-as-CommitQC fail-closed while honest signers still seal safely",
-		async () => {
-			const dir = mkdtempSync(join(tmpdir(), "ts-drp-ms-bft-byz-"));
-			tempDirs.push(dir);
+		// Former crashed Leader 0 reopens from Epoch 0 storage, reconnects, and catches up cleanly to Epoch 2!
+		mesh.reconnect("signer-0");
+		const reopenedSigner0 = await openSignerPeer(0, "-reopen");
+		expect(reopenedSigner0.status().currentEpoch).toBe(0);
 
-			const signerKeys = [
-				deterministicKeyPair("signer-0", 41),
-				deterministicKeyPair("signer-1", 42),
-				deterministicKeyPair("signer-2", 43),
-				deterministicKeyPair("signer-3", 44),
-			];
-			const authorizedAuthors = new Map<string, Uint8Array>();
+		const caughtUpEpoch = await reopenedSigner0.requestCatchUp({ timeoutMs: 5_000 });
+		await flushMicrotasks();
+		expect(caughtUpEpoch).toBe(2);
+		expect(reopenedSigner0.status().currentEpoch).toBe(2);
+		expect(reopenedSigner0.status().currentAnchorDigest).toBe(seal1Failover.successorAnchorDigest);
+		expect(reopenedSigner0.stateDigest()).toBe(expectedEpoch2Digest);
+		expect(reopenedSigner0.foldedState()).toEqual(expectedEpoch2State);
+		expect(reopenedSigner0.transitions()).toHaveLength(2);
+	}, 20_000);
 
-			const genesis = buildCertifiedGenesis({
-				objectId: "attestedbft:33333333333333333333333333333333",
-				profileId: "attested-bft-v1",
-				quorum: 3,
-				signers: signerKeys,
-			});
-			const mesh = createInMemoryMultiSignerMesh();
+	it("Test 3 (Byzantine Equivocation & Forged Quorum Refusal): rejects conflicting proposals, double-votes, sub-quorum QCs, duplicate signers, tampered signatures, and PrepareQC-as-CommitQC fail-closed while honest signers still seal safely", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ts-drp-ms-bft-byz-"));
+		tempDirs.push(dir);
 
-			// Open honest signers 1, 2, 3 and an observer (signer-0 acts as Byzantine leader!).
-			const honestSigners: MultiSignerCloseCoordinatorHandle[] = [];
-			for (const index of [1, 2, 3]) {
-				const key = signerKeys[index]!;
-				const installed = installCertifiedAnchorTrustRoot(genesis.installInput);
-				expect(installed.ok).toBe(true);
-				if (!installed.ok) return;
-				const voteStore = await openNodeSealVoteStore({
+		const signerKeys = [
+			deterministicKeyPair("signer-0", 41),
+			deterministicKeyPair("signer-1", 42),
+			deterministicKeyPair("signer-2", 43),
+			deterministicKeyPair("signer-3", 44),
+		];
+		const authorizedAuthors = new Map<string, Uint8Array>();
+
+		const genesis = buildCertifiedGenesis({
+			objectId: "attestedbft:33333333333333333333333333333333",
+			profileId: "attested-bft-v1",
+			quorum: 3,
+			signers: signerKeys,
+		});
+		const mesh = createInMemoryMultiSignerMesh();
+
+		// Open honest signers 1, 2, 3 and an observer (signer-0 acts as Byzantine leader!).
+		const honestSigners: MultiSignerCloseCoordinatorHandle[] = [];
+		for (const index of [1, 2, 3]) {
+			const key = signerKeys[index]!;
+			const installed = installCertifiedAnchorTrustRoot(genesis.installInput);
+			expect(installed.ok).toBe(true);
+			if (!installed.ok) return;
+			const voteStore = await openNodeSealVoteStore({
 				filename: join(dir, `${key.id}.sqlite`),
 				initialization: "create",
 			});
-				closers.push(() => voteStore.close());
-				const finality = await createRecoverableFinalitySigner({ seed: key.seed });
-				const coordinator = await createMultiSignerCloseCoordinator({
-					authorizedAuthors,
-					exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
-					exactCanonicalParametersBytes: PARAMETERS_BYTES,
-					initialTrust: installed.trust,
-					localSigner: {
-						expectedStorageIncarnation: voteStore.observation.incarnation,
-						signer: finality.signer,
-						signerPublicKey: finality.publicKey,
-						store: voteStore.store,
-					},
-					transport: mesh.connect(key.id),
-				});
-				closers.push(() => coordinator.close());
-				honestSigners.push(coordinator);
-			}
-
-			const observerInstalled = installCertifiedAnchorTrustRoot(genesis.installInput);
-			expect(observerInstalled.ok).toBe(true);
-			if (!observerInstalled.ok) return;
-			const observer = await createMultiSignerCloseCoordinator({
+			closers.push(() => voteStore.close());
+			const finality = await createRecoverableFinalitySigner({ seed: key.seed });
+			const coordinator = await createMultiSignerCloseCoordinator({
 				authorizedAuthors,
 				exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
 				exactCanonicalParametersBytes: PARAMETERS_BYTES,
-				initialTrust: observerInstalled.trust,
-				transport: mesh.connect("observer"),
+				initialTrust: installed.trust,
+				localSigner: {
+					expectedStorageIncarnation: voteStore.observation.incarnation,
+					signer: finality.signer,
+					signerPublicKey: finality.publicKey,
+					store: voteStore.store,
+				},
+				transport: mesh.connect(key.id),
 			});
-			closers.push(() => observer.close());
+			closers.push(() => coordinator.close());
+			honestSigners.push(coordinator);
+		}
 
-			// Construct TWO conflicting CutValues (cutA vs cutB) for (epoch=0, round=0).
-			const makeCut = (label: string) => {
-				const snapshotBytes = encodeCanonical({
-					authorSequences: {},
-					kind: "drp-multisigner-state-snapshot-v1",
-					state: { branch: label },
-				});
-				const stateDigest = hex(hashDomain("ts-drp/state/v3", snapshotBytes));
-				const prepared = prepareCertifiedClose({
-					aclDigest: "2".repeat(64),
-					archiveIndexRoot: "3".repeat(64),
-					blueprintDigest: "4".repeat(64),
-					closeReason: label,
-					closeSetCount: 0,
-					closeSetRoot: ZERO_DIGEST,
-					currentTrust: genesis.trust,
-					exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
-					exactCanonicalNextSignerSetBytes: genesis.installInput.exactCanonicalSignerSetBytes,
-					exactCanonicalParametersBytes: PARAMETERS_BYTES,
-					historyRoot: "5".repeat(64),
-					historySize: 0,
-					snapshotManifestDigest: hex(
-						hashDomain(
-							"ts-drp/snapshot-manifest/v3",
-							encodeCanonical({ byteLength: snapshotBytes.byteLength, epoch: 0, objectId: genesis.trust.objectId, stateDigest })
-						)
-					),
-					stateDigest,
-				});
-				if (!prepared.ok) throw new Error(prepared.reason);
-				return { ...prepared, snapshotBytes };
+		const observerInstalled = installCertifiedAnchorTrustRoot(genesis.installInput);
+		expect(observerInstalled.ok).toBe(true);
+		if (!observerInstalled.ok) return;
+		const observer = await createMultiSignerCloseCoordinator({
+			authorizedAuthors,
+			exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
+			exactCanonicalParametersBytes: PARAMETERS_BYTES,
+			initialTrust: observerInstalled.trust,
+			transport: mesh.connect("observer"),
+		});
+		closers.push(() => observer.close());
+
+		// Construct TWO conflicting CutValues (cutA vs cutB) for (epoch=0, round=0).
+		const makeCut = (label: string) => {
+			const snapshotBytes = encodeCanonical({
+				authorSequences: {},
+				kind: "drp-multisigner-state-snapshot-v1",
+				state: { branch: label },
+			});
+			const stateDigest = hex(hashDomain("ts-drp/state/v3", snapshotBytes));
+			const prepared = prepareCertifiedClose({
+				aclDigest: "2".repeat(64),
+				archiveIndexRoot: "3".repeat(64),
+				blueprintDigest: "4".repeat(64),
+				closeReason: label,
+				closeSetCount: 0,
+				closeSetRoot: ZERO_DIGEST,
+				currentTrust: genesis.trust,
+				exactCanonicalAvailabilityPolicyBytes: AVAILABILITY_POLICY_BYTES,
+				exactCanonicalNextSignerSetBytes: genesis.installInput.exactCanonicalSignerSetBytes,
+				exactCanonicalParametersBytes: PARAMETERS_BYTES,
+				historyRoot: "5".repeat(64),
+				historySize: 0,
+				snapshotManifestDigest: hex(
+					hashDomain(
+						"ts-drp/snapshot-manifest/v3",
+						encodeCanonical({
+							byteLength: snapshotBytes.byteLength,
+							epoch: 0,
+							objectId: genesis.trust.objectId,
+							stateDigest,
+						})
+					)
+				),
+				stateDigest,
+			});
+			if (!prepared.ok) throw new Error(prepared.reason);
+			return { ...prepared, snapshotBytes };
+		};
+
+		const cutA = makeCut("branch-A");
+		const cutB = makeCut("branch-B");
+		expect(cutA.valueDigest).not.toBe(cutB.valueDigest);
+
+		// Sign conflicting votes as Byzantine signer-0 for BOTH cutA and cutB in (epoch=0, round=0)!
+		const byzAuthority = openSealAuthority({
+			signerPublicKey: signerKeys[0]!.publicKey,
+			trust: genesis.trust,
+		});
+		expect(byzAuthority.ok).toBe(true);
+		if (!byzAuthority.ok) return;
+		const byzFinality = await createRecoverableFinalitySigner({ seed: signerKeys[0]!.seed });
+
+		const signRawVote = async (
+			signerIdx: number,
+			cutBytes: Uint8Array,
+			phase: "commit" | "prepare",
+			prepareQcBytes?: Uint8Array
+		) => {
+			const key = signerKeys[signerIdx]!;
+			const auth = openSealAuthority({ signerPublicKey: key.publicKey, trust: genesis.trust });
+			if (!auth.ok) throw new Error(auth.reason);
+			if (prepareQcBytes !== undefined) {
+				const verifiedPrep = verifySealQC({ authority: auth.authority, exactCanonicalQcBytes: prepareQcBytes });
+				if (!verifiedPrep.ok) throw new Error(verifiedPrep.reason);
+			}
+			const prep = prepareSealVote({
+				authority: auth.authority,
+				exactCanonicalCutValueBytes: cutBytes,
+				phase,
+				round: 0,
+			});
+			if (!prep.ok) throw new Error(prep.reason);
+			const signature = ed25519.sign(prep.registeredDigest, key.seed);
+			return {
+				exactCanonicalPreimageBytes: prep.exactCanonicalPreimageBytes,
+				proposalHash: prep.proposalHash,
+				signature,
+				signerId: key.id,
+				valueDigest: prep.valueDigest,
+				voteDigest: hex(prep.registeredDigest),
 			};
+		};
 
-			const cutA = makeCut("branch-A");
-			const cutB = makeCut("branch-B");
-			expect(cutA.valueDigest).not.toBe(cutB.valueDigest);
+		const byzVoteA = await signRawVote(0, cutA.exactCanonicalCutValueBytes, "prepare");
+		const byzVoteB = await signRawVote(0, cutB.exactCanonicalCutValueBytes, "prepare");
+		const honest1VoteA = await signRawVote(1, cutA.exactCanonicalCutValueBytes, "prepare");
+		void byzFinality;
 
-			// Sign conflicting votes as Byzantine signer-0 for BOTH cutA and cutB in (epoch=0, round=0)!
-			const byzAuthority = openSealAuthority({
-				signerPublicKey: signerKeys[0]!.publicKey,
-				trust: genesis.trust,
-			});
-			expect(byzAuthority.ok).toBe(true);
-			if (!byzAuthority.ok) return;
-			const byzFinality = await createRecoverableFinalitySigner({ seed: signerKeys[0]!.seed });
-
-			const signRawVote = async (
-				signerIdx: number,
-				cutBytes: Uint8Array,
-				phase: "commit" | "prepare",
-				prepareQcBytes?: Uint8Array
-			) => {
-				const key = signerKeys[signerIdx]!;
-				const auth = openSealAuthority({ signerPublicKey: key.publicKey, trust: genesis.trust });
-				if (!auth.ok) throw new Error(auth.reason);
-				if (prepareQcBytes !== undefined) {
-					const verifiedPrep = verifySealQC({ authority: auth.authority, exactCanonicalQcBytes: prepareQcBytes });
-					if (!verifiedPrep.ok) throw new Error(verifiedPrep.reason);
-				}
-				const prep = prepareSealVote({
-					authority: auth.authority,
-					exactCanonicalCutValueBytes: cutBytes,
-					phase,
-					round: 0,
-				});
-				if (!prep.ok) throw new Error(prep.reason);
-				const signature = ed25519.sign(prep.registeredDigest, key.seed);
-				return {
-					exactCanonicalPreimageBytes: prep.exactCanonicalPreimageBytes,
-					proposalHash: prep.proposalHash,
-					signature,
-					signerId: key.id,
-					valueDigest: prep.valueDigest,
-					voteDigest: hex(prep.registeredDigest),
-				};
-			};
-
-			const byzVoteA = await signRawVote(0, cutA.exactCanonicalCutValueBytes, "prepare");
-			const byzVoteB = await signRawVote(0, cutB.exactCanonicalCutValueBytes, "prepare");
-			const honest1VoteA = await signRawVote(1, cutA.exactCanonicalCutValueBytes, "prepare");
-			void byzFinality;
-
-			// --- Part 3b: Forged / Sub-Quorum QC refusal on observer (fail-closed) ---
-			// 1) Sub-quorum QC (only 2 of 4 signers when q = 3).
-			const subQuorumQcBytes = encodeCanonical({
-				epoch: 0,
-				kind: "drp-seal-qc",
-				objectId: genesis.trust.objectId,
-				phase: "commit",
-				proposalDigest: cutA.valueDigest,
-				proposalHash: byzVoteA.proposalHash,
-				round: 0,
-				votes: [
-					{ signature: hex(byzVoteA.signature), signerId: "signer-0", voteDigest: byzVoteA.voteDigest },
-					{ signature: hex(honest1VoteA.signature), signerId: "signer-1", voteDigest: honest1VoteA.voteDigest },
-				],
-			});
-			expect(
-				openCertifiedSuccessorTrust({
-					currentTrust: genesis.trust,
-					exactCanonicalCommitQcBytes: subQuorumQcBytes,
-					exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
-				})
-			).toEqual({ ok: false, reason: "incorrect-quorum" });
-
-			await observer.ingestMessage({
-				kind: "ms-epoch-commit",
-				transition: {
-					epoch: 0,
-					exactCanonicalCommitQcBytes: subQuorumQcBytes,
-					exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
-					round: 0,
-					snapshotBytes: cutA.snapshotBytes,
-					successorAnchorDigest: cutA.successorAnchorDigest,
-					successorEpoch: 1,
-					valueDigest: cutA.valueDigest,
-				},
-			});
-
-			// 2) Duplicate-signer QC (3 votes, duplicate signer-0).
-			const duplicateSignerQcBytes = encodeCanonical({
-				epoch: 0,
-				kind: "drp-seal-qc",
-				objectId: genesis.trust.objectId,
-				phase: "commit",
-				proposalDigest: cutA.valueDigest,
-				proposalHash: byzVoteA.proposalHash,
-				round: 0,
-				votes: [
-					{ signature: hex(byzVoteA.signature), signerId: "signer-0", voteDigest: byzVoteA.voteDigest },
-					{ signature: hex(byzVoteA.signature), signerId: "signer-0", voteDigest: byzVoteA.voteDigest },
-					{ signature: hex(honest1VoteA.signature), signerId: "signer-1", voteDigest: honest1VoteA.voteDigest },
-				],
-			});
-			expect(
-				openCertifiedSuccessorTrust({
-					currentTrust: genesis.trust,
-					exactCanonicalCommitQcBytes: duplicateSignerQcBytes,
-					exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
-				}).ok
-			).toBe(false);
-
-			// 3) Valid 3-of-4 PrepareQC masquerading as CommitQC + tampered-signature CommitQC.
-			const honest2VoteA = await signRawVote(2, cutA.exactCanonicalCutValueBytes, "prepare");
-			const realPrepareQcBytes = encodeCanonical({
-				epoch: 0,
-				kind: "drp-seal-qc",
-				objectId: genesis.trust.objectId,
-				phase: "prepare",
-				proposalDigest: cutA.valueDigest,
-				proposalHash: byzVoteA.proposalHash,
-				round: 0,
-				votes: [
-					{ signature: hex(byzVoteA.signature), signerId: "signer-0", voteDigest: byzVoteA.voteDigest },
-					{ signature: hex(honest1VoteA.signature), signerId: "signer-1", voteDigest: honest1VoteA.voteDigest },
-					{ signature: hex(honest2VoteA.signature), signerId: "signer-2", voteDigest: honest2VoteA.voteDigest },
-				],
-			});
-			expect(
-				openCertifiedSuccessorTrust({
-					currentTrust: genesis.trust,
-					exactCanonicalCommitQcBytes: realPrepareQcBytes,
-					exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
-				})
-			).toEqual({ ok: false, reason: "COMMIT_QC_REQUIRED" });
-
-			await observer.ingestMessage({
-				kind: "ms-epoch-commit",
-				transition: {
-					epoch: 0,
-					exactCanonicalCommitQcBytes: realPrepareQcBytes,
-					exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
-					round: 0,
-					snapshotBytes: cutA.snapshotBytes,
-					successorAnchorDigest: cutA.successorAnchorDigest,
-					successorEpoch: 1,
-					valueDigest: cutA.valueDigest,
-				},
-			});
-
-			// 4) Tampered Ed25519 signature inside a 3-of-4 CommitQC.
-			const commit0 = await signRawVote(0, cutA.exactCanonicalCutValueBytes, "commit", realPrepareQcBytes);
-			const commit1 = await signRawVote(1, cutA.exactCanonicalCutValueBytes, "commit", realPrepareQcBytes);
-			const commit2 = await signRawVote(2, cutA.exactCanonicalCutValueBytes, "commit", realPrepareQcBytes);
-			const tamperedSig = Uint8Array.from(commit2.signature);
-			tamperedSig[0] = (tamperedSig[0]! ^ 0xff) & 0xff;
-			const tamperedCommitQcBytes = encodeCanonical({
-				epoch: 0,
-				kind: "drp-seal-qc",
-				objectId: genesis.trust.objectId,
-				phase: "commit",
-				proposalDigest: cutA.valueDigest,
-				proposalHash: commit0.proposalHash,
-				round: 0,
-				votes: [
-					{ signature: hex(commit0.signature), signerId: "signer-0", voteDigest: commit0.voteDigest },
-					{ signature: hex(commit1.signature), signerId: "signer-1", voteDigest: commit1.voteDigest },
-					{ signature: hex(tamperedSig), signerId: "signer-2", voteDigest: commit2.voteDigest },
-				],
-			});
-			expect(
-				openCertifiedSuccessorTrust({
-					currentTrust: genesis.trust,
-					exactCanonicalCommitQcBytes: tamperedCommitQcBytes,
-					exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
-				})
-			).toEqual({ ok: false, reason: "invalid-signature" });
-
-			await observer.ingestMessage({
-				kind: "ms-epoch-commit",
-				transition: {
-					epoch: 0,
-					exactCanonicalCommitQcBytes: tamperedCommitQcBytes,
-					exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
-					round: 0,
-					snapshotBytes: cutA.snapshotBytes,
-					successorAnchorDigest: cutA.successorAnchorDigest,
-					successorEpoch: 1,
-					valueDigest: cutA.valueDigest,
-				},
-			});
-
-			// Observer refused ALL forged / sub-quorum / wrong-phase transitions fail-closed!
-			expect(observer.status().currentEpoch).toBe(0);
-			expect(observer.rejections().length).toBeGreaterThanOrEqual(3);
-
-			// --- Part 3a: Byzantine Leader 0 equivocation (conflicting proposals & double votes at round 0) ---
-			const bundleA = buildProposalBundle({
-				authority: byzAuthority.authority,
-				epoch: 0,
+		// --- Part 3b: Forged / Sub-Quorum QC refusal on observer (fail-closed) ---
+		// 1) Sub-quorum QC (only 2 of 4 signers when q = 3).
+		const subQuorumQcBytes = encodeCanonical({
+			epoch: 0,
+			kind: "drp-seal-qc",
+			objectId: genesis.trust.objectId,
+			phase: "commit",
+			proposalDigest: cutA.valueDigest,
+			proposalHash: byzVoteA.proposalHash,
+			round: 0,
+			votes: [
+				{ signature: hex(byzVoteA.signature), signerId: "signer-0", voteDigest: byzVoteA.voteDigest },
+				{ signature: hex(honest1VoteA.signature), signerId: "signer-1", voteDigest: honest1VoteA.voteDigest },
+			],
+		});
+		expect(
+			openCertifiedSuccessorTrust({
+				currentTrust: genesis.trust,
+				exactCanonicalCommitQcBytes: subQuorumQcBytes,
 				exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
-				leaderVote: {
-					exactCanonicalPreimageBytes: byzVoteA.exactCanonicalPreimageBytes,
-					signature: byzVoteA.signature,
-				},
-				objectId: genesis.trust.objectId,
-				round: 0,
-			});
-			const bundleB = buildProposalBundle({
-				authority: byzAuthority.authority,
-				epoch: 0,
-				exactCanonicalCutValueBytes: cutB.exactCanonicalCutValueBytes,
-				leaderVote: {
-					exactCanonicalPreimageBytes: byzVoteB.exactCanonicalPreimageBytes,
-					signature: byzVoteB.signature,
-				},
-				objectId: genesis.trust.objectId,
-				round: 0,
-			});
-			expect(bundleA.ok && bundleB.ok).toBe(true);
-			if (!bundleA.ok || !bundleB.ok) return;
+			})
+		).toEqual({ ok: false, reason: "incorrect-quorum" });
 
-			// Byzantine Leader 0 splits honest signers: sends Proposal A to signer-1, Proposal B to signer-2 & signer-3,
-			// AND sends conflicting Proposal B + conflicting vote B to signer-1!
-			const proposalAMsg: MultiSignerWireMessage = {
-				bundle: bundleA.bundle,
+		await observer.ingestMessage({
+			kind: "ms-epoch-commit",
+			transition: {
 				epoch: 0,
-				kind: "ms-proposal",
-				proposerId: "signer-0",
+				exactCanonicalCommitQcBytes: subQuorumQcBytes,
+				exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
 				round: 0,
 				snapshotBytes: cutA.snapshotBytes,
-			};
-			const proposalBMsg: MultiSignerWireMessage = {
-				bundle: bundleB.bundle,
+				successorAnchorDigest: cutA.successorAnchorDigest,
+				successorEpoch: 1,
+				valueDigest: cutA.valueDigest,
+			},
+		});
+
+		// 2) Duplicate-signer QC (3 votes, duplicate signer-0).
+		const duplicateSignerQcBytes = encodeCanonical({
+			epoch: 0,
+			kind: "drp-seal-qc",
+			objectId: genesis.trust.objectId,
+			phase: "commit",
+			proposalDigest: cutA.valueDigest,
+			proposalHash: byzVoteA.proposalHash,
+			round: 0,
+			votes: [
+				{ signature: hex(byzVoteA.signature), signerId: "signer-0", voteDigest: byzVoteA.voteDigest },
+				{ signature: hex(byzVoteA.signature), signerId: "signer-0", voteDigest: byzVoteA.voteDigest },
+				{ signature: hex(honest1VoteA.signature), signerId: "signer-1", voteDigest: honest1VoteA.voteDigest },
+			],
+		});
+		expect(
+			openCertifiedSuccessorTrust({
+				currentTrust: genesis.trust,
+				exactCanonicalCommitQcBytes: duplicateSignerQcBytes,
+				exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
+			}).ok
+		).toBe(false);
+
+		// 3) Valid 3-of-4 PrepareQC masquerading as CommitQC + tampered-signature CommitQC.
+		const honest2VoteA = await signRawVote(2, cutA.exactCanonicalCutValueBytes, "prepare");
+		const realPrepareQcBytes = encodeCanonical({
+			epoch: 0,
+			kind: "drp-seal-qc",
+			objectId: genesis.trust.objectId,
+			phase: "prepare",
+			proposalDigest: cutA.valueDigest,
+			proposalHash: byzVoteA.proposalHash,
+			round: 0,
+			votes: [
+				{ signature: hex(byzVoteA.signature), signerId: "signer-0", voteDigest: byzVoteA.voteDigest },
+				{ signature: hex(honest1VoteA.signature), signerId: "signer-1", voteDigest: honest1VoteA.voteDigest },
+				{ signature: hex(honest2VoteA.signature), signerId: "signer-2", voteDigest: honest2VoteA.voteDigest },
+			],
+		});
+		expect(
+			openCertifiedSuccessorTrust({
+				currentTrust: genesis.trust,
+				exactCanonicalCommitQcBytes: realPrepareQcBytes,
+				exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
+			})
+		).toEqual({ ok: false, reason: "COMMIT_QC_REQUIRED" });
+
+		await observer.ingestMessage({
+			kind: "ms-epoch-commit",
+			transition: {
 				epoch: 0,
-				kind: "ms-proposal",
-				proposerId: "signer-0",
+				exactCanonicalCommitQcBytes: realPrepareQcBytes,
+				exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
 				round: 0,
-				snapshotBytes: cutB.snapshotBytes,
-			};
-			const voteBMsg: MultiSignerWireMessage = {
-				carrier: {
-					exactCanonicalPreimageBytes: byzVoteB.exactCanonicalPreimageBytes,
-					signature: byzVoteB.signature,
-				},
+				snapshotBytes: cutA.snapshotBytes,
+				successorAnchorDigest: cutA.successorAnchorDigest,
+				successorEpoch: 1,
+				valueDigest: cutA.valueDigest,
+			},
+		});
+
+		// 4) Tampered Ed25519 signature inside a 3-of-4 CommitQC.
+		const commit0 = await signRawVote(0, cutA.exactCanonicalCutValueBytes, "commit", realPrepareQcBytes);
+		const commit1 = await signRawVote(1, cutA.exactCanonicalCutValueBytes, "commit", realPrepareQcBytes);
+		const commit2 = await signRawVote(2, cutA.exactCanonicalCutValueBytes, "commit", realPrepareQcBytes);
+		const tamperedSig = Uint8Array.from(commit2.signature);
+		tamperedSig[0] = (tamperedSig[0]! ^ 0xff) & 0xff;
+		const tamperedCommitQcBytes = encodeCanonical({
+			epoch: 0,
+			kind: "drp-seal-qc",
+			objectId: genesis.trust.objectId,
+			phase: "commit",
+			proposalDigest: cutA.valueDigest,
+			proposalHash: commit0.proposalHash,
+			round: 0,
+			votes: [
+				{ signature: hex(commit0.signature), signerId: "signer-0", voteDigest: commit0.voteDigest },
+				{ signature: hex(commit1.signature), signerId: "signer-1", voteDigest: commit1.voteDigest },
+				{ signature: hex(tamperedSig), signerId: "signer-2", voteDigest: commit2.voteDigest },
+			],
+		});
+		expect(
+			openCertifiedSuccessorTrust({
+				currentTrust: genesis.trust,
+				exactCanonicalCommitQcBytes: tamperedCommitQcBytes,
+				exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
+			})
+		).toEqual({ ok: false, reason: "invalid-signature" });
+
+		await observer.ingestMessage({
+			kind: "ms-epoch-commit",
+			transition: {
 				epoch: 0,
-				kind: "ms-vote",
-				phase: "prepare",
+				exactCanonicalCommitQcBytes: tamperedCommitQcBytes,
+				exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
 				round: 0,
-				signerId: "signer-0",
-			};
+				snapshotBytes: cutA.snapshotBytes,
+				successorAnchorDigest: cutA.successorAnchorDigest,
+				successorEpoch: 1,
+				valueDigest: cutA.valueDigest,
+			},
+		});
 
-			// Deliver conflicting proposals to split round 0 and trigger equivocation detection on signer-1.
-			await honestSigners[0]!.ingestMessage(proposalAMsg, "signer-0");
-			await honestSigners[0]!.ingestMessage(proposalBMsg, "signer-0");
-			await honestSigners[0]!.ingestMessage(voteBMsg, "signer-0");
-			await honestSigners[1]!.ingestMessage(proposalBMsg, "signer-0");
-			await honestSigners[2]!.ingestMessage(proposalBMsg, "signer-0");
-			await flushMicrotasks();
+		// Observer refused ALL forged / sub-quorum / wrong-phase transitions fail-closed!
+		expect(observer.status().currentEpoch).toBe(0);
+		expect(observer.rejections().length).toBeGreaterThanOrEqual(3);
 
-			// Verify signer-1 caught BOTH proposal-equivocation AND vote-equivocation from Byzantine signer-0!
-			const equivocations = honestSigners[0]!.equivocations();
-			expect(equivocations.some((entry) => entry.kind === "proposal-equivocation" && entry.signerId === "signer-0")).toBe(true);
-			expect(equivocations.some((entry) => entry.kind === "vote-equivocation" && entry.signerId === "signer-0")).toBe(true);
+		// --- Part 3a: Byzantine Leader 0 equivocation (conflicting proposals & double votes at round 0) ---
+		const bundleA = buildProposalBundle({
+			authority: byzAuthority.authority,
+			epoch: 0,
+			exactCanonicalCutValueBytes: cutA.exactCanonicalCutValueBytes,
+			leaderVote: {
+				exactCanonicalPreimageBytes: byzVoteA.exactCanonicalPreimageBytes,
+				signature: byzVoteA.signature,
+			},
+			objectId: genesis.trust.objectId,
+			round: 0,
+		});
+		const bundleB = buildProposalBundle({
+			authority: byzAuthority.authority,
+			epoch: 0,
+			exactCanonicalCutValueBytes: cutB.exactCanonicalCutValueBytes,
+			leaderVote: {
+				exactCanonicalPreimageBytes: byzVoteB.exactCanonicalPreimageBytes,
+				signature: byzVoteB.signature,
+			},
+			objectId: genesis.trust.objectId,
+			round: 0,
+		});
+		expect(bundleA.ok && bundleB.ok).toBe(true);
+		if (!bundleA.ok || !bundleB.ok) return;
 
-			// Honest signers were NOT split into conflicting epochs; pacemaker rotates to round 1 (honest signer-1)
-			// and cleanly seals Epoch 0 -> Epoch 1 with a single unique CommitQC across all honest peers + observer!
-			const recoveredSeal = await honestSigners[0]!.sealEpoch({ closeReason: "post-byzantine-recovery", timeoutMs: 10_000 });
-			expect(recoveredSeal.epoch).toBe(0);
-			expect(recoveredSeal.successorEpoch).toBe(1);
-			expect(recoveredSeal.round).toBeGreaterThanOrEqual(0);
-			await flushMicrotasks();
+		// Byzantine Leader 0 splits honest signers: sends Proposal A to signer-1, Proposal B to signer-2 & signer-3,
+		// AND sends conflicting Proposal B + conflicting vote B to signer-1!
+		const proposalAMsg: MultiSignerWireMessage = {
+			bundle: bundleA.bundle,
+			epoch: 0,
+			kind: "ms-proposal",
+			proposerId: "signer-0",
+			round: 0,
+			snapshotBytes: cutA.snapshotBytes,
+		};
+		const proposalBMsg: MultiSignerWireMessage = {
+			bundle: bundleB.bundle,
+			epoch: 0,
+			kind: "ms-proposal",
+			proposerId: "signer-0",
+			round: 0,
+			snapshotBytes: cutB.snapshotBytes,
+		};
+		const voteBMsg: MultiSignerWireMessage = {
+			carrier: {
+				exactCanonicalPreimageBytes: byzVoteB.exactCanonicalPreimageBytes,
+				signature: byzVoteB.signature,
+			},
+			epoch: 0,
+			kind: "ms-vote",
+			phase: "prepare",
+			round: 0,
+			signerId: "signer-0",
+		};
 
-			const targetAnchor = recoveredSeal.successorAnchorDigest;
-			const targetDigest = recoveredSeal.stateDigest;
-			for (const peer of [...honestSigners, observer]) {
-				expect(peer.status().currentEpoch).toBe(1);
-				expect(peer.status().currentAnchorDigest).toBe(targetAnchor);
-				expect(peer.stateDigest()).toBe(targetDigest);
-			}
-		},
-		20_000
-	);
+		// Deliver conflicting proposals to split round 0 and trigger equivocation detection on signer-1.
+		await honestSigners[0]!.ingestMessage(proposalAMsg, "signer-0");
+		await honestSigners[0]!.ingestMessage(proposalBMsg, "signer-0");
+		await honestSigners[0]!.ingestMessage(voteBMsg, "signer-0");
+		await honestSigners[1]!.ingestMessage(proposalBMsg, "signer-0");
+		await honestSigners[2]!.ingestMessage(proposalBMsg, "signer-0");
+		await flushMicrotasks();
+
+		// Verify signer-1 caught BOTH proposal-equivocation AND vote-equivocation from Byzantine signer-0!
+		const equivocations = honestSigners[0]!.equivocations();
+		expect(equivocations.some((entry) => entry.kind === "proposal-equivocation" && entry.signerId === "signer-0")).toBe(
+			true
+		);
+		expect(equivocations.some((entry) => entry.kind === "vote-equivocation" && entry.signerId === "signer-0")).toBe(
+			true
+		);
+
+		// Honest signers were NOT split into conflicting epochs; pacemaker rotates to round 1 (honest signer-1)
+		// and cleanly seals Epoch 0 -> Epoch 1 with a single unique CommitQC across all honest peers + observer!
+		const recoveredSeal = await honestSigners[0]!.sealEpoch({
+			closeReason: "post-byzantine-recovery",
+			timeoutMs: 10_000,
+		});
+		expect(recoveredSeal.epoch).toBe(0);
+		expect(recoveredSeal.successorEpoch).toBe(1);
+		expect(recoveredSeal.round).toBeGreaterThanOrEqual(0);
+		await flushMicrotasks();
+
+		const targetAnchor = recoveredSeal.successorAnchorDigest;
+		const targetDigest = recoveredSeal.stateDigest;
+		for (const peer of [...honestSigners, observer]) {
+			expect(peer.status().currentEpoch).toBe(1);
+			expect(peer.status().currentAnchorDigest).toBe(targetAnchor);
+			expect(peer.stateDigest()).toBe(targetDigest);
+		}
+	}, 20_000);
 });

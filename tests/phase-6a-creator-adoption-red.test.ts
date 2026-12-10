@@ -44,7 +44,10 @@ import {
 } from "./fixtures/phase-6a-v3/creator-adoption-contract.js";
 import { inspectCreatorTrustAdvance } from "../packages/control-plane/src/creator-trust-advance.js";
 import { stageCreatorSuccessorAdoption } from "../packages/node/src/creator-adoption-stage.js";
-import { CREATOR_CLOSE_HISTORY_KIND, openCreatorCloseHistory } from "../packages/node/src/internal/creator-close-history.js";
+import {
+	CREATOR_CLOSE_HISTORY_KIND,
+	openCreatorCloseHistory,
+} from "../packages/node/src/internal/creator-close-history.js";
 import { openCreatorSuccessorTrust } from "../packages/protocol-v3/src/creator-close.js";
 import type { CurrentAnchorTrust } from "../packages/protocol-v3/src/index.js";
 import { consumeSealSigningRequest } from "../packages/protocol-v3/src/internal/seal-signing-request.js";
@@ -655,18 +658,27 @@ describe("D.108b read-only creator-successor adoption RED", () => {
 						// Only independently authenticated exact signed-Cut history is
 						// outside the bare protocol closure. Unknown companions stay in it.
 						const digest = digestBlob(candidate.bytes);
-						if (!digest.ok || digest.value !== candidate.ref.digest ||
+						if (
+							!digest.ok ||
+							digest.value !== candidate.ref.digest ||
 							candidate.bytes.byteLength !== candidate.ref.byteLength ||
-							!proposedReferences.some((ref) => ref.digest === candidate.ref.digest && ref.byteLength === candidate.ref.byteLength) ||
-							openCreatorCloseHistory({ bytes: candidate.bytes,
-								exactCanonicalCutValueBytes: cut, historyRoot: signedCut.historyRoot,
-								historySize: signedCut.historySize }) === undefined)
+							!proposedReferences.some(
+								(ref) => ref.digest === candidate.ref.digest && ref.byteLength === candidate.ref.byteLength
+							) ||
+							openCreatorCloseHistory({
+								bytes: candidate.bytes,
+								exactCanonicalCutValueBytes: cut,
+								historyRoot: signedCut.historyRoot,
+								historySize: signedCut.historySize,
+							}) === undefined
+						)
 							throw new TypeError("UNAUTHENTICATED_NATIVE_HISTORY_COMPANION");
 						return [candidate.ref.digest];
 					}
 					return value.kind === "drp-creator-issuance-retirement-state" ||
 						value.kind === "drp-creator-author-issuance-frontiers-state"
-						? [candidate.ref.digest] : [];
+						? [candidate.ref.digest]
+						: [];
 				})
 			);
 			return inspectCreatorTrustAdvance({
@@ -679,27 +691,41 @@ describe("D.108b read-only creator-successor adoption RED", () => {
 			});
 		};
 		expect(advance(first.proposed.references)).toEqual({ kind: "successor", ok: true });
-		const historyCandidates = first.proposed.candidates.filter((candidate) =>
-			(decodeCanonical(candidate.bytes) as Readonly<Record<string, unknown>>).kind === CREATOR_CLOSE_HISTORY_KIND);
+		const historyCandidates = first.proposed.candidates.filter(
+			(candidate) =>
+				(decodeCanonical(candidate.bytes) as Readonly<Record<string, unknown>>).kind === CREATOR_CLOSE_HISTORY_KIND
+		);
 		expect(historyCandidates).toHaveLength(1);
 		const nativeHistory = historyCandidates[0]!;
 		const historyMutant = (kind: string, cutValueDigest: unknown) => {
-			const bytes = encodeCanonical({ ...(decodeCanonical(nativeHistory.bytes) as Readonly<Record<string, unknown>>), kind, cutValueDigest });
+			const bytes = encodeCanonical({
+				...(decodeCanonical(nativeHistory.bytes) as Readonly<Record<string, unknown>>),
+				kind,
+				cutValueDigest,
+			});
 			const digest = digestBlob(bytes);
 			if (!digest.ok) throw new TypeError("HISTORY_MUTANT_DIGEST_UNREACHED");
 			const ref = { digest: digest.value, byteLength: bytes.byteLength };
 			return {
-				candidates: first.proposed.candidates.map((candidate) => candidate === nativeHistory ? { bytes, ref } : candidate),
-				references: first.proposed.references.map((candidate) => candidate.digest === nativeHistory.ref.digest ? ref : candidate),
+				candidates: first.proposed.candidates.map((candidate) =>
+					candidate === nativeHistory ? { bytes, ref } : candidate
+				),
+				references: first.proposed.references.map((candidate) =>
+					candidate.digest === nativeHistory.ref.digest ? ref : candidate
+				),
 			};
 		};
 		const originalHistory = decodeCanonical(nativeHistory.bytes) as Readonly<Record<string, unknown>>;
 		const unknownHistory = historyMutant("unknown-native-history-companion", originalHistory.cutValueDigest);
-		expect(advance(unknownHistory.references, unknownHistory.candidates), "unknown-history-is-not-normalized")
-			.toEqual({ ok: false, reason: "TRUST_CLOSURE_INVALID" });
+		expect(advance(unknownHistory.references, unknownHistory.candidates), "unknown-history-is-not-normalized").toEqual({
+			ok: false,
+			reason: "TRUST_CLOSURE_INVALID",
+		});
 		const mismatchedHistory = historyMutant(CREATOR_CLOSE_HISTORY_KIND, "f".repeat(64));
-		expect(() => advance(mismatchedHistory.references, mismatchedHistory.candidates), "mismatched-history-is-not-normalized")
-			.toThrow("UNAUTHENTICATED_NATIVE_HISTORY_COMPANION");
+		expect(
+			() => advance(mismatchedHistory.references, mismatchedHistory.candidates),
+			"mismatched-history-is-not-normalized"
+		).toThrow("UNAUTHENTICATED_NATIVE_HISTORY_COMPANION");
 		const lengthMutant = first.proposed.references.map((ref) =>
 			ref.digest === first.closeResult.cutValueRef.digest ? { ...ref, byteLength: ref.byteLength + 1 } : ref
 		);

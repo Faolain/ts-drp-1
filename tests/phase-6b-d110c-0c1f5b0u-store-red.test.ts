@@ -114,10 +114,14 @@ describe("D.110c-0c1f5b0u exact store logical-time owner", () => {
 				return Promise.resolve({ ...chunk.row, planEffect: chunk.effect });
 			});
 			// The memory store keeps the transaction instruction on its row; the signed bytes are the native ones.
-			expect(await realStore.readIssued(scope, chunk.row.authorSequence)).toEqual({ ...chunk.row, planEffect: chunk.effect });
-			expect(snapshot(await realStore.readSettlementPlan(scope)), "D110C_0C1F5B0U_REPLAYED_STORE_PINS_FINAL_CHILD").toMatchObject(
-				pinned
-			);
+			expect(await realStore.readIssued(scope, chunk.row.authorSequence)).toEqual({
+				...chunk.row,
+				planEffect: chunk.effect,
+			});
+			expect(
+				snapshot(await realStore.readSettlementPlan(scope)),
+				"D110C_0C1F5B0U_REPLAYED_STORE_PINS_FINAL_CHILD"
+			).toMatchObject(pinned);
 		} finally {
 			await realStore.close();
 		}

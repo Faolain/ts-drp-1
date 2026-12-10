@@ -106,7 +106,18 @@ export {
 	prepareJournalOrdinaryFinishingCapacityProjection,
 	createJournalRetirementControlRead,
 } from "./retirement.js";
-export type { JournalRetirementDrainRow, JournalRetirementDrainHeader, JournalRetirementDrainItem } from "./retirement.js";
-export type { JournalFutureNativeWidths, JournalRetirementDrainSourceCounts, JournalRetirementCapturedFrame } from "./retirement.js";
-export type { JournalOrdinaryFinishingCapacityProjection, JournalOrdinaryPhysicalGeometry,
-	JournalOrdinarySchemaFinishingCapacityInput } from "./retirement.js";
+export type {
+	JournalRetirementDrainRow,
+	JournalRetirementDrainHeader,
+	JournalRetirementDrainItem,
+} from "./retirement.js";
+export type {
+	JournalFutureNativeWidths,
+	JournalRetirementDrainSourceCounts,
+	JournalRetirementCapturedFrame,
+} from "./retirement.js";
+export type {
+	JournalOrdinaryFinishingCapacityProjection,
+	JournalOrdinaryPhysicalGeometry,
+	JournalOrdinarySchemaFinishingCapacityInput,
+} from "./retirement.js";

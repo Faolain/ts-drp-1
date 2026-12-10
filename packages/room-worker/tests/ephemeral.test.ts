@@ -123,10 +123,15 @@ describe("room worker ephemeral wire grammar and bridge", () => {
 		expect(parsePageMessage({ ...validPub, class: "unreliable-unordered", key: "bad" }, 11)).toBeUndefined();
 		expect(parsePageMessage({ ...validPub, payload: new Uint8Array(65_537) }, 11)).toBeUndefined();
 		expect(parsePageMessage({ ...validPub, recipients: [] }, 11)).toBeUndefined();
-		expect(parsePageMessage({ ...validPub, recipients: Array.from({ length: 9 }, (_, i) => `p${i}`) }, 11)).toBeUndefined();
+		expect(
+			parsePageMessage({ ...validPub, recipients: Array.from({ length: 9 }, (_, i) => `p${i}`) }, 11)
+		).toBeUndefined();
 		expect(parsePageMessage({ ...validPub, extra: 1 }, 11)).toBeUndefined();
 
-		expect(parsePageMessage({ ...header, k: "eph-sub", active: true }, 11)).toMatchObject({ k: "eph-sub", active: true });
+		expect(parsePageMessage({ ...header, k: "eph-sub", active: true }, 11)).toMatchObject({
+			k: "eph-sub",
+			active: true,
+		});
 		expect(parsePageMessage({ ...header, k: "eph-sub", active: "yes" }, 11)).toBeUndefined();
 
 		const validFrame = {

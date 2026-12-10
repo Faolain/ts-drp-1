@@ -42,7 +42,11 @@ const refusalOf = (error: unknown) =>
 			}
 		: { name: typeof error, kind: undefined, limitBytes: undefined };
 
-const typed = (limitBytes: number) => ({ name: "V3RoomStateLimitRefused", kind: "application-state-limit", limitBytes });
+const typed = (limitBytes: number) => ({
+	name: "V3RoomStateLimitRefused",
+	kind: "application-state-limit",
+	limitBytes,
+});
 
 /** The shipped zone's admission policy, recording the limit it is handed and every authenticated state. */
 function zonePolicy(seen: { states: number[]; limits: (number | undefined)[] }) {
@@ -111,7 +115,9 @@ it("a room created with a 128 KiB limit admits a move a 32 KiB room refuses, and
 	await roll();
 	expect(stateBytes()).toBeLessThanOrEqual(ROOM_LIMIT);
 	expect(Math.max(...seen.states), "no signed state passes the room's limit").toBeLessThanOrEqual(ROOM_LIMIT);
-	expect(Math.max(...seen.states), "signed states past 32 KiB reach the admission policy").toBeGreaterThan(DEFAULT_LIMIT);
+	expect(Math.max(...seen.states), "signed states past 32 KiB reach the admission policy").toBeGreaterThan(
+		DEFAULT_LIMIT
+	);
 	expect(new Set(seen.limits), "the admission policy is handed the room's limit").toEqual(new Set([ROOM_LIMIT]));
 }, 900_000);
 
@@ -161,7 +167,11 @@ it("a Writer of a 128 KiB room issues past 32 KiB, the creator admits it, and th
 	};
 	const failures: string[] = [];
 	let ordinal = 0;
-	for (let epoch = 0; epoch < 6 && failures.length === 0 && stateBytes(creator) <= DEFAULT_LIMIT + 4 * ID_BYTES; epoch++) {
+	for (
+		let epoch = 0;
+		epoch < 6 && failures.length === 0 && stateBytes(creator) <= DEFAULT_LIMIT + 4 * ID_BYTES;
+		epoch++
+	) {
 		try {
 			for (let count = 0; count < 6; count++) {
 				await writer.room.issue(block("w1", ordinal));
@@ -180,7 +190,9 @@ it("a Writer of a 128 KiB room issues past 32 KiB, the creator admits it, and th
 		}
 	}
 	const creatorBytes = stateBytes(creator);
-	console.log(`ROOM_LIMIT_WRITER ${JSON.stringify({ failures, ordinal, creatorBytes, writerBytes: stateBytes(writer) })}`);
+	console.log(
+		`ROOM_LIMIT_WRITER ${JSON.stringify({ failures, ordinal, creatorBytes, writerBytes: stateBytes(writer) })}`
+	);
 	expect(failures, "every Writer move is admitted and every epoch seals, adopts and installs").toEqual([]);
 	expect(creatorBytes, "the room's state passes 32 KiB").toBeGreaterThan(DEFAULT_LIMIT);
 	expect(stateBytes(writer), "the Writer converges on the creator").toBe(creatorBytes);

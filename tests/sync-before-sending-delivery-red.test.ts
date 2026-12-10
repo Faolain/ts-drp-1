@@ -142,7 +142,9 @@ function installingMember(epoch: number, refuseWithoutStatement = false) {
 		installCreatorSuccessor: async (input: { currency?: unknown }) => {
 			installs.push({ currency: input.currency });
 			if (refuseWithoutStatement && input.currency === undefined)
-				throw Object.assign(new TypeError("V3_ROOM_NOT_YET_CURRENT: statement-required"), { reason: "statement-required" });
+				throw Object.assign(new TypeError("V3_ROOM_NOT_YET_CURRENT: statement-required"), {
+					reason: "statement-required",
+				});
 			installed = 3;
 		},
 	};
@@ -178,8 +180,15 @@ it("an offer refused only for want of the statement installs as soon as the stat
 	await creatorChannel.send(
 		"member",
 		encodeCanonical(
-			{ kind: "ts-drp-v3-successor-offer", version: 1, successorEpoch: 3, cut: new Uint8Array([1]), qc: new Uint8Array([2]),
-				trust: new Uint8Array([3]), manifest: new Uint8Array([4]) },
+			{
+				kind: "ts-drp-v3-successor-offer",
+				version: 1,
+				successorEpoch: 3,
+				cut: new Uint8Array([1]),
+				qc: new Uint8Array([2]),
+				trust: new Uint8Array([3]),
+				manifest: new Uint8Array([4]),
+			},
 			limits
 		),
 		new AbortController().signal
@@ -190,8 +199,14 @@ it("an offer refused only for want of the statement installs as soon as the stat
 	await creatorChannel.send(
 		"member",
 		encodeCanonical(
-			{ kind: "ts-drp-v3-room-currency", version: 1, objectId: value.objectId, epoch: value.epoch,
-				anchorDigest: value.anchorDigest, frontiers: value.frontiers.map(([author, through]) => [author, through]) },
+			{
+				kind: "ts-drp-v3-room-currency",
+				version: 1,
+				objectId: value.objectId,
+				epoch: value.epoch,
+				anchorDigest: value.anchorDigest,
+				frontiers: value.frontiers.map(([author, through]) => [author, through]),
+			},
 			limits
 		),
 		new AbortController().signal

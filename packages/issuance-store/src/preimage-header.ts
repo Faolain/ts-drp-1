@@ -26,7 +26,10 @@ export interface DurablePreimageHeader {
 const OPAQUE_PREIMAGE_FIELD: unknown = Object.freeze({});
 // Verify-once by exact preimage bytes (see verified-once.ts): every durable read
 // re-checks the same immutable preimages, and only these scalars are ever read.
-const preimageHeaders = new IssuanceVerifiedOnceBytes<DurablePreimageHeader>({ maxEntries: 1024, maxBytes: 4 * 1024 * 1024 });
+const preimageHeaders = new IssuanceVerifiedOnceBytes<DurablePreimageHeader>({
+	maxEntries: 1024,
+	maxBytes: 4 * 1024 * 1024,
+});
 
 /**
  * Scans a canonical preimage once per exact bytes and projects its scalar header without
@@ -39,7 +42,8 @@ export function durablePreimageHeader(canonicalPreimageBytes: Uint8Array): Durab
 	return preimageHeaders.verify(canonicalPreimageBytes, () => {
 		const record = scanCanonicalFields(canonicalPreimageBytes, PREIMAGE_HEADER_KEYS);
 		if (record === undefined) throw new TypeError("durable preimage is not a record");
-		const scalar = (value: unknown): unknown => (value !== null && typeof value === "object" ? OPAQUE_PREIMAGE_FIELD : value);
+		const scalar = (value: unknown): unknown =>
+			value !== null && typeof value === "object" ? OPAQUE_PREIMAGE_FIELD : value;
 		return Object.freeze({
 			kind: scalar(record.kind),
 			protocolMajor: scalar(record.protocolMajor),

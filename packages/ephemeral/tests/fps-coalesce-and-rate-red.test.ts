@@ -305,7 +305,10 @@ describe("FPS ephemeral hardening: immediate coalescing, smooth rate limit, cach
 		it("isolates immediate coalescing by exact (key, targetSet) without cross-key or cross-target drops", async () => {
 			const unreliableGate = deferred<boolean>();
 			let holdFirst = true;
-			const sent: Array<{ readonly frame: ReturnType<typeof decodeEphemeralFrame>; readonly recipients: "all" | readonly string[] }> = [];
+			const sent: Array<{
+				readonly frame: ReturnType<typeof decodeEphemeralFrame>;
+				readonly recipients: "all" | readonly string[];
+			}> = [];
 			const port: EphemeralTransportPort = {
 				authorizedPeers: () => ["peer-b", "peer-c"],
 				isAuthorized: () => true,

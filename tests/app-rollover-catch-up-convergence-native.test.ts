@@ -10,7 +10,12 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
 import { openRole, type RoleEnvironment } from "./fixtures/track-m-apps/long-room-core.js";
-import { fromBase64, type RoleEndpoint, successorWire, type WireRow } from "./fixtures/track-m-apps/long-room-driver.js";
+import {
+	fromBase64,
+	type RoleEndpoint,
+	successorWire,
+	type WireRow,
+} from "./fixtures/track-m-apps/long-room-driver.js";
 import { readV3SettlementWorkCounts } from "../packages/node/src/v3-live.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
@@ -29,7 +34,8 @@ import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-h
 // run the SAME passes, so the injected work is the same before and after any scheduling change.
 const lull = vi.hoisted(() => ({ delayMs: 0, active: 0, entered: 0, passes: 0 }));
 vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
+	const original =
+		await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
 	return {
 		...original,
 		reconcileCreatorReceivedSnapshotRecoveryRoles: async (
@@ -56,9 +62,12 @@ vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (
 const turns = { costMs: 0, charged: 0, last: -1, memberBegins: 0, newTurnBegins: 0 };
 // The node host names each native file by sha256([family, role database name]) (app-long-room.ts).
 const memberFiles = ["ahe", "issuance", "journal", "snapshots", "signing"].map((family) =>
-	createHash("sha256").update(JSON.stringify([family, "recipient"])).digest("hex")
+	createHash("sha256")
+		.update(JSON.stringify([family, "recipient"]))
+		.digest("hex")
 );
-const isMemberFile = (location: string | null) => location !== null && memberFiles.some((hash) => location.includes(hash));
+const isMemberFile = (location: string | null) =>
+	location !== null && memberFiles.some((hash) => location.includes(hash));
 {
 	const exec = DatabaseSync.prototype.exec;
 	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
@@ -179,7 +188,14 @@ async function acceptedCounts(role: RoleEndpoint, author: string, ids: readonly 
 	const vertices = (await role.acceptedVertices?.()) ?? [];
 	return ids.map((id) => vertices.filter((vertex) => vertex.author === author && idOf(vertex.operation) === id).length);
 }
-async function warmUp(creator: RoleEndpoint, writer: RoleEndpoint, wire: ReturnType<typeof successorWire>, rows: ReturnType<typeof rowWire>, ordinal: { next: number }, issue: () => Promise<void>) {
+async function warmUp(
+	creator: RoleEndpoint,
+	writer: RoleEndpoint,
+	wire: ReturnType<typeof successorWire>,
+	rows: ReturnType<typeof rowWire>,
+	ordinal: { next: number },
+	issue: () => Promise<void>
+) {
 	let epoch = 0;
 	while (epoch < 2) {
 		epoch = await rollCreator(creator, rows.toWriter, ordinal);
@@ -251,7 +267,8 @@ it("a lull requested while the member's lull runs joins it: one turnover per epo
 	const settles: { epoch: number }[] = [];
 	const previous = Reflect.get(globalThis, "__warmProofEvent");
 	Reflect.set(globalThis, "__warmProofEvent", (event: { kind?: string; epoch?: number }) => {
-		if (event.kind === "recipient-lull-turnover-settle" && typeof event.epoch === "number") settles.push({ epoch: event.epoch });
+		if (event.kind === "recipient-lull-turnover-settle" && typeof event.epoch === "number")
+			settles.push({ epoch: event.epoch });
 	});
 	try {
 		const { creator, writer } = await openPair(directory);
@@ -290,7 +307,8 @@ it("a lull requested while the member's lull runs joins it: one turnover per epo
 			lull.delayMs = 0;
 			process.stdout.write(`LULL_JOIN ${JSON.stringify({ sampled })}\n`);
 			expect(sampled.length, "scheduled lulls ran turnover passes").toBeGreaterThan(0);
-			for (const sample of sampled) expect(sample.turnovers, `epoch ${sample.epoch}: completed lull turnovers`).toBeLessThanOrEqual(1);
+			for (const sample of sampled)
+				expect(sample.turnovers, `epoch ${sample.epoch}: completed lull turnovers`).toBeLessThanOrEqual(1);
 		} finally {
 			await wire.stop();
 		}
@@ -317,7 +335,11 @@ async function convergesBehind(moves: number, epochs: number) {
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-converge-"));
 	directories.push(directory);
 	try {
-		const { creator, writer } = await openPair(directory, {}, { movesPerAuthor: CREATOR_MOVES_PER_EPOCH, idleMs: 3_600_000 });
+		const { creator, writer } = await openPair(
+			directory,
+			{},
+			{ movesPerAuthor: CREATOR_MOVES_PER_EPOCH, idleMs: 3_600_000 }
+		);
 		const wire = successorWire(() => [creator, writer] as const);
 		const rows = rowWire(creator, writer);
 		const ordinal = { next: 0 };
@@ -393,5 +415,8 @@ async function convergesBehind(moves: number, epochs: number) {
 }
 
 for (const epochs of [4, 8])
-	it(`a member ${epochs} epochs behind with a drain and lull longer than the creator's epoch lands every move within ${MAX_INSTALLS} installs`, () =>
-		convergesBehind(32, epochs), 1_800_000);
+	it(
+		`a member ${epochs} epochs behind with a drain and lull longer than the creator's epoch lands every move within ${MAX_INSTALLS} installs`,
+		() => convergesBehind(32, epochs),
+		1_800_000
+	);

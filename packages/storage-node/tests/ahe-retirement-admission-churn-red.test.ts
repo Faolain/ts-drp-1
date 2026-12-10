@@ -120,7 +120,14 @@ async function seeded() {
 		protectedIndices: [0],
 		retireIndices: [],
 	};
-	return { store: store as typeof store & Required<Pick<typeof store, "acquireRetirementControl">>, filename, objectId, refs, preparation, generations };
+	return {
+		store: store as typeof store & Required<Pick<typeof store, "acquireRetirementControl">>,
+		filename,
+		objectId,
+		refs,
+		preparation,
+		generations,
+	};
 }
 
 test("a lull pass's coordinator acquisitions and compares admit the unchanged AHE image once per write, not once per use", async () => {
@@ -150,7 +157,10 @@ test("a lull pass's coordinator acquisitions and compares admit the unchanged AH
 		const commit = must(await store.acquireRetirementControl(objectId));
 		digests.push(commit.imageDigest);
 		const completed = must(
-			await commit.commitPrepared({ decisionDigest: preparation.decisionDigest, sourceProofDigest: preparation.sourceProofDigest })
+			await commit.commitPrepared({
+				decisionDigest: preparation.decisionDigest,
+				sourceProofDigest: preparation.sourceProofDigest,
+			})
 		);
 		await commit.release();
 		expect(completed.active).toBeNull();
@@ -184,7 +194,9 @@ test("a foreign commit to the AHE file between acquisitions is admitted in full,
 		const raw = new DatabaseSync(filename);
 		try {
 			// Another connection corrupts one promoted blob: the whole admission must see it.
-			expect(raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(Uint8Array.of(9, 9, 9), refs[0]!.digest).changes).toBe(1);
+			expect(
+				raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(Uint8Array.of(9, 9, 9), refs[0]!.digest).changes
+			).toBe(1);
 		} finally {
 			raw.close();
 		}

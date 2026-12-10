@@ -35,11 +35,18 @@ describe("a source the drain declines as superseded", () => {
 			exactCanonicalOperationBytes: encodeCanonical({ action: "placeBlock", id: "m-1" }),
 			reissueSequence: null,
 		};
-		expect(copySettlementPlan(plan([{ ...declined, handedBack: { fromIntent: 0, reason: "admission-rejected" } }], { handBacks: [record] }), scope)).toBeUndefined();
+		expect(
+			copySettlementPlan(
+				plan([{ ...declined, handedBack: { fromIntent: 0, reason: "admission-rejected" } }], { handBacks: [record] }),
+				scope
+			)
+		).toBeUndefined();
 	});
 
 	it("refuses an unknown reason (closed enumeration), as the reader before the fix refuses this one", () => {
-		expect(copySettlementPlan(plan([{ ...declined, handedBack: { fromIntent: 0, reason: "superseded-v2" } }]), scope)).toBeUndefined();
+		expect(
+			copySettlementPlan(plan([{ ...declined, handedBack: { fromIntent: 0, reason: "superseded-v2" } }]), scope)
+		).toBeUndefined();
 	});
 
 	it("is the one-way change of an unreplaced rebase entry, with no record", () => {
@@ -51,7 +58,10 @@ describe("a source the drain declines as superseded", () => {
 		// Never undone, and never changed to another reason.
 		expect(() => assertSettlementPlanProgressTransition(next!, { ...current!, revision: 3 })).toThrow();
 		const other = copySettlementPlan(
-			{ ...plan([{ ...declined, handedBack: { fromIntent: 0, reason: "admission-rejected" } }]), revision: 3 } as SettlementPlan,
+			{
+				...plan([{ ...declined, handedBack: { fromIntent: 0, reason: "admission-rejected" } }]),
+				revision: 3,
+			} as SettlementPlan,
 			scope
 		);
 		expect(() => assertSettlementPlanProgressTransition(next!, other!)).toThrow();
@@ -59,13 +69,18 @@ describe("a source the drain declines as superseded", () => {
 
 	it("never declines a replaced entry", () => {
 		const replaced = copySettlementPlan(plan([{ ...rebase, replacementSequence: 7 }]), scope);
-		const next = copySettlementPlan({ ...plan([{ ...declined, replacementSequence: 7 }]), revision: 2 } as SettlementPlan, scope);
+		const next = copySettlementPlan(
+			{ ...plan([{ ...declined, replacementSequence: 7 }]), revision: 2 } as SettlementPlan,
+			scope
+		);
 		expect(replaced).toBeDefined();
 		// The contract itself refuses an expired entry that names a replacement.
 		expect(next).toBeUndefined();
 	});
 
 	it("is charged within the widest hand-back reason (G22: the reserve's width is unchanged)", () => {
-		expect(encodeCanonical("superseded").byteLength).toBeLessThan(encodeCanonical("application-state-limit").byteLength);
+		expect(encodeCanonical("superseded").byteLength).toBeLessThan(
+			encodeCanonical("application-state-limit").byteLength
+		);
 	});
 });

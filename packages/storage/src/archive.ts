@@ -115,7 +115,9 @@ export interface ArchiveStorage {
 	 * Surplus stays reserved until that original close has completed, never on read release. */
 	reserveCapacity(declaration: ArchiveCapacityDeclaration): Promise<ArchiveCapacityPromise>;
 	/** Bounded durable intent readback; declaration/labels remain mechanical, never source authority. */
-	readAppendDeclaration(input: Readonly<{ sourceEpoch: number; sourceAnchorDigest: string; sourceCloseSetRoot: string }>): Promise<Readonly<{
+	readAppendDeclaration(
+		input: Readonly<{ sourceEpoch: number; sourceAnchorDigest: string; sourceCloseSetRoot: string }>
+	): Promise<Readonly<{
 		intentDigest: string;
 		declaration: ArchiveAppendDeclaration;
 		phase: "writing" | "prepared" | "committed";

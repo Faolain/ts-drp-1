@@ -12,12 +12,22 @@ export const SNAPSHOT_MANIFEST_MAX_BYTES = 212_387 as const;
 
 /** Original manifest field owner, shared with scalar resource arithmetic.
  * Fields are not manifest authentication, payload bytes or transfer custody. */
-export function creatorSnapshotManifestFields(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+export function creatorSnapshotManifestFields(
+	input: Readonly<Record<string, unknown>>
+): Readonly<Record<string, unknown>> {
 	return {
-		aclDigest: input.aclDigest, anchor: input.anchor, chunks: input.chunks,
-		encodingVersion: "drp-canonical-profile-1", epoch: input.epoch, kind: "drp-snapshot-manifest",
-		objectId: input.objectId, payloadDigest: input.payloadDigest, protocolMajor: 3,
-		schemaVersion: input.schemaVersion, stateDigest: input.stateDigest, totalBytes: input.totalBytes,
+		aclDigest: input.aclDigest,
+		anchor: input.anchor,
+		chunks: input.chunks,
+		encodingVersion: "drp-canonical-profile-1",
+		epoch: input.epoch,
+		kind: "drp-snapshot-manifest",
+		objectId: input.objectId,
+		payloadDigest: input.payloadDigest,
+		protocolMajor: 3,
+		schemaVersion: input.schemaVersion,
+		stateDigest: input.stateDigest,
+		totalBytes: input.totalBytes,
 	};
 }
 
@@ -330,9 +340,17 @@ export function encodeSnapshotTransfer(input: {
 	);
 	const payloadDigest = hex(hashDomain(PAYLOAD_DOMAIN, payload));
 	const exactCanonicalManifestBytes = encodeCanonical(
-		creatorSnapshotManifestFields({aclDigest: values.aclDigest, anchor: values.anchor, chunks: descriptors,
-			epoch, objectId: values.objectId, payloadDigest, schemaVersion, stateDigest: values.stateDigest,
-			totalBytes: payload.byteLength}),
+		creatorSnapshotManifestFields({
+			aclDigest: values.aclDigest,
+			anchor: values.anchor,
+			chunks: descriptors,
+			epoch,
+			objectId: values.objectId,
+			payloadDigest,
+			schemaVersion,
+			stateDigest: values.stateDigest,
+			totalBytes: payload.byteLength,
+		}),
 		{ maxBytes: SNAPSHOT_MANIFEST_MAX_BYTES }
 	);
 	const manifestDigest = hex(hashDomain(MANIFEST_DOMAIN, exactCanonicalManifestBytes));

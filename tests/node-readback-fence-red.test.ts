@@ -39,40 +39,46 @@ DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
 };
 
 describe("SQLite journal: another connection's fence and drain between a mutation's writer and its readback", () => {
-	it.each(CASES)("%s reports retirement-fenced, as its in-transaction check does, and the store stays usable", async (_label, kind, make) => {
-		const directory = mkdtempSync(join(tmpdir(), "readback-fence-"));
-		cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
-		const primaryFilename = join(directory, "journal.sqlite");
-		const store = createNodeDurableLiveJournalStore({ primaryFilename });
-		cleanups.push(() => store.close());
-		await seed(store);
-		const mutate = await make(store);
-		const flags = new Int32Array(new SharedArrayBuffer(8));
-		const messages: string[] = [];
-		const worker = new Worker(new URL("./fixtures/journal-readback-fence/node-gap-worker.mjs", import.meta.url),
-			{ workerData: { primaryFilename, flags: flags.buffer, kind } });
-		cleanups.push(async () => { await worker.terminate(); });
-		await new Promise<void>((resolve, reject) => {
-			worker.on("message", (message: string) => {
-				if (message === "ready") resolve();
-				else messages.push(message);
+	it.each(CASES)(
+		"%s reports retirement-fenced, as its in-transaction check does, and the store stays usable",
+		async (_label, kind, make) => {
+			const directory = mkdtempSync(join(tmpdir(), "readback-fence-"));
+			cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+			const primaryFilename = join(directory, "journal.sqlite");
+			const store = createNodeDurableLiveJournalStore({ primaryFilename });
+			cleanups.push(() => store.close());
+			await seed(store);
+			const mutate = await make(store);
+			const flags = new Int32Array(new SharedArrayBuffer(8));
+			const messages: string[] = [];
+			const worker = new Worker(new URL("./fixtures/journal-readback-fence/node-gap-worker.mjs", import.meta.url), {
+				workerData: { primaryFilename, flags: flags.buffer, kind },
 			});
-			worker.once("error", reject);
-		});
-		armed = () => {
-			Atomics.store(flags, 0, 1);
-			Atomics.notify(flags, 0);
-			Atomics.wait(flags, 1, 0, 30_000);
-		};
-		const outcome = await mutate();
-		armed = undefined;
-		writer = false;
-		expect({ gap: Atomics.load(flags, 1), messages }).toEqual({ gap: 1, messages: [] });
-		expect({ ok: outcome.ok, kind: outcome.kind }).toEqual(FENCED);
-		// The same mutation, issued afresh against the current journal (a batch re-reads its expected image),
-		// now meets the fence inside its writer transaction: the same answer.
-		const retried = await (await make(store))();
-		expect({ ok: retried.ok, kind: retried.kind }).toEqual(FENCED);
-		expect((await appendCurrent(store, 30)).ok).toBe(true);
-	});
+			cleanups.push(async () => {
+				await worker.terminate();
+			});
+			await new Promise<void>((resolve, reject) => {
+				worker.on("message", (message: string) => {
+					if (message === "ready") resolve();
+					else messages.push(message);
+				});
+				worker.once("error", reject);
+			});
+			armed = () => {
+				Atomics.store(flags, 0, 1);
+				Atomics.notify(flags, 0);
+				Atomics.wait(flags, 1, 0, 30_000);
+			};
+			const outcome = await mutate();
+			armed = undefined;
+			writer = false;
+			expect({ gap: Atomics.load(flags, 1), messages }).toEqual({ gap: 1, messages: [] });
+			expect({ ok: outcome.ok, kind: outcome.kind }).toEqual(FENCED);
+			// The same mutation, issued afresh against the current journal (a batch re-reads its expected image),
+			// now meets the fence inside its writer transaction: the same answer.
+			const retried = await (await make(store))();
+			expect({ ok: retried.ok, kind: retried.kind }).toEqual(FENCED);
+			expect((await appendCurrent(store, 30)).ok).toBe(true);
+		}
+	);
 });

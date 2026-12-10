@@ -36,7 +36,8 @@ const window = (maxApplicationBytes: number) =>
 
 const explain = (error: unknown): string[] => {
 	const parts: string[] = [];
-	for (let value: unknown = error; value instanceof Error && parts.length < 6; value = value.cause) parts.push(value.message);
+	for (let value: unknown = error; value instanceof Error && parts.length < 6; value = value.cause)
+		parts.push(value.message);
 	return parts;
 };
 

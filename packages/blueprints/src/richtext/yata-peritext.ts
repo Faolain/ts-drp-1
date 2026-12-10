@@ -1,3 +1,4 @@
+import { isProvedRichTextOp, markProvedRichTextOp } from "./internal-proved-ops.js";
 import {
 	type CompactedBoundaryMark,
 	type CompactedMarkSpan,
@@ -10,7 +11,6 @@ import {
 	type RichTextAddMarkOperation,
 	type RichTextBaseRemapSpan,
 	type RichTextBaseSnapshot,
-	type RichTextPrevRemap,
 	type RichTextDeleteOperation,
 	type RichTextDeleteTarget,
 	type RichTextEditOperation,
@@ -18,14 +18,14 @@ import {
 	type RichTextItemId,
 	type RichTextMarkAttrs,
 	type RichTextMarkType,
-	type RichTextOpId,
 	type RichTextOperation,
+	type RichTextOpId,
+	type RichTextPrevRemap,
 	type RichTextRemoveMarkOperation,
 	type RichTextReplaceRangeOperation,
 	type RichTextState,
 	type YataRun,
 } from "./types.js";
-import { isProvedRichTextOp, markProvedRichTextOp } from "./internal-proved-ops.js";
 
 const MARK_TYPE_SET: ReadonlySet<string> = new Set(RICHTEXT_MARK_TYPES);
 const EXPAND_POLICY_SET: ReadonlySet<string> = new Set(["after", "before", "both", "none"]);
@@ -263,6 +263,8 @@ function normalizeAttrs(
 	return undefined;
 }
 
+function freezeItemId(id: RichTextItemId): RichTextItemId;
+function freezeItemId(id: RichTextItemId | null): RichTextItemId | null;
 function freezeItemId(id: RichTextItemId | null): RichTextItemId | null {
 	if (id === null) return null;
 	if (!Number.isSafeInteger(id[1]) || id[1] < 0) throw new TypeError("invalid item seq");
@@ -271,12 +273,7 @@ function freezeItemId(id: RichTextItemId | null): RichTextItemId | null {
 }
 
 function freezeOpId(opId: RichTextOpId): RichTextOpId {
-	if (
-		!Number.isSafeInteger(opId[0]) ||
-		opId[0] < 0 ||
-		!Number.isSafeInteger(opId[2]) ||
-		opId[2] < 0
-	) {
+	if (!Number.isSafeInteger(opId[0]) || opId[0] < 0 || !Number.isSafeInteger(opId[2]) || opId[2] < 0) {
 		throw new TypeError("invalid opId");
 	}
 	assertValidAuthor(opId[1], false);
@@ -324,7 +321,7 @@ function buildRuntimeIndexFromRuns(effectiveRuns: readonly YataRun[]): RichTextR
 	let totalRunChars = 0;
 	for (let i = 0; i < rLen; i += 1) {
 		prefixVisible[i] = visible;
-		const run = effectiveRuns[i]!;
+		const run = effectiveRuns[i];
 		totalRunChars += run.len;
 		if (run.deleted) {
 			tombstones += run.len;
@@ -352,19 +349,19 @@ function buildRuntimeIndexFromRuns(effectiveRuns: readonly YataRun[]): RichTextR
 		if (list.length > 1) {
 			let sorted = true;
 			for (let i = 1; i < list.length; i += 1) {
-				const prevSeq = effectiveRuns[list[i - 1]!]!.id[1];
-				const curSeq = effectiveRuns[list[i]!]!.id[1];
-				if (prevSeq > curSeq || (prevSeq === curSeq && list[i - 1]! > list[i]!)) {
+				const prevSeq = effectiveRuns[list[i - 1]].id[1];
+				const curSeq = effectiveRuns[list[i]].id[1];
+				if (prevSeq > curSeq || (prevSeq === curSeq && list[i - 1] > list[i])) {
 					sorted = false;
 					break;
 				}
 			}
 			if (!sorted) {
-				list.sort((a, b) => effectiveRuns[a]!.id[1] - effectiveRuns[b]!.id[1] || a - b);
+				list.sort((a, b) => effectiveRuns[a].id[1] - effectiveRuns[b].id[1] || a - b);
 			}
 			for (let i = 1; i < list.length; i += 1) {
-				const prev = effectiveRuns[list[i - 1]!]!;
-				const cur = effectiveRuns[list[i]!]!;
+				const prev = effectiveRuns[list[i - 1]];
+				const cur = effectiveRuns[list[i]];
 				if (prev.id[1] + prev.len > cur.id[1]) {
 					overlapAuthors.add(author);
 					break;
@@ -424,9 +421,9 @@ function ensurePrefixVisible(index: RichTextRuntimeIndex): Int32Array {
 			prefix[0] = 0;
 			start = 1;
 		}
-		let acc = prefix[start - 1]!;
+		let acc = prefix[start - 1];
 		for (let i = start - 1; i < rLen; i += 1) {
-			const run = runs[i]!;
+			const run = runs[i];
 			if (!run.deleted) acc += run.len;
 			prefix[i + 1] = acc;
 		}
@@ -442,7 +439,7 @@ function rebuildByAuthorFromRuns(index: RichTextRuntimeIndex, runs: readonly Yat
 	index.authorMaxSeq.clear();
 	index.lastRunByAuthor.clear();
 	for (let i = 0; i < runs.length; i += 1) {
-		const run = runs[i]!;
+		const run = runs[i];
 		const author = run.id[0];
 		const endSeq = run.id[1] + run.len;
 		const prevMax = index.authorMaxSeq.get(author);
@@ -462,19 +459,19 @@ function rebuildByAuthorFromRuns(index: RichTextRuntimeIndex, runs: readonly Yat
 		if (list.length > 1) {
 			let sorted = true;
 			for (let i = 1; i < list.length; i += 1) {
-				const prevSeq = runs[list[i - 1]!]!.id[1];
-				const curSeq = runs[list[i]!]!.id[1];
-				if (prevSeq > curSeq || (prevSeq === curSeq && list[i - 1]! > list[i]!)) {
+				const prevSeq = runs[list[i - 1]].id[1];
+				const curSeq = runs[list[i]].id[1];
+				if (prevSeq > curSeq || (prevSeq === curSeq && list[i - 1] > list[i])) {
 					sorted = false;
 					break;
 				}
 			}
 			if (!sorted) {
-				list.sort((a, b) => runs[a]!.id[1] - runs[b]!.id[1] || a - b);
+				list.sort((a, b) => runs[a].id[1] - runs[b].id[1] || a - b);
 			}
 			for (let i = 1; i < list.length; i += 1) {
-				const prev = runs[list[i - 1]!]!;
-				const cur = runs[list[i]!]!;
+				const prev = runs[list[i - 1]];
+				const cur = runs[list[i]];
 				if (prev.id[1] + prev.len > cur.id[1]) {
 					index.overlapAuthors.add(author);
 					break;
@@ -486,7 +483,7 @@ function rebuildByAuthorFromRuns(index: RichTextRuntimeIndex, runs: readonly Yat
 
 /** Insert `runIdx` into `byAuthor.get(runs[runIdx].id[0])` keeping ascending `run.id[1]` order (O(1) on monotone seq). */
 function insertRunIdxIntoByAuthor(byAuthor: Map<string, number[]>, runs: readonly YataRun[], runIdx: number): void {
-	const run = runs[runIdx]!;
+	const run = runs[runIdx];
 	const author = run.id[0];
 	const seq = run.id[1];
 	const list = byAuthor.get(author);
@@ -495,7 +492,7 @@ function insertRunIdxIntoByAuthor(byAuthor: Map<string, number[]>, runs: readonl
 		return;
 	}
 	const len = list.length;
-	if (len === 0 || runs[list[len - 1]!]!.id[1] < seq) {
+	if (len === 0 || runs[list[len - 1]].id[1] < seq) {
 		list.push(runIdx);
 		return;
 	}
@@ -503,7 +500,7 @@ function insertRunIdxIntoByAuthor(byAuthor: Map<string, number[]>, runs: readonl
 	let hi = len;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		if (runs[list[mid]!]!.id[1] < seq) lo = mid + 1;
+		if (runs[list[mid]].id[1] < seq) lo = mid + 1;
 		else hi = mid;
 	}
 	list.splice(lo, 0, runIdx);
@@ -514,7 +511,7 @@ function shiftIndexEntries(index: RichTextRuntimeIndex, fromIdx: number, delta: 
 	if (delta === 0) return;
 	for (const list of index.byAuthor.values()) {
 		for (let i = 0; i < list.length; i += 1) {
-			const v = list[i]!;
+			const v = list[i];
 			if (v >= fromIdx) list[i] = v + delta;
 		}
 	}
@@ -530,7 +527,7 @@ function findRunContainingInArray(runs: readonly YataRun[], id: RichTextItemId):
 	const targetAuthor = id[0];
 	const targetSeq = id[1];
 	for (let i = 0; i < runs.length; i += 1) {
-		const run = runs[i]!;
+		const run = runs[i];
 		if (run.id[0] === targetAuthor && targetSeq >= run.id[1] && targetSeq < run.id[1] + run.len) {
 			return i;
 		}
@@ -542,7 +539,7 @@ function findRunContainingInArray(runs: readonly YataRun[], id: RichTextItemId):
 function hasOverlappingRunInArray(runs: readonly YataRun[], author: string, startSeq: number, len: number): boolean {
 	const endSeq = startSeq + len;
 	for (let i = 0; i < runs.length; i += 1) {
-		const run = runs[i]!;
+		const run = runs[i];
 		if (run.id[0] === author && run.id[1] < endSeq && run.id[1] + run.len > startSeq) {
 			return true;
 		}
@@ -558,7 +555,7 @@ function hasOverlappingRunIndexed(index: RichTextRuntimeIndex, author: string, s
 	const runs = index.effectiveRuns;
 	if (index.overlapAuthors.has(author)) {
 		for (let i = 0; i < list.length; i += 1) {
-			const run = runs[list[i]!]!;
+			const run = runs[list[i]];
 			if (run.id[1] >= endSeq) break;
 			if (run.id[1] + run.len > startSeq) return true;
 		}
@@ -569,12 +566,12 @@ function hasOverlappingRunIndexed(index: RichTextRuntimeIndex, author: string, s
 	let hi = list.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		const run = runs[list[mid]!]!;
+		const run = runs[list[mid]];
 		if (run.id[1] + run.len <= startSeq) lo = mid + 1;
 		else hi = mid;
 	}
 	if (lo >= list.length) return false;
-	return runs[list[lo]!]!.id[1] < endSeq;
+	return runs[list[lo]].id[1] < endSeq;
 }
 
 /** Find run index containing `[author, seq]` using verified O(1) cursor hint first, then O(log K) cached author binary search. */
@@ -588,8 +585,8 @@ function findRunContainingIndexed(index: RichTextRuntimeIndex, id: RichTextItemI
 		if (list === undefined || list.length === 0) return -1;
 		let best = -1;
 		for (let i = 0; i < list.length; i += 1) {
-			const runIdx = list[i]!;
-			const run = runs[runIdx]!;
+			const runIdx = list[i];
+			const run = runs[runIdx];
 			if (run.id[1] > targetSeq) break;
 			if (targetSeq < run.id[1] + run.len && (best < 0 || runIdx < best)) {
 				best = runIdx;
@@ -599,7 +596,7 @@ function findRunContainingIndexed(index: RichTextRuntimeIndex, id: RichTextItemI
 	}
 	const hint = index.lastRunByAuthor.get(targetAuthor);
 	if (hint !== undefined && hint >= 0 && hint < runs.length) {
-		const hr = runs[hint]!;
+		const hr = runs[hint];
 		if (hr.id[0] === targetAuthor && targetSeq >= hr.id[1] && targetSeq < hr.id[1] + hr.len) {
 			return hint;
 		}
@@ -610,8 +607,8 @@ function findRunContainingIndexed(index: RichTextRuntimeIndex, id: RichTextItemI
 	let hi = list.length - 1;
 	while (lo <= hi) {
 		const mid = (lo + hi) >>> 1;
-		const runIdx = list[mid]!;
-		const run = runs[runIdx]!;
+		const runIdx = list[mid];
+		const run = runs[runIdx];
 		if (targetSeq < run.id[1]) {
 			hi = mid - 1;
 		} else if (targetSeq >= run.id[1] + run.len) {
@@ -625,7 +622,7 @@ function findRunContainingIndexed(index: RichTextRuntimeIndex, id: RichTextItemI
 
 /** Split `runs[runIdx]` at relative offset `splitOffset` (`0 < splitOffset < run.len`) per exact YATA splitting law. */
 function splitRunInPlace(runs: YataRun[], runIdx: number, splitOffset: number): void {
-	const run = runs[runIdx]!;
+	const run = runs[runIdx];
 	const leftLen = splitOffset;
 	const rightLen = run.len - splitOffset;
 	const leftRun: YataRun = Object.freeze({
@@ -671,12 +668,12 @@ function mergeTwoRuns(left: YataRun, right: YataRun): YataRun {
 /** Coalesce `runs[index]` with adjacent compatible runs and return the surviving merged run's index. */
 function coalesceAround(runs: YataRun[], index: number): number {
 	let idx = index;
-	if (idx > 0 && idx < runs.length && canCoalesceRuns(runs[idx - 1]!, runs[idx]!)) {
-		runs.splice(idx - 1, 2, mergeTwoRuns(runs[idx - 1]!, runs[idx]!));
+	if (idx > 0 && idx < runs.length && canCoalesceRuns(runs[idx - 1], runs[idx])) {
+		runs.splice(idx - 1, 2, mergeTwoRuns(runs[idx - 1], runs[idx]));
 		idx -= 1;
 	}
-	if (idx >= 0 && idx + 1 < runs.length && canCoalesceRuns(runs[idx]!, runs[idx + 1]!)) {
-		runs.splice(idx, 2, mergeTwoRuns(runs[idx]!, runs[idx + 1]!));
+	if (idx >= 0 && idx + 1 < runs.length && canCoalesceRuns(runs[idx], runs[idx + 1])) {
+		runs.splice(idx, 2, mergeTwoRuns(runs[idx], runs[idx + 1]));
 	}
 	return idx;
 }
@@ -705,7 +702,7 @@ export function getRichTextVisibleText(state: RichTextState): string {
 	if (state.runs.length === 0) return state.base.text;
 	let out = "";
 	for (let i = 0; i < state.runs.length; i += 1) {
-		const run = state.runs[i]!;
+		const run = state.runs[i];
 		if (!run.deleted) out += run.text;
 	}
 	return out;
@@ -733,9 +730,9 @@ export function resolveAnchorToVisibleOffset(state: RichTextState, anchor: Perit
 	if (runIdx < 0) {
 		return anchor.side === "before" ? 0 : index.visibleLength;
 	}
-	const run = index.effectiveRuns[runIdx]!;
+	const run = index.effectiveRuns[runIdx];
 	const prefix = ensurePrefixVisible(index);
-	const beforeRun = prefix[runIdx]!;
+	const beforeRun = prefix[runIdx];
 	if (run.deleted) {
 		return beforeRun;
 	}
@@ -752,7 +749,7 @@ function getCharCodeAtVisibleOffset(state: RichTextState, visOffset: number): nu
 	const runs = index.effectiveRuns;
 	const k = index.lastVisRunIdx;
 	if (k >= 0 && k < runs.length && k < index.prefixDirtyFrom) {
-		const r = runs[k]!;
+		const r = runs[k];
 		if (!r.deleted && visOffset >= index.lastVisRunStart && visOffset < index.lastVisRunEnd) {
 			return r.text.charCodeAt(visOffset - index.lastVisRunStart);
 		}
@@ -762,20 +759,20 @@ function getCharCodeAtVisibleOffset(state: RichTextState, visOffset: number): nu
 	let hi = runs.length - 1;
 	while (lo < hi) {
 		const mid = (lo + hi + 1) >>> 1;
-		if (prefix[mid]! <= visOffset) {
+		if (prefix[mid] <= visOffset) {
 			lo = mid;
 		} else {
 			hi = mid - 1;
 		}
 	}
-	while (lo < runs.length && (runs[lo]!.deleted || prefix[lo]! + runs[lo]!.len <= visOffset)) {
+	while (lo < runs.length && (runs[lo].deleted || prefix[lo] + runs[lo].len <= visOffset)) {
 		lo += 1;
 	}
-	const run = runs[lo]!;
+	const run = runs[lo];
 	index.lastVisRunIdx = lo;
-	index.lastVisRunStart = prefix[lo]!;
-	index.lastVisRunEnd = prefix[lo]! + run.len;
-	return run.text.charCodeAt(visOffset - prefix[lo]!);
+	index.lastVisRunStart = prefix[lo];
+	index.lastVisRunEnd = prefix[lo] + run.len;
+	return run.text.charCodeAt(visOffset - prefix[lo]);
 }
 
 /** O(log R) alignment of a visible UTF-16 offset backward onto a valid Unicode codepoint boundary. */
@@ -815,14 +812,14 @@ function markAttrsCharLength(attrs: RichTextMarkAttrs | undefined): number {
 export function deriveNextAuthorSeq(state: RichTextState, author: string): number {
 	let next = 0;
 	for (let i = 0; i < state.runs.length; i += 1) {
-		const run = state.runs[i]!;
+		const run = state.runs[i];
 		if (run.id[0] === author) {
 			const end = run.id[1] + run.len;
 			if (end > next) next = end;
 		}
 	}
 	for (let i = 0; i < state.markOps.length; i += 1) {
-		const op = state.markOps[i]!;
+		const op = state.markOps[i];
 		if (op.opId[1] === author) {
 			const end = op.opId[2] + 1;
 			if (end > next) next = end;
@@ -843,7 +840,7 @@ export function getMonotoneMarkAttrBound(state: RichTextState): number {
 	let maxAttr = 0;
 	let paramOpCount = 0;
 	for (let i = 0; i < state.base.marks.length; i += 1) {
-		const len = markAttrsCharLength(state.base.marks[i]!.attrs);
+		const len = markAttrsCharLength(state.base.marks[i].attrs);
 		if (len > 0) {
 			storedAttrSum += len;
 			if (len > maxAttr) maxAttr = len;
@@ -851,7 +848,7 @@ export function getMonotoneMarkAttrBound(state: RichTextState): number {
 	}
 	if (state.base.boundaryMarks !== undefined) {
 		for (let i = 0; i < state.base.boundaryMarks.length; i += 1) {
-			const bm = state.base.boundaryMarks[i]!;
+			const bm = state.base.boundaryMarks[i];
 			const len = markAttrsCharLength(bm.attrs);
 			if (len > 0) {
 				storedAttrSum += len;
@@ -864,7 +861,7 @@ export function getMonotoneMarkAttrBound(state: RichTextState): number {
 		}
 	}
 	for (let i = 0; i < state.markOps.length; i += 1) {
-		const op = state.markOps[i]!;
+		const op = state.markOps[i];
 		const len = markAttrsCharLength(op.attrs);
 		if (len > 0) {
 			storedAttrSum += len;
@@ -881,10 +878,10 @@ export function getMonotoneMarkAttrBound(state: RichTextState): number {
 export function getTotalMarkAttrChars(state: RichTextState): number {
 	let total = 0;
 	for (let i = 0; i < state.base.marks.length; i += 1) {
-		total += markAttrsCharLength(state.base.marks[i]!.attrs);
+		total += markAttrsCharLength(state.base.marks[i].attrs);
 	}
 	for (let i = 0; i < state.markOps.length; i += 1) {
-		total += markAttrsCharLength(state.markOps[i]!.attrs);
+		total += markAttrsCharLength(state.markOps[i].attrs);
 	}
 	return total;
 }
@@ -896,7 +893,7 @@ export function getItemIdAtVisibleOffset(state: RichTextState, visOffset: number
 	const runs = index.effectiveRuns;
 	const k = index.lastVisRunIdx;
 	if (k >= 0 && k < runs.length && k < index.prefixDirtyFrom) {
-		const r = runs[k]!;
+		const r = runs[k];
 		if (!r.deleted && visOffset >= index.lastVisRunStart && visOffset < index.lastVisRunEnd) {
 			return Object.freeze([r.id[0], r.id[1] + (visOffset - index.lastVisRunStart)] as const);
 		}
@@ -907,19 +904,19 @@ export function getItemIdAtVisibleOffset(state: RichTextState, visOffset: number
 	let hi = runs.length - 1;
 	while (lo < hi) {
 		const mid = (lo + hi + 1) >>> 1;
-		if (prefix[mid]! <= visOffset) {
+		if (prefix[mid] <= visOffset) {
 			lo = mid;
 		} else {
 			hi = mid - 1;
 		}
 	}
 	// If runs[lo] is deleted, advance right until we find the non-deleted run covering visOffset.
-	while (lo < runs.length && (runs[lo]!.deleted || prefix[lo]! + runs[lo]!.len <= visOffset)) {
+	while (lo < runs.length && (runs[lo].deleted || prefix[lo] + runs[lo].len <= visOffset)) {
 		lo += 1;
 	}
 	if (lo >= runs.length) return null;
-	const run = runs[lo]!;
-	const start = prefix[lo]!;
+	const run = runs[lo];
+	const start = prefix[lo];
 	index.lastVisRunIdx = lo;
 	index.lastVisRunStart = start;
 	index.lastVisRunEnd = start + run.len;
@@ -943,7 +940,7 @@ export function getAlignedInsertContextAtOffset(
 		if (runs.length === 0) {
 			return { clamped: 0, originLeft: null, originRight: null };
 		}
-		const firstRun = runs[0]!;
+		const firstRun = runs[0];
 		return {
 			clamped: 0,
 			originLeft: null,
@@ -952,7 +949,7 @@ export function getAlignedInsertContextAtOffset(
 	}
 	let clamped = safeOffset <= 0 ? 0 : safeOffset >= visLen ? visLen : safeOffset;
 	if (clamped === 0) {
-		const firstRun = runs[0]!;
+		const firstRun = runs[0];
 		return {
 			clamped: 0,
 			originLeft: null,
@@ -962,15 +959,15 @@ export function getAlignedInsertContextAtOffset(
 	// Fast path 1: end-of-document append (`clamped === visLen`), O(1) without touching `prefixVisible`!
 	if (clamped === visLen) {
 		let lastLive = runs.length - 1;
-		while (lastLive >= 0 && runs[lastLive]!.deleted) {
+		while (lastLive >= 0 && runs[lastLive].deleted) {
 			lastLive -= 1;
 		}
 		if (lastLive >= 0) {
-			const leftRun = runs[lastLive]!;
+			const leftRun = runs[lastLive];
 			const originLeft = Object.freeze([leftRun.id[0], leftRun.id[1] + leftRun.len - 1] as const);
 			const originRight =
 				lastLive + 1 < runs.length
-					? Object.freeze([runs[lastLive + 1]!.id[0], runs[lastLive + 1]!.id[1]] as const)
+					? Object.freeze([runs[lastLive + 1].id[0], runs[lastLive + 1].id[1]] as const)
 					: null;
 			if (lastLive === runs.length - 1) {
 				index.lastVisRunIdx = lastLive;
@@ -983,20 +980,18 @@ export function getAlignedInsertContextAtOffset(
 	// Fast path 2: sequential cursor hit inside `lastVisRunIdx` (O(1), zero binary searches!).
 	const k = index.lastVisRunIdx;
 	if (k >= 0 && k < runs.length && k < index.prefixDirtyFrom) {
-		const leftRun = runs[k]!;
+		const leftRun = runs[k];
 		if (!leftRun.deleted && clamped > index.lastVisRunStart && clamped <= index.lastVisRunEnd) {
 			let delta = clamped - 1 - index.lastVisRunStart;
 			const prevCode = leftRun.text.charCodeAt(delta);
 			if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
 				// Rare high-surrogate boundary check: verify if next visible char is low surrogate.
 				const nextCode =
-					delta + 1 < leftRun.len
-						? leftRun.text.charCodeAt(delta + 1)
-						: getCharCodeAtVisibleOffset(state, clamped);
+					delta + 1 < leftRun.len ? leftRun.text.charCodeAt(delta + 1) : getCharCodeAtVisibleOffset(state, clamped);
 				if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
 					clamped -= 1;
 					if (clamped === 0) {
-						const firstRun = runs[0]!;
+						const firstRun = runs[0];
 						return {
 							clamped: 0,
 							originLeft: null,
@@ -1017,7 +1012,7 @@ export function getAlignedInsertContextAtOffset(
 			if (delta + 1 < leftRun.len) {
 				originRight = Object.freeze([leftRun.id[0], leftRun.id[1] + delta + 1] as const);
 			} else if (k + 1 < runs.length) {
-				const nextRun = runs[k + 1]!;
+				const nextRun = runs[k + 1];
 				originRight = Object.freeze([nextRun.id[0], nextRun.id[1]] as const);
 			} else {
 				originRight = null;
@@ -1032,17 +1027,17 @@ export function getAlignedInsertContextAtOffset(
 	let hi = runs.length - 1;
 	while (lo < hi) {
 		const mid = (lo + hi + 1) >>> 1;
-		if (prefix[mid]! <= visTarget) {
+		if (prefix[mid] <= visTarget) {
 			lo = mid;
 		} else {
 			hi = mid - 1;
 		}
 	}
-	while (lo < runs.length && (runs[lo]!.deleted || prefix[lo]! + runs[lo]!.len <= visTarget)) {
+	while (lo < runs.length && (runs[lo].deleted || prefix[lo] + runs[lo].len <= visTarget)) {
 		lo += 1;
 	}
-	let leftRun = runs[lo]!;
-	let delta = visTarget - prefix[lo]!;
+	let leftRun = runs[lo];
+	let delta = visTarget - prefix[lo];
 	const prevCode = leftRun.text.charCodeAt(delta);
 	if (prevCode >= 0xd800 && prevCode <= 0xdbff && clamped < visLen) {
 		let nextCode: number;
@@ -1050,13 +1045,13 @@ export function getAlignedInsertContextAtOffset(
 			nextCode = leftRun.text.charCodeAt(delta + 1);
 		} else {
 			let nextLive = lo + 1;
-			while (nextLive < runs.length && runs[nextLive]!.deleted) nextLive += 1;
-			nextCode = nextLive < runs.length ? runs[nextLive]!.text.charCodeAt(0) : 0;
+			while (nextLive < runs.length && runs[nextLive].deleted) nextLive += 1;
+			nextCode = nextLive < runs.length ? runs[nextLive].text.charCodeAt(0) : 0;
 		}
 		if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
 			clamped -= 1;
 			if (clamped === 0) {
-				const firstRun = runs[0]!;
+				const firstRun = runs[0];
 				return {
 					clamped: 0,
 					originLeft: null,
@@ -1068,22 +1063,22 @@ export function getAlignedInsertContextAtOffset(
 				delta -= 1;
 			} else {
 				let prevLive = lo - 1;
-				while (prevLive >= 0 && runs[prevLive]!.deleted) prevLive -= 1;
+				while (prevLive >= 0 && runs[prevLive].deleted) prevLive -= 1;
 				lo = prevLive;
-				leftRun = runs[lo]!;
+				leftRun = runs[lo];
 				delta = leftRun.len - 1;
 			}
 		}
 	}
 	index.lastVisRunIdx = lo;
-	index.lastVisRunStart = prefix[lo]!;
-	index.lastVisRunEnd = prefix[lo]! + leftRun.len;
+	index.lastVisRunStart = prefix[lo];
+	index.lastVisRunEnd = prefix[lo] + leftRun.len;
 	const originLeft = Object.freeze([leftRun.id[0], leftRun.id[1] + delta] as const);
 	let originRight: RichTextItemId | null;
 	if (delta + 1 < leftRun.len) {
 		originRight = Object.freeze([leftRun.id[0], leftRun.id[1] + delta + 1] as const);
 	} else if (lo + 1 < runs.length) {
-		const nextRun = runs[lo + 1]!;
+		const nextRun = runs[lo + 1];
 		originRight = Object.freeze([nextRun.id[0], nextRun.id[1]] as const);
 	} else {
 		originRight = null;
@@ -1107,7 +1102,7 @@ export function getInsertOriginsAtOffset(
 		return Object.freeze({ originLeft: null, originRight: null });
 	}
 	if (clamped === 0) {
-		const firstRun = runs[0]!;
+		const firstRun = runs[0];
 		return Object.freeze({
 			originLeft: null,
 			originRight: Object.freeze([firstRun.id[0], firstRun.id[1]] as const),
@@ -1120,26 +1115,26 @@ export function getInsertOriginsAtOffset(
 	let hi = runs.length - 1;
 	while (lo < hi) {
 		const mid = (lo + hi + 1) >>> 1;
-		if (prefix[mid]! <= visTarget) {
+		if (prefix[mid] <= visTarget) {
 			lo = mid;
 		} else {
 			hi = mid - 1;
 		}
 	}
-	while (lo < runs.length && (runs[lo]!.deleted || prefix[lo]! + runs[lo]!.len <= visTarget)) {
+	while (lo < runs.length && (runs[lo].deleted || prefix[lo] + runs[lo].len <= visTarget)) {
 		lo += 1;
 	}
-	const leftRun = runs[lo]!;
+	const leftRun = runs[lo];
 	index.lastVisRunIdx = lo;
-	index.lastVisRunStart = prefix[lo]!;
-	index.lastVisRunEnd = prefix[lo]! + leftRun.len;
-	const delta = visTarget - prefix[lo]!;
+	index.lastVisRunStart = prefix[lo];
+	index.lastVisRunEnd = prefix[lo] + leftRun.len;
+	const delta = visTarget - prefix[lo];
 	const originLeft = Object.freeze([leftRun.id[0], leftRun.id[1] + delta] as const);
 	let originRight: RichTextItemId | null;
 	if (delta + 1 < leftRun.len) {
 		originRight = Object.freeze([leftRun.id[0], leftRun.id[1] + delta + 1] as const);
 	} else if (lo + 1 < runs.length) {
-		const nextRun = runs[lo + 1]!;
+		const nextRun = runs[lo + 1];
 		originRight = Object.freeze([nextRun.id[0], nextRun.id[1]] as const);
 	} else {
 		originRight = null;
@@ -1161,11 +1156,11 @@ export function getDeleteTargetsForRange(
 	// Fast path: deleting a suffix slice at the very end of the document (e.g. single-char backspace!), O(1) without touching `prefixVisible`!
 	if (to === index.visibleLength) {
 		let lastLive = runs.length - 1;
-		while (lastLive >= 0 && runs[lastLive]!.deleted) {
+		while (lastLive >= 0 && runs[lastLive].deleted) {
 			lastLive -= 1;
 		}
 		if (lastLive >= 0) {
-			const run = runs[lastLive]!;
+			const run = runs[lastLive];
 			const sliceLen = to - from;
 			if (sliceLen <= run.len) {
 				const sliceStart = run.len - sliceLen;
@@ -1181,7 +1176,7 @@ export function getDeleteTargetsForRange(
 	// Fast path 2: slice fully inside `lastVisRunIdx` (O(1)!).
 	const k = index.lastVisRunIdx;
 	if (k >= 0 && k < runs.length && k < index.prefixDirtyFrom) {
-		const run = runs[k]!;
+		const run = runs[k];
 		if (!run.deleted && from >= index.lastVisRunStart && to <= index.lastVisRunEnd) {
 			const sliceStart = from - index.lastVisRunStart;
 			return Object.freeze([Object.freeze([run.id[0], run.id[1] + sliceStart, to - from] as const)]);
@@ -1194,8 +1189,8 @@ export function getDeleteTargetsForRange(
 	let hi = runs.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		const run = runs[mid]!;
-		const runEnd = prefix[mid]! + (run.deleted ? 0 : run.len);
+		const run = runs[mid];
+		const runEnd = prefix[mid] + (run.deleted ? 0 : run.len);
 		if (runEnd <= from) {
 			lo = mid + 1;
 		} else {
@@ -1203,8 +1198,8 @@ export function getDeleteTargetsForRange(
 		}
 	}
 	for (let i = lo; i < runs.length; i += 1) {
-		const run = runs[i]!;
-		const runStart = prefix[i]!;
+		const run = runs[i];
+		const runStart = prefix[i];
 		if (runStart >= to) break;
 		if (run.deleted) continue;
 		const runEnd = runStart + run.len;
@@ -1305,10 +1300,10 @@ function integrateInsertIntoRuns(
 		runs.length > 0
 	) {
 		let k = prevIndex !== undefined ? (prevIndex.lastRunByAuthor.get(itemAuthor) ?? -1) : runs.length - 1;
-		if (k < 0 || k >= runs.length || runs[k]!.id[0] !== itemAuthor || runs[k]!.id[1] + runs[k]!.len !== itemSeq) {
+		if (k < 0 || k >= runs.length || runs[k].id[0] !== itemAuthor || runs[k].id[1] + runs[k].len !== itemSeq) {
 			k = runs.length - 1;
 		}
-		const target = runs[k]!;
+		const target = runs[k];
 		if (
 			!target.deleted &&
 			target.id[0] === itemAuthor &&
@@ -1318,10 +1313,8 @@ function integrateInsertIntoRuns(
 			const emptyInterval =
 				originRight === null
 					? k === runs.length - 1
-					: k + 1 < runs.length &&
-						runs[k + 1]!.id[0] === originRight[0] &&
-						runs[k + 1]!.id[1] === originRight[1];
-			const noRightCoalesce = k + 1 >= runs.length || runs[k + 1]!.id[0] !== itemAuthor;
+					: k + 1 < runs.length && runs[k + 1].id[0] === originRight[0] && runs[k + 1].id[1] === originRight[1];
+			const noRightCoalesce = k + 1 >= runs.length || runs[k + 1].id[0] !== itemAuthor;
 			if (emptyInterval && noRightCoalesce) {
 				runs[k] = Object.freeze({
 					id: target.id,
@@ -1340,24 +1333,26 @@ function integrateInsertIntoRuns(
 	let leftIdx = -1;
 	if (originLeft !== null) {
 		leftIdx =
-			prevIndex !== undefined ? findRunContainingIndexed(prevIndex, originLeft) : findRunContainingInArray(runs, originLeft);
+			prevIndex !== undefined
+				? findRunContainingIndexed(prevIndex, originLeft)
+				: findRunContainingInArray(runs, originLeft);
 	}
 	let preRightIdx = -1;
 	if (originRight !== null) {
 		const canUseAdjacentRightHint = prevIndex === undefined || !prevIndex.overlapAuthors.has(originRight[0]);
 		// Check adjacent runs first (O(1) hit for non-conflicting mid-doc inserts!).
 		if (canUseAdjacentRightHint && leftIdx >= 0) {
-			const lr = runs[leftIdx]!;
+			const lr = runs[leftIdx];
 			if (lr.id[0] === originRight[0] && originRight[1] >= lr.id[1] && originRight[1] < lr.id[1] + lr.len) {
 				preRightIdx = leftIdx;
 			} else if (leftIdx + 1 < runs.length) {
-				const nr = runs[leftIdx + 1]!;
+				const nr = runs[leftIdx + 1];
 				if (nr.id[0] === originRight[0] && originRight[1] >= nr.id[1] && originRight[1] < nr.id[1] + nr.len) {
 					preRightIdx = leftIdx + 1;
 				}
 			}
 		} else if (canUseAdjacentRightHint && runs.length > 0) {
-			const r0 = runs[0]!;
+			const r0 = runs[0];
 			if (r0.id[0] === originRight[0] && originRight[1] >= r0.id[1] && originRight[1] < r0.id[1] + r0.len) {
 				preRightIdx = 0;
 			}
@@ -1374,7 +1369,7 @@ function integrateInsertIntoRuns(
 	let didSplitLeft = false;
 	let earliestMutatedIdx = runs.length;
 	if (leftIdx >= 0 && originLeft !== null) {
-		const leftRun = runs[leftIdx]!;
+		const leftRun = runs[leftIdx];
 		const offsetInLeft = originLeft[1] - leftRun.id[1];
 		if (offsetInLeft < leftRun.len - 1) {
 			splitRunInPlace(runs, leftIdx, offsetInLeft + 1);
@@ -1400,7 +1395,7 @@ function integrateInsertIntoRuns(
 			foundRight = findRunContainingInArray(runs, originRight);
 		}
 		if (foundRight >= 0) {
-			const rightRun = runs[foundRight]!;
+			const rightRun = runs[foundRight];
 			const offsetInRight = originRight[1] - rightRun.id[1];
 			if (offsetInRight > 0) {
 				splitRunInPlace(runs, foundRight, offsetInRight);
@@ -1426,7 +1421,7 @@ function integrateInsertIntoRuns(
 		if (!canUsePrevIndex && rightIdx - leftIdx > 16) {
 			scanByAuthor = new Map<string, number[]>();
 			for (let k = 0; k < runs.length; k += 1) {
-				const author = runs[k]!.id[0];
+				const author = runs[k].id[0];
 				let list = scanByAuthor.get(author);
 				if (list === undefined) {
 					list = [];
@@ -1436,13 +1431,13 @@ function integrateInsertIntoRuns(
 			}
 			for (const list of scanByAuthor.values()) {
 				if (list.length > 1) {
-					list.sort((a, b) => runs[a]!.id[1] - runs[b]!.id[1]);
+					list.sort((a, b) => runs[a].id[1] - runs[b].id[1]);
 				}
 			}
 		}
 		const lookupRunIdx = (id: RichTextItemId): number => {
 			if (canUsePrevIndex) {
-				return findRunContainingIndexed(prevIndex!, id);
+				return findRunContainingIndexed(prevIndex, id);
 			}
 			if (scanByAuthor === undefined) {
 				return findRunContainingInArray(runs, id);
@@ -1454,8 +1449,8 @@ function integrateInsertIntoRuns(
 			let hi = list.length - 1;
 			while (lo <= hi) {
 				const mid = (lo + hi) >>> 1;
-				const runIdx = list[mid]!;
-				const run = runs[runIdx]!;
+				const runIdx = list[mid];
+				const run = runs[runIdx];
 				if (seq < run.id[1]) {
 					hi = mid - 1;
 				} else if (seq >= run.id[1] + run.len) {
@@ -1468,7 +1463,7 @@ function integrateInsertIntoRuns(
 		};
 
 		for (let i = leftIdx + 1; i < rightIdx; i += 1) {
-			const o = runs[i]!;
+			const o = runs[i];
 			if (itemIdsEqual(o.originLeft, originLeft)) {
 				// Case 1: identical originLeft -> tie-break deterministically by itemId.
 				if (compareItemId(o.id, itemId) < 0) {
@@ -1520,13 +1515,7 @@ function integrateInsertIntoRuns(
 	if (!didSplitLeft && !didSplitRight && runs.length === beforeLen) {
 		return { changed: true, kind: "insertSingle", idx: dest };
 	}
-	if (
-		didSplitLeft &&
-		!didSplitRight &&
-		dest === leftIdx + 1 &&
-		runs.length === beforeLen &&
-		runs[dest] === newRun
-	) {
+	if (didSplitLeft && !didSplitRight && dest === leftIdx + 1 && runs.length === beforeLen && runs[dest] === newRun) {
 		return { changed: true, kind: "splitAndInsert", splitIdx: leftIdx };
 	}
 	return {
@@ -1570,7 +1559,7 @@ function tryIndexedSingleRunDelete(
 	let singleIdx = -1;
 	const hint = prevIndex.lastRunByAuthor.get(author);
 	if (hint !== undefined && hint >= 0 && hint < runs.length) {
-		const hr = runs[hint]!;
+		const hr = runs[hint];
 		if (hr.id[0] === author && startSeq >= hr.id[1] && endSeq <= hr.id[1] + hr.len) {
 			singleIdx = hint;
 		}
@@ -1582,13 +1571,13 @@ function tryIndexedSingleRunDelete(
 		let hi = list.length;
 		while (lo < hi) {
 			const mid = (lo + hi) >>> 1;
-			const r = runs[list[mid]!]!;
+			const r = runs[list[mid]];
 			if (r.id[1] + r.len <= startSeq) lo = mid + 1;
 			else hi = mid;
 		}
 		if (lo >= list.length) return { changed: false };
-		const candIdx = list[lo]!;
-		const cand = runs[candIdx]!;
+		const candIdx = list[lo];
+		const cand = runs[candIdx];
 		if (cand.id[1] >= endSeq) return { changed: false };
 		if (startSeq >= cand.id[1] && endSeq <= cand.id[1] + cand.len) {
 			singleIdx = candIdx;
@@ -1597,14 +1586,14 @@ function tryIndexedSingleRunDelete(
 		}
 	}
 
-	const run = runs[singleIdx]!;
+	const run = runs[singleIdx];
 	if (run.deleted) return { changed: false };
 	const runStart = run.id[1];
 	const runEnd = runStart + run.len;
 
 	// Subcase A: O(1) Sequential Backspace Fast Path (last char of live `runs[singleIdx]` shifts into deleted `runs[singleIdx + 1]`)!
 	if (len === 1 && run.len > 1 && startSeq === runEnd - 1 && singleIdx + 1 < runs.length) {
-		const next = runs[singleIdx + 1]!;
+		const next = runs[singleIdx + 1];
 		if (
 			next.deleted &&
 			next.id[0] === author &&
@@ -1642,11 +1631,11 @@ function tryIndexedSingleRunDelete(
 		splitRunInPlace(runs, targetIdx, startSeq - runStart);
 		targetIdx += 1;
 	}
-	const cur = runs[targetIdx]!;
+	const cur = runs[targetIdx];
 	if (endSeq < cur.id[1] + cur.len) {
 		splitRunInPlace(runs, targetIdx, endSeq - cur.id[1]);
 	}
-	const delRun = runs[targetIdx]!;
+	const delRun = runs[targetIdx];
 	runs[targetIdx] = Object.freeze({
 		id: delRun.id,
 		len: delRun.len,
@@ -1688,7 +1677,7 @@ function integrateDeleteIntoRuns(
 
 	// Fast path for single-target delete (99%+ of interactive keystrokes/backspaces!) when `prevIndex` is available.
 	if (targets.length === 1 && prevIndex !== undefined) {
-		const [author, startSeq, len] = targets[0]!;
+		const [author, startSeq, len] = targets[0];
 		const singleRes = tryIndexedSingleRunDelete(runs, author, startSeq, len, prevIndex);
 		if (singleRes !== null) return singleRes;
 	}
@@ -1699,12 +1688,12 @@ function integrateDeleteIntoRuns(
 		let minDirty = runs.length;
 		let lastTouched = 0;
 		for (let t = 0; t < targets.length; t += 1) {
-			const [author, startSeq, len] = targets[t]!;
+			const [author, startSeq, len] = targets[t];
 			if (len <= 0) continue;
 			const endSeq = startSeq + len;
 			let i = 0;
 			while (i < runs.length) {
-				const run = runs[i]!;
+				const run = runs[i];
 				if (run.id[0] !== author) {
 					i += 1;
 					continue;
@@ -1721,11 +1710,11 @@ function integrateDeleteIntoRuns(
 					i += 1;
 					continue;
 				}
-				const current = runs[i]!;
+				const current = runs[i];
 				if (endSeq < current.id[1] + current.len) {
 					splitRunInPlace(runs, i, endSeq - current.id[1]);
 				}
-				const targetRun = runs[i]!;
+				const targetRun = runs[i];
 				runs[i] = Object.freeze({
 					id: targetRun.id,
 					len: targetRun.len,
@@ -1756,7 +1745,7 @@ function integrateDeleteIntoRuns(
 	// Bulk O(R + T log T) path: group targets by author, merge overlapping/adjacent intervals, then perform one linear pass over `runs`.
 	const rawByAuthor = new Map<string, Array<[number, number]>>();
 	for (let t = 0; t < targets.length; t += 1) {
-		const [author, startSeq, len] = targets[t]!;
+		const [author, startSeq, len] = targets[t];
 		if (len <= 0) continue;
 		let list = rawByAuthor.get(author);
 		if (list === undefined) {
@@ -1771,10 +1760,10 @@ function integrateDeleteIntoRuns(
 	for (const [author, list] of rawByAuthor.entries()) {
 		list.sort((a, b) => a[0] - b[0]);
 		const merged: Array<readonly [number, number]> = [];
-		let curStart = list[0]![0];
-		let curEnd = list[0]![1];
+		let curStart = list[0][0];
+		let curEnd = list[0][1];
 		for (let k = 1; k < list.length; k += 1) {
-			const [s, e] = list[k]!;
+			const [s, e] = list[k];
 			if (s <= curEnd) {
 				if (e > curEnd) curEnd = e;
 			} else {
@@ -1788,8 +1777,8 @@ function integrateDeleteIntoRuns(
 	}
 
 	const pushCoalesced = (out: YataRun[], run: YataRun): void => {
-		if (out.length > 0 && canCoalesceRuns(out[out.length - 1]!, run)) {
-			const prev = out[out.length - 1]!;
+		if (out.length > 0 && canCoalesceRuns(out[out.length - 1], run)) {
+			const prev = out[out.length - 1];
 			out[out.length - 1] = Object.freeze({
 				id: prev.id,
 				len: prev.len + run.len,
@@ -1807,7 +1796,7 @@ function integrateDeleteIntoRuns(
 	let changed = false;
 	let deletedChars = 0;
 	for (let i = 0; i < runs.length; i += 1) {
-		const run = runs[i]!;
+		const run = runs[i];
 		if (run.deleted) {
 			pushCoalesced(nextRuns, run);
 			continue;
@@ -1824,17 +1813,17 @@ function integrateDeleteIntoRuns(
 		let hi = intervals.length;
 		while (lo < hi) {
 			const mid = (lo + hi) >>> 1;
-			if (intervals[mid]![1] <= runStart) lo = mid + 1;
+			if (intervals[mid][1] <= runStart) lo = mid + 1;
 			else hi = mid;
 		}
-		if (lo >= intervals.length || intervals[lo]![0] >= runEnd) {
+		if (lo >= intervals.length || intervals[lo][0] >= runEnd) {
 			pushCoalesced(nextRuns, run);
 			continue;
 		}
 		let pos = runStart;
 		let curOriginLeft = run.originLeft;
-		while (lo < intervals.length && intervals[lo]![0] < runEnd && pos < runEnd) {
-			const [ivStart, ivEnd] = intervals[lo]!;
+		while (lo < intervals.length && intervals[lo][0] < runEnd && pos < runEnd) {
+			const [ivStart, ivEnd] = intervals[lo];
 			if (ivStart > pos) {
 				const liveLen = Math.min(ivStart, runEnd) - pos;
 				const sliceOffset = pos - runStart;
@@ -1892,7 +1881,7 @@ function integrateDeleteIntoRuns(
 	}
 	if (changed) {
 		runs.length = 0;
-		for (let i = 0; i < nextRuns.length; i += 1) runs.push(nextRuns[i]!);
+		for (let i = 0; i < nextRuns.length; i += 1) runs.push(nextRuns[i]);
 		return { changed: true, kind: "rebuild", dirtyFrom: 0, deletedChars, touchedIdx: 0 };
 	}
 	return { changed: false };
@@ -1905,7 +1894,7 @@ function insertMarkOpSorted(markOps: readonly PeritextMarkOp[], op: PeritextMark
 	let hi = markOps.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		const cmp = compareOpId(markOps[mid]!.opId, op.opId);
+		const cmp = compareOpId(markOps[mid].opId, op.opId);
 		if (cmp === 0) {
 			// Idempotent duplicate opId.
 			return markOps;
@@ -1925,7 +1914,7 @@ function insertMarkOpSorted(markOps: readonly PeritextMarkOp[], op: PeritextMark
 function isItemDeletedInIndex(index: RichTextRuntimeIndex, id: RichTextItemId | null): boolean {
 	if (id === null) return false;
 	const runIdx = findRunContainingIndexed(index, id);
-	return runIdx >= 0 && index.effectiveRuns[runIdx]!.deleted;
+	return runIdx >= 0 && index.effectiveRuns[runIdx].deleted;
 }
 
 /**
@@ -1939,10 +1928,10 @@ function inferEffectiveExpandPolicy(
 	end: PeritextAnchor
 ): PeritextExpandPolicy {
 	const expBefore =
-		start.side === "start" || (start.side === "after" && start.itemId !== null && !isItemDeletedInIndex(index, start.itemId));
+		start.side === "start" ||
+		(start.side === "after" && start.itemId !== null && !isItemDeletedInIndex(index, start.itemId));
 	const expAfter =
-		end.side === "end" ||
-		(end.itemId !== null && (end.side === "before" || isItemDeletedInIndex(index, end.itemId)));
+		end.side === "end" || (end.itemId !== null && (end.side === "before" || isItemDeletedInIndex(index, end.itemId)));
 	if (expBefore && expAfter) return "both";
 	if (expAfter) return "after";
 	if (expBefore) return "before";
@@ -2014,11 +2003,11 @@ function resolveRichTextMarksInternal(
 			}
 			list.push(op);
 		}
-		if (gapOpsByType !== undefined) {
-			let extras = extraGapCandidatesByType!.get(op.markType);
+		if (gapOpsByType !== undefined && extraGapCandidatesByType !== undefined) {
+			let extras = extraGapCandidatesByType.get(op.markType);
 			if (extras === undefined) {
 				extras = new Set<number>();
-				extraGapCandidatesByType!.set(op.markType, extras);
+				extraGapCandidatesByType.set(op.markType, extras);
 			}
 			extras.add(op.start);
 			extras.add(op.end);
@@ -2043,7 +2032,7 @@ function resolveRichTextMarksInternal(
 		.map((span, idx) => ({ span, idx, order: span.order ?? idx }))
 		.sort((a, b) => (a.order !== b.order ? a.order - b.order : a.idx - b.idx));
 	for (let i = 0; i < orderedBaseMarks.length; i += 1) {
-		const span = orderedBaseMarks[i]!.span;
+		const span = orderedBaseMarks[i].span;
 		if (span.start >= span.end || span.start >= baseLen) continue;
 		const expand = span.expand ?? PERITEXT_DEFAULT_EXPAND[span.markType];
 		const clampedEnd = Math.min(span.end, baseLen);
@@ -2076,7 +2065,7 @@ function resolveRichTextMarksInternal(
 	// 1b. Project compacted zero-width boundary marks (preserved when shadowed marks remain active at insertion gaps).
 	if (state.base.boundaryMarks !== undefined) {
 		for (let i = 0; i < state.base.boundaryMarks.length; i += 1) {
-			const bm = state.base.boundaryMarks[i]!;
+			const bm = state.base.boundaryMarks[i];
 			if (bm.pos > baseLen) continue;
 			const startAnchor: PeritextAnchor =
 				bm.pos === 0 ? { side: "start", itemId: null } : { side: "after", itemId: ["", bm.pos - 1] };
@@ -2099,7 +2088,7 @@ function resolveRichTextMarksInternal(
 
 	// 2. Apply active-epoch Peritext mark ops in canonical ascending `opId` order.
 	for (let i = 0; i < state.markOps.length; i += 1) {
-		const op = state.markOps[i]!;
+		const op = state.markOps[i];
 		const s = resolveAnchorToVisibleOffset(state, op.start);
 		const e = resolveAnchorToVisibleOffset(state, op.end);
 		if (s <= e) {
@@ -2120,24 +2109,24 @@ function resolveRichTextMarksInternal(
 		heap.push(val);
 		while (idx > 0) {
 			const parent = (idx - 1) >>> 1;
-			if (heap[parent]! >= val) break;
-			heap[idx] = heap[parent]!;
+			if (heap[parent] >= val) break;
+			heap[idx] = heap[parent];
 			idx = parent;
 		}
 		heap[idx] = val;
 	};
 	const heapPop = (heap: number[]): number => {
-		const top = heap[0]!;
-		const last = heap.pop()!;
-		if (heap.length > 0) {
+		const top = heap[0];
+		const last = heap.pop();
+		if (last !== undefined && heap.length > 0) {
 			let idx = 0;
 			const half = heap.length >>> 1;
 			while (idx < half) {
 				let child = (idx << 1) + 1;
 				const right = child + 1;
-				if (right < heap.length && heap[right]! > heap[child]!) child = right;
-				if (last >= heap[child]!) break;
-				heap[idx] = heap[child]!;
+				if (right < heap.length && heap[right] > heap[child]) child = right;
+				if (last >= heap[child]) break;
+				heap[idx] = heap[child];
 				idx = child;
 			}
 			heap[idx] = last;
@@ -2163,7 +2152,7 @@ function resolveRichTextMarksInternal(
 		const m = ops.length;
 		const events: Array<{ readonly pos: number; readonly opIdx: number; readonly isStart: boolean }> = new Array(m * 2);
 		for (let i = 0; i < m; i += 1) {
-			const op = ops[i]!;
+			const op = ops[i];
 			events[i * 2] = { pos: op.start, opIdx: i, isStart: true };
 			events[i * 2 + 1] = { pos: op.end, opIdx: i, isStart: false };
 		}
@@ -2177,10 +2166,10 @@ function resolveRichTextMarksInternal(
 		const ended = new Uint8Array(m);
 
 		const heapTopLive = (heap: number[]): number => {
-			while (heap.length > 0 && ended[heap[0]!] === 1) {
+			while (heap.length > 0 && ended[heap[0]] === 1) {
 				heapPop(heap);
 			}
-			return heap.length > 0 ? heap[0]! : -1;
+			return heap.length > 0 ? heap[0] : -1;
 		};
 
 		const resolveTopCell = (
@@ -2197,7 +2186,7 @@ function resolveRichTextMarksInternal(
 			if (topAddIdx < 0) return undefined;
 			const topUncondRemIdx = heapTopLive(uncondRemHeap);
 			if (topUncondRemIdx > topAddIdx) return undefined;
-			const topAdd = ops[topAddIdx]!;
+			const topAdd = ops[topAddIdx];
 			if (topAdd.attrs !== undefined) {
 				const condHeap = condRemByAttr.get(markAttrsKey(topAdd.attrs));
 				if (condHeap !== undefined && heapTopLive(condHeap) > topAddIdx) {
@@ -2216,7 +2205,13 @@ function resolveRichTextMarksInternal(
 				}
 			}
 			return {
-				cell: { attrs: topAdd.attrs, expand: topAdd.expand, addStart: topAdd.start, addEnd: topAdd.end, rank: topAddIdx },
+				cell: {
+					attrs: topAdd.attrs,
+					expand: topAdd.expand,
+					addStart: topAdd.start,
+					addEnd: topAdd.end,
+					rank: topAddIdx,
+				},
 				anyExpBefore,
 				anyExpAfter,
 				topUncondRemIdx,
@@ -2277,9 +2272,7 @@ function resolveRichTextMarksInternal(
 			const { cell, anyExpBefore, anyExpAfter, topUncondRemIdx } = pendingResolved;
 			const cellEffBefore = pendingStart > cell.addStart ? true : anyExpBefore;
 			const cellEffAfter =
-				endPos < cell.addEnd ||
-				anyExpAfter ||
-				(cell.attrs === undefined && survivingAddRank > topUncondRemIdx);
+				endPos < cell.addEnd || anyExpAfter || (cell.attrs === undefined && survivingAddRank > topUncondRemIdx);
 			// Only merge contiguous spans when attrs match, at least one side expands across the seam,
 			// AND (for parameterized marks like link/comment) the rank matches so an older boundary is never promoted to a newer rank!
 			if (
@@ -2305,10 +2298,10 @@ function resolveRichTextMarksInternal(
 
 		let evIdx = 0;
 		while (evIdx < events.length) {
-			const curPos = events[evIdx]!.pos;
+			const curPos = events[evIdx].pos;
 			const batchStart = evIdx;
-			while (evIdx < events.length && events[evIdx]!.pos === curPos) {
-				const ev = events[evIdx]!;
+			while (evIdx < events.length && events[evIdx].pos === curPos) {
+				const ev = events[evIdx];
 				if (!ev.isStart) {
 					ended[ev.opIdx] = 1;
 				}
@@ -2319,9 +2312,9 @@ function resolveRichTextMarksInternal(
 			commitPendingInterval(curPos, survivingAddRank);
 
 			for (let k = batchStart; k < evIdx; k += 1) {
-				const ev = events[k]!;
+				const ev = events[k];
 				if (!ev.isStart) continue;
-				const op = ops[ev.opIdx]!;
+				const op = ops[ev.opIdx];
 				if (op.kind === "addMark") {
 					heapPush(addHeap, ev.opIdx);
 					if (op.attrs === undefined) {
@@ -2341,7 +2334,7 @@ function resolveRichTextMarksInternal(
 				}
 			}
 
-			const nextPos = evIdx < events.length ? events[evIdx]!.pos : curPos;
+			const nextPos = evIdx < events.length ? events[evIdx].pos : curPos;
 			if (nextPos <= curPos) {
 				if (openActive && openStart < curPos) {
 					emitMergedSpan(openStart, curPos, openAttrs, openEffBefore, openEffAfter, openRank);
@@ -2362,7 +2355,7 @@ function resolveRichTextMarksInternal(
 		// (e.g. newer expanding-after left link adjacent to older expanding-before right link).
 		let hasRankInversion = false;
 		for (let i = 1; i < typeSpans.length; i += 1) {
-			if (typeSpans[i]!.rank < typeSpans[i - 1]!.rank) {
+			if (typeSpans[i].rank < typeSpans[i - 1].rank) {
 				hasRankInversion = true;
 				break;
 			}
@@ -2371,10 +2364,10 @@ function resolveRichTextMarksInternal(
 		if (hasRankInversion) {
 			const uniqueRanks = Array.from(new Set(typeSpans.map((s) => s.rank))).sort((a, b) => a - b);
 			normalizedOrder = new Map<number, number>();
-			for (let i = 0; i < uniqueRanks.length; i += 1) normalizedOrder.set(uniqueRanks[i]!, i);
+			for (let i = 0; i < uniqueRanks.length; i += 1) normalizedOrder.set(uniqueRanks[i], i);
 		}
 		for (let i = 0; i < typeSpans.length; i += 1) {
-			const sp = typeSpans[i]!;
+			const sp = typeSpans[i];
 			const ord = normalizedOrder !== undefined ? normalizedOrder.get(sp.rank) : undefined;
 			result.push(
 				Object.freeze({
@@ -2398,10 +2391,12 @@ function resolveRichTextMarksInternal(
 		const emittedBoundaries: CompactedBoundaryMark[] = [];
 		for (const [markType, gOps] of gapOpsByType.entries()) {
 			const m = gOps.length;
-			const gapEvents: Array<{ readonly pos: number; readonly opIdx: number; readonly isStart: boolean }> = new Array(m * 2);
+			const gapEvents: Array<{ readonly pos: number; readonly opIdx: number; readonly isStart: boolean }> = new Array(
+				m * 2
+			);
 			const candidateSet = new Set<number>();
 			for (let i = 0; i < m; i += 1) {
-				const op = gOps[i]!;
+				const op = gOps[i];
 				const expBefore = op.expand === "before" || op.expand === "both";
 				const expAfter = op.expand === "after" || op.expand === "both";
 				const covStart = expBefore ? op.start : op.start + 1;
@@ -2421,32 +2416,34 @@ function resolveRichTextMarksInternal(
 			const endSpanAt = new Map<number, (typeof visSpans)[number]>();
 			const startSpanAt = new Map<number, (typeof visSpans)[number]>();
 			for (let i = 0; i < visSpans.length; i += 1) {
-				const sp = visSpans[i]!;
+				const sp = visSpans[i];
 				endSpanAt.set(sp.end, sp);
 				startSpanAt.set(sp.start, sp);
 				candidateSet.add(sp.start);
 				candidateSet.add(sp.end);
 			}
 			gapEvents.sort((a, b) => a.pos - b.pos);
-			const candidates = Array.from(candidateSet).filter((p) => p >= 0 && p <= visLen).sort((a, b) => a - b);
+			const candidates = Array.from(candidateSet)
+				.filter((p) => p >= 0 && p <= visLen)
+				.sort((a, b) => a - b);
 
 			const gAddHeap: number[] = [];
 			const gUncondRemHeap: number[] = [];
 			const gCondRemByAttr = new Map<string, number[]>();
 			const gEnded = new Uint8Array(m);
 			const gTopLive = (heap: number[]): number => {
-				while (heap.length > 0 && gEnded[heap[0]!] === 1) heapPop(heap);
-				return heap.length > 0 ? heap[0]! : -1;
+				while (heap.length > 0 && gEnded[heap[0]] === 1) heapPop(heap);
+				return heap.length > 0 ? heap[0] : -1;
 			};
 
 			let geIdx = 0;
 			let spScan = 0;
 			for (let c = 0; c < candidates.length; c += 1) {
-				const pos = candidates[c]!;
-				while (geIdx < gapEvents.length && gapEvents[geIdx]!.pos <= pos) {
-					const ev = gapEvents[geIdx]!;
+				const pos = candidates[c];
+				while (geIdx < gapEvents.length && gapEvents[geIdx].pos <= pos) {
+					const ev = gapEvents[geIdx];
 					if (ev.isStart) {
-						const op = gOps[ev.opIdx]!;
+						const op = gOps[ev.opIdx];
 						if (op.kind === "addMark") {
 							heapPush(gAddHeap, ev.opIdx);
 						} else if (op.attrs === undefined) {
@@ -2469,7 +2466,7 @@ function resolveRichTextMarksInternal(
 				const topUncond = gTopLive(gUncondRemHeap);
 				let topAdd: ResolvedOp | undefined;
 				if (topAddIdx >= 0 && topUncond <= topAddIdx) {
-					const cand = gOps[topAddIdx]!;
+					const cand = gOps[topAddIdx];
 					let suppressedByCond = false;
 					if (cand.attrs !== undefined) {
 						const ch = gCondRemByAttr.get(markAttrsKey(cand.attrs));
@@ -2483,10 +2480,10 @@ function resolveRichTextMarksInternal(
 				}
 
 				// Determine what compacted visible spans alone produce at insertion gap `pos`.
-				while (spScan < visSpans.length && visSpans[spScan]!.end <= pos) spScan += 1;
+				while (spScan < visSpans.length && visSpans[spScan].end <= pos) spScan += 1;
 				let spanWinner: (typeof visSpans)[number] | undefined;
-				if (spScan < visSpans.length && visSpans[spScan]!.start < pos && pos < visSpans[spScan]!.end) {
-					spanWinner = visSpans[spScan]!;
+				if (spScan < visSpans.length && visSpans[spScan].start < pos && pos < visSpans[spScan].end) {
+					spanWinner = visSpans[spScan];
 				} else {
 					const leftSp = endSpanAt.get(pos);
 					const rightSp = startSpanAt.get(pos);
@@ -2495,7 +2492,7 @@ function resolveRichTextMarksInternal(
 					const rightCovers =
 						rightSp !== undefined && (rightSp.effectiveExpand === "before" || rightSp.effectiveExpand === "both");
 					if (leftCovers && rightCovers) {
-						spanWinner = leftSp!.rank > rightSp!.rank ? leftSp : rightSp;
+						spanWinner = leftSp.rank > rightSp.rank ? leftSp : rightSp;
 					} else if (leftCovers) {
 						spanWinner = leftSp;
 					} else if (rightCovers) {
@@ -2563,7 +2560,7 @@ function computePrevBaseRemap(state: RichTextState, newVisibleLen: number): Rich
 	const spans: RichTextBaseRemapSpan[] = [];
 	let visOffset = 0;
 	for (let i = 0; i < state.runs.length; i += 1) {
-		const run = state.runs[i]!;
+		const run = state.runs[i];
 		if (run.deleted) continue;
 		const author = run.id[0];
 		let authorIdx = authorToIdx.get(author);
@@ -2591,11 +2588,11 @@ function computePrevBaseRemap(state: RichTextState, newVisibleLen: number): Rich
 	// Omit remap when it is the exact identity map over the entire base text (zero surviving non-base runs).
 	if (
 		spans.length === 1 &&
-		authors[spans[0]![0]] === "" &&
-		spans[0]![1] === 0 &&
-		spans[0]![2] === 0 &&
-		spans[0]![3] === state.base.text.length &&
-		spans[0]![3] === newVisibleLen
+		authors[spans[0][0]] === "" &&
+		spans[0][1] === 0 &&
+		spans[0][2] === 0 &&
+		spans[0][3] === state.base.text.length &&
+		spans[0][3] === newVisibleLen
 	) {
 		return undefined;
 	}
@@ -2618,11 +2615,11 @@ export function compactRichTextEpoch(state: RichTextState): RichTextState {
 	const { marks: compactedMarks, boundaryMarks } = resolveRichTextMarksInternal(state, true);
 	let compactedAttrChars = 0;
 	for (let i = 0; i < compactedMarks.length; i += 1) {
-		compactedAttrChars += markAttrsCharLength(compactedMarks[i]!.attrs);
+		compactedAttrChars += markAttrsCharLength(compactedMarks[i].attrs);
 	}
 	if (boundaryMarks !== undefined) {
 		for (let i = 0; i < boundaryMarks.length; i += 1) {
-			compactedAttrChars += markAttrsCharLength(boundaryMarks[i]!.attrs);
+			compactedAttrChars += markAttrsCharLength(boundaryMarks[i].attrs);
 		}
 	}
 	if (compactedAttrChars > RICHTEXT_LIMITS.maxTotalMarkAttrChars) {
@@ -2658,6 +2655,8 @@ function namespaceDisplacedAuthor(author: string, sourceEpoch: number): string {
 	return `${author}${DISPLACED_AUTHOR_SEP}e${sourceEpoch}`;
 }
 
+function namespaceDisplacedItemId(id: RichTextItemId, sourceEpoch: number): RichTextItemId;
+function namespaceDisplacedItemId(id: RichTextItemId | null, sourceEpoch: number): RichTextItemId | null;
 function namespaceDisplacedItemId(id: RichTextItemId | null, sourceEpoch: number): RichTextItemId | null {
 	if (id === null || id[0].length === 0) return id;
 	return Object.freeze([namespaceDisplacedAuthor(id[0], sourceEpoch), id[1]] as const);
@@ -2676,8 +2675,8 @@ function getPrevRemapByAuthor(remap: RichTextPrevRemap): ReadonlyMap<string, rea
 	const grouped = new Map<string, RichTextBaseRemapSpan[]>();
 	const spans = remap.spans;
 	for (let i = 0; i < spans.length; i += 1) {
-		const sp = spans[i]!;
-		const author = remap.authors[sp[0]]!;
+		const sp = spans[i];
+		const author = remap.authors[sp[0]];
 		let list = grouped.get(author);
 		if (list === undefined) {
 			list = [];
@@ -2726,7 +2725,7 @@ function translatePrevItemPoint(
 	let hi = list.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		const sp = list[mid]!;
+		const sp = list[mid];
 		if (sp[1] + sp[3] <= oldIdx) {
 			lo = mid + 1;
 		} else {
@@ -2734,14 +2733,14 @@ function translatePrevItemPoint(
 		}
 	}
 	if (lo < list.length) {
-		const sp = list[lo]!;
+		const sp = list[lo];
 		if (oldIdx >= sp[1] && oldIdx < sp[1] + sp[3]) {
 			return { exact: true, newIdx: sp[2] + (oldIdx - sp[1]) };
 		}
 		if (author === "") {
 			if (deletedBias === "left") {
 				if (lo > 0) {
-					const prev = list[lo - 1]!;
+					const prev = list[lo - 1];
 					return { exact: false, newIdx: Math.min(prev[2] + prev[3], baseLen) };
 				}
 				return { exact: false, newIdx: 0 };
@@ -2752,7 +2751,7 @@ function translatePrevItemPoint(
 		return null;
 	}
 	if (author === "") {
-		const last = list[list.length - 1]!;
+		const last = list[list.length - 1];
 		return { exact: false, newIdx: Math.min(last[2] + last[3], baseLen) };
 	}
 	return null;
@@ -2791,7 +2790,7 @@ function translatePrevItemRange(
 	let hi = list.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		const sp = list[mid]!;
+		const sp = list[mid];
 		if (sp[1] + sp[3] <= oldStart) {
 			lo = mid + 1;
 		} else {
@@ -2800,7 +2799,7 @@ function translatePrevItemRange(
 	}
 	const out: RichTextDeleteTarget[] = [];
 	for (let i = lo; i < list.length; i += 1) {
-		const [, rOldStart, rNewStart, rLen] = list[i]!;
+		const [, rOldStart, rNewStart, rLen] = list[i];
 		if (rOldStart >= oldEnd) break;
 		const rOldEnd = rOldStart + rLen;
 		const overlapStart = Math.max(oldStart, rOldStart);
@@ -2867,7 +2866,7 @@ function rebaseInsertOriginPair(
 		const index = getRuntimeIndex(targetState);
 		const runIdx = findRunContainingIndexed(index, id);
 		if (runIdx >= 0) {
-			const run = index.effectiveRuns[runIdx]!;
+			const run = index.effectiveRuns[runIdx];
 			const off = id[1] - run.id[1];
 			if (off > 0) return Object.freeze([run.id[0], run.id[1] + off - 1] as const);
 			return run.originLeft;
@@ -2881,7 +2880,7 @@ function rebaseInsertOriginPair(
 		const runIdx = findRunContainingIndexed(index, id);
 		if (runIdx >= 0) {
 			// Always return the run's immutable `originRight` (never peek into later coalesced characters in `run`, which depend on delivery order!).
-			return index.effectiveRuns[runIdx]!.originRight;
+			return index.effectiveRuns[runIdx].originRight;
 		}
 		return fallbackPos < baseLen ? Object.freeze(["", fallbackPos] as const) : null;
 	};
@@ -2896,7 +2895,8 @@ function rebaseInsertOriginPair(
 		originLeft = resLeft.id;
 		originRight = immutableBaseSucc(originLeft);
 	} else {
-		originLeft = fallbackPos > 0 && baseLen > 0 ? Object.freeze(["", Math.min(fallbackPos, baseLen) - 1] as const) : null;
+		originLeft =
+			fallbackPos > 0 && baseLen > 0 ? Object.freeze(["", Math.min(fallbackPos, baseLen) - 1] as const) : null;
 		originRight = fallbackPos < baseLen ? Object.freeze(["", fallbackPos] as const) : null;
 	}
 
@@ -2911,8 +2911,8 @@ function rebaseInsertOriginPair(
 			const lRun = findRunContainingIndexed(index, originLeft);
 			const rRun = findRunContainingIndexed(index, originRight);
 			if (lRun >= 0 && rRun >= 0) {
-				const lOff = originLeft[1] - index.effectiveRuns[lRun]!.id[1];
-				const rOff = originRight[1] - index.effectiveRuns[rRun]!.id[1];
+				const lOff = originLeft[1] - index.effectiveRuns[lRun].id[1];
+				const rOff = originRight[1] - index.effectiveRuns[rRun].id[1];
 				if (lRun > rRun || (lRun === rRun && lOff >= rOff)) {
 					originLeft = immutableBasePred(originRight);
 				}
@@ -2937,25 +2937,23 @@ function rebaseInsertOriginPair(
 				originRight = Object.freeze(["", 0] as const);
 			}
 		}
-	} else {
-		if (!isLeftBaseOrNull && isRightBaseOrNull) {
-			const gapK = getActiveBaseGap(targetState, originLeft!, fallbackPos);
-			const rightBase = originRight === null ? baseLen : originRight[1];
-			if (rightBase !== gapK) {
-				originRight = gapK < baseLen ? Object.freeze(["", gapK] as const) : null;
-			}
-		} else if (isLeftBaseOrNull && !isRightBaseOrNull) {
-			const gapK = getActiveBaseGap(targetState, originRight!, fallbackPos);
-			const leftBase = originLeft === null ? -1 : originLeft[1];
-			if (leftBase !== gapK - 1) {
-				originLeft = gapK > 0 ? Object.freeze(["", gapK - 1] as const) : null;
-			}
-		} else {
-			const gapL = getActiveBaseGap(targetState, originLeft!, fallbackPos);
-			const gapR = getActiveBaseGap(targetState, originRight!, fallbackPos);
-			if (gapL !== gapR) {
-				originRight = gapL < baseLen ? Object.freeze(["", gapL] as const) : null;
-			}
+	} else if (originLeft !== null && originLeft[0] !== "" && isRightBaseOrNull) {
+		const gapK = getActiveBaseGap(targetState, originLeft, fallbackPos);
+		const rightBase = originRight === null ? baseLen : originRight[1];
+		if (rightBase !== gapK) {
+			originRight = gapK < baseLen ? Object.freeze(["", gapK] as const) : null;
+		}
+	} else if (isLeftBaseOrNull && originRight !== null && originRight[0] !== "") {
+		const gapK = getActiveBaseGap(targetState, originRight, fallbackPos);
+		const leftBase = originLeft === null ? -1 : originLeft[1];
+		if (leftBase !== gapK - 1) {
+			originLeft = gapK > 0 ? Object.freeze(["", gapK - 1] as const) : null;
+		}
+	} else if (originLeft !== null && originRight !== null) {
+		const gapL = getActiveBaseGap(targetState, originLeft, fallbackPos);
+		const gapR = getActiveBaseGap(targetState, originRight, fallbackPos);
+		if (gapL !== gapR) {
+			originRight = gapL < baseLen ? Object.freeze(["", gapL] as const) : null;
 		}
 	}
 	return { originLeft, originRight };
@@ -2973,10 +2971,10 @@ function getActiveBaseGap(targetState: RichTextState, id: RichTextItemId, fallba
 	let hi = baseRunIndices.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		if (baseRunIndices[mid]! <= r) lo = mid + 1;
+		if (baseRunIndices[mid] <= r) lo = mid + 1;
 		else hi = mid;
 	}
-	return lo < baseRunIndices.length ? index.effectiveRuns[baseRunIndices[lo]!]!.id[1] : baseLen;
+	return lo < baseRunIndices.length ? index.effectiveRuns[baseRunIndices[lo]].id[1] : baseLen;
 }
 
 interface CoveredTargetSurvival {
@@ -3032,11 +3030,11 @@ function inspectCoveredTargets(
 	let index: RichTextRuntimeIndex | undefined;
 
 	for (let i = 0; i < coveredTargets.length; i += 1) {
-		const [author, startSeq, len] = coveredTargets[i]!;
+		const [author, startSeq, len] = coveredTargets[i];
 		if (len <= 0) continue;
 		const matches = translatePrevItemRange(targetState, author, startSeq, len, srcEpoch);
 		for (let m = 0; m < matches.length; m += 1) {
-			const match = matches[m]!;
+			const match = matches[m];
 			const bStart = match[1];
 			const bEnd = match[1] + match[2];
 			if (bStart < minBase) minBase = bStart;
@@ -3053,13 +3051,13 @@ function inspectCoveredTargets(
 				let hi = list.length;
 				while (lo < hi) {
 					const mid = (lo + hi) >>> 1;
-					const run = runs[list[mid]!]!;
+					const run = runs[list[mid]];
 					if (run.id[1] + run.len <= startSeq) lo = mid + 1;
 					else hi = mid;
 				}
 				for (let k = lo; k < list.length; k += 1) {
-					const runIdx = list[k]!;
-					const run = runs[runIdx]!;
+					const runIdx = list[k];
+					const run = runs[runIdx];
 					if (run.id[1] >= endSeq) break;
 					// Include active-epoch tombstoned runs (monotone within an epoch!) so concurrent deletions
 					// cannot make displaced mark admission depend on delivery order!
@@ -3106,7 +3104,7 @@ function collectBoundaryDeletedNonBaseRuns(
 	const out: RichTextDeleteTarget[] = [];
 	if (includeLeading) {
 		for (let i = 0; i < runs.length; i += 1) {
-			const run = runs[i]!;
+			const run = runs[i];
 			if (!run.deleted) break;
 			if (run.id[0] !== "") {
 				out.push(Object.freeze([run.id[0], run.id[1], run.len] as const));
@@ -3116,14 +3114,14 @@ function collectBoundaryDeletedNonBaseRuns(
 	if (includeTrailing) {
 		const trailing: RichTextDeleteTarget[] = [];
 		for (let i = runs.length - 1; i >= 0; i -= 1) {
-			const run = runs[i]!;
+			const run = runs[i];
 			if (!run.deleted) break;
 			if (run.id[0] !== "") {
 				trailing.push(Object.freeze([run.id[0], run.id[1], run.len] as const));
 			}
 		}
 		for (let i = trailing.length - 1; i >= 0; i -= 1) {
-			out.push(trailing[i]!);
+			out.push(trailing[i]);
 		}
 	}
 	return out.length > 0 ? Object.freeze(out) : undefined;
@@ -3145,7 +3143,7 @@ function findUncoveredSpanEdge(
 	const oldEnd = oldStart + effLen;
 	const coveredIntervals: Array<readonly [number, number]> = [];
 	for (let i = 0; i < observedDeletes.length; i += 1) {
-		const [obsAuthor, obsStart, obsLen] = observedDeletes[i]!;
+		const [obsAuthor, obsStart, obsLen] = observedDeletes[i];
 		if (obsAuthor !== author) continue;
 		const ovStart = Math.max(oldStart, obsStart);
 		const ovEnd = Math.min(oldEnd, obsStart + obsLen);
@@ -3158,7 +3156,7 @@ function findUncoveredSpanEdge(
 	if (side === "first") {
 		let cur = oldStart;
 		for (let i = 0; i < coveredIntervals.length; i += 1) {
-			const [s, e] = coveredIntervals[i]!;
+			const [s, e] = coveredIntervals[i];
 			if (s > cur) return newStart + (cur - oldStart);
 			if (e > cur) cur = e;
 		}
@@ -3166,7 +3164,7 @@ function findUncoveredSpanEdge(
 	}
 	let cur = oldEnd;
 	for (let i = coveredIntervals.length - 1; i >= 0; i -= 1) {
-		const [s, e] = coveredIntervals[i]!;
+		const [s, e] = coveredIntervals[i];
 		if (e < cur) return newStart + (cur - oldStart);
 		if (s < cur) cur = s;
 	}
@@ -3191,9 +3189,9 @@ function findLastCompactedNonBaseEndBefore(
 	const { authors, spans } = remap;
 	let lastEnd = 0;
 	for (let i = 0; i < spans.length; i += 1) {
-		const [authorIdx, oldStart, newStart, len] = spans[i]!;
+		const [authorIdx, oldStart, newStart, len] = spans[i];
 		if (newStart >= pos) break;
-		const author = authors[authorIdx]!;
+		const author = authors[authorIdx];
 		if (author !== "") {
 			const effLen = Math.min(newStart + len, pos) - newStart;
 			const uncoveredEnd = findUncoveredSpanEdge(author, oldStart, newStart, effLen, observedDeletes, "last");
@@ -3221,13 +3219,20 @@ function findFirstCompactedNonBaseStartAfter(
 	if (remap === undefined) return baseLen;
 	const { authors, spans } = remap;
 	for (let i = 0; i < spans.length; i += 1) {
-		const [authorIdx, oldStart, newStart, len] = spans[i]!;
+		const [authorIdx, oldStart, newStart, len] = spans[i];
 		if (newStart + len <= pos) continue;
-		const author = authors[authorIdx]!;
+		const author = authors[authorIdx];
 		if (author !== "") {
 			const trim = Math.max(0, pos - newStart);
 			const effLen = len - trim;
-			const uncoveredStart = findUncoveredSpanEdge(author, oldStart + trim, newStart + trim, effLen, observedDeletes, "first");
+			const uncoveredStart = findUncoveredSpanEdge(
+				author,
+				oldStart + trim,
+				newStart + trim,
+				effLen,
+				observedDeletes,
+				"first"
+			);
 			if (uncoveredStart >= 0) return uncoveredStart;
 		}
 	}
@@ -3276,7 +3281,12 @@ function rebaseMarkBoundaryAnchor(
 				if (boundaryPos !== null && boundaryPos > 0) {
 					// Narrow ONLY past compacted non-base (`author !== ""`) text inserted concurrently online before `boundaryPos`,
 					// skipping source-epoch base and already-observed deleted boundary items so offline insertions at 0 stay suppressed!
-					const nonBaseEnd = findLastCompactedNonBaseEndBefore(targetState, srcEpoch, boundaryPos, observedBoundaryDeletes);
+					const nonBaseEnd = findLastCompactedNonBaseEndBefore(
+						targetState,
+						srcEpoch,
+						boundaryPos,
+						observedBoundaryDeletes
+					);
 					if (nonBaseEnd > 0) {
 						const pos = alignOffsetToCodePointBoundary(baseText, nonBaseEnd);
 						return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, "before") };
@@ -3297,7 +3307,12 @@ function rebaseMarkBoundaryAnchor(
 				if (boundaryPos !== null && boundaryPos < baseLen) {
 					// Narrow ONLY before compacted non-base (`author !== ""`) text inserted concurrently online at/after `boundaryPos`,
 					// skipping source-epoch base and already-observed deleted boundary items so offline insertions at end stay suppressed!
-					const nonBaseStart = findFirstCompactedNonBaseStartAfter(targetState, srcEpoch, boundaryPos, observedBoundaryDeletes);
+					const nonBaseStart = findFirstCompactedNonBaseStartAfter(
+						targetState,
+						srcEpoch,
+						boundaryPos,
+						observedBoundaryDeletes
+					);
 					if (nonBaseStart < baseLen) {
 						const pos = alignRangeEndToCodePointBoundary(baseText, 0, nonBaseStart);
 						return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, "after") };
@@ -3448,7 +3463,7 @@ function hasLiveActiveTarget(state: RichTextState, target: RichTextDeleteTarget)
 	let hi = list.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		const run = runs[list[mid]!]!;
+		const run = runs[list[mid]];
 		if (run.id[1] + run.len <= startSeq) {
 			lo = mid + 1;
 		} else {
@@ -3456,7 +3471,7 @@ function hasLiveActiveTarget(state: RichTextState, target: RichTextDeleteTarget)
 		}
 	}
 	if (lo >= list.length) return false;
-	const candidate = runs[list[lo]!]!;
+	const candidate = runs[list[lo]];
 	return candidate.id[1] < endSeq && candidate.id[1] + candidate.len > startSeq;
 }
 
@@ -3474,10 +3489,10 @@ function rebaseDeleteTargets(
 ): readonly RichTextDeleteTarget[] {
 	const preserved: RichTextDeleteTarget[] = [];
 	for (let i = 0; i < rawTargets.length; i += 1) {
-		const [author, startSeq, len] = rawTargets[i]!;
+		const [author, startSeq, len] = rawTargets[i];
 		const compactedMatches = translatePrevItemRange(targetState, author, startSeq, len, sourceEpoch);
 		for (let t = 0; t < compactedMatches.length; t += 1) {
-			preserved.push(compactedMatches[t]!);
+			preserved.push(compactedMatches[t]);
 		}
 		if (author !== "") {
 			const nsTarget: RichTextDeleteTarget = Object.freeze([
@@ -3537,7 +3552,6 @@ export function rebaseDisplacedRichTextOp(
 	const srcEpoch = op.sourceEpoch;
 	const nsOpId = namespaceDisplacedOpId(op.opId, srcEpoch);
 	const baseText = targetState.base.text;
-	const baseLen = baseText.length;
 	const clampPoint = (pos: number): number => alignOffsetToCodePointBoundary(baseText, pos);
 	const clampEnd = (rawStart: number, alignedStart: number, rawEnd: number): number =>
 		rawEnd <= rawStart ? alignedStart : alignRangeEndToCodePointBoundary(baseText, alignedStart, rawEnd);
@@ -3555,7 +3569,7 @@ export function rebaseDisplacedRichTextOp(
 			return Object.freeze({
 				action: "insert" as const,
 				opId: nsOpId,
-				itemId: namespaceDisplacedItemId(op.itemId, srcEpoch)!,
+				itemId: namespaceDisplacedItemId(op.itemId, srcEpoch),
 				originLeft,
 				originRight,
 				text: op.text,
@@ -3583,8 +3597,28 @@ export function rebaseDisplacedRichTextOp(
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
 			const covered = inspectCoveredTargets(targetState, op.coveredTargets, srcEpoch);
 			if (covered.provided && !covered.hasSurvivor) return null;
-			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, expand, true, covered, false, op.opId[1]);
-			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false, covered, false, op.opId[1]);
+			const resStart = rebaseMarkBoundaryAnchor(
+				targetState,
+				op.start,
+				srcEpoch,
+				start,
+				expand,
+				true,
+				covered,
+				false,
+				op.opId[1]
+			);
+			const resEnd = rebaseMarkBoundaryAnchor(
+				targetState,
+				op.end,
+				srcEpoch,
+				end,
+				expand,
+				false,
+				covered,
+				false,
+				op.opId[1]
+			);
 			const hasSurvivingInterior =
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
 			// Drop marks if either endpoint is completely unmapped (deleted active item or retired epoch — never guess with stale fallback offsets!)
@@ -3609,11 +3643,7 @@ export function rebaseDisplacedRichTextOp(
 			}
 			const startAnchor = resStart.anchor;
 			const endAnchor = resEnd.anchor;
-			if (
-				startAnchor.side === endAnchor.side &&
-				itemIdsEqual(startAnchor.itemId, endAnchor.itemId) &&
-				start >= end
-			) {
+			if (startAnchor.side === endAnchor.side && itemIdsEqual(startAnchor.itemId, endAnchor.itemId) && start >= end) {
 				return null;
 			}
 			const rebasedCovered =
@@ -3687,11 +3717,7 @@ export function rebaseDisplacedRichTextOp(
 			}
 			const startAnchor = resStart.anchor;
 			const endAnchor = resEnd.anchor;
-			if (
-				startAnchor.side === endAnchor.side &&
-				itemIdsEqual(startAnchor.itemId, endAnchor.itemId) &&
-				start >= end
-			) {
+			if (startAnchor.side === endAnchor.side && itemIdsEqual(startAnchor.itemId, endAnchor.itemId) && start >= end) {
 				return null;
 			}
 			const rebasedCovered =
@@ -3721,24 +3747,29 @@ export function rebaseDisplacedRichTextOp(
 				op.fallbackStart,
 				op.fallbackEnd
 			);
-			const insertSpec =
-				op.insert !== undefined
-					? (() => {
-							const { originLeft, originRight } = rebaseInsertOriginPair(
-								targetState,
-								op.insert.originLeft,
-								op.insert.originRight,
-								srcEpoch,
-								start
-							);
-							return Object.freeze({
-								itemId: namespaceDisplacedItemId(op.insert.itemId, srcEpoch)!,
-								originLeft,
-								originRight,
-								text: op.insert.text,
-							});
-						})()
-					: undefined;
+			let insertSpec:
+				| Readonly<{
+						itemId: RichTextItemId;
+						originLeft: RichTextItemId | null;
+						originRight: RichTextItemId | null;
+						text: string;
+				  }>
+				| undefined;
+			if (op.insert !== undefined) {
+				const { originLeft, originRight } = rebaseInsertOriginPair(
+					targetState,
+					op.insert.originLeft,
+					op.insert.originRight,
+					srcEpoch,
+					start
+				);
+				insertSpec = Object.freeze({
+					itemId: namespaceDisplacedItemId(op.insert.itemId, srcEpoch),
+					originLeft,
+					originRight,
+					text: op.insert.text,
+				});
+			}
 			if (deleteTargets.length === 0 && insertSpec === undefined) return null;
 			return Object.freeze({
 				action: "replaceRange" as const,
@@ -3795,28 +3826,32 @@ function applyInsertedIndexMutation(
 		}
 	} else if (outcome.kind === "splitAndInsert") {
 		const s = outcome.splitIdx;
-		const leftAuthor = runs[s]!.id[0];
+		const leftAuthor = runs[s].id[0];
 		if (index.overlapAuthors.has(leftAuthor) || index.overlapAuthors.has(itemAuthor)) {
 			rebuildByAuthorFromRuns(index, runs);
 		} else {
 			shiftIndexEntries(index, s + 1, 2);
-			const leftList = index.byAuthor.get(leftAuthor)!;
-			const leftSeq = runs[s]!.id[1];
-			let lo = 0;
-			let hi = leftList.length - 1;
-			let posOfS = -1;
-			while (lo <= hi) {
-				const mid = (lo + hi) >>> 1;
-				const curSeq = runs[leftList[mid]!]!.id[1];
-				if (curSeq < leftSeq) lo = mid + 1;
-				else if (curSeq > leftSeq) hi = mid - 1;
-				else {
-					posOfS = mid;
-					break;
+			const leftList = index.byAuthor.get(leftAuthor);
+			if (leftList !== undefined) {
+				const leftSeq = runs[s].id[1];
+				let lo = 0;
+				let hi = leftList.length - 1;
+				let posOfS = -1;
+				while (lo <= hi) {
+					const mid = (lo + hi) >>> 1;
+					const curSeq = runs[leftList[mid]].id[1];
+					if (curSeq < leftSeq) lo = mid + 1;
+					else if (curSeq > leftSeq) hi = mid - 1;
+					else {
+						posOfS = mid;
+						break;
+					}
 				}
-			}
-			if (posOfS >= 0) {
-				leftList.splice(posOfS + 1, 0, s + 2);
+				if (posOfS >= 0) {
+					leftList.splice(posOfS + 1, 0, s + 2);
+				} else {
+					insertRunIdxIntoByAuthor(index.byAuthor, runs, s + 2);
+				}
 			} else {
 				insertRunIdxIntoByAuthor(index.byAuthor, runs, s + 2);
 			}
@@ -3849,7 +3884,7 @@ function applyDeletedIndexMutation(
 
 	if (outcome.kind === "backspaceShift") {
 		const idx = outcome.idx;
-		index.lastRunByAuthor.set(runs[idx]!.id[0], idx);
+		index.lastRunByAuthor.set(runs[idx].id[0], idx);
 		index.prefixDirtyFrom = Math.min(index.prefixDirtyFrom, idx + 1);
 		if (index.lastVisRunIdx === idx && idx < index.prefixDirtyFrom) {
 			index.lastVisRunEnd -= outcome.deletedChars;
@@ -3870,19 +3905,19 @@ function applyDeletedIndexMutation(
 		let patched = false;
 		if (list !== undefined) {
 			// Binary search `list` using `runs[oldFrom].id[1]` (or linear fallback) to locate `oldFrom`.
-			const startSeq = runs[oldFrom]!.id[1];
+			const startSeq = runs[oldFrom].id[1];
 			let pos = -1;
 			let lo = 0;
 			let hi = list.length - 1;
 			while (lo <= hi) {
 				const mid = (lo + hi) >>> 1;
-				const v = list[mid]!;
+				const v = list[mid];
 				if (v === oldFrom) {
 					pos = mid;
 					break;
 				}
 				const mappedIdx = v >= oldTo ? v + delta : v;
-				const curSeq = mappedIdx >= 0 && mappedIdx < runs.length ? runs[mappedIdx]!.id[1] : -1;
+				const curSeq = mappedIdx >= 0 && mappedIdx < runs.length ? runs[mappedIdx].id[1] : -1;
 				if (curSeq < startSeq) lo = mid + 1;
 				else hi = mid - 1;
 			}
@@ -3961,7 +3996,7 @@ function applySmallDeleteTargetsIncremental(
 ): boolean {
 	let changed = false;
 	for (let t = 0; t < targets.length; t += 1) {
-		const [author, startSeq, len] = targets[t]!;
+		const [author, startSeq, len] = targets[t];
 		if (len <= 0) continue;
 		const singleRes = tryIndexedSingleRunDelete(runs, author, startSeq, len, index);
 		if (singleRes !== null) {
@@ -3972,7 +4007,7 @@ function applySmallDeleteTargetsIncremental(
 			continue;
 		}
 		// Target spans multiple runs of `author`: run exact fallback on this target and patch index.
-		const multiRes = integrateDeleteIntoRuns(runs, [targets[t]!]);
+		const multiRes = integrateDeleteIntoRuns(runs, [targets[t]]);
 		if (multiRes.changed) {
 			changed = true;
 			applyDeletedIndexMutation(index, runs, multiRes);
@@ -3988,9 +4023,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 	}
 	// Automatically rebase displaced ops from earlier epochs deterministically onto the current epoch base.
 	if (rawOp.sourceEpoch > state.epoch) {
-		throw new TypeError(
-			`rich-text operation sourceEpoch ${rawOp.sourceEpoch} exceeds state epoch ${state.epoch}`
-		);
+		throw new TypeError(`rich-text operation sourceEpoch ${rawOp.sourceEpoch} exceeds state epoch ${state.epoch}`);
 	}
 	const op = rawOp.sourceEpoch < state.epoch ? rebaseDisplacedRichTextOp(state, rawOp) : rawOp;
 	if (op === null) return state;
@@ -4004,7 +4037,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 				assertValidUnicodeString(op.text, "insert text", RICHTEXT_LIMITS.maxInsertLength);
 			}
 			if (op.text.length === 0) return state;
-			const itemId = opProved ? op.itemId : freezeItemId(op.itemId)!;
+			const itemId = opProved ? op.itemId : freezeItemId(op.itemId);
 			if (!opProved && itemId[0].length === 0) throw new TypeError("insert author cannot be empty");
 			if (!opProved) assertSafeItemRange(itemId[1], op.text.length);
 			const originLeft = opProved ? op.originLeft : freezeItemId(op.originLeft);
@@ -4137,7 +4170,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 				if (!opProved) {
 					assertValidUnicodeString(op.insert.text, "replaceRange insert text", RICHTEXT_LIMITS.maxInsertLength);
 				}
-				insItemId = opProved ? op.insert.itemId : freezeItemId(op.insert.itemId)!;
+				insItemId = opProved ? op.insert.itemId : freezeItemId(op.insert.itemId);
 				if (!opProved && insItemId[0].length === 0) throw new TypeError("insert author cannot be empty");
 				if (!opProved) assertSafeItemRange(insItemId[1], op.insert.text.length);
 				insOriginLeft = opProved ? op.insert.originLeft : freezeItemId(op.insert.originLeft);

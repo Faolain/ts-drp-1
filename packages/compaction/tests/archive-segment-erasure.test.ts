@@ -62,9 +62,7 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 		expect(unwrapped).toEqual(dek0);
 
 		// Tampering wrapped DEK roomId fails AAD verification
-		await expect(
-			unwrapSegmentDek({ kek, wrapped: { ...wrapped, roomId: "room:wrong" } })
-		).rejects.toThrow();
+		await expect(unwrapSegmentDek({ kek, wrapped: { ...wrapped, roomId: "room:wrong" } })).rejects.toThrow();
 
 		const plaintext = enc.encode(JSON.stringify({ messages: ["alpha", "beta", "gamma"] }));
 		const envelope = await encryptArchiveSegment({
@@ -186,7 +184,12 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 		const pinnedRoot = committed.archiveRootDigest;
 
 		// Step 1: Erase ONLY (epoch=0, seg=0)
-		const erase1 = eraseSegmentKey(keyRing, { roomId: ROOM_ID, epoch: 0, segmentIndex: 0, erasedAtMs: 1_700_010_000_000 });
+		const erase1 = eraseSegmentKey(keyRing, {
+			roomId: ROOM_ID,
+			epoch: 0,
+			segmentIndex: 0,
+			erasedAtMs: 1_700_010_000_000,
+		});
 		expect(erase1.erasedCount).toBe(1);
 		expect(keyRing.activeKeyCount).toBe(3);
 

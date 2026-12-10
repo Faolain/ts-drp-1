@@ -84,7 +84,15 @@ it.each([
 	"a seal authenticates its unchanged recovery source once: %s (%s)",
 	async (app, recipient) => {
 		counted.state.opens.clear();
-		const run = await runLongRoom({ app, host: "node", recipient, bound: "shipped", epochs: 6, moves: 2, lullMoves: 0 });
+		const run = await runLongRoom({
+			app,
+			host: "node",
+			recipient,
+			bound: "shipped",
+			epochs: 6,
+			moves: 2,
+			lullMoves: 0,
+		});
 		const seals = run.epochs.map((record) => {
 			const acquisitions = Object.keys(record.windows.seal.kinds)
 				.filter((kind) => kind.startsWith("sealed-source-acquisition:"))
@@ -99,9 +107,10 @@ it.each([
 		expect(reacquiring.length, summary).toBeGreaterThanOrEqual(3);
 		for (const seal of reacquiring) expect(seal.opens[0], summary).toBeGreaterThan(0);
 		// Each later acquisition of the same seal over unchanged rows makes no authentication open.
-		expect(reacquiring.map((seal) => seal.opens.slice(1).reduce((sum, opens) => sum + opens, 0)), summary).toEqual(
-			reacquiring.map(() => 0)
-		);
+		expect(
+			reacquiring.map((seal) => seal.opens.slice(1).reduce((sum, opens) => sum + opens, 0)),
+			summary
+		).toEqual(reacquiring.map(() => 0));
 	},
 	1_800_000
 );

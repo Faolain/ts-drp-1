@@ -12,7 +12,12 @@ import { afterEach, expect, it } from "vitest";
 
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
 import { openRole } from "./fixtures/track-m-apps/long-room-core.js";
-import { fromBase64, type RoleEndpoint, successorWire, type WireRow } from "./fixtures/track-m-apps/long-room-driver.js";
+import {
+	fromBase64,
+	type RoleEndpoint,
+	successorWire,
+	type WireRow,
+} from "./fixtures/track-m-apps/long-room-driver.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
 // A Writer's handed-back moves across process death (SIGKILL right after a real SQLite COMMIT of the
@@ -77,7 +82,12 @@ const chain = (cause: unknown) => {
 	return parts;
 };
 const issuanceFile = (directory: string, name: string) =>
-	join(directory, `${createHash("sha256").update(JSON.stringify(["issuance", name])).digest("hex")}.sqlite.drp-issuance-v1.sqlite`);
+	join(
+		directory,
+		`${createHash("sha256")
+			.update(JSON.stringify(["issuance", name]))
+			.digest("hex")}.sqlite.drp-issuance-v1.sqlite`
+	);
 
 /** Every move id ("block-…") a decoded value carries. */
 function moveIds(value: unknown, out = new Set<string>()): Set<string> {
@@ -384,7 +394,9 @@ it.runIf(INNER)(
 				if (watch.author === "") watch.author = rowValue((await writer.published(null))[0]!).author;
 				save(false);
 				const status = (await writer.rolloverStatus?.()) as Status;
-				process.stdout.write(`HANDBACK_CRASH_EPOCH ${JSON.stringify({ epoch, state: status.state, kept: status.kept.map((op) => op.id) })}\n`);
+				process.stdout.write(
+					`HANDBACK_CRASH_EPOCH ${JSON.stringify({ epoch, state: status.state, kept: status.kept.map((op) => op.id) })}\n`
+				);
 			}
 			if (edge === "reissue" || edge === "rehandback") {
 				await waitFor(
@@ -407,7 +419,9 @@ it.runIf(INNER)(
 					await new Promise((resolve) => setTimeout(resolve, 2_000));
 				}
 			}
-			throw Error(`HANDBACK_CRASH_EDGE_NOT_REACHED:${edge} ${JSON.stringify([...watch.expired].map(([s, v]) => [s, [...v]]))}`);
+			throw Error(
+				`HANDBACK_CRASH_EDGE_NOT_REACHED:${edge} ${JSON.stringify([...watch.expired].map(([s, v]) => [s, [...v]]))}`
+			);
 		} finally {
 			restore();
 		}
@@ -428,7 +442,8 @@ it.skipIf(INNER).each(EDGES)(
 		let output = "";
 		// HANDBACK_CRASH_CHILD_LOG_DIR: the child's whole stdout and stderr, unfiltered, one file per run (evidence only).
 		const childLogDirectory = process.env.HANDBACK_CRASH_CHILD_LOG_DIR;
-		const childLog = childLogDirectory === undefined ? undefined : join(childLogDirectory, `${edge}-${Date.now()}-${process.pid}.log`);
+		const childLog =
+			childLogDirectory === undefined ? undefined : join(childLogDirectory, `${edge}-${Date.now()}-${process.pid}.log`);
 		const record = (chunk: Buffer) => {
 			output += chunk.toString();
 			if (childLog !== undefined) appendFileSync(childLog, chunk);
@@ -448,7 +463,8 @@ it.skipIf(INNER).each(EDGES)(
 			(await acceptedCounts(role, setup.writerAuthor, setup.ids)).map((count, index) => count + (before[index] ?? 0));
 		expect(death).toMatchObject({ signal: "SIGKILL", edge });
 		// The pruned edge is reached only after its arm: the target move's durable hand-back record.
-		if (edge === "pruned") expect(death.armedBy, "the pruned edge was armed by the target's hand-back record").toBeDefined();
+		if (edge === "pruned")
+			expect(death.armedBy, "the pruned edge was armed by the target's hand-back record").toBeDefined();
 		if (edge === "rehandback") {
 			// The second hand-back record keeps the move's origin: the row the author first made it in, not
 			// the reissued row the window expired.

@@ -391,8 +391,7 @@ export function createShippingChatCapacityAdmissionPolicy(
 								exactCanonicalLatchedAclBytes: aclBytes,
 								authenticatedSettlementFrontiers: input.authenticatedSettlementFrontiers ?? [],
 							});
-					if (!canonicalValuesEqual(expected, candidate.capacity))
-						return Object.freeze({ kind: "rejected" });
+					if (!canonicalValuesEqual(expected, candidate.capacity)) return Object.freeze({ kind: "rejected" });
 					let released = false;
 					return Object.freeze({
 						kind: "fresh",
@@ -408,10 +407,7 @@ export function createShippingChatCapacityAdmissionPolicy(
 					});
 				}
 				if (operation.action === "causalJoin") {
-					if (
-						operation.capacity !== undefined &&
-						!canonicalValuesEqual(operation.capacity, capacity)
-					)
+					if (operation.capacity !== undefined && !canonicalValuesEqual(operation.capacity, capacity))
 						return Object.freeze({ kind: "rejected" });
 					return Object.freeze({ kind: "fresh", commit: () => "committed", release: () => undefined });
 				}
@@ -486,8 +482,7 @@ export function createShippingChatCapacityAdmissionPolicy(
 						}),
 						key = `${author}\u0000${message.clientOperationId}`,
 						prior = planned.get(key) ?? entries.get(key)?.message;
-					if (prior !== undefined && !canonicalValuesEqual(prior, message))
-						return Object.freeze({ kind: "conflict" });
+					if (prior !== undefined && !canonicalValuesEqual(prior, message)) return Object.freeze({ kind: "conflict" });
 					planned.set(key, message);
 					outputs.push(message);
 				}

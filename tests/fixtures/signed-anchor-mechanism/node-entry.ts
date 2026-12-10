@@ -32,14 +32,21 @@ if (mode === "setup") {
 		await owners.close();
 	}
 	await port.writeFloor(report.floor);
-	const signing = await openNodeSealVoteStore({ filename: join(identity, "fixture-signing.sqlite"), initialization: "create" });
+	const signing = await openNodeSealVoteStore({
+		filename: join(identity, "fixture-signing.sqlite"),
+		initialization: "create",
+	});
 	let integrity: unknown;
 	try {
 		// Retain solely the original missing-carried-ACL import representation;
 		// its existing protocol request now uses actual native signing admission.
-		integrity = await provisionLegacy(port, report.bootstrap, report.floor,
-			{ store: signing.store, incarnation: signing.observation.incarnation });
-	} finally { await signing.close(); }
+		integrity = await provisionLegacy(port, report.bootstrap, report.floor, {
+			store: signing.store,
+			incarnation: signing.observation.incarnation,
+		});
+	} finally {
+		await signing.close();
+	}
 	const reopened = nodeOwners(identity);
 	try {
 		console.log(

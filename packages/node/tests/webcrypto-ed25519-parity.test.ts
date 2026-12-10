@@ -178,7 +178,7 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 
 		for (let i = 0; i < 64; i++) {
 			const flipped = new Uint8Array(sig);
-			flipped[i]! ^= 0x01 << (i % 8);
+			flipped[i]! ^= 0x01 << i % 8;
 			const expected = nobleStrict(flipped, message, pub);
 			const traced = await verifyEd25519StrictAsyncTraced(flipped, message, pub, { forceWebCrypto: true });
 			expect(traced.answer).toBe(expected);
@@ -190,7 +190,9 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 			expect((await verifyEd25519StrictAsyncTraced(sig, flippedMsg, pub, { forceWebCrypto: true })).answer).toBe(false);
 			const flippedPub = new Uint8Array(pub);
 			flippedPub[i]! ^= 0x40;
-			expect((await verifyEd25519StrictAsyncTraced(sig, message, flippedPub, { forceWebCrypto: true })).answer).toBe(false);
+			expect((await verifyEd25519StrictAsyncTraced(sig, message, flippedPub, { forceWebCrypto: true })).answer).toBe(
+				false
+			);
 		}
 	});
 

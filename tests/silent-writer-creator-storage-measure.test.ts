@@ -47,14 +47,25 @@ it.skipIf(MODE !== "silent" && MODE !== "delivered")(
 		directories.push(directory);
 		const samples: unknown[] = [];
 		try {
-			const options = { app: "grid" as const, host: "node" as const, recipient: "writer" as const, creatorLull: false,
-				epochs: 1, moves: 1, chatFormat: "shared" as const, rollover: "app" as const };
+			const options = {
+				app: "grid" as const,
+				host: "node" as const,
+				recipient: "writer" as const,
+				creatorLull: false,
+				epochs: 1,
+				moves: 1,
+				chatFormat: "shared" as const,
+				rollover: "app" as const,
+			};
 			const env = {
 				host: nodeHostFor("node", directory),
 				unique: directory,
 				track,
-				openFloor: (role: string) => createNodeRoomHeadAuthority({ filename: join(directory, `${role}-external-floor.sqlite`),
-					initialization: { kind: "create" as const } }),
+				openFloor: (role: string) =>
+					createNodeRoomHeadAuthority({
+						filename: join(directory, `${role}-external-floor.sqlite`),
+						initialization: { kind: "create" as const },
+					}),
 			};
 			const creator = await openRole(options, 0, env);
 			const writer = await openRole(options, 1, { ...env, relay: (request) => creator.dispatch(request) });
@@ -91,7 +102,11 @@ it.skipIf(MODE !== "silent" && MODE !== "delivered")(
 				const target = (await creator.rollover?.())?.epoch ?? 0;
 				// Let the Writer follow as far as it can (bounded), then take a final sample.
 				for (let round = 0; round < 3; round++) {
-					try { await wire.caughtUp(target, 20_000); } catch { /* the silent Writer may strand */ }
+					try {
+						await wire.caughtUp(target, 20_000);
+					} catch {
+						/* the silent Writer may strand */
+					}
 					if (MODE === "delivered") await deliver(1);
 				}
 				lastEpoch = -1;
@@ -99,7 +114,9 @@ it.skipIf(MODE !== "silent" && MODE !== "delivered")(
 			} finally {
 				const member = await writer.successorDelivery?.();
 				const policy = await creator.rollover?.();
-				process.stdout.write(`SILENT_CREATOR_END ${MODE} creatorEpoch=${policy?.epoch} errors=${JSON.stringify(policy?.errors)} member=${JSON.stringify({ ...member, refusals: member?.refusals.length, firstRefusal: member?.refusals[0] })}\n`);
+				process.stdout.write(
+					`SILENT_CREATOR_END ${MODE} creatorEpoch=${policy?.epoch} errors=${JSON.stringify(policy?.errors)} member=${JSON.stringify({ ...member, refusals: member?.refusals.length, firstRefusal: member?.refusals[0] })}\n`
+				);
 				await wire.stop();
 			}
 		} finally {

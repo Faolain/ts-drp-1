@@ -287,7 +287,8 @@ export function sqliteEnvironment(primaryFilename: string): DiscoveryEnvironment
 			check(refused.code, "malformed-input", "native owner refuses an over-long object identifier");
 			await store.close();
 			use((db) => {
-				const columnList = "object_id,epoch,anchor,manifest_digest,exact_manifest_bytes,total_bytes,chunk_count,expires_at,state,retention,incarnation,descriptors";
+				const columnList =
+					"object_id,epoch,anchor,manifest_digest,exact_manifest_bytes,total_bytes,chunk_count,expires_at,state,retention,incarnation,descriptors";
 				db.prepare(
 					`INSERT INTO snapshot_scopes_v2 (${columnList}) SELECT ?,${columnList.split(",").slice(1).join(",")} FROM snapshot_scopes_v2 WHERE ${where}`
 				).run(longKey.objectId, ...parameters(selected.declaration.scope));

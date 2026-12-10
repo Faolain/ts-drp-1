@@ -240,7 +240,11 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		// Reading on AHE joins the shared HeldReadView with ZERO extra readonly transactions.
 		expect(await ahe.readHead(objectId)).toEqual({ ok: true, value: { kind: "none", objectId } });
 		expect(counter.readonly).toBe(readonlyAfterFirst);
-		await Promise.all([first!.get("ahe")!.release(), first!.get("journal")!.release(), first!.get("issuance")!.release()]);
+		await Promise.all([
+			first!.get("ahe")!.release(),
+			first!.get("journal")!.release(),
+			first!.get("issuance")!.release(),
+		]);
 
 		// Second acquisition on the same live room reuses the cached "all" connection -> EXACTLY 1 readonly tx!
 		const aheSibling = await createBrowserRoomAheDurableStore({ databaseName });
@@ -273,7 +277,10 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		await Promise.all([second!.get("journal")!.release(), second!.get("issuance")!.release()]);
 
 		// Wrapped/spied owner falls back to undefined cleanly so tests spying on acquireNativeReadReservation are unaffected.
-		const spiedJournal = { ...journal, acquireNativeReadReservation: () => journal.acquireNativeReadReservation({ objectId }) };
+		const spiedJournal = {
+			...journal,
+			acquireNativeReadReservation: () => journal.acquireNativeReadReservation({ objectId }),
+		};
 		const fallback = await acquireCoalescedNativeReadReservations(
 			[
 				{ key: "journal", owner: spiedJournal },
@@ -314,7 +321,11 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		const ahe = await createBrowserRoomAheDurableStore({ databaseName });
 		const journal = await createBrowserRoomLiveJournalStore({ databaseName });
 		const issuance = await createBrowserRoomDurableIssuanceStore({ databaseName });
-		closers.push(() => ahe.close(), () => journal.close(), () => issuance.close());
+		closers.push(
+			() => ahe.close(),
+			() => journal.close(),
+			() => issuance.close()
+		);
 		const parsed = parseStorageObjectId(`creator:${"b".repeat(32)}`);
 		if (!parsed.ok) throw new Error(parsed.reason);
 		const objectId = parsed.value;
@@ -404,12 +415,16 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 			"commit_qc_committed",
 			"successor_completed",
 		]);
-		expect(verifySealQC({ authority: fixture.authority, exactCanonicalQcBytes: closed.exactCanonicalPrepareQcBytes })).toMatchObject({
+		expect(
+			verifySealQC({ authority: fixture.authority, exactCanonicalQcBytes: closed.exactCanonicalPrepareQcBytes })
+		).toMatchObject({
 			ok: true,
 			phase: "prepare",
 			valueDigest: closed.valueDigest,
 		});
-		expect(verifySealQC({ authority: fixture.authority, exactCanonicalQcBytes: closed.exactCanonicalCommitQcBytes })).toMatchObject({
+		expect(
+			verifySealQC({ authority: fixture.authority, exactCanonicalQcBytes: closed.exactCanonicalCommitQcBytes })
+		).toMatchObject({
 			ok: true,
 			phase: "commit",
 			valueDigest: closed.valueDigest,
