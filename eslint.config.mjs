@@ -405,6 +405,12 @@ const config = tsLintConfig(
 		...configs.disableTypeChecked,
 	},
 	{
+		files: ["packages/storage-node/tests/fixtures/phase-3a1b-p4-node-sql-classifier.mjs"],
+		rules: {
+			"@typescript-eslint/explicit-function-return-type": "off",
+		},
+	},
+	{
 		files: ["examples/threejs-arena/**/*.{ts,tsx,mts,js,mjs}"],
 		languageOptions: {
 			parserOptions: {
