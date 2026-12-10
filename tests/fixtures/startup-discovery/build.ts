@@ -1474,14 +1474,20 @@ function observation(directory: string, classificationFault = false, pendingPubl
 							ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.BarBarToken
 								? [...orOperands(expression.left), ...orOperands(expression.right)]
 								: [expression];
+						const compactTokens = (text: string): string => {
+							const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+							const parts: string[] = [];
+							while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) parts.push(scanner.getTokenText());
+							return parts.join("");
+						};
 						const initialOperands = orOperands(initialGuard.expression),
 							contextOperands = orOperands(contextGuard.expression);
 						if (
 							initialOperands.length !== 2 ||
-							initialOperands[0]?.getText(ast).replace(/\s+/gu, "") !== "next.participants.length!==4" ||
-							!initialOperands[1]?.getText(ast).replace(/\s+/gu, "").startsWith("!next.signingPhysicalRows.every") ||
+							compactTokens(initialOperands[0]?.getText(ast) ?? "") !== "next.participants.length!==4" ||
+							!compactTokens(initialOperands[1]?.getText(ast) ?? "").startsWith("!next.signingPhysicalRows.every") ||
 							contextOperands.length !== 7 ||
-							contextOperands.map((node) => node.getText(ast).replace(/\s+/gu, "")).join("|") !==
+							contextOperands.map((node) => compactTokens(node.getText(ast))).join("|") !==
 								'!sameMaintenanceCapacityData(base.generations,next.generations)|!sameMaintenanceCapacityData(base.signingProtection,next.signingProtection)|!exactExcept(base.floor,next.floor,["revision"])|!exactExcept(base.ahe,next.ahe,["revision","sequence","completed"])|base.ahe.active!==null|next.ahe.active!==null|(base.ahe.completed==null)!==(next.ahe.completed==null)'
 						)
 							throw new Error("FINISHING_ENVELOPE_SHADOW_CAPACITY_PREDICATES_CHANGED");
