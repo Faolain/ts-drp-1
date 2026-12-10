@@ -75,14 +75,12 @@ const commits = Array.from({ length: 3 }, (_, sequence) => d109bCommit(scope, se
 const rows: IssuanceRetirementRows = {
 	lineages: [{ ...scope, next: 3, exhausted: false, prunedThroughAuthorSequence: 0 }],
 	issued: commits.slice(1).map((commit) => ({ ...scope, authorSequence: commit.authorSequence, ...commit.envelope })),
-	outbox: commits
-		.slice(1)
-		.map((commit) => ({
-			...scope,
-			authorSequence: commit.authorSequence,
-			digest: commit.envelope.digest,
-			publishState: "published",
-		})),
+	outbox: commits.slice(1).map((commit) => ({
+		...scope,
+		authorSequence: commit.authorSequence,
+		digest: commit.envelope.digest,
+		publishState: "published",
+	})),
 	plans: [],
 };
 const control: DurableIssuanceRetirementControl = {

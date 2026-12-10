@@ -264,14 +264,12 @@ describe("a Writer's released FENCE stays released", () => {
 			lineages: [{ ...target.lineages[0]!, next: 5 }],
 			outbox: [
 				...target.outbox,
-				...issued
-					.slice(-2)
-					.map((value) => ({
-						...scope,
-						authorSequence: value.authorSequence,
-						digest: value.digest,
-						publishState: "published" as const,
-					})),
+				...issued.slice(-2).map((value) => ({
+					...scope,
+					authorSequence: value.authorSequence,
+					digest: value.digest,
+					publishState: "published" as const,
+				})),
 			],
 		};
 		return { completed, base, issued };

@@ -138,9 +138,7 @@ async function retirementRows(opened: Opened2) {
 	const state = await opened.maintenance.inspectPruningState(F5B0S_SCOPE);
 	const page = await (
 		store as unknown as {
-			readOutboxPage(
-				input: unknown
-			): Promise<
+			readOutboxPage(input: unknown): Promise<
 				{
 					commit: {
 						authorSequence: number;

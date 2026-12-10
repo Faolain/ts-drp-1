@@ -3997,9 +3997,7 @@ describe("optional native borrowing describes captured replacement custody", () 
 			checkWhile(read: () => Promise<void>, signing?: unknown): Promise<void>;
 			release(): Promise<void>;
 		}>;
-		borrowSigningDependencies(
-			trusts: readonly unknown[]
-		): Promise<{
+		borrowSigningDependencies(trusts: readonly unknown[]): Promise<{
 			readExactCanonicalRows(): readonly Uint8Array[];
 			checkWhile(read: () => Promise<void>): Promise<void>;
 			release(): Promise<void>;
@@ -17173,9 +17171,7 @@ describe("ordinary preimage and expanded-container capacity affected controls", 
 				ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "maintenanceWidthAtom"
 		);
 		return execute<{
-			preimage(
-				bytes: Uint8Array
-			):
+			preimage(bytes: Uint8Array):
 				| {
 						canonicalPreimageByteLength: number;
 						canonicalEpochVertexByteLength: number;

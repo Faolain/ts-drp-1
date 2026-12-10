@@ -132,14 +132,12 @@ const diagnostics = ts.getPreEmitDiagnostics(program).map((diagnostic) => {
 		sourceAnchor: position ? diagnostic.file.text.split("\n")[position.line].trim() : null,
 	};
 });
-const sources = program
-	.getSourceFiles()
-	.map((source) => ({
-		file: source.fileName,
-		physical: fs.realpathSync(source.fileName),
-		decodedTextSha256: sha(source.text),
-		fileBytesSha256: sha(fs.readFileSync(source.fileName)),
-	}));
+const sources = program.getSourceFiles().map((source) => ({
+	file: source.fileName,
+	physical: fs.realpathSync(source.fileName),
+	decodedTextSha256: sha(source.text),
+	fileBytesSha256: sha(fs.readFileSync(source.fileName)),
+}));
 const escapedProjectSources = sources.filter(
 	(source) => !source.file.includes("/node_modules/") && !source.physical.startsWith(root + "/")
 );
@@ -151,14 +149,12 @@ for (const source of program.getSourceFiles()) {
 		edges.push({ from: source.fileName, specifier: imported.fileName, to: resolved?.resolvedFileName ?? null });
 	}
 }
-const resolvedTypeReferences = ts
-	.getAutomaticTypeDirectiveNames(options, ts.sys)
-	.map((name) => ({
-		name,
-		resolved:
-			ts.resolveTypeReferenceDirective(name, path.join(root, "__compiler_environment__.ts"), options, ts.sys)
-				.resolvedTypeReferenceDirective?.resolvedFileName ?? null,
-	}));
+const resolvedTypeReferences = ts.getAutomaticTypeDirectiveNames(options, ts.sys).map((name) => ({
+	name,
+	resolved:
+		ts.resolveTypeReferenceDirective(name, path.join(root, "__compiler_environment__.ts"), options, ts.sys)
+			.resolvedTypeReferenceDirective?.resolvedFileName ?? null,
+}));
 const diagnosticIdentities = (items) => items.map(({ line, column, ...identity }) => JSON.stringify(identity)).sort();
 const optionsEquivalent =
 	!baseline || JSON.stringify(normalize(options)) === JSON.stringify(baseline.normalizedOptions);

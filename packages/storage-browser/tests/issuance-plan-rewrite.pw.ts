@@ -38,12 +38,10 @@ for (const mode of ["legacy", "room-owner", "room-commit", "room-abort", "room-b
 		await page.goto(origin);
 		await page.waitForFunction(() => typeof Reflect.get(globalThis, "runIssuanceRewrite") === "function");
 		const result = await page.evaluate(async (mode) => Reflect.get(globalThis, "runIssuanceRewrite")(mode), mode);
-		test
-			.info()
-			.annotations.push({
-				type: "native-evidence",
-				description: JSON.stringify({ browserName, version: page.context().browser()!.version(), mode, result }),
-			});
+		test.info().annotations.push({
+			type: "native-evidence",
+			description: JSON.stringify({ browserName, version: page.context().browser()!.version(), mode, result }),
+		});
 		const committed = mode !== "room-abort" && mode !== "room-budget";
 		expect(result.image).toBe(committed ? result.targetImage : result.sourceImage);
 		expect(result.planRevision).toBe(committed ? 1 : 0);

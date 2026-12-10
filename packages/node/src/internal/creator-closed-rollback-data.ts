@@ -678,9 +678,7 @@ const proofMaterialOwners = new WeakMap<
 				available(): boolean;
 			}>
 		): () => void;
-		readOrdinaryJournalCapture(
-			runtime: object
-		):
+		readOrdinaryJournalCapture(runtime: object):
 			| Readonly<{
 					nativeImageDigest: string;
 					journalImageDigest?: string;
@@ -9536,9 +9534,7 @@ export interface CreatorOrdinaryIssuanceMaintenanceProof {
 	readJournalContext(): Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
 	readSizingData(): CreatorOrdinaryIssuanceMaintenanceData;
 	readRuntime(): ReturnType<CreatorOrdinaryIssuanceRuntimeLifetime["readRuntime"]>;
-	readReceivedAppendSizing(
-		bytes: Uint8Array
-	):
+	readReceivedAppendSizing(bytes: Uint8Array):
 		| Readonly<{
 				signature: Uint8Array;
 				localIssuerBasis: Readonly<{ objectId: string; author: string; nextAuthorSequence: number }>;
@@ -25507,9 +25503,7 @@ const maintenancePlainWidthSum = maintenanceWidthSum;
  * envelopes, registered keys and full safe-integer encodings remain present.
  * This neither authenticates the supplied bytes nor grants admission/credit;
  * historical settlementSource and every outside shape retain exact sizing. */
-export function readCreatorOrdinaryPreimageCapacityForSizing(
-	exactCanonicalUnsignedVertexBytes: Uint8Array
-):
+export function readCreatorOrdinaryPreimageCapacityForSizing(exactCanonicalUnsignedVertexBytes: Uint8Array):
 	| Readonly<{
 			canonicalPreimageByteLength: number;
 			canonicalEpochVertexByteLength: number;
@@ -25947,9 +25941,7 @@ function currentCreatorMaintenanceRequiresSnapshotReceiptCapture(
  * @returns Source-bound prospective inventory, never deletion authority.
  */
 
-export function readProspectiveCreatorSnapshotTurnoverForSizing(
-	proof: CreatorIssuanceMaintenanceProof
-): Readonly<
+export function readProspectiveCreatorSnapshotTurnoverForSizing(proof: CreatorIssuanceMaintenanceProof): Readonly<
 	| {
 			ok: true;
 			required: boolean;

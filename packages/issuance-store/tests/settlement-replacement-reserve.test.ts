@@ -258,15 +258,13 @@ describe("settlement replacement reserve", () => {
 			const rowsWith = (extra: number): IssuanceRetirementRows => {
 				const all = [
 					...issued,
-					...futureRows
-						.slice(0, extra)
-						.map((canonicalPreimageBytes, offset) => ({
-							...scope,
-							authorSequence: retained + epochRows + offset,
-							canonicalPreimageBytes,
-							digest: digestOf(canonicalPreimageBytes),
-							signature,
-						})),
+					...futureRows.slice(0, extra).map((canonicalPreimageBytes, offset) => ({
+						...scope,
+						authorSequence: retained + epochRows + offset,
+						canonicalPreimageBytes,
+						digest: digestOf(canonicalPreimageBytes),
+						signature,
+					})),
 				];
 				return {
 					lineages: [{ ...scope, next: all.length, exhausted: false, prunedThroughAuthorSequence: null }],
