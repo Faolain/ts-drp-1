@@ -11,23 +11,6 @@
  * - Phase 7a/7c `drp-columnar-v1` v2 encrypted version history + RFC 9162 Merkle proofs + irreversible DEK erasure
  */
 import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
-import {
-	applyRichTextOperation,
-	type CompactedMarkSpan,
-	compareOpId,
-	createRichTextState,
-	createV3RichTextDescriptor,
-	deriveNextAuthorSeq,
-	type PeritextExpandPolicy,
-	type ProseMirrorStepLike,
-	prosemirrorStepsToRichTextOps,
-	rebaseDisplacedRichTextOp,
-	type RichTextBaseSnapshot,
-	type RichTextEditOperation,
-	type RichTextMarkAttrs,
-	type RichTextMarkType,
-	type RichTextState,
-} from "@ts-drp/blueprints";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { EphemeralChannelOptions, EphemeralStats } from "@ts-drp/ephemeral";
 import {
@@ -60,6 +43,23 @@ import { RICHTEXT_GENESIS_PROFILE } from "./profile";
 import { type ArchivedEpochReadResult, RichTextArchiveManager, type RichTextArchiveSnapshot } from "./richtext-archive";
 import catalogMaterial from "./richtext-catalog-material.json" with { type: "json" };
 import { RICHTEXT_ROLLOVER_BUDGET } from "./rollover";
+import {
+	applyRichTextOperation,
+	type CompactedMarkSpan,
+	compareOpId,
+	createRichTextState,
+	createV3RichTextDescriptor,
+	deriveNextAuthorSeq,
+	type PeritextExpandPolicy,
+	type ProseMirrorStepLike,
+	prosemirrorStepsToRichTextOps,
+	rebaseDisplacedRichTextOp,
+	type RichTextBaseSnapshot,
+	type RichTextEditOperation,
+	type RichTextMarkAttrs,
+	type RichTextMarkType,
+	type RichTextState,
+} from "../../../packages/blueprints/dist/src/richtext/index.js";
 
 export const RICHTEXT_ROOM_PARAMETERS = Object.freeze({
 	authorShareMultiplier: 4,
@@ -673,7 +673,10 @@ export function createRichTextRoom(
 								const alreadyCompactedForCut =
 									projection.blueprintState.baseEpoch >= targetBaseEpoch ||
 									projection.blueprintState.base.epoch >= targetBaseEpoch;
-								if (!alreadyCompactedForCut && (clearedIds.length > 0 || descriptor.getTombstoneCount(preSealState) > 0)) {
+								if (
+									!alreadyCompactedForCut &&
+									(clearedIds.length > 0 || descriptor.getTombstoneCount(preSealState) > 0)
+								) {
 									const compacted = descriptor.compactEpoch(preSealState);
 									await boundSession.issue(
 										Object.freeze({

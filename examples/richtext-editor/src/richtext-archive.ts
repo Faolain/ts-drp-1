@@ -10,7 +10,6 @@
  *   tombstones), and metadata persist durably in IndexedDB per `(objectId, localAuthor)` so
  *   reopening the room preserves both readable epochs and irreversible erasures.
  */
-import type { CompactedMarkSpan, RichTextBaseSnapshot } from "@ts-drp/blueprints";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	ArchiveKeyRing,
@@ -26,6 +25,8 @@ import {
 	eraseEpochKeys,
 	generateSegmentDek,
 } from "@ts-drp/compaction";
+
+import type { CompactedMarkSpan, RichTextBaseSnapshot } from "../../../packages/blueprints/dist/src/richtext/index.js";
 
 const ARCHIVE_LIMITS: ArchiveLimits = Object.freeze({
 	maxRecordsPerSegment: 1_024,

@@ -6,24 +6,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import {
-	applyRichTextOperation,
-	buildAddMarkOp,
-	buildDeleteOp,
-	buildInsertOp,
-	captureRelativeCursor,
-	compactRichTextEpoch,
-	createRichTextState,
-	createV3RichTextDescriptor,
-	decodeRichTextCursorPayload,
-	encodeRichTextCursorPayload,
-	getRichTextTombstoneCount,
-	getRichTextVisibleText,
-	resolveRelativeCursor,
-	resolveRichTextMarks,
-	RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES,
-	type RichTextState,
-} from "@ts-drp/blueprints";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	createOpfsBrowserRoomAheDurableStore,
@@ -56,6 +38,24 @@ import {
 	type ShippingChatProjection,
 } from "../examples/chat/src/v3-chat-application.js";
 import { createV3RoomSession } from "../examples/v3-room/src/index.js";
+import {
+	applyRichTextOperation,
+	buildAddMarkOp,
+	buildDeleteOp,
+	buildInsertOp,
+	captureRelativeCursor,
+	compactRichTextEpoch,
+	createRichTextState,
+	createV3RichTextDescriptor,
+	decodeRichTextCursorPayload,
+	encodeRichTextCursorPayload,
+	getRichTextTombstoneCount,
+	getRichTextVisibleText,
+	resolveRelativeCursor,
+	resolveRichTextMarks,
+	RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES,
+	type RichTextState,
+} from "../packages/blueprints/src/richtext/index.js";
 import { NodeRoomNetworkAdapter } from "../packages/node/src/room-network.js";
 import { createV3SnapshotTransferOwner } from "../packages/node/src/snapshot-transfer.js";
 import type { V3RoomAcceptedOperation, V3RoomApplication } from "../packages/node/src/v3-room.js";

@@ -7,6 +7,13 @@
  * - Exposes live Phase 7a/7c Version History & Cryptographic Key Erasure panel
  * - Publishes clean `window.__richtextDebug` test hook for real-browser Playwright E2E
  */
+import type { HostMigrationState } from "@ts-drp/example-v3-room";
+import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
+
+import type { ArchivedEpochReadResult } from "./richtext-archive";
+import { createRichTextSurface, type LocalSelectionRange } from "./richtext-editor-surface";
+import type { RichTextLocalEditInput, RichTextRoomSnapshot } from "./richtext-room";
+import type { RichTextWorkerNetwork, RichTextWorkerSessionSnapshot } from "./richtext-worker-contract";
 import {
 	applyRichTextOperation,
 	createRichTextEphemeralCursorSync,
@@ -21,14 +28,7 @@ import {
 	type RichTextMarkAttrs,
 	type RichTextMarkType,
 	type RichTextState,
-} from "@ts-drp/blueprints";
-import type { HostMigrationState } from "@ts-drp/example-v3-room";
-import type { RoomWorkerEphemeralFrame, RoomWorkerEphemeralPublishInput } from "@ts-drp/room-worker";
-
-import type { ArchivedEpochReadResult } from "./richtext-archive";
-import { createRichTextSurface, type LocalSelectionRange } from "./richtext-editor-surface";
-import type { RichTextLocalEditInput, RichTextRoomSnapshot } from "./richtext-room";
-import type { RichTextWorkerNetwork, RichTextWorkerSessionSnapshot } from "./richtext-worker-contract";
+} from "../../../packages/blueprints/dist/src/richtext/index.js";
 
 const PEER_PALETTE = ["#38bdf8", "#f472b6", "#34d399", "#fbbf24", "#a78bfa", "#fb7185"] as const;
 const V4_FIXED_HEADER_BYTES = 34;
@@ -338,8 +338,7 @@ export function mountRichTextPage(bridge: RichTextTransportBridge): () => void {
 			for (const batch of pendingOptimisticBatches) {
 				for (const op of batch) {
 					try {
-						const opToApply =
-							op.sourceEpoch === nextState.epoch ? op : rebaseDisplacedRichTextOp(nextState, op);
+						const opToApply = op.sourceEpoch === nextState.epoch ? op : rebaseDisplacedRichTextOp(nextState, op);
 						if (opToApply !== null) {
 							nextState = applyRichTextOperation(nextState, opToApply);
 						}
