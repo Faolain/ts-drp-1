@@ -345,12 +345,14 @@ describe("resumable canonical walker", () => {
 	it("catches a mutant walker that accepts a duplicate key", async () => {
 		const source = readFileSync(fileURLToPath(new URL("../src/internal/codec.ts", import.meta.url)), "utf8");
 		const walkerStart = source.indexOf("export function createCanonicalWalker");
-		const check =
-			'compareRanges(bytes, frame.previousStart, frame.previousEnd, start, reader.offset) >= 0)\n\t\t\tthrow new CanonicalDecodingError("map/object keys';
-		const at = source.indexOf(check, walkerStart);
+		const checkPattern =
+			/compareRanges\(\s*bytes,\s*frame\.previousStart,\s*frame\.previousEnd,\s*start,\s*reader\.offset\s*\)\s*>=\s*0\s*\)\s*throw new CanonicalDecodingError\("map\/object keys/u;
+		const match = walkerStart > 0 ? checkPattern.exec(source.slice(walkerStart)) : null;
 		expect(walkerStart, "walker present").toBeGreaterThan(0);
-		expect(at, "the walker's own key-order check").toBeGreaterThan(walkerStart);
-		const mutantSource = source.slice(0, at) + check.replace(">= 0)", "> 0)") + source.slice(at + check.length);
+		expect(match, "the walker's own key-order check").not.toBeNull();
+		const at = walkerStart + (match?.index ?? 0);
+		const matched = match?.[0] ?? "";
+		const mutantSource = source.slice(0, at) + matched.replace(">=", ">") + source.slice(at + matched.length);
 		const mutantPath = fileURLToPath(new URL(`../src/internal/.codec-mutant-${process.pid}.ts`, import.meta.url));
 		writeFileSync(mutantPath, mutantSource);
 		try {
