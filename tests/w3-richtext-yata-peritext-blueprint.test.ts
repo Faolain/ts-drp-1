@@ -1,5 +1,14 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
+	createEphemeralChannel,
+	type EphemeralAuthorityContextInput,
+	type EphemeralIngress,
+	type EphemeralTransportPort,
+	type EphemeralTransportSendInput,
+} from "@ts-drp/ephemeral";
+import { describe, expect, it } from "vitest";
+
+import {
 	applyRemoteStepsToProseMirrorTransaction,
 	applyRichTextOperation,
 	buildAddMarkOp,
@@ -38,15 +47,7 @@ import {
 	type RichTextEditOperation,
 	type RichTextMarkType,
 	type RichTextState,
-} from "@ts-drp/blueprints";
-import {
-	createEphemeralChannel,
-	type EphemeralAuthorityContextInput,
-	type EphemeralIngress,
-	type EphemeralTransportPort,
-	type EphemeralTransportSendInput,
-} from "@ts-drp/ephemeral";
-import { describe, expect, it } from "vitest";
+} from "../packages/blueprints/src/richtext/index.js";
 
 function createPrng(seedInit: number): () => number {
 	let s = seedInit >>> 0;

@@ -13,7 +13,7 @@ import {
 	resolveRelativeCursor,
 	type RichTextMarkType,
 	type RichTextState,
-} from "@ts-drp/blueprints";
+} from "../../../packages/blueprints/dist/src/richtext/index.js";
 
 export interface LocalSelectionRange {
 	readonly anchor: number;
