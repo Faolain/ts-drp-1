@@ -1674,8 +1674,8 @@ describe("Phase 7a Live Archive Production, Peer/Mirror Fetch & 1M-Message Cold-
 				});
 				segmentBuildMs += performance.now() - segStartMs;
 				expect(seg.chunks).toHaveLength(2);
-				totalContentChunkBytes += seg.chunks[0]!.bytes.byteLength;
-				totalSignatureChunkBytes += seg.chunks[1]!.bytes.byteLength;
+				totalContentChunkBytes += required(seg.chunks[0], "content chunk").bytes.byteLength;
+				totalSignatureChunkBytes += required(seg.chunks[1], "signature chunk").bytes.byteLength;
 
 				const segmentRef: ArchiveArtifactRef = {
 					kind: "segment",

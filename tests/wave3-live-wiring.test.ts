@@ -1,11 +1,4 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Wave-3 integrated cross-boundary composition & Codex regression suite. */
-import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
-
 import {
 	applyRichTextOperation,
 	buildAddMarkOp,
@@ -26,6 +19,13 @@ import {
 } from "@ts-drp/blueprints";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
+	aheRetirementGenerationIdentity,
+	type AheRetirementPreparation,
+	digestBlob,
+	encodeGenerationRecordV1,
+	type StorageObjectId,
+} from "@ts-drp/storage";
+import {
 	createOpfsBrowserRoomAheDurableStore,
 	createOpfsBrowserRoomDurableIssuanceStore,
 	createOpfsBrowserRoomLiveJournalStore,
@@ -41,15 +41,20 @@ import {
 	type SqlParamValue,
 	type SqlRow,
 } from "@ts-drp/storage-browser/maintenance";
-import {
-	aheRetirementGenerationIdentity,
-	digestBlob,
-	encodeGenerationRecordV1,
-	type AheRetirementPreparation,
-	type StorageObjectId,
-} from "@ts-drp/storage";
 import { Message, MessageType } from "@ts-drp/types";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
 
+import { createLiveJournalMaterial } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
+import {
+	ScriptedSnapshotChunkPort,
+	snapshotPeerAuthorization,
+} from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
+import type { SnapshotQuarantineFixture } from "./fixtures/phase-4c-v3/snapshot-quarantine-contract.js";
 import { openShippingChatCatalogs } from "../examples/chat/src/chat-catalogs.js";
 import {
 	createShippingV3ChatApplication,
@@ -67,12 +72,6 @@ import {
 import type { LatchedAclGroup, LatchedAclSnapshot } from "../packages/protocol-v3/src/latched-acl.js";
 import { decodeSnapshotManifest, encodeSnapshotTransfer } from "../packages/protocol-v3/src/snapshot-transfer.js";
 import { acquireOpfsRoomSession } from "../packages/storage-browser/dist/src/opfs-sqlite/room-database.js";
-import { createLiveJournalMaterial } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
-import {
-	ScriptedSnapshotChunkPort,
-	snapshotPeerAuthorization,
-} from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
-import type { SnapshotQuarantineFixture } from "./fixtures/phase-4c-v3/snapshot-quarantine-contract.js";
 
 const SNAPSHOT_PROFILE = Object.freeze({
 	maxManifestBytes: 212_387 as const,
@@ -85,10 +84,17 @@ const tempDirs: string[] = [];
 afterEach(() => {
 	setOpfsSqliteTestEngineForTests(undefined);
 	while (tempDirs.length > 0) {
-		const dir = tempDirs.pop()!;
-		rmSync(dir, { force: true, recursive: true });
+		const dir = tempDirs.pop();
+		if (dir !== undefined) rmSync(dir, { force: true, recursive: true });
 	}
 });
+
+function requireDefined<T>(value: T | null | undefined, label = "value"): T {
+	if (value === null || value === undefined) {
+		throw new Error(`Expected ${label} to be defined`);
+	}
+	return value;
+}
 
 function detHex32(seed: string): string {
 	return createHash("sha256").update(seed).digest("hex");
@@ -215,22 +221,26 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 		},
 		engine: {
 			supported: true,
-			async open(databaseName: string): Promise<SqliteSyncDb> {
-				const id = opfsRoomIdentity(databaseName);
-				if (heldLocks.has(id.directory)) {
-					throw new OpfsSqliteError("OPFS_LOCK_CONTENTION", `Room ${id.directory} already locked`);
+			open(databaseName: string): Promise<SqliteSyncDb> {
+				try {
+					const id = opfsRoomIdentity(databaseName);
+					if (heldLocks.has(id.directory)) {
+						throw new OpfsSqliteError("OPFS_LOCK_CONTENTION", `Room ${id.directory} already locked`);
+					}
+					const filePath = join(rootDir, `${id.slug}.sqlite`);
+					const raw = new DatabaseSync(filePath);
+					raw.exec("PRAGMA foreign_keys = ON");
+					raw.exec("PRAGMA journal_mode = TRUNCATE");
+					raw.exec("PRAGMA synchronous = FULL");
+					heldLocks.add(id.directory);
+					existingDirs.add(id.directory);
+					return Promise.resolve(wrapDb(databaseName, id.directory, raw));
+				} catch (error) {
+					return Promise.reject(error);
 				}
-				const filePath = join(rootDir, `${id.slug}.sqlite`);
-				const raw = new DatabaseSync(filePath);
-				raw.exec("PRAGMA foreign_keys = ON");
-				raw.exec("PRAGMA journal_mode = TRUNCATE");
-				raw.exec("PRAGMA synchronous = FULL");
-				heldLocks.add(id.directory);
-				existingDirs.add(id.directory);
-				return wrapDb(databaseName, id.directory, raw);
 			},
-			async exists(databaseName: string): Promise<boolean> {
-				return existingDirs.has(opfsRoomIdentity(databaseName).directory);
+			exists(databaseName: string): Promise<boolean> {
+				return Promise.resolve(existingDirs.has(opfsRoomIdentity(databaseName).directory));
 			},
 		},
 	};
@@ -281,8 +291,8 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		const archiveIndexRoot = detHex32("w3-archive-root:richtext");
 		const blueprintDigest = detHex32("w3-blueprint:v3-richtext.v1");
 		const aclV3 = makeLatchedAcl(objectId, epoch + 1, 64);
-		const authorA = aclV3.members[0]!.author;
-		const authorB = aclV3.members[1]!.author;
+		const authorA = requireDefined(aclV3.members[0], "aclV3.members[0]").author;
+		const authorB = requireDefined(aclV3.members[1], "aclV3.members[1]").author;
 
 		// 1. Track 13c: Build multi-writer YATA/Peritext document, format, edit, and hard-compact epoch (0 tombstones).
 		let rt: RichTextState = createRichTextState("Wave 3 collaborative engine");
@@ -397,8 +407,9 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				for (const desc of fixtureV2.declaration.chunks) {
 					const chunk = await port.read(desc);
 					expect(chunk).toBeDefined();
-					reassembled.set(chunk!, offset);
-					offset += chunk!.byteLength;
+					const chunkBytes = requireDefined(chunk, "snapshot chunk");
+					reassembled.set(chunkBytes, offset);
+					offset += chunkBytes.byteLength;
 				}
 			} finally {
 				await port.discard();
@@ -413,10 +424,12 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			expect(decoded.ok).toBe(true);
 			if (!decoded.ok) throw new Error(`v2 decode failed: ${decoded.reason}`);
 			expect(compareBytes(decoded.snapshot.canonicalV1PayloadBytes, v1PayloadBytes)).toBe(0);
-			expect(decoded.snapshot.binaryAclV4?.memberCount).toBe(64);
-			expect(
-				authorizeBinaryAclV4({ acl: decoded.snapshot.binaryAclV4!, action: "application-write", author: authorB })
-			).toEqual({ authorized: true, ok: true });
+			const binaryAclV4 = requireDefined(decoded.snapshot.binaryAclV4, "binaryAclV4");
+			expect(binaryAclV4.memberCount).toBe(64);
+			expect(authorizeBinaryAclV4({ acl: binaryAclV4, action: "application-write", author: authorB })).toEqual({
+				authorized: true,
+				ok: true,
+			});
 
 			const restoredPayload = decodeCanonical(decoded.snapshot.canonicalV1PayloadBytes) as {
 				application: RichTextState;
@@ -464,7 +477,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		let seq = 0;
 		const ops: V3RoomAcceptedOperation[] = [];
 		for (let i = 0; i < 40; i += 1) {
-			const author = aclV3.members[i % aclV3.members.length]!.author;
+			const author = requireDefined(aclV3.members[i % aclV3.members.length], "aclV3 member").author;
 			seq += 1;
 			ops.push(
 				Object.freeze({
@@ -487,7 +500,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		expect(projection.messages).toHaveLength(40);
 
 		// Export canonicalStateBytes() (Track 13c fix preserves continuation WeakMap proofs!).
-		const exportedBytes = app.migration!.canonicalStateBytes(projection);
+		const exportedBytes = requireDefined(app.migration, "app.migration").canonicalStateBytes(projection);
 		const exportedState = decodeCanonical(exportedBytes);
 
 		// Wrap Chat v6 state in a snapshot and transcode through Track 13b Columnar Snapshot v2.
@@ -534,7 +547,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		const postExportProjection = app.foldAcceptedOperations({
 			operations: [
 				Object.freeze({
-					author: aclV3.members[0]!.author,
+					author: requireDefined(aclV3.members[0], "aclV3.members[0]").author,
 					authorSequence: seq,
 					logicalTime: seq,
 					operation: Object.freeze({
@@ -551,7 +564,9 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			projection,
 		});
 		expect(postExportProjection.messages).toHaveLength(41);
-		expect(postExportProjection.messages[40]!.text).toBe("Post-export continuation fast-path message");
+		expect(requireDefined(postExportProjection.messages[40], "postExportProjection.messages[40]").text).toBe(
+			"Post-export continuation fast-path message"
+		);
 	});
 
 	it("enforces OPFS distinct room files, read-hold synchronous re-check before writes, rebase target persistence under lock, and closed-room control-frame consumption", async () => {
@@ -573,7 +588,9 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		// Codex Pass 3 regression: v3-richtext.v1 descriptor batchableOperationActions are strictly ascending.
 		const rtDesc = createV3RichTextDescriptor();
 		for (let i = 1; i < rtDesc.batchableOperationActions.length; i += 1) {
-			expect(rtDesc.batchableOperationActions[i - 1]! < rtDesc.batchableOperationActions[i]!).toBe(true);
+			const prevAction = requireDefined(rtDesc.batchableOperationActions[i - 1], "prev action");
+			const currAction = requireDefined(rtDesc.batchableOperationActions[i], "curr action");
+			expect(prevAction < currAction).toBe(true);
 		}
 
 		// 2. Read-hold recheck: a write waiting on an exclusive tx or read hold MUST NOT commit
@@ -638,7 +655,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			Object.defineProperty(globalThis, "indexedDB", {
 				configurable: true,
 				value: {
-					databases: async () => [{ name: "legacy-idb-source", version: 7 }],
+					databases: () => Promise.resolve([{ name: "legacy-idb-source", version: 7 }]),
 				},
 			});
 			await expect(
@@ -708,18 +725,21 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			});
 			const fix = makeQuarantineFixtureFromTransfer("room:beta", 0, detHex32("beta-anchor"), tx);
 
+			const fixChunk0Desc = requireDefined(fix.declaration.chunks[0], "fix.declaration.chunks[0]");
+			const fixChunk0Bytes = requireDefined(fix.chunks[0], "fix.chunks[0]");
+
 			// Stale incarnation guard: handle1 writes chunk 0 (materializing incarnation A), handle2 cancels
 			// and re-opens incarnation B; stale unreleased handle1 MUST fail with stale-scope!
 			const handle1 = await qStore.openScope(fix.declaration);
 			const p1 = handle1.verificationQuarantine.open(new AbortController().signal);
-			await p1.write(fix.declaration.chunks[0]!, fix.chunks[0]!);
+			await p1.write(fixChunk0Desc, fixChunk0Bytes);
 			await p1.discard();
 			const handle2 = await qStore.openScope(fix.declaration);
 			await handle2.cancel();
 			await handle2.release();
 			const handle3 = await qStore.openScope(fix.declaration);
 			const p3 = handle3.verificationQuarantine.open(new AbortController().signal);
-			await p3.write(fix.declaration.chunks[0]!, fix.chunks[0]!);
+			await p3.write(fixChunk0Desc, fixChunk0Bytes);
 			await p3.discard();
 
 			await expect(handle1.cancel()).rejects.toMatchObject({ code: "stale-scope" });
@@ -746,9 +766,9 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				// without poisoning the verified scope!
 				const verifiedPort = handle3.verificationQuarantine.open(new AbortController().signal);
 				try {
-					const badBytes = new Uint8Array(fix.chunks[0]!);
+					const badBytes = new Uint8Array(fixChunk0Bytes);
 					badBytes[0] ^= 0xff;
-					await expect(verifiedPort.write(fix.declaration.chunks[0]!, badBytes)).rejects.toMatchObject({
+					await expect(verifiedPort.write(fixChunk0Desc, badBytes)).rejects.toMatchObject({
 						code: "closed",
 					});
 					expect((await handle3.status()).kind).toBe("verified");
@@ -766,31 +786,40 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				// released recovery reader invalidation!
 				const qStorePeer = await createOpfsBrowserRoomSnapshotQuarantineStore({ databaseName: "room-beta" });
 				try {
-					const readAcq = await qStore.acquireRecoveryRead!(fix.declaration);
+					const acquireRecoveryRead = requireDefined(qStore.acquireRecoveryRead, "qStore.acquireRecoveryRead");
+					const acquireQStoreExclusion = requireDefined(
+						qStore.acquireRecoveryRetirementExclusion,
+						"qStore.acquireRecoveryRetirementExclusion"
+					);
+					const acquirePeerExclusion = requireDefined(
+						qStorePeer.acquireRecoveryRetirementExclusion,
+						"qStorePeer.acquireRecoveryRetirementExclusion"
+					);
+					const readAcq = await acquireRecoveryRead.call(qStore, fix.declaration);
 					expect(readAcq.kind).toBe("present");
 					if (readAcq.kind !== "present") throw new Error("expected present recovery read");
 					// Sibling facade MUST NOT acquire retirement exclusion while qStore holds recovery read!
 					await expect(
-						qStorePeer.acquireRecoveryRetirementExclusion!({ scopes: [fix.declaration.scope] })
+						acquirePeerExclusion.call(qStorePeer, { scopes: [fix.declaration.scope] })
 					).rejects.toMatchObject({ code: "recovery-owned" });
 					// Reading while held succeeds; reading after release() MUST fail closed!
-					expect(await readAcq.reader.read(fix.declaration.chunks[0]!)).toBeDefined();
+					expect(await readAcq.reader.read(fixChunk0Desc)).toBeDefined();
 					await readAcq.reader.release();
-					await expect(readAcq.reader.read(fix.declaration.chunks[0]!)).rejects.toMatchObject({
+					await expect(readAcq.reader.read(fixChunk0Desc)).rejects.toMatchObject({
 						code: "closed",
 					});
 
 					// Overlapping retirement exclusion across sibling facades MUST fail closed!
-					const ex1 = await qStore.acquireRecoveryRetirementExclusion!({ scopes: [fix.declaration.scope] });
+					const ex1 = await acquireQStoreExclusion.call(qStore, { scopes: [fix.declaration.scope] });
 					try {
 						await expect(
-							qStorePeer.acquireRecoveryRetirementExclusion!({ scopes: [fix.declaration.scope] })
+							acquirePeerExclusion.call(qStorePeer, { scopes: [fix.declaration.scope] })
 						).rejects.toMatchObject({ code: "recovery-owned" });
 
 						// Codex Pass 4 regression: closing sibling qStorePeer MUST NOT clear qStore's active exclusion!
 						await qStorePeer.close();
 						await expect(
-							qStore.acquireRecoveryRetirementExclusion!({ scopes: [fix.declaration.scope] })
+							acquireQStoreExclusion.call(qStore, { scopes: [fix.declaration.scope] })
 						).rejects.toMatchObject({ code: "recovery-owned" });
 					} finally {
 						await ex1.release();
@@ -891,16 +920,18 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				const truncFix = makeQuarantineFixtureFromTransfer("room:beta", 1, freshAnchor, truncTx);
 				const truncScope = await qStore.openScope(truncFix.declaration);
 				const truncPort = truncScope.verificationQuarantine.open(new AbortController().signal);
+				const truncChunk0Desc = requireDefined(truncFix.declaration.chunks[0], "truncFix.declaration.chunks[0]");
+				const truncChunk0Bytes = requireDefined(truncFix.chunks[0], "truncFix.chunks[0]");
 				try {
 					await expect(
-						truncPort.write(truncFix.declaration.chunks[0]!, new Uint8Array(truncFix.chunks[0]!.subarray(0, 1)))
+						truncPort.write(truncChunk0Desc, new Uint8Array(truncChunk0Bytes.subarray(0, 1)))
 					).rejects.toMatchObject({ code: "malformed-input" });
 
 					// Codex Pass 8 regression: conflicting chunk write poisons temporary quarantine scope!
-					await truncPort.write(truncFix.declaration.chunks[0]!, truncFix.chunks[0]!);
-					const conflictingChunk = new Uint8Array(truncFix.chunks[0]!);
+					await truncPort.write(truncChunk0Desc, truncChunk0Bytes);
+					const conflictingChunk = new Uint8Array(truncChunk0Bytes);
 					conflictingChunk[0] ^= 0xff;
-					await expect(truncPort.write(truncFix.declaration.chunks[0]!, conflictingChunk)).rejects.toMatchObject({
+					await expect(truncPort.write(truncChunk0Desc, conflictingChunk)).rejects.toMatchObject({
 						code: "conflict",
 					});
 					const poisonedStatus = await truncScope.status();
@@ -912,7 +943,10 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 
 				// Codex Pass 6 regression: snapshot retirement control read uses snapshotRetirementContract.createRead()
 				// so release() revokes custody cleanly!
-				const retRead = await qStore.acquireRetirementControl!({ objectId: "room:beta" });
+				const retRead = await requireDefined(qStore.acquireRetirementControl, "qStore.acquireRetirementControl").call(
+					qStore,
+					{ objectId: "room:beta" }
+				);
 				await retRead.release();
 				await expect(
 					retRead.abortPrepared({
@@ -932,7 +966,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 		const enqueued: string[] = [];
 		const fakeNetworkNode = {
 			peerId: "peer:w3-local",
-			sendMessage: async () => undefined,
+			sendMessage: () => Promise.resolve(undefined),
 			subscribeToPeerDisconnects: () => () => undefined,
 			subscribeToPeerConnects: () => () => undefined,
 		};
@@ -1053,7 +1087,8 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			await abortedSession.abort(new Error("test abort"));
 
 			// Nothing from the aborted retirement session may be persisted!
-			expect(await aheStore.readRetirementImage!(objectId)).toEqual({ ok: false, reason: "INVALID_ARGUMENT" });
+			const readRetirementImage = requireDefined(aheStore.readRetirementImage, "aheStore.readRetirementImage");
+			expect(await readRetirementImage.call(aheStore, objectId)).toEqual({ ok: false, reason: "INVALID_ARGUMENT" });
 			const verifySession = await openOpfsBrowserRoomRetirement({ databaseName });
 			try {
 				const freshSigning = await verifySession.acquireSigning({ objectId }, true, voteStore.store);
@@ -1093,7 +1128,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 			).toBe(true);
 			await committedSession.commit();
 
-			const persisted = await aheStore.readRetirementImage!(objectId);
+			const persisted = await readRetirementImage.call(aheStore, objectId);
 			expect(persisted.ok).toBe(true);
 			if (persisted.ok) {
 				expect(persisted.value.control.active).toBeNull();
@@ -1163,10 +1198,12 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					stateDigest: Buffer.from(hashDomain("ts-drp/state/v3", encodeCanonical({ ok: true }))).toString("hex"),
 				});
 				const fix = makeQuarantineFixtureFromTransfer("room:poison-w4", 1, detHex32("poison-w4-anchor"), tx);
+				const poisonChunk0Desc = requireDefined(fix.declaration.chunks[0], "fix.declaration.chunks[0]");
+				const poisonChunk0Bytes = requireDefined(fix.chunks[0], "fix.chunks[0]");
 				// Seed chunk 0 cleanly, then open a second handle under an armed member-install batch and inject conflicting bytes.
 				const seedScope = await snapStore.openScope(fix.declaration);
 				const seedPort = seedScope.verificationQuarantine.open(new AbortController().signal);
-				await seedPort.write(fix.declaration.chunks[0]!, fix.chunks[0]!);
+				await seedPort.write(poisonChunk0Desc, poisonChunk0Bytes);
 				await seedPort.discard();
 				await seedScope.release();
 
@@ -1177,9 +1214,9 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 				) as { begin(): boolean; abort(): Promise<void> };
 				expect(smallBatch.begin()).toBe(true);
 				const conflictPort = conflictScope.verificationQuarantine.open(new AbortController().signal);
-				const tampered = new Uint8Array(fix.chunks[0]!);
+				const tampered = new Uint8Array(poisonChunk0Bytes);
 				tampered[0] ^= 0x55;
-				await conflictPort.write(fix.declaration.chunks[0]!, tampered);
+				await conflictPort.write(poisonChunk0Desc, tampered);
 				await smallBatch.abort();
 				await conflictPort.discard();
 				expect((await conflictScope.status()).kind).toBe("poisoned");
@@ -1236,7 +1273,7 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 					anchor: detHex32("clean-w4-anchor"),
 				});
 				expect(lookedUp).not.toBeNull();
-				expect(compareBytes(lookedUp!.exactReceivedCertificateBytes, cert)).toBe(0);
+				expect(compareBytes(requireDefined(lookedUp, "lookedUp").exactReceivedCertificateBytes, cert)).toBe(0);
 				await cleanScope.release();
 			} finally {
 				await snapStore.close();

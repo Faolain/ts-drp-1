@@ -1,3 +1,4 @@
+import { markProvedRichTextOp } from "./internal-proved-ops.js";
 import {
 	PERITEXT_DEFAULT_EXPAND,
 	type PeritextAnchor,
@@ -28,7 +29,6 @@ import {
 	type RichTextReplaceRangeOperation,
 	type RichTextState,
 } from "./types.js";
-import { markProvedRichTextOp } from "./internal-proved-ops.js";
 import {
 	assertValidAuthor,
 	assertValidUnicodeString,
@@ -264,7 +264,7 @@ function encodeCompactTargets(
 	}
 	const out: RichTextCompactTargetRef[] = new Array(targets.length);
 	for (let i = 0; i < targets.length; i += 1) {
-		out[i] = encodeCompactTargetRef(targets[i]!, effectiveAuthor);
+		out[i] = encodeCompactTargetRef(targets[i], effectiveAuthor);
 	}
 	return Object.freeze(out);
 }
@@ -621,7 +621,7 @@ export function encodeCompactRichTextActionOp(
 ): RichTextCompactActionOperation {
 	const tuple = encodeCompactRichTextOp(op, envelopeAuthor);
 	return Object.freeze({
-		action: ACTION_BY_OP_CODE[tuple[0]]!,
+		action: ACTION_BY_OP_CODE[tuple[0]],
 		c: Object.freeze(tuple.slice(1)),
 	});
 }
@@ -739,7 +739,7 @@ export function decodeCompactRichTextOp(
 			const lamport = captureInt(payload[offset], 0);
 			const seq = captureInt(payload[offset + 1], 0);
 			const markCode = captureInt(payload[offset + 2], 0, RICHTEXT_MARK_TYPES.length - 1);
-			const markType = RICHTEXT_MARK_TYPES[markCode]!;
+			const markType = RICHTEXT_MARK_TYPES[markCode];
 			const { sourceEpoch, effectiveAuthor } = decodeEpochAndBindAuthor(payload[offset + 5], envelopeAuthor);
 			const start = decodeCompactAnchorRef(payload[offset + 3], effectiveAuthor);
 			const end = decodeCompactAnchorRef(payload[offset + 4], effectiveAuthor);
@@ -759,7 +759,7 @@ export function decodeCompactRichTextOp(
 				expand = PERITEXT_DEFAULT_EXPAND[markType];
 			} else {
 				const expCode = captureInt(rawExpand, 0, EXPAND_POLICIES.length - 1);
-				expand = EXPAND_POLICIES[expCode]!;
+				expand = EXPAND_POLICIES[expCode];
 				if (expand === PERITEXT_DEFAULT_EXPAND[markType]) {
 					throw new TypeError("non-canonical default expandCode in compact addMark");
 				}
@@ -792,7 +792,7 @@ export function decodeCompactRichTextOp(
 			const lamport = captureInt(payload[offset], 0);
 			const seq = captureInt(payload[offset + 1], 0);
 			const markCode = captureInt(payload[offset + 2], 0, RICHTEXT_MARK_TYPES.length - 1);
-			const markType = RICHTEXT_MARK_TYPES[markCode]!;
+			const markType = RICHTEXT_MARK_TYPES[markCode];
 			const { sourceEpoch, effectiveAuthor } = decodeEpochAndBindAuthor(payload[offset + 5], envelopeAuthor);
 			const start = decodeCompactAnchorRef(payload[offset + 3], effectiveAuthor);
 			const end = decodeCompactAnchorRef(payload[offset + 4], effectiveAuthor);
@@ -979,7 +979,7 @@ export function encodeCompactRichTextOps(
 ): readonly RichTextCompactTupleOperation[] {
 	const out: RichTextCompactTupleOperation[] = new Array(ops.length);
 	for (let i = 0; i < ops.length; i += 1) {
-		out[i] = encodeCompactRichTextOp(ops[i]!, envelopeAuthor);
+		out[i] = encodeCompactRichTextOp(ops[i], envelopeAuthor);
 	}
 	return Object.freeze(out);
 }

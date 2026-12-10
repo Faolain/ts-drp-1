@@ -1,14 +1,13 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import {
+	type ActiveGenerationSnapshot,
 	AHE_BOUNDED_READ_LIMITS,
 	AHE_RETIREMENT_CONTROL_LIMITS,
-	type ActiveGenerationSnapshot,
 	type AheBoundedReadAcquisition,
 	type AheBoundedReadInput,
 	type AheBoundedRecoveryRoleRead,
 	type AheBoundedRecoveryRoleReadInput,
-	type AheBoundedRecoveryRoleStore,
 	type AheDurableStore,
 	type AheRetirementAdmissionImage,
 	type AheRetirementControl,
@@ -17,7 +16,6 @@ import {
 	aheRetirementGenerationIdentity,
 	aheRetirementNativeCommands,
 	type AheRetirementNativeMutation,
-	aheRetirementReclamationMatches,
 	type BlobDigest,
 	captureAheRetirementControl,
 	captureAheRetirementGenerationSource,
@@ -33,7 +31,6 @@ import {
 	type GenerationPage,
 	type GenerationPageCursor,
 	type GenerationRecord,
-	type GenerationRef,
 	parseGenerationId,
 	parseStorageObjectId,
 	type PresentHead,
@@ -85,6 +82,13 @@ import {
 	type RoomRetentionSelection,
 } from "@ts-drp/storage/room-head";
 
+import { bytesToHex, randomHex, type SqliteSyncDb, syncPromise } from "./engine.js";
+import {
+	acquireOpfsRoomSession,
+	OPFS_ROOM_TABLES,
+	type OpfsRetirementTransaction,
+	type OpfsRoomDatabaseSession,
+} from "./room-database.js";
 import type { BrowserAheDurableStore } from "../internal/idb-adapter.js";
 import {
 	chargeRetentionRow,
@@ -93,6 +97,7 @@ import {
 	retentionValueDigest,
 	type RoomRetentionDraftDelete,
 	type RoomRetentionDraftRewrite,
+	type RoomRetentionSectionDraft,
 	type RoomRetentionTarget,
 } from "../internal/room-retention.js";
 
@@ -120,14 +125,6 @@ type BrowserAheStagedGenerationBatchResult =
 			readonly failedStepIndex?: number;
 			readonly cause?: unknown;
 	  }>;
-
-import { bytesToHex, randomHex, type SqliteSyncDb, type SqlRow } from "./engine.js";
-import {
-	acquireOpfsRoomSession,
-	OPFS_ROOM_TABLES,
-	type OpfsRetirementTransaction,
-	type OpfsRoomDatabaseSession,
-} from "./room-database.js";
 
 const AHE_STAGED_GENERATION_BATCH_SYMBOL = Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch");
 const STRICT_CAPABILITIES: Readonly<StoreCapabilities> = Object.freeze({
@@ -681,7 +678,11 @@ function loadAheReclamationSnapshot(db: SqliteSyncDb, objectId: string, bounded 
 	return { head, generations, promotions, blobs } as unknown as AheReclamationSnapshot;
 }
 
-function applyAheReclamationInTx(db: SqliteSyncDb, rawInput: unknown, bounded: boolean) {
+function applyAheReclamationInTx(
+	db: SqliteSyncDb,
+	rawInput: unknown,
+	bounded: boolean
+): ReturnType<typeof createAheReclamationReceipt> {
 	const input = captureAheReclamationInput(rawInput);
 	const snapshot = loadAheReclamationSnapshot(db, input.objectId, bounded);
 	const decision = classifyAheReclamation(input, snapshot);
@@ -851,7 +852,13 @@ function retentionObjectRows(state: OpfsAheRetentionState, objectId: string): Ge
 		.sort((a, b) => (a.generationId < b.generationId ? -1 : a.generationId > b.generationId ? 1 : 0));
 }
 
-function retentionCensus(state: OpfsAheRetentionState, objectId: string) {
+function retentionCensus(
+	state: OpfsAheRetentionState,
+	objectId: string
+): {
+	recordDigests: string[];
+	identities: { generationId: GenerationId; identityDigest: ReturnType<typeof aheRetirementGenerationIdentity> }[];
+} {
 	const rows = retentionObjectRows(state, objectId);
 	return {
 		recordDigests: rows.map(aheRecordDigest),
@@ -895,7 +902,7 @@ function retentionSnapshot(state: OpfsAheRetentionState): AheReclamationSnapshot
 	} as unknown as AheReclamationSnapshot;
 }
 
-export async function prepareOpfsAheRetentionSection(
+export function prepareOpfsAheRetentionSection(
 	input: Readonly<{
 		db: SqliteSyncDb;
 		selection: RoomRetentionSelection;
@@ -905,352 +912,362 @@ export async function prepareOpfsAheRetentionSection(
 			incarnation: string;
 		}>[];
 	}>
-) {
-	const { db, selection, book, snapshotSurvivors } = input;
-	const t = OPFS_ROOM_TABLES.ahe;
-	const objectId = selection.objectId;
-	const through = selection.throughEpoch;
-	const parsed = parseStorageObjectId(objectId);
-	if (!parsed.ok) throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:object");
+): Promise<RoomRetentionSectionDraft> {
+	return syncPromise(() => {
+		const { db, selection, book, snapshotSurvivors } = input;
+		const t = OPFS_ROOM_TABLES.ahe;
+		const objectId = selection.objectId;
+		const through = selection.throughEpoch;
+		const parsed = parseStorageObjectId(objectId);
+		if (!parsed.ok) throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:object");
 
-	const rawControlRow = db.prepare(`SELECT record FROM ${t.retirementControls} WHERE object_id = ?`).get(objectId);
-	const birth = rawControlRow === undefined;
-	const base = birth
-		? RETENTION_ABSENT_BASE
-		: chargeRetentionRow(book, "ahe", "retirement_controls", objectId, {
-				objectId,
-				record:
-					rawControlRow.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : rawControlRow.record,
-			});
+		const rawControlRow = db.prepare(`SELECT record FROM ${t.retirementControls} WHERE object_id = ?`).get(objectId);
+		const birth = rawControlRow === undefined;
+		const base = birth
+			? RETENTION_ABSENT_BASE
+			: chargeRetentionRow(book, "ahe", "retirement_controls", objectId, {
+					objectId,
+					record:
+						rawControlRow.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : rawControlRow.record,
+				});
 
-	let control: AheRetirementControl;
-	let admitted: StoreResult<RetirementAdmission>;
-	try {
-		if (birth) {
-			control = {
-				kind: "ahe-retirement-control-2",
-				objectId: parsed.value,
-				incarnation: randomHex(32),
-				revision: 0,
-				sequence: 0,
-				active: null,
-				completed: null,
-			};
-		} else {
-			const rec = readOpfsAheRetirementControlRecord(db, parsed.value);
-			if (rec === null) retentionStale("ahe:control-absent");
-			control = rec!.control;
-		}
-		admitted = admitOpfsAheRetirementControl(db, parsed.value, encodeAheRetirementControl(control));
-	} catch (cause) {
-		if (cause instanceof BoundedReadBudgetError) throw new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:census");
-		if (cause instanceof PersistedStorageError) throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:control");
-		throw cause;
-	}
-	if (!admitted.ok) {
-		throw admitted.reason === "READ_BUDGET_EXCEEDED"
-			? new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:census")
-			: new RoomRetentionRefusal("RETENTION_CORRUPT", `ahe:census:${admitted.reason}`);
-	}
-
-	if (
-		control.active !== null ||
-		control.nominee ||
-		control.binding ||
-		control.completed?.generationDrain?.phase === "pending" ||
-		(control.completed !== null && control.kind !== "ahe-retirement-control-3")
-	) {
-		retentionStale("ahe:fenced");
-	}
-	if (control.revision >= Number.MAX_SAFE_INTEGER - 1 || control.sequence === Number.MAX_SAFE_INTEGER) {
-		retentionStale("ahe:revision");
-	}
-	if (!aheRetirementGenerationBindingMatches(control, admitted.value.generations)) {
-		retentionStale("ahe:binding");
-	}
-
-	const state = loadOpfsAheRetentionState(db, objectId, book);
-	if (retentionImageDigest(state, objectId) !== admitted.value.imageDigest) {
-		throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:image-census");
-	}
-	if (retentionImageDigest(state, objectId) !== selection.survivors.aheImage) {
-		retentionStale("ahe:survivors");
-	}
-
-	const deletes: RoomRetentionDraftDelete[] = [];
-	const rewritten = new Map<string, RoomRetentionDraftRewrite>();
-	const original = new Map(state.generations);
-	const originalPromotions = new Map(state.promotions);
-	const originalBlobs = new Map(state.blobs);
-	const generationDeletes: string[] = [];
-	const promotionDeletes: string[] = [];
-	const blobDeletes: string[] = [];
-	const headBytes = encodeCanonical(state.head, RETENTION_SMALL_LIMITS);
-
-	for (const value of selection.ahe.units) {
-		let unit: ReturnType<typeof captureAheRetirementGenerationSource>;
+		let control: AheRetirementControl;
+		let admitted: StoreResult<RetirementAdmission>;
 		try {
-			unit = captureAheRetirementGenerationSource(value);
-		} catch {
-			throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:unit");
-		}
-		const census = retentionCensus(state, objectId);
-		if (
-			unit.reclamation.objectId !== objectId ||
-			unit.reclamation.closedEpoch !== through ||
-			!equalBytes(encodeCanonical(unit.reclamation.expectedHead, RETENTION_SMALL_LIMITS), headBytes) ||
-			JSON.stringify(unit.generations.recordDigests) !== JSON.stringify(census.recordDigests) ||
-			JSON.stringify(unit.generations.identities) !== JSON.stringify(census.identities) ||
-			unit.sourceImageDigest !== retentionImageDigest(state, objectId)
-		) {
-			retentionStale("ahe:unit-source");
-		}
-
-		let decision: ReturnType<typeof classifyAheReclamation>;
-		try {
-			decision = classifyAheReclamation(unit.reclamation, retentionSnapshot(state));
-		} catch (cause) {
-			if (cause instanceof RoomRetentionRefusal) throw cause;
-			if (cause instanceof AheReclamationError && cause.code === "AHE_RECLAMATION_CORRUPT") {
-				throw new RoomRetentionRefusal("RETENTION_CORRUPT", `ahe:reclamation:${cause.message}`);
+			if (birth) {
+				control = {
+					kind: "ahe-retirement-control-2",
+					objectId: parsed.value,
+					incarnation: randomHex(32),
+					revision: 0,
+					sequence: 0,
+					active: null,
+					completed: null,
+				};
+			} else {
+				const rec = readOpfsAheRetirementControlRecord(db, parsed.value);
+				if (rec === null) throw retentionStale("ahe:control-absent");
+				control = rec.control;
 			}
-			if (cause instanceof AheReclamationError) retentionStale(`ahe:reclamation:${cause.message}`);
+			admitted = admitOpfsAheRetirementControl(db, parsed.value, encodeAheRetirementControl(control));
+		} catch (cause) {
+			if (cause instanceof BoundedReadBudgetError) throw new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:census");
+			if (cause instanceof PersistedStorageError) throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:control");
 			throw cause;
 		}
-		if (
-			decision.deleteGenerationIds.length > 1 ||
-			decision.deleteGenerationIds.length + decision.deletePromotions.length + decision.deleteBlobDigests.length > 16
-		) {
-			throw new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:unit");
+		if (!admitted.ok) {
+			throw admitted.reason === "READ_BUDGET_EXCEEDED"
+				? new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:census")
+				: new RoomRetentionRefusal("RETENTION_CORRUPT", `ahe:census:${admitted.reason}`);
 		}
 
-		const rewrite = (record: GenerationRecord): void => {
-			const mapKey = `${record.objectId}\0${record.generationId}`;
-			const prior = original.get(mapKey);
-			if (prior === undefined || !state.generations.has(mapKey)) {
-				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:rewrite");
+		if (
+			control.active !== null ||
+			control.nominee ||
+			control.binding ||
+			control.completed?.generationDrain?.phase === "pending" ||
+			(control.completed !== null && control.kind !== "ahe-retirement-control-3")
+		) {
+			retentionStale("ahe:fenced");
+		}
+		if (control.revision >= Number.MAX_SAFE_INTEGER - 1 || control.sequence === Number.MAX_SAFE_INTEGER) {
+			retentionStale("ahe:revision");
+		}
+		if (!aheRetirementGenerationBindingMatches(control, admitted.value.generations)) {
+			retentionStale("ahe:binding");
+		}
+
+		const state = loadOpfsAheRetentionState(db, objectId, book);
+		if (retentionImageDigest(state, objectId) !== admitted.value.imageDigest) {
+			throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:image-census");
+		}
+		if (retentionImageDigest(state, objectId) !== selection.survivors.aheImage) {
+			retentionStale("ahe:survivors");
+		}
+
+		const deletes: RoomRetentionDraftDelete[] = [];
+		const rewritten = new Map<string, RoomRetentionDraftRewrite>();
+		const original = new Map(state.generations);
+		const originalPromotions = new Map(state.promotions);
+		const originalBlobs = new Map(state.blobs);
+		const generationDeletes: string[] = [];
+		const promotionDeletes: string[] = [];
+		const blobDeletes: string[] = [];
+		const headBytes = encodeCanonical(state.head, RETENTION_SMALL_LIMITS);
+
+		for (const value of selection.ahe.units) {
+			let unit: ReturnType<typeof captureAheRetirementGenerationSource>;
+			try {
+				unit = captureAheRetirementGenerationSource(value);
+			} catch {
+				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:unit");
 			}
-			const nextValue = {
-				generationId: record.generationId,
-				objectId: record.objectId,
-				record: aheRecordBytes(record),
+			const census = retentionCensus(state, objectId);
+			if (
+				unit.reclamation.objectId !== objectId ||
+				unit.reclamation.closedEpoch !== through ||
+				!equalBytes(encodeCanonical(unit.reclamation.expectedHead, RETENTION_SMALL_LIMITS), headBytes) ||
+				JSON.stringify(unit.generations.recordDigests) !== JSON.stringify(census.recordDigests) ||
+				JSON.stringify(unit.generations.identities) !== JSON.stringify(census.identities) ||
+				unit.sourceImageDigest !== retentionImageDigest(state, objectId)
+			) {
+				retentionStale("ahe:unit-source");
+			}
+
+			let decision: ReturnType<typeof classifyAheReclamation>;
+			try {
+				decision = classifyAheReclamation(unit.reclamation, retentionSnapshot(state));
+			} catch (cause) {
+				if (cause instanceof RoomRetentionRefusal) throw cause;
+				if (cause instanceof AheReclamationError && cause.code === "AHE_RECLAMATION_CORRUPT") {
+					throw new RoomRetentionRefusal("RETENTION_CORRUPT", `ahe:reclamation:${cause.message}`);
+				}
+				if (cause instanceof AheReclamationError) retentionStale(`ahe:reclamation:${cause.message}`);
+				throw cause;
+			}
+			if (
+				decision.deleteGenerationIds.length > 1 ||
+				decision.deleteGenerationIds.length + decision.deletePromotions.length + decision.deleteBlobDigests.length > 16
+			) {
+				throw new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:unit");
+			}
+
+			const rewrite = (record: GenerationRecord): void => {
+				const mapKey = `${record.objectId}\0${record.generationId}`;
+				const prior = original.get(mapKey);
+				if (prior === undefined || !state.generations.has(mapKey)) {
+					throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:rewrite");
+				}
+				const nextValue = {
+					generationId: record.generationId,
+					objectId: record.objectId,
+					record: aheRecordBytes(record),
+				};
+				rewritten.set(
+					mapKey,
+					Object.freeze({
+						store: "generations",
+						key: prior.key,
+						before: chargeRetentionRow(book, "ahe", "generations", prior.key, prior.raw, false),
+						after: retentionValueDigest("generations", prior.key, nextValue),
+						value: nextValue,
+					})
+				);
+				state.generations.set(mapKey, Object.freeze({ record, raw: nextValue, key: prior.key }));
 			};
-			rewritten.set(
-				mapKey,
+			for (const source of decision.independentSourceFloors ?? []) {
+				if (source.normalizedThisCall) rewrite(source.rewrittenGeneration);
+			}
+			if (decision.floor.normalizedThisCall) rewrite(decision.floor.rewrittenGeneration);
+			for (const promotion of decision.deletePromotions) {
+				const id = JSON.stringify([promotion.objectId, promotion.generationId, promotion.digest]);
+				if (!state.promotions.has(id) || !originalPromotions.has(id)) {
+					throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:promotion");
+				}
+				state.promotions.delete(id);
+				promotionDeletes.push(id);
+			}
+			for (const generationId of decision.deleteGenerationIds) {
+				const mapKey = `${objectId}\0${generationId}`;
+				if (!state.generations.has(mapKey) || !original.has(mapKey)) {
+					throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:generation");
+				}
+				state.generations.delete(mapKey);
+				rewritten.delete(mapKey);
+				generationDeletes.push(mapKey);
+			}
+			for (const digest of decision.deleteBlobDigests) {
+				if (!state.blobs.has(digest) || !originalBlobs.has(digest)) {
+					throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:blob");
+				}
+				state.blobs.delete(digest);
+				blobDeletes.push(digest);
+			}
+
+			const after = retentionCensus(state, objectId);
+			if (
+				JSON.stringify(unit.postGenerations.recordDigests) !== JSON.stringify(after.recordDigests) ||
+				JSON.stringify(unit.postGenerations.identities) !== JSON.stringify(after.identities) ||
+				unit.postImageDigest !== retentionImageDigest(state, objectId)
+			) {
+				retentionStale("ahe:unit-post");
+			}
+		}
+
+		for (const id of promotionDeletes) {
+			const row = originalPromotions.get(id);
+			if (row === undefined) throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:promotion");
+			deletes.push(
 				Object.freeze({
-					store: "generations",
-					key: prior.key,
-					before: chargeRetentionRow(book, "ahe", "generations", prior.key, prior.raw, false),
-					after: retentionValueDigest("generations", prior.key, nextValue),
-					value: nextValue,
+					store: "promotions",
+					key: row.key,
+					digest: chargeRetentionRow(book, "ahe", "promotions", row.key, row.raw, false),
 				})
 			);
-			state.generations.set(mapKey, Object.freeze({ record, raw: nextValue, key: prior.key }));
-		};
-		for (const source of decision.independentSourceFloors ?? []) {
-			if (source.normalizedThisCall) rewrite(source.rewrittenGeneration);
 		}
-		if (decision.floor.normalizedThisCall) rewrite(decision.floor.rewrittenGeneration);
-		for (const promotion of decision.deletePromotions) {
-			const id = JSON.stringify([promotion.objectId, promotion.generationId, promotion.digest]);
-			if (!state.promotions.has(id) || !originalPromotions.has(id)) {
-				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:promotion");
-			}
-			state.promotions.delete(id);
-			promotionDeletes.push(id);
-		}
-		for (const generationId of decision.deleteGenerationIds) {
-			const mapKey = `${objectId}\0${generationId}`;
-			if (!state.generations.has(mapKey) || !original.has(mapKey)) {
-				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:generation");
-			}
-			state.generations.delete(mapKey);
-			rewritten.delete(mapKey);
-			generationDeletes.push(mapKey);
-		}
-		for (const digest of decision.deleteBlobDigests) {
-			if (!state.blobs.has(digest) || !originalBlobs.has(digest)) {
-				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:blob");
-			}
-			state.blobs.delete(digest);
-			blobDeletes.push(digest);
-		}
-
-		const after = retentionCensus(state, objectId);
-		if (
-			JSON.stringify(unit.postGenerations.recordDigests) !== JSON.stringify(after.recordDigests) ||
-			JSON.stringify(unit.postGenerations.identities) !== JSON.stringify(after.identities) ||
-			unit.postImageDigest !== retentionImageDigest(state, objectId)
-		) {
-			retentionStale("ahe:unit-post");
-		}
-	}
-
-	for (const id of promotionDeletes) {
-		const row = originalPromotions.get(id)!;
-		deletes.push(
-			Object.freeze({
-				store: "promotions",
-				key: row.key,
-				digest: chargeRetentionRow(book, "ahe", "promotions", row.key, row.raw, false),
-			})
-		);
-	}
-	for (const mapKey of generationDeletes) {
-		const row = original.get(mapKey)!;
-		deletes.push(
-			Object.freeze({
-				store: "generations",
-				key: row.key,
-				digest: chargeRetentionRow(book, "ahe", "generations", row.key, row.raw, false),
-			})
-		);
-	}
-	for (const digest of blobDeletes) {
-		const row = originalBlobs.get(digest)!;
-		deletes.push(
-			Object.freeze({
-				store: "blobs",
-				key: digest,
-				digest: chargeRetentionRow(book, "ahe", "blobs", digest, row.raw, false),
-			})
-		);
-	}
-
-	const rewrites = [...rewritten.values()];
-	if (snapshotSurvivors === undefined) retentionStale("ahe:snapshot-order");
-	const snapshotHoles = snapshotSurvivors!
-		.filter((row) => row.scope.epoch <= through)
-		.map((row) =>
-			Object.freeze({
-				epoch: row.scope.epoch,
-				anchor: row.scope.anchor,
-				manifestDigest: row.scope.manifestDigest,
-				incarnationDigest: bytesToHex(
-					hashDomain(
-						RETENTION_INCARNATION_DOMAIN,
-						encodeCanonical({ scope: row.scope, incarnation: row.incarnation }, RETENTION_SMALL_LIMITS)
-					)
-				),
-			})
-		);
-	if (snapshotHoles.length > 4) throw new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:snapshot-holes");
-	const completed = control.completed;
-	if (
-		completed !== null &&
-		(through < completed.throughEpoch ||
-			snapshotHoles
-				.filter((hole) => hole.epoch <= completed.throughEpoch)
-				.some(
-					(hole) => !completed.snapshotHoles.some((prior) => canonicalValuesEqual(prior, hole, RETENTION_SMALL_LIMITS))
-				))
-	) {
-		retentionStale("ahe:monotone");
-	}
-
-	const post = retentionCensus(state, objectId);
-	const current = control;
-	let composed:
-		| Readonly<{ value: { objectId: string; record: Uint8Array }; control: AheRetirementControl }>
-		| undefined;
-
-	return Object.freeze({
-		owner: "ahe" as const,
-		base,
-		control: roomRetentionControlDigest(birth ? null : encodeAheRetirementControl(current)),
-		through,
-		census: admitted.value.imageDigest,
-		deletes: Object.freeze(deletes),
-		rewrites: Object.freeze(rewrites),
-		compose: async (labels: RoomRetentionLabels): Promise<RoomRetentionTarget> => {
-			let next: AheRetirementControl;
-			try {
-				next = captureAheRetirementControl({
-					kind: "ahe-retirement-control-3",
-					objectId,
-					incarnation: current.incarnation,
-					revision: current.revision + 2,
-					sequence: current.sequence + 1,
-					completed: {
-						throughEpoch: through,
-						decisionDigest: labels.decisionDigest,
-						sourceProofDigest: labels.sourceProofDigest,
-						snapshotHoles,
-						generationHoles: post.recordDigests,
-						generationIdentities: post.identities,
-					},
-					active: null,
-					binding: null,
-					nominee: null,
-				});
-			} catch {
-				retentionStale("ahe:transition");
-			}
-			const encoded = encodeAheRetirementControl(next!);
-			const value = { objectId, record: encoded };
-			composed = Object.freeze({ value, control: next! });
-			return Object.freeze({
-				value,
-				digest: retentionValueDigest("retirement_controls", objectId, value),
-				control: roomRetentionControlDigest(encoded),
-			});
-		},
-		write: async (target: RoomRetentionTarget, writeBook: RoomRetentionProofBook): Promise<void> => {
-			if (composed === undefined || composed.value !== target.value) {
-				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:target");
-			}
-			const updateGen = db.prepare(`UPDATE ${t.generations} SET record = ? WHERE object_id = ? AND generation_id = ?`);
-			for (const row of rewrites) {
-				writeBook.write({ kind: "rewrite", owner: "ahe", store: row.store });
-				const v = row.value as { objectId: string; generationId: string; record: Uint8Array };
-				if (updateGen.run(v.record, v.objectId, v.generationId).changes !== 1) {
-					throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:rewrite-count");
-				}
-			}
-			const delPromo = db.prepare(
-				`DELETE FROM ${t.promotions} WHERE object_id = ? AND generation_id = ? AND digest = ?`
+		for (const mapKey of generationDeletes) {
+			const row = original.get(mapKey);
+			if (row === undefined) throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:generation");
+			deletes.push(
+				Object.freeze({
+					store: "generations",
+					key: row.key,
+					digest: chargeRetentionRow(book, "ahe", "generations", row.key, row.raw, false),
+				})
 			);
-			const delGen = db.prepare(`DELETE FROM ${t.generations} WHERE object_id = ? AND generation_id = ?`);
-			const delBlob = db.prepare(`DELETE FROM ${t.blobs} WHERE digest = ?`);
-			for (const row of deletes) {
-				writeBook.write({ kind: "delete", owner: "ahe", store: row.store });
-				if (row.store === "promotions") {
-					const k = row.key as readonly [string, string, string];
-					if (delPromo.run(k[0], k[1], k[2]).changes !== 1) {
-						throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:promotion-count");
+		}
+		for (const digest of blobDeletes) {
+			const row = originalBlobs.get(digest);
+			if (row === undefined) throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:blob");
+			deletes.push(
+				Object.freeze({
+					store: "blobs",
+					key: digest,
+					digest: chargeRetentionRow(book, "ahe", "blobs", digest, row.raw, false),
+				})
+			);
+		}
+
+		const rewrites = [...rewritten.values()];
+		if (snapshotSurvivors === undefined) throw retentionStale("ahe:snapshot-order");
+		const snapshotHoles = snapshotSurvivors
+			.filter((row) => row.scope.epoch <= through)
+			.map((row) =>
+				Object.freeze({
+					epoch: row.scope.epoch,
+					anchor: row.scope.anchor,
+					manifestDigest: row.scope.manifestDigest,
+					incarnationDigest: bytesToHex(
+						hashDomain(
+							RETENTION_INCARNATION_DOMAIN,
+							encodeCanonical({ scope: row.scope, incarnation: row.incarnation }, RETENTION_SMALL_LIMITS)
+						)
+					),
+				})
+			);
+		if (snapshotHoles.length > 4) throw new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:snapshot-holes");
+		const completed = control.completed;
+		if (
+			completed !== null &&
+			(through < completed.throughEpoch ||
+				snapshotHoles
+					.filter((hole) => hole.epoch <= completed.throughEpoch)
+					.some(
+						(hole) =>
+							!completed.snapshotHoles.some((prior) => canonicalValuesEqual(prior, hole, RETENTION_SMALL_LIMITS))
+					))
+		) {
+			retentionStale("ahe:monotone");
+		}
+
+		const post = retentionCensus(state, objectId);
+		const current = control;
+		let composed:
+			| Readonly<{ value: { objectId: string; record: Uint8Array }; control: AheRetirementControl }>
+			| undefined;
+
+		return Object.freeze({
+			owner: "ahe" as const,
+			base,
+			control: roomRetentionControlDigest(birth ? null : encodeAheRetirementControl(current)),
+			through,
+			census: admitted.value.imageDigest,
+			deletes: Object.freeze(deletes),
+			rewrites: Object.freeze(rewrites),
+			compose: (labels: RoomRetentionLabels): Promise<RoomRetentionTarget> =>
+				syncPromise(() => {
+					let next: AheRetirementControl;
+					try {
+						next = captureAheRetirementControl({
+							kind: "ahe-retirement-control-3",
+							objectId,
+							incarnation: current.incarnation,
+							revision: current.revision + 2,
+							sequence: current.sequence + 1,
+							completed: {
+								throughEpoch: through,
+								decisionDigest: labels.decisionDigest,
+								sourceProofDigest: labels.sourceProofDigest,
+								snapshotHoles,
+								generationHoles: post.recordDigests,
+								generationIdentities: post.identities,
+							},
+							active: null,
+							binding: null,
+							nominee: null,
+						});
+					} catch {
+						throw retentionStale("ahe:transition");
 					}
-				} else if (row.store === "generations") {
-					const k = row.key as readonly [string, string];
-					if (delGen.run(k[0], k[1]).changes !== 1) {
-						throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:generation-count");
+					const encoded = encodeAheRetirementControl(next);
+					const value = { objectId, record: encoded };
+					composed = Object.freeze({ value, control: next });
+					return Object.freeze({
+						value,
+						digest: retentionValueDigest("retirement_controls", objectId, value),
+						control: roomRetentionControlDigest(encoded),
+					});
+				}),
+			write: (target: RoomRetentionTarget, writeBook: RoomRetentionProofBook): Promise<void> =>
+				syncPromise(() => {
+					if (composed === undefined || composed.value !== target.value) {
+						throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:target");
 					}
-				} else if (row.store === "blobs") {
-					if (delBlob.run(row.key as string).changes !== 1) {
-						throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:blob-count");
+					const updateGen = db.prepare(
+						`UPDATE ${t.generations} SET record = ? WHERE object_id = ? AND generation_id = ?`
+					);
+					for (const row of rewrites) {
+						writeBook.write({ kind: "rewrite", owner: "ahe", store: row.store });
+						const v = row.value as { objectId: string; generationId: string; record: Uint8Array };
+						if (updateGen.run(v.record, v.objectId, v.generationId).changes !== 1) {
+							throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:rewrite-count");
+						}
 					}
-				}
-			}
-			writeBook.write({ kind: "control", owner: "ahe" });
-			const postAdmit = admitOpfsAheRetirementControl(db, parsed.value, composed.value.record);
-			if (!postAdmit.ok) throw new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:post-admit");
-			if (birth) {
-				if (
-					db
-						.prepare(`INSERT INTO ${t.retirementControls} (object_id, record) VALUES (?, ?)`)
-						.run(objectId, composed.value.record).changes !== 1
-				) {
-					throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:control-insert");
-				}
-			} else {
-				if (
-					db
-						.prepare(`UPDATE ${t.retirementControls} SET record = ? WHERE object_id = ?`)
-						.run(composed.value.record, objectId).changes !== 1
-				) {
-					throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:control-update");
-				}
-			}
-		},
+					const delPromo = db.prepare(
+						`DELETE FROM ${t.promotions} WHERE object_id = ? AND generation_id = ? AND digest = ?`
+					);
+					const delGen = db.prepare(`DELETE FROM ${t.generations} WHERE object_id = ? AND generation_id = ?`);
+					const delBlob = db.prepare(`DELETE FROM ${t.blobs} WHERE digest = ?`);
+					for (const row of deletes) {
+						writeBook.write({ kind: "delete", owner: "ahe", store: row.store });
+						if (row.store === "promotions") {
+							const k = row.key as readonly [string, string, string];
+							if (delPromo.run(k[0], k[1], k[2]).changes !== 1) {
+								throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:promotion-count");
+							}
+						} else if (row.store === "generations") {
+							const k = row.key as readonly [string, string];
+							if (delGen.run(k[0], k[1]).changes !== 1) {
+								throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:generation-count");
+							}
+						} else if (row.store === "blobs") {
+							if (delBlob.run(row.key as string).changes !== 1) {
+								throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:blob-count");
+							}
+						}
+					}
+					writeBook.write({ kind: "control", owner: "ahe" });
+					const postAdmit = admitOpfsAheRetirementControl(db, parsed.value, composed.value.record);
+					if (!postAdmit.ok) throw new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:post-admit");
+					if (birth) {
+						if (
+							db
+								.prepare(`INSERT INTO ${t.retirementControls} (object_id, record) VALUES (?, ?)`)
+								.run(objectId, composed.value.record).changes !== 1
+						) {
+							throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:control-insert");
+						}
+					} else {
+						if (
+							db
+								.prepare(`UPDATE ${t.retirementControls} SET record = ? WHERE object_id = ?`)
+								.run(composed.value.record, objectId).changes !== 1
+						) {
+							throw new RoomRetentionRefusal("RETENTION_CORRUPT", "ahe:control-update");
+						}
+					}
+				}),
+		});
 	});
 }
 
@@ -1462,8 +1479,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			});
 			if (failed !== undefined) return failed;
 		}
-		for (let i = 0; i < input.blobs.length; i++) {
-			const blob = input.blobs[i]!;
+		for (const [i, blob] of input.blobs.entries()) {
 			const failed = pushStep("putCachedBlob", i, {
 				objectId: input.objectId,
 				generationId: input.generationId,
@@ -1472,11 +1488,11 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			});
 			if (failed !== undefined) return failed;
 		}
-		for (let i = 0; i < input.promotedDigests.length; i++) {
+		for (const [i, digest] of input.promotedDigests.entries()) {
 			const failed = pushStep("promoteReference", i, {
 				objectId: input.objectId,
 				generationId: input.generationId,
-				digest: input.promotedDigests[i]!,
+				digest,
 			});
 			if (failed !== undefined) return failed;
 		}
@@ -1488,11 +1504,11 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			if (failed !== undefined) return failed;
 		}
 		if (closed || session.closed) {
+			const firstStep = steps[0];
 			return {
 				ok: false,
 				reason: "STORE_CLOSED",
-				failedStepKind: steps[0]!.kind,
-				failedStepIndex: steps[0]!.stepIndex,
+				...(firstStep === undefined ? {} : { failedStepKind: firstStep.kind, failedStepIndex: firstStep.stepIndex }),
 			};
 		}
 		if (poisoned) return { ok: false, reason: "STORE_POISONED" };
@@ -1633,7 +1649,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 	): Promise<StoreResult<AheRetirementControl>> => {
 		if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
 		if (poisoned) return { ok: false, reason: "STORE_POISONED" };
-		if (tx !== undefined && !tx.isTxEpochCurrent(pinnedEpoch!)) {
+		if (tx !== undefined && (pinnedEpoch === undefined || !tx.isTxEpochCurrent(pinnedEpoch))) {
 			return { ok: false, reason: "READ_STALE_ROLE_VIEW" };
 		}
 		const refusalSentinel = Symbol("opfs-ahe-retirement-refusal");
@@ -1660,7 +1676,7 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				const currentImageDigest =
 					cachedImage !== undefined && cachedImage.revision === session.ownerRevision("ahe")
 						? cachedImage.imageDigest
-						: (() => {
+						: ((): string => {
 								const admitted = admitOpfsAheRetirementControl(db, objectId, rec.bytes);
 								if (!admitted.ok) throw abortError(admitted);
 								return admitted.value.imageDigest;
@@ -2003,42 +2019,44 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			readonly cursor?: GenerationPageCursor;
 			readonly limit: number;
 		}) => runCommand(commandWithKind("readGenerationPage", input)) as Promise<StoreResult<GenerationPage>>,
-		recoverActiveGeneration: async (objectId: StorageObjectId): Promise<StoreResult<ActiveGenerationSnapshot>> => {
-			const parsed = parseStorageObjectId(objectId);
-			if (!parsed.ok) return { ok: false, reason: "INVALID_ARGUMENT" };
-			if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
-			if (poisoned) return { ok: false, reason: "STORE_POISONED" };
-			try {
-				const res = session.runReadSync((db) => recoverAheInTx(db, parsed.value));
-				if (res.ok) {
-					recoveryCertificates.set(parsed.value, headFingerprint(res.value.head));
-				} else {
-					poisoned = true;
-				}
-				return res;
-			} catch (cause) {
-				return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
-			}
-		},
-		getBlob: (digest: BlobDigest) => runCommand({ kind: "getBlob", digest }) as Promise<StoreResult<Uint8Array | null>>,
-		probeBlobPresence: async (digests: readonly BlobDigest[]): Promise<StoreResult<readonly boolean[]>> => {
-			if (!Array.isArray(digests)) return { ok: false, reason: "INVALID_ARGUMENT" };
-			if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
-			if (poisoned) return { ok: false, reason: "STORE_POISONED" };
-			try {
-				return session.runReadSync((db) => {
-					const stmt = db.prepare(`SELECT 1 FROM ${OPFS_ROOM_TABLES.ahe.blobs} WHERE digest = ?`);
-					const out: boolean[] = [];
-					for (const digest of digests) {
-						if (typeof digest !== "string") return { ok: false as const, reason: "INVALID_ARGUMENT" as const };
-						out.push(stmt.get(digest) !== undefined);
+		recoverActiveGeneration: (objectId: StorageObjectId): Promise<StoreResult<ActiveGenerationSnapshot>> =>
+			syncPromise(() => {
+				const parsed = parseStorageObjectId(objectId);
+				if (!parsed.ok) return { ok: false, reason: "INVALID_ARGUMENT" };
+				if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
+				if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+				try {
+					const res = session.runReadSync((db) => recoverAheInTx(db, parsed.value));
+					if (res.ok) {
+						recoveryCertificates.set(parsed.value, headFingerprint(res.value.head));
+					} else {
+						poisoned = true;
 					}
-					return { ok: true as const, value: Object.freeze(out) };
-				});
-			} catch (cause) {
-				return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
-			}
-		},
+					return res;
+				} catch (cause) {
+					return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
+				}
+			}),
+		getBlob: (digest: BlobDigest) => runCommand({ kind: "getBlob", digest }) as Promise<StoreResult<Uint8Array | null>>,
+		probeBlobPresence: (digests: readonly BlobDigest[]): Promise<StoreResult<readonly boolean[]>> =>
+			syncPromise(() => {
+				if (!Array.isArray(digests)) return { ok: false, reason: "INVALID_ARGUMENT" };
+				if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
+				if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+				try {
+					return session.runReadSync((db) => {
+						const stmt = db.prepare(`SELECT 1 FROM ${OPFS_ROOM_TABLES.ahe.blobs} WHERE digest = ?`);
+						const out: boolean[] = [];
+						for (const digest of digests) {
+							if (typeof digest !== "string") return { ok: false as const, reason: "INVALID_ARGUMENT" as const };
+							out.push(stmt.get(digest) !== undefined);
+						}
+						return { ok: true as const, value: Object.freeze(out) };
+					});
+				} catch (cause) {
+					return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
+				}
+			}),
 		beginGeneration: (input) =>
 			runCommand(commandWithKind("beginGeneration", input)) as Promise<StoreResult<GenerationRecord>>,
 		putCachedBlob: (input) =>
@@ -2053,165 +2071,174 @@ export async function createOpfsBrowserRoomAheDurableStore(
 			>,
 		discardGeneration: (input) =>
 			runCommand(commandWithKind("discardGeneration", input)) as Promise<StoreResult<GenerationRecord>>,
-		acquireBoundedActiveRead: async (input: AheBoundedReadInput): Promise<StoreResult<AheBoundedReadAcquisition>> => {
-			const prepared = prepareBoundedRead(input);
-			if (!prepared.ok) return prepared;
-			if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
-			if (poisoned) return { ok: false, reason: "STORE_POISONED" };
-			try {
-				const res = session.runReadSync((db) => {
-					const steps = boundedActiveReadSteps(prepared.value);
-					let step = steps.next();
-					while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
-					return step.value;
-				});
-				if (!res.ok) {
-					if (isBoundedReadCorruption(res)) poisoned = true;
-					return res;
+		acquireBoundedActiveRead: (input: AheBoundedReadInput): Promise<StoreResult<AheBoundedReadAcquisition>> =>
+			syncPromise(() => {
+				const prepared = prepareBoundedRead(input);
+				if (!prepared.ok) return prepared;
+				if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
+				if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+				try {
+					const res = session.runReadSync((db) => {
+						const steps = boundedActiveReadSteps(prepared.value);
+						let step = steps.next();
+						while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
+						return step.value;
+					});
+					if (!res.ok) {
+						if (isBoundedReadCorruption(res)) poisoned = true;
+						return res;
+					}
+					return {
+						ok: true,
+						value: createBoundedReadAcquisition(
+							res.value,
+							(head, released): Promise<StoreResult<ExpectedHead>> =>
+								syncPromise(() => {
+									if (released()) return { ok: false, reason: "READ_RELEASED" };
+									if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
+									if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+									try {
+										return session.runReadSync((db) => {
+											const steps = boundedHeadSteps(head.objectId);
+											let step = steps.next();
+											while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
+											return step.value;
+										});
+									} catch (cause) {
+										if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
+										if (cause instanceof PersistedStorageError) {
+											poisoned = true;
+											return { ok: false, reason: cause.reason };
+										}
+										return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
+									}
+								})
+						),
+					};
+				} catch (cause) {
+					if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
+					if (cause instanceof PersistedStorageError) {
+						poisoned = true;
+						return { ok: false, reason: cause.reason };
+					}
+					return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
 				}
-				return {
-					ok: true,
-					value: createBoundedReadAcquisition(res.value, async (head, released): Promise<StoreResult<ExpectedHead>> => {
-						if (released()) return { ok: false, reason: "READ_RELEASED" };
-						if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
-						if (poisoned) return { ok: false, reason: "STORE_POISONED" };
-						try {
-							return session.runReadSync((db) => {
-								const steps = boundedHeadSteps(head.objectId);
-								let step = steps.next();
-								while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
-								return step.value;
-							});
-						} catch (cause) {
-							if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
-							if (cause instanceof PersistedStorageError) {
-								poisoned = true;
-								return { ok: false, reason: cause.reason };
-							}
-							return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
-						}
-					}),
-				};
-			} catch (cause) {
-				if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
-				if (cause instanceof PersistedStorageError) {
-					poisoned = true;
-					return { ok: false, reason: cause.reason };
-				}
-				return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
-			}
-		},
-		acquireBoundedRecoveryRoleRead: async (
+			}),
+		acquireBoundedRecoveryRoleRead: (
 			input: AheBoundedRecoveryRoleReadInput
-		): Promise<StoreResult<AheBoundedRecoveryRoleRead>> => {
-			const prepared = prepareBoundedRecoveryRoleRead(input);
-			if (!prepared.ok) return prepared;
-			if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
-			if (poisoned) return { ok: false, reason: "STORE_POISONED" };
-			try {
-				const res = session.runReadSync((db) => {
-					const steps = boundedRecoveryRoleReadSteps(prepared.value);
-					let step = steps.next();
-					while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
-					return step.value;
-				});
-				if (!res.ok) {
-					if (isBoundedReadCorruption(res)) poisoned = true;
-					return res;
+		): Promise<StoreResult<AheBoundedRecoveryRoleRead>> =>
+			syncPromise(() => {
+				const prepared = prepareBoundedRecoveryRoleRead(input);
+				if (!prepared.ok) return prepared;
+				if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
+				if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+				try {
+					const res = session.runReadSync((db) => {
+						const steps = boundedRecoveryRoleReadSteps(prepared.value);
+						let step = steps.next();
+						while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
+						return step.value;
+					});
+					if (!res.ok) {
+						if (isBoundedReadCorruption(res)) poisoned = true;
+						return res;
+					}
+					return {
+						ok: true,
+						value: createBoundedRecoveryRoleRead(res.value, (steps, released) =>
+							syncPromise(() => {
+								if (released()) return { ok: false, reason: "READ_RELEASED" };
+								if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
+								if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+								try {
+									return session.runReadSync((db) => {
+										let step = steps.next();
+										while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
+										return step.value;
+									});
+								} catch (cause) {
+									if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
+									if (cause instanceof PersistedStorageError) {
+										poisoned = true;
+										return { ok: false, reason: cause.reason };
+									}
+									return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
+								}
+							})
+						),
+					};
+				} catch (cause) {
+					if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
+					if (cause instanceof PersistedStorageError) {
+						poisoned = true;
+						return { ok: false, reason: cause.reason };
+					}
+					return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
 				}
-				return {
-					ok: true,
-					value: createBoundedRecoveryRoleRead(res.value, async (steps, released) => {
-						if (released()) return { ok: false, reason: "READ_RELEASED" };
-						if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
-						if (poisoned) return { ok: false, reason: "STORE_POISONED" };
-						try {
-							return session.runReadSync((db) => {
-								let step = steps.next();
-								while (!step.done) step = steps.next(loadBoundedReadCached(db, step.value as BoundedReadRequest));
-								return step.value;
-							});
-						} catch (cause) {
-							if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
-							if (cause instanceof PersistedStorageError) {
-								poisoned = true;
-								return { ok: false, reason: cause.reason };
-							}
-							return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
-						}
-					}),
-				};
-			} catch (cause) {
-				if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
-				if (cause instanceof PersistedStorageError) {
-					poisoned = true;
-					return { ok: false, reason: cause.reason };
-				}
-				return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
-			}
-		},
+			}),
 		acquireRetirementControl,
-		readRetirementControl: async (objectId: StorageObjectId): Promise<StoreResult<AheRetirementControl | null>> => {
-			const parsed = parseStorageObjectId(objectId);
-			if (!parsed.ok) return { ok: false, reason: "INVALID_ARGUMENT" };
-			if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
-			if (poisoned) return { ok: false, reason: "STORE_POISONED" };
-			try {
-				const rec = session.runReadSync((db) => readOpfsAheRetirementControlRecord(db, parsed.value));
-				return { ok: true, value: rec?.control ?? null };
-			} catch (cause) {
-				if (cause instanceof PersistedStorageError) {
-					poisoned = true;
-					return { ok: false, reason: cause.reason };
+		readRetirementControl: (objectId: StorageObjectId): Promise<StoreResult<AheRetirementControl | null>> =>
+			syncPromise(() => {
+				const parsed = parseStorageObjectId(objectId);
+				if (!parsed.ok) return { ok: false, reason: "INVALID_ARGUMENT" };
+				if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
+				if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+				try {
+					const rec = session.runReadSync((db) => readOpfsAheRetirementControlRecord(db, parsed.value));
+					return { ok: true, value: rec?.control ?? null };
+				} catch (cause) {
+					if (cause instanceof PersistedStorageError) {
+						poisoned = true;
+						return { ok: false, reason: cause.reason };
+					}
+					return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
 				}
-				return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
-			}
-		},
-		readRetirementImage: async (objectId: StorageObjectId) => {
-			const parsed = parseStorageObjectId(objectId);
-			if (!parsed.ok) return { ok: false, reason: "INVALID_ARGUMENT" };
-			if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
-			if (poisoned) return { ok: false, reason: "STORE_POISONED" };
-			try {
-				const res = readCachedAheRetirementImage(parsed.value);
-				if (!res.ok) return res;
-				if (res.value.control === null) return { ok: false as const, reason: "INVALID_ARGUMENT" as const };
-				return {
-					ok: true as const,
-					value: Object.freeze({
-						control: res.value.control,
-						head: res.value.head,
-						imageDigest: res.value.imageDigest,
-						metadataBytes: res.value.metadataBytes,
-					}),
-				};
-			} catch (cause) {
-				if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
-				if (cause instanceof PersistedStorageError) {
-					poisoned = true;
-					return { ok: false, reason: cause.reason };
+			}),
+		readRetirementImage: (objectId: StorageObjectId) =>
+			syncPromise(() => {
+				const parsed = parseStorageObjectId(objectId);
+				if (!parsed.ok) return { ok: false, reason: "INVALID_ARGUMENT" };
+				if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
+				if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+				try {
+					const res = readCachedAheRetirementImage(parsed.value);
+					if (!res.ok) return res;
+					if (res.value.control === null) return { ok: false as const, reason: "INVALID_ARGUMENT" as const };
+					return {
+						ok: true as const,
+						value: Object.freeze({
+							control: res.value.control,
+							head: res.value.head,
+							imageDigest: res.value.imageDigest,
+							metadataBytes: res.value.metadataBytes,
+						}),
+					};
+				} catch (cause) {
+					if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
+					if (cause instanceof PersistedStorageError) {
+						poisoned = true;
+						return { ok: false, reason: cause.reason };
+					}
+					return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
 				}
-				return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
-			}
-		},
-		readRetirementAdmissionImage: async (
-			objectId: StorageObjectId
-		): Promise<StoreResult<AheRetirementAdmissionImage>> => {
-			const parsed = parseStorageObjectId(objectId);
-			if (!parsed.ok) return { ok: false, reason: "INVALID_ARGUMENT" };
-			if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
-			if (poisoned) return { ok: false, reason: "STORE_POISONED" };
-			try {
-				return readCachedAheRetirementImage(parsed.value);
-			} catch (cause) {
-				if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
-				if (cause instanceof PersistedStorageError) {
-					poisoned = true;
-					return { ok: false, reason: cause.reason };
+			}),
+		readRetirementAdmissionImage: (objectId: StorageObjectId): Promise<StoreResult<AheRetirementAdmissionImage>> =>
+			syncPromise(() => {
+				const parsed = parseStorageObjectId(objectId);
+				if (!parsed.ok) return { ok: false, reason: "INVALID_ARGUMENT" };
+				if (closed || session.closed) return { ok: false, reason: "STORE_CLOSED" };
+				if (poisoned) return { ok: false, reason: "STORE_POISONED" };
+				try {
+					return readCachedAheRetirementImage(parsed.value);
+				} catch (cause) {
+					if (cause instanceof BoundedReadBudgetError) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
+					if (cause instanceof PersistedStorageError) {
+						poisoned = true;
+						return { ok: false, reason: cause.reason };
+					}
+					return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
 				}
-				return { ok: false, reason: "SUBSTRATE_FAILURE", cause };
-			}
-		},
+			}),
 		acquireNativeReadReservation: (input) => readReservations.acquire(input),
 		close: async (): Promise<void> => {
 			if (closed) return;

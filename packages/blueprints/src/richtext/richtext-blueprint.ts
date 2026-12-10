@@ -1,6 +1,18 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 
 import {
+	buildCompactAddMarkOp,
+	buildCompactDeleteOp,
+	buildCompactInsertOp,
+	buildCompactRemoveMarkOp,
+	buildCompactReplaceRangeOp,
+	decodeCompactRichTextOp,
+	encodeCompactRichTextActionOp,
+	encodeCompactRichTextOp,
+	isCompactRichTextOperation,
+} from "./compact-ops.js";
+import { markProvedRichTextOp } from "./internal-proved-ops.js";
+import {
 	type CompactedBoundaryMark,
 	type CompactedMarkSpan,
 	type PeritextAnchor,
@@ -15,7 +27,6 @@ import {
 	type RichTextAddMarkOperation,
 	type RichTextBaseRemapSpan,
 	type RichTextBaseSnapshot,
-	type RichTextPrevRemap,
 	type RichTextCompactActionOperation,
 	type RichTextCompactAddMarkTuple,
 	type RichTextCompactDeleteTuple,
@@ -30,26 +41,15 @@ import {
 	type RichTextItemId,
 	type RichTextMarkAttrs,
 	type RichTextMarkType,
-	type RichTextOpId,
 	type RichTextOperation,
+	type RichTextOpId,
+	type RichTextPrevRemap,
 	type RichTextRemoveMarkOperation,
 	type RichTextReplaceRangeOperation,
 	type RichTextState,
 	type RichTextWireOperation,
 	type YataRun,
 } from "./types.js";
-import {
-	buildCompactAddMarkOp,
-	buildCompactDeleteOp,
-	buildCompactInsertOp,
-	buildCompactRemoveMarkOp,
-	buildCompactReplaceRangeOp,
-	decodeCompactRichTextOp,
-	encodeCompactRichTextActionOp,
-	encodeCompactRichTextOp,
-	isCompactRichTextOperation,
-} from "./compact-ops.js";
-import { markProvedRichTextOp } from "./internal-proved-ops.js";
 import {
 	applyRichTextOperation,
 	assertValidAuthor,
@@ -383,7 +383,7 @@ export function captureRichTextState(value: unknown): RichTextState {
 			totalMarkAttrChars += (attrs.href?.length ?? 0) + (attrs.commentId?.length ?? 0);
 		}
 		const opId = captureOpId(moRec.opId);
-		if (i > 0 && compareOpId(markOps[i - 1]!.opId, opId) >= 0) {
+		if (i > 0 && compareOpId(markOps[i - 1].opId, opId) >= 0) {
 			throw new TypeError("rich-text markOps must be in strictly ascending unique opId order");
 		}
 		markOps[i] = Object.freeze({
@@ -902,7 +902,7 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 		// Fast single-op streaming path: avoids allocating a `staged` Map on every keystroke while preserving 100% atomicity!
 		const staged = opCount > 1 ? new Map<string, Uint8Array>() : undefined;
 		for (let i = 0; i < opCount; i += 1) {
-			const row = operations[i]!;
+			const row = operations[i];
 			if (
 				typeof row.vertexDigest !== "string" ||
 				!HEX64.test(row.vertexDigest) ||

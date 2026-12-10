@@ -2,9 +2,15 @@ import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import type { NativeReadReservation } from "@ts-drp/storage";
 import { snapshotQuarantineContract } from "@ts-drp/storage/snapshot-transfer";
 
+import {
+	openOpfsSqliteDatabase,
+	OpfsSqliteError,
+	randomHex,
+	sha256Hex,
+	type SqliteSyncDb,
+	syncPromise,
+} from "./engine.js";
 import { captureNativeReadReservationInput } from "../internal/native-read-reservation.js";
-
-import { OpfsSqliteError, openOpfsSqliteDatabase, randomHex, sha256Hex, type SqliteSyncDb } from "./engine.js";
 
 export const OPFS_ROOM_DATABASE_VERSION = 1;
 export const OPFS_ROOM_AHE_SUFFIX = "--ahe";
@@ -283,11 +289,11 @@ export interface OpfsExclusiveWriteTx {
 }
 
 export interface OpfsRetirementTransaction {
-	readonly runRead: <T>(fn: (db: SqliteSyncDb) => T) => Promise<T>;
-	readonly runReadSync: <T>(fn: (db: SqliteSyncDb) => T) => T;
-	readonly runWrite: <T>(owners: readonly OpfsRoomOwner[], fn: (db: SqliteSyncDb) => T) => Promise<T>;
-	readonly captureTxEpoch: () => number;
-	readonly isTxEpochCurrent: (epoch: number) => boolean;
+	runRead<T>(fn: (db: SqliteSyncDb) => T): Promise<T>;
+	runReadSync<T>(fn: (db: SqliteSyncDb) => T): T;
+	runWrite<T>(owners: readonly OpfsRoomOwner[], fn: (db: SqliteSyncDb) => T): Promise<T>;
+	captureTxEpoch(): number;
+	isTxEpochCurrent(epoch: number): boolean;
 }
 
 export class OpfsRoomDatabaseSession {
@@ -463,17 +469,19 @@ export class OpfsRoomDatabaseSession {
 			if (this.#revisions[owner] !== pinnedRevision) throw new Error("NATIVE_READ_RESERVATION_STALE");
 		};
 		return Object.freeze({
-			check: async (): Promise<void> => {
-				assertValid();
-			},
-			release: async (): Promise<void> => {
-				if (released) return;
-				released = true;
-				if (this.#readHolds[owner] > 0) this.#readHolds[owner]--;
-				if (this.#readHolds[owner] === 0) {
-					for (const wake of [...this.#readWaiters[owner]]) wake();
-				}
-			},
+			check: (): Promise<void> =>
+				syncPromise(() => {
+					assertValid();
+				}),
+			release: (): Promise<void> =>
+				syncPromise(() => {
+					if (released) return;
+					released = true;
+					if (this.#readHolds[owner] > 0) this.#readHolds[owner]--;
+					if (this.#readHolds[owner] === 0) {
+						for (const wake of [...this.#readWaiters[owner]]) wake();
+					}
+				}),
 		});
 	}
 
@@ -705,7 +713,7 @@ export async function acquireOpfsRoomSession(rawName: string): Promise<OpfsRoomD
 	}
 	let pending = openingRoomSessions.get(databaseName);
 	if (pending === undefined) {
-		pending = (async () => {
+		pending = (async (): Promise<OpfsRoomDatabaseSession> => {
 			try {
 				const db = await openOpfsSqliteDatabase(databaseName);
 				try {
@@ -1090,10 +1098,8 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 					transactIssueAndJournalAtomic: async (input: {
 						readonly scope: Readonly<{ readonly author: string; readonly objectId: string }>;
 						readonly buildAndSign: unknown;
-						readonly prepareJournal: (
-							commit: unknown
-						) => Parameters<OpfsJournalCoordinatorParticipant["appendInTx"]>[1] | undefined;
-						readonly expectedCreatorRoomCurrencyDigest?: () => string | undefined;
+						prepareJournal(commit: unknown): Parameters<OpfsJournalCoordinatorParticipant["appendInTx"]>[1] | undefined;
+						expectedCreatorRoomCurrencyDigest?(): string | undefined;
 					}) => {
 						if (issuance.isClosed() || journal.isClosed() || session.closed) {
 							throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
@@ -1185,10 +1191,11 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 							});
 						});
 					},
-					captureCreatorRoomCurrencyDigest: async (objectId: string): Promise<string> => {
-						if (session.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
-						return session.runReadSync((db) => getRoomCurrencyDigestInTx(db, objectId));
-					},
+					captureCreatorRoomCurrencyDigest: (objectId: string): Promise<string> =>
+						syncPromise(() => {
+							if (session.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS room session is closed");
+							return session.runReadSync((db) => getRoomCurrencyDigestInTx(db, objectId));
+						}),
 					bufferOutboxPublishedMark: (mark: unknown, quiescentOrDelay?: boolean | number): void =>
 						issuance.bufferOutboxPublishedMark(mark, quiescentOrDelay),
 					flushPendingPublishedMarks: () => issuance.flushPendingPublishedMarks(),

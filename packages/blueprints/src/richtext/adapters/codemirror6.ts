@@ -1,10 +1,13 @@
+import { encodeCompactRichTextOps } from "../compact-ops.js";
 import {
 	type PeritextAnchor,
+	type PeritextExpandPolicy,
 	type RichTextCompactTupleOperation,
 	type RichTextEditOperation,
+	type RichTextMarkAttrs,
+	type RichTextMarkType,
 	type RichTextState,
 } from "../types.js";
-import { encodeCompactRichTextOps } from "../compact-ops.js";
 import {
 	applyRichTextOperation,
 	buildAddMarkOp,
@@ -165,9 +168,9 @@ export function codeMirrorChangeSetToRichTextOps(
 					marks: readonly Readonly<{
 						start: number;
 						end: number;
-						markType: import("../types.js").RichTextMarkType;
-						attrs?: import("../types.js").RichTextMarkAttrs;
-						expand?: import("../types.js").PeritextExpandPolicy;
+						markType: RichTextMarkType;
+						attrs?: RichTextMarkAttrs;
+						expand?: PeritextExpandPolicy;
 					}>[];
 			  }>
 			| undefined;
@@ -217,7 +220,7 @@ export function codeMirrorChangeSetToRichTextOps(
 			const activeNow = resolveRichTextMarks(state);
 			// First remove any inherited marks (e.g. expand="after" from preceding character) not originally on the rewritten `\r` chars.
 			for (let a = 0; a < activeNow.length; a += 1) {
-				const cur = activeNow[a]!;
+				const cur = activeNow[a];
 				const ovStart = Math.max(cur.start, rewrittenCrRange.start);
 				const ovEnd = Math.min(cur.end, rewrittenCrRange.end);
 				if (ovStart >= ovEnd) continue;
@@ -233,7 +236,7 @@ export function codeMirrorChangeSetToRichTextOps(
 					.sort((x, y) => x.start - y.start);
 				let cursor = ovStart;
 				for (let w = 0; w < matchingWanted.length; w += 1) {
-					const want = matchingWanted[w]!;
+					const want = matchingWanted[w];
 					if (want.start > cursor) {
 						const remOp = buildRemoveMarkOp(state, author, seq, cursor, want.start, cur.markType, cur.attrs);
 						seq += 1;
@@ -252,7 +255,7 @@ export function codeMirrorChangeSetToRichTextOps(
 			// Then restore any original `\r` marks missing after replacement.
 			const activeAfterRem = resolveRichTextMarks(state);
 			for (let m = 0; m < rewrittenCrRange.marks.length; m += 1) {
-				const sp = rewrittenCrRange.marks[m]!;
+				const sp = rewrittenCrRange.marks[m];
 				const alreadyActive = activeAfterRem.some(
 					(cur) =>
 						cur.start <= sp.start &&
@@ -281,7 +284,7 @@ function hasCursorAnchorInState(state: RichTextState, anchor: PeritextAnchor): b
 	const [author, seq] = anchor.itemId;
 	if (author === "") return seq >= 0 && seq < state.base.text.length;
 	for (let i = 0; i < state.runs.length; i += 1) {
-		const run = state.runs[i]!;
+		const run = state.runs[i];
 		if (run.id[0] === author && seq >= run.id[1] && seq < run.id[1] + run.len) {
 			return true;
 		}
@@ -409,15 +412,15 @@ export interface CodeMirror6BindingConfig {
 	readonly author: string;
 	readonly initialState: RichTextState;
 	readonly initialSeq?: number;
-	readonly emitOps: (ops: readonly RichTextEditOperation[]) => void;
+	emitOps(ops: readonly RichTextEditOperation[]): void;
 	/** Optional compact wire-format emitter (omits redundant 64-hex author string; 4x-17x smaller per op). */
-	readonly emitCompactOps?: (ops: readonly RichTextCompactTupleOperation[]) => void;
-	readonly dispatchRemote: (
+	emitCompactOps?(ops: readonly RichTextCompactTupleOperation[]): void;
+	dispatchRemote(
 		changes: readonly CodeMirrorChangeSpec[],
 		mappedSelection: CodeMirrorSelectionRange | undefined,
 		annotationKey: typeof CODEMIRROR_REMOTE_ANNOTATION
-	) => void;
-	readonly getSelection?: () => CodeMirrorSelectionRange | undefined;
+	): void;
+	getSelection?(): CodeMirrorSelectionRange | undefined;
 }
 
 export interface CodeMirror6Binding {

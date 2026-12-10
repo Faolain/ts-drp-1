@@ -51,8 +51,8 @@ export interface WanTransmitInput<T> {
 	readonly to: string;
 	readonly byteLength: number;
 	readonly payload: T;
-	readonly clonePayload?: (payload: T) => T;
-	readonly deliver: (payload: T, meta: WanDeliveryMeta) => void;
+	clonePayload?(payload: T): T;
+	deliver(payload: T, meta: WanDeliveryMeta): void;
 	readonly bypassLoss?: boolean;
 	readonly bypassReorder?: boolean;
 }

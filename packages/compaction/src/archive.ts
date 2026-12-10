@@ -1,11 +1,11 @@
 import { sha256 as nobleSha256 } from "@noble/hashes/sha2";
 import { compareBytes, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
+import type { CreatorArchiveAppendBinding } from "@ts-drp/protocol-v3/creator-close";
 import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import type { CreatorArchiveAppendBinding } from "@ts-drp/protocol-v3/creator-close";
 
 import {
 	ARCHIVE_SCHEMA_VERSION_V1,
@@ -18,7 +18,7 @@ import {
 } from "./archive-columnar.js";
 import { CompactMerkleAccumulator, verifyInclusion } from "./ct-merkle.js";
 import { copyExactByteCarrier } from "./exact-byte-carrier.js";
-import { deriveCloseSetHistoryCommitment, type CloseSetHistoryCommitmentInput } from "./history-commitment.js";
+import { type CloseSetHistoryCommitmentInput, deriveCloseSetHistoryCommitment } from "./history-commitment.js";
 import type { AccumulatorSnapshot, InclusionProof } from "./types.js";
 import {
 	type Ed25519BatchVerifyOptions,
@@ -47,22 +47,21 @@ const VERTEX_REQUIRED_KEYS = [
 	"operation",
 ] as const;
 
+function requireIntrinsicGetter(target: object, property: string): () => unknown {
+	const getter = Object.getOwnPropertyDescriptor(target, property)?.get;
+	if (getter === undefined) {
+		throw new TypeError(`missing intrinsic getter ${property}`);
+	}
+	return getter;
+}
+
 const intrinsicUint8ArrayPrototype = Uint8Array.prototype;
 const intrinsicArrayBufferPrototype = ArrayBuffer.prototype;
 const intrinsicTypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const intrinsicTypedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
-	intrinsicTypedArrayPrototype,
-	"byteLength"
-)!.get!;
-const intrinsicTypedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(
-	intrinsicTypedArrayPrototype,
-	"byteOffset"
-)!.get!;
-const intrinsicTypedArrayBufferGetter = Object.getOwnPropertyDescriptor(intrinsicTypedArrayPrototype, "buffer")!.get!;
-const intrinsicArrayBufferByteLengthGetter = Object.getOwnPropertyDescriptor(
-	intrinsicArrayBufferPrototype,
-	"byteLength"
-)!.get!;
+const intrinsicTypedArrayByteLengthGetter = requireIntrinsicGetter(intrinsicTypedArrayPrototype, "byteLength");
+const intrinsicTypedArrayByteOffsetGetter = requireIntrinsicGetter(intrinsicTypedArrayPrototype, "byteOffset");
+const intrinsicTypedArrayBufferGetter = requireIntrinsicGetter(intrinsicTypedArrayPrototype, "buffer");
+const intrinsicArrayBufferByteLengthGetter = requireIntrinsicGetter(intrinsicArrayBufferPrototype, "byteLength");
 const intrinsicArrayBufferResizableGetter = Object.getOwnPropertyDescriptor(
 	intrinsicArrayBufferPrototype,
 	"resizable"
@@ -81,7 +80,7 @@ function isExactByteCarrierFast(value: unknown, maxBytes: number): value is Uint
 		return false;
 	}
 	for (let i = 0; i < VIEW_OVERRIDES.length; i++) {
-		if (Object.hasOwn(value, VIEW_OVERRIDES[i]!)) return false;
+		if (Object.hasOwn(value, VIEW_OVERRIDES[i])) return false;
 	}
 	try {
 		const byteLength = Reflect.apply(intrinsicTypedArrayByteLengthGetter, value, []) as number;
@@ -198,7 +197,7 @@ function resolveNativeSha256(): ResolvedNativeSha256 {
 function hashDomainHex(domain: string, ...parts: readonly Uint8Array[]): string {
 	const { oneshotHex, createHash: createHashFn } = resolveNativeSha256();
 	if (parts.length === 1 && oneshotHex !== null) {
-		const part = parts[0]!;
+		const part = parts[0];
 		const prefix = getDomainPrefix(domain);
 		const totalLen = prefix.byteLength + 8 + part.byteLength;
 		if (totalLen <= SINGLE_PART_SCRATCH_MAX) {
@@ -212,7 +211,7 @@ function hashDomainHex(domain: string, ...parts: readonly Uint8Array[]): string 
 		const h = createHashFn("sha256");
 		h.update(getDomainPrefix(domain));
 		for (let i = 0; i < parts.length; i++) {
-			const part = parts[i]!;
+			const part = parts[i];
 			h.update(u64beScratch(part.byteLength));
 			h.update(part);
 		}
@@ -386,7 +385,7 @@ export function measureArchiveAppendCapacityForSizing(
 		rows.length === 0
 			? 0
 			: add(
-					base(rows[0]!.ordinal),
+					base(rows[0].ordinal),
 					add(
 						rows.reduce((n, row) => add(n, row.width), 0),
 						countWidth(rows.length) - 1
@@ -396,8 +395,8 @@ export function measureArchiveAppendCapacityForSizing(
 		if (pending.length === 0) return;
 		if (++indexEntries > limits.maxSegments) throw new RangeError("archive prospective segment capacity exhausted");
 		const payloadBytes = payloadWidth(pending),
-			startOrdinal = pending[0]!.ordinal,
-			endOrdinal = pending.at(-1)!.ordinal;
+			startOrdinal = pending[0].ordinal,
+			endOrdinal = pending[pending.length - 1].ordinal;
 		const count = Math.ceil(payloadBytes / limits.chunkBytes);
 		if (count > limits.maxChunks || payloadBytes > limits.maxSegmentBytes)
 			throw new RangeError(
@@ -546,7 +545,7 @@ function isExactRegisteredVertexPreimageFast(vertex: Readonly<Record<string, unk
 	const hasSettlementSource = Object.hasOwn(vertex, "settlementSource");
 	if (keys.length !== (hasSettlementSource ? 11 : 10)) return false;
 	for (let i = 0; i < VERTEX_REQUIRED_KEYS.length; i++) {
-		if (!Object.hasOwn(vertex, VERTEX_REQUIRED_KEYS[i]!)) return false;
+		if (!Object.hasOwn(vertex, VERTEX_REQUIRED_KEYS[i])) return false;
 	}
 	if (
 		vertex.kind !== "drp-vertex" ||
@@ -673,7 +672,7 @@ function buildSegmentV1(
 	limits: ArchiveLimits
 ): ArchiveSegment {
 	const payload = payloadBytes(objectId, epoch, records, limits.maxSegmentBytes);
-	const startOrdinal = records[0]!.ordinal;
+	const startOrdinal = records[0].ordinal;
 	const encodedObjectId = encodeCanonical(objectId);
 	const encodedStartOrdinal = encodeCanonical(startOrdinal);
 	const chunks: ArchiveChunk[] = [];
@@ -693,7 +692,7 @@ function buildSegmentV1(
 		objectId,
 		epoch,
 		startOrdinal,
-		endOrdinal: records[records.length - 1]!.ordinal,
+		endOrdinal: records[records.length - 1].ordinal,
 		recordCount: records.length,
 		payloadDigest: hashDomainHex("ts-drp/archive-payload/v3", payload),
 		totalBytes: payload.byteLength,
@@ -734,7 +733,7 @@ export function buildArchiveSegmentV2(
 	if (records.length < 1 || records.length > limits.maxRecordsPerSegment) {
 		throw new RangeError("archive v2 segment record count out of bounds");
 	}
-	const startOrdinal = records[0]!.ordinal;
+	const startOrdinal = records[0].ordinal;
 	const { contentChunk, signatureChunk } = encodeColumnarArchiveSegmentChunks({
 		objectId,
 		epoch,
@@ -785,7 +784,7 @@ export function buildArchiveSegmentV2(
 		objectId,
 		epoch,
 		startOrdinal,
-		endOrdinal: records[records.length - 1]!.ordinal,
+		endOrdinal: records[records.length - 1].ordinal,
 		recordCount: records.length,
 		payloadDigest,
 		totalBytes,
@@ -1008,7 +1007,7 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 			// `limits.maxSegmentBytes`, so this sum can never overestimate.
 			let rawContentLowerBound = 0;
 			for (let k = 0; k < maxCandidate; k++) {
-				const opBytes = operationByteLengths.get(ordered[cursor + k]!.vertexDigest) ?? 0;
+				const opBytes = operationByteLengths.get(ordered[cursor + k].vertexDigest) ?? 0;
 				rawContentLowerBound += opBytes;
 				if (k > 0 && rawContentLowerBound > limits.maxSegmentBytes) {
 					maxCandidate = k;
@@ -1040,9 +1039,10 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 			}
 			if (bestSeg === null) {
 				// Re-throw the exact RangeError from a single-record segment that exceeds configured limits.
-				buildArchiveSegmentV2({ objectId, epoch, records: ordered.slice(cursor, cursor + 1), limits });
+				bestSeg = buildArchiveSegmentV2({ objectId, epoch, records: ordered.slice(cursor, cursor + 1), limits });
+				bestLen = 1;
 			}
-			segments.push(bestSeg!);
+			segments.push(bestSeg);
 			cursor += bestLen;
 		}
 	}
@@ -1145,11 +1145,11 @@ async function appendArchiveIndexInternal(
 	let appendedEntryBytes = 0;
 	const leaves: Uint8Array[] = [];
 	for (let segIdx = 0; segIdx < input.segments.length; segIdx++) {
-		const segment = input.segments[segIdx]!;
+		const segment = input.segments[segIdx];
 		const segmentDigest = digest(segment.segmentDigest, "segment digest");
 		let descriptor: Readonly<Record<string, unknown>>;
 		if (preverifiedDescriptors !== undefined) {
-			descriptor = preverifiedDescriptors[segIdx]!;
+			descriptor = preverifiedDescriptors[segIdx];
 		} else {
 			descriptor = readArchiveSegmentWithDescriptor({
 				exactCanonicalDescriptorBytes: segment.exactCanonicalDescriptorBytes,
@@ -1266,7 +1266,7 @@ export async function deriveClosedEpochArchiveAppend(
 			descriptor.objectId !== objectId ||
 			descriptor.epoch !== epoch ||
 			rows.length < 1 ||
-			rows[0]!.ordinal !== nextOrdinal ||
+			rows[0].ordinal !== nextOrdinal ||
 			!Array.isArray(descriptor.chunks) ||
 			descriptor.chunks.length !== chunks.length ||
 			chunks.some((chunk: ArchiveChunk, index: number) => chunk.index !== index)
@@ -1283,8 +1283,8 @@ export async function deriveClosedEpochArchiveAppend(
 			exactCanonicalDescriptorBytes: descriptorBytes,
 			exactCanonicalIndexEntryBytes: entryBytes,
 			chunks: Object.freeze(chunks),
-			startOrdinal: rows[0]!.ordinal,
-			endOrdinal: rows[rows.length - 1]!.ordinal,
+			startOrdinal: rows[0].ordinal,
+			endOrdinal: rows[rows.length - 1].ordinal,
 			recordCount: rows.length,
 		});
 		segments.push(segment);
@@ -1689,7 +1689,7 @@ export function readArchiveSegmentWithDescriptor(
 		let contentOffset = 0;
 		let sigOffset = 0;
 		for (let idx = 0; idx < split.allChunks.length; idx++) {
-			const meta = split.allChunks[idx]!;
+			const meta = split.allChunks[idx];
 			const carrier = input.chunks.get(meta.digest);
 			if (carrier === undefined) throw new TypeError("archive chunk missing or out of bounds");
 			const chunkBytes = isExactByteCarrierFast(carrier, limits.chunkBytes)
@@ -1873,7 +1873,7 @@ export function readArchiveSegmentContentOnly(
 	const contentChunk = new Uint8Array(split.contentTotalBytes);
 	let contentOffset = 0;
 	for (let idx = 0; idx < split.contentChunkCount; idx++) {
-		const meta = split.allChunks[idx]!;
+		const meta = split.allChunks[idx];
 		const carrier = input.chunks.get(meta.digest);
 		if (carrier === undefined) throw new TypeError("archive content chunk missing or out of bounds");
 		const chunkBytes = isExactByteCarrierFast(carrier, limits.chunkBytes)
@@ -1936,7 +1936,7 @@ export interface ArchiveSegmentSignatureAuditResult extends Ed25519BatchVerifyRe
 export async function verifyArchiveSegmentSignaturesBatch(
 	input: Readonly<{
 		records: readonly ArchiveRecord[];
-		resolvePublicKey: (record: ArchiveRecord, index: number) => Uint8Array | null;
+		resolvePublicKey(record: ArchiveRecord, index: number): Uint8Array | null;
 		options?: Ed25519BatchVerifyOptions | undefined;
 	}>
 ): Promise<ArchiveSegmentSignatureAuditResult> {
@@ -1957,7 +1957,7 @@ export async function verifyArchiveSegmentSignaturesBatch(
 	const items: Array<Readonly<{ signature: Uint8Array; message: Uint8Array; publicKey: Uint8Array }>> = [];
 
 	for (let i = 0; i < count; i++) {
-		const rec = records[i]!;
+		const rec = records[i];
 		const publicKey = resolvePublicKey(rec, i);
 		if (publicKey === null || !(publicKey instanceof Uint8Array) || publicKey.byteLength !== 32) {
 			invalidKeyIndices.push(i);
@@ -1980,12 +1980,12 @@ export async function verifyArchiveSegmentSignaturesBatch(
 		const batchRes = await verifyArchiveSignatureBatchStrict(items, options);
 		if (batchRes.backend === "per-signature-fallback") backend = "per-signature-fallback";
 		for (let f = 0; f < batchRes.failedIndices.length; f++) {
-			failedIndices.push(validKeyOrigIndices[batchRes.failedIndices[f]!]!);
+			failedIndices.push(validKeyOrigIndices[batchRes.failedIndices[f]]);
 		}
 	}
 
 	failedIndices.sort((a, b) => a - b);
-	const failedOrdinals = failedIndices.map((idx) => records[idx]!.ordinal);
+	const failedOrdinals = failedIndices.map((idx) => records[idx].ordinal);
 	return Object.freeze({
 		allValid: failedIndices.length === 0,
 		verifiedCount: count - failedIndices.length,

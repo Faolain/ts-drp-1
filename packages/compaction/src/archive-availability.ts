@@ -904,7 +904,7 @@ export async function verifyArchiveAvailabilityReceiptBatch(
 	// Phase 1: Validate all structural, canonical, room/root/range, mirror authorization, TTL,
 	// and strict `zip215: false` Ed25519 byte pre-checks BEFORE batch signature verification.
 	for (let i = 0; i < count; i++) {
-		const input = inputs[i]!;
+		const input = inputs[i];
 		if (
 			!isPlainRecord(input) ||
 			!isNonEmptyId(input.expectedRoomId) ||
@@ -1100,7 +1100,7 @@ export async function verifyArchiveAvailabilityReceiptBatch(
 		}
 		if (!webCryptoEd25519Supported) {
 			for (let b = 0; b < batchItems.length; b++) {
-				results[pendingSigIndices[b]!] = Object.freeze({
+				results[pendingSigIndices[b]] = Object.freeze({
 					ok: false,
 					code: "RECEIPT_INVALID_SIGNATURE",
 					detail: "Ed25519 signature verification threw",
@@ -1110,7 +1110,7 @@ export async function verifyArchiveAvailabilityReceiptBatch(
 			const batchRes = await verifyArchiveSignatureBatchStrict(batchItems, options);
 			const failedSet = new Set(batchRes.failedIndices);
 			for (let b = 0; b < batchItems.length; b++) {
-				const origIdx = pendingSigIndices[b]!;
+				const origIdx = pendingSigIndices[b];
 				if (failedSet.has(b)) {
 					results[origIdx] = Object.freeze({
 						ok: false,
@@ -1120,8 +1120,8 @@ export async function verifyArchiveAvailabilityReceiptBatch(
 				} else {
 					results[origIdx] = Object.freeze({
 						ok: true,
-						receipt: pendingReceipts[b]!,
-						settlementProfile: pendingProfiles[b]!,
+						receipt: pendingReceipts[b],
+						settlementProfile: pendingProfiles[b],
 					});
 				}
 			}
@@ -1604,9 +1604,9 @@ export class ArchiveMirrorRepairController {
 		const workers: Promise<void>[] = [];
 		for (let w = 0; w < workerCount; w++) {
 			workers.push(
-				(async () => {
+				(async (): Promise<void> => {
 					while (cursor < leavesToRepair.length) {
-						const nextLeaf = leavesToRepair[cursor++]!;
+						const nextLeaf = leavesToRepair[cursor++];
 						activeWorkers++;
 						if (activeWorkers > maxObservedConcurrency) maxObservedConcurrency = activeWorkers;
 						try {

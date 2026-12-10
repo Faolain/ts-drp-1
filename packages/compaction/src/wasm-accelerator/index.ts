@@ -204,22 +204,21 @@ export function deflateRawWasm(
 // Fast Exact Byte Carrier Check (matches `copyExactByteCarrier` contract)
 // ============================================================================
 
+function requireIntrinsicGetter(target: object, property: string): () => unknown {
+	const getter = Object.getOwnPropertyDescriptor(target, property)?.get;
+	if (getter === undefined) {
+		throw new TypeError(`missing intrinsic getter ${property}`);
+	}
+	return getter;
+}
+
 const intrinsicUint8ArrayPrototype = Uint8Array.prototype;
 const intrinsicArrayBufferPrototype = ArrayBuffer.prototype;
 const intrinsicTypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-const intrinsicTypedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
-	intrinsicTypedArrayPrototype,
-	"byteLength"
-)!.get!;
-const intrinsicTypedArrayByteOffsetGetter = Object.getOwnPropertyDescriptor(
-	intrinsicTypedArrayPrototype,
-	"byteOffset"
-)!.get!;
-const intrinsicTypedArrayBufferGetter = Object.getOwnPropertyDescriptor(intrinsicTypedArrayPrototype, "buffer")!.get!;
-const intrinsicArrayBufferByteLengthGetter = Object.getOwnPropertyDescriptor(
-	intrinsicArrayBufferPrototype,
-	"byteLength"
-)!.get!;
+const intrinsicTypedArrayByteLengthGetter = requireIntrinsicGetter(intrinsicTypedArrayPrototype, "byteLength");
+const intrinsicTypedArrayByteOffsetGetter = requireIntrinsicGetter(intrinsicTypedArrayPrototype, "byteOffset");
+const intrinsicTypedArrayBufferGetter = requireIntrinsicGetter(intrinsicTypedArrayPrototype, "buffer");
+const intrinsicArrayBufferByteLengthGetter = requireIntrinsicGetter(intrinsicArrayBufferPrototype, "byteLength");
 const intrinsicArrayBufferResizableGetter = Object.getOwnPropertyDescriptor(
 	intrinsicArrayBufferPrototype,
 	"resizable"
@@ -231,7 +230,7 @@ function isExactByteCarrierFast(value: unknown, maxBytes: number): value is Uint
 		return false;
 	}
 	for (let i = 0; i < VIEW_OVERRIDES.length; i++) {
-		if (Object.hasOwn(value, VIEW_OVERRIDES[i]!)) return false;
+		if (Object.hasOwn(value, VIEW_OVERRIDES[i])) return false;
 	}
 	try {
 		const byteLength = Reflect.apply(intrinsicTypedArrayByteLengthGetter, value, []) as number;
@@ -267,8 +266,8 @@ function writeHex64To32(hex: string, dst: Uint8Array, dstOffset: number): boolea
 		const c0 = hex.charCodeAt(i << 1);
 		const c1 = hex.charCodeAt((i << 1) + 1);
 		if (c0 >= 128 || c1 >= 128) return false;
-		const hi = HEX_VAL[c0]!;
-		const lo = HEX_VAL[c1]!;
+		const hi = HEX_VAL[c0];
+		const lo = HEX_VAL[c1];
 		if ((hi | lo) < 0) return false;
 		dst[dstOffset + i] = (hi << 4) | lo;
 	}
@@ -318,7 +317,7 @@ export function packColumnarArchiveSegmentWasm(
 
 	let totalPreimageBytes = 0;
 	for (let i = 0; i < count; i++) {
-		const rec = records[i]!;
+		const rec = records[i];
 		if (rec.ordinal !== startOrdinal + i) return null;
 		if (typeof rec.vertexDigest !== "string" || rec.vertexDigest.length !== 64) return null;
 		if (
@@ -382,7 +381,7 @@ export function packColumnarArchiveSegmentWasm(
 	const signatureChunk = new Uint8Array(count * 64);
 	let preCursor = preimagesPtr;
 	for (let i = 0; i < count; i++) {
-		const rec = records[i]!;
+		const rec = records[i];
 		const pre = rec.exactCanonicalPreimageBytes;
 		const preLen = pre.byteLength;
 		const rowOff = recTablePtr + i * 40;
@@ -504,14 +503,14 @@ function edModPowP(base: bigint, exp: bigint): bigint {
 function edBytesToBigIntLe(bytes: Uint8Array, start: number, len: number): bigint {
 	let out = ED_ZERO;
 	for (let i = len - 1; i >= 0; i--) {
-		out = (out << BigInt(8)) | BigInt(bytes[start + i]!);
+		out = (out << BigInt(8)) | BigInt(bytes[start + i]);
 	}
 	return out;
 }
 
 function edDecodePointStrict(bytes: Uint8Array, start: number): EdExtPoint | null {
-	const sign = (bytes[start + 31]! >>> 7) & 1;
-	let y = edBytesToBigIntLe(bytes, start, 32) & ((ED_ONE << BigInt(255)) - ED_ONE);
+	const sign = (bytes[start + 31] >>> 7) & 1;
+	const y = edBytesToBigIntLe(bytes, start, 32) & ((ED_ONE << BigInt(255)) - ED_ONE);
 	if (y >= ED_P) return null;
 	const y2 = (y * y) % ED_P;
 	const u = edModP(y2 - ED_ONE);
@@ -530,10 +529,16 @@ function edDecodePointStrict(bytes: Uint8Array, start: number): EdExtPoint | nul
 }
 
 const ED_IDENTITY: EdExtPoint = [ED_ZERO, ED_ONE, ED_ONE, ED_ZERO];
-const ED_BASEPOINT: EdExtPoint = edDecodePointStrict(
-	hexToBytes("5866666666666666666666666666666666666666666666666666666666666666"),
-	0
-)!;
+const ED_BASEPOINT: EdExtPoint = ((): EdExtPoint => {
+	const decoded = edDecodePointStrict(
+		hexToBytes("5866666666666666666666666666666666666666666666666666666666666666"),
+		0
+	);
+	if (decoded === null) {
+		throw new Error("failed to decode Ed25519 basepoint");
+	}
+	return decoded;
+})();
 
 function edAdd(p1: EdExtPoint, p2: EdExtPoint): EdExtPoint {
 	const [X1, Y1, Z1, T1] = p1;
@@ -726,7 +731,7 @@ function runWasmBatchChunk(
 	// Strict byte pre-check EVERY item in the chunk BEFORE touching WASM linear memory.
 	let totalMsgBytes = 0;
 	for (let i = 0; i < chunkLen; i++) {
-		const item = items[startIdx + i]!;
+		const item = items[startIdx + i];
 		if (!(item.message instanceof Uint8Array) || !ed25519StrictPrecheckBytes(item.signature, item.publicKey)) {
 			return false;
 		}
@@ -756,7 +761,7 @@ function runWasmBatchChunk(
 
 	let msgCursor = msgsPtr;
 	for (let i = 0; i < chunkLen; i++) {
-		const item = items[startIdx + i]!;
+		const item = items[startIdx + i];
 		const eOff = entriesPtr + i * 120;
 		memU8.set(item.signature, eOff);
 		memU8.set(item.publicKey, eOff + 64);
@@ -821,7 +826,7 @@ export function verifyEd25519BatchStrictSync(
 		allChunksUsedBatch = false;
 		for (let i = 0; i < chunkLen; i++) {
 			const idx = start + i;
-			if (!verifyOneStrictSync(items[idx]!)) {
+			if (!verifyOneStrictSync(items[idx])) {
 				failedIndices.push(idx);
 			}
 		}
@@ -872,7 +877,7 @@ export async function verifyArchiveSignatureBatchStrict(
 		allChunksUsedBatch = false;
 		for (let i = 0; i < chunkLen; i++) {
 			const idx = start + i;
-			const item = items[idx]!;
+			const item = items[idx];
 			if (!(item.message instanceof Uint8Array) || ed25519Zip215FalseByteRefused(item.signature, item.publicKey)) {
 				failedIndices.push(idx);
 				continue;

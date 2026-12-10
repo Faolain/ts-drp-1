@@ -1,5 +1,18 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Wave 4 Item #5 real 128/256-writer sharded R10 & injected WAN chaos suite. */
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import {
+	computeEphemeralContextTag,
+	createEphemeralChannel,
+	type DeliveredEphemeralFrame,
+	EPHEMERAL_COMPACT_WIRE_VERSION,
+	type EphemeralIngress,
+	inspectEphemeralDeliveryClass,
+} from "@ts-drp/ephemeral";
+import { createRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
+import { type CertifiedAnchorTrust, installCertifiedAnchorTrustRoot } from "@ts-drp/protocol-v3";
+import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
+import { Message, MessageType } from "@ts-drp/types";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,35 +20,17 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import {
-	computeEphemeralContextTag,
-	createEphemeralChannel,
-	EPHEMERAL_COMPACT_WIRE_VERSION,
-	inspectEphemeralDeliveryClass,
-	type DeliveredEphemeralFrame,
-	type EphemeralIngress,
-} from "@ts-drp/ephemeral";
-import { createRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
-import {
-	createMultiSignerCloseCoordinator,
-	type MultiSignerCloseCoordinatorHandle,
-	type MultiSignerProfileId,
-} from "@ts-drp/node/multisigner-close";
-import { installCertifiedAnchorTrustRoot, type CertifiedAnchorTrust } from "@ts-drp/protocol-v3";
-import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
-import { Message, MessageType } from "@ts-drp/types";
-
+import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import { NodeEphemeralAdapter } from "../packages/node/src/ephemeral.js";
 import {
 	AUTHOR_SV_V2_DELTA_PREFIX,
 	AUTHOR_SV_V2_PREFIX,
+	type AuthorSvVertexEntry,
 	buildAuthorSequenceVector,
 	diffAuthorSequenceVector,
 	DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
 	encodeAuthorSequenceVector,
 	encodeAuthorSvDeltaBatch,
-	type AuthorSvVertexEntry,
 } from "../packages/node/src/internal/author-sequence-vector.js";
 import {
 	createWanChaosByteBus,
@@ -44,8 +39,13 @@ import {
 	type WanChaosEngine,
 } from "../packages/node/src/internal/wan-chaos-harness.js";
 import {
-	NodeRoomNetworkAdapter,
+	createMultiSignerCloseCoordinator,
+	type MultiSignerCloseCoordinatorHandle,
+	type MultiSignerProfileId,
+} from "../packages/node/src/multisigner-close.js";
+import {
 	type NodeRoomAuthorSequenceVectorProvider,
+	NodeRoomNetworkAdapter,
 	type NodeRoomNetworkPort,
 } from "../packages/node/src/room-network.js";
 import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
@@ -63,7 +63,6 @@ import {
 	runR10Sharded,
 	runR10Subprocess,
 } from "../scripts/production-hardening/phase-6c-r-64writer-endurance.mjs";
-import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 
 const TEXT_ENCODER = new TextEncoder();
 const ZERO_DIGEST = "0".repeat(64);
@@ -91,6 +90,13 @@ function shaHex(label: string): string {
 
 function hex(bytes: Uint8Array): string {
 	return Buffer.from(bytes).toString("hex");
+}
+
+function requireDefined<T>(value: T | null | undefined, label = "value"): T {
+	if (value === null || value === undefined) {
+		throw new Error(`Expected ${label} to be defined`);
+	}
+	return value;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -347,7 +353,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		const received: Uint8Array[] = [];
 		const observedByte0: number[] = [];
 		const unregister = bus.register("peer-b", (_from, bytes) => {
-			observedByte0.push(bytes[0]!);
+			observedByte0.push(requireDefined(bytes[0], "bytes[0]"));
 			received.push(bytes);
 			// Mutate first received copy to ensure duplicate delivery cannot alias it.
 			bytes[0] = 0xee;
@@ -362,10 +368,12 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 
 		expect(received).toHaveLength(2);
 		expect(observedByte0).toEqual([0x11, 0x11]);
-		expect(received[0]!).not.toBe(received[1]!);
-		expect(received[1]![1]).toBe(0x22);
-		expect(received[1]![2]).toBe(0x33);
-		expect(received[1]![3]).toBe(0x44);
+		const firstReceived = requireDefined(received[0], "received[0]");
+		const secondReceived = requireDefined(received[1], "received[1]");
+		expect(firstReceived).not.toBe(secondReceived);
+		expect(secondReceived[1]).toBe(0x22);
+		expect(secondReceived[2]).toBe(0x33);
+		expect(secondReceived[3]).toBe(0x44);
 
 		// Burst partition that begins and immediately heals while a packet is in flight must drop it.
 		const burstEngine = createWanChaosEngine({
@@ -432,8 +440,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		const memberSeqs = new Map<string, Set<number>>();
 		const memberAdmitted = new Set<string>();
 
-		for (let aIdx = 0; aIdx < writerKeys.length; aIdx++) {
-			const key = writerKeys[aIdx]!;
+		for (const key of writerKeys) {
 			const held = new Set<number>();
 			memberSeqs.set(key.publicKeyHex, held);
 			for (let seq = 0; seq < opsPerWriter; seq++) {
@@ -477,7 +484,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			Object.assign(net, {
 				getAllPeers: () => peerIds.filter((p) => p !== peerId),
 				peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
-				sendMessage: async (to: string, message: Message) => {
+				sendMessage: (to: string, message: Message) => {
 					if (capturedControlId.length === 0 && message.objectId.startsWith("/ts-drp/room-history/1/")) {
 						capturedControlId = message.objectId;
 					}
@@ -497,6 +504,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 					}
 					const wireBytes = Message.encode(message).finish();
 					bus.send(peerId, to, wireBytes);
+					return Promise.resolve();
 				},
 			});
 			const adapter = new NodeRoomNetworkAdapter(net, new NodeEphemeralAdapter(net, null));
@@ -587,7 +595,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 					return;
 				}
 				memberAdmitted.add(digest);
-				memberSeqs.get(author)!.add(authorSequence);
+				requireDefined(memberSeqs.get(author), `memberSeqs(${author})`).add(authorSequence);
 			}
 		);
 		creator.port.setIngressHandler(
@@ -650,7 +658,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		// Inject a forged SV v2 delta batch (tampered Ed25519 signature) on the wire -> real Ed25519
 		// signature verification MUST reject it fail-closed (while all 256 valid signed vertices were admitted)!
 		expect(capturedControlId).toMatch(/^\/ts-drp\/room-history\/1\//);
-		const validControl = makeSignedSvEnvelope(writerKeys[0]!, 98, anchor, false);
+		const firstWriterKey = requireDefined(writerKeys[0], "writerKeys[0]");
+		const validControl = makeSignedSvEnvelope(firstWriterKey, 98, anchor, false);
 		const validControlDecoded = decodeCanonical(validControl.envelopeBytes) as {
 			preimageBytes: Uint8Array;
 			signature: Uint8Array;
@@ -659,10 +668,10 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			ed25519.verify(
 				validControlDecoded.signature,
 				hashDomain("ts-drp/vertex/v3", validControlDecoded.preimageBytes),
-				writerKeys[0]!.publicKey
+				firstWriterKey.publicKey
 			)
 		).toBe(true);
-		const forged = makeSignedSvEnvelope(writerKeys[0]!, 99, anchor, true);
+		const forged = makeSignedSvEnvelope(firstWriterKey, 99, anchor, true);
 		const forgedBatch = encodeAuthorSvDeltaBatch({
 			batchIndex: 0,
 			envelopes: [forged.envelopeBytes],
@@ -679,7 +688,9 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			})
 		);
 		const stats = engine.telemetry();
-		const sampleSvFrameBytes = encodeAuthorSequenceVector(joinerProvider.read("ask")!).byteLength;
+		const sampleSvFrameBytes = encodeAuthorSequenceVector(
+			requireDefined(joinerProvider.read("ask"), "ask sequence vector")
+		).byteLength;
 
 		expect(memberAdmitted.size).toBe(creatorVertices.length);
 		expect(forgedRejected).toBeGreaterThanOrEqual(1);
@@ -745,6 +756,13 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		let rolloverEpoch1ToEpoch0Delivered = 0;
 		let rolloverEpoch0ToEpoch1Delivered = 0;
 
+		const requireAuthority = (peerId: string) => requireDefined(authorities.get(peerId), `authority(${peerId})`);
+		const requireDelivered = (peerId: string) => requireDefined(deliveredByPeer.get(peerId), `delivered(${peerId})`);
+		const isPeerWriterInEpoch = (epoch: number, peer: string) => {
+			const author = roster.get(peer);
+			return author !== undefined && writersForEpoch(epoch).has(author);
+		};
+
 		const makeChannel = (peerId: string) => {
 			let onIngress: ((ingress: EphemeralIngress) => void) | undefined;
 			const unregister = bus.register(peerId, (from, bytes) => {
@@ -755,18 +773,16 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				{
 					authorForPeer: (p: string) => roster.get(p),
 					authorizedPeers: () => {
-						const cur = authorities.get(peerId)!;
-						return [...roster.keys()]
-							.filter((p) => p !== peerId && writersForEpoch(cur.epoch).has(roster.get(p)!))
-							.sort();
+						const cur = requireAuthority(peerId);
+						return [...roster.keys()].filter((p) => p !== peerId && isPeerWriterInEpoch(cur.epoch, p)).sort();
 					},
 					currentAuthority: () => authorities.get(peerId),
 					isAuthorized: (s: string) => {
-						const cur = authorities.get(peerId)!;
+						const cur = requireAuthority(peerId);
 						const a = roster.get(s);
 						return a !== undefined && writersForEpoch(cur.epoch).has(a);
 					},
-					isCurrentWriter: (a: string) => writersForEpoch(authorities.get(peerId)!.epoch).has(a),
+					isCurrentWriter: (a: string) => writersForEpoch(requireAuthority(peerId).epoch).has(a),
 					localPeerId: peerId,
 					maxEnvelopeBytes: () => 1_200,
 					onMessage: (cb: (ingress: EphemeralIngress) => void) => {
@@ -781,10 +797,10 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 						expect(inspectEphemeralDeliveryClass(input.bytes)).toBe("unreliable-sequenced");
 						if (input.bytes.byteLength === 73) steadyV4Bytes = 73;
 						if (input.bytes.byteLength === 105) rolloverV4Bytes = 105;
-						const cur = authorities.get(peerId)!;
+						const cur = requireAuthority(peerId);
 						const targets =
 							input.recipients === "all"
-								? [...roster.keys()].filter((p) => p !== peerId && writersForEpoch(cur.epoch).has(roster.get(p)!))
+								? [...roster.keys()].filter((p) => p !== peerId && isPeerWriterInEpoch(cur.epoch, p))
 								: [...input.recipients];
 						for (const to of targets) {
 							bus.send(peerId, to, input.bytes);
@@ -804,8 +820,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			ch.subscribe((frame) => {
 				const list = deliveredByPeer.get(peerId);
 				if (list !== undefined) list.push(frame);
-				const receiverEpoch = authorities.get(peerId)!.epoch;
-				const senderEpoch = frame.payload[2]!;
+				const receiverEpoch = requireAuthority(peerId).epoch;
+				const senderEpoch = requireDefined(frame.payload[2], "senderEpoch");
 				if (peerId === "peer-w" && frame.sender === "peer-c" && receiverEpoch === 0 && senderEpoch === 1) {
 					rolloverEpoch1ToEpoch0Delivered += 1;
 				}
@@ -845,13 +861,13 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			const poseCreator = new Uint8Array(32);
 			poseCreator[0] = tick & 0xff;
 			poseCreator[1] = (tick >>> 8) & 0xff;
-			poseCreator[2] = authorities.get("peer-c")!.epoch;
+			poseCreator[2] = requireAuthority("peer-c").epoch;
 			await chCreator.publish({ class: "unreliable-sequenced", key: "pose", payload: poseCreator });
 			if (!writerInstalling) {
 				const poseWriter = new Uint8Array(32);
 				poseWriter[0] = tick & 0xff;
 				poseWriter[1] = (tick >>> 8) & 0xff;
-				poseWriter[2] = authorities.get("peer-w")!.epoch;
+				poseWriter[2] = requireAuthority("peer-w").epoch;
 				await chWriter.publish({ class: "unreliable-sequenced", key: "pose", payload: poseWriter });
 			}
 			// Revoked peer attempts to inject epoch-0 frames after Creator moved to epoch 1.
@@ -859,7 +875,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				const poseRevoked = new Uint8Array(32);
 				poseRevoked[0] = tick & 0xff;
 				poseRevoked[1] = (tick >>> 8) & 0xff;
-				poseRevoked[2] = authorities.get("peer-revoked")!.epoch;
+				poseRevoked[2] = requireAuthority("peer-revoked").epoch;
 				await chRevoked.publish({ class: "unreliable-sequenced", key: "pose", payload: poseRevoked });
 			}
 			// Pace at ~128 Hz (~7.8 ms/tick)
@@ -874,8 +890,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		const cStats = chCreator.stats();
 		const wStats = chWriter.stats();
 		const wan = engine.telemetry();
-		const cDelivered = deliveredByPeer.get("peer-c")!.filter((f) => f.sender === "peer-w").length;
-		const wDelivered = deliveredByPeer.get("peer-w")!.filter((f) => f.sender === "peer-c").length;
+		const cDelivered = requireDelivered("peer-c").filter((f) => f.sender === "peer-w").length;
+		const wDelivered = requireDelivered("peer-w").filter((f) => f.sender === "peer-c").length;
 
 		const honestCreatorAuthMismatches = cStats.authorityMismatch - cStats.unauthorized;
 		expect(sequenceRegressions).toBe(0);
@@ -885,8 +901,8 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		expect(cStats.stale + wStats.stale).toBeGreaterThan(0);
 
 		// Explicitly verify cross-room contextTag mismatch rejection on the live receiver.
-		const roomATag = computeEphemeralContextTag(authorities.get("peer-w")!);
-		const roomBTag = computeEphemeralContextTag({ ...authorities.get("peer-w")!, objectId: "room:other-room" });
+		const roomATag = computeEphemeralContextTag(requireAuthority("peer-w"));
+		const roomBTag = computeEphemeralContextTag({ ...requireAuthority("peer-w"), objectId: "room:other-room" });
 		expect(roomBTag.byteLength).toBe(32);
 		expect(hex(roomBTag)).not.toBe(hex(roomATag));
 		let capturedOtherRoomFrame: Uint8Array | undefined;
@@ -894,7 +910,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			{
 				authorForPeer: (p: string) => roster.get(p),
 				authorizedPeers: () => ["peer-w"],
-				currentAuthority: () => ({ ...authorities.get("peer-c")!, objectId: "room:other-room" }),
+				currentAuthority: () => ({ ...requireAuthority("peer-c"), objectId: "room:other-room" }),
 				isAuthorized: () => true,
 				isCurrentWriter: () => true,
 				localPeerId: "peer-c",
@@ -916,11 +932,13 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		closers.push(() => chOtherRoom.close());
 		await chOtherRoom.publish({ class: "unreliable-sequenced", key: "pose", payload: new Uint8Array(32) });
 		expect(capturedOtherRoomFrame).toBeDefined();
-		bus.send("peer-c", "peer-w", capturedOtherRoomFrame!, { bypassLoss: true });
+		bus.send("peer-c", "peer-w", requireDefined(capturedOtherRoomFrame, "capturedOtherRoomFrame"), {
+			bypassLoss: true,
+		});
 		await engine.drain(2_000);
 		// Cross-room frame with valid sender but wrong room contextTag must be rejected as authorityMismatch!
 		expect(chWriter.stats().authorityMismatch).toBeGreaterThanOrEqual(1);
-		expect(deliveredByPeer.get("peer-w")!.filter((f) => f.sender === "peer-c").length).toBe(wDelivered);
+		expect(requireDelivered("peer-w").filter((f) => f.sender === "peer-c").length).toBe(wDelivered);
 		expect(steadyV4Bytes).toBe(73);
 		expect(rolloverV4Bytes).toBe(105);
 		expect(wan.droppedLoss).toBeGreaterThan(0);
@@ -978,7 +996,7 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		closers.push(() => mesh.close());
 
 		const openSigner = async (index: number): Promise<MultiSignerCloseCoordinatorHandle> => {
-			const key = signerKeys[index]!;
+			const key = requireDefined(signerKeys[index], `signerKeys[${index}]`);
 			const installed = installCertifiedAnchorTrustRoot(genesis.installInput);
 			if (!installed.ok) throw new Error(installed.reason);
 			const voteStore = await openNodeSealVoteStore({
@@ -1069,7 +1087,10 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		// Independently verify real Ed25519 CommitQC for Epoch 0 -> 1 via @ts-drp/protocol-v3/seal!
 		const t0Record = signer1.transitions()[0];
 		expect(t0Record).toBeDefined();
-		const verifyAuth = openSealAuthority({ signerPublicKey: signerKeys[1]!.publicKey, trust: genesis.trust });
+		const verifyAuth = openSealAuthority({
+			signerPublicKey: requireDefined(signerKeys[1], "signerKeys[1]").publicKey,
+			trust: genesis.trust,
+		});
 		expect(verifyAuth.ok).toBe(true);
 		if (verifyAuth.ok && t0Record !== undefined) {
 			const qc = verifySealQC({
