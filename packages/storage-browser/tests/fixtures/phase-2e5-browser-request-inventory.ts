@@ -1,4 +1,4 @@
-export type Phase2e5RequestKind = "add" | "get" | "getAll" | "put";
+export type Phase2e5RequestKind = "add" | "get" | "getAll" | "getKey" | "put";
 export type Phase2e5TerminalKind = "abort" | "complete";
 
 /** The AHE durable-store database's native stores (schema version 6), in native name order. */
@@ -44,6 +44,12 @@ export interface Phase2e5InventoryRow {
 		| "swapHead";
 	readonly path: "ordinary" | "explicit-recovery" | "mutation-recovery" | "queued-poison" | "lifecycle";
 	readonly requests: readonly Phase2e5DeclaredRequest[];
+	/**
+	 * Exact synchronous in-transaction issue wave sizes partitioning `requests`
+	 * (e.g. `Promise.all` batches in `loadFacts` / `applyWrites` or bounded
+	 * prefetch pairs in `verifyClosure`). Omit when every request executes serially.
+	 */
+	readonly requestWaveSizes?: readonly number[];
 	readonly result: string | readonly string[];
 	readonly transaction: Phase2e5DeclaredTransaction | null;
 	readonly writes: readonly Phase2e5DeclaredRequest[];
@@ -98,6 +104,7 @@ const generation = request("get", "generations");
 const generationScan = request("getAll", "generations", 129);
 const blob = request("get", "blobs");
 const promotion = request("get", "promotions");
+const promotionKey = request("getKey", "promotions");
 const putGeneration = request("put", "generations");
 const putHead = request("put", "objects");
 const addBlob = request("add", "blobs");
@@ -166,6 +173,7 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		operation: "putCachedBlob",
 		path: "ordinary",
 		requests: [control, head, generation, blob, addBlob],
+		requestWaveSizes: [1, 1, 2, 1],
 		result: "OK",
 		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [addBlob],
@@ -176,6 +184,7 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		operation: "promoteReference",
 		path: "ordinary",
 		requests: [control, head, generation, blob, promotion, addPromotion],
+		requestWaveSizes: [1, 1, 3, 1],
 		result: "OK",
 		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [addPromotion],
@@ -185,7 +194,8 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "complete-generation-empty-recovery",
 		operation: "completeGeneration",
 		path: "mutation-recovery",
-		requests: [control, head, generationScan, generation, promotion, blob, putGeneration],
+		requests: [control, head, generationScan, generation, promotionKey, blob, putGeneration],
+		requestWaveSizes: [1, 1, 1, 1, 2, 1],
 		result: "OK",
 		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [putGeneration],
@@ -195,7 +205,8 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "swap-head-certificate-match",
 		operation: "swapHead",
 		path: "ordinary",
-		requests: [control, head, generation, promotion, blob, putGeneration, putHead],
+		requests: [control, head, generation, promotionKey, blob, putGeneration, putHead],
+		requestWaveSizes: [1, 1, 1, 2, 2],
 		result: "OK",
 		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [putGeneration, putHead],
@@ -205,7 +216,8 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "swap-head-fresh-recovery",
 		operation: "swapHead",
 		path: "mutation-recovery",
-		requests: [control, head, generationScan, generation, promotion, blob, putGeneration, putHead],
+		requests: [control, head, generationScan, generation, promotionKey, blob, putGeneration, putHead],
+		requestWaveSizes: [1, 1, 1, 1, 2, 2],
 		result: "OK",
 		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [putGeneration, putHead],
@@ -235,7 +247,8 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "recover-active-adopted",
 		operation: "recoverActiveGeneration",
 		path: "explicit-recovery",
-		requests: [control, head, generationScan, promotion, blob],
+		requests: [control, head, generationScan, promotionKey, blob],
+		requestWaveSizes: [1, 1, 1, 2],
 		result: "OK",
 		transaction: strictTransaction(AHE_LOCAL_CONTROL),
 		writes: [],
@@ -245,7 +258,8 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "begin-generation-stale-certificate-recovery",
 		operation: "beginGeneration",
 		path: "mutation-recovery",
-		requests: [control, head, generationScan, promotion],
+		requests: [control, head, generationScan, promotionKey, blob],
+		requestWaveSizes: [1, 1, 1, 2],
 		result: "ADOPTED_BLOB_UNPROMOTED",
 		transaction: strictTransaction(AHE_LOCAL_CONTROL, "abort"),
 		writes: [],
@@ -255,7 +269,8 @@ export const PHASE_2E5_BROWSER_REQUEST_INVENTORY: readonly Phase2e5InventoryRow[
 		id: "recover-active-queued-poison",
 		operation: "recoverActiveGeneration",
 		path: "queued-poison",
-		requests: [control, head, generationScan, promotion],
+		requests: [control, head, generationScan, promotionKey, blob],
+		requestWaveSizes: [1, 1, 1, 2],
 		result: ["ADOPTED_BLOB_UNPROMOTED", "STORE_POISONED"],
 		transaction: strictTransaction(AHE_LOCAL_CONTROL, "abort"),
 		writes: [],

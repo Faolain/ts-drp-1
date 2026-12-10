@@ -146,6 +146,7 @@ export async function withPhase2e6SettlementTrace<T>(
 	const originalAdd = IDBObjectStore.prototype.add;
 	const originalGet = IDBObjectStore.prototype.get;
 	const originalGetAll = IDBObjectStore.prototype.getAll;
+	const originalGetKey = IDBObjectStore.prototype.getKey;
 	const originalPut = IDBObjectStore.prototype.put;
 	const trace: Phase2e6TraceEvent[] = [];
 	let requestIndex = 0;
@@ -160,7 +161,7 @@ export async function withPhase2e6SettlementTrace<T>(
 		Atomics.wait(cell, 0, 1);
 	};
 	const observe = <TResult>(
-		kind: "add" | "get" | "getAll" | "put",
+		kind: "add" | "get" | "getAll" | "getKey" | "put",
 		store: string,
 		request: IDBRequest<TResult>
 	): IDBRequest<TResult> => {
@@ -215,6 +216,12 @@ export async function withPhase2e6SettlementTrace<T>(
 			count === undefined ? originalGetAll.call(this, query) : originalGetAll.call(this, query, count)
 		);
 	};
+	IDBObjectStore.prototype.getKey = function phase2e6GetKey(
+		this: IDBObjectStore,
+		query: IDBValidKey | IDBKeyRange
+	): IDBRequest<IDBValidKey | undefined> {
+		return observe("getKey", this.name, originalGetKey.call(this, query));
+	};
 	IDBObjectStore.prototype.put = function phase2e6Put(
 		this: IDBObjectStore,
 		value: unknown,
@@ -234,6 +241,7 @@ export async function withPhase2e6SettlementTrace<T>(
 		IDBObjectStore.prototype.add = originalAdd;
 		IDBObjectStore.prototype.get = originalGet;
 		IDBObjectStore.prototype.getAll = originalGetAll;
+		IDBObjectStore.prototype.getKey = originalGetKey;
 		IDBObjectStore.prototype.put = originalPut;
 	}
 }
@@ -261,7 +269,7 @@ export interface Phase2dTerminalGate<T> {
 
 export interface Phase2e5RequestTrace {
 	readonly count?: number;
-	readonly kind: "add" | "get" | "getAll" | "put";
+	readonly kind: "add" | "get" | "getAll" | "getKey" | "put";
 	readonly store: string;
 	readonly transaction: number;
 }
@@ -908,6 +916,7 @@ export async function withPhase2e5RequestInventoryTrace<T>(run: () => Promise<T>
 	const originalAdd = IDBObjectStore.prototype.add;
 	const originalGet = IDBObjectStore.prototype.get;
 	const originalGetAll = IDBObjectStore.prototype.getAll;
+	const originalGetKey = IDBObjectStore.prototype.getKey;
 	const originalPut = IDBObjectStore.prototype.put;
 	const transactions: Array<{
 		durability: "default" | "relaxed" | "strict";
@@ -987,6 +996,13 @@ export async function withPhase2e5RequestInventoryTrace<T>(run: () => Promise<T>
 		});
 		return count === undefined ? originalGetAll.call(this, query) : originalGetAll.call(this, query, count);
 	};
+	IDBObjectStore.prototype.getKey = function phase2e5InventoryGetKey(
+		this: IDBObjectStore,
+		query: IDBValidKey | IDBKeyRange
+	): IDBRequest<IDBValidKey | undefined> {
+		requests.push({ kind: "getKey", store: this.name, transaction: transactionId() });
+		return originalGetKey.call(this, query);
+	};
 	IDBObjectStore.prototype.put = function phase2e5InventoryPut(
 		this: IDBObjectStore,
 		value: unknown,
@@ -1008,6 +1024,7 @@ export async function withPhase2e5RequestInventoryTrace<T>(run: () => Promise<T>
 		IDBObjectStore.prototype.add = originalAdd;
 		IDBObjectStore.prototype.get = originalGet;
 		IDBObjectStore.prototype.getAll = originalGetAll;
+		IDBObjectStore.prototype.getKey = originalGetKey;
 		IDBObjectStore.prototype.put = originalPut;
 	}
 }
@@ -1035,6 +1052,7 @@ export async function withPhase2gQuotaFaultTrace<T>(
 	const originalAdd = IDBObjectStore.prototype.add;
 	const originalGet = IDBObjectStore.prototype.get;
 	const originalGetAll = IDBObjectStore.prototype.getAll;
+	const originalGetKey = IDBObjectStore.prototype.getKey;
 	const originalPut = IDBObjectStore.prototype.put;
 	const requests: Phase2e5RequestTrace[] = [];
 	const transactions: Array<{
@@ -1217,6 +1235,12 @@ export async function withPhase2gQuotaFaultTrace<T>(
 			count
 		);
 	};
+	IDBObjectStore.prototype.getKey = function phase2gQuotaGetKey(
+		this: IDBObjectStore,
+		query: IDBValidKey | IDBKeyRange
+	): IDBRequest<IDBValidKey | undefined> {
+		return observe("getKey", this, () => originalGetKey.call(this, query));
+	};
 	IDBObjectStore.prototype.put = function phase2gQuotaPut(
 		this: IDBObjectStore,
 		value: unknown,
@@ -1277,6 +1301,7 @@ export async function withPhase2gQuotaFaultTrace<T>(
 		IDBObjectStore.prototype.add = originalAdd;
 		IDBObjectStore.prototype.get = originalGet;
 		IDBObjectStore.prototype.getAll = originalGetAll;
+		IDBObjectStore.prototype.getKey = originalGetKey;
 		IDBObjectStore.prototype.put = originalPut;
 	}
 }
