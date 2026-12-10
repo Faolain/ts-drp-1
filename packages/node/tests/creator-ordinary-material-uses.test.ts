@@ -455,11 +455,15 @@ describe("same-owner original runtime census observation replacement", () => {
 			})
 		).rejects.toThrow("ORIGINAL_FINAL_CURRENCY_FAILURE");
 		const acquire = declaration("acquireCreatorOrdinaryIssuanceMaintenanceProof");
-		expect(acquire.lastIndexOf("await check();", acquire.indexOf("const begin ="))).toBeLessThan(
-			acquire.indexOf("maintenanceTerminalCustody.set(proof")
-		);
-		expect(acquire).toContain(
-			"...(replacedRuntimeCensusObservation === undefined ? {} : {replacedRuntimeCensusObservation})"
+		const beginIndex = acquire.indexOf("const begin =");
+		const checkIndex = acquire.lastIndexOf("await check();", beginIndex);
+		const custodySetIndex = acquire.search(/maintenanceTerminalCustody\.set\(\s*proof\b/u);
+		expect(beginIndex).toBeGreaterThanOrEqual(0);
+		expect(checkIndex).toBeGreaterThanOrEqual(0);
+		expect(custodySetIndex).toBeGreaterThanOrEqual(0);
+		expect(checkIndex).toBeLessThan(custodySetIndex);
+		expect(acquire).toMatch(
+			/\.\.\.\(replacedRuntimeCensusObservation === undefined \? \{\} : \{\s*replacedRuntimeCensusObservation\s*\}\)/u
 		);
 		const suffix = tree.statements.find(
 			(node): node is ts.FunctionDeclaration =>

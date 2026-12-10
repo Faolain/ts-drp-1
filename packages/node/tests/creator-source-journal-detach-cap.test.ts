@@ -176,10 +176,10 @@ describe("a creator's warm source detaches every journal its acquisition charged
 
 	it("both warm-source captures detach the capture's journal through the one owner", () => {
 		expect(body("captureCreatorOrdinaryIssuanceProofSource")).toMatch(
-			/detachClosedCaptureJournal\(capture\.journal\)/u
+			/detachClosedCaptureJournal\(\s*capture\.journal\s*\)/u
 		);
 		expect(body("prepareCreatorOrdinaryIssuanceProofSourceReadiness")).toMatch(
-			/detachClosedCaptureJournal\(capture\.journal\)/u
+			/detachClosedCaptureJournal\(\s*capture\.journal\s*\)/u
 		);
 	});
 
@@ -217,20 +217,20 @@ describe("a creator's warm source detaches every journal its acquisition charged
 			"prepareCreatorOrdinaryIssuanceProofSourceReadiness",
 			"acquireCreatorOrdinaryIssuanceMaintenanceProof",
 		]) {
-			expect(body(name), name).not.toMatch(/decodeCanonical\(closedRetirementBytes\(/u);
+			expect(body(name), name).not.toMatch(/decodeCanonical\(\s*closedRetirementBytes\s*\(/u);
 			expect(body(name), name).not.toMatch(
-				/closedRetirementBytes\((creatorIssuanceMaintenanceObservationCarriers|nativeIssuance\))/u
+				/closedRetirementBytes\(\s*(creatorIssuanceMaintenanceObservationCarriers|nativeIssuance\s*\))/u
 			);
 		}
 		expect(body("captureCreatorOrdinaryIssuanceProofSource")).toMatch(
-			/const detach = <T>\(value: T\): T => decodeCanonical\(closedWarmSourceBytes\(value\)\)/u
+			/const\s+detach\s*=\s*<T>\(\s*value:\s*T\s*\):\s*T\s*=>\s*decodeCanonical\(\s*closedWarmSourceBytes\(\s*value\s*\)\s*\)/u
 		);
 		expect(body("acquireCreatorOrdinaryIssuanceMaintenanceProof")).toMatch(
-			/chargeProofObservation\(accounting, closedWarmSourceBytes\(nativeIssuance\)\)/u
+			/chargeProofObservation\(\s*accounting\s*,\s*closedWarmSourceBytes\(\s*nativeIssuance\s*\)\s*\)/u
 		);
 		// The warm reuse compares the present journal control through the same projection the source holds.
 		expect(body("acquireCreatorOrdinaryIssuanceMaintenanceProof")).toMatch(
-			/sameOrdinaryControl\(closedJournalObservationControl\(journal\.value\.control\)/u
+			/sameOrdinaryControl\(\s*closedJournalObservationControl\(\s*journal\.value\.control\s*\)/u
 		);
 	});
 

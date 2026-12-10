@@ -70,8 +70,10 @@ describe("healthy native profiler evidence validation", () => {
 		expect(reuse(undefined, [first])).toBeUndefined();
 		expect(reuse(hash, [{ ...first, independentlyFetchedSource: false }])).toBeUndefined();
 		expect(reuse(hash.toUpperCase(), [first])).toBeUndefined();
-		expect(source).toContain("capture.traceCompleteReceivedAt=performance.now()");
-		expect(source).toContain('bounded(capture.traceCompletePromise,"Tracing.tracingComplete",45_000)');
+		expect(source).toMatch(/capture\.traceCompleteReceivedAt\s*=\s*performance\.now\(\s*\)/u);
+		expect(source).toMatch(
+			/bounded\(\s*capture\.traceCompletePromise\s*,\s*"Tracing\.tracingComplete"\s*,\s*45_000\s*\)/u
+		);
 	});
 	it("accepts complete monotone CPU samples and leaves the original profile unchanged", () => {
 		const profile = valid(),
@@ -136,13 +138,13 @@ describe("healthy native profiler evidence validation", () => {
 		expect(coverage(result).valid).toBe(false);
 	});
 	it("does not create repeated iframe CDP sessions and bounds the trace end command", () => {
-		expect(source).not.toContain("newCDPSession(frame)");
+		expect(source).not.toMatch(/newCDPSession\(\s*frame\s*\)/u);
 		expect(source).not.toContain("discoverTargets");
-		expect(source).toContain('bounded(browserCpu.send("Tracing.end"),"Tracing.end command")');
-		expect(source).toContain("callCount:true,detailed:false,allowTriggeredUpdates:false");
-		expect(source).toContain("capture.traceEof=true");
-		expect(source).toContain("profileMode===");
-		expect(source).toContain("activeCapture.endMeta={...meta}");
+		expect(source).toMatch(/bounded\(\s*browserCpu\.send\(\s*"Tracing\.end"\s*\)\s*,\s*"Tracing\.end command"\s*\)/u);
+		expect(source).toMatch(/callCount:\s*true\s*,\s*detailed:\s*false\s*,\s*allowTriggeredUpdates:\s*false/u);
+		expect(source).toMatch(/capture\.traceEof\s*=\s*true/u);
+		expect(source).toMatch(/profileMode\s*===/u);
+		expect(source).toMatch(/activeCapture\.endMeta\s*=\s*\{\s*\.\.\.meta\s*\}/u);
 	});
 	it("selects exact native categories without accidentally enabling profilers or scheduler snapshots", () => {
 		expect(
@@ -160,13 +162,16 @@ describe("healthy native profiler evidence validation", () => {
 		).toEqual(["devtools.timeline", "blink.user_timing", "disabled-by-default-v8.gc", "indexeddb", "leveldb"]);
 	});
 	it("reads partial creator counters without ending the API and does not restart a closed capture", () => {
-		expect(source).toContain("capture.partialCreatorSnapshot=true");
-		expect(source).toContain('Reflect.get(globalThis,"__r8FunctionSnapshot")');
-		const closed = source.slice(
-			source.indexOf("if(criticalFinished){"),
-			source.indexOf('if(kind==="begin")return startCriticalWindow(meta)')
+		expect(source).toMatch(/capture\.partialCreatorSnapshot\s*=\s*true/u);
+		expect(source).toMatch(/Reflect\.get\(\s*globalThis\s*,\s*"__r8FunctionSnapshot"\s*\)/u);
+		const closedStart = source.search(/if\s*\(\s*criticalFinished\s*\)\s*\{/u);
+		const closedEnd = source.search(
+			/if\s*\(\s*kind\s*===\s*"begin"\s*\)\s*return\s+startCriticalWindow\(\s*meta\s*\)/u
 		);
-		expect(closed).toContain("return {ok:true,partial:true,captureClosed:true}");
+		expect(closedStart).toBeGreaterThanOrEqual(0);
+		expect(closedEnd).toBeGreaterThan(closedStart);
+		const closed = source.slice(closedStart, closedEnd);
+		expect(closed).toMatch(/return\s*\{\s*ok:\s*true\s*,\s*partial:\s*true\s*,\s*captureClosed:\s*true\s*,?\s*\}/u);
 		expect(closed).not.toContain("startCriticalWindow");
 	});
 	it("never concurrently starts native tracing and the V8 CPU profiler", () => {
@@ -174,8 +179,10 @@ describe("healthy native profiler evidence validation", () => {
 		expect(modes("cpu-only")).toEqual({ v8CpuProfiling: true, nativeTracing: false, allocationSampling: false });
 		expect(modes("self-only")).toEqual({ v8CpuProfiling: false, nativeTracing: false, allocationSampling: false });
 		expect(modes("self-trace")).toEqual({ v8CpuProfiling: false, nativeTracing: true, allocationSampling: false });
-		expect(source).toContain("if(captureModes.nativeTracing)try{");
-		expect(source).toContain('if(captureModes.v8CpuProfiling){await cdp.send("Profiler.start")');
+		expect(source).toMatch(/if\s*\(\s*captureModes\.nativeTracing\s*\)\s*try\s*\{/u);
+		expect(source).toMatch(
+			/if\s*\(\s*captureModes\.v8CpuProfiling\s*\)\s*\{\s*await\s+cdp\.send\(\s*"Profiler\.start"\s*\)/u
+		);
 	});
 	it("bounds a handoff-only trace without verbose background GC or CPU sampling", () => {
 		expect(categories(["IndexedDB", "leveldb", "disabled-by-default-v8.gc"], true)).toEqual([
@@ -184,7 +191,9 @@ describe("healthy native profiler evidence validation", () => {
 			"IndexedDB",
 			"leveldb",
 		]);
-		expect(source).toContain('if(criticalTraceFailed)throw Error("PRIOR_NATIVE_TRACE_DID_NOT_JOIN")');
+		expect(source).toMatch(
+			/if\s*\(\s*criticalTraceFailed\s*\)\s*throw\s+Error\(\s*"PRIOR_NATIVE_TRACE_DID_NOT_JOIN"\s*\)/u
+		);
 		expect(source).toContain("Observed application bundles only; other debugger/eval scripts are not claimed pinned");
 	});
 	it("repairs observed native ring overflow by retaining renderer callbacks and GC without verbose IndexedDB/leveldb", () => {
@@ -193,24 +202,31 @@ describe("healthy native profiler evidence validation", () => {
 			"blink.user_timing",
 			"disabled-by-default-v8.gc",
 		]);
-		expect(source).toContain("const sourceScriptsAtBoundary=[...scripts.values()]");
-		expect(source).toContain("capture.deferredBeforeExportMilliseconds=activeExportStartedAt-capture.stopRequestedAt");
-		expect(source).toContain("traceBufferSizeInKb:65536");
+		expect(source).toMatch(/const\s+sourceScriptsAtBoundary\s*=\s*\[\s*\.\.\.scripts\.values\(\s*\)\s*\]/u);
+		expect(source).toMatch(
+			/capture\.deferredBeforeExportMilliseconds\s*=\s*activeExportStartedAt\s*-\s*capture\.stopRequestedAt/u
+		);
+		expect(source).toMatch(/traceBufferSizeInKb:\s*65536/u);
 	});
 	it("stops trace production through tiny metadata before serializing the large body/counter snapshots", () => {
-		const finallyBody = healthySource.slice(healthySource.indexOf("const apiEnd=performance.now()"));
-		expect(finallyBody.indexOf("fullSnapshot=endFullFunctionWindow()")).toBeLessThan(
-			finallyBody.indexOf('fullBoundary("trace-stop"')
-		);
-		expect(finallyBody.indexOf('fullBoundary("trace-stop"')).toBeLessThan(finallyBody.indexOf('fullBoundary("end"'));
-		const control = finallyBody.slice(
-			finallyBody.indexOf('fullBoundary("trace-stop"'),
-			finallyBody.indexOf('fullBoundary("end"')
-		);
+		const apiEndOffset = healthySource.search(/const\s+apiEnd\s*=\s*performance\.now\(\s*\)/u);
+		expect(apiEndOffset).toBeGreaterThanOrEqual(0);
+		const finallyBody = healthySource.slice(apiEndOffset);
+		const fullSnapshotOffset = finallyBody.search(/fullSnapshot\s*=\s*endFullFunctionWindow\(\s*\)/u);
+		const traceStopOffset = finallyBody.search(/fullBoundary\(\s*"trace-stop"\s*,/u);
+		const endOffset = finallyBody.search(/fullBoundary\(\s*"end"\s*,/u);
+		expect(fullSnapshotOffset).toBeGreaterThanOrEqual(0);
+		expect(traceStopOffset).toBeGreaterThanOrEqual(0);
+		expect(endOffset).toBeGreaterThanOrEqual(0);
+		expect(fullSnapshotOffset).toBeLessThan(traceStopOffset);
+		expect(traceStopOffset).toBeLessThan(endOffset);
+		const control = finallyBody.slice(traceStopOffset, endOffset);
 		expect(control).not.toContain("exactCriticalCounters");
 		expect(control).not.toContain("fullSnapshot");
-		expect(source).toContain("if(!capture.traceStarted||capture.traceEndAcknowledgedAt!==undefined)return");
-		expect(source).toContain("activeCapture.traceStopControl.returnedAt=performance.now()");
+		expect(source).toMatch(
+			/if\s*\(\s*!capture\.traceStarted\s*\|\|\s*capture\.traceEndAcknowledgedAt\s*!==\s*undefined\s*\)\s*return/u
+		);
+		expect(source).toMatch(/activeCapture\.traceStopControl\.returnedAt\s*=\s*performance\.now\(\s*\)/u);
 	});
 	it("adds only available exact microtask/task categories for the measured remaining gap", () => {
 		expect(
@@ -227,7 +243,7 @@ describe("healthy native profiler evidence validation", () => {
 			"disabled-by-default-v8.gc",
 			"toplevel",
 		]);
-		expect(source).toContain("traceBufferSizeInKb:65536");
-		expect(source).toContain("128*1024*1024");
+		expect(source).toMatch(/traceBufferSizeInKb:\s*65536/u);
+		expect(source).toMatch(/128\s*\*\s*1024\s*\*\s*1024/u);
 	});
 });

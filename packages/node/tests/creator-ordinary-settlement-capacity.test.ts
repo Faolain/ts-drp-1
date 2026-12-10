@@ -885,9 +885,13 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			)(withExactStandIns(compiledBindings));
 		compiler.outputNumber("drain", compiled);
 		expect(evaluateCreatorNoneResourceProgramForSizing(compiler.finish(), new Map())?.get("drain")).toBe(scalar);
-		expect(builderExpression("journalHeaderPlan")).toBe("record({...journalPlanFields, prefixes: tuple([])})");
-		expect(builderExpression("envelopes")).toContain("4 * aheFrame.byteLength, headerOnlyDrain)");
-		expect(builderExpression("roots")).toContain("compiler.product(4, width(aheFrame)), headerOnlyDrainTerm)");
+		expect(builderExpression("journalHeaderPlan")).toMatch(
+			/^record\(\{\s*\.\.\.journalPlanFields,\s*prefixes:\s*tuple\(\[\]\)\s*,?\s*\}\)$/u
+		);
+		expect(builderExpression("envelopes")).toMatch(/4 \* aheFrame\.byteLength,\s*headerOnlyDrain\s*,?\s*\)/u);
+		expect(builderExpression("roots")).toMatch(
+			/compiler\.product\(4,\s*width\(aheFrame\)\),\s*headerOnlyDrainTerm\s*,?\s*\)/u
+		);
 		const generationBindings = {
 				sum: (...parts: number[]) => sum(parts),
 				lifetimeBase: () => unknown,
@@ -1944,7 +1948,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 		expect(body).toContain("current.sourceLinkedApplicationEffects");
 		expect(body).toContain("sourceFacts.sourceLinkedApplicationEffects");
 		expect(body).toContain("compareBytes(row.exactCanonicalPreimageBytes, bytes) === 0");
-		expect(body).toContain("matches.length === 0 || matches.some");
+		expect(body).toMatch(/matches\.length === 0 \|\|\s*matches\.some\b/u);
 		expect(body).toContain("ordinary source-linked APP effect is unavailable");
 		expect(body).toContain("captureKnownProtectedMaterial()");
 		expect(body).toContain("native.outbox");

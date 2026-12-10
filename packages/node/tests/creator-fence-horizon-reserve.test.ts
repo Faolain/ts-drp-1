@@ -82,7 +82,7 @@ it("an ordinary admission whose own phases fit but whose successor fence's horiz
 });
 
 it("the composer asks the one live-journal function for the fence horizon on ordinary quotes", () => {
-	expect(source).toContain(
-		"...(preclose ? {} : { fenceHorizon: true, successorClosedMembershipByteLength: creatorFenceHorizonMembershipWidthForSizing({"
+	expect(source).toMatch(
+		/\.\.\.\(preclose\s*\?\s*\{\}\s*:\s*\{\s*fenceHorizon:\s*true,\s*successorClosedMembershipByteLength:\s*creatorFenceHorizonMembershipWidthForSizing\(\s*\{/u
 	);
 });

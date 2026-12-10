@@ -2370,7 +2370,9 @@ describe("readiness-owned no-effect snapshot readback", () => {
 			if (
 				ts.isCallExpression(node) &&
 				node.expression.getText(rollback) === "maximumWidth" &&
-				node.getText(rollback).includes("maintenanceCanonicalWidth({scopes: retainedInventory, owner: retainedOwner})")
+				/maintenanceCanonicalWidth\(\s*\{\s*scopes:\s*retainedInventory,\s*owner:\s*retainedOwner\s*,?\s*\}\s*\)/u.test(
+					node.getText(rollback)
+				)
 			)
 				terms.push(node);
 			ts.forEachChild(node, visitExact);

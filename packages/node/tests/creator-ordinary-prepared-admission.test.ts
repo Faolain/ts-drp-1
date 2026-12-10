@@ -519,11 +519,11 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 		const rollback = readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8");
 		// The original exact comparison remains the default. Only the separately
 		// tested one-fence postimage may use its current signed-leaf verifier.
-		expect(rollback).toContain("? closedRetirementEqual(nativeRows.plans, oldNativeRows.plans)");
-		expect(rollback).toContain(
-			": creatorOrdinaryMandatoryFencePlansCorrespond(nativeRows, oldNativeRows, currentTrust"
+		expect(rollback).toMatch(/\?\s*closedRetirementEqual\(\s*nativeRows\.plans,\s*oldNativeRows\.plans\s*\)/u);
+		expect(rollback).toMatch(
+			/:\s*creatorOrdinaryMandatoryFencePlansCorrespond\(\s*nativeRows,\s*oldNativeRows,\s*currentTrust\b/u
 		);
-		expect(rollback).toContain("if (!plansCorrespond ||");
+		expect(rollback).toMatch(/if\s*\(\s*!plansCorrespond\s*\|\|/u);
 		expect(rollback).toContain("use.nativeReaderRefs");
 		expect(rollback).toContain("use.snapshotScopes");
 		expect(rollback).toContain("if (preparedCapacityOnly && preparedJournal === undefined) throw unavailable");

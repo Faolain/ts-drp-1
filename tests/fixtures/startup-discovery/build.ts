@@ -1425,14 +1425,16 @@ function observation(directory: string, classificationFault = false, pendingPubl
 						);
 						const initialGuards = widenNodes.filter(
 							(node): node is ts.IfStatement =>
-								ts.isIfStatement(node) && node.expression.getText(ast).startsWith("next.participants.length !== 4 ||")
+								ts.isIfStatement(node) &&
+								node.expression.getText(ast).replace(/\s+/gu, "").startsWith("next.participants.length!==4||")
 						);
 						const contextGuards = widenNodes.filter(
 							(node): node is ts.IfStatement =>
 								ts.isIfStatement(node) &&
 								node.expression
 									.getText(ast)
-									.startsWith("!sameMaintenanceCapacityData(base.generations, next.generations) ||")
+									.replace(/\s+/gu, "")
+									.startsWith("!sameMaintenanceCapacityData(base.generations,next.generations)||")
 						);
 						const helpers = new Map<string, ts.ArrowFunction>();
 						for (const node of widenNodes)
@@ -1476,11 +1478,11 @@ function observation(directory: string, classificationFault = false, pendingPubl
 							contextOperands = orOperands(contextGuard.expression);
 						if (
 							initialOperands.length !== 2 ||
-							initialOperands[0]?.getText(ast) !== "next.participants.length !== 4" ||
-							!initialOperands[1]?.getText(ast).startsWith("!next.signingPhysicalRows.every") ||
+							initialOperands[0]?.getText(ast).replace(/\s+/gu, "") !== "next.participants.length!==4" ||
+							!initialOperands[1]?.getText(ast).replace(/\s+/gu, "").startsWith("!next.signingPhysicalRows.every") ||
 							contextOperands.length !== 7 ||
-							contextOperands.map((node) => node.getText(ast)).join("|") !==
-								'!sameMaintenanceCapacityData(base.generations, next.generations)|!sameMaintenanceCapacityData(base.signingProtection, next.signingProtection)|!exactExcept(base.floor, next.floor, ["revision"])|!exactExcept(base.ahe, next.ahe, ["revision", "sequence", "completed"])|base.ahe.active !== null|next.ahe.active !== null|(base.ahe.completed == null) !== (next.ahe.completed == null)'
+							contextOperands.map((node) => node.getText(ast).replace(/\s+/gu, "")).join("|") !==
+								'!sameMaintenanceCapacityData(base.generations,next.generations)|!sameMaintenanceCapacityData(base.signingProtection,next.signingProtection)|!exactExcept(base.floor,next.floor,["revision"])|!exactExcept(base.ahe,next.ahe,["revision","sequence","completed"])|base.ahe.active!==null|next.ahe.active!==null|(base.ahe.completed==null)!==(next.ahe.completed==null)'
 						)
 							throw new Error("FINISHING_ENVELOPE_SHADOW_CAPACITY_PREDICATES_CHANGED");
 						insertions.push({
@@ -1594,8 +1596,8 @@ function observation(directory: string, classificationFault = false, pendingPubl
 						const incompleteFallbacks = composeNodes.filter(
 							(node): node is ts.IfStatement =>
 								ts.isIfStatement(node) &&
-								node.expression.getText(ast) ===
-									"(!complete || result === undefined) && preclose && conservativeCurrentFuture && !adoptionDrain"
+								node.expression.getText(ast).replace(/\s+/gu, "") ===
+									"(!complete||result===undefined)&&preclose&&conservativeCurrentFuture&&!adoptionDrain"
 						);
 						if (
 							exactFallbacks.length !== 2 ||
@@ -1609,8 +1611,8 @@ function observation(directory: string, classificationFault = false, pendingPubl
 						for (const statement of exactFallbacks) {
 							if (!ts.isIfStatement(statement.parent))
 								throw new Error("FINISHING_ENVELOPE_SHADOW_COMPOSER_FALLBACK_PARENT_CHANGED");
-							const predicate = statement.parent.expression.getText(ast);
-							if (predicate === "capacityInconclusive || widenedContinuation === undefined")
+							const predicate = statement.parent.expression.getText(ast).replace(/\s+/gu, "");
+							if (predicate === "capacityInconclusive||widenedContinuation===undefined")
 								fallbackChoices.push([statement, "capacity-tuple-unavailable", "undefined"]);
 							else if (predicate === "!future.ok") fallbackChoices.push([statement, "future-refusal", "future.reason"]);
 							else throw new Error("FINISHING_ENVELOPE_SHADOW_COMPOSER_FALLBACK_PREDICATE_CHANGED");
@@ -3374,14 +3376,17 @@ __incrementalChargeBefore=proof.accounting.chargedBytes;
 									collect(node.body);
 									const calls = children.filter(ts.isCallExpression),
 										material = calls.filter(
-											(call) => call.getText(ast) === "creatorOrdinaryApplicationResourceInput(facts)"
+											(call) =>
+												call.getText(ast).replace(/\s+/gu, "") === "creatorOrdinaryApplicationResourceInput(facts)"
 										),
-										callback = calls.filter((call) => call.getText(ast) === "reader(input)"),
+										callback = calls.filter((call) => call.getText(ast).replace(/\s+/gu, "") === "reader(input)"),
 										inputEncodes = calls
-											.filter((call) => call.getText(ast) === "closedRetirementBytes(input)")
+											.filter((call) => call.getText(ast).replace(/\s+/gu, "") === "closedRetirementBytes(input)")
 											.sort((a, b) => a.getStart(ast) - b.getStart(ast)),
 										mutation = calls.filter(
-											(call) => call.getText(ast) === "compareBytes(closedRetirementBytes(input), exactInputBytes)"
+											(call) =>
+												call.getText(ast).replace(/\s+/gu, "") ===
+												"compareBytes(closedRetirementBytes(input),exactInputBytes)"
 										);
 									// Fail closed on source drift: observe the same fresh brackets,
 									// full fallback and both full/seed mutation comparisons. Warm
@@ -3476,11 +3481,10 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 									const findSuccessfulReturn = (part: ts.Node): void => {
 										if (
 											ts.isReturnStatement(part) &&
-											part.expression
-												?.getText(ast)
-												.includes(
-													"Object.freeze({knownCarriers, unknownEncodedLengths, fullFutureProofEnvelopeByteLengths: envelopes})"
-												)
+											part.expression !== undefined &&
+											/Object\.freeze\(\s*\{\s*knownCarriers\s*,\s*unknownEncodedLengths\s*,\s*fullFutureProofEnvelopeByteLengths:\s*envelopes\s*,?\s*\}\s*\)/u.test(
+												part.expression.getText(ast)
+											)
 										)
 											successfulReturns.push(part);
 										ts.forEachChild(part, findSuccessfulReturn);
@@ -3651,7 +3655,10 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 							if (!acquisitionTry) throw new Error("CRITICAL_ORDINARY_ACQUISITION_BODY_CHANGED");
 							const statements = acquisitionTry.tryBlock.statements;
 							const acquisitionBoundary = (prefix: string): ts.Statement => {
-								const matches = statements.filter((statement) => statement.getText(ast).startsWith(prefix));
+								const normalizedPrefix = prefix.replace(/\s+/gu, "");
+								const matches = statements.filter((statement) =>
+									statement.getText(ast).replace(/\s+/gu, "").startsWith(normalizedPrefix)
+								);
 								if (matches.length !== 1) throw new Error(`CRITICAL_ORDINARY_ACQUISITION_BOUNDARY_CHANGED:${prefix}`);
 								return matches[0]!;
 							};
@@ -3734,18 +3741,16 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 							// Common setup stops at the original branch-seed declaration,
 							// before synchronous schedule enumeration; recursion owns a new
 							// span. The total/COMMON/schedule inclusive times overlap.
-							const common = raw.indexOf("const commonBranchSeeds = copyProspectiveMaintenanceBranchSeeds(");
+							const commonMatches = [
+								...raw.matchAll(/const\s+commonBranchSeeds\s*=\s*copyProspectiveMaintenanceBranchSeeds\s*\(/gu),
+							];
+							const common = commonMatches.length === 1 ? (commonMatches[0]!.index ?? -1) : -1;
 							const compose = ast.statements.find(
 								(node) =>
 									ts.isFunctionDeclaration(node) &&
 									node.name?.text === "composeProspectiveCreatorMaintenancePrefixesForSizing"
 							) as ts.FunctionDeclaration | undefined;
-							if (
-								common < 0 ||
-								common !== raw.lastIndexOf("const commonBranchSeeds = copyProspectiveMaintenanceBranchSeeds(") ||
-								!compose?.body
-							)
-								throw new Error("CRITICAL_COMMON_SETUP_SEAM_NOT_UNIQUE");
+							if (common < 0 || !compose?.body) throw new Error("CRITICAL_COMMON_SETUP_SEAM_NOT_UNIQUE");
 							insertions.push(
 								{
 									offset: compose.body.getStart(ast) + 1,
@@ -4130,17 +4135,20 @@ return (__criticalCensusValue:Parameters<typeof encodeCanonical>[0])=>{
 					}
 					// Keep only original accounting readouts after the phase diagnosis.
 					if (selectedEntry === "r8-source-binding" && path.endsWith("/creator-close.ts")) {
-						const marker =
-							"const compiled = await chargeCreatorIssuanceMaintenanceQuote(cold, unsignedBytes, planEffect, capture, capture !== undefined && capture === ordinaryProofSource);";
-						const offset = raw.indexOf(marker);
-						if (offset < 0 || offset !== raw.lastIndexOf(marker))
-							throw new Error("STARTUP_MIGRATION_QUOTE_CHARGE_NOT_UNIQUE");
+						const matches = [
+							...raw.matchAll(
+								/const\s+compiled\s*=\s*await\s+chargeCreatorIssuanceMaintenanceQuote\(\s*cold\s*,\s*unsignedBytes\s*,\s*planEffect\s*,\s*capture\s*,\s*capture\s*!==\s*undefined\s*&&\s*capture\s*===\s*ordinaryProofSource\s*,?\s*\);/gu
+							),
+						];
+						const match = matches.length === 1 ? matches[0] : undefined;
+						if (match?.index === undefined) throw new Error("STARTUP_MIGRATION_QUOTE_CHARGE_NOT_UNIQUE");
+						const offset = match.index;
 						insertions.push({
 							offset,
 							text: '\nif (Reflect.get(globalThis, "__r8TerminalContinuationDiagnostic") === true) __startupEvent("migration-proof-capture", {censusBytes:cold.proof.censusBytes.byteLength, chargedBytes:cold.proof.accounting.chargedBytes, maxBytes:cold.proof.accounting.maxBytes});\n',
 						});
 						insertions.push({
-							offset: offset + marker.length,
+							offset: offset + match[0].length,
 							text: '\nif (Reflect.get(globalThis, "__r8TerminalContinuationDiagnostic") === true) __startupEvent("migration-proof-enforced-forecast", {chargedBytes:cold.proof.accounting.chargedBytes, maxBytes:cold.proof.accounting.maxBytes, runtimeCensusOverheadByteLength:cold.runtimeCensusOverheadByteLength});\n',
 						});
 					}
@@ -4580,7 +4588,8 @@ return (__criticalCensusValue:Parameters<typeof encodeCanonical>[0])=>{
 									(row) =>
 										ts.isIdentifier(row.name) &&
 										row.name.text === "exhaustedNative" &&
-										row.initializer?.getText(ast) === "nativeObservations.find(({width, maxBytes}) => width > maxBytes)"
+										row.initializer?.getText(ast).replace(/\s+/gu, "") ===
+											"nativeObservations.find(({width,maxBytes})=>width>maxBytes)"
 								)
 							) {
 								completeForecastSites++;

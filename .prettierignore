@@ -9,17 +9,3 @@ tests/fixtures/track-p2-ab-operation-abi/artifact.mjs
 tests/fixtures/track-p2-c/*.mjs
 tests/fixtures/track-p2-c/contract.json
 tests/fixtures/track-p2-e/message-register/artifact.mjs
-.logs/
-**/.logs/
-packages/storage-browser/tests/fixtures/legacy-snapshot-transfer.mjs
-packages/storage-node/tests/fixtures/legacy-snapshot-transfer.mjs
-examples/chat/capacity-blueprint/blueprint.ts
-examples/chat/shares-v6-blueprint/blueprint.ts
-examples/grid/blueprint/blueprint.ts
-examples/grid/src/zone-state-artifact.mjs
-examples/grid/src/zone-state-predecessor-artifact.mjs
-examples/grid/src/zone-state-v3-artifact.mjs
-examples/threejs-arena/src/zone-blueprint/zone-state-artifact.mjs
-examples/threejs-arena/src/zone-blueprint/zone-state-predecessor-artifact.mjs
-packages/blueprints/blueprint/canvas/blueprint.ts
-packages/blueprints/src/v3-canvas-artifact.mjs

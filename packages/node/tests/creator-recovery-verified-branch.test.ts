@@ -253,8 +253,8 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		.join("\n");
 	if (cold) {
 		const call =
-			"evidenceOwner === undefined ? openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({\n\t\t\t\t...verifiedBranch, closure,\n\t\t\t}, charge) : evidenceOwner.source(verifiedBranch, closure, charge)";
-		if (!source.includes(call)) throw Error("VERIFIED_BRANCH_COLD_COMPARISON_SEAM_CHANGED");
+			/evidenceOwner === undefined\s*\?\s*openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch\(\s*\{\s*\.\.\.verifiedBranch,\s*closure,?\s*\},\s*charge,?\s*\)\s*:\s*evidenceOwner\.source\(\s*verifiedBranch,\s*closure,\s*charge,?\s*\)/u;
+		if (!call.test(source)) throw Error("VERIFIED_BRANCH_COLD_COMPARISON_SEAM_CHANGED");
 		source = source.replace(
 			call,
 			"openCreatorSnapshotRecoverySourceTrust({currentTrust, closure, anchorChain: envelopes, exactCanonicalPinnedGenesisTrustStateRecordBytes: pinBytes})"

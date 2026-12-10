@@ -1785,12 +1785,12 @@ describe("native census consumes the certificate's complete authenticated anchor
 		const guard = unique(
 			(node): node is ts.ExpressionStatement =>
 				ts.isExpressionStatement(node) &&
-				node.getText(parsed).startsWith("requireLaw(\n\t\t\t\tchild.dependencyAnchors.every")
+				/^requireLaw\(\s*child\.dependencyAnchors\.every\([\s\S]*\bknown\.some\(/u.test(node.getText(parsed))
 		);
 		const original = known.getText(parsed);
 		const declaration = omitChain
 			? original.replace(
-					/\.\.\.\[\.\.\.forward\.certificates, \.(?:.|\n)*?\.flatMap\(proof => proof\.dependencyAnchors\),/,
+					/\.\.\.\[\s*\.\.\.forward\.certificates,\s*\.\.\.\(forward\.pending\?\.certificates\s*\?\?\s*\[\]\),?\s*\]\.flatMap\(\s*\(?proof\)?\s*=>\s*proof\.dependencyAnchors\s*\),?/u,
 					""
 				)
 			: original;
@@ -1867,6 +1867,7 @@ describe("scoped maintenance and measured ordinary entitlements", () => {
 				ts.isIfStatement(node) &&
 				node.expression
 					.getText(parsed)
+					.replace(/\s+/g, " ")
 					.includes("ownerBook === undefined || sum(ownerBook.projectByteLengths(knownCarriers).whole")
 		);
 		const makeOwner = (maximum: number) =>
@@ -10649,11 +10650,12 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 			{ ...original, certificates: [{ roles: { operationalSources: [{ closedEpoch: 0 }] } }] },
 		])
 			expect(select(basis, forward)).toBe(false);
-		const originalRead = declaration("readProspectiveCreatorMaintenancePrefixesForSizing");
+		const originalRead = declaration("readProspectiveCreatorMaintenancePrefixesForSizing").replace(/\s+/g, " ");
 		expect(originalRead).toContain("memberships, syntax, conservativeCurrentFuture");
-		expect(originalRead.indexOf("source!.readClosedJournalMembershipPrefixes()")).toBeLessThan(
-			originalRead.indexOf("const conservativeCurrentFuture")
-		);
+		const readPrefixesAt = originalRead.indexOf("source!.readClosedJournalMembershipPrefixes()");
+		const flagAt = originalRead.indexOf("const conservativeCurrentFuture");
+		expect(readPrefixesAt).toBeGreaterThanOrEqual(0);
+		expect(readPrefixesAt).toBeLessThan(flagAt);
 	});
 });
 
@@ -13182,22 +13184,23 @@ describe("recovery-role readback metadata syntax affected controls", () => {
 		if (!opened.ok) throw Error("READBACK_GENUINE_PIN_FIXTURE");
 		expect(f.genuine(opened.trust, bytes)).toBe(true);
 		expect(f.genuine({ ...opened.trust }, bytes)).toBe(false);
-		const originalGenuineCheck = f.source.indexOf("genuineRecoveryTrust(captured.currentTrust, pinBytes)");
+		const normalizedSource = f.source.replace(/\s+/g, " ");
+		const originalGenuineCheck = normalizedSource.indexOf("genuineRecoveryTrust(captured.currentTrust, pinBytes)");
 		expect(originalGenuineCheck).toBeGreaterThanOrEqual(0);
 		expect(originalGenuineCheck).toBeLessThan(
-			f.source.indexOf("const syntax = evidenceOwner?.syntax ?? createCreatorCanonicalSyntaxReader()")
+			normalizedSource.indexOf("const syntax = evidenceOwner?.syntax ?? createCreatorCanonicalSyntaxReader()")
 		);
 		// A retained private syntax owner may already exist; its first semantic
 		// use still follows the original fresh nominal-trust admission check.
-		expect(originalGenuineCheck).toBeLessThan(f.source.indexOf("const carrier = select("));
+		expect(originalGenuineCheck).toBeLessThan(normalizedSource.indexOf("const carrier = select("));
 		for (const originalCheck of [
-			'"readback-checkpoint-trust", openCreatorCheckpointTrust, {',
-			"inspectCreatorClosedCutSuccessorBinding({",
-			"inspectCreatorTransitionAdvanceOwned({",
-			"openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch({",
-			"consumeCreatorRecoveryRoleRetiredReadback(",
+			/"readback-checkpoint-trust",\s*openCreatorCheckpointTrust,\s*\{/u,
+			/inspectCreatorClosedCutSuccessorBinding\(\s*\{/u,
+			/inspectCreatorTransitionAdvanceOwned\(\s*\{/u,
+			/openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch\(\s*\{/u,
+			/consumeCreatorRecoveryRoleRetiredReadback\(/u,
 		])
-			expect(f.source).toContain(originalCheck);
+			expect(f.source).toMatch(originalCheck);
 		// Only metadata and original admission predicates are executed here. Real
 		// complete role readback, snapshots, signatures and native currency remain
 		// covered by the existing genuine healthy/mature native fixtures.
@@ -13453,14 +13456,18 @@ describe("nominal historical frontier batch affected controls", () => {
 		};
 		visit(file);
 		expect(calls).toHaveLength(2);
-		expect(text).toContain("const predecessorHistoricalIssuance = receiveOnly ? undefined : openHistoricalIssuance()");
-		expect(text).toContain("const successorHistoricalIssuance = receiveOnly ? undefined : openHistoricalIssuance()");
-		expect(text).toContain("resolveVerifiedHistoricalSettlementFrontiers(successorHistoricalIssuance.capability");
-		expect(text).toContain(
-			'(successorAuthorization.kind === "latched-acl" ? successorAuthorization.value.members : []).flatMap('
+		expect(text).toMatch(
+			/const\s+predecessorHistoricalIssuance\s*=\s*receiveOnly\s*\?\s*undefined\s*:\s*openHistoricalIssuance\(\)/u
 		);
-		expect(text).toContain("await material.promotionDependencies?.release()");
-		expect(text).toContain("await maintenanceAdmission.beginWrite()");
+		expect(text).toMatch(
+			/const\s+successorHistoricalIssuance\s*=\s*receiveOnly\s*\?\s*undefined\s*:\s*openHistoricalIssuance\(\)/u
+		);
+		expect(text).toMatch(/resolveVerifiedHistoricalSettlementFrontiers\(\s*successorHistoricalIssuance\.capability/u);
+		expect(text).toMatch(
+			/\(\s*successorAuthorization\.kind\s*===\s*"latched-acl"\s*\?\s*successorAuthorization\.value\.members\s*:\s*\[\]\s*\)\.flatMap\(/u
+		);
+		expect(text).toMatch(/await\s+material\.promotionDependencies\?\.release\(\)/u);
+		expect(text).toMatch(/await\s+maintenanceAdmission\.beginWrite\(\)/u);
 		// This is resolver/caller-shape coverage, not acceptance of the controlled
 		// settlement outputs as signatures or evidence of native currency/cleanup.
 	});
@@ -13724,7 +13731,9 @@ describe("nominal historical frontier batch affected controls", () => {
 			"await material.promotionDependencies?.release()",
 		])
 			expect(before).toContain(required);
-		expect(f.initializer).toContain('settlementProfileFor(material.successor.trust.profileId) !== "v1" ? [] :');
+		expect(f.initializer.replace(/\s+/g, " ")).toContain(
+			'settlementProfileFor(material.successor.trust.profileId) !== "v1" ? [] :'
+		);
 	});
 });
 

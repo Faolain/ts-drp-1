@@ -82,7 +82,7 @@ describe("recipient early recovery-pool maintenance", () => {
 		const reopen = lull.slice(lull.indexOf("registration.blueprintClosing = false;"));
 		expect(reopen).toContain("registration.readinessMaintenanceEntered = false;");
 		expect(live).toMatch(
-			/registration\.blueprintClosing && registration\.readinessMaintenanceEntered !== true\) return Promise\.resolve\(\);/u
+			/registration\.blueprintClosing\s*&&\s*registration\.readinessMaintenanceEntered !== true\)\s*\)?\s*return Promise\.resolve\(\);/u
 		);
 	});
 
@@ -111,19 +111,21 @@ describe("recipient early recovery-pool maintenance", () => {
 		const pass = adoption.slice(adoption.indexOf("async function runReceivedRecoveryTurnoverPassScoped("));
 		const passBody = pass.slice(0, pass.indexOf("\n}\n"));
 		// The same capability resolves the sealed hold and goes to the reconciliation.
-		expect(passBody).toContain("currentTrust: source.currentTrust});");
-		expect(passBody).toContain("input.settle === true, source.currentTrust);");
+		expect(passBody).toMatch(
+			/resolveCreatorSnapshotRecoveryCloseHold\(\s*sealed\.hold,\s*\{[^}]*currentTrust:\s*source\.currentTrust,?\s*\}\s*\);/u
+		);
+		expect(passBody).toMatch(/input\.settle === true,\s*source\.currentTrust,?\s*\);/u);
 		const received = data.slice(data.indexOf("export async function reconcileCreatorReceivedSnapshotRecoveryRoles("));
 		const receivedBody = received.slice(0, received.indexOf("\n}\n"));
-		expect(receivedBody).toContain("currentTrust, undefined, true, true))");
+		expect(receivedBody).toMatch(/currentTrust,\s*undefined,\s*true,\s*true,?\s*\)\)/u);
 		// The received pass stays the recipient for retention although it supplies a trust. Row 257: it says so
 		// itself (receivedTurnover); the creator's maintenance job also drains suppressed journal prefixes and stays
 		// the creator.
-		expect(data).toContain(
-			'const retentionRole = currentTrust === undefined || receivedTurnover ? "recipient" as const : "creator" as const;'
+		expect(data).toMatch(
+			/const retentionRole =\s*currentTrust === undefined \|\| receivedTurnover\s*\?\s*\(?"recipient" as const\)?\s*:\s*\(?"creator" as const\)?;/u
 		);
-		expect(data).toContain("requireClosedWorkflowCompletion, currentTrust, ownedMaintenance, true)) ?");
-		expect(data.match(/currentTrust === undefined \? "recipient"/gu)).toBeNull();
+		expect(data).toMatch(/requireClosedWorkflowCompletion,\s*currentTrust,\s*ownedMaintenance,\s*true,?\s*\)\)\s*\?/u);
+		expect(data.match(/currentTrust === undefined\s*\?\s*\(?"recipient"/gu)).toBeNull();
 	});
 
 	it("keeps install-path cuts bound to the same owners", () => {

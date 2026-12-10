@@ -49,9 +49,9 @@ describe("issuance capacity refusal", () => {
 			expect(issuanceCapacityRefusalOf(other)).toBeUndefined();
 		// Both admission paths (received append and local issue) type through this one reader.
 		const live = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
-		expect(live).toContain("const capacity = issuanceCapacityRefusalOf(error);");
-		expect(live).toContain("v3 local issue transaction failed: ${issuanceCapacityRefusalOf(error) ??");
-		expect(live).not.toMatch(/issuanceCapacityRefusal\(reason\)/u);
+		expect(live).toMatch(/const\s+capacity\s*=\s*issuanceCapacityRefusalOf\(\s*error\s*\);/u);
+		expect(live).toMatch(/v3 local issue transaction failed: \$\{\s*issuanceCapacityRefusalOf\(\s*error\s*\)\s*\?\?/u);
+		expect(live).not.toMatch(/issuanceCapacityRefusal\(\s*reason\s*\)/u);
 	});
 	it("leaves other refusals alone", () => {
 		for (const reason of [

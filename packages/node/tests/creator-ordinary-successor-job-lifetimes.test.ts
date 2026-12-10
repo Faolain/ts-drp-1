@@ -322,7 +322,7 @@ describe("successor native jobs use distinct complete proof lifetimes", () => {
 			signing = declaration("readCreatorPlacementSigningCapacityForSizing");
 		expect(cached).toContain('parameters.set("settlement.fencePreimage", fencePreimage)');
 		expect(cached).toContain('parameters.set("settlement.futureLeaf", futureNative.futureLeaf)');
-		expect(signing).toContain('outputNumber("signing.finalPhaseBytes"');
+		expect(signing).toMatch(/outputNumber\(\s*"signing\.finalPhaseBytes"/u);
 		expect(signing).toContain("correlatedPhases[correlatedPhases.length - 1]!.frames.map");
 	});
 });

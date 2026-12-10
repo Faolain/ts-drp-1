@@ -245,8 +245,8 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 			source.indexOf("const semanticJournalProgress"),
 			source.indexOf("const journalControl = maximum(")
 		);
-		expect(progress).toMatch(/drain: record\(\{plan: observedJournalPlan,/u);
-		expect(source).toMatch(/const observedJournalPlan = closedJournalDrainPlanCarriers\(/u);
+		expect(progress).toMatch(/drain:\s*record\(\{\s*plan:\s*observedJournalPlan,/u);
+		expect(source).toMatch(/const\s+observedJournalPlan\s*=\s*closedJournalDrainPlanCarriers\(/u);
 	});
 
 	it("a carrier with no drain is unchanged", () => {
@@ -370,11 +370,15 @@ describe("C1 keeps the exact plan where it was", () => {
 		const carrier = compiled.carriers({ journal: value, ...rest })[0] as { control: { drain: { plan: unknown } } };
 		expect(JSON.stringify(carrier.control.drain.plan)).not.toContain("authorSequence");
 		// Each real acquisition charges the projected carriers and then every native control carrier, separately.
-		const sites = [...source.matchAll(/creatorIssuanceMaintenanceObservationCarriers\(\{journal: journal\.value,/gu)];
+		const sites = [
+			...source.matchAll(
+				/creatorIssuanceMaintenanceObservationCarriers\(\{\s*journal:\s*journal\.value,\s*snapshot,\s*ahe:\s*ahe\.value,\s*floor:\s*floorImage\.state,/gu
+			),
+		];
 		expect(sites.length).toBeGreaterThanOrEqual(1);
 		for (const site of sites)
-			expect(source.slice(site.index, site.index + 700)).toContain(
-				"for (const bytes of closedJournalNativeControlCarriers(journal.value))"
+			expect(source.slice(site.index, site.index + 700)).toMatch(
+				/for\s*\(\s*const\s+bytes\s+of\s+closedJournalNativeControlCarriers\(journal\.value\)\s*\)/u
 			);
 	});
 

@@ -329,7 +329,9 @@ describe("finite creator recovery maintenance immutable ownership", () => {
 		expect(declaration("reconcileCreatorSnapshotRecoveryRoles").parameters).toHaveLength(5);
 		const reconcile = declaration("reconcileSnapshotRecoveryRoles").getText(ast);
 		expect(reconcile).toContain("const closeObserved = await acquireClosedData(");
-		expect(reconcile).toContain("journalHeaderHold, ownedMaintenance, snapshotPreparation, nativePreparation)");
+		expect(reconcile).toMatch(
+			/journalHeaderHold,\s*ownedMaintenance,\s*snapshotPreparation,\s*nativePreparation,?\s*\)/u
+		);
 		const acquisition = declaration("acquireClosedData").getText(ast);
 		expect(acquisition).toContain("if (ownedMaintenance === undefined) parsing.release()");
 		expect(acquisition).toContain("facts = await authenticate(");

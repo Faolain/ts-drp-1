@@ -100,7 +100,7 @@ function visit(node: ts.Node): void {
 	}
 	if (
 		ts.isExpressionStatement(node) &&
-		node.getText(tree).startsWith("rows.push(Object.freeze({ journalSequence: ordinal")
+		/^rows\.push\(\s*Object\.freeze\(\s*\{\s*journalSequence:\s*ordinal\b/u.test(node.getText(tree))
 	)
 		membershipRow = node.getText(tree);
 	if (
