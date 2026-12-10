@@ -50,10 +50,15 @@ describe("visitCountedRange", () => {
 			]) {
 				const expected = await cursorWalk(db, range);
 				const visited: IDBValidKey[] = [];
-				const count = await visitCountedRange(db.transaction("rows").objectStore("rows"), range, 1_000, (value, key) => {
-					expect(key).toEqual([(value as { objectId: string }).objectId, (value as { sequence: number }).sequence]);
-					visited.push(key);
-				});
+				const count = await visitCountedRange(
+					db.transaction("rows").objectStore("rows"),
+					range,
+					1_000,
+					(value, key) => {
+						expect(key).toEqual([(value as { objectId: string }).objectId, (value as { sequence: number }).sequence]);
+						visited.push(key);
+					}
+				);
 				expect(visited).toEqual(expected);
 				expect(count).toBe(expected.length);
 			}
@@ -67,7 +72,9 @@ describe("visitCountedRange", () => {
 		try {
 			const range = IDBKeyRange.bound(["room"], ["room", []]);
 			const limited: IDBValidKey[] = [];
-			expect(await visitCountedRange(db.transaction("rows").objectStore("rows"), range, 33, (_, key) => limited.push(key))).toBe(33);
+			expect(
+				await visitCountedRange(db.transaction("rows").objectStore("rows"), range, 33, (_, key) => limited.push(key))
+			).toBe(33);
 			expect(limited).toEqual((await cursorWalk(db, range)).slice(0, 33));
 			let seen = 0;
 			await expect(

@@ -247,7 +247,9 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 					return;
 				}
 				const match = creatorVertices.find(
-					(v) => v.envelopeBytes.byteLength === message.data.byteLength && v.envelopeBytes.every((b, i) => b === message.data[i])
+					(v) =>
+						v.envelopeBytes.byteLength === message.data.byteLength &&
+						v.envelopeBytes.every((b, i) => b === message.data[i])
 				);
 				if (match === undefined) {
 					forgedRejected++;
@@ -589,7 +591,9 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			buildAuthorSequenceVector({
 				epochAnchorDigest: anchor,
 				authors: authors64,
-				heldSequencesByAuthor: new Map(authors64.map((a, i) => [a, Array.from({ length: i < 32 ? 25 : 150 }, (_, s) => s)])),
+				heldSequencesByAuthor: new Map(
+					authors64.map((a, i) => [a, Array.from({ length: i < 32 ? 25 : 150 }, (_, s) => s)])
+				),
 			})
 		).byteLength;
 
@@ -690,7 +694,11 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			localVertices: honestVerts,
 			remoteSv: noFpEqualSv,
 		});
-		expect(missingFpEquiv).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
+		expect(missingFpEquiv).toMatchObject({
+			mode: "fallback-exact",
+			reason: "equivocation-detected",
+			remoteAhead: true,
+		});
 
 		// Conflicting digest at seq 1 -> fingerprint mismatch triggers exact fallback even when local has newer vertices!
 		const conflictingRemoteSv = buildAuthorSequenceVector({
@@ -705,7 +713,11 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			localVertices: honestVerts,
 			remoteSv: conflictingRemoteSv,
 		});
-		expect(crossPeerEquiv).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
+		expect(crossPeerEquiv).toMatchObject({
+			mode: "fallback-exact",
+			reason: "equivocation-detected",
+			remoteAhead: true,
+		});
 
 		// Subset divergence: local holds [0, 1, 2, 3] while remote covers [0, 1, 2] with conflicting seq 1 digest ->
 		// subset fingerprint comparison detects divergence immediately instead of only shipping seq 3!
@@ -716,7 +728,11 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			localVertices: localAheadVerts,
 			remoteSv: conflictingRemoteSv,
 		});
-		expect(subsetDivergence).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
+		expect(subsetDivergence).toMatchObject({
+			mode: "fallback-exact",
+			reason: "equivocation-detected",
+			remoteAhead: true,
+		});
 
 		// 3. Bidirectional exact fallback in NodeRoomNetworkAdapter:
 		// Requester sends SV v2 ask on anchorOther while responder is on anchor -> responder BOTH publishes
@@ -815,7 +831,12 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			epochAnchorDigest: anchor,
 			authors,
 			heldSequencesByAuthor: new Map([[authors[0]!, [0, 2, 4, 6]]]),
-			heldVertices: [honestVerts[0]!, honestVerts[2]!, makeSyntheticEnvelope(authors[0]!, 4, anchor), makeSyntheticEnvelope(authors[0]!, 6, anchor)],
+			heldVertices: [
+				honestVerts[0]!,
+				honestVerts[2]!,
+				makeSyntheticEnvelope(authors[0]!, 4, anchor),
+				makeSyntheticEnvelope(authors[0]!, 6, anchor),
+			],
 			maxGapRanges: 1, // only [1,1) fits; seq 4 & 6 are clamped away -> truncated=true!
 		});
 		expect(fragmentedRemoteWithFp.truncated).toBe(true);
@@ -844,7 +865,11 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			localVertices: honestVerts,
 			remoteSv: fragmentedRemoteNoFp,
 		});
-		expect(fragNoFpFallback).toMatchObject({ mode: "fallback-exact", reason: "equivocation-detected", remoteAhead: true });
+		expect(fragNoFpFallback).toMatchObject({
+			mode: "fallback-exact",
+			reason: "equivocation-detected",
+			remoteAhead: true,
+		});
 
 		// 5. #askBackSv fallback: when remoteAhead=true but responder's reply SV returns undefined,
 		// responder falls back to exact v1 ask-back so requester-only ops are still published!

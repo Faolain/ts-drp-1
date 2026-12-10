@@ -685,103 +685,135 @@ describe("D.108d1b authenticated peer-local fresh-process issuance RED", () => {
 		expect(childPath.pathname.endsWith("phase-6a-creator-successor-local-author-child.mjs")).toBe(true);
 	});
 
-	it(D108D1B_CHILD_BEHAVIORS[0], async () => {
-		const result = await runSharedChild();
-		const proof = result.proof as
-			| Readonly<{
-					readonly authors?: Readonly<Record<string, string>>;
-					readonly oracle?: Readonly<Record<string, unknown>>;
-					readonly pid?: number;
-					readonly results?: readonly Readonly<Record<string, unknown>>[];
-			  }>
-			| undefined;
-		expect(proof?.pid).toEqual(expect.any(Number));
-		expect(proof?.pid).not.toBe(process.pid);
-		const expectedAcl = d108d1bChatAuthorities()
-			.map(({ author, groups }) => ({ author, groups: [...groups] }))
-			.sort((left, right) => left.author.localeCompare(right.author));
-		const oracle = proof?.oracle as
-			| Readonly<{
-					readonly malformedMemberControl?: Readonly<Record<string, unknown>>;
-					readonly aclMembers?: readonly Readonly<{ readonly author: string; readonly groups: readonly string[] }>[];
-					readonly bobCarrier?: Readonly<Record<string, unknown>>;
-			  }>
-			| undefined;
-		expect([...(oracle?.aclMembers ?? [])].sort((left, right) => left.author.localeCompare(right.author))).toEqual(
-			expectedAcl
-		);
-		expect(oracle?.aclMembers?.filter(({ groups }) => groups.includes("writer"))).toHaveLength(7);
-		expect(oracle?.aclMembers?.find(({ author }) => author === proof?.authors?.dave)?.groups).toEqual(["finality"]);
-		expect(oracle?.bobCarrier).toMatchObject({
-			exactlyOnce: true,
-			preimageMatches: true,
-			scopeMatches: true,
-			signatureMatches: true,
-			sourceKind: "received",
-		});
-		expect.soft(oracle?.malformedMemberControl).toEqual({
-			canonical: true,
-			digestMatches: true,
-			result: { ok: false, reason: "snapshot-mismatch" },
-		});
-		const results = proof?.results ?? [];
-		expect
-			.soft(results.map(({ name }) => name))
-			.toEqual([
-				"established-bob",
-				"fresh-carol",
-				"forged-future-outbox",
-				"malformed-future-outbox",
-				"future-outbox-read-failure",
-				"current-outbox-read-failure",
-				"current-outbox-issued-mismatch",
-				"stale-same-author-clone",
-				"wrong-author-right-signer",
-				"right-author-wrong-signer",
-				"two-nonzero-lineages",
-				"anchor-replay",
-				"signer-mutation",
-				"signature-alias",
-				"signer-throw",
-				"signer-reject",
-				"non-writer",
-				"selected-exhausted-lineage",
-				"foreign-exhausted-lineage",
-				"malformed-exhausted-lineage",
-				"missing-webcrypto",
-				"ed25519-unavailable",
-				"negative-lineage-next",
-				"unsafe-lineage-next",
-				"two-tab-shared-room-database",
-			]);
-		const [
-			established,
-			fresh,
-			forgedFuture,
-			malformedFuture,
-			backingFailure,
-			currentBackingFailure,
-			currentMismatch,
-			...remaining
-		] = results;
-		// Owner decision (D.108d1b amended after ea4eb158): other writers' nonzero lineages
-		// in the same room database are accepted; only the selected author's own lineage
-		// is bound, against its authenticated closed frontier.
-		const multiWriterNames = ["two-nonzero-lineages", "two-tab-shared-room-database"];
-		const multiWriter = multiWriterNames.map((name) => remaining.find((candidate) => candidate.name === name));
-		const rejected = remaining.filter((candidate) => !multiWriterNames.includes(String(candidate.name)));
-		for (const accepted of multiWriter) {
-			expect(accepted).toMatchObject({
-				effects: {
-					adoptionSwapCount: 0,
-					aheRecoverCount: 1,
-					installEpochAnchorCount: 1,
-					issuanceStoreShape: true,
-					publicationCount: 0,
-					snapshotOpenCount: 1,
-					subscribeCount: 1,
-					transactIssueCount: 1,
-				},
+	it(
+		D108D1B_CHILD_BEHAVIORS[0],
+		async () => {
+			const result = await runSharedChild();
+			const proof = result.proof as
+				| Readonly<{
+						readonly authors?: Readonly<Record<string, string>>;
+						readonly oracle?: Readonly<Record<string, unknown>>;
+						readonly pid?: number;
+						readonly results?: readonly Readonly<Record<string, unknown>>[];
+				  }>
+				| undefined;
+			expect(proof?.pid).toEqual(expect.any(Number));
+			expect(proof?.pid).not.toBe(process.pid);
+			const expectedAcl = d108d1bChatAuthorities()
+				.map(({ author, groups }) => ({ author, groups: [...groups] }))
+				.sort((left, right) => left.author.localeCompare(right.author));
+			const oracle = proof?.oracle as
+				| Readonly<{
+						readonly malformedMemberControl?: Readonly<Record<string, unknown>>;
+						readonly aclMembers?: readonly Readonly<{ readonly author: string; readonly groups: readonly string[] }>[];
+						readonly bobCarrier?: Readonly<Record<string, unknown>>;
+				  }>
+				| undefined;
+			expect([...(oracle?.aclMembers ?? [])].sort((left, right) => left.author.localeCompare(right.author))).toEqual(
+				expectedAcl
+			);
+			expect(oracle?.aclMembers?.filter(({ groups }) => groups.includes("writer"))).toHaveLength(7);
+			expect(oracle?.aclMembers?.find(({ author }) => author === proof?.authors?.dave)?.groups).toEqual(["finality"]);
+			expect(oracle?.bobCarrier).toMatchObject({
+				exactlyOnce: true,
+				preimageMatches: true,
+				scopeMatches: true,
+				signatureMatches: true,
+				sourceKind: "received",
+			});
+			expect.soft(oracle?.malformedMemberControl).toEqual({
+				canonical: true,
+				digestMatches: true,
+				result: { ok: false, reason: "snapshot-mismatch" },
+			});
+			const results = proof?.results ?? [];
+			expect
+				.soft(results.map(({ name }) => name))
+				.toEqual([
+					"established-bob",
+					"fresh-carol",
+					"forged-future-outbox",
+					"malformed-future-outbox",
+					"future-outbox-read-failure",
+					"current-outbox-read-failure",
+					"current-outbox-issued-mismatch",
+					"stale-same-author-clone",
+					"wrong-author-right-signer",
+					"right-author-wrong-signer",
+					"two-nonzero-lineages",
+					"anchor-replay",
+					"signer-mutation",
+					"signature-alias",
+					"signer-throw",
+					"signer-reject",
+					"non-writer",
+					"selected-exhausted-lineage",
+					"foreign-exhausted-lineage",
+					"malformed-exhausted-lineage",
+					"missing-webcrypto",
+					"ed25519-unavailable",
+					"negative-lineage-next",
+					"unsafe-lineage-next",
+					"two-tab-shared-room-database",
+				]);
+			const [
+				established,
+				fresh,
+				forgedFuture,
+				malformedFuture,
+				backingFailure,
+				currentBackingFailure,
+				currentMismatch,
+				...remaining
+			] = results;
+			// Owner decision (D.108d1b amended after ea4eb158): other writers' nonzero lineages
+			// in the same room database are accepted; only the selected author's own lineage
+			// is bound, against its authenticated closed frontier.
+			const multiWriterNames = ["two-nonzero-lineages", "two-tab-shared-room-database"];
+			const multiWriter = multiWriterNames.map((name) => remaining.find((candidate) => candidate.name === name));
+			const rejected = remaining.filter((candidate) => !multiWriterNames.includes(String(candidate.name)));
+			for (const accepted of multiWriter) {
+				expect(accepted).toMatchObject({
+					effects: {
+						adoptionSwapCount: 0,
+						aheRecoverCount: 1,
+						installEpochAnchorCount: 1,
+						issuanceStoreShape: true,
+						publicationCount: 0,
+						snapshotOpenCount: 1,
+						subscribeCount: 1,
+						transactIssueCount: 1,
+					},
+					issued: {
+						acceptedJournalAuthor: proof?.authors?.bob,
+						author: proof?.authors?.bob,
+						authorSequence: 1,
+						issuedRowAuthor: proof?.authors?.bob,
+						outboxRowAuthor: proof?.authors?.bob,
+					},
+					result: { lifecycle: "active", ok: true, recovery: "active-new" },
+				});
+				// Only Bob's own lineage gains a row; every co-resident writer's is untouched.
+				const before = accepted?.lineagesBefore as readonly Readonly<{ author: string; next: number }>[] | undefined;
+				const after = accepted?.lineagesAfter as readonly Readonly<{ author: string; next: number }>[] | undefined;
+				expect(before?.length).toBeGreaterThanOrEqual(2);
+				expect(after?.map(({ author }) => author)).toEqual(before?.map(({ author }) => author));
+				for (const lineage of before ?? []) {
+					const next = after?.find(({ author }) => author === lineage.author)?.next;
+					if (lineage.author === proof?.authors?.bob) expect(next).toBe(lineage.next + 1);
+					else {
+						expect(lineage.next).toBeGreaterThan(0);
+						expect(next).toBe(lineage.next);
+					}
+				}
+				expect(before?.find(({ author }) => author === proof?.authors?.bob)?.next).toBe(1);
+			}
+			expect(
+				(multiWriter[1]?.lineagesBefore as readonly Readonly<{ author: string }>[] | undefined)?.some(
+					({ author }) => author === proof?.authors?.alice
+				)
+			).toBe(true);
+			expect(established).toMatchObject({
 				issued: {
 					acceptedJournalAuthor: proof?.authors?.bob,
 					author: proof?.authors?.bob,
@@ -790,252 +822,236 @@ describe("D.108d1b authenticated peer-local fresh-process issuance RED", () => {
 					outboxRowAuthor: proof?.authors?.bob,
 				},
 				result: { lifecycle: "active", ok: true, recovery: "active-new" },
+				repeat: {
+					issued: {
+						acceptedJournalAuthor: proof?.authors?.bob,
+						author: proof?.authors?.bob,
+						authorSequence: 2,
+						issuedRowAuthor: proof?.authors?.bob,
+						outboxRowAuthor: proof?.authors?.bob,
+					},
+					result: { lifecycle: "active", ok: true, recovery: "active-new" },
+				},
 			});
-			// Only Bob's own lineage gains a row; every co-resident writer's is untouched.
-			const before = accepted?.lineagesBefore as readonly Readonly<{ author: string; next: number }>[] | undefined;
-			const after = accepted?.lineagesAfter as readonly Readonly<{ author: string; next: number }>[] | undefined;
-			expect(before?.length).toBeGreaterThanOrEqual(2);
-			expect(after?.map(({ author }) => author)).toEqual(before?.map(({ author }) => author));
-			for (const lineage of before ?? []) {
-				const next = after?.find(({ author }) => author === lineage.author)?.next;
-				if (lineage.author === proof?.authors?.bob) expect(next).toBe(lineage.next + 1);
-				else {
-					expect(lineage.next).toBeGreaterThan(0);
-					expect(next).toBe(lineage.next);
-				}
-			}
-			expect(before?.find(({ author }) => author === proof?.authors?.bob)?.next).toBe(1);
-		}
-		expect(
-			(multiWriter[1]?.lineagesBefore as readonly Readonly<{ author: string }>[] | undefined)?.some(
-				({ author }) => author === proof?.authors?.alice
-			)
-		).toBe(true);
-		expect(established).toMatchObject({
-			issued: {
-				acceptedJournalAuthor: proof?.authors?.bob,
-				author: proof?.authors?.bob,
-				authorSequence: 1,
-				issuedRowAuthor: proof?.authors?.bob,
-				outboxRowAuthor: proof?.authors?.bob,
-			},
-			result: { lifecycle: "active", ok: true, recovery: "active-new" },
-			repeat: {
+			expect(fresh).toMatchObject({
 				issued: {
-					acceptedJournalAuthor: proof?.authors?.bob,
-					author: proof?.authors?.bob,
-					authorSequence: 2,
-					issuedRowAuthor: proof?.authors?.bob,
-					outboxRowAuthor: proof?.authors?.bob,
+					acceptedJournalAuthor: proof?.authors?.carol,
+					author: proof?.authors?.carol,
+					authorSequence: 0,
+					issuedRowAuthor: proof?.authors?.carol,
+					outboxRowAuthor: proof?.authors?.carol,
 				},
 				result: { lifecycle: "active", ok: true, recovery: "active-new" },
-			},
-		});
-		expect(fresh).toMatchObject({
-			issued: {
-				acceptedJournalAuthor: proof?.authors?.carol,
-				author: proof?.authors?.carol,
-				authorSequence: 0,
-				issuedRowAuthor: proof?.authors?.carol,
-				outboxRowAuthor: proof?.authors?.carol,
-			},
-			result: { lifecycle: "active", ok: true, recovery: "active-new" },
-		});
-		// ea4eb158 appends the recovery's own detail to the refusal kind ("kind: detail").
-		for (const [control, detail] of [
-			[forgedFuture, "creator predecessor recovery failed: admission-rejected: v3 recovery vertex is not authenticated"],
-			[malformedFuture, "creator predecessor recovery failed: admission-rejected: v3 recovery vertex is not authenticated"],
-			[backingFailure, "creator predecessor recovery failed: issuance-rejected: v3 recovery outbox read failed"],
-		] as const) {
-			expect(control).toMatchObject({
-				effects: {
-					adoptionSwapCount: 0,
-					aheRecoverCount: 2,
-					installEpochAnchorCount: 1,
-					issuanceStoreShape: true,
-					publicationCount: 0,
-					snapshotOpenCount: 2,
-					subscribeCount: 1,
-					transactIssueCount: 1,
-				},
-				issued: { author: proof?.authors?.bob, authorSequence: 1 },
-				repeat: { result: { detail, kind: "recovery-rejected", ok: false } },
-				result: { lifecycle: "active", ok: true, recovery: "active-new" },
 			});
-		}
-		for (const [control, detail] of [
-			[currentBackingFailure, "creator predecessor recovery failed: issuance-rejected: v3 recovery issued record read failed"],
-			// The current row's outbox/issued cross-check still refuses before any live effect.
-			[currentMismatch, "creator predecessor recovery failed: issuance-rejected: v3 recovery issued record does not match"],
-		] as const) {
-			expect(control).toMatchObject({
-				effects: {
-					adoptionSwapCount: 0,
-					aheRecoverCount: 1,
-					installEpochAnchorCount: 0,
-					issuanceStoreShape: true,
-					publicationCount: 0,
-					snapshotOpenCount: 1,
-					subscribeCount: 0,
-					transactIssueCount: 0,
-				},
-				result: {
-					detail,
-					kind: "recovery-rejected",
-					ok: false,
-				},
-			});
-		}
-		const writerAuthors = d108d1bChatAuthorities()
-			.filter(({ groups }) => groups.includes("writer"))
-			.map(({ author }) => author)
-			.sort();
-		for (const [accepted, reopenCount] of [
-			[established, 2],
-			[fresh, 1],
-			[multiWriter[0], 1],
-			[multiWriter[1], 1],
-		] as const) {
-			const effects = accepted?.effects as
-				| Readonly<{
-						readonly aheRecoverCount?: number;
-						readonly authorityEvents?: readonly Readonly<{
-							readonly attempt: number;
-							readonly author?: string;
-							readonly kind: string;
-						}>[];
-						readonly issuanceStoreShape?: boolean;
-						readonly lineageReads?: readonly string[];
-						readonly order?: readonly string[];
-						readonly snapshotOpenCount?: number;
-				  }>
-				| undefined;
-			expect(effects?.aheRecoverCount).toBe(reopenCount);
-			expect(effects?.snapshotOpenCount).toBe(reopenCount);
-			expect(effects?.issuanceStoreShape).toBe(true);
-			const reads = effects?.lineageReads ?? [];
-			expect(reads).toHaveLength(7 * reopenCount);
-			for (let offset = 0; offset < reads.length; offset += 7) {
-				expect([...reads.slice(offset, offset + 7)].sort()).toEqual(writerAuthors);
+			// ea4eb158 appends the recovery's own detail to the refusal kind ("kind: detail").
+			for (const [control, detail] of [
+				[
+					forgedFuture,
+					"creator predecessor recovery failed: admission-rejected: v3 recovery vertex is not authenticated",
+				],
+				[
+					malformedFuture,
+					"creator predecessor recovery failed: admission-rejected: v3 recovery vertex is not authenticated",
+				],
+				[backingFailure, "creator predecessor recovery failed: issuance-rejected: v3 recovery outbox read failed"],
+			] as const) {
+				expect(control).toMatchObject({
+					effects: {
+						adoptionSwapCount: 0,
+						aheRecoverCount: 2,
+						installEpochAnchorCount: 1,
+						issuanceStoreShape: true,
+						publicationCount: 0,
+						snapshotOpenCount: 2,
+						subscribeCount: 1,
+						transactIssueCount: 1,
+					},
+					issued: { author: proof?.authors?.bob, authorSequence: 1 },
+					repeat: { result: { detail, kind: "recovery-rejected", ok: false } },
+					result: { lifecycle: "active", ok: true, recovery: "active-new" },
+				});
 			}
-			const signerCalls = accepted?.signerCalls as readonly Readonly<{
-				bytes: string;
-				matchesDurableCarrier: boolean;
-				ordinary: boolean;
-				use: string;
-			}>[];
-			expect(signerCalls).toHaveLength(2 * reopenCount);
-			expect(signerCalls.every(({ bytes, ordinary }) => ordinary && bytes.length === 64)).toBe(true);
-			const possessions = signerCalls.filter(({ use }) => use === "possession");
-			expect(possessions).toHaveLength(reopenCount);
-			expect(possessions.every(({ matchesDurableCarrier }) => !matchesDurableCarrier)).toBe(true);
-			const order = effects?.order ?? [];
-			const possessionIndices = order.flatMap((entry, index) => (entry === "possession:signer" ? [index] : []));
-			expect(possessionIndices).toHaveLength(reopenCount);
-			for (const [positionIndex, position] of possessionIndices.entries()) {
-				const end = possessionIndices[positionIndex + 1] ?? order.length;
-				const selected = order.slice(position + 1, end).filter((entry) => entry.startsWith("lineage:"));
-				expect(selected).toHaveLength(7);
+			for (const [control, detail] of [
+				[
+					currentBackingFailure,
+					"creator predecessor recovery failed: issuance-rejected: v3 recovery issued record read failed",
+				],
+				// The current row's outbox/issued cross-check still refuses before any live effect.
+				[
+					currentMismatch,
+					"creator predecessor recovery failed: issuance-rejected: v3 recovery issued record does not match",
+				],
+			] as const) {
+				expect(control).toMatchObject({
+					effects: {
+						adoptionSwapCount: 0,
+						aheRecoverCount: 1,
+						installEpochAnchorCount: 0,
+						issuanceStoreShape: true,
+						publicationCount: 0,
+						snapshotOpenCount: 1,
+						subscribeCount: 0,
+						transactIssueCount: 0,
+					},
+					result: {
+						detail,
+						kind: "recovery-rejected",
+						ok: false,
+					},
+				});
 			}
-			const authorityEvents = effects?.authorityEvents ?? [];
-			expect.soft(authorityEvents).toHaveLength(8 * reopenCount);
-			for (let attempt = 0; attempt < reopenCount; attempt += 1) {
-				const window = authorityEvents.filter((event) => event.attempt === attempt);
-				expect.soft(window[0]).toEqual({ attempt, kind: "possession-signer" });
-				expect
-					.soft(window.slice(1).map(({ author, kind }) => ({ author, kind })))
-					.toEqual(writerAuthors.map((author) => ({ author, kind: "lineage-read" })));
-			}
-		}
-		const establishedPossessions = (
-			established?.signerCalls as readonly Readonly<{ bytes: string; use: string }>[]
-		).filter(({ use }) => use === "possession");
-		const freshPossessions = (fresh?.signerCalls as readonly Readonly<{ bytes: string; use: string }>[]).filter(
-			({ use }) => use === "possession"
-		);
-		expect(new Set([...establishedPossessions, ...freshPossessions].map(({ bytes }) => bytes)).size).toBe(3);
-		for (const failure of rejected) {
-			expect(failure).toMatchObject({
-				effects: {
-					adoptionSwapCount: 0,
-					aheRecoverCount: 1,
-					installEpochAnchorCount: 0,
-					issuanceStoreShape: true,
-					publicationCount: 0,
-					snapshotOpenCount: 1,
-					subscribeCount: 0,
-					transactIssueCount: 0,
-				},
-				result: { kind: "chain-invalid", ok: false },
-			});
-		}
-		for (const name of [
-			"wrong-author-right-signer",
-			"right-author-wrong-signer",
-			"anchor-replay",
-			"signer-mutation",
-			"signature-alias",
-			"signer-throw",
-			"signer-reject",
-			"missing-webcrypto",
-			"ed25519-unavailable",
-		]) {
-			const failure = rejected.find((candidate) => candidate.name === name);
-			const effects = failure?.effects as Readonly<{ readonly lineageReads?: readonly string[] }> | undefined;
-			expect(effects?.lineageReads).toEqual([]);
-			expect(failure?.result).toEqual({
-				detail: "creator issuance possession proof failed",
-				kind: "chain-invalid",
-				ok: false,
-			});
-		}
-		const nonWriter = rejected.find((candidate) => candidate.name === "non-writer");
-		expect(nonWriter?.result).toEqual({
-			detail: "creator issuance ACL authority is invalid",
-			kind: "chain-invalid",
-			ok: false,
-		});
-		const staleClone = rejected.find((candidate) => candidate.name === "stale-same-author-clone");
-		expect(staleClone?.lineagesBefore).toEqual([{ author: proof?.authors?.bob, exhausted: false, next: 0 }]);
-		for (const name of [
-			"stale-same-author-clone",
-			"selected-exhausted-lineage",
-			"foreign-exhausted-lineage",
-			"malformed-exhausted-lineage",
-			"negative-lineage-next",
-			"unsafe-lineage-next",
-		]) {
-			const failure = rejected.find((candidate) => candidate.name === name);
-			expect(failure?.result).toEqual({
-				detail: "creator issuance lineage is invalid",
-				kind: "chain-invalid",
-				ok: false,
-			});
-		}
-		for (const candidate of results) {
-			const possessionCalls = (
-				candidate.signerCalls as readonly Readonly<{ readonly use?: string }>[] | undefined
-			)?.filter(({ use }) => use === "possession").length;
-			if (possessionCalls === undefined || possessionCalls === 0) continue;
-			const events = (
-				candidate.effects as
+			const writerAuthors = d108d1bChatAuthorities()
+				.filter(({ groups }) => groups.includes("writer"))
+				.map(({ author }) => author)
+				.sort();
+			for (const [accepted, reopenCount] of [
+				[established, 2],
+				[fresh, 1],
+				[multiWriter[0], 1],
+				[multiWriter[1], 1],
+			] as const) {
+				const effects = accepted?.effects as
 					| Readonly<{
+							readonly aheRecoverCount?: number;
 							readonly authorityEvents?: readonly Readonly<{
 								readonly attempt: number;
+								readonly author?: string;
 								readonly kind: string;
 							}>[];
+							readonly issuanceStoreShape?: boolean;
+							readonly lineageReads?: readonly string[];
+							readonly order?: readonly string[];
+							readonly snapshotOpenCount?: number;
 					  }>
-					| undefined
-			)?.authorityEvents;
-			expect.soft(events?.filter(({ kind }) => kind === "possession-signer")).toHaveLength(possessionCalls);
-			for (const lineage of events?.filter(({ kind }) => kind === "lineage-read") ?? []) {
-				const signerIndex =
-					events?.findIndex((event) => event.attempt === lineage.attempt && event.kind === "possession-signer") ?? -1;
-				expect.soft(signerIndex).toBeGreaterThanOrEqual(0);
-				expect.soft(signerIndex).toBeLessThan(events?.indexOf(lineage) ?? -1);
+					| undefined;
+				expect(effects?.aheRecoverCount).toBe(reopenCount);
+				expect(effects?.snapshotOpenCount).toBe(reopenCount);
+				expect(effects?.issuanceStoreShape).toBe(true);
+				const reads = effects?.lineageReads ?? [];
+				expect(reads).toHaveLength(7 * reopenCount);
+				for (let offset = 0; offset < reads.length; offset += 7) {
+					expect([...reads.slice(offset, offset + 7)].sort()).toEqual(writerAuthors);
+				}
+				const signerCalls = accepted?.signerCalls as readonly Readonly<{
+					bytes: string;
+					matchesDurableCarrier: boolean;
+					ordinary: boolean;
+					use: string;
+				}>[];
+				expect(signerCalls).toHaveLength(2 * reopenCount);
+				expect(signerCalls.every(({ bytes, ordinary }) => ordinary && bytes.length === 64)).toBe(true);
+				const possessions = signerCalls.filter(({ use }) => use === "possession");
+				expect(possessions).toHaveLength(reopenCount);
+				expect(possessions.every(({ matchesDurableCarrier }) => !matchesDurableCarrier)).toBe(true);
+				const order = effects?.order ?? [];
+				const possessionIndices = order.flatMap((entry, index) => (entry === "possession:signer" ? [index] : []));
+				expect(possessionIndices).toHaveLength(reopenCount);
+				for (const [positionIndex, position] of possessionIndices.entries()) {
+					const end = possessionIndices[positionIndex + 1] ?? order.length;
+					const selected = order.slice(position + 1, end).filter((entry) => entry.startsWith("lineage:"));
+					expect(selected).toHaveLength(7);
+				}
+				const authorityEvents = effects?.authorityEvents ?? [];
+				expect.soft(authorityEvents).toHaveLength(8 * reopenCount);
+				for (let attempt = 0; attempt < reopenCount; attempt += 1) {
+					const window = authorityEvents.filter((event) => event.attempt === attempt);
+					expect.soft(window[0]).toEqual({ attempt, kind: "possession-signer" });
+					expect
+						.soft(window.slice(1).map(({ author, kind }) => ({ author, kind })))
+						.toEqual(writerAuthors.map((author) => ({ author, kind: "lineage-read" })));
+				}
 			}
-		}
-	}, LOCAL_AUTHOR_CASE_TIMEOUT_MS);
+			const establishedPossessions = (
+				established?.signerCalls as readonly Readonly<{ bytes: string; use: string }>[]
+			).filter(({ use }) => use === "possession");
+			const freshPossessions = (fresh?.signerCalls as readonly Readonly<{ bytes: string; use: string }>[]).filter(
+				({ use }) => use === "possession"
+			);
+			expect(new Set([...establishedPossessions, ...freshPossessions].map(({ bytes }) => bytes)).size).toBe(3);
+			for (const failure of rejected) {
+				expect(failure).toMatchObject({
+					effects: {
+						adoptionSwapCount: 0,
+						aheRecoverCount: 1,
+						installEpochAnchorCount: 0,
+						issuanceStoreShape: true,
+						publicationCount: 0,
+						snapshotOpenCount: 1,
+						subscribeCount: 0,
+						transactIssueCount: 0,
+					},
+					result: { kind: "chain-invalid", ok: false },
+				});
+			}
+			for (const name of [
+				"wrong-author-right-signer",
+				"right-author-wrong-signer",
+				"anchor-replay",
+				"signer-mutation",
+				"signature-alias",
+				"signer-throw",
+				"signer-reject",
+				"missing-webcrypto",
+				"ed25519-unavailable",
+			]) {
+				const failure = rejected.find((candidate) => candidate.name === name);
+				const effects = failure?.effects as Readonly<{ readonly lineageReads?: readonly string[] }> | undefined;
+				expect(effects?.lineageReads).toEqual([]);
+				expect(failure?.result).toEqual({
+					detail: "creator issuance possession proof failed",
+					kind: "chain-invalid",
+					ok: false,
+				});
+			}
+			const nonWriter = rejected.find((candidate) => candidate.name === "non-writer");
+			expect(nonWriter?.result).toEqual({
+				detail: "creator issuance ACL authority is invalid",
+				kind: "chain-invalid",
+				ok: false,
+			});
+			const staleClone = rejected.find((candidate) => candidate.name === "stale-same-author-clone");
+			expect(staleClone?.lineagesBefore).toEqual([{ author: proof?.authors?.bob, exhausted: false, next: 0 }]);
+			for (const name of [
+				"stale-same-author-clone",
+				"selected-exhausted-lineage",
+				"foreign-exhausted-lineage",
+				"malformed-exhausted-lineage",
+				"negative-lineage-next",
+				"unsafe-lineage-next",
+			]) {
+				const failure = rejected.find((candidate) => candidate.name === name);
+				expect(failure?.result).toEqual({
+					detail: "creator issuance lineage is invalid",
+					kind: "chain-invalid",
+					ok: false,
+				});
+			}
+			for (const candidate of results) {
+				const possessionCalls = (
+					candidate.signerCalls as readonly Readonly<{ readonly use?: string }>[] | undefined
+				)?.filter(({ use }) => use === "possession").length;
+				if (possessionCalls === undefined || possessionCalls === 0) continue;
+				const events = (
+					candidate.effects as
+						| Readonly<{
+								readonly authorityEvents?: readonly Readonly<{
+									readonly attempt: number;
+									readonly kind: string;
+								}>[];
+						  }>
+						| undefined
+				)?.authorityEvents;
+				expect.soft(events?.filter(({ kind }) => kind === "possession-signer")).toHaveLength(possessionCalls);
+				for (const lineage of events?.filter(({ kind }) => kind === "lineage-read") ?? []) {
+					const signerIndex =
+						events?.findIndex((event) => event.attempt === lineage.attempt && event.kind === "possession-signer") ?? -1;
+					expect.soft(signerIndex).toBeGreaterThanOrEqual(0);
+					expect.soft(signerIndex).toBeLessThan(events?.indexOf(lineage) ?? -1);
+				}
+			}
+		},
+		LOCAL_AUTHOR_CASE_TIMEOUT_MS
+	);
 
 	it(
 		D108E4_CHILD_BEHAVIORS[0],
@@ -1144,49 +1160,57 @@ describe("D.108d1b authenticated peer-local fresh-process issuance RED", () => {
 		LOCAL_AUTHOR_CASE_TIMEOUT_MS
 	);
 
-	it(D108E2D_CHILD_BEHAVIORS[0], async () => {
-		const result = await runSharedChild();
-		const proof = result.proof as
-			| Readonly<{
-					readonly results?: readonly Readonly<Record<string, unknown>>[];
-			  }>
-			| undefined;
-		const established = proof?.results?.find(({ name }) => name === "established-bob");
-		const windows = (
-			established?.effects as
+	it(
+		D108E2D_CHILD_BEHAVIORS[0],
+		async () => {
+			const result = await runSharedChild();
+			const proof = result.proof as
 				| Readonly<{
-						readonly predecessorWindows?: readonly Readonly<Record<string, unknown>>[];
+						readonly results?: readonly Readonly<Record<string, unknown>>[];
 				  }>
-				| undefined
-		)?.predecessorWindows;
-		expect(windows).toHaveLength(2);
-		// ea4eb158 pages recovery 64 rows at a time (it was 1), so the exact page sequence is no
-		// longer the contract. The contract is the read budget: inside the predecessor pass each
-		// distinct current row (read by the recovery through the copied scope) and each
-		// authenticated-future row (read by the filtered facade through the captured scope) has
-		// exactly one issued-record read, and no native page returns a row twice.
-		expect.soft(windows?.[0]).toMatchObject({
-			attempt: 0,
-			complete: true,
-			issuedReads: [{ authorSequence: 0, scopeIdentity: "copied" }],
-		});
-		expect.soft(windows?.[1]).toMatchObject({ attempt: 1, complete: true });
-		expect
-			.soft(
-				[...((windows?.[1]?.issuedReads ?? []) as readonly Readonly<{ authorSequence: number; scopeIdentity: string }>[])]
-					.sort((left, right) => left.authorSequence - right.authorSequence)
-			)
-			.toEqual([
-				{ authorSequence: 0, scopeIdentity: "copied" },
-				{ authorSequence: 1, scopeIdentity: "captured" },
-			]);
-		for (const window of windows ?? []) {
-			const pages = window.pages as readonly Readonly<{ returnedSequences: readonly number[] }>[];
-			const returned = pages.flatMap(({ returnedSequences }) => returnedSequences);
-			expect.soft(new Set(returned).size, `attempt ${String(window.attempt)} re-read a row`).toBe(returned.length);
-			expect.soft(pages.at(-1)?.returnedSequences, `attempt ${String(window.attempt)} terminal page`).toEqual([]);
-		}
-	}, LOCAL_AUTHOR_CASE_TIMEOUT_MS);
+				| undefined;
+			const established = proof?.results?.find(({ name }) => name === "established-bob");
+			const windows = (
+				established?.effects as
+					| Readonly<{
+							readonly predecessorWindows?: readonly Readonly<Record<string, unknown>>[];
+					  }>
+					| undefined
+			)?.predecessorWindows;
+			expect(windows).toHaveLength(2);
+			// ea4eb158 pages recovery 64 rows at a time (it was 1), so the exact page sequence is no
+			// longer the contract. The contract is the read budget: inside the predecessor pass each
+			// distinct current row (read by the recovery through the copied scope) and each
+			// authenticated-future row (read by the filtered facade through the captured scope) has
+			// exactly one issued-record read, and no native page returns a row twice.
+			expect.soft(windows?.[0]).toMatchObject({
+				attempt: 0,
+				complete: true,
+				issuedReads: [{ authorSequence: 0, scopeIdentity: "copied" }],
+			});
+			expect.soft(windows?.[1]).toMatchObject({ attempt: 1, complete: true });
+			expect
+				.soft(
+					[
+						...((windows?.[1]?.issuedReads ?? []) as readonly Readonly<{
+							authorSequence: number;
+							scopeIdentity: string;
+						}>[]),
+					].sort((left, right) => left.authorSequence - right.authorSequence)
+				)
+				.toEqual([
+					{ authorSequence: 0, scopeIdentity: "copied" },
+					{ authorSequence: 1, scopeIdentity: "captured" },
+				]);
+			for (const window of windows ?? []) {
+				const pages = window.pages as readonly Readonly<{ returnedSequences: readonly number[] }>[];
+				const returned = pages.flatMap(({ returnedSequences }) => returnedSequences);
+				expect.soft(new Set(returned).size, `attempt ${String(window.attempt)} re-read a row`).toBe(returned.length);
+				expect.soft(pages.at(-1)?.returnedSequences, `attempt ${String(window.attempt)} terminal page`).toEqual([]);
+			}
+		},
+		LOCAL_AUTHOR_CASE_TIMEOUT_MS
+	);
 
 	it(
 		D108E2E_CHILD_BEHAVIORS[0],

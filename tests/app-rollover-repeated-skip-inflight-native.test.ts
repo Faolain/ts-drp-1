@@ -49,7 +49,8 @@ const idOf = (operation: string): string | undefined => {
 	return typeof value?.id === "string" ? value.id : undefined;
 };
 
-type MemberHooks = Pick<RoleEnvironment, "deliveryRoom"> & Readonly<{ relay?(request: string, forward: () => Promise<string[]>): Promise<string[]> }>;
+type MemberHooks = Pick<RoleEnvironment, "deliveryRoom"> &
+	Readonly<{ relay?(request: string, forward: () => Promise<string[]>): Promise<string[]> }>;
 
 async function openPair(directory: string, member: MemberHooks = {}) {
 	const options = {
@@ -128,77 +129,80 @@ async function acceptedCounts(role: RoleEndpoint, author: string, ids: readonly 
 	return ids.map((id) => vertices.filter((vertex) => vertex.author === author && idOf(vertex.operation) === id).length);
 }
 
-
 async function repeatedSkips(connectedEpochs: number) {
-		const restore = await installEnvironment("node", () => undefined);
-		const directory = mkdtempSync(join(tmpdir(), "app-rollover-repeated-skip-"));
-		directories.push(directory);
+	const restore = await installEnvironment("node", () => undefined);
+	const directory = mkdtempSync(join(tmpdir(), "app-rollover-repeated-skip-"));
+	directories.push(directory);
+	try {
+		const { creator, writer } = await openPair(directory);
+		const wire = successorWire(() => [creator, writer] as const);
+		const rows = rowWire(creator, writer);
+		const ordinal = { next: 0 };
+		const ids: string[] = [];
+		let n = 0;
+		let epoch = 0;
 		try {
-			const { creator, writer } = await openPair(directory);
-			const wire = successorWire(() => [creator, writer] as const);
-			const rows = rowWire(creator, writer);
-			const ordinal = { next: 0 };
-			const ids: string[] = [];
-			let n = 0;
-			let epoch = 0;
-			try {
-				// Connected for `connectedEpochs` epochs first: rows both ways.
-				while (epoch < connectedEpochs) {
-					epoch = await rollCreator(creator, rows.toWriter, ordinal);
-					await wire.caughtUp(epoch);
-					await rows.toWriter();
-					await writer.issue(epoch, n);
-					ids.push(`block-1-${n++}`);
-					await rows.toCreator();
-				}
-				let writerAuthor = "";
-				for (let skip = 0; skip < 3; skip++) {
-					// Two moves the creator never receives, then the creator rolls three epochs before the
-					// Writer hears of any: its next install skips them.
-					for (let k = 0; k < 2; k++) {
-						await writer.issue(epoch, n);
-						ids.push(`block-1-${n++}`);
-					}
-					writerAuthor ||= rowValue((await writer.published(null))[0]!).author;
-					await wire.pause();
-					for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
-					wire.resume();
-					await wire.caughtUp(epoch);
-					await rows.toWriter();
-					process.stdout.write(
-						`REPEATED_SKIP ${JSON.stringify({ skip, epoch, settlement: await writer.settlementStatus?.(), plan: (await writer.settlementAudit()).dispositions })}\n`
-					);
-				}
-				// Connected again: every move must reach the creator once (given back and offered again).
-				await waitFor(
-					"the creator admits every move of the Writer",
-					async () => {
-						await rows.toCreator();
-						const counts = await acceptedCounts(creator, writerAuthor, ids);
-						if (counts.some((count) => count === 0)) {
-							epoch = await rollCreator(creator, rows.toWriter, ordinal);
-							await wire.caughtUp(epoch);
-							await rows.toWriter();
-						}
-						return { counts, settlement: await writer.settlementStatus?.(), plan: (await writer.settlementAudit()).dispositions };
-					},
-					(value) => value.counts.every((count) => count >= 1),
-					180_000
-				);
+			// Connected for `connectedEpochs` epochs first: rows both ways.
+			while (epoch < connectedEpochs) {
 				epoch = await rollCreator(creator, rows.toWriter, ordinal);
 				await wire.caughtUp(epoch);
 				await rows.toWriter();
+				await writer.issue(epoch, n);
+				ids.push(`block-1-${n++}`);
 				await rows.toCreator();
-				expect(await acceptedCounts(creator, writerAuthor, ids)).toEqual(ids.map(() => 1));
-			} finally {
-				process.stdout.write(
-					`REPEATED_SKIP_SUMMARY ${JSON.stringify({ epoch, ids, plan: await writer.settlementAudit(), status: await writer.rolloverStatus?.() })}\n`
-				);
-				await wire.stop();
 			}
+			let writerAuthor = "";
+			for (let skip = 0; skip < 3; skip++) {
+				// Two moves the creator never receives, then the creator rolls three epochs before the
+				// Writer hears of any: its next install skips them.
+				for (let k = 0; k < 2; k++) {
+					await writer.issue(epoch, n);
+					ids.push(`block-1-${n++}`);
+				}
+				writerAuthor ||= rowValue((await writer.published(null))[0]!).author;
+				await wire.pause();
+				for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+				wire.resume();
+				await wire.caughtUp(epoch);
+				await rows.toWriter();
+				process.stdout.write(
+					`REPEATED_SKIP ${JSON.stringify({ skip, epoch, settlement: await writer.settlementStatus?.(), plan: (await writer.settlementAudit()).dispositions })}\n`
+				);
+			}
+			// Connected again: every move must reach the creator once (given back and offered again).
+			await waitFor(
+				"the creator admits every move of the Writer",
+				async () => {
+					await rows.toCreator();
+					const counts = await acceptedCounts(creator, writerAuthor, ids);
+					if (counts.some((count) => count === 0)) {
+						epoch = await rollCreator(creator, rows.toWriter, ordinal);
+						await wire.caughtUp(epoch);
+						await rows.toWriter();
+					}
+					return {
+						counts,
+						settlement: await writer.settlementStatus?.(),
+						plan: (await writer.settlementAudit()).dispositions,
+					};
+				},
+				(value) => value.counts.every((count) => count >= 1),
+				180_000
+			);
+			epoch = await rollCreator(creator, rows.toWriter, ordinal);
+			await wire.caughtUp(epoch);
+			await rows.toWriter();
+			await rows.toCreator();
+			expect(await acceptedCounts(creator, writerAuthor, ids)).toEqual(ids.map(() => 1));
 		} finally {
-			restore();
+			process.stdout.write(
+				`REPEATED_SKIP_SUMMARY ${JSON.stringify({ epoch, ids, plan: await writer.settlementAudit(), status: await writer.rolloverStatus?.() })}\n`
+			);
+			await wire.stop();
 		}
+	} finally {
+		restore();
+	}
 }
 
 it(

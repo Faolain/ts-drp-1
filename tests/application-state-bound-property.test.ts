@@ -29,7 +29,10 @@ function randomOperation(random: () => number, pool: number): Record<string, unk
 	const pick = random();
 	const block = () => ({
 		action: "placeBlock",
-		id: `id-${Math.floor(random() * pool)}-${"x".repeat(Math.floor(random() * 40))}`.slice(0, 8 + Math.floor(random() * 40)),
+		id: `id-${Math.floor(random() * pool)}-${"x".repeat(Math.floor(random() * 40))}`.slice(
+			0,
+			8 + Math.floor(random() * 40)
+		),
 		kind: ["stone", "gold", "a", "obsidian-with-a-long-name"][Math.floor(random() * 4)] as string,
 		x: Math.floor(random() * 2_000_000) - 1_000_000,
 		y: Math.floor(random() * 300),
@@ -40,7 +43,10 @@ function randomOperation(random: () => number, pool: number): Record<string, unk
 		const count = 2 + Math.floor(random() * 4);
 		return {
 			action: "applicationBatch",
-			batch: { version: 1, entries: Array.from({ length: count }, (_, index) => ({ logicalTime: index, operation: block() })) },
+			batch: {
+				version: 1,
+				entries: Array.from({ length: count }, (_, index) => ({ logicalTime: index, operation: block() })),
+			},
 		};
 	}
 	const members = 1 + Math.floor(random() * 3);
@@ -74,14 +80,14 @@ describe("Grid's state bound dominates every exact state", () => {
 			const random = prng(seed);
 			const pool = 1 + Math.floor(random() * 24);
 			// A base state reached by some admitted prefix (sealed exactly as the room seals it).
-				// A room's state always starts with the creator's roster installed (its first move); a state with
-				// blocks and no installed roster is not a room state, and the bound declines it (undefined: the
-				// admission falls back to the exact fold).
+			// A room's state always starts with the creator's roster installed (its first move); a state with
+			// blocks and no installed roster is not a room state, and the bound declines it (undefined: the
+			// admission falls back to the exact fold).
 			let base = kernel.apply(
-					kernel.emptyState(),
-					{ action: "installRoster", roster: { entries: [{ author: CREATOR, peerId: PEER, order: 0 }] } },
-					CREATOR
-				).state;
+				kernel.emptyState(),
+				{ action: "installRoster", roster: { entries: [{ author: CREATOR, peerId: PEER, order: 0 }] } },
+				CREATOR
+			).state;
 			for (let count = Math.floor(random() * 12); count > 0; count--) {
 				try {
 					base = kernel.apply(base, randomOperation(random, pool), CREATOR).state;

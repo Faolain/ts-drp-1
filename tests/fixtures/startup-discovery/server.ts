@@ -10,17 +10,19 @@ export async function server(directory: string): Promise<{ origin: string; close
 	if (selectedEntry !== undefined && selectedEntry !== "r8-source-binding") throw new Error("STARTUP_ENTRY_INVALID");
 	const entries = selectedEntry === undefined ? ["setup", "recovery", "lifecycle", "shipped"] : [selectedEntry];
 	const bundles = new Map(
-		entries.map((name) => [
-			"/" + name + ".mjs",
-			readFileSync(join(directory, name, "entry.mjs")),
-		])
+		entries.map((name) => ["/" + name + ".mjs", readFileSync(join(directory, name, "entry.mjs"))])
 	);
 	const owned = createServer((request, response) => {
 		const script = bundles.get(request.url ?? "");
 		if (script !== undefined)
-			response.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store",
-				"content-length": script.byteLength }).end(script);
-		else if (entries.some(name => request.url === "/" + name))
+			response
+				.writeHead(200, {
+					"content-type": "text/javascript",
+					"cache-control": "no-store",
+					"content-length": script.byteLength,
+				})
+				.end(script);
+		else if (entries.some((name) => request.url === "/" + name))
 			response
 				.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" })
 				.end(`<!doctype html><script type=module src="${request.url}.mjs"></script>`);

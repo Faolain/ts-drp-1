@@ -100,7 +100,8 @@ export function resolveCertifiedSealAuthorityMaterial(
  * @param minter - Successor minter bound to the singleton's private certified WeakMap.
  */
 export function installCertifiedAnchorTrustSuccessorMinter(minter: CertifiedAnchorTrustSuccessorMinter): void {
-	if (certifiedSuccessorMinter !== undefined) throw new Error("certified anchor trust successor minter already installed");
+	if (certifiedSuccessorMinter !== undefined)
+		throw new Error("certified anchor trust successor minter already installed");
 	certifiedSuccessorMinter = minter;
 }
 
@@ -134,7 +135,8 @@ export function installCreatorAnchorTrustCustody(
 	if (
 		creatorResolver !== undefined ||
 		creatorCheckpointPredecessorMinter !== undefined ||
-		creatorSuccessorMinter !== undefined || creatorSourceContextMinter !== undefined
+		creatorSuccessorMinter !== undefined ||
+		creatorSourceContextMinter !== undefined
 	) {
 		throw new Error("creator anchor trust custody already installed");
 	}
@@ -146,7 +148,9 @@ export function installCreatorAnchorTrustCustody(
 
 /** Authenticates a historical signed context using the genuine unchanged fixed creator. */
 export function mintCreatorAnchorTrustSourceContext(
-	currentTrust: CurrentAnchorTrust, exactCanonicalAnchorPreimageBytes: Uint8Array, detachedAnchorSignature: Uint8Array
+	currentTrust: CurrentAnchorTrust,
+	exactCanonicalAnchorPreimageBytes: Uint8Array,
+	detachedAnchorSignature: Uint8Array
 ): CurrentAnchorTrust | undefined {
 	return creatorSourceContextMinter?.(currentTrust, exactCanonicalAnchorPreimageBytes, detachedAnchorSignature);
 }

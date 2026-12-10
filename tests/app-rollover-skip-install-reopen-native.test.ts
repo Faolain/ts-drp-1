@@ -8,7 +8,12 @@ import { afterEach, expect, it } from "vitest";
 
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
 import { openRole } from "./fixtures/track-m-apps/long-room-core.js";
-import { fromBase64, type RoleEndpoint, successorWire, type WireRow } from "./fixtures/track-m-apps/long-room-driver.js";
+import {
+	fromBase64,
+	type RoleEndpoint,
+	successorWire,
+	type WireRow,
+} from "./fixtures/track-m-apps/long-room-driver.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
 // A Writer reopened right after installing a successor more than one epoch ahead (a user who
@@ -192,7 +197,10 @@ async function reopenAfterGap(gap: number) {
 	}
 }
 
-it("a Writer reopened right after installing a successor three epochs ahead opens and writes again", () =>
-	reopenAfterGap(3), 300_000);
+it(
+	"a Writer reopened right after installing a successor three epochs ahead opens and writes again",
+	() => reopenAfterGap(3),
+	300_000
+);
 
 it("a Writer reopened after an adjacent install opens and writes again (control)", () => reopenAfterGap(1), 300_000);

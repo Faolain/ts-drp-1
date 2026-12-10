@@ -67,9 +67,7 @@ export function opfsRoomIdentity(databaseName: string): Readonly<{
 		throw new TypeError("INVALID_DATABASE_NAME");
 	}
 	const normalized =
-		databaseName.endsWith("--ahe") && databaseName.length > 5
-			? databaseName.slice(0, -5)
-			: databaseName;
+		databaseName.endsWith("--ahe") && databaseName.length > 5 ? databaseName.slice(0, -5) : databaseName;
 	const digest = sha256Hex("ts-drp-opfs-room-dir-v1", TEXT_ENCODER.encode(normalized));
 	const slug = digest.slice(0, 32);
 	return Object.freeze({
@@ -88,9 +86,7 @@ export function detectOpfsSahpoolSupport(): boolean {
 	const dedicatedWorkerCtor = Reflect.get(globalThis, "DedicatedWorkerGlobalScope") as
 		| (new (...args: unknown[]) => unknown)
 		| undefined;
-	const workerCtor = Reflect.get(globalThis, "WorkerGlobalScope") as
-		| (new (...args: unknown[]) => unknown)
-		| undefined;
+	const workerCtor = Reflect.get(globalThis, "WorkerGlobalScope") as (new (...args: unknown[]) => unknown) | undefined;
 	const inDedicatedWorker =
 		typeof dedicatedWorkerCtor === "function"
 			? globalThis instanceof dedicatedWorkerCtor
@@ -132,11 +128,9 @@ export async function opfsRoomDirectoryExists(databaseName: string): Promise<boo
 		if (name === "NotFoundError" || name === "TypeMismatchError") {
 			return false;
 		}
-		throw new OpfsSqliteError(
-			"OPFS_ACCESS_FAILED",
-			`failed to inspect OPFS room directory for ${databaseName}`,
-			{ cause: error }
-		);
+		throw new OpfsSqliteError("OPFS_ACCESS_FAILED", `failed to inspect OPFS room directory for ${databaseName}`, {
+			cause: error,
+		});
 	}
 }
 

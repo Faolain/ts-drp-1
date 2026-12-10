@@ -47,7 +47,8 @@ interface Pending {
 	prepared: ArchivePreparedAppend | null;
 	frontier: CompactIndex | null;
 }
-interface CapacityPromise extends Omit<ArchiveCapacityPromise,"declaration"|"promiseDigest"|"reservedEncodedBytes"|"reservedArtifacts"> {
+interface CapacityPromise
+	extends Omit<ArchiveCapacityPromise, "declaration" | "promiseDigest" | "reservedEncodedBytes" | "reservedArtifacts"> {
 	declaration: ArchiveCapacityDeclaration;
 	promiseDigest: string;
 	reservedEncodedBytes: number;
@@ -106,8 +107,7 @@ const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toSt
 const hashBytes = (value: string): Uint8Array =>
 	Uint8Array.from(digest(value).match(/../gu)!, (part) => Number.parseInt(part, 16));
 const sum = (left: number, right: number): number => integer(left + right);
-const same = (left: unknown, right: unknown): boolean =>
-	canonicalValuesEqual(left, right);
+const same = (left: unknown, right: unknown): boolean => canonicalValuesEqual(left, right);
 function position(value: unknown): ArchiveIndexPosition {
 	const p = fields(value, ["revision", "root", "size", "lastOrdinal"]);
 	const lastOrdinal = integer(p.lastOrdinal, -1),
@@ -222,8 +222,8 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		if (
 			sum(
 				sum(sum(control.storedArtifactBytes, control.storedArtifactMetadataBytes), control.storedIndexMetadataBytes),
-				sum(c.maxControlBytes, control.pending?.reservedBytes ?? 0)
-				+ (control.capacityPromise?.reservedEncodedBytes ?? 0)
+				sum(c.maxControlBytes, control.pending?.reservedBytes ?? 0) +
+					(control.capacityPromise?.reservedEncodedBytes ?? 0)
 			) > c.maxTotalEncodedBytes
 		)
 			throw failure("ARCHIVE_CAPACITY");
@@ -285,20 +285,32 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			const last = fields(value.lastCompleted, ["intentDigest", "declaration", "expected", "target"]);
 			digest(last.intentDigest);
 			const declaration = captureDeclaration(last.declaration as ArchiveAppendDeclaration);
-			if (!same(declaration.expected, position(last.expected)) ||
-				hex(hashDomain("ts-drp-storage/archive-append/v1", encodeCanonical(declaration))) !== last.intentDigest || declaration.targetRoot !== p.root ||
+			if (
+				!same(declaration.expected, position(last.expected)) ||
+				hex(hashDomain("ts-drp-storage/archive-append/v1", encodeCanonical(declaration))) !== last.intentDigest ||
+				declaration.targetRoot !== p.root ||
 				p.size !== declaration.expected.size + declaration.indexEntries.length ||
-				p.revision !== declaration.expected.revision + 1 || !same(position(last.target), p)) throw failure("ARCHIVE_CORRUPT");
+				p.revision !== declaration.expected.revision + 1 ||
+				!same(position(last.target), p)
+			)
+				throw failure("ARCHIVE_CORRUPT");
 		}
 		if (value.pending !== null) {
-			const pending = fields(value.pending, ["declaration", "intentDigest", "reservedBytes", "reservedArtifacts", "prepared", "frontier"]);
+			const pending = fields(value.pending, [
+				"declaration",
+				"intentDigest",
+				"reservedBytes",
+				"reservedArtifacts",
+				"prepared",
+				"frontier",
+			]);
 			const declaration = captureDeclaration(pending.declaration as ArchiveAppendDeclaration);
 			if (
 				!same(declaration.expected, p) ||
 				hex(hashDomain("ts-drp-storage/archive-append/v1", encodeCanonical(declaration))) !==
 					digest(pending.intentDigest) ||
-				integer(pending.reservedBytes) > c.maxAppendEncodedBytes
-				|| integer(pending.reservedArtifacts) > declaration.artifacts.length
+				integer(pending.reservedBytes) > c.maxAppendEncodedBytes ||
+				integer(pending.reservedArtifacts) > declaration.artifacts.length
 			)
 				throw failure("ARCHIVE_CORRUPT");
 			if ((pending.frontier === null) !== (pending.prepared === null)) throw failure("ARCHIVE_CORRUPT");
@@ -321,17 +333,39 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			}
 		}
 		if (value.capacityPromise !== null) {
-			const promise = fields(value.capacityPromise, ["declaration","promiseDigest","reservedEncodedBytes","reservedArtifacts",
-				"maxControlByteLength","currentReservedBytes","currentReservedArtifacts"]);
+			const promise = fields(value.capacityPromise, [
+				"declaration",
+				"promiseDigest",
+				"reservedEncodedBytes",
+				"reservedArtifacts",
+				"maxControlByteLength",
+				"currentReservedBytes",
+				"currentReservedArtifacts",
+			]);
 			const declaration = captureCapacityDeclaration(promise.declaration as ArchiveCapacityDeclaration);
-			if (capacityPromiseId(declaration) !== digest(promise.promiseDigest) ||
-				!same(declaration.expected,p) || integer(promise.currentReservedBytes) > integer(promise.reservedEncodedBytes) ||
-				integer(promise.currentReservedArtifacts) > integer(promise.reservedArtifacts) || promise.maxControlByteLength !== c.maxControlBytes) throw failure("ARCHIVE_CORRUPT");
+			if (
+				capacityPromiseId(declaration) !== digest(promise.promiseDigest) ||
+				!same(declaration.expected, p) ||
+				integer(promise.currentReservedBytes) > integer(promise.reservedEncodedBytes) ||
+				integer(promise.currentReservedArtifacts) > integer(promise.reservedArtifacts) ||
+				promise.maxControlByteLength !== c.maxControlBytes
+			)
+				throw failure("ARCHIVE_CORRUPT");
 		}
 		const captured = value as unknown as Control;
-		if (sum(captured.storedArtifacts,sum(captured.pending?.reservedArtifacts ?? 0,captured.capacityPromise?.reservedArtifacts ?? 0)) > c.maxArtifacts ||
-			sum(sum(sum(captured.storedArtifactBytes,captured.storedArtifactMetadataBytes),captured.storedIndexMetadataBytes),
-				sum(c.maxControlBytes,sum(captured.pending?.reservedBytes ?? 0,captured.capacityPromise?.reservedEncodedBytes ?? 0))) > c.maxTotalEncodedBytes)
+		if (
+			sum(
+				captured.storedArtifacts,
+				sum(captured.pending?.reservedArtifacts ?? 0, captured.capacityPromise?.reservedArtifacts ?? 0)
+			) > c.maxArtifacts ||
+			sum(
+				sum(sum(captured.storedArtifactBytes, captured.storedArtifactMetadataBytes), captured.storedIndexMetadataBytes),
+				sum(
+					c.maxControlBytes,
+					sum(captured.pending?.reservedBytes ?? 0, captured.capacityPromise?.reservedEncodedBytes ?? 0)
+				)
+			) > c.maxTotalEncodedBytes
+		)
 			throw failure("ARCHIVE_CORRUPT");
 		return { ...value, position: p, frontier } as unknown as Control;
 	};
@@ -537,7 +571,8 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			throw failure("ARCHIVE_INVALID_ARGUMENT");
 		if (d.artifacts.length > c.maxAppendArtifacts)
 			throw Object.assign(failure("ARCHIVE_CAPACITY"), {
-				capacityKind: "append-artifacts", requiredArtifacts: d.artifacts.length,
+				capacityKind: "append-artifacts",
+				requiredArtifacts: d.artifacts.length,
 				maxAppendArtifacts: c.maxAppendArtifacts,
 			});
 		const artifacts = d.artifacts.map((item) => ref(item, c)),
@@ -581,59 +616,118 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 	};
 	const metadataCharge = (value: unknown): number => canonicalWidth(value);
 	function captureCapacityBound(value: unknown): ArchiveAppendCapacityBound {
-		const bound = fields(value,["artifactBytes","artifactCount","indexEntries","maxArtifactBytes"]);
+		const bound = fields(value, ["artifactBytes", "artifactCount", "indexEntries", "maxArtifactBytes"]);
 		for (const key of Object.keys(bound)) integer(bound[key]);
 		const result = bound as unknown as ArchiveAppendCapacityBound;
-		if ((result.artifactCount === 0) !== (result.artifactBytes === 0) || result.indexEntries > result.artifactCount ||
+		if (
+			(result.artifactCount === 0) !== (result.artifactBytes === 0) ||
+			result.indexEntries > result.artifactCount ||
 			(result.artifactCount === 0 && (result.maxArtifactBytes !== 0 || result.indexEntries !== 0)) ||
-			(result.artifactCount > 0 && (result.maxArtifactBytes < 1 || result.indexEntries < 1 ||
-				result.artifactBytes < result.artifactCount || result.maxArtifactBytes > result.artifactBytes))) throw failure("ARCHIVE_INVALID_ARGUMENT");
-		if (result.artifactCount > c.maxAppendArtifacts || result.artifactBytes > c.maxAppendEncodedBytes ||
-			result.maxArtifactBytes > c.maxArtifactBytes) throw Object.assign(failure("ARCHIVE_CAPACITY"),{capacityKind:"prospective-append",required:result,capacity:c});
-		return Object.freeze({...result});
+			(result.artifactCount > 0 &&
+				(result.maxArtifactBytes < 1 ||
+					result.indexEntries < 1 ||
+					result.artifactBytes < result.artifactCount ||
+					result.maxArtifactBytes > result.artifactBytes))
+		)
+			throw failure("ARCHIVE_INVALID_ARGUMENT");
+		if (
+			result.artifactCount > c.maxAppendArtifacts ||
+			result.artifactBytes > c.maxAppendEncodedBytes ||
+			result.maxArtifactBytes > c.maxArtifactBytes
+		)
+			throw Object.assign(failure("ARCHIVE_CAPACITY"), {
+				capacityKind: "prospective-append",
+				required: result,
+				capacity: c,
+			});
+		return Object.freeze({ ...result });
 	}
 	function captureCapacityDeclaration(value: ArchiveCapacityDeclaration): ArchiveCapacityDeclaration {
-		const request = fields(value,["objectId","pinnedGenesisAnchorDigest","sourceEpoch","sourceAnchorDigest","expected","current","continuation"]);
-		if (request.objectId !== objectId || request.pinnedGenesisAnchorDigest !== genesis) throw failure("ARCHIVE_SCOPE_OR_POLICY_MISMATCH");
-		return Object.freeze({objectId,pinnedGenesisAnchorDigest:genesis,sourceEpoch:integer(request.sourceEpoch),
-			sourceAnchorDigest:digest(request.sourceAnchorDigest),expected:position(request.expected),
-			current:captureCapacityBound(request.current),continuation:captureCapacityBound(request.continuation)});
+		const request = fields(value, [
+			"objectId",
+			"pinnedGenesisAnchorDigest",
+			"sourceEpoch",
+			"sourceAnchorDigest",
+			"expected",
+			"current",
+			"continuation",
+		]);
+		if (request.objectId !== objectId || request.pinnedGenesisAnchorDigest !== genesis)
+			throw failure("ARCHIVE_SCOPE_OR_POLICY_MISMATCH");
+		return Object.freeze({
+			objectId,
+			pinnedGenesisAnchorDigest: genesis,
+			sourceEpoch: integer(request.sourceEpoch),
+			sourceAnchorDigest: digest(request.sourceAnchorDigest),
+			expected: position(request.expected),
+			current: captureCapacityBound(request.current),
+			continuation: captureCapacityBound(request.continuation),
+		});
 	}
 	function capacityPromiseId(declaration: ArchiveCapacityDeclaration): string {
-		return hex(hashDomain("ts-drp-storage/archive-capacity-promise/v1",encodeCanonical(declaration)));
+		return hex(hashDomain("ts-drp-storage/archive-capacity-promise/v1", encodeCanonical(declaration)));
 	}
 	function capacityWidth(bound: ArchiveAppendCapacityBound, initialSize: number): number {
 		if (bound.artifactCount === 0) return 0;
 		// Digests below are width placeholders only; no declaration/artifact or
 		// accepted proof is constructed from them. Every unknown ref is charged.
-		let reserve = sum(bound.artifactBytes,bound.artifactCount * metadataCharge({kind:"chunk",digest:"0".repeat(64),
-			byteLength:bound.maxArtifactBytes,startOrdinal:Number.MAX_SAFE_INTEGER,chunkIndex:Number.MAX_SAFE_INTEGER}));
+		let reserve = sum(
+			bound.artifactBytes,
+			bound.artifactCount *
+				metadataCharge({
+					kind: "chunk",
+					digest: "0".repeat(64),
+					byteLength: bound.maxArtifactBytes,
+					startOrdinal: Number.MAX_SAFE_INTEGER,
+					chunkIndex: Number.MAX_SAFE_INTEGER,
+				})
+		);
 		let size = initialSize;
 		for (let i = 0; i < bound.indexEntries; i++) {
-			reserve = sum(reserve,metadataCharge({leafIndex:size,digest:"0".repeat(64),startOrdinal:Number.MAX_SAFE_INTEGER,endOrdinal:Number.MAX_SAFE_INTEGER}));
-			let count = size,width = 1;
-			reserve = sum(reserve,metadataCharge({start:size,size:width,hash:new Uint8Array(32)}));
-			while (count % 2 === 1) { width *= 2;
-				reserve = sum(reserve,metadataCharge({start:size + 1 - width,size:width,hash:new Uint8Array(32)}));
+			reserve = sum(
+				reserve,
+				metadataCharge({
+					leafIndex: size,
+					digest: "0".repeat(64),
+					startOrdinal: Number.MAX_SAFE_INTEGER,
+					endOrdinal: Number.MAX_SAFE_INTEGER,
+				})
+			);
+			let count = size,
+				width = 1;
+			reserve = sum(reserve, metadataCharge({ start: size, size: width, hash: new Uint8Array(32) }));
+			while (count % 2 === 1) {
+				width *= 2;
+				reserve = sum(reserve, metadataCharge({ start: size + 1 - width, size: width, hash: new Uint8Array(32) }));
 				count = Math.floor(count / 2);
 			}
-			size = sum(size,1);
+			size = sum(size, 1);
 		}
-		if (reserve > c.maxAppendEncodedBytes) throw Object.assign(failure("ARCHIVE_CAPACITY"),{capacityKind:"prospective-native-append",requiredEncodedBytes:reserve,maxAppendEncodedBytes:c.maxAppendEncodedBytes});
+		if (reserve > c.maxAppendEncodedBytes)
+			throw Object.assign(failure("ARCHIVE_CAPACITY"), {
+				capacityKind: "prospective-native-append",
+				requiredEncodedBytes: reserve,
+				maxAppendEncodedBytes: c.maxAppendEncodedBytes,
+			});
 		return reserve;
 	}
-	const publicPromise = (promise: NonNullable<Control["capacityPromise"]>): ArchiveCapacityPromise => Object.freeze({
-		declaration:captureCapacityDeclaration(promise.declaration),promiseDigest:promise.promiseDigest,
-		reservedEncodedBytes:promise.reservedEncodedBytes,reservedArtifacts:promise.reservedArtifacts,maxControlByteLength:c.maxControlBytes});
+	const publicPromise = (promise: NonNullable<Control["capacityPromise"]>): ArchiveCapacityPromise =>
+		Object.freeze({
+			declaration: captureCapacityDeclaration(promise.declaration),
+			promiseDigest: promise.promiseDigest,
+			reservedEncodedBytes: promise.reservedEncodedBytes,
+			reservedArtifacts: promise.reservedArtifacts,
+			maxControlByteLength: c.maxControlBytes,
+		});
 	const status = (control: Control): ArchiveStorageStatus => ({
-		maxControlByteLength:c.maxControlBytes,
+		maxControlByteLength: c.maxControlBytes,
 		position: control.position,
 		storedArtifactBytes: control.storedArtifactBytes,
 		storedArtifacts: control.storedArtifacts,
 		storedArtifactMetadataBytes: control.storedArtifactMetadataBytes,
 		storedIndexMetadataBytes: control.storedIndexMetadataBytes,
 		reservedAppendBytes: control.pending?.reservedBytes ?? 0,
-		capacityPromise:control.capacityPromise === null ? null : publicPromise(control.capacityPromise),
+		capacityPromise: control.capacityPromise === null ? null : publicPromise(control.capacityPromise),
 		pending:
 			control.pending === null
 				? null
@@ -644,87 +738,201 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		inspect: () => admit(() => transact(false, () => status(load()))),
 		reserveCapacity: (declaration) => {
 			let captured!: ArchiveCapacityDeclaration;
-			return admit(() => transact(true,() => {
-				const control = load();
-				if (!same(control.position,captured.expected)) throw failure("ARCHIVE_STALE_POSITION");
-				const pending = control.pending;
-				if (pending !== null && (control.capacityPromise === null || pending.declaration.sourceEpoch !== captured.sourceEpoch ||
-					pending.declaration.sourceAnchorDigest !== captured.sourceAnchorDigest || !same(pending.declaration.expected,captured.expected)))
-					throw failure("ARCHIVE_INTENT_CONFLICT");
-				verifyLast(control);
-				const old = control.capacityPromise;
-				const sameBasis = old !== null && old.declaration.sourceEpoch === captured.sourceEpoch && old.declaration.sourceAnchorDigest === captured.sourceAnchorDigest;
-				if (old !== null && !sameBasis) {
-					const completed = control.lastCompleted;
-					if (completed === null || completed.declaration.sourceEpoch !== old.declaration.sourceEpoch ||
-						completed.declaration.sourceAnchorDigest !== old.declaration.sourceAnchorDigest ||
-						captured.sourceEpoch !== old.declaration.sourceEpoch + 1 || !same(completed.target,control.position))
-						throw failure("ARCHIVE_CAPACITY_BASIS_CONFLICT");
+			return admit(
+				() =>
+					transact(true, () => {
+						const control = load();
+						if (!same(control.position, captured.expected)) throw failure("ARCHIVE_STALE_POSITION");
+						const pending = control.pending;
+						if (
+							pending !== null &&
+							(control.capacityPromise === null ||
+								pending.declaration.sourceEpoch !== captured.sourceEpoch ||
+								pending.declaration.sourceAnchorDigest !== captured.sourceAnchorDigest ||
+								!same(pending.declaration.expected, captured.expected))
+						)
+							throw failure("ARCHIVE_INTENT_CONFLICT");
+						verifyLast(control);
+						const old = control.capacityPromise;
+						const sameBasis =
+							old !== null &&
+							old.declaration.sourceEpoch === captured.sourceEpoch &&
+							old.declaration.sourceAnchorDigest === captured.sourceAnchorDigest;
+						if (old !== null && !sameBasis) {
+							const completed = control.lastCompleted;
+							if (
+								completed === null ||
+								completed.declaration.sourceEpoch !== old.declaration.sourceEpoch ||
+								completed.declaration.sourceAnchorDigest !== old.declaration.sourceAnchorDigest ||
+								captured.sourceEpoch !== old.declaration.sourceEpoch + 1 ||
+								!same(completed.target, control.position)
+							)
+								throw failure("ARCHIVE_CAPACITY_BASIS_CONFLICT");
+						}
+						const union = (
+							left: ArchiveAppendCapacityBound,
+							right: ArchiveAppendCapacityBound
+						): ArchiveAppendCapacityBound => ({
+							artifactBytes: Math.max(left.artifactBytes, right.artifactBytes),
+							artifactCount: Math.max(left.artifactCount, right.artifactCount),
+							indexEntries: Math.max(left.indexEntries, right.indexEntries),
+							maxArtifactBytes: Math.max(left.maxArtifactBytes, right.maxArtifactBytes),
+						});
+						if (old !== null)
+							captured = Object.freeze({
+								...captured,
+								current: union(captured.current, sameBasis ? old.declaration.current : old.declaration.continuation),
+								continuation: sameBasis
+									? union(captured.continuation, old.declaration.continuation)
+									: captured.continuation,
+							});
+						// A same-intent partial append already owns its CURRENT quota. Resume
+						// never reserves/spends those bytes or artifacts a second time.
+						const currentBytes = pending === null ? capacityWidth(captured.current, control.position.size) : 0;
+						const continuationBytes = capacityWidth(
+							captured.continuation,
+							sum(control.position.size, pending?.declaration.indexEntries.length ?? captured.current.indexEntries)
+						);
+						// Unused prior custody is not refunded by a quote/release/retry. Only
+						// the existing certified close's completed position can advance basis.
+						const reservedEncodedBytes = Math.max(sum(currentBytes, continuationBytes), old?.reservedEncodedBytes ?? 0);
+						const currentArtifacts = pending === null ? captured.current.artifactCount : 0;
+						const reservedArtifacts = Math.max(
+							sum(currentArtifacts, captured.continuation.artifactCount),
+							old?.reservedArtifacts ?? 0
+						);
+						control.capacityPromise = {
+							declaration: captured,
+							promiseDigest: capacityPromiseId(captured),
+							reservedEncodedBytes,
+							reservedArtifacts,
+							maxControlByteLength: c.maxControlBytes,
+							currentReservedBytes: Math.max(currentBytes, old?.currentReservedBytes ?? 0),
+							currentReservedArtifacts: Math.max(currentArtifacts, old?.currentReservedArtifacts ?? 0),
+						};
+						// Complete future control serializers fit BEFORE admission. These
+						// placeholders are widths only and never enter source verification,
+						// a prepared append or any signed message.
+						const sizeDeclaration = (
+							bound: ArchiveAppendCapacityBound,
+							expected: ArchiveIndexPosition,
+							epoch: number
+						): ArchiveAppendDeclaration => ({
+							objectId,
+							pinnedGenesisAnchorDigest: genesis,
+							sourceEpoch: epoch,
+							sourceAnchorDigest: captured.sourceAnchorDigest,
+							sourceCloseSetRoot: "0".repeat(64),
+							expected,
+							targetRoot: "0".repeat(64),
+							artifacts: Array.from({ length: bound.artifactCount }, () => ({
+								kind: "chunk" as const,
+								digest: "0".repeat(64),
+								byteLength: bound.maxArtifactBytes,
+								startOrdinal: Number.MAX_SAFE_INTEGER,
+								chunkIndex: Number.MAX_SAFE_INTEGER,
+							})),
+							indexEntries: Array.from({ length: bound.indexEntries }, () => ({
+								kind: "index-entry" as const,
+								digest: "0".repeat(64),
+								byteLength: bound.maxArtifactBytes,
+							})),
+						});
+						const sizeTarget = (
+							expected: ArchiveIndexPosition,
+							bound: ArchiveAppendCapacityBound
+						): ArchiveIndexPosition => ({
+							root: "0".repeat(64),
+							revision: sum(expected.revision, 1),
+							size: sum(expected.size, bound.indexEntries),
+							lastOrdinal: Number.MAX_SAFE_INTEGER,
+						});
+						const currentDeclaration = sizeDeclaration(captured.current, control.position, captured.sourceEpoch);
+						const currentTarget = sizeTarget(control.position, captured.current);
+						const sizePending = (
+							declaration: ArchiveAppendDeclaration,
+							target: ArchiveIndexPosition,
+							bytes: number
+						): Pending => ({
+							declaration,
+							intentDigest: "0".repeat(64),
+							reservedBytes: bytes,
+							reservedArtifacts: declaration.artifacts.length,
+							prepared: {
+								kind: "native-prepared-archive-append",
+								intentDigest: "0".repeat(64),
+								target,
+								verifiedArtifactBytes: Number.MAX_SAFE_INTEGER,
+							},
+							frontier: {
+								size: target.size,
+								peaks: Array.from(
+									{ length: target.size === 0 ? 0 : Math.floor(Math.log2(target.size)) + 1 },
+									() => new Uint8Array(32)
+								),
+							},
+						});
+						encodeControl({ ...control, pending: sizePending(currentDeclaration, currentTarget, currentBytes) });
+						if (captured.continuation.artifactCount !== 0) {
+							const continuation = sizeDeclaration(captured.continuation, currentTarget, sum(captured.sourceEpoch, 1));
+							const target = sizeTarget(currentTarget, captured.continuation);
+							encodeControl({
+								...control,
+								position: currentTarget,
+								lastCompleted: {
+									intentDigest: "0".repeat(64),
+									declaration: currentDeclaration,
+									expected: control.position,
+									target: currentTarget,
+								},
+								pending: sizePending(continuation, target, continuationBytes),
+							});
+						}
+						save(control);
+						return publicPromise(control.capacityPromise);
+					}),
+				() => {
+					captured = captureCapacityDeclaration(declaration);
 				}
-				const union = (left: ArchiveAppendCapacityBound,right: ArchiveAppendCapacityBound): ArchiveAppendCapacityBound => ({
-					artifactBytes:Math.max(left.artifactBytes,right.artifactBytes),artifactCount:Math.max(left.artifactCount,right.artifactCount),
-					indexEntries:Math.max(left.indexEntries,right.indexEntries),maxArtifactBytes:Math.max(left.maxArtifactBytes,right.maxArtifactBytes)});
-				if (old !== null) captured = Object.freeze({...captured,
-					current:union(captured.current,sameBasis ? old.declaration.current : old.declaration.continuation),
-					continuation:sameBasis ? union(captured.continuation,old.declaration.continuation) : captured.continuation});
-				// A same-intent partial append already owns its CURRENT quota. Resume
-				// never reserves/spends those bytes or artifacts a second time.
-				const currentBytes = pending === null ? capacityWidth(captured.current,control.position.size) : 0;
-				const continuationBytes = capacityWidth(captured.continuation,sum(control.position.size,
-					pending?.declaration.indexEntries.length ?? captured.current.indexEntries));
-				// Unused prior custody is not refunded by a quote/release/retry. Only
-				// the existing certified close's completed position can advance basis.
-				const reservedEncodedBytes = Math.max(sum(currentBytes,continuationBytes),old?.reservedEncodedBytes ?? 0);
-				const currentArtifacts = pending === null ? captured.current.artifactCount : 0;
-				const reservedArtifacts = Math.max(sum(currentArtifacts,captured.continuation.artifactCount),old?.reservedArtifacts ?? 0);
-				control.capacityPromise = {declaration:captured,promiseDigest:capacityPromiseId(captured),reservedEncodedBytes,reservedArtifacts,maxControlByteLength:c.maxControlBytes,
-					currentReservedBytes:Math.max(currentBytes,old?.currentReservedBytes ?? 0),
-					currentReservedArtifacts:Math.max(currentArtifacts,old?.currentReservedArtifacts ?? 0)};
-				// Complete future control serializers fit BEFORE admission. These
-				// placeholders are widths only and never enter source verification,
-				// a prepared append or any signed message.
-				const sizeDeclaration = (bound: ArchiveAppendCapacityBound,expected: ArchiveIndexPosition,epoch: number): ArchiveAppendDeclaration => ({
-					objectId,pinnedGenesisAnchorDigest:genesis,sourceEpoch:epoch,sourceAnchorDigest:captured.sourceAnchorDigest,
-					sourceCloseSetRoot:"0".repeat(64),expected,targetRoot:"0".repeat(64),
-					artifacts:Array.from({length:bound.artifactCount},() => ({kind:"chunk" as const,digest:"0".repeat(64),byteLength:bound.maxArtifactBytes,
-						startOrdinal:Number.MAX_SAFE_INTEGER,chunkIndex:Number.MAX_SAFE_INTEGER})),
-					indexEntries:Array.from({length:bound.indexEntries},() => ({kind:"index-entry" as const,digest:"0".repeat(64),byteLength:bound.maxArtifactBytes}))});
-				const sizeTarget = (expected: ArchiveIndexPosition,bound: ArchiveAppendCapacityBound): ArchiveIndexPosition => ({
-					root:"0".repeat(64),revision:sum(expected.revision,1),size:sum(expected.size,bound.indexEntries),lastOrdinal:Number.MAX_SAFE_INTEGER});
-				const currentDeclaration = sizeDeclaration(captured.current,control.position,captured.sourceEpoch);
-				const currentTarget = sizeTarget(control.position,captured.current);
-				const sizePending = (declaration: ArchiveAppendDeclaration,target: ArchiveIndexPosition,bytes: number): Pending => ({
-					declaration,intentDigest:"0".repeat(64),reservedBytes:bytes,reservedArtifacts:declaration.artifacts.length,
-					prepared:{kind:"native-prepared-archive-append",intentDigest:"0".repeat(64),target,verifiedArtifactBytes:Number.MAX_SAFE_INTEGER},
-					frontier:{size:target.size,peaks:Array.from({length:target.size === 0 ? 0 : Math.floor(Math.log2(target.size)) + 1},() => new Uint8Array(32))}});
-				encodeControl({...control,pending:sizePending(currentDeclaration,currentTarget,currentBytes)});
-				if (captured.continuation.artifactCount !== 0) {
-					const continuation = sizeDeclaration(captured.continuation,currentTarget,sum(captured.sourceEpoch,1));
-					const target = sizeTarget(currentTarget,captured.continuation);
-					encodeControl({...control,position:currentTarget,lastCompleted:{intentDigest:"0".repeat(64),declaration:currentDeclaration,expected:control.position,target:currentTarget},
-						pending:sizePending(continuation,target,continuationBytes)});
-				}
-				save(control);
-				return publicPromise(control.capacityPromise);
-			}),() => {captured = captureCapacityDeclaration(declaration);});
+			);
 		},
 		readAppendDeclaration: (input) => {
 			let epoch!: number, anchor!: string, closeRoot!: string;
-			return admit(() => transact(false, () => {
-				const control = load(), matches = (declaration: ArchiveAppendDeclaration) => declaration.sourceEpoch === epoch &&
-					declaration.sourceAnchorDigest === anchor && declaration.sourceCloseSetRoot === closeRoot;
-				const pending = control.pending !== null && matches(control.pending.declaration) ? control.pending : null;
-				const completed = control.lastCompleted !== null && matches(control.lastCompleted.declaration) ? control.lastCompleted : null;
-				if (pending !== null && completed !== null) throw failure("ARCHIVE_INTENT_CONFLICT");
-				if (pending !== null) return Object.freeze({ intentDigest: pending.intentDigest, declaration: captureDeclaration(pending.declaration),
-					phase: pending.prepared === null ? "writing" as const : "prepared" as const });
-				if (completed === null) return null;
-				verifyLast(control);
-				return Object.freeze({ intentDigest: completed.intentDigest, declaration: captureDeclaration(completed.declaration), phase: "committed" as const });
-			}), () => {
-				const captured = fields(input, ["sourceEpoch", "sourceAnchorDigest", "sourceCloseSetRoot"]);
-				epoch = integer(captured.sourceEpoch); anchor = digest(captured.sourceAnchorDigest); closeRoot = digest(captured.sourceCloseSetRoot);
-			});
+			return admit(
+				() =>
+					transact(false, () => {
+						const control = load(),
+							matches = (declaration: ArchiveAppendDeclaration) =>
+								declaration.sourceEpoch === epoch &&
+								declaration.sourceAnchorDigest === anchor &&
+								declaration.sourceCloseSetRoot === closeRoot;
+						const pending = control.pending !== null && matches(control.pending.declaration) ? control.pending : null;
+						const completed =
+							control.lastCompleted !== null && matches(control.lastCompleted.declaration)
+								? control.lastCompleted
+								: null;
+						if (pending !== null && completed !== null) throw failure("ARCHIVE_INTENT_CONFLICT");
+						if (pending !== null)
+							return Object.freeze({
+								intentDigest: pending.intentDigest,
+								declaration: captureDeclaration(pending.declaration),
+								phase: pending.prepared === null ? ("writing" as const) : ("prepared" as const),
+							});
+						if (completed === null) return null;
+						verifyLast(control);
+						return Object.freeze({
+							intentDigest: completed.intentDigest,
+							declaration: captureDeclaration(completed.declaration),
+							phase: "committed" as const,
+						});
+					}),
+				() => {
+					const captured = fields(input, ["sourceEpoch", "sourceAnchorDigest", "sourceCloseSetRoot"]);
+					epoch = integer(captured.sourceEpoch);
+					anchor = digest(captured.sourceAnchorDigest);
+					closeRoot = digest(captured.sourceCloseSetRoot);
+				}
+			);
 		},
 		beginAppend: (declaration) => {
 			let captured!: ArchiveAppendDeclaration;
@@ -795,15 +1003,27 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 						}
 						if (reserve > c.maxAppendEncodedBytes) throw failure("ARCHIVE_CAPACITY");
 						if (control.capacityPromise !== null) {
-							const promise = control.capacityPromise,basis = promise.declaration;
-							if (basis.sourceEpoch !== captured.sourceEpoch || basis.sourceAnchorDigest !== captured.sourceAnchorDigest ||
-								!same(basis.expected,captured.expected)) throw failure("ARCHIVE_CAPACITY_BASIS_CONFLICT");
-							if (reserve > promise.currentReservedBytes || newArtifacts > promise.currentReservedArtifacts ||
-								captured.artifacts.length > basis.current.artifactCount || captured.indexEntries.length > basis.current.indexEntries ||
-								captured.artifacts.reduce((n,ref) => sum(n,ref.byteLength),0) > basis.current.artifactBytes ||
-								captured.artifacts.some(ref => ref.byteLength > basis.current.maxArtifactBytes)) throw failure("ARCHIVE_CAPACITY");
-							promise.reservedEncodedBytes -= reserve; promise.currentReservedBytes -= reserve;
-							promise.reservedArtifacts -= newArtifacts; promise.currentReservedArtifacts -= newArtifacts;
+							const promise = control.capacityPromise,
+								basis = promise.declaration;
+							if (
+								basis.sourceEpoch !== captured.sourceEpoch ||
+								basis.sourceAnchorDigest !== captured.sourceAnchorDigest ||
+								!same(basis.expected, captured.expected)
+							)
+								throw failure("ARCHIVE_CAPACITY_BASIS_CONFLICT");
+							if (
+								reserve > promise.currentReservedBytes ||
+								newArtifacts > promise.currentReservedArtifacts ||
+								captured.artifacts.length > basis.current.artifactCount ||
+								captured.indexEntries.length > basis.current.indexEntries ||
+								captured.artifacts.reduce((n, ref) => sum(n, ref.byteLength), 0) > basis.current.artifactBytes ||
+								captured.artifacts.some((ref) => ref.byteLength > basis.current.maxArtifactBytes)
+							)
+								throw failure("ARCHIVE_CAPACITY");
+							promise.reservedEncodedBytes -= reserve;
+							promise.currentReservedBytes -= reserve;
+							promise.reservedArtifacts -= newArtifacts;
+							promise.currentReservedArtifacts -= newArtifacts;
 						}
 						control.pending = {
 							declaration: captured,
@@ -1003,8 +1223,14 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 					};
 					pending.frontier = accumulator.snapshot();
 					if (control.capacityPromise !== null) {
-						control.capacityPromise.reservedEncodedBytes = sum(control.capacityPromise.reservedEncodedBytes,pending.reservedBytes);
-						control.capacityPromise.currentReservedBytes = sum(control.capacityPromise.currentReservedBytes,pending.reservedBytes);
+						control.capacityPromise.reservedEncodedBytes = sum(
+							control.capacityPromise.reservedEncodedBytes,
+							pending.reservedBytes
+						);
+						control.capacityPromise.currentReservedBytes = sum(
+							control.capacityPromise.currentReservedBytes,
+							pending.reservedBytes
+						);
 					}
 					pending.reservedBytes = 0;
 					pending.prepared = {
@@ -1035,15 +1261,19 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 						if (!same(control.position, expected) || pending.prepared === null || pending.frontier === null)
 							throw failure("ARCHIVE_STALE_POSITION");
 						for (const artifact of pending.declaration.artifacts) readArtifact(artifact);
-						control.lastCompleted = { intentDigest: id, declaration: pending.declaration,
-							expected: control.position, target: pending.prepared.target };
+						control.lastCompleted = {
+							intentDigest: id,
+							declaration: pending.declaration,
+							expected: control.position,
+							target: pending.prepared.target,
+						};
 						control.position = pending.prepared.target;
 						control.frontier = pending.frontier;
 						control.pending = null;
 						if (control.capacityPromise !== null) {
 							// Position follows the exact committed append; source epoch/anchor
 							// stay unchanged until the authenticated owner asks to advance.
-							const declaration = {...control.capacityPromise.declaration,expected:control.position};
+							const declaration = { ...control.capacityPromise.declaration, expected: control.position };
 							control.capacityPromise.declaration = declaration;
 							control.capacityPromise.promiseDigest = capacityPromiseId(declaration);
 						}
@@ -1098,16 +1328,21 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 					};
 					const handle: ArchiveStorageRead = {
 						position: captured,
-						readIndexFrontier: () => read(() => {
-							const frontier = load().frontier;
-							const snapshot = CompactMerkleAccumulator.fromSnapshot(frontier).snapshot();
-							if (snapshot.size !== captured.size ||
-								hex(CompactMerkleAccumulator.fromSnapshot(snapshot).root()) !== captured.root)
-								throw failure("ARCHIVE_CORRUPT");
-							if (canonicalWidth(snapshot) > c.maxReadPageBytes) throw failure("ARCHIVE_CAPACITY");
-							return Object.freeze({ size: snapshot.size,
-								peaks: Object.freeze(snapshot.peaks.map(peak => peak === null ? null : Uint8Array.from(peak))) });
-						}),
+						readIndexFrontier: () =>
+							read(() => {
+								const frontier = load().frontier;
+								const snapshot = CompactMerkleAccumulator.fromSnapshot(frontier).snapshot();
+								if (
+									snapshot.size !== captured.size ||
+									hex(CompactMerkleAccumulator.fromSnapshot(snapshot).root()) !== captured.root
+								)
+									throw failure("ARCHIVE_CORRUPT");
+								if (canonicalWidth(snapshot) > c.maxReadPageBytes) throw failure("ARCHIVE_CAPACITY");
+								return Object.freeze({
+									size: snapshot.size,
+									peaks: Object.freeze(snapshot.peaks.map((peak) => (peak === null ? null : Uint8Array.from(peak)))),
+								});
+							}),
 						lookupArtifact: (id) => {
 							let capturedId!: string;
 							return read(

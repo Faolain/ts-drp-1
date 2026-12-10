@@ -152,10 +152,16 @@ export async function install(room: OutsideRowsRoom, writer: number): Promise<st
 	const transfer = await settlementDelivery(room.fixture as unknown as SettlementRoom, writer);
 	const peer = required(room.peers[writer]);
 	Reflect.set(peer.networkNode, "createSnapshotChunkProtocolHost", () => transfer.port);
-	return peer.room.installCreatorSuccessor({ offer: transfer.offer, peers: transfer.peers, ...creatorCurrency(required(room.peers[0]).room) }).then(
-		() => "ok",
-		(error: unknown) => `failed: ${error instanceof Error ? error.message : String(error)}`
-	);
+	return peer.room
+		.installCreatorSuccessor({
+			offer: transfer.offer,
+			peers: transfer.peers,
+			...creatorCurrency(required(room.peers[0]).room),
+		})
+		.then(
+			() => "ok",
+			(error: unknown) => `failed: ${error instanceof Error ? error.message : String(error)}`
+		);
 }
 
 /**

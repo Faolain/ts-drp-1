@@ -271,12 +271,7 @@ function freezeItemId(id: RichTextItemId | null): RichTextItemId | null {
 }
 
 function freezeOpId(opId: RichTextOpId): RichTextOpId {
-	if (
-		!Number.isSafeInteger(opId[0]) ||
-		opId[0] < 0 ||
-		!Number.isSafeInteger(opId[2]) ||
-		opId[2] < 0
-	) {
+	if (!Number.isSafeInteger(opId[0]) || opId[0] < 0 || !Number.isSafeInteger(opId[2]) || opId[2] < 0) {
 		throw new TypeError("invalid opId");
 	}
 	assertValidAuthor(opId[1], false);
@@ -990,9 +985,7 @@ export function getAlignedInsertContextAtOffset(
 			if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
 				// Rare high-surrogate boundary check: verify if next visible char is low surrogate.
 				const nextCode =
-					delta + 1 < leftRun.len
-						? leftRun.text.charCodeAt(delta + 1)
-						: getCharCodeAtVisibleOffset(state, clamped);
+					delta + 1 < leftRun.len ? leftRun.text.charCodeAt(delta + 1) : getCharCodeAtVisibleOffset(state, clamped);
 				if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
 					clamped -= 1;
 					if (clamped === 0) {
@@ -1318,9 +1311,7 @@ function integrateInsertIntoRuns(
 			const emptyInterval =
 				originRight === null
 					? k === runs.length - 1
-					: k + 1 < runs.length &&
-						runs[k + 1]!.id[0] === originRight[0] &&
-						runs[k + 1]!.id[1] === originRight[1];
+					: k + 1 < runs.length && runs[k + 1]!.id[0] === originRight[0] && runs[k + 1]!.id[1] === originRight[1];
 			const noRightCoalesce = k + 1 >= runs.length || runs[k + 1]!.id[0] !== itemAuthor;
 			if (emptyInterval && noRightCoalesce) {
 				runs[k] = Object.freeze({
@@ -1340,7 +1331,9 @@ function integrateInsertIntoRuns(
 	let leftIdx = -1;
 	if (originLeft !== null) {
 		leftIdx =
-			prevIndex !== undefined ? findRunContainingIndexed(prevIndex, originLeft) : findRunContainingInArray(runs, originLeft);
+			prevIndex !== undefined
+				? findRunContainingIndexed(prevIndex, originLeft)
+				: findRunContainingInArray(runs, originLeft);
 	}
 	let preRightIdx = -1;
 	if (originRight !== null) {
@@ -1520,13 +1513,7 @@ function integrateInsertIntoRuns(
 	if (!didSplitLeft && !didSplitRight && runs.length === beforeLen) {
 		return { changed: true, kind: "insertSingle", idx: dest };
 	}
-	if (
-		didSplitLeft &&
-		!didSplitRight &&
-		dest === leftIdx + 1 &&
-		runs.length === beforeLen &&
-		runs[dest] === newRun
-	) {
+	if (didSplitLeft && !didSplitRight && dest === leftIdx + 1 && runs.length === beforeLen && runs[dest] === newRun) {
 		return { changed: true, kind: "splitAndInsert", splitIdx: leftIdx };
 	}
 	return {
@@ -1939,10 +1926,10 @@ function inferEffectiveExpandPolicy(
 	end: PeritextAnchor
 ): PeritextExpandPolicy {
 	const expBefore =
-		start.side === "start" || (start.side === "after" && start.itemId !== null && !isItemDeletedInIndex(index, start.itemId));
+		start.side === "start" ||
+		(start.side === "after" && start.itemId !== null && !isItemDeletedInIndex(index, start.itemId));
 	const expAfter =
-		end.side === "end" ||
-		(end.itemId !== null && (end.side === "before" || isItemDeletedInIndex(index, end.itemId)));
+		end.side === "end" || (end.itemId !== null && (end.side === "before" || isItemDeletedInIndex(index, end.itemId)));
 	if (expBefore && expAfter) return "both";
 	if (expAfter) return "after";
 	if (expBefore) return "before";
@@ -2216,7 +2203,13 @@ function resolveRichTextMarksInternal(
 				}
 			}
 			return {
-				cell: { attrs: topAdd.attrs, expand: topAdd.expand, addStart: topAdd.start, addEnd: topAdd.end, rank: topAddIdx },
+				cell: {
+					attrs: topAdd.attrs,
+					expand: topAdd.expand,
+					addStart: topAdd.start,
+					addEnd: topAdd.end,
+					rank: topAddIdx,
+				},
 				anyExpBefore,
 				anyExpAfter,
 				topUncondRemIdx,
@@ -2277,9 +2270,7 @@ function resolveRichTextMarksInternal(
 			const { cell, anyExpBefore, anyExpAfter, topUncondRemIdx } = pendingResolved;
 			const cellEffBefore = pendingStart > cell.addStart ? true : anyExpBefore;
 			const cellEffAfter =
-				endPos < cell.addEnd ||
-				anyExpAfter ||
-				(cell.attrs === undefined && survivingAddRank > topUncondRemIdx);
+				endPos < cell.addEnd || anyExpAfter || (cell.attrs === undefined && survivingAddRank > topUncondRemIdx);
 			// Only merge contiguous spans when attrs match, at least one side expands across the seam,
 			// AND (for parameterized marks like link/comment) the rank matches so an older boundary is never promoted to a newer rank!
 			if (
@@ -2398,7 +2389,9 @@ function resolveRichTextMarksInternal(
 		const emittedBoundaries: CompactedBoundaryMark[] = [];
 		for (const [markType, gOps] of gapOpsByType.entries()) {
 			const m = gOps.length;
-			const gapEvents: Array<{ readonly pos: number; readonly opIdx: number; readonly isStart: boolean }> = new Array(m * 2);
+			const gapEvents: Array<{ readonly pos: number; readonly opIdx: number; readonly isStart: boolean }> = new Array(
+				m * 2
+			);
 			const candidateSet = new Set<number>();
 			for (let i = 0; i < m; i += 1) {
 				const op = gOps[i]!;
@@ -2428,7 +2421,9 @@ function resolveRichTextMarksInternal(
 				candidateSet.add(sp.end);
 			}
 			gapEvents.sort((a, b) => a.pos - b.pos);
-			const candidates = Array.from(candidateSet).filter((p) => p >= 0 && p <= visLen).sort((a, b) => a - b);
+			const candidates = Array.from(candidateSet)
+				.filter((p) => p >= 0 && p <= visLen)
+				.sort((a, b) => a - b);
 
 			const gAddHeap: number[] = [];
 			const gUncondRemHeap: number[] = [];
@@ -2896,7 +2891,8 @@ function rebaseInsertOriginPair(
 		originLeft = resLeft.id;
 		originRight = immutableBaseSucc(originLeft);
 	} else {
-		originLeft = fallbackPos > 0 && baseLen > 0 ? Object.freeze(["", Math.min(fallbackPos, baseLen) - 1] as const) : null;
+		originLeft =
+			fallbackPos > 0 && baseLen > 0 ? Object.freeze(["", Math.min(fallbackPos, baseLen) - 1] as const) : null;
 		originRight = fallbackPos < baseLen ? Object.freeze(["", fallbackPos] as const) : null;
 	}
 
@@ -3227,7 +3223,14 @@ function findFirstCompactedNonBaseStartAfter(
 		if (author !== "") {
 			const trim = Math.max(0, pos - newStart);
 			const effLen = len - trim;
-			const uncoveredStart = findUncoveredSpanEdge(author, oldStart + trim, newStart + trim, effLen, observedDeletes, "first");
+			const uncoveredStart = findUncoveredSpanEdge(
+				author,
+				oldStart + trim,
+				newStart + trim,
+				effLen,
+				observedDeletes,
+				"first"
+			);
 			if (uncoveredStart >= 0) return uncoveredStart;
 		}
 	}
@@ -3276,7 +3279,12 @@ function rebaseMarkBoundaryAnchor(
 				if (boundaryPos !== null && boundaryPos > 0) {
 					// Narrow ONLY past compacted non-base (`author !== ""`) text inserted concurrently online before `boundaryPos`,
 					// skipping source-epoch base and already-observed deleted boundary items so offline insertions at 0 stay suppressed!
-					const nonBaseEnd = findLastCompactedNonBaseEndBefore(targetState, srcEpoch, boundaryPos, observedBoundaryDeletes);
+					const nonBaseEnd = findLastCompactedNonBaseEndBefore(
+						targetState,
+						srcEpoch,
+						boundaryPos,
+						observedBoundaryDeletes
+					);
 					if (nonBaseEnd > 0) {
 						const pos = alignOffsetToCodePointBoundary(baseText, nonBaseEnd);
 						return { resolved: true, mappedPos: pos, anchor: safeBaseStartAnchor(pos, baseLen, "before") };
@@ -3297,7 +3305,12 @@ function rebaseMarkBoundaryAnchor(
 				if (boundaryPos !== null && boundaryPos < baseLen) {
 					// Narrow ONLY before compacted non-base (`author !== ""`) text inserted concurrently online at/after `boundaryPos`,
 					// skipping source-epoch base and already-observed deleted boundary items so offline insertions at end stay suppressed!
-					const nonBaseStart = findFirstCompactedNonBaseStartAfter(targetState, srcEpoch, boundaryPos, observedBoundaryDeletes);
+					const nonBaseStart = findFirstCompactedNonBaseStartAfter(
+						targetState,
+						srcEpoch,
+						boundaryPos,
+						observedBoundaryDeletes
+					);
 					if (nonBaseStart < baseLen) {
 						const pos = alignRangeEndToCodePointBoundary(baseText, 0, nonBaseStart);
 						return { resolved: true, mappedPos: pos, anchor: safeBaseEndAnchor(pos, baseLen, "after") };
@@ -3583,8 +3596,28 @@ export function rebaseDisplacedRichTextOp(
 			const expand = op.expand ?? PERITEXT_DEFAULT_EXPAND[op.markType];
 			const covered = inspectCoveredTargets(targetState, op.coveredTargets, srcEpoch);
 			if (covered.provided && !covered.hasSurvivor) return null;
-			const resStart = rebaseMarkBoundaryAnchor(targetState, op.start, srcEpoch, start, expand, true, covered, false, op.opId[1]);
-			const resEnd = rebaseMarkBoundaryAnchor(targetState, op.end, srcEpoch, end, expand, false, covered, false, op.opId[1]);
+			const resStart = rebaseMarkBoundaryAnchor(
+				targetState,
+				op.start,
+				srcEpoch,
+				start,
+				expand,
+				true,
+				covered,
+				false,
+				op.opId[1]
+			);
+			const resEnd = rebaseMarkBoundaryAnchor(
+				targetState,
+				op.end,
+				srcEpoch,
+				end,
+				expand,
+				false,
+				covered,
+				false,
+				op.opId[1]
+			);
 			const hasSurvivingInterior =
 				resStart.mappedPos !== null && resEnd.mappedPos !== null && resStart.mappedPos < resEnd.mappedPos;
 			// Drop marks if either endpoint is completely unmapped (deleted active item or retired epoch — never guess with stale fallback offsets!)
@@ -3609,11 +3642,7 @@ export function rebaseDisplacedRichTextOp(
 			}
 			const startAnchor = resStart.anchor;
 			const endAnchor = resEnd.anchor;
-			if (
-				startAnchor.side === endAnchor.side &&
-				itemIdsEqual(startAnchor.itemId, endAnchor.itemId) &&
-				start >= end
-			) {
+			if (startAnchor.side === endAnchor.side && itemIdsEqual(startAnchor.itemId, endAnchor.itemId) && start >= end) {
 				return null;
 			}
 			const rebasedCovered =
@@ -3687,11 +3716,7 @@ export function rebaseDisplacedRichTextOp(
 			}
 			const startAnchor = resStart.anchor;
 			const endAnchor = resEnd.anchor;
-			if (
-				startAnchor.side === endAnchor.side &&
-				itemIdsEqual(startAnchor.itemId, endAnchor.itemId) &&
-				start >= end
-			) {
+			if (startAnchor.side === endAnchor.side && itemIdsEqual(startAnchor.itemId, endAnchor.itemId) && start >= end) {
 				return null;
 			}
 			const rebasedCovered =
@@ -3988,9 +4013,7 @@ export function applyRichTextOperation(state: RichTextState, rawOp: RichTextOper
 	}
 	// Automatically rebase displaced ops from earlier epochs deterministically onto the current epoch base.
 	if (rawOp.sourceEpoch > state.epoch) {
-		throw new TypeError(
-			`rich-text operation sourceEpoch ${rawOp.sourceEpoch} exceeds state epoch ${state.epoch}`
-		);
+		throw new TypeError(`rich-text operation sourceEpoch ${rawOp.sourceEpoch} exceeds state epoch ${state.epoch}`);
 	}
 	const op = rawOp.sourceEpoch < state.epoch ? rebaseDisplacedRichTextOp(state, rawOp) : rawOp;
 	if (op === null) return state;

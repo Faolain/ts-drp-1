@@ -48,7 +48,9 @@ vi.mock("@ts-drp/canonical/exact", async (importOriginal) => {
 		},
 	};
 });
-async function measure<T>(operation: () => Promise<T>): Promise<[T, Readonly<{ encode: number; decode: number; hash: number }>]> {
+async function measure<T>(
+	operation: () => Promise<T>
+): Promise<[T, Readonly<{ encode: number; decode: number; hash: number }>]> {
 	work.encode = 0;
 	work.decode = 0;
 	work.hash = 0;
@@ -240,7 +242,8 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 		try {
 			const current = anchorMaterial(0),
 				selector = { objectId: current.scope.objectId };
-			if (!store.readRetirementImage || !store.acquireRetirementControl) throw new Error("journal retirement unavailable");
+			if (!store.readRetirementImage || !store.acquireRetirementControl)
+				throw new Error("journal retirement unavailable");
 			mustOk(await store.installGenesis(current.install));
 			const born = must(await store.acquireRetirementControl(selector));
 			await born.release();

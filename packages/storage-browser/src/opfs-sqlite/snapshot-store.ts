@@ -78,10 +78,12 @@ const snapshotSessions = new WeakMap<
 export function resolveOpfsRoomSnapshotSession(
 	store: unknown,
 	databaseName: string
-): Readonly<{
-	session: OpfsRoomDatabaseSession;
-	hasActiveExclusion(scopes: readonly SnapshotQuarantineScopeKey[]): boolean;
-}> | undefined {
+):
+	| Readonly<{
+			session: OpfsRoomDatabaseSession;
+			hasActiveExclusion(scopes: readonly SnapshotQuarantineScopeKey[]): boolean;
+	  }>
+	| undefined {
 	if (store === null || typeof store !== "object") return undefined;
 	const entry = snapshotSessions.get(store);
 	if (entry === undefined || entry.isClosed() || entry.session.databaseName !== databaseName) return undefined;
@@ -155,9 +157,7 @@ function readSnapshotOwnerRow(db: SqliteSyncDb): Readonly<{
 	classificationIntent: string | null;
 	raw: SqlRow;
 }> {
-	const row = db
-		.prepare(`SELECT * FROM ${OPFS_ROOM_TABLES.snapshot.owner} WHERE id = 1`)
-		.get();
+	const row = db.prepare(`SELECT * FROM ${OPFS_ROOM_TABLES.snapshot.owner} WHERE id = 1`).get();
 	if (row === undefined) throw failure("storage-failed", "snapshot_owner_v2 row missing");
 	return Object.freeze({
 		maxRecoveryScopes: Number(row.max_recovery_scopes),
@@ -249,26 +249,24 @@ function computeSnapshotRetirementImage(db: SqliteSyncDb, objectId: string): Sna
 // Room Retention Section for OPFS SQLite Snapshot Store
 // ============================================================================
 
-export async function prepareOpfsSnapshotRetentionSection(input: Readonly<{
-	db: SqliteSyncDb;
-	selection: RoomRetentionSelection;
-	book: RoomRetentionProofBook;
-	hasActiveExclusion: (scopes: readonly SnapshotQuarantineScopeKey[]) => boolean;
-	setSurvivors: (
-		survivors: readonly Readonly<{ scope: SnapshotQuarantineScopeKey; incarnation: string }>[]
-	) => void;
-	authority?: Readonly<{ capability: object; custody: object }>;
-	store?: unknown;
-}>) {
+export async function prepareOpfsSnapshotRetentionSection(
+	input: Readonly<{
+		db: SqliteSyncDb;
+		selection: RoomRetentionSelection;
+		book: RoomRetentionProofBook;
+		hasActiveExclusion: (scopes: readonly SnapshotQuarantineScopeKey[]) => boolean;
+		setSurvivors: (survivors: readonly Readonly<{ scope: SnapshotQuarantineScopeKey; incarnation: string }>[]) => void;
+		authority?: Readonly<{ capability: object; custody: object }>;
+		store?: unknown;
+	}>
+) {
 	const { db, selection, book, hasActiveExclusion, setSurvivors, authority, store } = input;
 	const t = OPFS_ROOM_TABLES.snapshot;
 	const objectId = selection.objectId;
 	const through = selection.throughEpoch;
 	const chosen = selection.snapshot;
 
-	const rawCtrlRow = db
-		.prepare(`SELECT record FROM ${t.retirementControls} WHERE object_id = ?`)
-		.get(objectId);
+	const rawCtrlRow = db.prepare(`SELECT record FROM ${t.retirementControls} WHERE object_id = ?`).get(objectId);
 	const birth = rawCtrlRow === undefined;
 	const base = birth
 		? RETENTION_ABSENT_BASE
@@ -296,9 +294,7 @@ export async function prepareOpfsSnapshotRetentionSection(input: Readonly<{
 	const ownerBefore = chargeRetentionRow(book, "snapshot", "owner", "owner", { ...owner.raw });
 
 	const scopeRows = db
-		.prepare(
-			`SELECT * FROM ${t.scopes} WHERE object_id = ? ORDER BY epoch, anchor, manifest_digest`
-		)
+		.prepare(`SELECT * FROM ${t.scopes} WHERE object_id = ? ORDER BY epoch, anchor, manifest_digest`)
 		.all(objectId);
 
 	const rows = scopeRows.map((row) => {
@@ -306,9 +302,7 @@ export async function prepareOpfsSnapshotRetentionSection(input: Readonly<{
 		const key = Object.freeze([scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest] as const);
 		const manifestBytes = copyBytes(row.exact_manifest_bytes);
 		const certBytes =
-			row.received_certificate_bytes instanceof Uint8Array
-				? new Uint8Array(row.received_certificate_bytes)
-				: null;
+			row.received_certificate_bytes instanceof Uint8Array ? new Uint8Array(row.received_certificate_bytes) : null;
 		const plain = {
 			...row,
 			exact_manifest_bytes: manifestBytes,
@@ -370,7 +364,13 @@ export async function prepareOpfsSnapshotRetentionSection(input: Readonly<{
 				.prepare(
 					`SELECT * FROM ${t.chunks} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? ORDER BY chunk_index LIMIT ?`
 				)
-				.all(found!.scope.objectId, found!.scope.epoch, found!.scope.anchor, found!.scope.manifestDigest, chunkBound + 1);
+				.all(
+					found!.scope.objectId,
+					found!.scope.epoch,
+					found!.scope.anchor,
+					found!.scope.manifestDigest,
+					chunkBound + 1
+				);
 			if (chunks.length > chunkBound) throw new RoomRetentionRefusal("RETENTION_CAPACITY", "snapshot:chunks");
 			for (const chunk of chunks) {
 				const idx = Number(chunk.chunk_index);
@@ -411,7 +411,8 @@ export async function prepareOpfsSnapshotRetentionSection(input: Readonly<{
 		const pairs = retired.map((r) => ({ scope: r.scope, incarnation: r.incarnation }));
 		const survivorRow = rows.find((r) => r.id === scopeKeyStr(survivorScope) && !retiredSet.has(r.id));
 		if (survivorRow === undefined) retentionStale("snapshot:survivor");
-		const parsedDescriptors = survivorRow!.descriptorsStr === null ? null : (JSON.parse(survivorRow!.descriptorsStr) as unknown);
+		const parsedDescriptors =
+			survivorRow!.descriptorsStr === null ? null : (JSON.parse(survivorRow!.descriptorsStr) as unknown);
 		const update = snapshotQuarantineContract.recoveryRetirementCarrier(
 			decision!,
 			{ scope: survivorRow!.scope, incarnation: survivorRow!.incarnation },
@@ -659,7 +660,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 	const assertTemporaryAdmissionInTx = (db: SqliteSyncDb, addedTotalBytes: number): void => {
 		const t = OPFS_ROOM_TABLES.snapshot;
 		const row = db
-			.prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(total_bytes), 0) AS total FROM ${t.scopes} WHERE retention='temporary'`)
+			.prepare(
+				`SELECT COUNT(*) AS cnt, COALESCE(SUM(total_bytes), 0) AS total FROM ${t.scopes} WHERE retention='temporary'`
+			)
 			.get();
 		const scopes = Number(row?.cnt ?? 0) + 1;
 		const reserved = Number(row?.total ?? 0) + addedTotalBytes;
@@ -842,10 +845,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			if (batchActive && port !== undefined && port === batchOwnerPort) {
 				const prior = stagedChunks.get(descriptor.index);
 				if (prior !== undefined) {
-					if (
-						prior.descriptor.digest !== descriptor.digest ||
-						compareBytes(prior.bytes, bytes) !== 0
-					) {
+					if (prior.descriptor.digest !== descriptor.digest || compareBytes(prior.bytes, bytes) !== 0) {
 						throw failure("conflict", "snapshot chunk conflicts with staged bytes");
 					}
 					return;
@@ -929,7 +929,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 			}
 			return session.runReadSync((db) => {
 				const scopeRow = db
-					.prepare(`SELECT incarnation FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
+					.prepare(
+						`SELECT incarnation FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`
+					)
 					.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
 				assertIncarnationMatches(scopeRow, false);
 				const row = db
@@ -946,8 +948,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				assertScopeOpen();
 				throwIfAborted(signal);
 				const port: SnapshotQuarantinePort = Object.freeze({
-					write: (descriptor: SnapshotChunkDescriptor, body: Uint8Array) =>
-						writeChunk(descriptor, body, signal, port),
+					write: (descriptor: SnapshotChunkDescriptor, body: Uint8Array) => writeChunk(descriptor, body, signal, port),
 					read: (descriptor: SnapshotChunkDescriptor) => readChunk(descriptor, signal, port),
 					discard: async (): Promise<void> => {
 						if (batchOwnerPort === port) batchOwnerPort = null;
@@ -968,7 +969,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				throwIfAborted(o?.signal);
 				return session.runReadSync((db) => {
 					const row = db
-						.prepare(`SELECT incarnation FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
+						.prepare(
+							`SELECT incarnation FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`
+						)
 						.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
 					assertIncarnationMatches(row, false);
 					return readMissingIndicesInTx(db, scopeKey, chunkCount, new Set(stagedChunks.keys()));
@@ -1122,20 +1125,17 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				// Read-first fast path when already durably retained for recovery with identical certificate.
 				const alreadyRetained = await session.runRead((db): boolean => {
 					const row = db
-						.prepare(`SELECT state, retention, incarnation, received_certificate_bytes FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
+						.prepare(
+							`SELECT state, retention, incarnation, received_certificate_bytes FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`
+						)
 						.get(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest);
 					if (row === undefined || String(row.retention) !== "recovery" || String(row.state) !== "verified") {
 						return false;
 					}
 					assertIncarnationMatches(row, true);
 					const existingCert =
-						row.received_certificate_bytes instanceof Uint8Array
-							? copyBytes(row.received_certificate_bytes)
-							: null;
-					if (
-						certBytes !== null &&
-						(existingCert === null || compareBytes(existingCert, certBytes) !== 0)
-					) {
+						row.received_certificate_bytes instanceof Uint8Array ? copyBytes(row.received_certificate_bytes) : null;
+					if (certBytes !== null && (existingCert === null || compareBytes(existingCert, certBytes) !== 0)) {
 						throw failure(
 							existingCert === null ? "recovery-owned" : "conflict",
 							"received recovery certificate cannot be added or replaced"
@@ -1165,14 +1165,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						throw failure("incomplete", "cannot retain unverified snapshot for recovery");
 					}
 					const existingCert =
-						row.received_certificate_bytes instanceof Uint8Array
-							? copyBytes(row.received_certificate_bytes)
-							: null;
+						row.received_certificate_bytes instanceof Uint8Array ? copyBytes(row.received_certificate_bytes) : null;
 					if (wasRecovery) {
-						if (
-							certBytes !== null &&
-							(existingCert === null || compareBytes(existingCert, certBytes) !== 0)
-						) {
+						if (certBytes !== null && (existingCert === null || compareBytes(existingCert, certBytes) !== 0)) {
 							throw failure(
 								existingCert === null ? "recovery-owned" : "conflict",
 								"received recovery certificate cannot be added or replaced"
@@ -1195,7 +1190,14 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					}
 					db.prepare(
 						`UPDATE ${t.scopes} SET retention='recovery', received_certificate_bytes=? WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND incarnation=?`
-					).run(certBytes, scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest, String(row.incarnation));
+					).run(
+						certBytes,
+						scopeKey.objectId,
+						scopeKey.epoch,
+						scopeKey.anchor,
+						scopeKey.manifestDigest,
+						String(row.incarnation)
+					);
 					db.prepare(`UPDATE ${t.owner} SET recovery_scopes=?, recovery_content_bytes=? WHERE id=1`).run(
 						owner.recoveryScopes + 1,
 						owner.recoveryContentBytes + scopeContentBytes
@@ -1245,13 +1247,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					}
 					db.prepare(
 						`DELETE FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND incarnation=?`
-					).run(
-						scopeKey.objectId,
-						scopeKey.epoch,
-						scopeKey.anchor,
-						scopeKey.manifestDigest,
-						String(row.incarnation)
-					);
+					).run(scopeKey.objectId, scopeKey.epoch, scopeKey.anchor, scopeKey.manifestDigest, String(row.incarnation));
 				});
 			},
 			release: async (): Promise<void> => {
@@ -1549,9 +1545,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 		const t = OPFS_ROOM_TABLES.snapshot;
 		const pinnedIncarnation = session.runReadSync((db) => {
 			const row = db
-				.prepare(
-					`SELECT incarnation FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`
-				)
+				.prepare(`SELECT incarnation FROM ${t.scopes} WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=?`)
 				.get(scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest);
 			return row === undefined ? null : String(row.incarnation);
 		});
@@ -1941,14 +1935,8 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				throw failure("poisoned", "snapshot role accounting would underflow");
 			}
 			if (decision !== undefined && decision.classification === undefined) {
-				const survivor = inventory.scopes.find(
-					(row) => scopeKeyStr(row.scope) === scopeKeyStr(decision.survivorScope)
-				);
-				if (
-					survivor === undefined ||
-					!protectedSet.has(scopeKeyStr(survivor.scope)) ||
-					retiring.length === 0
-				) {
+				const survivor = inventory.scopes.find((row) => scopeKeyStr(row.scope) === scopeKeyStr(decision.survivorScope));
+				if (survivor === undefined || !protectedSet.has(scopeKeyStr(survivor.scope)) || retiring.length === 0) {
 					throw failure("invalid-carrier", "snapshot retirement survivor or classified scopes are unavailable");
 				}
 				const survivorRow = db
@@ -1974,11 +1962,7 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 					rawDescriptors
 				);
 				nextBytes += update.contentByteDelta;
-				if (
-					!Number.isSafeInteger(nextBytes) ||
-					nextBytes < 0 ||
-					nextBytes > owner.maxRecoveryContentBytes
-				) {
+				if (!Number.isSafeInteger(nextBytes) || nextBytes < 0 || nextBytes > owner.maxRecoveryContentBytes) {
 					throw failure("recovery-full", "snapshot retirement metadata exceeds the recovery budget");
 				}
 				db.prepare(
@@ -1993,9 +1977,10 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 				);
 			}
 			if (frontier !== priorFrontier && frontier !== null) {
-				db.prepare(
-					`INSERT OR REPLACE INTO ${t.retirementControls} (object_id, record) VALUES (?, ?)`
-				).run(inventory.objectId, snapshotRetirementContract.encodeControl(frontier));
+				db.prepare(`INSERT OR REPLACE INTO ${t.retirementControls} (object_id, record) VALUES (?, ?)`).run(
+					inventory.objectId,
+					snapshotRetirementContract.encodeControl(frontier)
+				);
 			}
 			db.prepare(`UPDATE ${t.owner} SET recovery_scopes=?, recovery_content_bytes=? WHERE id=1`).run(
 				nextScopes,
@@ -2077,10 +2062,9 @@ export async function createOpfsBrowserRoomSnapshotQuarantineStore(
 						completed: null,
 					};
 					const bytes = snapshotRetirementContract.encodeControl(created);
-					db.prepare(`INSERT INTO ${OPFS_ROOM_TABLES.snapshot.retirementControls} (object_id, record) VALUES (?, ?)`).run(
-						objectId,
-						bytes
-					);
+					db.prepare(
+						`INSERT INTO ${OPFS_ROOM_TABLES.snapshot.retirementControls} (object_id, record) VALUES (?, ?)`
+					).run(objectId, bytes);
 					rec = Object.freeze({ control: created, bytes });
 				}
 				const image = computeSnapshotRetirementImage(db, objectId);

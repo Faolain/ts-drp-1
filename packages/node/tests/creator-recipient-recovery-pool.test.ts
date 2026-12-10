@@ -69,7 +69,7 @@ describe("recipient early recovery-pool maintenance", () => {
 		expect(lull).toContain("registration.blueprintClosing = true;");
 		expect(lull).toContain("registration.receivedTransition = true;");
 		expect(lull).toContain("registration.operationAdmissionHalted = true;");
-		expect(lull).toContain("if (deferrable) return \"deferred\";");
+		expect(lull).toContain('if (deferrable) return "deferred";');
 		expect(lull.indexOf("registration.receivedTransition = false;")).toBeGreaterThan(lull.indexOf('!== "complete"'));
 	});
 
@@ -81,7 +81,9 @@ describe("recipient early recovery-pool maintenance", () => {
 		expect(halt.slice(0, halt.indexOf("throw "))).toContain("registration.readinessMaintenanceEntered = false;");
 		const reopen = lull.slice(lull.indexOf("registration.blueprintClosing = false;"));
 		expect(reopen).toContain("registration.readinessMaintenanceEntered = false;");
-		expect(live).toMatch(/registration\.blueprintClosing && registration\.readinessMaintenanceEntered !== true\) return Promise\.resolve\(\);/u);
+		expect(live).toMatch(
+			/registration\.blueprintClosing && registration\.readinessMaintenanceEntered !== true\) return Promise\.resolve\(\);/u
+		);
 	});
 
 	it("routes recipient sessions through the lifecycle FIFO with the issue barrier", () => {

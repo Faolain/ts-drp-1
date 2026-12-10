@@ -1,5 +1,14 @@
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,14 +55,19 @@ const fixture = (directory?: string) =>
 const issuanceFile = (directory: string) =>
 	join(
 		directory,
-		`${createHash("sha256").update(JSON.stringify(["issuance", "peer-1"])).digest("hex")}.sqlite.drp-issuance-v1.sqlite`
+		`${createHash("sha256")
+			.update(JSON.stringify(["issuance", "peer-1"]))
+			.digest("hex")}.sqlite.drp-issuance-v1.sqlite`
 	);
 
 /** Arms a SIGKILL of this process at the first COMMIT of any store, or kills it now. */
 function deathWatch(directory: string, edge: KillEdge) {
 	const exec = DatabaseSync.prototype.exec;
 	const die = (detail: Record<string, unknown>): never => {
-		writeFileSync(join(directory, "death.json"), JSON.stringify({ pid: process.pid, signal: "SIGKILL", edge, ...detail }));
+		writeFileSync(
+			join(directory, "death.json"),
+			JSON.stringify({ pid: process.pid, signal: "SIGKILL", edge, ...detail })
+		);
 		process.kill(process.pid, "SIGKILL");
 		throw Error("SIGKILL_DID_NOT_TERMINATE");
 	};
@@ -77,7 +91,8 @@ const message = (clientOperationId: string) => ({
 	text: clientOperationId,
 });
 type Preimage = { epoch: number; authorSequence: number; operation?: Record<string, unknown> };
-const preimageOf = (row: DurableIssuanceOutboxRecord) => decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as Preimage;
+const preimageOf = (row: DurableIssuanceOutboxRecord) =>
+	decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as Preimage;
 const describeRow = (row: DurableIssuanceOutboxRecord) => {
 	const value = preimageOf(row);
 	const operation = value.operation ?? {};
@@ -131,7 +146,10 @@ async function probe(loss: Loss, death?: Readonly<{ directory: string; edge: Kil
 	const epoch1 = rows1.filter((row) => preimageOf(row).epoch === 1);
 	const delivered = loss === "restore-fence-only" ? epoch1.filter((row) => row === fence) : epoch1;
 	if (loss !== "restore-undelivered" && delivered.length > 0)
-		log("creator-receives-epoch-1-rows", { rows: delivered.map(describeRow), accepted: await creator.receive(delivered, 1, 20_000) });
+		log("creator-receives-epoch-1-rows", {
+			rows: delivered.map(describeRow),
+			accepted: await creator.receive(delivered, 1, 20_000),
+		});
 	await f.stop(member);
 	const bobLater = readdirSync(f.directory).filter((file) => !beforeSecondSession.has(file));
 	log("device-files", { first: bobFiles, later: bobLater });
@@ -173,7 +191,8 @@ async function probe(loss: Loss, death?: Readonly<{ directory: string; edge: Kil
 	log("plan-after-reopen", planAtReopen);
 	const authorityAtReopen = member.room.authority()?.epoch ?? 0;
 	const watch = death === undefined ? undefined : deathWatch(death.directory, death.edge);
-	if (death !== undefined) writeFileSync(join(death.directory, "setup.json"), JSON.stringify({ planAtReopen, authorityAtReopen }));
+	if (death !== undefined)
+		writeFileSync(join(death.directory, "setup.json"), JSON.stringify({ planAtReopen, authorityAtReopen }));
 	watch?.arm();
 	const installed = await outcome(() => f.install(member));
 	watch?.die(installed);
@@ -222,16 +241,24 @@ async function probe(loss: Loss, death?: Readonly<{ directory: string; edge: Kil
 function readPlan(path: string) {
 	const database = new DatabaseSync(path, { readOnly: true });
 	try {
-		return database.prepare("SELECT revision, fence_sequence, entries_json FROM settlement_plans").all().map((row) => {
-			const carrier = JSON.parse(String(row.entries_json)) as { bytes?: string };
-			if (typeof carrier.bytes !== "string") return { revision: row.revision, fence: row.fence_sequence, raw: String(row.entries_json).slice(0, 200) };
-			const value = decodeCanonical(Buffer.from(carrier.bytes, "base64")) as { entries?: Record<string, unknown>[] };
-			return {
-				revision: row.revision,
-				fence: row.fence_sequence,
-				entries: (value.entries ?? []).map((entry) => [entry.sourceSequence, entry.disposition, entry.replacementSequence]),
-			};
-		});
+		return database
+			.prepare("SELECT revision, fence_sequence, entries_json FROM settlement_plans")
+			.all()
+			.map((row) => {
+				const carrier = JSON.parse(String(row.entries_json)) as { bytes?: string };
+				if (typeof carrier.bytes !== "string")
+					return { revision: row.revision, fence: row.fence_sequence, raw: String(row.entries_json).slice(0, 200) };
+				const value = decodeCanonical(Buffer.from(carrier.bytes, "base64")) as { entries?: Record<string, unknown>[] };
+				return {
+					revision: row.revision,
+					fence: row.fence_sequence,
+					entries: (value.entries ?? []).map((entry) => [
+						entry.sourceSequence,
+						entry.disposition,
+						entry.replacementSequence,
+					]),
+				};
+			});
 	} catch (error) {
 		return String((error as Error).message);
 	} finally {
@@ -259,45 +286,63 @@ it.skipIf(INNER).each(["delete-row", "suffix", "restore", "restore-undelivered",
 // settlement plan (revision 1 -> 4: m1 "expire" with no hand-back record) and adopted epoch 2. A
 // refused install must change nothing: m1 stays pending, recoverable once the device is healed,
 // instead of dropped without being given back (G2).
-it.skipIf(INNER)("[RED] a Writer refused for being behind its frontier keeps its settlement plan", async () => {
-	const result = await probe("restore-fence-only");
-	expect(result.reopen).toBe("opened");
-	expect(result.installed).toMatchObject({ ok: false });
-	expect(String((result.installed as { error?: string }).error)).toContain("V3_LOCAL_LINEAGE_BEHIND_FRONTIER");
-	expect(result.planAfterInstall).toEqual(result.planAtReopen);
-}, 240_000);
+it.skipIf(INNER)(
+	"[RED] a Writer refused for being behind its frontier keeps its settlement plan",
+	async () => {
+		const result = await probe("restore-fence-only");
+		expect(result.reopen).toBe("opened");
+		expect(result.installed).toMatchObject({ ok: false });
+		expect(String((result.installed as { error?: string }).error)).toContain("V3_LOCAL_LINEAGE_BEHIND_FRONTIER");
+		expect(result.planAfterInstall).toEqual(result.planAtReopen);
+	},
+	240_000
+);
 
 // G6 guard: the refusal adopts nothing and holds. The refused install leaves the restored store's
 // authority where it was, a retry is refused the same way without writing, and the session signs
 // nothing (sync before sending: "behind-frontier") until the store is healed.
-it.skipIf(INNER)("a Writer behind its frontier adopts nothing, stays refused on retry and signs nothing", async () => {
-	const result = await probe("restore-fence-only");
-	expect(result.reopen).toBe("opened");
-	expect(String((result.installed as { error?: string }).error)).toContain("V3_LOCAL_LINEAGE_BEHIND_FRONTIER");
-	expect(result.authorityAfterInstall).toBe(result.authorityAtReopen);
-	expect(result.retried).toMatchObject({ ok: false });
-	expect(String((result.retried as { error?: string }).error)).toMatch(/V3_LOCAL_LINEAGE_BEHIND_FRONTIER|behind-frontier/u);
-	expect(result.planAfterRetry).toEqual(result.planAtReopen);
-	expect(result.issued).toMatchObject({ ok: false });
-	expect(String((result.issued as { error?: string }).error)).toMatch(/V3_ROOM_NOT_YET_CURRENT|behind-frontier/u);
-}, 240_000);
+it.skipIf(INNER)(
+	"a Writer behind its frontier adopts nothing, stays refused on retry and signs nothing",
+	async () => {
+		const result = await probe("restore-fence-only");
+		expect(result.reopen).toBe("opened");
+		expect(String((result.installed as { error?: string }).error)).toContain("V3_LOCAL_LINEAGE_BEHIND_FRONTIER");
+		expect(result.authorityAfterInstall).toBe(result.authorityAtReopen);
+		expect(result.retried).toMatchObject({ ok: false });
+		expect(String((result.retried as { error?: string }).error)).toMatch(
+			/V3_LOCAL_LINEAGE_BEHIND_FRONTIER|behind-frontier/u
+		);
+		expect(result.planAfterRetry).toEqual(result.planAtReopen);
+		expect(result.issued).toMatchObject({ ok: false });
+		expect(String((result.issued as { error?: string }).error)).toMatch(/V3_ROOM_NOT_YET_CURRENT|behind-frontier/u);
+	},
+	240_000
+);
 
 // No false refusal: a Writer whose store is current (above its creator-signed frontier) reopens,
 // installs the creator's current successor and issues, exactly as before the guard.
-it.skipIf(INNER)("a current Writer store installs and issues (no false refusal)", async () => {
-	const result = await probe("none");
-	expect(result.reopen).toBe("opened");
-	expect(result.installed).toMatchObject({ ok: true });
-	expect(result.authorityAfterInstall).toBeGreaterThan(result.authorityAtReopen ?? 0);
-	expect(result.issued).toMatchObject({ ok: true });
-}, 240_000);
+it.skipIf(INNER)(
+	"a current Writer store installs and issues (no false refusal)",
+	async () => {
+		const result = await probe("none");
+		expect(result.reopen).toBe("opened");
+		expect(result.installed).toMatchObject({ ok: true });
+		expect(result.authorityAfterInstall).toBeGreaterThan(result.authorityAtReopen ?? 0);
+		expect(result.issued).toMatchObject({ ok: true });
+	},
+	240_000
+);
 
-it.runIf(INNER)("inner: a Writer behind its frontier dies around its refused install", async () => {
-	const directory = required(process.env.OWN_FENCE_SIGKILL_DIRECTORY);
-	const edge = required(process.env.OWN_FENCE_SIGKILL_EDGE) as KillEdge;
-	await probe("restore-fence-only", { directory, edge });
-	throw Error("OWN_FENCE_SIGKILL_EDGE_NOT_REACHED");
-}, 600_000);
+it.runIf(INNER)(
+	"inner: a Writer behind its frontier dies around its refused install",
+	async () => {
+		const directory = required(process.env.OWN_FENCE_SIGKILL_DIRECTORY);
+		const edge = required(process.env.OWN_FENCE_SIGKILL_EDGE) as KillEdge;
+		await probe("restore-fence-only", { directory, edge });
+		throw Error("OWN_FENCE_SIGKILL_EDGE_NOT_REACHED");
+	},
+	600_000
+);
 
 describe.skipIf(INNER)("SIGKILL around a behind-frontier refusal", () => {
 	it.each(["first-commit", "after-refusal"] as const)(

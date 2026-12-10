@@ -60,11 +60,14 @@ describe("supported SDK room storage host", () => {
 	});
 
 	it("captures the optional combined signing owner without invoking or rebinding a replacement", async () => {
-		const original = new Error("original combined native factory"), calls: string[] = [];
+		const original = new Error("original combined native factory"),
+			calls: string[] = [];
 		const refuse = (): Promise<never> => Promise.reject(new Error("unused independent factory"));
-		const host = Object.fromEntries(factoryNames.map(name => [name, refuse])) as unknown as V3RoomStorageHost;
-		host.openCreatorSigningStores = function(name): Promise<never> {
-			expect(this).toBe(host); calls.push(name); return Promise.reject(original);
+		const host = Object.fromEntries(factoryNames.map((name) => [name, refuse])) as unknown as V3RoomStorageHost;
+		host.openCreatorSigningStores = function (name): Promise<never> {
+			expect(this).toBe(host);
+			calls.push(name);
+			return Promise.reject(original);
 		};
 		const captured = captureV3RoomStorageHost(host);
 		expect(calls).toEqual([]);
@@ -75,10 +78,11 @@ describe("supported SDK room storage host", () => {
 	});
 
 	it("refuses a malformed combined factory rather than silently falling back", () => {
-		const host = Object.fromEntries(factoryNames.map(name => [name, () => Promise.resolve({})]));
+		const host = Object.fromEntries(factoryNames.map((name) => [name, () => Promise.resolve({})]));
 		for (const value of [null, {}, true, 1]) {
-			expect(() => captureV3RoomStorageHost({...host, openCreatorSigningStores: value} as unknown as V3RoomStorageHost))
-				.toThrow("signing factory is unavailable");
+			expect(() =>
+				captureV3RoomStorageHost({ ...host, openCreatorSigningStores: value } as unknown as V3RoomStorageHost)
+			).toThrow("signing factory is unavailable");
 		}
 	});
 });

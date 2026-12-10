@@ -104,8 +104,11 @@ export interface DurableIssuanceRecoveryCensusCurrentProbe {
 /** Only the original producer can enroll its exact returned observation. */
 export interface DurableIssuanceRecoveryCensusReader {
 	(input: DurableIssuanceRecoveryCensusInput): Promise<DurableIssuanceRecoveryCensus>;
-	captureCurrentProbe?(this: DurableIssuanceRecoveryCensusReader, input: DurableIssuanceRecoveryCensusInput,
-		observation: DurableIssuanceRecoveryCensus): DurableIssuanceRecoveryCensusCurrentProbe | undefined;
+	captureCurrentProbe?(
+		this: DurableIssuanceRecoveryCensusReader,
+		input: DurableIssuanceRecoveryCensusInput,
+		observation: DurableIssuanceRecoveryCensus
+	): DurableIssuanceRecoveryCensusCurrentProbe | undefined;
 }
 
 /**

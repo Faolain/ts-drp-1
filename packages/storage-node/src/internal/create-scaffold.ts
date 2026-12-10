@@ -129,8 +129,14 @@ const STRICT_CAPABILITIES: Readonly<StoreCapabilities> = Object.freeze({
 
 type DatabaseRow = Record<string, unknown>;
 
-type HeldAheRetirementAdmissionImage = Readonly<{lease: NonNullable<ReturnType<SqliteNativeReadReservationOwner["current"]>>;
-	objectId: StorageObjectId; controlBytes: Uint8Array | null; head: ExpectedHead; imageDigest: string; metadataBytes: number}>;
+type HeldAheRetirementAdmissionImage = Readonly<{
+	lease: NonNullable<ReturnType<SqliteNativeReadReservationOwner["current"]>>;
+	objectId: StorageObjectId;
+	controlBytes: Uint8Array | null;
+	head: ExpectedHead;
+	imageDigest: string;
+	metadataBytes: number;
+}>;
 
 /** Carries a refused (never remembered) read out of RevisionReadMemo.load. */
 const REVISION_READ_REFUSED = Object.freeze({});
@@ -242,17 +248,29 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 		if (this.poisoned) throw new Error("STORE_POISONED");
 		this.#heldRetirementImage = undefined;
 		const original = await this.readReservations.acquire();
-		return Object.freeze({check: () => original.check(), release: () => {
-			this.#heldRetirementImage = undefined;
-			return original.release();
-		}});
+		return Object.freeze({
+			check: () => original.check(),
+			release: () => {
+				this.#heldRetirementImage = undefined;
+				return original.release();
+			},
+		});
 	}
 
-	private detachedHeldRetirementImage(image: HeldAheRetirementAdmissionImage): StoreResult<AheRetirementAdmissionImage> {
+	private detachedHeldRetirementImage(
+		image: HeldAheRetirementAdmissionImage
+	): StoreResult<AheRetirementAdmissionImage> {
 		const control = image.controlBytes === null ? null : decodeAheRetirementControl(image.controlBytes);
 		if (control !== null && !control.ok) return control;
-		return {ok: true, value: Object.freeze({control: control?.value ?? null,
-			head: Object.freeze({...image.head}), imageDigest: image.imageDigest, metadataBytes: image.metadataBytes})};
+		return {
+			ok: true,
+			value: Object.freeze({
+				control: control?.value ?? null,
+				head: Object.freeze({ ...image.head }),
+				imageDigest: image.imageDigest,
+				metadataBytes: image.metadataBytes,
+			}),
+		};
 	}
 
 	public readHead(objectId: StorageObjectId): Promise<StoreResult<ExpectedHead>> {
@@ -322,10 +340,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				const prior = this.#heldRetirementImage;
 				if (prior?.lease === lease && prior.objectId === objectId) {
 					await lease.check();
-					if (this.closed) return {ok: false, reason: "STORE_CLOSED"};
-					if (this.poisoned) return {ok: false, reason: "STORE_POISONED"};
+					if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
+					if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
 					if (this.readReservations.current() !== lease) throw new Error("NATIVE_READ_RESERVATION_LOST");
-					if (!allowAbsent && prior.controlBytes === null) return {ok: false, reason: "INVALID_ARGUMENT"};
+					if (!allowAbsent && prior.controlBytes === null) return { ok: false, reason: "INVALID_ARGUMENT" };
 					return this.detachedHeldRetirementImage(prior);
 				}
 			} else this.#heldRetirementImage = undefined;
@@ -353,11 +371,17 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				image = { ok: true as const, value: { imageDigest: read.value.imageDigest } };
 			if (lease !== undefined) {
 				await lease.check();
-				if (this.closed) return {ok: false, reason: "STORE_CLOSED"};
-				if (this.poisoned) return {ok: false, reason: "STORE_POISONED"};
+				if (this.closed) return { ok: false, reason: "STORE_CLOSED" };
+				if (this.poisoned) return { ok: false, reason: "STORE_POISONED" };
 				if (this.readReservations.current() !== lease) throw new Error("NATIVE_READ_RESERVATION_LOST");
-				const admitted = Object.freeze({lease, objectId, controlBytes: bytes, head: Object.freeze({...head.value}),
-					imageDigest: image.value.imageDigest, metadataBytes: bytes?.byteLength ?? 0});
+				const admitted = Object.freeze({
+					lease,
+					objectId,
+					controlBytes: bytes,
+					head: Object.freeze({ ...head.value }),
+					imageDigest: image.value.imageDigest,
+					metadataBytes: bytes?.byteLength ?? 0,
+				});
 				this.#heldRetirementImage = admitted;
 				return this.detachedHeldRetirementImage(admitted);
 			}
@@ -1017,7 +1041,9 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 					this.resolveBoundedClose = resolve;
 				});
 		}
-		return (this.boundedClose ?? Promise.resolve()).then(() => this.readReservations.close()).then(() => this.session?.closedOwner(this));
+		return (this.boundedClose ?? Promise.resolve())
+			.then(() => this.readReservations.close())
+			.then(() => this.session?.closedOwner(this));
 	}
 
 	private run(command: unknown): Promise<StoreResult<unknown>> {
@@ -1468,9 +1494,10 @@ class SqliteAheDurableStore implements AheBoundedRecoveryRoleStore {
 				) {
 					throw new Error("adapter emitted an invalid generation write");
 				}
-				cachedStatement(this.connection, `INSERT OR IGNORE INTO ${t.objects}(object_id, head_record) VALUES (?, NULL)`).run(
-					write.objectId
-				);
+				cachedStatement(
+					this.connection,
+					`INSERT OR IGNORE INTO ${t.objects}(object_id, head_record) VALUES (?, NULL)`
+				).run(write.objectId);
 				observe("object-ensure");
 				const exists = cachedStatement(
 					this.connection,
@@ -1805,10 +1832,10 @@ export async function acquireNodeRoomAheRetirement(
 		const admitted = admitNodeRetirementControl(database, objectId, expected);
 		if (!admitted.ok) return admitted;
 		if (absent) {
-			const ins = cachedStatement(
-				database,
-				`INSERT INTO ${t.retirementControls}(object_id, record) VALUES (?, ?)`
-			).run(objectId, expected);
+			const ins = cachedStatement(database, `INSERT INTO ${t.retirementControls}(object_id, record) VALUES (?, ?)`).run(
+				objectId,
+				expected
+			);
 			requireOneChange(ins.changes, "room retirement control initialization");
 		}
 		const expectedHead = headFingerprint(head);

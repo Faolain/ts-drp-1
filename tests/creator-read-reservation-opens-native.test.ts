@@ -31,7 +31,13 @@ const siteOf = (): string => {
 		.split("\n")
 		.filter((line) => line.includes("/packages/") && !line.includes("/tests/"))
 		.slice(0, 3)
-		.map((line) => line.trim().replace(/^at /u, "").replace(/\(?\/.*\/packages\//u, "").replace(/\)$/u, ""))
+		.map((line) =>
+			line
+				.trim()
+				.replace(/^at /u, "")
+				.replace(/\(?\/.*\/packages\//u, "")
+				.replace(/\)$/u, "")
+		)
 		.join(" < ");
 };
 

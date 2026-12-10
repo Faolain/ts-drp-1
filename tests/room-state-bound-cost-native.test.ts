@@ -37,7 +37,9 @@ const EXACT_ONLY = process.env.STATE_BOUND_EXACT_ONLY === "1";
 const MIN_FIRST_MOVES = Number(process.env.STATE_BOUND_MIN_FIRST_MOVES ?? 1);
 
 /** The zone application with its resource bound reader lacking the incremental projection (seed and bound). */
-function withoutIncrementalProjection<Zone extends { readOrdinaryApplicationResourceBound?: unknown }>(zone: Zone): Zone {
+function withoutIncrementalProjection<Zone extends { readOrdinaryApplicationResourceBound?: unknown }>(
+	zone: Zone
+): Zone {
 	const reader = zone.readOrdinaryApplicationResourceBound as ((...args: unknown[]) => unknown) | undefined;
 	if (typeof reader !== "function") return zone;
 	const stripped = (...args: unknown[]): unknown => Reflect.apply(reader, undefined, args);
@@ -95,8 +97,17 @@ it("the state bound's per-move cost and refold rate, per admission path and stat
 	const creator = await fixture.open(0);
 	const writer = await fixture.open(1);
 	const samples: Sample[] = [];
-	type Seed = { covered: boolean; durationUs: number; receiver: string; mode: string; turns: number; maxTurnUs: number; wallUs: number;
-		startUs: number; turnUs: number[] };
+	type Seed = {
+		covered: boolean;
+		durationUs: number;
+		receiver: string;
+		mode: string;
+		turns: number;
+		maxTurnUs: number;
+		wallUs: number;
+		startUs: number;
+		turnUs: number[];
+	};
 	const seeds: Seed[] = [];
 	let discardedSeeds = 0;
 	// Synchronous seed work paid inside the admission check now running, per receiver (its seed event precedes its admission event).
@@ -122,10 +133,17 @@ it("the state bound's per-move cost and refold rate, per admission path and stat
 		if (event.kind === "application-state-bound-seed" && SYNC_SEED_MODES.has(String(event.mode)))
 			walkerPaid.set(String(event.receiver), (walkerPaid.get(String(event.receiver)) ?? 0) + Number(event.durationUs));
 		if (event.kind === "application-state-bound-seed")
-			seeds.push({ covered: event.covered === true, durationUs: Number(event.durationUs), receiver: String(event.receiver),
-				mode: String(event.mode), turns: Number(event.turns ?? 1), maxTurnUs: Number(event.maxTurnUs ?? event.durationUs),
-				wallUs: Number(event.wallUs ?? event.durationUs), startUs: Number(event.startUs ?? 0),
-				turnUs: Array.isArray(event.turnUs) ? (event.turnUs as number[]) : [Number(event.durationUs)] });
+			seeds.push({
+				covered: event.covered === true,
+				durationUs: Number(event.durationUs),
+				receiver: String(event.receiver),
+				mode: String(event.mode),
+				turns: Number(event.turns ?? 1),
+				maxTurnUs: Number(event.maxTurnUs ?? event.durationUs),
+				wallUs: Number(event.wallUs ?? event.durationUs),
+				startUs: Number(event.startUs ?? 0),
+				turnUs: Array.isArray(event.turnUs) ? (event.turnUs as number[]) : [Number(event.durationUs)],
+			});
 		if (event.kind === "application-state-bound-seed-discarded") discardedSeeds++;
 		if (typeof previous === "function") previous(event);
 	});
@@ -150,7 +168,13 @@ it("the state bound's per-move cost and refold rate, per admission path and stat
 			? `${index}-${String(ordinal).padStart(5, "0")}-${"b".repeat(ID_BYTES)}`
 			: `${index}-${String(epoch % 4).padStart(5, "0")}-${"b".repeat(ID_BYTES)}`;
 		// A re-placed block keeps its cell and toggles its kind, so the state never grows.
-		return { action: "placeBlock", id, kind: grow || epoch % 2 === 0 ? "stone" : "gold", x: grow ? ordinal % 16 : epoch % 4, y: 0 };
+		return {
+			action: "placeBlock",
+			id,
+			kind: grow || epoch % 2 === 0 ? "stone" : "gold",
+			x: grow ? ordinal % 16 : epoch % 4,
+			y: 0,
+		};
 	};
 	const issue = async (index: number, room: typeof creator, grow: boolean, epoch: number): Promise<void> => {
 		site = index === 0 ? "creator-issue" : "writer-issue";
@@ -242,8 +266,18 @@ it("the state bound's per-move cost and refold rate, per admission path and stat
 			const rows = moves.filter((sample) => sample.phase === name && sample.mode === "exact" && sample.sortsLast);
 			const all = rows.map((sample) => sample.durationUs);
 			const first = rows.filter((sample) => sample.firstAfterInstall).map((sample) => sample.durationUs);
-			return [name, { count: all.length, p50Us: percentile(all, 0.5), p99Us: percentile(all, 0.99), maxUs: Math.max(0, ...all),
-				firstMoveCount: first.length, firstMoveP99Us: percentile(first, 0.99), firstMoveMaxUs: Math.max(0, ...first) }];
+			return [
+				name,
+				{
+					count: all.length,
+					p50Us: percentile(all, 0.5),
+					p99Us: percentile(all, 0.99),
+					maxUs: Math.max(0, ...all),
+					firstMoveCount: first.length,
+					firstMoveP99Us: percentile(first, 0.99),
+					firstMoveMaxUs: Math.max(0, ...first),
+				},
+			];
 		})
 	);
 	const perThousand = (count: number): number => Math.round((count * 1000 * 10) / Math.max(1, firstMoves.length)) / 10;
@@ -260,8 +294,12 @@ it("the state bound's per-move cost and refold rate, per admission path and stat
 		allMovesPaid: moves.filter((sample) => sample.walkerUs > 0).length,
 		moves: moves.length,
 		// The exact path's one apply for a sorts-last move while its plane's seed is pending.
-		exactWhilePending: { count: whilePending.length, p50Us: percentile(whilePending, 0.5), p99Us: percentile(whilePending, 0.99),
-			maxUs: Math.max(0, ...whilePending) },
+		exactWhilePending: {
+			count: whilePending.length,
+			p50Us: percentile(whilePending, 0.5),
+			p99Us: percentile(whilePending, 0.99),
+			maxUs: Math.max(0, ...whilePending),
+		},
 	};
 	console.log(
 		`STATE_BOUND_COST ${JSON.stringify({
@@ -275,25 +313,52 @@ it("the state bound's per-move cost and refold rate, per admission path and stat
 				byMode: Object.fromEntries(
 					[...new Set(seeds.map((seed) => seed.mode))].map((mode) => {
 						const rows = seeds.filter((seed) => seed.mode === mode);
-						return [mode, {
-							count: rows.length,
-							busyP50Us: percentile(rows.map((seed) => seed.durationUs), 0.5),
-							busyP95Us: percentile(rows.map((seed) => seed.durationUs), 0.95),
-							maxTurnUs: Math.max(0, ...rows.map((seed) => seed.maxTurnUs)),
-							turnP50Us: percentile(rows.flatMap((seed) => seed.turnUs), 0.5),
-							turnP95Us: percentile(rows.flatMap((seed) => seed.turnUs), 0.95),
-							turnP99Us: percentile(rows.flatMap((seed) => seed.turnUs), 0.99),
-							turnsOver1ms: rows.flatMap((seed) => seed.turnUs).filter((us) => us > 1000).length,
-							turnCount: rows.flatMap((seed) => seed.turnUs).length,
-							firstTurnMaxUs: Math.max(0, ...rows.map((seed) => seed.turnUs[0] ?? 0)),
-							lastTurnMaxUs: Math.max(0, ...rows.map((seed) => seed.turnUs.at(-1) ?? 0)),
-							startP50Us: percentile(rows.map((seed) => seed.startUs), 0.5),
-							startMaxUs: Math.max(0, ...rows.map((seed) => seed.startUs)),
-							turnsMax: Math.max(0, ...rows.map((seed) => seed.turns)),
-							wallP50Us: percentile(rows.map((seed) => seed.wallUs), 0.5),
-							wallP95Us: percentile(rows.map((seed) => seed.wallUs), 0.95),
-							wallMaxUs: Math.max(0, ...rows.map((seed) => seed.wallUs)),
-						}];
+						return [
+							mode,
+							{
+								count: rows.length,
+								busyP50Us: percentile(
+									rows.map((seed) => seed.durationUs),
+									0.5
+								),
+								busyP95Us: percentile(
+									rows.map((seed) => seed.durationUs),
+									0.95
+								),
+								maxTurnUs: Math.max(0, ...rows.map((seed) => seed.maxTurnUs)),
+								turnP50Us: percentile(
+									rows.flatMap((seed) => seed.turnUs),
+									0.5
+								),
+								turnP95Us: percentile(
+									rows.flatMap((seed) => seed.turnUs),
+									0.95
+								),
+								turnP99Us: percentile(
+									rows.flatMap((seed) => seed.turnUs),
+									0.99
+								),
+								turnsOver1ms: rows.flatMap((seed) => seed.turnUs).filter((us) => us > 1000).length,
+								turnCount: rows.flatMap((seed) => seed.turnUs).length,
+								firstTurnMaxUs: Math.max(0, ...rows.map((seed) => seed.turnUs[0] ?? 0)),
+								lastTurnMaxUs: Math.max(0, ...rows.map((seed) => seed.turnUs.at(-1) ?? 0)),
+								startP50Us: percentile(
+									rows.map((seed) => seed.startUs),
+									0.5
+								),
+								startMaxUs: Math.max(0, ...rows.map((seed) => seed.startUs)),
+								turnsMax: Math.max(0, ...rows.map((seed) => seed.turns)),
+								wallP50Us: percentile(
+									rows.map((seed) => seed.wallUs),
+									0.5
+								),
+								wallP95Us: percentile(
+									rows.map((seed) => seed.wallUs),
+									0.95
+								),
+								wallMaxUs: Math.max(0, ...rows.map((seed) => seed.wallUs)),
+							},
+						];
 					})
 				),
 			},
@@ -321,6 +386,12 @@ it("the state bound's per-move cost and refold rate, per admission path and stat
 	// Profile M: no move admission after an install pays more than 1 ms of synchronous seed (walker) work,
 	// a forced finish's residual included (p50/p99 are reported alongside).
 	expect(walker.firstMoves).toBeGreaterThanOrEqual(MIN_FIRST_MOVES);
-	expect(walker.walkerP99Us, `synchronous seed work in move admissions after an install: ${JSON.stringify(walker)}`).toBeLessThanOrEqual(1000);
-	expect(walker.walkerMaxUs, `synchronous seed work in move admissions after an install: ${JSON.stringify(walker)}`).toBeLessThanOrEqual(1000);
+	expect(
+		walker.walkerP99Us,
+		`synchronous seed work in move admissions after an install: ${JSON.stringify(walker)}`
+	).toBeLessThanOrEqual(1000);
+	expect(
+		walker.walkerMaxUs,
+		`synchronous seed work in move admissions after an install: ${JSON.stringify(walker)}`
+	).toBeLessThanOrEqual(1000);
 }, 3_600_000);

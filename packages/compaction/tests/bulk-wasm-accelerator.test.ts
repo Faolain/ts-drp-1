@@ -98,7 +98,9 @@ function makeVertexRecords(input: {
 	withFloat64?: boolean;
 	signFn?: (digest: Uint8Array, i: number) => Uint8Array;
 }): { anchor: string; records: ArchiveColumnarFullRecord[] } {
-	const anchor = hex(hashDomain("ts-drp/epoch-anchor/v3", encodeCanonical({ objectId: input.objectId, epoch: input.epoch })));
+	const anchor = hex(
+		hashDomain("ts-drp/epoch-anchor/v3", encodeCanonical({ objectId: input.objectId, epoch: input.epoch }))
+	);
 	const kp = generateKeyPairSync("ed25519");
 	const defaultSig = new Uint8Array(sign(null, Buffer.from("default-sig"), kp.privateKey));
 	const seqByAuthor = new Map<string, number>();
@@ -208,12 +210,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 		// 2,048 randomized differential fuzz cases covering random, structured, repetitive, and mixed compressibility
 		for (let i = 0; i < 2_048; i++) {
 			const mode = i & 3;
-			const len =
-				i < 256
-					? i
-					: i < 1536
-						? 1 + (nextRand() % 2048)
-						: 2048 + (nextRand() % 8192);
+			const len = i < 256 ? i : i < 1536 ? 1 + (nextRand() % 2048) : 2048 + (nextRand() % 8192);
 			const buf = new Uint8Array(len);
 			if (mode === 0) {
 				for (let j = 0; j < len; j++) buf[j] = nextRand() & 0xff; // high entropy
@@ -222,7 +219,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 				for (let j = 0; j < len; j++) buf[j] = nextRand() % alphabet; // dense LZ77 matches
 			} else if (mode === 2) {
 				const patternLen = 1 + (nextRand() % 37);
-				for (let j = 0; j < len; j++) buf[j] = (j % patternLen) ^ (i & 0xff); // periodic
+				for (let j = 0; j < len; j++) buf[j] = j % patternLen ^ (i & 0xff); // periodic
 			} else {
 				// Realistic mixed ASCII + binary runs
 				let pos = 0;
@@ -248,7 +245,9 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			deflateRawWasm(new Uint8Array(16), deflateRawPure, { maxInputBytes: MAX_WASM_DEFLATE_INPUT_BYTES + 1 })
 		).toThrow(RangeError);
 		const overCapBuf = new Uint8Array(256).fill(0x55);
-		expect(compareBytes(deflateRawWasm(overCapBuf, deflateRawPure, { maxInputBytes: 64 }), deflateRawPure(overCapBuf))).toBe(0);
+		expect(
+			compareBytes(deflateRawWasm(overCapBuf, deflateRawPure, { maxInputBytes: 64 }), deflateRawPure(overCapBuf))
+		).toBe(0);
 	}, 60_000);
 
 	it("proves 100% bit-exact columnar segment pack parity (contentChunk, segmentDigest, archiveIndexRoot) across multi-author, settlementSource, UTF-8 author, and fallback shapes", () => {
@@ -340,7 +339,9 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			expect(decoded.records).toHaveLength(records.length);
 			for (let i = 0; i < records.length; i++) {
 				expect(decoded.records[i]!.vertexDigest).toBe(records[i]!.vertexDigest);
-				expect(compareBytes(decoded.records[i]!.exactCanonicalPreimageBytes, records[i]!.exactCanonicalPreimageBytes)).toBe(0);
+				expect(
+					compareBytes(decoded.records[i]!.exactCanonicalPreimageBytes, records[i]!.exactCanonicalPreimageBytes)
+				).toBe(0);
 				expect(compareBytes(decoded.records[i]!.detachedSignature, records[i]!.detachedSignature)).toBe(0);
 			}
 

@@ -140,8 +140,14 @@ type AheRetirementControlCompare = Readonly<{
 }>;
 type AheRetirementControlState = { postimage?: string; nextControl?: AheRetirementControl };
 
-type HeldAheRetirementAdmissionImage = Readonly<{transaction: IDBTransaction; objectId: StorageObjectId;
-	controlBytes: Uint8Array | null; head: ExpectedHead; imageDigest: string; metadataBytes: number}>;
+type HeldAheRetirementAdmissionImage = Readonly<{
+	transaction: IDBTransaction;
+	objectId: StorageObjectId;
+	controlBytes: Uint8Array | null;
+	head: ExpectedHead;
+	imageDigest: string;
+	metadataBytes: number;
+}>;
 
 type HeadFact = Extract<StorageAdapterFact, { kind: "head" }>;
 
@@ -372,12 +378,15 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		this.#heldRetirementImage = undefined;
 		this.#heldBoundedReadFacts = undefined;
 		const original = await this.lifecycle.acquireNativeReadReservation({ objectId });
-		return Object.freeze({check: () => original.check(), release: () => {
-			// Revoke reuse immediately, before joining any admitted native work.
-			this.#heldRetirementImage = undefined;
-			this.#heldBoundedReadFacts = undefined;
-			return original.release();
-		}});
+		return Object.freeze({
+			check: () => original.check(),
+			release: () => {
+				// Revoke reuse immediately, before joining any admitted native work.
+				this.#heldRetirementImage = undefined;
+				this.#heldBoundedReadFacts = undefined;
+				return original.release();
+			},
+		});
 	}
 
 	public attachRoomSharedReadParticipant(database: IDBDatabase): void {
@@ -405,11 +414,20 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		});
 	}
 
-	private detachedHeldRetirementImage(image: HeldAheRetirementAdmissionImage): StoreResult<AheRetirementAdmissionImage> {
+	private detachedHeldRetirementImage(
+		image: HeldAheRetirementAdmissionImage
+	): StoreResult<AheRetirementAdmissionImage> {
 		const control = image.controlBytes === null ? null : decodeAheRetirementControl(image.controlBytes);
 		if (control !== null && !control.ok) return control;
-		return {ok: true, value: Object.freeze({control: control?.value ?? null,
-			head: Object.freeze({...image.head}), imageDigest: image.imageDigest, metadataBytes: image.metadataBytes})};
+		return {
+			ok: true,
+			value: Object.freeze({
+				control: control?.value ?? null,
+				head: Object.freeze({ ...image.head }),
+				imageDigest: image.imageDigest,
+				metadataBytes: image.metadataBytes,
+			}),
+		};
 	}
 
 	public readRetirementImage(
@@ -442,9 +460,11 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		if (!database) return { ok: false, reason: "STORE_CLOSED" };
 		if (needsNativeReadReservationTurn(database)) {
 			try {
-				return await runNativeReservedRead(database, () => allowAbsent
-					? this.readRetirementImagePoint(objectId, true, poisonFailures)
-					: this.readRetirementImage(objectId));
+				return await runNativeReservedRead(database, () =>
+					allowAbsent
+						? this.readRetirementImagePoint(objectId, true, poisonFailures)
+						: this.readRetirementImage(objectId)
+				);
 			} catch (cause) {
 				return substrateFailure(cause);
 			} finally {
@@ -462,10 +482,10 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				if (prior?.transaction === tx && prior.objectId === objectId) {
 					const joined = await joinTransactionOutcome(tx, done);
 					if (!joined.ok) return substrateFailure(joined.cause);
-					if (this.lifecycle.isClosed()) return {ok: false, reason: "STORE_CLOSED"};
-					if (this.lifecycle.isPoisoned()) return {ok: false, reason: "STORE_POISONED"};
+					if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
+					if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
 					if (nativeReadReservationTransaction(database) !== tx) throw new Error("NATIVE_READ_RESERVATION_LOST");
-					if (!allowAbsent && prior.controlBytes === null) return {ok: false, reason: "INVALID_ARGUMENT"};
+					if (!allowAbsent && prior.controlBytes === null) return { ok: false, reason: "INVALID_ARGUMENT" };
 					return this.detachedHeldRetirementImage(prior);
 				}
 			} else this.#heldRetirementImage = undefined;
@@ -475,7 +495,8 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				return joined.ok ? { ok: false, reason: "INVALID_ARGUMENT" } : substrateFailure(joined.cause);
 			}
 			const retained = this.#heldBoundedReadFacts;
-			const facts = isNativeReadReservationTransaction(tx) && retained?.matches(this, tx, objectId) ? retained : undefined;
+			const facts =
+				isNativeReadReservationTransaction(tx) && retained?.matches(this, tx, objectId) ? retained : undefined;
 			if (facts === undefined) this.#heldBoundedReadFacts = undefined;
 			const bytes = control === null ? null : encodeAheRetirementControl(control),
 				head = await this.requiredHeadObservation(tx, objectId),
@@ -487,11 +508,17 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				return image;
 			}
 			if (isNativeReadReservationTransaction(tx)) {
-				if (this.lifecycle.isClosed()) return {ok: false, reason: "STORE_CLOSED"};
-				if (this.lifecycle.isPoisoned()) return {ok: false, reason: "STORE_POISONED"};
+				if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
+				if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
 				if (nativeReadReservationTransaction(database) !== tx) throw new Error("NATIVE_READ_RESERVATION_LOST");
-				const admitted = Object.freeze({transaction: tx, objectId, controlBytes: bytes,
-					head: Object.freeze({...head.head}), imageDigest: image.value.imageDigest, metadataBytes: bytes?.byteLength ?? 0});
+				const admitted = Object.freeze({
+					transaction: tx,
+					objectId,
+					controlBytes: bytes,
+					head: Object.freeze({ ...head.head }),
+					imageDigest: image.value.imageDigest,
+					metadataBytes: bytes?.byteLength ?? 0,
+				});
 				this.#heldRetirementImage = admitted;
 				return this.detachedHeldRetirementImage(admitted);
 			}
@@ -507,7 +534,8 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		} catch (cause) {
 			if (tx) abortIfActive(tx);
 			if (done && tx) await joinTransactionOutcome(tx, done);
-			if (poisonFailures && cause instanceof BoundedReadBudgetError) return {ok: false, reason: "READ_BUDGET_EXCEEDED"};
+			if (poisonFailures && cause instanceof BoundedReadBudgetError)
+				return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
 			if (poisonFailures && cause instanceof PersistedStorageError) return this.lifecycle.latchPoison(cause.reason);
 			return substrateFailure(cause);
 		} finally {
@@ -527,12 +555,26 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		// rereads absence, admits the whole current image and writes strict RW;
 		// concurrent birth is therefore observed, never overwritten from this RO.
 		if (control === null) return this.runControl(objectId, undefined, true);
-		if (this.lifecycle.isClosed()) return {ok: false, reason: "STORE_CLOSED"};
-		if (this.lifecycle.isPoisoned()) return {ok: false, reason: "STORE_POISONED"};
+		if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
+		if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
 		const bytes = encodeAheRetirementControl(control);
-		return {ok: true, value: createAheRetirementControlRead(control, head, imageDigest,
-			(next, mutation) => this.runControl(objectId, {bytes, head: headFingerprint(head), imageDigest, next,
-				...(mutation ? {mutation} : {})}), this)};
+		return {
+			ok: true,
+			value: createAheRetirementControlRead(
+				control,
+				head,
+				imageDigest,
+				(next, mutation) =>
+					this.runControl(objectId, {
+						bytes,
+						head: headFingerprint(head),
+						imageDigest,
+						next,
+						...(mutation ? { mutation } : {}),
+					}),
+				this
+			),
+		};
 	}
 
 	private runControl(
@@ -731,9 +773,14 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				const existingDigest = mutation.material.existingGenerationRecordDigest;
 				const nominatingExisting = mutation.kind === "stage" && !resuming && existingDigest !== undefined;
 				if (
-					(mutation.kind === "stage" && !resuming && !nominatingExisting && (candidate !== undefined || records.length >= 7)) ||
-					(nominatingExisting && (candidate?.recordDigest !== existingDigest || control.nominee?.recordDigest !== existingDigest ||
-						mutation.material.blobs.length !== 0)) ||
+					(mutation.kind === "stage" &&
+						!resuming &&
+						!nominatingExisting &&
+						(candidate !== undefined || records.length >= 7)) ||
+					(nominatingExisting &&
+						(candidate?.recordDigest !== existingDigest ||
+							control.nominee?.recordDigest !== existingDigest ||
+							mutation.material.blobs.length !== 0)) ||
 					(resuming &&
 						(candidate?.recordDigest !== current.nominee?.recordDigest ||
 							!canonicalValuesEqual(current.nominee, control.nominee))) ||
@@ -742,13 +789,20 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 					return { ok: false, refusal: { ok: false, reason: "RETIREMENT_FENCED" }, latch: false };
 				}
 				if (nominatingExisting) {
-					const prepared = prepareStorageAdapterCommand({kind: "completeGeneration", objectId,
-						generationId: mutation.material.generationId});
+					const prepared = prepareStorageAdapterCommand({
+						kind: "completeGeneration",
+						objectId,
+						generationId: mutation.material.generationId,
+					});
 					if (!prepared.ok) throw new TypeError("existing native future command is invalid");
-					const authorized = await this.verifyCandidate(transaction, objectId, mutation.material.generationId,
-						await this.loadFacts(transaction, prepared.value));
+					const authorized = await this.verifyCandidate(
+						transaction,
+						objectId,
+						mutation.material.generationId,
+						await this.loadFacts(transaction, prepared.value)
+					);
 					if (!authorized?.ok) {
-						return { ok: false, refusal: authorized ?? {ok: false, reason: "INVALID_ARGUMENT"}, latch: false };
+						return { ok: false, refusal: authorized ?? { ok: false, reason: "INVALID_ARGUMENT" }, latch: false };
 					}
 				}
 				for (const command of resuming || nominatingExisting ? [] : aheRetirementNativeCommands(mutation)) {
@@ -759,12 +813,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 					const facts = await this.loadFacts(transaction, prepared.value);
 					let evaluation = evaluateStorageAdapterCommand(prepared.value, facts);
 					if (prepared.value.command.kind === "completeGeneration" || prepared.value.command.kind === "swapHead") {
-						const authorized = await this.verifyCandidate(
-							transaction,
-							objectId,
-							mutation.material.generationId,
-							facts
-						);
+						const authorized = await this.verifyCandidate(transaction, objectId, mutation.material.generationId, facts);
 						if (!authorized?.ok) {
 							return { ok: false, refusal: authorized ?? { ok: false, reason: "INVALID_ARGUMENT" }, latch: false };
 						}
@@ -782,8 +831,8 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			// not reconstruct that identical whole image a second time. Actual
 			// stage/publish/reclaim commands still require their fresh postimage
 			// census; every branch retains independent native readback below.
-			const after = mutation === undefined ? admitted :
-				await admitBrowserRetirementControl(transaction, objectId, bytes);
+			const after =
+				mutation === undefined ? admitted : await admitBrowserRetirementControl(transaction, objectId, bytes);
 			if (!after.ok) {
 				return { ok: false, refusal: after, latch: true };
 			}
@@ -824,7 +873,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		const prepared = prepareStorageAdapterCommand({ kind: "readHead", objectId });
 		if (!prepared.ok) return prepared;
 		type Body = Extract<Awaited<ReturnType<IdbAheDurableStore["controlBody"]>>, { ok: true }>;
-		const run = async <T,>(
+		const run = async <T>(
 			compare: AheRetirementControlCompare | undefined,
 			value: (body: Body) => T
 		): Promise<StoreResult<T>> => {
@@ -909,8 +958,13 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 	public acquireBoundedActiveRead(input: AheBoundedReadInput): Promise<StoreResult<AheBoundedReadAcquisition>> {
 		const prepared = prepareBoundedRead(input);
 		if (!prepared.ok) return Promise.resolve(prepared);
-		return this.runBoundedSteps(facts => boundedActiveReadSteps(prepared.value, facts), false, undefined, undefined,
-			prepared.value.objectId).then((result) =>
+		return this.runBoundedSteps(
+			(facts) => boundedActiveReadSteps(prepared.value, facts),
+			false,
+			undefined,
+			undefined,
+			prepared.value.objectId
+		).then((result) =>
 			!result.ok
 				? result
 				: {
@@ -933,31 +987,39 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		// head/epoch/bytes look identical; only that successful native terminal may
 		// bind this existing logical reader to the NEW original physical exclusion.
 		let heldCapture: WeakRef<IDBTransaction> | undefined;
-		return this.runBoundedSteps(facts => boundedRecoveryRoleReadSteps(prepared.value, facts), false, undefined,
-			transaction => { heldCapture = new WeakRef(transaction); }, prepared.value.objectId).then((result) =>
+		return this.runBoundedSteps(
+			(facts) => boundedRecoveryRoleReadSteps(prepared.value, facts),
+			false,
+			undefined,
+			(transaction) => {
+				heldCapture = new WeakRef(transaction);
+			},
+			prepared.value.objectId
+		).then((result) =>
 			!result.ok
 				? result
 				: {
 						ok: true,
 						value: createBoundedRecoveryRoleRead(result.value, (steps, released) =>
-							this.checkBoundedRecoveryRoleCurrency(steps, released, heldCapture,
-								transaction => { heldCapture = new WeakRef(transaction); })
+							this.checkBoundedRecoveryRoleCurrency(steps, released, heldCapture, (transaction) => {
+								heldCapture = new WeakRef(transaction);
+							})
 						),
 					}
 		);
 	}
 
 	private async checkBoundedRecoveryRoleCurrency(
-		steps: Generator<BoundedReadRequest, StoreResult<Readonly<{kind: "current"}>>, unknown>,
+		steps: Generator<BoundedReadRequest, StoreResult<Readonly<{ kind: "current" }>>, unknown>,
 		released: () => boolean,
 		heldCapture: WeakRef<IDBTransaction> | undefined,
 		captureHeldTransaction: (transaction: IDBTransaction) => void
-	): Promise<StoreResult<Readonly<{kind: "current"}>>> {
+	): Promise<StoreResult<Readonly<{ kind: "current" }>>> {
 		const database = this.lifecycle.startOperation();
-		if (database === undefined) return {ok: false, reason: "STORE_CLOSED"};
+		if (database === undefined) return { ok: false, reason: "STORE_CLOSED" };
 		try {
-			if (this.lifecycle.isPoisoned()) return {ok: false, reason: "STORE_POISONED"};
-			if (released()) return {ok: false, reason: "READ_RELEASED"};
+			if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
+			if (released()) return { ok: false, reason: "READ_RELEASED" };
 			const captured = heldCapture?.deref();
 			if (captured === undefined || nativeReadReservationTransaction(database) !== captured)
 				return await this.runBoundedSteps(steps, false, released, captureHeldTransaction);
@@ -967,14 +1029,14 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			const current = nativeReadReservationCheck(captured);
 			if (current === undefined) return await this.runBoundedSteps(steps, false, released, captureHeldTransaction);
 			await current;
-			if (this.lifecycle.isClosed()) return {ok: false, reason: "STORE_CLOSED"};
-			if (this.lifecycle.isPoisoned()) return {ok: false, reason: "STORE_POISONED"};
-			if (released()) return {ok: false, reason: "READ_RELEASED"};
+			if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
+			if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
+			if (released()) return { ok: false, reason: "READ_RELEASED" };
 			if (nativeReadReservationTransaction(database) !== captured)
 				return await this.runBoundedSteps(steps, false, released, captureHeldTransaction);
 			// createBoundedRecoveryRoleRead still performs its original final
 			// borrowed-buffer integrity sweep synchronously before public delivery.
-			return {ok: true, value: Object.freeze({kind: "current"})};
+			return { ok: true, value: Object.freeze({ kind: "current" }) };
 		} catch (cause) {
 			return substrateFailure(cause);
 		} finally {
@@ -983,8 +1045,9 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 	}
 
 	private async runBoundedSteps<T>(
-		steps: Generator<BoundedReadRequest, StoreResult<T>, unknown> |
-			((facts: BoundedReadNativeFacts | undefined) => Generator<BoundedReadRequest, StoreResult<T>, unknown>),
+		steps:
+			| Generator<BoundedReadRequest, StoreResult<T>, unknown>
+			| ((facts: BoundedReadNativeFacts | undefined) => Generator<BoundedReadRequest, StoreResult<T>, unknown>),
 		headOnly: boolean,
 		released?: () => boolean,
 		captureHeldTransaction?: (transaction: IDBTransaction) => void,
@@ -994,7 +1057,9 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		if (database === undefined) return { ok: false, reason: "STORE_CLOSED" };
 		if (needsNativeReadReservationTurn(database)) {
 			try {
-				return await runNativeReservedRead(database, () => this.runBoundedSteps(steps, headOnly, released, captureHeldTransaction, factObjectId));
+				return await runNativeReservedRead(database, () =>
+					this.runBoundedSteps(steps, headOnly, released, captureHeldTransaction, factObjectId)
+				);
 			} catch (cause) {
 				if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
 				if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
@@ -1021,10 +1086,15 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 			if (released?.()) return { ok: false, reason: "READ_RELEASED" };
 			transaction =
 				reserved ??
-				nativeReadonlyTransaction(database, roomStoreNames(database, "ahe", headOnly ? [PHASE_2D_OBJECTS_STORE] : allAuthorityStores()));
+				nativeReadonlyTransaction(
+					database,
+					roomStoreNames(database, "ahe", headOnly ? [PHASE_2D_OBJECTS_STORE] : allAuthorityStores())
+				);
 			completion = transactionOutcome(transaction);
-			const facts = typeof steps === "function" && reserved !== undefined && factObjectId !== undefined
-				? new BoundedReadNativeFacts(this, transaction, factObjectId) : undefined;
+			const facts =
+				typeof steps === "function" && reserved !== undefined && factObjectId !== undefined
+					? new BoundedReadNativeFacts(this, transaction, factObjectId)
+					: undefined;
 			const driver = typeof steps === "function" ? steps(facts) : steps;
 			const prefetch = new BrowserBoundedReadPrefetch(transaction);
 			let step = driver.next();
@@ -1036,9 +1106,9 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				this.lifecycle.latchPoison("NON_CANONICAL_RECORD");
 			}
 			if (step.value.ok && reserved !== undefined && (captureHeldTransaction !== undefined || facts !== undefined)) {
-				if (this.lifecycle.isClosed()) return {ok: false, reason: "STORE_CLOSED"};
-				if (this.lifecycle.isPoisoned()) return {ok: false, reason: "STORE_POISONED"};
-				if (released?.()) return {ok: false, reason: "READ_RELEASED"};
+				if (this.lifecycle.isClosed()) return { ok: false, reason: "STORE_CLOSED" };
+				if (this.lifecycle.isPoisoned()) return { ok: false, reason: "STORE_POISONED" };
+				if (released?.()) return { ok: false, reason: "READ_RELEASED" };
 				if (nativeReadReservationTransaction(database) !== transaction) throw new Error("NATIVE_READ_RESERVATION_LOST");
 				captureHeldTransaction?.(transaction);
 				if (facts?.matches(this, transaction, factObjectId!)) this.#heldBoundedReadFacts = facts;
@@ -1059,8 +1129,11 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		}
 	}
 
-	private async loadBoundedRequest(transaction: IDBTransaction, request: BoundedReadRequest,
-		prefetch?: BrowserBoundedReadPrefetch): Promise<unknown> {
+	private async loadBoundedRequest(
+		transaction: IDBTransaction,
+		request: BoundedReadRequest,
+		prefetch?: BrowserBoundedReadPrefetch
+	): Promise<unknown> {
 		return loadBrowserBoundedReadRequest(transaction, request, undefined, prefetch);
 	}
 
@@ -1308,12 +1381,7 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 						await joinTransactionOutcome(transaction, completion);
 						return { ...evaluation.result, failedStepKind: step.kind, failedStepIndex: step.stepIndex };
 					}
-					const authorization = await this.verifyCandidate(
-						transaction,
-						input.objectId,
-						input.generationId,
-						facts
-					);
+					const authorization = await this.verifyCandidate(transaction, input.objectId, input.generationId, facts);
 					if (authorization === undefined || !authorization.ok) {
 						abortIfActive(transaction);
 						await joinTransactionOutcome(transaction, completion);
@@ -1541,7 +1609,8 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 				case "head": {
 					tasks.push(
 						(async (): Promise<StorageAdapterFact> => {
-							const observed = headObservation ?? (await this.requiredHeadObservation(transaction, requirement.objectId));
+							const observed =
+								headObservation ?? (await this.requiredHeadObservation(transaction, requirement.objectId));
 							if (observed.fact.objectId !== requirement.objectId)
 								throw new Error("transaction head observation has the wrong object scope");
 							return observed.fact;
@@ -1579,7 +1648,9 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 					loadedBlobs.add(requirement.digest);
 					tasks.push(
 						this.request(
-							transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(requirement.digest)
+							transaction
+								.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_BLOBS_STORE))
+								.get(requirement.digest)
 						).then((row) => ({
 							kind: "blob" as const,
 							digest: requirement.digest,
@@ -1599,12 +1670,12 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 								.get([requirement.objectId, requirement.generationId, requirement.digest])
 						).then((row) =>
 							row !== undefined
-								? ({
+								? {
 										kind: "promotion" as const,
 										objectId: requirement.objectId,
 										generationId: requirement.generationId,
 										digest: requirement.digest,
-									})
+									}
 								: undefined
 						)
 					);
@@ -1698,7 +1769,9 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		transaction: IDBTransaction,
 		objectId: StorageObjectId
 	): Promise<TransactionHeadObservationResult> {
-		const row = await this.request(transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_OBJECTS_STORE)).get(objectId));
+		const row = await this.request(
+			transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_OBJECTS_STORE)).get(objectId)
+		);
 		const classified = classifyPersistedState({
 			kind: "head",
 			objectId,
@@ -1757,7 +1830,9 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		let failure: "NON_CANONICAL_RECORD" | "UNSUPPORTED_STORAGE_SCHEMA" | undefined;
 		for (;;) {
 			const rows = await this.request(
-				transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE)).getAll(generationPageRange(objectId, after), 129)
+				transaction
+					.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE))
+					.getAll(generationPageRange(objectId, after), 129)
 			);
 			for (const row of rows) {
 				const classified = classifyPersistedState({
@@ -1824,7 +1899,11 @@ class IdbAheDurableStore implements BrowserAheDurableStore {
 		generationId: GenerationId,
 		facts: StorageAdapterFact[]
 	): Promise<void> {
-		const row = await this.request(transaction.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE)).get([objectId, generationId]));
+		const row = await this.request(
+			transaction
+				.objectStore(roomStoreName(transaction.db, "ahe", PHASE_2D_GENERATIONS_STORE))
+				.get([objectId, generationId])
+		);
 		if (row === undefined) {
 			facts.push({ kind: "generation", objectId, generationId, generationRecord: null });
 			return;

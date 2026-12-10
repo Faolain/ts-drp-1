@@ -268,32 +268,55 @@ async function changeRecord(env: Environment, n: number, changes: Partial<Genera
 	await env.edit({ kind: "generation", generationId: id(n), record: encodeGenerationRecordV1(next) });
 }
 function unionBoundaryUsesAncestors(name: Case): boolean {
-	return (name === "union-U+1" || name === "B-U-boundary") &&
-		Math.ceil((LIMITS.maxUnionBytes + (name === "union-U+1" ? 1 : 0)) / LIMITS.maxBlobBytes) > LIMITS.maxClosureReferences;
+	return (
+		(name === "union-U+1" || name === "B-U-boundary") &&
+		Math.ceil((LIMITS.maxUnionBytes + (name === "union-U+1" ? 1 : 0)) / LIMITS.maxBlobBytes) >
+			LIMITS.maxClosureReferences
+	);
 }
 export async function setup(name: Case, env: Environment, close = true): Promise<void> {
 	const store = await env.open();
 	try {
 		let current: ExpectedHead = { kind: "none", objectId: OBJECT };
 		const large = name === "declared-B+1" || name === "union-U+1" || name === "B-U-boundary";
-		const boundaryBlobs = name === "union-U+1" || name === "B-U-boundary"
-			? Array.from({ length: Math.ceil((LIMITS.maxUnionBytes + (name === "union-U+1" ? 1 : 0)) / LIMITS.maxBlobBytes) }, (_, index) =>
-				payload(index + 10, Math.min(LIMITS.maxBlobBytes, LIMITS.maxUnionBytes + (name === "union-U+1" ? 1 : 0) - index * LIMITS.maxBlobBytes)))
-			: undefined;
+		const boundaryBlobs =
+			name === "union-U+1" || name === "B-U-boundary"
+				? Array.from(
+						{ length: Math.ceil((LIMITS.maxUnionBytes + (name === "union-U+1" ? 1 : 0)) / LIMITS.maxBlobBytes) },
+						(_, index) =>
+							payload(
+								index + 10,
+								Math.min(
+									LIMITS.maxBlobBytes,
+									LIMITS.maxUnionBytes + (name === "union-U+1" ? 1 : 0) - index * LIMITS.maxBlobBytes
+								)
+							)
+					)
+				: undefined;
 		// U bounds the selected DISTINCT union. Once U/B exceeds F, a legal
 		// positive boundary needs ancestors, not an oversized single closure.
 		const useBoundaryAncestors = unionBoundaryUsesAncestors(name);
-		const count = name === "empty-debt" ? 0 : name === "selected-F+1" || name === "F-boundary" || (large && !useBoundaryAncestors) ? 1 : 3;
+		const count =
+			name === "empty-debt"
+				? 0
+				: name === "selected-F+1" || name === "F-boundary" || (large && !useBoundaryAncestors)
+					? 1
+					: 3;
 		for (let n = 1; n <= count; n++) {
 			const blobs =
 				name === "selected-F+1" || name === "F-boundary"
 					? Array.from({ length: name === "F-boundary" ? 7 : 8 }, (_, j) => payload(j + 10))
 					: boundaryBlobs !== undefined
-						? !useBoundaryAncestors ? boundaryBlobs : n === 1 ? boundaryBlobs.slice(0, LIMITS.maxClosureReferences)
-							: n === 2 ? boundaryBlobs.slice(LIMITS.maxClosureReferences) : boundaryBlobs.slice(0, 1)
+						? !useBoundaryAncestors
+							? boundaryBlobs
+							: n === 1
+								? boundaryBlobs.slice(0, LIMITS.maxClosureReferences)
+								: n === 2
+									? boundaryBlobs.slice(LIMITS.maxClosureReferences)
+									: boundaryBlobs.slice(0, 1)
 						: name === "declared-B+1"
 							? [payload(10, LIMITS.maxBlobBytes + 1)]
-						: [payload(n), payload(90)]; // Arbitrary generic bytes must not be silently excluded.
+							: [payload(n), payload(90)]; // Arbitrary generic bytes must not be silently excluded.
 			current = await stage(store, n, current, blobs);
 		}
 		if (name === "seven-all-states" || name === "eight-valid" || name === "invalid-overflow-sentinel") {
@@ -445,13 +468,19 @@ export async function precondition(name: Case, env: Environment): Promise<Record
 		);
 	if (name === "union-U+1" || name === "B-U-boundary") {
 		const selected = unionBoundaryUsesAncestors(name) ? decoded : active === undefined ? [] : [active];
-		const union = new Map(selected.flatMap(g => g.closure.map(r => [r.digest, r] as const)));
+		const union = new Map(selected.flatMap((g) => g.closure.map((r) => [r.digest, r] as const)));
 		check(
-			[...union.values()].reduce((sum, r) => sum + r.byteLength, 0) === LIMITS.maxUnionBytes + (name === "union-U+1" ? 1 : 0),
+			[...union.values()].reduce((sum, r) => sum + r.byteLength, 0) ===
+				LIMITS.maxUnionBytes + (name === "union-U+1" ? 1 : 0),
 			"actual distinct selected U boundary"
 		);
-		check(selected.every(g => g.closure.length <= LIMITS.maxClosureReferences && g.closure.every(r => r.byteLength <= LIMITS.maxBlobBytes)),
-			"union boundary preserves independent F/B limits");
+		check(
+			selected.every(
+				(g) =>
+					g.closure.length <= LIMITS.maxClosureReferences && g.closure.every((r) => r.byteLength <= LIMITS.maxBlobBytes)
+			),
+			"union boundary preserves independent F/B limits"
+		);
 	}
 	if (name === "unselected-corruption")
 		check(
@@ -628,21 +657,23 @@ function acquire(store: AheDurableStore, input: unknown): Promise<Result<Acquisi
 function input(name: Case): { objectId: typeof OBJECT; ancestorCount: 0 | 2; limits: typeof LIMITS } {
 	return {
 		objectId: OBJECT,
-		ancestorCount: unionBoundaryUsesAncestors(name) || [
-			"active-two",
-			"generic-union",
-			"missing-parent",
-			"wrong-parent-state",
-			"wrong-parent-closure",
-			"wrong-revision",
-			"repeated-parent",
-			"shared-length-conflict",
-			"own-promotion-missing",
-			"older-promotion-missing",
-			"older-blob-corrupt",
-		].includes(name)
-			? 2
-			: 0,
+		ancestorCount:
+			unionBoundaryUsesAncestors(name) ||
+			[
+				"active-two",
+				"generic-union",
+				"missing-parent",
+				"wrong-parent-state",
+				"wrong-parent-closure",
+				"wrong-revision",
+				"repeated-parent",
+				"shared-length-conflict",
+				"own-promotion-missing",
+				"older-promotion-missing",
+				"older-blob-corrupt",
+			].includes(name)
+				? 2
+				: 0,
 		limits: { ...LIMITS },
 	};
 }

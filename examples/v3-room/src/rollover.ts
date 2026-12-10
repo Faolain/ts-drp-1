@@ -14,7 +14,11 @@ import type {
 } from "@ts-drp/node/v3-room";
 
 import { observeV3RolloverStage } from "./worker-observation.js";
-import { createV3RoomWriterCapacity, type V3RoomWriterCapacity, type V3RoomWriterCapacityReading } from "./writer-capacity.js";
+import {
+	createV3RoomWriterCapacity,
+	type V3RoomWriterCapacity,
+	type V3RoomWriterCapacityReading,
+} from "./writer-capacity.js";
 
 /** The adopted successor's offer (the four exact canonical byte strings a member installs). */
 export type V3RoomSuccessorOffer = Awaited<ReturnType<V3RoomSession["exportCreatorSuccessor"]>>;
@@ -336,7 +340,11 @@ export class V3RoomMoveDeclined extends Error {
  */
 function handBackRefusal(error: unknown): V3RoomHandBackRefused | undefined {
 	if (error instanceof V3RoomHandBackRefused) return error;
-	if (error instanceof Error && error.name === "V3RoomHandBackRefused" && typeof Reflect.get(error, "handBack") === "object")
+	if (
+		error instanceof Error &&
+		error.name === "V3RoomHandBackRefused" &&
+		typeof Reflect.get(error, "handBack") === "object"
+	)
 		return error as V3RoomHandBackRefused;
 	return undefined;
 }
@@ -752,7 +760,9 @@ export function createV3RoomRolloverPolicy(
 			sealed: Awaited<ReturnType<RolloverRoom["sealEpoch"]>>
 		): Promise<void> => {
 			try {
-				await observeV3RolloverStage("creator-publish", async () => hooks.publishSuccessor?.(offer, sealed.successorEpoch));
+				await observeV3RolloverStage("creator-publish", async () =>
+					hooks.publishSuccessor?.(offer, sealed.successorEpoch)
+				);
 			} catch (error) {
 				hooks.onError?.(error);
 			}
@@ -823,7 +833,9 @@ export function createV3RoomRolloverPolicy(
 			// The room moved on during the export: a later pull publishes the newer successor.
 			if (closed || currentEpoch() !== current) return;
 			if (successorEpoch !== current)
-				throw new TypeError(`v3 room successor export is for epoch ${String(successorEpoch)}, the room is at ${current}`);
+				throw new TypeError(
+					`v3 room successor export is for epoch ${String(successorEpoch)}, the room is at ${current}`
+				);
 			published = Math.max(published, current);
 			advance(current);
 			await hooks.publishSuccessor?.(adopted, current);
@@ -866,8 +878,7 @@ export function createV3RoomRolloverPolicy(
 					? overBudget()
 					: trigger === "idle"
 						? (advance(currentEpoch()), most(moves) > 0)
-						: currentEpoch() === scheduledIn &&
-							(trigger === "capacity" ? capacityFired : silenceFired) !== scheduledIn;
+						: currentEpoch() === scheduledIn && (trigger === "capacity" ? capacityFired : silenceFired) !== scheduledIn;
 			if (!due) return;
 			if (trigger === "capacity") capacityFired = scheduledIn;
 			if (trigger === "silence") silenceFired = scheduledIn;
@@ -896,7 +907,9 @@ export function createV3RoomRolloverPolicy(
 	// One admitted row of the current epoch: roll before the Writer's admission ends (capacity), or watch
 	// a Writer past half of it for silence. Margin: the Writer's moves during a rollover and its install
 	// (twice the last rollover), at its recent rate, and never less than CAPACITY_MARGIN_MIN_MOVES.
-	const watchCapacity = (vertex: Pick<V3RoomAcceptedVertex, "author" | "epoch"> & Partial<V3RoomAcceptedVertex>): void => {
+	const watchCapacity = (
+		vertex: Pick<V3RoomAcceptedVertex, "author" | "epoch"> & Partial<V3RoomAcceptedVertex>
+	): void => {
 		if (role !== "creator" || vertex.authorSequence === undefined) return;
 		const reading = capacityOf(vertex.objectId)?.observe(
 			vertex as Pick<V3RoomAcceptedVertex, "author" | "epoch" | "authorSequence"> & Partial<V3RoomAcceptedVertex>,
@@ -912,7 +925,8 @@ export function createV3RoomRolloverPolicy(
 		}
 		if (reading.used < 0.5 || silenceFired === epoch) return;
 		// One watch: the Writer furthest into its admission, renewed by its own next row.
-		if (silenceWatch !== undefined && silenceWatch.author !== reading.author && silenceWatch.used > reading.used) return;
+		if (silenceWatch !== undefined && silenceWatch.author !== reading.author && silenceWatch.used > reading.used)
+			return;
 		silenceWatch = { ...reading, epoch };
 		if (silenceTimer !== undefined) clearTimeout(silenceTimer);
 		const quiet = Math.max(SILENCE_MIN_MS, Number.isFinite(reading.gapMs) ? 4 * reading.gapMs : SILENCE_MIN_MS);
@@ -985,10 +999,9 @@ export function createV3RoomRolloverPolicy(
 				return;
 			}
 			const now = currentEpoch();
-			const givenBack =
-				!readOnly()
-					? kept.filter((operation) => handBackOf.has(operation) && now > (givenBackWait.get(operation) ?? 0))
-					: [];
+			const givenBack = !readOnly()
+				? kept.filter((operation) => handBackOf.has(operation) && now > (givenBackWait.get(operation) ?? 0))
+				: [];
 			const fresh =
 				now > keptEpoch && !readOnly() && !notReachingHost()
 					? kept.filter((operation) => !handBackOf.has(operation))

@@ -169,7 +169,11 @@ describe.skipIf(!enabled)("creator restore currency timing (measurement)", () =>
 	it("a new room: the creator's open and first issue (no check: fresh lineage)", async () => {
 		for (let sample = 0; sample < LONE_SAMPLES; sample++) {
 			const { f, net } = await roomWith(1);
-			const delivery = createV3RoomSuccessorDelivery({ role: "creator", objectId: f.objectId, channel: net.channel(CREATOR_PEER) });
+			const delivery = createV3RoomSuccessorDelivery({
+				role: "creator",
+				objectId: f.objectId,
+				channel: net.channel(CREATOR_PEER),
+			});
 			deliveries.add(delivery);
 			const marks: Marks = { answers: [] };
 			const origin = now();
@@ -180,7 +184,15 @@ describe.skipIf(!enabled)("creator restore currency timing (measurement)", () =>
 			await creator.room.issue(message(`new-${sample}`));
 			console.info(
 				"[creator currency timing]",
-				JSON.stringify({ scenario: "new-room", sample, openMs: ms(opened), stateAtOpen: state, asked: marks.ask !== undefined, firstIssueMs: ms(now() - issueStart), openToFirstSignatureMs: ms(now() - origin) })
+				JSON.stringify({
+					scenario: "new-room",
+					sample,
+					openMs: ms(opened),
+					stateAtOpen: state,
+					asked: marks.ask !== undefined,
+					firstIssueMs: ms(now() - issueStart),
+					openToFirstSignatureMs: ms(now() - origin),
+				})
 			);
 			await f.stop(creator);
 		}
@@ -191,7 +203,11 @@ describe.skipIf(!enabled)("creator restore currency timing (measurement)", () =>
 		let creator = await f.open(0);
 		await creator.room.issue(message("before"));
 		await f.stop(creator);
-		const delivery = createV3RoomSuccessorDelivery({ role: "creator", objectId: f.objectId, channel: net.channel(CREATOR_PEER) });
+		const delivery = createV3RoomSuccessorDelivery({
+			role: "creator",
+			objectId: f.objectId,
+			channel: net.channel(CREATOR_PEER),
+		});
 		deliveries.add(delivery);
 		for (let sample = 0; sample < LONE_SAMPLES; sample++) {
 			creator = await measuredReopen(f, delivery, "solo-roster", sample);
@@ -215,7 +231,11 @@ describe.skipIf(!enabled)("creator restore currency timing (measurement)", () =>
 		});
 		deliveries.add(memberDelivery);
 		memberDelivery.bind(member.room as never);
-		const delivery = createV3RoomSuccessorDelivery({ role: "creator", objectId: f.objectId, channel: net.channel(CREATOR_PEER) });
+		const delivery = createV3RoomSuccessorDelivery({
+			role: "creator",
+			objectId: f.objectId,
+			channel: net.channel(CREATOR_PEER),
+		});
 		deliveries.add(delivery);
 		for (let sample = 0; sample < SAMPLES; sample++) {
 			net.disconnect(CREATOR_PEER, "chat-member-1");
@@ -235,7 +255,11 @@ describe.skipIf(!enabled)("creator restore currency timing (measurement)", () =>
 		let creator = await f.open(0);
 		await creator.room.issue(message("before"));
 		await f.stop(creator);
-		const delivery = createV3RoomSuccessorDelivery({ role: "creator", objectId: f.objectId, channel: net.channel(CREATOR_PEER) });
+		const delivery = createV3RoomSuccessorDelivery({
+			role: "creator",
+			objectId: f.objectId,
+			channel: net.channel(CREATOR_PEER),
+		});
 		deliveries.add(delivery);
 		for (let sample = 0; sample < LONE_SAMPLES; sample++) {
 			creator = await measuredReopen(f, delivery, "lone", sample);
@@ -268,7 +292,11 @@ describe.skipIf(!enabled)("creator restore currency timing (measurement)", () =>
 				delivery.bind(rooms[peer - 1]!.room as never);
 				net.link(CREATOR_PEER, peerId);
 			}
-			const delivery = createV3RoomSuccessorDelivery({ role: "creator", objectId: f.objectId, channel: net.channel(CREATOR_PEER) });
+			const delivery = createV3RoomSuccessorDelivery({
+				role: "creator",
+				objectId: f.objectId,
+				channel: net.channel(CREATOR_PEER),
+			});
 			deliveries.add(delivery);
 			for (let sample = 0; sample < SAMPLES; sample++) {
 				// Members answer each requester at most every 500 ms (ANSWER_MIN_INTERVAL_MS).

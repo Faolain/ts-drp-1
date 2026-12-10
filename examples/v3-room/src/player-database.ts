@@ -58,7 +58,9 @@ export function v3RoomPlayerDatabaseName(
 ): string {
 	return (
 		PREFIX[input.application] +
-		hex(hashDomain(PLAYER_DOMAIN[input.application], new TextEncoder().encode(`${input.objectId}\u0000${input.author}`)))
+		hex(
+			hashDomain(PLAYER_DOMAIN[input.application], new TextEncoder().encode(`${input.objectId}\u0000${input.author}`))
+		)
 	);
 }
 
@@ -70,7 +72,10 @@ export function v3RoomPlayerDatabaseName(
 export function v3RoomLegacyDatabaseName(
 	input: Readonly<{ application: V3RoomPlayerDatabaseApplication; objectId: string }>
 ): string {
-	return PREFIX[input.application] + hex(hashDomain(LEGACY_DOMAIN[input.application], new TextEncoder().encode(input.objectId)));
+	return (
+		PREFIX[input.application] +
+		hex(hashDomain(LEGACY_DOMAIN[input.application], new TextEncoder().encode(input.objectId)))
+	);
 }
 
 // Every database a room's name `N` can own on the browser hosts: the room database (or the six
@@ -191,7 +196,8 @@ async function readImage(name: string): Promise<DatabaseImage | undefined> {
 				const rows: { key: IDBValidKey; value: unknown }[] = [];
 				records.set(storeName, rows);
 				const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
-				if (keys.length !== values.length) throw new V3RoomPlayerDatabaseMigrationUnavailable(`${name} changed while read`);
+				if (keys.length !== values.length)
+					throw new V3RoomPlayerDatabaseMigrationUnavailable(`${name} changed while read`);
 				for (let index = 0; index < keys.length; index++) rows.push({ key: keys[index]!, value: values[index] });
 			}
 		}
@@ -271,10 +277,13 @@ function filterImages(images: readonly DatabaseImage[], objectId: string, author
 				const preimage = field(value, "canonicalPreimageBytes");
 				const signature = field(value, "signature");
 				if (preimage instanceof Uint8Array && signature instanceof Uint8Array)
-					signed.set(JSON.stringify([field(value, "objectId"), field(value, "author"), field(value, "authorSequence")]), {
-						preimage,
-						signature,
-					});
+					signed.set(
+						JSON.stringify([field(value, "objectId"), field(value, "author"), field(value, "authorSequence")]),
+						{
+							preimage,
+							signature,
+						}
+					);
 			}
 		}
 	for (const image of images)
@@ -305,7 +314,9 @@ function filterImages(images: readonly DatabaseImage[], objectId: string, author
 				continue;
 			}
 			if (!ISSUANCE_STORES.has(name)) continue;
-			const kept = rows.filter(({ value }) => field(value, "objectId") !== objectId || field(value, "author") === author);
+			const kept = rows.filter(
+				({ value }) => field(value, "objectId") !== objectId || field(value, "author") === author
+			);
 			rows.splice(0, rows.length, ...kept);
 		}
 }
@@ -345,7 +356,8 @@ export async function migrateV3RoomPlayerDatabase(
 			for (const target of targets) await deleteDatabase(target);
 		} else {
 			for (const target of targets)
-				if (await exists(target)) return Object.freeze({ kind: "present", writers: Object.freeze([]), copied: Object.freeze([]) });
+				if (await exists(target))
+					return Object.freeze({ kind: "present", writers: Object.freeze([]), copied: Object.freeze([]) });
 		}
 		const images: DatabaseImage[] = [];
 		for (const suffix of SUFFIXES) {
@@ -359,7 +371,8 @@ export async function migrateV3RoomPlayerDatabase(
 		}
 		const kind = writers.length === 1 ? "claimed" : "claimed-filtered";
 		if (kind === "claimed-filtered") filterImages(images, objectId, author);
-		if (!(await exists(pending))) await writeImage(pending, Object.freeze({ name: pending, version: 1, stores: [], records: new Map() }));
+		if (!(await exists(pending)))
+			await writeImage(pending, Object.freeze({ name: pending, version: 1, stores: [], records: new Map() }));
 		const copied: string[] = [];
 		for (const image of images) {
 			const target = `${playerName}${image.name.slice(legacyName.length)}`;

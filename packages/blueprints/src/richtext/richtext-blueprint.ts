@@ -75,9 +75,7 @@ const HEX64 = /^[0-9a-f]{64}$/u;
 // Sized from RICHTEXT_LIMITS for worst-case replaceRange ops (maxInsertLength UTF-8 text + maxRuns fragmented delete targets).
 const RETRY_LIMITS = Object.freeze({
 	maxBytes:
-		RICHTEXT_LIMITS.maxInsertLength * 3 +
-		RICHTEXT_LIMITS.maxRuns * (RICHTEXT_LIMITS.maxAuthorLength + 40) +
-		65_536,
+		RICHTEXT_LIMITS.maxInsertLength * 3 + RICHTEXT_LIMITS.maxRuns * (RICHTEXT_LIMITS.maxAuthorLength + 40) + 65_536,
 	maxDepth: 10,
 	maxItems: RICHTEXT_LIMITS.maxRuns * 12 + 65_536,
 });
@@ -183,7 +181,8 @@ function captureAttrs(
 ): RichTextMarkAttrs | undefined {
 	if (value === undefined) {
 		if (requireParameterized && markType === "link") throw new TypeError("link mark requires non-empty href");
-		if (requireParameterized && markType === "comment") throw new TypeError("comment mark requires non-empty commentId");
+		if (requireParameterized && markType === "comment")
+			throw new TypeError("comment mark requires non-empty commentId");
 		return undefined;
 	}
 	if (markType === "link") {
@@ -247,17 +246,14 @@ export function captureRichTextState(value: unknown): RichTextState {
 	const baseRec = captureRecord(rec.base, ["epoch", "text", "marks"], ["boundaryMarks", "prevBaseRemap"]);
 	const baseEpoch = captureInt(baseRec.epoch, 0);
 	if (baseEpoch !== epoch) throw new TypeError("rich-text base epoch mismatch");
-	const baseText = assertValidUnicodeString(
-		baseRec.text as string,
-		"base text",
-		RICHTEXT_LIMITS.maxTotalRunChars
-	);
+	const baseText = assertValidUnicodeString(baseRec.text as string, "base text", RICHTEXT_LIMITS.maxTotalRunChars);
 	let prevBaseRemap: RichTextPrevRemap | undefined;
 	if (baseRec.prevBaseRemap !== undefined) {
 		if (baseEpoch === 0) throw new TypeError("rich-text prevBaseRemap invalid at epoch 0");
 		const remapRec = captureRecord(baseRec.prevBaseRemap, ["authors", "spans"]);
 		const rawAuthors = captureDenseArray(remapRec.authors);
-		if (rawAuthors.length > RICHTEXT_LIMITS.maxRuns) throw new TypeError("rich-text prevBaseRemap authors limit exceeded");
+		if (rawAuthors.length > RICHTEXT_LIMITS.maxRuns)
+			throw new TypeError("rich-text prevBaseRemap authors limit exceeded");
 		const authors: string[] = new Array(rawAuthors.length);
 		for (let i = 0; i < rawAuthors.length; i += 1) {
 			const a = rawAuthors[i];
@@ -630,11 +626,7 @@ function assertOperationOwnedByEnvelope(operation: RichTextEditOperation, envelo
 	if (operation.action === "insert" && !isOwned(operation.itemId[0])) {
 		throw new TypeError("rich-text insert itemId author does not match authenticated writer");
 	}
-	if (
-		operation.action === "replaceRange" &&
-		operation.insert !== undefined &&
-		!isOwned(operation.insert.itemId[0])
-	) {
+	if (operation.action === "replaceRange" && operation.insert !== undefined && !isOwned(operation.insert.itemId[0])) {
 		throw new TypeError("rich-text replaceRange insert itemId author does not match authenticated writer");
 	}
 }
@@ -759,13 +751,28 @@ export interface V3RichTextDescriptor {
 	projectAcceptedOperations(input: RichTextProjectionInput): RichTextState;
 	continueAcceptedOperations(input: RichTextContinuationInput): RichTextState;
 	compactEpoch(state: RichTextState): RichTextState;
-	rebaseDisplacedOperation(targetState: RichTextState, displacedOp: RichTextEditOperation): RichTextEditOperation | null;
+	rebaseDisplacedOperation(
+		targetState: RichTextState,
+		displacedOp: RichTextEditOperation
+	): RichTextEditOperation | null;
 	getVisibleText(state: RichTextState): string;
 	getVisibleLength(state: RichTextState): number;
 	getMarks(state: RichTextState): readonly CompactedMarkSpan[];
 	getTombstoneCount(state: RichTextState): number;
-	createInsertOp(state: RichTextState, author: string, seq: number, offset: number, text: string): RichTextInsertOperation;
-	createDeleteOp(state: RichTextState, author: string, seq: number, start: number, end: number): RichTextDeleteOperation;
+	createInsertOp(
+		state: RichTextState,
+		author: string,
+		seq: number,
+		offset: number,
+		text: string
+	): RichTextInsertOperation;
+	createDeleteOp(
+		state: RichTextState,
+		author: string,
+		seq: number,
+		start: number,
+		end: number
+	): RichTextDeleteOperation;
 	createAddMarkOp(
 		state: RichTextState,
 		author: string,
@@ -796,8 +803,20 @@ export interface V3RichTextDescriptor {
 	encodeCompactOp(op: RichTextEditOperation, envelopeAuthor: string): RichTextCompactTupleOperation;
 	encodeCompactActionOp(op: RichTextEditOperation, envelopeAuthor: string): RichTextCompactActionOperation;
 	decodeCompactOp(raw: unknown, envelopeAuthor: string): RichTextEditOperation;
-	createCompactInsertOp(state: RichTextState, author: string, seq: number, offset: number, text: string): RichTextCompactInsertTuple;
-	createCompactDeleteOp(state: RichTextState, author: string, seq: number, start: number, end: number): RichTextCompactDeleteTuple;
+	createCompactInsertOp(
+		state: RichTextState,
+		author: string,
+		seq: number,
+		offset: number,
+		text: string
+	): RichTextCompactInsertTuple;
+	createCompactDeleteOp(
+		state: RichTextState,
+		author: string,
+		seq: number,
+		start: number,
+		end: number
+	): RichTextCompactDeleteTuple;
 	createCompactAddMarkOp(
 		state: RichTextState,
 		author: string,
@@ -860,7 +879,10 @@ export function createV3RichTextDescriptor(initialText = ""): V3RichTextDescript
 				(operation.insert.itemId[0] === operation.opId[1] && operation.insert.itemId[1] === operation.opId[2]));
 		if (canUseCompact) {
 			try {
-				return encodeCanonical([author, encodeCompactRichTextOp(operation, author, { authorPrevalidated: true })], RETRY_LIMITS);
+				return encodeCanonical(
+					[author, encodeCompactRichTextOp(operation, author, { authorPrevalidated: true })],
+					RETRY_LIMITS
+				);
 			} catch {
 				// Fall through to full verbose canonical fingerprint for non-compactable legacy edge cases.
 			}

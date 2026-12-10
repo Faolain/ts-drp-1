@@ -48,7 +48,10 @@ describe("endurance conservation: a dropped first copy is carried by the Writer'
 			{ sourceDigest: "source", replacementDigests: ["r1"] },
 			{ sourceDigest: "r1", replacementDigests: ["r2"] },
 		];
-		expect(await lostRowDisposition("source", plan, admittedBy(new Set()))).toEqual({ carried: false, acceptedDigests: [] });
+		expect(await lostRowDisposition("source", plan, admittedBy(new Set()))).toEqual({
+			carried: false,
+			acceptedDigests: [],
+		});
 	});
 
 	it("[control] strict: no plan entry (or one that expired the move) and no admission is a lost move", async () => {

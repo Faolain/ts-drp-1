@@ -31,14 +31,36 @@ const LIMITS: ArchiveLimits = {
 
 it("archive scalar capacity sizing matches complete signed-source construction without fabricating preimages", async () => {
 	const source = fixture();
-	const produced = await produceClosedEpochArchive({close:source.close,sourceRecords:source.sources,limits:LIMITS});
+	const produced = await produceClosedEpochArchive({
+		close: source.close,
+		sourceRecords: source.sources,
+		limits: LIMITS,
+	});
 	const commitment = await deriveCloseSetHistoryCommitment(source.close);
-	const measured = measureArchiveAppendCapacityForSizing({objectId:produced.objectId,epoch:produced.epoch,limits:LIMITS,
-		records:commitment.closeSetEntries.map(row => ({ordinal:row.ordinal,preimageByteLength:row.authenticatedCanonicalPreimageByteLength}))});
-	const artifacts = produced.segments.flatMap(segment => [segment.exactCanonicalDescriptorBytes,segment.exactCanonicalIndexEntryBytes,...segment.chunks.map(chunk => chunk.bytes)]);
-	expect(measured).toEqual({artifactBytes:artifacts.reduce((n,bytes) => n + bytes.byteLength,0),artifactCount:artifacts.length,
-		indexEntries:produced.segments.length,maxArtifactBytes:Math.max(...artifacts.map(bytes => bytes.byteLength)),
-		segments:produced.segments.map(segment => ({descriptorByteLength:segment.exactCanonicalDescriptorBytes.byteLength,indexEntryByteLength:segment.exactCanonicalIndexEntryBytes.byteLength}))});
+	const measured = measureArchiveAppendCapacityForSizing({
+		objectId: produced.objectId,
+		epoch: produced.epoch,
+		limits: LIMITS,
+		records: commitment.closeSetEntries.map((row) => ({
+			ordinal: row.ordinal,
+			preimageByteLength: row.authenticatedCanonicalPreimageByteLength,
+		})),
+	});
+	const artifacts = produced.segments.flatMap((segment) => [
+		segment.exactCanonicalDescriptorBytes,
+		segment.exactCanonicalIndexEntryBytes,
+		...segment.chunks.map((chunk) => chunk.bytes),
+	]);
+	expect(measured).toEqual({
+		artifactBytes: artifacts.reduce((n, bytes) => n + bytes.byteLength, 0),
+		artifactCount: artifacts.length,
+		indexEntries: produced.segments.length,
+		maxArtifactBytes: Math.max(...artifacts.map((bytes) => bytes.byteLength)),
+		segments: produced.segments.map((segment) => ({
+			descriptorByteLength: segment.exactCanonicalDescriptorBytes.byteLength,
+			indexEntryByteLength: segment.exactCanonicalIndexEntryBytes.byteLength,
+		})),
+	});
 });
 
 /** Codec fixtures, not native lifecycle/source-authentication acceptance evidence. */
@@ -129,40 +151,93 @@ function fixture(
 describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 	it("source-directed append captures exact immutable artifact identities and computes its target from the certified prefix", async () => {
 		const first = fixture();
-		const archive = await produceClosedEpochArchive({ close: first.close, sourceRecords: first.sources, limits: LIMITS });
-		const plan = await deriveClosedEpochArchiveAppend({ archive, expectedPreviousRoot: hex(EMPTY_MERKLE_ROOT),
-			previousSnapshot: new CompactMerkleAccumulator().snapshot(), previousEndOrdinal: -1, limits: LIMITS });
-		expect(plan.binding).toMatchObject({ objectId: archive.objectId, sourceEpoch: 0,
-			sourceAnchorDigest: archive.sourceAnchorDigest, sourceCloseSetRoot: archive.closeSetRoot,
-			sourceHistoryRoot: archive.historyRoot, previousHistorySize: 0, historySize: 2,
-			previousIndexSize: 0, indexSize: 2, previousArchiveIndexRoot: hex(EMPTY_MERKLE_ROOT) });
+		const archive = await produceClosedEpochArchive({
+			close: first.close,
+			sourceRecords: first.sources,
+			limits: LIMITS,
+		});
+		const plan = await deriveClosedEpochArchiveAppend({
+			archive,
+			expectedPreviousRoot: hex(EMPTY_MERKLE_ROOT),
+			previousSnapshot: new CompactMerkleAccumulator().snapshot(),
+			previousEndOrdinal: -1,
+			limits: LIMITS,
+		});
+		expect(plan.binding).toMatchObject({
+			objectId: archive.objectId,
+			sourceEpoch: 0,
+			sourceAnchorDigest: archive.sourceAnchorDigest,
+			sourceCloseSetRoot: archive.closeSetRoot,
+			sourceHistoryRoot: archive.historyRoot,
+			previousHistorySize: 0,
+			historySize: 2,
+			previousIndexSize: 0,
+			indexSize: 2,
+			previousArchiveIndexRoot: hex(EMPTY_MERKLE_ROOT),
+		});
 		expect(plan.binding.targetArchiveIndexRoot).toBe(hex(CompactMerkleAccumulator.fromSnapshot(plan.snapshot).root()));
-		const sourceChunk = archive.segments[0]!.chunks[0]!, retained = plan.artifacts.find(artifact => artifact.ref.kind === "chunk" && artifact.ref.digest === sourceChunk.digest)!;
+		const sourceChunk = archive.segments[0]!.chunks[0]!,
+			retained = plan.artifacts.find(
+				(artifact) => artifact.ref.kind === "chunk" && artifact.ref.digest === sourceChunk.digest
+			)!;
 		const exact = retained.bytes.slice();
 		sourceChunk.bytes.fill(0);
 		expect(retained.bytes).toEqual(exact);
-		for (const artifact of plan.artifacts.filter(artifact => artifact.ref.kind === "index-entry"))
+		for (const artifact of plan.artifacts.filter((artifact) => artifact.ref.kind === "index-entry"))
 			expect(artifact.ref.digest).toBe(hex(hashDomain("ts-drp-storage/blob/v1", artifact.bytes)));
 	});
 
 	it("source-directed append continues a second whole epoch and refuses a substituted or incomplete source", async () => {
 		const first = fixture();
-		const archive0 = await produceClosedEpochArchive({ close: first.close, sourceRecords: first.sources, limits: LIMITS });
-		const plan0 = await deriveClosedEpochArchiveAppend({ archive: archive0, expectedPreviousRoot: hex(EMPTY_MERKLE_ROOT),
-			previousSnapshot: new CompactMerkleAccumulator().snapshot(), previousEndOrdinal: -1, limits: LIMITS });
-		const tree = await buildMerkleTree(archive0.segments.map(segment => segment.exactCanonicalIndexEntryBytes));
-		const previousLastEntry = { exactCanonicalEntryBytes: archive0.segments[1]!.exactCanonicalIndexEntryBytes,
-			proof: inclusionProof(tree, 1) };
+		const archive0 = await produceClosedEpochArchive({
+			close: first.close,
+			sourceRecords: first.sources,
+			limits: LIMITS,
+		});
+		const plan0 = await deriveClosedEpochArchiveAppend({
+			archive: archive0,
+			expectedPreviousRoot: hex(EMPTY_MERKLE_ROOT),
+			previousSnapshot: new CompactMerkleAccumulator().snapshot(),
+			previousEndOrdinal: -1,
+			limits: LIMITS,
+		});
+		const tree = await buildMerkleTree(archive0.segments.map((segment) => segment.exactCanonicalIndexEntryBytes));
+		const previousLastEntry = {
+			exactCanonicalEntryBytes: archive0.segments[1]!.exactCanonicalIndexEntryBytes,
+			proof: inclusionProof(tree, 1),
+		};
 		const history = await deriveCloseSetHistoryCommitment(first.close);
 		const second = fixture(1, history.historySnapshot, plan0.binding.targetArchiveIndexRoot);
-		const archive1 = await produceClosedEpochArchive({ close: second.close, sourceRecords: second.sources, limits: LIMITS });
-		const input = { archive: archive1, expectedPreviousRoot: plan0.binding.targetArchiveIndexRoot,
-			previousSnapshot: plan0.snapshot, previousEndOrdinal: 1, previousLastEntry, limits: LIMITS };
+		const archive1 = await produceClosedEpochArchive({
+			close: second.close,
+			sourceRecords: second.sources,
+			limits: LIMITS,
+		});
+		const input = {
+			archive: archive1,
+			expectedPreviousRoot: plan0.binding.targetArchiveIndexRoot,
+			previousSnapshot: plan0.snapshot,
+			previousEndOrdinal: 1,
+			previousLastEntry,
+			limits: LIMITS,
+		};
 		const plan1 = await deriveClosedEpochArchiveAppend(input);
-		expect(plan1.binding).toMatchObject({ sourceEpoch: 1, previousHistorySize: 2, historySize: 4, previousIndexSize: 2, indexSize: 4 });
-		await expect(deriveClosedEpochArchiveAppend({ ...input, archive: { ...archive1, sourceAnchorDigest: "f".repeat(64) } })).rejects.toThrow(/foreign/);
-		await expect(deriveClosedEpochArchiveAppend({ ...input, archive: { ...archive1, segments: archive1.segments.slice(1) } })).rejects.toThrow(/incomplete|noncontiguous/);
-		await expect(deriveClosedEpochArchiveAppend({ ...input, expectedPreviousRoot: "f".repeat(64) })).rejects.toThrow(/predecessor root/);
+		expect(plan1.binding).toMatchObject({
+			sourceEpoch: 1,
+			previousHistorySize: 2,
+			historySize: 4,
+			previousIndexSize: 2,
+			indexSize: 4,
+		});
+		await expect(
+			deriveClosedEpochArchiveAppend({ ...input, archive: { ...archive1, sourceAnchorDigest: "f".repeat(64) } })
+		).rejects.toThrow(/foreign/);
+		await expect(
+			deriveClosedEpochArchiveAppend({ ...input, archive: { ...archive1, segments: archive1.segments.slice(1) } })
+		).rejects.toThrow(/incomplete|noncontiguous/);
+		await expect(deriveClosedEpochArchiveAppend({ ...input, expectedPreviousRoot: "f".repeat(64) })).rejects.toThrow(
+			/predecessor root/
+		);
 		const { previousLastEntry: _frontier, ...withoutFrontier } = input;
 		await expect(deriveClosedEpochArchiveAppend(withoutFrontier)).rejects.toThrow(/frontier/);
 	});
@@ -355,8 +430,7 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 		expect(valid.binding.targetArchiveIndexRoot).toMatch(/^[0-9a-f]{64}$/u);
 
 		// Foreign sourceAnchorDigest must still be strictly rejected in the single-pass reader!
-		const wrongAnchor =
-			(produced.sourceAnchorDigest[0] === "0" ? "1" : "0") + produced.sourceAnchorDigest.slice(1);
+		const wrongAnchor = (produced.sourceAnchorDigest[0] === "0" ? "1" : "0") + produced.sourceAnchorDigest.slice(1);
 		await expect(
 			deriveClosedEpochArchiveAppend({
 				archive: { ...produced, sourceAnchorDigest: wrongAnchor },

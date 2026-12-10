@@ -4,13 +4,7 @@ import { snapshotQuarantineContract } from "@ts-drp/storage/snapshot-transfer";
 
 import { captureNativeReadReservationInput } from "../internal/native-read-reservation.js";
 
-import {
-	OpfsSqliteError,
-	openOpfsSqliteDatabase,
-	randomHex,
-	sha256Hex,
-	type SqliteSyncDb,
-} from "./engine.js";
+import { OpfsSqliteError, openOpfsSqliteDatabase, randomHex, sha256Hex, type SqliteSyncDb } from "./engine.js";
 
 export const OPFS_ROOM_DATABASE_VERSION = 1;
 export const OPFS_ROOM_AHE_SUFFIX = "--ahe";
@@ -68,10 +62,7 @@ export const OPFS_ROOM_TABLES = Object.freeze({
 
 // Exact 24-table DDL matching Node Slice 14b (`packages/storage-node/src/internal/room-database.ts`).
 export const OPFS_ROOM_TABLE_DEFINITIONS: ReadonlyMap<string, string> = new Map([
-	[
-		"room_layout",
-		"CREATE TABLE room_layout (key TEXT PRIMARY KEY NOT NULL, value BLOB NOT NULL) WITHOUT ROWID",
-	],
+	["room_layout", "CREATE TABLE room_layout (key TEXT PRIMARY KEY NOT NULL, value BLOB NOT NULL) WITHOUT ROWID"],
 	["ahe_objects", "CREATE TABLE ahe_objects (object_id TEXT PRIMARY KEY, head_record BLOB)"],
 	[
 		"ahe_generations",
@@ -250,9 +241,7 @@ export function verifyOpfsRoomDatabaseCatalog(db: SqliteSyncDb): boolean {
 function initializeOpfsRoomDatabaseSchema(db: SqliteSyncDb): void {
 	db.exec("BEGIN IMMEDIATE");
 	try {
-		const existingTables = db
-			.prepare("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1")
-			.all();
+		const existingTables = db.prepare("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").all();
 		const userVersion = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
 		if (existingTables.length === 0 && userVersion === 0) {
 			for (const ddl of OPFS_ROOM_TABLE_DEFINITIONS.values()) {
@@ -405,10 +394,13 @@ export class OpfsRoomDatabaseSession {
 				throw new Error("NATIVE_READ_RESERVATION_BUSY");
 			}
 			await new Promise<void>((resolve) => {
-				const timer = setTimeout(() => {
-					this.#readWaiters[blocked].delete(wake);
-					resolve();
-				}, Math.min(remaining, 25));
+				const timer = setTimeout(
+					() => {
+						this.#readWaiters[blocked].delete(wake);
+						resolve();
+					},
+					Math.min(remaining, 25)
+				);
 				const wake = (): void => {
 					clearTimeout(timer);
 					this.#readWaiters[blocked].delete(wake);
@@ -419,9 +411,7 @@ export class OpfsRoomDatabaseSession {
 		}
 	}
 
-	createFacadeReadReservationTracker(
-		owner: OpfsRoomOwner
-	): Readonly<{
+	createFacadeReadReservationTracker(owner: OpfsRoomOwner): Readonly<{
 		acquire(input: unknown): Promise<NativeReadReservation>;
 		releaseAll(): Promise<void>;
 	}> {
@@ -767,9 +757,7 @@ export async function prepareOpfsBrowserRoomDatabase(
 // Single-Commit Strict Coordinator Registry (Slice 14b parity with storage-node)
 // ============================================================================
 
-export const ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for(
-	"ts-drp.storage-node.roomSingleCommitCoordinator.v1"
-);
+export const ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for("ts-drp.storage-node.roomSingleCommitCoordinator.v1");
 
 export interface OpfsRoomMaintenanceSnapshot {
 	readonly aheGenerationCount: number;
@@ -926,7 +914,9 @@ function computeRoomCurrencyDigestInTx(db: SqliteSyncDb, objectId: string): stri
 	const snapCtrl = db.prepare("SELECT record FROM snapshot_retirement_controls WHERE object_id = ?").get(objectId);
 	pushField("snap_ctrl", snapCtrl?.record ?? null);
 	for (const row of db
-		.prepare("SELECT family, epoch, row_key, value FROM signing_rows WHERE object_id = ? ORDER BY family, epoch, row_key")
+		.prepare(
+			"SELECT family, epoch, row_key, value FROM signing_rows WHERE object_id = ? ORDER BY family, epoch, row_key"
+		)
 		.all(objectId)) {
 		pushField("sig_row", [row.family, row.epoch, row.row_key, row.value]);
 	}
@@ -1003,7 +993,10 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 	type GlobalCoordinatorRegistry = Readonly<{
 		resolveCoordinator?(issuanceStore: unknown, liveJournalStore: unknown): unknown;
 		flushStorePublishedMarks?(issuanceStore: unknown): Promise<void>;
-		readMaintenanceSnapshot?(liveJournalStore: unknown, objectId: string): Promise<OpfsRoomMaintenanceSnapshot | undefined>;
+		readMaintenanceSnapshot?(
+			liveJournalStore: unknown,
+			objectId: string
+		): Promise<OpfsRoomMaintenanceSnapshot | undefined>;
 	}>;
 
 	const previous = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
@@ -1072,30 +1065,27 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 						) {
 							throw new TypeError("single-commit issuance and journal batches do not correspond");
 						}
-						return session.runWrite(
-							["issuance", "journal"],
-							(db) => {
-								if (issuance.isClosed() || session.closed) {
-									throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
-								}
-								if (input.expectedCreatorRoomCurrencyDigest !== undefined) {
-									const actual = getRoomCurrencyDigestInTx(db, input.issuance.scope.objectId);
-									if (actual !== input.expectedCreatorRoomCurrencyDigest) {
-										throw new Error("CREATOR_ROOM_CURRENCY_STALE");
-									}
-								}
-								const issued = issuance.commitInTx(db, input.issuance);
-								const appended = journal.appendInTx(db, input.journal);
-								return Object.freeze({
-									commits: issued.commits,
-									journalRows: appended.journalRows,
-									...(appended.journalNativeImage === undefined
-										? {}
-										: { journalNativeImage: appended.journalNativeImage }),
-									flushedPublishedMarks: issued.flushedPublishedMarks,
-								});
+						return session.runWrite(["issuance", "journal"], (db) => {
+							if (issuance.isClosed() || session.closed) {
+								throw new OpfsSqliteError("STORE_CLOSED", "OPFS room store is closed");
 							}
-						);
+							if (input.expectedCreatorRoomCurrencyDigest !== undefined) {
+								const actual = getRoomCurrencyDigestInTx(db, input.issuance.scope.objectId);
+								if (actual !== input.expectedCreatorRoomCurrencyDigest) {
+									throw new Error("CREATOR_ROOM_CURRENCY_STALE");
+								}
+							}
+							const issued = issuance.commitInTx(db, input.issuance);
+							const appended = journal.appendInTx(db, input.journal);
+							return Object.freeze({
+								commits: issued.commits,
+								journalRows: appended.journalRows,
+								...(appended.journalNativeImage === undefined
+									? {}
+									: { journalNativeImage: appended.journalNativeImage }),
+								flushedPublishedMarks: issued.flushedPublishedMarks,
+							});
+						});
 					},
 					transactIssueAndJournalAtomic: async (input: {
 						readonly scope: Readonly<{ readonly author: string; readonly objectId: string }>;
@@ -1124,37 +1114,36 @@ function ensureOpfsCoordinatorRegistryInstalled(): void {
 							});
 						}
 						const journalRow = journalInput.rows[0];
-						const capturedJournalInput: Parameters<OpfsJournalCoordinatorParticipant["appendInTx"]>[1] =
-							Object.freeze({
-								scope: Object.freeze({
-									objectId: journalInput.scope.objectId,
-									epoch: journalInput.scope.epoch,
-									anchorDigest: journalInput.scope.anchorDigest,
-								}),
-								rows: Object.freeze(
-									journalRow === undefined
-										? []
-										: [
-												Object.freeze({
-													author: journalRow.author,
-													authorSequence: journalRow.authorSequence,
-													vertexDigest: journalRow.vertexDigest,
-												}),
-											]
-								),
-								...(journalInput.expectedNativeImage === undefined
-									? {}
-									: {
-											expectedNativeImage: Object.freeze({
-												imageDigest: journalInput.expectedNativeImage.imageDigest,
-												controlBytes:
-													journalInput.expectedNativeImage.controlBytes === null
-														? null
-														: new Uint8Array(journalInput.expectedNativeImage.controlBytes),
+						const capturedJournalInput: Parameters<OpfsJournalCoordinatorParticipant["appendInTx"]>[1] = Object.freeze({
+							scope: Object.freeze({
+								objectId: journalInput.scope.objectId,
+								epoch: journalInput.scope.epoch,
+								anchorDigest: journalInput.scope.anchorDigest,
+							}),
+							rows: Object.freeze(
+								journalRow === undefined
+									? []
+									: [
+											Object.freeze({
+												author: journalRow.author,
+												authorSequence: journalRow.authorSequence,
+												vertexDigest: journalRow.vertexDigest,
 											}),
+										]
+							),
+							...(journalInput.expectedNativeImage === undefined
+								? {}
+								: {
+										expectedNativeImage: Object.freeze({
+											imageDigest: journalInput.expectedNativeImage.imageDigest,
+											controlBytes:
+												journalInput.expectedNativeImage.controlBytes === null
+													? null
+													: new Uint8Array(journalInput.expectedNativeImage.controlBytes),
 										}),
-								...(journalInput.includeNativeImage === true ? { includeNativeImage: true } : {}),
-							});
+									}),
+							...(journalInput.includeNativeImage === true ? { includeNativeImage: true } : {}),
+						});
 						const capturedRow = capturedJournalInput.rows[0];
 						if (
 							journalInput.rows.length !== 1 ||

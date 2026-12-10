@@ -136,12 +136,14 @@ function deterministicKeyPair(id: string, byteFill: number): TestKeyPair {
 	});
 }
 
-function buildCertifiedGenesis(input: Readonly<{
-	readonly objectId: string;
-	readonly profileId: MultiSignerProfileId;
-	readonly quorum: number;
-	readonly signers: readonly TestKeyPair[];
-}>): Readonly<{
+function buildCertifiedGenesis(
+	input: Readonly<{
+		readonly objectId: string;
+		readonly profileId: MultiSignerProfileId;
+		readonly quorum: number;
+		readonly signers: readonly TestKeyPair[];
+	}>
+): Readonly<{
 	readonly anchorDigest: string;
 	readonly installInput: Readonly<{
 		readonly exactCanonicalCertifiedGenesisCertificateBytes: Uint8Array;
@@ -320,7 +322,10 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 			reorderRate: 0.25,
 			seed: 0x14d999,
 		});
-		closers.push(() => a.close(), () => b.close());
+		closers.push(
+			() => a.close(),
+			() => b.close()
+		);
 		const seqA = Array.from({ length: 16 }, () => a.nextRandom());
 		const seqB = Array.from({ length: 16 }, () => b.nextRandom());
 		expect(seqA).toEqual(seqB);
@@ -411,753 +416,728 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 		expect(burstEngine.telemetry().droppedPartition).toBe(2);
 	});
 
-	it(
-		"Scenario 1: SV v2 catch-up converges 32 concurrent writers (256 ops) under 100 ms RTT + 5% packet loss + reordering + duplication with 0 lost ops",
-		async () => {
-			const roomId = "peer-creator:14d000112233445566778899aabbccdd";
-			const ingressId = "ingress-w4-wan-sv-v2";
-			const anchor = shaHex("w4-wan-sv-v2-anchor");
-			const writerCount = 32;
-			const opsPerWriter = 8; // 256 total vertices (>64-tip cliff!)
-			const writerKeys = Array.from({ length: writerCount }, (_, i) =>
-				deterministicKeyPair(`w4-sv-author-${String(i).padStart(3, "0")}`, i + 1)
-			).sort((left, right) => (left.publicKeyHex < right.publicKeyHex ? -1 : 1));
-			const authors = writerKeys.map((k) => k.publicKeyHex);
-			const pubKeyByAuthor = new Map<string, Uint8Array>(writerKeys.map((k) => [k.publicKeyHex, k.publicKey]));
+	it("Scenario 1: SV v2 catch-up converges 32 concurrent writers (256 ops) under 100 ms RTT + 5% packet loss + reordering + duplication with 0 lost ops", async () => {
+		const roomId = "peer-creator:14d000112233445566778899aabbccdd";
+		const ingressId = "ingress-w4-wan-sv-v2";
+		const anchor = shaHex("w4-wan-sv-v2-anchor");
+		const writerCount = 32;
+		const opsPerWriter = 8; // 256 total vertices (>64-tip cliff!)
+		const writerKeys = Array.from({ length: writerCount }, (_, i) =>
+			deterministicKeyPair(`w4-sv-author-${String(i).padStart(3, "0")}`, i + 1)
+		).sort((left, right) => (left.publicKeyHex < right.publicKeyHex ? -1 : 1));
+		const authors = writerKeys.map((k) => k.publicKeyHex);
+		const pubKeyByAuthor = new Map<string, Uint8Array>(writerKeys.map((k) => [k.publicKeyHex, k.publicKey]));
 
-			const creatorVertices: AuthorSvVertexEntry[] = [];
-			const memberSeqs = new Map<string, Set<number>>();
-			const memberAdmitted = new Set<string>();
+		const creatorVertices: AuthorSvVertexEntry[] = [];
+		const memberSeqs = new Map<string, Set<number>>();
+		const memberAdmitted = new Set<string>();
 
-			for (let aIdx = 0; aIdx < writerKeys.length; aIdx++) {
-				const key = writerKeys[aIdx]!;
-				const held = new Set<number>();
-				memberSeqs.set(key.publicKeyHex, held);
-				for (let seq = 0; seq < opsPerWriter; seq++) {
-					const entry = makeSignedSvEnvelope(key, seq, anchor, false);
-					creatorVertices.push(entry);
-					// Offline joiner holds seq 0 and seq 3 (leaving interior gaps 1,2 and tail 4..7 = 192 missing ops!).
-					if (seq === 0 || seq === 3) {
-						held.add(seq);
-						memberAdmitted.add(entry.digest);
-					}
+		for (let aIdx = 0; aIdx < writerKeys.length; aIdx++) {
+			const key = writerKeys[aIdx]!;
+			const held = new Set<number>();
+			memberSeqs.set(key.publicKeyHex, held);
+			for (let seq = 0; seq < opsPerWriter; seq++) {
+				const entry = makeSignedSvEnvelope(key, seq, anchor, false);
+				creatorVertices.push(entry);
+				// Offline joiner holds seq 0 and seq 3 (leaving interior gaps 1,2 and tail 4..7 = 192 missing ops!).
+				if (seq === 0 || seq === 3) {
+					held.add(seq);
+					memberAdmitted.add(entry.digest);
 				}
 			}
-			const initialMissing = creatorVertices.length - memberAdmitted.size;
-			expect(initialMissing).toBe(192);
+		}
+		const initialMissing = creatorVertices.length - memberAdmitted.size;
+		expect(initialMissing).toBe(192);
 
-			const engine: WanChaosEngine = createWanChaosEngine({
-				duplicateRate: 0.08,
-				jitterMs: 12,
-				maxRttMs: 120,
-				minRttMs: 80,
-				packetLossRate: 0.05,
-				reorderRate: 0.35,
-				reorderSkewMs: 35,
-				seed: 0x14d0001,
+		const engine: WanChaosEngine = createWanChaosEngine({
+			duplicateRate: 0.08,
+			jitterMs: 12,
+			maxRttMs: 120,
+			minRttMs: 80,
+			packetLossRate: 0.05,
+			reorderRate: 0.35,
+			reorderSkewMs: 35,
+			seed: 0x14d0001,
+		});
+		closers.push(() => engine.close());
+		const bus = createWanChaosByteBus(engine);
+
+		const adapters = new Map<string, NodeRoomNetworkAdapter>();
+		const peerIds = ["peer-creator", "peer-joiner"];
+		let svReqFrames = 0;
+		let svReqBytes = 0;
+		let svDeltaFrames = 0;
+		let svDeltaBytes = 0;
+		let forgedRejected = 0;
+		let duplicateDeliveriesIgnored = 0;
+		let capturedControlId = "";
+
+		const makePeer = (peerId: string) => {
+			const net = fakeNetwork(peerId, false);
+			Object.assign(net, {
+				getAllPeers: () => peerIds.filter((p) => p !== peerId),
+				peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
+				sendMessage: async (to: string, message: Message) => {
+					if (capturedControlId.length === 0 && message.objectId.startsWith("/ts-drp/room-history/1/")) {
+						capturedControlId = message.objectId;
+					}
+					const isDelta =
+						message.data.byteLength >= AUTHOR_SV_V2_DELTA_PREFIX.byteLength &&
+						AUTHOR_SV_V2_DELTA_PREFIX.every((b, idx) => message.data[idx] === b);
+					const isReq =
+						!isDelta &&
+						message.data.byteLength >= AUTHOR_SV_V2_PREFIX.byteLength &&
+						AUTHOR_SV_V2_PREFIX.every((b, idx) => message.data[idx] === b);
+					if (isDelta) {
+						svDeltaFrames += 1;
+						svDeltaBytes += message.data.byteLength;
+					} else if (isReq) {
+						svReqFrames += 1;
+						svReqBytes += message.data.byteLength;
+					}
+					const wireBytes = Message.encode(message).finish();
+					bus.send(peerId, to, wireBytes);
+				},
 			});
-			closers.push(() => engine.close());
-			const bus = createWanChaosByteBus(engine);
-
-			const adapters = new Map<string, NodeRoomNetworkAdapter>();
-			const peerIds = ["peer-creator", "peer-joiner"];
-			let svReqFrames = 0;
-			let svReqBytes = 0;
-			let svDeltaFrames = 0;
-			let svDeltaBytes = 0;
-			let forgedRejected = 0;
-			let duplicateDeliveriesIgnored = 0;
-			let capturedControlId = "";
-
-			const makePeer = (peerId: string) => {
-				const net = fakeNetwork(peerId, false);
-				Object.assign(net, {
-					getAllPeers: () => peerIds.filter((p) => p !== peerId),
-					peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
-					sendMessage: async (to: string, message: Message) => {
-						if (capturedControlId.length === 0 && message.objectId.startsWith("/ts-drp/room-history/1/")) {
-							capturedControlId = message.objectId;
-						}
-						const isDelta =
-							message.data.byteLength >= AUTHOR_SV_V2_DELTA_PREFIX.byteLength &&
-							AUTHOR_SV_V2_DELTA_PREFIX.every((b, idx) => message.data[idx] === b);
-						const isReq =
-							!isDelta &&
-							message.data.byteLength >= AUTHOR_SV_V2_PREFIX.byteLength &&
-							AUTHOR_SV_V2_PREFIX.every((b, idx) => message.data[idx] === b);
-						if (isDelta) {
-							svDeltaFrames += 1;
-							svDeltaBytes += message.data.byteLength;
-						} else if (isReq) {
-							svReqFrames += 1;
-							svReqBytes += message.data.byteLength;
-						}
-						const wireBytes = Message.encode(message).finish();
-						bus.send(peerId, to, wireBytes);
-					},
-				});
-				const adapter = new NodeRoomNetworkAdapter(net, new NodeEphemeralAdapter(net, null));
-				adapters.set(peerId, adapter);
-				const unregister = bus.register(peerId, (from, bytes) => {
-					const decoded = Message.decode(bytes);
-					adapter.route(
-						Message.create({
-							data: decoded.data.slice(),
-							objectId: decoded.objectId,
-							sender: from,
-							type: decoded.type,
-						})
-					);
-				});
-				closers.push(unregister);
-				const port: NodeRoomNetworkPort = adapter.open(
-					roomId,
-					"peer-creator",
-					() => Promise.resolve(),
-					() => undefined
+			const adapter = new NodeRoomNetworkAdapter(net, new NodeEphemeralAdapter(net, null));
+			adapters.set(peerId, adapter);
+			const unregister = bus.register(peerId, (from, bytes) => {
+				const decoded = Message.decode(bytes);
+				adapter.route(
+					Message.create({
+						data: decoded.data.slice(),
+						objectId: decoded.objectId,
+						sender: from,
+						type: decoded.type,
+					})
 				);
-				closers.push(() => port.close());
-				return { adapter, net, port };
-			};
-
-			const creator = makePeer("peer-creator");
-			const joiner = makePeer("peer-joiner");
-
-			// Cryptographic Ed25519 admission gate on joiner: verifies real Ed25519 signatures and
-			// deduplicates reordered/duplicated deliveries (no test-local digest allowlist).
-			joiner.port.setIngressHandler(
-				ingressId,
-				() => undefined,
-				(message) => {
-					let envelope: unknown;
-					try {
-						envelope = decodeCanonical(message.data);
-					} catch {
-						forgedRejected += 1;
-						return;
-					}
-					if (envelope === null || typeof envelope !== "object") {
-						forgedRejected += 1;
-						return;
-					}
-					const preimageBytes = Reflect.get(envelope, "preimageBytes");
-					const signature = Reflect.get(envelope, "signature");
-					if (!(preimageBytes instanceof Uint8Array) || !(signature instanceof Uint8Array) || signature.byteLength !== 64) {
-						forgedRejected += 1;
-						return;
-					}
-					let preimage: unknown;
-					try {
-						preimage = decodeCanonical(preimageBytes);
-					} catch {
-						forgedRejected += 1;
-						return;
-					}
-					if (preimage === null || typeof preimage !== "object") {
-						forgedRejected += 1;
-						return;
-					}
-					const author = Reflect.get(preimage, "author");
-					const authorSequence = Reflect.get(preimage, "authorSequence");
-					const frameAnchor = Reflect.get(preimage, "anchor");
-					if (typeof author !== "string" || typeof authorSequence !== "number" || frameAnchor !== anchor) {
-						forgedRejected += 1;
-						return;
-					}
-					const pubKey = pubKeyByAuthor.get(author);
-					if (pubKey === undefined) {
-						forgedRejected += 1;
-						return;
-					}
-					const digestBytes = hashDomain("ts-drp/vertex/v3", preimageBytes);
-					if (!ed25519.verify(signature, digestBytes, pubKey)) {
-						forgedRejected += 1;
-						return;
-					}
-					const digest = hex(digestBytes);
-					if (memberAdmitted.has(digest)) {
-						duplicateDeliveriesIgnored += 1;
-						return;
-					}
-					memberAdmitted.add(digest);
-					memberSeqs.get(author)!.add(authorSequence);
-				}
+			});
+			closers.push(unregister);
+			const port: NodeRoomNetworkPort = adapter.open(
+				roomId,
+				"peer-creator",
+				() => Promise.resolve(),
+				() => undefined
 			);
-			creator.port.setIngressHandler(ingressId, () => undefined, () => undefined);
+			closers.push(() => port.close());
+			return { adapter, net, port };
+		};
 
-			const creatorProvider: NodeRoomAuthorSequenceVectorProvider = {
-				read: (kind) =>
-					buildAuthorSequenceVector({
-						authors,
-						coveredDigests: creatorVertices.map((v) => v.digest),
-						epochAnchorDigest: anchor,
-						heldSequencesByAuthor: new Map(
-							authors.map((author) => [author, Array.from({ length: opsPerWriter }, (_, s) => s)])
-						),
-						kind,
-					}),
-				diff: (remoteSv) =>
-					diffAuthorSequenceVector({
-						localAnchorDigest: anchor,
-						localAuthors: authors,
-						localVertices: creatorVertices,
-						maxVerticesPerBatch: 32,
-						remoteSv,
-					}),
-			};
-			const joinerProvider: NodeRoomAuthorSequenceVectorProvider = {
-				read: (kind) =>
-					buildAuthorSequenceVector({
-						authors,
-						coveredDigests: [...memberAdmitted],
-						epochAnchorDigest: anchor,
-						heldSequencesByAuthor: new Map(
-							authors.map((author) => [author, [...(memberSeqs.get(author) ?? [])]])
-						),
-						kind,
-					}),
-				diff: () => ({
-					batches: [],
-					missingVertices: [],
-					mode: "delta",
-					remoteAhead: true,
+		const creator = makePeer("peer-creator");
+		const joiner = makePeer("peer-joiner");
+
+		// Cryptographic Ed25519 admission gate on joiner: verifies real Ed25519 signatures and
+		// deduplicates reordered/duplicated deliveries (no test-local digest allowlist).
+		joiner.port.setIngressHandler(
+			ingressId,
+			() => undefined,
+			(message) => {
+				let envelope: unknown;
+				try {
+					envelope = decodeCanonical(message.data);
+				} catch {
+					forgedRejected += 1;
+					return;
+				}
+				if (envelope === null || typeof envelope !== "object") {
+					forgedRejected += 1;
+					return;
+				}
+				const preimageBytes = Reflect.get(envelope, "preimageBytes");
+				const signature = Reflect.get(envelope, "signature");
+				if (
+					!(preimageBytes instanceof Uint8Array) ||
+					!(signature instanceof Uint8Array) ||
+					signature.byteLength !== 64
+				) {
+					forgedRejected += 1;
+					return;
+				}
+				let preimage: unknown;
+				try {
+					preimage = decodeCanonical(preimageBytes);
+				} catch {
+					forgedRejected += 1;
+					return;
+				}
+				if (preimage === null || typeof preimage !== "object") {
+					forgedRejected += 1;
+					return;
+				}
+				const author = Reflect.get(preimage, "author");
+				const authorSequence = Reflect.get(preimage, "authorSequence");
+				const frameAnchor = Reflect.get(preimage, "anchor");
+				if (typeof author !== "string" || typeof authorSequence !== "number" || frameAnchor !== anchor) {
+					forgedRejected += 1;
+					return;
+				}
+				const pubKey = pubKeyByAuthor.get(author);
+				if (pubKey === undefined) {
+					forgedRejected += 1;
+					return;
+				}
+				const digestBytes = hashDomain("ts-drp/vertex/v3", preimageBytes);
+				if (!ed25519.verify(signature, digestBytes, pubKey)) {
+					forgedRejected += 1;
+					return;
+				}
+				const digest = hex(digestBytes);
+				if (memberAdmitted.has(digest)) {
+					duplicateDeliveriesIgnored += 1;
+					return;
+				}
+				memberAdmitted.add(digest);
+				memberSeqs.get(author)!.add(authorSequence);
+			}
+		);
+		creator.port.setIngressHandler(
+			ingressId,
+			() => undefined,
+			() => undefined
+		);
+
+		const creatorProvider: NodeRoomAuthorSequenceVectorProvider = {
+			read: (kind) =>
+				buildAuthorSequenceVector({
+					authors,
+					coveredDigests: creatorVertices.map((v) => v.digest),
+					epochAnchorDigest: anchor,
+					heldSequencesByAuthor: new Map(
+						authors.map((author) => [author, Array.from({ length: opsPerWriter }, (_, s) => s)])
+					),
+					kind,
 				}),
-			};
-			creator.port.setAuthorSequenceVectorSync?.(creatorProvider);
-			joiner.port.setAuthorSequenceVectorSync?.(joinerProvider);
+			diff: (remoteSv) =>
+				diffAuthorSequenceVector({
+					localAnchorDigest: anchor,
+					localAuthors: authors,
+					localVertices: creatorVertices,
+					maxVerticesPerBatch: 32,
+					remoteSv,
+				}),
+		};
+		const joinerProvider: NodeRoomAuthorSequenceVectorProvider = {
+			read: (kind) =>
+				buildAuthorSequenceVector({
+					authors,
+					coveredDigests: [...memberAdmitted],
+					epochAnchorDigest: anchor,
+					heldSequencesByAuthor: new Map(authors.map((author) => [author, [...(memberSeqs.get(author) ?? [])]])),
+					kind,
+				}),
+			diff: () => ({
+				batches: [],
+				missingVertices: [],
+				mode: "delta",
+				remoteAhead: true,
+			}),
+		};
+		creator.port.setAuthorSequenceVectorSync?.(creatorProvider);
+		joiner.port.setAuthorSequenceVectorSync?.(joinerProvider);
 
-			const t0 = performance.now();
-			let syncRounds = 0;
-			const maxRounds = 16;
-			while (memberAdmitted.size < creatorVertices.length && syncRounds < maxRounds) {
-				syncRounds += 1;
-				joiner.port.requestMissingRetainedHistory();
-				const converged = await eventually(() => memberAdmitted.size === creatorVertices.length, 320, 15);
-				if (converged) break;
-			}
-			await engine.drain(3_000);
-			const elapsedMs = performance.now() - t0;
+		const t0 = performance.now();
+		let syncRounds = 0;
+		const maxRounds = 16;
+		while (memberAdmitted.size < creatorVertices.length && syncRounds < maxRounds) {
+			syncRounds += 1;
+			joiner.port.requestMissingRetainedHistory();
+			const converged = await eventually(() => memberAdmitted.size === creatorVertices.length, 320, 15);
+			if (converged) break;
+		}
+		await engine.drain(3_000);
+		const elapsedMs = performance.now() - t0;
 
-			// Inject a forged SV v2 delta batch (tampered Ed25519 signature) on the wire -> real Ed25519
-			// signature verification MUST reject it fail-closed (while all 256 valid signed vertices were admitted)!
-			expect(capturedControlId).toMatch(/^\/ts-drp\/room-history\/1\//);
-			const validControl = makeSignedSvEnvelope(writerKeys[0]!, 98, anchor, false);
-			const validControlDecoded = decodeCanonical(validControl.envelopeBytes) as {
-				preimageBytes: Uint8Array;
-				signature: Uint8Array;
-			};
-			expect(
-				ed25519.verify(
-					validControlDecoded.signature,
-					hashDomain("ts-drp/vertex/v3", validControlDecoded.preimageBytes),
-					writerKeys[0]!.publicKey
-				)
-			).toBe(true);
-			const forged = makeSignedSvEnvelope(writerKeys[0]!, 99, anchor, true);
-			const forgedBatch = encodeAuthorSvDeltaBatch({
-				batchIndex: 0,
-				envelopes: [forged.envelopeBytes],
-				epochAnchorDigest: anchor,
-				hasMore: false,
-				version: 2,
+		// Inject a forged SV v2 delta batch (tampered Ed25519 signature) on the wire -> real Ed25519
+		// signature verification MUST reject it fail-closed (while all 256 valid signed vertices were admitted)!
+		expect(capturedControlId).toMatch(/^\/ts-drp\/room-history\/1\//);
+		const validControl = makeSignedSvEnvelope(writerKeys[0]!, 98, anchor, false);
+		const validControlDecoded = decodeCanonical(validControl.envelopeBytes) as {
+			preimageBytes: Uint8Array;
+			signature: Uint8Array;
+		};
+		expect(
+			ed25519.verify(
+				validControlDecoded.signature,
+				hashDomain("ts-drp/vertex/v3", validControlDecoded.preimageBytes),
+				writerKeys[0]!.publicKey
+			)
+		).toBe(true);
+		const forged = makeSignedSvEnvelope(writerKeys[0]!, 99, anchor, true);
+		const forgedBatch = encodeAuthorSvDeltaBatch({
+			batchIndex: 0,
+			envelopes: [forged.envelopeBytes],
+			epochAnchorDigest: anchor,
+			hasMore: false,
+			version: 2,
+		});
+		joiner.adapter.route(
+			Message.create({
+				data: forgedBatch,
+				objectId: capturedControlId,
+				sender: "peer-creator",
+				type: MessageType.MESSAGE_TYPE_CUSTOM,
+			})
+		);
+		const stats = engine.telemetry();
+		const sampleSvFrameBytes = encodeAuthorSequenceVector(joinerProvider.read("ask")!).byteLength;
+
+		expect(memberAdmitted.size).toBe(creatorVertices.length);
+		expect(forgedRejected).toBeGreaterThanOrEqual(1);
+		expect(stats.droppedLoss).toBeGreaterThan(0);
+		expect(stats.reordered).toBeGreaterThan(0);
+		expect(stats.estimatedRttP50Ms).toBeGreaterThanOrEqual(60);
+		expect(sampleSvFrameBytes).toBeLessThan(120);
+
+		process.stderr.write(
+			`[w4-chaos-s1:sv-v2] writers=${writerCount} ops=${creatorVertices.length} initialMissing=${initialMissing} ` +
+				`converged=${memberAdmitted.size}/${creatorVertices.length} rounds=${syncRounds} elapsed=${elapsedMs.toFixed(1)}ms ` +
+				`svFrame=${sampleSvFrameBytes}B reqs=${svReqFrames}(${svReqBytes}B) deltas=${svDeltaFrames}(${svDeltaBytes}B) ` +
+				`wanRttP50/P95=${stats.estimatedRttP50Ms.toFixed(1)}/${stats.estimatedRttP95Ms.toFixed(1)}ms ` +
+				`dropped=${stats.droppedLoss} reordered=${stats.reordered} dup=${stats.duplicated} dupIgnored=${duplicateDeliveriesIgnored} forgedRejected=${forgedRejected}\n`
+		);
+	}, 30_000);
+
+	it("Scenario 2: v4 ephemeral 128 Hz continuity under 80 ms RTT + 3% packet loss + reordering + duplication + live epoch rollover has 0 sequence regressions and 0 authority mismatches", async () => {
+		const roomId = "room:w4-wan-ephemeral-v4";
+		const authFor = (epoch: number) => {
+			const h = (salt: number) => ((salt + epoch * 17) & 0xff).toString(16).padStart(2, "0").repeat(32);
+			return Object.freeze({
+				aclDigest: h(3),
+				anchorDigest: h(5),
+				epoch,
+				objectId: roomId,
 			});
-			joiner.adapter.route(
-				Message.create({
-					data: forgedBatch,
-					objectId: capturedControlId,
-					sender: "peer-creator",
-					type: MessageType.MESSAGE_TYPE_CUSTOM,
-				})
-			);
-			const stats = engine.telemetry();
-			const sampleSvFrameBytes = encodeAuthorSequenceVector(joinerProvider.read("ask")!).byteLength;
+		};
+		const writersForEpoch = (epoch: number) =>
+			new Set(epoch === 0 ? ["author-c", "author-w", "author-revoked"] : ["author-c", "author-w"]);
+		const roster = new Map([
+			["peer-c", "author-c"],
+			["peer-w", "author-w"],
+			["peer-revoked", "author-revoked"],
+		]);
+		const authorities = new Map<string, ReturnType<typeof authFor>>([
+			["peer-c", authFor(0)],
+			["peer-w", authFor(0)],
+			["peer-revoked", authFor(0)],
+		]);
 
-			expect(memberAdmitted.size).toBe(creatorVertices.length);
-			expect(forgedRejected).toBeGreaterThanOrEqual(1);
-			expect(stats.droppedLoss).toBeGreaterThan(0);
-			expect(stats.reordered).toBeGreaterThan(0);
-			expect(stats.estimatedRttP50Ms).toBeGreaterThanOrEqual(60);
-			expect(sampleSvFrameBytes).toBeLessThan(120);
+		const engine = createWanChaosEngine({
+			duplicateRate: 0.1,
+			jitterMs: 10,
+			maxRttMs: 95,
+			minRttMs: 65,
+			packetLossRate: 0.03,
+			reorderRate: 0.35,
+			reorderSkewMs: 30,
+			seed: 0x14d0002,
+		});
+		closers.push(() => engine.close());
+		const bus = createWanChaosByteBus(engine);
 
-			process.stderr.write(
-				`[w4-chaos-s1:sv-v2] writers=${writerCount} ops=${creatorVertices.length} initialMissing=${initialMissing} ` +
-					`converged=${memberAdmitted.size}/${creatorVertices.length} rounds=${syncRounds} elapsed=${elapsedMs.toFixed(1)}ms ` +
-					`svFrame=${sampleSvFrameBytes}B reqs=${svReqFrames}(${svReqBytes}B) deltas=${svDeltaFrames}(${svDeltaBytes}B) ` +
-					`wanRttP50/P95=${stats.estimatedRttP50Ms.toFixed(1)}/${stats.estimatedRttP95Ms.toFixed(1)}ms ` +
-					`dropped=${stats.droppedLoss} reordered=${stats.reordered} dup=${stats.duplicated} dupIgnored=${duplicateDeliveriesIgnored} forgedRejected=${forgedRejected}\n`
-			);
-		},
-		30_000
-	);
+		const deliveredByPeer = new Map<string, DeliveredEphemeralFrame[]>([
+			["peer-c", []],
+			["peer-w", []],
+		]);
+		const maxSeqByReceiverSender = new Map<string, number>();
+		let sequenceRegressions = 0;
+		let steadyV4Bytes = 0;
+		let rolloverV4Bytes = 0;
+		let rolloverEpoch1ToEpoch0Delivered = 0;
+		let rolloverEpoch0ToEpoch1Delivered = 0;
 
-	it(
-		"Scenario 2: v4 ephemeral 128 Hz continuity under 80 ms RTT + 3% packet loss + reordering + duplication + live epoch rollover has 0 sequence regressions and 0 authority mismatches",
-		async () => {
-			const roomId = "room:w4-wan-ephemeral-v4";
-			const authFor = (epoch: number) => {
-				const h = (salt: number) => ((salt + epoch * 17) & 0xff).toString(16).padStart(2, "0").repeat(32);
-				return Object.freeze({
-					aclDigest: h(3),
-					anchorDigest: h(5),
-					epoch,
-					objectId: roomId,
-				});
-			};
-			const writersForEpoch = (epoch: number) =>
-				new Set(epoch === 0 ? ["author-c", "author-w", "author-revoked"] : ["author-c", "author-w"]);
-			const roster = new Map([
-				["peer-c", "author-c"],
-				["peer-w", "author-w"],
-				["peer-revoked", "author-revoked"],
-			]);
-			const authorities = new Map<string, ReturnType<typeof authFor>>([
-				["peer-c", authFor(0)],
-				["peer-w", authFor(0)],
-				["peer-revoked", authFor(0)],
-			]);
-
-			const engine = createWanChaosEngine({
-				duplicateRate: 0.1,
-				jitterMs: 10,
-				maxRttMs: 95,
-				minRttMs: 65,
-				packetLossRate: 0.03,
-				reorderRate: 0.35,
-				reorderSkewMs: 30,
-				seed: 0x14d0002,
+		const makeChannel = (peerId: string) => {
+			let onIngress: ((ingress: EphemeralIngress) => void) | undefined;
+			const unregister = bus.register(peerId, (from, bytes) => {
+				onIngress?.({ bytes, sender: from });
 			});
-			closers.push(() => engine.close());
-			const bus = createWanChaosByteBus(engine);
-
-			const deliveredByPeer = new Map<string, DeliveredEphemeralFrame[]>([
-				["peer-c", []],
-				["peer-w", []],
-			]);
-			const maxSeqByReceiverSender = new Map<string, number>();
-			let sequenceRegressions = 0;
-			let steadyV4Bytes = 0;
-			let rolloverV4Bytes = 0;
-			let rolloverEpoch1ToEpoch0Delivered = 0;
-			let rolloverEpoch0ToEpoch1Delivered = 0;
-
-			const makeChannel = (peerId: string) => {
-				let onIngress: ((ingress: EphemeralIngress) => void) | undefined;
-				const unregister = bus.register(peerId, (from, bytes) => {
-					onIngress?.({ bytes, sender: from });
-				});
-				closers.push(unregister);
-				const ch = createEphemeralChannel(
-					{
-						authorForPeer: (p: string) => roster.get(p),
-						authorizedPeers: () => {
-							const cur = authorities.get(peerId)!;
-							return [...roster.keys()].filter((p) => p !== peerId && writersForEpoch(cur.epoch).has(roster.get(p)!)).sort();
-						},
-						currentAuthority: () => authorities.get(peerId),
-						isAuthorized: (s: string) => {
-							const cur = authorities.get(peerId)!;
-							const a = roster.get(s);
-							return a !== undefined && writersForEpoch(cur.epoch).has(a);
-						},
-						isCurrentWriter: (a: string) => writersForEpoch(authorities.get(peerId)!.epoch).has(a),
-						localPeerId: peerId,
-						maxEnvelopeBytes: () => 1_200,
-						onMessage: (cb: (ingress: EphemeralIngress) => void) => {
-							onIngress = cb;
-							return () => {
-								if (onIngress === cb) onIngress = undefined;
-							};
-						},
-						onPeerDisconnect: () => () => undefined,
-						send: (input: { bytes: Uint8Array; recipients: "all" | readonly string[] }) => {
-							expect(input.bytes[0]).toBe(EPHEMERAL_COMPACT_WIRE_VERSION);
-							expect(inspectEphemeralDeliveryClass(input.bytes)).toBe("unreliable-sequenced");
-							if (input.bytes.byteLength === 73) steadyV4Bytes = 73;
-							if (input.bytes.byteLength === 105) rolloverV4Bytes = 105;
-							const cur = authorities.get(peerId)!;
-							const targets =
-								input.recipients === "all"
-									? [...roster.keys()].filter((p) => p !== peerId && writersForEpoch(cur.epoch).has(roster.get(p)!))
-									: [...input.recipients];
-							for (const to of targets) {
-								bus.send(peerId, to, input.bytes);
-							}
-							return Promise.resolve(targets.length > 0);
-						},
-					} as Parameters<typeof createEphemeralChannel>[0],
-					{
-						maxMessageBytes: 512,
-						maxSequencedKeys: 8,
-						maxSequencedSenders: 8,
-						receiveRateLimit: { burstMessages: 256, messagesPerSecond: 512 },
-						wireVersion: 4,
-					}
-				);
-				closers.push(() => ch.close());
-				ch.subscribe((frame) => {
-					const list = deliveredByPeer.get(peerId);
-					if (list !== undefined) list.push(frame);
-					const receiverEpoch = authorities.get(peerId)!.epoch;
-					const senderEpoch = frame.payload[2]!;
-					if (peerId === "peer-w" && frame.sender === "peer-c" && receiverEpoch === 0 && senderEpoch === 1) {
-						rolloverEpoch1ToEpoch0Delivered += 1;
-					}
-					if (peerId === "peer-c" && frame.sender === "peer-w" && receiverEpoch === 1 && senderEpoch === 0) {
-						rolloverEpoch0ToEpoch1Delivered += 1;
-					}
-					const pairKey = `${peerId}<-${frame.sender}:${frame.key ?? ""}`;
-					const prev = maxSeqByReceiverSender.get(pairKey) ?? 0;
-					if (frame.sequence <= prev) {
-						sequenceRegressions += 1;
-					} else {
-						maxSeqByReceiverSender.set(pairKey, frame.sequence);
-					}
-				});
-				return ch;
-			};
-
-			const chCreator = makeChannel("peer-c");
-			const chWriter = makeChannel("peer-w");
-			const chRevoked = makeChannel("peer-revoked");
-
-			// Stream 180 bidirectional frames at ~128 Hz (7.8 ms cadence) across live Epoch 0 -> Epoch 1 rollover!
-			const totalTicks = 180;
-			const t0 = performance.now();
-			for (let tick = 0; tick < totalTicks; tick++) {
-				// At tick 55: Creator adopts Epoch 1 (revoking peer-revoked) while Writer is still on Epoch 0!
-				// Creator continues streaming at 128 Hz with compact v4 prevContextTag (105 B) while Writer is on Epoch 0.
-				if (tick === 55) {
-					authorities.set("peer-c", authFor(1));
-				}
-				// Ticks 90..124 (~265 ms): Writer pauses its own publish briefly while installing Epoch 1
-				// (realistic snapshot-install window so all in-flight reordered/duplicated Epoch-0 frames clear before Epoch-1 frames start).
-				const writerInstalling = tick >= 90 && tick < 124;
-				if (tick === 124) {
-					authorities.set("peer-w", authFor(1));
-				}
-				const poseCreator = new Uint8Array(32);
-				poseCreator[0] = tick & 0xff;
-				poseCreator[1] = (tick >>> 8) & 0xff;
-				poseCreator[2] = authorities.get("peer-c")!.epoch;
-				await chCreator.publish({ class: "unreliable-sequenced", key: "pose", payload: poseCreator });
-				if (!writerInstalling) {
-					const poseWriter = new Uint8Array(32);
-					poseWriter[0] = tick & 0xff;
-					poseWriter[1] = (tick >>> 8) & 0xff;
-					poseWriter[2] = authorities.get("peer-w")!.epoch;
-					await chWriter.publish({ class: "unreliable-sequenced", key: "pose", payload: poseWriter });
-				}
-				// Revoked peer attempts to inject epoch-0 frames after Creator moved to epoch 1.
-				if (tick === 70 || tick === 130) {
-					const poseRevoked = new Uint8Array(32);
-					poseRevoked[0] = tick & 0xff;
-					poseRevoked[1] = (tick >>> 8) & 0xff;
-					poseRevoked[2] = authorities.get("peer-revoked")!.epoch;
-					await chRevoked.publish({ class: "unreliable-sequenced", key: "pose", payload: poseRevoked });
-				}
-				// Pace at ~128 Hz (~7.8 ms/tick)
-				const targetElapsed = ((tick + 1) * 1000) / 128;
-				const remaining = targetElapsed - (performance.now() - t0);
-				if (remaining > 1) await sleep(remaining);
-			}
-			await engine.drain(3_000);
-			const elapsedMs = performance.now() - t0;
-
-			// Capture steady-stream stats before testing explicit cross-room contextTag mismatch rejection.
-			const cStats = chCreator.stats();
-			const wStats = chWriter.stats();
-			const wan = engine.telemetry();
-			const cDelivered = deliveredByPeer.get("peer-c")!.filter((f) => f.sender === "peer-w").length;
-			const wDelivered = deliveredByPeer.get("peer-w")!.filter((f) => f.sender === "peer-c").length;
-
-			const honestCreatorAuthMismatches = cStats.authorityMismatch - cStats.unauthorized;
-			expect(sequenceRegressions).toBe(0);
-			expect(honestCreatorAuthMismatches).toBe(0);
-			expect(wStats.authorityMismatch).toBe(0);
-			expect(cStats.unauthorized).toBeGreaterThanOrEqual(1);
-			expect(cStats.stale + wStats.stale).toBeGreaterThan(0);
-
-			// Explicitly verify cross-room contextTag mismatch rejection on the live receiver.
-			const roomATag = computeEphemeralContextTag(authorities.get("peer-w")!);
-			const roomBTag = computeEphemeralContextTag({ ...authorities.get("peer-w")!, objectId: "room:other-room" });
-			expect(roomBTag.byteLength).toBe(32);
-			expect(hex(roomBTag)).not.toBe(hex(roomATag));
-			let capturedOtherRoomFrame: Uint8Array | undefined;
-			const chOtherRoom = createEphemeralChannel(
+			closers.push(unregister);
+			const ch = createEphemeralChannel(
 				{
 					authorForPeer: (p: string) => roster.get(p),
-					authorizedPeers: () => ["peer-w"],
-					currentAuthority: () => ({ ...authorities.get("peer-c")!, objectId: "room:other-room" }),
-					isAuthorized: () => true,
-					isCurrentWriter: () => true,
-					localPeerId: "peer-c",
+					authorizedPeers: () => {
+						const cur = authorities.get(peerId)!;
+						return [...roster.keys()]
+							.filter((p) => p !== peerId && writersForEpoch(cur.epoch).has(roster.get(p)!))
+							.sort();
+					},
+					currentAuthority: () => authorities.get(peerId),
+					isAuthorized: (s: string) => {
+						const cur = authorities.get(peerId)!;
+						const a = roster.get(s);
+						return a !== undefined && writersForEpoch(cur.epoch).has(a);
+					},
+					isCurrentWriter: (a: string) => writersForEpoch(authorities.get(peerId)!.epoch).has(a),
+					localPeerId: peerId,
 					maxEnvelopeBytes: () => 1_200,
-					onMessage: () => () => undefined,
+					onMessage: (cb: (ingress: EphemeralIngress) => void) => {
+						onIngress = cb;
+						return () => {
+							if (onIngress === cb) onIngress = undefined;
+						};
+					},
 					onPeerDisconnect: () => () => undefined,
-					send: (input: { bytes: Uint8Array }) => {
-						capturedOtherRoomFrame = Uint8Array.from(input.bytes);
-						return Promise.resolve(true);
+					send: (input: { bytes: Uint8Array; recipients: "all" | readonly string[] }) => {
+						expect(input.bytes[0]).toBe(EPHEMERAL_COMPACT_WIRE_VERSION);
+						expect(inspectEphemeralDeliveryClass(input.bytes)).toBe("unreliable-sequenced");
+						if (input.bytes.byteLength === 73) steadyV4Bytes = 73;
+						if (input.bytes.byteLength === 105) rolloverV4Bytes = 105;
+						const cur = authorities.get(peerId)!;
+						const targets =
+							input.recipients === "all"
+								? [...roster.keys()].filter((p) => p !== peerId && writersForEpoch(cur.epoch).has(roster.get(p)!))
+								: [...input.recipients];
+						for (const to of targets) {
+							bus.send(peerId, to, input.bytes);
+						}
+						return Promise.resolve(targets.length > 0);
 					},
 				} as Parameters<typeof createEphemeralChannel>[0],
 				{
 					maxMessageBytes: 512,
 					maxSequencedKeys: 8,
 					maxSequencedSenders: 8,
+					receiveRateLimit: { burstMessages: 256, messagesPerSecond: 512 },
 					wireVersion: 4,
 				}
 			);
-			closers.push(() => chOtherRoom.close());
-			await chOtherRoom.publish({ class: "unreliable-sequenced", key: "pose", payload: new Uint8Array(32) });
-			expect(capturedOtherRoomFrame).toBeDefined();
-			bus.send("peer-c", "peer-w", capturedOtherRoomFrame!, { bypassLoss: true });
-			await engine.drain(2_000);
-			// Cross-room frame with valid sender but wrong room contextTag must be rejected as authorityMismatch!
-			expect(chWriter.stats().authorityMismatch).toBeGreaterThanOrEqual(1);
-			expect(deliveredByPeer.get("peer-w")!.filter((f) => f.sender === "peer-c").length).toBe(wDelivered);
-			expect(steadyV4Bytes).toBe(73);
-			expect(rolloverV4Bytes).toBe(105);
-			expect(wan.droppedLoss).toBeGreaterThan(0);
-			expect(wan.reordered).toBeGreaterThan(0);
-			expect(wan.duplicated).toBeGreaterThan(0);
-			// Even under 3% loss + 35% reordering (where older overtaken frames are dropped as stale),
-			// high continuity is maintained across the live rollover, including verified adjacent-epoch deliveries!
-			expect(rolloverEpoch1ToEpoch0Delivered).toBeGreaterThan(0);
-			expect(rolloverEpoch0ToEpoch1Delivered).toBeGreaterThan(0);
-			expect(cDelivered).toBeGreaterThanOrEqual(Math.floor(totalTicks * 0.45));
-			expect(wDelivered).toBeGreaterThanOrEqual(Math.floor(totalTicks * 0.55));
-
-			process.stderr.write(
-				`[w4-chaos-s2:eph-v4] ticks=${totalTicks} hz=${(totalTicks / (elapsedMs / 1000)).toFixed(1)} elapsed=${elapsedMs.toFixed(0)}ms ` +
-					`delivered(c<-w=${cDelivered},w<-c=${wDelivered},rollover1->0=${rolloverEpoch1ToEpoch0Delivered},rollover0->1=${rolloverEpoch0ToEpoch1Delivered}) ` +
-					`seqRegressions=${sequenceRegressions} ` +
-					`honestAuthMismatch=${honestCreatorAuthMismatches + wStats.authorityMismatch} staleRejected=${cStats.stale + wStats.stale} ` +
-					`revokedUnauth=${cStats.unauthorized} wireBytes(steady=${steadyV4Bytes}B,rollover=${rolloverV4Bytes}B) ` +
-					`wanRttP50/P95=${wan.estimatedRttP50Ms.toFixed(1)}/${wan.estimatedRttP95Ms.toFixed(1)}ms dropped=${wan.droppedLoss} reordered=${wan.reordered} dup=${wan.duplicated}\n`
-			);
-		},
-		30_000
-	);
-
-	it(
-		"Scenario 3: 3-of-4 BFT failover under 150 ms RTT + 2% packet loss + reordering + asymmetric Creator partition seals via pacemaker and partitioned Creator catches up with 0 divergence",
-		async () => {
-			const dir = mkdtempSync(join(tmpdir(), "ts-drp-w4-wan-bft-"));
-			tempDirs.push(dir);
-
-			const signerKeys = [
-				deterministicKeyPair("signer-0", 61),
-				deterministicKeyPair("signer-1", 62),
-				deterministicKeyPair("signer-2", 63),
-				deterministicKeyPair("signer-3", 64),
-			];
-			const writerKey = deterministicKeyPair("writer-wan", 71);
-			const authorizedAuthors = new Map<string, Uint8Array>([[writerKey.publicKeyHex, writerKey.publicKey]]);
-
-			const genesis = buildCertifiedGenesis({
-				objectId: "attestedbft:14d0000314d0000314d0000314d00003",
-				profileId: "attested-bft-v1",
-				quorum: 3,
-				signers: signerKeys,
-			});
-
-			const engine = createWanChaosEngine({
-				duplicateRate: 0.05,
-				jitterMs: 15,
-				maxRttMs: 180,
-				minRttMs: 120,
-				packetLossRate: 0.02,
-				reorderRate: 0.25,
-				reorderSkewMs: 30,
-				seed: 0x14d0003,
-			});
-			closers.push(() => engine.close());
-			const mesh = createWanChaosMultiSignerMesh(engine, { maxRetransmits: 4, reliableRetransmitMs: 90 });
-			closers.push(() => mesh.close());
-
-			const openSigner = async (index: number): Promise<MultiSignerCloseCoordinatorHandle> => {
-				const key = signerKeys[index]!;
-				const installed = installCertifiedAnchorTrustRoot(genesis.installInput);
-				if (!installed.ok) throw new Error(installed.reason);
-				const voteStore = await openNodeSealVoteStore({
-					filename: join(dir, `${key.id}.sqlite`),
-					initialization: "create",
-				});
-				closers.push(() => voteStore.close());
-				const finality = await createRecoverableFinalitySigner({ seed: key.seed });
-				const coordinator = await createMultiSignerCloseCoordinator({
-					authorizedAuthors,
-					exactCanonicalAvailabilityPolicyBytes: BFT_AVAILABILITY_POLICY_BYTES,
-					exactCanonicalParametersBytes: BFT_PARAMETERS_BYTES,
-					initialTrust: installed.trust,
-					localSigner: {
-						expectedStorageIncarnation: voteStore.observation.incarnation,
-						signer: finality.signer,
-						signerPublicKey: finality.publicKey,
-						store: voteStore.store,
-					},
-					transport: mesh.connect(key.id),
-				});
-				closers.push(() => coordinator.close());
-				return coordinator;
-			};
-
-			const signer0 = await openSigner(0);
-			const signer1 = await openSigner(1);
-			const signer2 = await openSigner(2);
-			const signer3 = await openSigner(3);
-
-			const writerInstalled = installCertifiedAnchorTrustRoot(genesis.installInput);
-			if (!writerInstalled.ok) throw new Error(writerInstalled.reason);
-			const writer = await createMultiSignerCloseCoordinator({
-				authorizedAuthors,
-				exactCanonicalAvailabilityPolicyBytes: BFT_AVAILABILITY_POLICY_BYTES,
-				exactCanonicalParametersBytes: BFT_PARAMETERS_BYTES,
-				initialTrust: writerInstalled.trust,
-				localAuthor: {
-					authorId: writerKey.publicKeyHex,
-					signRegisteredVertexDigest: (digest) => ed25519.sign(digest, writerKey.seed),
-				},
-				transport: mesh.connect("writer-wan"),
-			});
-			closers.push(() => writer.close());
-
-			const observerInstalled = installCertifiedAnchorTrustRoot(genesis.installInput);
-			if (!observerInstalled.ok) throw new Error(observerInstalled.reason);
-			const observer = await createMultiSignerCloseCoordinator({
-				authorizedAuthors,
-				exactCanonicalAvailabilityPolicyBytes: BFT_AVAILABILITY_POLICY_BYTES,
-				exactCanonicalParametersBytes: BFT_PARAMETERS_BYTES,
-				initialTrust: observerInstalled.trust,
-				transport: mesh.connect("observer"),
-			});
-			closers.push(() => observer.close());
-
-			const allPeers = [signer0, signer1, signer2, signer3, writer, observer];
-			const survivors = [signer1, signer2, signer3, writer, observer];
-
-			// 1. Epoch 0 active write over 150 ms RTT chaotic WAN.
-			await writer.issueOperation({ key: "stage", type: "set", value: "epoch0-wan-live" });
-			expect(
-				await eventually(
-					() => allPeers.every((p) => p.foldedState().stage === "epoch0-wan-live"),
-					5_000
-				)
-			).toBe(true);
-
-			// 2. Genuinely ASYMMETRIC one-way WAN partition: block outbound traffic from primary Creator / Leader `signer-0`
-			//    while leaving the reverse path (`majority -> signer-0`) open! `signer-0` cannot propose or vote to the
-			//    majority, forcing genuine 3-of-4 pacemaker failover under asymmetric loss.
-			engine.blockDirection(["signer-0"], ["signer-1", "signer-2", "signer-3", "writer-wan", "observer"]);
-			expect(engine.isBlocked("signer-0", "signer-1")).toBe(true);
-			expect(engine.isBlocked("signer-1", "signer-0")).toBe(false);
-
-			// 3. Surviving 3-of-4 majority seals Epoch 0 -> Epoch 1 via BFT pacemaker rotation under 150 ms RTT + 2% loss!
-			const failoverStart = performance.now();
-			const seal0 = await signer1.sealEpoch({ closeReason: "wan-asymmetric-partition-failover", timeoutMs: 15_000 });
-			const failover0Ms = performance.now() - failoverStart;
-			expect(seal0.epoch).toBe(0);
-			expect(seal0.successorEpoch).toBe(1);
-			expect(seal0.failoverOccurred).toBe(true);
-			expect(seal0.round).toBeGreaterThanOrEqual(1);
-			expect(seal0.quorum).toBe(3);
-			expect(seal0.signerIds).toEqual(["signer-1", "signer-2", "signer-3"]);
-			expect(
-				await eventually(() => survivors.every((p) => p.status().currentEpoch === 1), 5_000)
-			).toBe(true);
-			// Because the reverse link (`majority -> signer-0`) remained genuinely open during the asymmetric
-			// partition, `signer-0` received the verified 3-of-4 CommitQC from the majority (proving true asymmetry!).
-			expect(
-				await eventually(() => signer0.status().currentEpoch === 1, 5_000)
-			).toBe(true);
-
-			// Independently verify real Ed25519 CommitQC for Epoch 0 -> 1 via @ts-drp/protocol-v3/seal!
-			const t0Record = signer1.transitions()[0];
-			expect(t0Record).toBeDefined();
-			const verifyAuth = openSealAuthority({ signerPublicKey: signerKeys[1]!.publicKey, trust: genesis.trust });
-			expect(verifyAuth.ok).toBe(true);
-			if (verifyAuth.ok && t0Record !== undefined) {
-				const qc = verifySealQC({
-					authority: verifyAuth.authority,
-					exactCanonicalQcBytes: t0Record.exactCanonicalCommitQcBytes,
-				});
-				expect(qc.ok).toBe(true);
-				if (qc.ok) {
-					expect(qc.phase).toBe("commit");
-					expect(qc.valueDigest).toBe(seal0.valueDigest);
+			closers.push(() => ch.close());
+			ch.subscribe((frame) => {
+				const list = deliveredByPeer.get(peerId);
+				if (list !== undefined) list.push(frame);
+				const receiverEpoch = authorities.get(peerId)!.epoch;
+				const senderEpoch = frame.payload[2]!;
+				if (peerId === "peer-w" && frame.sender === "peer-c" && receiverEpoch === 0 && senderEpoch === 1) {
+					rolloverEpoch1ToEpoch0Delivered += 1;
 				}
+				if (peerId === "peer-c" && frame.sender === "peer-w" && receiverEpoch === 1 && senderEpoch === 0) {
+					rolloverEpoch0ToEpoch1Delivered += 1;
+				}
+				const pairKey = `${peerId}<-${frame.sender}:${frame.key ?? ""}`;
+				const prev = maxSeqByReceiverSender.get(pairKey) ?? 0;
+				if (frame.sequence <= prev) {
+					sequenceRegressions += 1;
+				} else {
+					maxSeqByReceiverSender.set(pairKey, frame.sequence);
+				}
+			});
+			return ch;
+		};
+
+		const chCreator = makeChannel("peer-c");
+		const chWriter = makeChannel("peer-w");
+		const chRevoked = makeChannel("peer-revoked");
+
+		// Stream 180 bidirectional frames at ~128 Hz (7.8 ms cadence) across live Epoch 0 -> Epoch 1 rollover!
+		const totalTicks = 180;
+		const t0 = performance.now();
+		for (let tick = 0; tick < totalTicks; tick++) {
+			// At tick 55: Creator adopts Epoch 1 (revoking peer-revoked) while Writer is still on Epoch 0!
+			// Creator continues streaming at 128 Hz with compact v4 prevContextTag (105 B) while Writer is on Epoch 0.
+			if (tick === 55) {
+				authorities.set("peer-c", authFor(1));
 			}
-
-			// 4. Escalate to full bidirectional partition for Epoch 1 -> Epoch 2 so `signer-0` falls behind by a full epoch
-			//    while surviving 3-of-4 signers keep writing and sealing under failover.
-			engine.partitionPeers(["signer-0"]);
-			expect(engine.isBlocked("signer-1", "signer-0")).toBe(true);
-			await writer.issueOperation({ key: "stage", type: "set", value: "epoch1-under-failover" });
-			await writer.issueOperation({ key: "wanWrites", type: "set", value: 2 });
-			expect(
-				await eventually(
-					() => survivors.every((p) => p.foldedState().wanWrites === 2),
-					5_000
-				)
-			).toBe(true);
-			const seal1 = await signer2.sealEpoch({ closeReason: "wan-failover-epoch-2", timeoutMs: 15_000 });
-			expect(seal1.epoch).toBe(1);
-			expect(seal1.successorEpoch).toBe(2);
-			expect(seal1.failoverOccurred).toBe(true);
-			expect(seal1.signerIds).toEqual(["signer-1", "signer-2", "signer-3"]);
-			expect(
-				await eventually(() => survivors.every((p) => p.status().currentEpoch === 2), 5_000)
-			).toBe(true);
-			// Partitioned minority Creator MUST remain on Epoch 1 until healed (never forged a conflicting Epoch 2 cut!).
-			expect(signer0.status().currentEpoch).toBe(1);
-
-			await writer.issueOperation({ key: "epoch2Verified", type: "set", value: true });
-			expect(
-				await eventually(
-					() => survivors.every((p) => p.foldedState().epoch2Verified === true),
-					5_000
-				)
-			).toBe(true);
-
-			// 5. Heal WAN partition -> former partitioned Creator catches up cleanly to Epoch 2 with 0 divergence!
-			engine.healAll();
-			const catchupStart = performance.now();
-			const caughtUpEpoch = await signer0.requestCatchUp({ timeoutMs: 10_000 });
-			const catchupMs = performance.now() - catchupStart;
-			expect(caughtUpEpoch).toBe(2);
-			expect(
-				await eventually(() => signer0.foldedState().epoch2Verified === true, 5_000)
-			).toBe(true);
-
-			const expectedDigest = signer1.stateDigest();
-			const expectedAnchor = seal1.successorAnchorDigest;
-			const expectedState = {
-				epoch2Verified: true,
-				stage: "epoch1-under-failover",
-				wanWrites: 2,
-			};
-			for (const peer of allPeers) {
-				expect(peer.status().currentEpoch).toBe(2);
-				expect(peer.status().currentAnchorDigest).toBe(expectedAnchor);
-				expect(peer.stateDigest()).toBe(expectedDigest);
-				expect(peer.foldedState()).toEqual(expectedState);
-				expect(peer.equivocations()).toHaveLength(0);
+			// Ticks 90..124 (~265 ms): Writer pauses its own publish briefly while installing Epoch 1
+			// (realistic snapshot-install window so all in-flight reordered/duplicated Epoch-0 frames clear before Epoch-1 frames start).
+			const writerInstalling = tick >= 90 && tick < 124;
+			if (tick === 124) {
+				authorities.set("peer-w", authFor(1));
 			}
+			const poseCreator = new Uint8Array(32);
+			poseCreator[0] = tick & 0xff;
+			poseCreator[1] = (tick >>> 8) & 0xff;
+			poseCreator[2] = authorities.get("peer-c")!.epoch;
+			await chCreator.publish({ class: "unreliable-sequenced", key: "pose", payload: poseCreator });
+			if (!writerInstalling) {
+				const poseWriter = new Uint8Array(32);
+				poseWriter[0] = tick & 0xff;
+				poseWriter[1] = (tick >>> 8) & 0xff;
+				poseWriter[2] = authorities.get("peer-w")!.epoch;
+				await chWriter.publish({ class: "unreliable-sequenced", key: "pose", payload: poseWriter });
+			}
+			// Revoked peer attempts to inject epoch-0 frames after Creator moved to epoch 1.
+			if (tick === 70 || tick === 130) {
+				const poseRevoked = new Uint8Array(32);
+				poseRevoked[0] = tick & 0xff;
+				poseRevoked[1] = (tick >>> 8) & 0xff;
+				poseRevoked[2] = authorities.get("peer-revoked")!.epoch;
+				await chRevoked.publish({ class: "unreliable-sequenced", key: "pose", payload: poseRevoked });
+			}
+			// Pace at ~128 Hz (~7.8 ms/tick)
+			const targetElapsed = ((tick + 1) * 1000) / 128;
+			const remaining = targetElapsed - (performance.now() - t0);
+			if (remaining > 1) await sleep(remaining);
+		}
+		await engine.drain(3_000);
+		const elapsedMs = performance.now() - t0;
 
-			const wan = engine.telemetry();
-			expect(wan.droppedPartition).toBeGreaterThan(0);
-			expect(wan.estimatedRttP50Ms).toBeGreaterThanOrEqual(100);
-			expect(wan.delivered).toBeGreaterThan(0);
+		// Capture steady-stream stats before testing explicit cross-room contextTag mismatch rejection.
+		const cStats = chCreator.stats();
+		const wStats = chWriter.stats();
+		const wan = engine.telemetry();
+		const cDelivered = deliveredByPeer.get("peer-c")!.filter((f) => f.sender === "peer-w").length;
+		const wDelivered = deliveredByPeer.get("peer-w")!.filter((f) => f.sender === "peer-c").length;
 
-			process.stderr.write(
-				`[w4-chaos-s3:bft-3of4] failover0=${failover0Ms.toFixed(0)}ms(r=${seal0.round},leader=${seal0.leaderId}) ` +
-					`failover1=${seal1.elapsedMs.toFixed(0)}ms(r=${seal1.round},leader=${seal1.leaderId}) ` +
-					`creatorCatchup=${catchupMs.toFixed(0)}ms(0->${caughtUpEpoch}) equivocations=0 divergence=0 ` +
-					`wanRttP50/P95=${wan.estimatedRttP50Ms.toFixed(1)}/${wan.estimatedRttP95Ms.toFixed(1)}ms ` +
-					`droppedLoss=${wan.droppedLoss} droppedPart=${wan.droppedPartition} reordered=${wan.reordered} dup=${wan.duplicated}\n`
-			);
-		},
-		45_000
-	);
+		const honestCreatorAuthMismatches = cStats.authorityMismatch - cStats.unauthorized;
+		expect(sequenceRegressions).toBe(0);
+		expect(honestCreatorAuthMismatches).toBe(0);
+		expect(wStats.authorityMismatch).toBe(0);
+		expect(cStats.unauthorized).toBeGreaterThanOrEqual(1);
+		expect(cStats.stale + wStats.stale).toBeGreaterThan(0);
+
+		// Explicitly verify cross-room contextTag mismatch rejection on the live receiver.
+		const roomATag = computeEphemeralContextTag(authorities.get("peer-w")!);
+		const roomBTag = computeEphemeralContextTag({ ...authorities.get("peer-w")!, objectId: "room:other-room" });
+		expect(roomBTag.byteLength).toBe(32);
+		expect(hex(roomBTag)).not.toBe(hex(roomATag));
+		let capturedOtherRoomFrame: Uint8Array | undefined;
+		const chOtherRoom = createEphemeralChannel(
+			{
+				authorForPeer: (p: string) => roster.get(p),
+				authorizedPeers: () => ["peer-w"],
+				currentAuthority: () => ({ ...authorities.get("peer-c")!, objectId: "room:other-room" }),
+				isAuthorized: () => true,
+				isCurrentWriter: () => true,
+				localPeerId: "peer-c",
+				maxEnvelopeBytes: () => 1_200,
+				onMessage: () => () => undefined,
+				onPeerDisconnect: () => () => undefined,
+				send: (input: { bytes: Uint8Array }) => {
+					capturedOtherRoomFrame = Uint8Array.from(input.bytes);
+					return Promise.resolve(true);
+				},
+			} as Parameters<typeof createEphemeralChannel>[0],
+			{
+				maxMessageBytes: 512,
+				maxSequencedKeys: 8,
+				maxSequencedSenders: 8,
+				wireVersion: 4,
+			}
+		);
+		closers.push(() => chOtherRoom.close());
+		await chOtherRoom.publish({ class: "unreliable-sequenced", key: "pose", payload: new Uint8Array(32) });
+		expect(capturedOtherRoomFrame).toBeDefined();
+		bus.send("peer-c", "peer-w", capturedOtherRoomFrame!, { bypassLoss: true });
+		await engine.drain(2_000);
+		// Cross-room frame with valid sender but wrong room contextTag must be rejected as authorityMismatch!
+		expect(chWriter.stats().authorityMismatch).toBeGreaterThanOrEqual(1);
+		expect(deliveredByPeer.get("peer-w")!.filter((f) => f.sender === "peer-c").length).toBe(wDelivered);
+		expect(steadyV4Bytes).toBe(73);
+		expect(rolloverV4Bytes).toBe(105);
+		expect(wan.droppedLoss).toBeGreaterThan(0);
+		expect(wan.reordered).toBeGreaterThan(0);
+		expect(wan.duplicated).toBeGreaterThan(0);
+		// Even under 3% loss + 35% reordering (where older overtaken frames are dropped as stale),
+		// high continuity is maintained across the live rollover, including verified adjacent-epoch deliveries!
+		expect(rolloverEpoch1ToEpoch0Delivered).toBeGreaterThan(0);
+		expect(rolloverEpoch0ToEpoch1Delivered).toBeGreaterThan(0);
+		expect(cDelivered).toBeGreaterThanOrEqual(Math.floor(totalTicks * 0.45));
+		expect(wDelivered).toBeGreaterThanOrEqual(Math.floor(totalTicks * 0.55));
+
+		process.stderr.write(
+			`[w4-chaos-s2:eph-v4] ticks=${totalTicks} hz=${(totalTicks / (elapsedMs / 1000)).toFixed(1)} elapsed=${elapsedMs.toFixed(0)}ms ` +
+				`delivered(c<-w=${cDelivered},w<-c=${wDelivered},rollover1->0=${rolloverEpoch1ToEpoch0Delivered},rollover0->1=${rolloverEpoch0ToEpoch1Delivered}) ` +
+				`seqRegressions=${sequenceRegressions} ` +
+				`honestAuthMismatch=${honestCreatorAuthMismatches + wStats.authorityMismatch} staleRejected=${cStats.stale + wStats.stale} ` +
+				`revokedUnauth=${cStats.unauthorized} wireBytes(steady=${steadyV4Bytes}B,rollover=${rolloverV4Bytes}B) ` +
+				`wanRttP50/P95=${wan.estimatedRttP50Ms.toFixed(1)}/${wan.estimatedRttP95Ms.toFixed(1)}ms dropped=${wan.droppedLoss} reordered=${wan.reordered} dup=${wan.duplicated}\n`
+		);
+	}, 30_000);
+
+	it("Scenario 3: 3-of-4 BFT failover under 150 ms RTT + 2% packet loss + reordering + asymmetric Creator partition seals via pacemaker and partitioned Creator catches up with 0 divergence", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ts-drp-w4-wan-bft-"));
+		tempDirs.push(dir);
+
+		const signerKeys = [
+			deterministicKeyPair("signer-0", 61),
+			deterministicKeyPair("signer-1", 62),
+			deterministicKeyPair("signer-2", 63),
+			deterministicKeyPair("signer-3", 64),
+		];
+		const writerKey = deterministicKeyPair("writer-wan", 71);
+		const authorizedAuthors = new Map<string, Uint8Array>([[writerKey.publicKeyHex, writerKey.publicKey]]);
+
+		const genesis = buildCertifiedGenesis({
+			objectId: "attestedbft:14d0000314d0000314d0000314d00003",
+			profileId: "attested-bft-v1",
+			quorum: 3,
+			signers: signerKeys,
+		});
+
+		const engine = createWanChaosEngine({
+			duplicateRate: 0.05,
+			jitterMs: 15,
+			maxRttMs: 180,
+			minRttMs: 120,
+			packetLossRate: 0.02,
+			reorderRate: 0.25,
+			reorderSkewMs: 30,
+			seed: 0x14d0003,
+		});
+		closers.push(() => engine.close());
+		const mesh = createWanChaosMultiSignerMesh(engine, { maxRetransmits: 4, reliableRetransmitMs: 90 });
+		closers.push(() => mesh.close());
+
+		const openSigner = async (index: number): Promise<MultiSignerCloseCoordinatorHandle> => {
+			const key = signerKeys[index]!;
+			const installed = installCertifiedAnchorTrustRoot(genesis.installInput);
+			if (!installed.ok) throw new Error(installed.reason);
+			const voteStore = await openNodeSealVoteStore({
+				filename: join(dir, `${key.id}.sqlite`),
+				initialization: "create",
+			});
+			closers.push(() => voteStore.close());
+			const finality = await createRecoverableFinalitySigner({ seed: key.seed });
+			const coordinator = await createMultiSignerCloseCoordinator({
+				authorizedAuthors,
+				exactCanonicalAvailabilityPolicyBytes: BFT_AVAILABILITY_POLICY_BYTES,
+				exactCanonicalParametersBytes: BFT_PARAMETERS_BYTES,
+				initialTrust: installed.trust,
+				localSigner: {
+					expectedStorageIncarnation: voteStore.observation.incarnation,
+					signer: finality.signer,
+					signerPublicKey: finality.publicKey,
+					store: voteStore.store,
+				},
+				transport: mesh.connect(key.id),
+			});
+			closers.push(() => coordinator.close());
+			return coordinator;
+		};
+
+		const signer0 = await openSigner(0);
+		const signer1 = await openSigner(1);
+		const signer2 = await openSigner(2);
+		const signer3 = await openSigner(3);
+
+		const writerInstalled = installCertifiedAnchorTrustRoot(genesis.installInput);
+		if (!writerInstalled.ok) throw new Error(writerInstalled.reason);
+		const writer = await createMultiSignerCloseCoordinator({
+			authorizedAuthors,
+			exactCanonicalAvailabilityPolicyBytes: BFT_AVAILABILITY_POLICY_BYTES,
+			exactCanonicalParametersBytes: BFT_PARAMETERS_BYTES,
+			initialTrust: writerInstalled.trust,
+			localAuthor: {
+				authorId: writerKey.publicKeyHex,
+				signRegisteredVertexDigest: (digest) => ed25519.sign(digest, writerKey.seed),
+			},
+			transport: mesh.connect("writer-wan"),
+		});
+		closers.push(() => writer.close());
+
+		const observerInstalled = installCertifiedAnchorTrustRoot(genesis.installInput);
+		if (!observerInstalled.ok) throw new Error(observerInstalled.reason);
+		const observer = await createMultiSignerCloseCoordinator({
+			authorizedAuthors,
+			exactCanonicalAvailabilityPolicyBytes: BFT_AVAILABILITY_POLICY_BYTES,
+			exactCanonicalParametersBytes: BFT_PARAMETERS_BYTES,
+			initialTrust: observerInstalled.trust,
+			transport: mesh.connect("observer"),
+		});
+		closers.push(() => observer.close());
+
+		const allPeers = [signer0, signer1, signer2, signer3, writer, observer];
+		const survivors = [signer1, signer2, signer3, writer, observer];
+
+		// 1. Epoch 0 active write over 150 ms RTT chaotic WAN.
+		await writer.issueOperation({ key: "stage", type: "set", value: "epoch0-wan-live" });
+		expect(await eventually(() => allPeers.every((p) => p.foldedState().stage === "epoch0-wan-live"), 5_000)).toBe(
+			true
+		);
+
+		// 2. Genuinely ASYMMETRIC one-way WAN partition: block outbound traffic from primary Creator / Leader `signer-0`
+		//    while leaving the reverse path (`majority -> signer-0`) open! `signer-0` cannot propose or vote to the
+		//    majority, forcing genuine 3-of-4 pacemaker failover under asymmetric loss.
+		engine.blockDirection(["signer-0"], ["signer-1", "signer-2", "signer-3", "writer-wan", "observer"]);
+		expect(engine.isBlocked("signer-0", "signer-1")).toBe(true);
+		expect(engine.isBlocked("signer-1", "signer-0")).toBe(false);
+
+		// 3. Surviving 3-of-4 majority seals Epoch 0 -> Epoch 1 via BFT pacemaker rotation under 150 ms RTT + 2% loss!
+		const failoverStart = performance.now();
+		const seal0 = await signer1.sealEpoch({ closeReason: "wan-asymmetric-partition-failover", timeoutMs: 15_000 });
+		const failover0Ms = performance.now() - failoverStart;
+		expect(seal0.epoch).toBe(0);
+		expect(seal0.successorEpoch).toBe(1);
+		expect(seal0.failoverOccurred).toBe(true);
+		expect(seal0.round).toBeGreaterThanOrEqual(1);
+		expect(seal0.quorum).toBe(3);
+		expect(seal0.signerIds).toEqual(["signer-1", "signer-2", "signer-3"]);
+		expect(await eventually(() => survivors.every((p) => p.status().currentEpoch === 1), 5_000)).toBe(true);
+		// Because the reverse link (`majority -> signer-0`) remained genuinely open during the asymmetric
+		// partition, `signer-0` received the verified 3-of-4 CommitQC from the majority (proving true asymmetry!).
+		expect(await eventually(() => signer0.status().currentEpoch === 1, 5_000)).toBe(true);
+
+		// Independently verify real Ed25519 CommitQC for Epoch 0 -> 1 via @ts-drp/protocol-v3/seal!
+		const t0Record = signer1.transitions()[0];
+		expect(t0Record).toBeDefined();
+		const verifyAuth = openSealAuthority({ signerPublicKey: signerKeys[1]!.publicKey, trust: genesis.trust });
+		expect(verifyAuth.ok).toBe(true);
+		if (verifyAuth.ok && t0Record !== undefined) {
+			const qc = verifySealQC({
+				authority: verifyAuth.authority,
+				exactCanonicalQcBytes: t0Record.exactCanonicalCommitQcBytes,
+			});
+			expect(qc.ok).toBe(true);
+			if (qc.ok) {
+				expect(qc.phase).toBe("commit");
+				expect(qc.valueDigest).toBe(seal0.valueDigest);
+			}
+		}
+
+		// 4. Escalate to full bidirectional partition for Epoch 1 -> Epoch 2 so `signer-0` falls behind by a full epoch
+		//    while surviving 3-of-4 signers keep writing and sealing under failover.
+		engine.partitionPeers(["signer-0"]);
+		expect(engine.isBlocked("signer-1", "signer-0")).toBe(true);
+		await writer.issueOperation({ key: "stage", type: "set", value: "epoch1-under-failover" });
+		await writer.issueOperation({ key: "wanWrites", type: "set", value: 2 });
+		expect(await eventually(() => survivors.every((p) => p.foldedState().wanWrites === 2), 5_000)).toBe(true);
+		const seal1 = await signer2.sealEpoch({ closeReason: "wan-failover-epoch-2", timeoutMs: 15_000 });
+		expect(seal1.epoch).toBe(1);
+		expect(seal1.successorEpoch).toBe(2);
+		expect(seal1.failoverOccurred).toBe(true);
+		expect(seal1.signerIds).toEqual(["signer-1", "signer-2", "signer-3"]);
+		expect(await eventually(() => survivors.every((p) => p.status().currentEpoch === 2), 5_000)).toBe(true);
+		// Partitioned minority Creator MUST remain on Epoch 1 until healed (never forged a conflicting Epoch 2 cut!).
+		expect(signer0.status().currentEpoch).toBe(1);
+
+		await writer.issueOperation({ key: "epoch2Verified", type: "set", value: true });
+		expect(await eventually(() => survivors.every((p) => p.foldedState().epoch2Verified === true), 5_000)).toBe(true);
+
+		// 5. Heal WAN partition -> former partitioned Creator catches up cleanly to Epoch 2 with 0 divergence!
+		engine.healAll();
+		const catchupStart = performance.now();
+		const caughtUpEpoch = await signer0.requestCatchUp({ timeoutMs: 10_000 });
+		const catchupMs = performance.now() - catchupStart;
+		expect(caughtUpEpoch).toBe(2);
+		expect(await eventually(() => signer0.foldedState().epoch2Verified === true, 5_000)).toBe(true);
+
+		const expectedDigest = signer1.stateDigest();
+		const expectedAnchor = seal1.successorAnchorDigest;
+		const expectedState = {
+			epoch2Verified: true,
+			stage: "epoch1-under-failover",
+			wanWrites: 2,
+		};
+		for (const peer of allPeers) {
+			expect(peer.status().currentEpoch).toBe(2);
+			expect(peer.status().currentAnchorDigest).toBe(expectedAnchor);
+			expect(peer.stateDigest()).toBe(expectedDigest);
+			expect(peer.foldedState()).toEqual(expectedState);
+			expect(peer.equivocations()).toHaveLength(0);
+		}
+
+		const wan = engine.telemetry();
+		expect(wan.droppedPartition).toBeGreaterThan(0);
+		expect(wan.estimatedRttP50Ms).toBeGreaterThanOrEqual(100);
+		expect(wan.delivered).toBeGreaterThan(0);
+
+		process.stderr.write(
+			`[w4-chaos-s3:bft-3of4] failover0=${failover0Ms.toFixed(0)}ms(r=${seal0.round},leader=${seal0.leaderId}) ` +
+				`failover1=${seal1.elapsedMs.toFixed(0)}ms(r=${seal1.round},leader=${seal1.leaderId}) ` +
+				`creatorCatchup=${catchupMs.toFixed(0)}ms(0->${caughtUpEpoch}) equivocations=0 divergence=0 ` +
+				`wanRttP50/P95=${wan.estimatedRttP50Ms.toFixed(1)}/${wan.estimatedRttP95Ms.toFixed(1)}ms ` +
+				`droppedLoss=${wan.droppedLoss} droppedPart=${wan.droppedPartition} reordered=${wan.reordered} dup=${wan.duplicated}\n`
+		);
+	}, 45_000);
 
 	it("validates parameterized 64/128/256-writer sharded partitioning, mandatory workload minimums, and fail-closed evaluator bounds", async () => {
 		expect(R10_SUPPORTED_WRITERS).toEqual([64, 128, 256]);
@@ -1253,19 +1233,21 @@ describe("Wave 4 Item #5: Deterministic WAN Chaos Harness + Real 128/256-Writer 
 				const singleProcEval = evaluateR10Report({ ...validReport, mode: "single" });
 				expect(singleProcEval.topology).toBe("single-room-single-process");
 			} else {
-				expect(() => evaluateR10Report({ ...validReport, zoneSamples: undefined })).toThrow("R10_ZONE_SAMPLES_REQUIRED");
+				expect(() => evaluateR10Report({ ...validReport, zoneSamples: undefined })).toThrow(
+					"R10_ZONE_SAMPLES_REQUIRED"
+				);
 				expect(() => evaluateR10Report({ ...validReport, wave3CarrierTelemetry: undefined })).toThrow(
 					"R10_WAVE3_CARRIERS_REQUIRED"
 				);
 			}
 
 			// Evaluator must reject zero/under-minimum offline cohort or displaced workloads fail-closed.
-			expect(() =>
-				evaluateR10Report({ ...validReport, offlineCohortSize: 0, totalOfflineCohortReturns: 0 })
-			).toThrow("R10_OFFLINE_COHORT_SIZE_INVALID");
-			expect(() =>
-				evaluateR10Report({ ...validReport, displacedPerEpoch: 0, totalDisplacedRecovered: 0 })
-			).toThrow("R10_DISPLACED_PER_EPOCH_INVALID");
+			expect(() => evaluateR10Report({ ...validReport, offlineCohortSize: 0, totalOfflineCohortReturns: 0 })).toThrow(
+				"R10_OFFLINE_COHORT_SIZE_INVALID"
+			);
+			expect(() => evaluateR10Report({ ...validReport, displacedPerEpoch: 0, totalDisplacedRecovered: 0 })).toThrow(
+				"R10_DISPLACED_PER_EPOCH_INVALID"
+			);
 		}
 	});
 

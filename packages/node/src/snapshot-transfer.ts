@@ -673,10 +673,7 @@ export function createV3SnapshotTransferOwner(
 				if (exactReceivedBytes > MAX_SNAPSHOT_BYTES) {
 					throw failure("body-budget-exceeded", "snapshot response body budget is exhausted");
 				}
-				if (
-					body.byteLength !== expected.byteLength ||
-					snapshotChunkDigest(expected.index, body) !== expected.digest
-				) {
+				if (body.byteLength !== expected.byteLength || snapshotChunkDigest(expected.index, body) !== expected.digest) {
 					throw failure("chunk-invalid", "snapshot response body is invalid");
 				}
 				if (manifestSchemaVersion === 2 && expected.index === 0) {

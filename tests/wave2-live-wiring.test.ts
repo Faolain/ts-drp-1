@@ -557,8 +557,18 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		pair.netB.subscribeToMessageQueue((msg) => {
 			if (!isDirectSyncIngress(msg)) clientAdapter.route(msg as Message);
 		});
-		const serverPort = serverAdapter.open(objectId, undefined, () => Promise.resolve(), () => undefined);
-		const clientPort = clientAdapter.open(objectId, "peer-server", () => Promise.resolve(), () => undefined);
+		const serverPort = serverAdapter.open(
+			objectId,
+			undefined,
+			() => Promise.resolve(),
+			() => undefined
+		);
+		const clientPort = clientAdapter.open(
+			objectId,
+			"peer-server",
+			() => Promise.resolve(),
+			() => undefined
+		);
 		openPorts.add(serverPort);
 		openPorts.add(clientPort);
 		serverPort.setArchiveSegmentHandler?.(storageProvider);
@@ -681,7 +691,13 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			publicKeyBytes: ed25519.getPublicKey(creatorId.seed),
 			roomHeadAuthority: creatorFloor,
 			signRegisteredVertexDigest: (digest) => Promise.resolve(ed25519.sign(digest, creatorId.seed)),
-			openTransport: (objectId) => creatorAdapter.open(objectId, undefined, () => Promise.resolve(), () => undefined),
+			openTransport: (objectId) =>
+				creatorAdapter.open(
+					objectId,
+					undefined,
+					() => Promise.resolve(),
+					() => undefined
+				),
 		});
 		rooms.add(creatorRoom);
 		await waitForV3RoomStartupForDiagnostics(creatorRoom);
@@ -701,7 +717,13 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			publicKeyBytes: ed25519.getPublicKey(writerId.seed),
 			roomHeadAuthority: writerFloor,
 			signRegisteredVertexDigest: (digest) => Promise.resolve(ed25519.sign(digest, writerId.seed)),
-			openTransport: (objectId) => writerAdapter.open(objectId, "peer-creator", () => Promise.resolve(), () => undefined),
+			openTransport: (objectId) =>
+				writerAdapter.open(
+					objectId,
+					"peer-creator",
+					() => Promise.resolve(),
+					() => undefined
+				),
 		});
 		rooms.add(writerRoom);
 		await waitForV3RoomStartupForDiagnostics(writerRoom);
@@ -1277,7 +1299,12 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			baseSenderNet as unknown as DRPNetworkNode,
 			new NodeEphemeralAdapter(baseSenderNet as unknown as DRPNetworkNode)
 		);
-		const senderPort = senderAdapter.open(objectId, peerA, async () => undefined, () => undefined);
+		const senderPort = senderAdapter.open(
+			objectId,
+			peerA,
+			async () => undefined,
+			() => undefined
+		);
 		expect(controlId.length).toBeGreaterThan(0);
 		const batches = frameAuthorSvDeltaBatches({
 			epochAnchorDigest: anchor,
@@ -1357,7 +1384,12 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			baseRecvNet as unknown as DRPNetworkNode,
 			new NodeEphemeralAdapter(baseRecvNet as unknown as DRPNetworkNode)
 		);
-		const recvPort = recvAdapter.open(objectId, peerA, async () => undefined, () => undefined);
+		const recvPort = recvAdapter.open(
+			objectId,
+			peerA,
+			async () => undefined,
+			() => undefined
+		);
 		expect(recvControlId.length).toBeGreaterThan(0);
 		recvPort.setIngressHandler(
 			`v3-ingress-${objectId}`,
@@ -1456,24 +1488,33 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				if (controlId.length === 0) controlId = topic;
 				origSubscribe(topic);
 			});
-			Reflect.set(baseNet, "sendMessage", async (_peerId: string, msg: Message, options?: { acknowledged?: boolean }) => {
-				if (options?.acknowledged === true) {
-					if (mode === "epoch-retired") {
-						diffController.abort(new Error("epoch retired"));
+			Reflect.set(
+				baseNet,
+				"sendMessage",
+				async (_peerId: string, msg: Message, options?: { acknowledged?: boolean }) => {
+					if (options?.acknowledged === true) {
+						if (mode === "epoch-retired") {
+							diffController.abort(new Error("epoch retired"));
+						}
+						throw new Error(mode === "epoch-retired" ? "epoch retired" : "transient transport timeout");
 					}
-					throw new Error(mode === "epoch-retired" ? "epoch retired" : "transient transport timeout");
+					if (startsWithBytes(msg.data, AUTHOR_SV_V2_PREFIX)) {
+						const decoded = decodeAuthorSequenceVector(msg.data);
+						sentSvKinds.push(decoded.kind);
+					}
 				}
-				if (startsWithBytes(msg.data, AUTHOR_SV_V2_PREFIX)) {
-					const decoded = decodeAuthorSequenceVector(msg.data);
-					sentSvKinds.push(decoded.kind);
-				}
-			});
+			);
 
 			const adapter = new NodeRoomNetworkAdapter(
 				baseNet as unknown as DRPNetworkNode,
 				new NodeEphemeralAdapter(baseNet as unknown as DRPNetworkNode)
 			);
-			const port = adapter.open(objectId, peerA, async () => undefined, () => undefined);
+			const port = adapter.open(
+				objectId,
+				peerA,
+				async () => undefined,
+				() => undefined
+			);
 			const batches = frameAuthorSvDeltaBatches({
 				epochAnchorDigest: anchor,
 				envelopes: [new Uint8Array([0x0a, 0x01, 0x12, 0x01, 0x01])],

@@ -8,8 +8,16 @@ import {
 } from "@ts-drp/protocol-v3/room-parameters";
 import { parseStorageObjectId } from "@ts-drp/storage";
 
-import { LIVE_JOURNAL_ANCHOR_READ_MAX_BYTES, LIVE_JOURNAL_APPEND_BATCH_MAX_ROWS, LIVE_JOURNAL_DOMAINS } from "./types.js";
-import { decodeJournalRetirementControl, LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, LIVE_JOURNAL_RETIREMENT_LIMITS } from "./retirement.js";
+import {
+	LIVE_JOURNAL_ANCHOR_READ_MAX_BYTES,
+	LIVE_JOURNAL_APPEND_BATCH_MAX_ROWS,
+	LIVE_JOURNAL_DOMAINS,
+} from "./types.js";
+import {
+	decodeJournalRetirementControl,
+	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
+	LIVE_JOURNAL_RETIREMENT_LIMITS,
+} from "./retirement.js";
 import type {
 	LiveJournalAcceptedRow,
 	LiveJournalAnchorReadFailureKind,
@@ -721,32 +729,57 @@ function captureAppend(input: unknown): Captured<LiveJournalPendingRow> {
 }
 
 /** Captures an optional exact native currency restriction using the original row/control owners. */
-export function captureSourceBoundJournalAppendInput(input:unknown):Captured<Readonly<{
-	row:LiveJournalPendingRow;
-	expectedNativeImage:Readonly<{imageDigest:string;controlBytes:Uint8Array|null}>;
-}>> {
+export function captureSourceBoundJournalAppendInput(input: unknown): Captured<
+	Readonly<{
+		row: LiveJournalPendingRow;
+		expectedNativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
+	}>
+> {
 	try {
-		const sourceKind=typeof input==="object" && input!==null ? getOwnPropertyDescriptor(input,"sourceKind") : undefined;
-		const keys=sourceKind!==undefined && "value" in sourceKind ? sourceKind.value==="received" ? RECEIVED_KEYS : sourceKind.value==="local-issued" ? LOCAL_KEYS : undefined : undefined;
-		if(keys===undefined)return failure("malformed-input");
-		const record=snapshotRecord(input,[...keys,"expectedNativeImage"]);
-		if(record===undefined)return failure("malformed-input");
-		const expected=snapshotRecord(record.expectedNativeImage,["imageDigest","controlBytes"]);
-		if(expected===undefined||!isDigest(expected.imageDigest))return failure("malformed-input");
-		let controlBytes:Uint8Array|null=null;
-		if(expected.controlBytes!==null) {
-			const carrier=expected.controlBytes,length=intrinsicByteLength.call(carrier) as number,buffer=intrinsicBuffer.call(carrier) as ArrayBuffer,offset=intrinsicByteOffset.call(carrier) as number;
+		const sourceKind =
+			typeof input === "object" && input !== null ? getOwnPropertyDescriptor(input, "sourceKind") : undefined;
+		const keys =
+			sourceKind !== undefined && "value" in sourceKind
+				? sourceKind.value === "received"
+					? RECEIVED_KEYS
+					: sourceKind.value === "local-issued"
+						? LOCAL_KEYS
+						: undefined
+				: undefined;
+		if (keys === undefined) return failure("malformed-input");
+		const record = snapshotRecord(input, [...keys, "expectedNativeImage"]);
+		if (record === undefined) return failure("malformed-input");
+		const expected = snapshotRecord(record.expectedNativeImage, ["imageDigest", "controlBytes"]);
+		if (expected === undefined || !isDigest(expected.imageDigest)) return failure("malformed-input");
+		let controlBytes: Uint8Array | null = null;
+		if (expected.controlBytes !== null) {
+			const carrier = expected.controlBytes,
+				length = intrinsicByteLength.call(carrier) as number,
+				buffer = intrinsicBuffer.call(carrier) as ArrayBuffer,
+				offset = intrinsicByteOffset.call(carrier) as number;
 			intrinsicArrayBufferLength.call(buffer);
-			if(length===0||length>LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES)return failure("malformed-input");
-			controlBytes=new Uint8Array(new Uint8Array(buffer,offset,length));
+			if (length === 0 || length > LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES) return failure("malformed-input");
+			controlBytes = new Uint8Array(new Uint8Array(buffer, offset, length));
 			decodeJournalRetirementControl(controlBytes);
 		}
-		const {expectedNativeImage:_expected,...row}=record;
-		const captured=captureAppend(row);
-		if(!captured.ok)return captured;
-		if(controlBytes!==null&&decodeJournalRetirementControl(controlBytes).objectId!==captured.value.scope.objectId)return failure("malformed-input");
-		return objectFreeze({ok:true,value:objectFreeze({row:captured.value,expectedNativeImage:objectFreeze({imageDigest:expected.imageDigest,controlBytes})})});
-	}catch{return failure("malformed-input");}
+		const { expectedNativeImage: _expected, ...row } = record;
+		const captured = captureAppend(row);
+		if (!captured.ok) return captured;
+		if (
+			controlBytes !== null &&
+			decodeJournalRetirementControl(controlBytes).objectId !== captured.value.scope.objectId
+		)
+			return failure("malformed-input");
+		return objectFreeze({
+			ok: true,
+			value: objectFreeze({
+				row: captured.value,
+				expectedNativeImage: objectFreeze({ imageDigest: expected.imageDigest, controlBytes }),
+			}),
+		});
+	} catch {
+		return failure("malformed-input");
+	}
 }
 
 /**
@@ -768,14 +801,15 @@ export function captureLocalBatchJournalAppendInput(input: unknown): Captured<
 			typeof input === "object" &&
 			input !== null &&
 			getOwnPropertyDescriptor(input, "expectedNativeImage") !== undefined;
-		const record = snapshotRecord(
-			input,
-			hasExpected ? ["expectedNativeImage", "rows", "scope"] : ["rows", "scope"]
-		);
+		const record = snapshotRecord(input, hasExpected ? ["expectedNativeImage", "rows", "scope"] : ["rows", "scope"]);
 		if (record === undefined || !arrayIsArray(record.rows)) return failure("malformed-input");
 		const lengthDescriptor = getOwnPropertyDescriptor(record.rows, "length");
-		const length: unknown = lengthDescriptor !== undefined && "value" in lengthDescriptor ? lengthDescriptor.value : undefined;
-		if (!isSafeIntegerBetween(length, 1, LIVE_JOURNAL_APPEND_BATCH_MAX_ROWS) || ownKeys(record.rows).length !== (length as number) + 1)
+		const length: unknown =
+			lengthDescriptor !== undefined && "value" in lengthDescriptor ? lengthDescriptor.value : undefined;
+		if (
+			!isSafeIntegerBetween(length, 1, LIVE_JOURNAL_APPEND_BATCH_MAX_ROWS) ||
+			ownKeys(record.rows).length !== (length as number) + 1
+		)
 			return failure("malformed-input");
 		const rows: Extract<LiveJournalPendingRow, { readonly sourceKind: "local-issued" }>[] = [];
 		let scope: LiveJournalScope | undefined;
@@ -837,12 +871,17 @@ export function captureLocalBatchJournalAppendInput(input: unknown): Captured<
 
 function validateReceived(candidate: LiveJournalPendingRow): Captured<LiveJournalPendingRow> {
 	if (candidate.sourceKind !== "received") return objectFreeze({ ok: true, value: candidate });
-	const vertex = exactDecoded(candidate.exactCanonicalPreimageBytes, VERTEX_KEYS,["settlementSource"]);
+	const vertex = exactDecoded(candidate.exactCanonicalPreimageBytes, VERTEX_KEYS, ["settlementSource"]);
 	if (vertex === undefined || !validateVertex(vertex)) return failure("noncanonical-preimage");
-	if(Object.prototype.hasOwnProperty.call(vertex,"settlementSource")){
-		const value=vertex.settlementSource;
-		if(value===null || typeof value!=="object" || arrayIsArray(value) ||
-			(getPrototypeOf(value)!==Object.prototype && getPrototypeOf(value)!==null))return failure("noncanonical-preimage");
+	if (Object.prototype.hasOwnProperty.call(vertex, "settlementSource")) {
+		const value = vertex.settlementSource;
+		if (
+			value === null ||
+			typeof value !== "object" ||
+			arrayIsArray(value) ||
+			(getPrototypeOf(value) !== Object.prototype && getPrototypeOf(value) !== null)
+		)
+			return failure("noncanonical-preimage");
 	}
 	if (
 		vertex.objectId !== candidate.scope.objectId ||
@@ -1198,7 +1237,8 @@ export function classifyLiveJournalBatchAppendObservation(
 		const observed = input.actual.rows.map((row) => (row === null ? null : captureStoredRow(row)));
 		for (let index = 0; index < targets.length; index++) {
 			const target = targets[index];
-			if (target === undefined || observed[index] === undefined || target.journalSequence !== first + index) return "mixed";
+			if (target === undefined || observed[index] === undefined || target.journalSequence !== first + index)
+				return "mixed";
 		}
 		if (
 			observed.every((row, index) => row !== null && sameStoredRow(row!, targets[index]!)) &&
@@ -1383,72 +1423,115 @@ const snapshotValidationOwners = new WeakMap<object, SnapshotValidationFacts>();
  * validates normally, never refuses work. This owner is not shared by stores.
  */
 export function createLiveJournalSnapshotValidation(): LiveJournalSnapshotValidation {
-	const rows = new Map<string, {row: LiveJournalStoredRow; digest: string; bytes: number}>();
-	const installs = new Map<string, {stored: LiveJournalStoredScope; bytes: number}>();
+	const rows = new Map<string, { row: LiveJournalStoredRow; digest: string; bytes: number }>();
+	const installs = new Map<string, { stored: LiveJournalStoredScope; bytes: number }>();
 	let retainedBytes = 0;
-	const rowKey = (row: LiveJournalStoredRow) => JSON.stringify([
-		row.scope.objectId, row.scope.epoch, row.scope.anchorDigest, row.journalSequence,
-	]);
+	const rowKey = (row: LiveJournalStoredRow) =>
+		JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchorDigest, row.journalSequence]);
 	const room = (bytes: number): boolean => {
 		if (bytes > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) return false;
-		while (bytes > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes - retainedBytes ||
-			rows.size + installs.size >= LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows) {
+		while (
+			bytes > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes - retainedBytes ||
+			rows.size + installs.size >= LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows
+		) {
 			const first = rows.keys().next().value;
-			if (first !== undefined) { retainedBytes -= rows.get(first)!.bytes; rows.delete(first); continue; }
+			if (first !== undefined) {
+				retainedBytes -= rows.get(first)!.bytes;
+				rows.delete(first);
+				continue;
+			}
 			const header = installs.keys().next().value;
 			if (header === undefined) return false;
-			retainedBytes -= installs.get(header)!.bytes; installs.delete(header);
+			retainedBytes -= installs.get(header)!.bytes;
+			installs.delete(header);
 		}
 		return true;
 	};
 	const facts: SnapshotValidationFacts = {
-		row: row => {
-			const key = rowKey(row), prior = rows.get(key);
+		row: (row) => {
+			const key = rowKey(row),
+				prior = rows.get(key);
 			if (prior !== undefined && sameStoredRow(prior.row, row)) {
-				rows.delete(key); rows.set(key, prior); return prior.digest;
+				rows.delete(key);
+				rows.set(key, prior);
+				return prior.digest;
 			}
 			if (!validateReceived(row).ok) return undefined;
 			const digest = rowCommitment(row);
 			// These are private captureDurableSnapshot rows. Public replay rows
 			// are separately cloned; neither input nor output can mutate a fact.
 			let bytes: number;
-			try { bytes = canonicalWidth(row); } catch { return digest; }
-			if (prior !== undefined) { retainedBytes -= prior.bytes; rows.delete(key); }
-			if (room(bytes)) { rows.set(key, {row, digest, bytes}); retainedBytes += bytes; }
+			try {
+				bytes = canonicalWidth(row);
+			} catch {
+				return digest;
+			}
+			if (prior !== undefined) {
+				retainedBytes -= prior.bytes;
+				rows.delete(key);
+			}
+			if (room(bytes)) {
+				rows.set(key, { row, digest, bytes });
+				retainedBytes += bytes;
+			}
 			return digest;
 		},
-		install: stored => {
+		install: (stored) => {
 			const key = JSON.stringify([stored.scope.objectId, stored.scope.epoch, stored.scope.anchorDigest]);
 			const prior = installs.get(key);
 			if (prior !== undefined && sameInstalledScope(prior.stored, stored)) return true;
 			if (!validateSnapshotInstall(stored)) return false;
 			let bytes: number;
-			try { bytes = canonicalWidth(stored); } catch { return true; }
-			if (prior !== undefined) { retainedBytes -= prior.bytes; installs.delete(key); }
+			try {
+				bytes = canonicalWidth(stored);
+			} catch {
+				return true;
+			}
+			if (prior !== undefined) {
+				retainedBytes -= prior.bytes;
+				installs.delete(key);
+			}
 			if (installs.size >= LIVE_JOURNAL_RETIREMENT_LIMITS.maxScopes) {
 				const first = installs.keys().next().value;
-				if (first !== undefined) { retainedBytes -= installs.get(first)!.bytes; installs.delete(first); }
+				if (first !== undefined) {
+					retainedBytes -= installs.get(first)!.bytes;
+					installs.delete(first);
+				}
 			}
-			if (room(bytes)) { installs.set(key, {stored, bytes}); retainedBytes += bytes; }
+			if (room(bytes)) {
+				installs.set(key, { stored, bytes });
+				retainedBytes += bytes;
+			}
 			return true;
 		},
 	};
-	const owner = objectFreeze({release: () => {
-		snapshotValidationOwners.delete(owner); rows.clear(); installs.clear(); retainedBytes = 0;
-	}});
+	const owner = objectFreeze({
+		release: () => {
+			snapshotValidationOwners.delete(owner);
+			rows.clear();
+			installs.clear();
+			retainedBytes = 0;
+		},
+	});
 	snapshotValidationOwners.set(owner, facts);
 	return owner;
 }
 
 function validateSnapshotInstall(stored: LiveJournalStoredScope): boolean {
-	const captured = captureInstall({
-		detachedAnchorSignature: stored.detachedAnchorSignature,
-		exactCanonicalAnchorPreimageBytes: stored.exactCanonicalAnchorPreimageBytes,
-		exactCanonicalParametersCarrierBytes: stored.exactCanonicalParametersCarrierBytes,
-		objectId: stored.scope.objectId,
-	}, stored.scope.epoch === 0);
-	return captured.ok && captured.value.parametersDigest === stored.parametersDigest &&
-		sameScope(captured.value.stored.scope, stored.scope);
+	const captured = captureInstall(
+		{
+			detachedAnchorSignature: stored.detachedAnchorSignature,
+			exactCanonicalAnchorPreimageBytes: stored.exactCanonicalAnchorPreimageBytes,
+			exactCanonicalParametersCarrierBytes: stored.exactCanonicalParametersCarrierBytes,
+			objectId: stored.scope.objectId,
+		},
+		stored.scope.epoch === 0
+	);
+	return (
+		captured.ok &&
+		captured.value.parametersDigest === stored.parametersDigest &&
+		sameScope(captured.value.stored.scope, stored.scope)
+	);
 }
 
 // Preserve the original defensive recapture: a public input's Array.map can
@@ -1628,11 +1711,11 @@ export function deriveLiveJournalSnapshot(input: SnapshotDerivationInput): Snaps
 }
 
 /** Validates the same complete closure without allocating unused replay output rows. */
-export function deriveLiveJournalSnapshotReadiness(input: SnapshotDerivationInput):
+export function deriveLiveJournalSnapshotReadiness(
+	input: SnapshotDerivationInput
+):
 	| Readonly<{ readonly ok: true; readonly rowCount: number; readonly token: LiveJournalSnapshotToken }>
 	| Extract<SnapshotDerivation, { readonly ok: false }> {
 	const derived = deriveCapturedSnapshot(input);
-	return derived.ok
-		? objectFreeze({ ok: true, rowCount: derived.rows.length, token: derived.token })
-		: derived;
+	return derived.ok ? objectFreeze({ ok: true, rowCount: derived.rows.length, token: derived.token }) : derived;
 }

@@ -71,7 +71,10 @@ it("a settlement-v1 recipient's repeat pass at one boundary is planned by the le
 	const perEpoch = new Map<unknown, number>();
 	for (const shadow of shadows.filter((shadow) => shadow.role === "recipient"))
 		perEpoch.set(shadow.epoch, (perEpoch.get(shadow.epoch) ?? 0) + 1);
-	expect([...perEpoch.values()].some((count) => count >= 2), stable(Object.fromEntries(perEpoch))).toBe(true);
+	expect(
+		[...perEpoch.values()].some((count) => count >= 2),
+		stable(Object.fromEntries(perEpoch))
+	).toBe(true);
 }, 3_600_000);
 
 it(`the ledger planner plans a settlement-v1 recipient's native-publication boundary (${EPOCHS} epochs)`, async () => {
@@ -86,7 +89,9 @@ it(`the ledger planner plans a settlement-v1 recipient's native-publication boun
 	}
 	await fixture.stop(peers[1]);
 	await fixture.stop(peers[0]);
-	const refused = ledger.filter((event) => event.role === "recipient" && String(event.reason ?? "").startsWith("refused:"));
+	const refused = ledger.filter(
+		(event) => event.role === "recipient" && String(event.reason ?? "").startsWith("refused:")
+	);
 	expect(refused.map(stable), "recipient ledger boundaries refused instead of planned or declined").toEqual([]);
 	for (const shadow of shadows) expect(shadow, stable(shadow)).toMatchObject({ equal: true });
 	expect(shadows.filter((shadow) => shadow.role === "recipient").length).toBeGreaterThanOrEqual(1);

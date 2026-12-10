@@ -16,11 +16,19 @@ const root = resolve(import.meta.dirname, "..");
 const load = (specifiers: readonly string[]) =>
 	execFileAsync(
 		process.execPath,
-		["--import", "tsx", "-e", `${specifiers.map((s) => `await import(${JSON.stringify(s)});`).join("")}process.stdout.write("LOADED");`],
+		[
+			"--import",
+			"tsx",
+			"-e",
+			`${specifiers.map((s) => `await import(${JSON.stringify(s)});`).join("")}process.stdout.write("LOADED");`,
+		],
 		{ cwd: root, encoding: "utf8" }
 	).then(
 		({ stdout }) => stdout.trim(),
-		(error: { stderr?: string }) => String(error.stderr ?? error).split("\n").find((line) => line.includes("Error")) ?? "FAILED"
+		(error: { stderr?: string }) =>
+			String(error.stderr ?? error)
+				.split("\n")
+				.find((line) => line.includes("Error")) ?? "FAILED"
 	);
 
 it("[control] creator-close loads after v3-live", async () => {

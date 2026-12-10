@@ -960,7 +960,8 @@ async function runCase(material, index, input) {
 		...new Set([
 			input.authority.author,
 			...input.carriers.map(
-				(carrier) => (carrier.commit ?? carrierCommit(carrier, material.proposed.head.objectId)).issuedRecord.scope.author
+				(carrier) =>
+					(carrier.commit ?? carrierCommit(carrier, material.proposed.head.objectId)).issuedRecord.scope.author
 			),
 		]),
 	].sort();

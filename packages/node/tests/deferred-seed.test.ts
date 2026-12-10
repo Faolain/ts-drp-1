@@ -99,7 +99,10 @@ describe("deferred seed runner", () => {
 		const before = log.length;
 		clock.drain();
 		expect(results, "only the new base's seed delivers").toEqual(["base-2"]);
-		expect(log.slice(before).every((entry) => entry.startsWith("base-2:")), "the old seed never steps again").toBe(true);
+		expect(
+			log.slice(before).every((entry) => entry.startsWith("base-2:")),
+			"the old seed never steps again"
+		).toBe(true);
 		expect(log.slice(before)[0], "the new seed starts from the new base's first byte").toBe("base-2:512");
 	});
 
@@ -144,7 +147,9 @@ describe("deferred seed runner", () => {
 		expect(result).toBe("base-1");
 		expect(forced).toEqual(stats);
 		expect(stats.forced).toBe(true);
-		expect(stats.forcedUs, "only the residual: the bytes the deferred turn had not walked").toBe(Math.round((clock.now() - before) * 1000));
+		expect(stats.forcedUs, "only the residual: the bytes the deferred turn had not walked").toBe(
+			Math.round((clock.now() - before) * 1000)
+		);
 		expect(stats.forcedUs).toBeLessThan(Math.round(32_768 * 0.0001 * 1000));
 		expect(log.at(-1)).toBe("base-1:32768");
 		expect(runner.pending(owner)).toBe(false);

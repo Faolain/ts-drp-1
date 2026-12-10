@@ -94,9 +94,10 @@ it("a new move past the room's state limit is refused typed (V3RoomStateLimitRef
 	}
 	console.log(`STATE_LIMIT_TYPED ${JSON.stringify({ placed, refusal: refusalOf(refusal) })}`);
 	expect(refusal, "the fill reaches the limit").toBeDefined();
-	expect(stateBytesWith(projection(), [block("big", placed, 1000)]), "the refused move would pass the limit").toBeGreaterThan(
-		ROOM_APPLICATION_STATE_BYTES
-	);
+	expect(
+		stateBytesWith(projection(), [block("big", placed, 1000)]),
+		"the refused move would pass the limit"
+	).toBeGreaterThan(ROOM_APPLICATION_STATE_BYTES);
 	expect(refusalOf(refusal), "the crossing move's refusal is typed").toEqual(TYPED);
 	// The player keeps playing: a later growing move is refused typed again, never wedged.
 	await expect(creator.room.issue(block("big", placed + 1, 1000)).catch(refusalOf)).resolves.toEqual(TYPED);
@@ -117,7 +118,10 @@ it("a batch of new moves crossing the limit admits the moves that fit; only the 
 	// Fill below the limit with exact headroom for some but not all of the batch: big blocks while the
 	// state with the next one stays under LIMIT - 1,600, then medium ones while it stays under LIMIT - 300.
 	let placed = 0;
-	for (const [prefix, idBytes, margin] of [["big", 1000, 1600], ["mid", 100, 300]] as const) {
+	for (const [prefix, idBytes, margin] of [
+		["big", 1000, 1600],
+		["mid", 100, 300],
+	] as const) {
 		for (let count = 0; stateBytesWith(projection(), [block(prefix, placed, idBytes)]) <= LIMIT - margin; count++) {
 			await creator.room.issue(block(prefix, placed, idBytes));
 			placed++;

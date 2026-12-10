@@ -27,17 +27,12 @@ import {
 import { durableIssuancePruningMaintenanceForStore } from "@ts-drp/issuance-store/maintenance";
 import { acquireOpfsRoomSession } from "../packages/storage-browser/dist/src/opfs-sqlite/room-database.js";
 import { NodeRoomNetworkAdapter } from "../packages/node/src/room-network.js";
-import {
-	createOpfsBrowserV3RoomDatabaseStorageHost,
-	createV3RoomSession,
-} from "../examples/v3-room/src/index.js";
+import { createOpfsBrowserV3RoomDatabaseStorageHost, createV3RoomSession } from "../examples/v3-room/src/index.js";
 import { Message, MessageType } from "@ts-drp/types";
 import { digestBlob } from "@ts-drp/storage";
 import { createLiveJournalMaterial } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
 
-const ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for(
-	"ts-drp.storage-node.roomSingleCommitCoordinator.v1"
-);
+const ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for("ts-drp.storage-node.roomSingleCommitCoordinator.v1");
 
 /**
  * In-process SQLite engine backed by real `node:sqlite` DatabaseSync on disk,
@@ -68,14 +63,17 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 			databaseName: roomPath,
 			get journalMode() {
 				return String(
-					(raw.prepare("PRAGMA journal_mode").get() as { journal_mode?: unknown } | undefined)?.journal_mode ?? "persist"
+					(raw.prepare("PRAGMA journal_mode").get() as { journal_mode?: unknown } | undefined)?.journal_mode ??
+						"persist"
 				);
 			},
 			get closed() {
 				return closed;
 			},
 			get synchronous() {
-				return Number((raw.prepare("PRAGMA synchronous").get() as { synchronous?: unknown } | undefined)?.synchronous ?? 0);
+				return Number(
+					(raw.prepare("PRAGMA synchronous").get() as { synchronous?: unknown } | undefined)?.synchronous ?? 0
+				);
 			},
 			exec(sql: string) {
 				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
@@ -399,16 +397,27 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 
 		try {
 			const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
-				resolveCoordinator(i: unknown, j: unknown): {
-					roomFilename: string;
-					captureCreatorRoomCurrencyDigest(objectId: string): Promise<string>;
-				} | undefined;
-				readMaintenanceSnapshot(j: unknown, objectId: string): Promise<{
-					aheGenerationCount: number;
-					journalScopeCount: number;
-					pendingOutboxCount: number;
-					snapshotOwner: { maxRecoveryScopes: number } | null;
-				} | undefined>;
+				resolveCoordinator(
+					i: unknown,
+					j: unknown
+				):
+					| {
+							roomFilename: string;
+							captureCreatorRoomCurrencyDigest(objectId: string): Promise<string>;
+					  }
+					| undefined;
+				readMaintenanceSnapshot(
+					j: unknown,
+					objectId: string
+				): Promise<
+					| {
+							aheGenerationCount: number;
+							journalScopeCount: number;
+							pendingOutboxCount: number;
+							snapshotOwner: { maxRecoveryScopes: number } | null;
+					  }
+					| undefined
+				>;
 			};
 			expect(registry).toBeDefined();
 
@@ -575,14 +584,19 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 			expect(await issuance.readIssued(scope, 0)).toBeNull();
 
 			// Verify O(1) current-probe capture on issuance bounded recovery census under a native read reservation.
-			const issHold = await (issuance as unknown as {
-				acquireNativeReadReservation(input: { objectId: string }): Promise<{ release(): Promise<void> }>;
-			}).acquireNativeReadReservation({ objectId });
+			const issHold = await (
+				issuance as unknown as {
+					acquireNativeReadReservation(input: { objectId: string }): Promise<{ release(): Promise<void> }>;
+				}
+			).acquireNativeReadReservation({ objectId });
 			try {
 				const censusInput = { objectId, limits: { maxRows: 1024, maxBytes: 1_048_576 } };
 				const censusObs = await issMaint!.readBoundedRecoveryCensus(censusInput);
 				const censusFn = issMaint!.readBoundedRecoveryCensus as typeof issMaint.readBoundedRecoveryCensus & {
-					captureCurrentProbe?: (input: typeof censusInput, obs: typeof censusObs) => { checkCurrent: () => Promise<boolean> } | undefined;
+					captureCurrentProbe?: (
+						input: typeof censusInput,
+						obs: typeof censusObs
+					) => { checkCurrent: () => Promise<boolean> } | undefined;
 				};
 				expect(typeof censusFn.captureCurrentProbe).toBe("function");
 				const issProbe = censusFn.captureCurrentProbe!(censusInput, censusObs);
@@ -612,9 +626,11 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 			} finally {
 				jSession.releaseRef();
 			}
-			const jHold = await (journal as unknown as {
-				acquireNativeReadReservation(input: { objectId: string }): Promise<{ release(): Promise<void> }>;
-			}).acquireNativeReadReservation({ objectId });
+			const jHold = await (
+				journal as unknown as {
+					acquireNativeReadReservation(input: { objectId: string }): Promise<{ release(): Promise<void> }>;
+				}
+			).acquireNativeReadReservation({ objectId });
 			try {
 				const jObs = await journal.readRetirementImage({ objectId });
 				expect(jObs.ok).toBe(true);
@@ -676,9 +692,9 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 			await new Promise((r) => setTimeout(r, 5));
 
 			// Unrelated reads during an unfinished exclusive tx MUST be refused fail-closed (no dirty reads!).
-			expect(() =>
-				session.runReadSync((db) => db.prepare("SELECT object_id FROM ahe_objects").all())
-			).toThrow(/exclusive write transaction is active/iu);
+			expect(() => session.runReadSync((db) => db.prepare("SELECT object_id FROM ahe_objects").all())).toThrow(
+				/exclusive write transaction is active/iu
+			);
 
 			// Native read reservations MUST wait until the exclusive tx finishes!
 			const resPromise = session.acquireNativeReadReservation("ahe", { objectId: "obj-committed" }).then((hold) => {
@@ -770,7 +786,12 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 		};
 		const adapter = new NodeRoomNetworkAdapter(fake.network as never, { close: () => undefined } as never);
 		try {
-			const port = adapter.open("room-retry-cap", undefined, async () => undefined, () => undefined);
+			const port = adapter.open(
+				"room-retry-cap",
+				undefined,
+				async () => undefined,
+				() => undefined
+			);
 			port.advertiseAuthorSequenceBlocks?.("b".repeat(64));
 			fake.simulateConnect("peer-flaky");
 			await new Promise((r) => setTimeout(r, 15));
@@ -1049,7 +1070,10 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 
 		try {
 			const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
-				resolveCoordinator(i: unknown, j: unknown): {
+				resolveCoordinator(
+					i: unknown,
+					j: unknown
+				): {
 					transactIssueAndJournalAtomic(input: unknown): Promise<{
 						commit: { authorSequence: number; envelope: { digest: Uint8Array } };
 						journalRows?: readonly { journalSequence: number; vertexDigest: string }[];
@@ -1187,7 +1211,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
 			const persistedB = session.runReadSync((db) =>
 				db
-					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = 0")
+					.prepare(
+						"SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = 0"
+					)
 					.get(scopeB.objectId, scopeB.author)
 			);
 			expect(persistedB?.publish_state).toBe("published");
@@ -1226,7 +1252,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
 			const persistedA3 = session.runReadSync((db) =>
 				db
-					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.prepare(
+						"SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?"
+					)
 					.get(scopeA.objectId, scopeA.author, commitA3.authorSequence)
 			);
 			expect(persistedA3?.publish_state).toBe("published");
@@ -1250,7 +1278,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
 			const persistedA4 = session.runReadSync((db) =>
 				db
-					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.prepare(
+						"SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?"
+					)
 					.get(scopeA.objectId, scopeA.author, commitA4.authorSequence)
 			);
 			expect(persistedA4?.publish_state).toBe("published");
@@ -1557,7 +1587,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(closeRace).toBe("closed");
 			const persistedClose = session.runReadSync((db) =>
 				db
-					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.prepare(
+						"SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?"
+					)
 					.get(closeScope.objectId, closeScope.author, closeCommit.authorSequence)
 			);
 			expect(persistedClose?.publish_state).toBe("published");

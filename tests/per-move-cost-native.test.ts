@@ -45,12 +45,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
 import { installSqliteCountSeams } from "./fixtures/perf-counts/counts.js";
-import {
-	type AppKind,
-	closeLongRooms,
-	type RoleEndpoint,
-	runLongRoom,
-} from "./fixtures/track-m-apps/app-long-room.js";
+import { type AppKind, closeLongRooms, type RoleEndpoint, runLongRoom } from "./fixtures/track-m-apps/app-long-room.js";
 
 afterEach(async () => {
 	expect(await closeLongRooms()).toEqual([]);

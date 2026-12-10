@@ -340,8 +340,12 @@ export function richTextDeltaToCodeMirrorChanges(
 	// Never split a UTF-16 surrogate pair at the diff prefix boundary!
 	if (
 		prefix > 0 &&
-		((prefix < prevLen && isHighSurrogate(prevText.charCodeAt(prefix - 1)) && isLowSurrogate(prevText.charCodeAt(prefix))) ||
-			(prefix < nextLen && isHighSurrogate(nextText.charCodeAt(prefix - 1)) && isLowSurrogate(nextText.charCodeAt(prefix))))
+		((prefix < prevLen &&
+			isHighSurrogate(prevText.charCodeAt(prefix - 1)) &&
+			isLowSurrogate(prevText.charCodeAt(prefix))) ||
+			(prefix < nextLen &&
+				isHighSurrogate(nextText.charCodeAt(prefix - 1)) &&
+				isLowSurrogate(nextText.charCodeAt(prefix))))
 	) {
 		prefix -= 1;
 	}
@@ -433,11 +437,7 @@ export function createCodeMirror6Binding(config: CodeMirror6BindingConfig): Code
 		getState: () => state,
 		getNextSeq: () => seq,
 		handleLocalUpdate(update: CodeMirrorUpdateLike): readonly RichTextEditOperation[] {
-			if (
-				applyingRemote ||
-				update.isRemote === true ||
-				update.annotation?.(CODEMIRROR_REMOTE_ANNOTATION) === true
-			) {
+			if (applyingRemote || update.isRemote === true || update.annotation?.(CODEMIRROR_REMOTE_ANNOTATION) === true) {
 				return Object.freeze([]);
 			}
 			const translated = codeMirrorChangeSetToRichTextOps(state, config.author, seq, update.changes);

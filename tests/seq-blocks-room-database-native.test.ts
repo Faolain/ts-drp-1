@@ -252,7 +252,9 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 		const rawDb = new DatabaseSync(join(dir, sqliteFiles[0]!), { readOnly: true });
 		try {
 			const sbRow = rawDb
-				.prepare("SELECT issued_through, reserved_max_row_bytes FROM issuance_sequence_block_lineages WHERE object_id=? AND author=?")
+				.prepare(
+					"SELECT issued_through, reserved_max_row_bytes FROM issuance_sequence_block_lineages WHERE object_id=? AND author=?"
+				)
 				.get(objectId, author) as { issued_through?: number; reserved_max_row_bytes?: number } | undefined;
 			expect(sbRow?.issued_through).toBe(2);
 			expect(sbRow?.reserved_max_row_bytes).toBe(4096);
@@ -372,9 +374,7 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 
 		// Deliver writer's pre-crash startup rows (< baseSeq; ends with control op $drp.author-fence.v1) + escaped wire envelope to Creator.
 		const baseSeq = escapedEnv.authorSequence;
-		const writerStartupRows = (await fixture.publishedAfter(1, null)).filter(
-			(r) => r.commit.authorSequence < baseSeq
-		);
+		const writerStartupRows = (await fixture.publishedAfter(1, null)).filter((r) => r.commit.authorSequence < baseSeq);
 		if (writerStartupRows.length > 0) {
 			creator.inject(writerStartupRows, 1);
 			await new Promise((r) => setTimeout(r, 150));

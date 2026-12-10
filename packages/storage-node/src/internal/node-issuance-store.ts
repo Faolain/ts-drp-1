@@ -1,4 +1,7 @@
-import { CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND, issuanceLegacySettlementPlanEntriesJson } from "@ts-drp/issuance-store/maintenance";
+import {
+	CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND,
+	issuanceLegacySettlementPlanEntriesJson,
+} from "@ts-drp/issuance-store/maintenance";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth, encodeCanonicalSized } from "@ts-drp/canonical/exact";
 import {
@@ -188,7 +191,13 @@ import {
 } from "./room-retention.js";
 import { iterateSqliteRows } from "./sqlite-iterator.js";
 import { sqliteFilename } from "./sqlite-filename.js";
-import { beginWriteTransaction, connectionRevision, HeldRevision, RevisionReadMemo, sameReadResult } from "./sqlite-revision.js";
+import {
+	beginWriteTransaction,
+	connectionRevision,
+	HeldRevision,
+	RevisionReadMemo,
+	sameReadResult,
+} from "./sqlite-revision.js";
 import {
 	configuredStatement as rawConfiguredStatement,
 	iterationStatement as rawIterationStatement,
@@ -405,16 +414,15 @@ function hasSequenceBlockStrictOnlyColumn(database: DatabaseSync): boolean {
 		strictOnlyColumnCache.set(database, false);
 		return false;
 	}
-	const cols = database.prepare("PRAGMA table_info(issuance_sequence_block_lineages)").all() as Array<{ name?: unknown }>;
+	const cols = database.prepare("PRAGMA table_info(issuance_sequence_block_lineages)").all() as Array<{
+		name?: unknown;
+	}>;
 	const present = cols.some((col) => col.name === "strict_only");
 	strictOnlyColumnCache.set(database, present);
 	return present;
 }
 
-function readSequenceBlockLineage(
-	database: DatabaseSync,
-	scope: DurableIssueScope
-): StoredSequenceBlockLineage | null {
+function readSequenceBlockLineage(database: DatabaseSync, scope: DurableIssueScope): StoredSequenceBlockLineage | null {
 	if (!isV7SequenceBlockStore(database)) return null;
 	const withStrictOnly = hasSequenceBlockStrictOnlyColumn(database);
 	const row = configuredStatement(
@@ -452,10 +460,7 @@ function readSequenceBlockLineage(
 	};
 }
 
-function readSequenceBlockGaps(
-	database: DatabaseSync,
-	scope: DurableIssueScope
-): readonly StoredSequenceBlockGap[] {
+function readSequenceBlockGaps(database: DatabaseSync, scope: DurableIssueScope): readonly StoredSequenceBlockGap[] {
 	if (!isV7SequenceBlockStore(database)) return [];
 	const rows = configuredStatement(
 		database,
@@ -502,7 +507,9 @@ function computeSequenceBlockObjectUsage(
 	let totalRows = 0;
 	for (const table of tables) {
 		const count = (
-			configuredStatement(database, `SELECT count(*) AS n FROM ${table} WHERE object_id=?`).get(objectId) as { n?: unknown }
+			configuredStatement(database, `SELECT count(*) AS n FROM ${table} WHERE object_id=?`).get(objectId) as {
+				n?: unknown;
+			}
 		)?.n;
 		if (typeof count !== "number") throw issuanceRetirementRefusal("issuance capacity census unreadable");
 		totalRows += count;
@@ -559,7 +566,12 @@ function computeSequenceBlockObjectUsage(
 		const gapRows = configuredStatement(
 			database,
 			"SELECT author,gap_from,gap_to,max_row_bytes FROM sequence_block_gaps WHERE object_id=?"
-		).all(objectId) as unknown as readonly { author: string; gap_from: number; gap_to: number; max_row_bytes: number }[];
+		).all(objectId) as unknown as readonly {
+			author: string;
+			gap_from: number;
+			gap_to: number;
+			max_row_bytes: number;
+		}[];
 		for (const gap of gapRows) {
 			const adopted = Number(
 				(
@@ -804,10 +816,7 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 		} else if (lockedVersion === 5 && catalogMatches(lockedCatalog, V5_EXPECTED_CATALOG)) {
 			database.exec(PLAN_BEFORE_DDL);
 			database.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
-		} else if (
-			lockedVersion === SEQUENCE_BLOCKS_SCHEMA_VERSION &&
-			catalogMatches(lockedCatalog, V7_EXPECTED_CATALOG)
-		) {
+		} else if (lockedVersion === SEQUENCE_BLOCKS_SCHEMA_VERSION && catalogMatches(lockedCatalog, V7_EXPECTED_CATALOG)) {
 			// Sequence-block-enabled store stays at schema 7 (never downgrades to 6).
 		} else if (lockedVersion !== SCHEMA_VERSION || !catalogMatches(lockedCatalog)) {
 			throw unsupported("existing issuance SQLite authority is unsupported");
@@ -833,7 +842,8 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 function samePlainCensusValue(left: unknown, right: unknown, depth = 0): boolean {
 	if (depth > 32) return canonicalValuesEqual(left, right);
 	if (left === right) {
-		if (typeof left === "number") return Number.isFinite(left) && (!Number.isInteger(left) || Number.isSafeInteger(left));
+		if (typeof left === "number")
+			return Number.isFinite(left) && (!Number.isInteger(left) || Number.isSafeInteger(left));
 		if (left === null || typeof left === "boolean" || typeof left === "string") return true;
 		return canonicalValuesEqual(left, right);
 	}
@@ -853,7 +863,8 @@ function samePlainCensusValue(left: unknown, right: unknown, depth = 0): boolean
 		return issuanceRetirementBytesEqual(left, right);
 	}
 	if (Array.isArray(right)) {
-		if (!Array.isArray(left) || Object.getPrototypeOf(left) !== Array.prototype) return canonicalValuesEqual(left, right);
+		if (!Array.isArray(left) || Object.getPrototypeOf(left) !== Array.prototype)
+			return canonicalValuesEqual(left, right);
 		if (left.length !== right.length) return false;
 		for (let index = 0; index < left.length; index++) {
 			const ld = Reflect.getOwnPropertyDescriptor(left, index);
@@ -1096,13 +1107,22 @@ function verifySettlementPlanRow(value: unknown, scope: DurableIssueScope): Sett
 	if (objectId !== scope.objectId || author !== scope.author || typeof entriesJson !== "string") return undefined;
 	try {
 		const decoded: unknown = JSON.parse(entriesJson);
-		if (isClosedDurableIssuanceRecord(decoded, ["kind", "bytes"]) && decoded.kind === CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND) {
-			if (typeof decoded.bytes !== "string" || decoded.bytes.length > Math.ceil(ISSUANCE_RETIREMENT_LIMITS.maxBytes / 3) * 4)
+		if (
+			isClosedDurableIssuanceRecord(decoded, ["kind", "bytes"]) &&
+			decoded.kind === CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND
+		) {
+			if (
+				typeof decoded.bytes !== "string" ||
+				decoded.bytes.length > Math.ceil(ISSUANCE_RETIREMENT_LIMITS.maxBytes / 3) * 4
+			)
 				return undefined;
 			const bytes = Buffer.from(decoded.bytes, "base64");
-			if (bytes.toString("base64") !== decoded.bytes || bytes.byteLength > ISSUANCE_RETIREMENT_LIMITS.maxBytes) return undefined;
+			if (bytes.toString("base64") !== decoded.bytes || bytes.byteLength > ISSUANCE_RETIREMENT_LIMITS.maxBytes)
+				return undefined;
 			const plan = copySettlementPlan(decodeCanonical(bytes), scope);
-			return plan !== undefined && plan.revision === revision && plan.fenceSequence === fenceSequence ? plan : undefined;
+			return plan !== undefined && plan.revision === revision && plan.fenceSequence === fenceSequence
+				? plan
+				: undefined;
 		}
 		if (!Array.isArray(decoded)) return undefined;
 		const entries = decoded.map((entry) => {
@@ -1131,13 +1151,18 @@ function verifySettlementPlanRow(value: unknown, scope: DurableIssueScope): Sett
 				decodedInheritance = { ...inheritance, targetVertexDigest: Uint8Array.from(targetVertexDigest as number[]) };
 			}
 			const replacementProgress = Reflect.get(entry, "replacementProgress");
-			const transformRefusal=Reflect.get(entry,"transformRefusal");
-			let decodedRefusal:unknown;
-			if(transformRefusal!==undefined) {
-				if(typeof transformRefusal!=="object" || transformRefusal===null)return entry;
-				const proposed=Reflect.get(transformRefusal,"proposedIntentDigest");
-				if(!Array.isArray(proposed)||proposed.length!==32||proposed.some(byte=>!Number.isInteger(byte)||byte<0||byte>255))return entry;
-				decodedRefusal={...transformRefusal,proposedIntentDigest:Uint8Array.from(proposed as number[])};
+			const transformRefusal = Reflect.get(entry, "transformRefusal");
+			let decodedRefusal: unknown;
+			if (transformRefusal !== undefined) {
+				if (typeof transformRefusal !== "object" || transformRefusal === null) return entry;
+				const proposed = Reflect.get(transformRefusal, "proposedIntentDigest");
+				if (
+					!Array.isArray(proposed) ||
+					proposed.length !== 32 ||
+					proposed.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)
+				)
+					return entry;
+				decodedRefusal = { ...transformRefusal, proposedIntentDigest: Uint8Array.from(proposed as number[]) };
 			}
 			if (replacementProgress !== undefined) {
 				if (typeof replacementProgress !== "object" || replacementProgress === null) return entry;
@@ -1152,7 +1177,7 @@ function verifySettlementPlanRow(value: unknown, scope: DurableIssueScope): Sett
 				return {
 					...entry,
 					...(inheritance === undefined ? {} : { inheritance: decodedInheritance }),
-					...(transformRefusal===undefined?{}:{transformRefusal:decodedRefusal}),
+					...(transformRefusal === undefined ? {} : { transformRefusal: decodedRefusal }),
 					replacementProgress: {
 						...replacementProgress,
 						intentDigest: Uint8Array.from(intentDigest as number[]),
@@ -1163,7 +1188,7 @@ function verifySettlementPlanRow(value: unknown, scope: DurableIssueScope): Sett
 			return {
 				...entry,
 				...(inheritance === undefined ? {} : { inheritance: decodedInheritance }),
-				...(transformRefusal===undefined?{}:{transformRefusal:decodedRefusal}),
+				...(transformRefusal === undefined ? {} : { transformRefusal: decodedRefusal }),
 				sourceDigest: Uint8Array.from(sourceDigest as number[]),
 			};
 		});
@@ -1216,9 +1241,10 @@ function readRetirementControlRecord(
 	database: DatabaseSync,
 	objectId: string
 ): Readonly<{ control: DurableIssuanceRetirementControl; bytes: Uint8Array }> | null {
-	const length = configuredStatement(database, "SELECT length(record) AS size FROM retirement_controls WHERE object_id=?").get(
-		objectId
-	);
+	const length = configuredStatement(
+		database,
+		"SELECT length(record) AS size FROM retirement_controls WHERE object_id=?"
+	).get(objectId);
 	if (!length) return null;
 	if (typeof length.size !== "number" || length.size > ISSUANCE_RETIREMENT_LIMITS.maxBytes)
 		throw issuanceRetirementRefusal("issuance retirement control exceeds bound");
@@ -1301,7 +1327,8 @@ function rowFactMemoValues(values: readonly unknown[], bytes: Uint8Array): reado
 function sameStoredValues(left: readonly unknown[], right: readonly unknown[]): boolean {
 	if (left.length !== right.length) return false;
 	for (let index = 0; index < left.length; index++) {
-		const a = left[index], b = right[index];
+		const a = left[index],
+			b = right[index];
 		if (Object.is(a, b)) continue;
 		if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || !issuanceRetirementBytesEqual(a, b)) return false;
 	}
@@ -1314,8 +1341,11 @@ function sameStoredValues(left: readonly unknown[], right: readonly unknown[]): 
  * @returns Whether they are the same fact.
  */
 function sameRowFact(left: IssuanceRetirementRowFact, right: IssuanceRetirementRowFact): boolean {
-	return left.width === right.width && left.deep === right.deep &&
-		(right.bytes === undefined || (left.bytes !== undefined && issuanceRetirementBytesEqual(left.bytes, right.bytes)));
+	return (
+		left.width === right.width &&
+		left.deep === right.deep &&
+		(right.bytes === undefined || (left.bytes !== undefined && issuanceRetirementBytesEqual(left.bytes, right.bytes)))
+	);
 }
 
 // Migration-free S6 (formal/issuance-incremental-row-summary.qnt): per-connection revision-bracketed
@@ -1458,15 +1488,11 @@ function cloneLineageSummaryRow(
 		next: row.next,
 		exhausted: row.exhausted,
 		prunedThroughAuthorSequence: row.prunedThroughAuthorSequence,
-		...(row.pendingUnsigned === undefined
-			? {}
-			: { pendingUnsigned: detachIssuanceVerifiedValue(row.pendingUnsigned) }),
+		...(row.pendingUnsigned === undefined ? {} : { pendingUnsigned: detachIssuanceVerifiedValue(row.pendingUnsigned) }),
 		...(row.sequenceBlockIssuedThrough === undefined
 			? {}
 			: { sequenceBlockIssuedThrough: row.sequenceBlockIssuedThrough }),
-		...(row.sequenceBlockGapCount === undefined
-			? {}
-			: { sequenceBlockGapCount: row.sequenceBlockGapCount }),
+		...(row.sequenceBlockGapCount === undefined ? {} : { sequenceBlockGapCount: row.sequenceBlockGapCount }),
 	};
 }
 
@@ -1729,9 +1755,7 @@ function summaryUpsertLineage(
 		...(existing?.sequenceBlockIssuedThrough === undefined
 			? {}
 			: { sequenceBlockIssuedThrough: existing.sequenceBlockIssuedThrough }),
-		...(existing?.sequenceBlockGapCount === undefined
-			? {}
-			: { sequenceBlockGapCount: existing.sequenceBlockGapCount }),
+		...(existing?.sequenceBlockGapCount === undefined ? {} : { sequenceBlockGapCount: existing.sequenceBlockGapCount }),
 	});
 	const entry = makeSummaryEntry(row, pendingByteLength);
 	if (entry === undefined) return undefined;
@@ -1828,7 +1852,9 @@ function summaryApplyCommit(
 	if (
 		updatedPlan === undefined &&
 		issuedRuns !== undefined &&
-		(prevLineageEntry === undefined || prevLineageEntry.fact.width < summary.maxRowWidth || lineageEntry.fact.width >= prevLineageEntry.fact.width)
+		(prevLineageEntry === undefined ||
+			prevLineageEntry.fact.width < summary.maxRowWidth ||
+			lineageEntry.fact.width >= prevLineageEntry.fact.width)
 	) {
 		const nextLineages = upsertSortedByAuthor(summary.lineages, lineageEntry);
 		const prevLineageNative = prevLineageEntry?.nativeBytes ?? 0;
@@ -2187,7 +2213,9 @@ function retirementRowsFull(
 	let count = 0;
 	for (const table of tables) {
 		const n = (
-			configuredStatement(database, `SELECT count(*) AS n FROM ${table} WHERE object_id=?`).get(objectId) as { n: unknown }
+			configuredStatement(database, `SELECT count(*) AS n FROM ${table} WHERE object_id=?`).get(objectId) as {
+				n: unknown;
+			}
 		).n;
 		if (typeof n !== "number") throw issuanceRetirementRefusal("issuance retirement census unreadable");
 		count += n;
@@ -2253,7 +2281,11 @@ function retirementRowsFull(
 				sameStoredValues(prior.values, values)
 					? prior.fact
 					: undefined;
-			if (fact !== undefined && debug && !sameRowFact(fact, issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes)))
+			if (
+				fact !== undefined &&
+				debug &&
+				!sameRowFact(fact, issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes))
+			)
 				throw new Error("ISSUANCE_ROW_FACT_MEMO_DIVERGED");
 			if (fact !== undefined) seen.set(key, prior!);
 			else {
@@ -2327,8 +2359,7 @@ function retirementRowsFull(
 		"issued_records",
 		copyIssuedRow,
 		cloneIssuedSummaryRow,
-		(_raw, parsed) =>
-			parsed.canonicalPreimageBytes.byteLength + parsed.digest.byteLength + parsed.signature.byteLength
+		(_raw, parsed) => parsed.canonicalPreimageBytes.byteLength + parsed.digest.byteLength + parsed.signature.byteLength
 	);
 	const outbox = collect("issuance_outbox", copyOutboxRow, cloneOutboxSummaryRow, () => 0);
 	const plans = collect(
@@ -2470,8 +2501,10 @@ function reserveUnsignedIntent(
 		throw issuanceRetirementRefusal("native unsigned lineage changed");
 	if (
 		context !== undefined &&
-		!isClosedDurableIssuanceRecord(context, ["planEffect", "settlementReplacementReserve"]
-			.filter((key) => Object.hasOwn(context, key)))
+		!isClosedDurableIssuanceRecord(
+			context,
+			["planEffect", "settlementReplacementReserve"].filter((key) => Object.hasOwn(context, key))
+		)
 	)
 		throw invalid("native unsigned settlement context is malformed");
 	const planEffect = context?.planEffect === undefined ? undefined : copySettlementPlanEffect(context.planEffect);
@@ -2503,10 +2536,7 @@ function reserveUnsignedIntent(
 		scope
 	);
 	const old = current.pendingUnsigned;
-	if (
-		old !== undefined &&
-		!canonicalValuesEqual({ ...old, phase: "reserved" }, requested)
-	)
+	if (old !== undefined && !canonicalValuesEqual({ ...old, phase: "reserved" }, requested))
 		throw issuanceRetirementRefusal("native unsigned identity or context is unresolved");
 	const pending = old ?? requested;
 	// provedRows: the complete rows this transaction's quote proof read, with no row changed since (the caller's
@@ -2535,15 +2565,26 @@ function reserveUnsignedIntent(
 		// complete postimages without constructing/hash-reading new full images.
 		if (planEffect !== undefined || ordinaryRows.plans.length !== 0)
 			throw issuanceRetirementRefusal("ordinary unsigned source has settlement work");
-		issuanceUnsignedPostimageWidths(ordinaryRows, scope, {
-			kind: "v3-issuance-pending-unsigned-1", authorSequence: captured.sequence,
-			canonicalPreimageBytes: captured.bytes, digest: captured.digest,
-		}, priorControl);
+		issuanceUnsignedPostimageWidths(
+			ordinaryRows,
+			scope,
+			{
+				kind: "v3-issuance-pending-unsigned-1",
+				authorSequence: captured.sequence,
+				canonicalPreimageBytes: captured.bytes,
+				digest: captured.digest,
+			},
+			priorControl
+		);
 	}
 	// A fresh Writer move only: a resumed intent is already durable and is never refused here.
 	if (old === undefined && context?.settlementReplacementReserve !== undefined)
-		issuanceSettlementReplacementReserveCharge(rows, scope, pending,
-			context.settlementReplacementReserve as Readonly<{ maxDependencies: number }>);
+		issuanceSettlementReplacementReserveCharge(
+			rows,
+			scope,
+			pending,
+			context.settlementReplacementReserve as Readonly<{ maxDependencies: number }>
+		);
 	assertRetirementRow(database, scope, captured.sequence, captured.bytes, captured.digest);
 	let dmlChanges = 0;
 	let pendingByteLength = 0;
@@ -2748,7 +2789,11 @@ class NodeIssuanceImplementation {
 	#registeredStore?: object;
 	#registeredParticipant?: NodeRoomIssuanceCoordinatorParticipant;
 
-	constructor(database: DatabaseSync, filename: string, readonly session?: LocalSessionLifetime) {
+	constructor(
+		database: DatabaseSync,
+		filename: string,
+		readonly session?: LocalSessionLifetime
+	) {
 		this.#database = database;
 		this.#filename = filename;
 		this.#roomMode = isNodeRoomConnection(database);
@@ -2802,7 +2847,11 @@ class NodeIssuanceImplementation {
 	): () => void {
 		const baseState = revBefore === undefined ? undefined : getValidConnectionSummary(database, revBefore);
 		let nextState: ConnectionSummaryState | undefined;
-		if (baseState !== undefined && revBefore !== undefined && Number.isSafeInteger(revBefore.totalChanges + dmlChanges)) {
+		if (
+			baseState !== undefined &&
+			revBefore !== undefined &&
+			Number.isSafeInteger(revBefore.totalChanges + dmlChanges)
+		) {
 			try {
 				const revAfter = readParsedRevision(database);
 				if (
@@ -2933,29 +2982,46 @@ class NodeIssuanceImplementation {
 		this.#postponePendingPublishedTimer();
 		captureIssuanceRetirementObject(input);
 		const native = await this.#readReservations.acquire();
-		const pending = new Set<Promise<boolean>>(), token = Object.freeze({});
+		const pending = new Set<Promise<boolean>>(),
+			token = Object.freeze({});
 		let terminal: Promise<void> | undefined;
 		this.#censusMemo.clear();
-		const lease = {native, pending, token, releasing: false, release: (): Promise<void> => {
-			// Revoke before the first await. Escaping probes retain tokens only,
-			// never an observation, its encoded image, or this native lease.
-			lease.releasing = true;
-			if (this.#censusEnrollment?.leaseToken === token) this.#censusEnrollment = undefined;
-			if (this.#censusCarried?.leaseToken === token) this.#censusCarried = undefined;
-			if (this.#censusLease === lease) this.#censusMemo.clear();
-			return terminal ??= Promise.allSettled([...pending]).then(async () => {
-				try { await native.release(); }
-				finally { if (this.#censusLease === lease) this.#censusLease = undefined; }
-			});
-		}};
+		const lease = {
+			native,
+			pending,
+			token,
+			releasing: false,
+			release: (): Promise<void> => {
+				// Revoke before the first await. Escaping probes retain tokens only,
+				// never an observation, its encoded image, or this native lease.
+				lease.releasing = true;
+				if (this.#censusEnrollment?.leaseToken === token) this.#censusEnrollment = undefined;
+				if (this.#censusCarried?.leaseToken === token) this.#censusCarried = undefined;
+				if (this.#censusLease === lease) this.#censusMemo.clear();
+				return (terminal ??= Promise.allSettled([...pending]).then(async () => {
+					try {
+						await native.release();
+					} finally {
+						if (this.#censusLease === lease) this.#censusLease = undefined;
+					}
+				}));
+			},
+		};
 		this.#censusLease = lease;
 		try {
 			this.#assertAvailable();
-			return Object.freeze({check: () => lease.releasing
-				? Promise.reject(new Error("NATIVE_READ_RESERVATION_RELEASED")) : native.check(), release: lease.release});
+			return Object.freeze({
+				check: () => (lease.releasing ? Promise.reject(new Error("NATIVE_READ_RESERVATION_RELEASED")) : native.check()),
+				release: lease.release,
+			});
 		} catch (primary) {
-			try { await lease.release(); }
-			catch (cleanup) { throw new AggregateError([primary, cleanup], "native issuance read acquisition cleanup failed", {cause: primary}); }
+			try {
+				await lease.release();
+			} catch (cleanup) {
+				throw new AggregateError([primary, cleanup], "native issuance read acquisition cleanup failed", {
+					cause: primary,
+				});
+			}
 			throw primary;
 		}
 	}
@@ -3021,8 +3087,10 @@ class NodeIssuanceImplementation {
 						input: captured,
 						baseline: detachIssuanceVerifiedValue(observation),
 					});
-					this.#censusEnrollment = {leaseToken: lease.token, token: Object.freeze({}), observations};
-				} catch { /* Optional capture cannot narrow the original full read. */ }
+					this.#censusEnrollment = { leaseToken: lease.token, token: Object.freeze({}), observations };
+				} catch {
+					/* Optional capture cannot narrow the original full read. */
+				}
 			}
 			return observation;
 		} finally {
@@ -3036,26 +3104,43 @@ class NodeIssuanceImplementation {
 		}
 	}
 
-	captureRecoveryCensusCurrentProbe(input: DurableIssuanceRecoveryCensusInput,
-		observation: DurableIssuanceRecoveryCensus): DurableIssuanceRecoveryCensusCurrentProbe | undefined {
+	captureRecoveryCensusCurrentProbe(
+		input: DurableIssuanceRecoveryCensusInput,
+		observation: DurableIssuanceRecoveryCensus
+	): DurableIssuanceRecoveryCensusCurrentProbe | undefined {
 		this.#assertAvailable();
-		const basis = this.#censusEnrollment, lease = this.#censusLease;
-		if (basis === undefined || lease === undefined || lease.releasing || basis.leaseToken !== lease.token ||
-			this.#readReservations.current() !== lease.native) return undefined;
+		const basis = this.#censusEnrollment,
+			lease = this.#censusLease;
+		if (
+			basis === undefined ||
+			lease === undefined ||
+			lease.releasing ||
+			basis.leaseToken !== lease.token ||
+			this.#readReservations.current() !== lease.native
+		)
+			return undefined;
 		const enrolled = basis.observations.get(observation);
 		if (enrolled === undefined) return undefined;
 		let captured: DurableIssuanceRecoveryCensusInput;
 		try {
 			captured = captureDurableIssuanceRecoveryCensusInput(input);
-			if (captured.objectId !== enrolled.input.objectId || captured.limits.maxRows !== enrolled.input.limits.maxRows ||
+			if (
+				captured.objectId !== enrolled.input.objectId ||
+				captured.limits.maxRows !== enrolled.input.limits.maxRows ||
 				captured.limits.maxBytes !== enrolled.input.limits.maxBytes ||
 				!isClosedDurableIssuanceRecord(observation, ["rows", "image", "control"]) ||
 				!samePlainCensusValue(observation, enrolled.baseline) ||
 				(ownWriteImageDebug() &&
 					!issuanceRetirementBytesEqual(encodeCanonicalSized(observation), encodeCanonicalSized(enrolled.baseline))) ||
-				this.#censusEnrollment !== basis || this.#censusLease !== lease || lease.releasing ||
-				this.#readReservations.current() !== lease.native) return undefined;
-		} catch { return undefined; }
+				this.#censusEnrollment !== basis ||
+				this.#censusLease !== lease ||
+				lease.releasing ||
+				this.#readReservations.current() !== lease.native
+			)
+				return undefined;
+		} catch {
+			return undefined;
+		}
 		basis.observations.delete(observation);
 		const revision = this.#heldRevisionNow();
 		const inputKey = `${captured.objectId}\u0000${String(captured.limits.maxRows)}\u0000${String(captured.limits.maxBytes)}`;
@@ -3077,7 +3162,11 @@ class NodeIssuanceImplementation {
 		return this.#heldRevision.read(this.#database, outside ? this.#readReservations.heldProof() : undefined);
 	}
 
-	#createCensusCurrentProbe(leaseToken: object, imageToken: object, revision: string): DurableIssuanceRecoveryCensusCurrentProbe {
+	#createCensusCurrentProbe(
+		leaseToken: object,
+		imageToken: object,
+		revision: string
+	): DurableIssuanceRecoveryCensusCurrentProbe {
 		const implementation = this;
 		const probe: DurableIssuanceRecoveryCensusCurrentProbe = Object.freeze({
 			checkCurrent: function (this: DurableIssuanceRecoveryCensusCurrentProbe): Promise<boolean> {
@@ -3215,27 +3304,48 @@ class NodeIssuanceImplementation {
 			this.#censusEnrollment?.token === imageToken || this.#heldRevisionNow() === revision;
 		const task = Promise.resolve().then(async () => {
 			this.#assertAvailable();
-			if (lease === undefined || lease.releasing || lease.token !== leaseToken ||
-				!currentImage() || this.#readReservations.current() !== lease.native) return false;
+			if (
+				lease === undefined ||
+				lease.releasing ||
+				lease.token !== leaseToken ||
+				!currentImage() ||
+				this.#readReservations.current() !== lease.native
+			)
+				return false;
 			try {
 				await lease.native.check();
 				this.#assertAvailable();
-				return this.#censusLease === lease && !lease.releasing && currentImage() &&
-					this.#readReservations.current() === lease.native;
+				return (
+					this.#censusLease === lease &&
+					!lease.releasing &&
+					currentImage() &&
+					this.#readReservations.current() === lease.native
+				);
 			} catch (cause) {
 				this.#censusEnrollment = undefined;
 				this.#censusCarried = undefined;
 				throw cause;
 			}
 		});
-		lease?.pending.add(task); this.#signOperations.add(task);
-		void task.then(() => {lease?.pending.delete(task); this.#signOperations.delete(task);},
-			() => {lease?.pending.delete(task); this.#signOperations.delete(task);});
+		lease?.pending.add(task);
+		this.#signOperations.add(task);
+		void task.then(
+			() => {
+				lease?.pending.delete(task);
+				this.#signOperations.delete(task);
+			},
+			() => {
+				lease?.pending.delete(task);
+				this.#signOperations.delete(task);
+			}
+		);
 		return task;
 	}
 
 	withNativeSignAdmission(input: unknown, sign: () => Promise<Uint8Array>): Promise<Uint8Array> {
-		const operation = this.session ? this.session.run(() => this.#withNativeSignAdmission(input, sign)) : this.#withNativeSignAdmission(input, sign);
+		const operation = this.session
+			? this.session.run(() => this.#withNativeSignAdmission(input, sign))
+			: this.#withNativeSignAdmission(input, sign);
 		this.#signOperations.add(operation);
 		void operation.then(
 			() => this.#signOperations.delete(operation),
@@ -3264,8 +3374,21 @@ class NodeIssuanceImplementation {
 					});
 			if (!this.#roomMode) enforceNativeLocalSessionFile(acquired, this.#filename, this.session, false);
 		} catch (primary) {
-			try { acquired?.close(); } catch (cleanup) { this.session?.fail(cleanup); throw new AggregateError([primary, cleanup], "native sign acquisition and native close failed", { cause: primary }); }
-			try { releaseLocal?.(); } catch (cleanup) { throw new AggregateError([primary, cleanup], "native sign acquisition and local release failed", { cause: primary }); }
+			try {
+				acquired?.close();
+			} catch (cleanup) {
+				this.session?.fail(cleanup);
+				throw new AggregateError([primary, cleanup], "native sign acquisition and native close failed", {
+					cause: primary,
+				});
+			}
+			try {
+				releaseLocal?.();
+			} catch (cleanup) {
+				throw new AggregateError([primary, cleanup], "native sign acquisition and local release failed", {
+					cause: primary,
+				});
+			}
 			throw primary;
 		}
 		const database = acquired;
@@ -3290,7 +3413,12 @@ class NodeIssuanceImplementation {
 				}
 				releaseWriter?.();
 				this.#signReleases.delete(release);
-				if (!failures.length) try { releaseLocal?.(); } catch (cause) { failures.push(cause); }
+				if (!failures.length)
+					try {
+						releaseLocal?.();
+					} catch (cause) {
+						failures.push(cause);
+					}
 				if (failures.length === 1) reject(failures[0]);
 				else if (failures.length)
 					reject(new AggregateError(failures, "native sign reservation release failed", { cause: failures[0] }));
@@ -3318,8 +3446,7 @@ class NodeIssuanceImplementation {
 						beginWriteTransaction(database);
 					}
 					began = true;
-					if (!schemaAuthorityMatches(database))
-						throw unsupported("native sign schema changed");
+					if (!schemaAuthorityMatches(database)) throw unsupported("native sign schema changed");
 				}
 				const lineage = readNativeLineage(database, captured.scope, "writer");
 				if (!lineage || lineage.exhausted || lineage.next !== captured.sequence)
@@ -3327,7 +3454,7 @@ class NodeIssuanceImplementation {
 				assertRetirementRow(database, captured.scope, captured.sequence, captured.bytes, captured.digest);
 			},
 			release,
-			() => this.session ? this.session.withOwnedOperationSigning(captured.digest, sign) : sign()
+			() => (this.session ? this.session.withOwnedOperationSigning(captured.digest, sign) : sign())
 		);
 	}
 
@@ -3408,9 +3535,12 @@ class NodeIssuanceImplementation {
 			// slice, before the writer is taken (the CAS below rechecks the source against it).
 			// An unchanged target is the snapshot's own rows, whose image was captured with them.
 			const expectedRows = withIssuanceRetirementRowFacts(byRow, () =>
-				issuanceRetirementTransitionRows(control, next, snapshot.rows));
-			const expectedImage = expectedRows === snapshot.rows ? captured
-				: withIssuanceRetirementRowFacts(byRow, () => issuanceRetirementImage(expectedRows, objectId));
+				issuanceRetirementTransitionRows(control, next, snapshot.rows)
+			);
+			const expectedImage =
+				expectedRows === snapshot.rows
+					? captured
+					: withIssuanceRetirementRowFacts(byRow, () => issuanceRetirementImage(expectedRows, objectId));
 			// Encoded once where the original first encoded it (the control write), then reused by the readback.
 			let nextBytes: Uint8Array | undefined;
 			{
@@ -3431,7 +3561,8 @@ class NodeIssuanceImplementation {
 				// control) changed since: the rows are the snapshot's and the target is the expected one
 				// (formal/issuance-retirement-transition-proof.qnt). Otherwise the rows are read again, as before;
 				// TS_DRP_DEBUG_QUOTE_STATE=1 always reads them and refuses a proof they contradict.
-				const proven = snapshot.connection === this.#database && connectionRevision(this.#database) === snapshot.revision;
+				const proven =
+					snapshot.connection === this.#database && connectionRevision(this.#database) === snapshot.revision;
 				const debug = ownWriteImageDebug();
 				let rows = snapshot.rows;
 				let sourceStale = false;
@@ -3461,15 +3592,18 @@ class NodeIssuanceImplementation {
 				}
 				// Rule A: the commit moves the BEFORE images to the one side row (or drops a stale one).
 				const planBefore = withIssuanceRetirementRowFacts(byRow, () =>
-					issuanceRetirementTransitionPlanBefore(live, next, sourceRows));
+					issuanceRetirementTransitionPlanBefore(live, next, sourceRows)
+				);
 				if (planBefore === null)
 					configuredStatement(this.#database, "DELETE FROM retirement_plan_before WHERE object_id=?").run(objectId);
 				else if (planBefore !== undefined)
-					configuredStatement(this.#database,
+					configuredStatement(
+						this.#database,
 						"INSERT INTO retirement_plan_before(object_id,record) VALUES(?,?) ON CONFLICT(object_id) DO UPDATE SET record=excluded.record"
 					).run(objectId, planBefore);
 				for (let index = 0; index < rows.plans.length; index++) {
-					const before = rows.plans[index]!, after = targetRows.plans[index]!;
+					const before = rows.plans[index]!,
+						after = targetRows.plans[index]!;
 					if (after === before) continue;
 					const written = configuredStatement(
 						this.#database,
@@ -3537,8 +3671,9 @@ class NodeIssuanceImplementation {
 		}
 		this.#assertAvailable();
 		const objectId = captureIssuanceRetirementObject(input);
-		const row = configuredStatement(this.#database, "SELECT record FROM retirement_plan_before WHERE object_id=?")
-			.get(objectId) as { record: Uint8Array } | undefined;
+		const row = configuredStatement(this.#database, "SELECT record FROM retirement_plan_before WHERE object_id=?").get(
+			objectId
+		) as { record: Uint8Array } | undefined;
 		return row === undefined ? null : new Uint8Array(row.record);
 	}
 	/**
@@ -3559,7 +3694,15 @@ class NodeIssuanceImplementation {
 			const revision = connectionRevision(connection);
 			connection.exec("COMMIT");
 			began = false;
-			return { rows, image, facts, control: record?.control ?? null, controlBytes: record?.bytes ?? null, revision, connection };
+			return {
+				rows,
+				image,
+				facts,
+				control: record?.control ?? null,
+				controlBytes: record?.bytes ?? null,
+				revision,
+				connection,
+			};
 		} finally {
 			if (began) {
 				try {
@@ -3720,12 +3863,7 @@ class NodeIssuanceImplementation {
 		for (const mark of marks) {
 			const observation = this.#queryTerminal(mark.scope, mark.authorSequence, database);
 			const status = this.#publicationStatus(observation, mark);
-			if (
-				status === "published" ||
-				status === "pruned" ||
-				status === "never-issued" ||
-				status === "foreign-digest"
-			) {
+			if (status === "published" || status === "pruned" || status === "never-issued" || status === "foreign-digest") {
 				// Definitively obsolete or non-applicable mark: drop from buffer without blocking
 				// other buffered marks or subsequent coordinated commits.
 				continue;
@@ -3749,10 +3887,7 @@ class NodeIssuanceImplementation {
 					{ authorSequence: mark.authorSequence, publishState: "published" },
 				]);
 			} catch (refusal) {
-				const code =
-					refusal !== null && typeof refusal === "object"
-						? (refusal as { code?: unknown }).code
-						: undefined;
+				const code = refusal !== null && typeof refusal === "object" ? (refusal as { code?: unknown }).code : undefined;
 				if (refusal instanceof RoomRetentionRefusal || code === "ISSUANCE_RETRY_REQUIRED") {
 					// Another process durably expired or retired this row after the mark was buffered;
 					// drop this superseded mark instead of wedging future commits/flushes.
@@ -3777,7 +3912,8 @@ class NodeIssuanceImplementation {
 	}
 
 	flushPendingPublishedMarksSync(allowDuringClose = false): void {
-		if ((!allowDuringClose && this.#closed) || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+		if ((!allowDuringClose && this.#closed) || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0)
+			return;
 		// Never block the single-threaded JS event loop synchronously waiting on a lock held by an
 		// in-process read reservation or async writer/flush; preserve retry scheduling instead.
 		if (
@@ -3831,18 +3967,24 @@ class NodeIssuanceImplementation {
 		for (;;) {
 			if (this.#pendingPublishedFlushInFlight !== undefined) {
 				await this.#pendingPublishedFlushInFlight;
-				if (this.#pendingPublishedMarks.size === 0 || (!allowDuringClose && this.#closed) || this.#poison !== undefined) return;
+				if (this.#pendingPublishedMarks.size === 0 || (!allowDuringClose && this.#closed) || this.#poison !== undefined)
+					return;
 				continue;
 			}
 			this.#clearPendingPublishedTimer();
-			if ((!allowDuringClose && this.#closed) || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0) return;
+			if ((!allowDuringClose && this.#closed) || this.#poison !== undefined || this.#pendingPublishedMarks.size === 0)
+				return;
 			const run = (async (): Promise<void> => {
 				let releaseLock: (() => void) | undefined;
 				let began = false;
 				let entries: Array<
 					readonly [
 						string,
-						Readonly<{ readonly scope: DurableIssueScope; readonly authorSequence: number; readonly digest: Uint8Array }>,
+						Readonly<{
+							readonly scope: DurableIssueScope;
+							readonly authorSequence: number;
+							readonly digest: Uint8Array;
+						}>,
 					]
 				> = [];
 				try {
@@ -3895,7 +4037,8 @@ class NodeIssuanceImplementation {
 			} finally {
 				if (this.#pendingPublishedFlushInFlight === run) this.#pendingPublishedFlushInFlight = undefined;
 			}
-			if (this.#pendingPublishedMarks.size === 0 || (!allowDuringClose && this.#closed) || this.#poison !== undefined) return;
+			if (this.#pendingPublishedMarks.size === 0 || (!allowDuringClose && this.#closed) || this.#poison !== undefined)
+				return;
 		}
 	}
 
@@ -4093,7 +4236,13 @@ class NodeIssuanceImplementation {
 			const outboxChanges = configuredStatement(
 				database,
 				"INSERT INTO issuance_outbox (object_id,author,author_sequence,digest,publish_state) VALUES(?,?,?,?,?)"
-			).run(detached.objectId, detached.author, candidate.authorSequence, candidate.envelope.digest, publishState).changes;
+			).run(
+				detached.objectId,
+				detached.author,
+				candidate.authorSequence,
+				candidate.envelope.digest,
+				publishState
+			).changes;
 			if (outboxChanges !== 1) throw this.#latchCorruption("coordinator outbox insert changed an impossible row count");
 		}
 		const newIssuedThrough = sbLineage.issuedThrough + validated.length;
@@ -4104,7 +4253,8 @@ class NodeIssuanceImplementation {
 			database,
 			"UPDATE sequence_block_lineages SET issued_through=?,reserved_capacity_bytes=? WHERE object_id=? AND author=? AND issued_through=?"
 		).run(newIssuedThrough, newReservedBytes, detached.objectId, detached.author, sbLineage.issuedThrough).changes;
-		if (sbChanges !== 1) throw this.#latchCorruption("coordinator sequence block update changed an impossible row count");
+		if (sbChanges !== 1)
+			throw this.#latchCorruption("coordinator sequence block update changed an impossible row count");
 		bumpRetirement(database, detached.objectId);
 		dropConnectionSummary(database);
 		dropConnectionSummary(this.#database);
@@ -4195,9 +4345,10 @@ class NodeIssuanceImplementation {
 			this.#idleIssueWriter = undefined;
 		};
 		const releases = Array.from(this.#signReleases);
-		const readJoined = this.session || this.#censusLease === undefined
-			? this.#readReservations.close()
-			: this.#censusLease.release().then(() => this.#readReservations.close());
+		const readJoined =
+			this.session || this.#censusLease === undefined
+				? this.#readReservations.close()
+				: this.#censusLease.release().then(() => this.#readReservations.close());
 		const needsAsyncDrain =
 			inFlightFlush !== undefined || (this.#pendingPublishedMarks.size > 0 && this.#poison === undefined);
 		if (!needsAsyncDrain) {
@@ -4268,7 +4419,9 @@ class NodeIssuanceImplementation {
 			if (status === "corrupt") throw this.#latchCorruption("publication closure is incomplete or malformed");
 			const expiryPlan = readSettlementPlanRow(this.#database, captured.scope);
 			if (expiryPlan === undefined) throw this.#latchCorruption("stored settlement plan is malformed");
-			assertSettlementExpiryPublicationExclusive(expiryPlan, [{authorSequence: captured.authorSequence, publishState: "published"}]);
+			assertSettlementExpiryPublicationExclusive(expiryPlan, [
+				{ authorSequence: captured.authorSequence, publishState: "published" },
+			]);
 			let dmlChanges = 0;
 			if (status === "pending") {
 				const changes = configuredStatement(
@@ -4696,8 +4849,14 @@ class NodeIssuanceImplementation {
 			this.#signOperations.add(operation);
 		});
 		void running.then(
-			(value) => { finishSession?.(); resolveJob(value); },
-			(primary: unknown) => { finishSession?.(); rejectJob(primary); }
+			(value) => {
+				finishSession?.();
+				resolveJob(value);
+			},
+			(primary: unknown) => {
+				finishSession?.();
+				rejectJob(primary);
+			}
 		);
 		void operation.then(
 			() => this.#signOperations.delete(operation),
@@ -4845,8 +5004,7 @@ class NodeIssuanceImplementation {
 					// plans or not (G11's form plus row 91's own-write delta; golden-path-guarantees.md:90). Only the
 					// width sizing below stays on the plan-free ("ordinary") rows.
 					if (bracketDataVersion === undefined) {
-						if (capturedContext?.planEffect === undefined && rows.plans.length === 0)
-							ordinaryRows = rows;
+						if (capturedContext?.planEffect === undefined && rows.plans.length === 0) ordinaryRows = rows;
 						else provedRows = rows;
 						bracketDataVersion = revReserveBefore.dataVersion;
 						bracketTotalChanges = revReserveBefore.totalChanges;
@@ -4877,8 +5035,12 @@ class NodeIssuanceImplementation {
 						if (dataVersion() !== bracketDataVersion || totalChanges() !== bracketTotalChanges)
 							throw issuanceRetirementRefusal("native issuance quote currency changed");
 						const bytes = readRetirementControlRecord(database as DatabaseSync, detached.objectId)?.bytes ?? null;
-						if (bytes === null ? quoteCurrency.controlBytes !== null : quoteCurrency.controlBytes === null ||
-							!issuanceRetirementBytesEqual(bytes, quoteCurrency.controlBytes))
+						if (
+							bytes === null
+								? quoteCurrency.controlBytes !== null
+								: quoteCurrency.controlBytes === null ||
+									!issuanceRetirementBytesEqual(bytes, quoteCurrency.controlBytes)
+						)
 							throw issuanceRetirementRefusal("native issuance quote control changed");
 						return;
 					}
@@ -4919,13 +5081,14 @@ class NodeIssuanceImplementation {
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
 					bracketTotalChanges += ownChanges;
 					const control = readRetirementControlRecord(database as DatabaseSync, detached.objectId);
-					quoteCurrency = {...quoteCurrency, controlBytes: control === null ? null : control.bytes};
+					quoteCurrency = { ...quoteCurrency, controlBytes: control === null ? null : control.bytes };
 				};
 				checkQuoteCurrency();
 				if (!current || !sameLineage(current, prior) || current.exhausted)
 					throw issuanceRetirementRefusal("native sign lineage changed");
 				// Quote currency is checked above, not persisted as unsigned identity.
-				const reservedChanges = Number(quoteCurrency?.controlBytes === null) + (current.pendingUnsigned === undefined ? 2 : 0);
+				const reservedChanges =
+					Number(quoteCurrency?.controlBytes === null) + (current.pendingUnsigned === undefined ? 2 : 0);
 				if (quoteCurrency === undefined) {
 					// Unquoted: the reserve's own complete read starts the bracket (issuance-own-phase-rows.qnt).
 					provedRows = retirementRows(
@@ -5016,20 +5179,14 @@ class NodeIssuanceImplementation {
 					enteredPendingBytes = canonicalWidth(ownedPending);
 				}
 				const enteredLineage: NativeLineage = { ...prior, pendingUnsigned: ownedPending };
-				if (provedRows !== undefined)
-					provedRows = ownLineageRows(provedRows, detached, enteredLineage);
+				if (provedRows !== undefined) provedRows = ownLineageRows(provedRows, detached, enteredLineage);
 				retainOwnQuotePostimage(enteringChanges);
-				const commitEnterSummary = this.#prepareSummaryCommit(
-					database,
-					revEnterBefore,
-					enterDmlChanges,
-					(state) => ({
-						objects: updateSummaryObjects(state.objects, detached.objectId, (summary) =>
-							summaryUpsertLineage(summary, detached, enteredLineage, enteredPendingBytes)
-						),
-						...(state.outbox === undefined ? {} : { outbox: state.outbox }),
-					})
-				);
+				const commitEnterSummary = this.#prepareSummaryCommit(database, revEnterBefore, enterDmlChanges, (state) => ({
+					objects: updateSummaryObjects(state.objects, detached.objectId, (summary) =>
+						summaryUpsertLineage(summary, detached, enteredLineage, enteredPendingBytes)
+					),
+					...(state.outbox === undefined ? {} : { outbox: state.outbox }),
+				}));
 				releaseWriter?.();
 				database.exec("COMMIT"); // entered marker survives an escaped signature
 				commitEnterSummary();
@@ -5101,14 +5258,7 @@ class NodeIssuanceImplementation {
 				const contended = this.#writerFree("issuance write failed");
 				if (contended !== undefined) await contended;
 			}
-			return this.#commitCandidate(
-				detached,
-				prior,
-				candidate,
-				database,
-				database !== undefined,
-				issueWriterIdentity
-			);
+			return this.#commitCandidate(detached, prior, candidate, database, database !== undefined, issueWriterIdentity);
 		} catch (error) {
 			primaryFailed = true;
 			// A committed/inherited entered marker is uncertainty even when this
@@ -5148,14 +5298,11 @@ class NodeIssuanceImplementation {
 						dropConnectionSummary(database);
 						beginWriteTransaction(database);
 						const actual = readNativeLineage(database, detached, "writer")?.pendingUnsigned;
-						if (
-							actual !== undefined &&
-							canonicalValuesEqual(actual, ownedPending)
-						) {
-							configuredStatement(database, "UPDATE lineages SET pending_unsigned=NULL WHERE object_id=? AND author=?").run(
-								detached.objectId,
-								detached.author
-							);
+						if (actual !== undefined && canonicalValuesEqual(actual, ownedPending)) {
+							configuredStatement(
+								database,
+								"UPDATE lineages SET pending_unsigned=NULL WHERE object_id=? AND author=?"
+							).run(detached.objectId, detached.author);
 							bumpRetirement(database, detached.objectId);
 						}
 						database.exec("COMMIT");
@@ -5285,7 +5432,8 @@ class NodeIssuanceImplementation {
 						image.imageDigest !== capturedContext.expectedIssuanceImageDigest ||
 						(actualControlBytes === null
 							? expectedControlBytes !== null
-							: expectedControlBytes === null || !issuanceRetirementBytesEqual(actualControlBytes, expectedControlBytes))
+							: expectedControlBytes === null ||
+								!issuanceRetirementBytesEqual(actualControlBytes, expectedControlBytes))
 					) {
 						throw issuanceRetirementRefusal("native issuance quote currency changed");
 					}
@@ -5307,7 +5455,9 @@ class NodeIssuanceImplementation {
 				if (captured.bytes.byteLength > sbLineage.reservedMaxRowBytes) {
 					const remainingSlots = Math.max(0, current.next - (targetSequence + 1));
 					const remainingReservedBytes =
-						remainingSlots > 0 ? sequenceBlockCapacityChargeBytes(remainingSlots, sbLineage.reservedMaxRowBytes, true) : 0;
+						remainingSlots > 0
+							? sequenceBlockCapacityChargeBytes(remainingSlots, sbLineage.reservedMaxRowBytes, true)
+							: 0;
 					const usage = computeSequenceBlockObjectUsage(database, detached.objectId);
 					if (
 						usage.totalBytes -
@@ -5439,7 +5589,13 @@ class NodeIssuanceImplementation {
 				const outboxChanges = configuredStatement(
 					commitDb,
 					"INSERT INTO issuance_outbox (object_id,author,author_sequence,digest,publish_state) VALUES(?,?,?,?,?)"
-				).run(detached.objectId, detached.author, candidate.authorSequence, candidate.envelope.digest, "pending").changes;
+				).run(
+					detached.objectId,
+					detached.author,
+					candidate.authorSequence,
+					candidate.envelope.digest,
+					"pending"
+				).changes;
 				if (outboxChanges !== 1) throw this.#latchCorruption("outbox insert changed an impossible row count");
 				if (expectedPlan !== undefined) {
 					const retired = readRetirementControl(commitDb, detached.objectId);
@@ -5528,7 +5684,10 @@ class NodeIssuanceImplementation {
 	 * @param buildAndSign - Builds the batch's commits; may enter the one batch crypto admission.
 	 * @returns The committed batch, in sequence order.
 	 */
-	transactIssueBatch(input: DurableIssueBatchInput, buildAndSign: DurableBuildAndSignBatch): Promise<readonly DurableIssueCommit[]> {
+	transactIssueBatch(
+		input: DurableIssueBatchInput,
+		buildAndSign: DurableBuildAndSignBatch
+	): Promise<readonly DurableIssueCommit[]> {
 		let captured: DurableIssueBatchInput;
 		try {
 			captured = captureDurableIssueBatchInput(input);
@@ -5549,8 +5708,14 @@ class NodeIssuanceImplementation {
 			this.#signOperations.add(operation);
 		});
 		void running.then(
-			(value) => { finishSession?.(); resolveJob(value); },
-			(primary: unknown) => { finishSession?.(); rejectJob(primary); }
+			(value) => {
+				finishSession?.();
+				resolveJob(value);
+			},
+			(primary: unknown) => {
+				finishSession?.();
+				rejectJob(primary);
+			}
 		);
 		void operation.then(
 			() => this.#signOperations.delete(operation),
@@ -5620,8 +5785,12 @@ class NodeIssuanceImplementation {
 									: { expectedIssuanceControlBytes: context.expectedIssuanceControlBytes }),
 							});
 				const capturedIntents = intents.map((intent, index) => {
-					if (!isClosedDurableIssuanceRecord(intent, ["exactCanonicalUnsignedVertexBytes",
-						...(Object.hasOwn(intent ?? {}, "planEffect") ? ["planEffect"] : [])]))
+					if (
+						!isClosedDurableIssuanceRecord(intent, [
+							"exactCanonicalUnsignedVertexBytes",
+							...(Object.hasOwn(intent ?? {}, "planEffect") ? ["planEffect"] : []),
+						])
+					)
 						throw invalid("native batch intent is malformed");
 					const bytes = captureIssuanceNativeSignInput({
 						scope,
@@ -5631,8 +5800,12 @@ class NodeIssuanceImplementation {
 					const planEffect = intent.planEffect === undefined ? undefined : copySettlementPlanEffect(intent.planEffect);
 					if (intent.planEffect !== undefined && planEffect === undefined)
 						throw invalid("native batch intent effect is malformed");
-					return { authorSequence: bytes.sequence, canonicalPreimageBytes: bytes.bytes, digest: bytes.digest,
-						...(planEffect === undefined ? {} : { planEffect }) };
+					return {
+						authorSequence: bytes.sequence,
+						canonicalPreimageBytes: bytes.bytes,
+						digest: bytes.digest,
+						...(planEffect === undefined ? {} : { planEffect }),
+					};
 				});
 				assertDurableIssueBatchEffects(capturedIntents.map((intent) => intent.planEffect));
 				const contended = this.#writerFree("issuance batch write failed");
@@ -5691,7 +5864,8 @@ class NodeIssuanceImplementation {
 				if ((plan?.revision ?? null) !== expectedPlanRevision)
 					throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
 				const withEffects = capturedIntents[0]!.planEffect !== undefined;
-				if (withEffects && plan === null) throw issuanceRetirementRefusal("native batch settlement plan is unavailable");
+				if (withEffects && plan === null)
+					throw issuanceRetirementRefusal("native batch settlement plan is unavailable");
 				const control: DurableIssuanceRetirementControl = priorControl ?? {
 					kind: "v3-issuance-retirement-control-1",
 					objectId: scope.objectId,
@@ -5718,10 +5892,7 @@ class NodeIssuanceImplementation {
 				const old = current.pendingUnsigned;
 				// Only the SAME whole batch may resume an existing marker (a crash after it): exact bytes,
 				// effects, plan and incarnation. Anything else is another intent's ordinal.
-				if (
-					old !== undefined &&
-					!canonicalValuesEqual({ ...old, phase: "entered" }, requested)
-				)
+				if (old !== undefined && !canonicalValuesEqual({ ...old, phase: "entered" }, requested))
 					throw issuanceRetirementRefusal("native unsigned identity or context is unresolved");
 				if (old === undefined && following.length === 0 && count !== 1) throw invalid("native batch count changed");
 				const normalized = {
@@ -5742,7 +5913,15 @@ class NodeIssuanceImplementation {
 				issuanceRetirementImageBound(markedRows, scope.objectId);
 				issuanceUnsignedBatchPostimageCharge(markedRows, scope, requested);
 				for (const intent of capturedIntents)
-					if (!issuanceRetirementAllows(priorControl, scope, intent.authorSequence, intent.canonicalPreimageBytes, intent.digest))
+					if (
+						!issuanceRetirementAllows(
+							priorControl,
+							scope,
+							intent.authorSequence,
+							intent.canonicalPreimageBytes,
+							intent.digest
+						)
+					)
 						throw issuanceRetirementRefusal("issued epoch is retired");
 				let batchMarkerDmlChanges = 0;
 				const encodedRequested = encodeCanonical(requested);
@@ -5820,7 +5999,9 @@ class NodeIssuanceImplementation {
 				void signing.catch(() => undefined);
 				return signing;
 			};
-			const built = await buildAndSign(first, (intents, sign, context, proceed) => admit(intents, sign, context, proceed));
+			const built = await buildAndSign(first, (intents, sign, context, proceed) =>
+				admit(intents, sign, context, proceed)
+			);
 			// A stopped batch commits exactly the prefix it signed, matching the marker's first intents.
 			const signed = signing === undefined ? undefined : await signing;
 			const committed = signed === undefined ? count : signed.length;
@@ -5882,12 +6063,17 @@ class NodeIssuanceImplementation {
 					this.#idleIssueWriter === undefined &&
 					(database as { isTransaction?: boolean }).isTransaction === false
 				)
-					this.#idleIssueWriter = Object.freeze({ database, dev: issueWriterIdentity.dev, ino: issueWriterIdentity.ino });
+					this.#idleIssueWriter = Object.freeze({
+						database,
+						dev: issueWriterIdentity.dev,
+						ino: issueWriterIdentity.ino,
+					});
 				else
 					try {
 						database.close();
 					} catch (error) {
-						cleanup = cleanup === undefined ? error : new AggregateError([cleanup, error], "native batch release failed");
+						cleanup =
+							cleanup === undefined ? error : new AggregateError([cleanup, error], "native batch release failed");
 					}
 				releaseWriter?.();
 				if (cleanup !== undefined)
@@ -5925,7 +6111,8 @@ class NodeIssuanceImplementation {
 			if (current === undefined) throw this.#latchCorruption("stored lineage is malformed");
 			if (marker === undefined) {
 				// A raw builder (no crypto admission): no marker may stand at these ordinals.
-				if (current.pendingUnsigned !== undefined) throw issuanceRetirementRefusal("issuance unsigned identity is unresolved");
+				if (current.pendingUnsigned !== undefined)
+					throw issuanceRetirementRefusal("issuance unsigned identity is unresolved");
 			} else if (
 				current.pendingUnsigned === undefined ||
 				!canonicalValuesEqual(current.pendingUnsigned, marker) ||
@@ -5956,7 +6143,10 @@ class NodeIssuanceImplementation {
 			let dmlChanges = 0;
 			if (candidates[0]!.planEffect !== undefined) {
 				if (plan === null) throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent");
-				if (marker !== undefined && !issuanceRetirementBytesEqual(encodeCanonical(plan), marker.exactCanonicalPlanBytes!))
+				if (
+					marker !== undefined &&
+					!issuanceRetirementBytesEqual(encodeCanonical(plan), marker.exactCanonicalPlanBytes!)
+				)
 					throw issuanceRetirementRefusal("issuance unsigned settlement source changed");
 				expectedPlan = applySettlementPlanEffects(plan, candidates);
 				const planJson = settlementPlanEntriesJson(expectedPlan!);
@@ -5980,7 +6170,8 @@ class NodeIssuanceImplementation {
 				? configuredStatement(
 						database,
 						"UPDATE lineages SET next=?,exhausted=?,pending_unsigned=NULL WHERE object_id=? AND author=? AND next=? AND exhausted=?"
-					).run(after.next, after.exhausted ? 1 : 0, scope.objectId, scope.author, prior.next, prior.exhausted ? 1 : 0).changes
+					).run(after.next, after.exhausted ? 1 : 0, scope.objectId, scope.author, prior.next, prior.exhausted ? 1 : 0)
+						.changes
 				: configuredStatement(database, "INSERT INTO lineages (object_id,author,next,exhausted) VALUES(?,?,?,?)").run(
 						scope.objectId,
 						scope.author,
@@ -6127,12 +6318,7 @@ class NodeIssuanceImplementation {
 		}
 		if (present === 0) throw new DurableIssuanceUnknownOutcomeError(scope);
 		if (present !== candidates.length) throw this.#latchCorruption("batch committed partially");
-		if (
-			expectedPlan !== null &&
-			(plan === undefined ||
-				plan === null ||
-				!canonicalValuesEqual(plan, expectedPlan))
-		)
+		if (expectedPlan !== null && (plan === undefined || plan === null || !canonicalValuesEqual(plan, expectedPlan)))
 			throw this.#latchCorruption("settlement plan differs from the committed batch effects");
 		return Object.freeze(candidates.map((candidate) => cloneDurableIssueCommit(candidate)));
 	}
@@ -6288,7 +6474,11 @@ class NodeIssuanceImplementation {
 						) {
 							throw this.#latchCorruption("selected issuance prefix is malformed");
 						}
-						const decoded = decodeDurableIssuancePreimage(issued.canonicalPreimageBytes, captured.scope, authorSequence);
+						const decoded = decodeDurableIssuancePreimage(
+							issued.canonicalPreimageBytes,
+							captured.scope,
+							authorSequence
+						);
 						if (decoded === undefined) throw this.#latchCorruption("selected issuance preimage is malformed");
 						if (
 							(authenticatedSettled && decoded.epoch > captured.closedEpoch) ||
@@ -6326,7 +6516,11 @@ class NodeIssuanceImplementation {
 						if (issued === undefined || outbox === undefined || !bytesEqual(issued.digest, outbox.digest)) {
 							throw this.#latchCorruption("selected issuance prefix is malformed");
 						}
-						const decoded = decodeDurableIssuancePreimage(issued.canonicalPreimageBytes, captured.scope, authorSequence);
+						const decoded = decodeDurableIssuancePreimage(
+							issued.canonicalPreimageBytes,
+							captured.scope,
+							authorSequence
+						);
 						if (decoded === undefined) throw this.#latchCorruption("selected issuance preimage is malformed");
 						if (
 							(authenticatedSettled && decoded.epoch > captured.closedEpoch) ||
@@ -6344,7 +6538,8 @@ class NodeIssuanceImplementation {
 			// Its whole-object census refuses any unclassified row as retryable, so it runs only
 			// after the selected prefix has latched its own corruption; still before any write.
 			assertIssuanceInheritedTargetPruningAllowed(
-				retirementRows(this.#database, captured.scope.objectId, ISSUANCE_RETIREMENT_LIMITS, undefined, revBefore.raw).plans,
+				retirementRows(this.#database, captured.scope.objectId, ISSUANCE_RETIREMENT_LIMITS, undefined, revBefore.raw)
+					.plans,
 				captured.scope,
 				from,
 				captured.throughAuthorSequence
@@ -6481,7 +6676,10 @@ class NodeIssuanceImplementation {
 		this.session?.assertOwnedAuthor(captured.scope.author);
 		const key = sequenceBlockScopeKey(captured.scope);
 		const existingActive = this.#activeBlocks.get(key);
-		if (existingActive !== undefined && (existingActive.cursor < existingActive.to || existingActive.unsaved.length > 0)) {
+		if (
+			existingActive !== undefined &&
+			(existingActive.cursor < existingActive.to || existingActive.unsaved.length > 0)
+		) {
 			throw failure("ISSUANCE_RETRY_REQUIRED", "active sequence block still has unconsumed or unflushed rows");
 		}
 		const contended = this.#writerFree("sequence block reservation failed");
@@ -6501,7 +6699,10 @@ class NodeIssuanceImplementation {
 			}
 			const existingSb = readSequenceBlockLineage(this.#database, captured.scope);
 			if (existingSb !== null && existingSb.issuedThrough < current.next) {
-				throw failure("ISSUANCE_RETRY_REQUIRED", "abandoned sequence block range must be closed with a gap record first");
+				throw failure(
+					"ISSUANCE_RETRY_REQUIRED",
+					"abandoned sequence block range must be closed with a gap record first"
+				);
 			}
 			if (captured.strictOnly && !hasSequenceBlockStrictOnlyColumn(this.#database)) {
 				throw createDurableIssuanceFailure(
@@ -6537,12 +6738,12 @@ class NodeIssuanceImplementation {
 						this.#database,
 						"UPDATE lineages SET next=? WHERE object_id=? AND author=? AND next=? AND exhausted=0 AND pending_unsigned IS NULL"
 					).run(to, captured.scope.objectId, captured.scope.author, current.next).changes
-				: configuredStatement(this.#database, "INSERT INTO lineages (object_id,author,next,exhausted) VALUES(?,?,?,0)").run(
-						captured.scope.objectId,
-						captured.scope.author,
-						to
-					).changes;
-			if (lineageChanges !== 1) throw this.#latchCorruption("sequence block lineage update changed an impossible row count");
+				: configuredStatement(
+						this.#database,
+						"INSERT INTO lineages (object_id,author,next,exhausted) VALUES(?,?,?,0)"
+					).run(captured.scope.objectId, captured.scope.author, to).changes;
+			if (lineageChanges !== 1)
+				throw this.#latchCorruption("sequence block lineage update changed an impossible row count");
 			if (hasSequenceBlockStrictOnlyColumn(this.#database)) {
 				configuredStatement(
 					this.#database,
@@ -6685,7 +6886,13 @@ class NodeIssuanceImplementation {
 				const outboxChanges = configuredStatement(
 					this.#database,
 					"INSERT INTO issuance_outbox (object_id,author,author_sequence,digest,publish_state) VALUES(?,?,?,?,?)"
-				).run(detached.objectId, detached.author, candidate.authorSequence, candidate.envelope.digest, publishState).changes;
+				).run(
+					detached.objectId,
+					detached.author,
+					candidate.authorSequence,
+					candidate.envelope.digest,
+					publishState
+				).changes;
 				if (outboxChanges !== 1) throw this.#latchCorruption("flush outbox insert changed an impossible row count");
 			}
 			const newIssuedThrough = sbLineage.issuedThrough + validated.length;
@@ -6735,7 +6942,8 @@ class NodeIssuanceImplementation {
 		assertDurableIssueScope(input.scope);
 		const detached = copyDurableIssueScope(input.scope);
 		this.session?.assertOwnedAuthor(detached.author);
-		const requestedNextBlockSize = input.nextBlockSize === undefined ? SEQUENCE_BLOCK_DEFAULT_SIZE : input.nextBlockSize;
+		const requestedNextBlockSize =
+			input.nextBlockSize === undefined ? SEQUENCE_BLOCK_DEFAULT_SIZE : input.nextBlockSize;
 		if (
 			typeof requestedNextBlockSize !== "number" ||
 			!Number.isSafeInteger(requestedNextBlockSize) ||
@@ -6747,8 +6955,7 @@ class NodeIssuanceImplementation {
 		const strictOnly = input.strictOnly === true;
 		// Legacy databases without `strict_only` cannot persist strict reservation provenance;
 		// close the abandoned gap cleanly without opening a new strict-only sequence block.
-		const nextBlockSize =
-			strictOnly && !hasSequenceBlockStrictOnlyColumn(this.#database) ? 0 : requestedNextBlockSize;
+		const nextBlockSize = strictOnly && !hasSequenceBlockStrictOnlyColumn(this.#database) ? 0 : requestedNextBlockSize;
 		const maxRowBytes = input.maxRowBytes === undefined ? SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES : input.maxRowBytes;
 		if (
 			typeof maxRowBytes !== "number" ||
@@ -6756,7 +6963,9 @@ class NodeIssuanceImplementation {
 			maxRowBytes < SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES ||
 			maxRowBytes > SEQUENCE_BLOCK_MAX_ROW_BYTES
 		) {
-			throw invalid(`maxRowBytes must be a safe integer in [${SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES}, ${SEQUENCE_BLOCK_MAX_ROW_BYTES}]`);
+			throw invalid(
+				`maxRowBytes must be a safe integer in [${SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES}, ${SEQUENCE_BLOCK_MAX_ROW_BYTES}]`
+			);
 		}
 		if (!isV7SequenceBlockStore(this.#database)) {
 			throw invalid("scope has no abandoned sequence block range to close");
@@ -6813,10 +7022,8 @@ class NodeIssuanceImplementation {
 			if (current.exhausted || gapSequence + 1 + nextBlockSize > Number.MAX_SAFE_INTEGER) {
 				throw failure("ISSUANCE_EXHAUSTED", "author sequence lineage cannot advance past gap");
 			}
-			const nextPrecharge =
-				nextBlockSize > 0 ? sequenceBlockCapacityChargeBytes(nextBlockSize, maxRowBytes, true) : 0;
-			const abandonedSlackBytes =
-				(to - from) * (currentSb.reservedMaxRowBytes + SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES);
+			const nextPrecharge = nextBlockSize > 0 ? sequenceBlockCapacityChargeBytes(nextBlockSize, maxRowBytes, true) : 0;
+			const abandonedSlackBytes = (to - from) * (currentSb.reservedMaxRowBytes + SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES);
 			const abandonedSlackRows = (to - from) * 2;
 			const usage = computeSequenceBlockObjectUsage(this.#database, detached.objectId, detached);
 			if (
@@ -7126,14 +7333,7 @@ class NodeIssuanceImplementation {
 				const planChanges = configuredStatement(
 					database,
 					"UPDATE settlement_plans SET revision=?,fence_sequence=?,entries_json=? WHERE object_id=? AND author=? AND revision=?"
-				).run(
-					updated.revision,
-					updated.fenceSequence,
-					planJson,
-					scope.objectId,
-					scope.author,
-					plan.revision
-				).changes;
+				).run(updated.revision, updated.fenceSequence, planJson, scope.objectId, scope.author, plan.revision).changes;
 				if (planChanges !== 1) throw this.#latchCorruption("settlement plan effect changed an impossible row count");
 				dmlChanges += 1;
 			}
@@ -7644,12 +7844,19 @@ export function createNodeDurableIssuanceStoreImplementation(
 				implementation.transactIssueBatch(input, buildAndSign),
 			transactWriteSettlementPlan: wrapWrite((input: unknown) => implementation.transactWriteSettlementPlan(input)),
 		});
-		const readBoundedRecoveryCensus: DurableIssuanceRecoveryCensusReader = (input) => implementation.readBoundedRecoveryCensus(input);
-		Object.defineProperty(readBoundedRecoveryCensus, "captureCurrentProbe", {value: function (
-			this: DurableIssuanceRecoveryCensusReader, input: DurableIssuanceRecoveryCensusInput, observation: DurableIssuanceRecoveryCensus
-		) {
-			return this === readBoundedRecoveryCensus ? implementation.captureRecoveryCensusCurrentProbe(input, observation) : undefined;
-		}});
+		const readBoundedRecoveryCensus: DurableIssuanceRecoveryCensusReader = (input) =>
+			implementation.readBoundedRecoveryCensus(input);
+		Object.defineProperty(readBoundedRecoveryCensus, "captureCurrentProbe", {
+			value: function (
+				this: DurableIssuanceRecoveryCensusReader,
+				input: DurableIssuanceRecoveryCensusInput,
+				observation: DurableIssuanceRecoveryCensus
+			) {
+				return this === readBoundedRecoveryCensus
+					? implementation.captureRecoveryCensusCurrentProbe(input, observation)
+					: undefined;
+			},
+		});
 		Object.freeze(readBoundedRecoveryCensus);
 		const maintenance = Object.freeze({
 			readBoundedRecoveryCensus,
@@ -7662,7 +7869,9 @@ export function createNodeDurableIssuanceStoreImplementation(
 			readRetirementPlanBefore: (input: { readonly objectId: string }) =>
 				implementation.readRetirementPlanBefore(input),
 			inspectPruningState: (scope: DurableIssueScope) => implementation.inspectPruningState(scope),
-			pruneAuthenticatedSettledPrefix: wrapWrite((input: unknown) => implementation.pruneAuthenticatedSettledPrefix(input)),
+			pruneAuthenticatedSettledPrefix: wrapWrite((input: unknown) =>
+				implementation.pruneAuthenticatedSettledPrefix(input)
+			),
 			prunePublishedPrefix: wrapWrite((input: unknown) => implementation.prunePublishedPrefix(input)),
 		});
 		maintenanceByStore.set(store, maintenance);
@@ -7862,14 +8071,16 @@ export async function acquireNodeRoomIssuanceStoreRetirement(
 	input: Readonly<{ objectId: string }>
 ): Promise<DurableIssuanceRetirementControlRead> {
 	const entry = typeof store === "object" && store !== null ? roomIssuanceStores.get(store) : undefined;
-	if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	if (entry === undefined || entry.roomFilename !== resolve(roomFilename))
+		throw new TypeError("RETENTION_FOREIGN_OWNER");
 	return acquireNodeRoomIssuanceRetirement(session, input);
 }
 
 export function nodeRoomIssuanceRetentionSection(roomFilename: string, store?: unknown): NodeRoomRetentionSection {
 	if (store !== undefined) {
 		const entry = typeof store === "object" && store !== null ? roomIssuanceStores.get(store) : undefined;
-		if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+		if (entry === undefined || entry.roomFilename !== resolve(roomFilename))
+			throw new TypeError("RETENTION_FOREIGN_OWNER");
 	}
 	return Object.freeze<NodeRoomRetentionSection>({
 		owner: "issuance" as const,
@@ -7888,7 +8099,8 @@ export function nodeRoomIssuanceRetentionSection(roomFilename: string, store?: u
 			if (!birth) {
 				chargeRetentionRow(book, "issuance", "retirementControls", objectId, {
 					objectId,
-					record: rawControlRow.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : rawControlRow.record,
+					record:
+						rawControlRow.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : rawControlRow.record,
 				});
 			}
 
@@ -7990,10 +8202,16 @@ export function nodeRoomIssuanceRetentionSection(roomFilename: string, store?: u
 				compose: async (labels: RoomRetentionLabels) => {
 					let committed: DurableIssuanceRetirementControl;
 					try {
-						const prepared = await createIssuanceRetirementControlRead(current, image, async (next) => next).prepareFence(
-							preparation(labels)
-						);
-						committed = await createIssuanceRetirementControlRead(prepared, image, async (next) => next).commitPrepared();
+						const prepared = await createIssuanceRetirementControlRead(
+							current,
+							image,
+							async (next) => next
+						).prepareFence(preparation(labels));
+						committed = await createIssuanceRetirementControlRead(
+							prepared,
+							image,
+							async (next) => next
+						).commitPrepared();
 						planBefore = issuanceRetirementTransitionPlanBefore(prepared, committed, rows);
 					} catch {
 						return retentionStale("issuance:transition");
@@ -8012,7 +8230,10 @@ export function nodeRoomIssuanceRetentionSection(roomFilename: string, store?: u
 					try {
 						for (const row of rewrites) {
 							writeBook.write({ kind: "rewrite", owner: "issuance", store: "settlementPlans" });
-							const { beforeRevision, after } = row.value as Readonly<{ beforeRevision: number; after: SettlementPlan }>;
+							const { beforeRevision, after } = row.value as Readonly<{
+								beforeRevision: number;
+								after: SettlementPlan;
+							}>;
 							const written = configuredStatement(
 								database,
 								"UPDATE settlement_plans SET revision=?,fence_sequence=?,entries_json=? WHERE object_id=? AND author=? AND revision=?"

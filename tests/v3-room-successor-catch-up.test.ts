@@ -22,7 +22,10 @@ afterEach(() => {
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 function channelPair(): [V3RoomSuccessorChannel, V3RoomSuccessorChannel] {
-	const listeners = [new Set<(sender: string, bytes: Uint8Array) => void>(), new Set<(sender: string, bytes: Uint8Array) => void>()];
+	const listeners = [
+		new Set<(sender: string, bytes: Uint8Array) => void>(),
+		new Set<(sender: string, bytes: Uint8Array) => void>(),
+	];
 	const ids = ["creator-peer", "member-peer"] as const;
 	const channel = (index: 0 | 1): V3RoomSuccessorChannel => ({
 		localPeerId: ids[index],

@@ -313,7 +313,9 @@ async function recordClosedMembershipAtImage(store: JournalFacade, record: Funct
 		scope?: unknown;
 		exactCanonicalMembershipBytes?: unknown;
 	};
-	const image = await store.readRetirementImage!({ objectId } as Parameters<NonNullable<JournalFacade["readRetirementImage"]>>[0]);
+	const image = await store.readRetirementImage!({ objectId } as Parameters<
+		NonNullable<JournalFacade["readRetirementImage"]>
+	>[0]);
 	if (image.ok !== true) return Object.freeze({ image });
 	const recorded: unknown = await Reflect.apply(record, undefined, [
 		{

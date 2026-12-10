@@ -67,14 +67,24 @@ export function resolveRecoveryPoolAutoMaintenanceOptions(options: RecoveryPoolA
 export function startRecoveryPoolAutoScheduler(input: RecoveryPoolAutoSchedulerInput): Readonly<{ stop(): void }> {
 	const { idleMilliseconds, maxBackoffMilliseconds } = resolveRecoveryPoolAutoMaintenanceOptions(input.options);
 	const observe = input.options.onResult;
-	let stopped = false, timer: unknown, delay = idleMilliseconds, settledEpoch: number | undefined;
+	let stopped = false,
+		timer: unknown,
+		delay = idleMilliseconds,
+		settledEpoch: number | undefined;
 	let seen = input.activity();
 	const report = (outcome: RecoveryPoolAutoMaintenanceOutcome): void => {
-		try { observe?.(outcome); } catch { /* Observation cannot alter scheduling. */ }
+		try {
+			observe?.(outcome);
+		} catch {
+			/* Observation cannot alter scheduling. */
+		}
 	};
 	const arm = (milliseconds: number): void => {
 		if (stopped || !input.open()) return;
-		timer = input.setTimer(() => { timer = undefined; void tick(); }, milliseconds);
+		timer = input.setTimer(() => {
+			timer = undefined;
+			void tick();
+		}, milliseconds);
 	};
 	const changed = (): boolean => {
 		const current = input.activity();

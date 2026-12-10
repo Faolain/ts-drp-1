@@ -14,10 +14,7 @@
  * 2. `@ts-drp/ephemeral` v4 channels (`createWanChaosEphemeralTransport`)
  * 3. `MultiSignerCloseCoordinator` BFT mesh (`createWanChaosMultiSignerMesh`)
  */
-import type {
-	MultiSignerRoomTransport,
-	MultiSignerWireMessage,
-} from "./multisigner-room-close.js";
+import type { MultiSignerRoomTransport, MultiSignerWireMessage } from "./multisigner-room-close.js";
 
 export interface WanChaosConfig {
 	/** Deterministic PRNG seed (32-bit unsigned integer). */
@@ -495,12 +492,7 @@ export function createWanChaosMultiSignerMesh(
 		}
 	};
 
-	const sendToPeer = (
-		fromPeerId: string,
-		toPeerId: string,
-		message: MultiSignerWireMessage,
-		attempt: number
-	): void => {
+	const sendToPeer = (fromPeerId: string, toPeerId: string, message: MultiSignerWireMessage, attempt: number): void => {
 		if (meshClosed || disconnected.has(fromPeerId) || disconnected.has(toPeerId)) return;
 		const fromGen = peerGeneration.get(fromPeerId) ?? 0;
 		const toGen = peerGeneration.get(toPeerId) ?? 0;
@@ -533,16 +525,19 @@ export function createWanChaosMultiSignerMesh(
 			attempt < maxRetries &&
 			!meshClosed
 		) {
-			const timer = setTimeout(() => {
-				retransmitTimers.delete(timer);
-				if (
-					!meshClosed &&
-					(peerGeneration.get(fromPeerId) ?? 0) === fromGen &&
-					(peerGeneration.get(toPeerId) ?? 0) === toGen
-				) {
-					sendToPeer(fromPeerId, toPeerId, message, attempt + 1);
-				}
-			}, Math.max(1, Math.round(options.reliableRetransmitMs * engine.config.timeScale)));
+			const timer = setTimeout(
+				() => {
+					retransmitTimers.delete(timer);
+					if (
+						!meshClosed &&
+						(peerGeneration.get(fromPeerId) ?? 0) === fromGen &&
+						(peerGeneration.get(toPeerId) ?? 0) === toGen
+					) {
+						sendToPeer(fromPeerId, toPeerId, message, attempt + 1);
+					}
+				},
+				Math.max(1, Math.round(options.reliableRetransmitMs * engine.config.timeScale))
+			);
 			retransmitTimers.add(timer);
 		}
 	};
@@ -603,7 +598,12 @@ export function createWanChaosMultiSignerMesh(
 export interface WanChaosByteBus {
 	readonly engine: WanChaosEngine;
 	register(peerId: string, onDeliver: (from: string, bytes: Uint8Array, meta: WanDeliveryMeta) => void): () => void;
-	send(from: string, to: string, bytes: Uint8Array, options?: Readonly<{ readonly bypassLoss?: boolean }>): WanTransmitResult;
+	send(
+		from: string,
+		to: string,
+		bytes: Uint8Array,
+		options?: Readonly<{ readonly bypassLoss?: boolean }>
+	): WanTransmitResult;
 	broadcast(from: string, bytes: Uint8Array, recipients?: readonly string[]): readonly WanTransmitResult[];
 	peers(): readonly string[];
 }
@@ -645,11 +645,7 @@ export function createWanChaosByteBus(engine: WanChaosEngine): WanChaosByteBus {
 			};
 		},
 		send,
-		broadcast: (
-			from: string,
-			bytes: Uint8Array,
-			recipients?: readonly string[]
-		): readonly WanTransmitResult[] => {
+		broadcast: (from: string, bytes: Uint8Array, recipients?: readonly string[]): readonly WanTransmitResult[] => {
 			const targets = recipients ?? [...receivers.keys()].filter((peerId) => peerId !== from);
 			return targets.map((to: string) => send(from, to, bytes));
 		},

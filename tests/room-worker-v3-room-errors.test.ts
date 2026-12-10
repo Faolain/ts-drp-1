@@ -68,7 +68,11 @@ describe("v3 room errors across the room worker boundary", () => {
 					"application-state-limit",
 					"v3 local operation would pass the room's application state limit (32768 bytes)"
 				),
-				{ handBack: { sourceSequence: 7, intent: 0 }, kind: "application-state-limit", reason: "application-state-limit" },
+				{
+					handBack: { sourceSequence: 7, intent: 0 },
+					kind: "application-state-limit",
+					reason: "application-state-limit",
+				},
 			],
 			[
 				new nodeRoom.V3RoomStateLimitRefused(

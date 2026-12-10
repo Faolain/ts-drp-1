@@ -147,7 +147,9 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 		const commitBatch = Reflect.get(
 			store as object,
 			Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch")
-		) as (input: unknown) => Promise<
+		) as (
+			input: unknown
+		) => Promise<
 			| { ok: true; value: { generation: { state: string }; stepResults: readonly unknown[] } }
 			| { ok: false; reason: string }
 		>;
@@ -274,11 +276,17 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 
 		// Path 1: single-tx openAndCommitSmallSnapshot (openScope + 3 chunks + verify + complete in 1 strict tx).
 		const counter = countTransactions();
-		const openAtomic = Reflect.get(store as object, Symbol.for("ts-drp.storage-browser.openAndCommitSmallSnapshot")) as (
+		const openAtomic = Reflect.get(
+			store as object,
+			Symbol.for("ts-drp.storage-browser.openAndCommitSmallSnapshot")
+		) as (
 			decl: unknown,
 			chunks: readonly Uint8Array[]
 		) => Promise<
-			Readonly<{ scope: SnapshotQuarantineScope<SnapshotVerificationReceipt>; reference: VerifiedSnapshotQuarantineReference }>
+			Readonly<{
+				scope: SnapshotQuarantineScope<SnapshotVerificationReceipt>;
+				reference: VerifiedSnapshotQuarantineReference;
+			}>
 		>;
 		expect(typeof openAtomic).toBe("function");
 		// Mutating caller-owned input after invoking openAndCommitSmallSnapshot cannot affect reopen.

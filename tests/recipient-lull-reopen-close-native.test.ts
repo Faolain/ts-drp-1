@@ -393,8 +393,7 @@ async function rollover(
 	await recipient.room.installCreatorSuccessor({ offer: transfer.offer, peers: transfer.peers });
 	expect(recipient.room.authority()).toMatchObject({ epoch: epoch + 1, objectId: fixture.objectId });
 	const creatorLull = await creator.room.maintainRecoveryPool();
-	const dropped =
-		options.dropCopy === true ? await dropCreatorMove(fixture, creator, recipient, epoch + 1) : undefined;
+	const dropped = options.dropCopy === true ? await dropCreatorMove(fixture, creator, recipient, epoch + 1) : undefined;
 	const requestsBefore = recipient.retainedRequests();
 	const recipientLull = await recipient.room.maintainRecoveryPool();
 	const repairRequested = recipient.retainedRequests() > requestsBefore;

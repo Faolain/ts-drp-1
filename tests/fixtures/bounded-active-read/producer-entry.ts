@@ -23,22 +23,34 @@ import { state } from "../startup-discovery/floor.js";
 import { bootstrap, hex, message, openRoom, roomInput, seed } from "../startup-discovery/room.js";
 
 async function existingNativeImage(name: string): Promise<unknown> {
-	check((await indexedDB.databases()).some((entry) => entry.name === name), "native observation never creates a database");
+	check(
+		(await indexedDB.databases()).some((entry) => entry.name === name),
+		"native observation never creates a database"
+	);
 	const db = await database(name);
 	try {
 		const names = [...db.objectStoreNames];
 		check(names.length > 0, "existing native owner has its original stores");
-		const tx = db.transaction(names, "readonly"), terminal = done(tx);
-		const tables = await Promise.all(names.map(async (table) => {
-			const store = tx.objectStore(table);
-			const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
-			check(keys.length === values.length, "exact native keys and values paired");
-			return { table, keys, values };
-		}));
+		const tx = db.transaction(names, "readonly"),
+			terminal = done(tx);
+		const tables = await Promise.all(
+			names.map(async (table) => {
+				const store = tx.objectStore(table);
+				const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
+				check(keys.length === values.length, "exact native keys and values paired");
+				return { table, keys, values };
+			})
+		);
 		await terminal;
-		return { name, version: db.version, names,
-			canonicalImage: Array.from(encodeCanonical(tables, { maxBytes: 8_388_608, maxItems: 65_536 })) };
-	} finally { db.close(); }
+		return {
+			name,
+			version: db.version,
+			names,
+			canonicalImage: Array.from(encodeCanonical(tables, { maxBytes: 8_388_608, maxItems: 65_536 })),
+		};
+	} finally {
+		db.close();
+	}
 }
 
 async function census(identity: string, objectId: string): Promise<Record<string, unknown>> {
@@ -67,22 +79,51 @@ async function census(identity: string, objectId: string): Promise<Record<string
 	}
 }
 Object.assign(globalThis, {
-	boundedCreatorFacadeHandoff: async (identity: string, targetEpoch = 2, corruptHistoricalSignature = false, unmatchedPlan = false, censusPositive = false, durableIntent = false): Promise<unknown> => {
+	boundedCreatorFacadeHandoff: async (
+		identity: string,
+		targetEpoch = 2,
+		corruptHistoricalSignature = false,
+		unmatchedPlan = false,
+		censusPositive = false,
+		durableIntent = false
+	): Promise<unknown> => {
 		check(targetEpoch === 2 || targetEpoch === 4, "fixed original characterization or genuine turnover workload");
-		check(typeof corruptHistoricalSignature === "boolean" && (!corruptHistoricalSignature || targetEpoch === 4), "fixed historical crypto negative only at original turnover");
-		check(typeof unmatchedPlan === "boolean" && (!unmatchedPlan || (targetEpoch === 4 && !corruptHistoricalSignature)), "fixed unmatched mechanical plan only at original turnover");
-		check(typeof censusPositive === "boolean" && (!censusPositive || (targetEpoch === 4 && !corruptHistoricalSignature && !unmatchedPlan)), "fixed new census positive at original turnover");
-		check(typeof durableIntent === "boolean" && (!durableIntent || (targetEpoch === 4 && !corruptHistoricalSignature && !unmatchedPlan && !censusPositive)), "fixed durable intent only at genuine public turnover");
+		check(
+			typeof corruptHistoricalSignature === "boolean" && (!corruptHistoricalSignature || targetEpoch === 4),
+			"fixed historical crypto negative only at original turnover"
+		);
+		check(
+			typeof unmatchedPlan === "boolean" && (!unmatchedPlan || (targetEpoch === 4 && !corruptHistoricalSignature)),
+			"fixed unmatched mechanical plan only at original turnover"
+		);
+		check(
+			typeof censusPositive === "boolean" &&
+				(!censusPositive || (targetEpoch === 4 && !corruptHistoricalSignature && !unmatchedPlan)),
+			"fixed new census positive at original turnover"
+		);
+		check(
+			typeof durableIntent === "boolean" &&
+				(!durableIntent || (targetEpoch === 4 && !corruptHistoricalSignature && !unmatchedPlan && !censusPositive)),
+			"fixed durable intent only at genuine public turnover"
+		);
 		// The original signed no-settlement profile naturally registers the filtered
 		// successor facade at epoch two. No raw recovery or owner substitution.
 		const b = await bootstrap(identity, "creator-trusted-v1");
 		let room: Awaited<ReturnType<typeof openRoom>> | undefined;
 		let nativeFloor:
-			| Awaited<ReturnType<typeof import("../../../packages/storage-browser/dist/src/index.js").createBrowserRoomHeadAuthority>>
+			| Awaited<
+					ReturnType<
+						typeof import("../../../packages/storage-browser/dist/src/index.js").createBrowserRoomHeadAuthority
+					>
+			  >
 			| undefined;
 		const milestones: Record<string, unknown>[] = [];
 		let snapshotObserver:
-			| Awaited<ReturnType<typeof import("../../../packages/storage-browser/dist/src/snapshot-transfer.js").createBrowserSnapshotQuarantineStore>>
+			| Awaited<
+					ReturnType<
+						typeof import("../../../packages/storage-browser/dist/src/snapshot-transfer.js").createBrowserSnapshotQuarantineStore
+					>
+			  >
 			| undefined;
 		const pool = async (): Promise<unknown> => snapshotObserver?.recoveryStatus();
 		let stage = "room-setup",
@@ -93,7 +134,11 @@ Object.assign(globalThis, {
 		let nativeCensusPositive: Record<string, unknown> | undefined;
 		let durableRetirement: Record<string, unknown> | undefined;
 		let issuanceObserver:
-			| Awaited<ReturnType<typeof import("../../../packages/storage-browser/dist/src/issuance.js").createBrowserDurableIssuanceStore>>
+			| Awaited<
+					ReturnType<
+						typeof import("../../../packages/storage-browser/dist/src/issuance.js").createBrowserDurableIssuanceStore
+					>
+			  >
 			| undefined;
 		try {
 			if (targetEpoch === 4) {
@@ -106,12 +151,18 @@ Object.assign(globalThis, {
 					initialization: { kind: "create" },
 				});
 				room = await createV3RoomSession({ ...(await roomInput(b, "create")), roomHeadAuthority: nativeFloor });
-				const { createBrowserSnapshotQuarantineStore } = await import("../../../packages/storage-browser/dist/src/snapshot-transfer.js");
+				const { createBrowserSnapshotQuarantineStore } = await import(
+					"../../../packages/storage-browser/dist/src/snapshot-transfer.js"
+				);
 				snapshotObserver = await createBrowserSnapshotQuarantineStore({ primaryDatabaseName: identity });
 			} else room = await openRoom(b, "create");
 			stage = "issue0";
 			await room.issue(message("facade-issue0"));
-			milestones.push({ site: "issue0", projection: room.projection(), ...(snapshotObserver ? { pool: await pool() } : {}) });
+			milestones.push({
+				site: "issue0",
+				projection: room.projection(),
+				...(snapshotObserver ? { pool: await pool() } : {}),
+			});
 			for (let epoch = 1; epoch <= targetEpoch; epoch++) {
 				stage = "close" + (epoch - 1);
 				const closed = await room.sealEpoch();
@@ -120,7 +171,12 @@ Object.assign(globalThis, {
 				await room.adoptCreatorSuccessor();
 				const authority = room.authority();
 				check(authority?.epoch === epoch, "genuine public adjacent successor activated");
-				milestones.push({ site: stage, authority, native: await census(identity, b.objectId), ...(snapshotObserver ? { pool: await pool() } : {}) });
+				milestones.push({
+					site: stage,
+					authority,
+					native: await census(identity, b.objectId),
+					...(snapshotObserver ? { pool: await pool() } : {}),
+				});
 				stage = "issue" + epoch;
 				await room.issue(message("facade-issue" + epoch));
 				milestones.push({ site: stage, projection: room.projection() });
@@ -133,36 +189,74 @@ Object.assign(globalThis, {
 					"all original public issues remain projected exactly once"
 				);
 			const beforePool = await snapshotObserver?.recoveryStatus();
-			milestones.push({ site: stage, authority: room.authority(), native: await census(identity, b.objectId), ...(beforePool ? { pool: beforePool } : {}) });
+			milestones.push({
+				site: stage,
+				authority: room.authority(),
+				native: await census(identity, b.objectId),
+				...(beforePool ? { pool: beforePool } : {}),
+			});
 			if (targetEpoch === 4)
-				check(beforePool?.recoveryScopes === 4 && beforePool.limits.maxRecoveryScopes === 4, "genuine original pool-full boundary reached without fabricated scopes");
-			const retirementImages = async (): Promise<unknown[]> => Promise.all([
-				identity, identity + "--ahe", identity + "--drp-issuance-v1",
-				identity + "--drp-snapshot-quarantine-v1", identity + "--startup-floor", identity + "--drp-live-journal-v1",
-			].map(existingNativeImage));
+				check(
+					beforePool?.recoveryScopes === 4 && beforePool.limits.maxRecoveryScopes === 4,
+					"genuine original pool-full boundary reached without fabricated scopes"
+				);
+			const retirementImages = async (): Promise<unknown[]> =>
+				Promise.all(
+					[
+						identity,
+						identity + "--ahe",
+						identity + "--drp-issuance-v1",
+						identity + "--drp-snapshot-quarantine-v1",
+						identity + "--startup-floor",
+						identity + "--drp-live-journal-v1",
+					].map(existingNativeImage)
+				);
 			const beforeRetirement = durableIntent ? await retirementImages() : undefined;
 			stage = "close" + targetEpoch;
 			if (censusPositive) {
-				const { createBrowserDurableIssuanceStore } = await import("../../../packages/storage-browser/dist/src/issuance.js");
-				const { resolveBrowserDurableIssuancePruningMaintenance } = await import("../../../packages/storage-browser/dist/src/issuance-maintenance.js");
+				const { createBrowserDurableIssuanceStore } = await import(
+					"../../../packages/storage-browser/dist/src/issuance.js"
+				);
+				const { resolveBrowserDurableIssuancePruningMaintenance } = await import(
+					"../../../packages/storage-browser/dist/src/issuance-maintenance.js"
+				);
 				issuanceObserver = await createBrowserDurableIssuanceStore({ primaryDatabaseName: identity });
 				const owner = resolveBrowserDurableIssuancePruningMaintenance(issuanceObserver);
 				check(owner !== undefined, "original native census owner exists");
 				const acquire: unknown = Reflect.get(issuanceObserver, "acquireNativeReadReservation");
 				const read: unknown = Reflect.get(owner, "readBoundedRecoveryCensus");
-				check(typeof acquire === "function" && typeof read === "function", "original native census and reservation methods exist");
-				const before = await existingNativeImage(identity + "--drp-issuance-v1") as { canonicalImage: number[] };
-				const held = await Reflect.apply(acquire, issuanceObserver, [{ objectId: b.objectId }]) as { check(): Promise<void>; release(): Promise<void> };
-				let failedRead = false, primaryRead: unknown;
+				check(
+					typeof acquire === "function" && typeof read === "function",
+					"original native census and reservation methods exist"
+				);
+				const before = (await existingNativeImage(identity + "--drp-issuance-v1")) as { canonicalImage: number[] };
+				const held = (await Reflect.apply(acquire, issuanceObserver, [{ objectId: b.objectId }])) as {
+					check(): Promise<void>;
+					release(): Promise<void>;
+				};
+				let failedRead = false,
+					primaryRead: unknown;
 				try {
 					await held.check();
-					const observed = await Reflect.apply(read, owner, [{ objectId: b.objectId, limits: { maxRows: 1024, maxBytes: 262144 } }]) as {
+					const observed = (await Reflect.apply(read, owner, [
+						{ objectId: b.objectId, limits: { maxRows: 1024, maxBytes: 262144 } },
+					])) as {
 						rows: { lineages: Record<string, unknown>[]; issued: unknown[]; outbox: unknown[]; plans: unknown[] };
-						image: { logicalBytes: number; lineageCount: number; issuedCount: number; outboxCount: number; planCount: number };
+						image: {
+							logicalBytes: number;
+							lineageCount: number;
+							issuedCount: number;
+							outboxCount: number;
+							planCount: number;
+						};
 					};
-					const tables = decodeCanonical(Uint8Array.from(before.canonicalImage)) as { table: string; keys: unknown[]; values: unknown[] }[];
+					const tables = decodeCanonical(Uint8Array.from(before.canonicalImage)) as {
+						table: string;
+						keys: unknown[];
+						values: unknown[];
+					}[];
 					const table = (name: string): unknown[] => {
-						const found = tables.find(row => row.table === name);
+						const found = tables.find((row) => row.table === name);
 						check(found !== undefined, "actual original census table present");
 						return found.values;
 					};
@@ -175,27 +269,55 @@ Object.assign(globalThis, {
 						const legacyKeys = ["author", "exhausted", "next", "objectId"];
 						const currentKeys = [...legacyKeys, "prunedThroughAuthorSequence"].sort();
 						const legacy = JSON.stringify(keys) === JSON.stringify(legacyKeys);
-						check(legacy || JSON.stringify(keys) === JSON.stringify(currentKeys), "exact original native lineage fields");
+						check(
+							legacy || JSON.stringify(keys) === JSON.stringify(currentKeys),
+							"exact original native lineage fields"
+						);
 						return legacy ? { ...value, prunedThroughAuthorSequence: null } : value;
 					});
 					const expected = { lineages, issued: table("issuedRecords"), outbox: table("issuanceOutbox"), plans: [] };
 					// Retain the actual new read even if a subsequent equality oracle refuses.
 					nativeCensusPositive = { before, observed, heldCheck: true, noncreating: false };
-					check(JSON.stringify(Array.from(encodeCanonical(observed.rows))) === JSON.stringify(Array.from(encodeCanonical(expected))), "new census carries every exact actual addressed native row");
-					check(observed.rows.lineages.length === 1 && observed.rows.lineages[0]?.author === hex(ed25519.getPublicKey(seed(identity))) &&
-						observed.image.lineageCount === observed.rows.lineages.length && observed.image.issuedCount === observed.rows.issued.length &&
-						observed.image.outboxCount === observed.rows.outbox.length && observed.image.planCount === 0 && observed.image.logicalBytes <= 262144,
-						"new census exact known scope counts and unchanged union entitlement");
+					check(
+						JSON.stringify(Array.from(encodeCanonical(observed.rows))) ===
+							JSON.stringify(Array.from(encodeCanonical(expected))),
+						"new census carries every exact actual addressed native row"
+					);
+					check(
+						observed.rows.lineages.length === 1 &&
+							observed.rows.lineages[0]?.author === hex(ed25519.getPublicKey(seed(identity))) &&
+							observed.image.lineageCount === observed.rows.lineages.length &&
+							observed.image.issuedCount === observed.rows.issued.length &&
+							observed.image.outboxCount === observed.rows.outbox.length &&
+							observed.image.planCount === 0 &&
+							observed.image.logicalBytes <= 262144,
+						"new census exact known scope counts and unchanged union entitlement"
+					);
 					const after = await existingNativeImage(identity + "--drp-issuance-v1");
-					check(JSON.stringify(after) === JSON.stringify(before), "native census creates no retirement control or other durable bytes");
+					check(
+						JSON.stringify(after) === JSON.stringify(before),
+						"native census creates no retirement control or other durable bytes"
+					);
 					await held.check();
 					nativeCensusPositive = { before, after, observed, heldCheck: true, noncreating: true };
-				} catch (cause) { failedRead = true; primaryRead = cause; }
-				try { await held.release(); }
-				catch (cause) { if (failedRead) throw new AggregateError([primaryRead, cause], "native census and release failed", { cause: primaryRead }); throw cause; }
+				} catch (cause) {
+					failedRead = true;
+					primaryRead = cause;
+				}
+				try {
+					await held.release();
+				} catch (cause) {
+					if (failedRead)
+						throw new AggregateError([primaryRead, cause], "native census and release failed", { cause: primaryRead });
+					throw cause;
+				}
 				if (failedRead) throw primaryRead;
 				let revoked = false;
-				try { await held.check(); } catch (cause) { revoked = cause instanceof Error && cause.message === "NATIVE_READ_RESERVATION_RELEASED"; }
+				try {
+					await held.check();
+				} catch (cause) {
+					revoked = cause instanceof Error && cause.message === "NATIVE_READ_RESERVATION_RELEASED";
+				}
 				check(revoked, "joined original native reservation release invalidates new checks");
 				check(nativeCensusPositive !== undefined, "original native census result retained");
 				nativeCensusPositive.releaseJoined = true;
@@ -203,74 +325,153 @@ Object.assign(globalThis, {
 				milestones.push({ site: "native-object-census-held-and-released", nativeCensusPositive });
 			}
 			if (unmatchedPlan) {
-				const { createBrowserDurableIssuanceStore } = await import("../../../packages/storage-browser/dist/src/issuance.js");
+				const { createBrowserDurableIssuanceStore } = await import(
+					"../../../packages/storage-browser/dist/src/issuance.js"
+				);
 				issuanceObserver = await createBrowserDurableIssuanceStore({ primaryDatabaseName: identity });
 				const [original] = await issuanceObserver.readOutboxPage({ limit: 1 });
-				check(original !== undefined && original.commit.issuedRecord.scope.objectId === b.objectId, "actual original source digest for unknown mechanical debt");
+				check(
+					original !== undefined && original.commit.issuedRecord.scope.objectId === b.objectId,
+					"actual original source digest for unknown mechanical debt"
+				);
 				const scope = { objectId: b.objectId, author: hex(ed25519.getPublicKey(seed(identity + "-unmatched-plan"))) };
-				check(scope.author !== original.commit.issuedRecord.scope.author, "unknown plan author differs from the genuine signed source author");
-				const plan = await issuanceObserver.transactWriteSettlementPlan({ expectedRevision: null, scope,
-					plan: { scope, revision: 0, fenceSequence: null, entries: [{
-						sourceSequence: original.commit.authorSequence,
-						sourceDigest: new Uint8Array(original.commit.envelope.digest),
-						disposition: "rebase", replacementSequence: null,
-					}] } });
+				check(
+					scope.author !== original.commit.issuedRecord.scope.author,
+					"unknown plan author differs from the genuine signed source author"
+				);
+				const plan = await issuanceObserver.transactWriteSettlementPlan({
+					expectedRevision: null,
+					scope,
+					plan: {
+						scope,
+						revision: 0,
+						fenceSequence: null,
+						entries: [
+							{
+								sourceSequence: original.commit.authorSequence,
+								sourceDigest: new Uint8Array(original.commit.envelope.digest),
+								disposition: "rebase",
+								replacementSequence: null,
+							},
+						],
+					},
+				});
 				const planReadback = await issuanceObserver.readSettlementPlan(scope);
-				check(JSON.stringify(Array.from(encodeCanonical(planReadback))) === JSON.stringify(Array.from(encodeCanonical(plan))), "original supported plan write has exact native readback");
-				check((await issuanceObserver.readOutboxPage({ scope, limit: 1 })).length === 0 &&
-					(await issuanceObserver.readIssued(scope, original.commit.authorSequence)) === null &&
-					(await issuanceObserver.readLineage(scope)).next === 0, "plan-only scope has no discovered signed source or lineage");
+				check(
+					JSON.stringify(Array.from(encodeCanonical(planReadback))) ===
+						JSON.stringify(Array.from(encodeCanonical(plan))),
+					"original supported plan write has exact native readback"
+				);
+				check(
+					(await issuanceObserver.readOutboxPage({ scope, limit: 1 })).length === 0 &&
+						(await issuanceObserver.readIssued(scope, original.commit.authorSequence)) === null &&
+						(await issuanceObserver.readLineage(scope)).next === 0,
+					"plan-only scope has no discovered signed source or lineage"
+				);
 				const nativeIssuance = await database(identity + "--drp-issuance-v1");
 				try {
-					const read = nativeIssuance.transaction("lineages", "readonly"), terminal = done(read);
+					const read = nativeIssuance.transaction("lineages", "readonly"),
+						terminal = done(read);
 					const rawLineage = await request(read.objectStore("lineages").get([scope.objectId, scope.author]));
 					await terminal;
 					check(rawLineage === undefined, "native plan scope has no stored lineage, not a default API projection");
-				} finally { nativeIssuance.close(); }
+				} finally {
+					nativeIssuance.close();
+				}
 				const activeRoom = room;
 				const capture = async (): Promise<unknown> => ({
-					authority: activeRoom.authority(), projection: activeRoom.projection(), pool: await pool(),
-					native: await Promise.all([
-						identity, identity + "--ahe", identity + "--drp-issuance-v1",
-						identity + "--drp-snapshot-quarantine-v1", identity + "--startup-floor", identity + "--drp-live-journal-v1",
-					].map(existingNativeImage)),
+					authority: activeRoom.authority(),
+					projection: activeRoom.projection(),
+					pool: await pool(),
+					native: await Promise.all(
+						[
+							identity,
+							identity + "--ahe",
+							identity + "--drp-issuance-v1",
+							identity + "--drp-snapshot-quarantine-v1",
+							identity + "--startup-floor",
+							identity + "--drp-live-journal-v1",
+						].map(existingNativeImage)
+					),
 				});
 				const before = await capture();
-				let refused = false, refusal: unknown = null, delivered: unknown = null;
-				try { delivered = await activeRoom.sealEpoch(); }
-				catch (cause) { refused = true; refusal = { message: String(cause), ...(cause instanceof Error ? { stack: cause.stack, cause: String(cause.cause) } : {}) }; }
+				let refused = false,
+					refusal: unknown = null,
+					delivered: unknown = null;
+				try {
+					delivered = await activeRoom.sealEpoch();
+				} catch (cause) {
+					refused = true;
+					refusal = {
+						message: String(cause),
+						...(cause instanceof Error ? { stack: cause.stack, cause: String(cause.cause) } : {}),
+					};
+				}
 				const after = await capture();
 				// Save the native result even when the expected refusal assertion is RED.
-				unmatchedPlanNegative = { scope, plan, planReadback, mechanicalDebtNotAuthenticatedSource: true,
-					refused, refusal, delivered, before, after };
+				unmatchedPlanNegative = {
+					scope,
+					plan,
+					planReadback,
+					mechanicalDebtNotAuthenticatedSource: true,
+					refused,
+					refusal,
+					delivered,
+					before,
+					after,
+				};
 				milestones.push({ site: stage + "-unmatched-plan-result", unmatchedPlanNegative });
 				check(refused, "unknown object-level settlement plan must refuse public turnover");
-				check(JSON.stringify(Array.from(encodeCanonical(after))) === JSON.stringify(Array.from(encodeCanonical(before))), "unknown debt refusal preserves every native owner image, floor, pool and projection");
+				check(
+					JSON.stringify(Array.from(encodeCanonical(after))) === JSON.stringify(Array.from(encodeCanonical(before))),
+					"unknown debt refusal preserves every native owner image, floor, pool and projection"
+				);
 			} else if (corruptHistoricalSignature) {
 				const activeRoom = room;
 				const before = {
-					authority: activeRoom.authority(), projection: activeRoom.projection(),
-					pool: await pool(), native: await census(identity, b.objectId),
+					authority: activeRoom.authority(),
+					projection: activeRoom.projection(),
+					pool: await pool(),
+					native: await census(identity, b.objectId),
 				};
 				const db = await database(identity);
 				let originalRow: Record<string, unknown> | undefined;
 				try {
-					const read = db.transaction("voteSlots", "readonly"), readDone = done(read);
-					const rows = await request(read.objectStore("voteSlots").getAll(IDBKeyRange.bound([b.objectId, 1], [b.objectId, 1, []])));
+					const read = db.transaction("voteSlots", "readonly"),
+						readDone = done(read);
+					const rows = await request(
+						read.objectStore("voteSlots").getAll(IDBKeyRange.bound([b.objectId, 1], [b.objectId, 1, []]))
+					);
 					await readDone;
-					const selected = rows.filter((row: Record<string, unknown>) => row.objectId === b.objectId &&
-						row.epoch === 1 && row.round === 0 && row.phase === "prepare" && row.signerId === "creator");
+					const selected = rows.filter(
+						(row: Record<string, unknown>) =>
+							row.objectId === b.objectId &&
+							row.epoch === 1 &&
+							row.round === 0 &&
+							row.phase === "prepare" &&
+							row.signerId === "creator"
+					);
 					check(selected.length === 1, "one genuine retained epoch-one prepare vote");
 					originalRow = selected[0] as Record<string, unknown>;
 					const corrupted = structuredClone(originalRow);
 					const carrier = corrupted.carrier as { exactCanonicalPreimageBytes: Uint8Array; signature: Uint8Array };
-					check(carrier.signature instanceof Uint8Array && carrier.signature.byteLength === 64 &&
-						carrier.exactCanonicalPreimageBytes instanceof Uint8Array, "original native signed carrier bytes");
+					check(
+						carrier.signature instanceof Uint8Array &&
+							carrier.signature.byteLength === 64 &&
+							carrier.exactCanonicalPreimageBytes instanceof Uint8Array,
+						"original native signed carrier bytes"
+					);
 					const preimage = decodeCanonical(carrier.exactCanonicalPreimageBytes) as Record<string, unknown>;
-					check(preimage.objectId === b.objectId && preimage.epoch === 1 && preimage.phase === "prepare" &&
-						preimage.signerId === "creator", "actual canonical vote identity");
+					check(
+						preimage.objectId === b.objectId &&
+							preimage.epoch === 1 &&
+							preimage.phase === "prepare" &&
+							preimage.signerId === "creator",
+						"actual canonical vote identity"
+					);
 					const domain = registry.kinds.sealVote.domain;
-					const digest = hashDomain(domain, carrier.exactCanonicalPreimageBytes), publicKey = ed25519.getPublicKey(seed(identity));
+					const digest = hashDomain(domain, carrier.exactCanonicalPreimageBytes),
+						publicKey = ed25519.getPublicKey(seed(identity));
 					const originalValid = ed25519.verify(carrier.signature, digest, publicKey, { zip215: false });
 					check(originalValid, "original retained vote has a real valid signature");
 					const first = carrier.signature[0];
@@ -279,39 +480,76 @@ Object.assign(globalThis, {
 					const corruptedValid = ed25519.verify(carrier.signature, digest, publicKey, { zip215: false });
 					check(!corruptedValid, "one changed signature byte is cryptographically invalid");
 					const normalized = structuredClone(corrupted);
-					(normalized.carrier as { signature: Uint8Array }).signature = (originalRow.carrier as { signature: Uint8Array }).signature;
-					check(JSON.stringify(Array.from(encodeCanonical(normalized))) === JSON.stringify(Array.from(encodeCanonical(originalRow))),
-						"native address and every non-signature field unchanged");
-					const write = db.transaction("voteSlots", "readwrite", { durability: "strict" }), written = done(write);
-					await request(write.objectStore("voteSlots").put(corrupted)); await written;
-					let refused = false, refusal: unknown;
-					try { await activeRoom.sealEpoch(); }
-					catch (cause) { refused = true; refusal = { message: String(cause), ...(cause instanceof Error ? { stack: cause.stack, cause: String(cause.cause) } : {}) }; }
+					(normalized.carrier as { signature: Uint8Array }).signature = (
+						originalRow.carrier as { signature: Uint8Array }
+					).signature;
+					check(
+						JSON.stringify(Array.from(encodeCanonical(normalized))) ===
+							JSON.stringify(Array.from(encodeCanonical(originalRow))),
+						"native address and every non-signature field unchanged"
+					);
+					const write = db.transaction("voteSlots", "readwrite", { durability: "strict" }),
+						written = done(write);
+					await request(write.objectStore("voteSlots").put(corrupted));
+					await written;
+					let refused = false,
+						refusal: unknown;
+					try {
+						await activeRoom.sealEpoch();
+					} catch (cause) {
+						refused = true;
+						refusal = {
+							message: String(cause),
+							...(cause instanceof Error ? { stack: cause.stack, cause: String(cause.cause) } : {}),
+						};
+					}
 					const after = {
-						authority: activeRoom.authority(), projection: activeRoom.projection(),
-						pool: await pool(), native: await census(identity, b.objectId),
+						authority: activeRoom.authority(),
+						projection: activeRoom.projection(),
+						pool: await pool(),
+						native: await census(identity, b.objectId),
 					};
 					check(refused, "invalid retained historical signature must refuse public turnover");
-					check((refusal as { message: string }).message ===
-						'TypeError: creator snapshot role reconciliation refused: internal-invariant; {"ok":false,"kind":"internal-invariant"}',
-						"original public reconciliation refusal reached, not unrelated setup refusal");
-					check(JSON.stringify(after) === JSON.stringify(before), "refusal preserves authority projection pool and exact native AHE");
+					check(
+						(refusal as { message: string }).message ===
+							'TypeError: creator snapshot role reconciliation refused: internal-invariant; {"ok":false,"kind":"internal-invariant"}',
+						"original public reconciliation refusal reached, not unrelated setup refusal"
+					);
+					check(
+						JSON.stringify(after) === JSON.stringify(before),
+						"refusal preserves authority projection pool and exact native AHE"
+					);
 					historicalSignatureNegative = {
-						originalEpoch: 1, phase: "prepare", round: 0, signerId: "creator", domain,
-						preimageBytes: Array.from(carrier.exactCanonicalPreimageBytes), publicKey: Array.from(publicKey),
+						originalEpoch: 1,
+						phase: "prepare",
+						round: 0,
+						signerId: "creator",
+						domain,
+						preimageBytes: Array.from(carrier.exactCanonicalPreimageBytes),
+						publicKey: Array.from(publicKey),
 						originalSignature: Array.from((originalRow.carrier as { signature: Uint8Array }).signature),
-						corruptedSignature: Array.from(carrier.signature), originalValid, corruptedValid,
-						refused, refusal, before, after, mutationJoined: true,
+						corruptedSignature: Array.from(carrier.signature),
+						originalValid,
+						corruptedValid,
+						refused,
+						refusal,
+						before,
+						after,
+						mutationJoined: true,
 					};
 					milestones.push({ site: stage + "-refused", historicalSignatureNegative });
 				} finally {
 					try {
 						if (originalRow !== undefined) {
-							const restore = db.transaction("voteSlots", "readwrite", { durability: "strict" }), restored = done(restore);
-							await request(restore.objectStore("voteSlots").put(originalRow)); await restored;
+							const restore = db.transaction("voteSlots", "readwrite", { durability: "strict" }),
+								restored = done(restore);
+							await request(restore.objectStore("voteSlots").put(originalRow));
+							await restored;
 							if (historicalSignatureNegative) historicalSignatureNegative.restoreJoined = true;
 						}
-					} finally { db.close(); }
+					} finally {
+						db.close();
+					}
 				}
 			} else {
 				const closed = await room.sealEpoch();
@@ -320,25 +558,39 @@ Object.assign(globalThis, {
 					JSON.stringify(room.projection()) === JSON.stringify(beforeProjection),
 					"original public close preserves the application projection"
 				);
-				milestones.push({ site: stage, closed, native: await census(identity, b.objectId), ...(snapshotObserver ? { pool: await pool() } : {}) });
+				milestones.push({
+					site: stage,
+					closed,
+					native: await census(identity, b.objectId),
+					...(snapshotObserver ? { pool: await pool() } : {}),
+				});
 				if (durableIntent) {
 					const afterRetirement = await retirementImages();
 					// Observe actual durable rows only AFTER the original public operation.
 					// Neither labels nor this readonly test census mint a retirement plan.
-					durableRetirement = { before: beforeRetirement, after: afterRetirement, delivered: closed,
-						metadataCheckpointDrainUnobserved: true, preexistingSnapshotTurnoverDistinct: true };
+					durableRetirement = {
+						before: beforeRetirement,
+						after: afterRetirement,
+						delivered: closed,
+						metadataCheckpointDrainUnobserved: true,
+						preexistingSnapshotTurnoverDistinct: true,
+					};
 					milestones.push({ site: "durable-retirement-native-readback", durableRetirement });
 					const record = (value: unknown): Record<string, unknown> => {
 						check(value !== null && typeof value === "object" && !Array.isArray(value), "actual native record");
 						return value as Record<string, unknown>;
 					};
 					const tables = (images: unknown[], name: string): { table: string; keys: unknown[]; values: unknown[] }[] => {
-						const image = images.map(record).find(row => row.name === name);
+						const image = images.map(record).find((row) => row.name === name);
 						check(image !== undefined && Array.isArray(image.canonicalImage), "actual native image retained");
-						return decodeCanonical(Uint8Array.from(image.canonicalImage as number[])) as { table: string; keys: unknown[]; values: unknown[] }[];
+						return decodeCanonical(Uint8Array.from(image.canonicalImage as number[])) as {
+							table: string;
+							keys: unknown[];
+							values: unknown[];
+						}[];
 					};
 					const table = (images: unknown[], name: string, selected: string): { keys: unknown[]; values: unknown[] } => {
-						const found = tables(images, name).find(row => row.table === selected);
+						const found = tables(images, name).find((row) => row.table === selected);
 						check(found !== undefined, "actual original native table retained");
 						return found;
 					};
@@ -348,93 +600,168 @@ Object.assign(globalThis, {
 						return record(decodeCanonical(bytes));
 					};
 					const addressedValue = (images: unknown[], name: string, store: string, key: string): unknown => {
-						const native = table(images, name, store), index = native.keys.findIndex(value => value === key);
-						check(index >= 0 && native.keys.filter(value => value === key).length === 1, "exact addressed native control key retained");
+						const native = table(images, name, store),
+							index = native.keys.findIndex((value) => value === key);
+						check(
+							index >= 0 && native.keys.filter((value) => value === key).length === 1,
+							"exact addressed native control key retained"
+						);
 						return native.values[index];
 					};
-					const ahe = table(afterRetirement, identity + "--ahe", "storageMeta").values.map(record)
-						.find(row => row.key === "ahe-retirement:" + b.objectId);
+					const ahe = table(afterRetirement, identity + "--ahe", "storageMeta")
+						.values.map(record)
+						.find((row) => row.key === "ahe-retirement:" + b.objectId);
 					check(ahe !== undefined, "PUBLIC_RETIREMENT_COORDINATOR_INTENT_MISSING");
 					check(ahe.record instanceof Uint8Array, "actual AHE coordinator canonical carrier");
 					const decodedCoordinator = decodeAheRetirementControl(ahe.record);
 					check(decodedCoordinator.ok, "actual original coordinator codec accepts persisted control");
 					const coordinator = decodedCoordinator.value;
-					check(coordinator.objectId === b.objectId && coordinator.active === null && coordinator.completed !== null,
-						"actual original coordinator completes one addressed durable intent");
+					check(
+						coordinator.objectId === b.objectId && coordinator.active === null && coordinator.completed !== null,
+						"actual original coordinator completes one addressed durable intent"
+					);
 					const completed = coordinator.completed;
-					check(completed !== null && typeof completed.sourceProofDigest === "string", "actual coordinator source proof binding retained");
-					const snapshot = encodedControl(addressedValue(afterRetirement, identity + "--drp-snapshot-quarantine-v1", "retirementControls", b.objectId));
-					const journal = encodedControl(addressedValue(afterRetirement, identity + "--drp-live-journal-v1", "retirementControls", b.objectId));
-					const issuance = encodedControl(addressedValue(afterRetirement, identity + "--drp-issuance-v1", "retirementControls", b.objectId));
-					const floor = encodedControl(addressedValue(afterRetirement, identity + "--startup-floor", "floor", "record"));
-					const signing = table(afterRetirement, identity, "storageMeta").values.map(record)
-						.find(row => row.key === "signing-retirement:" + b.objectId);
+					check(
+						completed !== null && typeof completed.sourceProofDigest === "string",
+						"actual coordinator source proof binding retained"
+					);
+					const snapshot = encodedControl(
+						addressedValue(afterRetirement, identity + "--drp-snapshot-quarantine-v1", "retirementControls", b.objectId)
+					);
+					const journal = encodedControl(
+						addressedValue(afterRetirement, identity + "--drp-live-journal-v1", "retirementControls", b.objectId)
+					);
+					const issuance = encodedControl(
+						addressedValue(afterRetirement, identity + "--drp-issuance-v1", "retirementControls", b.objectId)
+					);
+					const floor = encodedControl(
+						addressedValue(afterRetirement, identity + "--startup-floor", "floor", "record")
+					);
+					const signing = table(afterRetirement, identity, "storageMeta")
+						.values.map(record)
+						.find((row) => row.key === "signing-retirement:" + b.objectId);
 					check(signing !== undefined, "both physical vote and evidence domains have actual native control");
 					const controls = [
-						{ participant: "snapshot", control: snapshot }, { participant: "journal", control: journal },
-						{ participant: "issuance", control: issuance }, { participant: "floor", control: record(floor.control) },
+						{ participant: "snapshot", control: snapshot },
+						{ participant: "journal", control: journal },
+						{ participant: "issuance", control: issuance },
+						{ participant: "floor", control: record(floor.control) },
 						{ participant: "vote-and-evidence-same-native-owner", control: record(signing.value) },
 					];
 					for (const { control } of controls) {
-						check(typeof control.incarnation === "string" && control.incarnation.length > 0 &&
-							Number.isSafeInteger(control.revision) && (control.revision as number) > 0,
-							"actual native participant incarnation and revision retained");
-						check(control.active === null && control.completed !== null, "every actual native participant is committed");
+						check(
+							typeof control.incarnation === "string" &&
+								control.incarnation.length > 0 &&
+								Number.isSafeInteger(control.revision) &&
+								(control.revision as number) > 0,
+							"actual native participant incarnation and revision retained"
+						);
+						check(
+							control.active === null && control.completed !== null,
+							"every actual native participant is committed"
+						);
 						const local = record(control.completed);
-						check(local.decisionDigest === completed.decisionDigest && local.sourceProofDigest === completed.sourceProofDigest,
-							"every actual native participant binds SAME coordinator decision and authenticated source proof");
+						check(
+							local.decisionDigest === completed.decisionDigest &&
+								local.sourceProofDigest === completed.sourceProofDigest,
+							"every actual native participant binds SAME coordinator decision and authenticated source proof"
+						);
 					}
 					const before = beforeRetirement;
 					check(before !== undefined, "original native preimage retained");
-					check(snapshot.objectId === b.objectId && journal.objectId === b.objectId && issuance.objectId === b.objectId &&
-						record(signing.value).objectId === b.objectId && record(floor.scope).objectId === b.objectId,
-						"all actual native controls belong to the genuine addressed object");
+					check(
+						snapshot.objectId === b.objectId &&
+							journal.objectId === b.objectId &&
+							issuance.objectId === b.objectId &&
+							record(signing.value).objectId === b.objectId &&
+							record(floor.scope).objectId === b.objectId,
+						"all actual native controls belong to the genuine addressed object"
+					);
 					const beforeFloor = encodedControl(addressedValue(before, identity + "--startup-floor", "floor", "record"));
-					const previousState = record(beforeFloor.state), currentState = record(floor.state);
-					check(JSON.stringify(Array.from(encodeCanonical(previousState.stable))) === JSON.stringify(Array.from(encodeCanonical(currentState.stable))),
-						"successful close preserves original whole stable safety floor before adoption");
+					const previousState = record(beforeFloor.state),
+						currentState = record(floor.state);
+					check(
+						JSON.stringify(Array.from(encodeCanonical(previousState.stable))) ===
+							JSON.stringify(Array.from(encodeCanonical(currentState.stable))),
+						"successful close preserves original whole stable safety floor before adoption"
+					);
 					const protectedScopes = record(snapshot.completed).protectedScopes;
-					check(Array.isArray(protectedScopes) && protectedScopes.length > 0, "actual protected snapshot holes retained");
+					check(
+						Array.isArray(protectedScopes) && protectedScopes.length > 0,
+						"actual protected snapshot holes retained"
+					);
 					const beforeChunks = table(before, identity + "--drp-snapshot-quarantine-v1", "chunks").values.map(record);
-					const afterChunks = table(afterRetirement, identity + "--drp-snapshot-quarantine-v1", "chunks").values.map(record);
+					const afterChunks = table(afterRetirement, identity + "--drp-snapshot-quarantine-v1", "chunks").values.map(
+						record
+					);
 					for (const hole of protectedScopes) {
 						const scope = record(record(hole).scope);
-						const selected = (row: Record<string, unknown>): boolean => ["objectId", "epoch", "anchor", "manifestDigest"].every(key => row[key] === scope[key]);
-						const prior = beforeChunks.filter(selected), next = afterChunks.filter(selected);
-						check(prior.length > 0 && JSON.stringify(Array.from(encodeCanonical(prior))) === JSON.stringify(Array.from(encodeCanonical(next))),
-							"every actual protected snapshot chunk remains byte-identical");
+						const selected = (row: Record<string, unknown>): boolean =>
+							["objectId", "epoch", "anchor", "manifestDigest"].every((key) => row[key] === scope[key]);
+						const prior = beforeChunks.filter(selected),
+							next = afterChunks.filter(selected);
+						check(
+							prior.length > 0 &&
+								JSON.stringify(Array.from(encodeCanonical(prior))) ===
+									JSON.stringify(Array.from(encodeCanonical(next))),
+							"every actual protected snapshot chunk remains byte-identical"
+						);
 					}
 					durableRetirement.coordinator = coordinator;
 					durableRetirement.controls = controls;
 					durableRetirement.protectedBytesPreserved = true;
 					durableRetirement.stableFloorPreserved = true;
-					check(closed.ok && closed.epoch === 4 && closed.successorEpoch === 5 && closed.lifecycle === "successor-pending-adoption",
-						"original public close truthfully delivers pending successor without fabricating activation");
+					check(
+						closed.ok &&
+							closed.epoch === 4 &&
+							closed.successorEpoch === 5 &&
+							closed.lifecycle === "successor-pending-adoption",
+						"original public close truthfully delivers pending successor without fabricating activation"
+					);
 					stage = "retirement-adopt5";
 					await room.adoptCreatorSuccessor();
 					check(room.authority()?.epoch === 5, "genuine successor activated after committed intent");
 					await room.issue(message("retirement-next"));
-					const nextProjection = room.projection(), nextRows = nextProjection.accepted.filter(row => row.clientOperationId === "retirement-next");
-					check(nextRows.length === 1,
-						"ordinary future work remains admitted exactly once");
+					const nextProjection = room.projection(),
+						nextRows = nextProjection.accepted.filter((row) => row.clientOperationId === "retirement-next");
+					check(nextRows.length === 1, "ordinary future work remains admitted exactly once");
 					const nextRow = nextRows[0];
 					check(nextRow !== undefined, "actual ordinary continuation row");
 					const afterNext = await retirementImages();
-					const nativeIssue = table(afterNext, identity + "--drp-issuance-v1", "issuedRecords").values.map(record)
-						.find(row => row.author === nextRow.author && row.authorSequence === nextRow.authorSequence);
-					const nativePublication = table(afterNext, identity + "--drp-issuance-v1", "issuanceOutbox").values.map(record)
-						.find(row => row.author === nextRow.author && row.authorSequence === nextRow.authorSequence);
-					check(nativeIssue !== undefined && nativePublication?.publishState === "published" &&
-						nativeIssue.canonicalPreimageBytes instanceof Uint8Array && nativeIssue.digest instanceof Uint8Array &&
-						nativePublication.digest instanceof Uint8Array, "ordinary continuation has exact native issued/published pair");
-					check(record(decodeCanonical(nativeIssue.canonicalPreimageBytes)).epoch === 5 &&
-						JSON.stringify(Array.from(nativeIssue.digest)) === JSON.stringify(Array.from(nativePublication.digest)),
-						"ordinary native continuation remains in lawful future epoch with SAME paired digest");
+					const nativeIssue = table(afterNext, identity + "--drp-issuance-v1", "issuedRecords")
+						.values.map(record)
+						.find((row) => row.author === nextRow.author && row.authorSequence === nextRow.authorSequence);
+					const nativePublication = table(afterNext, identity + "--drp-issuance-v1", "issuanceOutbox")
+						.values.map(record)
+						.find((row) => row.author === nextRow.author && row.authorSequence === nextRow.authorSequence);
+					check(
+						nativeIssue !== undefined &&
+							nativePublication?.publishState === "published" &&
+							nativeIssue.canonicalPreimageBytes instanceof Uint8Array &&
+							nativeIssue.digest instanceof Uint8Array &&
+							nativePublication.digest instanceof Uint8Array,
+						"ordinary continuation has exact native issued/published pair"
+					);
+					check(
+						record(decodeCanonical(nativeIssue.canonicalPreimageBytes)).epoch === 5 &&
+							JSON.stringify(Array.from(nativeIssue.digest)) === JSON.stringify(Array.from(nativePublication.digest)),
+						"ordinary native continuation remains in lawful future epoch with SAME paired digest"
+					);
 					for (let epoch = 0; epoch <= targetEpoch; epoch++)
-						check(nextProjection.accepted.filter(row => row.clientOperationId === "facade-issue" + epoch).length === 1,
-							"all original projected operations survive ordinary continuation");
-					durableRetirement.continuation = { authority: room.authority(), projection: nextProjection, nativeIssue, nativePublication };
-					milestones.push({ site: "durable-retirement-ordinary-continuation", continuation: durableRetirement.continuation });
+						check(
+							nextProjection.accepted.filter((row) => row.clientOperationId === "facade-issue" + epoch).length === 1,
+							"all original projected operations survive ordinary continuation"
+						);
+					durableRetirement.continuation = {
+						authority: room.authority(),
+						projection: nextProjection,
+						nativeIssue,
+						nativePublication,
+					};
+					milestones.push({
+						site: "durable-retirement-ordinary-continuation",
+						continuation: durableRetirement.continuation,
+					});
 				}
 			}
 		} catch (cause) {
@@ -447,19 +774,38 @@ Object.assign(globalThis, {
 		}
 		const roomOwner = room;
 		const roomCompletion = roomOwner ? Promise.resolve().then(() => roomOwner.close()) : Promise.resolve();
-		const owners = [...(roomOwner ? [{ owner: "room", completion: roomCompletion }] : []),
-			...(snapshotObserver ? [{ owner: "snapshot-observer", completion: Promise.resolve().then(() => snapshotObserver?.close()) }] : []),
-			...(nativeFloor ? [{ owner: "native-floor", completion: roomCompletion.then(() => nativeFloor?.close(), () => nativeFloor?.close()) }] : []),
-			...(issuanceObserver ? [{ owner: "issuance-observer", completion: Promise.resolve().then(() => issuanceObserver?.close()) }] : [])];
-		const joined = await Promise.allSettled(owners.map(owner => owner.completion));
+		const owners = [
+			...(roomOwner ? [{ owner: "room", completion: roomCompletion }] : []),
+			...(snapshotObserver
+				? [{ owner: "snapshot-observer", completion: Promise.resolve().then(() => snapshotObserver?.close()) }]
+				: []),
+			...(nativeFloor
+				? [
+						{
+							owner: "native-floor",
+							completion: roomCompletion.then(
+								() => nativeFloor?.close(),
+								() => nativeFloor?.close()
+							),
+						},
+					]
+				: []),
+			...(issuanceObserver
+				? [{ owner: "issuance-observer", completion: Promise.resolve().then(() => issuanceObserver?.close()) }]
+				: []),
+		];
+		const joined = await Promise.allSettled(owners.map((owner) => owner.completion));
 		const cleanup = joined.map((outcome, i) => {
 			const owner = owners[i];
 			check(owner, "joined cleanup has its original owner");
-			return { owner: owner.owner, status: outcome.status,
-				...(outcome.status === "rejected" ? { reason: String(outcome.reason) } : {}) };
+			return {
+				owner: owner.owner,
+				status: outcome.status,
+				...(outcome.status === "rejected" ? { reason: String(outcome.reason) } : {}),
+			};
 		});
 		return {
-			passed: !failed && joined.every(outcome => outcome.status === "fulfilled"),
+			passed: !failed && joined.every((outcome) => outcome.status === "fulfilled"),
 			failed,
 			...(failed ? { primary } : {}),
 			identity,

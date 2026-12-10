@@ -85,9 +85,21 @@ function randomCanonicalValue(next: () => number, depth: number, primitiveLeaves
 		case 2:
 			return Math.floor((next() - 0.5) * 2 ** Math.floor(next() * 52));
 		case 3:
-			return [0, 1, -1, 63, 64, -64, -65, 127, 128, 2 ** 31 - 1, -(2 ** 31), Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER][
-				Math.floor(next() * 13)
-			];
+			return [
+				0,
+				1,
+				-1,
+				63,
+				64,
+				-64,
+				-65,
+				127,
+				128,
+				2 ** 31 - 1,
+				-(2 ** 31),
+				Number.MAX_SAFE_INTEGER,
+				Number.MIN_SAFE_INTEGER,
+			][Math.floor(next() * 13)];
 		case 4:
 			return (next() - 0.5) * 1e5 + 0.125;
 		case 5:
@@ -135,9 +147,7 @@ function randomCanonicalValue(next: () => number, depth: number, primitiveLeaves
 			);
 		default:
 			return new Set(
-				Array.from({ length: Math.floor(next() * 4) }, () =>
-					randomCanonicalValue(next, depth + 2, primitiveLeavesOnly)
-				)
+				Array.from({ length: Math.floor(next() * 4) }, () => randomCanonicalValue(next, depth + 2, primitiveLeavesOnly))
 			);
 	}
 }
@@ -200,11 +210,7 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 			if (seed % 17 === 0) wanted.push("\ud800"); // Unpaired surrogate wanted key must be safely ignored.
 			const frozenWanted = Object.freeze(wanted);
 
-			const variants = [
-				bytes,
-				bytes.subarray(0, Math.floor(next() * bytes.length)),
-				Uint8Array.of(...bytes, 0x00),
-			];
+			const variants = [bytes, bytes.subarray(0, Math.floor(next() * bytes.length)), Uint8Array.of(...bytes, 0x00)];
 			const mutated = bytes.slice();
 			for (let flips = 0; flips < 2 && mutated.length > 0; flips++) {
 				mutated[Math.floor(next() * mutated.length)] = Math.floor(next() * 256);
@@ -255,15 +261,21 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 		const wanted = Object.freeze(["kind", "epoch"]);
 		for (const hex of malformedHex) {
 			const bytes = Uint8Array.from(hex.match(/../gu)!, (b) => Number.parseInt(b, 16));
-			expect(outcome(() => scanCanonicalFields(bytes, wanted)), hex).toEqual(
-				outcome(() => projectFromDecoded(reference.decodeCanonical(bytes), wanted))
-			);
+			expect(
+				outcome(() => scanCanonicalFields(bytes, wanted)),
+				hex
+			).toEqual(outcome(() => projectFromDecoded(reference.decodeCanonical(bytes), wanted)));
 		}
 	});
 
 	it("earlyExit stops before decoding large trailing subtrees and matches metadata accurately", () => {
 		const payload = {
-			blocks: Array.from({ length: 200 }, (_, i) => ({ id: `b-${i}`, kind: "stone", x: i % 24, y: Math.floor(i / 24) })),
+			blocks: Array.from({ length: 200 }, (_, i) => ({
+				id: `b-${i}`,
+				kind: "stone",
+				x: i % 24,
+				y: Math.floor(i / 24),
+			})),
 		};
 		const validBytes = encodeCanonical({
 			kind: "drp-hard-epoch-cut",
@@ -302,11 +314,7 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 			extra: [1, 2, 3],
 		};
 		const payloadBytes = encodeCanonical(snapshotPayload);
-		const scanned = scanCanonicalFieldSlices(
-			payloadBytes,
-			["kind", "blueprintDigest"],
-			["application"]
-		);
+		const scanned = scanCanonicalFieldSlices(payloadBytes, ["kind", "blueprintDigest"], ["application"]);
 		expect(scanned).toBeDefined();
 		expect(scanned!.exact).toBe(true);
 		expect(scanned!.fields).toEqual({
@@ -387,8 +395,14 @@ describe("CanonicalEncodedFragment splicing differential, fuzz, and resource-lim
 
 		for (const limits of edgeLimits) {
 			const expected = outcome(() => reference.encodeCanonical(unbrandedParent, limits));
-			expect(outcome(() => encodeCanonical(parent, limits)), JSON.stringify(limits)).toEqual(expected);
-			expect(outcome(() => encodeCanonicalSized(parent, limits)), JSON.stringify(limits)).toEqual(expected);
+			expect(
+				outcome(() => encodeCanonical(parent, limits)),
+				JSON.stringify(limits)
+			).toEqual(expected);
+			expect(
+				outcome(() => encodeCanonicalSized(parent, limits)),
+				JSON.stringify(limits)
+			).toEqual(expected);
 			expect(
 				outcome(() => canonicalWidth(parent, limits)),
 				`width ${JSON.stringify(limits)}`

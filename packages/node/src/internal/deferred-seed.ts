@@ -168,8 +168,17 @@ export function createDeferredSeedRunner<Owner extends object, Result>(
 		begin(owner: Owner, request: DeferredSeedRequest<Result>): void {
 			const prior = entries.get(owner);
 			if (prior !== undefined) abandon(prior);
-			const entry: Entry<Result> = { request, begunAt: now(), turns: 0, busyMs: 0, maxTurnMs: 0, startMs: 0, turnMs: [],
-				forced: false, forcedMs: 0 };
+			const entry: Entry<Result> = {
+				request,
+				begunAt: now(),
+				turns: 0,
+				busyMs: 0,
+				maxTurnMs: 0,
+				startMs: 0,
+				turnMs: [],
+				forced: false,
+				forcedMs: 0,
+			};
 			entries.set(owner, entry);
 			schedule(() => turn(owner, entry));
 		},

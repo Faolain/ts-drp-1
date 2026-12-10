@@ -325,11 +325,13 @@ function advanceJournalControlOnMutation(db: SqliteSyncDb, control: LiveJournalR
 // Room Retention Section for OPFS SQLite Live Journal
 // ============================================================================
 
-export async function prepareOpfsJournalRetentionSection(input: Readonly<{
-	db: SqliteSyncDb;
-	selection: RoomRetentionSelection;
-	book: RoomRetentionProofBook;
-}>): Promise<RoomRetentionSectionDraft> {
+export async function prepareOpfsJournalRetentionSection(
+	input: Readonly<{
+		db: SqliteSyncDb;
+		selection: RoomRetentionSelection;
+		book: RoomRetentionProofBook;
+	}>
+): Promise<RoomRetentionSectionDraft> {
 	const { db, selection, book } = input;
 	const t = OPFS_ROOM_TABLES.journal;
 	const objectId = selection.objectId;
@@ -364,7 +366,7 @@ export async function prepareOpfsJournalRetentionSection(input: Readonly<{
 		control = rec!.control;
 	}
 	if (control.active !== null) retentionStale("journal:active");
-	const drain = control.kind === "v3-live-journal-retirement-control-2" ? control.drain ?? null : null;
+	const drain = control.kind === "v3-live-journal-retirement-control-2" ? (control.drain ?? null) : null;
 	if (drain !== null) retentionStale("journal:drain-pending");
 
 	const headerRows = db
@@ -509,9 +511,7 @@ export async function prepareOpfsJournalRetentionSection(input: Readonly<{
 				writeBook.write({ kind: "delete", owner: "journal", store: "accepted_entries" });
 				delEntry.run(k[0], k[1], k[2], k[3]);
 			}
-			const delScope = db.prepare(
-				`DELETE FROM ${t.scopes} WHERE object_id = ? AND epoch = ? AND anchor_digest = ?`
-			);
+			const delScope = db.prepare(`DELETE FROM ${t.scopes} WHERE object_id = ? AND epoch = ? AND anchor_digest = ?`);
 			for (const k of deletedHeaderKeys) {
 				writeBook.write({ kind: "delete", owner: "journal", store: "scopes" });
 				delScope.run(k[0], k[1], k[2]);
@@ -709,7 +709,8 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			const existing = readScopeHeaderRow(db, scope);
 			if (existing !== undefined) {
 				const same =
-					compareBytes(copyBlobOrNull(existing.exact_anchor_preimage)!, stored.exactCanonicalAnchorPreimageBytes) === 0 &&
+					compareBytes(copyBlobOrNull(existing.exact_anchor_preimage)!, stored.exactCanonicalAnchorPreimageBytes) ===
+						0 &&
 					compareBytes(copyBlobOrNull(existing.detached_anchor_signature)!, stored.detachedAnchorSignature) === 0 &&
 					String(existing.parameters_digest) === parametersDigest &&
 					compareBytes(
@@ -975,8 +976,15 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 		db: SqliteSyncDb,
 		input: Readonly<{
 			readonly scope: LiveJournalScope;
-			readonly rows: readonly Readonly<{ readonly author: string; readonly authorSequence: number; readonly vertexDigest: string }>[];
-			readonly expectedNativeImage?: Readonly<{ readonly imageDigest: string; readonly controlBytes: Uint8Array | null }>;
+			readonly rows: readonly Readonly<{
+				readonly author: string;
+				readonly authorSequence: number;
+				readonly vertexDigest: string;
+			}>[];
+			readonly expectedNativeImage?: Readonly<{
+				readonly imageDigest: string;
+				readonly controlBytes: Uint8Array | null;
+			}>;
 			readonly includeNativeImage?: boolean;
 		}>
 	):
@@ -1030,8 +1038,13 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 				seenRefs.has(refKey) ||
 				byDigestStmt.get(input.scope.objectId, input.scope.epoch, input.scope.anchorDigest, row.vertexDigest) !==
 					undefined ||
-				byRefStmt.get(input.scope.objectId, input.scope.epoch, input.scope.anchorDigest, row.author, row.authorSequence) !==
-					undefined
+				byRefStmt.get(
+					input.scope.objectId,
+					input.scope.epoch,
+					input.scope.anchorDigest,
+					row.author,
+					row.authorSequence
+				) !== undefined
 			) {
 				return Object.freeze({ ok: false, kind: "evidence-conflict" });
 			}
@@ -1202,7 +1215,8 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			const existing = readScopeHeaderRow(db, scope);
 			if (existing !== undefined) {
 				const same =
-					compareBytes(copyBlobOrNull(existing.exact_anchor_preimage)!, stored.exactCanonicalAnchorPreimageBytes) === 0 &&
+					compareBytes(copyBlobOrNull(existing.exact_anchor_preimage)!, stored.exactCanonicalAnchorPreimageBytes) ===
+						0 &&
 					compareBytes(copyBlobOrNull(existing.detached_anchor_signature)!, stored.detachedAnchorSignature) === 0 &&
 					String(existing.parameters_digest) === parametersDigest &&
 					compareBytes(
@@ -1329,9 +1343,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			expectedNativeImage: Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
 		}>
 	): Promise<
-		LiveJournalRetirementResult<
-			Readonly<{ idempotent: boolean; imageDigest: string; controlBytes: Uint8Array | null }>
-		>
+		LiveJournalRetirementResult<Readonly<{ idempotent: boolean; imageDigest: string; controlBytes: Uint8Array | null }>>
 	> => {
 		const blocked = unavailable();
 		if (blocked !== undefined) return blocked;
@@ -1398,12 +1410,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 			}
 			db.prepare(
 				`UPDATE ${t.scopes} SET closed_membership_bytes = ? WHERE object_id = ? AND epoch = ? AND anchor_digest = ?`
-			).run(
-				input.exactCanonicalMembershipBytes,
-				input.scope.objectId,
-				input.scope.epoch,
-				input.scope.anchorDigest
-			);
+			).run(input.exactCanonicalMembershipBytes, input.scope.objectId, input.scope.epoch, input.scope.anchorDigest);
 			let nextCtrlBytes: Uint8Array | null = controlRec?.bytes ? new Uint8Array(controlRec.bytes) : null;
 			if (controlRec !== null) {
 				nextCtrlBytes = advanceJournalControlOnMutation(db, controlRec.control);
@@ -1628,8 +1635,7 @@ export async function createOpfsBrowserRoomLiveJournalStore(
 	};
 	const acquireRetirementControl = (
 		rawInput: Readonly<{ objectId: string }>
-	): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> =>
-		acquireRetirementControlWithTx(rawInput);
+	): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> => acquireRetirementControlWithTx(rawInput);
 
 	const storeObj: DurableLiveJournalStore & NativeReadReservationPort = Object.freeze({
 		installGenesis: (input: InstallLiveJournalGenesisInput) => installScope("install", input),

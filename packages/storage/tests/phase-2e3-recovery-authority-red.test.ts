@@ -71,7 +71,9 @@ describe("Phase 2e3 shared recovery and authority flip RED", () => {
 		expect.soft(types).toContain('kind: "active"');
 		// The recovery METHOD returns closure facts, never bytes. Later bounded
 		// recovery-role reads borrow blob bytes through their own owner type.
-		expect.soft(types).toContain("recoverActiveGeneration(objectId: StorageObjectId): Promise<StoreResult<ActiveGenerationSnapshot>>");
+		expect
+			.soft(types)
+			.toContain("recoverActiveGeneration(objectId: StorageObjectId): Promise<StoreResult<ActiveGenerationSnapshot>>");
 		const recoveryResult = /export type ActiveGenerationSnapshot =[\s\S]*?;\n\n/u.exec(types)?.[0];
 		expect.soft(recoveryResult).toBeDefined();
 		expect.soft(recoveryResult).not.toMatch(/bytes|Uint8Array/);

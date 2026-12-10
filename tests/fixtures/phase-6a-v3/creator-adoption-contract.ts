@@ -848,7 +848,9 @@ async function recoverWithDurableStores(
 		transactIssue: (scope, buildAndSign) => rawIssuanceStore.transactIssue(scope, buildAndSign),
 		transactWriteSettlementPlan: (input) => rawIssuanceStore.transactWriteSettlementPlan(input),
 	});
-	const issuanceStore = decorateIssuanceStore?.(nativeStorageOwners ? rawIssuanceStore : baseIssuanceStore) ?? (nativeStorageOwners ? rawIssuanceStore : baseIssuanceStore);
+	const issuanceStore =
+		decorateIssuanceStore?.(nativeStorageOwners ? rawIssuanceStore : baseIssuanceStore) ??
+		(nativeStorageOwners ? rawIssuanceStore : baseIssuanceStore);
 	const baseJournal: DurableLiveJournalStore = Object.freeze<DurableLiveJournalStore>({
 		// Native retirement/membership ports (ea4eb158: creator close records its membership
 		// through them). The image reader is passed as the ORIGINAL frozen function, whose
@@ -883,7 +885,9 @@ async function recoverWithDurableStores(
 				: result;
 		},
 	});
-	const journal = decorateLiveJournalStore?.(nativeStorageOwners ? rawJournal : baseJournal) ?? (nativeStorageOwners ? rawJournal : baseJournal);
+	const journal =
+		decorateLiveJournalStore?.(nativeStorageOwners ? rawJournal : baseJournal) ??
+		(nativeStorageOwners ? rawJournal : baseJournal);
 	try {
 		const scope = Object.freeze({ author: fixture.author, objectId: fixture.objectId });
 		const envelope = Object.freeze({

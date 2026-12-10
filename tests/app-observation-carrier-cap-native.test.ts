@@ -149,7 +149,13 @@ async function carrierRoom(label: string, creatorMoves: boolean) {
 			for (let move = 0; move < MOVES; move++) {
 				if (creatorMoves) {
 					try {
-						await required(policies[0]).issue({ action: "placeBlock", id: `c-${creatorSeq % SLOTS}`, kind: "stone", x: creatorSeq, y: 0 });
+						await required(policies[0]).issue({
+							action: "placeBlock",
+							id: `c-${creatorSeq % SLOTS}`,
+							kind: "stone",
+							x: creatorSeq,
+							y: 0,
+						});
 						creatorSeq++;
 					} catch (error) {
 						issueErrors.push(`creator round ${round} move ${move}: ${errorText(error)}`);

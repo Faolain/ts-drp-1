@@ -7,7 +7,12 @@ import { afterEach, expect, it } from "vitest";
 
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
 import { openRole } from "./fixtures/track-m-apps/long-room-core.js";
-import { fromBase64, type RoleEndpoint, successorWire, type WireRow } from "./fixtures/track-m-apps/long-room-driver.js";
+import {
+	fromBase64,
+	type RoleEndpoint,
+	successorWire,
+	type WireRow,
+} from "./fixtures/track-m-apps/long-room-driver.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
 // Cross-version probe for the retained-source frontier resolution record
@@ -49,7 +54,13 @@ const chain = (cause: unknown) => {
 	if (cause instanceof AggregateError) for (const error of cause.errors) parts.push(`(aggregate) ${String(error)}`);
 	let deepest: unknown = cause;
 	while (deepest instanceof Error && deepest.cause instanceof Error) deepest = deepest.cause;
-	if (deepest instanceof Error) parts.push(...(deepest.stack ?? "").split("\n").slice(1, 12).map((line) => line.trim()));
+	if (deepest instanceof Error)
+		parts.push(
+			...(deepest.stack ?? "")
+				.split("\n")
+				.slice(1, 12)
+				.map((line) => line.trim())
+		);
 	return parts;
 };
 
@@ -134,14 +145,17 @@ async function ownMoves(writer: RoleEndpoint) {
 
 /** The Writer's settlement plan as stored (a separate store handle): per entry disposition, resolution and kind. */
 async function planImage(directory: string, author: string) {
-	const objectId = `creator:${Buffer.from(hashDomain("track-m-apps-object/v1", new TextEncoder().encode(directory))).toString("hex").slice(0, 32)}`;
+	const objectId = `creator:${Buffer.from(hashDomain("track-m-apps-object/v1", new TextEncoder().encode(directory)))
+		.toString("hex")
+		.slice(0, 32)}`;
 	try {
 		const store = await nodeHostFor("node", directory, true).observe.openIssuance("recipient");
 		try {
 			const plan = await store.readSettlementPlan({ objectId, author });
 			if (plan === null) return null;
-			const handBacks = (plan as { handBacks?: readonly { sourceSequence: number; intent: number; reissueSequence: number | null }[] })
-				.handBacks;
+			const handBacks = (
+				plan as { handBacks?: readonly { sourceSequence: number; intent: number; reissueSequence: number | null }[] }
+			).handBacks;
 			return [
 				...plan.entries.map((entry) => ({
 					sequence: entry.sourceSequence,
@@ -189,13 +203,19 @@ it.runIf(PHASE === "stuck")(
 				await wire.pause();
 				await writer.setPeerConnected?.(false);
 				const before = epoch;
-				while (epoch < before + MAX_PROTECTED_SCOPES + 2) epoch = await rollCreator(creator, async () => undefined, ordinal);
+				while (epoch < before + MAX_PROTECTED_SCOPES + 2)
+					epoch = await rollCreator(creator, async () => undefined, ordinal);
 				await writer.setPeerConnected?.(true);
 				wire.resume();
 				await wire.caughtUp(epoch, 60_000);
 				await rows.toWriter();
 				await rows.toCreator();
-				log.push({ label: "reconnected", epoch, plan: await planImage(directory, writerAuthor), settlement: await writer.settlementStatus?.() });
+				log.push({
+					label: "reconnected",
+					epoch,
+					plan: await planImage(directory, writerAuthor),
+					settlement: await writer.settlementStatus?.(),
+				});
 				writeFileSync(
 					join(directory, "stuck.json"),
 					JSON.stringify({ epoch, ordinal: ordinal.next, writerAuthor, original, log })
@@ -231,8 +251,12 @@ it.runIf(PHASE === "continue")(
 			let opened: Awaited<ReturnType<typeof openPair>> | undefined;
 			try {
 				opened = await openPair(directory, true);
-				log.push({ label: "reopened", plan: await planImage(directory, stuck.writerAuthor), settlement: await opened.writer.settlementStatus?.(),
-					ownMoves: await ownMoves(opened.writer) });
+				log.push({
+					label: "reopened",
+					plan: await planImage(directory, stuck.writerAuthor),
+					settlement: await opened.writer.settlementStatus?.(),
+					ownMoves: await ownMoves(opened.writer),
+				});
 			} catch (cause) {
 				ok = false;
 				log.push({ label: "open", error: chain(cause) });
@@ -263,8 +287,13 @@ it.runIf(PHASE === "continue")(
 							() => true,
 							() => false
 						);
-						log.push({ label: `round-${round}`, epoch, admitted, settlement: await writer.settlementStatus?.(),
-							status: await writer.rolloverStatus?.() });
+						log.push({
+							label: `round-${round}`,
+							epoch,
+							admitted,
+							settlement: await writer.settlementStatus?.(),
+							status: await writer.rolloverStatus?.(),
+						});
 					}
 					if (!admitted) throw new Error("the creator never admitted the move that was in flight");
 					await creator.inject([stuck.original]);
@@ -283,13 +312,26 @@ it.runIf(PHASE === "continue")(
 					const counts = await acceptedCounts(creator, stuck.writerAuthor, [moveId(50), moveId(52)]);
 					const originalAccepted = (await creator.acceptance([stuck.original.digest]))[0];
 					const same = (await writer.state()) === (await creator.state());
-					log.push({ label: "settled", epoch, counts, originalAccepted, same, ownMoves: await ownMoves(writer), plan: await planImage(directory, stuck.writerAuthor),
-						settlement: await writer.settlementStatus?.() });
+					log.push({
+						label: "settled",
+						epoch,
+						counts,
+						originalAccepted,
+						same,
+						ownMoves: await ownMoves(writer),
+						plan: await planImage(directory, stuck.writerAuthor),
+						settlement: await writer.settlementStatus?.(),
+					});
 					ok = counts.every((count) => count === 1) && originalAccepted === false && same;
 				} catch (cause) {
 					ok = false;
-					log.push({ label: "continue", epoch, error: chain(cause), plan: await planImage(directory, stuck.writerAuthor),
-						settlement: await writer.settlementStatus?.() });
+					log.push({
+						label: "continue",
+						epoch,
+						error: chain(cause),
+						plan: await planImage(directory, stuck.writerAuthor),
+						settlement: await writer.settlementStatus?.(),
+					});
 				} finally {
 					await wire.stop();
 					await writer.close();
@@ -299,7 +341,10 @@ it.runIf(PHASE === "continue")(
 		} finally {
 			restore();
 		}
-		writeFileSync(join(directory, `continue-${process.env.SW_VERSION_LABEL ?? "run"}.json`), JSON.stringify({ ok, log }));
+		writeFileSync(
+			join(directory, `continue-${process.env.SW_VERSION_LABEL ?? "run"}.json`),
+			JSON.stringify({ ok, log })
+		);
 		for (const row of log) console.info(`SW_VERSION continue ${JSON.stringify(row)}`);
 		expect(ok).toBe(true);
 	},

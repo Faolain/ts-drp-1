@@ -1,6 +1,9 @@
 import { generateKeyPairFromSeed } from "@libp2p/crypto/keys";
 import type { Ed25519PrivateKey } from "@libp2p/interface";
-import { consumeOwnedSigningRequest, type OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
+import {
+	consumeOwnedSigningRequest,
+	type OwnedSigningRequest,
+} from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import {
 	consumeCreatorAnchorSigningRequest,
 	type CreatorAnchorSigningRequest,
@@ -96,47 +99,55 @@ function executeSignature(
 	// blocks new admissions synchronously; already admitted work still owns its
 	// exact result/cause and must settle before exclusion/retirement can return.
 	const task = Promise.resolve().then(async () => {
-		let outerFailed = false, outerPrimary: unknown;
+		let outerFailed = false,
+			outerPrimary: unknown;
 		try {
-		let held: SigningNativeAdmission | undefined;
-		let primary: unknown,
-			failed = false;
-		let signature: Uint8Array | undefined;
-		try {
-			if (captured !== undefined) {
-				if (captured.scope === undefined || captured.admission === undefined)
-					throw new TypeError("UNBOUND_NATIVE_SIGNING_REQUEST");
-				held = await captured.admission(captured.scope);
-				await held.check();
-			}
-			signature = copyLibrarySignature(
-				webCryptoKey !== undefined
-					? await signWithWebCryptoEd25519Key(webCryptoKey, digest)
-					: await privateKey.sign(digest)
-			);
-			if (held !== undefined) await held.check();
-		} catch (cause) {
-			failed = true;
-			primary = cause;
-		}
-		if (held !== undefined) {
+			let held: SigningNativeAdmission | undefined;
+			let primary: unknown,
+				failed = false;
+			let signature: Uint8Array | undefined;
 			try {
-				await held.release();
-			} catch (cleanup) {
-				if (failed)
-					throw new AggregateError([primary, cleanup], "native signing and release failed", { cause: primary });
-				throw cleanup;
+				if (captured !== undefined) {
+					if (captured.scope === undefined || captured.admission === undefined)
+						throw new TypeError("UNBOUND_NATIVE_SIGNING_REQUEST");
+					held = await captured.admission(captured.scope);
+					await held.check();
+				}
+				signature = copyLibrarySignature(
+					webCryptoKey !== undefined
+						? await signWithWebCryptoEd25519Key(webCryptoKey, digest)
+						: await privateKey.sign(digest)
+				);
+				if (held !== undefined) await held.check();
+			} catch (cause) {
+				failed = true;
+				primary = cause;
 			}
-		}
-		if (failed) throw primary;
-		if (signature === undefined) throw new Error("SIGNATURE_RESULT_UNAVAILABLE");
-		state.localCustody?.assertCurrent();
-		return signature;
-		} catch (cause) { outerFailed = true; outerPrimary = cause; throw cause; }
-		finally {
-			try { finish?.(); }
-			catch (cleanup) {
-				if (outerFailed) throw new AggregateError([outerPrimary, cleanup], "owned signing and lifetime release failed", { cause: outerPrimary });
+			if (held !== undefined) {
+				try {
+					await held.release();
+				} catch (cleanup) {
+					if (failed)
+						throw new AggregateError([primary, cleanup], "native signing and release failed", { cause: primary });
+					throw cleanup;
+				}
+			}
+			if (failed) throw primary;
+			if (signature === undefined) throw new Error("SIGNATURE_RESULT_UNAVAILABLE");
+			state.localCustody?.assertCurrent();
+			return signature;
+		} catch (cause) {
+			outerFailed = true;
+			outerPrimary = cause;
+			throw cause;
+		} finally {
+			try {
+				finish?.();
+			} catch (cleanup) {
+				if (outerFailed)
+					throw new AggregateError([outerPrimary, cleanup], "owned signing and lifetime release failed", {
+						cause: outerPrimary,
+					});
 				throw cleanup;
 			}
 		}
@@ -255,7 +266,10 @@ function copyLibrarySignature(value: unknown): Uint8Array {
  * @param input - Exact private seed carrier.
  * @returns Detached public key and opaque signing authority.
  */
-export async function createRecoverableFinalitySigner(input: Readonly<{ seed: Uint8Array }>, localCustody?: LocalFinalitySigningCustody): Promise<
+export async function createRecoverableFinalitySigner(
+	input: Readonly<{ seed: Uint8Array }>,
+	localCustody?: LocalFinalitySigningCustody
+): Promise<
 	Readonly<{
 		publicKey: Uint8Array;
 		signer: FinalitySigner;
@@ -278,8 +292,9 @@ export async function createRecoverableFinalitySigner(input: Readonly<{ seed: Ui
 			webCryptoKey = (await importWebCryptoEd25519PrivateKey(seed)) ?? undefined;
 		}
 		localCustody?.assertCurrent();
+	} finally {
+		seed.fill(0);
 	}
-	finally { seed.fill(0); }
 	if (privateKey.type !== "Ed25519") throw new Error("expected Ed25519 finality key");
 	const publicKey = exactBytes(privateKey.publicKey.raw, 32, "finality public key must be an exact 32-byte Uint8Array");
 	const signer = Object.freeze({}) as unknown as FinalitySigner;
@@ -297,39 +312,63 @@ export async function createRecoverableFinalitySigner(input: Readonly<{ seed: Ui
  * No private material is returned; original room/issuance/ACL owners still own
  * admission. A borrowed account signer cannot use this local-custody seam.
  */
-export async function signOwnedLocalRequest(input: Readonly<{ signer: FinalitySigner; request: OwnedSigningRequest }>): Promise<Uint8Array> {
+export async function signOwnedLocalRequest(
+	input: Readonly<{ signer: FinalitySigner; request: OwnedSigningRequest }>
+): Promise<Uint8Array> {
 	const state = signerStates.get(input.signer);
 	if (state?.localCustody === undefined) throw new TypeError("untrusted owned local signer");
 	assertSigningAdmission(state);
 	const finish = state.localCustody.enterOwnedSigning(); // Before retained check/await work.
-	let failed = false, primary: unknown;
+	let failed = false,
+		primary: unknown;
 	try {
-	const request = consumeOwnedSigningRequest(input.request);
-	if (request === undefined || !state.publicKey.every((byte, index) => byte === request.publicKey[index])) throw new TypeError("UNTRUSTED_OWNED_SIGNING_REQUEST");
-	const check = async (): Promise<void> => {
-		state.localCustody!.assertCurrent();
-		// Exhaustive: every request kind names its own native admission turn. An
-		// unclassified kind must never fall into another kind's check.
-		switch (request.kind) {
-			case "operation": state.localCustody!.assertOwnedOperationSigning(request.digest); break;
-			case "genesis": state.localCustody!.assertOwnedGenesisSigning(request.digest); break;
-			case "creator-selection": state.localCustody!.assertOwnedSelectionSigning(request.digest); break;
-			case "source-expiry": state.localCustody!.assertOwnedSourceExpirySigning(request.digest); break;
-			case "possession":
-			case "transport": state.localCustody!.assertOwnedIdentityChallengeSigning(request.kind, request.digest); break;
-			default: throw new TypeError("UNTRUSTED_OWNED_SIGNING_REQUEST_KIND");
-		}
-		state.localCustody!.assertCurrent();
-	};
-	await check();
-	const signature = await executeSignature(state, exactBytes(request.digest, 32, "owned request digest must be exactly 32 bytes"));
-	await check();
-	state.localCustody.assertCurrent(); // Last await is also a delivery boundary.
-	return signature;
-	} catch (cause) { failed = true; primary = cause; throw cause; }
-	finally {
-		try { finish(); } catch (cleanup) {
-			if (failed) throw new AggregateError([primary, cleanup], "owned request and joined release failed", { cause: primary });
+		const request = consumeOwnedSigningRequest(input.request);
+		if (request === undefined || !state.publicKey.every((byte, index) => byte === request.publicKey[index]))
+			throw new TypeError("UNTRUSTED_OWNED_SIGNING_REQUEST");
+		const check = async (): Promise<void> => {
+			state.localCustody!.assertCurrent();
+			// Exhaustive: every request kind names its own native admission turn. An
+			// unclassified kind must never fall into another kind's check.
+			switch (request.kind) {
+				case "operation":
+					state.localCustody!.assertOwnedOperationSigning(request.digest);
+					break;
+				case "genesis":
+					state.localCustody!.assertOwnedGenesisSigning(request.digest);
+					break;
+				case "creator-selection":
+					state.localCustody!.assertOwnedSelectionSigning(request.digest);
+					break;
+				case "source-expiry":
+					state.localCustody!.assertOwnedSourceExpirySigning(request.digest);
+					break;
+				case "possession":
+				case "transport":
+					state.localCustody!.assertOwnedIdentityChallengeSigning(request.kind, request.digest);
+					break;
+				default:
+					throw new TypeError("UNTRUSTED_OWNED_SIGNING_REQUEST_KIND");
+			}
+			state.localCustody!.assertCurrent();
+		};
+		await check();
+		const signature = await executeSignature(
+			state,
+			exactBytes(request.digest, 32, "owned request digest must be exactly 32 bytes")
+		);
+		await check();
+		state.localCustody.assertCurrent(); // Last await is also a delivery boundary.
+		return signature;
+	} catch (cause) {
+		failed = true;
+		primary = cause;
+		throw cause;
+	} finally {
+		try {
+			finish();
+		} catch (cleanup) {
+			if (failed)
+				throw new AggregateError([primary, cleanup], "owned request and joined release failed", { cause: primary });
 			throw cleanup;
 		}
 	}

@@ -229,7 +229,10 @@ export function rebindCreatorAdoptionNativeNominee(
 	return Object.freeze({ ...material, generationId });
 }
 
-function adoptionFutureMaterial(material: CreatorAdoptionIntentMaterial, store: object): AheRetirementFutureMaterial | undefined {
+function adoptionFutureMaterial(
+	material: CreatorAdoptionIntentMaterial,
+	store: object
+): AheRetirementFutureMaterial | undefined {
 	const m = material,
 		closure = m.candidateReferences,
 		blobs = new Map<string, { ref: GenerationRef; bytes: Uint8Array }>();
@@ -264,11 +267,16 @@ export function resolveCreatorAdoptionOwnedNomination(
 ): AheRetirementFutureMaterial | undefined {
 	if (phase !== "stage" && phase !== "publish") return undefined;
 	const facts = material.nativeIntent && custody.get(material.nativeIntent);
-	if (!facts || facts.kind !== "adoption" || !facts.consumed ||
-		facts.material.activation !== material.activation || facts.material.activation.store !== store ||
+	if (
+		!facts ||
+		facts.kind !== "adoption" ||
+		!facts.consumed ||
+		facts.material.activation !== material.activation ||
+		facts.material.activation.store !== store ||
 		facts.material.generationId !== material.generationId ||
 		(!(phase === "stage" ? facts.stageUsed : facts.publishUsed) && facts.ready !== phase) ||
-		Object.getOwnPropertyDescriptor(sealedFacts.get(facts.owner) ?? {}, "store")?.value !== store)
+		Object.getOwnPropertyDescriptor(sealedFacts.get(facts.owner) ?? {}, "store")?.value !== store
+	)
 		return undefined;
 	return adoptionFutureMaterial(facts.material, store);
 }
@@ -300,10 +308,14 @@ export function createCreatorAuthenticatedNativeFuture(
 		throw new TypeError("local close future material exceeds native budget");
 	const existing = input.existingCompleteGeneration;
 	const existingDigest = existing === undefined ? undefined : digestBlob(encodeGenerationRecordV1(existing));
-	if (existing !== undefined &&
-		(existing.state !== "Complete" || existing.objectId !== input.currentHead.objectId ||
-			existing.generationId !== input.generationId || input.newBlobs.length !== 0 ||
-			existingDigest?.ok !== true))
+	if (
+		existing !== undefined &&
+		(existing.state !== "Complete" ||
+			existing.objectId !== input.currentHead.objectId ||
+			existing.generationId !== input.generationId ||
+			input.newBlobs.length !== 0 ||
+			existingDigest?.ok !== true)
+	)
 		throw new TypeError("authenticated existing future generation differs");
 	const capability = Object.freeze({}) as CreatorAdoptionIntent;
 	custody.set(capability, {
@@ -320,7 +332,7 @@ export function createCreatorAuthenticatedNativeFuture(
 			blobs: Object.freeze(
 				input.newBlobs.map((b) => Object.freeze({ ref: copiedRef(b.ref), bytes: Uint8Array.from(b.bytes) }))
 			),
-			...(existingDigest?.ok === true ? {existingGenerationRecordDigest: existingDigest.value} : {}),
+			...(existingDigest?.ok === true ? { existingGenerationRecordDigest: existingDigest.value } : {}),
 		}),
 		stageUsed: false,
 		publishUsed: false,
@@ -464,14 +476,21 @@ export function permitsStagedCreatorCheckpointFloorAdvance(
 	previous: CreatorExpectedRoomHead,
 	next: CreatorExpectedRoomHead
 ): boolean {
-	if (capability === null || typeof capability !== "object" || owner === null || typeof owner !== "object") return false;
+	if (capability === null || typeof capability !== "object" || owner === null || typeof owner !== "object")
+		return false;
 	const staged = stagedCustody.get(capability);
 	if (staged === undefined || staged.owner !== owner) return false;
 	const activation = staged.material.intent.activation;
-	const point = activation.checkpoint === undefined ? undefined : resolveCreatorCheckpointAttachment(activation.checkpoint);
-	return point !== undefined && point.localBase.trust === activation.predecessor.trust &&
-		previous.objectId === point.localBase.trust.objectId && previous.epoch === point.localBase.trust.currentEpoch &&
+	const point =
+		activation.checkpoint === undefined ? undefined : resolveCreatorCheckpointAttachment(activation.checkpoint);
+	return (
+		point !== undefined &&
+		point.localBase.trust === activation.predecessor.trust &&
+		previous.objectId === point.localBase.trust.objectId &&
+		previous.epoch === point.localBase.trust.currentEpoch &&
 		previous.currentAnchorDigest === point.localBase.trust.currentAnchorDigest &&
-		next.objectId === point.target.trust.objectId && next.epoch === point.target.trust.currentEpoch &&
-		next.currentAnchorDigest === point.target.trust.currentAnchorDigest;
+		next.objectId === point.target.trust.objectId &&
+		next.epoch === point.target.trust.currentEpoch &&
+		next.currentAnchorDigest === point.target.trust.currentAnchorDigest
+	);
 }

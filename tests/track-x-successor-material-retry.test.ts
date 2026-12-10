@@ -45,18 +45,49 @@ const identity = {
 };
 
 it("only authenticated exact checkpoint unavailability is retryable", async () => {
-	for (const change of [ { reason: "arbitrary" }, { version: 3 }, { author: strangerAuthor },
-		{ manifestDigest: "0".repeat(64) }, { nonce: new Uint8Array(32) }, { signature: new Uint8Array(64) },
-		{ exactCanonicalSettlementBytes: Uint8Array.of(1) } ]) {
-		const scripted = fakePort(() => ({ kind: "serve", bytes: request => {
-			const proof = { kind: "creator-successor-material-unavailable", version: 1, reason: "checkpoint-not-adopted",
-				nonce: request.nonce, manifestDigest, requesterPeer: request.requesterPeer, sourcePeer: request.sourcePeer,
-				author: creatorAuthor };
-			return encodeCanonical({ ...proof, signature: ed25519.sign(hashDomain(DOMAIN, encodeCanonical(proof)), creatorSeed), ...change });
-		} }), () => ["creator"]);
+	for (const change of [
+		{ reason: "arbitrary" },
+		{ version: 3 },
+		{ author: strangerAuthor },
+		{ manifestDigest: "0".repeat(64) },
+		{ nonce: new Uint8Array(32) },
+		{ signature: new Uint8Array(64) },
+		{ exactCanonicalSettlementBytes: Uint8Array.of(1) },
+	]) {
+		const scripted = fakePort(
+			() => ({
+				kind: "serve",
+				bytes: (request) => {
+					const proof = {
+						kind: "creator-successor-material-unavailable",
+						version: 1,
+						reason: "checkpoint-not-adopted",
+						nonce: request.nonce,
+						manifestDigest,
+						requesterPeer: request.requesterPeer,
+						sourcePeer: request.sourcePeer,
+						author: creatorAuthor,
+					};
+					return encodeCanonical({
+						...proof,
+						signature: ed25519.sign(hashDomain(DOMAIN, encodeCanonical(proof)), creatorSeed),
+						...change,
+					});
+				},
+			}),
+			() => ["creator"]
+		);
 		const lifetime = new AbortController();
-		await expect(material.receiveCreatorSuccessorMaterial({ identity, transport: scripted.port, peers: ["creator"],
-			manifestDigest, materialKind: "checkpoint", retryUntil: lifetime.signal })).rejects.toThrow();
+		await expect(
+			material.receiveCreatorSuccessorMaterial({
+				identity,
+				transport: scripted.port,
+				peers: ["creator"],
+				manifestDigest,
+				materialKind: "checkpoint",
+				retryUntil: lifetime.signal,
+			})
+		).rejects.toThrow();
 		expect(scripted.attempts).toHaveLength(1);
 		expect(scripted.open()).toBe(0);
 	}
@@ -189,11 +220,14 @@ function fakePort(
 						return (behavior.bytes ?? ((value: Request) => response(value)))(request);
 					}
 					if (behavior.kind === "reset" || behavior.kind === "uncertain-cleanup" || behavior.kind === "invalid-length")
-						throw Object.assign(new Error("snapshot frame violates its byte bound", {
-							cause: Object.assign(new Error("stream read failed"), {
-								name: behavior.kind === "invalid-length" ? behavior.name : "StreamResetError",
+						throw Object.assign(
+							new Error("snapshot frame violates its byte bound", {
+								cause: Object.assign(new Error("stream read failed"), {
+									name: behavior.kind === "invalid-length" ? behavior.name : "StreamResetError",
+								}),
 							}),
-						}), { code: "protocol-violation" });
+							{ code: "protocol-violation" }
+						);
 					if (behavior.kind === "end") throw new Error("TRACK_X_STREAM_ENDED");
 					await new Promise<void>((resolve) => {
 						options.signal.addEventListener("abort", () => resolve(), { once: true });
@@ -367,11 +401,15 @@ const terminal: readonly (readonly [string, (request: Request) => Uint8Array])[]
 for (const name of ["InvalidDataLengthError", "InvalidDataLengthLengthError"] as const) {
 	it(`${name} in the network port is terminal before the response is decoded`, async () => {
 		const { controller, listeners } = countedLifetime();
-		const fake = fakePort(() => ({ kind: "invalid-length", name }), () => ["creator"]);
+		const fake = fakePort(
+			() => ({ kind: "invalid-length", name }),
+			() => ["creator"]
+		);
 		const guard = setTimeout(() => controller.abort(new Error("test guard")), 2_000);
 		try {
-			expect(await settled(receive(fake.port, ["creator"], controller.signal)))
-				.toBe("failed: creator successor material transport failed");
+			expect(await settled(receive(fake.port, ["creator"], controller.signal))).toBe(
+				"failed: creator successor material transport failed"
+			);
 			expect(controller.signal.aborted).toBe(false);
 			expect(fake.requests).toHaveLength(1);
 			expect(fake.open()).toBe(0);

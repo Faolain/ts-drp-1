@@ -33,11 +33,7 @@ function makeHeadDigests(count: number, prefix: string): string[] {
 describe("Optional negotiated /drp/message/1.1.0/bloom-sync for >32-head DAGs", () => {
 	it("preserves default DRP_SYNC_PROTOCOLS and opts into bloom-sync only for >32 heads with capable peers", () => {
 		expect(DRP_SYNC_PROTOCOLS).toEqual([DRP_HEADS_CHUNK_PROTOCOL, DRP_MESSAGE_PROTOCOL]);
-		expect(DRP_BLOOM_SYNC_PROTOCOLS).toEqual([
-			DRP_BLOOM_SYNC_PROTOCOL,
-			DRP_HEADS_CHUNK_PROTOCOL,
-			DRP_MESSAGE_PROTOCOL,
-		]);
+		expect(DRP_BLOOM_SYNC_PROTOCOLS).toEqual([DRP_BLOOM_SYNC_PROTOCOL, DRP_HEADS_CHUNK_PROTOCOL, DRP_MESSAGE_PROTOCOL]);
 		expect(syncModeForProtocol(DRP_BLOOM_SYNC_PROTOCOL)).toBe("bloom-sync");
 		expect(selectedSyncProtocol(DRP_BLOOM_SYNC_PROTOCOL)).toEqual({
 			mode: "bloom-sync",
@@ -162,9 +158,9 @@ describe("Optional negotiated /drp/message/1.1.0/bloom-sync for >32-head DAGs", 
 		expect(() => validateNegotiatedSync(validMsg, DRP_BLOOM_SYNC_PROTOCOL, validBytes.byteLength)).not.toThrow();
 
 		// Oversized message rejected
-		expect(() =>
-			validateNegotiatedSync(validMsg, DRP_BLOOM_SYNC_PROTOCOL, SYNC_REQUEST_BYTE_CAP + 1)
-		).toThrow(SyncTransportError);
+		expect(() => validateNegotiatedSync(validMsg, DRP_BLOOM_SYNC_PROTOCOL, SYNC_REQUEST_BYTE_CAP + 1)).toThrow(
+			SyncTransportError
+		);
 
 		// Truncated payload rejected
 		const truncated = Message.create({

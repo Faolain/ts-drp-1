@@ -21,7 +21,7 @@ const CAP = { maxBytes: 786_432, maxItems: 65_536, maxDepth: 128 };
 const source = readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8");
 const parsed = ts.createSourceFile("creator-closed-rollback-data.ts", source, ts.ScriptTarget.Latest, true);
 function declaration(name: string): string | undefined {
-	const found = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+	const found = parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
 	return found?.getText(parsed).replace(/^export\s+/u, "");
 }
 function body(name: string): string {
@@ -31,15 +31,40 @@ function body(name: string): string {
 }
 // The owner's detach and carrier functions with the helpers they use, compiled from the owner's own declarations. A
 // typed refusal is requireLaw's (here a TypeError naming its kind).
-const OWNERS = ["detachClosedCaptureJournal", "closedWarmSourceBytes", "creatorIssuanceMaintenanceObservationCarriers", "closedJournalObservationControl",
-	"closedJournalDrainPlanCarriers", "closedJournalObservationRowsDigest", "closedRetirementBytes", "closedRetirementDigest",
-	"closedObservationCarrierBytes"];
-const compiled = new Function("encodeCanonical", "decodeCanonical", "hashDomain", "CLOSED_RETIREMENT_BYTES", "CanonicalEncodingError",
-	"requireLaw", "maintenanceWidthAtom", `"use strict"; ${OWNERS.flatMap(name => declaration(name) ?? [])
-		.map(text => ts.transpile(text, { target: ts.ScriptTarget.ES2022 })).join("\n")}
-	return {detach: detachClosedCaptureJournal, carriers: creatorIssuanceMaintenanceObservationCarriers, carrierBytes: closedObservationCarrierBytes};`)(
-	encodeCanonical, decodeCanonical, hashDomain, CAP, CanonicalEncodingError,
-	(ok: unknown, reason = "internal-invariant") => { if (!ok) throw new TypeError(`typed:${reason}`); }, Symbol("maintenance-width")) as {
+const OWNERS = [
+	"detachClosedCaptureJournal",
+	"closedWarmSourceBytes",
+	"creatorIssuanceMaintenanceObservationCarriers",
+	"closedJournalObservationControl",
+	"closedJournalDrainPlanCarriers",
+	"closedJournalObservationRowsDigest",
+	"closedRetirementBytes",
+	"closedRetirementDigest",
+	"closedObservationCarrierBytes",
+];
+const compiled = new Function(
+	"encodeCanonical",
+	"decodeCanonical",
+	"hashDomain",
+	"CLOSED_RETIREMENT_BYTES",
+	"CanonicalEncodingError",
+	"requireLaw",
+	"maintenanceWidthAtom",
+	`"use strict"; ${OWNERS.flatMap((name) => declaration(name) ?? [])
+		.map((text) => ts.transpile(text, { target: ts.ScriptTarget.ES2022 }))
+		.join("\n")}
+	return {detach: detachClosedCaptureJournal, carriers: creatorIssuanceMaintenanceObservationCarriers, carrierBytes: closedObservationCarrierBytes};`
+)(
+	encodeCanonical,
+	decodeCanonical,
+	hashDomain,
+	CAP,
+	CanonicalEncodingError,
+	(ok: unknown, reason = "internal-invariant") => {
+		if (!ok) throw new TypeError(`typed:${reason}`);
+	},
+	Symbol("maintenance-width")
+) as {
 	detach: <T>(journal: T) => T;
 	carriers: (input: Record<string, unknown>) => readonly unknown[];
 	carrierBytes: (value: unknown) => Uint8Array | undefined;
@@ -48,37 +73,82 @@ const compiled = new Function("encodeCanonical", "decodeCanonical", "hashDomain"
 // j19 widths (closed-journal-observation-carrier-plan.test.ts): 692 received rows of about 1.1 KB (about 765 KB), and the
 // adoption drain's plan for epoch 0's 385 rows (about 520 KB).
 const objectId = "j19-room";
-const hex = (seed: number) => (seed.toString(16).padStart(8, "0")).repeat(8);
-const scopes = [0, 1, 2].map(epoch => ({ objectId, epoch, anchorDigest: hex(0xa0 + epoch) }));
+const hex = (seed: number) => seed.toString(16).padStart(8, "0").repeat(8);
+const scopes = [0, 1, 2].map((epoch) => ({ objectId, epoch, anchorDigest: hex(0xa0 + epoch) }));
 function receivedFrame(scope: (typeof scopes)[number], sequence: number): Uint8Array {
-	return encodeCanonical(["accepted_entries", [scope.objectId, scope.epoch, scope.anchorDigest, sequence], {
-		journal_sequence: sequence, vertex_digest: hex(scope.epoch * 1000 + sequence), source_kind: "received",
-		received_preimage: new Uint8Array(764).fill(sequence & 0xff), received_signature: new Uint8Array(64).fill(7) }]);
+	return encodeCanonical([
+		"accepted_entries",
+		[scope.objectId, scope.epoch, scope.anchorDigest, sequence],
+		{
+			journal_sequence: sequence,
+			vertex_digest: hex(scope.epoch * 1000 + sequence),
+			source_kind: "received",
+			received_preimage: new Uint8Array(764).fill(sequence & 0xff),
+			received_signature: new Uint8Array(64).fill(7),
+		},
+	]);
 }
-const header = (scope: (typeof scopes)[number], next: number) => encodeCanonical(["scopes",
-	[scope.objectId, scope.epoch, scope.anchorDigest], { object_id: scope.objectId, epoch: scope.epoch,
-		anchor_digest: scope.anchorDigest, next_journal_sequence: next }]);
+const header = (scope: (typeof scopes)[number], next: number) =>
+	encodeCanonical([
+		"scopes",
+		[scope.objectId, scope.epoch, scope.anchorDigest],
+		{ object_id: scope.objectId, epoch: scope.epoch, anchor_digest: scope.anchorDigest, next_journal_sequence: next },
+	]);
 const perEpoch = [385, 160, 147];
-const frames = scopes.map((scope, index) => Array.from({ length: perEpoch[index]! }, (_, sequence) => receivedFrame(scope, sequence)));
+const frames = scopes.map((scope, index) =>
+	Array.from({ length: perEpoch[index]! }, (_, sequence) => receivedFrame(scope, sequence))
+);
 const canonicalRows = scopes.flatMap((scope, index) => [header(scope, perEpoch[index]!), ...frames[index]!]);
 const WIDE = { maxBytes: 8_388_608 };
 const rowsBytes = encodeCanonical(canonicalRows, WIDE).byteLength;
 const image = { imageDigest: hex(0xbeef), scopeCount: 3, rowCount: 692, byteCharge: rowsBytes };
-const baseControl = { kind: "v3-live-journal-retirement-control-2", objectId, incarnation: hex(0xc0), revision: 6, sequence: 3,
-	active: null, completed: { decisionDigest: hex(0xd1), sourceProofDigest: hex(0xd2), throughEpoch: 0,
-		protectedScopes: [scopes[1], scopes[2]] }, drain: null };
-const plan = { baseControl, sourceImage: image, prefixes: [{ scope: scopes[0], highWatermark: frames[0]!.length,
-	rows: frames[0]!.map((bytes, sequence) => ({ journalSequence: sequence, vertexDigest: hex(sequence), author: hex(0x5000 + (sequence % 4)),
-		authorSequence: sequence, nativeFrameDigest: [...hashDomain("ts-drp/live-journal-native-frame/v1", bytes)]
-			.map(byte => byte.toString(16).padStart(2, "0")).join(""), exactCanonicalNativeFrameBytes: bytes })) }],
-	retiredEmptyHeaders: [], protectedHeaderScopes: [scopes[1], scopes[2]] };
+const baseControl = {
+	kind: "v3-live-journal-retirement-control-2",
+	objectId,
+	incarnation: hex(0xc0),
+	revision: 6,
+	sequence: 3,
+	active: null,
+	completed: {
+		decisionDigest: hex(0xd1),
+		sourceProofDigest: hex(0xd2),
+		throughEpoch: 0,
+		protectedScopes: [scopes[1], scopes[2]],
+	},
+	drain: null,
+};
+const plan = {
+	baseControl,
+	sourceImage: image,
+	prefixes: [
+		{
+			scope: scopes[0],
+			highWatermark: frames[0]!.length,
+			rows: frames[0]!.map((bytes, sequence) => ({
+				journalSequence: sequence,
+				vertexDigest: hex(sequence),
+				author: hex(0x5000 + (sequence % 4)),
+				authorSequence: sequence,
+				nativeFrameDigest: [...hashDomain("ts-drp/live-journal-native-frame/v1", bytes)]
+					.map((byte) => byte.toString(16).padStart(2, "0"))
+					.join(""),
+				exactCanonicalNativeFrameBytes: bytes,
+			})),
+		},
+	],
+	retiredEmptyHeaders: [],
+	protectedHeaderScopes: [scopes[1], scopes[2]],
+};
 const control = { ...baseControl, revision: 7, drain: { plan, cursor: 0, batches: 0, residualImageDigest: hex(0xe0) } };
 const { plan: _plan, ...drainProgress } = control.drain;
 // A mid-drain capture's journal read (LiveJournalRetirementImageObservation): the control, its native carriers (the control
 // without its plan, then the plan), the image and the rows; the in-memory drainSource is the adapter's reconstruction.
 const journal = {
 	control,
-	exactCanonicalControlCarriers: [encodeCanonical({ ...control, drain: drainProgress }, WIDE), encodeCanonical(plan, WIDE)],
+	exactCanonicalControlCarriers: [
+		encodeCanonical({ ...control, drain: drainProgress }, WIDE),
+		encodeCanonical(plan, WIDE),
+	],
 	image,
 	canonicalRows,
 	drainSource: Object.freeze({ control: baseControl, image, canonicalRows }),
@@ -105,8 +175,12 @@ describe("a creator's warm source detaches every journal its acquisition charged
 	});
 
 	it("both warm-source captures detach the capture's journal through the one owner", () => {
-		expect(body("captureCreatorOrdinaryIssuanceProofSource")).toMatch(/detachClosedCaptureJournal\(capture\.journal\)/u);
-		expect(body("prepareCreatorOrdinaryIssuanceProofSourceReadiness")).toMatch(/detachClosedCaptureJournal\(capture\.journal\)/u);
+		expect(body("captureCreatorOrdinaryIssuanceProofSource")).toMatch(
+			/detachClosedCaptureJournal\(capture\.journal\)/u
+		);
+		expect(body("prepareCreatorOrdinaryIssuanceProofSourceReadiness")).toMatch(
+			/detachClosedCaptureJournal\(capture\.journal\)/u
+		);
 	});
 
 	it("RED: the detach of a journal whose carrier fits is never the codec's untyped byte-limit failure", () => {
@@ -138,20 +212,34 @@ describe("a creator's warm source detaches every journal its acquisition charged
 	it("every encode the warm source copies or charges on its path is the typed one", () => {
 		// detach(material), the journal observation copy, the native issuance charge and the proof's result detach:
 		// past the cap each is the typed refusal the warm source declines on, so the cold route keeps the move.
-		for (const name of ["captureCreatorOrdinaryIssuanceProofSource", "prepareCreatorOrdinaryIssuanceProofSourceReadiness",
-			"acquireCreatorOrdinaryIssuanceMaintenanceProof"]) {
+		for (const name of [
+			"captureCreatorOrdinaryIssuanceProofSource",
+			"prepareCreatorOrdinaryIssuanceProofSourceReadiness",
+			"acquireCreatorOrdinaryIssuanceMaintenanceProof",
+		]) {
 			expect(body(name), name).not.toMatch(/decodeCanonical\(closedRetirementBytes\(/u);
-			expect(body(name), name).not.toMatch(/closedRetirementBytes\((creatorIssuanceMaintenanceObservationCarriers|nativeIssuance\))/u);
+			expect(body(name), name).not.toMatch(
+				/closedRetirementBytes\((creatorIssuanceMaintenanceObservationCarriers|nativeIssuance\))/u
+			);
 		}
-		expect(body("captureCreatorOrdinaryIssuanceProofSource")).toMatch(/const detach = <T>\(value: T\): T => decodeCanonical\(closedWarmSourceBytes\(value\)\)/u);
-		expect(body("acquireCreatorOrdinaryIssuanceMaintenanceProof")).toMatch(/chargeProofObservation\(accounting, closedWarmSourceBytes\(nativeIssuance\)\)/u);
+		expect(body("captureCreatorOrdinaryIssuanceProofSource")).toMatch(
+			/const detach = <T>\(value: T\): T => decodeCanonical\(closedWarmSourceBytes\(value\)\)/u
+		);
+		expect(body("acquireCreatorOrdinaryIssuanceMaintenanceProof")).toMatch(
+			/chargeProofObservation\(accounting, closedWarmSourceBytes\(nativeIssuance\)\)/u
+		);
 		// The warm reuse compares the present journal control through the same projection the source holds.
-		expect(body("acquireCreatorOrdinaryIssuanceMaintenanceProof"))
-			.toMatch(/sameOrdinaryControl\(closedJournalObservationControl\(journal\.value\.control\)/u);
+		expect(body("acquireCreatorOrdinaryIssuanceMaintenanceProof")).toMatch(
+			/sameOrdinaryControl\(closedJournalObservationControl\(journal\.value\.control\)/u
+		);
 	});
 
 	it("control: the same journal with no drain detaches", () => {
-		const settled = { ...journal, control: baseControl, exactCanonicalControlCarriers: [encodeCanonical(baseControl, WIDE)] };
+		const settled = {
+			...journal,
+			control: baseControl,
+			exactCanonicalControlCarriers: [encodeCanonical(baseControl, WIDE)],
+		};
 		delete (settled as { drainSource?: unknown }).drainSource;
 		expect(outcome(() => compiled.detach(settled))).toBe("detached");
 	});

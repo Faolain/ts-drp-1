@@ -87,7 +87,11 @@ function isExactByteCarrierFast(value: unknown, maxBytes: number): value is Uint
 		const byteLength = Reflect.apply(intrinsicTypedArrayByteLengthGetter, value, []) as number;
 		const byteOffset = Reflect.apply(intrinsicTypedArrayByteOffsetGetter, value, []) as number;
 		const buffer = Reflect.apply(intrinsicTypedArrayBufferGetter, value, []) as unknown;
-		if (buffer === null || typeof buffer !== "object" || Object.getPrototypeOf(buffer) !== intrinsicArrayBufferPrototype) {
+		if (
+			buffer === null ||
+			typeof buffer !== "object" ||
+			Object.getPrototypeOf(buffer) !== intrinsicArrayBufferPrototype
+		) {
 			return false;
 		}
 		const bufferByteLength = Reflect.apply(intrinsicArrayBufferByteLengthGetter, buffer, []) as number;
@@ -95,7 +99,9 @@ function isExactByteCarrierFast(value: unknown, maxBytes: number): value is Uint
 			intrinsicArrayBufferResizableGetter === undefined
 				? false
 				: (Reflect.apply(intrinsicArrayBufferResizableGetter, buffer, []) as boolean);
-		return byteLength > 0 && byteLength <= maxBytes && byteOffset === 0 && byteLength === bufferByteLength && !resizable;
+		return (
+			byteLength > 0 && byteLength <= maxBytes && byteOffset === 0 && byteLength === bufferByteLength && !resizable
+		);
 	} catch {
 		return false;
 	}
@@ -316,8 +322,9 @@ export interface ClosedEpochArchiveAppend {
 	readonly binding: CreatorArchiveAppendBinding;
 	readonly snapshot: AccumulatorSnapshot;
 	readonly artifacts: readonly Readonly<{
-		ref: Readonly<{ kind: "segment" | "index-entry"; digest: string; byteLength: number }> |
-			Readonly<{ kind: "chunk"; digest: string; byteLength: number; startOrdinal: number; chunkIndex: number }>;
+		ref:
+			| Readonly<{ kind: "segment" | "index-entry"; digest: string; byteLength: number }>
+			| Readonly<{ kind: "chunk"; digest: string; byteLength: number; startOrdinal: number; chunkIndex: number }>;
 		bytes: Uint8Array;
 	}>[];
 	readonly indexEntries: readonly Readonly<{ kind: "index-entry"; digest: string; byteLength: number }>[];
@@ -333,58 +340,145 @@ export interface ArchiveRecord {
 /** Scalar constructor widths. No source bytes/signatures or authority are fabricated.
  * The original authenticated planning owner supplies complete ordered membership.
  * New ordinary admissions may extend this plan; they are not promised up front. */
-export function measureArchiveAppendCapacityForSizing(input: Readonly<{
-	objectId: string; epoch: number;
-	records: readonly Readonly<{ordinal:number;preimageByteLength:number}>[];
-	limits: ArchiveLimits;
-}>): Readonly<{artifactBytes:number;artifactCount:number;indexEntries:number;maxArtifactBytes:number;
-	segments:readonly Readonly<{descriptorByteLength:number;indexEntryByteLength:number}>[]}> {
+export function measureArchiveAppendCapacityForSizing(
+	input: Readonly<{
+		objectId: string;
+		epoch: number;
+		records: readonly Readonly<{ ordinal: number; preimageByteLength: number }>[];
+		limits: ArchiveLimits;
+	}>
+): Readonly<{
+	artifactBytes: number;
+	artifactCount: number;
+	indexEntries: number;
+	maxArtifactBytes: number;
+	segments: readonly Readonly<{ descriptorByteLength: number; indexEntryByteLength: number }>[];
+}> {
 	const limits = captureLimits(input.limits);
-	integer(input.epoch,"archive capacity epoch");
+	integer(input.epoch, "archive capacity epoch");
 	if (typeof input.objectId !== "string" || input.objectId.length < 1 || input.objectId.length > 1024)
 		throw new TypeError("archive capacity object is invalid");
-	const countWidth = (n: number): number => { let width = 1; while (n >= 128) { n = Math.floor(n / 128);width++; }return width; };
-	let artifactBytes = 0,artifactCount = 0,indexEntries = 0,maxArtifactBytes = 0;
-	const segments: Array<{descriptorByteLength:number;indexEntryByteLength:number}> = [];
-	let pending: Array<{ordinal:number;width:number}> = [];
-	const base = (startOrdinal: number): number => canonicalWidth({kind:"drp-archive-segment-payload",protocolMajor:3,
-		schemaVersion:1,objectId:input.objectId,epoch:input.epoch,startOrdinal,records:[]});
-	const payloadWidth = (rows: typeof pending): number => rows.length === 0 ? 0 :
-		add(base(rows[0]!.ordinal),add(rows.reduce((n,row) => add(n,row.width),0),countWidth(rows.length) - 1));
+	const countWidth = (n: number): number => {
+		let width = 1;
+		while (n >= 128) {
+			n = Math.floor(n / 128);
+			width++;
+		}
+		return width;
+	};
+	let artifactBytes = 0,
+		artifactCount = 0,
+		indexEntries = 0,
+		maxArtifactBytes = 0;
+	const segments: Array<{ descriptorByteLength: number; indexEntryByteLength: number }> = [];
+	let pending: Array<{ ordinal: number; width: number }> = [];
+	const base = (startOrdinal: number): number =>
+		canonicalWidth({
+			kind: "drp-archive-segment-payload",
+			protocolMajor: 3,
+			schemaVersion: 1,
+			objectId: input.objectId,
+			epoch: input.epoch,
+			startOrdinal,
+			records: [],
+		});
+	const payloadWidth = (rows: typeof pending): number =>
+		rows.length === 0
+			? 0
+			: add(
+					base(rows[0]!.ordinal),
+					add(
+						rows.reduce((n, row) => add(n, row.width), 0),
+						countWidth(rows.length) - 1
+					)
+				);
 	const flush = (): void => {
 		if (pending.length === 0) return;
 		if (++indexEntries > limits.maxSegments) throw new RangeError("archive prospective segment capacity exhausted");
-		const payloadBytes = payloadWidth(pending),startOrdinal = pending[0]!.ordinal,endOrdinal = pending.at(-1)!.ordinal;
+		const payloadBytes = payloadWidth(pending),
+			startOrdinal = pending[0]!.ordinal,
+			endOrdinal = pending.at(-1)!.ordinal;
 		const count = Math.ceil(payloadBytes / limits.chunkBytes);
-		if (count > limits.maxChunks || payloadBytes > limits.maxSegmentBytes) throw new RangeError(
-			`archive prospective chunk capacity exhausted: payloadBytes=${payloadBytes} maxSegmentBytes=${limits.maxSegmentBytes} chunks=${count} maxChunks=${limits.maxChunks}`);
-		const chunks = Array.from({length:count},(_,index) => ({index,digest:"0".repeat(64),
-			byteLength:Math.min(limits.chunkBytes,payloadBytes - index * limits.chunkBytes)}));
+		if (count > limits.maxChunks || payloadBytes > limits.maxSegmentBytes)
+			throw new RangeError(
+				`archive prospective chunk capacity exhausted: payloadBytes=${payloadBytes} maxSegmentBytes=${limits.maxSegmentBytes} chunks=${count} maxChunks=${limits.maxChunks}`
+			);
+		const chunks = Array.from({ length: count }, (_, index) => ({
+			index,
+			digest: "0".repeat(64),
+			byteLength: Math.min(limits.chunkBytes, payloadBytes - index * limits.chunkBytes),
+		}));
 		// Fixed-width digest placeholders are exclusively serializer measurements.
-		const descriptorWidth = canonicalWidth({kind:"drp-archive-segment",protocolMajor:3,encodingVersion:"drp-canonical-profile-1",
-			schemaVersion:1,objectId:input.objectId,epoch:input.epoch,startOrdinal,endOrdinal,recordCount:pending.length,
-			payloadDigest:"0".repeat(64),totalBytes:payloadBytes,chunks},{maxBytes:limits.maxSegmentBytes,maxDepth:8,maxItems:1_000_000});
-		const indexWidth = canonicalWidth({objectId:input.objectId,startOrdinal,endOrdinal,recordCount:pending.length,
-			segmentDigest:"0".repeat(64),payloadDigest:"0".repeat(64)},INDEX_LIMITS);
-		artifactBytes = add(artifactBytes,add(payloadBytes,add(descriptorWidth,indexWidth)));
-		artifactCount = add(artifactCount,2 + count);
-		segments.push(Object.freeze({descriptorByteLength:descriptorWidth,indexEntryByteLength:indexWidth}));
-		maxArtifactBytes = Math.max(maxArtifactBytes,descriptorWidth,indexWidth,...chunks.map(chunk => chunk.byteLength));
+		const descriptorWidth = canonicalWidth(
+			{
+				kind: "drp-archive-segment",
+				protocolMajor: 3,
+				encodingVersion: "drp-canonical-profile-1",
+				schemaVersion: 1,
+				objectId: input.objectId,
+				epoch: input.epoch,
+				startOrdinal,
+				endOrdinal,
+				recordCount: pending.length,
+				payloadDigest: "0".repeat(64),
+				totalBytes: payloadBytes,
+				chunks,
+			},
+			{ maxBytes: limits.maxSegmentBytes, maxDepth: 8, maxItems: 1_000_000 }
+		);
+		const indexWidth = canonicalWidth(
+			{
+				objectId: input.objectId,
+				startOrdinal,
+				endOrdinal,
+				recordCount: pending.length,
+				segmentDigest: "0".repeat(64),
+				payloadDigest: "0".repeat(64),
+			},
+			INDEX_LIMITS
+		);
+		artifactBytes = add(artifactBytes, add(payloadBytes, add(descriptorWidth, indexWidth)));
+		artifactCount = add(artifactCount, 2 + count);
+		segments.push(Object.freeze({ descriptorByteLength: descriptorWidth, indexEntryByteLength: indexWidth }));
+		maxArtifactBytes = Math.max(
+			maxArtifactBytes,
+			descriptorWidth,
+			indexWidth,
+			...chunks.map((chunk) => chunk.byteLength)
+		);
 		pending = [];
 	};
 	let prior = -1;
 	for (const row of input.records) {
-		integer(row.ordinal,"archive capacity ordinal");integer(row.preimageByteLength,"archive capacity preimage bytes",1);
+		integer(row.ordinal, "archive capacity ordinal");
+		integer(row.preimageByteLength, "archive capacity preimage bytes", 1);
 		if (prior !== -1 && row.ordinal !== prior + 1) throw new TypeError("archive capacity membership is not contiguous");
 		prior = row.ordinal;
-		const width = add(canonicalWidth({ordinal:row.ordinal,vertexDigest:"0".repeat(64),exactCanonicalPreimageBytes:new Uint8Array(0),
-			detachedSignature:new Uint8Array(0)}),add(row.preimageByteLength + countWidth(row.preimageByteLength) - 1,64));
-		const next = {ordinal:row.ordinal,width};
-		if (pending.length >= limits.maxRecordsPerSegment || (pending.length > 0 && payloadWidth([...pending,next]) > limits.maxSegmentBytes)) flush();
+		const width = add(
+			canonicalWidth({
+				ordinal: row.ordinal,
+				vertexDigest: "0".repeat(64),
+				exactCanonicalPreimageBytes: new Uint8Array(0),
+				detachedSignature: new Uint8Array(0),
+			}),
+			add(row.preimageByteLength + countWidth(row.preimageByteLength) - 1, 64)
+		);
+		const next = { ordinal: row.ordinal, width };
+		if (
+			pending.length >= limits.maxRecordsPerSegment ||
+			(pending.length > 0 && payloadWidth([...pending, next]) > limits.maxSegmentBytes)
+		)
+			flush();
 		pending.push(next);
 	}
 	flush();
-	return Object.freeze({artifactBytes,artifactCount,indexEntries,maxArtifactBytes,segments:Object.freeze(segments)});
+	return Object.freeze({
+		artifactBytes,
+		artifactCount,
+		indexEntries,
+		maxArtifactBytes,
+		segments: Object.freeze(segments),
+	});
 }
 
 function record(value: unknown, keys: readonly string[], name: string): Record<string, unknown> {
@@ -555,13 +649,7 @@ function chunkDigestEncoded(
 	index: number,
 	bytes: Uint8Array
 ): string {
-	return hashDomainHex(
-		"ts-drp/archive-chunk/v3",
-		encodedObjectId,
-		encodedStartOrdinal,
-		encodeCanonical(index),
-		bytes
-	);
+	return hashDomainHex("ts-drp/archive-chunk/v3", encodedObjectId, encodedStartOrdinal, encodeCanonical(index), bytes);
 }
 
 function indexEntry(descriptor: Readonly<Record<string, unknown>>, segmentDigest: string): Uint8Array {
@@ -633,12 +721,14 @@ function buildSegmentV1(
  * `contentChunk` (compressed columnar columns) and `signatureChunk` (raw `N × 64 B` Ed25519
  * signatures) committed under a single canonical `archiveSegment` descriptor / RFC 9162 Merkle leaf.
  */
-export function buildArchiveSegmentV2(input: Readonly<{
-	objectId: string;
-	epoch: number;
-	records: readonly ArchiveRecord[];
-	limits: ArchiveLimits;
-}>): ArchiveSegment {
+export function buildArchiveSegmentV2(
+	input: Readonly<{
+		objectId: string;
+		epoch: number;
+		records: readonly ArchiveRecord[];
+		limits: ArchiveLimits;
+	}>
+): ArchiveSegment {
 	const limits = captureLimits(input.limits);
 	const { objectId, epoch, records } = input;
 	if (records.length < 1 || records.length > limits.maxRecordsPerSegment) {
@@ -910,12 +1000,7 @@ export async function produceClosedEpochArchive(input: ClosedEpochArchiveInput):
 			// Upper bound on records that can fit into signature chunks alone (`ceil(n * 64 / chunkBytes) <= maxChunks - 1` and `n * 64 < maxSegmentBytes`).
 			const maxBySigBytes = Math.max(1, Math.floor((limits.maxSegmentBytes - 1) / 64));
 			const maxBySigChunks = Math.max(1, Math.floor(((limits.maxChunks - 1) * limits.chunkBytes) / 64));
-			let maxCandidate = Math.min(
-				ordered.length - cursor,
-				limits.maxRecordsPerSegment,
-				maxBySigBytes,
-				maxBySigChunks
-			);
+			let maxCandidate = Math.min(ordered.length - cursor, limits.maxRecordsPerSegment, maxBySigBytes, maxBySigChunks);
 			// Also cap initial candidate using a strict lower bound on uncompressed columnar body size:
 			// each vertex's canonical `operation` bytes survive verbatim in the uncompressed body
 			// (operation lengths are RLE-encoded, so only the verbatim operation bytes themselves form
@@ -1048,9 +1133,7 @@ async function appendArchiveIndexInternal(
 	} else {
 		const last = input.previousLastEntry;
 		const entry =
-			last === undefined ||
-			last.proof.treeSize !== accumulator.size ||
-			last.proof.leafIndex !== accumulator.size - 1
+			last === undefined || last.proof.treeSize !== accumulator.size || last.proof.leafIndex !== accumulator.size - 1
 				? null
 				: verifyAndDecodeArchiveIndexEntry(last.exactCanonicalEntryBytes, last.proof, input.expectedPreviousRoot);
 		if (entry === null) throw new TypeError("archive predecessor frontier is missing or unproven");
@@ -1117,15 +1200,18 @@ export async function appendArchiveIndex(
  * predecessor frontier independently checked against the current certified archive root.
  * Source authenticity stays with the original replay/close owner; this helper never mints it.
  */
-export async function deriveClosedEpochArchiveAppend(input: Readonly<{
-	archive: ClosedEpochArchive;
-	expectedPreviousRoot: string;
-	previousSnapshot: AccumulatorSnapshot;
-	previousEndOrdinal: number;
-	previousLastEntry?: Readonly<{ exactCanonicalEntryBytes: Uint8Array; proof: InclusionProof }>;
-	limits: ArchiveLimits;
-}>): Promise<ClosedEpochArchiveAppend> {
-	const limits = captureLimits(input.limits), source = input.archive;
+export async function deriveClosedEpochArchiveAppend(
+	input: Readonly<{
+		archive: ClosedEpochArchive;
+		expectedPreviousRoot: string;
+		previousSnapshot: AccumulatorSnapshot;
+		previousEndOrdinal: number;
+		previousLastEntry?: Readonly<{ exactCanonicalEntryBytes: Uint8Array; proof: InclusionProof }>;
+		limits: ArchiveLimits;
+	}>
+): Promise<ClosedEpochArchiveAppend> {
+	const limits = captureLimits(input.limits),
+		source = input.archive;
 	const expectedPreviousRoot = digest(input.expectedPreviousRoot, "archive append previous root");
 	const previousSnapshot = CompactMerkleAccumulator.fromSnapshot(input.previousSnapshot).snapshot();
 	const previousEndOrdinal = input.previousEndOrdinal;
@@ -1148,13 +1234,24 @@ export async function deriveClosedEpochArchiveAppend(input: Readonly<{
 	const previousHistorySize = nextOrdinal;
 	for (const sourceSegment of source.segments) {
 		const segmentDigest = digest(sourceSegment.segmentDigest, "archive append segment digest");
-		const descriptorBytes = copyExactByteCarrier(sourceSegment.exactCanonicalDescriptorBytes, "archive append descriptor", { maxBytes: limits.maxSegmentBytes });
-		const entryBytes = copyExactByteCarrier(sourceSegment.exactCanonicalIndexEntryBytes, "archive append entry", { maxBytes: INDEX_LIMITS.maxBytes });
+		const descriptorBytes = copyExactByteCarrier(
+			sourceSegment.exactCanonicalDescriptorBytes,
+			"archive append descriptor",
+			{ maxBytes: limits.maxSegmentBytes }
+		);
+		const entryBytes = copyExactByteCarrier(sourceSegment.exactCanonicalIndexEntryBytes, "archive append entry", {
+			maxBytes: INDEX_LIMITS.maxBytes,
+		});
 		const sourceChunks = sourceSegment.chunks;
 		if (!Array.isArray(sourceChunks) || sourceChunks.length < 1 || sourceChunks.length > limits.maxChunks)
 			throw new TypeError("archive append chunks are missing or unbounded");
-		const chunks = sourceChunks.map((chunk: ArchiveChunk) => Object.freeze({ index: chunk.index, digest: chunk.digest,
-			bytes: copyExactByteCarrier(chunk.bytes, "archive append chunk", { maxBytes: limits.chunkBytes }) }));
+		const chunks = sourceChunks.map((chunk: ArchiveChunk) =>
+			Object.freeze({
+				index: chunk.index,
+				digest: chunk.digest,
+				bytes: copyExactByteCarrier(chunk.bytes, "archive append chunk", { maxBytes: limits.chunkBytes }),
+			})
+		);
 		const read = readArchiveSegmentWithDescriptor(
 			{
 				exactCanonicalDescriptorBytes: descriptorBytes,
@@ -1165,29 +1262,61 @@ export async function deriveClosedEpochArchiveAppend(input: Readonly<{
 			{ expectedAnchor: sourceAnchorDigest }
 		);
 		const { descriptor, records: rows, allAnchorsMatch } = read;
-		if (descriptor.objectId !== objectId || descriptor.epoch !== epoch || rows.length < 1 || rows[0]!.ordinal !== nextOrdinal ||
-			!Array.isArray(descriptor.chunks) || descriptor.chunks.length !== chunks.length ||
-			chunks.some((chunk: ArchiveChunk, index: number) => chunk.index !== index))
+		if (
+			descriptor.objectId !== objectId ||
+			descriptor.epoch !== epoch ||
+			rows.length < 1 ||
+			rows[0]!.ordinal !== nextOrdinal ||
+			!Array.isArray(descriptor.chunks) ||
+			descriptor.chunks.length !== chunks.length ||
+			chunks.some((chunk: ArchiveChunk, index: number) => chunk.index !== index)
+		)
 			throw new TypeError("archive append source is foreign, incomplete or noncontiguous");
-		if (!allAnchorsMatch)
-			throw new TypeError("archive append has foreign or duplicate original source bytes");
+		if (!allAnchorsMatch) throw new TypeError("archive append has foreign or duplicate original source bytes");
 		for (const row of rows) {
 			if (sourceIdentities.has(row.vertexDigest))
 				throw new TypeError("archive append has foreign or duplicate original source bytes");
 			sourceIdentities.add(row.vertexDigest);
 		}
-		const segment = Object.freeze({ segmentDigest,
-			exactCanonicalDescriptorBytes: descriptorBytes, exactCanonicalIndexEntryBytes: entryBytes,
-			chunks: Object.freeze(chunks), startOrdinal: rows[0]!.ordinal, endOrdinal: rows[rows.length - 1]!.ordinal, recordCount: rows.length });
+		const segment = Object.freeze({
+			segmentDigest,
+			exactCanonicalDescriptorBytes: descriptorBytes,
+			exactCanonicalIndexEntryBytes: entryBytes,
+			chunks: Object.freeze(chunks),
+			startOrdinal: rows[0]!.ordinal,
+			endOrdinal: rows[rows.length - 1]!.ordinal,
+			recordCount: rows.length,
+		});
 		segments.push(segment);
 		verifiedDescriptors.push(descriptor);
-		const segmentRef = Object.freeze({ kind: "segment" as const, digest: segmentDigest, byteLength: descriptorBytes.byteLength });
-		const entryRef = Object.freeze({ kind: "index-entry" as const,
-			digest: hashDomainHex("ts-drp-storage/blob/v1", entryBytes), byteLength: entryBytes.byteLength });
-		artifacts.push(Object.freeze({ ref: segmentRef, bytes: descriptorBytes }), Object.freeze({ ref: entryRef, bytes: entryBytes }));
+		const segmentRef = Object.freeze({
+			kind: "segment" as const,
+			digest: segmentDigest,
+			byteLength: descriptorBytes.byteLength,
+		});
+		const entryRef = Object.freeze({
+			kind: "index-entry" as const,
+			digest: hashDomainHex("ts-drp-storage/blob/v1", entryBytes),
+			byteLength: entryBytes.byteLength,
+		});
+		artifacts.push(
+			Object.freeze({ ref: segmentRef, bytes: descriptorBytes }),
+			Object.freeze({ ref: entryRef, bytes: entryBytes })
+		);
 		indexEntries.push(entryRef);
-		for (const chunk of chunks) artifacts.push(Object.freeze({ ref: Object.freeze({ kind: "chunk" as const,
-			digest: chunk.digest, byteLength: chunk.bytes.byteLength, startOrdinal: segment.startOrdinal, chunkIndex: chunk.index }), bytes: chunk.bytes }));
+		for (const chunk of chunks)
+			artifacts.push(
+				Object.freeze({
+					ref: Object.freeze({
+						kind: "chunk" as const,
+						digest: chunk.digest,
+						byteLength: chunk.bytes.byteLength,
+						startOrdinal: segment.startOrdinal,
+						chunkIndex: chunk.index,
+					}),
+					bytes: chunk.bytes,
+				})
+			);
 		nextOrdinal = add(segment.endOrdinal, 1);
 	}
 	if (nextOrdinal !== historySize) throw new TypeError("archive append does not cover the whole source history range");
@@ -1203,13 +1332,34 @@ export async function deriveClosedEpochArchiveAppend(input: Readonly<{
 		},
 		verifiedDescriptors
 	);
-	return Object.freeze({ binding: Object.freeze({ kind: "closed-epoch-archive-append" as const, version: 1 as const,
-		objectId, sourceEpoch: epoch, sourceAnchorDigest, sourceCloseSetRoot, sourceHistoryRoot,
-		previousHistorySize, historySize, previousArchiveIndexRoot: expectedPreviousRoot,
-		targetArchiveIndexRoot: appended.root, previousIndexSize: previousSnapshot.size, indexSize: appended.snapshot.size,
-		segments: Object.freeze(segments.map(segment => Object.freeze({ exactCanonicalDescriptorBytes: segment.exactCanonicalDescriptorBytes,
-			exactCanonicalIndexEntryBytes: segment.exactCanonicalIndexEntryBytes }))) }), snapshot: appended.snapshot,
-		artifacts: Object.freeze(artifacts), indexEntries: Object.freeze(indexEntries) });
+	return Object.freeze({
+		binding: Object.freeze({
+			kind: "closed-epoch-archive-append" as const,
+			version: 1 as const,
+			objectId,
+			sourceEpoch: epoch,
+			sourceAnchorDigest,
+			sourceCloseSetRoot,
+			sourceHistoryRoot,
+			previousHistorySize,
+			historySize,
+			previousArchiveIndexRoot: expectedPreviousRoot,
+			targetArchiveIndexRoot: appended.root,
+			previousIndexSize: previousSnapshot.size,
+			indexSize: appended.snapshot.size,
+			segments: Object.freeze(
+				segments.map((segment) =>
+					Object.freeze({
+						exactCanonicalDescriptorBytes: segment.exactCanonicalDescriptorBytes,
+						exactCanonicalIndexEntryBytes: segment.exactCanonicalIndexEntryBytes,
+					})
+				)
+			),
+		}),
+		snapshot: appended.snapshot,
+		artifacts: Object.freeze(artifacts),
+		indexEntries: Object.freeze(indexEntries),
+	});
 }
 
 /** Verifies an index leaf against a root and returns its decoded canonical fields in a single pass. */
@@ -1281,10 +1431,7 @@ function decodeAndValidateDescriptor(
 	const bytes = copyExactByteCarrier(exactCanonicalDescriptorBytes, "archive descriptor", {
 		maxBytes: limits.maxSegmentBytes,
 	});
-	if (
-		hashDomainHex("ts-drp/archive-segment/v3", bytes) !==
-		digest(expectedSegmentDigest, "expected segment digest")
-	)
+	if (hashDomainHex("ts-drp/archive-segment/v3", bytes) !== digest(expectedSegmentDigest, "expected segment digest"))
 		throw new TypeError("archive descriptor digest mismatch");
 	const descriptor = record(
 		canonicalRecord(bytes, limits.maxSegmentBytes),
@@ -1421,17 +1568,15 @@ function parseV2ChunkSplit(
  * (`contentChunkDigests` vs `signatureChunkDigests`) so scrollback fetchers can request only
  * chunk 0 (`contentChunk`) on `schemaVersion: 2` segments.
  */
-export function inspectArchiveSegmentChunkPlan(input: Readonly<{
-	exactCanonicalDescriptorBytes: Uint8Array;
-	expectedSegmentDigest: string;
-	limits: ArchiveLimits;
-}>): ArchiveSegmentChunkPlan {
+export function inspectArchiveSegmentChunkPlan(
+	input: Readonly<{
+		exactCanonicalDescriptorBytes: Uint8Array;
+		expectedSegmentDigest: string;
+		limits: ArchiveLimits;
+	}>
+): ArchiveSegmentChunkPlan {
 	const limits = captureLimits(input.limits);
-	const parsed = decodeAndValidateDescriptor(
-		input.exactCanonicalDescriptorBytes,
-		input.expectedSegmentDigest,
-		limits
-	);
+	const parsed = decodeAndValidateDescriptor(input.exactCanonicalDescriptorBytes, input.expectedSegmentDigest, limits);
 	if (parsed.schemaVersion === ARCHIVE_SCHEMA_VERSION_V2) {
 		const split = parseV2ChunkSplit(parsed, limits);
 		return Object.freeze({
@@ -1478,11 +1623,7 @@ export function verifyArchiveSegmentDigestIntegrity(
 	}>
 ): Readonly<Record<string, unknown>> {
 	const limits = captureLimits(input.limits);
-	const parsed = decodeAndValidateDescriptor(
-		input.exactCanonicalDescriptorBytes,
-		input.expectedSegmentDigest,
-		limits
-	);
+	const parsed = decodeAndValidateDescriptor(input.exactCanonicalDescriptorBytes, input.expectedSegmentDigest, limits);
 	if (input.expectedEntry !== undefined) {
 		const entry = input.expectedEntry;
 		if (
@@ -1536,11 +1677,7 @@ export function readArchiveSegmentWithDescriptor(
 	options?: Readonly<{ expectedAnchor?: string | undefined }>
 ): ReadArchiveSegmentResult {
 	const limits = captureLimits(input.limits);
-	const parsed = decodeAndValidateDescriptor(
-		input.exactCanonicalDescriptorBytes,
-		input.expectedSegmentDigest,
-		limits
-	);
+	const parsed = decodeAndValidateDescriptor(input.exactCanonicalDescriptorBytes, input.expectedSegmentDigest, limits);
 	const { descriptor, schemaVersion, objectId, epoch, start, count, total, payloadDigest } = parsed;
 	const encodedObjectId = encodeCanonical(objectId);
 	const encodedStartOrdinal = encodeCanonical(start);
@@ -1705,11 +1842,7 @@ export function readArchiveSegmentContentOnly(
 	options?: Readonly<{ expectedAnchor?: string | undefined }>
 ): ReadArchiveSegmentContentResult {
 	const limits = captureLimits(input.limits);
-	const parsed = decodeAndValidateDescriptor(
-		input.exactCanonicalDescriptorBytes,
-		input.expectedSegmentDigest,
-		limits
-	);
+	const parsed = decodeAndValidateDescriptor(input.exactCanonicalDescriptorBytes, input.expectedSegmentDigest, limits);
 	if (parsed.schemaVersion === ARCHIVE_SCHEMA_VERSION_V1) {
 		const full = readArchiveSegmentWithDescriptor(input, options);
 		const plan = inspectArchiveSegmentChunkPlan({
@@ -1840,7 +1973,8 @@ export async function verifyArchiveSegmentSignaturesBatch(
 	}
 
 	const failedIndices: number[] = [...invalidKeyIndices];
-	let backend: "wasm-batch" | "per-signature-fallback" = invalidKeyIndices.length === 0 ? "wasm-batch" : "per-signature-fallback";
+	let backend: "wasm-batch" | "per-signature-fallback" =
+		invalidKeyIndices.length === 0 ? "wasm-batch" : "per-signature-fallback";
 
 	if (items.length > 0) {
 		const batchRes = await verifyArchiveSignatureBatchStrict(items, options);

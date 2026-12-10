@@ -9,16 +9,21 @@ export const CREATOR_CLOSE_HISTORY_KIND = "creator-close-history-1" as const;
 
 /** Same native history schema for encoded bytes and scalar resource slots.
  * This projection does not authenticate an accumulator or close commitment. */
-export function creatorCloseHistoryFields(cutValueDigest: unknown, compactHistory: unknown): Readonly<Record<string, unknown>> {
-	return {kind: CREATOR_CLOSE_HISTORY_KIND, cutValueDigest, compactHistory};
+export function creatorCloseHistoryFields(
+	cutValueDigest: unknown,
+	compactHistory: unknown
+): Readonly<Record<string, unknown>> {
+	return { kind: CREATOR_CLOSE_HISTORY_KIND, cutValueDigest, compactHistory };
 }
 const MAX_LEVELS = Number.MAX_SAFE_INTEGER.toString(2).length;
 // The maximal valid compact accumulator has one 32-byte peak per safe-integer bit.
 // This derives an exact schema ceiling, independently of any executed workload.
-export const CREATOR_CLOSE_HISTORY_MAX_BYTES = canonicalWidth(creatorCloseHistoryFields("0".repeat(64), {
+export const CREATOR_CLOSE_HISTORY_MAX_BYTES = canonicalWidth(
+	creatorCloseHistoryFields("0".repeat(64), {
 		size: Number.MAX_SAFE_INTEGER,
 		peaks: Array.from({ length: MAX_LEVELS }, () => new Uint8Array(32)),
-}));
+	})
+);
 const LIMITS = { maxBytes: CREATOR_CLOSE_HISTORY_MAX_BYTES, maxDepth: 4, maxItems: MAX_LEVELS * 2 + 16 };
 function hex(bytes: Uint8Array): string {
 	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");

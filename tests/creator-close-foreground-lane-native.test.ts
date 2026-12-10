@@ -123,5 +123,6 @@ it("a Writer's recovery-pool lull concurrent with the creator's rollover runs ou
 	// The case is vacuous unless the Writer's lull did background work concurrently.
 	const maintained = windows.filter((window) => window.lull === "maintained");
 	expect(maintained.length, JSON.stringify(lulls)).toBeGreaterThan(0);
-	for (const window of maintained) expect(window.ran + window.released, JSON.stringify(window)).toBeLessThanOrEqual(GAPS);
+	for (const window of maintained)
+		expect(window.ran + window.released, JSON.stringify(window)).toBeLessThanOrEqual(GAPS);
 }, 300_000);

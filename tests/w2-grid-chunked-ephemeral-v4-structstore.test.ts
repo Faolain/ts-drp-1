@@ -101,7 +101,8 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 			if (pick < 0.82) {
 				const x = Math.floor(rand() * 24);
 				const y = Math.floor(rand() * 24);
-				const id = step % 25 === 0 ? `block:🌱:${x}:${y}` : `cell:${String(x).padStart(2, "0")}:${String(y).padStart(2, "0")}`;
+				const id =
+					step % 25 === 0 ? `block:🌱:${x}:${y}` : `cell:${String(x).padStart(2, "0")}:${String(y).padStart(2, "0")}`;
 				op = {
 					action: "placeBlock",
 					id,
@@ -310,7 +311,10 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		// Preserve exact raw JSON tokens (including `-0` witness and trailing LF) while switching to v3-zone.v3 shared-state.
 		const v3ManifestText = v2ManifestText
 			.replace('"artifactId": "v3-zone.v2"', '"artifactId": "v3-zone.v3"')
-			.replace('"runtimeProfile": "ecmascript-2024-sync-v1"', '"runtimeProfile": "ecmascript-2024-sync-shared-state-v1"')
+			.replace(
+				'"runtimeProfile": "ecmascript-2024-sync-v1"',
+				'"runtimeProfile": "ecmascript-2024-sync-shared-state-v1"'
+			)
 			.replace('"corpusVersion": "v3-zone-signed-creator-v2"', '"corpusVersion": "v3-zone-chunked-shared-v3"')
 			.replace(
 				'"initialState": {\n\t\t\t"version": 2,\n\t\t\t"creatorAuthor": "1111111111111111111111111111111111111111111111111111111111111111",\n\t\t\t"creatorPeerId": "peer:creator",\n\t\t\t"blocks": [],',
@@ -346,9 +350,7 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 				preparedBlueprintRuntime: runtime,
 				state: emptyZoneStateV3(CREATOR_AUTHOR, CREATOR_PEER),
 			});
-			expect(materializeZoneBlocks(res.state as ZoneStateV3)).toEqual([
-				{ id: "cell:01:02", kind: "gold", x: 1, y: 2 },
-			]);
+			expect(materializeZoneBlocks(res.state as ZoneStateV3)).toEqual([{ id: "cell:01:02", kind: "gold", x: 1, y: 2 }]);
 		} finally {
 			rmSync(dir, { force: true, recursive: true });
 		}
@@ -572,7 +574,8 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 
 	it("shrinks 32 B pose frame from 125 B (v2) to exact 73 B (v4) and supports dual-mode v3/v4 + rollover continuity", async () => {
 		expect(EPHEMERAL_COMPACT_WIRE_VERSION).toBe(4);
-		const writers = (epoch: number) => new Set(epoch === 0 ? ["author-c", "author-a", "author-x"] : ["author-c", "author-a"]);
+		const writers = (epoch: number) =>
+			new Set(epoch === 0 ? ["author-c", "author-a", "author-x"] : ["author-c", "author-a"]);
 		const roster = new Map([
 			["peer-c", "author-c"],
 			["peer-a", "author-a"],
@@ -945,7 +948,10 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 		return order;
 	}
 
-	function referenceAncestors(vertices: ReadonlyMap<string, EpochVertex>, order: readonly string[]): Map<string, Set<string>> {
+	function referenceAncestors(
+		vertices: ReadonlyMap<string, EpochVertex>,
+		order: readonly string[]
+	): Map<string, Set<string>> {
 		const anc = new Map<string, Set<string>>();
 		for (const hash of order) {
 			const set = new Set<string>();
@@ -975,8 +981,7 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 		let maxConcurrentWidth = 1;
 		let mergeCount = 0;
 
-		const isRelated = (a: string, b: string): boolean =>
-			a === b || anc.get(b)!.has(a) || anc.get(a)!.has(b);
+		const isRelated = (a: string, b: string): boolean => a === b || anc.get(b)!.has(a) || anc.get(a)!.has(b);
 
 		for (let i = 1; i < vertexCount; i += 1) {
 			const hash = sha256Hex(`dag:${seed}:v:${i}:w:${i % writerCount}`);

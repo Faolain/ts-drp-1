@@ -61,7 +61,10 @@ async function measureSteadyMoves(debugMode: boolean): Promise<{
 			}
 			if (stack.includes("captureRecoveryCensusCurrentProbe")) censusProbeEncodes++;
 			else if (stack.includes("readCarriedCensusBytes")) censusCarriedEncodes++;
-			else if (stack.includes("closedWarmSourceBytes") && stack.includes("acquireCreatorOrdinaryIssuanceMaintenanceProof"))
+			else if (
+				stack.includes("closedWarmSourceBytes") &&
+				stack.includes("acquireCreatorOrdinaryIssuanceMaintenanceProof")
+			)
 				censusWarmSourceEncodes++;
 			if (stack.includes("rawLineage")) rawLineageEncodes++;
 		} else {
@@ -130,7 +133,10 @@ async function measureSteadyMoves(debugMode: boolean): Promise<{
 it("steady creator+writer moves eliminate 3x census encodes and redundant rawLineage verify encodes/decodes", async () => {
 	const counts = await measureSteadyMoves(false);
 	const totalCensusEncodesPerRound =
-		(counts.censusReadEncodes + counts.censusProbeEncodes + counts.censusWarmSourceEncodes + counts.censusCarriedEncodes) /
+		(counts.censusReadEncodes +
+			counts.censusProbeEncodes +
+			counts.censusWarmSourceEncodes +
+			counts.censusCarriedEncodes) /
 		counts.rounds;
 	const rawLineageEncodesPerRound = counts.rawLineageEncodes / counts.rounds;
 	const rawLineageDecodesPerRound = counts.rawLineageDecodes / counts.rounds;

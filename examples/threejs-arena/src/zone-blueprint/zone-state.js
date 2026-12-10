@@ -7,8 +7,8 @@ import {
 	canonicalBytesResourceForSizing,
 	canonicalRecordResourceForSizing,
 } from "@ts-drp/canonical/resource";
-import {decodeCanonical, encodeCanonical} from "@ts-drp/canonical";
-import {createCanonicalWalker} from "@ts-drp/canonical/exact";
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { createCanonicalWalker } from "@ts-drp/canonical/exact";
 
 import { blueprint } from "./zone-state-artifact.mjs";
 import { blueprint as predecessorBlueprint } from "./zone-state-predecessor-artifact.mjs";
@@ -47,11 +47,14 @@ function outcomeResource(outcome) {
 		action: outcome.action,
 		proof: canonicalRecordResourceForSizing({
 			action: outcome.proof.action,
-			approvals: canonicalArrayResourcesForSizing(outcome.proof.approvals.map(approval =>
-				canonicalRecordResourceForSizing({
-					signature: canonicalBytesResourceForSizing(approval.signature.byteLength),
-					signer: approval.signer,
-				}))),
+			approvals: canonicalArrayResourcesForSizing(
+				outcome.proof.approvals.map((approval) =>
+					canonicalRecordResourceForSizing({
+						signature: canonicalBytesResourceForSizing(approval.signature.byteLength),
+						signer: approval.signer,
+					})
+				)
+			),
 			clientOperationId: outcome.proof.clientOperationId,
 			exactCanonicalIntentBytes: canonicalBytesResourceForSizing(outcome.proof.exactCanonicalIntentBytes.byteLength),
 			exactCanonicalPayloadBytes: canonicalBytesResourceForSizing(outcome.proof.exactCanonicalPayloadBytes.byteLength),
@@ -193,7 +196,10 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 	}
 	function rosterValue(value) {
 		const entries = rosterResourceMembers(value);
-		return entries !== undefined && entries[0].order === 0 && entries[0].author === creatorAuthor && entries[0].peerId === creatorPeerId
+		return entries !== undefined &&
+			entries[0].order === 0 &&
+			entries[0].author === creatorAuthor &&
+			entries[0].peerId === creatorPeerId
 			? entries
 			: undefined;
 	}
@@ -285,17 +291,25 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 	}
 	// SAME genuine BlueprintStateMachine depth/item envelope. No new fixture-sized
 	// byte ceiling or relaxation of canonical admission.
-	const PLACEMENT_BASE_LIMITS = Object.freeze({maxDepth: 16, maxItems: 16_384});
+	const PLACEMENT_BASE_LIMITS = Object.freeze({ maxDepth: 16, maxItems: 16_384 });
 	/** The closed material record: its base vector and operation groups, or undefined. */
 	function placementGrowthMaterial(material) {
-		if (!exactKeys(material, ["exactCanonicalBaseStateBytes", "currentOperations", "protectedOperations",
-			"recoveryOperations"])) return undefined;
+		if (
+			!exactKeys(material, [
+				"exactCanonicalBaseStateBytes",
+				"currentOperations",
+				"protectedOperations",
+				"recoveryOperations",
+			])
+		)
+			return undefined;
 		const bases = denseDataArray(material.exactCanonicalBaseStateBytes);
-		const groups = [material.currentOperations, material.protectedOperations, material.recoveryOperations]
-			.map(denseDataArray);
-		if (bases === undefined || bases.length === 0 || groups.some(group => group === undefined)) return undefined;
-		if (bases.some(bytes => !(bytes instanceof Uint8Array))) return undefined;
-		return {bases, groups};
+		const groups = [material.currentOperations, material.protectedOperations, material.recoveryOperations].map(
+			denseDataArray
+		);
+		if (bases === undefined || bases.length === 0 || groups.some((group) => group === undefined)) return undefined;
+		if (bases.some((bytes) => !(bytes instanceof Uint8Array))) return undefined;
+		return { bases, groups };
 	}
 	/** Resource data only. The native source owner must establish the exact
 	 * recognized artifact and completeness of every base/operation vector.
@@ -307,24 +321,30 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 	function placementGrowthAccumulator(groups, bounded) {
 		const rows = new Map();
 		const headers = [];
-		let rosterResource = {byteLength: 1, items: 1, maxDepth: 0};
-		const includeRoster = roster => {
-			const resource = canonicalArrayResourcesForSizing(roster.map(member => canonicalRecordResourceForSizing(member)));
-			rosterResource = {byteLength: Math.max(rosterResource.byteLength, resource.byteLength),
-				items: Math.max(rosterResource.items, resource.items), maxDepth: Math.max(rosterResource.maxDepth, resource.maxDepth)};
+		let rosterResource = { byteLength: 1, items: 1, maxDepth: 0 };
+		const includeRoster = (roster) => {
+			const resource = canonicalArrayResourcesForSizing(
+				roster.map((member) => canonicalRecordResourceForSizing(member))
+			);
+			rosterResource = {
+				byteLength: Math.max(rosterResource.byteLength, resource.byteLength),
+				items: Math.max(rosterResource.items, resource.items),
+				maxDepth: Math.max(rosterResource.maxDepth, resource.maxDepth),
+			};
 			return resource;
 		};
 		let rowBytes = 0;
-		const includeBlock = block => {
+		const includeBlock = (block) => {
 			const resource = canonicalRecordResourceForSizing(block);
 			const prior = rows.get(block.id);
 			// The captured block schema always has four primitive fields. Its
 			// item/depth shape is identical; keep the widest actual version per id.
 			if (prior === undefined || resource.byteLength > prior.byteLength) {
-				rows.set(block.id, resource); rowBytes += resource.byteLength - (prior?.byteLength ?? 0);
+				rows.set(block.id, resource);
+				rowBytes += resource.byteLength - (prior?.byteLength ?? 0);
 			}
 		};
-		const includeHeader = state => {
+		const includeHeader = (state) => {
 			headers.push({
 				version: state.version,
 				creatorAuthor: state.creatorAuthor,
@@ -338,12 +358,18 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				// Detach/validate actual supplied operation material, like apply().
 				const operation = decodeCanonical(encodeCanonical(value));
 				const block = blockValue(operation, true);
-				if (block !== undefined) { includeBlock(block); return true; }
+				if (block !== undefined) {
+					includeBlock(block);
+					return true;
+				}
 				// Original closed catalog action with no arguments; no new control
 				// classification or authority is inferred from this state no-op.
 				if (exactKeys(operation, ["action"]) && operation.action === "causalJoin") return true;
-				if (exactKeys(operation, ["action", "roster"]) && operation.action === "installRoster" &&
-					exactKeys(operation.roster, ["entries"])) {
+				if (
+					exactKeys(operation, ["action", "roster"]) &&
+					operation.action === "installRoster" &&
+					exactKeys(operation.roster, ["entries"])
+				) {
 					const roster = rosterResourceMembers(operation.roster.entries);
 					if (roster === undefined) return false;
 					// A declaration is only an actual possible resource alternative.
@@ -351,14 +377,24 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 					includeRoster(roster);
 					return true;
 				}
-				if (!exactKeys(operation, ["action", "batch"]) || operation.action !== "applicationBatch" ||
-					!exactKeys(operation.batch, ["entries", "version"]) || operation.batch.version !== 1) return false;
+				if (
+					!exactKeys(operation, ["action", "batch"]) ||
+					operation.action !== "applicationBatch" ||
+					!exactKeys(operation.batch, ["entries", "version"]) ||
+					operation.batch.version !== 1
+				)
+					return false;
 				const entries = denseDataArray(operation.batch.entries);
 				if (entries === undefined || entries.length < 2 || entries.length > 16) return false;
 				let prior = -1;
 				for (const entry of entries) {
-					if (!exactKeys(entry, ["logicalTime", "operation"]) || !Number.isSafeInteger(entry.logicalTime) ||
-						entry.logicalTime < 0 || entry.logicalTime <= prior) return false;
+					if (
+						!exactKeys(entry, ["logicalTime", "operation"]) ||
+						!Number.isSafeInteger(entry.logicalTime) ||
+						entry.logicalTime < 0 ||
+						entry.logicalTime <= prior
+					)
+						return false;
 					const placement = blockValue(entry.operation, true);
 					if (placement === undefined) return false;
 					prior = entry.logicalTime;
@@ -366,61 +402,93 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				}
 				return true;
 			};
-			for (const group of groups) for (const operation of group)
-				if (!includeOperation(operation, includeBlock, includeRoster)) return undefined;
+			for (const group of groups)
+				for (const operation of group) if (!includeOperation(operation, includeBlock, includeRoster)) return undefined;
 			// All captured blocks have the same primitive four-field item/depth
 			// shape. Original ARRAY algebra supplies count/framing; only the sum of
 			// exact child bytes varies. Never rebuild the complete child vector.
-			const unit = canonicalRecordResourceForSizing({id: "x", kind: "x", x: 0, y: 0});
-			const minimumPlacementBytes = canonicalRecordResourceForSizing({action: "placeBlock", id: "x", kind: "x", x: 0, y: 0}).byteLength;
-			const rosterUnit = canonicalRecordResourceForSizing({author: creatorAuthor, peerId: "x", order: 0});
+			const unit = canonicalRecordResourceForSizing({ id: "x", kind: "x", x: 0, y: 0 });
+			const minimumPlacementBytes = canonicalRecordResourceForSizing({
+				action: "placeBlock",
+				id: "x",
+				kind: "x",
+				x: 0,
+				y: 0,
+			}).byteLength;
+			const rosterUnit = canonicalRecordResourceForSizing({ author: creatorAuthor, peerId: "x", order: 0 });
 			const bound = (count, sum, roster) => {
 				const uniform = canonicalArrayResourceForSizing(count, unit);
-				const blocks = {...uniform, byteLength: uniform.byteLength + sum - count * unit.byteLength};
-				const resources = headers.map(header => canonicalRecordResourceForSizing({...header, blocks, roster}));
-				const resource = Object.freeze({byteLength: Math.max(...resources.map(row => row.byteLength)),
-					items: Math.max(...resources.map(row => row.items)), maxDepth: Math.max(...resources.map(row => row.maxDepth)), blockCount: count});
+				const blocks = { ...uniform, byteLength: uniform.byteLength + sum - count * unit.byteLength };
+				const resources = headers.map((header) => canonicalRecordResourceForSizing({ ...header, blocks, roster }));
+				const resource = Object.freeze({
+					byteLength: Math.max(...resources.map((row) => row.byteLength)),
+					items: Math.max(...resources.map((row) => row.items)),
+					maxDepth: Math.max(...resources.map((row) => row.maxDepth)),
+					blockCount: count,
+				});
 				// SAME original BlueprintStateMachine item/depth envelope. This is
 				// local planner availability, never a new operation validity limit.
-				return !bounded || resource.items <= 16_384 && resource.maxDepth <= 16 ? resource : undefined;
+				return !bounded || (resource.items <= 16_384 && resource.maxDepth <= 16) ? resource : undefined;
 			};
 			if (bound(rows.size, rowBytes, rosterResource) === undefined) return undefined;
-			const prepare = operations => {
+			const prepare = (operations) => {
 				const values = denseDataArray(operations);
 				if (values === undefined) return undefined;
 				const changed = new Map();
-				let count = rows.size, sum = rowBytes, roster = {...rosterResource};
-				const addBlock = block => {
-					const resource = canonicalRecordResourceForSizing(block), prior = changed.get(block.id) ?? rows.get(block.id);
+				let count = rows.size,
+					sum = rowBytes,
+					roster = { ...rosterResource };
+				const addBlock = (block) => {
+					const resource = canonicalRecordResourceForSizing(block),
+						prior = changed.get(block.id) ?? rows.get(block.id);
 					if (prior === undefined || resource.byteLength > prior.byteLength) {
-						changed.set(block.id, resource); count += prior === undefined ? 1 : 0;
+						changed.set(block.id, resource);
+						count += prior === undefined ? 1 : 0;
 						sum += resource.byteLength - (prior?.byteLength ?? 0);
 					}
 				};
-				const addRoster = members => {
-					const resource = canonicalArrayResourcesForSizing(members.map(member => canonicalRecordResourceForSizing(member)));
-					roster = {byteLength: Math.max(roster.byteLength, resource.byteLength), items: Math.max(roster.items, resource.items),
-						maxDepth: Math.max(roster.maxDepth, resource.maxDepth)};
+				const addRoster = (members) => {
+					const resource = canonicalArrayResourcesForSizing(
+						members.map((member) => canonicalRecordResourceForSizing(member))
+					);
+					roster = {
+						byteLength: Math.max(roster.byteLength, resource.byteLength),
+						items: Math.max(roster.items, resource.items),
+						maxDepth: Math.max(roster.maxDepth, resource.maxDepth),
+					};
 				};
 				for (const operation of values) if (!includeOperation(operation, addBlock, addRoster)) return undefined;
 				const resource = bound(count, sum, roster);
-				return resource === undefined ? undefined : {changed, count, sum, roster, resource};
+				return resource === undefined ? undefined : { changed, count, sum, roster, resource };
 			};
 			return Object.freeze({
-				advance: operations => {
+				advance: (operations) => {
 					try {
-						const next = prepare(operations); if (next === undefined) return false;
+						const next = prepare(operations);
+						if (next === undefined) return false;
 						for (const [id, resource] of next.changed) rows.set(id, resource);
-						rowBytes = next.sum; rosterResource = next.roster; return true;
-					} catch { return false; }
+						rowBytes = next.sum;
+						rosterResource = next.roster;
+						return true;
+					} catch {
+						return false;
+					}
 				},
-				quote: candidateOperation => {
-					try {return prepare([candidateOperation])?.resource;} catch {return undefined;}
+				quote: (candidateOperation) => {
+					try {
+						return prepare([candidateOperation])?.resource;
+					} catch {
+						return undefined;
+					}
 				},
 				// SAME max-per-ID/roster/header theorem over complete accepted and
 				// protected material. No candidate, fabricated operation or reducer.
 				quoteWithoutApplicationCandidate: () => {
-					try {return bound(rows.size, rowBytes, rosterResource);} catch {return undefined;}
+					try {
+						return bound(rows.size, rowBytes, rosterResource);
+					} catch {
+						return undefined;
+					}
 				},
 				// Whole-window resource DATA, not a prospective operation. Each new
 				// block is a placement operation with only its action field removed;
@@ -429,39 +497,63 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				// whole-operation byte budget ONCE, including batch wrappers. Existing
 				// max-per-ID material remains, even for overwritten IDs. Only the
 				// blocks ARRAY count header can grow outside those operation bytes.
-				quoteWindow: declaration => {
+				quoteWindow: (declaration) => {
 					try {
-						if (!exactKeys(declaration, ["maxAdditionalActions", "maxAdditionalOperationBytes"]) ||
-							![Object.prototype, null].includes(Object.getPrototypeOf(declaration))) return undefined;
+						if (
+							!exactKeys(declaration, ["maxAdditionalActions", "maxAdditionalOperationBytes"]) ||
+							![Object.prototype, null].includes(Object.getPrototypeOf(declaration))
+						)
+							return undefined;
 						const descriptors = Object.getOwnPropertyDescriptors(declaration);
-						const actions = descriptors.maxAdditionalActions.value, budget = descriptors.maxAdditionalOperationBytes.value;
-						if (![actions, budget].every(value => Number.isSafeInteger(value) && value >= 0) ||
-							!descriptors.maxAdditionalActions.enumerable || !descriptors.maxAdditionalOperationBytes.enumerable) return undefined;
+						const actions = descriptors.maxAdditionalActions.value,
+							budget = descriptors.maxAdditionalOperationBytes.value;
+						if (
+							![actions, budget].every((value) => Number.isSafeInteger(value) && value >= 0) ||
+							!descriptors.maxAdditionalActions.enumerable ||
+							!descriptors.maxAdditionalOperationBytes.enumerable
+						)
+							return undefined;
 						if (actions === 0 || budget === 0) {
 							const resource = bound(rows.size, rowBytes, rosterResource);
-							return resource === undefined ? undefined : Object.freeze({byteLength: resource.byteLength,
-								items: resource.items, maxDepth: resource.maxDepth});
+							return resource === undefined
+								? undefined
+								: Object.freeze({
+										byteLength: resource.byteLength,
+										items: resource.items,
+										maxDepth: resource.maxDepth,
+									});
 						}
 						const count = rows.size + Math.min(actions, Math.floor(budget / minimumPlacementBytes));
 						if (!Number.isSafeInteger(count)) return undefined;
 						// One roster action can contain many members. Its actual complete
 						// encoding pays for every primitive member and ARRAY edge; fixed
 						// author width/nonempty peer/safe integer make this the minimum.
-						const futureRoster = canonicalArrayResourceForSizing(Math.floor(budget / rosterUnit.byteLength), rosterUnit);
-						const roster = {byteLength: rosterResource.byteLength,
+						const futureRoster = canonicalArrayResourceForSizing(
+							Math.floor(budget / rosterUnit.byteLength),
+							rosterUnit
+						);
+						const roster = {
+							byteLength: rosterResource.byteLength,
 							items: Math.max(rosterResource.items, futureRoster.items),
-							maxDepth: Math.max(rosterResource.maxDepth, futureRoster.maxDepth)};
+							maxDepth: Math.max(rosterResource.maxDepth, futureRoster.maxDepth),
+						};
 						// Byte and item maxima need not occur together. This rectangle
 						// uses existing roster bytes plus the aggregate growth budget,
 						// and independently dominates every possible roster item shape.
 						const resource = bound(count, rowBytes, roster);
 						if (resource === undefined || !Number.isSafeInteger(resource.byteLength + budget)) return undefined;
-						return Object.freeze({byteLength: resource.byteLength + budget, items: resource.items, maxDepth: resource.maxDepth});
-					} catch {return undefined;}
+						return Object.freeze({
+							byteLength: resource.byteLength + budget,
+							items: resource.items,
+							maxDepth: resource.maxDepth,
+						});
+					} catch {
+						return undefined;
+					}
 				},
 			});
 		};
-		return {includeBlock, includeHeader, complete};
+		return { includeBlock, includeHeader, complete };
 	}
 	function placementGrowthProjection(material, bounded) {
 		try {
@@ -471,7 +563,8 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 			for (const bytes of captured.bases) {
 				const state = captureState(decodeCanonical(bytes, PLACEMENT_BASE_LIMITS));
 				const exact = encodeCanonical(state);
-				if (exact.byteLength !== bytes.byteLength || !exact.every((byte, index) => byte === bytes[index])) return undefined;
+				if (exact.byteLength !== bytes.byteLength || !exact.every((byte, index) => byte === bytes[index]))
+					return undefined;
 				state.blocks.forEach(growth.includeBlock);
 				growth.includeHeader(state);
 			}
@@ -504,7 +597,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 		let walker;
 		let base;
 		let state = "walking";
-		const visit = event => {
+		const visit = (event) => {
 			if (event.depth === 0) {
 				if (event.type === "value" || event.kind !== "object") invalid();
 				return;
@@ -522,21 +615,34 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 					base.field = field;
 					return;
 				}
-				if (field === "version" ? event.value !== 2 : field === "creatorAuthor" ? event.value !== creatorAuthor :
-					field === "creatorPeerId" ? event.value !== creatorPeerId : true) invalid();
+				if (
+					field === "version"
+						? event.value !== 2
+						: field === "creatorAuthor"
+							? event.value !== creatorAuthor
+							: field === "creatorPeerId"
+								? event.value !== creatorPeerId
+								: true
+				)
+					invalid();
 				return;
 			}
 			if (event.type !== "value" || event.depth !== 2) invalid();
 			if (base.field === "blocks") {
 				const block = blockValue(event.value, false);
-				if (block === undefined || (base.lastBlockId !== undefined && compareText(base.lastBlockId, block.id) >= 0)) invalid();
+				if (block === undefined || (base.lastBlockId !== undefined && compareText(base.lastBlockId, block.id) >= 0))
+					invalid();
 				base.lastBlockId = block.id;
 				base.blockCount++;
 				growth.includeBlock(block);
 			} else if (base.field === "outcomes") {
 				const outcome = outcomeValue(event.value);
-				if (outcome === undefined || base.outcomeIds.has(outcome.proof.clientOperationId) ||
-					event.value.proof.approvals[0].signer !== outcome.proof.approvals[0].signer) invalid();
+				if (
+					outcome === undefined ||
+					base.outcomeIds.has(outcome.proof.clientOperationId) ||
+					event.value.proof.approvals[0].signer !== outcome.proof.approvals[0].signer
+				)
+					invalid();
 				base.outcomeIds.add(outcome.proof.clientOperationId);
 				base.outcomes.push(outcome);
 			} else if (base.field === "roster") {
@@ -550,7 +656,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				roster = rosterValue(base.roster);
 				if (roster === undefined || roster.some((entry, at) => entry.order !== base.roster[at].order)) invalid();
 			}
-			growth.includeHeader({version: 2, creatorAuthor, creatorPeerId, outcomes: base.outcomes, roster});
+			growth.includeHeader({ version: 2, creatorAuthor, creatorPeerId, outcomes: base.outcomes, roster });
 		};
 		return Object.freeze({
 			step(byteBudget) {
@@ -558,9 +664,16 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 				if (state === "walked") return true;
 				try {
 					if (walker === undefined) {
-						walker = createCanonicalWalker(captured.bases[index], {splitDepth: 2, limits: PLACEMENT_BASE_LIMITS});
-						base = {fields: new Set(), field: undefined, lastBlockId: undefined, blockCount: 0, outcomes: [],
-							outcomeIds: new Set(), roster: []};
+						walker = createCanonicalWalker(captured.bases[index], { splitDepth: 2, limits: PLACEMENT_BASE_LIMITS });
+						base = {
+							fields: new Set(),
+							field: undefined,
+							lastBlockId: undefined,
+							blockCount: 0,
+							outcomes: [],
+							outcomeIds: new Set(),
+							roster: [],
+						};
 					}
 					if (!walker.step(byteBudget, visit)) return false;
 					closeBase();
@@ -588,9 +701,17 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId, artifactVersion = "
 		return placementGrowthProjection(material, true);
 	}
 	function readPlacementGrowthBound(material) {
-		if (!exactKeys(material, ["exactCanonicalBaseStateBytes", "currentOperations", "protectedOperations",
-			"recoveryOperations", "candidateOperation"])) return undefined;
-		const {candidateOperation, ...seed} = material;
+		if (
+			!exactKeys(material, [
+				"exactCanonicalBaseStateBytes",
+				"currentOperations",
+				"protectedOperations",
+				"recoveryOperations",
+				"candidateOperation",
+			])
+		)
+			return undefined;
+		const { candidateOperation, ...seed } = material;
 		return placementGrowthProjection(seed, false)?.quote(candidateOperation);
 	}
 	const reduce = (input) => apply(input.state, input.operation, input.executionContext?.author);

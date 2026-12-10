@@ -517,7 +517,8 @@ async function heldOutboxPageWork(): Promise<unknown> {
 			if (descriptor === undefined || typeof descriptor.value !== "function") throw new Error("native getAll missing");
 			const reads: { store: string; rows: number; count: number | null }[] = [];
 			const cursorDescriptor = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "openCursor");
-			if (cursorDescriptor === undefined || typeof cursorDescriptor.value !== "function") throw new Error("native cursor missing");
+			if (cursorDescriptor === undefined || typeof cursorDescriptor.value !== "function")
+				throw new Error("native cursor missing");
 			const cursorRows: Record<string, number> = {};
 			Object.defineProperty(IDBObjectStore.prototype, "openCursor", {
 				...cursorDescriptor,
@@ -624,14 +625,14 @@ async function heldOutboxPageWork(): Promise<unknown> {
 async function r8OutboxMaterialization(): Promise<unknown> {
 	const primary = `phase-2l-b-r8-outbox-materialization-${crypto.randomUUID()}`;
 	const derived = `${primary}${SUFFIX}`;
-	const scopes = [{ objectId: "a", author: "foreign-before" }, SCOPE,
-		{ objectId: "z", author: "foreign-after" }];
+	const scopes = [{ objectId: "a", author: "foreign-before" }, SCOPE, { objectId: "z", author: "foreign-after" }];
 	try {
 		return await withStore(primary, async (store) => {
-			for (const scope of scopes) for (let i = 0; i < 64; i++)
-				await store.transactIssue(scope, (sequence) => Promise.resolve(commit(scope, sequence)));
+			for (const scope of scopes)
+				for (let i = 0; i < 64; i++)
+					await store.transactIssue(scope, (sequence) => Promise.resolve(commit(scope, sequence)));
 			const methods = ["getAll", "getAllKeys", "openCursor"] as const;
-			const descriptors = methods.map(method => Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, method));
+			const descriptors = methods.map((method) => Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, method));
 			const arrays: { method: string; store: string; rows: number; count: number | null }[] = [];
 			const cursors: Record<string, number> = {};
 			try {
@@ -647,18 +648,32 @@ async function r8OutboxMaterialization(): Promise<unknown> {
 								request.addEventListener("success", () => {
 									if (method === "openCursor") {
 										if (request.result !== null) cursors[this.name] = (cursors[this.name] ?? 0) + 1;
-									} else if (Array.isArray(request.result)) arrays.push({ method, store: this.name,
-										rows: request.result.length, count: typeof args[1] === "number" ? args[1] : null });
+									} else if (Array.isArray(request.result))
+										arrays.push({
+											method,
+											store: this.name,
+											rows: request.result.length,
+											count: typeof args[1] === "number" ? args[1] : null,
+										});
 								});
 							return request;
 						},
 					});
 				}
-				const page = await store.readOutboxPage({ scope: SCOPE,
-					afterKey: [SCOPE.objectId, SCOPE.author, 0], limit: 2 });
-				return { arrays, cursorRows: cursors, page: page.map(row => ({
-					sequence: row.commit.authorSequence, scope: row.commit.issuedRecord.scope,
-					publishState: row.publishState })) };
+				const page = await store.readOutboxPage({
+					scope: SCOPE,
+					afterKey: [SCOPE.objectId, SCOPE.author, 0],
+					limit: 2,
+				});
+				return {
+					arrays,
+					cursorRows: cursors,
+					page: page.map((row) => ({
+						sequence: row.commit.authorSequence,
+						scope: row.commit.issuedRecord.scope,
+						publishState: row.publishState,
+					})),
+				};
 			} finally {
 				for (const [index, method] of methods.entries()) {
 					const descriptor = descriptors[index];
@@ -674,54 +689,98 @@ async function r8OutboxMaterialization(): Promise<unknown> {
 // Off-page poison must still refuse, including unused lineage tails.
 async function r8OutboxStreamingControls(): Promise<unknown> {
 	const failures: unknown[] = [];
-	const mutations = ["orphan-issued", "orphan-outbox", "malformed-issued", "malformed-outbox",
-		"digest", "missing-lineage", "unconsumed", "pruned", "unused-lineage"];
-	for (const side of ["a", "z"]) for (const mutation of mutations) {
-		const primary = `phase-2l-b-r8-stream-${crypto.randomUUID()}`;
-		const derived = `${primary}${SUFFIX}`;
-		const foreign = { objectId: side, author: "foreign" };
-		try {
-			await withStore(primary, async store => {
-				await store.transactIssue(SCOPE, sequence => Promise.resolve(commit(SCOPE, sequence)));
-				await store.transactIssue(foreign, sequence => Promise.resolve(commit(foreign, sequence)));
-			});
-			const raw = await openRaw(derived);
+	const mutations = [
+		"orphan-issued",
+		"orphan-outbox",
+		"malformed-issued",
+		"malformed-outbox",
+		"digest",
+		"missing-lineage",
+		"unconsumed",
+		"pruned",
+		"unused-lineage",
+	];
+	for (const side of ["a", "z"])
+		for (const mutation of mutations) {
+			const primary = `phase-2l-b-r8-stream-${crypto.randomUUID()}`;
+			const derived = `${primary}${SUFFIX}`;
+			const foreign = { objectId: side, author: "foreign" };
 			try {
-				const tx = raw.transaction(["lineages", "issuedRecords", "issuanceOutbox"], "readwrite", { durability: "strict" });
-				const terminal = transactionComplete(tx);
-				const key = [foreign.objectId, foreign.author, 0];
-				const [issued, outbox, lineage] = await Promise.all([
-					requestResult(tx.objectStore("issuedRecords").get(key)),
-					requestResult(tx.objectStore("issuanceOutbox").get(key)),
-					requestResult(tx.objectStore("lineages").get(key.slice(0, 2))),
-				]);
-				switch (mutation) {
-					case "orphan-issued": tx.objectStore("issuanceOutbox").delete(key); break;
-					case "orphan-outbox": tx.objectStore("issuedRecords").delete(key); break;
-					case "malformed-issued": tx.objectStore("issuedRecords").put({ ...issued, unexpected: true }); break;
-					case "malformed-outbox": tx.objectStore("issuanceOutbox").put({ ...outbox, publishState: "broken" }); break;
-					case "digest": tx.objectStore("issuanceOutbox").put({ ...outbox, digest: Uint8Array.of(99) }); break;
-					case "missing-lineage": tx.objectStore("lineages").delete(key.slice(0, 2)); break;
-					case "unconsumed": tx.objectStore("lineages").put({ ...lineage, next: 0 }); break;
-					case "pruned": tx.objectStore("lineages").put({ ...lineage, prunedThroughAuthorSequence: 0 }); break;
-					case "unused-lineage": tx.objectStore("lineages").put({ objectId: `${side}:unused`, author: "foreign",
-						next: -1, exhausted: false }); break;
+				await withStore(primary, async (store) => {
+					await store.transactIssue(SCOPE, (sequence) => Promise.resolve(commit(SCOPE, sequence)));
+					await store.transactIssue(foreign, (sequence) => Promise.resolve(commit(foreign, sequence)));
+				});
+				const raw = await openRaw(derived);
+				try {
+					const tx = raw.transaction(["lineages", "issuedRecords", "issuanceOutbox"], "readwrite", {
+						durability: "strict",
+					});
+					const terminal = transactionComplete(tx);
+					const key = [foreign.objectId, foreign.author, 0];
+					const [issued, outbox, lineage] = await Promise.all([
+						requestResult(tx.objectStore("issuedRecords").get(key)),
+						requestResult(tx.objectStore("issuanceOutbox").get(key)),
+						requestResult(tx.objectStore("lineages").get(key.slice(0, 2))),
+					]);
+					switch (mutation) {
+						case "orphan-issued":
+							tx.objectStore("issuanceOutbox").delete(key);
+							break;
+						case "orphan-outbox":
+							tx.objectStore("issuedRecords").delete(key);
+							break;
+						case "malformed-issued":
+							tx.objectStore("issuedRecords").put({ ...issued, unexpected: true });
+							break;
+						case "malformed-outbox":
+							tx.objectStore("issuanceOutbox").put({ ...outbox, publishState: "broken" });
+							break;
+						case "digest":
+							tx.objectStore("issuanceOutbox").put({ ...outbox, digest: Uint8Array.of(99) });
+							break;
+						case "missing-lineage":
+							tx.objectStore("lineages").delete(key.slice(0, 2));
+							break;
+						case "unconsumed":
+							tx.objectStore("lineages").put({ ...lineage, next: 0 });
+							break;
+						case "pruned":
+							tx.objectStore("lineages").put({ ...lineage, prunedThroughAuthorSequence: 0 });
+							break;
+						case "unused-lineage":
+							tx.objectStore("lineages").put({
+								objectId: `${side}:unused`,
+								author: "foreign",
+								next: -1,
+								exhausted: false,
+							});
+							break;
+					}
+					await terminal;
+				} finally {
+					raw.close();
 				}
-				await terminal;
-			} finally { raw.close(); }
-			await withStore(primary, async store => {
-				const first: unknown = await store.readOutboxPage({ scope: SCOPE, limit: 1 }).catch(error => error);
-				const second: unknown = await store.readOutboxPage({ scope: { objectId: "absent", author: "absent" }, limit: 1 }).catch(error => error);
-				failures.push({ side, mutation, code: typeof first === "object" && first !== null ? Reflect.get(first, "code") : null,
-					sticky: first === second });
-			});
-		} finally { await deleteDatabase(derived); }
-	}
+				await withStore(primary, async (store) => {
+					const first: unknown = await store.readOutboxPage({ scope: SCOPE, limit: 1 }).catch((error) => error);
+					const second: unknown = await store
+						.readOutboxPage({ scope: { objectId: "absent", author: "absent" }, limit: 1 })
+						.catch((error) => error);
+					failures.push({
+						side,
+						mutation,
+						code: typeof first === "object" && first !== null ? Reflect.get(first, "code") : null,
+						sticky: first === second,
+					});
+				});
+			} finally {
+				await deleteDatabase(derived);
+			}
+		}
 	const primary = `phase-2l-b-r8-stream-positive-${crypto.randomUUID()}`;
 	const derived = `${primary}${SUFFIX}`;
 	let positive: unknown;
 	try {
-		await withStore(primary, async store => {
+		await withStore(primary, async (store) => {
 			const empty = await store.readOutboxPage({ limit: 1 });
 			const raw = await openRaw(derived);
 			try {
@@ -729,12 +788,15 @@ async function r8OutboxStreamingControls(): Promise<unknown> {
 				const terminal = transactionComplete(tx);
 				tx.objectStore("lineages").put({ objectId: "unused", author: "unused", next: 0, exhausted: false });
 				await terminal;
-			} finally { raw.close(); }
+			} finally {
+				raw.close();
+			}
 			const lineageOnly = await store.readOutboxPage({ limit: 1 });
 			const scopes = [{ objectId: "\uE000", author: "unicode" }, { objectId: "\u{10000}", author: "unicode" }, SCOPE];
-			for (const scope of scopes) await store.transactIssue(scope, sequence => Promise.resolve(commit(scope, sequence)));
+			for (const scope of scopes)
+				await store.transactIssue(scope, (sequence) => Promise.resolve(commit(scope, sequence)));
 			const page = await store.readOutboxPage({ limit: 3 });
-			const order = page.map(row => row.commit.issuedRecord.scope.objectId);
+			const order = page.map((row) => row.commit.issuedRecord.scope.objectId);
 			const after = await store.readOutboxPage({ afterKey: [SCOPE.objectId, SCOPE.author, 0], limit: 3 });
 			const absent = await store.readOutboxPage({ scope: { objectId: "absent", author: "absent" }, limit: 1 });
 			const target = page[0];
@@ -742,12 +804,19 @@ async function r8OutboxStreamingControls(): Promise<unknown> {
 			target.commit.envelope.digest[0] = 99;
 			target.commit.issuedRecord.envelope.signature[0] = 98;
 			const detached = await store.readOutboxPage({ scope: SCOPE, limit: 1 });
-			positive = { empty: empty.length, lineageOnly: lineageOnly.length, order,
-				after: after.map(row => row.commit.issuedRecord.scope.objectId), absent: absent.length,
+			positive = {
+				empty: empty.length,
+				lineageOnly: lineageOnly.length,
+				order,
+				after: after.map((row) => row.commit.issuedRecord.scope.objectId),
+				absent: absent.length,
 				digest: [...(detached[0]?.commit.envelope.digest ?? [])],
-				signature: [...(detached[0]?.commit.issuedRecord.envelope.signature ?? [])] };
+				signature: [...(detached[0]?.commit.issuedRecord.envelope.signature ?? [])],
+			};
 		});
-	} finally { await deleteDatabase(derived); }
+	} finally {
+		await deleteDatabase(derived);
+	}
 	return { failures, positive };
 }
 
@@ -1718,62 +1787,124 @@ async function r8AcquireHeldRead(store: DurableIssuanceStore, objectId: string):
 	return Reflect.apply(acquire, store, [{ objectId }]) as Promise<R8HeldRead>;
 }
 async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
-	const primary = "phase-2l-b-r8-held-census-" + crypto.randomUUID(), derived = primary + SUFFIX;
+	const primary = "phase-2l-b-r8-held-census-" + crypto.randomUUID(),
+		derived = primary + SUFFIX;
 	const otherScope = { ...r8Scope, objectId: r8Scope.objectId + ":other" };
-	let stage = "genuine-issue", store = await createOriginalStore({ primaryDatabaseName: primary });
+	let stage = "genuine-issue",
+		store = await createOriginalStore({ primaryDatabaseName: primary });
 	let held: R8HeldRead | undefined, foreign: IDBDatabase | undefined, foreignWork: Promise<void> | undefined;
 	let cryptoEntries = 0;
-	const signed = async (digest: Uint8Array): Promise<Uint8Array> => { cryptoEntries++; return ed25519.sign(digest, r8Seed); };
-	const observations: Record<string, unknown> = {}, cleanup: string[] = [];
+	const signed = async (digest: Uint8Array): Promise<Uint8Array> => {
+		cryptoEntries++;
+		return ed25519.sign(digest, r8Seed);
+	};
+	const observations: Record<string, unknown> = {},
+		cleanup: string[] = [];
 	const descriptors = new Map<string, PropertyDescriptor>();
 	const transactionIds = new WeakMap<IDBTransaction, number>();
-	const completedTransactions = new Set<number>(), abortedTransactions = new Set<number>();
+	const completedTransactions = new Set<number>(),
+		abortedTransactions = new Set<number>();
 	const nativeTerminals = new Map<number, Promise<void>>();
-	let nextTransactionId = 0, actualHeldTransaction: IDBTransaction | undefined;
-	let calls: Record<string, number> = {}, cursorRows: Record<string, number> = {}, seenTransactions = new Set<number>(), getKeyRequests = 0;
+	let nextTransactionId = 0,
+		actualHeldTransaction: IDBTransaction | undefined;
+	let calls: Record<string, number> = {},
+		cursorRows: Record<string, number> = {},
+		seenTransactions = new Set<number>(),
+		getKeyRequests = 0;
 	const take = () => {
 		const transactions = [...seenTransactions].sort((a, b) => a - b);
-		const value = { calls, cursorRows, transactions, ...(probeOnly ? { getKeyRequests } : {}), completedTransactions: transactions.filter(id => completedTransactions.has(id)),
-			abortedTransactions: transactions.filter(id => abortedTransactions.has(id)) };
-		calls = {}; cursorRows = {}; seenTransactions = new Set(); getKeyRequests = 0; return value;
+		const value = {
+			calls,
+			cursorRows,
+			transactions,
+			...(probeOnly ? { getKeyRequests } : {}),
+			completedTransactions: transactions.filter((id) => completedTransactions.has(id)),
+			abortedTransactions: transactions.filter((id) => abortedTransactions.has(id)),
+		};
+		calls = {};
+		cursorRows = {};
+		seenTransactions = new Set();
+		getKeyRequests = 0;
+		return value;
 	};
 	let resumeRead: (() => void) | undefined, primaryFailure: unknown;
 	const ownListenerDescriptor = Object.getOwnPropertyDescriptor(IDBRequest.prototype, "addEventListener");
 	const originalListener = IDBRequest.prototype.addEventListener;
 	try {
-		const issuer = r8Issuer(store, signed), commits: Awaited<ReturnType<typeof issuer.issue>>[] = [];
+		const issuer = r8Issuer(store, signed),
+			commits: Awaited<ReturnType<typeof issuer.issue>>[] = [];
 		for (let ordinal = 0; ordinal < 3; ordinal++) commits.push(await issuer.issue(r8Input));
 		await issuer.issue({ ...r8Input, objectId: otherScope.objectId });
 		const firstCommit = commits[0]!;
-		await store.transactWriteSettlementPlan({ scope: r8Scope, expectedRevision: null, plan: {
-			scope: r8Scope, revision: 0, fenceSequence: null, entries: [{ sourceSequence: firstCommit.authorSequence,
-				sourceDigest: firstCommit.envelope.digest, disposition: "manual-review", replacementSequence: null }],
-		} });
+		await store.transactWriteSettlementPlan({
+			scope: r8Scope,
+			expectedRevision: null,
+			plan: {
+				scope: r8Scope,
+				revision: 0,
+				fenceSequence: null,
+				entries: [
+					{
+						sourceSequence: firstCommit.authorSequence,
+						sourceDigest: firstCommit.envelope.digest,
+						disposition: "manual-review",
+						replacementSequence: null,
+					},
+				],
+			},
+		});
 		const before = await r8Image(primary);
 		for (const method of ["get", "getKey", "count", "openCursor", "getAll", "getAllKeys"]) {
 			const descriptor = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, method);
-			r8Check(descriptor !== undefined && typeof descriptor.value === "function", "original native request method " + method);
+			r8Check(
+				descriptor !== undefined && typeof descriptor.value === "function",
+				"original native request method " + method
+			);
 			descriptors.set(method, descriptor);
-			Object.defineProperty(IDBObjectStore.prototype, method, { ...descriptor,
+			Object.defineProperty(IDBObjectStore.prototype, method, {
+				...descriptor,
 				value: function (this: IDBObjectStore, ...args: unknown[]): IDBRequest<unknown> {
 					const request = Reflect.apply(descriptor.value, this, args) as IDBRequest<unknown>;
 					if (this.transaction.db.name === derived) {
-						if (actualHeldTransaction === undefined && this.transaction.mode === "readonly") actualHeldTransaction = this.transaction;
+						if (actualHeldTransaction === undefined && this.transaction.mode === "readonly")
+							actualHeldTransaction = this.transaction;
 						let id = transactionIds.get(this.transaction);
 						if (id === undefined) {
-							id = ++nextTransactionId; transactionIds.set(this.transaction, id);
+							id = ++nextTransactionId;
+							transactionIds.set(this.transaction, id);
 							const observedId = id;
-							nativeTerminals.set(observedId, new Promise<void>(resolve => {
-								this.transaction.addEventListener("complete", () => { completedTransactions.add(observedId); resolve(); }, { once: true });
-								this.transaction.addEventListener("abort", () => { abortedTransactions.add(observedId); resolve(); }, { once: true });
-							}));
+							nativeTerminals.set(
+								observedId,
+								new Promise<void>((resolve) => {
+									this.transaction.addEventListener(
+										"complete",
+										() => {
+											completedTransactions.add(observedId);
+											resolve();
+										},
+										{ once: true }
+									);
+									this.transaction.addEventListener(
+										"abort",
+										() => {
+											abortedTransactions.add(observedId);
+											resolve();
+										},
+										{ once: true }
+									);
+								})
+							);
 						}
 						seenTransactions.add(id);
 						if (method === "getKey" && probeOnly) getKeyRequests++;
-						if (method !== "getKey") { const key = method + ":" + this.name; calls[key] = (calls[key] ?? 0) + 1; }
-						if (method === "openCursor") request.addEventListener("success", () => {
-							if (request.result !== null) cursorRows[this.name] = (cursorRows[this.name] ?? 0) + 1;
-						});
+						if (method !== "getKey") {
+							const key = method + ":" + this.name;
+							calls[key] = (calls[key] ?? 0) + 1;
+						}
+						if (method === "openCursor")
+							request.addEventListener("success", () => {
+								if (request.result !== null) cursorRows[this.name] = (cursorRows[this.name] ?? 0) + 1;
+							});
 					}
 					return request;
 				},
@@ -1781,23 +1912,36 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 		}
 		const maintenance = durableIssuancePruningMaintenanceForStore(store);
 		r8Check(maintenance?.readBoundedRecoveryCensus !== undefined, "original native maintenance census required");
-		const census = (objectId = r8Scope.objectId, limits: Readonly<{ maxRows: number; maxBytes: number }> = ISSUANCE_RETIREMENT_LIMITS) => maintenance.readBoundedRecoveryCensus!({ objectId, limits });
-		stage = "unheld-census-before-first-loan"; take();
+		const census = (
+			objectId = r8Scope.objectId,
+			limits: Readonly<{ maxRows: number; maxBytes: number }> = ISSUANCE_RETIREMENT_LIMITS
+		) => maintenance.readBoundedRecoveryCensus!({ objectId, limits });
+		stage = "unheld-census-before-first-loan";
+		take();
 		const unheldBefore = await census();
-		await Promise.all([...seenTransactions].map(id => nativeTerminals.get(id)!)); observations.unheldBeforeWork = take();
-		stage = "first-real-held-census"; actualHeldTransaction = undefined;
+		await Promise.all([...seenTransactions].map((id) => nativeTerminals.get(id)!));
+		observations.unheldBeforeWork = take();
+		stage = "first-real-held-census";
+		actualHeldTransaction = undefined;
 		held = await r8AcquireHeldRead(store, r8Scope.objectId);
 		take();
-		const seed = await census(); observations.seedWork = take();
-		const expectedRows = r8Hex(encodeCanonical(seed.rows)), expectedImage = seed.image.imageDigest;
+		const seed = await census();
+		observations.seedWork = take();
+		const expectedRows = r8Hex(encodeCanonical(seed.rows)),
+			expectedImage = seed.image.imageDigest;
 		const expectedControl = r8Hex(encodeCanonical(seed.control ?? null));
 		if (probeOnly) {
 			type Probe = { checkCurrent(): Promise<boolean> };
 			const producer = maintenance.readBoundedRecoveryCensus!;
 			const capture: unknown = Reflect.get(producer, "captureCurrentProbe");
-			r8Check(typeof capture === "function" && Object.isFrozen(producer), "frozen original census producer owns probe capture");
-			const input: { objectId: string; limits: { readonly maxRows: number; readonly maxBytes: number } } =
-				{ objectId: r8Scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS };
+			r8Check(
+				typeof capture === "function" && Object.isFrozen(producer),
+				"frozen original census producer owns probe capture"
+			);
+			const input: { objectId: string; limits: { readonly maxRows: number; readonly maxBytes: number } } = {
+				objectId: r8Scope.objectId,
+				limits: ISSUANCE_RETIREMENT_LIMITS,
+			};
 			const captured = (observation: typeof seed, request = input, receiver: unknown = producer): Probe | undefined =>
 				Reflect.apply(capture, receiver, [request, observation]) as Probe | undefined;
 			const probeRefusals = {
@@ -1806,10 +1950,19 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 				forged: captured({ ...seed }) === undefined,
 				foreignReceiver: captured(seed, input, {}) === undefined,
 				wrongObject: captured(seed, { ...input, objectId: otherScope.objectId }) === undefined,
-				wrongLimits: captured(seed, { ...input, limits: { ...ISSUANCE_RETIREMENT_LIMITS, maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows - 1 } }) === undefined,
-				wrongByteLimit: captured(seed, { ...input, limits: { ...ISSUANCE_RETIREMENT_LIMITS, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes - 1 } }) === undefined,
+				wrongLimits:
+					captured(seed, {
+						...input,
+						limits: { ...ISSUANCE_RETIREMENT_LIMITS, maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows - 1 },
+					}) === undefined,
+				wrongByteLimit:
+					captured(seed, {
+						...input,
+						limits: { ...ISSUANCE_RETIREMENT_LIMITS, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes - 1 },
+					}) === undefined,
 			};
-			const signature = seed.rows.issued[0]!.signature, savedByte = signature[0]!;
+			const signature = seed.rows.issued[0]!.signature,
+				savedByte = signature[0]!;
 			signature[0] = savedByte ^ 1;
 			const mutated = captured(seed) === undefined;
 			signature[0] = savedByte;
@@ -1818,281 +1971,643 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 			observations.probeRefusals = { ...probeRefusals, mutated, consumed: captured(seed) === undefined };
 			observations.probeSurface = { keys: Reflect.ownKeys(probe), frozen: Object.isFrozen(probe) };
 			observations.foreignProbeReceiver = await rejection(Reflect.apply(probe.checkCurrent, {}, []));
-			take(); observations.current = await probe.checkCurrent(); observations.currentWork = take();
+			take();
+			observations.current = await probe.checkCurrent();
+			observations.currentWork = take();
 			observations.otherObjectFallback = { rows: (await census(otherScope.objectId)).rows.issued.length };
 			observations.otherObjectFallbackWork = take();
 			observations.lowerRows = await rejection(census(r8Scope.objectId, { ...ISSUANCE_RETIREMENT_LIMITS, maxRows: 1 }));
 			observations.lowerRowsWork = take();
-			observations.lowerBytes = await rejection(census(r8Scope.objectId, { ...ISSUANCE_RETIREMENT_LIMITS, maxBytes: 1 }));
+			observations.lowerBytes = await rejection(
+				census(r8Scope.objectId, { ...ISSUANCE_RETIREMENT_LIMITS, maxBytes: 1 })
+			);
 			observations.lowerBytesWork = take();
-			observations.currentAfterRefusals = await probe.checkCurrent(); take();
-			await held.release(); held = undefined;
-			observations.released = await probe.checkCurrent(); take();
-			actualHeldTransaction = undefined; held = await r8AcquireHeldRead(store, r8Scope.objectId); take();
-			observations.replaced = await probe.checkCurrent(); observations.replacedWork = take();
-			const newBook = await census(); observations.newBookWork = take();
-			observations.newBook = { sameImage: newBook.image.imageDigest === expectedImage, signature: ed25519.verify(newBook.rows.issued[0]!.signature, newBook.rows.issued[0]!.digest, r8PublicKey) };
-			await held.release(); held = undefined;
-			const joinedProbeControls: unknown[] = [], controlsCrypto = cryptoEntries;
+			observations.currentAfterRefusals = await probe.checkCurrent();
+			take();
+			await held.release();
+			held = undefined;
+			observations.released = await probe.checkCurrent();
+			take();
+			actualHeldTransaction = undefined;
+			held = await r8AcquireHeldRead(store, r8Scope.objectId);
+			take();
+			observations.replaced = await probe.checkCurrent();
+			observations.replacedWork = take();
+			const newBook = await census();
+			observations.newBookWork = take();
+			observations.newBook = {
+				sameImage: newBook.image.imageDigest === expectedImage,
+				signature: ed25519.verify(newBook.rows.issued[0]!.signature, newBook.rows.issued[0]!.digest, r8PublicKey),
+			};
+			await held.release();
+			held = undefined;
+			const joinedProbeControls: unknown[] = [],
+				controlsCrypto = cryptoEntries;
 			for (const mode of ["release", "abort", "close"] as const) {
-				stage = "entered-current-probe-" + mode; actualHeldTransaction = undefined;
+				stage = "entered-current-probe-" + mode;
+				actualHeldTransaction = undefined;
 				held = await r8AcquireHeldRead(store, r8Scope.objectId);
-				const observation = await census(), currentProbe = captured(observation);
-				r8Check(currentProbe !== undefined && actualHeldTransaction !== undefined, "genuine probe for original current native book");
-				let enteredResolve!: () => void, registrations = 0, delivered = false, stopJoined = false;
-				const entered = new Promise<void>(resolve => { enteredResolve = resolve; });
+				const observation = await census(),
+					currentProbe = captured(observation);
+				r8Check(
+					currentProbe !== undefined && actualHeldTransaction !== undefined,
+					"genuine probe for original current native book"
+				);
+				let enteredResolve!: () => void,
+					registrations = 0,
+					delivered = false,
+					stopJoined = false;
+				const entered = new Promise<void>((resolve) => {
+					enteredResolve = resolve;
+				});
 				// Outside a native turn: the next keeper queues its successor first,
 				// then starts the queued check's genuine getKey. Gate only that second
 				// success continuation, never a request/result or the keeper schedule.
-				Object.defineProperty(IDBRequest.prototype, "addEventListener", { configurable: true, writable: true,
-					value: function (this: IDBRequest, type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions | boolean): void {
+				Object.defineProperty(IDBRequest.prototype, "addEventListener", {
+					configurable: true,
+					writable: true,
+					value: function (
+						this: IDBRequest,
+						type: string,
+						listener: EventListenerOrEventListenerObject,
+						options?: AddEventListenerOptions | boolean
+					): void {
 						const source = this.source;
-						if (type === "success" && source instanceof IDBObjectStore && source.name === actualHeldTransaction?.objectStoreNames[0] && source.transaction === actualHeldTransaction && ++registrations === 2) {
-							return Reflect.apply(originalListener, this, [type, (event: Event) => {
-								resumeRead = () => { resumeRead = undefined; if (typeof listener === "function") listener.call(this, event); else listener.handleEvent(event); };
-								enteredResolve();
-							}, options]);
+						if (
+							type === "success" &&
+							source instanceof IDBObjectStore &&
+							source.name === actualHeldTransaction?.objectStoreNames[0] &&
+							source.transaction === actualHeldTransaction &&
+							++registrations === 2
+						) {
+							return Reflect.apply(originalListener, this, [
+								type,
+								(event: Event) => {
+									resumeRead = () => {
+										resumeRead = undefined;
+										if (typeof listener === "function") listener.call(this, event);
+										else listener.handleEvent(event);
+									};
+									enteredResolve();
+								},
+								options,
+							]);
 						}
 						return Reflect.apply(originalListener, this, [type, listener, options]);
 					},
 				});
-				const inFlight = currentProbe.checkCurrent().then(current => { delivered = true; return { resolved: true, current }; }, error => { delivered = true; return { resolved: false, failure: r8Error(error) }; });
+				const inFlight = currentProbe.checkCurrent().then(
+					(current) => {
+						delivered = true;
+						return { resolved: true, current };
+					},
+					(error) => {
+						delivered = true;
+						return { resolved: false, failure: r8Error(error) };
+					}
+				);
 				await entered;
 				foreign = await openRaw(derived);
-				const writer = foreign.transaction("lineages", "readwrite"), writerTerminal = transactionComplete(writer);
+				const writer = foreign.transaction("lineages", "readwrite"),
+					writerTerminal = transactionComplete(writer);
 				let writerRead = false;
-				foreignWork = requestResult(writer.objectStore("lineages").get([r8Scope.objectId, r8Scope.author])).then(async () => { writerRead = true; await writerTerminal; });
+				foreignWork = requestResult(writer.objectStore("lineages").get([r8Scope.objectId, r8Scope.author])).then(
+					async () => {
+						writerRead = true;
+						await writerTerminal;
+					}
+				);
 				void foreignWork.catch(() => undefined);
 				if (mode === "abort") (actualHeldTransaction as IDBTransaction | undefined)!.abort();
-				const stop = (mode === "close" ? store.close() : held.release()).then(() => { stopJoined = true; return { code: "RESOLVED" }; }, error => { stopJoined = true; return r8Error(error); });
+				const stop = (mode === "close" ? store.close() : held.release()).then(
+					() => {
+						stopJoined = true;
+						return { code: "RESOLVED" };
+					},
+					(error) => {
+						stopJoined = true;
+						return r8Error(error);
+					}
+				);
 				take();
-				const revokedProbe = await currentProbe.checkCurrent().then(current => ({ resolved: true, current }), error => ({ resolved: false, failure: r8Error(error) }));
-				const closedCapture = mode === "close" ? await rejection(Promise.resolve().then(() => captured(observation))) : undefined;
-				const admission = await rejection(store.readIssued(r8Scope, 0)), admissionWork = take();
+				const revokedProbe = await currentProbe.checkCurrent().then(
+					(current) => ({ resolved: true, current }),
+					(error) => ({ resolved: false, failure: r8Error(error) })
+				);
+				const closedCapture =
+					mode === "close" ? await rejection(Promise.resolve().then(() => captured(observation))) : undefined;
+				const admission = await rejection(store.readIssued(r8Scope, 0)),
+					admissionWork = take();
 				const midpoint = { stopJoined, delivered, writerRead };
-				r8Check(resumeRead !== undefined, "original currency success continuation held"); resumeRead();
-				const checked = await inFlight, stopped = await stop;
-				await foreignWork; foreignWork = undefined; foreign.close(); foreign = undefined; held = undefined;
+				r8Check(resumeRead !== undefined, "original currency success continuation held");
+				resumeRead();
+				const checked = await inFlight,
+					stopped = await stop;
+				await foreignWork;
+				foreignWork = undefined;
+				foreign.close();
+				foreign = undefined;
+				held = undefined;
 				if (ownListenerDescriptor === undefined) Reflect.deleteProperty(IDBRequest.prototype, "addEventListener");
 				else Object.defineProperty(IDBRequest.prototype, "addEventListener", ownListenerDescriptor);
-				joinedProbeControls.push({ mode, midpoint, revokedProbe, closedCapture, admission, admissionWork, checked, stopped, delivered, stopJoined, writerRead });
-				if (mode === "close") { await store.close(); store = await createOriginalStore({ primaryDatabaseName: primary }); }
+				joinedProbeControls.push({
+					mode,
+					midpoint,
+					revokedProbe,
+					closedCapture,
+					admission,
+					admissionWork,
+					checked,
+					stopped,
+					delivered,
+					stopJoined,
+					writerRead,
+				});
+				if (mode === "close") {
+					await store.close();
+					store = await createOriginalStore({ primaryDatabaseName: primary });
+				}
 			}
 			observations.joinedProbeControls = joinedProbeControls;
 			observations.probeControlsZeroCrypto = controlsCrypto === cryptoEntries;
-			observations.probeControlsNativeUnchanged = before === await r8Image(primary);
+			observations.probeControlsNativeUnchanged = before === (await r8Image(primary));
 			stage = "new-book-foreign-corruption-and-sticky-poison";
 			const currentMaintenance = durableIssuancePruningMaintenanceForStore(store);
 			r8Check(currentMaintenance?.readBoundedRecoveryCensus !== undefined, "reopened original producer required");
 			const currentProducer = currentMaintenance.readBoundedRecoveryCensus;
-			actualHeldTransaction = undefined; held = await r8AcquireHeldRead(store, r8Scope.objectId);
+			actualHeldTransaction = undefined;
+			held = await r8AcquireHeldRead(store, r8Scope.objectId);
 			const currentObservation = await currentProducer(input);
 			const currentCapture: unknown = Reflect.get(currentProducer, "captureCurrentProbe");
 			r8Check(typeof currentCapture === "function", "reopened producer probe method required");
-			const beforeCorruption = Reflect.apply(currentCapture, currentProducer, [input, currentObservation]) as Probe | undefined;
+			const beforeCorruption = Reflect.apply(currentCapture, currentProducer, [input, currentObservation]) as
+				| Probe
+				| undefined;
 			r8Check(beforeCorruption !== undefined, "original pre-corruption enrollment");
 			foreign = await openRaw(derived);
-			const corrupt = foreign.transaction("issuanceOutbox", "readwrite"), corruptTerminal = transactionComplete(corrupt);
+			const corrupt = foreign.transaction("issuanceOutbox", "readwrite"),
+				corruptTerminal = transactionComplete(corrupt);
 			let foreignRead = false;
 			foreignWork = (async () => {
-				const raw: unknown = await requestResult(corrupt.objectStore("issuanceOutbox").get([otherScope.objectId, otherScope.author, 0]));
-				r8Check(typeof raw === "object" && raw !== null, "original foreign outbox row present"); foreignRead = true;
-				const digest = Uint8Array.from(Reflect.get(raw, "digest") as Uint8Array); digest[0] = digest[0]! ^ 1;
-				await requestResult(corrupt.objectStore("issuanceOutbox").put({ ...raw, digest })); await corruptTerminal;
-			})(); void foreignWork.catch(() => undefined);
-			await beforeCorruption.checkCurrent(); observations.foreignExcluded = !foreignRead;
-			await held.release(); held = undefined; await foreignWork; foreignWork = undefined; foreign.close(); foreign = undefined;
-			actualHeldTransaction = undefined; held = await r8AcquireHeldRead(store, r8Scope.objectId); take();
+				const raw: unknown = await requestResult(
+					corrupt.objectStore("issuanceOutbox").get([otherScope.objectId, otherScope.author, 0])
+				);
+				r8Check(typeof raw === "object" && raw !== null, "original foreign outbox row present");
+				foreignRead = true;
+				const digest = Uint8Array.from(Reflect.get(raw, "digest") as Uint8Array);
+				digest[0] = digest[0]! ^ 1;
+				await requestResult(corrupt.objectStore("issuanceOutbox").put({ ...raw, digest }));
+				await corruptTerminal;
+			})();
+			void foreignWork.catch(() => undefined);
+			await beforeCorruption.checkCurrent();
+			observations.foreignExcluded = !foreignRead;
+			await held.release();
+			held = undefined;
+			await foreignWork;
+			foreignWork = undefined;
+			foreign.close();
+			foreign = undefined;
+			actualHeldTransaction = undefined;
+			held = await r8AcquireHeldRead(store, r8Scope.objectId);
+			take();
 			observations.oldBookAfterCorruption = await beforeCorruption.checkCurrent();
-			const poisonedObservation = await currentProducer(input); observations.corruptNewBookWork = take();
-			const poisonedProbe = Reflect.apply(currentCapture, currentProducer, [input, poisonedObservation]) as Probe | undefined;
+			const poisonedObservation = await currentProducer(input);
+			observations.corruptNewBookWork = take();
+			const poisonedProbe = Reflect.apply(currentCapture, currentProducer, [input, poisonedObservation]) as
+				| Probe
+				| undefined;
 			r8Check(poisonedProbe !== undefined, "addressed census retains original global outbox validation boundary");
 			observations.foreignCorruption = await rejection(store.readOutboxPage({ scope: r8Scope, limit: 1 }));
 			observations.foreignScanWork = take();
 			observations.poisonedProbe = await rejection(poisonedProbe.checkCurrent());
-			observations.poisonedCapture = await rejection(Promise.resolve().then(() => Reflect.apply(currentCapture, currentProducer, [input, poisonedObservation])));
+			observations.poisonedCapture = await rejection(
+				Promise.resolve().then(() => Reflect.apply(currentCapture, currentProducer, [input, poisonedObservation]))
+			);
 			observations.foreignSticky = await rejection(store.readIssued(r8Scope, 0));
-			return { ...observations, cryptoEntries, cleanup, qualification: "One original census producer and exact held IndexedDB transaction. Probes return currentness only; genuine new native requests, original full-read fallback, corruption and joined revocation remain. Scalar request observations are not CPU/FPS claims or reusable authentication/accounting credit." };
+			return {
+				...observations,
+				cryptoEntries,
+				cleanup,
+				qualification:
+					"One original census producer and exact held IndexedDB transaction. Probes return currentness only; genuine new native requests, original full-read fallback, corruption and joined revocation remain. Scalar request observations are not CPU/FPS claims or reusable authentication/accounting credit.",
+			};
 		}
-		observations.unheldBefore = { rows: unheldBefore.rows.issued.length, imageMatches: unheldBefore.image.imageDigest === expectedImage,
-			rowsetMatches: r8Hex(encodeCanonical(unheldBefore.rows)) === expectedRows, controlMatches: r8Hex(encodeCanonical(unheldBefore.control ?? null)) === expectedControl,
-			signature: ed25519.verify(unheldBefore.rows.issued[0]!.signature, unheldBefore.rows.issued[0]!.digest, r8PublicKey) };
+		observations.unheldBefore = {
+			rows: unheldBefore.rows.issued.length,
+			imageMatches: unheldBefore.image.imageDigest === expectedImage,
+			rowsetMatches: r8Hex(encodeCanonical(unheldBefore.rows)) === expectedRows,
+			controlMatches: r8Hex(encodeCanonical(unheldBefore.control ?? null)) === expectedControl,
+			signature: ed25519.verify(
+				unheldBefore.rows.issued[0]!.signature,
+				unheldBefore.rows.issued[0]!.digest,
+				r8PublicKey
+			),
+		};
 		const mutationAttempts: string[] = [];
-		const mutate = (label: string, action: () => void): void => { try { action(); mutationAttempts.push(label + ":mutated"); } catch { mutationAttempts.push(label + ":immutable"); } };
+		const mutate = (label: string, action: () => void): void => {
+			try {
+				action();
+				mutationAttempts.push(label + ":mutated");
+			} catch {
+				mutationAttempts.push(label + ":immutable");
+			}
+		};
 		mutate("census-PRE", () => seed.rows.issued[0]!.canonicalPreimageBytes.fill(0));
 		mutate("census-signature", () => seed.rows.issued[0]!.signature.fill(0));
 		mutate("census-plan-digest", () => seed.rows.plans[0]!.entries[0]!.sourceDigest.fill(0));
-		mutate("census-arrays", () => { (seed.rows.outbox as unknown as unknown[]).pop(); });
-		mutate("census-lineage", () => { Reflect.set(seed.rows.lineages[0]!, "next", 999); });
+		mutate("census-arrays", () => {
+			(seed.rows.outbox as unknown as unknown[]).pop();
+		});
+		mutate("census-lineage", () => {
+			Reflect.set(seed.rows.lineages[0]!, "next", 999);
+		});
 		stage = "repeat-census-point-plan-lineage";
-		const repeated = await census(); observations.repeatCensusWork = take();
-		const point = await store.readIssued(r8Scope, 1), plan = await store.readSettlementPlan(r8Scope), lineage = await store.readLineage(r8Scope);
+		const repeated = await census();
+		observations.repeatCensusWork = take();
+		const point = await store.readIssued(r8Scope, 1),
+			plan = await store.readSettlementPlan(r8Scope),
+			lineage = await store.readLineage(r8Scope);
 		r8Check(point !== null && plan !== null, "genuine point and native plan present");
 		observations.pointPlanLineageWork = take();
-		const expectedPoint = r8Hex(encodeCanonical(point)), expectedPlan = r8Hex(encodeCanonical(plan));
+		const expectedPoint = r8Hex(encodeCanonical(point)),
+			expectedPlan = r8Hex(encodeCanonical(plan));
 		mutate("point-PRE", () => point.envelope.canonicalPreimageBytes.fill(0));
 		mutate("point-signature", () => point.envelope.signature.fill(0));
-		mutate("point-scope", () => { Reflect.set(point.issuedRecord.scope, "objectId", "foreign"); });
+		mutate("point-scope", () => {
+			Reflect.set(point.issuedRecord.scope, "objectId", "foreign");
+		});
 		mutate("plan-digest", () => plan.entries[0]!.sourceDigest.fill(0));
-		mutate("plan-array", () => { (plan.entries as unknown as unknown[]).pop(); });
-		mutate("lineage", () => { Reflect.set(lineage, "next", 999); });
-		const freshPoint = await store.readIssued(r8Scope, 1), freshPlan = await store.readSettlementPlan(r8Scope);
+		mutate("plan-array", () => {
+			(plan.entries as unknown as unknown[]).pop();
+		});
+		mutate("lineage", () => {
+			Reflect.set(lineage, "next", 999);
+		});
+		const freshPoint = await store.readIssued(r8Scope, 1),
+			freshPlan = await store.readSettlementPlan(r8Scope);
 		const freshLineage = await store.readLineage(r8Scope);
 		observations.copyIsolation = {
 			census: r8Hex(encodeCanonical(repeated.rows)) === expectedRows && repeated.image.imageDigest === expectedImage,
 			control: r8Hex(encodeCanonical(repeated.control ?? null)) === expectedControl,
-			point: r8Hex(encodeCanonical(freshPoint)) === expectedPoint, plan: r8Hex(encodeCanonical(freshPlan)) === expectedPlan,
+			point: r8Hex(encodeCanonical(freshPoint)) === expectedPoint,
+			plan: r8Hex(encodeCanonical(freshPlan)) === expectedPlan,
 			lineage: freshLineage.next === 3,
-			signature: freshPoint !== null && ed25519.verify(freshPoint.envelope.signature, freshPoint.envelope.digest, r8PublicKey), mutationAttempts,
-		}; take();
+			signature:
+				freshPoint !== null && ed25519.verify(freshPoint.envelope.signature, freshPoint.envelope.digest, r8PublicKey),
+			mutationAttempts,
+		};
+		take();
 		stage = "global-page-and-other-object-fallback";
-		const firstPage = await store.readOutboxPage({ scope: r8Scope, limit: 2 }); observations.firstPageWork = take();
+		const firstPage = await store.readOutboxPage({ scope: r8Scope, limit: 2 });
+		observations.firstPageWork = take();
 		mutate("page-signature", () => firstPage[0]!.commit.envelope.signature.fill(0));
-		mutate("page-array", () => { (firstPage as unknown as unknown[]).pop(); });
-		const nextPage = await store.readOutboxPage({ scope: r8Scope, afterKey: [r8Scope.objectId, r8Scope.author, 1], limit: 2 });
+		mutate("page-array", () => {
+			(firstPage as unknown as unknown[]).pop();
+		});
+		const nextPage = await store.readOutboxPage({
+			scope: r8Scope,
+			afterKey: [r8Scope.objectId, r8Scope.author, 1],
+			limit: 2,
+		});
 		observations.repeatPageWork = take();
 		const firstPageAgain = await store.readOutboxPage({ scope: r8Scope, limit: 2 });
-		observations.pages = { next: nextPage.map(row => row.commit.authorSequence), isolated: firstPageAgain.length === 2 &&
-			ed25519.verify(firstPageAgain[0]!.commit.envelope.signature, firstPageAgain[0]!.commit.envelope.digest, r8PublicKey) }; take();
-		const other = await census(otherScope.objectId); observations.otherObjectWork = take();
+		observations.pages = {
+			next: nextPage.map((row) => row.commit.authorSequence),
+			isolated:
+				firstPageAgain.length === 2 &&
+				ed25519.verify(
+					firstPageAgain[0]!.commit.envelope.signature,
+					firstPageAgain[0]!.commit.envelope.digest,
+					r8PublicKey
+				),
+		};
+		take();
+		const other = await census(otherScope.objectId);
+		observations.otherObjectWork = take();
 		const otherPoint = await store.readIssued(otherScope, 0);
-		observations.otherObject = { rows: other.rows.issued.length, differentImage: other.image.imageDigest !== expectedImage,
-			signature: otherPoint !== null && ed25519.verify(otherPoint.envelope.signature, otherPoint.envelope.digest, r8PublicKey) }; take();
+		observations.otherObject = {
+			rows: other.rows.issued.length,
+			differentImage: other.image.imageDigest !== expectedImage,
+			signature:
+				otherPoint !== null && ed25519.verify(otherPoint.envelope.signature, otherPoint.envelope.digest, r8PublicKey),
+		};
+		take();
 		stage = "strict-smaller-entitlements";
 		observations.lowerRows = await rejection(census(r8Scope.objectId, { ...ISSUANCE_RETIREMENT_LIMITS, maxRows: 1 }));
 		observations.lowerBytes = await rejection(census(r8Scope.objectId, { ...ISSUANCE_RETIREMENT_LIMITS, maxBytes: 1 }));
 		const afterLimits = await census();
 		observations.limitsPreserve = afterLimits.image.imageDigest === expectedImage;
-		await held.release(); held = undefined;
-		stage = "unheld-census-after-joined-release"; take();
+		await held.release();
+		held = undefined;
+		stage = "unheld-census-after-joined-release";
+		take();
 		const unheldAfter = await census();
-		await Promise.all([...seenTransactions].map(id => nativeTerminals.get(id)!)); observations.unheldAfterWork = take();
-		observations.unheldAfter = { rows: unheldAfter.rows.issued.length, imageMatches: unheldAfter.image.imageDigest === expectedImage,
-			rowsetMatches: r8Hex(encodeCanonical(unheldAfter.rows)) === expectedRows, controlMatches: r8Hex(encodeCanonical(unheldAfter.control ?? null)) === expectedControl,
-			signature: ed25519.verify(unheldAfter.rows.issued[0]!.signature, unheldAfter.rows.issued[0]!.digest, r8PublicKey) };
-		observations.readOnlyNativeUnchanged = before === await r8Image(primary);
+		await Promise.all([...seenTransactions].map((id) => nativeTerminals.get(id)!));
+		observations.unheldAfterWork = take();
+		observations.unheldAfter = {
+			rows: unheldAfter.rows.issued.length,
+			imageMatches: unheldAfter.image.imageDigest === expectedImage,
+			rowsetMatches: r8Hex(encodeCanonical(unheldAfter.rows)) === expectedRows,
+			controlMatches: r8Hex(encodeCanonical(unheldAfter.control ?? null)) === expectedControl,
+			signature: ed25519.verify(unheldAfter.rows.issued[0]!.signature, unheldAfter.rows.issued[0]!.digest, r8PublicKey),
+		};
+		observations.readOnlyNativeUnchanged = before === (await r8Image(primary));
 
 		// A real success notification is held, not a fake request/result or owner.
 		// The original native transaction remains alive and owns its exclusion.
-		const joinedControls: unknown[] = [], controlsBefore = await r8Image(primary), controlsCrypto = cryptoEntries;
+		const joinedControls: unknown[] = [],
+			controlsBefore = await r8Image(primary),
+			controlsCrypto = cryptoEntries;
 		for (const mode of ["release", "abort", "close"] as const) {
-			stage = "entered-native-read-" + mode; actualHeldTransaction = undefined;
-			held = await r8AcquireHeldRead(store, r8Scope.objectId); await census(); take();
-			let enteredResolve!: () => void, armed = true, readDelivered = false, stopJoined = false;
-			const entered = new Promise<void>(resolve => { enteredResolve = resolve; });
-			Object.defineProperty(IDBRequest.prototype, "addEventListener", { configurable: true, writable: true,
-				value: function (this: IDBRequest, type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions | boolean): void {
+			stage = "entered-native-read-" + mode;
+			actualHeldTransaction = undefined;
+			held = await r8AcquireHeldRead(store, r8Scope.objectId);
+			await census();
+			take();
+			let enteredResolve!: () => void,
+				armed = true,
+				readDelivered = false,
+				stopJoined = false;
+			const entered = new Promise<void>((resolve) => {
+				enteredResolve = resolve;
+			});
+			Object.defineProperty(IDBRequest.prototype, "addEventListener", {
+				configurable: true,
+				writable: true,
+				value: function (
+					this: IDBRequest,
+					type: string,
+					listener: EventListenerOrEventListenerObject,
+					options?: AddEventListenerOptions | boolean
+				): void {
 					const source = this.source;
-					if (armed && type === "success" && source instanceof IDBObjectStore && source.name === "retirementControls" && source.transaction === actualHeldTransaction) {
+					if (
+						armed &&
+						type === "success" &&
+						source instanceof IDBObjectStore &&
+						source.name === "retirementControls" &&
+						source.transaction === actualHeldTransaction
+					) {
 						armed = false;
-						return Reflect.apply(originalListener, this, [type, (event: Event) => {
-							resumeRead = () => { resumeRead = undefined; if (typeof listener === "function") listener.call(this, event); else listener.handleEvent(event); };
-							enteredResolve();
-						}, options]);
+						return Reflect.apply(originalListener, this, [
+							type,
+							(event: Event) => {
+								resumeRead = () => {
+									resumeRead = undefined;
+									if (typeof listener === "function") listener.call(this, event);
+									else listener.handleEvent(event);
+								};
+								enteredResolve();
+							},
+							options,
+						]);
 					}
 					return Reflect.apply(originalListener, this, [type, listener, options]);
 				},
 			});
-			const inFlight = census().then(() => { readDelivered = true; return { code: "RESOLVED" }; }, error => r8Error(error));
+			const inFlight = census().then(
+				() => {
+					readDelivered = true;
+					return { code: "RESOLVED" };
+				},
+				(error) => r8Error(error)
+			);
 			await entered;
 			foreign = await openRaw(derived);
-			const writer = foreign.transaction("lineages", "readwrite"), writerTerminal = transactionComplete(writer);
+			const writer = foreign.transaction("lineages", "readwrite"),
+				writerTerminal = transactionComplete(writer);
 			let writerRead = false;
-			foreignWork = requestResult(writer.objectStore("lineages").get([r8Scope.objectId, r8Scope.author])).then(async () => { writerRead = true; await writerTerminal; });
+			foreignWork = requestResult(writer.objectStore("lineages").get([r8Scope.objectId, r8Scope.author])).then(
+				async () => {
+					writerRead = true;
+					await writerTerminal;
+				}
+			);
 			void foreignWork.catch(() => undefined);
 			take();
 			if (mode === "abort") actualHeldTransaction!.abort();
-			const stop = (mode === "close" ? store.close() : held.release()).then(() => { stopJoined = true; return { code: "RESOLVED" }; }, error => { stopJoined = true; return r8Error(error); });
-			const admission = await rejection(store.readIssued(r8Scope, 0)), admissionWork = take();
+			const stop = (mode === "close" ? store.close() : held.release()).then(
+				() => {
+					stopJoined = true;
+					return { code: "RESOLVED" };
+				},
+				(error) => {
+					stopJoined = true;
+					return r8Error(error);
+				}
+			);
+			const admission = await rejection(store.readIssued(r8Scope, 0)),
+				admissionWork = take();
 			const midpoint = { stopJoined, readDelivered, writerRead };
-			r8Check(resumeRead !== undefined, "real original read success awaiting continuation"); resumeRead();
-			const read = await inFlight, stopped = await stop;
-			await foreignWork; foreignWork = undefined; foreign.close(); foreign = undefined; held = undefined;
+			r8Check(resumeRead !== undefined, "real original read success awaiting continuation");
+			resumeRead();
+			const read = await inFlight,
+				stopped = await stop;
+			await foreignWork;
+			foreignWork = undefined;
+			foreign.close();
+			foreign = undefined;
+			held = undefined;
 			if (ownListenerDescriptor === undefined) Reflect.deleteProperty(IDBRequest.prototype, "addEventListener");
 			else Object.defineProperty(IDBRequest.prototype, "addEventListener", ownListenerDescriptor);
-			joinedControls.push({ mode, midpoint, admission, admissionWork, read, stopped, readDelivered, stopJoined, writerRead });
+			joinedControls.push({
+				mode,
+				midpoint,
+				admission,
+				admissionWork,
+				read,
+				stopped,
+				readDelivered,
+				stopJoined,
+				writerRead,
+			});
 			if (mode === "close") {
-				await store.close(); store = await createOriginalStore({ primaryDatabaseName: primary });
+				await store.close();
+				store = await createOriginalStore({ primaryDatabaseName: primary });
 			}
 		}
 		observations.joinedControls = joinedControls;
 		observations.readControlsZeroCrypto = controlsCrypto === cryptoEntries;
-		observations.readControlsNativeUnchanged = controlsBefore === await r8Image(primary);
+		observations.readControlsNativeUnchanged = controlsBefore === (await r8Image(primary));
 		stage = "released-native-write-new-transaction-reopen";
-		const nativeBefore = await r8Image(primary), cryptoBefore = cryptoEntries;
+		const nativeBefore = await r8Image(primary),
+			cryptoBefore = cryptoEntries;
 		const currentMaintenance = durableIssuancePruningMaintenanceForStore(store);
-		r8Check(currentMaintenance?.readBoundedRecoveryCensus !== undefined, "same connection original native census required");
+		r8Check(
+			currentMaintenance?.readBoundedRecoveryCensus !== undefined,
+			"same connection original native census required"
+		);
 		held = await r8AcquireHeldRead(store, r8Scope.objectId);
-		await currentMaintenance.readBoundedRecoveryCensus({ objectId: r8Scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS });
-		await held.release(); held = undefined;
+		await currentMaintenance.readBoundedRecoveryCensus({
+			objectId: r8Scope.objectId,
+			limits: ISSUANCE_RETIREMENT_LIMITS,
+		});
+		await held.release();
+		held = undefined;
 		const next = await r8Issuer(store, signed).issue(r8Input);
-		await store.compareAndMarkOutboxPublished({ scope: r8Scope, authorSequence: next.authorSequence, digest: next.envelope.digest });
-		held = await r8AcquireHeldRead(store, r8Scope.objectId); take();
-		const sameConnection = await currentMaintenance.readBoundedRecoveryCensus({ objectId: r8Scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS });
+		await store.compareAndMarkOutboxPublished({
+			scope: r8Scope,
+			authorSequence: next.authorSequence,
+			digest: next.envelope.digest,
+		});
+		held = await r8AcquireHeldRead(store, r8Scope.objectId);
+		take();
+		const sameConnection = await currentMaintenance.readBoundedRecoveryCensus({
+			objectId: r8Scope.objectId,
+			limits: ISSUANCE_RETIREMENT_LIMITS,
+		});
 		observations.sameConnectionRefreshWork = take();
-		observations.sameConnectionRefresh = { rows: sameConnection.rows.issued.length, newImage: sameConnection.image.imageDigest !== expectedImage,
-			published: sameConnection.rows.outbox.find(row => row.author === r8Scope.author && row.authorSequence === next.authorSequence)?.publishState === "published" };
-		await held.release(); held = undefined;
-		await store.close(); store = await createOriginalStore({ primaryDatabaseName: primary });
+		observations.sameConnectionRefresh = {
+			rows: sameConnection.rows.issued.length,
+			newImage: sameConnection.image.imageDigest !== expectedImage,
+			published:
+				sameConnection.rows.outbox.find(
+					(row) => row.author === r8Scope.author && row.authorSequence === next.authorSequence
+				)?.publishState === "published",
+		};
+		await held.release();
+		held = undefined;
+		await store.close();
+		store = await createOriginalStore({ primaryDatabaseName: primary });
 		held = await r8AcquireHeldRead(store, r8Scope.objectId);
 		const reopenedMaintenance = durableIssuancePruningMaintenanceForStore(store);
 		r8Check(reopenedMaintenance?.readBoundedRecoveryCensus !== undefined, "same DB native census reopened");
-		take(); const refreshed = await reopenedMaintenance.readBoundedRecoveryCensus({ objectId: r8Scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS });
+		take();
+		const refreshed = await reopenedMaintenance.readBoundedRecoveryCensus({
+			objectId: r8Scope.objectId,
+			limits: ISSUANCE_RETIREMENT_LIMITS,
+		});
 		observations.refreshWork = take();
 		const refreshedIssued = await store.readIssued(r8Scope, next.authorSequence);
-		const refreshedPage = await store.readOutboxPage({ scope: r8Scope, afterKey: [r8Scope.objectId, r8Scope.author, next.authorSequence - 1], limit: 1 });
-		observations.refresh = { sequence: next.authorSequence, rows: refreshed.rows.issued.length, next: (await store.readLineage(r8Scope)).next,
-			newImage: refreshed.image.imageDigest !== expectedImage, published: refreshedPage[0]?.publishState === "published",
-			oneNewSignature: cryptoEntries === cryptoBefore + 1, signature: refreshedIssued !== null && ed25519.verify(refreshedIssued.envelope.signature, refreshedIssued.envelope.digest, r8PublicKey) };
-		await held.release(); held = undefined;
-		observations.actualNativeWrite = nativeBefore !== await r8Image(primary);
+		const refreshedPage = await store.readOutboxPage({
+			scope: r8Scope,
+			afterKey: [r8Scope.objectId, r8Scope.author, next.authorSequence - 1],
+			limit: 1,
+		});
+		observations.refresh = {
+			sequence: next.authorSequence,
+			rows: refreshed.rows.issued.length,
+			next: (await store.readLineage(r8Scope)).next,
+			newImage: refreshed.image.imageDigest !== expectedImage,
+			published: refreshedPage[0]?.publishState === "published",
+			oneNewSignature: cryptoEntries === cryptoBefore + 1,
+			signature:
+				refreshedIssued !== null &&
+				ed25519.verify(refreshedIssued.envelope.signature, refreshedIssued.envelope.digest, r8PublicKey),
+		};
+		await held.release();
+		held = undefined;
+		observations.actualNativeWrite = nativeBefore !== (await r8Image(primary));
 		const continuation = await r8Issuer(store, signed).issue(r8Input);
-		observations.continuation = { sequence: continuation.authorSequence, signature: ed25519.verify(continuation.envelope.signature, continuation.envelope.digest, r8PublicKey) };
+		observations.continuation = {
+			sequence: continuation.authorSequence,
+			signature: ed25519.verify(continuation.envelope.signature, continuation.envelope.digest, r8PublicKey),
+		};
 		stage = "foreign-corruption-after-release";
 		held = await r8AcquireHeldRead(store, r8Scope.objectId);
-		await reopenedMaintenance.readBoundedRecoveryCensus({ objectId: r8Scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS });
+		await reopenedMaintenance.readBoundedRecoveryCensus({
+			objectId: r8Scope.objectId,
+			limits: ISSUANCE_RETIREMENT_LIMITS,
+		});
 		foreign = await openRaw(derived);
-		const poison = foreign.transaction("issuanceOutbox", "readwrite"), poisonTerminal = transactionComplete(poison);
-		let foreignRead = false, foreignCommitted = false;
+		const poison = foreign.transaction("issuanceOutbox", "readwrite"),
+			poisonTerminal = transactionComplete(poison);
+		let foreignRead = false,
+			foreignCommitted = false;
 		foreignWork = (async () => {
-			const raw: unknown = await requestResult(poison.objectStore("issuanceOutbox").get([otherScope.objectId, otherScope.author, 0]));
-			r8Check(typeof raw === "object" && raw !== null, "genuine foreign signed row present"); foreignRead = true;
-			const digest = Uint8Array.from(Reflect.get(raw, "digest") as Uint8Array); digest[0] = digest[0]! ^ 1;
-			await requestResult(poison.objectStore("issuanceOutbox").put({ ...raw, digest })); await poisonTerminal; foreignCommitted = true;
-		})(); void foreignWork.catch(() => undefined);
-		await held.check(); observations.foreignExcluded = { foreignRead, foreignCommitted };
-		await held.release(); held = undefined; await foreignWork; foreignWork = undefined; foreign.close(); foreign = undefined;
-		await store.close(); store = await createOriginalStore({ primaryDatabaseName: primary });
+			const raw: unknown = await requestResult(
+				poison.objectStore("issuanceOutbox").get([otherScope.objectId, otherScope.author, 0])
+			);
+			r8Check(typeof raw === "object" && raw !== null, "genuine foreign signed row present");
+			foreignRead = true;
+			const digest = Uint8Array.from(Reflect.get(raw, "digest") as Uint8Array);
+			digest[0] = digest[0]! ^ 1;
+			await requestResult(poison.objectStore("issuanceOutbox").put({ ...raw, digest }));
+			await poisonTerminal;
+			foreignCommitted = true;
+		})();
+		void foreignWork.catch(() => undefined);
+		await held.check();
+		observations.foreignExcluded = { foreignRead, foreignCommitted };
+		await held.release();
+		held = undefined;
+		await foreignWork;
+		foreignWork = undefined;
+		foreign.close();
+		foreign = undefined;
+		await store.close();
+		store = await createOriginalStore({ primaryDatabaseName: primary });
 		held = await r8AcquireHeldRead(store, r8Scope.objectId);
 		const poisonedMaintenance = durableIssuancePruningMaintenanceForStore(store);
-		r8Check(poisonedMaintenance?.readBoundedRecoveryCensus !== undefined, "uncovered foreign source uses original census");
-		await poisonedMaintenance.readBoundedRecoveryCensus({ objectId: r8Scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS }); take();
+		r8Check(
+			poisonedMaintenance?.readBoundedRecoveryCensus !== undefined,
+			"uncovered foreign source uses original census"
+		);
+		await poisonedMaintenance.readBoundedRecoveryCensus({
+			objectId: r8Scope.objectId,
+			limits: ISSUANCE_RETIREMENT_LIMITS,
+		});
+		take();
 		observations.foreignCorruption = await rejection(store.readOutboxPage({ scope: r8Scope, limit: 1 }));
 		observations.foreignScanWork = take();
 		observations.foreignSticky = await rejection(store.readIssued(r8Scope, 0));
-		return { ...observations, cryptoEntries, cleanup, qualification: "Actual IndexedDB and one original held NativeReadReservation transaction; genuine Ed25519 issuer and mechanical native plans. Request/cursor counts concern removed native row materialization, not elapsed performance or authentication memoization. Success-listener gate controls delivery only; genuine transactions/requests and original exclusion/join checks remain. Local browser evidence, not device/network viability." };
+		return {
+			...observations,
+			cryptoEntries,
+			cleanup,
+			qualification:
+				"Actual IndexedDB and one original held NativeReadReservation transaction; genuine Ed25519 issuer and mechanical native plans. Request/cursor counts concern removed native row materialization, not elapsed performance or authentication memoization. Success-listener gate controls delivery only; genuine transactions/requests and original exclusion/join checks remain. Local browser evidence, not device/network viability.",
+		};
 	} catch (error) {
-		primaryFailure = new Error(stage + ": " + String(error), { cause: error }); throw primaryFailure;
+		primaryFailure = new Error(stage + ": " + String(error), { cause: error });
+		throw primaryFailure;
 	} finally {
 		resumeRead?.();
 		if (ownListenerDescriptor === undefined) Reflect.deleteProperty(IDBRequest.prototype, "addEventListener");
 		else Object.defineProperty(IDBRequest.prototype, "addEventListener", ownListenerDescriptor);
 		for (const [method, descriptor] of descriptors) Object.defineProperty(IDBObjectStore.prototype, method, descriptor);
 		const faults: unknown[] = [];
-		for (const joined of await Promise.allSettled([...(held === undefined ? [] : [held.release()]), ...(foreignWork === undefined ? [] : [foreignWork])]))
+		for (const joined of await Promise.allSettled([
+			...(held === undefined ? [] : [held.release()]),
+			...(foreignWork === undefined ? [] : [foreignWork]),
+		]))
 			if (joined.status === "rejected") faults.push(joined.reason);
-		if (held !== undefined) cleanup.push("reservation:joined"); foreign?.close();
-		try { await store.close(); cleanup.push("store:joined"); } catch (error) { faults.push(error); }
-		await deleteDatabase(derived); cleanup.push("database:deleted");
-		if (faults.length) throw new AggregateError([...(primaryFailure === undefined ? [] : [primaryFailure]), ...faults], "held census regression cleanup failed", { cause: primaryFailure ?? faults[0] });
+		if (held !== undefined) cleanup.push("reservation:joined");
+		foreign?.close();
+		try {
+			await store.close();
+			cleanup.push("store:joined");
+		} catch (error) {
+			faults.push(error);
+		}
+		await deleteDatabase(derived);
+		cleanup.push("database:deleted");
+		if (faults.length)
+			throw new AggregateError(
+				[...(primaryFailure === undefined ? [] : [primaryFailure]), ...faults],
+				"held census regression cleanup failed",
+				{ cause: primaryFailure ?? faults[0] }
+			);
 	}
 }
-declare global { interface Window { phase2lBR8HeldCensusFacts(): Promise<unknown>; phase2lBR8IssuanceCurrentProbe(): Promise<unknown>; } }
+declare global {
+	interface Window {
+		phase2lBR8HeldCensusFacts(): Promise<unknown>;
+		phase2lBR8IssuanceCurrentProbe(): Promise<unknown>;
+	}
+}
 window.phase2lBR8HeldCensusFacts = async (): Promise<unknown> => {
-	try { return { ok: true, value: await r8HeldCensusFacts() }; }
-	catch (error) { return { ok: false, failure: r8Error(error) }; }
+	try {
+		return { ok: true, value: await r8HeldCensusFacts() };
+	} catch (error) {
+		return { ok: false, failure: r8Error(error) };
+	}
 };
 window.phase2lBR8IssuanceCurrentProbe = async (): Promise<unknown> => {
-	try { return { ok: true, value: await r8HeldCensusFacts(true) }; }
-	catch (error) { return { ok: false, failure: r8Error(error) }; }
+	try {
+		return { ok: true, value: await r8HeldCensusFacts(true) };
+	} catch (error) {
+		return { ok: false, failure: r8Error(error) };
+	}
 };

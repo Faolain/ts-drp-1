@@ -55,7 +55,10 @@ function plainMemoView(part: unknown): part is Uint8Array {
 }
 
 // Body copies use the intrinsic length, as the frozen tree encoder's `new Uint8Array(value)` did.
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype) as object, "byteLength")!.get!;
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(
+	Object.getPrototypeOf(Uint8Array.prototype) as object,
+	"byteLength"
+)!.get!;
 const DRP_ERROR_BRAND = Symbol.for("@ts-drp/errors/DRPError");
 
 /** A value cannot be represented by the frozen canonical codec. */
@@ -92,8 +95,13 @@ export function compareBytes(left: Uint8Array, right: Uint8Array): number {
 	let start = 0;
 	// Long equal prefixes dominate; skip them a word at a time on ordinary
 	// aligned views. The first differing word is then ordered byte by byte.
-	if (length >= 64 && (left.byteOffset & 3) === 0 && (right.byteOffset & 3) === 0 &&
-		plainMemoView(left) && plainMemoView(right)) {
+	if (
+		length >= 64 &&
+		(left.byteOffset & 3) === 0 &&
+		(right.byteOffset & 3) === 0 &&
+		plainMemoView(left) &&
+		plainMemoView(right)
+	) {
 		const words = length >>> 2;
 		const a = new Int32Array(left.buffer, left.byteOffset, words);
 		const b = new Int32Array(right.buffer, right.byteOffset, words);
@@ -134,7 +142,9 @@ interface EncodingCaptureTraversal {
 	maxDepth: number;
 }
 class CapturedCanonicalValue {
-	public constructor(public readonly byteLength: number) { Object.freeze(this); }
+	public constructor(public readonly byteLength: number) {
+		Object.freeze(this);
+	}
 }
 Object.freeze(CapturedCanonicalValue.prototype);
 Object.freeze(CapturedCanonicalValue);
@@ -188,7 +198,7 @@ function encodeVarUint(input: number | bigint): Uint8Array {
 		const output = new Uint8Array(count);
 		let value = input;
 		for (let index = 0; index < count - 1; index++) {
-			output[index] = (value % 0x80) | 0x80;
+			output[index] = value % 0x80 | 0x80;
 			value = Math.floor(value / 0x80);
 		}
 		output[count - 1] = value;
@@ -347,7 +357,8 @@ function encodeInternal(
 				throw new CanonicalEncodingError("integer must be within JavaScript's safe range");
 			}
 			// Exact in Number arithmetic in the same range as the single-pass writer.
-			const zigZag = normalized >= 0 ? normalized * 2 : normalized >= -0x10000000000000 ? -normalized * 2 - 1 : undefined;
+			const zigZag =
+				normalized >= 0 ? normalized * 2 : normalized >= -0x10000000000000 ? -normalized * 2 - 1 : undefined;
 			return encodedParts([Uint8Array.of(TAG.INTEGER), encodeVarUint(zigZag ?? zigZagEncode(normalized))]);
 		}
 		return encodedParts([Uint8Array.of(TAG.FLOAT64), float64Bytes(normalized)]);
@@ -520,7 +531,7 @@ class ByteWriter {
 		const buffer = this.buffer;
 		let offset = this.offset;
 		while (value > 0x7fffffff) {
-			buffer[offset++] = (value % 0x80) | 0x80;
+			buffer[offset++] = value % 0x80 | 0x80;
 			value = Math.floor(value / 0x80);
 		}
 		while (value >= 0x80) {
@@ -695,7 +706,8 @@ function writeString(writer: ByteWriter, value: string, limits: Readonly<Canonic
 			if (code < 0x800) byteLength += 1;
 			else if (code >= 0xd800 && code <= 0xdbff) {
 				const next = value.charCodeAt(index + 1);
-				if (!(next >= 0xdc00 && next <= 0xdfff)) throw new CanonicalEncodingError("string contains an unpaired surrogate");
+				if (!(next >= 0xdc00 && next <= 0xdfff))
+					throw new CanonicalEncodingError("string contains an unpaired surrogate");
 				index++;
 				byteLength += 2;
 			} else if (code >= 0xdc00 && code <= 0xdfff) {
@@ -717,7 +729,8 @@ function writeString(writer: ByteWriter, value: string, limits: Readonly<Canonic
 		if (code < 0x800) byteLength += 1;
 		else if (code >= 0xd800 && code <= 0xdbff) {
 			const next = value.charCodeAt(index + 1);
-			if (!(next >= 0xdc00 && next <= 0xdfff)) throw new CanonicalEncodingError("string contains an unpaired surrogate");
+			if (!(next >= 0xdc00 && next <= 0xdfff))
+				throw new CanonicalEncodingError("string contains an unpaired surrogate");
 			index++;
 			byteLength += 2;
 		} else if (code >= 0xdc00 && code <= 0xdfff) {
@@ -773,7 +786,13 @@ interface SortedEntry {
 	readonly end: number;
 }
 
-function compareRanges(buffer: Uint8Array, leftStart: number, leftEnd: number, rightStart: number, rightEnd: number): number {
+function compareRanges(
+	buffer: Uint8Array,
+	leftStart: number,
+	leftEnd: number,
+	rightStart: number,
+	rightEnd: number
+): number {
 	const leftLength = leftEnd - leftStart;
 	const rightLength = rightEnd - rightStart;
 	const length = leftLength < rightLength ? leftLength : rightLength;
@@ -884,7 +903,7 @@ function finishSortedFlat(
 	} else {
 		let value = count;
 		for (let index = regionStart + 1; index < regionStart + headerLength - 1; index++) {
-			output[index] = (value % 0x80) | 0x80;
+			output[index] = value % 0x80 | 0x80;
 			value = Math.floor(value / 0x80);
 		}
 		output[regionStart + headerLength - 1] = value;
@@ -1012,7 +1031,10 @@ function writePlainObject(
 			let filled = 0;
 			for (let i = 0; i < count; i++) {
 				const kb = cachedEncodedKeyBytes(keys[i]!);
-				if (kb === undefined) { keyOk = false; break; }
+				if (kb === undefined) {
+					keyOk = false;
+					break;
+				}
 				let pos = filled;
 				while (pos > 0 && compareKeyBytesFast(SMALL_KEY_BUF[pos - 1]!, kb) > 0) {
 					SMALL_KEY_BUF[pos] = SMALL_KEY_BUF[pos - 1];
@@ -1039,7 +1061,10 @@ function writePlainObject(
 				}
 				return;
 			}
-			for (let i = 0; i < filled; i++) { SMALL_KEY_BUF[i] = undefined; SMALL_VAL_BUF[i] = undefined; }
+			for (let i = 0; i < filled; i++) {
+				SMALL_KEY_BUF[i] = undefined;
+				SMALL_VAL_BUF[i] = undefined;
+			}
 		}
 		if (!ordered && count > 1) reorderArrayIndexKeys(keys, vals);
 		writePlainObjectEntries(writer, keys, vals, active, depth, limits);
@@ -1090,12 +1115,7 @@ function reorderArrayIndexKeys(keysOut: string[], valuesOut: unknown[]): void {
 
 /** Packed Int32Array fast sorter for <= 16-key plain objects (zero HOLEY array deopts,
  * zero duplicate-key check needed, prewritten header, skips copyWithin when already sorted). */
-function finishSortedSmallObject(
-	writer: ByteWriter,
-	contentStart: number,
-	offsets: Int32Array,
-	count: number
-): void {
+function finishSortedSmallObject(writer: ByteWriter, contentStart: number, offsets: Int32Array, count: number): void {
 	const buffer = writer.buffer;
 	let sorted = true;
 	for (let i = 1; i < count; i++) {
@@ -1264,8 +1284,13 @@ function readOwnEnumerableProperties(
 
 /** The single-pass equivalent of `encodeInternal` without capture: identical
  * bytes, validation, traversal/trap order and error precedence. */
-function writeValue(writer: ByteWriter, value: unknown, active: Set<object>, depth: number,
-	limits: Readonly<CanonicalLimits>): void {
+function writeValue(
+	writer: ByteWriter,
+	value: unknown,
+	active: Set<object>,
+	depth: number,
+	limits: Readonly<CanonicalLimits>
+): void {
 	if (depth > limits.maxDepth) throw new CanonicalEncodingError("canonical value exceeds maximum nesting depth");
 	if (value === null) return writer.byte(TAG.NULL);
 	if (value === false) return writer.byte(TAG.FALSE);
@@ -1312,7 +1337,8 @@ function writeValue(writer: ByteWriter, value: unknown, active: Set<object>, dep
 				if (!Number.isFinite(item)) throw new CanonicalEncodingError("typed arrays cannot contain NaN or Infinity");
 			}
 			// Read `length` exactly twice (body, then header) like the frozen encoder.
-			const length = value.length, headerLength = value.length;
+			const length = value.length,
+				headerLength = value.length;
 			writer.byte(TAG.FLOAT32_ARRAY);
 			writer.varUint(headerLength);
 			writer.reserve(length * 4);
@@ -1327,7 +1353,8 @@ function writeValue(writer: ByteWriter, value: unknown, active: Set<object>, dep
 			for (const item of value) {
 				if (!Number.isFinite(item)) throw new CanonicalEncodingError("typed arrays cannot contain NaN or Infinity");
 			}
-			const length = value.length, headerLength = value.length;
+			const length = value.length,
+				headerLength = value.length;
 			writer.byte(TAG.FLOAT64_ARRAY);
 			writer.varUint(headerLength);
 			writer.reserve(length * 8);
@@ -1340,7 +1367,8 @@ function writeValue(writer: ByteWriter, value: unknown, active: Set<object>, dep
 		}
 		if (value instanceof Int32Array || value instanceof Uint32Array) {
 			const signed = value instanceof Int32Array;
-			const length = value.length, headerLength = value.length;
+			const length = value.length,
+				headerLength = value.length;
 			writer.byte(signed ? TAG.INT32_ARRAY : TAG.UINT32_ARRAY);
 			writer.varUint(headerLength);
 			writer.reserve(length * 4);
@@ -1481,7 +1509,9 @@ export function encodeCanonical(value: unknown, limits?: Partial<CanonicalLimits
 }
 
 /** An opaque, invocation-owned syntax capture, never wire bytes or authority. */
-export interface CanonicalEncodingCaptureValue { readonly byteLength: number; }
+export interface CanonicalEncodingCaptureValue {
+	readonly byteLength: number;
+}
 export interface CanonicalEncodingCapture {
 	capture(value: unknown, limits: Partial<CanonicalLimits>): CanonicalEncodingCaptureValue;
 	encode(value: unknown, limits: Partial<CanonicalLimits>): Uint8Array;
@@ -1494,28 +1524,34 @@ export interface CanonicalEncodingCapture {
  * child's actual depth at its new position. The ordinary encoder is unchanged.
  */
 export function createCanonicalEncodingCapture(): CanonicalEncodingCapture {
-	let live = true, fragments = new WeakMap<object, CapturedEncoding>();
+	let live = true,
+		fragments = new WeakMap<object, CapturedEncoding>();
 	const traverse = (value: unknown, limits: Partial<CanonicalLimits>) => {
 		if (!live) throw new CanonicalEncodingError("foreign or released canonical capture");
-		const configured = canonicalResourceLimits(limits), traversal: EncodingCaptureTraversal = {fragments, maxDepth: 0};
+		const configured = canonicalResourceLimits(limits),
+			traversal: EncodingCaptureTraversal = { fragments, maxDepth: 0 };
 		const encoded = encodeInternal(value, new Set<object>(), 0, configured, traversal);
 		// Arrays/Maps may execute caller code during the ORIGINAL traversal.
 		// A reentrant release must never enroll or deliver the completed segments.
 		if (!live) throw new CanonicalEncodingError("foreign or released canonical capture");
 		if (encoded.byteLength > configured.maxBytes)
 			throw new CanonicalEncodingError("canonical value exceeds byte limit");
-		return {encoded, maxDepth: traversal.maxDepth, limits: configured};
+		return { encoded, maxDepth: traversal.maxDepth, limits: configured };
 	};
 	return Object.freeze({
 		capture(value: unknown, limits: Partial<CanonicalLimits>): CanonicalEncodingCaptureValue {
-			const captured = traverse(value, limits), handle = new CapturedCanonicalValue(captured.encoded.byteLength);
+			const captured = traverse(value, limits),
+				handle = new CapturedCanonicalValue(captured.encoded.byteLength);
 			fragments.set(handle, captured);
 			return handle;
 		},
 		encode(value: unknown, limits: Partial<CanonicalLimits>): Uint8Array {
 			return flattenEncoded(traverse(value, limits).encoded);
 		},
-		release(): void { live = false; fragments = new WeakMap(); },
+		release(): void {
+			live = false;
+			fragments = new WeakMap();
+		},
 	});
 }
 
@@ -1538,7 +1574,8 @@ RESOURCE_LIMITS.add(DEFAULT_RESOURCE_LIMITS);
  * a primitive is a pure function of it; a width above the current byte limit
  * replays the encoder for its exact refusal. Bounded; never authority. */
 const PRIMITIVE_WIDTHS = new Map<null | boolean | number | string, number>();
-const PRIMITIVE_WIDTH_ENTRIES = 4096, PRIMITIVE_WIDTH_MAX_STRING = 256;
+const PRIMITIVE_WIDTH_ENTRIES = 4096,
+	PRIMITIVE_WIDTH_MAX_STRING = 256;
 
 /** `encodeVarUint(value).byteLength` for a non-negative safe integer. */
 function varUintWidth(value: number): number {
@@ -1552,18 +1589,31 @@ function varUintWidth(value: number): number {
 }
 
 /** `fresh` marks this module's own three-field literal, whose shape holds by construction. */
-function checkedCanonicalResourceFootprint(value: CanonicalResourceFootprint,
-	limits: Partial<CanonicalLimits>, fresh = false): CanonicalResourceFootprint {
+function checkedCanonicalResourceFootprint(
+	value: CanonicalResourceFootprint,
+	limits: Partial<CanonicalLimits>,
+	fresh = false
+): CanonicalResourceFootprint {
 	const configured = canonicalResourceLimits(limits);
 	const trusted = RESOURCE_FOOTPRINTS.has(value);
 	let byteLength: unknown, items: unknown, maxDepth: unknown;
 	if (trusted || fresh) ({ byteLength, items, maxDepth } = value);
 	else {
-		if (value === null || typeof value !== "object" || !isPlainObject(value) || Object.getOwnPropertySymbols(value).length !== 0)
+		if (
+			value === null ||
+			typeof value !== "object" ||
+			!isPlainObject(value) ||
+			Object.getOwnPropertySymbols(value).length !== 0
+		)
 			throw new CanonicalEncodingError("canonical resource footprint requires plain scalar fields");
-		const descriptors = Object.getOwnPropertyDescriptors(value), keys = Object.keys(descriptors);
-		if (keys.length !== 3 || ["byteLength", "items", "maxDepth"].some(key =>
-			!Object.hasOwn(descriptors, key) || !Object.hasOwn(descriptors[key]!, "value")))
+		const descriptors = Object.getOwnPropertyDescriptors(value),
+			keys = Object.keys(descriptors);
+		if (
+			keys.length !== 3 ||
+			["byteLength", "items", "maxDepth"].some(
+				(key) => !Object.hasOwn(descriptors, key) || !Object.hasOwn(descriptors[key]!, "value")
+			)
+		)
 			throw new CanonicalEncodingError("canonical resource footprint requires exact data fields");
 		// Capture each scalar once. Accessors cannot alter the tuple between its
 		// validation and return, and no input object is retained in the result.
@@ -1571,9 +1621,20 @@ function checkedCanonicalResourceFootprint(value: CanonicalResourceFootprint,
 		items = descriptors.items!.value;
 		maxDepth = descriptors.maxDepth!.value;
 	}
-	if (typeof byteLength !== "number" || !Number.isSafeInteger(byteLength) || byteLength < 1 || byteLength > configured.maxBytes ||
-		typeof items !== "number" || !Number.isSafeInteger(items) || items < 1 || items > configured.maxItems ||
-		typeof maxDepth !== "number" || !Number.isSafeInteger(maxDepth) || maxDepth < 0 || maxDepth > configured.maxDepth)
+	if (
+		typeof byteLength !== "number" ||
+		!Number.isSafeInteger(byteLength) ||
+		byteLength < 1 ||
+		byteLength > configured.maxBytes ||
+		typeof items !== "number" ||
+		!Number.isSafeInteger(items) ||
+		items < 1 ||
+		items > configured.maxItems ||
+		typeof maxDepth !== "number" ||
+		!Number.isSafeInteger(maxDepth) ||
+		maxDepth < 0 ||
+		maxDepth > configured.maxDepth
+	)
 		throw new CanonicalEncodingError("canonical resource footprint exceeds original limits");
 	// Every exported result is checked from a fresh literal, so a trusted input
 	// returns only to internal composition and is never aliased to a caller.
@@ -1584,7 +1645,10 @@ function checkedCanonicalResourceFootprint(value: CanonicalResourceFootprint,
 }
 
 /** The frozen encoder's width for one primitive under already-checked limits. */
-function primitiveResourceWidth(value: null | boolean | number | string, configured: Readonly<CanonicalLimits>): number {
+function primitiveResourceWidth(
+	value: null | boolean | number | string,
+	configured: Readonly<CanonicalLimits>
+): number {
 	if (value !== null && typeof value !== "boolean" && typeof value !== "number" && typeof value !== "string")
 		throw new CanonicalEncodingError("resource primitive is outside the canonical domain");
 	const cached = PRIMITIVE_WIDTHS.get(value);
@@ -1601,11 +1665,15 @@ function canonicalResourceLimits(limits: Partial<CanonicalLimits>): Readonly<Can
 	if (RESOURCE_LIMITS.has(limits)) return limits as Readonly<CanonicalLimits>;
 	if (!isPlainObject(limits) || Object.getOwnPropertySymbols(limits).length !== 0)
 		throw new CanonicalEncodingError("canonical resource limits require plain data fields");
-	const configured: CanonicalLimits = {...DEFAULT_LIMITS};
+	const configured: CanonicalLimits = { ...DEFAULT_LIMITS };
 	for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(limits))) {
 		if (!descriptor.enumerable) continue;
-		if ((key !== "maxBytes" && key !== "maxItems" && key !== "maxDepth") || !Object.hasOwn(descriptor, "value") ||
-			!Number.isSafeInteger(descriptor.value) || descriptor.value < (key === "maxDepth" ? 0 : 1))
+		if (
+			(key !== "maxBytes" && key !== "maxItems" && key !== "maxDepth") ||
+			!Object.hasOwn(descriptor, "value") ||
+			!Number.isSafeInteger(descriptor.value) ||
+			descriptor.value < (key === "maxDepth" ? 0 : 1)
+		)
 			throw new CanonicalEncodingError("canonical resource limit is invalid");
 		configured[key] = descriptor.value as number;
 	}
@@ -1617,45 +1685,69 @@ function canonicalResourceLimits(limits: Partial<CanonicalLimits>): Readonly<Can
 /** Actual primitive validation remains with the frozen encoder; only the
  * widths it already produced are interned. No collection traversal or
  * hypothetical payload happens here. */
-export function canonicalPrimitiveResourceForSizing(value: null | boolean | number | string,
-	limits: Partial<CanonicalLimits> = DEFAULT_RESOURCE_LIMITS): CanonicalResourceFootprint {
+export function canonicalPrimitiveResourceForSizing(
+	value: null | boolean | number | string,
+	limits: Partial<CanonicalLimits> = DEFAULT_RESOURCE_LIMITS
+): CanonicalResourceFootprint {
 	const configured = canonicalResourceLimits(limits);
-	return checkedCanonicalResourceFootprint({byteLength: primitiveResourceWidth(value, configured),
-		items: 1, maxDepth: 0}, configured, true);
+	return checkedCanonicalResourceFootprint(
+		{ byteLength: primitiveResourceWidth(value, configured), items: 1, maxDepth: 0 },
+		configured,
+		true
+	);
 }
 
 /** BYTES contents are opaque to the original decoder, even when their payload
  * will separately be decoded or charged by another original owner. */
-export function canonicalBytesResourceForSizing(payloadByteLength: number,
-	limits: Partial<CanonicalLimits> = DEFAULT_RESOURCE_LIMITS): CanonicalResourceFootprint {
+export function canonicalBytesResourceForSizing(
+	payloadByteLength: number,
+	limits: Partial<CanonicalLimits> = DEFAULT_RESOURCE_LIMITS
+): CanonicalResourceFootprint {
 	const configured = canonicalResourceLimits(limits);
 	if (!Number.isSafeInteger(payloadByteLength) || payloadByteLength < 0)
 		throw new CanonicalEncodingError("canonical resource byte length is invalid");
-	return checkedCanonicalResourceFootprint({byteLength: 1 + varUintWidth(payloadByteLength) + payloadByteLength,
-		items: 1, maxDepth: 0}, configured, true);
+	return checkedCanonicalResourceFootprint(
+		{ byteLength: 1 + varUintWidth(payloadByteLength) + payloadByteLength, items: 1, maxDepth: 0 },
+		configured,
+		true
+	);
 }
 
 /** Repeated complete ARRAY children. Every occurrence and collection edge is
  * charged; this never asserts equal-byte identity or removes actual children. */
-export function canonicalArrayResourceForSizing(count: number, child: CanonicalResourceFootprint,
-	limits: Partial<CanonicalLimits> = DEFAULT_RESOURCE_LIMITS): CanonicalResourceFootprint {
+export function canonicalArrayResourceForSizing(
+	count: number,
+	child: CanonicalResourceFootprint,
+	limits: Partial<CanonicalLimits> = DEFAULT_RESOURCE_LIMITS
+): CanonicalResourceFootprint {
 	const configured = canonicalResourceLimits(limits);
 	if (!Number.isSafeInteger(count) || count < 0 || count > Math.floor((configured.maxItems - 1) / 2))
 		throw new CanonicalEncodingError("canonical resource array count is invalid");
 	const checked = checkedCanonicalResourceFootprint(child, configured);
-	return checkedCanonicalResourceFootprint({byteLength: 1 + varUintWidth(count) + count * checked.byteLength,
-		items: 1 + count + count * checked.items, maxDepth: count === 0 ? 0 : 1 + checked.maxDepth}, configured, true);
+	return checkedCanonicalResourceFootprint(
+		{
+			byteLength: 1 + varUintWidth(count) + count * checked.byteLength,
+			items: 1 + count + count * checked.items,
+			maxDepth: count === 0 ? 0 : 1 + checked.maxDepth,
+		},
+		configured,
+		true
+	);
 }
 
 /** Heterogeneous original-schema ARRAY slots. This adds complete distinct
  * costs; it does not deduplicate identities or manufacture array values. */
-export function canonicalArrayResourcesForSizing(children: readonly CanonicalResourceFootprint[],
-	limits: Partial<CanonicalLimits> = DEFAULT_RESOURCE_LIMITS): CanonicalResourceFootprint {
+export function canonicalArrayResourcesForSizing(
+	children: readonly CanonicalResourceFootprint[],
+	limits: Partial<CanonicalLimits> = DEFAULT_RESOURCE_LIMITS
+): CanonicalResourceFootprint {
 	if (!Array.isArray(children)) throw new CanonicalEncodingError("resource children must be a dense array");
 	const configured = canonicalResourceLimits(limits);
 	if (children.length > Math.floor((configured.maxItems - 1) / 2))
 		throw new CanonicalEncodingError("canonical resource array count exceeds original item limit");
-	let byteLength = 1 + varUintWidth(children.length), items = 1 + children.length, maxDepth = 0;
+	let byteLength = 1 + varUintWidth(children.length),
+		items = 1 + children.length,
+		maxDepth = 0;
 	for (let index = 0; index < children.length; index++) {
 		const descriptor = Object.getOwnPropertyDescriptor(children, String(index));
 		if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
@@ -1665,7 +1757,7 @@ export function canonicalArrayResourcesForSizing(children: readonly CanonicalRes
 		items += child.items;
 		maxDepth = Math.max(maxDepth, 1 + child.maxDepth);
 	}
-	return checkedCanonicalResourceFootprint({byteLength, items, maxDepth}, configured, true);
+	return checkedCanonicalResourceFootprint({ byteLength, items, maxDepth }, configured, true);
 }
 
 /** Finite original schema fields only: complete scalar child footprints or
@@ -1673,14 +1765,19 @@ export function canonicalArrayResourcesForSizing(children: readonly CanonicalRes
  * encoder. Field names/accessors use the SAME frozen encoder's validation. */
 export function canonicalRecordResourceForSizing(
 	fields: Readonly<Record<string, CanonicalResourceFootprint | null | boolean | number | string>>,
-	limits: Partial<CanonicalLimits> = DEFAULT_RESOURCE_LIMITS): CanonicalResourceFootprint {
+	limits: Partial<CanonicalLimits> = DEFAULT_RESOURCE_LIMITS
+): CanonicalResourceFootprint {
 	if (!isPlainObject(fields) || Object.getOwnPropertySymbols(fields).length !== 0)
 		throw new CanonicalEncodingError("resource schema requires canonical record fields");
 	const configured = canonicalResourceLimits(limits);
-	const entries = Object.entries(Object.getOwnPropertyDescriptors(fields)).filter(([, descriptor]) => descriptor.enumerable);
+	const entries = Object.entries(Object.getOwnPropertyDescriptors(fields)).filter(
+		([, descriptor]) => descriptor.enumerable
+	);
 	if (entries.length > Math.floor((configured.maxItems - 1) / 4))
 		throw new CanonicalEncodingError("canonical resource field count exceeds original item limit");
-	let byteLength = 1 + varUintWidth(entries.length), items = 1 + entries.length * 2, maxDepth = 0;
+	let byteLength = 1 + varUintWidth(entries.length),
+		items = 1 + entries.length * 2,
+		maxDepth = 0;
 	for (const [key, descriptor] of entries) {
 		if (!Object.hasOwn(descriptor, "value"))
 			throw new CanonicalEncodingError(`accessor property ${key} is outside the canonical domain`);
@@ -1699,7 +1796,7 @@ export function canonicalRecordResourceForSizing(
 			maxDepth = Math.max(maxDepth, 1);
 		}
 	}
-	return checkedCanonicalResourceFootprint({byteLength, items, maxDepth}, configured, true);
+	return checkedCanonicalResourceFootprint({ byteLength, items, maxDepth }, configured, true);
 }
 
 /** Reads an owned copy of the input by offset: no per-node views or result
@@ -1715,7 +1812,7 @@ class Reader {
 		public readonly bytes: Uint8Array,
 		public readonly limits: Readonly<CanonicalLimits>,
 		/** Opt-in resource reader only; ordinary decoding retains no stats. */
-		public readonly resourceStats?: {maxDepth: number}
+		public readonly resourceStats?: { maxDepth: number }
 	) {}
 
 	public get view(): DataView {
@@ -1916,7 +2013,8 @@ function decodeCollection(reader: Reader, depth: number, tag: number): unknown {
 	if (tag === TAG.SET) {
 		reader.countItems(length);
 		const values = new Set<unknown>();
-		let previousStart = -1, previousEnd = -1;
+		let previousStart = -1,
+			previousEnd = -1;
 		for (let index = 0; index < length; index++) {
 			const start = reader.offset;
 			const value = decodeInternal(reader, depth + 1);
@@ -1933,7 +2031,8 @@ function decodeCollection(reader: Reader, depth: number, tag: number): unknown {
 	reader.countItems(length * 2);
 	if (tag === TAG.OBJECT) {
 		const object = Object.create(null) as Record<string, unknown>;
-		let previousStart = -1, previousEnd = -1;
+		let previousStart = -1,
+			previousEnd = -1;
 		for (let index = 0; index < length; index++) {
 			const start = reader.offset;
 			const key = decodeObjectKey(reader, depth + 1);
@@ -1949,7 +2048,8 @@ function decodeCollection(reader: Reader, depth: number, tag: number): unknown {
 		return object;
 	}
 	const map = new Map<unknown, unknown>();
-	let previousStart = -1, previousEnd = -1;
+	let previousStart = -1,
+		previousEnd = -1;
 	for (let index = 0; index < length; index++) {
 		const start = reader.offset;
 		const key = decodeInternal(reader, depth + 1);
@@ -2285,8 +2385,10 @@ function measureImmutableFragment(
 			const c = s.charCodeAt(i);
 			if (c < 0x80) continue;
 			if (c < 0x800) bytes += 1;
-			else if (c >= 0xd800 && c <= 0xdbff) { i++; bytes += 2; }
-			else bytes += 2;
+			else if (c >= 0xd800 && c <= 0xdbff) {
+				i++;
+				bytes += 2;
+			} else bytes += 2;
 		}
 		return bytes;
 	};
@@ -2326,14 +2428,23 @@ function measureImmutableFragment(
 		seen.add(value);
 		for (let i = 0; i < keys.length; i++) {
 			const key = keys[i]!;
-			if (typeof key !== "string") { seen.delete(value); return false; }
+			if (typeof key !== "string") {
+				seen.delete(value);
+				return false;
+			}
 			const desc = Reflect.getOwnPropertyDescriptor(value, key);
 			if (desc === undefined || !desc.enumerable) continue;
-			if (!Object.hasOwn(desc, "value")) { seen.delete(value); return false; }
+			if (!Object.hasOwn(desc, "value")) {
+				seen.delete(value);
+				return false;
+			}
 			const keyBytes = measureString(key);
 			if (keyBytes > maxStringBytes) maxStringBytes = keyBytes;
 			if (depth + 1 > maxDepth) maxDepth = depth + 1;
-			if (!visit(desc.value, depth + 1)) { seen.delete(value); return false; }
+			if (!visit(desc.value, depth + 1)) {
+				seen.delete(value);
+				return false;
+			}
 		}
 		seen.delete(value);
 		toFreeze?.push(value);
@@ -2490,8 +2601,11 @@ export function decodeCanonicalExactness(
 	}
 	// The encoder bounds each collection by maxItems; the decoder bounds the
 	// total, so total consumption within the defaults implies encoder success.
-	const exact = reader.exact && bytes.byteLength <= DEFAULT_LIMITS.maxBytes &&
-		reader.items <= DEFAULT_LIMITS.maxItems && stats.maxDepth <= DEFAULT_LIMITS.maxDepth;
+	const exact =
+		reader.exact &&
+		bytes.byteLength <= DEFAULT_LIMITS.maxBytes &&
+		reader.items <= DEFAULT_LIMITS.maxItems &&
+		stats.maxDepth <= DEFAULT_LIMITS.maxDepth;
 	if (shouldFreeze && exact && value !== null && typeof value === "object") {
 		const fragStats = measureImmutableFragment(value, true);
 		if (fragStats !== undefined) {
@@ -2570,7 +2684,8 @@ function skipValue(reader: Reader, depth: number): void {
 		case TAG.SET: {
 			const length = Number(reader.varUint());
 			reader.countItems(length);
-			let previousStart = -1, previousEnd = -1;
+			let previousStart = -1,
+				previousEnd = -1;
 			for (let i = 0; i < length; i++) {
 				const start = reader.offset;
 				skipValue(reader, depth + 1);
@@ -2586,7 +2701,8 @@ function skipValue(reader: Reader, depth: number): void {
 		case TAG.MAP: {
 			const length = Number(reader.varUint());
 			reader.countItems(length * 2);
-			let previousStart = -1, previousEnd = -1;
+			let previousStart = -1,
+				previousEnd = -1;
 			for (let i = 0; i < length; i++) {
 				const start = reader.offset;
 				const keyTag = start < bytes.byteLength ? bytes[start]! : -1;
@@ -2614,7 +2730,8 @@ function skipValue(reader: Reader, depth: number): void {
 			if (tag === TAG.INT32_ARRAY || tag === TAG.UINT32_ARRAY) return;
 			const view = reader.view;
 			for (let i = 0; i < length; i++) {
-				const item = tag === TAG.FLOAT32_ARRAY ? view.getFloat32(start + i * 4, false) : view.getFloat64(start + i * 8, false);
+				const item =
+					tag === TAG.FLOAT32_ARRAY ? view.getFloat32(start + i * 4, false) : view.getFloat64(start + i * 8, false);
 				if (!Number.isFinite(item)) throw new CanonicalDecodingError("typed array contains a non-finite number");
 				if (Object.is(item, -0)) throw new CanonicalDecodingError("typed array contains non-canonical negative zero");
 			}
@@ -2661,12 +2778,7 @@ function compileScanPlan(wantedKeys: readonly string[]): CompiledScanPlan {
 	return plan;
 }
 
-function compareBufferRangeToBytes(
-	buffer: Uint8Array,
-	start: number,
-	end: number,
-	target: Uint8Array
-): number {
+function compareBufferRangeToBytes(buffer: Uint8Array, start: number, end: number, target: Uint8Array): number {
 	const leftLength = end - start;
 	const rightLength = target.byteLength;
 	const length = leftLength < rightLength ? leftLength : rightLength;
@@ -2820,11 +2932,13 @@ export function scanCanonicalFieldSlices(
 	decodeKeys: readonly string[],
 	sliceKeys: readonly string[],
 	limits?: Partial<CanonicalLimits>
-): Readonly<{
-	fields: Record<string, unknown>;
-	slices: Record<string, Readonly<{ bytes: Uint8Array; items: number; maxDepth: number; exact: boolean }>>;
-	exact: boolean;
-}> | undefined {
+):
+	| Readonly<{
+			fields: Record<string, unknown>;
+			slices: Record<string, Readonly<{ bytes: Uint8Array; items: number; maxDepth: number; exact: boolean }>>;
+			exact: boolean;
+	  }>
+	| undefined {
 	const bytes = intrinsicDecoderBytes(input, limits !== undefined);
 	const configured = resolveLimits(limits);
 	if (bytes.byteLength > configured.maxBytes) {
@@ -2912,11 +3026,15 @@ export function scanCanonicalFieldSlices(
 				const itemsBefore = reader.items;
 				const subStats = { maxDepth: 0 };
 				if (wantSlice) {
-					const subReader = new Reader(bytes, {
-						maxBytes: configured.maxBytes,
-						maxDepth: configured.maxDepth - 1,
-						maxItems: configured.maxItems - itemsBefore,
-					}, subStats);
+					const subReader = new Reader(
+						bytes,
+						{
+							maxBytes: configured.maxBytes,
+							maxDepth: configured.maxDepth - 1,
+							maxItems: configured.maxItems - itemsBefore,
+						},
+						subStats
+					);
 					subReader.offset = valStart;
 					if (wantDecode) fields[matchedName] = decodeInternal(subReader, 0);
 					else skipValue(subReader, 0);
@@ -3036,10 +3154,12 @@ interface WalkFrame {
  */
 export function createCanonicalWalker(input: Uint8Array, options: CanonicalWalkerOptions = {}): CanonicalWalker {
 	const splitDepth = options.splitDepth ?? 1;
-	if (!Number.isSafeInteger(splitDepth) || splitDepth < 0) throw new TypeError("canonical walker split depth is invalid");
+	if (!Number.isSafeInteger(splitDepth) || splitDepth < 0)
+		throw new TypeError("canonical walker split depth is invalid");
 	const bytes = new Uint8Array(input);
 	const configured: CanonicalLimits = { ...DEFAULT_LIMITS, ...options.limits };
-	if (bytes.byteLength > configured.maxBytes) throw new CanonicalDecodingError("canonical value exceeds byte limit", "bytes");
+	if (bytes.byteLength > configured.maxBytes)
+		throw new CanonicalDecodingError("canonical value exceeds byte limit", "bytes");
 	const stats = { maxDepth: 0 };
 	const reader = new Reader(bytes, configured, stats);
 	const stack: WalkFrame[] = [];
@@ -3088,7 +3208,10 @@ export function createCanonicalWalker(input: Uint8Array, options: CanonicalWalke
 		if (frame.kind === "set") {
 			const start = reader.offset;
 			const value = decodeInternal(reader, frame.depth + 1);
-			if (frame.previousStart >= 0 && compareRanges(bytes, frame.previousStart, frame.previousEnd, start, reader.offset) >= 0)
+			if (
+				frame.previousStart >= 0 &&
+				compareRanges(bytes, frame.previousStart, frame.previousEnd, start, reader.offset) >= 0
+			)
 				throw new CanonicalDecodingError("set values are not in canonical order or are duplicated");
 			frame.previousStart = start;
 			frame.previousEnd = reader.offset;
@@ -3098,19 +3221,29 @@ export function createCanonicalWalker(input: Uint8Array, options: CanonicalWalke
 		}
 		const start = reader.offset;
 		const key = decodeInternal(reader, frame.depth + 1);
-		if (frame.previousStart >= 0 && compareRanges(bytes, frame.previousStart, frame.previousEnd, start, reader.offset) >= 0)
+		if (
+			frame.previousStart >= 0 &&
+			compareRanges(bytes, frame.previousStart, frame.previousEnd, start, reader.offset) >= 0
+		)
 			throw new CanonicalDecodingError("map/object keys are not in canonical order or are duplicated");
 		frame.previousStart = start;
 		frame.previousEnd = reader.offset;
-		if (frame.kind === "object" && typeof key !== "string") throw new CanonicalDecodingError("object key must be a string");
+		if (frame.kind === "object" && typeof key !== "string")
+			throw new CanonicalDecodingError("object key must be a string");
 		exactForm();
 		node(frame.depth + 1, key, visit);
 	};
 	const finish = (): void => {
 		if (reader.offset !== bytes.byteLength) throw new CanonicalDecodingError("trailing bytes after canonical value");
 		// As decodeCanonicalExactness: within the defaults, the encoder accepts what the decoder bounded.
-		if (!(reader.exact && bytes.byteLength <= DEFAULT_LIMITS.maxBytes && reader.items <= DEFAULT_LIMITS.maxItems &&
-			stats.maxDepth <= DEFAULT_LIMITS.maxDepth))
+		if (
+			!(
+				reader.exact &&
+				bytes.byteLength <= DEFAULT_LIMITS.maxBytes &&
+				reader.items <= DEFAULT_LIMITS.maxItems &&
+				stats.maxDepth <= DEFAULT_LIMITS.maxDepth
+			)
+		)
 			throw new CanonicalDecodingError("canonical value is not in exact canonical form");
 		done = true;
 	};
@@ -3118,7 +3251,8 @@ export function createCanonicalWalker(input: Uint8Array, options: CanonicalWalke
 		step(byteBudget: number, visit: (event: CanonicalWalkEvent) => void): boolean {
 			if (failure !== undefined) throw failure;
 			if (done) return true;
-			if (!Number.isSafeInteger(byteBudget) || byteBudget < 1) throw new TypeError("canonical walker byte budget is invalid");
+			if (!Number.isSafeInteger(byteBudget) || byteBudget < 1)
+				throw new TypeError("canonical walker byte budget is invalid");
 			if (typeof visit !== "function") throw new TypeError("canonical walker visitor is invalid");
 			const from = reader.offset;
 			try {
@@ -3149,8 +3283,12 @@ export function createCanonicalWalker(input: Uint8Array, options: CanonicalWalke
  * schema-depth bound and counts every original node/edge. Exact depth is an
  * opt-in statistic of that SAME single traversal, not another tree walker,
  * repeated decode, cache, authority or hypothetical encoding. */
-export function canonicalCarrierResourceForSizing(input: Uint8Array, maximumDepth: number,
-	limits: Partial<CanonicalLimits> = {}, depthMode: "upper-bound" | "exact" = "upper-bound"): CanonicalResourceFootprint {
+export function canonicalCarrierResourceForSizing(
+	input: Uint8Array,
+	maximumDepth: number,
+	limits: Partial<CanonicalLimits> = {},
+	depthMode: "upper-bound" | "exact" = "upper-bound"
+): CanonicalResourceFootprint {
 	const configured = canonicalResourceLimits(limits);
 	if (!Number.isSafeInteger(maximumDepth) || maximumDepth < 0 || maximumDepth > configured.maxDepth)
 		throw new CanonicalEncodingError("resource schema depth is invalid");
@@ -3159,19 +3297,25 @@ export function canonicalCarrierResourceForSizing(input: Uint8Array, maximumDept
 	const bytes = new Uint8Array(input);
 	if (bytes.byteLength > configured.maxBytes)
 		throw new CanonicalDecodingError("canonical value exceeds byte limit", "bytes");
-	const resourceStats = depthMode === "exact" ? {maxDepth: 0} : undefined;
-	const reader = new Reader(bytes, {...configured, maxDepth: maximumDepth}, resourceStats);
+	const resourceStats = depthMode === "exact" ? { maxDepth: 0 } : undefined;
+	const reader = new Reader(bytes, { ...configured, maxDepth: maximumDepth }, resourceStats);
 	decodeInternal(reader, 0);
-	if (reader.offset !== bytes.byteLength)
-		throw new CanonicalDecodingError("trailing bytes after canonical value");
-	return checkedCanonicalResourceFootprint({byteLength: bytes.byteLength, items: reader.items,
-		maxDepth: resourceStats?.maxDepth ?? maximumDepth}, configured, true);
+	if (reader.offset !== bytes.byteLength) throw new CanonicalDecodingError("trailing bytes after canonical value");
+	return checkedCanonicalResourceFootprint(
+		{ byteLength: bytes.byteLength, items: reader.items, maxDepth: resourceStats?.maxDepth ?? maximumDepth },
+		configured,
+		true
+	);
 }
 
 /** Encodes only an ACTUAL current value using the original encoder, then uses
  * the original carrier-cost reader. Hypothetical slots use scalar algebra. */
-export function canonicalValueResourceForSizing(value: unknown, maximumDepth: number,
-	limits: Partial<CanonicalLimits> = {}, depthMode: "upper-bound" | "exact" = "upper-bound"): CanonicalResourceFootprint {
+export function canonicalValueResourceForSizing(
+	value: unknown,
+	maximumDepth: number,
+	limits: Partial<CanonicalLimits> = {},
+	depthMode: "upper-bound" | "exact" = "upper-bound"
+): CanonicalResourceFootprint {
 	return canonicalCarrierResourceForSizing(encodeCanonical(value, limits), maximumDepth, limits, depthMode);
 }
 
@@ -3179,7 +3323,8 @@ export function canonicalValueResourceForSizing(value: unknown, maximumDepth: nu
 function integerWidth(value: number): number {
 	if (value >= 0) return varUintWidth(value * 2);
 	if (value >= -0x10000000000000) return varUintWidth(-value * 2 - 1);
-	let encoded = zigZagEncode(value), count = 0;
+	let encoded = zigZagEncode(value),
+		count = 0;
 	do {
 		encoded >>= BigInt(7);
 		count++;
@@ -3197,7 +3342,8 @@ function stringWidth(value: string, limits: Readonly<CanonicalLimits>): number {
 		if (code < 0x800) byteLength += 1;
 		else if (code >= 0xd800 && code <= 0xdbff) {
 			const next = value.charCodeAt(index + 1);
-			if (!(next >= 0xdc00 && next <= 0xdfff)) throw new CanonicalEncodingError("string contains an unpaired surrogate");
+			if (!(next >= 0xdc00 && next <= 0xdfff))
+				throw new CanonicalEncodingError("string contains an unpaired surrogate");
 			index++;
 			byteLength += 2;
 		} else if (code >= 0xdc00 && code <= 0xdfff) {
@@ -3257,8 +3403,12 @@ function widthValue(value: unknown, active: Set<object>, depth: number, limits: 
 		const length = Reflect.apply(typedArrayByteLength, value, []) as number;
 		return 1 + varUintWidth(length) + length;
 	}
-	if (value instanceof Float32Array || value instanceof Float64Array || value instanceof Int32Array ||
-		value instanceof Uint32Array)
+	if (
+		value instanceof Float32Array ||
+		value instanceof Float64Array ||
+		value instanceof Int32Array ||
+		value instanceof Uint32Array
+	)
 		return writtenWidth(value, active, depth, limits);
 	if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer || value instanceof Date || value instanceof RegExp) {
 		throw new CanonicalEncodingError("value requires an explicit protocol codec");
@@ -3284,7 +3434,8 @@ function widthValue(value: unknown, active: Set<object>, depth: number, limits: 
 		if (Object.getOwnPropertySymbols(value).length !== 0) {
 			throw new CanonicalEncodingError("symbol keys are outside the canonical domain");
 		}
-		let count = 0, width = 0;
+		let count = 0,
+			width = 0;
 		for (const { key, descriptor } of ownProperties(value)) {
 			if (!descriptor.enumerable) continue;
 			if (!Object.hasOwn(descriptor, "value")) {
@@ -3292,7 +3443,8 @@ function widthValue(value: unknown, active: Set<object>, depth: number, limits: 
 			}
 			// writeKey: well-formedness, then the key's depth, then the string's own byte limit.
 			assertWellFormedString(key);
-			if (depth + 1 > limits.maxDepth) throw new CanonicalEncodingError("canonical value exceeds maximum nesting depth");
+			if (depth + 1 > limits.maxDepth)
+				throw new CanonicalEncodingError("canonical value exceeds maximum nesting depth");
 			width += stringWidth(key, limits);
 			width += widthValue(descriptor.value, active, depth + 1, limits);
 			count++;
@@ -3345,8 +3497,13 @@ const SIZED_KEY_WRITER = new ByteWriter(64);
  * are written header first, a plain object's entries in canonical key order, so nothing is staged; every other
  * node is `writeValue`'s own.
  */
-function writeSized(writer: ByteWriter, value: unknown, active: Set<object>, depth: number,
-	limits: Readonly<CanonicalLimits>): void {
+function writeSized(
+	writer: ByteWriter,
+	value: unknown,
+	active: Set<object>,
+	depth: number,
+	limits: Readonly<CanonicalLimits>
+): void {
 	if (typeof value !== "object" || value === null || value instanceof Uint8Array)
 		return writeValue(writer, value, active, depth, limits);
 	const fragment = CANONICAL_FRAGMENTS.get(value);
@@ -3431,7 +3588,14 @@ export function encodeCanonicalSized(value: unknown, limits?: Partial<CanonicalL
 }
 
 /** Equality tokens: a node's code, then (except null/false/true) one payload. */
-const EQ_NULL = 0, EQ_FALSE = 1, EQ_TRUE = 2, EQ_NUMBER = 3, EQ_STRING = 4, EQ_BYTES = 5, EQ_ARRAY = 6, EQ_OBJECT = 7;
+const EQ_NULL = 0,
+	EQ_FALSE = 1,
+	EQ_TRUE = 2,
+	EQ_NUMBER = 3,
+	EQ_STRING = 4,
+	EQ_BYTES = 5,
+	EQ_ARRAY = 6,
+	EQ_OBJECT = 7;
 /** The plain-data subset is only taken this deep; anything deeper keeps the encoder. */
 const EQUAL_MAX_DEPTH = 64;
 
@@ -3452,9 +3616,21 @@ function equalityTokens(root: unknown, limits: Readonly<CanonicalLimits>): unkno
 	const maxDepth = Math.min(limits.maxDepth, EQUAL_MAX_DEPTH);
 	const visit = (value: unknown, depth: number): boolean => {
 		if (depth > maxDepth) return false;
-		if (value === null) { tokens.push(EQ_NULL); width += 1; return true; }
-		if (value === false) { tokens.push(EQ_FALSE); width += 1; return true; }
-		if (value === true) { tokens.push(EQ_TRUE); width += 1; return true; }
+		if (value === null) {
+			tokens.push(EQ_NULL);
+			width += 1;
+			return true;
+		}
+		if (value === false) {
+			tokens.push(EQ_FALSE);
+			width += 1;
+			return true;
+		}
+		if (value === true) {
+			tokens.push(EQ_TRUE);
+			width += 1;
+			return true;
+		}
 		if (typeof value === "number") {
 			if (!Number.isFinite(value)) return false;
 			const normalized = value === 0 ? 0 : value;
@@ -3563,7 +3739,8 @@ export function canonicalValuesEqual(left: unknown, right: unknown, limits?: Par
 		return compareBytes(encodeCanonical(left, limits), encodeCanonical(right, limits)) === 0;
 	if (leftTokens.length !== rightTokens.length) return false;
 	for (let index = 0; index < leftTokens.length; index++) {
-		const a = leftTokens[index], b = rightTokens[index];
+		const a = leftTokens[index],
+			b = rightTokens[index];
 		if (a === b) continue;
 		if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || !bytesEqual(a, b)) return false;
 	}

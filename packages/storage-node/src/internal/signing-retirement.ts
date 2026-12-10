@@ -236,7 +236,11 @@ export class SqliteSigningRetirementOwner {
 	 *
 	 * @param database
 	 */
-	constructor(database: SqliteSigningDatabase, closeDatabase: () => Promise<void> = () => database.close(), readonly session?: LocalSessionLifetime) {
+	constructor(
+		database: SqliteSigningDatabase,
+		closeDatabase: () => Promise<void> = () => database.close(),
+		readonly session?: LocalSessionLifetime
+	) {
 		this.#database = database;
 		this.#closeDatabase = closeDatabase;
 	}
@@ -247,43 +251,74 @@ export class SqliteSigningRetirementOwner {
 		if (this.#holding) throw new Error("NATIVE_READ_RESERVATION_BUSY");
 		const joined = this.session?.enter();
 		let releaseHandle: (() => void) | undefined;
-		try { releaseHandle = this.session?.reserveNativeHandle(); }
-		catch (primary) { joined?.(); throw primary; }
+		try {
+			releaseHandle = this.session?.reserveNativeHandle();
+		} catch (primary) {
+			joined?.();
+			throw primary;
+		}
 		this.#holding = true;
 		let held: NativeReadReservation;
 		try {
 			held = await this.#database.acquireNativeRead(this.session);
 		} catch (cause) {
 			this.#holding = false;
-			try { releaseHandle?.(); joined?.(); }
-			catch (cleanup) { throw new AggregateError([cause, cleanup], "native signing open and handle release failed", { cause }); }
+			try {
+				releaseHandle?.();
+				joined?.();
+			} catch (cleanup) {
+				throw new AggregateError([cause, cleanup], "native signing open and handle release failed", { cause });
+			}
 			throw cause;
 		}
 		let releaseTask: Promise<void> | undefined;
 		let resolveNative!: () => void, rejectNative!: (cause: unknown) => void;
-		const nativeJoined = new Promise<void>((resolve, reject) => { resolveNative = resolve; rejectNative = reject; });
+		const nativeJoined = new Promise<void>((resolve, reject) => {
+			resolveNative = resolve;
+			rejectNative = reject;
+		});
 		void nativeJoined.catch(() => undefined);
 		if (this.session) this.#sessionHolds.add(nativeJoined);
 		const view = Object.freeze({
-			check: async (): Promise<void> => { this.session?.assertCurrent(); await held.check(); this.session?.assertCurrent(); },
+			check: async (): Promise<void> => {
+				this.session?.assertCurrent();
+				await held.check();
+				this.session?.assertCurrent();
+			},
 			release: () =>
-				(releaseTask ??= held.release().then(() => {
-					try { releaseHandle?.(); }
-					catch (cause) { this.session?.fail(cause); rejectNative(cause); throw cause; }
-					this.#holding = false;
-					joined?.();
-					this.#sessionHolds.delete(nativeJoined); resolveNative();
-				}, (cause: unknown) => {
-					this.session?.fail(cause); rejectNative(cause); throw cause;
-				})),
+				(releaseTask ??= held.release().then(
+					() => {
+						try {
+							releaseHandle?.();
+						} catch (cause) {
+							this.session?.fail(cause);
+							rejectNative(cause);
+							throw cause;
+						}
+						this.#holding = false;
+						joined?.();
+						this.#sessionHolds.delete(nativeJoined);
+						resolveNative();
+					},
+					(cause: unknown) => {
+						this.session?.fail(cause);
+						rejectNative(cause);
+						throw cause;
+					}
+				)),
 		});
 		try {
 			this.session?.assertCurrent();
 			if (this.#closed) throw new Error("STORE_CLOSED");
 			return view;
 		} catch (primary) {
-			try { await view.release(); }
-			catch (cleanup) { throw new AggregateError([primary, cleanup], "native signing read delivery and cleanup failed", { cause: primary }); }
+			try {
+				await view.release();
+			} catch (cleanup) {
+				throw new AggregateError([primary, cleanup], "native signing read delivery and cleanup failed", {
+					cause: primary,
+				});
+			}
 			throw primary;
 		}
 	}
@@ -379,7 +414,8 @@ export class SqliteSigningRetirementOwner {
 				if (this !== admission) throw new TypeError("FOREIGN_SIGNING_ADMISSION");
 				if (released || owner.#closed) throw new Error("READ_RELEASED");
 				owner.session?.assertOwnedPublicKey(input.publicKey);
-				await held.check(); owner.session?.assertCurrent();
+				await held.check();
+				owner.session?.assertCurrent();
 			},
 			check: async function () {
 				if (this !== admission) throw new TypeError("FOREIGN_SIGNING_ADMISSION");
@@ -431,10 +467,16 @@ export class SqliteSigningRetirementOwner {
 	 */
 	async acquireDependency(input: Readonly<{ objectId: string }>): Promise<SigningDependencyObservation> {
 		const observation = await this.#acquire(input, true);
-		try { this.session?.assertCurrent(); }
-		catch (primary) {
-			try { await observation.release(); }
-			catch (cleanup) { throw new AggregateError([primary, cleanup], "signing dependency delivery and cleanup failed", { cause: primary }); }
+		try {
+			this.session?.assertCurrent();
+		} catch (primary) {
+			try {
+				await observation.release();
+			} catch (cleanup) {
+				throw new AggregateError([primary, cleanup], "signing dependency delivery and cleanup failed", {
+					cause: primary,
+				});
+			}
 			throw primary;
 		}
 		const read: SigningDependencyObservation = Object.freeze({
@@ -757,7 +799,10 @@ export class SqliteSigningRetirementOwner {
 			const signing = await Promise.allSettled([...this.#signingHolds]);
 			const outcomes = [
 				...signing,
-				...(await Promise.allSettled([...this.#operations, ...(this.session ? this.#sessionHolds : [...this.#imageHolds].map((held) => held.release()))])),
+				...(await Promise.allSettled([
+					...this.#operations,
+					...(this.session ? this.#sessionHolds : [...this.#imageHolds].map((held) => held.release())),
+				])),
 			];
 			outcomes.push(...(await Promise.allSettled([this.#closeDatabase()])));
 			const causes = outcomes.flatMap((result) => (result.status === "rejected" ? [result.reason as unknown] : []));
@@ -824,10 +869,10 @@ function readRawSigningRows(
 	table: SigningTable,
 	objectId: string
 ): readonly Readonly<{ key: SigningKey; value: unknown }>[] {
-	const rows = cachedStatement(
-		database,
-		"SELECT row_key, value FROM signing_rows WHERE family=? AND object_id=?"
-	).all(table, objectId) as Array<{ row_key: Uint8Array; value: Uint8Array }>;
+	const rows = cachedStatement(database, "SELECT row_key, value FROM signing_rows WHERE family=? AND object_id=?").all(
+		table,
+		objectId
+	) as Array<{ row_key: Uint8Array; value: Uint8Array }>;
 	return rows
 		.map((row) => ({
 			key: decodeCanonical(row.row_key, imageLimits) as SigningKey,
@@ -851,9 +896,10 @@ function loadRawSigningImage(
 		control = codec.control(rec.value, objectId, incarnation);
 	}
 	const payloadBytes = Number(
-		cachedStatement(database, "SELECT coalesce(sum(length(row_key)+length(value)),0) AS bytes FROM signing_rows WHERE object_id=?").get(
-			objectId
-		)?.bytes ?? 0
+		cachedStatement(
+			database,
+			"SELECT coalesce(sum(length(row_key)+length(value)),0) AS bytes FROM signing_rows WHERE object_id=?"
+		).get(objectId)?.bytes ?? 0
 	);
 	if (payloadBytes > LIMITS.maxUnionBytes) throw new Error("SIGNING_IMAGE_BYTES_FULL");
 	const frames: Uint8Array[] = [];
@@ -965,7 +1011,8 @@ export async function acquireNodeRoomSigningRetirement(
 							(old.drain != null && old.drain.cursor < old.drain.plan.entries.length)
 						)
 							return Object.freeze({ ok: false, reason: "RETIREMENT_FENCED" });
-						if (!codec.monotone(old.completed, parsed)) return Object.freeze({ ok: false, reason: "RETIREMENT_NOT_MONOTONE" });
+						if (!codec.monotone(old.completed, parsed))
+							return Object.freeze({ ok: false, reason: "RETIREMENT_NOT_MONOTONE" });
 						if (actual.pendingEpochs.some((e) => codec.retired(parsed, e)))
 							return Object.freeze({ ok: false, reason: "PUBLICATION_DEBT_HELD" });
 						const next = codec.control(
@@ -1008,10 +1055,10 @@ export async function acquireNodeRoomSigningRetirement(
 						const entry = activePlan.entries[index]!;
 						const table = "store" in entry ? entry.store : "sealEvidence";
 						const keyBytes = encodeCanonical(entry.key, imageLimits);
-						const del = cachedStatement(
-							writer,
-							"DELETE FROM signing_rows WHERE family=? AND row_key=?"
-						).run(table, keyBytes);
+						const del = cachedStatement(writer, "DELETE FROM signing_rows WHERE family=? AND row_key=?").run(
+							table,
+							keyBytes
+						);
 						if (Number(del.changes) !== 1) throw new Error("EVIDENCE_SOURCE_CHANGED");
 						removed.add(Buffer.from(encodeCanonical([table, entry.key], imageLimits)).toString("hex"));
 					}
@@ -1110,7 +1157,8 @@ export function nodeRoomSigningRetentionSection(roomFilename: string, store?: un
 	let expectedIncarnation: string | undefined;
 	if (store !== undefined) {
 		const owner = nodeRoomSigningStore(store);
-		if (owner === undefined || owner.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+		if (owner === undefined || owner.roomFilename !== resolve(roomFilename))
+			throw new TypeError("RETENTION_FOREIGN_OWNER");
 		if (owner.isClosed()) throw new Error("STORE_CLOSED");
 		expectedIncarnation = owner.incarnation;
 	}
@@ -1178,7 +1226,9 @@ export function nodeRoomSigningRetentionSection(roomFilename: string, store?: un
 					if (!codec.plainRecord(row) || row.objectId !== objectId || row.epoch !== key[1])
 						return signingRetentionCorrupt("row");
 					removed.add(index);
-					deletes.push(Object.freeze({ store: storeName, key: Object.freeze([...key]), digest: roomRetentionRowDigest(frame) }));
+					deletes.push(
+						Object.freeze({ store: storeName, key: Object.freeze([...key]), digest: roomRetentionRowDigest(frame) })
+					);
 					return row;
 				};
 

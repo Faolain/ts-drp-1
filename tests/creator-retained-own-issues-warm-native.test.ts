@@ -48,7 +48,14 @@ it(`creator issues stay incremental while the creator retains its own issued row
 		},
 	});
 	try {
-		await runLongRoom({ app: "grid", host: HOST, recipient: "writer", creatorLull: false, epochs: EPOCHS, moves: MOVES });
+		await runLongRoom({
+			app: "grid",
+			host: HOST,
+			recipient: "writer",
+			creatorLull: false,
+			epochs: EPOCHS,
+			moves: MOVES,
+		});
 	} finally {
 		if (descriptor === undefined) Reflect.deleteProperty(globalThis, "__warmProofEvent");
 		else Object.defineProperty(globalThis, "__warmProofEvent", descriptor);
@@ -62,7 +69,5 @@ it(`creator issues stay incremental while the creator retains its own issued row
 	}));
 	console.info(`WARM_RETAINED ${JSON.stringify(rows)}`);
 	// Every epoch, every one of the creator's own moves is an incremental hit, and nothing falls back.
-	expect(rows).toEqual(
-		rows.map(({ epoch }) => ({ epoch, localHits: MOVES, localFallbacks: 0, receivedFallbacks: 0 }))
-	);
+	expect(rows).toEqual(rows.map(({ epoch }) => ({ epoch, localHits: MOVES, localFallbacks: 0, receivedFallbacks: 0 })));
 }, 1_800_000);

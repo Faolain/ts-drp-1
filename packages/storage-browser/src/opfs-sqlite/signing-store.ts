@@ -77,9 +77,7 @@ import {
 } from "./room-database.js";
 
 export type OpfsSigningTable = "signerState" | "sealEvidence" | "voteSlots" | "voteOutbox";
-export type OpfsSigningKey =
-	| readonly [string, number, string]
-	| readonly [string, number, number, string, string];
+export type OpfsSigningKey = readonly [string, number, string] | readonly [string, number, number, string, string];
 
 const TABLES: readonly OpfsSigningTable[] = ["signerState", "sealEvidence", "voteSlots", "voteOutbox"];
 const codec = createSigningStorageCodec(LIMITS);
@@ -121,7 +119,13 @@ function getSigningRow(db: SqliteSyncDb, table: OpfsSigningTable, key: OpfsSigni
 	return decodeCanonical(row.value, IMAGE_LIMITS);
 }
 
-function putSigningRow(db: SqliteSyncDb, table: OpfsSigningTable, key: OpfsSigningKey, value: unknown, addOnly = false): void {
+function putSigningRow(
+	db: SqliteSyncDb,
+	table: OpfsSigningTable,
+	key: OpfsSigningKey,
+	value: unknown,
+	addOnly = false
+): void {
 	const keyBytes = encodeCanonical(key, IMAGE_LIMITS);
 	const valBytes = encodeCanonical(value, IMAGE_LIMITS);
 	const sql = addOnly
@@ -183,7 +187,12 @@ function readSigningControl(db: SqliteSyncDb, objectId: string, incarnation: str
 	return codec.control(row.value, objectId, incarnation);
 }
 
-function signingMutationRefusal(db: SqliteSyncDb, objectId: string, epoch: number, incarnation: string): string | undefined {
+function signingMutationRefusal(
+	db: SqliteSyncDb,
+	objectId: string,
+	epoch: number,
+	incarnation: string
+): string | undefined {
 	const current = readSigningControl(db, objectId, incarnation);
 	if (
 		codec.summaryMaintenancePending(current) ||
@@ -292,12 +301,14 @@ export function loadOpfsSigningImage(
 // Signing Room Retention Section
 // ============================================================================
 
-export async function prepareOpfsSigningRetentionSection(input: Readonly<{
-	db: SqliteSyncDb;
-	incarnation: string;
-	selection: RoomRetentionSelection;
-	book: RoomRetentionProofBook;
-}>) {
+export async function prepareOpfsSigningRetentionSection(
+	input: Readonly<{
+		db: SqliteSyncDb;
+		incarnation: string;
+		selection: RoomRetentionSelection;
+		book: RoomRetentionProofBook;
+	}>
+) {
 	const { db, incarnation, selection, book } = input;
 	const objectId = selection.objectId;
 	const through = selection.throughEpoch;
@@ -361,7 +372,9 @@ export async function prepareOpfsSigningRetentionSection(input: Readonly<{
 				throw new RoomRetentionRefusal("RETENTION_CORRUPT", "signing:row");
 			}
 			removed.add(index!);
-			deletes.push(Object.freeze({ store: storeName, key: Object.freeze([...key]), digest: roomRetentionRowDigest(frame) }));
+			deletes.push(
+				Object.freeze({ store: storeName, key: Object.freeze([...key]), digest: roomRetentionRowDigest(frame) })
+			);
 			return row;
 		};
 
@@ -651,7 +664,8 @@ export async function acquireOpfsSigningRetirementObservation(
 	acquireReservation?: (input: unknown) => Promise<Readonly<{ check(): Promise<void>; release(): Promise<void> }>>
 ): Promise<SigningRetirementObservation> {
 	const objectId = input.objectId;
-	const storeEntry = store !== undefined && typeof store === "object" && store !== null ? signingSessions.get(store) : undefined;
+	const storeEntry =
+		store !== undefined && typeof store === "object" && store !== null ? signingSessions.get(store) : undefined;
 	const isStoreClosed = (): boolean => storeEntry !== undefined && storeEntry.isClosed();
 	if (isStoreClosed()) throw new Error("STORE_CLOSED");
 
@@ -717,12 +731,7 @@ export async function acquireOpfsSigningRetirementObservation(
 					return Object.freeze({ ok: false as const, reason: "STALE_RETIREMENT_CONTROL" });
 				}
 				const next = codec.control(
-					signingRetirementMetadataFields(
-						current,
-						kind,
-						kind === "prepare" ? prep : undefined,
-						actual.digest
-					),
+					signingRetirementMetadataFields(current, kind, kind === "prepare" ? prep : undefined, actual.digest),
 					objectId,
 					incarnation
 				);
@@ -813,9 +822,7 @@ export async function acquireOpfsSigningRetirementObservation(
 			if (!live || used) throw new Error("READ_RELEASED");
 			await reservation.check();
 		},
-		checkSigningScope: async function (
-			scopeInput: Readonly<{ epoch: number; round: number; signerId: string }>
-		) {
+		checkSigningScope: async function (scopeInput: Readonly<{ epoch: number; round: number; signerId: string }>) {
 			if (this !== observation) throw new TypeError("FOREIGN_SIGNING_OBSERVATION");
 			if (!live || used) return Object.freeze({ ok: false as const, reason: "READ_RELEASED" });
 			await reservation.check();
@@ -902,1034 +909,1081 @@ async function acquireOpfsSigningDependencyObservation(
 export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ databaseName: string }>) {
 	const session = await acquireOpfsRoomSession(options.databaseName);
 	try {
-	let closed = false;
-	const incarnation = session.runReadSync(() => session.readIncarnation());
-	const readReservations = session.createFacadeReadReservationTracker("signing");
+		let closed = false;
+		const incarnation = session.runReadSync(() => session.readIncarnation());
+		const readReservations = session.createFacadeReadReservationTracker("signing");
 
-	const assertOpen = (): void => {
-		if (closed || session.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS signing store is closed");
-	};
+		const assertOpen = (): void => {
+			if (closed || session.closed) throw new OpfsSqliteError("STORE_CLOSED", "OPFS signing store is closed");
+		};
 
-	// ---- Evidence Facet ----
-	const readAllEvidence = (): Promise<readonly CreatorCloseEvidenceRecord[]> => {
-		assertOpen();
-		return Promise.resolve(
-			session.runReadSync((db) => {
-				const authored: CreatorCloseEvidenceRecord[] = [];
-				for (const { value } of listSigningRows(db, "sealEvidence")) {
-					const copied = copyStoredCreatorCloseEvidenceRecord(value);
-					if (copied !== undefined) authored.push(copied);
-					else if (storedPeerSealEvidenceFromRow(value) === undefined) {
-						throw new Error("invalid durable creator-close evidence");
+		// ---- Evidence Facet ----
+		const readAllEvidence = (): Promise<readonly CreatorCloseEvidenceRecord[]> => {
+			assertOpen();
+			return Promise.resolve(
+				session.runReadSync((db) => {
+					const authored: CreatorCloseEvidenceRecord[] = [];
+					for (const { value } of listSigningRows(db, "sealEvidence")) {
+						const copied = copyStoredCreatorCloseEvidenceRecord(value);
+						if (copied !== undefined) authored.push(copied);
+						else if (storedPeerSealEvidenceFromRow(value) === undefined) {
+							throw new Error("invalid durable creator-close evidence");
+						}
 					}
+					return Object.freeze(authored);
+				})
+			);
+		};
+
+		const putEvidence = async (
+			record: CreatorCloseEvidenceRecord,
+			expectedPhase: CreatorCloseEvidencePhase | null
+		): Promise<Readonly<{ ok: true; duplicate: boolean } | { ok: false; reason: string }>> => {
+			assertOpen();
+			const copied = copyStoredCreatorCloseEvidenceRecord(record);
+			if (copied === undefined || copied.storageIncarnation !== incarnation) {
+				return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
+			}
+			return session.runWrite(["signing"], (db) => {
+				const floor = readSigningFrontier(db, copied);
+				const round = storedCreatorEvidenceQcRound(copied);
+				const refusal = signingMutationRefusal(db, copied.objectId, copied.epoch, incarnation);
+				if (refusal !== undefined || (floor > 0 && (round === undefined || round < floor))) {
+					return Object.freeze({
+						ok: false as const,
+						reason: refusal ?? (round === undefined ? "UNCLASSIFIED_SIGNING_EVIDENCE" : "SIGNING_RETIRED"),
+					});
 				}
-				return Object.freeze(authored);
-			})
-		);
-	};
-
-	const putEvidence = async (
-		record: CreatorCloseEvidenceRecord,
-		expectedPhase: CreatorCloseEvidencePhase | null
-	): Promise<Readonly<{ ok: true; duplicate: boolean } | { ok: false; reason: string }>> => {
-		assertOpen();
-		const copied = copyStoredCreatorCloseEvidenceRecord(record);
-		if (copied === undefined || copied.storageIncarnation !== incarnation) {
-			return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
-		}
-		return session.runWrite(["signing"], (db) => {
-			const floor = readSigningFrontier(db, copied);
-			const round = storedCreatorEvidenceQcRound(copied);
-			const refusal = signingMutationRefusal(db, copied.objectId, copied.epoch, incarnation);
-			if (refusal !== undefined || (floor > 0 && (round === undefined || round < floor))) {
-				return Object.freeze({
-					ok: false as const,
-					reason: refusal ?? (round === undefined ? "UNCLASSIFIED_SIGNING_EVIDENCE" : "SIGNING_RETIRED"),
-				});
-			}
-			const key = [copied.objectId, copied.epoch, copied.signerId] as const;
-			const existing = copyStoredCreatorCloseEvidenceRecord(getSigningRow(db, "sealEvidence", key));
-			if (existing !== undefined && sameStoredCreatorCloseEvidenceRecord(existing, copied)) {
-				return Object.freeze({ duplicate: true, ok: true as const });
-			}
-			if (
-				(expectedPhase === null && existing !== undefined) ||
-				(expectedPhase !== null && existing?.phase !== expectedPhase) ||
-				(existing !== undefined &&
-					(existing.anchor !== copied.anchor ||
-						existing.objectId !== copied.objectId ||
-						existing.signerId !== copied.signerId ||
-						compareBytes(existing.signerPublicKey, copied.signerPublicKey) !== 0 ||
-						existing.storageIncarnation !== copied.storageIncarnation ||
-						existing.valueDigest !== copied.valueDigest ||
-						compareBytes(existing.exactCanonicalCutValueBytes, copied.exactCanonicalCutValueBytes) !== 0))
-			) {
-				return Object.freeze({ ok: false as const, reason: "EVIDENCE_CONFLICT" });
-			}
-			putSigningRow(db, "sealEvidence", key, copyCreatorCloseEvidenceRecord(copied));
-			return Object.freeze({ duplicate: false, ok: true as const });
-		});
-	};
-
-	const acquireSigningDependencyObservation = (input: Readonly<{ objectId: string }>): Promise<SigningDependencyObservation> => {
-		assertOpen();
-		return acquireOpfsSigningDependencyObservation(session, incarnation, input, evidenceStore, readReservations.acquire);
-	};
-
-	const evidenceStore: CreatorCloseEvidenceStore = mintCreatorCloseEvidenceStore({
-		acquireRecoveryRetirementObservation: (input) =>
-			acquireOpfsSigningRetirementObservation(
-				session,
-				incarnation,
-				input,
-				true,
-				undefined,
-				evidenceStore,
-				readReservations.acquire
-			),
-		acquireRetirementObservation: (input) =>
-			acquireOpfsSigningRetirementObservation(
-				session,
-				incarnation,
-				input,
-				false,
-				undefined,
-				evidenceStore,
-				readReservations.acquire
-			),
-		acquireSigningDependencyObservation,
-		put: (record, expectedPhase) => putEvidence(record, expectedPhase),
-		readAll: () => readAllEvidence(),
-	});
-
-	// ---- Vote Facet ----
-	const commitSoloSealBatch = async (raw: SoloSealBatchInput): Promise<SoloSealBatchResult> => {
-		assertOpen();
-		if (
-			!plainRecord(raw) ||
-			raw.quorum !== 1 ||
-			!Array.isArray(raw.signers) ||
-			raw.signers.length !== 1 ||
-			raw.signers[0] !== raw.signerId ||
-			typeof raw.anchor !== "string" ||
-			typeof raw.objectId !== "string" ||
-			typeof raw.signerId !== "string" ||
-			typeof raw.expectedIncarnation !== "string" ||
-			typeof raw.proposalHash !== "string" ||
-			!safeNonnegative(raw.epoch) ||
-			!safeNonnegative(raw.round) ||
-			!safeNonnegative(raw.expectedRevision) ||
-			typeof raw.valueDigest !== "string" ||
-			!DIGEST_HEX.test(raw.valueDigest) ||
-			typeof raw.prepareQcDigest !== "string" ||
-			!DIGEST_HEX.test(raw.prepareQcDigest) ||
-			typeof raw.commitQcDigest !== "string" ||
-			!DIGEST_HEX.test(raw.commitQcDigest)
-		) {
-			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
-		}
-		const prepareCarrier = copiedCarrier(raw.prepareVoteCarrier);
-		const commitCarrier = copiedCarrier(raw.commitVoteCarrier);
-		const evidence = copyStoredCreatorCloseEvidenceRecord(raw.evidenceRecord);
-		if (prepareCarrier === undefined || commitCarrier === undefined || evidence === undefined) {
-			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
-		}
-		if (evidence.storageIncarnation !== incarnation || raw.expectedIncarnation !== incarnation) {
-			return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS", writes: 0 });
-		}
-		let prepareVoteDecoded: unknown;
-		let commitVoteDecoded: unknown;
-		let prepareQcDecoded: unknown;
-		let commitQcDecoded: unknown;
-		let exactPrepareQcBytes: Uint8Array;
-		let exactCommitQcBytes: Uint8Array;
-		try {
-			exactPrepareQcBytes = exactBytes(raw.prepareQcBytes);
-			exactCommitQcBytes = exactBytes(raw.commitQcBytes);
-			prepareVoteDecoded = decodeCanonical(prepareCarrier.exactCanonicalPreimageBytes);
-			commitVoteDecoded = decodeCanonical(commitCarrier.exactCanonicalPreimageBytes);
-			prepareQcDecoded = decodeCanonical(exactPrepareQcBytes);
-			commitQcDecoded = decodeCanonical(exactCommitQcBytes);
-		} catch {
-			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
-		}
-		const validVote = (decoded: unknown, phase: "prepare" | "commit"): boolean =>
-			plainRecord(decoded) &&
-			decoded.kind === "drp-seal-vote" &&
-			decoded.objectId === raw.objectId &&
-			decoded.epoch === raw.epoch &&
-			decoded.phase === phase &&
-			decoded.round === raw.round &&
-			decoded.signerId === raw.signerId &&
-			decoded.proposalDigest === raw.valueDigest;
-		const validQc = (decoded: unknown, phase: "prepare" | "commit"): boolean =>
-			plainRecord(decoded) &&
-			decoded.kind === "drp-seal-qc" &&
-			decoded.objectId === raw.objectId &&
-			decoded.epoch === raw.epoch &&
-			decoded.phase === phase &&
-			decoded.round === raw.round &&
-			decoded.proposalDigest === raw.valueDigest &&
-			decoded.proposalHash === raw.proposalHash;
-		if (
-			!validVote(prepareVoteDecoded, "prepare") ||
-			!validVote(commitVoteDecoded, "commit") ||
-			!validQc(prepareQcDecoded, "prepare") ||
-			!validQc(commitQcDecoded, "commit") ||
-			evidence.objectId !== raw.objectId ||
-			evidence.epoch !== raw.epoch ||
-			evidence.signerId !== raw.signerId ||
-			evidence.anchor !== raw.anchor ||
-			evidence.valueDigest !== raw.valueDigest
-		) {
-			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
-		}
-
-		return session.runWrite(["signing"], (db) => {
-			const stateKey = [raw.objectId, raw.epoch, raw.signerId] as const;
-			const prepareKey = voteKey({
-				epoch: raw.epoch,
-				objectId: raw.objectId,
-				phase: "prepare",
-				round: raw.round,
-				signerId: raw.signerId,
-			}) as OpfsSigningKey;
-			const commitKey = voteKey({
-				epoch: raw.epoch,
-				objectId: raw.objectId,
-				phase: "commit",
-				round: raw.round,
-				signerId: raw.signerId,
-			}) as OpfsSigningKey;
-			const retiredBeforeRound = readSigningFrontier(db, {
-				objectId: raw.objectId,
-				epoch: raw.epoch,
-				signerId: raw.signerId,
-			});
-			const refusal = signingMutationRefusal(db, raw.objectId, raw.epoch, incarnation);
-			const evRound = storedCreatorEvidenceQcRound(evidence);
-			if (
-				refusal !== undefined ||
-				raw.round < retiredBeforeRound ||
-				(retiredBeforeRound > 0 && (evRound === undefined || evRound < retiredBeforeRound))
-			) {
-				return Object.freeze({
-					ok: false as const,
-					reason: refusal ?? (evRound === undefined ? "UNCLASSIFIED_SIGNING_EVIDENCE" : "SIGNING_RETIRED"),
-					writes: 0,
-				});
-			}
-			const existingState = getSigningRow(db, "signerState", stateKey);
-			const currentRevision =
-				existingState === undefined ? 0 : plainRecord(existingState) ? existingState.revision : undefined;
-			if (
-				!safeNonnegative(currentRevision) ||
-				currentRevision > Number.MAX_SAFE_INTEGER - 4 ||
-				currentRevision !== raw.expectedRevision ||
-				(existingState !== undefined &&
-					(!plainRecord(existingState) ||
-						existingState.anchor !== raw.anchor ||
-						existingState.epoch !== raw.epoch ||
-						!safeNonnegative(existingState.enteredRound) ||
-						raw.round < existingState.enteredRound))
-			) {
-				return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED", writes: 0 });
-			}
-			if (
-				plainRecord(existingState) &&
-				typeof existingState.committedValueDigest === "string" &&
-				existingState.committedValueDigest !== raw.valueDigest
-			) {
-				return Object.freeze({ ok: false as const, reason: "COMMITTED_VALUE_CONFLICT", writes: 0 });
-			}
-			if (
-				plainRecord(existingState) &&
-				typeof existingState.lockedValueDigest === "string" &&
-				existingState.lockedValueDigest !== raw.valueDigest
-			) {
-				return Object.freeze({ ok: false as const, reason: "LOCKED_VALUE_CONFLICT", writes: 0 });
-			}
-			if (plainRecord(existingState) && plainRecord(existingState.finalizedCommitQC)) {
-				return Object.freeze({ ok: false as const, reason: "FINALIZED_VALUE_CONFLICT", writes: 0 });
-			}
-			const existingHighestPrepare =
-				plainRecord(existingState) && plainRecord(existingState.highestPrepareQC)
-					? existingState.highestPrepareQC
-					: null;
-			if (existingHighestPrepare !== null && safeNonnegative(existingHighestPrepare.round)) {
-				if (existingHighestPrepare.round > raw.round) {
-					return Object.freeze({ ok: false as const, reason: "QC_ROLLBACK", writes: 0 });
+				const key = [copied.objectId, copied.epoch, copied.signerId] as const;
+				const existing = copyStoredCreatorCloseEvidenceRecord(getSigningRow(db, "sealEvidence", key));
+				if (existing !== undefined && sameStoredCreatorCloseEvidenceRecord(existing, copied)) {
+					return Object.freeze({ duplicate: true, ok: true as const });
 				}
 				if (
-					existingHighestPrepare.round === raw.round &&
-					(existingHighestPrepare.valueDigest !== raw.valueDigest ||
-						(existingHighestPrepare.digest === raw.prepareQcDigest &&
-							compareBytes(exactBytes(existingHighestPrepare.exactCanonicalQcBytes), exactPrepareQcBytes) !== 0) ||
-						typeof existingHighestPrepare.digest !== "string")
+					(expectedPhase === null && existing !== undefined) ||
+					(expectedPhase !== null && existing?.phase !== expectedPhase) ||
+					(existing !== undefined &&
+						(existing.anchor !== copied.anchor ||
+							existing.objectId !== copied.objectId ||
+							existing.signerId !== copied.signerId ||
+							compareBytes(existing.signerPublicKey, copied.signerPublicKey) !== 0 ||
+							existing.storageIncarnation !== copied.storageIncarnation ||
+							existing.valueDigest !== copied.valueDigest ||
+							compareBytes(existing.exactCanonicalCutValueBytes, copied.exactCanonicalCutValueBytes) !== 0))
 				) {
-					return Object.freeze({ ok: false as const, reason: "PREPARE_QC_CONFLICT", writes: 0 });
+					return Object.freeze({ ok: false as const, reason: "EVIDENCE_CONFLICT" });
 				}
-			}
-			if (
-				getSigningRow(db, "voteSlots", prepareKey) !== undefined ||
-				getSigningRow(db, "voteSlots", commitKey) !== undefined
-			) {
-				return Object.freeze({ ok: false as const, reason: "VOTE_CONFLICT", writes: 0 });
-			}
-			const existingEvidence = copyStoredCreatorCloseEvidenceRecord(getSigningRow(db, "sealEvidence", stateKey));
-			if (
-				!(existingEvidence !== undefined && sameStoredCreatorCloseEvidenceRecord(existingEvidence, evidence)) &&
-				((raw.expectedEvidencePhase === null && existingEvidence !== undefined) ||
-					(raw.expectedEvidencePhase !== null && existingEvidence?.phase !== raw.expectedEvidencePhase))
-			) {
-				return Object.freeze({ ok: false as const, reason: "EVIDENCE_CONFLICT", writes: 0 });
-			}
-			const prepareOutboxRow: PendingVoteRow = {
-				carrier: prepareCarrier,
-				dispatched: false,
-				epoch: raw.epoch,
-				objectId: raw.objectId,
-				phase: "prepare",
-				round: raw.round,
-				signerId: raw.signerId,
-			};
-			const commitOutboxRow: PendingVoteRow = {
-				carrier: commitCarrier,
-				dispatched: false,
-				epoch: raw.epoch,
-				objectId: raw.objectId,
-				phase: "commit",
-				round: raw.round,
-				signerId: raw.signerId,
-			};
-			const prepareDispatched = storedSealQcContainsVote(prepareQcDecoded, prepareOutboxRow);
-			const commitDispatched = storedSealQcContainsVote(commitQcDecoded, commitOutboxRow);
-			const prepareExactQc = Object.freeze({
-				digest: raw.prepareQcDigest,
-				exactCanonicalQcBytes: Uint8Array.from(exactPrepareQcBytes),
-				phase: "prepare" as const,
-				proposalHash: raw.proposalHash,
-				round: raw.round,
-				valueDigest: raw.valueDigest,
+				putSigningRow(db, "sealEvidence", key, copyCreatorCloseEvidenceRecord(copied));
+				return Object.freeze({ duplicate: false, ok: true as const });
 			});
-			const commitExactQc = Object.freeze({
-				digest: raw.commitQcDigest,
-				exactCanonicalQcBytes: Uint8Array.from(exactCommitQcBytes),
-				phase: "commit" as const,
-				proposalHash: raw.proposalHash,
-				round: raw.round,
-				valueDigest: raw.valueDigest,
-			});
-			const prepareAdvances =
-				existingHighestPrepare === null ||
-				!safeNonnegative(existingHighestPrepare.round) ||
-				existingHighestPrepare.round < raw.round ||
-				(existingHighestPrepare.round === raw.round &&
-					typeof existingHighestPrepare.digest === "string" &&
-					raw.prepareQcDigest < existingHighestPrepare.digest);
-			const selectedPrepareQc = prepareAdvances ? prepareExactQc : existingHighestPrepare;
-			const enteredRound = Math.max(
-				plainRecord(existingState) && safeNonnegative(existingState.enteredRound) ? existingState.enteredRound : 0,
-				raw.round
+		};
+
+		const acquireSigningDependencyObservation = (
+			input: Readonly<{ objectId: string }>
+		): Promise<SigningDependencyObservation> => {
+			assertOpen();
+			return acquireOpfsSigningDependencyObservation(
+				session,
+				incarnation,
+				input,
+				evidenceStore,
+				readReservations.acquire
 			);
-			const finalRevision = currentRevision + (prepareAdvances ? 4 : 3);
-			const selectedPrepareQcBytes =
-				plainRecord(selectedPrepareQc) && selectedPrepareQc.exactCanonicalQcBytes instanceof Uint8Array
-					? selectedPrepareQc.exactCanonicalQcBytes
-					: exactPrepareQcBytes;
+		};
+
+		const evidenceStore: CreatorCloseEvidenceStore = mintCreatorCloseEvidenceStore({
+			acquireRecoveryRetirementObservation: (input) =>
+				acquireOpfsSigningRetirementObservation(
+					session,
+					incarnation,
+					input,
+					true,
+					undefined,
+					evidenceStore,
+					readReservations.acquire
+				),
+			acquireRetirementObservation: (input) =>
+				acquireOpfsSigningRetirementObservation(
+					session,
+					incarnation,
+					input,
+					false,
+					undefined,
+					evidenceStore,
+					readReservations.acquire
+				),
+			acquireSigningDependencyObservation,
+			put: (record, expectedPhase) => putEvidence(record, expectedPhase),
+			readAll: () => readAllEvidence(),
+		});
+
+		// ---- Vote Facet ----
+		const commitSoloSealBatch = async (raw: SoloSealBatchInput): Promise<SoloSealBatchResult> => {
+			assertOpen();
 			if (
-				(evidence.phase !== "commit-qc-committed" && evidence.phase !== "finalized") ||
-				(evidence.phase === "finalized" && evidence.exactCanonicalTrustStateRecordBytes === null) ||
-				evidence.revision !== finalRevision ||
-				evidence.exactCanonicalPrepareQcBytes === null ||
-				compareBytes(evidence.exactCanonicalPrepareQcBytes, selectedPrepareQcBytes) !== 0 ||
-				evidence.exactCanonicalCommitQcBytes === null ||
-				compareBytes(evidence.exactCanonicalCommitQcBytes, exactCommitQcBytes) !== 0
+				!plainRecord(raw) ||
+				raw.quorum !== 1 ||
+				!Array.isArray(raw.signers) ||
+				raw.signers.length !== 1 ||
+				raw.signers[0] !== raw.signerId ||
+				typeof raw.anchor !== "string" ||
+				typeof raw.objectId !== "string" ||
+				typeof raw.signerId !== "string" ||
+				typeof raw.expectedIncarnation !== "string" ||
+				typeof raw.proposalHash !== "string" ||
+				!safeNonnegative(raw.epoch) ||
+				!safeNonnegative(raw.round) ||
+				!safeNonnegative(raw.expectedRevision) ||
+				typeof raw.valueDigest !== "string" ||
+				!DIGEST_HEX.test(raw.valueDigest) ||
+				typeof raw.prepareQcDigest !== "string" ||
+				!DIGEST_HEX.test(raw.prepareQcDigest) ||
+				typeof raw.commitQcDigest !== "string" ||
+				!DIGEST_HEX.test(raw.commitQcDigest)
 			) {
 				return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
 			}
-			const finalStateRow = {
-				retiredBeforeRound,
-				anchor: raw.anchor,
-				committedValueDigest: raw.valueDigest,
-				durableCommitQcCount:
-					(plainRecord(existingState) && safeNonnegative(existingState.durableCommitQcCount)
-						? existingState.durableCommitQcCount
-						: 0) + 1,
-				durablePrepareQcCount:
-					(plainRecord(existingState) && safeNonnegative(existingState.durablePrepareQcCount)
-						? existingState.durablePrepareQcCount
-						: 0) + (prepareAdvances ? 1 : 0),
-				enteredRound,
-				epoch: raw.epoch,
-				finalizedCommitQC: commitExactQc,
-				finalizedValueDigest: raw.valueDigest,
-				highestPrepareQC: selectedPrepareQc,
-				lockRound: raw.round,
-				lockedValueDigest: raw.valueDigest,
-				objectId: raw.objectId,
-				revision: finalRevision,
-				signerId: raw.signerId,
-			};
-			putSigningRow(db, "voteSlots", prepareKey, {
-				carrier: prepareCarrier,
-				epoch: raw.epoch,
-				objectId: raw.objectId,
-				phase: "prepare",
-				round: raw.round,
-				signerId: raw.signerId,
-				valueDigest: raw.valueDigest,
-			});
-			putSigningRow(db, "voteSlots", commitKey, {
-				carrier: commitCarrier,
-				epoch: raw.epoch,
-				objectId: raw.objectId,
-				phase: "commit",
-				round: raw.round,
-				signerId: raw.signerId,
-				valueDigest: raw.valueDigest,
-			});
-			putSigningRow(db, "voteOutbox", prepareKey, { ...prepareOutboxRow, dispatched: prepareDispatched });
-			putSigningRow(db, "voteOutbox", commitKey, { ...commitOutboxRow, dispatched: commitDispatched });
-			putSigningRow(db, "signerState", stateKey, finalStateRow);
-			putSigningRow(db, "sealEvidence", stateKey, copyCreatorCloseEvidenceRecord(evidence));
-			return Object.freeze({
-				ok: true as const,
-				revision: finalRevision,
-				writes: 6,
-				evidenceDuplicate: false,
-			});
-		});
-	};
-
-	const commitVote = async (raw: unknown) => {
-		assertOpen();
-		if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
-		const carrier = copiedCarrier(raw.carrier);
-		const anchor = raw.anchor;
-		const epoch = raw.epoch;
-		const expectedIncarnation = raw.expectedIncarnation;
-		const expectedRevision = raw.expectedRevision;
-		const objectId = raw.objectId;
-		const phase = raw.phase;
-		const round = raw.round;
-		const signerId = raw.signerId;
-		const valueDigest = raw.valueDigest;
-		if (
-			carrier === undefined ||
-			!safeNonnegative(epoch) ||
-			typeof anchor !== "string" ||
-			typeof expectedIncarnation !== "string" ||
-			!safeNonnegative(expectedRevision) ||
-			typeof objectId !== "string" ||
-			(phase !== "prepare" && phase !== "commit") ||
-			!safeNonnegative(round) ||
-			typeof signerId !== "string" ||
-			typeof valueDigest !== "string" ||
-			!DIGEST_HEX.test(valueDigest)
-		) {
-			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
-		}
-		if (expectedIncarnation !== incarnation) return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
-		return session.runWrite(["signing"], (db) => {
-			const stateKey: OpfsSigningKey = [objectId, epoch, signerId];
-			const slotKey = voteKey({
-				epoch,
-				objectId,
-				phase,
-				round,
-				signerId,
-			}) as OpfsSigningKey;
-			const retiredBeforeRound = readSigningFrontier(db, {
-				objectId,
-				epoch,
-				signerId,
-			});
-			const refusal = signingMutationRefusal(db, objectId, epoch, incarnation);
-			if (refusal !== undefined || round < retiredBeforeRound) {
-				return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
+			const prepareCarrier = copiedCarrier(raw.prepareVoteCarrier);
+			const commitCarrier = copiedCarrier(raw.commitVoteCarrier);
+			const evidence = copyStoredCreatorCloseEvidenceRecord(raw.evidenceRecord);
+			if (prepareCarrier === undefined || commitCarrier === undefined || evidence === undefined) {
+				return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
 			}
-			const existingSlot = getSigningRow(db, "voteSlots", slotKey);
-			const existingState = getSigningRow(db, "signerState", stateKey);
-			const currentRevision =
-				existingState === undefined ? 0 : plainRecord(existingState) && safeNonnegative(existingState.revision) ? existingState.revision : -1;
-			if (existingSlot !== undefined) {
+			if (evidence.storageIncarnation !== incarnation || raw.expectedIncarnation !== incarnation) {
+				return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS", writes: 0 });
+			}
+			let prepareVoteDecoded: unknown;
+			let commitVoteDecoded: unknown;
+			let prepareQcDecoded: unknown;
+			let commitQcDecoded: unknown;
+			let exactPrepareQcBytes: Uint8Array;
+			let exactCommitQcBytes: Uint8Array;
+			try {
+				exactPrepareQcBytes = exactBytes(raw.prepareQcBytes);
+				exactCommitQcBytes = exactBytes(raw.commitQcBytes);
+				prepareVoteDecoded = decodeCanonical(prepareCarrier.exactCanonicalPreimageBytes);
+				commitVoteDecoded = decodeCanonical(commitCarrier.exactCanonicalPreimageBytes);
+				prepareQcDecoded = decodeCanonical(exactPrepareQcBytes);
+				commitQcDecoded = decodeCanonical(exactCommitQcBytes);
+			} catch {
+				return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
+			}
+			const validVote = (decoded: unknown, phase: "prepare" | "commit"): boolean =>
+				plainRecord(decoded) &&
+				decoded.kind === "drp-seal-vote" &&
+				decoded.objectId === raw.objectId &&
+				decoded.epoch === raw.epoch &&
+				decoded.phase === phase &&
+				decoded.round === raw.round &&
+				decoded.signerId === raw.signerId &&
+				decoded.proposalDigest === raw.valueDigest;
+			const validQc = (decoded: unknown, phase: "prepare" | "commit"): boolean =>
+				plainRecord(decoded) &&
+				decoded.kind === "drp-seal-qc" &&
+				decoded.objectId === raw.objectId &&
+				decoded.epoch === raw.epoch &&
+				decoded.phase === phase &&
+				decoded.round === raw.round &&
+				decoded.proposalDigest === raw.valueDigest &&
+				decoded.proposalHash === raw.proposalHash;
+			if (
+				!validVote(prepareVoteDecoded, "prepare") ||
+				!validVote(commitVoteDecoded, "commit") ||
+				!validQc(prepareQcDecoded, "prepare") ||
+				!validQc(commitQcDecoded, "commit") ||
+				evidence.objectId !== raw.objectId ||
+				evidence.epoch !== raw.epoch ||
+				evidence.signerId !== raw.signerId ||
+				evidence.anchor !== raw.anchor ||
+				evidence.valueDigest !== raw.valueDigest
+			) {
+				return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
+			}
+
+			return session.runWrite(["signing"], (db) => {
+				const stateKey = [raw.objectId, raw.epoch, raw.signerId] as const;
+				const prepareKey = voteKey({
+					epoch: raw.epoch,
+					objectId: raw.objectId,
+					phase: "prepare",
+					round: raw.round,
+					signerId: raw.signerId,
+				}) as OpfsSigningKey;
+				const commitKey = voteKey({
+					epoch: raw.epoch,
+					objectId: raw.objectId,
+					phase: "commit",
+					round: raw.round,
+					signerId: raw.signerId,
+				}) as OpfsSigningKey;
+				const retiredBeforeRound = readSigningFrontier(db, {
+					objectId: raw.objectId,
+					epoch: raw.epoch,
+					signerId: raw.signerId,
+				});
+				const refusal = signingMutationRefusal(db, raw.objectId, raw.epoch, incarnation);
+				const evRound = storedCreatorEvidenceQcRound(evidence);
 				if (
-					plainRecord(existingSlot) &&
-					existingSlot.valueDigest === valueDigest &&
-					plainRecord(existingSlot.carrier) &&
-					compareBytes(exactBytes(existingSlot.carrier.exactCanonicalPreimageBytes), carrier.exactCanonicalPreimageBytes) === 0
+					refusal !== undefined ||
+					raw.round < retiredBeforeRound ||
+					(retiredBeforeRound > 0 && (evRound === undefined || evRound < retiredBeforeRound))
 				) {
-					return Object.freeze({ ok: true as const, duplicate: true, revision: currentRevision });
+					return Object.freeze({
+						ok: false as const,
+						reason: refusal ?? (evRound === undefined ? "UNCLASSIFIED_SIGNING_EVIDENCE" : "SIGNING_RETIRED"),
+						writes: 0,
+					});
 				}
-				return Object.freeze({ ok: false as const, reason: "VOTE_CONFLICT" });
-			}
-			if (currentRevision !== expectedRevision) {
-				return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED" });
-			}
-			const nextRevision = currentRevision + 1;
-			const enteredRound = Math.max(
-				plainRecord(existingState) && safeNonnegative(existingState.enteredRound) ? existingState.enteredRound : 0,
-				round
-			);
-			const nextState = {
-				retiredBeforeRound,
-				anchor,
-				committedValueDigest:
-					phase === "commit"
-						? valueDigest
-						: plainRecord(existingState) && typeof existingState.committedValueDigest === "string"
-							? existingState.committedValueDigest
-							: null,
-				durableCommitQcCount:
-					plainRecord(existingState) && safeNonnegative(existingState.durableCommitQcCount)
-						? existingState.durableCommitQcCount
-						: 0,
-				durablePrepareQcCount:
-					plainRecord(existingState) && safeNonnegative(existingState.durablePrepareQcCount)
-						? existingState.durablePrepareQcCount
-						: 0,
-				enteredRound,
-				epoch,
-				finalizedCommitQC:
-					plainRecord(existingState) && plainRecord(existingState.finalizedCommitQC)
-						? existingState.finalizedCommitQC
-						: null,
-				finalizedValueDigest:
-					plainRecord(existingState) && typeof existingState.finalizedValueDigest === "string"
-						? existingState.finalizedValueDigest
-						: null,
-				highestPrepareQC:
+				const existingState = getSigningRow(db, "signerState", stateKey);
+				const currentRevision =
+					existingState === undefined ? 0 : plainRecord(existingState) ? existingState.revision : undefined;
+				if (
+					!safeNonnegative(currentRevision) ||
+					currentRevision > Number.MAX_SAFE_INTEGER - 4 ||
+					currentRevision !== raw.expectedRevision ||
+					(existingState !== undefined &&
+						(!plainRecord(existingState) ||
+							existingState.anchor !== raw.anchor ||
+							existingState.epoch !== raw.epoch ||
+							!safeNonnegative(existingState.enteredRound) ||
+							raw.round < existingState.enteredRound))
+				) {
+					return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED", writes: 0 });
+				}
+				if (
+					plainRecord(existingState) &&
+					typeof existingState.committedValueDigest === "string" &&
+					existingState.committedValueDigest !== raw.valueDigest
+				) {
+					return Object.freeze({ ok: false as const, reason: "COMMITTED_VALUE_CONFLICT", writes: 0 });
+				}
+				if (
+					plainRecord(existingState) &&
+					typeof existingState.lockedValueDigest === "string" &&
+					existingState.lockedValueDigest !== raw.valueDigest
+				) {
+					return Object.freeze({ ok: false as const, reason: "LOCKED_VALUE_CONFLICT", writes: 0 });
+				}
+				if (plainRecord(existingState) && plainRecord(existingState.finalizedCommitQC)) {
+					return Object.freeze({ ok: false as const, reason: "FINALIZED_VALUE_CONFLICT", writes: 0 });
+				}
+				const existingHighestPrepare =
 					plainRecord(existingState) && plainRecord(existingState.highestPrepareQC)
 						? existingState.highestPrepareQC
-						: null,
-				lockRound:
-					phase === "commit"
-						? round
-						: plainRecord(existingState) && safeNonnegative(existingState.lockRound)
-							? existingState.lockRound
-							: null,
-				lockedValueDigest:
-					phase === "commit"
-						? valueDigest
-						: plainRecord(existingState) && typeof existingState.lockedValueDigest === "string"
-							? existingState.lockedValueDigest
-							: null,
-				objectId,
-				revision: nextRevision,
-				signerId,
-			};
-			putSigningRow(db, "voteSlots", slotKey, {
-				carrier,
-				epoch,
-				objectId,
-				phase,
-				round,
-				signerId,
-				valueDigest,
-			});
-			putSigningRow(db, "voteOutbox", slotKey, {
-				carrier,
-				dispatched: false,
-				epoch,
-				objectId,
-				phase,
-				round,
-				signerId,
-			});
-			putSigningRow(db, "signerState", stateKey, nextState);
-			return Object.freeze({ ok: true as const, duplicate: false, revision: nextRevision });
-		});
-	};
-
-	const commitRoundChange = async (raw: unknown) => {
-		assertOpen();
-		if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
-		const carrier = copiedCarrier(raw.carrier);
-		const objectId = raw.objectId;
-		const epoch = raw.epoch;
-		const round = raw.round;
-		const signerId = raw.signerId;
-		const anchor = raw.anchor;
-		const expectedIncarnation = raw.expectedIncarnation;
-		const expectedRevision = raw.expectedRevision;
-		if (
-			carrier === undefined ||
-			typeof objectId !== "string" ||
-			!safeNonnegative(epoch) ||
-			!safeNonnegative(round) ||
-			typeof signerId !== "string" ||
-			typeof anchor !== "string" ||
-			typeof expectedIncarnation !== "string" ||
-			!safeNonnegative(expectedRevision)
-		) {
-			return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
-		}
-		if (expectedIncarnation !== incarnation) return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
-		return session.runWrite(["signing"], (db) => {
-			const stateKey: OpfsSigningKey = [objectId, epoch, signerId];
-			const slotKey = voteKey({
-				epoch,
-				objectId,
-				phase: "round-change",
-				round,
-				signerId,
-			}) as OpfsSigningKey;
-			const retiredBeforeRound = readSigningFrontier(db, {
-				objectId,
-				epoch,
-				signerId,
-			});
-			const refusal = signingMutationRefusal(db, objectId, epoch, incarnation);
-			if (refusal !== undefined || round < retiredBeforeRound) {
-				return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
-			}
-			const existingState = getSigningRow(db, "signerState", stateKey);
-			const currentRevision =
-				existingState === undefined ? 0 : plainRecord(existingState) && safeNonnegative(existingState.revision) ? existingState.revision : -1;
-			if (getSigningRow(db, "voteSlots", slotKey) !== undefined) {
-				return Object.freeze({ ok: true as const, duplicate: true, revision: currentRevision });
-			}
-			if (currentRevision !== expectedRevision) {
-				return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED" });
-			}
-			const nextRevision = currentRevision + 1;
-			const nextState = {
-				...(plainRecord(existingState) ? existingState : {}),
-				retiredBeforeRound,
-				anchor,
-				enteredRound: Math.max(
-					plainRecord(existingState) && safeNonnegative(existingState.enteredRound) ? existingState.enteredRound : 0,
-					round
-				),
-				epoch,
-				objectId,
-				revision: nextRevision,
-				signerId,
-				committedValueDigest:
-					plainRecord(existingState) && typeof existingState.committedValueDigest === "string"
-						? existingState.committedValueDigest
-						: null,
-				durableCommitQcCount:
-					plainRecord(existingState) && safeNonnegative(existingState.durableCommitQcCount)
-						? existingState.durableCommitQcCount
-						: 0,
-				durablePrepareQcCount:
-					plainRecord(existingState) && safeNonnegative(existingState.durablePrepareQcCount)
-						? existingState.durablePrepareQcCount
-						: 0,
-				finalizedCommitQC:
-					plainRecord(existingState) && plainRecord(existingState.finalizedCommitQC)
-						? existingState.finalizedCommitQC
-						: null,
-				finalizedValueDigest:
-					plainRecord(existingState) && typeof existingState.finalizedValueDigest === "string"
-						? existingState.finalizedValueDigest
-						: null,
-				highestPrepareQC:
-					plainRecord(existingState) && plainRecord(existingState.highestPrepareQC)
-						? existingState.highestPrepareQC
-						: null,
-				lockRound:
-					plainRecord(existingState) && safeNonnegative(existingState.lockRound) ? existingState.lockRound : null,
-				lockedValueDigest:
-					plainRecord(existingState) && typeof existingState.lockedValueDigest === "string"
-						? existingState.lockedValueDigest
-						: null,
-			};
-			putSigningRow(db, "voteSlots", slotKey, {
-				carrier,
-				epoch,
-				objectId,
-				phase: "round-change",
-				round,
-				signerId,
-			});
-			putSigningRow(db, "voteOutbox", slotKey, {
-				carrier,
-				dispatched: false,
-				epoch,
-				objectId,
-				phase: "round-change",
-				round,
-				signerId,
-			});
-			putSigningRow(db, "signerState", stateKey, nextState);
-			return Object.freeze({ ok: true as const, duplicate: false, revision: nextRevision });
-		});
-	};
-
-	const commitQc = async (raw: unknown) => {
-		assertOpen();
-		if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
-		if (raw.expectedIncarnation !== incarnation) return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
-		const objectId = raw.objectId as string;
-		const epoch = raw.epoch as number;
-		const signerId = raw.signerId as string;
-		const round = raw.round as number;
-		const phase = raw.phase as "prepare" | "commit";
-		const digest = raw.digest as string;
-		const valueDigest = raw.valueDigest as string;
-		const proposalHash = raw.proposalHash as string;
-		const exactQcBytes = exactBytes(raw.exactCanonicalQcBytes);
-		const decodedQc = decodeCanonical(exactQcBytes);
-		return session.runWrite(["signing"], (db) => {
-			const stateKey = [objectId, epoch, signerId] as const;
-			const retiredBeforeRound = readSigningFrontier(db, { objectId, epoch, signerId });
-			const refusal = signingMutationRefusal(db, objectId, epoch, incarnation);
-			if (refusal !== undefined || round < retiredBeforeRound) {
-				return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
-			}
-			const existingState = getSigningRow(db, "signerState", stateKey);
-			const currentRevision =
-				existingState === undefined ? 0 : plainRecord(existingState) && safeNonnegative(existingState.revision) ? existingState.revision : 0;
-			const qcObj = Object.freeze({
-				digest,
-				exactCanonicalQcBytes: Uint8Array.from(exactQcBytes),
-				phase,
-				proposalHash,
-				round,
-				valueDigest,
-			});
-			const nextRevision = currentRevision + 1;
-			const nextState = {
-				retiredBeforeRound,
-				anchor: (raw.anchor as string) ?? (plainRecord(existingState) ? (existingState.anchor as string) : ""),
-				committedValueDigest:
-					phase === "commit"
-						? valueDigest
-						: plainRecord(existingState) && typeof existingState.committedValueDigest === "string"
-							? existingState.committedValueDigest
-							: null,
-				durableCommitQcCount:
-					(plainRecord(existingState) && safeNonnegative(existingState.durableCommitQcCount)
-						? existingState.durableCommitQcCount
-						: 0) + (phase === "commit" ? 1 : 0),
-				durablePrepareQcCount:
-					(plainRecord(existingState) && safeNonnegative(existingState.durablePrepareQcCount)
-						? existingState.durablePrepareQcCount
-						: 0) + (phase === "prepare" ? 1 : 0),
-				enteredRound: Math.max(
-					plainRecord(existingState) && safeNonnegative(existingState.enteredRound) ? existingState.enteredRound : 0,
-					round
-				),
-				epoch,
-				finalizedCommitQC:
-					phase === "commit"
-						? qcObj
-						: plainRecord(existingState) && plainRecord(existingState.finalizedCommitQC)
-							? existingState.finalizedCommitQC
-							: null,
-				finalizedValueDigest:
-					phase === "commit"
-						? valueDigest
-						: plainRecord(existingState) && typeof existingState.finalizedValueDigest === "string"
-							? existingState.finalizedValueDigest
-							: null,
-				highestPrepareQC:
-					phase === "prepare"
-						? qcObj
-						: plainRecord(existingState) && plainRecord(existingState.highestPrepareQC)
-							? existingState.highestPrepareQC
-							: null,
-				lockRound:
-					phase === "prepare" || phase === "commit"
-						? round
-						: plainRecord(existingState) && safeNonnegative(existingState.lockRound)
-							? existingState.lockRound
-							: null,
-				lockedValueDigest:
-					phase === "prepare" || phase === "commit"
-						? valueDigest
-						: plainRecord(existingState) && typeof existingState.lockedValueDigest === "string"
-							? existingState.lockedValueDigest
-							: null,
-				objectId,
-				revision: nextRevision,
-				signerId,
-			};
-			putSigningRow(db, "signerState", stateKey, nextState);
-			// Mark matching outbox vote dispatched.
-			const outboxKey = voteKey({ epoch, objectId, phase, round, signerId }) as OpfsSigningKey;
-			const outbox = copiedPendingRow(getSigningRow(db, "voteOutbox", outboxKey));
-			if (outbox !== undefined && !outbox.dispatched && storedSealQcContainsVote(decodedQc, outbox)) {
-				putSigningRow(db, "voteOutbox", outboxKey, { ...outbox, dispatched: true });
-			}
-			return Object.freeze({ ok: true as const, duplicate: false, revision: nextRevision });
-		});
-	};
-
-	const retireDetails = async (raw: unknown): Promise<SealDetailRetirementResult> => {
-		assertOpen();
-		if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" }) as never;
-		const objectId = raw.objectId as string;
-		const epoch = raw.epoch as number;
-		const signerId = raw.signerId as string;
-		const beforeRound = raw.beforeRound as number;
-		return session.runWrite(["signing"], (db) => {
-			const stateKey = [objectId, epoch, signerId] as const;
-			const existingState = getSigningRow(db, "signerState", stateKey);
-			if (!plainRecord(existingState)) {
-				return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED" }) as never;
-			}
-			let deleted = 0;
-			for (const table of ["voteSlots", "voteOutbox"] as const) {
-				for (const { key } of listSigningRows(db, table, objectId)) {
-					if (deleted >= SIGNING_DETAIL_RETIREMENT_BATCH_ROWS) break;
-					if (key[1] === epoch && key[4] === signerId && (key[2] as number) < beforeRound) {
-						deleted += deleteSigningRow(db, table, key);
+						: null;
+				if (existingHighestPrepare !== null && safeNonnegative(existingHighestPrepare.round)) {
+					if (existingHighestPrepare.round > raw.round) {
+						return Object.freeze({ ok: false as const, reason: "QC_ROLLBACK", writes: 0 });
+					}
+					if (
+						existingHighestPrepare.round === raw.round &&
+						(existingHighestPrepare.valueDigest !== raw.valueDigest ||
+							(existingHighestPrepare.digest === raw.prepareQcDigest &&
+								compareBytes(exactBytes(existingHighestPrepare.exactCanonicalQcBytes), exactPrepareQcBytes) !== 0) ||
+							typeof existingHighestPrepare.digest !== "string")
+					) {
+						return Object.freeze({ ok: false as const, reason: "PREPARE_QC_CONFLICT", writes: 0 });
 					}
 				}
-			}
-			const nextRev = (existingState.revision as number) + 1;
-			putSigningRow(db, "signerState", stateKey, {
-				...existingState,
-				retiredBeforeRound: Math.max(
-					safeNonnegative(existingState.retiredBeforeRound) ? existingState.retiredBeforeRound : 0,
-					beforeRound
-				),
-				revision: nextRev,
-			});
-			return Object.freeze({ ok: true as const, deleted, revision: nextRev, remaining: 0 }) as never;
-		});
-	};
-
-	const openSnapshot = async (
-		scoped: Readonly<{ objectId: string; epoch: number; anchor?: string; signerId: string; expectedIncarnation: string }>
-	) => {
-		assertOpen();
-		if (scoped.expectedIncarnation !== incarnation) {
-			return Object.freeze({ enteredRound: 0, incarnation, revision: 0, storageLoss: true });
-		}
-		return session.runReadSync((db) => {
-			const retiredBeforeRound = readSigningFrontier(db, scoped);
-			const stateKey = [scoped.objectId, scoped.epoch, scoped.signerId] as const;
-			const state = getSigningRow(db, "signerState", stateKey);
-			let pendingRoundChangeCount = 0;
-			for (const { key, value } of listSigningRows(db, "voteOutbox", scoped.objectId)) {
-				if (key[1] === scoped.epoch && key[3] === "round-change" && key[4] === scoped.signerId && plainRecord(value)) {
-					pendingRoundChangeCount++;
+				if (
+					getSigningRow(db, "voteSlots", prepareKey) !== undefined ||
+					getSigningRow(db, "voteSlots", commitKey) !== undefined
+				) {
+					return Object.freeze({ ok: false as const, reason: "VOTE_CONFLICT", writes: 0 });
 				}
-			}
-			if (state === undefined) {
+				const existingEvidence = copyStoredCreatorCloseEvidenceRecord(getSigningRow(db, "sealEvidence", stateKey));
+				if (
+					!(existingEvidence !== undefined && sameStoredCreatorCloseEvidenceRecord(existingEvidence, evidence)) &&
+					((raw.expectedEvidencePhase === null && existingEvidence !== undefined) ||
+						(raw.expectedEvidencePhase !== null && existingEvidence?.phase !== raw.expectedEvidencePhase))
+				) {
+					return Object.freeze({ ok: false as const, reason: "EVIDENCE_CONFLICT", writes: 0 });
+				}
+				const prepareOutboxRow: PendingVoteRow = {
+					carrier: prepareCarrier,
+					dispatched: false,
+					epoch: raw.epoch,
+					objectId: raw.objectId,
+					phase: "prepare",
+					round: raw.round,
+					signerId: raw.signerId,
+				};
+				const commitOutboxRow: PendingVoteRow = {
+					carrier: commitCarrier,
+					dispatched: false,
+					epoch: raw.epoch,
+					objectId: raw.objectId,
+					phase: "commit",
+					round: raw.round,
+					signerId: raw.signerId,
+				};
+				const prepareDispatched = storedSealQcContainsVote(prepareQcDecoded, prepareOutboxRow);
+				const commitDispatched = storedSealQcContainsVote(commitQcDecoded, commitOutboxRow);
+				const prepareExactQc = Object.freeze({
+					digest: raw.prepareQcDigest,
+					exactCanonicalQcBytes: Uint8Array.from(exactPrepareQcBytes),
+					phase: "prepare" as const,
+					proposalHash: raw.proposalHash,
+					round: raw.round,
+					valueDigest: raw.valueDigest,
+				});
+				const commitExactQc = Object.freeze({
+					digest: raw.commitQcDigest,
+					exactCanonicalQcBytes: Uint8Array.from(exactCommitQcBytes),
+					phase: "commit" as const,
+					proposalHash: raw.proposalHash,
+					round: raw.round,
+					valueDigest: raw.valueDigest,
+				});
+				const prepareAdvances =
+					existingHighestPrepare === null ||
+					!safeNonnegative(existingHighestPrepare.round) ||
+					existingHighestPrepare.round < raw.round ||
+					(existingHighestPrepare.round === raw.round &&
+						typeof existingHighestPrepare.digest === "string" &&
+						raw.prepareQcDigest < existingHighestPrepare.digest);
+				const selectedPrepareQc = prepareAdvances ? prepareExactQc : existingHighestPrepare;
+				const enteredRound = Math.max(
+					plainRecord(existingState) && safeNonnegative(existingState.enteredRound) ? existingState.enteredRound : 0,
+					raw.round
+				);
+				const finalRevision = currentRevision + (prepareAdvances ? 4 : 3);
+				const selectedPrepareQcBytes =
+					plainRecord(selectedPrepareQc) && selectedPrepareQc.exactCanonicalQcBytes instanceof Uint8Array
+						? selectedPrepareQc.exactCanonicalQcBytes
+						: exactPrepareQcBytes;
+				if (
+					(evidence.phase !== "commit-qc-committed" && evidence.phase !== "finalized") ||
+					(evidence.phase === "finalized" && evidence.exactCanonicalTrustStateRecordBytes === null) ||
+					evidence.revision !== finalRevision ||
+					evidence.exactCanonicalPrepareQcBytes === null ||
+					compareBytes(evidence.exactCanonicalPrepareQcBytes, selectedPrepareQcBytes) !== 0 ||
+					evidence.exactCanonicalCommitQcBytes === null ||
+					compareBytes(evidence.exactCanonicalCommitQcBytes, exactCommitQcBytes) !== 0
+				) {
+					return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT", writes: 0 });
+				}
+				const finalStateRow = {
+					retiredBeforeRound,
+					anchor: raw.anchor,
+					committedValueDigest: raw.valueDigest,
+					durableCommitQcCount:
+						(plainRecord(existingState) && safeNonnegative(existingState.durableCommitQcCount)
+							? existingState.durableCommitQcCount
+							: 0) + 1,
+					durablePrepareQcCount:
+						(plainRecord(existingState) && safeNonnegative(existingState.durablePrepareQcCount)
+							? existingState.durablePrepareQcCount
+							: 0) + (prepareAdvances ? 1 : 0),
+					enteredRound,
+					epoch: raw.epoch,
+					finalizedCommitQC: commitExactQc,
+					finalizedValueDigest: raw.valueDigest,
+					highestPrepareQC: selectedPrepareQc,
+					lockRound: raw.round,
+					lockedValueDigest: raw.valueDigest,
+					objectId: raw.objectId,
+					revision: finalRevision,
+					signerId: raw.signerId,
+				};
+				putSigningRow(db, "voteSlots", prepareKey, {
+					carrier: prepareCarrier,
+					epoch: raw.epoch,
+					objectId: raw.objectId,
+					phase: "prepare",
+					round: raw.round,
+					signerId: raw.signerId,
+					valueDigest: raw.valueDigest,
+				});
+				putSigningRow(db, "voteSlots", commitKey, {
+					carrier: commitCarrier,
+					epoch: raw.epoch,
+					objectId: raw.objectId,
+					phase: "commit",
+					round: raw.round,
+					signerId: raw.signerId,
+					valueDigest: raw.valueDigest,
+				});
+				putSigningRow(db, "voteOutbox", prepareKey, { ...prepareOutboxRow, dispatched: prepareDispatched });
+				putSigningRow(db, "voteOutbox", commitKey, { ...commitOutboxRow, dispatched: commitDispatched });
+				putSigningRow(db, "signerState", stateKey, finalStateRow);
+				putSigningRow(db, "sealEvidence", stateKey, copyCreatorCloseEvidenceRecord(evidence));
 				return Object.freeze({
-					durableCommitQcCount: 0,
-					durablePrepareQcCount: 0,
-					enteredRound: 0,
-					finalizedCommitQcBytes: null,
-					finalizedValueDigest: null,
-					highestPrepareQcBytes: null,
-					highestPrepareQcDigest: null,
+					ok: true as const,
+					revision: finalRevision,
+					writes: 6,
+					evidenceDuplicate: false,
+				});
+			});
+		};
+
+		const commitVote = async (raw: unknown) => {
+			assertOpen();
+			if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
+			const carrier = copiedCarrier(raw.carrier);
+			const anchor = raw.anchor;
+			const epoch = raw.epoch;
+			const expectedIncarnation = raw.expectedIncarnation;
+			const expectedRevision = raw.expectedRevision;
+			const objectId = raw.objectId;
+			const phase = raw.phase;
+			const round = raw.round;
+			const signerId = raw.signerId;
+			const valueDigest = raw.valueDigest;
+			if (
+				carrier === undefined ||
+				!safeNonnegative(epoch) ||
+				typeof anchor !== "string" ||
+				typeof expectedIncarnation !== "string" ||
+				!safeNonnegative(expectedRevision) ||
+				typeof objectId !== "string" ||
+				(phase !== "prepare" && phase !== "commit") ||
+				!safeNonnegative(round) ||
+				typeof signerId !== "string" ||
+				typeof valueDigest !== "string" ||
+				!DIGEST_HEX.test(valueDigest)
+			) {
+				return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
+			}
+			if (expectedIncarnation !== incarnation) return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
+			return session.runWrite(["signing"], (db) => {
+				const stateKey: OpfsSigningKey = [objectId, epoch, signerId];
+				const slotKey = voteKey({
+					epoch,
+					objectId,
+					phase,
+					round,
+					signerId,
+				}) as OpfsSigningKey;
+				const retiredBeforeRound = readSigningFrontier(db, {
+					objectId,
+					epoch,
+					signerId,
+				});
+				const refusal = signingMutationRefusal(db, objectId, epoch, incarnation);
+				if (refusal !== undefined || round < retiredBeforeRound) {
+					return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
+				}
+				const existingSlot = getSigningRow(db, "voteSlots", slotKey);
+				const existingState = getSigningRow(db, "signerState", stateKey);
+				const currentRevision =
+					existingState === undefined
+						? 0
+						: plainRecord(existingState) && safeNonnegative(existingState.revision)
+							? existingState.revision
+							: -1;
+				if (existingSlot !== undefined) {
+					if (
+						plainRecord(existingSlot) &&
+						existingSlot.valueDigest === valueDigest &&
+						plainRecord(existingSlot.carrier) &&
+						compareBytes(
+							exactBytes(existingSlot.carrier.exactCanonicalPreimageBytes),
+							carrier.exactCanonicalPreimageBytes
+						) === 0
+					) {
+						return Object.freeze({ ok: true as const, duplicate: true, revision: currentRevision });
+					}
+					return Object.freeze({ ok: false as const, reason: "VOTE_CONFLICT" });
+				}
+				if (currentRevision !== expectedRevision) {
+					return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED" });
+				}
+				const nextRevision = currentRevision + 1;
+				const enteredRound = Math.max(
+					plainRecord(existingState) && safeNonnegative(existingState.enteredRound) ? existingState.enteredRound : 0,
+					round
+				);
+				const nextState = {
+					retiredBeforeRound,
+					anchor,
+					committedValueDigest:
+						phase === "commit"
+							? valueDigest
+							: plainRecord(existingState) && typeof existingState.committedValueDigest === "string"
+								? existingState.committedValueDigest
+								: null,
+					durableCommitQcCount:
+						plainRecord(existingState) && safeNonnegative(existingState.durableCommitQcCount)
+							? existingState.durableCommitQcCount
+							: 0,
+					durablePrepareQcCount:
+						plainRecord(existingState) && safeNonnegative(existingState.durablePrepareQcCount)
+							? existingState.durablePrepareQcCount
+							: 0,
+					enteredRound,
+					epoch,
+					finalizedCommitQC:
+						plainRecord(existingState) && plainRecord(existingState.finalizedCommitQC)
+							? existingState.finalizedCommitQC
+							: null,
+					finalizedValueDigest:
+						plainRecord(existingState) && typeof existingState.finalizedValueDigest === "string"
+							? existingState.finalizedValueDigest
+							: null,
+					highestPrepareQC:
+						plainRecord(existingState) && plainRecord(existingState.highestPrepareQC)
+							? existingState.highestPrepareQC
+							: null,
+					lockRound:
+						phase === "commit"
+							? round
+							: plainRecord(existingState) && safeNonnegative(existingState.lockRound)
+								? existingState.lockRound
+								: null,
+					lockedValueDigest:
+						phase === "commit"
+							? valueDigest
+							: plainRecord(existingState) && typeof existingState.lockedValueDigest === "string"
+								? existingState.lockedValueDigest
+								: null,
+					objectId,
+					revision: nextRevision,
+					signerId,
+				};
+				putSigningRow(db, "voteSlots", slotKey, {
+					carrier,
+					epoch,
+					objectId,
+					phase,
+					round,
+					signerId,
+					valueDigest,
+				});
+				putSigningRow(db, "voteOutbox", slotKey, {
+					carrier,
+					dispatched: false,
+					epoch,
+					objectId,
+					phase,
+					round,
+					signerId,
+				});
+				putSigningRow(db, "signerState", stateKey, nextState);
+				return Object.freeze({ ok: true as const, duplicate: false, revision: nextRevision });
+			});
+		};
+
+		const commitRoundChange = async (raw: unknown) => {
+			assertOpen();
+			if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
+			const carrier = copiedCarrier(raw.carrier);
+			const objectId = raw.objectId;
+			const epoch = raw.epoch;
+			const round = raw.round;
+			const signerId = raw.signerId;
+			const anchor = raw.anchor;
+			const expectedIncarnation = raw.expectedIncarnation;
+			const expectedRevision = raw.expectedRevision;
+			if (
+				carrier === undefined ||
+				typeof objectId !== "string" ||
+				!safeNonnegative(epoch) ||
+				!safeNonnegative(round) ||
+				typeof signerId !== "string" ||
+				typeof anchor !== "string" ||
+				typeof expectedIncarnation !== "string" ||
+				!safeNonnegative(expectedRevision)
+			) {
+				return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
+			}
+			if (expectedIncarnation !== incarnation) return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
+			return session.runWrite(["signing"], (db) => {
+				const stateKey: OpfsSigningKey = [objectId, epoch, signerId];
+				const slotKey = voteKey({
+					epoch,
+					objectId,
+					phase: "round-change",
+					round,
+					signerId,
+				}) as OpfsSigningKey;
+				const retiredBeforeRound = readSigningFrontier(db, {
+					objectId,
+					epoch,
+					signerId,
+				});
+				const refusal = signingMutationRefusal(db, objectId, epoch, incarnation);
+				if (refusal !== undefined || round < retiredBeforeRound) {
+					return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
+				}
+				const existingState = getSigningRow(db, "signerState", stateKey);
+				const currentRevision =
+					existingState === undefined
+						? 0
+						: plainRecord(existingState) && safeNonnegative(existingState.revision)
+							? existingState.revision
+							: -1;
+				if (getSigningRow(db, "voteSlots", slotKey) !== undefined) {
+					return Object.freeze({ ok: true as const, duplicate: true, revision: currentRevision });
+				}
+				if (currentRevision !== expectedRevision) {
+					return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED" });
+				}
+				const nextRevision = currentRevision + 1;
+				const nextState = {
+					...(plainRecord(existingState) ? existingState : {}),
+					retiredBeforeRound,
+					anchor,
+					enteredRound: Math.max(
+						plainRecord(existingState) && safeNonnegative(existingState.enteredRound) ? existingState.enteredRound : 0,
+						round
+					),
+					epoch,
+					objectId,
+					revision: nextRevision,
+					signerId,
+					committedValueDigest:
+						plainRecord(existingState) && typeof existingState.committedValueDigest === "string"
+							? existingState.committedValueDigest
+							: null,
+					durableCommitQcCount:
+						plainRecord(existingState) && safeNonnegative(existingState.durableCommitQcCount)
+							? existingState.durableCommitQcCount
+							: 0,
+					durablePrepareQcCount:
+						plainRecord(existingState) && safeNonnegative(existingState.durablePrepareQcCount)
+							? existingState.durablePrepareQcCount
+							: 0,
+					finalizedCommitQC:
+						plainRecord(existingState) && plainRecord(existingState.finalizedCommitQC)
+							? existingState.finalizedCommitQC
+							: null,
+					finalizedValueDigest:
+						plainRecord(existingState) && typeof existingState.finalizedValueDigest === "string"
+							? existingState.finalizedValueDigest
+							: null,
+					highestPrepareQC:
+						plainRecord(existingState) && plainRecord(existingState.highestPrepareQC)
+							? existingState.highestPrepareQC
+							: null,
+					lockRound:
+						plainRecord(existingState) && safeNonnegative(existingState.lockRound) ? existingState.lockRound : null,
+					lockedValueDigest:
+						plainRecord(existingState) && typeof existingState.lockedValueDigest === "string"
+							? existingState.lockedValueDigest
+							: null,
+				};
+				putSigningRow(db, "voteSlots", slotKey, {
+					carrier,
+					epoch,
+					objectId,
+					phase: "round-change",
+					round,
+					signerId,
+				});
+				putSigningRow(db, "voteOutbox", slotKey, {
+					carrier,
+					dispatched: false,
+					epoch,
+					objectId,
+					phase: "round-change",
+					round,
+					signerId,
+				});
+				putSigningRow(db, "signerState", stateKey, nextState);
+				return Object.freeze({ ok: true as const, duplicate: false, revision: nextRevision });
+			});
+		};
+
+		const commitQc = async (raw: unknown) => {
+			assertOpen();
+			if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
+			if (raw.expectedIncarnation !== incarnation) return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
+			const objectId = raw.objectId as string;
+			const epoch = raw.epoch as number;
+			const signerId = raw.signerId as string;
+			const round = raw.round as number;
+			const phase = raw.phase as "prepare" | "commit";
+			const digest = raw.digest as string;
+			const valueDigest = raw.valueDigest as string;
+			const proposalHash = raw.proposalHash as string;
+			const exactQcBytes = exactBytes(raw.exactCanonicalQcBytes);
+			const decodedQc = decodeCanonical(exactQcBytes);
+			return session.runWrite(["signing"], (db) => {
+				const stateKey = [objectId, epoch, signerId] as const;
+				const retiredBeforeRound = readSigningFrontier(db, { objectId, epoch, signerId });
+				const refusal = signingMutationRefusal(db, objectId, epoch, incarnation);
+				if (refusal !== undefined || round < retiredBeforeRound) {
+					return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
+				}
+				const existingState = getSigningRow(db, "signerState", stateKey);
+				const currentRevision =
+					existingState === undefined
+						? 0
+						: plainRecord(existingState) && safeNonnegative(existingState.revision)
+							? existingState.revision
+							: 0;
+				const qcObj = Object.freeze({
+					digest,
+					exactCanonicalQcBytes: Uint8Array.from(exactQcBytes),
+					phase,
+					proposalHash,
+					round,
+					valueDigest,
+				});
+				const nextRevision = currentRevision + 1;
+				const nextState = {
+					retiredBeforeRound,
+					anchor: (raw.anchor as string) ?? (plainRecord(existingState) ? (existingState.anchor as string) : ""),
+					committedValueDigest:
+						phase === "commit"
+							? valueDigest
+							: plainRecord(existingState) && typeof existingState.committedValueDigest === "string"
+								? existingState.committedValueDigest
+								: null,
+					durableCommitQcCount:
+						(plainRecord(existingState) && safeNonnegative(existingState.durableCommitQcCount)
+							? existingState.durableCommitQcCount
+							: 0) + (phase === "commit" ? 1 : 0),
+					durablePrepareQcCount:
+						(plainRecord(existingState) && safeNonnegative(existingState.durablePrepareQcCount)
+							? existingState.durablePrepareQcCount
+							: 0) + (phase === "prepare" ? 1 : 0),
+					enteredRound: Math.max(
+						plainRecord(existingState) && safeNonnegative(existingState.enteredRound) ? existingState.enteredRound : 0,
+						round
+					),
+					epoch,
+					finalizedCommitQC:
+						phase === "commit"
+							? qcObj
+							: plainRecord(existingState) && plainRecord(existingState.finalizedCommitQC)
+								? existingState.finalizedCommitQC
+								: null,
+					finalizedValueDigest:
+						phase === "commit"
+							? valueDigest
+							: plainRecord(existingState) && typeof existingState.finalizedValueDigest === "string"
+								? existingState.finalizedValueDigest
+								: null,
+					highestPrepareQC:
+						phase === "prepare"
+							? qcObj
+							: plainRecord(existingState) && plainRecord(existingState.highestPrepareQC)
+								? existingState.highestPrepareQC
+								: null,
+					lockRound:
+						phase === "prepare" || phase === "commit"
+							? round
+							: plainRecord(existingState) && safeNonnegative(existingState.lockRound)
+								? existingState.lockRound
+								: null,
+					lockedValueDigest:
+						phase === "prepare" || phase === "commit"
+							? valueDigest
+							: plainRecord(existingState) && typeof existingState.lockedValueDigest === "string"
+								? existingState.lockedValueDigest
+								: null,
+					objectId,
+					revision: nextRevision,
+					signerId,
+				};
+				putSigningRow(db, "signerState", stateKey, nextState);
+				// Mark matching outbox vote dispatched.
+				const outboxKey = voteKey({ epoch, objectId, phase, round, signerId }) as OpfsSigningKey;
+				const outbox = copiedPendingRow(getSigningRow(db, "voteOutbox", outboxKey));
+				if (outbox !== undefined && !outbox.dispatched && storedSealQcContainsVote(decodedQc, outbox)) {
+					putSigningRow(db, "voteOutbox", outboxKey, { ...outbox, dispatched: true });
+				}
+				return Object.freeze({ ok: true as const, duplicate: false, revision: nextRevision });
+			});
+		};
+
+		const retireDetails = async (raw: unknown): Promise<SealDetailRetirementResult> => {
+			assertOpen();
+			if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" }) as never;
+			const objectId = raw.objectId as string;
+			const epoch = raw.epoch as number;
+			const signerId = raw.signerId as string;
+			const beforeRound = raw.beforeRound as number;
+			return session.runWrite(["signing"], (db) => {
+				const stateKey = [objectId, epoch, signerId] as const;
+				const existingState = getSigningRow(db, "signerState", stateKey);
+				if (!plainRecord(existingState)) {
+					return Object.freeze({ ok: false as const, reason: "REVALIDATION_REQUIRED" }) as never;
+				}
+				let deleted = 0;
+				for (const table of ["voteSlots", "voteOutbox"] as const) {
+					for (const { key } of listSigningRows(db, table, objectId)) {
+						if (deleted >= SIGNING_DETAIL_RETIREMENT_BATCH_ROWS) break;
+						if (key[1] === epoch && key[4] === signerId && (key[2] as number) < beforeRound) {
+							deleted += deleteSigningRow(db, table, key);
+						}
+					}
+				}
+				const nextRev = (existingState.revision as number) + 1;
+				putSigningRow(db, "signerState", stateKey, {
+					...existingState,
+					retiredBeforeRound: Math.max(
+						safeNonnegative(existingState.retiredBeforeRound) ? existingState.retiredBeforeRound : 0,
+						beforeRound
+					),
+					revision: nextRev,
+				});
+				return Object.freeze({ ok: true as const, deleted, revision: nextRev, remaining: 0 }) as never;
+			});
+		};
+
+		const openSnapshot = async (
+			scoped: Readonly<{
+				objectId: string;
+				epoch: number;
+				anchor?: string;
+				signerId: string;
+				expectedIncarnation: string;
+			}>
+		) => {
+			assertOpen();
+			if (scoped.expectedIncarnation !== incarnation) {
+				return Object.freeze({ enteredRound: 0, incarnation, revision: 0, storageLoss: true });
+			}
+			return session.runReadSync((db) => {
+				const retiredBeforeRound = readSigningFrontier(db, scoped);
+				const stateKey = [scoped.objectId, scoped.epoch, scoped.signerId] as const;
+				const state = getSigningRow(db, "signerState", stateKey);
+				let pendingRoundChangeCount = 0;
+				for (const { key, value } of listSigningRows(db, "voteOutbox", scoped.objectId)) {
+					if (
+						key[1] === scoped.epoch &&
+						key[3] === "round-change" &&
+						key[4] === scoped.signerId &&
+						plainRecord(value)
+					) {
+						pendingRoundChangeCount++;
+					}
+				}
+				if (state === undefined) {
+					return Object.freeze({
+						durableCommitQcCount: 0,
+						durablePrepareQcCount: 0,
+						enteredRound: 0,
+						finalizedCommitQcBytes: null,
+						finalizedValueDigest: null,
+						highestPrepareQcBytes: null,
+						highestPrepareQcDigest: null,
+						incarnation,
+						lockedValueDigest: null,
+						pendingRoundChangeCount,
+						revision: 0,
+						retiredBeforeRound,
+					});
+				}
+				if (
+					!plainRecord(state) ||
+					(scoped.anchor !== undefined && state.anchor !== scoped.anchor) ||
+					state.epoch !== scoped.epoch
+				) {
+					throw new Error("invalid scoped signer state snapshot");
+				}
+				const highest = plainRecord(state.highestPrepareQC) ? state.highestPrepareQC : null;
+				const finalized = plainRecord(state.finalizedCommitQC) ? state.finalizedCommitQC : null;
+				return Object.freeze({
+					durableCommitQcCount: safeNonnegative(state.durableCommitQcCount) ? state.durableCommitQcCount : 0,
+					durablePrepareQcCount: safeNonnegative(state.durablePrepareQcCount) ? state.durablePrepareQcCount : 0,
+					enteredRound: safeNonnegative(state.enteredRound) ? state.enteredRound : 0,
+					finalizedCommitQcBytes: finalized === null ? null : exactBytes(finalized.exactCanonicalQcBytes),
+					finalizedValueDigest: typeof state.finalizedValueDigest === "string" ? state.finalizedValueDigest : null,
+					highestPrepareQcBytes: highest === null ? null : exactBytes(highest.exactCanonicalQcBytes),
+					highestPrepareQcDigest: highest === null || typeof highest.digest !== "string" ? null : highest.digest,
 					incarnation,
-					lockedValueDigest: null,
+					lockedValueDigest: typeof state.lockedValueDigest === "string" ? state.lockedValueDigest : null,
 					pendingRoundChangeCount,
-					revision: 0,
+					revision: safeNonnegative(state.revision) ? state.revision : 0,
 					retiredBeforeRound,
 				});
-			}
-			if (!plainRecord(state) || (scoped.anchor !== undefined && state.anchor !== scoped.anchor) || state.epoch !== scoped.epoch) {
-				throw new Error("invalid scoped signer state snapshot");
-			}
-			const highest = plainRecord(state.highestPrepareQC) ? state.highestPrepareQC : null;
-			const finalized = plainRecord(state.finalizedCommitQC) ? state.finalizedCommitQC : null;
-			return Object.freeze({
-				durableCommitQcCount: safeNonnegative(state.durableCommitQcCount) ? state.durableCommitQcCount : 0,
-				durablePrepareQcCount: safeNonnegative(state.durablePrepareQcCount) ? state.durablePrepareQcCount : 0,
-				enteredRound: safeNonnegative(state.enteredRound) ? state.enteredRound : 0,
-				finalizedCommitQcBytes: finalized === null ? null : exactBytes(finalized.exactCanonicalQcBytes),
-				finalizedValueDigest: typeof state.finalizedValueDigest === "string" ? state.finalizedValueDigest : null,
-				highestPrepareQcBytes: highest === null ? null : exactBytes(highest.exactCanonicalQcBytes),
-				highestPrepareQcDigest: highest === null || typeof highest.digest !== "string" ? null : highest.digest,
-				incarnation,
-				lockedValueDigest: typeof state.lockedValueDigest === "string" ? state.lockedValueDigest : null,
-				pendingRoundChangeCount,
-				revision: safeNonnegative(state.revision) ? state.revision : 0,
-				retiredBeforeRound,
 			});
-		});
-	};
+		};
 
-	const voteStore: SealStorePort = mintSealStorePort({
-		acquireSigningDependencyObservation: (input: Readonly<{ objectId: string }>) => {
+		const voteStore: SealStorePort = mintSealStorePort({
+			acquireSigningDependencyObservation: (input: Readonly<{ objectId: string }>) => {
+				assertOpen();
+				return acquireOpfsSigningDependencyObservation(
+					session,
+					incarnation,
+					input,
+					voteStore,
+					readReservations.acquire
+				);
+			},
+			acquireSigningAdmission: async (enrollment: unknown): Promise<SigningNativeRead> => {
+				assertOpen();
+				const scoped = resolveSealVoterEnrollment(enrollment);
+				if (scoped === undefined) throw new TypeError("UNTRUSTED_VOTER_ENROLLMENT");
+				if (scoped.expectedIncarnation !== incarnation) throw new Error("STORAGE_LOSS");
+				const reservation = await readReservations.acquire({ objectId: scoped.objectId });
+				let released = false;
+				const admission: SigningNativeRead = Object.freeze({
+					incarnation,
+					check: async function () {
+						if (this !== admission) throw new TypeError("FOREIGN_SIGNING_ADMISSION");
+						if (released) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
+						await reservation.check();
+					},
+					checkSigningScope: async function (scopeInput: Readonly<{ epoch: number; round: number; signerId: string }>) {
+						if (this !== admission) throw new TypeError("FOREIGN_SIGNING_ADMISSION");
+						if (released) return Object.freeze({ ok: false as const, reason: "READ_RELEASED" });
+						await reservation.check();
+						const res = session.runReadSync((db) =>
+							checkOpfsSigningScopeInTx(db, scoped.objectId, incarnation, scopeInput)
+						);
+						await reservation.check();
+						return res;
+					},
+					release: function () {
+						if (this !== admission) return Promise.reject(new TypeError("FOREIGN_SIGNING_ADMISSION"));
+						released = true;
+						return reservation.release();
+					},
+				});
+				return admission;
+			},
+			acquireRetirementObservation: (input) =>
+				acquireOpfsSigningRetirementObservation(
+					session,
+					incarnation,
+					input,
+					false,
+					undefined,
+					voteStore,
+					readReservations.acquire
+				),
+			acquireRecoveryRetirementObservation: (input) =>
+				acquireOpfsSigningRetirementObservation(
+					session,
+					incarnation,
+					input,
+					true,
+					undefined,
+					voteStore,
+					readReservations.acquire
+				),
+			commitQc: (enrollment: unknown, qc: unknown) => {
+				const scoped = resolveSealVoterEnrollment(enrollment);
+				return scoped === undefined
+					? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_VOTER_ENROLLMENT" }))
+					: commitQc({ ...(qc as object), ...scoped });
+			},
+			commitRoundChange: (roundChange: unknown) => {
+				const intent = consumeSealRoundChangeIntent(roundChange);
+				return intent === undefined
+					? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_ROUND_CHANGE_INTENT" }))
+					: commitRoundChange(intent);
+			},
+			commitSoloSealBatch: (batch: unknown) => {
+				const intent = consumeSealSoloBatchIntent(batch);
+				return intent === undefined
+					? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_SOLO_BATCH_INTENT", writes: 0 }))
+					: commitSoloSealBatch(intent as SoloSealBatchInput);
+			},
+			isPairedEvidenceStore: (candidate: unknown) => candidate === evidenceStore,
+			commitVote: (vote: unknown) => {
+				const intent = consumeSealVoteIntent(vote);
+				return intent === undefined
+					? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_VOTE_INTENT" }))
+					: commitVote(intent);
+			},
+			retireDetails: (request: unknown) => {
+				const intent = consumeSealDetailRetirementIntent(request);
+				return intent === undefined
+					? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_DETAIL_RETIREMENT_INTENT" }))
+					: retireDetails(intent);
+			},
+			openSnapshot: (enrollment: unknown) => {
+				const scoped = resolveSealVoterEnrollment(enrollment);
+				return scoped === undefined
+					? Promise.reject(new TypeError("untrusted voter enrollment"))
+					: openSnapshot(scoped as never);
+			},
+		} as Parameters<typeof mintSealStorePort>[0]);
+
+		const evidenceRows = await readAllEvidence();
+		const pendingCount = session.runReadSync((db) => {
+			let count = 0;
+			for (const { value } of listSigningRows(db, "voteOutbox")) {
+				const row = copiedPendingRow(value);
+				if (row !== undefined && !row.dispatched) count++;
+			}
+			return count;
+		});
+
+		const close = async (): Promise<void> => {
+			if (closed) return;
+			closed = true;
+			await readReservations.releaseAll();
+			session.releaseRef();
+		};
+
+		const reg = Object.freeze({ session, incarnation, isClosed: () => closed });
+		signingSessions.set(voteStore, reg);
+		signingSessions.set(evidenceStore, reg);
+
+		const writePeerEvidence = async (value: PeerSealEvidence) => {
 			assertOpen();
-			return acquireOpfsSigningDependencyObservation(session, incarnation, input, voteStore, readReservations.acquire);
-		},
-		acquireSigningAdmission: async (enrollment: unknown): Promise<SigningNativeRead> => {
-			assertOpen();
-			const scoped = resolveSealVoterEnrollment(enrollment);
-			if (scoped === undefined) throw new TypeError("UNTRUSTED_VOTER_ENROLLMENT");
-			if (scoped.expectedIncarnation !== incarnation) throw new Error("STORAGE_LOSS");
-			const reservation = await readReservations.acquire({ objectId: scoped.objectId });
-			let released = false;
-			const admission: SigningNativeRead = Object.freeze({
-				incarnation,
-				check: async function () {
-					if (this !== admission) throw new TypeError("FOREIGN_SIGNING_ADMISSION");
-					if (released) throw new Error("NATIVE_READ_RESERVATION_RELEASED");
-					await reservation.check();
-				},
-				checkSigningScope: async function (
-					scopeInput: Readonly<{ epoch: number; round: number; signerId: string }>
-				) {
-					if (this !== admission) throw new TypeError("FOREIGN_SIGNING_ADMISSION");
-					if (released) return Object.freeze({ ok: false as const, reason: "READ_RELEASED" });
-					await reservation.check();
-					const res = session.runReadSync((db) =>
-						checkOpfsSigningScopeInTx(db, scoped.objectId, incarnation, scopeInput)
-					);
-					await reservation.check();
-					return res;
-				},
-				release: function () {
-					if (this !== admission) return Promise.reject(new TypeError("FOREIGN_SIGNING_ADMISSION"));
-					released = true;
-					return reservation.release();
-				},
+			const evidence = copyStoredPeerSealEvidence(value);
+			const identity = evidence === undefined ? undefined : storedPeerSealIdentity(evidence);
+			if (evidence === undefined || identity === undefined) {
+				return Object.freeze({ ok: false as const, reason: "MALFORMED_EVIDENCE" });
+			}
+			return session.runWrite(["signing"], (db) => {
+				const floor = readSigningFrontier(db, identity);
+				const refusal = signingMutationRefusal(db, identity.objectId, identity.epoch, incarnation);
+				if (refusal !== undefined || identity.round < floor) {
+					return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
+				}
+				const key = [identity.objectId, identity.epoch, identity.signerId] as const;
+				const raw = getSigningRow(db, "sealEvidence", key);
+				const existing = copyStoredCreatorCloseEvidenceRecord(raw);
+				const existingPeer = storedPeerSealEvidenceFromRow(raw);
+				if (existingPeer !== undefined && sameStoredPeerSealEvidence(existingPeer, evidence)) {
+					return Object.freeze({ duplicate: true, ok: true as const });
+				}
+				if (raw !== undefined && (existingPeer !== undefined || existing === undefined)) {
+					return Object.freeze({ ok: false as const, reason: "EVIDENCE_CONFLICT" });
+				}
+				putSigningRow(
+					db,
+					"sealEvidence",
+					key,
+					existing === undefined
+						? {
+								epoch: identity.epoch,
+								objectId: identity.objectId,
+								signerId: identity.signerId,
+								peerEvidence: evidence,
+							}
+						: { ...existing, peerEvidence: evidence }
+				);
+				return Object.freeze({ duplicate: false, ok: true as const });
 			});
-			return admission;
-		},
-		acquireRetirementObservation: (input) =>
-			acquireOpfsSigningRetirementObservation(
-				session,
-				incarnation,
-				input,
-				false,
-				undefined,
-				voteStore,
-				readReservations.acquire
-			),
-		acquireRecoveryRetirementObservation: (input) =>
-			acquireOpfsSigningRetirementObservation(
-				session,
-				incarnation,
-				input,
-				true,
-				undefined,
-				voteStore,
-				readReservations.acquire
-			),
-		commitQc: (enrollment: unknown, qc: unknown) => {
-			const scoped = resolveSealVoterEnrollment(enrollment);
-			return scoped === undefined
-				? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_VOTER_ENROLLMENT" }))
-				: commitQc({ ...(qc as object), ...scoped });
-		},
-		commitRoundChange: (roundChange: unknown) => {
-			const intent = consumeSealRoundChangeIntent(roundChange);
-			return intent === undefined
-				? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_ROUND_CHANGE_INTENT" }))
-				: commitRoundChange(intent);
-		},
-		commitSoloSealBatch: (batch: unknown) => {
-			const intent = consumeSealSoloBatchIntent(batch);
-			return intent === undefined
-				? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_SOLO_BATCH_INTENT", writes: 0 }))
-				: commitSoloSealBatch(intent as SoloSealBatchInput);
-		},
-		isPairedEvidenceStore: (candidate: unknown) => candidate === evidenceStore,
-		commitVote: (vote: unknown) => {
-			const intent = consumeSealVoteIntent(vote);
-			return intent === undefined
-				? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_VOTE_INTENT" }))
-				: commitVote(intent);
-		},
-		retireDetails: (request: unknown) => {
-			const intent = consumeSealDetailRetirementIntent(request);
-			return intent === undefined
-				? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_DETAIL_RETIREMENT_INTENT" }))
-				: retireDetails(intent);
-		},
-		openSnapshot: (enrollment: unknown) => {
-			const scoped = resolveSealVoterEnrollment(enrollment);
-			return scoped === undefined
-				? Promise.reject(new TypeError("untrusted voter enrollment"))
-				: openSnapshot(scoped as never);
-		},
-	} as Parameters<typeof mintSealStorePort>[0]);
+		};
 
-	const evidenceRows = await readAllEvidence();
-	const pendingCount = session.runReadSync((db) => {
-		let count = 0;
-		for (const { value } of listSigningRows(db, "voteOutbox")) {
-			const row = copiedPendingRow(value);
-			if (row !== undefined && !row.dispatched) count++;
-		}
-		return count;
-	});
+		const servePeerEvidence = async (input: Readonly<{ objectId: string; signerId: string; epoch?: number }>) => {
+			assertOpen();
+			const epoch = input.epoch ?? 0;
+			return session.runReadSync((db) => {
+				const raw = getSigningRow(db, "sealEvidence", [input.objectId, epoch, input.signerId]);
+				return storedPeerSealEvidenceFromRow(raw) ?? null;
+			});
+		};
 
-	const close = async (): Promise<void> => {
-		if (closed) return;
-		closed = true;
-		await readReservations.releaseAll();
-		session.releaseRef();
-	};
-
-	const reg = Object.freeze({ session, incarnation, isClosed: () => closed });
-	signingSessions.set(voteStore, reg);
-	signingSessions.set(evidenceStore, reg);
-
-	const writePeerEvidence = async (value: PeerSealEvidence) => {
-		assertOpen();
-		const evidence = copyStoredPeerSealEvidence(value);
-		const identity = evidence === undefined ? undefined : storedPeerSealIdentity(evidence);
-		if (evidence === undefined || identity === undefined) {
-			return Object.freeze({ ok: false as const, reason: "MALFORMED_EVIDENCE" });
-		}
-		return session.runWrite(["signing"], (db) => {
-			const floor = readSigningFrontier(db, identity);
-			const refusal = signingMutationRefusal(db, identity.objectId, identity.epoch, incarnation);
-			if (refusal !== undefined || identity.round < floor) {
-				return Object.freeze({ ok: false as const, reason: refusal ?? "SIGNING_RETIRED" });
-			}
-			const key = [identity.objectId, identity.epoch, identity.signerId] as const;
-			const raw = getSigningRow(db, "sealEvidence", key);
-			const existing = copyStoredCreatorCloseEvidenceRecord(raw);
-			const existingPeer = storedPeerSealEvidenceFromRow(raw);
-			if (existingPeer !== undefined && sameStoredPeerSealEvidence(existingPeer, evidence)) {
-				return Object.freeze({ duplicate: true, ok: true as const });
-			}
-			if (raw !== undefined && (existingPeer !== undefined || existing === undefined)) {
-				return Object.freeze({ ok: false as const, reason: "EVIDENCE_CONFLICT" });
-			}
-			putSigningRow(
-				db,
-				"sealEvidence",
-				key,
-				existing === undefined
-					? { epoch: identity.epoch, objectId: identity.objectId, signerId: identity.signerId, peerEvidence: evidence }
-					: { ...existing, peerEvidence: evidence }
-			);
-			return Object.freeze({ duplicate: false, ok: true as const });
+		const voteFacet = Object.freeze({
+			observation: Object.freeze({ incarnation, pendingCount }),
+			store: voteStore,
 		});
-	};
-
-	const servePeerEvidence = async (input: Readonly<{ objectId: string; signerId: string; epoch?: number }>) => {
-		assertOpen();
-		const epoch = input.epoch ?? 0;
-		return session.runReadSync((db) => {
-			const raw = getSigningRow(db, "sealEvidence", [input.objectId, epoch, input.signerId]);
-			return storedPeerSealEvidenceFromRow(raw) ?? null;
+		const evidenceFacet = Object.freeze({
+			observation: Object.freeze({ incarnation, evidenceCount: evidenceRows.length }),
+			persistPeerEvidence: ({ evidence }: Readonly<{ evidence: PeerSealEvidence }>) => writePeerEvidence(evidence),
+			restorePeerEvidence: ({ evidence }: Readonly<{ evidence: PeerSealEvidence }>) => writePeerEvidence(evidence),
+			servePeerEvidence,
+			store: evidenceStore,
 		});
-	};
 
-	const voteFacet = Object.freeze({
-		observation: Object.freeze({ incarnation, pendingCount }),
-		store: voteStore,
-	});
-	const evidenceFacet = Object.freeze({
-		observation: Object.freeze({ incarnation, evidenceCount: evidenceRows.length }),
-		persistPeerEvidence: ({ evidence }: Readonly<{ evidence: PeerSealEvidence }>) => writePeerEvidence(evidence),
-		restorePeerEvidence: ({ evidence }: Readonly<{ evidence: PeerSealEvidence }>) => writePeerEvidence(evidence),
-		servePeerEvidence,
-		store: evidenceStore,
-	});
-
-	void evidenceSafeRevision;
-	return Object.freeze({
-		close,
-		vote: voteFacet,
-		evidence: evidenceFacet,
-	});
+		void evidenceSafeRevision;
+		return Object.freeze({
+			close,
+			vote: voteFacet,
+			evidence: evidenceFacet,
+		});
 	} catch (error) {
 		session.releaseRef();
 		throw error;

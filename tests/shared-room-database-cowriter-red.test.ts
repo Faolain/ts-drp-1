@@ -69,12 +69,15 @@ async function sharedRoom() {
 	};
 	/** Alice's native rows in the shared issuance store. */
 	const aliceRows = async () => {
-		const store = await createNodeV3RoomStorageHost({ directory: f.directory, initialization: () => "reopen" }).openIssuance(
-			"shared"
-		);
+		const store = await createNodeV3RoomStorageHost({
+			directory: f.directory,
+			initialization: () => "reopen",
+		}).openIssuance("shared");
 		try {
 			const scope = { objectId: f.objectId, author: f.identities[1]!.author };
-			return (await store.readOutboxPage({ scope, afterKey: null, limit: 128 })).map((row) => row.commit.authorSequence);
+			return (await store.readOutboxPage({ scope, afterKey: null, limit: 128 })).map(
+				(row) => row.commit.authorSequence
+			);
 		} finally {
 			await store.close();
 		}
@@ -82,44 +85,55 @@ async function sharedRoom() {
 	return { f, creator, deliver, close, aliceRows };
 }
 
-it.fails("[shared layout, documents decision A] two writers live on one room database both install the next successor", async () => {
-	const { f, creator, deliver, close } = await sharedRoom();
-	const alice = await f.open(1, { name: "shared" });
-	const bob = await f.open(2, { name: "shared", promote: true });
-	await alice.room.issue(message("alice-1"));
-	await bob.room.issue(message("bob-1"));
-	await deliver(1, 30_000);
-	await deliver(2, 30_000);
-	await close();
-	expect(creator.room.authority()?.epoch).toBe(1);
-	expect({ alice: await outcome(f.install(alice)), bob: await outcome(f.install(bob)) }).toEqual({ alice: "ok", bob: "ok" });
-}, 300_000);
-
-it.fails("[shared layout, documents decision A] a writer opening the room database another writer used installs the next successor", async () => {
-	const { f, creator, deliver, close, aliceRows } = await sharedRoom();
-	const alice = await f.open(1, { name: "shared" });
-	await alice.room.issue(message("alice-1"));
-	await deliver(1, 30_000);
-	for (let step = 0; step < 6; step++) {
+it.fails(
+	"[shared layout, documents decision A] two writers live on one room database both install the next successor",
+	async () => {
+		const { f, creator, deliver, close } = await sharedRoom();
+		const alice = await f.open(1, { name: "shared" });
+		const bob = await f.open(2, { name: "shared", promote: true });
+		await alice.room.issue(message("alice-1"));
+		await bob.room.issue(message("bob-1"));
+		await deliver(1, 30_000);
+		await deliver(2, 30_000);
 		await close();
-		await f.install(alice);
-		await deliver(1);
-	}
-	expect(alice.room.authority()?.epoch).toBe(6);
-	// Precondition: Alice's oldest rows are pruned, her later author fences retained.
-	const retained = await aliceRows();
-	expect(retained[0]).toBeGreaterThan(0);
-	await f.stop(alice);
+		expect(creator.room.authority()?.epoch).toBe(1);
+		expect({ alice: await outcome(f.install(alice)), bob: await outcome(f.install(bob)) }).toEqual({
+			alice: "ok",
+			bob: "ok",
+		});
+	},
+	300_000
+);
 
-	const bob = await f.open(2, { name: "shared", promote: true });
-	expect(bob.room.authority()?.epoch).toBe(6);
-	await bob.room.issue(message("bob-1"));
-	await deliver(2);
-	await close();
-	expect(creator.room.authority()?.epoch).toBe(7);
-	expect(await outcome(f.install(bob))).toBe("ok");
-	expect(await outcome(bob.room.issue(message("bob-2")))).toBe("ok");
-}, 600_000);
+it.fails(
+	"[shared layout, documents decision A] a writer opening the room database another writer used installs the next successor",
+	async () => {
+		const { f, creator, deliver, close, aliceRows } = await sharedRoom();
+		const alice = await f.open(1, { name: "shared" });
+		await alice.room.issue(message("alice-1"));
+		await deliver(1, 30_000);
+		for (let step = 0; step < 6; step++) {
+			await close();
+			await f.install(alice);
+			await deliver(1);
+		}
+		expect(alice.room.authority()?.epoch).toBe(6);
+		// Precondition: Alice's oldest rows are pruned, her later author fences retained.
+		const retained = await aliceRows();
+		expect(retained[0]).toBeGreaterThan(0);
+		await f.stop(alice);
+
+		const bob = await f.open(2, { name: "shared", promote: true });
+		expect(bob.room.authority()?.epoch).toBe(6);
+		await bob.room.issue(message("bob-1"));
+		await deliver(2);
+		await close();
+		expect(creator.room.authority()?.epoch).toBe(7);
+		expect(await outcome(f.install(bob))).toBe("ok");
+		expect(await outcome(bob.room.issue(message("bob-2")))).toBe("ok");
+	},
+	600_000
+);
 
 it("[per player] two writers live, each on its own room database, both install the next successor", async () => {
 	const { f, creator, deliver, close } = await sharedRoom();
@@ -131,7 +145,10 @@ it("[per player] two writers live, each on its own room database, both install t
 	await deliver(2, 30_000, "own");
 	await close();
 	expect(creator.room.authority()?.epoch).toBe(1);
-	expect({ alice: await outcome(f.install(alice)), bob: await outcome(f.install(bob)) }).toEqual({ alice: "ok", bob: "ok" });
+	expect({ alice: await outcome(f.install(alice)), bob: await outcome(f.install(bob)) }).toEqual({
+		alice: "ok",
+		bob: "ok",
+	});
 	expect(await outcome(alice.room.issue(message("alice-2")))).toBe("ok");
 	expect(await outcome(bob.room.issue(message("bob-2")))).toBe("ok");
 }, 300_000);

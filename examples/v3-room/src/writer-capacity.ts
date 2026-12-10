@@ -52,7 +52,10 @@ export type V3RoomWriterCapacityReading = Readonly<{
 
 export interface V3RoomWriterCapacity {
 	/** One admitted vertex of the current epoch; returns that author's reading. */
-	observe(vertex: Pick<V3RoomAcceptedVertex, "author" | "epoch" | "authorSequence"> & Partial<V3RoomAcceptedVertex>, epoch: number): V3RoomWriterCapacityReading | undefined;
+	observe(
+		vertex: Pick<V3RoomAcceptedVertex, "author" | "epoch" | "authorSequence"> & Partial<V3RoomAcceptedVertex>,
+		epoch: number
+	): V3RoomWriterCapacityReading | undefined;
 	/** Authors tracked (tests, bounds). */
 	size(): number;
 }
@@ -65,7 +68,9 @@ export interface V3RoomWriterCapacity {
  * @param input.now - Milliseconds clock.
  * @returns The forecast.
  */
-export function createV3RoomWriterCapacity(input: Readonly<{ objectId: string; maxDependencies: number; now?: () => number }>): V3RoomWriterCapacity {
+export function createV3RoomWriterCapacity(
+	input: Readonly<{ objectId: string; maxDependencies: number; now?: () => number }>
+): V3RoomWriterCapacity {
 	const now = input.now ?? ((): number => performance.now());
 	const authors = new Map<string, AuthorWindow>();
 	// The row's canonical preimage is the canonical encoding of its registered fields, which the admitted
@@ -73,7 +78,8 @@ export function createV3RoomWriterCapacity(input: Readonly<{ objectId: string; m
 	// this longer, so it bounds the Writer's preimage from above.
 	const preimageLength = (vertex: Partial<V3RoomAcceptedVertex>): number | undefined => {
 		const { digest: _digest, ...fields } = vertex;
-		if (fields.operation === undefined || fields.dependencies === undefined || fields.anchor === undefined) return undefined;
+		if (fields.operation === undefined || fields.dependencies === undefined || fields.anchor === undefined)
+			return undefined;
 		try {
 			return canonicalWidth(fields);
 		} catch {
@@ -81,8 +87,12 @@ export function createV3RoomWriterCapacity(input: Readonly<{ objectId: string; m
 		}
 	};
 	return Object.freeze({
-		observe(vertex: Parameters<V3RoomWriterCapacity["observe"]>[0], epoch: number): V3RoomWriterCapacityReading | undefined {
-			if (vertex.epoch !== epoch || !Number.isSafeInteger(vertex.authorSequence) || vertex.authorSequence < 0) return undefined;
+		observe(
+			vertex: Parameters<V3RoomWriterCapacity["observe"]>[0],
+			epoch: number
+		): V3RoomWriterCapacityReading | undefined {
+			if (vertex.epoch !== epoch || !Number.isSafeInteger(vertex.authorSequence) || vertex.authorSequence < 0)
+				return undefined;
 			const length = preimageLength(vertex);
 			// A vertex whose preimage cannot be rebuilt is not forecast (the budget and idle triggers apply).
 			if (length === undefined) return undefined;

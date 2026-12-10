@@ -1,6 +1,12 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { CompactMerkleAccumulator, deriveClosedEpochArchiveAppend, EMPTY_MERKLE_ROOT, produceClosedEpochArchive, verifyInclusion } from "@ts-drp/compaction";
+import {
+	CompactMerkleAccumulator,
+	deriveClosedEpochArchiveAppend,
+	EMPTY_MERKLE_ROOT,
+	produceClosedEpochArchive,
+	verifyInclusion,
+} from "@ts-drp/compaction";
 import {
 	digestBlob,
 	type ArchiveArtifactRef,
@@ -19,9 +25,17 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { createNodeArchiveStorage } from "../src/archive.js";
 import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
-import { createCreatorCloseFixture, createCreatorArchiveSnapshot, CREATOR_PRIVATE_KEY_SEED_HEX, CREATOR_PUBLIC_KEY_HEX,
-	EXACT_AVAILABILITY_POLICY_BYTES, EXACT_PARAMETERS_BYTES, EXACT_SIGNER_SET_BYTES, independentQc,
-	loadCreatorCloseModules } from "../../../tests/fixtures/phase-5e-v3/creator-close-contract.js";
+import {
+	createCreatorCloseFixture,
+	createCreatorArchiveSnapshot,
+	CREATOR_PRIVATE_KEY_SEED_HEX,
+	CREATOR_PUBLIC_KEY_HEX,
+	EXACT_AVAILABILITY_POLICY_BYTES,
+	EXACT_PARAMETERS_BYTES,
+	EXACT_SIGNER_SET_BYTES,
+	independentQc,
+	loadCreatorCloseModules,
+} from "../../../tests/fixtures/phase-5e-v3/creator-close-contract.js";
 import { consumeSealSigningRequest } from "../../protocol-v3/src/internal/seal-signing-request.js";
 
 // Mechanical native-storage scenarios only: no authenticated Chat history/Phase 7 gate is claimed.
@@ -102,57 +116,96 @@ function append(expected: ArchiveIndexPosition, previous = new CompactMerkleAccu
 	};
 	return { declaration, artifacts, accumulator };
 }
-function capacityRequest(plan: ReturnType<typeof append>,continuation = plan): ArchiveCapacityDeclaration {
-	const bound = (source: typeof plan) => ({artifactBytes:source.artifacts.reduce((n,artifact) => n + artifact.bytes.byteLength,0),
-		artifactCount:source.artifacts.length,indexEntries:source.declaration.indexEntries.length,
-		maxArtifactBytes:Math.max(...source.artifacts.map(artifact => artifact.bytes.byteLength))});
-	return {objectId,pinnedGenesisAnchorDigest:genesis,sourceEpoch:plan.declaration.sourceEpoch,
-		sourceAnchorDigest:plan.declaration.sourceAnchorDigest,expected:plan.declaration.expected,current:bound(plan),continuation:bound(continuation)};
+function capacityRequest(plan: ReturnType<typeof append>, continuation = plan): ArchiveCapacityDeclaration {
+	const bound = (source: typeof plan) => ({
+		artifactBytes: source.artifacts.reduce((n, artifact) => n + artifact.bytes.byteLength, 0),
+		artifactCount: source.artifacts.length,
+		indexEntries: source.declaration.indexEntries.length,
+		maxArtifactBytes: Math.max(...source.artifacts.map((artifact) => artifact.bytes.byteLength)),
+	});
+	return {
+		objectId,
+		pinnedGenesisAnchorDigest: genesis,
+		sourceEpoch: plan.declaration.sourceEpoch,
+		sourceAnchorDigest: plan.declaration.sourceAnchorDigest,
+		expected: plan.declaration.expected,
+		current: bound(plan),
+		continuation: bound(continuation),
+	};
 }
 
 test("native archive pre-admission promise survives concurrent retry reopen and exact interrupted conversion without double spend", async () => {
-	const file = await filename();let owner = open(file);
-	const plan = append((await owner.inspect()).position),request = capacityRequest(plan);
-	const [left,right] = await Promise.all([owner.reserveCapacity(request),owner.reserveCapacity(request)]);
+	const file = await filename();
+	let owner = open(file);
+	const plan = append((await owner.inspect()).position),
+		request = capacityRequest(plan);
+	const [left, right] = await Promise.all([owner.reserveCapacity(request), owner.reserveCapacity(request)]);
 	expect(left).toEqual(right);
-	const promised = await owner.inspect(),before = controlBytes(file);
-	expect(promised.capacityPromise?.reservedEncodedBytes).toBeGreaterThan(request.current.artifactBytes + request.continuation.artifactBytes);
-	await expect(owner.reserveCapacity({...request,sourceAnchorDigest:"5".repeat(64)})).rejects.toThrow(/BASIS_CONFLICT/);
-	await expect(owner.reserveCapacity({...request,expected:{...request.expected,revision:1}})).rejects.toThrow(/STALE/);
-	await expect(owner.reserveCapacity({...request,objectId:"foreign"})).rejects.toThrow(/SCOPE/);
+	const promised = await owner.inspect(),
+		before = controlBytes(file);
+	expect(promised.capacityPromise?.reservedEncodedBytes).toBeGreaterThan(
+		request.current.artifactBytes + request.continuation.artifactBytes
+	);
+	await expect(owner.reserveCapacity({ ...request, sourceAnchorDigest: "5".repeat(64) })).rejects.toThrow(
+		/BASIS_CONFLICT/
+	);
+	await expect(owner.reserveCapacity({ ...request, expected: { ...request.expected, revision: 1 } })).rejects.toThrow(
+		/STALE/
+	);
+	await expect(owner.reserveCapacity({ ...request, objectId: "foreign" })).rejects.toThrow(/SCOPE/);
 	expect(controlBytes(file)).toEqual(before);
-	await owner.close();owner = open(file,"reopen");
+	await owner.close();
+	owner = open(file, "reopen");
 	expect(await owner.inspect()).toEqual(promised);
 	expect(await owner.reserveCapacity(request)).toEqual(left);
-	const begun = await owner.beginAppend(plan.declaration),converting = await owner.inspect();
-	expect(converting.reservedAppendBytes + converting.capacityPromise!.reservedEncodedBytes).toBe(left.reservedEncodedBytes);
-	await owner.writeArtifact({intentDigest:begun.intentDigest,...plan.artifacts[0]!});
-	const partial = await owner.inspect();await owner.close();owner = open(file,"reopen");
+	const begun = await owner.beginAppend(plan.declaration),
+		converting = await owner.inspect();
+	expect(converting.reservedAppendBytes + converting.capacityPromise!.reservedEncodedBytes).toBe(
+		left.reservedEncodedBytes
+	);
+	await owner.writeArtifact({ intentDigest: begun.intentDigest, ...plan.artifacts[0]! });
+	const partial = await owner.inspect();
+	await owner.close();
+	owner = open(file, "reopen");
 	expect(await owner.inspect()).toEqual(partial);
 	expect(await owner.reserveCapacity(request)).toEqual(partial.capacityPromise);
 	expect(await owner.beginAppend(plan.declaration)).toEqual(begun);
-	for (const artifact of plan.artifacts) await owner.writeArtifact({intentDigest:begun.intentDigest,...artifact});
+	for (const artifact of plan.artifacts) await owner.writeArtifact({ intentDigest: begun.intentDigest, ...artifact });
 	const prepared = await owner.prepareAppend(begun.intentDigest);
-	const result = await owner.commitPreparedAppend({intentDigest:begun.intentDigest,expected:plan.declaration.expected});
+	const result = await owner.commitPreparedAppend({
+		intentDigest: begun.intentDigest,
+		expected: plan.declaration.expected,
+	});
 	expect(result).toEqual(prepared.target);
 	expect((await owner.inspect()).capacityPromise!.reservedEncodedBytes).toBeGreaterThan(0);
-	await owner.close();owner = open(file,"reopen");
+	await owner.close();
+	owner = open(file, "reopen");
 	const read = await owner.acquireRead(result);
-	try {for (const artifact of plan.artifacts) expect(await read.readArtifact(artifact.ref)).toEqual(artifact.bytes);}
-	finally {await read.release();}
+	try {
+		for (const artifact of plan.artifacts) expect(await read.readArtifact(artifact.ref)).toEqual(artifact.bytes);
+	} finally {
+		await read.release();
+	}
 });
 
 test("native archive incremental promise refuses extra admission before effects while funded old current and continuation drain", async () => {
-	const file = await filename(),owner = open(file,"create",{...capacity,maxArtifacts:8});
-	const first = append((await owner.inspect()).position),request = capacityRequest(first);
-	await owner.reserveCapacity(request);const before = controlBytes(file);
-	const larger = append(first.declaration.expected,undefined,3);
+	const file = await filename(),
+		owner = open(file, "create", { ...capacity, maxArtifacts: 8 });
+	const first = append((await owner.inspect()).position),
+		request = capacityRequest(first);
+	await owner.reserveCapacity(request);
+	const before = controlBytes(file);
+	const larger = append(first.declaration.expected, undefined, 3);
 	await expect(owner.reserveCapacity(capacityRequest(larger))).rejects.toThrow(/CAPACITY/);
 	expect(controlBytes(file)).toEqual(before);
-	const done = await complete(owner,first),next = append(done.committed,first.accumulator);
+	const done = await complete(owner, first),
+		next = append(done.committed, first.accumulator);
 	const nextRequest = capacityRequest(next);
-	await owner.reserveCapacity({...nextRequest,continuation:{artifactBytes:0,artifactCount:0,indexEntries:0,maxArtifactBytes:0}});
-	const continued = await complete(owner,next);
+	await owner.reserveCapacity({
+		...nextRequest,
+		continuation: { artifactBytes: 0, artifactCount: 0, indexEntries: 0, maxArtifactBytes: 0 },
+	});
+	const continued = await complete(owner, next);
 	expect(continued.committed.lastOrdinal).toBe(3);
 	expect((await owner.inspect()).storedArtifacts).toBe(8);
 });
@@ -254,7 +307,9 @@ test("native archive bounded frontier captures exact current peaks, isolates mut
 	for (const peak of first.peaks) peak?.fill(0);
 	const second = await read.readIndexFrontier();
 	expect(second).toEqual(plan.accumulator.snapshot());
-	expect(hex(CompactMerkleAccumulator.fromSnapshot({ size: second.size, peaks: [...second.peaks] }).root())).toBe(completed.committed.root);
+	expect(hex(CompactMerkleAccumulator.fromSnapshot({ size: second.size, peaks: [...second.peaks] }).root())).toBe(
+		completed.committed.root
+	);
 	const admitted = read.readIndexFrontier();
 	const released = read.release();
 	await expect(read.readIndexFrontier()).rejects.toThrow(/REVOKED/);
@@ -265,35 +320,47 @@ test("native archive bounded frontier captures exact current peaks, isolates mut
 	expect((await owner.inspect()).position).toEqual(completed.committed);
 	const next = append(completed.committed, plan.accumulator, 1);
 	await owner.beginAppend(next.declaration);
-	const oldSource = { sourceEpoch: plan.declaration.sourceEpoch, sourceAnchorDigest: plan.declaration.sourceAnchorDigest,
-		sourceCloseSetRoot: plan.declaration.sourceCloseSetRoot };
+	const oldSource = {
+		sourceEpoch: plan.declaration.sourceEpoch,
+		sourceAnchorDigest: plan.declaration.sourceAnchorDigest,
+		sourceCloseSetRoot: plan.declaration.sourceCloseSetRoot,
+	};
 	expect((await owner.readAppendDeclaration(oldSource))?.phase).toBe("committed");
-	expect((await owner.readAppendDeclaration({ ...oldSource, sourceEpoch: next.declaration.sourceEpoch }))?.phase).toBe("writing");
+	expect((await owner.readAppendDeclaration({ ...oldSource, sourceEpoch: next.declaration.sourceEpoch }))?.phase).toBe(
+		"writing"
+	);
 	expect(await owner.readAppendDeclaration({ ...oldSource, sourceAnchorDigest: "f".repeat(64) })).toBeNull();
 });
 
 test("native archive append-artifact count capacity refuses before effects while exact admitted work resumes and drains", async () => {
-	const file = await filename(), owner = open(file);
+	const file = await filename(),
+		owner = open(file);
 	const empty = await owner.inspect();
 	const oversized = append(empty.position, undefined, Math.floor(capacity.maxAppendArtifacts / 2) + 1);
 	expect(oversized.declaration.artifacts.length).toBe(10);
 	await expect(owner.beginAppend(oversized.declaration)).rejects.toMatchObject({
-		code: "ARCHIVE_CAPACITY", capacityKind: "append-artifacts", requiredArtifacts: 10, maxAppendArtifacts: 8,
+		code: "ARCHIVE_CAPACITY",
+		capacityKind: "append-artifacts",
+		requiredArtifacts: 10,
+		maxAppendArtifacts: 8,
 	});
 	expect(await owner.inspect()).toEqual(empty);
 	// Foreign scope remains malformed, rather than acquiring a capacity exception.
-	await expect(owner.beginAppend({ ...oversized.declaration, objectId: "creator:foreign" }))
-		.rejects.toMatchObject({ code: "ARCHIVE_INVALID_ARGUMENT" });
+	await expect(owner.beginAppend({ ...oversized.declaration, objectId: "creator:foreign" })).rejects.toMatchObject({
+		code: "ARCHIVE_INVALID_ARGUMENT",
+	});
 	expect(await owner.inspect()).toEqual(empty);
 	const admitted = append(empty.position, undefined, 2);
 	const begun = await owner.beginAppend(admitted.declaration);
 	await owner.writeArtifact({ intentDigest: begun.intentDigest, ...admitted.artifacts[0]! });
-	const retained = await owner.inspect(), retainedControl = controlBytes(file);
+	const retained = await owner.inspect(),
+		retainedControl = controlBytes(file);
 	await expect(owner.beginAppend(oversized.declaration)).rejects.toMatchObject({ code: "ARCHIVE_CAPACITY" });
 	expect(await owner.inspect()).toEqual(retained);
 	expect(controlBytes(file)).toEqual(retainedControl);
 	expect(await owner.beginAppend(admitted.declaration)).toEqual(begun);
-	for (const artifact of admitted.artifacts) await owner.writeArtifact({ intentDigest: begun.intentDigest, ...artifact });
+	for (const artifact of admitted.artifacts)
+		await owner.writeArtifact({ intentDigest: begun.intentDigest, ...artifact });
 	await owner.prepareAppend(begun.intentDigest);
 	const committed = await owner.commitPreparedAppend({ intentDigest: begun.intentDigest, expected: empty.position });
 	expect(committed.root).toBe(admitted.declaration.targetRoot);
@@ -302,7 +369,9 @@ test("native archive append-artifact count capacity refuses before effects while
 	try {
 		for (const artifact of admitted.artifacts) expect(await read.readArtifact(artifact.ref)).toEqual(artifact.bytes);
 		await read.check();
-	} finally { await read.release(); }
+	} finally {
+		await read.release();
+	}
 });
 
 test("native source-derived archive bytes remain prepared until independent creator certification and persist exact target readback", async () => {
@@ -310,85 +379,163 @@ test("native source-derived archive bytes remain prepared until independent crea
 	const source = await createCreatorCloseFixture(hex(EMPTY_MERKLE_ROOT));
 	const limits = { maxSegmentBytes: 4096, maxRecordsPerSegment: 2, chunkBytes: 1024, maxChunks: 4, maxSegments: 4 };
 	const archive = await produceClosedEpochArchive({ ...source.archiveSource, limits });
-	const plan = await deriveClosedEpochArchiveAppend({ archive, expectedPreviousRoot: hex(EMPTY_MERKLE_ROOT),
-		previousSnapshot: new CompactMerkleAccumulator().snapshot(), previousEndOrdinal: -1, limits });
+	const plan = await deriveClosedEpochArchiveAppend({
+		archive,
+		expectedPreviousRoot: hex(EMPTY_MERKLE_ROOT),
+		previousSnapshot: new CompactMerkleAccumulator().snapshot(),
+		previousEndOrdinal: -1,
+		limits,
+	});
 	const file = await filename();
-	const options = { filename: file, objectId: archive.objectId, pinnedGenesisAnchorDigest: source.anchorDigest, capacity };
-	let owner = createNodeArchiveStorage({ ...options, initialization: "create" }); owners.push(owner);
+	const options = {
+		filename: file,
+		objectId: archive.objectId,
+		pinnedGenesisAnchorDigest: source.anchorDigest,
+		capacity,
+	};
+	let owner = createNodeArchiveStorage({ ...options, initialization: "create" });
+	owners.push(owner);
 	const expected = (await owner.inspect()).position;
-	const declaration: ArchiveAppendDeclaration = { objectId: archive.objectId, pinnedGenesisAnchorDigest: source.anchorDigest,
-		sourceEpoch: archive.epoch, sourceAnchorDigest: archive.sourceAnchorDigest, sourceCloseSetRoot: archive.closeSetRoot,
-		expected, targetRoot: plan.binding.targetArchiveIndexRoot, artifacts: plan.artifacts.map(artifact => artifact.ref), indexEntries: plan.indexEntries };
+	const declaration: ArchiveAppendDeclaration = {
+		objectId: archive.objectId,
+		pinnedGenesisAnchorDigest: source.anchorDigest,
+		sourceEpoch: archive.epoch,
+		sourceAnchorDigest: archive.sourceAnchorDigest,
+		sourceCloseSetRoot: archive.closeSetRoot,
+		expected,
+		targetRoot: plan.binding.targetArchiveIndexRoot,
+		artifacts: plan.artifacts.map((artifact) => artifact.ref),
+		indexEntries: plan.indexEntries,
+	};
 	const begun = await owner.beginAppend(declaration);
 	for (const artifact of plan.artifacts) await owner.writeArtifact({ intentDigest: begun.intentDigest, ...artifact });
 	const prepared = await owner.prepareAppend(begun.intentDigest);
 	expect((await owner.inspect()).position).toEqual(expected);
 	expect(prepared.target.root).toBe(plan.binding.targetArchiveIndexRoot);
-	const sourceIdentity = { sourceEpoch: archive.epoch, sourceAnchorDigest: archive.sourceAnchorDigest, sourceCloseSetRoot: archive.closeSetRoot };
-	expect(await owner.readAppendDeclaration(sourceIdentity)).toEqual({ intentDigest: begun.intentDigest, declaration, phase: "prepared" });
+	const sourceIdentity = {
+		sourceEpoch: archive.epoch,
+		sourceAnchorDigest: archive.sourceAnchorDigest,
+		sourceCloseSetRoot: archive.closeSetRoot,
+	};
+	expect(await owner.readAppendDeclaration(sourceIdentity)).toEqual({
+		intentDigest: begun.intentDigest,
+		declaration,
+		phase: "prepared",
+	});
 	// Preparation does not publish the index, but its exact immutable artifacts must be
 	// readable under the old-position reservation for the owner's precommit proof charges.
 	const preparedRead = await owner.acquireRead(expected);
 	try {
-		for (const artifact of plan.artifacts) expect(await preparedRead.readArtifact(artifact.ref)).toEqual(artifact.bytes);
+		for (const artifact of plan.artifacts)
+			expect(await preparedRead.readArtifact(artifact.ref)).toEqual(artifact.bytes);
 		await preparedRead.check();
-	} finally { await preparedRead.release(); }
+	} finally {
+		await preparedRead.release();
+	}
 	expect((await owner.inspect()).position).toEqual(expected);
 	const modules = await loadCreatorCloseModules();
 	const targetSnapshot = createCreatorArchiveSnapshot(source, plan.binding.targetArchiveIndexRoot);
-	const close = modules.creator.prepareCreatorClose({ aclDigest: targetSnapshot.aclDigest,
-		archiveIndexRoot: plan.binding.targetArchiveIndexRoot, archiveAppend: plan.binding,
-		blueprintDigest: String(source.currentAnchor.blueprintDigest), closeReason: "creator-requested",
-		closeSetCount: source.commitment.closeSetCount, closeSetRoot: source.commitment.closeSetRoot, currentTrust: source.currentTrust,
-		exactCanonicalAvailabilityPolicyBytes: EXACT_AVAILABILITY_POLICY_BYTES, exactCanonicalNextSignerSetBytes: EXACT_SIGNER_SET_BYTES,
-		exactCanonicalParametersBytes: EXACT_PARAMETERS_BYTES, exactCanonicalSnapshotManifestBytes: targetSnapshot.exactCanonicalManifestBytes,
-		historyRoot: source.commitment.historyRoot, historySize: source.commitment.historySize,
-		snapshotManifestDigest: targetSnapshot.manifestDigest, stateDigest: targetSnapshot.stateDigest });
+	const close = modules.creator.prepareCreatorClose({
+		aclDigest: targetSnapshot.aclDigest,
+		archiveIndexRoot: plan.binding.targetArchiveIndexRoot,
+		archiveAppend: plan.binding,
+		blueprintDigest: String(source.currentAnchor.blueprintDigest),
+		closeReason: "creator-requested",
+		closeSetCount: source.commitment.closeSetCount,
+		closeSetRoot: source.commitment.closeSetRoot,
+		currentTrust: source.currentTrust,
+		exactCanonicalAvailabilityPolicyBytes: EXACT_AVAILABILITY_POLICY_BYTES,
+		exactCanonicalNextSignerSetBytes: EXACT_SIGNER_SET_BYTES,
+		exactCanonicalParametersBytes: EXACT_PARAMETERS_BYTES,
+		exactCanonicalSnapshotManifestBytes: targetSnapshot.exactCanonicalManifestBytes,
+		historyRoot: source.commitment.historyRoot,
+		historySize: source.commitment.historySize,
+		snapshotManifestDigest: targetSnapshot.manifestDigest,
+		stateDigest: targetSnapshot.stateDigest,
+	});
 	if (!close.ok) throw new Error(close.reason);
-	const opened = modules.seal.openSealAuthority({ signerPublicKey: hashBytes(CREATOR_PUBLIC_KEY_HEX), trust: source.currentTrust });
+	const opened = modules.seal.openSealAuthority({
+		signerPublicKey: hashBytes(CREATOR_PUBLIC_KEY_HEX),
+		trust: source.currentTrust,
+	});
 	if (!opened.ok) throw new Error(opened.reason);
 	// A commit vote requires this authority's verified prepare QC for the same round and value
 	// (ad4539d1, before this test existed): run the q=1 prepare round first.
-	const prepareVote = modules.seal.prepareSealVote({ authority: opened.authority, exactCanonicalCutValueBytes: close.exactCanonicalCutValueBytes, phase: "prepare", round: 0 });
+	const prepareVote = modules.seal.prepareSealVote({
+		authority: opened.authority,
+		exactCanonicalCutValueBytes: close.exactCanonicalCutValueBytes,
+		phase: "prepare",
+		round: 0,
+	});
 	if (!prepareVote.ok) throw new Error(prepareVote.reason);
 	// ea4eb158: consuming a seal signing request yields its captured {digest, scope, admission}.
 	const prepareDigest = consumeSealSigningRequest(prepareVote.signingRequest)?.digest;
 	if (!(prepareDigest instanceof Uint8Array)) throw new Error("missing one-use archive prepare vote request");
-	const prepareQc = independentQc({ exactCanonicalPreimageBytes: prepareVote.exactCanonicalPreimageBytes,
-		signature: ed25519.sign(prepareDigest, hashBytes(CREATOR_PRIVATE_KEY_SEED_HEX)) });
-	const verifiedPrepare = modules.seal.verifySealQC({ authority: opened.authority, exactCanonicalQcBytes: prepareQc.exactCanonicalQcBytes });
+	const prepareQc = independentQc({
+		exactCanonicalPreimageBytes: prepareVote.exactCanonicalPreimageBytes,
+		signature: ed25519.sign(prepareDigest, hashBytes(CREATOR_PRIVATE_KEY_SEED_HEX)),
+	});
+	const verifiedPrepare = modules.seal.verifySealQC({
+		authority: opened.authority,
+		exactCanonicalQcBytes: prepareQc.exactCanonicalQcBytes,
+	});
 	if (!verifiedPrepare.ok) throw new Error(verifiedPrepare.reason);
-	const vote = modules.seal.prepareSealVote({ authority: opened.authority, exactCanonicalCutValueBytes: close.exactCanonicalCutValueBytes, phase: "commit", round: 0 });
+	const vote = modules.seal.prepareSealVote({
+		authority: opened.authority,
+		exactCanonicalCutValueBytes: close.exactCanonicalCutValueBytes,
+		phase: "commit",
+		round: 0,
+	});
 	if (!vote.ok) throw new Error(vote.reason);
 	const voteDigest = consumeSealSigningRequest(vote.signingRequest)?.digest;
 	if (!(voteDigest instanceof Uint8Array)) throw new Error("missing one-use archive vote request");
-	const qc = independentQc({ exactCanonicalPreimageBytes: vote.exactCanonicalPreimageBytes,
-		signature: ed25519.sign(voteDigest, hashBytes(CREATOR_PRIVATE_KEY_SEED_HEX)) });
-	const successor = modules.creator.prepareCreatorSuccessor({ authority: opened.authority, close: close.close, exactCanonicalCommitQcBytes: qc.exactCanonicalQcBytes });
+	const qc = independentQc({
+		exactCanonicalPreimageBytes: vote.exactCanonicalPreimageBytes,
+		signature: ed25519.sign(voteDigest, hashBytes(CREATOR_PRIVATE_KEY_SEED_HEX)),
+	});
+	const successor = modules.creator.prepareCreatorSuccessor({
+		authority: opened.authority,
+		close: close.close,
+		exactCanonicalCommitQcBytes: qc.exactCanonicalQcBytes,
+	});
 	if (!successor.ok) throw new Error(successor.reason);
 	const anchorDigest = modules.request.consumeCreatorAnchorSigningRequest(successor.signingRequest)?.digest;
 	if (!(anchorDigest instanceof Uint8Array)) throw new Error("missing one-use archive anchor request");
-	const completed = modules.creator.completeCreatorSuccessor({ preparation: successor.preparation,
-		detachedSignature: ed25519.sign(anchorDigest, hashBytes(CREATOR_PRIVATE_KEY_SEED_HEX)) });
+	const completed = modules.creator.completeCreatorSuccessor({
+		preparation: successor.preparation,
+		detachedSignature: ed25519.sign(anchorDigest, hashBytes(CREATOR_PRIVATE_KEY_SEED_HEX)),
+	});
 	if (!completed.ok) throw new Error(completed.reason);
-	expect(modules.creator.openCreatorSuccessorTrust({ currentTrust: source.currentTrust,
-		exactCanonicalCutValueBytes: close.exactCanonicalCutValueBytes, exactCanonicalCommitQcBytes: qc.exactCanonicalQcBytes,
-		exactCanonicalTrustStateRecordBytes: completed.exactCanonicalTrustStateRecordBytes }).ok).toBe(true);
+	expect(
+		modules.creator.openCreatorSuccessorTrust({
+			currentTrust: source.currentTrust,
+			exactCanonicalCutValueBytes: close.exactCanonicalCutValueBytes,
+			exactCanonicalCommitQcBytes: qc.exactCanonicalQcBytes,
+			exactCanonicalTrustStateRecordBytes: completed.exactCanonicalTrustStateRecordBytes,
+		}).ok
+	).toBe(true);
 	const anchor = decodeCanonical(successor.exactCanonicalAnchorPreimageBytes) as Record<string, unknown>;
 	expect(anchor.archiveIndexRoot).toBe(prepared.target.root);
 	const committed = await owner.commitPreparedAppend({ intentDigest: begun.intentDigest, expected });
 	expect(committed).toEqual(prepared.target);
 	await owner.close();
-	owner = createNodeArchiveStorage({ ...options, initialization: "reopen" }); owners.push(owner);
+	owner = createNodeArchiveStorage({ ...options, initialization: "reopen" });
+	owners.push(owner);
 	const durable = await owner.readAppendDeclaration(sourceIdentity);
 	expect(durable).toEqual({ intentDigest: begun.intentDigest, declaration, phase: "committed" });
 	if (durable !== null) Reflect.set(durable.declaration.artifacts[0]!, "digest", "f".repeat(64));
-	expect(await owner.readAppendDeclaration(sourceIdentity)).toEqual({ intentDigest: begun.intentDigest, declaration, phase: "committed" });
+	expect(await owner.readAppendDeclaration(sourceIdentity)).toEqual({
+		intentDigest: begun.intentDigest,
+		declaration,
+		phase: "committed",
+	});
 	expect(await owner.commitPreparedAppend({ intentDigest: begun.intentDigest, expected })).toEqual(committed);
 	const read = await owner.acquireRead(committed);
 	for (const artifact of plan.artifacts) expect(await read.readArtifact(artifact.ref)).toEqual(artifact.bytes);
 	const frontier = await read.readIndexFrontier();
-	expect(hex(CompactMerkleAccumulator.fromSnapshot({ size: frontier.size, peaks: [...frontier.peaks] }).root())).toBe(anchor.archiveIndexRoot);
+	expect(hex(CompactMerkleAccumulator.fromSnapshot({ size: frontier.size, peaks: [...frontier.peaks] }).root())).toBe(
+		anchor.archiveIndexRoot
+	);
 	await read.release();
 });
 

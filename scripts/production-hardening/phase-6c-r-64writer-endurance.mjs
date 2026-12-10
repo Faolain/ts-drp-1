@@ -192,11 +192,7 @@ export function evaluateR10Report(report) {
 	if (zoneCount > 1 && topology !== "multi-zone-sharded") {
 		throw new TypeError(`R10_TOPOLOGY_WRITER_MISMATCH:${String(topology)}:zones=${String(zoneCount)}`);
 	}
-	if (
-		zoneCount === 1 &&
-		topology !== "single-room-single-process" &&
-		topology !== "single-room-sharded"
-	) {
+	if (zoneCount === 1 && topology !== "single-room-single-process" && topology !== "single-room-sharded") {
 		throw new TypeError(`R10_TOPOLOGY_WRITER_MISMATCH:${String(topology)}:zones=1`);
 	}
 	if (zoneCount === 1 && report.mode === "single" && topology !== "single-room-single-process") {
@@ -333,7 +329,12 @@ export function evaluateR10Report(report) {
 				throw new TypeError(`${labelPrefix}R10_HEAP_SAMPLE_INVALID:${String(index)}`);
 			}
 			const { heapUsed, arrayBuffers, ownedBytes, rss } = sample.memory;
-			if (!Number.isFinite(heapUsed) || !Number.isFinite(arrayBuffers) || !Number.isFinite(ownedBytes) || !Number.isFinite(rss)) {
+			if (
+				!Number.isFinite(heapUsed) ||
+				!Number.isFinite(arrayBuffers) ||
+				!Number.isFinite(ownedBytes) ||
+				!Number.isFinite(rss)
+			) {
 				throw new TypeError(`${labelPrefix}R10_MEMORY_ACCOUNTING_INVALID:${String(index)}`);
 			}
 			if (ownedBytes !== heapUsed + arrayBuffers) {
@@ -404,8 +405,7 @@ export function evaluateR10Report(report) {
 
 	return Object.freeze({
 		// Same-room R10 acceptance eligibility applies strictly to single-room runs, never multi-zone throughput runs.
-		acceptanceEligible:
-			targetEpochs >= R10_ACCEPTANCE_EPOCHS && zoneCount === 1 && topology !== "multi-zone-sharded",
+		acceptanceEligible: targetEpochs >= R10_ACCEPTANCE_EPOCHS && zoneCount === 1 && topology !== "multi-zone-sharded",
 		arrayBufferSlope,
 		completedTransitions,
 		creatorRestarts,
@@ -1876,7 +1876,10 @@ export async function runR10Sharded(options = {}) {
 
 	const allPids = zoneReports.flatMap((report) => [...report.sharded.childProcessSummary.pids]);
 	const spawnedCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.spawnedCount, 0);
-	const cleanExitCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.cleanExitCount, 0);
+	const cleanExitCount = zoneReports.reduce(
+		(acc, report) => acc + report.sharded.childProcessSummary.cleanExitCount,
+		0
+	);
 	const orphanCount = zoneReports.reduce((acc, report) => acc + report.sharded.childProcessSummary.orphanCount, 0);
 	const childCpuSeconds = zoneReports.reduce((acc, report) => acc + report.sharded.cpu.childCpuSeconds, 0);
 	const totalCpuSeconds = parentCpuSeconds + childCpuSeconds;

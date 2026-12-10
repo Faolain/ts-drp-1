@@ -23,10 +23,7 @@ export const BINARY_ACL_V4_FLAG_EXPLICIT_FINALITY_KEY = 0x10 as const;
 export const BINARY_ACL_V4_FLAG_FINALITY_KEY_EQUALS_AUTHOR = 0x20 as const;
 
 const VALID_ROLE_BITS =
-	BINARY_ACL_V4_ROLE_ADMIN |
-	BINARY_ACL_V4_ROLE_FINALITY |
-	BINARY_ACL_V4_ROLE_REFEREE |
-	BINARY_ACL_V4_ROLE_WRITER;
+	BINARY_ACL_V4_ROLE_ADMIN | BINARY_ACL_V4_ROLE_FINALITY | BINARY_ACL_V4_ROLE_REFEREE | BINARY_ACL_V4_ROLE_WRITER;
 const VALID_ROLE_MASK_BITS =
 	VALID_ROLE_BITS | BINARY_ACL_V4_FLAG_EXPLICIT_FINALITY_KEY | BINARY_ACL_V4_FLAG_FINALITY_KEY_EQUALS_AUTHOR;
 
@@ -197,7 +194,7 @@ function writeVarUint(out: number[], value: number): void {
 	}
 	let v = value;
 	while (v >= 0x80) {
-		out.push((v % 0x80) | 0x80);
+		out.push(v % 0x80 | 0x80);
 		v = Math.floor(v / 0x80);
 	}
 	out.push(v);
@@ -233,7 +230,10 @@ function roleMaskToGroups(roleMask: number): readonly LatchedAclGroup[] {
 	return Object.freeze(groups);
 }
 
-function groupsToRoleBits(groups: readonly LatchedAclGroup[], compatVersion: BinaryAclV4CompatVersion): number | undefined {
+function groupsToRoleBits(
+	groups: readonly LatchedAclGroup[],
+	compatVersion: BinaryAclV4CompatVersion
+): number | undefined {
 	if (!Array.isArray(groups) || groups.length === 0) return undefined;
 	let mask = 0;
 	for (const g of groups) {
@@ -443,7 +443,9 @@ export function decodeBinaryAclV4(
 	}
 	if (
 		options?.expectedEpoch !== undefined &&
-		(typeof options.expectedEpoch !== "number" || !Number.isSafeInteger(options.expectedEpoch) || options.expectedEpoch < 0)
+		(typeof options.expectedEpoch !== "number" ||
+			!Number.isSafeInteger(options.expectedEpoch) ||
+			options.expectedEpoch < 0)
 	) {
 		return Object.freeze({ ok: false, reason: "malformed-input" });
 	}
@@ -683,10 +685,14 @@ export function authorizeBinaryAclV4(
 		case "application-write":
 			return Object.freeze({
 				ok: true,
-				authorized: member !== undefined && (input.acl.permissionless || (member.roleMask & BINARY_ACL_V4_ROLE_WRITER) !== 0),
+				authorized:
+					member !== undefined && (input.acl.permissionless || (member.roleMask & BINARY_ACL_V4_ROLE_WRITER) !== 0),
 			});
 		case "admin":
-			return Object.freeze({ ok: true, authorized: member !== undefined && (member.roleMask & BINARY_ACL_V4_ROLE_ADMIN) !== 0 });
+			return Object.freeze({
+				ok: true,
+				authorized: member !== undefined && (member.roleMask & BINARY_ACL_V4_ROLE_ADMIN) !== 0,
+			});
 		case "finality":
 			return Object.freeze({
 				ok: true,

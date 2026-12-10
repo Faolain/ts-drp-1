@@ -70,7 +70,10 @@ it("a closed-data source that meets the live journal's held native read reservat
 		// Control: the same acquisition with the reservation free authenticates the source.
 		const control = await acquireCreatorForwardPromotionSource(context, closedEpoch, { sealed: true });
 		expect(control.ok, JSON.stringify(control)).toBe(true);
-		if (control.ok) await required(resolveCreatorForwardPromotionSource(control.observation, store as never, snapshotStore as never)).release();
+		if (control.ok)
+			await required(
+				resolveCreatorForwardPromotionSource(control.observation, store as never, snapshotStore as never)
+			).release();
 		// Another holder has this journal owner's one native read reservation.
 		const reserve = Reflect.get(liveJournalStore, "acquireNativeReadReservation") as (
 			input: Readonly<{ objectId: string }>
@@ -87,7 +90,10 @@ it("a closed-data source that meets the live journal's held native read reservat
 		// Contention only: with the holder gone, the same acquisition succeeds again.
 		const retried = await acquireCreatorForwardPromotionSource(context, closedEpoch, { sealed: true });
 		expect(retried.ok, JSON.stringify(retried)).toBe(true);
-		if (retried.ok) await required(resolveCreatorForwardPromotionSource(retried.observation, store as never, snapshotStore as never)).release();
+		if (retried.ok)
+			await required(
+				resolveCreatorForwardPromotionSource(retried.observation, store as never, snapshotStore as never)
+			).release();
 	} finally {
 		await liveJournalStore.close();
 		await snapshotStore.close();

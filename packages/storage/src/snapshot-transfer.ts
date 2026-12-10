@@ -1522,14 +1522,31 @@ function retirementTurnoverFrontier(
 }
 /** Original native control schema; numerical slots grant neither a scope nor
  * retirement authority. The native capture below still validates every field. */
-function retirementControlFields<O, I, R, S, A, C>(input: Readonly<{
-	objectId: O; incarnation: I; revision: R; sequence: S; active: A; completed: C;
-}>) {
-	return {kind: "snapshot-retirement-control-1" as const, objectId: input.objectId, incarnation: input.incarnation,
-		revision: input.revision, sequence: input.sequence, active: input.active, completed: input.completed};
+function retirementControlFields<O, I, R, S, A, C>(
+	input: Readonly<{
+		objectId: O;
+		incarnation: I;
+		revision: R;
+		sequence: S;
+		active: A;
+		completed: C;
+	}>
+) {
+	return {
+		kind: "snapshot-retirement-control-1" as const,
+		objectId: input.objectId,
+		incarnation: input.incarnation,
+		revision: input.revision,
+		sequence: input.sequence,
+		active: input.active,
+		completed: input.completed,
+	};
 }
-const SNAPSHOT_RETIREMENT_CONTROL_LIMITS = Object.freeze({maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes,
-	maxDepth: 6, maxItems: 256});
+const SNAPSHOT_RETIREMENT_CONTROL_LIMITS = Object.freeze({
+	maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes,
+	maxDepth: 6,
+	maxItems: 256,
+});
 function retirementControl(input: unknown): SnapshotRetirementControl {
 	const r = retirementFields(input, ["kind", "objectId", "incarnation", "revision", "sequence", "active", "completed"]),
 		objectId = retirementObject({ objectId: r.objectId }),
@@ -1546,23 +1563,23 @@ function retirementControl(input: unknown): SnapshotRetirementControl {
 		if (!retirementAdvance(completed, active.preparation))
 			throw failure("poisoned", "snapshot retirement frontier regressed");
 	}
-	return Object.freeze(retirementControlFields({
-		objectId,
-		incarnation: retirementDigest(r.incarnation),
-		revision: retirementInteger(r.revision),
-		sequence,
-		active,
-		completed,
-	}));
+	return Object.freeze(
+		retirementControlFields({
+			objectId,
+			incarnation: retirementDigest(r.incarnation),
+			revision: retirementInteger(r.revision),
+			sequence,
+			active,
+			completed,
+		})
+	);
 }
 function encodeRetirementControl(value: SnapshotRetirementControl): Uint8Array {
 	return encodeCanonical(retirementControl(value), SNAPSHOT_RETIREMENT_CONTROL_LIMITS);
 }
 function decodeRetirementControl(value: unknown): SnapshotRetirementControl {
 	const bytes = exactBytes(value, "snapshot native retirement control", AHE_BOUNDED_READ_LIMITS.maxUnionBytes),
-		captured = retirementControl(
-			decodeCanonical(bytes, SNAPSHOT_RETIREMENT_CONTROL_LIMITS)
-		);
+		captured = retirementControl(decodeCanonical(bytes, SNAPSHOT_RETIREMENT_CONTROL_LIMITS));
 	if (compareBytes(bytes, encodeRetirementControl(captured)) !== 0)
 		throw failure("poisoned", "snapshot retirement control is noncanonical");
 	return captured;

@@ -670,8 +670,7 @@ function sameChunkRows(raw: unknown, known: ShippingChatLaneChunk): boolean {
 		const knownLast = known[known.length - 1];
 		if (!Array.isArray(last) || knownLast === undefined || last[3] !== knownLast[3]) return false;
 	}
-	if (Object.getPrototypeOf(raw) !== Array.prototype || Reflect.ownKeys(raw).length !== raw.length + 1)
-		return false;
+	if (Object.getPrototypeOf(raw) !== Array.prototype || Reflect.ownKeys(raw).length !== raw.length + 1) return false;
 	for (let index = 0; index < known.length; index += 1) {
 		if (!sameLaneRow(raw[index], known[index] as ShippingChatLaneRow)) return false;
 	}
@@ -715,11 +714,7 @@ function captureLaneRow(raw: unknown, stateSeq: number, trustedFrozen = false): 
 	const charge = 119 + idVarint + idBytes + displayTimeVarint + textVarint + textBytes;
 	const rawBytes = 6 + idVarint + idBytes + displayTimeVarint + textVarint + textBytes + varintBytes(rowSeq * 2);
 	if (rawBytes > LIMITS.maxBytes) throw new TypeError("Chat shares row is not canonical");
-	const reuseRaw =
-		trustedFrozen &&
-		Object.isFrozen(raw) &&
-		!Object.is(fields[1], -0) &&
-		!Object.is(fields[3], -0);
+	const reuseRaw = trustedFrozen && Object.isFrozen(raw) && !Object.is(fields[1], -0) && !Object.is(fields[3], -0);
 	const row: ShippingChatLaneRow = reuseRaw
 		? (raw as ShippingChatLaneRow)
 		: Object.freeze([id, displayTimeMs, text, rowSeq] as const);
@@ -899,11 +894,7 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 			rawBytes: laneWireOverhead(laneCharge, frozenChunks.length, indexRawBytes) + laneChunksBytes,
 			items: 1 + 4 + 2 + laneChunksItems + indexItems,
 		};
-		if (
-			lane !== rawLane &&
-			Object.isFrozen(rawLane) &&
-			laneProofs.get(rawLane as object)?.lane !== rawLane
-		)
+		if (lane !== rawLane && Object.isFrozen(rawLane) && laneProofs.get(rawLane as object)?.lane !== rawLane)
 			laneProofs.set(rawLane as object, laneProof);
 		laneProofs.set(lane, laneProof);
 		lanes.push(lane);
@@ -919,9 +910,7 @@ function captureV6StateWire(value: unknown, trustedFrozen = false): ShippingChat
 				? (rawCharges as Readonly<{ total: number }>)
 				: Object.freeze({ total }),
 		lanes:
-			trustedFrozen &&
-			Object.isFrozen(rawLanes) &&
-			lanes.every((lane, idx) => lane === rawLanes[idx])
+			trustedFrozen && Object.isFrozen(rawLanes) && lanes.every((lane, idx) => lane === rawLanes[idx])
 				? (rawLanes as readonly ShippingChatLane[])
 				: Object.freeze(lanes),
 		seq: stateSeq,
@@ -1213,7 +1202,8 @@ function continueSharedCaptureWire(
 	if (Object.is(rawCharges.total, -0)) return full();
 	const stateSeq = integer(state.seq);
 	if (stateSeq < 1 || Object.is(state.seq, -0)) return full();
-	const rawLanes = trustedFrozen && Array.isArray(state.lanes) ? (state.lanes as readonly unknown[]) : dense(state.lanes);
+	const rawLanes =
+		trustedFrozen && Array.isArray(state.lanes) ? (state.lanes as readonly unknown[]) : dense(state.lanes);
 	const canReuseLanes = trustedFrozen && Object.isFrozen(rawLanes);
 	let lanes: ShippingChatLane[] | undefined = canReuseLanes ? undefined : [];
 	let freshSeq0 = -1;
@@ -1355,7 +1345,8 @@ function continueSharedCaptureWire(
 			}
 
 			// Unproved chunk (at most CHUNK_MAX = 16 rows).
-			const chunkEntries = trustedFrozen && Array.isArray(rawChunk) ? (rawChunk as readonly unknown[]) : dense(rawChunk);
+			const chunkEntries =
+				trustedFrozen && Array.isArray(rawChunk) ? (rawChunk as readonly unknown[]) : dense(rawChunk);
 			if (chunkEntries.length === 0 || chunkEntries.length > CHUNK_MAX)
 				throw new TypeError("Chat shares chunk is invalid");
 			if (prevChunkLen < CHUNK_MIN && chunkEntries.length < CHUNK_MIN)
@@ -1412,7 +1403,11 @@ function continueSharedCaptureWire(
 						freshId0 = row[0];
 						freshHash0 = rp.hash;
 					} else {
-						if (freshIds === undefined) freshIds = [{ id: freshId0, hash: freshHash0 }, { id: row[0], hash: rp.hash }];
+						if (freshIds === undefined)
+							freshIds = [
+								{ id: freshId0, hash: freshHash0 },
+								{ id: row[0], hash: rp.hash },
+							];
 						else freshIds.push({ id: row[0], hash: rp.hash });
 					}
 				}
@@ -1486,7 +1481,9 @@ function continueSharedCaptureWire(
 			for (let slot = 0; slot < BUCKET_COUNT; slot += 1) {
 				const expected = (bucketLists[slot] as number[]).sort((a, b) => a - b);
 				const rawBucket =
-					trustedFrozen && Array.isArray(rawIndex[slot]) ? (rawIndex[slot] as readonly unknown[]) : dense(rawIndex[slot]);
+					trustedFrozen && Array.isArray(rawIndex[slot])
+						? (rawIndex[slot] as readonly unknown[])
+						: dense(rawIndex[slot]);
 				if (rawBucket.length !== expected.length) throw new TypeError("Chat shares lane index differs");
 				for (let pos = 0; pos < expected.length; pos += 1) {
 					if (Object.is(rawBucket[pos], -0) || integer(rawBucket[pos]) !== expected[pos])
@@ -1544,7 +1541,11 @@ function continueSharedCaptureWire(
 				} else if (newH.length + 1 === oldH.length && hashesMatchSlice(oldH, 1, newH, 0, newH.length)) {
 					singleRemove = oldH[0] as number;
 					fastDiff = true;
-				} else if (newH.length === oldH.length && oldH.length >= 1 && hashesMatchSlice(oldH, 1, newH, 0, oldH.length - 1)) {
+				} else if (
+					newH.length === oldH.length &&
+					oldH.length >= 1 &&
+					hashesMatchSlice(oldH, 1, newH, 0, oldH.length - 1)
+				) {
 					const remH = oldH[0] as number;
 					const addH = newH[newH.length - 1] as number;
 					if (remH !== addH) {
@@ -1624,12 +1625,14 @@ function continueSharedCaptureWire(
 							throw new TypeError("Chat shares lane index differs");
 						}
 					} else if (slot === addSlot && slot !== remSlot) {
-						const rawBucket = trustedFrozen && Array.isArray(rawSlot) ? (rawSlot as readonly unknown[]) : dense(rawSlot);
+						const rawBucket =
+							trustedFrozen && Array.isArray(rawSlot) ? (rawSlot as readonly unknown[]) : dense(rawSlot);
 						if (!verifyBucketSingleAdd(priorBucket, rawBucket, singleAdd)) {
 							throw new TypeError("Chat shares lane index differs");
 						}
 						if (indexRawBytes >= 0) {
-							indexRawBytes += intWireBytes(singleAdd) + varintBytes(rawBucket.length) - varintBytes(priorBucket.length);
+							indexRawBytes +=
+								intWireBytes(singleAdd) + varintBytes(rawBucket.length) - varintBytes(priorBucket.length);
 							indexItems += 2;
 						}
 						chosen =
@@ -1637,12 +1640,14 @@ function continueSharedCaptureWire(
 								? (rawBucket as readonly number[])
 								: Object.freeze((rawBucket as readonly number[]).slice());
 					} else if (slot === remSlot && slot !== addSlot) {
-						const rawBucket = trustedFrozen && Array.isArray(rawSlot) ? (rawSlot as readonly unknown[]) : dense(rawSlot);
+						const rawBucket =
+							trustedFrozen && Array.isArray(rawSlot) ? (rawSlot as readonly unknown[]) : dense(rawSlot);
 						if (!verifyBucketSingleRemove(priorBucket, rawBucket, singleRemove)) {
 							throw new TypeError("Chat shares lane index differs");
 						}
 						if (indexRawBytes >= 0) {
-							indexRawBytes += -intWireBytes(singleRemove) + varintBytes(rawBucket.length) - varintBytes(priorBucket.length);
+							indexRawBytes +=
+								-intWireBytes(singleRemove) + varintBytes(rawBucket.length) - varintBytes(priorBucket.length);
 							indexItems -= 2;
 						}
 						chosen =
@@ -1654,7 +1659,8 @@ function continueSharedCaptureWire(
 					} else {
 						// Both remove and add fall in the same single slot.
 						const expected = applyBucketDiff(priorBucket, [singleRemove], [singleAdd]);
-						const rawBucket = trustedFrozen && Array.isArray(rawSlot) ? (rawSlot as readonly unknown[]) : dense(rawSlot);
+						const rawBucket =
+							trustedFrozen && Array.isArray(rawSlot) ? (rawSlot as readonly unknown[]) : dense(rawSlot);
 						if (rawBucket.length !== expected.length) throw new TypeError("Chat shares lane index differs");
 						for (let pos = 0; pos < expected.length; pos += 1) {
 							if (Object.is(rawBucket[pos], -0) || integer(rawBucket[pos]) !== expected[pos])
@@ -1704,7 +1710,8 @@ function continueSharedCaptureWire(
 						}
 					} else {
 						const expected = applyBucketDiff(priorBucket, rem, add);
-						const rawBucket = trustedFrozen && Array.isArray(rawSlot) ? (rawSlot as readonly unknown[]) : dense(rawSlot);
+						const rawBucket =
+							trustedFrozen && Array.isArray(rawSlot) ? (rawSlot as readonly unknown[]) : dense(rawSlot);
 						if (rawBucket.length !== expected.length) throw new TypeError("Chat shares lane index differs");
 						for (let pos = 0; pos < expected.length; pos += 1) {
 							if (Object.is(rawBucket[pos], -0) || integer(rawBucket[pos]) !== expected[pos])
@@ -1760,10 +1767,7 @@ function continueSharedCaptureWire(
 		}
 
 		const reuseLane =
-			trustedFrozen &&
-			Object.isFrozen(rawLane) &&
-			frozenChunks === rawChunks &&
-			frozenIndex === rawIndex;
+			trustedFrozen && Object.isFrozen(rawLane) && frozenChunks === rawChunks && frozenIndex === rawIndex;
 		const lane: ShippingChatLane = reuseLane
 			? (rawLane as ShippingChatLane)
 			: Object.freeze([author, laneCharge, frozenChunks, frozenIndex] as const);
@@ -2641,7 +2645,9 @@ export function createShippingChatSharesAdmissionPolicy(
 								let next = prior;
 								for (const step of steps) next = applyV6Step(next, step);
 								v6State =
-									next.capacity === prior.capacity ? continueSharedCaptureWire(prior, next, true) : captureV6StateWire(next, true);
+									next.capacity === prior.capacity
+										? continueSharedCaptureWire(prior, next, true)
+										: captureV6StateWire(next, true);
 							}
 						} else {
 							for (const step of steps) {

@@ -235,7 +235,11 @@ import type {
 import { type DRPNetworkNode, type Message, MessageType, V3Envelope } from "@ts-drp/types";
 
 import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
-import { CREATOR_MAINTENANCE_PROOF_MAX_BYTES, createCreatorClosedRollbackProofAccounting, type CreatorLocalSessionWithdrawal } from "./internal/creator-closed-rollback-data.js";
+import {
+	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
+	createCreatorClosedRollbackProofAccounting,
+	type CreatorLocalSessionWithdrawal,
+} from "./internal/creator-closed-rollback-data.js";
 import { pauseCreatorSuccessorRetainedReads } from "./internal/creator-successor-live.js";
 import type {
 	CreatorOrdinaryApplicationResourceBoundReader,
@@ -328,7 +332,9 @@ const v3RoomStageTimes = new Map<string, { ms: number; count: number }>();
  * @returns A snapshot.
  */
 export function readV3RoomStageTimes(): Readonly<Record<string, Readonly<{ ms: number; count: number }>>> {
-	return Object.freeze(Object.fromEntries([...v3RoomStageTimes].map(([stage, row]) => [stage, Object.freeze({ ...row })])));
+	return Object.freeze(
+		Object.fromEntries([...v3RoomStageTimes].map(([stage, row]) => [stage, Object.freeze({ ...row })]))
+	);
 }
 const noteV3RoomStage = (stage: string, started: number): void => {
 	const row = v3RoomStageTimes.get(stage);
@@ -761,7 +767,10 @@ export interface V3RoomTransport {
 	/** Optional (Phase 7a): register local handler serving bounded archive manifest and segment fetches to peers. */
 	setArchiveSegmentHandler?(handler: ArchiveSegmentWireHandler | undefined): void;
 	/** Optional (Phase 7a): request a bounded archive manifest from a connected peer (0 segment bytes). */
-	requestArchiveManifest?(peerId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<ArchiveManifest | null>;
+	requestArchiveManifest?(
+		peerId: string,
+		options?: Readonly<{ signal?: AbortSignal }>
+	): Promise<ArchiveManifest | null>;
 	/** Optional (Phase 7a): request one root-pinned archive segment leaf and Merkle inclusion proof from a peer. */
 	requestArchiveSegment?(
 		peerId: string,
@@ -866,9 +875,14 @@ export interface V3RoomApplication<Projection extends V3RoomProjectionAuthority 
 	 * before effects when exhausted. A synchronous selector runs only when a
 	 * genuine epoch is bound/reopened, never on ordinary calls; its result is
 	 * captured by that close owner. Does not alter authenticated validity. */
-	readonly ordinaryFinishingWindow?: CreatorOrdinaryFinishingWindowLimits | ((context: Readonly<{
-		objectId: string; epoch: number;
-	}>) => CreatorOrdinaryFinishingWindowLimits);
+	readonly ordinaryFinishingWindow?:
+		| CreatorOrdinaryFinishingWindowLimits
+		| ((
+				context: Readonly<{
+					objectId: string;
+					epoch: number;
+				}>
+		  ) => CreatorOrdinaryFinishingWindowLimits);
 	/** Requester access only; snapshot sources and application writes remain separately authenticated. */
 	readonly snapshotReadPolicy?: "authenticated-public" | "current-writers";
 	readonly batchableOperationActions: readonly string[];
@@ -1249,14 +1263,18 @@ export interface V3RoomSession<Projection extends V3RoomProjectionAuthority = V3
 }
 
 export type CreateV3LocalRoomSessionInput<Projection extends V3RoomProjectionAuthority = V3RoomProjectionAuthority> =
-	Omit<CreateV3RoomSessionInput<Projection>, "storageHost" | "author" | "publicKeyBytes" | "creatorFinalitySigner" | "signRegisteredVertexDigest"> & Readonly<{
-		localSession: Readonly<{
-			/** Acquire before authenticated application/ACL enrollment, then hand
-			 * the exact lease to the existing room owner. Root/account freshness
-			 * remains in required external roomHeadAuthority, never this slot. */
-			lease: V3RoomLocalSessionLease;
+	Omit<
+		CreateV3RoomSessionInput<Projection>,
+		"storageHost" | "author" | "publicKeyBytes" | "creatorFinalitySigner" | "signRegisteredVertexDigest"
+	> &
+		Readonly<{
+			localSession: Readonly<{
+				/** Acquire before authenticated application/ACL enrollment, then hand
+				 * the exact lease to the existing room owner. Root/account freshness
+				 * remains in required external roomHeadAuthority, never this slot. */
+				lease: V3RoomLocalSessionLease;
+			}>;
 		}>;
-	}>;
 
 interface LocalRoomAcquisitionOwner {
 	readonly lease: V3RoomLocalSessionLease;
@@ -1441,15 +1459,24 @@ function containsBytes(haystack: Uint8Array, needle: Uint8Array): boolean {
 	const first = needle[0];
 	if (first === undefined) return true;
 	const last = haystack.byteLength - needle.byteLength;
-	outer: for (let start = haystack.indexOf(first); start !== -1 && start <= last; start = haystack.indexOf(first, start + 1)) {
-		for (let offset = 1; offset < needle.byteLength; offset++) if (haystack[start + offset] !== needle[offset]) continue outer;
+	outer: for (
+		let start = haystack.indexOf(first);
+		start !== -1 && start <= last;
+		start = haystack.indexOf(first, start + 1)
+	) {
+		for (let offset = 1; offset < needle.byteLength; offset++)
+			if (haystack[start + offset] !== needle[offset]) continue outer;
 		return true;
 	}
 	return false;
 }
 
 /** Ed25519 over a registered digest; any malformed input is simply not verified. */
-async function verifyCreatorSignature(publicKey: Uint8Array, registeredDigest: Uint8Array, signature: Uint8Array): Promise<boolean> {
+async function verifyCreatorSignature(
+	publicKey: Uint8Array,
+	registeredDigest: Uint8Array,
+	signature: Uint8Array
+): Promise<boolean> {
 	try {
 		if (publicKey.byteLength !== 32 || signature.byteLength !== 64 || registeredDigest.byteLength !== 32) return false;
 		return (await publicKeyFromRaw(publicKey).verify(registeredDigest, signature)) === true;
@@ -1481,7 +1508,8 @@ function creatorRestoreLocalView(
 	let finalityPublicKey: Uint8Array | undefined;
 	try {
 		const signers = decodeCanonical(material.exactCanonicalSignerSetBytes) as unknown;
-		const key = Array.isArray(signers) && signers.length === 1 ? Reflect.get(signers[0] as object, "publicKey") : undefined;
+		const key =
+			Array.isArray(signers) && signers.length === 1 ? Reflect.get(signers[0] as object, "publicKey") : undefined;
 		finalityPublicKey = typeof key === "string" && /^[0-9a-f]{64}$/u.test(key) ? bytes(key) : undefined;
 	} catch {
 		finalityPublicKey = undefined;
@@ -1514,7 +1542,9 @@ function creatorRestoreRosterSolo(
 		const members = Reflect.get(acl, "members") as unknown;
 		return (
 			Array.isArray(members) &&
-			members.every((member) => member !== null && typeof member === "object" && Reflect.get(member, "author") === creator)
+			members.every(
+				(member) => member !== null && typeof member === "object" && Reflect.get(member, "author") === creator
+			)
 		);
 	} catch {
 		return false;
@@ -1525,7 +1555,9 @@ function signedPair(value: unknown): Readonly<{ preimage: Uint8Array; signature:
 	if (value === null || typeof value !== "object") return undefined;
 	const preimage = Reflect.get(value, "preimage");
 	const signature = Reflect.get(value, "signature");
-	return preimage instanceof Uint8Array && signature instanceof Uint8Array && preimage.byteLength <= CREATOR_EVIDENCE_DECODE_LIMITS.maxBytes
+	return preimage instanceof Uint8Array &&
+		signature instanceof Uint8Array &&
+		preimage.byteLength <= CREATOR_EVIDENCE_DECODE_LIMITS.maxBytes
 		? { preimage, signature }
 		: undefined;
 }
@@ -1533,7 +1565,9 @@ function signedPair(value: unknown): Readonly<{ preimage: Uint8Array; signature:
 function evidenceRecord(preimage: Uint8Array): Record<string, unknown> | undefined {
 	try {
 		const value = decodeCanonical(preimage, CREATOR_EVIDENCE_DECODE_LIMITS);
-		return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+		return value !== null && typeof value === "object" && !Array.isArray(value)
+			? (value as Record<string, unknown>)
+			: undefined;
 	} catch {
 		return undefined;
 	}
@@ -1553,7 +1587,10 @@ type CreatorEvidenceVerdict = Readonly<{
  * creator's own keys: newer creator-signed state (a detail), an attested view that is not newer, or
  * nothing verifiable (treated as no answer).
  */
-async function creatorEvidenceVerdict(evidence: unknown, local: CreatorRestoreLocalView): Promise<CreatorEvidenceVerdict> {
+async function creatorEvidenceVerdict(
+	evidence: unknown,
+	local: CreatorRestoreLocalView
+): Promise<CreatorEvidenceVerdict> {
 	if (evidence === null || typeof evidence !== "object" || Reflect.get(evidence, "objectId") !== local.objectId)
 		return { attested: false };
 	let attested = false;
@@ -1605,7 +1642,11 @@ async function creatorEvidenceVerdict(evidence: unknown, local: CreatorRestoreLo
 			Number.isSafeInteger(epoch) &&
 			// A vertex that cannot be newer is verified only when nothing else attested the view.
 			(newer || !attested) &&
-			(await verifyCreatorSignature(local.authorPublicKey, digestReceivedVertexPreimage(vertex.preimage), vertex.signature))
+			(await verifyCreatorSignature(
+				local.authorPublicKey,
+				digestReceivedVertexPreimage(vertex.preimage),
+				vertex.signature
+			))
 		) {
 			attested = true;
 			// This creator's own vertex, signed since it reopened (a provisional move a member received),
@@ -1672,16 +1713,18 @@ interface CreatorRestoreCurrencyGate {
  * signed while provisional precedes every view this creator has seen; that is the residual risk of not
  * blocking a lone creator: a member that connects only after the hold.
  */
-function startCreatorRestoreCurrencyGate(input: Readonly<{
-	view: V3RoomCreatorMemberView;
-	boundMs: number;
-	answerBoundMs: number;
-	holdMs: number;
-	/** The stored roster names no member but this creator: nothing to wait for. */
-	rosterSolo: boolean;
-	local: CreatorRestoreLocalView;
-	finalitySigner?: NonNullable<CreateV3RoomSessionInput["creatorFinalitySigner"]>;
-}>): CreatorRestoreCurrencyGate {
+function startCreatorRestoreCurrencyGate(
+	input: Readonly<{
+		view: V3RoomCreatorMemberView;
+		boundMs: number;
+		answerBoundMs: number;
+		holdMs: number;
+		/** The stored roster names no member but this creator: nothing to wait for. */
+		rosterSolo: boolean;
+		local: CreatorRestoreLocalView;
+		finalitySigner?: NonNullable<CreateV3RoomSessionInput["creatorFinalitySigner"]>;
+	}>
+): CreatorRestoreCurrencyGate {
 	let state: CreatorRestoreState = "checking";
 	let refusal: V3RoomNotYetCurrent | undefined;
 	let supersededBy: CreatorSupersededBy | undefined;
@@ -1729,10 +1772,12 @@ function startCreatorRestoreCurrencyGate(input: Readonly<{
 	const release = (): Promise<void> => {
 		const held = exclusion;
 		exclusion = undefined;
-		return (held ?? Promise.resolve(undefined)).then((value) => value?.release()).then(
-			() => undefined,
-			() => undefined
-		);
+		return (held ?? Promise.resolve(undefined))
+			.then((value) => value?.release())
+			.then(
+				() => undefined,
+				() => undefined
+			);
 	};
 	const admitMoves = (): void => {
 		moves.resolve();
@@ -2139,7 +2184,11 @@ function decodeCreatorInvite(invite: string): V3RoomCreatorInviteMaterial {
 function authenticateCreatorInviteMaterial(
 	material: V3RoomCreatorInviteMaterial,
 	application: Pick<V3RoomApplication, "catalog" | "canonicalBlueprintPackageBytes">
-): Readonly<{ readonly objectId: string; readonly blueprintDigest: string; readonly maxApplicationStateBytes: number }> {
+): Readonly<{
+	readonly objectId: string;
+	readonly blueprintDigest: string;
+	readonly maxApplicationStateBytes: number;
+}> {
 	// Reuse the protocol's genuine signature/pin/profile owner without installing
 	// anything in a native store. This local trust object never leaves this check.
 	const installed = installCreatorAnchorTrustRoot({
@@ -2294,7 +2343,10 @@ export class V3RoomSuccessorInstallExpired extends TypeError {
 	 * @param deadlineMs - The deadline that passed.
 	 * @param options - The material fetch's last failure.
 	 */
-	constructor(readonly deadlineMs: number, options?: ErrorOptions) {
+	constructor(
+		readonly deadlineMs: number,
+		options?: ErrorOptions
+	) {
 		super(`v3 room successor install expired: the creator's material did not arrive within ${deadlineMs} ms`, options);
 		this.name = "V3RoomSuccessorInstallExpired";
 	}
@@ -2481,7 +2533,10 @@ export class V3RoomStateLimitRefused extends TypeError {
  * @param detail - Its detail.
  * @returns The refusal reason, or undefined when it is not lasting.
  */
-function lastingLocalRefusal(kind: string, detail: string): "application-state-limit" | "admission-rejected" | undefined {
+function lastingLocalRefusal(
+	kind: string,
+	detail: string
+): "application-state-limit" | "admission-rejected" | undefined {
 	if (kind === "application-state-limit") return "application-state-limit";
 	if (kind === "admission-rejected" && detail === V3_LOCAL_POLICY_REFUSAL_DETAIL) return "admission-rejected";
 	return undefined;
@@ -2552,7 +2607,9 @@ export function settlementAuthorFenceDecision(
 ): "fence" | "await-fence" | "withhold" {
 	if (input.retained.length === 0 || input.eligible) return "fence";
 	if (!input.currentMember) return "withhold";
-	const unresolved = input.retained.filter((entry) => entry.disposition !== "committed" && entry.disposition !== "expire");
+	const unresolved = input.retained.filter(
+		(entry) => entry.disposition !== "committed" && entry.disposition !== "expire"
+	);
 	if (unresolved.every((entry) => entry.unproven === "never")) return "fence";
 	return unresolved.some((entry) => entry.unproven === "awaiting-frontier") ? "await-fence" : "withhold";
 }
@@ -2792,7 +2849,15 @@ export async function createV3RoomCreatorInviteMaterial(
 	const blueprintDigest = record.blueprintDigest;
 	const objectId = record.objectId;
 	const ownedGenesis = owned ? exactRecord(record.ownedGenesis, ["lease", "roomHeadAuthority"]) : undefined;
-	if (owned && (ownedGenesis === undefined || ownedGenesis.lease === null || typeof ownedGenesis.lease !== "object" || ownedGenesis.roomHeadAuthority === null || typeof ownedGenesis.roomHeadAuthority !== "object")) throw new TypeError("OWNED_GENESIS_ACCOUNT_OWNER_REQUIRED");
+	if (
+		owned &&
+		(ownedGenesis === undefined ||
+			ownedGenesis.lease === null ||
+			typeof ownedGenesis.lease !== "object" ||
+			ownedGenesis.roomHeadAuthority === null ||
+			typeof ownedGenesis.roomHeadAuthority !== "object")
+	)
+		throw new TypeError("OWNED_GENESIS_ACCOUNT_OWNER_REQUIRED");
 	const lease = ownedGenesis?.lease as V3RoomLocalSessionLease | undefined;
 	lease?.assertCurrent();
 	const signGenesisAnchorDigest = record.signGenesisAnchorDigest as GenesisAnchorSigner;
@@ -2840,10 +2905,18 @@ export async function createV3RoomCreatorInviteMaterial(
 	});
 	const anchorDigest = hashDomain("ts-drp/epoch-anchor/v3", exactCanonicalGenesisAnchorPreimageBytes);
 	const detachedGenesisSignature = strictDetachedBytes(
-		lease === undefined ? await signGenesisAnchorDigest(new Uint8Array(anchorDigest)) : await withAuthoredGenesisSigningRequest({
-			exactCanonicalAnchorPreimageBytes: exactCanonicalGenesisAnchorPreimageBytes, exactCanonicalProfileBytes, exactCanonicalSignerSetBytes,
-			exactCanonicalLatchedAclBytes, signerPublicKey: lease.signing.publicKeyBytes,
-		}, request => lease.signing.signGenesisRequest(request, ownedGenesis!.roomHeadAuthority as V3RoomHeadAuthority)),
+		lease === undefined
+			? await signGenesisAnchorDigest(new Uint8Array(anchorDigest))
+			: await withAuthoredGenesisSigningRequest(
+					{
+						exactCanonicalAnchorPreimageBytes: exactCanonicalGenesisAnchorPreimageBytes,
+						exactCanonicalProfileBytes,
+						exactCanonicalSignerSetBytes,
+						exactCanonicalLatchedAclBytes,
+						signerPublicKey: lease.signing.publicKeyBytes,
+					},
+					(request) => lease.signing.signGenesisRequest(request, ownedGenesis!.roomHeadAuthority as V3RoomHeadAuthority)
+				),
 		"genesis anchor signature",
 		64
 	);
@@ -3168,8 +3241,14 @@ async function beginRoomHeadAdvance(
 	if (
 		current.objectId !== scope.objectId ||
 		next.objectId !== scope.objectId ||
-		(next.epoch !== current.epoch + 1 && (stagedCheckpoint === undefined ||
-			!permitsStagedCreatorCheckpointFloorAdvance(stagedCheckpoint.capability, stagedCheckpoint.owner, current, next))) ||
+		(next.epoch !== current.epoch + 1 &&
+			(stagedCheckpoint === undefined ||
+				!permitsStagedCreatorCheckpointFloorAdvance(
+					stagedCheckpoint.capability,
+					stagedCheckpoint.owner,
+					current,
+					next
+				))) ||
 		next.currentAnchorDigest === current.currentAnchorDigest
 	) {
 		return roomHeadFailure("D110C_FLOOR_REGRESSION");
@@ -3454,7 +3533,11 @@ function validMigrationRecordOperation(
 		return false;
 	}
 	try {
-		const decodedState = decodeCanonical(stateBytes, { maxBytes: MIGRATION_RECORD_STATE_BYTES, maxDepth: 16, maxItems: 16_384 });
+		const decodedState = decodeCanonical(stateBytes, {
+			maxBytes: MIGRATION_RECORD_STATE_BYTES,
+			maxDepth: 16,
+			maxItems: 16_384,
+		});
 		return (
 			sameBytes(encodeCanonical(decodedState), stateBytes) &&
 			migrationTargetObjectId(sourceObjectId, nonce) === targetObjectId &&
@@ -3472,13 +3555,20 @@ function validMigrationRecordOperation(
  * awaiting storage. No selector or mutable result survives into ordinary calls.
  * Startup and successor workloads may differ; epoch selection grants no wire,
  * signing, retirement or protocol-validity authority. */
-function roomOrdinaryFinishingWindowForEpoch(application: V3RoomApplication,
-	context: Readonly<{objectId: string; epoch: number}>, roomStateLimitBytes: number): CreatorOrdinaryFinishingWindowLimits | undefined {
+function roomOrdinaryFinishingWindowForEpoch(
+	application: V3RoomApplication,
+	context: Readonly<{ objectId: string; epoch: number }>,
+	roomStateLimitBytes: number
+): CreatorOrdinaryFinishingWindowLimits | undefined {
 	const policy = application.ordinaryFinishingWindow;
-	const selected = typeof policy !== "function" ? policy :
-		Reflect.apply(policy, application, [Object.freeze({objectId: context.objectId, epoch: context.epoch})]) as
-			CreatorOrdinaryFinishingWindowLimits | undefined;
-	if (typeof policy === "function" && selected === undefined) throw new TypeError("v3 room finishing window selector did not return limits");
+	const selected =
+		typeof policy !== "function"
+			? policy
+			: (Reflect.apply(policy, application, [Object.freeze({ objectId: context.objectId, epoch: context.epoch })]) as
+					| CreatorOrdinaryFinishingWindowLimits
+					| undefined);
+	if (typeof policy === "function" && selected === undefined)
+		throw new TypeError("v3 room finishing window selector did not return limits");
 	// A window can never describe a state past the room's application state limit (admission refuses
 	// any fold past it), and the creator's window capture declines one that declares more: refused here,
 	// at the close binding, rather than opening a room whose every ordinary move is refused.
@@ -3710,8 +3800,7 @@ function createRoomOperationAdmissionPolicy(
 							authenticated?.author === input.author &&
 							prefix.every(
 								(entry) =>
-									entry.operation.action === "$drp.author-fence.v1" ||
-									entry.operation.action === "$drp.author-gap.v1"
+									entry.operation.action === "$drp.author-fence.v1" || entry.operation.action === "$drp.author-gap.v1"
 							) &&
 							canonicalValuesEqual(operation, input.application.bootstrapOperation);
 						const creatorBootstrap =
@@ -3966,9 +4055,7 @@ function localSettlementPolicy(
 				const membership = context.sourceOperations.map(
 					(operation) =>
 						migration.containsInheritedOperation?.(operation, state, { sourceAuthor: context.sourceAuthor }) === true ||
-						prepared.importOperations.some((imported) =>
-							canonicalValuesEqual(imported, operation)
-						)
+						prepared.importOperations.some((imported) => canonicalValuesEqual(imported, operation))
 				);
 				if (membership.length === 0 || membership.some((value) => !value)) {
 					context.onRefusal?.(
@@ -3984,7 +4071,7 @@ function localSettlementPolicy(
 		},
 		derive(operations: Parameters<V3LocalSettlementPolicy["derive"]>[0]) {
 			if (operations.length === 0) throw new TypeError("v3 room settlement source is empty");
-			const originals = operations.map(raw => {
+			const originals = operations.map((raw) => {
 				const operation = detachedRoomOperation(raw);
 				const action = operation === undefined ? undefined : Reflect.get(operation, "action");
 				if (operation === undefined || typeof action !== "string")
@@ -3996,9 +4083,9 @@ function localSettlementPolicy(
 					throw new TypeError("v3 room displaced operation identity is invalid");
 				return { operation, action, policy, identity };
 			});
-			if (originals.some(value => value.policy === "manual-review"))
+			if (originals.some((value) => value.policy === "manual-review"))
 				return Object.freeze({ disposition: "manual-review" as const, operations: Object.freeze([]) });
-			if (originals.every(value => value.policy === "expire"))
+			if (originals.every((value) => value.policy === "expire"))
 				return Object.freeze({ disposition: "expire" as const, operations: Object.freeze([]) });
 			let transformed = false;
 			const selected = originals.flatMap(({ operation, action, policy, identity }) => {
@@ -4007,15 +4094,21 @@ function localSettlementPolicy(
 				if (policy === "transform") {
 					const first = transform === undefined ? undefined : detachedRoomOperation(transform(operation));
 					const second = transform === undefined ? undefined : detachedRoomOperation(transform(operation));
-					if (first === undefined || second === undefined ||
+					if (
+						first === undefined ||
+						second === undefined ||
 						!canonicalValuesEqual(first, second) ||
-						Reflect.get(first, "action") !== action || identityFor(first) !== identity)
+						Reflect.get(first, "action") !== action ||
+						identityFor(first) !== identity
+					)
 						throw new TypeError("v3 room displaced transform is unstable");
 					candidate = first;
 					transformed = true;
 				}
 				decodeCanonical(encodeCanonical(candidate, { maxBytes: 65536, maxDepth: 8, maxItems: 1024 }), {
-					maxBytes: 65536, maxDepth: 8, maxItems: 1024,
+					maxBytes: 65536,
+					maxDepth: 8,
+					maxItems: 1024,
 				});
 				return [candidate];
 			});
@@ -4184,22 +4277,31 @@ type OwnedLocalRoomBindingFacts = Readonly<{
 	publicKey: Uint8Array;
 }>;
 const ownedLocalRoomBindingRequests = new WeakMap<object, OwnedLocalRoomBindingFacts>();
-type OwnedLocalTerminalFacts = CreatorLocalSessionWithdrawal & Readonly<{
-	lease: V3RoomLocalSessionLease;
-	selector: V3RoomLocalSessionSelector;
-	bindingDigest: Uint8Array;
-}>;
+type OwnedLocalTerminalFacts = CreatorLocalSessionWithdrawal &
+	Readonly<{
+		lease: V3RoomLocalSessionLease;
+		selector: V3RoomLocalSessionSelector;
+		bindingDigest: Uint8Array;
+	}>;
 const ownedLocalTerminalRequests = new WeakMap<object, { facts: OwnedLocalTerminalFacts; admission?: object }>();
 const ownedLocalTerminalAdmissions = new WeakMap<object, OwnedLocalTerminalFacts>();
 /** Native consumer only: request provenance belongs to this actual SDK owner. */
-export function consumeOwnedLocalSessionTerminalRequest(request: unknown, expectedLease: V3RoomLocalSessionLease): object | undefined {
+export function consumeOwnedLocalSessionTerminalRequest(
+	request: unknown,
+	expectedLease: V3RoomLocalSessionLease
+): object | undefined {
 	const entry = request !== null && typeof request === "object" ? ownedLocalTerminalRequests.get(request) : undefined;
 	if (entry === undefined || entry.facts.lease !== expectedLease) return undefined;
 	expectedLease.assertCurrent();
-	if (entry.facts.author !== expectedLease.signing.author || entry.facts.selector.slot !== expectedLease.selector.slot ||
-		entry.facts.selector.incarnation !== expectedLease.selector.incarnation) throw new TypeError("LOCAL_SESSION_TERMINAL_CONTEXT_CHANGED");
+	if (
+		entry.facts.author !== expectedLease.signing.author ||
+		entry.facts.selector.slot !== expectedLease.selector.slot ||
+		entry.facts.selector.incarnation !== expectedLease.selector.incarnation
+	)
+		throw new TypeError("LOCAL_SESSION_TERMINAL_CONTEXT_CHANGED");
 	ownedLocalTerminalRequests.delete(request as object);
-	const admission = Object.freeze({}); entry.admission = admission;
+	const admission = Object.freeze({});
+	entry.admission = admission;
 	ownedLocalTerminalAdmissions.set(admission, entry.facts);
 	return admission;
 }
@@ -4210,14 +4312,22 @@ export function resolveOwnedLocalSessionTerminalAdmission(admission: unknown): O
 }
 /** Native consumer only. Caller-authored records and copied requests have no
  * provenance. Authentication and exact ACL enrollment stay with this SDK owner. */
-export function consumeOwnedLocalRoomBindingRequest(request: unknown, expectedLease: V3RoomLocalSessionLease):
-	Omit<OwnedLocalRoomBindingFacts, "lease"> | undefined {
-	const facts = request !== null && typeof request === "object" ? ownedLocalRoomBindingRequests.get(request) : undefined;
+export function consumeOwnedLocalRoomBindingRequest(
+	request: unknown,
+	expectedLease: V3RoomLocalSessionLease
+): Omit<OwnedLocalRoomBindingFacts, "lease"> | undefined {
+	const facts =
+		request !== null && typeof request === "object" ? ownedLocalRoomBindingRequests.get(request) : undefined;
 	if (facts === undefined || facts.lease !== expectedLease) return undefined;
 	expectedLease.assertCurrent();
-	if (!sameBytes(facts.publicKey, expectedLease.signing.publicKeyBytes)) throw new TypeError("LOCAL_SESSION_ROOM_KEY_CHANGED");
+	if (!sameBytes(facts.publicKey, expectedLease.signing.publicKeyBytes))
+		throw new TypeError("LOCAL_SESSION_ROOM_KEY_CHANGED");
 	ownedLocalRoomBindingRequests.delete(request as object);
-	return Object.freeze({ bindingDigest: Uint8Array.from(facts.bindingDigest), scope: facts.scope, publicKey: Uint8Array.from(facts.publicKey) });
+	return Object.freeze({
+		bindingDigest: Uint8Array.from(facts.bindingDigest),
+		scope: facts.scope,
+		publicKey: Uint8Array.from(facts.publicKey),
+	});
 }
 
 export async function createV3RoomSession<Projection extends V3RoomProjectionAuthority>(
@@ -4229,108 +4339,200 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 	lease.assertCurrent();
 	const signing = lease.signing;
 	let owner!: LocalRoomAcquisitionOwner;
-	const control = Object.freeze({ selector: lease.selector,
+	const control = Object.freeze({
+		selector: lease.selector,
 		retire: (): Promise<void> => {
-			if (owner.closeRoot === undefined) return Promise.reject(new TypeError("v3 local room acquisition is not complete"));
+			if (owner.closeRoot === undefined)
+				return Promise.reject(new TypeError("v3 local room acquisition is not complete"));
 			if (lease.requiresAuthenticatedDisposition !== true) return lease.retire({ join: owner.closeRoot });
 			if (owner.retireTask !== undefined) return owner.retireTask;
 			const task = (async (): Promise<void> => {
 				owner.assertCurrent();
-				const prepare = owner.prepareTerminal, binding = owner.bindingDigest;
+				const prepare = owner.prepareTerminal,
+					binding = owner.bindingDigest;
 				if (prepare === undefined || binding === undefined)
 					throw new TypeError("LOCAL_SESSION_PROTOCOL_DISPOSITION_REQUIRED");
 				const proof = await prepare();
 				const request = Object.freeze({});
-				const entry = { facts: Object.freeze({ ...proof, lease, selector: Object.freeze({ ...lease.selector }),
-					bindingDigest: Uint8Array.from(binding) }), admission: undefined as object | undefined };
+				const entry = {
+					facts: Object.freeze({
+						...proof,
+						lease,
+						selector: Object.freeze({ ...lease.selector }),
+						bindingDigest: Uint8Array.from(binding),
+					}),
+					admission: undefined as object | undefined,
+				};
 				ownedLocalTerminalRequests.set(request, entry);
-				let failed = false, primary: unknown;
-				try { await lease.retire({ join: owner.closeRoot!, disposition: request }); }
-				catch (cause) { failed = true; primary = cause; throw cause; }
-				finally {
+				let failed = false,
+					primary: unknown;
+				try {
+					await lease.retire({ join: owner.closeRoot!, disposition: request });
+				} catch (cause) {
+					failed = true;
+					primary = cause;
+					throw cause;
+				} finally {
 					ownedLocalTerminalRequests.delete(request);
 					if (entry.admission !== undefined) ownedLocalTerminalAdmissions.delete(entry.admission);
-					try { await proof.release(); } // Original admitted native reads/signing join.
-					catch (cleanup) { if (failed) throw new AggregateError([primary, cleanup], "terminal disposition and joined proof release failed", { cause: primary }); throw cleanup; }
+					try {
+						await proof.release();
+					} catch (cleanup) {
+						// Original admitted native reads/signing join.
+						if (failed)
+							throw new AggregateError([primary, cleanup], "terminal disposition and joined proof release failed", {
+								cause: primary,
+							});
+						throw cleanup;
+					}
 				}
 			})();
 			owner.retireTask = task;
-			void task.catch(() => { if (!owner.closed && owner.retireTask === task) owner.retireTask = undefined; });
+			void task.catch(() => {
+				if (!owner.closed && owner.retireTask === task) owner.retireTask = undefined;
+			});
 			return task;
 		},
 	});
-	owner = { lease, control, closed: false,
+	owner = {
+		lease,
+		control,
+		closed: false,
 		assertCurrent: (): void => {
 			if (owner.closed) throw new TypeError("v3 local room session is closed");
 			lease.assertCurrent();
 		},
 	};
 	const sign = signing.signRequest;
-	const accept = applicationInput.onAcceptedVertex, project = applicationInput.onProjection;
-	const migrate = applicationInput.onMigrationTarget, openTransport = applicationInput.openTransport;
+	const accept = applicationInput.onAcceptedVertex,
+		project = applicationInput.onProjection;
+	const migrate = applicationInput.onMigrationTarget,
+		openTransport = applicationInput.openTransport;
 	const authorize = applicationInput.authorizeSettlementSource;
 	try {
 		lease.assertCurrent();
-		const material = decodeCreatorInvite(typeof applicationInput.creatorInvite === "string" ? applicationInput.creatorInvite : encodeCreatorInvite(applicationInput.creatorInvite));
+		const material = decodeCreatorInvite(
+			typeof applicationInput.creatorInvite === "string"
+				? applicationInput.creatorInvite
+				: encodeCreatorInvite(applicationInput.creatorInvite)
+		);
 		const authenticated = authenticateCreatorInviteMaterial(material, applicationInput.application);
-		if (authenticated.objectId !== applicationInput.objectId) throw new TypeError("LOCAL_SESSION_ROOM_BINDING_CONFLICT");
-		const acl = migrationLatchedAcl(material) as Readonly<{ members?: readonly Readonly<{ author?: string; finalityKey?: string; groups?: readonly string[] }>[] }>;
+		if (authenticated.objectId !== applicationInput.objectId)
+			throw new TypeError("LOCAL_SESSION_ROOM_BINDING_CONFLICT");
+		const acl = migrationLatchedAcl(material) as Readonly<{
+			members?: readonly Readonly<{ author?: string; finalityKey?: string; groups?: readonly string[] }>[];
+		}>;
 		const member = acl.members?.find((candidate) => candidate.author === signing.author);
 		// Acquisition authenticates exact enrollment, not permission to issue an
 		// arbitrary ordinary operation. The original latched-operation owner
 		// independently enforces Writer; an admin/finality creator need not be one.
 		if (member === undefined) throw new TypeError("LOCAL_SESSION_OWNED_IDENTITY_NOT_ENROLLED");
 		const isCreator = migrationCreatorAuthor(material) === signing.author;
-		if (isCreator && member.finalityKey !== signing.author) throw new TypeError("LOCAL_SESSION_OWNED_IDENTITY_NOT_ENROLLED");
+		if (isCreator && member.finalityKey !== signing.author)
+			throw new TypeError("LOCAL_SESSION_OWNED_IDENTITY_NOT_ENROLLED");
 		// Bind exact authenticated root before the SDK opens any owned family or
 		// writes a floor. This does not establish latestness: external account
 		// roomHeadAuthority remains required and untouched by terminal cleanup.
 		const roomBinding = Object.freeze({});
-		const bindingDigest = hashDomain("ts-drp/local-session-authenticated-root/v1", encodeCanonical({ creatorInvite: encodeCreatorInvite(material) }));
-		ownedLocalRoomBindingRequests.set(roomBinding, Object.freeze({ lease,
-			bindingDigest,
-			scope: Object.freeze({ objectId: authenticated.objectId, pinnedGenesisAnchorDigest: material.pinnedGenesisAnchorDigest }),
-			publicKey: Uint8Array.from(signing.publicKeyBytes),
-		}));
-		try { lease.bindAuthenticatedRoom(roomBinding); }
-		finally { ownedLocalRoomBindingRequests.delete(roomBinding); }
+		const bindingDigest = hashDomain(
+			"ts-drp/local-session-authenticated-root/v1",
+			encodeCanonical({ creatorInvite: encodeCreatorInvite(material) })
+		);
+		ownedLocalRoomBindingRequests.set(
+			roomBinding,
+			Object.freeze({
+				lease,
+				bindingDigest,
+				scope: Object.freeze({
+					objectId: authenticated.objectId,
+					pinnedGenesisAnchorDigest: material.pinnedGenesisAnchorDigest,
+				}),
+				publicKey: Uint8Array.from(signing.publicKeyBytes),
+			})
+		);
+		try {
+			lease.bindAuthenticatedRoom(roomBinding);
+		} finally {
+			ownedLocalRoomBindingRequests.delete(roomBinding);
+		}
 		owner.bindingDigest = bindingDigest;
-		const session = await createV3RoomSessionOwned({
-			...applicationInput,
-			author: signing.author,
-			publicKeyBytes: signing.publicKeyBytes,
-			creatorFinalitySigner: applicationInput.receiveOnly !== true && isCreator ? signing.finalitySigner : undefined,
-			storageHost: lease.storageHost,
-			signRegisteredVertexDigest: (_registeredDigest, request): Promise<Uint8Array> => {
-				owner.assertCurrent();
-				if (request === undefined) throw new TypeError("OWNED_SIGNING_SEMANTIC_REQUEST_REQUIRED");
-				return lease.admit(async () => {
+		const session = await createV3RoomSessionOwned(
+			{
+				...applicationInput,
+				author: signing.author,
+				publicKeyBytes: signing.publicKeyBytes,
+				creatorFinalitySigner: applicationInput.receiveOnly !== true && isCreator ? signing.finalitySigner : undefined,
+				storageHost: lease.storageHost,
+				signRegisteredVertexDigest: (_registeredDigest, request): Promise<Uint8Array> => {
 					owner.assertCurrent();
-					const signature = await sign(request);
+					if (request === undefined) throw new TypeError("OWNED_SIGNING_SEMANTIC_REQUEST_REQUIRED");
+					return lease.admit(async () => {
+						owner.assertCurrent();
+						const signature = await sign(request);
+						owner.assertCurrent();
+						return signature;
+					});
+				},
+				onAcceptedVertex: (vertex): Promise<void> => {
 					owner.assertCurrent();
-					return signature;
-				});
+					return lease.admit(async () => {
+						owner.assertCurrent();
+						await accept(vertex);
+						owner.assertCurrent();
+					});
+				},
+				onProjection: (projection): void => {
+					owner.assertCurrent();
+					project(projection);
+					owner.assertCurrent();
+				},
+				...(authorize === undefined
+					? {}
+					: {
+							authorizeSettlementSource: (
+								request: Parameters<NonNullable<CreateV3RoomSessionInput["authorizeSettlementSource"]>>[0]
+							): Promise<Uint8Array> => {
+								owner.assertCurrent();
+								return lease.admit(async () => {
+									owner.assertCurrent();
+									const result = await authorize(request);
+									owner.assertCurrent();
+									return result;
+								});
+							},
+						}),
+				...(migrate === undefined
+					? {}
+					: {
+							onMigrationTarget: (target: V3RoomSession<Projection>, objectId: string): void => {
+								owner.assertCurrent();
+								migrate(target, objectId);
+								owner.assertCurrent();
+							},
+						}),
+				openTransport: (objectId): V3RoomTransport => {
+					owner.assertCurrent();
+					return openTransport(objectId);
+				},
 			},
-			onAcceptedVertex: (vertex): Promise<void> => {
-				owner.assertCurrent();
-				return lease.admit(async () => { owner.assertCurrent(); await accept(vertex); owner.assertCurrent(); });
-			},
-			onProjection: (projection): void => { owner.assertCurrent(); project(projection); owner.assertCurrent(); },
-			...(authorize === undefined ? {} : { authorizeSettlementSource: (request: Parameters<NonNullable<CreateV3RoomSessionInput["authorizeSettlementSource"]>>[0]): Promise<Uint8Array> => {
-				owner.assertCurrent();
-				return lease.admit(async () => { owner.assertCurrent(); const result = await authorize(request); owner.assertCurrent(); return result; });
-			} }),
-			...(migrate === undefined ? {} : { onMigrationTarget: (target: V3RoomSession<Projection>, objectId: string): void => {
-				owner.assertCurrent(); migrate(target, objectId); owner.assertCurrent();
-			} }),
-			openTransport: (objectId): V3RoomTransport => { owner.assertCurrent(); return openTransport(objectId); },
-		}, false, undefined, false, undefined, owner, true);
+			false,
+			undefined,
+			false,
+			undefined,
+			owner,
+			true
+		);
 		owner.assertCurrent();
 		return session;
 	} catch (primary) {
 		owner.closed = true;
-		try { await lease.close(); }
-		catch (cleanup) { throw new AggregateError([primary, cleanup], "v3 local room acquisition and native close failed", { cause: primary }); }
+		try {
+			await lease.close();
+		} catch (cleanup) {
+			throw new AggregateError([primary, cleanup], "v3 local room acquisition and native close failed", {
+				cause: primary,
+			});
+		}
 		throw primary; // Retain recoverable identity/files. Never implicitly retire a failed acquisition.
 	}
 }
@@ -4350,10 +4552,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		throw new TypeError("v3 room receive-only restriction is invalid");
 	if (input.receiveOnly && input.creatorFinalitySigner !== undefined)
 		throw new TypeError("v3 receive-only room cannot own creator signing custody");
-	if (input.openCreatorArchive !== undefined &&
-		(typeof input.openCreatorArchive !== "function" || input.creatorFinalitySigner === undefined))
+	if (
+		input.openCreatorArchive !== undefined &&
+		(typeof input.openCreatorArchive !== "function" || input.creatorFinalitySigner === undefined)
+	)
 		throw new TypeError("v3 creator archive requires the original creator close owner");
-	if (input.recoveryPoolAutoMaintenance !== undefined) resolveRecoveryPoolAutoMaintenanceOptions(input.recoveryPoolAutoMaintenance);
+	if (input.recoveryPoolAutoMaintenance !== undefined)
+		resolveRecoveryPoolAutoMaintenanceOptions(input.recoveryPoolAutoMaintenance);
 	if (input.recoveryPoolScheduledLull !== undefined && typeof input.recoveryPoolScheduledLull !== "boolean")
 		throw new TypeError("v3 room scheduled recovery-pool lull option is invalid");
 	if (
@@ -4422,9 +4627,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}),
 		...(creatorRestoreEligible
 			? {
-					signRegisteredVertexDigest: async (
-						...args: Parameters<SignRegisteredVertexDigest>
-					): Promise<Uint8Array> => {
+					signRegisteredVertexDigest: async (...args: Parameters<SignRegisteredVertexDigest>): Promise<Uint8Array> => {
 						if (creatorRestoreGate !== undefined) await creatorRestoreGate.admit();
 						return Reflect.apply(ungatedVertexSigner, undefined, args) as Promise<Uint8Array>;
 					},
@@ -4466,8 +4669,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// A fixed finishing window past the room's application state limit is refused before anything opens
 	// (a selector's window is refused at each close binding, roomOrdinaryFinishingWindowForEpoch).
 	const fixedWindow = input.application.ordinaryFinishingWindow;
-	if (fixedWindow !== undefined && typeof fixedWindow !== "function" && !(fixedWindow.maxApplicationBytes <= roomStateLimitBytes))
-		throw new TypeError("CREATOR_ORDINARY_FINISHING_WINDOW_INVALID: the finishing window passes the room's application state limit");
+	if (
+		fixedWindow !== undefined &&
+		typeof fixedWindow !== "function" &&
+		!(fixedWindow.maxApplicationBytes <= roomStateLimitBytes)
+	)
+		throw new TypeError(
+			"CREATOR_ORDINARY_FINISHING_WINDOW_INVALID: the finishing window passes the room's application state limit"
+		);
 	// A successor's projection base comes from the native plane, whose fold carries the room's
 	// application state limit and whose admission refuses any operation past it (with at most 16,384
 	// items); the room accepts every state it seals, and no state past its limit.
@@ -4706,8 +4915,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (factory === undefined) return Promise.resolve(undefined);
 		if (creatorArchiveTask !== undefined) return creatorArchiveTask;
 		creatorArchiveTask = Promise.resolve().then(async () => {
-			const opened = await factory(Object.freeze({ databaseName: input.databaseName,
-				objectId: input.objectId, pinnedGenesisAnchorDigest: material.pinnedGenesisAnchorDigest }));
+			const opened = await factory(
+				Object.freeze({
+					databaseName: input.databaseName,
+					objectId: input.objectId,
+					pinnedGenesisAnchorDigest: material.pinnedGenesisAnchorDigest,
+				})
+			);
 			const record = exactRecord(opened, ["store", "limits"]);
 			if (record === undefined || record.store === null || typeof record.store !== "object")
 				throw new TypeError("v3 creator archive custody is unavailable");
@@ -4717,8 +4931,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			creatorCloseStoreClosers.push(() => Reflect.apply(close, store, []));
 			// Capture only the bounded local construction policy. The original native
 			// store remains the sole capacity/currency owner; no wire authority is minted.
-			const limits = decodeCanonical(encodeCanonical(record.limits, { maxBytes: 1024, maxDepth: 4, maxItems: 32 })) as
-				NonNullable<BindCreatorLiveCloseInput["archive"]>["limits"];
+			const limits = decodeCanonical(
+				encodeCanonical(record.limits, { maxBytes: 1024, maxDepth: 4, maxItems: 32 })
+			) as NonNullable<BindCreatorLiveCloseInput["archive"]>["limits"];
 			return Object.freeze({ store, limits: Object.freeze(limits) });
 		});
 		return creatorArchiveTask;
@@ -4736,7 +4951,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			creatorCloseStoreClosers.push(() => opened.close());
 			if (opened.vote.observation.incarnation !== opened.evidence.observation.incarnation)
 				throw new TypeError("v3 room creator-close storage incarnation differs");
-			creatorSigningStores = Object.freeze({vote: opened.vote, evidence: opened.evidence});
+			creatorSigningStores = Object.freeze({ vote: opened.vote, evidence: opened.evidence });
 			return creatorSigningStores;
 		}
 		const vote = await input.storageHost.openSealVote(input.databaseName);
@@ -4820,8 +5035,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		  }>
 		| undefined;
 	const selectRetainedRoomCustody = async (stores: NonNullable<typeof discoveredStores>): Promise<void> => {
-		if (openedRoomHeadState === undefined || roomHeadAuthority === undefined ||
-			(openedRoomHeadState.pending !== null && input.openCreatorArchive === undefined)) return;
+		if (
+			openedRoomHeadState === undefined ||
+			roomHeadAuthority === undefined ||
+			(openedRoomHeadState.pending !== null && input.openCreatorArchive === undefined)
+		)
+			return;
 		const previous = openedRoomHeadState.pending?.previous ?? openedRoomHeadState.stable;
 		const archive = await ownCreatorArchive();
 		const task = selectRetainedCreatorSuccessorAdoption({
@@ -4840,12 +5059,23 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			liveJournalStore: stores.journal,
 			author: input.author,
 			roomHeadAuthority,
-			...(archive === undefined ? {} : { archiveRecovery: { store: archive.store,
-				accounting: createCreatorClosedRollbackProofAccounting([], true), roomHeadAuthority } }),
+			...(archive === undefined
+				? {}
+				: {
+						archiveRecovery: {
+							store: archive.store,
+							accounting: createCreatorClosedRollbackProofAccounting([], true),
+							roomHeadAuthority,
+						},
+					}),
 		});
 		creatorArchiveRecoveryTasks.add(task);
 		let selected: Awaited<typeof task>;
-		try { selected = await task; } finally { creatorArchiveRecoveryTasks.delete(task); }
+		try {
+			selected = await task;
+		} finally {
+			creatorArchiveRecoveryTasks.delete(task);
+		}
 		if (selected === null) return;
 		if (openedRoomHeadState.pending !== null && !sameRoomHead(openedRoomHeadState.pending.next, selected.head))
 			throw new TypeError("v3 archive startup original pending target conflicts with retained custody");
@@ -4868,9 +5098,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						});
 					if (roomHeadAuthority === undefined || openedRoomHeadState === undefined)
 						return roomHeadFailure("D110C_FLOOR_MIGRATION_REQUIRED");
-					if (openedRoomHeadState.pending === null) openedRoomHeadState = await beginRoomHeadAdvance(
-						roomHeadAuthority, roomHeadScope, openedRoomHeadState.stable, selected.head,
-						{capability: staged.capability, owner: received.handle});
+					if (openedRoomHeadState.pending === null)
+						openedRoomHeadState = await beginRoomHeadAdvance(
+							roomHeadAuthority,
+							roomHeadScope,
+							openedRoomHeadState.stable,
+							selected.head,
+							{ capability: staged.capability, owner: received.handle }
+						);
 					if (received.releasePromotionDependencies !== undefined) {
 						retainedPromotionDependencies.push({ releasePromotionDependencies: received.releasePromotionDependencies });
 						transferred = true;
@@ -4879,13 +5114,22 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			);
 			return;
 		}
-		if (openedRoomHeadState.pending === null) openedRoomHeadState = await beginRoomHeadAdvance(
-			roomHeadAuthority, roomHeadScope, openedRoomHeadState.stable, selected.head);
+		if (openedRoomHeadState.pending === null)
+			openedRoomHeadState = await beginRoomHeadAdvance(
+				roomHeadAuthority,
+				roomHeadScope,
+				openedRoomHeadState.stable,
+				selected.head
+			);
 	};
 	// No genesis preparation, fence acquisition, journal import or old writer may
 	// precede native retained-custody selection under the original bootstrap.
-	if (selectRoomStartup() !== "internal" && openedRoomHeadState !== undefined && roomHeadAuthority !== undefined &&
-		(openedRoomHeadState.pending === null || input.openCreatorArchive !== undefined)) {
+	if (
+		selectRoomStartup() !== "internal" &&
+		openedRoomHeadState !== undefined &&
+		roomHeadAuthority !== undefined &&
+		(openedRoomHeadState.pending === null || input.openCreatorArchive !== undefined)
+	) {
 		const ahe = await input.storageHost.openAhe(`${input.databaseName}--ahe`);
 		let issuance: Awaited<ReturnType<V3RoomStorageHost["openIssuance"]>> | undefined;
 		let journal: Awaited<ReturnType<V3RoomStorageHost["openJournal"]>> | undefined;
@@ -4901,8 +5145,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		} catch (error) {
 			// Join the admitted original recovery and its acquisition before any
 			// source/native port closes; retained books do not keep native custody.
-			const admittedJoins = await Promise.allSettled([...creatorArchiveRecoveryTasks,
-				...(creatorArchiveTask === undefined ? [] : [creatorArchiveTask])]);
+			const admittedJoins = await Promise.allSettled([
+				...creatorArchiveRecoveryTasks,
+				...(creatorArchiveTask === undefined ? [] : [creatorArchiveTask]),
+			]);
 			const dependencyJoins = await Promise.allSettled([releaseRetainedPromotionDependencies()]);
 			const cleanup = await Promise.allSettled([
 				ahe.close(),
@@ -4910,8 +5156,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				journal?.close(),
 				...creatorCloseStoreClosers.map((closeStore) => Promise.resolve().then(closeStore)),
 			]);
-			const errors = [...admittedJoins, ...dependencyJoins, ...cleanup]
-				.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+			const errors = [...admittedJoins, ...dependencyJoins, ...cleanup].flatMap((result) =>
+				result.status === "rejected" ? [result.reason] : []
+			);
 			if (errors.length > 0)
 				throw new AggregateError([error, ...errors], "v3 room retained recovery cleanup failed", { cause: error });
 			throw error;
@@ -5087,7 +5334,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// in this session (exact envelope, its creator signature verified), for a reopened creator's check.
 	let heldCreatorVertex: Readonly<{ preimage: Uint8Array; signature: Uint8Array; sequence: number }> | undefined;
 	let heldCreatorAnchor:
-		| Readonly<{ authority: V3RoomSuccessorAuthority; anchor: Readonly<{ preimage: Uint8Array; signature: Uint8Array }> | undefined }>
+		| Readonly<{
+				authority: V3RoomSuccessorAuthority;
+				anchor: Readonly<{ preimage: Uint8Array; signature: Uint8Array }> | undefined;
+		  }>
 		| undefined;
 	const creatorAuthorBytes = new TextEncoder().encode(roomCreatorAuthor);
 	const creatorAuthorKey = /^[0-9a-f]{64}$/u.test(roomCreatorAuthor) ? bytes(roomCreatorAuthor) : undefined;
@@ -5098,9 +5348,16 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (!containsBytes(message.data, creatorAuthorBytes)) return;
 		try {
 			const envelope = V3Envelope.decode(message.data);
-			const preimage = decodeCanonical(envelope.canonicalPreimage, CREATOR_EVIDENCE_DECODE_LIMITS) as Record<string, unknown>;
+			const preimage = decodeCanonical(envelope.canonicalPreimage, CREATOR_EVIDENCE_DECODE_LIMITS) as Record<
+				string,
+				unknown
+			>;
 			const sequence = preimage.authorSequence;
-			if (preimage.author !== roomCreatorAuthor || preimage.objectId !== input.objectId || !Number.isSafeInteger(sequence))
+			if (
+				preimage.author !== roomCreatorAuthor ||
+				preimage.objectId !== input.objectId ||
+				!Number.isSafeInteger(sequence)
+			)
 				return;
 			if (heldCreatorVertex !== undefined && (sequence as number) <= heldCreatorVertex.sequence) return;
 			const candidate = Object.freeze({
@@ -5108,12 +5365,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				signature: new Uint8Array(envelope.signature),
 				sequence: sequence as number,
 			});
-			void verifyCreatorSignature(creatorAuthorKey, digestReceivedVertexPreimage(candidate.preimage), candidate.signature).then(
-				(verified) => {
-					if (verified && (heldCreatorVertex === undefined || candidate.sequence > heldCreatorVertex.sequence))
-						heldCreatorVertex = candidate;
-				}
-			);
+			void verifyCreatorSignature(
+				creatorAuthorKey,
+				digestReceivedVertexPreimage(candidate.preimage),
+				candidate.signature
+			).then((verified) => {
+				if (verified && (heldCreatorVertex === undefined || candidate.sequence > heldCreatorVertex.sequence))
+					heldCreatorVertex = candidate;
+			});
 		} catch {
 			// Not a creator vertex this replica can attest: nothing is kept.
 		}
@@ -5895,9 +6154,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// Measurement: why a received row was (not) shown on arrival.
 			if (activeMoveTrace !== undefined) {
 				const now = performance.now();
-				activeMoveTrace.span({ peer: input.author.slice(0, 8), moves: [speculated.ok ? speculated.vertexDigest : "~present"],
-					name: "room.present.speculate", kind: "cpu", start: now, end: now,
-					args: { outcome: speculated.ok ? "ok" : speculated.reason } });
+				activeMoveTrace.span({
+					peer: input.author.slice(0, 8),
+					moves: [speculated.ok ? speculated.vertexDigest : "~present"],
+					name: "room.present.speculate",
+					kind: "cpu",
+					start: now,
+					end: now,
+					args: { outcome: speculated.ok ? "ok" : speculated.reason },
+				});
 			}
 			if (!speculated.ok || overlay.hasRemoteSigned(speculated.vertexDigest)) return;
 			const rows = acceptedOperationsForVertex(input.application, speculated.vertex, currentMigrationRecordAuthority());
@@ -5928,11 +6193,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (store === undefined) throw new TypeError("creator successor native store is unavailable");
 		const archive = await ownCreatorArchive();
 		return readCreatorSuccessorExport({
-			...(archive === undefined ? {} : { archiveRecovery: { store: archive.store,
-				// Same original complete accounting owner, one fresh maintenance/recovery
-				// call. Original export and promotion reads share this ledger and charge PRE.
-				accounting: createCreatorClosedRollbackProofAccounting([], true),
-				roomHeadAuthority: input.roomHeadAuthority } }),
+			...(archive === undefined
+				? {}
+				: {
+						archiveRecovery: {
+							store: archive.store,
+							// Same original complete accounting owner, one fresh maintenance/recovery
+							// call. Original export and promotion reads share this ledger and charge PRE.
+							accounting: createCreatorClosedRollbackProofAccounting([], true),
+							roomHeadAuthority: input.roomHeadAuthority,
+						},
+					}),
 			store,
 			catalog: input.application.catalog,
 			journalStore,
@@ -5948,7 +6219,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		assertSessionOpen(); // New recovery admissions revoke with the original room.
 		const task = readSuccessorExportMaterial();
 		creatorArchiveRecoveryTasks.add(task);
-		void task.then(() => creatorArchiveRecoveryTasks.delete(task), () => creatorArchiveRecoveryTasks.delete(task));
+		void task.then(
+			() => creatorArchiveRecoveryTasks.delete(task),
+			() => creatorArchiveRecoveryTasks.delete(task)
+		);
 		return task;
 	};
 	// Decision row 61, gate serving: this room's successor server answers only once the creator has
@@ -5982,8 +6256,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	const releaseDisconnectedSuccessorServingHolds = (connectedPeers: readonly string[]): void => {
 		const connected = new Set(connectedPeers);
-		for (const [peerId, release] of [...successorServingHolds])
-			if (!connected.has(peerId)) release(false);
+		for (const [peerId, release] of [...successorServingHolds]) if (!connected.has(peerId)) release(false);
 	};
 	const successorAdopted = (closedEpoch: number): boolean =>
 		!closed &&
@@ -6022,8 +6295,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// restarted creator, or a close older than the list) the carrier is rebuilt from the native
 	// generations the store still retains and this creator's journal, and cached.
 	const departedCarriers = new Map<string, Readonly<{ epoch: number; carrier: CreatorSuccessorDepartedCarrier }>>();
-	const holdDepartedCarrier = (scope: Readonly<{ epoch: number; anchorDigest: string }>,
-		carrier: CreatorSuccessorDepartedCarrier): void => {
+	const holdDepartedCarrier = (
+		scope: Readonly<{ epoch: number; anchorDigest: string }>,
+		carrier: CreatorSuccessorDepartedCarrier
+	): void => {
 		const key = `${scope.epoch}:${scope.anchorDigest}`;
 		departedCarriers.delete(key);
 		departedCarriers.set(key, Object.freeze({ epoch: scope.epoch, carrier }));
@@ -6037,12 +6312,20 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	): Promise<CreatorSuccessorDepartedCarrier | undefined> => {
 		const store = aheStores[0];
 		if (closed || terminalFailure !== undefined || store === undefined) return undefined;
-		const task = readCreatorSuccessorDepartedCarrier({ store, journalStore, objectId: objectIdResult.value,
-			pinnedGenesisAnchorDigest: material.pinnedGenesisAnchorDigest, scope });
+		const task = readCreatorSuccessorDepartedCarrier({
+			store,
+			journalStore,
+			objectId: objectIdResult.value,
+			pinnedGenesisAnchorDigest: material.pinnedGenesisAnchorDigest,
+			scope,
+		});
 		// Same close ordering as the successor export: a room close waits for this native read.
 		if (input.openCreatorArchive !== undefined) {
 			creatorArchiveRecoveryTasks.add(task);
-			void task.then(() => creatorArchiveRecoveryTasks.delete(task), () => creatorArchiveRecoveryTasks.delete(task));
+			void task.then(
+				() => creatorArchiveRecoveryTasks.delete(task),
+				() => creatorArchiveRecoveryTasks.delete(task)
+			);
 		}
 		return task.catch(() => undefined);
 	};
@@ -6073,9 +6356,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		try {
 			const observer = Reflect.get(globalThis, "__warmProofEvent");
 			if (typeof observer === "function")
-				observer({ kind: "creator-departed-carrier", departedEpoch: scope.epoch, outcome,
-					ring: [...departedCarriers.values()].map((value) => value.epoch) });
-		} catch { /* Diagnostics never alter the original owner outcome. */ }
+				observer({
+					kind: "creator-departed-carrier",
+					departedEpoch: scope.epoch,
+					outcome,
+					ring: [...departedCarriers.values()].map((value) => value.epoch),
+				});
+		} catch {
+			/* Diagnostics never alter the original owner outcome. */
+		}
 		return served;
 	};
 	const successorServingAdopted = (serving: SuccessorServing): boolean => {
@@ -6401,7 +6690,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// A pending factory may have entered before shutdown. Join it before
 			// taking the closer list so a late-acquired native handle cannot escape.
 			if (creatorArchiveTask !== undefined) {
-				try { await creatorArchiveTask; } catch (error) { failures.push(error); }
+				try {
+					await creatorArchiveTask;
+				} catch (error) {
+					failures.push(error);
+				}
 			}
 			for (const result of await Promise.allSettled([
 				...creatorCloseStoreClosers.map((closeStore) => closeStore()),
@@ -6773,7 +7066,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// A room this open created (fresh lineage) has nothing signed elsewhere: it starts current.
 		if (creatorRestoreEligible && !freshLocalLineage && input.creatorMemberView !== undefined) {
 			const head = openedRoomHeadState?.pending?.next ?? openedRoomHeadState?.stable ?? genesisRoomHead;
-			const lineage = await readRestoreCurrencyLineage(Object.freeze({ author: input.author, objectId: input.objectId }));
+			const lineage = await readRestoreCurrencyLineage(
+				Object.freeze({ author: input.author, objectId: input.objectId })
+			);
 			creatorRestoreGate = startCreatorRestoreCurrencyGate({
 				view: input.creatorMemberView,
 				boundMs: input.creatorRestoreCurrencyBoundMs ?? V3_ROOM_CREATOR_RESTORE_CURRENCY_BOUND_MS,
@@ -6858,9 +7153,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							const nativeSigning =
 								input.creatorFinalitySigner === undefined ? undefined : await ownCreatorSigningStores();
 							const recoveredPending = await consumeCreatorAdoptionPendingRecovery({
-								...(input.openCreatorArchive === undefined ? {} : {
-									proofAccounting: createCreatorClosedRollbackProofAccounting([], true),
-								}),
+								...(input.openCreatorArchive === undefined
+									? {}
+									: {
+											proofAccounting: createCreatorClosedRollbackProofAccounting([], true),
+										}),
 								...(nativeSigning === undefined || input.creatorFinalitySigner === undefined
 									? {}
 									: {
@@ -6953,7 +7250,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						if (reopened.ok !== true) {
 							throw new TypeError(
 								`v3 room successor reopen failed: ${String(reopened.kind)}: ${String(reopened.detail)}`,
-								Object.prototype.hasOwnProperty.call(reopened, "cause") ? { cause: Reflect.get(reopened, "cause") } : undefined
+								Object.prototype.hasOwnProperty.call(reopened, "cause")
+									? { cause: Reflect.get(reopened, "cause") }
+									: undefined
 							);
 						}
 						activeHandle = reopened.handle as RoomPlaneHandle;
@@ -7015,7 +7314,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// Track G (row 9): every route that queues a gossiped envelope presents it, including the node's own
 		// gossip dispatch (`routeV3Ingress`), which never reaches this transport's live handler.
 		if (input.presentation !== undefined)
-			unbindIngressPresentation = bindV3IngressPresentation(openedTransport.networkNode, activeHandle.topic, presentRemoteIngress);
+			unbindIngressPresentation = bindV3IngressPresentation(
+				openedTransport.networkNode,
+				activeHandle.topic,
+				presentRemoteIngress
+			);
 		// The live topic is stable across successors, so one binding serves every epoch.
 		if (
 			typeof openedTransport.requestMissingRetainedHistory === "function" ||
@@ -7084,7 +7387,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// Wave 2 Rank 8: bind negotiated binary AuthorSequenceVector v2 sync to the active live plane;
 		// falls back seamlessly to v1 summary / exact sync for v1 peers, permissionless rooms, or anchor mismatch.
 		openedTransport.setAuthorSequenceVectorSync?.({
-			read: (kind) => (closed || activeHandle === undefined ? undefined : readV3AuthorSequenceVector(activeHandle, kind)),
+			read: (kind) =>
+				closed || activeHandle === undefined ? undefined : readV3AuthorSequenceVector(activeHandle, kind),
 			diff: (remoteSv) =>
 				closed || activeHandle === undefined
 					? Promise.resolve(
@@ -7128,10 +7432,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			bindCurrentCreatorClose = (plane): ReturnType<typeof bindCreatorLiveClose> => {
 				let ordinaryFinishingWindow: CreatorOrdinaryFinishingWindowLimits | undefined;
 				try {
-					ordinaryFinishingWindow = roomOrdinaryFinishingWindowForEpoch(input.application,
-						{objectId: input.objectId, epoch: plane.epoch}, roomStateLimitBytes);
+					ordinaryFinishingWindow = roomOrdinaryFinishingWindowForEpoch(
+						input.application,
+						{ objectId: input.objectId, epoch: plane.epoch },
+						roomStateLimitBytes
+					);
 				} catch {
-					return Promise.resolve(Object.freeze({ok: false as const, reason: "CREATOR_ORDINARY_FINISHING_WINDOW_INVALID"}));
+					return Promise.resolve(
+						Object.freeze({ ok: false as const, reason: "CREATOR_ORDINARY_FINISHING_WINDOW_INVALID" })
+					);
 				}
 				return bindCreatorLiveClose({
 					...(archive === undefined ? {} : { archive }),
@@ -7146,9 +7455,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 								},
 							}
 						: {}),
-					...(input.application.readOrdinaryApplicationResourceBound === undefined ? {} :
-						{readOrdinaryApplicationResourceBound: input.application.readOrdinaryApplicationResourceBound}),
-					...(ordinaryFinishingWindow === undefined ? {} : {ordinaryFinishingWindow}),
+					...(input.application.readOrdinaryApplicationResourceBound === undefined
+						? {}
+						: { readOrdinaryApplicationResourceBound: input.application.readOrdinaryApplicationResourceBound }),
+					...(ordinaryFinishingWindow === undefined ? {} : { ordinaryFinishingWindow }),
 					prospectiveSettlementPreview: (preview) => {
 						if (
 							closed ||
@@ -7262,7 +7572,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		input.receiveOnly === true ||
 		freshLocalLineage ||
 		(skipRoomHeadAuthority && input.author === roomCreatorAuthor);
-	if (!input.receiveOnly && localIssueCurrent && activeHandle !== undefined && v3PlaneAuthorSequenceBlocksEnabled(activeHandle)) {
+	if (
+		!input.receiveOnly &&
+		localIssueCurrent &&
+		activeHandle !== undefined &&
+		v3PlaneAuthorSequenceBlocksEnabled(activeHandle)
+	) {
 		const gapLogicalTime = logicalTime;
 		logicalTime += 1;
 		await recoverV3PlaneSequenceBlockGap(activeHandle, {
@@ -7290,10 +7605,26 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (sink === undefined) return;
 		const peer = input.author.slice(0, 8);
 		const moves = [localMoveKey(input.author, logical)];
-		const span = (name: string, kind: "cpu" | "wait", on: string | undefined, from: number | undefined, to: number | undefined, args?: Record<string, unknown>): void => {
+		const span = (
+			name: string,
+			kind: "cpu" | "wait",
+			on: string | undefined,
+			from: number | undefined,
+			to: number | undefined,
+			args?: Record<string, unknown>
+		): void => {
 			if (from === undefined || to === undefined) return;
 			try {
-				sink.span({ peer, moves, name, kind, ...(on === undefined ? {} : { on }), start: from, end: to, ...(args === undefined ? {} : { args }) });
+				sink.span({
+					peer,
+					moves,
+					name,
+					kind,
+					...(on === undefined ? {} : { on }),
+					start: from,
+					end: to,
+					...(args === undefined ? {} : { args }),
+				});
 			} catch {
 				// Measurement never affects the traced work.
 			}
@@ -7308,7 +7639,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			drainBusy: marks.drainBusy,
 		});
 		span("room.wait.until-current", "wait", "until-current", marks.heldUntilCurrent, marks.releasedCurrent);
-		span("room.wait.install-hold", "wait", "install-hold", marks.held, marks.released, { carried: marks.carried !== undefined });
+		span("room.wait.install-hold", "wait", "install-hold", marks.held, marks.released, {
+			carried: marks.carried !== undefined,
+		});
 		const queuedFrom = Math.max(marks.queued ?? 0, marks.releasedCurrent ?? 0, marks.released ?? 0);
 		span("room.wait.drain-queue", "wait", "issue-drain-queue", queuedFrom > 0 ? queuedFrom : undefined, marks.drain);
 		span("room.wait.batch-ahead", "wait", "issue-batch-ahead", marks.drain, marks.local);
@@ -7332,7 +7665,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			setTimeout(() => {
 				if (!heldUntilCurrent.delete(request)) return;
 				request.reject(
-					new V3RoomNotYetCurrent("hold-expired", `not current within ${notYetCurrentHoldMs} ms at epoch ${currentEpoch()}`)
+					new V3RoomNotYetCurrent(
+						"hold-expired",
+						`not current within ${notYetCurrentHoldMs} ms at epoch ${currentEpoch()}`
+					)
 				);
 				request.releasePublicInput?.();
 			}, notYetCurrentHoldMs)
@@ -7355,7 +7691,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		} catch {
 			offered = undefined;
 		}
-		const offeredEpoch = typeof offered === "object" && offered !== null ? Reflect.get(offered, "currentEpoch") : undefined;
+		const offeredEpoch =
+			typeof offered === "object" && offered !== null ? Reflect.get(offered, "currentEpoch") : undefined;
 		const offeredAnchor =
 			typeof offered === "object" && offered !== null ? Reflect.get(offered, "currentAnchorDigest") : undefined;
 		if (
@@ -7746,11 +8083,18 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (!aheadOfScheduledLull) heldLulls.flush();
 		const dispatch = (): Promise<Result> => {
 			localOwner?.assertCurrent();
-			const selected = lifetimeTransitionTail.then(() => { localOwner?.assertCurrent(); return transition(); });
+			const selected = lifetimeTransitionTail.then(() => {
+				localOwner?.assertCurrent();
+				return transition();
+			});
 			lifetimeTransitionsPending += 1;
 			lifetimeTransitionTail = selected.then(
-				() => { lifetimeTransitionsPending -= 1; },
-				() => { lifetimeTransitionsPending -= 1; }
+				() => {
+					lifetimeTransitionsPending -= 1;
+				},
+				() => {
+					lifetimeTransitionsPending -= 1;
+				}
 			);
 			return selected;
 		};
@@ -7965,7 +8309,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	const issueOwned = async (owned: readonly PendingIssue[]): Promise<void> => {
 		if (owned.length === 0) return;
-		if (activeHandle !== undefined && issuesHeld() && !installPreDrain && owned.every(({ source }) => source === "public-new")) {
+		if (
+			activeHandle !== undefined &&
+			issuesHeld() &&
+			!installPreDrain &&
+			owned.every(({ source }) => source === "public-new")
+		) {
 			for (const request of owned) holdIssue(request);
 			return;
 		}
@@ -7988,7 +8337,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (request.source !== "public-new") continue;
 			const authorized = authorizeV3NewLocalOperation({ plane: activeHandle, operation: request.operation });
 			if (!authorized.ok) {
-				rejectOwned(owned, new TypeError(`v3 room new operation is not authorized: ${authorized.kind}: ${authorized.detail}`));
+				rejectOwned(
+					owned,
+					new TypeError(`v3 room new operation is not authorized: ${authorized.kind}: ${authorized.detail}`)
+				);
 				return;
 			}
 		}
@@ -8017,7 +8369,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			});
 		for (const request of owned) traceMark(request.logicalTime, "localEnd", true);
 		if (activeMoveTrace !== undefined && issued?.ok === true)
-			for (const request of owned) activeMoveTrace.bind(input.author.slice(0, 8), localMoveKey(input.author, request.logicalTime), issued.digest);
+			for (const request of owned)
+				activeMoveTrace.bind(input.author.slice(0, 8), localMoveKey(input.author, request.logicalTime), issued.digest);
 		if (issued === undefined) return;
 		if (!issued.ok && issued.kind === "split-required") {
 			const prefixLength = issued.prefixLength;
@@ -8382,7 +8735,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	>();
 	// The lowest row each caller of newerOwnMovesOf still reads (the hand-back listing, the drain; none:
 	// infinity): rowIdentities keeps every row from the lower of the two.
-	const supersessionFloors = { "hand-back": Number.POSITIVE_INFINITY, drain: Number.POSITIVE_INFINITY };
+	const supersessionFloors = { "hand-back": Number.POSITIVE_INFINITY, "drain": Number.POSITIVE_INFINITY };
 	const setSupersessionFloor = (owner: keyof typeof supersessionFloors, floor: number): void => {
 		supersessionFloors[owner] = floor;
 		const lowest = Math.min(supersessionFloors["hand-back"], supersessionFloors.drain);
@@ -8421,7 +8774,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (child === null || typeof child !== "object" || Array.isArray(child)) return [];
 			const value = child as Readonly<Record<string, unknown>>;
 			const key = displacementKeyOf(value);
-			return key === undefined ? [] : [Object.freeze({ key, operation: Object.freeze(value), bytes: encodeCanonical(value) })];
+			return key === undefined
+				? []
+				: [Object.freeze({ key, operation: Object.freeze(value), bytes: encodeCanonical(value) })];
 		});
 	};
 	/**
@@ -8446,7 +8801,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		plan: RoomSettlementPlan | null,
 		candidates: readonly Readonly<{ key: string; origin: number; operation: Readonly<Record<string, unknown>> }>[]
 	): Promise<Readonly<{ head: number; newer: readonly (HandBackSupersededBy | undefined)[] }>> => {
-		const from = candidates.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...candidates.map(({ origin }) => origin)) + 1;
+		const from =
+			candidates.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...candidates.map(({ origin }) => origin)) + 1;
 		setSupersessionFloor(owner, from);
 		const head = await readDurableIssuedHead();
 		if (candidates.length === 0) return Object.freeze({ head, newer: Object.freeze([]) });
@@ -8456,7 +8812,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			rowIdentities.set(sequence, row === null ? [] : ownRowIdentities(row.envelope.canonicalPreimageBytes));
 		}
 		const keys = new Set(candidates.map(({ key }) => key));
-		const rows: Readonly<{ key: string; origin: number; sequence: number; operation: Readonly<Record<string, unknown>>; bytes: Uint8Array }>[] = [];
+		const rows: Readonly<{
+			key: string;
+			origin: number;
+			sequence: number;
+			operation: Readonly<Record<string, unknown>>;
+			bytes: Uint8Array;
+		}>[] = [];
 		for (const [sequence, identities] of rowIdentities) {
 			if (sequence < from || sequence >= head) continue;
 			let origin: number | undefined;
@@ -8502,7 +8864,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (operation === null || typeof operation !== "object" || Array.isArray(operation)) return [];
 			const move = operation as Readonly<Record<string, unknown>>;
 			const key = displacementKeyOf(move);
-			return key === undefined ? [] : [{ record, key, origin: record.originSequence ?? record.sourceSequence, operation: move }];
+			return key === undefined
+				? []
+				: [{ record, key, origin: record.originSequence ?? record.sourceSequence, operation: move }];
 		});
 		if (keyed.length === 0) {
 			setSupersessionFloor("hand-back", Number.POSITIVE_INFINITY);
@@ -8720,8 +9084,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		sameBytes(left.sourceDigest, right.sourceDigest);
 	const settlementDisposition = (
 		source: Pick<DisplacedSource, "intents">
-	): RoomSettlementPlanEntry["disposition"] | undefined => source.intents.length === 0
-		? undefined : ownedSettlementPolicy.derive(source.intents.map(intent => intent.operation)).disposition;
+	): RoomSettlementPlanEntry["disposition"] | undefined =>
+		source.intents.length === 0
+			? undefined
+			: ownedSettlementPolicy.derive(source.intents.map((intent) => intent.operation)).disposition;
 
 	/**
 	 * Original plan field constructor shared by native write and prospective sizing.
@@ -8767,7 +9133,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const prior = priorEntries.get(keyOf(source.sourceObjectId, source.authorSequence));
 			// An inheritance names a source-room row; an own row never inherits.
 			const inheritance =
-				(source.sourceObjectId === undefined ? undefined : inheritances.get(source.authorSequence)) ?? prior?.inheritance;
+				(source.sourceObjectId === undefined ? undefined : inheritances.get(source.authorSequence)) ??
+				prior?.inheritance;
 			// The settlement window resolves an unreplaced displaced move as expired (settlementWindowExpired).
 			const expired = source.sourceObjectId === undefined && windowExpired.has(source.authorSequence);
 			// A refused replay's hand-back is terminal: the source keeps its `expire` (it is never replaced).
@@ -8775,9 +9142,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// `expire` is never replayed, while the evidence the window read (the chain's older links) is
 			// retired and pruned (row 60 R5) once the chain ends: re-deriving it from the row's own younger
 			// epoch would turn the expiry back into a replacement decision (cand/int7-c3 "source differs").
-			const disposition = prior?.sourceContextDigest !== undefined || prior?.handedBack !== undefined ||
-				prior?.disposition === "expire" ? prior.disposition :
-				inheritance === undefined ? (expired ? "expire" : settlementDisposition(source)) : "inherited";
+			const disposition =
+				prior?.sourceContextDigest !== undefined || prior?.handedBack !== undefined || prior?.disposition === "expire"
+					? prior.disposition
+					: inheritance === undefined
+						? expired
+							? "expire"
+							: settlementDisposition(source)
+						: "inherited";
 			if (disposition === undefined) continue;
 			const sourceDigest = bytes(source.vertexDigest);
 			// The entry names the room of its own row, as the scan reports it: the migration's source room for
@@ -8797,8 +9169,13 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					!sameBytes(prior.sourceDigest, sourceDigest) ||
 					// Only an unreplaced replacement decision may become the window's expiry.
 					(prior.disposition !== disposition &&
-						!(expired && disposition === "expire" && prior.replacementSequence === null &&
-							prior.replacementProgress === undefined && prior.transformRefusal === undefined)) ||
+						!(
+							expired &&
+							disposition === "expire" &&
+							prior.replacementSequence === null &&
+							prior.replacementProgress === undefined &&
+							prior.transformRefusal === undefined
+						)) ||
 					!canonicalValuesEqual(prior.inheritance ?? null, inheritance ?? null))
 			) {
 				throw new TypeError("v3 room settlement plan source differs");
@@ -8812,7 +9189,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					...(prior?.replacementProgress === undefined ? {} : { replacementProgress: prior.replacementProgress }),
 					...(prior?.transformRefusal === undefined ? {} : { transformRefusal: prior.transformRefusal }),
 					...(prior?.sourceContextDigest === undefined ? {} : { sourceContextDigest: prior.sourceContextDigest }),
-					...(prior?.sourceResolutionDigest === undefined ? {} : { sourceResolutionDigest: prior.sourceResolutionDigest }),
+					...(prior?.sourceResolutionDigest === undefined
+						? {}
+						: { sourceResolutionDigest: prior.sourceResolutionDigest }),
 					...(prior?.sourceResolutionKind === undefined ? {} : { sourceResolutionKind: prior.sourceResolutionKind }),
 					...(prior?.sourceResolutionScope === undefined ? {} : { sourceResolutionScope: prior.sourceResolutionScope }),
 					replacementSequence: prior?.replacementSequence ?? null,
@@ -8836,7 +9215,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		}
 		// The store's order (compareSettlementEntries): by sequence, the own row first, then external rooms.
 		entries.sort((left, right) => {
-			const leftRoom = roomOf(left) ?? "", rightRoom = roomOf(right) ?? "";
+			const leftRoom = roomOf(left) ?? "",
+				rightRoom = roomOf(right) ?? "";
 			return left.sourceSequence - right.sourceSequence || (leftRoom < rightRoom ? -1 : leftRoom > rightRoom ? 1 : 0);
 		});
 		// The plan's fence is an own row: only an own displaced row clears it.
@@ -8865,7 +9245,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const sourceContexts = current === null ? undefined : settlementSourceContextsForEntries(current, entries);
 			const plan = normalizeSettlementSourceAuthorities({
 				entries: Object.freeze(entries),
-				...(sourceContexts === undefined ? {} : {sourceContexts}),
+				...(sourceContexts === undefined ? {} : { sourceContexts }),
 				fenceSequence,
 				...(selectedHandBacks === undefined ? {} : { handBacks: Object.freeze([...selectedHandBacks]) }),
 				// The last-member frontier is written once and never changed or cleared.
@@ -8901,8 +9281,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				entry.sourceObjectId !== undefined ||
 				entry.inheritance !== undefined ||
 				// An own entry; only an own scanned row is its source (decision row 119).
-				sources.some((source) => source.sourceObjectId === undefined && source.authorSequence === entry.sourceSequence) ||
-				(entry.disposition !== "expire" && entry.disposition !== "committed" &&
+				sources.some(
+					(source) => source.sourceObjectId === undefined && source.authorSequence === entry.sourceSequence
+				) ||
+				(entry.disposition !== "expire" &&
+					entry.disposition !== "committed" &&
 					(entry.disposition === "manual-review" ||
 						entry.disposition === "inherited" ||
 						entry.replacementSequence === null))
@@ -8971,7 +9354,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (link === undefined) break;
 				const row = await issuanceStore.readIssued(settlementScope, link.sourceSequence);
 				const epoch =
-					row === null ? undefined : Reflect.get(decodeCanonical(row.envelope.canonicalPreimageBytes) as object, "epoch");
+					row === null
+						? undefined
+						: Reflect.get(decodeCanonical(row.envelope.canonicalPreimageBytes) as object, "epoch");
 				if (typeof epoch !== "number" || !Number.isSafeInteger(epoch)) retired = true;
 				else origin = Math.min(origin, epoch);
 				sequence = link.sourceSequence;
@@ -9005,7 +9390,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const named = new Set(records.flatMap((record) => record.sources));
 		// Own rows only (decision row 119): a record holds an own source epoch's authority.
 		const prior = new Set(
-			current?.entries.filter((entry) => settlementEntrySourceRoom(entry) === undefined).map((entry) => entry.sourceSequence)
+			current?.entries
+				.filter((entry) => settlementEntrySourceRoom(entry) === undefined)
+				.map((entry) => entry.sourceSequence)
 		);
 		const closedSources = new Set(
 			sources
@@ -9013,15 +9400,25 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				.map((source) => source.authorSequence)
 		);
 		const fresh = plan.entries
-			.filter((entry) => settlementEntryOwesReplacement(entry) && entry.sourceObjectId === undefined &&
-				entry.inheritance === undefined && entry.sourceContextDigest === undefined && !named.has(entry.sourceSequence) &&
-				!prior.has(entry.sourceSequence) && closedSources.has(entry.sourceSequence))
+			.filter(
+				(entry) =>
+					settlementEntryOwesReplacement(entry) &&
+					entry.sourceObjectId === undefined &&
+					entry.inheritance === undefined &&
+					entry.sourceContextDigest === undefined &&
+					!named.has(entry.sourceSequence) &&
+					!prior.has(entry.sourceSequence) &&
+					closedSources.has(entry.sourceSequence)
+			)
 			.map((entry) => entry.sourceSequence);
 		if (fresh.length === 0) return plan;
 		const index = records.findIndex((record) => record.sourceEpoch === closed);
 		if (index >= 0) {
 			const record = records[index]!;
-			records[index] = Object.freeze({ ...record, sources: Object.freeze([...record.sources, ...fresh].sort((left, right) => left - right)) });
+			records[index] = Object.freeze({
+				...record,
+				sources: Object.freeze([...record.sources, ...fresh].sort((left, right) => left - right)),
+			});
 		} else {
 			if (records.length >= SETTLEMENT_SOURCE_AUTHORITY_LIMITS.maxRecords) return plan;
 			const authority = handle.settlementSourceAuthority(closed);
@@ -9051,7 +9448,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const expiring: Parameters<typeof settlementWindowHandBacks>[1][number][] = [];
 		for (const source of [...sources].sort((left, right) => left.authorSequence - right.authorSequence)) {
 			if (!windowExpired.has(source.authorSequence)) continue;
-			if (current?.entries.find((entry) => settlementEntryNamesOwnRow(entry, source.authorSequence))?.disposition === "expire") {
+			if (
+				current?.entries.find((entry) => settlementEntryNamesOwnRow(entry, source.authorSequence))?.disposition ===
+				"expire"
+			) {
 				expired.add(source.authorSequence);
 				continue;
 			}
@@ -9242,9 +9642,16 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	const resolveReplacedSources = async (plan: RoomSettlementPlan): Promise<RoomSettlementPlan> => {
 		const owner = activeHandle;
 		if (owner === undefined || input.receiveOnly === true) return plan;
-		if (!plan.entries.some((entry) => entry.sourceResolutionScope !== undefined ||
-			(entry.replacementSequence !== null && entry.sourceResolutionDigest === undefined &&
-				(entry.disposition === "rebase" || entry.disposition === "transform")))) return plan;
+		if (
+			!plan.entries.some(
+				(entry) =>
+					entry.sourceResolutionScope !== undefined ||
+					(entry.replacementSequence !== null &&
+						entry.sourceResolutionDigest === undefined &&
+						(entry.disposition === "rebase" || entry.disposition === "transform"))
+			)
+		)
+			return plan;
 		localOwner?.assertCurrent();
 		assertSessionOpen();
 		let resolved: readonly number[];
@@ -9253,12 +9660,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				signRegisteredVertexDigest: input.signRegisteredVertexDigest,
 			});
 		} catch (error) {
-			if (activeHandle !== owner || (error instanceof Error && error.message === "creator replaced source proof is invalid")) throw error;
+			if (
+				activeHandle !== owner ||
+				(error instanceof Error && error.message === "creator replaced source proof is invalid")
+			)
+				throw error;
 			return plan;
 		}
 		if (resolved.length === 0) return plan;
 		const current = await issuanceStore.readSettlementPlan(settlementScope);
-		if (current === null) throw new TypeError("v3 room settlement plan is unavailable after replaced-source resolution");
+		if (current === null)
+			throw new TypeError("v3 room settlement plan is unavailable after replaced-source resolution");
 		return current;
 	};
 	const readSettlementEffect = (
@@ -9318,9 +9730,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			progress.intentCount === previous.intentCount &&
 			progress.chunks.length === previous.chunks.length + 1 &&
 			(previous.chunks.at(-1)?.throughIntent ?? 0) === effect.fromIntent &&
-			progress.chunks
-				.slice(0, -1)
-				.every((row, index) => canonicalValuesEqual(row, previous.chunks[index])) &&
+			progress.chunks.slice(0, -1).every((row, index) => canonicalValuesEqual(row, previous.chunks[index])) &&
 			sameBytes(previous.intentDigest, effect.intentDigest) &&
 			sameBytes(progress.intentDigest, effect.intentDigest) &&
 			chunk?.replacementSequence === authorSequence &&
@@ -9475,25 +9885,27 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		await issuanceStore.transactWriteSettlementPlan({
 			expectedRevision: current.revision,
 			scope: settlementScope,
-			plan: Object.freeze(normalizeSettlementSourceAuthorities({
-				...kept,
-				revision: current.revision + 1,
-				entries: Object.freeze(
-					current.entries.map((candidate) =>
-						candidate === entry
-							? Object.freeze({
-									...candidate,
-									disposition: "expire" as const,
-									handedBack: Object.freeze({ fromIntent, reason }),
-								})
-							: candidate
-					)
-				),
-				handBacks: Object.freeze([...recorded.handBacks]),
-				...(recorded.reissueOrigins === undefined
-					? {}
-					: { reissueOrigins: Object.freeze([...recorded.reissueOrigins]) }),
-			} as RoomSettlementPlan)),
+			plan: Object.freeze(
+				normalizeSettlementSourceAuthorities({
+					...kept,
+					revision: current.revision + 1,
+					entries: Object.freeze(
+						current.entries.map((candidate) =>
+							candidate === entry
+								? Object.freeze({
+										...candidate,
+										disposition: "expire" as const,
+										handedBack: Object.freeze({ fromIntent, reason }),
+									})
+								: candidate
+						)
+					),
+					handBacks: Object.freeze([...recorded.handBacks]),
+					...(recorded.reissueOrigins === undefined
+						? {}
+						: { reissueOrigins: Object.freeze([...recorded.reissueOrigins]) }),
+				} as RoomSettlementPlan)
+			),
 		});
 		await refreshHandBackListing();
 	};
@@ -9581,8 +9993,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			try {
 				const observer = Reflect.get(globalThis, "__warmProofEvent");
 				if (typeof observer === "function")
-					observer({ kind: "settlement-replay-transient-refusal", retry, detail: "detail" in issued ? issued.detail : "" });
-			} catch { /* Diagnostics never alter the install. */ }
+					observer({
+						kind: "settlement-replay-transient-refusal",
+						retry,
+						detail: "detail" in issued ? issued.detail : "",
+					});
+			} catch {
+				/* Diagnostics never alter the install. */
+			}
 			await new Promise((resolve) => setTimeout(resolve, SETTLEMENT_TRANSIENT_RETRY_MS * 2 ** retry));
 			assertSessionOpen();
 			const unchangedPlan = await issuanceStore.readSettlementPlan(settlementScope);
@@ -9607,12 +10025,19 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			const handBackReason =
 				lastingLocalRefusal(issued.kind, issued.detail) ??
 				(transientLocalRefusal(issued.kind, issued.detail) ? ("transient-exhausted" as const) : undefined);
-			if (effect.kind === "replacement" && source !== undefined && !signed && handBackReason === "transient-exhausted") {
+			if (
+				effect.kind === "replacement" &&
+				source !== undefined &&
+				!signed &&
+				handBackReason === "transient-exhausted"
+			) {
 				try {
 					const observer = Reflect.get(globalThis, "__warmProofEvent");
 					if (typeof observer === "function")
 						observer({ kind: "settlement-replay-transient-exhausted", detail: issued.detail });
-				} catch { /* Diagnostics never alter the install. */ }
+				} catch {
+					/* Diagnostics never alter the install. */
+				}
 			}
 			if (effect.kind === "replacement" && source !== undefined && !signed && handBackReason !== undefined) {
 				await handBackRefusedReplay(source, "fromIntent" in effect ? effect.fromIntent : 0, handBackReason);
@@ -9698,7 +10123,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				moves: readonly Readonly<{ key: string; origin: number; operation: Readonly<Record<string, unknown>> }>[];
 			}>[] = [];
 			for (const entry of plan.entries) {
-				if (!eligible(entry) || entry.replacementProgress !== undefined || settlementEntrySourceRoom(entry) !== undefined)
+				if (
+					!eligible(entry) ||
+					entry.replacementProgress !== undefined ||
+					settlementEntrySourceRoom(entry) !== undefined
+				)
 					continue;
 				const source = sourceByKey.get(settlementEntryKey(entry));
 				if (source === undefined || source.sourceObjectId !== undefined || source.intents.length === 0) continue;
@@ -9714,7 +10143,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				setSupersessionFloor("drain", Number.POSITIVE_INFINITY);
 				return plan;
 			}
-			const judged = await newerOwnMovesOf("drain", plan, candidates.flatMap(({ moves }) => moves));
+			const judged = await newerOwnMovesOf(
+				"drain",
+				plan,
+				candidates.flatMap(({ moves }) => moves)
+			);
 			let index = 0;
 			const declined = new Map<string, Readonly<{ entry: RoomSettlementPlanEntry; by: HandBackSupersededBy }>>();
 			for (const { entry, moves } of candidates) {
@@ -9798,7 +10231,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				return;
 		}
 		let plan = await timedStage("drain.mergePlan", () => writeMergedSettlementPlan(sources));
-		settlementHeld = plan.entries.some(entry => entry.disposition === "manual-review" && entry.sourceContextDigest === undefined);
+		settlementHeld = plan.entries.some(
+			(entry) => entry.disposition === "manual-review" && entry.sourceContextDigest === undefined
+		);
 		// A held settlement already refuses new moves (assertSettlementUnheld) until the user decides.
 		if (settlementHeld) {
 			setAuthorFenceAwaited(undefined);
@@ -9811,8 +10246,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// completion alone does not: a current member keeps fencing each successor
 		// (the fence owner reopens every retained source contract itself), because
 		// retirement releases a terminal retained entry only under a fenced plan.
-		const eligible = (entry: RoomSettlementPlan["entries"][number]): boolean => entry.sourceContextDigest === undefined &&
-			entry.disposition !== "expire" && entry.disposition !== "committed" && entry.disposition !== "inherited" && entry.disposition !== "manual-review" &&
+		const eligible = (entry: RoomSettlementPlan["entries"][number]): boolean =>
+			entry.sourceContextDigest === undefined &&
+			entry.disposition !== "expire" &&
+			entry.disposition !== "committed" &&
+			entry.disposition !== "inherited" &&
+			entry.disposition !== "manual-review" &&
 			entry.replacementSequence === null;
 		// Unknown retained work withholds the fence only while a later frontier may still prove it: a row
 		// no frontier can ever prove (an earlier incarnation's, or a displaced row no own fence of its epoch
@@ -9880,8 +10319,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			for (const entry of current.entries) {
 				await checkpoint();
 				assertSessionOpen();
-				if (!eligible(entry))
-					continue;
+				if (!eligible(entry)) continue;
 				const selected = recoveredSources.get(settlementEntryKey(entry));
 				const original = sourceByKey.get(settlementEntryKey(entry));
 				if (
@@ -9927,7 +10365,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				}
 				selected.push(Object.freeze({ entry, source }));
 			}
-			const preparedRows: (typeof selected[number] & Readonly<{ prepared: Awaited<ReturnType<DisplacedSource["prepareReplacement"]>> }>)[] = [];
+			const preparedRows: ((typeof selected)[number] &
+				Readonly<{ prepared: Awaited<ReturnType<DisplacedSource["prepareReplacement"]>> }>)[] = [];
 			for (let from = 0; from < selected.length; from += V3_SETTLEMENT_DRAIN_TURN_ROWS) {
 				await checkpoint();
 				assertSessionOpen();
@@ -10030,7 +10469,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// issue (own moves of the session may commit meanwhile). Unset in production.
 			const fenceLineageRead = Reflect.get(globalThis, "__settlementFenceLineageRead");
 			if (typeof fenceLineageRead === "function")
-				await fenceLineageRead(Object.freeze({ epoch: activeHandle?.epoch, creator: input.author === roomCreatorAuthor }));
+				await fenceLineageRead(
+					Object.freeze({ epoch: activeHandle?.epoch, creator: input.author === roomCreatorAuthor })
+				);
 			const fenceLogicalTime = logicalTime;
 			logicalTime += 2;
 			await issueSettlement(
@@ -10059,7 +10500,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// batches leave are issued singly by the loop below, which skips each row already replaced.
 		// A chunk refused transiently before signing: that refusal was its head row's first attempt.
 		let batchTransientRefusal:
-			| Readonly<{ key: string; issued: Extract<Awaited<ReturnType<RoomPlaneHandle["issueLocal"]>>, { readonly ok: false }> }>
+			| Readonly<{
+					key: string;
+					issued: Extract<Awaited<ReturnType<RoomPlaneHandle["issueLocal"]>>, { readonly ok: false }>;
+			  }>
 			| undefined;
 		// Rule R: before each chunk (and each row issued singly below), an install whose caller already holds a
 		// newer offer stops here. That epoch is sealed and admits no replacement; the rows stay eligible
@@ -10076,12 +10520,21 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 			const current = await issuanceStore.readSettlementPlan(settlementScope);
 			if (current === null) throw new TypeError("v3 room settlement plan is unavailable");
-			const chunk: Readonly<{ entry: RoomSettlementPlanEntry; source: DisplacedSource; ordered: readonly Readonly<Record<string, unknown>>[] }>[] = [];
+			const chunk: Readonly<{
+				entry: RoomSettlementPlanEntry;
+				source: DisplacedSource;
+				ordered: readonly Readonly<Record<string, unknown>>[];
+			}>[] = [];
 			for (const now of current.entries) {
 				if (!eligible(now) || now.replacementProgress !== undefined) continue;
 				const prepared = plan.entries.find((row) => settlementEntryKey(row) === settlementEntryKey(now));
 				const ordered = orderedByKey.get(settlementEntryKey(now));
-				if (prepared === undefined || !eligible(prepared) || !sameBytes(prepared.sourceDigest, now.sourceDigest) || ordered === undefined)
+				if (
+					prepared === undefined ||
+					!eligible(prepared) ||
+					!sameBytes(prepared.sourceDigest, now.sourceDigest) ||
+					ordered === undefined
+				)
 					continue;
 				await refreshSourceOwner();
 				const source = sourceByKey.get(settlementEntryKey(now));
@@ -10093,7 +10546,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			if (head === undefined || typeof head.issueReplacements !== "function") break;
 			const firstLogicalTime = logicalTime;
 			let signed = false;
-			const signRegisteredVertexDigest = async (value: Uint8Array, request: Parameters<SignRegisteredVertexDigest>[1]) => {
+			const signRegisteredVertexDigest = async (
+				value: Uint8Array,
+				request: Parameters<SignRegisteredVertexDigest>[1]
+			) => {
 				const signature = await input.signRegisteredVertexDigest(value, request);
 				signed = true;
 				return signature;
@@ -10143,7 +10599,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 			if (
 				!signed &&
-				(lastingLocalRefusal(issued.kind, issued.detail) !== undefined || transientLocalRefusal(issued.kind, issued.detail))
+				(lastingLocalRefusal(issued.kind, issued.detail) !== undefined ||
+					transientLocalRefusal(issued.kind, issued.detail))
 			) {
 				// Refused before anything was signed, by this Writer's own admission (its policy, or a transient
 				// refusal): the chunk's rows are issued singly, where a lasting refusal hands exactly the refused
@@ -10154,7 +10611,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				logicalTime = firstLogicalTime;
 				noteV3RoomSettlementFallback(`refused: ${issued.detail}`);
 				const headEntry = chunk[0]?.entry;
-				if (headEntry !== undefined && issued.kind === "admission-rejected" && transientLocalRefusal(issued.kind, issued.detail))
+				if (
+					headEntry !== undefined &&
+					issued.kind === "admission-rejected" &&
+					transientLocalRefusal(issued.kind, issued.detail)
+				)
 					batchTransientRefusal = Object.freeze({
 						key: settlementEntryKey(headEntry),
 						issued: Object.freeze({ ok: false as const, kind: issued.kind, detail: issued.detail }),
@@ -10162,11 +10623,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				break;
 			}
 			if (!signed)
-				throw new TypeError(`v3 room settlement batch issue failed: ${issued.kind}: ${issued.detail}`, { cause: issued });
+				throw new TypeError(`v3 room settlement batch issue failed: ${issued.kind}: ${issued.detail}`, {
+					cause: issued,
+				});
 			// The chunk's marker was entered: it is resumed whole (never re-issued a row at a time) once
 			// the plane is recovered, and the next chunk re-checks the plan as that leaves it.
 			if (++recoveries > V3_SETTLEMENT_REFUSAL_CAS_ATTEMPTS)
-				throw new TypeError(`v3 room settlement batch did not recover: ${issued.kind}: ${issued.detail}`, { cause: issued });
+				throw new TypeError(`v3 room settlement batch did not recover: ${issued.kind}: ${issued.detail}`, {
+					cause: issued,
+				});
 			v3RoomSettlementBatchCounts.recoveries += 1;
 			await recoverSettlementOwner();
 			if (!(await resumePendingIssuanceIntent())) return;
@@ -10175,8 +10640,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		for (const entry of plan.entries) {
 			await checkpoint();
 			assertSessionOpen();
-			if (!eligible(entry))
-				continue;
+			if (!eligible(entry)) continue;
 			// Re-check the row as the plan now is: the preparation's snapshot is never trusted for a
 			// row another plan write settled since (an expiry, a replacement): it is skipped, never
 			// replaced twice (settlement-drain-batch.qnt: without this re-check, exactlyOnce fails).
@@ -10237,7 +10701,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (legacy.kind !== "split-required") throw new TypeError("v3 room settlement split result is invalid");
 				initialPrefixLength = legacy.prefixLength;
 				const current = await issuanceStore.readSettlementPlan(settlementScope);
-				const selected = current?.entries.find((candidate) => settlementEntryKey(candidate) === settlementEntryKey(entry));
+				const selected = current?.entries.find(
+					(candidate) => settlementEntryKey(candidate) === settlementEntryKey(entry)
+				);
 				if (current === null || selected === undefined || selected.replacementSequence !== null) {
 					throw new TypeError("v3 room settlement split plan changed");
 				}
@@ -10268,7 +10734,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			let fromIntent = consumed;
 			const refreshProgressPrefix = async (expectedThrough: number): Promise<void> => {
 				const current = await issuanceStore.readSettlementPlan(settlementScope);
-				const selected = current?.entries.find((candidate) => settlementEntryKey(candidate) === settlementEntryKey(entry));
+				const selected = current?.entries.find(
+					(candidate) => settlementEntryKey(candidate) === settlementEntryKey(entry)
+				);
 				const progress = selected?.replacementProgress;
 				if (
 					current === null ||
@@ -10336,8 +10804,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							await floorView.check();
 							if (roomHeadAuthority === undefined) throw new TypeError("active settlement room-head authority absent");
 							const after = await readRoomHeadAuthority(roomHeadAuthority, roomHeadScope);
-							if (!canonicalValuesEqual(before, after))
-								throw new TypeError("active settlement floor changed");
+							if (!canonicalValuesEqual(before, after)) throw new TypeError("active settlement floor changed");
 						});
 					} catch (error) {
 						failed = true;
@@ -10675,37 +11142,36 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		if (terminalFailure !== undefined) throw terminalFailure;
 		if (closed || activeHandle !== plane) throw new TypeError("v3 room ordinary readiness owner changed");
 	};
-	const rebasePromise =
-		input.receiveOnly
-			? Promise.resolve()
-			: enqueueLifetimeTransition(async () => {
-					try {
-						if (!(settlementProfile === "none" && sourceMaterial === undefined && selectRoomStartup() !== "successor")) {
-							await waitForRetainedBootstrap();
-							if (terminalFailure !== undefined) throw terminalFailure;
-							if (settlementProfile !== "v1") {
-								await publishAccepted();
-							}
-							await drainRebaseOutbox(settlementProfile === "v1" ? "after-readiness" : "immediate");
-						}
-						await prepareCurrentCreatorOrdinaryReadiness();
-						// Settlement (decision row 51): every publication waits for a subscriber
-						// on the topic inside the plane's FIFO (network node.ts waitForSubscriber), so
-						// readiness is prepared on the local drain's postimage first. Then every accepted
-						// row is published in author-sequence order before the barrier resolves.
-						if (settlementProfile === "v1") {
+	const rebasePromise = input.receiveOnly
+		? Promise.resolve()
+		: enqueueLifetimeTransition(async () => {
+				try {
+					if (!(settlementProfile === "none" && sourceMaterial === undefined && selectRoomStartup() !== "successor")) {
+						await waitForRetainedBootstrap();
+						if (terminalFailure !== undefined) throw terminalFailure;
+						if (settlementProfile !== "v1") {
 							await publishAccepted();
 						}
-					} catch (error) {
-						terminalFailure = error;
-						try {
-							await shutdown();
-						} catch (cleanup) {
-							throw combineFailures(error, cleanup);
-						}
-						throw error;
+						await drainRebaseOutbox(settlementProfile === "v1" ? "after-readiness" : "immediate");
 					}
-				});
+					await prepareCurrentCreatorOrdinaryReadiness();
+					// Settlement (decision row 51): every publication waits for a subscriber
+					// on the topic inside the plane's FIFO (network node.ts waitForSubscriber), so
+					// readiness is prepared on the local drain's postimage first. Then every accepted
+					// row is published in author-sequence order before the barrier resolves.
+					if (settlementProfile === "v1") {
+						await publishAccepted();
+					}
+				} catch (error) {
+					terminalFailure = error;
+					try {
+						await shutdown();
+					} catch (cleanup) {
+						throw combineFailures(error, cleanup);
+					}
+					throw error;
+				}
+			});
 	void rebasePromise.catch((error: unknown) => {
 		terminalFailure = error;
 	});
@@ -10956,8 +11422,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				if (
 					existingImports.length > firstProjection.importOperations.length ||
 					existingImports.some(
-						(row, index) =>
-							!canonicalValuesEqual(row.operation, firstProjection.importOperations[index])
+						(row, index) => !canonicalValuesEqual(row.operation, firstProjection.importOperations[index])
 					)
 				)
 					throw new TypeError("v3 room migration retained import prefix differs");
@@ -11024,8 +11489,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				const priorRecords = targetAccepted.filter(({ operation }) => operation.action === "migrationRecord");
 				if (
 					priorRecords.length > 1 ||
-					(priorRecords.length === 1 &&
-						!canonicalValuesEqual(priorRecords[0]?.operation, recordOperation))
+					(priorRecords.length === 1 && !canonicalValuesEqual(priorRecords[0]?.operation, recordOperation))
 				)
 					throw new TypeError("v3 room migration retained record differs");
 				if (priorRecords.length === 0) await openedTarget.issue(recordOperation);
@@ -11863,7 +12327,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await rebasePromise;
 				await migrationCompletionBarrier;
 				let open!: () => void;
-				const barrier = new Promise<void>((resolve) => { open = resolve; });
+				const barrier = new Promise<void>((resolve) => {
+					open = resolve;
+				});
 				poolMaintenanceBarrier = barrier;
 				try {
 					await drainPendingIssues();
@@ -11899,7 +12365,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// An install is queued or running: it runs the SAME turnover inline (the backstop) unless a
 		// lull settled at its exact boundary, which a lull cut short by it never does. A pass now only
 		// delays the install; the install schedules the next epoch's lull.
-		if (terminalFailure !== undefined || creatorRecipientRecoveryRequired || creatorSuccessorAdoptionTask !== undefined) {
+		if (
+			terminalFailure !== undefined ||
+			creatorRecipientRecoveryRequired ||
+			creatorSuccessorAdoptionTask !== undefined
+		) {
 			recipientLullResult = busy;
 			return "deferred";
 		}
@@ -11907,7 +12377,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		const plane = activeHandle,
 			roomTransport = transport,
 			roomHead = openedRoomHeadState?.stable;
-		if (plane === undefined || roomTransport === undefined || roomHead === undefined || openedRoomHeadState?.pending !== null) {
+		if (
+			plane === undefined ||
+			roomTransport === undefined ||
+			roomHead === undefined ||
+			openedRoomHeadState?.pending !== null
+		) {
 			recipientLullResult = busy;
 			return "deferred";
 		}
@@ -11937,8 +12412,14 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// never the cold-join schedule, and nothing when nothing was dropped. Track AA's refused and
 		// capacity gaps repair the same copies; this one conditional request stays as insurance.
 		// Not after close: close revoked the transport and the next open asks again.
-		if (stepped.step === "done" && stepped.result.kind === "maintained" && !closed && activeHandle === plane &&
-			transport === roomTransport && ingressRefusedSinceLullRepair) {
+		if (
+			stepped.step === "done" &&
+			stepped.result.kind === "maintained" &&
+			!closed &&
+			activeHandle === plane &&
+			transport === roomTransport &&
+			ingressRefusedSinceLullRepair
+		) {
 			ingressRefusedSinceLullRepair = false;
 			const single = roomTransport.requestMissingRetainedHistory;
 			// A transport without the single request keeps the scheduled one.
@@ -12052,7 +12533,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	let recipientRetirementResume: Promise<void> = Promise.resolve();
 	if (recipientRetirementResumeRequested()) {
 		let open!: () => void;
-		const barrier = new Promise<void>((resolve) => { open = resolve; });
+		const barrier = new Promise<void>((resolve) => {
+			open = resolve;
+		});
 		poolMaintenanceBarrier = barrier;
 		const release = (): void => {
 			if (poolMaintenanceBarrier === barrier) poolMaintenanceBarrier = undefined;
@@ -12425,35 +12908,62 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		localOwner.closed = true; // Reject callbacks/sign requests before any Promise join.
 		if (localOwner.closeTask !== undefined) return localOwner.closeTask;
 		const joined = closeSession(); // Original owner synchronously revokes transport.
-		return localOwner.closeTask = (async (): Promise<void> => {
-			let failed = false, primary: unknown;
-			try { await joined; } catch (cause) { failed = true; primary = cause; }
-			try { await localOwner.lease.close(); }
-			catch (cleanup) {
-				if (failed) throw new AggregateError([primary, cleanup], "v3 room join and native session close failed", { cause: primary });
+		return (localOwner.closeTask = (async (): Promise<void> => {
+			let failed = false,
+				primary: unknown;
+			try {
+				await joined;
+			} catch (cause) {
+				failed = true;
+				primary = cause;
+			}
+			try {
+				await localOwner.lease.close();
+			} catch (cleanup) {
+				if (failed)
+					throw new AggregateError([primary, cleanup], "v3 room join and native session close failed", {
+						cause: primary,
+					});
 				throw cleanup;
 			}
 			if (failed) throw primary;
-		})();
+		})());
 	};
 	if (ownsLocalSession && localOwner !== undefined) {
 		localOwner.closeRoot = closeAcquiredSession;
 		localOwner.prepareTerminal = async (): Promise<CreatorLocalSessionWithdrawal> => {
-			localOwner.assertCurrent(); assertSessionOpen();
+			localOwner.assertCurrent();
+			assertSessionOpen();
 			await lifetimeTransitionTail;
 			await creatorSuccessorAdoptionTask;
 			await rebasePromise;
-			localOwner.assertCurrent(); assertSessionOpen();
-			const plane = activeHandle, close = creatorCloseHandle;
-			if (plane === undefined || close === undefined || redirectedSession !== undefined || redirectPromise !== undefined)
+			localOwner.assertCurrent();
+			assertSessionOpen();
+			const plane = activeHandle,
+				close = creatorCloseHandle;
+			if (
+				plane === undefined ||
+				close === undefined ||
+				redirectedSession !== undefined ||
+				redirectPromise !== undefined
+			)
 				throw new TypeError("LOCAL_SESSION_DISPOSITION_SOURCE_UNAVAILABLE");
 			const proof = await close.acquireLocalSessionWithdrawal(localOwner.lease.signing.author);
 			try {
-				localOwner.assertCurrent(); assertSessionOpen();
-				if (activeHandle !== plane || creatorCloseHandle !== close) throw new TypeError("LOCAL_SESSION_DISPOSITION_SOURCE_CHANGED");
-				await proof.check(); return proof;
+				localOwner.assertCurrent();
+				assertSessionOpen();
+				if (activeHandle !== plane || creatorCloseHandle !== close)
+					throw new TypeError("LOCAL_SESSION_DISPOSITION_SOURCE_CHANGED");
+				await proof.check();
+				return proof;
 			} catch (primary) {
-				try { await proof.release(); } catch (cleanup) { throw new AggregateError([primary, cleanup], "terminal room source and joined release failed", { cause: primary }); }
+				try {
+					await proof.release();
+				} catch (cleanup) {
+					throw new AggregateError([primary, cleanup], "terminal room source and joined release failed", {
+						cause: primary,
+					});
+				}
 				throw primary;
 			}
 		};
@@ -12480,31 +12990,33 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		return closing.finally(started);
 	};
 	const sealEpochInFifo = (started: () => void): Promise<CreatorLiveCloseResult> =>
-		afterCreatorRestoreDecision(() => enqueueLifetimeTransition(async () => {
-			started();
-			if (redirectPromise !== undefined) await redirectPromise;
-			if (redirectedSession !== undefined) return redirectedSession.sealEpoch();
-			assertSessionOpen();
-			if (creatorCloseHandle === undefined) throw new TypeError("creator close authority is unavailable");
-			await rebasePromise;
-			await migrationCompletionBarrier;
-			await drainPendingIssues();
-			if (activeHandle !== undefined) await flushV3PlaneWriteBehind(activeHandle);
-			assertSessionOpen();
-			// Current bootstrap/publication debt must join while its original
-			// plane can still publish it. Historical replay is not an ACK.
-			await publishCurrentGenesisBootstrap();
-			assertSessionOpen();
-			// The close registers itself once it joins this creator's own maintenance.
-			const result = await creatorCloseHandle.close();
-			// The successor and its adoption facts are installed. Serving reads its
-			// export afresh in a later host turn of this same lifetime transition.
-			await asHostForeground(async () => {
-				await yieldToHost();
-				await serveAvailableSuccessor();
-			});
-			return result;
-		}));
+		afterCreatorRestoreDecision(() =>
+			enqueueLifetimeTransition(async () => {
+				started();
+				if (redirectPromise !== undefined) await redirectPromise;
+				if (redirectedSession !== undefined) return redirectedSession.sealEpoch();
+				assertSessionOpen();
+				if (creatorCloseHandle === undefined) throw new TypeError("creator close authority is unavailable");
+				await rebasePromise;
+				await migrationCompletionBarrier;
+				await drainPendingIssues();
+				if (activeHandle !== undefined) await flushV3PlaneWriteBehind(activeHandle);
+				assertSessionOpen();
+				// Current bootstrap/publication debt must join while its original
+				// plane can still publish it. Historical replay is not an ACK.
+				await publishCurrentGenesisBootstrap();
+				assertSessionOpen();
+				// The close registers itself once it joins this creator's own maintenance.
+				const result = await creatorCloseHandle.close();
+				// The successor and its adoption facts are installed. Serving reads its
+				// export afresh in a later host turn of this same lifetime transition.
+				await asHostForeground(async () => {
+					await yieldToHost();
+					await serveAvailableSuccessor();
+				});
+				return result;
+			})
+		);
 	const session: V3RoomSession<Projection> = Object.freeze({
 		...(localOwner === undefined ? {} : { localSession: localOwner.control }),
 		activateMigration,
@@ -12591,7 +13103,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					) as Record<string, unknown>;
 					const preimage = record.exactCanonicalCurrentAnchorPreimageBytes;
 					const signature = record.detachedCurrentAnchorSignature;
-					if (record.currentEpoch === authority.epoch && preimage instanceof Uint8Array && signature instanceof Uint8Array)
+					if (
+						record.currentEpoch === authority.epoch &&
+						preimage instanceof Uint8Array &&
+						signature instanceof Uint8Array
+					)
 						anchor = Object.freeze({ preimage: new Uint8Array(preimage), signature: new Uint8Array(signature) });
 				} catch {
 					anchor = undefined;
@@ -12604,7 +13120,12 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				...(anchor === undefined ? {} : { anchor }),
 				...(heldCreatorVertex === undefined
 					? {}
-					: { creatorVertex: Object.freeze({ preimage: new Uint8Array(heldCreatorVertex.preimage), signature: new Uint8Array(heldCreatorVertex.signature) }) }),
+					: {
+							creatorVertex: Object.freeze({
+								preimage: new Uint8Array(heldCreatorVertex.preimage),
+								signature: new Uint8Array(heldCreatorVertex.signature),
+							}),
+						}),
 			});
 		},
 		currencyStatement(): V3RoomCurrencyStatement {
@@ -12874,7 +13395,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			// Back-pressure: a new move is refused up front while the Writer's undelivered moves fill the
 			// backlog; a given-back move's reissue keeps its own slot (its record) and is never refused.
 			// The backlog includes the new moves the plan does not count yet (undeliveredLocalMoves).
-			const countsAgainstBacklog = handBack === undefined && redirectPromise === undefined && redirectedSession === undefined;
+			const countsAgainstBacklog =
+				handBack === undefined && redirectPromise === undefined && redirectedSession === undefined;
 			if (countsAgainstBacklog) {
 				const backlog = settlementBacklogNow() + undeliveredLocalMoves();
 				if (backlog >= V3_ROOM_LOCAL_BACKLOG_LIMIT)
@@ -13056,7 +13578,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 					if (presented !== undefined) {
 						const id = presented;
 						const reason: "projection-refused" | "refused" =
-							error instanceof TypeError && error.message === PROJECTION_REFUSED_ISSUE ? "projection-refused" : "refused";
+							error instanceof TypeError && error.message === PROJECTION_REFUSED_ISSUE
+								? "projection-refused"
+								: "refused";
 						presentationHook((overlay) => overlay.settleLocal(id, Object.freeze({ ok: false, reason, error })));
 					}
 					throw error;
@@ -13159,7 +13683,8 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		},
 		async declineHandBack(handBack: V3RoomHandBack): Promise<V3RoomHandBackDecline> {
 			if (redirectedSession !== undefined) {
-				if (redirectedSession.declineHandBack === undefined) throw new TypeError("v3 room hand-back decline is unavailable");
+				if (redirectedSession.declineHandBack === undefined)
+					throw new TypeError("v3 room hand-back decline is unavailable");
 				return redirectedSession.declineHandBack(handBack);
 			}
 			localOwner?.assertCurrent();
@@ -13185,7 +13710,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			localOwner.assertCurrent();
 			await rebasePromise;
 			if (activeHandle === undefined) throw new TypeError("v3 room source custody owner is unavailable");
-			return abandonV3UnresolvedAcceptedWork(activeHandle, {...request, signRegisteredVertexDigest: input.signRegisteredVertexDigest});
+			return abandonV3UnresolvedAcceptedWork(activeHandle, {
+				...request,
+				signRegisteredVertexDigest: input.signRegisteredVertexDigest,
+			});
 		},
 		speculativeProjection(): Projection {
 			if (redirectedSession !== undefined) return redirectedSession.speculativeProjection();
@@ -13264,8 +13792,16 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						let traceKind = "thrown";
 						const traceHold = (): void => {
 							if (traceHeldFrom !== undefined)
-								activeMoveTrace?.span({ peer: input.author.slice(0, 8), moves: ["~lifecycle"], name: "room.lull.local-hold",
-									kind: "wait", on: "pool-maintenance", start: traceHeldFrom, end: performance.now(), args: { scheduled } });
+								activeMoveTrace?.span({
+									peer: input.author.slice(0, 8),
+									moves: ["~lifecycle"],
+									name: "room.lull.local-hold",
+									kind: "wait",
+									on: "pool-maintenance",
+									start: traceHeldFrom,
+									end: performance.now(),
+									args: { scheduled },
+								});
 							traceHeldFrom = undefined;
 						};
 						const admitLocalIssues = (): void => {
@@ -13281,7 +13817,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 							if (!held) {
 								held = true;
 								if (traceBarrier !== undefined) traceHeldFrom = performance.now();
-								barrier = new Promise<void>((resolve) => { open = resolve; });
+								barrier = new Promise<void>((resolve) => {
+									open = resolve;
+								});
 								poolMaintenanceBarrier = barrier;
 							}
 							await drainPendingIssues();
@@ -13289,7 +13827,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						try {
 							assertSessionOpen();
 							const plane = activeHandle;
-							if (plane === undefined) return Object.freeze({kind: "deferred", reason: "unsupported"});
+							if (plane === undefined) return Object.freeze({ kind: "deferred", reason: "unsupported" });
 							const result = await maintainCreatorRecoveryPool(plane, {
 								yieldTo: () => sealsWaiting > 0,
 								admitLocalIssues,
@@ -13302,8 +13840,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 						} finally {
 							admitLocalIssues();
 							if (traceBarrier !== undefined)
-								activeMoveTrace?.span({ peer: input.author.slice(0, 8), moves: ["~lifecycle"], name: "room.lull",
-									kind: "cpu", start: traceBarrier, end: performance.now(), args: { scheduled, result: traceKind } });
+								activeMoveTrace?.span({
+									peer: input.author.slice(0, 8),
+									moves: ["~lifecycle"],
+									name: "room.lull",
+									kind: "cpu",
+									start: traceBarrier,
+									end: performance.now(),
+									args: { scheduled, result: traceKind },
+								});
 						}
 					};
 					// One lull per epoch when scheduled: a settled epoch answers with its result.
@@ -13446,9 +13991,17 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			options: input.recoveryPoolAutoMaintenance,
 			// Identity changes only: a new projection, issued logical time or plane.
 			activity: () => [projection, logicalTime, activeHandle, redirectedSession],
-			busy: () => pendingIssues.length > 0 || heldIssues.length > 0 || drainScheduled || draining || lifetimeTransitionsPending > 0 ||
-				redirectPromise !== undefined || migrationBarrier !== undefined || migrationCompletionBarrier !== undefined,
-			epoch: () => (activeHandle === undefined && redirectedSession === undefined ? undefined : session.authority()?.epoch ?? 0),
+			busy: () =>
+				pendingIssues.length > 0 ||
+				heldIssues.length > 0 ||
+				drainScheduled ||
+				draining ||
+				lifetimeTransitionsPending > 0 ||
+				redirectPromise !== undefined ||
+				migrationBarrier !== undefined ||
+				migrationCompletionBarrier !== undefined,
+			epoch: () =>
+				activeHandle === undefined && redirectedSession === undefined ? undefined : (session.authority()?.epoch ?? 0),
 			open: () => !closed && terminalFailure === undefined,
 			// An epoch the scheduled lull settled needs no idle lull.
 			...(scheduledLulls === undefined ? {} : { settled: (epoch: number) => scheduledLulls.settled(epoch) }),

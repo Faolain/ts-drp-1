@@ -779,7 +779,9 @@ describe("presentation isolation", () => {
 		// A row the overlay's memo names is refused before the signature check (decision row 126); one it
 		// does not name is checked as before.
 		const checks = extracted;
-		expect(speculate({ plane: "plane", message, known: (vertexDigest: string) => vertexDigest === "07".repeat(32) })).toEqual({
+		expect(
+			speculate({ plane: "plane", message, known: (vertexDigest: string) => vertexDigest === "07".repeat(32) })
+		).toEqual({
 			ok: false,
 			reason: "known",
 		});

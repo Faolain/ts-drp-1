@@ -1,9 +1,5 @@
 import { type PeritextAnchor, type RichTextItemId, type RichTextState } from "../types.js";
-import {
-	getItemIdAtVisibleOffset,
-	getRichTextVisibleLength,
-	resolveAnchorToVisibleOffset,
-} from "../yata-peritext.js";
+import { getItemIdAtVisibleOffset, getRichTextVisibleLength, resolveAnchorToVisibleOffset } from "../yata-peritext.js";
 
 /** Default 1-byte sequenced key for live cursors over `@ts-drp/ephemeral` `wireVersion: 4` (keeps full frame <= 73 B). */
 export const RICHTEXT_CURSOR_EPHEMERAL_KEY = "c" as const;
@@ -58,19 +54,23 @@ export interface RichTextRelativeCursor {
 
 /** Structural `@ts-drp/ephemeral` channel interface (zero-dep match for `EphemeralChannel`). */
 export interface RichTextEphemeralChannelLike {
-	publish(input: Readonly<{
-		class: "reliable-unordered" | "unreliable-sequenced" | "unreliable-unordered";
-		key: string | null;
-		payload: Uint8Array;
-	}>): Promise<boolean>;
-	subscribe(
-		listener: (frame: Readonly<{
-			sender: string;
+	publish(
+		input: Readonly<{
 			class: "reliable-unordered" | "unreliable-sequenced" | "unreliable-unordered";
 			key: string | null;
 			payload: Uint8Array;
-			sequence?: number;
-		}>) => void
+		}>
+	): Promise<boolean>;
+	subscribe(
+		listener: (
+			frame: Readonly<{
+				sender: string;
+				class: "reliable-unordered" | "unreliable-sequenced" | "unreliable-unordered";
+				key: string | null;
+				payload: Uint8Array;
+				sequence?: number;
+			}>
+		) => void
 	): () => void;
 }
 
@@ -162,8 +162,7 @@ function readAnchorTag(buf: Uint8Array, offset: number): Readonly<{ tag: Compact
 	}
 	if (kindByte === 2) {
 		if (pos + 4 > buf.byteLength) throw new TypeError("truncated cursor authorHash32");
-		const authorHash32 =
-			(((buf[pos]! << 24) | (buf[pos + 1]! << 16) | (buf[pos + 2]! << 8) | buf[pos + 3]!) >>> 0);
+		const authorHash32 = ((buf[pos]! << 24) | (buf[pos + 1]! << 16) | (buf[pos + 2]! << 8) | buf[pos + 3]!) >>> 0;
 		pos += 4;
 		const seqRes = readVarUint(buf, pos);
 		return {
@@ -178,11 +177,7 @@ function parseHexRgb(color: string): readonly [number, number, number] {
 	if (typeof color !== "string" || !/^#[0-9a-fA-F]{6}$/u.test(color)) {
 		throw new TypeError("cursor color must be #rrggbb");
 	}
-	return [
-		parseInt(color.slice(1, 3), 16),
-		parseInt(color.slice(3, 5), 16),
-		parseInt(color.slice(5, 7), 16),
-	] as const;
+	return [parseInt(color.slice(1, 3), 16), parseInt(color.slice(3, 5), 16), parseInt(color.slice(5, 7), 16)] as const;
 }
 
 function formatHexRgb(r: number, g: number, b: number): string {
@@ -258,12 +253,9 @@ export function encodeRichTextCursorPayload(cursor: RichTextCursorPresence): Uin
 	const hasAnchors = hasCompleteAnchors && baseBytes + rawAnchorsBytes <= RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES;
 	const anchorsBytes = hasAnchors ? rawAnchorsBytes : 0;
 	const remainingForName = RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES - baseBytes - anchorsBytes;
-	const maxNameBytes =
-		remainingForName >= 2 ? Math.min(RICHTEXT_CURSOR_MAX_NAME_BYTES, remainingForName - 1) : 0;
+	const maxNameBytes = remainingForName >= 2 ? Math.min(RICHTEXT_CURSOR_MAX_NAME_BYTES, remainingForName - 1) : 0;
 	const nameBytes =
-		cursor.name.length > 0 && maxNameBytes > 0
-			? encodeBoundedUtf8Name(cursor.name, maxNameBytes)
-			: new Uint8Array(0);
+		cursor.name.length > 0 && maxNameBytes > 0 ? encodeBoundedUtf8Name(cursor.name, maxNameBytes) : new Uint8Array(0);
 	const hasName = nameBytes.byteLength > 0;
 
 	let flags = CURSOR_WIRE_VERSION;

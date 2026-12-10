@@ -2,16 +2,26 @@ import { afterEach, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
-import { deliver, install, journalHolds, play, protectedEpochs, seal,
-	type OutsideRowsRoom } from "./fixtures/track-x/outside-rows-room.js";
+import {
+	deliver,
+	install,
+	journalHolds,
+	play,
+	protectedEpochs,
+	seal,
+	type OutsideRowsRoom,
+} from "./fixtures/track-x/outside-rows-room.js";
 
 afterEach(async () => expect(await closeFixtures()).toEqual([]));
 
 it("keeps a manual-review source open while installing and collecting unrelated closed scopes", async () => {
 	const fixture = await readinessHoldRoom();
 	const policies = Object.freeze({ placeBlock: "manual-review" as const });
-	const room: OutsideRowsRoom = { fixture,
-		peers: [await fixture.open(0), await fixture.open(1, { policies })], delivered: [null, null] };
+	const room: OutsideRowsRoom = {
+		fixture,
+		peers: [await fixture.open(0), await fixture.open(1, { policies })],
+		delivered: [null, null],
+	};
 	const creator = required(room.peers[0]);
 	let source: Awaited<ReturnType<typeof fixture.publishedAfter>>[number] | undefined;
 	const history: unknown[] = [];
@@ -28,13 +38,21 @@ it("keeps a manual-review source open while installing and collecting unrelated 
 		expect(await journalHolds(room, 1, required(source).commit.envelope.digest)).toBe(true);
 		const issuance = await fixture.host.storageHost.openIssuance("peer-1");
 		try {
-			const plan = await issuance.readSettlementPlan({ objectId: fixture.objectId,
-				author: required(fixture.identities[1]).author });
-			expect(plan?.entries).toEqual([expect.objectContaining({
-				sourceSequence: required(source).commit.authorSequence, disposition: "manual-review", replacementSequence: null,
-			})]);
+			const plan = await issuance.readSettlementPlan({
+				objectId: fixture.objectId,
+				author: required(fixture.identities[1]).author,
+			});
+			expect(plan?.entries).toEqual([
+				expect.objectContaining({
+					sourceSequence: required(source).commit.authorSequence,
+					disposition: "manual-review",
+					replacementSequence: null,
+				}),
+			]);
 			expect(plan?.fenceSequence).toBeNull();
-		} finally { await issuance.close(); }
+		} finally {
+			await issuance.close();
+		}
 		if (epoch === 5) {
 			await fixture.stop(required(room.peers[1]));
 			room.peers[1] = await fixture.open(1, { reopen: true, policies });

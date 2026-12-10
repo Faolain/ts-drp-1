@@ -723,12 +723,18 @@ const signingRetirementDataCaptures = new WeakSet<object>();
 export function releaseCapturedSigningRetirementDataImage(value: unknown): void {
 	if (value !== null && typeof value === "object") signingRetirementDataCaptures.delete(value);
 }
-export function resolveCapturedSigningRetirementDataImage(value: unknown, rows: readonly Uint8Array[], objectId: string):
-	ReturnType<typeof captureSigningRetirementDataImage> | undefined {
+export function resolveCapturedSigningRetirementDataImage(
+	value: unknown,
+	rows: readonly Uint8Array[],
+	objectId: string
+): ReturnType<typeof captureSigningRetirementDataImage> | undefined {
 	if (value === null || typeof value !== "object" || !signingRetirementDataCaptures.has(value)) return undefined;
 	const capture = value as ReturnType<typeof captureSigningRetirementDataImage>;
-	try {return capture.matchesExactRows(rows, objectId) && signingRetirementDataCaptures.has(capture) ? capture : undefined;}
-	catch {return undefined;}
+	try {
+		return capture.matchesExactRows(rows, objectId) && signingRetirementDataCaptures.has(capture) ? capture : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 type SigningDataFrame = Readonly<{ bytes: Uint8Array; address?: Uint8Array; addressKey?: string }>;
@@ -777,9 +783,15 @@ function parseSigningRetirementData(rows: readonly Uint8Array[], objectId: strin
 		// Immediate unknown-byte digest calls retain only the original distinct
 		// map. Do not add a per-row projection inventory to that hot path.
 		if (retain) {
-			selections.push(Object.freeze({ index: frames.length, byteLength: bytes.byteLength, store: frame[0],
-				epoch: Array.isArray(frame[1]) && typeof frame[1][1] === "number" ? frame[1][1] : undefined,
-				addressKey: Array.from(address).join(",") }));
+			selections.push(
+				Object.freeze({
+					index: frames.length,
+					byteLength: bytes.byteLength,
+					store: frame[0],
+					epoch: Array.isArray(frame[1]) && typeof frame[1][1] === "number" ? frame[1][1] : undefined,
+					addressKey: Array.from(address).join(","),
+				})
+			);
 			frames.push({ bytes, address, addressKey: key });
 		}
 	}
@@ -834,7 +846,9 @@ function readSigningRetirementDataImage(rows: readonly Uint8Array[], objectId: s
 		const value = signingHex(
 			hashDomain(
 				"ts-drp/signing-native-data/v1",
-				...[...remaining.values()].sort((left, right) => compareBytes(left.address, right.address)).map((row) => row.frame)
+				...[...remaining.values()]
+					.sort((left, right) => compareBytes(left.address, right.address))
+					.map((row) => row.frame)
 			)
 		);
 		if (excluded === undefined) parsed.digest.value = value;
@@ -842,18 +856,28 @@ function readSigningRetirementDataImage(rows: readonly Uint8Array[], objectId: s
 	};
 	// Only frozen scalar selectors and detached byte copies escape, not the
 	// private decoder's mutable full trees, canonical addresses or byte inventory.
-	const capture = Object.freeze({ frames: selections, digest,
-		readExactCanonicalRows: (): readonly Uint8Array[] => Object.freeze(frames.map(row => new Uint8Array(row.bytes))),
+	const capture = Object.freeze({
+		frames: selections,
+		digest,
+		readExactCanonicalRows: (): readonly Uint8Array[] => Object.freeze(frames.map((row) => new Uint8Array(row.bytes))),
 		readCanonicalAddress: (index: number): Uint8Array | undefined => frames[index]?.address?.slice(),
 		matchesExactRows: (rows: readonly Uint8Array[], addressedObjectId: string): boolean => {
-			if (!retain || addressedObjectId !== objectId || !Array.isArray(rows) || rows.length !== frames.length) return false;
+			if (!retain || addressedObjectId !== objectId || !Array.isArray(rows) || rows.length !== frames.length)
+				return false;
 			return frames.every((row, index) => {
 				const field = Object.getOwnPropertyDescriptor(rows, index);
-				return field !== undefined && "value" in field && field.value instanceof Uint8Array &&
-					Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "buffer")!.get!.call(field.value) instanceof ArrayBuffer &&
-					compareBytes(field.value, row.bytes) === 0;
+				return (
+					field !== undefined &&
+					"value" in field &&
+					field.value instanceof Uint8Array &&
+					Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "buffer")!.get!.call(
+						field.value
+					) instanceof ArrayBuffer &&
+					compareBytes(field.value, row.bytes) === 0
+				);
 			});
-		} });
+		},
+	});
 	if (retain) signingRetirementDataCaptures.add(capture);
 	return capture;
 }

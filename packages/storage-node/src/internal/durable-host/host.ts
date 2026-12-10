@@ -103,7 +103,13 @@ const sameRevision = (a: readonly number[] | undefined, b: unknown): boolean =>
 	a[1] === b[1] &&
 	a[2] === b[2];
 /** Row 208: one pure read (member, receiver, arguments) and, once kept, its ok answer. */
-type MemoRead = { readonly gen: number; readonly handle: number; readonly self: boolean; readonly args: Image; value?: Image };
+type MemoRead = {
+	readonly gen: number;
+	readonly handle: number;
+	readonly self: boolean;
+	readonly args: Image;
+	value?: Image;
+};
 /** Row 208: at most this many reads kept per snapshot. */
 const SNAPSHOT_MEMO_MAX = 32;
 /** Row 204: a store's posting state: non-pure calls posted (epoch) and pure reads awaiting their reply. */
@@ -256,7 +262,10 @@ let sqlFaultListener: (() => void) | undefined;
  * @param rule - The statements to fail; undefined clears the fault.
  * @param onFault - Called for each failed statement.
  */
-export async function faultDurableWorkerSql(rule: DurableSqlFaultRule | undefined, onFault?: () => void): Promise<void> {
+export async function faultDurableWorkerSql(
+	rule: DurableSqlFaultRule | undefined,
+	onFault?: () => void
+): Promise<void> {
 	const target = current;
 	if (target === undefined || target.dead !== undefined) throw new TypeError("DURABLE_HOST_NOT_RUNNING");
 	await target.ready;
@@ -408,7 +417,10 @@ function workerUrl(): URL {
  * @returns True when every part answered ok.
  */
 function pureAnsweredOk(value: unknown): boolean {
-	const answer = value as { ok?: unknown; readiness?: { ok?: unknown }; firstPage?: { ok?: unknown } } | null | undefined;
+	const answer = value as
+		| { ok?: unknown; readiness?: { ok?: unknown }; firstPage?: { ok?: unknown } }
+		| null
+		| undefined;
 	if (answer?.ok === true) return true;
 	return (
 		answer !== null &&
@@ -1058,55 +1070,59 @@ class DurableHost {
 		rows: RowsState | undefined,
 		args: readonly unknown[]
 	): Promise<unknown> {
-		return this.begin(rows, (id) => {
-			if (traceOn) {
-				const record = traceById.get(id);
-				if (record !== undefined) record.store = this.storeOf.get(handle);
-			}
-			const image = this.encode(args);
-			const drops = this.takeDrops();
-			this.post({
-				t: "call",
-				s: this.session,
-				id,
-				h: handle,
-				self,
-				args: image,
-				...(drops === undefined ? {} : { drops }),
-			});
-		}, (pending) => {
-			pending.view = this.controlViews.get(handle);
-			const store = this.storeOf.get(handle);
-			if (store === undefined) return;
-			const storeEntry = this.storeCalls.get(store);
-			if (storeEntry !== undefined) storeEntry.calls++;
-			pending.store = store;
-			pending.pure = this.pureHandles.has(handle);
-			// Row 208: a pure read posted while the snapshot stands may fill its memo from an ok reply.
-			if (pending.pure && rows === undefined && this.snapshots.has(store)) {
-				const found = this.memoRead(handle, self, args);
-				if (found !== undefined && found.read.value === undefined) pending.memo = found.read;
-			}
-			// Row 252: a pure read's plain arguments, kept for its reply's seed candidate.
-			if (pending.pure && rows === undefined && !this.imageHandles.has(handle)) {
-				try {
-					const image = encodeImage(args);
-					if (plainImage(image)) {
-						pending.seedArgs = image;
-						pending.seedHandle = handle;
-						pending.seedSelf = self;
+		return this.begin(
+			rows,
+			(id) => {
+				if (traceOn) {
+					const record = traceById.get(id);
+					if (record !== undefined) record.store = this.storeOf.get(handle);
+				}
+				const image = this.encode(args);
+				const drops = this.takeDrops();
+				this.post({
+					t: "call",
+					s: this.session,
+					id,
+					h: handle,
+					self,
+					args: image,
+					...(drops === undefined ? {} : { drops }),
+				});
+			},
+			(pending) => {
+				pending.view = this.controlViews.get(handle);
+				const store = this.storeOf.get(handle);
+				if (store === undefined) return;
+				const storeEntry = this.storeCalls.get(store);
+				if (storeEntry !== undefined) storeEntry.calls++;
+				pending.store = store;
+				pending.pure = this.pureHandles.has(handle);
+				// Row 208: a pure read posted while the snapshot stands may fill its memo from an ok reply.
+				if (pending.pure && rows === undefined && this.snapshots.has(store)) {
+					const found = this.memoRead(handle, self, args);
+					if (found !== undefined && found.read.value === undefined) pending.memo = found.read;
+				}
+				// Row 252: a pure read's plain arguments, kept for its reply's seed candidate.
+				if (pending.pure && rows === undefined && !this.imageHandles.has(handle)) {
+					try {
+						const image = encodeImage(args);
+						if (plainImage(image)) {
+							pending.seedArgs = image;
+							pending.seedHandle = handle;
+							pending.seedSelf = self;
+						}
+					} catch {
+						/* Not a seed candidate. */
 					}
-				} catch {
-					/* Not a seed candidate. */
 				}
+				if (this.imageHandles.has(handle))
+					try {
+						pending.objectId = captureJournalRetirementObject(args[0]);
+					} catch {
+						/* A malformed input: its reply never re-arms a snapshot. */
+					}
 			}
-			if (this.imageHandles.has(handle))
-				try {
-					pending.objectId = captureJournalRetirementObject(args[0]);
-				} catch {
-					/* A malformed input: its reply never re-arms a snapshot. */
-				}
-		});
+		);
 	}
 
 	private encode(value: unknown): Image {
@@ -1189,7 +1205,9 @@ class DurableHost {
 				this.dead === undefined &&
 				this.grants.has(snapshot.check) &&
 				settledStore.epoch === snapshot.epoch &&
-				!snapshot.reads.some((read) => read.handle === memo.handle && read.self === memo.self && sameImage(read.args, memo.args))
+				!snapshot.reads.some(
+					(read) => read.handle === memo.handle && read.self === memo.self && sameImage(read.args, memo.args)
+				)
 			)
 				try {
 					const value = encodeImage(root.v);

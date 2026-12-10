@@ -68,7 +68,9 @@ export function isRegisteredRoomParameterExtension(name: string, value: unknown)
 export function roomApplicationStateLimit(parameters: Readonly<Record<string, unknown>>): number | undefined {
 	if (!Object.hasOwn(parameters, ROOM_APPLICATION_STATE_LIMIT_PARAMETER)) return ROOM_APPLICATION_STATE_DEFAULT_BYTES;
 	const value = Object.getOwnPropertyDescriptor(parameters, ROOM_APPLICATION_STATE_LIMIT_PARAMETER)?.value;
-	return isRegisteredRoomParameterExtension(ROOM_APPLICATION_STATE_LIMIT_PARAMETER, value) ? (value as number) : undefined;
+	return isRegisteredRoomParameterExtension(ROOM_APPLICATION_STATE_LIMIT_PARAMETER, value)
+		? (value as number)
+		: undefined;
 }
 
 /**

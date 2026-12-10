@@ -295,9 +295,15 @@ function cutValue(
  * @returns Complete creator trust, graph, snapshot, cut and successor reference evidence.
  */
 export function createCreatorCloseFixture(): Promise<CreatorCloseFixture>;
-export function createCreatorCloseFixture(archiveIndexRoot: string): Promise<CreatorCloseFixture & Readonly<{
-	archiveSource: Readonly<{ close: CloseSetHistoryCommitmentInput; sourceRecords: readonly ClosedArchiveSourceRecord[] }>;
-}>>;
+export function createCreatorCloseFixture(archiveIndexRoot: string): Promise<
+	CreatorCloseFixture &
+		Readonly<{
+			archiveSource: Readonly<{
+				close: CloseSetHistoryCommitmentInput;
+				sourceRecords: readonly ClosedArchiveSourceRecord[];
+			}>;
+		}>
+>;
 export async function createCreatorCloseFixture(archiveIndexRoot?: string): Promise<CreatorCloseFixture> {
 	const previousHistory = new CompactMerkleAccumulator();
 	const currentAnchor = Object.freeze({
@@ -429,14 +435,33 @@ export async function createCreatorCloseFixture(archiveIndexRoot?: string): Prom
 		stateDigest: snapshot.stateDigest,
 	});
 	return Object.freeze({
-		...(archiveIndexRoot === undefined ? {} : { archiveSource: Object.freeze({
-			close: { authenticatedCanonicalPreimageByteLengths: charges, exactCanonicalEpochAnchorPreimageBytes: exactCanonicalCurrentAnchorPreimageBytes,
-				frontier: [second.vertex.hash, third.vertex.hash], maxEpochBytes: PARAMETERS.maxEpochBytes,
-				maxEpochVertices: PARAMETERS.maxEpochVertices, previousHistorySnapshot: previousHistory.snapshot(), vertices },
-			sourceRecords: Object.freeze([first, second, third].map(source => Object.freeze({ vertexDigest: source.vertex.hash,
-				exactCanonicalPreimageBytes: Uint8Array.from(source.exactCanonicalPreimageBytes),
-				detachedSignature: ed25519.sign(hexBytes(source.vertex.hash), hexBytes(LOCAL_AUTHOR_PRIVATE_KEY_SEED_HEX)) }))),
-		}) }),
+		...(archiveIndexRoot === undefined
+			? {}
+			: {
+					archiveSource: Object.freeze({
+						close: {
+							authenticatedCanonicalPreimageByteLengths: charges,
+							exactCanonicalEpochAnchorPreimageBytes: exactCanonicalCurrentAnchorPreimageBytes,
+							frontier: [second.vertex.hash, third.vertex.hash],
+							maxEpochBytes: PARAMETERS.maxEpochBytes,
+							maxEpochVertices: PARAMETERS.maxEpochVertices,
+							previousHistorySnapshot: previousHistory.snapshot(),
+							vertices,
+						},
+						sourceRecords: Object.freeze(
+							[first, second, third].map((source) =>
+								Object.freeze({
+									vertexDigest: source.vertex.hash,
+									exactCanonicalPreimageBytes: Uint8Array.from(source.exactCanonicalPreimageBytes),
+									detachedSignature: ed25519.sign(
+										hexBytes(source.vertex.hash),
+										hexBytes(LOCAL_AUTHOR_PRIVATE_KEY_SEED_HEX)
+									),
+								})
+							)
+						),
+					}),
+				}),
 		anchorDigest,
 		commitment,
 		currentAnchor,

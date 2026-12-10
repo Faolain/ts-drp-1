@@ -54,7 +54,8 @@ export async function buildAssets(lane: "active" | "role" = "active"): Promise<v
 							// Explicit fixture imports of workspace dist/src entries must
 							// select the same current source owner as its relative imports.
 							const target = emitted.startsWith(join(root, "packages") + "/")
-								? emitted.replace(/\/dist\/src\//u, "/src/") : emitted;
+								? emitted.replace(/\/dist\/src\//u, "/src/")
+								: emitted;
 							return (target.startsWith(join(root, "packages") + "/") ||
 								target.startsWith(join(root, "tests/fixtures") + "/")) &&
 								existsSync(target)

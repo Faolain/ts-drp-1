@@ -310,8 +310,12 @@ function exactCanonicalRecord(bytes: Uint8Array, kind: string): Readonly<Record<
 			captureCreatorSnapshotRecoveryRoles(decoded.recoveryRoles) === undefined
 		)
 			return undefined;
-		if (kind === "cutValue" && Object.hasOwn(decoded, "archiveAppend") &&
-			!archiveAppendMatchesCut(decoded.archiveAppend, decoded)) return undefined;
+		if (
+			kind === "cutValue" &&
+			Object.hasOwn(decoded, "archiveAppend") &&
+			!archiveAppendMatchesCut(decoded.archiveAppend, decoded)
+		)
+			return undefined;
 		return decoded;
 	} catch {
 		return undefined;
@@ -337,11 +341,16 @@ function creatorSignerId(material: CreatorAnchorTrustMaterial): string | undefin
 
 /** Original successor-anchor schema. Resource slots are not anchor bytes,
  * registered trust or a signing/adoption capability. */
-export function creatorSuccessorAnchorFields(input: Readonly<{
-	currentAnchor: Readonly<Record<string, unknown>>; cut: Readonly<Record<string, unknown>>;
-	cutDigest: unknown; successorEpoch: unknown; effectiveStateDigest: unknown;
-}>): Readonly<Record<string, unknown>> {
-	const {currentAnchor, cut} = input;
+export function creatorSuccessorAnchorFields(
+	input: Readonly<{
+		currentAnchor: Readonly<Record<string, unknown>>;
+		cut: Readonly<Record<string, unknown>>;
+		cutDigest: unknown;
+		successorEpoch: unknown;
+		effectiveStateDigest: unknown;
+	}>
+): Readonly<Record<string, unknown>> {
+	const { currentAnchor, cut } = input;
 	return {
 		aclDigest: cut.aclDigest,
 		archiveIndexRoot: cut.archiveIndexRoot,
@@ -364,18 +373,29 @@ export function creatorSuccessorAnchorFields(input: Readonly<{
 
 /** Same Cut field owner for actual native encoding and finite scalar costs.
  * Optional presence is preserved exactly; no validation or close is minted. */
-export function creatorCutFields(input: Readonly<{
-	values: Readonly<Record<string, unknown>>; currentAnchor: Readonly<Record<string, unknown>>;
-	currentEpoch: unknown; objectId: unknown; currentAnchorDigest: unknown;
-	nextSignerSet: unknown; parameters: unknown; availabilityPolicyDigest: unknown;
-	forwardPromotion?: unknown; recoveryRoles?: unknown; archiveAppend?: unknown; authorSequenceBlocks?: unknown;
-}>): Readonly<Record<string, unknown>> {
-	const values = input.values, currentAnchor = input.currentAnchor;
+export function creatorCutFields(
+	input: Readonly<{
+		values: Readonly<Record<string, unknown>>;
+		currentAnchor: Readonly<Record<string, unknown>>;
+		currentEpoch: unknown;
+		objectId: unknown;
+		currentAnchorDigest: unknown;
+		nextSignerSet: unknown;
+		parameters: unknown;
+		availabilityPolicyDigest: unknown;
+		forwardPromotion?: unknown;
+		recoveryRoles?: unknown;
+		archiveAppend?: unknown;
+		authorSequenceBlocks?: unknown;
+	}>
+): Readonly<Record<string, unknown>> {
+	const values = input.values,
+		currentAnchor = input.currentAnchor;
 	return {
-		...(Object.hasOwn(input, "forwardPromotion") ? {forwardPromotion: input.forwardPromotion} : {}),
-		...(Object.hasOwn(input, "recoveryRoles") ? {recoveryRoles: input.recoveryRoles} : {}),
-		...(Object.hasOwn(input, "archiveAppend") ? {archiveAppend: input.archiveAppend} : {}),
-		...(Object.hasOwn(input, "authorSequenceBlocks") ? {authorSequenceBlocks: input.authorSequenceBlocks} : {}),
+		...(Object.hasOwn(input, "forwardPromotion") ? { forwardPromotion: input.forwardPromotion } : {}),
+		...(Object.hasOwn(input, "recoveryRoles") ? { recoveryRoles: input.recoveryRoles } : {}),
+		...(Object.hasOwn(input, "archiveAppend") ? { archiveAppend: input.archiveAppend } : {}),
+		...(Object.hasOwn(input, "authorSequenceBlocks") ? { authorSequenceBlocks: input.authorSequenceBlocks } : {}),
 		aclDigest: values.aclDigest,
 		archiveIndexRoot: values.archiveIndexRoot,
 		availabilityPolicyDigest: input.availabilityPolicyDigest,
@@ -403,15 +423,22 @@ export function creatorCutFields(input: Readonly<{
 
 /** Same successor trust-state record schema for actual signatures and scalar
  * resource slots. No trust wrapper, signed anchor or capability is produced. */
-export function creatorSuccessorTrustFields(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+export function creatorSuccessorTrustFields(
+	input: Readonly<Record<string, unknown>>
+): Readonly<Record<string, unknown>> {
 	return {
-		currentAnchorDigest: input.currentAnchorDigest, currentEpoch: input.currentEpoch,
+		currentAnchorDigest: input.currentAnchorDigest,
+		currentEpoch: input.currentEpoch,
 		detachedCurrentAnchorSignature: input.detachedCurrentAnchorSignature,
 		exactCanonicalCurrentAnchorPreimageBytes: input.exactCanonicalCurrentAnchorPreimageBytes,
 		exactCanonicalProfileBytes: input.exactCanonicalProfileBytes,
 		exactCanonicalSignerSetBytes: input.exactCanonicalSignerSetBytes,
-		genesisAnchorDigest: input.genesisAnchorDigest, kind: "drp-anchor-trust-state", objectId: input.objectId,
-		profileId: input.profileId, quorum: 1, version: 1,
+		genesisAnchorDigest: input.genesisAnchorDigest,
+		kind: "drp-anchor-trust-state",
+		objectId: input.objectId,
+		profileId: input.profileId,
+		quorum: 1,
+		version: 1,
 	};
 }
 
@@ -419,9 +446,15 @@ function successorAnchor(
 	currentAnchor: Readonly<Record<string, unknown>>,
 	cut: Readonly<Record<string, unknown>>
 ): Uint8Array {
-	return encodeCanonical(creatorSuccessorAnchorFields({currentAnchor, cut,
-		cutDigest: hex(hashDomain(registry.kinds.cutValue?.domain ?? "", encodeCanonical(cut))),
-		successorEpoch: (cut.epoch as number) + 1, effectiveStateDigest: creatorCutEffectiveState(cut)}));
+	return encodeCanonical(
+		creatorSuccessorAnchorFields({
+			currentAnchor,
+			cut,
+			cutDigest: hex(hashDomain(registry.kinds.cutValue?.domain ?? "", encodeCanonical(cut))),
+			successorEpoch: (cut.epoch as number) + 1,
+			effectiveStateDigest: creatorCutEffectiveState(cut),
+		})
+	);
 }
 
 function closedCutSuccessorEquation(
@@ -934,7 +967,8 @@ function prepareClose(
 			return failure("SNAPSHOT_BINDING_MISMATCH");
 		}
 		const archiveAppend = Object.hasOwn(input, "archiveAppend")
-			? captureCreatorArchiveAppendBinding(input.archiveAppend) : undefined;
+			? captureCreatorArchiveAppendBinding(input.archiveAppend)
+			: undefined;
 		const authorSequenceBlocks = Object.hasOwn(input, ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER)
 			? input[ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER]
 			: undefined;
@@ -944,11 +978,25 @@ function prepareClose(
 		) {
 			return failure("CUT_VALUE_MISMATCH");
 		}
-		if (Object.hasOwn(input, "archiveAppend") && (archiveAppend === undefined ||
-			!archiveAppendMatchesCut(archiveAppend, { objectId: material.objectId, epoch: material.currentEpoch,
-				previousAnchor: material.currentAnchorDigest, previousHistorySize: currentAnchor.historySize,
-				historySize: input.historySize, historyRoot: input.historyRoot, closeSetRoot: input.closeSetRoot,
-				closeSetCount: input.closeSetCount, archiveIndexRoot: input.archiveIndexRoot }, currentAnchor.archiveIndexRoot)))
+		if (
+			Object.hasOwn(input, "archiveAppend") &&
+			(archiveAppend === undefined ||
+				!archiveAppendMatchesCut(
+					archiveAppend,
+					{
+						objectId: material.objectId,
+						epoch: material.currentEpoch,
+						previousAnchor: material.currentAnchorDigest,
+						previousHistorySize: currentAnchor.historySize,
+						historySize: input.historySize,
+						historyRoot: input.historyRoot,
+						closeSetRoot: input.closeSetRoot,
+						closeSetCount: input.closeSetCount,
+						archiveIndexRoot: input.archiveIndexRoot,
+					},
+					currentAnchor.archiveIndexRoot
+				))
+		)
 			return failure("CUT_VALUE_MISMATCH");
 		if (
 			input.blueprintDigest !== currentAnchor.blueprintDigest ||
@@ -970,15 +1018,22 @@ function prepareClose(
 		const nextSignerSet = decodeCanonicalValue(signerSetBytes);
 		const parameters = decodeCanonicalValue(parametersBytes);
 		decodeCanonicalValue(availabilityBytes);
-		const exactCanonicalCutValueBytes = encodeCanonical(creatorCutFields({
-			values: input, currentAnchor, currentEpoch: material.currentEpoch, objectId: material.objectId,
-			currentAnchorDigest: material.currentAnchorDigest, nextSignerSet, parameters,
-			availabilityPolicyDigest: hex(hashDomain("ts-drp/availability-policy/v3", availabilityBytes)),
-			...(promotion ? { forwardPromotion } : {}),
-			...(recoveryRoles === undefined ? {} : { recoveryRoles }),
-			...(archiveAppend === undefined ? {} : { archiveAppend }),
-			...(authorSequenceBlocks === undefined ? {} : { authorSequenceBlocks }),
-		}));
+		const exactCanonicalCutValueBytes = encodeCanonical(
+			creatorCutFields({
+				values: input,
+				currentAnchor,
+				currentEpoch: material.currentEpoch,
+				objectId: material.objectId,
+				currentAnchorDigest: material.currentAnchorDigest,
+				nextSignerSet,
+				parameters,
+				availabilityPolicyDigest: hex(hashDomain("ts-drp/availability-policy/v3", availabilityBytes)),
+				...(promotion ? { forwardPromotion } : {}),
+				...(recoveryRoles === undefined ? {} : { recoveryRoles }),
+				...(archiveAppend === undefined ? {} : { archiveAppend }),
+				...(authorSequenceBlocks === undefined ? {} : { authorSequenceBlocks }),
+			})
+		);
 		if (exactCanonicalCutValueBytes.byteLength > SEAL_CANONICAL_RECORD_MAX_BYTES) return failure("CUT_VALUE_MISMATCH");
 		const valueDigest = hex(hashDomain(registry.kinds.cutValue?.domain ?? "", exactCanonicalCutValueBytes));
 		const close = Object.freeze({}) as VerifiedCreatorClose;
@@ -1146,17 +1201,20 @@ function completeSuccessor(
 		}
 		const anchor = exactCanonicalRecord(state.exactCanonicalAnchorPreimageBytes, "epochAnchor");
 		if (anchor === undefined) return failure("CERTIFIED_VALUE_MISMATCH");
-		const exactCanonicalTrustStateRecordBytes = encodeCanonical(creatorSuccessorTrustFields({
-			currentAnchorDigest: state.anchorDigest,
-			currentEpoch: anchor.epoch,
-			detachedCurrentAnchorSignature: signature,
-			exactCanonicalCurrentAnchorPreimageBytes: state.exactCanonicalAnchorPreimageBytes,
-			exactCanonicalProfileBytes: state.material.exactCanonicalProfileBytes,
-			exactCanonicalSignerSetBytes: state.material.exactCanonicalSignerSetBytes,
-			genesisAnchorDigest: state.material.genesisAnchorDigest,
-			objectId: state.material.objectId,
-			profileId: (decodeCanonicalValue(state.material.exactCanonicalProfileBytes) as Record<string, unknown>).profileId,
-		}));
+		const exactCanonicalTrustStateRecordBytes = encodeCanonical(
+			creatorSuccessorTrustFields({
+				currentAnchorDigest: state.anchorDigest,
+				currentEpoch: anchor.epoch,
+				detachedCurrentAnchorSignature: signature,
+				exactCanonicalCurrentAnchorPreimageBytes: state.exactCanonicalAnchorPreimageBytes,
+				exactCanonicalProfileBytes: state.material.exactCanonicalProfileBytes,
+				exactCanonicalSignerSetBytes: state.material.exactCanonicalSignerSetBytes,
+				genesisAnchorDigest: state.material.genesisAnchorDigest,
+				objectId: state.material.objectId,
+				profileId: (decodeCanonicalValue(state.material.exactCanonicalProfileBytes) as Record<string, unknown>)
+					.profileId,
+			})
+		);
 		return Object.freeze({
 			exactCanonicalTrustStateRecordBytes: Uint8Array.from(exactCanonicalTrustStateRecordBytes),
 			ok: true as const,
@@ -1265,7 +1323,8 @@ function openSuccessorTrust(
 			(promotion &&
 				(cut.blueprintDigest !== currentAnchor.blueprintDigest ||
 					(!Object.hasOwn(cut, "archiveAppend") && cut.archiveIndexRoot !== currentAnchor.archiveIndexRoot))) ||
-			(Object.hasOwn(cut, "archiveAppend") && !archiveAppendMatchesCut(cut.archiveAppend, cut, currentAnchor.archiveIndexRoot)) ||
+			(Object.hasOwn(cut, "archiveAppend") &&
+				!archiveAppendMatchesCut(cut.archiveAppend, cut, currentAnchor.archiveIndexRoot)) ||
 			// Row 183: an ordinary close never changes the room's blueprint (so neither its runtime profile); the
 			// close preparation refuses it, and so does opening its successor (defense in depth).
 			cut.blueprintDigest !== currentAnchor.blueprintDigest ||

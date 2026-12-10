@@ -35,8 +35,10 @@ export interface ReceivedClosedJournalHeader {
 export interface ReceivedCloseMembership extends Omit<ReceivedClosedJournalAuthorityMaterial, "scope"> {
 	readonly exactCanonicalMembershipBytes: Uint8Array;
 }
-export type ReceivedCloseAuthorityRecords = Pick<ReceivedCloseMembership,
-	"exactCanonicalCommitQcBytes" | "exactCanonicalSuccessorTrustStateRecordBytes">;
+export type ReceivedCloseAuthorityRecords = Pick<
+	ReceivedCloseMembership,
+	"exactCanonicalCommitQcBytes" | "exactCanonicalSuccessorTrustStateRecordBytes"
+>;
 export interface ReceivedClosedJournalAuthorityRead {
 	readonly scope: LiveJournalScope;
 	readonly header: ReceivedClosedJournalHeader;

@@ -302,8 +302,14 @@ export async function roleSetup(name: RoleCase, env: Environment): Promise<Recor
 			// blobs, more than one closure may reference (F = 7), so the overflow moves into the
 			// fourth generation and both candidates keep the independent F/B limits.
 			const remainder = large
-				? Array.from({ length: Math.ceil((LIMITS.maxUnionBytes - 3 * LIMITS.maxBlobBytes) / LIMITS.maxBlobBytes) }, (_, index) =>
-						payload(13 + index, Math.min(LIMITS.maxBlobBytes, LIMITS.maxUnionBytes - (3 + index) * LIMITS.maxBlobBytes)))
+				? Array.from(
+						{ length: Math.ceil((LIMITS.maxUnionBytes - 3 * LIMITS.maxBlobBytes) / LIMITS.maxBlobBytes) },
+						(_, index) =>
+							payload(
+								13 + index,
+								Math.min(LIMITS.maxBlobBytes, LIMITS.maxUnionBytes - (3 + index) * LIMITS.maxBlobBytes)
+							)
+					)
 				: [];
 			const overflow = Math.max(0, remainder.length - LIMITS.maxClosureReferences);
 			for (let n = 4; n <= 5; n++) {
@@ -440,8 +446,16 @@ export async function rolePrecondition(name: RoleCase, env: Environment): Promis
 			[...union.values()].reduce((n, r) => n + r.byteLength, 0) === LIMITS.maxUnionBytes + (name === "U+1" ? 1 : 0),
 			"actual candidate-only exact U/U+1 union"
 		);
-		check(decoded.filter(candidate).every(g => g.closure.length <= LIMITS.maxClosureReferences &&
-			g.closure.every(r => r.byteLength <= LIMITS.maxBlobBytes)), "union boundary keeps independent F/B limits valid");
+		check(
+			decoded
+				.filter(candidate)
+				.every(
+					(g) =>
+						g.closure.length <= LIMITS.maxClosureReferences &&
+						g.closure.every((r) => r.byteLength <= LIMITS.maxBlobBytes)
+				),
+			"union boundary keeps independent F/B limits valid"
+		);
 		check(
 			decoded.find((g) => g.state === "Adopted")?.closure.reduce((n, r) => n + r.byteLength, 0) === 65536,
 			"active alone fits B/U"

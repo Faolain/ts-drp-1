@@ -52,11 +52,17 @@ function handedBackIn(entriesJson: string): boolean {
 }
 
 async function scenario(directory: string, reopen: boolean) {
-	const fixture = await readinessHoldRoom({ directory, writers: 1, createOperationAdmissionPolicy: doomingPolicy as never });
+	const fixture = await readinessHoldRoom({
+		directory,
+		writers: 1,
+		createOperationAdmissionPolicy: doomingPolicy as never,
+	});
 	const creator = await fixture.open(0, { reopen });
 	const writer = await fixture.open(1, { reopen });
 	const cursorFile = join(directory, "delivered.json");
-	let delivered: number | null = existsSync(cursorFile) ? (JSON.parse(readFileSync(cursorFile, "utf8")) as number | null) : null;
+	let delivered: number | null = existsSync(cursorFile)
+		? (JSON.parse(readFileSync(cursorFile, "utf8")) as number | null)
+		: null;
 	const setDelivered = (value: number | null): void => {
 		delivered = value;
 		writeFileSync(cursorFile, JSON.stringify(value));
@@ -101,7 +107,18 @@ async function scenario(directory: string, reopen: boolean) {
 	};
 	const ids = (room: typeof creator): string[] =>
 		(room.room.projection() as { blocks: readonly { id: string }[] }).blocks.map((value) => value.id).sort();
-	return { fixture, creator, writer, deliver, install, rollover, ids, publishedAfter, delivered: () => delivered, setDelivered };
+	return {
+		fixture,
+		creator,
+		writer,
+		deliver,
+		install,
+		rollover,
+		ids,
+		publishedAfter,
+		delivered: () => delivered,
+		setDelivered,
+	};
 }
 
 it.runIf(INNER)(
@@ -185,9 +202,14 @@ it.skipIf(INNER).each(EDGES)(
 		expect(room.creator.room.authority()?.epoch).toBe(2);
 		if ((room.writer.room.authority()?.epoch ?? 0) < 2) await room.install(2);
 		const status = required(room.writer.room.settlementStatus?.());
-		console.log(`REFUSED_REPLAY_CRASH ${JSON.stringify({ edge, death, writerEpoch: room.writer.room.authority()?.epoch, status })}`);
+		console.log(
+			`REFUSED_REPLAY_CRASH ${JSON.stringify({ edge, death, writerEpoch: room.writer.room.authority()?.epoch, status })}`
+		);
 		const undelivered = status.undelivered;
-		expect(undelivered.map((move) => move.operations[0]?.id), "listed exactly once").toEqual(["doomed-1"]);
+		expect(
+			undelivered.map((move) => move.operations[0]?.id),
+			"listed exactly once"
+		).toEqual(["doomed-1"]);
 		expect(Reflect.get(required(undelivered[0]), "reason")).toBe("admission-rejected");
 
 		// The Writer keeps playing; the refused move is never replayed and never admitted.
@@ -200,7 +222,10 @@ it.skipIf(INNER).each(EDGES)(
 		expect(room.ids(room.creator)).toEqual(["w-0", "w-2"]);
 		expect(room.ids(room.writer)).toEqual(["w-0", "w-2"]);
 		const later = required(room.writer.room.settlementStatus?.()).undelivered;
-		expect(later.map((move) => move.operations[0]?.id), "still listed once").toEqual(["doomed-1"]);
+		expect(
+			later.map((move) => move.operations[0]?.id),
+			"still listed once"
+		).toEqual(["doomed-1"]);
 	},
 	600_000
 );

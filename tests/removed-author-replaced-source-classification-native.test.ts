@@ -30,35 +30,65 @@ const MOVE = "replayed-move";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 
-const message = (clientOperationId: string) => ({ action: "message", clientOperationId,
-	displayTimeMs: 1_791_662_400_000, text: clientOperationId });
-const fixture = () => chatSharesRoomFixture({ members: ["genesis"], format: "window", localMembers: [1],
-	genesisStateBytes: createShippingChatWindowGenesisStateBytes });
+const message = (clientOperationId: string) => ({
+	action: "message",
+	clientOperationId,
+	displayTimeMs: 1_791_662_400_000,
+	text: clientOperationId,
+});
+const fixture = () =>
+	chatSharesRoomFixture({
+		members: ["genesis"],
+		format: "window",
+		localMembers: [1],
+		genesisStateBytes: createShippingChatWindowGenesisStateBytes,
+	});
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 type Peer = Awaited<ReturnType<Fixture["open"]>>;
 const count = (peer: Peer, text: string) =>
 	peer.room.projection().messages.filter((entry) => entry.clientOperationId === text).length;
 
 async function nativeImage(f: Fixture) {
-	const author = required(f.identities[1]).author, scope = { objectId: f.objectId, author };
+	const author = required(f.identities[1]).author,
+		scope = { objectId: f.objectId, author };
 	return f.withIssuance(1, async (store) => {
 		const maintenance = required(durableIssuancePruningMaintenanceForStore(store));
 		const control = await required(maintenance.acquireRetirementControl)({ objectId: f.objectId });
-		const completed = control.control.completed; await control.release();
+		const completed = control.control.completed;
+		await control.release();
 		const plan = await store.readSettlementPlan(scope);
 		return {
-			plan: plan === null ? null : { fenceSequence: plan.fenceSequence, entries: plan.entries.map(entry => ({
-				sequence: entry.sourceSequence, disposition: entry.disposition, replacement: entry.replacementSequence,
-				resolved: entry.sourceResolutionDigest !== undefined, context: entry.sourceContextDigest !== undefined })),
-				contexts: plan.sourceContexts?.length ?? 0, memberFrontier: plan.memberFrontier !== undefined },
+			plan:
+				plan === null
+					? null
+					: {
+							fenceSequence: plan.fenceSequence,
+							entries: plan.entries.map((entry) => ({
+								sequence: entry.sourceSequence,
+								disposition: entry.disposition,
+								replacement: entry.replacementSequence,
+								resolved: entry.sourceResolutionDigest !== undefined,
+								context: entry.sourceContextDigest !== undefined,
+							})),
+							contexts: plan.sourceContexts?.length ?? 0,
+							memberFrontier: plan.memberFrontier !== undefined,
+						},
 			lineage: await store.readLineage(scope),
-			outbox: (await store.readOutboxPage({ scope, limit: 128 })).map(row => {
-				const value = decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as
-					{ epoch: number; operation: { action?: unknown; clientOperationId?: unknown } };
-				return { sequence: row.commit.authorSequence, epoch: value.epoch, publishState: row.publishState,
-					action: value.operation.action, ...(value.operation.clientOperationId === undefined ? {} : { id: value.operation.clientOperationId }) };
+			outbox: (await store.readOutboxPage({ scope, limit: 128 })).map((row) => {
+				const value = decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as {
+					epoch: number;
+					operation: { action?: unknown; clientOperationId?: unknown };
+				};
+				return {
+					sequence: row.commit.authorSequence,
+					epoch: value.epoch,
+					publishState: row.publishState,
+					action: value.operation.action,
+					...(value.operation.clientOperationId === undefined ? {} : { id: value.operation.clientOperationId }),
+				};
 			}),
-			holes: completed?.protectedRecords.filter(hole => hole.author === author).map(hole => hole.authorSequence) ?? null,
+			holes:
+				completed?.protectedRecords.filter((hole) => hole.author === author).map((hole) => hole.authorSequence) ?? null,
 		};
 	});
 }
@@ -68,7 +98,9 @@ async function roll(f: Fixture, creator: Peer, member: Peer, label: string) {
 	await creator.room.adoptCreatorSuccessor();
 	await f.install(member);
 	const image = await nativeImage(f);
-	console.info(`REMOVED_REPLACED ${label} epoch=${member.room.authority().epoch} rows=${image.outbox.length} ${JSON.stringify(image)}`);
+	console.info(
+		`REMOVED_REPLACED ${label} epoch=${member.room.authority().epoch} rows=${image.outbox.length} ${JSON.stringify(image)}`
+	);
 	return image;
 }
 
@@ -84,7 +116,7 @@ async function replayed(f: Fixture, creator: Peer, member: Peer) {
 	const publish = Reflect.get(member.networkNode, "publishMessage") as (...args: unknown[]) => unknown;
 	Reflect.set(member.networkNode, "publishMessage", () => Promise.resolve(false)); // Accepted, never delivered.
 	await member.room.issue(message(MOVE)).catch(() => undefined);
-	const m1 = required((await nativeImage(f)).outbox.find(row => row.id === MOVE));
+	const m1 = required((await nativeImage(f)).outbox.find((row) => row.id === MOVE));
 	expect(m1).toMatchObject({ epoch: 0, publishState: "pending" });
 	expect((await creator.room.sealEpoch()).ok).toBe(true);
 	await creator.room.adoptCreatorSuccessor();
@@ -92,10 +124,10 @@ async function replayed(f: Fixture, creator: Peer, member: Peer) {
 	await f.install(member);
 	const image = await nativeImage(f);
 	console.info(`REMOVED_REPLACED replayed epoch=${member.room.authority().epoch} ${JSON.stringify(image)}`);
-	expect(image.plan?.entries.find(entry => entry.sequence === m1.sequence)).toMatchObject({ disposition: "rebase" });
-	expect(image.plan?.entries.find(entry => entry.sequence === m1.sequence)?.replacement).not.toBeNull();
+	expect(image.plan?.entries.find((entry) => entry.sequence === m1.sequence)).toMatchObject({ disposition: "rebase" });
+	expect(image.plan?.entries.find((entry) => entry.sequence === m1.sequence)?.replacement).not.toBeNull();
 	// The Writer's epoch-1 rows (its fence and the replay) reach the creator; m1 never does.
-	const rows = (await f.issuedAfter(1, m1.sequence)).filter(row => row.commit.authorSequence > m1.sequence);
+	const rows = (await f.issuedAfter(1, m1.sequence)).filter((row) => row.commit.authorSequence > m1.sequence);
 	expect(await creator.receive(rows, 1, 30_000)).toBe(true);
 	expect(count(creator, MOVE)).toBe(1);
 	return { m1: m1.sequence, image };
@@ -115,10 +147,13 @@ function capturePublished(member: Peer) {
 
 function issuanceFile(directory: string): string {
 	const found: string[] = [];
-	const walk = (path: string): void => { for (const entry of readdirSync(path, { withFileTypes: true })) {
-		const child = join(path, entry.name);
-		if (entry.isDirectory()) walk(child); else if (entry.name.endsWith(".drp-issuance-v1.sqlite")) found.push(child);
-	} };
+	const walk = (path: string): void => {
+		for (const entry of readdirSync(path, { withFileTypes: true })) {
+			const child = join(path, entry.name);
+			if (entry.isDirectory()) walk(child);
+			else if (entry.name.endsWith(".drp-issuance-v1.sqlite")) found.push(child);
+		}
+	};
 	walk(join(directory, "local-sessions"));
 	return required(found.length === 1 ? found[0] : undefined);
 }
@@ -137,26 +172,44 @@ function tamperMemberFrontier(directory: string): string {
 		database.function("issuance_retirement_connection", (_objectId: unknown) => 1); // arity 1, as the trigger calls it
 		const row = required(database.prepare("SELECT object_id, author, entries_json FROM settlement_plans").get());
 		const stored = JSON.parse(String(row.entries_json)) as { kind: string; bytes: string };
-		const plan = decodeCanonical(Buffer.from(stored.bytes, "base64"), PLAN_LIMITS) as Record<string, unknown> &
-			{ memberFrontier: { digest: Uint8Array; exactCanonicalContextBytes: Uint8Array } };
-		const frontier = decodeCanonical(plan.memberFrontier.exactCanonicalContextBytes, PLAN_LIMITS) as Record<string, unknown> &
-			{ anchorSignature: Uint8Array };
-		const signature = new Uint8Array(frontier.anchorSignature); signature[0] ^= 0x01;
+		const plan = decodeCanonical(Buffer.from(stored.bytes, "base64"), PLAN_LIMITS) as Record<string, unknown> & {
+			memberFrontier: { digest: Uint8Array; exactCanonicalContextBytes: Uint8Array };
+		};
+		const frontier = decodeCanonical(plan.memberFrontier.exactCanonicalContextBytes, PLAN_LIMITS) as Record<
+			string,
+			unknown
+		> & { anchorSignature: Uint8Array };
+		const signature = new Uint8Array(frontier.anchorSignature);
+		signature[0] ^= 0x01;
 		const bytes = encodeCanonical({ ...frontier, anchorSignature: signature }, PLAN_LIMITS);
-		plan.memberFrontier = { digest: hashDomain("ts-drp/settlement-source-context/v1", bytes), exactCanonicalContextBytes: bytes };
-		const text = JSON.stringify({ ...stored, bytes: Buffer.from(encodeCanonical(plan, PLAN_LIMITS)).toString("base64") });
-		database.prepare("UPDATE settlement_plans SET entries_json=? WHERE object_id=? AND author=?").run(text, row.object_id, row.author);
+		plan.memberFrontier = {
+			digest: hashDomain("ts-drp/settlement-source-context/v1", bytes),
+			exactCanonicalContextBytes: bytes,
+		};
+		const text = JSON.stringify({
+			...stored,
+			bytes: Buffer.from(encodeCanonical(plan, PLAN_LIMITS)).toString("base64"),
+		});
+		database
+			.prepare("UPDATE settlement_plans SET entries_json=? WHERE object_id=? AND author=?")
+			.run(text, row.object_id, row.author);
 		return text;
-	} finally { database.close(); }
+	} finally {
+		database.close();
+	}
 }
 const storedPlanText = (directory: string) => {
 	const database = new DatabaseSync(issuanceFile(directory), { readOnly: true });
-	try { return String(required(database.prepare("SELECT entries_json FROM settlement_plans").get()).entries_json); }
-	finally { database.close(); }
+	try {
+		return String(required(database.prepare("SELECT entries_json FROM settlement_plans").get()).entries_json);
+	} finally {
+		database.close();
+	}
 };
 const errorChain = (cause: unknown) => {
 	const chain: string[] = [];
-	for (let value: unknown = cause; value instanceof Error && chain.length < 8; value = value.cause) chain.push(value.message);
+	for (let value: unknown = cause; value instanceof Error && chain.length < 8; value = value.cause)
+		chain.push(value.message);
 	return chain;
 };
 
@@ -166,7 +219,8 @@ const revoke = (f: Fixture, creator: Peer) =>
 describe("a Writer removed in epoch 1 with an earlier own row installs every later epoch", () => {
 	it("removed in epoch 1 after a delivered epoch-0 move: the next installs succeed", async () => {
 		const f = await fixture();
-		const creator = await f.open(0), member = await f.open(1);
+		const creator = await f.open(0),
+			member = await f.open(1);
 		await member.room.issue(message(MOVE));
 		expect(await creator.receive(await f.issuedAfter(1, null), 1, 30_000)).toBe(true);
 		expect(count(creator, MOVE)).toBe(1);
@@ -184,7 +238,8 @@ describe("a Writer removed in epoch 1 with an earlier own row installs every lat
 
 	it("removed in epoch 1 after its lost move was replayed: the next installs succeed; the lineage stays; the move is applied once", async () => {
 		const f = await fixture();
-		const creator = await f.open(0), member = await f.open(1);
+		const creator = await f.open(0),
+			member = await f.open(1);
 		const { image: before } = await replayed(f, creator, member);
 		await revoke(f, creator);
 		for (let seal = 0; seal < 4; seal++) await roll(f, creator, member, `revoked-${seal}`);
@@ -196,7 +251,8 @@ describe("a Writer removed in epoch 1 with an earlier own row installs every lat
 
 	it("removed in epoch 3 while its delivered epoch-0 move still lingers: the next installs succeed", async () => {
 		const f = await fixture();
-		const creator = await f.open(0), member = await f.open(1);
+		const creator = await f.open(0),
+			member = await f.open(1);
 		// One delivered move per epoch, as a player plays; the epoch-0 move is admitted at the first close.
 		await member.room.issue(message(`${MOVE}-0`));
 		let delivered = await deliver(f, creator, null);
@@ -208,7 +264,7 @@ describe("a Writer removed in epoch 1 with an earlier own row installs every lat
 		const before = await nativeImage(f);
 		console.info(`REMOVED_REPLACED before-removal epoch=${member.room.authority().epoch} rows=${before.outbox.length}`);
 		// Reachability: the settled epoch-0 move is still physically present at the removing close (E = 3).
-		expect(before.outbox.find(row => row.id === `${MOVE}-0`)).toMatchObject({ epoch: 0, publishState: "published" });
+		expect(before.outbox.find((row) => row.id === `${MOVE}-0`)).toMatchObject({ epoch: 0, publishState: "published" });
 		await revoke(f, creator);
 		for (let seal = 0; seal < 4; seal++) await roll(f, creator, member, `removed-late-${seal}`);
 		expect(member.room.authority().epoch).toBe(7);
@@ -224,15 +280,15 @@ describe("a Writer removed in epoch 1 with an earlier own row installs every lat
 		const creator = await f.open(0);
 		let member = await f.open(1);
 		const { m1, image: before } = await replayed(f, creator, member);
-		const source = required((await f.issuedAfter(1, null)).find(row => row.commit.authorSequence === m1));
+		const source = required((await f.issuedAfter(1, null)).find((row) => row.commit.authorSequence === m1));
 		const sourceHex = Buffer.from(source.commit.envelope.canonicalPreimageBytes).toString("hex");
 		let published = capturePublished(member);
 		await revoke(f, creator);
 		for (let seal = 0; seal < 2; seal++) await roll(f, creator, member, `g2-${seal}`);
 		const custody = await nativeImage(f);
-		const entry = required(custody.plan?.entries.find(value => value.sequence === m1));
+		const entry = required(custody.plan?.entries.find((value) => value.sequence === m1));
 		expect(entry).toMatchObject({ disposition: "rebase", context: true });
-		expect(entry.replacement).toBe(before.plan?.entries.find(value => value.sequence === m1)?.replacement);
+		expect(entry.replacement).toBe(before.plan?.entries.find((value) => value.sequence === m1)?.replacement);
 		await f.stop(member);
 		member = await f.open(1, { reopen: true, promote: true });
 		const reopenedPublished = capturePublished(member);
@@ -240,9 +296,9 @@ describe("a Writer removed in epoch 1 with an earlier own row installs every lat
 		for (let seal = 0; seal < 3; seal++) await roll(f, creator, member, `g2-reopened-${seal}`);
 		await member.republish();
 		published = [...published, ...reopenedPublished];
-		expect(published.some(bytes => bytes.includes(sourceHex))).toBe(false);
+		expect(published.some((bytes) => bytes.includes(sourceHex))).toBe(false);
 		const after = await nativeImage(f);
-		expect(after.plan?.entries.find(value => value.sequence === m1)).toEqual(entry);
+		expect(after.plan?.entries.find((value) => value.sequence === m1)).toEqual(entry);
 		expect(after.lineage).toEqual(before.lineage);
 		expect(count(creator, MOVE)).toBe(1);
 		expect(count(member, MOVE)).toBe(1);
@@ -266,7 +322,9 @@ describe("a Writer removed in epoch 1 with an earlier own row installs every lat
 		try {
 			member = await f.open(1, { reopen: true, promote: true });
 			await roll(f, creator, member, "tamper-next");
-		} catch (cause) { refusal = errorChain(cause); }
+		} catch (cause) {
+			refusal = errorChain(cause);
+		}
 		console.info(`REMOVED_REPLACED tamper refusal ${JSON.stringify(refusal)}`);
 		expect(refusal).toBeDefined();
 		expect(storedPlanText(f.directory)).toBe(tampered);
@@ -274,7 +332,8 @@ describe("a Writer removed in epoch 1 with an earlier own row installs every lat
 
 	it("control: the same replayed move without the revocation installs every later epoch", async () => {
 		const f = await fixture();
-		const creator = await f.open(0), member = await f.open(1);
+		const creator = await f.open(0),
+			member = await f.open(1);
 		await replayed(f, creator, member);
 		for (let seal = 0; seal < 4; seal++) await roll(f, creator, member, `member-${seal}`);
 		expect(member.room.authority().epoch).toBe(5);
@@ -285,7 +344,8 @@ describe("a Writer removed in epoch 1 with an earlier own row installs every lat
 	// the log reports how many own rows its issuance outbox still holds after each install.
 	it("measure: own rows still present after each of 10 epochs for a playing member", async () => {
 		const f = await fixture();
-		const creator = await f.open(0), member = await f.open(1);
+		const creator = await f.open(0),
+			member = await f.open(1);
 		let delivered: number | null = null;
 		for (let epoch = 0; epoch < 10; epoch++) {
 			await member.room.issue(message(`${MOVE}-m${epoch}`));

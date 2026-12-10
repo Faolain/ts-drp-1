@@ -71,12 +71,18 @@ const idOf = (operation: string): string | undefined => {
 function journalRetirement(directory: string, name: string) {
 	const file = join(
 		directory,
-		`${createHash("sha256").update(JSON.stringify(["journal", name])).digest("hex")}.sqlite.drp-live-journal-v1.sqlite`
+		`${createHash("sha256")
+			.update(JSON.stringify(["journal", name]))
+			.digest("hex")}.sqlite.drp-live-journal-v1.sqlite`
 	);
-	if (!existsSync(file)) return { scopes: [] as number[], protectedScopes: [] as number[], activeProtected: [] as number[] };
+	if (!existsSync(file))
+		return { scopes: [] as number[], protectedScopes: [] as number[], activeProtected: [] as number[] };
 	const db = new DatabaseSync(file, { readOnly: true });
 	try {
-		const scopes = db.prepare("SELECT epoch FROM scopes ORDER BY epoch").all().map((row) => Number(row.epoch));
+		const scopes = db
+			.prepare("SELECT epoch FROM scopes ORDER BY epoch")
+			.all()
+			.map((row) => Number(row.epoch));
 		let protectedScopes: number[] = [];
 		let activeProtected: number[] = [];
 		for (const row of db.prepare("SELECT record FROM retirement_controls").all()) {
@@ -119,7 +125,12 @@ async function openPair(directory: string) {
 	return { creator, writer };
 }
 
-type Status = Readonly<{ state: string; epoch: number; kept: readonly Record<string, unknown>[]; unsettledEpochs?: number }>;
+type Status = Readonly<{
+	state: string;
+	epoch: number;
+	kept: readonly Record<string, unknown>[];
+	unsettledEpochs?: number;
+}>;
 
 /** The scripted row wire: each side's rows reach the other only in the receiver's current epoch. */
 function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
@@ -190,160 +201,159 @@ async function waitFor<T>(label: string, read: () => Promise<T>, done: (value: T
 async function acceptedCounts(role: RoleEndpoint, author: string, ids: readonly string[], fromEpoch = 0) {
 	const vertices = (await role.acceptedVertices?.()) ?? [];
 	return ids.map(
-		(id) => vertices.filter((vertex) => vertex.author === author && vertex.epoch >= fromEpoch && idOf(vertex.operation) === id).length
+		(id) =>
+			vertices.filter(
+				(vertex) => vertex.author === author && vertex.epoch >= fromEpoch && idOf(vertex.operation) === id
+			).length
 	);
 }
 
-it(
-	"a Writer silent for 13 epochs stays within the settlement window, is told, gets its moves back and writes again on reconnect",
-	async () => {
-		const restore = await installEnvironment("node", () => undefined);
-		const directory = mkdtempSync(join(tmpdir(), "app-rollover-silent-writer-catchup-"));
-		directories.push(directory);
+it("a Writer silent for 13 epochs stays within the settlement window, is told, gets its moves back and writes again on reconnect", async () => {
+	const restore = await installEnvironment("node", () => undefined);
+	const directory = mkdtempSync(join(tmpdir(), "app-rollover-silent-writer-catchup-"));
+	directories.push(directory);
+	try {
+		const { creator, writer } = await openPair(directory);
+		const wire = successorWire(() => [creator, writer] as const);
+		const rows = rowWire(creator, writer);
+		const ordinal = { next: 0 };
+		const ids: string[] = [];
+		const observed: Readonly<{
+			epoch: number;
+			protectedScopes: readonly number[];
+			activeProtected: readonly number[];
+			journalScopes: number;
+			plan: number;
+			outbox: number;
+			state: string;
+			unsettled: number;
+			kept: number;
+		}>[] = [];
+		let original: WireRow | undefined;
+		let writerAuthor = "";
 		try {
-			const { creator, writer } = await openPair(directory);
-			const wire = successorWire(() => [creator, writer] as const);
-			const rows = rowWire(creator, writer);
-			const ordinal = { next: 0 };
-			const ids: string[] = [];
-			const observed: Readonly<{
-				epoch: number;
-				protectedScopes: readonly number[];
-				activeProtected: readonly number[];
-				journalScopes: number;
-				plan: number;
-				outbox: number;
-				state: string;
-				unsettled: number;
-				kept: number;
-			}>[] = [];
-			let original: WireRow | undefined;
-			let writerAuthor = "";
-			try {
-				// Silent: the creator's rows reach the Writer; the Writer's rows reach no one. The Writer
-				// follows each rollover through the pages' own successor delivery and makes one move a epoch.
-				for (let epoch = 0; epoch < SILENT_EPOCHS; ) {
-					epoch = await rollCreator(creator, rows.toWriter, ordinal);
-					await follow(wire, writer, epoch);
-					await rows.toWriter();
-					await writer.issue(1, epoch);
-					ids.push(moveId(epoch));
-					const own = await writer.published(null);
-					if (epoch === 1) {
-						original = own.find((row) => rowValue(row).operation.id === moveId(1));
-						writerAuthor = rowValue(own[0]!).author;
-					}
-					const journal = journalRetirement(directory, "recipient");
-					const plan = await writer.settlementAudit();
-					const status = await policyStatus(writer);
-					observed.push({
-						epoch,
-						protectedScopes: journal.protectedScopes,
-						activeProtected: journal.activeProtected,
-						journalScopes: journal.scopes.length,
-						plan: plan.entries,
-						outbox: own.length,
-						state: status.state,
-						unsettled: status.unsettledEpochs ?? -1,
-						kept: status.kept.length,
-					});
-					process.stdout.write(`SILENT_WRITER_EPOCH ${JSON.stringify(observed.at(-1))}\n`);
-					// Scopes never exceed the retirement bound (the c08d8680 death is the eighth).
-					expect(journal.protectedScopes.length).toBeLessThanOrEqual(MAX_PROTECTED_SCOPES);
-					expect(journal.activeProtected.length).toBeLessThanOrEqual(MAX_PROTECTED_SCOPES);
-				}
-				expect(original).toBeDefined();
-
-				// Bounded by the window: per epoch one fence, at most WINDOW - 1 moves still being replaced
-				// and one new move, retained WINDOW (plan) or WINDOW + 1 (rows) epochs.
-				for (const record of observed) {
-					expect(record.plan).toBeLessThanOrEqual(WINDOW * (WINDOW + 1));
-					expect(record.outbox).toBeLessThanOrEqual((WINDOW + 1) * (WINDOW + 1));
-				}
-				const steady = observed.filter((record) => record.epoch >= 8);
-				expect(Math.max(...steady.map((record) => record.plan))).toBeLessThanOrEqual(steady[0]!.plan);
-				expect(Math.max(...steady.map((record) => record.outbox))).toBeLessThanOrEqual(steady[0]!.outbox);
-				// Told two epochs before the window, and from then on.
-				for (const record of observed.filter((value) => value.epoch >= WINDOW - 2))
-					expect(record.state, `epoch ${record.epoch}`).toBe("not-reaching-host");
-				// The moves the window gave back are kept, in order: every move that has waited the window
-				// (moves 1..9 at epoch 13; moves 10..13 are still being replaced).
-				expect((await policyStatus(writer)).kept.map((operation) => operation.id)).toEqual(
-					ids.slice(0, SILENT_EPOCHS - WINDOW)
-				);
-
-				// Reconnect: the Writer's current rows reach the creator (its fence and the moves still being
-				// replaced), the creator rolls over, the Writer installs, its settlement lands, and the policy
-				// offers the given-back moves again.
-				await rows.toCreator();
-				let epoch = await rollCreator(creator, rows.toWriter, ordinal);
-				await follow(wire, writer, epoch);
-				await rows.toWriter();
-				const reconnected = epoch;
-				const ready = await waitFor(
-					"the policy offers its kept moves again",
-					() => policyStatus(writer),
-					(status) => status.kept.length === 0 && status.state === "ready"
-				);
-				expect(ready.unsettledEpochs).toBe(0);
-				await waitFor(
-					"the creator admits every move of the Writer",
-					async () => {
-						await rows.toCreator();
-						return acceptedCounts(creator, writerAuthor, ids);
-					},
-					(counts) => counts.every((count) => count >= 1)
-				);
-				// The late original: the expired first row of move 1 arrives at the creator through normal
-				// ingress after its reissue. Then a new move, which joins after it in ingress order.
-				await creator.inject([original!]);
-				await writer.issue(1, 100);
-				await waitFor(
-					"the creator admits the Writer's new move",
-					async () => {
-						await rows.toCreator();
-						return acceptedCounts(creator, writerAuthor, [moveId(100)]);
-					},
-					(counts) => counts[0] === 1
-				);
-				expect(await creator.acceptance([original!.digest])).toEqual([false]);
-				// Close the epoch the moves landed in; the Writer follows it.
+			// Silent: the creator's rows reach the Writer; the Writer's rows reach no one. The Writer
+			// follows each rollover through the pages' own successor delivery and makes one move a epoch.
+			for (let epoch = 0; epoch < SILENT_EPOCHS; ) {
 				epoch = await rollCreator(creator, rows.toWriter, ordinal);
 				await follow(wire, writer, epoch);
 				await rows.toWriter();
-				await rows.toCreator();
-				// Exactly once on the creator (its history), across the silent moves and the reissues.
-				expect(await acceptedCounts(creator, writerAuthor, [...ids, moveId(100)])).toEqual(
-					[...ids, moveId(100)].map(() => 1)
-				);
-				// Exactly once in the creator's closed cuts since the reconnect (the epochs it closed while the
-				// Writer was silent hold none of the Writer's moves).
-				const occurrences = new Map<string, number>();
-				for (let closed = reconnected - 1; closed < epoch; closed++) {
-					const cut = await creator.closedProjection?.(closed);
-					expect(cut, `creator cut ${closed}`).not.toBeNull();
-					for (const entry of cut?.operations ?? [])
-						if (entry.author === writerAuthor && typeof entry.operation.id === "string")
-							occurrences.set(entry.operation.id, (occurrences.get(entry.operation.id) ?? 0) + 1);
+				await writer.issue(1, epoch);
+				ids.push(moveId(epoch));
+				const own = await writer.published(null);
+				if (epoch === 1) {
+					original = own.find((row) => rowValue(row).operation.id === moveId(1));
+					writerAuthor = rowValue(own[0]!).author;
 				}
-				expect([...ids, moveId(100)].map((id) => occurrences.get(id) ?? 0)).toEqual([...ids, moveId(100)].map(() => 1));
-				// The Writer's replica is the creator's: its installed checkpoint plus the same current epoch.
-				expect(await writer.authorityEpoch()).toBe(epoch);
-				expect(await writer.state()).toBe(await creator.state());
 				const journal = journalRetirement(directory, "recipient");
+				const plan = await writer.settlementAudit();
+				const status = await policyStatus(writer);
+				observed.push({
+					epoch,
+					protectedScopes: journal.protectedScopes,
+					activeProtected: journal.activeProtected,
+					journalScopes: journal.scopes.length,
+					plan: plan.entries,
+					outbox: own.length,
+					state: status.state,
+					unsettled: status.unsettledEpochs ?? -1,
+					kept: status.kept.length,
+				});
+				process.stdout.write(`SILENT_WRITER_EPOCH ${JSON.stringify(observed.at(-1))}\n`);
+				// Scopes never exceed the retirement bound (the c08d8680 death is the eighth).
 				expect(journal.protectedScopes.length).toBeLessThanOrEqual(MAX_PROTECTED_SCOPES);
-			} finally {
-				process.stdout.write(
-					`SILENT_WRITER_SUMMARY ${JSON.stringify({ observed: observed.length, member: await writer.successorDelivery?.(), creatorErrors: (await creator.rollover?.())?.errors })}\n`
-				);
-				await wire.stop();
+				expect(journal.activeProtected.length).toBeLessThanOrEqual(MAX_PROTECTED_SCOPES);
 			}
+			expect(original).toBeDefined();
+
+			// Bounded by the window: per epoch one fence, at most WINDOW - 1 moves still being replaced
+			// and one new move, retained WINDOW (plan) or WINDOW + 1 (rows) epochs.
+			for (const record of observed) {
+				expect(record.plan).toBeLessThanOrEqual(WINDOW * (WINDOW + 1));
+				expect(record.outbox).toBeLessThanOrEqual((WINDOW + 1) * (WINDOW + 1));
+			}
+			const steady = observed.filter((record) => record.epoch >= 8);
+			expect(Math.max(...steady.map((record) => record.plan))).toBeLessThanOrEqual(steady[0]!.plan);
+			expect(Math.max(...steady.map((record) => record.outbox))).toBeLessThanOrEqual(steady[0]!.outbox);
+			// Told two epochs before the window, and from then on.
+			for (const record of observed.filter((value) => value.epoch >= WINDOW - 2))
+				expect(record.state, `epoch ${record.epoch}`).toBe("not-reaching-host");
+			// The moves the window gave back are kept, in order: every move that has waited the window
+			// (moves 1..9 at epoch 13; moves 10..13 are still being replaced).
+			expect((await policyStatus(writer)).kept.map((operation) => operation.id)).toEqual(
+				ids.slice(0, SILENT_EPOCHS - WINDOW)
+			);
+
+			// Reconnect: the Writer's current rows reach the creator (its fence and the moves still being
+			// replaced), the creator rolls over, the Writer installs, its settlement lands, and the policy
+			// offers the given-back moves again.
+			await rows.toCreator();
+			let epoch = await rollCreator(creator, rows.toWriter, ordinal);
+			await follow(wire, writer, epoch);
+			await rows.toWriter();
+			const reconnected = epoch;
+			const ready = await waitFor(
+				"the policy offers its kept moves again",
+				() => policyStatus(writer),
+				(status) => status.kept.length === 0 && status.state === "ready"
+			);
+			expect(ready.unsettledEpochs).toBe(0);
+			await waitFor(
+				"the creator admits every move of the Writer",
+				async () => {
+					await rows.toCreator();
+					return acceptedCounts(creator, writerAuthor, ids);
+				},
+				(counts) => counts.every((count) => count >= 1)
+			);
+			// The late original: the expired first row of move 1 arrives at the creator through normal
+			// ingress after its reissue. Then a new move, which joins after it in ingress order.
+			await creator.inject([original!]);
+			await writer.issue(1, 100);
+			await waitFor(
+				"the creator admits the Writer's new move",
+				async () => {
+					await rows.toCreator();
+					return acceptedCounts(creator, writerAuthor, [moveId(100)]);
+				},
+				(counts) => counts[0] === 1
+			);
+			expect(await creator.acceptance([original!.digest])).toEqual([false]);
+			// Close the epoch the moves landed in; the Writer follows it.
+			epoch = await rollCreator(creator, rows.toWriter, ordinal);
+			await follow(wire, writer, epoch);
+			await rows.toWriter();
+			await rows.toCreator();
+			// Exactly once on the creator (its history), across the silent moves and the reissues.
+			expect(await acceptedCounts(creator, writerAuthor, [...ids, moveId(100)])).toEqual(
+				[...ids, moveId(100)].map(() => 1)
+			);
+			// Exactly once in the creator's closed cuts since the reconnect (the epochs it closed while the
+			// Writer was silent hold none of the Writer's moves).
+			const occurrences = new Map<string, number>();
+			for (let closed = reconnected - 1; closed < epoch; closed++) {
+				const cut = await creator.closedProjection?.(closed);
+				expect(cut, `creator cut ${closed}`).not.toBeNull();
+				for (const entry of cut?.operations ?? [])
+					if (entry.author === writerAuthor && typeof entry.operation.id === "string")
+						occurrences.set(entry.operation.id, (occurrences.get(entry.operation.id) ?? 0) + 1);
+			}
+			expect([...ids, moveId(100)].map((id) => occurrences.get(id) ?? 0)).toEqual([...ids, moveId(100)].map(() => 1));
+			// The Writer's replica is the creator's: its installed checkpoint plus the same current epoch.
+			expect(await writer.authorityEpoch()).toBe(epoch);
+			expect(await writer.state()).toBe(await creator.state());
+			const journal = journalRetirement(directory, "recipient");
+			expect(journal.protectedScopes.length).toBeLessThanOrEqual(MAX_PROTECTED_SCOPES);
 		} finally {
-			restore();
+			process.stdout.write(
+				`SILENT_WRITER_SUMMARY ${JSON.stringify({ observed: observed.length, member: await writer.successorDelivery?.(), creatorErrors: (await creator.rollover?.())?.errors })}\n`
+			);
+			await wire.stop();
 		}
-	},
-	900_000
-);
+	} finally {
+		restore();
+	}
+}, 900_000);
 
 /** Drives the unreachable-creator scenario; `inFlight` leaves one move undelivered at the disconnect. */
 async function unreachableCreator(inFlight: boolean) {
@@ -402,7 +412,9 @@ async function unreachableCreator(inFlight: boolean) {
 			await follow(wire, writer, epoch);
 			await rows.toWriter();
 			await rows.toCreator();
-			expect(journalRetirement(directory, "recipient").protectedScopes.length).toBeLessThanOrEqual(MAX_PROTECTED_SCOPES);
+			expect(journalRetirement(directory, "recipient").protectedScopes.length).toBeLessThanOrEqual(
+				MAX_PROTECTED_SCOPES
+			);
 			const reconnected = epoch;
 			process.stdout.write(
 				`UNREACHABLE_CREATOR_RECONNECTED ${JSON.stringify({ epoch, settlement: await writer.settlementStatus?.(), plan: await writer.settlementAudit(), own: (await writer.published(null)).map((row) => [row.authorSequence, rowValue(row).epoch, rowValue(row).operation.action, rowValue(row).operation.id]) })}\n`
@@ -438,12 +450,16 @@ async function unreachableCreator(inFlight: boolean) {
 			epoch = await rollCreator(creator, rows.toWriter, ordinal);
 			await follow(wire, writer, epoch);
 			await rows.toWriter();
-			expect(await acceptedCounts(creator, writerAuthor, [...kept, moveId(52)])).toEqual([...kept, moveId(52)].map(() => 1));
+			expect(await acceptedCounts(creator, writerAuthor, [...kept, moveId(52)])).toEqual(
+				[...kept, moveId(52)].map(() => 1)
+			);
 			expect(await acceptedCounts(creator, writerAuthor, kept, reconnected)).toEqual(kept.map(() => 1));
 			// Its settlement reaches the creator again: nothing of its own is left waiting.
 			expect(((await writer.settlementStatus?.()) as { unsettledEpochs: number }).unsettledEpochs).toBe(0);
 			expect(await writer.state()).toBe(await creator.state());
-			expect(journalRetirement(directory, "recipient").protectedScopes.length).toBeLessThanOrEqual(MAX_PROTECTED_SCOPES);
+			expect(journalRetirement(directory, "recipient").protectedScopes.length).toBeLessThanOrEqual(
+				MAX_PROTECTED_SCOPES
+			);
 		} finally {
 			process.stdout.write(
 				`UNREACHABLE_CREATOR_SUMMARY ${JSON.stringify({ epoch, member: await writer.successorDelivery?.(), status: await writer.rolloverStatus?.(), settlement: await writer.settlementStatus?.() })}\n`

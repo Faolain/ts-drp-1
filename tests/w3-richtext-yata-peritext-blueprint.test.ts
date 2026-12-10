@@ -288,7 +288,11 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			for (let r = 1; r < 4; r += 1) {
 				expect(getRichTextVisibleText(replicaStates[r]!)).toBe(refText);
 				expect(resolveRichTextMarks(replicaStates[r]!)).toEqual(refMarks);
-				expect(Buffer.from(desc.canonicalStateBytes(replicaStates[r]!)).equals(Buffer.from(desc.canonicalStateBytes(replicaStates[0]!)))).toBe(true);
+				expect(
+					Buffer.from(desc.canonicalStateBytes(replicaStates[r]!)).equals(
+						Buffer.from(desc.canonicalStateBytes(replicaStates[0]!))
+					)
+				).toBe(true);
 			}
 
 			// Hard epoch cut: compact into next epoch and verify EXACTLY 0 tombstones and byte-identical equivalence!
@@ -688,7 +692,9 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const orderB = applyRichTextOperation(applyRichTextOperation(s1, delFirst20k), ins2);
 		expect(getRichTextVisibleLength(orderA)).toBe(60_000);
 		expect(getRichTextVisibleLength(orderB)).toBe(60_000);
-		expect(Buffer.from(desc.canonicalStateBytes(orderA)).equals(Buffer.from(desc.canonicalStateBytes(orderB)))).toBe(true);
+		expect(Buffer.from(desc.canonicalStateBytes(orderA)).equals(Buffer.from(desc.canonicalStateBytes(orderB)))).toBe(
+			true
+		);
 		// Deleting a contiguous 60k range across previously split/coalesced deleted runs removes ALL 60k chars!
 		const delAll60k = buildDeleteOp(orderA, authorB, 1, 0, 60_000);
 		const emptied = applyRichTextOperation(orderA, delAll60k);
@@ -803,7 +809,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		).toThrow(TypeError);
 
 		// 13 (Pass-2 P1): Canonical run coalescing after concurrent insert integration (`x`, A appends `y`, B inserts `z` -> both orders yield identical `[xy, z]` canonical bytes!).
-		const xInit = applyRichTextOperation(createRichTextState(), buildInsertOp(createRichTextState(), authorA, 0, 0, "x"));
+		const xInit = applyRichTextOperation(
+			createRichTextState(),
+			buildInsertOp(createRichTextState(), authorA, 0, 0, "x")
+		);
 		const opY = buildInsertOp(xInit, authorA, 1, 1, "y");
 		const opZ = buildInsertOp(xInit, authorB, 0, 1, "z");
 		const yThenZ = applyRichTextOperation(applyRichTextOperation(xInit, opY), opZ);
@@ -812,7 +821,9 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(getRichTextVisibleText(zThenY)).toBe("xyz");
 		expect(yThenZ.runs).toHaveLength(2);
 		expect(zThenY.runs).toHaveLength(2);
-		expect(Buffer.from(desc.canonicalStateBytes(yThenZ)).equals(Buffer.from(desc.canonicalStateBytes(zThenY)))).toBe(true);
+		expect(Buffer.from(desc.canonicalStateBytes(yThenZ)).equals(Buffer.from(desc.canonicalStateBytes(zThenY)))).toBe(
+			true
+		);
 
 		// 14 (Pass-2 P2): 50,000-CJK-char insertion succeeds identically through projectAcceptedOperations retry ledger!
 		const bigCjkOp = buildInsertOp(desc.initialState, authorA, 0, 0, "漢".repeat(50_000));
@@ -851,7 +862,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		let attrBudgetHit = false;
 		for (let k = 0; k < 80; k += 1) {
 			try {
-				attrDoc = applyRichTextOperation(attrDoc, buildAddMarkOp(attrDoc, authorA, k, k, k + 1, "link", { href: longCjkUrl }));
+				attrDoc = applyRichTextOperation(
+					attrDoc,
+					buildAddMarkOp(attrDoc, authorA, k, k, k + 1, "link", { href: longCjkUrl })
+				);
 			} catch (err) {
 				if (err instanceof TypeError) {
 					attrBudgetHit = true;
@@ -865,9 +879,18 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 
 		// 18 (Pass-3 P1): Removing current link B after superseding link A leaves NO link (never resurrects link A!).
 		let linkDoc = createRichTextState("hello");
-		linkDoc = applyRichTextOperation(linkDoc, buildAddMarkOp(linkDoc, authorA, 0, 0, 5, "link", { href: "https://a.test" }));
-		linkDoc = applyRichTextOperation(linkDoc, buildAddMarkOp(linkDoc, authorA, 1, 0, 5, "link", { href: "https://b.test" }));
-		linkDoc = applyRichTextOperation(linkDoc, buildRemoveMarkOp(linkDoc, authorA, 2, 0, 5, "link", { href: "https://b.test" }));
+		linkDoc = applyRichTextOperation(
+			linkDoc,
+			buildAddMarkOp(linkDoc, authorA, 0, 0, 5, "link", { href: "https://a.test" })
+		);
+		linkDoc = applyRichTextOperation(
+			linkDoc,
+			buildAddMarkOp(linkDoc, authorA, 1, 0, 5, "link", { href: "https://b.test" })
+		);
+		linkDoc = applyRichTextOperation(
+			linkDoc,
+			buildRemoveMarkOp(linkDoc, authorA, 2, 0, 5, "link", { href: "https://b.test" })
+		);
 		expect(resolveRichTextMarks(linkDoc)).toEqual([]);
 
 		// 19 (Pass-3 P2): Effective carved boundary expansion survives compaction (`bold("abc")`, remove `"b"`, insert `"X"` between `b` and `c` -> `"X"` is bold both before and after compaction!).
@@ -878,7 +901,9 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const afterCompact = compactRichTextEpoch(carved);
 		const afterCompactInsert = applyRichTextOperation(afterCompact, buildInsertOp(afterCompact, authorA, 2, 2, "X"));
 		expect(resolveRichTextMarks(beforeCompactInsert)).toEqual(resolveRichTextMarks(afterCompactInsert));
-		expect(resolveRichTextMarks(afterCompactInsert).some((m) => m.markType === "bold" && m.start === 2 && m.end === 4)).toBe(true);
+		expect(
+			resolveRichTextMarks(afterCompactInsert).some((m) => m.markType === "bold" && m.start === 2 && m.end === 4)
+		).toBe(true);
 
 		// 20 (Pass-3 P2): Local builders align surrogate pairs cleanly (never splitting `😀` into unpaired surrogates!).
 		const emojiDoc = createRichTextState("😀");
@@ -953,7 +978,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		let budgetRejected = false;
 		for (let pos = 1; pos < 199; pos += 2) {
 			try {
-				fragLink = applyRichTextOperation(fragLink, buildRemoveMarkOp(fragLink, authorA, pos + 1, pos, pos + 1, "link"));
+				fragLink = applyRichTextOperation(
+					fragLink,
+					buildRemoveMarkOp(fragLink, authorA, pos + 1, pos, pos + 1, "link")
+				);
 			} catch (err) {
 				if (err instanceof TypeError) {
 					budgetRejected = true;
@@ -968,8 +996,14 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 
 		// 25 (Pass-4 P2): Adjacent identical non-expanding links `[0, 3)` and `[3, 6)` stay separated across compaction so insert at 3 is NOT linked!
 		let adjLinks = createRichTextState("abcdef");
-		adjLinks = applyRichTextOperation(adjLinks, buildAddMarkOp(adjLinks, authorA, 0, 0, 3, "link", { href: "https://same.test" }));
-		adjLinks = applyRichTextOperation(adjLinks, buildAddMarkOp(adjLinks, authorA, 1, 3, 6, "link", { href: "https://same.test" }));
+		adjLinks = applyRichTextOperation(
+			adjLinks,
+			buildAddMarkOp(adjLinks, authorA, 0, 0, 3, "link", { href: "https://same.test" })
+		);
+		adjLinks = applyRichTextOperation(
+			adjLinks,
+			buildAddMarkOp(adjLinks, authorA, 1, 3, 6, "link", { href: "https://same.test" })
+		);
 		const adjCompacted = compactRichTextEpoch(adjLinks);
 		expect(adjCompacted.base.marks).toEqual([
 			{ start: 0, end: 3, markType: "link", attrs: { href: "https://same.test" } },
@@ -986,10 +1020,18 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const cIns1 = buildInsertOp(nearMax, authorA, 0, 0, "A");
 		const cIns2 = buildInsertOp(nearMax, authorB, 0, 0, "B");
 		const cDel1 = buildDeleteOp(nearMax, authorA, 1, 0, 1);
-		const seqInsFirst = applyRichTextOperation(applyRichTextOperation(applyRichTextOperation(nearMax, cIns1), cIns2), cDel1);
-		const seqDelMid = applyRichTextOperation(applyRichTextOperation(applyRichTextOperation(nearMax, cIns1), cDel1), cIns2);
+		const seqInsFirst = applyRichTextOperation(
+			applyRichTextOperation(applyRichTextOperation(nearMax, cIns1), cIns2),
+			cDel1
+		);
+		const seqDelMid = applyRichTextOperation(
+			applyRichTextOperation(applyRichTextOperation(nearMax, cIns1), cDel1),
+			cIns2
+		);
 		expect(getRichTextVisibleLength(seqInsFirst)).toBe(RICHTEXT_LIMITS.maxTextLength);
-		expect(Buffer.from(desc.canonicalStateBytes(seqInsFirst)).equals(Buffer.from(desc.canonicalStateBytes(seqDelMid)))).toBe(true);
+		expect(
+			Buffer.from(desc.canonicalStateBytes(seqInsFirst)).equals(Buffer.from(desc.canonicalStateBytes(seqDelMid)))
+		).toBe(true);
 		expect(desc.compactEpoch(seqInsFirst).base.text.length).toBe(RICHTEXT_LIMITS.maxTextLength);
 
 		// 27 (Pass-4 P2): Failed continuation leaves retry ledger atomically untouched!
@@ -1027,7 +1069,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(getRichTextVisibleText(retried)).toBe("ok");
 
 		// 28 (Pass-4 P2): Reopening CM6 / TipTap bindings on a restored active-epoch state derives a safe next seq (never collides with seq 0!).
-		const restoredActive = applyRichTextOperation(createRichTextState(), buildInsertOp(createRichTextState(), authorA, 0, 0, "hi"));
+		const restoredActive = applyRichTextOperation(
+			createRichTextState(),
+			buildInsertOp(createRichTextState(), authorA, 0, 0, "hi")
+		);
 		const reopenedCm = createCodeMirror6Binding({
 			author: authorA,
 			initialState: restoredActive,
@@ -1053,11 +1098,19 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const e1Compacted = compactRichTextEpoch(e0Base);
 		// Author A reopens at epoch 1 with seq 0 and inserts "Y" at offset 0.
 		const freshInsE1 = buildInsertOp(e1Compacted, authorA, 0, 0, "Y");
-		const order1 = applyRichTextOperation(applyRichTextOperation(applyRichTextOperation(e1Compacted, offInsE0), offDelE0), freshInsE1);
-		const order2 = applyRichTextOperation(applyRichTextOperation(applyRichTextOperation(e1Compacted, freshInsE1), offInsE0), offDelE0);
+		const order1 = applyRichTextOperation(
+			applyRichTextOperation(applyRichTextOperation(e1Compacted, offInsE0), offDelE0),
+			freshInsE1
+		);
+		const order2 = applyRichTextOperation(
+			applyRichTextOperation(applyRichTextOperation(e1Compacted, freshInsE1), offInsE0),
+			offDelE0
+		);
 		expect(getRichTextVisibleText(order1)).toBe("Ybase");
 		expect(getRichTextVisibleText(order2)).toBe("Ybase");
-		expect(Buffer.from(desc.canonicalStateBytes(order1)).equals(Buffer.from(desc.canonicalStateBytes(order2)))).toBe(true);
+		expect(Buffer.from(desc.canonicalStateBytes(order1)).equals(Buffer.from(desc.canonicalStateBytes(order2)))).toBe(
+			true
+		);
 
 		// 30 (Pass-5 P1): Mixed displaced deletion (`abc`, offline insert `X` + delete `Xa` -> `bc`, preserving both active and base targets!).
 		const mixE0 = createRichTextState("abc");
@@ -1070,25 +1123,37 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		// 31 (Pass-5 P1): 5 sequential 65,536-char inserts (327,680 chars) capture, snapshot, restore, and compact cleanly!
 		let fiveIns = createRichTextState();
 		for (let k = 0; k < 5; k += 1) {
-			fiveIns = applyRichTextOperation(fiveIns, buildInsertOp(fiveIns, authorA, k * 65_536, k * 65_536, "q".repeat(65_536)));
+			fiveIns = applyRichTextOperation(
+				fiveIns,
+				buildInsertOp(fiveIns, authorA, k * 65_536, k * 65_536, "q".repeat(65_536))
+			);
 		}
 		expect(getRichTextVisibleLength(fiveIns)).toBe(327_680);
 		expect(desc.restoreState(desc.canonicalStateBytes(fiveIns))).toEqual(fiveIns);
 		const fiveCompacted = desc.compactEpoch(fiveIns);
 		expect(desc.restoreState(desc.canonicalStateBytes(fiveCompacted))).toEqual(fiveCompacted);
-		expect(() => applyRichTextOperation(fiveIns, buildInsertOp(fiveIns, authorA, 327_680, 327_680, "z"))).toThrow(TypeError);
+		expect(() => applyRichTextOperation(fiveIns, buildInsertOp(fiveIns, authorA, 327_680, 327_680, "z"))).toThrow(
+			TypeError
+		);
 
 		// 32 (Pass-5 P2): Expanding-boundary precedence between adjacent different links is preserved identically across compaction!
 		let precDoc = createRichTextState("abcdef");
 		// Older right link [3, 6) expands before; newer left link [0, 3) expands after -> newer left link wins at offset 3!
-		precDoc = applyRichTextOperation(precDoc, buildAddMarkOp(precDoc, authorA, 0, 3, 6, "link", { href: "https://old.test" }, "before"));
-		precDoc = applyRichTextOperation(precDoc, buildAddMarkOp(precDoc, authorA, 1, 0, 3, "link", { href: "https://new.test" }, "after"));
+		precDoc = applyRichTextOperation(
+			precDoc,
+			buildAddMarkOp(precDoc, authorA, 0, 3, 6, "link", { href: "https://old.test" }, "before")
+		);
+		precDoc = applyRichTextOperation(
+			precDoc,
+			buildAddMarkOp(precDoc, authorA, 1, 0, 3, "link", { href: "https://new.test" }, "after")
+		);
 		const precBeforeCompact = applyRichTextOperation(precDoc, buildInsertOp(precDoc, authorB, 0, 3, "X"));
 		const precCompacted = compactRichTextEpoch(precDoc);
 		const precAfterCompact = applyRichTextOperation(precCompacted, buildInsertOp(precCompacted, authorB, 0, 3, "X"));
 		expect(resolveRichTextMarks(precBeforeCompact)).toEqual(resolveRichTextMarks(precAfterCompact));
 		expect(
-			resolveRichTextMarks(precAfterCompact).find((m) => m.markType === "link" && m.start === 0 && m.end === 4)?.attrs?.href
+			resolveRichTextMarks(precAfterCompact).find((m) => m.markType === "link" && m.start === 0 && m.end === 4)?.attrs
+				?.href
 		).toBe("https://new.test");
 
 		// 33 (Pass-6 P1): Offline prepend `X` + delete `c` at [3, 4) rebases cleanly to `Xab` (never drops base target!).
@@ -1123,14 +1188,27 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 
 		// 36 (Pass-6 P2): Boundary precedence preserved when adjacent spans have distinct ranks (`b` linkB, `a` linkA, `c` linkB)!
 		let bndDoc = createRichTextState("abc");
-		bndDoc = applyRichTextOperation(bndDoc, buildAddMarkOp(bndDoc, authorA, 0, 1, 2, "link", { href: "https://B.test" }, "before"));
-		bndDoc = applyRichTextOperation(bndDoc, buildAddMarkOp(bndDoc, authorA, 1, 0, 1, "link", { href: "https://A.test" }, "after"));
-		bndDoc = applyRichTextOperation(bndDoc, buildAddMarkOp(bndDoc, authorA, 2, 2, 3, "link", { href: "https://B.test" }, "before"));
+		bndDoc = applyRichTextOperation(
+			bndDoc,
+			buildAddMarkOp(bndDoc, authorA, 0, 1, 2, "link", { href: "https://B.test" }, "before")
+		);
+		bndDoc = applyRichTextOperation(
+			bndDoc,
+			buildAddMarkOp(bndDoc, authorA, 1, 0, 1, "link", { href: "https://A.test" }, "after")
+		);
+		bndDoc = applyRichTextOperation(
+			bndDoc,
+			buildAddMarkOp(bndDoc, authorA, 2, 2, 3, "link", { href: "https://B.test" }, "before")
+		);
 		const bndBefore = applyRichTextOperation(bndDoc, buildInsertOp(bndDoc, authorB, 0, 1, "X"));
 		const bndCompacted = compactRichTextEpoch(bndDoc);
 		const bndAfter = applyRichTextOperation(bndCompacted, buildInsertOp(bndCompacted, authorB, 0, 1, "X"));
-		expect(resolveRichTextMarks(bndBefore).find((m) => m.start === 0 && m.end === 2)?.attrs?.href).toBe("https://A.test");
-		expect(resolveRichTextMarks(bndAfter).find((m) => m.start === 0 && m.end === 2)?.attrs?.href).toBe("https://A.test");
+		expect(resolveRichTextMarks(bndBefore).find((m) => m.start === 0 && m.end === 2)?.attrs?.href).toBe(
+			"https://A.test"
+		);
+		expect(resolveRichTextMarks(bndAfter).find((m) => m.start === 0 && m.end === 2)?.attrs?.href).toBe(
+			"https://A.test"
+		);
 
 		// 37 (Pass-6 P2): Remote state containing own author's ops advances binding seq counter cleanly in both CM6 and TipTap!
 		const syncBase = createRichTextState();
@@ -1186,7 +1264,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		let ovBudgetHit = false;
 		for (let pos = 1; pos < 199; pos += 2) {
 			try {
-				ovDoc = applyRichTextOperation(ovDoc, buildAddMarkOp(ovDoc, authorA, pos + 1, pos, pos + 1, "link", { href: "h" }));
+				ovDoc = applyRichTextOperation(
+					ovDoc,
+					buildAddMarkOp(ovDoc, authorA, pos + 1, pos, pos + 1, "link", { href: "h" })
+				);
 			} catch (err) {
 				if (err instanceof TypeError) {
 					ovBudgetHit = true;
@@ -1308,9 +1389,9 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(RICHTEXT_LIMITS.maxSnapshotBytes).toBeGreaterThanOrEqual(
 			RICHTEXT_LIMITS.maxRuns * (RICHTEXT_LIMITS.maxAuthorLength * 3 + 128) + RICHTEXT_LIMITS.maxTotalRunChars * 3
 		);
-		expect(() => applyRichTextOperation(createRichTextState(), buildInsertOp(createRichTextState(), "€".repeat(50), 0, 0, "x"))).toThrow(
-			TypeError
-		);
+		expect(() =>
+			applyRichTextOperation(createRichTextState(), buildInsertOp(createRichTextState(), "€".repeat(50), 0, 0, "x"))
+		).toThrow(TypeError);
 
 		// 48 (Pass-9 P2): `bold("ab", expand="both")` + `removeMark([0, 1))` (and symmetric `[1, 2)`) matches at ALL offsets before & after compaction!
 		let bndRem1 = createRichTextState("ab");
@@ -1390,14 +1471,28 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 
 		// 51 (Pass-10 P2): Shadowed expanding mark beneath non-expanding higher-rank mark preserves exact boundary formatting across compaction!
 		let shad = createRichTextState("ab");
-		shad = applyRichTextOperation(shad, buildAddMarkOp(shad, authorA, 0, 0, 2, "link", { href: "https://old.test" }, "after"));
-		shad = applyRichTextOperation(shad, buildAddMarkOp(shad, authorA, 1, 0, 2, "link", { href: "https://new.test" }, "none"));
+		shad = applyRichTextOperation(
+			shad,
+			buildAddMarkOp(shad, authorA, 0, 0, 2, "link", { href: "https://old.test" }, "after")
+		);
+		shad = applyRichTextOperation(
+			shad,
+			buildAddMarkOp(shad, authorA, 1, 0, 2, "link", { href: "https://new.test" }, "none")
+		);
 		const shadBefore = applyRichTextOperation(shad, buildInsertOp(shad, authorB, 0, 2, "X"));
 		const shadComp1 = compactRichTextEpoch(shad);
 		const shadComp2 = compactRichTextEpoch(shadComp1);
 		const shadAfter1 = applyRichTextOperation(shadComp1, buildInsertOp(shadComp1, authorB, 0, 2, "X"));
 		const shadAfter2 = applyRichTextOperation(shadComp2, buildInsertOp(shadComp2, authorB, 0, 2, "X"));
-		const stripOrder = (spans: readonly { readonly start: number; readonly end: number; readonly markType: string; readonly attrs?: unknown; readonly expand?: string }[]) =>
+		const stripOrder = (
+			spans: readonly {
+				readonly start: number;
+				readonly end: number;
+				readonly markType: string;
+				readonly attrs?: unknown;
+				readonly expand?: string;
+			}[]
+		) =>
 			spans.map(({ start, end, markType, attrs, expand }) => ({
 				start,
 				end,
@@ -1475,9 +1570,18 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 
 		// 56 (Pass-11 P2): Suppressed unformatted insertion boundary preserved across compaction (`abcde`, link B [1,4) both, link A [3,5) before, remove link A [1,4) -> insert X at 3 stays unformatted)!
 		let supDoc = createRichTextState("abcde");
-		supDoc = applyRichTextOperation(supDoc, buildAddMarkOp(supDoc, authorA, 0, 1, 4, "link", { href: "https://B.test" }, "both"));
-		supDoc = applyRichTextOperation(supDoc, buildAddMarkOp(supDoc, authorA, 1, 3, 5, "link", { href: "https://A.test" }, "before"));
-		supDoc = applyRichTextOperation(supDoc, buildRemoveMarkOp(supDoc, authorA, 2, 1, 4, "link", { href: "https://A.test" }));
+		supDoc = applyRichTextOperation(
+			supDoc,
+			buildAddMarkOp(supDoc, authorA, 0, 1, 4, "link", { href: "https://B.test" }, "both")
+		);
+		supDoc = applyRichTextOperation(
+			supDoc,
+			buildAddMarkOp(supDoc, authorA, 1, 3, 5, "link", { href: "https://A.test" }, "before")
+		);
+		supDoc = applyRichTextOperation(
+			supDoc,
+			buildRemoveMarkOp(supDoc, authorA, 2, 1, 4, "link", { href: "https://A.test" })
+		);
 		const supBefore = applyRichTextOperation(supDoc, buildInsertOp(supDoc, authorB, 0, 3, "X"));
 		const supComp1 = compactRichTextEpoch(supDoc);
 		const supComp2 = compactRichTextEpoch(supComp1);
@@ -1510,7 +1614,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		// 59 (Pass-12 P2): Typing 50 keystrokes inside a 2,000-char URL link via TipTap/ProseMirror emits ZERO redundant `addMark` ops (never exhausts `maxTotalMarkAttrChars`)!
 		const bigHref = `https://example.com/${"k".repeat(1_980)}`;
 		let linkPmState = createRichTextState("ab");
-		linkPmState = applyRichTextOperation(linkPmState, buildAddMarkOp(linkPmState, authorA, 0, 0, 2, "link", { href: bigHref }));
+		linkPmState = applyRichTextOperation(
+			linkPmState,
+			buildAddMarkOp(linkPmState, authorA, 0, 0, 2, "link", { href: bigHref })
+		);
 		const linkPmBinding = createTipTapProseMirrorBinding({
 			author: authorA,
 			initialState: linkPmState,
@@ -1569,7 +1676,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			const baseOff = ep * 9_000;
 			for (let k = 0; k < 4_096; k += 1) {
 				const p = baseOff + k * 2;
-				bmAcc = applyRichTextOperation(bmAcc, buildAddMarkOp(bmAcc, authorA, bmSeq++, p, p + 1, "bold", undefined, "both"));
+				bmAcc = applyRichTextOperation(
+					bmAcc,
+					buildAddMarkOp(bmAcc, authorA, bmSeq++, p, p + 1, "bold", undefined, "both")
+				);
 			}
 			const delTs: Array<readonly [string, number, number]> = [];
 			for (let k = 0; k < 4_096; k += 1) {
@@ -1585,7 +1695,7 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 			});
 			bmAcc = desc.compactEpoch(bmAcc);
 		}
-		expect((bmAcc.base.boundaryMarks?.length ?? 0)).toBeGreaterThan(8_192);
+		expect(bmAcc.base.boundaryMarks?.length ?? 0).toBeGreaterThan(8_192);
 		expect(desc.restoreState(desc.canonicalStateBytes(bmAcc))).toEqual(bmAcc);
 
 		// 62 (Pass-13 P2): Applying bold to `abcde` then removing bold from each char individually preserves identical insertion formatting at EVERY offset 0..5 across compaction!
@@ -1685,7 +1795,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		for (let ep = 0; ep < 80; ep += 1) {
 			try {
 				const p = 1 + ep * 2;
-				bmBudget = applyRichTextOperation(bmBudget, buildAddMarkOp(bmBudget, authorA, bmBudgetSeq++, p, p + 1, "link", { href: "h" }, "both"));
+				bmBudget = applyRichTextOperation(
+					bmBudget,
+					buildAddMarkOp(bmBudget, authorA, bmBudgetSeq++, p, p + 1, "link", { href: "h" }, "both")
+				);
 				bmBudget = applyRichTextOperation(bmBudget, buildDeleteOp(bmBudget, authorA, bmBudgetSeq++, p, p + 1));
 				bmBudget = desc.compactEpoch(bmBudget);
 			} catch (err) {
@@ -1701,7 +1814,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		const retainedBms = bmBudget.base.boundaryMarks ?? [];
 		let bmInsertSeq = 10_000;
 		for (let i = retainedBms.length - 1; i >= 0; i -= 1) {
-			bmBudget = applyRichTextOperation(bmBudget, buildInsertOp(bmBudget, authorB, bmInsertSeq++, retainedBms[i]!.pos, "q"));
+			bmBudget = applyRichTextOperation(
+				bmBudget,
+				buildInsertOp(bmBudget, authorB, bmInsertSeq++, retainedBms[i]!.pos, "q")
+			);
 		}
 		const bmFinalComp = desc.compactEpoch(bmBudget);
 		expect(desc.restoreState(desc.canonicalStateBytes(bmFinalComp))).toEqual(bmFinalComp);
@@ -2031,7 +2147,16 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		// 92 (Pass-25 P1): Offline insert `abc` + `bold([0, 3), expand="both")` on empty doc survives epoch compaction cleanly (never dropped by baseLen===0)!
 		const emptyBoth0 = createRichTextState("");
 		const ebIns = buildInsertOp(emptyBoth0, authorA, 0, 0, "abc");
-		const ebBold = buildAddMarkOp(applyRichTextOperation(emptyBoth0, ebIns), authorA, 3, 0, 3, "bold", undefined, "both");
+		const ebBold = buildAddMarkOp(
+			applyRichTextOperation(emptyBoth0, ebIns),
+			authorA,
+			3,
+			0,
+			3,
+			"bold",
+			undefined,
+			"both"
+		);
 		const emptyBoth1 = compactRichTextEpoch(emptyBoth0);
 		const ebReplayed = applyRichTextOperation(applyRichTextOperation(emptyBoth1, ebIns), ebBold);
 		expect(getRichTextVisibleText(ebReplayed)).toBe("abc");
@@ -2184,7 +2309,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 				pmAppliedCount += 1;
 			},
 		});
-		const retryTarget = applyRichTextOperation(createRichTextState("a"), buildInsertOp(createRichTextState("a"), authorB, 0, 1, "b"));
+		const retryTarget = applyRichTextOperation(
+			createRichTextState("a"),
+			buildInsertOp(createRichTextState("a"), authorB, 0, 1, "b")
+		);
 		expect(() => retryPm.applyRemoteState(retryTarget)).toThrow("transient PM dispatch failure");
 		expect(getRichTextVisibleText(retryPm.getState())).toBe("a");
 		expect(retryPm.applyRemoteState(retryTarget).length).toBeGreaterThan(0);
@@ -2353,7 +2481,9 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		).toThrow(TypeError);
 		expect(() =>
 			raPm.handleLocalTransaction({
-				steps: [{ from: 0, to: 7, gapFrom: 1, gapTo: 6 } as unknown as { stepType?: string; from?: number; to?: number }],
+				steps: [
+					{ from: 0, to: 7, gapFrom: 1, gapTo: 6 } as unknown as { stepType?: string; from?: number; to?: number },
+				],
 			})
 		).toThrow(TypeError);
 
@@ -2369,10 +2499,7 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		p31Online = applyRichTextOperation(p31Online, buildAddMarkOp(p31Online, authorA, 4, 0, 3, "bold"));
 		const p31Compacted = compactRichTextEpoch(p31Online);
 		// Replay offline replacement + bold removal: `new` MUST remain bold while `X` is unbolded!
-		const p31Merged = applyRichTextOperation(
-			applyRichTextOperation(p31Compacted, p31OffReplace),
-			p31OffRemoveBold
-		);
+		const p31Merged = applyRichTextOperation(applyRichTextOperation(p31Compacted, p31OffReplace), p31OffRemoveBold);
 		const p31Text = getRichTextVisibleText(p31Merged);
 		const newIdx = p31Text.indexOf("new");
 		expect(newIdx).toBeGreaterThanOrEqual(0);
@@ -2380,7 +2507,10 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 
 		// 107 (Pass-31 P2): `applyRemoteStepsToProseMirrorTransaction` passes `markType` (not attribute-specific Mark) to `tr.removeMark` so untracked TipTap attrs (`target`, `rel`) never block removal!
 		const removedMarks: unknown[] = [];
-		const linkMarkType = { name: "link", create: (attrs?: Readonly<Record<string, unknown>>) => ({ type: "link", attrs }) };
+		const linkMarkType = {
+			name: "link",
+			create: (attrs?: Readonly<Record<string, unknown>>) => ({ type: "link", attrs }),
+		};
 		applyRemoteStepsToProseMirrorTransaction(
 			{
 				storedMarks: null,
@@ -2871,9 +3001,7 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 					const end = start + 1 + (nextRand() % Math.min(8, visLen - start));
 					const markType = RICHTEXT_MARK_TYPES[nextRand() % RICHTEXT_MARK_TYPES.length]!;
 					const attrs =
-						markType === "link" && nextRand() % 2 === 0
-							? { href: `https://drp.tech/${globalIdx % 17}` }
-							: undefined;
+						markType === "link" && nextRand() % 2 === 0 ? { href: `https://drp.tech/${globalIdx % 17}` } : undefined;
 					op = buildRemoveMarkOp(sCompactCached, author, seqs[wIdx]!, start, end, markType, attrs);
 					seqs[wIdx]! += 1;
 				}
@@ -2888,7 +3016,11 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 				const compactTuple = encodeCompactRichTextOp(op, author);
 				const wireBytes = encodeCanonical(compactTuple);
 				const decodedCompact = decodeCompactRichTextOp(decodeCanonical(wireBytes), author);
-				if (decodedCompact.action !== op.action || decodedCompact.opId[0] !== op.opId[0] || decodedCompact.opId[1] !== author) {
+				if (
+					decodedCompact.action !== op.action ||
+					decodedCompact.opId[0] !== op.opId[0] ||
+					decodedCompact.opId[1] !== author
+				) {
 					throw new Error(`compact decode mismatch at op ${globalIdx}`);
 				}
 				if (globalIdx < 200 || globalIdx % 250 === 0) {

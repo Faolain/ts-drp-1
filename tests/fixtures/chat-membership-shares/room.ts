@@ -153,8 +153,13 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 	if (localMembers.size > 0) {
 		const localDirectory = join(directory, "local-sessions");
 		mkdirSync(localDirectory, { recursive: true, mode: 0o700 });
-		localHost = createNodeV3RoomStorageHost({ directory: localDirectory, initialization: () => "create",
-			localSessionSlots: 4, localSessionStoreScopes: 32, localSessionHandles: 160 });
+		localHost = createNodeV3RoomStorageHost({
+			directory: localDirectory,
+			initialization: () => "create",
+			localSessionSlots: 4,
+			localSessionStoreScopes: 32,
+			localSessionHandles: 160,
+		});
 	}
 	type LocalLease = Awaited<ReturnType<NonNullable<typeof localHost>["acquireLocalSession"]>>;
 	const localSelectors = new Map<number, LocalLease["selector"]>();
@@ -163,8 +168,11 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 	for (let index = 0; index < kinds.length; index++) {
 		if (localMembers.has(index)) {
 			const existing = options.localSelectors?.[index];
-			const lease = await required(localHost).acquireLocalSession(existing === undefined ? { kind: "create" } :
-				{ kind: "reopen", selector: { slot: existing.slot, incarnation: existing.incarnation } });
+			const lease = await required(localHost).acquireLocalSession(
+				existing === undefined
+					? { kind: "create" }
+					: { kind: "reopen", selector: { slot: existing.slot, incarnation: existing.incarnation } }
+			);
 			track.heads.add(lease);
 			localSelectors.set(index, lease.selector);
 			freshLeases.set(index, lease);
@@ -176,12 +184,21 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		identities.push({ seed, author: hex(ed25519.getPublicKey(seed)) });
 	}
 	/** Runs one observation through a reopen alias of a local member's session. */
-	const withLocalAlias = async <T>(index: number, action: (host: LocalLease["storageHost"]) => Promise<T>): Promise<T> => {
-		const alias = await required(localHost).acquireLocalSession({ kind: "reopen", selector: required(localSelectors.get(index)) });
-		try { return await action(alias.storageHost); } finally { await alias.close(); }
+	const withLocalAlias = async <T>(
+		index: number,
+		action: (host: LocalLease["storageHost"]) => Promise<T>
+	): Promise<T> => {
+		const alias = await required(localHost).acquireLocalSession({
+			kind: "reopen",
+			selector: required(localSelectors.get(index)),
+		});
+		try {
+			return await action(alias.storageHost);
+		} finally {
+			await alias.close();
+		}
 	};
-	const observationHost = (index: number) => localMembers.has(index)
-		? undefined : host;
+	const observationHost = (index: number) => (localMembers.has(index) ? undefined : host);
 	const creator = required(identities[0]);
 	const peers = identities.map((_, index) => (index === 0 ? "chat-creator" : `chat-member-${index}`));
 	const objectId = `creator:${hex(hashDomain("chat-membership-shares-object/v1", new TextEncoder().encode(directory))).slice(0, 32)}`;
@@ -243,11 +260,11 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 			Object.defineProperty(navigator, "locks", { configurable: true, value: createProcessLockManager() });
 		}
 	}
-	const host = (browserRoom
-		? createBrowserV3RoomDatabaseStorageHost()
-		: createNodeV3RoomStorageHost({ directory, initialization: () => "create" })) as ReturnType<
-		typeof createNodeV3RoomStorageHost
-	>;
+	const host = (
+		browserRoom
+			? createBrowserV3RoomDatabaseStorageHost()
+			: createNodeV3RoomStorageHost({ directory, initialization: () => "create" })
+	) as ReturnType<typeof createNodeV3RoomStorageHost>;
 	// Sync before sending (owner decision B): a member that reopened its lineage confirms the
 	// creator's statement of the current epoch, as the page's successor delivery does on bind.
 	let creatorRoom: V3RoomSession<ShippingChatProjection> | undefined;
@@ -309,15 +326,24 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 			filename: join(directory, `${name}-external-floor.sqlite`),
 			initialization: { kind: reopening ? "reopen" : "create" },
 		});
-		const floor = options.afterFloorWrite === undefined && options.beforeFloorWrite === undefined ? nativeFloor : Object.freeze({...nativeFloor,
-			async begin(input: Parameters<typeof nativeFloor.begin>[0]) {
-				await options.beforeFloorWrite?.(index, "begin");
-				const result = await nativeFloor.begin(input); await options.afterFloorWrite?.(index, "begin"); return result;
-			},
-			async commit(input: Parameters<typeof nativeFloor.commit>[0]) {
-				await options.beforeFloorWrite?.(index, "commit");
-				const result = await nativeFloor.commit(input); await options.afterFloorWrite?.(index, "commit"); return result;
-			}});
+		const floor =
+			options.afterFloorWrite === undefined && options.beforeFloorWrite === undefined
+				? nativeFloor
+				: Object.freeze({
+						...nativeFloor,
+						async begin(input: Parameters<typeof nativeFloor.begin>[0]) {
+							await options.beforeFloorWrite?.(index, "begin");
+							const result = await nativeFloor.begin(input);
+							await options.afterFloorWrite?.(index, "begin");
+							return result;
+						},
+						async commit(input: Parameters<typeof nativeFloor.commit>[0]) {
+							await options.beforeFloorWrite?.(index, "commit");
+							const result = await nativeFloor.commit(input);
+							await options.afterFloorWrite?.(index, "commit");
+							return result;
+						},
+					});
 		track.heads.add(floor);
 		let ingress: ((message: Message) => void) | undefined;
 		let retainedPublisher: ((targetPeerId?: string) => Promise<void>) | undefined;
@@ -330,13 +356,13 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 			storageHost: browserRoom
 				? host
 				: openOptions.promote
-				? createNodeV3RoomStorageHost({
-						directory,
-						initialization: (store) => (storeExists(store.name, store.family) ? "reopen" : "create"),
-					})
-				: openOptions.reopen
-					? createNodeV3RoomStorageHost({ directory, initialization: () => "reopen" })
-					: host,
+					? createNodeV3RoomStorageHost({
+							directory,
+							initialization: (store) => (storeExists(store.name, store.family) ? "reopen" : "create"),
+						})
+					: openOptions.reopen
+						? createNodeV3RoomStorageHost({ directory, initialization: () => "reopen" })
+						: host,
 			author: identity.author,
 			...(index === 0
 				? { creatorFinalitySigner: (await createRecoverableFinalitySigner({ seed: creator.seed })).signer }
@@ -381,7 +407,9 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 						throw new TypeError("CHAT_SHARES_EPHEMERAL_UNUSED");
 					},
 					requestRetainedHistory: () => undefined,
-					setRetainedPublisher: publisher => { retainedPublisher = publisher; },
+					setRetainedPublisher: (publisher) => {
+						retainedPublisher = publisher;
+					},
 					setIngressHandler: (selectedTopic, handler) => {
 						topic = selectedTopic;
 						ingress = handler;
@@ -391,14 +419,30 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		};
 		let lease: LocalLease | undefined;
 		if (localMembers.has(index)) {
-			lease = freshLeases.get(index) ?? await required(localHost).acquireLocalSession({ kind: "reopen", selector: required(localSelectors.get(index)) });
+			lease =
+				freshLeases.get(index) ??
+				(await required(localHost).acquireLocalSession({
+					kind: "reopen",
+					selector: required(localSelectors.get(index)),
+				}));
 			freshLeases.delete(index);
 			track.heads.add(lease);
 		}
-		const room = lease === undefined ? await createV3RoomSession(input) : await createV3RoomSession((() => {
-			const { storageHost: _host, author: _author, publicKeyBytes: _key, signRegisteredVertexDigest: _sign, ...rest } = input;
-			return { ...rest, localSession: { lease } };
-		})());
+		const room =
+			lease === undefined
+				? await createV3RoomSession(input)
+				: await createV3RoomSession(
+						(() => {
+							const {
+								storageHost: _host,
+								author: _author,
+								publicKeyBytes: _key,
+								signRegisteredVertexDigest: _sign,
+								...rest
+							} = input;
+							return { ...rest, localSession: { lease } };
+						})()
+					);
 		track.rooms.add(room);
 		await waitForV3RoomStartupForDiagnostics(room);
 		archive?.observe(room.projection());
@@ -451,8 +495,19 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		const wasAccepted = (row: DurableIssuanceOutboxRecord) => accepted.has(hex(row.commit.envelope.digest));
 		/** The canonical state bytes this peer shows (its current projection). */
 		const stateBytes = () => required(application.migration).canonicalStateBytes(room.projection());
-		return { index, name, room, floor, lease, networkNode, receive, wasAccepted, archive, stateBytes,
-			republish: (targetPeerId?: string) => required(retainedPublisher)(targetPeerId) };
+		return {
+			index,
+			name,
+			room,
+			floor,
+			lease,
+			networkNode,
+			receive,
+			wasAccepted,
+			archive,
+			stateBytes,
+			republish: (targetPeerId?: string) => required(retainedPublisher)(targetPeerId),
+		};
 	};
 	type Peer = Awaited<ReturnType<typeof open>>;
 
@@ -470,7 +525,10 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		}
 		await peer.floor.close();
 		track.heads.delete(peer.floor);
-		if (peer.lease !== undefined) { await peer.lease.close(); track.heads.delete(peer.lease); }
+		if (peer.lease !== undefined) {
+			await peer.lease.close();
+			track.heads.delete(peer.lease);
+		}
 	};
 
 	/**
@@ -480,14 +538,20 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 	 * @param name
 	 */
 	const issuedAfter = async (index: number, after: number | null, name = `peer-${index}`) => {
-		if (localMembers.has(index)) return withLocalAlias(index, async (alias) => {
-			const store = await alias.openIssuance(name);
-			try {
-				const author = required(identities[index]).author;
-				return await store.readOutboxPage({ scope: { objectId, author },
-					afterKey: after === null ? null : [objectId, author, after], limit: 128 });
-			} finally { await store.close(); }
-		});
+		if (localMembers.has(index))
+			return withLocalAlias(index, async (alias) => {
+				const store = await alias.openIssuance(name);
+				try {
+					const author = required(identities[index]).author;
+					return await store.readOutboxPage({
+						scope: { objectId, author },
+						afterKey: after === null ? null : [objectId, author, after],
+						limit: 128,
+					});
+				} finally {
+					await store.close();
+				}
+			});
 		const store = await host.openIssuance(name);
 		try {
 			const author = required(identities[index]).author;
@@ -540,13 +604,21 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 	const readHead = async (index: number) => {
 		const object = parseStorageObjectId(objectId);
 		if (!object.ok) throw new TypeError("CHAT_SHARES_INVALID_OBJECT");
-		if (localMembers.has(index)) return withLocalAlias(index, async (alias) => {
-			const store = await alias.openAhe(`peer-${index}--ahe`);
-			try { return await inspectHead(store, object.value); } finally { await store.close(); }
-		});
+		if (localMembers.has(index))
+			return withLocalAlias(index, async (alias) => {
+				const store = await alias.openAhe(`peer-${index}--ahe`);
+				try {
+					return await inspectHead(store, object.value);
+				} finally {
+					await store.close();
+				}
+			});
 		const store = await host.openAhe(`peer-${index}--ahe`);
-		try { return await inspectHead(store, object.value); }
-		finally { await store.close(); }
+		try {
+			return await inspectHead(store, object.value);
+		} finally {
+			await store.close();
+		}
 	};
 
 	/** The application state a joiner installs from the creator's current successor export. */
@@ -649,14 +721,26 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 	};
 
 	/** Observation-only native issuance owner for one peer (a reopen alias for local members). */
-	const withIssuance = async <T>(index: number, action: (store: Awaited<ReturnType<typeof host.openIssuance>>) => Promise<T>): Promise<T> => {
+	const withIssuance = async <T>(
+		index: number,
+		action: (store: Awaited<ReturnType<typeof host.openIssuance>>) => Promise<T>
+	): Promise<T> => {
 		const name = `peer-${index}`;
-		if (localMembers.has(index)) return withLocalAlias(index, async (alias) => {
-			const store = await alias.openIssuance(name);
-			try { return await action(store as Awaited<ReturnType<typeof host.openIssuance>>); } finally { await store.close(); }
-		});
+		if (localMembers.has(index))
+			return withLocalAlias(index, async (alias) => {
+				const store = await alias.openIssuance(name);
+				try {
+					return await action(store as Awaited<ReturnType<typeof host.openIssuance>>);
+				} finally {
+					await store.close();
+				}
+			});
 		const store = await required(observationHost(index)).openIssuance(name);
-		try { return await action(store); } finally { await store.close(); }
+		try {
+			return await action(store);
+		} finally {
+			await store.close();
+		}
 	};
 
 	return {
@@ -664,8 +748,14 @@ export async function chatSharesRoomFixture(options: ChatSharesRoomOptions) {
 		identities,
 		withIssuance,
 		/** Owned local session selectors (host-local custody only), for process-death recovery. */
-		localSelectors: Object.freeze(Object.fromEntries([...localSelectors].map(([index, selector]) =>
-			[index, Object.freeze({ slot: selector.slot, incarnation: selector.incarnation })]))),
+		localSelectors: Object.freeze(
+			Object.fromEntries(
+				[...localSelectors].map(([index, selector]) => [
+					index,
+					Object.freeze({ slot: selector.slot, incarnation: selector.incarnation }),
+				])
+			)
+		),
 		peers,
 		application,
 		genesis,

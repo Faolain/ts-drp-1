@@ -61,7 +61,9 @@ it("[RED] a device restored from a backup older than the original's signatures i
 		text: "bob-on-device-a",
 	});
 	const deviceA = await f.issuedAfter(1, null);
-	const signedInEpoch1 = deviceA.filter((row) => !opened.some((old) => old.commit.authorSequence === row.commit.authorSequence));
+	const signedInEpoch1 = deviceA.filter(
+		(row) => !opened.some((old) => old.commit.authorSequence === row.commit.authorSequence)
+	);
 	expect(signedInEpoch1.length, "device A signed its fence in epoch 1").toBeGreaterThan(0);
 	expect(await creator.receive(deviceA, 1)).toBe(true);
 	const admitted = new Map(deviceA.map((row) => [row.commit.authorSequence, hex(row.commit.envelope.digest)]));

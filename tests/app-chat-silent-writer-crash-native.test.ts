@@ -98,7 +98,10 @@ it.runIf(INNER)(
 			const result = exec.call(this, sql);
 			if (sql === "ROLLBACK") written.delete(this);
 			if (sql === "COMMIT" && written.has(this)) {
-				writeFileSync(deathFile, JSON.stringify({ pid: process.pid, signal: "SIGKILL", seal: watch.seal, detail: written.get(this) }));
+				writeFileSync(
+					deathFile,
+					JSON.stringify({ pid: process.pid, signal: "SIGKILL", seal: watch.seal, detail: written.get(this) })
+				);
 				process.kill(process.pid, "SIGKILL");
 				throw Error("SIGKILL_DID_NOT_TERMINATE");
 			}

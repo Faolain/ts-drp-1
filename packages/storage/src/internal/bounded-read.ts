@@ -88,19 +88,34 @@ function memoRowWidth(key: string, width: () => number): number {
 	}
 	return known;
 }
-function generationRowCharge(objectId: StorageObjectId, generationId: GenerationId, browser: boolean, length: number): number {
+function generationRowCharge(
+	objectId: StorageObjectId,
+	generationId: GenerationId,
+	browser: boolean,
+	length: number
+): number {
 	const oid = browser ? "objectId" : "object_id",
 		gid = browser ? "generationId" : "generation_id";
 	return (
 		memoRowWidth(`g${browser ? 1 : 0}${generationId}${objectId}`, () =>
-			logicalByteRow("generations", [objectId, generationId], { [oid]: objectId, [gid]: generationId, record: ZERO_BYTES }, 0)
+			logicalByteRow(
+				"generations",
+				[objectId, generationId],
+				{ [oid]: objectId, [gid]: generationId, record: ZERO_BYTES },
+				0
+			)
 		) +
 		length +
 		varUintBytes(length) -
 		varUintBytes(0)
 	);
 }
-function promotionRowCharge(objectId: StorageObjectId, generationId: GenerationId, digest: BlobDigest, browser: boolean): number {
+function promotionRowCharge(
+	objectId: StorageObjectId,
+	generationId: GenerationId,
+	digest: BlobDigest,
+	browser: boolean
+): number {
 	const oid = browser ? "objectId" : "object_id",
 		gid = browser ? "generationId" : "generation_id";
 	return memoRowWidth(`p${browser ? 1 : 0}${generationId}${digest}${objectId}`, () =>
@@ -199,47 +214,72 @@ export class BoundedReadNativeFacts {
 	readonly #owner: object;
 	readonly #transaction: WeakRef<object>;
 	readonly #objectId: StorageObjectId;
-	#head?: Readonly<{head: ExpectedHead; record: Uint8Array | null}>;
+	#head?: Readonly<{ head: ExpectedHead; record: Uint8Array | null }>;
 	#keys?: readonly GenerationId[];
-	readonly #generations = new Map<GenerationId, Readonly<{generation: GenerationRecord; record: Uint8Array}>>();
+	readonly #generations = new Map<GenerationId, Readonly<{ generation: GenerationRecord; record: Uint8Array }>>();
 	readonly #blobs = new Map<BlobDigest, number>();
 	#complete = false;
 	constructor(owner: object, transaction: object, objectId: StorageObjectId) {
-		this.#owner = owner; this.#transaction = new WeakRef(transaction); this.#objectId = objectId;
+		this.#owner = owner;
+		this.#transaction = new WeakRef(transaction);
+		this.#objectId = objectId;
 		Object.freeze(this);
 	}
 	matches(owner: object, transaction: object, objectId: StorageObjectId): boolean {
-		return this.#complete && this.#owner === owner && this.#transaction.deref() === transaction && this.#objectId === objectId;
+		return (
+			this.#complete &&
+			this.#owner === owner &&
+			this.#transaction.deref() === transaction &&
+			this.#objectId === objectId
+		);
 	}
-	within(transaction: object): boolean { return this.#complete && this.#transaction.deref() === transaction; }
-	captureHead(value: Readonly<{head: ExpectedHead; record: Uint8Array | null}>): void {
+	within(transaction: object): boolean {
+		return this.#complete && this.#transaction.deref() === transaction;
+	}
+	captureHead(value: Readonly<{ head: ExpectedHead; record: Uint8Array | null }>): void {
 		if (this.#complete) throw new TypeError("BOUNDED_NATIVE_FACTS_COMPLETE");
-		this.#head = Object.freeze({head: Object.freeze({...value.head}), record: value.record?.slice() ?? null});
+		this.#head = Object.freeze({ head: Object.freeze({ ...value.head }), record: value.record?.slice() ?? null });
 	}
 	captureKeys(keys: readonly GenerationId[]): void {
 		if (this.#complete) throw new TypeError("BOUNDED_NATIVE_FACTS_COMPLETE");
 		this.#keys = Object.freeze([...keys]);
 	}
-	captureGeneration(value: Readonly<{generation: GenerationRecord; record: Uint8Array}>): void {
+	captureGeneration(value: Readonly<{ generation: GenerationRecord; record: Uint8Array }>): void {
 		if (this.#complete) throw new TypeError("BOUNDED_NATIVE_FACTS_COMPLETE");
-		this.#generations.set(value.generation.generationId, Object.freeze({
-			generation: freezeGenerations([value.generation])[0]!, record: value.record.slice()}));
+		this.#generations.set(
+			value.generation.generationId,
+			Object.freeze({
+				generation: freezeGenerations([value.generation])[0]!,
+				record: value.record.slice(),
+			})
+		);
 	}
 	captureBlob(ref: GenerationRef): void {
 		if (this.#complete) throw new TypeError("BOUNDED_NATIVE_FACTS_COMPLETE");
 		this.#blobs.set(ref.digest, ref.byteLength);
 	}
-	finish(): void { if (this.#complete) return; this.#complete = this.#head !== undefined && this.#keys !== undefined &&
-		new Set(this.#keys).size === this.#keys.length && this.#keys.length === this.#generations.size &&
-		this.#keys.every(key => this.#generations.has(key)); }
+	finish(): void {
+		if (this.#complete) return;
+		this.#complete =
+			this.#head !== undefined &&
+			this.#keys !== undefined &&
+			new Set(this.#keys).size === this.#keys.length &&
+			this.#keys.length === this.#generations.size &&
+			this.#keys.every((key) => this.#generations.has(key));
+	}
 	verifiedBlobLength(ref: GenerationRef): number | undefined {
 		return this.#complete && this.#blobs.get(ref.digest) === ref.byteLength ? ref.byteLength : undefined;
 	}
 	census(objectId: StorageObjectId): RoleCensus | undefined {
 		if (!this.#complete || this.#objectId !== objectId) return undefined;
-		const rows = this.#keys!.map(key => this.#generations.get(key)!);
-		return {head: this.#head!.head, headRecord: this.#head!.record, keys: this.#keys!,
-			generations: rows.map(row => row.generation), records: rows.map(row => row.record)};
+		const rows = this.#keys!.map((key) => this.#generations.get(key)!);
+		return {
+			head: this.#head!.head,
+			headRecord: this.#head!.record,
+			keys: this.#keys!,
+			generations: rows.map((row) => row.generation),
+			records: rows.map((row) => row.record),
+		};
 	}
 }
 Object.freeze(BoundedReadNativeFacts.prototype);
@@ -349,7 +389,8 @@ export function* boundedHeadSteps(
  * @returns Canonical head and compact bytes.
  */
 function* headSteps(
-	objectId: StorageObjectId, facts?: BoundedReadNativeFacts
+	objectId: StorageObjectId,
+	facts?: BoundedReadNativeFacts
 ): Generator<BoundedReadRequest, StoreResult<{ head: ExpectedHead; record: Uint8Array | null }>, unknown> {
 	const raw = yield { kind: "head", objectId };
 	if (raw !== null && !isClosedRecord(raw, ["objectId", "record"]))
@@ -373,7 +414,8 @@ function* headSteps(
  */
 function* generationSteps(
 	objectId: StorageObjectId,
-	generationId: GenerationId, facts?: BoundedReadNativeFacts
+	generationId: GenerationId,
+	facts?: BoundedReadNativeFacts
 ): Generator<BoundedReadRequest, StoreResult<{ generation: GenerationRecord; record: Uint8Array }>, unknown> {
 	const raw = yield { kind: "generation", objectId, generationId };
 	if (raw === null) return { ok: false, reason: "GENERATION_NOT_FOUND" };
@@ -399,7 +441,10 @@ function* generationSteps(
  * @yields Capped keys request.
  * @returns Valid ordered keys or whole refusal.
  */
-function* keySteps(objectId: StorageObjectId, facts?: BoundedReadNativeFacts): Generator<BoundedReadRequest, StoreResult<GenerationId[]>, unknown> {
+function* keySteps(
+	objectId: StorageObjectId,
+	facts?: BoundedReadNativeFacts
+): Generator<BoundedReadRequest, StoreResult<GenerationId[]>, unknown> {
 	const keys = yield { kind: "keys", objectId };
 	if (!Array.isArray(keys)) return { ok: false, reason: "NON_CANONICAL_RECORD" };
 	for (const key of keys) if (!isGenerationId(key)) return { ok: false, reason: "NON_CANONICAL_RECORD" };
@@ -415,10 +460,11 @@ function* keySteps(objectId: StorageObjectId, facts?: BoundedReadNativeFacts): G
  * @returns Complete selected data or whole refusal.
  */
 export function* boundedActiveReadSteps(
-	input: AheBoundedReadInput, facts?: BoundedReadNativeFacts
+	input: AheBoundedReadInput,
+	facts?: BoundedReadNativeFacts
 ): Generator<BoundedReadRequest, StoreResult<BoundedReadObservation>, unknown> {
 	const capturedHead = yield* headSteps(input.objectId, facts);
-	const headResult = capturedHead.ok ? {ok: true as const, value: capturedHead.value.head} : capturedHead;
+	const headResult = capturedHead.ok ? { ok: true as const, value: capturedHead.value.head } : capturedHead;
 	if (!headResult.ok) return headResult;
 	const head = headResult.value;
 	const keyResult = yield* keySteps(input.objectId, facts);
@@ -459,9 +505,14 @@ export function* boundedActiveReadSteps(
 	}
 	if (adoptedCount !== (head.kind === "present" ? 1 : 0)) return { ok: false, reason: "ILLEGAL_TRANSITION" };
 	const blobs: Array<Readonly<{ ref: GenerationRef; bytes: Uint8Array }>> = [];
-	const material = yield* materialSteps(input.objectId, selected, (ref, raw) => {
-		blobs.push(Object.freeze({ ref: Object.freeze({ ...ref }), bytes: new Uint8Array(raw) }));
-	}, facts);
+	const material = yield* materialSteps(
+		input.objectId,
+		selected,
+		(ref, raw) => {
+			blobs.push(Object.freeze({ ref: Object.freeze({ ...ref }), bytes: new Uint8Array(raw) }));
+		},
+		facts
+	);
 	if (material.ok) facts?.finish();
 	return material.ok ? { ok: true, value: { head, generations: selected, blobs } } : material;
 }
@@ -477,7 +528,8 @@ export function* boundedActiveReadSteps(
 function* materialSteps(
 	objectId: StorageObjectId,
 	selected: readonly GenerationRecord[],
-	consume: (ref: GenerationRef, raw: Uint8Array) => void, facts?: BoundedReadNativeFacts
+	consume: (ref: GenerationRef, raw: Uint8Array) => void,
+	facts?: BoundedReadNativeFacts
 ): Generator<BoundedReadRequest, StoreResult<undefined>, unknown> {
 	const unique = new Map<BlobDigest, GenerationRef>();
 	let union = 0;
@@ -554,7 +606,10 @@ const carrierByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, "
  * @yields Shared native census requests.
  * @returns Compact canonical census or whole refusal.
  */
-function* roleCensusSteps(objectId: StorageObjectId, facts?: BoundedReadNativeFacts): Generator<BoundedReadRequest, StoreResult<RoleCensus>, unknown> {
+function* roleCensusSteps(
+	objectId: StorageObjectId,
+	facts?: BoundedReadNativeFacts
+): Generator<BoundedReadRequest, StoreResult<RoleCensus>, unknown> {
 	const head = yield* headSteps(objectId, facts);
 	if (!head.ok) return head;
 	const keys = yield* keySteps(objectId, facts);
@@ -594,7 +649,8 @@ function* roleCensusSteps(objectId: StorageObjectId, facts?: BoundedReadNativeFa
 export function* boundedRetirementAdmissionSteps(
 	objectId: StorageObjectId,
 	metadataBytes: number | null,
-	browser: boolean, facts?: BoundedReadNativeFacts
+	browser: boolean,
+	facts?: BoundedReadNativeFacts
 ): Generator<RetirementAdmissionRequest, StoreResult<RetirementAdmission>, unknown> {
 	if (
 		metadataBytes !== null &&
@@ -604,7 +660,7 @@ export function* boundedRetirementAdmissionSteps(
 	)
 		return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
 	const retained = facts?.census(objectId);
-	const census = retained === undefined ? yield* roleCensusSteps(objectId) : {ok: true as const, value: retained};
+	const census = retained === undefined ? yield* roleCensusSteps(objectId) : { ok: true as const, value: retained };
 	if (!census.ok) return census;
 	if (census.value.head.kind !== "present" || census.value.headRecord === null)
 		return { ok: false, reason: "INVALID_ARGUMENT" };
@@ -675,12 +731,12 @@ export function* boundedRetirementAdmissionSteps(
 		const certified = facts?.verifiedBlobLength(ref);
 		if (certified !== undefined) {
 			browserPreflightBytes += certified;
-			if (browser && browserPreflightBytes > LIMITS.maxUnionBytes)
-				return {ok: false, reason: "READ_BUDGET_EXCEEDED"};
+			if (browser && browserPreflightBytes > LIMITS.maxUnionBytes) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
 			payloadBytes += certified;
-			if (payloadBytes > LIMITS.maxUnionBytes) return {ok: false, reason: "READ_BUDGET_EXCEEDED"};
+			if (payloadBytes > LIMITS.maxUnionBytes) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
 			charge += blobRowCharge(ref.digest, certified);
-			presentBlobs++; presentDigests.push(ref.digest);
+			presentBlobs++;
+			presentDigests.push(ref.digest);
 			continue;
 		}
 		let raw = yield { kind: "blob", digest: ref.digest };
@@ -692,34 +748,41 @@ export function* boundedRetirementAdmissionSteps(
 			if (raw instanceof Uint8Array) {
 				browserPreflightBytes += raw.byteLength;
 				if (raw.byteLength > LIMITS.maxBlobBytes || browserPreflightBytes > LIMITS.maxUnionBytes)
-					return {ok: false, reason: "READ_BUDGET_EXCEEDED"};
+					return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
 			}
-			if (browserBlobRefusal !== undefined) { raw = undefined; continue; }
+			if (browserBlobRefusal !== undefined) {
+				raw = undefined;
+				continue;
+			}
 		}
 		if (raw === null) {
 			if (required.has(ref.digest)) {
-				if (!browser) return {ok: false, reason: "ADOPTED_BLOB_MISSING"};
+				if (!browser) return { ok: false, reason: "ADOPTED_BLOB_MISSING" };
 				browserBlobRefusal = "ADOPTED_BLOB_MISSING";
 			}
 			continue; // Absent unpromoted Staged/Discarded payload, never a usable proof or zero-byte row.
 		}
 		if (!(raw instanceof Uint8Array) || hasSharedBacking(raw) || raw.byteLength !== ref.byteLength) {
-			if (!browser) return {ok: false, reason: "BLOB_CORRUPT"};
-			browserBlobRefusal = "BLOB_CORRUPT"; raw = undefined; continue;
+			if (!browser) return { ok: false, reason: "BLOB_CORRUPT" };
+			browserBlobRefusal = "BLOB_CORRUPT";
+			raw = undefined;
+			continue;
 		}
 		payloadBytes += raw.byteLength;
 		if (payloadBytes > LIMITS.maxUnionBytes) return { ok: false, reason: "READ_BUDGET_EXCEEDED" };
 		const digest = digestBlob(raw);
 		if (!digest.ok || digest.value !== ref.digest) {
-			if (!browser) return {ok: false, reason: "BLOB_CORRUPT"};
-			browserBlobRefusal = "BLOB_CORRUPT"; raw = undefined; continue;
+			if (!browser) return { ok: false, reason: "BLOB_CORRUPT" };
+			browserBlobRefusal = "BLOB_CORRUPT";
+			raw = undefined;
+			continue;
 		}
 		charge += blobRowCharge(ref.digest, raw.byteLength);
 		presentBlobs++;
 		presentDigests.push(ref.digest);
 		raw = undefined;
 	}
-	if (browserBlobRefusal !== undefined) return {ok: false, reason: browserBlobRefusal};
+	if (browserBlobRefusal !== undefined) return { ok: false, reason: browserBlobRefusal };
 	if (
 		(metadataBytes === null ? 1 : 2) + generations.size + promotions.length + presentBlobs >
 			AHE_LOCAL_CONTROL_CENSUS_LIMITS.maxRows ||
@@ -746,7 +809,10 @@ export function* boundedRetirementAdmissionSteps(
 		if (digests === undefined) {
 			const hashed = digestBlob(bytes);
 			if (!hashed.ok) throw new TypeError("native generation digest failed");
-			digests = Object.freeze({ recordDigest: hashed.value, identityDigest: aheRetirementGenerationIdentity(generation) });
+			digests = Object.freeze({
+				recordDigest: hashed.value,
+				identityDigest: aheRetirementGenerationIdentity(generation),
+			});
 			generationDigests.set(bytes, digests);
 		}
 		return Object.freeze({
@@ -846,14 +912,20 @@ function retirementImageDigest(
  * @returns Complete census and borrowed-output material.
  */
 export function* boundedRecoveryRoleReadSteps(
-	input: AheBoundedRecoveryRoleReadInput, facts?: BoundedReadNativeFacts
+	input: AheBoundedRecoveryRoleReadInput,
+	facts?: BoundedReadNativeFacts
 ): Generator<BoundedReadRequest, StoreResult<RoleObservation>, unknown> {
 	const census = yield* roleCensusSteps(input.objectId, facts);
 	if (!census.ok) return census;
 	const blobs: BoundedReadObservation["blobs"][number][] = [];
-	const material = yield* materialSteps(input.objectId, candidates(census.value), (ref, raw) => {
-		blobs.push(Object.freeze({ ref: Object.freeze({ ...ref }), bytes: new Uint8Array(raw) }));
-	}, facts);
+	const material = yield* materialSteps(
+		input.objectId,
+		candidates(census.value),
+		(ref, raw) => {
+			blobs.push(Object.freeze({ ref: Object.freeze({ ...ref }), bytes: new Uint8Array(raw) }));
+		},
+		facts
+	);
 	if (material.ok) facts?.finish();
 	return material.ok ? { ok: true, value: { ...census.value, blobs } } : material;
 }
@@ -923,17 +995,16 @@ export function* boundedRecoveryRoleCurrencySteps(
 		// Keep the original backing/length/offset guards and whole-view sweeps
 		// on both sides of this read, plus the public owner's post-terminal sweep.
 		let carrierIntact = false;
-		if (borrowed !== undefined) try {
-			carrierIntact = carrierBuffer.call(borrowed.carrier) === borrowed.bytes.buffer &&
-				carrierByteLength.call(borrowed.carrier) === ref.byteLength &&
-				carrierByteOffset.call(borrowed.carrier) === borrowed.bytes.byteOffset;
-		} catch { /* Detached/replaced borrowed carriers are stale, not native corruption. */ }
-		if (
-			!carrierIntact ||
-			!borrowed ||
-			borrowed.ref.byteLength !== ref.byteLength ||
-			!bytesEqual(borrowed.bytes, raw)
-		)
+		if (borrowed !== undefined)
+			try {
+				carrierIntact =
+					carrierBuffer.call(borrowed.carrier) === borrowed.bytes.buffer &&
+					carrierByteLength.call(borrowed.carrier) === ref.byteLength &&
+					carrierByteOffset.call(borrowed.carrier) === borrowed.bytes.byteOffset;
+			} catch {
+				/* Detached/replaced borrowed carriers are stale, not native corruption. */
+			}
+		if (!carrierIntact || !borrowed || borrowed.ref.byteLength !== ref.byteLength || !bytesEqual(borrowed.bytes, raw))
 			same = false;
 	});
 	if (!material.ok) return material;

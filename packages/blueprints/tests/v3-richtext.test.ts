@@ -92,10 +92,7 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 			buildAddMarkOp(state, AUTHOR_A, 5, 6, 11, "link", { href: "https://drp.tech" })
 		);
 		// Comment ("world", [6,11)) -> expand: none
-		state = applyRichTextOperation(
-			state,
-			buildAddMarkOp(state, AUTHOR_A, 6, 6, 11, "comment", { commentId: "c-42" })
-		);
+		state = applyRichTextOperation(state, buildAddMarkOp(state, AUTHOR_A, 6, 6, 11, "comment", { commentId: "c-42" }));
 
 		// Type "!" right after "hello" (index 5): bold/italic/underline/strike EXPAND to [0, 6)!
 		state = applyRichTextOperation(state, buildInsertOp(state, AUTHOR_A, 10, 5, "!"));
@@ -491,8 +488,22 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		const craftedOverlap = Object.freeze({
 			...sOverlap,
 			runs: Object.freeze([
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 2] as const), len: 3, text: "XYZ", originLeft: null, originRight: null, deleted: false }),
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 4] as const), len: 2, text: "uv", originLeft: null, originRight: null, deleted: false }),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 2] as const),
+					len: 3,
+					text: "XYZ",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 4] as const),
+					len: 2,
+					text: "uv",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
 			]),
 		});
 		expect(resolveAnchorToVisibleOffset(craftedOverlap, { side: "before", itemId: [AUTHOR_A, 4] })).toBe(
@@ -534,7 +545,9 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		const afterRightSplitCold = Object.freeze({ ...afterRightSplitWarm });
 		expect(getRichTextVisibleText(afterRightSplitWarm)).toBe("abxcd");
 		for (let i = 0; i < 5; i += 1) {
-			expect(getItemIdAtVisibleOffset(afterRightSplitWarm, i)).toEqual(getItemIdAtVisibleOffset(afterRightSplitCold, i));
+			expect(getItemIdAtVisibleOffset(afterRightSplitWarm, i)).toEqual(
+				getItemIdAtVisibleOffset(afterRightSplitCold, i)
+			);
 		}
 
 		// Codex Pass-3 P3: compact mark decoders reject explicit `undefined` attribute slots!
@@ -546,8 +559,22 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		const legacyOverlap = Object.freeze({
 			...sOverlap,
 			runs: Object.freeze([
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 0] as const), len: 4, text: "abcd", originLeft: null, originRight: null, deleted: false }),
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 1] as const), len: 2, text: "xy", originLeft: null, originRight: null, deleted: false }),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 0] as const),
+					len: 4,
+					text: "abcd",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 1] as const),
+					len: 2,
+					text: "xy",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
 			]),
 		});
 		expect(getRichTextVisibleLength(legacyOverlap)).toBe(6); // warm index
@@ -562,8 +589,22 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		const legacyOverlap2 = Object.freeze({
 			...sOverlap,
 			runs: Object.freeze([
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 2] as const), len: 4, text: "WXYZ", originLeft: null, originRight: null, deleted: false }),
-				Object.freeze({ id: Object.freeze([AUTHOR_A, 4] as const), len: 2, text: "uv", originLeft: null, originRight: null, deleted: false }),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 2] as const),
+					len: 4,
+					text: "WXYZ",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
+				Object.freeze({
+					id: Object.freeze([AUTHOR_A, 4] as const),
+					len: 2,
+					text: "uv",
+					originLeft: null,
+					originRight: null,
+					deleted: false,
+				}),
 			]),
 		});
 		const opP = buildInsertOp(legacyOverlap2, AUTHOR_A, 0, 0, "p");
@@ -588,9 +629,9 @@ describe("v3-richtext.v1 core kernel & blueprint contract", () => {
 		expect(() => buildInsertOp(s0, AUTHOR_A, Number.MAX_SAFE_INTEGER, 0, "ab")).toThrow(TypeError);
 		expect(() => buildCompactInsertOp(s0, AUTHOR_A, Number.MAX_SAFE_INTEGER, 0, "ab")).toThrow(TypeError);
 		expect(() => buildReplaceRangeOp(s0, AUTHOR_A, Number.MAX_SAFE_INTEGER, 0, 1, "ab")).toThrow(TypeError);
-		expect(() =>
-			decodeCompactRichTextOp([0, 1, Number.MAX_SAFE_INTEGER, null, null, "ab", 0, 0], AUTHOR_A)
-		).toThrow(TypeError);
+		expect(() => decodeCompactRichTextOp([0, 1, Number.MAX_SAFE_INTEGER, null, null, "ab", 0, 0], AUTHOR_A)).toThrow(
+			TypeError
+		);
 		expect(() =>
 			applyRichTextOperation(s0, {
 				action: "insert",

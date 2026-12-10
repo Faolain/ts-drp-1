@@ -48,14 +48,18 @@ describe("live-journal readiness projection", () => {
 				scope,
 			},
 			rows: Array.from({ length: count }, (_, journalSequence) => {
-				const exactCanonicalPreimageBytes = encodeCanonical({ ...vertex,
-					authorSequence: journalSequence, logicalTime: journalSequence + 1,
+				const exactCanonicalPreimageBytes = encodeCanonical({
+					...vertex,
+					authorSequence: journalSequence,
+					logicalTime: journalSequence + 1,
 					operation: { payload: "r".repeat(256 + journalSequence) },
 				});
 				return {
 					detachedSignature: new Uint8Array(material.signature),
 					exactCanonicalPreimageBytes,
-					journalSequence, scope, sourceKind: "received" as const,
+					journalSequence,
+					scope,
+					sourceKind: "received" as const,
 					vertexDigest: Buffer.from(hashDomain("ts-drp/vertex/v3", exactCanonicalPreimageBytes)).toString("hex"),
 				};
 			}),
@@ -71,12 +75,18 @@ describe("live-journal readiness projection", () => {
 			globalThis.Uint8Array = new Proxy(NativeUint8Array, {
 				construct(target, arguments_) {
 					const input = arguments_[0];
-					if (input instanceof NativeUint8Array) { copies++; bytes += input.byteLength; }
+					if (input instanceof NativeUint8Array) {
+						copies++;
+						bytes += input.byteLength;
+					}
 					return Reflect.construct(target, arguments_, target);
 				},
 			});
-			try { return { value: action(), copies, bytes }; }
-			finally { globalThis.Uint8Array = NativeUint8Array; }
+			try {
+				return { value: action(), copies, bytes };
+			} finally {
+				globalThis.Uint8Array = NativeUint8Array;
+			}
 		}
 		for (const highWatermark of [0, 2, 4]) {
 			const full = measured(() => deriveLiveJournalSnapshot({ durable, highWatermark }));
@@ -88,8 +98,11 @@ describe("live-journal readiness projection", () => {
 			expect(Object.hasOwn(readiness.value, "rows")).toBe(false);
 			expect(Object.isFrozen(readiness.value)).toBe(true);
 			expect(full.copies - readiness.copies).toBe(2 * highWatermark);
-			expect(full.bytes - readiness.bytes).toBe(durable.rows.slice(0, highWatermark)
-				.reduce((sum, row) => sum + row.detachedSignature.byteLength + row.exactCanonicalPreimageBytes.byteLength, 0));
+			expect(full.bytes - readiness.bytes).toBe(
+				durable.rows
+					.slice(0, highWatermark)
+					.reduce((sum, row) => sum + row.detachedSignature.byteLength + row.exactCanonicalPreimageBytes.byteLength, 0)
+			);
 			for (let index = 0; index < highWatermark; index++) {
 				const row = full.value.rows[index];
 				expect(Object.isFrozen(row)).toBe(true);
@@ -104,55 +117,81 @@ describe("live-journal readiness projection", () => {
 		const validation = createLiveJournalSnapshotValidation();
 		const durable = durableReceived(3);
 		const fresh = () => structuredClone(durable);
-		const derive = (value: ReturnType<typeof fresh>) => deriveLiveJournalSnapshot({durable: value, validation});
-		const baseline = derive(fresh()); expect(baseline.ok).toBe(true);
+		const derive = (value: ReturnType<typeof fresh>) => deriveLiveJournalSnapshot({ durable: value, validation });
+		const baseline = derive(fresh());
+		expect(baseline.ok).toBe(true);
 		if (!baseline.ok) throw new Error("valid fixture refused");
 		const first = baseline.rows[0];
 		if (first.sourceKind !== "received") throw new Error("wrong row kind");
-		first.exactCanonicalPreimageBytes.fill(255); first.detachedSignature.fill(255);
-		expect(derive(fresh())).toEqual(deriveLiveJournalSnapshot({durable: fresh()}));
+		first.exactCanonicalPreimageBytes.fill(255);
+		first.detachedSignature.fill(255);
+		expect(derive(fresh())).toEqual(deriveLiveJournalSnapshot({ durable: fresh() }));
 		const cases = [
-			(value: ReturnType<typeof fresh>) => { value.rows[0].exactCanonicalPreimageBytes.fill(255); },
-			(value: ReturnType<typeof fresh>) => { value.rows[0].detachedSignature.fill(7); },
-			(value: ReturnType<typeof fresh>) => { value.rows[0].vertexDigest = "f".repeat(64); },
-			(value: ReturnType<typeof fresh>) => { value.rows[1] = {...value.rows[0], journalSequence: 1}; },
-			(value: ReturnType<typeof fresh>) => { value.rows[1].scope = {...value.rows[1].scope, epoch: 1}; },
-			(value: ReturnType<typeof fresh>) => { value.scope.exactCanonicalAnchorPreimageBytes.fill(255); },
-			(value: ReturnType<typeof fresh>) => { value.scope.exactCanonicalParametersCarrierBytes.fill(255); },
-			(value: ReturnType<typeof fresh>) => { value.scope.detachedAnchorSignature = new Uint8Array(63); },
-			(value: ReturnType<typeof fresh>) => { value.scope.nextJournalSequence--; },
+			(value: ReturnType<typeof fresh>) => {
+				value.rows[0].exactCanonicalPreimageBytes.fill(255);
+			},
+			(value: ReturnType<typeof fresh>) => {
+				value.rows[0].detachedSignature.fill(7);
+			},
+			(value: ReturnType<typeof fresh>) => {
+				value.rows[0].vertexDigest = "f".repeat(64);
+			},
+			(value: ReturnType<typeof fresh>) => {
+				value.rows[1] = { ...value.rows[0], journalSequence: 1 };
+			},
+			(value: ReturnType<typeof fresh>) => {
+				value.rows[1].scope = { ...value.rows[1].scope, epoch: 1 };
+			},
+			(value: ReturnType<typeof fresh>) => {
+				value.scope.exactCanonicalAnchorPreimageBytes.fill(255);
+			},
+			(value: ReturnType<typeof fresh>) => {
+				value.scope.exactCanonicalParametersCarrierBytes.fill(255);
+			},
+			(value: ReturnType<typeof fresh>) => {
+				value.scope.detachedAnchorSignature = new Uint8Array(63);
+			},
+			(value: ReturnType<typeof fresh>) => {
+				value.scope.nextJournalSequence--;
+			},
 		];
 		for (const change of cases) {
-			const value = fresh(); change(value);
-			expect(derive(value)).toEqual(deriveLiveJournalSnapshot({durable: value}));
-			expect(deriveLiveJournalSnapshotReadiness({durable: value, highWatermark: 0, validation}))
-				.toEqual(deriveLiveJournalSnapshotReadiness({durable: value, highWatermark: 0}));
+			const value = fresh();
+			change(value);
+			expect(derive(value)).toEqual(deriveLiveJournalSnapshot({ durable: value }));
+			expect(deriveLiveJournalSnapshotReadiness({ durable: value, highWatermark: 0, validation })).toEqual(
+				deriveLiveJournalSnapshotReadiness({ durable: value, highWatermark: 0 })
+			);
 		}
 		validation.release();
-		expect(derive(fresh())).toEqual(deriveLiveJournalSnapshot({durable: fresh()}));
+		expect(derive(fresh())).toEqual(deriveLiveJournalSnapshot({ durable: fresh() }));
 		// A structural lookalike supplies no facts and cannot bypass validation.
-		const bad = fresh(); bad.rows[0].exactCanonicalPreimageBytes.fill(255);
-		expect(deriveLiveJournalSnapshot({durable: bad, validation: {release() {}}}))
-			.toEqual({ok: false, kind: "store-poisoned"});
+		const bad = fresh();
+		bad.rows[0].exactCanonicalPreimageBytes.fill(255);
+		expect(deriveLiveJournalSnapshot({ durable: bad, validation: { release() {} } })).toEqual({
+			ok: false,
+			kind: "store-poisoned",
+		});
 	});
 
 	it("native closure validation preserves complete checks and keeps all captured leaf facts private", () => {
 		const durable = durableReceived(3);
 		const validation = createLiveJournalSnapshotValidation();
 		const capture = () => validateLiveJournalSnapshot({ durable: structuredClone(durable), validation });
-		expect(capture()).toEqual({ok: true});
-		const full = deriveLiveJournalSnapshot({durable});
+		expect(capture()).toEqual({ ok: true });
+		const full = deriveLiveJournalSnapshot({ durable });
 		if (!full.ok) throw new Error("valid fixture refused");
 		// The first public capture may use caller-overridden mapping. Neither
 		// validation's private leaf facts nor public replay outputs may alias it.
-		const original = structuredClone(durable), callerRow = original.rows[0];
+		const original = structuredClone(durable),
+			callerRow = original.rows[0];
 		original.scope.nextJournalSequence = 1;
 		original.rows.splice(1);
-		Object.defineProperty(original.rows, "map", {value: () => [callerRow]});
-		const validationResult = validateLiveJournalSnapshot({durable: original, validation});
-		expect(validationResult).toEqual({ok: true});
+		Object.defineProperty(original.rows, "map", { value: () => [callerRow] });
+		const validationResult = validateLiveJournalSnapshot({ durable: original, validation });
+		expect(validationResult).toEqual({ ok: true });
 		expect(Object.isFrozen(validationResult)).toBe(true);
-		const projected = deriveLiveJournalSnapshot({durable: original, validation});
+		const projected = deriveLiveJournalSnapshot({ durable: original, validation });
 		if (!projected.ok) throw new Error("valid overridden map fixture refused");
 		expect(projected.rows[0]).not.toBe(callerRow);
 		expect(Object.isFrozen(projected.rows[0])).toBe(true);
@@ -160,32 +199,59 @@ describe("live-journal readiness projection", () => {
 		callerRow.exactCanonicalPreimageBytes.fill(255);
 		callerRow.detachedSignature.fill(255);
 		expect(projected.rows).toEqual(expected);
-		expect(validateLiveJournalSnapshot({durable: original, validation})).toEqual({ok: false, kind: "store-poisoned"});
-		expect(deriveLiveJournalSnapshot({durable, validation})).toEqual(full);
-		expect(capture()).toEqual({ok: true});
+		expect(validateLiveJournalSnapshot({ durable: original, validation })).toEqual({
+			ok: false,
+			kind: "store-poisoned",
+		});
+		expect(deriveLiveJournalSnapshot({ durable, validation })).toEqual(full);
+		expect(capture()).toEqual({ ok: true });
 		const changes = [
-			(value: typeof durable) => { value.rows[0].exactCanonicalPreimageBytes.fill(255); },
-			(value: typeof durable) => { value.rows[0].vertexDigest = "f".repeat(64); },
-			(value: typeof durable) => { value.rows[1] = {...value.rows[0], journalSequence: 1}; },
-			(value: typeof durable) => { value.rows[1].journalSequence = 0; },
-			(value: typeof durable) => { value.rows[1].scope = {...value.rows[1].scope, epoch: 1}; },
-			(value: typeof durable) => { value.scope.exactCanonicalAnchorPreimageBytes.fill(255); },
-			(value: typeof durable) => { value.scope.exactCanonicalParametersCarrierBytes.fill(255); },
-			(value: typeof durable) => { value.scope.detachedAnchorSignature = new Uint8Array(63); },
-			(value: typeof durable) => { value.scope.nextJournalSequence--; },
 			(value: typeof durable) => {
-				Object.defineProperty(value.rows, "map", {value: () => [{...value.rows[0], detachedSignature: new Uint8Array(0)}]});
+				value.rows[0].exactCanonicalPreimageBytes.fill(255);
+			},
+			(value: typeof durable) => {
+				value.rows[0].vertexDigest = "f".repeat(64);
+			},
+			(value: typeof durable) => {
+				value.rows[1] = { ...value.rows[0], journalSequence: 1 };
+			},
+			(value: typeof durable) => {
+				value.rows[1].journalSequence = 0;
+			},
+			(value: typeof durable) => {
+				value.rows[1].scope = { ...value.rows[1].scope, epoch: 1 };
+			},
+			(value: typeof durable) => {
+				value.scope.exactCanonicalAnchorPreimageBytes.fill(255);
+			},
+			(value: typeof durable) => {
+				value.scope.exactCanonicalParametersCarrierBytes.fill(255);
+			},
+			(value: typeof durable) => {
+				value.scope.detachedAnchorSignature = new Uint8Array(63);
+			},
+			(value: typeof durable) => {
+				value.scope.nextJournalSequence--;
+			},
+			(value: typeof durable) => {
+				Object.defineProperty(value.rows, "map", {
+					value: () => [{ ...value.rows[0], detachedSignature: new Uint8Array(0) }],
+				});
 			},
 		];
 		for (const change of changes) {
-			const value = structuredClone(durable); change(value);
-			expect(deriveLiveJournalSnapshot({durable: value})).toEqual({ok: false, kind: "store-poisoned"});
-			for (const owner of [undefined, validation, {release() {}}]) {
-				expect(validateLiveJournalSnapshot({durable: value, validation: owner})).toEqual({ok: false, kind: "store-poisoned"});
+			const value = structuredClone(durable);
+			change(value);
+			expect(deriveLiveJournalSnapshot({ durable: value })).toEqual({ ok: false, kind: "store-poisoned" });
+			for (const owner of [undefined, validation, { release() {} }]) {
+				expect(validateLiveJournalSnapshot({ durable: value, validation: owner })).toEqual({
+					ok: false,
+					kind: "store-poisoned",
+				});
 			}
 		}
 		validation.release();
-		expect(capture()).toEqual({ok: true});
+		expect(capture()).toEqual({ ok: true });
 	});
 
 	it("keeps complete-image poison, stale-prefix and digest refusals identical", () => {
@@ -195,12 +261,35 @@ describe("live-journal readiness projection", () => {
 		const cases = [
 			{ input: { durable, highWatermark: 4 }, kind: "stale-snapshot" },
 			{ input: { durable, highWatermark: -1 }, kind: "store-poisoned" },
-			{ input: { durable, highWatermark: 1, supplied: { ...good.token, snapshotDigest: "f".repeat(64) } }, kind: "digest-mismatch" },
+			{
+				input: { durable, highWatermark: 1, supplied: { ...good.token, snapshotDigest: "f".repeat(64) } },
+				kind: "digest-mismatch",
+			},
 			{ input: { durable: { ...durable, rows: durable.rows.slice(0, 2) }, highWatermark: 1 }, kind: "store-poisoned" },
-			{ input: { durable: { ...durable, rows: durable.rows.map((row, index) => index === 2
-				? { ...row, exactCanonicalPreimageBytes: new Uint8Array([0xff]) } : row) }, highWatermark: 1 }, kind: "store-poisoned" },
-			{ input: { durable: { ...durable, rows: durable.rows.map((row, index) => index === 2
-				? { ...durable.rows[0], journalSequence: index } : row) }, highWatermark: 1 }, kind: "store-poisoned" },
+			{
+				input: {
+					durable: {
+						...durable,
+						rows: durable.rows.map((row, index) =>
+							index === 2 ? { ...row, exactCanonicalPreimageBytes: new Uint8Array([0xff]) } : row
+						),
+					},
+					highWatermark: 1,
+				},
+				kind: "store-poisoned",
+			},
+			{
+				input: {
+					durable: {
+						...durable,
+						rows: durable.rows.map((row, index) =>
+							index === 2 ? { ...durable.rows[0], journalSequence: index } : row
+						),
+					},
+					highWatermark: 1,
+				},
+				kind: "store-poisoned",
+			},
 		];
 		for (const { input, kind } of cases) {
 			expect(deriveLiveJournalSnapshot(input)).toEqual({ ok: false, kind });
@@ -213,15 +302,22 @@ describe("live-journal readiness projection", () => {
 		const durable = durableReceived(1);
 		const row = durable.rows[0];
 		const vertex = decodeCanonical(row.exactCanonicalPreimageBytes) as Record<string, unknown>;
-		row.exactCanonicalPreimageBytes = encodeCanonical({...vertex, operation: {payload: "r".repeat(2_097_153)}});
+		row.exactCanonicalPreimageBytes = encodeCanonical({ ...vertex, operation: { payload: "r".repeat(2_097_153) } });
 		row.vertexDigest = Buffer.from(hashDomain("ts-drp/vertex/v3", row.exactCanonicalPreimageBytes)).toString("hex");
-		const expected = deriveLiveJournalSnapshotReadiness({durable}); expect(expected.ok).toBe(true);
+		const expected = deriveLiveJournalSnapshotReadiness({ durable });
+		expect(expected.ok).toBe(true);
 		for (let repeat = 0; repeat < 2; repeat++) {
 			const original = TextDecoder.prototype.decode;
 			let strings = 0;
-			TextDecoder.prototype.decode = function (...args) { strings++; return original.apply(this, args); };
-			try { expect(deriveLiveJournalSnapshotReadiness({durable, validation})).toEqual(expected); }
-			finally { TextDecoder.prototype.decode = original; }
+			TextDecoder.prototype.decode = function (...args) {
+				strings++;
+				return original.apply(this, args);
+			};
+			try {
+				expect(deriveLiveJournalSnapshotReadiness({ durable, validation })).toEqual(expected);
+			} finally {
+				TextDecoder.prototype.decode = original;
+			}
 			expect(strings).toBeGreaterThan(0); // Oversized syntax facts are not retained.
 		}
 		validation.release();
@@ -230,10 +326,15 @@ describe("live-journal readiness projection", () => {
 	it("never treats caller-overridden array mapping as a private validated row capture", () => {
 		const durable = durableReceived(1);
 		const original = durable.rows[0];
-		Object.defineProperty(durable.rows, "map", {value: () => [{...original, detachedSignature: new Uint8Array(0)}]});
+		Object.defineProperty(durable.rows, "map", {
+			value: () => [{ ...original, detachedSignature: new Uint8Array(0) }],
+		});
 		const validation = createLiveJournalSnapshotValidation();
 		for (const owner of [undefined, validation])
-			expect(deriveLiveJournalSnapshotReadiness({durable, validation: owner})).toEqual({ok: false, kind: "store-poisoned"});
+			expect(deriveLiveJournalSnapshotReadiness({ durable, validation: owner })).toEqual({
+				ok: false,
+				kind: "store-poisoned",
+			});
 		validation.release();
 	});
 });

@@ -132,7 +132,10 @@ describe("exact-bytes preimage settlement-capacity memo (G5/G10/G11)", () => {
 		clearMemo?.();
 
 		const validRows = Array.from({ length: 10 }, (_, i) =>
-			makePreimageBytes(i, i === 5 ? { operation: { action: "$drp.author-fence.v1", version: 1, fenceSequence: 5 } } : {})
+			makePreimageBytes(
+				i,
+				i === 5 ? { operation: { action: "$drp.author-fence.v1", version: 1, fenceSequence: 5 } } : {}
+			)
 		);
 		const withSettlementSource = makePreimageBytes(11, { settlementSource: { digest: "e".repeat(64) } });
 
@@ -152,7 +155,9 @@ describe("exact-bytes preimage settlement-capacity memo (G5/G10/G11)", () => {
 		expect(Object.hasOwn(first[10]!, "settlementSource")).toBe(true);
 
 		// Second pass over identical bytes (even fresh copied Uint8Array instances): 0 decodes!
-		const second = [...validRows, withSettlementSource].map((bytes) => readFacts!(bytes.slice()) as Record<string, unknown>);
+		const second = [...validRows, withSettlementSource].map(
+			(bytes) => readFacts!(bytes.slice()) as Record<string, unknown>
+		);
 		expect(decodes, "repeat pass over unchanged bytes must hit exact-bytes memo (0 decodes)").toBe(11);
 		expect(second[5]?.operation).toEqual(first[5]?.operation);
 		expect(Object.hasOwn(second[10]!, "settlementSource")).toBe(true);

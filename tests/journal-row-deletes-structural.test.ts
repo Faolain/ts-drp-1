@@ -24,7 +24,9 @@ function sources(directory: string): string[] {
 }
 const PACKAGE_SOURCES = readdirSync(join(ROOT, "packages")).flatMap((pkg) => {
 	try {
-		return statSync(join(ROOT, "packages", pkg, "src")).isDirectory() ? sources(join(ROOT, "packages", pkg, "src")) : [];
+		return statSync(join(ROOT, "packages", pkg, "src")).isDirectory()
+			? sources(join(ROOT, "packages", pkg, "src"))
+			: [];
 	} catch {
 		return [];
 	}
@@ -62,19 +64,27 @@ const NODE_JOURNAL = join(ROOT, "packages/storage-node/src/live-journal.ts");
 
 describe("journal entries and headers leave only by retirement", () => {
 	it("SQLite: the only DELETE/DROP on accepted_entries or scopes is the drain's, under its scope gate", () => {
-		const hits = find(/\b(?:DELETE\s+FROM|DROP\s+TABLE(?:\s+IF\s+EXISTS)?|REPLACE\s+INTO|TRUNCATE)\s+["`]?(?:accepted_entries|scopes)\b/giu, PACKAGE_SOURCES);
+		const hits = find(
+			/\b(?:DELETE\s+FROM|DROP\s+TABLE(?:\s+IF\s+EXISTS)?|REPLACE\s+INTO|TRUNCATE)\s+["`]?(?:accepted_entries|scopes)\b/giu,
+			PACKAGE_SOURCES
+		);
 		expect(hits.map(({ file, text }) => [file, text])).toEqual([
 			["packages/storage-node/src/live-journal.ts", "DELETE FROM accepted_entries"],
 			["packages/storage-node/src/live-journal.ts", "DELETE FROM scopes"],
 		]);
 		// Both run inside the drain batch, one plan item at a time, with the connection-local delete gate set.
-		for (const hit of hits) expect(hit.before.slice(-2500)).toMatch(/for \(const selected of deletions\)[\s\S]*deletingScope = selected\.scope;/u);
+		for (const hit of hits)
+			expect(hit.before.slice(-2500)).toMatch(
+				/for \(const selected of deletions\)[\s\S]*deletingScope = selected\.scope;/u
+			);
 	});
 
 	it("SQLite: the only file removal is the disposable session's whole-file removal", () => {
 		const nodeSources = PACKAGE_SOURCES.filter((file) => rel(file).startsWith("packages/storage-node/"));
 		const hits = find(/\b(?:unlinkSync|unlink|rmSync|rm|truncateSync|truncate)\(/gu, nodeSources);
-		expect(hits.map(({ file, text }) => [file, text])).toEqual([["packages/storage-node/src/internal/local-session-catalog.ts", "unlinkSync("]]);
+		expect(hits.map(({ file, text }) => [file, text])).toEqual([
+			["packages/storage-node/src/internal/local-session-catalog.ts", "unlinkSync("],
+		]);
 		expect(inside(hits[0]!.before, "#removePrimary(filename: string): void {", 1)).not.toBeNull();
 	});
 
@@ -83,13 +93,23 @@ describe("journal entries and headers leave only by retirement", () => {
 		const openers = PACKAGE_SOURCES.filter((file) => /roomStoreName\([^)]*"journal"/u.test(read(file)));
 		expect(openers.map(rel)).toEqual(["packages/storage-browser/src/live-journal.ts"]);
 		const hits = find(/[\w$]+(?:\([^()]*\))?\.(?:delete|clear)\(/gu, [BROWSER_JOURNAL]);
-		const journalStoreDeletes = hits.filter(({ text }) => !/^(?:retirementOperations|verifiedReplay|codec\?|codec|retirementCodec)\./u.test(text));
-		expect(journalStoreDeletes.map(({ text }) => text)).toEqual(["rowsStore.delete(", "scopesStore.delete(", "writeStore(row.store).delete("]);
+		const journalStoreDeletes = hits.filter(
+			({ text }) => !/^(?:retirementOperations|verifiedReplay|codec\?|codec|retirementCodec)\./u.test(text)
+		);
+		expect(journalStoreDeletes.map(({ text }) => text)).toEqual([
+			"rowsStore.delete(",
+			"scopesStore.delete(",
+			"writeStore(row.store).delete(",
+		]);
 		// The native drain batch: exactly the plan items of its cursor window.
-		for (const hit of journalStoreDeletes.slice(0, 2)) expect(hit.before.slice(-2500)).toMatch(/write\.deletions\.map\(\(selected\) =>[\s\S]*$/u);
+		for (const hit of journalStoreDeletes.slice(0, 2))
+			expect(hit.before.slice(-2500)).toMatch(/write\.deletions\.map\(\(selected\) =>[\s\S]*$/u);
 		// The room retention section: the rows and empty headers its prepare step verified.
-		const section = inside(journalStoreDeletes[2]!.before,
-			"const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentionSection>({", 0);
+		const section = inside(
+			journalStoreDeletes[2]!.before,
+			"const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentionSection>({",
+			0
+		);
 		expect(section).not.toBeNull();
 		expect(inside(journalStoreDeletes[2]!.before, "for (const row of deletes) {", 6)).not.toBeNull();
 		// No IndexedDB store or database is dropped anywhere.
@@ -100,17 +120,29 @@ describe("journal entries and headers leave only by retirement", () => {
 describe("the next journal sequence never goes down; installs and imports write zero", () => {
 	it("SQLite: header inserts write zero; updates keep it or advance it by compare-and-set", () => {
 		const source = read(NODE_JOURNAL);
-		const inserts = [...source.matchAll(/INSERT INTO scopes\(object_id,epoch,anchor_digest,next_journal_sequence,[^)]*\) VALUES\(\$\{[^}]+\},\$\{[^}]+\},\$\{[^}]+\},([^,]+),/gu)].map((m) => m[1]);
+		const inserts = [
+			...source.matchAll(
+				/INSERT INTO scopes\(object_id,epoch,anchor_digest,next_journal_sequence,[^)]*\) VALUES\(\$\{[^}]+\},\$\{[^}]+\},\$\{[^}]+\},([^,]+),/gu
+			),
+		].map((m) => m[1]);
 		expect(inserts).toEqual(["0", "0"]);
 		expect(source.match(/INSERT INTO scopes\b/gu)).toHaveLength(2);
-		const updates = [...source.matchAll(/UPDATE scopes SET next_journal_sequence=([^ ]+) WHERE[^"]*"\s*\)\.run\(([^,()]+(?:\([^()]*\))?)/gu)].map((m) => [m[1], m[2]]);
+		const updates = [
+			...source.matchAll(
+				/UPDATE scopes SET next_journal_sequence=([^ ]+) WHERE[^"]*"\s*\)\.run\(([^,()]+(?:\([^()]*\))?)/gu
+			),
+		].map((m) => [m[1], m[2]]);
 		expect(updates).toEqual([
 			["next_journal_sequence", "...scopeParameters(selected.stored.scope)"],
 			["?", "journalSequence + 1"],
 			["?", "journalSequence + 1"],
 		]);
 		// Each advance is a compare-and-set on the sequence it read.
-		expect(source.match(/AND next_journal_sequence=\?"\s*\)\.run\(journalSequence \+ 1, \.\.\.scopeParameters\([^)]*\), journalSequence\)/gu)).toHaveLength(2);
+		expect(
+			source.match(
+				/AND next_journal_sequence=\?"\s*\)\.run\(journalSequence \+ 1, \.\.\.scopeParameters\([^)]*\), journalSequence\)/gu
+			)
+		).toHaveLength(2);
 		expect(source.match(/next_journal_sequence=/gu)).toHaveLength(5);
 	});
 

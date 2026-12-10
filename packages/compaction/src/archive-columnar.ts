@@ -239,11 +239,7 @@ function resolveNativeZlib(): NativeZlibModule | null {
 		const host = (globalThis as typeof globalThis & { process?: HostProcess }).process;
 		if (typeof host?.getBuiltinModule === "function") {
 			const mod = host.getBuiltinModule("node:zlib") as NativeZlibModule | undefined;
-			if (
-				mod !== undefined &&
-				typeof mod.deflateRawSync === "function" &&
-				typeof mod.inflateRawSync === "function"
-			) {
+			if (mod !== undefined && typeof mod.deflateRawSync === "function" && typeof mod.inflateRawSync === "function") {
 				const probe = TEXT_ENCODER.encode("ts-drp-columnar-v1-probe:".repeat(16));
 				const deflated = mod.deflateRawSync(probe, { level: 6 });
 				const inflated = mod.inflateRawSync(deflated, { maxOutputLength: probe.byteLength }) as Uint8Array;
@@ -275,16 +271,12 @@ function resolveNativeZlib(): NativeZlibModule | null {
 const LENGTH_BASE = [
 	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
 ];
-const LENGTH_EXTRA = [
-	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
+const LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
 const DIST_BASE = [
 	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
 	8193, 12289, 16385, 24577,
 ];
-const DIST_EXTRA = [
-	0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
-];
+const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 interface HuffmanTable {
@@ -546,7 +538,7 @@ function deflateRawStoredPure(input: Uint8Array): Uint8Array {
 		out[outPos++] = isFinal; // BFINAL | BTYPE=00
 		out[outPos++] = len & 0xff;
 		out[outPos++] = (len >>> 8) & 0xff;
-		const nlen = (~len) & 0xffff;
+		const nlen = ~len & 0xffff;
 		out[outPos++] = nlen & 0xff;
 		out[outPos++] = (nlen >>> 8) & 0xff;
 		out.set(input.subarray(inPos, inPos + len), outPos);
@@ -605,8 +597,7 @@ export function deflateRawPure(input: Uint8Array): Uint8Array {
 	const prev = new Int32Array(winMask + 1).fill(-1);
 	const maxChain = 12;
 
-	const hash3 = (p: number): number =>
-		(((input[p]! << 10) ^ (input[p + 1]! << 5) ^ input[p + 2]!) & hashMask);
+	const hash3 = (p: number): number => ((input[p]! << 10) ^ (input[p + 1]! << 5) ^ input[p + 2]!) & hashMask;
 
 	let pos = 0;
 	while (pos < len) {
@@ -714,10 +705,7 @@ export function decompressDeflateRawBounded(input: Uint8Array, maxDecompressedBy
 				`archive deflate-raw decompressed size exceeds maxDecompressedBytes (${maxDecompressedBytes})`
 			);
 		}
-		if (
-			typeof res.engine?.bytesWritten === "number" &&
-			res.engine.bytesWritten !== input.byteLength
-		) {
+		if (typeof res.engine?.bytesWritten === "number" && res.engine.bytesWritten !== input.byteLength) {
 			throw new TypeError("trailing data after RFC 1951 deflate-raw stream");
 		}
 		return copyIsolated(res.buffer);
@@ -765,7 +753,7 @@ class ByteWriter {
 		this.#grow(9);
 		let v = value;
 		while (v >= 0x80) {
-			this.#buf[this.#pos++] = (v % 0x80) | 0x80;
+			this.#buf[this.#pos++] = v % 0x80 | 0x80;
 			v = Math.floor(v / 0x80);
 		}
 		this.#buf[this.#pos++] = v;
@@ -950,7 +938,7 @@ function writeVaruintToArray(value: number, target: Uint8Array, offset: number):
 	let v = value;
 	let pos = offset;
 	while (v >= 0x80) {
-		target[pos++] = (v % 0x80) | 0x80;
+		target[pos++] = v % 0x80 | 0x80;
 		v = Math.floor(v / 0x80);
 	}
 	target[pos++] = v;
@@ -1016,17 +1004,19 @@ function isExactRegisteredVertexShape(vertex: Readonly<Record<string, unknown>>)
  * Splices exact canonical vertex preimage bytes from pre-encoded hoisted components and exact
  * canonical `operation` / optional `settlementSource` bytes in exact `drp-canonical-profile-1` order.
  */
-function assembleCanonicalVertexBytes(input: Readonly<{
-	encEpoch: Uint8Array;
-	encAnchor: Uint8Array;
-	encAuthor: Uint8Array;
-	encObjectId: Uint8Array;
-	opBytes: Uint8Array;
-	logicalTime: number;
-	dependencies: readonly string[];
-	authorSequence: number;
-	settlementSourceBytes: Uint8Array | null;
-}>): Uint8Array {
+function assembleCanonicalVertexBytes(
+	input: Readonly<{
+		encEpoch: Uint8Array;
+		encAnchor: Uint8Array;
+		encAuthor: Uint8Array;
+		encObjectId: Uint8Array;
+		opBytes: Uint8Array;
+		logicalTime: number;
+		dependencies: readonly string[];
+		authorSequence: number;
+		settlementSourceBytes: Uint8Array | null;
+	}>
+): Uint8Array {
 	const encLogicalTime = encodeCanonical(input.logicalTime);
 	const encAuthorSeq = encodeCanonical(input.authorSequence);
 	const fieldCount = input.settlementSourceBytes !== null ? 11 : 10;
@@ -1149,14 +1139,16 @@ function assembleCanonicalVertexBytes(input: Readonly<{
  * Guarantees 100% bit-exact canonical preimage reconstruction (automatically using the per-record
  * raw-preimage fallback column for any non-standard/heterogeneous record shape).
  */
-export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
-	objectId: string;
-	epoch: number;
-	startOrdinal: number;
-	records: readonly ArchiveColumnarFullRecord[];
-	maxDecompressedBytes: number;
-	forcePureFallback?: boolean | undefined;
-}>): EncodedColumnarSegmentChunks {
+export function encodeColumnarArchiveSegmentChunks(
+	input: Readonly<{
+		objectId: string;
+		epoch: number;
+		startOrdinal: number;
+		records: readonly ArchiveColumnarFullRecord[];
+		maxDecompressedBytes: number;
+		forcePureFallback?: boolean | undefined;
+	}>
+): EncodedColumnarSegmentChunks {
 	const { objectId, epoch, startOrdinal, records, maxDecompressedBytes, forcePureFallback } = input;
 	if (typeof objectId !== "string" || objectId.length < 1 || objectId.length > 1024) {
 		throw new TypeError("columnar archive objectId is invalid");
@@ -1473,15 +1465,17 @@ export function encodeColumnarArchiveSegmentChunks(input: Readonly<{
  * enforcing strict `maxDecompressedBytes` zip-bomb defense, canonical validation, and bit-exact
  * vertex preimage reconstruction without requiring `signatureChunk`.
  */
-export function decodeColumnarArchiveContentChunk(input: Readonly<{
-	contentChunk: Uint8Array;
-	objectId: string;
-	epoch: number;
-	startOrdinal: number;
-	recordCount: number;
-	maxDecompressedBytes: number;
-	expectedAnchor?: string | undefined;
-}>): Readonly<{ records: readonly ArchiveContentRecord[]; allAnchorsMatch: boolean }> {
+export function decodeColumnarArchiveContentChunk(
+	input: Readonly<{
+		contentChunk: Uint8Array;
+		objectId: string;
+		epoch: number;
+		startOrdinal: number;
+		recordCount: number;
+		maxDecompressedBytes: number;
+		expectedAnchor?: string | undefined;
+	}>
+): Readonly<{ records: readonly ArchiveContentRecord[]; allAnchorsMatch: boolean }> {
 	const { contentChunk, objectId, epoch, startOrdinal, recordCount, maxDecompressedBytes, expectedAnchor } = input;
 	if (!Number.isSafeInteger(maxDecompressedBytes) || maxDecompressedBytes < 1) {
 		throw new RangeError("columnar archive maxDecompressedBytes must be positive");
@@ -1831,16 +1825,18 @@ export function decodeColumnarArchiveContentChunk(input: Readonly<{
  * (`drp-columnar-v1`) segment, returning full `ArchiveColumnarFullRecord` entries with bit-exact
  * canonical preimages and genuine 64-byte Ed25519 signatures.
  */
-export function decodeColumnarArchiveSegmentChunks(input: Readonly<{
-	contentChunk: Uint8Array;
-	signatureChunk: Uint8Array;
-	objectId: string;
-	epoch: number;
-	startOrdinal: number;
-	recordCount: number;
-	maxDecompressedBytes: number;
-	expectedAnchor?: string | undefined;
-}>): Readonly<{ records: readonly ArchiveColumnarFullRecord[]; allAnchorsMatch: boolean }> {
+export function decodeColumnarArchiveSegmentChunks(
+	input: Readonly<{
+		contentChunk: Uint8Array;
+		signatureChunk: Uint8Array;
+		objectId: string;
+		epoch: number;
+		startOrdinal: number;
+		recordCount: number;
+		maxDecompressedBytes: number;
+		expectedAnchor?: string | undefined;
+	}>
+): Readonly<{ records: readonly ArchiveColumnarFullRecord[]; allAnchorsMatch: boolean }> {
 	const expectedSigBytes = input.recordCount * 64;
 	if (input.signatureChunk.byteLength !== expectedSigBytes) {
 		throw new TypeError(

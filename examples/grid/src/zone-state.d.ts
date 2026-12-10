@@ -25,8 +25,9 @@ export interface ZonePlacementGrowthProjection {
 	/** Uniform complete-material ceiling for any supported future operations in
 	 * this aggregate canonical whole-operation byte / validated action window.
 	 * Batch entries each spend one action; no candidate or reducer is executed. */
-	quoteWindow(input: Readonly<{maxAdditionalActions: number; maxAdditionalOperationBytes: number}>):
-		CanonicalResourceFootprint | undefined;
+	quoteWindow(
+		input: Readonly<{ maxAdditionalActions: number; maxAdditionalOperationBytes: number }>
+	): CanonicalResourceFootprint | undefined;
 }
 
 /** The resumable seed of a {@link ZonePlacementGrowthProjection}: step walks at most about
@@ -115,11 +116,13 @@ export interface ZoneStateKernel {
 	blockForOperation(operation: unknown): ZoneState["blocks"][number] | undefined;
 	/** Pure placement/roster-declaration/causalJoin resource upper bound, not admission. */
 	readPlacementGrowthBound(material: ZonePlacementGrowthMaterial): ZonePlacementGrowthBound | undefined;
-	createPlacementGrowthProjection(material: Omit<ZonePlacementGrowthMaterial, "candidateOperation">):
-		ZonePlacementGrowthProjection | undefined;
+	createPlacementGrowthProjection(
+		material: Omit<ZonePlacementGrowthMaterial, "candidateOperation">
+	): ZonePlacementGrowthProjection | undefined;
 	/** The same projection, seeded in bounded byte steps; step throws on a refused base. */
-	beginPlacementGrowthProjection(material: Omit<ZonePlacementGrowthMaterial, "candidateOperation">):
-		ZonePlacementGrowthSeed | undefined;
+	beginPlacementGrowthProjection(
+		material: Omit<ZonePlacementGrowthMaterial, "candidateOperation">
+	): ZonePlacementGrowthSeed | undefined;
 	readonly reducers: Readonly<
 		Record<
 			string,

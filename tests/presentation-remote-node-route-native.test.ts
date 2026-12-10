@@ -25,45 +25,61 @@ afterEach(async () => {
 });
 
 for (const route of ["room-transport", "node"] as const) {
-	it(`a writer's move delivered via the ${route} route is shown on the creator as remote-signed`, { timeout: 120_000 }, async () => {
-		const shown: Shown[] = [];
-		const roles = await openLongRoom(
-			{ app: "grid", host: "node", recipient: "writer", creatorLull: false, epochs: 1, moves: 1 },
-			{
-				presentation: (index, event) => {
-					const value = event as { kind: string; entry: { source: string; vertexDigest?: string } };
-					if (index === 0)
-						shown.push({ kind: value.kind, source: value.entry.source, vertexDigest: value.entry.vertexDigest, at: performance.now() });
-				},
-				...(route === "node" ? { ingressRoute: "node" as const } : {}),
-			}
-		);
-		try {
-			const { creator, recipient } = roles;
-			const until = async (check: () => Promise<boolean>) => {
-				const deadline = performance.now() + 30_000;
-				while (performance.now() < deadline && !(await check())) await new Promise((resolve) => setTimeout(resolve, 20));
-			};
-			// As in play: the creator moves first and the writer has its row before it moves.
-			await creator.issue(0, 0);
-			const opening = await creator.published(null);
-			await recipient.inject(opening);
-			const last = opening.at(-1);
-			if (last === undefined) throw new TypeError("the creator published no row");
-			await until(async () => (await recipient.acceptance([last.digest]))[0] === true);
-			await recipient.issue(0, 0);
-			const rows = await recipient.published(null);
-			const row = rows.at(-1);
-			if (row === undefined) throw new TypeError("the writer published no row");
-			// Every published row, as the transport would deliver them (the move's row depends on the earlier ones).
-			await creator.inject(rows);
-			await until(async () => (await creator.acceptance([row.digest]))[0] === true && shown.some((event) => event.vertexDigest === row.digest));
-			expect((await creator.acceptance([row.digest]))[0]).toBe(true);
-			expect(shown.filter((event) => event.vertexDigest === row.digest && event.source === "remote-signed").map((event) => event.kind)).toContain(
-				"visible"
+	it(
+		`a writer's move delivered via the ${route} route is shown on the creator as remote-signed`,
+		{ timeout: 120_000 },
+		async () => {
+			const shown: Shown[] = [];
+			const roles = await openLongRoom(
+				{ app: "grid", host: "node", recipient: "writer", creatorLull: false, epochs: 1, moves: 1 },
+				{
+					presentation: (index, event) => {
+						const value = event as { kind: string; entry: { source: string; vertexDigest?: string } };
+						if (index === 0)
+							shown.push({
+								kind: value.kind,
+								source: value.entry.source,
+								vertexDigest: value.entry.vertexDigest,
+								at: performance.now(),
+							});
+					},
+					...(route === "node" ? { ingressRoute: "node" as const } : {}),
+				}
 			);
-		} finally {
-			roles.restore();
+			try {
+				const { creator, recipient } = roles;
+				const until = async (check: () => Promise<boolean>) => {
+					const deadline = performance.now() + 30_000;
+					while (performance.now() < deadline && !(await check()))
+						await new Promise((resolve) => setTimeout(resolve, 20));
+				};
+				// As in play: the creator moves first and the writer has its row before it moves.
+				await creator.issue(0, 0);
+				const opening = await creator.published(null);
+				await recipient.inject(opening);
+				const last = opening.at(-1);
+				if (last === undefined) throw new TypeError("the creator published no row");
+				await until(async () => (await recipient.acceptance([last.digest]))[0] === true);
+				await recipient.issue(0, 0);
+				const rows = await recipient.published(null);
+				const row = rows.at(-1);
+				if (row === undefined) throw new TypeError("the writer published no row");
+				// Every published row, as the transport would deliver them (the move's row depends on the earlier ones).
+				await creator.inject(rows);
+				await until(
+					async () =>
+						(await creator.acceptance([row.digest]))[0] === true &&
+						shown.some((event) => event.vertexDigest === row.digest)
+				);
+				expect((await creator.acceptance([row.digest]))[0]).toBe(true);
+				expect(
+					shown
+						.filter((event) => event.vertexDigest === row.digest && event.source === "remote-signed")
+						.map((event) => event.kind)
+				).toContain("visible");
+			} finally {
+				roles.restore();
+			}
 		}
-	});
+	);
 }

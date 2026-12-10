@@ -26,22 +26,18 @@ afterEach(async () => {
 	expect(await closeLongRooms()).toEqual([]);
 }, 300_000);
 
-it(
-	`a Grid room admits ${MOVES} moves per author in every one of ${EPOCHS} epochs (creator lull on)`,
-	async () => {
-		const run = await runLongRoom({
-			app: "grid",
-			host: "node",
-			recipient: "writer",
-			creatorLull: true,
-			epochs: EPOCHS,
-			moves: MOVES,
-		});
-		expect(run.epochs.length).toBe(EPOCHS);
-		for (const epoch of run.epochs) {
-			expect(epoch.latency.creatorIssue.length, `epoch ${epoch.epoch}`).toBe(MOVES);
-			expect(epoch.latency.recipientIssue.length, `epoch ${epoch.epoch}`).toBe(MOVES);
-		}
-	},
-	1_800_000
-);
+it(`a Grid room admits ${MOVES} moves per author in every one of ${EPOCHS} epochs (creator lull on)`, async () => {
+	const run = await runLongRoom({
+		app: "grid",
+		host: "node",
+		recipient: "writer",
+		creatorLull: true,
+		epochs: EPOCHS,
+		moves: MOVES,
+	});
+	expect(run.epochs.length).toBe(EPOCHS);
+	for (const epoch of run.epochs) {
+		expect(epoch.latency.creatorIssue.length, `epoch ${epoch.epoch}`).toBe(MOVES);
+		expect(epoch.latency.recipientIssue.length, `epoch ${epoch.epoch}`).toBe(MOVES);
+	}
+}, 1_800_000);

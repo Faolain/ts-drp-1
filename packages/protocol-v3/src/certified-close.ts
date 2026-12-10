@@ -126,7 +126,11 @@ function compareUtf8(left: string, right: string): number {
 	return compareBytes(textEncoder.encode(left), textEncoder.encode(right));
 }
 
-function copyExactBytes(value: unknown, expectedLength?: number, maximumLength = SEAL_CANONICAL_RECORD_MAX_BYTES): Uint8Array | undefined {
+function copyExactBytes(
+	value: unknown,
+	expectedLength?: number,
+	maximumLength = SEAL_CANONICAL_RECORD_MAX_BYTES
+): Uint8Array | undefined {
 	if (
 		!(value instanceof Uint8Array) ||
 		Object.getPrototypeOf(value) !== Uint8Array.prototype ||
@@ -241,7 +245,9 @@ export function validateCertifiedSignerRotation(
 		readonly nextQuorum?: number;
 		readonly profileId: "attested-bft-v1" | "delegated-trusted-v1";
 	}>
-): Readonly<{ ok: false; reason: "INVALID_NEXT_QUORUM" | "INVALID_NEXT_SIGNER_SET" } | ValidatedCertifiedSignerRotation> {
+): Readonly<
+	{ ok: false; reason: "INVALID_NEXT_QUORUM" | "INVALID_NEXT_SIGNER_SET" } | ValidatedCertifiedSignerRotation
+> {
 	try {
 		if (
 			!plainRecord(input) ||
@@ -340,9 +346,7 @@ export function resolveCertifiedSigners(trust: CertifiedAnchorTrust): Readonly<
 /**
  * Prepares an exact registered CutValue and deterministic successor EpochAnchor for a certified multi-signer room.
  */
-export function prepareCertifiedClose(
-	input: PrepareCertifiedCloseInput
-): Readonly<
+export function prepareCertifiedClose(input: PrepareCertifiedCloseInput): Readonly<
 	| { ok: false; reason: string }
 	| {
 			readonly exactCanonicalCutValueBytes: Uint8Array;

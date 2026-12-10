@@ -137,10 +137,42 @@ function createCliContext(argv) {
 	const apalachePort = Number(process.env.QUINT_APALACHE_PORT ?? 20000 + (process.pid % 10000));
 	let verifyCwd;
 	const verifyDir = () => (verifyCwd ??= mkdtempSync(join(tmpdir(), "quint-verify-")));
-	return { args, command, opt, repo, manifestPath, manifest, tier, filter, jobs, seed, shard, quint, apalacheVersion, scale, apalachePort, verifyDir };
+	return {
+		args,
+		command,
+		opt,
+		repo,
+		manifestPath,
+		manifest,
+		tier,
+		filter,
+		jobs,
+		seed,
+		shard,
+		quint,
+		apalacheVersion,
+		scale,
+		apalachePort,
+		verifyDir,
+	};
 }
 
-let args, command, opt, repo, manifestPath, manifest, tier, filter, jobs, seed, shard, quint, apalacheVersion, scale, apalachePort, verifyDir;
+let args,
+	command,
+	opt,
+	repo,
+	manifestPath,
+	manifest,
+	tier,
+	filter,
+	jobs,
+	seed,
+	shard,
+	quint,
+	apalacheVersion,
+	scale,
+	apalachePort,
+	verifyDir;
 
 // ---- model inventory --------------------------------------------------------------------------------
 function walk(dir, out = []) {
@@ -157,8 +189,10 @@ const modelFiles = () => walk(join(repo, "packages")).sort();
 function coverageProblems() {
 	const listed = new Map(manifest.files.map((e) => [e.file, e]));
 	const problems = [];
-	for (const file of modelFiles()) if (!listed.has(file)) problems.push(`${file} is not in ${relative(repo, manifestPath)}`);
-	for (const file of listed.keys()) if (!existsSync(join(repo, file))) problems.push(`${relative(repo, manifestPath)} names missing ${file}`);
+	for (const file of modelFiles())
+		if (!listed.has(file)) problems.push(`${file} is not in ${relative(repo, manifestPath)}`);
+	for (const file of listed.keys())
+		if (!existsSync(join(repo, file))) problems.push(`${relative(repo, manifestPath)} names missing ${file}`);
 	for (const e of manifest.files) {
 		const kinds = ["modules", "typecheckOnly", "delegated"].filter((k) => e[k] !== undefined);
 		if (kinds.length !== 1) problems.push(`${e.file}: needs exactly one of modules / typecheckOnly / delegated`);
@@ -217,7 +251,17 @@ function inTier(check) {
 
 function simArgv(file, mod, c) {
 	const samples = Math.round((c.samples ?? manifest.defaults.samples) * (c.kind === "violate" ? 1 : scale));
-	const argv = [quint, "run", file, "--main", mod.main, "--init", c.init ?? "init", "--step", c.step ?? mod.step ?? "step"];
+	const argv = [
+		quint,
+		"run",
+		file,
+		"--main",
+		mod.main,
+		"--init",
+		c.init ?? "init",
+		"--step",
+		c.step ?? mod.step ?? "step",
+	];
 	argv.push("--max-samples", String(samples), "--max-steps", String(c.maxSteps ?? manifest.defaults.maxSteps));
 	argv.push("--seed", seed, "--n-threads", "1", "--verbosity", "1");
 	if (c.invariants?.length) argv.push("--invariants", ...c.invariants);
@@ -234,26 +278,75 @@ function buildJobs() {
 		for (const mod of e.modules ?? []) {
 			if (mod.tests?.length) {
 				const match = `^(${mod.tests.map(escapeRe).join("|")})$`;
-				list.push({ kind: "test", file: e.file, main: mod.main, expectTests: mod.tests.length, timeout,
-					argv: [quint, "test", e.file, "--main", mod.main, "--match", match, "--max-samples", tier === "nightly" ? "20" : "1", "--seed", seed] });
+				list.push({
+					kind: "test",
+					file: e.file,
+					main: mod.main,
+					expectTests: mod.tests.length,
+					timeout,
+					argv: [
+						quint,
+						"test",
+						e.file,
+						"--main",
+						mod.main,
+						"--match",
+						match,
+						"--max-samples",
+						tier === "nightly" ? "20" : "1",
+						"--seed",
+						seed,
+					],
+				});
 			}
 			for (const c of mod.checks ?? []) {
 				if (!inTier(c)) continue;
 				if (c.kind === "verify") {
 					// Apalache writes _apalache-out/ into its working directory: keep it out of the checkout.
 					const exclusive = isExclusiveEntry(c);
-					const argv = [quint, "verify", join(repo, e.file), "--main", mod.main, "--init", c.init ?? "init", "--step", c.step ?? mod.step ?? "step",
-						"--max-steps", String(c.maxSteps), "--invariant", c.invariants.join(","),
-						...(c.inductiveInvariant ? ["--inductive-invariant", c.inductiveInvariant] : []), "--apalache-version", apalacheVersion,
+					const argv = [
+						quint,
+						"verify",
+						join(repo, e.file),
+						"--main",
+						mod.main,
+						"--init",
+						c.init ?? "init",
+						"--step",
+						c.step ?? mod.step ?? "step",
+						"--max-steps",
+						String(c.maxSteps),
+						"--invariant",
+						c.invariants.join(","),
+						...(c.inductiveInvariant ? ["--inductive-invariant", c.inductiveInvariant] : []),
+						"--apalache-version",
+						apalacheVersion,
 						// A check with its own JVM options never reuses the shared endpoint's server (started with the default heap).
-						"--server-endpoint", `localhost:${c.jvmArgs ? apalachePort + 1 : apalachePort}`];
-					list.push({ kind: "verify", file: e.file, main: mod.main, check: c, argv, cwd: verifyDir(), timeout: c.timeoutMs ?? manifest.defaults.verifyTimeoutMs,
+						"--server-endpoint",
+						`localhost:${c.jvmArgs ? apalachePort + 1 : apalachePort}`,
+					];
+					list.push({
+						kind: "verify",
+						file: e.file,
+						main: mod.main,
+						check: c,
+						argv,
+						cwd: verifyDir(),
+						timeout: c.timeoutMs ?? manifest.defaults.verifyTimeoutMs,
 						...(exclusive ? { exclusive: true } : {}),
-						...(c.jvmArgs ? { env: { JVM_ARGS: c.jvmArgs } } : {}) });
+						...(c.jvmArgs ? { env: { JVM_ARGS: c.jvmArgs } } : {}),
+					});
 				} else {
 					const exclusive = isExclusiveEntry(c);
-					list.push({ kind: c.kind, file: e.file, main: mod.main, check: c, argv: simArgv(e.file, mod, c), timeout: c.timeoutMs ?? timeout,
-						...(exclusive ? { exclusive: true } : {}) });
+					list.push({
+						kind: c.kind,
+						file: e.file,
+						main: mod.main,
+						check: c,
+						argv: simArgv(e.file, mod, c),
+						timeout: c.timeoutMs ?? timeout,
+						...(exclusive ? { exclusive: true } : {}),
+					});
 				}
 			}
 		}
@@ -262,7 +355,13 @@ function buildJobs() {
 		for (const x of manifest.external ?? []) {
 			if (!filter.test(x.name)) continue;
 			const exclusive = isExclusiveEntry(x);
-			list.push({ kind: "external", file: x.name, argv: x.argv, timeout: x.timeoutMs, ...(exclusive ? { exclusive: true } : {}) });
+			list.push({
+				kind: "external",
+				file: x.name,
+				argv: x.argv,
+				timeout: x.timeoutMs,
+				...(exclusive ? { exclusive: true } : {}),
+			});
 		}
 	}
 	return shard.n === 1 ? list : list.filter((_, i) => i % shard.n === shard.k - 1);
@@ -293,14 +392,21 @@ function judge(j, r) {
 		case "violate": {
 			if (!violated) {
 				if (r.code === 0 && j.check.residual)
-					return { pass: false, why: "RESIDUAL CLOSED: this known-open violation no longer reproduces; if a fix closed it, turn it into a hold check" };
+					return {
+						pass: false,
+						why: "RESIDUAL CLOSED: this known-open violation no longer reproduces; if a fix closed it, turn it into a hold check",
+					};
 				return r.code === 0
-					? { pass: false, why: "STALE COUNTEREXAMPLE: the pre-fix variant no longer violates; the model drifted or needs more samples" }
+					? {
+							pass: false,
+							why: "STALE COUNTEREXAMPLE: the pre-fix variant no longer violates; the model drifted or needs more samples",
+						}
 					: { pass: false, why: `error (exit ${r.code})` };
 			}
 			const hit = violatedIn(r.out);
 			const wanted = j.check.invariants.filter((i) => !hit.includes(i));
-			if (hit.length && wanted.length === j.check.invariants.length) return { pass: false, why: `violated ${hit.join(", ")}, not ${j.check.invariants.join(", ")}` };
+			if (hit.length && wanted.length === j.check.invariants.length)
+				return { pass: false, why: `violated ${hit.join(", ")}, not ${j.check.invariants.join(", ")}` };
 			return { pass: true, why: `violated ${hit.join(", ") || j.check.invariants.join(", ")}` };
 		}
 		case "verify": {
@@ -327,9 +433,14 @@ function stripComments(src) {
 // Lints one file: returns findings in every source file the parse touched (imports included).
 async function lintFile(file, tmp) {
 	const base = join(tmp, file.replaceAll("/", "__"));
-	const parsed = await exec([quint, "parse", file, "--out", `${base}.ir.json`, "--source-map", `${base}.map.json`], { timeout: manifest.defaults.timeoutMs });
-	if (parsed.code !== 0 || !existsSync(`${base}.map.json`)) return { error: `${file}: quint parse failed\n${parsed.out.trim()}` };
-	const typed = await exec([quint, "typecheck", file, "--out", `${base}.tc.json`], { timeout: manifest.defaults.timeoutMs });
+	const parsed = await exec([quint, "parse", file, "--out", `${base}.ir.json`, "--source-map", `${base}.map.json`], {
+		timeout: manifest.defaults.timeoutMs,
+	});
+	if (parsed.code !== 0 || !existsSync(`${base}.map.json`))
+		return { error: `${file}: quint parse failed\n${parsed.out.trim()}` };
+	const typed = await exec([quint, "typecheck", file, "--out", `${base}.tc.json`], {
+		timeout: manifest.defaults.timeoutMs,
+	});
 	if (typed.code !== 0 || !existsSync(`${base}.tc.json`)) {
 		// --out suppresses the console report: rerun without it to show why.
 		const why = await exec([quint, "typecheck", file], { timeout: manifest.defaults.timeoutMs });
@@ -339,30 +450,43 @@ async function lintFile(file, tmp) {
 	const tc = JSON.parse(readFileSync(`${base}.tc.json`, "utf8"));
 	const { sourceIndex, map } = JSON.parse(readFileSync(`${base}.map.json`, "utf8"));
 	// The effects come from a second parse: the ids must name the same nodes.
-	if (JSON.stringify(ir.modules) !== JSON.stringify(tc.modules)) return { error: `${file}: parse and typecheck IR ids differ; cannot read effects` };
+	if (JSON.stringify(ir.modules) !== JSON.stringify(tc.modules))
+		return { error: `${file}: parse and typecheck IR ids differ; cannot read effects` };
 	const sources = new Map();
 	const source = (i) => {
 		if (!sources.has(i)) {
 			const text = readFileSync(sourceIndex[i], "utf8");
-			sources.set(i, { path: relative(repo, sourceIndex[i]), text, code: stripComments(text), lines: text.split("\n") });
+			sources.set(i, {
+				path: relative(repo, sourceIndex[i]),
+				text,
+				code: stripComments(text),
+				lines: text.split("\n"),
+			});
 		}
 		return sources.get(i);
 	};
 	const span = (e) => map[e.id] && { src: source(map[e.id][0]), start: map[e.id][1], end: map[e.id][2] };
 	// Does the expression assign state? Only a concrete state variable counts: a parameter's or a let's
 	// effect carries an unconstrained `update` entity variable, yet it is a plain value.
-	const concrete = (ent) => (ent?.kind === "concrete" ? ent.stateVariables.length > 0 : ent?.kind === "union" ? ent.entities.some(concrete) : false);
+	const concrete = (ent) =>
+		ent?.kind === "concrete"
+			? ent.stateVariables.length > 0
+			: ent?.kind === "union"
+				? ent.entities.some(concrete)
+				: false;
 	const updates = (e) => {
 		const eff = tc.effects[e.id]?.effect;
 		if (eff) return eff.kind === "concrete" && eff.components.some((c) => c.kind === "update" && concrete(c.entity));
 		return JSON.stringify(e).includes('"opcode":"assign"');
 	};
 	// The operand that ends (or starts) textually next to a connective: descend through nested infix connectives.
-	const rightmost = (e) => (e.kind === "app" && CONNECTIVES.has(e.opcode) && e.args.length ? rightmost(e.args.at(-1)) : e);
+	const rightmost = (e) =>
+		e.kind === "app" && CONNECTIVES.has(e.opcode) && e.args.length ? rightmost(e.args.at(-1)) : e;
 	const leftmost = (e) => (e.kind === "app" && CONNECTIVES.has(e.opcode) && e.args.length ? leftmost(e.args[0]) : e);
 	// The code between two nodes, e.g. "and" for an infix split, "," for a block `and { ... }` element.
 	const gap = (a, b) => {
-		const sa = span(a), sb = span(b);
+		const sa = span(a),
+			sb = span(b);
 		if (!sa || !sb || sa.src !== sb.src) return undefined;
 		return sa.src.code.slice(sa.end.index + 1, sb.start.index).replace(/\s+/g, "");
 	};
@@ -370,7 +494,15 @@ async function lintFile(file, tmp) {
 	const report = (rule, assign, opNode, message) => {
 		const s = span(assign);
 		const op = span(opNode) ?? s;
-		findings.push({ rule, path: s.src.path, line: s.start.line + 1, col: s.start.col + 1, opLine: op.start.line + 1, message, src: s.src });
+		findings.push({
+			rule,
+			path: s.src.path,
+			line: s.start.line + 1,
+			col: s.start.col + 1,
+			opLine: op.start.line + 1,
+			message,
+			src: s.src,
+		});
 	};
 	const visit = (e) => {
 		if (!e || typeof e !== "object") return;
@@ -384,7 +516,12 @@ async function lintFile(file, tmp) {
 				// a `)` there means the assignment was closed off, a `,` means a block form.
 				if (g === undefined || !new RegExp(`^${e.opcode}\\(*$`).test(g)) continue;
 				const v = left.args[0].name;
-				report("assign-conj", left, next, `\`${v}' = ...\` is split by a top-level \`${e.opcode}\`: it parses as \`(${v}' = ...) ${e.opcode} ...\`; parenthesize the intended right-hand side`);
+				report(
+					"assign-conj",
+					left,
+					next,
+					`\`${v}' = ...\` is split by a top-level \`${e.opcode}\`: it parses as \`(${v}' = ...) ${e.opcode} ...\`; parenthesize the intended right-hand side`
+				);
 			}
 		}
 		if (e.kind === "app" && e.opcode === "assign" && e.args[1]?.kind === "app" && e.args[1].opcode === "ite") {
@@ -396,7 +533,12 @@ async function lintFile(file, tmp) {
 				const before = s && s.src.code.slice(0, s.start.index).trimEnd().at(-1);
 				if (g !== undefined && new RegExp(`^${branch.opcode}\\(*$`).test(g) && before !== "(") {
 					const v = e.args[0].name;
-					report("assign-else", e, branch.args[1], `the last \`else\` of \`${v}' = if ...\` swallows a top-level \`${branch.opcode}\`; parenthesize the else branch or the whole if`);
+					report(
+						"assign-else",
+						e,
+						branch.args[1],
+						`the last \`else\` of \`${v}' = if ...\` swallows a top-level \`${branch.opcode}\`; parenthesize the else branch or the whole if`
+					);
 				}
 			}
 		}
@@ -416,7 +558,8 @@ async function lintFiles(files) {
 	const results = await pool(files, (f) => lintFile(f, tmp));
 	const errors = results.filter((r) => r.error).map((r) => r.error);
 	const seen = new Map();
-	for (const r of results) for (const f of r.findings ?? []) seen.set(`${f.rule}:${f.path}:${f.line}:${f.col}:${f.opLine}`, f);
+	for (const r of results)
+		for (const f of r.findings ?? []) seen.set(`${f.rule}:${f.path}:${f.line}:${f.col}:${f.opLine}`, f);
 	const findings = [...seen.values()].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.col - b.col);
 	return { errors, findings };
 }
@@ -424,15 +567,19 @@ async function lintFiles(files) {
 // The lint's own regression check: on the fixtures, the flagged lines must be exactly the marked ones.
 async function lintSelfTest() {
 	if (!existsSync(lintFixtureDir)) return { problems: [], files: 0, expected: 0 };
-	const files = readdirSync(lintFixtureDir).filter((n) => n.endsWith(".qnt")).map((n) => relative(repo, join(lintFixtureDir, n)));
+	const files = readdirSync(lintFixtureDir)
+		.filter((n) => n.endsWith(".qnt"))
+		.map((n) => relative(repo, join(lintFixtureDir, n)));
 	const { errors, findings } = await lintFiles(files);
 	const problems = [...errors];
 	const got = new Set(findings.filter((f) => !allowed(f)).map((f) => `${f.path}:${f.line}: ${f.rule}`));
 	const want = new Set();
 	for (const file of files)
-		readFileSync(join(repo, file), "utf8").split("\n").forEach((l, i) => {
-			for (const m of l.matchAll(/quint-lint-expect:\s*([\w-]+)/g)) want.add(`${file}:${i + 1}: ${m[1]}`);
-		});
+		readFileSync(join(repo, file), "utf8")
+			.split("\n")
+			.forEach((l, i) => {
+				for (const m of l.matchAll(/quint-lint-expect:\s*([\w-]+)/g)) want.add(`${file}:${i + 1}: ${m[1]}`);
+			});
 	for (const k of want) if (!got.has(k)) problems.push(`self-test: missed ${k}`);
 	for (const k of got) if (!want.has(k)) problems.push(`self-test: unexpected ${k}`);
 	return { problems, files: files.length, expected: want.size };
@@ -442,7 +589,10 @@ async function lint() {
 	const self = await lintSelfTest();
 	for (const p of self.problems) console.log(`FAIL lint ${p}`);
 	// Explicit .qnt arguments replace the manifest list (an ad-hoc check of a file outside it).
-	const named = args.slice(1).filter((a) => a.endsWith(".qnt")).map((a) => relative(repo, resolve(a)));
+	const named = args
+		.slice(1)
+		.filter((a) => a.endsWith(".qnt"))
+		.map((a) => relative(repo, resolve(a)));
 	const files = named.length ? named : manifest.files.map((e) => e.file).filter((f) => filter.test(f));
 	const { errors, findings } = await lintFiles(files);
 	for (const e of errors) console.log(`FAIL lint ${e}`);
@@ -455,52 +605,120 @@ async function lint() {
 		}
 		bad++;
 		const opAt = f.opLine !== f.line ? ` (operator operand at line ${f.opLine})` : "";
-		console.log(`${f.path}:${f.line}:${f.col}: ${f.rule}: ${f.message}${opAt}\n     | ${f.src.lines[f.line - 1].trim()}`);
+		console.log(
+			`${f.path}:${f.line}:${f.col}: ${f.rule}: ${f.message}${opAt}\n     | ${f.src.lines[f.line - 1].trim()}`
+		);
 	}
 	const failed = bad + errors.length + self.problems.length;
-	console.log(`\nquint-ci lint: ${files.length} files, ${bad} findings, ${allowedCount} allowed, ${errors.length} errors; self-test ${self.problems.length ? "FAILED" : "ok"} (${self.expected} marked in ${self.files} fixtures)`);
+	console.log(
+		`\nquint-ci lint: ${files.length} files, ${bad} findings, ${allowedCount} allowed, ${errors.length} errors; self-test ${self.problems.length ? "FAILED" : "ok"} (${self.expected} marked in ${self.files} fixtures)`
+	);
 	process.exit(failed ? 1 : 0);
 }
 
 // ---- commands -----------------------------------------------------------------------------------------
-const label = (j) => [j.kind.padEnd(9), j.main ?? "", j.file, j.check?.step ? `step=${j.check.step}` : "", j.check?.init && j.check.init !== "init" ? j.check.init : "", j.check?.inductiveInvariant ? `inductive=${j.check.inductiveInvariant}` : "", j.check?.jvmArgs ? `jvm=${j.check.jvmArgs}` : "", j.exclusive ? "exclusive" : "", j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : ""].filter(Boolean).join(" ");
+const label = (j) =>
+	[
+		j.kind.padEnd(9),
+		j.main ?? "",
+		j.file,
+		j.check?.step ? `step=${j.check.step}` : "",
+		j.check?.init && j.check.init !== "init" ? j.check.init : "",
+		j.check?.inductiveInvariant ? `inductive=${j.check.inductiveInvariant}` : "",
+		j.check?.jvmArgs ? `jvm=${j.check.jvmArgs}` : "",
+		j.exclusive ? "exclusive" : "",
+		j.check?.invariants && j.kind !== "hold" ? `[${j.check.invariants.join(",")}]` : "",
+	]
+		.filter(Boolean)
+		.join(" ");
 
 async function run() {
 	const t0 = Date.now();
 	const problems = coverageProblems();
 	for (const p of problems) console.log(`FAIL coverage  ${p}`);
 	const list = buildJobs();
-	console.log(`quint-ci: tier ${tier}, ${list.length} checks${shard.n > 1 ? ` (shard ${shard.k}/${shard.n})` : ""}, ${jobs} jobs, seed ${seed}`);
+	console.log(
+		`quint-ci: tier ${tier}, ${list.length} checks${shard.n > 1 ? ` (shard ${shard.k}/${shard.n})` : ""}, ${jobs} jobs, seed ${seed}`
+	);
 	const work = async (j) => {
 		const r = await exec(j.argv, { timeout: j.timeout, cwd: j.cwd, env: j.env });
 		const { pass, why } = judge(j, r);
 		console.log(`${pass ? "PASS" : "FAIL"} ${label(j)} ${why} ${r.ms}ms`);
-		if (!pass) console.log(`     repro: ${Object.entries(j.env ?? {}).map(([k, v]) => `${k}='${v}' `).join("")}${j.argv.map((a) => (/[\s|()^$]/.test(a) ? `'${a}'` : a)).join(" ").replaceAll(repo + "/", "")}\n${r.out.trim().split("\n").slice(-12).map((l) => "     | " + l).join("\n")}`);
-		return { kind: j.kind, file: j.file, main: j.main, init: j.check?.init, step: j.check?.step, ...(j.exclusive ? { exclusive: true } : {}), pass, why, ms: r.ms };
+		if (!pass)
+			console.log(
+				`     repro: ${Object.entries(j.env ?? {})
+					.map(([k, v]) => `${k}='${v}' `)
+					.join("")}${j.argv
+					.map((a) => (/[\s|()^$]/.test(a) ? `'${a}'` : a))
+					.join(" ")
+					.replaceAll(repo + "/", "")}\n${r.out
+					.trim()
+					.split("\n")
+					.slice(-12)
+					.map((l) => "     | " + l)
+					.join("\n")}`
+			);
+		return {
+			kind: j.kind,
+			file: j.file,
+			main: j.main,
+			init: j.check?.init,
+			step: j.check?.step,
+			...(j.exclusive ? { exclusive: true } : {}),
+			pass,
+			why,
+			ms: r.ms,
+		};
 	};
 	const results = await scheduleJobs(list, { runJob: work, runPool: pool });
 	const failed = results.filter((r) => !r.pass).length + problems.length;
 	const cpu = results.reduce((s, r) => s + r.ms, 0);
-	console.log(`\nquint-ci ${tier}${shard.n > 1 ? ` shard ${shard.k}/${shard.n}` : ""}: ${results.length} checks, ${failed} failed, wall ${((Date.now() - t0) / 1000).toFixed(0)}s, cpu-serial ${(cpu / 1000).toFixed(0)}s, jobs ${jobs}`);
-	if (opt("json")) writeFileSync(opt("json"), JSON.stringify({ tier, jobs, seed, shard, problems, results }, null, 2) + "\n");
+	console.log(
+		`\nquint-ci ${tier}${shard.n > 1 ? ` shard ${shard.k}/${shard.n}` : ""}: ${results.length} checks, ${failed} failed, wall ${((Date.now() - t0) / 1000).toFixed(0)}s, cpu-serial ${(cpu / 1000).toFixed(0)}s, jobs ${jobs}`
+	);
+	if (opt("json"))
+		writeFileSync(opt("json"), JSON.stringify({ tier, jobs, seed, shard, problems, results }, null, 2) + "\n");
 	process.exit(failed ? 1 : 0);
 }
 
 const isMain = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-	({ args, command, opt, repo, manifestPath, manifest, tier, filter, jobs, seed, shard, quint, apalacheVersion, scale, apalachePort, verifyDir } = createCliContext(process.argv));
+	({
+		args,
+		command,
+		opt,
+		repo,
+		manifestPath,
+		manifest,
+		tier,
+		filter,
+		jobs,
+		seed,
+		shard,
+		quint,
+		apalacheVersion,
+		scale,
+		apalachePort,
+		verifyDir,
+	} = createCliContext(process.argv));
 	if (command === "run") await run();
 	else if (command === "list") {
 		for (const j of buildJobs()) console.log(label(j));
 	} else if (command === "coverage") {
 		const problems = coverageProblems();
 		for (const p of problems) console.log(p);
-		console.log(problems.length ? `${problems.length} coverage problems` : `all ${modelFiles().length} .qnt files are in the manifest`);
+		console.log(
+			problems.length
+				? `${problems.length} coverage problems`
+				: `all ${modelFiles().length} .qnt files are in the manifest`
+		);
 		process.exit(problems.length ? 1 : 0);
 	} else if (command === "lint") {
 		await lint();
 	} else {
-		console.error("usage: quint-ci.mjs run|list|coverage|lint [--tier pr|nightly] [--jobs N] [--filter REGEX] [--shard K/N] [--json FILE]");
+		console.error(
+			"usage: quint-ci.mjs run|list|coverage|lint [--tier pr|nightly] [--jobs N] [--filter REGEX] [--shard K/N] [--json FILE]"
+		);
 		process.exit(2);
 	}
 }

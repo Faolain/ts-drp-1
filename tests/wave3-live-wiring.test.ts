@@ -65,10 +65,7 @@ import {
 	encodeColumnarSnapshotV2,
 } from "../packages/protocol-v3/src/columnar-snapshot-v2.js";
 import type { LatchedAclGroup, LatchedAclSnapshot } from "../packages/protocol-v3/src/latched-acl.js";
-import {
-	decodeSnapshotManifest,
-	encodeSnapshotTransfer,
-} from "../packages/protocol-v3/src/snapshot-transfer.js";
+import { decodeSnapshotManifest, encodeSnapshotTransfer } from "../packages/protocol-v3/src/snapshot-transfer.js";
 import { acquireOpfsRoomSession } from "../packages/storage-browser/dist/src/opfs-sqlite/room-database.js";
 import { createLiveJournalMaterial } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
 import {
@@ -522,9 +519,9 @@ describe("Wave 3 cross-boundary integration (13a OPFS-SQLite + 13b Columnar v2/A
 
 		const decoded = decodeColumnarSnapshotV2(v2Encoded.compressedBytes, {
 			expectedAclDigest: v2Encoded.canonicalAclV3Digest,
-			expectedPayloadDigest: Buffer.from(
-				hashDomain("ts-drp/snapshot-payload/v3", v2Encoded.compressedBytes)
-			).toString("hex"),
+			expectedPayloadDigest: Buffer.from(hashDomain("ts-drp/snapshot-payload/v3", v2Encoded.compressedBytes)).toString(
+				"hex"
+			),
 			expectedSchemaVersion: 2,
 			expectedStateDigest: v2Encoded.applicationStateDigest,
 		});

@@ -115,7 +115,11 @@ import {
 	rememberDrainValidated,
 } from "./internal/journal-residual-image.js";
 export { journalResidualImageCounts, type JournalResidualImageCounts } from "./internal/journal-residual-image.js";
-import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./internal/local-session-lifetime.js";
+import {
+	enforceNativeLocalSessionFile,
+	nativeLocalSessionSchemaRows,
+	type LocalSessionLifetime,
+} from "./internal/local-session-lifetime.js";
 import type { NodeNativeReadPort } from "./index.js";
 import {
 	acquireNodeRoomOwnerWriteLock,
@@ -422,7 +426,7 @@ function admit(database: DatabaseSync, initialization: "create" | "reopen" = "cr
 function readRetirementNativeCarriers(
 	database: DatabaseSync,
 	objectId: string
-): Readonly<{record: unknown; planRecord: unknown}> | undefined {
+): Readonly<{ record: unknown; planRecord: unknown }> | undefined {
 	const bounded =
 		"typeof(record)='blob' AND length(record)>0 AND (plan_record IS NULL OR (typeof(plan_record)='blob' AND length(plan_record)>0)) AND length(record)+COALESCE(length(plan_record),0)<=?";
 	const row = configuredStatement(
@@ -431,7 +435,7 @@ function readRetirementNativeCarriers(
 	).get(LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, objectId);
 	if (row === undefined) return undefined;
 	if (row.has_plan === 1 && row.plan_record === null) throw new Error("store-poisoned");
-	return {record: row.record, planRecord: row.plan_record === null ? undefined : row.plan_record};
+	return { record: row.record, planRecord: row.plan_record === null ? undefined : row.plan_record };
 }
 /**
  * @param read - When defined, receives the exact plan carrier bytes the returned control's plan was decoded from.
@@ -443,11 +447,11 @@ function readRetirementControl(
 	read?: { planBytes?: Uint8Array }
 ): LiveJournalRetirementControl | null {
 	const row = readRetirementNativeCarriers(database, objectId);
-	if (row === undefined) {codec?.clear(); return null;}
-	const control = (codec?.decode ?? decodeJournalRetirementNativeCarriers)(
-		row.record,
-		row.planRecord
-	);
+	if (row === undefined) {
+		codec?.clear();
+		return null;
+	}
+	const control = (codec?.decode ?? decodeJournalRetirementNativeCarriers)(row.record, row.planRecord);
 	if (control.objectId !== objectId) throw new Error("store-poisoned");
 	if (read !== undefined && row.planRecord instanceof Uint8Array) read.planBytes = row.planRecord;
 	return control;
@@ -461,7 +465,7 @@ function writeRetirementControl(database: DatabaseSync, value: LiveJournalRetire
 function writeRetirementNativeCarriers(
 	database: DatabaseSync,
 	objectId: string,
-	carriers: Readonly<{controlBytes: Uint8Array; planBytes?: Uint8Array}>
+	carriers: Readonly<{ controlBytes: Uint8Array; planBytes?: Uint8Array }>
 ): void {
 	configuredStatement(
 		database,
@@ -498,7 +502,8 @@ function retirementImage(
 		if (frames !== undefined) for (const frame of unchanged.frames!) frames.push(frame.slice());
 		return unchanged.image;
 	}
-	if (frames !== undefined) return captureRetirementImage(database, objectId, memo, currency, frames, true, membershipWrite);
+	if (frames !== undefined)
+		return captureRetirementImage(database, objectId, memo, currency, frames, true, membershipWrite);
 	// A frameless capture also keeps its rows' frames for a later point read of the same rows (which
 	// would otherwise capture and hash every row again). Frames add only their own byte ceiling: a
 	// capture refused there is redone exactly as a frameless capture, so it charges and refuses as before.
@@ -590,7 +595,11 @@ function captureRetirementImage(
 		deferred: [table: "scopes" | "accepted_entries", row: Record<string, unknown>, key: unknown[] | undefined][] = [];
 	let matching = known !== undefined,
 		keyable = true;
-	const append = (table: "scopes" | "accepted_entries", row: Record<string, unknown>, key: unknown[] | undefined): void => {
+	const append = (
+		table: "scopes" | "accepted_entries",
+		row: Record<string, unknown>,
+		key: unknown[] | undefined
+	): void => {
 		const frame = capture.append(table, row, key);
 		if (frame !== undefined) frames!.push(frame);
 	};
@@ -652,7 +661,9 @@ function captureRetirementImage(
 		const image = capture.finish();
 		if (keyable) memo.remember(objectId, keys, image, frames?.slice(firstFrame), currency);
 		return image;
-	} finally { capture.release(); }
+	} finally {
+		capture.release();
+	}
 }
 function admitJournalMutation(database: DatabaseSync, selected: LiveJournalScope): LiveJournalRetirementControl | null {
 	const control = readRetirementControl(database, selected.objectId);
@@ -666,10 +677,7 @@ function advanceJournalMutation(
 	clearCompletedMembership: (scope: LiveJournalScope) => void
 ): void {
 	if (control !== null) {
-		if (
-			control.drain != null &&
-			control.drain.cursor < journalRetirementDrainItemCount(control.drain.plan)
-		)
+		if (control.drain != null && control.drain.cursor < journalRetirementDrainItemCount(control.drain.plan))
 			throw new Error("retirement-fenced");
 		// A completed drain's prefixes and every scope an acknowledgement left owed.
 		for (const scope of journalRetirementMutationShedScopes(control)) clearCompletedMembership(scope);
@@ -712,20 +720,38 @@ function deriveResidualEntry(
 	if (derived === undefined) return undefined;
 	if (journalResidualImageDebug()) {
 		const frames: Uint8Array[] = [];
-		const full = captureRetirementImage(database, objectId, new JournalRetirementImageMemo(1, Number.MAX_SAFE_INTEGER),
-			undefined, frames, true, undefined);
-		if (full.imageDigest !== derived.image.imageDigest || full.scopeCount !== derived.image.scopeCount ||
-			full.rowCount !== derived.image.rowCount || full.byteCharge !== derived.image.byteCharge ||
-			frames.length !== derived.frames.length || frames.some((frame, index) => {
+		const full = captureRetirementImage(
+			database,
+			objectId,
+			new JournalRetirementImageMemo(1, Number.MAX_SAFE_INTEGER),
+			undefined,
+			frames,
+			true,
+			undefined
+		);
+		if (
+			full.imageDigest !== derived.image.imageDigest ||
+			full.scopeCount !== derived.image.scopeCount ||
+			full.rowCount !== derived.image.rowCount ||
+			full.byteCharge !== derived.image.byteCharge ||
+			frames.length !== derived.frames.length ||
+			frames.some((frame, index) => {
 				const kept = derived.frames[index];
 				return kept === undefined || !sameBytes(frame, kept);
-			}))
+			})
+		)
 			throw new Error("journal residual image diverged from a full native capture");
 		countResidualCrossCheck();
 	}
 	// The kept frames are this memo's own, the new ones were just encoded here: no copies.
-	return journalRetirementImageMemo(database).remember(objectId, derived.rows, derived.image, derived.frames,
-		undefined, true);
+	return journalRetirementImageMemo(database).remember(
+		objectId,
+		derived.rows,
+		derived.image,
+		derived.frames,
+		undefined,
+		true
+	);
 }
 /**
  * Inside a source-bound append, after its exact own writes (see internal/journal-own-append-image.ts): the
@@ -838,8 +864,14 @@ function deriveOwnAppendBatchEntry(
 		image: derived.image,
 		// The kept frames are this memo's own (the verified entry's), the new ones were just encoded here: no copies,
 		// so a retained frame stays the same object and the image codec's prefix check remembers it (row 128's memo).
-		entry: journalRetirementImageMemo(database).remember(scope.objectId, derived.rows, derived.image, derived.frames,
-			undefined, true),
+		entry: journalRetirementImageMemo(database).remember(
+			scope.objectId,
+			derived.rows,
+			derived.image,
+			derived.frames,
+			undefined,
+			true
+		),
 	});
 }
 /**
@@ -869,9 +901,17 @@ function adoptCommittedImage(
 	if (written.schemaVersion !== proved.schemaVersion || written.totalChanges - proved.totalChanges !== carrierChanges)
 		return;
 	let committed: JournalImageCurrency;
-	try { committed = journalConnectionCurrency(database); } catch { return; }
-	if (committed.dataVersion !== opened.dataVersion || committed.schemaVersion !== opened.schemaVersion ||
-		committed.totalChanges !== written.totalChanges) return;
+	try {
+		committed = journalConnectionCurrency(database);
+	} catch {
+		return;
+	}
+	if (
+		committed.dataVersion !== opened.dataVersion ||
+		committed.schemaVersion !== opened.schemaVersion ||
+		committed.totalChanges !== written.totalChanges
+	)
+		return;
 	journalRetirementImageMemo(database).adopt(objectId, verified, committed);
 }
 /** The object's rows verified current in this transaction (an image memo entry), and the exact plan carrier bytes. */
@@ -880,12 +920,18 @@ type DrainRowsProof = Readonly<{ entry: Readonly<JournalImageEntry>; planBytes: 
  * The image memo entry that produced `image` in this transaction (its scan, match or unchanged answer), with frames.
  * @returns The entry, or undefined when `image` did not come from a remembered entry with frames.
  */
-function verifiedImageEntry(database: DatabaseSync, objectId: string, image: LiveJournalRetirementImage):
-	Readonly<JournalImageEntry> | undefined {
+function verifiedImageEntry(
+	database: DatabaseSync,
+	objectId: string,
+	image: LiveJournalRetirementImage
+): Readonly<JournalImageEntry> | undefined {
 	const entry = journalRetirementImageMemo(database).current(objectId);
 	return entry !== undefined && entry.image === image && entry.frames !== undefined ? entry : undefined;
 }
-function drainRowsProof(entry: Readonly<JournalImageEntry> | undefined, planBytes: Uint8Array | undefined): DrainRowsProof | undefined {
+function drainRowsProof(
+	entry: Readonly<JournalImageEntry> | undefined,
+	planBytes: Uint8Array | undefined
+): DrainRowsProof | undefined {
 	return entry === undefined || planBytes === undefined ? undefined : Object.freeze({ entry, planBytes });
 }
 /**
@@ -893,14 +939,26 @@ function drainRowsProof(entry: Readonly<JournalImageEntry> | undefined, planByte
  * for exactly that plan, cursor and verified rows answers without reading them again (see
  * internal/journal-residual-image.ts); debug mode validates in full anyway.
  */
-function validateDrainNativeRows(database: DatabaseSync, control: LiveJournalRetirementControl, proof?: DrainRowsProof): void {
+function validateDrainNativeRows(
+	database: DatabaseSync,
+	control: LiveJournalRetirementControl,
+	proof?: DrainRowsProof
+): void {
 	const state = control.drain;
 	if (state == null) return;
-	if (proof !== undefined && drainValidated(database, proof.entry, proof.planBytes, state.cursor) && !journalResidualImageDebug()) return;
+	if (
+		proof !== undefined &&
+		drainValidated(database, proof.entry, proof.planBytes, state.cursor) &&
+		!journalResidualImageDebug()
+	)
+		return;
 	validateDrainNativeRowsInFull(database, state);
 	if (proof !== undefined) rememberDrainValidated(database, proof.entry, proof.planBytes, state.cursor);
 }
-function validateDrainNativeRowsInFull(database: DatabaseSync, state: NonNullable<LiveJournalRetirementControl["drain"]>): void {
+function validateDrainNativeRowsInFull(
+	database: DatabaseSync,
+	state: NonNullable<LiveJournalRetirementControl["drain"]>
+): void {
 	let index = 0;
 	for (const prefix of state.plan.prefixes) {
 		const header = readScope(database, prefix.scope);
@@ -947,7 +1005,13 @@ function validateDrainNativeRowsInFull(database: DatabaseSync, state: NonNullabl
 		if (count?.n !== 0) throw new Error("retirement-stale");
 		if (index++ < state.cursor) {
 			if (actual !== undefined) throw new Error("retirement-stale");
-		} else if (actual === undefined || !sameBytes(journalRetirementCanonicalRow("scopes", scopeParameters(selected.scope), { ...actual }), selected.exactCanonicalNativeFrameBytes))
+		} else if (
+			actual === undefined ||
+			!sameBytes(
+				journalRetirementCanonicalRow("scopes", scopeParameters(selected.scope), { ...actual }),
+				selected.exactCanonicalNativeFrameBytes
+			)
+		)
 			throw new Error("retirement-stale");
 	}
 }
@@ -1509,7 +1573,12 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 	});
 	try {
 		if (!roomMode)
-			enforceNativeLocalSessionFile(database, `${filename}.drp-live-journal-v1.sqlite`, session, initialization !== "reopen");
+			enforceNativeLocalSessionFile(
+				database,
+				`${filename}.drp-live-journal-v1.sqlite`,
+				session,
+				initialization !== "reopen"
+			);
 		database.function("journal_retirement_allows", (objectId, epoch, anchorDigest) => {
 			if (
 				typeof objectId !== "string" ||
@@ -1569,16 +1638,18 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 	// BEGIN IMMEDIATE reservation. It is never used by mutations or readback.
 	// The drain's original source, derived once per drain and reused while the residual frames match it exactly.
 	const drainSourceMemo = createJournalRetirementDrainSourceMemo();
-	let heldRetirementImage: Readonly<{
-		lease: NativeReadReservation;
-		objectId: string;
-		controlBytes?: Uint8Array;
-		planBytes?: Uint8Array;
-		image: LiveJournalRetirementImage;
-		frames: readonly Uint8Array[];
-		token: object;
-		enrollment: { observations: WeakMap<LiveJournalRetirementImageObservation, true> };
-	}> | undefined;
+	let heldRetirementImage:
+		| Readonly<{
+				lease: NativeReadReservation;
+				objectId: string;
+				controlBytes?: Uint8Array;
+				planBytes?: Uint8Array;
+				image: LiveJournalRetirementImage;
+				frames: readonly Uint8Array[];
+				token: object;
+				enrollment: { observations: WeakMap<LiveJournalRetirementImageObservation, true> };
+		  }>
+		| undefined;
 	// One token/version and one full header (three byte carriers): no retained
 	// accepted rows or per-history cache.
 	let verifiedReplay: VerifiedReplayBasis | undefined;
@@ -1708,7 +1779,11 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			invalidateWatermark(selected.stored.scope);
 			if (rejected === "store-poisoned") poison();
 			if (actual === undefined && rejected !== "store-poisoned") return failed("outcome-unknown");
-			if (actual !== undefined && actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined) {
+			if (
+				actual !== undefined &&
+				actual !== null &&
+				captureAddressedClosure(actual, snapshotValidation) === undefined
+			) {
 				poison();
 				return failed("store-poisoned");
 			}
@@ -1807,10 +1882,10 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				if (storedRows?.length !== 0) rejected = "store-poisoned";
 				else {
 					rejected =
-						configuredStatement(database, "SELECT 1 AS present FROM main.scopes WHERE object_id=? AND epoch=? LIMIT 1").get(
-							candidate.scope.objectId,
-							candidate.scope.epoch
-						) === undefined
+						configuredStatement(
+							database,
+							"SELECT 1 AS present FROM main.scopes WHERE object_id=? AND epoch=? LIMIT 1"
+						).get(candidate.scope.objectId, candidate.scope.epoch) === undefined
 							? "not-installed"
 							: "wrong-scope";
 				}
@@ -1960,7 +2035,11 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			}
 			if (rejected === "store-poisoned") poison();
 			if (actual === undefined && rejected !== "store-poisoned") return failed("outcome-unknown");
-			if (actual !== undefined && actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined) {
+			if (
+				actual !== undefined &&
+				actual !== null &&
+				captureAddressedClosure(actual, snapshotValidation) === undefined
+			) {
 				poison();
 				return failed("store-poisoned");
 			}
@@ -1971,7 +2050,12 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		if (addressed && !idempotent) {
 			let observed: VersionedAddressedSnapshot | typeof UNSTABLE_VERSION | undefined;
 			try {
-				observed = readVersionedAddressedSnapshotReadonly(database, candidate.scope, row.journalSequence, retirementCodec);
+				observed = readVersionedAddressedSnapshotReadonly(
+					database,
+					candidate.scope,
+					row.journalSequence,
+					retirementCodec
+				);
 			} catch (error) {
 				if (readbackFenced(error)) {
 					invalidateWatermark(candidate.scope);
@@ -2002,7 +2086,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				if (fallback === undefined || fallback === UNSTABLE_VERSION) kind = "outcome-unknown";
 				else {
 					const actual = fallback.snapshot;
-					if (actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined) kind = "store-poisoned";
+					if (actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined)
+						kind = "store-poisoned";
 					else {
 						const targetPresent = actual?.rows.some(({ journalSequence }) => journalSequence === row.journalSequence);
 						const fallbackActual =
@@ -2032,7 +2117,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			if (observed === undefined || observed === UNSTABLE_VERSION) kind = "outcome-unknown";
 			else {
 				const actual = observed.snapshot;
-				if (actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined) kind = "store-poisoned";
+				if (actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined)
+					kind = "store-poisoned";
 				else {
 					kind = classify(actual, before, { kind: "append", row });
 					if (kind === undefined && actual !== null) establishWatermark(actual.scope, observed.dataVersion);
@@ -2094,7 +2180,9 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 	// source-bound single would be: the same duplicate decision, sequence, fence admission and mutation
 	// advance), then ONE read of the header, the rows and the postimage. Whole or nothing.
 	// eslint-disable-next-line @typescript-eslint/require-await -- SQLite work is synchronous behind the async port.
-	const appendAcceptedLocalBatch = async (input: AppendAcceptedLocalBatchInput): Promise<AppendAcceptedLocalBatchResult> => {
+	const appendAcceptedLocalBatch = async (
+		input: AppendAcceptedLocalBatchInput
+	): Promise<AppendAcceptedLocalBatchResult> => {
 		verifiedReplay = undefined;
 		const blocked = unavailable();
 		if (blocked !== undefined) return blocked;
@@ -2124,7 +2212,10 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					control = readRetirementControl(database, selected.objectId, retirementCodec);
 				if (
 					image.imageDigest !== expectedNativeImage.imageDigest ||
-					!sameNativeControl(control === null ? null : encodeJournalRetirementControl(control), expectedNativeImage.controlBytes)
+					!sameNativeControl(
+						control === null ? null : encodeJournalRetirementControl(control),
+						expectedNativeImage.controlBytes
+					)
 				) {
 					database.exec("ROLLBACK");
 					return failed("retirement-stale");
@@ -2148,13 +2239,16 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				if (storedRows?.length !== 0) rejected = "store-poisoned";
 				else
 					rejected =
-						configuredStatement(database, "SELECT 1 AS present FROM main.scopes WHERE object_id=? AND epoch=? LIMIT 1").get(
-							selected.objectId,
-							selected.epoch
-						) === undefined
+						configuredStatement(
+							database,
+							"SELECT 1 AS present FROM main.scopes WHERE object_id=? AND epoch=? LIMIT 1"
+						).get(selected.objectId, selected.epoch) === undefined
 							? "not-installed"
 							: "wrong-scope";
-			} else if (!addressed && captureAddressedClosure({ rows: storedRows ?? [], scope }, snapshotValidation) === undefined)
+			} else if (
+				!addressed &&
+				captureAddressedClosure({ rows: storedRows ?? [], scope }, snapshotValidation) === undefined
+			)
 				rejected = "store-poisoned";
 			else {
 				before = scope;
@@ -2191,7 +2285,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 							`INSERT INTO accepted_entries(object_id,epoch,anchor_digest,journal_sequence,source_kind,vertex_digest,received_preimage,received_signature,local_author,local_author_sequence) VALUES(${sqlText(selected.objectId)},${selected.epoch},${sqlText(selected.anchorDigest)},${journalSequence},'local-issued',${sqlText(candidate.vertexDigest)},NULL,NULL,${sqlText(candidate.author)},${candidate.authorSequence})`
 						)
 					);
-					if (advanceScopeNextJournalSequence(database, selected, journalSequence) !== 1) rejected = "internal-invariant";
+					if (advanceScopeNextJournalSequence(database, selected, journalSequence) !== 1)
+						rejected = "internal-invariant";
 					else {
 						expectedWriteChanges += 2;
 						if (retirement !== null) {
@@ -2266,7 +2361,11 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			}
 			if (rejected === "store-poisoned") poison();
 			if (actual === undefined && rejected !== "store-poisoned") return failed("outcome-unknown");
-			if (actual !== undefined && actual !== null && captureAddressedClosure(actual, snapshotValidation) === undefined) {
+			if (
+				actual !== undefined &&
+				actual !== null &&
+				captureAddressedClosure(actual, snapshotValidation) === undefined
+			) {
 				poison();
 				return failed("store-poisoned");
 			}
@@ -2293,7 +2392,10 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			active = false;
 			const versionAfter = dataVersion(database);
 			observed = { scope: storedScope, rows };
-			readImage = { imageDigest: image.imageDigest, controlBytes: control === null ? null : encodeJournalRetirementControl(control) };
+			readImage = {
+				imageDigest: image.imageDigest,
+				controlBytes: control === null ? null : encodeJournalRetirementControl(control),
+			};
 			if (versionBefore === inside && inside === versionAfter) stableVersion = versionAfter;
 		} catch (error) {
 			if (active)
@@ -2595,7 +2697,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 	};
 
 	// SQLite point reads complete synchronously inside the admitted native owner.
-	const readClosedMembership: NonNullable<DurableLiveJournalStore["readClosedMembership"]> = async input => {
+	const readClosedMembership: NonNullable<DurableLiveJournalStore["readClosedMembership"]> = async (input) => {
 		{
 			const turn = backgroundSliceTurn();
 			if (turn !== undefined) await turn;
@@ -2603,8 +2705,11 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		const blocked = unavailable();
 		if (blocked !== undefined) return blocked;
 		let selected: ReturnType<typeof captureJournalClosedMembershipReadInput>;
-		try { selected = captureJournalClosedMembershipReadInput(input); }
-		catch { return failed("malformed-input"); }
+		try {
+			selected = captureJournalClosedMembershipReadInput(input);
+		} catch {
+			return failed("malformed-input");
+		}
 		const afterCapture = unavailable();
 		if (afterCapture !== undefined) return afterCapture;
 		let result: LiveJournalClosedMembershipReadResult;
@@ -2621,16 +2726,26 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				ELSE 'present' END AS kind,
 				CASE WHEN typeof(closed_membership_bytes)='blob' AND length(closed_membership_bytes)>0
 					AND length(closed_membership_bytes)<=? THEN closed_membership_bytes ELSE NULL END AS bytes
-				FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?`).get(
-				LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, selected.maxBytes, selected.maxBytes, ...scopeParameters(selected.scope));
-			if (row === undefined || row.kind === "missing") result = Object.freeze({ok: true, kind: "missing"});
+				FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?`
+			).get(
+				LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
+				selected.maxBytes,
+				selected.maxBytes,
+				...scopeParameters(selected.scope)
+			);
+			if (row === undefined || row.kind === "missing") result = Object.freeze({ ok: true, kind: "missing" });
 			else if (row.kind === "store-poisoned") result = failed("store-poisoned");
-			else if (row.kind === "read-budget-exceeded") result = Object.freeze({ok: false, kind: "read-budget-exceeded"});
-			else if (row.kind === "present") result = captureJournalClosedMembershipObservation(selected, selected.scope, row.bytes);
+			else if (row.kind === "read-budget-exceeded") result = Object.freeze({ ok: false, kind: "read-budget-exceeded" });
+			else if (row.kind === "present")
+				result = captureJournalClosedMembershipObservation(selected, selected.scope, row.bytes);
 			else result = failed("internal-invariant");
 			database.exec("COMMIT");
 		} catch {
-			try { database.exec("ROLLBACK"); } catch { /* Preserve the original failure. */ }
+			try {
+				database.exec("ROLLBACK");
+			} catch {
+				/* Preserve the original failure. */
+			}
 			return failed("substrate-failure");
 		}
 		if (!result.ok && result.kind === "store-poisoned") poison();
@@ -2759,12 +2874,19 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					"SELECT closed_membership_bytes FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?"
 				).get(...scopeParameters(selected.scope));
 				if (installed === null || current === undefined) refusal = "not-installed";
-				else if (current.closed_membership_bytes !== null &&
-					sameBytes(copyBlob(current.closed_membership_bytes), selected.exactCanonicalMembershipBytes)) {
+				else if (
+					current.closed_membership_bytes !== null &&
+					sameBytes(copyBlob(current.closed_membership_bytes), selected.exactCanonicalMembershipBytes)
+				) {
 					idempotent = true;
 					expectedAfter = { imageDigest: before.imageDigest, controlBytes: bytes };
-				} else if (current.closed_membership_bytes !== null &&
-					!journalClosedMembershipCanExtend(copyBlob(current.closed_membership_bytes), selected.exactCanonicalMembershipBytes))
+				} else if (
+					current.closed_membership_bytes !== null &&
+					!journalClosedMembershipCanExtend(
+						copyBlob(current.closed_membership_bytes),
+						selected.exactCanonicalMembershipBytes
+					)
+				)
 					refusal = "evidence-conflict";
 				else {
 					const mutation = admitJournalMutation(database, selected.scope);
@@ -2784,7 +2906,11 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 						configuredStatement(
 							database,
 							"UPDATE scopes SET closed_membership_bytes=? WHERE object_id=? AND epoch=? AND anchor_digest=? AND closed_membership_bytes IS ?"
-						).run(selected.exactCanonicalMembershipBytes, ...scopeParameters(selected.scope), current.closed_membership_bytes);
+						).run(
+							selected.exactCanonicalMembershipBytes,
+							...scopeParameters(selected.scope),
+							current.closed_membership_bytes
+						);
 						advanceMutation(mutation);
 						if (retirementImage(database, selected.scope.objectId, []).imageDigest !== after.imageDigest)
 							throw new Error("retirement-stale");
@@ -2866,23 +2992,28 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		let active = false;
 		try {
 			const lease = readReservations.current();
-			if (heldRetirementImage !== undefined &&
-				(heldRetirementImage.lease !== lease || heldRetirementImage.objectId !== objectId))
+			if (
+				heldRetirementImage !== undefined &&
+				(heldRetirementImage.lease !== lease || heldRetirementImage.objectId !== objectId)
+			)
 				heldRetirementImage = undefined;
 			if (lease !== undefined) {
 				await lease.check();
 				if (readReservations.current() !== lease) return failed("retirement-released");
-				const after = unavailable(); if (after !== undefined) return after;
+				const after = unavailable();
+				if (after !== undefined) return after;
 			}
 			const basis = heldRetirementImage;
 			let frames: Uint8Array[], image: LiveJournalRetirementImage, control: LiveJournalRetirementControl | null;
 			let verified: Readonly<JournalImageEntry> | undefined;
 			const carriers: { planBytes?: Uint8Array } = {};
 			if (basis !== undefined) {
-				frames = basis.frames.map(bytes => bytes.slice());
-				image = Object.freeze({...basis.image});
-				control = basis.controlBytes === undefined ? null :
-					retirementCodec.decode(basis.controlBytes.slice(), basis.planBytes?.slice());
+				frames = basis.frames.map((bytes) => bytes.slice());
+				image = Object.freeze({ ...basis.image });
+				control =
+					basis.controlBytes === undefined
+						? null
+						: retirementCodec.decode(basis.controlBytes.slice(), basis.planBytes?.slice());
 			} else {
 				frames = [];
 				beginJournalTransaction(database, "BEGIN");
@@ -2891,7 +3022,14 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				control = readRetirementControl(database, objectId, retirementCodec, carriers);
 				verified = verifiedImageEntry(database, objectId, image);
 			}
-			const drainSource = reconstructJournalRetirementDrainSource(control, image, frames, retirementFrame, drainSourceMemo, verified);
+			const drainSource = reconstructJournalRetirementDrainSource(
+				control,
+				image,
+				frames,
+				retirementFrame,
+				drainSourceMemo,
+				verified
+			);
 			if (basis === undefined) {
 				if (drainSource !== undefined && control !== null)
 					validateDrainNativeRows(database, control, drainRowsProof(verified, carriers.planBytes));
@@ -2902,33 +3040,43 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				await lease.check();
 				if (readReservations.current() !== lease) return failed("retirement-released");
 			}
-			const after = unavailable(); if (after !== undefined) return after;
+			const after = unavailable();
+			if (after !== undefined) return after;
 			if (image.scopeCount === 0) return failed("not-installed");
 			if (basis === undefined && lease !== undefined) {
 				const carriers = control === null ? undefined : retirementCodec.encode(control);
-				heldRetirementImage = Object.freeze({lease, objectId,
-					...(carriers === undefined ? {} : {controlBytes: carriers.controlBytes.slice(),
-						...(carriers.planBytes === undefined ? {} : {planBytes: carriers.planBytes.slice()})}),
-					image: Object.freeze({...image}), frames: Object.freeze(frames.map(bytes => bytes.slice())), token: Object.freeze({}),
-					enrollment: {observations: new WeakMap()}});
+				heldRetirementImage = Object.freeze({
+					lease,
+					objectId,
+					...(carriers === undefined
+						? {}
+						: {
+								controlBytes: carriers.controlBytes.slice(),
+								...(carriers.planBytes === undefined ? {} : { planBytes: carriers.planBytes.slice() }),
+							}),
+					image: Object.freeze({ ...image }),
+					frames: Object.freeze(frames.map((bytes) => bytes.slice())),
+					token: Object.freeze({}),
+					enrollment: { observations: new WeakMap() },
+				});
 			}
 			const observation: LiveJournalRetirementImageObservation = Object.freeze({
-					control,
-					exactCanonicalControlCarriers: Object.freeze(
-						control === null
-							? []
-							: (() => {
-									const bytes = retirementCodec.encode(control);
-									return [bytes.controlBytes, ...(bytes.planBytes === undefined ? [] : [bytes.planBytes])];
-								})()
-					),
-					image,
-					canonicalRows: Object.freeze(frames),
-					...(drainSource === undefined ? {} : { drainSource }),
+				control,
+				exactCanonicalControlCarriers: Object.freeze(
+					control === null
+						? []
+						: (() => {
+								const bytes = retirementCodec.encode(control);
+								return [bytes.controlBytes, ...(bytes.planBytes === undefined ? [] : [bytes.planBytes])];
+							})()
+				),
+				image,
+				canonicalRows: Object.freeze(frames),
+				...(drainSource === undefined ? {} : { drainSource }),
 			});
 			if (lease !== undefined && heldRetirementImage?.lease === lease && heldRetirementImage.objectId === objectId)
 				heldRetirementImage.enrollment.observations = new WeakMap([[observation, true]]);
-			return Object.freeze({ok: true, value: observation});
+			return Object.freeze({ ok: true, value: observation });
 		} catch (error) {
 			heldRetirementImage = undefined;
 			if (active)
@@ -2948,49 +3096,83 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 	// returned observation or native lease (not even through a weak reference).
 	const createCurrentProbe = (token: object, leaseToken: object): LiveJournalRetirementImageCurrentProbe => {
 		const probe: LiveJournalRetirementImageCurrentProbe = Object.freeze({
-			checkCurrent: async function (this: LiveJournalRetirementImageCurrentProbe): Promise<LiveJournalRetirementResult<null>> {
+			checkCurrent: async function (
+				this: LiveJournalRetirementImageCurrentProbe
+			): Promise<LiveJournalRetirementResult<null>> {
 				if (this !== probe) return failed("malformed-input");
-				const blocked = unavailable(); if (blocked !== undefined) return blocked;
+				const blocked = unavailable();
+				if (blocked !== undefined) return blocked;
 				try {
 					const lease = readReservations.current();
 					if (lease === undefined || retirementLeaseToken !== leaseToken) return failed("retirement-released");
 					// Enter the original native check on every successful delivery. No
 					// previous request, encoded image or authority substitutes for it.
 					await lease.check();
-					const after = unavailable(); if (after !== undefined) return after;
-					if (readReservations.current() !== lease || retirementLeaseToken !== leaseToken) return failed("retirement-released");
+					const after = unavailable();
+					if (after !== undefined) return after;
+					if (readReservations.current() !== lease || retirementLeaseToken !== leaseToken)
+						return failed("retirement-released");
 					return heldRetirementImage?.token === token
-						? Object.freeze({ok: true, value: null}) : failed("retirement-stale");
-				} catch { return failed("substrate-failure"); }
+						? Object.freeze({ ok: true, value: null })
+						: failed("retirement-stale");
+				} catch {
+					return failed("substrate-failure");
+				}
 			},
 		});
 		return probe;
 	};
-	Object.defineProperty(readRetirementImage, "captureCurrentProbe", {value: function (this: LiveJournalRetirementImageReader,
-		observation: LiveJournalRetirementImageObservation): LiveJournalRetirementImageCurrentProbe | undefined {
-		if (this !== readRetirementImage || unavailable() !== undefined) return undefined;
-		const basis = heldRetirementImage;
-		if (basis === undefined || !basis.enrollment.observations.has(observation)) return undefined;
-		basis.enrollment.observations.delete(observation);
-		try {
-			if (readReservations.current() !== basis.lease || retirementLeaseToken === undefined) return undefined;
-			const carriers = observation.control === null ? undefined : encodeJournalRetirementNativeCarriers(observation.control);
-			const expected = basis.controlBytes === undefined ? [] : [basis.controlBytes, ...(basis.planBytes === undefined ? [] : [basis.planBytes])];
-			if ((carriers === undefined) !== (basis.controlBytes === undefined) || carriers !== undefined &&
-				(!sameNativeControl(carriers.controlBytes, basis.controlBytes!) || !sameNativeControl(carriers.planBytes ?? null, basis.planBytes ?? null)) ||
-				observation.exactCanonicalControlCarriers.length !== expected.length ||
-				observation.exactCanonicalControlCarriers.some((bytes, i) => compareBytes(bytes, expected[i]!) !== 0) ||
-				observation.canonicalRows.length !== basis.frames.length ||
-				observation.canonicalRows.some((bytes, i) => compareBytes(bytes, basis.frames[i]!) !== 0) ||
-				!canonicalValuesEqual(observation.image, basis.image)) return undefined;
-			const control = basis.controlBytes === undefined ? null :
-					retirementCodec.decode(basis.controlBytes.slice(), basis.planBytes?.slice());
-			const drainSource = reconstructJournalRetirementDrainSource(control, basis.image, basis.frames, retirementFrame, drainSourceMemo);
-			if ((drainSource === undefined) !== (observation.drainSource === undefined) || drainSource !== undefined &&
-				!canonicalValuesEqual(drainSource, observation.drainSource)) return undefined;
-		} catch { return undefined; }
-		return createCurrentProbe(basis.token, retirementLeaseToken!);
-	}});
+	Object.defineProperty(readRetirementImage, "captureCurrentProbe", {
+		value: function (
+			this: LiveJournalRetirementImageReader,
+			observation: LiveJournalRetirementImageObservation
+		): LiveJournalRetirementImageCurrentProbe | undefined {
+			if (this !== readRetirementImage || unavailable() !== undefined) return undefined;
+			const basis = heldRetirementImage;
+			if (basis === undefined || !basis.enrollment.observations.has(observation)) return undefined;
+			basis.enrollment.observations.delete(observation);
+			try {
+				if (readReservations.current() !== basis.lease || retirementLeaseToken === undefined) return undefined;
+				const carriers =
+					observation.control === null ? undefined : encodeJournalRetirementNativeCarriers(observation.control);
+				const expected =
+					basis.controlBytes === undefined
+						? []
+						: [basis.controlBytes, ...(basis.planBytes === undefined ? [] : [basis.planBytes])];
+				if (
+					(carriers === undefined) !== (basis.controlBytes === undefined) ||
+					(carriers !== undefined &&
+						(!sameNativeControl(carriers.controlBytes, basis.controlBytes!) ||
+							!sameNativeControl(carriers.planBytes ?? null, basis.planBytes ?? null))) ||
+					observation.exactCanonicalControlCarriers.length !== expected.length ||
+					observation.exactCanonicalControlCarriers.some((bytes, i) => compareBytes(bytes, expected[i]!) !== 0) ||
+					observation.canonicalRows.length !== basis.frames.length ||
+					observation.canonicalRows.some((bytes, i) => compareBytes(bytes, basis.frames[i]!) !== 0) ||
+					!canonicalValuesEqual(observation.image, basis.image)
+				)
+					return undefined;
+				const control =
+					basis.controlBytes === undefined
+						? null
+						: retirementCodec.decode(basis.controlBytes.slice(), basis.planBytes?.slice());
+				const drainSource = reconstructJournalRetirementDrainSource(
+					control,
+					basis.image,
+					basis.frames,
+					retirementFrame,
+					drainSourceMemo
+				);
+				if (
+					(drainSource === undefined) !== (observation.drainSource === undefined) ||
+					(drainSource !== undefined && !canonicalValuesEqual(drainSource, observation.drainSource))
+				)
+					return undefined;
+			} catch {
+				return undefined;
+			}
+			return createCurrentProbe(basis.token, retirementLeaseToken!);
+		},
+	});
 	Object.freeze(readRetirementImage);
 	const acquireRetirementControl = async (
 		input: Readonly<{ objectId: string }>
@@ -3027,7 +3209,14 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			const carriers: { planBytes?: Uint8Array } = {};
 			const prior = readRetirementControl(database, objectId, retirementCodec, carriers);
 			const verified = verifiedImageEntry(database, objectId, image);
-			drainSource = reconstructJournalRetirementDrainSource(prior, image, frames, retirementFrame, drainSourceMemo, verified);
+			drainSource = reconstructJournalRetirementDrainSource(
+				prior,
+				image,
+				frames,
+				retirementFrame,
+				drainSourceMemo,
+				verified
+			);
 			if (drainSource !== undefined && prior !== null)
 				validateDrainNativeRows(database, prior, drainRowsProof(verified, carriers.planBytes));
 			database.exec("COMMIT");
@@ -3039,50 +3228,50 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				// otherwise after the holder's ROLLBACK, never sleeping in the busy handler. Its own BEGIN IMMEDIATE
 				// recheck (no control yet, the image unchanged) decides at that point.
 				const birth = (): LiveJournalRetirementResult<never> | LiveJournalRetirementControl => {
-				const beforeBirth = unavailable();
-				if (beforeBirth !== undefined) return beforeBirth;
-				const born = {
-					kind: "v3-live-journal-retirement-control-1" as const,
-					objectId,
-					incarnation: randomBytes(32).toString("hex"),
-					revision: 0,
-					sequence: 0,
-					active: null,
-					completed: null,
-				};
-				database.exec("BEGIN IMMEDIATE");
-				active = true;
-				const actual = readRetirementControl(database, objectId, retirementCodec);
-				if (actual !== null || retirementImage(database, objectId).imageDigest !== image.imageDigest) {
-					database.exec("ROLLBACK");
-					active = false;
-					return failed("retirement-stale");
-				}
-				writeRetirementControl(database, born);
-				try {
+					const beforeBirth = unavailable();
+					if (beforeBirth !== undefined) return beforeBirth;
+					const born = {
+						kind: "v3-live-journal-retirement-control-1" as const,
+						objectId,
+						incarnation: randomBytes(32).toString("hex"),
+						revision: 0,
+						sequence: 0,
+						active: null,
+						completed: null,
+					};
+					database.exec("BEGIN IMMEDIATE");
+					active = true;
+					const actual = readRetirementControl(database, objectId, retirementCodec);
+					if (actual !== null || retirementImage(database, objectId).imageDigest !== image.imageDigest) {
+						database.exec("ROLLBACK");
+						active = false;
+						return failed("retirement-stale");
+					}
+					writeRetirementControl(database, born);
+					try {
+						database.exec("COMMIT");
+						active = false;
+					} catch {
+						try {
+							database.exec("ROLLBACK");
+						} catch {
+							/* The native transaction may already be terminal; preserve primary/readback. */
+						}
+						active = false;
+					}
+					database.exec("BEGIN");
+					active = true;
+					const readback = readRetirementControl(database, objectId, retirementCodec),
+						after = retirementImage(database, objectId);
 					database.exec("COMMIT");
 					active = false;
-				} catch {
-					try {
-						database.exec("ROLLBACK");
-					} catch {
-						/* The native transaction may already be terminal; preserve primary/readback. */
-					}
-					active = false;
-				}
-				database.exec("BEGIN");
-				active = true;
-				const readback = readRetirementControl(database, objectId, retirementCodec),
-					after = retirementImage(database, objectId);
-				database.exec("COMMIT");
-				active = false;
-				if (
-					readback === null ||
-					!sameBytes(encodeJournalRetirementControl(readback), encodeJournalRetirementControl(born)) ||
-					after.imageDigest !== image.imageDigest
-				)
-					return failed("outcome-unknown");
-				return readback;
+					if (
+						readback === null ||
+						!sameBytes(encodeJournalRetirementControl(readback), encodeJournalRetirementControl(born)) ||
+						after.imageDigest !== image.imageDigest
+					)
+						return failed("outcome-unknown");
+					return readback;
 				};
 				const outcome = hooks?.birthGate === undefined ? birth() : await hooks.birthGate(birth);
 				if ("ok" in outcome) return outcome;
@@ -3112,7 +3301,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					let active = false,
 						attempted = false;
 					// The rows verified current at the transaction's last row read (see adoptCommittedImage).
-					let verified: Readonly<JournalImageEntry> | undefined, opened: JournalImageCurrency | undefined,
+					let verified: Readonly<JournalImageEntry> | undefined,
+						opened: JournalImageCurrency | undefined,
 						proved: JournalImageCurrency | undefined;
 					try {
 						beginJournalTransaction(database, "BEGIN IMMEDIATE");
@@ -3156,20 +3346,31 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 									deletingScope = undefined;
 								}
 							}
-							const after = journalConnectionCurrency(database), pre = verified;
+							const after = journalConnectionCurrency(database),
+								pre = verified;
 							// Exactly these rows changed (see internal/journal-residual-image.ts).
-							const exact = pre !== undefined && after.schemaVersion === before.schemaVersion &&
+							const exact =
+								pre !== undefined &&
+								after.schemaVersion === before.schemaVersion &&
 								after.totalChanges - before.totalChanges === deletions.length;
 							const residual = exact ? deriveResidualEntry(database, objectId, pre, deletions) : undefined;
 							const residualImage = residual?.image ?? retirementImage(database, objectId);
 							if (next.drain == null || residualImage.imageDigest !== next.drain.residualImageDigest)
 								throw new Error("retirement-stale");
-							const nextProof = drainRowsProof(residual ?? verifiedImageEntry(database, objectId, residualImage),
-								nextCarriers.planBytes);
-							if (residual !== undefined && pre !== undefined && nextProof !== undefined && carriers.planBytes !== undefined &&
-								actual.drain != null && sameBytes(carriers.planBytes, nextProof.planBytes) &&
+							const nextProof = drainRowsProof(
+								residual ?? verifiedImageEntry(database, objectId, residualImage),
+								nextCarriers.planBytes
+							);
+							if (
+								residual !== undefined &&
+								pre !== undefined &&
+								nextProof !== undefined &&
+								carriers.planBytes !== undefined &&
+								actual.drain != null &&
+								sameBytes(carriers.planBytes, nextProof.planBytes) &&
 								extendsDrainValidation(actual, next, deletions) &&
-								drainValidated(database, pre, carriers.planBytes, actual.drain.cursor)) {
+								drainValidated(database, pre, carriers.planBytes, actual.drain.cursor)
+							) {
 								if (journalResidualImageDebug()) validateDrainNativeRowsInFull(database, next.drain);
 								rememberDrainValidated(database, residual, nextProof.planBytes, next.drain.cursor);
 							} else validateDrainNativeRows(database, next, nextProof);
@@ -3204,10 +3405,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 						const bytes = retirementCodec.encode(actual);
 						const nextImage =
 							deletions !== undefined && deletions.length > 0 ? next.drain?.residualImageDigest : image.imageDigest;
-						if (
-							sameRetirementNativeCarriers(bytes, nextCarriers) &&
-							nativeImage.imageDigest === nextImage
-						)
+						if (sameRetirementNativeCarriers(bytes, nextCarriers) && nativeImage.imageDigest === nextImage)
 							return { ok: true, value: actual };
 						if (sameRetirementNativeCarriers(bytes, expected) && nativeImage.imageDigest === image.imageDigest)
 							return failed("substrate-failure");
@@ -3293,11 +3491,14 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 			const lease = await readReservations.acquire();
 			const token = Object.freeze({});
 			retirementLeaseToken = token;
-			const view = Object.freeze({check: () => lease.check(), release: (): Promise<void> => {
-				if (heldRetirementImage?.lease === lease) heldRetirementImage = undefined;
-				if (retirementLeaseToken === token) retirementLeaseToken = undefined;
-				return lease.release();
-			}});
+			const view = Object.freeze({
+				check: () => lease.check(),
+				release: (): Promise<void> => {
+					if (heldRetirementImage?.lease === lease) heldRetirementImage = undefined;
+					if (retirementLeaseToken === token) retirementLeaseToken = undefined;
+					return lease.release();
+				},
+			});
 			// Route A (row 201): the view's check is the lease's own, so the durable worker may watch it.
 			linkHoldView(view, lease);
 			return view;
@@ -3418,7 +3619,10 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 					).get(selected.objectId, selected.epoch);
 					throw new Error(present === undefined ? "not-installed" : "wrong-scope");
 				}
-				if (!addressed && captureAddressedClosure({ rows: storedRows ?? [], scope }, snapshotValidation) === undefined) {
+				if (
+					!addressed &&
+					captureAddressedClosure({ rows: storedRows ?? [], scope }, snapshotValidation) === undefined
+				) {
 					coordVerifiedScopesByDb.get(coordDb)?.delete(watermarkKey(selected));
 					poison();
 					throw new Error("store-poisoned");
@@ -3642,7 +3846,8 @@ export async function acquireNodeRoomJournalRetirement(
 	input: Readonly<{ objectId: string }>
 ): Promise<LiveJournalRetirementResult<LiveJournalRetirementControlRead>> {
 	const entry = typeof store === "object" && store !== null ? roomJournalStores.get(store) : undefined;
-	if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	if (entry === undefined || entry.roomFilename !== resolve(roomFilename))
+		throw new TypeError("RETENTION_FOREIGN_OWNER");
 	const objectId = captureJournalRetirementObject(input);
 	return session.runWrite(async (database) => {
 		const frames: Uint8Array[] = [];
@@ -3735,7 +3940,8 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 		} else {
 			const plainControlRow = {
 				objectId,
-				record: rawControlRow.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : rawControlRow.record,
+				record:
+					rawControlRow.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : rawControlRow.record,
 				...(rawControlRow.plan_record instanceof Uint8Array
 					? { planRecord: new Uint8Array(rawControlRow.plan_record) }
 					: {}),
@@ -3751,10 +3957,13 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 		}
 		if (control.active !== null) retentionStale("journal:active");
 		const drain = control.drain ?? null;
-		if (drain !== null && drain.cursor !== journalRetirementDrainItemCount(drain.plan))
-			retentionStale("journal:drain");
+		if (drain !== null && drain.cursor !== journalRetirementDrainItemCount(drain.plan)) retentionStale("journal:drain");
 
-		const { revision: _revision, drain: _drain, ...state } = control as LiveJournalRetirementControl & {
+		const {
+			revision: _revision,
+			drain: _drain,
+			...state
+		} = control as LiveJournalRetirementControl & {
 			drain?: unknown;
 		};
 		const base = birth ? RETENTION_ABSENT_BASE : retentionValueDigest("retirementControls", objectId, state);
@@ -3799,9 +4008,14 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 			journalRetirementFrameDigest(journalRetirementCanonicalRow("scopes", header.key, header.raw));
 
 		const expected = new Map(
-			selection.survivors.journalHeaders.map((row) => [JSON.stringify([...scopeParameters(row.scope)]), row.nativeFrameDigest])
+			selection.survivors.journalHeaders.map((row) => [
+				JSON.stringify([...scopeParameters(row.scope)]),
+				row.nativeFrameDigest,
+			])
 		);
-		const rewritten = new Set(selection.survivors.journalRewritten.map((scope) => JSON.stringify([...scopeParameters(scope)])));
+		const rewritten = new Set(
+			selection.survivors.journalRewritten.map((scope) => JSON.stringify([...scopeParameters(scope)]))
+		);
 		const retiring = new Set(chosen.headers.map((row) => JSON.stringify([...scopeParameters(row.scope)])));
 		for (const header of headers) {
 			if (header.scope.epoch > through) continue;
@@ -3903,7 +4117,10 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 				)
 					retentionStale("journal:prefix-row-key");
 				const key = [...header.key, journalSeq];
-				if (journalRetirementFrameDigest(journalRetirementCanonicalRow("accepted_entries", key, captured)) !== selected.nativeFrameDigest)
+				if (
+					journalRetirementFrameDigest(journalRetirementCanonicalRow("accepted_entries", key, captured)) !==
+					selected.nativeFrameDigest
+				)
 					retentionStale("journal:prefix-row-changed");
 				deletes.push(
 					Object.freeze({
@@ -3937,7 +4154,9 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 						scope.epoch > prior.throughEpoch ||
 						prior.protectedScopes.some((hole) => sameJournalScopeKey(hole, scope)))
 			)
-			.map((scope) => Object.freeze({ objectId: scope.objectId, epoch: scope.epoch, anchorDigest: scope.anchorDigest }));
+			.map((scope) =>
+				Object.freeze({ objectId: scope.objectId, epoch: scope.epoch, anchorDigest: scope.anchorDigest })
+			);
 		if (protectedScopes.length > LIVE_JOURNAL_RETIREMENT_LIMITS.maxScopes)
 			throw new RoomRetentionRefusal("RETENTION_CAPACITY", "journal:protected-scopes");
 
@@ -4041,6 +4260,7 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 
 export function nodeRoomJournalRetentionSection(store: unknown, roomFilename: string): NodeRoomRetentionSection {
 	const entry = typeof store === "object" && store !== null ? roomJournalStores.get(store) : undefined;
-	if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	if (entry === undefined || entry.roomFilename !== resolve(roomFilename))
+		throw new TypeError("RETENTION_FOREIGN_OWNER");
 	return nodeJournalRetentionSection;
 }
