@@ -66,6 +66,10 @@ test("the inventory covers every adapter operation, recovery path, write set, an
 	);
 	for (const row of PHASE_2E5_BROWSER_REQUEST_INVENTORY) {
 		expect(row.writes).toEqual(row.requests.filter(({ kind }) => kind === "add" || kind === "put"));
+		if (row.requestWaveSizes !== undefined) {
+			expect(row.requestWaveSizes.every((size) => Number.isInteger(size) && size > 0)).toBe(true);
+			expect(row.requestWaveSizes.reduce((total, size) => total + size, 0)).toBe(row.requests.length);
+		}
 	}
 });
 
