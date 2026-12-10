@@ -2,10 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { encodeCanonical } from "../packages/canonical/src/index.js";
 import { type SnapshotChunkDescriptor, verifySnapshotStream } from "../packages/compaction/src/snapshot-stream.js";
-import {
-	encodeSnapshotTransfer,
-	SNAPSHOT_MANIFEST_MAX_BYTES,
-} from "../packages/protocol-v3/src/snapshot-transfer.js";
+import { encodeSnapshotTransfer, SNAPSHOT_MANIFEST_MAX_BYTES } from "../packages/protocol-v3/src/snapshot-transfer.js";
 
 // RED (room state limit, finding C): a snapshot payload larger than one chunk (131,072 bytes) can
 // never be sealed or transferred. encodeSnapshotTransfer cuts the payload into chunks with

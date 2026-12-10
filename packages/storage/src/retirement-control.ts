@@ -1031,7 +1031,11 @@ export function decodeAheRetirementControl(bytes: Uint8Array): StoreResult<AheRe
 	}
 }
 // Verify-once decode + canonical re-encode, keyed by exact control bytes.
-const verifiedControls = new ExactBytesMemo<AheRetirementControl>(64, 2 * 1024 * 1024, AHE_RETIREMENT_CONTROL_LIMITS.maxBytes);
+const verifiedControls = new ExactBytesMemo<AheRetirementControl>(
+	64,
+	2 * 1024 * 1024,
+	AHE_RETIREMENT_CONTROL_LIMITS.maxBytes
+);
 
 /**
  * Builds a one-use observation under the native store's captured CAS, without a second registry.
@@ -1127,11 +1131,15 @@ export function createAheRetirementControlRead(
 			};
 			const recordHash = digestBlob(encodeGenerationRecordV1(record));
 			if (!recordHash.ok) throw new TypeError("candidate record invalid");
-			const existingGenerationRecordDigest = original.existingGenerationRecordDigest === undefined ? undefined :
-				digest(original.existingGenerationRecordDigest);
-			if (existingGenerationRecordDigest !== undefined &&
-				(existingGenerationRecordDigest !== recordHash.value || blobs.length !== 0))
-				return Promise.resolve({ok: false, reason: "INVALID_ARGUMENT"});
+			const existingGenerationRecordDigest =
+				original.existingGenerationRecordDigest === undefined
+					? undefined
+					: digest(original.existingGenerationRecordDigest);
+			if (
+				existingGenerationRecordDigest !== undefined &&
+				(existingGenerationRecordDigest !== recordHash.value || blobs.length !== 0)
+			)
+				return Promise.resolve({ ok: false, reason: "INVALID_ARGUMENT" });
 			const nominated = nominee(
 				{
 					epoch: original.epoch,
@@ -1144,11 +1152,8 @@ export function createAheRetirementControlRead(
 				ownControl.objectId
 			);
 			if (
-				(phase === "stage" &&
-					ownControl.nominee !== null &&
-					!canonicalValuesEqual(ownControl.nominee, nominated)) ||
-				(phase === "publish" &&
-					(!ownControl.nominee || !canonicalValuesEqual(ownControl.nominee, nominated)))
+				(phase === "stage" && ownControl.nominee !== null && !canonicalValuesEqual(ownControl.nominee, nominated)) ||
+				(phase === "publish" && (!ownControl.nominee || !canonicalValuesEqual(ownControl.nominee, nominated)))
 			)
 				return Promise.resolve({ ok: false, reason: "ILLEGAL_TRANSITION" });
 			const next = captureAheRetirementControl(nominatedFutureControlFields({ ...ownControl }, phase, nominated));
@@ -1161,7 +1166,7 @@ export function createAheRetirementControlRead(
 					baseExpectedHead,
 					closure,
 					blobs,
-					...(existingGenerationRecordDigest === undefined ? {} : {existingGenerationRecordDigest}),
+					...(existingGenerationRecordDigest === undefined ? {} : { existingGenerationRecordDigest }),
 				},
 			});
 		} catch {
@@ -1185,8 +1190,7 @@ export function createAheRetirementControlRead(
 			let next: AheRetirementControl;
 			try {
 				const preparation = captureAheRetirementPreparation(input, ownControl.objectId);
-				if (!sameOwnHead(preparation.head))
-					return Promise.resolve({ ok: false, reason: "READ_STALE_HEAD" });
+				if (!sameOwnHead(preparation.head)) return Promise.resolve({ ok: false, reason: "READ_STALE_HEAD" });
 				if (ownControl.active !== null || ownControl.completed !== null)
 					return Promise.resolve({ ok: false, reason: "RETIREMENT_FENCED" });
 				if (ownControl.revision === Number.MAX_SAFE_INTEGER || ownControl.sequence === Number.MAX_SAFE_INTEGER)
@@ -1222,8 +1226,7 @@ export function createAheRetirementControlRead(
 					(ownControl.completed !== null && ownControl.kind !== "ahe-retirement-control-3")
 				)
 					return Promise.resolve({ ok: false, reason: "RETIREMENT_FENCED" });
-				if (!sameOwnHead(preparation.head))
-					return Promise.resolve({ ok: false, reason: "READ_STALE_HEAD" });
+				if (!sameOwnHead(preparation.head)) return Promise.resolve({ ok: false, reason: "READ_STALE_HEAD" });
 				const completed = ownControl.completed;
 				if (
 					preparation.generationSource &&
@@ -1318,10 +1321,7 @@ export function createAheRetirementControlRead(
 				return Promise.resolve({ ok: false, reason: "RETIREMENT_FENCED" });
 			if (ownControl.revision === Number.MAX_SAFE_INTEGER)
 				return Promise.resolve({ ok: false, reason: "REVISION_EXHAUSTED" });
-			if (
-				ownImageDigest !== drain.source.sourceImageDigest ||
-				!sameOwnHead(drain.source.reclamation.expectedHead)
-			)
+			if (ownImageDigest !== drain.source.sourceImageDigest || !sameOwnHead(drain.source.reclamation.expectedHead))
 				return Promise.resolve({ ok: false, reason: "READ_STALE_ROLE_VIEW" });
 			const next = captureAheRetirementControl({
 				...ownControl,

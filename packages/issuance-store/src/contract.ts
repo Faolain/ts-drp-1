@@ -3,7 +3,15 @@ import { decodeCanonicalExactness, scanCanonicalFields } from "@ts-drp/canonical
 import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 
 import { durablePreimageHeader } from "./preimage-header.js";
-import { MAXIMUM_DURABLE_ISSUANCE_SCOPE_UTF16_UNITS, MAXIMUM_DURABLE_ISSUE_BATCH_COMMITS, SETTLEMENT_HAND_BACK_LIMITS, SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES, SETTLEMENT_REPLACEMENT_MAX_INTENTS, SETTLEMENT_SOURCE_AUTHORITY_LIMITS, SETTLEMENT_REPLACEMENT_DIGEST_LIMITS } from "./types.js";
+import {
+	MAXIMUM_DURABLE_ISSUANCE_SCOPE_UTF16_UNITS,
+	MAXIMUM_DURABLE_ISSUE_BATCH_COMMITS,
+	SETTLEMENT_HAND_BACK_LIMITS,
+	SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES,
+	SETTLEMENT_REPLACEMENT_MAX_INTENTS,
+	SETTLEMENT_SOURCE_AUTHORITY_LIMITS,
+	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
+} from "./types.js";
 import type {
 	DurableIssuanceError,
 	DurableIssuanceErrorCode,
@@ -238,7 +246,9 @@ export function durablePreimageMatchesScopeAndSequence(
 ): boolean {
 	try {
 		const header = durablePreimageHeader(canonicalPreimageBytes);
-		return header.author === scope.author && header.objectId === scope.objectId && header.authorSequence === authorSequence;
+		return (
+			header.author === scope.author && header.objectId === scope.objectId && header.authorSequence === authorSequence
+		);
 	} catch {
 		return false;
 	}
@@ -345,24 +355,24 @@ export function cloneDurableIssueCommit(commit: DurableIssueCommit): DurableIssu
 											: { originSequence: commit.planEffect.originSequence }),
 										sourceSequence: commit.planEffect.sourceSequence,
 									}
-							: "fromIntent" in commit.planEffect
-								? {
-										fromIntent: commit.planEffect.fromIntent,
-										intentDigest: new Uint8Array(commit.planEffect.intentDigest),
-										kind: "replacement" as const,
-										sourceSequence: commit.planEffect.sourceSequence,
-										...(commit.planEffect.sourceObjectId === undefined
-											? {}
-											: { sourceObjectId: commit.planEffect.sourceObjectId }),
-										throughIntent: commit.planEffect.throughIntent,
-									}
-								: {
-										kind: "replacement" as const,
-										sourceSequence: commit.planEffect.sourceSequence,
-										...(commit.planEffect.sourceObjectId === undefined
-											? {}
-											: { sourceObjectId: commit.planEffect.sourceObjectId }),
-									},
+								: "fromIntent" in commit.planEffect
+									? {
+											fromIntent: commit.planEffect.fromIntent,
+											intentDigest: new Uint8Array(commit.planEffect.intentDigest),
+											kind: "replacement" as const,
+											sourceSequence: commit.planEffect.sourceSequence,
+											...(commit.planEffect.sourceObjectId === undefined
+												? {}
+												: { sourceObjectId: commit.planEffect.sourceObjectId }),
+											throughIntent: commit.planEffect.throughIntent,
+										}
+									: {
+											kind: "replacement" as const,
+											sourceSequence: commit.planEffect.sourceSequence,
+											...(commit.planEffect.sourceObjectId === undefined
+												? {}
+												: { sourceObjectId: commit.planEffect.sourceObjectId }),
+										},
 				}),
 	};
 }
@@ -522,9 +532,11 @@ function copySettlementInheritance(value: unknown): SettlementInheritance | unde
 
 function copySettlementPlanEntry(value: unknown): SettlementPlanEntry | undefined {
 	const hasSourceContext = typeof value === "object" && value !== null && Object.hasOwn(value, "sourceContextDigest");
-	const hasSourceResolution = typeof value === "object" && value !== null && Object.hasOwn(value, "sourceResolutionDigest");
+	const hasSourceResolution =
+		typeof value === "object" && value !== null && Object.hasOwn(value, "sourceResolutionDigest");
 	const hasResolutionKind = typeof value === "object" && value !== null && Object.hasOwn(value, "sourceResolutionKind");
-	const hasResolutionScope = typeof value === "object" && value !== null && Object.hasOwn(value, "sourceResolutionScope");
+	const hasResolutionScope =
+		typeof value === "object" && value !== null && Object.hasOwn(value, "sourceResolutionScope");
 	const hasSourceObjectId =
 		typeof value === "object" && value !== null && Object.prototype.hasOwnProperty.call(value, "sourceObjectId");
 	const hasTransformRefusal =
@@ -563,7 +575,9 @@ function copySettlementPlanEntry(value: unknown): SettlementPlanEntry | undefine
 	}
 	const sourceDigest = copyDurableIssuanceBytes(value.sourceDigest);
 	const sourceContextDigest = hasSourceContext ? copyDurableIssuanceBytes(value.sourceContextDigest) : undefined;
-	const sourceResolutionDigest = hasSourceResolution ? copyDurableIssuanceBytes(value.sourceResolutionDigest) : undefined;
+	const sourceResolutionDigest = hasSourceResolution
+		? copyDurableIssuanceBytes(value.sourceResolutionDigest)
+		: undefined;
 	const replacementProgress = hasProgress ? copySettlementReplacementProgress(value.replacementProgress) : undefined;
 	const inheritance = hasInheritance ? copySettlementInheritance(value.inheritance) : undefined;
 	const rawRefusal = hasTransformRefusal ? value.transformRefusal : undefined;
@@ -612,21 +626,36 @@ function copySettlementPlanEntry(value: unknown): SettlementPlanEntry | undefine
 		// A resolution is exactly one of two signed terminal proofs: received-close
 		// completion (`committed`) or local-author expiry (`expire`). Each has its
 		// own native reopen verifier; neither may carry replacement work.
-		(hasSourceResolution && (sourceResolutionDigest?.byteLength !== 32 || (!hasResolutionScope && (!hasSourceContext ||
-			(value.disposition !== "committed" && value.disposition !== "expire"))))) ||
+		(hasSourceResolution &&
+			(sourceResolutionDigest?.byteLength !== 32 ||
+				(!hasResolutionScope &&
+					(!hasSourceContext || (value.disposition !== "committed" && value.disposition !== "expire"))))) ||
 		(value.disposition === "expire" && hasSourceResolution && (value.replacementSequence !== null || hasInheritance)) ||
 		// A frontier resolution is a signed expiry decided on the creator's signed frontier; a replacement
 		// resolution releases a replaced source whose replacement is committed (replaced-source scope only).
-		(hasResolutionKind && ((value.sourceResolutionKind !== "frontier" && value.sourceResolutionKind !== "replacement") ||
-			!hasSourceResolution || (value.sourceResolutionKind === "replacement" && !hasResolutionScope) ||
-			(!hasResolutionScope && value.disposition !== "expire") || hasProgress || hasTransformRefusal)) ||
+		(hasResolutionKind &&
+			((value.sourceResolutionKind !== "frontier" && value.sourceResolutionKind !== "replacement") ||
+				!hasSourceResolution ||
+				(value.sourceResolutionKind === "replacement" && !hasResolutionScope) ||
+				(!hasResolutionScope && value.disposition !== "expire") ||
+				hasProgress ||
+				hasTransformRefusal)) ||
 		// A replaced-source resolution: the frontier resolution of a completed single replacement's source.
-		(hasResolutionScope && (value.sourceResolutionScope !== "replaced-source" || !hasResolutionKind || !hasSourceResolution ||
-			(value.disposition !== "rebase" && value.disposition !== "transform") || value.replacementSequence === null ||
-			hasProgress || hasTransformRefusal || hasSourceObjectId || hasInheritance)) ||
-		(value.disposition === "committed" && (!hasSourceResolution || value.replacementSequence !== null || hasProgress || hasInheritance)) ||
+		(hasResolutionScope &&
+			(value.sourceResolutionScope !== "replaced-source" ||
+				!hasResolutionKind ||
+				!hasSourceResolution ||
+				(value.disposition !== "rebase" && value.disposition !== "transform") ||
+				value.replacementSequence === null ||
+				hasProgress ||
+				hasTransformRefusal ||
+				hasSourceObjectId ||
+				hasInheritance)) ||
+		(value.disposition === "committed" &&
+			(!hasSourceResolution || value.replacementSequence !== null || hasProgress || hasInheritance)) ||
 		(hasSourceObjectId && (!isValidDurableScopeField(value.sourceObjectId) || value.disposition === "inherited")) ||
-		(hasTransformRefusal && (transformRefusal === undefined || (value.disposition !== "transform" && !hasHandedBack))) ||
+		(hasTransformRefusal &&
+			(transformRefusal === undefined || (value.disposition !== "transform" && !hasHandedBack))) ||
 		(hasProgress && replacementProgress === undefined) ||
 		(hasInheritance && inheritance === undefined) ||
 		(value.disposition === "inherited"
@@ -746,7 +775,8 @@ export function compareSettlementHandBacks(
  * @returns The detached records, or undefined when invalid.
  */
 function copySettlementHandBacks(value: unknown): SettlementHandBack[] | undefined {
-	if (!Array.isArray(value) || value.length === 0 || value.length > SETTLEMENT_HAND_BACK_LIMITS.maxRecords) return undefined;
+	if (!Array.isArray(value) || value.length === 0 || value.length > SETTLEMENT_HAND_BACK_LIMITS.maxRecords)
+		return undefined;
 	const records: SettlementHandBack[] = [];
 	const keys = new Set<string>();
 	let bytes = 0;
@@ -1114,12 +1144,18 @@ export function copySettlementPlan(value: unknown, scope: DurableIssueScope): Se
 	const hasContexts = typeof value === "object" && value !== null && Object.hasOwn(value, "sourceContexts");
 	const hasHandBacks = typeof value === "object" && value !== null && Object.hasOwn(value, "handBacks");
 	const hasMemberFrontier = typeof value === "object" && value !== null && Object.hasOwn(value, "memberFrontier");
-	const hasCompletedSourceCustody = typeof value === "object" && value !== null && Object.hasOwn(value, "completedSourceCustody");
+	const hasCompletedSourceCustody =
+		typeof value === "object" && value !== null && Object.hasOwn(value, "completedSourceCustody");
 	const hasReissueOrigins = typeof value === "object" && value !== null && Object.hasOwn(value, "reissueOrigins");
 	const hasSourceAuthorities = typeof value === "object" && value !== null && Object.hasOwn(value, "sourceAuthorities");
 	if (
-		!isClosedDurableIssuanceRecord(value, ["entries", "fenceSequence", "revision", "scope",
-			...(hasContexts ? ["sourceContexts"] : []), ...(hasHandBacks ? ["handBacks"] : []),
+		!isClosedDurableIssuanceRecord(value, [
+			"entries",
+			"fenceSequence",
+			"revision",
+			"scope",
+			...(hasContexts ? ["sourceContexts"] : []),
+			...(hasHandBacks ? ["handBacks"] : []),
 			...(hasMemberFrontier ? ["memberFrontier"] : []),
 			...(hasCompletedSourceCustody ? ["completedSourceCustody"] : []),
 			...(hasReissueOrigins ? ["reissueOrigins"] : []),
@@ -1160,27 +1196,52 @@ export function copySettlementPlan(value: unknown, scope: DurableIssueScope): Se
 	}
 	const sourceContexts: SettlementSourceContext[] = [];
 	if (hasContexts) {
-		if (!Array.isArray(value.sourceContexts) || value.sourceContexts.length === 0 ||
-			value.sourceContexts.length > entries.length * 2) return undefined;
+		if (
+			!Array.isArray(value.sourceContexts) ||
+			value.sourceContexts.length === 0 ||
+			value.sourceContexts.length > entries.length * 2
+		)
+			return undefined;
 		let priorDigest = "";
 		let contextBytes = 0;
 		for (const raw of value.sourceContexts) {
 			if (!isClosedDurableIssuanceRecord(raw, ["digest", "exactCanonicalContextBytes"])) return undefined;
 			const digest = copyDurableIssuanceBytes(raw.digest);
 			const bytes = copyDurableIssuanceBytes(raw.exactCanonicalContextBytes);
-			if (digest?.byteLength !== 32 || bytes === undefined ||
+			if (
+				digest?.byteLength !== 32 ||
+				bytes === undefined ||
 				(contextBytes += bytes.byteLength) > SETTLEMENT_REPLACEMENT_DIGEST_LIMITS.maxBytes ||
-				!durableIssuanceBytesEqual(digest, hashDomain("ts-drp/settlement-source-context/v1", bytes))) return undefined;
-			const key = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-			if (key <= priorDigest || !entries.some(entry => [entry.sourceContextDigest, entry.sourceResolutionDigest]
-				.some(reference => reference !== undefined && durableIssuanceBytesEqual(reference, digest)))) return undefined;
+				!durableIssuanceBytesEqual(digest, hashDomain("ts-drp/settlement-source-context/v1", bytes))
+			)
+				return undefined;
+			const key = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+			if (
+				key <= priorDigest ||
+				!entries.some((entry) =>
+					[entry.sourceContextDigest, entry.sourceResolutionDigest].some(
+						(reference) => reference !== undefined && durableIssuanceBytesEqual(reference, digest)
+					)
+				)
+			)
+				return undefined;
 			priorDigest = key;
-			sourceContexts.push({digest, exactCanonicalContextBytes: bytes});
+			sourceContexts.push({ digest, exactCanonicalContextBytes: bytes });
 		}
 	}
-	if (entries.some(entry => [entry.sourceContextDigest, entry.sourceResolutionDigest].some(reference =>
-		reference !== undefined && !sourceContexts.some(context => durableIssuanceBytesEqual(reference, context.digest))))) return undefined;
-	const sourceAuthorities = hasSourceAuthorities ? copySettlementSourceAuthorities(value.sourceAuthorities, entries) : undefined;
+	if (
+		entries.some((entry) =>
+			[entry.sourceContextDigest, entry.sourceResolutionDigest].some(
+				(reference) =>
+					reference !== undefined &&
+					!sourceContexts.some((context) => durableIssuanceBytesEqual(reference, context.digest))
+			)
+		)
+	)
+		return undefined;
+	const sourceAuthorities = hasSourceAuthorities
+		? copySettlementSourceAuthorities(value.sourceAuthorities, entries)
+		: undefined;
 	if (hasSourceAuthorities && sourceAuthorities === undefined) return undefined;
 	return {
 		entries,
@@ -1214,7 +1275,9 @@ export function settlementEntryOwesReplacement(entry: SettlementPlanEntry): bool
  * @param entry - A validated entry.
  * @returns The external room, or undefined for an own row.
  */
-export function settlementEntrySourceRoom(entry: Pick<SettlementPlanEntry, "inheritance" | "sourceObjectId">): string | undefined {
+export function settlementEntrySourceRoom(
+	entry: Pick<SettlementPlanEntry, "inheritance" | "sourceObjectId">
+): string | undefined {
 	return entry.sourceObjectId ?? entry.inheritance?.sourceObjectId;
 }
 
@@ -1273,7 +1336,8 @@ export function compareSettlementEntries(
 	right: Pick<SettlementPlanEntry, "inheritance" | "sourceObjectId" | "sourceSequence">
 ): number {
 	if (left.sourceSequence !== right.sourceSequence) return left.sourceSequence - right.sourceSequence;
-	const leftRoom = settlementEntrySourceRoom(left), rightRoom = settlementEntrySourceRoom(right);
+	const leftRoom = settlementEntrySourceRoom(left),
+		rightRoom = settlementEntrySourceRoom(right);
 	if (leftRoom === rightRoom) return 0;
 	if (leftRoom === undefined) return -1;
 	if (rightRoom === undefined) return 1;
@@ -1288,8 +1352,11 @@ export function compareSettlementEntries(
  * @returns The own owed source sequences.
  */
 function settlementOwnOwedSources(entries: readonly SettlementPlanEntry[]): Set<number> {
-	return new Set(entries.filter(entry => settlementEntrySourceRoom(entry) === undefined && settlementEntryOwesReplacement(entry))
-		.map(entry => entry.sourceSequence));
+	return new Set(
+		entries
+			.filter((entry) => settlementEntrySourceRoom(entry) === undefined && settlementEntryOwesReplacement(entry))
+			.map((entry) => entry.sourceSequence)
+	);
 }
 
 /**
@@ -1301,24 +1368,42 @@ function settlementOwnOwedSources(entries: readonly SettlementPlanEntry[]): Set<
  * @param entries - The plan's validated entries.
  * @returns The detached records, or undefined when invalid.
  */
-function copySettlementSourceAuthorities(value: unknown, entries: readonly SettlementPlanEntry[]):
-	SettlementSourceAuthority[] | undefined {
-	if (!Array.isArray(value) || value.length === 0 || value.length > SETTLEMENT_SOURCE_AUTHORITY_LIMITS.maxRecords) return undefined;
+function copySettlementSourceAuthorities(
+	value: unknown,
+	entries: readonly SettlementPlanEntry[]
+): SettlementSourceAuthority[] | undefined {
+	if (!Array.isArray(value) || value.length === 0 || value.length > SETTLEMENT_SOURCE_AUTHORITY_LIMITS.maxRecords)
+		return undefined;
 	const owed = settlementOwnOwedSources(entries);
 	const named = new Set<number>();
 	const records: SettlementSourceAuthority[] = [];
 	for (const raw of value) {
-		if (!isClosedDurableIssuanceRecord(raw, ["digest", "exactCanonicalAuthorityBytes", "sourceEpoch", "sources"]) ||
-			!isValidDurableAuthorSequence(raw.sourceEpoch) || !Array.isArray(raw.sources) || raw.sources.length === 0 ||
-			(records.at(-1)?.sourceEpoch ?? -1) >= raw.sourceEpoch) return undefined;
+		if (
+			!isClosedDurableIssuanceRecord(raw, ["digest", "exactCanonicalAuthorityBytes", "sourceEpoch", "sources"]) ||
+			!isValidDurableAuthorSequence(raw.sourceEpoch) ||
+			!Array.isArray(raw.sources) ||
+			raw.sources.length === 0 ||
+			(records.at(-1)?.sourceEpoch ?? -1) >= raw.sourceEpoch
+		)
+			return undefined;
 		const digest = copyDurableIssuanceBytes(raw.digest);
 		const bytes = copyDurableIssuanceBytes(raw.exactCanonicalAuthorityBytes);
-		if (digest?.byteLength !== 32 || bytes === undefined || bytes.byteLength === 0 ||
+		if (
+			digest?.byteLength !== 32 ||
+			bytes === undefined ||
+			bytes.byteLength === 0 ||
 			bytes.byteLength > SETTLEMENT_SOURCE_AUTHORITY_LIMITS.maxBytes ||
-			!durableIssuanceBytesEqual(digest, hashDomain(SETTLEMENT_SOURCE_AUTHORITY_DOMAIN, bytes))) return undefined;
+			!durableIssuanceBytesEqual(digest, hashDomain(SETTLEMENT_SOURCE_AUTHORITY_DOMAIN, bytes))
+		)
+			return undefined;
 		const sources: number[] = [];
 		for (const source of raw.sources as unknown[]) {
-			if (!isValidDurableAuthorSequence(source) || (sources.at(-1) ?? -1) >= source || !owed.has(source) || named.has(source))
+			if (
+				!isValidDurableAuthorSequence(source) ||
+				(sources.at(-1) ?? -1) >= source ||
+				!owed.has(source) ||
+				named.has(source)
+			)
 				return undefined;
 			named.add(source);
 			sources.push(source);
@@ -1342,10 +1427,13 @@ export function normalizeSettlementSourceAuthorities<T extends SettlementPlan>(p
 	if (plan.sourceAuthorities === undefined) return plan;
 	const owed = settlementOwnOwedSources(plan.entries);
 	const records = plan.sourceAuthorities
-		.map(record => ({ ...record, sources: record.sources.filter(source => owed.has(source)) }))
-		.filter(record => record.sources.length > 0);
-	if (records.length === plan.sourceAuthorities.length &&
-		records.every((record, index) => record.sources.length === plan.sourceAuthorities![index]!.sources.length)) return plan;
+		.map((record) => ({ ...record, sources: record.sources.filter((source) => owed.has(source)) }))
+		.filter((record) => record.sources.length > 0);
+	if (
+		records.length === plan.sourceAuthorities.length &&
+		records.every((record, index) => record.sources.length === plan.sourceAuthorities![index]!.sources.length)
+	)
+		return plan;
 	const { sourceAuthorities: _dropped, ...rest } = plan;
 	return (records.length === 0 ? rest : { ...rest, sourceAuthorities: records }) as T;
 }
@@ -1361,7 +1449,9 @@ function copySettlementMemberFrontier(value: unknown): SettlementSourceContext |
 	if (!isClosedDurableIssuanceRecord(value, ["digest", "exactCanonicalContextBytes"])) return undefined;
 	const digest = copyDurableIssuanceBytes(value.digest);
 	const bytes = copyDurableIssuanceBytes(value.exactCanonicalContextBytes);
-	return digest?.byteLength !== 32 || bytes === undefined || bytes.byteLength === 0 ||
+	return digest?.byteLength !== 32 ||
+		bytes === undefined ||
+		bytes.byteLength === 0 ||
 		bytes.byteLength > SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES ||
 		!durableIssuanceBytesEqual(digest, hashDomain("ts-drp/settlement-source-context/v1", bytes))
 		? undefined
@@ -1369,10 +1459,17 @@ function copySettlementMemberFrontier(value: unknown): SettlementSourceContext |
 }
 
 /** Last-consumer projection for the original atomic retirement/plan owners. */
-export function settlementSourceContextsForEntries(plan: SettlementPlan, entries: readonly SettlementPlanEntry[]):
-	readonly SettlementSourceContext[] | undefined {
-	const retained = plan.sourceContexts?.filter(context => entries.some(entry => [entry.sourceContextDigest, entry.sourceResolutionDigest]
-		.some(reference => reference !== undefined && durableIssuanceBytesEqual(reference, context.digest))));
+export function settlementSourceContextsForEntries(
+	plan: SettlementPlan,
+	entries: readonly SettlementPlanEntry[]
+): readonly SettlementSourceContext[] | undefined {
+	const retained = plan.sourceContexts?.filter((context) =>
+		entries.some((entry) =>
+			[entry.sourceContextDigest, entry.sourceResolutionDigest].some(
+				(reference) => reference !== undefined && durableIssuanceBytesEqual(reference, context.digest)
+			)
+		)
+	);
 	return retained?.length === 0 ? undefined : retained;
 }
 
@@ -1393,10 +1490,14 @@ export function cloneSettlementPlan(plan: SettlementPlan): SettlementPlan {
 		entries: plan.entries.map((entry) => ({
 			disposition: entry.disposition,
 			...(entry.handedBack === undefined ? {} : { handedBack: { ...entry.handedBack } }),
-			...(entry.sourceContextDigest === undefined ? {} : {sourceContextDigest: new Uint8Array(entry.sourceContextDigest)}),
-			...(entry.sourceResolutionDigest === undefined ? {} : {sourceResolutionDigest: new Uint8Array(entry.sourceResolutionDigest)}),
-			...(entry.sourceResolutionKind === undefined ? {} : {sourceResolutionKind: entry.sourceResolutionKind}),
-			...(entry.sourceResolutionScope === undefined ? {} : {sourceResolutionScope: entry.sourceResolutionScope}),
+			...(entry.sourceContextDigest === undefined
+				? {}
+				: { sourceContextDigest: new Uint8Array(entry.sourceContextDigest) }),
+			...(entry.sourceResolutionDigest === undefined
+				? {}
+				: { sourceResolutionDigest: new Uint8Array(entry.sourceResolutionDigest) }),
+			...(entry.sourceResolutionKind === undefined ? {} : { sourceResolutionKind: entry.sourceResolutionKind }),
+			...(entry.sourceResolutionScope === undefined ? {} : { sourceResolutionScope: entry.sourceResolutionScope }),
 			...(entry.sourceObjectId === undefined ? {} : { sourceObjectId: entry.sourceObjectId }),
 			...(entry.transformRefusal === undefined
 				? {}
@@ -1428,9 +1529,14 @@ export function cloneSettlementPlan(plan: SettlementPlan): SettlementPlan {
 			sourceDigest: new Uint8Array(entry.sourceDigest),
 			sourceSequence: entry.sourceSequence,
 		})),
-		...(plan.sourceContexts === undefined ? {} : {sourceContexts: plan.sourceContexts.map(context => ({
-			digest: new Uint8Array(context.digest), exactCanonicalContextBytes: new Uint8Array(context.exactCanonicalContextBytes),
-		}))}),
+		...(plan.sourceContexts === undefined
+			? {}
+			: {
+					sourceContexts: plan.sourceContexts.map((context) => ({
+						digest: new Uint8Array(context.digest),
+						exactCanonicalContextBytes: new Uint8Array(context.exactCanonicalContextBytes),
+					})),
+				}),
 		fenceSequence: plan.fenceSequence,
 		...(plan.handBacks === undefined
 			? {}
@@ -1463,10 +1569,16 @@ export function cloneSettlementPlan(plan: SettlementPlan): SettlementPlan {
 						reissueSequence: entry.reissueSequence,
 					})),
 				}),
-		...(plan.sourceAuthorities === undefined ? {} : {sourceAuthorities: plan.sourceAuthorities.map(record => ({
-			digest: new Uint8Array(record.digest), exactCanonicalAuthorityBytes: new Uint8Array(record.exactCanonicalAuthorityBytes),
-			sourceEpoch: record.sourceEpoch, sources: [...record.sources],
-		}))}),
+		...(plan.sourceAuthorities === undefined
+			? {}
+			: {
+					sourceAuthorities: plan.sourceAuthorities.map((record) => ({
+						digest: new Uint8Array(record.digest),
+						exactCanonicalAuthorityBytes: new Uint8Array(record.exactCanonicalAuthorityBytes),
+						sourceEpoch: record.sourceEpoch,
+						sources: [...record.sources],
+					})),
+				}),
 		revision: plan.revision,
 		scope: copyDurableIssueScope(plan.scope),
 	};
@@ -1492,8 +1604,13 @@ export function assertSettlementPlanProgressTransition(
 			throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement hand-back decline is unavailable");
 		const remaining = current.handBacks!.filter((value) => value !== record);
 		const { handBacks: _dropped, ...rest } = current;
-		const expected: SettlementPlan = { ...rest, revision: current.revision + 1, ...(remaining.length === 0 ? {} : { handBacks: remaining }) };
-		const proposed: SettlementPlan = next.handBacks?.length === 0 ? (({ handBacks: _empty, ...value }) => value)(next) : next;
+		const expected: SettlementPlan = {
+			...rest,
+			revision: current.revision + 1,
+			...(remaining.length === 0 ? {} : { handBacks: remaining }),
+		};
+		const proposed: SettlementPlan =
+			next.handBacks?.length === 0 ? (({ handBacks: _empty, ...value }) => value)(next) : next;
 		if (settlementPlanImage(expected) !== settlementPlanImage(proposed))
 			throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement hand-back decline changed the plan");
 		return;
@@ -1524,9 +1641,15 @@ export function assertSettlementPlanProgressTransition(
 	}
 	if (current === null) return;
 	// The last-member frontier is written once and never changed or cleared.
-	if (current.memberFrontier !== undefined && (next.memberFrontier === undefined ||
-		!durableIssuanceBytesEqual(current.memberFrontier.digest, next.memberFrontier.digest) ||
-		!durableIssuanceBytesEqual(current.memberFrontier.exactCanonicalContextBytes, next.memberFrontier.exactCanonicalContextBytes)))
+	if (
+		current.memberFrontier !== undefined &&
+		(next.memberFrontier === undefined ||
+			!durableIssuanceBytesEqual(current.memberFrontier.digest, next.memberFrontier.digest) ||
+			!durableIssuanceBytesEqual(
+				current.memberFrontier.exactCanonicalContextBytes,
+				next.memberFrontier.exactCanonicalContextBytes
+			))
+	)
 		throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement member frontier changed");
 	// The completed-source custody marker is written once and never cleared.
 	if (current.completedSourceCustody === true && next.completedSourceCustody !== true)
@@ -1538,9 +1661,11 @@ export function assertSettlementPlanProgressTransition(
 		const nextOwed = settlementOwnOwedSources(next.entries);
 		const stillOwed = prior.sources.filter((source) => nextOwed.has(source));
 		if (
-			(candidate !== undefined && (!durableIssuanceBytesEqual(candidate.digest, prior.digest) ||
-				!durableIssuanceBytesEqual(candidate.exactCanonicalAuthorityBytes, prior.exactCanonicalAuthorityBytes))) ||
-			(stillOwed.length > 0 && (candidate === undefined || stillOwed.some((source) => !candidate.sources.includes(source))))
+			(candidate !== undefined &&
+				(!durableIssuanceBytesEqual(candidate.digest, prior.digest) ||
+					!durableIssuanceBytesEqual(candidate.exactCanonicalAuthorityBytes, prior.exactCanonicalAuthorityBytes))) ||
+			(stillOwed.length > 0 &&
+				(candidate === undefined || stillOwed.some((source) => !candidate.sources.includes(source))))
 		)
 			throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement source authority changed");
 	}
@@ -1571,34 +1696,51 @@ export function assertSettlementPlanProgressTransition(
 		)
 			throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement hand-back entry changed");
 		if (
-			(candidate.disposition !== prior.disposition && !handBackArrives && !(prior.sourceContextDigest !== undefined &&
-				prior.sourceResolutionDigest === undefined && candidate.sourceResolutionDigest !== undefined &&
-				prior.disposition !== "expire" && prior.disposition !== "committed" && prior.disposition !== "inherited" &&
-				prior.replacementSequence === null && prior.replacementProgress === undefined &&
-				(candidate.disposition === "committed" || candidate.disposition === "expire")) &&
+			(candidate.disposition !== prior.disposition &&
+				!handBackArrives &&
+				!(
+					prior.sourceContextDigest !== undefined &&
+					prior.sourceResolutionDigest === undefined &&
+					candidate.sourceResolutionDigest !== undefined &&
+					prior.disposition !== "expire" &&
+					prior.disposition !== "committed" &&
+					prior.disposition !== "inherited" &&
+					prior.replacementSequence === null &&
+					prior.replacementProgress === undefined &&
+					(candidate.disposition === "committed" || candidate.disposition === "expire")
+				) &&
 				!settlementWindowExpiryGivesBack(prior, candidate, next)) ||
 			candidate.sourceObjectId !== prior.sourceObjectId ||
-			(prior.sourceContextDigest !== undefined && (candidate.sourceContextDigest === undefined ||
-				!durableIssuanceBytesEqual(prior.sourceContextDigest, candidate.sourceContextDigest))) ||
+			(prior.sourceContextDigest !== undefined &&
+				(candidate.sourceContextDigest === undefined ||
+					!durableIssuanceBytesEqual(prior.sourceContextDigest, candidate.sourceContextDigest))) ||
 			// A source context arrives once: on unresolved work (custody of retained work), or on a completed
 			// replacement entry (custody of its still-present source when its author is removed). An entry
 			// already terminal (expire, committed, inherited) never gains one.
-			(prior.sourceContextDigest === undefined && candidate.sourceContextDigest !== undefined &&
+			(prior.sourceContextDigest === undefined &&
+				candidate.sourceContextDigest !== undefined &&
 				!settlementEntryMayGainSourceContext(prior)) ||
-			(prior.sourceResolutionDigest !== undefined && (candidate.sourceResolutionDigest === undefined ||
-				!durableIssuanceBytesEqual(prior.sourceResolutionDigest, candidate.sourceResolutionDigest))) ||
+			(prior.sourceResolutionDigest !== undefined &&
+				(candidate.sourceResolutionDigest === undefined ||
+					!durableIssuanceBytesEqual(prior.sourceResolutionDigest, candidate.sourceResolutionDigest))) ||
 			// A resolution arrives only with the one-way unresolved->terminal change above;
 			// an already-terminal (e.g. retained-fence) expiry never gains one later.
 			// (A replaced-source resolution is the exception: it arrives on an entry already completed by
 			// its replacement, whose disposition and replacement never change.)
-			(prior.sourceResolutionDigest === undefined && candidate.sourceResolutionDigest !== undefined &&
-				candidate.disposition === prior.disposition && !(candidate.sourceResolutionScope === "replaced-source" &&
-					prior.replacementSequence !== null && prior.replacementProgress === undefined)) ||
+			(prior.sourceResolutionDigest === undefined &&
+				candidate.sourceResolutionDigest !== undefined &&
+				candidate.disposition === prior.disposition &&
+				!(
+					candidate.sourceResolutionScope === "replaced-source" &&
+					prior.replacementSequence !== null &&
+					prior.replacementProgress === undefined
+				)) ||
 			// The resolution scope arrives with its resolution and never changes after.
 			(prior.sourceResolutionDigest !== undefined && candidate.sourceResolutionScope !== prior.sourceResolutionScope) ||
 			// The resolution kind arrives with its resolution and never changes after.
 			(prior.sourceResolutionDigest !== undefined && candidate.sourceResolutionKind !== prior.sourceResolutionKind) ||
-			(prior.sourceResolutionDigest === undefined && candidate.sourceResolutionKind !== undefined &&
+			(prior.sourceResolutionDigest === undefined &&
+				candidate.sourceResolutionKind !== undefined &&
 				candidate.sourceResolutionDigest === undefined) ||
 			(prior.transformRefusal !== undefined &&
 				(candidate.transformRefusal === undefined ||
@@ -1705,7 +1847,8 @@ function settlementWindowExpiryGivesBack(
  * @returns Whether the context may arrive.
  */
 export function settlementEntryMayGainSourceContext(prior: SettlementPlanEntry): boolean {
-	if (prior.disposition === "expire" || prior.disposition === "committed" || prior.disposition === "inherited") return false;
+	if (prior.disposition === "expire" || prior.disposition === "committed" || prior.disposition === "inherited")
+		return false;
 	if (prior.replacementSequence === null) return true;
 	return prior.disposition === "rebase" || prior.disposition === "transform";
 }
@@ -1723,7 +1866,14 @@ export function captureSettlementPlanWriteInput(value: unknown): Readonly<{
 }> {
 	try {
 		const declining = typeof value === "object" && value !== null && Object.hasOwn(value, "declineHandBack");
-		if (!isClosedDurableIssuanceRecord(value, ["expectedRevision", "plan", "scope", ...(declining ? ["declineHandBack"] : [])])) {
+		if (
+			!isClosedDurableIssuanceRecord(value, [
+				"expectedRevision",
+				"plan",
+				"scope",
+				...(declining ? ["declineHandBack"] : []),
+			])
+		) {
 			throw new DurableIssuanceInvalidArgumentError("settlement plan write must be an exact record");
 		}
 		let declineHandBack: SettlementHandBackKey | undefined;
@@ -1747,7 +1897,12 @@ export function captureSettlementPlanWriteInput(value: unknown): Readonly<{
 		if (plan === undefined || !Number.isSafeInteger(nextRevision) || plan.revision !== nextRevision) {
 			throw new DurableIssuanceInvalidArgumentError("settlement plan must be valid and carry the next revision");
 		}
-		return { expectedRevision: value.expectedRevision, plan, scope, ...(declineHandBack === undefined ? {} : { declineHandBack }) };
+		return {
+			expectedRevision: value.expectedRevision,
+			plan,
+			scope,
+			...(declineHandBack === undefined ? {} : { declineHandBack }),
+		};
 	} catch (error) {
 		if (error instanceof DurableIssuanceInvalidArgumentError) throw error;
 		throw new DurableIssuanceInvalidArgumentError("settlement plan write could not be inspected");
@@ -1772,9 +1927,10 @@ export function applySettlementPlanEffect(
 		throw createDurableIssuanceFailure("ISSUANCE_RECOVERY_CORRUPT", "settlement plan revision is exhausted");
 	}
 	if (effect.kind === "hand-back") {
-		const index = plan.handBacks?.findIndex(
-			(record) => record.sourceSequence === effect.sourceSequence && record.intent === effect.intent
-		) ?? -1;
+		const index =
+			plan.handBacks?.findIndex(
+				(record) => record.sourceSequence === effect.sourceSequence && record.intent === effect.intent
+			) ?? -1;
 		const record = plan.handBacks?.[index];
 		const originSequence = record === undefined ? undefined : (record.originSequence ?? record.sourceSequence);
 		const origins = plan.reissueOrigins ?? [];
@@ -1803,12 +1959,17 @@ export function applySettlementPlanEffect(
 		};
 	}
 	if (effect.kind === "fence") {
-		if (plan.fenceSequence !== null || plan.entries.some((entry) => entry.disposition === "manual-review" && entry.sourceContextDigest === undefined)) {
+		if (
+			plan.fenceSequence !== null ||
+			plan.entries.some((entry) => entry.disposition === "manual-review" && entry.sourceContextDigest === undefined)
+		) {
 			throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement fence precondition changed");
 		}
 		return { ...cloneSettlementPlan(plan), fenceSequence: authorSequence, revision: plan.revision + 1 };
 	}
-	const index = plan.entries.findIndex((entry) => settlementEntryNamesRow(entry, effect.sourceSequence, effect.sourceObjectId));
+	const index = plan.entries.findIndex((entry) =>
+		settlementEntryNamesRow(entry, effect.sourceSequence, effect.sourceObjectId)
+	);
 	const entry = plan.entries[index];
 	if (
 		entry === undefined ||
@@ -1905,7 +2066,9 @@ export function settlementPlanHasExactEffectLink(
 				))
 		);
 	}
-	const entry = plan?.entries.find((candidate) => settlementEntryNamesRow(candidate, effect.sourceSequence, effect.sourceObjectId));
+	const entry = plan?.entries.find((candidate) =>
+		settlementEntryNamesRow(candidate, effect.sourceSequence, effect.sourceObjectId)
+	);
 	if (!("fromIntent" in effect)) return entry?.replacementSequence === authorSequence;
 	const progress = entry?.replacementProgress;
 	if (progress === undefined || !durableIssuanceBytesEqual(progress.intentDigest, effect.intentDigest)) return false;
@@ -2131,7 +2294,11 @@ export function applySettlementPlanEffects(
  * @returns Whether they agree exactly.
  */
 export function durableIssueBatchMatchesIntents(
-	intents: readonly Readonly<{ canonicalPreimageBytes: Uint8Array; digest: Uint8Array; planEffect?: SettlementPlanEffect }>[],
+	intents: readonly Readonly<{
+		canonicalPreimageBytes: Uint8Array;
+		digest: Uint8Array;
+		planEffect?: SettlementPlanEffect;
+	}>[],
 	commits: readonly DurableIssueCommit[]
 ): boolean {
 	return (

@@ -41,10 +41,10 @@ type Link = {
 
 /** Two channels joined in memory, with scripted send failures and peer visibility. */
 function channelPair(link: Link): [V3RoomSuccessorChannel, V3RoomSuccessorChannel] {
-	const listeners: [Set<(sender: string, bytes: Uint8Array) => void>, Set<(sender: string, bytes: Uint8Array) => void>] = [
-		new Set(),
-		new Set(),
-	];
+	const listeners: [
+		Set<(sender: string, bytes: Uint8Array) => void>,
+		Set<(sender: string, bytes: Uint8Array) => void>,
+	] = [new Set(), new Set()];
 	const ids = ["creator-peer", "member-peer"] as const;
 	const channel = (index: 0 | 1): V3RoomSuccessorChannel => ({
 		localPeerId: ids[index],

@@ -8,7 +8,11 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 import { heldCheckDebug, SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
-import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./local-session-lifetime.js";
+import {
+	enforceNativeLocalSessionFile,
+	nativeLocalSessionSchemaRows,
+	type LocalSessionLifetime,
+} from "./local-session-lifetime.js";
 import {
 	acquireNodeRoomOwnerWriteLockSync,
 	NodeRoomOwnerReadReservation,
@@ -324,7 +328,8 @@ export class SqliteSigningDatabase {
 		if (write) this.#heldRevision.drop();
 		// Taken before BEGIN (no await between): a read transaction begun inside this proven hold (HeldRevision).
 		this.#transactionHold = write ? undefined : this.#reads.heldProof();
-		const releaseRoomLock = write && this.#roomMode ? acquireNodeRoomOwnerWriteLockSync(this.#filename, "signing") : undefined;
+		const releaseRoomLock =
+			write && this.#roomMode ? acquireNodeRoomOwnerWriteLockSync(this.#filename, "signing") : undefined;
 		try {
 			this.#database.exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
 		} catch (cause) {
@@ -571,10 +576,7 @@ export class SqliteSigningDatabase {
 		const revision = this.#revision();
 		if (this.#currencyAt === revision) return;
 		const meta = this.getMeta("incarnation");
-		if (
-			meta === undefined ||
-			!canonicalValuesEqual(meta, { key: "incarnation", value: this.incarnation })
-		)
+		if (meta === undefined || !canonicalValuesEqual(meta, { key: "incarnation", value: this.incarnation }))
 			throw new Error("STORAGE_LOSS");
 		if (this.#memoizable()) this.#currencyAt = revision;
 	}

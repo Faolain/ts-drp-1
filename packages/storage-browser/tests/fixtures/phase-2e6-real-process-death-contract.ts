@@ -271,13 +271,31 @@ export function phase2e6ExpectedTracePrefix(edge: Phase2e6DeclaredEdge): readonl
 			? row.requests.length - 1
 			: row.requests.findIndex((request, index) => edge.id.startsWith(requestBase(row.id, index, request)));
 	if (targetIndex < 0) throw new TypeError(`edge does not name a declared request occurrence: ${edge.id}`);
-	const prefix: Phase2e6TraceEvent[] = row.requests.slice(0, targetIndex + 1).flatMap((request, index) => {
-		const base = requestBase(row.id, index, request);
-		return [
-			Object.freeze({ id: `${base}/created`, kind: "request-created" as const }),
-			Object.freeze({ id: `${base}/success`, kind: "request-success" as const }),
-		];
-	});
+	const waveSizes = row.requestWaveSizes ?? row.requests.map(() => 1);
+	if (
+		waveSizes.some((size) => !Number.isInteger(size) || size <= 0) ||
+		waveSizes.reduce((total, size) => total + size, 0) !== row.requests.length
+	)
+		throw new TypeError(`invalid Phase 2e5 requestWaveSizes for ${row.id}`);
+	const prefix: Phase2e6TraceEvent[] = [];
+	let offset = 0;
+	for (const waveSize of waveSizes) {
+		const waveEnd = offset + waveSize - 1;
+		for (let index = offset; index <= waveEnd; index += 1) {
+			const request = row.requests[index];
+			if (request === undefined) throw new TypeError(`missing request ${index} for ${row.id}`);
+			const base = requestBase(row.id, index, request);
+			prefix.push(Object.freeze({ id: `${base}/created`, kind: "request-created" as const }));
+		}
+		for (let index = offset; index <= Math.min(waveEnd, targetIndex); index += 1) {
+			const request = row.requests[index];
+			if (request === undefined) throw new TypeError(`missing request ${index} for ${row.id}`);
+			const base = requestBase(row.id, index, request);
+			prefix.push(Object.freeze({ id: `${base}/success`, kind: "request-success" as const }));
+		}
+		offset += waveSize;
+		if (waveEnd >= targetIndex) break;
+	}
 	if (edge.target === "transaction-terminal") {
 		prefix.push(
 			Object.freeze({

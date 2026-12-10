@@ -11,9 +11,15 @@ it.each([
 	["storage", "@ts-drp/storage/snapshot-transfer"],
 	["node", "@ts-drp/node/creator-adoption"],
 ])("loads built %s entry %s without initialization cycles", (packageName, specifier) => {
-	const child = spawnSync(process.execPath, ["--input-type=module", "--eval", `await import(${JSON.stringify(specifier)});`], {
-		cwd: resolve(process.cwd(), "packages", packageName!), encoding: "utf8", timeout: 10_000,
-	});
+	const child = spawnSync(
+		process.execPath,
+		["--input-type=module", "--eval", `await import(${JSON.stringify(specifier)});`],
+		{
+			cwd: resolve(process.cwd(), "packages", packageName!),
+			encoding: "utf8",
+			timeout: 10_000,
+		}
+	);
 	expect(child.error, child.stderr).toBeUndefined();
 	expect(child.status, child.stderr).toBe(0);
 });

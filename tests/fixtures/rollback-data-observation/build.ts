@@ -34,23 +34,29 @@ for (const name of process.argv.slice(3)) {
 		target: "es2022",
 		write: false,
 		metafile: true,
-		plugins: [{ name: "existing-current-source-resolution", setup(context) {
-			context.onResolve({ filter: /^\..*\.js$/ }, (args) => {
-				const source = resolve(args.resolveDir, args.path.slice(0, -3) + ".ts")
-					.replace(join(root, "packages/node/dist/src") + "/", join(root, "packages/node/src") + "/")
-					.replace(join(root, "packages/keychain/dist/src") + "/", join(root, "packages/keychain/src") + "/");
-				return source.startsWith(join(root, "packages") + "/") && existsSync(source) ? { path: source } : undefined;
-			});
-		}}, ...(name.endsWith("recovery")
-			? [
-					readerInstrumentation(
-						root,
-						join(destination, name + "-reader-observation"),
-						name.includes("browser") ? "browser" : "node",
-						name.startsWith("role-")
-					),
-				]
-			: [])],
+		plugins: [
+			{
+				name: "existing-current-source-resolution",
+				setup(context) {
+					context.onResolve({ filter: /^\..*\.js$/ }, (args) => {
+						const source = resolve(args.resolveDir, args.path.slice(0, -3) + ".ts")
+							.replace(join(root, "packages/node/dist/src") + "/", join(root, "packages/node/src") + "/")
+							.replace(join(root, "packages/keychain/dist/src") + "/", join(root, "packages/keychain/src") + "/");
+						return source.startsWith(join(root, "packages") + "/") && existsSync(source) ? { path: source } : undefined;
+					});
+				},
+			},
+			...(name.endsWith("recovery")
+				? [
+						readerInstrumentation(
+							root,
+							join(destination, name + "-reader-observation"),
+							name.includes("browser") ? "browser" : "node",
+							name.startsWith("role-")
+						),
+					]
+				: []),
+		],
 		banner: name.includes("browser")
 			? undefined
 			: {

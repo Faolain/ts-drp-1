@@ -95,16 +95,21 @@ type RetirementSnapshot = Pick<
 
 /** Original native schema fields. Resource slots are numerical premises only;
  * these projections perform no validation, authentication or freshness check. */
-export function roomHeadStateFields<S, P>(input: Readonly<{stable: S; pending: P}>) {
-	return {stable: input.stable, pending: input.pending};
+export function roomHeadStateFields<S, P>(input: Readonly<{ stable: S; pending: P }>) {
+	return { stable: input.stable, pending: input.pending };
 }
-export function roomHeadImageFields<S, T, C>(input: Readonly<{scope: S; state: T; control: C}>) {
-	return {version: 1 as const, scope: input.scope, state: input.state, control: input.control};
+export function roomHeadImageFields<S, T, C>(input: Readonly<{ scope: S; state: T; control: C }>) {
+	return { version: 1 as const, scope: input.scope, state: input.state, control: input.control };
 }
-export function roomHeadRetirementControlFields<I, R, A, C>(input: Readonly<{
-	incarnation: I; revision: R; active: A; completed: C;
-}>) {
-	return {incarnation: input.incarnation, revision: input.revision, active: input.active, completed: input.completed};
+export function roomHeadRetirementControlFields<I, R, A, C>(
+	input: Readonly<{
+		incarnation: I;
+		revision: R;
+		active: A;
+		completed: C;
+	}>
+) {
+	return { incarnation: input.incarnation, revision: input.revision, active: input.active, completed: input.completed };
 }
 
 /**
@@ -126,12 +131,14 @@ export function captureRoomHeadControl(value: unknown): RoomHeadControl {
 			imageDigest: roomHeadDigest(a.imageDigest),
 		});
 	}
-	return Object.freeze(roomHeadRetirementControlFields({
-		incarnation: roomHeadDigest(r.incarnation),
-		revision: roomHeadInteger(r.revision),
-		active,
-		completed: r.completed === null ? null : captureRoomHeadFence(r.completed),
-	}));
+	return Object.freeze(
+		roomHeadRetirementControlFields({
+			incarnation: roomHeadDigest(r.incarnation),
+			revision: roomHeadInteger(r.revision),
+			active,
+			completed: r.completed === null ? null : captureRoomHeadFence(r.completed),
+		})
+	);
 }
 
 /**
@@ -155,7 +162,7 @@ export function captureRoomHeadImage(value: unknown): RoomHeadImage {
 			control.active.throughEpoch < control.completed.throughEpoch)
 	)
 		throw new TypeError("ROOM_HEAD_INVALID_FRONTIER");
-	const image: RoomHeadImage = Object.freeze(roomHeadImageFields({scope, state, control}));
+	const image: RoomHeadImage = Object.freeze(roomHeadImageFields({ scope, state, control }));
 	const exact = encodeCanonical(image, ROOM_HEAD_IMAGE_LIMITS);
 	if (value.length !== exact.length || !value.every((byte, i) => byte === exact[i]))
 		throw new TypeError("ROOM_HEAD_NONCANONICAL");
@@ -235,7 +242,7 @@ function retirementSnapshotImage(snapshot: RetirementSnapshot): RoomHeadImage {
 		data[key] = d.value;
 	}
 	const bytes = encodeCanonical(
-		roomHeadImageFields({scope: data.scope, state: data.state, control: data.control}),
+		roomHeadImageFields({ scope: data.scope, state: data.state, control: data.control }),
 		ROOM_HEAD_IMAGE_LIMITS
 	);
 	const image = captureRoomHeadImage(bytes);
@@ -442,7 +449,7 @@ export function sameRoomHeadValue(a: unknown, b: unknown): boolean {
 export function captureRoomHeadState(value: unknown, scope: RoomHeadScope): RoomHeadState {
 	const r = roomHeadFields(value, ["stable", "pending"]),
 		stable = captureRoomHead(r.stable, scope);
-	if (r.pending === null) return Object.freeze(roomHeadStateFields({stable, pending: null}));
+	if (r.pending === null) return Object.freeze(roomHeadStateFields({ stable, pending: null }));
 	const p = roomHeadFields(r.pending, ["previous", "next"]);
 	const previous = captureRoomHead(p.previous, scope),
 		next = captureRoomHead(p.next, scope);
@@ -452,7 +459,7 @@ export function captureRoomHeadState(value: unknown, scope: RoomHeadScope): Room
 		next.currentAnchorDigest === stable.currentAnchorDigest
 	)
 		throw new TypeError("ROOM_HEAD_INVALID_ADJACENCY");
-	return Object.freeze(roomHeadStateFields({stable, pending: Object.freeze({previous, next})}));
+	return Object.freeze(roomHeadStateFields({ stable, pending: Object.freeze({ previous, next }) }));
 }
 /**
  * Capture fixed-width source-owned commitment labels for native CAS only.

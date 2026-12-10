@@ -1,7 +1,11 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 
-import { createZoneStateKernel, type ZonePlacementGrowthProjection, type ZonePlacementGrowthSeed } from "../examples/grid/src/zone-state.js";
+import {
+	createZoneStateKernel,
+	type ZonePlacementGrowthProjection,
+	type ZonePlacementGrowthSeed,
+} from "../examples/grid/src/zone-state.js";
 
 // Property (resumable seed): Grid's resumable seed of its state bound (beginPlacementGrowthProjection,
 // walked in bounded byte steps over the base bytes) is the SAME projection as the synchronous seed
@@ -28,7 +32,10 @@ function prng(seed: number): () => number {
 function block(random: () => number, pool: number): Record<string, unknown> {
 	return {
 		action: "placeBlock",
-		id: `id-${Math.floor(random() * pool)}-${"x".repeat(Math.floor(random() * 30))}`.slice(0, 4 + Math.floor(random() * 30)),
+		id: `id-${Math.floor(random() * pool)}-${"x".repeat(Math.floor(random() * 30))}`.slice(
+			0,
+			4 + Math.floor(random() * 30)
+		),
 		kind: ["stone", "gold", "a", "obsidian-with-a-long-name"][Math.floor(random() * 4)] as string,
 		x: Math.floor(random() * 2_000_000) - 1_000_000,
 		y: Math.floor(random() * 300),
@@ -42,7 +49,10 @@ function randomOperation(random: () => number, pool: number): Record<string, unk
 	const count = 2 + Math.floor(random() * 4);
 	return {
 		action: "applicationBatch",
-		batch: { version: 1, entries: Array.from({ length: count }, (_, index) => ({ logicalTime: index, operation: block(random, pool) })) },
+		batch: {
+			version: 1,
+			entries: Array.from({ length: count }, (_, index) => ({ logicalTime: index, operation: block(random, pool) })),
+		},
 	};
 }
 
@@ -87,7 +97,10 @@ function randomBase(kernel: Kernel, random: () => number, seed: number): Uint8Ar
 		creatorPeerId: state.creatorPeerId,
 		blocks: state.blocks.map((entry) => ({ ...entry })),
 		outcomes: [] as unknown[],
-		roster: [{ author: CREATOR, peerId: PEER, order: 0 }, { author: signer("3"), peerId: "12D3KooWpeer1", order: 1 }],
+		roster: [
+			{ author: CREATOR, peerId: PEER, order: 0 },
+			{ author: signer("3"), peerId: "12D3KooWpeer1", order: 1 },
+		],
 	};
 	if (random() < 0.3) plain.outcomes = [outcome(random, "op-1", true), outcome(random, "op-2", true)];
 	// A third of the bases break one rule (each rule in turn); the rest are room states.
@@ -161,7 +174,8 @@ describe("Grid's resumable seed is its synchronous seed", () => {
 			const random = prng(seed);
 			const bases = [randomBase(kernel, random, seed)];
 			if (random() < 0.2) bases.push(randomBase(kernel, random, seed * 13 + 12));
-			const operations = random() < 0.5 ? [] : Array.from({ length: Math.floor(random() * 6) }, () => randomOperation(random, 30));
+			const operations =
+				random() < 0.5 ? [] : Array.from({ length: Math.floor(random() * 6) }, () => randomOperation(random, 30));
 			const material = {
 				exactCanonicalBaseStateBytes: bases,
 				currentOperations: operations,
@@ -194,7 +208,15 @@ describe("Grid's resumable seed is its synchronous seed", () => {
 
 	it("a refused seed stays refused and grants nothing", () => {
 		const kernel = createZoneStateKernel(CREATOR, PEER);
-		const bytes = encodeCanonical({ version: 2, creatorAuthor: CREATOR, creatorPeerId: PEER, blocks: [], outcomes: [], roster: [], extra: 1 });
+		const bytes = encodeCanonical({
+			version: 2,
+			creatorAuthor: CREATOR,
+			creatorPeerId: PEER,
+			blocks: [],
+			outcomes: [],
+			roster: [],
+			extra: 1,
+		});
 		const seed = kernel.beginPlacementGrowthProjection({
 			exactCanonicalBaseStateBytes: [bytes],
 			currentOperations: [],

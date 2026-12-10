@@ -65,168 +65,245 @@ async function runCase(
 }
 
 type RetirementMeasurement = {
-	value: {ok: boolean; kind?: string; value?: {image: {rowCount: number}}};
-	cursors: {scopes: number; acceptedEntries: number}; getKeyInvocations: number; transactions: number[];
+	value: { ok: boolean; kind?: string; value?: { image: { rowCount: number } } };
+	cursors: { scopes: number; acceptedEntries: number };
+	getKeyInvocations: number;
+	transactions: number[];
 };
-const retirementScan = {scopes: 1, acceptedEntries: 1};
-const noRetirementScan = {scopes: 0, acceptedEntries: 0};
+const retirementScan = { scopes: 1, acceptedEntries: 1 };
+const noRetirementScan = { scopes: 0, acceptedEntries: 0 };
 
-test("reuses only the exact held native retirement book with detached bytes and fresh currency", async ({page}) => {
+test("reuses only the exact held native retirement book with detached bytes and fresh currency", async ({ page }) => {
 	const result = await runCase(page, "reserved-retirement-reuse");
 	const first = result.first as Pick<RetirementMeasurement, "cursors" | "transactions">;
-	const repeated = result.repeated as RetirementMeasurement, during = result.duringForeign as RetirementMeasurement;
-	const foreign = result.foreignFacade as RetirementMeasurement, wrong = result.wrongObject as RetirementMeasurement;
-	const recaptured = result.recaptured as RetirementMeasurement, ordinary = result.ordinary as RetirementMeasurement;
-	const replacement = result.replacement as RetirementMeasurement, replacementRepeat = result.replacementRepeat as RetirementMeasurement;
+	const repeated = result.repeated as RetirementMeasurement,
+		during = result.duringForeign as RetirementMeasurement;
+	const foreign = result.foreignFacade as RetirementMeasurement,
+		wrong = result.wrongObject as RetirementMeasurement;
+	const recaptured = result.recaptured as RetirementMeasurement,
+		ordinary = result.ordinary as RetirementMeasurement;
+	const replacement = result.replacement as RetirementMeasurement,
+		replacementRepeat = result.replacementRepeat as RetirementMeasurement;
 	expect(first.cursors).toEqual(retirementScan);
 	for (const value of [repeated, during, replacementRepeat]) {
-		expect(value.value.ok).toBe(true); expect(value.cursors).toEqual(noRetirementScan);
+		expect(value.value.ok).toBe(true);
+		expect(value.cursors).toEqual(noRetirementScan);
 		expect(value.getKeyInvocations).toBeGreaterThan(0); // Original native fence; includes keeper invocations, not just checks.
 	}
-	expect(repeated.transactions).toEqual(first.transactions); expect(during.transactions).toEqual(first.transactions);
-	expect(foreign.cursors).toEqual(retirementScan); expect(foreign.transactions).not.toEqual(first.transactions);
-	expect(wrong.value).toEqual({ok: false, kind: "not-installed"}); expect(wrong.cursors).toEqual(retirementScan);
-	expect(recaptured.cursors).toEqual(retirementScan); expect(recaptured.transactions).toEqual(first.transactions);
-	expect(result.isolated).toBe(true); expect(result.excluded).toBe(true);
-	expect(result.appended).toMatchObject({ok: true});
-	for (const key of ["revokedQueued", "afterRevocation", "closedQueued", "afterClose"]) expect(result[key]).toMatchObject({ok: false});
-	expect(result.afterClose).toEqual({ok: false, kind: "store-closed"});
+	expect(repeated.transactions).toEqual(first.transactions);
+	expect(during.transactions).toEqual(first.transactions);
+	expect(foreign.cursors).toEqual(retirementScan);
+	expect(foreign.transactions).not.toEqual(first.transactions);
+	expect(wrong.value).toEqual({ ok: false, kind: "not-installed" });
+	expect(wrong.cursors).toEqual(retirementScan);
+	expect(recaptured.cursors).toEqual(retirementScan);
+	expect(recaptured.transactions).toEqual(first.transactions);
+	expect(result.isolated).toBe(true);
+	expect(result.excluded).toBe(true);
+	expect(result.appended).toMatchObject({ ok: true });
+	for (const key of ["revokedQueued", "afterRevocation", "closedQueued", "afterClose"])
+		expect(result[key]).toMatchObject({ ok: false });
+	expect(result.afterClose).toEqual({ ok: false, kind: "store-closed" });
 	for (const value of [ordinary, replacement]) {
-		expect(value.value).toMatchObject({ok: true, value: {image: {rowCount: 5}}}); expect(value.cursors).toEqual(retirementScan);
+		expect(value.value).toMatchObject({ ok: true, value: { image: { rowCount: 5 } } });
+		expect(value.cursors).toEqual(retirementScan);
 		expect(value.transactions).not.toEqual(first.transactions);
 	}
 	expect(replacementRepeat.transactions).toEqual(replacement.transactions);
 });
 
-test("revokes a captured retirement basis when the original native transaction aborts", async ({page}) => {
-	const result = await runCase(page, "reserved-retirement-abort"), after = result.afterAbort as RetirementMeasurement;
-	expect(result.checkRejected).toBe(true); expect(result.releaseRejected).toBe(true);
-	expect(result.probeAfterAbort).toMatchObject({ok: false});
-	expect(after.value).toMatchObject({ok: false}); expect(after.cursors).toEqual(noRetirementScan);
+test("revokes a captured retirement basis when the original native transaction aborts", async ({ page }) => {
+	const result = await runCase(page, "reserved-retirement-abort"),
+		after = result.afterAbort as RetirementMeasurement;
+	expect(result.checkRejected).toBe(true);
+	expect(result.releaseRejected).toBe(true);
+	expect(result.probeAfterAbort).toMatchObject({ ok: false });
+	expect(after.value).toMatchObject({ ok: false });
+	expect(after.cursors).toEqual(noRetirementScan);
 });
 
-test("readmits new retirement books through original corruption and native quota failures", async ({page}) => {
+test("readmits new retirement books through original corruption and native quota failures", async ({ page }) => {
 	const result = await runCase(page, "reserved-retirement-admission");
 	for (const fate of ["control-corruption", "native-byte-quota"]) {
-		const value = result[fate] as {ordinary: RetirementMeasurement; fresh: RetirementMeasurement; repeated: RetirementMeasurement};
-		expect(value.ordinary.value).toEqual({ok: false,
-			kind: fate === "native-byte-quota" ? "retirement-fenced" : "substrate-failure"});
+		const value = result[fate] as {
+			ordinary: RetirementMeasurement;
+			fresh: RetirementMeasurement;
+			repeated: RetirementMeasurement;
+		};
+		expect(value.ordinary.value).toEqual({
+			ok: false,
+			kind: fate === "native-byte-quota" ? "retirement-fenced" : "substrate-failure",
+		});
 		for (const attempt of [value.fresh, value.repeated]) {
-			expect(attempt.value).toEqual(value.ordinary.value); expect(attempt.cursors).toEqual(retirementScan);
+			expect(attempt.value).toEqual(value.ordinary.value);
+			expect(attempt.cursors).toEqual(retirementScan);
 		}
 		expect(value.fresh.transactions).not.toEqual(value.ordinary.transactions);
 		expect(value.repeated.transactions).toEqual(value.fresh.transactions);
 	}
-	const poisoned = result["poisoned-facade"] as {readiness: unknown; after: RetirementMeasurement; probeAfterPoison: unknown};
-	expect(poisoned.readiness).toEqual({ok: false, kind: "store-poisoned"});
+	const poisoned = result["poisoned-facade"] as {
+		readiness: unknown;
+		after: RetirementMeasurement;
+		probeAfterPoison: unknown;
+	};
+	expect(poisoned.readiness).toEqual({ ok: false, kind: "store-poisoned" });
 	expect(poisoned.probeAfterPoison).toEqual(poisoned.readiness);
-	expect(poisoned.after.value).toEqual(poisoned.readiness); expect(poisoned.after.cursors).toEqual(noRetirementScan);
+	expect(poisoned.after.value).toEqual(poisoned.readiness);
+	expect(poisoned.after.cursors).toEqual(noRetirementScan);
 });
 
-test("probes the genuine held retirement basis without rematerialization or copied authority", async ({page}) => {
-	const result = await runCase(page, "reserved-retirement-current-probe"), first = result.first as RetirementMeasurement;
-	for (const key of ["producerFrozen", "copiedObservationRefused", "forgedObservationRefused", "wrongProducerReceiverRefused",
-		"consumedEnrollmentRefused", "mutatedObservationRefused", "excluded", "wrongBookObservationRefused"]) expect(result[key], key).toBe(true);
+test("probes the genuine held retirement basis without rematerialization or copied authority", async ({ page }) => {
+	const result = await runCase(page, "reserved-retirement-current-probe"),
+		first = result.first as RetirementMeasurement;
+	for (const key of [
+		"producerFrozen",
+		"copiedObservationRefused",
+		"forgedObservationRefused",
+		"wrongProducerReceiverRefused",
+		"consumedEnrollmentRefused",
+		"mutatedObservationRefused",
+		"excluded",
+		"wrongBookObservationRefused",
+	])
+		expect(result[key], key).toBe(true);
 	for (const key of ["isolated", "afterHarmlessRead", "afterMutatedObservation", "afterRecapture"]) {
 		const current = result[key] as RetirementMeasurement;
-		expect(current.value).toEqual({ok: true, value: null}); expect(current.cursors).toEqual(noRetirementScan);
-		expect(current.getKeyInvocations).toBeGreaterThan(0); expect(current.transactions).toEqual(first.transactions);
+		expect(current.value).toEqual({ ok: true, value: null });
+		expect(current.cursors).toEqual(noRetirementScan);
+		expect(current.getKeyInvocations).toBeGreaterThan(0);
+		expect(current.transactions).toEqual(first.transactions);
 	}
-	expect(result.wrongProbeReceiver).toEqual({ok: false, kind: "malformed-input"});
+	expect(result.wrongProbeReceiver).toEqual({ ok: false, kind: "malformed-input" });
 	const evicted = result.evicted as RetirementMeasurement;
-	expect(evicted.value).toEqual({ok: false, kind: "retirement-stale"}); expect(evicted.cursors).toEqual(noRetirementScan);
+	expect(evicted.value).toEqual({ ok: false, kind: "retirement-stale" });
+	expect(evicted.cursors).toEqual(noRetirementScan);
 	expect(evicted.getKeyInvocations).toBeGreaterThan(0);
-	const replacement = result.replacement as RetirementMeasurement, current = result.replacementProbe as RetirementMeasurement;
-	expect(replacement.cursors).toEqual(retirementScan); expect(replacement.transactions).not.toEqual(first.transactions);
-	expect(current.value).toEqual({ok: true, value: null}); expect(current.cursors).toEqual(noRetirementScan);
+	const replacement = result.replacement as RetirementMeasurement,
+		current = result.replacementProbe as RetirementMeasurement;
+	expect(replacement.cursors).toEqual(retirementScan);
+	expect(replacement.transactions).not.toEqual(first.transactions);
+	expect(current.value).toEqual({ ok: true, value: null });
+	expect(current.cursors).toEqual(noRetirementScan);
 	expect(current.transactions).toEqual(replacement.transactions);
 	for (const key of ["revokedQueued", "afterRevocation", "oldProbeNewBook", "closedQueued", "afterClose"])
-		expect(result[key], key).toMatchObject({ok: false});
-	expect(result.afterClose).toEqual({ok: false, kind: "store-closed"});
-	expect(result.appended).toMatchObject({ok: true});
+		expect(result[key], key).toMatchObject({ ok: false });
+	expect(result.afterClose).toEqual({ ok: false, kind: "store-closed" });
+	expect(result.appended).toMatchObject({ ok: true });
 });
 
-test("records native closed membership after completed row-only drain and preserves currency on reopen", async ({ page }) => {
+test("records native closed membership after completed row-only drain and preserves currency on reopen", async ({
+	page,
+}) => {
 	const result = await runCase(page, "closed-membership-after-drain");
 	expect(result.completedDrain).toMatchObject({ cursor: 1, batches: 1 });
 	expect(result.fresh).toMatchObject({ ok: true, value: { idempotent: false } });
 	expect(result.stale).toEqual({ ok: false, kind: "retirement-stale" });
 	const fresh = result.fresh as { value: { imageDigest: string } };
-	expect(result.afterStale).toMatchObject({ ok: true, value: { image: { imageDigest: fresh.value.imageDigest, rowCount: 0, scopeCount: 2 }, control: { drain: null } } });
+	expect(result.afterStale).toMatchObject({
+		ok: true,
+		value: { image: { imageDigest: fresh.value.imageDigest, rowCount: 0, scopeCount: 2 }, control: { drain: null } },
+	});
 	expect(result.reopened).toEqual(result.afterStale);
 	expect(result.retry).toMatchObject({ ok: true, value: { idempotent: true, imageDigest: fresh.value.imageDigest } });
 	expect(result.inlineRejected).toMatchObject({ ok: false });
 });
 
-test("extends exact legacy closed membership with native currency, bounded image and reopen", async ({page}) => {
+test("extends exact legacy closed membership with native currency, bounded image and reopen", async ({ page }) => {
 	const result = await runCase(page, "closed-membership-upgrade");
-	expect(result.fresh).toMatchObject({ok: true, value: {idempotent: false}});
-	expect(result.stale).toEqual({ok: false, kind: "retirement-stale"});
+	expect(result.fresh).toMatchObject({ ok: true, value: { idempotent: false } });
+	expect(result.stale).toEqual({ ok: false, kind: "retirement-stale" });
 	for (const key of ["changed", "downgrade", "rewrite"])
-		expect(result[key], key).toEqual({ok: false, kind: "evidence-conflict"});
-	expect(result.bounded).toMatchObject({ok: false});
+		expect(result[key], key).toEqual({ ok: false, kind: "evidence-conflict" });
+	expect(result.bounded).toMatchObject({ ok: false });
 	expect(result.afterRefusals).toEqual(result.legacy);
-	expect(result.upgrade).toMatchObject({ok: true, value: {idempotent: false}});
+	expect(result.upgrade).toMatchObject({ ok: true, value: { idempotent: false } });
 	expect(result.upgraded).not.toEqual(result.legacy);
 	expect(result.reopened).toEqual(result.upgraded);
-	expect(result.retry).toMatchObject({ok: true, value: {idempotent: true}});
+	expect(result.retry).toMatchObject({ ok: true, value: { idempotent: true } });
 });
 
-test("reuses readiness in held native custody and refuses incomplete prefix reuse", async ({page}) => {
+test("reuses readiness in held native custody and refuses incomplete prefix reuse", async ({ page }) => {
 	const result = await runCase(page, "reserved-readiness-reuse");
-	const first = result.first as {reads: PageRead[]; value: {ready: LiveJournalReadinessResult;
-		repeated: LiveJournalReadinessResult[]; bounded: SuccessfulPage}};
-	const afterAppend = result.afterAppend as {reads: PageRead[]; value: {oldPrefix: SuccessfulPage;
-		complete: LiveJournalReadinessResult; completeRepeat: LiveJournalReadinessResult}};
+	const first = result.first as {
+		reads: PageRead[];
+		value: { ready: LiveJournalReadinessResult; repeated: LiveJournalReadinessResult[]; bounded: SuccessfulPage };
+	};
+	const afterAppend = result.afterAppend as {
+		reads: PageRead[];
+		value: {
+			oldPrefix: SuccessfulPage;
+			complete: LiveJournalReadinessResult;
+			completeRepeat: LiveJournalReadinessResult;
+		};
+	};
 	// These are read phases, not a whole-job resource total. Original append costs remain separate.
-	expect(result.append).toMatchObject({ok: true});
-	expect(first.reads.map(read => read.rows)).toEqual([64, 2]);
-	expect(first.reads.map(read => read.count)).toEqual([null, 2]);
-	expect(new Set(first.reads.map(read => read.transaction)).size).toBe(1);
-	expect(afterAppend.reads.map(read => read.rows)).toEqual([65, 65]);
-	expect(afterAppend.reads.map(read => read.count)).toEqual([null, null]);
-	expect(new Set(afterAppend.reads.map(read => read.transaction)).size).toBe(1);
-	expect(first.value.ready).toMatchObject({ok: true, ready: true, rowCount: 64});
+	expect(result.append).toMatchObject({ ok: true });
+	expect(first.reads.map((read) => read.rows)).toEqual([64, 2]);
+	expect(first.reads.map((read) => read.count)).toEqual([null, 2]);
+	expect(new Set(first.reads.map((read) => read.transaction)).size).toBe(1);
+	expect(afterAppend.reads.map((read) => read.rows)).toEqual([65, 65]);
+	expect(afterAppend.reads.map((read) => read.count)).toEqual([null, null]);
+	expect(new Set(afterAppend.reads.map((read) => read.transaction)).size).toBe(1);
+	expect(first.value.ready).toMatchObject({ ok: true, ready: true, rowCount: 64 });
 	for (const repeated of first.value.repeated) expect(repeated).toEqual(first.value.ready);
-	expect(first.value.bounded).toMatchObject({ok: true, nextSequence: 0});
-	expect(afterAppend.value.oldPrefix).toMatchObject({ok: true, snapshot: Reflect.get(first.value.ready, "snapshot")});
-	expect(afterAppend.value.complete).toMatchObject({ok: true, ready: true, rowCount: 65});
+	expect(first.value.bounded).toMatchObject({ ok: true, nextSequence: 0 });
+	expect(afterAppend.value.oldPrefix).toMatchObject({ ok: true, snapshot: Reflect.get(first.value.ready, "snapshot") });
+	expect(afterAppend.value.complete).toMatchObject({ ok: true, ready: true, rowCount: 65 });
 	expect(Reflect.get(afterAppend.value.complete, "snapshot")).not.toEqual(Reflect.get(first.value.ready, "snapshot"));
 	expect(afterAppend.value.completeRepeat).toEqual(afterAppend.value.complete);
 });
 
-test("retains bounded exact-scope replay facts across alternating scopes in one native hold", async ({page}) => {
+test("retains bounded exact-scope replay facts across alternating scopes in one native hold", async ({ page }) => {
 	const result = await runCase(page, "reserved-readiness-scopes");
-	await test.info().attach("held-journal-scope-materialization", {body: JSON.stringify(result), contentType: "application/json"});
+	await test
+		.info()
+		.attach("held-journal-scope-materialization", { body: JSON.stringify(result), contentType: "application/json" });
 	const reads = result.reads as PageRead[];
-	const value = result.value as {first: LiveJournalReadinessResult; second: LiveJournalReadinessResult;
-		repeated: LiveJournalReadinessResult; replacement: LiveJournalReadinessResult; originalByte: number; detachedByte: number};
-	expect(value.first).toMatchObject({ok: true, rowCount: 8});
-	expect(value.second).toMatchObject({ok: true, rowCount: 4});
-	expect(value.repeated).toEqual(value.first); expect(value.replacement).toEqual(value.first);
+	const value = result.value as {
+		first: LiveJournalReadinessResult;
+		second: LiveJournalReadinessResult;
+		repeated: LiveJournalReadinessResult;
+		replacement: LiveJournalReadinessResult;
+		originalByte: number;
+		detachedByte: number;
+	};
+	expect(value.first).toMatchObject({ ok: true, rowCount: 8 });
+	expect(value.second).toMatchObject({ ok: true, rowCount: 4 });
+	expect(value.repeated).toEqual(value.first);
+	expect(value.replacement).toEqual(value.first);
 	expect(value.detachedByte).toBe(value.originalByte);
 	// Two complete initial validations, bounded detached native pages, then a
 	// mandatory complete capture in a replacement native transaction.
-	expect(reads.map(read => read.rows)).toEqual([8, 4, 2, 2, 2, 8]);
-	expect(reads.map(read => read.count)).toEqual([null, null, 2, 2, 2, null]);
-	expect(reads.slice(0, -1).every(read => read.transaction === reads[0]?.transaction)).toBe(true);
+	expect(reads.map((read) => read.rows)).toEqual([8, 4, 2, 2, 2, 8]);
+	expect(reads.map((read) => read.count)).toEqual([null, null, 2, 2, 2, null]);
+	expect(reads.slice(0, -1).every((read) => read.transaction === reads[0]?.transaction)).toBe(true);
 	expect(reads.at(-1)?.transaction).not.toBe(reads[0]?.transaction);
 });
 
-test("reuses exact journal leaf validation across fresh native images without sharing currency or mutable output", async ({page}) => {
+test("reuses exact journal leaf validation across fresh native images without sharing currency or mutable output", async ({
+	page,
+}) => {
 	const result = await runCase(page, "incremental-replay-validation");
-	await test.info().attach("incremental-journal-validation", {body: JSON.stringify(result), contentType: "application/json"});
-	type Observation = {value: LiveJournalReadinessResult; strings: number; reads: PageRead[]};
-	const {first, repeated, afterMutation, foreignFirst, foreignRepeated, corrupted} = result as Record<string, Observation>;
+	await test
+		.info()
+		.attach("incremental-journal-validation", { body: JSON.stringify(result), contentType: "application/json" });
+	type Observation = { value: LiveJournalReadinessResult; strings: number; reads: PageRead[] };
+	const { first, repeated, afterMutation, foreignFirst, foreignRepeated, corrupted } = result as Record<
+		string,
+		Observation
+	>;
 	for (const observation of [first, repeated, afterMutation, foreignFirst, foreignRepeated]) {
-		expect(observation.value).toMatchObject({ok: true, rowCount: 8});
-		expect(observation.reads.map(read => ({rows: read.rows, count: read.count}))).toEqual([{rows: 8, count: null}]);
+		expect(observation.value).toMatchObject({ ok: true, rowCount: 8 });
+		expect(observation.reads.map((read) => ({ rows: read.rows, count: read.count }))).toEqual([
+			{ rows: 8, count: null },
+		]);
 	}
 	for (const observation of [repeated, afterMutation, foreignRepeated]) expect(observation.strings).toBe(0);
 	expect(foreignFirst.strings).toBeGreaterThan(0); // No cross-owner facts.
-	expect(first.value).toEqual(repeated.value); expect(afterMutation.value).toEqual(repeated.value);
-	expect(corrupted.value).toEqual({ok: false, kind: "store-poisoned"});
-	expect(corrupted.reads.map(read => read.rows)).toEqual([8]);
+	expect(first.value).toEqual(repeated.value);
+	expect(afterMutation.value).toEqual(repeated.value);
+	expect(corrupted.value).toEqual({ ok: false, kind: "store-poisoned" });
+	expect(corrupted.reads.map((read) => read.rows)).toEqual([8]);
 });
 
 test("bounds native journal page materialization inside the exact held readonly transaction", async ({ page }) => {

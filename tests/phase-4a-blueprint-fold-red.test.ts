@@ -948,22 +948,33 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 				schemaVersion: 2,
 				workBudgetProfile: "blueprint-work-budget-v1",
 				operationDiscriminator: "action",
-				operations: blueprintPackage.manifest.operations
-					.map((entry) => ({ ...entry, maxCanonicalOperationBytes: operationBytes.byteLength })),
+				operations: blueprintPackage.manifest.operations.map((entry) => ({
+					...entry,
+					maxCanonicalOperationBytes: operationBytes.byteLength,
+				})),
 			},
 		};
-		const budgetedRuntime = await prepareRuntimeWith({ prepareBlueprintAdmission, prepareBlueprintRuntime }, budgetedPackage);
+		const budgetedRuntime = await prepareRuntimeWith(
+			{ prepareBlueprintAdmission, prepareBlueprintRuntime },
+			budgetedPackage
+		);
 		const nativeEncode = TextEncoder.prototype.encode;
 		let operationKeyEncodes = 0;
-		const spy = vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(function (this: TextEncoder, input?: string) {
+		const spy = vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(function (
+			this: TextEncoder,
+			input?: string
+		) {
 			if (input === "action") operationKeyEncodes++;
 			return Reflect.apply(nativeEncode, this, [input]);
 		});
 		try {
-			const execute = (runtime: PreparedBlueprintRuntime) => application.applyPreparedBlueprintOperation({
-				expectedBlueprintDigest: runtime.blueprintDigest, preparedBlueprintRuntime: runtime,
-				operation, state: contract.initialState,
-			});
+			const execute = (runtime: PreparedBlueprintRuntime) =>
+				application.applyPreparedBlueprintOperation({
+					expectedBlueprintDigest: runtime.blueprintDigest,
+					preparedBlueprintRuntime: runtime,
+					operation,
+					state: contract.initialState,
+				});
 			const ordinary = execute(ordinaryRuntime);
 			const ordinaryKeyEncodes = operationKeyEncodes;
 			operationKeyEncodes = 0;
@@ -997,32 +1008,53 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 		const exactArtifactBytes = new TextEncoder().encode(source);
 		const selectedPackage = {
 			...blueprintPackage,
-			implementation: { ...blueprintPackage.implementation,
-				artifactDigest: hex(hashDomain(contract.domains.artifact, exactArtifactBytes)) },
-			manifest: { ...blueprintPackage.manifest,
-				operations: blueprintPackage.manifest.operations.filter((entry) => entry.name === "emit") },
+			implementation: {
+				...blueprintPackage.implementation,
+				artifactDigest: hex(hashDomain(contract.domains.artifact, exactArtifactBytes)),
+			},
+			manifest: {
+				...blueprintPackage.manifest,
+				operations: blueprintPackage.manifest.operations.filter((entry) => entry.name === "emit"),
+			},
 		};
 		const canonicalBlueprintPackageBytes = encodeCanonical(selectedPackage);
 		const selectedDigest = hex(hashDomain(contract.domains.blueprint, canonicalBlueprintPackageBytes));
-		const runtime = await prepareBlueprintRuntime({ canonicalBlueprintPackageBytes, exactArtifactBytes,
+		const runtime = await prepareBlueprintRuntime({
+			canonicalBlueprintPackageBytes,
+			exactArtifactBytes,
 			expectedBlueprintDigest: selectedDigest,
-			preparedBlueprintAdmission: prepareBlueprintAdmission({ canonicalBlueprintPackageBytes,
-				expectedBlueprintDigest: selectedDigest }) });
-		const parent = new fold.BlueprintStateMachine({ exactCanonicalInitialStateBytes, expectedInitialStateDigest,
-			expectedBlueprintDigest: selectedDigest, preparedBlueprintRuntime: runtime });
+			preparedBlueprintAdmission: prepareBlueprintAdmission({
+				canonicalBlueprintPackageBytes,
+				expectedBlueprintDigest: selectedDigest,
+			}),
+		});
+		const parent = new fold.BlueprintStateMachine({
+			exactCanonicalInitialStateBytes,
+			expectedInitialStateDigest,
+			expectedBlueprintDigest: selectedDigest,
+			preparedBlueprintRuntime: runtime,
+		});
 		const vertices = graph([0]);
 		const vertex = vertices.get(contract.graph.vertices[0]!.hash)!;
 		vertices.set(vertex.hash, { ...vertex, operation: { action: "emit", value: {} } });
 		let authorizations = 0;
-		const input = { anchorHash: contract.graph.anchorHash, machine: parent, vertices,
-			authorize: () => { authorizations++; return true; } };
+		const input = {
+			anchorHash: contract.graph.anchorHash,
+			machine: parent,
+			vertices,
+			authorize: () => {
+				authorizations++;
+				return true;
+			},
+		};
 		const first = fold.foldBlueprintEpoch(input);
 		const second = fold.foldBlueprintEpoch(input);
 		const count = (result: FoldResult) => (result.outputs[0] as { calls: number }).calls;
 		expect(count(second)).toBe(count(first) + 1);
 		expect(authorizations).toBe(2);
-		expect(errorCode(() => fold.foldBlueprintEpoch({ ...input, authorize: () => false })))
-			.toBe("BLUEPRINT_AUTHORIZATION_REJECTED");
+		expect(errorCode(() => fold.foldBlueprintEpoch({ ...input, authorize: () => false }))).toBe(
+			"BLUEPRINT_AUTHORIZATION_REJECTED"
+		);
 		const third = fold.foldBlueprintEpoch(input);
 		expect(count(third)).toBe(count(second) + 1);
 		expect(parent.snapshot().exactCanonicalStateBytes).toEqual(exactCanonicalInitialStateBytes);
@@ -1030,15 +1062,23 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 
 	it("honors configured state bytes through fork and snapshot import without changing default depth or item limits", async () => {
 		const [{ fold }, runtime] = await Promise.all([loadPhase4a(), prepareFixtureRuntime()]);
-		const { exportBlueprintSnapshotPayload, importBlueprintSnapshotPayload } = await import("../packages/compaction/src/blueprint-snapshot.js");
+		const { exportBlueprintSnapshotPayload, importBlueprintSnapshotPayload } = await import(
+			"../packages/compaction/src/blueprint-snapshot.js"
+		);
 		const state = { payload: "x".repeat(33_000) };
 		const bytes = encodeCanonical(state);
 		const maximum = bytes.byteLength;
-		const base = { expectedBlueprintDigest, preparedBlueprintRuntime: runtime,
-			exactCanonicalInitialStateBytes: bytes, expectedInitialStateDigest: stateDigest(bytes) };
+		const base = {
+			expectedBlueprintDigest,
+			preparedBlueprintRuntime: runtime,
+			exactCanonicalInitialStateBytes: bytes,
+			expectedInitialStateDigest: stateDigest(bytes),
+		};
 		expect(errorCode(() => new fold.BlueprintStateMachine(base))).toBe("INVALID_APPLICATION_STATE");
 		for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])
-			expect(errorCode(() => new fold.BlueprintStateMachine({ ...base, maxApplicationStateBytes: invalid }))).toBe("INVALID_APPLICATION_STATE");
+			expect(errorCode(() => new fold.BlueprintStateMachine({ ...base, maxApplicationStateBytes: invalid }))).toBe(
+				"INVALID_APPLICATION_STATE"
+			);
 		const selected = new fold.BlueprintStateMachine({ ...base, maxApplicationStateBytes: maximum });
 		expect(selected.snapshot().exactCanonicalStateBytes).toEqual(bytes);
 		const staged = selected.fork();
@@ -1048,9 +1088,22 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 		const oversized = { payload: state.payload + "x" };
 		const oversizedBytes = encodeCanonical(oversized);
 		expect(oversizedBytes.byteLength).toBe(maximum + 1);
-		expect(errorCode(() => new fold.BlueprintStateMachine({ ...base, maxApplicationStateBytes: maximum,
-			exactCanonicalInitialStateBytes: oversizedBytes, expectedInitialStateDigest: stateDigest(oversizedBytes) }))).toBe("INVALID_APPLICATION_STATE");
-		for (const value of [oversized, depthBoundState(contract.limits.maxDepth + 1), itemBoundState(contract.limits.maxItems, true)]) {
+		expect(
+			errorCode(
+				() =>
+					new fold.BlueprintStateMachine({
+						...base,
+						maxApplicationStateBytes: maximum,
+						exactCanonicalInitialStateBytes: oversizedBytes,
+						expectedInitialStateDigest: stateDigest(oversizedBytes),
+					})
+			)
+		).toBe("INVALID_APPLICATION_STATE");
+		for (const value of [
+			oversized,
+			depthBoundState(contract.limits.maxDepth + 1),
+			itemBoundState(contract.limits.maxItems, true),
+		]) {
 			for (const action of ["replace_state", "emit"]) {
 				const isolated = selected.fork();
 				expect(errorCode(() => isolated.apply({ action, value }))).toBe("INVALID_APPLICATION_STATE");
@@ -1059,17 +1112,33 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 		}
 		const maximumSnapshotBytes = maximum + 4096;
 		const aclBytes = encodeCanonical({ members: [] });
-		const metadata = { anchor: "a".repeat(64), archiveIndexRoot: "b".repeat(64), epoch: 1,
-			objectId: "configured-state-bytes", schemaVersion: 1 };
-		const exported = exportBlueprintSnapshotPayload({ ...metadata, machine: selected,
-			exactCanonicalAclBytes: aclBytes, maxSnapshotBytes: maximumSnapshotBytes });
-		const imported = importBlueprintSnapshotPayload({ expectedAnchor: metadata.anchor,
-			expectedArchiveIndexRoot: metadata.archiveIndexRoot, expectedEpoch: metadata.epoch,
-			expectedObjectId: metadata.objectId, expectedSchemaVersion: metadata.schemaVersion,
-			expectedBlueprintDigest, expectedApplicationStateDigest: exported.applicationStateDigest,
-			expectedPayloadDigest: exported.payloadDigest, expectedExactCanonicalAclBytes: aclBytes,
-			exactCanonicalPayloadBytes: exported.exactCanonicalPayloadBytes, preparedBlueprintRuntime: runtime,
-			maxSnapshotBytes: maximumSnapshotBytes });
+		const metadata = {
+			anchor: "a".repeat(64),
+			archiveIndexRoot: "b".repeat(64),
+			epoch: 1,
+			objectId: "configured-state-bytes",
+			schemaVersion: 1,
+		};
+		const exported = exportBlueprintSnapshotPayload({
+			...metadata,
+			machine: selected,
+			exactCanonicalAclBytes: aclBytes,
+			maxSnapshotBytes: maximumSnapshotBytes,
+		});
+		const imported = importBlueprintSnapshotPayload({
+			expectedAnchor: metadata.anchor,
+			expectedArchiveIndexRoot: metadata.archiveIndexRoot,
+			expectedEpoch: metadata.epoch,
+			expectedObjectId: metadata.objectId,
+			expectedSchemaVersion: metadata.schemaVersion,
+			expectedBlueprintDigest,
+			expectedApplicationStateDigest: exported.applicationStateDigest,
+			expectedPayloadDigest: exported.payloadDigest,
+			expectedExactCanonicalAclBytes: aclBytes,
+			exactCanonicalPayloadBytes: exported.exactCanonicalPayloadBytes,
+			preparedBlueprintRuntime: runtime,
+			maxSnapshotBytes: maximumSnapshotBytes,
+		});
 		expect(imported.machine.fork().apply({ action: "emit", value: state })).toEqual(state);
 		expect(imported.machine.snapshot().exactCanonicalStateBytes).toEqual(bytes);
 	});
@@ -1180,11 +1249,15 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 		output.bytes[1] = 88;
 		expect(original.snapshot()).toEqual(before);
 		expect(decodeCanonical(before.exactCanonicalStateBytes)).toEqual({
-			map: { alpha: { nested: { count: 1 }, bytes: Uint8Array.of(7, 8) } }, set: [], total: 1,
+			map: { alpha: { nested: { count: 1 }, bytes: Uint8Array.of(7, 8) } },
+			set: [],
+			total: 1,
 		});
 		expect(original.apply({ action: "map_set", key: "beta", value: "continued" })).toBe("continued");
-		expect((decodeCanonical(original.snapshot().exactCanonicalStateBytes) as ApplicationState).map.alpha)
-			.toEqual({ nested: { count: 1 }, bytes: Uint8Array.of(7, 8) });
+		expect((decodeCanonical(original.snapshot().exactCanonicalStateBytes) as ApplicationState).map.alpha).toEqual({
+			nested: { count: 1 },
+			bytes: Uint8Array.of(7, 8),
+		});
 	});
 
 	it("forks and adopts explicitly without sharing staged state", async () => {

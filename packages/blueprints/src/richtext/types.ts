@@ -7,15 +7,7 @@ export const RICHTEXT_ARTIFACT_ID = "v3-richtext.v1" as const;
 export const RICHTEXT_RUNTIME_PROFILE = "ecmascript-2024-sync-shared-state-v1" as const;
 export const RICHTEXT_SYNC_RUNTIME_PROFILE = "ecmascript-2024-sync-v1" as const;
 
-export const RICHTEXT_MARK_TYPES = [
-	"bold",
-	"italic",
-	"underline",
-	"strike",
-	"code",
-	"link",
-	"comment",
-] as const;
+export const RICHTEXT_MARK_TYPES = ["bold", "italic", "underline", "strike", "code", "link", "comment"] as const;
 
 export type RichTextMarkType = (typeof RICHTEXT_MARK_TYPES)[number];
 
@@ -410,10 +402,7 @@ export interface RichTextCompactActionOperation {
 }
 
 /** Union of all accepted `v3-richtext.v1` wire operation formats (verbose v1 object, compact tuple, or compact action envelope). */
-export type RichTextWireOperation =
-	| RichTextOperation
-	| RichTextCompactTupleOperation
-	| RichTextCompactActionOperation;
+export type RichTextWireOperation = RichTextOperation | RichTextCompactTupleOperation | RichTextCompactActionOperation;
 
 export const RICHTEXT_LIMITS = Object.freeze({
 	maxTextLength: 262_144,

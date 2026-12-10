@@ -22,37 +22,84 @@ function rng(seed: number): () => number {
 	};
 }
 
-const STRINGS = ["", "a", "kind", "epoch", "objectId", "peer-B", "peer-a", "Peer-a", "peerä", "peer-😀", "﻿bom",
-	"x".repeat(127), "y".repeat(128), "z".repeat(300), "é".repeat(40), "日本語テキスト", "\u0000", "__proto__"];
+const STRINGS = [
+	"",
+	"a",
+	"kind",
+	"epoch",
+	"objectId",
+	"peer-B",
+	"peer-a",
+	"Peer-a",
+	"peerä",
+	"peer-😀",
+	"﻿bom",
+	"x".repeat(127),
+	"y".repeat(128),
+	"z".repeat(300),
+	"é".repeat(40),
+	"日本語テキスト",
+	"\u0000",
+	"__proto__",
+];
 
 function randomValue(next: () => number, depth: number): unknown {
 	const pick = Math.floor(next() * (depth > 4 ? 8 : 14));
 	switch (pick) {
-		case 0: return null;
-		case 1: return next() < 0.5;
-		case 2: return Math.floor((next() - 0.5) * 2 ** Math.floor(next() * 54));
-		case 3: return [0, 1, -1, 63, 64, -64, -65, 2 ** 31, 2 ** 52, Number.MAX_SAFE_INTEGER, 2 ** 60, 0.5][Math.floor(next() * 12)];
-		case 4: return (next() - 0.5) * 1e6;
-		case 5: return STRINGS[Math.floor(next() * STRINGS.length)];
-		case 6: return Uint8Array.from({ length: Math.floor(next() * 40) }, () => Math.floor(next() * 256));
-		case 7: return "s" + Math.floor(next() * 1000);
+		case 0:
+			return null;
+		case 1:
+			return next() < 0.5;
+		case 2:
+			return Math.floor((next() - 0.5) * 2 ** Math.floor(next() * 54));
+		case 3:
+			return [0, 1, -1, 63, 64, -64, -65, 2 ** 31, 2 ** 52, Number.MAX_SAFE_INTEGER, 2 ** 60, 0.5][
+				Math.floor(next() * 12)
+			];
+		case 4:
+			return (next() - 0.5) * 1e6;
+		case 5:
+			return STRINGS[Math.floor(next() * STRINGS.length)];
+		case 6:
+			return Uint8Array.from({ length: Math.floor(next() * 40) }, () => Math.floor(next() * 256));
+		case 7:
+			return "s" + Math.floor(next() * 1000);
 		case 8:
-		case 9: return Array.from({ length: Math.floor(next() * 6) }, () => randomValue(next, depth + 1));
+		case 9:
+			return Array.from({ length: Math.floor(next() * 6) }, () => randomValue(next, depth + 1));
 		case 10: {
 			const object: Record<string, unknown> = Object.create(null);
 			const count = Math.floor(next() * 6);
-			for (let index = 0; index < count; index++) object[STRINGS[Math.floor(next() * 10)]! + (next() < 0.3 ? index : "")] = randomValue(next, depth + 1);
+			for (let index = 0; index < count; index++)
+				object[STRINGS[Math.floor(next() * 10)]! + (next() < 0.3 ? index : "")] = randomValue(next, depth + 1);
 			return object;
 		}
-		case 11: return new Map(Array.from({ length: Math.floor(next() * 4) }, () => [randomValue(next, depth + 2), randomValue(next, depth + 1)]));
-		case 12: return new Set(Array.from({ length: Math.floor(next() * 4) }, () => randomValue(next, depth + 2)));
-		default: return [Float32Array.of(1.5, 2), Float64Array.of(next() * 1e9), Int32Array.of(-5, 7), Uint32Array.of(0xffffffff, 3)][Math.floor(next() * 4)];
+		case 11:
+			return new Map(
+				Array.from({ length: Math.floor(next() * 4) }, () => [
+					randomValue(next, depth + 2),
+					randomValue(next, depth + 1),
+				])
+			);
+		case 12:
+			return new Set(Array.from({ length: Math.floor(next() * 4) }, () => randomValue(next, depth + 2)));
+		default:
+			return [
+				Float32Array.of(1.5, 2),
+				Float64Array.of(next() * 1e9),
+				Int32Array.of(-5, 7),
+				Uint32Array.of(0xffffffff, 3),
+			][Math.floor(next() * 4)];
 	}
 }
 
 /** Rebuilds the value the events describe; throws if the event stream is not well formed. */
 function rebuild(events: readonly CanonicalWalkEvent[]): unknown {
-	type Open = { kind: string; value: unknown[] | Record<string, unknown> | Map<unknown, unknown> | Set<unknown>; depth: number };
+	type Open = {
+		kind: string;
+		value: unknown[] | Record<string, unknown> | Map<unknown, unknown> | Set<unknown>;
+		depth: number;
+	};
 	const open: Open[] = [];
 	let root: unknown;
 	let rooted = false;
@@ -73,12 +120,20 @@ function rebuild(events: readonly CanonicalWalkEvent[]): unknown {
 	for (const event of events) {
 		if (event.type === "value") place(event.depth, event.key, event.value);
 		else if (event.type === "enter") {
-			const value = event.kind === "array" ? [] : event.kind === "set" ? new Set() : event.kind === "map" ? new Map() : Object.create(null);
+			const value =
+				event.kind === "array"
+					? []
+					: event.kind === "set"
+						? new Set()
+						: event.kind === "map"
+							? new Map()
+							: Object.create(null);
 			place(event.depth, event.key, value);
 			open.push({ kind: event.kind, value, depth: event.depth });
 		} else {
 			const closed = open.pop();
-			if (closed === undefined || closed.depth !== event.depth || closed.kind !== event.kind) throw new Error("unbalanced leave");
+			if (closed === undefined || closed.depth !== event.depth || closed.kind !== event.kind)
+				throw new Error("unbalanced leave");
 		}
 	}
 	if (open.length !== 0 || !rooted) throw new Error("incomplete walk");
@@ -87,7 +142,12 @@ function rebuild(events: readonly CanonicalWalkEvent[]): unknown {
 
 type Walked = { ok: true; value: unknown; steps: number; consumed: number[] } | { ok: false; message: string };
 
-function walk(create: CreateWalker, bytes: Uint8Array, budget: number | "whole", options?: CanonicalWalkerOptions): Walked {
+function walk(
+	create: CreateWalker,
+	bytes: Uint8Array,
+	budget: number | "whole",
+	options?: CanonicalWalkerOptions
+): Walked {
 	const events: CanonicalWalkEvent[] = [];
 	const consumed: number[] = [];
 	let walker: CanonicalWalker;
@@ -117,7 +177,10 @@ function walk(create: CreateWalker, bytes: Uint8Array, budget: number | "whole",
 }
 
 /** The reference verdict: decodeCanonicalExactness decodes the input and reports it exact. */
-function reference(bytes: Uint8Array, limits?: Partial<codec.CanonicalLimits>): { ok: true; value: unknown } | { ok: false } {
+function reference(
+	bytes: Uint8Array,
+	limits?: Partial<codec.CanonicalLimits>
+): { ok: true; value: unknown } | { ok: false } {
 	try {
 		const decoded = codec.decodeCanonicalExactness(bytes, limits);
 		return decoded.exact ? { ok: true, value: decoded.value } : { ok: false };
@@ -127,7 +190,12 @@ function reference(bytes: Uint8Array, limits?: Partial<codec.CanonicalLimits>): 
 	}
 }
 
-function sameVerdict(create: CreateWalker, bytes: Uint8Array, label: string, limits?: Partial<codec.CanonicalLimits>): boolean {
+function sameVerdict(
+	create: CreateWalker,
+	bytes: Uint8Array,
+	label: string,
+	limits?: Partial<codec.CanonicalLimits>
+): boolean {
 	const expected = reference(bytes, limits);
 	const whole = bytes.byteLength;
 	for (const splitDepth of [0, 1, 2, 3, 128]) {
@@ -171,7 +239,9 @@ function assertRefusesAdversarial(create: CreateWalker): void {
 	for (const [label, bytes] of Object.entries(ADVERSARIAL)) {
 		for (const splitDepth of [0, 1, 2, 128]) {
 			for (const budget of [1, 3, "whole"] as const) {
-				expect(walk(create, bytes, budget, { splitDepth }).ok, `${label} split ${splitDepth} budget ${budget}`).toBe(false);
+				expect(walk(create, bytes, budget, { splitDepth }).ok, `${label} split ${splitDepth} budget ${budget}`).toBe(
+					false
+				);
 			}
 		}
 	}
@@ -184,10 +254,20 @@ describe("resumable canonical walker", () => {
 	});
 
 	it("refuses every strict prefix of a valid value", () => {
-		const bytes = codec.encodeCanonical({ blocks: [{ id: "a", x: 1 }, { id: "b", x: 2 }], roster: ["p", "q"], version: 2 });
+		const bytes = codec.encodeCanonical({
+			blocks: [
+				{ id: "a", x: 1 },
+				{ id: "b", x: 2 },
+			],
+			roster: ["p", "q"],
+			version: 2,
+		});
 		for (let end = 0; end < bytes.byteLength; end++) {
 			for (const budget of [1, "whole"] as const)
-				expect(walk(codec.createCanonicalWalker, bytes.subarray(0, end), budget, { splitDepth: 2 }).ok, `prefix ${end}`).toBe(false);
+				expect(
+					walk(codec.createCanonicalWalker, bytes.subarray(0, end), budget, { splitDepth: 2 }).ok,
+					`prefix ${end}`
+				).toBe(false);
 		}
 		expect(walk(codec.createCanonicalWalker, bytes, 1, { splitDepth: 2 }).ok).toBe(true);
 	});
@@ -210,7 +290,9 @@ describe("resumable canonical walker", () => {
 		}
 		// Encoder output is exact except a string with a leading BOM (which decodes stripped).
 		expect(verdicts.accepted).toBeGreaterThan(1000);
-		expect(sameVerdict(codec.createCanonicalWalker, codec.encodeCanonical({ a: [1, "\ufeffbom"] }), "encoded BOM")).toBe(false);
+		expect(
+			sameVerdict(codec.createCanonicalWalker, codec.encodeCanonical({ a: [1, "\ufeffbom"] }), "encoded BOM")
+		).toBe(false);
 	});
 
 	it("matches decodeCanonicalExactness on mutated, truncated and extended bytes (property)", () => {
@@ -226,7 +308,8 @@ describe("resumable canonical walker", () => {
 			const mutated = new Uint8Array(bytes);
 			const mode = seed % 3;
 			let input = mutated;
-			if (mode === 0 && mutated.byteLength > 0) mutated[Math.floor(next() * mutated.byteLength)] = Math.floor(next() * 256);
+			if (mode === 0 && mutated.byteLength > 0)
+				mutated[Math.floor(next() * mutated.byteLength)] = Math.floor(next() * 256);
 			else if (mode === 1) input = mutated.subarray(0, Math.floor(next() * mutated.byteLength));
 			else input = Uint8Array.of(...mutated, Math.floor(next() * 256));
 			verdicts[sameVerdict(codec.createCanonicalWalker, input, `mutated seed ${seed}`) ? "accepted" : "refused"]++;
@@ -238,7 +321,11 @@ describe("resumable canonical walker", () => {
 	it("applies the decoder's resource limits", () => {
 		const deep = codec.encodeCanonical([[[[1]]]]);
 		const wide = codec.encodeCanonical([1, 2, 3, 4, 5, 6]);
-		for (const [bytes, limits] of [[deep, { maxDepth: 2 }], [wide, { maxItems: 4 }], [wide, { maxBytes: 3 }]] as const)
+		for (const [bytes, limits] of [
+			[deep, { maxDepth: 2 }],
+			[wide, { maxItems: 4 }],
+			[wide, { maxBytes: 3 }],
+		] as const)
 			sameVerdict(codec.createCanonicalWalker, bytes, JSON.stringify(limits), limits);
 	});
 
@@ -258,18 +345,26 @@ describe("resumable canonical walker", () => {
 	it("catches a mutant walker that accepts a duplicate key", async () => {
 		const source = readFileSync(fileURLToPath(new URL("../src/internal/codec.ts", import.meta.url)), "utf8");
 		const walkerStart = source.indexOf("export function createCanonicalWalker");
-		const check = 'compareRanges(bytes, frame.previousStart, frame.previousEnd, start, reader.offset) >= 0)\n\t\t\tthrow new CanonicalDecodingError("map/object keys';
-		const at = source.indexOf(check, walkerStart);
+		const checkPattern =
+			/compareRanges\(\s*bytes,\s*frame\.previousStart,\s*frame\.previousEnd,\s*start,\s*reader\.offset\s*\)\s*>=\s*0\s*\)\s*throw new CanonicalDecodingError\("map\/object keys/u;
+		const match = walkerStart > 0 ? checkPattern.exec(source.slice(walkerStart)) : null;
 		expect(walkerStart, "walker present").toBeGreaterThan(0);
-		expect(at, "the walker's own key-order check").toBeGreaterThan(walkerStart);
-		const mutantSource = source.slice(0, at) + check.replace(">= 0)", "> 0)") + source.slice(at + check.length);
+		expect(match, "the walker's own key-order check").not.toBeNull();
+		const at = walkerStart + (match?.index ?? 0);
+		const matched = match?.[0] ?? "";
+		const mutantSource = source.slice(0, at) + matched.replace(">=", ">") + source.slice(at + matched.length);
 		const mutantPath = fileURLToPath(new URL(`../src/internal/.codec-mutant-${process.pid}.ts`, import.meta.url));
 		writeFileSync(mutantPath, mutantSource);
 		try {
 			const mutant = (await import(/* @vite-ignore */ mutantPath)) as typeof codec;
-			expect(walk(mutant.createCanonicalWalker, ADVERSARIAL["duplicate object key"]!, "whole", { splitDepth: 1 }).ok,
-				"the mutant accepts the duplicate key").toBe(true);
-			expect(() => assertRefusesAdversarial(mutant.createCanonicalWalker), "the adversarial suite catches the mutant").toThrow();
+			expect(
+				walk(mutant.createCanonicalWalker, ADVERSARIAL["duplicate object key"]!, "whole", { splitDepth: 1 }).ok,
+				"the mutant accepts the duplicate key"
+			).toBe(true);
+			expect(
+				() => assertRefusesAdversarial(mutant.createCanonicalWalker),
+				"the adversarial suite catches the mutant"
+			).toThrow();
 		} finally {
 			rmSync(mutantPath, { force: true });
 		}

@@ -487,9 +487,11 @@ export async function driveLongRoom(
 			const recipientAdmitsRemote: number[] = [];
 			// Greedy mode: a typed capacity refusal ends that Writer's moves for the epoch.
 			const refused = (error: unknown): boolean =>
-				options.untilRefusal !== undefined && error instanceof Error &&
+				options.untilRefusal !== undefined &&
+				error instanceof Error &&
 				`${error.message} ${String((error as { cause?: unknown }).cause)}`.includes(options.untilRefusal);
-			let creatorOpen = true, recipientOpen = writerRecipient;
+			let creatorOpen = true,
+				recipientOpen = writerRecipient;
 			for (let ordinal = 0; ordinal < options.moves && (creatorOpen || recipientOpen); ordinal++) {
 				if (creatorOpen) {
 					try {

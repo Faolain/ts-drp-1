@@ -162,10 +162,13 @@ vi.mock("@ts-drp/storage-browser", async (importOriginal) => ({
 
 vi.mock("@ts-drp/node/creator-adoption", async (importOriginal) => {
 	const original = await importOriginal<typeof import("../packages/node/src/creator-adoption.js")>();
-	return {...original,
+	return {
+		...original,
 		// Only the new functional trace declares genesis/no retained successor.
-		selectRetainedCreatorSuccessorAdoption: (...args: Parameters<typeof original.selectRetainedCreatorSuccessorAdoption>) => probe.ownedLaterSourceFixture
-			? Promise.resolve(null) : original.selectRetainedCreatorSuccessorAdoption(...args),
+		selectRetainedCreatorSuccessorAdoption: (
+			...args: Parameters<typeof original.selectRetainedCreatorSuccessorAdoption>
+		) =>
+			probe.ownedLaterSourceFixture ? Promise.resolve(null) : original.selectRetainedCreatorSuccessorAdoption(...args),
 	};
 });
 
@@ -254,163 +257,174 @@ function acceptedVertex(
 vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 	const original = await importOriginal<typeof import("../packages/node/src/v3-live.js")>();
 	return {
-	...original,
-	authorizeV3NewLocalOperation: (input: Parameters<typeof original.authorizeV3NewLocalOperation>[0]) => !probe.ownedLaterSourceFixture
-		? original.authorizeV3NewLocalOperation(input)
-		: typeof input.plane === "object" && input.plane !== null && probe.projectionHandles.has(input.plane)
-		? {ok:true}
-		: {ok:false,kind:"not-active",detail:"controlled current-Writer fixture plane is inactive"},
-	readV3ApplicationProjectionOrder: (input: { plane?: unknown }) => {
-		const plane = input?.plane;
-		const state = typeof plane === "object" && plane !== null ? probe.projectionHandles.get(plane) : undefined;
-		return state === undefined
-			? { ok: false, kind: "not-active", detail: "controlled projection plane is inactive" }
-			: { ok: true, order: controlledProjectionOrder(state.vertices, state.anchorDigest, state.controlDigests) };
-	},
-	prepareV3LiveGeneration: (input: { pinnedGenesisAnchorDigest: string }) => {
-		probe.projectionAnchor = input.pinnedGenesisAnchorDigest;
-		probe.nextCapabilityId += 1;
-		return Promise.resolve({
-			capability: Object.freeze({ anchor: input.pinnedGenesisAnchorDigest, id: probe.nextCapabilityId }),
-			descriptor: {
-				anchorDigest: input.pinnedGenesisAnchorDigest,
-				blueprintDigest: "b".repeat(64),
-				objectId: OBJECT_ID,
-				epoch: 0,
-				signerSetDigest: "c".repeat(64),
-				trustProfile: "creator-only",
-			},
-			ok: true,
-		});
-	},
-	recoverV3LiveReplica: (input: Readonly<Record<string, unknown>>) => {
-		const targetCapability = Reflect.get(input, "capability");
-		if (typeof targetCapability === "object" && targetCapability !== null) {
-			const anchor = Reflect.get(targetCapability, "anchor");
-			if (typeof anchor === "string") probe.projectionAnchor = anchor;
-		}
-		return Promise.resolve({
-			capability: {},
-			descriptor: {
-				recoveredVertices: probe.recoveredVertices,
-				applicationProjectionOrder: controlledProjectionOrder(probe.recoveredVertices),
-			},
-			ok: true,
-		});
-	},
-	activateV3LivePlane: (input: Readonly<Record<string, unknown>>) => {
-		const vertices: unknown[] = [...probe.recoveredVertices];
-		// Existing recovered rows declare no controls; settlement fence issuance below records its exact digest.
-		const controlDigests = new Set<string>();
-		probe.activationCount += 1;
-		const ownerId=probe.activationCount;
-		const sink = Reflect.get(input, "onAdmittedVertex") as
-			| ((delivery: Readonly<Record<string, unknown>>) => void | Promise<void>)
-			| undefined;
-		const admittedSink = (delivery: Readonly<Record<string, unknown>>) => {
-			vertices.push(Reflect.get(delivery, "vertex"));
-			return sink?.(delivery);
-		};
-		const result = {
-			handle: {
-				beginTerminalTransition: () => Promise.resolve({ kind: "not-active", ok: false }),
-				completeRebaseSource: (source: unknown) => {
-					probe.completedSources.push(source);
-					probe.events.push(`complete:${String(Reflect.get(source as object, "authorSequence"))}`);
-					return Promise.resolve({ kind: "published", ok: true });
+		...original,
+		authorizeV3NewLocalOperation: (input: Parameters<typeof original.authorizeV3NewLocalOperation>[0]) =>
+			!probe.ownedLaterSourceFixture
+				? original.authorizeV3NewLocalOperation(input)
+				: typeof input.plane === "object" && input.plane !== null && probe.projectionHandles.has(input.plane)
+					? { ok: true }
+					: { ok: false, kind: "not-active", detail: "controlled current-Writer fixture plane is inactive" },
+		readV3ApplicationProjectionOrder: (input: { plane?: unknown }) => {
+			const plane = input?.plane;
+			const state = typeof plane === "object" && plane !== null ? probe.projectionHandles.get(plane) : undefined;
+			return state === undefined
+				? { ok: false, kind: "not-active", detail: "controlled projection plane is inactive" }
+				: { ok: true, order: controlledProjectionOrder(state.vertices, state.anchorDigest, state.controlDigests) };
+		},
+		prepareV3LiveGeneration: (input: { pinnedGenesisAnchorDigest: string }) => {
+			probe.projectionAnchor = input.pinnedGenesisAnchorDigest;
+			probe.nextCapabilityId += 1;
+			return Promise.resolve({
+				capability: Object.freeze({ anchor: input.pinnedGenesisAnchorDigest, id: probe.nextCapabilityId }),
+				descriptor: {
+					anchorDigest: input.pinnedGenesisAnchorDigest,
+					blueprintDigest: "b".repeat(64),
+					objectId: OBJECT_ID,
+					epoch: 0,
+					signerSetDigest: "c".repeat(64),
+					trustProfile: "creator-only",
 				},
-				currentEphemeralAuthority: () => undefined,
-				deactivate: () => {
-					probe.projectionHandles.delete(result.handle);
+				ok: true,
+			});
+		},
+		recoverV3LiveReplica: (input: Readonly<Record<string, unknown>>) => {
+			const targetCapability = Reflect.get(input, "capability");
+			if (typeof targetCapability === "object" && targetCapability !== null) {
+				const anchor = Reflect.get(targetCapability, "anchor");
+				if (typeof anchor === "string") probe.projectionAnchor = anchor;
+			}
+			return Promise.resolve({
+				capability: {},
+				descriptor: {
+					recoveredVertices: probe.recoveredVertices,
+					applicationProjectionOrder: controlledProjectionOrder(probe.recoveredVertices),
 				},
-				issueLocal: async (issueInput: Readonly<Record<string, unknown>>) => {
-					probe.issueInputs.push(issueInput);
-					const operations = Reflect.get(issueInput, "operations") as readonly Readonly<Record<string, unknown>>[];
-					if (probe.splitPrefixLength !== null && operations.length > probe.splitPrefixLength) {
-						return Object.freeze({
-							detail: "controlled genuine-size split",
-							kind: "split-required",
-							ok: false,
-							prefixLength: probe.splitPrefixLength,
-						});
-					}
-					const first = operations[0] as Readonly<Record<string, unknown>>;
-					const operation = Reflect.get(first, "operation") as Readonly<Record<string, unknown>>;
-					const action = String(Reflect.get(operation, "action"));
-					const sequence = probe.nextSequence;
-					probe.nextSequence += 1;
-					const planEffect = Reflect.get(issueInput, "planEffect") as Readonly<Record<string, unknown>> | undefined;
-					const effectivePlanEffect = action === "$drp.author-fence.v1" ? Object.freeze({ kind: "fence" }) : planEffect;
-					probe.events.push(
-						action === "$drp.author-fence.v1"
-							? `issue:fence:${sequence}`
-							: `issue:${String(Reflect.get(planEffect ?? {}, "sourceSequence") ?? "ordinary")}:${action}`
-					);
-					const selectedOutcome = probe.issueOutcomes.shift();
-					if (selectedOutcome?.signedUnchanged === true) {
-						const sign = Reflect.get(issueInput, "signRegisteredVertexDigest") as (value: Uint8Array) => Promise<Uint8Array>;
-						await sign(new Uint8Array(32));
-						// This focused controlled trace entered signing but observed an
-						// unchanged native plan/lineage before original owner recovery.
-						probe.nextSequence = sequence;
-					}
-					if (
-						effectivePlanEffect !== undefined &&
-						(selectedOutcome?.applyEffect !== false || selectedOutcome === undefined)
-					) {
-						applyPlanEffect(effectivePlanEffect, sequence);
-					}
-					if (selectedOutcome !== undefined) {
-						probe.afterEffect?.(sequence);
-						probe.afterEffect = undefined;
-						const { applyEffect: _applyEffect, ...outcome } = selectedOutcome;
-						return Object.freeze(outcome);
-					}
-					if (action === "$drp.author-fence.v1") {
-						const fence = acceptedVertex(operation, Reflect.get(first, "logicalTime") as number, sequence, sequence);
-						vertices.push(fence);
-						controlDigests.add(Buffer.from(Reflect.get(fence, "digest") as Uint8Array).toString("hex"));
-					}
-					if (action !== "$drp.author-fence.v1" && admittedSink !== undefined) {
-						probe.acceptedActions.push(action);
-						await admittedSink(
-							Object.freeze({
-								exactReceivedCanonicalPreimageBytes: new Uint8Array(),
-								signature: new Uint8Array(64),
-								transportSender: "peer:local",
-								vertex: acceptedVertex(operation, Reflect.get(first, "logicalTime") as number, sequence, sequence),
-							})
+				ok: true,
+			});
+		},
+		activateV3LivePlane: (input: Readonly<Record<string, unknown>>) => {
+			const vertices: unknown[] = [...probe.recoveredVertices];
+			// Existing recovered rows declare no controls; settlement fence issuance below records its exact digest.
+			const controlDigests = new Set<string>();
+			probe.activationCount += 1;
+			const ownerId = probe.activationCount;
+			const sink = Reflect.get(input, "onAdmittedVertex") as
+				| ((delivery: Readonly<Record<string, unknown>>) => void | Promise<void>)
+				| undefined;
+			const admittedSink = (delivery: Readonly<Record<string, unknown>>) => {
+				vertices.push(Reflect.get(delivery, "vertex"));
+				return sink?.(delivery);
+			};
+			const result = {
+				handle: {
+					beginTerminalTransition: () => Promise.resolve({ kind: "not-active", ok: false }),
+					completeRebaseSource: (source: unknown) => {
+						probe.completedSources.push(source);
+						probe.events.push(`complete:${String(Reflect.get(source as object, "authorSequence"))}`);
+						return Promise.resolve({ kind: "published", ok: true });
+					},
+					currentEphemeralAuthority: () => undefined,
+					deactivate: () => {
+						probe.projectionHandles.delete(result.handle);
+					},
+					issueLocal: async (issueInput: Readonly<Record<string, unknown>>) => {
+						probe.issueInputs.push(issueInput);
+						const operations = Reflect.get(issueInput, "operations") as readonly Readonly<Record<string, unknown>>[];
+						if (probe.splitPrefixLength !== null && operations.length > probe.splitPrefixLength) {
+							return Object.freeze({
+								detail: "controlled genuine-size split",
+								kind: "split-required",
+								ok: false,
+								prefixLength: probe.splitPrefixLength,
+							});
+						}
+						const first = operations[0] as Readonly<Record<string, unknown>>;
+						const operation = Reflect.get(first, "operation") as Readonly<Record<string, unknown>>;
+						const action = String(Reflect.get(operation, "action"));
+						const sequence = probe.nextSequence;
+						probe.nextSequence += 1;
+						const planEffect = Reflect.get(issueInput, "planEffect") as Readonly<Record<string, unknown>> | undefined;
+						const effectivePlanEffect =
+							action === "$drp.author-fence.v1" ? Object.freeze({ kind: "fence" }) : planEffect;
+						probe.events.push(
+							action === "$drp.author-fence.v1"
+								? `issue:fence:${sequence}`
+								: `issue:${String(Reflect.get(planEffect ?? {}, "sourceSequence") ?? "ordinary")}:${action}`
 						);
-					}
-					return Object.freeze({
-						authorSequence: sequence,
-						digest: sequence.toString(16).padStart(64, "0"),
-						kind: "accepted",
-						ok: true,
-					});
+						const selectedOutcome = probe.issueOutcomes.shift();
+						if (selectedOutcome?.signedUnchanged === true) {
+							const sign = Reflect.get(issueInput, "signRegisteredVertexDigest") as (
+								value: Uint8Array
+							) => Promise<Uint8Array>;
+							await sign(new Uint8Array(32));
+							// This focused controlled trace entered signing but observed an
+							// unchanged native plan/lineage before original owner recovery.
+							probe.nextSequence = sequence;
+						}
+						if (
+							effectivePlanEffect !== undefined &&
+							(selectedOutcome?.applyEffect !== false || selectedOutcome === undefined)
+						) {
+							applyPlanEffect(effectivePlanEffect, sequence);
+						}
+						if (selectedOutcome !== undefined) {
+							probe.afterEffect?.(sequence);
+							probe.afterEffect = undefined;
+							const { applyEffect: _applyEffect, ...outcome } = selectedOutcome;
+							return Object.freeze(outcome);
+						}
+						if (action === "$drp.author-fence.v1") {
+							const fence = acceptedVertex(operation, Reflect.get(first, "logicalTime") as number, sequence, sequence);
+							vertices.push(fence);
+							controlDigests.add(Buffer.from(Reflect.get(fence, "digest") as Uint8Array).toString("hex"));
+						}
+						if (action !== "$drp.author-fence.v1" && admittedSink !== undefined) {
+							probe.acceptedActions.push(action);
+							await admittedSink(
+								Object.freeze({
+									exactReceivedCanonicalPreimageBytes: new Uint8Array(),
+									signature: new Uint8Array(64),
+									transportSender: "peer:local",
+									vertex: acceptedVertex(operation, Reflect.get(first, "logicalTime") as number, sequence, sequence),
+								})
+							);
+						}
+						return Object.freeze({
+							authorSequence: sequence,
+							digest: sequence.toString(16).padStart(64, "0"),
+							kind: "accepted",
+							ok: true,
+						});
+					},
+					publishPending: () => {
+						probe.events.push("publish");
+						return Promise.resolve(probe.publicationOutcomes.shift() ?? { kind: "empty", ok: true });
+					},
+					readRebaseOutbox: () => {
+						probe.rebaseReads += 1;
+						const page = probe.rebasePages.shift() ?? { kind: "empty", ok: true };
+						if (typeof page !== "object" || page === null || Reflect.get(page, "kind") !== "displaced")
+							return Promise.resolve(page);
+						const row = Reflect.get(page, "source") as Record<string, unknown>;
+						const ownedSource = Object.freeze({
+							...row,
+							issueReplacement: (input: Readonly<Record<string, unknown>>) => {
+								probe.sourceOwners.push(ownerId);
+								return result.handle.issueLocal(input);
+							},
+						});
+						return Promise.resolve(Object.freeze({ ...page, source: ownedSource }));
+					},
+					republishRetained: () => Promise.resolve({ kind: "empty", ok: true }),
 				},
-				publishPending: () => {
-					probe.events.push("publish");
-					return Promise.resolve(probe.publicationOutcomes.shift() ?? { kind: "empty", ok: true });
-				},
-				readRebaseOutbox: () => {
-					probe.rebaseReads += 1;
-					const page = probe.rebasePages.shift() ?? { kind: "empty", ok: true };
-					if (typeof page !== "object" || page === null || Reflect.get(page, "kind") !== "displaced") return Promise.resolve(page);
-					const row = Reflect.get(page, "source") as Record<string, unknown>;
-					const ownedSource = Object.freeze({ ...row, issueReplacement: (input: Readonly<Record<string, unknown>>) => {probe.sourceOwners.push(ownerId);return result.handle.issueLocal(input);} });
-					return Promise.resolve(Object.freeze({ ...page, source: ownedSource }));
-				},
-				republishRetained: () => Promise.resolve({ kind: "empty", ok: true }),
-			},
-			ok: true,
-		};
-		probe.projectionHandles.set(result.handle, { vertices, anchorDigest: probe.projectionAnchor, controlDigests });
-		return result;
-	},
-	routeV3Ingress: () => false,
-	routeV3RetainedIngress: () => false,
-};
+				ok: true,
+			};
+			probe.projectionHandles.set(result.handle, { vertices, anchorDigest: probe.projectionAnchor, controlDigests });
+			return result;
+		},
+		routeV3Ingress: () => false,
+		routeV3RetainedIngress: () => false,
+	};
 });
 
 const roomModule = import("../examples/v3-room/src/index.js");
@@ -601,7 +615,7 @@ function selectedActions(): readonly string[] {
 	});
 }
 
-async function openRoom(withCurrentFloor=false): Promise<{
+async function openRoom(withCurrentFloor = false): Promise<{
 	close(): Promise<void>;
 	issue(operation: Readonly<Record<string, unknown>>): Promise<void>;
 }> {
@@ -609,7 +623,24 @@ async function openRoom(withCurrentFloor=false): Promise<{
 		close(): Promise<void>;
 		issue(operation: Readonly<Record<string, unknown>>): Promise<void>;
 	}>;
-	return create({...roomInput(),...(withCurrentFloor?{roomHeadAuthority:{initialization:{kind:"reopen"},begin:async()=>({ok:false,reason:"conflict"}),commit:async()=>({ok:false,reason:"conflict"}),create:async()=>({ok:false,reason:"conflict"}),migrate:async()=>({ok:false,reason:"conflict"}),read:async()=>({ok:true,state:{stable:{objectId:OBJECT_ID,epoch:0,currentAnchorDigest:"b".repeat(64)},pending:null}})}}:{})});
+	return create({
+		...roomInput(),
+		...(withCurrentFloor
+			? {
+					roomHeadAuthority: {
+						initialization: { kind: "reopen" },
+						begin: async () => ({ ok: false, reason: "conflict" }),
+						commit: async () => ({ ok: false, reason: "conflict" }),
+						create: async () => ({ ok: false, reason: "conflict" }),
+						migrate: async () => ({ ok: false, reason: "conflict" }),
+						read: async () => ({
+							ok: true,
+							state: { stable: { objectId: OBJECT_ID, epoch: 0, currentAnchorDigest: "b".repeat(64) }, pending: null },
+						}),
+					},
+				}
+			: {}),
+	});
 }
 
 async function settleRoomWork(): Promise<void> {
@@ -638,32 +669,44 @@ beforeEach(() => {
 	probe.settlementPlanReads = 0;
 	probe.settlementPlanWrites = [];
 	probe.splitPrefixLength = null;
-	probe.sourceOwners=[];
-	probe.ownedLaterSourceFixture=false;
+	probe.sourceOwners = [];
+	probe.ownedLaterSourceFixture = false;
 });
 
 describe("D.110c-0c1f5b0u room reconciliation boundaries", () => {
 	it("reacquires exact later source through the original bounded ordered owner after signed unchanged recovery", async () => {
-		probe.ownedLaterSourceFixture=true;
+		probe.ownedLaterSourceFixture = true;
 		await import("fake-indexeddb/auto");
-		const first=displaced(5,"05".repeat(32),[intent("message","first-5",5)]);
-		const later=displaced(7,"07".repeat(32),[intent("message","later-7",7)]);
-		probe.rebasePages=[first,later,{kind:"empty",ok:true},first,later];
-		probe.issueOutcomes=[
-			{ok:true,kind:"accepted",authorSequence:20,digest:"14".repeat(32)},
-			{ok:true,kind:"accepted",authorSequence:21,digest:"15".repeat(32)},
-			{ok:false,kind:"issuance-rejected",applyEffect:false,signedUnchanged:true},
+		const first = displaced(5, "05".repeat(32), [intent("message", "first-5", 5)]);
+		const later = displaced(7, "07".repeat(32), [intent("message", "later-7", 7)]);
+		probe.rebasePages = [first, later, { kind: "empty", ok: true }, first, later];
+		probe.issueOutcomes = [
+			{ ok: true, kind: "accepted", authorSequence: 20, digest: "14".repeat(32) },
+			{ ok: true, kind: "accepted", authorSequence: 21, digest: "15".repeat(32) },
+			{ ok: false, kind: "issuance-rejected", applyEffect: false, signedUnchanged: true },
 		];
-		const session=await openRoom(true);
+		const session = await openRoom(true);
 		try {
-			await session.issue({action:"message",clientOperationId:"after-later-source-recovery"});
+			await session.issue({ action: "message", clientOperationId: "after-later-source-recovery" });
 			expect(probe.activationCount).toBe(2);
 			expect(probe.rebaseReads).toBe(5);
-			expect(probe.sourceOwners).toEqual([1,1,2]);
-			expect(probe.plan).toMatchObject({entries:[{sourceSequence:5,replacementSequence:21},{sourceSequence:7,replacementSequence:22}],fenceSequence:20});
-			expect(probe.issueInputs.filter(input=>Reflect.get(Reflect.get(input,"planEffect")??{},"sourceSequence")===5)).toHaveLength(1);
-			expect(probe.issueInputs.filter(input=>Reflect.get(Reflect.get(input,"planEffect")??{},"sourceSequence")===7)).toHaveLength(2);
-		} finally {await session.close();}
+			expect(probe.sourceOwners).toEqual([1, 1, 2]);
+			expect(probe.plan).toMatchObject({
+				entries: [
+					{ sourceSequence: 5, replacementSequence: 21 },
+					{ sourceSequence: 7, replacementSequence: 22 },
+				],
+				fenceSequence: 20,
+			});
+			expect(
+				probe.issueInputs.filter((input) => Reflect.get(Reflect.get(input, "planEffect") ?? {}, "sourceSequence") === 5)
+			).toHaveLength(1);
+			expect(
+				probe.issueInputs.filter((input) => Reflect.get(Reflect.get(input, "planEffect") ?? {}, "sourceSequence") === 7)
+			).toHaveLength(2);
+		} finally {
+			await session.close();
+		}
 	});
 	it("treats a compatible pre-sign race as durable truth without reusing the unclassified handle", async () => {
 		probe.plan = plan([entry(7, "rebase")], 20, 2) as unknown as Readonly<Record<string, unknown>>;

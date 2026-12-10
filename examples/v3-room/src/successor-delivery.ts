@@ -246,7 +246,9 @@ export interface V3RoomSuccessorDeliveryHooks {
 }
 
 type DeliveryRoom = Pick<V3RoomSession, "authority" | "connectedPeers" | "installCreatorSuccessor"> &
-	Partial<Pick<V3RoomSession, "currencyStatement" | "confirmCurrent" | "localIssueCurrency" | "creatorCurrencyEvidence">>;
+	Partial<
+		Pick<V3RoomSession, "currencyStatement" | "confirmCurrent" | "localIssueCurrency" | "creatorCurrencyEvidence">
+	>;
 
 export interface V3RoomSuccessorDelivery {
 	readonly role: "creator" | "member";
@@ -317,7 +319,9 @@ function encodeView(evidence: V3RoomCreatorCurrencyEvidence): Uint8Array {
 	}
 }
 
-function decodeSignedPair(value: unknown): Readonly<{ preimage: Uint8Array; signature: Uint8Array }> | null | undefined {
+function decodeSignedPair(
+	value: unknown
+): Readonly<{ preimage: Uint8Array; signature: Uint8Array }> | null | undefined {
 	if (!Array.isArray(value)) return null;
 	if (value.length === 0) return undefined;
 	const [preimage, signature] = value as unknown[];
@@ -368,7 +372,8 @@ function decodeCurrency(record: Record<string, unknown>): Frame | undefined {
 	for (const entry of frontiers) {
 		if (!Array.isArray(entry) || entry.length !== 2) return undefined;
 		const [author, admittedThrough] = entry as unknown[];
-		if (typeof author !== "string" || !Number.isSafeInteger(admittedThrough) || Number(admittedThrough) < 0) return undefined;
+		if (typeof author !== "string" || !Number.isSafeInteger(admittedThrough) || Number(admittedThrough) < 0)
+			return undefined;
 		pairs.push(Object.freeze([author, Number(admittedThrough)] as const));
 	}
 	return {
@@ -611,7 +616,11 @@ export function createV3RoomSuccessorDelivery(
 								candidate = undefined;
 								stats.ignored++;
 								selected = later;
-								return { offer: later.offer, peers, ...(laterCurrency === undefined ? {} : { currency: laterCurrency }) };
+								return {
+									offer: later.offer,
+									peers,
+									...(laterCurrency === undefined ? {} : { currency: laterCurrency }),
+								};
 							},
 							// Asked without consuming the offer: this loop installs a newer offer next, so the creator has sealed
 							// the epoch being installed. The install's settlement drain then defers its replacements to that next
@@ -671,7 +680,8 @@ export function createV3RoomSuccessorDelivery(
 	const answerView = (sender: string): void => {
 		const selected = room;
 		const evidence = selected?.creatorCurrencyEvidence;
-		if (closed || role !== "member" || selected === undefined || evidence === undefined || viewDeferred.has(sender)) return;
+		if (closed || role !== "member" || selected === undefined || evidence === undefined || viewDeferred.has(sender))
+			return;
 		const wait = (viewAnsweredAt.get(sender) ?? -Infinity) + ANSWER_MIN_INTERVAL_MS - Date.now();
 		if (wait > 0) {
 			if (viewDeferred.size >= KNOWN_PEERS_MAX) return;
@@ -771,7 +781,8 @@ export function createV3RoomSuccessorDelivery(
 			if (selected.localIssueCurrency?.() === "current") return;
 			if (frame.statement.epoch > epoch()) {
 				// For the install of that epoch; an offer that waited only for it installs now.
-				if (aheadStatement === undefined || frame.statement.epoch >= aheadStatement.epoch) aheadStatement = frame.statement;
+				if (aheadStatement === undefined || frame.statement.epoch >= aheadStatement.epoch)
+					aheadStatement = frame.statement;
 				const waiting = awaitingStatement;
 				if (waiting !== undefined && waiting.successorEpoch === frame.statement.epoch) {
 					awaitingStatement = undefined;
@@ -818,7 +829,8 @@ export function createV3RoomSuccessorDelivery(
 				};
 				if (role !== "creator" || closed || request.signal.aborted) return stop();
 				const requestBytes = encodeCanonical({ kind: VIEW_REQUEST_KIND, version: 1 }, FRAME_LIMITS);
-				const member = (peerId: string): boolean => peerId !== channel.localPeerId && channel.infrastructure?.(peerId) !== true;
+				const member = (peerId: string): boolean =>
+					peerId !== channel.localPeerId && channel.infrastructure?.(peerId) !== true;
 				const ask = (peerId: string, connected = false): void => {
 					if (stopped || !member(peerId) || answered.has(peerId)) return;
 					const count = connected ? 0 : (asks.get(peerId) ?? 0);
@@ -834,7 +846,12 @@ export function createV3RoomSuccessorDelivery(
 				};
 				cleanup.push(
 					channel.listen((sender, bytes) => {
-						if (stopped || bytes.byteLength > V3_ROOM_SUCCESSOR_OFFER_MAX_BYTES || !asks.has(sender) || answered.has(sender))
+						if (
+							stopped ||
+							bytes.byteLength > V3_ROOM_SUCCESSOR_OFFER_MAX_BYTES ||
+							!asks.has(sender) ||
+							answered.has(sender)
+						)
 							return;
 						const frame = decodeFrame(bytes);
 						if (frame?.kind !== "view" || frame.evidence.objectId !== request.objectId) return;

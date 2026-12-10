@@ -297,9 +297,7 @@ export class NodeEphemeralAdapter {
 				maxMessageBytes: options.maxMessageBytes,
 				maxSequencedKeys: options.maxSequencedKeys,
 				maxSequencedSenders: options.maxSequencedSenders,
-				...(options.receiveRateLimit === undefined
-					? {}
-					: { receiveRateLimit: { ...options.receiveRateLimit } }),
+				...(options.receiveRateLimit === undefined ? {} : { receiveRateLimit: { ...options.receiveRateLimit } }),
 				...(options.wireVersion === undefined ? {} : { wireVersion: options.wireVersion }),
 			},
 			rawRoute,

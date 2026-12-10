@@ -155,20 +155,43 @@ function copiedPendingRow(value: unknown): PendingVoteRow | undefined {
 export function storedSealQcContainsVote(qc: unknown, value: unknown): boolean {
 	try {
 		const row = copiedPendingRow(value);
-		if (row === undefined || row.phase === "round-change" || !plainRecord(qc) ||
-			qc.kind !== "drp-seal-qc" || qc.objectId !== row.objectId || qc.epoch !== row.epoch ||
-			qc.round !== row.round || qc.phase !== row.phase || !Array.isArray(qc.votes)) return false;
+		if (
+			row === undefined ||
+			row.phase === "round-change" ||
+			!plainRecord(qc) ||
+			qc.kind !== "drp-seal-qc" ||
+			qc.objectId !== row.objectId ||
+			qc.epoch !== row.epoch ||
+			qc.round !== row.round ||
+			qc.phase !== row.phase ||
+			!Array.isArray(qc.votes)
+		)
+			return false;
 		const vote = decodeCanonical(row.carrier.exactCanonicalPreimageBytes);
-		if (!plainRecord(vote) || vote.kind !== "drp-seal-vote" || vote.objectId !== row.objectId ||
-			vote.epoch !== row.epoch || vote.round !== row.round || vote.phase !== row.phase || vote.signerId !== row.signerId ||
-			vote.proposalHash !== qc.proposalHash || vote.proposalDigest !== qc.proposalDigest) return false;
-		const matches = qc.votes.filter(member => plainRecord(member) && member.signerId === row.signerId);
+		if (
+			!plainRecord(vote) ||
+			vote.kind !== "drp-seal-vote" ||
+			vote.objectId !== row.objectId ||
+			vote.epoch !== row.epoch ||
+			vote.round !== row.round ||
+			vote.phase !== row.phase ||
+			vote.signerId !== row.signerId ||
+			vote.proposalHash !== qc.proposalHash ||
+			vote.proposalDigest !== qc.proposalDigest
+		)
+			return false;
+		const matches = qc.votes.filter((member) => plainRecord(member) && member.signerId === row.signerId);
 		const member = matches[0];
-		const hex = (bytes: Uint8Array): string => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-		return matches.length === 1 && member !== undefined &&
+		const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+		return (
+			matches.length === 1 &&
+			member !== undefined &&
 			member.voteDigest === hex(hashDomain("ts-drp/seal-vote/v3", row.carrier.exactCanonicalPreimageBytes)) &&
-			member.signature === hex(row.carrier.signature);
-	} catch { return false; }
+			member.signature === hex(row.carrier.signature)
+		);
+	} catch {
+		return false;
+	}
 }
 export {
 	exactBytes as storedSealExactBytes,

@@ -486,8 +486,7 @@ export function createShippingChatWindowAdmissionPolicy(
 								exactCanonicalLatchedAclBytes: aclBytes,
 								authenticatedSettlementFrontiers: input.authenticatedSettlementFrontiers ?? [],
 							});
-					if (!canonicalValuesEqual(expected, candidate.capacity))
-						return Object.freeze({ kind: "rejected" });
+					if (!canonicalValuesEqual(expected, candidate.capacity)) return Object.freeze({ kind: "rejected" });
 					let released = false;
 					return fresh(
 						() => {
@@ -502,10 +501,7 @@ export function createShippingChatWindowAdmissionPolicy(
 					);
 				}
 				if (operation.action === "causalJoin") {
-					if (
-						operation.capacity !== undefined &&
-						!canonicalValuesEqual(operation.capacity, capacity)
-					)
+					if (operation.capacity !== undefined && !canonicalValuesEqual(operation.capacity, capacity))
 						return Object.freeze({ kind: "rejected" });
 					return fresh(() => undefined);
 				}

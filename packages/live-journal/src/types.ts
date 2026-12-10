@@ -271,8 +271,12 @@ export interface LiveJournalClosedMembershipReadInput {
 
 export type LiveJournalClosedMembershipReadResult =
 	| Readonly<{ readonly ok: true; readonly kind: "missing" }>
-	| Readonly<{ readonly ok: true; readonly kind: "present"; readonly scope: LiveJournalScope;
-		readonly exactCanonicalMembershipBytes: Uint8Array }>
+	| Readonly<{
+			readonly ok: true;
+			readonly kind: "present";
+			readonly scope: LiveJournalScope;
+			readonly exactCanonicalMembershipBytes: Uint8Array;
+	  }>
 	| Readonly<{ readonly ok: false; readonly kind: LiveJournalAnchorReadFailureKind }>;
 
 /** One bounded object checkpoint. No field grants application or deletion authority. */
@@ -320,7 +324,10 @@ export interface LiveJournalRetirementDrainPlan {
 	readonly sourceImage: LiveJournalRetirementImage;
 	readonly prefixes: readonly LiveJournalRetirementLocalPrefix[];
 	/** Exact empty native headers selected by the fresh authenticated owner, never age alone. */
-	readonly retiredEmptyHeaders?: readonly Readonly<{ scope: LiveJournalScope; exactCanonicalNativeFrameBytes: Uint8Array }>[];
+	readonly retiredEmptyHeaders?: readonly Readonly<{
+		scope: LiveJournalScope;
+		exactCanonicalNativeFrameBytes: Uint8Array;
+	}>[];
 	/** Complete authenticated header-consumer union; distinct from detail-floor holes. */
 	readonly protectedHeaderScopes?: readonly LiveJournalScope[];
 }
@@ -361,12 +368,14 @@ export interface LiveJournalRetirementImageCurrentProbe {
 	checkCurrent(this: LiveJournalRetirementImageCurrentProbe): Promise<LiveJournalRetirementResult<null>>;
 }
 export interface LiveJournalRetirementImageReader {
-	(input: Readonly<{objectId: string}>): Promise<LiveJournalRetirementResult<LiveJournalRetirementImageObservation>>;
+	(input: Readonly<{ objectId: string }>): Promise<LiveJournalRetirementResult<LiveJournalRetirementImageObservation>>;
 	/** Optional genuine owner port on the ORIGINAL frozen read function. It
 	 * accepts only its exact returned observation under the current held book.
 	 * Undefined is unsupported/unavailable optimization, never current truth. */
-	captureCurrentProbe?(this: LiveJournalRetirementImageReader, observation: LiveJournalRetirementImageObservation):
-		LiveJournalRetirementImageCurrentProbe | undefined;
+	captureCurrentProbe?(
+		this: LiveJournalRetirementImageReader,
+		observation: LiveJournalRetirementImageObservation
+	): LiveJournalRetirementImageCurrentProbe | undefined;
 }
 export interface LiveJournalRetirementControlRead {
 	readonly control: LiveJournalRetirementControl;

@@ -38,20 +38,37 @@ it(`finishing template compiles per epoch (${HOST})`, async () => {
 			case "ordinary-incremental-fallback":
 				bump(`${kind === "ordinary-incremental-hit" ? "incHit" : "incMiss"}:${String(e.phase)}`);
 				break;
-			case "ordinary-finishing-warm-hit": bump("warmHit"); break;
-			case "ordinary-finishing-warm-fallback": bump(`warmMiss:${String(e.reason)}`); break;
-			case "ordinary-finishing-template-retained": bump(`retained:${String(e.role)}`); break;
+			case "ordinary-finishing-warm-hit":
+				bump("warmHit");
+				break;
+			case "ordinary-finishing-warm-fallback":
+				bump(`warmMiss:${String(e.reason)}`);
+				break;
+			case "ordinary-finishing-template-retained":
+				bump(`retained:${String(e.role)}`);
+				break;
 			case "ordinary-finishing-template-compiling":
-				bump(`compiling:${String(e.role)}:${String(e.reason)}${e.mismatch === undefined ? "" : `:${String(e.mismatch)}`}`);
+				bump(
+					`compiling:${String(e.role)}:${String(e.reason)}${e.mismatch === undefined ? "" : `:${String(e.mismatch)}`}`
+				);
 				break;
 			case "ordinary-finishing-template-refusal":
-				bump(`refusal:${String(e.stage)}:${String(e.reason)}${Array.isArray(e.failed) ? `:${e.failed.join("+")}` : ""}`);
+				bump(
+					`refusal:${String(e.stage)}:${String(e.reason)}${Array.isArray(e.failed) ? `:${e.failed.join("+")}` : ""}`
+				);
 				break;
-			case "ordinary-finishing-template-compile": bump(`captured:${String(e.ok)}`); break;
-			case "ordinary-finishing-template-deferred": bump(`deferred:${String(e.role)}`); break;
-			default: return;
+			case "ordinary-finishing-template-compile":
+				bump(`captured:${String(e.ok)}`);
+				break;
+			case "ordinary-finishing-template-deferred":
+				bump(`deferred:${String(e.role)}`);
+				break;
+			default:
+				return;
 		}
-		sequence.push(`e${epoch}:${kind}${e.reason === undefined ? "" : `:${String(e.reason)}`}${e.ok === undefined ? "" : `:${String(e.ok)}`}`);
+		sequence.push(
+			`e${epoch}:${kind}${e.reason === undefined ? "" : `:${String(e.reason)}`}${e.ok === undefined ? "" : `:${String(e.ok)}`}`
+		);
 	};
 	let current: unknown = Reflect.get(globalThis, "__warmProofEvent");
 	const descriptor = Object.getOwnPropertyDescriptor(globalThis, "__warmProofEvent");
@@ -69,17 +86,39 @@ it(`finishing template compiles per epoch (${HOST})`, async () => {
 		},
 	});
 	try {
-		await runLongRoom({ app: "grid", host: HOST, recipient: "writer", creatorLull: false, epochs: EPOCHS, moves: MOVES });
+		await runLongRoom({
+			app: "grid",
+			host: HOST,
+			recipient: "writer",
+			creatorLull: false,
+			epochs: EPOCHS,
+			moves: MOVES,
+		});
 	} finally {
 		if (descriptor === undefined) Reflect.deleteProperty(globalThis, "__warmProofEvent");
 		else Object.defineProperty(globalThis, "__warmProofEvent", descriptor);
 	}
 	const table = [...rows.values()].sort((a, b) => Number(a.epoch) - Number(b.epoch));
 	for (const row of table) console.info(`TEMPLATE_COMPILES ${JSON.stringify(row)}`);
-	const total = (prefix: string) => table.reduce((sum, row) => sum + Object.entries(row)
-		.filter(([key]) => key.startsWith(prefix)).reduce((s, [, v]) => s + Number(v), 0), 0);
-	console.info(`TEMPLATE_COMPILES_TOTAL ${JSON.stringify({ compiling: total("compiling:"), capturedTrue: total("captured:true"),
-		capturedFalse: total("captured:false"), warmHit: total("warmHit"), retained: total("retained:"), incMiss: total("incMiss:") })}`);
+	const total = (prefix: string) =>
+		table.reduce(
+			(sum, row) =>
+				sum +
+				Object.entries(row)
+					.filter(([key]) => key.startsWith(prefix))
+					.reduce((s, [, v]) => s + Number(v), 0),
+			0
+		);
+	console.info(
+		`TEMPLATE_COMPILES_TOTAL ${JSON.stringify({
+			compiling: total("compiling:"),
+			capturedTrue: total("captured:true"),
+			capturedFalse: total("captured:false"),
+			warmHit: total("warmHit"),
+			retained: total("retained:"),
+			incMiss: total("incMiss:"),
+		})}`
+	);
 	console.info(`TEMPLATE_COMPILES_SEQUENCE ${JSON.stringify(sequence)}`);
 	// A compiled program must be worth its compile: every compile is followed by at least one
 	// warm evaluation that admits on it. A source that sees one cold quote of a role and is then

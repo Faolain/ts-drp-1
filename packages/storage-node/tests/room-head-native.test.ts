@@ -66,9 +66,9 @@ test("SQLite room floor noncreating reopen, exact scope/CAS and persisted contin
 	// 1515daab: a pending successor must be strictly later than stable with a new anchor; it no
 	// longer has to be adjacent (catch-up may skip epochs). The not-later case is checked below,
 	// once stable is past genesis; here, a later successor that keeps the stable anchor.
-	await expect(
-		owner.begin({ scope, expected: created.state, next: { ...head, epoch: 1 } })
-	).rejects.toThrow("ROOM_HEAD_INVALID_ADJACENCY");
+	await expect(owner.begin({ scope, expected: created.state, next: { ...head, epoch: 1 } })).rejects.toThrow(
+		"ROOM_HEAD_INVALID_ADJACENCY"
+	);
 	expect(await owner.read({ scope })).toEqual(created);
 	const begun = await owner.begin({
 		scope,

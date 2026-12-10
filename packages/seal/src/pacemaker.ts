@@ -1,5 +1,12 @@
 import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
-import { captureSealObservationInput, type SealAuthority, type SealObservationKind, verifyProposalBundle, verifyRoundChange, verifySealQC } from "@ts-drp/protocol-v3/seal";
+import {
+	captureSealObservationInput,
+	type SealAuthority,
+	type SealObservationKind,
+	verifyProposalBundle,
+	verifyRoundChange,
+	verifySealQC,
+} from "@ts-drp/protocol-v3/seal";
 
 import type { SealVoterHandle } from "./index.js";
 import { isSealVoterPort, resolveSealStorePort, type SealStorePort } from "./internal/seal-vote-intent.js";
@@ -209,7 +216,9 @@ export function createSealPacemaker(
 		if (timer !== undefined) clearTimeout(timer);
 		timer = undefined;
 	};
-	const enqueue = <T>(prepare: () => (() => Promise<T>) | Readonly<{ ok: false; reason: string }>): Promise<T | Readonly<{ ok: false; reason: string }>> => {
+	const enqueue = <T>(
+		prepare: () => (() => Promise<T>) | Readonly<{ ok: false; reason: string }>
+	): Promise<T | Readonly<{ ok: false; reason: string }>> => {
 		if (!accepting) return Promise.resolve(failure("STOPPED"));
 		if (admittedJobs >= MAX_ADMITTED_JOBS) return Promise.resolve(failure("QUEUE_CAPACITY"));
 		admittedJobs++;
@@ -218,15 +227,20 @@ export function createSealPacemaker(
 			// Reserve before copying input, including any reentrant observation.
 			const prepared = prepare();
 			if (typeof prepared !== "function") {
-				admittedJobs--; return Promise.resolve(prepared);
+				admittedJobs--;
+				return Promise.resolve(prepared);
 			}
 			operation = prepared;
 		} catch {
-			admittedJobs--; return Promise.resolve(failure("malformed-input"));
+			admittedJobs--;
+			return Promise.resolve(failure("malformed-input"));
 		}
 		const result = operationTail.then(async () => {
-			try { return await operation(); }
-			finally { admittedJobs--; }
+			try {
+				return await operation();
+			} finally {
+				admittedJobs--;
+			}
 		});
 		operationTail = result.then(
 			() => undefined,
@@ -234,10 +248,13 @@ export function createSealPacemaker(
 		);
 		return result;
 	};
-	const observe = <T>(kind: SealObservationKind, value: unknown,
-		operation: (captured: Uint8Array | Readonly<Record<string, unknown>>) => Promise<T>) => {
+	const observe = <T>(
+		kind: SealObservationKind,
+		value: unknown,
+		operation: (captured: Uint8Array | Readonly<Record<string, unknown>>) => Promise<T>
+	) => {
 		return enqueue(() => {
-			const captured = captureSealObservationInput({authority, kind, value});
+			const captured = captureSealObservationInput({ authority, kind, value });
 			if (!captured.ok) return failure(captured.reason);
 			return () => operation(captured.value);
 		});
@@ -267,7 +284,7 @@ export function createSealPacemaker(
 				pruneEvidence(nextRound);
 				emit("round_entered", "round-change", nextRound, voterStatus().lockedValueDigest, null);
 				schedule();
-			}).then(result => {
+			}).then((result) => {
 				// A full external pool cannot permanently consume the timer.
 				if (result?.ok === false && result.reason === "QUEUE_CAPACITY") schedule();
 			});
@@ -296,7 +313,7 @@ export function createSealPacemaker(
 
 	const handle: SealPacemakerHandle = Object.freeze({
 		observeCommitQc(exactCanonicalQcBytes: Uint8Array) {
-			return observe("qc", exactCanonicalQcBytes, async captured => {
+			return observe("qc", exactCanonicalQcBytes, async (captured) => {
 				const exactCanonicalQcBytes = captured as Uint8Array;
 				if (phase === "finalized") return failure("FINALIZED");
 				if (phase === "terminal") return failure("TERMINAL");
@@ -321,7 +338,7 @@ export function createSealPacemaker(
 			});
 		},
 		observePrepareQc(exactCanonicalQcBytes: Uint8Array) {
-			return observe("qc", exactCanonicalQcBytes, async captured => {
+			return observe("qc", exactCanonicalQcBytes, async (captured) => {
 				const exactCanonicalQcBytes = captured as Uint8Array;
 				if (phase === "finalized") return failure("FINALIZED");
 				if (phase === "terminal") return failure("TERMINAL");
@@ -362,7 +379,7 @@ export function createSealPacemaker(
 			});
 		},
 		observeProposalBundle(bundle: Readonly<Record<string, unknown>>) {
-			return observe("proposal", bundle, async captured => {
+			return observe("proposal", bundle, async (captured) => {
 				const bundle = captured as Readonly<Record<string, unknown>>;
 				if (phase === "finalized") return failure("FINALIZED");
 				if (phase === "terminal") return failure("TERMINAL");
@@ -401,7 +418,7 @@ export function createSealPacemaker(
 			});
 		},
 		observeRoundChange(roundChange: Readonly<{ exactCanonicalRoundChangeBytes: Uint8Array; signature: Uint8Array }>) {
-			return observe("round-change", roundChange, async captured => {
+			return observe("round-change", roundChange, async (captured) => {
 				const roundChange = captured as Readonly<{ exactCanonicalRoundChangeBytes: Uint8Array; signature: Uint8Array }>;
 				if (phase === "finalized") return failure("FINALIZED");
 				if (phase === "terminal") return failure("TERMINAL");

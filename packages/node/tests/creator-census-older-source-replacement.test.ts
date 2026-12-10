@@ -109,11 +109,7 @@ const functions = Function(
 			.outputText
 	}return { ownSourceSettlementIsComplete };`
 )(...Object.values(withExactStandIns(context))) as {
-	ownSourceSettlementIsComplete(
-		registration: unknown,
-		selected: unknown,
-		plan: unknown
-	): Promise<boolean>;
+	ownSourceSettlementIsComplete(registration: unknown, selected: unknown, plan: unknown): Promise<boolean>;
 };
 
 const scope = { author: "writer", objectId: "room" };
@@ -169,8 +165,10 @@ async function completed(input: Case = {}): Promise<boolean> {
 					blueprintDigest: "blueprint",
 					derive: (operations: readonly Record<string, unknown>[]) => ({
 						disposition: input.policy ?? "rebase",
-						operations: input.policy === "expire" || input.policy === "manual-review" ? [] :
-							operations.map((operation) => ({ ...operation, rebased: true })),
+						operations:
+							input.policy === "expire" || input.policy === "manual-review"
+								? []
+								: operations.map((operation) => ({ ...operation, rebased: true })),
 					}),
 				},
 			},
@@ -194,11 +192,7 @@ async function completed(input: Case = {}): Promise<boolean> {
 			},
 		],
 	};
-	return functions.ownSourceSettlementIsComplete(
-		registration,
-		classify(row(7, input.sourceEpoch ?? 1, move)),
-		plan
-	);
+	return functions.ownSourceSettlementIsComplete(registration, classify(row(7, input.sourceEpoch ?? 1, move)), plan);
 }
 
 describe("R6-A: a completed nonportable replacement of a source older than the closed epoch", () => {
@@ -249,22 +243,31 @@ describe("R6-A: a completed nonportable replacement of a source older than the c
 	});
 });
 
-
 describe("shared own-source completion for expiry and review", () => {
 	it("recognizes expiry only when the immutable policy derives expiry for the exact source", async () => {
-		expect(await completed({ policy: "expire", disposition: "expire", replacementSequence: null, issued: false })).toBe(true);
+		expect(await completed({ policy: "expire", disposition: "expire", replacementSequence: null, issued: false })).toBe(
+			true
+		);
 		// A window expiry of a source the policy would replace needs the creator's verified frontier.
 		expect(await completed({ disposition: "expire", replacementSequence: null, issued: false })).toBe(false);
 		expect(await completed({ disposition: "expire", replacementSequence: null })).toBe(false);
 		// A lookalike of a verified frontier capability (not issued by the verifier) authorizes nothing.
-		const forged = { capability: { admissionEpoch: 0, successorEpoch: 3, admittedAuthorSequence: 6 }, retainedSources: new Map() };
-		expect(await completed({ disposition: "expire", replacementSequence: null, issued: false, historicalIssuance: forged })).toBe(false);
-		expect(await completed({ policy: "expire", disposition: "expire", replacementSequence: null,
-			sourceDigest: digest(8) })).toBe(false);
+		const forged = {
+			capability: { admissionEpoch: 0, successorEpoch: 3, admittedAuthorSequence: 6 },
+			retainedSources: new Map(),
+		};
+		expect(
+			await completed({ disposition: "expire", replacementSequence: null, issued: false, historicalIssuance: forged })
+		).toBe(false);
+		expect(
+			await completed({ policy: "expire", disposition: "expire", replacementSequence: null, sourceDigest: digest(8) })
+		).toBe(false);
 		expect(await completed({ policy: "expire", disposition: "expire" })).toBe(false);
 	});
 	it("keeps manual-review unresolved even with a fabricated completed link", async () => {
-		expect(await completed({ policy: "manual-review", disposition: "manual-review", replacementSequence: null })).toBe(false);
+		expect(await completed({ policy: "manual-review", disposition: "manual-review", replacementSequence: null })).toBe(
+			false
+		);
 		expect(await completed({ policy: "manual-review", disposition: "manual-review" })).toBe(false);
 	});
 });

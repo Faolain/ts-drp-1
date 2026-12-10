@@ -315,9 +315,7 @@ it("rawLineage memoizes verified rawPending by exact bytes and fails closed on c
 
 	// Tamper 1: copy valid pending_unsigned bytes into another author's scope -> must fail closed (wrong scope).
 	raw
-		.prepare(
-			"INSERT INTO lineages (object_id, author, next, exhausted, pending_unsigned) VALUES (?, ?, ?, 0, ?)"
-		)
+		.prepare("INSERT INTO lineages (object_id, author, next, exhausted, pending_unsigned) VALUES (?, ?, ?, 0, ?)")
 		.run(otherScope.objectId, otherScope.author, rowBefore.next, pendingBytes);
 	await expect(store.readLineage(otherScope), "valid bytes under wrong scope must be refused").rejects.toThrow();
 

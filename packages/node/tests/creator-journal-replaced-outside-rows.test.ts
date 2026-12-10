@@ -210,35 +210,57 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 	it("collects the exact whole prefix without any later Cut, replacement chain or fence witness", async () => {
 		const { prefix, calls } = await classify({ laterRows: [], laterAuthority: false });
 		expect(prefix?.highWatermark).toBe(3);
-		expect(prefix?.rows.map(row => [row.journalSequence, row.vertexDigest, row.authorSequence])).toEqual([
-			[0, digests.creator, 0], [1, digests.member, 4], [2, digests.outside, 5],
+		expect(prefix?.rows.map((row) => [row.journalSequence, row.vertexDigest, row.authorSequence])).toEqual([
+			[0, digests.creator, 0],
+			[1, digests.member, 4],
+			[2, digests.outside, 5],
 		]);
-		expect(calls).toEqual(["membership:1", "check", "read:ee:5", "check",
-			"signature:01", "signature:02", "signature:03", "check"]);
+		expect(calls).toEqual([
+			"membership:1",
+			"check",
+			"read:ee:5",
+			"check",
+			"signature:01",
+			"signature:02",
+			"signature:03",
+			"check",
+		]);
 	});
 
 	it("retains when the owner cannot prove both terminal coverage and exact local settlement", async () => {
-		for (const input of [{ reader: false as const }, { read: async () => undefined },
-			{ read: async () => { throw new TypeError("close hold unavailable"); } }])
+		for (const input of [
+			{ reader: false as const },
+			{ read: async () => undefined },
+			{
+				read: async () => {
+					throw new TypeError("close hold unavailable");
+				},
+			},
+		])
 			expect((await classify(input)).prefix).toBeUndefined();
 	});
 
 	it("re-verifies the returned original bytes against the exact native digest and closed ACL", async () => {
-		await expect(classify({ read: async () => ({ exactCanonicalPreimageBytes: memberPreimage,
-			detachedSignature: signature }) })).rejects.toThrow("chain-invalid");
-		await expect(classify({ read: async () => ({ exactCanonicalPreimageBytes: Uint8Array.of(1),
-			detachedSignature: signature }) })).rejects.toThrow();
+		await expect(
+			classify({ read: async () => ({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }) })
+		).rejects.toThrow("chain-invalid");
+		await expect(
+			classify({ read: async () => ({ exactCanonicalPreimageBytes: Uint8Array.of(1), detachedSignature: signature }) })
+		).rejects.toThrow();
 	});
 
 	it("keeps application capture exact rather than including locally settled outside rows", async () => {
 		const { prefix, calls } = await classify({ capture: true });
 		expect(prefix).toBeUndefined();
-		expect(calls.some(call => call.startsWith("read:"))).toBe(false);
+		expect(calls.some((call) => call.startsWith("read:"))).toBe(false);
 	});
 
 	it("retains a received outside row until its successor installation is durable", async () => {
 		const reads: unknown[] = [];
-		const read = async (request: Record<string, unknown>) => { reads.push(request); return undefined; };
+		const read = async (request: Record<string, unknown>) => {
+			reads.push(request);
+			return undefined;
+		};
 		for (const installedThroughEpoch of [undefined, 0, 1])
 			expect((await classify({ outsideRow: outsideReceived, read, installedThroughEpoch })).prefix).toBeUndefined();
 		const { prefix, calls } = await classify({ outsideRow: outsideReceived, read, installedThroughEpoch: 2 });
@@ -249,10 +271,15 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 
 	it("does not confuse signed membership with received-outside classification", async () => {
 		const members = [digests.creator, digests.member, digests.outside];
-		expect((await classify({ outsideRow: outsideReceived, members })).prefix?.rows.map(row => row.vertexDigest))
-			.toEqual(members);
-		await expect(classify({ outsideRow: outsideReceived, members: [digests.creator, digests.outside],
-			read: async () => ({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }) }))
-			.rejects.toThrow("chain-invalid");
+		expect(
+			(await classify({ outsideRow: outsideReceived, members })).prefix?.rows.map((row) => row.vertexDigest)
+		).toEqual(members);
+		await expect(
+			classify({
+				outsideRow: outsideReceived,
+				members: [digests.creator, digests.outside],
+				read: async () => ({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }),
+			})
+		).rejects.toThrow("chain-invalid");
 	});
 });

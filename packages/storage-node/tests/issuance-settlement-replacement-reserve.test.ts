@@ -32,7 +32,12 @@ async function openStore(): Promise<DurableIssuanceStore> {
 	return store;
 }
 
-function preimage(sequence: number, epoch: number, dependencies: number, operation: Readonly<Record<string, unknown>>): Uint8Array {
+function preimage(
+	sequence: number,
+	epoch: number,
+	dependencies: number,
+	operation: Readonly<Record<string, unknown>>
+): Uint8Array {
 	return encodeCanonical({
 		anchor: hex(epoch + 1),
 		author: scope.author,
@@ -58,11 +63,19 @@ async function issue(
 		if (!admission) throw new Error("native admission missing");
 		const signature = await admission(bytes, () => Promise.resolve(new Uint8Array(64).fill(sequence % 251)), context);
 		const envelope = { canonicalPreimageBytes: bytes, digest: hashDomain("ts-drp/vertex/v3", bytes), signature };
-		return { authorSequence: sequence, envelope, issuedRecord: { authorSequence: sequence, envelope, scope },
+		return {
+			authorSequence: sequence,
+			envelope,
+			issuedRecord: { authorSequence: sequence, envelope, scope },
 			outboxEntry: { authorSequence: sequence, envelope, scope },
-			...(context?.planEffect === undefined ? {} : { planEffect: context.planEffect }) };
+			...(context?.planEffect === undefined ? {} : { planEffect: context.planEffect }),
+		};
 	});
-	await store.compareAndMarkOutboxPublished({ scope, authorSequence: commit.authorSequence, digest: commit.envelope.digest });
+	await store.compareAndMarkOutboxPublished({
+		scope,
+		authorSequence: commit.authorSequence,
+		digest: commit.envelope.digest,
+	});
 	return commit;
 }
 
@@ -87,32 +100,59 @@ async function settle(store: DurableIssuanceStore, sources: readonly DurableIssu
 	let stage = "plan";
 	let replaced = 0;
 	try {
-		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan: {
-			scope, revision: 0, fenceSequence: null,
-			entries: sources.map((source) => ({ sourceSequence: source.authorSequence, sourceDigest: source.envelope.digest,
-				disposition: "rebase" as const, replacementSequence: null })),
-		} });
+		await store.transactWriteSettlementPlan({
+			scope,
+			expectedRevision: null,
+			plan: {
+				scope,
+				revision: 0,
+				fenceSequence: null,
+				entries: sources.map((source) => ({
+					sourceSequence: source.authorSequence,
+					sourceDigest: source.envelope.digest,
+					disposition: "rebase" as const,
+					replacementSequence: null,
+				})),
+			},
+		});
 		stage = "fence";
-		await issue(store, (sequence) => preimage(sequence, 1, MAX_DEPENDENCIES, { action: "$drp.authorFence", fenceSequence: sequence }),
-			{ planEffect: { kind: "fence" } });
+		await issue(
+			store,
+			(sequence) => preimage(sequence, 1, MAX_DEPENDENCIES, { action: "$drp.authorFence", fenceSequence: sequence }),
+			{ planEffect: { kind: "fence" } }
+		);
 		stage = "replacement";
 		for (const source of sources) {
-			await issue(store, (sequence) => preimage(sequence, 1, MAX_DEPENDENCIES,
-				{ action: "place", id: `block-1-${source.authorSequence}`, x: source.authorSequence % 16, y: 3 }),
-			{ planEffect: { kind: "replacement", sourceSequence: source.authorSequence } });
+			await issue(
+				store,
+				(sequence) =>
+					preimage(sequence, 1, MAX_DEPENDENCIES, {
+						action: "place",
+						id: `block-1-${source.authorSequence}`,
+						x: source.authorSequence % 16,
+						y: 3,
+					}),
+				{ planEffect: { kind: "replacement", sourceSequence: source.authorSequence } }
+			);
 			replaced++;
 		}
 		return { replaced, stage: "done", refusal: undefined };
 	} catch (error) {
 		const cause = (error as Error).cause;
-		return { replaced, stage, refusal: `${String((error as Error).message)}${cause instanceof Error ? `: ${cause.message}` : ""}` };
+		return {
+			replaced,
+			stage,
+			refusal: `${String((error as Error).message)}${cause instanceof Error ? `: ${cause.message}` : ""}`,
+		};
 	}
 }
 
 describe("a Writer's admission reserves its own settlement", () => {
 	it("every move admitted with the reserve is replaced at the next install", async () => {
 		const store = await openStore();
-		const admitted = await admitUntilRefused(store, { settlementReplacementReserve: { maxDependencies: MAX_DEPENDENCIES } });
+		const admitted = await admitUntilRefused(store, {
+			settlementReplacementReserve: { maxDependencies: MAX_DEPENDENCIES },
+		});
 		expect(admitted.refusal).toContain("unsigned postimage exceeds row bound with its settlement replacement reserve");
 		expect(admitted.sources.length).toBeGreaterThan(200);
 		const settled = await settle(store, admitted.sources);
@@ -125,7 +165,9 @@ describe("a Writer's admission reserves its own settlement", () => {
 		const admitted = await admitUntilRefused(store);
 		expect(admitted.refusal).toContain("unsigned postimage exceeds row bound");
 		const settled = await settle(store, admitted.sources);
-		process.stdout.write(`SETTLEMENT_UNRESERVED ${JSON.stringify({ admitted: admitted.sources.length, ...settled })}\n`);
+		process.stdout.write(
+			`SETTLEMENT_UNRESERVED ${JSON.stringify({ admitted: admitted.sources.length, ...settled })}\n`
+		);
 		// The plan row alone no longer fits; even with it, no replacement would.
 		expect(settled.replaced).toBeLessThan(admitted.sources.length);
 		expect(settled.refusal).toMatch(/exceeds (its )?row bound|row bound/u);

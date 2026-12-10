@@ -50,7 +50,13 @@ describe("SB5: Node SQLite live-journal write-behind batch append + revision-bra
 
 		// Seed 2 initial rows on both stores.
 		for (let seq = 0; seq < 2; seq += 1) {
-			const row = { author: "writer", authorSequence: seq, scope, sourceKind: "local-issued" as const, vertexDigest: digestFor(seq + 1) };
+			const row = {
+				author: "writer",
+				authorSequence: seq,
+				scope,
+				sourceKind: "local-issued" as const,
+				vertexDigest: digestFor(seq + 1),
+			};
 			expect((await batched.appendAccepted(row)).ok).toBe(true);
 			expect((await singles.appendAccepted(row)).ok).toBe(true);
 		}

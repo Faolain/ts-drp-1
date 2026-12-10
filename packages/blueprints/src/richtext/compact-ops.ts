@@ -1,3 +1,4 @@
+import { markProvedRichTextOp } from "./internal-proved-ops.js";
 import {
 	PERITEXT_DEFAULT_EXPAND,
 	type PeritextAnchor,
@@ -28,7 +29,6 @@ import {
 	type RichTextReplaceRangeOperation,
 	type RichTextState,
 } from "./types.js";
-import { markProvedRichTextOp } from "./internal-proved-ops.js";
 import {
 	assertValidAuthor,
 	assertValidUnicodeString,
@@ -173,21 +173,9 @@ function encodeCompactItemRef(id: RichTextItemId | null, effectiveAuthor: string
 	return Object.freeze([author, seq] as const);
 }
 
-function decodeCompactItemRef(
-	raw: unknown,
-	effectiveAuthor: string,
-	allowNull: true
-): RichTextItemId | null;
-function decodeCompactItemRef(
-	raw: unknown,
-	effectiveAuthor: string,
-	allowNull: false
-): RichTextItemId;
-function decodeCompactItemRef(
-	raw: unknown,
-	effectiveAuthor: string,
-	allowNull: boolean
-): RichTextItemId | null {
+function decodeCompactItemRef(raw: unknown, effectiveAuthor: string, allowNull: true): RichTextItemId | null;
+function decodeCompactItemRef(raw: unknown, effectiveAuthor: string, allowNull: false): RichTextItemId;
+function decodeCompactItemRef(raw: unknown, effectiveAuthor: string, allowNull: boolean): RichTextItemId | null {
 	if (raw === null) {
 		if (!allowNull) throw new TypeError("compact rich-text itemRef cannot be null");
 		return null;
@@ -276,7 +264,7 @@ function encodeCompactTargets(
 	}
 	const out: RichTextCompactTargetRef[] = new Array(targets.length);
 	for (let i = 0; i < targets.length; i += 1) {
-		out[i] = encodeCompactTargetRef(targets[i]!, effectiveAuthor);
+		out[i] = encodeCompactTargetRef(targets[i], effectiveAuthor);
 	}
 	return Object.freeze(out);
 }
@@ -360,7 +348,8 @@ function decodeMarkAttrsVal(
 ): RichTextMarkAttrs | undefined {
 	if (rawVal === null) {
 		if (requireParameterized && markType === "link") throw new TypeError("link mark requires non-empty href");
-		if (requireParameterized && markType === "comment") throw new TypeError("comment mark requires non-empty commentId");
+		if (requireParameterized && markType === "comment")
+			throw new TypeError("comment mark requires non-empty commentId");
 		return undefined;
 	}
 	if (typeof rawVal !== "string" || rawVal.length === 0) {
@@ -404,7 +393,11 @@ export function encodeCompactRichTextOp(
 	}
 	const lamport = captureInt(op.opId[0], 0);
 	const seq = captureInt(op.opId[2], 0);
-	const { epochRef, effectiveAuthor } = encodeEpochAndResolveEffectiveAuthor(op.opId[1], op.sourceEpoch, envelopeAuthor);
+	const { epochRef, effectiveAuthor } = encodeEpochAndResolveEffectiveAuthor(
+		op.opId[1],
+		op.sourceEpoch,
+		envelopeAuthor
+	);
 
 	switch (op.action) {
 		case "insert": {
@@ -448,9 +441,7 @@ export function encodeCompactRichTextOp(
 			const attrsVal = encodeMarkAttrsVal(op.markType, op.attrs, true);
 			const defaultExpand = PERITEXT_DEFAULT_EXPAND[op.markType];
 			const expandCode =
-				op.expand === undefined || op.expand === defaultExpand
-					? null
-					: EXPAND_CODE_BY_POLICY[op.expand];
+				op.expand === undefined || op.expand === defaultExpand ? null : EXPAND_CODE_BY_POLICY[op.expand];
 			if (expandCode === undefined) throw new TypeError("invalid Peritext expand policy");
 			const covered =
 				op.coveredTargets !== undefined && op.coveredTargets.length > 0
@@ -591,9 +582,7 @@ export function encodeCompactRichTextOp(
 		case "replaceRange": {
 			const fallbackStart = captureInt(op.fallbackStart, 0, RICHTEXT_LIMITS.maxTotalRunChars);
 			const fallbackEnd = captureInt(op.fallbackEnd, fallbackStart, RICHTEXT_LIMITS.maxTotalRunChars);
-			let insertTuple:
-				| readonly [RichTextCompactItemRef, RichTextCompactItemRef, string]
-				| null = null;
+			let insertTuple: readonly [RichTextCompactItemRef, RichTextCompactItemRef, string] | null = null;
 			if (op.insert !== undefined) {
 				if (op.insert.itemId[0] !== effectiveAuthor || op.insert.itemId[1] !== seq) {
 					throw new TypeError("compact replaceRange insert requires itemId to match authenticated opId author and seq");
@@ -632,7 +621,7 @@ export function encodeCompactRichTextActionOp(
 ): RichTextCompactActionOperation {
 	const tuple = encodeCompactRichTextOp(op, envelopeAuthor);
 	return Object.freeze({
-		action: ACTION_BY_OP_CODE[tuple[0]]!,
+		action: ACTION_BY_OP_CODE[tuple[0]],
 		c: Object.freeze(tuple.slice(1)),
 	});
 }
@@ -750,7 +739,7 @@ export function decodeCompactRichTextOp(
 			const lamport = captureInt(payload[offset], 0);
 			const seq = captureInt(payload[offset + 1], 0);
 			const markCode = captureInt(payload[offset + 2], 0, RICHTEXT_MARK_TYPES.length - 1);
-			const markType = RICHTEXT_MARK_TYPES[markCode]!;
+			const markType = RICHTEXT_MARK_TYPES[markCode];
 			const { sourceEpoch, effectiveAuthor } = decodeEpochAndBindAuthor(payload[offset + 5], envelopeAuthor);
 			const start = decodeCompactAnchorRef(payload[offset + 3], effectiveAuthor);
 			const end = decodeCompactAnchorRef(payload[offset + 4], effectiveAuthor);
@@ -760,15 +749,17 @@ export function decodeCompactRichTextOp(
 			const rawExpand = payloadLen >= 10 ? payload[offset + 9] : null;
 			const rawCovered = payloadLen >= 11 ? payload[offset + 10] : null;
 			if (payloadLen === 9 && rawAttrs === null) throw new TypeError("non-canonical trailing null in compact addMark");
-			if (payloadLen === 10 && rawExpand === null) throw new TypeError("non-canonical trailing null in compact addMark");
-			if (payloadLen === 11 && rawCovered === null) throw new TypeError("non-canonical trailing null in compact addMark");
+			if (payloadLen === 10 && rawExpand === null)
+				throw new TypeError("non-canonical trailing null in compact addMark");
+			if (payloadLen === 11 && rawCovered === null)
+				throw new TypeError("non-canonical trailing null in compact addMark");
 			const attrs = decodeMarkAttrsVal(markType, rawAttrs, true);
 			let expand: PeritextExpandPolicy;
 			if (rawExpand === null) {
 				expand = PERITEXT_DEFAULT_EXPAND[markType];
 			} else {
 				const expCode = captureInt(rawExpand, 0, EXPAND_POLICIES.length - 1);
-				expand = EXPAND_POLICIES[expCode]!;
+				expand = EXPAND_POLICIES[expCode];
 				if (expand === PERITEXT_DEFAULT_EXPAND[markType]) {
 					throw new TypeError("non-canonical default expandCode in compact addMark");
 				}
@@ -801,7 +792,7 @@ export function decodeCompactRichTextOp(
 			const lamport = captureInt(payload[offset], 0);
 			const seq = captureInt(payload[offset + 1], 0);
 			const markCode = captureInt(payload[offset + 2], 0, RICHTEXT_MARK_TYPES.length - 1);
-			const markType = RICHTEXT_MARK_TYPES[markCode]!;
+			const markType = RICHTEXT_MARK_TYPES[markCode];
 			const { sourceEpoch, effectiveAuthor } = decodeEpochAndBindAuthor(payload[offset + 5], envelopeAuthor);
 			const start = decodeCompactAnchorRef(payload[offset + 3], effectiveAuthor);
 			const end = decodeCompactAnchorRef(payload[offset + 4], effectiveAuthor);
@@ -810,9 +801,12 @@ export function decodeCompactRichTextOp(
 			const rawAttrs = payloadLen >= 9 ? payload[offset + 8] : null;
 			const rawCovered = payloadLen >= 10 ? payload[offset + 9] : null;
 			const rawObsDel = payloadLen >= 11 ? payload[offset + 10] : null;
-			if (payloadLen === 9 && rawAttrs === null) throw new TypeError("non-canonical trailing null in compact removeMark");
-			if (payloadLen === 10 && rawCovered === null) throw new TypeError("non-canonical trailing null in compact removeMark");
-			if (payloadLen === 11 && rawObsDel === null) throw new TypeError("non-canonical trailing null in compact removeMark");
+			if (payloadLen === 9 && rawAttrs === null)
+				throw new TypeError("non-canonical trailing null in compact removeMark");
+			if (payloadLen === 10 && rawCovered === null)
+				throw new TypeError("non-canonical trailing null in compact removeMark");
+			if (payloadLen === 11 && rawObsDel === null)
+				throw new TypeError("non-canonical trailing null in compact removeMark");
 			const attrs = decodeMarkAttrsVal(markType, rawAttrs, false);
 			let coveredTargets: readonly RichTextDeleteTarget[] | undefined;
 			if (rawCovered !== null) {
@@ -985,7 +979,7 @@ export function encodeCompactRichTextOps(
 ): readonly RichTextCompactTupleOperation[] {
 	const out: RichTextCompactTupleOperation[] = new Array(ops.length);
 	for (let i = 0; i < ops.length; i += 1) {
-		out[i] = encodeCompactRichTextOp(ops[i]!, envelopeAuthor);
+		out[i] = encodeCompactRichTextOp(ops[i], envelopeAuthor);
 	}
 	return Object.freeze(out);
 }

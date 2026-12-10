@@ -16,21 +16,38 @@ afterEach(() => {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 it("a member's given-back moves are offered again while the creator stays idle in the member's epoch", async () => {
-	const listed = new Map([["10:0", { handBack: { sourceSequence: 10, intent: 0 }, operations: [{ action: "move", id: "given-0" }] }]]);
+	const listed = new Map([
+		["10:0", { handBack: { sourceSequence: 10, intent: 0 }, operations: [{ action: "move", id: "given-0" }] }],
+	]);
 	const offers: unknown[] = [];
 	const room = {
-		authority: () => ({ epoch: 7 }) as unknown as ReturnType<NonNullable<Parameters<rollover.V3RoomRolloverPolicy["bind"]>[0]>["authority"]>,
-		issue: (operation: Readonly<Record<string, unknown>>, options?: { handBack?: { sourceSequence: number; intent: number } }) => {
+		authority: () =>
+			({ epoch: 7 }) as unknown as ReturnType<
+				NonNullable<Parameters<rollover.V3RoomRolloverPolicy["bind"]>[0]>["authority"]
+			>,
+		issue: (
+			operation: Readonly<Record<string, unknown>>,
+			options?: { handBack?: { sourceSequence: number; intent: number } }
+		) => {
 			offers.push(operation.id);
-			if (options?.handBack !== undefined) listed.delete(`${options.handBack.sourceSequence}:${options.handBack.intent}`);
+			if (options?.handBack !== undefined)
+				listed.delete(`${options.handBack.sourceSequence}:${options.handBack.intent}`);
 			return Promise.resolve();
 		},
-		settlementStatus: () => ({ epoch: 7, unsettledEpochs: 0, window: 4, undelivered: [...listed.values()], deferred: 0 }),
+		settlementStatus: () => ({
+			epoch: 7,
+			unsettledEpochs: 0,
+			window: 4,
+			undelivered: [...listed.values()],
+			deferred: 0,
+		}),
 		sealEpoch: () => Promise.reject(new Error("members never seal")),
 		adoptCreatorSuccessor: () => Promise.reject(new Error("members never adopt")),
 		exportCreatorSuccessor: () => Promise.reject(new Error("members never export")),
 	};
-	const policy = (rollover.createV3RoomRolloverPolicy as (input: Record<string, unknown>) => rollover.V3RoomRolloverPolicy)({
+	const policy = (
+		rollover.createV3RoomRolloverPolicy as (input: Record<string, unknown>) => rollover.V3RoomRolloverPolicy
+	)({
 		role: "member",
 		budget: { movesPerAuthor: 7, idleMs: 10_000 },
 		hooks: {},

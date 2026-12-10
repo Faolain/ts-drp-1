@@ -25,9 +25,19 @@ import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention
 
 const scope = { objectId: "verified-once-room", author: "writer" };
 const contextBytes = encodeCanonical({ historicalSource: new Uint8Array(40_000).map((_, index) => index % 251) });
-const context = { digest: hashDomain("ts-drp/settlement-source-context/v1", contextBytes), exactCanonicalContextBytes: contextBytes };
-const born: DurableIssuanceRetirementControl = { kind: "v3-issuance-retirement-control-1", objectId: scope.objectId,
-	incarnation: "c".repeat(64), revision: 0, sequence: 0, active: null, completed: null };
+const context = {
+	digest: hashDomain("ts-drp/settlement-source-context/v1", contextBytes),
+	exactCanonicalContextBytes: contextBytes,
+};
+const born: DurableIssuanceRetirementControl = {
+	kind: "v3-issuance-retirement-control-1",
+	objectId: scope.objectId,
+	incarnation: "c".repeat(64),
+	revision: 0,
+	sequence: 0,
+	active: null,
+	completed: null,
+};
 
 /** Rows 0 and 1 are already pruned: their completed entries are the rewrite's drops (a
  * completed entry whose source the store still holds is custody and stays). */
@@ -37,21 +47,44 @@ function rows(): IssuanceRetirementRows {
 	return {
 		lineages: [{ ...scope, next: 5, exhausted: false, prunedThroughAuthorSequence: 1 }],
 		issued: held.map((commit) => ({ ...scope, authorSequence: commit.authorSequence, ...commit.envelope })),
-		outbox: held.map((commit) => ({ ...scope, authorSequence: commit.authorSequence,
-			digest: commit.envelope.digest, publishState: "published" as const })),
-		plans: [{ scope, revision: 7, fenceSequence: 4, sourceContexts: [context], entries: [0, 1, 2].map((sequence) => ({
-			sourceContextDigest: context.digest, sourceSequence: sequence, sourceDigest: commits[sequence]!.envelope.digest,
-			disposition: "rebase" as const, replacementSequence: sequence + 1 })) }],
+		outbox: held.map((commit) => ({
+			...scope,
+			authorSequence: commit.authorSequence,
+			digest: commit.envelope.digest,
+			publishState: "published" as const,
+		})),
+		plans: [
+			{
+				scope,
+				revision: 7,
+				fenceSequence: 4,
+				sourceContexts: [context],
+				entries: [0, 1, 2].map((sequence) => ({
+					sourceContextDigest: context.digest,
+					sourceSequence: sequence,
+					sourceDigest: commits[sequence]!.envelope.digest,
+					disposition: "rebase" as const,
+					replacementSequence: sequence + 1,
+				})),
+			},
+		],
 	};
 }
 
 /** A completed retirement whose plan rewrite carries ~40 KB on each side. */
 function completedControl(revision: number): DurableIssuanceRetirementControl {
 	const source = rows();
-	const protectedRecords = closeIssuanceRetirementProtectedRecords({ control: born, rows: source, throughEpoch: 1,
-		protectedRecords: [] });
-	const completed = issuanceRetirementPreparationWithPlanRewrite(born, { throughEpoch: 1,
-		decisionDigest: "a".repeat(64), sourceProofDigest: "b".repeat(64), protectedRecords }, source);
+	const protectedRecords = closeIssuanceRetirementProtectedRecords({
+		control: born,
+		rows: source,
+		throughEpoch: 1,
+		protectedRecords: [],
+	});
+	const completed = issuanceRetirementPreparationWithPlanRewrite(
+		born,
+		{ throughEpoch: 1, decisionDigest: "a".repeat(64), sourceProofDigest: "b".repeat(64), protectedRecords },
+		source
+	);
 	return captureIssuanceRetirementControl({ ...born, revision, sequence: 1, active: null, completed });
 }
 
@@ -161,9 +194,18 @@ describe("retirement control verify-once soundness", () => {
 		captureIssuanceRetirementControl(control);
 		expect(issuanceRetirementVerificationCounts().plan.verifications).toBe(verified);
 		// The poisoned bytes are judged on their own, never matched to the verified plan.
-		expect(() => captureIssuanceRetirementControl({ ...control, completed: { ...control.completed!,
-			planRewrite: { ...control.completed!.planRewrite!, plans: [{ before: poisoned, after: planBytes(control).after }] } } }))
-			.toThrow();
+		expect(() =>
+			captureIssuanceRetirementControl({
+				...control,
+				completed: {
+					...control.completed!,
+					planRewrite: {
+						...control.completed!.planRewrite!,
+						plans: [{ before: poisoned, after: planBytes(control).after }],
+					},
+				},
+			})
+		).toThrow();
 		expect(captureIssuanceRetirementControl(control)).toEqual(control);
 	});
 

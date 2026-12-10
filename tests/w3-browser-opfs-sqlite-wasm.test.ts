@@ -1,22 +1,18 @@
-import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { durableIssuancePruningMaintenanceForStore } from "@ts-drp/issuance-store/maintenance";
+import { digestBlob } from "@ts-drp/storage";
 import {
 	createOpfsBrowserRoomAheDurableStore,
 	createOpfsBrowserRoomDurableIssuanceStore,
 	createOpfsBrowserRoomLiveJournalStore,
 	createOpfsBrowserRoomSnapshotQuarantineStore,
 	detectOpfsSahpoolSupport,
+	openOpfsBrowserRoomRetirement,
+	openOpfsBrowserRoomSealSigningStore,
 	OPFS_ROOM_TABLE_DEFINITIONS,
 	opfsRoomDirectoryExists,
 	opfsRoomIdentity,
 	OpfsSqliteError,
-	openOpfsBrowserRoomRetirement,
-	openOpfsBrowserRoomSealSigningStore,
 	prepareOpfsBrowserRoomDatabase,
 	setOpfsSqliteTestEngineForTests,
 	type SqliteSyncDb,
@@ -24,20 +20,40 @@ import {
 	type SqlRow,
 	verifyOpfsRoomDatabaseCatalog,
 } from "@ts-drp/storage-browser/maintenance";
-import { durableIssuancePruningMaintenanceForStore } from "@ts-drp/issuance-store/maintenance";
-import { acquireOpfsRoomSession } from "../packages/storage-browser/dist/src/opfs-sqlite/room-database.js";
-import { NodeRoomNetworkAdapter } from "../packages/node/src/room-network.js";
-import {
-	createOpfsBrowserV3RoomDatabaseStorageHost,
-	createV3RoomSession,
-} from "../examples/v3-room/src/index.js";
 import { Message, MessageType } from "@ts-drp/types";
-import { digestBlob } from "@ts-drp/storage";
-import { createLiveJournalMaterial } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
 
-const ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for(
-	"ts-drp.storage-node.roomSingleCommitCoordinator.v1"
-);
+import { createLiveJournalMaterial } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
+import { createOpfsBrowserV3RoomDatabaseStorageHost, createV3RoomSession } from "../examples/v3-room/src/index.js";
+import { NodeRoomNetworkAdapter } from "../packages/node/src/room-network.js";
+import { acquireOpfsRoomSession } from "../packages/storage-browser/dist/src/opfs-sqlite/room-database.js";
+
+const ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for("ts-drp.storage-node.roomSingleCommitCoordinator.v1");
+
+function requireDefined<T>(value: T | null | undefined, label = "value"): T {
+	if (value === null || value === undefined) {
+		throw new Error(`Expected ${label} to be defined`);
+	}
+	return value;
+}
+
+interface MockOpfsSahpoolEngine {
+	heldLocks: Set<string>;
+	existingDirs: Set<string>;
+	readonly commitCount: number;
+	resetCommitCount(): void;
+	filePathFor(databaseName: string): string;
+	openRawForTest(databaseName: string): DatabaseSync;
+	engine: {
+		supported: boolean;
+		open(databaseName: string): Promise<SqliteSyncDb>;
+		exists(databaseName: string): Promise<boolean>;
+	};
+}
 
 /**
  * In-process SQLite engine backed by real `node:sqlite` DatabaseSync on disk,
@@ -46,16 +62,16 @@ const ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for(
  * `OpfsSqliteError("OPFS_LOCK_CONTENTION")`, and close releases the lock cleanly
  * while preserving all committed SQLite data on disk.
  */
-function createMockOpfsSahpoolEngine(rootDir: string) {
+function createMockOpfsSahpoolEngine(rootDir: string): MockOpfsSahpoolEngine {
 	const heldLocks = new Set<string>();
 	const existingDirs = new Set<string>();
 	const rawDbs = new Map<string, DatabaseSync>();
 	let commitCount = 0;
 
-	const wrapDb = (roomPath: string, filePath: string, raw: DatabaseSync): SqliteSyncDb => {
+	const wrapDb = (roomPath: string, raw: DatabaseSync): SqliteSyncDb => {
 		let closed = false;
 		const stmtCache = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
-		const getStmt = (sql: string) => {
+		const getStmt = (sql: string): ReturnType<DatabaseSync["prepare"]> => {
 			let stmt = stmtCache.get(sql);
 			if (stmt === undefined) {
 				stmt = raw.prepare(sql);
@@ -66,60 +82,63 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 		return {
 			backendKind: "injected-test",
 			databaseName: roomPath,
-			get journalMode() {
+			get journalMode(): string {
 				return String(
-					(raw.prepare("PRAGMA journal_mode").get() as { journal_mode?: unknown } | undefined)?.journal_mode ?? "persist"
+					(raw.prepare("PRAGMA journal_mode").get() as { journal_mode?: unknown } | undefined)?.journal_mode ??
+						"persist"
 				);
 			},
-			get closed() {
+			get closed(): boolean {
 				return closed;
 			},
-			get synchronous() {
-				return Number((raw.prepare("PRAGMA synchronous").get() as { synchronous?: unknown } | undefined)?.synchronous ?? 0);
+			get synchronous(): number {
+				return Number(
+					(raw.prepare("PRAGMA synchronous").get() as { synchronous?: unknown } | undefined)?.synchronous ?? 0
+				);
 			},
-			exec(sql: string) {
+			exec(sql: string): void {
 				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
 				if (sql.trim().toUpperCase() === "COMMIT") {
 					commitCount++;
 				}
 				raw.exec(sql);
 			},
-			prepare(sql: string) {
+			prepare(sql: string): ReturnType<SqliteSyncDb["prepare"]> {
 				return {
-					get(...params: readonly SqlParamValue[]) {
+					get(...params: readonly SqlParamValue[]): SqlRow | undefined {
 						if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
 						const row = getStmt(sql).get(...(params as never[]));
 						return row === undefined ? undefined : (row as SqlRow);
 					},
-					all(...params: readonly SqlParamValue[]) {
+					all(...params: readonly SqlParamValue[]): SqlRow[] {
 						if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
 						return getStmt(sql).all(...(params as never[])) as SqlRow[];
 					},
-					run(...params: readonly SqlParamValue[]) {
+					run(...params: readonly SqlParamValue[]): { changes: number } {
 						if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
 						const res = getStmt(sql).run(...(params as never[]));
 						return { changes: Number(res.changes) };
 					},
-					*iterate(...params: readonly SqlParamValue[]) {
+					*iterate(...params: readonly SqlParamValue[]): IterableIterator<SqlRow> {
 						if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
 						for (const row of getStmt(sql).all(...(params as never[])) as SqlRow[]) {
 							yield row;
 						}
 					},
-					finalize() {
+					finalize(): void {
 						// Cached per connection.
 					},
 				};
 			},
-			function(name: string, fn: (...args: unknown[]) => unknown) {
+			function(name: string, fn: (...args: unknown[]) => unknown): void {
 				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
 				raw.function(name, fn as never);
 			},
-			changes() {
+			changes(): number {
 				if (closed) throw new OpfsSqliteError("STORE_CLOSED", "SQLite DB closed");
 				return Number((raw.prepare("SELECT changes() AS c").get() as { c?: unknown } | undefined)?.c ?? 0);
 			},
-			close() {
+			close(): void {
 				if (closed) return;
 				closed = true;
 				stmtCache.clear();
@@ -152,80 +171,105 @@ function createMockOpfsSahpoolEngine(rootDir: string) {
 		},
 		engine: {
 			supported: true,
-			async open(databaseName: string): Promise<SqliteSyncDb> {
-				const id = opfsRoomIdentity(databaseName);
-				if (heldLocks.has(id.directory)) {
-					throw new OpfsSqliteError(
-						"OPFS_LOCK_CONTENTION",
-						`OPFS SyncAccessHandle lock already held for ${id.directory}`
-					);
+			open(databaseName: string): Promise<SqliteSyncDb> {
+				try {
+					const id = opfsRoomIdentity(databaseName);
+					if (heldLocks.has(id.directory)) {
+						throw new OpfsSqliteError(
+							"OPFS_LOCK_CONTENTION",
+							`OPFS SyncAccessHandle lock already held for ${id.directory}`
+						);
+					}
+					heldLocks.add(id.directory);
+					existingDirs.add(id.directory);
+					const filePath = join(rootDir, `${id.slug}.sqlite`);
+					const raw = new DatabaseSync(filePath);
+					raw.exec("PRAGMA foreign_keys = ON");
+					raw.exec("PRAGMA journal_mode = PERSIST");
+					raw.exec("PRAGMA synchronous = FULL");
+					rawDbs.set(id.directory, raw);
+					return Promise.resolve(wrapDb(id.directory, raw));
+				} catch (error) {
+					return Promise.reject(error);
 				}
-				heldLocks.add(id.directory);
-				existingDirs.add(id.directory);
-				const filePath = join(rootDir, `${id.slug}.sqlite`);
-				const raw = new DatabaseSync(filePath);
-				raw.exec("PRAGMA foreign_keys = ON");
-				raw.exec("PRAGMA journal_mode = PERSIST");
-				raw.exec("PRAGMA synchronous = FULL");
-				rawDbs.set(id.directory, raw);
-				return wrapDb(id.directory, filePath, raw);
 			},
-			async exists(databaseName: string): Promise<boolean> {
+			exists(databaseName: string): Promise<boolean> {
 				const id = opfsRoomIdentity(databaseName);
-				return existingDirs.has(id.directory);
+				return Promise.resolve(existingDirs.has(id.directory));
 			},
 		},
 	};
 }
 
-function makeFakeNetworkNode(peerId: string) {
+interface FakeNetworkNode {
+	network: {
+		peerId: string;
+		getAllPeers(): string[];
+		getGroupPeers(): string[];
+		subscribe(): undefined;
+		unsubscribe(): undefined;
+		addGroupMessageHandler(): undefined;
+		addMessageHandler(): undefined;
+		subscribeToPeerConnections(cb: (peer: string) => void): () => void;
+		subscribeToPeerDisconnects(cb: (peer: string) => void): () => void;
+		sendMessage(to: string, msg: Message): Promise<void>;
+		broadcastMessage(): Promise<undefined>;
+		claimIngressEvidence(): undefined;
+	};
+	directSent: Array<{ to: string; objectId: string; type: number; data: Uint8Array }>;
+	simulateConnect(remotePeer: string): void;
+	simulateDisconnect(remotePeer: string): void;
+}
+
+function makeFakeNetworkNode(peerId: string): FakeNetworkNode {
 	const connectHandlers: Array<(peerId: string) => void> = [];
 	const disconnectHandlers: Array<(peerId: string) => void> = [];
 	const directSent: Array<{ to: string; objectId: string; type: number; data: Uint8Array }> = [];
 	const connectedPeers = new Set<string>();
 
-	const network = {
+	const network: FakeNetworkNode["network"] = {
 		peerId,
-		getAllPeers: () => [...connectedPeers],
-		getGroupPeers: () => [...connectedPeers],
-		subscribe: () => undefined,
-		unsubscribe: () => undefined,
-		addGroupMessageHandler: () => undefined,
-		addMessageHandler: () => undefined,
-		subscribeToPeerConnections: (cb: (peer: string) => void) => {
+		getAllPeers: (): string[] => [...connectedPeers],
+		getGroupPeers: (): string[] => [...connectedPeers],
+		subscribe: (): undefined => undefined,
+		unsubscribe: (): undefined => undefined,
+		addGroupMessageHandler: (): undefined => undefined,
+		addMessageHandler: (): undefined => undefined,
+		subscribeToPeerConnections: (cb: (peer: string) => void): (() => void) => {
 			connectHandlers.push(cb);
-			return () => {
+			return (): void => {
 				const idx = connectHandlers.indexOf(cb);
 				if (idx >= 0) connectHandlers.splice(idx, 1);
 			};
 		},
-		subscribeToPeerDisconnects: (cb: (peer: string) => void) => {
+		subscribeToPeerDisconnects: (cb: (peer: string) => void): (() => void) => {
 			disconnectHandlers.push(cb);
-			return () => {
+			return (): void => {
 				const idx = disconnectHandlers.indexOf(cb);
 				if (idx >= 0) disconnectHandlers.splice(idx, 1);
 			};
 		},
-		sendMessage: async (to: string, msg: Message) => {
+		sendMessage: (to: string, msg: Message): Promise<void> => {
 			directSent.push({
 				to,
 				objectId: msg.objectId,
 				type: msg.type,
 				data: new Uint8Array(msg.data),
 			});
+			return Promise.resolve();
 		},
-		broadcastMessage: async () => undefined,
-		claimIngressEvidence: () => undefined,
+		broadcastMessage: (): Promise<undefined> => Promise.resolve(undefined),
+		claimIngressEvidence: (): undefined => undefined,
 	};
 
 	return {
 		network,
 		directSent,
-		simulateConnect(remotePeer: string) {
+		simulateConnect(remotePeer: string): void {
 			connectedPeers.add(remotePeer);
 			for (const h of connectHandlers) h(remotePeer);
 		},
-		simulateDisconnect(remotePeer: string) {
+		simulateDisconnect(remotePeer: string): void {
 			connectedPeers.delete(remotePeer);
 			for (const h of disconnectHandlers) h(remotePeer);
 		},
@@ -267,7 +311,7 @@ describe("Track 13a Step 1: room-history/1 queue-not-found storm fix", () => {
 			const port = adapter.open(
 				"room-storm-dedup",
 				undefined,
-				async () => undefined,
+				() => Promise.resolve(undefined),
 				() => undefined
 			);
 			port.advertiseAuthorSequenceBlocks?.("a".repeat(64));
@@ -399,32 +443,41 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 
 		try {
 			const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
-				resolveCoordinator(i: unknown, j: unknown): {
-					roomFilename: string;
-					captureCreatorRoomCurrencyDigest(objectId: string): Promise<string>;
-				} | undefined;
-				readMaintenanceSnapshot(j: unknown, objectId: string): Promise<{
-					aheGenerationCount: number;
-					journalScopeCount: number;
-					pendingOutboxCount: number;
-					snapshotOwner: { maxRecoveryScopes: number } | null;
-				} | undefined>;
+				resolveCoordinator(
+					i: unknown,
+					j: unknown
+				):
+					| {
+							roomFilename: string;
+							captureCreatorRoomCurrencyDigest(objectId: string): Promise<string>;
+					  }
+					| undefined;
+				readMaintenanceSnapshot(
+					j: unknown,
+					objectId: string
+				): Promise<
+					| {
+							aheGenerationCount: number;
+							journalScopeCount: number;
+							pendingOutboxCount: number;
+							snapshotOwner: { maxRecoveryScopes: number } | null;
+					  }
+					| undefined
+				>;
 			};
 			expect(registry).toBeDefined();
 
-			const coord = registry.resolveCoordinator(issuance, journal);
-			expect(coord).toBeDefined();
-			expect(coord!.roomFilename).toBe(dbName);
+			const coord = requireDefined(registry.resolveCoordinator(issuance, journal), "coord");
+			expect(coord.roomFilename).toBe(dbName);
 
-			const digest = await coord!.captureCreatorRoomCurrencyDigest("room-1");
+			const digest = await coord.captureCreatorRoomCurrencyDigest("room-1");
 			expect(digest).toMatch(/^[0-9a-f]{64}$/u);
 
-			const snap = await registry.readMaintenanceSnapshot(journal, "room-1");
-			expect(snap).toBeDefined();
-			expect(snap!.aheGenerationCount).toBe(0);
-			expect(snap!.journalScopeCount).toBe(0);
-			expect(snap!.pendingOutboxCount).toBe(0);
-			expect(snap!.snapshotOwner?.maxRecoveryScopes).toBeGreaterThan(0);
+			const snap = requireDefined(await registry.readMaintenanceSnapshot(journal, "room-1"), "snap");
+			expect(snap.aheGenerationCount).toBe(0);
+			expect(snap.journalScopeCount).toBe(0);
+			expect(snap.pendingOutboxCount).toBe(0);
+			expect(snap.snapshotOwner?.maxRecoveryScopes).toBeGreaterThan(0);
 
 			// All 5 facets + retirement share ONE ref-counted exclusive lock!
 			expect(mock.heldLocks.size).toBe(1);
@@ -561,9 +614,8 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 				scope,
 			});
 
-			const issMaint = durableIssuancePruningMaintenanceForStore(issuance);
-			expect(issMaint).toBeDefined();
-			await issMaint!.prunePublishedPrefix({
+			const issMaint = requireDefined(durableIssuancePruningMaintenanceForStore(issuance), "issMaint");
+			await issMaint.prunePublishedPrefix({
 				closedEpoch: 0,
 				commitQcRef: { byteLength: 64, digest: "a".repeat(64) },
 				expectedLineage: { exhausted: false, next: 1 },
@@ -575,21 +627,32 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 			expect(await issuance.readIssued(scope, 0)).toBeNull();
 
 			// Verify O(1) current-probe capture on issuance bounded recovery census under a native read reservation.
-			const issHold = await (issuance as unknown as {
-				acquireNativeReadReservation(input: { objectId: string }): Promise<{ release(): Promise<void> }>;
-			}).acquireNativeReadReservation({ objectId });
+			const issHold = await (
+				issuance as unknown as {
+					acquireNativeReadReservation(input: { objectId: string }): Promise<{ release(): Promise<void> }>;
+				}
+			).acquireNativeReadReservation({ objectId });
 			try {
 				const censusInput = { objectId, limits: { maxRows: 1024, maxBytes: 1_048_576 } };
-				const censusObs = await issMaint!.readBoundedRecoveryCensus(censusInput);
-				const censusFn = issMaint!.readBoundedRecoveryCensus as typeof issMaint.readBoundedRecoveryCensus & {
-					captureCurrentProbe?: (input: typeof censusInput, obs: typeof censusObs) => { checkCurrent: () => Promise<boolean> } | undefined;
+				const censusObs = await issMaint.readBoundedRecoveryCensus(censusInput);
+				const censusFn = issMaint.readBoundedRecoveryCensus as typeof issMaint.readBoundedRecoveryCensus & {
+					captureCurrentProbe?(
+						input: typeof censusInput,
+						obs: typeof censusObs
+					): { checkCurrent(): Promise<boolean> } | undefined;
 				};
 				expect(typeof censusFn.captureCurrentProbe).toBe("function");
-				const issProbe = censusFn.captureCurrentProbe!(censusInput, censusObs);
-				expect(issProbe).toBeDefined();
-				expect(await issProbe!.checkCurrent()).toBe(true);
+				const issProbe = requireDefined(
+					requireDefined(censusFn.captureCurrentProbe, "censusFn.captureCurrentProbe").call(
+						censusFn,
+						censusInput,
+						censusObs
+					),
+					"issProbe"
+				);
+				expect(await issProbe.checkCurrent()).toBe(true);
 				await issHold.release();
-				expect(await issProbe!.checkCurrent()).toBe(false);
+				expect(await issProbe.checkCurrent()).toBe(false);
 			} finally {
 				await issHold.release();
 			}
@@ -612,29 +675,42 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 			} finally {
 				jSession.releaseRef();
 			}
-			const jHold = await (journal as unknown as {
-				acquireNativeReadReservation(input: { objectId: string }): Promise<{ release(): Promise<void> }>;
-			}).acquireNativeReadReservation({ objectId });
+			const jHold = await (
+				journal as unknown as {
+					acquireNativeReadReservation(input: { objectId: string }): Promise<{ release(): Promise<void> }>;
+				}
+			).acquireNativeReadReservation({ objectId });
 			try {
 				const jObs = await journal.readRetirementImage({ objectId });
 				expect(jObs.ok).toBe(true);
 				const journalReadImg = journal.readRetirementImage as typeof journal.readRetirementImage & {
-					captureCurrentProbe?: (obs: unknown) => { checkCurrent: () => Promise<{ ok: boolean }> } | undefined;
+					captureCurrentProbe?(obs: unknown): { checkCurrent(): Promise<{ ok: boolean }> } | undefined;
 				};
 				expect(typeof journalReadImg.captureCurrentProbe).toBe("function");
-				const jProbe = journalReadImg.captureCurrentProbe!(jObs.ok ? jObs.value : undefined);
-				expect(jProbe).toBeDefined();
-				expect((await jProbe!.checkCurrent()).ok).toBe(true);
+				const jProbe = requireDefined(
+					requireDefined(journalReadImg.captureCurrentProbe, "journalReadImg.captureCurrentProbe").call(
+						journalReadImg,
+						jObs.ok ? jObs.value : undefined
+					),
+					"jProbe"
+				);
+				expect((await jProbe.checkCurrent()).ok).toBe(true);
 				await jHold.release();
-				expect((await jProbe!.checkCurrent()).ok).toBe(false);
+				expect((await jProbe.checkCurrent()).ok).toBe(false);
 			} finally {
 				await jHold.release();
 			}
 
 			// Verify AHE readRetirementControl returns null and readRetirementImage rejects cleanly when no AHE head exists yet.
-			const ctrlBefore = await ahe.readRetirementControl!(objectId as never);
+			const ctrlBefore = await requireDefined(ahe.readRetirementControl, "ahe.readRetirementControl").call(
+				ahe,
+				objectId as never
+			);
 			expect(ctrlBefore).toEqual({ ok: true, value: null });
-			const absentImg = await ahe.readRetirementImage!(objectId as never);
+			const absentImg = await requireDefined(ahe.readRetirementImage, "ahe.readRetirementImage").call(
+				ahe,
+				objectId as never
+			);
 			expect(absentImg).toMatchObject({ ok: false, reason: "INVALID_ARGUMENT" });
 		} finally {
 			await ahe.close();
@@ -676,9 +752,9 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 			await new Promise((r) => setTimeout(r, 5));
 
 			// Unrelated reads during an unfinished exclusive tx MUST be refused fail-closed (no dirty reads!).
-			expect(() =>
-				session.runReadSync((db) => db.prepare("SELECT object_id FROM ahe_objects").all())
-			).toThrow(/exclusive write transaction is active/iu);
+			expect(() => session.runReadSync((db) => db.prepare("SELECT object_id FROM ahe_objects").all())).toThrow(
+				/exclusive write transaction is active/iu
+			);
 
 			// Native read reservations MUST wait until the exclusive tx finishes!
 			const resPromise = session.acquireNativeReadReservation("ahe", { objectId: "obj-committed" }).then((hold) => {
@@ -746,7 +822,7 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 					outboxEntry: { authorSequence, envelope, scope },
 				});
 			});
-			const maint = durableIssuancePruningMaintenanceForStore(issuance)!;
+			const maint = requireDefined(durableIssuancePruningMaintenanceForStore(issuance), "maint");
 			// 1 lineage + 1 issued + 1 outbox = 3 rows -> maxRows: 1 MUST fail closed!
 			await expect(
 				maint.readBoundedRecoveryCensus({ objectId, limits: { maxRows: 1, maxBytes: 1_048_576 } })
@@ -763,14 +839,19 @@ describe("Track 13a Step 3: Browser OPFS + SQLite-WASM (opfs-sahpool) strict bac
 		let attempts = 0;
 		const fake = makeFakeNetworkNode("local-retry-peer");
 		const origSend = fake.network.sendMessage;
-		fake.network.sendMessage = async (to: string, msg: Message) => {
+		fake.network.sendMessage = (to: string, msg: Message): Promise<void> => {
 			attempts++;
-			if (attempts === 1) throw new Error("transient send failure");
+			if (attempts === 1) return Promise.reject(new Error("transient send failure"));
 			return origSend(to, msg);
 		};
 		const adapter = new NodeRoomNetworkAdapter(fake.network as never, { close: () => undefined } as never);
 		try {
-			const port = adapter.open("room-retry-cap", undefined, async () => undefined, () => undefined);
+			const port = adapter.open(
+				"room-retry-cap",
+				undefined,
+				() => Promise.resolve(undefined),
+				() => undefined
+			);
 			port.advertiseAuthorSequenceBlocks?.("b".repeat(64));
 			fake.simulateConnect("peer-flaky");
 			await new Promise((r) => setTimeout(r, 15));
@@ -801,7 +882,8 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 	afterEach(() => {
 		setOpfsSqliteTestEngineForTests(undefined);
 		while (tempDirs.length > 0) {
-			rmSync(tempDirs.pop()!, { force: true, recursive: true });
+			const dir = tempDirs.pop();
+			if (dir !== undefined) rmSync(dir, { force: true, recursive: true });
 		}
 	});
 
@@ -1049,7 +1131,10 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 
 		try {
 			const registry = Reflect.get(globalThis, ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as {
-				resolveCoordinator(i: unknown, j: unknown): {
+				resolveCoordinator(
+					i: unknown,
+					j: unknown
+				): {
 					transactIssueAndJournalAtomic(input: unknown): Promise<{
 						commit: { authorSequence: number; envelope: { digest: Uint8Array } };
 						journalRows?: readonly { journalSequence: number; vertexDigest: string }[];
@@ -1072,7 +1157,20 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 				tag: string,
 				anchor = "b".repeat(64),
 				epoch = 0
-			) => {
+			): {
+				authorSequence: number;
+				envelope: { canonicalPreimageBytes: Uint8Array; digest: Uint8Array; signature: Uint8Array };
+				issuedRecord: {
+					authorSequence: number;
+					envelope: { canonicalPreimageBytes: Uint8Array; digest: Uint8Array; signature: Uint8Array };
+					scope: { objectId: string; author: string };
+				};
+				outboxEntry: {
+					authorSequence: number;
+					envelope: { canonicalPreimageBytes: Uint8Array; digest: Uint8Array; signature: Uint8Array };
+					scope: { objectId: string; author: string };
+				};
+			} => {
 				const preimage = encodeCanonical({
 					anchor,
 					author: scope.author,
@@ -1095,8 +1193,8 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					outboxEntry: { authorSequence: seq, envelope, scope },
 				};
 			};
-			const commitA = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A"));
-			const commitB = await issuance.transactIssue(scopeB, async (seq) => buildForScope(scopeB, seq, "B"));
+			const commitA = await issuance.transactIssue(scopeA, (seq) => Promise.resolve(buildForScope(scopeA, seq, "A")));
+			const commitB = await issuance.transactIssue(scopeB, (seq) => Promise.resolve(buildForScope(scopeB, seq, "B")));
 			const readA1 = await issuance.readIssued(scopeA, 0);
 			const readB1 = await issuance.readIssued(scopeB, 0);
 			const readA2 = await issuance.readIssued(scopeA, 0);
@@ -1106,9 +1204,10 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(readA2?.envelope.signature[0]).toBe(0x11);
 			expect(readB2?.envelope.signature[0]).toBe(0x22);
 			// Mutating returned readIssued bytes MUST NOT corrupt cached reads.
-			readA1!.envelope.digest[0] = readA1!.envelope.digest[0]! ^ 0xff;
+			const requiredReadA1 = requireDefined(readA1, "readA1");
+			requiredReadA1.envelope.digest[0] = requireDefined(requiredReadA1.envelope.digest[0], "digest[0]") ^ 0xff;
 			const readA3 = await issuance.readIssued(scopeA, 0);
-			expect(Buffer.from(readA3!.envelope.digest).toString("hex")).toBe(
+			expect(Buffer.from(requireDefined(readA3, "readA3").envelope.digest).toString("hex")).toBe(
 				Buffer.from(commitA.envelope.digest).toString("hex")
 			);
 			const outboxAll = await issuance.readOutboxPage({ limit: 10 });
@@ -1119,9 +1218,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(outboxA).toHaveLength(1);
 			expect(outboxB).toHaveLength(1);
 			expect(outboxAfterB).toHaveLength(1);
-			expect(outboxA[0]!.commit.envelope.signature[0]).toBe(0x11);
-			expect(outboxB[0]!.commit.envelope.signature[0]).toBe(0x22);
-			expect(outboxAfterB[0]!.commit.envelope.signature[0]).toBe(0x11);
+			expect(requireDefined(outboxA[0], "outboxA[0]").commit.envelope.signature[0]).toBe(0x11);
+			expect(requireDefined(outboxB[0], "outboxB[0]").commit.envelope.signature[0]).toBe(0x22);
+			expect(requireDefined(outboxAfterB[0], "outboxAfterB[0]").commit.envelope.signature[0]).toBe(0x11);
 
 			// 2. Quiescent piggybacked outbox mark: 0 immediate commits, 0 premature commits within 200 ms,
 			// readOutboxPage overlays 'published', and readBoundedRecoveryCensus flushes deterministically.
@@ -1136,7 +1235,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(mock.commitCount).toBe(commitsBeforeBuffer);
 			const overlayPage = await issuance.readOutboxPage({ scope: scopeA, limit: 10 });
 			expect(overlayPage).toHaveLength(1);
-			expect(overlayPage[0]!.publishState).toBe("published");
+			expect(requireDefined(overlayPage[0], "overlayPage[0]").publishState).toBe("published");
 			expect(mock.commitCount).toBe(commitsBeforeBuffer);
 
 			// Under an active issuance native read hold, readOutboxPage MUST report the durable SQLite
@@ -1149,7 +1248,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 				);
 				const heldOutboxB = await issuance.readOutboxPage({ scope: scopeB, limit: 10 });
 				expect(heldOutboxB).toHaveLength(1);
-				expect(heldOutboxB[0]!.publishState).toBe("pending");
+				expect(requireDefined(heldOutboxB[0], "heldOutboxB[0]").publishState).toBe("pending");
 				await outboxHold.check();
 			} finally {
 				await outboxHold.release();
@@ -1158,21 +1257,26 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			const retS = await openOpfsBrowserRoomRetirement({ databaseName: dbName });
 			await retS.acquireIssuance({ objectId: scopeA.objectId }, issuance);
 			await retS.commit();
-			const maint = durableIssuancePruningMaintenanceForStore(issuance)!;
-			const cA1 = await maint.readBoundedRecoveryCensus!({
+			const maint = requireDefined(durableIssuancePruningMaintenanceForStore(issuance), "maint");
+			const readBoundedRecoveryCensus = requireDefined(
+				maint.readBoundedRecoveryCensus,
+				"maint.readBoundedRecoveryCensus"
+			);
+			const cA1 = await readBoundedRecoveryCensus.call(maint, {
 				objectId: scopeA.objectId,
 				limits: { maxRows: 100, maxBytes: 1_000_000 },
 			});
-			expect(cA1.rows.outbox[0]!.publishState).toBe("published");
+			expect(requireDefined(cA1.rows.outbox[0], "cA1.rows.outbox[0]").publishState).toBe("published");
 			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
 			// Defensive-copy census isolation (bytes + freshly decoded retirement control).
-			const origDigestByte = cA1.rows.issued[0]!.digest[0]!;
-			cA1.rows.issued[0]!.digest[0] = origDigestByte ^ 0xff;
-			const cA2 = await maint.readBoundedRecoveryCensus!({
+			const firstIssuedA1 = requireDefined(cA1.rows.issued[0], "cA1.rows.issued[0]");
+			const origDigestByte = requireDefined(firstIssuedA1.digest[0], "firstIssuedA1.digest[0]");
+			firstIssuedA1.digest[0] = origDigestByte ^ 0xff;
+			const cA2 = await readBoundedRecoveryCensus.call(maint, {
 				objectId: scopeA.objectId,
 				limits: { maxRows: 100, maxBytes: 1_000_000 },
 			});
-			expect(cA2.rows.issued[0]!.digest[0]).toBe(origDigestByte);
+			expect(requireDefined(cA2.rows.issued[0], "cA2.rows.issued[0]").digest[0]).toBe(origDigestByte);
 			expect(cA1.control).not.toBeNull();
 			expect(cA2.control).not.toBeNull();
 			expect(cA1.control).not.toBe(cA2.control);
@@ -1187,14 +1291,16 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
 			const persistedB = session.runReadSync((db) =>
 				db
-					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = 0")
+					.prepare(
+						"SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = 0"
+					)
 					.get(scopeB.objectId, scopeB.author)
 			);
 			expect(persistedB?.publish_state).toBe("published");
 
 			// 4. flushPendingPublishedMarks waits cleanly for an active exclusive tx AND preserves newly added marks!
-			const commitA2 = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A2"));
-			const commitA3 = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A3"));
+			const commitA2 = await issuance.transactIssue(scopeA, (seq) => Promise.resolve(buildForScope(scopeA, seq, "A2")));
+			const commitA3 = await issuance.transactIssue(scopeA, (seq) => Promise.resolve(buildForScope(scopeA, seq, "A3")));
 			// Mark commitA2 as already published in DB, then buffer commitA2 so precheck sees !hasUnflushedInDb.
 			await issuance.compareAndMarkOutboxPublished({
 				scope: scopeA,
@@ -1226,13 +1332,15 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
 			const persistedA3 = session.runReadSync((db) =>
 				db
-					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.prepare(
+						"SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?"
+					)
 					.get(scopeA.objectId, scopeA.author, commitA3.authorSequence)
 			);
 			expect(persistedA3?.publish_state).toBe("published");
 
 			// Explicit flushPendingPublishedMarks MUST wait for an active issuance read hold and persist!
-			const commitA4 = await issuance.transactIssue(scopeA, async (seq) => buildForScope(scopeA, seq, "A4"));
+			const commitA4 = await issuance.transactIssue(scopeA, (seq) => Promise.resolve(buildForScope(scopeA, seq, "A4")));
 			const raceHold = await issuance.acquireNativeReadReservation({ objectId: scopeA.objectId });
 			coordinator.bufferOutboxPublishedMark(
 				{ scope: scopeA, authorSequence: commitA4.authorSequence, digest: new Uint8Array(commitA4.envelope.digest) },
@@ -1250,7 +1358,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
 			const persistedA4 = session.runReadSync((db) =>
 				db
-					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.prepare(
+						"SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?"
+					)
 					.get(scopeA.objectId, scopeA.author, commitA4.authorSequence)
 			);
 			expect(persistedA4?.publish_state).toBe("published");
@@ -1283,7 +1393,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					expect(page1.value.generations).not.toBe(page2.value.generations);
 					expect(page1.value.generations[0]).not.toBe(page2.value.generations[0]);
 					expect(Object.isFrozen(page2.value.generations)).toBe(true);
-					expect(Object.isFrozen(page2.value.generations[0]!.closure)).toBe(true);
+					expect(
+						Object.isFrozen(requireDefined(page2.value.generations[0], "page2.value.generations[0]").closure)
+					).toBe(true);
 				}
 				const head1 = await ahe.readHead(aheObj);
 				const head2 = await ahe.readHead(aheObj);
@@ -1317,7 +1429,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 				) => {
 					const built = buildForScope(atomicScope, seq, "atomic-ok", mat.anchorDigest, 0);
 					const sig = nativeSign
-						? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+						? await nativeSign(built.envelope.canonicalPreimageBytes, () => Promise.resolve(built.envelope.signature))
 						: built.envelope.signature;
 					return {
 						...built,
@@ -1342,7 +1454,10 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(mock.commitCount).toBe(2);
 			expect(atomicRes.commit.authorSequence).toBe(0);
 			expect(atomicRes.journalRows).toHaveLength(1);
-			expect(atomicRes.journalRows![0]!.journalSequence).toBe(0);
+			expect(
+				requireDefined(requireDefined(atomicRes.journalRows, "atomicRes.journalRows")[0], "journalRows[0]")
+					.journalSequence
+			).toBe(0);
 			expect((await issuance.readLineage(atomicScope)).next).toBe(1);
 
 			// Stale creator room currency digest rolls back BOTH issuance and journal, leaving durable pending_unsigned!
@@ -1356,7 +1471,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					) => {
 						const built = buildForScope(atomicScope, seq, "atomic-stale", mat.anchorDigest, 0);
 						const sig = nativeSign
-							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+							? await nativeSign(built.envelope.canonicalPreimageBytes, () => Promise.resolve(built.envelope.signature))
 							: built.envelope.signature;
 						return {
 							...built,
@@ -1400,7 +1515,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					) => {
 						const built = buildForScope(atomicScope2, seq, "atomic-fail", "f".repeat(64), 99);
 						const sig = nativeSign
-							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+							? await nativeSign(built.envelope.canonicalPreimageBytes, () => Promise.resolve(built.envelope.signature))
 							: built.envelope.signature;
 						return {
 							...built,
@@ -1444,7 +1559,7 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 					) => {
 						const built = buildForScope(atomicScope4, seq, "atomic-mismatch", mat.anchorDigest, 0);
 						const sig = nativeSign
-							? await nativeSign(built.envelope.canonicalPreimageBytes, async () => built.envelope.signature)
+							? await nativeSign(built.envelope.canonicalPreimageBytes, () => Promise.resolve(built.envelope.signature))
 							: built.envelope.signature;
 						return {
 							...built,
@@ -1512,7 +1627,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			// 7. Closing issuance store while a native signing callback is stalled AND buffered published
 			// marks exist MUST release signing reservations before flushing (no shutdown deadlock!).
 			const closeScope = { objectId: scopeA.objectId, author: "author-close-sign" };
-			const closeCommit = await issuance.transactIssue(closeScope, async (seq) => buildForScope(closeScope, seq, "C0"));
+			const closeCommit = await issuance.transactIssue(closeScope, (seq) =>
+				Promise.resolve(buildForScope(closeScope, seq, "C0"))
+			);
 			coordinator.bufferOutboxPublishedMark(
 				{
 					scope: closeScope,
@@ -1557,7 +1674,9 @@ describe("Track 14a (Wave 4 Item #1): OPFS coalesced member-install batching, ze
 			expect(closeRace).toBe("closed");
 			const persistedClose = session.runReadSync((db) =>
 				db
-					.prepare("SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?")
+					.prepare(
+						"SELECT publish_state FROM issuance_outbox WHERE object_id = ? AND author = ? AND author_sequence = ?"
+					)
 					.get(closeScope.objectId, closeScope.author, closeCommit.authorSequence)
 			);
 			expect(persistedClose?.publish_state).toBe("published");

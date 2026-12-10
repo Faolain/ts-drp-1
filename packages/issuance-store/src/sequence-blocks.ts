@@ -183,9 +183,7 @@ export function sequenceBlockCapacityChargeBytes(
  * @param input - Untrusted caller input.
  * @returns Detached validated scope, blockSize, and maxRowBytes.
  */
-export function captureReserveBlockInput(
-	input: unknown
-): Readonly<{
+export function captureReserveBlockInput(input: unknown): Readonly<{
 	readonly blockSize: number;
 	readonly maxRowBytes: number;
 	readonly scope: DurableIssueScope;
@@ -290,7 +288,9 @@ export interface CoalescedSequenceRange {
 
 function assertValidInclusiveRange(startSeq: number, endSeq: number): void {
 	if (!isValidDurableAuthorSequence(startSeq) || !isValidDurableAuthorSequence(endSeq) || startSeq > endSeq) {
-		throw new DurableIssuanceInvalidArgumentError("sequence gap range bounds must be valid author sequences with startSeq <= endSeq");
+		throw new DurableIssuanceInvalidArgumentError(
+			"sequence gap range bounds must be valid author sequences with startSeq <= endSeq"
+		);
 	}
 }
 
@@ -300,9 +300,7 @@ function assertValidInclusiveRange(startSeq: number, endSeq: number): void {
  * @param ranges - Candidate inclusive ranges.
  * @returns Frozen minimal sorted disjoint coalesced ranges.
  */
-export function coalesceSequenceRanges(
-	ranges: readonly CoalescedSequenceRange[]
-): readonly CoalescedSequenceRange[] {
+export function coalesceSequenceRanges(ranges: readonly CoalescedSequenceRange[]): readonly CoalescedSequenceRange[] {
 	if (ranges.length === 0) return Object.freeze([]);
 	const sorted: CoalescedSequenceRange[] = [];
 	for (let i = 0; i < ranges.length; i += 1) {

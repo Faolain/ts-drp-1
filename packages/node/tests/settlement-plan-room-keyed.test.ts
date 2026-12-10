@@ -114,11 +114,17 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			`2:inherited@${SOURCE_ROOM}`,
 		]);
 		// Still one entry per row, in one order: the own row first.
-		expect(issuance.copySettlementPlan({ ...base, entries: [...base.entries.slice(0, 2), base.entries[2]!, own] }, scope))
-			.toBeUndefined();
-		expect(issuance.copySettlementPlan({ ...base, entries: [...base.entries, base.entries[2]!] }, scope)).toBeUndefined();
 		expect(
-			issuance.copySettlementPlan({ ...base, entries: [...base.entries.slice(0, 2), own, { ...own, sourceDigest: digest(0x43) }] }, scope)
+			issuance.copySettlementPlan({ ...base, entries: [...base.entries.slice(0, 2), base.entries[2]!, own] }, scope)
+		).toBeUndefined();
+		expect(
+			issuance.copySettlementPlan({ ...base, entries: [...base.entries, base.entries[2]!] }, scope)
+		).toBeUndefined();
+		expect(
+			issuance.copySettlementPlan(
+				{ ...base, entries: [...base.entries.slice(0, 2), own, { ...own, sourceDigest: digest(0x43) }] },
+				scope
+			)
 		).toBeUndefined();
 	});
 
@@ -136,7 +142,11 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			scope
 		);
 		expect(plan).toBeDefined();
-		const effect = issuance.copySettlementPlanEffect({ kind: "replacement", sourceSequence: 2, sourceObjectId: SOURCE_ROOM });
+		const effect = issuance.copySettlementPlanEffect({
+			kind: "replacement",
+			sourceSequence: 2,
+			sourceObjectId: SOURCE_ROOM,
+		});
 		expect(effect).toBeDefined();
 		const next = issuance.applySettlementPlanEffect(plan!, effect!, 7);
 		expect(next?.entries.map((entry) => entry.replacementSequence)).toEqual([null, 7]);
@@ -161,9 +171,15 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 
 	it("the next install merges an own displaced row beside the inherited source row at its ordinal", async () => {
 		// The target scan meets own row 2 (an own move of epoch 3 that missed its Cut).
-		const merged = await merge(redirectedPlan(), 4, [
-			{ sequence: 2, epoch: 3, digest: digest(0x42), frontierDisplaced: true, moves: 1 },
-		], new Map([[0, 1], [1, 2]]));
+		const merged = await merge(
+			redirectedPlan(),
+			4,
+			[{ sequence: 2, epoch: 3, digest: digest(0x42), frontierDisplaced: true, moves: 1 }],
+			new Map([
+				[0, 1],
+				[1, 2],
+			])
+		);
 		expect(shape(merged)).toEqual(["0:expire", "1:expire", "2:rebase", `2:inherited@${SOURCE_ROOM}`]);
 		expect(merged.entries[2]!.sourceDigest).toEqual(digest(0x42));
 		expect(merged.entries[3]!.sourceDigest).toEqual(digest(0x12));
@@ -202,7 +218,13 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		});
 	const issued = [issuedRow(0, 0x40), issuedRow(1, 0x41), issuedRow(2, 0x42)];
 	const outbox = issued.map((row) =>
-		Object.freeze({ objectId: row.objectId, author: row.author, authorSequence: row.authorSequence, digest: row.digest, publishState: "published" })
+		Object.freeze({
+			objectId: row.objectId,
+			author: row.author,
+			authorSequence: row.authorSequence,
+			digest: row.digest,
+			publishState: "published",
+		})
 	);
 	let stored: Plan = redirectedPlan();
 	const read = async () => ({ rows: { issued, outbox, plans: [stored], lineages: [] } });
@@ -245,7 +267,8 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		durableIssuancePruningMaintenanceForStore: () => ({ readBoundedRecoveryCensus: read }),
 		ISSUANCE_RETIREMENT_LIMITS: { maxRows: 4096 },
 		AHE_BOUNDED_READ_LIMITS: { maxUnionBytes: 1 << 24 },
-		sameScope: (left: typeof scope, right: typeof scope) => left.author === right.author && left.objectId === right.objectId,
+		sameScope: (left: typeof scope, right: typeof scope) =>
+			left.author === right.author && left.objectId === right.objectId,
 		captureCreatorSourceContext: () => context,
 		openCreatorSourceCustody: () => undefined,
 		captureCreatorSourceCompletion: () => {
@@ -296,10 +319,11 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
 	).outputText;
 	try {
-		await (Function(...Object.keys(withExactStandIns(contextFor)), "data", `"use strict";return eval(${JSON.stringify(js)});`)(
-			...Object.values(withExactStandIns(contextFor)),
-			{ registration, targetTrust }
-		) as Promise<unknown>);
+		await (Function(
+			...Object.keys(withExactStandIns(contextFor)),
+			"data",
+			`"use strict";return eval(${JSON.stringify(js)});`
+		)(...Object.values(withExactStandIns(contextFor)), { registration, targetTrust }) as Promise<unknown>);
 		return { plan: stored };
 	} catch (error) {
 		return { error: error instanceof Error ? error.message : error };

@@ -164,10 +164,21 @@ function checkedPayloadBytes(payload: Readonly<Record<string, unknown>>, maximum
 /** Original snapshot-payload field owner for actual export and scalar resource
  * slots. application/acl remain DIRECT children, never opaque BYTES. This
  * does not authenticate a machine/state, fold work or mint snapshot custody. */
-export function blueprintSnapshotPayloadFields(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-	return {acl: input.acl, anchor: input.anchor, application: input.application,
-		archiveIndexRoot: input.archiveIndexRoot, blueprintDigest: input.blueprintDigest, epoch: input.epoch,
-		kind: "drp-snapshot-payload", objectId: input.objectId, protocolMajor: 3, schemaVersion: input.schemaVersion};
+export function blueprintSnapshotPayloadFields(
+	input: Readonly<Record<string, unknown>>
+): Readonly<Record<string, unknown>> {
+	return {
+		acl: input.acl,
+		anchor: input.anchor,
+		application: input.application,
+		archiveIndexRoot: input.archiveIndexRoot,
+		blueprintDigest: input.blueprintDigest,
+		epoch: input.epoch,
+		kind: "drp-snapshot-payload",
+		objectId: input.objectId,
+		protocolMajor: 3,
+		schemaVersion: input.schemaVersion,
+	};
 }
 
 /** Exports one exact, bounded v3 snapshot payload without mutating the live machine. */
@@ -258,7 +269,9 @@ export function importBlueprintSnapshotPayload(
 		throw new TypeError("snapshot application state digest does not match");
 	}
 	const machine = new BlueprintStateMachine({
-		...(input.maxApplicationStateBytes === undefined ? {} : { maxApplicationStateBytes: input.maxApplicationStateBytes }),
+		...(input.maxApplicationStateBytes === undefined
+			? {}
+			: { maxApplicationStateBytes: input.maxApplicationStateBytes }),
 		exactCanonicalInitialStateBytes: exactCanonicalStateBytes,
 		expectedBlueprintDigest: input.expectedBlueprintDigest,
 		expectedInitialStateDigest: input.expectedApplicationStateDigest,

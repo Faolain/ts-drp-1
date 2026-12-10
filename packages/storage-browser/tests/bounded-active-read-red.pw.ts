@@ -29,29 +29,75 @@ test("native public no-settlement close retains genuine filtered issuance source
 		transportAndHostFloorFixturePremises: true,
 	});
 	expect(result.milestones.map((m: { site: string }) => m.site)).toEqual([
-		"issue0", "close0", "adopt1", "issue1", "close1", "adopt2", "issue2", "before-close2", "close2",
+		"issue0",
+		"close0",
+		"adopt1",
+		"issue1",
+		"close1",
+		"adopt2",
+		"issue2",
+		"before-close2",
+		"close2",
 	]);
 	expect(result.cleanup).toEqual([{ owner: "room", status: "fulfilled" }]);
 });
 
 test("native public pool turnover commits one source-bound durable retirement intent", async ({ page }, info) => {
-	page.on("pageerror", error => console.error("PUBLIC_RETIREMENT_INTENT_ENTRY:" + error.stack));
+	page.on("pageerror", (error) => console.error("PUBLIC_RETIREMENT_INTENT_ENTRY:" + error.stack));
 	await page.goto(served.origin + "/producer");
 	await page.waitForFunction(() => Reflect.has(globalThis, "boundedCreatorFacadeHandoff"));
-	const result = await page.evaluate(async () => await Reflect.get(globalThis, "boundedCreatorFacadeHandoff")(
-		"public-retirement-intent-" + crypto.randomUUID(), 4, false, false, false, true
-	));
-	await info.attach("native-public-retirement-intent", { body: JSON.stringify(result, null, 2), contentType: "application/json" });
-	expect(result).toMatchObject({ passed: true, failed: false, profile: "creator-trusted-v1",
-		nativeFloorOriginCustody: true, independentAntiRollback: false,
-		durableRetirement: { protectedBytesPreserved: true, stableFloorPreserved: true,
-			preexistingSnapshotTurnoverDistinct: true, continuation: { authority: { epoch: 5 } } } });
+	const result = await page.evaluate(
+		async () =>
+			await Reflect.get(globalThis, "boundedCreatorFacadeHandoff")(
+				"public-retirement-intent-" + crypto.randomUUID(),
+				4,
+				false,
+				false,
+				false,
+				true
+			)
+	);
+	await info.attach("native-public-retirement-intent", {
+		body: JSON.stringify(result, null, 2),
+		contentType: "application/json",
+	});
+	expect(result).toMatchObject({
+		passed: true,
+		failed: false,
+		profile: "creator-trusted-v1",
+		nativeFloorOriginCustody: true,
+		independentAntiRollback: false,
+		durableRetirement: {
+			protectedBytesPreserved: true,
+			stableFloorPreserved: true,
+			preexistingSnapshotTurnoverDistinct: true,
+			continuation: { authority: { epoch: 5 } },
+		},
+	});
 	expect(result.milestones.map((row: { site: string }) => row.site)).toEqual([
-		"issue0", "close0", "adopt1", "issue1", "close1", "adopt2", "issue2", "close2", "adopt3", "issue3",
-		"close3", "adopt4", "issue4", "before-close4", "close4", "durable-retirement-native-readback",
+		"issue0",
+		"close0",
+		"adopt1",
+		"issue1",
+		"close1",
+		"adopt2",
+		"issue2",
+		"close2",
+		"adopt3",
+		"issue3",
+		"close3",
+		"adopt4",
+		"issue4",
+		"before-close4",
+		"close4",
+		"durable-retirement-native-readback",
 		"durable-retirement-ordinary-continuation",
 	]);
-	expect(result.cleanup).toEqual([{ owner: "room", status: "fulfilled" }, { owner: "snapshot-observer", status: "fulfilled" }, { owner: "native-floor", status: "fulfilled" }]);
+	expect(result.cleanup).toEqual([
+		{ owner: "room", status: "fulfilled" },
+		{ owner: "snapshot-observer", status: "fulfilled" },
+		{ owner: "native-floor", status: "fulfilled" },
+	]);
 });
 
 test("native public no-settlement pool turnover retains genuine filtered issuance custody", async ({ page }, info) => {
@@ -59,16 +105,43 @@ test("native public no-settlement pool turnover retains genuine filtered issuanc
 	await page.goto(served.origin + "/producer");
 	await page.waitForFunction(() => Reflect.has(globalThis, "boundedCreatorFacadeHandoff"));
 	const result = await page.evaluate(
-		async () => await Reflect.get(globalThis, "boundedCreatorFacadeHandoff")("source-facade-turnover-" + crypto.randomUUID(), 4)
+		async () =>
+			await Reflect.get(globalThis, "boundedCreatorFacadeHandoff")("source-facade-turnover-" + crypto.randomUUID(), 4)
 	);
 	await info.attach("native-public-source-facade-turnover", {
-		body: JSON.stringify(result, null, 2), contentType: "application/json",
+		body: JSON.stringify(result, null, 2),
+		contentType: "application/json",
 	});
-	expect(result).toMatchObject({ passed: true, failed: false, profile: "creator-trusted-v1", transportAndHostFloorFixturePremises: true, nativeFloorOriginCustody: true, independentAntiRollback: false });
+	expect(result).toMatchObject({
+		passed: true,
+		failed: false,
+		profile: "creator-trusted-v1",
+		transportAndHostFloorFixturePremises: true,
+		nativeFloorOriginCustody: true,
+		independentAntiRollback: false,
+	});
 	expect(result.milestones.map((m: { site: string }) => m.site)).toEqual([
-		"issue0", "close0", "adopt1", "issue1", "close1", "adopt2", "issue2", "close2", "adopt3", "issue3", "close3", "adopt4", "issue4", "before-close4", "close4",
+		"issue0",
+		"close0",
+		"adopt1",
+		"issue1",
+		"close1",
+		"adopt2",
+		"issue2",
+		"close2",
+		"adopt3",
+		"issue3",
+		"close3",
+		"adopt4",
+		"issue4",
+		"before-close4",
+		"close4",
 	]);
-	expect(result.cleanup).toEqual([{ owner: "room", status: "fulfilled" }, { owner: "snapshot-observer", status: "fulfilled" }, { owner: "native-floor", status: "fulfilled" }]);
+	expect(result.cleanup).toEqual([
+		{ owner: "room", status: "fulfilled" },
+		{ owner: "snapshot-observer", status: "fulfilled" },
+		{ owner: "native-floor", status: "fulfilled" },
+	]);
 });
 
 test("native public pool turnover refuses invalid retained epoch-one vote signature", async ({ page }, info) => {
@@ -76,18 +149,56 @@ test("native public pool turnover refuses invalid retained epoch-one vote signat
 	await page.goto(served.origin + "/producer");
 	await page.waitForFunction(() => Reflect.has(globalThis, "boundedCreatorFacadeHandoff"));
 	const result = await page.evaluate(
-		async () => await Reflect.get(globalThis, "boundedCreatorFacadeHandoff")("historical-signature-" + crypto.randomUUID(), 4, true)
+		async () =>
+			await Reflect.get(globalThis, "boundedCreatorFacadeHandoff")(
+				"historical-signature-" + crypto.randomUUID(),
+				4,
+				true
+			)
 	);
-	await info.attach("native-public-historical-signature-refusal", { body: JSON.stringify(result, null, 2), contentType: "application/json" });
-	expect(result).toMatchObject({ passed: true, failed: false, profile: "creator-trusted-v1",
-		nativeFloorOriginCustody: true, independentAntiRollback: false,
-		historicalSignatureNegative: { originalEpoch: 1, phase: "prepare", originalValid: true, corruptedValid: false,
-			refused: true, mutationJoined: true, restoreJoined: true } });
+	await info.attach("native-public-historical-signature-refusal", {
+		body: JSON.stringify(result, null, 2),
+		contentType: "application/json",
+	});
+	expect(result).toMatchObject({
+		passed: true,
+		failed: false,
+		profile: "creator-trusted-v1",
+		nativeFloorOriginCustody: true,
+		independentAntiRollback: false,
+		historicalSignatureNegative: {
+			originalEpoch: 1,
+			phase: "prepare",
+			originalValid: true,
+			corruptedValid: false,
+			refused: true,
+			mutationJoined: true,
+			restoreJoined: true,
+		},
+	});
 	expect(result.milestones.map((m: { site: string }) => m.site)).toEqual([
-		"issue0", "close0", "adopt1", "issue1", "close1", "adopt2", "issue2", "close2", "adopt3", "issue3", "close3", "adopt4", "issue4", "before-close4", "close4-refused",
+		"issue0",
+		"close0",
+		"adopt1",
+		"issue1",
+		"close1",
+		"adopt2",
+		"issue2",
+		"close2",
+		"adopt3",
+		"issue3",
+		"close3",
+		"adopt4",
+		"issue4",
+		"before-close4",
+		"close4-refused",
 	]);
 	expect(result.historicalSignatureNegative.after).toEqual(result.historicalSignatureNegative.before);
-	expect(result.cleanup).toEqual([{ owner: "room", status: "fulfilled" }, { owner: "snapshot-observer", status: "fulfilled" }, { owner: "native-floor", status: "fulfilled" }]);
+	expect(result.cleanup).toEqual([
+		{ owner: "room", status: "fulfilled" },
+		{ owner: "snapshot-observer", status: "fulfilled" },
+		{ owner: "native-floor", status: "fulfilled" },
+	]);
 });
 
 test("native public pool turnover refuses undiscovered object-level settlement plan", async ({ page }, info) => {
@@ -95,17 +206,50 @@ test("native public pool turnover refuses undiscovered object-level settlement p
 	await page.goto(served.origin + "/producer");
 	await page.waitForFunction(() => Reflect.has(globalThis, "boundedCreatorFacadeHandoff"));
 	const result = await page.evaluate(
-		async () => await Reflect.get(globalThis, "boundedCreatorFacadeHandoff")("unmatched-plan-" + crypto.randomUUID(), 4, false, true)
+		async () =>
+			await Reflect.get(globalThis, "boundedCreatorFacadeHandoff")(
+				"unmatched-plan-" + crypto.randomUUID(),
+				4,
+				false,
+				true
+			)
 	);
-	await info.attach("native-public-unmatched-plan-refusal", { body: JSON.stringify(result, null, 2), contentType: "application/json" });
-	expect(result).toMatchObject({ passed: true, failed: false, profile: "creator-trusted-v1",
-		nativeFloorOriginCustody: true, independentAntiRollback: false,
-		unmatchedPlanNegative: { mechanicalDebtNotAuthenticatedSource: true, refused: true } });
+	await info.attach("native-public-unmatched-plan-refusal", {
+		body: JSON.stringify(result, null, 2),
+		contentType: "application/json",
+	});
+	expect(result).toMatchObject({
+		passed: true,
+		failed: false,
+		profile: "creator-trusted-v1",
+		nativeFloorOriginCustody: true,
+		independentAntiRollback: false,
+		unmatchedPlanNegative: { mechanicalDebtNotAuthenticatedSource: true, refused: true },
+	});
 	expect(result.milestones.map((m: { site: string }) => m.site)).toEqual([
-		"issue0", "close0", "adopt1", "issue1", "close1", "adopt2", "issue2", "close2", "adopt3", "issue3", "close3", "adopt4", "issue4", "before-close4", "close4-unmatched-plan-result",
+		"issue0",
+		"close0",
+		"adopt1",
+		"issue1",
+		"close1",
+		"adopt2",
+		"issue2",
+		"close2",
+		"adopt3",
+		"issue3",
+		"close3",
+		"adopt4",
+		"issue4",
+		"before-close4",
+		"close4-unmatched-plan-result",
 	]);
 	expect(result.unmatchedPlanNegative.after).toEqual(result.unmatchedPlanNegative.before);
-	expect(result.cleanup).toEqual([{ owner: "room", status: "fulfilled" }, { owner: "snapshot-observer", status: "fulfilled" }, { owner: "native-floor", status: "fulfilled" }, { owner: "issuance-observer", status: "fulfilled" }]);
+	expect(result.cleanup).toEqual([
+		{ owner: "room", status: "fulfilled" },
+		{ owner: "snapshot-observer", status: "fulfilled" },
+		{ owner: "native-floor", status: "fulfilled" },
+		{ owner: "issuance-observer", status: "fulfilled" },
+	]);
 });
 
 test("native public pool turnover succeeds after held noncreating object issuance census", async ({ page }, info) => {
@@ -113,14 +257,44 @@ test("native public pool turnover succeeds after held noncreating object issuanc
 	await page.goto(served.origin + "/producer");
 	await page.waitForFunction(() => Reflect.has(globalThis, "boundedCreatorFacadeHandoff"));
 	const result = await page.evaluate(
-		async () => await Reflect.get(globalThis, "boundedCreatorFacadeHandoff")("object-census-positive-" + crypto.randomUUID(), 4, false, false, true)
+		async () =>
+			await Reflect.get(globalThis, "boundedCreatorFacadeHandoff")(
+				"object-census-positive-" + crypto.randomUUID(),
+				4,
+				false,
+				false,
+				true
+			)
 	);
-	await info.attach("native-public-object-census-positive", { body: JSON.stringify(result, null, 2), contentType: "application/json" });
-	expect(result).toMatchObject({ passed: true, failed: false, profile: "creator-trusted-v1",
-		nativeFloorOriginCustody: true, independentAntiRollback: false,
-		nativeCensusPositive: { heldCheck: true, noncreating: true, releaseJoined: true, afterReleaseRefused: true } });
+	await info.attach("native-public-object-census-positive", {
+		body: JSON.stringify(result, null, 2),
+		contentType: "application/json",
+	});
+	expect(result).toMatchObject({
+		passed: true,
+		failed: false,
+		profile: "creator-trusted-v1",
+		nativeFloorOriginCustody: true,
+		independentAntiRollback: false,
+		nativeCensusPositive: { heldCheck: true, noncreating: true, releaseJoined: true, afterReleaseRefused: true },
+	});
 	expect(result.milestones.map((m: { site: string }) => m.site)).toEqual([
-		"issue0", "close0", "adopt1", "issue1", "close1", "adopt2", "issue2", "close2", "adopt3", "issue3", "close3", "adopt4", "issue4", "before-close4", "native-object-census-held-and-released", "close4",
+		"issue0",
+		"close0",
+		"adopt1",
+		"issue1",
+		"close1",
+		"adopt2",
+		"issue2",
+		"close2",
+		"adopt3",
+		"issue3",
+		"close3",
+		"adopt4",
+		"issue4",
+		"before-close4",
+		"native-object-census-held-and-released",
+		"close4",
 	]);
 	expect(result.nativeCensusPositive.after).toEqual(result.nativeCensusPositive.before);
 	const completed = result.milestones.find((m: { site: string }) => m.site === "close4");
@@ -128,7 +302,12 @@ test("native public pool turnover succeeds after held noncreating object issuanc
 		closed: { ok: true, epoch: 4, successorEpoch: 5, lifecycle: "successor-pending-adoption" },
 		pool: { recoveryScopes: 3, limits: { maxRecoveryScopes: 4 }, migration: "ready" },
 	});
-	expect(result.cleanup).toEqual([{ owner: "room", status: "fulfilled" }, { owner: "snapshot-observer", status: "fulfilled" }, { owner: "native-floor", status: "fulfilled" }, { owner: "issuance-observer", status: "fulfilled" }]);
+	expect(result.cleanup).toEqual([
+		{ owner: "room", status: "fulfilled" },
+		{ owner: "snapshot-observer", status: "fulfilled" },
+		{ owner: "native-floor", status: "fulfilled" },
+		{ owner: "issuance-observer", status: "fulfilled" },
+	]);
 });
 
 test("native public room close activates and issues after completed AHE floor", async ({ page }, info) => {

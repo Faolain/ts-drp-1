@@ -221,7 +221,9 @@ class EphemeralDurableIssuanceStore implements DurableIssuanceStore {
 		if (!sameBytes(commit.envelope.digest, digest)) {
 			throw new InvalidArgumentFailure("publication digest does not identify the issued closure");
 		}
-		assertSettlementExpiryPublicationExclusive(this.#plans.get(scopeKey(scope)), [{authorSequence, publishState: "published"}]);
+		assertSettlementExpiryPublicationExclusive(this.#plans.get(scopeKey(scope)), [
+			{ authorSequence, publishState: "published" },
+		]);
 		if (outbox.publishState === "pending") {
 			this.#outbox.set(key, { commit, publishState: "published" });
 		}
@@ -276,10 +278,13 @@ class EphemeralDurableIssuanceStore implements DurableIssuanceStore {
 			throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
 		}
 		assertSettlementPlanProgressTransition(current ?? null, captured.plan, captured.declineHandBack);
-		assertSettlementExpiryPublicationExclusive(captured.plan, captured.plan.entries.flatMap(entry => {
-			const row = this.#outbox.get(recordKey(captured.scope, entry.sourceSequence));
-			return row === undefined ? [] : [{authorSequence: entry.sourceSequence, publishState: row.publishState}];
-		}));
+		assertSettlementExpiryPublicationExclusive(
+			captured.plan,
+			captured.plan.entries.flatMap((entry) => {
+				const row = this.#outbox.get(recordKey(captured.scope, entry.sourceSequence));
+				return row === undefined ? [] : [{ authorSequence: entry.sourceSequence, publishState: row.publishState }];
+			})
+		);
 		const durable = cloneSettlementPlan(captured.plan);
 		this.#plans.set(key, durable);
 		return cloneSettlementPlan(durable);

@@ -319,7 +319,10 @@ const verbose = (line: string): void => {
  * the native protected set holds at most the two scopes behind the current rollback
  * pair, only the pinned genesis header survives outside a recent window, and from
  * the steady epoch on, scope and row counts never grow. */
-function expectBoundedJournal(label: string, rows: readonly Readonly<{ epoch: number; journal: JournalCensus }>[]): void {
+function expectBoundedJournal(
+	label: string,
+	rows: readonly Readonly<{ epoch: number; journal: JournalCensus }>[]
+): void {
 	const steady = rows.filter((row) => row.epoch >= STEADY_EPOCH);
 	expect(steady.length, `${label} steady census`).toBeGreaterThanOrEqual(4);
 	const first = required(steady[0]);
@@ -328,8 +331,14 @@ function expectBoundedJournal(label: string, rows: readonly Readonly<{ epoch: nu
 		expect(journal.throughEpoch, at).toBe(epoch - 2);
 		expect(journal.protectedEpochs, at).not.toBeNull();
 		expect(required(journal.protectedEpochs).length, at).toBeLessThanOrEqual(2);
-		expect(required(journal.protectedEpochs).every((value) => value >= epoch - 3), at).toBe(true);
-		expect(journal.epochs.filter((value) => value !== 0).every((value) => value > epoch - STEADY_EPOCH), at).toBe(true);
+		expect(
+			required(journal.protectedEpochs).every((value) => value >= epoch - 3),
+			at
+		).toBe(true);
+		expect(
+			journal.epochs.filter((value) => value !== 0).every((value) => value > epoch - STEADY_EPOCH),
+			at
+		).toBe(true);
 		expect(journal.scopeCount, at).toBe(first.journal.scopeCount);
 		expect(journal.rowCount, at).toBe(first.journal.rowCount);
 	}
@@ -367,7 +376,9 @@ it(`a recipient installs ${EPOCHS} successive successors with bounded retained j
 		creatorCensus.push({ epoch: epoch + 1, journal: creatorJournal });
 		// The recipient records its own exact closed-membership carrier at each install.
 		expect(recipientJournal.membershipEpochs, `recipient carrier at epoch ${epoch + 1}`).toContain(epoch);
-		verbose(`LONG_ROOM_JOURNAL ${JSON.stringify({ epoch: epoch + 1, recipient: recipientJournal, creator: creatorJournal })}`);
+		verbose(
+			`LONG_ROOM_JOURNAL ${JSON.stringify({ epoch: epoch + 1, recipient: recipientJournal, creator: creatorJournal })}`
+		);
 	}
 	expectBoundedJournal("recipient", recipientCensus);
 	expectBoundedJournal("creator", creatorCensus);

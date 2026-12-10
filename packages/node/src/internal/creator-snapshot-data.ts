@@ -45,8 +45,12 @@ const EXACTNESS_VIEW_OVERRIDES = ["buffer", "byteLength", "byteOffset", "length"
  * @param bytes - Exact canonical carrier bytes.
  */
 function canonicalCreatorDataRecordByExactness(bytes: Uint8Array): Readonly<Record<string, unknown>> | undefined {
-	if (!(bytes instanceof Uint8Array) || Object.getPrototypeOf(bytes) !== Uint8Array.prototype ||
-		EXACTNESS_VIEW_OVERRIDES.some(name => Object.hasOwn(bytes, name)) || !(bytes.buffer instanceof ArrayBuffer))
+	if (
+		!(bytes instanceof Uint8Array) ||
+		Object.getPrototypeOf(bytes) !== Uint8Array.prototype ||
+		EXACTNESS_VIEW_OVERRIDES.some((name) => Object.hasOwn(bytes, name)) ||
+		!(bytes.buffer instanceof ArrayBuffer)
+	)
 		return canonicalCreatorDataRecord(bytes);
 	try {
 		const { value, exact } = decodeCanonicalExactness(bytes);
@@ -82,12 +86,24 @@ export { canonicalCreatorDataRecordByExactness as canonicalCreatorDataRecord };
  * parsed syntax never supplies authority or survives into another job.
  */
 export function createCreatorCanonicalSyntaxReader() {
-	const Bytes = Uint8Array, Floats32 = Float32Array, Floats64 = Float64Array,
-		Ints32 = Int32Array, Uints32 = Uint32Array, Sequences = Array, Maps = Map, Sets = Set;
-	const isArray = Array.isArray, objectCreate = Object.create, objectPrototype = Object.getPrototypeOf,
-		objectKeys = Object.keys, defineProperty = Object.defineProperty, hasOwn = Object.hasOwn;
-	const mapForEach = Map.prototype.forEach, mapSet = Map.prototype.set,
-		setForEach = Set.prototype.forEach, setAdd = Set.prototype.add;
+	const Bytes = Uint8Array,
+		Floats32 = Float32Array,
+		Floats64 = Float64Array,
+		Ints32 = Int32Array,
+		Uints32 = Uint32Array,
+		Sequences = Array,
+		Maps = Map,
+		Sets = Set;
+	const isArray = Array.isArray,
+		objectCreate = Object.create,
+		objectPrototype = Object.getPrototypeOf,
+		objectKeys = Object.keys,
+		defineProperty = Object.defineProperty,
+		hasOwn = Object.hasOwn;
+	const mapForEach = Map.prototype.forEach,
+		mapSet = Map.prototype.set,
+		setForEach = Set.prototype.forEach,
+		setAdd = Set.prototype.add;
 	// The input to this copier is exclusively the private output of the genuine
 	// canonical decoder, not arbitrary caller data. It preserves the decoded
 	// domain/prototypes without another string parse or canonical normalization.
@@ -114,28 +130,38 @@ export function createCreatorCanonicalSyntaxReader() {
 			return output;
 		}
 		const output = objectCreate(objectPrototype(value)) as Record<string, unknown>;
-		for (const key of objectKeys(value)) defineProperty(output, key, {
-			value: detach((value as Record<string, unknown>)[key]), enumerable: true, writable: true, configurable: true,
-		});
+		for (const key of objectKeys(value))
+			defineProperty(output, key, {
+				value: detach((value as Record<string, unknown>)[key]),
+				enumerable: true,
+				writable: true,
+				configurable: true,
+			});
 		return output;
 	};
-	const entries = new Maps<Uint8Array, {
-		bytes: Uint8Array;
-		value: unknown;
-		exact: boolean;
-		recordChecked: boolean;
-		record?: Readonly<Record<string, unknown>>;
-		snapshotDigests?: Readonly<{
-			payloadDigest: string;
-			stateDigest: string;
-			successorAclBytes: Uint8Array;
-			aclDigest: string;
-		}>;
-	}>();
+	const entries = new Maps<
+		Uint8Array,
+		{
+			bytes: Uint8Array;
+			value: unknown;
+			exact: boolean;
+			recordChecked: boolean;
+			record?: Readonly<Record<string, unknown>>;
+			snapshotDigests?: Readonly<{
+				payloadDigest: string;
+				stateDigest: string;
+				successorAclBytes: Uint8Array;
+				aclDigest: string;
+			}>;
+		}
+	>();
 	const byLength: Record<number, Set<Uint8Array>> = {};
 	const trackLength = (key: Uint8Array, byteLength: number): void => {
 		let bucket = hasOwn(byLength, byteLength) ? byLength[byteLength] : undefined;
-		if (bucket === undefined) { bucket = new Sets<Uint8Array>(); byLength[byteLength] = bucket; }
+		if (bucket === undefined) {
+			bucket = new Sets<Uint8Array>();
+			byLength[byteLength] = bucket;
+		}
 		setAdd.call(bucket, key);
 	};
 	const untrackLength = (key: Uint8Array, byteLength: number): void => {
@@ -150,8 +176,12 @@ export function createCreatorCanonicalSyntaxReader() {
 	const read = (bytes: Uint8Array): NonNullable<ReturnType<typeof entries.get>> => {
 		if (!live) {
 			const captured = new Bytes(bytes);
-			return {bytes: captured, ...decodeCanonicalExactness(captured), recordChecked: false,
-				record: undefined as Readonly<Record<string, unknown>> | undefined};
+			return {
+				bytes: captured,
+				...decodeCanonicalExactness(captured),
+				recordChecked: false,
+				record: undefined as Readonly<Record<string, unknown>> | undefined,
+			};
 		}
 		const previous = entries.get(bytes);
 		if (previous !== undefined && compareBytes(previous.bytes, bytes) === 0) {
@@ -172,13 +202,13 @@ export function createCreatorCanonicalSyntaxReader() {
 		// match to this owner's private capture; lengths merely select candidates.
 		// Do not enroll the new alias: arbitrarily many copies must not enlarge
 		// retention, or keep a released acquisition's syntax alive in another job.
-		let matching: {key: Uint8Array; entry: typeof previous} | undefined;
+		let matching: { key: Uint8Array; entry: typeof previous } | undefined;
 		const candidates = hasOwn(byLength, bytes.byteLength) ? byLength[bytes.byteLength] : undefined;
 		if (candidates !== undefined) {
 			setForEach.call(candidates, (key: Uint8Array) => {
 				if (matching !== undefined) return;
 				const entry = entries.get(key);
-				if (entry !== undefined && compareBytes(entry.bytes, bytes) === 0) matching = {key, entry};
+				if (entry !== undefined && compareBytes(entry.bytes, bytes) === 0) matching = { key, entry };
 			});
 		}
 		if (!live) return read(bytes);
@@ -190,13 +220,20 @@ export function createCreatorCanonicalSyntaxReader() {
 		const captured = new Bytes(bytes);
 		// The capture is this owner's own plain array, so its exactness decode is
 		// canonicalCreatorDataRecord's rule: same value, limits and errors.
-		const entry = { bytes: captured, ...decodeCanonicalExactness(captured), recordChecked: false,
-			record: undefined as Readonly<Record<string, unknown>> | undefined };
+		const entry = {
+			bytes: captured,
+			...decodeCanonicalExactness(captured),
+			recordChecked: false,
+			record: undefined as Readonly<Record<string, unknown>> | undefined,
+		};
 		if (live && maximumEntries > 0 && captured.byteLength <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes) {
 			// Decode first. A malformed/oversized newcomer must not evict another
 			// successful syntax fact. All data/codec/roundtrip rules remain original;
 			// only cold private parse copies leave this unchanged bounded inventory.
-			while (entries.size >= maximumEntries || captured.byteLength > AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes) {
+			while (
+				entries.size >= maximumEntries ||
+				captured.byteLength > AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes
+			) {
 				const oldest = entries.keys().next().value;
 				const cold = oldest === undefined ? undefined : entries.get(oldest);
 				if (oldest === undefined || cold === undefined) break;
@@ -204,7 +241,10 @@ export function createCreatorCanonicalSyntaxReader() {
 				untrackLength(oldest, cold.bytes.byteLength);
 				retainedBytes -= cold.bytes.byteLength;
 			}
-			if (entries.size < maximumEntries && captured.byteLength <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes) {
+			if (
+				entries.size < maximumEntries &&
+				captured.byteLength <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes - retainedBytes
+			) {
 				entries.set(bytes, entry);
 				trackLength(bytes, captured.byteLength);
 				retainedBytes += captured.byteLength;
@@ -212,20 +252,25 @@ export function createCreatorCanonicalSyntaxReader() {
 		}
 		return entry;
 	};
-	const selectionFields = (record: Readonly<Record<string, unknown>>) => Object.freeze({
-		kind: typeof record.kind === "string" ? record.kind : undefined,
-		epoch: typeof record.epoch === "number" ? record.epoch : undefined,
-		currentEpoch: typeof record.currentEpoch === "number" ? record.currentEpoch : undefined,
-		phase: typeof record.phase === "string" ? record.phase : undefined,
-		currentAclDigest: typeof record.currentAclDigest === "string" ? record.currentAclDigest : undefined,
-	});
+	const selectionFields = (record: Readonly<Record<string, unknown>>) =>
+		Object.freeze({
+			kind: typeof record.kind === "string" ? record.kind : undefined,
+			epoch: typeof record.epoch === "number" ? record.epoch : undefined,
+			currentEpoch: typeof record.currentEpoch === "number" ? record.currentEpoch : undefined,
+			phase: typeof record.phase === "string" ? record.phase : undefined,
+			currentAclDigest: typeof record.currentAclDigest === "string" ? record.currentAclDigest : undefined,
+		});
 	const checkedSnapshotEntry = (bytes: Uint8Array) => {
 		const entry = read(bytes);
 		if (!entry.recordChecked) {
 			const value = entry.value;
-			entry.record = value !== null && typeof value === "object" && !isArray(value) &&
+			entry.record =
+				value !== null &&
+				typeof value === "object" &&
+				!isArray(value) &&
 				(entry.exact || compareBytes(encodeCanonical(value), entry.bytes) === 0)
-				? value as Readonly<Record<string, unknown>> : undefined;
+					? (value as Readonly<Record<string, unknown>>)
+					: undefined;
 			entry.recordChecked = true;
 		}
 		return entry;
@@ -243,7 +288,12 @@ export function createCreatorCanonicalSyntaxReader() {
 		return validateCreatorSnapshotRecords(payloadBytes, payloadEntry.record, manifest, cut, profileId, payloadEntry);
 	};
 	return Object.freeze({
-		release: (): void => { live = false; entries.clear(); for (const key of objectKeys(byLength)) delete byLength[Number(key)]; retainedBytes = 0; },
+		release: (): void => {
+			live = false;
+			entries.clear();
+			for (const key of objectKeys(byLength)) delete byLength[Number(key)];
+			retainedBytes = 0;
+		},
 		decode: (bytes: Uint8Array): unknown => detach(read(bytes).value),
 		// Scalars and an optional detached anchor carrier come from ONE exact
 		// read. Never combine metadata from one mutable capture with a later
@@ -253,15 +303,29 @@ export function createCreatorCanonicalSyntaxReader() {
 				const value = read(bytes).value;
 				if (value === null || typeof value !== "object" || isArray(value)) return undefined;
 				const record = value as Readonly<Record<string, unknown>>;
-				const output: Record<string, unknown> = {...selectionFields(record)};
-				for (const key of ["objectId", "previousAnchor", "snapshotManifestDigest", "successorAclDigest", "aclDigest",
-					"currentAnchorDigest", "genesisAnchorDigest", "profileId", "historyRoot"])
+				const output: Record<string, unknown> = { ...selectionFields(record) };
+				for (const key of [
+					"objectId",
+					"previousAnchor",
+					"snapshotManifestDigest",
+					"successorAclDigest",
+					"aclDigest",
+					"currentAnchorDigest",
+					"genesisAnchorDigest",
+					"profileId",
+					"historyRoot",
+				])
 					output[key] = typeof record[key] === "string" ? record[key] : undefined;
 				output.historySize = typeof record.historySize === "number" ? record.historySize : undefined;
-				if (includeCurrentAnchor) output.exactCanonicalCurrentAnchorPreimageBytes =
-					record.exactCanonicalCurrentAnchorPreimageBytes instanceof Bytes ? new Bytes(record.exactCanonicalCurrentAnchorPreimageBytes) : undefined;
+				if (includeCurrentAnchor)
+					output.exactCanonicalCurrentAnchorPreimageBytes =
+						record.exactCanonicalCurrentAnchorPreimageBytes instanceof Bytes
+							? new Bytes(record.exactCanonicalCurrentAnchorPreimageBytes)
+							: undefined;
 				return Object.freeze(output);
-			} catch { return undefined; }
+			} catch {
+				return undefined;
+			}
 		},
 		selection: (bytes: Uint8Array): Readonly<Record<string, unknown>> | undefined => {
 			try {
@@ -289,29 +353,41 @@ export function createCreatorCanonicalSyntaxReader() {
 		// syntax is reused: every supplied cut/profile binding and content hash
 		// below is checked anew, and callers receive detached values. There is
 		// deliberately no public parsed-record argument to the fresh validator.
-		snapshot: (payloadBytes: Uint8Array, manifestBytes: Uint8Array,
-			cut: Readonly<Record<string, unknown>>, profileId?: string): CreatorSnapshotData | undefined => {
+		snapshot: (
+			payloadBytes: Uint8Array,
+			manifestBytes: Uint8Array,
+			cut: Readonly<Record<string, unknown>>,
+			profileId?: string
+		): CreatorSnapshotData | undefined => {
 			try {
 				const validated = validateSnapshotWithEntry(payloadBytes, manifestBytes, cut, profileId);
-				return validated === undefined ? undefined : Object.freeze({
-					payload: detach(validated.payload) as Readonly<Record<string, unknown>>,
-					manifest: detach(validated.manifest) as Readonly<Record<string, unknown>>,
-					successorAclBytes: new Bytes(validated.successorAclBytes),
-				});
+				return validated === undefined
+					? undefined
+					: Object.freeze({
+							payload: detach(validated.payload) as Readonly<Record<string, unknown>>,
+							manifest: detach(validated.manifest) as Readonly<Record<string, unknown>>,
+							successorAclBytes: new Bytes(validated.successorAclBytes),
+						});
 			} catch {
 				return undefined;
 			}
 		},
 		// Rows 313-316: same complete snapshot validation without deep-cloning the unused payload tree
 		// for callers (prepareCreatorClosedSnapshotEvidence) that consume only manifest + successorAclBytes.
-		snapshotEvidence: (payloadBytes: Uint8Array, manifestBytes: Uint8Array,
-			cut: Readonly<Record<string, unknown>>, profileId?: string): Omit<CreatorSnapshotData, "payload"> | undefined => {
+		snapshotEvidence: (
+			payloadBytes: Uint8Array,
+			manifestBytes: Uint8Array,
+			cut: Readonly<Record<string, unknown>>,
+			profileId?: string
+		): Omit<CreatorSnapshotData, "payload"> | undefined => {
 			try {
 				const validated = validateSnapshotWithEntry(payloadBytes, manifestBytes, cut, profileId);
-				return validated === undefined ? undefined : Object.freeze({
-					manifest: detach(validated.manifest) as Readonly<Record<string, unknown>>,
-					successorAclBytes: new Bytes(validated.successorAclBytes),
-				});
+				return validated === undefined
+					? undefined
+					: Object.freeze({
+							manifest: detach(validated.manifest) as Readonly<Record<string, unknown>>,
+							successorAclBytes: new Bytes(validated.successorAclBytes),
+						});
 			} catch {
 				return undefined;
 			}
@@ -319,7 +395,7 @@ export function createCreatorCanonicalSyntaxReader() {
 		record: (bytes: Uint8Array): Readonly<Record<string, unknown>> | undefined => {
 			try {
 				const record = checkedRecord(bytes);
-				return record === undefined ? undefined : detach(record) as Readonly<Record<string, unknown>>;
+				return record === undefined ? undefined : (detach(record) as Readonly<Record<string, unknown>>);
 			} catch {
 				return undefined;
 			}
@@ -359,8 +435,13 @@ export function validateCreatorSnapshotData(
 	profileId?: string
 ): CreatorSnapshotData | undefined {
 	try {
-		return validateCreatorSnapshotRecords(payloadBytes,
-			canonicalCreatorDataRecord(payloadBytes), canonicalCreatorDataRecord(manifestBytes), cut, profileId);
+		return validateCreatorSnapshotRecords(
+			payloadBytes,
+			canonicalCreatorDataRecord(payloadBytes),
+			canonicalCreatorDataRecord(manifestBytes),
+			cut,
+			profileId
+		);
 	} catch {
 		return undefined;
 	}
@@ -618,25 +699,41 @@ export function encodeCreatorSuccessorProjection(
 	const orderDigest = digestBlob(ordered);
 	const graphDigest = digestBlob(graph);
 	if (!orderDigest.ok || !graphDigest.ok) throw new TypeError("creator projection digest failed");
-	return encodeCanonical(creatorSuccessorProjectionFields({
-		...input, successorAnchorByteLength: input.successorAnchorBytes.byteLength,
-		successorEpoch: Number(input.successorAnchor.epoch), graphDigest: graphDigest.value,
-		orderedVertexHashesDigest: orderDigest.value,
-	}));
+	return encodeCanonical(
+		creatorSuccessorProjectionFields({
+			...input,
+			successorAnchorByteLength: input.successorAnchorBytes.byteLength,
+			successorEpoch: Number(input.successorAnchor.epoch),
+			graphDigest: graphDigest.value,
+			orderedVertexHashesDigest: orderDigest.value,
+		})
+	);
 }
 
 /** Original projection field schema, shared with scalar resource slots. This
  * does not hash, encode, authenticate or mint an adopted generation/source. */
-export function creatorSuccessorProjectionFields(input: Readonly<{
-	currentAnchor: Readonly<Record<string, unknown>>; successorAnchor: Readonly<Record<string, unknown>>;
-	successorAnchorByteLength: unknown; successorAnchorDigest: unknown; successorEpoch: unknown;
-	parameters: Readonly<Record<string, unknown>>;
-	history: Readonly<{historyRoot: unknown; historySize: unknown; historySnapshot: unknown}>;
-	catalog: Readonly<{artifactDigest: unknown; artifactId: unknown; evidence: Readonly<{catalogDigest: unknown}>;
-		runtimeProfile: unknown}>;
-	snapshotManifestDigest: unknown; snapshotPayloadDigest: unknown;
-	graphDigest: unknown; orderedVertexHashesDigest: unknown; promotedSource?: PromotionSource;
-}>): Readonly<Record<string, unknown>> {
+export function creatorSuccessorProjectionFields(
+	input: Readonly<{
+		currentAnchor: Readonly<Record<string, unknown>>;
+		successorAnchor: Readonly<Record<string, unknown>>;
+		successorAnchorByteLength: unknown;
+		successorAnchorDigest: unknown;
+		successorEpoch: unknown;
+		parameters: Readonly<Record<string, unknown>>;
+		history: Readonly<{ historyRoot: unknown; historySize: unknown; historySnapshot: unknown }>;
+		catalog: Readonly<{
+			artifactDigest: unknown;
+			artifactId: unknown;
+			evidence: Readonly<{ catalogDigest: unknown }>;
+			runtimeProfile: unknown;
+		}>;
+		snapshotManifestDigest: unknown;
+		snapshotPayloadDigest: unknown;
+		graphDigest: unknown;
+		orderedVertexHashesDigest: unknown;
+		promotedSource?: PromotionSource;
+	}>
+): Readonly<Record<string, unknown>> {
 	return {
 		aclDigest: input.successorAnchor.aclDigest,
 		anchorDigest: input.successorAnchorDigest,

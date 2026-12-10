@@ -134,21 +134,28 @@ async function manyWriters(writers: number) {
 			if (behind().length > 0) break;
 		}
 		const lastInstallMs = rollovers.map((rollover) => {
-			const times = (installedAt[rollover.successorEpoch] ?? []).filter((value): value is number => value !== undefined);
+			const times = (installedAt[rollover.successorEpoch] ?? []).filter(
+				(value): value is number => value !== undefined
+			);
 			return times.length === 0 ? null : Math.round(Math.max(...times) - rollover.at);
 		});
 		process.stdout.write(
 			`MANY_WRITERS ${JSON.stringify({
 				writers,
 				rollovers: rollovers.map(({ epoch, successorEpoch }) => [epoch, successorEpoch]),
-				installedPerEpoch: rollovers.map((rollover) => (installedAt[rollover.successorEpoch] ?? []).filter(Boolean).length),
+				installedPerEpoch: rollovers.map(
+					(rollover) => (installedAt[rollover.successorEpoch] ?? []).filter(Boolean).length
+				),
 				lastInstallMs,
 				lagging,
 				epochs: peers.map((_, index) => epochOf(index)),
 				errors: errors.slice(0, 8),
 			})}\n`
 		);
-		expect(lagging.every((behind) => behind.length === 0), "every member installed every successor").toBe(true);
+		expect(
+			lagging.every((behind) => behind.length === 0),
+			"every member installed every successor"
+		).toBe(true);
 		expect(rollovers.length).toBeGreaterThanOrEqual(ROLLOVERS);
 		// HARNESS ARTIFACT: in-process members share one snapshot session bound; the delivery backs off and retries.
 		expect(errors.filter((error) => !error.includes("snapshot transfer session capacity is exhausted"))).toEqual([]);
@@ -164,6 +171,10 @@ async function manyWriters(writers: number) {
 	}
 }
 
-it("five Writers: every Writer installs every successor (the creator serves a fifth member)", () => manyWriters(5), 900_000);
+it(
+	"five Writers: every Writer installs every successor (the creator serves a fifth member)",
+	() => manyWriters(5),
+	900_000
+);
 
 it("eight Writers: every Writer installs every successor", () => manyWriters(8), 1_200_000);

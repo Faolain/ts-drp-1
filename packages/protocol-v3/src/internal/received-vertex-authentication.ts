@@ -37,24 +37,38 @@ export type { AuthorGapOperation, RegisteredVertexVerification, VerifyReceivedVe
 /** Reads the original authenticated fixed creator identity; supplied signer functions grant nothing. */
 export function resolveCreatorSettlementAuthor(trust: CurrentAnchorTrust): string | undefined {
 	const creator = resolveCreatorAnchorTrustMaterial(trust);
-	return creator === undefined ? undefined : Array.from(creator.publicKey, byte => byte.toString(16).padStart(2, "0")).join("");
+	return creator === undefined
+		? undefined
+		: Array.from(creator.publicKey, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /** Detached exact signed anchor from the genuine creator trust registry. */
-export function readCreatorSettlementSourceAnchor(trust: CurrentAnchorTrust): Readonly<{anchorPreimage: Uint8Array; anchorSignature: Uint8Array}> | undefined {
+export function readCreatorSettlementSourceAnchor(
+	trust: CurrentAnchorTrust
+): Readonly<{ anchorPreimage: Uint8Array; anchorSignature: Uint8Array }> | undefined {
 	const creator = resolveCreatorAnchorTrustMaterial(trust);
-	return creator === undefined ? undefined : {anchorPreimage: creator.exactCanonicalCurrentAnchorPreimageBytes,
-		anchorSignature: creator.detachedCurrentAnchorSignature};
+	return creator === undefined
+		? undefined
+		: {
+				anchorPreimage: creator.exactCanonicalCurrentAnchorPreimageBytes,
+				anchorSignature: creator.detachedCurrentAnchorSignature,
+			};
 }
 
 /** Immutable original fixed-creator material, for native resource sizing only. */
-export function readCreatorSettlementSourceConstants(trust: CurrentAnchorTrust): Readonly<{
-	exactCanonicalProfileBytes: Uint8Array; exactCanonicalSignerSetBytes: Uint8Array;
-}> | undefined {
+export function readCreatorSettlementSourceConstants(trust: CurrentAnchorTrust):
+	| Readonly<{
+			exactCanonicalProfileBytes: Uint8Array;
+			exactCanonicalSignerSetBytes: Uint8Array;
+	  }>
+	| undefined {
 	const creator = resolveCreatorAnchorTrustMaterial(trust);
-	return creator === undefined ? undefined : {
-		exactCanonicalProfileBytes: new Uint8Array(creator.exactCanonicalProfileBytes),
-		exactCanonicalSignerSetBytes: new Uint8Array(creator.exactCanonicalSignerSetBytes)};
+	return creator === undefined
+		? undefined
+		: {
+				exactCanonicalProfileBytes: new Uint8Array(creator.exactCanonicalProfileBytes),
+				exactCanonicalSignerSetBytes: new Uint8Array(creator.exactCanonicalSignerSetBytes),
+			};
 }
 
 /** Exact source selection is current creator authorization, not evidence of past private timing. */
@@ -66,7 +80,11 @@ export function verifyCreatorSettlementSourceSelection(
 	const creator = resolveCreatorAnchorTrustMaterial(trust);
 	if (creator === undefined || signature.byteLength !== 64) return false;
 	try {
-		return verifyEd25519(signature, hashDomain("ts-drp/settlement-source-selection/v1", exactCanonicalSelectionBytes), creator.publicKey);
+		return verifyEd25519(
+			signature,
+			hashDomain("ts-drp/settlement-source-selection/v1", exactCanonicalSelectionBytes),
+			creator.publicKey
+		);
 	} catch {
 		return false;
 	}
@@ -84,10 +102,18 @@ export function openCreatorSettlementSourceTrust(
 	if (creator === undefined) return undefined;
 	try {
 		const anchor = decodeCanonical(anchorPreimage) as Readonly<Record<string, unknown>>;
-		const digest = Array.from(hashDomain("ts-drp/epoch-anchor/v3", anchorPreimage), b => b.toString(16).padStart(2, "0")).join("");
-		if (creatorTrust.objectId !== objectId || creatorTrust.genesisAnchorDigest !== pinnedGenesisAnchorDigest ||
-			anchor.objectId !== objectId) return undefined;
+		const digest = Array.from(hashDomain("ts-drp/epoch-anchor/v3", anchorPreimage), (b) =>
+			b.toString(16).padStart(2, "0")
+		).join("");
+		if (
+			creatorTrust.objectId !== objectId ||
+			creatorTrust.genesisAnchorDigest !== pinnedGenesisAnchorDigest ||
+			anchor.objectId !== objectId
+		)
+			return undefined;
 		const opened = mintCreatorAnchorTrustSourceContext(creatorTrust, anchorPreimage, anchorSignature);
 		return opened?.currentAnchorDigest === digest ? opened : undefined;
-	} catch { return undefined; }
+	} catch {
+		return undefined;
+	}
 }

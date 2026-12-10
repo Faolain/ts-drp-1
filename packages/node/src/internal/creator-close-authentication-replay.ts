@@ -70,12 +70,19 @@ interface ReplayRecord {
  */
 function copyResult(value: unknown, nominal: NominalInput, depth = 0): unknown {
 	if (depth > CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxDepth) return UNREPLAYABLE;
-	if (value === null || value === undefined || typeof value === "string" || typeof value === "boolean" ||
-		typeof value === "number") return value;
+	if (
+		value === null ||
+		value === undefined ||
+		typeof value === "string" ||
+		typeof value === "boolean" ||
+		typeof value === "number"
+	)
+		return value;
 	if (typeof value !== "object") return UNREPLAYABLE;
 	if (value instanceof Uint8Array)
 		return Object.getPrototypeOf(value) === Uint8Array.prototype && value.buffer instanceof ArrayBuffer
-			? Uint8Array.from(value) : UNREPLAYABLE;
+			? Uint8Array.from(value)
+			: UNREPLAYABLE;
 	if (nominal(value)) return value;
 	const prototype = Object.getPrototypeOf(value);
 	if (Array.isArray(value)) {
@@ -93,7 +100,7 @@ function copyResult(value: unknown, nominal: NominalInput, depth = 0): unknown {
 	}
 	if ((prototype !== Object.prototype && prototype !== null) || Object.getOwnPropertySymbols(value).length !== 0)
 		return UNREPLAYABLE;
-	const out: Record<string, unknown> = prototype === null ? Object.create(null) as Record<string, unknown> : {};
+	const out: Record<string, unknown> = prototype === null ? (Object.create(null) as Record<string, unknown>) : {};
 	for (const key of Object.getOwnPropertyNames(value)) {
 		const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
 		if (!("value" in descriptor) || !descriptor.enumerable) return UNREPLAYABLE;
@@ -105,12 +112,19 @@ function copyResult(value: unknown, nominal: NominalInput, depth = 0): unknown {
 }
 
 /** Exact token list of an opener input, or undefined when it holds anything but plain data and nominal inputs. */
-function inputTokens(value: unknown, nominal: NominalInput, copyBytes = true): { tokens: Token[]; bytes: number } | undefined {
+function inputTokens(
+	value: unknown,
+	nominal: NominalInput,
+	copyBytes = true
+): { tokens: Token[]; bytes: number } | undefined {
 	const tokens: Token[] = [];
 	let bytes = 0;
 	const walk = (item: unknown, depth: number): boolean => {
-		if (tokens.length >= CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxTokens ||
-			depth > CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxDepth) return false;
+		if (
+			tokens.length >= CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxTokens ||
+			depth > CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxDepth
+		)
+			return false;
 		if (item === null || item === undefined || typeof item === "string" || typeof item === "boolean") {
 			tokens.push({ kind: "scalar", value: item });
 			return true;
@@ -158,7 +172,8 @@ function inputTokens(value: unknown, nominal: NominalInput, copyBytes = true): {
 function sameTokens(left: readonly Token[], right: readonly Token[]): boolean {
 	if (left.length !== right.length) return false;
 	for (let index = 0; index < left.length; index++) {
-		const a = left[index]!, b = right[index]!;
+		const a = left[index]!,
+			b = right[index]!;
 		if (a.kind !== b.kind) return false;
 		switch (a.kind) {
 			case "bytes":
@@ -209,12 +224,16 @@ export interface CreatorCloseAuthenticationReplay {
 }
 
 const PASS_THROUGH: CreatorAcquisitionAuthentication = Object.freeze({
-	open<A extends readonly unknown[], R>(_name: string, open: (...args: A) => R, ...args: A): R { return open(...args); },
+	open<A extends readonly unknown[], R>(_name: string, open: (...args: A) => R, ...args: A): R {
+		return open(...args);
+	},
 	end(): void {},
 });
 
 function detachTokenBytes(tokens: readonly Token[]): readonly Token[] {
-	return tokens.map((token) => (token.kind === "bytes" ? { kind: "bytes", value: Uint8Array.from(token.value) } : token));
+	return tokens.map((token) =>
+		token.kind === "bytes" ? { kind: "bytes", value: Uint8Array.from(token.value) } : token
+	);
 }
 
 /** Private map from active close replay owners to their recorded lane buckets (rows 313-316). */
@@ -249,7 +268,9 @@ export function createCreatorCloseAuthenticationReplay(nominal: NominalInput): C
 					// An input this owner cannot compare exactly: never answered, never recorded.
 					if (input === undefined) return open(...args);
 					if (replaying && earlier !== undefined) {
-						const hit = earlier.find((record) => !record.used && record.name === name && sameTokens(record.key, input.tokens));
+						const hit = earlier.find(
+							(record) => !record.used && record.name === name && sameTokens(record.key, input.tokens)
+						);
 						if (hit !== undefined) {
 							hit.used = true;
 							if (hit.result !== UNREPLAYABLE) {
@@ -267,11 +288,20 @@ export function createCreatorCloseAuthenticationReplay(nominal: NominalInput): C
 						throw error;
 					}
 					if (recording) {
-						if (records.length >= CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRecords ||
-							retainedBytes + input.bytes > CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRetainedBytes) recording = false;
+						if (
+							records.length >= CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRecords ||
+							retainedBytes + input.bytes > CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRetainedBytes
+						)
+							recording = false;
 						else {
 							retainedBytes += input.bytes;
-							records.push({ name, fn: open as (...args: never[]) => unknown, key: detachTokenBytes(input.tokens), result: copyResult(result, nominal), used: false });
+							records.push({
+								name,
+								fn: open as (...args: never[]) => unknown,
+								key: detachTokenBytes(input.tokens),
+								result: copyResult(result, nominal),
+								used: false,
+							});
 						}
 					}
 					return result;
@@ -323,15 +353,13 @@ export function createCreatorAdoptionFenceAuthenticationReplay(
 		for (const token of tokens) if (token.kind === "bytes") sum += token.value.byteLength;
 		return sum;
 	};
-	const addEntry = (
-		fn: (...args: never[]) => unknown,
-		key: readonly Token[],
-		result: unknown,
-		bytes: number
-	): void => {
+	const addEntry = (fn: (...args: never[]) => unknown, key: readonly Token[], result: unknown, bytes: number): void => {
 		if (result === UNREPLAYABLE) return;
-		if (retainedRecords >= CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRecords ||
-			retainedBytes + bytes > CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRetainedBytes) return;
+		if (
+			retainedRecords >= CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRecords ||
+			retainedBytes + bytes > CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS.maxRetainedBytes
+		)
+			return;
 		let bucket = byFn.get(fn);
 		if (bucket === undefined) {
 			bucket = [];

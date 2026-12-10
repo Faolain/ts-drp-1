@@ -43,7 +43,9 @@ async function directory(label: string): Promise<string> {
 	directories.push(created);
 	return created;
 }
-function must<R extends Readonly<{ ok: boolean }>>(result: R): R extends Readonly<{ ok: true; value: infer V }> ? V : Extract<R, { ok: true }> {
+function must<R extends Readonly<{ ok: boolean }>>(
+	result: R
+): R extends Readonly<{ ok: true; value: infer V }> ? V : Extract<R, { ok: true }> {
 	if (!result.ok) throw new Error(`fixture refused: ${JSON.stringify(result)}`);
 	return ("value" in result ? result.value : result) as never;
 }
@@ -60,7 +62,12 @@ const append = (sequence: number, digestSeed = sequence, scope: AnchorScope = ma
 });
 /** The room host's journal file (the host's private filesystem address, sha256 of family and name). */
 function journalFile(root: string, name: string): string {
-	return join(root, `${createHash("sha256").update(JSON.stringify(["journal", name])).digest("hex")}.sqlite.drp-live-journal-v1.sqlite`);
+	return join(
+		root,
+		`${createHash("sha256")
+			.update(JSON.stringify(["journal", name]))
+			.digest("hex")}.sqlite.drp-live-journal-v1.sqlite`
+	);
 }
 /** The journal's primary filename (its file is this plus ".drp-live-journal-v1.sqlite"), for a second store on it. */
 function journalPrimary(root: string, name: string): string {
@@ -128,7 +135,7 @@ describe("the room host's journal commits off the JS thread", () => {
 		const journal = await roomJournal(root, "room", "create");
 		must(await journal.installGenesis(material.install));
 		const before = await durableHostStatistics();
-		for (let sequence = 0; sequence < 20; sequence++) must(await journal.appendAccepted(append(sequence)) as never);
+		for (let sequence = 0; sequence < 20; sequence++) must((await journal.appendAccepted(append(sequence))) as never);
 		const after = await durableHostStatistics();
 		expect(after.posted - before.posted).toBe(20);
 		expect(after.received - before.received).toBe(20);
@@ -219,7 +226,12 @@ describe("route A: a proven hold's check() is answered on the JS thread", () => 
 			const lease = await store.acquireNativeReadReservation(selector);
 			await lease.check();
 			const closing = store.close();
-			outcomes.push(await lease.check().then(() => "ok", (error: unknown) => (error as Error).message));
+			outcomes.push(
+				await lease.check().then(
+					() => "ok",
+					(error: unknown) => (error as Error).message
+				)
+			);
 			await closing;
 		}
 		expect(outcomes[0]).toBe("NATIVE_READ_RESERVATION_RELEASED");
@@ -269,43 +281,50 @@ describe("route A: a proven hold's check() is answered on the JS thread", () => 
 		const root = await directory("hold-mirror-fc");
 		let n = 0;
 		await fc.assert(
-			fc.asyncProperty(fc.array(fc.constantFrom("check", "check", "release", "close", "acquire"), { maxLength: 12 }), async (ops) => {
-				const name = `fc-${n++}`;
-				const inline = createNodeDurableLiveJournalStore({ primaryFilename: join(root, `${name}-inline.sqlite`) }) as Store;
-				const remote = await openDurableJournalStore<Store>({ primaryFilename: join(root, `${name}-remote.sqlite`) });
-				const answers: string[][] = [[], []];
-				for (const [side, store] of [inline, remote].entries()) {
-					must(await store.installGenesis(material.install));
-					let lease = await store.acquireNativeReadReservation(selector);
-					let closed = false;
-					const pending: Promise<unknown>[] = [];
-					for (const op of ops) {
-						// Each answer at its call's index: completion order differs between the threads, answers must not.
-						const record = (label: string, run: () => Promise<unknown>) => {
-							const at = answers[side]!.push(`${label}:pending`) - 1;
-							pending.push(run().then(
-								() => (answers[side]![at] = `${label}:ok`),
-								(error: unknown) => (answers[side]![at] = `${label}:${(error as Error).message}`)
-							));
-						};
-						if (op === "check") record("check", () => lease.check());
-						else if (op === "release") record("release", () => lease.release());
-						else if (op === "close") {
-							closed = true;
-							record("close", () => store.close());
-						} else if (!closed) {
-							// A new hold only after this one settles (the owner's slot); awaited, as the room awaits it.
-							await Promise.allSettled(pending);
-							await lease.release();
-							lease = await store.acquireNativeReadReservation(selector);
+			fc.asyncProperty(
+				fc.array(fc.constantFrom("check", "check", "release", "close", "acquire"), { maxLength: 12 }),
+				async (ops) => {
+					const name = `fc-${n++}`;
+					const inline = createNodeDurableLiveJournalStore({
+						primaryFilename: join(root, `${name}-inline.sqlite`),
+					}) as Store;
+					const remote = await openDurableJournalStore<Store>({ primaryFilename: join(root, `${name}-remote.sqlite`) });
+					const answers: string[][] = [[], []];
+					for (const [side, store] of [inline, remote].entries()) {
+						must(await store.installGenesis(material.install));
+						let lease = await store.acquireNativeReadReservation(selector);
+						let closed = false;
+						const pending: Promise<unknown>[] = [];
+						for (const op of ops) {
+							// Each answer at its call's index: completion order differs between the threads, answers must not.
+							const record = (label: string, run: () => Promise<unknown>) => {
+								const at = answers[side]!.push(`${label}:pending`) - 1;
+								pending.push(
+									run().then(
+										() => (answers[side]![at] = `${label}:ok`),
+										(error: unknown) => (answers[side]![at] = `${label}:${(error as Error).message}`)
+									)
+								);
+							};
+							if (op === "check") record("check", () => lease.check());
+							else if (op === "release") record("release", () => lease.release());
+							else if (op === "close") {
+								closed = true;
+								record("close", () => store.close());
+							} else if (!closed) {
+								// A new hold only after this one settles (the owner's slot); awaited, as the room awaits it.
+								await Promise.allSettled(pending);
+								await lease.release();
+								lease = await store.acquireNativeReadReservation(selector);
+							}
 						}
+						await Promise.allSettled(pending);
+						await lease.release().catch(() => undefined);
+						if (!closed) await store.close();
 					}
-					await Promise.allSettled(pending);
-					await lease.release().catch(() => undefined);
-					if (!closed) await store.close();
+					expect(answers[1]).toEqual(answers[0]);
 				}
-				expect(answers[1]).toEqual(answers[0]);
-			}),
+			),
 			{ numRuns: 40 }
 		);
 	}, 120_000);
@@ -394,10 +413,7 @@ describe("row 208: a pure read repeated under a granted hold is answered from th
 		const fileB = join(root, "store-b.sqlite");
 		const storeA = await openDurableJournalStore<Store>({ primaryFilename: fileA });
 		const storeB = await openDurableJournalStore<Store>({ primaryFilename: fileB });
-		const callsFor = (
-			stats: Awaited<ReturnType<typeof durableHostStatistics>>,
-			file: string
-		): number =>
+		const callsFor = (stats: Awaited<ReturnType<typeof durableHostStatistics>>, file: string): number =>
 			Object.values(stats.callsByStore)
 				.filter((entry) => entry.file === file)
 				.reduce((sum, entry) => sum + entry.calls, 0);
@@ -713,8 +729,16 @@ describe("worker death resolves by operation identity", () => {
 			const reopened = await roomJournal(root, "room", "reopen");
 			const again = await reopened.appendAccepted(append(1));
 			expect(again).toMatchObject({ ok: true, idempotent: point === "afterCommit", journalSequence: 1 });
-			expect(await reopened.appendAccepted(append(1))).toMatchObject({ ok: true, idempotent: true, journalSequence: 1 });
-			expect(await reopened.appendAccepted(append(0))).toMatchObject({ ok: true, idempotent: true, journalSequence: 0 });
+			expect(await reopened.appendAccepted(append(1))).toMatchObject({
+				ok: true,
+				idempotent: true,
+				journalSequence: 1,
+			});
+			expect(await reopened.appendAccepted(append(0))).toMatchObject({
+				ok: true,
+				idempotent: true,
+				journalSequence: 0,
+			});
 			const image = must(await reopened.readRetirementImage(selector));
 			expect(image.image.rowCount).toBe(2);
 			expect(committedRows(journalFile(root, "room"))).toBe(2);
@@ -754,11 +778,17 @@ describe("synchronous members answer as the store's own", () => {
 		for (const store of [inline, remote]) {
 			must(await store.installGenesis(material.install));
 			for (const later of epochs.slice(1)) must(await store.installEpochAnchor(later.install));
-			for (let sequence = 0; sequence < rows; sequence++) must(await store.appendAccepted(append(sequence, sequence, epochs[1].scope)) as never);
+			for (let sequence = 0; sequence < rows; sequence++)
+				must((await store.appendAccepted(append(sequence, sequence, epochs[1].scope))) as never);
 		}
 		return [inline, remote];
 	}
-	const preparation = { throughEpoch: 1, protectedScopes: [epochs[1].scope], decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64) };
+	const preparation = {
+		throughEpoch: 1,
+		protectedScopes: [epochs[1].scope],
+		decisionDigest: "e".repeat(64),
+		sourceProofDigest: "f".repeat(64),
+	};
 
 	test("a control read's exact rows: same rows, same receiver check, refused once a change is attempted", async () => {
 		const [inline, remote] = await pair("rows", 3);
@@ -818,8 +848,22 @@ describe("the worker store answers exactly as the inline store (differential)", 
 		| Readonly<{ kind: "malformed"; field: "vertexDigest" | "authorSequence" | "getter" }>
 		| Readonly<{ kind: "image" }>;
 	const operation: fc.Arbitrary<Operation> = fc.oneof(
-		{ weight: 6, arbitrary: fc.record({ kind: fc.constant("append" as const), sequence: fc.integer({ min: 0, max: 5 }), digest: fc.integer({ min: 0, max: 7 }), author: fc.constantFrom("creator" as const, "peer" as const) }) },
-		{ weight: 1, arbitrary: fc.record({ kind: fc.constant("malformed" as const), field: fc.constantFrom("vertexDigest" as const, "authorSequence" as const, "getter" as const) }) },
+		{
+			weight: 6,
+			arbitrary: fc.record({
+				kind: fc.constant("append" as const),
+				sequence: fc.integer({ min: 0, max: 5 }),
+				digest: fc.integer({ min: 0, max: 7 }),
+				author: fc.constantFrom("creator" as const, "peer" as const),
+			}),
+		},
+		{
+			weight: 1,
+			arbitrary: fc.record({
+				kind: fc.constant("malformed" as const),
+				field: fc.constantFrom("vertexDigest" as const, "authorSequence" as const, "getter" as const),
+			}),
+		},
 		{ weight: 1, arbitrary: fc.constant({ kind: "image" as const }) }
 	);
 	let getterRuns = 0;
@@ -833,7 +877,11 @@ describe("the worker store answers exactly as the inline store (differential)", 
 					return "0".repeat(64);
 				},
 			});
-		return { ...append(0), [op.kind === "malformed" ? op.field : "x"]: op.kind === "malformed" && op.field === "vertexDigest" ? "not-a-digest" : -1 };
+		return {
+			...append(0),
+			[op.kind === "malformed" ? op.field : "x"]:
+				op.kind === "malformed" && op.field === "vertexDigest" ? "not-a-digest" : -1,
+		};
 	};
 
 	test("random appends, duplicates, conflicts and malformed inputs", async () => {

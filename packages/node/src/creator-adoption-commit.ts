@@ -31,7 +31,10 @@ import {
 } from "./internal/creator-adoption-intent.js";
 import { matchesCreatorAdoptionReferences } from "./internal/creator-adoption-references.js";
 import { installCreatorAdoptionPublish, installCreatorAdoptionStage } from "./internal/creator-adoption-stage.js";
-import type { CreatorClosedRollbackProofAccounting, CreatorForwardPromotionSourceMaterial } from "./internal/creator-closed-rollback-data.js";
+import type {
+	CreatorClosedRollbackProofAccounting,
+	CreatorForwardPromotionSourceMaterial,
+} from "./internal/creator-closed-rollback-data.js";
 import { completeCreatorSuccessorLiveMaterial } from "./internal/creator-successor-live.js";
 import {
 	inspectCreatorTransitionAdvance,
@@ -142,11 +145,18 @@ function predecessorProjectionKind(
 ): "v3-live-generation-1" | "v3-live-generation-2" | undefined {
 	const currentEpoch = material.activation.predecessor.trust.currentEpoch;
 	const successorEpoch = material.activation.successor.trust.currentEpoch;
-	const point = material.activation.checkpoint === undefined ? undefined : resolveCreatorCheckpointAttachment(material.activation.checkpoint);
-	if (material.activation.checkpoint !== undefined && (point === undefined ||
-		point.localBase.trust !== material.activation.predecessor.trust ||
-		point.target.trust !== material.activation.successor.trust ||
-		!sameHead(point.localBase.head, material.activation.predecessor.head))) return undefined;
+	const point =
+		material.activation.checkpoint === undefined
+			? undefined
+			: resolveCreatorCheckpointAttachment(material.activation.checkpoint);
+	if (
+		material.activation.checkpoint !== undefined &&
+		(point === undefined ||
+			point.localBase.trust !== material.activation.predecessor.trust ||
+			point.target.trust !== material.activation.successor.trust ||
+			!sameHead(point.localBase.head, material.activation.predecessor.head))
+	)
+		return undefined;
 	return Number.isSafeInteger(currentEpoch) &&
 		currentEpoch >= 0 &&
 		Number.isSafeInteger(successorEpoch) &&
@@ -242,11 +252,14 @@ async function readLineage(
 		try {
 			const view = acquired.value;
 			if (accounting !== undefined) {
-				if (!accounting.charge(encodeCanonical({ head: view.head, generations: view.generations, blobs: view.blobs }))) return undefined;
+				if (!accounting.charge(encodeCanonical({ head: view.head, generations: view.generations, blobs: view.blobs })))
+					return undefined;
 				for (const blob of view.blobs) if (!accounting.charge(blob.bytes)) return undefined;
 			}
 			const currency = await view.checkCurrency();
-			return (accounting === undefined || accounting.charge(encodeCanonical(currency))) && currency.ok ? view.generations : undefined;
+			return (accounting === undefined || accounting.charge(encodeCanonical(currency))) && currency.ok
+				? view.generations
+				: undefined;
 		} finally {
 			await acquired.value.release();
 		}
@@ -451,10 +464,14 @@ function validTrustChain(
 	currentCandidates: readonly Candidate[],
 	pendingCandidates: readonly Candidate[]
 ): boolean {
-	if (facts.checkpoint !== undefined) return inspectCreatorCheckpointTransition({checkpoint: facts.checkpoint,
-		localHead: facts.currentHead, currentTrust: facts.currentTrust,
-		current: {candidates: currentCandidates, closure: facts.currentReferences},
-		proposed: {candidates: pendingCandidates, closure: facts.proposedReferences}});
+	if (facts.checkpoint !== undefined)
+		return inspectCreatorCheckpointTransition({
+			checkpoint: facts.checkpoint,
+			localHead: facts.currentHead,
+			currentTrust: facts.currentTrust,
+			current: { candidates: currentCandidates, closure: facts.currentReferences },
+			proposed: { candidates: pendingCandidates, closure: facts.proposedReferences },
+		});
 	const cutBytes = candidateBytes(pendingCandidates, facts.transition.cutValueRef);
 	const commitBytes = candidateBytes(pendingCandidates, facts.transition.commitQcRef);
 	const successorTrustBytes = candidateBytes(pendingCandidates, facts.transition.successorTrustRef);
@@ -670,10 +687,14 @@ async function stageCandidate(
 ): Promise<CreatorAdoptionIntentMaterial> {
 	await facts.promotion?.source.checkSnapshots();
 	if (facts.proofAccounting !== undefined) {
-		for (const bytes of [material.exactCanonicalProjectionBytes, encodeCanonical(material.candidateReferences),
+		for (const bytes of [
+			material.exactCanonicalProjectionBytes,
+			encodeCanonical(material.candidateReferences),
 			closedAclBytes(material),
-			...(facts.origin === "received" ? material.activation.successor.candidates.map(({ bytes }) => bytes) : [])])
-			if (!facts.proofAccounting.charge(bytes)) throw new TypeError("creator successor full proof charge is exhausted before stage");
+			...(facts.origin === "received" ? material.activation.successor.candidates.map(({ bytes }) => bytes) : []),
+		])
+			if (!facts.proofAccounting.charge(bytes))
+				throw new TypeError("creator successor full proof charge is exhausted before stage");
 	}
 	const native = await nominatedFuture(facts, material, "stage");
 	if (native) return native;
@@ -724,7 +745,8 @@ async function stageCandidate(
 		]);
 		const batchRecord = record(batchResult) ? batchResult : undefined;
 		const batchValue = batchRecord !== undefined && record(batchRecord.value) ? batchRecord.value : undefined;
-		const stepResults = batchValue !== undefined && Array.isArray(batchValue.stepResults) ? batchValue.stepResults : undefined;
+		const stepResults =
+			batchValue !== undefined && Array.isArray(batchValue.stepResults) ? batchValue.stepResults : undefined;
 		if (batchRecord === undefined || batchRecord.ok !== true || stepResults === undefined) {
 			const failedKind = batchRecord?.failedStepKind;
 			const failedIndex = batchRecord?.failedStepIndex;
@@ -775,7 +797,8 @@ async function stageCandidate(
 				...scope,
 				baseExpectedHead: material.pendingHead,
 				closure: material.candidateReferences,
-			}), facts.proofAccounting
+			}),
+			facts.proofAccounting
 		)
 	) {
 		throw new TypeError("creator successor begin failed");
@@ -788,7 +811,8 @@ async function stageCandidate(
 				...scope,
 				bytes: material.exactCanonicalProjectionBytes,
 				digest: projectionDigest.value,
-			}), facts.proofAccounting
+			}),
+			facts.proofAccounting
 		)
 	) {
 		throw new TypeError("creator successor projection cache failed");
@@ -798,12 +822,20 @@ async function stageCandidate(
 		...(facts.origin === "received" ? material.activation.successor.candidates.map(({ bytes }) => bytes) : []),
 	]) {
 		const digest = digestBlob(bytes);
-		if (!digest.ok || !successfulMutation(await facts.store.putCachedBlob({ ...scope, bytes, digest: digest.value }), facts.proofAccounting)) {
+		if (
+			!digest.ok ||
+			!successfulMutation(
+				await facts.store.putCachedBlob({ ...scope, bytes, digest: digest.value }),
+				facts.proofAccounting
+			)
+		) {
 			throw new TypeError("creator authenticated ACL cache failed");
 		}
 	}
 	for (const ref of material.candidateReferences) {
-		if (!successfulMutation(await facts.store.promoteReference({ ...scope, digest: ref.digest }), facts.proofAccounting)) {
+		if (
+			!successfulMutation(await facts.store.promoteReference({ ...scope, digest: ref.digest }), facts.proofAccounting)
+		) {
 			throw new TypeError("creator successor promotion failed");
 		}
 	}
@@ -821,7 +853,8 @@ async function publishCandidate(facts: SealedAdoptionFacts, material: CreatorAdo
 			await facts.store.swapHead({
 				...scope,
 				expectedHead: material.pendingHead,
-			}), facts.proofAccounting
+			}),
+			facts.proofAccounting
 		)
 	) {
 		throw new TypeError("creator successor head swap failed");
@@ -853,8 +886,17 @@ async function nominatedFuture(
 	let submitted = false;
 	let primary: unknown;
 	try {
-		if (facts.proofAccounting !== undefined && !facts.proofAccounting.charge(encodeCanonical({ control: current.value.control,
-			head: current.value.head, imageDigest: current.value.imageDigest, metadataBytes: current.value.metadataBytes })))
+		if (
+			facts.proofAccounting !== undefined &&
+			!facts.proofAccounting.charge(
+				encodeCanonical({
+					control: current.value.control,
+					head: current.value.head,
+					imageDigest: current.value.imageDigest,
+					metadataBytes: current.value.metadataBytes,
+				})
+			)
+		)
 			throw new TypeError("creator native observation full proof charge is exhausted");
 		const nominee = current.value.control.nominee;
 		if (phase === "stage" && nominee) {
@@ -885,7 +927,8 @@ async function nominatedFuture(
 			// Received/installed snapshot-only sources have no whole AHE role reader to rebind.
 			if (submitted) await facts.promotion?.source.rebindAfterOwnedNomination?.(material, phase, current.value.control);
 		} catch (cleanup) {
-			if (primary !== undefined) throw new AggregateError([primary, cleanup], "creator native nomination readback failed", { cause: primary });
+			if (primary !== undefined)
+				throw new AggregateError([primary, cleanup], "creator native nomination readback failed", { cause: primary });
 			throw cleanup;
 		}
 	}

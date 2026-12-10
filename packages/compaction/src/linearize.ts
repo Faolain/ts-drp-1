@@ -477,7 +477,10 @@ export class CausalityIndex {
 	 */
 	private ensureTriangularCapacity(rowIndex: number, rowWords: number): void {
 		if (rowIndex >= this.rowOffsets.length) {
-			const nextLen = Math.max(rowIndex + 1, this.rowOffsets.length + Math.max(16, Math.floor(this.rowOffsets.length / 2)));
+			const nextLen = Math.max(
+				rowIndex + 1,
+				this.rowOffsets.length + Math.max(16, Math.floor(this.rowOffsets.length / 2))
+			);
 			const nextOffsets = new Float64Array(nextLen);
 			nextOffsets.set(this.rowOffsets.subarray(0, this.rowCount), 0);
 			this.rowOffsets = nextOffsets;

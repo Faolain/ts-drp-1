@@ -40,11 +40,12 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
 import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
 import { afterBackgroundSlice } from "./internal/host-slice.js";
-import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows, type LocalSessionLifetime } from "./internal/local-session-lifetime.js";
 import {
-	type NodeRoomRetirementSession,
-	openNodeRoomOwnerDatabase,
-} from "./internal/room-database.js";
+	enforceNativeLocalSessionFile,
+	nativeLocalSessionSchemaRows,
+	type LocalSessionLifetime,
+} from "./internal/local-session-lifetime.js";
+import { type NodeRoomRetirementSession, openNodeRoomOwnerDatabase } from "./internal/room-database.js";
 import {
 	chargeRetentionRow,
 	type NodeRoomRetentionDraftDelete,
@@ -592,7 +593,12 @@ export function createNodeSnapshotQuarantineStore(
 				sqliteFilename(`${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`, initialization)
 			);
 			acquired = database;
-			enforceNativeLocalSessionFile(database, `${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`, session, initialization !== "reopen");
+			enforceNativeLocalSessionFile(
+				database,
+				`${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`,
+				session,
+				initialization !== "reopen"
+			);
 			canonicalFilename = realpathSync(`${primaryFilename}.drp-snapshot-quarantine-v1.sqlite`);
 			if (
 				initialization === "reopen" &&
@@ -801,7 +807,11 @@ export function createNodeSnapshotQuarantineStore(
 	let closing: Promise<void> | undefined;
 	let tail = Promise.resolve();
 	const schedule = <Result>(operation: () => Result | Promise<Result>): Promise<Result> => {
-		try { session?.assertCurrent(); } catch (primary) { return Promise.reject(primary); }
+		try {
+			session?.assertCurrent();
+		} catch (primary) {
+			return Promise.reject(primary);
+		}
 		if (closed) return Promise.reject(failure("closed", "snapshot quarantine store is closed"));
 		const selected = tail
 			.then(() =>
@@ -913,10 +923,17 @@ export function createNodeSnapshotQuarantineStore(
 		if (closed) throw failure("closed", "snapshot quarantine store is closed");
 		const joined = session?.enter();
 		let releaseHandle: (() => void) | undefined;
-		try { releaseHandle = session?.reserveNativeHandle(); }
-		catch (primary) { joined?.(); throw primary; }
+		try {
+			releaseHandle = session?.reserveNativeHandle();
+		} catch (primary) {
+			joined?.();
+			throw primary;
+		}
 		let resolveReleased!: () => void, rejectReleased!: (cause: unknown) => void;
-		const released = new Promise<void>((resolve, reject) => { resolveReleased = resolve; rejectReleased = reject; });
+		const released = new Promise<void>((resolve, reject) => {
+			resolveReleased = resolve;
+			rejectReleased = reject;
+		});
 		void released.catch(() => undefined);
 		let alive = true;
 		const native: ReturnType<typeof acquireSnapshotDependencyLock>[] = [];
@@ -942,11 +959,23 @@ export function createNodeSnapshotQuarantineStore(
 						failures.push(cause);
 					}
 				dependencyGuards.delete(owner);
-				if (!failures.length) try { releaseHandle?.(); } catch (cause) { failures.push(cause); }
-				if (!failures.length) { joined?.(); resolveReleased(); }
+				if (!failures.length)
+					try {
+						releaseHandle?.();
+					} catch (cause) {
+						failures.push(cause);
+					}
+				if (!failures.length) {
+					joined?.();
+					resolveReleased();
+				}
 				if (failures.length) {
-					const cause = new AggregateError(failures, "snapshot dependency native release failed", { cause: failures[0] });
-					session?.fail(cause); rejectReleased(cause); throw cause;
+					const cause = new AggregateError(failures, "snapshot dependency native release failed", {
+						cause: failures[0],
+					});
+					session?.fail(cause);
+					rejectReleased(cause);
+					throw cause;
 				}
 			}));
 		};
@@ -1249,8 +1278,7 @@ export function createNodeSnapshotQuarantineStore(
 		AND typeof(chunk_count)='integer' AND chunk_count BETWEEN 1 AND ${limits.maxChunks}
 		AND typeof(expires_at)='integer' AND expires_at BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
 				) AS valid ${exact}`
-			)
-			.get(...keyParameters(scope));
+		).get(...keyParameters(scope));
 		if (preflight === undefined) return undefined;
 		if (preflight.valid !== 1) throw failure("poisoned", "snapshot recovery metadata exceeds its durable envelope");
 		// The exact primary key already binds identity. Reuse the captured key;
@@ -1326,8 +1354,7 @@ export function createNodeSnapshotQuarantineStore(
 			typeof(epoch)<>'integer' OR epoch<0 OR epoch>${Number.MAX_SAFE_INTEGER}
 			OR typeof(anchor)<>'text' OR length(CAST(anchor AS BLOB))<>64 OR instr(anchor,char(0))<>0
 			OR typeof(manifest_digest)<>'text' OR length(CAST(manifest_digest AS BLOB))<>64 OR instr(manifest_digest,char(0))<>0) LIMIT 1`
-				)
-				.get(objectId) !== undefined
+			).get(objectId) !== undefined
 		)
 			throw failure("poisoned", "snapshot inherited census has an invalid bounded key");
 		if (
@@ -1387,8 +1414,7 @@ export function createNodeSnapshotQuarantineStore(
 			AND typeof(anchor)='text' AND length(CAST(anchor AS BLOB))=64 AND instr(anchor,char(0))=0
 			AND typeof(manifest_digest)='text' AND length(CAST(manifest_digest AS BLOB))=64 AND instr(manifest_digest,char(0))=0
 			ORDER BY epoch,anchor,manifest_digest LIMIT 5`
-			)
-			.all(objectId);
+		).all(objectId);
 		if (rows.length !== count) throw failure("poisoned", "snapshot role census has an invalid key");
 		const scopes = rows.map((row) => {
 			const scope = snapshotQuarantineContract.captureScope({
@@ -2560,9 +2586,9 @@ export function createNodeSnapshotQuarantineStore(
 		for (const guard of dependencyGuards) guard.invalidate();
 		closing = tail.then(async () => {
 			terminated = true;
-			const failures = (await Promise.allSettled([...dependencyGuards].map((guard) => session ? guard.released : guard.join()))).flatMap(
-				(result) => (result.status === "rejected" ? [result.reason as unknown] : [])
-			);
+			const failures = (
+				await Promise.allSettled([...dependencyGuards].map((guard) => (session ? guard.released : guard.join())))
+			).flatMap((result) => (result.status === "rejected" ? [result.reason as unknown] : []));
 			try {
 				database.close();
 			} catch (cause) {
@@ -2595,12 +2621,12 @@ export function createNodeSnapshotQuarantineStore(
 	if (roomMode) {
 		const roleInventoryOn = (db: DatabaseSync, objectId: string) => {
 			const owner = ownerStatus(db);
-			if (owner.migration !== "ready")
-				throw new RoomRetentionRefusal("RETENTION_STALE", "snapshot:migration");
+			if (owner.migration !== "ready") throw new RoomRetentionRefusal("RETENTION_STALE", "snapshot:migration");
 			const count = Number(
-				cachedStatement(db, "SELECT count(*) AS count FROM snapshot_scopes_v2 WHERE object_id=? AND retention='recovery'").get(
-					objectId
-				)?.count
+				cachedStatement(
+					db,
+					"SELECT count(*) AS count FROM snapshot_scopes_v2 WHERE object_id=? AND retention='recovery'"
+				).get(objectId)?.count
 			);
 			if (
 				!Number.isSafeInteger(count) ||
@@ -2825,7 +2851,12 @@ export function createNodeSnapshotQuarantineStore(
 					const inventory = roleInventoryOn(db, objectId);
 					const named = new Map<string, string>();
 					for (const pair of chosen.retire) {
-						const id = JSON.stringify([pair.scope.objectId, pair.scope.epoch, pair.scope.anchor, pair.scope.manifestDigest]);
+						const id = JSON.stringify([
+							pair.scope.objectId,
+							pair.scope.epoch,
+							pair.scope.anchor,
+							pair.scope.manifestDigest,
+						]);
 						if (named.has(id) || pair.scope.objectId !== objectId) retentionStale("snapshot:retire-scope");
 						named.set(id, pair.incarnation);
 					}
@@ -2836,13 +2867,17 @@ export function createNodeSnapshotQuarantineStore(
 						retired.length !== named.size ||
 						retired.some(
 							(row) =>
-								named.get(JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])) !==
-								row.incarnation
+								named.get(
+									JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])
+								) !== row.incarnation
 						)
 					)
 						retentionStale("snapshot:retire-census");
 					const kept = inventory.scopes.filter(
-						(row) => !named.has(JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest]))
+						(row) =>
+							!named.has(
+								JSON.stringify([row.scope.objectId, row.scope.epoch, row.scope.anchor, row.scope.manifestDigest])
+							)
 					);
 
 					if (
@@ -2918,7 +2953,8 @@ export function createNodeSnapshotQuarantineStore(
 						const survivorRow = rows.find((row) => row.id === JSON.stringify(keyParameters(survivorScope)));
 						if (survivor === undefined || survivorRow === undefined) return retentionStale("snapshot:survivor");
 
-						const parsedDescriptors = survivorRow.descriptors === null ? null : intrinsicJSONParse(survivorRow.descriptors);
+						const parsedDescriptors =
+							survivorRow.descriptors === null ? null : intrinsicJSONParse(survivorRow.descriptors);
 						const update = snapshotQuarantineContract.recoveryRetirementCarrier(
 							decision,
 							{ scope: survivor.scope, incarnation: survivor.incarnation },
@@ -2980,7 +3016,8 @@ export function createNodeSnapshotQuarantineStore(
 								const key = [...keyParameters(row.scope), index];
 								const plainChunk = {
 									...chunk,
-									exact_bytes: chunk.exact_bytes instanceof Uint8Array ? new Uint8Array(chunk.exact_bytes) : chunk.exact_bytes,
+									exact_bytes:
+										chunk.exact_bytes instanceof Uint8Array ? new Uint8Array(chunk.exact_bytes) : chunk.exact_bytes,
 								};
 								deletes.push(
 									Object.freeze({
@@ -3011,7 +3048,8 @@ export function createNodeSnapshotQuarantineStore(
 						(through < prior.throughEpoch ||
 							holes.some(
 								(hole) =>
-									hole.scope.epoch <= prior.throughEpoch && !prior.protectedScopes.some((p) => holeKey(p) === holeKey(hole))
+									hole.scope.epoch <= prior.throughEpoch &&
+									!prior.protectedScopes.some((p) => holeKey(p) === holeKey(hole))
 							))
 					)
 						retentionStale("snapshot:advance");
@@ -3147,7 +3185,11 @@ const roomSnapshotRetirement = new WeakMap<
 export function createNodeRoomSnapshotQuarantineStore(
 	options: Readonly<{ filename: string }>
 ): SnapshotRecoveryStore<SnapshotVerificationReceipt> {
-	return createNodeSnapshotQuarantineStore({ primaryFilename: options.filename, initialization: "reopen" }, undefined, true);
+	return createNodeSnapshotQuarantineStore(
+		{ primaryFilename: options.filename, initialization: "reopen" },
+		undefined,
+		true
+	);
 }
 
 export function acquireNodeRoomSnapshotRetirement(
@@ -3157,7 +3199,8 @@ export function acquireNodeRoomSnapshotRetirement(
 	input: unknown
 ): Promise<SnapshotRetirementControlRead> {
 	const entry = typeof store === "object" && store !== null ? roomSnapshotRetirement.get(store) : undefined;
-	if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	if (entry === undefined || entry.roomFilename !== resolve(roomFilename))
+		throw new TypeError("RETENTION_FOREIGN_OWNER");
 	return entry.acquire(session, input);
 }
 
@@ -3167,6 +3210,7 @@ export function nodeRoomSnapshotRetentionSection(
 	authority?: Readonly<{ capability: object; custody: object }>
 ): NodeRoomRetentionSection {
 	const entry = typeof store === "object" && store !== null ? roomSnapshotRetirement.get(store) : undefined;
-	if (entry === undefined || entry.roomFilename !== resolve(roomFilename)) throw new TypeError("RETENTION_FOREIGN_OWNER");
+	if (entry === undefined || entry.roomFilename !== resolve(roomFilename))
+		throw new TypeError("RETENTION_FOREIGN_OWNER");
 	return entry.section(authority);
 }

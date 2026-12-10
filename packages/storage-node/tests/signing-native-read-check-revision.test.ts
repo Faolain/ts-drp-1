@@ -55,7 +55,12 @@ function countBegins(): { count(): number; restore(): void } {
 		if (/^\s*BEGIN(?:\s+DEFERRED)?\s*;?\s*$/iu.test(sql)) begins++;
 		Reflect.apply(original, this, [sql]);
 	};
-	return { count: () => begins, restore: () => { DatabaseSync.prototype.exec = original; } };
+	return {
+		count: () => begins,
+		restore: () => {
+			DatabaseSync.prototype.exec = original;
+		},
+	};
 }
 
 describe("signing native read: a check proven by an unchanged revision opens no transaction", () => {
@@ -105,7 +110,8 @@ describe("signing native read: a check proven by an unchanged revision opens no 
 		const held = await owner.acquireNativeRead();
 		await held.check();
 		await held.release();
-		raw(file).prepare("UPDATE signing_meta SET value=? WHERE key='incarnation'")
+		raw(file)
+			.prepare("UPDATE signing_meta SET value=? WHERE key='incarnation'")
 			.run(encodeCanonical({ key: "incarnation", value: "a-different-incarnation" }));
 		await expect(owner.acquireNativeRead()).rejects.toThrow("STORAGE_LOSS");
 	});

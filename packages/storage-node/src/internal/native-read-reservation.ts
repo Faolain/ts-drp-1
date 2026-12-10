@@ -164,8 +164,11 @@ export class SqliteNativeReadReservationOwner {
 	 * @param session - The disposable session whose native handles this owner accounts, if any.
 	 * @param options - keepIdle: reuse the idle private connection (ignored with a session).
 	 */
-	constructor(private readonly filename: string, private readonly session?: LocalSessionLifetime,
-		private readonly options?: Readonly<{ keepIdle?: boolean }>) {}
+	constructor(
+		private readonly filename: string,
+		private readonly session?: LocalSessionLifetime,
+		private readonly options?: Readonly<{ keepIdle?: boolean }>
+	) {}
 
 	/** Original live exclusion identity only. It carries no admitted rows,
 	 * protocol authority or permission to reuse facts after release/revocation. */
@@ -207,8 +210,12 @@ export class SqliteNativeReadReservationOwner {
 		}
 		const joined = this.session?.enter();
 		let releaseHandle: (() => void) | undefined;
-		try { releaseHandle = this.session?.reserveNativeHandle(); }
-		catch (primary) { joined?.(); throw primary; }
+		try {
+			releaseHandle = this.session?.reserveNativeHandle();
+		} catch (primary) {
+			joined?.();
+			throw primary;
+		}
 		const uri = pathToFileURL(resolve(this.filename));
 		uri.searchParams.set("mode", "rw"); // Never recreate a lost native store.
 		let acquired: DatabaseSync | undefined;
@@ -228,13 +235,23 @@ export class SqliteNativeReadReservationOwner {
 					enableForeignKeyConstraints: false,
 				});
 				const after = before === undefined ? undefined : fileIdentity(this.filename);
-				if (before !== undefined && after !== undefined && before.dev === after.dev && before.ino === after.ino) opened = after;
+				if (before !== undefined && after !== undefined && before.dev === after.dev && before.ino === after.ino)
+					opened = after;
 			}
 			enforceNativeLocalSessionFile(acquired, this.filename, custodySession, false);
 		} catch (primary) {
-			try { acquired?.close(); } catch (cleanup) { this.session?.fail(cleanup); throw new AggregateError([primary, cleanup], "native read open and native close failed", { cause: primary }); }
-			try { releaseHandle?.(); joined?.(); }
-			catch (cleanup) { throw new AggregateError([primary, cleanup], "native read open and handle release failed", { cause: primary }); }
+			try {
+				acquired?.close();
+			} catch (cleanup) {
+				this.session?.fail(cleanup);
+				throw new AggregateError([primary, cleanup], "native read open and native close failed", { cause: primary });
+			}
+			try {
+				releaseHandle?.();
+				joined?.();
+			} catch (cleanup) {
+				throw new AggregateError([primary, cleanup], "native read open and handle release failed", { cause: primary });
+			}
 			throw primary;
 		}
 		const database = acquired;
@@ -242,7 +259,10 @@ export class SqliteNativeReadReservationOwner {
 			released = false;
 		let releaseWriter: (() => void) | undefined;
 		let resolveJoin!: () => void, rejectJoin!: (cause: unknown) => void;
-		this.#heldJoin = new Promise<void>((resolve, reject) => { resolveJoin = resolve; rejectJoin = reject; });
+		this.#heldJoin = new Promise<void>((resolve, reject) => {
+			resolveJoin = resolve;
+			rejectJoin = reject;
+		});
 		void this.#heldJoin.catch(() => undefined);
 		let terminal: Promise<void> | undefined;
 		// Route A (row 201): listeners of this hold's watch, run once at the first event that changes a proven check.
@@ -283,12 +303,25 @@ export class SqliteNativeReadReservationOwner {
 				if (this.#held === held) this.#held = undefined;
 				if (this.#provenNow === provenNow) this.#provenNow = undefined;
 				if (this.#endHeld === ended) this.#endHeld = undefined;
-				if (!failures.length) try { releaseHandle?.(); } catch (cause) { failures.push(cause); }
+				if (!failures.length)
+					try {
+						releaseHandle?.();
+					} catch (cause) {
+						failures.push(cause);
+					}
 				if (!failures.length) joined?.();
 				if (failures.length) {
-					const cause = failures.length === 1 ? failures[0] : new AggregateError(failures, "native read reservation release failed", { cause: failures[0] });
-					this.session?.fail(cause); rejectJoin(cause); reject(cause);
-				} else { resolveJoin(); resolve(); }
+					const cause =
+						failures.length === 1
+							? failures[0]
+							: new AggregateError(failures, "native read reservation release failed", { cause: failures[0] });
+					this.session?.fail(cause);
+					rejectJoin(cause);
+					reject(cause);
+				} else {
+					resolveJoin();
+					resolve();
+				}
 			}));
 		};
 		// Whether this hold's first check ran its statement inside the open native transaction (delta Q2/Q5,
@@ -324,14 +357,17 @@ export class SqliteNativeReadReservationOwner {
 		this.#provenNow = provenNow;
 		this.#endHeld = ended;
 		const session = this.session;
-		holdWatches.set(held, Object.freeze({
-			provenFree: (): boolean =>
-				session === undefined && !heldCheckDebug() && !this.#closed && provenNow() !== undefined,
-			onEnd: (listener: () => void): void => {
-				if (released || this.#closed) listener();
-				else endListeners.add(listener);
-			},
-		}));
+		holdWatches.set(
+			held,
+			Object.freeze({
+				provenFree: (): boolean =>
+					session === undefined && !heldCheckDebug() && !this.#closed && provenNow() !== undefined,
+				onEnd: (listener: () => void): void => {
+					if (released || this.#closed) listener();
+					else endListeners.add(listener);
+				},
+			})
+		);
 		if (overlapDebug()) this.#holderStack = deepDiagnosticStack();
 		try {
 			if (nativeWriterHeld(this.filename)) {
@@ -390,7 +426,7 @@ export class SqliteNativeReadReservationOwner {
 			const idle = this.#idle;
 			this.#idle = undefined;
 			idle?.database.close();
-			await (this.session ? this.#heldJoin ?? Promise.resolve() : this.#held?.release() ?? Promise.resolve());
+			await (this.session ? (this.#heldJoin ?? Promise.resolve()) : (this.#held?.release() ?? Promise.resolve()));
 		})());
 	}
 }

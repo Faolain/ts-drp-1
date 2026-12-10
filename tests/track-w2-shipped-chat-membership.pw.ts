@@ -40,7 +40,8 @@ const HEAD_FACTORY = "__TS_DRP_CHAT_ROOM_HEAD_AUTHORITY_FOR_OPEN__";
 const ACCESSOR = "\n;globalThis.__TRACK_W2_ROOM__ = () => room;\n";
 // Inserted right after createChatRoom's `rollovers` binding (local to the room factory; `room` is a
 // module binding, visible there too).
-const ROLLOVER_ACCESSOR = " globalThis.__TRACK_W2_ROLLOVER__ = () => (room === undefined ? undefined : rollovers.get(room));";
+const ROLLOVER_ACCESSOR =
+	" globalThis.__TRACK_W2_ROLLOVER__ = () => (room === undefined ? undefined : rollovers.get(room));";
 const CONVERGE_MS = 60_000;
 const MAX_FILL_EPOCHS = 40;
 

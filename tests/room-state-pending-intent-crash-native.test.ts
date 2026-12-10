@@ -82,7 +82,9 @@ it.runIf(INNER)(
 			) {
 				watch.inside = true;
 				try {
-					const pending = this.prepare("SELECT count(*) AS n FROM lineages WHERE pending_unsigned IS NOT NULL").get() as {
+					const pending = this.prepare(
+						"SELECT count(*) AS n FROM lineages WHERE pending_unsigned IS NOT NULL"
+					).get() as {
 						n: number;
 					};
 					if (Number(pending.n) > 0) {
@@ -130,13 +132,16 @@ it.skipIf(INNER)(
 		if (!existsSync(join(directory, "death.json"))) throw new Error(`the creator did not die:\n${output.slice(-6000)}`);
 
 		const { creator, writerRows } = await room(directory, true);
-		const ids = () => (creator.room.projection() as { blocks: readonly { id: string }[] }).blocks.map((value) => value.id);
+		const ids = () =>
+			(creator.room.projection() as { blocks: readonly { id: string }[] }).blocks.map((value) => value.id);
 		const before = ids().length;
 		// The Writer's move reaches the reopened creator.
 		const rows = await writerRows();
 		creator.inject(rows, 1);
 		await new Promise((resolve) => setTimeout(resolve, 2_000));
-		const ingress = rows.filter((row) => creator.accepted.has(Buffer.from(row.commit.envelope.digest).toString("hex"))).length;
+		const ingress = rows.filter((row) =>
+			creator.accepted.has(Buffer.from(row.commit.envelope.digest).toString("hex"))
+		).length;
 		let sealed: unknown;
 		let failure: string | undefined;
 		try {
@@ -152,7 +157,9 @@ it.skipIf(INNER)(
 		);
 		expect(failure, "the reopened creator seals and adopts").toBeUndefined();
 		expect((sealed as { ok?: boolean }).ok, JSON.stringify(sealed)).toBe(true);
-		expect(after.includes(block("creator", fits - 1).id) && after.includes(block("writer", 0).id), "never both").toBe(false);
+		expect(after.includes(block("creator", fits - 1).id) && after.includes(block("writer", 0).id), "never both").toBe(
+			false
+		);
 		expect(stateBytes).toBeLessThanOrEqual(LIMIT);
 	},
 	600_000

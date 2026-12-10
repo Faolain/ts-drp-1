@@ -73,15 +73,22 @@ export interface V3RoomLocalSessionSelector {
 	readonly slot: number;
 	readonly incarnation: number;
 }
-export type V3RoomLocalSessionAcquisition = Readonly<{ kind: "create" }> |
-	Readonly<{ kind: "reopen"; selector: V3RoomLocalSessionSelector }>;
+export type V3RoomLocalSessionAcquisition =
+	| Readonly<{ kind: "create" }>
+	| Readonly<{ kind: "reopen"; selector: V3RoomLocalSessionSelector }>;
 export interface V3RoomLocalSessionLease {
 	readonly selector: V3RoomLocalSessionSelector;
 	readonly storageHost: V3RoomStorageHost;
 	/** Local routing hint only; the native owner independently verifies profile custody. */
 	readonly requiresAuthenticatedDisposition?: boolean;
 	/** Actual separately owned key. Enrollment remains the authenticated ACL/profile owner's job. */
-	readonly signing: Readonly<{ author: string; publicKeyBytes: Uint8Array; finalitySigner: FinalitySigner; signRequest(request: OwnedSigningRequest): Promise<Uint8Array>; signGenesisRequest(request: OwnedSigningRequest, accountHead: RoomHeadAuthority): Promise<Uint8Array> }>;
+	readonly signing: Readonly<{
+		author: string;
+		publicKeyBytes: Uint8Array;
+		finalitySigner: FinalitySigner;
+		signRequest(request: OwnedSigningRequest): Promise<Uint8Array>;
+		signGenesisRequest(request: OwnedSigningRequest, accountHead: RoomHeadAuthority): Promise<Uint8Array>;
+	}>;
 	bindAuthenticatedRoom(binding: unknown): void;
 	assertCurrent(): void;
 	/** Finite host-admitted jobs; original payload accounting remains with the room. */
@@ -116,7 +123,8 @@ export function captureV3RoomStorageHost(value: V3RoomStorageHost): V3RoomStorag
 		throw new TypeError("v3 room storage host retirement factory is unavailable");
 	const openRetirement = retirement?.bind(value);
 	const retention = value.roomRetention;
-	if (retention !== undefined && retention !== true) throw new TypeError("v3 room storage host retention option is invalid");
+	if (retention !== undefined && retention !== true)
+		throw new TypeError("v3 room storage host retention option is invalid");
 	for (const name of FACTORIES) {
 		const factory = value[name];
 		if (typeof factory !== "function") throw new TypeError("v3 room storage host factory is unavailable");
@@ -132,7 +140,7 @@ export function captureV3RoomStorageHost(value: V3RoomStorageHost): V3RoomStorag
 	const signing = value.openCreatorSigningStores;
 	if (signing !== undefined) {
 		if (typeof signing !== "function") throw new TypeError("v3 room storage host signing factory is unavailable");
-		Object.defineProperty(captured, "openCreatorSigningStores", {enumerable: true, value: signing.bind(value)});
+		Object.defineProperty(captured, "openCreatorSigningStores", { enumerable: true, value: signing.bind(value) });
 	}
 	if (openRetirement !== undefined)
 		Object.defineProperty(captured, "openRoomRetirement", { enumerable: true, value: openRetirement });

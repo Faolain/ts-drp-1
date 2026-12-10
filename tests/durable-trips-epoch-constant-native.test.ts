@@ -57,7 +57,9 @@ const OP_OWNER: Readonly<Record<PrimaryOp, "creator" | "writer">> = Object.freez
 	memberRollover: "writer",
 });
 const journalBasename = (name: "creator" | "recipient") =>
-	`${createHash("sha256").update(JSON.stringify(["journal", name])).digest("hex")}.sqlite`;
+	`${createHash("sha256")
+		.update(JSON.stringify(["journal", name]))
+		.digest("hex")}.sqlite`;
 
 it("durable worker round trips per operation are bounded by one constant in every epoch, retirement exports included", async () => {
 	const perEpoch: Record<Op, number[]> = {
@@ -94,8 +96,14 @@ it("durable worker round trips per operation are bounded by one constant in ever
 		moves: 1,
 	});
 	const afterOpen = await trips();
-	expect(afterOpen.creator - beforeOpen.creator, "creator journal store must be attributed in callsByStore").toBeGreaterThan(0);
-	expect(afterOpen.writer - beforeOpen.writer, "writer journal store must be attributed in callsByStore").toBeGreaterThan(0);
+	expect(
+		afterOpen.creator - beforeOpen.creator,
+		"creator journal store must be attributed in callsByStore"
+	).toBeGreaterThan(0);
+	expect(
+		afterOpen.writer - beforeOpen.writer,
+		"writer journal store must be attributed in callsByStore"
+	).toBeGreaterThan(0);
 	const { creator, recipient } = roles;
 	type Role = "creator" | "writer";
 	const endpoint = (role: Role): RoleEndpoint => (role === "creator" ? creator : recipient);

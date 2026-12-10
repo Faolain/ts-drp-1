@@ -51,7 +51,10 @@ async function seededStore(extra: number): Promise<DurableIssuanceStore> {
 	const commits: DurableIssueCommit[] = [];
 	for (let epoch = 0; epoch < 5; epoch++) commits.push(await d109bIssue(store, scope, epoch));
 	const contextBytes = encodeCanonical({ historicalSource: "mechanical-custody-fixture" });
-	const context = { digest: hashDomain("ts-drp/settlement-source-context/v1", contextBytes), exactCanonicalContextBytes: contextBytes };
+	const context = {
+		digest: hashDomain("ts-drp/settlement-source-context/v1", contextBytes),
+		exactCanonicalContextBytes: contextBytes,
+	};
 	const plan = {
 		scope,
 		revision: 0,
@@ -67,7 +70,9 @@ async function seededStore(extra: number): Promise<DurableIssuanceStore> {
 	};
 	await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan });
 	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-	await maintenance.pruneAuthenticatedSettledPrefix(d109bPruningInput(await maintenance.inspectPruningState(scope), 3, 0));
+	await maintenance.pruneAuthenticatedSettledPrefix(
+		d109bPruningInput(await maintenance.inspectPruningState(scope), 3, 0)
+	);
 	for (let epoch = 5; epoch < 5 + extra; epoch++) await d109bIssue(store, scope, epoch);
 	return store;
 }
@@ -88,7 +93,12 @@ async function storeEncodes(run: () => Promise<unknown>): Promise<{ count: numbe
 			.split("\n")
 			.filter((line) => line.includes("node-issuance-store") || line.includes("issuance-store/src/retirement"))
 			.slice(0, 3)
-			.map((line) => line.trim().replace(/^at /, "").replace(/\(.*\/(packages\/[^)]*)\)/, "$1"));
+			.map((line) =>
+				line
+					.trim()
+					.replace(/^at /, "")
+					.replace(/\(.*\/(packages\/[^)]*)\)/, "$1")
+			);
 		const key = frames.join(" < ");
 		sites[key] = (sites[key] ?? 0) + 1;
 	});
@@ -106,7 +116,10 @@ async function measure(extra: number, floorEpoch: number | undefined): Promise<M
 	const store = await seededStore(extra);
 	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
 	const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
-	const source = await maintenance.readBoundedRecoveryCensus!({ objectId: scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS });
+	const source = await maintenance.readBoundedRecoveryCensus!({
+		objectId: scope.objectId,
+		limits: ISSUANCE_RETIREMENT_LIMITS,
+	});
 	const floor = floorEpoch === undefined ? {} : { floorEpoch };
 	const protectedRecords = closeIssuanceRetirementProtectedRecords({
 		control: read.control,
@@ -127,19 +140,26 @@ async function measure(extra: number, floorEpoch: number | undefined): Promise<M
 	await prepared.release();
 	const label = `extra=${extra} floor=${floorEpoch ?? "legacy"} rows=${rowCount(source.rows)}`;
 	console.log(`[transition-encodes] ${label} prepare=${prepare.count} commit=${commit.count}`);
-	for (const [name, value] of [["prepare", prepare], ["commit", commit]] as const)
+	for (const [name, value] of [
+		["prepare", prepare],
+		["commit", commit],
+	] as const)
 		for (const [site, n] of Object.entries(value.sites).sort((a, b) => b[1] - a[1]))
 			console.log(`[transition-encodes]   ${label} ${name} ${n} ${site}`);
 	return { rows: rowCount(source.rows), prepare: prepare.count, commit: commit.count };
 }
 
-it.each([undefined, 3])("a transition encodes each row once (its readback) beyond the preparation's own checks, floor %s", async (floorEpoch) => {
-	const small = await measure(0, floorEpoch);
-	const large = await measure(16, floorEpoch);
-	const added = large.rows - small.rows;
-	expect(added).toBeGreaterThanOrEqual(32);
-	// Each added row that the retirement keeps unchanged costs the transition one encode: the readback's census.
-	// (Before: the expected image, the re-read census, the target image and the readback, four per row.)
-	expect(large.prepare - small.prepare, "prepareFence encodes per added row").toBeLessThanOrEqual(added);
-	expect(large.commit - small.commit, "commitPrepared encodes per added row").toBeLessThanOrEqual(added);
-}, 120_000);
+it.each([undefined, 3])(
+	"a transition encodes each row once (its readback) beyond the preparation's own checks, floor %s",
+	async (floorEpoch) => {
+		const small = await measure(0, floorEpoch);
+		const large = await measure(16, floorEpoch);
+		const added = large.rows - small.rows;
+		expect(added).toBeGreaterThanOrEqual(32);
+		// Each added row that the retirement keeps unchanged costs the transition one encode: the readback's census.
+		// (Before: the expected image, the re-read census, the target image and the readback, four per row.)
+		expect(large.prepare - small.prepare, "prepareFence encodes per added row").toBeLessThanOrEqual(added);
+		expect(large.commit - small.commit, "commitPrepared encodes per added row").toBeLessThanOrEqual(added);
+	},
+	120_000
+);

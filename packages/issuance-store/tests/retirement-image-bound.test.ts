@@ -22,7 +22,8 @@ function outcome(run: () => number): Outcome {
 		return { ok: false, message: (error as Error).message, name: (error as Error).name };
 	}
 }
-const original = (rows: unknown) => outcome(() => issuanceRetirementImage(rows as IssuanceRetirementRows, objectId).logicalBytes);
+const original = (rows: unknown) =>
+	outcome(() => issuanceRetirementImage(rows as IssuanceRetirementRows, objectId).logicalBytes);
 const bound = (rows: unknown) => outcome(() => issuanceRetirementImageBound(rows as IssuanceRetirementRows, objectId));
 function same(rows: unknown): Outcome {
 	const expected = original(rows);
@@ -31,21 +32,50 @@ function same(rows: unknown): Outcome {
 }
 
 /** One author per entry of `held`: `held[i]` issued rows still retained after `pruned` pruned ones. */
-function rows(options: { authors?: readonly { held: number; pruned?: number }[]; plan?: boolean } = {}): IssuanceRetirementRows {
+function rows(
+	options: { authors?: readonly { held: number; pruned?: number }[]; plan?: boolean } = {}
+): IssuanceRetirementRows {
 	const authors = options.authors ?? [{ held: 3, pruned: 1 }];
-	const out: { lineages: unknown[]; issued: unknown[]; outbox: unknown[]; plans: unknown[] } = { lineages: [], issued: [], outbox: [], plans: [] };
+	const out: { lineages: unknown[]; issued: unknown[]; outbox: unknown[]; plans: unknown[] } = {
+		lineages: [],
+		issued: [],
+		outbox: [],
+		plans: [],
+	};
 	authors.forEach(({ held, pruned = 0 }, index) => {
 		const scope = { objectId, author: `writer-${index}` };
-		out.lineages.push({ ...scope, next: pruned + held, exhausted: false, prunedThroughAuthorSequence: pruned === 0 ? null : pruned - 1 });
+		out.lineages.push({
+			...scope,
+			next: pruned + held,
+			exhausted: false,
+			prunedThroughAuthorSequence: pruned === 0 ? null : pruned - 1,
+		});
 		for (let sequence = pruned; sequence < pruned + held; sequence++) {
 			const commit = d109bCommit(scope, sequence, sequence, sequence * 7 + index + 1);
 			out.issued.push({ ...scope, authorSequence: sequence, ...commit.envelope });
-			out.outbox.push({ ...scope, authorSequence: sequence, digest: commit.envelope.digest, publishState: "published" });
+			out.outbox.push({
+				...scope,
+				authorSequence: sequence,
+				digest: commit.envelope.digest,
+				publishState: "published",
+			});
 		}
 		if (options.plan === true && held > 0) {
 			const source = d109bCommit(scope, pruned, pruned, pruned * 7 + index + 1);
-			out.plans.push({ scope, revision: 3, fenceSequence: null, sourceContexts: [], entries: [{
-				sourceSequence: pruned, sourceDigest: source.envelope.digest, disposition: "expire" as const, replacementSequence: null }] });
+			out.plans.push({
+				scope,
+				revision: 3,
+				fenceSequence: null,
+				sourceContexts: [],
+				entries: [
+					{
+						sourceSequence: pruned,
+						sourceDigest: source.envelope.digest,
+						disposition: "expire" as const,
+						replacementSequence: null,
+					},
+				],
+			});
 		}
 	});
 	return out as unknown as IssuanceRetirementRows;
@@ -81,15 +111,31 @@ describe("issuanceRetirementImageBound throws iff issuanceRetirementImage throws
 	it("agrees on every refusal before the image bound, with the same message at the same check", () => {
 		const base = () => rows({ authors: [{ held: 3, pruned: 1 }], plan: true }) as unknown as Record<string, any[]>;
 		const cases: ((value: Record<string, any[]>) => void)[] = [
-			(value) => { value.issued[0] = { ...value.issued[0], objectId: "other-room" }; },
-			(value) => { value.outbox.pop(); },
-			(value) => { value.issued[1] = { ...value.issued[1], digest: new Uint8Array(32).fill(9) }; },
-			(value) => { value.lineages[0] = { ...value.lineages[0], next: 9 }; },
-			(value) => { value.plans[0] = { ...value.plans[0], scope: { objectId, author: "nobody" } }; },
-			(value) => { value.issued.push(undefined); },
-			(value) => { value.lineages = Array.from({ length: ISSUANCE_RETIREMENT_LIMITS.maxRows + 1 }, () => value.lineages[0]); },
+			(value) => {
+				value.issued[0] = { ...value.issued[0], objectId: "other-room" };
+			},
+			(value) => {
+				value.outbox.pop();
+			},
+			(value) => {
+				value.issued[1] = { ...value.issued[1], digest: new Uint8Array(32).fill(9) };
+			},
+			(value) => {
+				value.lineages[0] = { ...value.lineages[0], next: 9 };
+			},
+			(value) => {
+				value.plans[0] = { ...value.plans[0], scope: { objectId, author: "nobody" } };
+			},
+			(value) => {
+				value.issued.push(undefined);
+			},
+			(value) => {
+				value.lineages = Array.from({ length: ISSUANCE_RETIREMENT_LIMITS.maxRows + 1 }, () => value.lineages[0]);
+			},
 			// A deep row that also fails classification: the classification message comes first.
-			(value) => { value.lineages[0] = { ...value.lineages[0], next: 9, extra: nested(15) }; },
+			(value) => {
+				value.lineages[0] = { ...value.lineages[0], next: 9, extra: nested(15) };
+			},
 		];
 		for (const change of cases) {
 			const value = base();
@@ -117,7 +163,8 @@ describe("issuanceRetirementImageBound throws iff issuanceRetirementImage throws
 			value.lineages[0] = { ...value.lineages[0], pad: "x".repeat(length) };
 			return value;
 		};
-		const width = (length: number) => encodeCanonical(padded(length), { maxBytes: 2 * max, maxDepth: 64, maxItems: 1 << 20 }).byteLength;
+		const width = (length: number) =>
+			encodeCanonical(padded(length), { maxBytes: 2 * max, maxDepth: 64, maxItems: 1 << 20 }).byteLength;
 		let length = max - width(0);
 		for (let step = 0; step < 8 && width(length) !== max; step++) length += max - width(length);
 		expect(width(length)).toBe(max);

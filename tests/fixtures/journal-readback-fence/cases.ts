@@ -19,19 +19,37 @@ export const digest = (ordinal: number): string => ordinal.toString(16).padStart
 export type Outcome = Readonly<{ ok: boolean; kind?: string }>;
 type NativeImage = Readonly<{ imageDigest: string; controlBytes: Uint8Array | null }>;
 type Store = DurableLiveJournalStore & {
-	appendAcceptedLocalBatch?(input: Readonly<{ scope: LiveJournalScope;
-		rows: readonly Readonly<{ author: string; authorSequence: number; vertexDigest: string }>[]; expectedNativeImage: NativeImage }>): Promise<Outcome>;
+	appendAcceptedLocalBatch?(
+		input: Readonly<{
+			scope: LiveJournalScope;
+			rows: readonly Readonly<{ author: string; authorSequence: number; vertexDigest: string }>[];
+			expectedNativeImage: NativeImage;
+		}>
+	): Promise<Outcome>;
 };
 export type GapKind = "old" | "import";
 
-function append(store: Store, scope: LiveJournalScope, authorSequence: number, vertex = digest(authorSequence + 1)): Promise<Outcome> {
-	return store.appendAccepted({ scope, sourceKind: "local-issued", author: "creator", authorSequence, vertexDigest: vertex }) as Promise<Outcome>;
+function append(
+	store: Store,
+	scope: LiveJournalScope,
+	authorSequence: number,
+	vertex = digest(authorSequence + 1)
+): Promise<Outcome> {
+	return store.appendAccepted({
+		scope,
+		sourceKind: "local-issued",
+		author: "creator",
+		authorSequence,
+		vertexDigest: vertex,
+	}) as Promise<Outcome>;
 }
 async function nativeImage(store: Store): Promise<NativeImage> {
 	const read = await store.readRetirementImage!({ objectId: OLD.scope.objectId });
 	if (!read.ok) throw new Error(`image refused: ${read.kind}`);
-	return { imageDigest: read.value.image.imageDigest,
-		controlBytes: read.value.control === null ? null : encodeJournalRetirementControl(read.value.control) };
+	return {
+		imageDigest: read.value.image.imageDigest,
+		controlBytes: read.value.control === null ? null : encodeJournalRetirementControl(read.value.control),
+	};
 }
 
 /**
@@ -42,8 +60,9 @@ export async function seed(store: Store): Promise<void> {
 	const ok = (result: Outcome, step: string): void => {
 		if (!result.ok) throw new Error(`${step} refused: ${String(result.kind)}`);
 	};
-	ok(await store.installGenesis(OLD.install) as Outcome, "genesis");
-	for (const material of [PROTECTED, CURRENT]) ok(await store.installEpochAnchor(material.install) as Outcome, "anchor");
+	ok((await store.installGenesis(OLD.install)) as Outcome, "genesis");
+	for (const material of [PROTECTED, CURRENT])
+		ok((await store.installEpochAnchor(material.install)) as Outcome, "anchor");
 	ok(await append(store, OLD.scope, 0), "append");
 	ok(await append(store, OLD.scope, 1), "append");
 	ok(await append(store, PROTECTED.scope, 2), "append");
@@ -61,29 +80,63 @@ export async function gap(store: Store, kind: GapKind): Promise<void> {
 		const appended = await append(store, HIST.scope, 20);
 		if (!appended.ok) throw new Error(`gap append refused: ${String(appended.kind)}`);
 	}
-	await fenceAndDrain(store, { throughEpoch: 2, protectedScopes: [PROTECTED.scope],
-		drained: kind === "import" ? [OLD.scope, HIST.scope] : [OLD.scope] });
+	await fenceAndDrain(store, {
+		throughEpoch: 2,
+		protectedScopes: [PROTECTED.scope],
+		drained: kind === "import" ? [OLD.scope, HIST.scope] : [OLD.scope],
+	});
 }
 
 /** Each case: its gap, and a builder (run before the gap is armed) for the mutation itself. */
 export const CASES: readonly (readonly [string, GapKind, (store: Store) => Promise<() => Promise<Outcome>>])[] = [
-	["install (idempotent, over entries)", "old", async (store) => () => store.installGenesis(OLD.install) as Promise<Outcome>],
-	["install refused (genesis conflict)", "old", async (store) => () => store.installGenesis({ ...OLD.install,
-		detachedAnchorSignature: OLD.install.detachedAnchorSignature.map((byte) => byte ^ 0xff) }) as Promise<Outcome>],
+	[
+		"install (idempotent, over entries)",
+		"old",
+		async (store) => () => store.installGenesis(OLD.install) as Promise<Outcome>,
+	],
+	[
+		"install refused (genesis conflict)",
+		"old",
+		async (store) => () =>
+			store.installGenesis({
+				...OLD.install,
+				detachedAnchorSignature: OLD.install.detachedAnchorSignature.map((byte) => byte ^ 0xff),
+			}) as Promise<Outcome>,
+	],
 	["append", "old", async (store) => () => append(store, OLD.scope, 10)],
 	["append refused (sequence conflict)", "old", async (store) => () => append(store, OLD.scope, 1, digest(99))],
-	["local batch", "old", async (store) => {
-		const image = await nativeImage(store);
-		return () => store.appendAcceptedLocalBatch!({ scope: OLD.scope,
-			rows: [{ author: "creator", authorSequence: 10, vertexDigest: digest(11) }], expectedNativeImage: image });
-	}],
-	["local batch refused (sequence conflict)", "old", async (store) => {
-		const image = await nativeImage(store);
-		return () => store.appendAcceptedLocalBatch!({ scope: OLD.scope,
-			rows: [{ author: "creator", authorSequence: 1, vertexDigest: digest(99) }], expectedNativeImage: image });
-	}],
-	["historical import", "import", async (store) => () =>
-		store.importHistoricalAnchor!({ envelope: HIST.install, maxBytes: 8192 }) as Promise<Outcome>],
+	[
+		"local batch",
+		"old",
+		async (store) => {
+			const image = await nativeImage(store);
+			return () =>
+				store.appendAcceptedLocalBatch!({
+					scope: OLD.scope,
+					rows: [{ author: "creator", authorSequence: 10, vertexDigest: digest(11) }],
+					expectedNativeImage: image,
+				});
+		},
+	],
+	[
+		"local batch refused (sequence conflict)",
+		"old",
+		async (store) => {
+			const image = await nativeImage(store);
+			return () =>
+				store.appendAcceptedLocalBatch!({
+					scope: OLD.scope,
+					rows: [{ author: "creator", authorSequence: 1, vertexDigest: digest(99) }],
+					expectedNativeImage: image,
+				});
+		},
+	],
+	[
+		"historical import",
+		"import",
+		async (store) => () =>
+			store.importHistoricalAnchor!({ envelope: HIST.install, maxBytes: 8192 }) as Promise<Outcome>,
+	],
 ];
 
 /** The open scope still takes an entry: the store is not poisoned. */

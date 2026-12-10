@@ -660,7 +660,13 @@ export function createRoomWorkerClient<Commands extends CommandMap = CommandMap>
 				if (!active) return;
 				active = false;
 				ephemeralListeners.delete(listener);
-				if (ephemeralListeners.size === 0 && !stopped && state !== "closing" && state !== "closed" && state !== "crashed") {
+				if (
+					ephemeralListeners.size === 0 &&
+					!stopped &&
+					state !== "closing" &&
+					state !== "closed" &&
+					state !== "crashed"
+				) {
 					dispatch({ ...header, k: "eph-sub", active: false });
 				}
 			};

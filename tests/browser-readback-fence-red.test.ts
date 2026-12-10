@@ -31,44 +31,59 @@ IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args: Parame
 	armed = undefined;
 	let held: Promise<void> | undefined;
 	const listen = transaction.addEventListener.bind(transaction);
-	transaction.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions) => {
+	transaction.addEventListener = ((
+		type: string,
+		listener: EventListenerOrEventListenerObject,
+		options?: AddEventListenerOptions
+	) => {
 		if (type !== "complete" && type !== "abort") return listen(type, listener, options);
-		listen(type, (event: Event) => {
-			held ??= inject();
-			void held.then(() => (typeof listener === "function" ? listener.call(transaction, event) : listener.handleEvent(event)));
-		}, options);
+		listen(
+			type,
+			(event: Event) => {
+				held ??= inject();
+				void held.then(() =>
+					typeof listener === "function" ? listener.call(transaction, event) : listener.handleEvent(event)
+				);
+			},
+			options
+		);
 	}) as IDBTransaction["addEventListener"];
 	return transaction;
 };
 
 let databases = 0;
 async function seeded(): Promise<Store> {
-	const store = await createBrowserDurableLiveJournalStore({ primaryDatabaseName: `readback-fence-${process.pid}-${++databases}` });
+	const store = await createBrowserDurableLiveJournalStore({
+		primaryDatabaseName: `readback-fence-${process.pid}-${++databases}`,
+	});
 	cleanups.push(() => store.close());
 	await seed(store);
 	return store;
 }
 
 describe("IndexedDB journal: a fence and drain between a mutation's writer and its readback", () => {
-	it.each(CASES)("%s reports retirement-fenced, as its in-transaction check does, and the store stays usable", async (_label, kind, make) => {
-		const store = await seeded();
-		const mutate = await make(store);
-		let injected = false;
-		armed = async () => {
-			await gap(store, kind);
-			injected = true;
-		};
-		const outcome = await mutate();
-		armed = undefined;
-		expect(injected).toBe(true);
-		expect({ ok: outcome.ok, kind: outcome.kind }).toEqual(FENCED);
-		// The same mutation, issued afresh against the current journal (a batch re-reads its expected image),
-		// now meets the fence inside its writer transaction: the same answer.
-		const retried = await (await make(store))();
-		expect({ ok: retried.ok, kind: retried.kind }).toEqual(FENCED);
-		// Not poisoned: the open scope still takes entries.
-		expect((await appendCurrent(store, 30)).ok).toBe(true);
-	});
+	it.each(CASES)(
+		"%s reports retirement-fenced, as its in-transaction check does, and the store stays usable",
+		async (_label, kind, make) => {
+			const store = await seeded();
+			const mutate = await make(store);
+			let injected = false;
+			armed = async () => {
+				await gap(store, kind);
+				injected = true;
+			};
+			const outcome = await mutate();
+			armed = undefined;
+			expect(injected).toBe(true);
+			expect({ ok: outcome.ok, kind: outcome.kind }).toEqual(FENCED);
+			// The same mutation, issued afresh against the current journal (a batch re-reads its expected image),
+			// now meets the fence inside its writer transaction: the same answer.
+			const retried = await (await make(store))();
+			expect({ ok: retried.ok, kind: retried.kind }).toEqual(FENCED);
+			// Not poisoned: the open scope still takes entries.
+			expect((await appendCurrent(store, 30)).ok).toBe(true);
+		}
+	);
 
 	// Control: without the gap the same mutations never poison, so the poison above is the gap's.
 	it.each(CASES)("%s without the gap does not poison the store", async (_label, _kind, make) => {

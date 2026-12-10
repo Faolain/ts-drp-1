@@ -9,7 +9,12 @@ interface Message {
 	text: string;
 }
 type LaneRow = readonly [clientOperationId: string, displayTimeMs: number, text: string, seq: number];
-type Lane = readonly [author: string, charge: number, chunks: readonly (readonly LaneRow[])[], index: readonly (readonly number[])[]];
+type Lane = readonly [
+	author: string,
+	charge: number,
+	chunks: readonly (readonly LaneRow[])[],
+	index: readonly (readonly number[])[],
+];
 interface State {
 	/** 5 (Chat v5) or 6 (Chat v6 flat or per-author chunked lanes). */
 	version: 5 | 6;
@@ -143,9 +148,7 @@ export class ChatWindowOracle {
 			while (total > capacity.windowBytes) {
 				let index = messages.findIndex((value) => !budget.has(value.author));
 				if (index < 0)
-					index = messages.findIndex(
-						(value) => (charge.get(value.author) ?? 0) > (budget.get(value.author) ?? 0)
-					);
+					index = messages.findIndex((value) => (charge.get(value.author) ?? 0) > (budget.get(value.author) ?? 0));
 				if (index < 0) throw new Error("ENDURANCE_CHAT_CANNOT_RECLAIM");
 				const removed = messages.splice(index, 1)[0];
 				if (removed === undefined) throw new Error("ENDURANCE_CHAT_RECLAIM_ABSENT");

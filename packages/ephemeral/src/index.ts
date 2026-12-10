@@ -255,14 +255,14 @@ const EMPTY_KEY_BYTES = new Uint8Array(0);
 // Pure synchronous RFC 6234 SHA-256 (zero external dependencies, 100% browser + Node compatible).
 // Invoked only once per epoch change to derive the 32-byte v4 contextTag.
 const SHA256_K = new Uint32Array([
-	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+	0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+	0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+	0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+	0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+	0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+	0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+	0xc67178f2,
 ]);
 const sha256W = new Uint32Array(64);
 
@@ -270,7 +270,7 @@ function sha256Bytes(input: Uint8Array): Uint8Array {
 	const len = input.byteLength;
 	const bitLenHi = Math.floor((len * 8) / 0x1_0000_0000) >>> 0;
 	const bitLenLo = (len * 8) >>> 0;
-	const paddedLen = ((len + 9 + 63) & ~63);
+	const paddedLen = (len + 9 + 63) & ~63;
 	const buf = new Uint8Array(paddedLen);
 	buf.set(input, 0);
 	buf[len] = 0x80;
@@ -377,7 +377,7 @@ function writeVarUint(output: Uint8Array, offset: number, value: number): number
 	}
 	let rest = value;
 	while (rest >= 0x80) {
-		output[offset] = (rest % 0x80) | 0x80;
+		output[offset] = rest % 0x80 | 0x80;
 		offset += 1;
 		rest = Math.floor(rest / 0x80);
 	}
@@ -389,7 +389,10 @@ function writeVarUint(output: Uint8Array, offset: number, value: number): number
  * Decodes a canonical unsigned LEB128 safe integer from `bytes` starting at `offset`.
  * Returns `undefined` if truncated, non-canonical (overlong), or exceeding `Number.MAX_SAFE_INTEGER`.
  */
-function readCanonicalVarUint(bytes: Uint8Array, offset: number): { readonly nextOffset: number; readonly value: number } | undefined {
+function readCanonicalVarUint(
+	bytes: Uint8Array,
+	offset: number
+): { readonly nextOffset: number; readonly value: number } | undefined {
 	const len = bytes.byteLength;
 	if (offset >= len) return undefined;
 	const first = bytes[offset] as number;
@@ -913,10 +916,7 @@ function hexBytes(value: unknown): Uint8Array | undefined {
 	return bytes;
 }
 
-function authoritySnapshot(
-	value: unknown,
-	cached?: ResolvedAuthorityContext
-): ResolvedAuthorityContext | undefined {
+function authoritySnapshot(value: unknown, cached?: ResolvedAuthorityContext): ResolvedAuthorityContext | undefined {
 	if (typeof value !== "object" || value === null) return undefined;
 	const candidate = value as Partial<EphemeralAuthorityContext>;
 	if (
@@ -1165,7 +1165,11 @@ export function createEphemeralChannel(
 	if (
 		typeof options !== "object" ||
 		options === null ||
-		!allowedKeys(options, ["maxMessageBytes", "maxSequencedKeys", "maxSequencedSenders"], ["receiveRateLimit", "wireVersion"])
+		!allowedKeys(
+			options,
+			["maxMessageBytes", "maxSequencedKeys", "maxSequencedSenders"],
+			["receiveRateLimit", "wireVersion"]
+		)
 	) {
 		throw new TypeError("ephemeral options differ");
 	}
@@ -1300,7 +1304,9 @@ export function createEphemeralChannel(
 			installedAuthority.epoch + 1 === authority.epoch;
 		previousAuthority = adjacent ? installedAuthority : undefined;
 		adjacentHeaderPrefix =
-			adjacent && installedAuthority !== undefined ? buildAdjacentHeaderPrefix(authority, installedAuthority) : undefined;
+			adjacent && installedAuthority !== undefined
+				? buildAdjacentHeaderPrefix(authority, installedAuthority)
+				: undefined;
 		adjacentCompactHeaderPrefix =
 			adjacent && installedAuthority !== undefined
 				? buildAdjacentCompactHeaderPrefix(authority, installedAuthority)
@@ -1428,7 +1434,8 @@ export function createEphemeralChannel(
 				frame = decodeEphemeralFrameAt(bytes, 0, cachedKey);
 				keyByteLength = ((bytes[2] as number) << 8) | (bytes[3] as number);
 			} else {
-				if (authority === undefined || !(bytes instanceof Uint8Array)) throw new TypeError("ephemeral authority differs");
+				if (authority === undefined || !(bytes instanceof Uint8Array))
+					throw new TypeError("ephemeral authority differs");
 				const version = bytes[0];
 				if (version === COMPACT_AUTHORITY_FRAME_VERSION) {
 					const totalLen = bytes.byteLength;
@@ -1615,7 +1622,8 @@ export function createEphemeralChannel(
 				counters.malformed += 1;
 				return;
 			}
-			if (advancing) for (const [key, retained] of senderWatermarks) if (retired(retained)) senderWatermarks.delete(key);
+			if (advancing)
+				for (const [key, retained] of senderWatermarks) if (retired(retained)) senderWatermarks.delete(key);
 			if (watermark !== undefined && !watermarkRetired) {
 				watermark.epoch = tagEpoch;
 				watermark.sequence = frame.sequence;
@@ -1770,11 +1778,7 @@ export function createEphemeralChannel(
 
 	const publishFor = (recipients: "all" | readonly string[], input: EphemeralPublishInput): Promise<boolean> => {
 		if (closed) return Promise.resolve(false);
-		if (
-			!hasExactPublishKeys(input) ||
-			!isDeliveryClass(input.class) ||
-			!(input.payload instanceof Uint8Array)
-		) {
+		if (!hasExactPublishKeys(input) || !isDeliveryClass(input.class) || !(input.payload instanceof Uint8Array)) {
 			throw new TypeError("ephemeral publication differs");
 		}
 		const deliveryClass = input.class;
@@ -1820,10 +1824,7 @@ export function createEphemeralChannel(
 					adjacentCompactHeaderPrefix !== undefined &&
 					previousAuthority !== undefined &&
 					claimsPrevious(authority, recipients) &&
-					fitsEnvelope(
-						adjacentCompactHeaderPrefix.byteLength + sequencedTailBytes + payload.byteLength,
-						deliveryClass
-					);
+					fitsEnvelope(adjacentCompactHeaderPrefix.byteLength + sequencedTailBytes + payload.byteLength, deliveryClass);
 				encoded = encodeCompactAuthorityFrameRaw(
 					deliveryClass,
 					sequence,

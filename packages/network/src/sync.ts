@@ -286,7 +286,11 @@ export function createSaltedHeadBloomFilter(
 		throw new SyncTransportError("SYNC_PROTOCOL_VIOLATION", "Bloom sync bitsPerItem must be within 4..32");
 	}
 	const hashCount = options?.hashCount ?? SYNC_BLOOM_HASH_COUNT;
-	if (!Number.isSafeInteger(hashCount) || hashCount < SYNC_BLOOM_MIN_HASH_COUNT || hashCount > SYNC_BLOOM_MAX_HASH_COUNT) {
+	if (
+		!Number.isSafeInteger(hashCount) ||
+		hashCount < SYNC_BLOOM_MIN_HASH_COUNT ||
+		hashCount > SYNC_BLOOM_MAX_HASH_COUNT
+	) {
 		throw new SyncTransportError(
 			"SYNC_PROTOCOL_VIOLATION",
 			`Bloom sync hashCount must be within ${SYNC_BLOOM_MIN_HASH_COUNT}..${SYNC_BLOOM_MAX_HASH_COUNT}`

@@ -1284,7 +1284,9 @@ async function assertRetainedRollbackPair(peer: Peer) {
 		.findLast((candidate) => candidate?.activeGenerationId === facts.head.generationId);
 	const independent = (plan?.independentSourceGenerations ?? []).map((generation) => generation.generationId);
 	expect(independent.length, "F5B_C13_INDEPENDENT_SOURCES_BOUNDED").toBeLessThanOrEqual(4);
-	expect(required(plan).rollbackGenerationIds, "F5B_C13_C24C_PRODUCT_TRUE_BOUNDED_ROLLBACK_WINDOW").toHaveLength(expected);
+	expect(required(plan).rollbackGenerationIds, "F5B_C13_C24C_PRODUCT_TRUE_BOUNDED_ROLLBACK_WINDOW").toHaveLength(
+		expected
+	);
 	expect(
 		retained.map((generation) => generation.generationId).sort(),
 		"F5B_C13_RETAINED_EXACTLY_ROLLBACK_PAIR_AND_INDEPENDENT_SOURCES"

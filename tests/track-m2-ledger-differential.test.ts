@@ -128,7 +128,9 @@ it(`shadow: Track N's settlement room, ${EPOCHS} epochs`, async () => {
 	// its authenticated boundary holds one target per row carrying a live generation, as stage 1's
 	// own acquisition accepts. The ledger planner must accept the same shape, never refuse it as
 	// snapshot-unavailable and drop its facts (which left 0 recipient comparisons from 1515daab).
-	const refusedShape = ledgers.filter((event) => event.action === "dropped" && event.reason === "refused:snapshot-unavailable");
+	const refusedShape = ledgers.filter(
+		(event) => event.action === "dropped" && event.reason === "refused:snapshot-unavailable"
+	);
 	expect(refusedShape.map(stable)).toEqual([]);
 	for (const shadow of shadows) expect(shadow, stable(shadow)).toMatchObject({ equal: true });
 	expect(shadows.filter((shadow) => shadow.role === "creator").length).toBeGreaterThanOrEqual(4);

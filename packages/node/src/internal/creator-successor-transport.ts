@@ -2,7 +2,10 @@ import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { type SnapshotChunkProtocolPort, type SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
 import type { SignRegisteredVertexDigest } from "@ts-drp/protocol-v3";
-import type { OwnedIdentityChallengeAdmission, OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
+import type {
+	OwnedIdentityChallengeAdmission,
+	OwnedSigningRequest,
+} from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { CREATOR_SUCCESSOR_TRANSPORT_LIMITS } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { decodeCreatorReattachmentCheckpoint } from "@ts-drp/protocol-v3/creator-checkpoint";
 import {
@@ -70,7 +73,10 @@ interface SigningIdentity {
 export class CreatorCheckpointMaterialUnavailable extends Error {
 	readonly code = "creator-checkpoint-not-adopted";
 	readonly retryClass = "transient";
-	constructor() { super("creator checkpoint material is not yet adopted"); this.name = "CreatorCheckpointMaterialUnavailable"; }
+	constructor() {
+		super("creator checkpoint material is not yet adopted");
+		this.name = "CreatorCheckpointMaterialUnavailable";
+	}
 }
 function decode(bytes: Uint8Array, keys: readonly string[]): Record<string, unknown> {
 	const limits = keys.includes("exactCanonicalSettlementBytes") ? FRAME_LIMITS : REQUEST_LIMITS;
@@ -82,17 +88,44 @@ function decode(bytes: Uint8Array, keys: readonly string[]): Record<string, unkn
 		Object.hasOwn(value, "exactCanonicalRetirementBytes")
 			? [...keys, "exactCanonicalRetirementBytes", "exactCanonicalAggregateBytes"]
 			: keys;
-	if (value !== null && typeof value === "object" && keys.includes("exactCanonicalSettlementBytes") &&
-		Object.hasOwn(value, "exactCanonicalCloseMembershipBytes"))
+	if (
+		value !== null &&
+		typeof value === "object" &&
+		keys.includes("exactCanonicalSettlementBytes") &&
+		Object.hasOwn(value, "exactCanonicalCloseMembershipBytes")
+	)
 		expectedKeys = [...expectedKeys, "exactCanonicalCloseMembershipBytes"];
-	if (value !== null && typeof value === "object" && keys.includes("exactCanonicalSettlementBytes") &&
-		Object.hasOwn(value, "exactCanonicalReattachmentCheckpointBytes"))
+	if (
+		value !== null &&
+		typeof value === "object" &&
+		keys.includes("exactCanonicalSettlementBytes") &&
+		Object.hasOwn(value, "exactCanonicalReattachmentCheckpointBytes")
+	)
 		expectedKeys = [...expectedKeys, "exactCanonicalReattachmentCheckpointBytes"];
-	if (value !== null && typeof value === "object" && !keys.includes("exactCanonicalSettlementBytes") &&
-		Object.hasOwn(value, "materialKind")) expectedKeys = [...expectedKeys, "materialKind"];
-	if (value !== null && typeof value === "object" && keys.includes("exactCanonicalSettlementBytes") &&
-		Reflect.get(value, "kind") === "creator-successor-material-unavailable")
-		expectedKeys = ["kind", "version", "nonce", "manifestDigest", "requesterPeer", "sourcePeer", "author", "signature", "reason"];
+	if (
+		value !== null &&
+		typeof value === "object" &&
+		!keys.includes("exactCanonicalSettlementBytes") &&
+		Object.hasOwn(value, "materialKind")
+	)
+		expectedKeys = [...expectedKeys, "materialKind"];
+	if (
+		value !== null &&
+		typeof value === "object" &&
+		keys.includes("exactCanonicalSettlementBytes") &&
+		Reflect.get(value, "kind") === "creator-successor-material-unavailable"
+	)
+		expectedKeys = [
+			"kind",
+			"version",
+			"nonce",
+			"manifestDigest",
+			"requesterPeer",
+			"sourcePeer",
+			"author",
+			"signature",
+			"reason",
+		];
 	if (
 		value === null ||
 		typeof value !== "object" ||
@@ -108,7 +141,9 @@ function digest(value: unknown): Uint8Array {
 }
 const ownedTransportRequests = new WeakMap<OwnedSigningRequest, OwnedIdentityChallengeAdmission>();
 /** Consumer only of this original transport owner's private request registry. */
-export function consumeOwnedCreatorTransportSigningRequest(request: unknown): OwnedIdentityChallengeAdmission | undefined {
+export function consumeOwnedCreatorTransportSigningRequest(
+	request: unknown
+): OwnedIdentityChallengeAdmission | undefined {
 	if (request === null || typeof request !== "object") return undefined;
 	const captured = ownedTransportRequests.get(request as OwnedSigningRequest);
 	ownedTransportRequests.delete(request as OwnedSigningRequest);
@@ -116,20 +151,45 @@ export function consumeOwnedCreatorTransportSigningRequest(request: unknown): Ow
 }
 /** Original bounded transfer turn: routing possession never grants operation,
  * source membership, finality or successor validity. No caller mint is exported. */
-async function signTransportFrame(identity: SigningIdentity, frame: Record<string, unknown>, signal: AbortSignal): Promise<Uint8Array> {
-	const bytes = encodeCanonical(frame, FRAME_LIMITS), request = Object.freeze({}) as OwnedSigningRequest;
-	if (frame.author !== identity.author || !/^[0-9a-f]{64}$/u.test(identity.author)) throw new TypeError("creator transport signing author is invalid");
+async function signTransportFrame(
+	identity: SigningIdentity,
+	frame: Record<string, unknown>,
+	signal: AbortSignal
+): Promise<Uint8Array> {
+	const bytes = encodeCanonical(frame, FRAME_LIMITS),
+		request = Object.freeze({}) as OwnedSigningRequest;
+	if (frame.author !== identity.author || !/^[0-9a-f]{64}$/u.test(identity.author))
+		throw new TypeError("creator transport signing author is invalid");
 	let active = true;
 	const check = (): void => {
 		if (!active) throw new TypeError("creator transport original signing turn is released");
 		signal.throwIfAborted();
-		if (compareBytes(bytes, encodeCanonical(frame, FRAME_LIMITS)) !== 0) throw new TypeError("creator transport exact frame changed");
+		if (compareBytes(bytes, encodeCanonical(frame, FRAME_LIMITS)) !== 0)
+			throw new TypeError("creator transport exact frame changed");
 	};
-	ownedTransportRequests.set(request, Object.freeze({ kind: "transport", bytes,
-		publicKey: Uint8Array.from(identity.author.match(/../gu) ?? [], byte => Number.parseInt(byte, 16)),
-		checkWhile: async <T>(action: () => Promise<T>): Promise<T> => { check(); const value = await action(); check(); return value; } }));
-	try { check(); const signature = await identity.sign(hashDomain("ts-drp/creator-successor-transport/v1", bytes), request); check(); return signature; }
-	finally { active = false; ownedTransportRequests.delete(request); }
+	ownedTransportRequests.set(
+		request,
+		Object.freeze({
+			kind: "transport",
+			bytes,
+			publicKey: Uint8Array.from(identity.author.match(/../gu) ?? [], (byte) => Number.parseInt(byte, 16)),
+			checkWhile: async <T>(action: () => Promise<T>): Promise<T> => {
+				check();
+				const value = await action();
+				check();
+				return value;
+			},
+		})
+	);
+	try {
+		check();
+		const signature = await identity.sign(hashDomain("ts-drp/creator-successor-transport/v1", bytes), request);
+		check();
+		return signature;
+	} finally {
+		active = false;
+		ownedTransportRequests.delete(request);
+	}
 }
 async function verify(author: unknown, signature: unknown, value: unknown): Promise<boolean> {
 	if (
@@ -170,8 +230,12 @@ function auxiliary(record: Record<string, unknown>): CreatorSuccessorAuxiliaryMa
 	)
 		throw new TypeError("creator material none companions are invalid");
 	const membership = record.exactCanonicalCloseMembershipBytes;
-	if (membership !== undefined && (!(membership instanceof Uint8Array) || membership.byteLength === 0 ||
-		membership.byteLength > CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES))
+	if (
+		membership !== undefined &&
+		(!(membership instanceof Uint8Array) ||
+			membership.byteLength === 0 ||
+			membership.byteLength > CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES)
+	)
 		throw new TypeError("creator material membership bounds are invalid");
 	const checkpoint = record.exactCanonicalReattachmentCheckpointBytes;
 	if (checkpoint !== undefined && decodeCreatorReattachmentCheckpoint(checkpoint) === undefined)
@@ -179,8 +243,12 @@ function auxiliary(record: Record<string, unknown>): CreatorSuccessorAuxiliaryMa
 	return Object.freeze({
 		exactCanonicalSettlementBytes: settlement === null ? null : Uint8Array.from(settlement as Uint8Array),
 		exactCanonicalHistoryBytes: Uint8Array.from(history),
-		...(membership === undefined ? {} : { exactCanonicalCloseMembershipBytes: Uint8Array.from(membership as Uint8Array) }),
-		...(checkpoint === undefined ? {} : { exactCanonicalReattachmentCheckpointBytes: Uint8Array.from(checkpoint as Uint8Array) }),
+		...(membership === undefined
+			? {}
+			: { exactCanonicalCloseMembershipBytes: Uint8Array.from(membership as Uint8Array) }),
+		...(checkpoint === undefined
+			? {}
+			: { exactCanonicalReattachmentCheckpointBytes: Uint8Array.from(checkpoint as Uint8Array) }),
 		...(settlement === null
 			? {
 					exactCanonicalRetirementBytes: Uint8Array.from(retirement as Uint8Array),
@@ -313,8 +381,9 @@ export function createCreatorSuccessorMaterialServer(
 		 * retained durable state), for a member's skip install from that epoch; undefined when it
 		 * holds none. A rejection is answered as unavailable.
 		 */
-		departed?(scope: CreatorSuccessorDepartedScope):
-			CreatorSuccessorDepartedCarrier | undefined | Promise<CreatorSuccessorDepartedCarrier | undefined>;
+		departed?(
+			scope: CreatorSuccessorDepartedScope
+		): CreatorSuccessorDepartedCarrier | undefined | Promise<CreatorSuccessorDepartedCarrier | undefined>;
 		/**
 		 * The served snapshot's chunk count: once every chunk has been served to a member its session is
 		 * complete (see served) and a new requester may take its place at once. Without it a session
@@ -433,18 +502,31 @@ export function createCreatorSuccessorMaterialServer(
 				sessions.delete(victim);
 			}
 			// A string: any other author was refused above. A repeated request opens a fresh session.
-			sessions.set(stream.peerId, { author: request.author as string, openedAt: now, activeAt: now, served: new Set() });
-			const { exactCanonicalCloseMembershipBytes: membership,
-				exactCanonicalReattachmentCheckpointBytes: checkpoint, ...common } = auxiliary(input.material as unknown as Record<string, unknown>);
+			sessions.set(stream.peerId, {
+				author: request.author as string,
+				openedAt: now,
+				activeAt: now,
+				served: new Set(),
+			});
+			const {
+				exactCanonicalCloseMembershipBytes: membership,
+				exactCanonicalReattachmentCheckpointBytes: checkpoint,
+				...common
+			} = auxiliary(input.material as unknown as Record<string, unknown>);
 			const unavailable = checkpointRequested && checkpoint === undefined;
 			const response = {
-				...(unavailable ? { kind: "creator-successor-material-unavailable", version: 1, reason: "checkpoint-not-adopted" } : {
-				...common,
-				...(checkpointRequested ? { exactCanonicalReattachmentCheckpointBytes: checkpoint }
-					: membership === undefined ? {} : { exactCanonicalCloseMembershipBytes: membership }),
-				kind: "creator-successor-material-response",
-				version: checkpointRequested ? 3 : membership === undefined ? 1 : 2,
-				}),
+				...(unavailable
+					? { kind: "creator-successor-material-unavailable", version: 1, reason: "checkpoint-not-adopted" }
+					: {
+							...common,
+							...(checkpointRequested
+								? { exactCanonicalReattachmentCheckpointBytes: checkpoint }
+								: membership === undefined
+									? {}
+									: { exactCanonicalCloseMembershipBytes: membership }),
+							kind: "creator-successor-material-response",
+							version: checkpointRequested ? 3 : membership === undefined ? 1 : 2,
+						}),
 				nonce: request.nonce,
 				manifestDigest: input.manifestDigest,
 				requesterPeer: stream.peerId,
@@ -463,8 +545,10 @@ export function createCreatorSuccessorMaterialServer(
 			try {
 				await input.admitResponse?.(stream.peerId, controller.signal);
 				await stream.write(
-					encodeCanonical({ ...response, signature: await signTransportFrame(input.identity, response, controller.signal) },
-						responseLimits),
+					encodeCanonical(
+						{ ...response, signature: await signTransportFrame(input.identity, response, controller.signal) },
+						responseLimits
+					),
 					{ signal: controller.signal }
 				);
 				await stream.close();
@@ -585,14 +669,19 @@ async function attemptCreatorSuccessorMaterial(
 		const unavailable = response.kind === "creator-successor-material-unavailable";
 		if (
 			(unavailable
-				? input.materialKind !== "checkpoint" || response.version !== 1 || response.reason !== "checkpoint-not-adopted" ||
+				? input.materialKind !== "checkpoint" ||
+					response.version !== 1 ||
+					response.reason !== "checkpoint-not-adopted" ||
 					bytes.byteLength > REQUEST_LIMITS.maxBytes
-				: response.kind !== "creator-successor-material-response" || (input.materialKind === "checkpoint"
-				? response.version !== 3 || !Object.hasOwn(response, "exactCanonicalReattachmentCheckpointBytes") ||
-					Object.hasOwn(response, "exactCanonicalCloseMembershipBytes") || bytes.byteLength > REQUEST_LIMITS.maxBytes
-				: (response.version !== 1 && response.version !== 2) ||
-					(response.version === 2) !== Object.hasOwn(response, "exactCanonicalCloseMembershipBytes") ||
-					Object.hasOwn(response, "exactCanonicalReattachmentCheckpointBytes"))) ||
+				: response.kind !== "creator-successor-material-response" ||
+					(input.materialKind === "checkpoint"
+						? response.version !== 3 ||
+							!Object.hasOwn(response, "exactCanonicalReattachmentCheckpointBytes") ||
+							Object.hasOwn(response, "exactCanonicalCloseMembershipBytes") ||
+							bytes.byteLength > REQUEST_LIMITS.maxBytes
+						: (response.version !== 1 && response.version !== 2) ||
+							(response.version === 2) !== Object.hasOwn(response, "exactCanonicalCloseMembershipBytes") ||
+							Object.hasOwn(response, "exactCanonicalReattachmentCheckpointBytes"))) ||
 			response.manifestDigest !== input.manifestDigest ||
 			response.requesterPeer !== input.transport.localPeerId ||
 			response.sourcePeer !== peer ||
@@ -652,7 +741,10 @@ async function attemptCreatorSuccessorMaterial(
 		}
 		cause = cause.cause;
 	}
-	const terminal = framingViolation || (phase === "response" && !retryableUnavailable) || (phase === "signing" && !controller.signal.aborted);
+	const terminal =
+		framingViolation ||
+		(phase === "response" && !retryableUnavailable) ||
+		(phase === "signing" && !controller.signal.aborted);
 	return { kind: terminal ? "terminal" : "transient", failure: primary };
 }
 
@@ -823,7 +915,8 @@ export function captureCreatorSuccessorDepartedCarrier(value: unknown): CreatorS
 	const output: Record<string, Uint8Array> = {};
 	for (const key of DEPARTED_CARRIER_KEYS) {
 		const field: unknown = Reflect.get(value, key);
-		const bound = key === "exactCanonicalCloseMembershipBytes" ? CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES : DEPARTED_RECORD_MAX_BYTES;
+		const bound =
+			key === "exactCanonicalCloseMembershipBytes" ? CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES : DEPARTED_RECORD_MAX_BYTES;
 		if (!(field instanceof Uint8Array) || field.byteLength === 0 || field.byteLength > bound) return undefined;
 		output[key] = Uint8Array.from(field);
 	}
@@ -857,7 +950,9 @@ async function serveDeparted(
 		return;
 	}
 	const carrier = captureCreatorSuccessorDepartedCarrier(
-		await Promise.resolve().then(() => input.departed?.(scope)).catch(() => undefined)
+		await Promise.resolve()
+			.then(() => input.departed?.(scope))
+			.catch(() => undefined)
 	);
 	const response = {
 		...(carrier === undefined ? { kind: DEPARTED_UNAVAILABLE_KIND } : { kind: DEPARTED_RESPONSE_KIND, ...carrier }),
@@ -954,8 +1049,23 @@ async function attemptDeparted(
 		const bytes = await stream.read(MAX_BYTES, { signal: controller.signal });
 		if (refusalOf(bytes, nonce, input.transport.localPeerId, peer) !== undefined) return undefined;
 		const kind = (decodeCanonical(bytes, FRAME_LIMITS) as Record<string, unknown> | null)?.kind;
-		const common = ["author", "departedAnchor", "departedEpoch", "kind", "manifestDigest", "nonce", "requesterPeer", "signature", "sourcePeer", "version"];
-		const response = exactFrame(bytes, FRAME_LIMITS, kind === DEPARTED_RESPONSE_KIND ? [...common, ...DEPARTED_CARRIER_KEYS] : common);
+		const common = [
+			"author",
+			"departedAnchor",
+			"departedEpoch",
+			"kind",
+			"manifestDigest",
+			"nonce",
+			"requesterPeer",
+			"signature",
+			"sourcePeer",
+			"version",
+		];
+		const response = exactFrame(
+			bytes,
+			FRAME_LIMITS,
+			kind === DEPARTED_RESPONSE_KIND ? [...common, ...DEPARTED_CARRIER_KEYS] : common
+		);
 		const { signature: responseSignature, ...proof } = response;
 		if (
 			(response.kind !== DEPARTED_RESPONSE_KIND && response.kind !== DEPARTED_UNAVAILABLE_KIND) ||

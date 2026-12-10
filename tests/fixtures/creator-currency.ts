@@ -7,9 +7,9 @@ import type { V3RoomCurrencyStatement } from "../../packages/node/src/v3-room.js
  * @param creator - The creator's open room, if the fixture has it.
  * @returns `{ currency }`, or `{}` when the creator has no statement to give.
  */
-export function creatorCurrency(
-	creator: { currencyStatement?(): V3RoomCurrencyStatement } | undefined
-): { currency?: V3RoomCurrencyStatement } {
+export function creatorCurrency(creator: { currencyStatement?(): V3RoomCurrencyStatement } | undefined): {
+	currency?: V3RoomCurrencyStatement;
+} {
 	let currency: V3RoomCurrencyStatement | undefined;
 	try {
 		currency = creator?.currencyStatement?.();

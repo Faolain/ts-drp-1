@@ -35,7 +35,12 @@ async function roomJournal(label: string) {
 	const installed = await journal.installGenesis(material.install);
 	if (!installed.ok) throw new Error(`fixture refused: ${JSON.stringify(installed)}`);
 	// The host's private filesystem address of the journal file.
-	const file = `${join(root, `${createHash("sha256").update(JSON.stringify(["journal", "room"])).digest("hex")}.sqlite`)}.drp-live-journal-v1.sqlite`;
+	const file = `${join(
+		root,
+		`${createHash("sha256")
+			.update(JSON.stringify(["journal", "room"]))
+			.digest("hex")}.sqlite`
+	)}.drp-live-journal-v1.sqlite`;
 	return { journal, file };
 }
 function committedRows(filename: string): number {

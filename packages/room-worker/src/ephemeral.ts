@@ -3,10 +3,7 @@
  * Kept dependency-free so @ts-drp/room-worker stays light on both page and worker sides.
  */
 
-export type RoomWorkerEphemeralDeliveryClass =
-	| "reliable-unordered"
-	| "unreliable-sequenced"
-	| "unreliable-unordered";
+export type RoomWorkerEphemeralDeliveryClass = "reliable-unordered" | "unreliable-sequenced" | "unreliable-unordered";
 
 export interface RoomWorkerEphemeralPublishInput {
 	readonly class: RoomWorkerEphemeralDeliveryClass;
@@ -39,14 +36,13 @@ const MAX_PEER_ID_LENGTH = 256;
 const textEncoder = new TextEncoder();
 
 export function isEphemeralDeliveryClass(value: unknown): value is RoomWorkerEphemeralDeliveryClass {
-	return (
-		value === "reliable-unordered" ||
-		value === "unreliable-sequenced" ||
-		value === "unreliable-unordered"
-	);
+	return value === "reliable-unordered" || value === "unreliable-sequenced" || value === "unreliable-unordered";
 }
 
-export function isValidEphemeralKey(deliveryClass: RoomWorkerEphemeralDeliveryClass, key: unknown): key is string | null {
+export function isValidEphemeralKey(
+	deliveryClass: RoomWorkerEphemeralDeliveryClass,
+	key: unknown
+): key is string | null {
 	if (deliveryClass === "unreliable-sequenced") {
 		if (typeof key !== "string" || key.length === 0) return false;
 		return textEncoder.encode(key).byteLength <= ROOM_WORKER_EPHEMERAL_MAX_KEY_BYTES;
@@ -60,12 +56,14 @@ export function isValidEphemeralPayload(payload: unknown): payload is Uint8Array
 
 export function isValidEphemeralRecipients(recipients: unknown): recipients is readonly string[] | null {
 	if (recipients === null) return true;
-	if (!Array.isArray(recipients) || recipients.length === 0 || recipients.length > ROOM_WORKER_EPHEMERAL_MAX_RECIPIENTS) {
+	if (
+		!Array.isArray(recipients) ||
+		recipients.length === 0 ||
+		recipients.length > ROOM_WORKER_EPHEMERAL_MAX_RECIPIENTS
+	) {
 		return false;
 	}
-	return recipients.every(
-		(peer) => typeof peer === "string" && peer.length > 0 && peer.length <= MAX_PEER_ID_LENGTH
-	);
+	return recipients.every((peer) => typeof peer === "string" && peer.length > 0 && peer.length <= MAX_PEER_ID_LENGTH);
 }
 
 export function isValidEphemeralPublishInput(input: unknown): input is RoomWorkerEphemeralPublishInput {
@@ -87,7 +85,11 @@ export function isValidEphemeralFrame(frame: unknown): frame is RoomWorkerEpheme
 	if (!isValidEphemeralPayload(candidate.payload)) return false;
 	if (typeof candidate.sequence !== "number" || !Number.isSafeInteger(candidate.sequence)) return false;
 	if (candidate.class === "unreliable-sequenced" ? candidate.sequence < 1 : candidate.sequence !== 0) return false;
-	if (typeof candidate.sender !== "string" || candidate.sender.length === 0 || candidate.sender.length > MAX_PEER_ID_LENGTH) {
+	if (
+		typeof candidate.sender !== "string" ||
+		candidate.sender.length === 0 ||
+		candidate.sender.length > MAX_PEER_ID_LENGTH
+	) {
 		return false;
 	}
 	return true;

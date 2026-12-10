@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { createEphemeralChannel, type EphemeralChannel, type EphemeralIngress, type EphemeralStats } from "../src/index.js";
+import {
+	createEphemeralChannel,
+	type EphemeralChannel,
+	type EphemeralIngress,
+	type EphemeralStats,
+} from "../src/index.js";
 
 // Authority-bound (v3-room) channels across epoch rollovers, with every count deterministic.
 //
@@ -231,13 +236,16 @@ describe("authority-bound ephemeral stream across epoch rollovers", () => {
 		await x.move("after-all");
 		// X still addresses everyone it believes is a writer under epoch 0; nobody delivers it any more.
 		expect(room.wire.length - before).toBe(3);
-		for (const receiver of CONTINUING) expect(room.deliveredFrom(receiver, "peer-x").includes("peer-x:after-all")).toBe(false);
+		for (const receiver of CONTINUING)
+			expect(room.deliveredFrom(receiver, "peer-x").includes("peer-x:after-all")).toBe(false);
 		// Replaying X's genuine epoch-0 frames into receivers that installed epoch 1 is refused too.
 		for (const wire of room.wire.filter((entry) => entry.sender === "peer-x")) room.inject("peer-c", wire);
 		expect(room.deliveredFrom("peer-c", "peer-x")).toEqual(["peer-x:e0"]);
 		// Window bound: A's frame sent under epoch 0, injected into C on epoch 2, is refused (two epochs).
 		await a.move("a-e1");
-		const aEpoch0 = room.wire.find((entry) => entry.sender === "peer-a" && entry.senderEpoch === 0 && entry.to === "peer-c");
+		const aEpoch0 = room.wire.find(
+			(entry) => entry.sender === "peer-a" && entry.senderEpoch === 0 && entry.to === "peer-c"
+		);
 		expect(aEpoch0).toBeDefined();
 		c.install(2);
 		const cMismatch = c.stats().authorityMismatch;
@@ -317,7 +325,10 @@ describe("authority-bound ephemeral stream across epoch rollovers", () => {
 		room.peers.delete("peer-x");
 		room.roster.delete("peer-x");
 		const versions = (sender: string, from: number): number[] =>
-			room.wire.slice(from).filter((entry) => entry.sender === sender).map((entry) => entry.bytes[0] ?? -1);
+			room.wire
+				.slice(from)
+				.filter((entry) => entry.sender === sender)
+				.map((entry) => entry.bytes[0] ?? -1);
 		for (const peer of [c, a, b]) await peer.move("e0");
 		c.install(1);
 		let mark = room.wire.length;

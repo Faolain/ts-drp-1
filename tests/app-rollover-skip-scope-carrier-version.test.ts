@@ -131,17 +131,33 @@ function wired(server: Server) {
 	return { port, attempts: () => attempts, open: () => open, outcomes };
 }
 
-const serverInput = (departed?: (scope: current.CreatorSuccessorDepartedScope) => current.CreatorSuccessorDepartedCarrier | undefined) => ({
-	identity: { author: creatorAuthor, sign: sign(creatorSeed), isAuthorizedAuthor: (author: string) => author === writerAuthor },
+const serverInput = (
+	departed?: (scope: current.CreatorSuccessorDepartedScope) => current.CreatorSuccessorDepartedCarrier | undefined
+) => ({
+	identity: {
+		author: creatorAuthor,
+		sign: sign(creatorSeed),
+		isAuthorizedAuthor: (author: string) => author === writerAuthor,
+	},
 	localPeerId: CREATOR,
 	manifestDigest,
 	material: auxiliary as unknown as current.CreatorSuccessorAuxiliaryMaterial,
 	connectedPeers: () => [MEMBER],
 	...(departed === undefined ? {} : { departed }),
 });
-const memberIdentity = { author: writerAuthor, sign: sign(writerSeed), isAuthorizedAuthor: (candidate: string) => candidate === creatorAuthor };
+const memberIdentity = {
+	author: writerAuthor,
+	sign: sign(writerSeed),
+	isAuthorizedAuthor: (candidate: string) => candidate === creatorAuthor,
+};
 const askDeparted = (port: SnapshotChunkProtocolPort, scope = departedScope) =>
-	current.receiveCreatorSuccessorDepartedCarrier({ transport: port, identity: memberIdentity, peers: [CREATOR], manifestDigest, departed: scope });
+	current.receiveCreatorSuccessorDepartedCarrier({
+		transport: port,
+		identity: memberIdentity,
+		peers: [CREATOR],
+		manifestDigest,
+		departed: scope,
+	});
 const fetchMaterial = (
 	module: typeof current | typeof previous,
 	port: SnapshotChunkProtocolPort,
@@ -172,11 +188,17 @@ async function bounded<T>(promise: (lifetime: AbortSignal) => Promise<T>, guardM
 		clearTimeout(guard);
 	}
 }
-const report = (label: string, value: unknown) => process.stdout.write(`SKIP_SCOPE_VERSION ${label} ${JSON.stringify(value)}\n`);
+const report = (label: string, value: unknown) =>
+	process.stdout.write(`SKIP_SCOPE_VERSION ${label} ${JSON.stringify(value)}\n`);
 
 it("new member, new creator: the departed carrier arrives intact (control)", async () => {
-	const linked = wired(current.createCreatorSuccessorMaterialServer(serverInput((scope) =>
-		scope.epoch === departedScope.epoch && scope.anchorDigest === departedScope.anchorDigest ? carrier : undefined)));
+	const linked = wired(
+		current.createCreatorSuccessorMaterialServer(
+			serverInput((scope) =>
+				scope.epoch === departedScope.epoch && scope.anchorDigest === departedScope.anchorDigest ? carrier : undefined
+			)
+		)
+	);
 	const result = await bounded(() => askDeparted(linked.port));
 	report("new-new", { ms: Math.round(result.ms), outcomes: linked.outcomes, received: result.value !== undefined });
 	expect(result.guarded).toBe(false);
@@ -193,8 +215,12 @@ it("new member, new creator: the departed carrier arrives intact (control)", asy
 });
 
 it("new member, new creator: a member the creator does not authorize gets a refusal and no carrier", async () => {
-	const linked = wired(current.createCreatorSuccessorMaterialServer({ ...serverInput(() => carrier),
-		identity: { author: creatorAuthor, sign: sign(creatorSeed), isAuthorizedAuthor: () => false } }));
+	const linked = wired(
+		current.createCreatorSuccessorMaterialServer({
+			...serverInput(() => carrier),
+			identity: { author: creatorAuthor, sign: sign(creatorSeed), isAuthorizedAuthor: () => false },
+		})
+	);
 	const result = await bounded(() => askDeparted(linked.port));
 	expect(result.value).toBeUndefined();
 	expect(result.guarded).toBe(false);
@@ -202,10 +228,20 @@ it("new member, new creator: a member the creator does not authorize gets a refu
 });
 
 it("new member, old creator (cf77f260): no carrier, at once, and the member's material fetch still works", async () => {
-	const linked = wired(previous.createCreatorSuccessorMaterialServer(serverInput() as Parameters<typeof previous.createCreatorSuccessorMaterialServer>[0]));
+	const linked = wired(
+		previous.createCreatorSuccessorMaterialServer(
+			serverInput() as Parameters<typeof previous.createCreatorSuccessorMaterialServer>[0]
+		)
+	);
 	const asked = await bounded(() => askDeparted(linked.port));
-	report("new-member-old-creator", { ms: Math.round(asked.ms), outcomes: linked.outcomes, received: asked.value !== undefined,
-		guarded: asked.guarded, attempts: linked.attempts(), open: linked.open() });
+	report("new-member-old-creator", {
+		ms: Math.round(asked.ms),
+		outcomes: linked.outcomes,
+		received: asked.value !== undefined,
+		guarded: asked.guarded,
+		attempts: linked.attempts(),
+		open: linked.open(),
+	});
 	// The old server does not know the kind: its control returns false and the owner aborts the stream.
 	expect(linked.outcomes).toEqual(["not-a-control-frame"]);
 	expect(asked.value).toBeUndefined();
@@ -225,15 +261,23 @@ it("old member (cf77f260), new creator: the old member's material requests are s
 	const viaPrevious = "value" in membership ? membership.value : undefined;
 	// The checkpoint request (v2): this server holds no checkpoint, so a signed unavailable, as before.
 	const checkpoint = await bounded((lifetime) => fetchMaterial(previous, linked.port, lifetime, "checkpoint"), 3_000);
-	report("old-member-new-creator", { membership: viaPrevious === undefined ? String((membership as { error: unknown }).error) : "received",
-		checkpoint: "error" in checkpoint ? String(checkpoint.error).slice(0, 200) : "received", outcomes: linked.outcomes });
+	report("old-member-new-creator", {
+		membership: viaPrevious === undefined ? String((membership as { error: unknown }).error) : "received",
+		checkpoint: "error" in checkpoint ? String(checkpoint.error).slice(0, 200) : "received",
+		outcomes: linked.outcomes,
+	});
 	expect(viaPrevious).toBeDefined();
 	expect(viaPrevious?.exactCanonicalSettlementBytes).toEqual(auxiliary.exactCanonicalSettlementBytes);
 	expect(viaPrevious?.exactCanonicalHistoryBytes).toEqual(auxiliary.exactCanonicalHistoryBytes);
 	expect(linked.outcomes.every((outcome) => outcome === "handled")).toBe(true);
 	// Same with the old server: the old pair's checkpoint outcome is the reference for the new server's.
-	const old = wired(previous.createCreatorSuccessorMaterialServer(serverInput() as Parameters<typeof previous.createCreatorSuccessorMaterialServer>[0]));
+	const old = wired(
+		previous.createCreatorSuccessorMaterialServer(
+			serverInput() as Parameters<typeof previous.createCreatorSuccessorMaterialServer>[0]
+		)
+	);
 	const reference = await bounded((lifetime) => fetchMaterial(previous, old.port, lifetime, "checkpoint"), 3_000);
-	const shape = (value: typeof checkpoint) => ("error" in value ? String(value.error).replace(/\d+ms|\d+/gu, "N") : "received");
+	const shape = (value: typeof checkpoint) =>
+		"error" in value ? String(value.error).replace(/\d+ms|\d+/gu, "N") : "received";
 	expect(shape(checkpoint)).toBe(shape(reference));
 });

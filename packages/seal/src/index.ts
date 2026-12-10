@@ -738,7 +738,9 @@ export async function createSealVoter(
 						request: preparedPrepare.signingRequest,
 						signer,
 					});
-					if (!(await verifyEd25519Async(prepareSignature, preparedPrepare.registeredDigest, preparedPrepare.publicKey))) {
+					if (
+						!(await verifyEd25519Async(prepareSignature, preparedPrepare.registeredDigest, preparedPrepare.publicKey))
+					) {
 						return failure("invalid-signature");
 					}
 					const prepareCarrier = Object.freeze({
@@ -765,10 +767,7 @@ export async function createSealVoter(
 					});
 					if (!preparedCommit.ok) return failure(preparedCommit.reason);
 					if (preparedCommit.valueDigest !== request.valueDigest) return failure("DURABLE_QC_INVALID");
-					bindSealSigningRequest(
-						preparedCommit.signingRequest,
-						nativeSigningAdmissionFactory(input.store, enrollment)
-					);
+					bindSealSigningRequest(preparedCommit.signingRequest, nativeSigningAdmissionFactory(input.store, enrollment));
 					const commitSignature = await signSealRegisteredDigest({
 						request: preparedCommit.signingRequest,
 						signer,

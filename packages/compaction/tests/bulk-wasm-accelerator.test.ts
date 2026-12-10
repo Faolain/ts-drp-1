@@ -1,4 +1,5 @@
 import { compareBytes, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { Keychain } from "@ts-drp/keychain";
 import {
 	digestReceivedVertexPreimage,
 	verifyEd25519Async,
@@ -10,20 +11,23 @@ import { describe, expect, it } from "vitest";
 
 import {
 	ARCHIVE_SCHEMA_VERSION_V2,
-	CompactMerkleAccumulator,
-	DEFAULT_ED25519_MIN_BATCH_SIZE,
-	MAX_WASM_DEFLATE_INPUT_BYTES,
-	MAX_WASM_ED25519_BATCH_SIZE,
+	type ArchiveColumnarFullRecord,
+	type ArchiveLimits,
 	buildArchiveSegmentV2,
+	CompactMerkleAccumulator,
 	compressDeflateRaw,
 	decodeColumnarArchiveSegmentChunks,
+	DEFAULT_ED25519_MIN_BATCH_SIZE,
 	deflateRawPure,
 	deflateRawWasm,
+	type Ed25519BatchVerifyItem,
 	ed25519StrictPrecheckBytes,
 	encodeColumnarArchiveSegmentChunks,
 	generateArchiveMirrorKeyPair,
 	inflateRawBoundedPure,
 	isWasmAcceleratorAvailable,
+	MAX_WASM_DEFLATE_INPUT_BYTES,
+	MAX_WASM_ED25519_BATCH_SIZE,
 	packColumnarArchiveSegmentWasm,
 	signArchiveAvailabilityReceipt,
 	verifyArchiveAvailabilityReceipt,
@@ -32,11 +36,7 @@ import {
 	verifyArchiveSignatureBatchStrict,
 	verifyEd25519BatchStrictSync,
 	verifyEd25519StrictPureTs,
-	type ArchiveColumnarFullRecord,
-	type ArchiveLimits,
-	type Ed25519BatchVerifyItem,
 } from "../src/index.js";
-import { Keychain } from "@ts-drp/keychain";
 
 const L_BIGINT = (BigInt(1) << BigInt(252)) + BigInt("27742317777372353535851937790883648493");
 const P_BIGINT = (BigInt(1) << BigInt(255)) - BigInt(19);
@@ -63,7 +63,7 @@ function fromHex(h: string): Uint8Array {
 function leBytesToBigInt(bytes: Uint8Array): bigint {
 	let out = BigInt(0);
 	for (let i = bytes.byteLength - 1; i >= 0; i--) {
-		out = (out << BigInt(8)) | BigInt(bytes[i]!);
+		out = (out << BigInt(8)) | BigInt(bytes[i]);
 	}
 	return out;
 }
@@ -96,9 +96,11 @@ function makeVertexRecords(input: {
 	authors: readonly string[];
 	withSettlement?: boolean;
 	withFloat64?: boolean;
-	signFn?: (digest: Uint8Array, i: number) => Uint8Array;
+	signFn?(digest: Uint8Array, i: number): Uint8Array;
 }): { anchor: string; records: ArchiveColumnarFullRecord[] } {
-	const anchor = hex(hashDomain("ts-drp/epoch-anchor/v3", encodeCanonical({ objectId: input.objectId, epoch: input.epoch })));
+	const anchor = hex(
+		hashDomain("ts-drp/epoch-anchor/v3", encodeCanonical({ objectId: input.objectId, epoch: input.epoch }))
+	);
 	const kp = generateKeyPairSync("ed25519");
 	const defaultSig = new Uint8Array(sign(null, Buffer.from("default-sig"), kp.privateKey));
 	const seqByAuthor = new Map<string, number>();
@@ -106,7 +108,7 @@ function makeVertexRecords(input: {
 	let prev = anchor;
 	const records: ArchiveColumnarFullRecord[] = [];
 	for (let i = 0; i < input.count; i++) {
-		const author = input.authors[i % input.authors.length]!;
+		const author = input.authors[i % input.authors.length];
 		const seq = seqByAuthor.get(author) ?? 0;
 		seqByAuthor.set(author, seq + 1);
 		const deps = i === 0 ? [anchor] : i % 7 === 0 ? [anchor, extDep, prev].sort() : [prev];
@@ -169,24 +171,24 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			new Uint8Array(259).fill(0x42),
 			new Uint8Array(517).fill(0x43),
 			// Exact window-distance boundary tests (dist=1, 512, 513, 32768, 32769)
-			(() => {
+			((): Uint8Array => {
 				const b = new Uint8Array(32800);
 				for (let i = 0; i < b.length; i++) b[i] = (i * 29 + 7) & 0xff;
 				b.set(b.subarray(0, 20), 32768);
 				return b;
 			})(),
 			// Multi-block incompressible stored-block boundary (65535, 65536, 70000 bytes)
-			(() => {
+			((): Uint8Array => {
 				const b = new Uint8Array(65535);
 				for (let i = 0; i < b.length; i++) b[i] = nextRand() & 0xff;
 				return b;
 			})(),
-			(() => {
+			((): Uint8Array => {
 				const b = new Uint8Array(65536);
 				for (let i = 0; i < b.length; i++) b[i] = nextRand() & 0xff;
 				return b;
 			})(),
-			(() => {
+			((): Uint8Array => {
 				const b = new Uint8Array(70000);
 				for (let i = 0; i < b.length; i++) b[i] = nextRand() & 0xff;
 				return b;
@@ -208,12 +210,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 		// 2,048 randomized differential fuzz cases covering random, structured, repetitive, and mixed compressibility
 		for (let i = 0; i < 2_048; i++) {
 			const mode = i & 3;
-			const len =
-				i < 256
-					? i
-					: i < 1536
-						? 1 + (nextRand() % 2048)
-						: 2048 + (nextRand() % 8192);
+			const len = i < 256 ? i : i < 1536 ? 1 + (nextRand() % 2048) : 2048 + (nextRand() % 8192);
 			const buf = new Uint8Array(len);
 			if (mode === 0) {
 				for (let j = 0; j < len; j++) buf[j] = nextRand() & 0xff; // high entropy
@@ -222,7 +219,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 				for (let j = 0; j < len; j++) buf[j] = nextRand() % alphabet; // dense LZ77 matches
 			} else if (mode === 2) {
 				const patternLen = 1 + (nextRand() % 37);
-				for (let j = 0; j < len; j++) buf[j] = (j % patternLen) ^ (i & 0xff); // periodic
+				for (let j = 0; j < len; j++) buf[j] = j % patternLen ^ (i & 0xff); // periodic
 			} else {
 				// Realistic mixed ASCII + binary runs
 				let pos = 0;
@@ -248,7 +245,9 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			deflateRawWasm(new Uint8Array(16), deflateRawPure, { maxInputBytes: MAX_WASM_DEFLATE_INPUT_BYTES + 1 })
 		).toThrow(RangeError);
 		const overCapBuf = new Uint8Array(256).fill(0x55);
-		expect(compareBytes(deflateRawWasm(overCapBuf, deflateRawPure, { maxInputBytes: 64 }), deflateRawPure(overCapBuf))).toBe(0);
+		expect(
+			compareBytes(deflateRawWasm(overCapBuf, deflateRawPure, { maxInputBytes: 64 }), deflateRawPure(overCapBuf))
+		).toBe(0);
 	}, 60_000);
 
 	it("proves 100% bit-exact columnar segment pack parity (contentChunk, segmentDigest, archiveIndexRoot) across multi-author, settlementSource, UTF-8 author, and fallback shapes", () => {
@@ -339,15 +338,17 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			});
 			expect(decoded.records).toHaveLength(records.length);
 			for (let i = 0; i < records.length; i++) {
-				expect(decoded.records[i]!.vertexDigest).toBe(records[i]!.vertexDigest);
-				expect(compareBytes(decoded.records[i]!.exactCanonicalPreimageBytes, records[i]!.exactCanonicalPreimageBytes)).toBe(0);
-				expect(compareBytes(decoded.records[i]!.detachedSignature, records[i]!.detachedSignature)).toBe(0);
+				expect(decoded.records[i].vertexDigest).toBe(records[i].vertexDigest);
+				expect(
+					compareBytes(decoded.records[i].exactCanonicalPreimageBytes, records[i].exactCanonicalPreimageBytes)
+				).toBe(0);
+				expect(compareBytes(decoded.records[i].detachedSignature, records[i].detachedSignature)).toBe(0);
 			}
 
 			// Identical segmentDigest & RFC 9162 archiveIndexRoot
 			const seg = buildArchiveSegmentV2({ objectId: sc.objectId, epoch: sc.epoch, records, limits });
 			expect(seg.chunks).toHaveLength(2);
-			expect(compareBytes(seg.chunks[0]!.bytes, pure.contentChunk)).toBe(0);
+			expect(compareBytes(seg.chunks[0].bytes, pure.contentChunk)).toBe(0);
 			const acc = new CompactMerkleAccumulator();
 			acc.append(seg.exactCanonicalIndexEntryBytes);
 			expect(acc.root().byteLength).toBe(32);
@@ -361,7 +362,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			authors: ["55".repeat(32)],
 		});
 		const tamperedDig = badDigRecs.slice();
-		tamperedDig[2] = { ...tamperedDig[2]!, vertexDigest: "ff".repeat(32) };
+		tamperedDig[2] = { ...tamperedDig[2], vertexDigest: "ff".repeat(32) };
 		expect(() =>
 			encodeColumnarArchiveSegmentChunks({
 				objectId: "room:err-check",
@@ -443,7 +444,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 		const keychain = new Keychain({ private_key_seed: "track-14e-ed25519-strict-test-seed" });
 		await keychain.start();
 		try {
-			const kcPub = fromHex(keychain.localAuthorId!);
+			const kcPub = fromHex(keychain.localAuthorId);
 			const validItems: Ed25519BatchVerifyItem[] = [];
 
 			// 1. Cross-check 1,000 genuine signatures produced by @ts-drp/keychain (same author)
@@ -466,7 +467,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 
 			// Cross-check a sample against @ts-drp/protocol-v3 strict verifier (zip215: false)
 			for (let i = 0; i < 1_000; i += 25) {
-				const it = validItems[i]!;
+				const it = validItems[i];
 				expect(await verifyEd25519Async(it.signature, it.message, it.publicKey)).toBe(true);
 			}
 
@@ -485,7 +486,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			expect(distRes.backend).toBe("wasm-batch");
 
 			// 3. Adversarial strict zip215:false rejection corpus
-			const baseItem = validItems[0]!;
+			const baseItem = validItems[0];
 			const adversarialCases: Array<{ name: string; item: Ed25519BatchVerifyItem }> = [];
 
 			// 3a. Malleated S + L (and boundary S = L, S = 2^256 - 1)
@@ -507,19 +508,19 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 			const nonCanonPoints: Uint8Array[] = [
 				bigIntToLe32(P_BIGINT), // y == p
 				bigIntToLe32(P_BIGINT + BigInt(1)), // y == p + 1
-				(() => {
+				((): Uint8Array => {
 					const b = bigIntToLe32(BigInt(1));
 					b[31] |= 0x80; // x=0, y=1, sign=1
 					return b;
 				})(),
-				(() => {
+				((): Uint8Array => {
 					const b = bigIntToLe32(P_BIGINT - BigInt(1));
 					b[31] |= 0x80; // x=0, y=p-1, sign=1
 					return b;
 				})(),
 			];
 			for (let i = 0; i < nonCanonPoints.length; i++) {
-				const pt = nonCanonPoints[i]!;
+				const pt = nonCanonPoints[i];
 				const badR = new Uint8Array(64);
 				badR.set(pt, 0);
 				badR.set(baseItem.signature.subarray(32, 64), 32);
@@ -529,7 +530,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 
 			// 3c. ALL 8 small-order torsion points as BOTH pubkey A and signature R
 			for (let i = 0; i < SMALL_ORDER_HEX.length; i++) {
-				const torsion = fromHex(SMALL_ORDER_HEX[i]!);
+				const torsion = fromHex(SMALL_ORDER_HEX[i]);
 				adversarialCases.push({ name: `small-order A #${i}`, item: { ...baseItem, publicKey: torsion } });
 				const badRSig = new Uint8Array(64);
 				badRSig.set(torsion, 0);
@@ -562,9 +563,9 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 
 			// 4. 1-of-1,000 and multi-poisoned batch fallback exact index reporting
 			const poisoned1 = validItems.slice();
-			const flipped = new Uint8Array(poisoned1[613]!.signature);
+			const flipped = new Uint8Array(poisoned1[613].signature);
 			flipped[5] ^= 0x80;
-			poisoned1[613] = { ...poisoned1[613]!, signature: flipped };
+			poisoned1[613] = { ...poisoned1[613], signature: flipped };
 			const p1Res = await verifyArchiveSignatureBatchStrict(poisoned1);
 			expect(p1Res.allValid).toBe(false);
 			expect(p1Res.verifiedCount).toBe(999);
@@ -573,9 +574,9 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 
 			const poisonedMulti = validItems.slice();
 			for (const idx of [0, 404, 999]) {
-				const s = new Uint8Array(poisonedMulti[idx]!.signature);
+				const s = new Uint8Array(poisonedMulti[idx].signature);
 				s[63] ^= 0x01;
-				poisonedMulti[idx] = { ...poisonedMulti[idx]!, signature: s };
+				poisonedMulti[idx] = { ...poisonedMulti[idx], signature: s };
 			}
 			const pmRes = verifyEd25519BatchStrictSync(poisonedMulti);
 			expect(pmRes.allValid).toBe(false);
@@ -592,7 +593,7 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 
 			// Direct pure-TS BigInt zip215:false parity check (browser sync fallback without WASM or Node crypto)
 			for (let i = 0; i < 16; i++) {
-				const it = validItems[i]!;
+				const it = validItems[i];
 				expect(verifyEd25519StrictPureTs(it.signature, it.message, it.publicKey)).toBe(true);
 			}
 			for (const tc of adversarialCases) {
@@ -644,9 +645,9 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 
 		// Poison 1 signature + 1 missing key in segment audit
 		const poisonedRecs = records.slice();
-		const badSig = new Uint8Array(poisonedRecs[42]!.detachedSignature);
+		const badSig = new Uint8Array(poisonedRecs[42].detachedSignature);
 		badSig[0] ^= 0x04;
-		poisonedRecs[42] = { ...poisonedRecs[42]!, detachedSignature: badSig };
+		poisonedRecs[42] = { ...poisonedRecs[42], detachedSignature: badSig };
 		const auditFail = await verifyArchiveSegmentSignaturesBatch({
 			records: poisonedRecs,
 			resolvePublicKey: (_r, idx) => (idx === 10 ? null : pubRaw),
@@ -696,25 +697,26 @@ describe("Track 14e: Coarse-Grained Bulk WASM Accelerator (Columnar Deflate + Ba
 		const batchReceipts = await verifyArchiveAvailabilityReceiptBatch(inputs);
 		expect(batchReceipts).toHaveLength(24);
 		for (let i = 0; i < 24; i++) {
-			const single = await verifyArchiveAvailabilityReceipt(inputs[i]!);
-			const batchItem = batchReceipts[i]!;
+			const single = await verifyArchiveAvailabilityReceipt(inputs[i]);
+			const batchItem = batchReceipts[i];
 			expect(batchItem.ok).toBe(single.ok);
 			if (!single.ok && !batchItem.ok) {
 				expect(batchItem.code).toBe(single.code);
 			}
 		}
-		expect(batchReceipts[17]!.ok).toBe(false);
+		expect(batchReceipts[17].ok).toBe(false);
 
 		// Codex P2 parity: when WebCrypto SubtleCrypto is unavailable, batch and single receipt verifiers both fail closed
 		const origCrypto = globalThis.crypto;
 		Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true, writable: true });
 		try {
-			const singleNoSubtle = await verifyArchiveAvailabilityReceipt(inputs[0]!);
-			const batchNoSubtle = await verifyArchiveAvailabilityReceiptBatch([inputs[0]!]);
+			const singleNoSubtle = await verifyArchiveAvailabilityReceipt(inputs[0]);
+			const batchNoSubtle = await verifyArchiveAvailabilityReceiptBatch([inputs[0]]);
+			const firstBatchNoSubtle = batchNoSubtle[0];
 			expect(singleNoSubtle.ok).toBe(false);
-			expect(batchNoSubtle[0]!.ok).toBe(false);
-			if (!singleNoSubtle.ok && !batchNoSubtle[0]!.ok) {
-				expect(batchNoSubtle[0]!.code).toBe(singleNoSubtle.code);
+			expect(firstBatchNoSubtle.ok).toBe(false);
+			if (!singleNoSubtle.ok && !firstBatchNoSubtle.ok) {
+				expect(firstBatchNoSubtle.code).toBe(singleNoSubtle.code);
 			}
 		} finally {
 			Object.defineProperty(globalThis, "crypto", { value: origCrypto, configurable: true, writable: true });

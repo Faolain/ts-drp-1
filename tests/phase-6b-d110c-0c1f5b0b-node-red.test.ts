@@ -216,7 +216,10 @@ describe("D.110c-0c1f5b0b Node settlement RED", () => {
 		expect(linked.retryPlan, "D110C_0C1F5B0B_RETRY_LEAVES_PLAN").toEqual(linked.linkedPlan);
 		expect(linked.retryLineage, "D110C_0C1F5B0B_RETRY_ISSUES_NOTHING").toEqual(linked.linkedLineage);
 		expect(result.localReopened, "D110C_0C1F5B0B_RESTART_PRECONDITION").toBe(true);
-		expect(result.lineage, "D110C_0C1F5B0B_RESTART_KEEPS_ONE_REPLACEMENT").toEqual({ exhausted: false, next: sequence + 1 });
+		expect(result.lineage, "D110C_0C1F5B0B_RESTART_KEEPS_ONE_REPLACEMENT").toEqual({
+			exhausted: false,
+			next: sequence + 1,
+		});
 		expect(result.plan).toMatchObject({
 			entries: [expect.objectContaining({ replacementSequence: sequence, sourceSequence: 1 })],
 		});

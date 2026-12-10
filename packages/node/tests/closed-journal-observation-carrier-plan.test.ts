@@ -8,7 +8,11 @@ import {
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalRetirementControl,
 } from "@ts-drp/live-journal";
-import { capturePromotionArray, capturePromotionBytes, capturePromotionRecord } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
+import {
+	capturePromotionArray,
+	capturePromotionBytes,
+	capturePromotionRecord,
+} from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -28,51 +32,120 @@ const CAP = { maxBytes: 786_432, maxItems: 65_536, maxDepth: 128 };
 const source = readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8");
 const parsed = ts.createSourceFile("creator-closed-rollback-data.ts", source, ts.ScriptTarget.Latest, true);
 function declaration(name: string): string | undefined {
-	const found = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+	const found = parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
 	// The owner's declaration is compiled into a function body here, where an `export` modifier cannot stand.
 	return found?.getText(parsed).replace(/^export\s+/u, "");
 }
 // The owner's carrier function and whatever helpers it uses, compiled from the owner's own declarations.
-const OWNERS = ["creatorIssuanceMaintenanceObservationCarriers", "closedJournalObservationControl", "closedJournalDrainPlanCarriers",
-	"closedJournalObservationRowsDigest", "closedRetirementBytes", "closedRetirementDigest", "closedObservationCarrierBytes"];
-const compiled = new Function("encodeCanonical", "hashDomain", "CLOSED_RETIREMENT_BYTES", "CanonicalEncodingError", "requireLaw",
-	"maintenanceWidthAtom", `${OWNERS.flatMap(name => declaration(name) ?? []).map(text => ts.transpile(text, { target: ts.ScriptTarget.ES2022 })).join("\n")}
-	return {carriers: creatorIssuanceMaintenanceObservationCarriers, carrierBytes: closedObservationCarrierBytes};`)(
-	encodeCanonical, hashDomain, CAP, CanonicalEncodingError,
-	(ok: boolean, reason = "internal-invariant") => { if (!ok) throw new TypeError(reason); }, Symbol("maintenance-width")) as {
+const OWNERS = [
+	"creatorIssuanceMaintenanceObservationCarriers",
+	"closedJournalObservationControl",
+	"closedJournalDrainPlanCarriers",
+	"closedJournalObservationRowsDigest",
+	"closedRetirementBytes",
+	"closedRetirementDigest",
+	"closedObservationCarrierBytes",
+];
+const compiled = new Function(
+	"encodeCanonical",
+	"hashDomain",
+	"CLOSED_RETIREMENT_BYTES",
+	"CanonicalEncodingError",
+	"requireLaw",
+	"maintenanceWidthAtom",
+	`${OWNERS.flatMap((name) => declaration(name) ?? [])
+		.map((text) => ts.transpile(text, { target: ts.ScriptTarget.ES2022 }))
+		.join("\n")}
+	return {carriers: creatorIssuanceMaintenanceObservationCarriers, carrierBytes: closedObservationCarrierBytes};`
+)(
+	encodeCanonical,
+	hashDomain,
+	CAP,
+	CanonicalEncodingError,
+	(ok: boolean, reason = "internal-invariant") => {
+		if (!ok) throw new TypeError(reason);
+	},
+	Symbol("maintenance-width")
+) as {
 	carriers: (input: Record<string, unknown>) => readonly unknown[];
 	carrierBytes: (value: unknown) => Uint8Array | undefined;
 };
 
 const objectId = "j19-room";
-const hex = (seed: number) => (seed.toString(16).padStart(8, "0")).repeat(8);
-const scopes = [0, 1, 2].map(epoch => ({ objectId, epoch, anchorDigest: hex(0xa0 + epoch) }));
+const hex = (seed: number) => seed.toString(16).padStart(8, "0").repeat(8);
+const scopes = [0, 1, 2].map((epoch) => ({ objectId, epoch, anchorDigest: hex(0xa0 + epoch) }));
 // A received native row (SQLite shape): about 1,105 B per frame, as j19 measured.
 function receivedFrame(scope: (typeof scopes)[number], sequence: number): Uint8Array {
-	return encodeCanonical(["accepted_entries", [scope.objectId, scope.epoch, scope.anchorDigest, sequence], {
-		journal_sequence: sequence, vertex_digest: hex(scope.epoch * 1000 + sequence), source_kind: "received",
-		received_preimage: new Uint8Array(764).fill(sequence & 0xff), received_signature: new Uint8Array(64).fill(7) }]);
+	return encodeCanonical([
+		"accepted_entries",
+		[scope.objectId, scope.epoch, scope.anchorDigest, sequence],
+		{
+			journal_sequence: sequence,
+			vertex_digest: hex(scope.epoch * 1000 + sequence),
+			source_kind: "received",
+			received_preimage: new Uint8Array(764).fill(sequence & 0xff),
+			received_signature: new Uint8Array(64).fill(7),
+		},
+	]);
 }
-const header = (scope: (typeof scopes)[number], next: number) => encodeCanonical(["scopes",
-	[scope.objectId, scope.epoch, scope.anchorDigest], { object_id: scope.objectId, epoch: scope.epoch,
-		anchor_digest: scope.anchorDigest, next_journal_sequence: next }]);
+const header = (scope: (typeof scopes)[number], next: number) =>
+	encodeCanonical([
+		"scopes",
+		[scope.objectId, scope.epoch, scope.anchorDigest],
+		{ object_id: scope.objectId, epoch: scope.epoch, anchor_digest: scope.anchorDigest, next_journal_sequence: next },
+	]);
 const perEpoch = [385, 160, 147]; // 692 rows; epoch 0's 385 are collectible at epoch 2's adoption (throughEpoch 0).
-const frames = scopes.map((scope, index) => Array.from({ length: perEpoch[index]! }, (_, sequence) => receivedFrame(scope, sequence)));
+const frames = scopes.map((scope, index) =>
+	Array.from({ length: perEpoch[index]! }, (_, sequence) => receivedFrame(scope, sequence))
+);
 const canonicalRows = scopes.flatMap((scope, index) => [header(scope, perEpoch[index]!), ...frames[index]!]);
 const rowsBytes = encodeCanonical(canonicalRows, { maxBytes: 4_194_304 }).byteLength;
 const image = { imageDigest: hex(0xbeef), scopeCount: 3, rowCount: 692, byteCharge: rowsBytes };
-const completed = { decisionDigest: hex(0xd1), sourceProofDigest: hex(0xd2), throughEpoch: 0,
-	protectedScopes: [scopes[1], scopes[2]] };
-const baseControl = { kind: "v3-live-journal-retirement-control-2", objectId, incarnation: hex(0xc0), revision: 6, sequence: 3,
-	active: null, completed, drain: null };
+const completed = {
+	decisionDigest: hex(0xd1),
+	sourceProofDigest: hex(0xd2),
+	throughEpoch: 0,
+	protectedScopes: [scopes[1], scopes[2]],
+};
+const baseControl = {
+	kind: "v3-live-journal-retirement-control-2",
+	objectId,
+	incarnation: hex(0xc0),
+	revision: 6,
+	sequence: 3,
+	active: null,
+	completed,
+	drain: null,
+};
 function planFor(rows: readonly Uint8Array[]) {
-	return { baseControl, sourceImage: image, prefixes: [{ scope: scopes[0], highWatermark: rows.length, rows: rows.map((bytes, sequence) => ({
-		journalSequence: sequence, vertexDigest: hex(sequence), author: hex(0x5000 + (sequence % 4)), authorSequence: sequence,
-		nativeFrameDigest: [...hashDomain("ts-drp/live-journal-native-frame/v1", bytes)].map(b => b.toString(16).padStart(2, "0")).join(""),
-		exactCanonicalNativeFrameBytes: bytes })) }], retiredEmptyHeaders: [], protectedHeaderScopes: [scopes[1], scopes[2]] };
+	return {
+		baseControl,
+		sourceImage: image,
+		prefixes: [
+			{
+				scope: scopes[0],
+				highWatermark: rows.length,
+				rows: rows.map((bytes, sequence) => ({
+					journalSequence: sequence,
+					vertexDigest: hex(sequence),
+					author: hex(0x5000 + (sequence % 4)),
+					authorSequence: sequence,
+					nativeFrameDigest: [...hashDomain("ts-drp/live-journal-native-frame/v1", bytes)]
+						.map((b) => b.toString(16).padStart(2, "0"))
+						.join(""),
+					exactCanonicalNativeFrameBytes: bytes,
+				})),
+			},
+		],
+		retiredEmptyHeaders: [],
+		protectedHeaderScopes: [scopes[1], scopes[2]],
+	};
 }
-const drainControl = (plan: unknown, cursor = 0) => ({ ...baseControl, revision: 7 + cursor / 16, drain: { plan, cursor, batches: cursor / 16,
-	residualImageDigest: hex(0xe0) } });
+const drainControl = (plan: unknown, cursor = 0) => ({
+	...baseControl,
+	revision: 7 + cursor / 16,
+	drain: { plan, cursor, batches: cursor / 16, residualImageDigest: hex(0xe0) },
+});
 const rest = { snapshot: null, ahe: null, floor: null, floorImage: null, snapshotInventory: null };
 
 describe("journal observation carrier at j19 widths (C1)", () => {
@@ -85,7 +158,10 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 	});
 
 	it("a drain control's carrier fits the one encode cap: the plan rides by digest, not beside the rows it duplicates", () => {
-		const carrier = compiled.carriers({ journal: { control: drainControl(planFor(frames[0]!)), image, canonicalRows }, ...rest })[0];
+		const carrier = compiled.carriers({
+			journal: { control: drainControl(planFor(frames[0]!)), image, canonicalRows },
+			...rest,
+		})[0];
 		const bytes = compiled.carrierBytes(carrier);
 		const width = encodeCanonical(carrier, { maxBytes: 4_194_304 }).byteLength;
 		expect(width, `journal observation carrier ${width}/${CAP.maxBytes}`).toBeLessThanOrEqual(CAP.maxBytes);
@@ -98,10 +174,18 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 		// The real carriers (creatorIssuanceMaintenanceObservationCarriers) and every forecast/readiness mirror of them:
 		// {control, image, canonicalRows} records given to an encoder or width measure. A mirror that kept the whole plan
 		// would refuse what the carrier itself now encodes (or admit what it cannot).
-		const MEASURES = new Set(["closedRetirementBytes", "maintenanceCanonicalWidth", "observe", "exactWidth", "record",
-			"canonicalRecordResourceForSizing"]);
+		const MEASURES = new Set([
+			"closedRetirementBytes",
+			"maintenanceCanonicalWidth",
+			"observe",
+			"exactWidth",
+			"record",
+			"canonicalRecordResourceForSizing",
+		]);
 		const unwrap = (node: ts.Expression): ts.Expression =>
-			ts.isNonNullExpression(node) || ts.isParenthesizedExpression(node) || ts.isAsExpression(node) ? unwrap(node.expression) : node;
+			ts.isNonNullExpression(node) || ts.isParenthesizedExpression(node) || ts.isAsExpression(node)
+				? unwrap(node.expression)
+				: node;
 		const projected = (node: ts.Expression): boolean => {
 			const value = unwrap(node);
 			if (!ts.isCallExpression(value) || !ts.isIdentifier(value.expression)) return false;
@@ -111,17 +195,27 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 		};
 		const offenders: string[] = [];
 		const check = (literal: ts.ObjectLiteralExpression, viaOwner: boolean): void => {
-			const names = literal.properties.map(property => property.name?.getText(parsed));
+			const names = literal.properties.map((property) => property.name?.getText(parsed));
 			if (!names.includes("control") || !names.includes("image") || !names.includes("canonicalRows")) return;
-			const control = literal.properties.find(property => property.name?.getText(parsed) === "control");
+			const control = literal.properties.find((property) => property.name?.getText(parsed) === "control");
 			const initializer = control !== undefined && ts.isPropertyAssignment(control) ? control.initializer : undefined;
 			// The resource program's journalControl composes its drain from the owner (checked below).
 			if (initializer !== undefined && ts.isIdentifier(initializer) && initializer.text === "journalControl") return;
 			// creatorIssuanceMaintenanceObservationCarriers projects a value or width-tree control itself; a footprint must
 			// already be the projection's.
-			if (initializer !== undefined && (projected(initializer) || (viaOwner && !(ts.isCallExpression(unwrap(initializer)) &&
-				(unwrap(initializer) as ts.CallExpression).expression.getText(parsed) === "resource")))) return;
-			offenders.push(`${parsed.getLineAndCharacterOfPosition(literal.getStart()).line + 1}: ${literal.getText(parsed).slice(0, 90)}`);
+			if (
+				initializer !== undefined &&
+				(projected(initializer) ||
+					(viaOwner &&
+						!(
+							ts.isCallExpression(unwrap(initializer)) &&
+							(unwrap(initializer) as ts.CallExpression).expression.getText(parsed) === "resource"
+						)))
+			)
+				return;
+			offenders.push(
+				`${parsed.getLineAndCharacterOfPosition(literal.getStart()).line + 1}: ${literal.getText(parsed).slice(0, 90)}`
+			);
 		};
 		const visit = (node: ts.Node): void => {
 			if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
@@ -132,8 +226,11 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 					if (MEASURES.has(callee)) check(value, false);
 					if (callee === "creatorIssuanceMaintenanceObservationCarriers")
 						for (const property of value.properties)
-							if (ts.isPropertyAssignment(property) && property.name.getText(parsed) === "journal" &&
-								ts.isObjectLiteralExpression(unwrap(property.initializer)))
+							if (
+								ts.isPropertyAssignment(property) &&
+								property.name.getText(parsed) === "journal" &&
+								ts.isObjectLiteralExpression(unwrap(property.initializer))
+							)
 								check(unwrap(property.initializer) as ts.ObjectLiteralExpression, true);
 				}
 			}
@@ -144,50 +241,105 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 		const owner = declaration("creatorIssuanceMaintenanceObservationCarriers") ?? "";
 		expect(owner).toMatch(/closedJournalObservationControl\(/u);
 		// The resource program's semantic journal progress holds the owner's observed plan.
-		const progress = source.slice(source.indexOf("const semanticJournalProgress"), source.indexOf("const journalControl = maximum("));
-		expect(progress).toMatch(/drain: record\(\{plan: observedJournalPlan,/u);
-		expect(source).toMatch(/const observedJournalPlan = closedJournalDrainPlanCarriers\(/u);
+		const progress = source.slice(
+			source.indexOf("const semanticJournalProgress"),
+			source.indexOf("const journalControl = maximum(")
+		);
+		expect(progress).toMatch(/drain:\s*record\(\{\s*plan:\s*observedJournalPlan,/u);
+		expect(source).toMatch(/const\s+observedJournalPlan\s*=\s*closedJournalDrainPlanCarriers\(/u);
 	});
 
 	it("a carrier with no drain is unchanged", () => {
 		const carrier = compiled.carriers({ journal: { control: baseControl, image, canonicalRows }, ...rest })[0];
 		expect(encodeCanonical(carrier, { maxBytes: 4_194_304 })).toEqual(
-			encodeCanonical({ control: baseControl, image, canonicalRows }, { maxBytes: 4_194_304 }));
+			encodeCanonical({ control: baseControl, image, canonicalRows }, { maxBytes: 4_194_304 })
+		);
 	});
 });
 
 // What the projection must not weaken: the exact plan stays the native carrier, compared byte for byte and charged on its
 // own; the carrier's digest still distinguishes every plan; sizing mirrors measure the same projection.
-const requireLaw = (ok: unknown, reason = "internal-invariant") => { if (!ok) throw new TypeError(reason); };
-const owner = (names: readonly string[], bindings: Record<string, unknown>) => new Function(...Object.keys(withExactStandIns(bindings)),
-	`"use strict"; ${names.map(name => ts.transpile(declaration(name)!, { target: ts.ScriptTarget.ES2022 })).join("\n")}
-	return {${names.join(", ")}};`)(...Object.values(withExactStandIns(bindings))) as Record<string, (...args: any[]) => any>;
+const requireLaw = (ok: unknown, reason = "internal-invariant") => {
+	if (!ok) throw new TypeError(reason);
+};
+const owner = (names: readonly string[], bindings: Record<string, unknown>) =>
+	new Function(
+		...Object.keys(withExactStandIns(bindings)),
+		`"use strict"; ${names.map((name) => ts.transpile(declaration(name)!, { target: ts.ScriptTarget.ES2022 })).join("\n")}
+	return {${names.join(", ")}};`
+	)(...Object.values(withExactStandIns(bindings))) as Record<string, (...args: any[]) => any>;
 const closedRetirementBytes = (value: unknown) => encodeCanonical(value, CAP);
 const closedRetirementDigest = (domain: string, ...parts: readonly Uint8Array[]) =>
-	[...hashDomain(domain, ...parts)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-const plans = owner(["closedJournalDrainPlanCarriers", "closedJournalObservationRowsDigest", "closedJournalObservationControl"],
-	{ closedRetirementBytes, closedRetirementDigest, requireLaw, maintenanceWidthAtom: Symbol("maintenance-width") });
+	[...hashDomain(domain, ...parts)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+const plans = owner(
+	["closedJournalDrainPlanCarriers", "closedJournalObservationRowsDigest", "closedJournalObservationControl"],
+	{ closedRetirementBytes, closedRetirementDigest, requireLaw, maintenanceWidthAtom: Symbol("maintenance-width") }
+);
 // A small valid native drain (local rows: the codec validates them without received frames).
-const digest = "d".repeat(64), roomScope = { objectId: "room", epoch: 0, anchorDigest: digest };
-const nativeBase: LiveJournalRetirementControl = { kind: "v3-live-journal-retirement-control-2", objectId: "room", incarnation: digest,
-	revision: 2, sequence: 1, active: null, drain: null, completed: { decisionDigest: digest, sourceProofDigest: digest, throughEpoch: 0,
-		protectedScopes: [] } };
-const nativePlan = (vertexSeed = 0) => ({ baseControl: nativeBase, sourceImage: { imageDigest: digest, scopeCount: 1, rowCount: 17, byteCharge: 1 },
-	prefixes: [{ scope: roomScope, highWatermark: 17, rows: Array.from({ length: 17 }, (_, journalSequence) => ({ journalSequence,
-		vertexDigest: (journalSequence + vertexSeed).toString(16).padStart(64, "0"), author: "writer", authorSequence: journalSequence + 1,
-		nativeFrameDigest: digest })) }] });
-const nativeDrain = (plan: ReturnType<typeof nativePlan>): LiveJournalRetirementControl => ({ ...nativeBase, revision: 3,
-	drain: { plan, cursor: 0, batches: 0, residualImageDigest: digest } });
+const digest = "d".repeat(64),
+	roomScope = { objectId: "room", epoch: 0, anchorDigest: digest };
+const nativeBase: LiveJournalRetirementControl = {
+	kind: "v3-live-journal-retirement-control-2",
+	objectId: "room",
+	incarnation: digest,
+	revision: 2,
+	sequence: 1,
+	active: null,
+	drain: null,
+	completed: { decisionDigest: digest, sourceProofDigest: digest, throughEpoch: 0, protectedScopes: [] },
+};
+const nativePlan = (vertexSeed = 0) => ({
+	baseControl: nativeBase,
+	sourceImage: { imageDigest: digest, scopeCount: 1, rowCount: 17, byteCharge: 1 },
+	prefixes: [
+		{
+			scope: roomScope,
+			highWatermark: 17,
+			rows: Array.from({ length: 17 }, (_, journalSequence) => ({
+				journalSequence,
+				vertexDigest: (journalSequence + vertexSeed).toString(16).padStart(64, "0"),
+				author: "writer",
+				authorSequence: journalSequence + 1,
+				nativeFrameDigest: digest,
+			})),
+		},
+	],
+});
+const nativeDrain = (plan: ReturnType<typeof nativePlan>): LiveJournalRetirementControl => ({
+	...nativeBase,
+	revision: 3,
+	drain: { plan, cursor: 0, batches: 0, residualImageDigest: digest },
+});
 
 describe("C1 keeps the exact plan where it was", () => {
-	const native = owner(["closedJournalReconstructedControlCarriers", "closedJournalNativeObservationEqual", "closedJournalNativeControlCarriers"], {
-		capturePromotionRecord, capturePromotionArray, capturePromotionBytes, compareBytes, LIVE_JOURNAL_RETIREMENT_LIMITS,
-		LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, encodeJournalRetirementNativeCarriers, requireLaw, closedRetirementBytes,
-		closedRetirementEqual: (a: unknown, b: unknown) => Buffer.from(encodeCanonical(a)).equals(Buffer.from(encodeCanonical(b))) });
+	const native = owner(
+		[
+			"closedJournalReconstructedControlCarriers",
+			"closedJournalNativeObservationEqual",
+			"closedJournalNativeControlCarriers",
+		],
+		{
+			capturePromotionRecord,
+			capturePromotionArray,
+			capturePromotionBytes,
+			compareBytes,
+			LIVE_JOURNAL_RETIREMENT_LIMITS,
+			LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
+			encodeJournalRetirementNativeCarriers,
+			requireLaw,
+			closedRetirementBytes,
+			closedRetirementEqual: (a: unknown, b: unknown) =>
+				Buffer.from(encodeCanonical(a)).equals(Buffer.from(encodeCanonical(b))),
+		}
+	);
 	const observation = (control: LiveJournalRetirementControl) => {
 		const carriers = encodeJournalRetirementNativeCarriers(control);
-		return { control, exactCanonicalControlCarriers: [carriers.controlBytes, carriers.planBytes!],
-			image: { imageDigest: digest, scopeCount: 1, rowCount: 1, byteCharge: 9 }, canonicalRows: [Uint8Array.of(1, 2, 3)] };
+		return {
+			control,
+			exactCanonicalControlCarriers: [carriers.controlBytes, carriers.planBytes!],
+			image: { imageDigest: digest, scopeCount: 1, rowCount: 1, byteCharge: 9 },
+			canonicalRows: [Uint8Array.of(1, 2, 3)],
+		};
 	};
 
 	it("native control carriers are still compared byte for byte, plan included", () => {
@@ -196,8 +348,11 @@ describe("C1 keeps the exact plan where it was", () => {
 		// One plan row differs: the native comparison refuses, through the full plan carrier.
 		const other = observation(nativeDrain(nativePlan(1)));
 		expect(native.closedJournalNativeObservationEqual(value, other)).toBe(false);
-		const flipped = value.exactCanonicalControlCarriers.map(bytes => bytes.slice()); flipped[1]![flipped[1]!.length - 1] ^= 1;
-		expect(native.closedJournalNativeObservationEqual(value, { ...value, exactCanonicalControlCarriers: flipped })).toBe(false);
+		const flipped = value.exactCanonicalControlCarriers.map((bytes) => bytes.slice());
+		flipped[1]![flipped[1]!.length - 1] ^= 1;
+		expect(
+			native.closedJournalNativeObservationEqual(value, { ...value, exactCanonicalControlCarriers: flipped })
+		).toBe(false);
 	});
 
 	it("native control carriers are still charged separately: the plan once, whole, beside the projected carrier", () => {
@@ -205,36 +360,70 @@ describe("C1 keeps the exact plan where it was", () => {
 		const value = observation(control);
 		const charged = native.closedJournalNativeControlCarriers(value) as readonly Uint8Array[];
 		expect(charged).toEqual(value.exactCanonicalControlCarriers);
-		expect(charged[1]).toEqual(encodeCanonical(nativePlan(), { maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxItems: 65_536, maxDepth: 32 }));
+		expect(charged[1]).toEqual(
+			encodeCanonical(nativePlan(), {
+				maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
+				maxItems: 65_536,
+				maxDepth: 32,
+			})
+		);
 		const carrier = compiled.carriers({ journal: value, ...rest })[0] as { control: { drain: { plan: unknown } } };
 		expect(JSON.stringify(carrier.control.drain.plan)).not.toContain("authorSequence");
 		// Each real acquisition charges the projected carriers and then every native control carrier, separately.
-		const sites = [...source.matchAll(/creatorIssuanceMaintenanceObservationCarriers\(\{journal: journal\.value,/gu)];
+		const sites = [
+			...source.matchAll(
+				/creatorIssuanceMaintenanceObservationCarriers\(\{\s*journal:\s*journal\.value,\s*snapshot,\s*ahe:\s*ahe\.value,\s*floor:\s*floorImage\.state,/gu
+			),
+		];
 		expect(sites.length).toBeGreaterThanOrEqual(1);
 		for (const site of sites)
-			expect(source.slice(site.index, site.index + 700)).toContain("for (const bytes of closedJournalNativeControlCarriers(journal.value))");
+			expect(source.slice(site.index, site.index + 700)).toMatch(
+				/for\s*\(\s*const\s+bytes\s+of\s+closedJournalNativeControlCarriers\(journal\.value\)\s*\)/u
+			);
 	});
 
 	it("the carrier's digest distinguishes plans that differ only in their rows (mutant: a carrier without rowsDigest)", () => {
-		const left = plans.closedJournalObservationControl(nativeDrain(nativePlan())) as { drain: { plan: { prefixes: { rowsDigest: string }[] } } };
+		const left = plans.closedJournalObservationControl(nativeDrain(nativePlan())) as {
+			drain: { plan: { prefixes: { rowsDigest: string }[] } };
+		};
 		const right = plans.closedJournalObservationControl(nativeDrain(nativePlan(1)));
 		expect(encodeCanonical(left)).not.toEqual(encodeCanonical(right));
-		expect(left.drain.plan.prefixes[0]!.rowsDigest).toBe(plans.closedJournalObservationRowsDigest(nativePlan().prefixes[0]!.rows));
+		expect(left.drain.plan.prefixes[0]!.rowsDigest).toBe(
+			plans.closedJournalObservationRowsDigest(nativePlan().prefixes[0]!.rows)
+		);
 		// Frames too: j19's received rows differ only inside exactCanonicalNativeFrameBytes.
-		const altered = frames[0]!.map(bytes => bytes.slice()); altered[200]![300] ^= 1;
-		const a = compiled.carriers({ journal: { control: drainControl(planFor(frames[0]!)), image, canonicalRows }, ...rest })[0];
-		const b = compiled.carriers({ journal: { control: drainControl(planFor(altered)), image, canonicalRows }, ...rest })[0];
+		const altered = frames[0]!.map((bytes) => bytes.slice());
+		altered[200]![300] ^= 1;
+		const a = compiled.carriers({
+			journal: { control: drainControl(planFor(frames[0]!)), image, canonicalRows },
+			...rest,
+		})[0];
+		const b = compiled.carriers({
+			journal: { control: drainControl(planFor(altered)), image, canonicalRows },
+			...rest,
+		})[0];
 		expect(encodeCanonical(a, { maxBytes: 4_194_304 })).not.toEqual(encodeCanonical(b, { maxBytes: 4_194_304 }));
 		// Retired empty headers ride by digest too.
-		const withHeaders = (bytes: Uint8Array) => plans.closedJournalObservationControl({ ...baseControl, drain: { plan: { ...planFor([]),
-			retiredEmptyHeaders: [{ scope: scopes[1], exactCanonicalNativeFrameBytes: bytes }] }, cursor: 0, batches: 0, residualImageDigest: digest } });
+		const withHeaders = (bytes: Uint8Array) =>
+			plans.closedJournalObservationControl({
+				...baseControl,
+				drain: {
+					plan: { ...planFor([]), retiredEmptyHeaders: [{ scope: scopes[1], exactCanonicalNativeFrameBytes: bytes }] },
+					cursor: 0,
+					batches: 0,
+					residualImageDigest: digest,
+				},
+			});
 		expect(encodeCanonical(withHeaders(Uint8Array.of(1)))).not.toEqual(encodeCanonical(withHeaders(Uint8Array.of(2))));
 	});
 
 	it("a sizing mirror measures the same projection: a digest-width leaf has the real digest's width", () => {
 		const control = drainControl(planFor(frames[0]!));
 		const real = encodeCanonical(plans.closedJournalObservationControl(control), CAP).byteLength;
-		const sized = encodeCanonical(plans.closedJournalObservationControl(control, () => "0".repeat(64)), CAP).byteLength;
+		const sized = encodeCanonical(
+			plans.closedJournalObservationControl(control, () => "0".repeat(64)),
+			CAP
+		).byteLength;
 		expect(sized).toBe(real);
 	});
 });
@@ -319,4 +508,3 @@ describe("single-epoch plan bound (readiness, same owner as the carrier)", () =>
 		expect(declaration("closedJournalCurrentEpochPlanWidthForSizing")).not.toMatch(/0\.8\d/u);
 	});
 });
-

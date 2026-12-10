@@ -44,7 +44,9 @@ const summaryOf = (epochs: readonly EpochRecord[]): string =>
 		}))
 	);
 
-const runWith = async (lullLocalAfter: "delivery" | "remote"): Promise<{ epochs: readonly EpochRecord[]; summary: string }> => {
+const runWith = async (
+	lullLocalAfter: "delivery" | "remote"
+): Promise<{ epochs: readonly EpochRecord[]; summary: string }> => {
 	const run = await runLongRoom({
 		app: "chat",
 		host: "node",

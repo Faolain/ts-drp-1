@@ -130,12 +130,12 @@ async function tracedNodeMark(
 			const event = /^\s*SELECT\s+length\(pending_unsigned\)[\s\S]*\bFROM\s+lineages\b/iu.test(sql)
 				? "lineage-size"
 				: /\bFROM\s+lineages\b/iu.test(sql)
-				? "lineage-select"
-				: /\bFROM\s+issued_records\b/iu.test(sql)
-					? "issued-read"
-					: /\bFROM\s+issuance_outbox\b/iu.test(sql)
-						? "outbox-read"
-						: undefined;
+					? "lineage-select"
+					: /\bFROM\s+issued_records\b/iu.test(sql)
+						? "issued-read"
+						: /\bFROM\s+issuance_outbox\b/iu.test(sql)
+							? "outbox-read"
+							: undefined;
 			if (event !== undefined) trace.push({ ...evidence(owner.database, event), parameters: [...parameters] });
 		}
 		return Reflect.apply(originalGet, this, parameters) as ReturnType<StatementSync["get"]>;

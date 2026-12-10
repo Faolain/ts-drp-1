@@ -123,7 +123,9 @@ let browserId = 0;
 async function openStore(kind: "browser" | "memory" | "node", directory?: string): Promise<Store> {
 	if (kind === "memory") return createEphemeralDurableIssuanceStore() as unknown as Store;
 	if (kind === "browser")
-		return (await createBrowserDurableIssuanceStore({ primaryDatabaseName: `handback-${browserId++}` })) as unknown as Store;
+		return (await createBrowserDurableIssuanceStore({
+			primaryDatabaseName: `handback-${browserId++}`,
+		})) as unknown as Store;
 	const selected = directory ?? (await mkdtemp(join(tmpdir(), "handback-store-")));
 	if (directory === undefined) directories.push(selected);
 	return createNodeDurableIssuanceStore({ primaryFilename: join(selected, "primary.sqlite") }) as unknown as Store;
@@ -213,7 +215,9 @@ describe("settlement hand-back record contract", () => {
 					plan(1, [record(), record({ intent: 1, reissueSequence: 8 })]),
 				])
 					expect(
-						code(await failure(store.transactWriteSettlementPlan({ expectedRevision: 0, plan: candidate, scope: SCOPE }))),
+						code(
+							await failure(store.transactWriteSettlementPlan({ expectedRevision: 0, plan: candidate, scope: SCOPE }))
+						),
 						JSON.stringify(snapshot(candidate)).slice(0, 120)
 					).toBe("ISSUANCE_RETRY_REQUIRED");
 				// The reissued row consumes it in its own issuance transaction.
@@ -263,12 +267,15 @@ describe("settlement hand-back record contract", () => {
 					plan(1, [record()], 5),
 					{ ...plan(1, [record()]), entries: [] },
 				])
-					expect(
-						code(await failure(decline(0, candidate))),
-						JSON.stringify(snapshot(candidate)).slice(0, 120)
-					).toBe("ISSUANCE_RETRY_REQUIRED");
+					expect(code(await failure(decline(0, candidate))), JSON.stringify(snapshot(candidate)).slice(0, 120)).toBe(
+						"ISSUANCE_RETRY_REQUIRED"
+					);
 				// A malformed key is refused before the store is touched.
-				for (const bad of [{ intent: 1 }, { intent: -1, sourceSequence: 7 }, { extra: 1, intent: 1, sourceSequence: 7 }])
+				for (const bad of [
+					{ intent: 1 },
+					{ intent: -1, sourceSequence: 7 },
+					{ extra: 1, intent: 1, sourceSequence: 7 },
+				])
 					expect(code(await failure(decline(0, plan(1, [record()]), bad)))).toBe("ISSUANCE_INVALID_ARGUMENT");
 				expect(snapshot(await store.readSettlementPlan(SCOPE))).toEqual(
 					snapshot(plan(0, [record(), record({ intent: 1 })]))
@@ -305,7 +312,9 @@ describe("settlement hand-back record contract", () => {
 		await store.close();
 		store = await openStore("node", directory);
 		try {
-			expect(snapshot(await store.readSettlementPlan(SCOPE))).toEqual(snapshot(plan(0, [record(), record({ intent: 1 })])));
+			expect(snapshot(await store.readSettlementPlan(SCOPE))).toEqual(
+				snapshot(plan(0, [record(), record({ intent: 1 })]))
+			);
 			await store.transactIssue(SCOPE, (sequence) => Promise.resolve(commit(sequence, effect(1))));
 			expect(snapshot(await store.readSettlementPlan(SCOPE))).toEqual(
 				snapshot(plan(1, [record(), record({ intent: 1, reissueSequence: 8 })], 4, [origin(8)]))

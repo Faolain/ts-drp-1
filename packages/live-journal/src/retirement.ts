@@ -8,10 +8,14 @@ import {
 } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
-import {canonicalPrimitiveResourceForSizing, canonicalBytesResourceForSizing,
-	canonicalArrayResourcesForSizing, canonicalRecordResourceForSizing,
-	type CanonicalResourceFootprint} from "@ts-drp/canonical/resource";
-import {createCanonicalEncodingCapture, type CanonicalEncodingCaptureValue} from "@ts-drp/canonical/encoding-capture";
+import {
+	canonicalPrimitiveResourceForSizing,
+	canonicalBytesResourceForSizing,
+	canonicalArrayResourcesForSizing,
+	canonicalRecordResourceForSizing,
+	type CanonicalResourceFootprint,
+} from "@ts-drp/canonical/resource";
+import { createCanonicalEncodingCapture, type CanonicalEncodingCaptureValue } from "@ts-drp/canonical/encoding-capture";
 
 import { captureLiveJournalInput, captureLiveJournalUnsignedSuccessorInput } from "./contract.js";
 import type {
@@ -57,7 +61,10 @@ export function journalRetirementImageCountsFit(scopeCount: number, rowCount: nu
 	);
 }
 const hex = /^[0-9a-f]{64}$/u;
-const fail = (kind: LiveJournalFailureKind): Extract<LiveJournalRetirementResult<never>, {ok: false}> => ({ ok: false, kind });
+const fail = (kind: LiveJournalFailureKind): Extract<LiveJournalRetirementResult<never>, { ok: false }> => ({
+	ok: false,
+	kind,
+});
 function record(value: unknown, keys: readonly string[]): Record<string, unknown> {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) throw new TypeError("malformed-input");
 	const proto = Object.getPrototypeOf(value);
@@ -102,30 +109,38 @@ export function captureJournalClosedMembershipReadInput(input: unknown): LiveJou
 	const objectId = captureJournalRetirementObject({ objectId: selected.objectId });
 	const maxBytes = integer(r.maxBytes);
 	if (maxBytes > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) throw new TypeError("malformed-input");
-	return Object.freeze({scope: scope(r.scope, objectId), maxBytes});
+	return Object.freeze({ scope: scope(r.scope, objectId), maxBytes });
 }
 
 /** Detach native evidence only after its physical byte bound passes. No protocol authority is inferred. */
 export function captureJournalClosedMembershipObservation(
-	input: LiveJournalClosedMembershipReadInput, observedScope: unknown, bytes: unknown
+	input: LiveJournalClosedMembershipReadInput,
+	observedScope: unknown,
+	bytes: unknown
 ): LiveJournalClosedMembershipReadResult {
 	try {
 		const observed = scope(observedScope, input.scope.objectId);
 		if (observed.epoch !== input.scope.epoch || observed.anchorDigest !== input.scope.anchorDigest)
 			return fail("store-poisoned");
-		if (bytes === undefined || bytes === null) return Object.freeze({ok: true, kind: "missing"});
+		if (bytes === undefined || bytes === null) return Object.freeze({ ok: true, kind: "missing" });
 		const typed = Object.getPrototypeOf(Uint8Array.prototype) as object;
 		if (Object.getOwnPropertyDescriptor(typed, Symbol.toStringTag)?.get?.call(bytes) !== "Uint8Array")
 			return fail("store-poisoned");
 		const size = Object.getOwnPropertyDescriptor(typed, "byteLength")!.get!.call(bytes) as number;
 		if (size === 0 || size > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) return fail("store-poisoned");
-		if (size > input.maxBytes) return Object.freeze({ok: false, kind: "read-budget-exceeded"});
+		if (size > input.maxBytes) return Object.freeze({ ok: false, kind: "read-budget-exceeded" });
 		const buffer = Object.getOwnPropertyDescriptor(typed, "buffer")!.get!.call(bytes) as ArrayBuffer;
 		const offset = Object.getOwnPropertyDescriptor(typed, "byteOffset")!.get!.call(bytes) as number;
 		Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")!.get!.call(buffer);
-		return Object.freeze({ok: true, kind: "present", scope: observed,
-			exactCanonicalMembershipBytes: new Uint8Array(new Uint8Array(buffer, offset, size))});
-	} catch { return fail("store-poisoned"); }
+		return Object.freeze({
+			ok: true,
+			kind: "present",
+			scope: observed,
+			exactCanonicalMembershipBytes: new Uint8Array(new Uint8Array(buffer, offset, size)),
+		});
+	} catch {
+		return fail("store-poisoned");
+	}
 }
 /** Captures bounded opaque canonical evidence and mandatory exact native currency.
  * Neither canonical encoding nor this capture authenticates a close certificate. */
@@ -175,25 +190,46 @@ export function captureJournalClosedMembershipInput(input: unknown): Readonly<{
 export function journalClosedMembershipCanExtend(existing: Uint8Array, proposed: Uint8Array): boolean {
 	try {
 		const limits = { maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32 };
-		if (existing.byteLength === 0 || proposed.byteLength === 0 ||
-			existing.byteLength > limits.maxBytes || proposed.byteLength > limits.maxBytes) return false;
+		if (
+			existing.byteLength === 0 ||
+			proposed.byteLength === 0 ||
+			existing.byteLength > limits.maxBytes ||
+			proposed.byteLength > limits.maxBytes
+		)
+			return false;
 		const origDecoded = decodeCanonicalExactness(existing, limits);
 		const propDecoded = decodeCanonicalExactness(proposed, limits);
 		const original = origDecoded.value;
-		const extended = record(propDecoded.value, ["kind", "exactCanonicalMembershipBytes",
-			"exactCanonicalCutValueBytes", "exactCanonicalCommitQcBytes", "exactCanonicalSuccessorTrustStateRecordBytes"]);
-		if (original === null || typeof original !== "object" || Array.isArray(original) ||
+		const extended = record(propDecoded.value, [
+			"kind",
+			"exactCanonicalMembershipBytes",
+			"exactCanonicalCutValueBytes",
+			"exactCanonicalCommitQcBytes",
+			"exactCanonicalSuccessorTrustStateRecordBytes",
+		]);
+		if (
+			original === null ||
+			typeof original !== "object" ||
+			Array.isArray(original) ||
 			Reflect.get(original, "kind") !== "creator-close-membership-1" ||
 			extended.kind !== "creator-received-close-membership-1" ||
 			(!origDecoded.exact && compareBytes(existing, encodeCanonical(original, limits)) !== 0) ||
 			(!(propDecoded.exact && canonicalValuesEqual(extended, propDecoded.value)) &&
-				compareBytes(proposed, encodeCanonical(extended, limits)) !== 0)) return false;
-		return extended.exactCanonicalMembershipBytes instanceof Uint8Array &&
+				compareBytes(proposed, encodeCanonical(extended, limits)) !== 0)
+		)
+			return false;
+		return (
+			extended.exactCanonicalMembershipBytes instanceof Uint8Array &&
 			compareBytes(existing, extended.exactCanonicalMembershipBytes) === 0 &&
-			[extended.exactCanonicalCutValueBytes, extended.exactCanonicalCommitQcBytes,
-				extended.exactCanonicalSuccessorTrustStateRecordBytes].every(value =>
-				value instanceof Uint8Array && value.byteLength > 0);
-	} catch { return false; }
+			[
+				extended.exactCanonicalCutValueBytes,
+				extended.exactCanonicalCommitQcBytes,
+				extended.exactCanonicalSuccessorTrustStateRecordBytes,
+			].every((value) => value instanceof Uint8Array && value.byteLength > 0)
+		);
+	} catch {
+		return false;
+	}
 }
 const scopeKey = (s: LiveJournalScope): string => `${s.epoch.toString().padStart(16, "0")}:${s.anchorDigest}`;
 /**
@@ -240,33 +276,79 @@ export function captureJournalRetirementPreparation(
  * @returns The detached complete control.
  */
 /** Original native control fields, without validation or a retirement grant. */
-export function journalRetirementControlFields<O, I, R, S, A, C, D>(input: Readonly<{
-	version2: boolean; objectId: O; incarnation: I; revision: R; sequence: S; active: A; completed: C; drain: D;
-}>): ReturnType<typeof journalRetirementBaseControlFields<O, I, R, S, A, C, D>>;
-export function journalRetirementControlFields<O, I, R, S, A, C, D, W>(input: Readonly<{
-	version2: boolean; objectId: O; incarnation: I; revision: R; sequence: S; active: A; completed: C; drain: D;
-	/** An absent (undefined) list is omitted, as the durable record omits an empty one. */
-	owedScopes: W | undefined;
-}>): ReturnType<typeof journalRetirementBaseControlFields<O, I, R, S, A, C, D>> & {owedScopes?: W};
-export function journalRetirementControlFields<O, I, R, S, A, C, D, W>(input: Readonly<{
-	version2: boolean; objectId: O; incarnation: I; revision: R; sequence: S; active: A; completed: C; drain: D;
-	owedScopes?: W | undefined;
-}>) {
+export function journalRetirementControlFields<O, I, R, S, A, C, D>(
+	input: Readonly<{
+		version2: boolean;
+		objectId: O;
+		incarnation: I;
+		revision: R;
+		sequence: S;
+		active: A;
+		completed: C;
+		drain: D;
+	}>
+): ReturnType<typeof journalRetirementBaseControlFields<O, I, R, S, A, C, D>>;
+export function journalRetirementControlFields<O, I, R, S, A, C, D, W>(
+	input: Readonly<{
+		version2: boolean;
+		objectId: O;
+		incarnation: I;
+		revision: R;
+		sequence: S;
+		active: A;
+		completed: C;
+		drain: D;
+		/** An absent (undefined) list is omitted, as the durable record omits an empty one. */
+		owedScopes: W | undefined;
+	}>
+): ReturnType<typeof journalRetirementBaseControlFields<O, I, R, S, A, C, D>> & { owedScopes?: W };
+export function journalRetirementControlFields<O, I, R, S, A, C, D, W>(
+	input: Readonly<{
+		version2: boolean;
+		objectId: O;
+		incarnation: I;
+		revision: R;
+		sequence: S;
+		active: A;
+		completed: C;
+		drain: D;
+		owedScopes?: W | undefined;
+	}>
+) {
 	const base = journalRetirementBaseControlFields(input);
-	return input.version2 && input.owedScopes !== undefined ? {...base, owedScopes: input.owedScopes} : base;
+	return input.version2 && input.owedScopes !== undefined ? { ...base, owedScopes: input.owedScopes } : base;
 }
-function journalRetirementBaseControlFields<O, I, R, S, A, C, D>(input: Readonly<{
-	version2: boolean; objectId: O; incarnation: I; revision: R; sequence: S; active: A; completed: C; drain: D;
-}>) {
-	return {kind: input.version2 ? "v3-live-journal-retirement-control-2" as const : "v3-live-journal-retirement-control-1" as const,
-		objectId: input.objectId, incarnation: input.incarnation, revision: input.revision, sequence: input.sequence,
-		active: input.active, completed: input.completed, ...(input.version2 ? {drain: input.drain} : {})};
+function journalRetirementBaseControlFields<O, I, R, S, A, C, D>(
+	input: Readonly<{
+		version2: boolean;
+		objectId: O;
+		incarnation: I;
+		revision: R;
+		sequence: S;
+		active: A;
+		completed: C;
+		drain: D;
+	}>
+) {
+	return {
+		kind: input.version2
+			? ("v3-live-journal-retirement-control-2" as const)
+			: ("v3-live-journal-retirement-control-1" as const),
+		objectId: input.objectId,
+		incarnation: input.incarnation,
+		revision: input.revision,
+		sequence: input.sequence,
+		active: input.active,
+		completed: input.completed,
+		...(input.version2 ? { drain: input.drain } : {}),
+	};
 }
 /** A present owed list: 1..LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX distinct scopes of this object, ascending. */
 function captureOwedScopes(value: unknown, objectId: string): readonly LiveJournalScope[] {
 	const owed: LiveJournalScope[] = [];
 	for (const item of dense(value, LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX)) {
-		const s = scope(item, objectId), prior = owed.at(-1);
+		const s = scope(item, objectId),
+			prior = owed.at(-1);
 		if (prior !== undefined && scopeKey(s) <= scopeKey(prior)) throw new TypeError("malformed-input");
 		owed.push(s);
 	}
@@ -312,14 +394,22 @@ export function journalRetirementShedRows(
 	scopes: readonly LiveJournalScope[]
 ): readonly Uint8Array[] {
 	if (scopes.length === 0) return actualCanonicalRows;
-	const shed = new Set(scopes.map((selected) => JSON.stringify([selected.objectId, selected.epoch, selected.anchorDigest])));
+	const shed = new Set(
+		scopes.map((selected) => JSON.stringify([selected.objectId, selected.epoch, selected.anchorDigest]))
+	);
 	return decodeNativeFrames(
 		dense(actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[]
 	).map((frame) => {
 		const [objectId, epoch, anchorDigest] = frame.key;
-		if (frame.table !== "scopes" || frame.row === null || typeof frame.row !== "object" ||
-			typeof objectId !== "string" || typeof epoch !== "number" || typeof anchorDigest !== "string" ||
-			!shed.has(JSON.stringify([objectId, epoch, anchorDigest])))
+		if (
+			frame.table !== "scopes" ||
+			frame.row === null ||
+			typeof frame.row !== "object" ||
+			typeof objectId !== "string" ||
+			typeof epoch !== "number" ||
+			typeof anchorDigest !== "string" ||
+			!shed.has(JSON.stringify([objectId, epoch, anchorDigest]))
+		)
 			return frame.bytes;
 		const row = { ...(frame.row as Record<string, unknown>) };
 		const witness = Object.hasOwn(row, "object_id") ? "closed_membership_bytes" : "closedMembershipBytes";
@@ -366,17 +456,19 @@ function captureJournalRetirementControlWithPlan(
 	}
 	if (active !== null && completed !== null && !frontierAdvanceAllowed(completed, active.preparation))
 		throw new TypeError("malformed-input");
-	const control: LiveJournalRetirementControl = Object.freeze(journalRetirementControlFields({
-		version2,
-		objectId,
-		incarnation: digest(r.incarnation),
-		revision: integer(r.revision),
-		sequence,
-		active,
-		completed,
-		drain: version2 && r.drain !== null ? captureJournalRetirementDrainState(r.drain, capturedPlan) : null,
-		owedScopes: owing ? captureOwedScopes(r.owedScopes, objectId) : undefined,
-	}));
+	const control: LiveJournalRetirementControl = Object.freeze(
+		journalRetirementControlFields({
+			version2,
+			objectId,
+			incarnation: digest(r.incarnation),
+			revision: integer(r.revision),
+			sequence,
+			active,
+			completed,
+			drain: version2 && r.drain !== null ? captureJournalRetirementDrainState(r.drain, capturedPlan) : null,
+			owedScopes: owing ? captureOwedScopes(r.owedScopes, objectId) : undefined,
+		})
+	);
 	if (control.owedScopes !== undefined) {
 		// Owed scopes were drained under a completed checkpoint, which only advances.
 		const completedEpoch = control.completed?.throughEpoch;
@@ -449,7 +541,12 @@ function captureImage(value: unknown): LiveJournalRetirementImage {
 /** Captures bounded native descriptors; neither this plan nor its digests authenticate eligibility. */
 export function captureJournalRetirementDrainPlan(value: unknown): LiveJournalRetirementDrainPlan {
 	const hasHeaders = value !== null && typeof value === "object" && Object.hasOwn(value, "retiredEmptyHeaders");
-	const r = record(value, ["baseControl", "sourceImage", "prefixes", ...(hasHeaders ? ["retiredEmptyHeaders", "protectedHeaderScopes"] : [])]);
+	const r = record(value, [
+		"baseControl",
+		"sourceImage",
+		"prefixes",
+		...(hasHeaders ? ["retiredEmptyHeaders", "protectedHeaderScopes"] : []),
+	]);
 	// Reject nesting BEFORE recursion: completed prior manifests clear at the next
 	// authenticated commit, not by retaining an ever-growing checkpoint chain.
 	const baseKind =
@@ -466,7 +563,8 @@ export function captureJournalRetirementDrainPlan(value: unknown): LiveJournalRe
 		"completed",
 		...(baseKind === "v3-live-journal-retirement-control-2" ? ["drain"] : []),
 		...(baseKind === "v3-live-journal-retirement-control-2" && Object.hasOwn(r.baseControl as object, "owedScopes")
-			? ["owedScopes"] : []),
+			? ["owedScopes"]
+			: []),
 	]);
 	if (
 		baseRaw.active !== null ||
@@ -547,27 +645,48 @@ export function captureJournalRetirementDrainPlan(value: unknown): LiveJournalRe
 		for (const raw of dense(r.protectedHeaderScopes, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows)) {
 			const fields = record(raw, ["objectId", "epoch", "anchorDigest"]);
 			const selected = scope(fields, captureJournalRetirementObject({ objectId: fields.objectId }));
-			if (protectedHeaderScopes.some(prior => prior.objectId === selected.objectId && scopeKey(prior) === scopeKey(selected))) throw new TypeError("malformed-input");
+			if (
+				protectedHeaderScopes.some(
+					(prior) => prior.objectId === selected.objectId && scopeKey(prior) === scopeKey(selected)
+				)
+			)
+				throw new TypeError("malformed-input");
 			protectedHeaderScopes.push(selected);
 		}
 		for (const raw of dense(r.retiredEmptyHeaders, LIVE_JOURNAL_RETIREMENT_BATCH_ROWS)) {
 			const entry = record(raw, ["scope", "exactCanonicalNativeFrameBytes"]);
 			const selected = scope(entry.scope, baseControl.objectId);
-			if (selected.epoch === 0 || journalRetirementAllows(baseControl, selected) ||
-				protectedHeaderScopes.some(p => p.objectId === selected.objectId && scopeKey(p) === scopeKey(selected)) ||
-				prefixes.some(p => scopeKey(p.scope) === scopeKey(selected)) ||
-				retiredEmptyHeaders.some(p => scopeKey(p.scope) === scopeKey(selected))) throw new TypeError("malformed-input");
+			if (
+				selected.epoch === 0 ||
+				journalRetirementAllows(baseControl, selected) ||
+				protectedHeaderScopes.some((p) => p.objectId === selected.objectId && scopeKey(p) === scopeKey(selected)) ||
+				prefixes.some((p) => scopeKey(p.scope) === scopeKey(selected)) ||
+				retiredEmptyHeaders.some((p) => scopeKey(p.scope) === scopeKey(selected))
+			)
+				throw new TypeError("malformed-input");
 			const bytes = captureEmptyHeaderFrame(selected, entry.exactCanonicalNativeFrameBytes);
 			charge += bytes.byteLength;
 			if (charge > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) throw new TypeError("malformed-input");
 			retiredEmptyHeaders.push(Object.freeze({ scope: selected, exactCanonicalNativeFrameBytes: bytes }));
 		}
 	}
-	if ((prefixes.length === 0 && retiredEmptyHeaders.length === 0) || prefixes.length + retiredEmptyHeaders.length > sourceImage.scopeCount || count > sourceImage.rowCount)
+	if (
+		(prefixes.length === 0 && retiredEmptyHeaders.length === 0) ||
+		prefixes.length + retiredEmptyHeaders.length > sourceImage.scopeCount ||
+		count > sourceImage.rowCount
+	)
 		throw new TypeError("malformed-input");
-	const plan = Object.freeze({ baseControl, sourceImage, prefixes: Object.freeze(prefixes), ...(hasHeaders ? {
-		retiredEmptyHeaders: Object.freeze(retiredEmptyHeaders), protectedHeaderScopes: Object.freeze(protectedHeaderScopes)
-	} : {}) });
+	const plan = Object.freeze({
+		baseControl,
+		sourceImage,
+		prefixes: Object.freeze(prefixes),
+		...(hasHeaders
+			? {
+					retiredEmptyHeaders: Object.freeze(retiredEmptyHeaders),
+					protectedHeaderScopes: Object.freeze(protectedHeaderScopes),
+				}
+			: {}),
+	});
 	canonicalWidth(plan, { maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32 });
 	return plan;
 }
@@ -594,7 +713,10 @@ export type JournalRetirementDrainRow = Readonly<{
 	scope: LiveJournalScope;
 	row: LiveJournalRetirementLocalPrefix["rows"][number];
 }>;
-export type JournalRetirementDrainHeader = Readonly<{ scope: LiveJournalScope; exactCanonicalNativeFrameBytes: Uint8Array }>;
+export type JournalRetirementDrainHeader = Readonly<{
+	scope: LiveJournalScope;
+	exactCanonicalNativeFrameBytes: Uint8Array;
+}>;
 export type JournalRetirementDrainItem = JournalRetirementDrainRow | JournalRetirementDrainHeader;
 export function journalRetirementDrainItemCount(plan: LiveJournalRetirementDrainPlan): number {
 	return plan.prefixes.reduce((n, p) => n + p.rows.length, 0) + (plan.retiredEmptyHeaders?.length ?? 0);
@@ -659,7 +781,9 @@ const maximumControl = {
  * @param control - Actual native control.
  * @returns A width shape with the same fields and the widest owed list; never a durable record.
  */
-export function journalRetirementOwedSizingControl(control: LiveJournalRetirementControl): LiveJournalRetirementControl {
+export function journalRetirementOwedSizingControl(
+	control: LiveJournalRetirementControl
+): LiveJournalRetirementControl {
 	return Object.freeze({
 		...control,
 		kind: "v3-live-journal-retirement-control-2",
@@ -677,10 +801,13 @@ export function journalRetirementOwedSizingControl(control: LiveJournalRetiremen
  * @param observed - The control's observed owed list, absent when it owes nothing.
  * @returns A non-negative byte margin.
  */
-export function journalRetirementOwedSizingMargin(objectId: string, observed: readonly LiveJournalScope[] | undefined): number {
+export function journalRetirementOwedSizingMargin(
+	objectId: string,
+	observed: readonly LiveJournalScope[] | undefined
+): number {
 	const limits = { maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxItems: 65_536, maxDepth: 32 };
-	const entry = (owedScopes: readonly LiveJournalScope[] | undefined): number => owedScopes === undefined ? 0 :
-		canonicalWidth({ owedScopes }, limits) - canonicalWidth({}, limits);
+	const entry = (owedScopes: readonly LiveJournalScope[] | undefined): number =>
+		owedScopes === undefined ? 0 : canonicalWidth({ owedScopes }, limits) - canonicalWidth({}, limits);
 	return Math.max(0, entry(maximumOwedScopes(objectId)) - entry(observed));
 }
 export const LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES = Math.max(
@@ -781,7 +908,7 @@ export function decodeJournalRetirementNativeCarriers(
 function decodeCapturedJournalRetirementNativeCarriers(
 	controlBytes: unknown,
 	planBytes?: unknown,
-	syntax?: {plan?: CapturedNativePlanSyntax | undefined}
+	syntax?: { plan?: CapturedNativePlanSyntax | undefined }
 ): LiveJournalRetirementControl {
 	const capture = (value: unknown): Uint8Array => {
 		if (
@@ -827,8 +954,8 @@ function decodeCapturedJournalRetirementNativeCarriers(
 	const progress = record(fields.drain, ["planDigest", "planByteLength", "cursor", "batches", "residualImageDigest"]);
 	const plan = capture(planBytes);
 	const previous = syntax?.plan;
-	const unchanged = previous !== undefined && plan.length === previous.bytes.length &&
-		compareBytes(plan, previous.bytes) === 0;
+	const unchanged =
+		previous !== undefined && plan.length === previous.bytes.length && compareBytes(plan, previous.bytes) === 0;
 	const planDigest = unchanged ? previous.digest : nativePlanDigest(plan);
 	if (
 		bytes.byteLength + plan.byteLength > LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES ||
@@ -841,41 +968,46 @@ function decodeCapturedJournalRetirementNativeCarriers(
 		: decodeCanonicalExactness(plan, { maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxDepth: 32 });
 	const capturedPlan = unchanged ? previous.plan : captureJournalRetirementDrainPlan(decodedPlan!.value);
 	if (!unchanged) {
-		if (
-			!(decodedPlan!.exact && plan.byteLength <= 65_536 && canonicalValuesEqual(capturedPlan, decodedPlan!.value))
-		) {
+		if (!(decodedPlan!.exact && plan.byteLength <= 65_536 && canonicalValuesEqual(capturedPlan, decodedPlan!.value))) {
 			const encoded = encodeCanonical(capturedPlan, {
-				maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxItems: 65_536, maxDepth: 32,
+				maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
+				maxItems: 65_536,
+				maxDepth: 32,
 			});
-			if (encoded.length !== plan.length || compareBytes(plan, encoded) !== 0)
-				throw new TypeError("store-poisoned");
+			if (encoded.length !== plan.length || compareBytes(plan, encoded) !== 0) throw new TypeError("store-poisoned");
 		}
 	}
-	const capturedSyntax = unchanged ? previous : Object.freeze({bytes: plan, digest: planDigest, plan: capturedPlan});
-	const control = captureJournalRetirementControlWithPlan({
-		...fields,
-		kind: "v3-live-journal-retirement-control-2",
-		drain: {
-			plan: capturedPlan,
-			cursor: progress.cursor,
-			batches: progress.batches,
-			residualImageDigest: progress.residualImageDigest,
+	const capturedSyntax = unchanged ? previous : Object.freeze({ bytes: plan, digest: planDigest, plan: capturedPlan });
+	const control = captureJournalRetirementControlWithPlan(
+		{
+			...fields,
+			kind: "v3-live-journal-retirement-control-2",
+			drain: {
+				plan: capturedPlan,
+				cursor: progress.cursor,
+				batches: progress.batches,
+				residualImageDigest: progress.residualImageDigest,
+			},
 		},
-	}, capturedPlan);
+		capturedPlan
+	);
 	// The complete input plan already matched either the private exact capture
 	// or its freshly validated canonical roundtrip above. Re-encoding a logical
 	// control merely to copy that SAME plan back out and compare it again adds a
 	// full-buffer pass on every progress/fence read. Only changing progress owes
 	// another roundtrip here; no plan bytes or plan validation are omitted.
-	const encoded = encodeCanonical(journalRetirementNativeProgressFields(
-		control, capturedSyntax.digest, capturedSyntax.bytes.byteLength,
-		control.drain!.cursor, control.drain!.batches, control.drain!.residualImageDigest
-	), {maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxItems: 65_536, maxDepth: 32});
-	if (
-		bytes.length !== encoded.length ||
-		compareBytes(bytes, encoded) !== 0
-	)
-		throw new TypeError("store-poisoned");
+	const encoded = encodeCanonical(
+		journalRetirementNativeProgressFields(
+			control,
+			capturedSyntax.digest,
+			capturedSyntax.bytes.byteLength,
+			control.drain!.cursor,
+			control.drain!.batches,
+			control.drain!.residualImageDigest
+		),
+		{ maxBytes: LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES, maxItems: 65_536, maxDepth: 32 }
+	);
+	if (bytes.length !== encoded.length || compareBytes(bytes, encoded) !== 0) throw new TypeError("store-poisoned");
 	if (syntax !== undefined) syntax.plan = capturedSyntax;
 	return control;
 }
@@ -887,15 +1019,24 @@ function decodeCapturedJournalRetirementNativeCarriers(
  * No signatures, native currency, resource charges or physical images are cached.
  */
 export function createJournalRetirementControlCodec() {
-	const syntax: {plan?: CapturedNativePlanSyntax | undefined} = {};
-	let latest: Readonly<{exposed: LiveJournalRetirementControl; own: LiveJournalRetirementControl}> | undefined;
+	const syntax: { plan?: CapturedNativePlanSyntax | undefined } = {};
+	let latest: Readonly<{ exposed: LiveJournalRetirementControl; own: LiveJournalRetirementControl }> | undefined;
 	let released = false;
-	const available = (): void => {if (released) throw new TypeError("retirement-released");};
-	const clear = (): void => {syntax.plan = undefined; latest = undefined;};
+	const available = (): void => {
+		if (released) throw new TypeError("retirement-released");
+	};
+	const clear = (): void => {
+		syntax.plan = undefined;
+		latest = undefined;
+	};
 	const decodeOwned = (controlBytes: unknown, planBytes?: unknown): LiveJournalRetirementControl => {
 		available();
-		try { return decodeCapturedJournalRetirementNativeCarriers(controlBytes, planBytes, syntax); }
-		catch (error) {clear(); throw error;}
+		try {
+			return decodeCapturedJournalRetirementNativeCarriers(controlBytes, planBytes, syntax);
+		} catch (error) {
+			clear();
+			throw error;
+		}
 	};
 	const owned = (value: LiveJournalRetirementControl): LiveJournalRetirementControl => {
 		available();
@@ -906,15 +1047,19 @@ export function createJournalRetirementControlCodec() {
 		decode(controlBytes: unknown, planBytes?: unknown): LiveJournalRetirementControl {
 			const own = decodeOwned(controlBytes, planBytes);
 			const exposed = detachCapturedJournalRetirementControl(own);
-			latest = Object.freeze({exposed, own});
+			latest = Object.freeze({ exposed, own });
 			return exposed;
 		},
 		/** Native replay needs the current fence decision, not an exposed clone of
 		 * every immutable drain row. Decode every fresh control, validate exact plan
 		 * bytes, and keep the private plan within this SAME bounded codec owner. */
-		readFence(controlBytes: unknown, planBytes: unknown, selected: LiveJournalScope): Readonly<{objectId: string; allowed: boolean}> {
+		readFence(
+			controlBytes: unknown,
+			planBytes: unknown,
+			selected: LiveJournalScope
+		): Readonly<{ objectId: string; allowed: boolean }> {
 			const own = decodeOwned(controlBytes, planBytes);
-			return Object.freeze({objectId: own.objectId, allowed: journalRetirementAllows(own, selected)});
+			return Object.freeze({ objectId: own.objectId, allowed: journalRetirementAllows(own, selected) });
 		},
 		encode(value: LiveJournalRetirementControl) {
 			return encodeCapturedJournalRetirementNativeCarriers(owned(value), syntax.plan);
@@ -926,17 +1071,32 @@ export function createJournalRetirementControlCodec() {
 			frames: readonly Uint8Array[],
 			drainSource?: LiveJournalRetirementDrainSource
 		): LiveJournalRetirementControlRead {
-			return createCapturedJournalRetirementControlRead(owned(control), image, compare, frames, drainSource, syntax.plan);
+			return createCapturedJournalRetirementControlRead(
+				owned(control),
+				image,
+				compare,
+				frames,
+				drainSource,
+				syntax.plan
+			);
 		},
-		clear(): void {clear();},
-		release(): void {released = true; clear();},
+		clear(): void {
+			clear();
+		},
+		release(): void {
+			released = true;
+			clear();
+		},
 	});
 }
 
 // All enclosing objects/arrays and non-byte fields in a genuine exposed control
 // are frozen by capture. Only these detached real typed-array leaves can change.
 // Compare native lengths (not caller-overridden properties or iterators).
-function unchangedCapturedPlanLeaves(exposed: LiveJournalRetirementControl, own: LiveJournalRetirementControl): boolean {
+function unchangedCapturedPlanLeaves(
+	exposed: LiveJournalRetirementControl,
+	own: LiveJournalRetirementControl
+): boolean {
 	if (own.drain == null) return true;
 	const length = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "byteLength")!.get!;
 	const same = (left: Uint8Array | undefined, right: Uint8Array | undefined): boolean => {
@@ -946,14 +1106,25 @@ function unchangedCapturedPlanLeaves(exposed: LiveJournalRetirementControl, own:
 		for (let i = 0; i < size; i++) if (left[i] !== right[i]) return false;
 		return true;
 	};
-	const a = exposed.drain!.plan, b = own.drain.plan;
+	const a = exposed.drain!.plan,
+		b = own.drain.plan;
 	for (let p = 0; p < b.prefixes.length; p++)
 		for (let r = 0; r < b.prefixes[p]!.rows.length; r++)
-			if (!same(a.prefixes[p]!.rows[r]!.exactCanonicalNativeFrameBytes,
-				b.prefixes[p]!.rows[r]!.exactCanonicalNativeFrameBytes)) return false;
+			if (
+				!same(
+					a.prefixes[p]!.rows[r]!.exactCanonicalNativeFrameBytes,
+					b.prefixes[p]!.rows[r]!.exactCanonicalNativeFrameBytes
+				)
+			)
+				return false;
 	for (let h = 0; h < (b.retiredEmptyHeaders?.length ?? 0); h++)
-		if (!same(a.retiredEmptyHeaders![h]!.exactCanonicalNativeFrameBytes,
-			b.retiredEmptyHeaders![h]!.exactCanonicalNativeFrameBytes)) return false;
+		if (
+			!same(
+				a.retiredEmptyHeaders![h]!.exactCanonicalNativeFrameBytes,
+				b.retiredEmptyHeaders![h]!.exactCanonicalNativeFrameBytes
+			)
+		)
+			return false;
 	return true;
 }
 /**
@@ -981,7 +1152,8 @@ export function decodeJournalRetirementControl(value: unknown): LiveJournalRetir
 	if (!(decoded.exact && own.byteLength <= 65_536 && canonicalValuesEqual(control, decoded.value))) {
 		const encoded = encodeCapturedJournalRetirementControl(control);
 		if (own.length !== encoded.length) throw new TypeError("store-poisoned");
-		for (let index = 0; index < own.length; index++) if (own[index] !== encoded[index]) throw new TypeError("store-poisoned");
+		for (let index = 0; index < own.length; index++)
+			if (own[index] !== encoded[index]) throw new TypeError("store-poisoned");
 	}
 	rememberJournalControl(own, captureJournalRetirementControl(control));
 	return control;
@@ -1004,7 +1176,8 @@ function knownJournalControl(bytes: Uint8Array): LiveJournalRetirementControl | 
 		const entry = verifiedJournalControls[index]!;
 		if (entry.bytes.length !== bytes.length) continue;
 		for (let at = 0; at < bytes.length; at++) if (entry.bytes[at] !== bytes[at]) continue search;
-		if (index !== verifiedJournalControls.length - 1) verifiedJournalControls.push(...verifiedJournalControls.splice(index, 1));
+		if (index !== verifiedJournalControls.length - 1)
+			verifiedJournalControls.push(...verifiedJournalControls.splice(index, 1));
 		return entry.control;
 	}
 	return undefined;
@@ -1067,10 +1240,7 @@ export function advanceJournalRetirementMutationControl(
 function advanceCapturedJournalRetirementMutationControl(
 	control: LiveJournalRetirementControl
 ): LiveJournalRetirementControl {
-	if (
-		control.drain != null &&
-		control.drain.cursor < journalRetirementDrainItemCount(control.drain.plan)
-	)
+	if (control.drain != null && control.drain.cursor < journalRetirementDrainItemCount(control.drain.plan))
 		throw new TypeError("retirement-fenced");
 	if (control.revision === Number.MAX_SAFE_INTEGER) throw new TypeError("retirement-exhausted");
 	// The mutation sheds every owed scope's witness (journalRetirementMutationShedScopes), so it owes none.
@@ -1092,7 +1262,10 @@ function advanceCapturedJournalRetirementMutationControl(
  * @param frames - The exact native rows of the journal image.
  * @returns The leaked scopes, ascending.
  */
-function leakedWitnessScopes(control: LiveJournalRetirementControl, frames: readonly Uint8Array[]): readonly LiveJournalScope[] {
+function leakedWitnessScopes(
+	control: LiveJournalRetirementControl,
+	frames: readonly Uint8Array[]
+): readonly LiveJournalScope[] {
 	if (control.completed === null || control.active !== null) return [];
 	const decoded = decodeNativeFrames(frames);
 	const withRows = new Set<string>();
@@ -1101,14 +1274,19 @@ function leakedWitnessScopes(control: LiveJournalRetirementControl, frames: read
 	const leaked: LiveJournalScope[] = [];
 	for (const frame of decoded) {
 		if (frame.table !== "scopes" || frame.row === null || typeof frame.row !== "object") continue;
-		const row = frame.row as Readonly<Record<string, unknown>>, sql = Object.hasOwn(row, "object_id");
+		const row = frame.row as Readonly<Record<string, unknown>>,
+			sql = Object.hasOwn(row, "object_id");
 		const next = row[sql ? "next_journal_sequence" : "nextJournalSequence"];
 		const [objectId, epoch, anchorDigest] = frame.key;
 		if (objectId !== control.objectId || typeof epoch !== "number" || typeof anchorDigest !== "string") continue;
 		const selected = { objectId, epoch, anchorDigest };
-		if (Object.hasOwn(row, sql ? "closed_membership_bytes" : "closedMembershipBytes") &&
-			typeof next === "number" && next > 0 && !withRows.has(encodeCanonical(frame.key).join(",")) &&
-			!journalRetirementAllows(control, selected))
+		if (
+			Object.hasOwn(row, sql ? "closed_membership_bytes" : "closedMembershipBytes") &&
+			typeof next === "number" &&
+			next > 0 &&
+			!withRows.has(encodeCanonical(frame.key).join(",")) &&
+			!journalRetirementAllows(control, selected)
+		)
 			leaked.push(selected);
 	}
 	return leaked.sort((a, b) => (scopeKey(a) < scopeKey(b) ? -1 : scopeKey(a) > scopeKey(b) ? 1 : 0));
@@ -1133,8 +1311,12 @@ function acknowledgeCapturedJournalRetirementDrainControl(
 	frames: readonly Uint8Array[]
 ): LiveJournalRetirementControl {
 	const state = control.drain;
-	if (control.active !== null || control.completed === null || state == null ||
-		state.cursor !== journalRetirementDrainItemCount(state.plan))
+	if (
+		control.active !== null ||
+		control.completed === null ||
+		state == null ||
+		state.cursor !== journalRetirementDrainItemCount(state.plan)
+	)
 		throw new TypeError("retirement-transition");
 	if (control.revision === Number.MAX_SAFE_INTEGER) throw new TypeError("retirement-exhausted");
 	const owing = acknowledgedOwedScopes(control.owedScopes, state.plan);
@@ -1229,26 +1411,45 @@ export function createJournalRetirementImageCapture(): Readonly<{
 	finish(): LiveJournalRetirementImage;
 	release(): void;
 }> {
-	const codec = createCanonicalEncodingCapture(), limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
-		scopes: CanonicalEncodingCaptureValue[] = [], rows: CanonicalEncodingCaptureValue[] = [];
-	let live = true, charged = 0, frameCharge = 0;
-	const release = (): void => { live = false; scopes.length = 0; rows.length = 0; codec.release(); };
-	const requireLive = (): void => { if (!live) throw new TypeError("retirement-released"); };
+	const codec = createCanonicalEncodingCapture(),
+		limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
+		scopes: CanonicalEncodingCaptureValue[] = [],
+		rows: CanonicalEncodingCaptureValue[] = [];
+	let live = true,
+		charged = 0,
+		frameCharge = 0;
+	const release = (): void => {
+		live = false;
+		scopes.length = 0;
+		rows.length = 0;
+		codec.release();
+	};
+	const requireLive = (): void => {
+		if (!live) throw new TypeError("retirement-released");
+	};
 	const rethrow = (error: unknown): never => {
-		if (error instanceof CanonicalEncodingError &&
-			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit"))
-			throw new TypeError("retirement-fenced", {cause: error});
+		if (
+			error instanceof CanonicalEncodingError &&
+			(error.message === "canonical value exceeds byte limit" || error.message === "string exceeds byte limit")
+		)
+			throw new TypeError("retirement-fenced", { cause: error });
 		throw error;
 	};
 	return Object.freeze({
-		append(table: "scopes" | "accepted_entries" | "acceptedEntries", row: unknown, key?: unknown): Uint8Array | undefined {
+		append(
+			table: "scopes" | "accepted_entries" | "acceptedEntries",
+			row: unknown,
+			key?: unknown
+		): Uint8Array | undefined {
 			requireLive();
 			const target = table === "scopes" ? scopes : rows;
-			if (target.length >= LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows) { release(); throw new Error("retirement-fenced"); }
+			if (target.length >= LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows) {
+				release();
+				throw new Error("retirement-fenced");
+			}
 			try {
 				const normalized = nativeScopeEncoding(row);
-				const chargedRow = codec.capture(normalized,
-					{maxBytes: limit, maxItems: 128, maxDepth: 16});
+				const chargedRow = codec.capture(normalized, { maxBytes: limit, maxItems: 128, maxDepth: 16 });
 				charged += chargedRow.byteLength;
 				if (charged > limit) throw new Error("retirement-fenced");
 				// Standalone charges elide exactly one SQL-scope NULL field, even
@@ -1258,15 +1459,20 @@ export function createJournalRetirementImageCapture(): Readonly<{
 				// checked Array/Map/Set cardinalities. The same 128-item limit is
 				// dominated by frame (144) and nonempty image (1+128*N) limits.
 				// Normal SQL/IDB entries take one traversal.
-				const captured = table === "scopes" || normalized === row ? chargedRow :
-					codec.capture(row, {maxBytes: limit, maxItems: 128, maxDepth: 16});
+				const captured =
+					table === "scopes" || normalized === row
+						? chargedRow
+						: codec.capture(row, { maxBytes: limit, maxItems: 128, maxDepth: 16 });
 				target.push(captured);
 				if (key === undefined) return undefined;
-				const frame = codec.encode([table, key, captured], {maxBytes: limit, maxItems: 144, maxDepth: 17});
+				const frame = codec.encode([table, key, captured], { maxBytes: limit, maxItems: 144, maxDepth: 17 });
 				frameCharge += frame.byteLength;
 				if (frameCharge > limit) throw new Error("retirement-fenced");
 				return frame;
-			} catch (error) { release(); return rethrow(error); }
+			} catch (error) {
+				release();
+				return rethrow(error);
+			}
 		},
 		finish(): LiveJournalRetirementImage {
 			requireLive();
@@ -1274,11 +1480,16 @@ export function createJournalRetirementImageCapture(): Readonly<{
 				if (!journalRetirementImageCountsFit(scopes.length, rows.length)) throw new TypeError("retirement-fenced");
 				// All original standalone charges/frame checks precede RAW-image
 				// depth and final byte checks. Reusing syntax never weakens limits.
-				const exact = codec.encode({scopes, rows}, {maxBytes: limit,
-					maxItems: 1 + (scopes.length + rows.length) * 128, maxDepth: 16});
+				const exact = codec.encode(
+					{ scopes, rows },
+					{ maxBytes: limit, maxItems: 1 + (scopes.length + rows.length) * 128, maxDepth: 16 }
+				);
 				return retirementImageFromExact(exact, scopes.length, rows.length);
-			} catch (error) { return rethrow(error); }
-			finally { release(); }
+			} catch (error) {
+				return rethrow(error);
+			} finally {
+				release();
+			}
 		},
 		release,
 	});
@@ -1293,14 +1504,21 @@ let imageShell: Readonly<{ rowsHead: Uint8Array; scopesHead: Uint8Array }> | und
  * encoding them again (frames are mutable, so the bytes are always compared). Keys holding a non-primitive
  * value are never remembered. Entries die with their frames.
  */
-const checkedFramePrefixes = new WeakMap<Uint8Array, Readonly<{ table: string; key: readonly unknown[]; prefix: Uint8Array }>>();
+const checkedFramePrefixes = new WeakMap<
+	Uint8Array,
+	Readonly<{ table: string; key: readonly unknown[]; prefix: Uint8Array }>
+>();
 const primitiveKey = (key: readonly unknown[]): boolean =>
 	key.every((value) => value === null || (typeof value !== "object" && typeof value !== "function"));
 /** The encoder's bytes of `[table, key]` for a frame, from the memo when the frame passed against the same values. */
 function framePrefix(frame: JournalRetirementCapturedFrame): Readonly<{ prefix: Uint8Array; remembered: boolean }> {
 	const known = checkedFramePrefixes.get(frame.bytes);
-	if (known !== undefined && known.table === frame.table && known.key.length === frame.key.length &&
-		known.key.every((value, index) => Object.is(value, frame.key[index])))
+	if (
+		known !== undefined &&
+		known.table === frame.table &&
+		known.key.length === frame.key.length &&
+		known.key.every((value, index) => Object.is(value, frame.key[index]))
+	)
 		return { prefix: known.prefix, remembered: true };
 	return { prefix: encodeCanonical([frame.table, frame.key]), remembered: false };
 }
@@ -1321,18 +1539,29 @@ const arrayHeads = new Map<number, Uint8Array>();
  * @param frames - Frames of one successful capture (in its order within each table).
  * @returns The exact image, or undefined when a frame is not of that exact shape.
  */
-export function journalRetirementImageOfCapturedFrames(frames: readonly JournalRetirementCapturedFrame[]):
-	LiveJournalRetirementImage | undefined {
-	const scopes: Uint8Array[] = [], rows: Uint8Array[] = [];
+export function journalRetirementImageOfCapturedFrames(
+	frames: readonly JournalRetirementCapturedFrame[]
+): LiveJournalRetirementImage | undefined {
+	const scopes: Uint8Array[] = [],
+		rows: Uint8Array[] = [];
 	let total = 0;
 	for (const frame of frames) {
 		const { prefix, remembered } = framePrefix(frame);
 		const bytes = frame.bytes;
-		if (prefix.byteLength < 2 || prefix[1] !== 0x02 || bytes.byteLength <= prefix.byteLength ||
-			bytes[0] !== prefix[0] || bytes[1] !== 0x03 ||
-			compareBytes(bytes.subarray(2, prefix.byteLength), prefix.subarray(2)) !== 0) return undefined;
+		if (
+			prefix.byteLength < 2 ||
+			prefix[1] !== 0x02 ||
+			bytes.byteLength <= prefix.byteLength ||
+			bytes[0] !== prefix[0] ||
+			bytes[1] !== 0x03 ||
+			compareBytes(bytes.subarray(2, prefix.byteLength), prefix.subarray(2)) !== 0
+		)
+			return undefined;
 		if (!remembered && primitiveKey(frame.key))
-			checkedFramePrefixes.set(bytes, Object.freeze({ table: frame.table, key: Object.freeze([...frame.key]), prefix }));
+			checkedFramePrefixes.set(
+				bytes,
+				Object.freeze({ table: frame.table, key: Object.freeze([...frame.key]), prefix })
+			);
 		const row = bytes.subarray(prefix.byteLength);
 		(frame.table === "scopes" ? scopes : rows).push(row);
 		total += row.byteLength;
@@ -1340,11 +1569,17 @@ export function journalRetirementImageOfCapturedFrames(frames: readonly JournalR
 	if (!journalRetirementImageCountsFit(scopes.length, rows.length)) throw new TypeError("retirement-fenced");
 	imageShell ??= (() => {
 		// {rows: null, scopes: null}: tag, count 2, then each key followed by its one-byte null.
-		const shell = encodeCanonical({ rows: null, scopes: null }), rowsKey = encodeCanonical("rows"),
-			scopesKey = encodeCanonical("scopes"), at = 2 + rowsKey.byteLength;
-		if (shell.byteLength !== 4 + rowsKey.byteLength + scopesKey.byteLength || shell[at] !== 0x00 ||
-			shell[shell.byteLength - 1] !== 0x00 || compareBytes(shell.subarray(2, at), rowsKey) !== 0 ||
-			compareBytes(shell.subarray(at + 1, shell.byteLength - 1), scopesKey) !== 0)
+		const shell = encodeCanonical({ rows: null, scopes: null }),
+			rowsKey = encodeCanonical("rows"),
+			scopesKey = encodeCanonical("scopes"),
+			at = 2 + rowsKey.byteLength;
+		if (
+			shell.byteLength !== 4 + rowsKey.byteLength + scopesKey.byteLength ||
+			shell[at] !== 0x00 ||
+			shell[shell.byteLength - 1] !== 0x00 ||
+			compareBytes(shell.subarray(2, at), rowsKey) !== 0 ||
+			compareBytes(shell.subarray(at + 1, shell.byteLength - 1), scopesKey) !== 0
+		)
 			throw new TypeError("retirement-image-layout");
 		return Object.freeze({ rowsHead: shell.slice(0, at), scopesHead: shell.slice(at + 1, shell.byteLength - 1) });
 	})();
@@ -1358,9 +1593,14 @@ export function journalRetirementImageOfCapturedFrames(frames: readonly JournalR
 		arrayHeads.set(count, head);
 		return head;
 	};
-	const rowsHead = arrayHead(rows.length), scopesHead = arrayHead(scopes.length);
-	const length = imageShell.rowsHead.byteLength + rowsHead.byteLength + imageShell.scopesHead.byteLength +
-		scopesHead.byteLength + total;
+	const rowsHead = arrayHead(rows.length),
+		scopesHead = arrayHead(scopes.length);
+	const length =
+		imageShell.rowsHead.byteLength +
+		rowsHead.byteLength +
+		imageShell.scopesHead.byteLength +
+		scopesHead.byteLength +
+		total;
 	if (length > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) throw new TypeError("retirement-fenced");
 	const exact = new Uint8Array(length);
 	let offset = 0;
@@ -1472,18 +1712,35 @@ type FutureWidthFrame = Pick<NativeFrame, "table" | "key" | "row">;
 
 /** Original successor header fields; resource slots neither install a signed
  * header nor establish lineage or a native scope. */
-export function journalUnsignedSuccessorHeaderFields<O, E, A, B, P, C>(input: Readonly<{
-	sql: boolean; scope: Readonly<{objectId: O; epoch: E; anchorDigest: A}>;
-	exactCanonicalAnchorPreimageBytes: B; parametersDigest: P;
-	exactCanonicalParametersCarrierBytes: C;
-}>): Readonly<Record<string, O | E | A | B | P | C | number>> {
+export function journalUnsignedSuccessorHeaderFields<O, E, A, B, P, C>(
+	input: Readonly<{
+		sql: boolean;
+		scope: Readonly<{ objectId: O; epoch: E; anchorDigest: A }>;
+		exactCanonicalAnchorPreimageBytes: B;
+		parametersDigest: P;
+		exactCanonicalParametersCarrierBytes: C;
+	}>
+): Readonly<Record<string, O | E | A | B | P | C | number>> {
 	const s = input;
-	return s.sql ? {object_id: s.scope.objectId, epoch: s.scope.epoch, anchor_digest: s.scope.anchorDigest,
-		next_journal_sequence: 0, exact_anchor_preimage: s.exactCanonicalAnchorPreimageBytes,
-		parameters_digest: s.parametersDigest, exact_parameters_carrier: s.exactCanonicalParametersCarrierBytes}
-		: {objectId: s.scope.objectId, epoch: s.scope.epoch, anchorDigest: s.scope.anchorDigest,
-			nextJournalSequence: 0, exactCanonicalAnchorPreimageBytes: s.exactCanonicalAnchorPreimageBytes,
-			parametersDigest: s.parametersDigest, exactCanonicalParametersCarrierBytes: s.exactCanonicalParametersCarrierBytes};
+	return s.sql
+		? {
+				object_id: s.scope.objectId,
+				epoch: s.scope.epoch,
+				anchor_digest: s.scope.anchorDigest,
+				next_journal_sequence: 0,
+				exact_anchor_preimage: s.exactCanonicalAnchorPreimageBytes,
+				parameters_digest: s.parametersDigest,
+				exact_parameters_carrier: s.exactCanonicalParametersCarrierBytes,
+			}
+		: {
+				objectId: s.scope.objectId,
+				epoch: s.scope.epoch,
+				anchorDigest: s.scope.anchorDigest,
+				nextJournalSequence: 0,
+				exactCanonicalAnchorPreimageBytes: s.exactCanonicalAnchorPreimageBytes,
+				parametersDigest: s.parametersDigest,
+				exactCanonicalParametersCarrierBytes: s.exactCanonicalParametersCarrierBytes,
+			};
 }
 /** Same synchronous forecast only. Frames and rows are privately decoded or
  * newly constructed; replacements get new identities. Schema input snapshots
@@ -1518,9 +1775,12 @@ function futureWidths(
 		// Complete BYTES64 / STRING64 field width; no prospective signature or digest value is created.
 		return canonicalWidth(name) + 1 + varUintWidth(64) + 64 + varUintWidth(n + 1) - varUintWidth(n);
 	};
-	const signatureIndices = indices(unknownSignatureIndex), digestIndices = indices(unknownLocalDigestIndex);
-	const missingSignatures = signatureIndices.map(index => missingField(index, "detached_anchor_signature", "detachedAnchorSignature"));
-	const missingDigests = digestIndices.map(index => missingField(index, "vertex_digest", "vertexDigest"));
+	const signatureIndices = indices(unknownSignatureIndex),
+		digestIndices = indices(unknownLocalDigestIndex);
+	const missingSignatures = signatureIndices.map((index) =>
+		missingField(index, "detached_anchor_signature", "detachedAnchorSignature")
+	);
+	const missingDigests = digestIndices.map((index) => missingField(index, "vertex_digest", "vertexDigest"));
 	const missing = missingSignatures.reduce((n, width) => n + width, 0),
 		missingDigest = missingDigests.reduce((n, width) => n + width, 0);
 	const missingAt = (index: number): number =>
@@ -1556,7 +1816,8 @@ function futureWidths(
 	});
 	let rowCharge = 0;
 	for (let index = 0; index < frames.length; index++) {
-		const frame = frames[index]!, value = measured(frame);
+		const frame = frames[index]!,
+			value = measured(frame);
 		value.charged ??= journalRetirementRowCharge(frame.row);
 		rowCharge += value.charged + missingAt(index);
 	}
@@ -1569,17 +1830,28 @@ function futureWidths(
 		// maxItems bounds each container, not aggregate nodes. Outer arrays have
 		// at most N items against 1+128*N; RAW rows stay at image depth 2. Keeping
 		// maxDepth 14 here therefore preserves the original image maxDepth 16.
-		rawImageBytes = 1 + varUintWidth(2) + canonicalWidth("scopes") + canonicalWidth("rows") +
-			1 + varUintWidth(scopes.length) + 1 + varUintWidth(rows.length);
+		rawImageBytes =
+			1 +
+			varUintWidth(2) +
+			canonicalWidth("scopes") +
+			canonicalWidth("rows") +
+			1 +
+			varUintWidth(scopes.length) +
+			1 +
+			varUintWidth(rows.length);
 		for (const frame of [...scopes, ...rows]) {
 			const value = measured(frame);
 			value.raw ??= partWidth(frame.row, {
-				maxBytes: limit, maxItems: 1 + frames.length * 128, maxDepth: 14,
+				maxBytes: limit,
+				maxItems: 1 + frames.length * 128,
+				maxDepth: 14,
 			});
 			rawImageBytes += value.raw;
 		}
 		if (rawImageBytes > limit)
-			throw new TypeError("retirement-fenced", { cause: new CanonicalEncodingError("canonical value exceeds byte limit") });
+			throw new TypeError("retirement-fenced", {
+				cause: new CanonicalEncodingError("canonical value exceeds byte limit"),
+			});
 	} else {
 		// Keep the ORIGINAL complete PRE image serialization and all its bounds.
 		rawImageBytes = partWidth(
@@ -1599,11 +1871,17 @@ function futureWidths(
 		// standalone charge/frame encoder omits exactly that field. Reconstruct
 		// only its validated structural width, including the 127/128 count edge.
 		for (const frame of frames) {
-			const value = measured(frame), row = frame.row;
+			const value = measured(frame),
+				row = frame.row;
 			const normalized = nativeScopeEncoding(row);
-			value.raw = value.charged! + (normalized === row ? 0 :
-				canonicalWidth("closed_membership_bytes") + 1 +
-				varUintWidth(Object.keys(row as object).length) - varUintWidth(Object.keys(normalized as object).length));
+			value.raw =
+				value.charged! +
+				(normalized === row
+					? 0
+					: canonicalWidth("closed_membership_bytes") +
+						1 +
+						varUintWidth(Object.keys(row as object).length) -
+						varUintWidth(Object.keys(normalized as object).length));
 		}
 		measurements.sourceValidated = true;
 	}
@@ -1641,13 +1919,16 @@ export function journalFutureAppendPostimageWidths(
 	unsignedSuccessorInstall: unknown,
 	successorLocalAppendForSizing?: Readonly<{ author: string; authorSequence: number }>,
 	currentContinuationAppends: readonly unknown[] = [],
-	sizingOptions?: Readonly<{ control?: LiveJournalRetirementControl | null; closedMembershipByteLength?: number;
-		localIssuerBasis?: Readonly<{objectId: string; author: string; nextAuthorSequence: number}>;
+	sizingOptions?: Readonly<{
+		control?: LiveJournalRetirementControl | null;
+		closedMembershipByteLength?: number;
+		localIssuerBasis?: Readonly<{ objectId: string; author: string; nextAuthorSequence: number }>;
 		/** Also measure the successor's mandatory fence horizon (see fenceHorizon below). */
 		fenceHorizon?: boolean;
 		/** Width of the membership row the successor epoch's own close writes when it holds only its fence: the
 		 * horizon's next fence acquires the journal after that close (fenceHorizon only). */
-		successorClosedMembershipByteLength?: number }>
+		successorClosedMembershipByteLength?: number;
+	}>
 ): Readonly<{
 	afterLocal: JournalFutureNativeWidths;
 	afterSuccessor: JournalFutureNativeWidths;
@@ -1655,7 +1936,10 @@ export function journalFutureAppendPostimageWidths(
 	/** What the next mandatory fence observes beyond afterSuccessorLocal when the successor epoch holds only its own
 	 * fence (a refusal-triggered rollover): the successor epoch's close membership row (successorClosedMembershipByteLength),
 	 * the next successor's scope header, and that successor's first local fence. */
-	fenceHorizon?: Readonly<{ afterSuccessor: JournalFutureNativeWidths; afterSuccessorLocal: JournalFutureNativeWidths }>;
+	fenceHorizon?: Readonly<{
+		afterSuccessor: JournalFutureNativeWidths;
+		afterSuccessorLocal: JournalFutureNativeWidths;
+	}>;
 }> {
 	const frames = decodeNativeFrames(
 		dense(actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[]
@@ -1674,32 +1958,40 @@ export function journalFutureAppendPostimageWidths(
 	futureWidths(frames, undefined, undefined, measurements);
 	const copied = captureLiveJournalInput("append", appendCandidate);
 	if (!copied.ok) throw new TypeError(copied.kind);
-	const captured = "sourceKind" in copied.value && copied.value.sourceKind === "received"
-		? captureLiveJournalInput("received", copied.value)
-		: copied;
+	const captured =
+		"sourceKind" in copied.value && copied.value.sourceKind === "received"
+			? captureLiveJournalInput("received", copied.value)
+			: copied;
 	if (!captured.ok) throw new TypeError(captured.kind);
 	const local = captured.value;
 	if (!("sourceKind" in local)) throw new TypeError("malformed-input");
 	const localIssued = local.sourceKind === "local-issued";
-	let localIssuer = localIssued ? {objectId: local.scope.objectId, author: local.author,
-		nextAuthorSequence: local.authorSequence + 1} : undefined;
+	let localIssuer = localIssued
+		? { objectId: local.scope.objectId, author: local.author, nextAuthorSequence: local.authorSequence + 1 }
+		: undefined;
 	let completedScopes: readonly LiveJournalScope[] = [],
 		membershipByteLength = 0,
 		horizonMembershipByteLength = 0,
 		fenceHorizon = false;
 	if (sizingOptions !== undefined) {
-		const present = ["control", "closedMembershipByteLength", "localIssuerBasis", "fenceHorizon",
-			"successorClosedMembershipByteLength"].filter(
-			(key) => Object.getOwnPropertyDescriptor(sizingOptions, key) !== undefined
-		);
+		const present = [
+			"control",
+			"closedMembershipByteLength",
+			"localIssuerBasis",
+			"fenceHorizon",
+			"successorClosedMembershipByteLength",
+		].filter((key) => Object.getOwnPropertyDescriptor(sizingOptions, key) !== undefined);
 		const options = record(sizingOptions, present);
 		if (present.includes("localIssuerBasis")) {
 			if (localIssued) throw new TypeError("malformed-input");
 			const basis = record(options.localIssuerBasis, ["objectId", "author", "nextAuthorSequence"]);
 			if (basis.objectId !== local.scope.objectId || typeof basis.author !== "string" || basis.author.length === 0)
 				throw new TypeError("malformed-input");
-			localIssuer = {objectId: basis.objectId as string, author: basis.author,
-				nextAuthorSequence: integer(basis.nextAuthorSequence)};
+			localIssuer = {
+				objectId: basis.objectId as string,
+				author: basis.author,
+				nextAuthorSequence: integer(basis.nextAuthorSequence),
+			};
 		}
 		if (present.includes("fenceHorizon")) {
 			if (typeof options.fenceHorizon !== "boolean") throw new TypeError("malformed-input");
@@ -1709,7 +2001,8 @@ export function journalFutureAppendPostimageWidths(
 			// Sizing of the fence horizon only: it names no close of the epoch this call appends to.
 			if (!fenceHorizon) throw new TypeError("malformed-input");
 			horizonMembershipByteLength = integer(options.successorClosedMembershipByteLength);
-			if (horizonMembershipByteLength > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes) throw new TypeError("retirement-fenced");
+			if (horizonMembershipByteLength > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes)
+				throw new TypeError("retirement-fenced");
 		}
 		if (present.includes("closedMembershipByteLength")) {
 			membershipByteLength = integer(options.closedMembershipByteLength);
@@ -1731,7 +2024,7 @@ export function journalFutureAppendPostimageWidths(
 				completedScopes = journalRetirementMutationShedScopes(control);
 				for (const retired of drain.plan.retiredEmptyHeaders ?? []) {
 					const key = [retired.scope.objectId, retired.scope.epoch, retired.scope.anchorDigest];
-					if (frames.some(frame => equalNative(frame.key.slice(0, 3), key))) throw new TypeError("retirement-stale");
+					if (frames.some((frame) => equalNative(frame.key.slice(0, 3), key))) throw new TypeError("retirement-stale");
 				}
 				for (const prefix of drain.plan.prefixes) {
 					const key = [prefix.scope.objectId, prefix.scope.epoch, prefix.scope.anchorDigest];
@@ -1800,8 +2093,9 @@ export function journalFutureAppendPostimageWidths(
 				equalNative(f.key.slice(0, 3), currentKey) &&
 				((sql ? (f.row as Record<string, unknown>).vertex_digest : (f.row as Record<string, unknown>).vertexDigest) ===
 					local.vertexDigest ||
-				(localIssued && (sql ? (f.row as Record<string, unknown>).local_author : (f.row as Record<string, unknown>).localAuthor) ===
-						local.author &&
+					(localIssued &&
+						(sql ? (f.row as Record<string, unknown>).local_author : (f.row as Record<string, unknown>).localAuthor) ===
+							local.author &&
 						(sql
 							? (f.row as Record<string, unknown>).local_author_sequence
 							: (f.row as Record<string, unknown>).localAuthorSequence) === local.authorSequence))
@@ -1810,37 +2104,55 @@ export function journalFutureAppendPostimageWidths(
 		throw new TypeError("malformed-input");
 	const table = sql ? "accepted_entries" : "acceptedEntries";
 	if (frames.some((f) => f.table !== "scopes" && f.table !== table)) throw new TypeError("malformed-input");
-	const localRow = (author: string, authorSequence: number, vertexDigest: string): Record<string, unknown> => sql
-		? {
-				object_id: local.scope.objectId,
-				epoch: local.scope.epoch,
-				anchor_digest: local.scope.anchorDigest,
-				journal_sequence: ordinal,
-				source_kind: "local-issued",
-				vertex_digest: vertexDigest,
-				received_preimage: null,
-				received_signature: null,
-				local_author: author,
-				local_author_sequence: authorSequence,
-			}
-		: {
-				objectId: local.scope.objectId,
-				epoch: local.scope.epoch,
-				anchorDigest: local.scope.anchorDigest,
-				journalSequence: ordinal,
-				sourceKind: "local-issued",
-				vertexDigest,
-				localAuthor: author,
-				localAuthorSequence: authorSequence,
-			};
-	const row = localIssued ? localRow(local.author, local.authorSequence, local.vertexDigest)
-		: sql ? {object_id: local.scope.objectId, epoch: local.scope.epoch, anchor_digest: local.scope.anchorDigest,
-			journal_sequence: ordinal, source_kind: "received", vertex_digest: local.vertexDigest,
-			received_preimage: local.exactCanonicalPreimageBytes, received_signature: local.detachedSignature,
-			local_author: null, local_author_sequence: null}
-		: {objectId: local.scope.objectId, epoch: local.scope.epoch, anchorDigest: local.scope.anchorDigest,
-			journalSequence: ordinal, sourceKind: "received", vertexDigest: local.vertexDigest,
-			exactCanonicalPreimageBytes: local.exactCanonicalPreimageBytes, detachedSignature: local.detachedSignature};
+	const localRow = (author: string, authorSequence: number, vertexDigest: string): Record<string, unknown> =>
+		sql
+			? {
+					object_id: local.scope.objectId,
+					epoch: local.scope.epoch,
+					anchor_digest: local.scope.anchorDigest,
+					journal_sequence: ordinal,
+					source_kind: "local-issued",
+					vertex_digest: vertexDigest,
+					received_preimage: null,
+					received_signature: null,
+					local_author: author,
+					local_author_sequence: authorSequence,
+				}
+			: {
+					objectId: local.scope.objectId,
+					epoch: local.scope.epoch,
+					anchorDigest: local.scope.anchorDigest,
+					journalSequence: ordinal,
+					sourceKind: "local-issued",
+					vertexDigest,
+					localAuthor: author,
+					localAuthorSequence: authorSequence,
+				};
+	const row = localIssued
+		? localRow(local.author, local.authorSequence, local.vertexDigest)
+		: sql
+			? {
+					object_id: local.scope.objectId,
+					epoch: local.scope.epoch,
+					anchor_digest: local.scope.anchorDigest,
+					journal_sequence: ordinal,
+					source_kind: "received",
+					vertex_digest: local.vertexDigest,
+					received_preimage: local.exactCanonicalPreimageBytes,
+					received_signature: local.detachedSignature,
+					local_author: null,
+					local_author_sequence: null,
+				}
+			: {
+					objectId: local.scope.objectId,
+					epoch: local.scope.epoch,
+					anchorDigest: local.scope.anchorDigest,
+					journalSequence: ordinal,
+					sourceKind: "received",
+					vertexDigest: local.vertexDigest,
+					exactCanonicalPreimageBytes: local.exactCanonicalPreimageBytes,
+					detachedSignature: local.detachedSignature,
+				};
 	const updated: Pick<NativeFrame, "table" | "key" | "row">[] = frames.map((f, i) => {
 		if (i === selected)
 			return { ...f, row: { ...h, [sql ? "next_journal_sequence" : "nextJournalSequence"]: ordinal + 1 } };
@@ -1861,7 +2173,8 @@ export function journalFutureAppendPostimageWidths(
 		if (
 			!("sourceKind" in continuation) ||
 			continuation.sourceKind !== "local-issued" ||
-			localIssuer === undefined || continuation.author !== localIssuer.author ||
+			localIssuer === undefined ||
+			continuation.author !== localIssuer.author ||
 			!equalNative(continuation.scope, local.scope) ||
 			lastAuthorSequence === Number.MAX_SAFE_INTEGER ||
 			continuation.authorSequence !== lastAuthorSequence + 1 ||
@@ -1882,8 +2195,10 @@ export function journalFutureAppendPostimageWidths(
 			)
 		)
 			throw new TypeError("malformed-input");
-		const continuationRow = {...localRow(continuation.author, continuation.authorSequence, continuation.vertexDigest),
-			[sql ? "journal_sequence" : "journalSequence"]: nextOrdinal};
+		const continuationRow = {
+			...localRow(continuation.author, continuation.authorSequence, continuation.vertexDigest),
+			[sql ? "journal_sequence" : "journalSequence"]: nextOrdinal,
+		};
 		updated.push({ table, key: [...currentKey, nextOrdinal], row: continuationRow });
 		nextOrdinal++;
 		lastAuthorSequence = continuation.authorSequence;
@@ -1916,9 +2231,13 @@ export function journalFutureAppendPostimageWidths(
 		frames.some((f) => f.table === "scopes" && equalNative(f.key, key))
 	)
 		throw new TypeError("malformed-input");
-	const scopeRow = journalUnsignedSuccessorHeaderFields({sql, scope: s.scope,
+	const scopeRow = journalUnsignedSuccessorHeaderFields({
+		sql,
+		scope: s.scope,
 		exactCanonicalAnchorPreimageBytes: s.exactCanonicalAnchorPreimageBytes,
-		parametersDigest: s.parametersDigest, exactCanonicalParametersCarrierBytes: s.exactCanonicalParametersCarrierBytes});
+		parametersDigest: s.parametersDigest,
+		exactCanonicalParametersCarrierBytes: s.exactCanonicalParametersCarrierBytes,
+	});
 	const added = { table: "scopes", key, row: scopeRow };
 	updated.push(added);
 	updated.sort(compareFrameKeys);
@@ -1961,7 +2280,12 @@ export function journalFutureAppendPostimageWidths(
 	updated[updated.indexOf(added)] = finalHeader;
 	updated.push(successorEntry);
 	updated.sort(compareFrameKeys);
-	const afterSuccessorLocal = futureWidths(updated, updated.indexOf(finalHeader), updated.indexOf(successorEntry), measurements);
+	const afterSuccessorLocal = futureWidths(
+		updated,
+		updated.indexOf(finalHeader),
+		updated.indexOf(successorEntry),
+		measurements
+	);
 	if (!fenceHorizon) return Object.freeze({ afterLocal, afterSuccessor, afterSuccessorLocal });
 	// The next successor has the same structural anchor and parameters carriers as this one (an epoch-chain
 	// anchor's fields have fixed widths), one epoch on; a wider epoch integer widens its preimage by as much.
@@ -1971,27 +2295,46 @@ export function journalFutureAppendPostimageWidths(
 	const epochGrowth = varUintWidth(nextScope.epoch) - varUintWidth(s.scope.epoch);
 	const nextPreimage = new Uint8Array(s.exactCanonicalAnchorPreimageBytes.byteLength + epochGrowth);
 	const nextKey = [nextScope.objectId, nextScope.epoch, nextScope.anchorDigest];
-	const nextHeaderRow = journalUnsignedSuccessorHeaderFields({sql, scope: nextScope,
-		exactCanonicalAnchorPreimageBytes: nextPreimage, parametersDigest: s.parametersDigest,
-		exactCanonicalParametersCarrierBytes: s.exactCanonicalParametersCarrierBytes});
+	const nextHeaderRow = journalUnsignedSuccessorHeaderFields({
+		sql,
+		scope: nextScope,
+		exactCanonicalAnchorPreimageBytes: nextPreimage,
+		parametersDigest: s.parametersDigest,
+		exactCanonicalParametersCarrierBytes: s.exactCanonicalParametersCarrierBytes,
+	});
 	const nextHeader = { table: "scopes", key: nextKey, row: nextHeaderRow };
 	// The successor epoch closes before the next fence acquires: its header then carries that close's membership row.
-	const closedHeader = horizonMembershipByteLength === 0 ? finalHeader : { ...finalHeader,
-		row: { ...finalHeader.row, [membershipField]: new Uint8Array(horizonMembershipByteLength) } };
-	const closedUpdated = updated.map(entry => entry === finalHeader ? closedHeader : entry);
+	const closedHeader =
+		horizonMembershipByteLength === 0
+			? finalHeader
+			: { ...finalHeader, row: { ...finalHeader.row, [membershipField]: new Uint8Array(horizonMembershipByteLength) } };
+	const closedUpdated = updated.map((entry) => (entry === finalHeader ? closedHeader : entry));
 	const horizon = [...closedUpdated, nextHeader].sort(compareFrameKeys);
 	const signed = [horizon.indexOf(closedHeader), horizon.indexOf(nextHeader)];
 	const horizonSuccessor = futureWidths(horizon, signed, horizon.indexOf(successorEntry), measurements);
-	const nextEntryRow: Record<string, unknown> = { ...successorRow,
+	const nextEntryRow: Record<string, unknown> = {
+		...successorRow,
 		epoch: nextScope.epoch,
-		[sql ? "local_author_sequence" : "localAuthorSequence"]: integer(futureLocal.authorSequence) + 1 };
+		[sql ? "local_author_sequence" : "localAuthorSequence"]: integer(futureLocal.authorSequence) + 1,
+	};
 	const nextEntry = { table, key: [...nextKey, 0], row: nextEntryRow };
-	const nextFinalHeader = { ...nextHeader, row: { ...nextHeaderRow, [sql ? "next_journal_sequence" : "nextJournalSequence"]: 1 } };
+	const nextFinalHeader = {
+		...nextHeader,
+		row: { ...nextHeaderRow, [sql ? "next_journal_sequence" : "nextJournalSequence"]: 1 },
+	};
 	const horizonLocal = [...closedUpdated, nextFinalHeader, nextEntry].sort(compareFrameKeys);
-	const horizonSuccessorLocal = futureWidths(horizonLocal, [horizonLocal.indexOf(closedHeader), horizonLocal.indexOf(nextFinalHeader)],
-		[horizonLocal.indexOf(successorEntry), horizonLocal.indexOf(nextEntry)], measurements);
-	return Object.freeze({ afterLocal, afterSuccessor, afterSuccessorLocal,
-		fenceHorizon: Object.freeze({ afterSuccessor: horizonSuccessor, afterSuccessorLocal: horizonSuccessorLocal }) });
+	const horizonSuccessorLocal = futureWidths(
+		horizonLocal,
+		[horizonLocal.indexOf(closedHeader), horizonLocal.indexOf(nextFinalHeader)],
+		[horizonLocal.indexOf(successorEntry), horizonLocal.indexOf(nextEntry)],
+		measurements
+	);
+	return Object.freeze({
+		afterLocal,
+		afterSuccessor,
+		afterSuccessorLocal,
+		fenceHorizon: Object.freeze({ afterSuccessor: horizonSuccessor, afterSuccessorLocal: horizonSuccessorLocal }),
+	});
 }
 
 /**
@@ -2008,16 +2351,19 @@ export function journalFutureAppendPostimageWidths(
  * most eleven scalar fields, below original row item/depth limits; full PRE
  * goes through its unchanged complete frame/charge/RAW validations first.
  */
-function journalOrdinaryFinishingCapacityProjection(input: Readonly<{
-	actualCanonicalRows: readonly Uint8Array[];
-	currentScope: LiveJournalScope;
-	originalWidths: JournalFutureNativeWidths;
-	maxAdditionalCurrentRows: number;
-	maxCanonicalPreimageByteLength: number;
-	maxCanonicalAuthorByteLength: number;
-	maxClosedMembershipByteLength: number;
-	futureRows?: JournalOrdinaryFutureRows;
-}>, measurements?: FutureWidthMeasurements): Readonly<{
+function journalOrdinaryFinishingCapacityProjection(
+	input: Readonly<{
+		actualCanonicalRows: readonly Uint8Array[];
+		currentScope: LiveJournalScope;
+		originalWidths: JournalFutureNativeWidths;
+		maxAdditionalCurrentRows: number;
+		maxCanonicalPreimageByteLength: number;
+		maxCanonicalAuthorByteLength: number;
+		maxClosedMembershipByteLength: number;
+		futureRows?: JournalOrdinaryFutureRows;
+	}>,
+	measurements?: FutureWidthMeasurements
+): Readonly<{
 	scopeCount: number;
 	rowCount: number;
 	canonicalRowByteLengthsTotal: number;
@@ -2026,52 +2372,111 @@ function journalOrdinaryFinishingCapacityProjection(input: Readonly<{
 	additionalFrameByteLength: number;
 	additionalNativeRowByteLength: number;
 }> {
-	const fields = record(input, ["actualCanonicalRows", "currentScope", "originalWidths",
-		"maxAdditionalCurrentRows", "maxCanonicalPreimageByteLength", "maxCanonicalAuthorByteLength",
-		"maxClosedMembershipByteLength", ...(Object.hasOwn(input, "futureRows") ? ["futureRows"] : [])]);
+	const fields = record(input, [
+		"actualCanonicalRows",
+		"currentScope",
+		"originalWidths",
+		"maxAdditionalCurrentRows",
+		"maxCanonicalPreimageByteLength",
+		"maxCanonicalAuthorByteLength",
+		"maxClosedMembershipByteLength",
+		...(Object.hasOwn(input, "futureRows") ? ["futureRows"] : []),
+	]);
 	const selected = record(fields.currentScope, ["objectId", "epoch", "anchorDigest"]);
 	const objectId = captureJournalRetirementObject({ objectId: selected.objectId });
-	const current = scope(selected, objectId), limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes;
-	const count = integer(fields.maxAdditionalCurrentRows), preimage = integer(fields.maxCanonicalPreimageByteLength),
-		author = integer(fields.maxCanonicalAuthorByteLength), membership = integer(fields.maxClosedMembershipByteLength);
-	if (count > LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows || preimage < 1 || preimage > limit ||
-		author < 3 || author > limit || membership > limit) throw new TypeError("malformed-input");
-	const frames = decodeNativeFrames(dense(fields.actualCanonicalRows,
-		LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[], measurements);
+	const current = scope(selected, objectId),
+		limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes;
+	const count = integer(fields.maxAdditionalCurrentRows),
+		preimage = integer(fields.maxCanonicalPreimageByteLength),
+		author = integer(fields.maxCanonicalAuthorByteLength),
+		membership = integer(fields.maxClosedMembershipByteLength);
+	if (
+		count > LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows ||
+		preimage < 1 ||
+		preimage > limit ||
+		author < 3 ||
+		author > limit ||
+		membership > limit
+	)
+		throw new TypeError("malformed-input");
+	const frames = decodeNativeFrames(
+		dense(fields.actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[],
+		measurements
+	);
 	// Any removal, reorder or byte change takes the ORIGINAL full validation
 	// path, including RAW image depth/items. No monotone-count premise is used.
-	const pre = measurements?.sourceUnchanged === true && measurements.sourceWidths !== undefined
-		? measurements.sourceWidths : futureWidths(frames);
-	const header = frames.find(frame => frame.table === "scopes" &&
-		equalNative(frame.key, [current.objectId, current.epoch, current.anchorDigest]));
+	const pre =
+		measurements?.sourceUnchanged === true && measurements.sourceWidths !== undefined
+			? measurements.sourceWidths
+			: futureWidths(frames);
+	const header = frames.find(
+		(frame) =>
+			frame.table === "scopes" && equalNative(frame.key, [current.objectId, current.epoch, current.anchorDigest])
+	);
 	if (header === undefined || header.row === null || typeof header.row !== "object")
 		throw new TypeError("not-installed");
-	const sql = Object.hasOwn(header.row, "object_id"), table = sql ? "accepted_entries" : "acceptedEntries";
-	if (frames.some(frame => frame.table !== "scopes" && frame.table !== table))
-		throw new TypeError("malformed-input");
-	const ordinal = integer((header.row as Record<string, unknown>)[sql ? "next_journal_sequence" : "nextJournalSequence"]);
+	const sql = Object.hasOwn(header.row, "object_id"),
+		table = sql ? "accepted_entries" : "acceptedEntries";
+	if (frames.some((frame) => frame.table !== "scopes" && frame.table !== table)) throw new TypeError("malformed-input");
+	const ordinal = integer(
+		(header.row as Record<string, unknown>)[sql ? "next_journal_sequence" : "nextJournalSequence"]
+	);
 	if (ordinal > Number.MAX_SAFE_INTEGER - count - 2) throw new TypeError("retirement-exhausted");
-	const original = record(fields.originalWidths, ["scopeCount", "rowCount", "canonicalRowBytes",
-		"canonicalRowsBytes", "nativeImageBytes"]);
-	const originalScopes = integer(original.scopeCount), originalRows = integer(original.rowCount),
-		originalCanonical = integer(original.canonicalRowsBytes), originalNative = integer(original.nativeImageBytes);
+	const original = record(fields.originalWidths, [
+		"scopeCount",
+		"rowCount",
+		"canonicalRowBytes",
+		"canonicalRowsBytes",
+		"nativeImageBytes",
+	]);
+	const originalScopes = integer(original.scopeCount),
+		originalRows = integer(original.rowCount),
+		originalCanonical = integer(original.canonicalRowsBytes),
+		originalNative = integer(original.nativeImageBytes);
 	const lengths = dense(original.canonicalRowBytes, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly number[];
-	if (originalScopes < pre.scopeCount || originalScopes > pre.scopeCount + 1 ||
-		originalRows < pre.rowCount || originalRows > pre.rowCount + 2 ||
-		lengths.length !== originalScopes + originalRows || originalCanonical > limit || originalNative > limit ||
-		lengths.some(width => !Number.isSafeInteger(width) || width < 1 || width > limit))
+	if (
+		originalScopes < pre.scopeCount ||
+		originalScopes > pre.scopeCount + 1 ||
+		originalRows < pre.rowCount ||
+		originalRows > pre.rowCount + 2 ||
+		lengths.length !== originalScopes + originalRows ||
+		originalCanonical > limit ||
+		originalNative > limit ||
+		lengths.some((width) => !Number.isSafeInteger(width) || width < 1 || width > limit)
+	)
 		throw new TypeError("malformed-input");
-	return journalOrdinaryFinishingCapacityFromGeometry({current, sql, ordinal,
-		pre: {scopeCount: pre.scopeCount, rowCount: pre.rowCount, canonicalRowsBytes: pre.canonicalRowsBytes,
-			nativeImageBytes: pre.nativeImageBytes, canonicalRowByteLengthsTotal: pre.canonicalRowBytes.reduce((sum, width) => sum + width, 0)},
-		original: {scopeCount: originalScopes, rowCount: originalRows, canonicalRowsBytes: originalCanonical,
-			nativeImageBytes: originalNative, canonicalRowByteLengthsTotal: lengths.reduce((sum, width) => sum + width, 0)},
-		count, preimage, author, membership, ...(Object.hasOwn(fields, "futureRows") ? {futureRows: fields.futureRows as JournalOrdinaryFutureRows} : {})});
+	return journalOrdinaryFinishingCapacityFromGeometry({
+		current,
+		sql,
+		ordinal,
+		pre: {
+			scopeCount: pre.scopeCount,
+			rowCount: pre.rowCount,
+			canonicalRowsBytes: pre.canonicalRowsBytes,
+			nativeImageBytes: pre.nativeImageBytes,
+			canonicalRowByteLengthsTotal: pre.canonicalRowBytes.reduce((sum, width) => sum + width, 0),
+		},
+		original: {
+			scopeCount: originalScopes,
+			rowCount: originalRows,
+			canonicalRowsBytes: originalCanonical,
+			nativeImageBytes: originalNative,
+			canonicalRowByteLengthsTotal: lengths.reduce((sum, width) => sum + width, 0),
+		},
+		count,
+		preimage,
+		author,
+		membership,
+		...(Object.hasOwn(fields, "futureRows") ? { futureRows: fields.futureRows as JournalOrdinaryFutureRows } : {}),
+	});
 }
 
 interface JournalPhysicalWidths {
-	readonly scopeCount: number; readonly rowCount: number; readonly canonicalRowByteLengthsTotal: number;
-	readonly canonicalRowsBytes: number; readonly nativeImageBytes: number;
+	readonly scopeCount: number;
+	readonly rowCount: number;
+	readonly canonicalRowByteLengthsTotal: number;
+	readonly canonicalRowsBytes: number;
+	readonly nativeImageBytes: number;
 }
 
 /** Pure prospective ordinary-row geometry. Each received leaf also obeys the
@@ -2085,26 +2490,50 @@ export interface JournalOrdinaryFutureRows {
 
 /** One original row rectangle, shared by complete reads and prepared numerical
  * geometry. Neither input carries native authority, equality credit or bytes. */
-function journalOrdinaryFinishingCapacityFromGeometry(input: Readonly<{
-	current: LiveJournalScope; sql: boolean; ordinal: number;
-	pre: JournalPhysicalWidths; original: JournalPhysicalWidths;
-	count: number; preimage: number; author: number; membership: number;
-	futureRows?: JournalOrdinaryFutureRows;
-}>) {
-	const {current, sql, ordinal, pre, original, count, preimage, author, membership} = input;
-	const limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, table = sql ? "accepted_entries" : "acceptedEntries";
-	if (![count, preimage, author, membership, ordinal].every(Number.isSafeInteger) || count < 0 ||
-		count > LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows || preimage < 1 || preimage > limit || author < 3 || author > limit ||
-		membership < 0 || membership > limit || ordinal < 0 || ordinal > Number.MAX_SAFE_INTEGER - count - 2)
+function journalOrdinaryFinishingCapacityFromGeometry(
+	input: Readonly<{
+		current: LiveJournalScope;
+		sql: boolean;
+		ordinal: number;
+		pre: JournalPhysicalWidths;
+		original: JournalPhysicalWidths;
+		count: number;
+		preimage: number;
+		author: number;
+		membership: number;
+		futureRows?: JournalOrdinaryFutureRows;
+	}>
+) {
+	const { current, sql, ordinal, pre, original, count, preimage, author, membership } = input;
+	const limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
+		table = sql ? "accepted_entries" : "acceptedEntries";
+	if (
+		![count, preimage, author, membership, ordinal].every(Number.isSafeInteger) ||
+		count < 0 ||
+		count > LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows ||
+		preimage < 1 ||
+		preimage > limit ||
+		author < 3 ||
+		author > limit ||
+		membership < 0 ||
+		membership > limit ||
+		ordinal < 0 ||
+		ordinal > Number.MAX_SAFE_INTEGER - count - 2
+	)
 		throw new TypeError("malformed-input");
-	const originalScopes = original.scopeCount, originalRows = original.rowCount,
-		originalCanonical = original.canonicalRowsBytes, originalNative = original.nativeImageBytes;
+	const originalScopes = original.scopeCount,
+		originalRows = original.rowCount,
+		originalCanonical = original.canonicalRowsBytes,
+		originalNative = original.nativeImageBytes;
 	const bytesWidth = (length: number): number => 1 + varUintWidth(length) + length;
 	const integerWidth = canonicalWidth(Number.MAX_SAFE_INTEGER),
-		digestWidth = 1 + varUintWidth(64) + 64, preimageWidth = bytesWidth(preimage), signatureWidth = bytesWidth(64);
+		digestWidth = 1 + varUintWidth(64) + 64,
+		preimageWidth = bytesWidth(preimage),
+		signatureWidth = bytesWidth(64);
 	const recordWidth = (known: Readonly<Record<string, unknown>>, unknown: Readonly<Record<string, number>>): number => {
-		const knownKeys = Object.keys(known), unknownKeys = Object.keys(unknown);
-		if (unknownKeys.some(key => knownKeys.includes(key))) throw new TypeError("malformed-input");
+		const knownKeys = Object.keys(known),
+			unknownKeys = Object.keys(unknown);
+		if (unknownKeys.some((key) => knownKeys.includes(key))) throw new TypeError("malformed-input");
 		const knownLimits = { maxBytes: limit, maxItems: 128, maxDepth: 14 };
 		let knownWidth: number;
 		if (typeof canonicalWidth !== "function") {
@@ -2121,8 +2550,7 @@ function journalOrdinaryFinishingCapacityFromGeometry(input: Readonly<{
 				throw error;
 			}
 		}
-		let width = knownWidth -
-			varUintWidth(knownKeys.length) + varUintWidth(knownKeys.length + unknownKeys.length);
+		let width = knownWidth - varUintWidth(knownKeys.length) + varUintWidth(knownKeys.length + unknownKeys.length);
 		for (const key of unknownKeys) {
 			const length = unknown[key];
 			if (length === undefined || !Number.isSafeInteger(length) || length < 1 || length > limit)
@@ -2132,43 +2560,85 @@ function journalOrdinaryFinishingCapacityFromGeometry(input: Readonly<{
 		if (!Number.isSafeInteger(width) || width > limit) throw new TypeError("retirement-fenced");
 		return width;
 	};
-	const context = sql ? { object_id: current.objectId, epoch: current.epoch, anchor_digest: current.anchorDigest }
+	const context = sql
+		? { object_id: current.objectId, epoch: current.epoch, anchor_digest: current.anchorDigest }
 		: { objectId: current.objectId, epoch: current.epoch, anchorDigest: current.anchorDigest };
-	const received = sql ? recordWidth({ ...context, source_kind: "received", local_author: null, local_author_sequence: null }, {
-		journal_sequence: integerWidth, vertex_digest: digestWidth, received_preimage: preimageWidth, received_signature: signatureWidth,
-	}) : recordWidth({ ...context, sourceKind: "received" }, {
-		journalSequence: integerWidth, vertexDigest: digestWidth, exactCanonicalPreimageBytes: preimageWidth, detachedSignature: signatureWidth,
-	});
-	const local = sql ? recordWidth({ ...context, source_kind: "local-issued", received_preimage: null, received_signature: null }, {
-		journal_sequence: integerWidth, vertex_digest: digestWidth, local_author: author, local_author_sequence: integerWidth,
-	}) : recordWidth({ ...context, sourceKind: "local-issued" }, {
-		journalSequence: integerWidth, vertexDigest: digestWidth, localAuthor: author, localAuthorSequence: integerWidth,
-	});
+	const received = sql
+		? recordWidth(
+				{ ...context, source_kind: "received", local_author: null, local_author_sequence: null },
+				{
+					journal_sequence: integerWidth,
+					vertex_digest: digestWidth,
+					received_preimage: preimageWidth,
+					received_signature: signatureWidth,
+				}
+			)
+		: recordWidth(
+				{ ...context, sourceKind: "received" },
+				{
+					journalSequence: integerWidth,
+					vertexDigest: digestWidth,
+					exactCanonicalPreimageBytes: preimageWidth,
+					detachedSignature: signatureWidth,
+				}
+			);
+	const local = sql
+		? recordWidth(
+				{ ...context, source_kind: "local-issued", received_preimage: null, received_signature: null },
+				{
+					journal_sequence: integerWidth,
+					vertex_digest: digestWidth,
+					local_author: author,
+					local_author_sequence: integerWidth,
+				}
+			)
+		: recordWidth(
+				{ ...context, sourceKind: "local-issued" },
+				{
+					journalSequence: integerWidth,
+					vertexDigest: digestWidth,
+					localAuthor: author,
+					localAuthorSequence: integerWidth,
+				}
+			);
 	const rowWidth = Math.max(received, local);
 	let futureRows: JournalOrdinaryFutureRows | undefined;
 	if (Object.hasOwn(input, "futureRows")) {
 		const value = record(input.futureRows, ["localCount", "receivedCount", "receivedPreimageBytes"]);
-		const localCount = value.localCount as number, receivedCount = value.receivedCount as number,
+		const localCount = value.localCount as number,
+			receivedCount = value.receivedCount as number,
 			receivedPreimageBytes = value.receivedPreimageBytes as number;
-		if (![localCount, receivedCount, receivedPreimageBytes].every(value => Number.isSafeInteger(value) && value >= 0) ||
-			localCount + receivedCount !== count || receivedPreimageBytes < receivedCount ||
-			receivedPreimageBytes > receivedCount * preimage) throw new TypeError("malformed-input");
-		futureRows = Object.freeze({localCount, receivedCount, receivedPreimageBytes});
+		if (
+			![localCount, receivedCount, receivedPreimageBytes].every((value) => Number.isSafeInteger(value) && value >= 0) ||
+			localCount + receivedCount !== count ||
+			receivedPreimageBytes < receivedCount ||
+			receivedPreimageBytes > receivedCount * preimage
+		)
+			throw new TypeError("malformed-input");
+		futureRows = Object.freeze({ localCount, receivedCount, receivedPreimageBytes });
 	}
-	const keyWidth = 1 + varUintWidth(4) + canonicalWidth(current.objectId) +
-		canonicalWidth(current.epoch) + canonicalWidth(current.anchorDigest) + integerWidth;
+	const keyWidth =
+		1 +
+		varUintWidth(4) +
+		canonicalWidth(current.objectId) +
+		canonicalWidth(current.epoch) +
+		canonicalWidth(current.anchorDigest) +
+		integerWidth;
 	const frameWidth = 1 + varUintWidth(3) + canonicalWidth(table) + keyWidth + rowWidth;
 	if (frameWidth > limit) throw new TypeError("retirement-fenced");
 	// Keep even an old SQL NULL/membership field and reserve its complete new
 	// BYTES field again. This is a positive width bound, never a native overwrite
 	// model or byte identity. At most one header changes. Header column counts
 	// remain <128; only its enclosing BYTES frame-length prefix can widen.
-	const membershipField = membership === 0 ? 0 : canonicalWidth(sql ? "closed_membership_bytes" : "closedMembershipBytes") +
-		bytesWidth(membership);
+	const membershipField =
+		membership === 0
+			? 0
+			: canonicalWidth(sql ? "closed_membership_bytes" : "closedMembershipBytes") + bytesWidth(membership);
 	const headerCounterGrowth = integerWidth - canonicalWidth(ordinal);
 	const headerGrowth = membershipField + headerCounterGrowth;
 	const frameLengthPrefixGrowth = headerGrowth === 0 ? 0 : varUintWidth(limit) - 1;
-	const scopes = originalScopes, rows = originalRows + count;
+	const scopes = originalScopes,
+		rows = originalRows + count;
 	if (!journalRetirementImageCountsFit(scopes, rows)) throw new TypeError("retirement-fenced");
 	// originalWidths already contains the real candidate/fence rows. Positively
 	// widen those complete new frames too, without inventing another row/count or
@@ -2182,33 +2652,66 @@ function journalOrdinaryFinishingCapacityFromGeometry(input: Readonly<{
 	const extraFrames = originalRows - pre.rowCount;
 	if (futureRows !== undefined && (!Number.isSafeInteger(extraFrames) || extraFrames < 0))
 		throw new TypeError("malformed-input");
-	const futureNativeBytes = futureRows === undefined ? count * rowWidth :
-		futureRows.localCount * local + futureRows.receivedCount * (received - preimage) + futureRows.receivedPreimageBytes;
+	const futureNativeBytes =
+		futureRows === undefined
+			? count * rowWidth
+			: futureRows.localCount * local +
+				futureRows.receivedCount * (received - preimage) +
+				futureRows.receivedPreimageBytes;
 	const futureFrameBytes = futureNativeBytes + count * frameOverhead;
-	const futureEncodedFrames = futureRows === undefined ? count * bytesWidth(frameWidth) : futureFrameBytes +
-		futureRows.localCount * (1 + varUintWidth(frameOverhead + local)) +
-		futureRows.receivedCount * (1 + varUintWidth(frameOverhead + received));
-	const canonicalRowByteLengthsTotal = Math.max(original.canonicalRowByteLengthsTotal,
-		pre.canonicalRowByteLengthsTotal) + (futureRows === undefined ? newFrameOccurrences * frameWidth : extraFrames * frameWidth + futureFrameBytes) + headerGrowth;
-	const canonicalRowsBytes = Math.max(originalCanonical, pre.canonicalRowsBytes) + (futureRows === undefined
-		? newFrameOccurrences * bytesWidth(frameWidth) : extraFrames * bytesWidth(frameWidth) + futureEncodedFrames) +
-		headerGrowth + frameLengthPrefixGrowth + varUintWidth(scopes + rows) - varUintWidth(originalScopes + originalRows);
-	const nativeImageBytes = Math.max(originalNative, pre.nativeImageBytes) + (futureRows === undefined
-		? newFrameOccurrences * rowWidth : extraFrames * rowWidth + futureNativeBytes) + headerGrowth +
-		varUintWidth(rows) - varUintWidth(originalRows);
-	if ([canonicalRowByteLengthsTotal, canonicalRowsBytes, nativeImageBytes].some(width =>
-		!Number.isSafeInteger(width) || width > limit)) throw new TypeError("retirement-fenced");
-	return Object.freeze({ scopeCount: scopes, rowCount: rows, canonicalRowByteLengthsTotal,
-		canonicalRowsBytes, nativeImageBytes, additionalFrameByteLength: frameWidth,
-		additionalNativeRowByteLength: rowWidth });
+	const futureEncodedFrames =
+		futureRows === undefined
+			? count * bytesWidth(frameWidth)
+			: futureFrameBytes +
+				futureRows.localCount * (1 + varUintWidth(frameOverhead + local)) +
+				futureRows.receivedCount * (1 + varUintWidth(frameOverhead + received));
+	const canonicalRowByteLengthsTotal =
+		Math.max(original.canonicalRowByteLengthsTotal, pre.canonicalRowByteLengthsTotal) +
+		(futureRows === undefined ? newFrameOccurrences * frameWidth : extraFrames * frameWidth + futureFrameBytes) +
+		headerGrowth;
+	const canonicalRowsBytes =
+		Math.max(originalCanonical, pre.canonicalRowsBytes) +
+		(futureRows === undefined
+			? newFrameOccurrences * bytesWidth(frameWidth)
+			: extraFrames * bytesWidth(frameWidth) + futureEncodedFrames) +
+		headerGrowth +
+		frameLengthPrefixGrowth +
+		varUintWidth(scopes + rows) -
+		varUintWidth(originalScopes + originalRows);
+	const nativeImageBytes =
+		Math.max(originalNative, pre.nativeImageBytes) +
+		(futureRows === undefined ? newFrameOccurrences * rowWidth : extraFrames * rowWidth + futureNativeBytes) +
+		headerGrowth +
+		varUintWidth(rows) -
+		varUintWidth(originalRows);
+	if (
+		[canonicalRowByteLengthsTotal, canonicalRowsBytes, nativeImageBytes].some(
+			(width) => !Number.isSafeInteger(width) || width > limit
+		)
+	)
+		throw new TypeError("retirement-fenced");
+	return Object.freeze({
+		scopeCount: scopes,
+		rowCount: rows,
+		canonicalRowByteLengthsTotal,
+		canonicalRowsBytes,
+		nativeImageBytes,
+		additionalFrameByteLength: frameWidth,
+		additionalNativeRowByteLength: rowWidth,
+	});
 }
 
 /** Existing numerical API retains its exact original five-field result. The
  * SAME private row projection also supplies the complete new-frame cost to the
  * no-forecast owner below, without subtraction or a second row schema. */
-export function journalOrdinaryFinishingCapacityWidths(input: Parameters<typeof journalOrdinaryFinishingCapacityProjection>[0]) {
-	const {additionalFrameByteLength: _resourceOnly, additionalNativeRowByteLength: _nativeResourceOnly,
-		...result} = journalOrdinaryFinishingCapacityProjection(input);
+export function journalOrdinaryFinishingCapacityWidths(
+	input: Parameters<typeof journalOrdinaryFinishingCapacityProjection>[0]
+) {
+	const {
+		additionalFrameByteLength: _resourceOnly,
+		additionalNativeRowByteLength: _nativeResourceOnly,
+		...result
+	} = journalOrdinaryFinishingCapacityProjection(input);
 	return Object.freeze(result);
 }
 
@@ -2218,9 +2721,12 @@ export function journalOrdinaryFinishingCapacityWidths(input: Parameters<typeof 
  * complete actual PRE frames are validated by the SAME native codec first.
  * Actual producer/authority must still independently enforce this rectangle. */
 export interface JournalOrdinarySchemaFinishingCapacityInput {
-	actualCanonicalRows: readonly Uint8Array[]; currentScope: LiveJournalScope;
-	canonicalPreimageByteLength: number; canonicalAuthorByteLength: number;
-	successorAnchorByteLength: number; parametersByteLength: number;
+	actualCanonicalRows: readonly Uint8Array[];
+	currentScope: LiveJournalScope;
+	canonicalPreimageByteLength: number;
+	canonicalAuthorByteLength: number;
+	successorAnchorByteLength: number;
+	parametersByteLength: number;
 	closedMembershipByteLength: number;
 	/** Finite new current rows only; existing heterogeneous frames stay exact.
 	 * This numerical rectangle grants no append or admission authority. */
@@ -2230,44 +2736,94 @@ export interface JournalOrdinarySchemaFinishingCapacityInput {
 	successorFenceCount?: 0 | 1;
 	successorFencePreimageByteLength?: number;
 }
-export function journalOrdinarySchemaFinishingCapacityWidths(input: Readonly<JournalOrdinarySchemaFinishingCapacityInput>) {
+export function journalOrdinarySchemaFinishingCapacityWidths(
+	input: Readonly<JournalOrdinarySchemaFinishingCapacityInput>
+) {
 	const limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes;
-	const selected = scope(record(input.currentScope, ["objectId", "epoch", "anchorDigest"]), input.currentScope.objectId);
-	const fenceCount = input.successorFenceCount ?? 0, fencePreimage = input.successorFencePreimageByteLength ?? 0;
+	const selected = scope(
+		record(input.currentScope, ["objectId", "epoch", "anchorDigest"]),
+		input.currentScope.objectId
+	);
+	const fenceCount = input.successorFenceCount ?? 0,
+		fencePreimage = input.successorFencePreimageByteLength ?? 0;
 	const additionalCurrentRows = input.maxAdditionalCurrentRows ?? 1;
-	if (!Number.isSafeInteger(additionalCurrentRows) || additionalCurrentRows < 0 ||
-		additionalCurrentRows > LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows) throw new TypeError("malformed-input");
-	if (!Number.isSafeInteger(input.canonicalPreimageByteLength) || input.canonicalPreimageByteLength < 1 ||
-		input.canonicalPreimageByteLength > limit || (fenceCount !== 0 && fenceCount !== 1) || !Number.isSafeInteger(fencePreimage) ||
-		(fenceCount === 0 ? fencePreimage !== 0 : fencePreimage < 1 || fencePreimage > limit))
+	if (
+		!Number.isSafeInteger(additionalCurrentRows) ||
+		additionalCurrentRows < 0 ||
+		additionalCurrentRows > LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows
+	)
 		throw new TypeError("malformed-input");
-	if (selected.epoch === Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(input.successorAnchorByteLength) ||
-		input.successorAnchorByteLength < 1 || input.successorAnchorByteLength > AHE_BOUNDED_READ_LIMITS.maxBlobBytes ||
-		!Number.isSafeInteger(input.parametersByteLength) || input.parametersByteLength < 1 ||
-		input.parametersByteLength > AHE_BOUNDED_READ_LIMITS.maxBlobBytes) throw new TypeError("malformed-input");
+	if (
+		!Number.isSafeInteger(input.canonicalPreimageByteLength) ||
+		input.canonicalPreimageByteLength < 1 ||
+		input.canonicalPreimageByteLength > limit ||
+		(fenceCount !== 0 && fenceCount !== 1) ||
+		!Number.isSafeInteger(fencePreimage) ||
+		(fenceCount === 0 ? fencePreimage !== 0 : fencePreimage < 1 || fencePreimage > limit)
+	)
+		throw new TypeError("malformed-input");
+	if (
+		selected.epoch === Number.MAX_SAFE_INTEGER ||
+		!Number.isSafeInteger(input.successorAnchorByteLength) ||
+		input.successorAnchorByteLength < 1 ||
+		input.successorAnchorByteLength > AHE_BOUNDED_READ_LIMITS.maxBlobBytes ||
+		!Number.isSafeInteger(input.parametersByteLength) ||
+		input.parametersByteLength < 1 ||
+		input.parametersByteLength > AHE_BOUNDED_READ_LIMITS.maxBlobBytes
+	)
+		throw new TypeError("malformed-input");
 	const futureDescriptor = Object.getOwnPropertyDescriptor(input, "futureRows");
 	if (futureDescriptor !== undefined && (!("value" in futureDescriptor) || !futureDescriptor.enumerable))
 		throw new TypeError("malformed-input");
-	const measurements: FutureWidthMeasurements = {frames: new Map(), sourceValidated: false};
-	const frames = decodeNativeFrames(dense(input.actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[], measurements);
+	const measurements: FutureWidthMeasurements = { frames: new Map(), sourceValidated: false };
+	const frames = decodeNativeFrames(
+		dense(input.actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[],
+		measurements
+	);
 	const actual = futureWidths(frames, undefined, undefined, measurements);
 	measurements.sourceWidths = actual;
-	const header = frames.find(frame => frame.table === "scopes" &&
-		equalNative(frame.key, [selected.objectId, selected.epoch, selected.anchorDigest]));
-	if (header === undefined || header.row === null || typeof header.row !== "object") throw new TypeError("not-installed");
+	const header = frames.find(
+		(frame) =>
+			frame.table === "scopes" && equalNative(frame.key, [selected.objectId, selected.epoch, selected.anchorDigest])
+	);
+	if (header === undefined || header.row === null || typeof header.row !== "object")
+		throw new TypeError("not-installed");
 	const sql = Object.hasOwn(header.row, "object_id");
-	return journalOrdinarySchemaCapacityFromGeometry(input, selected, {
-		scopeCount: actual.scopeCount, rowCount: actual.rowCount,
-		canonicalRowByteLengthsTotal: actual.canonicalRowBytes.reduce((sum, width) => sum + width, 0),
-		canonicalRowsBytes: actual.canonicalRowsBytes, nativeImageBytes: actual.nativeImageBytes,
-	}, sql, (original, rectangle) => journalOrdinaryFinishingCapacityProjection({actualCanonicalRows: input.actualCanonicalRows,
-		currentScope: selected, originalWidths: {scopeCount: original.scopeCount, rowCount: original.rowCount,
-			canonicalRowsBytes: original.canonicalRowsBytes, nativeImageBytes: original.nativeImageBytes,
-			canonicalRowBytes: [...actual.canonicalRowBytes, original.canonicalRowByteLengthsTotal -
-				actual.canonicalRowBytes.reduce((sum, width) => sum + width, 0)]},
-		maxAdditionalCurrentRows: rectangle.count, maxCanonicalPreimageByteLength: rectangle.preimage,
-		maxCanonicalAuthorByteLength: rectangle.author, maxClosedMembershipByteLength: rectangle.membership,
-		...(Object.hasOwn(rectangle, "futureRows") ? {futureRows: rectangle.futureRows!} : {})}, measurements));
+	return journalOrdinarySchemaCapacityFromGeometry(
+		input,
+		selected,
+		{
+			scopeCount: actual.scopeCount,
+			rowCount: actual.rowCount,
+			canonicalRowByteLengthsTotal: actual.canonicalRowBytes.reduce((sum, width) => sum + width, 0),
+			canonicalRowsBytes: actual.canonicalRowsBytes,
+			nativeImageBytes: actual.nativeImageBytes,
+		},
+		sql,
+		(original, rectangle) =>
+			journalOrdinaryFinishingCapacityProjection(
+				{
+					actualCanonicalRows: input.actualCanonicalRows,
+					currentScope: selected,
+					originalWidths: {
+						scopeCount: original.scopeCount,
+						rowCount: original.rowCount,
+						canonicalRowsBytes: original.canonicalRowsBytes,
+						nativeImageBytes: original.nativeImageBytes,
+						canonicalRowBytes: [
+							...actual.canonicalRowBytes,
+							original.canonicalRowByteLengthsTotal - actual.canonicalRowBytes.reduce((sum, width) => sum + width, 0),
+						],
+					},
+					maxAdditionalCurrentRows: rectangle.count,
+					maxCanonicalPreimageByteLength: rectangle.preimage,
+					maxCanonicalAuthorByteLength: rectangle.author,
+					maxClosedMembershipByteLength: rectangle.membership,
+					...(Object.hasOwn(rectangle, "futureRows") ? { futureRows: rectangle.futureRows! } : {}),
+				},
+				measurements
+			)
+	);
 }
 
 /** Original successor/header/fence schema, independent of how validated
@@ -2275,47 +2831,84 @@ export function journalOrdinarySchemaFinishingCapacityWidths(input: Readonly<Jou
  * second defensive capture; the prepared path owns detached primitive DATA. */
 function journalOrdinarySchemaCapacityFromGeometry(
 	input: Readonly<Omit<JournalOrdinarySchemaFinishingCapacityInput, "actualCanonicalRows" | "currentScope">>,
-	selected: LiveJournalScope, actual: JournalPhysicalWidths, sql: boolean,
-	project: (original: JournalPhysicalWidths, rectangle: Readonly<{count: number; preimage: number; author: number; membership: number;
-		futureRows?: JournalOrdinaryFutureRows}>) =>
-		ReturnType<typeof journalOrdinaryFinishingCapacityFromGeometry>
+	selected: LiveJournalScope,
+	actual: JournalPhysicalWidths,
+	sql: boolean,
+	project: (
+		original: JournalPhysicalWidths,
+		rectangle: Readonly<{
+			count: number;
+			preimage: number;
+			author: number;
+			membership: number;
+			futureRows?: JournalOrdinaryFutureRows;
+		}>
+	) => ReturnType<typeof journalOrdinaryFinishingCapacityFromGeometry>
 ) {
 	const limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
-		fenceCount = input.successorFenceCount ?? 0, fencePreimage = input.successorFencePreimageByteLength ?? 0,
+		fenceCount = input.successorFenceCount ?? 0,
+		fencePreimage = input.successorFencePreimageByteLength ?? 0,
 		additionalCurrentRows = input.maxAdditionalCurrentRows ?? 1;
-	if (!Number.isSafeInteger(additionalCurrentRows) || additionalCurrentRows < 0 || additionalCurrentRows > LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows ||
-		!Number.isSafeInteger(input.canonicalPreimageByteLength) || input.canonicalPreimageByteLength < 1 || input.canonicalPreimageByteLength > limit ||
-		(fenceCount !== 0 && fenceCount !== 1) || !Number.isSafeInteger(fencePreimage) ||
+	if (
+		!Number.isSafeInteger(additionalCurrentRows) ||
+		additionalCurrentRows < 0 ||
+		additionalCurrentRows > LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows ||
+		!Number.isSafeInteger(input.canonicalPreimageByteLength) ||
+		input.canonicalPreimageByteLength < 1 ||
+		input.canonicalPreimageByteLength > limit ||
+		(fenceCount !== 0 && fenceCount !== 1) ||
+		!Number.isSafeInteger(fencePreimage) ||
 		(fenceCount === 0 ? fencePreimage !== 0 : fencePreimage < 1 || fencePreimage > limit) ||
-		selected.epoch === Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(input.successorAnchorByteLength) ||
-		input.successorAnchorByteLength < 1 || input.successorAnchorByteLength > AHE_BOUNDED_READ_LIMITS.maxBlobBytes ||
-		!Number.isSafeInteger(input.parametersByteLength) || input.parametersByteLength < 1 ||
-		input.parametersByteLength > AHE_BOUNDED_READ_LIMITS.maxBlobBytes) throw new TypeError("malformed-input");
+		selected.epoch === Number.MAX_SAFE_INTEGER ||
+		!Number.isSafeInteger(input.successorAnchorByteLength) ||
+		input.successorAnchorByteLength < 1 ||
+		input.successorAnchorByteLength > AHE_BOUNDED_READ_LIMITS.maxBlobBytes ||
+		!Number.isSafeInteger(input.parametersByteLength) ||
+		input.parametersByteLength < 1 ||
+		input.parametersByteLength > AHE_BOUNDED_READ_LIMITS.maxBlobBytes
+	)
+		throw new TypeError("malformed-input");
 	const futureDescriptor = Object.getOwnPropertyDescriptor(input, "futureRows");
 	if (futureDescriptor !== undefined && (!("value" in futureDescriptor) || !futureDescriptor.enumerable))
 		throw new TypeError("malformed-input");
-	const limits = {maxBytes: limit, maxItems: 65_536, maxDepth: 32};
+	const limits = { maxBytes: limit, maxItems: 65_536, maxDepth: 32 };
 	const leaf = (value: null | boolean | number | string) => canonicalPrimitiveResourceForSizing(value, limits);
 	const bytes = (length: number) => canonicalBytesResourceForSizing(length, limits);
 	const tuple = (children: readonly CanonicalResourceFootprint[]) => canonicalArrayResourcesForSizing(children, limits);
-	const digest = bytes(64), epoch = leaf(Number.MAX_SAFE_INTEGER);
-	const unsigned = journalUnsignedSuccessorHeaderFields({sql,
-		scope: {objectId: selected.objectId, epoch, anchorDigest: digest},
-		exactCanonicalAnchorPreimageBytes: bytes(input.successorAnchorByteLength), parametersDigest: digest,
-		exactCanonicalParametersCarrierBytes: bytes(input.parametersByteLength)});
-	const row = canonicalRecordResourceForSizing({...unsigned,
-		[sql ? "detached_anchor_signature" : "detachedAnchorSignature"]: bytes(64)}, limits);
+	const digest = bytes(64),
+		epoch = leaf(Number.MAX_SAFE_INTEGER);
+	const unsigned = journalUnsignedSuccessorHeaderFields({
+		sql,
+		scope: { objectId: selected.objectId, epoch, anchorDigest: digest },
+		exactCanonicalAnchorPreimageBytes: bytes(input.successorAnchorByteLength),
+		parametersDigest: digest,
+		exactCanonicalParametersCarrierBytes: bytes(input.parametersByteLength),
+	});
+	const row = canonicalRecordResourceForSizing(
+		{ ...unsigned, [sql ? "detached_anchor_signature" : "detachedAnchorSignature"]: bytes(64) },
+		limits
+	);
 	const frame = tuple([leaf("scopes"), tuple([leaf(selected.objectId), epoch, digest]), row]);
-	const originalWidths = Object.freeze({scopeCount: actual.scopeCount + 1, rowCount: actual.rowCount,
+	const originalWidths = Object.freeze({
+		scopeCount: actual.scopeCount + 1,
+		rowCount: actual.rowCount,
 		canonicalRowByteLengthsTotal: actual.canonicalRowByteLengthsTotal + frame.byteLength,
-		canonicalRowsBytes: actual.canonicalRowsBytes + bytes(frame.byteLength).byteLength +
-			varUintWidth(actual.scopeCount + actual.rowCount + 1) - varUintWidth(actual.scopeCount + actual.rowCount),
-		nativeImageBytes: actual.nativeImageBytes + row.byteLength +
-			varUintWidth(actual.scopeCount + 1) - varUintWidth(actual.scopeCount)});
-	const projected = project(originalWidths, {count: additionalCurrentRows,
-		preimage: Math.max(input.canonicalPreimageByteLength, fencePreimage), author: input.canonicalAuthorByteLength,
-		membership: input.closedMembershipByteLength, ...(futureDescriptor === undefined ? {} : {futureRows: futureDescriptor.value as JournalOrdinaryFutureRows})});
-	const {additionalNativeRowByteLength, ...result} = projected;
+		canonicalRowsBytes:
+			actual.canonicalRowsBytes +
+			bytes(frame.byteLength).byteLength +
+			varUintWidth(actual.scopeCount + actual.rowCount + 1) -
+			varUintWidth(actual.scopeCount + actual.rowCount),
+		nativeImageBytes:
+			actual.nativeImageBytes + row.byteLength + varUintWidth(actual.scopeCount + 1) - varUintWidth(actual.scopeCount),
+	});
+	const projected = project(originalWidths, {
+		count: additionalCurrentRows,
+		preimage: Math.max(input.canonicalPreimageByteLength, fencePreimage),
+		author: input.canonicalAuthorByteLength,
+		membership: input.closedMembershipByteLength,
+		...(futureDescriptor === undefined ? {} : { futureRows: futureDescriptor.value as JournalOrdinaryFutureRows }),
+	});
+	const { additionalNativeRowByteLength, ...result } = projected;
 	// Reuse the SAME complete local/received native row schema. Only the epoch
 	// changes at this addressed successor; widen its occurrences in BOTH row and
 	// key to the original nonnegative-safe-integer domain. The anchor is already
@@ -2324,38 +2917,59 @@ function journalOrdinarySchemaCapacityFromGeometry(
 	const epochGrowth = leaf(Number.MAX_SAFE_INTEGER).byteLength - leaf(selected.epoch).byteLength;
 	const successorFenceFrameByteLength = fenceCount === 0 ? 0 : result.additionalFrameByteLength + 2 * epochGrowth;
 	if (fenceCount === 1) {
-		const priorCount = result.scopeCount + result.rowCount, priorRows = result.rowCount;
+		const priorCount = result.scopeCount + result.rowCount,
+			priorRows = result.rowCount;
 		result.rowCount++;
 		result.canonicalRowByteLengthsTotal += successorFenceFrameByteLength;
-		result.canonicalRowsBytes += bytes(successorFenceFrameByteLength).byteLength +
-			varUintWidth(priorCount + 1) - varUintWidth(priorCount);
-		result.nativeImageBytes += additionalNativeRowByteLength + epochGrowth +
-			varUintWidth(priorRows + 1) - varUintWidth(priorRows);
-		if (!journalRetirementImageCountsFit(result.scopeCount, result.rowCount) ||
-			[result.canonicalRowByteLengthsTotal, result.canonicalRowsBytes, result.nativeImageBytes,
-				successorFenceFrameByteLength].some(width => !Number.isSafeInteger(width) || width > limit))
+		result.canonicalRowsBytes +=
+			bytes(successorFenceFrameByteLength).byteLength + varUintWidth(priorCount + 1) - varUintWidth(priorCount);
+		result.nativeImageBytes +=
+			additionalNativeRowByteLength + epochGrowth + varUintWidth(priorRows + 1) - varUintWidth(priorRows);
+		if (
+			!journalRetirementImageCountsFit(result.scopeCount, result.rowCount) ||
+			[
+				result.canonicalRowByteLengthsTotal,
+				result.canonicalRowsBytes,
+				result.nativeImageBytes,
+				successorFenceFrameByteLength,
+			].some((width) => !Number.isSafeInteger(width) || width > limit)
+		)
 			throw new TypeError("retirement-fenced");
 	}
 	// canonicalRows is the original ARRAY of complete encoded BYTES frames,
 	// not the expanded RAW native SQL/IndexedDB image used by its own hash codec.
 	const count = result.scopeCount + result.rowCount;
-	const canonicalRows = Object.freeze({byteLength: result.canonicalRowsBytes, items: 1 + count * 2, maxDepth: 1});
-	if (!Number.isSafeInteger(canonicalRows.items) || canonicalRows.items > 65_536) throw new TypeError("retirement-fenced");
-	return Object.freeze({...result, canonicalRows, newHeaderRow: row, newHeaderFrame: frame,
-		successorFenceFrameByteLength});
+	const canonicalRows = Object.freeze({ byteLength: result.canonicalRowsBytes, items: 1 + count * 2, maxDepth: 1 });
+	if (!Number.isSafeInteger(canonicalRows.items) || canonicalRows.items > 65_536)
+		throw new TypeError("retirement-fenced");
+	return Object.freeze({
+		...result,
+		canonicalRows,
+		newHeaderRow: row,
+		newHeaderFrame: frame,
+		successorFenceFrameByteLength,
+	});
 }
 
 export interface JournalOrdinaryPhysicalGeometry {
-	readonly scopeCount: number; readonly rowCount: number; readonly canonicalRowByteLengthsTotal: number;
-	readonly canonicalRows: CanonicalResourceFootprint; readonly nativeImageBytes: number;
+	readonly scopeCount: number;
+	readonly rowCount: number;
+	readonly canonicalRowByteLengthsTotal: number;
+	readonly canonicalRows: CanonicalResourceFootprint;
+	readonly nativeImageBytes: number;
 	/** Complete top-batch descriptor ARRAY for captured non-genesis headers
 	 * only. The current HWM is widened through its original integer field;
 	 * accepted PRE rows and hypothetical successor headers never become OLD
 	 * header payloads. Numerical DATA, not classification/deletion authority. */
-	readonly headerDrain: Readonly<{count: number; descriptors: CanonicalResourceFootprint}>;
-	readonly currentHeader: Readonly<{ordinal: number; parametersByteLength: number; sql: boolean}>;
-	readonly groups: readonly Readonly<{scope: LiveJournalScope; count: number; receivedCount: number;
-		receivedCanonicalPayloadSum: number; pageable: boolean}>[];
+	readonly headerDrain: Readonly<{ count: number; descriptors: CanonicalResourceFootprint }>;
+	readonly currentHeader: Readonly<{ ordinal: number; parametersByteLength: number; sql: boolean }>;
+	readonly groups: readonly Readonly<{
+		scope: LiveJournalScope;
+		count: number;
+		receivedCount: number;
+		receivedCanonicalPayloadSum: number;
+		pageable: boolean;
+	}>[];
 }
 /** Current-epoch append geometry only. Counts and raw PRE budgets are numerical
  * premises independently enforced by the caller, never native authority. */
@@ -2367,13 +2981,17 @@ export interface JournalOrdinaryCurrentAppendCapacityInput {
 }
 export interface JournalOrdinaryFinishingCapacityProjection {
 	readonly snapshot: JournalOrdinaryPhysicalGeometry;
-	quoteCurrent(input: JournalOrdinaryCurrentAppendCapacityInput): Readonly<ReturnType<typeof journalOrdinaryFinishingCapacityFromGeometry> & {
-		canonicalRows: CanonicalResourceFootprint;
-	}>;
-	quote(input: Readonly<Omit<JournalOrdinarySchemaFinishingCapacityInput, "actualCanonicalRows" | "currentScope">>):
-		ReturnType<typeof journalOrdinarySchemaCapacityFromGeometry>;
-	advance(input: Readonly<{exactCanonicalHeaderFrameBytes: Uint8Array; exactCanonicalAcceptedFrameBytes: Uint8Array}>):
-		JournalOrdinaryFinishingCapacityProjection;
+	quoteCurrent(input: JournalOrdinaryCurrentAppendCapacityInput): Readonly<
+		ReturnType<typeof journalOrdinaryFinishingCapacityFromGeometry> & {
+			canonicalRows: CanonicalResourceFootprint;
+		}
+	>;
+	quote(
+		input: Readonly<Omit<JournalOrdinarySchemaFinishingCapacityInput, "actualCanonicalRows" | "currentScope">>
+	): ReturnType<typeof journalOrdinarySchemaCapacityFromGeometry>;
+	advance(
+		input: Readonly<{ exactCanonicalHeaderFrameBytes: Uint8Array; exactCanonicalAcceptedFrameBytes: Uint8Array }>
+	): JournalOrdinaryFinishingCapacityProjection;
 }
 
 /** Retains numerical DATA from one complete original validation, never rows,
@@ -2381,171 +2999,399 @@ export interface JournalOrdinaryFinishingCapacityProjection {
  * independently bind each use/update to genuine fresh native/source currency.
  * An old/copyable projector cannot authenticate replay, delivery or deletion.
  * Retention is one primitive cell plus at most maxRows scope summaries. */
-export function prepareJournalOrdinaryFinishingCapacityProjection(input: Readonly<{
-	actualCanonicalRows: readonly Uint8Array[]; currentScope: LiveJournalScope;
-}>): JournalOrdinaryFinishingCapacityProjection {
-	const selected = scope(record(input.currentScope, ["objectId", "epoch", "anchorDigest"]), input.currentScope.objectId);
-	const measurements: FutureWidthMeasurements = {frames: new Map(), sourceValidated: false};
-	const frames = decodeNativeFrames(dense(input.actualCanonicalRows,
-		LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[], measurements);
+export function prepareJournalOrdinaryFinishingCapacityProjection(
+	input: Readonly<{
+		actualCanonicalRows: readonly Uint8Array[];
+		currentScope: LiveJournalScope;
+	}>
+): JournalOrdinaryFinishingCapacityProjection {
+	const selected = scope(
+		record(input.currentScope, ["objectId", "epoch", "anchorDigest"]),
+		input.currentScope.objectId
+	);
+	const measurements: FutureWidthMeasurements = { frames: new Map(), sourceValidated: false };
+	const frames = decodeNativeFrames(
+		dense(input.actualCanonicalRows, LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows * 2) as readonly Uint8Array[],
+		measurements
+	);
 	const actual = futureWidths(frames, undefined, undefined, measurements);
 	const key = JSON.stringify([selected.objectId, selected.epoch, selected.anchorDigest]);
-	const headers = frames.filter(frame => frame.table === "scopes" && JSON.stringify(frame.key) === key);
+	const headers = frames.filter((frame) => frame.table === "scopes" && JSON.stringify(frame.key) === key);
 	if (headers.length !== 1) throw new TypeError("not-installed");
-	const header = headers[0]!, sql = Object.hasOwn(header.row as object, "object_id");
-	const table = sql ? "accepted_entries" : "acceptedEntries", ordinalKey = sql ? "next_journal_sequence" : "nextJournalSequence";
+	const header = headers[0]!,
+		sql = Object.hasOwn(header.row as object, "object_id");
+	const table = sql ? "accepted_entries" : "acceptedEntries",
+		ordinalKey = sql ? "next_journal_sequence" : "nextJournalSequence";
 	const ordinal = integer((header.row as Record<string, unknown>)[ordinalKey]);
-	const parameters = (header.row as Record<string, unknown>)[sql ? "exact_parameters_carrier" : "exactCanonicalParametersCarrierBytes"];
+	const parameters = (header.row as Record<string, unknown>)[
+		sql ? "exact_parameters_carrier" : "exactCanonicalParametersCarrierBytes"
+	];
 	if (!(parameters instanceof Uint8Array)) throw new TypeError("malformed-input");
-	const groups = new Map<string, {scope: LiveJournalScope; count: number; receivedCount: number; receivedCanonicalPayloadSum: number; pageable: boolean}>();
+	const groups = new Map<
+		string,
+		{
+			scope: LiveJournalScope;
+			count: number;
+			receivedCount: number;
+			receivedCanonicalPayloadSum: number;
+			pageable: boolean;
+		}
+	>();
 	const seen = new Set<string>();
 	for (const frame of frames) {
 		const address = JSON.stringify(frame.key);
-		if (seen.has(frame.table + address) || (frame.table !== "scopes" && frame.table !== table)) throw new TypeError("malformed-input");
+		if (seen.has(frame.table + address) || (frame.table !== "scopes" && frame.table !== table))
+			throw new TypeError("malformed-input");
 		seen.add(frame.table + address);
-		const frameScope = scope({objectId: frame.key[0], epoch: frame.key[1], anchorDigest: frame.key[2]}, selected.objectId);
-		if (frame.row === null || typeof frame.row !== "object" || Array.isArray(frame.row)) throw new TypeError("malformed-input");
+		const frameScope = scope(
+			{ objectId: frame.key[0], epoch: frame.key[1], anchorDigest: frame.key[2] },
+			selected.objectId
+		);
+		if (frame.row === null || typeof frame.row !== "object" || Array.isArray(frame.row))
+			throw new TypeError("malformed-input");
 		const row = frame.row as Record<string, unknown>;
-		if (row[sql ? "object_id" : "objectId"] !== frameScope.objectId || row.epoch !== frameScope.epoch ||
-			row[sql ? "anchor_digest" : "anchorDigest"] !== frameScope.anchorDigest) throw new TypeError("malformed-input");
+		if (
+			row[sql ? "object_id" : "objectId"] !== frameScope.objectId ||
+			row.epoch !== frameScope.epoch ||
+			row[sql ? "anchor_digest" : "anchorDigest"] !== frameScope.anchorDigest
+		)
+			throw new TypeError("malformed-input");
 		if (frame.table === "scopes") integer(row[ordinalKey]);
-		else if (integer(row[sql ? "journal_sequence" : "journalSequence"]) !== frame.key[3]) throw new TypeError("malformed-input");
+		else if (integer(row[sql ? "journal_sequence" : "journalSequence"]) !== frame.key[3])
+			throw new TypeError("malformed-input");
 		const groupKey = JSON.stringify(frame.key.slice(0, 3));
-		const group = groups.get(groupKey) ?? {scope: frameScope, count: 0, receivedCount: 0, receivedCanonicalPayloadSum: 0, pageable: true};
+		const group = groups.get(groupKey) ?? {
+			scope: frameScope,
+			count: 0,
+			receivedCount: 0,
+			receivedCanonicalPayloadSum: 0,
+			pageable: true,
+		};
 		groups.set(groupKey, group);
 		if (frame.table === "scopes") continue;
 		const kind = (frame.row as Record<string, unknown>)[sql ? "source_kind" : "sourceKind"];
 		if (kind !== "received" && kind !== "local-issued") throw new TypeError("malformed-input");
 		group.count++;
-		if (kind === "received") {group.receivedCount++; group.receivedCanonicalPayloadSum += 1 + varUintWidth(frame.bytes.byteLength) + frame.bytes.byteLength; group.pageable = false;}
+		if (kind === "received") {
+			group.receivedCount++;
+			group.receivedCanonicalPayloadSum += 1 + varUintWidth(frame.bytes.byteLength) + frame.bytes.byteLength;
+			group.pageable = false;
+		}
 	}
-	for (const group of groups.values()) if (!seen.has("scopes" + JSON.stringify([
-		group.scope.objectId, group.scope.epoch, group.scope.anchorDigest]))) throw new TypeError("not-installed");
+	for (const group of groups.values())
+		if (!seen.has("scopes" + JSON.stringify([group.scope.objectId, group.scope.epoch, group.scope.anchorDigest])))
+			throw new TypeError("not-installed");
 	const headerMeasure = measurements.frames.get(header)!;
-	const core = {...header.row as Record<string, unknown>}; delete core[ordinalKey];
-	const identity = Array.from(hashDomain("ts-drp/journal-sizing-header/v1", encodeCanonical(core)), byte => byte.toString(16).padStart(2, "0")).join("");
-	const physical: JournalPhysicalWidths = Object.freeze({scopeCount: actual.scopeCount, rowCount: actual.rowCount,
+	const core = { ...(header.row as Record<string, unknown>) };
+	delete core[ordinalKey];
+	const identity = Array.from(hashDomain("ts-drp/journal-sizing-header/v1", encodeCanonical(core)), (byte) =>
+		byte.toString(16).padStart(2, "0")
+	).join("");
+	const physical: JournalPhysicalWidths = Object.freeze({
+		scopeCount: actual.scopeCount,
+		rowCount: actual.rowCount,
 		canonicalRowByteLengthsTotal: actual.canonicalRowBytes.reduce((sum, width) => sum + width, 0),
-		canonicalRowsBytes: actual.canonicalRowsBytes, nativeImageBytes: actual.nativeImageBytes});
-	const resourceLimits = {maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32};
+		canonicalRowsBytes: actual.canonicalRowsBytes,
+		nativeImageBytes: actual.nativeImageBytes,
+	});
+	const resourceLimits = { maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes, maxItems: 65_536, maxDepth: 32 };
 	const primitive = (value: string | number) => canonicalPrimitiveResourceForSizing(value, resourceLimits);
-	const headerDescriptors = frames.filter(frame => frame.table === "scopes" && frame.key[1] !== 0).map(frame => {
-		const counterGrowth = frame !== header ? 0 : canonicalWidth(Number.MAX_SAFE_INTEGER) - canonicalWidth(ordinal);
-		const descriptorScope = canonicalRecordResourceForSizing({objectId: primitive(String(frame.key[0])),
-			epoch: primitive(Number(frame.key[1])), anchorDigest: primitive(String(frame.key[2]))}, resourceLimits);
-		return canonicalRecordResourceForSizing({scope: descriptorScope,
-			exactCanonicalNativeFrameBytes: canonicalBytesResourceForSizing(measurements.frames.get(frame)!.canonical! + counterGrowth,
-				resourceLimits)}, resourceLimits);
-	}).sort((a, b) => b.byteLength - a.byteLength).slice(0, LIVE_JOURNAL_RETIREMENT_BATCH_ROWS);
-	const headerDrain = Object.freeze({count: headerDescriptors.length,
-		descriptors: canonicalArrayResourcesForSizing(headerDescriptors, resourceLimits)});
-	return createJournalOrdinaryProjectionCell(selected, sql, physical, ordinal, parameters.byteLength,
-		headerMeasure.canonical!, headerMeasure.raw!, headerMeasure.charged!,
-		[...measurements.frames.values()].reduce((sum, value) => sum + value.charged!, 0), identity,
-		Object.freeze([...groups.values()].map(group => Object.freeze(group))), headerDrain);
+	const headerDescriptors = frames
+		.filter((frame) => frame.table === "scopes" && frame.key[1] !== 0)
+		.map((frame) => {
+			const counterGrowth = frame !== header ? 0 : canonicalWidth(Number.MAX_SAFE_INTEGER) - canonicalWidth(ordinal);
+			const descriptorScope = canonicalRecordResourceForSizing(
+				{
+					objectId: primitive(String(frame.key[0])),
+					epoch: primitive(Number(frame.key[1])),
+					anchorDigest: primitive(String(frame.key[2])),
+				},
+				resourceLimits
+			);
+			return canonicalRecordResourceForSizing(
+				{
+					scope: descriptorScope,
+					exactCanonicalNativeFrameBytes: canonicalBytesResourceForSizing(
+						measurements.frames.get(frame)!.canonical! + counterGrowth,
+						resourceLimits
+					),
+				},
+				resourceLimits
+			);
+		})
+		.sort((a, b) => b.byteLength - a.byteLength)
+		.slice(0, LIVE_JOURNAL_RETIREMENT_BATCH_ROWS);
+	const headerDrain = Object.freeze({
+		count: headerDescriptors.length,
+		descriptors: canonicalArrayResourcesForSizing(headerDescriptors, resourceLimits),
+	});
+	return createJournalOrdinaryProjectionCell(
+		selected,
+		sql,
+		physical,
+		ordinal,
+		parameters.byteLength,
+		headerMeasure.canonical!,
+		headerMeasure.raw!,
+		headerMeasure.charged!,
+		[...measurements.frames.values()].reduce((sum, value) => sum + value.charged!, 0),
+		identity,
+		Object.freeze([...groups.values()].map((group) => Object.freeze(group))),
+		headerDrain
+	);
 }
 
 /** No old byte vectors are captured by this closure. A new cell is installed
  * only by its caller's native-plus-graph accepted-effect boundary; refusal,
  * retry and uncertain outcomes must not advance it. */
-function createJournalOrdinaryProjectionCell(selected: LiveJournalScope, sql: boolean, physical: JournalPhysicalWidths,
-	ordinal: number, parametersByteLength: number, headerFrameBytes: number,
-	headerRawBytes: number, headerChargedBytes: number, chargedBytes: number, headerIdentity: string,
-	groups: JournalOrdinaryPhysicalGeometry["groups"], headerDrain: JournalOrdinaryPhysicalGeometry["headerDrain"]): JournalOrdinaryFinishingCapacityProjection {
-	const snapshot: JournalOrdinaryPhysicalGeometry = Object.freeze({...physical,
-		canonicalRows: Object.freeze({byteLength: physical.canonicalRowsBytes,
-			items: 1 + 2 * (physical.scopeCount + physical.rowCount), maxDepth: 1}),
-		currentHeader: Object.freeze({ordinal, parametersByteLength, sql}), groups, headerDrain});
-	return Object.freeze({snapshot,
+function createJournalOrdinaryProjectionCell(
+	selected: LiveJournalScope,
+	sql: boolean,
+	physical: JournalPhysicalWidths,
+	ordinal: number,
+	parametersByteLength: number,
+	headerFrameBytes: number,
+	headerRawBytes: number,
+	headerChargedBytes: number,
+	chargedBytes: number,
+	headerIdentity: string,
+	groups: JournalOrdinaryPhysicalGeometry["groups"],
+	headerDrain: JournalOrdinaryPhysicalGeometry["headerDrain"]
+): JournalOrdinaryFinishingCapacityProjection {
+	const snapshot: JournalOrdinaryPhysicalGeometry = Object.freeze({
+		...physical,
+		canonicalRows: Object.freeze({
+			byteLength: physical.canonicalRowsBytes,
+			items: 1 + 2 * (physical.scopeCount + physical.rowCount),
+			maxDepth: 1,
+		}),
+		currentHeader: Object.freeze({ ordinal, parametersByteLength, sql }),
+		groups,
+		headerDrain,
+	});
+	return Object.freeze({
+		snapshot,
 		quoteCurrent: (input: JournalOrdinaryCurrentAppendCapacityInput) => {
-			const captured = record(input, ["maxAdditionalCurrentRows", "canonicalPreimageByteLength", "canonicalAuthorByteLength",
-				...(Object.hasOwn(input, "futureRows") ? ["futureRows"] : [])]);
+			const captured = record(input, [
+				"maxAdditionalCurrentRows",
+				"canonicalPreimageByteLength",
+				"canonicalAuthorByteLength",
+				...(Object.hasOwn(input, "futureRows") ? ["futureRows"] : []),
+			]);
 			// Use the SAME complete row schema with no prospective postimage:
 			// every OLD row remains exact, NEW rows carry their complete fields,
 			// and only the current header counter may widen. Its safe-integer and
 			// enclosing BYTES prefix maxima positively bound every admitted prefix.
 			// Close membership, successor header and fence belong to quote(), not I.
-			const projected = journalOrdinaryFinishingCapacityFromGeometry({current: selected, sql, ordinal,
-				pre: physical, original: physical, count: integer(captured.maxAdditionalCurrentRows),
-				preimage: integer(captured.canonicalPreimageByteLength), author: integer(captured.canonicalAuthorByteLength), membership: 0,
-				...(Object.hasOwn(captured, "futureRows") ? {futureRows: captured.futureRows as JournalOrdinaryFutureRows} : {})});
+			const projected = journalOrdinaryFinishingCapacityFromGeometry({
+				current: selected,
+				sql,
+				ordinal,
+				pre: physical,
+				original: physical,
+				count: integer(captured.maxAdditionalCurrentRows),
+				preimage: integer(captured.canonicalPreimageByteLength),
+				author: integer(captured.canonicalAuthorByteLength),
+				membership: 0,
+				...(Object.hasOwn(captured, "futureRows")
+					? { futureRows: captured.futureRows as JournalOrdinaryFutureRows }
+					: {}),
+			});
 			const items = 1 + 2 * (projected.scopeCount + projected.rowCount);
 			if (!Number.isSafeInteger(items) || items > 65_536) throw new TypeError("retirement-fenced");
-			return Object.freeze({...projected, canonicalRows: Object.freeze({byteLength: projected.canonicalRowsBytes, items, maxDepth: 1})});
+			return Object.freeze({
+				...projected,
+				canonicalRows: Object.freeze({ byteLength: projected.canonicalRowsBytes, items, maxDepth: 1 }),
+			});
 		},
-		quote: (input: Readonly<Omit<JournalOrdinarySchemaFinishingCapacityInput, "actualCanonicalRows" | "currentScope">>) =>
+		quote: (
+			input: Readonly<Omit<JournalOrdinarySchemaFinishingCapacityInput, "actualCanonicalRows" | "currentScope">>
+		) =>
 			journalOrdinarySchemaCapacityFromGeometry(input, selected, physical, sql, (original, rectangle) =>
-				journalOrdinaryFinishingCapacityFromGeometry({current: selected, sql, ordinal, pre: physical, original, ...rectangle})),
-		advance: (input: Readonly<{exactCanonicalHeaderFrameBytes: Uint8Array; exactCanonicalAcceptedFrameBytes: Uint8Array}>) => {
+				journalOrdinaryFinishingCapacityFromGeometry({
+					current: selected,
+					sql,
+					ordinal,
+					pre: physical,
+					original,
+					...rectangle,
+				})
+			),
+		advance: (
+			input: Readonly<{ exactCanonicalHeaderFrameBytes: Uint8Array; exactCanonicalAcceptedFrameBytes: Uint8Array }>
+		) => {
 			const captured = record(input, ["exactCanonicalHeaderFrameBytes", "exactCanonicalAcceptedFrameBytes"]);
-			const measurements: FutureWidthMeasurements = {frames: new Map(), sourceValidated: false};
-			const frames = decodeNativeFrames([captured.exactCanonicalHeaderFrameBytes, captured.exactCanonicalAcceptedFrameBytes] as Uint8Array[], measurements);
+			const measurements: FutureWidthMeasurements = { frames: new Map(), sourceValidated: false };
+			const frames = decodeNativeFrames(
+				[captured.exactCanonicalHeaderFrameBytes, captured.exactCanonicalAcceptedFrameBytes] as Uint8Array[],
+				measurements
+			);
 			const [header, entry] = frames;
-			if (header === undefined || entry === undefined || ordinal === Number.MAX_SAFE_INTEGER || header.table !== "scopes" ||
+			if (
+				header === undefined ||
+				entry === undefined ||
+				ordinal === Number.MAX_SAFE_INTEGER ||
+				header.table !== "scopes" ||
 				entry.table !== (sql ? "accepted_entries" : "acceptedEntries") ||
 				!equalNative(header.key, [selected.objectId, selected.epoch, selected.anchorDigest]) ||
-				!equalNative(entry.key, [selected.objectId, selected.epoch, selected.anchorDigest, ordinal])) throw new TypeError("malformed-input");
-			const headerRow = header.row as Record<string, unknown>, row = entry.row as Record<string, unknown>;
+				!equalNative(entry.key, [selected.objectId, selected.epoch, selected.anchorDigest, ordinal])
+			)
+				throw new TypeError("malformed-input");
+			const headerRow = header.row as Record<string, unknown>,
+				row = entry.row as Record<string, unknown>;
 			const ordinalKey = sql ? "next_journal_sequence" : "nextJournalSequence";
-			if (integer(headerRow[ordinalKey]) !== ordinal + 1 || row[sql ? "object_id" : "objectId"] !== selected.objectId ||
-				row.epoch !== selected.epoch || row[sql ? "anchor_digest" : "anchorDigest"] !== selected.anchorDigest ||
-				integer(row[sql ? "journal_sequence" : "journalSequence"]) !== ordinal) throw new TypeError("malformed-input");
-			const core = {...headerRow}; delete core[ordinalKey];
-			const identity = Array.from(hashDomain("ts-drp/journal-sizing-header/v1", encodeCanonical(core)), byte => byte.toString(16).padStart(2, "0")).join("");
+			if (
+				integer(headerRow[ordinalKey]) !== ordinal + 1 ||
+				row[sql ? "object_id" : "objectId"] !== selected.objectId ||
+				row.epoch !== selected.epoch ||
+				row[sql ? "anchor_digest" : "anchorDigest"] !== selected.anchorDigest ||
+				integer(row[sql ? "journal_sequence" : "journalSequence"]) !== ordinal
+			)
+				throw new TypeError("malformed-input");
+			const core = { ...headerRow };
+			delete core[ordinalKey];
+			const identity = Array.from(hashDomain("ts-drp/journal-sizing-header/v1", encodeCanonical(core)), (byte) =>
+				byte.toString(16).padStart(2, "0")
+			).join("");
 			if (identity !== headerIdentity) throw new TypeError("retirement-stale");
 			const kind = row[sql ? "source_kind" : "sourceKind"];
 			if (kind !== "local-issued" && kind !== "received") throw new TypeError("malformed-input");
-			record(row, sql ? ["object_id", "epoch", "anchor_digest", "journal_sequence", "source_kind", "vertex_digest",
-				"received_preimage", "received_signature", "local_author", "local_author_sequence"] :
-				["objectId", "epoch", "anchorDigest", "journalSequence", "sourceKind", "vertexDigest",
-					...(kind === "received" ? ["exactCanonicalPreimageBytes", "detachedSignature"] : ["localAuthor", "localAuthorSequence"])]);
+			record(
+				row,
+				sql
+					? [
+							"object_id",
+							"epoch",
+							"anchor_digest",
+							"journal_sequence",
+							"source_kind",
+							"vertex_digest",
+							"received_preimage",
+							"received_signature",
+							"local_author",
+							"local_author_sequence",
+						]
+					: [
+							"objectId",
+							"epoch",
+							"anchorDigest",
+							"journalSequence",
+							"sourceKind",
+							"vertexDigest",
+							...(kind === "received"
+								? ["exactCanonicalPreimageBytes", "detachedSignature"]
+								: ["localAuthor", "localAuthorSequence"]),
+						]
+			);
 			digest(row[sql ? "vertex_digest" : "vertexDigest"]);
 			if (kind === "received") {
 				const preimage = row[sql ? "received_preimage" : "exactCanonicalPreimageBytes"],
 					signature = row[sql ? "received_signature" : "detachedSignature"];
-				if (!(preimage instanceof Uint8Array) || preimage.byteLength < 1 || !(signature instanceof Uint8Array) || signature.byteLength !== 64 ||
-					(sql && (row.local_author !== null || row.local_author_sequence !== null))) throw new TypeError("malformed-input");
+				if (
+					!(preimage instanceof Uint8Array) ||
+					preimage.byteLength < 1 ||
+					!(signature instanceof Uint8Array) ||
+					signature.byteLength !== 64 ||
+					(sql && (row.local_author !== null || row.local_author_sequence !== null))
+				)
+					throw new TypeError("malformed-input");
 			} else {
 				const author = row[sql ? "local_author" : "localAuthor"];
-				if (typeof author !== "string" || author.length === 0 || (sql && (row.received_preimage !== null || row.received_signature !== null)))
+				if (
+					typeof author !== "string" ||
+					author.length === 0 ||
+					(sql && (row.received_preimage !== null || row.received_signature !== null))
+				)
 					throw new TypeError("malformed-input");
 				integer(row[sql ? "local_author_sequence" : "localAuthorSequence"]);
 			}
 			futureWidths(frames, undefined, undefined, measurements);
-			const nextHeader = measurements.frames.get(header)!, added = measurements.frames.get(entry)!;
+			const nextHeader = measurements.frames.get(header)!,
+				added = measurements.frames.get(entry)!;
 			const bytes = (length: number) => 1 + varUintWidth(length) + length;
-			const rowCount = physical.rowCount + 1, total = physical.scopeCount + physical.rowCount;
-			const next: JournalPhysicalWidths = Object.freeze({scopeCount: physical.scopeCount, rowCount,
-				canonicalRowByteLengthsTotal: physical.canonicalRowByteLengthsTotal - headerFrameBytes + nextHeader.canonical! + added.canonical!,
-				canonicalRowsBytes: physical.canonicalRowsBytes - bytes(headerFrameBytes) + bytes(nextHeader.canonical!) + bytes(added.canonical!) + varUintWidth(total + 1) - varUintWidth(total),
-				nativeImageBytes: physical.nativeImageBytes - headerRawBytes + nextHeader.raw! + added.raw! + varUintWidth(rowCount) - varUintWidth(physical.rowCount)});
+			const rowCount = physical.rowCount + 1,
+				total = physical.scopeCount + physical.rowCount;
+			const next: JournalPhysicalWidths = Object.freeze({
+				scopeCount: physical.scopeCount,
+				rowCount,
+				canonicalRowByteLengthsTotal:
+					physical.canonicalRowByteLengthsTotal - headerFrameBytes + nextHeader.canonical! + added.canonical!,
+				canonicalRowsBytes:
+					physical.canonicalRowsBytes -
+					bytes(headerFrameBytes) +
+					bytes(nextHeader.canonical!) +
+					bytes(added.canonical!) +
+					varUintWidth(total + 1) -
+					varUintWidth(total),
+				nativeImageBytes:
+					physical.nativeImageBytes -
+					headerRawBytes +
+					nextHeader.raw! +
+					added.raw! +
+					varUintWidth(rowCount) -
+					varUintWidth(physical.rowCount),
+			});
 			// Scope-only NULL elision was normalized by the original frame codec.
 			const nextCharged = chargedBytes - headerChargedBytes + nextHeader.charged! + added.charged!;
 			const limit = LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes;
-			if (!journalRetirementImageCountsFit(next.scopeCount, next.rowCount) || nextCharged > limit ||
-				[next.canonicalRowByteLengthsTotal, next.canonicalRowsBytes, next.nativeImageBytes].some(value => !Number.isSafeInteger(value) || value < 1 || value > limit) ||
-				1 + 2 * (next.scopeCount + next.rowCount) > 65_536) throw new TypeError("retirement-fenced");
-			const updated = groups.map(group => group.scope.epoch !== selected.epoch || group.scope.anchorDigest !== selected.anchorDigest ? group : Object.freeze({...group,
-				count: group.count + 1, receivedCount: group.receivedCount + (kind === "received" ? 1 : 0),
-				receivedCanonicalPayloadSum: group.receivedCanonicalPayloadSum + (kind === "received" ? bytes(added.canonical!) : 0),
-				pageable: group.pageable && kind !== "received"}));
-			return createJournalOrdinaryProjectionCell(selected, sql, next, ordinal + 1, parametersByteLength,
-				nextHeader.canonical!, nextHeader.raw!, nextHeader.charged!, nextCharged,
-				headerIdentity, Object.freeze(updated), headerDrain);
+			if (
+				!journalRetirementImageCountsFit(next.scopeCount, next.rowCount) ||
+				nextCharged > limit ||
+				[next.canonicalRowByteLengthsTotal, next.canonicalRowsBytes, next.nativeImageBytes].some(
+					(value) => !Number.isSafeInteger(value) || value < 1 || value > limit
+				) ||
+				1 + 2 * (next.scopeCount + next.rowCount) > 65_536
+			)
+				throw new TypeError("retirement-fenced");
+			const updated = groups.map((group) =>
+				group.scope.epoch !== selected.epoch || group.scope.anchorDigest !== selected.anchorDigest
+					? group
+					: Object.freeze({
+							...group,
+							count: group.count + 1,
+							receivedCount: group.receivedCount + (kind === "received" ? 1 : 0),
+							receivedCanonicalPayloadSum:
+								group.receivedCanonicalPayloadSum + (kind === "received" ? bytes(added.canonical!) : 0),
+							pageable: group.pageable && kind !== "received",
+						})
+			);
+			return createJournalOrdinaryProjectionCell(
+				selected,
+				sql,
+				next,
+				ordinal + 1,
+				parametersByteLength,
+				nextHeader.canonical!,
+				nextHeader.raw!,
+				nextHeader.charged!,
+				nextCharged,
+				headerIdentity,
+				Object.freeze(updated),
+				headerDrain
+			);
 		},
 	});
 }
 
-function decodeNativeFrames(frames: readonly Uint8Array[], measurements?: FutureWidthMeasurements): readonly NativeFrame[] {
+function decodeNativeFrames(
+	frames: readonly Uint8Array[],
+	measurements?: FutureWidthMeasurements
+): readonly NativeFrame[] {
 	const prior = measurements?.sourceFrames;
 	let unchanged = prior !== undefined && prior.length === frames.length;
 	const result = frames.map((bytes, index) => {
 		// Copy at EACH original decode point: a getter/iterator can change the
 		// borrowed bytes or return a different vector between the two captures.
 		const input = measurements === undefined ? bytes : new Uint8Array(bytes);
-		const old = prior?.[index], oldInput = old === undefined ? undefined : measurements?.frames.get(old)?.input;
+		const old = prior?.[index],
+			oldInput = old === undefined ? undefined : measurements?.frames.get(old)?.input;
 		let same = oldInput !== undefined && input.byteLength === oldInput.byteLength;
-		if (same) for (let offset = 0; offset < input.byteLength; offset++) if (input[offset] !== oldInput![offset]) {same = false; break;}
+		if (same)
+			for (let offset = 0; offset < input.byteLength; offset++)
+				if (input[offset] !== oldInput![offset]) {
+					same = false;
+					break;
+				}
 		if (same) return old!;
 		unchanged = false;
 		const decoded = decodeCanonical(input, {
@@ -2565,7 +3411,7 @@ function decodeNativeFrames(frames: readonly Uint8Array[], measurements?: Future
 		)
 			throw new TypeError("malformed-input");
 		const frame = { bytes, table: decoded[0], key: decoded[1], row: decoded[2] };
-		if (measurements !== undefined) measurements.frames.set(frame, {input});
+		if (measurements !== undefined) measurements.frames.set(frame, { input });
 		return frame;
 	});
 	if (measurements !== undefined) {
@@ -2575,8 +3421,11 @@ function decodeNativeFrames(frames: readonly Uint8Array[], measurements?: Future
 	return result;
 }
 function matchesDrainKey(frame: NativeFrame, selected: JournalRetirementDrainItem): boolean {
-	if (!("row" in selected)) return frame.table === "scopes" && equalNative(frame.key,
-		[selected.scope.objectId, selected.scope.epoch, selected.scope.anchorDigest]);
+	if (!("row" in selected))
+		return (
+			frame.table === "scopes" &&
+			equalNative(frame.key, [selected.scope.objectId, selected.scope.epoch, selected.scope.anchorDigest])
+		);
 	return (
 		frame.key.length === 4 &&
 		equalNative(frame.key, [
@@ -2598,32 +3447,31 @@ function indexNativeDrainFrames(
 	find(item: JournalRetirementDrainItem): readonly NativeFrame[];
 	hasRows(scope: LiveJournalScope): boolean;
 }> {
-	const wantsRows = selected.some(item => "row" in item),
-		wantsHeaders = selected.some(item => !("row" in item));
+	const wantsRows = selected.some((item) => "row" in item),
+		wantsHeaders = selected.some((item) => !("row" in item));
 	const identity = (key: readonly unknown[], header: boolean): string =>
 		`${header ? "h" : "r"}:${encodeCanonical(key).join(",")}`;
-	const scopeKey = (scope: LiveJournalScope): readonly unknown[] =>
-		[scope.objectId, scope.epoch, scope.anchorDigest];
+	const scopeKey = (scope: LiveJournalScope): readonly unknown[] => [scope.objectId, scope.epoch, scope.anchorDigest];
 	const byKey = new Map<string, NativeFrame[]>();
 	for (const frame of frames) {
 		const header = frame.table === "scopes";
 		if (header ? !wantsHeaders : !wantsRows || frame.key.length !== 4) continue;
-		const key = identity(frame.key, header), prior = byKey.get(key);
+		const key = identity(frame.key, header),
+			prior = byKey.get(key);
 		if (prior === undefined) byKey.set(key, [frame]);
 		else prior.push(frame);
 	}
 	return Object.freeze({
 		find(item: JournalRetirementDrainItem): readonly NativeFrame[] {
-			const header = !("row" in item), key = header
-				? scopeKey(item.scope)
-				: [...scopeKey(item.scope), item.row.journalSequence];
+			const header = !("row" in item),
+				key = header ? scopeKey(item.scope) : [...scopeKey(item.scope), item.row.journalSequence];
 			return byKey.get(identity(key, header)) ?? [];
 		},
 		// Retain the original conditional child check. Header-only reconstruction
 		// must not encode otherwise unused detail prefixes; no eager extra parse
 		// or changed malformed-input boundary is introduced by the row index.
 		hasRows(scope: LiveJournalScope): boolean {
-			return frames.some(frame => frame.table !== "scopes" && equalNative(frame.key.slice(0, 3), scopeKey(scope)));
+			return frames.some((frame) => frame.table !== "scopes" && equalNative(frame.key.slice(0, 3), scopeKey(scope)));
 		},
 	});
 }
@@ -2634,27 +3482,71 @@ function captureEmptyHeaderFrame(selected: LiveJournalScope, value: unknown): Ui
 	const offset = get("byteOffset")?.call(value) as unknown;
 	const buffer = get("buffer")?.call(value) as unknown;
 	const kind = Object.getOwnPropertyDescriptor(typed, Symbol.toStringTag)?.get?.call(value) as unknown;
-	if (kind !== "Uint8Array" || typeof length !== "number" || length <= 0 || length > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes ||
-		typeof offset !== "number" || !(buffer instanceof ArrayBuffer)) throw new TypeError("malformed-input");
+	if (
+		kind !== "Uint8Array" ||
+		typeof length !== "number" ||
+		length <= 0 ||
+		length > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes ||
+		typeof offset !== "number" ||
+		!(buffer instanceof ArrayBuffer)
+	)
+		throw new TypeError("malformed-input");
 	const bytes = new Uint8Array(new Uint8Array(buffer, offset, length));
 	const frame = decodeNativeFrames([bytes])[0];
-	if (frame === undefined || frame.table !== "scopes" ||
+	if (
+		frame === undefined ||
+		frame.table !== "scopes" ||
 		!equalNative(frame.key, [selected.objectId, selected.epoch, selected.anchorDigest]) ||
-		!equalNative(bytes, journalRetirementCanonicalRow(frame.table, frame.key, frame.row))) throw new TypeError("malformed-input");
+		!equalNative(bytes, journalRetirementCanonicalRow(frame.table, frame.key, frame.row))
+	)
+		throw new TypeError("malformed-input");
 	const sql = frame.row !== null && typeof frame.row === "object" && Object.hasOwn(frame.row, "object_id");
 	const membership = sql ? "closed_membership_bytes" : "closedMembershipBytes";
-	const row = record(frame.row, [...(sql ? ["object_id", "epoch", "anchor_digest", "next_journal_sequence", "exact_anchor_preimage", "detached_anchor_signature", "parameters_digest", "exact_parameters_carrier"]
-		: ["objectId", "epoch", "anchorDigest", "nextJournalSequence", "exactCanonicalAnchorPreimageBytes", "detachedAnchorSignature", "parametersDigest", "exactCanonicalParametersCarrierBytes"]),
-		...(Object.hasOwn(frame.row as object, membership) ? [membership] : [])]);
-	if (row[sql ? "object_id" : "objectId"] !== selected.objectId || row.epoch !== selected.epoch ||
-		row[sql ? "anchor_digest" : "anchorDigest"] !== selected.anchorDigest) throw new TypeError("malformed-input");
+	const row = record(frame.row, [
+		...(sql
+			? [
+					"object_id",
+					"epoch",
+					"anchor_digest",
+					"next_journal_sequence",
+					"exact_anchor_preimage",
+					"detached_anchor_signature",
+					"parameters_digest",
+					"exact_parameters_carrier",
+				]
+			: [
+					"objectId",
+					"epoch",
+					"anchorDigest",
+					"nextJournalSequence",
+					"exactCanonicalAnchorPreimageBytes",
+					"detachedAnchorSignature",
+					"parametersDigest",
+					"exactCanonicalParametersCarrierBytes",
+				]),
+		...(Object.hasOwn(frame.row as object, membership) ? [membership] : []),
+	]);
+	if (
+		row[sql ? "object_id" : "objectId"] !== selected.objectId ||
+		row.epoch !== selected.epoch ||
+		row[sql ? "anchor_digest" : "anchorDigest"] !== selected.anchorDigest
+	)
+		throw new TypeError("malformed-input");
 	integer(row[sql ? "next_journal_sequence" : "nextJournalSequence"]);
-	const captured = captureLiveJournalInput("installEpochAnchor", { objectId: selected.objectId,
+	const captured = captureLiveJournalInput("installEpochAnchor", {
+		objectId: selected.objectId,
 		exactCanonicalAnchorPreimageBytes: row[sql ? "exact_anchor_preimage" : "exactCanonicalAnchorPreimageBytes"],
 		detachedAnchorSignature: row[sql ? "detached_anchor_signature" : "detachedAnchorSignature"],
-		exactCanonicalParametersCarrierBytes: row[sql ? "exact_parameters_carrier" : "exactCanonicalParametersCarrierBytes"] });
-	if (!captured.ok || !("stored" in captured.value) || !equalNative(captured.value.stored.scope, selected) ||
-		captured.value.parametersDigest !== row[sql ? "parameters_digest" : "parametersDigest"]) throw new TypeError("malformed-input");
+		exactCanonicalParametersCarrierBytes:
+			row[sql ? "exact_parameters_carrier" : "exactCanonicalParametersCarrierBytes"],
+	});
+	if (
+		!captured.ok ||
+		!("stored" in captured.value) ||
+		!equalNative(captured.value.stored.scope, selected) ||
+		captured.value.parametersDigest !== row[sql ? "parameters_digest" : "parametersDigest"]
+	)
+		throw new TypeError("malformed-input");
 	return bytes;
 }
 /** Closed structural restoration capture, not signature or closed-set verification. */
@@ -2738,7 +3630,8 @@ function captureReceivedDrainFrame(selected: JournalRetirementDrainRow, value: u
 	return bytes;
 }
 function matchesDrainFrame(frame: NativeFrame, selected: JournalRetirementDrainItem): boolean {
-	if (!("row" in selected)) return matchesDrainKey(frame, selected) && equalNative(frame.bytes, selected.exactCanonicalNativeFrameBytes);
+	if (!("row" in selected))
+		return matchesDrainKey(frame, selected) && equalNative(frame.bytes, selected.exactCanonicalNativeFrameBytes);
 	return (
 		matchesDrainKey(frame, selected) &&
 		journalRetirementFrameDigest(frame.bytes) === selected.row.nativeFrameDigest &&
@@ -2748,19 +3641,21 @@ function matchesDrainFrame(frame: NativeFrame, selected: JournalRetirementDrainI
 }
 function imageOfFrames(frames: readonly NativeFrame[]): LiveJournalRetirementImage {
 	const scopeCount = frames.reduce((sum, frame) => sum + Number(frame.table === "scopes"), 0);
-	if (!journalRetirementImageCountsFit(scopeCount, frames.length - scopeCount)) throw new TypeError("retirement-fenced");
+	if (!journalRetirementImageCountsFit(scopeCount, frames.length - scopeCount))
+		throw new TypeError("retirement-fenced");
 	// These are this invocation's private canonical-decoder outputs, not public
 	// mutable row objects. The existing bounded capture charges each row before
 	// assembling the exact image, reusing its encoded syntax instead of encoding
 	// every row again. No input, signature or currency fact survives this call.
 	const capture = createJournalRetirementImageCapture();
 	try {
-		for (const frame of frames)
-			// Without a frame key this tag only selects the image's rows vector;
-			// browser acceptedEntries rows keep their original schema and NULLs.
-			capture.append(frame.table === "scopes" ? "scopes" : "accepted_entries", frame.row);
+		// Without a frame key this tag only selects the image's rows vector;
+		// browser acceptedEntries rows keep their original schema and NULLs.
+		for (const frame of frames) capture.append(frame.table === "scopes" ? "scopes" : "accepted_entries", frame.row);
 		return capture.finish();
-	} finally { capture.release(); }
+	} finally {
+		capture.release();
+	}
 }
 /**
  * The image of a drain batch's residual frames: the exact row syntax of the adapter's captured frames
@@ -2870,15 +3765,17 @@ function deriveDrainSource(
 ): DerivedDrainSource {
 	drainSourceWork.derivations++;
 	const actual = decodeNativeFrames(frames),
-		original = [...actual], indexByKey = indexNativeDrainFrames(actual, rows);
+		original = [...actual],
+		indexByKey = indexNativeDrainFrames(actual, rows);
 	const itemOf = new Map<NativeFrame, number>();
 	for (const [index, selected] of rows.entries()) {
 		const found = indexByKey.find(selected);
 		if (index < state.cursor) {
 			if (found.length !== 0) throw new TypeError("retirement-stale");
-			const bytes = "row" in selected
-				? selected.row.exactCanonicalNativeFrameBytes?.slice() ?? reconstructLocal(selected)
-				: selected.exactCanonicalNativeFrameBytes.slice(),
+			const bytes =
+					"row" in selected
+						? (selected.row.exactCanonicalNativeFrameBytes?.slice() ?? reconstructLocal(selected))
+						: selected.exactCanonicalNativeFrameBytes.slice(),
 				reconstructed = decodeNativeFrames([bytes])[0];
 			if (reconstructed === undefined || !matchesDrainFrame(reconstructed, selected))
 				throw new TypeError("retirement-stale");
@@ -2897,7 +3794,9 @@ function deriveDrainSource(
 			image: originalImage,
 			canonicalRows: Object.freeze(original.map((frame) => frame.bytes.slice())),
 		}),
-		original: Object.freeze(original.map((frame) => Object.freeze({ bytes: frame.bytes.slice(), item: itemOf.get(frame) ?? -1 }))),
+		original: Object.freeze(
+			original.map((frame) => Object.freeze({ bytes: frame.bytes.slice(), item: itemOf.get(frame) ?? -1 }))
+		),
 	});
 }
 function fnv1a(bytes: Uint8Array): number {
@@ -2936,17 +3835,24 @@ export class JournalRetirementDrainSourceMemo {
 		this.#proof = proof === undefined ? undefined : Object.freeze({ proof, cursor });
 	}
 	/** @internal */
-	reuse(planBytes: Uint8Array, cursor: number, frames: readonly Uint8Array[], proof?: object):
-		Readonly<{ image: LiveJournalRetirementImage; original: readonly Uint8Array[] }> | undefined {
-		if (this.#planBytes === undefined || this.#image === undefined || compareBytes(this.#planBytes, planBytes) !== 0) return undefined;
+	reuse(
+		planBytes: Uint8Array,
+		cursor: number,
+		frames: readonly Uint8Array[],
+		proof?: object
+	): Readonly<{ image: LiveJournalRetirementImage; original: readonly Uint8Array[] }> | undefined {
+		if (this.#planBytes === undefined || this.#image === undefined || compareBytes(this.#planBytes, planBytes) !== 0)
+			return undefined;
 		if (proof !== undefined && this.#proof?.proof === proof && this.#proof.cursor === cursor)
 			return { image: this.#image, original: this.#original.map((frame) => frame.bytes) };
 		const residual = this.#original.filter((frame) => frame.item < 0 || frame.item >= cursor);
 		if (residual.length !== frames.length) return undefined;
 		const buckets = new Map<number, number[]>();
 		for (const [index, frame] of residual.entries()) {
-			const hash = fnv1a(frame.bytes), bucket = buckets.get(hash);
-			if (bucket === undefined) buckets.set(hash, [index]); else bucket.push(index);
+			const hash = fnv1a(frame.bytes),
+				bucket = buckets.get(hash);
+			if (bucket === undefined) buckets.set(hash, [index]);
+			else bucket.push(index);
 		}
 		const used = new Uint8Array(residual.length);
 		for (const bytes of frames) {
@@ -2969,23 +3875,43 @@ export function createJournalRetirementDrainSourceMemo(): JournalRetirementDrain
  * frozen primitive-only structures established by the original capture. */
 function detachCapturedJournalRetirementControl(own: LiveJournalRetirementControl): LiveJournalRetirementControl {
 	if (own.drain == null) return own;
-	const state = own.drain, plan = state.plan;
+	const state = own.drain,
+		plan = state.plan;
 	return Object.freeze({
 		...own,
 		drain: Object.freeze({
 			...state,
 			plan: Object.freeze({
 				...plan,
-				prefixes: Object.freeze(plan.prefixes.map(prefix => Object.freeze({
-					...prefix,
-					rows: Object.freeze(prefix.rows.map(row => row.exactCanonicalNativeFrameBytes === undefined
-						? row : Object.freeze({...row, exactCanonicalNativeFrameBytes: row.exactCanonicalNativeFrameBytes.slice()}))),
-				}))),
-				...(plan.retiredEmptyHeaders === undefined ? {} : {
-					retiredEmptyHeaders: Object.freeze(plan.retiredEmptyHeaders.map(header => Object.freeze({
-						...header, exactCanonicalNativeFrameBytes: header.exactCanonicalNativeFrameBytes.slice(),
-					}))),
-				}),
+				prefixes: Object.freeze(
+					plan.prefixes.map((prefix) =>
+						Object.freeze({
+							...prefix,
+							rows: Object.freeze(
+								prefix.rows.map((row) =>
+									row.exactCanonicalNativeFrameBytes === undefined
+										? row
+										: Object.freeze({
+												...row,
+												exactCanonicalNativeFrameBytes: row.exactCanonicalNativeFrameBytes.slice(),
+											})
+								)
+							),
+						})
+					)
+				),
+				...(plan.retiredEmptyHeaders === undefined
+					? {}
+					: {
+							retiredEmptyHeaders: Object.freeze(
+								plan.retiredEmptyHeaders.map((header) =>
+									Object.freeze({
+										...header,
+										exactCanonicalNativeFrameBytes: header.exactCanonicalNativeFrameBytes.slice(),
+									})
+								)
+							),
+						}),
 			}),
 		}),
 	});
@@ -3004,12 +3930,18 @@ export function createJournalRetirementControlRead(
 	compare: (
 		next: LiveJournalRetirementControl,
 		deletions: readonly JournalRetirementDrainItem[] | undefined,
-		nextCarriers: Readonly<{controlBytes: Uint8Array; planBytes?: Uint8Array}>
+		nextCarriers: Readonly<{ controlBytes: Uint8Array; planBytes?: Uint8Array }>
 	) => Promise<LiveJournalRetirementResult<LiveJournalRetirementControl>>,
 	frames: readonly Uint8Array[],
 	drainSource?: LiveJournalRetirementDrainSource
 ): LiveJournalRetirementControlRead {
-	return createCapturedJournalRetirementControlRead(captureJournalRetirementControl(control), image, compare, frames, drainSource);
+	return createCapturedJournalRetirementControlRead(
+		captureJournalRetirementControl(control),
+		image,
+		compare,
+		frames,
+		drainSource
+	);
 }
 function createCapturedJournalRetirementControlRead(
 	own: LiveJournalRetirementControl,
@@ -3043,7 +3975,7 @@ function createCapturedJournalRetirementControlRead(
 		if (receiver !== view) return Promise.resolve(fail("malformed-input"));
 		if (used || released) return Promise.resolve(fail("retirement-released"));
 		let next: LiveJournalRetirementControl;
-		let nextCarriers: Readonly<{controlBytes: Uint8Array; planBytes?: Uint8Array}>;
+		let nextCarriers: Readonly<{ controlBytes: Uint8Array; planBytes?: Uint8Array }>;
 		try {
 			next = transition();
 			// The transition returned this private owner's validated postimage.
@@ -3061,11 +3993,23 @@ function createCapturedJournalRetirementControlRead(
 		// Even an adapter callback receives detached mutable leaves, never the
 		// codec's retained plan. It cannot poison later exact-byte syntax reuse.
 		const exposedNext = detachCapturedJournalRetirementControl(next);
-		const exposedDeletions = deletions?.map(selected => "row" in selected ? Object.freeze({
-			...selected, row: selected.row.exactCanonicalNativeFrameBytes === undefined ? selected.row : Object.freeze({
-				...selected.row, exactCanonicalNativeFrameBytes: selected.row.exactCanonicalNativeFrameBytes.slice(),
-			}),
-		}) : Object.freeze({...selected, exactCanonicalNativeFrameBytes: selected.exactCanonicalNativeFrameBytes.slice()}));
+		const exposedDeletions = deletions?.map((selected) =>
+			"row" in selected
+				? Object.freeze({
+						...selected,
+						row:
+							selected.row.exactCanonicalNativeFrameBytes === undefined
+								? selected.row
+								: Object.freeze({
+										...selected.row,
+										exactCanonicalNativeFrameBytes: selected.row.exactCanonicalNativeFrameBytes.slice(),
+									}),
+					})
+				: Object.freeze({
+						...selected,
+						exactCanonicalNativeFrameBytes: selected.exactCanonicalNativeFrameBytes.slice(),
+					})
+		);
 		pending = Promise.resolve().then(() => compare(exposedNext, exposedDeletions, nextCarriers));
 		return pending;
 	};
@@ -3138,49 +4082,81 @@ function createCapturedJournalRetirementControlRead(
 		beginDrain: function (input: LiveJournalRetirementDrainPlan) {
 			return change(this, () => {
 				const observeRefusal = (site: string, details: object = {}): void => {
-					try {const observer = Reflect.get(globalThis, "__warmProofEvent");
-						if (typeof observer === "function") observer({kind: "native-journal-drain-refused", site,
-							throughEpoch: own.completed?.throughEpoch, revision: own.revision, ...details});
-					} catch { /* Diagnostics never alter native refusal or authority. */ }
+					try {
+						const observer = Reflect.get(globalThis, "__warmProofEvent");
+						if (typeof observer === "function")
+							observer({
+								kind: "native-journal-drain-refused",
+								site,
+								throughEpoch: own.completed?.throughEpoch,
+								revision: own.revision,
+								...details,
+							});
+					} catch {
+						/* Diagnostics never alter native refusal or authority. */
+					}
 				};
 				let plan: LiveJournalRetirementDrainPlan;
-				try {plan = captureJournalRetirementDrainPlan(input);}
-				catch (error) {observeRefusal("plan-capture"); throw error;}
+				try {
+					plan = captureJournalRetirementDrainPlan(input);
+				} catch (error) {
+					observeRefusal("plan-capture");
+					throw error;
+				}
 				if (
 					own.active !== null ||
 					own.completed === null ||
 					own.drain != null ||
 					!equalNative(plan.baseControl, own) ||
 					!equalNative(plan.sourceImage, image)
-				)
-					{observeRefusal("source-control-image"); throw new TypeError("retirement-transition");}
+				) {
+					observeRefusal("source-control-image");
+					throw new TypeError("retirement-transition");
+				}
 				// Its acknowledgement must stay within the owed bound; the next genuine mutation
 				// sheds what is owed, after which this drain can begin. Nothing irreversible yet.
-				if (acknowledgedOwedScopes(own.owedScopes, plan).length > LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX)
-					{observeRefusal("owed-bound", {owed: own.owedScopes?.length ?? 0}); throw new TypeError("retirement-transition");}
-				const actual = decodeNativeFrames(exactRows), items = drainItems(plan),
+				if (acknowledgedOwedScopes(own.owedScopes, plan).length > LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX) {
+					observeRefusal("owed-bound", { owed: own.owedScopes?.length ?? 0 });
+					throw new TypeError("retirement-transition");
+				}
+				const actual = decodeNativeFrames(exactRows),
+					items = drainItems(plan),
 					indexByKey = indexNativeDrainFrames(actual, items);
 				for (const selected of items) {
 					const found = indexByKey.find(selected);
-					if (found.length !== 1 || found[0] === undefined || !matchesDrainFrame(found[0], selected))
-						{observeRefusal("native-frame-correspondence", {epoch: selected.scope.epoch,
-							itemKind: "row" in selected ? "row" : "header", found: found.length,
+					if (found.length !== 1 || found[0] === undefined || !matchesDrainFrame(found[0], selected)) {
+						observeRefusal("native-frame-correspondence", {
+							epoch: selected.scope.epoch,
+							itemKind: "row" in selected ? "row" : "header",
+							found: found.length,
 							expectedScope: selected.scope,
-							directMatches: actual.filter(frame => matchesDrainKey(frame, selected)).length,
-							nativeHeaderKeys: actual.filter(frame => frame.table === "scopes").slice(0, 16).map(frame => frame.key),
-							expectedDigest: "row" in selected ? selected.row.nativeFrameDigest : journalRetirementFrameDigest(selected.exactCanonicalNativeFrameBytes),
-							actualDigests: found.map(frame => journalRetirementFrameDigest(frame.bytes)),
-							sequence: "row" in selected ? selected.row.journalSequence : null});
-							throw new TypeError("retirement-transition");}
+							directMatches: actual.filter((frame) => matchesDrainKey(frame, selected)).length,
+							nativeHeaderKeys: actual
+								.filter((frame) => frame.table === "scopes")
+								.slice(0, 16)
+								.map((frame) => frame.key),
+							expectedDigest:
+								"row" in selected
+									? selected.row.nativeFrameDigest
+									: journalRetirementFrameDigest(selected.exactCanonicalNativeFrameBytes),
+							actualDigests: found.map((frame) => journalRetirementFrameDigest(frame.bytes)),
+							sequence: "row" in selected ? selected.row.journalSequence : null,
+						});
+						throw new TypeError("retirement-transition");
+					}
 					if (!("row" in selected) && indexByKey.hasRows(selected.scope)) {
-						observeRefusal("nonempty-header"); throw new TypeError("retirement-transition");
+						observeRefusal("nonempty-header");
+						throw new TypeError("retirement-transition");
 					}
 				}
-				return captureJournalRetirementControlWithPlan({
-					...advanceJournalRetirementControl(own),
-					kind: "v3-live-journal-retirement-control-2",
-					drain: { plan, cursor: 0, batches: 0, residualImageDigest: image.imageDigest },
-				}, plan);
+				return captureJournalRetirementControlWithPlan(
+					{
+						...advanceJournalRetirementControl(own),
+						kind: "v3-live-journal-retirement-control-2",
+						drain: { plan, cursor: 0, batches: 0, residualImageDigest: image.imageDigest },
+					},
+					plan
+				);
 			});
 		},
 		drainBatch: function () {
@@ -3199,13 +4175,15 @@ function createCapturedJournalRetirementControlRead(
 						image.imageDigest !== state.residualImageDigest
 					)
 						throw new TypeError("retirement-transition");
-					const actual = decodeNativeFrames(exactRows), indexByKey = indexNativeDrainFrames(actual, deletions),
+					const actual = decodeNativeFrames(exactRows),
+						indexByKey = indexNativeDrainFrames(actual, deletions),
 						removed = new Set<NativeFrame>();
 					for (const selected of deletions) {
 						const found = indexByKey.find(selected);
 						if (found.length !== 1 || found[0] === undefined || !matchesDrainFrame(found[0], selected))
 							throw new TypeError("retirement-transition");
-						if (!("row" in selected) && indexByKey.hasRows(selected.scope)) throw new TypeError("retirement-transition");
+						if (!("row" in selected) && indexByKey.hasRows(selected.scope))
+							throw new TypeError("retirement-transition");
 						removed.add(found[0]);
 					}
 					const remaining = actual.filter((frame) => !removed.has(frame));
@@ -3213,16 +4191,19 @@ function createCapturedJournalRetirementControlRead(
 					if (own.revision === Number.MAX_SAFE_INTEGER) throw new TypeError("retirement-exhausted");
 					// Validate the atomic cursor/revision postimage, never an impossible
 					// intermediate revision with the prior unfinished cursor.
-					return captureJournalRetirementControlWithPlan({
-						...own,
-						revision: own.revision + 1,
-						drain: {
-							...state,
-							cursor: state.cursor + deletions.length,
-							batches: state.batches + 1,
-							residualImageDigest: postimage.imageDigest,
+					return captureJournalRetirementControlWithPlan(
+						{
+							...own,
+							revision: own.revision + 1,
+							drain: {
+								...state,
+								cursor: state.cursor + deletions.length,
+								batches: state.batches + 1,
+								residualImageDigest: postimage.imageDigest,
+							},
 						},
-					}, state.plan);
+						state.plan
+					);
 				},
 				deletions
 			);
@@ -3230,9 +4211,13 @@ function createCapturedJournalRetirementControlRead(
 		acknowledgeCompletedDrain: function () {
 			return change(this, () => {
 				const state = own.drain;
-				if (own.active !== null || own.completed === null || state == null ||
+				if (
+					own.active !== null ||
+					own.completed === null ||
+					state == null ||
 					state.cursor !== journalRetirementDrainItemCount(state.plan) ||
-					image.imageDigest !== state.residualImageDigest)
+					image.imageDigest !== state.residualImageDigest
+				)
 					throw new TypeError("retirement-transition");
 				// No data or header bytes change: the drained prefixes' witnesses (and leaked
 				// ones) become owed, and the next genuine mutation sheds them

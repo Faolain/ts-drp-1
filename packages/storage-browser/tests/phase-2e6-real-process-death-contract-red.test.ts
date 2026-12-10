@@ -215,6 +215,25 @@ describe("Phase 2e6 real process-death acceptance contract", () => {
 			expect(prefix.at(-1)?.kind).toBe(edge.target === "request" ? "request-success" : "transaction-complete");
 			expect(new Set(prefix.map(({ id }) => id)).size).toBe(prefix.length);
 		}
+		const swapFirstWriteEdge = required(
+			PHASE_2E6_DECLARED_EDGES.find(({ id }) => id === "swap-head-certificate-match/request-05-put-generations/after"),
+			"swap first-write edge"
+		);
+		expect(phase2e6ExpectedTracePrefix(swapFirstWriteEdge).map(({ id }) => id)).toEqual([
+			"swap-head-certificate-match/request-00-get-storageMeta/created",
+			"swap-head-certificate-match/request-00-get-storageMeta/success",
+			"swap-head-certificate-match/request-01-get-objects/created",
+			"swap-head-certificate-match/request-01-get-objects/success",
+			"swap-head-certificate-match/request-02-get-generations/created",
+			"swap-head-certificate-match/request-02-get-generations/success",
+			"swap-head-certificate-match/request-03-getKey-promotions/created",
+			"swap-head-certificate-match/request-04-get-blobs/created",
+			"swap-head-certificate-match/request-03-getKey-promotions/success",
+			"swap-head-certificate-match/request-04-get-blobs/success",
+			"swap-head-certificate-match/request-05-put-generations/created",
+			"swap-head-certificate-match/request-06-put-objects/created",
+			"swap-head-certificate-match/request-05-put-generations/success",
+		]);
 		const orderedRows = phase2e6OracleImages("begin-generation-certificate-match").new
 			.generations as readonly Readonly<{ generationId: string; objectId: string }>[];
 		expect(orderedRows.map(({ generationId, objectId }) => [objectId, generationId])).toEqual([

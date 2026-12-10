@@ -33,7 +33,7 @@ const PRESENT_HEAD_ROW: Phase2e5InventoryRow = Object.freeze({
 		Object.freeze({ kind: "get" as const, store: "objects" as const }),
 		Object.freeze({ kind: "get" as const, store: "generations" as const }),
 		Object.freeze({ kind: "get" as const, store: "generations" as const }),
-		Object.freeze({ kind: "get" as const, store: "promotions" as const }),
+		Object.freeze({ kind: "getKey" as const, store: "promotions" as const }),
 		Object.freeze({ kind: "get" as const, store: "blobs" as const }),
 		Object.freeze({ kind: "put" as const, store: "generations" as const }),
 		Object.freeze({ kind: "put" as const, store: "generations" as const }),

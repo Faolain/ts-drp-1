@@ -6,9 +6,7 @@ import {
 	installCreatorAnchorTrustRoot,
 	prepareBlueprintAdmission,
 } from "@ts-drp/protocol-v3";
-import {
-	vertexCanonicalBytes,
-} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { vertexCanonicalBytes } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { openSealAuthority, prepareSealVote } from "@ts-drp/protocol-v3/seal";
 import { describe, expect, it } from "vitest";
 
@@ -37,12 +35,16 @@ const BASE_PARAMETERS = Object.freeze({
 
 interface GapProtocolSurface {
 	readonly AUTHOR_GAP_ACTION?: string;
-	openAuthorGapOperation?(input: unknown): Readonly<
+	openAuthorGapOperation?(
+		input: unknown
+	): Readonly<
 		| { readonly ok: false; readonly reason: string }
 		| { readonly ok: true; readonly operation: Readonly<{ action: string; from: number; to: number; version: number }> }
 	>;
 	encodeAuthorGapOperation?(input: unknown): Uint8Array;
-	decodeAuthorGapOperation?(input: unknown): Readonly<
+	decodeAuthorGapOperation?(
+		input: unknown
+	): Readonly<
 		| { readonly ok: false; readonly reason: string }
 		| { readonly ok: true; readonly operation: Readonly<{ action: string; from: number; to: number; version: number }> }
 	>;

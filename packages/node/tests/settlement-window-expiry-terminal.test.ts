@@ -75,7 +75,10 @@ async function merge(
 		const epoch = rows.get(sequence);
 		return epoch === undefined
 			? null
-			: { authorSequence: sequence, envelope: { canonicalPreimageBytes: encodeCanonical({ epoch, logicalTime: sequence }) } };
+			: {
+					authorSequence: sequence,
+					envelope: { canonicalPreimageBytes: encodeCanonical({ epoch, logicalTime: sequence }) },
+				};
 	};
 	const context = {
 		activeHandle: { epoch: active },
@@ -118,7 +121,9 @@ async function merge(
 		authorSequence: sequence,
 		epoch: rows.get(sequence),
 		frontierDisplaced: true,
-		intents: [{ logicalTime: sequence, operation: { action: "place", at: sequence }, operationCount: 1, operationIndex: 0 }],
+		intents: [
+			{ logicalTime: sequence, operation: { action: "place", at: sequence }, operationCount: 1, operationIndex: 0 },
+		],
 		vertexDigest: digest(sequence),
 	}));
 	return (await Function(
@@ -145,7 +150,10 @@ describe("settlement window: an expiry the plan holds is terminal (cand/int7-c3 
 		// Install at epoch 10: the chain's origin (epoch 6) is WINDOW old, so row 16 is expired.
 		const first = await merge(plan0, 10, rows, [16]);
 		expect(first.windowExpired).toEqual([16]);
-		expect(first.plan.entries.map((row) => `${row.sourceSequence}:${row.disposition}`)).toEqual(["7:rebase", "16:expire"]);
+		expect(first.plan.entries.map((row) => `${row.sourceSequence}:${row.disposition}`)).toEqual([
+			"7:rebase",
+			"16:expire",
+		]);
 		// The chain ended, so row 7 is no longer protected and is retired. At the next install the
 		// window still reads it (a retired link counts as expired) and the completed entry 7 is pruned.
 		rows.delete(7);
@@ -154,9 +162,9 @@ describe("settlement window: an expiry the plan holds is terminal (cand/int7-c3 
 		// Install at epoch 12: row 16 (epoch 9) is still displaced and unretired, and its link is gone. The
 		// expiry stays: the move was given back when it expired and is never replayed.
 		const third = await merge(second.plan, 12, rows, [16]);
-		expect(third.plan.entries.map((row) => `${row.sourceSequence}:${row.disposition}:${String(row.replacementSequence)}`)).toEqual([
-			"16:expire:null",
-		]);
+		expect(
+			third.plan.entries.map((row) => `${row.sourceSequence}:${row.disposition}:${String(row.replacementSequence)}`)
+		).toEqual(["16:expire:null"]);
 		// And again at a later install, until the row itself is retired.
 		const fourth = await merge(third.plan, 13, rows, [16]);
 		expect(fourth.plan.entries.map((row) => `${row.sourceSequence}:${row.disposition}`)).toEqual(["16:expire"]);

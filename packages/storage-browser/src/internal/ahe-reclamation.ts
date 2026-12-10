@@ -524,7 +524,10 @@ interface AheRetentionState {
 	readonly head: ExpectedHead;
 	readonly generations: Map<string, Readonly<{ record: GenerationRecord; raw: unknown; key: readonly string[] }>>;
 	readonly foreign: readonly GenerationRecord[];
-	readonly promotions: Map<string, Readonly<{ promotion: AheReclamationPromotion; raw: unknown; key: readonly string[] }>>;
+	readonly promotions: Map<
+		string,
+		Readonly<{ promotion: AheReclamationPromotion; raw: unknown; key: readonly string[] }>
+	>;
 	readonly blobs: Map<string, Readonly<{ bytes: Uint8Array; raw: unknown }>>;
 }
 
@@ -533,7 +536,8 @@ async function loadRetentionState(
 	objectId: string,
 	book: RoomRetentionProofBook
 ): Promise<AheRetentionState> {
-	const store = (logical: string): IDBObjectStore => transaction.objectStore(roomStoreName(transaction.db, "ahe", logical));
+	const store = (logical: string): IDBObjectStore =>
+		transaction.objectStore(roomStoreName(transaction.db, "ahe", logical));
 	const headRow = await requestValue(store(PHASE_2D_OBJECTS_STORE).get(objectId));
 	if (headRow === undefined) return aheRetentionCorrupt("head-absent");
 	chargeRetentionRow(book, "ahe", PHASE_2D_OBJECTS_STORE, objectId, headRow);
@@ -567,7 +571,10 @@ async function loadRetentionState(
 	}
 	if (generations.size > AHE_BOUNDED_READ_LIMITS.maxObjectGenerations)
 		throw new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:generations");
-	const promotions = new Map<string, Readonly<{ promotion: AheReclamationPromotion; raw: unknown; key: readonly string[] }>>();
+	const promotions = new Map<
+		string,
+		Readonly<{ promotion: AheReclamationPromotion; raw: unknown; key: readonly string[] }>
+	>();
 	const promotionBound = generationBound * AHE_BOUNDED_READ_LIMITS.maxClosureReferences;
 	const promotionStore = store(PHASE_2D_PROMOTIONS_STORE);
 	const promotionRows = await requestValue(promotionStore.getAll(undefined, promotionBound + 1));
@@ -614,7 +621,9 @@ function retentionSnapshot(state: AheRetentionState): AheReclamationSnapshot {
 function retentionRows(state: AheRetentionState): readonly GenerationRecord[] {
 	return [...state.generations.values()]
 		.map((row) => row.record)
-		.sort((left, right) => (left.generationId < right.generationId ? -1 : left.generationId > right.generationId ? 1 : 0));
+		.sort((left, right) =>
+			left.generationId < right.generationId ? -1 : left.generationId > right.generationId ? 1 : 0
+		);
 }
 
 function retentionCensus(state: AheRetentionState): Readonly<{
@@ -624,7 +633,10 @@ function retentionCensus(state: AheRetentionState): Readonly<{
 	const rows = retentionRows(state);
 	return {
 		recordDigests: rows.map(recordDigest),
-		identities: rows.map((row) => ({ generationId: row.generationId, identityDigest: aheRetirementGenerationIdentity(row) })),
+		identities: rows.map((row) => ({
+			generationId: row.generationId,
+			identityDigest: aheRetirementGenerationIdentity(row),
+		})),
 	};
 }
 
@@ -765,7 +777,8 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 				}
 				if (
 					decision.deleteGenerationIds.length > 1 ||
-					decision.deleteGenerationIds.length + decision.deletePromotions.length + decision.deleteBlobDigests.length > 16
+					decision.deleteGenerationIds.length + decision.deletePromotions.length + decision.deleteBlobDigests.length >
+						16
 				)
 					throw new RoomRetentionRefusal("RETENTION_CAPACITY", "ahe:unit");
 				const rewrite = (record: GenerationRecord): void => {
@@ -794,7 +807,8 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 					promotionDeletes.push(id);
 				}
 				for (const generationId of decision.deleteGenerationIds) {
-					if (!state.generations.has(generationId) || !original.has(generationId)) return aheRetentionCorrupt("generation");
+					if (!state.generations.has(generationId) || !original.has(generationId))
+						return aheRetentionCorrupt("generation");
 					state.generations.delete(generationId);
 					rewritten.delete(generationId);
 					generationDeletes.push(generationId);
@@ -884,9 +898,7 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 						.filter((hole) => hole.epoch <= completed.throughEpoch)
 						.some(
 							(hole) =>
-								!completed.snapshotHoles.some((prior) =>
-									canonicalValuesEqual(prior, hole, RETENTION_SMALL_LIMITS)
-								)
+								!completed.snapshotHoles.some((prior) => canonicalValuesEqual(prior, hole, RETENTION_SMALL_LIMITS))
 						))
 			)
 				retentionStale("ahe:monotone");

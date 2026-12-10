@@ -41,7 +41,13 @@ it("a lying application bound surfaces as APPLICATION_STATE_BOUND_UNSOUND, not a
 		for (let index = 0; index < 8 && errors.length === 0; index++) {
 			const ordinal = epoch * 8 + index;
 			try {
-				await creator.room.issue({ action: "placeBlock", id: `${ordinal}-${"b".repeat(1000)}`, kind: "stone", x: ordinal % 16, y: epoch });
+				await creator.room.issue({
+					action: "placeBlock",
+					id: `${ordinal}-${"b".repeat(1000)}`,
+					kind: "stone",
+					x: ordinal % 16,
+					y: epoch,
+				});
 			} catch (error) {
 				errors.push(`issue ${ordinal}: ${explain(error)}`);
 			}

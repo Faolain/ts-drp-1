@@ -1,9 +1,5 @@
 import { compareBytes, hashDomain } from "@ts-drp/canonical";
-import {
-	BINARY_ACL_V4_MAX_MEMBERS,
-	type BinaryAclV4,
-	lookupBinaryAclV4Index,
-} from "./binary-acl-v4.js";
+import { BINARY_ACL_V4_MAX_MEMBERS, type BinaryAclV4, lookupBinaryAclV4Index } from "./binary-acl-v4.js";
 import type {
 	CreatorAuthorIssuanceFrontier,
 	CreatorAuthorSettlementFrontier,
@@ -139,7 +135,7 @@ function writeVarUint(out: number[], value: number): void {
 	}
 	let v = value;
 	while (v >= 0x80) {
-		out.push((v % 0x80) | 0x80);
+		out.push(v % 0x80 | 0x80);
 		v = Math.floor(v / 0x80);
 	}
 	out.push(v);
@@ -336,8 +332,7 @@ export function encodeCompactFrontiers(
 		const delta = i === 0 ? entries[0]!.aclIndex : entries[i]!.aclIndex - entries[i - 1]!.aclIndex - 1;
 		sparseDeltaBytes += varUintByteLength(delta);
 	}
-	const useDense =
-		mode === "dense" || (mode === "auto" && entries.length > 0 && bitmapBytes < sparseDeltaBytes);
+	const useDense = mode === "dense" || (mode === "auto" && entries.length > 0 && bitmapBytes < sparseDeltaBytes);
 
 	const flags =
 		(anyHeadDigest ? FLAG_HAS_HEAD_DIGESTS : 0) |

@@ -21,7 +21,10 @@ import {
 import { readV3RoomSettlementBatchCounts } from "../packages/node/src/v3-room.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
-import { takeDurableWorkerCommit, watchDurableWorkerCommits } from "../packages/storage-node/src/test-instrumentation.js";
+import {
+	takeDurableWorkerCommit,
+	watchDurableWorkerCommits,
+} from "../packages/storage-node/src/test-instrumentation.js";
 
 // Durability E (row 200): the Writer's live journal commits on the durable worker. Its journal commits reach the
 // kill hook through the worker's commit watch (the worker pauses right after each COMMIT until the hook ran on

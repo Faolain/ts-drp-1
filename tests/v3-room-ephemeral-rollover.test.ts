@@ -122,8 +122,7 @@ function createPairedAuthorityNetwork(initialObjectId = "fps-v3-room-1"): Paired
 			if (currentChannel !== undefined) return currentChannel;
 			const port = {
 				authorForPeer: (peer: string): string | undefined => roster.get(peer),
-				authorizedPeers: (): readonly string[] =>
-					[...roster.keys()].filter((peer) => peer !== peerId).sort(),
+				authorizedPeers: (): readonly string[] => [...roster.keys()].filter((peer) => peer !== peerId).sort(),
 				currentAuthority: (): Authority => ({ ...authority }),
 				isAuthorized: (sender: string): boolean => {
 					const author = roster.get(sender);
@@ -155,9 +154,7 @@ function createPairedAuthorityNetwork(initialObjectId = "fps-v3-room-1"): Paired
 						bytes: input.bytes.slice(),
 					});
 					const recipients =
-						input.recipients === "all"
-							? [...roster.keys()].filter((peer) => peer !== peerId)
-							: [...input.recipients];
+						input.recipients === "all" ? [...roster.keys()].filter((peer) => peer !== peerId) : [...input.recipients];
 					const peersInRoom = ingressByPeer.get(objectId);
 					for (const recipient of recipients) {
 						peersInRoom?.get(recipient)?.({ bytes: input.bytes.slice(), sender: peerId });
@@ -425,7 +422,12 @@ describe("v3-room ephemeral manager: rollover continuity, successor redirect, wo
 		const channel = adapter.openAuthorized("node-fps-room", provider, fpsOptions);
 		try {
 			// Identical options reuse the existing channel.
-			expect(adapter.openAuthorized("node-fps-room", provider, { ...fpsOptions, receiveRateLimit: { messagesPerSecond: 256, burstMessages: 64 } })).toBe(channel);
+			expect(
+				adapter.openAuthorized("node-fps-room", provider, {
+					...fpsOptions,
+					receiveRateLimit: { messagesPerSecond: 256, burstMessages: 64 },
+				})
+			).toBe(channel);
 			// Different receiveRateLimit refuses.
 			expect(() =>
 				adapter.openAuthorized("node-fps-room", provider, {

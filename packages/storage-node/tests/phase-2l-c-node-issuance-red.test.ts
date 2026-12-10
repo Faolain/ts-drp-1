@@ -108,10 +108,13 @@ const currencyPrepared = prepareBlueprintAdmission({
 const currencyInput = { ...contract.vertex, epoch: 1, operation: contract.validOperation };
 
 describe("Node exact-held recovery census producer", () => {
-	const input = {objectId: currencyScope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS};
-	const nativeStore = (store: DurableIssuanceStore) => store as DurableIssuanceStore & {
-		acquireNativeReadReservation(input: {objectId: string}): Promise<import("@ts-drp/storage").NativeReadReservation>;
-	};
+	const input = { objectId: currencyScope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS };
+	const nativeStore = (store: DurableIssuanceStore) =>
+		store as DurableIssuanceStore & {
+			acquireNativeReadReservation(input: {
+				objectId: string;
+			}): Promise<import("@ts-drp/storage").NativeReadReservation>;
+		};
 
 	// Delta Q2/Q5 (row 138, the contract changed with retirement-image-cas's held probe test): this test pinned one
 	// reservation statement per check (`expect(nativeChecks - beforeChecks).toBe(5);`). A held reservation proves its
@@ -120,11 +123,13 @@ describe("Node exact-held recovery census producer", () => {
 	// (the reservation's count of native state reads), a statement only with TS_DRP_DEBUG_QUOTE_STATE=1, and a transaction ended without the
 	// owner (a ROLLBACK forced on the lease's private connection) is refused by the next check.
 	it("checks genuine current observations freshly without rereading their complete native census", async () => {
-		const filename = primary("census-probe-checks"), {createNodeDurableIssuanceStore} = await loadPhase2lCNodeModule();
-		const store = nativeStore(createNodeDurableIssuanceStore({primaryFilename: filename}));
+		const filename = primary("census-probe-checks"),
+			{ createNodeDurableIssuanceStore } = await loadPhase2lCNodeModule();
+		const store = nativeStore(createNodeDurableIssuanceStore({ primaryFilename: filename }));
 		let lease: Awaited<ReturnType<typeof store.acquireNativeReadReservation>> | undefined;
 		const original = DatabaseSync.prototype.prepare;
-		let rowReads = 0, nativeChecks = 0;
+		let rowReads = 0,
+			nativeChecks = 0;
 		const debug = process.env.TS_DRP_DEBUG_QUOTE_STATE === "1";
 		// node:sqlite defines isTransaction as a non-configurable own accessor of each connection, so the test reads the
 		// reservation checks' own count of native state reads, from the module instance the candidate (dist) loads.
@@ -148,7 +153,9 @@ describe("Node exact-held recovery census producer", () => {
 			return acquired;
 		};
 		try {
-			await currencyIssuer(store, undefined, digest => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(currencyInput);
+			await currencyIssuer(store, undefined, (digest) => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(
+				currencyInput
+			);
 			const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
 			expect(Object.isFrozen(reader)).toBe(true);
 			lease = await acquireLease();
@@ -161,7 +168,8 @@ describe("Node exact-held recovery census producer", () => {
 			// verified handoff, a census read whose exact (total_changes, data_version, schema_version) revision matches
 			// the incremental summary answers without scanning the four tables (debug mode still scans in full to
 			// cross-check). Every new lease still runs a fresh census read under its held reservation.
-			const observation = await reader(input), reads = rowReads;
+			const observation = await reader(input),
+				reads = rowReads;
 			if (debug) expect(reads).toBeGreaterThan(0);
 			else expect(reads).toBe(0);
 			expect(reader.captureCurrentProbe).toBeTypeOf("function");
@@ -175,8 +183,9 @@ describe("Node exact-held recovery census producer", () => {
 			expect(nativeStates() - beforeStates).toBe(5);
 			expect(nativeChecks - beforeChecks).toBe(debug ? 5 : 0);
 			expect(rowReads).toBe(reads);
-			await expect(probe.checkCurrent.call({...probe})).rejects.toMatchObject({code: "ISSUANCE_INVALID_ARGUMENT"});
-			await lease.release(); lease = undefined;
+			await expect(probe.checkCurrent.call({ ...probe })).rejects.toMatchObject({ code: "ISSUANCE_INVALID_ARGUMENT" });
+			await lease.release();
+			lease = undefined;
 			expect(await probe.checkCurrent()).toBe(false);
 			lease = await acquireLease();
 			expect(await probe.checkCurrent()).toBe(false);
@@ -207,43 +216,73 @@ describe("Node exact-held recovery census producer", () => {
 	});
 
 	it("refuses copied, mutated, wrong-input, accessor and foreign-producer enrollment", async () => {
-		const filename = primary("census-probe-enrollment"), {createNodeDurableIssuanceStore} = await loadPhase2lCNodeModule();
-		const store = nativeStore(createNodeDurableIssuanceStore({primaryFilename: filename}));
+		const filename = primary("census-probe-enrollment"),
+			{ createNodeDurableIssuanceStore } = await loadPhase2lCNodeModule();
+		const store = nativeStore(createNodeDurableIssuanceStore({ primaryFilename: filename }));
 		let lease: Awaited<ReturnType<typeof store.acquireNativeReadReservation>> | undefined;
 		try {
-			await currencyIssuer(store, undefined, digest => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(currencyInput);
+			await currencyIssuer(store, undefined, (digest) => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(
+				currencyInput
+			);
 			const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
-			lease = await store.acquireNativeReadReservation({objectId: input.objectId});
-			const observation = await reader(input), capture = reader.captureCurrentProbe!;
+			lease = await store.acquireNativeReadReservation({ objectId: input.objectId });
+			const observation = await reader(input),
+				capture = reader.captureCurrentProbe!;
 			expect(capture).toBeTypeOf("function");
 			expect(capture.call(reader, input, structuredClone(observation))).toBeUndefined();
-			expect(capture.call(reader, {...input, objectId: "foreign"}, observation)).toBeUndefined();
-			expect(capture.call(reader, {...input, limits: {...input.limits, maxRows: input.limits.maxRows - 1}}, observation)).toBeUndefined();
+			expect(capture.call(reader, { ...input, objectId: "foreign" }, observation)).toBeUndefined();
+			expect(
+				capture.call(reader, { ...input, limits: { ...input.limits, maxRows: input.limits.maxRows - 1 } }, observation)
+			).toBeUndefined();
 			let getters = 0;
-			const accessor = Object.defineProperty({}, "objectId", {enumerable: true, get() {getters++; return input.objectId;}});
+			const accessor = Object.defineProperty({}, "objectId", {
+				enumerable: true,
+				get() {
+					getters++;
+					return input.objectId;
+				},
+			});
 			expect(capture.call(reader, accessor as typeof input, observation)).toBeUndefined();
 			expect(getters).toBe(0);
-			const wrapper = ((value: Parameters<typeof reader>[0]) => reader(value));
+			const wrapper = (value: Parameters<typeof reader>[0]) => reader(value);
 			expect(capture.call(wrapper, input, observation)).toBeUndefined();
-			expect(capture.call(reader, input, Object.defineProperty({...observation}, "rows", {enumerable: true,
-				get() {getters++; return observation.rows;}}))).toBeUndefined();
+			expect(
+				capture.call(
+					reader,
+					input,
+					Object.defineProperty({ ...observation }, "rows", {
+						enumerable: true,
+						get() {
+							getters++;
+							return observation.rows;
+						},
+					})
+				)
+			).toBeUndefined();
 			expect(getters).toBe(0);
 			observation.rows.issued[0]!.signature[0] ^= 1;
 			expect(capture.call(reader, input, observation)).toBeUndefined();
-			const fresh = await reader(input), probe = capture.call(reader, input, fresh)!;
+			const fresh = await reader(input),
+				probe = capture.call(reader, input, fresh)!;
 			expect(await probe.checkCurrent()).toBe(true);
-		} finally {await lease?.release(); await store.close();}
+		} finally {
+			await lease?.release();
+			await store.close();
+		}
 	});
 
 	it("revokes immediately and joins admitted checks before releasing foreign native exclusion", async () => {
-		const filename = primary("census-probe-join"), {createNodeDurableIssuanceStore} = await loadPhase2lCNodeModule();
-		const store = nativeStore(createNodeDurableIssuanceStore({primaryFilename: filename}));
-		const foreign = new DatabaseSync(derivedFilename(filename)); foreign.exec("PRAGMA busy_timeout=0");
+		const filename = primary("census-probe-join"),
+			{ createNodeDurableIssuanceStore } = await loadPhase2lCNodeModule();
+		const store = nativeStore(createNodeDurableIssuanceStore({ primaryFilename: filename }));
+		const foreign = new DatabaseSync(derivedFilename(filename));
+		foreign.exec("PRAGMA busy_timeout=0");
 		let lease: Awaited<ReturnType<typeof store.acquireNativeReadReservation>> | undefined;
 		try {
 			const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
-			lease = await store.acquireNativeReadReservation({objectId: input.objectId});
-			const observation = await reader(input), probe = reader.captureCurrentProbe!.call(reader, input, observation)!;
+			lease = await store.acquireNativeReadReservation({ objectId: input.objectId });
+			const observation = await reader(input),
+				probe = reader.captureCurrentProbe!.call(reader, input, observation)!;
 			const check = probe.checkCurrent();
 			await Promise.resolve(); // The original fresh native check has entered; delivery is pending.
 			const released = lease.release();
@@ -252,55 +291,99 @@ describe("Node exact-held recovery census producer", () => {
 			expect(() => foreign.exec("BEGIN IMMEDIATE")).toThrow();
 			await expect(revokedCheck).rejects.toThrow("NATIVE_READ_RESERVATION_RELEASED");
 			expect(await check).toBe(false);
-			await released; lease = undefined;
-			foreign.exec("BEGIN IMMEDIATE"); foreign.exec("ROLLBACK");
+			await released;
+			lease = undefined;
+			foreign.exec("BEGIN IMMEDIATE");
+			foreign.exec("ROLLBACK");
 			expect(await probe.checkCurrent()).toBe(false);
-			lease = await store.acquireNativeReadReservation({objectId: input.objectId});
-			const next = await reader(input), nextProbe = reader.captureCurrentProbe!.call(reader, input, next)!;
-			const pending = nextProbe.checkCurrent(), closing = store.close();
-			await expect(pending).rejects.toMatchObject({code: "ISSUANCE_STORE_CLOSED"});
-			await closing; lease = undefined;
-			await expect(nextProbe.checkCurrent()).rejects.toMatchObject({code: "ISSUANCE_STORE_CLOSED"});
-		} finally {await lease?.release(); foreign.close(); await store.close();}
+			lease = await store.acquireNativeReadReservation({ objectId: input.objectId });
+			const next = await reader(input),
+				nextProbe = reader.captureCurrentProbe!.call(reader, input, next)!;
+			const pending = nextProbe.checkCurrent(),
+				closing = store.close();
+			await expect(pending).rejects.toMatchObject({ code: "ISSUANCE_STORE_CLOSED" });
+			await closing;
+			lease = undefined;
+			await expect(nextProbe.checkCurrent()).rejects.toMatchObject({ code: "ISSUANCE_STORE_CLOSED" });
+		} finally {
+			await lease?.release();
+			foreign.close();
+			await store.close();
+		}
 	});
 
 	it("revalidates raw corruption after release rather than extending a released probe into a new read", async () => {
-		const filename = primary("census-probe-corruption"), {createNodeDurableIssuanceStore} = await loadPhase2lCNodeModule();
-		const store = nativeStore(createNodeDurableIssuanceStore({primaryFilename: filename}));
+		const filename = primary("census-probe-corruption"),
+			{ createNodeDurableIssuanceStore } = await loadPhase2lCNodeModule();
+		const store = nativeStore(createNodeDurableIssuanceStore({ primaryFilename: filename }));
 		let lease: Awaited<ReturnType<typeof store.acquireNativeReadReservation>> | undefined;
 		try {
-			await currencyIssuer(store, undefined, digest => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(currencyInput);
+			await currencyIssuer(store, undefined, (digest) => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(
+				currencyInput
+			);
 			const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
-			lease = await store.acquireNativeReadReservation({objectId: input.objectId});
-			const observation = await reader(input), probe = reader.captureCurrentProbe!.call(reader, input, observation)!;
-			await lease.release(); lease = undefined;
+			lease = await store.acquireNativeReadReservation({ objectId: input.objectId });
+			const observation = await reader(input),
+				probe = reader.captureCurrentProbe!.call(reader, input, observation)!;
+			await lease.release();
+			lease = undefined;
 			const raw = new DatabaseSync(derivedFilename(filename));
 			try {
-				raw.function("issuance_retirement_connection", {varargs: true}, () => 1);
-				raw.function("issuance_retirement_record", {varargs: true}, () => 1);
+				raw.function("issuance_retirement_connection", { varargs: true }, () => 1);
+				raw.function("issuance_retirement_record", { varargs: true }, () => 1);
 				raw.prepare("UPDATE issued_records SET canonical_preimage=?").run(Uint8Array.of(255));
-			} finally {raw.close();}
-			lease = await store.acquireNativeReadReservation({objectId: input.objectId});
+			} finally {
+				raw.close();
+			}
+			lease = await store.acquireNativeReadReservation({ objectId: input.objectId });
 			expect(await probe.checkCurrent()).toBe(false);
 			await expect(reader(input)).rejects.toBeInstanceOf(Error);
 			expect(reader.captureCurrentProbe!.call(reader, input, observation)).toBeUndefined();
-		} finally {await lease?.release(); await store.close();}
+		} finally {
+			await lease?.release();
+			await store.close();
+		}
 	});
 
 	it("bounds image retention through escaping ended same-job probes", async () => {
-		const filename = primary("census-probe-retention"), {createNodeDurableIssuanceStore} = await loadPhase2lCNodeModule();
-		const store = createNodeDurableIssuanceStore({primaryFilename: filename});
+		const filename = primary("census-probe-retention"),
+			{ createNodeDurableIssuanceStore } = await loadPhase2lCNodeModule();
+		const store = createNodeDurableIssuanceStore({ primaryFilename: filename });
 		try {
-			await store.transactIssue(PHASE_2L_C_SCOPE, async sequence => {
+			await store.transactIssue(PHASE_2L_C_SCOPE, async (sequence) => {
 				const commit = phase2lCCommit(sequence);
-				const envelope = {...commit.envelope, canonicalPreimageBytes: encodeCanonical({...PHASE_2L_C_SCOPE,
-					kind: "drp-vertex", protocolMajor: 3, epoch: 0, authorSequence: sequence, payload: new Uint8Array(131_072)})};
-				return {...commit, envelope, issuedRecord: {...commit.issuedRecord, envelope}, outboxEntry: {...commit.outboxEntry, envelope}};
+				const envelope = {
+					...commit.envelope,
+					canonicalPreimageBytes: encodeCanonical({
+						...PHASE_2L_C_SCOPE,
+						kind: "drp-vertex",
+						protocolMajor: 3,
+						epoch: 0,
+						authorSequence: sequence,
+						payload: new Uint8Array(131_072),
+					}),
+				};
+				return {
+					...commit,
+					envelope,
+					issuedRecord: { ...commit.issuedRecord, envelope },
+					outboxEntry: { ...commit.outboxEntry, envelope },
+				};
 			});
-		} finally {await store.close();}
+		} finally {
+			await store.close();
+		}
 		const output = path.join(path.dirname(filename), "census-probe-retention.mjs");
-		await build({bundle: true, platform: "node", format: "esm", target: "node22", outfile: output,
-			stdin: {resolveDir: import.meta.dirname, sourcefile: "census-probe-retention-child.ts", contents: `
+		await build({
+			bundle: true,
+			platform: "node",
+			format: "esm",
+			target: "node22",
+			outfile: output,
+			stdin: {
+				resolveDir: import.meta.dirname,
+				sourcefile: "census-probe-retention-child.ts",
+				contents: `
 				import {createNodeDurableIssuanceStore} from "../src/issuance.ts";
 				import {durableIssuancePruningMaintenanceForStore, ISSUANCE_RETIREMENT_LIMITS} from "@ts-drp/issuance-store/maintenance";
 				const store = createNodeDurableIssuanceStore({primaryFilename:process.argv[2],initialization:"reopen"});
@@ -317,13 +400,20 @@ describe("Node exact-held recovery census producer", () => {
 				global.gc(); const after=process.memoryUsage().arrayBuffers;
 				for(const probe of probes) if(await probe.checkCurrent()) throw Error("released probe became current");
 				console.log(JSON.stringify({retained:after-before,imageBytes,count:probes.length})); await store.close();
-			`}});
-		const child = spawnSync(process.execPath, ["--expose-gc", "--no-concurrent-array-buffer-sweeping", output, filename, PHASE_2L_C_SCOPE.objectId],
-			{encoding: "utf8", timeout: 15_000});
-		expect(child.error).toBeUndefined(); expect(child.status, child.stderr).toBe(0);
-		const result = JSON.parse(child.stdout.trim()) as {retained: number; imageBytes: number; count: number};
+			`,
+			},
+		});
+		const child = spawnSync(
+			process.execPath,
+			["--expose-gc", "--no-concurrent-array-buffer-sweeping", output, filename, PHASE_2L_C_SCOPE.objectId],
+			{ encoding: "utf8", timeout: 15_000 }
+		);
+		expect(child.error).toBeUndefined();
+		expect(child.status, child.stderr).toBe(0);
+		const result = JSON.parse(child.stdout.trim()) as { retained: number; imageBytes: number; count: number };
 		console.info("native census ended probe retention", result);
-		expect(result.count).toBe(24); expect(result.retained).toBeLessThan(result.imageBytes * 4);
+		expect(result.count).toBe(24);
+		expect(result.retained).toBeLessThan(result.imageBytes * 4);
 	});
 });
 
@@ -1213,8 +1303,18 @@ describe("Phase 2l-c synchronous factory and exact SQLite admission", () => {
 			{ name: "issued_records", sql: PHASE_2L_C_DDL.issued_records, tbl_name: "issued_records", type: "table" },
 			{ name: "lineages", sql: CURRENT_LINEAGES_DDL, tbl_name: "lineages", type: "table" },
 			{ name: "retirement_controls", sql: RETIREMENT_CONTROLS_DDL, tbl_name: "retirement_controls", type: "table" },
-			{ name: "retirement_plan_before", sql: RETIREMENT_PLAN_BEFORE_DDL, tbl_name: "retirement_plan_before", type: "table" },
-			{ name: "settlement_plans", sql: PHASE_2L_C_V3_DDL.settlement_plans, tbl_name: "settlement_plans", type: "table" },
+			{
+				name: "retirement_plan_before",
+				sql: RETIREMENT_PLAN_BEFORE_DDL,
+				tbl_name: "retirement_plan_before",
+				type: "table",
+			},
+			{
+				name: "settlement_plans",
+				sql: PHASE_2L_C_V3_DDL.settlement_plans,
+				tbl_name: "settlement_plans",
+				type: "table",
+			},
 			...ISSUANCE_FENCE_TRIGGERS,
 		]);
 		const reopened = createNodeDurableIssuanceStore({ primaryFilename });
@@ -1259,7 +1359,10 @@ describe("Phase 2l-c synchronous factory and exact SQLite admission", () => {
 			events.filter(({ kind, sql }) => kind === "exec" && /^CREATE TABLE\b/u.test(sql)).map(({ sql }) => sql)
 		).toEqual(CURRENT_ISSUANCE_TABLE_DDL);
 		expect(
-			events.filter(({ kind, sql }) => kind === "exec" && /^CREATE TRIGGER\b/u.test(sql)).map(({ sql }) => sql).sort()
+			events
+				.filter(({ kind, sql }) => kind === "exec" && /^CREATE TRIGGER\b/u.test(sql))
+				.map(({ sql }) => sql)
+				.sort()
 		).toEqual(ISSUANCE_FENCE_TRIGGERS.map(({ sql }) => sql).sort());
 		const busyWrite = events.findIndex(({ sql }) => /^\s*PRAGMA\s+busy_timeout\s*=\s*1000\s*$/iu.test(sql));
 		const busyRead = events.findIndex(
@@ -1867,8 +1970,7 @@ describe("Phase 2l-c real transaction, lifecycle and paging contract", () => {
 			const result = Reflect.apply(originalGet, this, parameters) as ReturnType<StatementSync["get"]>;
 			if (armed) {
 				const sql = sqlByStatement.get(this) ?? "";
-				if (/^\s*SELECT\s+length\(pending_unsigned\)[\s\S]*\bFROM\s+lineages\b/iu.test(sql))
-					trace.push("lineage-size");
+				if (/^\s*SELECT\s+length\(pending_unsigned\)[\s\S]*\bFROM\s+lineages\b/iu.test(sql)) trace.push("lineage-size");
 				else if (/^\s*SELECT\b[\s\S]*\bFROM\s+lineages\b/iu.test(sql)) trace.push("lineage-select");
 				else if (/^\s*SELECT\b[\s\S]*\bFROM\s+issued_records\b/iu.test(sql)) trace.push("issued-read");
 				else if (/^\s*SELECT\b[\s\S]*\bFROM\s+issuance_outbox\b/iu.test(sql)) trace.push("outbox-read");
@@ -2069,8 +2171,8 @@ describe("Phase 2l-c real transaction, lifecycle and paging contract", () => {
 		const raw = new DatabaseSync(derivedFilename(maxPrimary));
 		// Seed the original guarded native schema without bypassing production
 		// admission. The MAX arithmetic/lifecycle assertions below are unchanged.
-		raw.function("issuance_retirement_connection", {varargs: true}, () => 1);
-		raw.function("issuance_retirement_record", {varargs: true}, () => 1);
+		raw.function("issuance_retirement_connection", { varargs: true }, () => 1);
+		raw.function("issuance_retirement_record", { varargs: true }, () => 1);
 		raw
 			.prepare("INSERT INTO lineages(object_id,author,next,exhausted) VALUES(?,?,?,?)")
 			.run(PHASE_2L_C_SCOPE.objectId, PHASE_2L_C_SCOPE.author, Number.MAX_SAFE_INTEGER, 0);
@@ -2556,15 +2658,31 @@ describe("R8 native unsigned phase codec widths", () => {
 				expect(widths.reserved).toEqual(actual(reserved));
 				expect(widths.entered).toEqual(actual(marked));
 				expect(widths.final).toEqual(actual(final));
-				const ownBound = maintenance.readOrdinarySignMaterialByteLength?.(before.rows, currencyScope, intent, before.control ?? null);
+				const ownBound = maintenance.readOrdinarySignMaterialByteLength?.(
+					before.rows,
+					currencyScope,
+					intent,
+					before.control ?? null
+				);
 				if (settlement) expect(ownBound).toBeUndefined();
 				else {
-					const actualOwnRows = [...[reserved, marked, final].map(phase =>
-						phase.rows.lineages.find(row => row.author === currencyScope.author)!),
-						...final.rows.issued.filter(row => row.author === currencyScope.author && row.authorSequence === committed.authorSequence),
-						...final.rows.outbox.filter(row => row.author === currencyScope.author && row.authorSequence === committed.authorSequence)];
-					const acquired = actualOwnRows.reduce((sum, row) => sum + encodeCanonical(row).byteLength, 0) +
-						[reserved, marked, final].reduce((sum, phase) => sum + encodeIssuanceRetirementControl(phase.control!).byteLength, 0);
+					const actualOwnRows = [
+						...[reserved, marked, final].map(
+							(phase) => phase.rows.lineages.find((row) => row.author === currencyScope.author)!
+						),
+						...final.rows.issued.filter(
+							(row) => row.author === currencyScope.author && row.authorSequence === committed.authorSequence
+						),
+						...final.rows.outbox.filter(
+							(row) => row.author === currencyScope.author && row.authorSequence === committed.authorSequence
+						),
+					];
+					const acquired =
+						actualOwnRows.reduce((sum, row) => sum + encodeCanonical(row).byteLength, 0) +
+						[reserved, marked, final].reduce(
+							(sum, phase) => sum + encodeIssuanceRetirementControl(phase.control!).byteLength,
+							0
+						);
 					expect(ownBound).toBe(acquired + 10 * encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength);
 				}
 				const inherited = issuanceUnsignedPostimageWidths(marked.rows, currencyScope, intent, marked.control ?? null);
@@ -2790,13 +2908,20 @@ describe("R8 successor fence transient native widths", () => {
 
 describe("ordinary sign delta native currency", () => {
 	it("reads the complete quoted entry image once and acquires no historical PRE after reserve", async () => {
-		const filename = primary("ordinary-delta-reads"), {createNodeDurableIssuanceStore} = await loadPhase2lCNodeModule();
-		const store = createNodeDurableIssuanceStore({primaryFilename: filename});
-		const originalExec = DatabaseSync.prototype.exec, originalPrepare = DatabaseSync.prototype.prepare;
-		let writer: DatabaseSync | undefined, committed = false, before = 0, after = 0;
+		const filename = primary("ordinary-delta-reads"),
+			{ createNodeDurableIssuanceStore } = await loadPhase2lCNodeModule();
+		const store = createNodeDurableIssuanceStore({ primaryFilename: filename });
+		const originalExec = DatabaseSync.prototype.exec,
+			originalPrepare = DatabaseSync.prototype.prepare;
+		let writer: DatabaseSync | undefined,
+			committed = false,
+			before = 0,
+			after = 0;
 		try {
 			for (let index = 0; index < 3; index++)
-				await currencyIssuer(store, undefined, digest => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(currencyInput);
+				await currencyIssuer(store, undefined, (digest) => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(
+					currencyInput
+				);
 			const context = await currencyContext(store);
 			DatabaseSync.prototype.exec = function (sql: string): void {
 				originalExec.call(this, sql);
@@ -2805,7 +2930,8 @@ describe("ordinary sign delta native currency", () => {
 			};
 			DatabaseSync.prototype.prepare = function (sql: string): StatementSync {
 				if (this === writer && /^SELECT \* FROM issued_records\b/u.test(sql)) {
-					if (committed) after++; else before++;
+					if (committed) after++;
+					else before++;
 				}
 				return originalPrepare.call(this, sql);
 			};
@@ -2813,11 +2939,18 @@ describe("ordinary sign delta native currency", () => {
 			// revision-bracketed incremental summary proves the entry image without scanning issued_records (debug
 			// mode still scans once to cross-check), and no scan runs after reserve.
 			const debug = process.env.TS_DRP_DEBUG_QUOTE_STATE === "1";
-			await expect(currencyIssuer(store, context, digest => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(currencyInput))
-				.resolves.toMatchObject({authorSequence: 3});
+			await expect(
+				currencyIssuer(store, context, (digest) => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(
+					currencyInput
+				)
+			).resolves.toMatchObject({ authorSequence: 3 });
 			expect(before).toBe(debug ? 1 : 0);
 			expect(after).toBe(0);
-		} finally {DatabaseSync.prototype.exec = originalExec; DatabaseSync.prototype.prepare = originalPrepare; await store.close();}
+		} finally {
+			DatabaseSync.prototype.exec = originalExec;
+			DatabaseSync.prototype.prepare = originalPrepare;
+			await store.close();
+		}
 	});
 
 	for (const connection of ["foreign", "same-writer"] as const) {
@@ -2825,18 +2958,23 @@ describe("ordinary sign delta native currency", () => {
 			for (const gap of [1, 2] as const) {
 				it(`refuses ${connection} ${mutation} after native phase ${gap} before entering crypto`, async () => {
 					const filename = primary(`ordinary-delta-${connection}-${mutation}-${gap}`);
-					const {createNodeDurableIssuanceStore} = await loadPhase2lCNodeModule();
-					const store = createNodeDurableIssuanceStore({primaryFilename: filename});
+					const { createNodeDurableIssuanceStore } = await loadPhase2lCNodeModule();
+					const store = createNodeDurableIssuanceStore({ primaryFilename: filename });
 					const originalExec = DatabaseSync.prototype.exec;
-					let writer: DatabaseSync | undefined, commits = 0, changed = false, entered = 0;
+					let writer: DatabaseSync | undefined,
+						commits = 0,
+						changed = false,
+						entered = 0;
 					let foreign: DatabaseSync | undefined;
 					try {
-						await currencyIssuer(store, undefined, digest => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(currencyInput);
+						await currencyIssuer(store, undefined, (digest) =>
+							Promise.resolve(ed25519.sign(digest, currencySeed))
+						).issue(currencyInput);
 						const context = await currencyContext(store);
 						if (connection === "foreign") {
 							foreign = new DatabaseSync(derivedFilename(filename));
-							foreign.function("issuance_retirement_connection", {varargs: true}, () => 1);
-							foreign.function("issuance_retirement_record", {varargs: true}, () => 1);
+							foreign.function("issuance_retirement_connection", { varargs: true }, () => 1);
+							foreign.function("issuance_retirement_record", { varargs: true }, () => 1);
 						}
 						DatabaseSync.prototype.exec = function (sql: string): void {
 							originalExec.call(this, sql);
@@ -2845,32 +2983,55 @@ describe("ordinary sign delta native currency", () => {
 							changed = true;
 							const target = foreign ?? this;
 							if (mutation === "same-size-preimage") {
-								const old = target.prepare("SELECT canonical_preimage FROM issued_records WHERE author_sequence=0").get()?.canonical_preimage as Uint8Array;
+								const old = target
+									.prepare("SELECT canonical_preimage FROM issued_records WHERE author_sequence=0")
+									.get()?.canonical_preimage as Uint8Array;
 								const fields = decodeCanonical(old) as Record<string, unknown>;
-								const next = encodeCanonical({...fields, logicalTime: Number(fields.logicalTime) + 1});
+								const next = encodeCanonical({ ...fields, logicalTime: Number(fields.logicalTime) + 1 });
 								expect(next.byteLength).toBe(old.byteLength);
-								target.prepare("UPDATE issued_records SET canonical_preimage=?,digest=? WHERE author_sequence=0")
+								target
+									.prepare("UPDATE issued_records SET canonical_preimage=?,digest=? WHERE author_sequence=0")
 									.run(next, hashDomain("ts-drp/vertex/v3", next));
 							} else if (mutation === "outbox") {
 								target.prepare("UPDATE issuance_outbox SET publish_state='published' WHERE author_sequence=0").run();
 							} else if (mutation === "plan") {
-								target.prepare("INSERT INTO settlement_plans(object_id,author,revision,fence_sequence,entries_json) VALUES(?,?,0,NULL,'[]')")
+								target
+									.prepare(
+										"INSERT INTO settlement_plans(object_id,author,revision,fence_sequence,entries_json) VALUES(?,?,0,NULL,'[]')"
+									)
 									.run(currencyScope.objectId, currencyScope.author);
 							} else {
-								const old = target.prepare("SELECT record FROM retirement_controls WHERE object_id=?").get(currencyScope.objectId)?.record as Uint8Array;
+								const old = target
+									.prepare("SELECT record FROM retirement_controls WHERE object_id=?")
+									.get(currencyScope.objectId)?.record as Uint8Array;
 								const control = decodeIssuanceRetirementControl(old);
-								target.prepare("UPDATE retirement_controls SET record=? WHERE object_id=?")
-									.run(encodeIssuanceRetirementControl({...control, revision: control.revision + 1}), currencyScope.objectId);
+								target
+									.prepare("UPDATE retirement_controls SET record=? WHERE object_id=?")
+									.run(
+										encodeIssuanceRetirementControl({ ...control, revision: control.revision + 1 }),
+										currencyScope.objectId
+									);
 							}
 						};
-						await expect(currencyIssuer(store, context, digest => {entered++; return Promise.resolve(ed25519.sign(digest, currencySeed));})
-							.issue(currencyInput)).rejects.toMatchObject({code: gap === 1 ? "ISSUANCE_RETRY_REQUIRED" : "ISSUANCE_OUTCOME_UNKNOWN"});
+						await expect(
+							currencyIssuer(store, context, (digest) => {
+								entered++;
+								return Promise.resolve(ed25519.sign(digest, currencySeed));
+							}).issue(currencyInput)
+						).rejects.toMatchObject({ code: gap === 1 ? "ISSUANCE_RETRY_REQUIRED" : "ISSUANCE_OUTCOME_UNKNOWN" });
 						expect(changed).toBe(true);
 						expect(entered).toBe(0);
-						const raw = new DatabaseSync(derivedFilename(filename), {readOnly: true});
-						try {expect(raw.prepare("SELECT count(*) AS n FROM issued_records").get()?.n).toBe(1);}
-						finally {raw.close();}
-					} finally {DatabaseSync.prototype.exec = originalExec; foreign?.close(); await store.close();}
+						const raw = new DatabaseSync(derivedFilename(filename), { readOnly: true });
+						try {
+							expect(raw.prepare("SELECT count(*) AS n FROM issued_records").get()?.n).toBe(1);
+						} finally {
+							raw.close();
+						}
+					} finally {
+						DatabaseSync.prototype.exec = originalExec;
+						foreign?.close();
+						await store.close();
+					}
 				});
 			}
 		}

@@ -1,4 +1,4 @@
-import {openSigningBackend, type SigningBackend} from "./signing-backend.js";
+import { openSigningBackend, type SigningBackend } from "./signing-backend.js";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
 	copyCreatorCloseEvidenceRecord,
@@ -175,13 +175,20 @@ async function settleAbort(transaction: IDBTransaction): Promise<void> {
  * @param input - Primary database identity and optional causal test observers.
  * @returns Validated internal vote-store capability.
  */
-export async function openInternalSealVoteStore(input: OpenInternalSealVoteStoreInput, room = false): Promise<InternalSealVoteStore> {
+export async function openInternalSealVoteStore(
+	input: OpenInternalSealVoteStoreInput,
+	room = false
+): Promise<InternalSealVoteStore> {
 	return createInternalSealVoteStore(await openSigningBackend(input, room), input);
 }
 
 /** Builds only mechanical storage methods over the original private backend. */
-export function createInternalSealVoteStore(backend: SigningBackend, input: OpenInternalSealVoteStoreInput, sharedDependencies = false): InternalSealVoteStore {
-	const {database: opened, incarnation, participant} = backend;
+export function createInternalSealVoteStore(
+	backend: SigningBackend,
+	input: OpenInternalSealVoteStoreInput,
+	sharedDependencies = false
+): InternalSealVoteStore {
+	const { database: opened, incarnation, participant } = backend;
 	const settleAborted = async (transaction: IDBTransaction, completion: Promise<void>): Promise<void> => {
 		abort(transaction);
 		await completion.then(
@@ -724,7 +731,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			}
 			const pending = pendingResult.value;
 			if (plainRecord(pending) && pending.dispatched === false && storedSealQcContainsVote(decoded, pending))
-				await requestResult(outboxStore.put({...pending, dispatched: true}));
+				await requestResult(outboxStore.put({ ...pending, dispatched: true }));
 			await completion;
 			return result;
 		};
@@ -742,7 +749,9 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 						await settleAbort(transaction);
 						return Object.freeze({ ok: false as const, reason: "PREPARE_QC_CONFLICT" });
 					}
-					return completeQc(Object.freeze({ advanced: false, duplicate: true, ok: true as const, revision: state.revision }));
+					return completeQc(
+						Object.freeze({ advanced: false, duplicate: true, ok: true as const, revision: state.revision })
+					);
 				}
 				if (typeof highest.digest !== "string") {
 					abort(transaction);
@@ -750,7 +759,9 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 					return Object.freeze({ ok: false as const, reason: "PREPARE_QC_CONFLICT" });
 				}
 				if (raw.qcDigest > highest.digest) {
-					return completeQc(Object.freeze({ advanced: false, duplicate: false, ok: true as const, revision: state.revision }));
+					return completeQc(
+						Object.freeze({ advanced: false, duplicate: false, ok: true as const, revision: state.revision })
+					);
 				}
 			}
 			if (highest !== null && safeNonnegative(highest.round) && highest.round > raw.round) {
@@ -795,7 +806,9 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 				})
 			);
 		}
-		return completeQc(Object.freeze({ advanced: true, duplicate: false, ok: true as const, revision: raw.expectedRevision + 1 }));
+		return completeQc(
+			Object.freeze({ advanced: true, duplicate: false, ok: true as const, revision: raw.expectedRevision + 1 })
+		);
 	};
 
 	const commitRoundChange = async (raw: unknown): Promise<unknown> => {
@@ -1301,9 +1314,7 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 			return Object.freeze({ ok: false as const, reason: "FINALIZED_VALUE_CONFLICT", writes: 0 });
 		}
 		const existingHighestPrepare =
-			plainRecord(existingState) && plainRecord(existingState.highestPrepareQC)
-				? existingState.highestPrepareQC
-				: null;
+			plainRecord(existingState) && plainRecord(existingState.highestPrepareQC) ? existingState.highestPrepareQC : null;
 		if (existingHighestPrepare !== null && safeNonnegative(existingHighestPrepare.round)) {
 			if (existingHighestPrepare.round > raw.round) {
 				await settleAborted(transaction, completion);
@@ -1468,7 +1479,9 @@ export function createInternalSealVoteStore(backend: SigningBackend, input: Open
 		acquireRetirementObservation: (input: Readonly<{ objectId: string }>) =>
 			sharedDependencies ? participant.acquireSharedRetirement(input, "vote") : participant.acquire(input),
 		acquireRecoveryRetirementObservation: (input: Readonly<{ objectId: string }>) =>
-			sharedDependencies ? participant.acquireSharedRetirement(input, "vote", true) : participant.acquireRecovery(input),
+			sharedDependencies
+				? participant.acquireSharedRetirement(input, "vote", true)
+				: participant.acquireRecovery(input),
 		acquireSigningAdmission: (input: Readonly<{ objectId: string }>) => participant.acquireSigningAdmission(input),
 		commitQc,
 		commitRound,

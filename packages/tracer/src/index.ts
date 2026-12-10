@@ -39,23 +39,35 @@ export const enableTracing = (opts: EnableTracingOptions = {}): Promise<void> =>
 	if (isTracingEnabled()) return Promise.resolve();
 	if (initializing?.generation === tracingGeneration) return initializing.task;
 	const generation = tracingGeneration;
-	const options = opts.provider === undefined ? undefined : {
-		...opts.provider,
-		...(opts.provider.exporterHeaders === undefined ? {} : {exporterHeaders: {...opts.provider.exporterHeaders}}),
-	};
+	const options =
+		opts.provider === undefined
+			? undefined
+			: {
+					...opts.provider,
+					...(opts.provider.exporterHeaders === undefined
+						? {}
+						: { exporterHeaders: { ...opts.provider.exporterHeaders } }),
+				};
 	const task = Promise.resolve().then(async () => {
 		await initContextManager();
 		if (generation !== tracingGeneration) return;
 		initProvider(options);
 		if (generation === tracingGeneration) enabled = true;
 	});
-	initializing = Object.freeze({generation, task});
-	void task.then(() => {
-		if (initializing?.task === task) initializing = undefined;
-	}, () => {
-		if (initializing?.task === task) initializing = undefined;
-		if (generation === tracingGeneration) {enabled = false; provider = undefined; exporter = undefined;}
-	});
+	initializing = Object.freeze({ generation, task });
+	void task.then(
+		() => {
+			if (initializing?.task === task) initializing = undefined;
+		},
+		() => {
+			if (initializing?.task === task) initializing = undefined;
+			if (generation === tracingGeneration) {
+				enabled = false;
+				provider = undefined;
+				exporter = undefined;
+			}
+		}
+	);
 	return task;
 };
 

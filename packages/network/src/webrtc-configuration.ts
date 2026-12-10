@@ -30,7 +30,8 @@ function record(value: unknown, keys: readonly string[]): Record<string, unknown
 }
 
 function list(value: unknown, maximum: number): unknown[] {
-	if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || value.length > maximum) return invalid();
+	if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || value.length > maximum)
+		return invalid();
 	if (Reflect.ownKeys(value).length !== value.length + 1) return invalid();
 	const captured: unknown[] = [];
 	for (let index = 0; index < value.length; index++) {
@@ -63,7 +64,8 @@ function credential(value: unknown): string | undefined {
 }
 
 function createConfigurationOwner(config: WebRtcConfig): WebRtcConfigurationOwner {
-	const supplied = config === undefined ? undefined : record(config, ["ice_servers", "ice_transport_policy", "max_links"]);
+	const supplied =
+		config === undefined ? undefined : record(config, ["ice_servers", "ice_transport_policy", "max_links"]);
 	const policy = supplied?.ice_transport_policy === undefined ? "all" : supplied.ice_transport_policy;
 	if (policy !== "all" && policy !== "relay") return invalid();
 	const maxLinks =
@@ -87,7 +89,10 @@ function createConfigurationOwner(config: WebRtcConfig): WebRtcConfigurationOwne
 			...(password === undefined ? {} : { credential: password }),
 		};
 	});
-	if (policy === "relay" && !selected?.some((server) => (server.urls as string[]).some((url) => /^turns?:/u.test(url)))) {
+	if (
+		policy === "relay" &&
+		!selected?.some((server) => (server.urls as string[]).some((url) => /^turns?:/u.test(url)))
+	) {
 		return invalid();
 	}
 	const copy = (iceServers: RTCIceServer[] | undefined): RTCConfiguration => ({

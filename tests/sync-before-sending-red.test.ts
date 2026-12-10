@@ -54,7 +54,11 @@ describe("decision B: sync before sending", () => {
 		await member.room.issue(message("member-1"));
 		const rows = await f.issuedAfter(1, null);
 		expect(await creator.receive(rows, 1)).toBe(true);
-		console.info("[read-only window] first-time joiner: 0 installs, issue joined in", Math.round(performance.now() - started), "ms");
+		console.info(
+			"[read-only window] first-time joiner: 0 installs, issue joined in",
+			Math.round(performance.now() - started),
+			"ms"
+		);
 		expect(texts()).toEqual(expect.arrayContaining(["creator-1", "member-1"]));
 	}, 240_000);
 
@@ -72,7 +76,11 @@ describe("decision B: sync before sending", () => {
 		expect(await member.room.confirmCurrent?.(creator.room.currencyStatement!())).toBe("current");
 		expect(member.room.localIssueCurrency?.()).toBe("current");
 		expect(await held).toBe("issued");
-		console.info("[read-only window] reopened at the current epoch: 0 installs,", Math.round(performance.now() - opened), "ms (includes the 1.5 s probe)");
+		console.info(
+			"[read-only window] reopened at the current epoch: 0 installs,",
+			Math.round(performance.now() - opened),
+			"ms (includes the 1.5 s probe)"
+		);
 		const rows = await f.issuedAfter(1, null);
 		expect(rows.length).toBe(before + 1);
 		expect(await creator.receive(rows, 1)).toBe(true);
@@ -99,7 +107,11 @@ describe("decision B: sync before sending", () => {
 		expect(member.room.authority()?.epoch).toBe(2);
 		expect(member.room.localIssueCurrency?.()).toBe("current");
 		expect(await held).toBe("issued");
-		console.info("[read-only window] reopened two epochs behind: 1 install,", Math.round(performance.now() - opened), "ms (includes the 1.5 s probe)");
+		console.info(
+			"[read-only window] reopened two epochs behind: 1 install,",
+			Math.round(performance.now() - opened),
+			"ms (includes the 1.5 s probe)"
+		);
 		const rows = await f.issuedAfter(1, null);
 		expect(await creator.receive(rows.slice(before), 1)).toBe(true);
 		expect(texts().filter((text) => text === "after-catch-up")).toEqual(["after-catch-up"]);
@@ -135,6 +147,10 @@ describe("decision B: sync before sending", () => {
 		await f.install(member);
 		const behind = { installs: 1, ms: Math.round(performance.now() - started) };
 		expect(member.room.localIssueCurrency?.()).toBe("current");
-		console.info("[read-only window]", JSON.stringify({ atCurrent, behindTwoEpochs: behind }), "(open included; loaded host)");
+		console.info(
+			"[read-only window]",
+			JSON.stringify({ atCurrent, behindTwoEpochs: behind }),
+			"(open included; loaded host)"
+		);
 	}, 300_000);
 });

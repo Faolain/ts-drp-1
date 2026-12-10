@@ -15,12 +15,19 @@ import {
 // Row keys and bounds of the per-connection journal image memo. Store-level
 // work counts and soundness live in journal-image-verify-once.test.ts.
 describe("journal image memo keys and bounds", () => {
-	const row = (sequence: number, digest = "a".repeat(64)) => ({ object_id: "room", epoch: 0, anchor_digest: digest,
-		journal_sequence: sequence, received_preimage: Uint8Array.of(1, 2, sequence), local_author: null });
+	const row = (sequence: number, digest = "a".repeat(64)) => ({
+		object_id: "room",
+		epoch: 0,
+		anchor_digest: digest,
+		journal_sequence: sequence,
+		received_preimage: Uint8Array.of(1, 2, sequence),
+		local_author: null,
+	});
 	const image = (digest: string) => Object.freeze({ imageDigest: digest, scopeCount: 1, rowCount: 1, byteCharge: 10 });
 
 	test("keys copy blobs and match only identical tables, column orders and values", () => {
-		const source = row(1), key = journalImageRowKey("accepted_entries", source)!;
+		const source = row(1),
+			key = journalImageRowKey("accepted_entries", source)!;
 		expect(journalImageRowMatches(key, "accepted_entries", row(1))).toBe(true);
 		expect(journalImageRowMatches(key, "scopes", row(1))).toBe(false);
 		expect(journalImageRowMatches(key, "accepted_entries", row(2))).toBe(false);
@@ -43,7 +50,8 @@ describe("journal image memo keys and bounds", () => {
 	test("bounds remembered objects and bytes, and serves frames only when they were captured", () => {
 		const memo = new JournalRetirementImageMemo(4, 4096);
 		const key = journalImageRowKey("scopes", row(1))!;
-		for (let object = 0; object < 6; object++) memo.remember(`room-${object}`, [key], image(`${object}`), [Uint8Array.of(object)]);
+		for (let object = 0; object < 6; object++)
+			memo.remember(`room-${object}`, [key], image(`${object}`), [Uint8Array.of(object)]);
 		expect(memo.size().objects).toBe(4);
 		expect(memo.candidate("room-0", false)).toBeUndefined();
 		expect(memo.candidate("room-5", true)?.image.imageDigest).toBe("5");
@@ -102,7 +110,8 @@ describe("journal image connection currency", () => {
 	test("is defined only for committed rows and moves with every own change, rollback, other commit and DDL", () => {
 		const directory = mkdtempSync(join(tmpdir(), "ts-drp-journal-currency-"));
 		const filename = join(directory, "currency.sqlite");
-		const own = new DatabaseSync(filename), other = new DatabaseSync(filename);
+		const own = new DatabaseSync(filename),
+			other = new DatabaseSync(filename);
 		try {
 			own.exec("PRAGMA journal_mode=WAL");
 			own.exec("CREATE TABLE entries(n INTEGER)");

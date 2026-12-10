@@ -158,8 +158,16 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		const creatorRows = await fixture.publishedAfter(0, null);
 		await creator.receive(writerRows, 1);
 		await writer.receive(creatorRows, 0);
-		expect(creator.room.projection().blocks.map((b) => b.id).sort()).toEqual(
-			writer.room.projection().blocks.map((b) => b.id).sort()
+		expect(
+			creator.room
+				.projection()
+				.blocks.map((b) => b.id)
+				.sort()
+		).toEqual(
+			writer.room
+				.projection()
+				.blocks.map((b) => b.id)
+				.sort()
 		);
 		expect(creator.room.projection().blocks.length).toBe(24);
 
@@ -222,7 +230,10 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			const c0 = makeCommit(0);
 			const r0 = await coordinator!.commitSingleAtomic({
 				issuance: { scope, commits: [c0], publishState: "pending" },
-				journal: { scope: jScope, rows: [{ author: scope.author, authorSequence: 0, vertexDigest: hex(c0.envelope.digest) }] },
+				journal: {
+					scope: jScope,
+					rows: [{ author: scope.author, authorSequence: 0, vertexDigest: hex(c0.envelope.digest) }],
+				},
 			});
 			expect(r0.commits.length).toBe(1);
 			expect(r0.journalRows.length).toBe(1);
@@ -264,7 +275,10 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			// Retrying seq 1 cleanly now commits seq 1 AND piggybacks markPublished(0)!
 			const r1 = await coordinator!.commitSingleAtomic({
 				issuance: { scope, commits: [c1], publishState: "pending" },
-				journal: { scope: jScope, rows: [{ author: scope.author, authorSequence: 1, vertexDigest: hex(c1.envelope.digest) }] },
+				journal: {
+					scope: jScope,
+					rows: [{ author: scope.author, authorSequence: 1, vertexDigest: hex(c1.envelope.digest) }],
+				},
 			});
 			expect(r1.flushedPublishedMarks).toBe(1);
 			expect(coordinator!.hasPendingPublishedMarks()).toBe(false);
@@ -301,7 +315,8 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			const outboxRows = snap
 				.prepare("SELECT author_sequence, publish_state FROM issuance_outbox ORDER BY author_sequence")
 				.all() as { author_sequence: number; publish_state: string }[];
-			const journalCount = (snap.prepare("SELECT COUNT(*) AS n FROM journal_accepted_entries").get() as { n: number }).n;
+			const journalCount = (snap.prepare("SELECT COUNT(*) AS n FROM journal_accepted_entries").get() as { n: number })
+				.n;
 			const pendingRow = outboxRows.find((r) => r.publish_state === "pending");
 			expect(pendingRow).toBeDefined();
 			pendingSeq = pendingRow!.author_sequence;
@@ -413,9 +428,7 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		expect(sentSeqs).toEqual(Array.from({ length: 68 }, (_, i) => baseCount + i));
 		const published = await fixture.publishedAfter(0, null);
 		expect(published.length).toBe(baseCount + 68);
-		expect(published.map((r) => r.commit.authorSequence)).toEqual(
-			Array.from({ length: baseCount + 68 }, (_, i) => i)
-		);
+		expect(published.map((r) => r.commit.authorSequence)).toEqual(Array.from({ length: baseCount + 68 }, (_, i) => i));
 	}, 60_000);
 
 	it("6. Fallback without authorSequenceBlocks and on legacy-six-store stays unchanged and converges", async () => {
@@ -430,8 +443,16 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		for (let i = 0; i < 4; i += 1) await wNoSb.room.issue(placeBlock("no-sb", i));
 		const noSbRows = await fNoSb.publishedAfter(1, null);
 		await cNoSb.receive(noSbRows, 1);
-		expect(cNoSb.room.projection().blocks.map((b) => b.id).sort()).toEqual(
-			wNoSb.room.projection().blocks.map((b) => b.id).sort()
+		expect(
+			cNoSb.room
+				.projection()
+				.blocks.map((b) => b.id)
+				.sort()
+		).toEqual(
+			wNoSb.room
+				.projection()
+				.blocks.map((b) => b.id)
+				.sort()
 		);
 
 		// (b) legacy-six-store WITH authorSequenceBlocks: 1
@@ -446,8 +467,16 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		for (let i = 0; i < 4; i += 1) await wLegacy.room.issue(placeBlock("legacy", i));
 		const legacyRows = await fLegacy.publishedAfter(1, null);
 		await cLegacy.receive(legacyRows, 1);
-		expect(cLegacy.room.projection().blocks.map((b) => b.id).sort()).toEqual(
-			wLegacy.room.projection().blocks.map((b) => b.id).sort()
+		expect(
+			cLegacy.room
+				.projection()
+				.blocks.map((b) => b.id)
+				.sort()
+		).toEqual(
+			wLegacy.room
+				.projection()
+				.blocks.map((b) => b.id)
+				.sort()
 		);
 	});
 
@@ -622,9 +651,9 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		const creatorRoomDb = peerRoomSqlitePath(dir, 0);
 		const snap = new DatabaseSync(creatorRoomDb, { readOnly: true });
 		try {
-			const seq0 = snap
-				.prepare("SELECT publish_state FROM issuance_outbox WHERE author_sequence = 0")
-				.get() as { publish_state: string } | undefined;
+			const seq0 = snap.prepare("SELECT publish_state FROM issuance_outbox WHERE author_sequence = 0").get() as
+				| { publish_state: string }
+				| undefined;
 			expect(seq0?.publish_state).toBe("published");
 		} finally {
 			snap.close();

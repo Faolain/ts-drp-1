@@ -42,9 +42,18 @@ const keychains = new Set<Keychain>();
 const protocolPorts = new Set<SnapshotChunkProtocolPort>();
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 // The accepted small native archive policy, not a new production resource ceiling.
-const archiveFixtureCapacity = Object.freeze({ maxArtifactBytes: 4096, maxTotalEncodedBytes: 65536,
-	maxArtifacts: 32, maxAppendArtifacts: 8, maxAppendEncodedBytes: 16384, maxControlBytes: 8192,
-	maxReadPageEntries: 4, maxReadPageBytes: 8192, maxReadHandles: 1, maxQueuedCalls: 8 });
+const archiveFixtureCapacity = Object.freeze({
+	maxArtifactBytes: 4096,
+	maxTotalEncodedBytes: 65536,
+	maxArtifacts: 32,
+	maxAppendArtifacts: 8,
+	maxAppendEncodedBytes: 16384,
+	maxControlBytes: 8192,
+	maxReadPageEntries: 4,
+	maxReadPageBytes: 8192,
+	maxReadHandles: 1,
+	maxQueuedCalls: 8,
+});
 const send = (id: string, text = "棋 ♟ café", displayTimeMs = 1791662400000) =>
 	Object.freeze({ action: "message", clientOperationId: id, displayTimeMs, text });
 
@@ -61,7 +70,11 @@ afterEach(async () => {
 	directories.clear();
 });
 
-async function fixture(roleShape?: "same-target" | "distinct-target", archiveEnabled = false, interruptArchiveCommitOnce = false) {
+async function fixture(
+	roleShape?: "same-target" | "distinct-target",
+	archiveEnabled = false,
+	interruptArchiveCommitOnce = false
+) {
 	const catalogDirectory = process.env.SHIPPING_CHAT_CATALOG_DIR;
 	if (catalogDirectory === undefined) throw new TypeError("SHIPPING_CHAT_CATALOG_DIR must name genuine nightly output");
 	const catalog = openTrustedBlueprintCatalog({ catalogDirectory });
@@ -159,21 +172,42 @@ async function fixture(roleShape?: "same-target" | "distinct-target", archiveEna
 			author: owner.localAuthorId,
 			creatorInvite: invite,
 			...(index === 0 ? { creatorFinalitySigner: await keychain.acquireLocalAuthorFinalitySigner() } : {}),
-			...(index !== 0 || !archiveEnabled ? {} : { openCreatorArchive: (scope: Readonly<{ databaseName: string;
-				objectId: string; pinnedGenesisAnchorDigest: string }>) => {
-				const store = createNodeArchiveStorage({ filename: join(directory, "source-archive.sqlite"),
-					initialization: reopen ? "reopen" : "create", objectId: scope.objectId,
-					pinnedGenesisAnchorDigest: scope.pinnedGenesisAnchorDigest, capacity: archiveFixtureCapacity });
-				return { store: !interruptArchiveCommitOnce ? store : Object.freeze({ ...store,
-					commitPreparedAppend: (append: Parameters<typeof store.commitPreparedAppend>[0]) => {
-						if (interruptArchiveCommitOnce) {
-							interruptArchiveCommitOnce = false;
-							return Promise.reject(new Error("R12_ARCHIVE_COMMIT_INTERRUPT"));
-						}
-						return store.commitPreparedAppend(append);
-					} }), limits: { maxSegmentBytes: 4096, maxRecordsPerSegment: 2,
-					chunkBytes: 1024, maxChunks: 4, maxSegments: 4 } };
-			} }),
+			...(index !== 0 || !archiveEnabled
+				? {}
+				: {
+						openCreatorArchive: (
+							scope: Readonly<{ databaseName: string; objectId: string; pinnedGenesisAnchorDigest: string }>
+						) => {
+							const store = createNodeArchiveStorage({
+								filename: join(directory, "source-archive.sqlite"),
+								initialization: reopen ? "reopen" : "create",
+								objectId: scope.objectId,
+								pinnedGenesisAnchorDigest: scope.pinnedGenesisAnchorDigest,
+								capacity: archiveFixtureCapacity,
+							});
+							return {
+								store: !interruptArchiveCommitOnce
+									? store
+									: Object.freeze({
+											...store,
+											commitPreparedAppend: (append: Parameters<typeof store.commitPreparedAppend>[0]) => {
+												if (interruptArchiveCommitOnce) {
+													interruptArchiveCommitOnce = false;
+													return Promise.reject(new Error("R12_ARCHIVE_COMMIT_INTERRUPT"));
+												}
+												return store.commitPreparedAppend(append);
+											},
+										}),
+								limits: {
+									maxSegmentBytes: 4096,
+									maxRecordsPerSegment: 2,
+									chunkBytes: 1024,
+									maxChunks: 4,
+									maxSegments: 4,
+								},
+							};
+						},
+					}),
 			createOperationAdmissionPolicy: (context) => createShippingChatAdmissionPolicy(context),
 			databaseName: name,
 			issuanceDatabaseName: name,
@@ -318,20 +352,34 @@ async function fixture(roleShape?: "same-target" | "distinct-target", archiveEna
 }
 
 async function readNativeArchive(f: Awaited<ReturnType<typeof fixture>>) {
-	const archive = createNodeArchiveStorage({ filename: join(f.directory, "source-archive.sqlite"),
-		initialization: "reopen", objectId: f.objectId, pinnedGenesisAnchorDigest: f.invite.pinnedGenesisAnchorDigest,
-		capacity: archiveFixtureCapacity });
+	const archive = createNodeArchiveStorage({
+		filename: join(f.directory, "source-archive.sqlite"),
+		initialization: "reopen",
+		objectId: f.objectId,
+		pinnedGenesisAnchorDigest: f.invite.pinnedGenesisAnchorDigest,
+		capacity: archiveFixtureCapacity,
+	});
 	try {
 		const status = await archive.inspect();
 		const reader = await archive.acquireRead(status.position);
 		try {
 			const entries = await reader.readIndexPage({ afterLeafIndex: null, limit: 4 });
-			for (const entry of entries) expect(verifyInclusion(entry.exactCanonicalEntryBytes,
-				entry.proof, Uint8Array.from(Buffer.from(status.position.root, "hex")))).toBe(true);
+			for (const entry of entries)
+				expect(
+					verifyInclusion(
+						entry.exactCanonicalEntryBytes,
+						entry.proof,
+						Uint8Array.from(Buffer.from(status.position.root, "hex"))
+					)
+				).toBe(true);
 			await reader.check();
 			return { status, entries };
-		} finally { await reader.release(); }
-	} finally { await archive.close(); }
+		} finally {
+			await reader.release();
+		}
+	} finally {
+		await archive.close();
+	}
 }
 
 it("R12 actual source archive certifies target root through healthy creator/recipient adoption and SQLite reopen", async () => {
@@ -339,7 +387,12 @@ it("R12 actual source archive certifies target root through healthy creator/reci
 	let creator = await f.open();
 	let recipient = await f.open(false, 1);
 	await creator.room.issue(send("archive-original", "original source-bound history"));
-	await creator.room.issue({ action: "acl", group: "writer", kind: "grant", target: required(f.enrolled[1]).localAuthorId });
+	await creator.room.issue({
+		action: "acl",
+		group: "writer",
+		kind: "grant",
+		target: required(f.enrolled[1]).localAuthorId,
+	});
 	await f.receiveRows(1, await f.ownRows(0));
 	const sealed = await creator.room.sealEpoch();
 	expect(sealed).toMatchObject({ ok: true });
@@ -354,17 +407,24 @@ it("R12 actual source archive certifies target root through healthy creator/reci
 	await recipient.room.installCreatorSuccessor({ offer: delivery.offer, peers: delivery.peers });
 	expect(recipient.room.projection().messages).toEqual(creator.room.projection().messages);
 	for (const current of [creator, recipient]) {
-		await current.room.close(); rooms.delete(current.room);
-		await current.head.close(); heads.delete(current.head);
+		await current.room.close();
+		rooms.delete(current.room);
+		await current.head.close();
+		heads.delete(current.head);
 	}
 	creator = await f.open(true);
 	recipient = await f.open(true, 1);
 	expect(recipient.room.projection().messages).toEqual(creator.room.projection().messages);
 	expect((await readNativeArchive(f)).status.position).toEqual(native.status.position);
 	await recipient.room.issue(send("archive-target-gameplay", "after recipient native reopen"));
-	expect(recipient.room.projection().messages.map(message => message.clientOperationId).sort())
-		.toEqual(["archive-original", "archive-target-gameplay"]);
-	await delivery.port.close(); protocolPorts.delete(delivery.port);
+	expect(
+		recipient.room
+			.projection()
+			.messages.map((message) => message.clientOperationId)
+			.sort()
+	).toEqual(["archive-original", "archive-target-gameplay"]);
+	await delivery.port.close();
+	protocolPorts.delete(delivery.port);
 }, 120_000);
 
 it("R12 exact Complete-Q cold reopen finishes original archive intent/CAS then snapshot-backed adoption without re-signing", async () => {
@@ -379,31 +439,39 @@ it("R12 exact Complete-Q cold reopen finishes original archive intent/CAS then s
 		if (!object.ok) throw new TypeError("invalid archive recovery fixture object");
 		original = await store.readGenerationPage({ objectId: object.value, limit: 32 });
 		expect(original.ok).toBe(true);
-	} finally { await store.close(); }
+	} finally {
+		await store.close();
+	}
 	if (!original.ok) throw new TypeError("archive original Complete census is unavailable");
-	const complete = original.value.generations.filter(generation => generation.state === "Complete");
+	const complete = original.value.generations.filter((generation) => generation.state === "Complete");
 	expect(complete).toHaveLength(1);
 	const originalQ = required(complete[0]);
 	const prepared = await readNativeArchive(f);
 	expect(prepared.status.pending?.prepared).toBe(true);
 	expect(prepared.status.position.size).toBe(0);
 	const finality = vi.spyOn(f.keychain, "acquireLocalAuthorFinalitySigner");
-	await current.room.close(); rooms.delete(current.room);
-	await current.head.close(); heads.delete(current.head);
+	await current.room.close();
+	rooms.delete(current.room);
+	await current.head.close();
+	heads.delete(current.head);
 	current = await f.open(true);
-	expect(current.room.projection().messages.map(message => message.clientOperationId)).toEqual(["archive-interrupted"]);
+	expect(current.room.projection().messages.map((message) => message.clientOperationId)).toEqual([
+		"archive-interrupted",
+	]);
 	const readback = await f.host.openAhe("shipping-chat--ahe");
 	try {
 		const object = parseStorageObjectId(f.objectId);
 		if (!object.ok) throw new TypeError("invalid archive recovery fixture object");
 		const rows = await readback.readGenerationPage({ objectId: object.value, limit: 32 });
 		if (!rows.ok) throw new TypeError("archive recovery native readback unavailable");
-		const q = required(rows.value.generations.find(generation => generation.generationId === originalQ.generationId));
+		const q = required(rows.value.generations.find((generation) => generation.generationId === originalQ.generationId));
 		expect(q.baseExpectedHead).toEqual(originalQ.baseExpectedHead);
 		expect(q.closure).toEqual(originalQ.closure);
 		expect(q.closureDigest).toBe(originalQ.closureDigest);
 		expect(q.state).toBe("Superseded"); // original Q CAS occurred before original L adoption.
-	} finally { await readback.close(); }
+	} finally {
+		await readback.close();
+	}
 	expect((await readNativeArchive(f)).status.position.size).toBeGreaterThan(0);
 	// This spy only records signer acquisition; the exact original Q refs above
 	// are the no-re-sign evidence. No new epoch is signed to recover the old Q.

@@ -109,7 +109,10 @@ it("a displaced move whose replay the room refuses is handed back typed, and the
 	console.log(`REFUSED_REPLAY ${JSON.stringify({ failures, status })}`);
 	expect(failures, "the install completes").toEqual([]);
 	const undelivered = required(status).undelivered;
-	expect(undelivered.map((move) => move.operations[0]?.id), "the refused move is given back").toEqual(["doomed-1"]);
+	expect(
+		undelivered.map((move) => move.operations[0]?.id),
+		"the refused move is given back"
+	).toEqual(["doomed-1"]);
 	expect(Reflect.get(required(undelivered[0]), "reason"), "typed with the refusal reason").toBe("admission-rejected");
 
 	// The Writer keeps playing, and the refused move is never replayed again.
@@ -122,7 +125,10 @@ it("a displaced move whose replay the room refuses is handed back typed, and the
 	expect(ids(creator)).toEqual(["w-0", "w-2"]);
 	expect(ids(writer)).toEqual(["w-0", "w-2"]);
 	const later = required(writer.room.settlementStatus?.()).undelivered;
-	expect(later.map((move) => move.operations[0]?.id), "listed once, never replayed").toEqual(["doomed-1"]);
+	expect(
+		later.map((move) => move.operations[0]?.id),
+		"listed once, never replayed"
+	).toEqual(["doomed-1"]);
 	const replays = (await fixture.publishedAfter(1, null)).filter((row) => !isControl(row));
 	console.log(`REFUSED_REPLAY_ROWS ${replays.length}`);
 }, 600_000);
@@ -198,7 +204,9 @@ it("64 refused replays (the Writer's whole backlog) are all handed back; decline
 	await room.adopt();
 	await room.install(2);
 	const status = room.status();
-	console.log(`REFUSED_REPLAY_BOUND ${JSON.stringify({ listed: status.undelivered.length, deferred: status.deferred })}`);
+	console.log(
+		`REFUSED_REPLAY_BOUND ${JSON.stringify({ listed: status.undelivered.length, deferred: status.deferred })}`
+	);
 	expect(room.listed().length).toBe(limit);
 	expect(room.listed().every((id) => String(id).startsWith("doomed-"))).toBe(true);
 	expect(status.undelivered.every((move) => Reflect.get(move, "reason") === "admission-rejected")).toBe(true);
@@ -240,7 +248,9 @@ it("64 refused replays (the Writer's whole backlog) are all handed back; decline
 	await room.deliver();
 	await room.adopt();
 	await room.install(4);
-	console.log(`REFUSED_REPLAY_DECLINED ${JSON.stringify({ outcomes: outcomes.length, creator: room.ids(room.creator) })}`);
+	console.log(
+		`REFUSED_REPLAY_DECLINED ${JSON.stringify({ outcomes: outcomes.length, creator: room.ids(room.creator) })}`
+	);
 	expect(room.ids(room.creator)).toEqual(["w-0", "w-2"]);
 	expect(room.ids(room.writer)).toEqual(["w-0", "w-2"]);
 	expect(room.listed()).toEqual([]);
@@ -305,7 +315,10 @@ it("a declined hand-back can be neither declined again nor reissued with its rec
 		reissued = error;
 	}
 	expect(reissued).toBeInstanceOf(V3RoomHandBackRefused);
-	expect((reissued as V3RoomHandBackRefused).reason, "not a lasting refusal: the record is unavailable").toBeUndefined();
+	expect(
+		(reissued as V3RoomHandBackRefused).reason,
+		"not a lasting refusal: the record is unavailable"
+	).toBeUndefined();
 	expect(explain(reissued)).toContain("hand-back is unavailable");
 	await room.deliver();
 	await room.adopt();
@@ -331,7 +344,9 @@ it("with all 64 hand-back records taken, a refused replay stays live and the ins
 	await room.adopt();
 	const author = required(room.fixture.identities[1]).author;
 	const scope = { author, objectId: room.fixture.objectId };
-	const issuance = await createNodeV3RoomStorageHost({ directory, initialization: () => "reopen" }).openIssuance("peer-1");
+	const issuance = await createNodeV3RoomStorageHost({ directory, initialization: () => "reopen" }).openIssuance(
+		"peer-1"
+	);
 	try {
 		const plan = required(await issuance.readSettlementPlan(scope));
 		const fillers = Array.from({ length: SETTLEMENT_HAND_BACK_LIMITS.maxRecords }, (_, intent) =>
@@ -359,7 +374,9 @@ it("with all 64 hand-back records taken, a refused replay stays live and the ins
 		failures.push(`install 2: ${explain(error)}`);
 	}
 	const status = room.status();
-	console.log(`REFUSED_REPLAY_FULL ${JSON.stringify({ failures, listed: status.undelivered.length, deferred: status.deferred })}`);
+	console.log(
+		`REFUSED_REPLAY_FULL ${JSON.stringify({ failures, listed: status.undelivered.length, deferred: status.deferred })}`
+	);
 	expect(failures, "the install completes").toEqual([]);
 	expect(room.listed(), "not given back: no record was free").not.toContain("doomed-1");
 	expect(room.listed().length).toBe(SETTLEMENT_HAND_BACK_LIMITS.maxRecords);

@@ -19,9 +19,14 @@ import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 // and reused, with each later read checked byte for byte against the residual journal.
 
 type Store = ReturnType<typeof createNodeDurableLiveJournalStore> &
-	Required<Pick<ReturnType<typeof createNodeDurableLiveJournalStore>, "readRetirementImage" | "acquireRetirementControl">>;
+	Required<
+		Pick<ReturnType<typeof createNodeDurableLiveJournalStore>, "readRetirementImage" | "acquireRetirementControl">
+	>;
 function open(filename: string, reopen = false): Store {
-	return createNodeDurableLiveJournalStore({ primaryFilename: filename, ...(reopen ? { initialization: "reopen" as const } : {}) }) as Store;
+	return createNodeDurableLiveJournalStore({
+		primaryFilename: filename,
+		...(reopen ? { initialization: "reopen" as const } : {}),
+	}) as Store;
 }
 function must<T>(result: Readonly<{ ok: false }> | Readonly<{ ok: true; value: T }>): T {
 	if (!result.ok) throw new TypeError(`journal fixture failed: ${JSON.stringify(result)}`);
@@ -34,7 +39,8 @@ function must<T>(result: Readonly<{ ok: false }> | Readonly<{ ok: true; value: T
 function mustOk(result: Readonly<{ ok: boolean }>): void {
 	if (!result.ok) throw new TypeError(`journal fixture failed: ${JSON.stringify(result)}`);
 }
-const digest = (value: unknown) => Buffer.from(hashDomain("ts-drp/test-drain-source/v1", encodeCanonical(value))).toString("hex");
+const digest = (value: unknown) =>
+	Buffer.from(hashDomain("ts-drp/test-drain-source/v1", encodeCanonical(value))).toString("hex");
 const ROWS = 70;
 
 async function drainingJournal() {
@@ -46,28 +52,60 @@ async function drainingJournal() {
 	mustOk(await store.installGenesis(materials[0]!.install));
 	for (const material of materials.slice(1)) mustOk(await store.installEpochAnchor(material.install));
 	for (let sequence = 0; sequence < ROWS; sequence++)
-		mustOk(await store.appendAccepted({ scope: materials[1]!.scope, sourceKind: "local-issued", author: "creator",
-			authorSequence: sequence, vertexDigest: sequence.toString(16).padStart(64, "0") }));
+		mustOk(
+			await store.appendAccepted({
+				scope: materials[1]!.scope,
+				sourceKind: "local-issued",
+				author: "creator",
+				authorSequence: sequence,
+				vertexDigest: sequence.toString(16).padStart(64, "0"),
+			})
+		);
 	const prepare = must(await store.acquireRetirementControl(selector));
-	must(await prepare.prepareFence({ throughEpoch: 18, protectedScopes: [materials[18]!.scope], decisionDigest: "e".repeat(64), sourceProofDigest: "f".repeat(64) }));
+	must(
+		await prepare.prepareFence({
+			throughEpoch: 18,
+			protectedScopes: [materials[18]!.scope],
+			decisionDigest: "e".repeat(64),
+			sourceProofDigest: "f".repeat(64),
+		})
+	);
 	await prepare.release();
 	const commit = must(await store.acquireRetirementControl(selector));
-	must(await commit.commitPrepared()); await commit.release();
+	must(await commit.commitPrepared());
+	await commit.release();
 	const source = must(await store.readRetirementImage(selector));
 	if (source.control === null) throw new Error("fence control missing");
-	const rows = source.canonicalRows.flatMap(bytes => {
+	const rows = source.canonicalRows.flatMap((bytes) => {
 		const [table, , row] = decodeCanonical(bytes) as [string, unknown, Record<string, unknown>];
-		return table === "accepted_entries" ? [{ journalSequence: row.journal_sequence as number, vertexDigest: row.vertex_digest as string,
-			author: row.local_author as string, authorSequence: row.local_author_sequence as number, nativeFrameDigest: journalRetirementFrameDigest(bytes) }] : [];
+		return table === "accepted_entries"
+			? [
+					{
+						journalSequence: row.journal_sequence as number,
+						vertexDigest: row.vertex_digest as string,
+						author: row.local_author as string,
+						authorSequence: row.local_author_sequence as number,
+						nativeFrameDigest: journalRetirementFrameDigest(bytes),
+					},
+				]
+			: [];
 	});
-	const headers = source.canonicalRows.flatMap(bytes => {
+	const headers = source.canonicalRows.flatMap((bytes) => {
 		const [table, key] = decodeCanonical(bytes) as [string, unknown[]];
 		return table === "scopes" && typeof key[1] === "number" && key[1] >= 2 && key[1] <= 17
-			? [{ scope: materials[key[1]]!.scope, exactCanonicalNativeFrameBytes: bytes }] : [];
+			? [{ scope: materials[key[1]]!.scope, exactCanonicalNativeFrameBytes: bytes }]
+			: [];
 	});
-	const plan = { baseControl: source.control, sourceImage: source.image, prefixes: [{ scope: materials[1]!.scope, highWatermark: ROWS, rows }],
-		retiredEmptyHeaders: headers, protectedHeaderScopes: [materials[0]!.scope, materials[18]!.scope, materials[19]!.scope] };
-	const begin = must(await store.acquireRetirementControl(selector)); must(await begin.beginDrain(plan)); await begin.release();
+	const plan = {
+		baseControl: source.control,
+		sourceImage: source.image,
+		prefixes: [{ scope: materials[1]!.scope, highWatermark: ROWS, rows }],
+		retiredEmptyHeaders: headers,
+		protectedHeaderScopes: [materials[0]!.scope, materials[18]!.scope, materials[19]!.scope],
+	};
+	const begin = must(await store.acquireRetirementControl(selector));
+	must(await begin.beginDrain(plan));
+	await begin.release();
 	const expected = { control: source.control, image: source.image, canonicalRows: source.canonicalRows };
 	return { directory, filename, store, selector, expected, items: rows.length + headers.length };
 }
@@ -79,13 +117,20 @@ test("a drain derives its original source once and returns it byte for byte at e
 	try {
 		const golden = digest(expected);
 		const before = journalRetirementDrainSourceCounts();
-		let batches = 0, reads = 0;
+		let batches = 0,
+			reads = 0;
 		for (;;) {
 			const batch = must(await store.acquireRetirementControl(selector));
 			const cursor = batch.control.drain!.cursor;
-			if (cursor === fixture.items) { await batch.release(); break; }
-			must(await batch.drainBatch()); await batch.release(); batches++;
-			const read = must(await store.readRetirementImage(selector)); reads++;
+			if (cursor === fixture.items) {
+				await batch.release();
+				break;
+			}
+			must(await batch.drainBatch());
+			await batch.release();
+			batches++;
+			const read = must(await store.readRetirementImage(selector));
+			reads++;
 			expect(digest(read.drainSource), `batch ${batches}`).toBe(golden);
 			expect(read.drainSource).toEqual(expected);
 		}
@@ -95,11 +140,15 @@ test("a drain derives its original source once and returns it byte for byte at e
 		expect(work.derivations + work.reuses - before.derivations - before.reuses).toBeGreaterThanOrEqual(2 * batches + 1);
 		expect(work.derivations - before.derivations, "one derivation for the whole drain").toBe(1);
 		// A reopened adapter derives it once more, and returns the same bytes.
-		await store.close(); store = open(fixture.filename, true);
+		await store.close();
+		store = open(fixture.filename, true);
 		const reopened = must(await store.readRetirementImage(selector));
 		expect(digest(reopened.drainSource)).toBe(golden);
 		expect(journalRetirementDrainSourceCounts().derivations - work.derivations).toBe(1);
-	} finally { await store.close(); await rm(fixture.directory, { recursive: true, force: true }); }
+	} finally {
+		await store.close();
+		await rm(fixture.directory, { recursive: true, force: true });
+	}
 });
 
 test("a reused drain source never masks a changed residual journal row", async () => {
@@ -109,16 +158,25 @@ test("a reused drain source never masks a changed residual journal row", async (
 	// The journal's triggers call the adapter's retirement predicate; this outside writer allows its edit.
 	raw.function("journal_retirement_allows", (_objectId: unknown, _epoch: unknown, _anchor: unknown) => 1);
 	try {
-		const first = must(await store.acquireRetirementControl(selector)); must(await first.drainBatch()); await first.release();
+		const first = must(await store.acquireRetirementControl(selector));
+		must(await first.drainBatch());
+		await first.release();
 		const partial = must(await store.readRetirementImage(selector));
 		expect(partial.drainSource).toEqual(fixture.expected);
 		// A residual (not yet retired) row changes underneath the drain.
-		const changed = raw.prepare("UPDATE accepted_entries SET vertex_digest=? WHERE journal_sequence=(SELECT MAX(journal_sequence) FROM accepted_entries WHERE epoch=1)")
+		const changed = raw
+			.prepare(
+				"UPDATE accepted_entries SET vertex_digest=? WHERE journal_sequence=(SELECT MAX(journal_sequence) FROM accepted_entries WHERE epoch=1)"
+			)
 			.run("9".repeat(64));
 		expect(Number(changed.changes)).toBe(1);
 		expect((await store.readRetirementImage(selector)).ok).toBe(false);
 		expect((await store.acquireRetirementControl(selector)).ok).toBe(false);
-	} finally { raw.close(); await store.close(); await rm(fixture.directory, { recursive: true, force: true }); }
+	} finally {
+		raw.close();
+		await store.close();
+		await rm(fixture.directory, { recursive: true, force: true });
+	}
 });
 
 test("debug mode cross-checks every reused drain source against a fresh derivation", async () => {
@@ -129,7 +187,9 @@ test("debug mode cross-checks every reused drain source against a fresh derivati
 	try {
 		const before = journalRetirementDrainSourceCounts();
 		for (let batch = 0; batch < 3; batch++) {
-			const read = must(await store.acquireRetirementControl(selector)); must(await read.drainBatch()); await read.release();
+			const read = must(await store.acquireRetirementControl(selector));
+			must(await read.drainBatch());
+			await read.release();
 			expect(must(await store.readRetirementImage(selector)).drainSource).toEqual(fixture.expected);
 		}
 		const work = journalRetirementDrainSourceCounts();
@@ -137,7 +197,9 @@ test("debug mode cross-checks every reused drain source against a fresh derivati
 		expect(work.reuses - before.reuses).toBeGreaterThan(0);
 		expect(work.derivations - before.derivations).toBe(1 + work.reuses - before.reuses);
 	} finally {
-		if (prior === undefined) delete process.env.TS_DRP_DEBUG_DRAIN_SOURCE; else process.env.TS_DRP_DEBUG_DRAIN_SOURCE = prior;
-		await store.close(); await rm(fixture.directory, { recursive: true, force: true });
+		if (prior === undefined) delete process.env.TS_DRP_DEBUG_DRAIN_SOURCE;
+		else process.env.TS_DRP_DEBUG_DRAIN_SOURCE = prior;
+		await store.close();
+		await rm(fixture.directory, { recursive: true, force: true });
 	}
 });

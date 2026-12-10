@@ -411,7 +411,10 @@ export async function createMultiSignerCloseCoordinator(
 	}
 
 	let baseSnapshot: FoldedRoomSnapshot = { authorSequences: {}, state: {} };
-	let epochVertices = new Map<string, Readonly<{ envelope: MultiSignerVertexEnvelope; operation: Readonly<Record<string, unknown>> }>>();
+	let epochVertices = new Map<
+		string,
+		Readonly<{ envelope: MultiSignerVertexEnvelope; operation: Readonly<Record<string, unknown>> }>
+	>();
 	const certifiedTransitions: CertifiedEpochTransition[] = [];
 	const equivocationLog: MultiSignerEquivocationEvidence[] = [];
 	const rejectionLog: MultiSignerRejectionRecord[] = [];
@@ -424,10 +427,19 @@ export async function createMultiSignerCloseCoordinator(
 	let pendingNextQuorum: number | undefined = undefined;
 
 	// Per-epoch consensus tracking (cleared on epoch advance).
-	const proposalsByRound = new Map<number, Readonly<{ bundle: CertifiedProposalBundle; snapshotBytes: Uint8Array; valueDigest: string }>>();
+	const proposalsByRound = new Map<
+		number,
+		Readonly<{ bundle: CertifiedProposalBundle; snapshotBytes: Uint8Array; valueDigest: string }>
+	>();
 	const cutValueByDigest = new Map<string, Readonly<{ cutBytes: Uint8Array; snapshotBytes: Uint8Array }>>();
-	const prepareVotesByRound = new Map<number, Map<string, Readonly<{ carrier: CertifiedVoteCarrier; valueDigest: string }>>>();
-	const commitVotesByRound = new Map<number, Map<string, Readonly<{ carrier: CertifiedVoteCarrier; valueDigest: string }>>>();
+	const prepareVotesByRound = new Map<
+		number,
+		Map<string, Readonly<{ carrier: CertifiedVoteCarrier; valueDigest: string }>>
+	>();
+	const commitVotesByRound = new Map<
+		number,
+		Map<string, Readonly<{ carrier: CertifiedVoteCarrier; valueDigest: string }>>
+	>();
 	const prepareQcEmittedRounds = new Set<number>();
 	const commitQcEmittedRounds = new Set<number>();
 	const roundChangesByRound = new Map<
@@ -446,7 +458,10 @@ export async function createMultiSignerCloseCoordinator(
 	const proposedRounds = new Set<number>();
 	const broadcastedRoundChanges = new Set<number>();
 
-	const epochWaiters = new Map<number, Set<Readonly<{ resolve: (result: MultiSignerSealResult) => void; reject: (error: Error) => void }>>>();
+	const epochWaiters = new Map<
+		number,
+		Set<Readonly<{ resolve: (result: MultiSignerSealResult) => void; reject: (error: Error) => void }>>
+	>();
 	const catchUpWaiters = new Set<() => void>();
 
 	let queueTail: Promise<void> = Promise.resolve();
@@ -620,8 +635,7 @@ export async function createMultiSignerCloseCoordinator(
 		const closeSetRoot =
 			sortedDigests.length === 0 ? ZERO_DIGEST : hex(hashDomain(CLOSE_SET_DOMAIN, encodeCanonical(sortedDigests)));
 		const closeSetCount = sortedDigests.length;
-		const previousHistorySize =
-			typeof meta.currentAnchor.historySize === "number" ? meta.currentAnchor.historySize : 0;
+		const previousHistorySize = typeof meta.currentAnchor.historySize === "number" ? meta.currentAnchor.historySize : 0;
 		const previousHistoryRoot =
 			typeof meta.currentAnchor.historyRoot === "string" ? meta.currentAnchor.historyRoot : ZERO_DIGEST;
 		const historySize = previousHistorySize + closeSetCount;
@@ -737,8 +751,14 @@ export async function createMultiSignerCloseCoordinator(
 		}
 
 		proposedRounds.add(round);
-		cutValueByDigest.set(valueDigest, Object.freeze({ cutBytes: Uint8Array.from(cutBytes), snapshotBytes: Uint8Array.from(snapshotBytes) }));
-		proposalsByRound.set(round, Object.freeze({ bundle: built.bundle, snapshotBytes: Uint8Array.from(snapshotBytes), valueDigest }));
+		cutValueByDigest.set(
+			valueDigest,
+			Object.freeze({ cutBytes: Uint8Array.from(cutBytes), snapshotBytes: Uint8Array.from(snapshotBytes) })
+		);
+		proposalsByRound.set(
+			round,
+			Object.freeze({ bundle: built.bundle, snapshotBytes: Uint8Array.from(snapshotBytes), valueDigest })
+		);
 
 		// Observe our own proposal in pacemaker so activeCutValueBytes/activeProposalRound are armed for commit voting!
 		await closeState.pacemaker.observeProposalBundle(built.bundle as unknown as Readonly<Record<string, unknown>>);
@@ -1074,7 +1094,10 @@ export async function createMultiSignerCloseCoordinator(
 			(plainRecord(qcDecoded) && Array.isArray(qcDecoded.votes)
 				? Object.freeze(
 						qcDecoded.votes
-							.filter((vote): vote is Readonly<Record<string, unknown>> => plainRecord(vote) && typeof vote.signerId === "string")
+							.filter(
+								(vote): vote is Readonly<Record<string, unknown>> =>
+									plainRecord(vote) && typeof vote.signerId === "string"
+							)
 							.map((vote) => vote.signerId as string)
 					)
 				: Object.freeze([]));
@@ -1622,7 +1645,9 @@ export interface InMemoryMultiSignerMesh {
 	injectTo(targetPeerId: string, message: MultiSignerWireMessage, fromPeerId?: string): void;
 	isConnected(peerId: string): boolean;
 	reconnect(peerId: string): void;
-	setDropPredicate(predicate: ((message: MultiSignerWireMessage, fromPeerId: string, toPeerId: string) => boolean) | null): void;
+	setDropPredicate(
+		predicate: ((message: MultiSignerWireMessage, fromPeerId: string, toPeerId: string) => boolean) | null
+	): void;
 }
 
 /**
@@ -1680,7 +1705,9 @@ export function createInMemoryMultiSignerMesh(): InMemoryMultiSignerMesh {
 		reconnect(peerId: string): void {
 			disconnected.delete(peerId);
 		},
-		setDropPredicate(predicate: ((message: MultiSignerWireMessage, fromPeerId: string, toPeerId: string) => boolean) | null): void {
+		setDropPredicate(
+			predicate: ((message: MultiSignerWireMessage, fromPeerId: string, toPeerId: string) => boolean) | null
+		): void {
 			dropPredicate = predicate;
 		},
 	});

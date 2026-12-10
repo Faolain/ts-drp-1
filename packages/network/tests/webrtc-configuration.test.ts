@@ -7,7 +7,7 @@ import { resolveWebRtcConfiguration } from "../src/webrtc-configuration.js";
 import { webRTC } from "@libp2p/webrtc";
 
 vi.mock("@libp2p/webrtc", async (original) => ({
-	...await original<typeof import("@libp2p/webrtc")>(),
+	...(await original<typeof import("@libp2p/webrtc")>()),
 	webRTC: vi.fn(() => () => ({})),
 }));
 vi.mock("../src/unreliable-webrtc.js", async (original) => {
@@ -55,13 +55,20 @@ describe("local WebRTC ICE configuration owner", () => {
 	});
 
 	test.each([
-		null, { unexpected: true }, { ice_servers: "stun:example" }, { ice_transport_policy: "bogus" },
-		{ ice_transport_policy: null }, { ice_servers: Array(1) },
+		null,
+		{ unexpected: true },
+		{ ice_servers: "stun:example" },
+		{ ice_transport_policy: "bogus" },
+		{ ice_transport_policy: null },
+		{ ice_servers: Array(1) },
 		{ ice_servers: Array(9).fill({ urls: "stun:example" }) },
-		{ ice_servers: [{ urls: [] }] }, { ice_servers: [{ urls: Array(1) }] },
+		{ ice_servers: [{ urls: [] }] },
+		{ ice_servers: [{ urls: Array(1) }] },
 		{ ice_servers: [{ urls: Array(9).fill("stun:example") }] },
-		{ ice_servers: [{ urls: "https://example" }] }, { ice_servers: [{ urls: "stun:example:0" }] },
-		{ ice_servers: [{ urls: "stun:example:65536" }] }, { ice_servers: [{ urls: "stun:example?transport=tcp" }] },
+		{ ice_servers: [{ urls: "https://example" }] },
+		{ ice_servers: [{ urls: "stun:example:0" }] },
+		{ ice_servers: [{ urls: "stun:example:65536" }] },
+		{ ice_servers: [{ urls: "stun:example?transport=tcp" }] },
 		{ ice_servers: [{ urls: "stun:user:private-secret@example" }] },
 		{ ice_servers: [{ urls: "stun:example", credential: { private: "private-secret" } }] },
 		{ ice_servers: [{ urls: "stun:example", credential: "x".repeat(1025) }] },
@@ -69,11 +76,13 @@ describe("local WebRTC ICE configuration owner", () => {
 		{ ice_servers: [{ urls: "turn:example", username: "private-secret" }] },
 		{ ice_servers: [{ urls: "turns:example", credential: "private-secret" }] },
 		{ ice_servers: [{ urls: "stun:example", credentialType: "oauth" }] },
-		{ ice_transport_policy: "relay" }, { ice_servers: [], ice_transport_policy: "relay" },
+		{ ice_transport_policy: "relay" },
+		{ ice_servers: [], ice_transport_policy: "relay" },
 		{ ice_servers: [{ urls: "stun:example" }], ice_transport_policy: "relay" },
 	])("refuses malformed/bounded-out or unusable relay configuration without exposing secrets %#", (input) => {
-		expect(() => resolveWebRtcConfiguration(input as DRPNetworkNodeConfig["webrtc"]))
-			.toThrow(new TypeError("Invalid local WebRTC ICE configuration"));
+		expect(() => resolveWebRtcConfiguration(input as DRPNetworkNodeConfig["webrtc"])).toThrow(
+			new TypeError("Invalid local WebRTC ICE configuration")
+		);
 	});
 
 	test.each<{
@@ -92,24 +101,30 @@ describe("local WebRTC ICE configuration owner", () => {
 			expectedRaw: { iceServers: [turn], iceTransportPolicy: "relay" },
 			expectedTransport: { iceServers: [turn], iceTransportPolicy: "relay" },
 		},
-	])("wires local configuration through both production constructors %#", async ({ configuration, expectedRaw, expectedTransport }) => {
-		const stopBeforeHost = new Error("unit test stops before host construction");
-		const node = new DRPNetworkNode({ ...localConfig, webrtc: configuration }, {
-			hostFactory: () => Promise.reject(stopBeforeHost),
-		});
-		await expect(node.start()).rejects.toBe(stopBeforeHost);
-		const transportConfig = vi.mocked(webRTC).mock.calls.at(-1)?.[0]?.rtcConfiguration;
-		expect(transportConfig).toEqual(expectedTransport);
-		// Exercise the production activation factory, without constructing libp2p/native peers.
-		const native = vi.fn(function (_config: RTCConfiguration): void {});
-		vi.stubGlobal("RTCPeerConnection", native);
-		node["_activateUnreliableWebRtcOwner"]();
-		const rawFactory = vi.mocked(createDRPUnreliableWebRtcOwner).mock.calls.at(-1)?.[0].createPeerConnection;
-		if (rawFactory === undefined) throw new Error("raw factory missing");
-		rawFactory();
-		expect(native).toHaveBeenCalledWith(expectedRaw);
-		node["_deactivateUnreliableWebRtcOwner"]();
-	});
+	])(
+		"wires local configuration through both production constructors %#",
+		async ({ configuration, expectedRaw, expectedTransport }) => {
+			const stopBeforeHost = new Error("unit test stops before host construction");
+			const node = new DRPNetworkNode(
+				{ ...localConfig, webrtc: configuration },
+				{
+					hostFactory: () => Promise.reject(stopBeforeHost),
+				}
+			);
+			await expect(node.start()).rejects.toBe(stopBeforeHost);
+			const transportConfig = vi.mocked(webRTC).mock.calls.at(-1)?.[0]?.rtcConfiguration;
+			expect(transportConfig).toEqual(expectedTransport);
+			// Exercise the production activation factory, without constructing libp2p/native peers.
+			const native = vi.fn(function (_config: RTCConfiguration): void {});
+			vi.stubGlobal("RTCPeerConnection", native);
+			node["_activateUnreliableWebRtcOwner"]();
+			const rawFactory = vi.mocked(createDRPUnreliableWebRtcOwner).mock.calls.at(-1)?.[0].createPeerConnection;
+			if (rawFactory === undefined) throw new Error("raw factory missing");
+			rawFactory();
+			expect(native).toHaveBeenCalledWith(expectedRaw);
+			node["_deactivateUnreliableWebRtcOwner"]();
+		}
+	);
 
 	test("refuses invalid policy before host/transport construction and has no send fallback", async () => {
 		const hostFactory = vi.fn();
@@ -117,21 +132,34 @@ describe("local WebRTC ICE configuration owner", () => {
 		await expect(node.start()).rejects.toThrow("Invalid local WebRTC ICE configuration");
 		expect(hostFactory).not.toHaveBeenCalled();
 		expect(webRTC).not.toHaveBeenCalled();
-		expect(await node.unreliableWebRtcOwner.openUnreliableWebRtcRoute("room:epoch").send(["peer"], new Uint8Array(1)))
-			.toBe(false);
+		expect(
+			await node.unreliableWebRtcOwner.openUnreliableWebRtcRoute("room:epoch").send(["peer"], new Uint8Array(1))
+		).toBe(false);
 	});
 
 	test("refuses accessors/inherited/symbol fields and sanitizes exotic-object failures", () => {
-		const getter = vi.fn(() => { throw new Error("private-secret"); });
+		const getter = vi.fn(() => {
+			throw new Error("private-secret");
+		});
 		const accessor = Object.defineProperty({}, "ice_servers", { get: getter });
 		const urlAccessor = Object.defineProperty(["stun:example"], "0", { get: getter });
 		for (const input of [
-			accessor, Object.create({ ice_servers: [] }), { [Symbol("private-secret")]: [] },
+			accessor,
+			Object.create({ ice_servers: [] }),
+			{ [Symbol("private-secret")]: [] },
 			{ ice_servers: [{ urls: urlAccessor }] },
-			new Proxy({}, { ownKeys: () => { throw new Error("private-secret"); } }),
+			new Proxy(
+				{},
+				{
+					ownKeys: () => {
+						throw new Error("private-secret");
+					},
+				}
+			),
 		]) {
-			expect(() => resolveWebRtcConfiguration(input as DRPNetworkNodeConfig["webrtc"]))
-				.toThrow(new TypeError("Invalid local WebRTC ICE configuration"));
+			expect(() => resolveWebRtcConfiguration(input as DRPNetworkNodeConfig["webrtc"])).toThrow(
+				new TypeError("Invalid local WebRTC ICE configuration")
+			);
 		}
 		expect(getter).not.toHaveBeenCalled();
 	});
@@ -139,8 +167,12 @@ describe("local WebRTC ICE configuration owner", () => {
 	test("facade reset re-arms while active but cannot re-arm during asynchronous host teardown", async () => {
 		let enteredStop!: () => void;
 		let releaseStop!: () => void;
-		const stopEntered = new Promise<void>((resolve) => { enteredStop = resolve; });
-		const stopRelease = new Promise<void>((resolve) => { releaseStop = resolve; });
+		const stopEntered = new Promise<void>((resolve) => {
+			enteredStop = resolve;
+		});
+		const stopRelease = new Promise<void>((resolve) => {
+			releaseStop = resolve;
+		});
 		const node = new DRPNetworkNode(localConfig);
 		node["_node"] = {
 			status: "started",

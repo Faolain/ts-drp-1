@@ -186,7 +186,8 @@ async function genuineSuccessor() {
 	// Exercise the original assertions with the real whole-floor reservation
 	// owner. A hand-written floor cannot supply the native maintenance premise.
 	const roomHeadAuthority = await createBrowserRoomHeadAuthority({
-		databaseName: `${databaseName}--replay-room-head`, initialization: {kind:"create"},
+		databaseName: `${databaseName}--replay-room-head`,
+		initialization: { kind: "create" },
 	});
 	headClosers.push(() => roomHeadAuthority.close());
 	const finality = await createRecoverableFinalitySigner({ seed });
@@ -295,7 +296,7 @@ afterEach(async () => {
 	observed.fault = "none";
 	await Promise.all(sessions.splice(0).map((session) => session.close().catch(() => undefined)));
 	await Promise.all(observed.handles.map((handle) => Promise.resolve(handle.deactivate())));
-	await Promise.all(headClosers.splice(0).map(close => close()));
+	await Promise.all(headClosers.splice(0).map((close) => close()));
 	if (originalStorage === undefined) Reflect.deleteProperty(navigator, "storage");
 	else Object.defineProperty(navigator, "storage", originalStorage);
 });

@@ -30,25 +30,31 @@ for (const name of process.argv.slice(3)) {
 		metafile: true,
 		plugins:
 			name === "node-entry" || name === "browser-entry"
-				? [{ name: "one-current-workspace-owner", setup(context) {
-					context.onResolve({ filter: /^@ts-drp\// }, ({ path }) => {
-						const [name, ...subpath] = path.slice("@ts-drp/".length).split("/");
-						const directory = join(root, "packages", name);
-						const manifest = join(directory, "package.json");
-						if (!existsSync(manifest)) return;
-						const pkg = JSON.parse(readFileSync(manifest, "utf8"));
-						const item = pkg.exports?.[subpath.length ? `./${subpath.join("/")}` : "."];
-						const target = typeof item === "string" ? item : item?.import;
-						if (typeof target !== "string") return;
-						const file = resolve(directory, target).replace("/dist/src/", "/src/").replace(/\.js$/u, ".ts");
-						if (existsSync(file)) return { path: file };
-					});
-					context.onResolve({ filter: /\.js$/ }, ({ path, importer }) => {
-						if (!path.startsWith(".")) return;
-						const file = resolve(dirname(importer), path).replace("/dist/src/", "/src/").replace(/\.js$/u, ".ts");
-						if (file.startsWith(join(root, "packages/")) && existsSync(file)) return { path: file };
-					});
-				} }, liveFrameObservation(root, join(destination, name + "-live-frame"))]
+				? [
+						{
+							name: "one-current-workspace-owner",
+							setup(context) {
+								context.onResolve({ filter: /^@ts-drp\// }, ({ path }) => {
+									const [name, ...subpath] = path.slice("@ts-drp/".length).split("/");
+									const directory = join(root, "packages", name);
+									const manifest = join(directory, "package.json");
+									if (!existsSync(manifest)) return;
+									const pkg = JSON.parse(readFileSync(manifest, "utf8"));
+									const item = pkg.exports?.[subpath.length ? `./${subpath.join("/")}` : "."];
+									const target = typeof item === "string" ? item : item?.import;
+									if (typeof target !== "string") return;
+									const file = resolve(directory, target).replace("/dist/src/", "/src/").replace(/\.js$/u, ".ts");
+									if (existsSync(file)) return { path: file };
+								});
+								context.onResolve({ filter: /\.js$/ }, ({ path, importer }) => {
+									if (!path.startsWith(".")) return;
+									const file = resolve(dirname(importer), path).replace("/dist/src/", "/src/").replace(/\.js$/u, ".ts");
+									if (file.startsWith(join(root, "packages/")) && existsSync(file)) return { path: file };
+								});
+							},
+						},
+						liveFrameObservation(root, join(destination, name + "-live-frame")),
+					]
 				: [],
 		banner: browser
 			? undefined

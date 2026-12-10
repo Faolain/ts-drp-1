@@ -28,11 +28,7 @@ import {
 	isColumnarSnapshotV2Bytes,
 	transcodeV1SnapshotPayloadToColumnarV2,
 } from "../src/columnar-snapshot-v2.js";
-import {
-	compactFrontiersDigest,
-	decodeCompactFrontiers,
-	encodeCompactFrontiers,
-} from "../src/compact-frontiers.js";
+import { compactFrontiersDigest, decodeCompactFrontiers, encodeCompactFrontiers } from "../src/compact-frontiers.js";
 import {
 	type LatchedAclGroup,
 	type LatchedAclOperation,
@@ -118,7 +114,9 @@ describe("Binary-Digest ACL v4 unit & equivalence suite", () => {
 				expect(compareBytes(encodeCanonical(reconstructedV3), v3Bytes)).toBe(0);
 
 				// Exact signer set parity.
-				expect(deriveBinaryAclV4SignerSet(decoded.acl)).toEqual(deriveNextLatchedSignerSet({ snapshot: openedV3.snapshot }));
+				expect(deriveBinaryAclV4SignerSet(decoded.acl)).toEqual(
+					deriveNextLatchedSignerSet({ snapshot: openedV3.snapshot })
+				);
 
 				// Exact authorization parity for members and non-members.
 				const outsider = detHex32("outsider:author");
@@ -290,7 +288,10 @@ describe("Binary-Digest ACL v4 unit & equivalence suite", () => {
 		// Verify native 512-writer Binary ACL v4 works cleanly beyond v3's 256 cap.
 		const members512 = Array.from({ length: 512 }, (_, i) => ({
 			author: detHex32(`w512:${i}`),
-			roleMask: i === 0 ? BINARY_ACL_V4_ROLE_ADMIN | BINARY_ACL_V4_ROLE_FINALITY | BINARY_ACL_V4_ROLE_WRITER : BINARY_ACL_V4_ROLE_WRITER | (i % 7 === 0 ? BINARY_ACL_V4_ROLE_REFEREE : 0),
+			roleMask:
+				i === 0
+					? BINARY_ACL_V4_ROLE_ADMIN | BINARY_ACL_V4_ROLE_FINALITY | BINARY_ACL_V4_ROLE_WRITER
+					: BINARY_ACL_V4_ROLE_WRITER | (i % 7 === 0 ? BINARY_ACL_V4_ROLE_REFEREE : 0),
 		}));
 		const acl512Bytes = encodeBinaryAclV4({
 			compatVersion: 0,
@@ -339,10 +340,9 @@ describe("Compact ACL-Indexed Frontiers v4 unit & adversarial suite", () => {
 		const acl = aclRes.acl;
 
 		// Dense 128-writer frontiers (including null and MAX_SAFE_INTEGER)
-		const fullFrontiers = acl.members.map((m, i) => [
-			m.author,
-			i === 0 ? null : i === 1 ? Number.MAX_SAFE_INTEGER : i * 17,
-		] as const);
+		const fullFrontiers = acl.members.map(
+			(m, i) => [m.author, i === 0 ? null : i === 1 ? Number.MAX_SAFE_INTEGER : i * 17] as const
+		);
 
 		const denseBytes = encodeCompactFrontiers({ acl, frontiers: fullFrontiers });
 		const decodedDense = decodeCompactFrontiers({
@@ -367,17 +367,17 @@ describe("Compact ACL-Indexed Frontiers v4 unit & adversarial suite", () => {
 		if (!decodedSparse.ok) return;
 		expect(decodedSparse.decoded.denseBitmaskMode).toBe(false);
 		expect(decodedSparse.decoded.hasHeadDigests).toBe(true);
-		expect(decodedSparse.decoded.entries.map((e) => ({
-			admittedAuthorSequence: e.admittedAuthorSequence,
-			author: e.author,
-			headDigest: e.headDigest,
-		}))).toEqual(sparseEntries);
+		expect(
+			decodedSparse.decoded.entries.map((e) => ({
+				admittedAuthorSequence: e.admittedAuthorSequence,
+				author: e.author,
+				headDigest: e.headDigest,
+			}))
+		).toEqual(sparseEntries);
 
 		// Dense 128-writer settlement frontiers (3-tuple [author, admissionEpoch, terminalThrough])
 		// matching CreatorAuthorSettlementFrontier (Codex Pass 4 P1 regression).
-		const settlementFrontiers128 = acl.members.map(
-			(m, i) => [m.author, i % 8, i === 0 ? null : i * 25] as const
-		);
+		const settlementFrontiers128 = acl.members.map((m, i) => [m.author, i % 8, i === 0 ? null : i * 25] as const);
 		const settlementBytes = encodeCompactFrontiers({ acl, frontiers: settlementFrontiers128 });
 		const decodedSettlement = decodeCompactFrontiers({ acl, bytes: settlementBytes });
 		expect(decodedSettlement.ok).toBe(true);
@@ -565,9 +565,10 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 		// Corrupted byte in compressed payload rejected by digest or decompress.
 		const tampered = encoded.compressedBytes.slice();
 		tampered[tampered.byteLength - 1]! ^= 0xff;
-		expect(
-			decodeColumnarSnapshotV2(tampered, { expectedPayloadDigest: encoded.payloadDigest })
-		).toEqual({ ok: false, reason: "payload-digest-mismatch" });
+		expect(decodeColumnarSnapshotV2(tampered, { expectedPayloadDigest: encoded.payloadDigest })).toEqual({
+			ok: false,
+			reason: "payload-digest-mismatch",
+		});
 
 		// Encode directly via encodeColumnarSnapshotV2 produces bit-identical output to transcode.
 		const direct = encodeColumnarSnapshotV2({
@@ -645,7 +646,7 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 
 		// Codex Pass 2 regression 1: leading BOM (U+FEFF) in strings and object keys round-trips bit-identically
 		// with matching applicationStateDigest via encodeColumnarSnapshotV2 + decodeColumnarSnapshotV2.
-		const bomApp = { "\uFEFFbomKey": "\uFEFFbomValue", list: ["\uFEFFitem"] };
+		const bomApp = { "\uFEFFbomKey": "\uFEFFbomValue", "list": ["\uFEFFitem"] };
 		const bomV2 = encodeColumnarSnapshotV2({
 			acl,
 			anchor: detHex32("anchor:bom"),
@@ -704,7 +705,11 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 		const transcodedTight = transcodeV1SnapshotPayloadToColumnarV2(v1PayloadBytes, {
 			maxDecompressedBytes: encoded.uncompressedBytes + 64,
 		});
-		expect(decodeColumnarSnapshotV2(transcodedTight.compressedBytes, { maxDecompressedBytes: encoded.uncompressedBytes + 64 }).ok).toBe(true);
+		expect(
+			decodeColumnarSnapshotV2(transcodedTight.compressedBytes, {
+				maxDecompressedBytes: encoded.uncompressedBytes + 64,
+			}).ok
+		).toBe(true);
 
 		// Codex Pass 3 regression: Map, Set, and numeric typed arrays supported by @ts-drp/canonical
 		// transcode and round-trip bit-identically through columnar snapshot v2.
@@ -745,9 +750,7 @@ describe("Columnar Snapshot Payload v2 unit & zip-bomb suite", () => {
 		const successorAclV4 = decodeBinaryAclV4(encodeBinaryAclV4(successorAcl));
 		expect(successorAclV4.ok).toBe(true);
 		if (!successorAclV4.ok) return;
-		const prodSettlementFrontiers = successorAcl.members.map(
-			(m, i) => [m.author, i % 6, i * 10] as const
-		);
+		const prodSettlementFrontiers = successorAcl.members.map((m, i) => [m.author, i % 6, i * 10] as const);
 		const prodV1 = encodeCanonical({
 			acl: successorAcl,
 			anchor: detHex32("anchor:prod-ep5"),

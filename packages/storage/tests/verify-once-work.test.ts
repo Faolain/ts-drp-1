@@ -13,7 +13,13 @@ import {
 	encodeAheRetirementControl,
 } from "../src/retirement-control.js";
 import { AHE_BOUNDED_READ_LIMITS } from "../src/types.js";
-import { digestBlob, digestClosure, parseGenerationId, parseHeadRevision, parseStorageObjectId } from "../src/values.js";
+import {
+	digestBlob,
+	digestClosure,
+	parseGenerationId,
+	parseHeadRevision,
+	parseStorageObjectId,
+} from "../src/values.js";
 
 // Count actual codec work underneath every storage entry point. These are the
 // operations the continued-play maintenance profile attributes to the codec.

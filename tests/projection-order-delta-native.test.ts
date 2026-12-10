@@ -25,7 +25,8 @@ const EARLY = [8, 16] as const;
 const DEEP = [48, 56] as const;
 const STOP = new Error("PROJECTION_DELTA_STOP_BEFORE_SEAL");
 // Frames of the plane's projection order derivation (and of any graph validation it runs).
-const PROJECTION_FRAMES = /readV3ApplicationProjectionOrder|deriveApplicationProjectionOrder|validateGraph|topologicalOrder/u;
+const PROJECTION_FRAMES =
+	/readV3ApplicationProjectionOrder|deriveApplicationProjectionOrder|validateGraph|topologicalOrder/u;
 
 it("the application projection order encodes per move independently of the epoch's length", async () => {
 	// Encodes by "<ordinal>:<step>".
@@ -44,7 +45,11 @@ it("the application projection order encodes per move independently of the epoch
 	});
 	const steps = (role: "creator" | "writer", endpoint: RoleEndpoint): RoleEndpoint => {
 		const wrapped: Record<string, unknown> = { ...endpoint };
-		const label = (name: string, method: keyof RoleEndpoint, replacement?: (...args: unknown[]) => Promise<unknown>) => {
+		const label = (
+			name: string,
+			method: keyof RoleEndpoint,
+			replacement?: (...args: unknown[]) => Promise<unknown>
+		) => {
 			const original = replacement ?? (endpoint[method] as (...args: unknown[]) => Promise<unknown>);
 			wrapped[method] = async (...args: unknown[]) => {
 				if (method === "issue" && role === "creator") ordinal = Number(args[1]);
@@ -61,7 +66,8 @@ it("the application projection order encodes per move independently of the epoch
 			`${role}.issue`,
 			"issue",
 			role === "creator"
-				? (...args: unknown[]) => (Number(args[1]) < 1 ? endpoint.issue(...(args as [number, number])) : Promise.resolve(0))
+				? (...args: unknown[]) =>
+						Number(args[1]) < 1 ? endpoint.issue(...(args as [number, number])) : Promise.resolve(0)
 				: undefined
 		);
 		label(role === "creator" ? "creator.admit" : "writer.receive", "receive");
@@ -102,9 +108,13 @@ it("the application projection order encodes per move independently of the epoch
 
 it("every extended order equals the full derivation (debug cross-check on)", async () => {
 	const reports: { equal: boolean; appended: number; size: number }[] = [];
-	Reflect.set(globalThis, "__projectionOrderDeltaCheck", (report: { equal: boolean; appended: number; size: number }) => {
-		reports.push(report);
-	});
+	Reflect.set(
+		globalThis,
+		"__projectionOrderDeltaCheck",
+		(report: { equal: boolean; appended: number; size: number }) => {
+			reports.push(report);
+		}
+	);
 	try {
 		const stopped = await runLongRoom(
 			{ app: "grid", host: "node", recipient: "writer", creatorLull: false, epochs: 1, moves: 24 },
@@ -127,7 +137,9 @@ it("every extended order equals the full derivation (debug cross-check on)", asy
 	} finally {
 		Reflect.deleteProperty(globalThis, "__projectionOrderDeltaCheck");
 	}
-	console.info(`PROJECTION_ORDER_CROSS_CHECKS ${JSON.stringify({ checks: reports.length, largest: Math.max(...reports.map((report) => report.size)) })}`);
+	console.info(
+		`PROJECTION_ORDER_CROSS_CHECKS ${JSON.stringify({ checks: reports.length, largest: Math.max(...reports.map((report) => report.size)) })}`
+	);
 	// Both roles extend their order at least once per Writer move after the first few.
 	expect(reports.length).toBeGreaterThanOrEqual(24);
 	expect(reports.every((report) => report.equal)).toBe(true);

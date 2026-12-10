@@ -819,8 +819,10 @@ export interface ClosedEpochRetirementMetadataControl {
 	readonly completed: unknown;
 }
 
-const ISSUANCE_CONTROL_KINDS: ReadonlySet<string> = new Set(["v3-issuance-retirement-control-1",
-	"v3-issuance-retirement-control-2"]);
+const ISSUANCE_CONTROL_KINDS: ReadonlySet<string> = new Set([
+	"v3-issuance-retirement-control-1",
+	"v3-issuance-retirement-control-2",
+]);
 /** Issuance control-2 is the same native owner as control-1 (lazy upgrade, issuance-image-capacity.qnt):
  * the domain and incarnation name the owner's family, so a control-1 object that prepares its first
  * floored retirement keeps its ownership (and legacy durable commitments keep their bytes). */
@@ -831,7 +833,8 @@ function domainKind(kind: string): string {
  * the kind its native owner writes for it. */
 function derivedKind(control: ClosedEpochRetirementMetadataControl): ClosedEpochRetirementMetadataControl {
 	return ISSUANCE_CONTROL_KINDS.has(control.kind)
-		? { ...control, kind: issuanceRetirementControlKind(control.active, control.completed) } : control;
+		? { ...control, kind: issuanceRetirementControlKind(control.active, control.completed) }
+		: control;
 }
 
 function metadataImage(control: ClosedEpochRetirementMetadataControl, imageDigest: string): Uint8Array {
@@ -847,20 +850,38 @@ export function captureClosedEpochRetirementMetadataDomain(
 	control: ClosedEpochRetirementMetadataControl,
 	imageDigest: string,
 	preparation: unknown,
-	projectCompleted: (control: ClosedEpochRetirementMetadataControl) => ClosedEpochRetirementMetadataControl = control => control,
+	projectCompleted: (control: ClosedEpochRetirementMetadataControl) => ClosedEpochRetirementMetadataControl = (
+		control
+	) => control,
 	completedImageDigest: string = imageDigest
 ): AheRetirementDomain {
-	if (control.active !== null || control.revision > Number.MAX_SAFE_INTEGER - 2 ||
-		control.sequence === Number.MAX_SAFE_INTEGER) retirementRefusal("native metadata is not preparable");
-	const completed = derivedKind(projectCompleted({ ...control, revision: control.revision + 2, sequence: control.sequence + 1,
-		active: null, completed: preparation }));
+	if (
+		control.active !== null ||
+		control.revision > Number.MAX_SAFE_INTEGER - 2 ||
+		control.sequence === Number.MAX_SAFE_INTEGER
+	)
+		retirementRefusal("native metadata is not preparable");
+	const completed = derivedKind(
+		projectCompleted({
+			...control,
+			revision: control.revision + 2,
+			sequence: control.sequence + 1,
+			active: null,
+			completed: preparation,
+		})
+	);
 	const kind = domainKind(control.kind);
 	return Object.freeze([
 		roles,
 		hashDomain("ts-drp/closed-epoch-native-domain/v1", retirementBytes({ kind, objectId: control.objectId })),
-		hashDomain("ts-drp/closed-epoch-native-incarnation/v1", retirementBytes({ kind,
-			objectId: control.objectId, incarnation: control.incarnation })),
-		control.revision, metadataImage(control, imageDigest), metadataImage(completed, completedImageDigest), control.sequence,
+		hashDomain(
+			"ts-drp/closed-epoch-native-incarnation/v1",
+			retirementBytes({ kind, objectId: control.objectId, incarnation: control.incarnation })
+		),
+		control.revision,
+		metadataImage(control, imageDigest),
+		metadataImage(completed, completedImageDigest),
+		control.sequence,
 	]);
 }
 
@@ -873,30 +894,54 @@ export function validateClosedEpochRetirementMetadataDomain(
 	imageDigest: string,
 	preparation: unknown,
 	commitment: AheRetirementDomain,
-	projectCompleted: (control: ClosedEpochRetirementMetadataControl) => ClosedEpochRetirementMetadataControl = control => control,
+	projectCompleted: (control: ClosedEpochRetirementMetadataControl) => ClosedEpochRetirementMetadataControl = (
+		control
+	) => control,
 	completedImageDigest: string = imageDigest
 ): ClosedEpochRetirementParticipantRead["phase"] {
 	const kind = domainKind(control.kind);
-	const domain = hashDomain("ts-drp/closed-epoch-native-domain/v1",
-		retirementBytes({ kind, objectId: control.objectId }));
-	const incarnation = hashDomain("ts-drp/closed-epoch-native-incarnation/v1",
-		retirementBytes({ kind, objectId: control.objectId, incarnation: control.incarnation }));
+	const domain = hashDomain(
+		"ts-drp/closed-epoch-native-domain/v1",
+		retirementBytes({ kind, objectId: control.objectId })
+	);
+	const incarnation = hashDomain(
+		"ts-drp/closed-epoch-native-incarnation/v1",
+		retirementBytes({ kind, objectId: control.objectId, incarnation: control.incarnation })
+	);
 	if (compareBytes(domain, commitment[1]) !== 0 || compareBytes(incarnation, commitment[2]) !== 0)
 		retirementRefusal("native metadata ownership changed");
-	if (control.active === null && control.revision === commitment[3] && control.sequence === commitment[6] &&
-		compareBytes(metadataImage(control, imageDigest), commitment[4]) === 0) return "old";
-	if (control.revision === commitment[3] + 1 && control.sequence === commitment[6] + 1 &&
-		control.active !== null && control.active.sequence === control.sequence &&
-		retirementEqual(control.active.preparation, preparation)) {
+	if (
+		control.active === null &&
+		control.revision === commitment[3] &&
+		control.sequence === commitment[6] &&
+		compareBytes(metadataImage(control, imageDigest), commitment[4]) === 0
+	)
+		return "old";
+	if (
+		control.revision === commitment[3] + 1 &&
+		control.sequence === commitment[6] + 1 &&
+		control.active !== null &&
+		control.active.sequence === control.sequence &&
+		retirementEqual(control.active.preparation, preparation)
+	) {
 		const old = derivedKind({ ...control, revision: commitment[3], sequence: commitment[6], active: null });
-		const completed = derivedKind(projectCompleted({ ...control, revision: commitment[3] + 2, active: null,
-			completed: preparation }));
-		if (compareBytes(metadataImage(old, imageDigest), commitment[4]) === 0 &&
-			compareBytes(metadataImage(completed, completedImageDigest), commitment[5]) === 0) return "prepared";
+		const completed = derivedKind(
+			projectCompleted({ ...control, revision: commitment[3] + 2, active: null, completed: preparation })
+		);
+		if (
+			compareBytes(metadataImage(old, imageDigest), commitment[4]) === 0 &&
+			compareBytes(metadataImage(completed, completedImageDigest), commitment[5]) === 0
+		)
+			return "prepared";
 	}
-	if (control.active === null && control.revision === commitment[3] + 2 &&
-		control.sequence === commitment[6] + 1 && retirementEqual(control.completed, preparation) &&
-		compareBytes(metadataImage(control, imageDigest), commitment[5]) === 0) return "completed";
+	if (
+		control.active === null &&
+		control.revision === commitment[3] + 2 &&
+		control.sequence === commitment[6] + 1 &&
+		retirementEqual(control.completed, preparation) &&
+		compareBytes(metadataImage(control, imageDigest), commitment[5]) === 0
+	)
+		return "completed";
 	return retirementRefusal("native metadata source or phase changed");
 }
 
@@ -915,26 +960,42 @@ export interface ClosedEpochRetirementMetadataRead {
  * The caller must compare the initial image with its authenticated prejoin
  * capture before invoking this function. On resume it supplies ONLY the exact
  * addressed durable domain, not a freshly authorized replacement tuple. */
-export async function createClosedEpochRetirementMetadataParticipant(input: Readonly<{
-	roles: 4 | 8 | 16 | 192;
-	preparation: unknown;
-	initial: ClosedEpochRetirementMetadataRead;
-	durableCommitment?: AheRetirementDomain;
-	/** Original native owner defines only its exact completed metadata delta. */
-	projectCompleted?(control: ClosedEpochRetirementMetadataControl): ClosedEpochRetirementMetadataControl;
-	/** Exact data postimage independently derived by an owner that atomically rewrites rows. */
-	completedImageDigest?: string;
-	acquire(coordinator: AheRetirementControl): Promise<ClosedEpochRetirementMetadataRead>;
-}>): Promise<ClosedEpochRetirementParticipant> {
+export async function createClosedEpochRetirementMetadataParticipant(
+	input: Readonly<{
+		roles: 4 | 8 | 16 | 192;
+		preparation: unknown;
+		initial: ClosedEpochRetirementMetadataRead;
+		durableCommitment?: AheRetirementDomain;
+		/** Original native owner defines only its exact completed metadata delta. */
+		projectCompleted?(control: ClosedEpochRetirementMetadataControl): ClosedEpochRetirementMetadataControl;
+		/** Exact data postimage independently derived by an owner that atomically rewrites rows. */
+		completedImageDigest?: string;
+		acquire(coordinator: AheRetirementControl): Promise<ClosedEpochRetirementMetadataRead>;
+	}>
+): Promise<ClosedEpochRetirementParticipant> {
 	const preparation = input.preparation;
 	const acquire = input.acquire.bind(input);
 	const projectCompleted = input.projectCompleted?.bind(input);
 	const commitment = await releaseRetirementRead(input.initial, async () => {
-		const captured = input.durableCommitment ?? captureClosedEpochRetirementMetadataDomain(
-			input.roles, input.initial.control, input.initial.imageDigest, preparation, projectCompleted, input.completedImageDigest);
+		const captured =
+			input.durableCommitment ??
+			captureClosedEpochRetirementMetadataDomain(
+				input.roles,
+				input.initial.control,
+				input.initial.imageDigest,
+				preparation,
+				projectCompleted,
+				input.completedImageDigest
+			);
 		if (captured[0] !== input.roles) retirementRefusal("native metadata role changed");
-		validateClosedEpochRetirementMetadataDomain(input.initial.control, input.initial.imageDigest, preparation, captured,
-			projectCompleted, input.completedImageDigest);
+		validateClosedEpochRetirementMetadataDomain(
+			input.initial.control,
+			input.initial.imageDigest,
+			preparation,
+			captured,
+			projectCompleted,
+			input.completedImageDigest
+		);
 		return captured;
 	});
 	return Object.freeze({
@@ -942,14 +1003,28 @@ export async function createClosedEpochRetirementMetadataParticipant(input: Read
 		acquire: async (coordinator: AheRetirementControl): Promise<ClosedEpochRetirementParticipantRead> => {
 			const read = await acquire(coordinator);
 			try {
-				const phase = validateClosedEpochRetirementMetadataDomain(read.control, read.imageDigest, preparation, commitment,
-					projectCompleted, input.completedImageDigest);
-				return Object.freeze({ commitment, phase, prepareFence: read.prepareFence.bind(read),
-					commitPrepared: read.commitPrepared.bind(read), release: read.release.bind(read) });
+				const phase = validateClosedEpochRetirementMetadataDomain(
+					read.control,
+					read.imageDigest,
+					preparation,
+					commitment,
+					projectCompleted,
+					input.completedImageDigest
+				);
+				return Object.freeze({
+					commitment,
+					phase,
+					prepareFence: read.prepareFence.bind(read),
+					commitPrepared: read.commitPrepared.bind(read),
+					release: read.release.bind(read),
+				});
 			} catch (primary) {
-				try { await read.release(); }
-				catch (cleanup) {
-					throw new AggregateError([primary, cleanup], "retirement metadata acquisition release failed", { cause: primary });
+				try {
+					await read.release();
+				} catch (cleanup) {
+					throw new AggregateError([primary, cleanup], "retirement metadata acquisition release failed", {
+						cause: primary,
+					});
 				}
 				throw primary;
 			}
@@ -974,8 +1049,12 @@ export interface ClosedEpochRetirementIntentInput {
 // Metadata images bind whole participant controls. Each owner's own codec
 // bounds its control; the image adds only its record wrapper and digest.
 const RETIREMENT_ENCODING_LIMITS = Object.freeze({
-	maxBytes: Math.max(ISSUANCE_RETIREMENT_LIMITS.maxBytes, LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
-		AHE_RETIREMENT_CONTROL_LIMITS.maxBytes) + 1_024,
+	maxBytes:
+		Math.max(
+			ISSUANCE_RETIREMENT_LIMITS.maxBytes,
+			LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
+			AHE_RETIREMENT_CONTROL_LIMITS.maxBytes
+		) + 1_024,
 	maxItems: 65_536,
 	maxDepth: 128,
 });
@@ -1002,7 +1081,8 @@ async function releaseRetirementRead<T>(read: { release(): Promise<void> }, acti
 	try {
 		await read.release();
 	} catch (cleanup) {
-		if (failed) throw new AggregateError([primary, cleanup], "retirement native read release failed", { cause: primary });
+		if (failed)
+			throw new AggregateError([primary, cleanup], "retirement native read release failed", { cause: primary });
 		throw cleanup;
 	}
 	if (failed) throw primary;
@@ -1012,7 +1092,8 @@ async function retirementReadback<T>(failed: boolean, primary: unknown, read: ()
 	try {
 		return await read();
 	} catch (error) {
-		if (failed) throw new AggregateError([primary, error], "retirement mutation and readback failed", { cause: primary });
+		if (failed)
+			throw new AggregateError([primary, error], "retirement mutation and readback failed", { cause: primary });
 		throw error;
 	}
 }
@@ -1171,8 +1252,10 @@ export async function applyClosedEpochRetirementIntent(
 		coordinator = after;
 		if (failed) throw primary;
 	}
-	const phaseOf = (participant: ClosedEpochRetirementParticipant,
-		read: ClosedEpochRetirementParticipantRead): ClosedEpochRetirementParticipantRead["phase"] => {
+	const phaseOf = (
+		participant: ClosedEpochRetirementParticipant,
+		read: ClosedEpochRetirementParticipantRead
+	): ClosedEpochRetirementParticipantRead["phase"] => {
 		if (!retirementEqual(read.commitment, participant.commitment)) retirementRefusal("native source image changed");
 		if (!["old", "prepared", "completed"].includes(read.phase)) retirementRefusal("native control malformed");
 		return read.phase;
@@ -1208,8 +1291,13 @@ export async function applyClosedEpochRetirementIntent(
 		// view or portable proof. Its next one-use CAS owns its own native check.
 		const after = await retirementReadback(failed, primary, async () => {
 			const observed = await participant.acquire(coordinator);
-			try { return { read: observed, phase: phaseOf(participant, observed) }; }
-			catch (error) { return releaseRetirementRead(observed, async () => { throw error; }); }
+			try {
+				return { read: observed, phase: phaseOf(participant, observed) };
+			} catch (error) {
+				return releaseRetirementRead(observed, async () => {
+					throw error;
+				});
+			}
 		});
 		if (after.phase !== next || failed)
 			return releaseRetirementRead(after.read, async () => {
@@ -1229,8 +1317,13 @@ export async function applyClosedEpochRetirementIntent(
 	for (const participant of participants) {
 		let read = await participant.acquire(coordinator);
 		let phase: ClosedEpochRetirementParticipantRead["phase"];
-		try { phase = phaseOf(participant, read); }
-		catch (primary) { return releaseRetirementRead(read, async () => { throw primary; }); }
+		try {
+			phase = phaseOf(participant, read);
+		} catch (primary) {
+			return releaseRetirementRead(read, async () => {
+				throw primary;
+			});
+		}
 		if (phase === "completed") {
 			await releaseRetirementRead(read, async () => undefined);
 			if (afterParticipantRelease !== undefined) await afterParticipantRelease();

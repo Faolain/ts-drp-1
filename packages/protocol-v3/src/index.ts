@@ -415,7 +415,9 @@ interface AnchorTrustApi {
 	): CurrentAnchorTrust | undefined;
 	[creatorAnchorTrustResolver](trust: CurrentAnchorTrust): CreatorAnchorTrustMaterial | undefined;
 	[creatorAnchorTrustSourceContextMinter](
-		currentTrust: CurrentAnchorTrust, exactCanonicalAnchorPreimageBytes: Uint8Array, detachedAnchorSignature: Uint8Array
+		currentTrust: CurrentAnchorTrust,
+		exactCanonicalAnchorPreimageBytes: Uint8Array,
+		detachedAnchorSignature: Uint8Array
 	): CurrentAnchorTrust | undefined;
 	[creatorAnchorTrustSuccessorMinter](
 		currentTrust: CurrentAnchorTrust,
@@ -1059,10 +1061,7 @@ function validateCertifiedMaterial(values: Readonly<Record<string, unknown>>): C
 	const validDelegatedGenesis = isSoloGenesis || (signerCount >= 2 && quorum >= 2 && quorum <= signerCount);
 	const validAttestedGenesis =
 		isSoloGenesis ||
-		(signerCount >= 4 &&
-			signerCount <= 8 &&
-			quorum >= Math.floor((2 * signerCount) / 3) + 1 &&
-			quorum <= signerCount);
+		(signerCount >= 4 && signerCount <= 8 && quorum >= Math.floor((2 * signerCount) / 3) + 1 && quorum <= signerCount);
 	if (
 		(profileId === "delegated-trusted-v1" && !validDelegatedGenesis) ||
 		(profileId === "attested-bft-v1" && !validAttestedGenesis)
@@ -1229,7 +1228,10 @@ export function createAnchorTrustApi(): AnchorTrustApi {
 				decoded.value.kind === "drp-anchor-trust-state";
 			// At most 128 records / 262,144 key characters: a steady room re-reads at most
 			// about 50 distinct records per client.
-			while (trustRecordVerdicts.size !== 0 && (trustRecordVerdicts.size >= 128 || trustRecordVerdictChars + key.length > 262_144)) {
+			while (
+				trustRecordVerdicts.size !== 0 &&
+				(trustRecordVerdicts.size >= 128 || trustRecordVerdictChars + key.length > 262_144)
+			) {
 				const oldest = trustRecordVerdicts.keys().next().value!;
 				trustRecordVerdicts.delete(oldest);
 				trustRecordVerdictChars -= oldest.length;
@@ -2009,25 +2011,45 @@ export function createAnchorTrustApi(): AnchorTrustApi {
 	};
 
 	const mintCreatorSourceContext = (
-		currentTrust: CurrentAnchorTrust, preimage: Uint8Array, detachedSignature: Uint8Array
+		currentTrust: CurrentAnchorTrust,
+		preimage: Uint8Array,
+		detachedSignature: Uint8Array
 	): CurrentAnchorTrust | undefined => {
 		try {
 			const currentState = registry.get(currentTrust);
 			if (currentState === undefined) return undefined;
-			const bytes = new intrinsicUint8Array(preimage), signature = new intrinsicUint8Array(detachedSignature);
+			const bytes = new intrinsicUint8Array(preimage),
+				signature = new intrinsicUint8Array(detachedSignature);
 			const decoded = decodeExact(bytes);
 			if (!decoded.ok || !isAnchorRecord(decoded.value)) return undefined;
-			const anchor = decoded.value, digestBytes = hashDomain(ANCHOR_DIGEST_DOMAIN, bytes), digest = bytesToHex(digestBytes);
-			if (anchor.cryptoSuiteId !== ACTIVE_ANCHOR_SUITE || anchor.objectId !== currentTrust.objectId ||
+			const anchor = decoded.value,
+				digestBytes = hashDomain(ANCHOR_DIGEST_DOMAIN, bytes),
+				digest = bytesToHex(digestBytes);
+			if (
+				anchor.cryptoSuiteId !== ACTIVE_ANCHOR_SUITE ||
+				anchor.objectId !== currentTrust.objectId ||
 				anchor.epoch > currentTrust.currentEpoch ||
 				(anchor.epoch === currentTrust.currentEpoch && digest !== currentTrust.currentAnchorDigest) ||
 				(anchor.epoch === 0 && digest !== currentTrust.genesisAnchorDigest) ||
-				anchor.profileDigest !== currentState.profileDigest || anchor.signerSetDigest !== currentState.signerSetDigest ||
-				!verifyStrictSignature(signature, digestBytes, currentState.publicKey)) return undefined;
-			return mintAnchorTrust(registry, {currentAnchorDigest: digest, currentEpoch: anchor.epoch,
-				genesisAnchorDigest: currentTrust.genesisAnchorDigest, objectId: currentTrust.objectId, profileId: currentTrust.profileId},
-				{...currentState, exactCanonicalCurrentAnchorPreimageBytes: bytes, detachedCurrentAnchorSignature: signature});
-		} catch { return undefined; }
+				anchor.profileDigest !== currentState.profileDigest ||
+				anchor.signerSetDigest !== currentState.signerSetDigest ||
+				!verifyStrictSignature(signature, digestBytes, currentState.publicKey)
+			)
+				return undefined;
+			return mintAnchorTrust(
+				registry,
+				{
+					currentAnchorDigest: digest,
+					currentEpoch: anchor.epoch,
+					genesisAnchorDigest: currentTrust.genesisAnchorDigest,
+					objectId: currentTrust.objectId,
+					profileId: currentTrust.profileId,
+				},
+				{ ...currentState, exactCanonicalCurrentAnchorPreimageBytes: bytes, detachedCurrentAnchorSignature: signature }
+			);
+		} catch {
+			return undefined;
+		}
 	};
 
 	return Object.freeze({
@@ -2294,7 +2316,10 @@ export type BuildAndSign = (
 
 export type TransactIssue = (scope: IssueScope, buildAndSign: BuildAndSign) => Promise<IssueCommit>;
 
-export type SignRegisteredVertexDigest = (registeredDigest: Uint8Array, ownedRequest?: OwnedSigningRequest) => Promise<Uint8Array>;
+export type SignRegisteredVertexDigest = (
+	registeredDigest: Uint8Array,
+	ownedRequest?: OwnedSigningRequest
+) => Promise<Uint8Array>;
 
 /** One vertex of a batch: its own clock, operation and optional settlement source. */
 export interface LocalVertexBatchEntry {
@@ -2328,7 +2353,11 @@ export type BuildAndSignBatch = (
 	firstAuthorSequence: number,
 	nativeSignAdmission?: UnsignedVertexBatchSignAdmission
 ) => Promise<readonly IssueCommit[]>;
-export type TransactIssueBatch = (scope: IssueScope, count: number, buildAndSign: BuildAndSignBatch) => Promise<readonly IssueCommit[]>;
+export type TransactIssueBatch = (
+	scope: IssueScope,
+	count: number,
+	buildAndSign: BuildAndSignBatch
+) => Promise<readonly IssueCommit[]>;
 
 export interface TransactionalVertexIssuer {
 	issue(input: LocalVertexInput): Promise<IssueCommit>;
@@ -3257,8 +3286,7 @@ function operationWithinCanonicalByteBudget(
 	schema: CompiledOperationSchema
 ): boolean {
 	return (
-		schema.maxCanonicalOperationBytes === undefined ||
-		canonicalWidth(operation) <= schema.maxCanonicalOperationBytes
+		schema.maxCanonicalOperationBytes === undefined || canonicalWidth(operation) <= schema.maxCanonicalOperationBytes
 	);
 }
 
@@ -3571,7 +3599,10 @@ export function applyPreparedBlueprintOperation(
 export function applyPreparedBlueprintOperationToCanonicalState(
 	input: ApplyPreparedBlueprintOperationToCanonicalStateInput
 ): PreparedBlueprintCanonicalStateResult {
-	return applyPreparedBlueprintOperationWith(input, "exactCanonicalStateBytes") as PreparedBlueprintCanonicalStateResult;
+	return applyPreparedBlueprintOperationWith(
+		input,
+		"exactCanonicalStateBytes"
+	) as PreparedBlueprintCanonicalStateResult;
 }
 
 /**
@@ -3599,10 +3630,8 @@ export function applyPreparedBlueprintOperationShared(
 	const runtimeState =
 		runtime !== null && typeof runtime === "object" ? preparedBlueprintRuntimes.get(runtime) : undefined;
 	if (runtimeState?.sharedState !== true) return applyPreparedBlueprintOperation(input);
-	const crossCheck =
-		options !== null && typeof options === "object" && Reflect.get(options, "crossCheck") === true;
-	if (!crossCheck)
-		return applyPreparedBlueprintOperationWith(input, "shared") as PreparedBlueprintOperationResult;
+	const crossCheck = options !== null && typeof options === "object" && Reflect.get(options, "crossCheck") === true;
+	if (!crossCheck) return applyPreparedBlueprintOperationWith(input, "shared") as PreparedBlueprintOperationResult;
 	let shared: PreparedBlueprintOperationResult | undefined, sharedError: unknown;
 	try {
 		shared = applyPreparedBlueprintOperationWith(input, "shared") as PreparedBlueprintOperationResult;
@@ -3670,12 +3699,21 @@ function applyPreparedBlueprintOperationWith(
 	if (stateField === "exactCanonicalStateBytes") {
 		const limits: unknown = ownDataProperty(input, "stateLimits", "blueprint application input");
 		assertClosedRecord(limits, ["maxBytes", "maxDepth", "maxItems"], "blueprint state limits");
-		const [maxBytes, maxDepth, maxItems] = (["maxBytes", "maxDepth", "maxItems"] as const)
-			.map(key => ownDataProperty(limits, key, "blueprint state limits"));
-		if (![maxBytes, maxDepth, maxItems].every(Number.isSafeInteger) || (maxBytes as number) < 1 ||
-			(maxDepth as number) < 0 || (maxItems as number) < 1)
+		const [maxBytes, maxDepth, maxItems] = (["maxBytes", "maxDepth", "maxItems"] as const).map((key) =>
+			ownDataProperty(limits, key, "blueprint state limits")
+		);
+		if (
+			![maxBytes, maxDepth, maxItems].every(Number.isSafeInteger) ||
+			(maxBytes as number) < 1 ||
+			(maxDepth as number) < 0 ||
+			(maxItems as number) < 1
+		)
 			throw new TypeError("blueprint state limits are invalid");
-		stateLimits = Object.freeze({ maxBytes: maxBytes as number, maxDepth: maxDepth as number, maxItems: maxItems as number });
+		stateLimits = Object.freeze({
+			maxBytes: maxBytes as number,
+			maxDepth: maxDepth as number,
+			maxItems: maxItems as number,
+		});
 	}
 	if (typeof expectedBlueprintDigest !== "string") {
 		return applicationFailure("BLUEPRINT_DIGEST_MISMATCH", "expected blueprint digest is invalid");
@@ -3705,8 +3743,10 @@ function applyPreparedBlueprintOperationWith(
 		// operation budget and the detached reducer input; there is no retained
 		// parsing or admission authority across calls.
 		const operationBytes = encodeCanonical(operation);
-		if (operationSchema.maxCanonicalOperationBytes !== undefined &&
-			operationBytes.byteLength > operationSchema.maxCanonicalOperationBytes) {
+		if (
+			operationSchema.maxCanonicalOperationBytes !== undefined &&
+			operationBytes.byteLength > operationSchema.maxCanonicalOperationBytes
+		) {
 			return applicationFailure("BLUEPRINT_OPERATION_INVALID", "operation does not match the prepared schema");
 		}
 		detachedOperation = decodeCanonical(operationBytes) as Readonly<Record<string, unknown>>;
@@ -3797,8 +3837,12 @@ function applyPreparedBlueprintOperationWith(
 		} catch {
 			stateWithinLimits = false;
 		}
-		if (!stateWithinLimits || stateLimits.maxBytes > CANONICAL_CLONE_LIMITS.maxBytes ||
-			stateLimits.maxDepth > CANONICAL_CLONE_LIMITS.maxDepth || stateLimits.maxItems > CANONICAL_CLONE_LIMITS.maxItems)
+		if (
+			!stateWithinLimits ||
+			stateLimits.maxBytes > CANONICAL_CLONE_LIMITS.maxBytes ||
+			stateLimits.maxDepth > CANONICAL_CLONE_LIMITS.maxDepth ||
+			stateLimits.maxItems > CANONICAL_CLONE_LIMITS.maxItems
+		)
 			decodedState = decodeCanonical(exactCanonicalStateBytes);
 		if (sharedState) assertPlainDataState(decodedState);
 		return Object.freeze({ output, exactCanonicalStateBytes, stateWithinLimits });
@@ -4004,8 +4048,14 @@ function createTransactionalVertexIssuerCore(
 		if (signingState.kind === "private-key-seed") return ed25519.sign(digest, signingState.privateKeySeed);
 		const retainedDigest = new intrinsicUint8Array(digest);
 		const callbackDigest = new intrinsicUint8Array(digest);
-		const callbackResult = await withAuthoredOperationSigningRequest(canonicalPreimageBytes, request =>
-			intrinsicReflectApply(signingState.signRegisteredVertexDigest, undefined, [callbackDigest, request]) as Promise<Uint8Array>);
+		const callbackResult = await withAuthoredOperationSigningRequest(
+			canonicalPreimageBytes,
+			(request) =>
+				intrinsicReflectApply(signingState.signRegisteredVertexDigest, undefined, [
+					callbackDigest,
+					request,
+				]) as Promise<Uint8Array>
+		);
 		const signature = copyExactRegisteredDigestSignature(callbackResult);
 		if (hasEd25519AsyncPrewarmHook()) await prewarmEd25519VerifyViaHook(signature, retainedDigest, publicKeyBytes);
 		if (!verifyEd25519RegisteredDigest(signature, retainedDigest, publicKeyBytes)) {
@@ -4015,12 +4065,17 @@ function createTransactionalVertexIssuerCore(
 	};
 
 	return {
-		async issueBatch(input: LocalVertexBatchInput, transactIssueBatch: TransactIssueBatch): Promise<readonly IssueCommit[]> {
+		async issueBatch(
+			input: LocalVertexBatchInput,
+			transactIssueBatch: TransactIssueBatch
+		): Promise<readonly IssueCommit[]> {
 			if (typeof transactIssueBatch !== "function") throw new TypeError("transactIssueBatch must be a function");
 			const entries = input.entries.map((entry) => ({
 				logicalTime: entry.logicalTime,
 				operation: admittedOperation(entry.operation),
-				...(entry.settlementSource === undefined ? {} : { settlementSource: detachCanonicalRecord(entry.settlementSource) }),
+				...(entry.settlementSource === undefined
+					? {}
+					: { settlementSource: detachCanonicalRecord(entry.settlementSource) }),
 			}));
 			if (entries.length === 0) throw new TypeError("a vertex batch has at least one entry");
 			const scope: IssueScope = { author, objectId: input.objectId };
@@ -4053,7 +4108,10 @@ function createTransactionalVertexIssuerCore(
 					for (let index = 0; index < preimages.length; index += 1) signed.push(await sign(index));
 					signatures = signed;
 				} else {
-					signatures = await nativeSignAdmission(preimages.map((bytes) => new intrinsicUint8Array(bytes)), sign);
+					signatures = await nativeSignAdmission(
+						preimages.map((bytes) => new intrinsicUint8Array(bytes)),
+						sign
+					);
 				}
 				// A native admission may stop the batch: the commits of its signed prefix (at least one row).
 				if (
@@ -4064,7 +4122,11 @@ function createTransactionalVertexIssuerCore(
 					throw new TypeError("batch signatures do not match its vertices");
 				return preimages.slice(0, signatures.length).map((canonicalPreimageBytes, index) => {
 					const authorSequence = firstAuthorSequence + index;
-					const envelope: SignedVertexEnvelope = { canonicalPreimageBytes, digest: digests[index]!, signature: signatures[index]! };
+					const envelope: SignedVertexEnvelope = {
+						canonicalPreimageBytes,
+						digest: digests[index]!,
+						signature: signatures[index]!,
+					};
 					return {
 						authorSequence,
 						envelope,
@@ -4083,7 +4145,9 @@ function createTransactionalVertexIssuerCore(
 				logicalTime: input.logicalTime,
 				objectId: input.objectId,
 				operation,
-				...(input.settlementSource === undefined ? {} : { settlementSource: detachCanonicalRecord(input.settlementSource) }),
+				...(input.settlementSource === undefined
+					? {}
+					: { settlementSource: detachCanonicalRecord(input.settlementSource) }),
 			};
 			const scope: IssueScope = { author, objectId: detachedInput.objectId };
 
@@ -5546,7 +5610,9 @@ export function copyCanonicalForAdmittedView(value: unknown, preserveRecordProto
 		for (;;) {
 			const step = intrinsicReflectApply(intrinsicSetIteratorNext, iterator, []);
 			if (step.done === true) break;
-			intrinsicReflectApply(intrinsicSetAdd, output, [copyCanonicalForAdmittedView(step.value, preserveRecordPrototype)]);
+			intrinsicReflectApply(intrinsicSetAdd, output, [
+				copyCanonicalForAdmittedView(step.value, preserveRecordPrototype),
+			]);
 		}
 		return intrinsicObjectFreeze(output);
 	}
@@ -5558,7 +5624,10 @@ export function copyCanonicalForAdmittedView(value: unknown, preserveRecordProto
 	if (prototype !== intrinsicObjectPrototype && prototype !== null) {
 		throw new TypeError("canonical record must be plain");
 	}
-	const output = intrinsicObjectCreate(preserveRecordPrototype ? prototype : intrinsicObjectPrototype) as Record<string, unknown>;
+	const output = intrinsicObjectCreate(preserveRecordPrototype ? prototype : intrinsicObjectPrototype) as Record<
+		string,
+		unknown
+	>;
 	const keys = intrinsicReflectOwnKeys(value);
 	for (let index = 0; index < keys.length; index++) {
 		const key = keys[index];
@@ -5665,7 +5734,9 @@ function admittedVertexView(authenticated: AuthenticatedReceivedVertex): Admitte
 		dependencies,
 		operation,
 		digest,
-		...(sourceSettlement === undefined ? {} : { settlementSource: copyCanonicalForAdmittedView(sourceSettlement) as Readonly<Record<string, unknown>> }),
+		...(sourceSettlement === undefined
+			? {}
+			: { settlementSource: copyCanonicalForAdmittedView(sourceSettlement) as Readonly<Record<string, unknown>> }),
 	});
 }
 

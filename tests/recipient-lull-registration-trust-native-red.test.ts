@@ -110,7 +110,9 @@ it("a member's lull pass reconciles with its registration's trust (native, canva
 			observed.push({
 				epoch: epoch + 1,
 				lull: lull.kind,
-				settle: window.filter((event) => event.kind === "recipient-lull-turnover-settle").map((event) => event as unknown as Settle),
+				settle: window
+					.filter((event) => event.kind === "recipient-lull-turnover-settle")
+					.map((event) => event as unknown as Settle),
 				reconcile: window
 					.filter((event) => event.phase === "reconcile" && String(event.kind).startsWith("closed-native-preparation-"))
 					.map((event) => event.epoch ?? null),

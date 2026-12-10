@@ -26,14 +26,22 @@ const enabled = env.CREATOR_CONNECT_MEASURE === "1";
 const output = env.CREATOR_CONNECT_OUT ?? join(tmpdir(), `creator-connect-${Date.now()}`);
 const samples = Number(env.CREATOR_CONNECT_SAMPLES ?? 20);
 const modes = (env.CREATOR_CONNECT_MODES ?? "direct,bootstrap").split(",");
-const discoveryMs = env.CREATOR_CONNECT_DISCOVERY_MS === undefined ? undefined : Number(env.CREATOR_CONNECT_DISCOVERY_MS);
+const discoveryMs =
+	env.CREATOR_CONNECT_DISCOVERY_MS === undefined ? undefined : Number(env.CREATOR_CONNECT_DISCOVERY_MS);
 const giveUpMs = Number(env.CREATOR_CONNECT_GIVE_UP_MS ?? 15_000);
 const QUEUE = "creator-connect-probe";
 
 const pct = (values: readonly number[]) => {
 	const sorted = [...values].sort((a, b) => a - b);
 	const at = (p: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] ?? null;
-	return { n: sorted.length, min: sorted[0] ?? null, p50: at(0.5), p90: at(0.9), p99: at(0.99), max: sorted.at(-1) ?? null };
+	return {
+		n: sorted.length,
+		min: sorted[0] ?? null,
+		p50: at(0.5),
+		p90: at(0.9),
+		p99: at(0.99),
+		max: sorted.at(-1) ?? null,
+	};
 };
 
 const quiet = { log_config: { level: "silent" as const } };
@@ -46,7 +54,14 @@ function probe(sender: string, data: Uint8Array): Message {
 function directNode() {
 	return new DRPNetworkNode(
 		{ bootstrap_peers: [], listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"], ...quiet },
-		{ hostPolicy: { bootstrapDiscovery: false, coldStartPubsubDiscovery: false, gossipSubPeerExchange: false, ...loopback } }
+		{
+			hostPolicy: {
+				bootstrapDiscovery: false,
+				coldStartPubsubDiscovery: false,
+				gossipSubPeerExchange: false,
+				...loopback,
+			},
+		}
 	);
 }
 
@@ -119,11 +134,17 @@ it.skipIf(!enabled)(
 								(error: unknown) => (marks.firstSendError = String(error).slice(0, 120))
 							);
 							const echoStart = sentAt;
-							void echoArrived.then(() => (marks.firstEchoRttMs = Math.round((performance.now() - echoStart) * 10) / 10));
+							void echoArrived.then(
+								() => (marks.firstEchoRttMs = Math.round((performance.now() - echoStart) * 10) / 10)
+							);
 						} else marks.otherConnectedAt ??= at();
 					});
 					creator.subscribeToMessageQueue((message: Message) => {
-						if (message.type === MessageType.MESSAGE_TYPE_CUSTOM && message.objectId === QUEUE && message.sender === member.peerId)
+						if (
+							message.type === MessageType.MESSAGE_TYPE_CUSTOM &&
+							message.objectId === QUEUE &&
+							message.sender === member.peerId
+						)
 							echoed();
 					});
 					running.push(creator);
@@ -150,20 +171,22 @@ it.skipIf(!enabled)(
 			}
 		}
 		const pick = (mode: string, key: string) =>
-			results.filter((value) => value.mode === mode && typeof value[key] === "number").map((value) => value[key] as number);
+			results
+				.filter((value) => value.mode === mode && typeof value[key] === "number")
+				.map((value) => value[key] as number);
 		const summary = Object.fromEntries(
 			modes.map((mode) => [
 				mode,
 				{
 					...Object.fromEntries(
-						["startedAt", "otherConnectedAt", "memberConnectedAt", "firstEchoRttMs", "firstSendResolvedMs"].map((key) => [
-							key,
-							pct(pick(mode, key)),
-						])
+						["startedAt", "otherConnectedAt", "memberConnectedAt", "firstEchoRttMs", "firstSendResolvedMs"].map(
+							(key) => [key, pct(pick(mode, key))]
+						)
 					),
 					gaveUp: results.filter((value) => value.mode === mode && value.outcome === "gave-up").length,
-					firstSendLost: results.filter((value) => value.mode === mode && value.outcome === "connected" && value.echoed !== true)
-						.length,
+					firstSendLost: results.filter(
+						(value) => value.mode === mode && value.outcome === "connected" && value.echoed !== true
+					).length,
 				},
 			])
 		);

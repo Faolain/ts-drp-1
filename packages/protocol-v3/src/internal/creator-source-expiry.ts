@@ -8,8 +8,20 @@ export const CREATOR_SOURCE_EXPIRY_RECEIPT_KIND = "creator-source-expiry-1";
 export const CREATOR_SOURCE_EXPIRY_DOMAIN = "ts-drp/settlement-source-expiry/v1";
 /** Recorded native-head identity domain (Q5: a new head-record domain). */
 export const CREATOR_SOURCE_EXPIRY_HEAD_DOMAIN = "ts-drp/settlement-source-expiry-head/v1";
-const KEYS = Object.freeze(["kind", "version", "objectId", "pinnedGenesisAnchorDigest", "sourceAuthor", "sourceSequence",
-	"sourceDigest", "sourceContextDigest", "signingEpoch", "signingAnchorDigest", "signingNativeHeadDigest", "signingFloorDigest"]);
+const KEYS = Object.freeze([
+	"kind",
+	"version",
+	"objectId",
+	"pinnedGenesisAnchorDigest",
+	"sourceAuthor",
+	"sourceSequence",
+	"sourceDigest",
+	"sourceContextDigest",
+	"signingEpoch",
+	"signingAnchorDigest",
+	"signingNativeHeadDigest",
+	"signingFloorDigest",
+]);
 /** Receipt carriers are a closed flat record; this bounds decoding only. */
 export const CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS = Object.freeze({ maxBytes: 16_384, maxDepth: 2, maxItems: 64 });
 
@@ -31,11 +43,20 @@ export interface CreatorSourceExpiryReceipt {
 /** Original unsigned local-author abandonment schema, including exact current
  * native-head and whole-floor digests. These identities never grant freshness. */
 export function creatorSourceExpiryFields(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-	return {kind: CREATOR_SOURCE_EXPIRY_RECEIPT_KIND, version: 1, objectId: input.objectId,
-		pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest, sourceAuthor: input.sourceAuthor,
-		sourceSequence: input.sourceSequence, sourceDigest: input.sourceDigest, sourceContextDigest: input.sourceContextDigest,
-		signingEpoch: input.signingEpoch, signingAnchorDigest: input.signingAnchorDigest,
-		signingNativeHeadDigest: input.signingNativeHeadDigest, signingFloorDigest: input.signingFloorDigest};
+	return {
+		kind: CREATOR_SOURCE_EXPIRY_RECEIPT_KIND,
+		version: 1,
+		objectId: input.objectId,
+		pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+		sourceAuthor: input.sourceAuthor,
+		sourceSequence: input.sourceSequence,
+		sourceDigest: input.sourceDigest,
+		sourceContextDigest: input.sourceContextDigest,
+		signingEpoch: input.signingEpoch,
+		signingAnchorDigest: input.signingAnchorDigest,
+		signingNativeHeadDigest: input.signingNativeHeadDigest,
+		signingFloorDigest: input.signingFloorDigest,
+	};
 }
 
 const hex64 = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
@@ -48,23 +69,46 @@ const ordinal = (value: unknown): value is number => Number.isSafeInteger(value)
  * @param exactCanonicalReceiptBytes - Candidate receipt bytes.
  * @returns The detached receipt, or undefined for any deviation.
  */
-export function openCreatorSourceExpiryReceipt(exactCanonicalReceiptBytes: unknown): CreatorSourceExpiryReceipt | undefined {
+export function openCreatorSourceExpiryReceipt(
+	exactCanonicalReceiptBytes: unknown
+): CreatorSourceExpiryReceipt | undefined {
 	try {
-		if (!(exactCanonicalReceiptBytes instanceof Uint8Array) ||
-			exactCanonicalReceiptBytes.byteLength > CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS.maxBytes) return undefined;
+		if (
+			!(exactCanonicalReceiptBytes instanceof Uint8Array) ||
+			exactCanonicalReceiptBytes.byteLength > CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS.maxBytes
+		)
+			return undefined;
 		const bytes = new Uint8Array(exactCanonicalReceiptBytes);
 		const value = decodeCanonical(bytes, CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS);
-		if (value === null || typeof value !== "object" || Array.isArray(value) || (Object.getPrototypeOf(value) !== null && Object.getPrototypeOf(value) !== Object.prototype)) return undefined;
+		if (
+			value === null ||
+			typeof value !== "object" ||
+			Array.isArray(value) ||
+			(Object.getPrototypeOf(value) !== null && Object.getPrototypeOf(value) !== Object.prototype)
+		)
+			return undefined;
 		const record = value as Record<string, unknown>;
 		const keys = Object.keys(record);
-		if (keys.length !== KEYS.length || !KEYS.every(key => Object.hasOwn(record, key)) ||
-			record.kind !== CREATOR_SOURCE_EXPIRY_RECEIPT_KIND || record.version !== 1 ||
-			typeof record.objectId !== "string" || record.objectId.length === 0 ||
-			!hex64(record.pinnedGenesisAnchorDigest) || !hex64(record.sourceAuthor) || !ordinal(record.sourceSequence) ||
-			!bytes32(record.sourceDigest) || !bytes32(record.sourceContextDigest) || !ordinal(record.signingEpoch) ||
-			!hex64(record.signingAnchorDigest) || !bytes32(record.signingNativeHeadDigest) || !bytes32(record.signingFloorDigest) ||
-			compareBytes(encodeCanonical(record, CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS), bytes) !== 0) return undefined;
-		return Object.freeze({...record}) as unknown as CreatorSourceExpiryReceipt;
+		if (
+			keys.length !== KEYS.length ||
+			!KEYS.every((key) => Object.hasOwn(record, key)) ||
+			record.kind !== CREATOR_SOURCE_EXPIRY_RECEIPT_KIND ||
+			record.version !== 1 ||
+			typeof record.objectId !== "string" ||
+			record.objectId.length === 0 ||
+			!hex64(record.pinnedGenesisAnchorDigest) ||
+			!hex64(record.sourceAuthor) ||
+			!ordinal(record.sourceSequence) ||
+			!bytes32(record.sourceDigest) ||
+			!bytes32(record.sourceContextDigest) ||
+			!ordinal(record.signingEpoch) ||
+			!hex64(record.signingAnchorDigest) ||
+			!bytes32(record.signingNativeHeadDigest) ||
+			!bytes32(record.signingFloorDigest) ||
+			compareBytes(encodeCanonical(record, CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS), bytes) !== 0
+		)
+			return undefined;
+		return Object.freeze({ ...record }) as unknown as CreatorSourceExpiryReceipt;
 	} catch {
 		return undefined;
 	}
@@ -86,13 +130,17 @@ export function creatorSourceExpiryDigest(exactCanonicalReceiptBytes: Uint8Array
  * @param signature - Detached 64-byte signature.
  * @returns The opened receipt when the signature verifies.
  */
-export function verifyCreatorSourceExpiryReceipt(exactCanonicalReceiptBytes: Uint8Array,
-	signature: Uint8Array): CreatorSourceExpiryReceipt | undefined {
+export function verifyCreatorSourceExpiryReceipt(
+	exactCanonicalReceiptBytes: Uint8Array,
+	signature: Uint8Array
+): CreatorSourceExpiryReceipt | undefined {
 	const receipt = openCreatorSourceExpiryReceipt(exactCanonicalReceiptBytes);
 	if (receipt === undefined || !(signature instanceof Uint8Array) || signature.byteLength !== 64) return undefined;
 	try {
-		const publicKey = Uint8Array.from(receipt.sourceAuthor.match(/../gu)!.map(byte => Number.parseInt(byte, 16)));
-		return verifyEd25519(signature, creatorSourceExpiryDigest(exactCanonicalReceiptBytes), publicKey) ? receipt : undefined;
+		const publicKey = Uint8Array.from(receipt.sourceAuthor.match(/../gu)!.map((byte) => Number.parseInt(byte, 16)));
+		return verifyEd25519(signature, creatorSourceExpiryDigest(exactCanonicalReceiptBytes), publicKey)
+			? receipt
+			: undefined;
 	} catch {
 		return undefined;
 	}
@@ -109,9 +157,25 @@ export function verifyCreatorSourceExpiryReceipt(exactCanonicalReceiptBytes: Uin
  * expiry domain by the same owned key (a distinct closed kind, never read as an expiry).
  */
 export const CREATOR_REPLACED_SOURCE_RECEIPT_KIND = "creator-replaced-source-1";
-const REPLACED_KEYS = Object.freeze(["kind", "version", "objectId", "pinnedGenesisAnchorDigest", "sourceAuthor", "sourceSequence",
-	"sourceDigest", "sourceEpoch", "replacementSequence", "frontierCurrentEpoch", "frontierAdmissionEpoch", "frontierTerminalThrough",
-	"guardSequence", "signingEpoch", "signingAnchorDigest", "signingNativeHeadDigest", "signingFloorDigest"]);
+const REPLACED_KEYS = Object.freeze([
+	"kind",
+	"version",
+	"objectId",
+	"pinnedGenesisAnchorDigest",
+	"sourceAuthor",
+	"sourceSequence",
+	"sourceDigest",
+	"sourceEpoch",
+	"replacementSequence",
+	"frontierCurrentEpoch",
+	"frontierAdmissionEpoch",
+	"frontierTerminalThrough",
+	"guardSequence",
+	"signingEpoch",
+	"signingAnchorDigest",
+	"signingNativeHeadDigest",
+	"signingFloorDigest",
+]);
 
 export interface CreatorReplacedSourceReceipt {
 	readonly kind: typeof CREATOR_REPLACED_SOURCE_RECEIPT_KIND;
@@ -134,14 +198,28 @@ export interface CreatorReplacedSourceReceipt {
 }
 
 /** Unsigned replaced-source receipt schema (single definition, also used for sizing). */
-export function creatorReplacedSourceFields(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-	return {kind: CREATOR_REPLACED_SOURCE_RECEIPT_KIND, version: 1, objectId: input.objectId,
-		pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest, sourceAuthor: input.sourceAuthor,
-		sourceSequence: input.sourceSequence, sourceDigest: input.sourceDigest, sourceEpoch: input.sourceEpoch,
-		replacementSequence: input.replacementSequence, frontierCurrentEpoch: input.frontierCurrentEpoch,
-		frontierAdmissionEpoch: input.frontierAdmissionEpoch, frontierTerminalThrough: input.frontierTerminalThrough,
-		guardSequence: input.guardSequence, signingEpoch: input.signingEpoch, signingAnchorDigest: input.signingAnchorDigest,
-		signingNativeHeadDigest: input.signingNativeHeadDigest, signingFloorDigest: input.signingFloorDigest};
+export function creatorReplacedSourceFields(
+	input: Readonly<Record<string, unknown>>
+): Readonly<Record<string, unknown>> {
+	return {
+		kind: CREATOR_REPLACED_SOURCE_RECEIPT_KIND,
+		version: 1,
+		objectId: input.objectId,
+		pinnedGenesisAnchorDigest: input.pinnedGenesisAnchorDigest,
+		sourceAuthor: input.sourceAuthor,
+		sourceSequence: input.sourceSequence,
+		sourceDigest: input.sourceDigest,
+		sourceEpoch: input.sourceEpoch,
+		replacementSequence: input.replacementSequence,
+		frontierCurrentEpoch: input.frontierCurrentEpoch,
+		frontierAdmissionEpoch: input.frontierAdmissionEpoch,
+		frontierTerminalThrough: input.frontierTerminalThrough,
+		guardSequence: input.guardSequence,
+		signingEpoch: input.signingEpoch,
+		signingAnchorDigest: input.signingAnchorDigest,
+		signingNativeHeadDigest: input.signingNativeHeadDigest,
+		signingFloorDigest: input.signingFloorDigest,
+	};
 }
 
 /**
@@ -152,26 +230,53 @@ export function creatorReplacedSourceFields(input: Readonly<Record<string, unkno
  * @param windowEpochs - The settlement window (V3_SETTLEMENT_OWN_WINDOW_EPOCHS).
  * @returns The detached receipt, or undefined for any deviation.
  */
-export function openCreatorReplacedSourceReceipt(exactCanonicalReceiptBytes: unknown, windowEpochs = 4): CreatorReplacedSourceReceipt | undefined {
+export function openCreatorReplacedSourceReceipt(
+	exactCanonicalReceiptBytes: unknown,
+	windowEpochs = 4
+): CreatorReplacedSourceReceipt | undefined {
 	try {
-		if (!(exactCanonicalReceiptBytes instanceof Uint8Array) ||
-			exactCanonicalReceiptBytes.byteLength > CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS.maxBytes) return undefined;
+		if (
+			!(exactCanonicalReceiptBytes instanceof Uint8Array) ||
+			exactCanonicalReceiptBytes.byteLength > CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS.maxBytes
+		)
+			return undefined;
 		const bytes = new Uint8Array(exactCanonicalReceiptBytes);
 		const value = decodeCanonical(bytes, CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS);
-		if (value === null || typeof value !== "object" || Array.isArray(value) || (Object.getPrototypeOf(value) !== null && Object.getPrototypeOf(value) !== Object.prototype)) return undefined;
+		if (
+			value === null ||
+			typeof value !== "object" ||
+			Array.isArray(value) ||
+			(Object.getPrototypeOf(value) !== null && Object.getPrototypeOf(value) !== Object.prototype)
+		)
+			return undefined;
 		const record = value as Record<string, unknown>;
 		const keys = Object.keys(record);
 		const ordinalOrNull = (field: unknown): field is number | null => field === null || ordinal(field);
-		if (keys.length !== REPLACED_KEYS.length || !REPLACED_KEYS.every(key => Object.hasOwn(record, key)) ||
-			record.kind !== CREATOR_REPLACED_SOURCE_RECEIPT_KIND || record.version !== 1 ||
-			typeof record.objectId !== "string" || record.objectId.length === 0 ||
-			!hex64(record.pinnedGenesisAnchorDigest) || !hex64(record.sourceAuthor) || !ordinal(record.sourceSequence) ||
-			!bytes32(record.sourceDigest) || !ordinal(record.sourceEpoch) || !ordinal(record.replacementSequence) ||
-			!ordinal(record.frontierCurrentEpoch) || !ordinal(record.frontierAdmissionEpoch) ||
-			!ordinalOrNull(record.frontierTerminalThrough) || !ordinalOrNull(record.guardSequence) || !ordinal(record.signingEpoch) ||
-			!hex64(record.signingAnchorDigest) || !bytes32(record.signingNativeHeadDigest) || !bytes32(record.signingFloorDigest) ||
-			compareBytes(encodeCanonical(record, CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS), bytes) !== 0) return undefined;
-		const receipt = Object.freeze({...record}) as unknown as CreatorReplacedSourceReceipt;
+		if (
+			keys.length !== REPLACED_KEYS.length ||
+			!REPLACED_KEYS.every((key) => Object.hasOwn(record, key)) ||
+			record.kind !== CREATOR_REPLACED_SOURCE_RECEIPT_KIND ||
+			record.version !== 1 ||
+			typeof record.objectId !== "string" ||
+			record.objectId.length === 0 ||
+			!hex64(record.pinnedGenesisAnchorDigest) ||
+			!hex64(record.sourceAuthor) ||
+			!ordinal(record.sourceSequence) ||
+			!bytes32(record.sourceDigest) ||
+			!ordinal(record.sourceEpoch) ||
+			!ordinal(record.replacementSequence) ||
+			!ordinal(record.frontierCurrentEpoch) ||
+			!ordinal(record.frontierAdmissionEpoch) ||
+			!ordinalOrNull(record.frontierTerminalThrough) ||
+			!ordinalOrNull(record.guardSequence) ||
+			!ordinal(record.signingEpoch) ||
+			!hex64(record.signingAnchorDigest) ||
+			!bytes32(record.signingNativeHeadDigest) ||
+			!bytes32(record.signingFloorDigest) ||
+			compareBytes(encodeCanonical(record, CREATOR_SOURCE_EXPIRY_RECEIPT_LIMITS), bytes) !== 0
+		)
+			return undefined;
+		const receipt = Object.freeze({ ...record }) as unknown as CreatorReplacedSourceReceipt;
 		return creatorReplacedSourceSettled(receipt, windowEpochs) ? receipt : undefined;
 	} catch {
 		return undefined;
@@ -188,12 +293,21 @@ export function openCreatorReplacedSourceReceipt(exactCanonicalReceiptBytes: unk
  * @returns Whether the statement holds.
  */
 export function creatorReplacedSourceSettled(receipt: CreatorReplacedSourceReceipt, windowEpochs: number): boolean {
-	const tt = receipt.frontierTerminalThrough, guard = receipt.guardSequence;
-	if (receipt.signingEpoch !== receipt.frontierCurrentEpoch || receipt.sourceEpoch >= receipt.frontierCurrentEpoch ||
-		receipt.frontierAdmissionEpoch > receipt.frontierCurrentEpoch || receipt.replacementSequence <= receipt.sourceSequence) return false;
+	const tt = receipt.frontierTerminalThrough,
+		guard = receipt.guardSequence;
+	if (
+		receipt.signingEpoch !== receipt.frontierCurrentEpoch ||
+		receipt.sourceEpoch >= receipt.frontierCurrentEpoch ||
+		receipt.frontierAdmissionEpoch > receipt.frontierCurrentEpoch ||
+		receipt.replacementSequence <= receipt.sourceSequence
+	)
+		return false;
 	if (tt !== null && receipt.sourceSequence <= tt) return guard === null;
-	return receipt.sourceEpoch >= receipt.frontierAdmissionEpoch && receipt.sourceEpoch <= receipt.frontierCurrentEpoch - windowEpochs &&
-		(guard === null ? receipt.sourceSequence === (tt ?? -1) + 1 : guard <= receipt.sourceSequence);
+	return (
+		receipt.sourceEpoch >= receipt.frontierAdmissionEpoch &&
+		receipt.sourceEpoch <= receipt.frontierCurrentEpoch - windowEpochs &&
+		(guard === null ? receipt.sourceSequence === (tt ?? -1) + 1 : guard <= receipt.sourceSequence)
+	);
 }
 
 /**
@@ -203,13 +317,18 @@ export function creatorReplacedSourceSettled(receipt: CreatorReplacedSourceRecei
  * @param windowEpochs - The settlement window.
  * @returns The opened receipt when the signature verifies.
  */
-export function verifyCreatorReplacedSourceReceipt(exactCanonicalReceiptBytes: Uint8Array, signature: Uint8Array,
-	windowEpochs = 4): CreatorReplacedSourceReceipt | undefined {
+export function verifyCreatorReplacedSourceReceipt(
+	exactCanonicalReceiptBytes: Uint8Array,
+	signature: Uint8Array,
+	windowEpochs = 4
+): CreatorReplacedSourceReceipt | undefined {
 	const receipt = openCreatorReplacedSourceReceipt(exactCanonicalReceiptBytes, windowEpochs);
 	if (receipt === undefined || !(signature instanceof Uint8Array) || signature.byteLength !== 64) return undefined;
 	try {
-		const publicKey = Uint8Array.from(receipt.sourceAuthor.match(/../gu)!.map(byte => Number.parseInt(byte, 16)));
-		return verifyEd25519(signature, creatorSourceExpiryDigest(exactCanonicalReceiptBytes), publicKey) ? receipt : undefined;
+		const publicKey = Uint8Array.from(receipt.sourceAuthor.match(/../gu)!.map((byte) => Number.parseInt(byte, 16)));
+		return verifyEd25519(signature, creatorSourceExpiryDigest(exactCanonicalReceiptBytes), publicKey)
+			? receipt
+			: undefined;
 	} catch {
 		return undefined;
 	}
@@ -222,5 +341,8 @@ export function verifyCreatorReplacedSourceReceipt(exactCanonicalReceiptBytes: U
  * @returns The author of an admissible receipt, or undefined.
  */
 export function openCreatorSourceAuthorReceiptAuthor(exactCanonicalReceiptBytes: unknown): string | undefined {
-	return (openCreatorSourceExpiryReceipt(exactCanonicalReceiptBytes) ?? openCreatorReplacedSourceReceipt(exactCanonicalReceiptBytes))?.sourceAuthor;
+	return (
+		openCreatorSourceExpiryReceipt(exactCanonicalReceiptBytes) ??
+		openCreatorReplacedSourceReceipt(exactCanonicalReceiptBytes)
+	)?.sourceAuthor;
 }

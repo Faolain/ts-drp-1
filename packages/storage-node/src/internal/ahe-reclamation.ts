@@ -98,9 +98,9 @@ function loadSnapshot(connection: DatabaseSync, objectId: string, bounded = fals
 	const t = aheTablesFor(connection);
 	const parsedObjectId = parseStorageObjectId(objectId);
 	if (!parsedObjectId.ok) throw createAheReclamationError("AHE_RECLAMATION_INVALID_ARGUMENT", "object ID invalid");
-	const objectRow = cachedStatement(connection, `SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(objectId) as
-		| Row
-		| undefined;
+	const objectRow = cachedStatement(connection, `SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(
+		objectId
+	) as Row | undefined;
 	let head: ExpectedHead = { kind: "none", objectId: parsedObjectId.value };
 	if (objectRow !== undefined && objectRow.head_record !== null) {
 		const decoded = decodeHeadRecordV1(databaseBytes(objectRow.head_record));
@@ -300,7 +300,10 @@ export function applyNodeBoundedAheReclamation(
 		expectCount(
 			store,
 			changed(
-				cachedStatement(connection, `UPDATE ${t.generations} SET record = ? WHERE object_id = ? AND generation_id = ?`).run(
+				cachedStatement(
+					connection,
+					`UPDATE ${t.generations} SET record = ? WHERE object_id = ? AND generation_id = ?`
+				).run(
 					encodeGenerationRecordV1(decision.floor.rewrittenGeneration),
 					captured.objectId,
 					captured.lineageFloor.generationId
@@ -445,7 +448,10 @@ interface NodeAheRetentionState {
 	readonly headRecordBytes: Uint8Array;
 	readonly head: ExpectedHead;
 	readonly generations: Map<string, Readonly<{ record: GenerationRecord; raw: unknown; key: readonly string[] }>>;
-	readonly promotions: Map<string, Readonly<{ promotion: AheReclamationPromotion; raw: unknown; key: readonly string[] }>>;
+	readonly promotions: Map<
+		string,
+		Readonly<{ promotion: AheReclamationPromotion; raw: unknown; key: readonly string[] }>
+	>;
 	readonly blobs: Map<string, Readonly<{ bytes: Uint8Array; raw: unknown }>>;
 }
 
@@ -455,9 +461,9 @@ function loadNodeRetentionState(
 	book: RoomRetentionProofBook
 ): NodeAheRetentionState {
 	const t = aheTablesFor(connection);
-	const headRow = cachedStatement(connection, `SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(objectId) as
-		| Row
-		| undefined;
+	const headRow = cachedStatement(connection, `SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(
+		objectId
+	) as Row | undefined;
 	if (headRow === undefined || !(headRow.head_record instanceof Uint8Array)) return aheRetentionCorrupt("head-absent");
 	const headRecordBytes = new Uint8Array(headRow.head_record);
 	const rawHead = { objectId, record: headRecordBytes };
@@ -476,7 +482,8 @@ function loadNodeRetentionState(
 
 	const generations = new Map<string, Readonly<{ record: GenerationRecord; raw: unknown; key: readonly string[] }>>();
 	for (const row of generationRows) {
-		if (!(row.record instanceof Uint8Array) || typeof row.generation_id !== "string") return aheRetentionCorrupt("generation");
+		if (!(row.record instanceof Uint8Array) || typeof row.generation_id !== "string")
+			return aheRetentionCorrupt("generation");
 		const recBytes = new Uint8Array(row.record);
 		const decoded = decodeGenerationRecordV1(recBytes);
 		if (!decoded.ok || decoded.value.objectId !== objectId || decoded.value.generationId !== row.generation_id)
@@ -533,7 +540,9 @@ function loadNodeRetentionState(
 function retentionRows(state: NodeAheRetentionState): readonly GenerationRecord[] {
 	return [...state.generations.values()]
 		.map((row) => row.record)
-		.sort((left, right) => (left.generationId < right.generationId ? -1 : left.generationId > right.generationId ? 1 : 0));
+		.sort((left, right) =>
+			left.generationId < right.generationId ? -1 : left.generationId > right.generationId ? 1 : 0
+		);
 }
 
 function retentionCensus(state: NodeAheRetentionState): Readonly<{
@@ -543,7 +552,10 @@ function retentionCensus(state: NodeAheRetentionState): Readonly<{
 	const rows = retentionRows(state);
 	return {
 		recordDigests: rows.map(recordDigest),
-		identities: rows.map((row) => ({ generationId: row.generationId, identityDigest: aheRetirementGenerationIdentity(row) })),
+		identities: rows.map((row) => ({
+			generationId: row.generationId,
+			identityDigest: aheRetirementGenerationIdentity(row),
+		})),
 	};
 }
 
@@ -607,7 +619,8 @@ export const nodeAheRetentionSection: NodeRoomRetentionSection = Object.freeze<N
 			? RETENTION_ABSENT_BASE
 			: chargeRetentionRow(book, "ahe", "retirement_controls", objectId, {
 					objectId,
-					record: rawControlRow.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : rawControlRow.record,
+					record:
+						rawControlRow.record instanceof Uint8Array ? new Uint8Array(rawControlRow.record) : rawControlRow.record,
 				});
 
 		let control: AheRetirementControl;
@@ -721,7 +734,8 @@ export const nodeAheRetentionSection: NodeRoomRetentionSection = Object.freeze<N
 				promotionDeletes.push(id);
 			}
 			for (const generationId of decision.deleteGenerationIds) {
-				if (!state.generations.has(generationId) || !original.has(generationId)) return aheRetentionCorrupt("generation");
+				if (!state.generations.has(generationId) || !original.has(generationId))
+					return aheRetentionCorrupt("generation");
 				state.generations.delete(generationId);
 				rewritten.delete(generationId);
 				generationDeletes.push(generationId);
@@ -813,16 +827,16 @@ export const nodeAheRetentionSection: NodeRoomRetentionSection = Object.freeze<N
 					.filter((hole) => hole.epoch <= completed.throughEpoch)
 					.some(
 						(hole) =>
-							!completed.snapshotHoles.some((prior) =>
-								canonicalValuesEqual(prior, hole, RETENTION_SMALL_LIMITS)
-							)
+							!completed.snapshotHoles.some((prior) => canonicalValuesEqual(prior, hole, RETENTION_SMALL_LIMITS))
 					))
 		)
 			retentionStale("ahe:monotone");
 
 		const post = retentionCensus(state);
 		const current = control;
-		let composed: Readonly<{ value: { objectId: string; record: Uint8Array }; control: AheRetirementControl }> | undefined;
+		let composed:
+			| Readonly<{ value: { objectId: string; record: Uint8Array }; control: AheRetirementControl }>
+			| undefined;
 
 		const section: NodeRoomRetentionSectionDraft = Object.freeze({
 			owner: "ahe" as const,
@@ -892,7 +906,8 @@ export const nodeAheRetentionSection: NodeRoomRetentionSection = Object.freeze<N
 					writeBook.write({ kind: "delete", owner: "ahe", store: row.store });
 					if (row.store === "promotions") {
 						const k = row.key as readonly [string, string, string];
-						if (Number(deletePromotion.run(k[0], k[1], k[2]).changes) !== 1) return aheRetentionCorrupt("promotion-count");
+						if (Number(deletePromotion.run(k[0], k[1], k[2]).changes) !== 1)
+							return aheRetentionCorrupt("promotion-count");
 					} else if (row.store === "generations") {
 						const k = row.key as readonly [string, string];
 						if (Number(deleteGeneration.run(k[0], k[1]).changes) !== 1) return aheRetentionCorrupt("generation-count");

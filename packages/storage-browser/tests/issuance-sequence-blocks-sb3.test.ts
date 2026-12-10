@@ -14,10 +14,7 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 
 import { prepareBrowserRoomDatabase } from "../src/internal/schema-idb.js";
-import {
-	createBrowserDurableIssuanceStore,
-	createBrowserRoomDurableIssuanceStore,
-} from "../src/issuance.js";
+import { createBrowserDurableIssuanceStore, createBrowserRoomDurableIssuanceStore } from "../src/issuance.js";
 
 // Track 2e SB3 (Owner #35, decision row 213):
 // Browser IndexedDB Issuance Store parity with SB2 (Node SQLite):
@@ -184,9 +181,7 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		expect(await store.readIssued(SCOPE, 2)).toBeNull();
 
 		// 3. Flush all 3 rows + outbox (published) + advance issuedThrough in ONE readwrite IDB txn.
-		const flushRun = await countIdbTransactions(() =>
-			blocks!.flushIssued({ publishState: "published", scope: SCOPE })
-		);
+		const flushRun = await countIdbTransactions(() => blocks!.flushIssued({ publishState: "published", scope: SCOPE }));
 		expect(flushRun.readwriteTxns).toBe(1);
 		expect(flushRun.result.map((c) => c.authorSequence)).toEqual([0, 1, 2]);
 
@@ -355,9 +350,9 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		expect(initialState.formatVersion).toBe(3);
 
 		// 2. G22 capacity check: block pre-charge exceeding ISSUANCE_RETIREMENT_LIMITS.maxBytes is refused.
-		await expect(
-			blocks!.reserveBlock({ blockSize: 64, maxRowBytes: 16_384, scope: SCOPE })
-		).rejects.toMatchObject({ code: "ISSUANCE_RETRY_REQUIRED" });
+		await expect(blocks!.reserveBlock({ blockSize: 64, maxRowBytes: 16_384, scope: SCOPE })).rejects.toMatchObject({
+			code: "ISSUANCE_RETRY_REQUIRED",
+		});
 		expect(await store.readLineage(SCOPE)).toEqual({ exhausted: false, next: 0 });
 
 		// 3. Reserve [0, 4), flush seq 0, crash, gap at seq 4 covering [1, 4), mark published, prune through 4.
@@ -458,9 +453,7 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		expect(signRun.totalTxns).toBe(0);
 		expect(signRun.result.authorSequence).toBe(0);
 
-		const flushRun = await countIdbTransactions(() =>
-			blocks!.flushIssued({ publishState: "published", scope: SCOPE })
-		);
+		const flushRun = await countIdbTransactions(() => blocks!.flushIssued({ publishState: "published", scope: SCOPE }));
 		expect(flushRun.readwriteTxns).toBe(1);
 		expect(await store.readIssued(SCOPE, 0)).toEqual(signRun.result);
 

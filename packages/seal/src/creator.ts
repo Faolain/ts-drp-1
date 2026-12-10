@@ -104,22 +104,36 @@ interface CreatorActor {
 
 /** Native recovery custody has no close/signing capability. It uses the same
  * authenticated rows and joined lifetime as the creator actor. */
-export type CreatorSigningRecoveryOwner = Pick<CreatorActor,
-	"acquireRecoveryDependencies" | "captureRetirementOwners" | "stop">;
+export type CreatorSigningRecoveryOwner = Pick<
+	CreatorActor,
+	"acquireRecoveryDependencies" | "captureRetirementOwners" | "stop"
+>;
 
 type CreatorSigningCarrierContentFact =
-	Pick<Extract<ReturnType<typeof verifyRoundChange>, {ok: true}>, "ok" | "signerId" | "round"> |
-	Pick<Extract<ReturnType<typeof verifySealVoteCarrier>, {ok: true}>, "ok" | "signerId" | "round" | "phase">;
-type CreatorSigningPeerContentFact = Readonly<{ok: true; signerId: string; round: number;
-	phase: "prepare" | "commit"; valueDigest: string}>;
-type CreatorSigningRowContentFact = Readonly<{carrier?: CreatorSigningCarrierContentFact;
-	peer?: CreatorSigningPeerContentFact}>;
-type CreatorSigningImageContentFact = Readonly<{incarnation: string; rows: readonly Uint8Array[];
-	content: readonly CreatorSigningRowContentFact[]}>;
+	| Pick<Extract<ReturnType<typeof verifyRoundChange>, { ok: true }>, "ok" | "signerId" | "round">
+	| Pick<Extract<ReturnType<typeof verifySealVoteCarrier>, { ok: true }>, "ok" | "signerId" | "round" | "phase">;
+type CreatorSigningPeerContentFact = Readonly<{
+	ok: true;
+	signerId: string;
+	round: number;
+	phase: "prepare" | "commit";
+	valueDigest: string;
+}>;
+type CreatorSigningRowContentFact = Readonly<{
+	carrier?: CreatorSigningCarrierContentFact;
+	peer?: CreatorSigningPeerContentFact;
+}>;
+type CreatorSigningImageContentFact = Readonly<{
+	incarnation: string;
+	rows: readonly Uint8Array[];
+	content: readonly CreatorSigningRowContentFact[];
+}>;
 /** Last successful actor-local PURE verification only. These owned bytes never
  * carry native currency, a held reader, paid credit, or signing authority. */
 type CreatorSigningContentFacts = Readonly<{
-	exactContextBytes: Uint8Array; images: readonly CreatorSigningImageContentFact[]}>;
+	exactContextBytes: Uint8Array;
+	images: readonly CreatorSigningImageContentFact[];
+}>;
 
 interface ActorState {
 	dependencyTasks: Set<Promise<unknown>>;
@@ -198,72 +212,163 @@ function signingRecordWidth(
  * encoded child slot (a scalar width or codec resource footprint), never bytes,
  * a signature, authenticated trust, a prepared close or a native capability.
  * The authoritative reader below still owns every freshness/crypto guard. */
-export function creatorCloseSigningPhaseFields<T>(input: Readonly<{
-	scope: Readonly<{epoch: unknown; objectId: unknown; signerId: unknown}>;
-	anchor: unknown; valueDigest: unknown; storageIncarnation: unknown; signerPublicKey: unknown;
-	exactCanonicalCutValueBytes: unknown;
-	prepareSummary: T; commitSummary: T;
-	prepareQcBytes: T; commitQcBytes: T; trustBytes: T;
-	prepareCarrier: T; commitCarrier: T;
-}>): readonly Readonly<{store: CreatorCloseSigningFrameWidth["store"]; phase: string;
-	known: Readonly<Record<string, unknown>>; unknown: Readonly<Record<string, T>>}>[] {
-	const scope = input.scope, rows: {store: CreatorCloseSigningFrameWidth["store"]; phase: string;
-		known: Readonly<Record<string, unknown>>; unknown: Readonly<Record<string, T>>}[] = [];
-	const add = (store: CreatorCloseSigningFrameWidth["store"], phase: string,
-		known: Readonly<Record<string, unknown>>, unknown: Readonly<Record<string, T>> = {}) =>
-		rows.push(Object.freeze({store, phase, known: Object.freeze(known), unknown: Object.freeze(unknown)}));
-	const baseState = {...scope, anchor: input.anchor, retiredBeforeRound: 0, enteredRound: 0,
-		committedValueDigest: null, durableCommitQcCount: 0, durablePrepareQcCount: 0,
-		finalizedCommitQC: null, finalizedValueDigest: null, highestPrepareQC: null,
-		lockRound: null, lockedValueDigest: null, revision: 1};
+export function creatorCloseSigningPhaseFields<T>(
+	input: Readonly<{
+		scope: Readonly<{ epoch: unknown; objectId: unknown; signerId: unknown }>;
+		anchor: unknown;
+		valueDigest: unknown;
+		storageIncarnation: unknown;
+		signerPublicKey: unknown;
+		exactCanonicalCutValueBytes: unknown;
+		prepareSummary: T;
+		commitSummary: T;
+		prepareQcBytes: T;
+		commitQcBytes: T;
+		trustBytes: T;
+		prepareCarrier: T;
+		commitCarrier: T;
+	}>
+): readonly Readonly<{
+	store: CreatorCloseSigningFrameWidth["store"];
+	phase: string;
+	known: Readonly<Record<string, unknown>>;
+	unknown: Readonly<Record<string, T>>;
+}>[] {
+	const scope = input.scope,
+		rows: {
+			store: CreatorCloseSigningFrameWidth["store"];
+			phase: string;
+			known: Readonly<Record<string, unknown>>;
+			unknown: Readonly<Record<string, T>>;
+		}[] = [];
+	const add = (
+		store: CreatorCloseSigningFrameWidth["store"],
+		phase: string,
+		known: Readonly<Record<string, unknown>>,
+		unknown: Readonly<Record<string, T>> = {}
+	) => rows.push(Object.freeze({ store, phase, known: Object.freeze(known), unknown: Object.freeze(unknown) }));
+	const baseState = {
+		...scope,
+		anchor: input.anchor,
+		retiredBeforeRound: 0,
+		enteredRound: 0,
+		committedValueDigest: null,
+		durableCommitQcCount: 0,
+		durablePrepareQcCount: 0,
+		finalizedCommitQC: null,
+		finalizedValueDigest: null,
+		highestPrepareQC: null,
+		lockRound: null,
+		lockedValueDigest: null,
+		revision: 1,
+	};
 	add("signerState", "prepare-voted", baseState);
-	const {highestPrepareQC: _highest, ...preparedState} = {...baseState, durablePrepareQcCount: 1,
-		lockRound: 0, lockedValueDigest: input.valueDigest, revision: 2};
-	add("signerState", "prepared", preparedState, {highestPrepareQC: input.prepareSummary});
-	add("signerState", "commit-voted", {...preparedState, committedValueDigest: input.valueDigest, revision: 3},
-		{highestPrepareQC: input.prepareSummary});
-	const {finalizedCommitQC: _final, ...finalState} = {...preparedState, committedValueDigest: input.valueDigest,
-		finalizedValueDigest: input.valueDigest, durableCommitQcCount: 1, revision: 4};
-	add("signerState", "commit-qc-committed", finalState,
-		{highestPrepareQC: input.prepareSummary, finalizedCommitQC: input.commitSummary});
+	const { highestPrepareQC: _highest, ...preparedState } = {
+		...baseState,
+		durablePrepareQcCount: 1,
+		lockRound: 0,
+		lockedValueDigest: input.valueDigest,
+		revision: 2,
+	};
+	add("signerState", "prepared", preparedState, { highestPrepareQC: input.prepareSummary });
+	add(
+		"signerState",
+		"commit-voted",
+		{ ...preparedState, committedValueDigest: input.valueDigest, revision: 3 },
+		{ highestPrepareQC: input.prepareSummary }
+	);
+	const { finalizedCommitQC: _final, ...finalState } = {
+		...preparedState,
+		committedValueDigest: input.valueDigest,
+		finalizedValueDigest: input.valueDigest,
+		durableCommitQcCount: 1,
+		revision: 4,
+	};
+	add("signerState", "commit-qc-committed", finalState, {
+		highestPrepareQC: input.prepareSummary,
+		finalizedCommitQC: input.commitSummary,
+	});
 	for (const phase of ["prepare", "commit"] as const) {
 		const carrier = phase === "prepare" ? input.prepareCarrier : input.commitCarrier;
-		add("voteSlots", phase, {...scope, phase, round: 0}, {carrier});
-		add("voteOutbox", phase, {...scope, phase, round: 0, dispatched: false}, {carrier});
+		add("voteSlots", phase, { ...scope, phase, round: 0 }, { carrier });
+		add("voteOutbox", phase, { ...scope, phase, round: 0, dispatched: false }, { carrier });
 	}
-	const baseEvidence = {...scope, anchor: input.anchor,
+	const baseEvidence = {
+		...scope,
+		anchor: input.anchor,
 		exactCanonicalCutValueBytes: input.exactCanonicalCutValueBytes,
-		storageIncarnation: input.storageIncarnation, signerPublicKey: input.signerPublicKey, valueDigest: input.valueDigest};
+		storageIncarnation: input.storageIncarnation,
+		signerPublicKey: input.signerPublicKey,
+		valueDigest: input.valueDigest,
+	};
 	for (const [phase, revision, prepare, commit, trust] of [
-		["evidence-committed", 0, false, false, false], ["prepare-voted", 1, false, false, false],
-		["prepared", 2, true, false, false], ["commit-voted", 3, true, false, false],
-		["commit-qc-committed", 4, true, true, false], ["finalized", 4, true, true, true],
-	] as const) add("sealEvidence", phase, {...baseEvidence, phase, revision,
-		...(prepare ? {} : {exactCanonicalPrepareQcBytes: null}),
-		...(commit ? {} : {exactCanonicalCommitQcBytes: null}),
-		...(trust ? {} : {exactCanonicalTrustStateRecordBytes: null})}, {
-		...(prepare ? {exactCanonicalPrepareQcBytes: input.prepareQcBytes} : {}),
-		...(commit ? {exactCanonicalCommitQcBytes: input.commitQcBytes} : {}),
-		...(trust ? {exactCanonicalTrustStateRecordBytes: input.trustBytes} : {}),
-	});
+		["evidence-committed", 0, false, false, false],
+		["prepare-voted", 1, false, false, false],
+		["prepared", 2, true, false, false],
+		["commit-voted", 3, true, false, false],
+		["commit-qc-committed", 4, true, true, false],
+		["finalized", 4, true, true, true],
+	] as const)
+		add(
+			"sealEvidence",
+			phase,
+			{
+				...baseEvidence,
+				phase,
+				revision,
+				...(prepare ? {} : { exactCanonicalPrepareQcBytes: null }),
+				...(commit ? {} : { exactCanonicalCommitQcBytes: null }),
+				...(trust ? {} : { exactCanonicalTrustStateRecordBytes: null }),
+			},
+			{
+				...(prepare ? { exactCanonicalPrepareQcBytes: input.prepareQcBytes } : {}),
+				...(commit ? { exactCanonicalCommitQcBytes: input.commitQcBytes } : {}),
+				...(trust ? { exactCanonicalTrustStateRecordBytes: input.trustBytes } : {}),
+			}
+		);
 	return Object.freeze(rows);
 }
 
-export function creatorCloseSigningQcSummaryFields<T>(input: Readonly<{phase: "prepare" | "commit";
-	valueDigest: unknown; digest: T; proposalHash: T; exactCanonicalQcBytes: T}>) {
-	return {known: {phase: input.phase, round: 0, valueDigest: input.valueDigest},
-		unknown: {digest: input.digest, proposalHash: input.proposalHash, exactCanonicalQcBytes: input.exactCanonicalQcBytes}};
+export function creatorCloseSigningQcSummaryFields<T>(
+	input: Readonly<{
+		phase: "prepare" | "commit";
+		valueDigest: unknown;
+		digest: T;
+		proposalHash: T;
+		exactCanonicalQcBytes: T;
+	}>
+) {
+	return {
+		known: { phase: input.phase, round: 0, valueDigest: input.valueDigest },
+		unknown: {
+			digest: input.digest,
+			proposalHash: input.proposalHash,
+			exactCanonicalQcBytes: input.exactCanonicalQcBytes,
+		},
+	};
 }
 
-export function creatorCloseSigningVotePreimageFields<T>(input: Readonly<{
-	scope: Readonly<{epoch: unknown; objectId: unknown; signerId: unknown}>;
-	phase: "prepare" | "commit"; valueDigest: unknown; proposalHash: T}>) {
-	return {known: {...input.scope, kind: "drp-seal-vote", phase: input.phase, proposalDigest: input.valueDigest, round: 0},
-		unknown: {proposalHash: input.proposalHash}};
+export function creatorCloseSigningVotePreimageFields<T>(
+	input: Readonly<{
+		scope: Readonly<{ epoch: unknown; objectId: unknown; signerId: unknown }>;
+		phase: "prepare" | "commit";
+		valueDigest: unknown;
+		proposalHash: T;
+	}>
+) {
+	return {
+		known: { ...input.scope, kind: "drp-seal-vote", phase: input.phase, proposalDigest: input.valueDigest, round: 0 },
+		unknown: { proposalHash: input.proposalHash },
+	};
 }
 
-export function creatorCloseSigningStoredCarrierFields<T>(input: Readonly<{exactCanonicalPreimageBytes: T; signature: T}>) {
-	return {known: {}, unknown: {exactCanonicalPreimageBytes: input.exactCanonicalPreimageBytes, signature: input.signature}};
+export function creatorCloseSigningStoredCarrierFields<T>(
+	input: Readonly<{ exactCanonicalPreimageBytes: T; signature: T }>
+) {
+	return {
+		known: {},
+		unknown: { exactCanonicalPreimageBytes: input.exactCanonicalPreimageBytes, signature: input.signature },
+	};
 }
 
 /**
@@ -276,12 +381,19 @@ export function creatorCloseSigningStoredCarrierFields<T>(input: Readonly<{exact
 /** SAME original pristine round-zero native-row eligibility. This returns no
  * trust, signer, prepared-close or deletion authority; the caller still owes
  * the original authenticated scope and fresh native capture. */
-export function creatorPristineSigningSourceMatchesForSizing(input: Readonly<{
-	objectId: string; currentEpoch: number; currentAnchorDigest: string;
-	signerId: string; storageIncarnation: string; actualRows: readonly Uint8Array[];
-}>): boolean {
+export function creatorPristineSigningSourceMatchesForSizing(
+	input: Readonly<{
+		objectId: string;
+		currentEpoch: number;
+		currentAnchorDigest: string;
+		signerId: string;
+		storageIncarnation: string;
+		actualRows: readonly Uint8Array[];
+	}>
+): boolean {
 	try {
-		let incarnationSeen = false, pristineBytes: Uint8Array | undefined;
+		let incarnationSeen = false,
+			pristineBytes: Uint8Array | undefined;
 		for (const bytes of input.actualRows) {
 			const frame = decodeCanonical(bytes);
 			if (!Array.isArray(frame) || frame.length !== 3) return false;
@@ -294,16 +406,32 @@ export function creatorPristineSigningSourceMatchesForSizing(input: Readonly<{
 				continue;
 			}
 			if (!Array.isArray(key) || key[0] !== input.objectId || key[1] !== input.currentEpoch) continue;
-			if (store !== "signerState" || key.length !== 3 || key[2] !== input.signerId || !plainRecord(row) ||
-				row.anchor !== input.currentAnchorDigest || row.revision !== 0 || row.enteredRound !== 0 ||
-				(row.retiredBeforeRound !== undefined && row.retiredBeforeRound !== 0) || row.lockRound !== null ||
-				row.lockedValueDigest !== null || row.committedValueDigest !== null || row.finalizedValueDigest !== null ||
-				row.highestPrepareQC !== null || row.finalizedCommitQC !== null || row.durablePrepareQcCount !== 0 ||
-				row.durableCommitQcCount !== 0 || (pristineBytes !== undefined && compareBytes(pristineBytes, bytes) !== 0)) return false;
+			if (
+				store !== "signerState" ||
+				key.length !== 3 ||
+				key[2] !== input.signerId ||
+				!plainRecord(row) ||
+				row.anchor !== input.currentAnchorDigest ||
+				row.revision !== 0 ||
+				row.enteredRound !== 0 ||
+				(row.retiredBeforeRound !== undefined && row.retiredBeforeRound !== 0) ||
+				row.lockRound !== null ||
+				row.lockedValueDigest !== null ||
+				row.committedValueDigest !== null ||
+				row.finalizedValueDigest !== null ||
+				row.highestPrepareQC !== null ||
+				row.finalizedCommitQC !== null ||
+				row.durablePrepareQcCount !== 0 ||
+				row.durableCommitQcCount !== 0 ||
+				(pristineBytes !== undefined && compareBytes(pristineBytes, bytes) !== 0)
+			)
+				return false;
 			pristineBytes = bytes;
 		}
 		return incarnationSeen;
-	} catch { return false; }
+	} catch {
+		return false;
+	}
 }
 
 export function readCreatorCloseSigningFramesForSizing(
@@ -350,9 +478,17 @@ export function readCreatorCloseSigningFramesForSizing(
 			signerPublicKey = hexBytes(members[0].publicKey);
 		const authority = openSealAuthority({ trust: input.currentTrust, signerPublicKey });
 		if (!authority.ok || authority.signerId !== signerId) return failure("SIGNING_QUOTE_UNAVAILABLE");
-		if (!creatorPristineSigningSourceMatchesForSizing({objectId: material.objectId, currentEpoch: material.currentEpoch,
-			currentAnchorDigest: material.currentAnchorDigest, signerId, storageIncarnation: input.storageIncarnation,
-			actualRows: input.actualRows})) return failure("SIGNING_QUOTE_UNAVAILABLE");
+		if (
+			!creatorPristineSigningSourceMatchesForSizing({
+				objectId: material.objectId,
+				currentEpoch: material.currentEpoch,
+				currentAnchorDigest: material.currentAnchorDigest,
+				signerId,
+				storageIncarnation: input.storageIncarnation,
+				actualRows: input.actualRows,
+			})
+		)
+			return failure("SIGNING_QUOTE_UNAVAILABLE");
 		for (const length of [input.prepareQcByteLength, input.commitQcByteLength, input.successorTrustByteLength])
 			if (!Number.isSafeInteger(length) || length < 1) return failure("SIGNING_QUOTE_UNAVAILABLE");
 		const scope = { epoch: material.currentEpoch, objectId: material.objectId, signerId };
@@ -364,8 +500,7 @@ export function readCreatorCloseSigningFramesForSizing(
 			phase: string,
 			rowWidth: number
 		): void => {
-			const frameWidth =
-				canonicalWidth([store, address, null]) - canonicalWidth(null) + rowWidth;
+			const frameWidth = canonicalWidth([store, address, null]) - canonicalWidth(null) + rowWidth;
 			if (!Number.isSafeInteger(frameWidth)) throw new TypeError("signing frame encoding length overflow");
 			frames.push(
 				Object.freeze({
@@ -380,28 +515,45 @@ export function readCreatorCloseSigningFramesForSizing(
 		};
 		const unknownHex64 = 1 + 1 + 64;
 		const qcSummaryWidth = (phase: "prepare" | "commit", length: number): number => {
-			const fields = creatorCloseSigningQcSummaryFields({phase, valueDigest, digest: unknownHex64,
-				proposalHash: unknownHex64, exactCanonicalQcBytes: signingUnknownBytesWidth(length)});
+			const fields = creatorCloseSigningQcSummaryFields({
+				phase,
+				valueDigest,
+				digest: unknownHex64,
+				proposalHash: unknownHex64,
+				exactCanonicalQcBytes: signingUnknownBytesWidth(length),
+			});
 			return signingRecordWidth(fields.known, fields.unknown);
 		};
 		const prepareSummary = qcSummaryWidth("prepare", input.prepareQcByteLength);
 		const commitSummary = qcSummaryWidth("commit", input.commitQcByteLength);
 		const carrierWidth = (phase: "prepare" | "commit") => {
-			const vote = creatorCloseSigningVotePreimageFields({scope, phase, valueDigest, proposalHash: unknownHex64});
+			const vote = creatorCloseSigningVotePreimageFields({ scope, phase, valueDigest, proposalHash: unknownHex64 });
 			const voteWidth = signingRecordWidth(vote.known, vote.unknown);
-			const carrier = creatorCloseSigningStoredCarrierFields({exactCanonicalPreimageBytes: signingUnknownBytesWidth(voteWidth),
-				signature: signingUnknownBytesWidth(64)});
+			const carrier = creatorCloseSigningStoredCarrierFields({
+				exactCanonicalPreimageBytes: signingUnknownBytesWidth(voteWidth),
+				signature: signingUnknownBytesWidth(64),
+			});
 			return signingRecordWidth(carrier.known, carrier.unknown);
 		};
-		for (const row of creatorCloseSigningPhaseFields({scope, anchor: material.currentAnchorDigest, valueDigest,
-			storageIncarnation: input.storageIncarnation, signerPublicKey,
+		for (const row of creatorCloseSigningPhaseFields({
+			scope,
+			anchor: material.currentAnchorDigest,
+			valueDigest,
+			storageIncarnation: input.storageIncarnation,
+			signerPublicKey,
 			exactCanonicalCutValueBytes: input.exactCanonicalCutValueBytes,
-			prepareSummary, commitSummary, prepareCarrier: carrierWidth("prepare"), commitCarrier: carrierWidth("commit"),
+			prepareSummary,
+			commitSummary,
+			prepareCarrier: carrierWidth("prepare"),
+			commitCarrier: carrierWidth("commit"),
 			prepareQcBytes: signingUnknownBytesWidth(input.prepareQcByteLength),
 			commitQcBytes: signingUnknownBytesWidth(input.commitQcByteLength),
-			trustBytes: signingUnknownBytesWidth(input.successorTrustByteLength)})) {
-			const address = row.store === "voteSlots" || row.store === "voteOutbox"
-				? [scope.objectId, scope.epoch, 0, row.phase, signerId] : key;
+			trustBytes: signingUnknownBytesWidth(input.successorTrustByteLength),
+		})) {
+			const address =
+				row.store === "voteSlots" || row.store === "voteOutbox"
+					? [scope.objectId, scope.epoch, 0, row.phase, signerId]
+					: key;
 			add(row.store, address, row.phase, signingRecordWidth(row.known, row.unknown));
 		}
 		return Object.freeze({ ok: true as const, frames: Object.freeze(frames) });
@@ -466,12 +618,16 @@ function cutIdentity(
 
 /** Original q=1 vote/QC schemas, also accepting scalar resource slots. They
  * neither verify signatures nor grant vote, QC, seal or close authority. */
-export function creatorQ1SealVoteFields(input: Readonly<{signature: unknown; signerId: unknown; voteDigest: unknown}>):
-	Readonly<Record<string, unknown>> {
-	return {signature: input.signature, signerId: input.signerId, voteDigest: input.voteDigest};
+export function creatorQ1SealVoteFields(
+	input: Readonly<{ signature: unknown; signerId: unknown; voteDigest: unknown }>
+): Readonly<Record<string, unknown>> {
+	return { signature: input.signature, signerId: input.signerId, voteDigest: input.voteDigest };
 }
 
-export function creatorQ1SealQcFields(vote: Readonly<Record<string, unknown>>, votes: unknown): Readonly<Record<string, unknown>> {
+export function creatorQ1SealQcFields(
+	vote: Readonly<Record<string, unknown>>,
+	votes: unknown
+): Readonly<Record<string, unknown>> {
 	return {
 		epoch: vote.epoch,
 		kind: "drp-seal-qc",
@@ -487,10 +643,15 @@ export function creatorQ1SealQcFields(vote: Readonly<Record<string, unknown>>, v
 function q1QcBytes(carrier: Readonly<{ exactCanonicalPreimageBytes: Uint8Array; signature: Uint8Array }>): Uint8Array {
 	const vote = decodeCanonical(carrier.exactCanonicalPreimageBytes);
 	if (!plainRecord(vote)) throw new TypeError("invalid signed vote carrier");
-	return encodeCanonical(creatorQ1SealQcFields(vote, [creatorQ1SealVoteFields({
-		signature: hex(carrier.signature), signerId: vote.signerId,
-		voteDigest: hex(hashDomain("ts-drp/seal-vote/v3", carrier.exactCanonicalPreimageBytes)),
-	})]));
+	return encodeCanonical(
+		creatorQ1SealQcFields(vote, [
+			creatorQ1SealVoteFields({
+				signature: hex(carrier.signature),
+				signerId: vote.signerId,
+				voteDigest: hex(hashDomain("ts-drp/seal-vote/v3", carrier.exactCanonicalPreimageBytes)),
+			}),
+		])
+	);
 }
 
 async function durableVoteCarrier(
@@ -697,8 +858,10 @@ async function acquireSigningDependencies(
 	supplied: readonly CurrentAnchorTrust[],
 	prepareData?: CreatorSigningDependencyPreparation
 ): Promise<CreatorSigningDependencyRead> {
-	const contextTrust = state.currentTrust, contextIncarnation = state.storageIncarnation;
-	const previousContent = state.signingContentFacts, contentAttempt = Object.freeze({});
+	const contextTrust = state.currentTrust,
+		contextIncarnation = state.storageIncarnation;
+	const previousContent = state.signingContentFacts,
+		contentAttempt = Object.freeze({});
 	// A failed/overlapping acquisition cannot install another attempt's facts.
 	// Never accumulate images as the room ages; only this latest success survives.
 	state.signingContentFacts = undefined;
@@ -751,10 +914,17 @@ async function acquireSigningDependencies(
 	// and scalar of the detached material, not merely epoch/digest/signer labels.
 	let exactContextBytes: Uint8Array | undefined;
 	try {
-		exactContextBytes = encodeCanonical({current, materials: authenticatedMaterials.map(({material}) => material),
-			storageIncarnation: state.storageIncarnation});
-	} catch { /* Optional reuse cannot impose a new combined-encoding admission limit. */ }
-	const sameContentContext = exactContextBytes !== undefined && previousContent !== undefined &&
+		exactContextBytes = encodeCanonical({
+			current,
+			materials: authenticatedMaterials.map(({ material }) => material),
+			storageIncarnation: state.storageIncarnation,
+		});
+	} catch {
+		/* Optional reuse cannot impose a new combined-encoding admission limit. */
+	}
+	const sameContentContext =
+		exactContextBytes !== undefined &&
+		previousContent !== undefined &&
 		compareBytes(previousContent.exactContextBytes, exactContextBytes) === 0;
 	// This acquisition resolved and owns the exact original trust material above.
 	// Every captured native row still gets fresh original role/key resolution.
@@ -778,7 +948,7 @@ async function acquireSigningDependencies(
 			throw new TypeError(`UNCLASSIFIED_SIGNING_DEPENDENCY:${epoch}`);
 		const { trust, material } = candidate;
 		const previous = signerAuthorities.get(trust)?.get(signerId);
-		if (previous !== undefined) return {authority: previous, trust};
+		if (previous !== undefined) return { authority: previous, trust };
 		const signerSet = decodeCanonical(material.exactCanonicalSignerSetBytes);
 		if (!Array.isArray(signerSet)) throw new TypeError("DURABLE_EVIDENCE_INVALID");
 		const signer = signerSet.find((entry) => plainRecord(entry) && entry.signerId === signerId) as
@@ -788,7 +958,10 @@ async function acquireSigningDependencies(
 		const opened = openSealAuthority({ trust, signerPublicKey: hexBytes(signer.publicKey) });
 		if (!opened.ok || opened.signerId !== signerId) throw new TypeError("SIGNER_NOT_AUTHORIZED");
 		let signers = signerAuthorities.get(trust);
-		if (signers === undefined) {signers = new Map(); signerAuthorities.set(trust, signers);}
+		if (signers === undefined) {
+			signers = new Map();
+			signerAuthorities.set(trust, signers);
+		}
 		signers.set(signerId, opened.authority);
 		return { authority: opened.authority, trust };
 	};
@@ -804,19 +977,34 @@ async function acquireSigningDependencies(
 	const copyData = (value: unknown): unknown => {
 		if (value instanceof Uint8Array) return Uint8Array.from(value);
 		if (Array.isArray(value)) return Object.freeze(value.map(copyData));
-		if (value !== null && typeof value === "object") return Object.freeze(Object.fromEntries(
-			Object.keys(value).map(key => [key, copyData((value as Record<string, unknown>)[key])])));
+		if (value !== null && typeof value === "object")
+			return Object.freeze(
+				Object.fromEntries(Object.keys(value).map((key) => [key, copyData((value as Record<string, unknown>)[key])]))
+			);
 		return value;
 	};
 	const sameData = (left: unknown, right: unknown): boolean => {
 		if (left instanceof Uint8Array || right instanceof Uint8Array)
 			return left instanceof Uint8Array && right instanceof Uint8Array && compareBytes(left, right) === 0;
-		if (Array.isArray(left) || Array.isArray(right)) return Array.isArray(left) && Array.isArray(right) &&
-			left.length === right.length && left.every((value, index) => sameData(value, right[index]));
-		if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return Object.is(left, right);
-		const keys = Object.keys(left), other = Object.keys(right);
-		return keys.length === other.length && keys.every(key => Object.hasOwn(right, key) &&
-			sameData((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]));
+		if (Array.isArray(left) || Array.isArray(right))
+			return (
+				Array.isArray(left) &&
+				Array.isArray(right) &&
+				left.length === right.length &&
+				left.every((value, index) => sameData(value, right[index]))
+			);
+		if (left === null || right === null || typeof left !== "object" || typeof right !== "object")
+			return Object.is(left, right);
+		const keys = Object.keys(left),
+			other = Object.keys(right);
+		return (
+			keys.length === other.length &&
+			keys.every(
+				(key) =>
+					Object.hasOwn(right, key) &&
+					sameData((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key])
+			)
+		);
 	};
 	let primary: unknown;
 	let failed = false;
@@ -829,17 +1017,19 @@ async function acquireSigningDependencies(
 		const captured = held.map((observation) => ({
 			// OWN before verifying. A post-verification copied witness could differ
 			// from bytes a hostile adapter/caller mutated during verification.
-			rows: Object.freeze(observation.readExactCanonicalRows().map(bytes => Uint8Array.from(bytes))),
+			rows: Object.freeze(observation.readExactCanonicalRows().map((bytes) => Uint8Array.from(bytes))),
 			incarnation: observation.control.incarnation,
 			control: copyData(observation.control),
 			imageDigest: observation.imageDigest,
 			logicalBytes: observation.logicalBytes,
 		}));
-		await Promise.all(held.map(observation => observation.check()));
-		const rawJoins = await Promise.allSettled(held.map(observation => observation.release()));
-		const rawJoinFailures = rawJoins.flatMap(outcome => outcome.status === "rejected" ? [outcome.reason] : []);
+		await Promise.all(held.map((observation) => observation.check()));
+		const rawJoins = await Promise.allSettled(held.map((observation) => observation.release()));
+		const rawJoinFailures = rawJoins.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
 		if (rawJoinFailures.length !== 0)
-			throw new AggregateError(rawJoinFailures, "creator signing raw capture joined release failed", {cause: rawJoinFailures[0]});
+			throw new AggregateError(rawJoinFailures, "creator signing raw capture joined release failed", {
+				cause: rawJoinFailures[0],
+			});
 		held.length = 0;
 		// No original native view survives into pure row/QC/signature preparation.
 		// The captured complete vectors are DATA only. Final acquisition below
@@ -853,10 +1043,18 @@ async function acquireSigningDependencies(
 		const rows = captured.flatMap((image) => image.rows);
 		const verified: CreatorSigningImageContentFact[] = [];
 		for (const image of captured) {
-			if (verified.some((prior) => prior.incarnation === image.incarnation &&
-				prior.rows.length === image.rows.length &&
-				prior.rows.every((bytes, index) => compareBytes(bytes, image.rows[index]!) === 0))) continue;
-			const previous = sameContentContext ? previousContent!.images.filter(prior => prior.incarnation === image.incarnation) : [];
+			if (
+				verified.some(
+					(prior) =>
+						prior.incarnation === image.incarnation &&
+						prior.rows.length === image.rows.length &&
+						prior.rows.every((bytes, index) => compareBytes(bytes, image.rows[index]!) === 0)
+				)
+			)
+				continue;
+			const previous = sameContentContext
+				? previousContent!.images.filter((prior) => prior.incarnation === image.incarnation)
+				: [];
 			const content: CreatorSigningRowContentFact[] = [];
 			const incarnation = image.incarnation;
 			for (const bytes of image.rows) {
@@ -865,15 +1063,24 @@ async function acquireSigningDependencies(
 				// bounded latest-success images; no historical row inventory accrues.
 				let reused: CreatorSigningRowContentFact | undefined;
 				for (const prior of previous) {
-					const at = prior.rows.findIndex(raw => raw.byteLength === bytes.byteLength && compareBytes(raw, bytes) === 0);
-					if (at !== -1) {reused = prior.content[at]; break;}
+					const at = prior.rows.findIndex(
+						(raw) => raw.byteLength === bytes.byteLength && compareBytes(raw, bytes) === 0
+					);
+					if (at !== -1) {
+						reused = prior.content[at];
+						break;
+					}
 				}
-				let carrierFact: CreatorSigningCarrierContentFact | undefined, peerFact: CreatorSigningPeerContentFact | undefined;
+				let carrierFact: CreatorSigningCarrierContentFact | undefined,
+					peerFact: CreatorSigningPeerContentFact | undefined;
 				const frame = decodeCanonical(bytes);
 				if (!Array.isArray(frame) || frame.length !== 3 || typeof frame[0] !== "string")
 					throw new TypeError("DURABLE_EVIDENCE_INVALID");
 				const [name, key, row] = frame;
-				if (name === "storageMeta") {content.push(Object.freeze({})); continue;} // Original native metadata validation remains fresh.
+				if (name === "storageMeta") {
+					content.push(Object.freeze({}));
+					continue;
+				} // Original native metadata validation remains fresh.
 				if (
 					!Array.isArray(key) ||
 					!plainRecord(row) ||
@@ -890,16 +1097,19 @@ async function acquireSigningDependencies(
 					if (row.anchor !== identity.anchor) throw new TypeError("DURABLE_EVIDENCE_INVALID");
 					const highest = plainRecord(row.highestPrepareQC) ? row.highestPrepareQC : null;
 					const finalized = plainRecord(row.finalizedCommitQC) ? row.finalizedCommitQC : null;
-					const snapshot = reused === undefined ? verifySealRecoverySnapshot(authority, incarnation, {
-						incarnation,
-						revision: row.revision,
-						enteredRound: row.enteredRound,
-						highestPrepareQcBytes: highest?.exactCanonicalQcBytes ?? null,
-						highestPrepareQcDigest: highest?.digest ?? null,
-						lockedValueDigest: row.lockedValueDigest,
-						finalizedCommitQcBytes: finalized?.exactCanonicalQcBytes ?? null,
-						finalizedValueDigest: row.finalizedValueDigest,
-					}) : {ok: true as const};
+					const snapshot =
+						reused === undefined
+							? verifySealRecoverySnapshot(authority, incarnation, {
+									incarnation,
+									revision: row.revision,
+									enteredRound: row.enteredRound,
+									highestPrepareQcBytes: highest?.exactCanonicalQcBytes ?? null,
+									highestPrepareQcDigest: highest?.digest ?? null,
+									lockedValueDigest: row.lockedValueDigest,
+									finalizedCommitQcBytes: finalized?.exactCanonicalQcBytes ?? null,
+									finalizedValueDigest: row.finalizedValueDigest,
+								})
+							: { ok: true as const };
 					if (!snapshot.ok) throw new TypeError(snapshot.reason);
 				} else if (name === "voteSlots" || name === "voteOutbox") {
 					if (
@@ -910,8 +1120,9 @@ async function acquireSigningDependencies(
 					)
 						throw new TypeError("DURABLE_EVIDENCE_INVALID");
 					const carrier = row.carrier;
-					const verified = reused?.carrier ?? (
-						row.phase === "round-change"
+					const verified =
+						reused?.carrier ??
+						(row.phase === "round-change"
 							? verifyRoundChange({
 									authority,
 									exactCanonicalRoundChangeBytes: carrier.exactCanonicalPreimageBytes as Uint8Array,
@@ -932,10 +1143,15 @@ async function acquireSigningDependencies(
 					// Keep only verifier fields actually consumed by the ORIGINAL
 					// caller; those same output/row comparisons execute on every hit.
 					if ("phase" in verified) {
-						if (verified.phase !== "prepare" && verified.phase !== "commit") throw new TypeError("DURABLE_CARRIER_INVALID");
-						carrierFact = Object.freeze({ok: true as const, signerId: verified.signerId, round: verified.round,
-							phase: verified.phase});
-					} else carrierFact = Object.freeze({ok: true as const, signerId: verified.signerId, round: verified.round});
+						if (verified.phase !== "prepare" && verified.phase !== "commit")
+							throw new TypeError("DURABLE_CARRIER_INVALID");
+						carrierFact = Object.freeze({
+							ok: true as const,
+							signerId: verified.signerId,
+							round: verified.round,
+							phase: verified.phase,
+						});
+					} else carrierFact = Object.freeze({ ok: true as const, signerId: verified.signerId, round: verified.round });
 				} else if (name === "sealEvidence") {
 					if (row.exactCanonicalCutValueBytes !== undefined) {
 						const own = row as unknown as CreatorCloseEvidenceRecord;
@@ -965,11 +1181,13 @@ async function acquireSigningDependencies(
 							throw new TypeError("DURABLE_EVIDENCE_INVALID");
 						const peer = row.peerEvidence;
 						const carrier = peer.carrier as Readonly<Record<string, unknown>>;
-						const verified = reused?.peer ?? verifySealVoteCarrier({
-							authority,
-							exactCanonicalPreimageBytes: carrier.exactCanonicalPreimageBytes as Uint8Array,
-							signature: carrier.signature as Uint8Array,
-						});
+						const verified =
+							reused?.peer ??
+							verifySealVoteCarrier({
+								authority,
+								exactCanonicalPreimageBytes: carrier.exactCanonicalPreimageBytes as Uint8Array,
+								signature: carrier.signature as Uint8Array,
+							});
 						if (
 							peer.kind !== "drp-creator-seal-evidence" ||
 							!verified.ok ||
@@ -977,18 +1195,26 @@ async function acquireSigningDependencies(
 							verified.signerId !== row.signerId
 						)
 							throw new TypeError("DURABLE_CARRIER_INVALID");
-						peerFact = Object.freeze({ok: true as const, signerId: verified.signerId, round: verified.round,
-							phase: verified.phase, valueDigest: verified.valueDigest});
-						const reason = reused === undefined ? recoveryEvidenceFailure(authority, trust, {
-							...row,
-							anchor: identity.anchor,
-							phase: "finalized",
+						peerFact = Object.freeze({
+							ok: true as const,
+							signerId: verified.signerId,
+							round: verified.round,
+							phase: verified.phase,
 							valueDigest: verified.valueDigest,
-							exactCanonicalPrepareQcBytes: null,
-							exactCanonicalCutValueBytes: peer.exactCanonicalCutValueBytes,
-							exactCanonicalCommitQcBytes: peer.exactCanonicalCommitQcBytes,
-							exactCanonicalTrustStateRecordBytes: peer.exactCanonicalTrustStateRecordBytes,
-							} as unknown as CreatorCloseEvidenceRecord) : undefined;
+						});
+						const reason =
+							reused === undefined
+								? recoveryEvidenceFailure(authority, trust, {
+										...row,
+										anchor: identity.anchor,
+										phase: "finalized",
+										valueDigest: verified.valueDigest,
+										exactCanonicalPrepareQcBytes: null,
+										exactCanonicalCutValueBytes: peer.exactCanonicalCutValueBytes,
+										exactCanonicalCommitQcBytes: peer.exactCanonicalCommitQcBytes,
+										exactCanonicalTrustStateRecordBytes: peer.exactCanonicalTrustStateRecordBytes,
+									} as unknown as CreatorCloseEvidenceRecord)
+								: undefined;
 						const opened = openSealAuthority({ trust, signerPublicKey: peer.signerPublicKey });
 						if (reason !== undefined || !opened.ok || opened.signerId !== row.signerId)
 							throw new TypeError(reason ?? "SIGNER_NOT_AUTHORIZED");
@@ -996,40 +1222,56 @@ async function acquireSigningDependencies(
 					if (row.exactCanonicalCutValueBytes === undefined && row.peerEvidence === undefined)
 						throw new TypeError("DURABLE_EVIDENCE_INVALID");
 				} else throw new TypeError("UNCLASSIFIED_SIGNING_DEPENDENCY");
-				content.push(Object.freeze({...(carrierFact === undefined ? {} : {carrier: carrierFact}),
-					...(peerFact === undefined ? {} : {peer: peerFact})}));
+				content.push(
+					Object.freeze({
+						...(carrierFact === undefined ? {} : { carrier: carrierFact }),
+						...(peerFact === undefined ? {} : { peer: peerFact }),
+					})
+				);
 			}
-			verified.push(Object.freeze({rows: image.rows, incarnation: image.incarnation, content: Object.freeze(content)}));
+			verified.push(
+				Object.freeze({ rows: image.rows, incarnation: image.incarnation, content: Object.freeze(content) })
+			);
 		}
 		// Internal DATA consumer runs inside this SAME capture/authentication
 		// invocation, after BOTH raw native joins and before ANY new custody.
 		// Original captured rows/controls/incarnations stay private and qualify
 		// completely afterwards, including identical bytes in a new incarnation.
-		if (prepareData !== undefined) await prepareData(Object.freeze({rows: Object.freeze(rows.map(bytes => bytes.slice()))}));
+		if (prepareData !== undefined)
+			await prepareData(Object.freeze({ rows: Object.freeze(rows.map((bytes) => bytes.slice())) }));
 		if (state.stopRequested || state.stopped) throw new TypeError("creator signing dependency owner is unavailable");
 		// Reacquire the ORIGINAL native producers, not a copied reservation or a
 		// revived read. Full controls include incarnation and all progress; row
 		// equality checks every actual byte, not only a head/key/image digest.
-		held.push(await acquireVote({objectId: current.objectId}));
-		held.push(await acquireEvidence({objectId: current.objectId}));
+		held.push(await acquireVote({ objectId: current.objectId }));
+		held.push(await acquireEvidence({ objectId: current.objectId }));
 		for (const [index, observation] of held.entries()) {
 			const original = captured[index]!;
 			const actual = observation.readExactCanonicalRows();
-			if (!sameData(observation.control, original.control) || observation.control.incarnation !== original.incarnation ||
-				observation.imageDigest !== original.imageDigest || observation.logicalBytes !== original.logicalBytes ||
-				actual.length !== original.rows.length || !actual.every((bytes, row) => compareBytes(bytes, original.rows[row]!) === 0))
+			if (
+				!sameData(observation.control, original.control) ||
+				observation.control.incarnation !== original.incarnation ||
+				observation.imageDigest !== original.imageDigest ||
+				observation.logicalBytes !== original.logicalBytes ||
+				actual.length !== original.rows.length ||
+				!actual.every((bytes, row) => compareBytes(bytes, original.rows[row]!) === 0)
+			)
 				throw new TypeError("creator signing dependency capture is stale");
 		}
-		const contextCurrent = (): boolean => state.currentTrust === contextTrust && state.storageIncarnation === contextIncarnation &&
+		const contextCurrent = (): boolean =>
+			state.currentTrust === contextTrust &&
+			state.storageIncarnation === contextIncarnation &&
 			sameData(resolveSealRecoveryTrust(state.currentTrust as CurrentAnchorTrust), current) &&
-			authenticatedMaterials.every(({trust, material}) => sameData(resolveSealRecoveryTrust(trust), material));
-		if (!contextCurrent())
-			throw new TypeError("creator signing dependency authority changed during preparation");
+			authenticatedMaterials.every(({ trust, material }) => sameData(resolveSealRecoveryTrust(trust), material));
+		if (!contextCurrent()) throw new TypeError("creator signing dependency authority changed during preparation");
 		await Promise.all(held.map((observation) => observation.check()));
 		if (state.stopRequested || state.stopped) throw new TypeError("creator signing dependency owner is unavailable");
 		if (!contextCurrent()) throw new TypeError("creator signing dependency authority changed during qualification");
-		if (exactContextBytes !== undefined && state.signingContentAttempt === contentAttempt) state.signingContentFacts = Object.freeze({
-			exactContextBytes, images: Object.freeze(verified)});
+		if (exactContextBytes !== undefined && state.signingContentAttempt === contentAttempt)
+			state.signingContentFacts = Object.freeze({
+				exactContextBytes,
+				images: Object.freeze(verified),
+			});
 		let live = true;
 		let releaseTask: Promise<void> | undefined;
 		const pending = new Set<Promise<void>>();
@@ -1055,7 +1297,10 @@ async function acquireSigningDependencies(
 				pending.add(task);
 				void task.then(
 					() => pending.delete(task),
-					() => { invalidateCreatorSigningContentFacts(state); pending.delete(task); }
+					() => {
+						invalidateCreatorSigningContentFacts(state);
+						pending.delete(task);
+					}
 				);
 				return task;
 			},
@@ -1250,7 +1495,10 @@ async function runClose(
 								mintSealVoterEnrollment({ ...signingIdentity, expectedIncarnation: state.storageIncarnation })
 							)
 						);
-						const signature = await signCreatorAnchorRequest({ request: successor.signingRequest, signer: state.signer! });
+						const signature = await signCreatorAnchorRequest({
+							request: successor.signingRequest,
+							signer: state.signer!,
+						});
 						const completed = (promotion ? completeCreatorForwardPromotionSuccessor : completeCreatorSuccessor)({
 							detachedSignature: signature,
 							preparation: successor.preparation,
@@ -1271,7 +1519,8 @@ async function runClose(
 				});
 				if (!batched.ok) {
 					if (batched.reason === "AMBIGUOUS_STORAGE_OUTCOME" || batched.reason === "STORAGE_LOSS") {
-						state.terminalReason = batched.reason === "AMBIGUOUS_STORAGE_OUTCOME" ? "AMBIGUOUS_OUTCOME" : batched.reason;
+						state.terminalReason =
+							batched.reason === "AMBIGUOUS_STORAGE_OUTCOME" ? "AMBIGUOUS_OUTCOME" : batched.reason;
 					}
 					return failure(batched.reason === "AMBIGUOUS_STORAGE_OUTCOME" ? "AMBIGUOUS_OUTCOME" : batched.reason);
 				}
@@ -1507,11 +1756,11 @@ export async function createCreatorSigningRecoveryOwner(
 		storageIncarnation: string;
 		voteStore: SealStorePort;
 	}>
-): Promise<Readonly<{owner: CreatorSigningRecoveryOwner; ok: true} | {ok: false; reason: string}>> {
+): Promise<Readonly<{ owner: CreatorSigningRecoveryOwner; ok: true } | { ok: false; reason: string }>> {
 	if (!plainRecord(input) || Reflect.ownKeys(input).length !== 4) return failure("MALFORMED_INPUT");
 	if (resolveSealRecoveryTrust(input.currentTrust) === undefined) return failure("UNTRUSTED_CURRENT_ANCHOR");
 	if (resolveSealStorePort(input.voteStore) === undefined) return failure("UNTRUSTED_VOTE_STORE");
-	const opened = await createCreatorNativeActor({...input, signer: undefined, onObservation: () => undefined}, true);
+	const opened = await createCreatorNativeActor({ ...input, signer: undefined, onObservation: () => undefined }, true);
 	if (!opened.ok) return opened;
 	const actor = opened.actor;
 	const owner: CreatorSigningRecoveryOwner = Object.freeze({
@@ -1520,7 +1769,7 @@ export async function createCreatorSigningRecoveryOwner(
 		stop: actor.stop.bind(actor),
 	});
 	signingRecoveryOwners.set(owner, actor);
-	return Object.freeze({ok: true, owner});
+	return Object.freeze({ ok: true, owner });
 }
 
 /** Resolves only original live custody for the exact genuine trust identity.
@@ -1529,15 +1778,19 @@ export function resolveCreatorSigningRecoveryOwner(
 	value: unknown,
 	trust: CurrentAnchorTrust
 ): CreatorSigningRecoveryOwner | undefined {
-	const actor = value !== null && typeof value === "object" ? signingRecoveryOwners.get(value as CreatorSigningRecoveryOwner) : undefined;
+	const actor =
+		value !== null && typeof value === "object"
+			? signingRecoveryOwners.get(value as CreatorSigningRecoveryOwner)
+			: undefined;
 	const state = actor === undefined ? undefined : actorStates.get(actor);
-	return state === undefined || state.stopRequested || state.stopped || state.currentTrust !== trust ? undefined :
-		value as CreatorSigningRecoveryOwner;
+	return state === undefined || state.stopRequested || state.stopped || state.currentTrust !== trust
+		? undefined
+		: (value as CreatorSigningRecoveryOwner);
 }
 
 /** Internal bounded proof-DATA consumer; no observation, check/release or
  * signing/retirement authority crosses the preparation boundary. */
-export type CreatorSigningDependencyPreparation = (data: Readonly<{rows: readonly Uint8Array[]}>) => Promise<void>;
+export type CreatorSigningDependencyPreparation = (data: Readonly<{ rows: readonly Uint8Array[] }>) => Promise<void>;
 
 /** Same original actor task lifecycle and native source qualifier as the public
  * acquisition; this internal subpath adds only a method-free DATA interval. */
@@ -1546,18 +1799,26 @@ export function acquireCreatorSigningDependenciesForPreparation(
 	trusts: readonly CurrentAnchorTrust[],
 	prepareData: CreatorSigningDependencyPreparation
 ): Promise<CreatorSigningDependencyRead> {
-	const actor = actorStates.has(owner as CreatorActor) ? owner as CreatorActor : signingRecoveryOwners.get(owner as CreatorSigningRecoveryOwner);
+	const actor = actorStates.has(owner as CreatorActor)
+		? (owner as CreatorActor)
+		: signingRecoveryOwners.get(owner as CreatorSigningRecoveryOwner);
 	const state = actor === undefined ? undefined : actorStates.get(actor);
 	if (state === undefined || state.stopRequested || state.stopped || typeof prepareData !== "function")
 		return Promise.reject(new TypeError("creator signing dependency owner is unavailable"));
 	return enterSigningDependencyTask(state, trusts, prepareData);
 }
 
-function enterSigningDependencyTask(state: ActorState, trusts: readonly CurrentAnchorTrust[],
-	prepareData?: CreatorSigningDependencyPreparation): Promise<CreatorSigningDependencyRead> {
+function enterSigningDependencyTask(
+	state: ActorState,
+	trusts: readonly CurrentAnchorTrust[],
+	prepareData?: CreatorSigningDependencyPreparation
+): Promise<CreatorSigningDependencyRead> {
 	const task = acquireSigningDependencies(state, trusts, prepareData);
 	state.dependencyTasks.add(task);
-	void task.then(() => state.dependencyTasks.delete(task), () => state.dependencyTasks.delete(task));
+	void task.then(
+		() => state.dependencyTasks.delete(task),
+		() => state.dependencyTasks.delete(task)
+	);
 	return task;
 }
 
@@ -1572,7 +1833,7 @@ async function createCreatorNativeActor(
 		voteStore: SealStorePort;
 	}>,
 	recoveryOnly: boolean
-): Promise<Readonly<{actor: CreatorActor; ok: true} | {ok: false; reason: string}>> {
+): Promise<Readonly<{ actor: CreatorActor; ok: true } | { ok: false; reason: string }>> {
 	try {
 		if (
 			!plainRecord(input) ||
@@ -1639,10 +1900,14 @@ async function createCreatorNativeActor(
 				if (owned === undefined || current === undefined || owned.stopRequested || owned.stopped)
 					throw new TypeError("creator signing retirement owner is unavailable");
 				const vote = resolveSealStorePort(owned.voteStore);
-				const voteAcquire = (owned.signer === undefined ? vote?.acquireRecoveryRetirementObservation :
-					vote?.acquireRetirementObservation)?.bind(vote);
-				const evidenceAcquire = (owned.signer === undefined ? owned.evidence.acquireRecoveryRetirementObservation :
-					owned.evidence.acquireRetirementObservation)?.bind(owned.evidence);
+				const voteAcquire = (
+					owned.signer === undefined ? vote?.acquireRecoveryRetirementObservation : vote?.acquireRetirementObservation
+				)?.bind(vote);
+				const evidenceAcquire = (
+					owned.signer === undefined
+						? owned.evidence.acquireRecoveryRetirementObservation
+						: owned.evidence.acquireRetirementObservation
+				)?.bind(owned.evidence);
 				if (voteAcquire === undefined || evidenceAcquire === undefined)
 					throw new TypeError("native signing retirement is unsupported");
 				const scope = Object.freeze({ objectId: current.objectId });
@@ -1676,9 +1941,11 @@ async function createCreatorNativeActor(
 							imageDigest: read.imageDigest,
 							logicalBytes: read.logicalBytes,
 							readExactCanonicalRows: read.readExactCanonicalRows.bind(read),
-							...(read.readRetirementDataImage === undefined ? {} : {
-								readRetirementDataImage: read.readRetirementDataImage.bind(read),
-							}),
+							...(read.readRetirementDataImage === undefined
+								? {}
+								: {
+										readRetirementDataImage: read.readRetirementDataImage.bind(read),
+									}),
 							check: read.check.bind(read),
 							checkSigningScope: read.checkSigningScope.bind(read),
 							prepareFence: read.prepareFence.bind(read),

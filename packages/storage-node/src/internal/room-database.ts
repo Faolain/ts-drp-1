@@ -593,7 +593,9 @@ function parkIdleOwnerLockConnection(
 	return true;
 }
 
-function takeIdleOwnerLockDatabase(lockFile: string): Readonly<{ database: DatabaseSync; dev: number; ino: number }> | undefined {
+function takeIdleOwnerLockDatabase(
+	lockFile: string
+): Readonly<{ database: DatabaseSync; dev: number; ino: number }> | undefined {
 	const idle = idleOwnerLockConnections.get(lockFile);
 	if (idle === undefined) return undefined;
 	idleOwnerLockConnections.delete(lockFile);
@@ -700,7 +702,11 @@ function acquireNativeOwnerLockSync(lockFile: string, roomFilename: string, nonB
 			if (
 				failures.length === 0 &&
 				identity !== undefined &&
-				parkIdleOwnerLockConnection(lockFile, roomFilename, Object.freeze({ database: db, dev: identity.dev, ino: identity.ino }))
+				parkIdleOwnerLockConnection(
+					lockFile,
+					roomFilename,
+					Object.freeze({ database: db, dev: identity.dev, ino: identity.ino })
+				)
 			) {
 				// Parked for reuse while room participants are active.
 			} else {
@@ -1377,11 +1383,13 @@ export interface NodeRoomIssuanceCoordinatorParticipant {
 	flushPendingPublishedMarksSync(): void;
 	hasPendingPublishedMarks(): boolean;
 	pauseIdlePublishedFlush(): () => void;
-	checkSettlementReplacementReserve(input: Readonly<{
-		readonly scope: Readonly<{ readonly objectId: string; readonly author: string }>;
-		readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
-		readonly reserve?: Readonly<{ readonly maxDependencies: number }>;
-	}>): void;
+	checkSettlementReplacementReserve(
+		input: Readonly<{
+			readonly scope: Readonly<{ readonly objectId: string; readonly author: string }>;
+			readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
+			readonly reserve?: Readonly<{ readonly maxDependencies: number }>;
+		}>
+	): void;
 }
 
 export interface NodeRoomJournalCoordinatorParticipant {
@@ -1433,11 +1441,13 @@ export interface NodeRoomSingleCommitCoordinator {
 	flushPendingPublishedMarks(): Promise<void>;
 	hasPendingPublishedMarks(): boolean;
 	pauseIdlePublishedFlush(): () => void;
-	checkSettlementReplacementReserve(input: Readonly<{
-		readonly scope: Readonly<{ readonly objectId: string; readonly author: string }>;
-		readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
-		readonly reserve?: Readonly<{ readonly maxDependencies: number }>;
-	}>): void;
+	checkSettlementReplacementReserve(
+		input: Readonly<{
+			readonly scope: Readonly<{ readonly objectId: string; readonly author: string }>;
+			readonly exactCanonicalUnsignedVertexBytes: Uint8Array;
+			readonly reserve?: Readonly<{ readonly maxDependencies: number }>;
+		}>
+	): void;
 }
 
 interface GlobalNodeRoomCoordinatorRegistry {
@@ -1446,7 +1456,10 @@ interface GlobalNodeRoomCoordinatorRegistry {
 	readonly issuanceByFilename: Map<string, Set<NodeRoomIssuanceCoordinatorParticipant>>;
 	resolveCoordinator(issuanceStore: unknown, liveJournalStore: unknown): NodeRoomSingleCommitCoordinator | undefined;
 	flushStorePublishedMarks(issuanceStore: unknown): Promise<void>;
-	readMaintenanceSnapshot(liveJournalStore: unknown, objectId: string): Promise<NodeRoomMaintenanceSnapshot | undefined>;
+	readMaintenanceSnapshot(
+		liveJournalStore: unknown,
+		objectId: string
+	): Promise<NodeRoomMaintenanceSnapshot | undefined>;
 }
 
 const idleDeferredReadConnections = new Map<string, Readonly<{ database: DatabaseSync; dev: number; ino: number }>>();
@@ -1592,7 +1605,10 @@ function computeCreatorRoomCurrencyDigestInTx(database: DatabaseSync, objectId: 
 	).all(objectId) as { generation_id: string; digest: string }[]) {
 		feed("ahe_promo", `${row.generation_id}:${row.digest}`);
 	}
-	for (const row of cachedStatement(database, "SELECT digest, length(bytes) AS len FROM ahe_blobs ORDER BY digest").all() as {
+	for (const row of cachedStatement(
+		database,
+		"SELECT digest, length(bytes) AS len FROM ahe_blobs ORDER BY digest"
+	).all() as {
 		digest: string;
 		len: number;
 	}[]) {
@@ -1679,10 +1695,9 @@ function readMaintenanceSnapshotInTx(database: DatabaseSync, objectId: string): 
 	const genRow = cachedStatement(database, "SELECT count(*) AS n FROM ahe_generations WHERE object_id = ?").get(
 		objectId
 	) as { n?: unknown } | undefined;
-	const aheControlRow = cachedStatement(
-		database,
-		"SELECT record FROM ahe_retirement_controls WHERE object_id = ?"
-	).get(objectId) as { record?: unknown } | undefined;
+	const aheControlRow = cachedStatement(database, "SELECT record FROM ahe_retirement_controls WHERE object_id = ?").get(
+		objectId
+	) as { record?: unknown } | undefined;
 	const snapRow = cachedStatement(
 		database,
 		"SELECT max_recovery_scopes, max_recovery_content_bytes, recovery_scopes, recovery_content_bytes, legacy_unclassified_scopes, legacy_unclassified_content_bytes, classification_intent FROM snapshot_owner_v2 WHERE id = 1"
@@ -1853,7 +1868,10 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 						const commit = input.issuance.commits[idx] as
 							| Readonly<{
 									readonly authorSequence?: unknown;
-									readonly envelope?: Readonly<{ readonly canonicalPreimageBytes?: unknown; readonly digest?: unknown }>;
+									readonly envelope?: Readonly<{
+										readonly canonicalPreimageBytes?: unknown;
+										readonly digest?: unknown;
+									}>;
 							  }>
 							| undefined;
 						const jRow = input.journal.rows[idx];
@@ -1918,9 +1936,7 @@ function getOrCreateCoordinatorRegistry(): GlobalNodeRoomCoordinatorRegistry {
 					return Object.freeze({
 						commits: committedIssuance,
 						journalRows: committedJournal.rows,
-						...(committedJournal.nativeImage === undefined
-							? {}
-							: { journalNativeImage: committedJournal.nativeImage }),
+						...(committedJournal.nativeImage === undefined ? {} : { journalNativeImage: committedJournal.nativeImage }),
 						flushedPublishedMarks,
 					});
 				} catch (cause) {

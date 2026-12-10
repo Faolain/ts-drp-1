@@ -29,9 +29,17 @@ export function captureNativeReadReservationInput(input: unknown): string {
 	const prototype = Object.getPrototypeOf(input);
 	const keys = Reflect.ownKeys(input);
 	const field = Object.getOwnPropertyDescriptor(input, "objectId");
-	if ((prototype !== Object.prototype && prototype !== null) || keys.length !== 1 || keys[0] !== "objectId" ||
-		field === undefined || !("value" in field) || !field.enumerable || typeof field.value !== "string" ||
-		field.value.length === 0 || field.value.includes("\0")) {
+	if (
+		(prototype !== Object.prototype && prototype !== null) ||
+		keys.length !== 1 ||
+		keys[0] !== "objectId" ||
+		field === undefined ||
+		!("value" in field) ||
+		!field.enumerable ||
+		typeof field.value !== "string" ||
+		field.value.length === 0 ||
+		field.value.includes("\0")
+	) {
 		throw new TypeError("INVALID_ARGUMENT");
 	}
 	return field.value;
@@ -72,7 +80,9 @@ const COUNTED_RANGE_PAGE = 32;
 function countedRangeRequest<T>(request: IDBRequest<T>): Promise<T> {
 	return new Promise((resolve, reject) => {
 		request.addEventListener("success", () => resolve(request.result), { once: true });
-		request.addEventListener("error", () => reject(request.error ?? new Error("IndexedDB request failed")), { once: true });
+		request.addEventListener("error", () => reject(request.error ?? new Error("IndexedDB request failed")), {
+			once: true,
+		});
 	});
 }
 
@@ -116,7 +126,8 @@ export async function visitCountedRange(
 	limit: number,
 	visit: (value: unknown, primaryKey: IDBValidKey) => void
 ): Promise<number> {
-	let next = range, visited = 0;
+	let next = range,
+		visited = 0;
 	for (;;) {
 		const want = Math.min(COUNTED_RANGE_PAGE, limit - visited);
 		if (want <= 0) return visited;
@@ -130,9 +141,10 @@ export async function visitCountedRange(
 		if (values.length < want) return visited;
 		const last = keys[keys.length - 1]!;
 		try {
-			next = range.upper === undefined
-				? IDBKeyRange.lowerBound(last, true)
-				: IDBKeyRange.bound(last, range.upper, true, range.upperOpen);
+			next =
+				range.upper === undefined
+					? IDBKeyRange.lowerBound(last, true)
+					: IDBKeyRange.bound(last, range.upper, true, range.upperOpen);
 		} catch {
 			// The last row sits at the closed upper bound: nothing lies beyond it.
 			return visited;
@@ -154,7 +166,7 @@ class HeldReadView {
 	#release?: Promise<void>;
 	#inTurn = false;
 	#futureCheck?: Promise<void>;
-	readonly #queued: Array<{start: () => void; reject: (cause: unknown) => void; released?: () => void}> = [];
+	readonly #queued: Array<{ start: () => void; reject: (cause: unknown) => void; released?: () => void }> = [];
 	readonly #operations = new Set<Promise<unknown>>();
 
 	constructor(database: IDBDatabase, explicitStores?: string[]) {
@@ -169,22 +181,37 @@ class HeldReadView {
 		this.#store = this.transaction.objectStore(this.transaction.objectStoreNames[0]!);
 		views.set(this.transaction, this);
 		this.#terminal = new Promise<void>((resolve, reject) => {
-			this.transaction.addEventListener("complete", () => {
-				this.#ended = true;
-				this.#rejectQueued(this.#failed ? this.#failure : new Error("NATIVE_READ_RESERVATION_RELEASED"));
-				if (this.#failed) reject(this.#failure); else resolve();
-			}, ONCE);
-			this.transaction.addEventListener("abort", () => {
-				this.#ended = true;
-				this.#rejectQueued(this.#failed ? this.#failure : this.transaction.error ?? new Error("NATIVE_READ_RESERVATION_ABORTED"));
-				if (this.#intentionalAbort && !this.#failed) resolve();
-				else reject(this.#failed ? this.#failure : this.transaction.error ?? new Error("NATIVE_READ_RESERVATION_ABORTED"));
-			}, ONCE);
+			this.transaction.addEventListener(
+				"complete",
+				() => {
+					this.#ended = true;
+					this.#rejectQueued(this.#failed ? this.#failure : new Error("NATIVE_READ_RESERVATION_RELEASED"));
+					if (this.#failed) reject(this.#failure);
+					else resolve();
+				},
+				ONCE
+			);
+			this.transaction.addEventListener(
+				"abort",
+				() => {
+					this.#ended = true;
+					this.#rejectQueued(
+						this.#failed ? this.#failure : (this.transaction.error ?? new Error("NATIVE_READ_RESERVATION_ABORTED"))
+					);
+					if (this.#intentionalAbort && !this.#failed) resolve();
+					else
+						reject(
+							this.#failed ? this.#failure : (this.transaction.error ?? new Error("NATIVE_READ_RESERVATION_ABORTED"))
+						);
+				},
+				ONCE
+			);
 			this.transaction.addEventListener("error", (event) => {
 				// Native abort reports AbortError on each pending request. An
 				// intentional owner close owns that cancellation, not a substrate
 				// failure; other request errors remain the original failure.
-				if (this.#intentionalAbort && event.target instanceof IDBRequest && event.target.error?.name === "AbortError") return;
+				if (this.#intentionalAbort && event.target instanceof IDBRequest && event.target.error?.name === "AbortError")
+					return;
 				this.#failed = true;
 				this.#failure = this.transaction.error ?? new Error("NATIVE_READ_RESERVATION_FAILED");
 				this.#rejectQueued(this.#failure);
@@ -198,27 +225,38 @@ class HeldReadView {
 	#pump(resolve?: () => void, reject?: (cause: unknown) => void): void {
 		try {
 			const request = this.#store.getKey("");
-			request.addEventListener("success", () => {
-				this.#inTurn = true;
-				try { for (const job of this.#queued.splice(0)) job.start(); }
-				finally { this.#inTurn = false; }
-				// Real work admitted on this native turn queues its requests first.
-				// Put the next sentinel behind those requests, not in front of them:
-				// otherwise each real read also services a needless sentinel before
-				// its result can arrive. This is still synchronous in the original
-				// active native handler; no timer or Promise stands in for exclusion.
-				if (this.#running) this.#pump();
-				resolve?.();
-			}, ONCE);
-			request.addEventListener("error", () => {
-				if (this.#intentionalAbort && request.error?.name === "AbortError") {
-					reject?.(new Error("NATIVE_READ_RESERVATION_RELEASED"));
-					return;
-				}
-				this.#failed = true;
-				this.#failure = request.error ?? new Error("NATIVE_READ_RESERVATION_FAILED");
-				reject?.(this.#failure);
-			}, ONCE);
+			request.addEventListener(
+				"success",
+				() => {
+					this.#inTurn = true;
+					try {
+						for (const job of this.#queued.splice(0)) job.start();
+					} finally {
+						this.#inTurn = false;
+					}
+					// Real work admitted on this native turn queues its requests first.
+					// Put the next sentinel behind those requests, not in front of them:
+					// otherwise each real read also services a needless sentinel before
+					// its result can arrive. This is still synchronous in the original
+					// active native handler; no timer or Promise stands in for exclusion.
+					if (this.#running) this.#pump();
+					resolve?.();
+				},
+				ONCE
+			);
+			request.addEventListener(
+				"error",
+				() => {
+					if (this.#intentionalAbort && request.error?.name === "AbortError") {
+						reject?.(new Error("NATIVE_READ_RESERVATION_RELEASED"));
+						return;
+					}
+					this.#failed = true;
+					this.#failure = request.error ?? new Error("NATIVE_READ_RESERVATION_FAILED");
+					reject?.(this.#failure);
+				},
+				ONCE
+			);
 		} catch (cause) {
 			this.#failed = true;
 			this.#failure = cause;
@@ -238,18 +276,28 @@ class HeldReadView {
 		}
 	}
 
-	needsTurn(): boolean { return !this.#inTurn; }
+	needsTurn(): boolean {
+		return !this.#inTurn;
+	}
 
 	/** Released (or ended) without a native failure: the view no longer stands for anyone. */
-	gone(): boolean { return (this.#released || this.#ended) && !this.#failed; }
+	gone(): boolean {
+		return (this.#released || this.#ended) && !this.#failed;
+	}
 
 	#admit<T>(operation: () => Promise<T>): Promise<T> {
 		const pending = operation();
 		this.#operations.add(pending);
 		// Preserve the original promise and error for its caller; observing both
 		// outcomes records settlement without substituting a successful result.
-		void pending.then(() => { this.#operations.delete(pending); },
-			() => { this.#operations.delete(pending); });
+		void pending.then(
+			() => {
+				this.#operations.delete(pending);
+			},
+			() => {
+				this.#operations.delete(pending);
+			}
+		);
 		return pending;
 	}
 
@@ -261,17 +309,34 @@ class HeldReadView {
 	 * @returns The read's result.
 	 */
 	run<T>(operation: () => Promise<T>, outside?: () => Promise<T>): Promise<T> {
-		try { this.assertOpen(); } catch (cause) { return Promise.reject(cause); }
+		try {
+			this.assertOpen();
+		} catch (cause) {
+			return Promise.reject(cause);
+		}
 		if (this.#inTurn) return this.#admit(operation);
 		return new Promise<T>((resolve, reject) => {
-			this.#queued.push({reject, start: () => {
-				try {
-					const pending = this.#admit(operation);
-					void pending.then(resolve, reject);
-				} catch (cause) { reject(cause); }
-			}, released: outside === undefined ? undefined : () => {
-				try { void outside().then(resolve, reject); } catch (cause) { reject(cause); }
-			}});
+			this.#queued.push({
+				reject,
+				start: () => {
+					try {
+						const pending = this.#admit(operation);
+						void pending.then(resolve, reject);
+					} catch (cause) {
+						reject(cause);
+					}
+				},
+				released:
+					outside === undefined
+						? undefined
+						: () => {
+								try {
+									void outside().then(resolve, reject);
+								} catch (cause) {
+									reject(cause);
+								}
+							},
+			});
 		});
 	}
 
@@ -283,21 +348,46 @@ class HeldReadView {
 			// may share its future point. Clear synchronously inside the native
 			// handler, not in a Promise continuation: later admissions need a new
 			// point even while earlier callers are still awaiting their results.
-			const clear = (): void => { if (this.#futureCheck === pending) this.#futureCheck = undefined; };
-			pending = this.run(() => new Promise<void>((resolve, reject) => {
-				try {
-					const request = this.#store.getKey("");
-					request.addEventListener("success", () => { clear(); resolve(); }, { once: true });
-					request.addEventListener("error", () => { clear(); reject(request.error); }, { once: true });
-				} catch (cause) { clear(); reject(cause); }
-			}));
+			const clear = (): void => {
+				if (this.#futureCheck === pending) this.#futureCheck = undefined;
+			};
+			pending = this.run(
+				() =>
+					new Promise<void>((resolve, reject) => {
+						try {
+							const request = this.#store.getKey("");
+							request.addEventListener(
+								"success",
+								() => {
+									clear();
+									resolve();
+								},
+								{ once: true }
+							);
+							request.addEventListener(
+								"error",
+								() => {
+									clear();
+									reject(request.error);
+								},
+								{ once: true }
+							);
+						} catch (cause) {
+							clear();
+							reject(cause);
+						}
+					})
+			);
 			this.#futureCheck = pending;
 			// Queued work can reject before request creation (e.g. release).
 			void pending.then(clear, clear);
 		}
 		// Join each logical admission through its own fresh post-point guard,
 		// not just the shared request. No completed point or authority survives.
-		await this.#admit(async () => { await pending; this.assertOpen(); });
+		await this.#admit(async () => {
+			await pending;
+			this.assertOpen();
+		});
 	}
 
 	release(abort = false): Promise<void> {
@@ -313,18 +403,20 @@ class HeldReadView {
 		}
 		if (abort && !this.#ended) {
 			this.#intentionalAbort = true;
-			try { this.transaction.abort(); } catch { /* original terminal owns outcome */ }
+			try {
+				this.transaction.abort();
+			} catch {
+				/* original terminal owns outcome */
+			}
 		}
-		return this.#release ??= (async () => {
+		return (this.#release ??= (async () => {
 			const [terminal] = await Promise.allSettled([this.#terminal, ...this.#operations]);
 			if (terminal?.status === "rejected") throw terminal.reason;
-		})();
+		})());
 	}
 }
 
-export const SHARED_ROOM_READ_RESERVATION_SYMBOL = Symbol.for(
-	"ts-drp.storage-browser.sharedRoomReadReservation"
-);
+export const SHARED_ROOM_READ_RESERVATION_SYMBOL = Symbol.for("ts-drp.storage-browser.sharedRoomReadReservation");
 
 export interface SharedRoomReadParticipant {
 	readonly databaseName: string;
@@ -488,7 +580,10 @@ async function acquireSharedRoomConnection(
 	}
 }
 
-function registerRoomOwner(database: IDBDatabase, owner: NativeReadReservationOwner): Readonly<{ databaseName: string; namespace: RoomNamespace }> | undefined {
+function registerRoomOwner(
+	database: IDBDatabase,
+	owner: NativeReadReservationOwner
+): Readonly<{ databaseName: string; namespace: RoomNamespace }> | undefined {
 	const databaseName = roomConnectionDatabaseName(database);
 	const namespace = roomConnectionNamespace(database);
 	if (databaseName === undefined || namespace === undefined || namespace === "all") return undefined;
@@ -582,10 +677,13 @@ export class NativeReadReservationOwner {
 			await held.ready;
 			held.assertOpen();
 			if (this.#closed) throw new Error("STORE_CLOSED");
-			return Object.freeze({check: () => held.check(), release: () => this.#release(held)});
+			return Object.freeze({ check: () => held.check(), release: () => this.#release(held) });
 		} catch (primary) {
-			try { await this.#release(held, true); }
-			catch (cleanup) { throw new AggregateError([primary, cleanup], "native read reservation acquisition failed", {cause: primary}); }
+			try {
+				await this.#release(held, true);
+			} catch (cleanup) {
+				throw new AggregateError([primary, cleanup], "native read reservation acquisition failed", { cause: primary });
+			}
 			throw primary;
 		}
 	}
@@ -621,8 +719,11 @@ export class NativeReadReservationOwner {
 	}
 
 	async #release(held: HeldReadView, abort = false): Promise<void> {
-		try { await held.release(abort); }
-		finally { if (this.#held === held) this.#held = undefined; }
+		try {
+			await held.release(abort);
+		} finally {
+			if (this.#held === held) this.#held = undefined;
+		}
 	}
 
 	close(): Promise<void> {
@@ -668,9 +769,7 @@ export async function acquireSharedRoomReadReservation(
 ): Promise<SharedRoomReadReservation> {
 	captureNativeReadReservationInput({ objectId: input.objectId });
 	const namespaces: readonly RoomNamespace[] =
-		input.namespaces === undefined
-			? ALL_ROOM_NAMESPACES
-			: Object.freeze([...new Set(input.namespaces)]);
+		input.namespaces === undefined ? ALL_ROOM_NAMESPACES : Object.freeze([...new Set(input.namespaces)]);
 	if (namespaces.length === 0) throw new TypeError("INVALID_ARGUMENT");
 	const stores = roomNamespacesStoreNames(namespaces);
 	const resolveOwnersForNamespace = (namespace: RoomNamespace): NativeReadReservationOwner[] => {
@@ -787,7 +886,9 @@ export async function acquireSharedRoomReadReservation(
 			await held?.release(true);
 		} catch (cleanup) {
 			releaseConnection();
-			throw new AggregateError([primary, cleanup], "shared room read reservation acquisition failed", { cause: primary });
+			throw new AggregateError([primary, cleanup], "shared room read reservation acquisition failed", {
+				cause: primary,
+			});
 		}
 		releaseConnection();
 		throw primary;

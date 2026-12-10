@@ -172,10 +172,7 @@ export function decodeGenerationRecordV1(bytes: Uint8Array, bounded?: "generatio
 		(value) => copyGenerationRecord(value)!
 	);
 }
-function decodeGenerationRecordV1Uncached(
-	bytes: Uint8Array,
-	bounded?: "generation"
-): StoreResult<GenerationRecord> {
+function decodeGenerationRecordV1Uncached(bytes: Uint8Array, bounded?: "generation"): StoreResult<GenerationRecord> {
 	const decoded = decodeEnvelope(bytes, bounded);
 	if (!decoded.ok) return decoded;
 	if (decoded.value.storageSchemaVersion !== 1 || decoded.value.kind !== "generation") {

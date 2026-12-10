@@ -16,7 +16,12 @@ interface AppState {
 	counters?: number[][];
 	blocks?: { id: string; x: number }[];
 	messages?: { clientOperationId: string }[];
-	lanes?: readonly (readonly [string, number, readonly (readonly (readonly [string, number, string, number])[])[], unknown])[];
+	lanes?: readonly (readonly [
+		string,
+		number,
+		readonly (readonly (readonly [string, number, string, number])[])[],
+		unknown,
+	])[];
 }
 function chatMessageIds(state: AppState): string[] | undefined {
 	if (state.messages !== undefined) return state.messages.map((message) => message.clientOperationId);

@@ -24,33 +24,60 @@ export function deriveReceivedCreatorTransitionCandidates(
 	const predecessor = unique(currentCandidates, epoch === 0 ? "v3-live-generation-1" : "v3-live-generation-2");
 	const successor = unique(candidateCandidates, "v3-live-generation-2");
 	const cut = unique(candidateCandidates, "drp-hard-epoch-cut");
-	const history = successor === undefined || cut === undefined ? undefined : deriveCreatorCloseHistory({
-		exactCanonicalProjectionBytes: successor.bytes,
-		exactCanonicalCutValueBytes: cut.bytes,
-	});
+	const history =
+		successor === undefined || cut === undefined
+			? undefined
+			: deriveCreatorCloseHistory({
+					exactCanonicalProjectionBytes: successor.bytes,
+					exactCanonicalCutValueBytes: cut.bytes,
+				});
 	const trust = unique(currentCandidates, "drp-anchor-trust-state");
-	const anchorBytes = trust === undefined ? undefined : canonicalCreatorDataRecord(trust.bytes)?.exactCanonicalCurrentAnchorPreimageBytes;
+	const anchorBytes =
+		trust === undefined ? undefined : canonicalCreatorDataRecord(trust.bytes)?.exactCanonicalCurrentAnchorPreimageBytes;
 	const anchor = anchorBytes instanceof Uint8Array ? canonicalCreatorDataRecord(anchorBytes) : undefined;
-	const acl = candidateCandidates.filter(({ bytes }) => creatorDataDigest("ts-drp/latched-acl/v3", bytes) === anchor?.aclDigest);
-	if (predecessor === undefined || successor === undefined || cut === undefined || history === undefined || acl.length !== 1)
+	const acl = candidateCandidates.filter(
+		({ bytes }) => creatorDataDigest("ts-drp/latched-acl/v3", bytes) === anchor?.aclDigest
+	);
+	if (
+		predecessor === undefined ||
+		successor === undefined ||
+		cut === undefined ||
+		history === undefined ||
+		acl.length !== 1
+	)
 		return undefined;
-	const retainedHistories = candidateCandidates.filter(({ bytes }) => canonicalCreatorDataRecord(bytes)?.kind === "creator-close-history-1");
-	if (retainedHistories.length > 1 || retainedHistories.some((entry) => !sameRef(entry.ref, history.ref) || compareBytes(entry.bytes, history.bytes) !== 0))
+	const retainedHistories = candidateCandidates.filter(
+		({ bytes }) => canonicalCreatorDataRecord(bytes)?.kind === "creator-close-history-1"
+	);
+	if (
+		retainedHistories.length > 1 ||
+		retainedHistories.some(
+			(entry) => !sameRef(entry.ref, history.ref) || compareBytes(entry.bytes, history.bytes) !== 0
+		)
+	)
 		return undefined;
 	const predecessorAcl = acl[0] as TransitionCandidate;
 	const proposed = [
-		...candidateCandidates.filter(({ ref }) => !sameRef(ref, successor.ref) &&
-			(!sameRef(ref, predecessorAcl.ref) || currentCandidates.some((candidate) => sameRef(candidate.ref, ref)))),
+		...candidateCandidates.filter(
+			({ ref }) =>
+				!sameRef(ref, successor.ref) &&
+				(!sameRef(ref, predecessorAcl.ref) || currentCandidates.some((candidate) => sameRef(candidate.ref, ref)))
+		),
 		{ bytes: predecessor.bytes, ref: predecessor.ref },
 		...(retainedHistories.length === 0 ? [history] : []),
 	].sort((a, b) => a.ref.digest.localeCompare(b.ref.digest));
-	return matchesCreatorAdoptionReferences({
-		pendingReferences: proposed.map(({ ref }) => ref),
-		predecessorLiveRef: predecessor.ref,
-		exactCanonicalProjectionBytes: successor.bytes,
-		exactCanonicalCutValueBytes: cut.bytes,
-		predecessorExactCanonicalLatchedAclBytes: predecessorAcl.bytes,
-	}, candidateCandidates.map(({ ref }) => ref)) ? Object.freeze(proposed) : undefined;
+	return matchesCreatorAdoptionReferences(
+		{
+			pendingReferences: proposed.map(({ ref }) => ref),
+			predecessorLiveRef: predecessor.ref,
+			exactCanonicalProjectionBytes: successor.bytes,
+			exactCanonicalCutValueBytes: cut.bytes,
+			predecessorExactCanonicalLatchedAclBytes: predecessorAcl.bytes,
+		},
+		candidateCandidates.map(({ ref }) => ref)
+	)
+		? Object.freeze(proposed)
+		: undefined;
 }
 
 export interface CreatorAdoptionReferenceInput {
