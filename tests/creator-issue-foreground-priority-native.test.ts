@@ -41,6 +41,14 @@ it("co-located recovery-pool maintenance defers its host turns behind an in-flig
 	vi.spyOn(creatorAdoption, "maintainCreatorRecipientRecoveryPool").mockImplementation((input) =>
 		walk.run(true, () => maintain(input))
 	);
+	const step = creatorAdoption.stepCreatorRecipientRecoveryPool;
+	vi.spyOn(creatorAdoption, "stepCreatorRecipientRecoveryPool").mockImplementation((input) =>
+		walk.run(true, () => step(input))
+	);
+	const prepareStep = creatorAdoption.prepareCreatorRecipientRecoveryPoolStep;
+	vi.spyOn(creatorAdoption, "prepareCreatorRecipientRecoveryPoolStep").mockImplementation((input) =>
+		walk.run(true, () => prepareStep(input))
+	);
 	const createCheckpoint = cooperativeWork.createWorkCheckpoint;
 	vi.spyOn(cooperativeWork, "createWorkCheckpoint").mockImplementation(() => {
 		const background = walk.getStore() === true;

@@ -243,31 +243,44 @@ it("without a migration nothing is skipped and warm hits are unchanged", async (
 
 it("a corrupted census read in the mandatory cold quote is still refused before effects, and exact work continues", async () => {
 	const fault = { enabled: false, mutated: [] as string[] };
-	/**
-	 * A journal whose page reads inside the mandatory cold quote flip one byte of a received row's
-	 * detached signature while the fault is enabled (as the r9 native census tamper does).
-	 * @param journal - The genuine journal.
-	 * @returns The same journal with a faulting page read.
-	 */
-	const faulty = (journal: Journal): Journal =>
-		Object.freeze({
+	// Flip one byte of a received row's detached signature inside the mandatory cold quote.
+	type Page = Awaited<ReturnType<Journal["readPage"]>>;
+	type Replay = { firstPage?: Page };
+	const corrupt = (page: Page, stack: string): Page => {
+		if (!fault.enabled || !page.ok || !stack.includes("prepareCreatorIssuanceMaintenanceQuote")) return page;
+		const selected = page.rows.findIndex((row) => row.sourceKind === "received");
+		const row = page.rows[selected];
+		if (row === undefined || row.sourceKind !== "received") return page;
+		const detachedSignature = Uint8Array.from(row.detachedSignature);
+		detachedSignature[0] = (detachedSignature[0] ?? 0) ^ 1;
+		fault.mutated.push(String(row.vertexDigest));
+		return {
+			...page,
+			rows: page.rows.map((value, index) => (index === selected ? { ...row, detachedSignature } : value)),
+		};
+	};
+	const faulty = (journal: Journal): Journal => {
+		// The durable worker returns the first page together with readiness.
+		const replay = (journal as Journal & { readReplay?(input: unknown): Promise<Replay> }).readReplay;
+		return Object.freeze({
 			...journal,
+			...(replay === undefined
+				? {}
+				: {
+						readReplay: async (input: unknown): Promise<Replay> => {
+							const stack = fault.enabled ? stackHere() : "";
+							const result = await replay.call(journal, input);
+							return result.firstPage === undefined
+								? result
+								: { ...result, firstPage: corrupt(result.firstPage, stack) };
+						},
+					}),
 			readPage: async (input: Parameters<Journal["readPage"]>[0]) => {
-				const page = await journal.readPage(input);
-				if (!fault.enabled || !page.ok || page.rows.length === 0) return page;
-				if (!stackHere().includes("prepareCreatorIssuanceMaintenanceQuote")) return page;
-				const selected = page.rows.findIndex((row) => row.sourceKind === "received");
-				const row = page.rows[selected];
-				if (row === undefined || row.sourceKind !== "received") return page;
-				const detachedSignature = Uint8Array.from(row.detachedSignature);
-				detachedSignature[0] = (detachedSignature[0] ?? 0) ^ 1;
-				fault.mutated.push(String(row.vertexDigest));
-				return {
-					...page,
-					rows: page.rows.map((value, index) => (index === selected ? { ...row, detachedSignature } : value)),
-				};
+				const stack = fault.enabled ? stackHere() : "";
+				return corrupt(await journal.readPage(input), stack);
 			},
-		}) as Journal;
+		});
+	};
 	const fixture = await readinessHoldRoom();
 	const joined = await migrated(fixture, (host) => ({
 		...host,

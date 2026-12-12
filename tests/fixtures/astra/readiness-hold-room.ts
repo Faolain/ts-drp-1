@@ -20,6 +20,7 @@ import {
 import { createRecoverableFinalitySigner } from "../../../packages/keychain/src/finality.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
 import { createNodeV3RoomStorageHost } from "../../../packages/storage-node/src/v3-room-host.js";
+import { openIssuanceForRead } from "../native-issuance-read.js";
 import { fakeNetwork } from "../phase-4b-v3/live-snapshot.js";
 import { directories, heads, hex, required, rooms } from "../track-m/room-retention-fixture.js";
 
@@ -316,7 +317,7 @@ export async function readinessHoldRoom(
 		heads.delete(opened.floor);
 	};
 	const publishedAfter = async (index: number, after: number | null) => {
-		const store = await storageHost.openIssuance(`peer-${index}`);
+		const store = await openIssuanceForRead(storageHost, directory, `peer-${index}`);
 		try {
 			const author = required(identities[index]).author;
 			return await store.readOutboxPage({

@@ -86,7 +86,7 @@ async function probe(variant: "install" | "lull", manualFromStart = false): Prom
 		if (rows.length !== 0) delivered[from] = required(rows.at(-1)).commit.authorSequence;
 	};
 	const plan = async (): Promise<unknown> => {
-		const store = await fixture.host.storageHost.openIssuance("peer-1");
+		const store = await fixture.openIssuance(1);
 		try {
 			const value = await store.readSettlementPlan({
 				objectId: fixture.objectId,
@@ -123,7 +123,14 @@ async function probe(variant: "install" | "lull", manualFromStart = false): Prom
 			);
 		const sealed = await sealing;
 		expect((sealed as { ok?: boolean }).ok, JSON.stringify(sealed)).toBe(true);
-		if (during !== undefined) creator.inject(await fixture.publishedAfter(1, delivered[1]), 1);
+		if (during !== undefined) {
+			// The rows made during the seal are delivered here on the closed epoch. A manual-review
+			// move has no replacement. Waiting for that same old row to be admitted in the successor
+			// would stall the probe at every install. Any rebase or new fence is delivered below.
+			const outside = await fixture.publishedAfter(1, delivered[1]);
+			creator.inject(outside, 1);
+			delivered[1] = required(outside.at(-1)).commit.authorSequence;
+		}
 		await creator.room.adoptCreatorSuccessor();
 		const installed = await install(epoch + 1);
 		await record(`writer-plan-after-install-${epoch + 1}`, plan);

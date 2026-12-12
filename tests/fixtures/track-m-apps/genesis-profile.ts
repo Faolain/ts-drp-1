@@ -3,23 +3,23 @@ import { CANVAS_GENESIS_PROFILE } from "../../../examples/canvas/src/profile.js"
 import { CHAT_GENESIS_PROFILE } from "../../../examples/chat/src/profile.js";
 import { GRID_GENESIS_PROFILE } from "../../../examples/grid/src/profile.js";
 
-export type GenesisProfile = Readonly<{ profileId: string; latchedAclVersion: number }>;
+export type GenesisProfile = (typeof SHIPPED_GENESIS_PROFILES)[AppKind] | typeof TRUSTED_V1_OVERRIDE;
 
 /**
  * Each shipped application's own exported genesis profile (examples/<app>/src/profile.ts): the
  * long room signs exactly what the shipped page signs, so the two cannot drift apart.
  */
-export const SHIPPED_GENESIS_PROFILES: Readonly<Record<AppKind, GenesisProfile>> = Object.freeze({
+export const SHIPPED_GENESIS_PROFILES = Object.freeze({
 	canvas: CANVAS_GENESIS_PROFILE,
 	chat: CHAT_GENESIS_PROFILE,
 	grid: GRID_GENESIS_PROFILE,
-});
+} as const);
 
 /** The explicit opt-in override (`profile: "trusted-v1"`, ACTIVE_ENDURANCE_PROFILE=trusted-v1). */
-export const TRUSTED_V1_OVERRIDE: GenesisProfile = Object.freeze({
+export const TRUSTED_V1_OVERRIDE = Object.freeze({
 	profileId: "creator-trusted-v1",
 	latchedAclVersion: 1,
-});
+} as const);
 
 /**
  * The profile and latched-ACL version the long room's creator signs into genesis: the app's own

@@ -16,7 +16,7 @@ import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/
 // successor first. W2 releases a departed member's Chat share at the first share update after
 // the member leaves the ACL, and that is safe only because of this. The library decides it
 // (ordinary issue needs `writer`; a settlement source needs membership of the target ACL;
-// installing a successor as a Writer needs membership), so this pins library behaviour on the
+// installing a successor never restores lost Writer authority), so this pins library behaviour on the
 // shipped Chat composition (window catalog, creator-trusted-settlement-v1, the shipped policy).
 
 afterEach(async () => {
@@ -49,7 +49,7 @@ async function room(): Promise<{ f: ChatSharesRoom; creator: ChatSharesPeer; mem
  * @returns How many of the member's rows the creator accepted.
  */
 async function deliverAll(f: ChatSharesRoom, creator: ChatSharesPeer, member: ChatSharesPeer): Promise<number> {
-	const rows = await f.issuedAfter(member.index, null);
+	const rows = (await f.issuedAfter(member.index, null)).filter((row) => !creator.wasAccepted(row));
 	if (rows.length === 0) return 0;
 	await creator.receive(rows, member.index, 5_000);
 	return rows.filter((row) => creator.wasAccepted(row)).length;
@@ -81,15 +81,16 @@ describe("Track W2: a departed author has no work admitted in a checkpoint whose
 			if (arrival === "after-adoption") await creator.receive(displaced, 1, 5_000);
 			expect(ids(creator)).toEqual(["w2-kept"]);
 
-			// The departed member's stale replica: installing the successor as a Writer needs
-			// membership, so it is refused, and no rebase of the displaced message can follow.
-			await expect(f.install(member)).rejects.toThrow();
-			// Whatever its stale replica still accepts locally, none of it reaches epoch 1.
-			await Promise.race([
-				member.room.issue(message("w2-stale", "issued on the stale replica")).catch(() => undefined),
-				new Promise((resolve) => setTimeout(resolve, 20_000)),
-			]);
-			await deliverAll(f, creator, member);
+			// While stale it can still sign locally. The new checkpoint refuses every such row.
+			await member.room.issue(message("w2-stale", "issued on the stale replica"));
+			expect(await deliverAll(f, creator, member)).toBe(0);
+			// The departed replica can synchronize a successor. It cannot rebase its displaced
+			// message into that epoch or author any new work under the removed identity.
+			await f.install(member);
+			expect(member.room.authority()).toMatchObject({ epoch: 1 });
+			await expect(member.room.issue(message("w2-new", "issued after removal"))).rejects.toThrow();
+			expect(ids(member)).toEqual(["w2-kept"]);
+			expect(await deliverAll(f, creator, member)).toBe(0);
 			expect(ids(creator)).toEqual(["w2-kept"]);
 
 			// Sealed into the next checkpoint exactly as admitted: the departed member's work is absent.

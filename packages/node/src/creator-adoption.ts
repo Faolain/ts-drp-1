@@ -2115,6 +2115,8 @@ export async function prepareCreatorRecipientRecoveryPoolStep(
 	const recorded = reconciledReceivedTurnovers.get(input.plane);
 	if (recorded !== undefined && !recipientLullProgress.has(input.plane)) return;
 	const context = input.recoveryContext;
+	const aborted = (): boolean => context.signal?.aborted === true;
+	if (aborted()) return;
 	let opened: Awaited<ReturnType<typeof createCreatorSigningRecoveryOwner>> | undefined;
 	try {
 		opened = await createCreatorSigningRecoveryOwner({
@@ -2123,9 +2125,10 @@ export async function prepareCreatorRecipientRecoveryPoolStep(
 			evidenceStore: context.evidenceStore,
 			storageIncarnation: context.storageIncarnation,
 		});
-		if (!opened.ok) return;
+		if (!opened.ok || aborted()) return;
 		const signingOwner = opened.owner;
 		const pass = await runInBackgroundLane(async (): Promise<CreatorSpeculativeRecoveryPass | undefined> => {
+			if (aborted()) return undefined;
 			const speculativeHold = await source.sealSpeculativeReceivedRecoveryDependencies?.(signingOwner);
 			if (speculativeHold === undefined) return undefined;
 			return prepareCreatorReceivedSpeculativeRecoveryPass(
@@ -2144,7 +2147,7 @@ export async function prepareCreatorRecipientRecoveryPoolStep(
 				source.currentTrust
 			);
 		});
-		if (pass !== undefined) recipientSpeculativePrepared.set(input.plane, Object.freeze({ epoch, pass }));
+		if (pass !== undefined && !aborted()) recipientSpeculativePrepared.set(input.plane, Object.freeze({ epoch, pass }));
 	} catch {
 		// Unheld speculative preparation never fails a lull or writes anything; the held step falls back cleanly.
 		recipientSpeculativePrepared.delete(input.plane);
