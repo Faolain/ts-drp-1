@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { shippingChatCatalogDirectory } from "./fixtures/native-catalog.js";
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import { ScriptedSnapshotChunkPort } from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
 import {
@@ -64,6 +65,17 @@ afterEach(async () => {
 	directories.clear();
 });
 
+function fillText(ceiling: number, measure: (text: string) => number): string {
+	let low = 0,
+		high = ceiling;
+	while (low < high) {
+		const middle = Math.ceil((low + high) / 2);
+		if (measure("x".repeat(middle)) <= ceiling) low = middle;
+		else high = middle - 1;
+	}
+	return "x".repeat(low);
+}
+
 async function fixture(
 	roleShape?: "same-target" | "distinct-target" | "both-writers",
 	governedTransform = false,
@@ -71,8 +83,7 @@ async function fixture(
 	interruptRefusal = false,
 	observeAdmission = false
 ) {
-	const catalogDirectory = process.env.SHIPPING_CHAT_CATALOG_DIR;
-	if (catalogDirectory === undefined) throw new TypeError("SHIPPING_CHAT_CATALOG_DIR must name genuine nightly output");
+	const catalogDirectory = shippingChatCatalogDirectory(directories);
 	const catalog = openTrustedBlueprintCatalog({ catalogDirectory });
 	const blueprintDigest = catalog.blueprintDigests[0];
 	if (blueprintDigest === undefined || catalog.blueprintDigests.length !== 1)
@@ -171,6 +182,7 @@ async function fixture(
 		objectId,
 		signGenesisAnchorDigest: (digest) => keychain.signWithLocalAuthor(digest),
 	});
+	let creatorSession: V3RoomSession<ShippingChatProjection> | undefined;
 	const open = async (
 		reopen = false,
 		index = 0,
@@ -282,6 +294,13 @@ async function fixture(
 		});
 		rooms.add(room);
 		await waitForV3RoomStartupForDiagnostics(room);
+		// These sessions install offers manually. Mirror successor delivery's bind-time
+		// exchange before a reopened Writer attempts to resume its pending work.
+		if (index === 0) creatorSession = room;
+		else if (reopen) {
+			const statement = required(creatorSession?.currencyStatement?.());
+			expect(await room.confirmCurrent?.(statement)).toBe("current");
+		}
 		return { room, head, index, name };
 	};
 	const nextOrdinal = async () => {
@@ -325,34 +344,53 @@ async function fixture(
 	const receiveRows = async (index: number, rows: Awaited<ReturnType<typeof ownRows>>, retained = false) => {
 		for (const row of rows)
 			deliverEnvelope(index, row.commit.envelope.canonicalPreimageBytes, row.commit.envelope.signature, retained);
-		await vi.waitFor(
-			() => {
-				for (const row of rows) {
-					const operation = (
-						decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as { operation: Record<string, unknown> }
-					).operation;
-					// v1 causalJoin is authenticated protocol control, not an app notification.
-					if (governedProfile && (operation.action === "causalJoin" || operation.action === "$drp.author-fence.v1"))
-						continue;
-					expect(
-						accepted[index]?.has(hex(row.commit.envelope.digest)),
-						"authenticated role ingress peer=" +
-							index +
-							" action=" +
-							String(
-								Reflect.get(
-									Reflect.get(
-										decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as object,
-										"operation"
-									) as object,
-									"action"
-								)
-							)
-					).toBe(true);
+		for (const row of rows) {
+			const vertex = decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as {
+				operation: { action: string };
+				objectId: string;
+				epoch: number;
+				anchor: string;
+			};
+			const action = vertex.operation.action;
+			const digest = hex(row.commit.envelope.digest);
+			// The migration record redirects ingress, and reserved bootstrap controls
+			// deliberately have no application callback. Join their actual native append
+			// before observing a refusal or starting to deliver target rows.
+			if (governedProfile && ["causalJoin", "$drp.author-fence.v1", "migrationRecord"].includes(action)) {
+				if (vertex.objectId === objectId && vertex.epoch === 0) {
+					const journal = await host.openJournal(index === 0 ? "shipping-chat" : "shipping-chat-recipient");
+					try {
+						const scope = { objectId, epoch: vertex.epoch, anchorDigest: vertex.anchor };
+						await vi.waitFor(
+							async () => {
+								const ready = await journal.readiness({ scope });
+								if (!ready.ok || !ready.ready) throw new Error("native Chat journal not ready");
+								const page = await journal.readPage({
+									scope,
+									snapshot: ready.snapshot,
+									afterSequence: null,
+									limit: 128,
+								});
+								if (!page.ok) throw new Error("native Chat journal page unavailable");
+								expect(
+									page.rows.map((item) => item.vertexDigest),
+									action
+								).toContain(digest);
+							},
+							{ timeout: 15_000 }
+						);
+					} finally {
+						await journal.close();
+					}
 				}
-			},
-			{ timeout: 15_000 }
-		);
+				continue;
+			}
+			await vi.waitFor(
+				() =>
+					expect(accepted[index]?.has(digest), `authenticated role ingress peer=${index} action=${action}`).toBe(true),
+				{ timeout: 15_000 }
+			);
+		}
 	};
 	// Exact logical native image, using the existing SQLite dump pattern; no
 	// database copying, synthetic owner or hard-memory policy is introduced.
@@ -580,8 +618,7 @@ it.each([
 				text: intent.text,
 			}).byteLength;
 		const prefixCharge = intents.slice(0, -1).reduce((total, intent) => total + recordBytes(intent), 0);
-		let text = "x";
-		while (prefixCharge + recordBytes({ ...last, text }) < ceiling) text += "x";
+		const text = fillText(ceiling - prefixCharge, (value) => recordBytes({ ...last, text: value }));
 		const exact = { ...last, text };
 		expect(prefixCharge + recordBytes(exact)).toBe(ceiling);
 		const oversized =
@@ -665,9 +702,10 @@ it("native concurrent full-entitlement Writers converge in opposite order and re
 			ceiling = required(creator.room.projection().capacity.allocations.find((row) => row[0] === author))[1],
 			id = "full-writer-" + index,
 			time = 1791662400000;
-		let text = "x";
-		while (encodeCanonical({ author, clientOperationId: id, displayTimeMs: time, text }).byteLength < ceiling)
-			text += "x";
+		const text = fillText(
+			ceiling,
+			(text) => encodeCanonical({ author, clientOperationId: id, displayTimeMs: time, text }).byteLength
+		);
 		expect(encodeCanonical({ author, clientOperationId: id, displayTimeMs: time, text }).byteLength).toBe(ceiling);
 		return send(id, text, time);
 	});
@@ -722,7 +760,11 @@ it("native concurrent full-entitlement Writers converge in opposite order and re
 	await creator.room.adoptCreatorSuccessor();
 	const delivery = await recipientSource(f, "shipping-chat", f.objectId, f.invite);
 	f.transferPorts.set(1, delivery.port);
-	await recipient.room.installCreatorSuccessor({ offer: delivery.offer, peers: delivery.peers });
+	await recipient.room.installCreatorSuccessor({
+		currency: required(creator.room.currencyStatement)(),
+		offer: delivery.offer,
+		peers: delivery.peers,
+	});
 	for (const peer of [creator, recipient]) {
 		expect(required(f.application.migration).canonicalStateBytes(peer.room.projection())).toEqual(fullState);
 		await peer.room.close();
@@ -851,9 +893,10 @@ it("native Chat lifetime entitlement refuses exact+1 bytes without consuming sou
 	const allocation = required(room.projection().capacity.allocations.find((row) => row[0] === author));
 	const id = "exact-capacity",
 		time = 1791662400000;
-	let text = "x";
-	while (encodeCanonical({ author, clientOperationId: id, displayTimeMs: time, text }).byteLength < allocation[1])
-		text += "x";
+	const text = fillText(
+		allocation[1],
+		(text) => encodeCanonical({ author, clientOperationId: id, displayTimeMs: time, text }).byteLength
+	);
 	expect(encodeCanonical({ author, clientOperationId: id, displayTimeMs: time, text }).byteLength).toBe(allocation[1]);
 	const initial = await f.nextOrdinal();
 	await expect(room.issue(send(id, text + "x", time))).rejects.toThrow();
@@ -964,7 +1007,11 @@ it("native enrolled Admin dormant entitlement activates only after authenticated
 			exactCanonicalGenesisAnchorPreimageBytes: f.invite.exactCanonicalGenesisAnchorPreimageBytes,
 			detachedGenesisSignature: f.invite.detachedGenesisSignature,
 		});
-		await recipient.room.installCreatorSuccessor({ offer: exported.offer, peers: ["r9-grid-peer-0"] });
+		await recipient.room.installCreatorSuccessor({
+			currency: required(creator.room.currencyStatement)(),
+			offer: exported.offer,
+			peers: ["r9-grid-peer-0"],
+		});
 	} finally {
 		await ahe.close();
 		await snapshots.close();
@@ -1017,7 +1064,11 @@ it.each([false, true])(
 		f.transferPorts.set(1, delivery.port);
 		if (interrupted) {
 			await expect(
-				recipient.room.installCreatorSuccessor({ offer: delivery.offer, peers: delivery.peers })
+				recipient.room.installCreatorSuccessor({
+					currency: required(creator.room.currencyStatement)(),
+					offer: delivery.offer,
+					peers: delivery.peers,
+				})
 			).rejects.toThrow("issuance-rejected");
 			expect(f.wasRefusalInterrupted()).toBe(true);
 			const pending = await f.host.openIssuance("shipping-chat-recipient");
@@ -1035,7 +1086,12 @@ it.each([false, true])(
 			await recipient.head.close();
 			heads.delete(recipient.head);
 			recipient = await f.open(true, 1, delivery.port);
-		} else await recipient.room.installCreatorSuccessor({ offer: delivery.offer, peers: delivery.peers });
+		} else
+			await recipient.room.installCreatorSuccessor({
+				currency: required(creator.room.currencyStatement)(),
+				offer: delivery.offer,
+				peers: delivery.peers,
+			});
 		expect(recipient.room.projection().messages).toEqual([
 			{ author, clientOperationId: id, displayTimeMs: time, text },
 		]);
@@ -1101,7 +1157,50 @@ it.each([false, true])(
 	90_000
 );
 
-it("native creator-selected unpublished former Writer Chat fallback joins recipient replay and nested continuation", async () => {
+it("native Chat retains an unseen former Writer source under its original authority without replaying or signing new messages", async () => {
+	const f = await fixture("both-writers", true, true);
+	const creator = await f.open();
+	let recipient = await f.open(false, 1);
+	const author = required(f.enrolled[1]).localAuthorId;
+	await recipient.room.issue(send("unseen-former-writer", "must stay in custody"));
+	const original = required((await f.ownRows(1)).at(-1)).commit;
+	expect(creator.room.projection().messages).toEqual([]);
+	await creator.room.issue({ action: "acl", kind: "revoke", group: "writer", target: author });
+	expect((await creator.room.sealEpoch()).ok).toBe(true);
+	await creator.room.adoptCreatorSuccessor();
+	const delivery = await recipientSource(f, "shipping-chat", f.objectId, f.invite);
+	f.transferPorts.set(1, delivery.port);
+	await recipient.room.installCreatorSuccessor({
+		currency: required(creator.room.currencyStatement)(),
+		offer: delivery.offer,
+		peers: delivery.peers,
+	});
+	for (const reopen of [false, true]) {
+		if (reopen) {
+			await recipient.room.close();
+			rooms.delete(recipient.room);
+			await recipient.head.close();
+			heads.delete(recipient.head);
+			recipient = await f.open(true, 1, delivery.port);
+		}
+		const store = await f.host.openIssuance("shipping-chat-recipient");
+		try {
+			const plan = required(await store.readSettlementPlan({ author, objectId: f.objectId }));
+			const row = required(plan.entries.find((entry) => entry.sourceSequence === original.authorSequence));
+			expect(row.sourceDigest).toEqual(original.envelope.digest);
+			expect(row.sourceContextDigest).toBeDefined();
+			expect(row.replacementSequence).toBeNull();
+		} finally {
+			await store.close();
+		}
+		expect(recipient.room.projection().messages).toEqual([]);
+		const before = await f.ownRows(1);
+		await expect(recipient.room.issue(send("still-revoked", "must not author NEW"))).rejects.toThrow();
+		expect(await f.ownRows(1)).toEqual(before);
+	}
+}, 90_000);
+
+it("native creator-selected unpublished Writer Chat fallback joins recipient replay and nested continuation", async () => {
 	const f = await fixture("both-writers", true, true);
 	const approvals: V3SettlementSourceSelectionApproval[] = [];
 	let blockApproval = false;
@@ -1125,7 +1224,9 @@ it("native creator-selected unpublished former Writer Chat fallback joins recipi
 			});
 		return true;
 	});
-	let recipient = await f.open(false, 1);
+	let recipient = await f.open(false, 1, undefined, async () => {
+		throw new Error("R9_SELECTION_UNAVAILABLE");
+	});
 	const author = required(f.enrolled[1]).localAuthorId;
 	const allocation = required(recipient.room.projection().capacity.allocations.find((row) => row[0] === author));
 	const id = "portable-original-source",
@@ -1152,12 +1253,18 @@ it("native creator-selected unpublished former Writer Chat fallback joins recipi
 			)
 		);
 	expect(creator.room.projection().messages).toHaveLength(0);
-	await creator.room.issue({ action: "acl", kind: "revoke", group: "writer", target: author });
+	await creator.room.issue({ action: "acl", kind: "revoke", group: "admin", target: author });
 	expect((await creator.room.sealEpoch()).ok).toBe(true);
 	await creator.room.adoptCreatorSuccessor();
 	const delivery = await recipientSource(f, "shipping-chat", f.objectId, f.invite);
 	f.transferPorts.set(1, delivery.port);
-	await recipient.room.installCreatorSuccessor({ offer: delivery.offer, peers: delivery.peers });
+	await expect(
+		recipient.room.installCreatorSuccessor({
+			currency: required(creator.room.currencyStatement)(),
+			offer: delivery.offer,
+			peers: delivery.peers,
+		})
+	).rejects.toThrow("R9_SELECTION_UNAVAILABLE");
 	const readPlan = async () => {
 		const store = await f.host.openIssuance("shipping-chat-recipient");
 		try {
@@ -1171,7 +1278,7 @@ it("native creator-selected unpublished former Writer Chat fallback joins recipi
 	expect(held.fenceSequence).toBe(null);
 	expect(heldEntry.replacementSequence).toBe(null);
 	const before = await f.ownRows(1);
-	await expect(recipient.room.issue(send("refused-new", "not a Writer"))).rejects.toThrow();
+	await expect(recipient.room.issue(send("refused-new", "approval unavailable"))).rejects.toThrow();
 	expect(await f.ownRows(1)).toEqual(before);
 	await recipient.room.close();
 	rooms.delete(recipient.room);
@@ -1222,7 +1329,11 @@ it("native creator-selected unpublished former Writer Chat fallback joins recipi
 	await creator.room.adoptCreatorSuccessor();
 	const secondDelivery = await recipientSource(f, "shipping-chat", f.objectId, f.invite);
 	f.transferPorts.set(1, secondDelivery.port);
-	await recipient.room.installCreatorSuccessor({ offer: secondDelivery.offer, peers: secondDelivery.peers });
+	await recipient.room.installCreatorSuccessor({
+		currency: required(creator.room.currencyStatement)(),
+		offer: secondDelivery.offer,
+		peers: secondDelivery.peers,
+	});
 	const nestedPlan = required(await readPlan()),
 		nested = required(nestedPlan.entries.find((row) => row.sourceSequence === selected.replacementSequence));
 	expect(
@@ -1278,7 +1389,9 @@ it("native creator-selected unpublished former Writer Chat fallback joins recipi
 	const coldCreator = await f.open(true, 0);
 	expect(coldCreator.room.projection().messages).toEqual(recipient.room.projection().messages);
 	await coldCreator.room.issue(send("creator-continued", "genuine Writer continuation"));
-	await expect(recipient.room.issue(send("still-revoked", "must not author NEW"))).rejects.toThrow();
+	await expect(
+		recipient.room.issue({ action: "acl", kind: "grant", group: "admin", target: author })
+	).rejects.toThrow();
 }, 90_000);
 
 it.each([false, true])(

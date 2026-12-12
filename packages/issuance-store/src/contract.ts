@@ -1672,6 +1672,17 @@ export function assertSettlementPlanProgressTransition(
 	for (const prior of current.entries) {
 		const candidate = next.entries.find((entry) => settlementEntriesShareRow(entry, prior));
 		if (candidate === undefined) {
+			// The key includes the source room. A move with the same sequence and
+			// exact signed digest cannot be removed and reinserted under a new room.
+			if (
+				prior.sourceObjectId !== undefined &&
+				next.entries.some(
+					(entry) =>
+						entry.sourceSequence === prior.sourceSequence &&
+						durableIssuanceBytesEqual(entry.sourceDigest, prior.sourceDigest)
+				)
+			)
+				throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement source room changed");
 			if (prior.replacementProgress !== undefined && prior.replacementSequence === null) {
 				throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement replacement progress changed");
 			}
