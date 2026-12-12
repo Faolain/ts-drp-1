@@ -123,6 +123,9 @@ it("a silent Writer's install keeps its lull skip and its own work stays within 
 		const observed: { epoch: number; unsettled: number; window: number; install: string[] }[] = [];
 		try {
 			for (let epoch = 0; epoch < EPOCHS; ) {
+				// The next install can preempt a scheduled lull between passes. Join it
+				// before driving the creator so the skip is tested at a completed boundary.
+				if (epoch >= 4) expect((await writer.lull()).kind, `Writer lull at epoch ${epoch}`).toBe("maintained");
 				const from = turnovers.length;
 				epoch = await rollCreator(creator, toWriter, ordinal);
 				await wire.caughtUp(epoch, 120_000);
