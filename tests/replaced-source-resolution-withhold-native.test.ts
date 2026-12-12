@@ -188,6 +188,9 @@ function expectReleased(image: Awaited<ReturnType<typeof nativeImage>>, m1: numb
 		});
 }
 
+// Roll through epoch 7 so epoch 0 leaves both the retirement cut and the four-epoch settlement window.
+const RELEASE_CHECK_EPOCH = 7;
+
 describe.skipIf(INNER)("replaced-source frontier resolution: a withheld (non-member) plan", () => {
 	it("releases a completed replacement entry's source; the lineage never moves; the move is applied once", async () => {
 		const f = await fixture();
@@ -196,7 +199,8 @@ describe.skipIf(INNER)("replaced-source frontier resolution: a withheld (non-mem
 		const { m1, replaced } = await replacedThenRevoked(f, creator, member);
 		let image = replaced;
 		// m1's epoch (0) must leave the retirement cut (through - 2) and the settlement window (4).
-		for (let seal = 0; seal < 6; seal++) image = await roll(f, creator, member, `withheld-${seal}`);
+		const remaining = RELEASE_CHECK_EPOCH - member.room.authority().epoch;
+		for (let seal = 0; seal < remaining; seal++) image = await roll(f, creator, member, `withheld-${seal}`);
 		expect(image.retiredThroughEpoch).toBeGreaterThanOrEqual(4);
 		expectReleased(image, m1);
 		expect(image.lineage).toEqual(replaced.lineage);
@@ -555,7 +559,11 @@ it.skipIf(INNER).each(EDGES)(
 		// The reopened Writer authenticated the stored resolution: it is still there (or its row is gone).
 		let image = await nativeImage(f);
 		console.info(`REPLACED_SOURCE reopened ${JSON.stringify(image)}`);
-		for (let seal = 0; seal < 3; seal++) image = await roll(f, creator, member, `after-${edge}-${seal}`);
+		// Keep at least three post-crash rolls. A Writer killed at resolution can
+		// reopen earlier, so advance at least as far as the uninterrupted case.
+		const remaining = Math.max(3, RELEASE_CHECK_EPOCH - member.room.authority().epoch);
+		for (let seal = 0; seal < remaining; seal++) image = await roll(f, creator, member, `after-${edge}-${seal}`);
+		expect(image.retiredThroughEpoch).toBeGreaterThanOrEqual(4);
 		expectReleased(image, setup.m1);
 		expect(image.lineage.next).toBe(setup.next);
 		expect(await member.room.unresolvedAcceptedWork()).toEqual([]);
