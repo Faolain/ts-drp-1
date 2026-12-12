@@ -43,7 +43,7 @@ export function withExactStandIns<T extends Record<string, unknown>>(bindings: T
 	const closed = bindings.closedRetirementBytes as Encode | undefined;
 	const derived: Record<string, unknown> =
 		encode === undefined ? { canonicalWidth, canonicalValuesEqual, encodeCanonicalSized } : exactStandIns(encode);
-	if (closed !== undefined) derived.closedRetirementWidth = (value: unknown) => closed(value).byteLength;
+	if (closed !== undefined) derived.closedRetirementWidth = (value: unknown): number => closed(value).byteLength;
 	for (const name of Object.keys(derived)) if (Object.hasOwn(bindings, name)) delete derived[name];
 	const result = { ...derived, ...bindings };
 	extended.set(bindings, result);

@@ -29,8 +29,8 @@ import {
 	type WireRow,
 } from "./long-room-driver.js";
 import { CANVAS_GENESIS_PROFILE } from "../../../examples/canvas/src/profile.js";
-import { CHAT_GENESIS_PROFILE } from "../../../examples/chat/src/profile.js";
 import catalogMaterial from "../../../examples/chat/src/chat-catalog-material.json";
+import { CHAT_GENESIS_PROFILE } from "../../../examples/chat/src/profile.js";
 import {
 	createShippingChatGenesisStateBytes,
 	createShippingV3ChatApplication,

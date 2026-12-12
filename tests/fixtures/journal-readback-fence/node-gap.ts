@@ -1,7 +1,7 @@
 import type { MessagePort } from "node:worker_threads";
 
-import { createNodeDurableLiveJournalStore } from "../../../packages/storage-node/src/live-journal.js";
 import { gap, type GapKind } from "./cases.js";
+import { createNodeDurableLiveJournalStore } from "../../../packages/storage-node/src/live-journal.js";
 
 /** Shared flags: [0] go, [1] done (1 ok, 2 failed). */
 export async function serve(

@@ -1,8 +1,8 @@
 import { database, done, environment, request } from "./browser-owner.js";
 import { check, LIMITS, must, OBJECT, OTHER, payload, ref, stable } from "./contract.js";
-import { createBrowserAheDurableStore } from "../../../packages/storage-browser/dist/src/index.js";
-import type { AheBoundedRecoveryRoleRead } from "../../../packages/storage/dist/src/index.js";
 import { type RoleCase, roleRun, roleSetup } from "./role-contract.js";
+import type { AheBoundedRecoveryRoleRead } from "../../../packages/storage/dist/src/index.js";
+import { createBrowserAheDurableStore } from "../../../packages/storage-browser/dist/src/index.js";
 import {
 	NativeReadReservationOwner,
 	runNativeReservedRead,
@@ -167,7 +167,7 @@ async function heldFuturePoint(name: string, selected: FuturePointCase): Promise
 			const add = request.addEventListener;
 			Reflect.apply(add, request, [
 				"error",
-				() => {
+				(): void => {
 					nativeErrors.add(request.error);
 				},
 				{ once: true },
@@ -248,7 +248,7 @@ async function heldFuturePoint(name: string, selected: FuturePointCase): Promise
 		const first = await acquire();
 		if (selected === "burst-and-completed-boundary") {
 			const injected: { boundary?: Record<string, unknown>; fresh?: Promise<PromiseSettledResult<void>> } = {};
-			afterPoint = (event, request) => {
+			afterPoint = (event, request): void => {
 				injected.boundary = { trusted: event.isTrusted, readyState: request.readyState, admitted, settled };
 				// This is after the native success callback returned but still inside
 				// its synchronous listener wrapper, before any promise continuation.
@@ -340,7 +340,7 @@ async function heldFuturePoint(name: string, selected: FuturePointCase): Promise
 				},
 				{ once: true }
 			);
-			afterAdmission = () => {
+			afterAdmission = (): void => {
 				admissionBoundary = settled;
 				check(!writerStarted && !terminal, "foreign writer is excluded while original native points are in flight");
 				running.delete(first.transaction);
@@ -485,7 +485,7 @@ async function heldCaptureOverlap(name: string, selected: CaptureOverlapCase): P
 		if (selected === "optional-corruption" || selected === "optional-oversize") {
 			const original = payload(6),
 				bytes = selected === "optional-oversize" ? payload(6, 65537) : original.slice();
-			if (selected === "optional-corruption") bytes[0] = bytes[0]! ^ 255;
+			if (selected === "optional-corruption") bytes[0] = bytes[0] ^ 255;
 			const transaction = raw.transaction("blobs", "readwrite"),
 				terminal = done(transaction);
 			transaction.objectStore("blobs").put({ digest: ref(original).digest, bytes });

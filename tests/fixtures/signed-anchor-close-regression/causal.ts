@@ -1,5 +1,6 @@
 // Native-contract material only: no creator authority or historical-custody claim.
 import { ed25519 } from "@noble/curves/ed25519.js";
+
 import { encodeCanonical, hashDomain } from "../../../packages/canonical/dist/src/index.js";
 import {
 	captureLiveJournalHistoricalAnchorImportInput,
@@ -71,7 +72,7 @@ export async function causal(store: DurableLiveJournalStore, operation: Operatio
 	const control = capture(
 		operation,
 		new Proxy(input(operation), {
-			getPrototypeOf(target) {
+			getPrototypeOf(target): object | null {
 				controlTrapCount++;
 				return Reflect.getPrototypeOf(target);
 			},
@@ -81,7 +82,7 @@ export async function causal(store: DurableLiveJournalStore, operation: Operatio
 	let trapCount = 0;
 	let closePromise: Promise<void> | undefined;
 	const value = new Proxy(input(operation), {
-		getPrototypeOf(target) {
+		getPrototypeOf(target): object | null {
 			trapCount++;
 			closePromise ??= store.close();
 			return Reflect.getPrototypeOf(target);

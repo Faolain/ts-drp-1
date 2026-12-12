@@ -3,10 +3,10 @@ import { decodeCanonical } from "@ts-drp/canonical";
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { expect } from "vitest";
 
-import { hex, required } from "../track-m/room-retention-fixture.js";
+import { type ReadinessHoldPeer, type ReadinessHoldRoom, readinessHoldRoom } from "./readiness-hold-room.js";
 import { settlementDelivery, type SettlementRoom } from "./settlement-room.js";
-import { readinessHoldRoom, type ReadinessHoldPeer, type ReadinessHoldRoom } from "./readiness-hold-room.js";
 import { creatorCurrency } from "../creator-currency.js";
+import { hex, required } from "../track-m/room-retention-fixture.js";
 
 // Track X, decision row 60 (R5, R5b, R5-chain, R6): the creator and one or more Writers on the node
 // SQLite host (Grid zone application, creator-trusted-settlement-v1), with manual delivery of

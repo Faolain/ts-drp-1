@@ -7,8 +7,8 @@
 // argv: <archive file> <checkpoint: before-commit | after-commit> <batch to stop in> <batch size> <max messages>
 import { DatabaseSync } from "node:sqlite";
 
-import { openShippingChatLocalArchive } from "../../../examples/chat/src/v3-chat-archive.js";
 import { openNodeShippingChatArchiveStore } from "../../../examples/chat/src/v3-chat-archive-sqlite.js";
+import { openShippingChatLocalArchive } from "../../../examples/chat/src/v3-chat-archive.js";
 
 const [, , filename, checkpoint, stopBatchText, batchSizeText, maxMessagesText] = process.argv;
 if (

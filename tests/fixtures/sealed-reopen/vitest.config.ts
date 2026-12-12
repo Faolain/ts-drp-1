@@ -1,4 +1,5 @@
 import { mergeConfig } from "vitest/config";
+
 import base from "../../../vite.config.mts";
 
 export default mergeConfig(base, {

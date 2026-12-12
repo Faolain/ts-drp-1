@@ -3,10 +3,10 @@ import { type NativeAccess, recoverAnchorCase } from "./scenarios.js";
 import { encodeCanonical } from "../../../packages/canonical/dist/src/index.js";
 import {
 	journalRetirementFrameDigest,
-	type LiveJournalRetirementControlRead,
-	type LiveJournalRetirementImageObservation,
 	journalRetirementImage,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
+	type LiveJournalRetirementControlRead,
+	type LiveJournalRetirementImageObservation,
 } from "../../../packages/live-journal/dist/src/index.js";
 import { createBrowserDurableLiveJournalStore } from "../../../packages/storage-browser/dist/src/live-journal.js";
 import archived from "../phase-3a1b-p4/material.json" with { type: "json" };

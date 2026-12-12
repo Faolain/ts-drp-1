@@ -1,22 +1,23 @@
-import assert from "node:assert/strict";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import * as seal from "@ts-drp/protocol-v3/seal";
 import { inspectCreatorHistoricalAnchorEnvelope } from "@ts-drp/protocol-v3/creator-close";
+import * as seal from "@ts-drp/protocol-v3/seal";
+import assert from "node:assert/strict";
+
 import {
+	type Candidate,
 	candidate,
+	type Chain,
 	closure,
 	digest,
+	hex,
+	parameters,
 	record,
 	seed,
-	unhex,
-	hex,
-	signedQc,
 	signControl,
-	type Chain,
+	signedQc,
 	type Step,
-	type Candidate,
-	parameters,
+	unhex,
 } from "./reference.mjs";
 
 export type SourceRecord = {
@@ -77,8 +78,8 @@ export interface Edits {
 	control?: Record<string, unknown>;
 }
 export function makePromotion(chain: Chain, selectedEpoch: 1 | 2, edits: Edits = {}) {
-	const current = chain.steps[3]!,
-		historical = chain.steps[selectedEpoch]!,
+	const current = chain.steps[3],
+		historical = chain.steps[selectedEpoch],
 		c = record(current.cut.bytes);
 	let currentCloseSnapshot = current.snapshot;
 	if (edits.authorizedAcl !== undefined) {
@@ -103,13 +104,13 @@ export function makePromotion(chain: Chain, selectedEpoch: 1 | 2, edits: Edits =
 		c.aclDigest = digest("ts-drp/latched-acl/v3", edits.authorizedAcl);
 		c.snapshotManifestDigest = digest("ts-drp/snapshot-manifest/v3", manifest);
 	}
-	const available = [chain.steps[2]!, chain.steps[1]!];
+	const available = [chain.steps[2], chain.steps[1]];
 	const chosen = { ...source(chain, historical), ...edits.source } as SourceRecord;
 	const controlVector = record(current.controls.at(-1)!.bytes).frontiers;
 	const roles = {
 		selectedSourceCutDigest: chosen.cutValueDigest,
 		retainedSources: available.filter((s) => s !== historical).map((s) => source(chain, s)),
-		currentControlRefs: chain.steps[2]!.controls.map((c) => [String(record(c.bytes).kind), c.ref]),
+		currentControlRefs: chain.steps[2].controls.map((c) => [String(record(c.bytes).kind), c.ref]),
 		frontiers: controlVector,
 		...edits.roles,
 	};
@@ -171,8 +172,8 @@ export function makePromotion(chain: Chain, selectedEpoch: 1 | 2, edits: Edits =
 			})
 		)
 	);
-	const currentStep = chain.steps[2]!,
-		predecessorStep = chain.steps[1]!;
+	const currentStep = chain.steps[2],
+		predecessorStep = chain.steps[1];
 	const historicalSnapshots = available.map((step) => {
 		const originalAnchorEnvelope = chain.representation === "retirement-only" ? envelope(step) : null;
 		if (originalAnchorEnvelope !== null)
@@ -251,7 +252,7 @@ export function replaceCandidate<T extends { candidates: readonly Candidate[]; c
 }
 export function corrupt(bytes: Uint8Array): Uint8Array {
 	const copy = Uint8Array.from(bytes);
-	copy[copy.length - 1] = copy[copy.length - 1]! ^ 1;
+	copy[copy.length - 1] = copy[copy.length - 1] ^ 1;
 	return copy;
 }
 export function proofBytes(f: PromotionFixture): Uint8Array[] {

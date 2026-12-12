@@ -292,7 +292,7 @@ export async function rebaseChainThenSkip(chainInstalls: number, followEpochs: n
 				ids.push(`block-1-${n++}`);
 				await rows.toCreator();
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			// Two moves the creator never receives (the Writer's rows are not carried) ...
 			for (let k = 0; k < 2; k++) {
 				await writer.issue(epoch, n);
@@ -411,7 +411,7 @@ export async function silentChainsAndSkips(cycles: number) {
 				ids.push(`block-1-${n++}`);
 				await rows.toCreator();
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			for (let cycle = 0; cycle < cycles; cycle++) {
 				// Two one-epoch installs with a move each (never carried): chains of replaced rows.
 				for (let install = 0; install < 2; install++) {
@@ -788,7 +788,7 @@ export async function givenBackMovesAreNotWaiting(count: number) {
 				ids.push(`block-1-${n++}`);
 				await rows.toCreator();
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			// Moves the creator never receives, then a skip install past three creator epochs: the
 			// retained rows are resolved from the frontier (never admitted) and every move is given back.
 			for (let k = 0; k < count; k++) {
@@ -920,7 +920,7 @@ export async function catchUp(moves: number, epochs: number) {
 				}
 				after = page.at(-1)!.authorSequence;
 			}
-			const author = rowValue((await writer.published(null))[0]!).author;
+			const author = rowValue((await writer.published(null))[0]).author;
 			mkdirSync(dumpDir, { recursive: true });
 			writeFileSync(
 				join(dumpDir, `plan-${moves}x${epochs}-${label}.json`),
@@ -944,7 +944,7 @@ export async function catchUp(moves: number, epochs: number) {
 				await issue();
 				await rows.toCreator();
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			// Behind: the member's rows never reach the creator; every two creator epochs it skip-installs.
 			const steps = Math.max(1, Math.floor(epochs / 2));
 			for (let step = 0; step < steps; step++) {
@@ -1302,7 +1302,7 @@ export async function admittedMovesLeaveTheBacklog(moves: number, creatorEvery: 
 			await rows.toCreator();
 			await sleep(Math.max(0, WRITER_PACE_MS - (performance.now() - paced)));
 		}
-		const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+		const writerAuthor = rowValue((await writer.published(null))[0]).author;
 		const admitted = (await creator.acceptedVertices!()).filter((vertex) => vertex.author === writerAuthor).length;
 		// Control: the creator falls silent; the Writer's further moves have no evidence and count.
 		let silentAccepted = 0;
@@ -1521,7 +1521,7 @@ export async function deliveredReissuesLeaveTheBacklog() {
 			await both();
 			epoch = await rollCreator(creator, both, ordinal);
 			await wire.caughtUp(epoch, 600_000);
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			await waitFor(
 				"every reissued move admitted",
 				async () => {

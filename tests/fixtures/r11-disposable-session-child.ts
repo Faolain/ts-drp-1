@@ -1,11 +1,12 @@
 // Existing native IPC/SIGKILL pattern, applied to the actual SDK terminal path.
 // Hooks execute the real durable commit/unlink first; they grant no authority.
+import { openTrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
+import { decodeCanonical } from "@ts-drp/canonical";
+import type { DRPNetworkNode } from "@ts-drp/types";
 import { readFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
-import { decodeCanonical } from "@ts-drp/canonical";
-import { openTrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
-import type { DRPNetworkNode } from "@ts-drp/types";
+
 import { createShippingV3ChatApplication } from "../../examples/chat/src/v3-chat-application.js";
 import { createV3RoomSession, waitForV3RoomStartupForDiagnostics } from "../../packages/node/src/v3-room.js";
 import { createNodeRoomHeadAuthority } from "../../packages/storage-node/src/room-head.js";
@@ -141,7 +142,7 @@ const networkNode = {
 	sendMessageToRandomPeer: async () => undefined,
 	sendGroupMessage: async () => undefined,
 	subscribeToMessageQueue: () => undefined,
-	onGroupPeerChange: () => () => undefined,
+	onGroupPeerChange: () => (): undefined => undefined,
 	gossipTopicFor: (packet: { objectId: string }) => packet.objectId,
 } as unknown as DRPNetworkNode;
 const room = await createV3RoomSession({
@@ -159,10 +160,10 @@ const room = await createV3RoomSession({
 	onProjection: () => undefined,
 	openTransport: () => ({
 		networkNode,
-		close: () => undefined,
-		requestRetainedHistory: () => undefined,
-		setIngressHandler: () => undefined,
-		setRetainedPublisher: () => undefined,
+		close: (): undefined => undefined,
+		requestRetainedHistory: (): undefined => undefined,
+		setIngressHandler: (): undefined => undefined,
+		setRetainedPublisher: (): undefined => undefined,
 		openEphemeral: (): never => {
 			throw new Error("ephemeral not exercised");
 		},
