@@ -605,19 +605,16 @@ const aheFilename = (directory: string, name: string) =>
 			.digest("hex")}.sqlite`
 	);
 
-it("a recipient lull queues behind a read turn holding its native AHE custody instead of stalling on the write lock", async () => {
-	const fixture = await lullFixture();
-	const creator = await fixture.open("creator", fixture.creator);
-	const recipient = await fixture.open("observer", fixture.observer, { receiveOnly: true });
-	// Two rollovers put the recipient at epoch 2, where its lull inspects the native head.
-	for (let epoch = 0; epoch < 2; epoch++) await rollover(fixture, creator, recipient, epoch);
-	await creator.room.issue(paint("held-read", [5, 5, 5]));
-	await deliverEpoch(fixture, recipient, 2);
-
+async function behindRetainedRead<Result>(
+	fixture: LullFixture,
+	recipient: OpenedRoom,
+	holdMs: number,
+	start: () => Promise<Result>
+) {
 	// A retained read turn runs in the recipient plane's FIFO and holds the store's native
 	// writer reservation (a real BEGIN IMMEDIATE on a second connection) across its awaits.
 	// Hold the first such reservation on the recipient's own AHE file, exactly as a slow turn
-	// would, while the lull starts.
+	// would, while the room starts its next operation.
 	const target = aheFilename(fixture.directory, "observer");
 	const acquire = SqliteNativeReadReservationOwner.prototype.acquire;
 	let armed = true;
@@ -660,43 +657,75 @@ it("a recipient lull queues behind a read turn holding its native AHE custody in
 		await Promise.race([
 			holding,
 			new Promise((_, reject) => {
-				timer = setTimeout(() => reject(new TypeError("LULL_HELD_READ_NEVER_RESERVED_AHE")), 30_000);
+				timer = setTimeout(() => reject(new TypeError("HELD_READ_NEVER_RESERVED_AHE")), 30_000);
 			}),
 		]).finally(() => clearTimeout(timer));
 		last = performance.now();
 		maxGapMs = 0;
 		let settledWhileHeld = false;
-		const lull = recipient.room.maintainRecoveryPool().then(
+		const work = start().then(
 			(value) => ({ ok: true as const, value }),
-			(reason: unknown) => ({ ok: false as const, reason: String(reason) })
+			(reason: unknown) => ({ ok: false as const, reason })
 		);
-		void lull.finally(() => {
+		void work.finally(() => {
 			settledWhileHeld = true;
 		});
-		// Give the lull every chance to reach its native head inspection while the turn holds.
-		await new Promise((resolve) => setTimeout(resolve, 250));
+		await new Promise((resolve) => setTimeout(resolve, holdMs));
 		const gapWhileHeld = maxGapMs;
 		const pendingWhileHeld = !settledWhileHeld;
 		release();
-		const outcome = await lull;
-		expect(outcome.ok ? "settled" : outcome.reason, "the lull waits for the holding turn, not its write lock").toBe(
-			"settled"
-		);
-		expect(gapWhileHeld, "no synchronous busy-timeout spin on the event loop").toBeLessThan(500);
-		expect(pendingWhileHeld, "the lull's head inspection queued behind the holding turn").toBe(true);
-		expect(outcome.ok && outcome.value.kind, "an observational lull at epoch 2").not.toBe("deferred");
+		const outcome = await work;
 		expect(await served, "the held retained read completes").toBeUndefined();
+		if (!outcome.ok) throw outcome.reason;
+		expect(gapWhileHeld, "no synchronous busy-timeout spin on the event loop").toBeLessThan(500);
+		expect(pendingWhileHeld, "head inspection queued behind the holding turn").toBe(true);
+		return outcome.value;
 	} finally {
 		clearInterval(ticker);
 		armed = false;
 		release();
 		SqliteNativeReadReservationOwner.prototype.acquire = acquire;
 	}
+}
+
+it("a recipient lull queues behind a read turn holding its native AHE custody instead of stalling on the write lock", async () => {
+	const fixture = await lullFixture();
+	const creator = await fixture.open("creator", fixture.creator);
+	const recipient = await fixture.open("observer", fixture.observer, { receiveOnly: true });
+	// Two rollovers put the recipient at epoch 2, where its lull inspects the native head.
+	for (let epoch = 0; epoch < 2; epoch++) await rollover(fixture, creator, recipient, epoch);
+	await creator.room.issue(paint("held-read", [5, 5, 5]));
+	await deliverEpoch(fixture, recipient, 2);
+
+	const outcome = await behindRetainedRead(fixture, recipient, 250, () => recipient.room.maintainRecoveryPool());
+	expect(outcome.kind, "an observational lull at epoch 2").not.toBe("deferred");
 	// The recipient keeps following the room after the lull.
 	await creator.room.issue(paint("after-held-read", [6, 6, 6]));
 	await deliverEpoch(fixture, recipient, 2);
 	expect(recipient.room.projection().state).toEqual(creator.room.projection().state);
 }, 900_000);
+
+it("a recipient installs its successor behind a retained read holding the native AHE writer", async () => {
+	const fixture = await lullFixture();
+	const creator = await fixture.open("creator", fixture.creator);
+	const recipient = await fixture.open("observer", fixture.observer, { receiveOnly: true });
+	await creator.room.issue(paint("before-install", [5, 5, 5]));
+	await deliverEpoch(fixture, recipient, 0);
+	expect(await creator.room.sealEpoch()).toMatchObject({ ok: true, epoch: 0, successorEpoch: 1 });
+	await creator.room.adoptCreatorSuccessor();
+	const transfer = await delivery(fixture, creator);
+	Reflect.set(recipient.networkNode, "createSnapshotChunkProtocolHost", () => transfer.port);
+
+	// A direct recoverActiveGeneration exhausts its 1 s writer wait. The same install
+	// must stay queued until the retained read releases, then succeed on its first try.
+	await behindRetainedRead(fixture, recipient, 1_250, () =>
+		recipient.room.installCreatorSuccessor({ offer: transfer.offer, peers: transfer.peers })
+	);
+	expect(recipient.room.authority()).toMatchObject({ epoch: 1, objectId: fixture.objectId });
+	await creator.room.issue(paint("after-install", [6, 6, 6]));
+	await deliverEpoch(fixture, recipient, 1);
+	expect(recipient.room.projection().state).toEqual(creator.room.projection().state);
+}, 60_000);
 
 // fix/lull-ingress-wake (model packages/node/formal/recipient-lull-ingress-wake.qnt). Measured at every member
 // round change (legs ldef-a1/a2): a child row queued ahead of its re-delivered parents is held in pending
