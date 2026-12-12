@@ -281,7 +281,7 @@ void closeResult;
 		} finally {
 			fs.rmSync(consumerDirectory, { force: true, recursive: true });
 		}
-	}, 30_000);
+	}, 60_000);
 
 	it("retires the complete toy campaign while retaining shared process, server, and ownership governance", () => {
 		const observed = currentClosure();

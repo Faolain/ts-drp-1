@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- the controlled application preserves the genuine room surface. */
+import "fake-indexeddb/auto";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { MessageQueueManager } from "@ts-drp/message-queue";
 import { type DRPNetworkNode, Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +23,7 @@ import {
 import { createV3ChatApplication } from "../examples/v3-chat/src/index.js";
 import type {
 	V3RoomAcceptedOperation,
+	V3RoomAcceptedVertex,
 	V3RoomApplication,
 	V3RoomCreatorInviteMaterial,
 	V3RoomHeadAuthority,
@@ -415,6 +418,7 @@ async function openRoom(
 	input: Readonly<{
 		application: ReturnType<typeof application>;
 		author?: string;
+		expectedCurrency?: "current" | "behind-frontier";
 		databaseName: string;
 		material: CreatorMaterial;
 		objectId: string;
@@ -438,7 +442,11 @@ async function openRoom(
 		migrate: async () => Promise.resolve({ ok: true, state: state() }),
 		read: async () => Promise.resolve({ ok: true, state: state() }),
 	});
-	return (await createV3RoomSession({
+	// This offline fixture owns the creator's complete journal at genesis. Replay
+	// the authenticated rows into its per-author frontier before allowing a reopened
+	// writer to issue, just as the connected application confirms creator currency.
+	const frontiers = new Map<string, Map<string, number>>();
+	const room = (await createV3RoomSession({
 		application: input.application,
 		storageHost: createBrowserV3SixDatabaseStorageHost(),
 		author,
@@ -447,7 +455,10 @@ async function openRoom(
 		initialLogicalTime: 3,
 		issuanceDatabaseName: `${input.databaseName}--issuance`,
 		objectId: input.objectId,
-		onAcceptedVertex: (vertex: unknown) => {
+		onAcceptedVertex: (vertex: V3RoomAcceptedVertex) => {
+			const admissions = frontiers.get(vertex.objectId) ?? new Map<string, number>();
+			admissions.set(vertex.author, Math.max(admissions.get(vertex.author) ?? -1, vertex.authorSequence));
+			frontiers.set(vertex.objectId, admissions);
 			const operation = Reflect.get(vertex as object, "operation");
 			const action = typeof operation === "object" && operation !== null ? Reflect.get(operation, "action") : undefined;
 			if (probe.sinkCrashOnActivation && action === "migrationActivation") {
@@ -473,6 +484,19 @@ async function openRoom(
 		signRegisteredVertexDigest:
 			input.signer ?? ((registeredDigest) => Promise.resolve(ed25519.sign(registeredDigest, input.material.seed))),
 	})) as MigrationSession;
+	if (input.expectedCurrency !== undefined || room.localIssueCurrency?.() === "not-yet-current") {
+		const admissions = frontiers.get(room.objectId);
+		if (admissions === undefined) throw new TypeError("controlled migration creator history is absent");
+		expect(
+			await room.confirmCurrent?.({
+				objectId: room.objectId,
+				epoch: 0,
+				anchorDigest: room.roomId,
+				frontiers: [...admissions],
+			})
+		).toBe(input.expectedCurrency ?? "current");
+	}
+	return room;
 }
 
 function scratchRoomName(sourceObjectId: string, targetObjectId: string, rehearsalNonce: Uint8Array): string {
@@ -613,6 +637,22 @@ function receivedOperationEvidence(
 		signature,
 		vertexDigest,
 	});
+}
+
+// The transport callback queues authentication and returns immediately. Join the
+// exact message before sampling the projection, journal or activation barrier.
+async function deliverLive(databaseName: string, message: Message): Promise<void> {
+	const ingress = probe.liveIngressHandlers.get(databaseName);
+	if (ingress === undefined) throw new TypeError("controlled migration live ingress is absent");
+	const enqueued = vi.spyOn(MessageQueueManager.prototype, "enqueueJoined");
+	try {
+		ingress(message);
+		const index = enqueued.mock.calls.findIndex(([, candidate]) => candidate === message);
+		expect(index).toBeGreaterThanOrEqual(0);
+		await enqueued.mock.results[index].value;
+	} finally {
+		enqueued.mockRestore();
+	}
 }
 
 async function journalRowCount(databaseName: string, material: CreatorMaterial, objectId: string): Promise<number> {
@@ -846,15 +886,19 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 		await replayTarget.issue(
 			Object.freeze({ action: "message", clientOperationId: "remote-message", text: "from peer" })
 		);
-		await replayTarget.close();
 		const replayTip = await issuedDigest(replayDatabaseName, targetMaterial, targetObjectId, 2);
 		const recordOperation = Object.freeze({ action: "migrationRecord", record });
-		const writerRecordDigest = await appendReceivedOperation(replayDatabaseName, targetMaterial, targetObjectId, {
+		const writerRecord = receivedOperationEvidence(targetMaterial, targetObjectId, {
 			authorSeed: remoteSeed,
 			dependency: replayTip,
 			logicalTime: 25,
+			messageObjectId: probe.liveIngressTopics.get(replayDatabaseName),
 			operation: recordOperation,
 		});
+		const beforeWriter = await journalRowCount(replayDatabaseName, targetMaterial, targetObjectId);
+		await deliverLive(replayDatabaseName, writerRecord.message);
+		expect(await journalRowCount(replayDatabaseName, targetMaterial, targetObjectId)).toBe(beforeWriter);
+		await replayTarget.close();
 		const creatorRecordDigest = await appendReceivedOperation(replayDatabaseName, targetMaterial, targetObjectId, {
 			authorSeed: targetMaterial.seed,
 			authorSequence: 3,
@@ -864,6 +908,8 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 		});
 		const replayAccepted: string[] = [];
 		const replayReopened = await openRoom({
+			// The received creator row is ahead of this writer’s local issuance store.
+			expectedCurrency: "behind-frontier",
 			application: selectedApplication,
 			databaseName: replayDatabaseName,
 			material: targetMaterial,
@@ -873,7 +919,7 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 				if (digestBytes instanceof Uint8Array) replayAccepted.push(hex(digestBytes));
 			},
 		});
-		expect(replayAccepted).not.toContain(writerRecordDigest);
+		expect(replayAccepted).not.toContain(writerRecord.vertexDigest);
 		expect(replayAccepted).toContain(creatorRecordDigest);
 		expect(replayReopened.projection()).toMatchObject({
 			accepted: [
@@ -1478,14 +1524,19 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 		for (const [index, record] of malformedRecords.entries()) {
 			const databaseName = `phase-3h-malformed-record-${index}`;
 			const first = await openRoom({ application: selectedApplication, databaseName, material, objectId });
-			await first.close();
 			const bootstrapDigest = await issuedDigest(databaseName, material, objectId, 0);
-			const malformedDigest = await appendReceivedOperation(databaseName, material, objectId, {
+			const hostile = {
 				authorSeed: remoteSeed,
 				dependency: bootstrapDigest,
 				logicalTime: 3,
+				messageObjectId: probe.liveIngressTopics.get(databaseName),
 				operation: Object.freeze({ action: "migrationRecord", record }),
-			});
+			};
+			const malformed = receivedOperationEvidence(material, objectId, hostile);
+			await deliverLive(databaseName, malformed.message);
+			expect(await journalRowCount(databaseName, material, objectId)).toBe(1);
+			expect(first.projection()).toMatchObject({ accepted: [] });
+			await first.close();
 			const accepted: string[] = [];
 			const reopened = await openRoom({
 				application: selectedApplication,
@@ -1498,7 +1549,7 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 				},
 			});
 			expect(accepted).toContain(bootstrapDigest);
-			expect(accepted).not.toContain(malformedDigest);
+			expect(accepted).not.toContain(malformed.vertexDigest);
 			expect(reopened.projection()).toMatchObject({ accepted: [] });
 			await expect(
 				reopened.issue(
@@ -1509,6 +1560,11 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 				accepted: [expect.objectContaining({ clientOperationId: `after-malformed-${index}`, text: "live" })],
 			});
 			await reopened.close();
+			// Bypassing live admission to poison the accepted journal must fail closed.
+			await appendReceivedOperation(databaseName, material, objectId, hostile);
+			await expect(openRoom({ application: selectedApplication, databaseName, material, objectId })).rejects.toThrow(
+				"v3 room recovery failed: admission-rejected"
+			);
 		}
 	});
 
@@ -1607,13 +1663,14 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 			operation: Object.freeze({ action: "message", clientOperationId: "ordinary-remote", text: "accepted" }),
 		});
 		const rowsBeforeHostile = await journalRowCount("phase-3h-activation-source", sourceMaterial, sourceObjectId);
-		const liveIngress = probe.liveIngressHandlers.get("phase-3h-activation-source");
-		if (liveIngress === undefined) throw new TypeError("controlled migration live ingress is absent");
-		liveIngress(hostileEvidence.message);
-		liveIngress(malformedCreatorEvidence.message);
-		liveIngress(oversizedDecisionEvidence.message);
-		liveIngress(oversizedOperationEvidence.message);
-		liveIngress(ordinaryRemoteEvidence.message);
+		for (const evidence of [
+			hostileEvidence,
+			malformedCreatorEvidence,
+			oversizedDecisionEvidence,
+			oversizedOperationEvidence,
+			ordinaryRemoteEvidence,
+		])
+			await deliverLive("phase-3h-activation-source", evidence.message);
 		await expect(
 			source.issue(Object.freeze({ action: "message", clientOperationId: "after-hostile", text: "still live" }))
 		).resolves.toBeUndefined();
@@ -1847,9 +1904,7 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 			operation: Object.freeze({ action: "migrationActivation", decision: remoteDecision }),
 		});
 		const remoteLineageBefore = await issuanceNext("phase-3h-activation-remote", remoteMaterial, remoteObjectId);
-		const remoteIngress = probe.liveIngressHandlers.get("phase-3h-activation-remote");
-		if (remoteIngress === undefined) throw new TypeError("controlled remote activation ingress is absent");
-		remoteIngress(remoteActivation.message);
+		await deliverLive("phase-3h-activation-remote", remoteActivation.message);
 		await expect(
 			remoteSource.issue(
 				Object.freeze({ action: "message", clientOperationId: "after-remote-activation", text: "forbidden" })
@@ -1940,11 +1995,32 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 				})
 			);
 			if (failurePoint === "signer") {
+				// A rejected signing promise cannot establish that no terminal intent exists.
+				// A cold session can retry only the exact same terminal intent.
+				expect(rejectNextSignature).toBe(false);
+				const beforeReopen = await issuanceNext(databaseName, sourceMaterial, sourceObjectId);
 				await expect(
-					source.issue(Object.freeze({ action: "message", clientOperationId: "after-pre-effect", text: "source-live" }))
-				).resolves.toBeUndefined();
+					source.issue(Object.freeze({ action: "message", clientOperationId: "before-reopen", text: "forbidden" }))
+				).rejects.toThrow();
+				expect(await issuanceNext(databaseName, sourceMaterial, sourceObjectId)).toBe(beforeReopen);
 				await source.close();
-				continue;
+				source = await openRoom({
+					application: selectedApplication,
+					databaseName,
+					material: sourceMaterial,
+					objectId: sourceObjectId,
+				});
+				await expect(
+					source.activateMigration({
+						exactCanonicalRecordBytes: rehearsal.exactCanonicalRecordBytes,
+						recordVertexDigest: rehearsal.recordVertexDigest,
+						targetCreatorInvite: targetMaterial.invite,
+					})
+				).resolves.toMatchObject({
+					activated: true,
+					targetAnchorDigest: targetMaterial.invite.pinnedGenesisAnchorDigest,
+				});
+				expect(source.roomId).toBe(targetMaterial.invite.pinnedGenesisAnchorDigest);
 			}
 			const targetFailure = failurePoint.startsWith("target-");
 			const sourceLineageAfterTerminalEffect = await issuanceNext(databaseName, sourceMaterial, sourceObjectId);
@@ -2044,11 +2120,13 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 			).resolves.toBeUndefined();
 			await source.close();
 		}
+	}, 60_000);
 
+	it.each([false, true])("requires a target floor on remote activation recovery (prepared=%s)", async (prepared) => {
 		const remoteApplication = application();
 		const remoteObjectId = `creator:${"6".repeat(32)}`;
 		const remoteMaterial = creatorMaterial(remoteApplication, remoteObjectId, 0x58);
-		const remoteNonce = new Uint8Array(32).fill(0x79);
+		const remoteNonce = new Uint8Array(32).fill(prepared ? 0x79 : 0x7a);
 		const remoteTargetObjectId = expectedTargetObjectId(remoteObjectId, remoteNonce);
 		const remoteTargetMaterial = creatorMaterial(remoteApplication, remoteTargetObjectId, 0x58);
 		const remoteDatabaseName = "phase-3h-activation-crash-remote-journal";
@@ -2072,8 +2150,7 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 		);
 		const remoteDependency = await issuedDigest(remoteDatabaseName, remoteMaterial, remoteObjectId, 1);
 		const remoteTopic = probe.liveIngressTopics.get(remoteDatabaseName);
-		const remoteIngress = probe.liveIngressHandlers.get(remoteDatabaseName);
-		if (remoteTopic === undefined || remoteIngress === undefined) {
+		if (remoteTopic === undefined) {
 			throw new TypeError("controlled remote-journal activation ingress is absent");
 		}
 		const remoteActivation = receivedOperationEvidence(remoteMaterial, remoteObjectId, {
@@ -2084,9 +2161,29 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 			messageObjectId: remoteTopic,
 			operation: Object.freeze({ action: "migrationActivation", decision: remoteDecision }),
 		});
+		// A remote journal append can precede opening the redirect target. Recovery
+		// must never manufacture its protected floor from the journal alone.
+		if (prepared) {
+			const { createBrowserV3SixDatabaseStorageHost } = await roomModule;
+			const scratch = scratchRoomName(remoteObjectId, remoteTargetObjectId, remoteNonce);
+			const floor = await createBrowserV3SixDatabaseStorageHost().openRoomHead(`${scratch}--room-head`, {
+				kind: "create",
+			});
+			const anchor = remoteTargetMaterial.invite.pinnedGenesisAnchorDigest;
+			try {
+				expect(
+					await floor.create({
+						scope: { objectId: remoteTargetObjectId, pinnedGenesisAnchorDigest: anchor },
+						stable: { objectId: remoteTargetObjectId, currentAnchorDigest: anchor, epoch: 0 },
+					})
+				).toMatchObject({ ok: true });
+			} finally {
+				await floor.close();
+			}
+		}
 		probe.journalCrashAfterAppend = true;
 		probe.journalCrashDatabaseName = remoteDatabaseName;
-		remoteIngress(remoteActivation.message);
+		await deliverLive(remoteDatabaseName, remoteActivation.message);
 		await expect(
 			remoteSource.issue(
 				Object.freeze({ action: "message", clientOperationId: "after-remote-journal", text: "forbidden" })
@@ -2094,12 +2191,19 @@ describe("Phase 3h shared-room reversible rehearsal RED", () => {
 		).rejects.toThrow();
 		expect(await journalRowCount(remoteDatabaseName, remoteMaterial, remoteObjectId)).toBe(3);
 		await remoteSource.close();
-		remoteSource = await openRoom({
-			application: remoteApplication,
-			databaseName: remoteDatabaseName,
-			material: remoteMaterial,
-			objectId: remoteObjectId,
-		});
+		const reopen = () =>
+			openRoom({
+				application: remoteApplication,
+				databaseName: remoteDatabaseName,
+				material: remoteMaterial,
+				objectId: remoteObjectId,
+			});
+		if (!prepared) {
+			await expect(reopen()).rejects.toMatchObject({ name: "AbortError" });
+			expect(await journalRowCount(remoteDatabaseName, remoteMaterial, remoteObjectId)).toBe(3);
+			return;
+		}
+		remoteSource = await reopen();
 		expect(remoteSource.roomId).toBe(remoteTargetMaterial.invite.pinnedGenesisAnchorDigest);
 		await expect(
 			remoteSource.issue(

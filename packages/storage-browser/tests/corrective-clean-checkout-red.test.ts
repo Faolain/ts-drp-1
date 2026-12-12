@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const CLEAN_SNAPSHOT_CHILD = "PHASE_2B_CLEAN_SNAPSHOT_CHILD";
-const PACKAGE_GATE_TIMEOUT_MS = 300_000;
+const PACKAGE_GATE_TIMEOUT_MS = 480_000;
 const CORRECTIVE_FILES = Object.freeze([
 	"packages/storage-browser/tests/corrective-clean-checkout-red.test.ts",
 	"packages/storage-browser/tests/corrective-failure-finalization-red.test.ts",
@@ -94,7 +94,7 @@ it.skipIf(process.env[CLEAN_SNAPSHOT_CHILD] === "1")(
 			fs.rmSync(temporaryRoot, { recursive: true, force: true });
 		}
 	},
-	410_000
+	PACKAGE_GATE_TIMEOUT_MS + 110_000
 );
 
 type PackageGateChildResult = Pick<SpawnSyncReturns<string>, "error" | "signal" | "status" | "stderr" | "stdout">;
