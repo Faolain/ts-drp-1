@@ -1,3 +1,9 @@
+import { decodeCanonical } from "@ts-drp/canonical";
+import {
+	captureIssuanceRetirementControl,
+	type DurableIssuanceRetirementControl,
+	issuanceRetirementControlKind,
+} from "@ts-drp/issuance-store/maintenance";
 import type { V3RoomStorageHost } from "@ts-drp/node/v3-room-host";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -27,4 +33,17 @@ export async function openIssuanceForRead(
 	const file = join(directory, `${key}.sqlite${room ? ".issuance.rsv.lock" : ".drp-issuance-v1.sqlite"}`);
 	if (!(await awaitNativeWriterFree(file, 10_000))) throw new Error(`DELIVERY_WRITER_HELD ${name}`);
 	return host.openIssuance(name);
+}
+
+/**
+ * Several owners write to retirement_controls. Select the issuance owner's
+ * exact version from its preparations, including controls carrying a floor epoch.
+ * @param bytes - The native statement's record argument.
+ * @returns The validated issuance control, or undefined for a different owner.
+ */
+export function issuanceRetirementWrite(bytes: Uint8Array): DurableIssuanceRetirementControl | undefined {
+	const record = decodeCanonical(bytes) as { kind?: unknown; active?: unknown; completed?: unknown };
+	return record.kind === issuanceRetirementControlKind(record.active, record.completed)
+		? captureIssuanceRetirementControl(record)
+		: undefined;
 }
