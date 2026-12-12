@@ -461,6 +461,6 @@ describe("D.110c-0c1f5b0t Node pre-reservation and split RED", () => {
 		expect.soft(storageNode.includes("replacementProgress")).toBe(true);
 		// The progress-carrying schemas (browser 2, node 3) have since been migrated forward (ea4eb158).
 		expect.soft(browser.includes("const DATABASE_VERSION = 3")).toBe(true);
-		expect.soft(storageNode.includes("const SCHEMA_VERSION = 5")).toBe(true);
+		expect.soft(storageNode.includes("const SCHEMA_VERSION = 6")).toBe(true);
 	});
 });

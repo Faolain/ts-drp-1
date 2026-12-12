@@ -9,7 +9,6 @@ import {
 import { createCurrentAnchorTrustStore } from "@ts-drp/control-plane";
 import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
 import type { DurableIssuancePruningMaintenance } from "@ts-drp/issuance-store/maintenance";
-// eslint-disable-next-line import/no-unresolved -- Workspace subpath resolves after the required package build.
 import { createRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
 import type {
 	DurableLiveJournalStore,
@@ -96,6 +95,9 @@ export interface GenuineCreatorAdoptionFixtureModules {
 	readonly verifyCreatorSuccessorAdoption: typeof verifyCreatorSuccessorAdoption;
 }
 
+/**
+ *
+ */
 export async function defaultCreatorAdoptionFixtureModules(): Promise<GenuineCreatorAdoptionFixtureModules> {
 	const source = (relative: string): string => pathToFileURL(resolve(REPOSITORY_ROOT, relative)).href;
 	// The node src modules import each other in a cycle. Under vitest's module runner, starting
@@ -234,7 +236,25 @@ export const D108B_GREEN_PATHS = Object.freeze([
 	"packages/node/package.json",
 ] as const);
 
-export const CREATOR_ADOPTION_EXPORTS = Object.freeze(["verifyCreatorSuccessorAdoption"] as const);
+export const CREATOR_ADOPTION_EXPORTS = Object.freeze([
+	"CreatorSuccessorExportUnavailable",
+	"captureCreatorSuccessorOffer",
+	"captureCreatorSuccessorPeers",
+	"consumeOwnedCreatorPossessionSigningRequest",
+	"consumeOwnedCreatorTransportSigningRequest",
+	"createCreatorSuccessorMaterialServer",
+	"creatorRecipientRetirementResumeRequested",
+	"creatorSuccessorDepartedCarrierOf",
+	"maintainCreatorRecipientRecoveryPool",
+	"openReceivedCertificate",
+	"prepareCreatorRecipientRecoveryPoolStep",
+	"readCreatorSuccessorDepartedCarrier",
+	"readCreatorSuccessorExport",
+	"receiveCreatorSuccessorAdoption",
+	"selectRetainedCreatorSuccessorAdoption",
+	"stepCreatorRecipientRecoveryPool",
+	"verifyCreatorSuccessorAdoption",
+] as const);
 
 export const CREATOR_ADOPTION_FAILURE_KINDS = Object.freeze([
 	"malformed-input",
@@ -1657,17 +1677,18 @@ export function sourceGovernance(): Readonly<{
 	const verifier = existsSync(verifierPath) ? readFileSync(verifierPath, "utf8") : "";
 	const root = readFileSync(resolve(REPOSITORY_ROOT, "packages/node/src/index.ts"), "utf8");
 	const chat = readFileSync(resolve(REPOSITORY_ROOT, "examples/v3-chat/src/index.ts"), "utf8");
-	const room = readFileSync(resolve(REPOSITORY_ROOT, "examples/v3-room/src/index.ts"), "utf8");
+	const room = readFileSync(resolve(REPOSITORY_ROOT, "packages/node/src/v3-room.ts"), "utf8");
 	const productExists = /adoptCreatorSuccessor\s*\(/u.test(room);
 	const roomConsumesVerifier =
 		/@ts-drp\/node\/creator-adoption/u.test(room) && /verifyCreatorSuccessorAdoption/u.test(room);
 	const verifierStart = verifier.indexOf("export async function verifyCreatorSuccessorAdoption");
-	const verifierEnd = verifier.indexOf("\nfunction coldFailure", verifierStart);
+	const verifierEnd = verifier.indexOf("\n}", verifierStart);
 	const verifierOwner =
-		verifierStart >= 0 && verifierEnd > verifierStart ? verifier.slice(verifierStart, verifierEnd) : verifier;
+		verifierStart >= 0 && verifierEnd > verifierStart ? verifier.slice(verifierStart, verifierEnd) : "";
 	return Object.freeze({
 		forbiddenRootExport: /creator-adoption|verifyCreatorSuccessorAdoption/u.test(root),
 		noAheMutationInVerifier:
+			verifierOwner.length > 0 &&
 			!/\.(?:beginGeneration|putCachedBlob|promoteReference|completeGeneration|swapHead|discardGeneration)\s*\(/u.test(
 				verifierOwner
 			),

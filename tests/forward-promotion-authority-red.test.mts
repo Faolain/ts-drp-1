@@ -12,7 +12,12 @@ import {
 	signCreatorAnchorRequest,
 	createRecoverableFinalitySigner,
 } from "@ts-drp/keychain/finality";
-import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+import {
+	bindCreatorAnchorSigningRequest,
+	type CreatorAnchorSigningRequest,
+} from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
+import { bindSealSigningRequest } from "@ts-drp/protocol-v3/internal/seal-signing-request";
+import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 import * as transition from "../packages/node/src/internal/creator-transition-advance.js";
 import { createCreatorClosedRollbackProofAccounting } from "../packages/node/src/internal/creator-closed-rollback-data.js";
 import {
@@ -45,6 +50,8 @@ import {
 	type PromotionFixture,
 	type Edits,
 } from "./fixtures/forward-promotion/promotion.mjs";
+
+import { nativePremise } from "./fixtures/signing-admission.js";
 
 const forms: Representation[] = ["settlement", "aggregate-retirement", "retirement-only"];
 const chains = new Map<Representation, Chain>();
@@ -203,6 +210,7 @@ test("G2 genuine governed promotion signing branch is distinct and whole-Cut-bou
 	for (const phase of ["prepare", "commit"] as const) {
 		const vote = seal.prepareSealVote({ authority, exactCanonicalCutValueBytes: f.cut.bytes, phase, round: 0 });
 		assert(vote.ok, vote.ok ? undefined : vote.reason);
+		bindSealSigningRequest(vote.signingRequest, nativePremise);
 		const signature = await signSealRegisteredDigest({ signer: signer.signer, request: vote.signingRequest });
 		assert(ed25519.verify(signature, vote.registeredDigest, signer.publicKey, { zip215: false }));
 		const { signedQc } = await import("./fixtures/forward-promotion/reference.mjs");
@@ -216,6 +224,7 @@ test("G2 genuine governed promotion signing branch is distinct and whole-Cut-bou
 	assert(next.ok, next.reason);
 	assert(next.preparation);
 	assert.deepEqual(next.exactCanonicalAnchorPreimageBytes, f.anchorBytes);
+	bindCreatorAnchorSigningRequest(next.signingRequest as CreatorAnchorSigningRequest, nativePremise);
 	const signature = await signCreatorAnchorRequest({
 		signer: signer.signer,
 		request: next.signingRequest as Parameters<typeof signCreatorAnchorRequest>[0]["request"],
@@ -664,12 +673,16 @@ function boundaryFixture() {
 	return { wide, currentPadding, oldPadding, oldLength, boundary };
 }
 test("G5 genuine exact-U twin construction and inherited ordinary classification (no promotion API)", () => {
-	const { wide, currentPadding, oldPadding, oldLength, boundary } = boundaryFixture();
+	const { wide, currentPadding, oldPadding, boundary } = boundaryFixture();
 	const ledger = createCreatorClosedRollbackProofAccounting([]);
 	for (const b of proofBytes(wide).concat([currentPadding.bytes, oldPadding.bytes])) assert(ledger.charge(b));
 	assert.equal(ledger.chargedBytes, 262144);
 	assert(ledger.charge(Uint8Array.from(oldPadding.bytes)));
-	assert.equal(ledger.charge(new Uint8Array(oldLength + 1).fill(0x82)), false);
+	const fill = new Uint8Array(LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes - ledger.chargedBytes).fill(0x83);
+	assert(ledger.charge(fill));
+	assert.equal(ledger.chargedBytes, LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes);
+	assert(ledger.charge(Uint8Array.from(fill)));
+	assert.equal(ledger.charge(Uint8Array.of(0x84)), false);
 	const s = wide.chain.steps[3]!,
 		ordinaryProposed = closure([s.successorRecord, s.cut, s.qc, s.closedAcl, ...s.controls, currentPadding]);
 	const ordinary = transition.inspectCreatorTransitionAdvance({
@@ -696,15 +709,16 @@ test("G5 genuine exact-U twin construction and inherited ordinary classification
 		})
 	);
 });
-test("G5 one actual-equality U262144 ledger; duplicate bytes discount, unequal bytes do not", () => {
+test("G5 one actual-equality ordinary-proof ledger; duplicate bytes discount, unequal bytes do not", () => {
 	assert.deepEqual(AHE_BOUNDED_READ_LIMITS, {
 		maxObjectGenerations: 7,
 		maxHeadBytes: 3326,
 		maxGenerationBytes: 7307,
 		maxClosureReferences: 7,
 		maxBlobBytes: 65536,
-		maxUnionBytes: 262144,
+		maxUnionBytes: 786432,
 	});
+	assert.equal(LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes, 1_310_720);
 	const f = fixture(),
 		bytes = proofBytes(f),
 		ledger = createCreatorClosedRollbackProofAccounting([]);
@@ -712,12 +726,12 @@ test("G5 one actual-equality U262144 ledger; duplicate bytes discount, unequal b
 	assert.equal(ledger.chargedBytes, actualUnion(bytes));
 	for (const b of bytes) assert(ledger.charge(Uint8Array.from(b)));
 	assert.equal(ledger.chargedBytes, actualUnion(bytes));
-	const fill = new Uint8Array(262144 - ledger.chargedBytes).fill(0xa6);
+	const fill = new Uint8Array(LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes - ledger.chargedBytes).fill(0xa6);
 	assert(ledger.charge(fill));
-	assert.equal(ledger.chargedBytes, 262144);
+	assert.equal(ledger.chargedBytes, LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes);
 	assert(ledger.charge(Uint8Array.from(fill)));
 	assert(!ledger.charge(new Uint8Array([0xee])));
-	assert.equal(ledger.chargedBytes, 262144);
+	assert.equal(ledger.chargedBytes, LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes);
 	const duplicate = candidate(new Uint8Array(60000).fill(0xab));
 	const add = (c: typeof f.input.current, additions: readonly (typeof duplicate)[]) =>
 		closure([...c.candidates, ...additions]);
@@ -734,10 +748,12 @@ test("G5 one actual-equality U262144 ledger; duplicate bytes discount, unequal b
 	assert.equal(boundary.predecessor.closure.length, 7);
 	assert.equal(boundary.proposed.closure.length, 6);
 	accepted(wide, boundary);
+	// Both sides of the former ordinary proof limit fit within the current limit.
 	const oneMore = candidate(new Uint8Array(oldLength + 1).fill(0x82));
-	const over = { ...boundary, predecessor: replaceCandidate(boundary.predecessor, oldPadding, oneMore) };
 	assert.equal(actualUnion(proofBytes(wide).concat([currentPadding.bytes, oneMore.bytes])), 262145);
-	refusal(wide, over);
+	accepted(wide, { ...boundary, predecessor: add(wide.input.predecessor, [oneMore]) });
+	const oversizedBlob = candidate(new Uint8Array(AHE_BOUNDED_READ_LIMITS.maxBlobBytes + 1).fill(0x82));
+	refusal(f, { ...f.input, current: add(f.input.current, [oversizedBlob]) });
 	const tooMany = Array.from({ length: 3 }, (_, i) => candidate(new Uint8Array([i + 90])));
 	refusal(f, { ...f.input, current: add(f.input.current, tooMany) });
 });

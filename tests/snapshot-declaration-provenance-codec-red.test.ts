@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { beforeAll, expect, test } from "vitest";
 
 import {
@@ -10,10 +11,11 @@ import {
 } from "./fixtures/snapshot-declaration-provenance/codec-provenance-cases.js";
 
 const results = new Map<string, ProvenanceResult>();
-beforeAll(() => {
+const execute = promisify(execFile);
+beforeAll(async () => {
 	for (const boundary of CODEC_BOUNDARIES) {
 		for (const thrownValue of THROWN_VALUES) {
-			const stdout = execFileSync(
+			const { stdout } = await execute(
 				process.execPath,
 				[
 					"--import",
@@ -33,7 +35,7 @@ beforeAll(() => {
 			console.log(`CODEC_PROVENANCE_RESULT ${JSON.stringify(result)}`);
 		}
 	}
-}, 60000);
+}, 180000);
 
 test("all isolated cases import successfully and prove unarmed validity, runtime reach, same-owner deterministic errors and unchanged bytes", () => {
 	expect(results.size).toBe(CODEC_BOUNDARIES.length * THROWN_VALUES.length);

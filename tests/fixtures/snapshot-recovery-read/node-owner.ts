@@ -8,6 +8,7 @@ import {
 	sqliteEnvironment,
 	suffix,
 } from "../../../packages/storage-node/tests/fixtures/declaration-discovery-environment.js";
+import { allowOutOfBandWrites } from "../../../packages/storage-node/tests/fixtures/out-of-band-sqlite.js";
 
 /** Reuse exact native results; add only the missing BEGIN/read-boundary visibility. */
 export function environment(primaryFilename: string): ReadEnvironment {
@@ -46,21 +47,23 @@ export function environment(primaryFilename: string): ReadEnvironment {
 				const where = "object_id=? AND epoch=? AND anchor=? AND manifest_digest=?";
 				if (db.prepare(`SELECT 1 FROM snapshot_scopes_v2 WHERE ${where}`).get(...key)) {
 					// Exact metadata/private identity edits must not invoke REPLACE's FK deletion.
-					db.prepare(
-						`UPDATE snapshot_scopes_v2 SET exact_manifest_bytes=?,total_bytes=?,chunk_count=?,expires_at=?,state=?,retention=?,incarnation=?,descriptors=? WHERE ${where}`
-					).run(
-						...([
-							row.exactCanonicalManifestBytes,
-							row.totalBytes,
-							row.chunkCount,
-							row.expiresAt,
-							row.state,
-							row.retention,
-							row.incarnation,
-							row.descriptors,
-						] as SQLInputValue[]),
-						...key
-					);
+					allowOutOfBandWrites(db)
+						.prepare(
+							`UPDATE snapshot_scopes_v2 SET exact_manifest_bytes=?,total_bytes=?,chunk_count=?,expires_at=?,state=?,retention=?,incarnation=?,descriptors=? WHERE ${where}`
+						)
+						.run(
+							...([
+								row.exactCanonicalManifestBytes,
+								row.totalBytes,
+								row.chunkCount,
+								row.expiresAt,
+								row.state,
+								row.retention,
+								row.incarnation,
+								row.descriptors,
+							] as SQLInputValue[]),
+							...key
+						);
 				} else await existing.put(row);
 			} finally {
 				db.close();
@@ -71,9 +74,11 @@ export function environment(primaryFilename: string): ReadEnvironment {
 			const db = new DatabaseSync(primaryFilename + suffix);
 			try {
 				const { objectId, epoch, anchor, manifestDigest } = declaration.scope;
-				db.prepare(
-					"UPDATE snapshot_chunks_v2 SET exact_bytes=zeroblob(?) WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=0"
-				).run(byteLength, objectId, epoch, anchor, manifestDigest);
+				allowOutOfBandWrites(db)
+					.prepare(
+						"UPDATE snapshot_chunks_v2 SET exact_bytes=zeroblob(?) WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=0"
+					)
+					.run(byteLength, objectId, epoch, anchor, manifestDigest);
 			} finally {
 				db.close();
 			}

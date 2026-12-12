@@ -66,6 +66,8 @@ describe("D.110c-0c1f5b0b rejected-GREEN corrective RED", () => {
 			source: {
 				author: result.sourceRowAuthor,
 				authorSequence: 1,
+				epoch: 0,
+				frontierDisplaced: false,
 				intents: [],
 				requiresCreatorSelection: false,
 				vertexDigest: result.sourceDigest,

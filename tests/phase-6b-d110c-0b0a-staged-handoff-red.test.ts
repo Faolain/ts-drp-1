@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
+	type AheBoundedRecoveryRoleStore,
 	digestBlob,
 	type GenerationRecord,
 	type GenerationRef,
@@ -73,6 +74,7 @@ function recoveryInput(fixture: PendingHistoricalFixture): Readonly<Record<strin
 	);
 	if (candidate === undefined) throw new TypeError("D.110c-0b0a current trust carrier is unavailable");
 	const trust = record(decodeCanonical(candidate.bytes));
+	const backend = fixture.evidence.aheBackend as AheBoundedRecoveryRoleStore;
 	if (
 		!(trust.detachedCurrentAnchorSignature instanceof Uint8Array) ||
 		!(trust.exactCanonicalCurrentAnchorPreimageBytes instanceof Uint8Array)
@@ -97,7 +99,11 @@ function recoveryInput(fixture: PendingHistoricalFixture): Readonly<Record<strin
 		}),
 		pinnedGenesisAnchorDigest: fixture.evidence.currentTrust.genesisAnchorDigest,
 		snapshotStore: fixture.pendingSnapshotStore,
-		store: fixture.evidence.aheStore,
+		// Keep the instrumented swapHead so the lost CAS response is still injected.
+		store: Object.freeze({
+			...fixture.evidence.aheStore,
+			acquireBoundedRecoveryRoleRead: backend.acquireBoundedRecoveryRoleRead.bind(backend),
+		}),
 	});
 }
 

@@ -13,12 +13,22 @@ import {
 	signCreatorAnchorRequest,
 	signCreatorIssuanceRetirementRequest,
 } from "@ts-drp/keychain/finality";
+import { bindCreatorAnchorSigningRequest } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
+import {
+	bindCreatorIssuanceRetirementSigningRequest,
+	captureCreatorIssuanceRetirementSigningContext,
+	scopeCreatorIssuanceRetirementSigningRequest,
+	type CreatorIssuanceRetirementSigningRequest,
+} from "@ts-drp/protocol-v3/internal/creator-issuance-retirement-signing-request";
+import { bindSealSigningRequest } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 import { digestBlob, type GenerationRef } from "@ts-drp/storage";
 import {
 	openCreatorTransitionClosedCutEvidence,
 	type CreatorTransitionClosure,
 } from "../../../packages/node/src/internal/creator-transition-advance.js";
 import { validateCreatorSnapshotData } from "../../../packages/node/src/internal/creator-snapshot-data.js";
+
+import { nativePremise } from "../signing-admission.js";
 
 export const hex = (b: Uint8Array): string => Buffer.from(b).toString("hex");
 export const unhex = (s: string): Uint8Array => Uint8Array.from(Buffer.from(s, "hex"));
@@ -308,6 +318,7 @@ export async function makeChain(representation: Representation, fork = false, wr
 				}),
 				`ordinary ${phase}`
 			);
+			bindSealSigningRequest(vote.signingRequest, nativePremise);
 			const signature = await signSealRegisteredDigest({ request: vote.signingRequest, signer: finality.signer });
 			qcBytes = signedQc(prepared.exactCanonicalCutValueBytes, phase);
 			assert.deepEqual(hex(signature), String((record(qcBytes).votes as Record<string, unknown>[])[0]!.signature));
@@ -317,6 +328,7 @@ export async function makeChain(representation: Representation, fork = false, wr
 			close.prepareCreatorSuccessor({ authority, close: prepared.close, exactCanonicalCommitQcBytes: qcBytes }),
 			"ordinary successor prepare"
 		);
+		bindCreatorAnchorSigningRequest(successor.signingRequest, nativePremise);
 		const signature = await signCreatorAnchorRequest({ request: successor.signingRequest, signer: finality.signer });
 		const completed = closeResult(
 			close.completeCreatorSuccessor({ preparation: successor.preparation, detachedSignature: signature }),
@@ -344,6 +356,11 @@ export async function makeChain(representation: Representation, fork = false, wr
 			currentAclDigest: String(anchor.aclDigest),
 			successorAclDigest: closeInput.aclDigest,
 		};
+		const retirementSigningScope = captureCreatorIssuanceRetirementSigningContext({
+			currentTrust: trust,
+			exactCanonicalCommitQcBytes: qcBytes,
+			valueDigest: prepared.valueDigest,
+		}).scope;
 		const controls: Candidate[] = [];
 		const governed = async (
 			p: { ok: boolean; reason?: string; digest?: string; preparation?: unknown; signingRequest?: unknown },
@@ -352,6 +369,14 @@ export async function makeChain(representation: Representation, fork = false, wr
 			assert(p.ok, p.reason);
 			assert(p.preparation);
 			assert(p.signingRequest);
+			scopeCreatorIssuanceRetirementSigningRequest(
+				p.signingRequest as CreatorIssuanceRetirementSigningRequest,
+				retirementSigningScope
+			);
+			bindCreatorIssuanceRetirementSigningRequest(
+				p.signingRequest as CreatorIssuanceRetirementSigningRequest,
+				nativePremise
+			);
 			const sig = await signCreatorIssuanceRetirementRequest({
 				request: p.signingRequest as Parameters<typeof signCreatorIssuanceRetirementRequest>[0]["request"],
 				signer: finality.signer,
