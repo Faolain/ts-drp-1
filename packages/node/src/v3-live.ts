@@ -17147,7 +17147,21 @@ async function readCreatorRecoveryDependencyCensus(
 						frontier,
 						vertexFacts
 					);
-		const authenticated = pinned ?? covered ?? settled;
+		// After removal the current frontier no longer names this author. As in
+		// classifyPlaneVertex, a published row may still be covered by the last
+		// verified member frontier, including a row issued in its closing epoch.
+		const memberCovered =
+			pinned === undefined && covered === undefined && settled === undefined && historical.memberFrontier !== undefined
+				? authenticatedCoveredHistoricalOutboxRow(
+						row,
+						scope,
+						registration.payload,
+						historical,
+						"member-frontier",
+						vertexFacts
+					)
+				: undefined;
+		const authenticated = pinned ?? covered ?? settled ?? memberCovered;
 		if (
 			authenticated === undefined ||
 			authenticated.author !== native.author ||
@@ -17165,7 +17179,7 @@ async function readCreatorRecoveryDependencyCensus(
 				native.digest,
 				pinned !== undefined
 					? "pinned-genesis"
-					: covered !== undefined
+					: covered !== undefined || memberCovered !== undefined
 						? "covered-historical"
 						: "filtered-settlement-source"
 			)

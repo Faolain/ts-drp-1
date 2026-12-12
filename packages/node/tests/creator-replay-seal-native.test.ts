@@ -1514,7 +1514,7 @@ describe("same-held census immutable input reuse", () => {
 	});
 });
 
-function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" = "pinned") {
+function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" | "member-frontier" = "pinned") {
 	const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 	const tree = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 	const owner = tree.statements.find(
@@ -1536,7 +1536,11 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" = "pin
 		replay = {},
 		issuanceStore = {},
 		capability = {};
-	const historical = { capability, filteredIssuanceStore: issuanceStore };
+	const historical = {
+		capability,
+		filteredIssuanceStore: issuanceStore,
+		memberFrontier: kind === "member-frontier" ? {} : undefined,
+	};
 	const registration = {
 		issuanceStore,
 		historicalIssuance: historical,
@@ -1572,12 +1576,16 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" = "pin
 		digest: Buffer.from(native.digest).toString("hex"),
 	};
 	const pinned = vi.fn((..._args: unknown[]) => (kind === "pinned" ? authenticated : undefined));
-	const covered = vi.fn((..._args: unknown[]) => (kind === "covered" ? authenticated : undefined));
+	const covered = vi.fn((...args: unknown[]) =>
+		(kind === "covered" && args[4] === "historical") || (kind === "member-frontier" && args[4] === "member-frontier")
+			? authenticated
+			: undefined
+	);
 	const settled = vi.fn((..._args: unknown[]) => (kind === "settled" ? authenticated : undefined));
 	const resolve = vi.fn(() => current.identity),
 		count = vi.fn(() => true);
 	const frontier = {},
-		settlement = vi.fn(() => frontier);
+		settlement = vi.fn(() => (kind === "member-frontier" ? undefined : frontier));
 	const fields = vi.fn((...args: unknown[]) => args);
 	const rows: unknown[] = [],
 		scopes = new Map();
@@ -1645,6 +1653,24 @@ describe("hidden native outbox census verification facts", () => {
 				kind === "pinned" ? "pinned-genesis" : kind === "covered" ? "covered-historical" : "filtered-settlement-source"
 			);
 		}
+	});
+	it("checks the last member frontier for a hidden row after the author is removed", async () => {
+		const f = hiddenNativeOutboxFixture("member-frontier");
+		expect((await f.run()).rows).toHaveLength(1);
+		expect(f.covered.mock.calls.map((call) => call[4])).toEqual(["historical", "member-frontier"]);
+		expect(f.covered.mock.calls[1].at(-1)).toBe(f.vertexFacts);
+		expect(f.fields.mock.calls[0][4]).toBe("covered-historical");
+		expect(f.count).toHaveBeenCalledExactlyOnceWith(f.historical, f.native.authorSequence);
+	});
+	it("refuses an unverified member frontier or a hidden row with a different native digest", async () => {
+		const unverified = hiddenNativeOutboxFixture("member-frontier");
+		unverified.covered.mockReturnValue(undefined);
+		expect(await unverified.run()).toBeUndefined();
+		expect(unverified.count).not.toHaveBeenCalled();
+		const changed = hiddenNativeOutboxFixture("member-frontier");
+		changed.native.digest = new Uint8Array(32).fill(8);
+		expect(await changed.run()).toBeUndefined();
+		expect(changed.count).not.toHaveBeenCalled();
 	});
 	it("refuses unavailable or foreign current historical identity before authentication", async () => {
 		for (const identity of [
