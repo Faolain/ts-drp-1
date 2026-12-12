@@ -33,7 +33,10 @@ const weightsPath = join(import.meta.dirname, "vitest-shard-weights.json");
 const FILE_OVERHEAD_SECONDS = 1;
 // Only shard 1 installs Playwright's three engines in the Test Packages workflow.
 // Keep these suites in the coverage merge on a dedicated single-worker runner.
-const browserFiles = new Set([
+// The native install benchmark also needs the worker to itself while
+// measuring the per-row cost. It uses the same coverage settings.
+const singleWorkerFiles = new Set([
+	"tests/app-rollover-rebase-chain-skip-native.part5.test.ts",
 	"tests/protocol-v3-blueprint-conformance-0j-c.test.ts",
 	"tests/track-p2-a-authoring-emitter-lint-red.test.ts",
 	"tests/track-p2-c-control-selection-corrective-red.test.ts",
@@ -119,15 +122,15 @@ export class DurationShardSequencer {
 		// the matrix, reserve the first runner across *all* Vitest pools. Local
 		// 1/1 runs still execute the browser and ordinary suites together.
 		const reserved = count > 1 ? 1 : 0;
-		const browser = [];
+		const serial = [];
 		const remaining = [];
 		for (const file of files) {
 			const path = repositoryPath(file.moduleId);
 			if (this.#weights.longFiles.has(path) || historyFiles.has(path)) continue;
-			if (reserved && browserFiles.has(path)) browser.push(file);
+			if (reserved && singleWorkerFiles.has(path)) serial.push(file);
 			else remaining.push(this.#weigh(file));
 		}
-		if (reserved && index === 1) return Promise.resolve(browser);
+		if (reserved && index === 1) return Promise.resolve(serial);
 		const bins = packByWeight(remaining, count - reserved, this.#loads);
 		this.#loads = bins.map((bin) => bin.load);
 		return Promise.resolve(bins[index - 1 - reserved].items.map((item) => item.specification));

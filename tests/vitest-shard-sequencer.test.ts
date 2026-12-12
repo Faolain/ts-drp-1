@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { historicalProtocolV3Tests } from "../scripts/protocol-v3-history-files.mjs";
 import { DurationShardSequencer, readWeights } from "../scripts/vitest-shard-sequencer.mjs";
 
-it("routes browsers to shard 1 and covers each file once across shards, long tests and history", async () => {
+it("isolates browser and timing checks on shard 1 and covers each file once across shards, long tests and history", async () => {
 	const { table, longFiles } = readWeights();
 	const project = { name: "root" };
 	const root = resolve(import.meta.dirname, "..");
@@ -39,14 +39,15 @@ it("routes browsers to shard 1 and covers each file once across shards, long tes
 	const history = workflow.split("\n  history:\n")[1]?.split("\n  tests:\n")[0];
 	expect(history).toContain("fetch-depth: 0");
 	expect(history).toContain("- run: node scripts/test-protocol-v3-history.mjs");
-	const browsers = [
+	const serial = [
+		"tests/app-rollover-rebase-chain-skip-native.part5.test.ts",
 		"tests/protocol-v3-blueprint-conformance-0j-c.test.ts",
 		"tests/track-p2-a-authoring-emitter-lint-red.test.ts",
 		"tests/track-p2-c-control-selection-corrective-red.test.ts",
 		"tests/track-p2-c-generic-conformance-red.test.ts",
 		"tests/track-p2-e-guide-integration-red.test.ts",
 	].map((path) => resolve(root, path));
-	expect(shards[0].sort()).toEqual(browsers.sort());
+	expect(shards[0].sort()).toEqual(serial.sort());
 	const local = new DurationShardSequencer({ config: { shard: { index: 1, count: 1 } } });
 	expect((await local.shard(files)).map((file) => file.moduleId).sort()).toEqual(shards.flat().sort());
 });
