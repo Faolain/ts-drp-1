@@ -84,7 +84,46 @@ module projectionOrderDelta {
   pure def nextInsert(order: List[int], deps: Set[int], v: int): List[int] =
     insertAt(order, lastDep(order, deps) + 1, v)
 
+  // Application ranks exclude the anchor. Width 2 reaches promotion and repeated
+  // splits in this small graph. Block IDs are stable but are not ordered by rank.
+  pure val WIDTH = 2
+  type Ranks = { slots: int -> int, starts: int -> int }
+  var ranks: Ranks
+
+  pure def flat(order: List[int]): Ranks =
+    { slots: order.indices().fold(Map(), (m, i) => m.put(order[i], i)), starts: Map() }
+  pure def rank(r: Ranks, v: int): int = {
+    val slot = r.slots.get(v)
+    if (r.starts.keys() == Set()) slot else r.starts.get(slot / WIDTH) + (slot % WIDTH)
+  }
+  pure def updateRanks(r: Ranks, old: List[int], grown: List[int], v: int): Ranks = {
+    val at = indexOf(grown, v)
+    val n = old.length()
+    if (r.starts.keys() == Set() and n - at < WIDTH) flat(grown)
+    else {
+      // Promotion leaves every old slot untouched. Select the displaced vertex's
+      // block (last block for append) and advance each later block start once.
+      val starts = if (r.starts.keys() != Set()) r.starts
+        else old.indices().map(i => i / WIDTH).mapBy(id => id * WIDTH)
+      val id = r.slots.get(old[if (at == n) n - 1 else at]) / WIDTH
+      val first = starts.get(id)
+      val later = starts.keys().filter(j => starts.get(j) > first)
+      val shifted = starts.keys().mapBy(j => starts.get(j) + (if (later.contains(j)) 1 else 0))
+      val end = later.fold(n + 1, (m, j) => if (shifted.get(j) < m) shifted.get(j) else m)
+      val split = end - first > WIDTH
+      val right = first + WIDTH / 2
+      val rightId = starts.keys().size()
+      val slots = grown.indices().fold(r.slots, (m, i) =>
+        if (i >= end) m
+        else if (split and i >= right) m.put(grown[i], rightId * WIDTH + i - right)
+        else if (i >= at) m.put(grown[i], id * WIDTH + i - first)
+        else m)
+      { slots: slots, starts: if (split) shifted.put(rightId, right) else shifted }
+    }
+  }
+
   action init = all {
+    ranks' = flat(List()),
     graph' = Map(0 -> Set()),
     invalid' = Set(),
     deltaOrder' = List(0), deltaOk' = true, deltaValidated' = Set(0),
@@ -97,13 +136,15 @@ module projectionOrderDelta {
     val g2 = graph.put(v, deps)
     val bad2 = if (bad) invalid.union(Set(v)) else invalid
     val full = fullOk(g2, bad2)
+    val grown = if (deltaOk) deltaInsert(deltaOrder, deps, v) else kahnMin(g2)
     all {
       not(graph.keys().contains(v)), deps != Set(), deps.subseteq(graph.keys()),
       graph' = g2,
       invalid' = bad2,
       // A refused memo is derived again in full; otherwise only v is judged.
       deltaOk' = if (deltaOk) not(bad) and depsAntichain(g2, v) else full,
-      deltaOrder' = if (deltaOk) deltaInsert(deltaOrder, deps, v) else kahnMin(g2),
+      deltaOrder' = grown,
+      ranks' = if (deltaOk) updateRanks(ranks, deltaOrder.tail(), grown.tail(), v) else flat(grown.tail()),
       deltaValidated' = if (deltaOk) deltaValidated.union(Set(v)) else g2.keys(),
       appendOrder' = appendOrder.append(v),
       nextOrder' = nextInsert(nextOrder, deps, v),
@@ -115,7 +156,7 @@ module projectionOrderDelta {
   // Every id used: the epoch is complete and nothing changes.
   action complete = all {
     IDS.subseteq(graph.keys()),
-    graph' = graph, invalid' = invalid,
+    graph' = graph, invalid' = invalid, ranks' = ranks,
     deltaOrder' = deltaOrder, deltaOk' = deltaOk, deltaValidated' = deltaValidated,
     appendOrder' = appendOrder, nextOrder' = nextOrder,
     uncheckedOk' = uncheckedOk, unvalidatedOk' = unvalidatedOk,
@@ -133,7 +174,9 @@ module projectionOrderDelta {
   val deltaIsKahn = deltaOrder == kahnMin(graph)
   val deltaOkIsFull = deltaOk == fullOk(graph, invalid)
   val deltaValidatedAll = deltaValidated == graph.keys()
-  val safety = deltaIsKahn and deltaOkIsFull and deltaValidatedAll
+  val ranksExact = ranks.slots.keys() == graph.keys().exclude(Set(0)) and
+    deltaOrder.tail().indices().forall(i => rank(ranks, deltaOrder.tail()[i]) == i)
+  val safety = deltaIsKahn and deltaOkIsFull and deltaValidatedAll and ranksExact
   // Broken memos.
   val appendIsKahn = appendOrder == kahnMin(graph)
   val nextIsKahn = nextOrder == kahnMin(graph)
@@ -145,6 +188,11 @@ module projectionOrderDelta {
 
   run middleInsertTest = init.then(appendVertex(3, Set(0), false)).then(appendVertex(1, Set(0), false))
     .expect(deltaOrder == List(0, 1, 3) and deltaIsKahn and appendOrder == List(0, 3, 1) and not(appendIsKahn))
+    // Insert into the first of two full blocks. Promotion and split coincide, so
+    // the new block (id 2) must precede the shifted block (id 1).
+    .then(appendVertex(4, Set(0), false)).then(appendVertex(5, Set(0), false))
+    .then(appendVertex(2, Set(0), false))
+    .expect(ranksExact and ranks.starts == Map(0 -> 0, 1 -> 3, 2 -> 1))
   run afterLastDependencyTest = init.then(appendVertex(5, Set(0), false)).then(appendVertex(2, Set(5), false))
     .expect(deltaOrder == List(0, 5, 2) and deltaIsKahn)
   run nextIsBrokenTest = init.then(appendVertex(1, Set(0), false)).then(appendVertex(4, Set(0), false))
