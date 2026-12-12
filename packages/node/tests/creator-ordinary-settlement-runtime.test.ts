@@ -238,7 +238,7 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 			})
 		).toEqual([scope.author, 0, 0]);
 	});
-	it("retains whole completed entries/sourceOrigin and rejects changed reset, unresolved source or unstable callback", () => {
+	it("retains whole completed entries/sourceOrigin and rejects changed reset, unresolved source or invalid preview", () => {
 		const entry = {
 				sourceObjectId: "old-room",
 				sourceSequence: 0,
@@ -248,7 +248,7 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 			},
 			plan = { scope, revision: 127, fenceSequence: 4, entries: [entry] },
 			base = { scope, epoch: 2, priorPlan: plan, priorFenceEpoch: 1, lastTime: 4, sequence: 5 };
-		const preview = (input: any) => ({
+		const preview = (input: { priorPlan: typeof plan }) => ({
 			plan: { ...input.priorPlan, revision: 128, fenceSequence: null },
 			fenceLogicalTime: 6,
 			continuationLogicalTime: 6,
@@ -261,14 +261,31 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 			(value: any) => ({ ...value, entries: [{ ...entry, disposition: "rebase" }] }),
 		])
 			expect(() =>
-				shared.preview({ ...base, preview: (input: any) => ({ ...preview(input), plan: change(preview(input).plan) }) })
+				shared.preview({
+					...base,
+					preview: (input: { priorPlan: typeof plan }) => ({ ...preview(input), plan: change(preview(input).plan) }),
+				})
 			).toThrow();
-		let clock = 6;
-		const unstable = shared.preview({
+		let clock = base.lastTime + 2;
+		const advancing = shared.preview({
 			...base,
-			preview: (input: any) => ({ ...preview(input), fenceLogicalTime: clock++ }),
+			preview: (input: { priorPlan: typeof plan }) => ({ ...preview(input), fenceLogicalTime: clock }),
 		});
-		expect(unstable.checkPreview()).toBe(false);
+		// Only the plan is sizing input. A later clock is valid if it still fits the fence.
+		clock += 1;
+		expect(advancing.checkPreview()).toBe(true);
+		clock = base.lastTime + 1;
+		expect(advancing.checkPreview()).toBe(false);
+		let revision = 128;
+		const changedPlan = shared.preview({
+			...base,
+			preview: (input: { priorPlan: typeof plan }) => ({
+				...preview(input),
+				plan: { ...preview(input).plan, revision },
+			}),
+		});
+		revision += 1;
+		expect(changedPlan.checkPreview()).toBe(false);
 		for (const key of ["lastTime", "sequence", "epoch"])
 			expect(() => shared.preview({ ...base, [key]: Number.MAX_SAFE_INTEGER, preview })).toThrow();
 	});

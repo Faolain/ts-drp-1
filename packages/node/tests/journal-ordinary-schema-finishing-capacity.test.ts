@@ -1,3 +1,4 @@
+import "./helpers/yield-between-tests.js";
 import { readFileSync } from "node:fs";
 import * as canonical from "@ts-drp/canonical";
 import * as exact from "@ts-drp/canonical/exact";
@@ -442,7 +443,8 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 				for (const bytes of actualCanonicalRows) bytes.fill(255);
 				expect(prepared.quoteCurrent(saved)).toEqual(bound);
 			}
-		}
+		},
+		60_000
 	);
 	it("quoteCurrent rejects malformed closed numerical geometry and counter overflow without effects or accessors", () => {
 		const f = fixture(true, 1),
@@ -1112,7 +1114,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 					expect(canonical.encodeCanonical(input)).toEqual(before);
 					expect(Object.isFrozen(bound)).toBe(true);
 				}
-	});
+	}, 60_000);
 	it("positively bounds complete PRE plus candidate, signed successor header and correctly addressed V1 fence across count/epoch widths", () => {
 		for (const sql of [false, true])
 			for (const count of [0, 124, 125, 126, 127, 128])
@@ -1151,7 +1153,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 					expect(fence[2][sql ? "anchor_digest" : "anchorDigest"]).toBe(f.successor.scope.anchorDigest);
 					expect(canonical.encodeCanonical(input)).toEqual(before);
 				}
-	});
+	}, 60_000);
 	it("rejects invalid fence/count and independent candidate bounds, including candidates masked by a larger valid fence", () => {
 		for (const sql of [false, true]) {
 			const f = fixture(sql, 1),

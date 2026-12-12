@@ -1684,12 +1684,12 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		if (globalDiscovery) this._pubsub?.subscribe(DRP_DISCOVERY_TOPIC);
 		this._pubsub?.subscribe(DRP_INTERVAL_DISCOVERY_TOPIC);
 
-		// start the routing loop to enqueue messages
-		void this.startEnqueueMessages();
-		this._metrics?.start(`drp-network-${this.peerId}`, 10_000);
-		this._messageQueue.start();
-		this._v3GossipAdmissionOpen = true;
 		try {
+			// Peers can negotiate immediately when start() resolves. Register every inbound handler first.
+			await this.startEnqueueMessages();
+			this._metrics?.start(`drp-network-${this.peerId}`, 10_000);
+			this._messageQueue.start();
+			this._v3GossipAdmissionOpen = true;
 			this._startRelayPolicy();
 		} catch (error) {
 			this._deactivateUnreliableWebRtcOwner();
@@ -1714,7 +1714,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				await relayPolicy?.stop();
 				await host?.stop();
 			} catch (cleanupError) {
-				throw new AggregateError([error, cleanupError], "relay policy startup and cleanup failed", {
+				throw new AggregateError([error, cleanupError], "network startup and cleanup failed", {
 					cause: error,
 				});
 			}

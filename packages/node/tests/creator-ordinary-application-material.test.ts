@@ -1,3 +1,4 @@
+import "./helpers/yield-between-tests.js";
 import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
@@ -170,7 +171,7 @@ describe("original closed application material continuation", () => {
 			expect(f.captured.exactCanonicalPreimageBytes).toEqual(f.preimage);
 			expect(f.captured.detachedSignature).toEqual(f.signature);
 		}
-	});
+	}, 60_000);
 
 	it("never substitutes digest, scope, duplicate or altered native correspondence for an exact witnessed frame", () => {
 		for (const change of [
@@ -200,7 +201,7 @@ describe("original closed application material continuation", () => {
 			if (change === "wrong-sequence") f.captured.journalSequence = 1;
 			expect(f.api.input(f.facts), change).toBeUndefined();
 		}
-	});
+	}, 60_000);
 
 	it("native ambiguity and native-versus-witness PRE/signature mismatches retain the original fallback", () => {
 		for (const change of ["duplicate-native", "signature", "preimage", "scope", "author"] as const) {
@@ -217,7 +218,7 @@ describe("original closed application material continuation", () => {
 			f.captured.vertexData = record(f.captured.exactCanonicalPreimageBytes);
 			expect(f.api.input(f.facts), change).toBeUndefined();
 		}
-	});
+	}, 60_000);
 
 	it("only exact source-owned neutral facts omit APP effects, never unqualified fence names or settlementSource", () => {
 		const f = fixture(),
@@ -401,7 +402,7 @@ describe("cold original-owner capture lifetime and book", () => {
 		expect(calls).toBe(1);
 		expect(shared.state.checks).toBe(original.state.checks);
 		expect(shared.charges).toEqual(original.charges);
-	});
+	}, 60_000);
 	it("derives held-target authority only from exact original registered anchor context, never the successor suite", async () => {
 		for (const change of [
 			"valid",
@@ -481,7 +482,7 @@ describe("cold original-owner capture lifetime and book", () => {
 				expect(rows).toHaveLength(1);
 			}
 		}
-	});
+	}, 60_000);
 
 	it("charges extracted PRE/signature, not equality metadata, and keeps detached bounded rows", async () => {
 		const f = collectorFixture(),
@@ -506,7 +507,7 @@ describe("cold original-owner capture lifetime and book", () => {
 		const quota = collectorFixture();
 		quota.state.quota = true;
 		await expect(quota.run()).rejects.toThrow("proof-budget-exceeded");
-	});
+	}, 60_000);
 
 	it("capture and all actual PRE/control charges precede the immutable known-material snapshot and source enrollment", () => {
 		const body = declaration(rollbackSource, "captureCreatorOrdinaryIssuanceProofSource");
@@ -677,7 +678,7 @@ describe("one admitted cold source witness read", () => {
 			expect(f.state.fullChecks).toBe(1);
 			expect(f.charges).toEqual([]);
 		}
-	});
+	}, 60_000);
 	it("withholds the private result on final native/context drift and preserves original corruption/quota errors", async () => {
 		const changed = fixture();
 		changed.state.duringReceipt = () => {

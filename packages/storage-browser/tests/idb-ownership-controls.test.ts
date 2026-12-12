@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { auditIdbOwnership } from "./fixtures/idb-ownership-checker.js";
+import { auditIdbOwnership, auditPackageIdbOwnership } from "./fixtures/idb-ownership-checker.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -12,9 +12,9 @@ afterEach(() => {
 });
 
 describe("Phase 2b bounded TypeScript Program ownership checker", () => {
-	it("allows only the governed raw-IDB owner modules", () => {
-		expect(auditIdbOwnership()).toEqual([]);
-	}, 60_000);
+	it("allows only the governed raw-IDB owner modules", async () => {
+		expect(await auditPackageIdbOwnership()).toEqual([]);
+	}, 180_000);
 
 	it("rejects a raw IDB call outside the exact governed owners", () => {
 		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "phase-2b-idb-checker-"));

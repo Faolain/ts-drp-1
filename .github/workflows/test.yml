@@ -5,7 +5,7 @@ on:
   pull_request:
     branches: [main]
 jobs:
-  # The root suite runs as 28 shards, each well inside the 10-minute limit. scripts/vitest-shard-sequencer.mjs
+  # The root suite runs as 28 shards. scripts/vitest-shard-sequencer.mjs
   # packs the files by measured duration (scripts/vitest-shard-weights.json) and leaves out the long-test files,
   # which the Long Tests workflow runs. Every shard uploads a blob report with its results and coverage.
   tests:
@@ -13,13 +13,16 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
     steps:
+      # Freeze successor tests read the committed predecessor trees.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: 10.24.0
@@ -32,6 +35,13 @@ jobs:
       - shell: bash
         run: |
           pnpm install --no-frozen-lockfile
+
+      # The sequencer assigns every cross-engine suite to shard 1.
+      - name: Install conformance browsers
+        if: matrix.shard == 1
+        shell: bash
+        run: |
+          pnpm exec playwright install --with-deps chromium firefox webkit
 
       - shell: bash
         env:

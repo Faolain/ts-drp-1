@@ -891,53 +891,44 @@ describe("D.93.50 T4 relay-spine priority admission", () => {
 		).toBe(true);
 		expect(partialAcquireView.getPeerSelectionSnapshot()).toMatchObject({ priority: 1, prioritySlots: 2 });
 
-		const refreshNode = new DRPNetworkNode(config(5, 1, 0.2, 2, addresses), { hostPolicy: quietPolicy });
-		running.push(refreshNode);
-		await refreshNode.start();
-		const refreshView = refreshNode as unknown as T4NodeView;
-		await refreshView._relayPolicyAcquirePromise;
-		const refreshAdmission = refreshView._connectionAdmission;
-		const policy = refreshView._relayPolicy;
-		const controller = refreshView._relayPolicyController;
-		if (refreshAdmission === undefined || policy === undefined || controller === undefined) {
-			throw new Error("expected genuine refresh reconciliation owners");
+		// A partial refresh releases omitted tickets permanently. Exercise each terminal with
+		// two fresh reservations so the second case cannot reuse an already released ticket.
+		for (const terminal of ["exhausted", "aborted"] as const) {
+			const refreshNode = new DRPNetworkNode(config(5, 1, 0.2, 2, addresses), { hostPolicy: quietPolicy });
+			running.push(refreshNode);
+			await refreshNode.start();
+			const refreshView = refreshNode as unknown as T4NodeView;
+			await refreshView._relayPolicyAcquirePromise;
+			const refreshAdmission = refreshView._connectionAdmission;
+			const policy = refreshView._relayPolicy;
+			const controller = refreshView._relayPolicyController;
+			if (refreshAdmission === undefined || policy === undefined || controller === undefined) {
+				throw new Error("expected genuine refresh reconciliation owners");
+			}
+			expect(refreshAdmission.hasActiveRelayPeer, "T4_PARTIAL_REFRESH_RECONCILIATION_ABSENT").toBeTypeOf("function");
+			const reservations = [...(policy.activeReservations ?? [])];
+			const first = reservations[0];
+			const second = reservations[1];
+			if (first === undefined || second === undefined) throw new Error("expected two genuine reservations");
+			const farExpiry = Date.now() + 300_000;
+			const partial: RelayPolicyResult = {
+				...relayResult([{ ...first, expiresAtMs: farExpiry }]),
+				terminal,
+			};
+			const refresh = vi.spyOn(policy, "refresh").mockResolvedValue(partial);
+			refreshView._scheduleRelayRefresh(
+				{ ...relayResult([{ ...first, expiresAtMs: Date.now() }]), terminal: "reserved" },
+				policy,
+				controller
+			);
+			await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+			await vi.waitFor(() => {
+				expect(refreshAdmission.hasActiveRelayPeer(first.candidate.peerId)).toBe(true);
+				expect(refreshAdmission.hasActiveRelayPeer(second.candidate.peerId)).toBe(false);
+				expect(refreshView.getPeerSelectionSnapshot()).toMatchObject({ priority: 1, prioritySlots: 2 });
+			});
+			refresh.mockRestore();
 		}
-		expect(refreshAdmission.hasActiveRelayPeer, "T4_PARTIAL_REFRESH_RECONCILIATION_ABSENT").toBeTypeOf("function");
-		const reservations = [...(policy.activeReservations ?? [])];
-		const first = reservations[0];
-		const second = reservations[1];
-		if (first === undefined || second === undefined) throw new Error("expected two genuine reservations");
-		const farExpiry = Date.now() + 300_000;
-		const partial = (reservation: ActiveRelayReservation, terminal: "aborted" | "exhausted"): RelayPolicyResult => ({
-			...relayResult([{ ...reservation, expiresAtMs: farExpiry }]),
-			terminal,
-		});
-		const refresh = vi.spyOn(policy, "refresh").mockResolvedValue(partial(first, "exhausted"));
-		refreshView._scheduleRelayRefresh(
-			{ ...relayResult([{ ...first, expiresAtMs: Date.now() }]), terminal: "reserved" },
-			policy,
-			controller
-		);
-		await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
-		await vi.waitFor(() => {
-			expect(refreshAdmission.hasActiveRelayPeer(first.candidate.peerId)).toBe(true);
-			expect(refreshAdmission.hasActiveRelayPeer(second.candidate.peerId)).toBe(false);
-			expect(refreshView.getPeerSelectionSnapshot()).toMatchObject({ priority: 1, prioritySlots: 2 });
-		});
-
-		refresh.mockResolvedValue(partial(second, "aborted"));
-		refreshView._scheduleRelayRefresh(
-			{ ...relayResult([{ ...first, expiresAtMs: Date.now() }]), terminal: "reserved" },
-			policy,
-			controller
-		);
-		await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
-		await vi.waitFor(() => {
-			expect(refreshAdmission.hasActiveRelayPeer(first.candidate.peerId)).toBe(false);
-			expect(refreshAdmission.hasActiveRelayPeer(second.candidate.peerId)).toBe(true);
-			expect(refreshView.getPeerSelectionSnapshot()).toMatchObject({ priority: 1, prioritySlots: 2 });
-		});
-		refresh.mockRestore();
 	}, 30_000);
 
 	test("keeps reused live custody ordinary across genuine private-policy success and failure", async () => {

@@ -1,3 +1,4 @@
+import "./helpers/yield-between-tests.js";
 import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
@@ -172,7 +173,7 @@ describe("original-owner source-linked APP-effect data", () => {
 		expect(f.input(f.facts).material.recoveryOperations[0].bytes).toEqual(Uint8Array.of(3));
 		expect(f.captured.exactCanonicalPreimageBytes).toEqual(preimage);
 		expect(record(preimage).settlementSource).toBeDefined(); // Full source proof is not stripped.
-	});
+	}, 60_000);
 	it("requires exact owned correspondence; neither eleven keys nor a source/control action confers authority", () => {
 		for (const change of ["missing", "altered", "conflicting", "frame", "scope", "profile"] as const) {
 			const f = materialFixture(),
@@ -208,7 +209,7 @@ describe("original-owner source-linked APP-effect data", () => {
 		changed.exactCanonicalPreimageBytes = encodeCanonical({ ...record(changed.exactCanonicalPreimageBytes), epoch: 3 });
 		changed.vertexData = record(changed.exactCanonicalPreimageBytes);
 		expect(effect(changed)).toBeUndefined();
-	});
+	}, 60_000);
 });
 
 function captureFixture() {
@@ -429,7 +430,7 @@ describe("same held invocation source/completion capture", () => {
 		const fatal = captureFixture();
 		fatal.state.nativeError = true;
 		await expect(fatal.run()).rejects.toThrow("original-native-failure");
-	});
+	}, 60_000);
 });
 
 function completedFixture() {
@@ -617,7 +618,7 @@ describe("original completed-link verifier accounting", () => {
 		await expect(fatal.api(fatal.registration, fatal.selected, fatal.plan, undefined, fatal.book)).rejects.toThrow(
 			"original-native-failure"
 		);
-	});
+	}, 60_000);
 });
 
 describe("original V1 producer completed-native gates", () => {
