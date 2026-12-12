@@ -86,6 +86,7 @@ export interface DomainHashStreamModule {
 export const EXPECTED_CANONICAL_EXPORTS = Object.freeze(["createDomainHashStream"] as const);
 export const EXPECTED_PROTOCOL_EXPORTS = Object.freeze([
 	"SNAPSHOT_MANIFEST_MAX_BYTES",
+	"creatorSnapshotManifestFields",
 	"decodeSnapshotManifest",
 	"encodeSnapshotTransfer",
 	"snapshotChunkDigest",
