@@ -27,6 +27,7 @@ vi.mock("@ts-drp/example-v3-room", async (original) => ({
 							})
 						),
 			close: (): Promise<void> => probe.close(),
+			authority: (): null => null,
 			previewLatchedAcl: (): unknown => ({ current: { epoch: 0 } }),
 			openEphemeral: (): unknown => ({
 				close: (): undefined => undefined,
