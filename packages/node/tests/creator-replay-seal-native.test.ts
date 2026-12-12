@@ -1,6 +1,4 @@
 import "./helpers/yield-between-tests.js";
-import { createWorkCheckpoint } from "../src/internal/cooperative-work.js";
-
 import "fake-indexeddb/auto";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { DurableIssuanceStore } from "@ts-drp/issuance-store";
@@ -19,6 +17,7 @@ import budgetContract from "../../../tests/fixtures/phase-0p2-v3/blueprint-opera
 import { prepareGenuineCreatorAdoptionFixture } from "../../../tests/fixtures/phase-6a-v3/creator-adoption-contract.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
+import { createWorkCheckpoint } from "../src/internal/cooperative-work.js";
 
 // The existing extraction machinery checks private syntax/crypto reuse only.
 // Stubbed kernels below are not signature/native acceptance evidence; original
@@ -1928,15 +1927,16 @@ describe("creator replay seal exact native readback", () => {
 			});
 			try {
 				const before = await fixture.handle.inspectDurableHead();
+				if (!originalJournal.readRetirementImage) throw new Error("Missing native retirement image reader");
 				const journalBefore = encodeCanonical(
-					await originalJournal.readRetirementImage!({ objectId: fixture.objectId })
+					await originalJournal.readRetirementImage({ objectId: fixture.objectId })
 				);
 				enabled = true;
 				await expect(fixture.handle.close()).rejects.toThrow();
 				expect(sealedPageRead, "initial complete replay page was read before the fault").toBe(true);
 				expect(mutatedReads, "a later genuine native page was altered only after sealing").toBeGreaterThan(0);
 				expect(await fixture.handle.inspectDurableHead()).toEqual(before);
-				expect(encodeCanonical(await originalJournal.readRetirementImage!({ objectId: fixture.objectId }))).toEqual(
+				expect(encodeCanonical(await originalJournal.readRetirementImage({ objectId: fixture.objectId }))).toEqual(
 					journalBefore
 				);
 				enabled = false;

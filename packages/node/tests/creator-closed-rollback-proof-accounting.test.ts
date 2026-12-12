@@ -16,13 +16,13 @@ import {
 	journalRetirementFrameDigest,
 	journalRetirementImage,
 	journalRetirementNativeProgressFields,
+	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalAcceptedRow,
 	type LiveJournalRetirementControl,
 	type LiveJournalRetirementImageObservation,
 	prepareJournalOrdinaryFinishingCapacityProjection,
 } from "@ts-drp/live-journal";
-import { LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES } from "@ts-drp/live-journal";
 import {
 	capturePromotionArray,
 	capturePromotionBytes,
@@ -56,30 +56,29 @@ import { compileClosedJournalObservationOwner } from "./helpers/closed-journal-o
 import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 import {
-	ISSUANCE_RETIREMENT_LIMITS,
 	closeIssuanceRetirementProtectedRecords,
+	ISSUANCE_RETIREMENT_LIMITS,
 	issuanceRetirementFloor,
+	type issuanceUnsignedPostimageWidths,
 } from "../../issuance-store/src/retirement.js";
-
+import { openReceivedCertificate } from "../src/creator-adoption.js";
+import { backgroundCheckpoint, createWorkCheckpoint } from "../src/internal/cooperative-work.js";
+import { encodeCreatorCloseMembership, openCreatorCloseMembership } from "../src/internal/creator-close-membership.js";
 import {
 	createCreatorClosedRollbackProofAccounting,
-	CREATOR_ORDINARY_PROOF_MAX_BYTES,
 	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
+	CREATOR_ORDINARY_PROOF_MAX_BYTES,
 	readCreatorClosedRetirementSourceCarrierWidthsForSizing,
 } from "../src/internal/creator-closed-rollback-data.js";
 import {
 	canonicalCreatorDataRecord,
 	createCreatorCanonicalSyntaxReader,
 } from "../src/internal/creator-snapshot-data.js";
-import { creatorAuthenticatedEpochVertexFields } from "../src/internal/runtime-reclamation.js";
 import {
 	resolveCreatorNativeCheckpointRecoveryTransfer,
 	uniqueCreatorTransitionCandidate,
 } from "../src/internal/creator-transition-advance.js";
-import { openReceivedCertificate } from "../src/creator-adoption.js";
-
-import { backgroundCheckpoint, createWorkCheckpoint } from "../src/internal/cooperative-work.js";
-import { encodeCreatorCloseMembership, openCreatorCloseMembership } from "../src/internal/creator-close-membership.js";
+import { creatorAuthenticatedEpochVertexFields } from "../src/internal/runtime-reclamation.js";
 
 describe("private issuance hole selection", () => {
 	it("classifies exact terminal coverage only after publication and outside open settlement work", () => {
@@ -6239,12 +6238,19 @@ describe("readiness-local journal geometry ownership", () => {
 			cursor: {},
 		};
 		const frame = { alive: true, accounting: {}, headerConsumersRevoked: false };
+		type PreparedCapture = {
+			journalFrames: readonly unknown[];
+			preparedJournal: {
+				parametersBytes: Uint8Array;
+				projection: ReturnType<typeof prepareJournalOrdinaryFinishingCapacityProjection>;
+			};
+		};
 		const state = {
 			projections: 0,
 			checks: 0,
 			refuseFinal: false,
 			programCommitted: false,
-			compiled: undefined as any,
+			compiled: undefined as PreparedCapture | undefined,
 		};
 		const footprint = { byteLength: 16384, items: 4096, maxDepth: 8 };
 		const reader = Object.assign(() => undefined, {
@@ -6254,7 +6260,7 @@ describe("readiness-local journal geometry ownership", () => {
 				quoteWithoutApplicationCandidate: (): { byteLength: number; items: number; maxDepth: number } => footprint,
 			}),
 		});
-		const prepare = execute<(...args: any[]) => Promise<(() => void) | undefined>>(
+		const prepare = execute<(...args: unknown[]) => Promise<(() => void) | undefined>>(
 			`${declaration("creatorOrdinaryJournalObservationCorresponds")}\n${declaration("prepareCreatorOrdinarySourceReadinessForSizing")}\nprepareCreatorOrdinarySourceReadinessForSizing;`,
 			{
 				creatorOrdinaryApplicationResourceMaterialForSizing: () => ({
@@ -6295,8 +6301,11 @@ describe("readiness-local journal geometry ownership", () => {
 				creatorOrdinaryFinishingLifetimeMaterialForSizing: () => ({}),
 				createCreatorNoneResourceProgramCompiler: () => ({}),
 				// The build is a generator of its stages (the owner may take a host turn between two of them).
-				buildCreatorOrdinaryFinishingResourceProgramForSizing: function* (input: any) {
+				buildCreatorOrdinaryFinishingResourceProgramForSizing: function* (input: {
+					capture: PreparedCapture;
+				}): Generator<void, { program: object; commit(): void }> {
 					state.compiled = input.capture;
+					yield;
 					expect(sourceFacts.capacity).toEqual({});
 					return {
 						program: {},
@@ -6338,20 +6347,21 @@ describe("readiness-local journal geometry ownership", () => {
 			expect(enroll).toBeTypeOf("function");
 			expect(f.state.projections).toBe(1);
 			expect(f.state.checks).toBe(3);
-			expect(f.state.compiled.journalFrames).toHaveLength(2);
+			const compiled = expectPresent(f.state.compiled);
+			expect(compiled.journalFrames).toHaveLength(2);
 			expect(f.state.programCommitted).toBe(false);
 			expect(f.sourceFacts.capacity).toEqual({});
 			expectPresent(enroll)();
 			expect(f.state.programCommitted).toBe(true);
-			expect(f.sourceFacts.capacity.readiness.geometry.journal).toBe(f.state.compiled.preparedJournal);
+			expect(f.sourceFacts.capacity.readiness.geometry.journal).toBe(compiled.preparedJournal);
 			const input = {
 				canonicalPreimageByteLength: 512,
 				canonicalAuthorByteLength: 67,
 				successorAnchorByteLength: 512,
-				parametersByteLength: f.state.compiled.preparedJournal.parametersBytes.byteLength,
+				parametersByteLength: compiled.preparedJournal.parametersBytes.byteLength,
 				closedMembershipByteLength: 1024,
 			};
-			expect(f.state.compiled.preparedJournal.projection.quote(input)).toEqual(
+			expect(compiled.preparedJournal.projection.quote(input)).toEqual(
 				journalOrdinarySchemaFinishingCapacityWidths({
 					...input,
 					actualCanonicalRows: f.journal.canonicalRows,
@@ -14266,11 +14276,11 @@ describe("same-frame settlement early-late recheck affected controls", () => {
 });
 
 describe("ordinary finishing scalar codec capacity affected controls", () => {
-	type Codec = typeof import("../../issuance-store/src/retirement.js");
-	type Rows = Parameters<Codec["issuanceUnsignedPostimageWidths"]>[0];
-	type Scope = Parameters<Codec["issuanceUnsignedPostimageWidths"]>[1];
-	type Control = Parameters<Codec["issuanceUnsignedPostimageWidths"]>[3];
-	type Width = ReturnType<Codec["issuanceUnsignedPostimageWidths"]>["final"];
+	type IssuanceWidths = typeof issuanceUnsignedPostimageWidths;
+	type Rows = Parameters<IssuanceWidths>[0];
+	type Scope = Parameters<IssuanceWidths>[1];
+	type Control = Parameters<IssuanceWidths>[3];
+	type Width = ReturnType<IssuanceWidths>["final"];
 	type Input = {
 		rows: Rows;
 		scope: Scope;
@@ -14855,8 +14865,7 @@ describe("ordinary finishing scalar codec capacity affected controls", () => {
 });
 
 describe("ordinary finishing journal scalar capacity affected controls", () => {
-	type Codec = typeof import("../../live-journal/src/retirement.js");
-	type Width = ReturnType<Codec["journalFutureAppendPostimageWidths"]>["afterLocal"];
+	type Width = ReturnType<typeof journalFutureAppendPostimageWidths>["afterLocal"];
 	type Input = {
 		actualCanonicalRows: readonly Uint8Array[];
 		currentScope: ReturnType<typeof anchorMaterial>["scope"];
@@ -19047,7 +19056,7 @@ describe("ordinary cold journal observation replacement affected controls", () =
 	const corresponds = (prior: Image, present: Image, current: Scope) =>
 		execute<
 			| Readonly<{
-					currentRows: readonly import("@ts-drp/live-journal").LiveJournalAcceptedRow[];
+					currentRows: readonly LiveJournalAcceptedRow[];
 					nativeFrames: readonly { raw: Uint8Array; frame: unknown[]; key: unknown[]; row: object }[];
 			  }>
 			| undefined

@@ -3414,8 +3414,7 @@ describe("original joined readiness job metadata ordering", () => {
 	});
 
 	it("stops admission of fresh maintenance passes after original readiness revocation", async () => {
-		let f!: ReturnType<typeof closeReadinessJob>;
-		f = closeReadinessJob({
+		const f = closeReadinessJob({
 			epoch: 3,
 			window: true,
 			recoveryRequired: true,
