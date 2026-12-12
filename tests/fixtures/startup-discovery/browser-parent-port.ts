@@ -7,12 +7,12 @@ window.addEventListener("message", (event) => {
 	for (const handler of handlers) handler(event.data.packet);
 });
 export const parentPort = {
-	postMessage: (packet: unknown) => window.parent.postMessage({ kind: "r8-grid-worker-route", packet }, "*"),
-	on: (event: string, handler: (packet: unknown) => void) => {
+	postMessage: (packet: unknown): void => window.parent.postMessage({ kind: "r8-grid-worker-route", packet }, "*"),
+	on: (event: string, handler: (packet: unknown) => void): void => {
 		if (event !== "message") throw new Error("healthy browser port supports messages only");
 		handlers.add(handler);
 	},
-	close: () => {
+	close: (): void => {
 		handlers.clear();
 	},
 };

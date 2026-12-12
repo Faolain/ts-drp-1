@@ -1,14 +1,15 @@
-import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { context, criticalMetrics, ordinaryIntegrityShape } from "./critical-observer.js";
+import { beforeEach, describe, expect, it } from "vitest";
 
-const begin = (phase: string) => Reflect.get(globalThis, "__warmMetricBegin")(phase);
+import { context, type CriticalMetric, criticalMetrics, ordinaryIntegrityShape } from "./critical-observer.js";
+
+const begin = (phase: string): unknown => Reflect.get(globalThis, "__warmMetricBegin")(phase);
 const returned = <T>(token: unknown, value: T): T => Reflect.get(globalThis, "__warmMetricReturned")(token, value);
-const finish = (token: unknown) => Reflect.get(globalThis, "__warmMetricFinish")(token);
-const failed = (token: unknown) => Reflect.get(globalThis, "__warmMetricFailure")(token);
-const row = () => [...criticalMetrics.values()][0]!;
-function gate<T>() {
+const finish = (token: unknown): void => Reflect.get(globalThis, "__warmMetricFinish")(token);
+const failed = (token: unknown): void => Reflect.get(globalThis, "__warmMetricFailure")(token);
+const row = (): CriticalMetric => [...criticalMetrics.values()][0];
+function gate<T>(): { promise: Promise<T>; resolve(value: T): void; reject(error: unknown): void } {
 	let resolve!: (value: T) => void, reject!: (error: unknown) => void;
 	const promise = new Promise<T>((yes, no) => {
 		resolve = yes;
@@ -143,7 +144,7 @@ describe("existing critical observer returned-promise completion", () => {
 	it("does not turn an un-awaited rejection into an original try/catch interception", async () => {
 		const g = gate<number>();
 		let intercepted = false;
-		const run = async () => {
+		const run = async (): Promise<number> => {
 			const token = begin("rejected-task");
 			try {
 				try {
@@ -169,7 +170,7 @@ describe("existing critical observer returned-promise completion", () => {
 	});
 	it("times the selected original finally return, not an overridden pending task", async () => {
 		const g = gate<number>();
-		const run = async () => {
+		const run = async (): Promise<number> => {
 			const token = begin("finally-return");
 			try {
 				try {
@@ -192,7 +193,7 @@ describe("existing critical observer returned-promise completion", () => {
 	});
 	it("retains an original finally throw without waiting for the discarded task", async () => {
 		const g = gate<number>();
-		const run = async () => {
+		const run = async (): Promise<number> => {
 			const token = begin("finally-throw");
 			try {
 				try {
@@ -214,7 +215,7 @@ describe("existing critical observer returned-promise completion", () => {
 	});
 	it("retains a bare finally return and excludes the discarded task", async () => {
 		const g = gate<number>();
-		const run = async () => {
+		const run = async (): Promise<number | undefined> => {
 			const token = begin("finally-bare-return");
 			try {
 				try {

@@ -20,25 +20,32 @@ export let spansTruncated = false,
 	metricsTruncated = false;
 let nextSpan = 0,
 	markCount = 0;
-export const criticalMetrics = new Map<
-	string,
-	{
-		phase: string;
-		role: string;
-		transition: number;
-		command: string;
-		ordinal: number;
-		entered: number;
-		completed: number;
-		milliseconds: number;
-		maximumMilliseconds: number;
-		inputBytes: number;
-		outputBytes: number;
-		thrown: number;
-		returnedRefusals: number;
-	}
->();
-const synchronousMetrics: { phase: string; value: any }[] = [];
+export type CriticalMetric = {
+	phase: string;
+	role: string;
+	transition: number;
+	command: string;
+	ordinal: number;
+	entered: number;
+	completed: number;
+	milliseconds: number;
+	maximumMilliseconds: number;
+	inputBytes: number;
+	outputBytes: number;
+	thrown: number;
+	returnedRefusals: number;
+};
+export const criticalMetrics = new Map<string, CriticalMetric>();
+type MetricToken = {
+	token: StartToken;
+	row: CriticalMetric;
+	caller: string;
+	synchronous: boolean;
+	attributionOnly: boolean;
+	returned: unknown;
+	failed: boolean;
+};
+const synchronousMetrics: { phase: string; value: MetricToken }[] = [];
 const scalarCounters: Record<string, number> = {};
 const scalarByEpoch = new Map<number, Record<string, number>>();
 export const context = {
@@ -114,7 +121,7 @@ Object.assign(globalThis, { __warmBegin: begin, __warmEnd: end });
 // admission authority or native handles are retained. Inclusive nested times
 // must not be added together or treated as CPU time. Context is the command
 // active at entry, not proof that an asynchronous remote job was caused by it.
-function metricBegin(phase: string, inputBytes = 0, synchronous = false, owner?: StartToken) {
+function metricBegin(phase: string, inputBytes = 0, synchronous = false, owner?: StartToken): MetricToken | undefined {
 	if (Reflect.get(globalThis, "__r8CriticalProfiling") !== true) return undefined;
 	// Focus the added image/coordinator diagnosis on the one mature creator API
 	// window. Do not multiply its rows across all clients/epochs or raise the
@@ -203,7 +210,7 @@ function metricBegin(phase: string, inputBytes = 0, synchronous = false, owner?:
 	if (synchronous) synchronousMetrics.push({ phase, value });
 	return value;
 }
-function metricEnd(value: ReturnType<typeof metricBegin>, outputBytes = 0) {
+function metricEnd(value: ReturnType<typeof metricBegin>, outputBytes = 0): void {
 	if (value === undefined) return;
 	const stop = performance.now(),
 		observed = stop,
@@ -241,13 +248,13 @@ function metricEnd(value: ReturnType<typeof metricBegin>, outputBytes = 0) {
 		end(value.row.phase, value.token);
 	criticalObserverMilliseconds += performance.now() - observed;
 }
-function metricBytes(value: ReturnType<typeof metricBegin>, bytes: number, output = false) {
+function metricBytes(value: ReturnType<typeof metricBegin>, bytes: number, output = false): void {
 	if (value !== undefined) {
 		if (output) value.row.outputBytes += bytes;
 		else value.row.inputBytes += bytes;
 	}
 }
-function metricCount(phase: string) {
+function metricCount(phase: string): void {
 	if (Reflect.get(globalThis, "__r8CriticalProfiling") === true) {
 		scalarCounters[phase] = (scalarCounters[phase] ?? 0) + 1;
 		let row = scalarByEpoch.get(context.transition);
@@ -286,15 +293,15 @@ function nativeCurrencyAdmit(view: object): CurrencyPointToken | undefined {
 	}
 	return token;
 }
-function nativeCurrencyIssued(token: CurrencyPointToken | undefined) {
+function nativeCurrencyIssued(token: CurrencyPointToken | undefined): void {
 	if (token) token.issued = true;
 }
-function nativeCurrencyPoint(token: CurrencyPointToken | undefined) {
+function nativeCurrencyPoint(token: CurrencyPointToken | undefined): void {
 	if (!token) return;
 	metricCount("native-currency-original-point-serviced");
 	if (token.state.future === token) token.state.future = undefined;
 }
-function nativeCurrencyEnd(token: CurrencyPointToken | undefined) {
+function nativeCurrencyEnd(token: CurrencyPointToken | undefined): void {
 	if (token !== undefined && token.state.future === token) token.state.future = undefined;
 }
 Object.assign(globalThis, {
@@ -303,7 +310,7 @@ Object.assign(globalThis, {
 	__warmNativeCurrencyPoint: nativeCurrencyPoint,
 	__warmNativeCurrencyEnd: nativeCurrencyEnd,
 });
-function metricFailure(value: ReturnType<typeof metricBegin>) {
+function metricFailure(value: ReturnType<typeof metricBegin>): void {
 	if (value) {
 		if (!value.attributionOnly) value.row.thrown++;
 		value.failed = true;
@@ -317,7 +324,7 @@ function metricReturned<T>(value: ReturnType<typeof metricBegin>, returned: T): 
 	if (value) value.returned = returned;
 	return returned;
 }
-function metricFinish(value: ReturnType<typeof metricBegin>) {
+function metricFinish(value: ReturnType<typeof metricBegin>): void {
 	if (value === undefined) return;
 	const returned = value.returned;
 	value.returned = undefined;
@@ -341,7 +348,7 @@ function observeMetric<T>(phase: string, operation: () => T): T {
 		metricEnd(value);
 		throw error;
 	}
-	const completed = (result: unknown) => {
+	const completed = (result: unknown): void => {
 		if (
 			value &&
 			result !== null &&
@@ -359,7 +366,20 @@ function observeMetric<T>(phase: string, operation: () => T): T {
 	else completed(result);
 	return result; // exact original result/promise; no admission or lifetime substituted
 }
-function criticalSnapshot() {
+function criticalSnapshot(): {
+	timeOrigin: number;
+	scalarCounters: typeof scalarCounters;
+	scalarByEpoch: { epoch: number; counters: Record<string, number> }[];
+	metrics: (CriticalMetric & { key: string })[];
+	metricsTruncated: boolean;
+	metricLimit: number;
+	spanLimit: number;
+	spansTruncated: boolean;
+	timingMarksTruncated: boolean;
+	markLimit: number;
+	criticalObserverMilliseconds: number;
+	qualification: string;
+} {
 	return {
 		timeOrigin: performance.timeOrigin,
 		scalarCounters,
@@ -450,7 +470,34 @@ type FullFunctionWindow = {
 	}[];
 	unownedIntervalsTruncated: boolean;
 };
-let fullFunctionWindow: FullFunctionWindow | undefined, fullFunctionLastSnapshot: unknown;
+type FullFunctionSnapshot = {
+	meta: FullFunctionMeta;
+	timeOrigin: number;
+	begin: number;
+	end: number | null;
+	elapsedMilliseconds: number;
+	manifestSize: number;
+	calls: number;
+	rows: FullFunctionRow[];
+	edges: { edge: string; calls: number }[];
+	waits: FullFunctionWindow["waits"];
+	openBodies: Pick<FullFunctionFrame, "id" | "call" | "waiting" | "started">[];
+	currentExecutingBody: Pick<FullFunctionFrame, "id" | "call"> | null;
+	waitLimit: number;
+	selfExecutionWallMilliseconds: number;
+	unownedWallMilliseconds: number;
+	observerMilliseconds: number;
+	partitionMilliseconds: number;
+	reconciliationResidualMilliseconds: number;
+	unownedIntervals: FullFunctionWindow["unownedIntervals"];
+	unownedIntervalsTruncated: boolean;
+	unownedIntervalLimit: number;
+	invalid: string[];
+	waitsTruncated: boolean;
+	edgesTruncated: boolean;
+	qualification: string;
+};
+let fullFunctionWindow: FullFunctionWindow | undefined, fullFunctionLastSnapshot: FullFunctionSnapshot | undefined;
 // Diagnostic only: prior selected288 has50,336 top-level body entries plus
 // resumptions. This explicit finite scalar interval budget is not a product
 // capacity or a claim about JavaScript heap bytes. Truncation invalidates full
@@ -539,7 +586,8 @@ function fullFunctionAdopt(state: FullFunctionWindow, frame: FullFunctionFrame, 
 		else frame.row.enteredBeforeCapture++;
 	}
 	const key = (state.current?.id ?? -1) + ":" + frame.id;
-	if (state.edges.has(key)) state.edges.set(key, state.edges.get(key)! + 1);
+	const calls = state.edges.get(key);
+	if (calls !== undefined) state.edges.set(key, calls + 1);
 	else if (state.edges.size < spanLimit) state.edges.set(key, 1);
 	else state.edgesTruncated = true;
 	state.live.add(frame);
@@ -563,6 +611,7 @@ function fullFunctionEnter(id: number, lexicalParent?: FullFunctionFrame, flags 
 function fullFunctionCloseWait(state: FullFunctionWindow, frame: FullFunctionFrame, now: number): void {
 	const wait = frame.waiting;
 	if (!wait) return;
+	if (frame.call === undefined) throw Error("FULL_FUNCTION_WAIT_WITHOUT_CALL");
 	const elapsed = now - wait.begin;
 	if (frame.row) {
 		if (wait.kind === "yield*") frame.row.delegatedMilliseconds += elapsed;
@@ -573,7 +622,7 @@ function fullFunctionCloseWait(state: FullFunctionWindow, frame: FullFunctionFra
 	if (state.waits.length < functionWaitLimit)
 		state.waits.push({
 			id: frame.id,
-			call: frame.call!,
+			call: frame.call,
 			kind: wait.kind,
 			...(wait.site === undefined ? {} : { site: wait.site }),
 			begin: wait.begin,
@@ -648,8 +697,9 @@ function fullFunctionExit(frame: FullFunctionFrame | undefined): void {
 			frame.exited = true;
 			state.live.delete(frame);
 			if (frame.row) {
+				if (frame.started === undefined) throw Error("FULL_FUNCTION_EXIT_WITHOUT_START");
 				frame.row.bodyExited++;
-				frame.row.bodyElapsedMilliseconds += now - frame.started!;
+				frame.row.bodyElapsedMilliseconds += now - frame.started;
 			}
 			// Do not inspect/assimilate return values or attach .then observers: even a
 			// Promise subclass can run a hostile species getter. Original callers' await
@@ -660,7 +710,7 @@ function fullFunctionExit(frame: FullFunctionFrame | undefined): void {
 		{ kind: "exit", id: frame.id }
 	);
 }
-function fullFunctionSnapshot(state = fullFunctionWindow): unknown {
+function fullFunctionSnapshot(state = fullFunctionWindow): FullFunctionSnapshot | undefined {
 	if (!state) return fullFunctionLastSnapshot;
 	const now = state.end ?? performance.now();
 	const partition = state.selfMilliseconds + state.unownedMilliseconds + state.observerMilliseconds;
@@ -730,7 +780,7 @@ export function beginFullFunctionWindow(meta: FullFunctionMeta): void {
 	};
 	Reflect.set(globalThis, "__r8FunctionWindowActive", true);
 }
-export function endFullFunctionWindow(): unknown {
+export function endFullFunctionWindow(): FullFunctionSnapshot | undefined {
 	const state = fullFunctionWindow;
 	if (!state) return fullFunctionLastSnapshot;
 	const now = performance.now();
@@ -754,7 +804,7 @@ Object.assign(globalThis, {
 	__r8FunctionSnapshot: fullFunctionSnapshot,
 });
 
-export const proofEvents: unknown[] = [];
+export const proofEvents: Readonly<Record<string, unknown>>[] = [];
 export let proofEventsTruncated = false;
 // Measurement-only evidence buffer per frame realm. The steady per-rollover volume
 // is constant, so a fixed cap bounds the configured run length rather than any
@@ -846,16 +896,16 @@ export function ordinaryIntegrityShape(
 	supported: boolean,
 	visited: ReadonlySet<object>
 ): Readonly<Record<string, unknown>> | undefined {
-	const descriptor = (object: unknown, key: PropertyKey) =>
+	const descriptor = (object: unknown, key: PropertyKey): PropertyDescriptor | undefined =>
 		object !== null && typeof object === "object" ? Object.getOwnPropertyDescriptor(object, key) : undefined;
-	const kind = (field: PropertyDescriptor | undefined) =>
+	const kind = (field: PropertyDescriptor | undefined): "absent" | "data" | "accessor" =>
 		field === undefined ? "absent" : "value" in field ? "data" : "accessor";
 	const fields = ["current", "scope", "history", "bootstrap", "source"].map((key) => descriptor(value, key));
-	if (!fields.every((field) => field !== undefined && "value" in field)) return undefined;
+	if (!fields.every((field): field is PropertyDescriptor => field !== undefined && "value" in field)) return undefined;
 	if (visited.size > 65_536)
 		return { kind: "dimension-integrity-shape", diagnosticFailure: "original-visited-bound-exceeded" };
-	const bootstrap = fields[3]!.value,
-		source = fields[4]!.value,
+	const bootstrap = fields[3].value,
+		source = fields[4].value,
 		sourceBootstrap = descriptor(source, "bootstrap");
 	const prototype = Uint8Array.prototype,
 		typedPrototype = Object.getPrototypeOf(prototype);
