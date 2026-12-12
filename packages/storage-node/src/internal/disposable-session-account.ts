@@ -1,6 +1,7 @@
 import type * as RoomHead from "../room-head.js";
 
-export type { NodeDisposableSessionAccountLease, NodeRoomHeadAuthority } from "../room-head.js";
+export type NodeDisposableSessionAccountLease = RoomHead.NodeDisposableSessionAccountLease;
+export type NodeRoomHeadAuthority = RoomHead.NodeRoomHeadAuthority;
 
 // Both registries remain private to room-head. The catalog and file owners
 // receive only the original readers, with no authority to mint leases.
