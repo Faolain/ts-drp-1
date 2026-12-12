@@ -178,7 +178,7 @@ vi.mock("@ts-drp/protocol-v3", async (importOriginal) => {
 			input: Parameters<ProtocolV3Module["prepareBlueprintRuntime"]>[0]
 		): Promise<Awaited<ReturnType<ProtocolV3Module["prepareBlueprintRuntime"]>>> {
 			a_cProbe.protocolRuntimes += 1;
-			return await genuine.prepareBlueprintRuntime(input);
+			return genuine.prepareBlueprintRuntime(input);
 		},
 	};
 });
@@ -1090,8 +1090,11 @@ interface ExtractedTokenConsumer {
 	readonly withoutDeleteSource: string;
 }
 
-function privateTokenExportEscapes(sourceText: string, privateNames: readonly string[]): readonly string[] {
-	const source = ts.createSourceFile(IMPLEMENTATION, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+function privateTokenExportEscapes(input: string | ts.SourceFile, privateNames: readonly string[]): readonly string[] {
+	const source =
+		typeof input === "string"
+			? ts.createSourceFile(IMPLEMENTATION, input, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+			: input;
 	const tainted = new Set(privateNames);
 	const containsTaintedIdentifier = (node: ts.Node): boolean => {
 		let found = false;
@@ -1347,7 +1350,7 @@ function extractedTokenConsumer(sourceText: string): ExtractedTokenConsumer {
 	const helperSource = helper.getText(source);
 	const deleteStart = deleteStatement.getStart(source) - helper.getStart(source);
 	const deleteEnd = deleteStatement.end - helper.getStart(source);
-	expect(privateTokenExportEscapes(sourceText, [owner.name, registrationOwner.name, helper.name.text])).toEqual([]);
+	expect(privateTokenExportEscapes(source, [owner.name, registrationOwner.name, helper.name.text])).toEqual([]);
 	return Object.freeze({
 		ownerName: owner.name,
 		registrationOwnerName: registrationOwner.name,
@@ -2112,16 +2115,21 @@ describe.sequential("Phase 3a-1A-c preservation, CAS/reopen and token RED", () =
 		}
 	});
 
-	it("keeps token and Seam-3 registration ownership private while allowing only the signed subscription/outbox topology", () => {
+	describe("private token and Seam-3 registration ownership", () => {
 		const source = readFileSync(IMPLEMENTATION, "utf8");
-		expect(tokenSourceAudit(source)).toEqual({
+		const expected: TokenSourceAudit = {
 			privateWeakMapCount: 41,
 			hasPrivateRegistrationOwner: true,
 			setsOnSuccessPath: true,
 			consumesByGetAndDelete: true,
 			seam3Topology: ["outbox-mark", "queue-subscribe", "topic-subscribe"],
 			forbiddenFullBLiveEffects: [],
+		};
+
+		it("allows only the signed subscription/outbox topology", () => {
+			expect(tokenSourceAudit(source)).toEqual(expected);
 		});
+
 		for (const [name, mutant] of [
 			["token owner", source.replace("preparedV3LiveAuthority = new WeakMap", "preparedV3LiveAuthority = new Map")],
 			["token consume", source.replace("preparedV3LiveAuthority.delete(", "preparedV3LiveAuthority.has(")],
@@ -2140,7 +2148,9 @@ describe.sequential("Phase 3a-1A-c preservation, CAS/reopen and token RED", () =
 			["legacy local issue owner", source.replaceAll("issueOneVertex", "issueLocal")],
 			["discard", `${source}\ndiscardGeneration();`],
 		] as const) {
-			expect(tokenSourceAudit(mutant), name).not.toEqual(tokenSourceAudit(source));
+			it(`detects the ${name} mutation`, () => {
+				expect(tokenSourceAudit(mutant)).not.toEqual(expected);
+			});
 		}
 	});
 

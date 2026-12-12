@@ -581,6 +581,37 @@ describe("Phase 2h-d corrective host/content authority", () => {
 		expect(() => validateCampaignForest(control, overlapping)).toThrow();
 	});
 
+	it("accepts Chrome for Testing's matching Aperitif Renderer bundle and binary on Darwin", () => {
+		const browser = "Google Chrome for Testing";
+		const bundle = `/Applications/${browser}.app`;
+		const executable = `${bundle}/Contents/MacOS/${browser}`;
+		const helpers = `${bundle}/Contents/Frameworks/${browser} Framework.framework/Versions/159.0.8154.6/Helpers`;
+		const renderer = `${browser} Helper (Aperitif Renderer)`;
+		const validate = (app: string, binary: string, profile = DARWIN_PROFILE): void => {
+			const forest = [
+				identity(100, CONTROLLER_PID, 100, "node isolated-child.js"),
+				identity(200, 100, 200, `${executable} --user-data-dir=${DARWIN_PROFILE}`),
+				identity(
+					201,
+					200,
+					200,
+					`${helpers}/${app}.app/Contents/MacOS/${binary} --type=renderer --user-data-dir=${profile}`
+				),
+			];
+			validateCampaignForest(
+				forest,
+				campaignFor(forest, "chromium-renderer", executable, "darwin", "phase2e6", DARWIN_PROFILE)
+			);
+		};
+		validate(renderer, renderer);
+		const legacy = `${browser} Helper (Renderer)`;
+		const gpu = `${browser} Helper (Aperitif GPU)`;
+		expect(() => validate(legacy, renderer)).toThrow("witness");
+		expect(() => validate(renderer, legacy)).toThrow("witness");
+		expect(() => validate(gpu, gpu)).toThrow("witness");
+		expect(() => validate(renderer, renderer, `${DARWIN_PROFILE}2`)).toThrow("witness");
+	});
+
 	it("RED(baseline substring root locator -> current exact path/profile boundaries): locates no prefix collision", () => {
 		const executableCollision = linuxChromium().map((row) =>
 			row.pid === 200 ? { ...row, command: `${CHROMIUM}2 --user-data-dir=${PROFILE}` } : row

@@ -223,8 +223,8 @@ function sourceFiles(directory: string): readonly string[] {
 		);
 }
 
-function resolvedExportNames(filename: string): readonly string[] {
-	const program = ts.createProgram([filename], {
+function resolvedExportNames(filenames: readonly string[]): ReadonlyMap<string, readonly string[]> {
+	const program = ts.createProgram(filenames, {
 		allowJs: true,
 		module: ts.ModuleKind.NodeNext,
 		moduleResolution: ts.ModuleResolutionKind.NodeNext,
@@ -232,17 +232,22 @@ function resolvedExportNames(filename: string): readonly string[] {
 		skipLibCheck: true,
 		target: ts.ScriptTarget.ES2022,
 	});
-	const source = program.getSourceFile(filename);
-	if (source === undefined) throw new Error(`${filename}: source was not loaded`);
-	const symbol = program.getTypeChecker().getSymbolAtLocation(source);
-	if (symbol === undefined) throw new Error(`${filename}: module symbol was not resolved`);
-	return Object.freeze(
-		program
-			.getTypeChecker()
-			.getExportsOfModule(symbol)
-			.map(({ name }) => name)
-			.sort()
-	);
+	const checker = program.getTypeChecker();
+	const names = new Map<string, readonly string[]>();
+	for (const filename of filenames) {
+		const source = program.getSourceFile(filename);
+		if (source === undefined) throw new Error(`${filename}: source was not loaded`);
+		const symbol = checker.getSymbolAtLocation(source);
+		if (symbol === undefined) throw new Error(`${filename}: module symbol was not resolved`);
+		names.set(
+			filename,
+			checker
+				.getExportsOfModule(symbol)
+				.map(({ name }) => name)
+				.sort()
+		);
+	}
+	return names;
 }
 
 function addressedObservationFixture(sourceKind: "local-issued" | "received" = "received"): Readonly<{
@@ -449,8 +454,9 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 		const declarationPath = path.join(ROOT, "packages/live-journal/dist/src/index.d.ts");
 		const source = fs.readFileSync(sourcePath, "utf8");
 		const declaration = fs.readFileSync(declarationPath, "utf8");
-		expect(resolvedExportNames(sourcePath)).toEqual([...SHARED_DECLARATION_EXPORTS].sort());
-		expect(resolvedExportNames(declarationPath)).toEqual([...SHARED_DECLARATION_EXPORTS].sort());
+		const exports = resolvedExportNames([sourcePath, declarationPath]);
+		expect(exports.get(sourcePath)).toEqual([...SHARED_DECLARATION_EXPORTS].sort());
+		expect(exports.get(declarationPath)).toEqual([...SHARED_DECLARATION_EXPORTS].sort());
 		for (const text of [source, declaration]) {
 			expect(text).not.toMatch(/\b(?:LiveJournalBackend|createDurableLiveJournalStore)\b/u);
 		}
@@ -741,7 +747,7 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 	});
 
 	it("pins both adapter source declarations and built runtime inventories exactly", async () => {
-		for (const [packageName, factory, types, functions] of [
+		const adapters = [
 			[
 				"storage-node",
 				"createNodeDurableLiveJournalStore",
@@ -764,14 +770,17 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 					"browserRoomJournalRetentionSection",
 				],
 			],
-		] as const) {
+		] as const;
+		const entries = adapters.map(([packageName, factory, types, functions]) => {
 			const directory = path.join(ROOT, `packages/${packageName}`);
-			expect(resolvedExportNames(path.join(directory, "src/live-journal.ts"))).toEqual(
-				[factory, ...types, ...functions].sort()
-			);
-			expect(resolvedExportNames(path.join(directory, "dist/src/live-journal.d.ts"))).toEqual(
-				[factory, ...types, ...functions].sort()
-			);
+			const source = path.join(directory, "src/live-journal.ts");
+			const declaration = path.join(directory, "dist/src/live-journal.d.ts");
+			return { directory, source, declaration, factory, types, functions };
+		});
+		const exports = resolvedExportNames(entries.flatMap(({ source, declaration }) => [source, declaration]));
+		for (const { directory, source, declaration, factory, types, functions } of entries) {
+			expect(exports.get(source)).toEqual([factory, ...types, ...functions].sort());
+			expect(exports.get(declaration)).toEqual([factory, ...types, ...functions].sort());
 			const runtime = (await import(pathToFileURL(path.join(directory, "dist/src/live-journal.js")).href)) as Record<
 				string,
 				unknown
@@ -800,8 +809,9 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 		expect(sha256(registry)).toBe(freeze.protected[registry]);
 	});
 
-	it("ships source, declarations and runtime only through the three exact package subpaths", () => {
-		for (const packageName of ["storage-node", "storage-browser"] as const) {
+	it.each(["storage-node", "storage-browser"] as const)(
+		"%s ships source, declarations and runtime only through the three exact package subpaths",
+		(packageName) => {
 			const directory = path.join(ROOT, `packages/${packageName}`);
 			const manifest = json(`packages/${packageName}/package.json`);
 			expect(manifest.files).toEqual(
@@ -849,7 +859,7 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 				]);
 			}
 		}
-	});
+	);
 
 	it("keeps analyzer-only positive and negative semantic-equivalence fixtures", () => {
 		assertSharedDecisionAnalyzerCases();
