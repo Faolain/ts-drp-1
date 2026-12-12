@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Fixture-selected positions follow actual-byte prerequisites; native callback inference is retained. */
+import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -11,16 +12,19 @@ import {
 	assertPresentPrecondition,
 	type ObservationReport,
 } from "./fixtures/rollback-data-observation/assertions.js";
+import { nativeArtifacts } from "./fixtures/rollback-data-observation/native-artifacts.js";
 import { negatives } from "./fixtures/rollback-data-observation/scenarios.js";
 import { type Bootstrap, POSITIVES } from "./fixtures/rollback-data-observation/types.js";
 const execute = promisify(execFile),
 	directory = mkdtempSync(join(tmpdir(), "rollback-data-native-")),
-	artifact = process.env.ROLLBACK_ARTIFACTS;
-if (!artifact) throw new Error("FROZEN_BUNDLES_REQUIRED");
-const frozenArtifact = artifact;
-const raw = process.env.ROLLBACK_EVIDENCE;
-if (!raw) throw new Error("RAW_EVIDENCE_REQUIRED");
-mkdirSync(raw, { recursive: true });
+	{ bundles: frozenArtifact, raw } = nativeArtifacts(
+		directory,
+		"rollback-data-observation",
+		"ROLLBACK",
+		"node-entry",
+		"node-recovery",
+		"node-metadata"
+	);
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 let serial = 0;
 async function child(name: string, args: string[]): Promise<Record<string, unknown>> {
@@ -88,13 +92,13 @@ it("actual generic bytes stay charged once inside native U; SAME-U journal-press
 	expect(value.classification).toBe("GENERIC_NATIVE_CONTROL");
 	const native = value.nativeControl as { actualDistinctUnionBytes: number; closureCounts: number[] };
 	expect(native.closureCounts).toEqual([7, 7, 7]);
-	expect(native.actualDistinctUnionBytes).toBeGreaterThan(setup.precondition.proofBytes + 65536);
-	expect(native.actualDistinctUnionBytes).toBeLessThanOrEqual(262144);
+	expect(native.actualDistinctUnionBytes).toBe(setup.precondition.proofBytes + AHE_BOUNDED_READ_LIMITS.maxBlobBytes);
+	expect(native.actualDistinctUnionBytes).toBeLessThanOrEqual(AHE_BOUNDED_READ_LIMITS.maxUnionBytes);
 	expect(native.actualDistinctUnionBytes).toBe(
 		(value.mutation as { actualDistinctUnionBytes: number }).actualDistinctUnionBytes
 	);
 });
-it("genuine unpruned G8 is actual bounded native refusal, not an availability positive", async () => {
+it("eight persisted generations exceed native bounded read capacity", async () => {
 	const setup = await produce({ ...POSITIVES[5], legacy: false }),
 		value = await child("node-recovery", [JSON.stringify(setup.report.bootstrap), "unpruned-g8"]);
 	writeFileSync(join(raw, "unpruned-g8-control.json"), JSON.stringify({ setup, value }, null, 2));
@@ -103,7 +107,7 @@ it("genuine unpruned G8 is actual bounded native refusal, not an availability po
 		actualBoundedResult: { ok: false, reason: "READ_BUDGET_EXCEEDED" },
 	});
 });
-it("prospective SQLite lookup/status are plain BEGIN with zero DML, original results and native terminals", async () => {
+it("SQLite lookup uses a plain read transaction and remembered status adds no writes", async () => {
 	const setup = await produce(POSITIVES[2]),
 		value = await child("node-metadata", [JSON.stringify(setup.report.bootstrap)]);
 	writeFileSync(join(raw, "metadata-mode-red.json"), JSON.stringify({ setup, value }, null, 2));
@@ -114,8 +118,8 @@ it("prospective SQLite lookup/status are plain BEGIN with zero DML, original res
 	expect(observed.value.lookup).toMatchObject({ kind: "present", state: "verified", retention: "recovery" });
 	expect(observed.value.status.migration).toBe("ready");
 	expect(observed.evidence.writes).toBe(0);
-	expect(observed.evidence.terminals).toEqual(["COMMIT", "COMMIT"]);
-	expect(observed.evidence.modes).toEqual(["BEGIN", "BEGIN"]);
+	expect(observed.evidence.terminals).toEqual(["COMMIT"]);
+	expect(observed.evidence.modes).toEqual(["BEGIN"]);
 });
 it("private observer/anchor custody has no Node package root or subpath export", () => {
 	const manifest = JSON.parse(readFileSync("packages/node/package.json", "utf8")) as {

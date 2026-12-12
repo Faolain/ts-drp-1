@@ -1,5 +1,5 @@
 import { encodeCanonical } from "@ts-drp/canonical";
-import { AHE_BOUNDED_READ_LIMITS, digestBlob, parseStorageObjectId } from "@ts-drp/storage";
+import { AHE_BOUNDED_READ_LIMITS, digestBlob, LOCAL_WORKLOAD_CAPACITY, parseStorageObjectId } from "@ts-drp/storage";
 import {
 	authenticateCreatorClosedRollbackData,
 	createCreatorClosedRollbackProofAccounting,
@@ -19,7 +19,7 @@ if (!bootstrapText || !modeText) throw new Error("COMPOSITION_ARGUMENTS");
 const b = JSON.parse(bootstrapText) as Bootstrap,
 	native = nodeOwners(b.identity),
 	port = nodePort(b.identity);
-const U = AHE_BOUNDED_READ_LIMITS.maxUnionBytes;
+const U = LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes;
 try {
 	const floor = await port.readFloor(),
 		parsed = parseStorageObjectId(b.objectId);

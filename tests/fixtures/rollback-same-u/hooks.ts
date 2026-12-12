@@ -1,10 +1,10 @@
 /* eslint-disable jsdoc/require-jsdoc -- Unit-composition observation, not authority or an alternate accounting owner. */
 import type { LiveJournalAnchorReadInput, LiveJournalAnchorReadResult } from "@ts-drp/live-journal";
-import { AHE_BOUNDED_READ_LIMITS, type AheBoundedActiveRead } from "@ts-drp/storage";
+import { LOCAL_WORKLOAD_CAPACITY, type AheBoundedActiveRead } from "@ts-drp/storage";
 
-import type { AccountingFactory, CompositionMode, ProofAccounting } from "./contract.js";
+import type { CompositionMode, ProofAccounting } from "./contract.js";
 
-const U = AHE_BOUNDED_READ_LIMITS.maxUnionBytes;
+const U = LOCAL_WORKLOAD_CAPACITY.maintenanceProofBytes;
 interface Plan {
 	readonly mode: CompositionMode;
 	readonly actualUnion: readonly { readonly digest: string; readonly byteLength: number }[];
@@ -25,8 +25,7 @@ export function configure(value: Plan): void {
 function equal(a: Uint8Array, b: Uint8Array): boolean {
 	return a.length === b.length && a.every((byte, i) => byte === b[i]);
 }
-export function created(factory: AccountingFactory, initial: AheBoundedActiveRead["blobs"]): ProofAccounting {
-	const owner = Reflect.apply(factory, undefined, [initial]) as ProofAccounting;
+export function created(owner: ProofAccounting, initial: AheBoundedActiveRead["blobs"]): void {
 	if (!plan) throw new Error("COMPOSITION_PLAN_MISSING");
 	if (owners.length !== 0) throw new Error("PRODUCTION_OWNER_RESET_OR_PARALLEL_OWNER");
 	const actualKeys = plan.actualUnion.map((ref) => ref.digest + ":" + ref.byteLength).sort();
@@ -67,7 +66,6 @@ export function created(factory: AccountingFactory, initial: AheBoundedActiveRea
 		remainder,
 		allowance: Math.min(8192, remainder),
 	});
-	return owner;
 }
 export function charged(owner: ProofAccounting, bytes: Uint8Array): boolean {
 	if (!owners.includes(owner)) throw new Error("OBSERVER_BYPASSED_OPERATION_OWNER");
