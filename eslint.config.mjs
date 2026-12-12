@@ -367,6 +367,16 @@ const config = tsLintConfig(
 			"@typescript-eslint/explicit-function-return-type": "off",
 		},
 	},
+	// The generated P2 artifact modules have no imports. Keep typed linting
+	// for the CLI checks without rebuilding the entire workspace per artifact.
+	{
+		files: ["tests/fixtures/track-p2-*/**/artifact.mjs"],
+		languageOptions: {
+			parserOptions: {
+				project: "./tsconfig.eslint-artifacts.json",
+			},
+		},
+	},
 	{
 		files: trackP2eExactSourceFixtures,
 		rules: {
