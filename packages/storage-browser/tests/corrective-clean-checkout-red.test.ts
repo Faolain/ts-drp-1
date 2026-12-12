@@ -181,13 +181,13 @@ describe("package gate child classification", () => {
 			PACKAGE_GATE_TIMEOUT_MS
 		);
 		expect(verdict.passed).toBe(false);
-		expect(reasonOf(verdict)).toMatch(/timed out after 300000 ms/);
+		expect(reasonOf(verdict)).toContain(`timed out after ${PACKAGE_GATE_TIMEOUT_MS} ms`);
 	});
 
 	it("fails a child that hit the timeout even when a passing summary was already printed", () => {
 		const verdict = classifyPackageGateChild(child({ error: timedOut() }), PACKAGE_GATE_TIMEOUT_MS);
 		expect(verdict.passed).toBe(false);
-		expect(reasonOf(verdict)).toMatch(/timed out after 300000 ms/);
+		expect(reasonOf(verdict)).toContain(`timed out after ${PACKAGE_GATE_TIMEOUT_MS} ms`);
 	});
 
 	it("fails a child that was killed by a signal", () => {
