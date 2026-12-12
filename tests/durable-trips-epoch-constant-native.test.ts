@@ -4,10 +4,9 @@
 // The owner's bars: the bare minimum of round trips per operation, and per-operation cost that scales with the
 // change, never with game history or the epoch. One Node room (Grid, the product's createNodeV3RoomStorageHost,
 // creator + one Writer, harness rollovers) runs six rollovers, so seven epochs; with K=3 retained closed epochs the
-// fourth, fifth and sixth rollovers each export a closed-epoch retirement, and the first moves after each of them
-// run the members' retirement passes. Every operation of every epoch is counted on its own (quiet gaps between
-// phases), and each operation's count in EVERY epoch is bounded by one constant: the same bound before the first
-// retirement, at it, and after it.
+// fourth, fifth and sixth rollovers each export a closed-epoch retirement. The first round after each rollover
+// includes the Writer's scheduled retirement passes. Each operation has the same limit before, during and after
+// the first retirement.
 //
 // A round trip is a durable worker request the JS thread waited a reply for (a posted call); a control read's
 // release answered here (row 260) takes none.
@@ -19,6 +18,7 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 
 import { closeLongRooms, openLongRoom, type RoleEndpoint } from "./fixtures/track-m-apps/app-long-room.js";
+import { installMoveTraceSink } from "../packages/node/src/internal/move-trace.js";
 import { durableHostStatistics } from "../packages/storage-node/src/test-instrumentation.js";
 
 afterEach(async () => {
@@ -43,6 +43,9 @@ const BOUND = Object.freeze({
 	creatorAdmitsWriterMove: 5,
 	creatorRollover: 150,
 	memberRollover: 17,
+	// Replaying the current settlement fence costs each peer the same holds and append as an ordinary admission.
+	creatorAdmitsWriterFence: 5,
+	writerAdmitsCreatorFence: 1,
 	writerBackground: 30,
 	creatorBackground: 0,
 });
@@ -55,6 +58,8 @@ const OP_OWNER: Readonly<Record<PrimaryOp, "creator" | "writer">> = Object.freez
 	creatorAdmitsWriterMove: "creator",
 	creatorRollover: "creator",
 	memberRollover: "writer",
+	creatorAdmitsWriterFence: "creator",
+	writerAdmitsCreatorFence: "writer",
 });
 const journalBasename = (name: "creator" | "recipient") =>
 	`${createHash("sha256")
@@ -69,9 +74,13 @@ it("durable worker round trips per operation are bounded by one constant in ever
 		creatorAdmitsWriterMove: [],
 		creatorRollover: [],
 		memberRollover: [],
+		// No predecessor fences in the initial epoch.
+		creatorAdmitsWriterFence: [0],
+		writerAdmitsCreatorFence: [0],
 		writerBackground: [],
 		creatorBackground: [],
 	};
+	const writerFirstRound: number[] = [];
 	const creatorFileSuffix = journalBasename("creator");
 	const writerFileSuffix = journalBasename("recipient");
 	const trips = async () => {
@@ -111,7 +120,6 @@ it("durable worker round trips per operation are bounded by one constant in ever
 	const cursor: Record<Role, number | null> = { creator: null, writer: null };
 	const ordinals: Record<Role, number> = { creator: 0, writer: 0 };
 	let epoch = 0;
-	const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 	const noteMax = (op: PrimaryOp, count: number) => {
 		const row = perEpoch[op];
 		row[epoch] = Math.max(row[epoch] ?? 0, count);
@@ -120,11 +128,14 @@ it("durable worker round trips per operation are bounded by one constant in ever
 		const row = perEpoch[op];
 		row[epoch] = (row[epoch] ?? 0) + count;
 	};
-	const count = async <R>(op: PrimaryOp | undefined, work: () => Promise<R>): Promise<R> => {
-		const before = await trips();
+	// Share a counter sample at each boundary so calls between operations cannot go unmeasured.
+	let boundary = afterOpen;
+	const count = async <R>(op: PrimaryOp | "writerRecovery" | undefined, work: () => Promise<R>): Promise<R> => {
+		const before = boundary;
 		const result = await work();
+		const after = await trips();
+		boundary = after;
 		if (op !== undefined) {
-			const after = await trips();
 			const totalDelta = after.total - before.total;
 			const creatorDelta = after.creator - before.creator;
 			const writerDelta = after.writer - before.writer;
@@ -134,7 +145,11 @@ it("durable worker round trips per operation are bounded by one constant in ever
 				creatorDelta + writerDelta,
 				`${op} in epoch ${epoch} total=${totalDelta} !== creator=${creatorDelta} + writer=${writerDelta}`
 			).toBe(totalDelta);
-			if (OP_OWNER[op] === "creator") {
+			if (op === "writerRecovery") {
+				// This is the remainder of the scheduled pass after the creator's fence admission.
+				// Its full cost is included in the first round below, including any cross-peer overlap.
+				noteSum("creatorBackground", creatorDelta);
+			} else if (OP_OWNER[op] === "creator") {
 				noteMax(op, creatorDelta);
 				noteSum("writerBackground", writerDelta);
 			} else {
@@ -147,61 +162,70 @@ it("durable worker round trips per operation are bounded by one constant in ever
 	const deliver = async (from: Role, again = false) => {
 		let rows = await endpoint(from).published(again ? null : cursor[from]);
 		const last = rows.at(-1);
-		if (last === undefined) return [] as string[];
+		if (last === undefined) throw new Error(`no ${from} row was published`);
 		cursor[from] = Math.max(cursor[from] ?? -1, last.authorSequence);
 		if (again) {
 			const accepted = (await other(from).acceptedAt?.(rows.map((row) => row.digest))) ?? [];
 			rows = rows.filter((_row, index) => accepted[index] === null || accepted[index] === undefined);
-			if (rows.length === 0) return [];
+			expect(rows.length, `${from} fence in epoch ${epoch}`).toBeGreaterThan(0);
 		}
-		await other(from).inject(rows);
-		return rows.map((row) => row.digest);
-	};
-	const visible = async (role: Role, digest: string | undefined) => {
-		if (digest === undefined) throw new Error("no move was published");
-		const until = performance.now() + 10_000;
-		while (performance.now() < until) {
-			const [at] = (await other(role).acceptedAt?.([digest])) ?? [null];
-			if (at !== null && at !== undefined) return;
-			await sleep(1);
+		// The ingress job finishes after durable admission and release of its holds. Control
+		// rows have no application acceptance callback, and replay can also include old fences
+		// that finish with a refusal. Join each digest's actual job in this delivery.
+		const pending = new Set(rows.map((row) => row.digest));
+		const previous = installMoveTraceSink({
+			span({ name, moves }) {
+				if (name === "live.ingress") for (const digest of moves) pending.delete(digest);
+			},
+			bind: () => undefined,
+		});
+		try {
+			await other(from).inject(rows);
+			await expect.poll(() => [...pending], { interval: 1, timeout: 10_000 }).toEqual([]);
+		} finally {
+			installMoveTraceSink(previous);
 		}
-		throw new Error(`move ${digest} never became visible on the other peer`);
+		if (!again) expect(await other(from).acceptedAt?.([last.digest])).toEqual([expect.any(Number)]);
 	};
 	// The room's very first round warms its caches (first admissions, first maintenance proofs): not counted.
 	const move = async (role: Role, counted: boolean) => {
 		await count(counted ? (role === "creator" ? "creatorMove" : "writerMove") : undefined, () =>
 			endpoint(role).issue(epoch, ordinals[role]++)
 		);
-		await sleep(30);
 		await count(
 			counted ? (role === "creator" ? "writerAdmitsCreatorMove" : "creatorAdmitsWriterMove") : undefined,
-			async () => visible(role, (await deliver(role)).at(-1))
+			() => deliver(role)
 		);
-		await sleep(30);
 	};
 	try {
 		for (let roll = 0; roll <= ROLLOVERS; roll++) {
+			// Keep the Writer's scheduled turnover running alongside the creator's fence
+			// admission. Join it before sampling operations on the Writer's own store.
+			const first = boundary;
+			if (roll > 0) {
+				await count("creatorAdmitsWriterFence", () => deliver("writer", true));
+				const recovery = await count("writerRecovery", () => recipient.lull());
+				if (roll >= 4) expect(recovery.kind).toBe("maintained");
+				else expect(recovery.kind).not.toBe("deferred:busy");
+				await count("writerAdmitsCreatorFence", () => deliver("creator", true));
+			}
 			for (let round = 0; round < 3; round++) {
 				await move("creator", roll > 0 || round > 0);
 				await move("writer", roll > 0 || round > 0);
+				if (roll > 0 && round === 0) writerFirstRound.push(boundary.writer - first.writer);
 			}
 			if (roll === ROLLOVERS) break;
 			const exported = await count("creatorRollover", async () => {
 				await creator.lull();
-				await sleep(30);
 				await creator.seal(epoch);
-				await sleep(30);
 				await creator.adopt();
-				await sleep(30);
-				return creator.exportOffer();
+				const offer = await creator.exportOffer();
+				// Join the creator's post-adoption pass inside the rollover that scheduled it.
+				expect((await creator.lull()).kind).not.toBe("deferred:busy");
+				return offer;
 			});
-			await sleep(30);
 			await count("memberRollover", () => recipient.install(exported.offer));
 			epoch += 1;
-			await sleep(30);
-			await deliver("creator", true);
-			await deliver("writer", true);
-			await sleep(100);
 		}
 	} finally {
 		await recipient.close();
@@ -209,12 +233,22 @@ it("durable worker round trips per operation are bounded by one constant in ever
 		roles.restore();
 	}
 	const statistics = await durableHostStatistics();
-	const report = JSON.stringify(perEpoch);
+	const report = JSON.stringify({ ...perEpoch, writerFirstRound });
 	console.info(`DURABLE_EPOCH_TRIPS ${report} local ${JSON.stringify({ localReleases: statistics.localReleases })}`);
 	// Seven epochs measured; the retirement exports (rollovers 4-6) and the moves after them included.
-	expect(perEpoch.creatorRollover.length).toBe(ROLLOVERS);
-	expect(perEpoch.creatorMove.length).toBe(ROLLOVERS + 1);
-	for (const [op, bound] of Object.entries(BOUND) as [Op, number][])
+	// Row 333 splits the first round's Writer calls into background overlap, admission
+	// and issue. In addition to each bound below, charge the entire scheduled turnover
+	// and both fence deliveries to the same combined budget, with no unmeasured sleeps.
+	expect(writerFirstRound).toHaveLength(ROLLOVERS);
+	for (const [roll, calls] of writerFirstRound.entries())
+		expect(calls, `Writer first round in epoch ${roll + 1} (all: ${report})`).toBeLessThanOrEqual(
+			BOUND.writerBackground + BOUND.writerAdmitsCreatorMove + BOUND.writerMove
+		);
+	for (const [op, bound] of Object.entries(BOUND) as [Op, number][]) {
+		expect(perEpoch[op], op).toHaveLength(
+			op === "creatorRollover" || op === "memberRollover" ? ROLLOVERS : ROLLOVERS + 1
+		);
 		for (const [index, value] of perEpoch[op].entries())
 			expect(value, `${op} round trips in epoch ${index} (all: ${report})`).toBeLessThanOrEqual(bound);
+	}
 }, 900_000);
