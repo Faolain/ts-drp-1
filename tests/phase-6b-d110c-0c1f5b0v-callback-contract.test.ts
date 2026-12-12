@@ -36,7 +36,7 @@ function normalized(source: string): string {
 
 describe("D.110c-0c1f5b0v replayable callback contract", () => {
 	it("documents both existing callback surfaces without changing their type shapes", () => {
-		const room = parse("examples/v3-room/src/index.ts");
+		const room = parse("packages/node/src/v3-room.ts");
 		const node = parse("packages/node/src/v3-live.ts");
 		const roomInput = room.statements.find(
 			(statement): statement is ts.InterfaceDeclaration =>
@@ -77,7 +77,10 @@ describe("D.110c-0c1f5b0v replayable callback contract", () => {
 	it("pins the complete production consumer inventory to no-op and in-memory reconstruction callbacks", () => {
 		const inventory: { path: string; callbacks: string[] }[] = [];
 		for (const path of [...productionFiles("examples"), ...productionFiles("packages")].sort()) {
-			const source = parse(path);
+			// Every name accepted by the AST check below contains this literal.
+			const text = readFileSync(resolve(REPOSITORY_ROOT, path), "utf8");
+			if (!text.includes("onAcceptedVertex")) continue;
+			const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
 			const callbacks: string[] = [];
 			function visit(node: ts.Node): void {
 				if (
@@ -102,10 +105,20 @@ describe("D.110c-0c1f5b0v replayable callback contract", () => {
 			},
 			{ path: "examples/chat/src/chat-room.ts", callbacks: ["onAcceptedVertex: (vertex) => policy?.observe(vertex)"] },
 			{ path: "examples/grid/src/v3-zone.ts", callbacks: ["onAcceptedVertex: (vertex) => policy.observe(vertex)"] },
-			{ path: "examples/v3-chat/src/index.ts", callbacks: ["onAcceptedVertex: (vertex) => policy?.observe(vertex)"] },
 			{
-				path: "examples/v3-room/src/index.ts",
+				path: "examples/richtext-editor/src/richtext-room.ts",
+				callbacks: ["onAcceptedVertex: (vertex) => policy.observe(vertex)"],
+			},
+			{
+				path: "examples/threejs-arena/src/arena-room.ts",
+				callbacks: ["onAcceptedVertex: (vertex) => policy.observe(vertex)"],
+			},
+			{ path: "examples/v3-chat/src/index.ts", callbacks: ["onAcceptedVertex: (vertex) => policy?.observe(vertex)"] },
+			{ path: "packages/cli/src/v3-canvas.ts", callbacks: ["onAcceptedVertex: () => undefined"] },
+			{
+				path: "packages/node/src/v3-room.ts",
 				callbacks: [
+					"onAcceptedVertex: (vertex): Promise<void> => { owner.assertCurrent(); return lease.admit(async () => { owner.assertCurrent(); await accept(vertex); owner.assertCurrent(); }); }",
 					"onAcceptedVertex: (vertex: AdmittedReceivedVertexView): void | Promise<void> => { if (callbacksReady) return input.onAcceptedVertex(vertex); acceptedVertices.push(vertex); }",
 					"onAcceptedVertex: acceptTarget",
 					"onAcceptedVertex: (vertex: V3RoomAcceptedVertex): void => { for (const row of acceptedOperationsForVertex(input.application, vertex, targetRecordAuthority) ?? []) { reopenedAccepted.push(row); } }",
@@ -113,7 +126,7 @@ describe("D.110c-0c1f5b0v replayable callback contract", () => {
 				],
 			},
 		]);
-		const room = parse("examples/v3-room/src/index.ts");
+		const room = parse("packages/node/src/v3-room.ts");
 		const collectors: string[] = [];
 		function visit(node: ts.Node): void {
 			if (ts.isVariableDeclaration(node) && node.name.getText(room) === "acceptTarget")
