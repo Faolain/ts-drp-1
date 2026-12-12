@@ -33,6 +33,8 @@ function warmReplayBody(): string {
 	if (nodes.length !== 1) throw new Error(`missing original source-use replay:${nodes.length}`);
 	return nodes[0].getText(tree);
 }
+const replayBody = warmReplayBody();
+
 function templateKnownBody(): string {
 	const nodes: ts.ForOfStatement[] = [];
 	function visit(node: ts.Node): void {
@@ -191,7 +193,7 @@ const replay = evaluate<(seed: any, target: ReturnType<typeof fixture>, replacea
 	return (seed, target, replaceable) => {
 	 const accounting=target.accounting, materialOwner=target.owner, currentScope=seed.currentScope;
 	 let deferredRuntimeCensusObservation;
-	 ${warmReplayBody()}
+	 ${replayBody}
 	 return deferredRuntimeCensusObservation;
 	};`,
 	{
@@ -248,16 +250,12 @@ describe("same-owner proof union rejects unequal lengths before byte comparison"
 });
 
 describe("same-owner original runtime census observation replacement", () => {
-	// Controlled nominal source/runtime premises, NOT native or cryptographic
-	// authentication. Original native tests cover the actual producer boundary.
-	function censusFixture(kind: "observation" | "raw" | "native" | "snapshot" = "observation") {
-		const book = fixture(),
-			identity = {},
-			currentScope = { objectId: "room", epoch: 3, anchorDigest: "a".repeat(64) },
-			issuanceScope = { objectId: "room", author: "local" };
+	// All cases read the same source. Keep only the two declarations and
+	// evaluate them with fresh native rows and bindings in each fixture.
+	function readCensusFields(): string {
 		const liveSource = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8"),
 			liveTree = ts.createSourceFile("live.ts", liveSource, ts.ScriptTarget.Latest, true);
-		const fields = ["creatorRuntimeCensusFields", "creatorRuntimeActiveCensusFields"]
+		return ["creatorRuntimeCensusFields", "creatorRuntimeActiveCensusFields"]
 			.map((name) => {
 				const node = liveTree.statements.find(
 					(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -266,6 +264,16 @@ describe("same-owner original runtime census observation replacement", () => {
 				return node.getText(liveTree);
 			})
 			.join("\n");
+	}
+	const fields = readCensusFields();
+
+	// Controlled nominal source/runtime premises, NOT native or cryptographic
+	// authentication. Original native tests cover the actual producer boundary.
+	function censusFixture(kind: "observation" | "raw" | "native" | "snapshot" = "observation") {
+		const book = fixture(),
+			identity = {},
+			currentScope = { objectId: "room", epoch: 3, anchorDigest: "a".repeat(64) },
+			issuanceScope = { objectId: "room", author: "local" };
 		const native = {
 			rows: {
 				lineages: [{ ...issuanceScope, next: 1 }],
