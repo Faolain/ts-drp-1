@@ -26,7 +26,7 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import type { DurableIssueCommit, SettlementPlan } from "@ts-drp/issuance-store";
 import { Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 // Install observers before the room/node consumers below.
 import {
@@ -459,6 +459,17 @@ async function sixtyFourWriterGoldenPath() {
 	let wideDiagnosticCompleted = false;
 	wideDiagnostic("callback", "begin");
 	try {
+		// The browser snapshot owner must hold the closed epoch while preparing
+		// a causal join. Use process-scoped Web Locks alongside fake IndexedDB.
+		if (Reflect.get(navigator, "locks") === undefined) {
+			const { createProcessLockManager } = await import("./fixtures/track-m/room-retention-fixture.js");
+			const previousLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+			onTestFinished(() => {
+				if (previousLocks === undefined) Reflect.deleteProperty(navigator, "locks");
+				else Object.defineProperty(navigator, "locks", previousLocks);
+			});
+			Object.defineProperty(navigator, "locks", { configurable: true, value: createProcessLockManager() });
+		}
 		wideDiagnostic("initial-open", "begin", 0);
 		const fixture = await openRoom(64);
 		wideDiagnostic("initial-open", "end", 0);

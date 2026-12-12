@@ -161,7 +161,7 @@ function revokedForeignOptions(
 	};
 	return {
 		creator: creatorOptions,
-		beforeRepeatCloseBinding: async (context) => {
+		beforeRepeatCloseBinding: async (context): Promise<void> => {
 			const authority = context.plane.currentEphemeralAuthority();
 			if (
 				ingress === undefined ||
