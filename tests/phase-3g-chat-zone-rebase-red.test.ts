@@ -842,7 +842,11 @@ describe("Phase 3g chat and zone stable rebase identity RED", () => {
 		).toThrow();
 	});
 
-	it("mints a distinct client operation identity through each public chat send", async () => {
+	it("mints a distinct client operation identity through each public chat send", async ({ onTestFinished }) => {
+		// This mocked room has no network peer to acknowledge automatic
+		// rollover. Use the demo's manual mode to test public issue identity.
+		vi.stubGlobal("__TS_DRP_V3_CHAT_ROLLOVER__", "manual");
+		onTestFinished(() => vi.unstubAllGlobals());
 		await import("../examples/v3-chat/src/index.js");
 		const api = Reflect.get(globalThis, "d9336V3Chat") as Readonly<{
 			close(): Promise<void>;

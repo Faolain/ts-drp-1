@@ -195,6 +195,9 @@ const config = defineConfig({
 			"tests/forward-promotion-capture-regression.test.mts",
 			"tests/signed-anchor-close-regression-browser.test.mts",
 			"tests/signed-anchor-close-regression-node.test.mts",
+			// The unimplemented D110c redesign expects a RED result. Its opt-in
+			// workspace and verification instructions live in specs/current-registry-governance.
+			"tests/protocol-v3-current-registry-contract-d110c-red.test.ts",
 			// Historical tests exercise activation owners retired by slice 6d.
 			// The originals remain recoverable; current/mixed controls stay active.
 			"packages/object/tests/**",

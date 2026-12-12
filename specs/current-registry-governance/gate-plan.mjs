@@ -35,7 +35,16 @@ const specialCeilings = {
 };
 const test = (file, env = {}) => ({
 	command: "pnpm",
-	args: ["exec", "vitest", "run", file, "--no-coverage", "--maxWorkers=1", "--minWorkers=1"],
+	args: [
+		"exec",
+		"vitest",
+		"run",
+		file,
+		...(file === newTest[0] ? ["--workspace", "specs/current-registry-governance/vitest.workspace.mts"] : []),
+		"--no-coverage",
+		"--maxWorkers=1",
+		"--minWorkers=1",
+	],
 	env,
 	unsetEnv: ["PROTOCOL_V3_FREEZE_SUCCESSOR_CERTIFICATION"],
 	ceilingSeconds: specialCeilings[file] ?? 240,

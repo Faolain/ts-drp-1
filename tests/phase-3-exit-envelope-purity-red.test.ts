@@ -1,3 +1,4 @@
+import { LIVE_RUNTIME_EXPORTS } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -296,27 +297,17 @@ describe("Phase 3 exit-c current-anchor envelope purity RED", () => {
 		expect(Object.isFrozen(result)).toBe(true);
 	});
 
-	it("keeps both node runtime entrypoints unchanged", async () => {
+	it("keeps the scope classifier private to its own entrypoint", async () => {
 		const [root, live] = await Promise.all([
 			loadRuntimeModule("packages/node/src/index.ts"),
 			loadRuntimeModule("packages/node/src/v3-live.ts"),
 		]);
 		expect(Object.keys(root).sort()).toEqual([
-			"DRPIntervalSync",
 			"DRPNode",
-			"INITIAL_SYNC_RETRY_INTERVAL_MS",
 			"NostrRendezvousConfigurationError",
 			"createConfiguredRendezvousRegistries",
-			"createDRPIntervalSync",
 		]);
-		expect(Object.keys(live).sort()).toEqual([
-			"activateV3LivePlane",
-			"bindV3BlueprintLivePlane",
-			"prepareV3LiveGeneration",
-			"recoverV3LiveReplica",
-			"republishV3RetainedTo",
-			"routeV3Ingress",
-			"routeV3RetainedIngress",
-		]);
+		expect(Object.keys(live).sort()).toEqual(LIVE_RUNTIME_EXPORTS);
+		expect(live).not.toHaveProperty("classifyV3EnvelopeScope");
 	});
 });

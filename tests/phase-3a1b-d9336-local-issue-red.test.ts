@@ -212,10 +212,10 @@ describe("D.93.36 local issue, apply and publish RED", () => {
 			expect(readIssued).toHaveBeenCalledTimes(1);
 			expect(readIssued).toHaveBeenCalledWith(scope, 0);
 			expect(readOutboxPage).toHaveBeenCalledTimes(2);
-			expect(readOutboxPage).toHaveBeenNthCalledWith(1, { limit: 1, scope });
+			expect(readOutboxPage).toHaveBeenNthCalledWith(1, { limit: 64, scope });
 			expect(readOutboxPage).toHaveBeenNthCalledWith(2, {
 				afterKey: [scope.objectId, scope.author, 0],
-				limit: 1,
+				limit: 64,
 				scope,
 			});
 			expect(appendAccepted).toHaveBeenCalledTimes(1);

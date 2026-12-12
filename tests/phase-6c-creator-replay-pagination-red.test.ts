@@ -29,8 +29,12 @@ function d110apSourceAudit(): Readonly<{
 	return Object.freeze({
 		ownerUsesBoundedPagination:
 			!owner.includes("limit: readiness.rowCount") &&
-			/while\s*\(rows\.length < readiness\.rowCount\)/u.test(owner) &&
-			/limit:\s*Math\.min\(128, remaining\)/u.test(owner) &&
+			nodeSource.includes("const LIVE_JOURNAL_REPLAY_PAGE_ROWS = 128;") &&
+			owner.includes("readLiveJournalReplay(registration.liveJournalStore, scope, LIVE_JOURNAL_REPLAY_PAGE_ROWS)") &&
+			owner.includes("replay.readPage({ afterSequence, limit, scope, snapshot: readiness.snapshot })") &&
+			/while\s*\(rows\.length < rowCount\)/u.test(owner) &&
+			owner.includes("pageAt(afterSequence, Math.min(128, remaining))") &&
+			/page\.rows\.length > 128/u.test(owner) &&
 			/page\.rows\.length === 0/u.test(owner) &&
 			/page\.rows\.length > remaining/u.test(owner) &&
 			/page\.nextSequence !== expectedNext/u.test(owner),

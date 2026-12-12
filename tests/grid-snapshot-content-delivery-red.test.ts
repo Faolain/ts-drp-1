@@ -1207,7 +1207,7 @@ describe("fixture snapshot content delivery — patched IndexedDB API evidence, 
 		(["extra-store", "scope-key-path", "owner-key-path", "expiry-index", "chunk-index"] as const).flatMap((kind) =>
 			(["local", "transfer"] as const).map((mode) => [kind, mode] as const)
 		)
-	)("unsupported v2 source schema %s refuses unchanged (%s)", async (kind, mode) => {
+	)("unsupported current source schema %s refuses unchanged (%s)", async (kind, mode) => {
 		const p = pair(),
 			selected = fixture();
 		await seed(p.target, selected);
@@ -1225,7 +1225,7 @@ describe("fixture snapshot content delivery — patched IndexedDB API evidence, 
 		if (kind === "expiry-index") scopeSchema.indexes[0].keyPath = "epoch";
 		if (kind === "chunk-index")
 			chunkSchema.indexes.push({ name: "unexpected", keyPath: "index", unique: false, multiEntry: false });
-		const opening = indexedDB.open(p.source + suffix, 2);
+		const opening = indexedDB.open(p.source + suffix, expected.version);
 		opening.onupgradeneeded = () => {
 			for (const spec of expected.stores) {
 				const store = opening.result.createObjectStore(spec.name, {
@@ -1247,7 +1247,7 @@ describe("fixture snapshot content delivery — patched IndexedDB API evidence, 
 			database.close();
 		}
 		const before = { image: await image(p.source), schema: await schema(p.source) };
-		expect(before.schema, "SETUP_EXACT_RAW_V2_SCHEMA_FAULT").toEqual(expected);
+		expect(before.schema, "SETUP_EXACT_RAW_SCHEMA_FAULT").toEqual(expected);
 		const refused = await rejected(
 			mode === "local"
 				? readFixtureSnapshotDeclaration(local(p.source, selected))
