@@ -16,15 +16,20 @@ import {
 import { PHASE_0B_RESOLVER_LAWS_TIMEOUT_MS } from "./test-timeouts.js";
 
 const partitions = [
-	(_index: number): string => "all",
-	(index: number): string => `parity-${index % 2}`,
-	(index: number): string => `thirds-${index % 3}`,
+	["one conflict key", (_index: number): string => "all"],
+	["parity", (index: number): string => `parity-${index % 2}`],
+	["thirds", (index: number): string => `thirds-${index % 3}`],
 ] as const;
 
+// The independent labels depend only on the insertion index. A smaller graph uses the corresponding prefix.
+const maximumVertexCount = 6;
+const labels = Array.from({ length: maximumVertexCount }, (_, index) => hashForIndex(index));
+
 function relatedByIndependentAncestry(shape: CorpusGraph, leftHash: string, rightHash: string): boolean {
-	const left = Array.from({ length: shape.dependencies.length }, (_, index) => hashForIndex(index)).indexOf(leftHash);
-	const right = Array.from({ length: shape.dependencies.length }, (_, index) => hashForIndex(index)).indexOf(rightHash);
-	if (left < 0 || right < 0) throw new Error("oracle received a hash outside the corpus graph");
+	const left = labels.indexOf(leftHash);
+	const right = labels.indexOf(rightHash);
+	if (left < 0 || right < 0 || left >= shape.dependencies.length || right >= shape.dependencies.length)
+		throw new Error("oracle received a hash outside the corpus graph");
 	return (
 		left === right ||
 		((shape.ancestorMasks[left] as number) & (1 << right)) !== 0 ||
@@ -69,17 +74,17 @@ function hashes(output: readonly EpochVertex[]): string[] {
 	return output.map((vertex) => vertex.hash);
 }
 
-describe.skipIf(!sourceExists)("Phase 0b resolver-law corpus", () => {
-	it(
-		"drives pair and multiple resolution through the hash-pinned corpus across real insertion permutations and partitions",
-		async () => {
-			const module = await loadCompaction();
-			const corpus = enumerateCorpus(6);
-			expect(corpus).toHaveLength(PR_CORPUS_COUNT);
-			expect(corpusHash(corpus)).toBe(PR_CORPUS_SHA256);
+for (const [partitionIndex, [label, partition]] of partitions.entries()) {
+	describe.skipIf(!sourceExists)(`Phase 0b resolver-law corpus / ${label}`, () => {
+		it(
+			"drives pair and multiple resolution through the hash-pinned corpus across real insertion permutations",
+			async () => {
+				const module = await loadCompaction();
+				const corpus = enumerateCorpus(maximumVertexCount);
+				expect(corpus).toHaveLength(PR_CORPUS_COUNT);
+				expect(corpusHash(corpus)).toBe(PR_CORPUS_SHA256);
 
-			for (const [graphIndex, shape] of corpus.entries()) {
-				for (const [partitionIndex, partition] of partitions.entries()) {
+				for (const [graphIndex, shape] of corpus.entries()) {
 					const graph = makeGraph(shape, (index) => ({
 						conflictKey: partition(index),
 						value: { graphIndex, index, partitionIndex },
@@ -127,8 +132,8 @@ describe.skipIf(!sourceExists)("Phase 0b resolver-law corpus", () => {
 						expect(new Set(hashes(multipleOutput))).toEqual(new Set(expectedOrder));
 					}
 				}
-			}
-		},
-		PHASE_0B_RESOLVER_LAWS_TIMEOUT_MS
-	);
-});
+			},
+			PHASE_0B_RESOLVER_LAWS_TIMEOUT_MS
+		);
+	});
+}
