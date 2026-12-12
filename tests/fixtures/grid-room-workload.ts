@@ -8,6 +8,7 @@ import "fake-indexeddb/auto";
 
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalArrayResourcesForSizing, canonicalRecordResourceForSizing } from "@ts-drp/canonical/resource";
 import type { DurableIssuanceStore, DurableIssueCommit, SettlementPlan } from "@ts-drp/issuance-store";
 import type { DurableIssuancePruningReceipt } from "@ts-drp/issuance-store/maintenance";
 import type { V3PlaneHandle } from "@ts-drp/node/v3-live";
@@ -31,7 +32,7 @@ import {
 	waitForV3RoomStartupForDiagnostics,
 } from "../../examples/v3-room/src/index.js";
 import { createRecoverableFinalitySigner } from "../../packages/keychain/src/finality.js";
-import { readV3RuntimeOwnerCensus } from "../../packages/node/src/v3-live.js";
+import { readV3RuntimeOwnerCensus, v3RetainedSummaryHeld } from "../../packages/node/src/v3-live.js";
 import {
 	openCreatorAuthorSettlement,
 	resolveCreatorAuthorSettlement,
@@ -403,6 +404,34 @@ async function waitForGridStartupForDiagnostics(phase: { readonly terminalAccoun
 		});
 	}
 }
+
+/**
+ * The fixed wide workload has four epochs of 64 messages and two transformed
+ * displacements per transition. Use the longest IDs and charge every row and
+ * collection edge under the same 32 KiB ceiling checked by the final cold reopen.
+ * @returns The complete and incremental bound for this fixed chat workload.
+ */
+function wideChatResourceBound() {
+	const ordinary = canonicalRecordResourceForSizing({ clientOperationId: "wide-3-63", text: "wide-3-63" });
+	const displaced = canonicalRecordResourceForSizing({
+		clientOperationId: "wide-displaced-2-1",
+		text: "r".repeat(256),
+	});
+	const footprint = canonicalArrayResourcesForSizing(
+		[...Array.from({ length: 64 * 4 }, () => ordinary), ...Array.from({ length: 2 * 3 }, () => displaced)],
+		{ maxBytes: 32_768 }
+	);
+	// The creator needs the same bound for the complete suffix before issuing
+	// a causal join, including the controls that leave chat state unchanged.
+	const quote = () => footprint;
+	return Object.assign(quote, {
+		createIncrementalProjection: () => ({
+			advance: Array.isArray,
+			quote,
+			quoteWithoutApplicationCandidate: quote,
+		}),
+	});
+}
 const originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
 const parameters = Object.freeze({
 	maxDependencies: 16,
@@ -734,6 +763,9 @@ async function openRoom(
 	}) => CreateV3RoomSessionInput["application"],
 	initialGroups?: readonly (readonly ("admin" | "finality" | "referee" | "writer")[])[]
 ) {
+	const wideChat =
+		writerCount === 64 && applicationFactory === undefined && !transientPayload ? wideChatResourceBound() : undefined;
+	let controls = Promise.resolve();
 	const id = ++ordinal;
 	const objectId = `creator:${(8000 + id).toString(16).padStart(32, "0")}`;
 	const identities = Array.from({ length: writerCount }, (_, index) => {
@@ -858,10 +890,28 @@ async function openRoom(
 		const envelope = V3Envelope.decode(message.data);
 		const digest = hex(hashDomain("ts-drp/vertex/v3", envelope.canonicalPreimage));
 		if (received.has(digest)) return true;
-		const operation = record(envelope.canonicalPreimage).operation as Record<string, unknown>;
+		const preimage = record(envelope.canonicalPreimage);
+		const operation = preimage.operation as Record<string, unknown>;
 		const handler = required(ingress.get(target.databaseName));
 		const control =
 			operation.action === "$drp.author-fence.v1" || operation.action === "join" || operation.action === "causalJoin";
+		if (wideChat !== undefined && control) {
+			// The 63 joining writers can exceed the creator's bounded gossip queue.
+			// Pace control publications against actual admission on this same anchor.
+			controls = controls.then(async () => {
+				const plane = required(observed.planes.get(target.databaseName));
+				const anchor = required(plane.currentEphemeralAuthority()).anchorDigest;
+				expect(preimage.anchor).toBe(anchor);
+				handler(message);
+				await vi.waitUntil(() => v3RetainedSummaryHeld(plane, { anchor, heads: [digest] }), {
+					interval: 1,
+					timeout: 10_000,
+				});
+				expect(plane.currentEphemeralAuthority()?.anchorDigest).toBe(anchor);
+			});
+			await controls;
+			return true;
+		}
 		const admissionAck = control
 			? Promise.resolve()
 			: new Promise<void>((resolve, reject) => {
@@ -918,6 +968,7 @@ async function openRoom(
 			applicationFactory === undefined
 				? {
 						...base,
+						...(wideChat === undefined ? {} : { readOrdinaryApplicationResourceBound: wideChat }),
 						displacementPolicies: { message: "transform" as const },
 						transformDisplacedOperation: transientPayload
 							? required(base.transformDisplacedOperation)
@@ -953,6 +1004,7 @@ async function openRoom(
 		const room = await createV3RoomSession(input);
 		wideDiagnostic("initial-peer-open", "end", 0, databaseName);
 		sessions.add(room);
+		if (wideChat !== undefined) await waitForV3RoomStartupForDiagnostics(room);
 		const peer = { ...identity, databaseName, floor, input, room };
 		peers.push(peer);
 		if (observeEmissions) {
@@ -1015,6 +1067,7 @@ async function openRoom(
 			const statement = origin.room.currencyStatement?.();
 			if (statement !== undefined) await peer.room.confirmCurrent?.(statement);
 		}
+		if (wideChat !== undefined) await waitForV3RoomStartupForDiagnostics(peer.room);
 		if (observeEmissions) {
 			required(emitted.get(peer.databaseName)).owner = peer.room;
 			emittedProjection(peer);
