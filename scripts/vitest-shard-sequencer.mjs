@@ -1,12 +1,12 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Plain ESM read by Node and the Vitest config; JSDoc carries the types. */
 /**
  * The Test Packages workflow runs the root suite as a matrix of shards (`TEST_SHARD=<index>/<count>`), each on its
- * own runner with a 10-minute limit. Vitest's built-in shard cuts the file list into equal counts by path hash, so one
+ * own runner with a 15-minute limit. Vitest's built-in shard cuts the file list into equal counts by path hash, so one
  * shard can draw several of the multi-minute native files while another gets only second-long contract tests. This
  * sequencer packs files into shards by their measured duration instead (longest first, each into the lightest
  * shard), and runs each shard's files longest first so a long file never starts last.
  *
- * `longFiles` in the weights table are files holding a single test longer than any 10-minute shard can fit, or a suite
+ * `longFiles` in the weights table are files holding a single test longer than any 15-minute shard can fit, or a suite
  * whose tests share one reference run in module state (it cannot be split into part files unchanged). A shard leaves
  * them out and the Long Tests workflow (.github/workflows/long-tests.yml) runs each of them on its own runner,
  * so the sharded runs and the long-test runs together cover exactly the files of one unsharded run.
@@ -26,6 +26,14 @@ const repositoryRoot = join(import.meta.dirname, "..");
 const weightsPath = join(import.meta.dirname, "vitest-shard-weights.json");
 /** Seconds of import and collection per file, on top of its measured run time. */
 const FILE_OVERHEAD_SECONDS = 1;
+// Only shard 1 installs Playwright's three engines in the Test Packages workflow.
+// Keep these suites in the coverage merge and count their weight before packing the rest.
+const browserFiles = new Set([
+	"tests/protocol-v3-blueprint-conformance-0j-c.test.ts",
+	"tests/track-p2-c-control-selection-corrective-red.test.ts",
+	"tests/track-p2-c-generic-conformance-red.test.ts",
+	"tests/track-p2-e-guide-integration-red.test.ts",
+]);
 
 /**
  * Reads the weights table.
@@ -101,12 +109,20 @@ export class DurationShardSequencer {
 	 */
 	shard(files) {
 		const { index, count } = this.ctx.config.shard;
-		const sharded = files.filter((file) => !this.#weights.longFiles.has(repositoryPath(file.moduleId)));
-		const bins = packByWeight(
-			sharded.map((file) => this.#weigh(file)),
-			count,
-			this.#loads
-		);
+		const loads = this.#loads ?? Array.from({ length: count }, () => 0);
+		const browser = [];
+		const remaining = [];
+		for (const file of files) {
+			const path = repositoryPath(file.moduleId);
+			if (this.#weights.longFiles.has(path)) continue;
+			const item = this.#weigh(file);
+			if (browserFiles.has(path)) {
+				browser.push(item);
+				loads[0] += item.weight;
+			} else remaining.push(item);
+		}
+		const bins = packByWeight(remaining, count, loads);
+		bins[0].items.push(...browser);
 		this.#loads = bins.map((bin) => bin.load);
 		return Promise.resolve(bins[index - 1].items.map((item) => item.specification));
 	}
