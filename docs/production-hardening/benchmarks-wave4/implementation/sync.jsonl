@@ -1,0 +1,28 @@
+{"seed":"0x14d0001","plans":7408,"vectors":1165,"batches":19340,"deltas":6301,"fallbacks":1107,"errors":0}
+{"node":"v22.23.4","arch":"arm64","platform":"darwin","clock":"thread CPU","units":"median microseconds / operation, 7 alternating blocks"}
+{"label":"32x8 cold-full","baseline_us":527.25,"indexed_us":536.25,"speedup":0.98,"n":4,"m":4}
+{"label":"32x8 cold-empty","baseline_us":99.56,"indexed_us":114.25,"speedup":0.87,"n":16,"m":16}
+{"label":"32x8 cold-partial","baseline_us":195.5,"indexed_us":182.75,"speedup":1.07,"n":4,"m":4}
+{"label":"32x8 warm-full","baseline_us":466,"indexed_us":64,"speedup":7.28,"n":4,"m":8}
+{"label":"32x8 warm-partial","baseline_us":198.25,"indexed_us":89.25,"speedup":2.22,"n":4,"m":8}
+{"label":"32x8 warm-vary1in53","baseline_us":474.75,"indexed_us":78.25,"speedup":6.07,"n":16,"m":16}
+{"label":"32x8 warm-read-encode","baseline_us":472,"indexed_us":4,"speedup":118,"n":4,"m":8}
+{"label":"32x8 fanout16-incl-cold","baseline_us":7640,"indexed_us":2002.5,"speedup":3.82,"n":1,"m":2}
+{"label":"128x4 cold-full","baseline_us":925.25,"indexed_us":921.25,"speedup":1,"n":4,"m":4}
+{"label":"128x4 cold-empty","baseline_us":164.56,"indexed_us":166.13,"speedup":0.99,"n":16,"m":16}
+{"label":"128x4 cold-partial","baseline_us":748.5,"indexed_us":748.75,"speedup":1,"n":4,"m":4}
+{"label":"128x4 warm-full","baseline_us":916,"indexed_us":133.38,"speedup":6.87,"n":4,"m":8}
+{"label":"128x4 warm-partial","baseline_us":715,"indexed_us":135,"speedup":5.3,"n":4,"m":8}
+{"label":"128x4 warm-vary1in53","baseline_us":949.94,"indexed_us":149.38,"speedup":6.36,"n":16,"m":16}
+{"label":"128x4 warm-read-encode","baseline_us":907.75,"indexed_us":9.38,"speedup":96.83,"n":4,"m":8}
+{"label":"128x4 fanout16-incl-cold","baseline_us":15251,"indexed_us":4091.5,"speedup":3.73,"n":1,"m":2}
+{"label":"256x4 cold-full","baseline_us":1881,"indexed_us":1894.5,"speedup":0.99,"n":4,"m":4}
+{"label":"256x4 cold-empty","baseline_us":359.75,"indexed_us":370.19,"speedup":0.97,"n":16,"m":16}
+{"label":"256x4 cold-partial","baseline_us":1519,"indexed_us":1515.75,"speedup":1,"n":4,"m":4}
+{"label":"256x4 warm-full","baseline_us":1960.25,"indexed_us":268.25,"speedup":7.31,"n":4,"m":8}
+{"label":"256x4 warm-partial","baseline_us":1504.75,"indexed_us":282.88,"speedup":5.32,"n":4,"m":8}
+{"label":"256x4 warm-vary1in53","baseline_us":1915.75,"indexed_us":301.63,"speedup":6.35,"n":16,"m":16}
+{"label":"256x4 warm-read-encode","baseline_us":1846.25,"indexed_us":14.25,"speedup":129.56,"n":4,"m":8}
+{"label":"256x4 fanout16-incl-cold","baseline_us":30778,"indexed_us":8269.5,"speedup":3.72,"n":1,"m":2}
+{"label":"256x4 append16-incl-cold","baseline_us":59289,"indexed_us":11284.5,"speedup":5.25,"n":1,"m":2}
+{"guard":753242}

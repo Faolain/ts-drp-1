@@ -333,46 +333,57 @@ function feMul(h: usize, f: usize, g: usize): void {
   feStore(h, 5, <i32>h5); feStore(h, 6, <i32>h6); feStore(h, 7, <i32>h7); feStore(h, 8, <i32>h8); feStore(h, 9, <i32>h9);
 }
 
+function feSqN(h: usize, f: usize, n: i32): void {
+  let f0: i64 = <i64>feLoad(f, 0); let f1: i64 = <i64>feLoad(f, 1); let f2: i64 = <i64>feLoad(f, 2);
+  let f3: i64 = <i64>feLoad(f, 3); let f4: i64 = <i64>feLoad(f, 4); let f5: i64 = <i64>feLoad(f, 5);
+  let f6: i64 = <i64>feLoad(f, 6); let f7: i64 = <i64>feLoad(f, 7); let f8: i64 = <i64>feLoad(f, 8);
+  let f9: i64 = <i64>feLoad(f, 9);
+
+  // Keep the limbs in locals across repeated squarings. Retain i32 truncation
+  // between iterations to match the single-square load/store semantics.
+  do {
+    const f0_2: i64 = 2 * f0; const f1_2: i64 = 2 * f1; const f2_2: i64 = 2 * f2;
+    const f3_2: i64 = 2 * f3; const f4_2: i64 = 2 * f4; const f5_2: i64 = 2 * f5;
+    const f6_2: i64 = 2 * f6; const f7_2: i64 = 2 * f7;
+
+    const f5_38: i64 = 38 * f5; const f6_19: i64 = 19 * f6; const f7_38: i64 = 38 * f7;
+    const f8_19: i64 = 19 * f8; const f9_38: i64 = 38 * f9;
+
+    let h0: i64 = f0 * f0 + f1_2 * f9_38 + f2_2 * f8_19 + f3_2 * f7_38 + f4_2 * f6_19 + f5 * f5_38;
+    let h1: i64 = f0_2 * f1 + f2 * f9_38 + f3_2 * f8_19 + f4 * f7_38 + f5_2 * f6_19;
+    let h2: i64 = f0_2 * f2 + f1_2 * f1 + f3_2 * f9_38 + f4_2 * f8_19 + f5_2 * f7_38 + f6 * f6_19;
+    let h3: i64 = f0_2 * f3 + f1_2 * f2 + f4 * f9_38 + f5_2 * f8_19 + f6 * f7_38;
+    let h4: i64 = f0_2 * f4 + f1_2 * f3_2 + f2 * f2 + f5_2 * f9_38 + f6_2 * f8_19 + f7 * f7_38;
+    let h5: i64 = f0_2 * f5 + f1_2 * f4 + f2_2 * f3 + f6 * f9_38 + f7_2 * f8_19;
+    let h6: i64 = f0_2 * f6 + f1_2 * f5_2 + f2_2 * f4 + f3_2 * f3 + f7_2 * f9_38 + f8 * f8_19;
+    let h7: i64 = f0_2 * f7 + f1_2 * f6 + f2_2 * f5 + f3_2 * f4 + f8 * f9_38;
+    let h8: i64 = f0_2 * f8 + f1_2 * f7_2 + f2_2 * f6 + f3_2 * f5_2 + f4 * f4 + f9 * f9_38;
+    let h9: i64 = f0_2 * f9 + f1_2 * f8 + f2_2 * f7 + f3_2 * f6 + f4_2 * f5;
+
+    let carry: i64;
+    carry = (h0 + (1 << 25)) >> 26; h1 += carry; h0 -= carry << 26;
+    carry = (h4 + (1 << 25)) >> 26; h5 += carry; h4 -= carry << 26;
+    carry = (h1 + (1 << 24)) >> 25; h2 += carry; h1 -= carry << 25;
+    carry = (h5 + (1 << 24)) >> 25; h6 += carry; h5 -= carry << 25;
+    carry = (h2 + (1 << 25)) >> 26; h3 += carry; h2 -= carry << 26;
+    carry = (h6 + (1 << 25)) >> 26; h7 += carry; h6 -= carry << 26;
+    carry = (h3 + (1 << 24)) >> 25; h4 += carry; h3 -= carry << 25;
+    carry = (h7 + (1 << 24)) >> 25; h8 += carry; h7 -= carry << 25;
+    carry = (h4 + (1 << 25)) >> 26; h5 += carry; h4 -= carry << 26;
+    carry = (h8 + (1 << 25)) >> 26; h9 += carry; h8 -= carry << 26;
+    carry = (h9 + (1 << 24)) >> 25; h0 += carry * 19; h9 -= carry << 25;
+    carry = (h0 + (1 << 25)) >> 26; h1 += carry; h0 -= carry << 26;
+
+    f0 = <i32>h0; f1 = <i32>h1; f2 = <i32>h2; f3 = <i32>h3; f4 = <i32>h4;
+    f5 = <i32>h5; f6 = <i32>h6; f7 = <i32>h7; f8 = <i32>h8; f9 = <i32>h9;
+  } while (--n > 0);
+  feStore(h, 0, <i32>f0); feStore(h, 1, <i32>f1); feStore(h, 2, <i32>f2); feStore(h, 3, <i32>f3); feStore(h, 4, <i32>f4);
+  feStore(h, 5, <i32>f5); feStore(h, 6, <i32>f6); feStore(h, 7, <i32>f7); feStore(h, 8, <i32>f8); feStore(h, 9, <i32>f9);
+}
+
+@inline
 function feSq(h: usize, f: usize): void {
-  const f0: i64 = <i64>feLoad(f, 0); const f1: i64 = <i64>feLoad(f, 1); const f2: i64 = <i64>feLoad(f, 2);
-  const f3: i64 = <i64>feLoad(f, 3); const f4: i64 = <i64>feLoad(f, 4); const f5: i64 = <i64>feLoad(f, 5);
-  const f6: i64 = <i64>feLoad(f, 6); const f7: i64 = <i64>feLoad(f, 7); const f8: i64 = <i64>feLoad(f, 8);
-  const f9: i64 = <i64>feLoad(f, 9);
-
-  const f0_2: i64 = 2 * f0; const f1_2: i64 = 2 * f1; const f2_2: i64 = 2 * f2;
-  const f3_2: i64 = 2 * f3; const f4_2: i64 = 2 * f4; const f5_2: i64 = 2 * f5;
-  const f6_2: i64 = 2 * f6; const f7_2: i64 = 2 * f7;
-
-  const f5_38: i64 = 38 * f5; const f6_19: i64 = 19 * f6; const f7_38: i64 = 38 * f7;
-  const f8_19: i64 = 19 * f8; const f9_38: i64 = 38 * f9;
-
-  let h0: i64 = f0 * f0 + f1_2 * f9_38 + f2_2 * f8_19 + f3_2 * f7_38 + f4_2 * f6_19 + f5 * f5_38;
-  let h1: i64 = f0_2 * f1 + f2 * f9_38 + f3_2 * f8_19 + f4 * f7_38 + f5_2 * f6_19;
-  let h2: i64 = f0_2 * f2 + f1_2 * f1 + f3_2 * f9_38 + f4_2 * f8_19 + f5_2 * f7_38 + f6 * f6_19;
-  let h3: i64 = f0_2 * f3 + f1_2 * f2 + f4 * f9_38 + f5_2 * f8_19 + f6 * f7_38;
-  let h4: i64 = f0_2 * f4 + f1_2 * f3_2 + f2 * f2 + f5_2 * f9_38 + f6_2 * f8_19 + f7 * f7_38;
-  let h5: i64 = f0_2 * f5 + f1_2 * f4 + f2_2 * f3 + f6 * f9_38 + f7_2 * f8_19;
-  let h6: i64 = f0_2 * f6 + f1_2 * f5_2 + f2_2 * f4 + f3_2 * f3 + f7_2 * f9_38 + f8 * f8_19;
-  let h7: i64 = f0_2 * f7 + f1_2 * f6 + f2_2 * f5 + f3_2 * f4 + f8 * f9_38;
-  let h8: i64 = f0_2 * f8 + f1_2 * f7_2 + f2_2 * f6 + f3_2 * f5_2 + f4 * f4 + f9 * f9_38;
-  let h9: i64 = f0_2 * f9 + f1_2 * f8 + f2_2 * f7 + f3_2 * f6 + f4_2 * f5;
-
-  let carry: i64;
-  carry = (h0 + (1 << 25)) >> 26; h1 += carry; h0 -= carry << 26;
-  carry = (h4 + (1 << 25)) >> 26; h5 += carry; h4 -= carry << 26;
-  carry = (h1 + (1 << 24)) >> 25; h2 += carry; h1 -= carry << 25;
-  carry = (h5 + (1 << 24)) >> 25; h6 += carry; h5 -= carry << 25;
-  carry = (h2 + (1 << 25)) >> 26; h3 += carry; h2 -= carry << 26;
-  carry = (h6 + (1 << 25)) >> 26; h7 += carry; h6 -= carry << 26;
-  carry = (h3 + (1 << 24)) >> 25; h4 += carry; h3 -= carry << 25;
-  carry = (h7 + (1 << 24)) >> 25; h8 += carry; h7 -= carry << 25;
-  carry = (h4 + (1 << 25)) >> 26; h5 += carry; h4 -= carry << 26;
-  carry = (h8 + (1 << 25)) >> 26; h9 += carry; h8 -= carry << 26;
-  carry = (h9 + (1 << 24)) >> 25; h0 += carry * 19; h9 -= carry << 25;
-  carry = (h0 + (1 << 25)) >> 26; h1 += carry; h0 -= carry << 26;
-
-  feStore(h, 0, <i32>h0); feStore(h, 1, <i32>h1); feStore(h, 2, <i32>h2); feStore(h, 3, <i32>h3); feStore(h, 4, <i32>h4);
-  feStore(h, 5, <i32>h5); feStore(h, 6, <i32>h6); feStore(h, 7, <i32>h7); feStore(h, 8, <i32>h8); feStore(h, 9, <i32>h9);
+  feSqN(h, f, 1);
 }
 
 const POW_T0 = new StaticArray<i32>(10);
@@ -392,26 +403,19 @@ function fePow22523(out: usize, z: usize): void {
   feMul(t0, t0, t1);
   feSq(t0, t0);
   feMul(t0, t1, t0);
-  feSq(t1, t0);
-  for (let i: i32 = 1; i < 5; i++) feSq(t1, t1);
+  feSqN(t1, t0, 5);
   feMul(t0, t1, t0);
-  feSq(t1, t0);
-  for (let i: i32 = 1; i < 10; i++) feSq(t1, t1);
+  feSqN(t1, t0, 10);
   feMul(t1, t1, t0);
-  feSq(t2, t1);
-  for (let i: i32 = 1; i < 20; i++) feSq(t2, t2);
+  feSqN(t2, t1, 20);
   feMul(t1, t2, t1);
-  feSq(t1, t1);
-  for (let i: i32 = 1; i < 10; i++) feSq(t1, t1);
+  feSqN(t1, t1, 10);
   feMul(t0, t1, t0);
-  feSq(t1, t0);
-  for (let i: i32 = 1; i < 50; i++) feSq(t1, t1);
+  feSqN(t1, t0, 50);
   feMul(t1, t1, t0);
-  feSq(t2, t1);
-  for (let i: i32 = 1; i < 100; i++) feSq(t2, t2);
+  feSqN(t2, t1, 100);
   feMul(t1, t2, t1);
-  feSq(t1, t1);
-  for (let i: i32 = 1; i < 50; i++) feSq(t1, t1);
+  feSqN(t1, t1, 50);
   feMul(t0, t1, t0);
   feSq(t0, t0);
   feSq(t0, t0);
@@ -440,7 +444,7 @@ function geSetIdentity(p: usize): void {
   feZero(p + OFF_T);
 }
 
-// Strict canonical decompression onto Curve25519 (Z = 1). Returns false if off-curve or non-canonical.
+// Strict decompression to affine (x,y,2dT,T), implicit Z = 1. Returns false if off-curve or non-canonical.
 function geFromBytesStrict(p: usize, sPtr: usize): bool {
   const px: usize = p + OFF_X;
   const py: usize = p + OFF_Y;
@@ -489,6 +493,8 @@ function geFromBytesStrict(p: usize, sPtr: usize): bool {
     feNeg(px, px);
   }
   feMul(pt, px, py);
+  // Store affine (x,y,2dT,T). Only geAddMixed and geCopyAffine consume this format.
+  feMul(pz, pt, changetype<usize>(FE_D2));
   return true;
 }
 
@@ -564,8 +570,7 @@ function geAddMixed(out: usize, p1: usize, p2: usize, neg: bool): void {
   else feAdd(t2, p2 + OFF_Y, p2 + OFF_X);
   feMul(B, t1, t2);
 
-  feMul(t1, p1 + OFF_T, changetype<usize>(FE_D2));
-  feMul(C, t1, p2 + OFF_T);
+  feMul(C, p1 + OFF_T, p2 + OFF_Z); // p2 is affine with cached 2dT
   if (neg) feNeg(C, C);
 
   feAdd(D, p1 + OFF_Z, p1 + OFF_Z);
@@ -612,10 +617,15 @@ function geDouble(out: usize, p1: usize): void {
   feMul(out + OFF_Z, F, G);
 }
 
-function geNegCopy(out: usize, p: usize): void {
+function geCopyAffine(out: usize, p: usize, neg: bool): void {
+  if (!neg) {
+    memory.copy(out, p, PT_STRIDE);
+    feOne(out + OFF_Z);
+    return;
+  }
   feNeg(out + OFF_X, p + OFF_X);
   feCopy(out + OFF_Y, p + OFF_Y);
-  feCopy(out + OFF_Z, p + OFF_Z);
+  feOne(out + OFF_Z);
   feNeg(out + OFF_T, p + OFF_T);
 }
 
@@ -821,7 +831,6 @@ function scNegModL(out8: StaticArray<u32>, a8: StaticArray<u32>): void {
 // Signed-Window Pippenger MSM Scratch & Public-Key Deduplication Tables
 // ============================================================================
 
-const PIPP_WIN_BITS: i32 = 8;
 const PIPP_HALF: i32 = 128; // signed digits in [-128..127] -> bucket indices 1..128
 const BUCKETS_BYTES: i32 = (PIPP_HALF + 1) * 160; // 129 * 160 = 20,640 bytes
 const PIPP_BUCKETS = new StaticArray<u8>(BUCKETS_BYTES);
@@ -845,21 +854,36 @@ const SC_NEG_S_SUM = new StaticArray<u32>(8);
 const SC_ACC_A = new StaticArray<u32>(8);
 const SHA_OUT64 = new StaticArray<u8>(64);
 
-// Recodes a little-endian byte array of length `byteLen` (16 for 128-bit z_i, 32 for 256-bit scalar)
-// into `numWindows` signed 8-bit digits in [-128..127] stored as i16 at `digitsPtr`.
-// Specifically: sum_{k=0..numWindows-1} digit[k] * 2^(8*k) == scalar.
-function recodeSigned8(scalarBytesPtr: usize, byteLen: i32, digitsPtr: usize, numWindows: i32): void {
+// R coefficients have at most 128 bits. Above them only A and B remain,
+// so tune the signed Pippenger window separately for the two ranges.
+// Width 4..8 keeps signed digits in i8 and in the original scratch slab.
+// Thresholds are empirical (docs/production-hardening/benchmarks-wave4/batch).
+@inline
+function windowBits(points: i32): i32 {
+  return points < 32 ? 4 : points < 96 ? 5 : points < 240 ? 6 : points < 640 ? 7 : 8;
+}
+
+// Consume little-endian bits once, preserving the carry even across the width change.
+// rawBits + carryIn = signedDigit + (carryOut << bits), digit in [-half, half).
+function recodeWindows(
+  scalar: usize, byteLen: i32, digits: usize,
+  lowCount: i32, count: i32, lowBits: i32, highBits: i32
+): void {
   let carry: i32 = 0;
-  for (let k: i32 = 0; k < numWindows; k++) {
-    const raw: i32 = k < byteLen ? <i32>load<u8>(scalarBytesPtr + <usize>k) : 0;
-    let d: i32 = raw + carry;
-    if (d >= 128) {
-      d -= 256;
-      carry = 1;
-    } else {
-      carry = 0;
+  let offset: i32 = 0;
+  let pending: i32 = 0;
+  let have: i32 = 0;
+  for (let k: i32 = 0; k < count; ++k) {
+    const bits = k < lowCount ? lowBits : highBits;
+    if (have < bits) {
+      if (offset < byteLen) pending |= <i32>load<u8>(scalar + <usize>(offset++)) << have;
+      have += 8;
     }
-    store<i16>(digitsPtr + <usize>(k << 1), <i16>d);
+    const raw = (pending & ((1 << bits) - 1)) + carry;
+    carry = (raw + (1 << (bits - 1))) >> bits;
+    store<i8>(digits + <usize>k, <i8>(raw - (carry << bits)));
+    pending >>>= bits;
+    have -= bits;
   }
 }
 
@@ -880,11 +904,11 @@ function hashPubKey32(ptr: usize): i32 {
  *     [96..112) randomizer z_i (16 bytes CSPRNG; host guarantees z_i != 0)
  *     [112..116) msgPtr (u32)
  *     [116..120) msgLen (i32)
- * - `workPtr`: dynamic linear-memory scratch of size `>= count * 460 + 256` bytes:
+ * - `workPtr`: dynamic linear-memory scratch of size `>= count * 456 + 256` bytes:
  *     - Decompressed R points: `count * 160` bytes
  *     - Decompressed unique A points: `uniqueA * 160` bytes (allocated up to `count * 160`)
  *     - Combined scalar bytes for unique A: `count * 32` bytes
- *     - Signed 8-bit digits for R (17 * i16 = 34 B each -> 36 B aligned) + unique A (33 * i16 = 66 B -> 68 B aligned)
+ *     - Signed i8 digits for R (<=33 in 36 B) and unique A or B (<=64 in 68 B)
  *
  * Returns:
  *   `1`  -> ALL `count` signatures strictly verified (`zip215: false` + cofactorless equation)
@@ -905,8 +929,8 @@ export function verifyEd25519BatchWasm(count: i32, entriesPtr: usize, workPtr: u
   const rPointsBase: usize = workPtr; // count * 160
   const aPointsBase: usize = rPointsBase + <usize>count * PT_STRIDE; // <= count * 160
   const aScalarsBase: usize = aPointsBase + <usize>count * PT_STRIDE; // <= count * 32
-  const rDigitsBase: usize = aScalarsBase + <usize>count * 32; // count * 34 (17 * i16)
-  const aDigitsBase: usize = rDigitsBase + <usize>count * 36; // <= (count + 1) * 68 (33 * i16)
+  const rDigitsBase: usize = aScalarsBase + <usize>count * 32; // count * 36
+  const aDigitsBase: usize = rDigitsBase + <usize>count * 36; // <= (count + 1) * 68
 
   // Clear public-key deduplication hash table
   memory.fill(changetype<usize>(PK_HT), 0xff, <usize>(PK_HT_CAP << 2));
@@ -968,23 +992,31 @@ export function verifyEd25519BatchWasm(count: i32, entriesPtr: usize, workPtr: u
     // 6. Accumulate s_sum = (s_sum + z_i * S_i) mod L
     scLoadU32(sigPtr + 32, SC_TMP_S);
     scMul128AddModL(SC_S_SUM, zPtr, SC_TMP_S);
-
-    // 7. Recode 128-bit z_i into 17 signed 8-bit digits
-    recodeSigned8(zPtr, 16, rDigitsBase + <usize>(i * 36), 17);
   }
 
-  // Recode all unique A_j combined scalars (32 bytes -> 33 signed 8-bit digits)
+  const lowBits = windowBits(count + uniqueA + 1);
+  const highBits = windowBits(uniqueA + 1);
+  // Widths 4..8 cover 130..136 bits for R and >=254 bits overall. Even with
+  // incoming carry the final R digit is <= 2^(lowBits-2) + 1. A and B are
+  // reduced mod L = 2^252 + O(2^125), so their last digit is <= 2^(highBits-2) + 1.
+  // Both fit below half the radix, leaving no carry beyond the scratch slots.
+  const lowCount = (128 / lowBits) + 1;
+  const windows = lowCount + (253 - lowCount * lowBits) / highBits + 1;
+  for (let i: i32 = 0; i < count; i++) {
+    const zPtr = entriesPtr + <usize>(i * 120 + 96);
+    recodeWindows(zPtr, 16, rDigitsBase + <usize>(i * 36), lowCount, lowCount, lowBits, highBits);
+  }
   for (let j: i32 = 0; j < uniqueA; j++) {
-    recodeSigned8(aScalarsBase + <usize>(j << 5), 32, aDigitsBase + <usize>(j * 68), 33);
+    recodeWindows(aScalarsBase + <usize>(j << 5), 32, aDigitsBase + <usize>(j * 68), lowCount, windows, lowBits, highBits);
   }
 
   // Recode (-s_sum mod L) for basepoint B at slot `uniqueA`
   scNegModL(SC_NEG_S_SUM, SC_S_SUM);
   const bScalarBytes: usize = changetype<usize>(FE_TMP_BYTES);
   scStoreU32(bScalarBytes, SC_NEG_S_SUM);
-  recodeSigned8(bScalarBytes, 32, aDigitsBase + <usize>(uniqueA * 68), 33);
+  recodeWindows(bScalarBytes, 32, aDigitsBase + <usize>(uniqueA * 68), lowCount, windows, lowBits, highBits);
 
-  // Pass 2: Signed-window Pippenger MSM over 33 windows (k = 32 down to 0)
+  // Pass 2: Signed-window Pippenger MSM from highest to lowest window
   // Computes Q = sum [z_i]R_i + sum [c_j]A_j + [-s_sum]B.
   const totalPtr: usize = changetype<usize>(PIPP_TOTAL);
   const runningPtr: usize = changetype<usize>(PIPP_RUNNING);
@@ -995,19 +1027,22 @@ export function verifyEd25519BatchWasm(count: i32, entriesPtr: usize, workPtr: u
 
   geSetIdentity(totalPtr);
 
-  for (let w: i32 = 32; w >= 0; w--) {
-    if (w < 32) {
-      for (let d: i32 = 0; d < PIPP_WIN_BITS; d++) {
+  for (let w: i32 = windows - 1; w >= 0; w--) {
+    const width = w < lowCount ? lowBits : highBits;
+    const half = 1 << (width - 1);
+    // Horner evaluation shifts by the width of the digit about to be added.
+    if (w < windows - 1) {
+      for (let d: i32 = 0; d < width; d++) {
         geDouble(totalPtr, totalPtr);
       }
     }
 
-    memory.fill(usedBase, 0, <usize>(PIPP_HALF + 1));
+    memory.fill(usedBase, 0, <usize>(half + 1));
 
-    // Accumulate R_i for windows 0..16
-    if (w < 17) {
+    // Accumulate R_i in the lower windows
+    if (w < lowCount) {
       for (let i: i32 = 0; i < count; i++) {
-        const digit: i32 = <i32>load<i16>(rDigitsBase + <usize>(i * 36 + (w << 1)));
+        const digit: i32 = <i32>load<i8>(rDigitsBase + <usize>(i * 36 + w));
         if (digit == 0) continue;
         const neg: bool = digit < 0;
         const bIdx: i32 = neg ? -digit : digit;
@@ -1015,8 +1050,7 @@ export function verifyEd25519BatchWasm(count: i32, entriesPtr: usize, workPtr: u
         const rPtr: usize = rPointsBase + <usize>i * PT_STRIDE;
         if (load<u8>(usedBase + <usize>bIdx) == 0) {
           store<u8>(usedBase + <usize>bIdx, 1);
-          if (neg) geNegCopy(bPtr, rPtr);
-          else memory.copy(bPtr, rPtr, PT_STRIDE);
+          geCopyAffine(bPtr, rPtr, neg);
         } else {
           geAddMixed(bPtr, bPtr, rPtr, neg);
         }
@@ -1025,7 +1059,7 @@ export function verifyEd25519BatchWasm(count: i32, entriesPtr: usize, workPtr: u
 
     // Accumulate unique A_j
     for (let j: i32 = 0; j < uniqueA; j++) {
-      const digit: i32 = <i32>load<i16>(aDigitsBase + <usize>(j * 68 + (w << 1)));
+      const digit: i32 = <i32>load<i8>(aDigitsBase + <usize>(j * 68 + w));
       if (digit == 0) continue;
       const neg: bool = digit < 0;
       const bIdx: i32 = neg ? -digit : digit;
@@ -1033,41 +1067,38 @@ export function verifyEd25519BatchWasm(count: i32, entriesPtr: usize, workPtr: u
       const aPtr: usize = aPointsBase + <usize>j * PT_STRIDE;
       if (load<u8>(usedBase + <usize>bIdx) == 0) {
         store<u8>(usedBase + <usize>bIdx, 1);
-        if (neg) geNegCopy(bPtr, aPtr);
-        else memory.copy(bPtr, aPtr, PT_STRIDE);
+        geCopyAffine(bPtr, aPtr, neg);
       } else {
         geAddMixed(bPtr, bPtr, aPtr, neg);
       }
     }
 
     // Accumulate basepoint B (digit at slot uniqueA)
-    const bDigit: i32 = <i32>load<i16>(aDigitsBase + <usize>(uniqueA * 68 + (w << 1)));
+    const bDigit: i32 = <i32>load<i8>(aDigitsBase + <usize>(uniqueA * 68 + w));
     if (bDigit != 0) {
       const neg: bool = bDigit < 0;
       const bIdx: i32 = neg ? -bDigit : bDigit;
       const bPtr: usize = bucketsBase + <usize>bIdx * PT_STRIDE;
       if (load<u8>(usedBase + <usize>bIdx) == 0) {
         store<u8>(usedBase + <usize>bIdx, 1);
-        if (neg) geNegCopy(bPtr, basePtPtr);
-        else memory.copy(bPtr, basePtPtr, PT_STRIDE);
+        geCopyAffine(bPtr, basePtPtr, neg);
       } else {
         geAddMixed(bPtr, bPtr, basePtPtr, neg);
       }
     }
 
-    // Pippenger running-sum reduction: sum_{b=1..128} b * bucket[b]
+    // Pippenger running-sum reduction: sum_{b=1..half} b * bucket[b]
     let hasAny: bool = false;
-    geSetIdentity(runningPtr);
-    geSetIdentity(winSumPtr);
-    for (let b: i32 = PIPP_HALF; b >= 1; b--) {
+    for (let b: i32 = half; b >= 1; b--) {
       if (load<u8>(usedBase + <usize>b) != 0) {
         const bPtr: usize = bucketsBase + <usize>b * PT_STRIDE;
         if (!hasAny) {
           memory.copy(runningPtr, bPtr, PT_STRIDE);
+          memory.copy(winSumPtr, bPtr, PT_STRIDE);
           hasAny = true;
-        } else {
-          geAdd(runningPtr, runningPtr, bPtr);
+          continue;
         }
+        geAdd(runningPtr, runningPtr, bPtr);
       }
       if (hasAny) {
         geAdd(winSumPtr, winSumPtr, runningPtr);

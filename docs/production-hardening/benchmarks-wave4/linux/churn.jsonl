@@ -1,0 +1,2 @@
+{"outOfOrderAppends":1024,"comparisons":128,"failures":0}
+{"roughExtraHeapBytesPer1024RowIndex":[103877.5,101889],"retainedIndexes":48}

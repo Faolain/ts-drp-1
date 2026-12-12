@@ -641,6 +641,29 @@ function sameMarkSpan(a: CompactedMarkSpan, b: CompactedMarkSpan): boolean {
 }
 
 /**
+ * Replacement maps span starts monotonically. Skip only strictly earlier starts, since
+ * several marks can share a start and a replacement can map distinct starts to one gap.
+ * Canonical projections have at most one span per mark type at each start. Base-only
+ * snapshots can supply spans in arbitrary order, so retain the full scan for those.
+ * @param spans - Spans from the opposite projection.
+ * @returns A membership check for one pass through the query spans.
+ */
+function createSpanMatcher(spans: readonly CompactedMarkSpan[]): (query: CompactedMarkSpan) => boolean {
+	const sorted = spans.every((span, i) => i === 0 || spans[i - 1].start <= span.start);
+	let cursor = 0;
+	let lastStart = -1;
+	return (query) => {
+		if (!sorted || query.start < lastStart) return spans.some((span) => sameMarkSpan(query, span));
+		lastStart = query.start;
+		while (cursor < spans.length && spans[cursor].start < query.start) cursor += 1;
+		for (let i = cursor; i < spans.length && spans[i].start === query.start; i += 1) {
+			if (sameMarkSpan(query, spans[i])) return true;
+		}
+		return false;
+	};
+}
+
+/**
  * Compute minimal remote ProseMirror/TipTap steps to transition an editor from `prevState` to `nextState`,
  * mapping stale mark ranges accurately into post-replacement coordinates before removal.
  */
@@ -677,6 +700,13 @@ export function richTextDeltaToProseMirrorSteps(
 
 	if (marksChanged) {
 		const nextLen = nextText.length;
+		const hasNext = createSpanMatcher(nextMarks);
+		const hasPrev = textDiff === null ? createSpanMatcher(prevMarks) : undefined;
+		// Every inherited mark is checked against the same inserted interval.
+		const coveringInsert =
+			textDiff !== null && textDiff.text.length > 0
+				? nextMarks.filter((span) => span.start <= textDiff.from && span.end >= textDiff.from + textDiff.text.length)
+				: [];
 		// Map previous mark ranges through any text replacement so removals target their EXACT post-replace positions!
 		for (let i = 0; i < prevMarks.length; i += 1) {
 			const prevSpan = prevMarks[i];
@@ -706,7 +736,7 @@ export function richTextDeltaToProseMirrorSteps(
 				markType: prevSpan.markType,
 				...(prevSpan.attrs !== undefined ? { attrs: prevSpan.attrs } : {}),
 			};
-			const stillExact = nextMarks.some((candidate) => sameMarkSpan(mappedSpan, candidate));
+			const stillExact = hasNext(mappedSpan);
 			if (!stillExact && mappedStart < mappedEnd) {
 				steps.push(
 					Object.freeze({
@@ -733,12 +763,8 @@ export function richTextDeltaToProseMirrorSteps(
 			if (inheritsAtInsert) {
 				const insStart = textDiff.from;
 				const insEnd = textDiff.from + textDiff.text.length;
-				const coveredInNext = nextMarks.some(
-					(candidate) =>
-						candidate.markType === prevSpan.markType &&
-						markAttrsEqual(candidate.attrs, prevSpan.attrs) &&
-						candidate.start <= insStart &&
-						candidate.end >= insEnd
+				const coveredInNext = coveringInsert.some(
+					(candidate) => candidate.markType === prevSpan.markType && markAttrsEqual(candidate.attrs, prevSpan.attrs)
 				);
 				if (!coveredInNext) {
 					steps.push(
@@ -758,7 +784,7 @@ export function richTextDeltaToProseMirrorSteps(
 		// Add every mark span present in nextMarks not already matched verbatim after mapping.
 		for (let i = 0; i < nextMarks.length; i += 1) {
 			const nextSpan = nextMarks[i];
-			const alreadyExact = textDiff === null && prevMarks.some((candidate) => sameMarkSpan(nextSpan, candidate));
+			const alreadyExact = hasPrev?.(nextSpan) === true;
 			if (!alreadyExact && nextSpan.start < nextSpan.end) {
 				steps.push(
 					Object.freeze({

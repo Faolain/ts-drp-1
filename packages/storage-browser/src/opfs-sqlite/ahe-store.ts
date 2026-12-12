@@ -372,13 +372,26 @@ function applyAheWrite(db: SqliteSyncDb, write: StorageAdapterWrite): void {
 	}
 }
 
-function loadAheFacts(db: SqliteSyncDb, prepared: PreparedStorageAdapterCommand): readonly StorageAdapterFact[] {
+type StagedGenerationFacts = {
+	head?: Extract<StorageAdapterFact, { kind: "head" }>;
+	generation?: Extract<StorageAdapterFact, { kind: "generation" }>;
+};
+
+function loadAheFacts(
+	db: SqliteSyncDb,
+	prepared: PreparedStorageAdapterCommand,
+	staged?: StagedGenerationFacts
+): readonly StorageAdapterFact[] {
 	const t = OPFS_ROOM_TABLES.ahe;
 	const facts: StorageAdapterFact[] = [];
 	const loadedBlobs = new Set<BlobDigest>();
 	const loadedPromotions = new Set<string>();
 
 	const loadGeneration = (objectId: StorageObjectId, generationId: GenerationId): void => {
+		if (staged?.generation?.objectId === objectId && staged.generation.generationId === generationId) {
+			facts.push(staged.generation);
+			return;
+		}
 		const row = db
 			.prepare(`SELECT record FROM ${t.generations} WHERE object_id = ? AND generation_id = ?`)
 			.get(objectId, generationId);
@@ -393,12 +406,18 @@ function loadAheFacts(db: SqliteSyncDb, prepared: PreparedStorageAdapterCommand)
 		});
 		if (!classified.ok) throw new PersistedStorageError(classified.reason);
 		if (classified.value.kind !== "generation") throw new PersistedStorageError("NON_CANONICAL_RECORD");
-		facts.push({ kind: "generation", objectId, generationId, generationRecord: classified.value.record });
+		const fact = { kind: "generation" as const, objectId, generationId, generationRecord: classified.value.record };
+		if (staged !== undefined) staged.generation = fact;
+		facts.push(fact);
 	};
 
 	for (const req of prepared.requirements) {
 		switch (req.kind) {
 			case "head": {
+				if (staged?.head?.objectId === req.objectId) {
+					facts.push(staged.head);
+					break;
+				}
 				const row = db.prepare(`SELECT head_record FROM ${t.objects} WHERE object_id = ?`).get(req.objectId);
 				const classified = classifyPersistedState({
 					kind: "head",
@@ -408,7 +427,9 @@ function loadAheFacts(db: SqliteSyncDb, prepared: PreparedStorageAdapterCommand)
 				});
 				if (!classified.ok) throw new PersistedStorageError(classified.reason);
 				if (classified.value.kind !== "head") throw new PersistedStorageError("NON_CANONICAL_RECORD");
-				facts.push({ kind: "head", objectId: req.objectId, headRecord: classified.value.record });
+				const fact = { kind: "head" as const, objectId: req.objectId, headRecord: classified.value.record };
+				if (staged !== undefined) staged.head = fact;
+				facts.push(fact);
 				break;
 			}
 			case "generation-page": {
@@ -502,21 +523,21 @@ function verifyAheClosure(
 ): StoreResult<unknown> {
 	const t = OPFS_ROOM_TABLES.ahe;
 	const session = storageAdapterClosureVerifier.start(generation, mode);
+	// One indexed lookup per reference. An absent promotion returns no row, while
+	// a dangling promotion returns a row with NULL bytes (distinct verifier failures).
 	for (
 		let req = storageAdapterClosureVerifier.next(session);
 		req !== null;
 		req = storageAdapterClosureVerifier.next(session)
 	) {
-		if (req.kind === "promotion") {
-			const present =
-				db
-					.prepare(`SELECT 1 FROM ${t.promotions} WHERE object_id = ? AND generation_id = ? AND digest = ?`)
-					.get(objectId, generation.generationId, req.reference.digest) !== undefined;
-			storageAdapterClosureVerifier.acceptPromotion(session, present);
-		} else {
-			const row = db.prepare(`SELECT bytes FROM ${t.blobs} WHERE digest = ?`).get(req.reference.digest);
-			storageAdapterClosureVerifier.acceptBlob(session, row === undefined ? null : row.bytes);
-		}
+		const row = db
+			.prepare(
+				`SELECT b.bytes FROM ${t.promotions} p LEFT JOIN ${t.blobs} b ON b.digest = p.digest
+				 WHERE p.object_id = ? AND p.generation_id = ? AND p.digest = ?`
+			)
+			.get(objectId, generation.generationId, req.reference.digest);
+		storageAdapterClosureVerifier.acceptPromotion(session, row !== undefined);
+		if (row !== undefined) storageAdapterClosureVerifier.acceptBlob(session, row.bytes);
 	}
 	return storageAdapterClosureVerifier.finish(session);
 }
@@ -1533,8 +1554,12 @@ export async function createOpfsBrowserRoomAheDurableStore(
 				}
 				const stepResults: StoreResult<unknown>[] = [];
 				let completedGeneration: GenerationRecord | undefined;
+				// After beginGeneration, only blobs and promotions can change until the
+				// final completeGeneration. Reuse classified metadata in this synchronous
+				// transaction only, never blob bytes or promotion evidence.
+				const staged: StagedGenerationFacts = {};
 				for (const step of steps) {
-					const facts = loadAheFacts(db, step.prepared);
+					const facts = loadAheFacts(db, step.prepared, step.kind === "beginGeneration" ? undefined : staged);
 					let evaluation = evaluateStorageAdapterCommand(step.prepared, facts);
 					if (step.kind === "completeGeneration") {
 						if (!evaluation.result.ok && evaluation.result.reason !== "INVALID_ARGUMENT") {

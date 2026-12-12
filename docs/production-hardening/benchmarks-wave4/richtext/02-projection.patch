@@ -1,0 +1,142 @@
+--- a/packages/blueprints/src/richtext/yata-peritext.ts
++++ b/packages/blueprints/src/richtext/yata-peritext.ts
+@@ -722,12 +722,22 @@
+ 
+ /** Find the visible character index of a given character `itemId` (`before` = strictly before; `after` = including). */
+ export function resolveAnchorToVisibleOffset(state: RichTextState, anchor: PeritextAnchor): number {
++	return resolveProjectedAnchor(state, anchor);
++}
++
++interface MarkEndpoints {
++	positions: number[];
++	complete: boolean;
++}
++
++function resolveProjectedAnchor(state: RichTextState, anchor: PeritextAnchor, check?: MarkEndpoints): number {
+ 	const index = getRuntimeIndex(state);
+ 	if (anchor.side === "start") return 0;
+ 	if (anchor.side === "end") return index.visibleLength;
+ 	if (anchor.itemId === null) return 0;
+ 	const runIdx = findRunContainingIndexed(index, anchor.itemId);
+ 	if (runIdx < 0) {
++		if (check !== undefined) check.complete = false;
+ 		return anchor.side === "before" ? 0 : index.visibleLength;
+ 	}
+ 	const run = index.effectiveRuns[runIdx];
+@@ -1945,9 +1955,61 @@
+  * Runs in O(M log M) time independent of document text length!
+  */
+ export function resolveRichTextMarks(state: RichTextState): readonly CompactedMarkSpan[] {
+-	return resolveRichTextMarksInternal(state, false).marks;
++	const prior = projections.get(state);
++	if (prior !== undefined) return prior.marks;
++	const pending = projectedInserts.get(state);
++	if (pending !== undefined) {
++		projectedInserts.delete(state);
++		if (!pending.prior.positions.includes(pending.pos)) return translateProjection(state, pending);
++	}
++	const check: MarkEndpoints = { positions: [], complete: true };
++	const marks = resolveRichTextMarksInternal(state, false, check).marks;
++	// Base-only snapshots bypass the sweep, so we do not have their endpoints.
++	if (check.complete && check.positions.length > 0 && !getRuntimeIndex(state).overlapAuthors.size) {
++		projections.set(state, { marks, positions: Int32Array.from(check.positions) });
++	}
++	return marks;
+ }
+ 
++interface MarkProjection {
++	readonly marks: readonly CompactedMarkSpan[];
++	readonly positions: Int32Array;
++}
++
++const projections = new WeakMap<RichTextState, MarkProjection>();
++interface ProjectedInsert {
++	readonly prior: MarkProjection;
++	readonly pos: number;
++	readonly added: number;
++}
++const projectedInserts = new WeakMap<RichTextState, ProjectedInsert>();
++
++/** Only insertions strictly away from ALL raw endpoints preserve the sweep's event order. */
++function advanceMarkProjection(state: RichTextState, next: RichTextState, index: RichTextRuntimeIndex,
++	outcome: Exclude<InsertIntegrationOutcome, Readonly<{ changed: false }>>, added: number): void {
++	const prior = projections.get(state);
++	if (prior === undefined || outcome.kind === "rebuild" || index.overlapAuthors.size > 0) return;
++	const prefix = ensurePrefixVisible(index);
++	const pos = outcome.kind === "coalesce" ? prefix[outcome.idx + 1] :
++		outcome.kind === "insertSingle" ? prefix[outcome.idx] :
++		prefix[outcome.splitIdx] + next.runs[outcome.splitIdx].len;
++	// Ties, including hidden removals, boundary marks and zero-width marks, require a full sweep.
++	projectedInserts.set(next, { prior, pos, added });
++}
++
++function translateProjection(next: RichTextState, { prior, pos, added }: ProjectedInsert): readonly CompactedMarkSpan[] {
++	const positions = prior.positions.slice();
++	for (let i = 0; i < positions.length; i++) if (positions[i] > pos) positions[i] += added;
++	const marks: CompactedMarkSpan[] = [];
++	for (const span of prior.marks) {
++		marks.push(span.end <= pos ? span : Object.freeze({ ...span,
++			start: span.start > pos ? span.start + added : span.start,
++			end: span.end + added }));
++	}
++	projections.set(next, { marks: Object.freeze(marks), positions });
++	return marks;
++}
++
+ /**
+  * Resolve all active Peritext marks (compacted `base.marks` + `base.boundaryMarks` + active-epoch `markOps`) into
+  * canonical sorted, merged, non-empty `CompactedMarkSpan[]` strictly within `[0, visibleLength]`.
+@@ -1957,7 +2019,8 @@
+  */
+ function resolveRichTextMarksInternal(
+ 	state: RichTextState,
+-	computeBoundaries: boolean
++	computeBoundaries: boolean,
++	check?: MarkEndpoints
+ ): Readonly<{
+ 	marks: readonly CompactedMarkSpan[];
+ 	boundaryMarks: readonly CompactedBoundaryMark[] | undefined;
+@@ -2048,8 +2111,9 @@
+ 					? { side: "end", itemId: null }
+ 					: { side: "before", itemId: ["", clampedEnd] }
+ 				: { side: "after", itemId: ["", clampedEnd - 1] };
+-		const s = resolveAnchorToVisibleOffset(state, startAnchor);
+-		const e = resolveAnchorToVisibleOffset(state, endAnchor);
++		const s = resolveProjectedAnchor(state, startAnchor, check);
++		const e = resolveProjectedAnchor(state, endAnchor, check);
++		if (check !== undefined) check.positions.push(s, e);
+ 		if (s <= e) {
+ 			pushOp({
+ 				kind: "addMark",
+@@ -2071,8 +2135,9 @@
+ 				bm.pos === 0 ? { side: "start", itemId: null } : { side: "after", itemId: ["", bm.pos - 1] };
+ 			const endAnchor: PeritextAnchor =
+ 				bm.pos >= baseLen ? { side: "end", itemId: null } : { side: "before", itemId: ["", bm.pos] };
+-			const s = resolveAnchorToVisibleOffset(state, startAnchor);
+-			const e = resolveAnchorToVisibleOffset(state, endAnchor);
++			const s = resolveProjectedAnchor(state, startAnchor, check);
++			const e = resolveProjectedAnchor(state, endAnchor, check);
++			if (check !== undefined) check.positions.push(s, e);
+ 			if (s <= e) {
+ 				pushOp({
+ 					kind: bm.remove === true ? "removeMark" : "addMark",
+@@ -2089,8 +2154,9 @@
+ 	// 2. Apply active-epoch Peritext mark ops in canonical ascending `opId` order.
+ 	for (let i = 0; i < state.markOps.length; i += 1) {
+ 		const op = state.markOps[i];
+-		const s = resolveAnchorToVisibleOffset(state, op.start);
+-		const e = resolveAnchorToVisibleOffset(state, op.end);
++		const s = resolveProjectedAnchor(state, op.start, check);
++		const e = resolveProjectedAnchor(state, op.end, check);
++		if (check !== undefined) check.positions.push(s, e);
+ 		if (s <= e) {
+ 			pushOp({
+ 				kind: op.kind,
+@@ -3971,6 +4037,7 @@
+ 	itemId: RichTextItemId,
+ 	addedLen: number
+ ): void {
++	advanceMarkProjection(prevState, nextState, prevIndex, outcome, addedLen);
+ 	stateIndexCache.delete(prevState);
+ 	applyInsertedIndexMutation(prevIndex, nextState.runs, outcome, itemId, addedLen);
+ 	stateIndexCache.set(nextState, prevIndex);

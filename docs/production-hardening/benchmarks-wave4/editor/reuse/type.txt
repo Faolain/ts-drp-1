@@ -1,0 +1,2 @@
+> ts-drp-example-richtext-editor@0.11.0 typecheck /tmp/benchmark/baseline/examples/richtext-editor
+> tsc --noEmit

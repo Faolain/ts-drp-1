@@ -1,0 +1,39 @@
+--- a/packages/storage-browser/src/opfs-sqlite/engine.ts
++++ b/packages/storage-browser/src/opfs-sqlite/engine.ts
+@@ -378,20 +378,15 @@
+ 			await poolUtil.reserveMinimumCapacity(OPFS_SAHPOOL_INITIAL_CAPACITY);
+ 		}
+ 		rawDb = new poolUtil.OpfsSAHPoolDb(OPFS_ROOM_DB_FILENAME);
++		// SQLite-WASM OPFS WAL requires EXCLUSIVE before any database access.
++		// This SAHPool already has a single DedicatedWorker owner for the room.
++		rawDb.exec("PRAGMA locking_mode = EXCLUSIVE;");
+ 		rawDb.exec("PRAGMA foreign_keys = ON;");
+-		// The room's dedicated OPFS SAHPool VFS is already exclusively owned by this single
+-		// DedicatedWorker connection (OS-level FileSystemSyncAccessHandle locks). Keeping
+-		// locking_mode=EXCLUSIVE + a 16 MiB WASM page cache eliminates per-SELECT xLock/xRead/xUnlock
+-		// round-trips into OPFS while preserving synchronous=FULL crash-atomicity on every COMMIT.
+-		rawDb.exec("PRAGMA locking_mode = EXCLUSIVE;");
+ 		rawDb.exec("PRAGMA cache_size = -16384;");
+-		// PERSIST zeroes the rollback journal header in-place instead of calling SyncAccessHandle.truncate()
+-		// (ftruncate + inode/extent metadata fsync on every commit) while preserving 100% synchronous=FULL
+-		// crash-atomicity via SyncAccessHandle.flush() without WAL shared memory or COOP/COEP headers.
+-		rawDb.exec("PRAGMA journal_mode = PERSIST;");
+-		// Bound the persistent rollback journal to 1 MiB so large snapshot reclamation
+-		// transactions cannot retain arbitrarily large OPFS quota while normal small
+-		// transactions avoid per-commit ftruncate/extent metadata fsyncs.
++		rawDb.exec("PRAGMA journal_mode = WAL;");
++		// 240 frames at the default 4 KiB per page. Neither the checkpoint
++		// threshold nor the retained file limit bounds an in-flight transaction.
++		rawDb.exec("PRAGMA wal_autocheckpoint = 240;");
+ 		rawDb.exec("PRAGMA journal_size_limit = 1048576;");
+ 		rawDb.exec("PRAGMA synchronous = FULL;");
+ 		rawDb.exec("PRAGMA temp_store = MEMORY;");
+@@ -421,7 +416,7 @@
+ 				`Expected PRAGMA synchronous=FULL (2), observed ${String(synchronous)}`
+ 			);
+ 		}
+-		if (!["truncate", "persist", "delete", "wal"].includes(journalMode)) {
++		if (journalMode !== "wal") {
+ 			throw new OpfsSqliteError(
+ 				"ROOM_DATABASE_UNSUPPORTED_DURABILITY",
+ 				`Unexpected PRAGMA journal_mode=${journalMode}`

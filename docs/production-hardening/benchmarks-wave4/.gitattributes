@@ -1,0 +1,9 @@
+# Unified diffs need a leading context space even on empty or tab-indented lines.
+*.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+# Fold raw benchmark records by default. Keep harnesses and candidate diffs visible.
+*.cpu linguist-generated=true
+*.json linguist-generated=true
+*.jsonl linguist-generated=true
+*.err linguist-generated=true
+*.txt linguist-generated=true
+SHA256SUMS linguist-generated=true

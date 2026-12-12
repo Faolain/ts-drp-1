@@ -249,6 +249,7 @@ import {
 	type AuthorSequenceVectorKind,
 	type AuthorSvDiffResult,
 	type AuthorSvFallbackReason,
+	AuthorSvMemo,
 	type AuthorSvVertexEntry,
 	buildAuthorSequenceVector,
 	diffAuthorSequenceVector,
@@ -28577,6 +28578,7 @@ function releaseRetainedReplayPrefix(registration: V3PlaneRegistration): void {
 }
 
 function retireRetainedReplay(registration: V3PlaneRegistration): void {
+	AuthorSvMemo.retire(registration);
 	const previous = registration.retainedReplayReadPhase;
 	registration.retainedReplayReadPhase = { kind: "retired" };
 	if (previous?.kind === "closing") previous.resume();
@@ -29815,6 +29817,66 @@ function deriveApplicationProjectionOrder(
 	}
 }
 
+// A digest keeps its numeric position until the first wide shift. At that point interpret
+// each position as block id * width + offset. The initial blocks partition the existing
+// positions exactly, so promotion requires no map rewrites. Blocks are indexed by creation
+// id and linked in projection order. A split leaves both halves at least half full.
+const PROJECTION_BLOCK_WIDTH = 96;
+type ProjectionRankBlock = { first: number; next: ProjectionRankBlock | undefined };
+type ProjectionRanks = {
+	positions: Map<string, number>;
+	blocks: ProjectionRankBlock[] | undefined;
+};
+
+function projectionRank(ranks: ProjectionRanks, digest: string): number | undefined {
+	const position = ReflectApply(MapPrototypeGet, ranks.positions, [digest]) as number | undefined;
+	if (position === undefined || ranks.blocks === undefined) return position;
+	const block = ranks.blocks[Math.floor(position / PROJECTION_BLOCK_WIDTH)] as ProjectionRankBlock;
+	return block.first + (position % PROJECTION_BLOCK_WIDTH);
+}
+
+// Keep the flat order for native copies. Only rewrite map entries within the insertion
+// block, and advance the start of each subsequent block by one.
+function insertProjectionDigest(order: string[], ranks: ProjectionRanks, at: number, digest: string): void {
+	const width = PROJECTION_BLOCK_WIDTH;
+	if (ranks.blocks === undefined) {
+		if (order.length - at < width) {
+			if (at === order.length) order.push(digest);
+			else order.splice(at, 0, digest);
+			for (let i = at; i < order.length; i++) ReflectApply(MapPrototypeSet, ranks.positions, [order[i], i]);
+			return;
+		}
+		const blocks: ProjectionRankBlock[] = [];
+		for (let first = 0; first < order.length; first += width) {
+			const block = { first, next: undefined };
+			const previous = blocks.at(-1);
+			if (previous !== undefined) previous.next = block;
+			blocks.push(block);
+		}
+		ranks.blocks = blocks;
+	}
+
+	// Use the displaced digest's block, or the final block on append. Promotion requires
+	// a nonempty order; the anchor is never in the map.
+	const neighbor = order[at === order.length ? at - 1 : at];
+	const position = ReflectApply(MapPrototypeGet, ranks.positions, [neighbor]) as number;
+	const id = Math.floor(position / width);
+	const block = ranks.blocks[id] as ProjectionRankBlock;
+	order.splice(at, 0, digest);
+	for (let next = block.next; next !== undefined; next = next.next) next.first++;
+	const end = block.next?.first ?? order.length;
+	if (end - block.first > width) {
+		const first = block.first + width / 2;
+		const rightId = ranks.blocks.length;
+		block.next = { first, next: block.next };
+		ranks.blocks.push(block.next);
+		for (let i = first; i < end; i++)
+			ReflectApply(MapPrototypeSet, ranks.positions, [order[i], rightId * width + i - first]);
+	}
+	for (let i = at; i < (block.next?.first ?? end); i++)
+		ReflectApply(MapPrototypeSet, ranks.positions, [order[i], id * width + i - block.first]);
+}
+
 type ApplicationProjectionOrderMemo = Readonly<{
 	payload: PreparedV3LivePayload;
 	graphVersion: number;
@@ -29834,7 +29896,9 @@ type ApplicationProjectionOrderMemo = Readonly<{
 	derived?: Readonly<{
 		projected: Map<string, EpochVertex>;
 		digests: string[];
-		ranks: Map<string, number>;
+		ranks: ProjectionRanks;
+		// Give cursors only this identity, never a reference to the mutable rank index.
+		lineage: object;
 		inserted: string[];
 		order: Readonly<{ objectId: string; epoch: number; anchorDigest: string; controlDigests: readonly string[] }>;
 	}>;
@@ -29912,7 +29976,7 @@ function extendApplicationProjectionOrder(
 		let last = -1;
 		for (const dependency of dependencies) {
 			if (dependency === anchorDigest) continue;
-			const position = ReflectApply(MapPrototypeGet, ranks, [dependency]) as number | undefined;
+			const position = projectionRank(ranks, dependency);
 			if (position === undefined) return undefined;
 			if (position > last) last = position;
 		}
@@ -29926,9 +29990,7 @@ function extendApplicationProjectionOrder(
 		}
 		let at = last + 1;
 		while (at < order.length && (order[at] as string) < digest) at++;
-		order.splice(at, 0, digest);
-		for (let position = at; position < order.length; position++)
-			ReflectApply(MapPrototypeSet, ranks, [order[position] as string, position]);
+		insertProjectionDigest(order, ranks, at, digest);
 		ReflectApply(MapPrototypeSet, projected, [digest, projectedVertex]);
 		derived.inserted.push(digest);
 	}
@@ -30049,7 +30111,11 @@ function currentApplicationProjectionOrderMemo(registration: V3PlaneRegistration
 					derived: {
 						projected: projection.vertices,
 						digests,
-						ranks: new IntrinsicMap(digests.map((digest, position) => [digest, position] as const)),
+						lineage: ObjectFreeze({}),
+						ranks: {
+							blocks: undefined,
+							positions: new IntrinsicMap(digests.map((digest, position) => [digest, position] as const)),
+						},
 						inserted: [],
 						order: ObjectFreeze({
 							objectId: projection.order.objectId,
@@ -30137,7 +30203,7 @@ export function readV3ApplicationProjectionOrderTail(
 		const since = input.since;
 		const continued =
 			since !== undefined &&
-			since.lineage === derived &&
+			since.lineage === derived.lineage &&
 			NumberIsSafeInteger(since.inserted) &&
 			since.inserted >= 0 &&
 			since.inserted <= derived.inserted.length;
@@ -30150,12 +30216,11 @@ export function readV3ApplicationProjectionOrderTail(
 			objectId: derived.order.objectId,
 			epoch: derived.order.epoch,
 			anchorDigest: derived.order.anchorDigest,
-			cursor: ObjectFreeze({ lineage: derived, inserted: derived.inserted.length }),
+			cursor: ObjectFreeze({ lineage: derived.lineage, inserted: derived.inserted.length }),
 			continued,
 			size: derived.digests.length,
 			inserted: ObjectFreeze(inserted),
-			rank: (digest: string): number | undefined =>
-				ReflectApply(MapPrototypeGet, ranks, [digest]) as number | undefined,
+			rank: (digest: string): number | undefined => projectionRank(ranks, digest),
 			isControl: (digest: string): boolean => ReflectApply(SetPrototypeHas, controls, [digest]) as boolean,
 		});
 	} catch {
@@ -33622,28 +33687,34 @@ function foldApplicationProjection(
 	charges: Map<string, number>
 ): BlueprintStateMachine | undefined {
 	const anchorDigest = registration.payload.provenance.anchorDigest;
-	let projection: ReturnType<typeof deriveApplicationProjectionOrder>;
+	let digests: readonly string[];
+	let projected = vertices;
 	try {
-		const index = new CausalityIndex(vertices, topologicalOrder(vertices, anchorDigest), {
+		const order = topologicalOrder(vertices, anchorDigest);
+		const index = new CausalityIndex(vertices, order, {
 			initialByteCharges: charges,
 			maxEpochBytes: registration.payload.parameters.maxEpochBytes,
 			maxEpochVertices: registration.payload.parameters.maxEpochVertices,
 		});
-		projection = deriveApplicationProjectionOrder(
-			registration.payload,
-			vertices,
-			new IntrinsicSet(registration.controlVertices),
-			index
-		);
+		const controls = new IntrinsicSet(registration.controlVertices);
+		if (controls.size === 0) {
+			// The validated dependencies are already distinct antichains. Without controls,
+			// projection only sorts those edges, which cannot change the minimum-hash Kahn order.
+			digests = order;
+		} else {
+			const projection = deriveApplicationProjectionOrder(registration.payload, vertices, controls, index);
+			if (projection === undefined) return undefined;
+			digests = projection.order.digests;
+			projected = projection.vertices;
+		}
 	} catch {
 		// Graph capacity and shape are judged by their own checks, not by this bound.
 		return undefined;
 	}
-	if (projection === undefined) return undefined;
 	const machine = base.fork();
-	for (const hash of topologicalOrder(projection.vertices, anchorDigest)) {
+	for (const hash of digests) {
 		if (hash === anchorDigest) continue;
-		const vertex = projection.vertices.get(hash);
+		const vertex = projected.get(hash);
 		const identity = authors.get(hash);
 		if (vertex === undefined || identity === undefined) return undefined;
 		machine.apply(vertex.operation, ObjectFreeze({ author: identity.author }));
@@ -37092,28 +37163,35 @@ export function readV3AuthorSequenceVector(
 	if (aclAuthors === undefined || aclAuthors.length === 0 || aclAuthors.length > AUTHOR_SV_V2_MAX_AUTHORS) {
 		return undefined;
 	}
-	const aclAuthorSet = new IntrinsicSet<string>(aclAuthors);
-	const heldSequencesByAuthor = new IntrinsicMap<string, number[]>();
-	const heldVertices: Array<Readonly<{ author: string; authorSequence: number; digest: string }>> = [];
-	for (const [digest, identity] of registration.closeAuthors) {
-		if (ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [digest]) === true) continue;
-		if (!registration.index.has(digest)) continue;
-		if (!aclAuthorSet.has(identity.author)) return undefined;
-		let seqs = heldSequencesByAuthor.get(identity.author);
-		if (seqs === undefined) {
-			seqs = [];
-			heldSequencesByAuthor.set(identity.author, seqs);
+	const memo = AuthorSvMemo.current(registration, registration.payload.provenance.anchorDigest, aclAuthors);
+	const build = (): AuthorSequenceVector | undefined => {
+		const aclAuthorSet = new IntrinsicSet<string>(aclAuthors);
+		const heldSequencesByAuthor = new IntrinsicMap<string, number[]>();
+		const heldVertices: Array<Readonly<{ author: string; authorSequence: number; digest: string }>> = [];
+		for (const [digest, identity] of registration.closeAuthors) {
+			if (ReflectApply(SetPrototypeHas, registration.quarantinedDigests, [digest]) === true) continue;
+			if (!registration.index.has(digest)) continue;
+			if (!aclAuthorSet.has(identity.author)) return undefined;
+			let seqs = heldSequencesByAuthor.get(identity.author);
+			if (seqs === undefined) {
+				seqs = [];
+				heldSequencesByAuthor.set(identity.author, seqs);
+			}
+			seqs.push(identity.authorSequence);
+			heldVertices.push({ author: identity.author, authorSequence: identity.authorSequence, digest });
 		}
-		seqs.push(identity.authorSequence);
-		heldVertices.push({ author: identity.author, authorSequence: identity.authorSequence, digest });
-	}
-	return buildAuthorSequenceVector({
-		epochAnchorDigest: registration.payload.provenance.anchorDigest,
-		authors: aclAuthors,
-		heldSequencesByAuthor,
-		heldVertices,
-		kind,
-	});
+		return buildAuthorSequenceVector(
+			{
+				epochAnchorDigest: registration.payload.provenance.anchorDigest,
+				authors: aclAuthors,
+				heldSequencesByAuthor,
+				heldVertices,
+				kind,
+			},
+			memo
+		);
+	};
+	return memo === undefined ? build() : memo.read(kind, build);
 }
 
 /**
@@ -37445,12 +37523,15 @@ export async function diffV3AuthorSequenceVector(
 			envelopeBytes: PLACEHOLDER_SV_ENVELOPE_BYTES,
 		});
 	}
-	const metaDiff = diffAuthorSequenceVector({
-		localAnchorDigest: localAnchor,
-		localAuthors: aclAuthors,
-		localVertices: metaVertices,
-		remoteSv,
-	});
+	const metaDiff = diffAuthorSequenceVector(
+		{
+			localAnchorDigest: localAnchor,
+			localAuthors: aclAuthors,
+			localVertices: metaVertices,
+			remoteSv,
+		},
+		AuthorSvMemo.current(registration, localAnchor, aclAuthors)
+	);
 	if (metaDiff.mode === "fallback-exact") {
 		return metaDiff;
 	}

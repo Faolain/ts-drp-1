@@ -1,0 +1,28 @@
+{"seed":"0x14d0001","plans":7408,"vectors":1165,"batches":19340,"deltas":6301,"fallbacks":1107,"errors":0}
+{"node":"v22.23.4","arch":"x64","platform":"linux","clock":"thread CPU","units":"median microseconds / operation, 7 alternating blocks"}
+{"label":"32x8 cold-full","baseline_us":500.25,"indexed_us":500,"speedup":1,"n":4,"m":4}
+{"label":"32x8 cold-empty","baseline_us":62.44,"indexed_us":62.5,"speedup":1,"n":16,"m":16}
+{"label":"32x8 cold-partial","baseline_us":147.75,"indexed_us":250,"speedup":0.59,"n":4,"m":4}
+{"label":"32x8 warm-full","baseline_us":500,"indexed_us":0,"speedup":null,"n":4,"m":160}
+{"label":"32x8 warm-partial","baseline_us":249.75,"indexed_us":20.83,"speedup":11.99,"n":4,"m":48}
+{"label":"32x8 warm-vary1in53","baseline_us":625,"indexed_us":0,"speedup":null,"n":16,"m":160}
+{"label":"32x8 warm-read-encode","baseline_us":500,"indexed_us":0,"speedup":null,"n":4,"m":160}
+{"label":"32x8 fanout16-incl-cold","baseline_us":10972,"indexed_us":500.5,"speedup":21.92,"n":1,"m":2}
+{"label":"128x4 cold-full","baseline_us":1000,"indexed_us":1700.5,"speedup":0.59,"n":4,"m":4}
+{"label":"128x4 cold-empty","baseline_us":125,"indexed_us":62.5,"speedup":2,"n":16,"m":16}
+{"label":"128x4 cold-partial","baseline_us":998.5,"indexed_us":1000,"speedup":1,"n":4,"m":4}
+{"label":"128x4 warm-full","baseline_us":1249.75,"indexed_us":0,"speedup":null,"n":4,"m":160}
+{"label":"128x4 warm-partial","baseline_us":1000,"indexed_us":20.81,"speedup":48.05,"n":4,"m":48}
+{"label":"128x4 warm-vary1in53","baseline_us":1561.81,"indexed_us":0,"speedup":null,"n":16,"m":160}
+{"label":"128x4 warm-read-encode","baseline_us":1500,"indexed_us":6.25,"speedup":240,"n":4,"m":160}
+{"label":"128x4 fanout16-incl-cold","baseline_us":22983,"indexed_us":1500,"speedup":15.32,"n":1,"m":2}
+{"label":"256x4 cold-full","baseline_us":2709.25,"indexed_us":2750.25,"speedup":0.99,"n":4,"m":4}
+{"label":"256x4 cold-empty","baseline_us":312.44,"indexed_us":187.5,"speedup":1.67,"n":16,"m":16}
+{"label":"256x4 cold-partial","baseline_us":2250.25,"indexed_us":2000,"speedup":1.13,"n":4,"m":4}
+{"label":"256x4 warm-full","baseline_us":2990,"indexed_us":0,"speedup":null,"n":4,"m":160}
+{"label":"256x4 warm-partial","baseline_us":2000.25,"indexed_us":20.83,"speedup":96.01,"n":4,"m":48}
+{"label":"256x4 warm-vary1in53","baseline_us":2937,"indexed_us":6.26,"speedup":469.45,"n":16,"m":160}
+{"label":"256x4 warm-read-encode","baseline_us":3250,"indexed_us":12.5,"speedup":260,"n":4,"m":160}
+{"label":"256x4 fanout16-incl-cold","baseline_us":53797,"indexed_us":4000,"speedup":13.45,"n":1,"m":2}
+{"label":"256x4 append16-incl-cold","baseline_us":85985,"indexed_us":4870,"speedup":17.66,"n":1,"m":2}
+{"guard":1628583}

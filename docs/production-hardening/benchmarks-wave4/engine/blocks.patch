@@ -1,0 +1,194 @@
+--- a/packages/node/src/v3-live.ts
++++ b/packages/node/src/v3-live.ts
+@@ -29668,6 +29668,110 @@
+ 	}
+ }
+ 
++interface ProjectionBlock {
++	first: number;
++	max: string;
++	slots: ProjectionSlot[];
++}
++interface ProjectionSlot {
++	readonly digest: string;
++	block: ProjectionBlock;
++	offset: number;
++}
++
++/** Insertion-only variable-size leaves. Order is Kahn's order, not global hash order. */
++class ProjectionRanks {
++	private flat: string[] = [];
++	private blocked = false;
++	private readonly byDigest = new IntrinsicMap<string, ProjectionSlot | number>();
++	private readonly blocks: ProjectionBlock[] = [{ first: 0, max: "", slots: [] }];
++	length = 0;
++
++	constructor(digests: readonly string[]) {
++		for (const digest of digests) this.insertAfter(this.length - 1, digest);
++	}
++
++	rank(digest: string): number | undefined {
++		const slot = ReflectApply(MapPrototypeGet, this.byDigest, [digest]) as ProjectionSlot | number | undefined;
++		if (typeof slot === "number") return slot;
++		return slot === undefined ? undefined : slot.block.first + slot.offset;
++	}
++
++	snapshot(): string[] {
++		return [...this.flat];
++	}
++
++	insertAfter(lastDependency: number, digest: string): void {
++		if (!this.blocked) {
++			let at = lastDependency + 1;
++			while (at < this.length && (this.flat[at] as string) < digest) at++;
++			// Small rank shifts do not justify slot allocation. Promote once on the first wide shift.
++			if (this.length - at < 96) {
++				if (at === this.length) this.flat.push(digest);
++				else this.flat.splice(at, 0, digest);
++				this.length++;
++				for (let j = at; j < this.length; j++) ReflectApply(MapPrototypeSet, this.byDigest, [this.flat[j], j]);
++				return;
++			}
++			const previous = this.flat;
++			this.flat = [];
++			this.length = 0;
++			this.blocked = true;
++			for (const old of previous) this.insertAfter(this.length - 1, old);
++		}
++		const blocks = this.blocks;
++		let i = blocks.length - 1;
++		let block = blocks[i] as ProjectionBlock;
++		let at = block.slots.length;
++		const min = lastDependency + 1;
++		if (min !== this.length) {
++			// Skip a whole leaf iff it is before min or every key is smaller.
++			i = 0;
++			for (; i < blocks.length; i++) {
++				block = blocks[i] as ProjectionBlock;
++				if (block.first + block.slots.length <= min || block.max < digest) continue;
++				at = Math.max(0, min - block.first);
++				while (at < block.slots.length && (block.slots[at] as ProjectionSlot).digest < digest) at++;
++				if (at < block.slots.length) break;
++			}
++			if (i === blocks.length) {
++				i--;
++				block = blocks[i] as ProjectionBlock;
++				at = block.slots.length;
++			}
++		}
++		if (at === block.slots.length && at >= 96 && i + 1 === blocks.length) {
++			block = { first: this.length, max: "", slots: [] };
++			blocks.push(block);
++			i++;
++			at = 0;
++		}
++		// The room can materialize on every out-of-order insertion. Keep native bulk copies cheap.
++		if (block.first + at === this.length) this.flat.push(digest);
++		else this.flat.splice(block.first + at, 0, digest);
++		const slot = { digest, block, offset: at };
++		ReflectApply(MapPrototypeSet, this.byDigest, [digest, slot]);
++		if (at === block.slots.length) block.slots.push(slot);
++		else block.slots.splice(at, 0, slot);
++		if (digest > block.max) block.max = digest;
++		this.length++;
++		for (let j = at + 1; j < block.slots.length; j++) (block.slots[j] as ProjectionSlot).offset = j;
++		for (let j = i + 1; j < blocks.length; j++) (blocks[j] as ProjectionBlock).first++;
++		if (block.slots.length <= 96) return;
++
++		const right: ProjectionBlock = { first: block.first + 48, max: "", slots: block.slots.splice(48) };
++		blocks.splice(i + 1, 0, right);
++		block.max = "";
++		for (const item of block.slots) if (item.digest > block.max) block.max = item.digest;
++		for (let j = 0; j < right.slots.length; j++) {
++			const item = right.slots[j] as ProjectionSlot;
++			item.block = right;
++			item.offset = j;
++			if (item.digest > right.max) right.max = item.digest;
++		}
++	}
++}
++
+ type ApplicationProjectionOrderMemo = Readonly<{
+ 	payload: PreparedV3LivePayload;
+ 	graphVersion: number;
+@@ -29686,8 +29790,7 @@
+ 	// digests keep their relative order), and `inserted` logs every inserted digest in insertion order.
+ 	derived?: Readonly<{
+ 		projected: Map<string, EpochVertex>;
+-		digests: string[];
+-		ranks: Map<string, number>;
++		ranks: ProjectionRanks;
+ 		inserted: string[];
+ 		order: Readonly<{ objectId: string; epoch: number; anchorDigest: string; controlDigests: readonly string[] }>;
+ 	}>;
+@@ -29732,7 +29835,7 @@
+ 		source.size !== memo.closeSize + appended
+ 	)
+ 		return undefined;
+-	const { projected, digests: order, ranks } = derived;
++	const { projected, ranks } = derived;
+ 	const anchorDigest = registration.payload.provenance.anchorDigest;
+ 	const anchor = ReflectApply(MapPrototypeGet, projected, [anchorDigest]) as EpochVertex | undefined;
+ 	if (anchor === undefined) return undefined;
+@@ -29765,7 +29868,7 @@
+ 		let last = -1;
+ 		for (const dependency of dependencies) {
+ 			if (dependency === anchorDigest) continue;
+-			const position = ReflectApply(MapPrototypeGet, ranks, [dependency]) as number | undefined;
++			const position = ranks.rank(dependency);
+ 			if (position === undefined) return undefined;
+ 			if (position > last) last = position;
+ 		}
+@@ -29777,11 +29880,7 @@
+ 		} catch {
+ 			return undefined;
+ 		}
+-		let at = last + 1;
+-		while (at < order.length && (order[at] as string) < digest) at++;
+-		order.splice(at, 0, digest);
+-		for (let position = at; position < order.length; position++)
+-			ReflectApply(MapPrototypeSet, ranks, [order[position] as string, position]);
++		ranks.insertAfter(last, digest);
+ 		ReflectApply(MapPrototypeSet, projected, [digest, projectedVertex]);
+ 		derived.inserted.push(digest);
+ 	}
+@@ -29797,6 +29896,7 @@
+ 	const check = Reflect.get(globalThis, "__projectionOrderDeltaCheck") as unknown;
+ 	if (typeof check === "function") {
+ 		const full = deriveApplicationProjectionOrder(registration.payload, source, controls, index);
++		const order = ranks.snapshot();
+ 		const equal =
+ 			full !== undefined &&
+ 			full.order.digests.length === order.length &&
+@@ -29901,8 +30001,7 @@
+ 			: {
+ 					derived: {
+ 						projected: projection.vertices,
+-						digests,
+-						ranks: new IntrinsicMap(digests.map((digest, position) => [digest, position] as const)),
++						ranks: new ProjectionRanks(digests),
+ 						inserted: [],
+ 						order: ObjectFreeze({
+ 							objectId: projection.order.objectId,
+@@ -29940,7 +30039,7 @@
+ 	const derived = memo.derived as NonNullable<ApplicationProjectionOrderMemo["derived"]>;
+ 	const result: V3ApplicationProjectionOrderResult = ObjectFreeze({
+ 		ok: true,
+-		order: ObjectFreeze({ ...derived.order, digests: ObjectFreeze([...derived.digests]) }),
++		order: ObjectFreeze({ ...derived.order, digests: ObjectFreeze(derived.ranks.snapshot()) }),
+ 	});
+ 	applicationProjectionOrderMemo.set(registration, { ...memo, result });
+ 	return result;
+@@ -30005,10 +30104,10 @@
+ 			anchorDigest: derived.order.anchorDigest,
+ 			cursor: ObjectFreeze({ lineage: derived, inserted: derived.inserted.length }),
+ 			continued,
+-			size: derived.digests.length,
++			size: ranks.length,
+ 			inserted: ObjectFreeze(inserted),
+ 			rank: (digest: string): number | undefined =>
+-				ReflectApply(MapPrototypeGet, ranks, [digest]) as number | undefined,
++				ranks.rank(digest),
+ 			isControl: (digest: string): boolean => ReflectApply(SetPrototypeHas, controls, [digest]) as boolean,
+ 		});
+ 	} catch {

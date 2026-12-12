@@ -2647,6 +2647,18 @@ function skipValue(reader: Reader, depth: number): void {
 		case TAG.TRUE:
 			return;
 		case TAG.INTEGER: {
+			// Up to seven groups carry at most 49 bits, always a safe zigzag value.
+			// Check minimality without allocating a BigInt for timestamps. Keep
+			// the original range and error checks for longer or incomplete values.
+			const start = reader.offset;
+			const stop = Math.min(start + 7, bytes.byteLength);
+			for (let i = start; i < stop; i++) {
+				const byte = bytes[i];
+				if (byte >= 128) continue;
+				if (i > start && byte === 0) throw new CanonicalDecodingError("non-minimal varuint");
+				reader.offset = i + 1;
+				return;
+			}
 			const encoded = reader.varUint();
 			if (typeof encoded !== "number") {
 				const magnitude = encoded >> BigInt(1);
@@ -2791,6 +2803,8 @@ function compileScanPlan(wantedKeys: readonly string[]): CompiledScanPlan {
 	if (Object.isFrozen(wantedKeys)) SCAN_PLAN_CACHE.set(wantedKeys, plan);
 	return plan;
 }
+
+const EMPTY_SCAN_PLAN = compileScanPlan([]);
 
 function compareBufferRangeToBytes(buffer: Uint8Array, start: number, end: number, target: Uint8Array): number {
 	const leftLength = end - start;
@@ -2977,7 +2991,8 @@ export function scanCanonicalFieldSlices(
 	const decodeSet = new Set(decodeKeys);
 	const sliceSet = new Set(sliceKeys);
 	const allKeys = [...new Set([...decodeKeys, ...sliceKeys])];
-	const plan = compileScanPlan(allKeys);
+	// Reuse the plan when callers only need full object validation and exactness.
+	const plan = allKeys.length === 0 ? EMPTY_SCAN_PLAN : compileScanPlan(allKeys);
 	const length = Number(reader.varUint());
 	reader.countItems(length * 2);
 	const fields = Object.create(null) as Record<string, unknown>;

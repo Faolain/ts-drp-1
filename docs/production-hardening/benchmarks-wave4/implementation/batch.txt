@@ -1,0 +1,50 @@
+Version 0.27.35
+Built bulk-wasm-bytes.ts (27817 bytes, sha256=0c120f389f56117c5483ce3e6550fa6fb9abdfaf8f517c0f651c0269341a9fa8)
+{
+  version: 'v22.23.4',
+  platform: 'linux',
+  arch: 'x64',
+  cpu: 'AMD EPYC',
+  base: '6f96c68a56438a4d40388aaeec1826ff105e5f1c1b7de11a777488dcc3dc7b5d',
+  trial: '0c120f389f56117c5483ce3e6550fa6fb9abdfaf8f517c0f651c0269341a9fa8',
+  bytes: 27817
+}
+N U wave4_thread_ms trial_thread_ms ratio paired_median paired_p25 paired_p75 wave4_wall_ms trial_wall_ms
+16 1 1.0000 0.0000 Infinity Infinity 1.0050 Infinity 0.9113 0.3158
+1000 1 9.0090 7.0080 1.2855 1.2844 1.1240 1.2870 8.9187 7.6694
+1000 1000 19.0090 16.9990 1.1182 1.1157 1.0566 1.2372 18.9791 16.8127
+PASS 3 datasets, 2016 signatures, both APIs
+{
+  version: 'v22.23.4',
+  platform: 'linux',
+  arch: 'x64',
+  cpu: 'AMD EPYC',
+  base: '6f96c68a56438a4d40388aaeec1826ff105e5f1c1b7de11a777488dcc3dc7b5d',
+  trial: '0c120f389f56117c5483ce3e6550fa6fb9abdfaf8f517c0f651c0269341a9fa8',
+  bytes: 27817
+}
+N U wave4_thread_ms trial_thread_ms ratio paired_median paired_p25 paired_p75 wave4_wall_ms trial_wall_ms
+PASS 34 datasets, 21366 signatures, both APIs + node:crypto per item
+N U low high original_mixed original_full trial_mixed trial_full (modeled from actual bucket occupancy)
+1 1 4 4 0 3058 13 459
+30 1 5 4 81 3769 452 939
+31 31 5 5 291 5113 1619 1473
+94 1 6 4 498 4496 1441 1500
+64 31 6 5 560 5402 1863 2005
+95 95 6 6 2012 6557 4764 2602
+238 1 7 4 2243 4998 3398 2469
+208 31 7 5 2308 6062 3795 3003
+144 95 7 6 2667 6718 4631 3576
+239 239 7 7 7926 7611 10902 4538
+638 1 8 4 8534 5254 8538 4263
+608 31 8 5 8589 6360 8945 4824
+544 95 8 6 8984 6984 9807 5385
+400 239 8 7 10553 7641 11527 6324
+639 639 8 8 26940 7943 26940 7911
+16 1 4 4 32 3608 322 632
+16 16 5 4 79 4558 749 1147
+24 24 5 4 201 4901 1326 1210
+64 1 5 4 268 4127 1281 962
+1000 1 8 4 14511 5487 14517 4313
+1000 1000 8 8 44375 7966 44375 7934
+PASS 21 datasets, 8688 scalar values per build. All 15 width pairs.

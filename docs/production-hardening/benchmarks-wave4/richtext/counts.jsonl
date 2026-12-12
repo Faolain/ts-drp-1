@@ -1,0 +1,4 @@
+{"n":64,"baselineSameMarkSpanCalls":2080,"adapterSameMarkSpanCalls":64,"steps":65}
+{"n":256,"baselineSameMarkSpanCalls":32896,"adapterSameMarkSpanCalls":256,"steps":257}
+{"n":512,"baselineSameMarkSpanCalls":131328,"adapterSameMarkSpanCalls":512,"steps":513}
+{"n":1024,"baselineSameMarkSpanCalls":524800,"adapterSameMarkSpanCalls":1024,"steps":1025}

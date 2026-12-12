@@ -58,8 +58,16 @@ function latin1Range(bytes: Uint8Array, start: number, len: number): string {
 }
 
 const SMALL_ORDER_LATIN1 = new Set(SMALL_ORDER_HEX.map(latin1OfHex));
+const SMALL_ORDER_PREFIX = new Uint8Array(256);
+for (const point of SMALL_ORDER_LATIN1) SMALL_ORDER_PREFIX[point.charCodeAt(0)] = 1;
+
+function isSmallOrder(bytes: Uint8Array): boolean {
+	// A full match requires a matching first byte. Build a string only for candidates.
+	return SMALL_ORDER_PREFIX[bytes[0] ?? 0] === 1 && SMALL_ORDER_LATIN1.has(latin1Range(bytes, 0, 32));
+}
 
 interface BulkWasmExports {
+	hashVertexPreimage32(preimagePtr: number, preimageLen: number, out32Ptr: number): void;
 	readonly memory: WebAssembly.Memory;
 	getScratchBase(): number;
 	ensureScratchBytes(neededBytes: number, maxAllowedBytes: number): number;
@@ -274,6 +282,31 @@ function writeHex64To32(hex: string, dst: Uint8Array, dstOffset: number): boolea
 	return true;
 }
 
+const MAX_WASM_VERTEX_BYTES = 8 * 1024;
+const DIGEST_HEX_BYTES = Array.from({ length: 256 }, (_, value) => value.toString(16).padStart(2, "0"));
+
+/**
+ * Hash a private reconstructed vertex with the packer's domain prefix and length framing.
+ * Only the hex string leaves this call. The scratch buffer is reused by all WASM operations.
+ * @param bytes - A private canonical vertex preimage.
+ * @returns The lowercase digest, or null if the caller should use the portable hash.
+ */
+export function digestReconstructedVertexWasm(bytes: Uint8Array): string | null {
+	const len = bytes.byteLength;
+	if (len === 0 || len > MAX_WASM_VERTEX_BYTES) return null;
+	const wasm = getWasmAccelerator();
+	if (wasm === null || typeof wasm.hashVertexPreimage32 !== "function") return null;
+	const base = wasm.ensureScratchBytes(len + 32, MAX_WASM_VERTEX_BYTES + 32);
+	if (base === 0) return null;
+	const memory = new Uint8Array(wasm.memory.buffer);
+	memory.set(bytes, base);
+	const out = base + len;
+	wasm.hashVertexPreimage32(base, len, out);
+	let digest = "";
+	for (let i = 0; i < 32; i++) digest += DIGEST_HEX_BYTES[memory[out + i]];
+	return digest;
+}
+
 export interface ColumnarPackWasmRecordInput {
 	readonly ordinal: number;
 	readonly vertexDigest: string;
@@ -450,7 +483,7 @@ function ed25519Zip215FalseByteRefused(signature: Uint8Array, publicKey: Uint8Ar
 	if (signature.byteLength !== 64 || publicKey.byteLength !== 32) return true;
 	if (pointEncodingRefused(publicKey, 0) || pointEncodingRefused(signature, 0)) return true;
 	if (compareLe32(signature, 32, L_LE, 0xff) >= 0) return true;
-	return SMALL_ORDER_LATIN1.has(latin1Range(publicKey, 0, 32));
+	return isSmallOrder(publicKey);
 }
 
 /**
@@ -461,7 +494,7 @@ function ed25519Zip215FalseByteRefused(signature: Uint8Array, publicKey: Uint8Ar
  */
 export function ed25519StrictPrecheckBytes(signature: Uint8Array, publicKey: Uint8Array): boolean {
 	if (ed25519Zip215FalseByteRefused(signature, publicKey)) return false;
-	if (SMALL_ORDER_LATIN1.has(latin1Range(signature, 0, 32))) return false;
+	if (isSmallOrder(signature)) return false;
 	return true;
 }
 
