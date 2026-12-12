@@ -14,7 +14,8 @@ import {
 } from "../phase-6b-d110c-a/repeat-close-contract.js";
 
 export const D110C_0C1B_RED_TOKEN = "D110C_0C1B_COMMITTED_ISSUANCE_RECOVERY_REQUIRED" as const;
-export const D110C_0C1B_PREBOUND_REFUSAL = "creator snapshot export failed: not-active: v3 blueprint fold requires live recovery" as const;
+export const D110C_0C1B_PREBOUND_REFUSAL =
+	"creator snapshot export failed: not-active: v3 blueprint fold requires live recovery" as const;
 export const D110C_0C1B_UNBOUND_REFUSAL = "D110C_A_CLOSE_BIND_FAILED:CREATOR_CLOSE_UNAVAILABLE" as const;
 
 interface Deferred {
