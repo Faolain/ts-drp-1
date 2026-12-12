@@ -128,9 +128,12 @@ describe("D.110c-0c1j-0 genesis lineage-policy reservation RED", () => {
 		expect(decodedAnchor(material).parametersDigest).toBe(digest);
 
 		const closeSource = readFileSync(resolve("packages/protocol-v3/src/creator-close.ts"), "utf8");
+		expect(closeSource).toMatch(
+			/export function prepareCreatorClose\(input: unknown\)[^{]+\{\s*return prepareClose\(input\);/u
+		);
 		expect(closeSource).toMatch(/parametersDigest:\s*currentAnchor\.parametersDigest/u);
 		expect(closeSource).toMatch(
-			/prepareCreatorClose[\s\S]*hashDomain\("ts-drp\/parameters\/v3",\s*parametersBytes\)[\s\S]*currentAnchor\.parametersDigest/u
+			/function prepareClose\([\s\S]*?hex\(hashDomain\("ts-drp\/parameters\/v3",\s*parametersBytes\)\) !== currentAnchor\.parametersDigest/u
 		);
 	});
 
