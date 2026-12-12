@@ -6,7 +6,7 @@ import {
 	capturePromotionRecord,
 	capturePromotionRef,
 } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
-import { AHE_BOUNDED_READ_LIMITS, digestBlob } from "@ts-drp/storage";
+import { AHE_BOUNDED_READ_LIMITS, digestBlob, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { createCreatorCanonicalSyntaxReader } from "../src/internal/creator-snapshot-data.js";
@@ -25,6 +25,10 @@ function execute<T>(source: string, context: Record<string, unknown>): T {
 	const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
 	return new Function(...Object.keys(context), `return eval(${JSON.stringify(js)});`)(...Object.values(context)) as T;
 }
+const transitionCharge = execute<() => (bytes: Uint8Array) => boolean>(
+	`(${declaration("createTransitionProofCharge").getText(ast)})`,
+	{ compareBytes, LOCAL_WORKLOAD_CAPACITY }
+);
 const candidate = (value: unknown) => {
 	const bytes = encodeCanonical(value),
 		digest = digestBlob(bytes);
@@ -141,14 +145,13 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		// point from the closure. The genuine reconstructor finds none in these
 		// four-candidate closures, so the original anchor-chain path runs.
 		reconstructCreatorReattachmentCheckpoint,
-		createCreatorClosedRollbackProofAccounting: () => {
+		createTransitionProofCharge: (): ((bytes: Uint8Array) => boolean) => {
 			const charges: Uint8Array[] = [];
+			const accept = transitionCharge();
 			proofCharges.push(charges);
-			return {
-				charge: (bytes: Uint8Array): boolean => {
-					charges.push(bytes.slice());
-					return bytes.byteLength <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes;
-				},
+			return (bytes: Uint8Array): boolean => {
+				charges.push(bytes.slice());
+				return accept(bytes);
 			};
 		},
 		inspectCreatorHistoricalAnchorChain: ({ currentTrust, envelopes: actual }: any) => {
@@ -203,12 +206,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 			ok: (decodeCanonical(exactCanonicalLatchedAclBytes) as any).epoch === expectedEpoch,
 		}),
 		creatorDataDigest: () => "cut-digest",
-		consumeCreatorRecoveryRoleRetiredReadback: (
-			value: unknown,
-			original: unknown,
-			current: unknown,
-			digest: string
-		) => {
+		readRetiredScopes: (value: unknown, original: unknown, current: unknown, digest: string) => {
 			retired++;
 			return value === custody && original === input && current === trust && digest === "cut-digest"
 				? classified
@@ -423,7 +421,7 @@ describe("recovery source invocation-local verified branch", () => {
 				.match(/inspectCreatorHistoricalAnchorChain\(/g)
 		).toHaveLength(1);
 		expect(source).not.toContain("openCreatorSnapshotRecoverySourceTrust({");
-		expect(source).toContain("consumeCreatorRecoveryRoleRetiredReadback(");
+		expect(source).toContain("readRetiredScopes?.(");
 	});
 });
 
@@ -460,6 +458,7 @@ describe("one acquisition owns exact immutable recovery evidence", () => {
 		expect(warm.warmRead()).toEqual(cold.read());
 		expect(warm.counts()).toEqual({ chains: 1, pins: 1, sources: 3, retired: 1 });
 		expect(cold.counts()).toEqual({ chains: 4, pins: 4, sources: 6, retired: 1 });
+		expect(warm.proofCharges).toHaveLength(warm.materials.length);
 		expect(warm.proofCharges).toEqual(cold.proofCharges);
 		expect(warm.charged).toEqual(cold.charged);
 	});
