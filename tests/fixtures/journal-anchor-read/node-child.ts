@@ -3,6 +3,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { type AnchorCase, anchorMaterial } from "./material.js";
 import { type NativeAccess, recoverAnchorCase } from "./scenarios.js";
 import { createNodeDurableLiveJournalStore } from "../../../packages/storage-node/dist/src/live-journal.js";
+import { allowOutOfBandWrites } from "../../../packages/storage-node/tests/fixtures/out-of-band-sqlite.js";
 
 const [mode, filename, id] = process.argv.slice(2);
 if (filename === undefined) throw new Error("missing journal fixture filename");
@@ -35,13 +36,16 @@ function census(): unknown {
 
 function mutate(change: Parameters<NativeAccess["mutate"]>[0]): Promise<void> {
 	raw((database) => {
+		allowOutOfBandWrites(database);
 		if (change === "delete") {
 			database.prepare("DELETE FROM scopes WHERE object_id=? AND epoch=? AND anchor_digest=?").run(...key);
 			return;
 		}
 		if (change === "replacement") {
 			database
-				.prepare("INSERT INTO scopes VALUES (?,?,?,0,?,?,?,?)")
+				.prepare(
+					"INSERT INTO scopes(object_id,epoch,anchor_digest,next_journal_sequence,exact_anchor_preimage,detached_anchor_signature,parameters_digest,exact_parameters_carrier) VALUES (?,?,?,0,?,?,?,?)"
+				)
 				.run(
 					...key,
 					Uint8Array.of(0),
