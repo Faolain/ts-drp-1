@@ -1,0 +1,22 @@
+Apply to 745a1660feee67d058c7d0ea88617ff117976497
+Checking 01-copy.patch
+Checking 02-projection.patch
+Checking 03-adapter.patch
+Checking blocks.patch
+Checking refold.patch
+Checking archive.patch
+Checking tmp.X7xoWbIEuC
+Checking nearest.patch
+Checking projection.patch
+Checking editor.patch
+Apply to c126606d9cb00406d42c5c4dbff29b8c5cdcbf1c
+Checking 01-copy.patch
+Checking 02-projection.patch
+Checking 03-adapter.patch
+Checking blocks.patch
+Checking refold.patch
+Checking archive.patch
+Checking tmp.nD62oHR2HL
+Checking nearest.patch
+Checking projection.patch
+Checking editor.patch

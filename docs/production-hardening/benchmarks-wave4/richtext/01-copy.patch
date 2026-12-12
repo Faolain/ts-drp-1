@@ -1,0 +1,20 @@
+--- a/packages/blueprints/src/richtext/yata-peritext.ts
++++ b/packages/blueprints/src/richtext/yata-peritext.ts
+@@ -304,7 +304,7 @@
+ }
+ 
+ function materializeRuns(state: RichTextState): YataRun[] {
+-	if (state.runs.length > 0) return state.runs.slice();
++	if (state.runs.length > 0) return [...state.runs];
+ 	if (state.base.text.length === 0) return [];
+ 	return [makeBaseRun(state.base.text)];
+ }
+@@ -1905,7 +1905,7 @@
+ 			hi = mid;
+ 		}
+ 	}
+-	const next = markOps.slice();
++	const next = [...markOps];
+ 	next.splice(lo, 0, op);
+ 	return Object.freeze(next);
+ }

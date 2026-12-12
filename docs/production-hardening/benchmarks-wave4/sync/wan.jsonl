@@ -1,0 +1,5 @@
+{"rtt":50,"serial_ms":[638.9,658.3,678,706.4,646.2],"window4_ms":[165.6,159.8,176.6,162.4,157.7],"ratio":4.05,"received":192,"orderedFrames":12}
+{"rtt":100,"serial_ms":[1243.5,1259.8,1241.8,1234.5,1241.5],"window4_ms":[311.8,308,316,318.5,309.4],"ratio":3.98,"received":192,"orderedFrames":12}
+{"rtt":200,"serial_ms":[2431.7,2418.6,2429.7,2427.4,2438],"window4_ms":[613.3,606,609.4,607.1,610.5],"ratio":3.99,"received":192,"orderedFrames":12}
+{"fault":"fail","ms":51.8,"peak":3,"sent":4,"received":48,"released":1}
+{"fault":"abort","ms":1.1,"peak":4,"sent":4,"received":0,"released":1}

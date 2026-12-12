@@ -1,0 +1,48 @@
+--- a/packages/node/src/v3-live.ts
++++ b/packages/node/src/v3-live.ts
+@@ -33462,28 +33462,34 @@
+ 	charges: Map<string, number>
+ ): BlueprintStateMachine | undefined {
+ 	const anchorDigest = registration.payload.provenance.anchorDigest;
+-	let projection: ReturnType<typeof deriveApplicationProjectionOrder>;
++	let digests: readonly string[];
++	let projected = vertices;
+ 	try {
+-		const index = new CausalityIndex(vertices, topologicalOrder(vertices, anchorDigest), {
++		const order = topologicalOrder(vertices, anchorDigest);
++		const index = new CausalityIndex(vertices, order, {
+ 			initialByteCharges: charges,
+ 			maxEpochBytes: registration.payload.parameters.maxEpochBytes,
+ 			maxEpochVertices: registration.payload.parameters.maxEpochVertices,
+ 		});
+-		projection = deriveApplicationProjectionOrder(
+-			registration.payload,
+-			vertices,
+-			new IntrinsicSet(registration.controlVertices),
+-			index
+-		);
++		const controls = new IntrinsicSet(registration.controlVertices);
++		if (controls.size === 0) {
++			// The input was just validated, including dependency antichains. Without controls
++			// projection changes only dependency array order, which Kahn and apply do not observe.
++			digests = order;
++		} else {
++			const projection = deriveApplicationProjectionOrder(registration.payload, vertices, controls, index);
++			if (projection === undefined) return undefined;
++			digests = projection.order.digests;
++			projected = projection.vertices;
++		}
+ 	} catch {
+ 		// Graph capacity and shape are judged by their own checks, not by this bound.
+ 		return undefined;
+ 	}
+-	if (projection === undefined) return undefined;
+ 	const machine = base.fork();
+-	for (const hash of topologicalOrder(projection.vertices, anchorDigest)) {
++	for (const hash of digests) {
+ 		if (hash === anchorDigest) continue;
+-		const vertex = projection.vertices.get(hash);
++		const vertex = projected.get(hash);
+ 		const identity = authors.get(hash);
+ 		if (vertex === undefined || identity === undefined) return undefined;
+ 		machine.apply(vertex.operation, ObjectFreeze({ author: identity.author }));
