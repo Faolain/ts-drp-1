@@ -1,29 +1,37 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type { SettlementDisposition, SettlementPlan } from "@ts-drp/issuance-store";
 import {
 	AHE_BOUNDED_READ_LIMITS,
-	parseStorageObjectId,
 	decodeGenerationRecordV1,
-	encodeGenerationRecordV1,
 	decodeHeadRecordV1,
+	encodeGenerationRecordV1,
 	encodeHeadRecordV1,
+	type ExpectedHead,
+	type GenerationRecord,
+	parseStorageObjectId,
 } from "@ts-drp/storage";
-import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import type { SnapshotRecoveryRoleInventory } from "@ts-drp/storage/snapshot-transfer";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import type { V3RoomSettlementStatus } from "../examples/v3-room/src/index.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: "message"; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,
 	text: clientOperationId,
 });
-const fixture = () =>
+const fixture = (): ReturnType<typeof chatSharesRoomFixture> =>
 	chatSharesRoomFixture({
 		members: ["genesis"],
 		format: "window",
@@ -35,7 +43,7 @@ const fixture = () =>
  * @param f - The room fixture.
  * @returns peer-1's plan.
  */
-async function memberPlan(f: Awaited<ReturnType<typeof fixture>>) {
+async function memberPlan(f: Awaited<ReturnType<typeof fixture>>): Promise<SettlementPlan | null> {
 	const store = await createNodeV3RoomStorageHost({
 		directory: f.directory,
 		initialization: () => "reopen",
@@ -58,7 +66,10 @@ async function memberPlan(f: Awaited<ReturnType<typeof fixture>>) {
  * @param f - The room fixture.
  * @returns The unconsumed hand-backs (clientOperationId and source epoch) and the frontier-resolved entries.
  */
-async function frontierHandBacks(f: Awaited<ReturnType<typeof fixture>>) {
+async function frontierHandBacks(f: Awaited<ReturnType<typeof fixture>>): Promise<{
+	handBacks: { sourceSequence: number; sourceEpoch: number; clientOperationId: unknown }[];
+	resolved: { sourceSequence: number; disposition: SettlementDisposition; signed: number | undefined }[];
+}> {
 	const plan = await memberPlan(f);
 	return {
 		handBacks: (plan?.handBacks ?? [])
@@ -79,7 +90,21 @@ async function frontierHandBacks(f: Awaited<ReturnType<typeof fixture>>) {
 	};
 }
 
-async function retainedPointRoles(f: Awaited<ReturnType<typeof fixture>>, index: number) {
+async function retainedPointRoles(
+	f: Awaited<ReturnType<typeof fixture>>,
+	index: number
+): Promise<{
+	roles: number[];
+	bases: string[];
+	normalizedPoints: number;
+	head: ExpectedHead;
+	headers: (Pick<GenerationRecord, "generationId" | "closureDigest" | "state" | "baseExpectedHead"> & {
+		projectionEpoch: unknown;
+	})[];
+	generations: number;
+	snapshots: number[];
+	owner: SnapshotRecoveryRoleInventory["owner"];
+}> {
 	const host = createNodeV3RoomStorageHost({ directory: f.directory, initialization: () => "reopen" });
 	const ahe = await host.openAhe(`peer-${index}--ahe`),
 		snapshots = await host.openSnapshots(`peer-${index}`);
@@ -115,7 +140,9 @@ async function retainedPointRoles(f: Awaited<ReturnType<typeof fixture>>, index:
 				bases.push(generation.baseExpectedHead.kind);
 				head = generation.baseExpectedHead;
 			}
-			const inventory = await snapshots.captureRecoveryRoleInventory!({ objectId: f.objectId });
+			const inventory = await required(snapshots.captureRecoveryRoleInventory).call(snapshots, {
+				objectId: f.objectId,
+			});
 			const normalizedPoints = read.generations.filter(
 				(row) =>
 					row.baseExpectedHead.kind === "none" &&
@@ -365,7 +392,7 @@ describe("native same-replica creator recovery", () => {
 				db.prepare("UPDATE generations SET record=? WHERE object_id=? AND generation_id=?").run(
 					original,
 					f.objectId,
-					selectedId!
+					required(selectedId)
 				);
 			db.close();
 		}
@@ -700,7 +727,7 @@ describe("native same-replica creator recovery", () => {
 			database
 				.prepare("UPDATE issued_records SET signature=? WHERE object_id=? AND author=? AND author_sequence=?")
 				.run(signature, f.objectId, required(f.identities[1]).author, original.commit.authorSequence);
-			const rows = () =>
+			const rows = (): ReturnType<StatementSync["all"]> =>
 				database
 					.prepare("SELECT canonical_preimage,digest,signature FROM issued_records ORDER BY author_sequence")
 					.all();
@@ -732,8 +759,9 @@ describe("native same-replica creator recovery", () => {
 		}
 		await f.install(member);
 		expect(member.room.authority().epoch).toBe(2);
-		const ids = () => creator.room.projection().messages.map((row) => row.clientOperationId);
-		const undelivered = () => required(member.room.settlementStatus?.()).undelivered;
+		const ids = (): string[] => creator.room.projection().messages.map((row) => row.clientOperationId);
+		const undelivered = (): V3RoomSettlementStatus["undelivered"] =>
+			required(member.room.settlementStatus?.()).undelivered;
 		expect(ids()).not.toContain("offline-accepted");
 		expect(await member.room.unresolvedAcceptedWork(), "proven never admitted: not manual review").toEqual([]);
 		const given = undelivered();
