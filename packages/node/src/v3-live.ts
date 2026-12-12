@@ -17220,7 +17220,13 @@ async function readCreatorRecoveryDependencyCensus(
 		for (const activeSource of activeSources) {
 			if (scope.author !== activeSource.row.scope.author || settlementProfileFor(currentTrust.profileId) !== "v1")
 				continue;
-			const entry = plan?.entries.find((row) => settlementEntryNamesOwnRow(row, activeSource.row.authorSequence));
+			// The authenticated source can be a migration row. Match its room as
+			// well as its sequence, as the native replacement write does (row 119).
+			const sourceRoom =
+				activeSource.row.scope.objectId === scope.objectId ? undefined : activeSource.row.scope.objectId;
+			const entry = plan?.entries.find((row) =>
+				settlementEntryNamesRow(row, activeSource.row.authorSequence, sourceRoom)
+			);
 			if (
 				entry === undefined ||
 				!sameBytes(entry.sourceDigest, activeSource.row.digest) ||
