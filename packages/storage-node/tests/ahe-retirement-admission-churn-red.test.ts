@@ -5,13 +5,16 @@
 // shape is replayed here against one SQLite AHE store: the admission must be answered from the connection's exact
 // revision when nothing changed, and read in full after every write and every foreign commit.
 import {
+	type AheBoundedRecoveryRoleStore,
+	type AheGenerationPartition,
 	aheRetirementGenerationIdentity,
 	type AheRetirementPreparation,
 	decodeGenerationRecordV1,
 	digestBlob,
-	type GenerationId,
+	type GenerationRef,
 	parseGenerationId,
 	parseStorageObjectId,
+	type StorageObjectId,
 	type StoreResult,
 } from "@ts-drp/storage";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -34,7 +37,7 @@ function countStatements(): void {
 	const statement = StatementSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
 	for (const method of ["get", "all", "run", "iterate"]) {
 		const original = statement[method];
-		statement[method] = function (this: StatementSync, ...args: unknown[]) {
+		statement[method] = function (this: StatementSync, ...args: unknown[]): unknown {
 			if (counts.on) {
 				counts.statements++;
 				if (/\bFROM\s+blobs\b/iu.test(this.sourceSQL)) counts.blobs++;
@@ -45,7 +48,7 @@ function countStatements(): void {
 	}
 	const database = DatabaseSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
 	const exec = database.exec;
-	database.exec = function (this: DatabaseSync, ...args: unknown[]) {
+	database.exec = function (this: DatabaseSync, ...args: unknown[]): unknown {
 		if (counts.on) {
 			counts.statements++;
 			if (/^\s*BEGIN\b/iu.test(String(args[0]))) counts.transactions++;
@@ -65,14 +68,28 @@ const BLOBS = 6;
 // The statements one use costs besides its admission (calibrated: control and head reads, revision reads, BEGIN/COMMIT).
 const STATEMENTS_PER_USE = 16;
 
-async function seeded() {
+type RetirementStore = AheBoundedRecoveryRoleStore &
+	Required<Pick<AheBoundedRecoveryRoleStore, "acquireRetirementControl">>;
+
+function hasRetirementControl(store: AheBoundedRecoveryRoleStore): store is RetirementStore {
+	return typeof store.acquireRetirementControl === "function";
+}
+
+async function seeded(): Promise<{
+	store: RetirementStore;
+	filename: string;
+	objectId: StorageObjectId;
+	refs: GenerationRef[];
+	preparation: AheRetirementPreparation;
+	generations: AheGenerationPartition;
+}> {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-ahe-admission-churn-"));
 	directories.push(directory);
 	const filename = join(directory, "store.sqlite");
 	const store = createSqliteAheDurableStore({ filename });
-	if (store.acquireRetirementControl === undefined) throw new TypeError("retirement control is unavailable");
+	if (!hasRetirementControl(store)) throw new TypeError("retirement control is unavailable");
 	const objectId = must(parseStorageObjectId(`admission-churn:${"a".repeat(32)}`));
-	const generationId = must(parseGenerationId("a".repeat(64))) as GenerationId;
+	const generationId = must(parseGenerationId("a".repeat(64)));
 	const payloads = Array.from({ length: BLOBS }, (_, index) => Uint8Array.of(index + 1, index + 2, index + 3));
 	const refs = payloads.map((bytes) => ({ digest: must(digestBlob(bytes)), byteLength: bytes.byteLength }));
 	const absent = { kind: "none" as const, objectId };
@@ -86,8 +103,9 @@ async function seeded() {
 	const raw = new DatabaseSync(filename);
 	const record = raw
 		.prepare("SELECT record FROM generations WHERE object_id=? AND generation_id=?")
-		.get(objectId, generationId)?.record as Uint8Array;
+		.get(objectId, generationId)?.record;
 	raw.close();
+	if (!(record instanceof Uint8Array)) throw new Error("missing generation record");
 	const generation = must(decodeGenerationRecordV1(record));
 	const recordDigest = must(digestBlob(record));
 	const preparation: AheRetirementPreparation = {
@@ -121,7 +139,7 @@ async function seeded() {
 		retireIndices: [],
 	};
 	return {
-		store: store as typeof store & Required<Pick<typeof store, "acquireRetirementControl">>,
+		store,
 		filename,
 		objectId,
 		refs,
