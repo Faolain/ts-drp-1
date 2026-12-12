@@ -5,7 +5,10 @@ import {
 	createEphemeralChannel,
 	type DeliveredEphemeralFrame,
 	EPHEMERAL_COMPACT_WIRE_VERSION,
+	type EphemeralAuthorityContextInput,
+	type EphemeralChannel,
 	type EphemeralIngress,
+	type EphemeralTransportPort,
 	inspectEphemeralDeliveryClass,
 } from "@ts-drp/ephemeral";
 import {
@@ -31,6 +34,17 @@ import {
 	zoneStateV3ToV2,
 } from "../examples/grid/src/zone-state.js";
 import { adoptSharedState } from "../packages/protocol-v3/src/internal/shared-state.js";
+
+function required<T>(value: T | undefined, label: string): T {
+	if (value === undefined) throw new Error(`Missing ${label}`);
+	return value;
+}
+
+function lookup<T>(map: ReadonlyMap<string, T>, key: string): T {
+	const value = map.get(key);
+	if (value === undefined) throw new Error(`Missing fixture entry for ${key}`);
+	return value;
+}
 
 function prng(seed: number): () => number {
 	let state = seed >>> 0 || 1;
@@ -207,7 +221,7 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		// Initial adoption under shared-state runtime profile
 		const initialAdopted = adoptSharedState(state);
 		expect(initialAdopted).toBeDefined();
-		const adoptedState = initialAdopted!.state as ZoneStateV3;
+		const adoptedState = required(initialAdopted, "initial state adoption").state as ZoneStateV3;
 
 		// Apply 1 single block update on the adopted 576-block state through the pure blueprint reducer
 		const nextResult = v3Kernel.blueprint.reducers.placeBlock({
@@ -219,7 +233,7 @@ describe("Wave 2 Rank 9 — Grid v3-zone.v3 chunked shared-state", () => {
 		const incrementalAdopted = adoptSharedState(nextResult.state);
 		expect(incrementalAdopted).toBeDefined();
 		// Only root state + outer blockChunks array + 1 dirty chunk + 1 new block = 4 nodes copied (vs 576+!)
-		expect(incrementalAdopted!.copied).toBeLessThanOrEqual(6);
+		expect(required(incrementalAdopted, "incremental state adoption").copied).toBeLessThanOrEqual(6);
 	});
 
 	it("never caches canonical bytes for shallowly-frozen unbranded caller states containing mutable entries (Codex P1)", () => {
@@ -520,7 +534,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 	const ROOM_A = "room-alpha-v4";
 	const ROOM_B = "room-beta-v4";
 
-	function auth(objectId: string, epoch: number, salt = 0) {
+	function auth(objectId: string, epoch: number, salt = 0): EphemeralAuthorityContextInput {
 		const hex = (n: number): string => ((n + epoch * 17 + salt * 31) & 0xff).toString(16).padStart(2, "0").repeat(32);
 		return Object.freeze({
 			aclDigest: hex(3),
@@ -584,7 +598,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 
 		const sentFrames: { from: string; to: string; bytes: Uint8Array }[] = [];
 		const listeners = new Map<string, (ingress: EphemeralIngress) => void>();
-		const authorities = new Map<string, ReturnType<typeof auth>>([
+		const authorities = new Map<string, EphemeralAuthorityContextInput>([
 			["peer-c", auth(ROOM_A, 0)],
 			["peer-a", auth(ROOM_A, 0)],
 			["peer-x", auth(ROOM_A, 0)],
@@ -595,21 +609,21 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 			["peer-x", []],
 		]);
 
-		function makePeer(peerId: string, wireVersion?: 3 | 4) {
+		function makePeer(peerId: string, wireVersion?: 3 | 4): EphemeralChannel {
 			const ch = createEphemeralChannel(
 				{
 					authorForPeer: (p: string) => roster.get(p),
 					authorizedPeers: () => {
-						const cur = authorities.get(peerId)!;
-						return [...roster.keys()].filter((p) => p !== peerId && writers(cur.epoch).has(roster.get(p)!)).sort();
+						const cur = lookup(authorities, peerId);
+						return [...roster.keys()].filter((p) => p !== peerId && writers(cur.epoch).has(lookup(roster, p))).sort();
 					},
 					currentAuthority: () => authorities.get(peerId),
 					isAuthorized: (s: string) => {
-						const cur = authorities.get(peerId)!;
+						const cur = lookup(authorities, peerId);
 						const a = roster.get(s);
 						return a !== undefined && writers(cur.epoch).has(a);
 					},
-					isCurrentWriter: (a: string) => writers(authorities.get(peerId)!.epoch).has(a),
+					isCurrentWriter: (a: string) => writers(lookup(authorities, peerId).epoch).has(a),
 					localPeerId: peerId,
 					maxEnvelopeBytes: () => 1_200,
 					onMessage: (cb: (ingress: EphemeralIngress) => void) => {
@@ -618,10 +632,10 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 					},
 					onPeerDisconnect: () => (): undefined => undefined,
 					send: (input: { bytes: Uint8Array; recipients: "all" | readonly string[] }) => {
-						const cur = authorities.get(peerId)!;
+						const cur = lookup(authorities, peerId);
 						const targets =
 							input.recipients === "all"
-								? [...roster.keys()].filter((p) => p !== peerId && writers(cur.epoch).has(roster.get(p)!))
+								? [...roster.keys()].filter((p) => p !== peerId && writers(cur.epoch).has(lookup(roster, p)))
 								: [...input.recipients];
 						for (const to of targets) {
 							const copy = input.bytes.slice();
@@ -638,7 +652,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 					...(wireVersion === undefined ? {} : { wireVersion }),
 				}
 			);
-			ch.subscribe((f) => delivered.get(peerId)!.push(f));
+			ch.subscribe((f) => lookup(delivered, peerId).push(f));
 			return ch;
 		}
 
@@ -651,38 +665,49 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 			const pose32 = new Uint8Array(32).fill(0x5a);
 			// 1. Steady-state v4 sequenced pose frame = EXACTLY 73 bytes!
 			expect(await chC.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
-			const v4PoseFrame = sentFrames.find((f) => f.from === "peer-c" && f.to === "peer-a")!.bytes;
+			const v4PoseFrame = required(
+				sentFrames.find((f) => f.from === "peer-c" && f.to === "peer-a"),
+				"peer-c to peer-a pose"
+			).bytes;
 			expect(v4PoseFrame[0]).toBe(4);
 			expect(v4PoseFrame.byteLength).toBe(73);
 			expect(inspectEphemeralDeliveryClass(v4PoseFrame)).toBe("unreliable-sequenced");
 
 			// Legacy v3 receiver (Peer A) seamlessly decoded Peer C's v4 frame!
-			expect(delivered.get("peer-a")).toHaveLength(1);
-			expect(delivered.get("peer-a")![0]!.key).toBe("pose");
-			expect(delivered.get("peer-a")![0]!.payload).toEqual(pose32);
+			const peerAFrames = lookup(delivered, "peer-a");
+			expect(peerAFrames).toHaveLength(1);
+			const firstPose = required(peerAFrames.at(0), "peer-a pose");
+			expect(firstPose.key).toBe("pose");
+			expect(firstPose.payload).toEqual(pose32);
 
 			// 2. Peer A (default v3) sends same 32 B pose -> 125 B wire frame; Peer C (v4) decodes it seamlessly!
 			expect(await chA.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
-			const v2PoseFrame = sentFrames.find((f) => f.from === "peer-a" && f.to === "peer-c")!.bytes;
+			const v2PoseFrame = required(
+				sentFrames.find((f) => f.from === "peer-a" && f.to === "peer-c"),
+				"peer-a to peer-c pose"
+			).bytes;
 			expect(v2PoseFrame[0]).toBe(2);
 			expect(v2PoseFrame.byteLength).toBe(125);
-			expect(delivered.get("peer-c")!.some((f) => f.sender === "peer-a" && f.key === "pose")).toBe(true);
+			expect(lookup(delivered, "peer-c").some((f) => f.sender === "peer-a" && f.key === "pose")).toBe(true);
 
 			// 3. Unordered 32 B v4 frame = 67 bytes (vs 121 B in v2)
 			expect(await chC.publish({ class: "unreliable-unordered", key: null, payload: pose32 })).toBe(true);
-			const v4Unordered = sentFrames[sentFrames.length - 1].bytes;
+			const v4Unordered = required(sentFrames.at(-1), "unordered frame").bytes;
 			expect(v4Unordered.byteLength).toBe(67);
 			expect(inspectEphemeralDeliveryClass(v4Unordered)).toBe("unreliable-unordered");
 
 			// 4. Epoch rollover continuity: Creator C advances to epoch 1 (removing peer-x); Peer A still on epoch 0.
 			authorities.set("peer-c", auth(ROOM_A, 1));
-			const beforeCountA = delivered.get("peer-a")!.length;
+			const beforeCountA = peerAFrames.length;
 			expect(await chC.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
-			const rolloverV4Frame = sentFrames.filter((f) => f.from === "peer-c" && f.to === "peer-a").pop()!.bytes;
+			const rolloverV4Frame = required(
+				sentFrames.findLast((f) => f.from === "peer-c" && f.to === "peer-a"),
+				"latest peer-c to peer-a frame"
+			).bytes;
 			// Rollover v4 frame carries 32 B prevContextTag -> 105 B (vs 189 B in v3!)
 			expect(rolloverV4Frame.byteLength).toBe(105);
 			expect(inspectEphemeralDeliveryClass(rolloverV4Frame)).toBe("unreliable-sequenced");
-			expect(delivered.get("peer-a")!.length).toBe(beforeCountA + 1);
+			expect(peerAFrames.length).toBe(beforeCountA + 1);
 
 			// Removed sender peer-x sends an epoch-0 v4 frame to peer-c (now at epoch 1) -> MUST be refused!
 			const xBefore = chC.stats().unauthorized;
@@ -690,30 +715,33 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 			expect(chC.stats().unauthorized).toBeGreaterThan(xBefore);
 
 			// 5. Cross-room contextTag isolation: forge a valid Room B v4 frame with same epoch/anchor/ACL and inject into Room A peer!
-			const roomBTag = computeEphemeralContextTag({ ...authorities.get("peer-a")!, objectId: ROOM_B });
+			const roomBTag = computeEphemeralContextTag({ ...lookup(authorities, "peer-a"), objectId: ROOM_B });
 			const crossRoomFrame = v4PoseFrame.slice();
 			crossRoomFrame.set(roomBTag, 2);
 			const mismatchBefore = chA.stats().authorityMismatch;
-			listeners.get("peer-a")!({ bytes: crossRoomFrame, sender: "peer-c" });
+			lookup(listeners, "peer-a")({ bytes: crossRoomFrame, sender: "peer-c" });
 			expect(chA.stats().authorityMismatch).toBe(mismatchBefore + 1);
 
 			// 6. Stale replay rejection on v4
 			const staleBefore = chA.stats().stale;
-			listeners.get("peer-a")!({ bytes: v4PoseFrame.slice(), sender: "peer-c" });
+			lookup(listeners, "peer-a")({ bytes: v4PoseFrame.slice(), sender: "peer-c" });
 			expect(chA.stats().stale).toBe(staleBefore + 1);
 
 			// 7. Oversized elided payload rejection on v4 (> maxMessageBytes = 512)
 			const overBefore = chA.stats().overLimit;
 			const oversized = new Uint8Array(600);
 			oversized.set(v4PoseFrame, 0);
-			listeners.get("peer-a")!({ bytes: oversized, sender: "peer-c" });
+			lookup(listeners, "peer-a")({ bytes: oversized, sender: "peer-c" });
 			expect(chA.stats().overLimit).toBe(overBefore + 1);
 
 			// 8. After Peer A installs epoch 1 and Peer C observes Peer A on epoch 1, Peer C drops prevContextTag back to 73 B!
 			authorities.set("peer-a", auth(ROOM_A, 1));
 			expect(await chA.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
 			expect(await chC.publish({ class: "unreliable-sequenced", key: "pose", payload: pose32 })).toBe(true);
-			const steadyAgain = sentFrames.filter((f) => f.from === "peer-c" && f.to === "peer-a").pop()!.bytes;
+			const steadyAgain = required(
+				sentFrames.findLast((f) => f.from === "peer-c" && f.to === "peer-a"),
+				"latest peer-c to peer-a frame"
+			).bytes;
 			expect(steadyAgain.byteLength).toBe(73);
 		} finally {
 			chC.close();
@@ -801,7 +829,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 	});
 
 	it("validates wireVersion option strictly in createEphemeralChannel and NodeEphemeralAdapter", async () => {
-		const dummyPort = {
+		const dummyPort: EphemeralTransportPort = {
 			localPeerId: "peer-a",
 			authorizedPeers: (): never[] => [],
 			isAuthorized: (): boolean => false,
@@ -831,7 +859,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 		const adapter = new NodeEphemeralAdapter(fakeNetwork, null);
 		const provider = {
 			authorForPeer: (): string => "author-local",
-			currentAuthority: () => auth(ROOM_A, 0),
+			currentAuthority: (): EphemeralAuthorityContextInput => auth(ROOM_A, 0),
 			isCurrentWriter: (): boolean => true,
 		};
 		try {
@@ -882,7 +910,7 @@ describe("Wave 2 Rank 9 — Ephemeral Compact Header v4", () => {
 				wireVersion: 4,
 			},
 		});
-		const fakeChannel = {
+		const fakeChannel: EphemeralChannel = {
 			authorizedPeers: (): never[] => [],
 			close: (): undefined => undefined,
 			publish: (): Promise<boolean> => Promise.resolve(true),
@@ -931,16 +959,16 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 		for (const hash of vertices.keys()) children.set(hash, []);
 		for (const [hash, v] of vertices) {
 			indegree.set(hash, v.dependencies.length);
-			for (const d of v.dependencies) children.get(d)!.push(hash);
+			for (const d of v.dependencies) lookup(children, d).push(hash);
 		}
 		const ready = [...indegree.entries()].filter(([, deg]) => deg === 0).map(([h]) => h);
 		const order: string[] = [];
 		while (ready.length > 0) {
 			ready.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-			const hash = ready.shift()!;
+			const hash = required(ready.shift(), "ready vertex");
 			order.push(hash);
-			for (const c of children.get(hash)!) {
-				const next = indegree.get(c)! - 1;
+			for (const c of lookup(children, hash)) {
+				const next = lookup(indegree, c) - 1;
 				indegree.set(c, next);
 				if (next === 0) ready.push(c);
 			}
@@ -955,16 +983,26 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 		const anc = new Map<string, Set<string>>();
 		for (const hash of order) {
 			const set = new Set<string>();
-			for (const dep of vertices.get(hash)!.dependencies) {
+			for (const dep of lookup(vertices, hash).dependencies) {
 				set.add(dep);
-				for (const a of anc.get(dep)!) set.add(a);
+				for (const a of lookup(anc, dep)) set.add(a);
 			}
 			anc.set(hash, set);
 		}
 		return anc;
 	}
 
-	function generateRandomAntichainDag(seed: number, writerCount: number, vertexCount: number) {
+	function generateRandomAntichainDag(
+		seed: number,
+		writerCount: number,
+		vertexCount: number
+	): {
+		anchorHash: string;
+		vertices: Map<string, EpochVertex>;
+		allHashes: string[];
+		maxConcurrentWidth: number;
+		mergeCount: number;
+	} {
 		const rand = prng(seed);
 		const anchorHash = sha256Hex(`dag:${seed}:anchor`);
 		const vertices = new Map<string, EpochVertex>();
@@ -981,7 +1019,7 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 		let maxConcurrentWidth = 1;
 		let mergeCount = 0;
 
-		const isRelated = (a: string, b: string): boolean => a === b || anc.get(b)!.has(a) || anc.get(a)!.has(b);
+		const isRelated = (a: string, b: string): boolean => a === b || lookup(anc, b).has(a) || lookup(anc, a).has(b);
 
 		for (let i = 1; i < vertexCount; i += 1) {
 			const hash = sha256Hex(`dag:${seed}:v:${i}:w:${i % writerCount}`);
@@ -1012,7 +1050,7 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 			const myAnc = new Set<string>();
 			for (const d of chosen) {
 				myAnc.add(d);
-				for (const a of anc.get(d)!) myAnc.add(a);
+				for (const a of lookup(anc, d)) myAnc.add(a);
 			}
 			anc.set(hash, myAnc);
 			allHashes.push(hash);
@@ -1051,20 +1089,26 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 			expect(index.size).toBe(vertices.size);
 
 			// Also verify incremental append produces identical ancestry across word boundaries!
-			const inc = new CausalityIndex(new Map([[anchorHash, vertices.get(anchorHash)!]]));
+			const inc = new CausalityIndex(new Map([[anchorHash, lookup(vertices, anchorHash)]]));
 			for (let i = 1; i < gotOrder.length; i += 1) {
 				const h = gotOrder[i];
-				inc.append(h, vertices.get(h)!);
+				inc.append(h, lookup(vertices, h));
 			}
 			expect(inc.tips()).toEqual(index.tips());
 
+			// Compare every cell of both ancestry matrices, one complete row per assertion.
 			for (const desc of gotOrder) {
-				const truth = expectedAnc.get(desc)!;
-				for (const cand of gotOrder) {
-					const expected = truth.has(cand);
-					expect(index.isAncestor(cand, desc)).toBe(expected);
-					expect(inc.isAncestor(cand, desc)).toBe(expected);
-				}
+				const truth = expectedAnc.get(desc);
+				if (!truth) throw new Error(`Missing reference ancestry for seed ${seed}, vertex ${desc}`);
+				const expected = gotOrder.map((cand) => truth.has(cand));
+				expect(
+					gotOrder.map((cand) => index.isAncestor(cand, desc)),
+					`bulk ancestry for seed ${seed}, vertex ${desc}`
+				).toStrictEqual(expected);
+				expect(
+					gotOrder.map((cand) => inc.isAncestor(cand, desc)),
+					`incremental ancestry for seed ${seed}, vertex ${desc}`
+				).toStrictEqual(expected);
 			}
 
 			// Verify linearizeEpoch in none, pair, and multiple modes
@@ -1101,9 +1145,9 @@ describe("Wave 2 Rank 9 — Flat-slab CausalityIndex & CSR topologicalOrder diff
 		const { anchorHash, vertices } = generateRandomAntichainDag(9999, 64, 210);
 		const order = topologicalOrder(vertices, anchorHash);
 		const bulk = new CausalityIndex(vertices, order);
-		const inc = new CausalityIndex(new Map([[anchorHash, vertices.get(anchorHash)!]]));
+		const inc = new CausalityIndex(new Map([[anchorHash, lookup(vertices, anchorHash)]]));
 		for (let i = 1; i < order.length; i += 1) {
-			inc.append(order[i], vertices.get(order[i])!);
+			inc.append(order[i], lookup(vertices, order[i]));
 		}
 		expect(inc.size).toBe(210);
 		expect(inc.tips()).toEqual(bulk.tips());
@@ -1209,8 +1253,9 @@ describe("Wave 2 Rank 9 — PackedSequenceGapRanges & binary-search findCovering
 					const range = packed.findRange(x);
 					if (truth.has(x)) {
 						expect(range).toBeDefined();
-						expect(x).toBeGreaterThanOrEqual(range!.startSeq);
-						expect(x).toBeLessThanOrEqual(range!.endSeq);
+						const covering = required(range, `range covering ${x}`);
+						expect(x).toBeGreaterThanOrEqual(covering.startSeq);
+						expect(x).toBeLessThanOrEqual(covering.endSeq);
 					} else {
 						expect(range).toBeUndefined();
 					}
