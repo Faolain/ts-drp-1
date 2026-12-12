@@ -236,9 +236,10 @@ describe("Phase 0g(ii-T) v3 registered-byte RED", () => {
 		).toBe(false);
 	});
 
-	it("derives the exact ten-field vertex preimage and review position from registry v1", async () => {
+	it("derives exact vertex preimages with and without the optional settlement source in registry review order", async () => {
 		const vertexPreimage = await requireSurfaceFunction("vertexPreimage");
-		const reviewOrder = registryJson.kinds.vertex.fields.map(({ name }) => name);
+		const fields = registryJson.kinds.vertex.fields;
+		const reviewOrder = fields.map(({ name }) => name);
 		const preimage = vertexPreimage(contract.vertex);
 
 		expect(reviewOrder).toEqual([
@@ -252,10 +253,17 @@ describe("Phase 0g(ii-T) v3 registered-byte RED", () => {
 			"logicalTime",
 			"dependencies",
 			"operation",
+			"settlementSource",
 		]);
 		expect(reviewOrder.indexOf("authorSequence")).toBe(reviewOrder.indexOf("author") + 1);
-		expect(Object.keys(preimage)).toEqual(reviewOrder);
+		expect(fields.filter(({ required }) => !required).map(({ name }) => name)).toEqual(["settlementSource"]);
+		expect(Object.keys(preimage)).toEqual(reviewOrder.slice(0, -1));
 		expect(preimage).toEqual(normalizeFixtureVertex());
+
+		const linked = { ...contract.vertex, settlementSource: { anchor: contract.vertex.anchor } };
+		const linkedPreimage = vertexPreimage(linked);
+		expect(Object.keys(linkedPreimage)).toEqual(reviewOrder);
+		expect(linkedPreimage).toEqual(normalizeFixtureVertex(linked));
 	});
 
 	it("makes a sequence-only change alter exact canonical bytes and the registered digest", async () => {

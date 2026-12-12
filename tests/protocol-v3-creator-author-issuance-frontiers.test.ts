@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { contract, hexBytes } from "./fixtures/phase-3a0-v3/controlled-anchor-trust.js";
 import { openGenuineCreatorAdoptionFixture } from "./fixtures/phase-6a-v3/creator-adoption-contract.js";
 import { d108d1bChatAuthorities } from "./fixtures/phase-6a-v3/creator-successor-local-author-contract.js";
+import { nativePremise } from "./fixtures/signing-admission.js";
 import {
 	createRecoverableFinalitySigner,
 	signCreatorIssuanceRetirementRequest,
@@ -22,6 +23,12 @@ import {
 } from "../packages/protocol-v3/src/creator-author-issuance-frontiers.js";
 import { openCreatorSuccessorTrust } from "../packages/protocol-v3/src/creator-close.js";
 import { readCreatorIssuanceRetirementForSizing } from "../packages/protocol-v3/src/creator-issuance-retirement.js";
+import {
+	bindCreatorIssuanceRetirementSigningRequest,
+	captureCreatorIssuanceRetirementSigningContext,
+	scopeCreatorIssuanceRetirementSigningRequest,
+} from "../packages/protocol-v3/src/internal/creator-issuance-retirement-signing-request.js";
+import type { SigningRequestScope } from "../packages/protocol-v3/src/internal/seal-signing-request.js";
 
 interface Candidate {
 	readonly bytes: Uint8Array;
@@ -33,6 +40,7 @@ interface CarrierFixture {
 	readonly currentTrust: Parameters<typeof prepareCreatorAuthorIssuanceFrontiers>[0] extends never ? never : unknown;
 	readonly decoded: Readonly<Record<string, unknown>>;
 	readonly openInput: Readonly<Record<string, unknown>>;
+	readonly signingScope: SigningRequestScope;
 	readonly successorTrust: unknown;
 }
 
@@ -91,6 +99,12 @@ async function carrierFixture(): Promise<CarrierFixture & Readonly<{ close(): Pr
 		throw new TypeError(`D110C_0C1F2_SUCCESSOR_UNAVAILABLE:${successor.reason}`);
 	}
 	const decoded = record(candidate.bytes);
+	const expectedCutValueDigest = hex(hashDomain("ts-drp/hard-epoch-cut/v3", cut.bytes));
+	const { scope: signingScope } = captureCreatorIssuanceRetirementSigningContext({
+		currentTrust: fixture.evidence.currentTrust,
+		exactCanonicalCommitQcBytes: qc.bytes,
+		valueDigest: expectedCutValueDigest,
+	});
 	return Object.freeze({
 		candidate,
 		close: () => fixture.close(),
@@ -101,11 +115,12 @@ async function carrierFixture(): Promise<CarrierFixture & Readonly<{ close(): Pr
 			exactCanonicalRecordBytes: candidate.bytes,
 			expectedCommitQcRef: qc.ref,
 			expectedCurrentAclDigest: decoded.currentAclDigest,
-			expectedCutValueDigest: hex(hashDomain("ts-drp/hard-epoch-cut/v3", cut.bytes)),
+			expectedCutValueDigest,
 			expectedSnapshotManifestDigest: record(cut.bytes).snapshotManifestDigest,
 			expectedSuccessorAclDigest: decoded.successorAclDigest,
 			floorTrust: successor.trust,
 		}),
+		signingScope,
 		successorTrust: successor.trust,
 	});
 }
@@ -238,6 +253,8 @@ describe("D.110c-0c1f2 creator author-issuance frontier carrier", () => {
 			const signer = await createRecoverableFinalitySigner({
 				seed: hexBytes(contract.privateKeySeedHex),
 			});
+			scopeCreatorIssuanceRetirementSigningRequest(prepared.signingRequest, fixture.signingScope);
+			bindCreatorIssuanceRetirementSigningRequest(prepared.signingRequest, nativePremise);
 			const detachedSignature = await signCreatorIssuanceRetirementRequest({
 				request: prepared.signingRequest,
 				signer: signer.signer,
