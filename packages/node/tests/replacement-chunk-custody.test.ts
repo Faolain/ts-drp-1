@@ -33,8 +33,11 @@ function nodes(root: ts.Node, predicate: (node: ts.Node) => boolean): ts.Node[] 
 	visit(root);
 	return found;
 }
+// Every generated case reads this same source tree. Walk it once, retaining
+// all declarations so that duplicate production owners are still rejected.
+const liveFunctions = nodes(liveFile, ts.isFunctionDeclaration);
 function functionText(name: string): string | undefined {
-	const found = nodes(liveFile, (node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
+	const found = liveFunctions.filter((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
 	if (found.length > 1) throw new Error(`CHUNK_CUSTODY_SEAM_NOT_UNIQUE:${name}`);
 	return found[0]?.getText(liveFile);
 }
@@ -101,7 +104,22 @@ const seeded = (seed: number, length: number): Bytes =>
 function chunkFixture(
 	rows: number,
 	options: { seed?: number; imageDigest?: string; control?: Record<string, unknown> | null } = {}
-) {
+): {
+	state: {
+		live: boolean;
+		custodyChecks: number;
+		censusReads: number;
+		custodyLost: boolean;
+		loseAfterRead: boolean;
+		derivationRefused: number;
+	};
+	census: Census;
+	sources: SourceRow[];
+	inputs: Input[];
+	chunk(): Promise<readonly unknown[]>;
+	perRow(): Promise<unknown[]>;
+	uncheckedShared(): Promise<unknown>;
+} {
 	const seed = options.seed ?? 1;
 	const state = {
 		live: true,
@@ -112,9 +130,10 @@ function chunkFixture(
 		derivationRefused: -1,
 	};
 	const custody = Object.freeze({
-		check: async () => {
+		check: (): Promise<void> => {
 			state.custodyChecks++;
-			if (state.custodyLost) throw new TypeError("replacement whole-floor image is stale");
+			if (state.custodyLost) return Promise.reject(new TypeError("replacement whole-floor image is stale"));
+			return Promise.resolve();
 		},
 	});
 	const sources: SourceRow[] = Array.from({ length: rows }, (_, index) => ({
@@ -159,11 +178,11 @@ function chunkFixture(
 	const nativeStore = {};
 	// Every census read is a fresh read of the same native state.
 	const maintenance = Object.freeze({
-		readBoundedRecoveryCensus: async () => {
+		readBoundedRecoveryCensus: (): Promise<Census> => {
 			state.censusReads++;
 			const read = structuredClone(census);
 			if (state.loseAfterRead) state.custodyLost = true;
-			return read;
+			return Promise.resolve(read);
 		},
 	});
 	const registration = { issuanceScope: SCOPE, displacedSource: undefined };
@@ -176,15 +195,19 @@ function chunkFixture(
 			a.byteLength === b.byteLength && a.every((value, index) => value === b[index]),
 		sameScope: (a: typeof SCOPE, b: typeof SCOPE): boolean => a.objectId === b.objectId && a.author === b.author,
 		currentRegistration: (): boolean => state.live,
-		creatorOriginalIssuanceStore: () => nativeStore,
-		durableIssuancePruningMaintenanceForStore: (store: unknown) => (store === nativeStore ? maintenance : undefined),
+		creatorOriginalIssuanceStore: (): typeof nativeStore => nativeStore,
+		durableIssuancePruningMaintenanceForStore: (store: unknown): typeof maintenance | undefined =>
+			store === nativeStore ? maintenance : undefined,
 		ISSUANCE_RETIREMENT_LIMITS: { maxRows: 1024, maxBytes: 1 << 20 },
 		encodeIssuanceRetirementControl: (control: Record<string, unknown>): Uint8Array<ArrayBufferLike> =>
 			encodeCanonical(control),
 		// The plan key of decision row 119 (room and sequence): the production helper the derivation calls.
 		settlementEntryNamesRow,
 		// The source derivation (ACL, source authorization, permitted operations): refused for one row on demand.
-		deriveOwnedReplacement: (_registration: unknown, selected: { row: SourceRow }) => {
+		deriveOwnedReplacement: (
+			_registration: unknown,
+			selected: { row: SourceRow }
+		): { disposition: "rebase"; transformRefusal: undefined; operations: [] } => {
 			if (selected.row.authorSequence === state.derivationRefused)
 				throw new TypeError("v3 settlement replacement is not source authorized");
 			return { disposition: "rebase", transformRefusal: undefined, operations: [] };
@@ -308,7 +331,9 @@ describe("a drain chunk's replacement custody checks", () => {
 							bytes[flip.byte % bytes.byteLength] ^= 1;
 						}
 					}
-					const outcome = async (run: () => Promise<readonly unknown[]>) => {
+					const outcome = async (
+						run: () => Promise<readonly unknown[]>
+					): Promise<{ ok: true; bytes: number[] } | { ok: false; message: string }> => {
 						try {
 							return { ok: true, bytes: Array.from(encodeCanonical(await run())) };
 						} catch (error) {
