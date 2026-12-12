@@ -6,10 +6,7 @@ const codecFailure = vi.hoisted(() => ({
 	armed: false,
 	sentinel: new Error("private-codec-detail-0l"),
 	shouldThrow: (value: unknown): boolean =>
-		codecFailure.armed &&
-		value !== null &&
-		typeof value === "object" &&
-		Reflect.get(value, "operation") !== undefined,
+		codecFailure.armed && value !== null && typeof value === "object" && Reflect.get(value, "operation") !== undefined,
 }));
 
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
