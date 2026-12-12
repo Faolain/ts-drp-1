@@ -1,4 +1,7 @@
 {
 	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"target": "ES2022"
+	},
 	"exclude": ["dist", "tests/**/*.ts"]
 }
