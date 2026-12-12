@@ -105,6 +105,7 @@ const probe = vi.hoisted(() => ({
 	onSign: undefined as (() => void) | undefined,
 	pendingPublications: 0,
 	publishCalls: 0,
+	beforePublish: undefined as ((call: number) => Promise<void> | undefined) | undefined,
 	publishFailureAtCall: undefined as number | undefined,
 	recovered: [] as unknown[],
 	retainedIngressHandler: undefined as ((message: unknown) => void) | undefined,
@@ -240,14 +241,14 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => ({
 						authorSequence: probe.issueInputs.length,
 					};
 				},
-				publishPending: () => {
+				publishPending: async () => {
 					probe.publishCalls += 1;
-					if (probe.publishFailureAtCall === probe.publishCalls) {
-						return Promise.resolve({ kind: "publish-failed", ok: false });
-					}
-					if (probe.pendingPublications === 0) return Promise.resolve({ kind: "empty", ok: true });
+					const call = probe.publishCalls;
+					if (probe.beforePublish !== undefined) await probe.beforePublish(call);
+					if (probe.publishFailureAtCall === call) return { kind: "publish-failed", ok: false };
+					if (probe.pendingPublications === 0) return { kind: "empty", ok: true };
 					probe.pendingPublications -= 1;
-					return Promise.resolve({ kind: "published", ok: true });
+					return { kind: "published", ok: true };
 				},
 				previewLatchedAcl: () => ({}),
 				republishRetained: () => Promise.resolve({ kind: "published", ok: true }),
@@ -351,6 +352,27 @@ vi.mock("../packages/storage-browser/dist/src/live-journal.js", async (importOri
 
 const roomModule = import("../examples/v3-room/src/index.js");
 const sixDatabaseStorageHost = (await roomModule).createBrowserV3SixDatabaseStorageHost();
+
+const openControlledRoom = (await roomModule).createV3RoomSession as unknown as (
+	options: ExpectedInput
+) => Promise<ExpectedSession>;
+
+function pausePublication(atCall: number) {
+	let release!: () => void;
+	let enter!: () => void;
+	const paused = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const entered = new Promise<void>((resolve) => {
+		enter = resolve;
+	});
+	probe.beforePublish = (call) => {
+		if (call !== atCall) return;
+		enter();
+		return paused;
+	};
+	return { entered, release };
+}
 
 function accepted(
 	digestBytes: number | Uint8Array,
@@ -518,6 +540,7 @@ beforeEach(() => {
 	probe.onSign = undefined;
 	probe.pendingPublications = 0;
 	probe.publishCalls = 0;
+	probe.beforePublish = undefined;
 	probe.publishFailureAtCall = undefined;
 	probe.recovered = [];
 	probe.retainedIngressHandler = undefined;
@@ -973,21 +996,99 @@ describe("D.93.46b real shared-room semantics", () => {
 		probe.issueBarrier = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		const { createV3RoomSession: currentCreateV3RoomSession } = await roomModule;
-		const createV3RoomSession = currentCreateV3RoomSession as unknown as (
-			input: ExpectedInput
-		) => Promise<ExpectedSession>;
-		const session = await createV3RoomSession(input(application(), () => undefined));
+		const session = await openControlledRoom(input(application(), () => undefined));
 		const owned = Promise.allSettled([
 			session.issue({ action: "message", text: "first" }),
 			session.issue({ action: "message", text: "second" }),
 		]);
 		await vi.waitFor(() => expect(probe.issueInputs).toHaveLength(1));
+		const beforeClose = { ...probe.closeCounts };
 		const closing = session.close();
-		await expect(session.issue({ action: "message", text: "too-late" })).rejects.toThrow();
+		expect(session.close()).toBe(closing);
+		await expect(session.issue({ action: "message", text: "too-late" })).rejects.toThrow("session is closed");
+		expect(probe.closeCounts).toEqual({ ...beforeClose, transport: 1 });
+		expect(probe.deactivations).toBe(0);
 		release();
 		expect((await owned).map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
 		await closing;
+		expect(probe.issueInputs).toHaveLength(1);
+		expect(probe.publishCalls).toBe(2);
+		expect(probe.pendingPublications).toBe(0);
+		expect(probe.deactivations).toBe(1);
+		expect(probe.closeCounts).toEqual({ ahe: 2, issuance: 2, journal: 2, queue: 1, transport: 1 });
+	});
+
+	it("finishes a queued control operation after the active message publishes during close", async () => {
+		const session = await openControlledRoom(input(application(), () => undefined));
+		const blocked = pausePublication(1);
+		const owned = Promise.allSettled([
+			session.issue({ action: "message", text: "active" }),
+			session.issue({ action: "acl", text: "queued" }),
+		]);
+		await blocked.entered;
+		const closing = session.close();
+		expect(probe.issueInputs).toHaveLength(1);
+		blocked.release();
+		await closing;
+		expect((await owned).map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
+		expect(probe.issueInputs.map(({ operations }) => operations[0]?.operation.action)).toEqual(["message", "acl"]);
+		expect(probe.publishCalls).toBe(4);
+		expect(probe.pendingPublications).toBe(0);
+		expect(probe.deactivations).toBe(1);
+	});
+
+	it("joins a publication already in flight and reports a subsequent row failure to both callers during close", async () => {
+		const session = await openControlledRoom(input(application(), () => undefined));
+		const blocked = pausePublication(1);
+		probe.issueRowsPerRequest = 2;
+		probe.publishFailureAtCall = 2;
+		const owned = Promise.allSettled([
+			session.issue({ action: "message", text: "first" }),
+			session.issue({ action: "message", text: "second" }),
+		]);
+		await blocked.entered;
+		const beforeClose = { ...probe.closeCounts };
+		const closing = session.close();
+		await expect(session.issue({ action: "message", text: "too-late" })).rejects.toThrow("session is closed");
+		expect(probe.closeCounts).toEqual({ ...beforeClose, transport: 1 });
+		expect(probe.deactivations).toBe(0);
+		blocked.release();
+		const failure = { status: "rejected", reason: new TypeError("v3 room publication failed: publish-failed") };
+		expect(await owned).toEqual([failure, failure]);
+		await closing;
+		expect(probe.publishCalls).toBe(2);
+		expect(probe.pendingPublications).toBe(1);
+		expect(probe.deactivations).toBe(1);
+		expect(probe.closeCounts).toEqual({ ahe: 2, issuance: 2, journal: 2, queue: 1, transport: 1 });
+	});
+
+	it("keeps a terminal sink failure while closing through the final outbox read and refuses the queued suffix", async () => {
+		const failure = new Error("D9346_SINK_FAILED_DURING_CLOSE");
+		const session = await openControlledRoom({
+			...input(application(), () => undefined),
+			onAcceptedVertex: () => {
+				throw failure;
+			},
+		});
+		const blocked = pausePublication(2);
+		const owned = Promise.allSettled([
+			session.issue({ action: "message", text: "active" }),
+			session.issue({ action: "acl", text: "queued" }),
+		]);
+		await blocked.entered;
+		const admitted = probe.activatedSink?.({
+			vertex: accepted(0x52, { author: "author-a", authorSequence: 1, epoch: 0, logicalTime: 1 }),
+		});
+		const closing = session.close();
+		await expect(admitted).rejects.toBe(failure);
+		blocked.release();
+		const rejected = { status: "rejected", reason: failure };
+		expect(await owned).toEqual([rejected, rejected]);
+		await closing;
+		expect(probe.issueInputs).toHaveLength(1);
+		expect(probe.publishCalls).toBe(2);
+		expect(probe.deactivations).toBe(1);
+		expect(probe.closeCounts).toEqual({ ahe: 2, issuance: 2, journal: 2, queue: 1, transport: 1 });
 	});
 
 	it("refolds one digest-keyed set identically across recovery order, replay, and opposite live order", async () => {

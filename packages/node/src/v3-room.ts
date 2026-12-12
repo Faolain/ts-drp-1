@@ -8257,12 +8257,21 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		| Readonly<{ readonly ok: true }>
 		| Readonly<{ readonly ok: false; readonly reason: unknown }>;
 	const migrationFollowers = new Set<Promise<MigrationFollowerResult>>();
-	const publishAccepted = async (): Promise<void> => {
+	const assertIssueCurrent = (plane: RoomPlaneHandle): void => {
+		if (terminalFailure !== undefined) throw terminalFailure;
+		if (activeHandle !== plane) throw new TypeError("v3 room issue plane changed");
+		// closeSession revokes new work immediately, then joins the public issue drain
+		// before shutdown retires its plane. A revoked local lease still stops the drain.
+		if (sessionCloseTask !== undefined && closePromise === undefined) localOwner?.assertCurrent();
+		else assertSessionOpen();
+	};
+	const publishAccepted = async (issuePlane?: RoomPlaneHandle): Promise<void> => {
 		const checkpoint = createWorkCheckpoint();
 		if (activeHandle === undefined) throw new TypeError("v3 room live plane is unavailable");
 		for (;;) {
 			await checkpoint();
-			assertSessionOpen();
+			if (issuePlane === undefined) assertSessionOpen();
+			else assertIssueCurrent(issuePlane);
 			// One row per task, served from the outbox page cached on the plane where it offers it.
 			const published = await (activeHandle.publishPendingCached ?? activeHandle.publishPending)();
 			if (!published.ok) throw new TypeError(`v3 room publication failed: ${published.kind}`);
@@ -8309,23 +8318,15 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	const issueOwned = async (owned: readonly PendingIssue[]): Promise<void> => {
 		if (owned.length === 0) return;
-		if (
-			activeHandle !== undefined &&
-			issuesHeld() &&
-			!installPreDrain &&
-			owned.every(({ source }) => source === "public-new")
-		) {
+		if (terminalFailure !== undefined) return rejectOwned(owned, terminalFailure);
+		const publicIssue = owned.every(({ source }) => source === "public-new");
+		if (activeHandle !== undefined && issuesHeld() && !installPreDrain && publicIssue) {
 			for (const request of owned) holdIssue(request);
 			return;
 		}
 		// Moves accepted before the drain found this epoch's author fence awaited (held across the install)
 		// are refused before signing, exactly as a new one would be: nothing is signed, so nothing is lost.
-		if (
-			activeHandle !== undefined &&
-			!installPreDrain &&
-			authorFenceAwaited() &&
-			owned.every(({ source }) => source === "public-new")
-		) {
+		if (activeHandle !== undefined && !installPreDrain && authorFenceAwaited() && publicIssue) {
 			rejectOwned(owned, new V3RoomAwaitingAuthorFence(activeHandle.epoch));
 			return;
 		}
@@ -8333,9 +8334,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			rejectOwned(owned, new TypeError("v3 room live plane is unavailable"));
 			return;
 		}
+		const plane = activeHandle;
 		for (const request of owned) {
 			if (request.source !== "public-new") continue;
-			const authorized = authorizeV3NewLocalOperation({ plane: activeHandle, operation: request.operation });
+			const authorized = authorizeV3NewLocalOperation({ plane, operation: request.operation });
 			if (!authorized.ok) {
 				rejectOwned(
 					owned,
@@ -8345,7 +8347,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			}
 		}
 		for (const request of owned) traceMark(request.logicalTime, "local");
-		const issued = await activeHandle
+		const issued = await plane
 			.issueLocal({
 				operations: Object.freeze(
 					owned.map(({ logicalTime: selectedLogicalTime, operation }) =>
@@ -8426,9 +8428,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		else if (handBackSupersession !== undefined && handBackSupersession.head !== -1)
 			void refreshHandBackListing().catch(() => undefined);
 		try {
-			if (!consumeV3WriteBehindPublished(activeHandle, issued.digest)) {
-				await publishAccepted();
+			if (!consumeV3WriteBehindPublished(plane, issued.digest)) {
+				await publishAccepted(publicIssue ? plane : undefined);
 			}
+			// The final outbox read can itself race a terminal failure or a replacement.
+			if (publicIssue) assertIssueCurrent(plane);
 			for (const request of owned) traceMark(request.logicalTime, "published", true);
 			for (const request of owned) request.resolve(issued.digest);
 		} catch (error) {
