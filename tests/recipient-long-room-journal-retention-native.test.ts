@@ -120,6 +120,9 @@ async function longRoomFixture() {
 			application,
 			storageHost: host,
 			author: identity.localAuthorId,
+			// Measure the exact turnover performed by adoption and installation. A scheduled
+			// lull can advance the retirement frontier another epoch before the native census.
+			recoveryPoolScheduledLull: false,
 			...(options.receiveOnly ? { receiveOnly: true as const } : {}),
 			...(identity === creator ? { creatorFinalitySigner: await creator.acquireLocalAuthorFinalitySigner() } : {}),
 			creatorInvite: invite,
