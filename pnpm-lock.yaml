@@ -50,6 +50,9 @@ importers:
       '@informalsystems/quint':
         specifier: 0.32.0
         version: 0.32.0
+      '@jridgewell/trace-mapping':
+        specifier: 0.3.31
+        version: 0.3.31
       '@noble/curves':
         specifier: 2.2.0
         version: 2.2.0
