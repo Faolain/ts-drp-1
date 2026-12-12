@@ -305,8 +305,13 @@ async function ambiguousPlanIssue(kind: "fence" | "replacement", committed: bool
 		expect(applicationOperations(candidate), "F5B_C25_EXACT_SINGLE_TRANSFORMED_INTENT").toEqual([
 			{ action: "message", clientOperationId: "timing-displaced", text: "r".repeat(256) },
 		]);
+		// The last outstanding source releases its stored authority in the same
+		// transaction that installs the replacement link.
+		const { sourceAuthorities, ...linkedPlan } = priorPlan;
+		expect(sourceAuthorities).toHaveLength(1);
+		expect(sourceAuthorities?.[0]?.sources).toEqual([source.authorSequence]);
 		committedPlan = {
-			...priorPlan,
+			...linkedPlan,
 			revision: priorPlan.revision + 1,
 			entries: priorPlan.entries.map((row) =>
 				row.sourceSequence === source.authorSequence ? { ...row, replacementSequence: candidate.authorSequence } : row
@@ -1305,14 +1310,21 @@ async function manualReviewHold() {
 	expect(frontierFor(fixture.checkpoint().capability, writer.author)).toEqual([writer.author, 4, null]);
 	await creator.room.adoptCreatorSuccessor();
 	await fixture.reopen(writer, 3, true, heldPolicy);
-	await fixture.issue(writer, "readmitted-after-hold");
-	expect(
-		(await durable(writer)).plan?.entries,
-		"F5B_C11_AUTHENTICATED_READMISSION_RETIRES_OLD_HOLD_NO_RESOLVER"
-	).toEqual([]);
+	// An authenticated regrant starts a new membership incarnation. It cannot
+	// resolve the device's prior manual review (creator-catchup, slice 04).
+	await expect(fixture.issue(writer, "readmitted-after-hold")).rejects.toThrow(
+		"v3 room settlement plan requires manual review"
+	);
+	const readmitted = await durable(writer);
+	expect(readmitted.plan, "F5B_C11_AUTHENTICATED_READMISSION_PRESERVES_HOLD").toEqual(held.plan);
+	expect(readmitted.lineage).toEqual(held.lineage);
+	for (const entry of required(held.plan).entries) {
+		const row = required(readmitted.rows.find(({ commit }) => commit.authorSequence === entry.sourceSequence));
+		expect(row.commit.envelope.digest).toEqual(entry.sourceDigest);
+	}
 	expect(
 		messages(creator).map((row) => row.clientOperationId),
-		"F5B_C11_AUTHOR_WIDE_READMISSION_DISCARDS_OLD_CONTENT_NOT_MODERATOR_APPROVAL"
+		"F5B_C11_READMISSION_DOES_NOT_PUBLISH_HELD_CONTENT"
 	).not.toContain("manual-displaced");
 	await fixture.stop(writer);
 	await fixture.stop(creator);
@@ -1883,14 +1895,26 @@ describe("D.110c-0c1f5b parent genuine settlement composition", () => {
 			ownCommits(writer).filter((row) => row.authorSequence === prefixSequence),
 			"F5B_C03_SAME_EPOCH_RESTART_NO_PREFIX_REISSUE"
 		).toEqual([prefix]);
-		// Decision row 51: the startup drain publishes after readiness, so the committed
-		// prefix may still be unpublished while its suffix keeps failing. It is never
-		// published twice; each chunk's exactly-once publication is checked after completion.
 		expect(
-			observed.publications.filter((row) => row.database === writer.databaseName && row.sequence === prefixSequence)
-				.length,
-			"F5B_C03_SAME_EPOCH_RESTART_NO_PREFIX_REPUBLICATION"
-		).toBeLessThanOrEqual(1);
+			observed.publications.filter((row) => row.database === writer.databaseName && row.sequence === prefixSequence),
+			"F5B_C03_SAME_EPOCH_RESTART_NO_PREFIX_PUBLICATION"
+		).toHaveLength(0);
+		// Decision 51 defers automatic publication until the entire startup drain
+		// succeeds. Simulate retained delivery of the already signed fence to the
+		// creator while the original writer remains down.
+		const fence = required(ownCommits(writer).find((row) => row.authorSequence === partial.fenceSequence));
+		expect(fence.planEffect).toEqual({ kind: "fence" });
+		fixture.deliver(
+			Message.create({
+				objectId: required(observed.planes.get(creator.databaseName)).topic,
+				data: V3Envelope.encode({
+					canonicalPreimage: fence.envelope.canonicalPreimageBytes,
+					signature: fence.envelope.signature,
+				}).finish(),
+				sender: writer.databaseName,
+				type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
+			})
+		);
 		await fixture.issue(creator, "creator-during-writer-crash");
 		expect(productState(creator).byteLength, "F5B_C03_PREFIX_FOLD_STATE_WITHIN_UNCHANGED_CEILING").toBeLessThan(32_768);
 		await fixture.close();
@@ -1944,12 +1968,29 @@ describe("D.110c-0c1f5b parent genuine settlement composition", () => {
 		).toEqual(transformed.map((entry) => entry.operation));
 		for (const chunk of chunkCommits) {
 			expect(ownCommits(writer).filter((row) => row.authorSequence === chunk.authorSequence)).toHaveLength(1);
+			// Recovery first completes the interrupted plan, then carries both chunks
+			// across the intervening close. Only their new-epoch replacements publish.
+			const carried = ownCommits(writer).filter(
+				(row) => row.planEffect?.kind === "replacement" && row.planEffect.sourceSequence === chunk.authorSequence
+			);
+			expect(carried).toHaveLength(1);
+			const delivered = required(carried[0]);
+			expect(
+				required(complete.entries.find((entry) => entry.sourceSequence === chunk.authorSequence)).replacementSequence
+			).toBe(delivered.authorSequence);
+			expect(applicationOperations(delivered)).toEqual(applicationOperations(chunk));
+			expect(
+				observed.publications.filter(
+					(row) => row.database === writer.databaseName && row.sequence === chunk.authorSequence
+				)
+			).toHaveLength(0);
+			expect(delivered.authorSequence).toBeGreaterThan(chunk.authorSequence);
 			expect(
 				observed.publications.filter(
 					(row) =>
 						row.database === writer.databaseName &&
-						row.sequence === chunk.authorSequence &&
-						row.digest === hex(chunk.envelope.digest)
+						row.sequence === delivered.authorSequence &&
+						row.digest === hex(delivered.envelope.digest)
 				)
 			).toHaveLength(1);
 			expect(encodeCanonical(record(chunk.envelope.canonicalPreimageBytes).operation).byteLength).toBeLessThan(65_536);
@@ -1998,7 +2039,7 @@ describe("D.110c-0c1f5b parent genuine settlement composition", () => {
 	);
 	it("case 8 readmits a fresh same-key device only through removal and regrant", freshDeviceReplacement);
 	it(
-		"case 11 retains the hold across close and cold reopen until authenticated author-wide readmission",
+		"case 11 retains the hold across close and cold reopen and authenticated author-wide readmission",
 		manualReviewHold
 	);
 	it("case 12 scans the largest valid fence without burning another author space", () => creatorFenceScan());
