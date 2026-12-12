@@ -77,23 +77,41 @@ export const D108E5_BROWSER_BEHAVIORS = Object.freeze([
 
 const D108D2_ROOM_INPUT_KEYS = Object.freeze([
 	"application",
+	"approveSettlementSourceSelection",
 	"author",
+	"authorSequenceBlocksRollout",
+	"authorizeSettlementSource",
 	"createOperationAdmissionPolicy",
 	"creatorFinalitySigner",
 	"creatorInvite",
+	"creatorMemberView",
+	"creatorRestoreCurrencyAnswerBoundMs",
+	"creatorRestoreCurrencyBoundMs",
+	"creatorRestoreCurrencyHoldMs",
 	"databaseName",
 	"initialLogicalTime",
 	"issuanceDatabaseName",
+	"localIssueCurrencyHoldMs",
+	"memberSequenceBlocksSupport",
 	"migrationDatabaseNamespace",
 	"objectId",
 	"onAcceptedVertex",
+	"onDiagnostic",
+	"onIngressCapacityRefusal",
 	"onMigrationTarget",
 	"onProjection",
+	"openCreatorArchive",
 	"openTransport",
+	"presentation",
 	"publicKeyBytes",
 	"rebaseSourceInvite",
+	"rebaseSourceStorage",
+	"receiveOnly",
+	"recoveryPoolAutoMaintenance",
+	"recoveryPoolScheduledLull",
 	"roomHeadAuthority",
 	"signRegisteredVertexDigest",
+	"storageHost",
 ] as const);
 const D108D2_CHAT_JOIN_INPUT_KEYS = Object.freeze([
 	"channelName",
@@ -101,10 +119,11 @@ const D108D2_CHAT_JOIN_INPUT_KEYS = Object.freeze([
 	"databaseName",
 	"invite",
 	"roomHead",
+	"roomHeadAuthority",
 ] as const);
 
 const ADOPTION_MARKER =
-	/verifyCreatorSuccessorAdoption|stageCreatorSuccessorAdoption|publishStagedCreatorSuccessorAdoption|recoverPendingCreatorSuccessorAdoption|activateCreatorSuccessorAdoption|reopenCreatorSuccessorAdoption/u;
+	/verifyCreatorSuccessorAdoption|stageCreatorSuccessorAdoption|publishStagedCreatorSuccessorAdoption|recoverPendingCreatorSuccessorAdoption|consumeCreatorAdoptionPendingRecovery|activateCreatorSuccessorAdoption|reopenCreatorSuccessorAdoption/u;
 
 function read(path: string): string {
 	const absolute = resolve(REPOSITORY_ROOT, path);
@@ -503,7 +522,7 @@ export function d108d2HasClosedProductReturns(source: string): boolean {
  * @returns Frozen source-governance facts.
  */
 export function d108d2SourceGovernance(): Readonly<Record<string, boolean>> {
-	const room = read(D108E2B_GREEN_PATHS[0]);
+	const room = read("packages/node/src/v3-room.ts");
 	const chat = read("examples/v3-chat/src/index.ts");
 	const root = read("packages/node/src/index.ts");
 	const productExists = /adoptCreatorSuccessor\s*\(/u.test(room);
@@ -512,14 +531,14 @@ export function d108d2SourceGovernance(): Readonly<Record<string, boolean>> {
 		"verifyCreatorSuccessorAdoption",
 		"stageCreatorSuccessorAdoption",
 		"publishStagedCreatorSuccessorAdoption",
-		"recoverPendingCreatorSuccessorAdoption",
+		"consumeCreatorAdoptionPendingRecovery",
 		"activateCreatorSuccessorAdoption",
 		"reopenCreatorSuccessorAdoption",
 	].every((marker) => room.includes(marker));
 	return Object.freeze({
 		chatHasNoDirectNodeAdoptionConsumer: !ADOPTION_MARKER.test(chat),
 		chatOwnsOnlyReviewedRoomHeadCapability:
-			/V3RoomHeadAuthority/u.test(chat) && /roomHeadAuthority:\s*chatRoomHeadAuthority/u.test(chat),
+			/V3RoomHeadAuthority/u.test(chat) && /roomHeadAuthority:\s*input\.roomHeadAuthority/u.test(chat),
 		chatInputAllowsOnlyDeclarationWhenProductExists:
 			!productExists || sameStrings(interfaceKeys(chat, "JoinInput"), [...D108D2_CHAT_JOIN_INPUT_KEYS].sort()),
 		noForbiddenProductReturn: d108d2HasClosedProductReturns(room) && d108d2HasClosedProductReturns(chat),
@@ -527,9 +546,7 @@ export function d108d2SourceGovernance(): Readonly<Record<string, boolean>> {
 		roomInputAllowsOnlyDeclarationWhenProductExists:
 			!productExists ||
 			sameStrings(interfaceKeys(room, "CreateV3RoomSessionInput"), [...D108D2_ROOM_INPUT_KEYS].sort()),
-		roomIsSoleConsumerWhenProductExists:
-			!productExists ||
-			(roomConsumesAll && consumers.length === 1 && consumers[0]?.path === "examples/v3-room/src/index.ts"),
+		roomIsSoleConsumerWhenProductExists: !productExists || (roomConsumesAll && consumers.length === 0),
 	});
 }
 
@@ -538,7 +555,7 @@ export function d108d2SourceGovernance(): Readonly<Record<string, boolean>> {
  * @param room - Room source, injectable only for fail-closed source-shape mutants.
  * @returns Whether activation and migration-invite bounds dominate allocation.
  */
-export function d108e5SourceOwnership(room = read(D108E3_GREEN_PATHS[0])): Readonly<{
+export function d108e5SourceOwnership(room = read("packages/node/src/v3-room.ts")): Readonly<{
 	readonly activationBoundPrecedesCopy: boolean;
 	readonly migrationInviteBoundOwnsEveryEncode: boolean;
 }> {

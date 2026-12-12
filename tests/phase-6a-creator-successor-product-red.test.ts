@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { readFileSync } from "node:fs";
@@ -26,11 +27,12 @@ import {
 } from "./fixtures/phase-6a-v3/creator-successor-product-contract.js";
 import { createV3ChatApplication } from "../examples/v3-chat/src/index.js";
 import { V3_CHAT_GENESIS_PROFILE } from "../examples/v3-chat/src/profile.js";
+import { createBrowserV3SixDatabaseStorageHost } from "../examples/v3-room/src/index.js";
 import {
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomSession,
 	type V3RoomCreatorInviteMaterial,
-} from "../examples/v3-room/src/index.js";
+} from "../packages/node/src/v3-room.js";
 
 function replaceExactlyOnce(source: string, before: string, after: string): string {
 	const index = source.indexOf(before);
@@ -254,7 +256,7 @@ describe("D.108e3 room lifetime transition RED", () => {
 describe("D.108e5 bounded redirected lifetime RED", () => {
 	it("bounds migration activation bytes before constructing the call-time owner", () => {
 		expect(d108e5SourceOwnership().activationBoundPrecedesCopy).toBe(true);
-		const room = readFileSync(resolve(REPOSITORY_ROOT, "examples/v3-room/src/index.ts"), "utf8");
+		const room = readFileSync(resolve(REPOSITORY_ROOT, "packages/node/src/v3-room.ts"), "utf8");
 		const liveOwner = [
 			'\t\t\tif (byteLength > 49_152) throw new TypeError("v3 room migration activation record is unbounded");',
 			"\t\t\tconst copiedRecordBytes = new INTRINSIC_UINT8_ARRAY(byteLength);",
@@ -278,7 +280,7 @@ describe("D.108e5 bounded redirected lifetime RED", () => {
 
 	it("bounds every migration invite encode before copying caller-controlled bodies", () => {
 		expect(d108e5SourceOwnership().migrationInviteBoundOwnsEveryEncode).toBe(true);
-		const room = readFileSync(resolve(REPOSITORY_ROOT, "examples/v3-room/src/index.ts"), "utf8");
+		const room = readFileSync(resolve(REPOSITORY_ROOT, "packages/node/src/v3-room.ts"), "utf8");
 		const deadSnapshotOwner = replaceExactlyOnce(
 			room,
 			"\t\treturn boundedMigrationCreatorInvite(value);",
@@ -421,7 +423,7 @@ it("classifies complete legacy and settlement successor compositions from initia
 		const objectId = (decodeCanonical(invite.exactCanonicalGenesisAnchorPreimageBytes) as Record<string, unknown>)
 			.objectId;
 		for (const composition of ["factory", "rebase", "signer", "declaration-only"] as const) {
-			const reads = { application: 0, signer: 0, store: 0, transport: 0, floor: 0 };
+			const reads = { application: 0, store: 0, floor: 0 };
 			const calls = { policy: 0, sign: 0, transport: 0 };
 			const application = createV3ChatApplication("alice");
 			const stable = Object.freeze({ objectId, epoch: 1, currentAnchorDigest: "f".repeat(64) });
@@ -440,6 +442,7 @@ it("classifies complete legacy and settlement successor compositions from initia
 				creatorInvite: invite,
 				objectId,
 				roomHeadAuthority: provider,
+				storageHost: createBrowserV3SixDatabaseStorageHost(),
 				...(composition === "factory"
 					? {
 							createOperationAdmissionPolicy: (): object => {
@@ -472,13 +475,13 @@ it("classifies complete legacy and settlement successor compositions from initia
 					reads.store++;
 					return "startup-composition-unit--issuance";
 				},
-				get openTransport(): never {
-					reads.transport++;
-					throw new TypeError("D.108e2b transport authority was read");
+				openTransport(): never {
+					calls.transport++;
+					throw new TypeError("D.108e2b transport authority was opened");
 				},
-				get signRegisteredVertexDigest(): never {
-					reads.signer++;
-					throw new TypeError("D.108e2b signer authority was read");
+				signRegisteredVertexDigest(): never {
+					calls.sign++;
+					throw new TypeError("unexpected vertex signature");
 				},
 			};
 			let detail = "fulfilled";
@@ -487,21 +490,18 @@ it("classifies complete legacy and settlement successor compositions from initia
 			} catch (error) {
 				detail = error instanceof Error ? error.message : String(error);
 			}
-			const permitted =
-				composition === "declaration-only" ||
-				(composition === "signer" && profileId === "creator-trusted-settlement-v1");
+			// The shared room accepts admission policies and creator signers on both profiles.
+			// An external rebase source still conflicts with an authenticated successor.
+			const permitted = composition !== "rebase";
 			observations.push({ profileId, composition, detail, reads, calls });
-			expect(calls).toEqual({ policy: 0, sign: 0, transport: 0 });
+			expect(calls, detail).toEqual({ policy: 0, sign: 0, transport: permitted ? 1 : 0 });
 			expect(reads.application).toBeGreaterThan(0);
 			expect(reads.store).toBeGreaterThan(0);
 			expect(reads.floor, "COMPOSITION_REQUIRES_ACTUAL_INITIALIZED_FLOOR").toBe(1);
 			if (permitted) {
-				expect(detail).toBe("D.108e2b transport authority was read");
-				expect(reads.transport).toBe(1);
+				expect(detail).toBe("D.108e2b transport authority was opened");
 			} else {
 				expect(detail).toBe("v3 room successor authority composition is unsupported");
-				expect(reads.signer).toBe(0);
-				expect(reads.transport).toBe(0);
 			}
 		}
 	}
