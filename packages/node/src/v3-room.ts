@@ -9005,6 +9005,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			return Object.freeze({ kind: "declined" as const, handBack });
 		}
 	};
+	// The settlement scan keeps a displaced ACL as one signed intent. Only the room can
+	// hold it for review. It cannot be inherited or replayed as an application operation.
+	const isDisplacedAcl = (source: Pick<DisplacedSource, "intents">): boolean =>
+		source.intents.length === 1 && source.intents[0]?.operation.action === "acl";
 	const authenticatedSettlementInheritance = (
 		sources: readonly DisplacedSource[]
 	): Promise<ReadonlyMap<number, NonNullable<RoomSettlementPlanEntry["inheritance"]>>> => {
@@ -9040,6 +9044,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		for (const source of sources) {
 			if (
 				source.intents.length === 0 ||
+				isDisplacedAcl(source) ||
 				!source.intents.every(({ operation }) => {
 					if (
 						input.application.migration?.containsInheritedOperation?.(operation, stateBytes, {
@@ -9084,10 +9089,11 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		sameBytes(left.sourceDigest, right.sourceDigest);
 	const settlementDisposition = (
 		source: Pick<DisplacedSource, "intents">
-	): RoomSettlementPlanEntry["disposition"] | undefined =>
-		source.intents.length === 0
-			? undefined
-			: ownedSettlementPolicy.derive(source.intents.map((intent) => intent.operation)).disposition;
+	): RoomSettlementPlanEntry["disposition"] | undefined => {
+		if (source.intents.length === 0) return undefined;
+		if (isDisplacedAcl(source)) return "manual-review";
+		return ownedSettlementPolicy.derive(source.intents.map((intent) => intent.operation)).disposition;
+	};
 
 	/**
 	 * Original plan field constructor shared by native write and prospective sizing.

@@ -50,7 +50,6 @@ import {
 	type SnapshotOracleVertex,
 	snapshotStateOracle,
 } from "./fixtures/phase-6b-d110c-0c1f5b/snapshot-state-oracle.js";
-import type { CreateV3RoomSessionInput } from "../examples/v3-room/src/index.js";
 import { waitForV3RoomStartupForDiagnostics } from "../examples/v3-room/src/index.js";
 import { frontierFor } from "../packages/protocol-v3/src/creator-author-issuance-frontiers.js";
 import {
@@ -1003,30 +1002,24 @@ async function displacedControls() {
 	await fixture.close();
 	fixture.checkpoint();
 	await creator.room.adoptCreatorSuccessor();
-	// ea4eb158: displacementPolicies may name only batchable application actions
-	// (validateDisplacementPolicy), so the application can no longer give the displaced
-	// ACL control a policy. The room must still hold it durably as manual review.
-	const application: CreateV3RoomSessionInput["application"] = {
-		...writer.input.application,
-		displacedOperationIdentity: (operation) =>
-			operation.action === "acl"
-				? hex(encodeCanonical(operation))
-				: writer.input.application.displacedOperationIdentity(operation),
-	};
+	// The room owns the ACL hold. Application policies and identities cover batchable actions only.
+	const displacedOperationIdentity = vi.fn(writer.input.application.displacedOperationIdentity);
 	const before = ownCommits(writer).length;
-	await fixture.reopen(writer, 0, true, application);
-	await expect(
-		fixture.issue(writer, "acl-review-barrier"),
-		"F5B_C21_DISPLACED_ACL_HOLDS_BEFORE_FENCE"
-	).rejects.toThrow();
+	await fixture.reopen(writer, 0, true, { ...writer.input.application, displacedOperationIdentity });
+	await expect(fixture.issue(writer, "acl-review-barrier"), "F5B_C21_DISPLACED_ACL_HOLDS_BEFORE_FENCE").rejects.toThrow(
+		"v3 room settlement plan requires manual review"
+	);
+	expect(displacedOperationIdentity).not.toHaveBeenCalledWith(expect.objectContaining({ action: "acl" }));
 	expect(ownCommits(writer).length, "F5B_C21_HOLD_PRECEDES_ANY_NEW_ISSUE").toBe(before);
-	// RED: today derive() throws "v3 room settlement policy is unavailable" on every issue
-	// and nothing durable records the displaced ACL (plan entries []).
 	const held = await durable(writer);
 	expect(held.plan).toMatchObject({
 		fenceSequence: null,
 		entries: [{ sourceSequence: acl.authorSequence, disposition: "manual-review", replacementSequence: null }],
 	});
+	expect(held.plan?.entries[0]?.sourceDigest).toEqual(acl.envelope.digest);
+	expect(held.rows.find((row) => row.commit.authorSequence === acl.authorSequence)?.commit.envelope).toEqual(
+		acl.envelope
+	);
 	expect(
 		held.plan?.entries.some((entry) => entry.sourceSequence === join.authorSequence),
 		"F5B_C21_DISPLACED_JOIN_HAS_NO_APPLICATION_DISPOSITION"
