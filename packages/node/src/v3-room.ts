@@ -1288,14 +1288,18 @@ interface LocalRoomAcquisitionOwner {
 	retireTask?: Promise<void>;
 }
 
-const startupWaitersForDiagnostics = new WeakMap<V3RoomSession, () => Promise<void>>();
+const startupWaiters = new WeakMap<V3RoomSession, () => Promise<void>>();
 
 /**
  * Waits for this session's original startup recovery, not later queue quiescence.
  * @param session
  */
 export async function waitForV3RoomStartupForDiagnostics(session: V3RoomSession): Promise<void> {
-	const wait = startupWaitersForDiagnostics.get(session);
+	await waitForRoomStartup(session);
+}
+
+async function waitForRoomStartup(session: V3RoomSession): Promise<void> {
+	const wait = startupWaiters.get(session);
 	if (wait === undefined) throw new TypeError("v3 room diagnostic session is unknown");
 	await wait();
 }
@@ -11424,6 +11428,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			try {
 				const openedTarget = await createV3RoomSessionOwned(targetInput, false, undefined, true, undefined, localOwner);
 				target = openedTarget;
+				// Recovery can finish signing a pending batch or migration record and replay
+				// it into targetAccepted. Join it before deciding which rows are missing.
+				await waitForRoomStartup(openedTarget);
 				// A retry resumes only the exact authenticated same-intent prefix, never
 				// copying a fixture store or issuing already durable imports again.
 				const existingImports = targetAccepted.filter(({ operation }) =>
@@ -13939,7 +13946,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			);
 		},
 	});
-	startupWaitersForDiagnostics.set(session, async (): Promise<void> => {
+	startupWaiters.set(session, async (): Promise<void> => {
 		if (terminalFailure !== undefined) throw terminalFailure;
 		if (closed) throw new TypeError("v3 room session is closed");
 		await rebasePromise;
