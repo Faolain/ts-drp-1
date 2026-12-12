@@ -1,16 +1,20 @@
-import { generateKeyPairSync, sign, verify, webcrypto } from "node:crypto";
-import { deflateRawSync as nodeDeflateRawSync } from "node:zlib";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { generateKeyPairSync, sign, verify, webcrypto } from "node:crypto";
+import type { KeyPairKeyObjectResult } from "node:crypto";
+import { deflateRawSync as nodeDeflateRawSync } from "node:zlib";
+import { describe, expect, it } from "vitest";
+
 import {
 	archiveAppendMatchesCut,
 	captureCreatorArchiveAppendBinding,
 } from "../../protocol-v3/src/internal/creator-archive-append.js";
-import { describe, expect, it } from "vitest";
-
+import { verifyArchiveSegmentDigestIntegrity } from "../src/archive.js";
+import { buildMerkleTree, inclusionProof } from "../src/ct-merkle.js";
+import { type CloseSetHistoryCommitmentInput, deriveCloseSetHistoryCommitment } from "../src/history-commitment.js";
 import {
 	appendArchiveIndex,
 	ARCHIVE_COLUMNAR_MAGIC,
@@ -35,7 +39,6 @@ import {
 	deflateRawPure,
 	deriveClosedEpochArchiveAppend,
 	EMPTY_MERKLE_ROOT,
-	encodeColumnarArchiveSegmentChunks,
 	encryptArchiveSegment,
 	encryptArchiveSegmentV2,
 	eraseSegmentKey,
@@ -52,16 +55,22 @@ import {
 	verifyArchiveIndexEntry,
 	verifyEncryptedArchiveSegmentV2Blind,
 } from "../src/index.js";
-import { verifyArchiveSegmentDigestIntegrity } from "../src/archive.js";
-import { buildMerkleTree, inclusionProof } from "../src/ct-merkle.js";
-import { type CloseSetHistoryCommitmentInput, deriveCloseSetHistoryCommitment } from "../src/history-commitment.js";
 import type { AccumulatorSnapshot, EpochVertex } from "../src/types.js";
+
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const EMPTY_ROOT_HEX = hex(EMPTY_MERKLE_ROOT);
 
 // Deterministic xorshift32 PRNG for reproducible fuzzing.
-function makeRng(seed: number) {
+function makeRng(seed: number): {
+	nextU32(): number;
+	nextInt(maxExclusive: number): number;
+	nextBytes(len: number): Uint8Array;
+} {
 	let state = seed >>> 0 || 1;
 	const nextU32 = (): number => {
 		state ^= state << 13;
@@ -85,7 +94,14 @@ function makeEpochFixture(input: {
 	previousHistorySnapshot?: AccumulatorSnapshot;
 	archiveRoot?: string;
 	authorIds?: readonly string[];
-}) {
+}): {
+	anchor: string;
+	anchorBytes: Uint8Array;
+	close: CloseSetHistoryCommitmentInput;
+	sources: ClosedArchiveSourceRecord[];
+	keys: KeyPairKeyObjectResult[];
+	authors: readonly string[];
+} {
 	const previousHistorySnapshot = input.previousHistorySnapshot ?? new CompactMerkleAccumulator().snapshot();
 	const prevAcc = CompactMerkleAccumulator.fromSnapshot(previousHistorySnapshot);
 	const anchorBytes = encodeCanonical({
@@ -138,7 +154,7 @@ function makeEpochFixture(input: {
 		if (phase === 0 || phase === 1) {
 			deps = [joinTip];
 		} else {
-			deps = [branchA!, branchB!].sort();
+			deps = [requireFixture(branchA), requireFixture(branchB)].sort();
 		}
 		const operation = {
 			action: "message",
@@ -484,7 +500,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 			expect(plan.signatureChunkDigests.length).toBeGreaterThanOrEqual(1);
 			const contentOnlyChunks = new Map<string, Uint8Array>();
 			for (const d of plan.contentChunkDigests) {
-				contentOnlyChunks.set(d, allChunks.get(d)!);
+				contentOnlyChunks.set(d, requireFixture(allChunks.get(d)));
 			}
 			const contentDecoded = readArchiveSegmentContentOnly({
 				exactCanonicalDescriptorBytes: seg.exactCanonicalDescriptorBytes,
@@ -582,8 +598,8 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 
 		// Build a smart page source honoring `readMode: "content-only"` (transfers ONLY contentChunk for v2!)
 		const makeSource = (tamper?: "content" | "signature" | "swap"): UntrustedArchivePageSource => ({
-			async fetchLeafPage(req): Promise<UntrustedArchivePageFetchResult> {
-				if (req.leafIndex >= allSegments.length) return { status: "uncommitted" };
+			fetchLeafPage(req): Promise<UntrustedArchivePageFetchResult> {
+				if (req.leafIndex >= allSegments.length) return Promise.resolve({ status: "uncommitted" });
 				const seg = allSegments[req.leafIndex];
 				const proof = inclusionProof(tree, req.leafIndex);
 				const plan = inspectArchiveSegmentChunkPlan({
@@ -609,7 +625,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 				}
 				let chunkBytes = 0;
 				for (const b of chunks.values()) chunkBytes += b.byteLength;
-				return {
+				return Promise.resolve({
 					status: "ok",
 					page: {
 						exactCanonicalEntryBytes: seg.exactCanonicalIndexEntryBytes,
@@ -622,7 +638,7 @@ describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Ch
 						proof.auditPath.length * 32 +
 						seg.exactCanonicalDescriptorBytes.byteLength +
 						chunkBytes,
-				};
+				});
 			},
 		});
 

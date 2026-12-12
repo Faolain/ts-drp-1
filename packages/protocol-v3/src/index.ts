@@ -1,5 +1,4 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { hasEd25519AsyncPrewarmHook, prewarmEd25519VerifyViaHook, verifyEd25519 } from "./internal/ed25519-verify.js";
 import {
 	CanonicalDecodingError,
 	compareBytes,
@@ -10,6 +9,9 @@ import {
 } from "@ts-drp/canonical";
 import { canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { DRPError } from "@ts-drp/errors";
+import { init as initializeModuleLexer, parse as parseModule } from "es-module-lexer";
+
+import { hasEd25519AsyncPrewarmHook, prewarmEd25519VerifyViaHook, verifyEd25519 } from "./internal/ed25519-verify.js";
 import { type OwnedSigningRequest, withAuthoredOperationSigningRequest } from "./internal/owned-signing-request.js";
 import {
 	certifiedAnchorTrustSuccessorMinter,
@@ -22,8 +24,6 @@ import {
 	creatorAnchorTrustSourceContextMinter,
 	creatorAnchorTrustSuccessorMinter,
 } from "./internal/seal-authority-custody.js";
-import { init as initializeModuleLexer, parse as parseModule } from "es-module-lexer";
-
 import {
 	adoptSharedState,
 	assertPlainDataState,
@@ -1218,7 +1218,8 @@ export function createAnchorTrustApi(): AnchorTrustApi {
 				trustRecordVerdicts.size !== 0 &&
 				(trustRecordVerdicts.size >= 128 || trustRecordVerdictChars + key.length > 262_144)
 			) {
-				const oldest = trustRecordVerdicts.keys().next().value!;
+				const oldest = trustRecordVerdicts.keys().next().value;
+				if (oldest === undefined) break;
 				trustRecordVerdicts.delete(oldest);
 				trustRecordVerdictChars -= oldest.length;
 			}

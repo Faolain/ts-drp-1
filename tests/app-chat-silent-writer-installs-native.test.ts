@@ -13,7 +13,9 @@ import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/
 // scope per silent epoch). Within the settlement window it must keep installing every epoch, report
 // that its rows are not reaching the host, and hand its old messages back instead of holding them.
 const SEALS = 9;
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,

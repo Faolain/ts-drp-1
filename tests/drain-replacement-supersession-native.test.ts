@@ -4,7 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery, type SettlementRoom, vertexOf } from "./fixtures/track-m/settlement-room.js";
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 
 // RED (decision row 120, fix/drain-replacement-supersession): the settlement drain carries a displaced
 // own row whose move a newer own move of the same identity supersedes, so the older move can commit
@@ -38,7 +38,9 @@ afterEach(() => {
 	refusing = false;
 });
 const fresh = Object.freeze({ kind: "fresh" as const, commit: () => "committed" as const, release: () => undefined });
-const stoneRefusingPolicy = (context: Readonly<{ epoch: number }>) =>
+const stoneRefusingPolicy = (
+	context: Readonly<{ epoch: number }>
+): Readonly<{ reserve(operation: Readonly<Record<string, unknown>>): typeof fresh | Readonly<{ kind: "rejected" }> }> =>
 	Object.freeze({
 		reserve: (operation: Readonly<Record<string, unknown>>) =>
 			refusing && context.epoch === REFUSING_EPOCH && operation.id === "m-1" && operation.kind === "stone"
@@ -46,7 +48,13 @@ const stoneRefusingPolicy = (context: Readonly<{ epoch: number }>) =>
 				: fresh,
 	});
 
-const place = (kind: string, x: number) => ({ action: "placeBlock", id: "m-1", kind, x, y: 0 });
+const place = (kind: string, x: number): { action: string; id: string; kind: string; x: number; y: number } => ({
+	action: "placeBlock",
+	id: "m-1",
+	kind,
+	x,
+	y: 0,
+});
 const rowLabel = (row: DurableIssuanceOutboxRecord): string => {
 	const operation = vertexOf(row).operation as Record<string, unknown> | undefined;
 	return isControl(row)
@@ -54,7 +62,14 @@ const rowLabel = (row: DurableIssuanceOutboxRecord): string => {
 		: `${row.commit.authorSequence}:${String(operation?.kind)}(${String(operation?.x)})`;
 };
 
-async function supersessionRoom() {
+async function supersessionRoom(): Promise<{
+	creator: ReadinessHoldPeer;
+	writer: ReadinessHoldPeer;
+	deliver(): Promise<readonly string[]>;
+	deliverFenceLoseRest(): Promise<readonly string[]>;
+	rollover(epoch: number, ruleR?: boolean): Promise<void>;
+	block(peer: ReadinessHoldPeer): string;
+}> {
 	const fixture = await readinessHoldRoom({ writers: 1, createOperationAdmissionPolicy: stoneRefusingPolicy as never });
 	const creator = await fixture.open(0);
 	// Rule R, as in the trace: the install's caller "holds a newer offer" once the drain has signed one
@@ -131,7 +146,16 @@ async function supersessionRoom() {
  * @param epoch - The epoch the next install reaches.
  * @returns The creator's and the Writer's settled block, and the rows each install published.
  */
-async function settleAfterRuleR(room: Awaited<ReturnType<typeof supersessionRoom>>, epoch: number) {
+async function settleAfterRuleR(
+	room: Awaited<ReturnType<typeof supersessionRoom>>,
+	epoch: number
+): Promise<{
+	lost: readonly string[];
+	ruleR: readonly string[];
+	carried: readonly string[];
+	creator: string;
+	writer: string;
+}> {
 	const lost = await room.deliverFenceLoseRest();
 	await room.rollover(epoch, true);
 	const ruleR = await room.deliverFenceLoseRest();

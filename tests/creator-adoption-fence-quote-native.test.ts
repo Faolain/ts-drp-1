@@ -1,3 +1,4 @@
+import type * as Canonical from "@ts-drp/canonical";
 import { afterEach, expect, it, vi } from "vitest";
 
 const canonicalCounter = vi.hoisted(() => ({
@@ -6,10 +7,10 @@ const canonicalCounter = vi.hoisted(() => ({
 }));
 
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const actual = await importOriginal<typeof Canonical>();
 	return {
 		...actual,
-		decodeCanonical: (...args: Parameters<typeof actual.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof actual.decodeCanonical>): unknown => {
 			if (canonicalCounter.activeWindow !== null) canonicalCounter.activeWindow.decodes += 1;
 			return actual.decodeCanonical(...args);
 		},
@@ -147,7 +148,7 @@ it("adoption fence quote eliminates duplicate snapshot target reads and redundan
 
 it("holding the fence quote preserves noAdmissionBeforeReady and cold cross-check equivalence", async () => {
 	process.env.TS_DRP_DEBUG_QUOTE_STATE = "1";
-	const seam = globalThis as { __creatorFenceQuoteHold?: (epoch: number) => Promise<void> };
+	const seam = globalThis as { __creatorFenceQuoteHold?(epoch: number): Promise<void> };
 	const heldEpochs: number[] = [];
 	const readinessReadyOrder = new Set<number>();
 	const admissionsBeforeReady: { epoch: number; path: unknown }[] = [];

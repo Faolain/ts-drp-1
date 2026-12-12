@@ -1,7 +1,6 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 
-import type { SettlementPlan } from "../src/contract.js";
 import {
 	assertIssuanceRetirementPreparationRows,
 	closeIssuanceRetirementProtectedRecords,
@@ -11,6 +10,7 @@ import {
 	issuanceRetirementPreparationWithPlanRewrite,
 	type IssuanceRetirementRows,
 } from "../src/retirement.js";
+import type { SettlementPlan } from "../src/types.js";
 
 // Releasing a removed author's retained FENCE (FENCE-DESIGN.md candidate A; model
 // formal/removed-author-fence-release.qnt). The T9 shape: seq 0 join, seq 1 the
@@ -30,8 +30,12 @@ const control: DurableIssuanceRetirementControl = {
 const labels = { decisionDigest: "a".repeat(64), sourceProofDigest: "b".repeat(64), throughEpoch: 3 };
 const bytes = (seed: number, length: number): Uint8Array<ArrayBuffer> =>
 	Uint8Array.from({ length }, (_, index) => (seed + index) % 256);
-const FENCE = (sequence: number) => ({ action: "$drp.author-fence.v1", fenceSequence: sequence, version: 1 });
-const context = (marker: string) => {
+const FENCE = (sequence: number): { action: string; fenceSequence: number; version: number } => ({
+	action: "$drp.author-fence.v1",
+	fenceSequence: sequence,
+	version: 1,
+});
+const context = (marker: string): { digest: Uint8Array; exactCanonicalContextBytes: Uint8Array } => {
 	const exactCanonicalContextBytes = encodeCanonical({ marker });
 	return {
 		digest: hashDomain("ts-drp/settlement-source-context/v1", exactCanonicalContextBytes),
@@ -40,7 +44,18 @@ const context = (marker: string) => {
 };
 const [sourceContext, resolution, otherContext] = [context("source"), context("resolution"), context("other")];
 
-function row(sequence: number, epoch: number, operation: unknown) {
+function row(
+	sequence: number,
+	epoch: number,
+	operation: unknown
+): {
+	authorSequence: number;
+	canonicalPreimageBytes: Uint8Array;
+	digest: Uint8Array<ArrayBuffer>;
+	signature: Uint8Array<ArrayBuffer>;
+	objectId: string;
+	author: string;
+} {
 	return {
 		...scope,
 		authorSequence: sequence,
@@ -64,7 +79,7 @@ function image(
 		fenceSequence?: number | null;
 		fenceOperation?: unknown;
 		fenceEpoch?: number;
-		abandoned?: Partial<Entry>;
+		abandoned?: { disposition?: "manual-review"; sourceContextDigest?: undefined; sourceResolutionDigest: undefined };
 		extra?: Entry[];
 	} = {}
 ): IssuanceRetirementRows {
@@ -87,8 +102,9 @@ function image(
 		sourceResolutionDigest: resolution.digest,
 		disposition: "expire",
 		replacementSequence: null,
-		...options.abandoned,
 	};
+	// Keep the explicitly undefined fields in the invalid transition fixtures.
+	if (options.abandoned !== undefined) Object.assign(abandoned, options.abandoned);
 	const entries = [fence, abandoned, ...(options.extra ?? [])].sort((a, b) => a.sourceSequence - b.sourceSequence);
 	const referenced = [sourceContext, resolution, otherContext].filter((value) =>
 		entries.some((entry) =>
@@ -117,7 +133,10 @@ function image(
 		],
 	};
 }
-const hole = (rows: IssuanceRetirementRows, sequence: number) => ({
+const hole = (
+	rows: IssuanceRetirementRows,
+	sequence: number
+): { author: string; authorSequence: number; digest: string } => ({
 	author: scope.author,
 	authorSequence: sequence,
 	digest: Buffer.from(rows.issued[sequence].digest).toString("hex"),
@@ -252,7 +271,11 @@ describe("removed author's retained FENCE release", () => {
 // Seen in a slow member's catch-up: "issuance retirement retained plan dependency is absent
 // or permanently retired" on every install after the release, so the member never caught up.
 describe("a Writer's released FENCE stays released", () => {
-	function released() {
+	function released(): {
+		completed: DurableIssuanceRetirementControl;
+		base: IssuanceRetirementRows;
+		issued: IssuanceRetirementRows["issued"][number][];
+	} {
 		const rows = image();
 		expect(held(rows)).toEqual([]);
 		const p = issuanceRetirementPreparationWithPlanRewrite(control, { ...labels, protectedRecords: [] }, rows);
@@ -336,7 +359,7 @@ describe("a completed entry whose source already retired stays custody", () => {
 		disposition: "rebase",
 		replacementSequence: 3,
 	});
-	function retiredUnderFence() {
+	function retiredUnderFence(): { completed: DurableIssuanceRetirementControl; target: IssuanceRetirementRows } {
 		const issued = [
 			row(0, 0, { action: "causalJoin" }),
 			row(1, 0, FENCE(1)),

@@ -1,5 +1,6 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 
+import { requiredValue } from "../required-value.js";
 import type { RoleEndpoint } from "../track-m-apps/long-room-driver.js";
 
 interface Message {
@@ -87,7 +88,9 @@ export class ChatWindowOracle {
 		const isLanes = state.version === 6 && Array.isArray(state.lanes);
 		if (
 			(state.version !== 5 && state.version !== 6) ||
-			(isLanes ? state.lanes!.length !== 0 : !Array.isArray(state.messages) || state.messages.length !== 0)
+			(isLanes
+				? requiredValue(state.lanes).length !== 0
+				: !Array.isArray(state.messages) || state.messages.length !== 0)
 		)
 			throw new Error("ENDURANCE_CHAT_GENESIS");
 		this.bases.set(0, {

@@ -27,6 +27,7 @@ import {
 	type SnapshotRecoveryOwnerStatus,
 	type SnapshotRecoveryProtection,
 	type SnapshotRecoveryRoleInventory,
+	type SnapshotRecoveryRoleReceipt,
 	type SnapshotRecoveryStore,
 	snapshotRetirementContract,
 	type SnapshotRetirementControl,
@@ -863,9 +864,12 @@ function createSnapshotStoreOver(
 		classificationSource = false
 	): Promise<SnapshotRetirementImage> => {
 		const owner = await ownerStatus(transaction);
+		const intent = classificationSource ? owner.classificationIntent : undefined;
+		if (classificationSource && intent === undefined)
+			throw failure("poisoned", "snapshot classification intent is absent");
 		const restoredOwner = classificationSource ? snapshotQuarantineContract.classificationSourceOwner(owner) : owner;
 		const remaining = new Set(
-			classificationSource ? owner.classificationIntent!.promoted.map((row) => JSON.stringify(scopeKey(row.scope))) : []
+			intent !== undefined ? intent.promoted.map((row) => JSON.stringify(scopeKey(row.scope))) : []
 		);
 		// Exact bounded observations also cover inherited debt. This read is not
 		// classification authority; all scope mutation admission remains closed.
@@ -898,11 +902,10 @@ function createSnapshotStoreOver(
 				if (row.objectId !== objectId || JSON.stringify(key) !== JSON.stringify(scopeKey(scope)))
 					throw failure("poisoned", "snapshot retirement scope key disagrees");
 				const observation = snapshotQuarantineContract.validateRecoveryManifest(scope, row);
-				const prior = classificationSource
-					? owner.classificationIntent!.promoted.find(
-							(pair) => JSON.stringify(scopeKey(pair.scope)) === JSON.stringify(scopeKey(scope))
-						)
-					: undefined;
+				const prior =
+					intent !== undefined
+						? intent.promoted.find((pair) => JSON.stringify(scopeKey(pair.scope)) === JSON.stringify(scopeKey(scope)))
+						: undefined;
 				if (
 					prior !== undefined &&
 					(row.retention !== "recovery" ||
@@ -1554,7 +1557,7 @@ function createSnapshotStoreOver(
 					: (inventory.legacyScopes ?? [])
 							.filter((row) => keys.has(JSON.stringify(scopeKey(row.scope))))
 							.map((row) => row.scope);
-			return (async () => {
+			return (async (): Promise<SnapshotRecoveryRoleReceipt> => {
 				let acquiredProtection: SnapshotRecoveryProtection | undefined;
 				let borrowed: BorrowedExclusion | undefined;
 				let primary: unknown;
@@ -1581,7 +1584,12 @@ function createSnapshotStoreOver(
 						const readImage = async (
 							transaction: IDBTransaction,
 							roles?: Omit<SnapshotRecoveryRoleInventory, "custody">
-						) => {
+						): Promise<{
+							roles: Omit<SnapshotRecoveryRoleInventory, "custody">;
+							rows: unknown[];
+							control: Awaited<ReturnType<typeof readControl>>;
+							nativeImage?: SnapshotRetirementImage;
+						}> => {
 							const selected = roles ?? (await roleInventory(transaction, inventory.objectId));
 							const rows = await Promise.all(
 								[...selected.scopes, ...(selected.legacyScopes ?? [])].map((row) =>

@@ -1,29 +1,37 @@
+import type * as CanonicalModule from "@ts-drp/canonical";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type * as ApplicationModule from "@ts-drp/protocol-v3/blueprint-application";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+
+import blueprintPackage from "../../../tests/fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
 import {
 	prepareBlueprintAdmission,
 	prepareBlueprintRuntime,
 	type PreparedBlueprintRuntime,
 } from "../../protocol-v3/src/public.js";
+import type { BlueprintStateMachineInput } from "../src/blueprint-fold.js";
 import { BlueprintStateMachine, foldBlueprintEpoch } from "../src/blueprint-fold.js";
 import type { EpochVertex } from "../src/types.js";
-import blueprintPackage from "../../../tests/fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
 
 const calls = vi.hoisted(() => ({ encode: 0, decode: 0, clone: 0, hash: 0, apply: 0 }));
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const actual = await importOriginal<typeof CanonicalModule>();
 	return {
 		...actual,
 		encodeCanonical: (...args: Parameters<typeof actual.encodeCanonical>): Uint8Array<ArrayBufferLike> => {
 			calls.encode++;
 			return actual.encodeCanonical(...args);
 		},
-		decodeCanonical: (...args: Parameters<typeof actual.decodeCanonical>) => {
+		decodeCanonical: (
+			...args: Parameters<typeof actual.decodeCanonical>
+		): ReturnType<typeof actual.decodeCanonical> => {
 			calls.decode++;
 			return actual.decodeCanonical(...args);
 		},
-		deepCloneCanonical: (...args: Parameters<typeof actual.deepCloneCanonical>) => {
+		deepCloneCanonical: (
+			...args: Parameters<typeof actual.deepCloneCanonical>
+		): ReturnType<typeof actual.deepCloneCanonical> => {
 			calls.clone++;
 			return actual.deepCloneCanonical(...args);
 		},
@@ -34,16 +42,18 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 	};
 });
 vi.mock("@ts-drp/protocol-v3/blueprint-application", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@ts-drp/protocol-v3/blueprint-application")>();
+	const actual = await importOriginal<typeof ApplicationModule>();
 	return {
 		...actual,
-		applyPreparedBlueprintOperation: (...args: Parameters<typeof actual.applyPreparedBlueprintOperation>) => {
+		applyPreparedBlueprintOperation: (
+			...args: Parameters<typeof actual.applyPreparedBlueprintOperation>
+		): ReturnType<typeof actual.applyPreparedBlueprintOperation> => {
 			calls.apply++;
 			return actual.applyPreparedBlueprintOperation(...args);
 		},
 		applyPreparedBlueprintOperationToCanonicalState: (
 			...args: Parameters<typeof actual.applyPreparedBlueprintOperationToCanonicalState>
-		) => {
+		): ReturnType<typeof actual.applyPreparedBlueprintOperationToCanonicalState> => {
 			calls.apply++;
 			return actual.applyPreparedBlueprintOperationToCanonicalState(...args);
 		},
@@ -74,7 +84,7 @@ function input(
 	runtime: PreparedBlueprintRuntime,
 	state: unknown = { map: {}, set: [], total: 1 },
 	maxApplicationStateBytes?: number
-) {
+): BlueprintStateMachineInput {
 	const bytes = encodeCanonical(state);
 	return {
 		exactCanonicalInitialStateBytes: bytes,
@@ -84,11 +94,17 @@ function input(
 		...(maxApplicationStateBytes === undefined ? {} : { maxApplicationStateBytes }),
 	};
 }
-const state = (machine: BlueprintStateMachine): any => decodeCanonical(machine.snapshot().exactCanonicalStateBytes);
+function decodedState(bytes: Uint8Array): Record<string, unknown> {
+	const value = decodeCanonical(bytes);
+	if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected state record");
+	return value as Record<string, unknown>;
+}
+const state = (machine: BlueprintStateMachine): Record<string, unknown> =>
+	decodedState(machine.snapshot().exactCanonicalStateBytes);
 const reset = (): void => {
 	for (const key of Object.keys(calls) as (keyof typeof calls)[]) calls[key] = 0;
 };
-const code = (run: () => unknown) => {
+const code = (run: () => unknown): unknown => {
 	try {
 		run();
 		return undefined;
@@ -96,7 +112,10 @@ const code = (run: () => unknown) => {
 		return error instanceof Error && "code" in error ? error.code : undefined;
 	}
 };
-function graph(entries: { hash: string; operation: unknown }[]) {
+function graph(entries: { hash: string; operation: unknown }[]): {
+	anchorHash: string;
+	vertices: Map<string, EpochVertex>;
+} {
 	const anchorHash = "0".repeat(64),
 		objectId = "owned-fork",
 		epoch = 1;
@@ -201,7 +220,7 @@ describe("owned blueprint fork/adopt representations", () => {
 		const proxied = new Proxy(
 			{ ...valid, expectedInitialStateDigest: "f".repeat(64) },
 			{
-				get(target, key, receiver) {
+				get(target, key, receiver): unknown {
 					return Reflect.get(target, key, receiver);
 				},
 			}
@@ -220,7 +239,11 @@ describe("owned blueprint fork/adopt representations", () => {
 		const a = { hash: "a".repeat(64), operation: { action: "add_mul", add: 1, multiplier: 2 } };
 		const auth: string[] = [],
 			contexts: string[] = [];
-		const run = (selected: BlueprintStateMachine, entries: (typeof a)[], author: string) =>
+		const run = (
+			selected: BlueprintStateMachine,
+			entries: (typeof a)[],
+			author: string
+		): ReturnType<typeof foldBlueprintEpoch> =>
 			foldBlueprintEpoch({
 				machine: selected,
 				...graph(entries),
@@ -236,7 +259,7 @@ describe("owned blueprint fork/adopt representations", () => {
 		reset();
 		const first = run(parent, [b], "1".repeat(64));
 		expect(calls.apply).toBe(1);
-		expect((decodeCanonical(first.staged.exactCanonicalStateBytes) as any).total).toBe(9);
+		expect(decodedState(first.staged.exactCanonicalStateBytes).total).toBe(9);
 		const changed = run(parent, [b, a], "2".repeat(64));
 		expect(calls.apply).toBe(3);
 		expect(auth).toEqual([b.hash, a.hash, b.hash]);
@@ -244,17 +267,19 @@ describe("owned blueprint fork/adopt representations", () => {
 		const oracle = run(new BlueprintStateMachine(input(prepared)), [a, b], "2".repeat(64));
 		expect(changed.staged).toEqual(oracle.staged);
 		expect(changed.outputs).toEqual(oracle.outputs);
-		expect((decodeCanonical(changed.staged.exactCanonicalStateBytes) as any).total).toBe(18);
+		expect(decodedState(changed.staged.exactCanonicalStateBytes).total).toBe(18);
 		const mutatedGraph = graph([a, b]);
-		(mutatedGraph.vertices.get(a.hash)!.operation as any).add = 4;
+		const operation = mutatedGraph.vertices.get(a.hash)?.operation;
+		if (operation === undefined) throw new Error("Missing vertex operation");
+		operation.add = 4;
 		const next = foldBlueprintEpoch({ machine: parent, ...mutatedGraph, authorize: () => true });
-		expect((decodeCanonical(next.staged.exactCanonicalStateBytes) as any).total).toBe(36);
+		expect(decodedState(next.staged.exactCanonicalStateBytes).total).toBe(36);
 		parent.apply({ action: "mutate_inputs", value: 7 });
 		expect(code(() => changed.adopt())).toBe("BLUEPRINT_ALREADY_ADOPTED");
 		const rebased = run(parent, [a, b], "3".repeat(64));
 		// The caller intentionally changed a.operation.add to4 above. Recompute
 		// from the changed base AND changed operation, not a remembered prefix.
-		expect((decodeCanonical(rebased.staged.exactCanonicalStateBytes) as any).total).toBe(72);
+		expect(decodedState(rebased.staged.exactCanonicalStateBytes).total).toBe(72);
 		const freshBase = new BlueprintStateMachine(input(prepared, { map: {}, set: [], total: 7 }));
 		expect(rebased.staged).toEqual(run(freshBase, [a, b], "3".repeat(64)).staged);
 	});

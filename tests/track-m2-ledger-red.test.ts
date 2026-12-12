@@ -12,6 +12,7 @@ import {
 	transition,
 } from "./fixtures/track-m/room-retention-fixture.js";
 import { type Dump, flipped, foreignWrite, type Row, rowId, stable } from "./fixtures/track-m/room-retention-probe.js";
+import type * as RetentionLedger from "../packages/node/src/internal/room-retention-ledger.js";
 
 // Track M2, slice 14b stage 2 RED: the verified-fact ledger on the browser room database
 // host with retention (fake-indexeddb: mechanism evidence; the native engines are 14f).
@@ -145,10 +146,10 @@ const ledgerFacts = vi.hoisted(() => {
 	return { log, observed };
 });
 vi.mock("../packages/node/src/internal/room-retention-ledger.js", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../packages/node/src/internal/room-retention-ledger.js")>();
+	const actual = await importOriginal<typeof RetentionLedger>();
 	return {
 		...actual,
-		createRoomRetentionLedger: () => ledgerFacts.observed(actual.createRoomRetentionLedger() as never) as never,
+		createRoomRetentionLedger: (): never => ledgerFacts.observed(actual.createRoomRetentionLedger() as never) as never,
 	};
 });
 

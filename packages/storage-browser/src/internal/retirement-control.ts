@@ -197,7 +197,8 @@ export class BrowserBoundedReadPrefetch {
 	}
 	#fill(): void {
 		while (this.#blobs.size < BLOB_PREFETCH_WINDOW && this.#queued.length !== 0) {
-			const digest = this.#queued.shift()!;
+			const digest = this.#queued.shift();
+			if (digest === undefined) return;
 			const pending = this.#issue(() =>
 				this.#transaction.objectStore(roomStoreName(this.#transaction.db, "ahe", PHASE_2D_BLOBS_STORE)).get(digest)
 			);

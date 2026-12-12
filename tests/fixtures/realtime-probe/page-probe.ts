@@ -93,7 +93,7 @@ export function realtimeProbeInitScript(options: RealtimeProbeOptions): void {
 	if (Reflect.get(globalThis, "__TS_DRP_REALTIME_PROBE__") !== undefined) throw Error("REALTIME_PROBE_ALREADY_OWNED");
 	const now = (): number => performance.now();
 	// Fixed-capacity rings with exact drop counts.
-	const ring = (capacity: number) => {
+	const ring = (capacity: number): { push(value: unknown): void; take(): unknown[]; readonly dropped: number } => {
 		const values: unknown[] = [];
 		let dropped = 0;
 		return {
@@ -427,7 +427,7 @@ export function realtimeProbeInitScript(options: RealtimeProbeOptions): void {
 		else attach();
 	}
 
-	const copyTotals = () => ({ ...totals, stageCounts: { ...totals.stageCounts } });
+	const copyTotals = (): ProbeTotals => ({ ...totals, stageCounts: { ...totals.stageCounts } });
 	Reflect.set(
 		globalThis,
 		"__TS_DRP_REALTIME_PROBE__",

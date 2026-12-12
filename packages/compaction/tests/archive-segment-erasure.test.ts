@@ -345,16 +345,17 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 
 		const localMap = new Map<number, ArchiveSegmentBlob>([[0, blobs[0]]]); // leaf 1 missing locally
 		const localStore: ArchiveMirrorLocalStore = {
-			async getSegment(leafIndex) {
-				return localMap.get(leafIndex);
+			getSegment(leafIndex) {
+				return Promise.resolve(localMap.get(leafIndex));
 			},
-			async putSegmentAtomic(seg) {
+			putSegmentAtomic(seg) {
 				localMap.set(seg.leafIndex, seg);
+				return Promise.resolve();
 			},
-			async totalPinnedBytes() {
+			totalPinnedBytes() {
 				let sum = 0;
 				for (const s of localMap.values()) sum += s.byteLength;
-				return sum;
+				return Promise.resolve(sum);
 			},
 		};
 
@@ -381,11 +382,11 @@ describe("Phase 7c per-segment AEAD encryption, blind Merkle verification & cryp
 		const mirror: ArchiveMirrorRemotePeer = {
 			mirrorPeerId: "blind-mirror-1",
 			publicKey: mirrorKey.publicKey,
-			async probeManifest() {
-				return { availableLeafIndices: [0, 1], receipt };
+			probeManifest() {
+				return Promise.resolve({ availableLeafIndices: [0, 1], receipt });
 			},
-			async fetchSegment({ leafIndex }) {
-				return blobs[leafIndex];
+			fetchSegment({ leafIndex }) {
+				return Promise.resolve(blobs[leafIndex]);
 			},
 		};
 

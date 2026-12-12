@@ -1,3 +1,4 @@
+import { journalRetirementDrainSourceCounts, journalRetirementFrameDigest } from "@ts-drp/live-journal";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,6 @@ import { expect, test } from "vitest";
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "../../canonical/dist/src/index.js";
 // The adapter's own module instance (the package entry), whose counters its reads advance.
-import { journalRetirementDrainSourceCounts, journalRetirementFrameDigest } from "@ts-drp/live-journal";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 
 // A drain's ORIGINAL source (the journal image before the drain) does not change while the drain runs:
@@ -117,11 +117,10 @@ test("a drain derives its original source once and returns it byte for byte at e
 	try {
 		const golden = digest(expected);
 		const before = journalRetirementDrainSourceCounts();
-		let batches = 0,
-			reads = 0;
+		let batches = 0;
 		for (;;) {
 			const batch = must(await store.acquireRetirementControl(selector));
-			const cursor = batch.control.drain!.cursor;
+			const cursor = required(batch.control.drain).cursor;
 			if (cursor === fixture.items) {
 				await batch.release();
 				break;
@@ -130,7 +129,7 @@ test("a drain derives its original source once and returns it byte for byte at e
 			await batch.release();
 			batches++;
 			const read = must(await store.readRetirementImage(selector));
-			reads++;
+
 			expect(digest(read.drainSource), `batch ${batches}`).toBe(golden);
 			expect(read.drainSource).toEqual(expected);
 		}
@@ -203,3 +202,8 @@ test("debug mode cross-checks every reused drain source against a fresh derivati
 		await rm(fixture.directory, { recursive: true, force: true });
 	}
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

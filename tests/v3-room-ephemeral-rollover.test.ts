@@ -1,8 +1,8 @@
 import {
 	createEphemeralChannel,
 	decodeEntityDeltaBatch,
-	encodeEntityDeltaBatch,
 	type DeliveredEphemeralFrame,
+	encodeEntityDeltaBatch,
 	type EphemeralChannel,
 	type EphemeralChannelOptions,
 	type EphemeralIngress,
@@ -17,6 +17,8 @@ import {
 	subscribeEphemeral,
 	type V3RoomEphemeralRoom,
 } from "@ts-drp/example-v3-room";
+import { describe, expect, it } from "vitest";
+
 import { NodeEphemeralAdapter } from "../packages/node/src/ephemeral.js";
 import {
 	call,
@@ -28,7 +30,6 @@ import {
 } from "../packages/room-worker/src/index.js";
 import { createRoomWorkerClient } from "../packages/room-worker/src/page.js";
 import { createRoomWorkerServer, defineRoomWorkerApp } from "../packages/room-worker/src/worker.js";
-import { describe, expect, it } from "vitest";
 
 interface Authority {
 	readonly aclDigest: string;
@@ -339,7 +340,7 @@ describe("v3-room ephemeral manager: rollover continuity, successor redirect, wo
 
 			// Publishing on retired channels directly must return false (closed) and emit zero wire bytes.
 			expect(
-				await retiredCreatorChannel!.publish({
+				await retiredCreatorChannel.publish({
 					class: "unreliable-sequenced",
 					key: "move",
 					payload: Uint8Array.of(99),
@@ -405,11 +406,12 @@ describe("v3-room ephemeral manager: rollover continuity, successor redirect, wo
 			getGroupPeers: (): string[] => ["peer-remote"],
 			subscribe: (): undefined => undefined,
 			unsubscribe: (): undefined => undefined,
-			sendMessage: async (): Promise<undefined> => undefined,
+			sendMessage: (): Promise<undefined> => Promise.resolve(undefined),
 		};
 		const adapter = new NodeEphemeralAdapter(fakeNetwork as never, null);
 		const provider = {
-			authorForPeer: (peerId: string) => (peerId === "peer-remote" ? "author-remote" : "author-local"),
+			authorForPeer: (peerId: string): "author-remote" | "author-local" =>
+				peerId === "peer-remote" ? "author-remote" : "author-local",
 			currentAuthority: (): Authority => authorityAt("node-fps-room", 0),
 			isCurrentWriter: (): boolean => true,
 		};
@@ -633,7 +635,7 @@ describe("v3-room ephemeral manager: rollover continuity, successor redirect, wo
 			// Caller buffer remains intact (copy-safe default).
 			expect(Array.from(callerPayload)).toEqual([10, 20, 30, 40]);
 			expect(remoteReceived).toHaveLength(1);
-			expect(Array.from(remoteReceived[0]!.payload)).toEqual([10, 20, 30, 40]);
+			expect(Array.from(remoteReceived[0].payload)).toEqual([10, 20, 30, 40]);
 
 			// Rollover inside worker, then remote peer publishes back -> page receives across worker boundary.
 			await client.call("rollover", 1);

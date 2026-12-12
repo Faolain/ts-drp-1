@@ -4,13 +4,13 @@
 // across host turns now that the lull is sliced, so a census in such a turn finds it locked (B1 of
 // the phase-mark ABAB, 2026-11-22: "database is locked" in sqliteFileCensus).
 import { mkdtempSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 
-import { acquireSnapshotDependencyLock } from "../packages/storage-node/src/internal/snapshot-dependency-lock.js";
 import { sqliteDirectoryFileCensus, sqliteFileCensus } from "./fixtures/track-m-apps/app-long-room.js";
+import { acquireSnapshotDependencyLock } from "../packages/storage-node/src/internal/snapshot-dependency-lock.js";
 
 it("a census records a held snapshot dependency lock and still fails on any other locked file", () => {
 	const directory = mkdtempSync(join(tmpdir(), "census-held-lock-"));

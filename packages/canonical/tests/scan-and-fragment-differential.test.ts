@@ -260,7 +260,9 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 		];
 		const wanted = Object.freeze(["kind", "epoch"]);
 		for (const hex of malformedHex) {
-			const bytes = Uint8Array.from(hex.match(/../gu)!, (b) => Number.parseInt(b, 16));
+			const pairs = hex.match(/../gu);
+			if (pairs === null) throw new Error("Invalid hex fixture");
+			const bytes = Uint8Array.from(pairs, (b) => Number.parseInt(b, 16));
 			expect(
 				outcome(() => scanCanonicalFields(bytes, wanted)),
 				hex
@@ -316,15 +318,16 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 		const payloadBytes = encodeCanonical(snapshotPayload);
 		const scanned = scanCanonicalFieldSlices(payloadBytes, ["kind", "blueprintDigest"], ["application"]);
 		expect(scanned).toBeDefined();
-		expect(scanned!.exact).toBe(true);
-		expect(scanned!.fields).toEqual({
+		if (scanned === undefined) throw new Error("Expected field slices");
+		expect(scanned.exact).toBe(true);
+		expect(scanned.fields).toEqual({
 			kind: "drp-snapshot-payload",
 			blueprintDigest: "c".repeat(64),
 		});
-		expect(scanned!.slices.application).toBeDefined();
-		expect(scanned!.slices.application.exact).toBe(true);
-		expect(scanned!.slices.application.bytes).toEqual(encodeCanonical(appState));
-		expect(scanned!.slices.application.maxDepth).toBe(3);
+		expect(scanned.slices.application).toBeDefined();
+		expect(scanned.slices.application.exact).toBe(true);
+		expect(scanned.slices.application.bytes).toEqual(encodeCanonical(appState));
+		expect(scanned.slices.application.maxDepth).toBe(3);
 	});
 });
 
@@ -337,7 +340,7 @@ describe("CanonicalEncodedFragment splicing differential, fuzz, and resource-lim
 			const frag =
 				seed % 2 === 0
 					? encodeCanonicalFragment(inner)
-					: (() => {
+					: ((): { value: unknown; bytes: Uint8Array; exact: boolean } => {
 							const dec = decodeCanonicalExactness(refInnerBytes, undefined, { freeze: true });
 							return { value: dec.value, bytes: refInnerBytes, exact: dec.exact };
 						})();

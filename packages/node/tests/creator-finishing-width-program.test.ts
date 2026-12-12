@@ -31,6 +31,7 @@ import {
 	creatorQ1SealVoteFields,
 } from "@ts-drp/seal/creator";
 import {
+	type BlobDigest,
 	digestBlob,
 	digestClosure,
 	type ExpectedHead,
@@ -39,6 +40,7 @@ import {
 	parseHeadRevision,
 	parseStorageObjectId,
 	type PresentHead,
+	type StorageObjectId,
 } from "@ts-drp/storage";
 import { snapshotRetirementContract } from "@ts-drp/storage/snapshot-transfer";
 import { deepStrictEqual } from "node:assert/strict";
@@ -404,7 +406,10 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		const previousClose = scope(1),
 			currentClose = scope(2),
 			older = scope(0);
-		const snapshotPair = (value: ReturnType<typeof scope>) => ({ scope: value, incarnation: "0".repeat(36) });
+		const snapshotPair = (value: ReturnType<typeof scope>): { scope: typeof value; incarnation: string } => ({
+			scope: value,
+			incarnation: "0".repeat(36),
+		});
 		const retained = [snapshotPair(older), snapshotPair(previousClose), snapshotPair(currentClose)];
 		const roles = {
 			kind: "creator-snapshot-recovery-roles" as const,
@@ -591,7 +596,14 @@ describe("source finishing numerical field program (no proof authority)", () => 
 			state: index === 0 ? "Adopted" : "Superseded",
 		});
 		const generations = Array.from({ length: 5 }, (_, index) => generation(index));
-		const scope = (epoch: number) => ({
+		const scope = (
+			epoch: number
+		): {
+			objectId: StorageObjectId;
+			epoch: number;
+			anchor: string;
+			manifestDigest: string;
+		} => ({
 			objectId,
 			epoch,
 			anchor: epoch.toString(16).repeat(64),
@@ -600,7 +612,10 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		const currentClose = scope(3),
 			previousClose = scope(2),
 			retiring = scope(1);
-		const pair = (snapshotScope: ReturnType<typeof scope>) => ({ scope: snapshotScope, incarnation: "0".repeat(36) });
+		const pair = (snapshotScope: ReturnType<typeof scope>): { scope: typeof snapshotScope; incarnation: string } => ({
+			scope: snapshotScope,
+			incarnation: "0".repeat(36),
+		});
 		const roles = {
 			kind: "creator-snapshot-recovery-roles" as const,
 			version: 1 as const,
@@ -1842,7 +1857,17 @@ describe("source finishing numerical field program (no proof authority)", () => 
 				logicalTime: sequence,
 				operation: { action: "codecFixture", data: new Uint8Array(payload) },
 			});
-		const pair = (raw: Uint8Array, sequence: number) => ({
+		const pair = (
+			raw: Uint8Array,
+			sequence: number
+		): {
+			authorSequence: number;
+			canonicalPreimageBytes: Uint8Array;
+			digest: Uint8Array;
+			signature: Uint8Array<ArrayBuffer>;
+			objectId: string;
+			author: string;
+		} => ({
 			...scope,
 			authorSequence: sequence,
 			canonicalPreimageBytes: raw,
@@ -2197,7 +2222,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		const objectId = value(parseStorageObjectId(`creator:${"0".repeat(32)}`));
 		const oldBytes = encodeCanonical({ kind: "drp-anchor-trust-state", currentEpoch: 1 });
 		const currentBytes = encodeCanonical({ kind: "drp-anchor-trust-state", currentEpoch: 3 });
-		const blob = (bytes: Uint8Array) => ({
+		const blob = (bytes: Uint8Array): { bytes: Uint8Array; ref: { digest: BlobDigest; byteLength: number } } => ({
 			bytes,
 			ref: { digest: value(digestBlob(bytes)), byteLength: bytes.byteLength },
 		});

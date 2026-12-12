@@ -73,7 +73,7 @@ afterEach(async () => {
 });
 
 const STEADY = 5;
-const headerKey = (scope: Readonly<{ objectId: string; epoch: number; anchorDigest: string }>) => [
+const headerKey = (scope: Readonly<{ objectId: string; epoch: number; anchorDigest: string }>): (string | number)[] => [
 	scope.objectId,
 	scope.epoch,
 	scope.anchorDigest,
@@ -204,10 +204,12 @@ const field =
 		...(value as Record<string, unknown>),
 		[name]: flipped({ [name]: (value as Record<string, unknown>)[name] }) as unknown as Record<string, unknown>,
 	});
-const fieldOf = (name: string) => (value: unknown) => {
-	const out = field(name)(value) as Record<string, Record<string, unknown>>;
-	return { ...out, [name]: required(out[name])[name] };
-};
+const fieldOf =
+	(name: string) =>
+	(value: unknown): { [x: string]: unknown } => {
+		const out = field(name)(value) as Record<string, Record<string, unknown>>;
+		return { ...out, [name]: required(out[name])[name] };
+	};
 
 describe("14b RED 1: poisoned bytes refuse RETENTION_STALE with zero writes", () => {
 	it("a deleted signing evidence row whose bytes no longer hash to its verified fact", async () => {
@@ -282,11 +284,11 @@ describe("14b RED 1: poisoned bytes refuse RETENTION_STALE with zero writes", ()
 	}, 600_000);
 
 	it.each([
-		["ahe", "ahe:", (objectId: string) => `ahe-retirement:${objectId}`],
-		["journal", "journal:retirementControls", (objectId: string) => objectId],
-		["snapshot", "snapshot:retirementControls", (objectId: string) => objectId],
-		["signing", "storageMeta", (objectId: string) => `signing-retirement:${objectId}`],
-		["issuance", "issuance:retirementControls", (objectId: string) => objectId],
+		["ahe", "ahe:", (objectId: string): string => `ahe-retirement:${objectId}`],
+		["journal", "journal:retirementControls", (objectId: string): string => objectId],
+		["snapshot", "snapshot:retirementControls", (objectId: string): string => objectId],
+		["signing", "storageMeta", (objectId: string): string => `signing-retirement:${objectId}`],
+		["issuance", "issuance:retirementControls", (objectId: string): string => objectId],
 	] as const)(
 		"the %s owner control differs from the one the decision verified",
 		async (owner, prefix, keyOf) => {
@@ -432,7 +434,7 @@ describe("14b RED 2: a foreign writer between the decision and step B", () => {
 describe("14b RED 3: after step B, every owner's ordinary writer for the retired range refuses", () => {
 	/** Ordinary writes of the rows the boundary's lull retired, by each genuine owner. */
 	async function staleWrites(fixture: LullFixture, before: Dump, after: Dump): Promise<Record<string, unknown>> {
-		const gone = (store: string) =>
+		const gone = (store: string): [unknown, unknown][] =>
 			(before[store] ?? []).filter(
 				([key]) => !(after[store] ?? []).some(([other]) => JSON.stringify(other) === JSON.stringify(key))
 			);
@@ -541,11 +543,11 @@ describe("14b RED 3: after step B, every owner's ordinary writer for the retired
 	it("refuses with the same existing codes as after the existing path's retirement", async () => {
 		const existing = await staleAfterLull(false);
 		const retention = await staleAfterLull(true);
-		const outcome = (value: unknown) => {
+		const outcome = (value: unknown): { ok: unknown; reason: unknown } | undefined => {
 			const record = value as Record<string, unknown> | undefined;
 			return record === undefined ? undefined : { ok: record.ok, reason: record.reason ?? record.kind ?? record.code };
 		};
-		const summary = (writes: Record<string, unknown>) =>
+		const summary = (writes: Record<string, unknown>): { [k: string]: { ok: unknown; reason: unknown } | undefined } =>
 			Object.fromEntries(Object.entries(writes).map(([owner, value]) => [owner, outcome(value)]));
 		// Both paths retire the same rows at this boundary (no journal header is collectible
 		// yet; a header retired at a later boundary is compared the same way when present).
@@ -571,7 +573,7 @@ describe("14b RED 4: reopen starts from the open verification", () => {
 		// Every pass after the reopen (including a cold boundary's empty decision during the
 		// transition) applied, and both lulls retired something.
 		const passes = events.slice(before).filter((event) => event.kind === "room-retention-pass");
-		const writes = (event: Readonly<Record<string, unknown>>) =>
+		const writes = (event: Readonly<Record<string, unknown>>): number =>
 			(event.decisions as readonly Readonly<{ writes: number }>[]).reduce((sum, decision) => sum + decision.writes, 0);
 		expect(passes.map((event) => event.outcome).every((outcome) => outcome === "applied")).toBe(true);
 		expect(passes.filter((event) => writes(event) > 0)).toHaveLength(2);
@@ -581,7 +583,7 @@ describe("14b RED 4: reopen starts from the open verification", () => {
 	it("a poisoned retained row found by the open verification fails closed", async () => {
 		const fixture = await lullFixture({ retention: true, creatorLull: true, seed: "track-m-trust-reopen-poison" });
 		let creator = await fixture.open("creator", fixture.creator);
-		let recipient = await fixture.open("observer", fixture.observer, { receiveOnly: true });
+		const recipient = await fixture.open("observer", fixture.observer, { receiveOnly: true });
 		for (let epoch = 0; epoch < STEADY; epoch++) await rollover(fixture, creator, recipient, epoch);
 		await transition(fixture, creator, recipient, STEADY);
 		await fixture.stop(recipient);

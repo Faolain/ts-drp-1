@@ -116,7 +116,7 @@ if (["all", "test"].includes(mode)) {
 		cases.push({ name: `${name}-tests`, command: "test", args: [file, "--main", main], expected: "tests", count });
 }
 if (["all", "verify"].includes(mode)) {
-	for (const [name, file, main, count, mutations, nonvacuities] of modules) {
+	for (const [name, file, main, , mutations, nonvacuities] of modules) {
 		verification.push([`${name}-tlc`, file, main, "tlc", "step", "init", "safety", "ok"]);
 		for (const step of mutations)
 			verification.push([`${name}-${step}`, file, main, "tlc", step, "init", "safety", "violation"]);

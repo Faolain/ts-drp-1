@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
 import { appendCurrent, CASES, FENCED, seed } from "./fixtures/journal-readback-fence/cases.js";
+import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
 
 // The SQLite journal commits a mutation's writer transaction and then reads it back in a second transaction.
 // In-process nothing runs between the two (the adapter is synchronous), but another connection to the same

@@ -74,8 +74,16 @@ function originalImage(rows: IssuanceRetirementRows): unknown {
 }
 const current = (rows: IssuanceRetirementRows, known?: Parameters<typeof issuanceRetirementImage>[2]): Outcome =>
 	outcome(() => ({ ...issuanceRetirementImage(rows, objectId, known) }));
-const census = (rows: IssuanceRetirementRows, bytes = true) =>
+const census = (rows: IssuanceRetirementRows, bytes = true): ReturnType<typeof issuanceRetirementRowFact>[] =>
 	all(rows).map((row) => issuanceRetirementRowFact(row, ISSUANCE_RETIREMENT_LIMITS.maxBytes, bytes));
+
+type MutableRows = {
+	lineages: Record<string, unknown>[];
+	issued: [Record<string, unknown>, Record<string, unknown>, ...unknown[]];
+	outbox: unknown[];
+	plans?: Record<string, unknown>[];
+	note?: string[];
+};
 
 function rows(
 	options: { authors?: readonly { held: number; pruned?: number }[]; plan?: boolean } = {}
@@ -160,8 +168,8 @@ describe("the composed issuance retirement image equals the original formula", (
 			expect("ok" in same(rows(shape))).toBe(true);
 	});
 	it("on every refusal, deep rows and the byte bound, with the same message at the same check", () => {
-		const base = () => rows({ authors: [{ held: 3, pruned: 1 }], plan: true }) as unknown as Record<string, any[]>;
-		const cases: ((value: Record<string, any[]>) => void)[] = [
+		const base = (): MutableRows => rows({ authors: [{ held: 3, pruned: 1 }], plan: true }) as unknown as MutableRows;
+		const cases: ((value: MutableRows) => void)[] = [
 			(value): void => {
 				value.issued[0] = { ...value.issued[0], objectId: "other-room" };
 			},
@@ -183,7 +191,7 @@ describe("the composed issuance retirement image equals the original formula", (
 			(value): void => {
 				value.lineages[0] = { ...value.lineages[0], next: 9, extra: nested(15) };
 			},
-			...[12, 13, 14, 15, 16, 17].map((levels) => (value: Record<string, any[]>) => {
+			...[12, 13, 14, 15, 16, 17].map((levels) => (value: MutableRows) => {
 				value.lineages[0] = { ...value.lineages[0], extra: nested(levels) };
 			}),
 			(value): void => {
@@ -200,7 +208,7 @@ describe("the composed issuance retirement image equals the original formula", (
 		}
 		const max = ISSUANCE_RETIREMENT_LIMITS.maxBytes;
 		const padded = (length: number): IssuanceRetirementRows => {
-			const value = rows({ authors: [{ held: 2 }], plan: true }) as unknown as Record<string, any[]>;
+			const value = rows({ authors: [{ held: 2 }], plan: true }) as unknown as MutableRows;
 			value.lineages[0] = { ...value.lineages[0], pad: "x".repeat(length) };
 			return value as unknown as IssuanceRetirementRows;
 		};

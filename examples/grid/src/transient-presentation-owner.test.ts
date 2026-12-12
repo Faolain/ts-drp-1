@@ -9,12 +9,16 @@ import {
 } from "@ts-drp/ephemeral";
 import type { createV3RoomSession, V3RoomHeadAuthority } from "@ts-drp/example-v3-room";
 import type { DRPNode } from "@ts-drp/node";
-
-import { Keychain } from "../../../packages/keychain/dist/src/index.js";
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createV3ZoneApi, type V3ZoneApi, type ZoneSnapshot, type ZoneTransientSnapshot } from "./v3-zone";
+import { Keychain } from "../../../packages/keychain/dist/src/index.js";
+
+function currentRoom(rooms: RoomProbe[]): RoomProbe {
+	const room = rooms.at(-1);
+	if (room === undefined) throw new Error("No Grid room has opened");
+	return room;
+}
 
 type RoomInput = Parameters<typeof createV3RoomSession>[0];
 interface RoomProbe {
@@ -57,7 +61,10 @@ vi.mock("@ts-drp/canonical", async (original) => {
 });
 vi.mock("@ts-drp/example-v3-room", async (original) => ({
 	...(await original<Record<string, unknown>>()),
-	createV3RoomSession: (input: RoomInput): Promise<RoomStub> => Promise.resolve(probe.create!(input)),
+	createV3RoomSession: (input: RoomInput): Promise<RoomStub> => {
+		if (probe.create === undefined) throw new Error("Missing Grid room factory");
+		return Promise.resolve(probe.create(input));
+	},
 }));
 
 const identities: Keychain[] = [],
@@ -103,7 +110,7 @@ async function fixture(transient = true): Promise<{
 		let receive!: (ingress: EphemeralIngress) => void;
 		const state = { authorized: true, epoch: 0 },
 			preview = vi.fn(() => ({ current: { epoch: state.epoch } })),
-			issue = vi.fn(async () => undefined);
+			issue = vi.fn(() => Promise.resolve(undefined));
 		const channel = createEphemeralChannel(
 			{
 				localPeerId: "creator",
@@ -114,7 +121,7 @@ async function fixture(transient = true): Promise<{
 					receive = listener;
 					return (): undefined => undefined;
 				},
-				send: async () => true,
+				send: () => Promise.resolve(true),
 			},
 			{ maxMessageBytes: 65_536, maxSequencedKeys: 9, maxSequencedSenders: 2 }
 		);
@@ -126,7 +133,7 @@ async function fixture(transient = true): Promise<{
 				typeof input.creatorInvite === "string"
 					? input.creatorInvite
 					: hex(encodeCanonical({ ...input.creatorInvite, kind: "ts-drp-example-v3-room-creator-invite", version: 1 })),
-			close: async (): Promise<undefined> => undefined,
+			close: (): Promise<undefined> => Promise.resolve(undefined),
 			previewLatchedAcl: preview,
 			openEphemeral: (): EphemeralChannel => channel,
 			issue,
@@ -159,7 +166,7 @@ async function fixture(transient = true): Promise<{
 	await zone.create(recipient.snapshot().enrollment);
 	const project = (acceptedDigests: readonly string[], blocks: ZoneSnapshot["blocks"] = Object.freeze([])): void => {
 		probe.history.add(acceptedDigests);
-		rooms.at(-1)!.input.onProjection(
+		currentRoom(rooms).input.onProjection(
 			Object.freeze({
 				acceptedDigests,
 				blocks,
@@ -172,7 +179,7 @@ async function fixture(transient = true): Promise<{
 			}) as never
 		);
 	};
-	const deliver = (sequence: number, x: number, payload?: Uint8Array, selected = rooms.at(-1)!): void =>
+	const deliver = (sequence: number, x: number, payload?: Uint8Array, selected = currentRoom(rooms)): void =>
 		selected.receive({
 			sender: "recipient",
 			bytes: encodeEphemeralFrame({
@@ -203,8 +210,8 @@ describe("Grid transient presentation owner", () => {
 		expect(room.preview).not.toHaveBeenCalled();
 		expect(room.issue).not.toHaveBeenCalled();
 		expect(probe.historyEncodes).toBe(before);
-		expect(f.positions.at(-1)!.transientPositions.creator).toEqual({ x: 5, y: 0 });
-		expect(f.positions.at(-1)!.transientPositions.recipient).toEqual({ x: 4, y: 2 });
+		expect(f.positions.at(-1)?.transientPositions.creator).toEqual({ x: 5, y: 0 });
+		expect(f.positions.at(-1)?.transientPositions.recipient).toEqual({ x: 4, y: 2 });
 		expect(() => {
 			(f.positions[0].transientPositions.creator as { x: number }).x = 999;
 		}).toThrow();
@@ -220,7 +227,7 @@ describe("Grid transient presentation owner", () => {
 		expect(probe.historyEncodes).toBe(1);
 		f.rooms[0].state.epoch = 4;
 		const b = f.zone.snapshot();
-		expect(b.outcomeContext!.epoch).toBe(4);
+		expect(b.outcomeContext?.epoch).toBe(4);
 		expect(b.acceptedOperationDigest).toBe(a.acceptedOperationDigest);
 		f.project(second);
 		const c = f.zone.snapshot();

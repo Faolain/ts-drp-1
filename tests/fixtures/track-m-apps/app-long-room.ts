@@ -76,6 +76,9 @@ export async function closeLongRooms(): Promise<unknown[]> {
 // (Node has none), installed only while a browser-host run is active.
 
 type LockMode = "exclusive" | "shared";
+/**
+ *
+ */
 export function createProcessLockManager() {
 	const held = new Map<string, { mode: LockMode; count: number }>();
 	const queues = new Map<string, { mode: LockMode; grant(): void }[]>();
@@ -350,7 +353,7 @@ export async function openLongRoom(
 	options: LongRoomOptions,
 	roles: Readonly<{
 		/** Turns on both rooms' presentation overlays; events arrive with the role index (0 creator). */
-		presentation?: (index: 0 | 1, event: unknown) => void;
+		presentation?(index: 0 | 1, event: unknown): void;
 		/** Received rows take the DRPNode gossip route (`routeV3Ingress`), not the room transport's handler. */
 		ingressRoute?: "node";
 	}> = {}

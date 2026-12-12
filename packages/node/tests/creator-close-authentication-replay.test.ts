@@ -31,9 +31,22 @@ function sourceRows(seed: number): {
 }
 
 /** A pure opener: authenticates the rows against the trust; mints a fresh successor trust on success. */
-function createOpener() {
+function createOpener(): {
+	open(input: {
+		trust: object;
+		closure: ReturnType<typeof sourceRows>;
+	}):
+		| Readonly<{ ok: false; reason: "SOURCE_INVALID" }>
+		| Readonly<{ ok: true; trust: object; derived: Uint8Array<ArrayBuffer> }>;
+	calls(): number;
+} {
 	let calls = 0;
-	const open = (input: { trust: object; closure: ReturnType<typeof sourceRows> }) => {
+	const open = (input: {
+		trust: object;
+		closure: ReturnType<typeof sourceRows>;
+	}):
+		| Readonly<{ ok: false; reason: "SOURCE_INVALID" }>
+		| Readonly<{ ok: true; trust: object; derived: Uint8Array<ArrayBuffer> }> => {
 		calls++;
 		const valid =
 			nominal(input.trust) &&
@@ -185,9 +198,18 @@ describe("creator close authentication replay", () => {
 				return true;
 			},
 		};
-		const acquire = () => {
+		const acquire = ():
+			| Readonly<{ ok: false; reason: "SOURCE_INVALID" }>
+			| Readonly<{ ok: true; trust: object; derived: Uint8Array<ArrayBuffer> }>
+			| undefined => {
 			const session = replay.begin("recovery role transfer:5");
-			const outer = (input: { custody: typeof custody; closure: ReturnType<typeof sourceRows> }) => {
+			const outer = (input: {
+				custody: typeof custody;
+				closure: ReturnType<typeof sourceRows>;
+			}):
+				| Readonly<{ ok: false; reason: "SOURCE_INVALID" }>
+				| Readonly<{ ok: true; trust: object; derived: Uint8Array<ArrayBuffer> }>
+				| undefined => {
 				outerRuns++;
 				for (const candidate of input.closure.candidates) if (!input.custody.charge(candidate.bytes)) return undefined;
 				return session.open("inner-checkpoint-trust", opener.open, { trust, closure: input.closure });

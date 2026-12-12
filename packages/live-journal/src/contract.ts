@@ -1042,7 +1042,10 @@ export function classifyLiveJournalBatchAppendObservation(
 				return "mixed";
 		}
 		if (
-			observed.every((row, index) => row !== null && sameStoredRow(row!, targets[index]!)) &&
+			observed.every((row, index) => {
+				const target = targets[index];
+				return row != null && target !== undefined && sameStoredRow(row, target);
+			}) &&
 			actualScope.nextJournalSequence >= first + targets.length
 		)
 			return "exact-new";
@@ -1235,16 +1238,16 @@ export function createLiveJournalSnapshotValidation(): LiveJournalSnapshotValida
 			bytes > LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes - retainedBytes ||
 			rows.size + installs.size >= LIVE_JOURNAL_RETIREMENT_LIMITS.maxRows
 		) {
-			const first = rows.keys().next().value;
+			const first = rows.entries().next().value;
 			if (first !== undefined) {
-				retainedBytes -= rows.get(first)!.bytes;
-				rows.delete(first);
+				retainedBytes -= first[1].bytes;
+				rows.delete(first[0]);
 				continue;
 			}
-			const header = installs.keys().next().value;
+			const header = installs.entries().next().value;
 			if (header === undefined) return false;
-			retainedBytes -= installs.get(header)!.bytes;
-			installs.delete(header);
+			retainedBytes -= header[1].bytes;
+			installs.delete(header[0]);
 		}
 		return true;
 	};
@@ -1293,10 +1296,10 @@ export function createLiveJournalSnapshotValidation(): LiveJournalSnapshotValida
 				installs.delete(key);
 			}
 			if (installs.size >= LIVE_JOURNAL_RETIREMENT_LIMITS.maxScopes) {
-				const first = installs.keys().next().value;
+				const first = installs.entries().next().value;
 				if (first !== undefined) {
-					retainedBytes -= installs.get(first)!.bytes;
-					installs.delete(first);
+					retainedBytes -= first[1].bytes;
+					installs.delete(first[0]);
 				}
 			}
 			if (room(bytes)) {

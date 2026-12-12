@@ -28,7 +28,17 @@ import { createNodeDurableIssuanceStore } from "../packages/storage-node/src/iss
 
 const SCOPE = Object.freeze({ author: "author:source-authority-store", objectId: "room:source-authority-store" });
 const authorityBytes = (fill: number, length = 512): Uint8Array<ArrayBuffer> => new Uint8Array(length).fill(fill);
-const record = (sourceEpoch: number, sources: readonly number[], fill = sourceEpoch, length = 512) => {
+const record = (
+	sourceEpoch: number,
+	sources: readonly number[],
+	fill = sourceEpoch,
+	length = 512
+): Readonly<{
+	digest: Uint8Array;
+	exactCanonicalAuthorityBytes: Uint8Array<ArrayBuffer>;
+	sourceEpoch: number;
+	sources: readonly number[];
+}> => {
 	const bytes = authorityBytes(fill, length);
 	return Object.freeze({
 		digest: hashDomain(SETTLEMENT_SOURCE_AUTHORITY_DOMAIN, bytes),
@@ -37,7 +47,15 @@ const record = (sourceEpoch: number, sources: readonly number[], fill = sourceEp
 		sources: Object.freeze([...sources]),
 	});
 };
-const entry = (sourceSequence: number, overrides: Readonly<Record<string, unknown>> = {}) =>
+const entry = (
+	sourceSequence: number,
+	overrides: Readonly<Record<string, unknown>> = {}
+): Readonly<{
+	disposition: "rebase";
+	replacementSequence: null;
+	sourceDigest: Uint8Array<ArrayBuffer>;
+	sourceSequence: number;
+}> =>
 	Object.freeze({
 		disposition: "rebase",
 		replacementSequence: null,
@@ -72,12 +90,13 @@ const snapshot = (value: unknown): unknown => {
 	if (Array.isArray(value)) return value.map(snapshot);
 	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, snapshot(item)]));
 };
-const failure = async (promise: Promise<unknown>) =>
+const failure = async (promise: Promise<unknown>): Promise<unknown> =>
 	promise.then(
 		() => undefined,
 		(error: unknown) => error
 	);
-const code = (error: unknown) => (error !== null && typeof error === "object" ? Reflect.get(error, "code") : undefined);
+const code = (error: unknown): unknown =>
+	error !== null && typeof error === "object" ? Reflect.get(error, "code") : undefined;
 
 interface Store {
 	close(): Promise<void>;

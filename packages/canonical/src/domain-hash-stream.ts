@@ -93,20 +93,12 @@ export function createDomainHashStream(domain: string, exactPartByteLength: numb
 	const domainBytes = textEncoder.encode(domain);
 	const native = exactPartByteLength >= NATIVE_SHA256_MIN_BYTES ? getNativeSha256Engine() : null;
 	const nativeHasher: NativeSha256Hash | null = native !== null ? native.createHash("sha256") : null;
-	const nobleHasher = nativeHasher === null ? sha256.create() : null;
-	if (nativeHasher !== null) {
-		nativeHasher
-			.update(HASH_MAGIC)
-			.update(u32beScratch(domainBytes.byteLength))
-			.update(domainBytes)
-			.update(u64beScratch(exactPartByteLength));
-	} else {
-		nobleHasher!
-			.update(HASH_MAGIC)
-			.update(u32beScratch(domainBytes.byteLength))
-			.update(domainBytes)
-			.update(u64beScratch(exactPartByteLength));
-	}
+	const hasher = nativeHasher ?? sha256.create();
+	hasher
+		.update(HASH_MAGIC)
+		.update(u32beScratch(domainBytes.byteLength))
+		.update(domainBytes)
+		.update(u64beScratch(exactPartByteLength));
 	let updatedByteLength = 0;
 	let terminal = false;
 
@@ -123,7 +115,7 @@ export function createDomainHashStream(domain: string, exactPartByteLength: numb
 				out.set(raw);
 				return out;
 			}
-			return new intrinsicUint8Array(nobleHasher!.digest());
+			return new intrinsicUint8Array(hasher.digest());
 		},
 		update(bytes: Uint8Array): void {
 			if (terminal) throw new RangeError("domain hash stream is already terminal");
@@ -131,8 +123,7 @@ export function createDomainHashStream(domain: string, exactPartByteLength: numb
 			if (view.byteLength > exactPartByteLength - updatedByteLength) {
 				throw new RangeError("domain hash stream exceeds the exact part byte length");
 			}
-			if (nativeHasher !== null) nativeHasher.update(view);
-			else nobleHasher!.update(view);
+			hasher.update(view);
 			updatedByteLength += view.byteLength;
 		},
 	});

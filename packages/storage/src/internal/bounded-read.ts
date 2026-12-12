@@ -271,12 +271,18 @@ export class BoundedReadNativeFacts {
 		return this.#complete && this.#blobs.get(ref.digest) === ref.byteLength ? ref.byteLength : undefined;
 	}
 	census(objectId: StorageObjectId): RoleCensus | undefined {
-		if (!this.#complete || this.#objectId !== objectId) return undefined;
-		const rows = this.#keys!.map((key) => this.#generations.get(key)!);
+		if (!this.#complete || this.#objectId !== objectId || this.#keys === undefined || this.#head === undefined)
+			return undefined;
+		const rows = [];
+		for (const key of this.#keys) {
+			const row = this.#generations.get(key);
+			if (row === undefined) return undefined;
+			rows.push(row);
+		}
 		return {
-			head: this.#head!.head,
-			headRecord: this.#head!.record,
-			keys: this.#keys!,
+			head: this.#head.head,
+			headRecord: this.#head.record,
+			keys: this.#keys,
 			generations: rows.map((row) => row.generation),
 			records: rows.map((row) => row.record),
 		};

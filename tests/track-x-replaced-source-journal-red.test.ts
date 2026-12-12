@@ -4,9 +4,9 @@ import { afterEach, expect, it } from "vitest";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import {
-	readinessHoldRoom,
 	type ReadinessHoldPeer,
 	type ReadinessHoldRoom,
+	readinessHoldRoom,
 } from "./fixtures/track-x/readiness-hold-room.js";
 
 // Track X, decision row 60, R5: a Writer move made during the creator's seal is outside the

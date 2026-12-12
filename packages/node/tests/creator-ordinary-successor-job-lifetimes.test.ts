@@ -13,6 +13,11 @@ import { describe, expect, it } from "vitest";
 
 import { compileClosedJournalObservationOwner } from "./helpers/closed-journal-observation-owner.js";
 import { expectPresent } from "./helpers/expect-present.js";
+import type {
+	createCreatorClosedRollbackProofAccounting,
+	createCreatorNoneResourceProgramCompiler,
+	evaluateCreatorNoneResourceProgramForSizing,
+} from "../src/internal/creator-closed-rollback-data.js";
 
 // Actual scalar/program expressions against the UNCHANGED original composer
 // literal and codec. These controls prove numerical lifetime composition, not
@@ -79,12 +84,12 @@ const bindings = {
 	closedJournalObservationControl: compileClosedJournalObservationOwner().closedJournalObservationControl,
 };
 const original = execute<{
-	compiler(): any;
-	evaluate(program: any, parameters: Map<string, number>): Map<string, number> | undefined;
-	book(): any;
-	parts(input: any): number[];
-	observations(input: any): any[];
-	exact(input: any): number;
+	compiler: typeof createCreatorNoneResourceProgramCompiler;
+	evaluate: typeof evaluateCreatorNoneResourceProgramForSizing;
+	book(): ReturnType<typeof createCreatorClosedRollbackProofAccounting>;
+	parts(input: object): number[];
+	observations(input: object): unknown[];
+	exact(input: object): number;
 }>(
 	`
 	${[
@@ -108,8 +113,9 @@ const original = execute<{
 	{ ...bindings, proofMaterialOwners: new WeakMap() }
 );
 const sum = (...parts: number[]): number => parts.reduce((a, b) => a + b, 0);
-const resource = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
-const scalar = execute<(f: any) => number[]>(
+const resource = (value: unknown): ReturnType<typeof canonicalValueResourceForSizing> =>
+	canonicalValueResourceForSizing(value, 128, limits, "exact");
+const scalar = execute<(f: ReturnType<typeof fixture>) => number[]>(
 	`
 	${declaration("creatorSuccessorJobProofEnvelopePartsForSizing")}
 	return f=>{const {base,fencePreimage,runtimeEnvelopeTerms,successorObservations,signingData,signing,signingControlFrame,aheFrame,
@@ -121,7 +127,36 @@ const scalar = execute<(f: any) => number[]>(
 	 return ${initializers.get("envelopes")};};`,
 	{ sum }
 );
-function fixture(epoch = 0, preimage = 512, rows = 1, fenceCount: 0 | 1 = 1) {
+function fixture(
+	epoch = 0,
+	preimage = 512,
+	rows = 1,
+	fenceCount: 0 | 1 = 1
+): {
+	book: ReturnType<typeof createCreatorClosedRollbackProofAccounting>;
+	fenceCount: 0 | 1;
+	base: number;
+	fencePreimage: number;
+	runtimeEnvelopeTerms: number[];
+	successorObservations: ReturnType<typeof canonicalValueResourceForSizing>[];
+	observationValues: unknown[];
+	signingData: Uint8Array[];
+	signing: { finalPhaseBytes: number };
+	signingControlFrame: ReturnType<typeof canonicalValueResourceForSizing>;
+	aheFrame: ReturnType<typeof canonicalValueResourceForSizing>;
+	physical: number;
+	currentTurnover: number;
+	generationTransitions: number;
+	floorImage: ReturnType<typeof canonicalValueResourceForSizing>;
+	aheControl: ReturnType<typeof canonicalValueResourceForSizing>;
+	metadataEpisode: number;
+	generationMetadataEpisode: number;
+	drain: number;
+	headerOnlyDrain: number;
+	generationSource: ReturnType<typeof canonicalValueResourceForSizing>;
+	futureInventory: ReturnType<typeof canonicalValueResourceForSizing>;
+	newFact: ReturnType<typeof canonicalValueResourceForSizing>;
+} {
 	const old = encodeCanonical({ fullPRE: new Uint8Array(8334).fill(7), signature: new Uint8Array(64).fill(3) });
 	const book = original.book();
 	expect(book.charge(old)).toBe(true);
@@ -203,7 +238,15 @@ function fixture(epoch = 0, preimage = 512, rows = 1, fenceCount: 0 | 1 = 1) {
 		newFact: resource({ epoch }),
 	};
 }
-const compiled = execute<(f: any, compiler: any) => { program: any; parameters: Map<string, number> }>(
+const compiled = execute<
+	(
+		f: ReturnType<typeof fixture>,
+		compiler: ReturnType<typeof createCreatorNoneResourceProgramCompiler>
+	) => {
+		program: ReturnType<ReturnType<typeof createCreatorNoneResourceProgramCompiler>["finish"]>;
+		parameters: Map<string, number>;
+	}
+>(
 	`
 	${declaration("creatorSuccessorJobProofEnvelopePartsForSizing")}
 	return(f,compiler)=>{const parameters=new Map();
@@ -328,7 +371,7 @@ describe("successor native jobs use distinct complete proof lifetimes", () => {
 		expect(cached).toContain('parameters.set("settlement.fencePreimage", fencePreimage)');
 		expect(cached).toContain('parameters.set("settlement.futureLeaf", futureNative.futureLeaf)');
 		expect(signing).toMatch(/outputNumber\(\s*"signing\.finalPhaseBytes"/u);
-		expect(signing).toContain("correlatedPhases[correlatedPhases.length - 1]!.frames.map");
+		expect(signing).toContain("correlatedPhases[correlatedPhases.length - 1].frames.map");
 	});
 });
 

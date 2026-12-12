@@ -8,15 +8,16 @@
 // answer is a private deep copy; reads outside a reservation are always full and each reservation starts
 // empty; no write lands while the memo lives, and writes between reservations are read by the next.
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
-import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
-import { createNodeDurableIssuanceStore } from "../src/issuance.js";
-import { nodeIssuanceReadCounts } from "../src/internal/node-issuance-store.js";
+
 import { d109bIssue } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
+import { nodeIssuanceReadCounts } from "../src/internal/node-issuance-store.js";
+import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 
 const directories: string[] = [];
 const stores: DurableIssuanceStore[] = [];
@@ -82,7 +83,7 @@ async function held<T>(store: DurableIssuanceStore, run: () => Promise<T>): Prom
 /** Every read kind the dependency check makes, once each (two outbox pages). */
 async function readAll(store: DurableIssuanceStore) {
 	const first = await store.readOutboxPage({ afterKey: null, limit: 2 });
-	const last = first.at(-1)!;
+	const last = required(first.at(-1));
 	const second = await store.readOutboxPage({
 		afterKey: [scope.objectId, scope.author, last.commit.authorSequence],
 		limit: 2,
@@ -138,8 +139,8 @@ it("under one reservation, repeated issuance reads of an unchanged database read
 			}),
 			`full reads over ${passes} more passes`
 		).toBe(0);
-		expect(first!.pages[0]).toHaveLength(2);
-		expect(first!.pages[1]).toHaveLength(2);
+		expect(required(first).pages[0]).toHaveLength(2);
+		expect(required(first).pages[1]).toHaveLength(2);
 	});
 }, 60_000);
 
@@ -184,7 +185,7 @@ it("no write lands while the memo lives; any write between reservations is read 
 		expect(await readAll(store)).toEqual(before);
 	});
 	// The store's own connection (total_changes): a settlement plan write.
-	const plan = (await store.readSettlementPlan(scope))!;
+	const plan = required(await store.readSettlementPlan(scope));
 	await store.transactWriteSettlementPlan({
 		scope,
 		expectedRevision: plan.revision,
@@ -192,7 +193,7 @@ it("no write lands while the memo lives; any write between reservations is read 
 	});
 	await held(store, async () => {
 		const after = await readAll(store);
-		expect(after.plan!.revision).toBe(plan.revision + 1);
+		expect(required(after.plan).revision).toBe(plan.revision + 1);
 		expect(await fullReads(() => readAll(store))).toBe(0);
 	});
 	// The store's writer connection (data_version): a new issue.
@@ -209,3 +210,8 @@ it("no write lands while the memo lives; any write between reservations is read 
 		expect(await fullReads(() => readAll(store)), "after another connection's DDL").toBe(5);
 	});
 }, 60_000);
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

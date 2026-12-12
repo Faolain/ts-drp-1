@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { getHeapSnapshot } from "node:v8";
+
 import { disjointAnchors, partition } from "./grid-heap-store-ownership.mjs";
 
 const [modeOrDependencyRoot, sourceRoot, capturePath] = process.argv.slice(2);
@@ -23,7 +24,7 @@ if (modeOrDependencyRoot === "--capture") {
 	// Return from the allocation frame before GC so locals do not create owners.
 	(() => {
 		const db = new Database("ownership-control", 1);
-		indexedDB._databases.set(db.name, db);
+		globalThis.indexedDB._databases.set(db.name, db);
 		const alpha = new ObjectStore(db, "alpha", null, false);
 		const beta = new ObjectStore(db, "beta", null, false);
 		db.rawObjectStores.set(alpha.name, alpha);
@@ -36,8 +37,8 @@ if (modeOrDependencyRoot === "--capture") {
 		// Same scalar names are deliberately insufficient to establish membership.
 		globalThis.retiredStore = new ObjectStore(db, "alpha", null, false);
 		globalThis.retiredDb = new Database("ownership-control", 1);
-		const retired = new ObjectStore(retiredDb, "alpha", null, false);
-		retiredDb.rawObjectStores.set(retired.name, retired);
+		const retired = new ObjectStore(globalThis.retiredDb, "alpha", null, false);
+		globalThis.retiredDb.rawObjectStores.set(retired.name, retired);
 	})();
 	for (let turn = 0; turn < 3; turn++) {
 		await new Promise((resolve) => setImmediate(resolve));

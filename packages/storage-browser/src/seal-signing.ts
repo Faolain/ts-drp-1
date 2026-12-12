@@ -1,4 +1,8 @@
 import {
+	type CreatorCloseEvidenceStore,
+	mintCreatorCloseEvidenceStore,
+} from "@ts-drp/seal/internal/creator-close-intent";
+import {
 	consumeSealDetailRetirementIntent,
 	consumeSealRoundChangeIntent,
 	consumeSealSoloBatchIntent,
@@ -7,22 +11,19 @@ import {
 	resolveSealVoterEnrollment,
 	type SealStorePort,
 } from "@ts-drp/seal/internal/storage-port";
-import {
-	type CreatorCloseEvidenceStore,
-	mintCreatorCloseEvidenceStore,
-} from "@ts-drp/seal/internal/creator-close-intent";
+
 import { CURRENT_BROWSER_SCHEMA_VERSION } from "./internal/schema-idb.js";
-import {
-	createInternalSealVoteStore,
-	type InternalSealVoteStore,
-	openInternalSealVoteStore,
-} from "./internal/seal-vote-store.js";
 import {
 	createInternalSealEvidenceStore,
 	type InternalSealEvidenceStore,
 	openInternalSealEvidenceStore,
 	type PeerSealEvidence,
 } from "./internal/seal-evidence-store.js";
+import {
+	createInternalSealVoteStore,
+	type InternalSealVoteStore,
+	openInternalSealVoteStore,
+} from "./internal/seal-vote-store.js";
 import { openSigningBackend } from "./internal/signing-backend.js";
 import { registerBrowserRoomSigningStore } from "./internal/signing-retirement.js";
 
@@ -56,16 +57,22 @@ export async function openBrowserSealVoteStore(input: Readonly<{ databaseName: s
 	return buildBrowserSealVoteStore(await openInternalSealVoteStore({ databaseName: input.databaseName }));
 }
 
-async function buildBrowserSealVoteStore(internal: InternalSealVoteStore, pairedEvidenceStore?: unknown) {
+async function buildBrowserSealVoteStore(
+	internal: InternalSealVoteStore,
+	pairedEvidenceStore?: unknown
+): ReturnType<typeof openBrowserSealVoteStore> {
 	const pending = await internal.readPending();
+	const commitSoloSealBatch = internal.commitSoloSealBatch;
 	const soloBatchMethod =
-		pairedEvidenceStore !== undefined && internal.commitSoloSealBatch !== undefined
+		pairedEvidenceStore !== undefined && commitSoloSealBatch !== undefined
 			? {
-					commitSoloSealBatch: (batch: unknown) => {
+					commitSoloSealBatch: (
+						batch: unknown
+					): ReturnType<NonNullable<InternalSealVoteStore["commitSoloSealBatch"]>> => {
 						const intent = consumeSealSoloBatchIntent(batch);
 						return intent === undefined
 							? Promise.resolve(Object.freeze({ ok: false as const, reason: "UNTRUSTED_SOLO_BATCH_INTENT", writes: 0 }))
-							: internal.commitSoloSealBatch!(intent);
+							: commitSoloSealBatch.call(internal, intent);
 					},
 					isPairedEvidenceStore: (candidate: unknown): boolean => candidate === pairedEvidenceStore,
 				}
@@ -162,7 +169,9 @@ export async function openBrowserSealEvidenceStore(input: Readonly<{ databaseNam
 	return buildBrowserSealEvidenceStore(await openInternalSealEvidenceStore({ databaseName: input.databaseName }));
 }
 
-async function buildBrowserSealEvidenceStore(internal: InternalSealEvidenceStore) {
+async function buildBrowserSealEvidenceStore(
+	internal: InternalSealEvidenceStore
+): ReturnType<typeof openBrowserSealEvidenceStore> {
 	const rows = await internal.readAll();
 	const selectPeerEvidence = async (selector: unknown): Promise<PeerSealEvidence | null> => {
 		if (selector === null || typeof selector !== "object" || Array.isArray(selector)) {
@@ -220,7 +229,9 @@ async function buildBrowserSealEvidenceStore(internal: InternalSealEvidenceStore
 
 /** Opens both original signing facets over ONE native connection and lifetime.
  * Facets have no independent close; the returned root revokes and joins both. */
-export async function openBrowserSealSigningStore(input: Readonly<{ databaseName: string }>) {
+export async function openBrowserSealSigningStore(
+	input: Readonly<{ databaseName: string }>
+): ReturnType<typeof openSigningFacets> {
 	if (
 		input === null ||
 		typeof input !== "object" ||
@@ -235,7 +246,13 @@ export async function openBrowserSealSigningStore(input: Readonly<{ databaseName
 async function openSigningFacets(
 	backend: Awaited<ReturnType<typeof openSigningBackend>>,
 	input: Readonly<{ databaseName: string }>
-) {
+): Promise<
+	Readonly<{
+		vote: Omit<Awaited<ReturnType<typeof buildBrowserSealVoteStore>>, "close">;
+		evidence: Omit<Awaited<ReturnType<typeof buildBrowserSealEvidenceStore>>, "close">;
+		close(): Promise<void>;
+	}>
+> {
 	try {
 		const evidence = await buildBrowserSealEvidenceStore(createInternalSealEvidenceStore(backend, true));
 		const vote = await buildBrowserSealVoteStore(createInternalSealVoteStore(backend, input, true), evidence.store);

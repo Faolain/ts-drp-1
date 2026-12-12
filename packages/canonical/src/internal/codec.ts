@@ -55,10 +55,12 @@ function plainMemoView(part: unknown): part is Uint8Array {
 }
 
 // Body copies use the intrinsic length, as the frozen tree encoder's `new Uint8Array(value)` did.
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(
+const lengthGetter = Object.getOwnPropertyDescriptor(
 	Object.getPrototypeOf(Uint8Array.prototype) as object,
 	"byteLength"
-)!.get!;
+)?.get;
+if (lengthGetter === undefined) throw new TypeError("Missing typed-array byteLength getter");
+const typedArrayByteLength = lengthGetter;
 const DRP_ERROR_BRAND = Symbol.for("@ts-drp/errors/DRPError");
 
 /** A value cannot be represented by the frozen canonical codec. */
@@ -929,6 +931,12 @@ function finishSortedFlat(
 const SMALL_KEY_BUF: (Uint8Array | undefined)[] = new Array<Uint8Array | undefined>(16);
 const SMALL_VAL_BUF: unknown[] = new Array<unknown>(16);
 
+function smallKeyAt(index: number): Uint8Array {
+	const key = SMALL_KEY_BUF[index];
+	if (key === undefined) throw new TypeError("Missing buffered canonical key");
+	return key;
+}
+
 function compareKeyBytesFast(a: Uint8Array, b: Uint8Array): number {
 	// Both are canonical 1-byte-length TAG.STRING encodings: [0x05, len, ...utf8].
 	// Byte 1 is the UTF-8 byte length (< 128), so shorter keys ALWAYS sort strictly first!
@@ -1036,7 +1044,7 @@ function writePlainObject(
 					break;
 				}
 				let pos = filled;
-				while (pos > 0 && compareKeyBytesFast(SMALL_KEY_BUF[pos - 1]!, kb) > 0) {
+				while (pos > 0 && compareKeyBytesFast(smallKeyAt(pos - 1), kb) > 0) {
 					SMALL_KEY_BUF[pos] = SMALL_KEY_BUF[pos - 1];
 					SMALL_VAL_BUF[pos] = SMALL_VAL_BUF[pos - 1];
 					pos--;
@@ -1050,7 +1058,7 @@ function writePlainObject(
 					writer.byte(TAG.OBJECT);
 					writer.byte(count);
 					for (let i = 0; i < count; i++) {
-						writer.bytes(SMALL_KEY_BUF[i]!);
+						writer.bytes(smallKeyAt(i));
 						writePrimitiveDirect(writer, SMALL_VAL_BUF[i], limits);
 					}
 				} finally {
@@ -1526,7 +1534,10 @@ export interface CanonicalEncodingCapture {
 export function createCanonicalEncodingCapture(): CanonicalEncodingCapture {
 	let live = true,
 		fragments = new WeakMap<object, CapturedEncoding>();
-	const traverse = (value: unknown, limits: Partial<CanonicalLimits>) => {
+	const traverse = (
+		value: unknown,
+		limits: Partial<CanonicalLimits>
+	): { encoded: EncodedValue; maxDepth: number; limits: Readonly<CanonicalLimits> } => {
 		if (!live) throw new CanonicalEncodingError("foreign or released canonical capture");
 		const configured = canonicalResourceLimits(limits),
 			traversal: EncodingCaptureTraversal = { fragments, maxDepth: 0 };

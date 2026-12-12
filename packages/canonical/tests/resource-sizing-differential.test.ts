@@ -85,7 +85,7 @@ const LIMITS: unknown[] = [
 	Object.freeze({ maxBytes: 64 }),
 ];
 
-const pick = <T>(next: () => number, values: readonly T[]): T => values[Math.floor(next() * values.length)]!;
+const pick = <T>(next: () => number, values: readonly T[]): T => values[Math.floor(next() * values.length)];
 
 /**
  * Both implementations receive structurally identical but distinct inputs.
@@ -112,7 +112,7 @@ function footprintPair(next: () => number, depth: number): [unknown, unknown] {
 			return [{ ...shape }, { ...shape }];
 		}
 		case 3: {
-			const make = () =>
+			const make = (): { items: number; maxDepth: number } =>
 				Object.defineProperty({ items: 1, maxDepth: 0 }, "byteLength", { enumerable: true, get: () => 3 });
 			return [make(), make()];
 		}

@@ -246,7 +246,9 @@ export const SNAPSHOT_QUARANTINE_ROOT_RUNTIME_ROSTERS = Object.freeze({
 		"validateRoomHeadRetirementObservation",
 	] as const),
 });
-function builtExport(entry: string) {
+function builtExport(
+	entry: string
+): Readonly<{ import: `./dist/src/${string}.js`; types: `./dist/src/${string}.d.ts` }> {
 	return Object.freeze({ import: `./dist/src/${entry}.js`, types: `./dist/src/${entry}.d.ts` });
 }
 

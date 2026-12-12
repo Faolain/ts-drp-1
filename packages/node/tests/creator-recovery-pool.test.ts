@@ -35,7 +35,15 @@ function completed(throughEpoch: number, overrides: Partial<AheRetirementControl
 		...overrides,
 	};
 }
-const closeInput = (intent: AheRetirementControl | null, extra: object = {}) => ({
+const closeInput = (
+	intent: AheRetirementControl | null,
+	extra: object = {}
+): {
+	reconciliationPending: boolean;
+	reconstructionPresent: boolean;
+	intent: AheRetirementControl | null;
+	currentEpoch: number;
+} => ({
 	reconciliationPending: false,
 	reconstructionPresent: false,
 	intent,

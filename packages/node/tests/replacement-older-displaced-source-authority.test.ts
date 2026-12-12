@@ -95,7 +95,7 @@ const context = {
 		keys.every((key) => key in value)
 			? (value as Record<string, unknown>)
 			: undefined,
-	ownDataValue: (value: object, key: string) => Reflect.get(value, key),
+	ownDataValue: (value: object, key: string): unknown => Reflect.get(value, key),
 	ISSUANCE_RETIREMENT_LIMITS: { maxBytes: 1 << 20 },
 	SETTLEMENT_REPLACEMENT_MAX_INTENTS: 64,
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS: { maxBytes: 1 << 20, maxDepth: 16, maxItems: 65536 },
@@ -103,7 +103,16 @@ const context = {
 	lowerHexDigest: (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex"),
 	// Premise (tests/creator-source-authority-record.test.ts authenticates the real bytes): a record's
 	// bytes name its epoch, anchor and Writers; "forged" bytes do not open.
-	openCreatorSourceAuthority: (_trust: unknown, bytes: Uint8Array) => {
+	openCreatorSourceAuthority: (
+		_trust: unknown,
+		bytes: Uint8Array
+	):
+		| {
+				trust: { currentEpoch: number; currentAnchorDigest: string };
+				acl: { permissionless: boolean; members: { author: string; groups: string[] }[]; writers: string[] };
+				context: { digest: Uint8Array<ArrayBuffer>; exactCanonicalContextBytes: Uint8Array };
+		  }
+		| undefined => {
 		const value = JSON.parse(Buffer.from(bytes).toString("utf8")) as {
 			epoch: number;
 			anchor: string;
@@ -152,18 +161,70 @@ const policy = {
 		operations: operations.map((operation) => ({ ...operation, rebased: true })),
 	}),
 };
-const prepared = (epoch: number, objectId = "room", genesis = "genesis") => ({
+const prepared = (
+	epoch: number,
+	objectId = "room",
+	genesis = "genesis"
+): {
+	parameters: { maxEpochVertices: number };
+	trust: { trust: { profileId: string; genesisAnchorDigest: string } };
+	provenance: { epoch: number; anchorDigest: string; blueprintDigest: string; objectId: string };
+	input: {
+		settlementPolicy: {
+			blueprintDigest: string;
+			derive(operations: readonly Record<string, unknown>[]): {
+				disposition: string;
+				operations: { rebased: boolean }[];
+			};
+		};
+	};
+} => ({
 	parameters: { maxEpochVertices: 8 },
 	trust: { trust: { profileId: "creator-trusted-settlement-v1", genesisAnchorDigest: genesis } },
 	provenance: { epoch, anchorDigest: `anchor-${epoch}`, blueprintDigest: "blueprint", objectId },
 	input: { settlementPolicy: policy },
 });
-const authority = (epoch: number, writers: string[] = [writer], objectId = "room", genesis = "genesis") => ({
+const authority = (
+	epoch: number,
+	writers: string[] = [writer],
+	objectId = "room",
+	genesis = "genesis"
+): {
+	authorization: { writers: string[] };
+	pinnedGenesisAnchorDigest: string;
+	prepared: {
+		parameters: { maxEpochVertices: number };
+		trust: { trust: { profileId: string; genesisAnchorDigest: string } };
+		provenance: { epoch: number; anchorDigest: string; blueprintDigest: string; objectId: string };
+		input: {
+			settlementPolicy: {
+				blueprintDigest: string;
+				derive(operations: readonly Record<string, unknown>[]): {
+					disposition: string;
+					operations: { rebased: boolean }[];
+				};
+			};
+		};
+	};
+} => ({
 	authorization: { writers },
 	pinnedGenesisAnchorDigest: "genesis-pin",
 	prepared: prepared(epoch, objectId, genesis),
 });
-const displaced = (epoch: number, anchor = `anchor-${epoch}`) => ({
+const displaced = (
+	epoch: number,
+	anchor = `anchor-${epoch}`
+): {
+	kind: string;
+	row: { scope: { author: string; objectId: string }; authorSequence: number; digest: Uint8Array<ArrayBuffer> };
+	authenticated: {
+		author: string;
+		authorSequence: number;
+		digest: string;
+		admitted: { epoch: number; anchor: string; logicalTime: number };
+		vertex: { operation: { action: string; id: string; kind: string; x: number; y: number } };
+	};
+} => ({
 	kind: "displaced",
 	row: { scope, authorSequence: 7, digest: Uint8Array.of(7) },
 	authenticated: {
@@ -175,7 +236,45 @@ const displaced = (epoch: number, anchor = `anchor-${epoch}`) => ({
 	},
 });
 // The install to epoch 6: its displaced source is epoch 5 (the epoch it closed).
-const registration = (older?: readonly unknown[]) => ({
+const registration = (
+	older?: readonly unknown[]
+): {
+	olderDisplacedSources?: readonly unknown[] | undefined;
+	payload: {
+		parameters: { maxEpochVertices: number };
+		trust: { trust: { profileId: string; genesisAnchorDigest: string } };
+		provenance: { epoch: number; anchorDigest: string; blueprintDigest: string; objectId: string };
+		input: {
+			settlementPolicy: {
+				blueprintDigest: string;
+				derive(operations: readonly Record<string, unknown>[]): {
+					disposition: string;
+					operations: { rebased: boolean }[];
+				};
+			};
+		};
+	};
+	authorization: { writers: string[] };
+	issuanceScope: { author: string; objectId: string };
+	displacedSource: {
+		authorization: { writers: string[] };
+		pinnedGenesisAnchorDigest: string;
+		prepared: {
+			parameters: { maxEpochVertices: number };
+			trust: { trust: { profileId: string; genesisAnchorDigest: string } };
+			provenance: { epoch: number; anchorDigest: string; blueprintDigest: string; objectId: string };
+			input: {
+				settlementPolicy: {
+					blueprintDigest: string;
+					derive(operations: readonly Record<string, unknown>[]): {
+						disposition: string;
+						operations: { rebased: boolean }[];
+					};
+				};
+			};
+		};
+	};
+} => ({
 	payload: prepared(6),
 	authorization: { writers: [writer] },
 	issuanceScope: scope,
@@ -257,7 +356,16 @@ describe("rule R blocker (c): the source authority of a row displaced more than 
 		extra: Record<string, unknown> = {}
 	): Uint8Array<ArrayBuffer> =>
 		new Uint8Array(Buffer.from(JSON.stringify({ epoch, anchor: `anchor-${epoch}`, writers, ...extra })));
-	const sourceRecord = (epoch: number, writers?: string[], extra?: Record<string, unknown>) => ({
+	const sourceRecord = (
+		epoch: number,
+		writers?: string[],
+		extra?: Record<string, unknown>
+	): {
+		sourceEpoch: number;
+		sources: number[];
+		digest: Uint8Array<ArrayBuffer>;
+		exactCanonicalAuthorityBytes: Uint8Array<ArrayBuffer>;
+	} => ({
 		sourceEpoch: epoch,
 		sources: [7],
 		digest: Uint8Array.of(epoch, ...(extra === undefined ? [] : [0xee])),

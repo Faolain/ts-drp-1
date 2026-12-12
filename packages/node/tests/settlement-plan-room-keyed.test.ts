@@ -64,7 +64,9 @@ const shape = (plan: Plan): string[] =>
 		return `${entry.sourceSequence}:${entry.disposition}${room === undefined ? "" : `@${room}`}`;
 	});
 
-/** The redirected Writer's plan as its receive at epoch 3 meets it: two own fences, one inherited source row. */
+/** The redirected Writer's plan as its receive at epoch 3 meets it: two own fences, one inherited source row.
+ * @returns The plan before settlement in the target room.
+ */
 function redirectedPlan(): Plan {
 	return Object.freeze({
 		entries: Object.freeze([
@@ -210,7 +212,17 @@ const ANCHOR = "anchor-epoch-2";
 async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 	// The target's own rows: fences 0 (epoch 1) and 1 (epoch 2) in custody, and fence 2, the current fence of
 	// the closing epoch 2. Their digests are the entries' (0x40, 0x41) and a new one (0x42).
-	const issuedRow = (sequence: number, fill: number) =>
+	const issuedRow = (
+		sequence: number,
+		fill: number
+	): Readonly<{
+		objectId: "peer:target-room";
+		author: string;
+		authorSequence: number;
+		canonicalPreimageBytes: Uint8Array;
+		signature: Uint8Array<ArrayBuffer>;
+		digest: Uint8Array;
+	}> =>
 		Object.freeze({
 			objectId: TARGET_ROOM,
 			author: AUTHOR,
@@ -230,19 +242,22 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		})
 	);
 	let stored: Plan = redirectedPlan();
-	const read = () => Promise.resolve({ rows: { issued, outbox, plans: [stored], lineages: [] } });
+	const read = (): Promise<{
+		rows: { issued: typeof issued; outbox: typeof outbox; plans: Plan[]; lineages: never[] };
+	}> => Promise.resolve({ rows: { issued, outbox, plans: [stored], lineages: [] } });
 	const store = {
-		transactWriteSettlementPlan: async (input: {
+		transactWriteSettlementPlan: (input: {
 			expectedRevision: number | null;
 			plan: Plan;
 			scope: unknown;
-		}): Promise<Plan> => {
-			const captured = issuance.captureSettlementPlanWriteInput(input);
-			if (captured.expectedRevision !== stored.revision) throw Error("revision changed");
-			issuance.assertSettlementPlanProgressTransition(stored as never, captured.plan, undefined);
-			stored = captured.plan as unknown as Plan;
-			return stored;
-		},
+		}): Promise<Plan> =>
+			new Promise((resolve) => {
+				const captured = issuance.captureSettlementPlanWriteInput(input);
+				if (captured.expectedRevision !== stored.revision) throw Error("revision changed");
+				issuance.assertSettlementPlanProgressTransition(stored as never, captured.plan, undefined);
+				stored = captured.plan as unknown as Plan;
+				resolve(stored);
+			}),
 	};
 	const payload = {
 		provenance: { objectId: TARGET_ROOM, epoch: 2, anchorDigest: ANCHOR, blueprintDigest: "blueprint" },
@@ -269,11 +284,13 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		}),
 		decodeCanonical,
 		encodeCanonical,
-		openCanonicalLatchedAclSnapshot: () => ({ ok: true, snapshot: {} }),
+		openCanonicalLatchedAclSnapshot: (): { ok: boolean; snapshot: object } => ({ ok: true, snapshot: {} }),
 		authorizeLatchedApplicationWrite: (): { ok: boolean; authorized: boolean } => ({ ok: true, authorized: true }),
 		inspectCreatorClosedCutSuccessorBinding: (): { ok: boolean } => ({ ok: false }),
-		creatorOriginalIssuanceStore: () => store,
-		durableIssuancePruningMaintenanceForStore: () => ({ readBoundedRecoveryCensus: read }),
+		creatorOriginalIssuanceStore: (): typeof store => store,
+		durableIssuancePruningMaintenanceForStore: (): { readBoundedRecoveryCensus: typeof read } => ({
+			readBoundedRecoveryCensus: read,
+		}),
 		ISSUANCE_RETIREMENT_LIMITS: { maxRows: 4096 },
 		AHE_BOUNDED_READ_LIMITS: { maxUnionBytes: 1 << 24 },
 		sameScope: (left: typeof scope, right: typeof scope): boolean =>
@@ -288,14 +305,29 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		},
 		lowerHexDigest: hex,
 		refreshSettlementSourceAuthorities: (): undefined => undefined,
-		prepareCreatorRetainedSourceContracts: async () => new Map(),
+		prepareCreatorRetainedSourceContracts: (): Promise<Map<unknown, unknown>> => Promise.resolve(new Map()),
 		resolveVerifiedCreatorHistoricalIssuance: (): undefined => undefined,
 		captureCreatorMemberFrontier: (): undefined => undefined,
 		ObjectFreeze: Object.freeze,
 		sameBytes,
 		authenticateRetainedSourceVertex: (): undefined => undefined,
 		// Fences 0 and 1 are of older epochs (displaced); fence 2 is the closing epoch's current fence.
-		classifyRebaseRow: (_registration: unknown, row: { authorSequence: number; digest: Uint8Array }) => {
+		classifyRebaseRow: (
+			_registration: unknown,
+			row: { authorSequence: number; digest: Uint8Array }
+		): {
+			row: { authorSequence: number; digest: Uint8Array };
+			kind: string;
+			authenticated: {
+				digest: string;
+				admitted: { epoch: number; anchor: string };
+				vertex: {
+					epoch: number;
+					anchor: string;
+					operation: { action: string; fenceSequence: number; version: number };
+				};
+			};
+		} => {
 			const epoch = row.authorSequence === 2 ? 2 : row.authorSequence + 1;
 			return {
 				row,
@@ -392,17 +424,19 @@ async function merge(
 		settlementSourceContextsForEntries: issuance.settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities: issuance.normalizeSettlementSourceAuthorities,
 		issuanceStore: {
-			readIssued: async (
+			readIssued: (
 				_scope: unknown,
 				sequence: number
 			): Promise<{ authorSequence: number; envelope: { canonicalPreimageBytes: Uint8Array } } | null> => {
 				const epoch = rows.get(sequence);
-				return epoch === undefined
-					? null
-					: {
-							authorSequence: sequence,
-							envelope: { canonicalPreimageBytes: encodeCanonical({ epoch, logicalTime: sequence }) },
-						};
+				return Promise.resolve(
+					epoch === undefined
+						? null
+						: {
+								authorSequence: sequence,
+								envelope: { canonicalPreimageBytes: encodeCanonical({ epoch, logicalTime: sequence }) },
+							}
+				);
 			},
 		},
 	};

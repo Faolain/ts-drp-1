@@ -19,6 +19,7 @@ import { openBrowserSealEvidenceStore } from "@ts-drp/storage-browser/seal-evide
 import { openBrowserSealVoteStore } from "@ts-drp/storage-browser/seal-vote";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { acquireCoalescedNativeReadReservations } from "../packages/node/src/internal/shared-room-read-reservation.js";
 
 const restores: (() => void)[] = [];
@@ -224,13 +225,15 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		const counter = countIdbTransactions();
 
 		// First acquisition: opens cached "all" room connection (1 layout check tx) + 1 shared HeldReadView tx.
-		const first = await acquireCoalescedNativeReadReservations(
-			[
-				{ key: "ahe", owner: ahe },
-				{ key: "journal", owner: journal },
-				{ key: "issuance", owner: issuance },
-			],
-			objectId
+		const first = requiredValue(
+			await acquireCoalescedNativeReadReservations(
+				[
+					{ key: "ahe", owner: ahe },
+					{ key: "journal", owner: journal },
+					{ key: "issuance", owner: issuance },
+				],
+				objectId
+			)
 		);
 		expect(first).toBeDefined();
 		expect(counter.readwriteStrict).toBe(0);
@@ -241,22 +244,24 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		expect(await ahe.readHead(objectId)).toEqual({ ok: true, value: { kind: "none", objectId } });
 		expect(counter.readonly).toBe(readonlyAfterFirst);
 		await Promise.all([
-			first!.get("ahe")!.release(),
-			first!.get("journal")!.release(),
-			first!.get("issuance")!.release(),
+			requiredValue(first.get("ahe")).release(),
+			requiredValue(first.get("journal")).release(),
+			requiredValue(first.get("issuance")).release(),
 		]);
 
 		// Second acquisition on the same live room reuses the cached "all" connection -> EXACTLY 1 readonly tx!
 		const aheSibling = await createBrowserRoomAheDurableStore({ databaseName });
 		closers.push(() => aheSibling.close());
 		counter.reset();
-		const second = await acquireCoalescedNativeReadReservations(
-			[
-				{ key: "ahe", owner: ahe },
-				{ key: "journal", owner: journal },
-				{ key: "issuance", owner: issuance },
-			],
-			objectId
+		const second = requiredValue(
+			await acquireCoalescedNativeReadReservations(
+				[
+					{ key: "ahe", owner: ahe },
+					{ key: "journal", owner: journal },
+					{ key: "issuance", owner: issuance },
+				],
+				objectId
+			)
 		);
 		expect(second).toBeDefined();
 		expect(counter.readonly).toBe(1);
@@ -266,20 +271,24 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		// Regression (Codex Pass 4 P2): closing an unrelated store instance on the same DB+namespace
 		// MUST NOT revoke or detach the participating instance's shared reservation.
 		await aheSibling.close();
-		await expect(second!.get("ahe")!.check()).resolves.toBeUndefined();
+		await expect(requiredValue(second.get("ahe")).check()).resolves.toBeUndefined();
 		expect(await ahe.readHead(objectId)).toEqual({ ok: true, value: { kind: "none", objectId } });
 		expect(counter.readonly).toBe(1);
 
 		// Closing a participating store revokes its handle cleanly while remaining owners stay valid.
 		await ahe.close();
-		await expect(second!.get("ahe")!.check()).rejects.toThrow();
-		await expect(second!.get("journal")!.check()).resolves.toBeUndefined();
-		await Promise.all([second!.get("journal")!.release(), second!.get("issuance")!.release()]);
+		await expect(requiredValue(second.get("ahe")).check()).rejects.toThrow();
+		await expect(requiredValue(second.get("journal")).check()).resolves.toBeUndefined();
+		await Promise.all([
+			requiredValue(second.get("journal")).release(),
+			requiredValue(second.get("issuance")).release(),
+		]);
 
 		// Wrapped/spied owner falls back to undefined cleanly so tests spying on acquireNativeReadReservation are unaffected.
 		const spiedJournal = {
 			...journal,
-			acquireNativeReadReservation: () => journal.acquireNativeReadReservation({ objectId }),
+			acquireNativeReadReservation: (): ReturnType<typeof journal.acquireNativeReadReservation> =>
+				journal.acquireNativeReadReservation({ objectId }),
 		};
 		const fallback = await acquireCoalescedNativeReadReservations(
 			[
@@ -304,15 +313,20 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 		).rejects.toThrow("NATIVE_READ_RESERVATION_BUSY");
 		await busyIssuance.release();
 		// After releasing the busy owner, both independent and coalesced acquisitions succeed cleanly.
-		const recovered = await acquireCoalescedNativeReadReservations(
-			[
-				{ key: "journal", owner: journal },
-				{ key: "issuance", owner: issuance },
-			],
-			objectId
+		const recovered = requiredValue(
+			await acquireCoalescedNativeReadReservations(
+				[
+					{ key: "journal", owner: journal },
+					{ key: "issuance", owner: issuance },
+				],
+				objectId
+			)
 		);
 		expect(recovered).toBeDefined();
-		await Promise.all([recovered!.get("journal")!.release(), recovered!.get("issuance")!.release()]);
+		await Promise.all([
+			requiredValue(recovered.get("journal")).release(),
+			requiredValue(recovered.get("issuance")).release(),
+		]);
 	});
 
 	it("opens scoped shared room connection without blocking on excluded namespaces with held views and queued writers", async () => {
@@ -356,18 +370,23 @@ describe("Wave 1 Step B Live Wiring: Shared Room HeldReadView & 1-of-1 Solo Seal
 
 		// Regression (Codex Pass 5 P1): first shared acquisition over ahe+issuance MUST validate only
 		// ahe+issuance+room:layout and succeed immediately without waiting behind journal's queued writer.
-		const coalesced = await acquireCoalescedNativeReadReservations(
-			[
-				{ key: "ahe", owner: ahe },
-				{ key: "issuance", owner: issuance },
-			],
-			objectId
+		const coalesced = requiredValue(
+			await acquireCoalescedNativeReadReservations(
+				[
+					{ key: "ahe", owner: ahe },
+					{ key: "issuance", owner: issuance },
+				],
+				objectId
+			)
 		);
 		expect(coalesced).toBeDefined();
 		expect(writerStarted).toBe(false);
 		expect(await ahe.readHead(objectId)).toEqual({ ok: true, value: { kind: "none", objectId } });
 
-		await Promise.all([coalesced!.get("ahe")!.release(), coalesced!.get("issuance")!.release()]);
+		await Promise.all([
+			requiredValue(coalesced.get("ahe")).release(),
+			requiredValue(coalesced.get("issuance")).release(),
+		]);
 		await heldJournal.release();
 		await queuedJournalWrite;
 		expect(writerStarted).toBe(true);

@@ -37,7 +37,16 @@ it("an ordinary admission whose own phases fit but whose successor fence's horiz
 		(node): node is ts.VariableDeclaration =>
 			ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "journalCapacityFor"
 	);
-	const phase = (canonicalRowsBytes: number, rowCount: number) => ({
+	const phase = (
+		canonicalRowsBytes: number,
+		rowCount: number
+	): {
+		scopeCount: number;
+		rowCount: number;
+		nativeImageBytes: number;
+		canonicalRowsBytes: number;
+		canonicalRowBytes: number[];
+	} => ({
 		scopeCount: 4,
 		rowCount,
 		nativeImageBytes: canonicalRowsBytes + 9_000,

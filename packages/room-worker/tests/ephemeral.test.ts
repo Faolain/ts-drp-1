@@ -91,7 +91,7 @@ function createEphemeralHarness(): EphemeralHarness {
 		worker: channel.port2,
 		published,
 		subChanges,
-		context: () => {
+		context: (): RoomWorkerContext<unknown> => {
 			if (captured === undefined) throw new Error("worker not open");
 			return captured;
 		},

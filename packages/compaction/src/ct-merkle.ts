@@ -29,10 +29,12 @@ const LEAF_SCRATCH_MAX = 4096;
 const LEAF_SCRATCH = new Uint8Array(LEAF_SCRATCH_MAX + 1);
 LEAF_SCRATCH[0] = 0;
 const intrinsicUint8ArrayPrototype = Uint8Array.prototype;
-const intrinsicTypedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
+const lengthGetter = Object.getOwnPropertyDescriptor(
 	Object.getPrototypeOf(Uint8Array.prototype) as object,
 	"byteLength"
-)!.get!;
+)?.get;
+if (lengthGetter === undefined) throw new TypeError("Missing typed-array byteLength getter");
+const intrinsicTypedArrayByteLengthGetter = lengthGetter;
 const VIEW_OVERRIDES = ["buffer", "byteLength", "byteOffset", "length"] as const;
 
 function isPlainUint8Array(value: unknown): value is Uint8Array {

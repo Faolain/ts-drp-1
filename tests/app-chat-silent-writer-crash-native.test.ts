@@ -7,9 +7,9 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
-import { issuanceRetirementWrite } from "./fixtures/native-issuance-read.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { issuanceRetirementWrite } from "./fixtures/native-issuance-read.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
 // A silent Chat Writer (its network publishes nowhere) sends a message in every epoch. The process
 // dies (SIGKILL) right after the real SQLite COMMIT of an issuance retirement control write whose

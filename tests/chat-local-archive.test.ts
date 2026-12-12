@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { openNodeShippingChatArchiveStore } from "../examples/chat/src/v3-chat-archive-sqlite.js";
 import {
 	openBrowserShippingChatArchiveStore,
 	openShippingChatLocalArchive,
@@ -15,7 +16,6 @@ import {
 	shippingChatDisplayOrder,
 	shippingChatHistory,
 } from "../examples/chat/src/v3-chat-archive.js";
-import { openNodeShippingChatArchiveStore } from "../examples/chat/src/v3-chat-archive-sqlite.js";
 import type { ShippingChatMessage } from "../examples/chat/src/v3-chat-message.js";
 
 // Track W: the Chat device archive. Each device keeps the messages its room projection has shown
@@ -41,7 +41,10 @@ const identity = (value: Readonly<{ author: string; clientOperationId: string }>
 const size = (value: ShippingChatMessage): number => encodeCanonical(value).byteLength;
 
 /** Counts the store's transactions; forwards everything unchanged. */
-function counted(store: ShippingChatArchiveStore) {
+function counted(store: ShippingChatArchiveStore): {
+	store: ShippingChatArchiveStore;
+	calls: { load: number; commit: number };
+} {
 	const calls = { load: 0, commit: 0 };
 	const wrapped: ShippingChatArchiveStore = {
 		load: () => {

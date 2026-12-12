@@ -1,6 +1,8 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
+import { createRecoverableFinalitySigner, retireRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
 import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
+import { resolveOwnedLocalSessionTerminalAdmission } from "@ts-drp/node/v3-room";
 import {
 	captureRoomHead,
 	captureRoomHeadFence,
@@ -23,23 +25,21 @@ import {
 	sameRoomHeadValue,
 } from "@ts-drp/storage";
 import { createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
-import { createRecoverableFinalitySigner, retireRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 import { installDisposableSessionAccountReaders } from "./internal/disposable-session-account.js";
-import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
-import type { LocalSessionLifetime } from "./internal/local-session-lifetime.js";
-import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
 import {
 	consumeLocalSessionCleanupReceipt,
 	resolveLocalSessionPreparedTerminal,
 } from "./internal/local-session-catalog.js";
+import type { LocalSessionLifetime } from "./internal/local-session-lifetime.js";
+import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
+import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
 import { connectionRevision, HeldRevision } from "./internal/sqlite-revision.js";
 import { cachedStatement } from "./internal/sqlite-statement-cache.js";
-import { resolveOwnedLocalSessionTerminalAdmission } from "@ts-drp/node/v3-room";
 
 const SCHEMA =
 	"CREATE TABLE room_head (id INTEGER PRIMARY KEY CHECK(id = 1), image BLOB NOT NULL CHECK(length(image) <= 16384)) STRICT";
@@ -725,6 +725,8 @@ export function createNodeRoomHeadAuthority(
 					if (!existsSync(lockFile(slot))) throw new Error("DISPOSABLE_SESSION_ACCOUNT_COORDINATION_LOST");
 		};
 		transact(true, validate); // Committed initializing intent precedes exact coord installation.
+		if (providerIdentity === undefined) throw new Error("DISPOSABLE_SESSION_ACCOUNT_SETUP_POISONED");
+		const identity = providerIdentity;
 		const describe = (
 			input: Readonly<{ directory: string; profile: NodeDisposableSessionProfile }>
 		): Readonly<{ identity: Uint8Array; owner: Uint8Array }> => {
@@ -749,7 +751,7 @@ export function createNodeRoomHeadAuthority(
 				throw new Error("DISPOSABLE_SESSION_INDEPENDENT_ACCOUNT_REQUIRED");
 			transact(false, validate);
 			return Object.freeze({
-				identity: Uint8Array.from(providerIdentity!),
+				identity: Uint8Array.from(identity),
 				owner: hashDomain(
 					"ts-drp/disposable-session-native-directory/v1",
 					encodeCanonical(directory, ROOM_HEAD_IMAGE_LIMITS)
@@ -896,7 +898,7 @@ export function createNodeRoomHeadAuthority(
 					selector,
 					owner,
 					profile,
-					identity: Uint8Array.from(providerIdentity!),
+					identity: Uint8Array.from(identity),
 					initialization: Object.freeze({ kind: fields.kind === "create" ? "create" : "reopen" }),
 					check,
 					assertUnfenced,
@@ -984,7 +986,7 @@ export function createNodeRoomHeadAuthority(
 							native.authority !== authority ||
 							native.selector.slot !== selector.slot ||
 							native.selector.incarnation !== selector.incarnation ||
-							!Buffer.from(native.identity).equals(providerIdentity!) ||
+							!Buffer.from(native.identity).equals(identity) ||
 							!Buffer.from(native.owner).equals(owner)
 						)
 							throw new TypeError("UNTRUSTED_DISPOSABLE_SESSION_TERMINAL_ADMISSION");
@@ -1003,7 +1005,10 @@ export function createNodeRoomHeadAuthority(
 												ROOM_HEAD_IMAGE_LIMITS
 											)
 										);
-						if (source !== undefined && roomHeadImageDigest(expected!) !== source.floorImage.imageDigest)
+						if (
+							source !== undefined &&
+							(expected === undefined || roomHeadImageDigest(expected) !== source.floorImage.imageDigest)
+						)
 							throw new Error("DISPOSABLE_SESSION_TERMINAL_FLOOR_STALE");
 						transact(true, () => {
 							const current = row(true);
@@ -1026,10 +1031,11 @@ export function createNodeRoomHeadAuthority(
 								)
 									throw new Error("LOCAL_SESSION_PROTOCOL_DISPOSITION_REQUIRED");
 							} else {
+								if (expected === undefined) throw new Error("DISPOSABLE_SESSION_TERMINAL_FLOOR_STALE");
 								const stored = cachedStatement(
 									database,
 									"SELECT CASE WHEN typeof(image)='blob' AND length(image)<=16384 THEN image ELSE NULL END AS image FROM room_session_heads WHERE slot=? AND incarnation=? AND scope=?"
-								).get(selector.slot, selector.incarnation, scopeDigest(expected!.scope));
+								).get(selector.slot, selector.incarnation, scopeDigest(expected.scope));
 								if (
 									!(stored?.image instanceof Uint8Array) ||
 									!sameRoomHeadValue(captureRoomHeadImage(stored.image), expected) ||
@@ -1086,7 +1092,7 @@ export function createNodeRoomHeadAuthority(
 							completed.authority !== authority ||
 							completed.selector.slot !== selector.slot ||
 							completed.selector.incarnation !== selector.incarnation ||
-							!Buffer.from(completed.identity).equals(providerIdentity!) ||
+							!Buffer.from(completed.identity).equals(identity) ||
 							!Buffer.from(completed.owner).equals(owner)
 						)
 							throw new Error("DISPOSABLE_SESSION_NATIVE_COMPLETION_MISMATCH");

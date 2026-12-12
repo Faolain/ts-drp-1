@@ -43,7 +43,7 @@ import { Worker } from "node:worker_threads";
 
 import { backgroundSliceTurn } from "../host-slice.js";
 import { deepDiagnosticStack } from "../native-read-reservation.js";
-import { decodeImage, encodeImage, type Image } from "./codec.js";
+import { decodeImage, encodeImage, type Image, type ImageFunction, isImageFunction } from "./codec.js";
 import {
 	DURABLE_HOST_PROTOCOL,
 	DURABLE_WORKER_SPECIFIER,
@@ -58,9 +58,6 @@ import {
 /** An operation whose outcome is unknown: the worker died before replying. */
 export class DurableHostUnknownOutcomeError extends Error {
 	readonly code = "DURABLE_HOST_UNKNOWN_OUTCOME";
-	/**
-	 *
-	 */
 	constructor(readonly reason: string) {
 		super(`DURABLE_HOST_UNKNOWN_OUTCOME: ${reason}`);
 		this.name = "DurableHostUnknownOutcomeError";
@@ -71,9 +68,10 @@ export class DurableHostUnknownOutcomeError extends Error {
 export const DURABLE_HOST_MAX_IN_FLIGHT = 4096;
 
 type ReplyMessage = Extract<WorkerMessage, { t: "reply" }>;
-type Pending = {
-	readonly resolve: (value: unknown) => void;
-	readonly reject: (error: unknown) => void;
+type Pending = Readonly<{
+	resolve(value: unknown): void;
+	reject(error: unknown): void;
+}> & {
 	readonly rows: RowsState | undefined;
 	/** Row 204: the store the call belongs to, whether the member is a pure read, the store's epoch after posting. */
 	store?: number;
@@ -121,13 +119,13 @@ type Snapshot = {
 	readonly gen: number;
 	readonly objectId: string;
 	readonly image: Image;
-	readonly probe: Readonly<{ checkCurrent: Function }> | undefined;
+	readonly probe: Readonly<{ checkCurrent(): Promise<unknown> }> | undefined;
 	/** The acquisition's probe is handed out with the first local answer; later answers get forwarding probes. */
 	probeDelivered: boolean;
 	/** Row 208: pure reads kept from ok replies posted under this snapshot. */
 	readonly reads: MemoRead[];
 };
-type MirrorEntry = { readonly ref: WeakRef<Function>; received: number; reported: boolean };
+type MirrorEntry = { readonly ref: WeakRef<ImageFunction>; received: number; reported: boolean };
 type RowsState = { inflight: number; alive: boolean };
 /**
  * Row 260 (formal/durable-control-read.qnt): a delivered retirement control read (a one-use view): its rows, its
@@ -513,7 +511,7 @@ class DurableHost {
 	private snapshotGen = 0;
 	private readonly pending = new Map<number, Pending>();
 	private readonly mirrors = new Map<number, MirrorEntry>();
-	private readonly handleOf = new WeakMap<Function, number>();
+	private readonly handleOf = new WeakMap<ImageFunction, number>();
 	private readonly turns = new Set<number>();
 	private readonly closes = new Set<number>();
 	private readonly probeCaptures = new Set<number>();
@@ -722,11 +720,9 @@ class DurableHost {
 		} else if (original !== undefined) {
 			// The worker would capture a new probe for this observation over the same basis (same token): it answers
 			// what the original probe answers, and the original's own call decides local or posted.
-			const forwarding: Readonly<{ checkCurrent: () => Promise<unknown> }> = Object.freeze({
+			const forwarding: Readonly<{ checkCurrent(): Promise<unknown> }> = Object.freeze({
 				checkCurrent: function (this: unknown): Promise<unknown> {
-					return (original.checkCurrent as (this: unknown) => Promise<unknown>).call(
-						this === forwarding ? original : undefined
-					);
+					return original.checkCurrent.call(this === forwarding ? original : undefined);
 				},
 			});
 			probe = forwarding;
@@ -845,7 +841,8 @@ class DurableHost {
 		}
 		const checkCurrent = (probe as { checkCurrent?: unknown } | null | undefined)?.checkCurrent;
 		const gen = ++this.snapshotGen;
-		const usable = typeof checkCurrent === "function" ? (probe as Readonly<{ checkCurrent: Function }>) : undefined;
+		const usable =
+			typeof checkCurrent === "function" ? (probe as Readonly<{ checkCurrent(): Promise<unknown> }>) : undefined;
 		this.snapshots.set(store, { check, epoch, gen, objectId, image, probe: usable, probeDelivered, reads: [] });
 		const probeHandle = usable === undefined ? undefined : this.handleOf.get(usable.checkCurrent);
 		if (probeHandle !== undefined) this.probeChecks.set(probeHandle, { store, gen });
@@ -890,7 +887,7 @@ class DurableHost {
 			answer?.ok === true && typeof answer.value === "object" && answer.value !== null ? answer.value : undefined;
 		const rows = read === undefined ? undefined : this.rowsStates.get(read);
 		const releaseFn = (read as { release?: unknown } | undefined)?.release;
-		const release = typeof releaseFn === "function" ? this.handleOf.get(releaseFn) : undefined;
+		const release = isImageFunction(releaseFn) ? this.handleOf.get(releaseFn) : undefined;
 		if (read === undefined || rows === undefined || release === undefined) return;
 		const view: ControlView = { rows, release, store, calls: 0, released: false };
 		for (const member of Object.values(read)) {
@@ -1188,13 +1185,13 @@ class DurableHost {
 			this.decodingStore = undefined;
 		}
 		const settledStore = pending.store === undefined ? undefined : this.storeStates.get(pending.store);
-		if (settledStore !== undefined && pending.pure === true) {
+		if (pending.store !== undefined && settledStore !== undefined && pending.pure === true) {
 			settledStore.pureInflight--;
 			// A pure read that answered anything but ok may have poisoned the store: its snapshot ends.
 			if (!message.ok || !pureAnsweredOk(root.v)) settledStore.epoch++;
 			// Row 208: an ok reply of a read posted under the snapshot that still stands enters its memo.
 			const memo = pending.memo;
-			const snapshot = this.snapshots.get(pending.store!);
+			const snapshot = this.snapshots.get(pending.store);
 			if (
 				memo !== undefined &&
 				message.ok &&
@@ -1297,7 +1294,7 @@ class DurableHost {
 		handle: number,
 		home: () => object | undefined,
 		rows: ReplyMessage["rows"]
-	): Readonly<{ fn: Function; fresh: boolean }> {
+	): Readonly<{ fn: ImageFunction; fresh: boolean }> {
 		const known = this.mirrors.get(handle);
 		const alive = known?.ref.deref();
 		if (known !== undefined && alive !== undefined && !known.reported) return { fn: alive, fresh: false };
@@ -1311,7 +1308,7 @@ class DurableHost {
 		return { fn, fresh: true };
 	}
 
-	private build(handle: number, home: () => object | undefined, rows: ReplyMessage["rows"]): Function {
+	private build(handle: number, home: () => object | undefined, rows: ReplyMessage["rows"]): ImageFunction {
 		const host = this;
 		if (rows !== undefined && rows.fn === handle) {
 			const exact = rows.rows;

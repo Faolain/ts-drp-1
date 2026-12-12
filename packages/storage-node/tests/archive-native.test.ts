@@ -23,8 +23,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { createNodeArchiveStorage } from "../src/archive.js";
-import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
 import {
 	createCreatorArchiveSnapshot,
 	createCreatorCloseFixture,
@@ -37,6 +35,8 @@ import {
 	loadCreatorCloseModules,
 } from "../../../tests/fixtures/phase-5e-v3/creator-close-contract.js";
 import { consumeSealSigningRequest } from "../../protocol-v3/src/internal/seal-signing-request.js";
+import { createNodeArchiveStorage } from "../src/archive.js";
+import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
 
 // Mechanical native-storage scenarios only: no authenticated Chat history/Phase 7 gate is claimed.
 const capacity: ArchiveStorageCapacity = {
@@ -117,7 +117,9 @@ function append(expected: ArchiveIndexPosition, previous = new CompactMerkleAccu
 	return { declaration, artifacts, accumulator };
 }
 function capacityRequest(plan: ReturnType<typeof append>, continuation = plan): ArchiveCapacityDeclaration {
-	const bound = (source: typeof plan) => ({
+	const bound = (
+		source: typeof plan
+	): { artifactBytes: number; artifactCount: number; indexEntries: number; maxArtifactBytes: number } => ({
 		artifactBytes: source.artifacts.reduce((n, artifact) => n + artifact.bytes.byteLength, 0),
 		artifactCount: source.artifacts.length,
 		indexEntries: source.declaration.indexEntries.length,
@@ -160,7 +162,7 @@ test("native archive pre-admission promise survives concurrent retry reopen and 
 	expect(await owner.reserveCapacity(request)).toEqual(left);
 	const begun = await owner.beginAppend(plan.declaration),
 		converting = await owner.inspect();
-	expect(converting.reservedAppendBytes + converting.capacityPromise!.reservedEncodedBytes).toBe(
+	expect(converting.reservedAppendBytes + required(converting.capacityPromise).reservedEncodedBytes).toBe(
 		left.reservedEncodedBytes
 	);
 	await owner.writeArtifact({ intentDigest: begun.intentDigest, ...plan.artifacts[0] });
@@ -177,7 +179,7 @@ test("native archive pre-admission promise survives concurrent retry reopen and 
 		expected: plan.declaration.expected,
 	});
 	expect(result).toEqual(prepared.target);
-	expect((await owner.inspect()).capacityPromise!.reservedEncodedBytes).toBeGreaterThan(0);
+	expect(required((await owner.inspect()).capacityPromise).reservedEncodedBytes).toBeGreaterThan(0);
 	await owner.close();
 	owner = open(file, "reopen");
 	const read = await owner.acquireRead(result);
@@ -222,7 +224,9 @@ async function complete(owner: ArchiveStorage, plan: ReturnType<typeof append>) 
 function controlBytes(file: string): Uint8Array {
 	const db = new DatabaseSync(file, { readOnly: true });
 	try {
-		return new Uint8Array(db.prepare("SELECT bytes FROM archive_control WHERE id=1").get()!.bytes as Uint8Array);
+		return new Uint8Array(
+			required(db.prepare("SELECT bytes FROM archive_control WHERE id=1").get()).bytes as Uint8Array
+		);
 	} finally {
 		db.close();
 	}
@@ -630,7 +634,7 @@ test("native archive FIFO includes real asynchronous reservation acquisition and
 		finished = await complete(owner, plan);
 	const original = SqliteNativeReadReservationOwner.prototype.acquire;
 	const spy = vi.spyOn(SqliteNativeReadReservationOwner.prototype, "acquire");
-	const pauseNextActualAcquisition = () => {
+	const pauseNextActualAcquisition = (): { reached: Promise<void>; continueDelivery(): void } => {
 		let acquired!: () => void, continueDelivery!: () => void;
 		const reached = new Promise<void>((resolve) => {
 			acquired = resolve;
@@ -831,3 +835,8 @@ test("native archive registered segment/chunk addresses retain exact bytes and c
 	expect(await read.readArtifact(await read.lookupArtifact(chunk.digest))).toEqual(payload);
 	await read.release();
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

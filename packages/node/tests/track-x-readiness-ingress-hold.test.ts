@@ -195,8 +195,9 @@ describe("readiness ingress hold: arrivals wait outside the FIFO", () => {
 		// A FIFO task queued after the held arrivals (the job's own maintenance slot, a local
 		// issue) runs while they wait: nothing in the FIFO waits on the hold.
 		const order: string[] = [];
-		await f.task(f.registration, () => async (): Promise<void> => {
+		await f.task(f.registration, () => (): Promise<void> => {
 			order.push("fifo-task");
+			return Promise.resolve();
 		});
 		expect(order).toEqual(["fifo-task"]);
 		expect(f.decoded).toEqual([]);
@@ -330,7 +331,11 @@ describe("readiness ingress hold: the bounded input pool", () => {
 	 * @param count - The number of arrivals to send.
 	 * @returns The logs, decodes and counters at the moment the pool is full, and after.
 	 */
-	async function fill(block: "hold" | "busy-fifo", maxPendingBytes: number, count: number) {
+	async function fill(
+		block: "hold" | "busy-fifo",
+		maxPendingBytes: number,
+		count: number
+	): Promise<{ full: { logs: string[]; jobs: number; bytes: number }; decoded: number; after: number }> {
 		const f = plane(maxPendingBytes);
 		const busy = deferred();
 		let release = (_successful: boolean): void => busy.resolve();
@@ -417,9 +422,9 @@ describe("readiness ingress hold: release on every path", () => {
 			const calls: string[] = [];
 			const handle = {};
 			const owner = {
-				holdIngressForReadiness: async () => {
+				holdIngressForReadiness: () => {
 					calls.push("hold");
-					return (successful: boolean): number => calls.push(`release:${successful}`);
+					return Promise.resolve((successful: boolean): number => calls.push(`release:${successful}`));
 				},
 				prepareOrdinaryReadiness: async (): Promise<void> => {
 					calls.push("prepare");
@@ -452,8 +457,9 @@ describe("readiness ingress hold: release on every path", () => {
 		const owner = {
 			holdIngressForReadiness: (): Promise<never> =>
 				Promise.reject(new TypeError("creator readiness ingress hold is unavailable")),
-			prepareOrdinaryReadiness: async (): Promise<void> => {
+			prepareOrdinaryReadiness: (): Promise<void> => {
 				calls.push("prepare");
+				return Promise.resolve();
 			},
 		};
 		const prepare = load(closeTree, ["prepareCreatorOrdinaryReadiness"], {

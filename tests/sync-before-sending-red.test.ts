@@ -1,8 +1,9 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Test helpers: inferred fixture shapes. */
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
+import { requiredValue } from "./fixtures/required-value.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
 // Owner decision B (2026-10-28): sync before sending. A writer that reopened its own lineage from
 // storage (a reload, a cold start, a restored backup) signs nothing until it is current: it
@@ -73,7 +74,9 @@ describe("decision B: sync before sending", () => {
 		const held = settle(member.room.issue(message("held")));
 		await sleep(1_500);
 		expect((await f.issuedAfter(1, null)).length).toBe(before);
-		expect(await member.room.confirmCurrent?.(creator.room.currencyStatement!())).toBe("current");
+		expect(await member.room.confirmCurrent?.(requiredValue(creator.room.currencyStatement).call(creator.room))).toBe(
+			"current"
+		);
 		expect(member.room.localIssueCurrency?.()).toBe("current");
 		expect(await held).toBe("issued");
 		console.info(
@@ -99,7 +102,9 @@ describe("decision B: sync before sending", () => {
 		member = await f.open(1, { reopen: true });
 		expect(member.room.authority()?.epoch ?? 0).toBe(0);
 		expect(member.room.localIssueCurrency?.()).toBe("not-yet-current");
-		expect(await member.room.confirmCurrent?.(creator.room.currencyStatement!())).toBe("other-epoch");
+		expect(await member.room.confirmCurrent?.(requiredValue(creator.room.currencyStatement).call(creator.room))).toBe(
+			"other-epoch"
+		);
 		const held = settle(member.room.issue(message("after-catch-up")));
 		await sleep(1_500);
 		expect((await f.issuedAfter(1, null)).length).toBe(before);

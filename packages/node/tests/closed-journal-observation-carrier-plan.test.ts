@@ -117,7 +117,38 @@ const baseControl = {
 	completed,
 	drain: null,
 };
-function planFor(rows: readonly Uint8Array[]) {
+function planFor(rows: readonly Uint8Array[]): {
+	baseControl: {
+		kind: string;
+		objectId: string;
+		incarnation: string;
+		revision: number;
+		sequence: number;
+		active: null;
+		completed: {
+			decisionDigest: string;
+			sourceProofDigest: string;
+			throughEpoch: number;
+			protectedScopes: { objectId: string; epoch: number; anchorDigest: string }[];
+		};
+		drain: null;
+	};
+	sourceImage: { imageDigest: string; scopeCount: number; rowCount: number; byteCharge: number };
+	prefixes: {
+		scope: { objectId: string; epoch: number; anchorDigest: string };
+		highWatermark: number;
+		rows: {
+			journalSequence: number;
+			vertexDigest: string;
+			author: string;
+			authorSequence: number;
+			nativeFrameDigest: string;
+			exactCanonicalNativeFrameBytes: Uint8Array;
+		}[];
+	}[];
+	retiredEmptyHeaders: never[];
+	protectedHeaderScopes: { objectId: string; epoch: number; anchorDigest: string }[];
+} {
 	return {
 		baseControl,
 		sourceImage: image,
@@ -141,7 +172,24 @@ function planFor(rows: readonly Uint8Array[]) {
 		protectedHeaderScopes: [scopes[1], scopes[2]],
 	};
 }
-const drainControl = (plan: unknown, cursor = 0) => ({
+const drainControl = (
+	plan: unknown,
+	cursor = 0
+): {
+	revision: number;
+	drain: { plan: unknown; cursor: number; batches: number; residualImageDigest: string };
+	kind: string;
+	objectId: string;
+	incarnation: string;
+	sequence: number;
+	active: null;
+	completed: {
+		decisionDigest: string;
+		sourceProofDigest: string;
+		throughEpoch: number;
+		protectedScopes: { objectId: string; epoch: number; anchorDigest: string }[];
+	};
+} => ({
 	...baseControl,
 	revision: 7 + cursor / 16,
 	drain: { plan, cursor, batches: cursor / 16, residualImageDigest: hex(0xe0) },
@@ -262,12 +310,15 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 const requireLaw = (ok: unknown, reason = "internal-invariant"): void => {
 	if (!ok) throw new TypeError(reason);
 };
-const owner = (names: readonly string[], bindings: Record<string, unknown>) =>
+const owner = (
+	names: readonly string[],
+	bindings: Record<string, unknown>
+): Record<string, (...args: unknown[]) => unknown> =>
 	new Function(
 		...Object.keys(withExactStandIns(bindings)),
 		`"use strict"; ${names.map((name) => ts.transpile(expectPresent(declaration(name)), { target: ts.ScriptTarget.ES2022 })).join("\n")}
 	return {${names.join(", ")}};`
-	)(...Object.values(withExactStandIns(bindings))) as Record<string, (...args: any[]) => any>;
+	)(...Object.values(withExactStandIns(bindings))) as Record<string, (...args: unknown[]) => unknown>;
 const closedRetirementBytes = (value: unknown): Uint8Array<ArrayBufferLike> => encodeCanonical(value, CAP);
 const closedRetirementDigest = (domain: string, ...parts: readonly Uint8Array[]): string =>
 	[...hashDomain(domain, ...parts)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -288,7 +339,23 @@ const nativeBase: LiveJournalRetirementControl = {
 	drain: null,
 	completed: { decisionDigest: digest, sourceProofDigest: digest, throughEpoch: 0, protectedScopes: [] },
 };
-const nativePlan = (vertexSeed = 0) => ({
+const nativePlan = (
+	vertexSeed = 0
+): {
+	baseControl: LiveJournalRetirementControl;
+	sourceImage: { imageDigest: string; scopeCount: number; rowCount: number; byteCharge: number };
+	prefixes: {
+		scope: { objectId: string; epoch: number; anchorDigest: string };
+		highWatermark: number;
+		rows: {
+			journalSequence: number;
+			vertexDigest: string;
+			author: string;
+			authorSequence: number;
+			nativeFrameDigest: string;
+		}[];
+	}[];
+} => ({
 	baseControl: nativeBase,
 	sourceImage: { imageDigest: digest, scopeCount: 1, rowCount: 17, byteCharge: 1 },
 	prefixes: [
@@ -332,7 +399,14 @@ describe("C1 keeps the exact plan where it was", () => {
 				Buffer.from(encodeCanonical(a)).equals(Buffer.from(encodeCanonical(b))),
 		}
 	);
-	const observation = (control: LiveJournalRetirementControl) => {
+	const observation = (
+		control: LiveJournalRetirementControl
+	): {
+		control: LiveJournalRetirementControl;
+		exactCanonicalControlCarriers: Uint8Array[];
+		image: { imageDigest: string; scopeCount: number; rowCount: number; byteCharge: number };
+		canonicalRows: Uint8Array<ArrayBuffer>[];
+	} => {
 		const carriers = encodeJournalRetirementNativeCarriers(control);
 		return {
 			control,
@@ -404,7 +478,7 @@ describe("C1 keeps the exact plan where it was", () => {
 		})[0];
 		expect(encodeCanonical(a, { maxBytes: 4_194_304 })).not.toEqual(encodeCanonical(b, { maxBytes: 4_194_304 }));
 		// Retired empty headers ride by digest too.
-		const withHeaders = (bytes: Uint8Array) =>
+		const withHeaders = (bytes: Uint8Array): unknown =>
 			plans.closedJournalObservationControl({
 				...baseControl,
 				drain: {

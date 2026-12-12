@@ -92,7 +92,7 @@ export async function readinessHoldRoom(
 		/** The shipped zone's per-epoch admission policy factory (Grid wires outcome-commit's). */
 		createOperationAdmissionPolicy?: CreateV3RoomSessionInput["createOperationAdmissionPolicy"];
 		/** Replaces parts of every peer's zone application (for example, its resource bound reader). */
-		wrapApplication?: (zone: ReturnType<typeof createV3ZoneApplication>) => ReturnType<typeof createV3ZoneApplication>;
+		wrapApplication?(zone: ReturnType<typeof createV3ZoneApplication>): ReturnType<typeof createV3ZoneApplication>;
 		/**
 		 * False: every peer runs without the scheduled lull (`recoveryPoolScheduledLull: false`), for a
 		 * test whose path is the unscheduled one. Unset keeps the SDK default.
@@ -167,7 +167,7 @@ export async function readinessHoldRoom(
 			presentation?(event: unknown): void;
 			floor?: FloorHooks;
 			/** Observes each projection the room reports (it may deliver rows; it changes nothing). */
-			onProjection?: (peer: HookPeer) => void;
+			onProjection?(peer: HookPeer): void;
 			/**
 			 * This peer's own displacement policies (the trusted local room policy, not signed),
 			 * replacing the application's for the given actions.
@@ -177,14 +177,14 @@ export async function readinessHoldRoom(
 			 * Sees this peer's network node before its room session opens (for example, to bind a
 			 * reopened creator to an existing successor link before its startup serving begins).
 			 */
-			onNetwork?: (networkNode: DRPNetworkNode) => void;
+			onNetwork?(networkNode: DRPNetworkNode): void;
 			/** Opens this peer on another object of the room (for example, a migration target). */
 			room?: Readonly<{ invite: typeof invite; objectId: string }>;
 			/**
 			 * The test's own wrapper of this peer's storage host (for example, to inject a storage
 			 * fault); unlike the hooks above, it may change results.
 			 */
-			host?: (host: V3RoomStorageHost) => V3RoomStorageHost;
+			host?(host: V3RoomStorageHost): V3RoomStorageHost;
 			/** Optional SB9 rollout options passed straight to createV3RoomSession. */
 			authorSequenceBlocksRollout?: boolean;
 			memberSequenceBlocksSupport?(): ReadonlySet<string>;
@@ -192,11 +192,11 @@ export async function readinessHoldRoom(
 			 * The test's own wrapper of this peer's vertex signer (for example, to fail one signature);
 			 * it may change results. `sign` is the peer's genuine Ed25519 signer.
 			 */
-			sign?: (
+			sign?(
 				digest: Uint8Array,
 				request: unknown,
 				sign: (digest: Uint8Array) => Promise<Uint8Array>
-			) => Promise<Uint8Array>;
+			): Promise<Uint8Array>;
 		}> = {}
 	) => {
 		const identity = required(identities[index]);

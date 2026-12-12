@@ -38,7 +38,6 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
-import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
 import { afterBackgroundSlice } from "./internal/host-slice.js";
 import {
 	enforceNativeLocalSessionFile,
@@ -57,6 +56,7 @@ import {
 	retentionStale,
 	retentionValueDigest,
 } from "./internal/room-retention.js";
+import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
 import { sqliteFilename } from "./internal/sqlite-filename.js";
 import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import { RevisionReadMemo } from "./internal/sqlite-revision.js";
@@ -674,11 +674,12 @@ export function createNodeSnapshotQuarantineStore(
 		db: DatabaseSync = database
 	): SnapshotRetirementImage => {
 		const owner = ownerStatus(db);
+		const intent = classificationSource ? owner.classificationIntent : undefined;
+		if (classificationSource && intent === undefined)
+			throw failure("poisoned", "snapshot classification intent is absent");
 		const restoredOwner = classificationSource ? snapshotQuarantineContract.classificationSourceOwner(owner) : owner;
 		const remaining = new Set(
-			classificationSource
-				? owner.classificationIntent!.promoted.map((row) => JSON.stringify(keyParameters(row.scope)))
-				: []
+			intent !== undefined ? intent.promoted.map((row) => JSON.stringify(keyParameters(row.scope))) : []
 		);
 		// Native image observation includes held inherited debt without granting
 		// a role. The original public mutation barrier remains unchanged.
@@ -722,11 +723,12 @@ export function createNodeSnapshotQuarantineStore(
 			});
 			const metadata = readRecoveryMetadata(scope, undefined, db);
 			if (metadata === undefined) throw failure("poisoned", "snapshot retirement metadata is absent");
-			const prior = classificationSource
-				? owner.classificationIntent!.promoted.find(
-						(pair) => JSON.stringify(keyParameters(pair.scope)) === JSON.stringify(keyParameters(scope))
-					)
-				: undefined;
+			const prior =
+				intent !== undefined
+					? intent.promoted.find(
+							(pair) => JSON.stringify(keyParameters(pair.scope)) === JSON.stringify(keyParameters(scope))
+						)
+					: undefined;
 			if (
 				prior !== undefined &&
 				(metadata.observation.retention !== "recovery" ||

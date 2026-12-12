@@ -1,6 +1,7 @@
 import { CanonicalDecodingError, encodeCanonical } from "@ts-drp/canonical";
 import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 
+import { ExactBytesMemo } from "./internal/exact-bytes-memo.js";
 import {
 	bytesEqual,
 	copyExpectedHead,
@@ -15,7 +16,6 @@ import {
 	type StoreResult,
 } from "./types.js";
 import { digestClosure } from "./values.js";
-import { ExactBytesMemo } from "./internal/exact-bytes-memo.js";
 
 type Envelope = {
 	readonly storageSchemaVersion: number;
@@ -101,9 +101,13 @@ function requireHead(value: unknown): ExpectedHead {
 	return copied;
 }
 
-function requireGeneration(value: unknown): GenerationRecord {
+function copyVerifiedGeneration(value: unknown): GenerationRecord {
 	const copied = copyGenerationRecord(value);
 	if (copied === undefined) throw new TypeError("generation record is outside the closed v1 domain");
+	return copied;
+}
+function requireGeneration(value: unknown): GenerationRecord {
+	const copied = copyVerifiedGeneration(value);
 	const digest = digestClosure(copied.closure);
 	if (!digest.ok || digest.value !== copied.closureDigest) {
 		throw new TypeError("generation closure digest does not match its closure");
@@ -132,7 +136,7 @@ export function decodeHeadRecordV1(bytes: Uint8Array, bounded?: "head"): StoreRe
 		bytes,
 		bounded === undefined ? undefined : LIMITS.maxHeadBytes,
 		() => decodeHeadRecordV1Uncached(bytes, bounded),
-		(value) => copyExpectedHead(value)!
+		requireHead
 	);
 }
 function decodeHeadRecordV1Uncached(bytes: Uint8Array, bounded?: "head"): StoreResult<ExpectedHead> {
@@ -169,7 +173,7 @@ export function decodeGenerationRecordV1(bytes: Uint8Array, bounded?: "generatio
 		bytes,
 		bounded === undefined ? undefined : LIMITS.maxGenerationBytes,
 		() => decodeGenerationRecordV1Uncached(bytes, bounded),
-		(value) => copyGenerationRecord(value)!
+		copyVerifiedGeneration
 	);
 }
 function decodeGenerationRecordV1Uncached(bytes: Uint8Array, bounded?: "generation"): StoreResult<GenerationRecord> {

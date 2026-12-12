@@ -46,7 +46,7 @@ beforeAll(async () => {
 		plugins: [
 			{
 				name: "existing-vite-raw-import",
-				setup(context) {
+				setup(context): void {
 					context.onResolve({ filter: /\?raw$/ }, ({ path, resolveDir }) => ({ path: resolve(resolveDir, path) }));
 					context.onLoad({ filter: /\?raw$/ }, ({ path }) => ({
 						contents: `export default ${JSON.stringify(readFileSync(path.slice(0, -4), "utf8"))};`,

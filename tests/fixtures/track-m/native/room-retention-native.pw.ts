@@ -14,6 +14,7 @@ import {
 	runChild,
 	startAssetServer,
 } from "./harness.js";
+import { requiredValue } from "../../required-value.js";
 
 // Track M, slice 14f (specs/bounded-storage-lifecycle/slices/14f-retention-native-evidence.md):
 // native evidence for the single retention transaction of slices 14b/14e on the opt-in
@@ -64,7 +65,7 @@ test.afterAll(async () => {
 const peerUrl = (names: { prefix: string; seed: string }): string =>
 	peer.url({ mode: "recipient", prefix: names.prefix, seed: names.seed });
 
-function caseNames(engine: Engine, name: string) {
+function caseNames(engine: Engine, name: string): { id: string; prefix: string; seed: string; log: string } {
 	const id = `${engine}-${name}-${randomUUID().slice(0, 8)}`;
 	return { id, prefix: `tm14f-${id}`, seed: `track-m-14f-${name}`, log: path.join(EVIDENCE, "logs", `${id}.jsonl`) };
 }
@@ -169,7 +170,14 @@ for (const variant of ["refusal", "native-abort"] as const)
 		expect(new Set(next)).toEqual(new Set(["applied"]));
 	});
 
-const summary = (writes: Json) =>
+const summary = (
+	writes: Json
+): {
+	[k: string]:
+		| { threw: unknown; ok?: undefined; reason?: undefined }
+		| { ok: unknown; reason: unknown; threw?: undefined }
+		| undefined;
+} =>
 	Object.fromEntries(
 		Object.entries(writes).map(([owner, value]) => {
 			const record = value as Json | undefined;
@@ -257,7 +265,17 @@ interface Observed {
 }
 type ObservedAll = Readonly<Record<"room" | "floor" | "observerRoom" | "observerFloor", Observed>>;
 
-async function deathRun(engine: Engine, name: string, edge: Edge | "none") {
+async function deathRun(
+	engine: Engine,
+	name: string,
+	edge: Edge | "none"
+): Promise<{
+	names: { id: string; prefix: string; seed: string; log: string };
+	profile: string;
+	mutate: ChildRun;
+	recovery: ChildRun;
+	recoveryResult: Readonly<Record<string, unknown>>;
+}> {
 	const names = caseNames(engine, name);
 	const profile = mkdtempSync(path.join(EVIDENCE, "profiles", `${names.id}-`));
 	const mutate = await runChild({
@@ -341,25 +359,30 @@ for (const [number, edge] of EDGES)
 		const plan = planned.plan;
 		const recovered = (one(recovery.messages, "recovered") as { observed: ObservedAll }).observed;
 		const writes = checkpoint.writes;
-		const roomName = pre.room.dump!.database;
-		const floorName = pre.floor.dump!.database;
+		const roomName = requiredValue(pre.room.dump).database;
+		const floorName = requiredValue(pre.floor.dump).database;
 		const nonSession = writes.filter((write) => write.database === roomName && !write.session);
 		const room = fate(
-			pre.room.dump!,
-			recovered.room.dump!,
+			requiredValue(pre.room.dump),
+			requiredValue(recovered.room.dump),
 			writes.filter(
 				(write) => write.database === roomName && write.session && write.continuation < k && write.committed
 			),
 			writes.filter((write) => write.database === roomName && write.session && write.continuation === k)
 		);
 		const floor = fate(
-			pre.floor.dump!,
-			recovered.floor.dump!,
+			requiredValue(pre.floor.dump),
+			requiredValue(recovered.floor.dump),
 			writes.filter((write) => write.database === floorName && write.continuation < k && write.committed),
 			writes.filter((write) => write.database === floorName && write.continuation === k)
 		);
-		const observerRoom = fate(pre.observerRoom.dump!, recovered.observerRoom.dump!, [], []);
-		const observerFloor = fate(pre.observerFloor.dump!, recovered.observerFloor.dump!, [], []);
+		const observerRoom = fate(requiredValue(pre.observerRoom.dump), requiredValue(recovered.observerRoom.dump), [], []);
+		const observerFloor = fate(
+			requiredValue(pre.observerFloor.dump),
+			requiredValue(recovered.observerFloor.dump),
+			[],
+			[]
+		);
 		// The step's writes against the decision it planned.
 		const owners = plan.owners as Record<
 			string,

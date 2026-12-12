@@ -1,15 +1,20 @@
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import {
+	type ReadinessHoldPeer,
+	type ReadinessHoldRoom,
+	readinessHoldRoom,
+} from "./fixtures/track-x/readiness-hold-room.js";
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 // C03 x room state limit: a creator's move enters a pending unsigned intent (the store's "entered"
@@ -22,7 +27,7 @@ import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-roo
 
 const INNER = process.env.RUN_PENDING_INTENT_CRASH === "1";
 const LIMIT = 32_768;
-const block = (owner: string, ordinal: number) => ({
+const block = (owner: string, ordinal: number): { action: string; id: string; kind: string; x: number; y: number } => ({
 	action: "placeBlock",
 	id: `${owner}-${String(ordinal).padStart(5, "0")}-${"b".repeat(1000)}`,
 	kind: "stone",
@@ -34,7 +39,15 @@ afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 });
 
-async function room(directory: string, reopen: boolean) {
+async function room(
+	directory: string,
+	reopen: boolean
+): Promise<{
+	fixture: ReadinessHoldRoom;
+	creator: ReadinessHoldPeer;
+	writer: ReadinessHoldPeer;
+	writerRows(): Promise<readonly DurableIssuanceOutboxRecord[]>;
+}> {
 	const fixture = await readinessHoldRoom({ directory, writers: 1 });
 	const creator = await fixture.open(0, { reopen });
 	const writer = await fixture.open(1, { reopen });
@@ -67,7 +80,7 @@ async function capacity(): Promise<number> {
 it.runIf(INNER)(
 	"the creator dies right after its pending intent's marker commits",
 	async () => {
-		const directory = process.env.PENDING_INTENT_CRASH_DIRECTORY!;
+		const directory = requiredValue(process.env.PENDING_INTENT_CRASH_DIRECTORY);
 		const fits = Number(process.env.PENDING_INTENT_CRASH_FITS);
 		const deathFile = join(directory, "death.json");
 		const watch = { armed: false, inside: false };

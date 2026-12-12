@@ -121,14 +121,16 @@ export interface SnapshotColumnarV2DecodeResult {
 	readonly canonicalV1PayloadDigest: string;
 }
 
+type DecodeSnapshotPayload = (
+	compressedBytes: Uint8Array,
+	options: Readonly<{
+		readonly expectedPayloadDigest: string;
+		readonly maxDecompressedBytes: number;
+	}>
+) => SnapshotColumnarV2DecodeResult;
+
 export interface SnapshotColumnarV2Options {
-	readonly decodePayload?: (
-		compressedBytes: Uint8Array,
-		options: Readonly<{
-			readonly expectedPayloadDigest: string;
-			readonly maxDecompressedBytes: number;
-		}>
-	) => SnapshotColumnarV2DecodeResult;
+	readonly decodePayload?: DecodeSnapshotPayload;
 	readonly maxDecompressedBytes?: number;
 }
 

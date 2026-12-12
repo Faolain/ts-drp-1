@@ -100,7 +100,6 @@ import {
 import { DirectMessageSessions } from "./direct-sessions.js";
 import { createMetricsRegister, type PrometheusMetricsRegister } from "./metrics/prometheus.js";
 import { PeerSelector } from "./peer-selector.js";
-import { resolveWebRtcConfiguration, type WebRtcConfigurationOwner } from "./webrtc-configuration.js";
 import { SEAL_EVIDENCE_PROTOCOL, type SealEvidenceProtocolPort } from "./seal.js";
 import {
 	CREATOR_SUCCESSOR_PROTOCOL,
@@ -131,9 +130,9 @@ import {
 	DRP_SYNC_PROTOCOLS,
 	isDirectSyncIngress,
 	isSyncProtocolMessage,
+	type SelectedSyncProtocol,
 	selectedSyncProtocol,
 	selectSyncProtocolsForHeads,
-	type SelectedSyncProtocol,
 	SyncTransportError,
 	validateNegotiatedSync,
 } from "./sync.js";
@@ -144,6 +143,7 @@ import {
 	DRP_UNRELIABLE_WEBRTC_SIGNALING_PROTOCOL,
 	type DRPUnreliableWebRtcOwner,
 } from "./unreliable-webrtc.js";
+import { resolveWebRtcConfiguration, type WebRtcConfigurationOwner } from "./webrtc-configuration.js";
 
 /** The length-prefixed stream decoder's refusals of a frame outside its byte bound. */
 const BOUND_ERRORS: ReadonlySet<string> = new Set([
@@ -1609,16 +1609,13 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		if (!this._config?.seed && bootstrapDiscovery) {
 			this._bootstrapRetryController?.abort();
 			this._bootstrapRetryController = new AbortController();
+			const node = this._node,
+				controller = this._bootstrapRetryController;
 			const firstAttempts: Promise<boolean>[] = [];
 			for (const addr of bootstrapNodes) {
 				firstAttempts.push(
 					new Promise<boolean>((resolve) => {
-						void this._dialBootstrapWithRetry(
-							multiaddr(addr),
-							this._node!,
-							this._bootstrapRetryController!.signal,
-							resolve
-						);
+						void this._dialBootstrapWithRetry(multiaddr(addr), node, controller.signal, resolve);
 					})
 				);
 			}

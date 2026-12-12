@@ -2,6 +2,7 @@ import { encodeCanonical } from "@ts-drp/canonical";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "../examples/chat/src/chat-catalogs.js";
 import { createShippingV3ChatApplication } from "../examples/chat/src/v3-chat-application.js";
 import { restoreShippingChatSharesState } from "../examples/chat/src/v3-chat-shares.js";
@@ -113,7 +114,7 @@ describe("Chat new-room format fold (row 183)", () => {
 		process.env.TS_DRP_DEBUG_PROJECTION_FOLD = "1";
 		process.env.TS_DRP_DEBUG_BLUEPRINT_PERSISTENT = "1";
 		const app = await application(newRoom);
-		const step = app.foldAcceptedOperations!;
+		const step = requiredValue(app.foldAcceptedOperations);
 		let projection = app.projectAcceptedOperations({
 			authenticatedBase: undefined,
 			currentEpochOperations: [message(A, "d-0"), message(B, "d-1")],
@@ -175,13 +176,16 @@ describe("Chat new-room format fold (row 183)", () => {
 				expected = undefined;
 			}
 			try {
-				p6 = v6.foldAcceptedOperations!({ projection: p6, operations: [operation] }) as typeof p6;
+				p6 = requiredValue(v6.foldAcceptedOperations).call(v6, {
+					projection: p6,
+					operations: [operation],
+				}) as typeof p6;
 			} catch (error) {
 				e6 = error;
 			}
 			expect(e6 === undefined, `step ${n}: v6 refuses what the reference refuses`).toBe(expected !== undefined);
 			if (expected !== undefined) messages = expected;
-			const restored = restoreShippingChatSharesState(v6.migration!.canonicalStateBytes(p6), 6);
+			const restored = restoreShippingChatSharesState(requiredValue(v6.migration).canonicalStateBytes(p6), 6);
 			expect(p6.messages, `step ${n}: ordered messages`).toEqual(messages);
 			expect(restored.messages, `step ${n}: restored messages`).toEqual(messages);
 			expect(restored.charges?.total, `step ${n}: exact flat row byte sum`).toBe(

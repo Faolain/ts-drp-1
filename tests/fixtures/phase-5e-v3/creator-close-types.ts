@@ -1,3 +1,5 @@
+import type { CreatorArchiveAppendBinding } from "@ts-drp/protocol-v3/creator-close";
+
 export interface ExactSealCarrier {
 	readonly exactCanonicalPreimageBytes: Uint8Array;
 	readonly signature: Uint8Array;
@@ -48,7 +50,7 @@ export interface CreatorCloseModule {
 		input: Readonly<{
 			aclDigest: string;
 			archiveIndexRoot: string;
-			archiveAppend?: import("@ts-drp/protocol-v3/creator-close").CreatorArchiveAppendBinding;
+			archiveAppend?: CreatorArchiveAppendBinding;
 			blueprintDigest: string;
 			closeReason: string;
 			closeSetCount: number;

@@ -1,9 +1,10 @@
 // Bounded selected-root compiler collector. Execution requires released stage custody.
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
-import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
+
 import { plan } from "./gate-plan.mjs";
 
 const [stage, requestedRoot, requestedOutput, baselineFile, ...extra] = process.argv.slice(2);
@@ -155,7 +156,8 @@ const resolvedTypeReferences = ts.getAutomaticTypeDirectiveNames(options, ts.sys
 		ts.resolveTypeReferenceDirective(name, path.join(root, "__compiler_environment__.ts"), options, ts.sys)
 			.resolvedTypeReferenceDirective?.resolvedFileName ?? null,
 }));
-const diagnosticIdentities = (items) => items.map(({ line, column, ...identity }) => JSON.stringify(identity)).sort();
+const diagnosticIdentities = (items) =>
+	items.map(({ line: _line, column: _column, ...identity }) => JSON.stringify(identity)).sort();
 const optionsEquivalent =
 	!baseline || JSON.stringify(normalize(options)) === JSON.stringify(baseline.normalizedOptions);
 const diagnosticsEquivalent =

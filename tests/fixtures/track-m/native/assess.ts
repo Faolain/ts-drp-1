@@ -59,7 +59,10 @@ export function differences(left: State, right: State, limit = 40): string[] {
 	return out.length > limit ? [...out.slice(0, limit), `... ${out.length - limit} more`] : out;
 }
 
-export function countDifferences(left: Readonly<Record<string, number>>, right: Readonly<Record<string, number>>) {
+export function countDifferences(
+	left: Readonly<Record<string, number>>,
+	right: Readonly<Record<string, number>>
+): Record<string, { left: number | undefined; right: number | undefined }> {
 	const out: Record<string, { left: number | undefined; right: number | undefined }> = {};
 	for (const name of new Set([...Object.keys(left), ...Object.keys(right)]))
 		if (left[name] !== right[name]) out[name] = { left: left[name], right: right[name] };

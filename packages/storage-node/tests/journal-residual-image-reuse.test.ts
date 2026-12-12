@@ -1,3 +1,6 @@
+import type * as encodingCaptureModule from "@ts-drp/canonical/encoding-capture";
+// The adapter uses the package entry.
+import * as journalModule from "@ts-drp/live-journal";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,12 +9,7 @@ import { afterAll, beforeAll, expect, test, vi } from "vitest";
 
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 import { decodeCanonical } from "../../canonical/dist/src/index.js";
-// The adapter's own module instance (the package entry).
-import {
-	createJournalRetirementImageCapture,
-	journalRetirementFrameDigest,
-	journalRetirementImageOfCapturedFrames,
-} from "@ts-drp/live-journal";
+import type * as sqliteIteratorModule from "../src/internal/sqlite-iterator.js";
 import { createNodeDurableLiveJournalStore, journalResidualImageCounts } from "../src/live-journal.js";
 
 // A drain removes at most LIVE_JOURNAL_RETIREMENT_BATCH_ROWS items per batch, and every batch's control
@@ -27,10 +25,12 @@ import { createNodeDurableLiveJournalStore, journalResidualImageCounts } from ".
 // Native rows the store iterates (a full image scan reads each scope and accepted row once).
 const work = vi.hoisted(() => ({ scanned: 0, captured: 0, validated: 0 }));
 vi.mock("../src/internal/sqlite-iterator.js", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../src/internal/sqlite-iterator.js")>();
+	const original = await importOriginal<typeof sqliteIteratorModule>();
 	return {
 		...original,
-		iterateSqliteRows: function* (...args: Parameters<typeof original.iterateSqliteRows>) {
+		iterateSqliteRows: function* (
+			...args: Parameters<typeof original.iterateSqliteRows>
+		): ReturnType<typeof original.iterateSqliteRows> {
 			for (const row of original.iterateSqliteRows(...args)) {
 				work.scanned++;
 				yield row;
@@ -39,10 +39,10 @@ vi.mock("../src/internal/sqlite-iterator.js", async (importOriginal) => {
 	};
 });
 vi.mock("@ts-drp/canonical/encoding-capture", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical/encoding-capture")>();
+	const original = await importOriginal<typeof encodingCaptureModule>();
 	return {
 		...original,
-		createCanonicalEncodingCapture: () => {
+		createCanonicalEncodingCapture: (): ReturnType<typeof original.createCanonicalEncodingCapture> => {
 			const owner = original.createCanonicalEncodingCapture();
 			return Object.freeze({
 				capture: (...args: Parameters<typeof owner.capture>) => {
@@ -60,7 +60,7 @@ vi.mock("@ts-drp/canonical/encoding-capture", async (importOriginal) => {
 });
 // The adapter validates each drain plan row natively by its frame digest (one call per plan row validated).
 vi.mock("@ts-drp/live-journal", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/live-journal")>();
+	const original = await importOriginal<typeof journalModule>();
 	return {
 		...original,
 		journalRetirementFrameDigest: (...args: Parameters<typeof original.journalRetirementFrameDigest>): string => {
@@ -104,8 +104,11 @@ type DrainingTemplate = {
  * An independent full capture of the object's native rows, straight from SQLite through the original
  * image capture: the golden residual image (digest, counts, frames) the store must return.
  */
-function golden(raw: DatabaseSync, objectId: string) {
-	const capture = createJournalRetirementImageCapture(),
+function golden(
+	raw: DatabaseSync,
+	objectId: string
+): { image: journalModule.LiveJournalRetirementImage; frames: Uint8Array<ArrayBufferLike>[] } {
+	const capture = journalModule.createJournalRetirementImageCapture(),
 		frames: Uint8Array[] = [];
 	try {
 		for (const row of raw
@@ -115,7 +118,9 @@ function golden(raw: DatabaseSync, objectId: string) {
 			.all(objectId)) {
 			const captured: Record<string, unknown> = { ...row };
 			if (captured.closed_membership_bytes === null) delete captured.closed_membership_bytes;
-			frames.push(capture.append("scopes", captured, [captured.object_id, captured.epoch, captured.anchor_digest])!);
+			frames.push(
+				required(capture.append("scopes", captured, [captured.object_id, captured.epoch, captured.anchor_digest]))
+			);
 		}
 		for (const row of raw
 			.prepare(
@@ -124,12 +129,14 @@ function golden(raw: DatabaseSync, objectId: string) {
 			.all(objectId)) {
 			const captured: Record<string, unknown> = { ...row };
 			frames.push(
-				capture.append("accepted_entries", captured, [
-					captured.object_id,
-					captured.epoch,
-					captured.anchor_digest,
-					captured.journal_sequence,
-				])!
+				required(
+					capture.append("accepted_entries", captured, [
+						captured.object_id,
+						captured.epoch,
+						captured.anchor_digest,
+						captured.journal_sequence,
+					])
+				)
 			);
 		}
 		return { image: capture.finish(), frames };
@@ -187,7 +194,7 @@ async function buildDrainingJournal(): Promise<DrainingTemplate> {
 						vertexDigest: row.vertex_digest as string,
 						author: row.local_author as string,
 						authorSequence: row.local_author_sequence as number,
-						nativeFrameDigest: journalRetirementFrameDigest(bytes),
+						nativeFrameDigest: journalModule.journalRetirementFrameDigest(bytes),
 					},
 				]
 			: [];
@@ -299,8 +306,8 @@ test("a drain verifies its residual image once and returns the exact residual at
 			expectFrames(rows, expected.frames, `batch ${batches} control rows`);
 			expect(read.image, `batch ${batches} read image`).toEqual(expected.image);
 			expectFrames(read.canonicalRows, expected.frames, `batch ${batches} read rows`);
-			expect(control.drain!.residualImageDigest).toBe(expected.image.imageDigest);
-			if (control.drain!.cursor === fixture.items) break;
+			expect(required(control.drain).residualImageDigest).toBe(expected.image.imageDigest);
+			if (required(control.drain).cursor === fixture.items) break;
 		}
 		expect(batches).toBeGreaterThanOrEqual(8);
 		const spent = {
@@ -382,7 +389,7 @@ test("an unrelated commit by another connection makes the next read verify the r
 		// The drain continues to completion from the re-verified image.
 		for (;;) {
 			const next = await batch(store, selector);
-			if (next.control.drain!.cursor === fixture.items) break;
+			if (required(next.control.drain).cursor === fixture.items) break;
 		}
 	} finally {
 		raw.close();
@@ -404,7 +411,7 @@ test("debug mode cross-checks every derived residual against a full native captu
 				expected = golden(raw, selector.objectId);
 			Object.assign(work, pause);
 			expect(read.image).toEqual(expected.image);
-			if (control.drain!.cursor === fixture.items) break;
+			if (required(control.drain).cursor === fixture.items) break;
 		}
 		const after = journalResidualImageCounts();
 		expect(after.derived - before.derived).toBeGreaterThan(0);
@@ -463,25 +470,34 @@ test("the residual image assembled from a capture's frames equals a full capture
 					local_author_sequence: sequence,
 				}
 	);
-	const capture = (keep: (table: string, index: number) => boolean) => {
-		const owner = createJournalRetirementImageCapture(),
+	const capture = (
+		keep: (table: string, index: number) => boolean
+	): {
+		image: journalModule.LiveJournalRetirementImage;
+		frames: { table: string; key: unknown[]; bytes: Uint8Array }[];
+	} => {
+		const owner = journalModule.createJournalRetirementImageCapture(),
 			frames: { table: string; key: unknown[]; bytes: Uint8Array }[] = [];
 		scopes.forEach((row, index) => {
 			if (keep("scopes", index)) {
 				const key = [row.object_id, row.epoch, row.anchor_digest];
-				frames.push({ table: "scopes", key, bytes: owner.append("scopes", { ...row }, key)! });
+				frames.push({ table: "scopes", key, bytes: required(owner.append("scopes", { ...row }, key)) });
 			}
 		});
 		rows.forEach((row, index) => {
 			if (keep("accepted_entries", index)) {
 				const key = [row.object_id, row.epoch, row.anchor_digest, row.journal_sequence];
-				frames.push({ table: "accepted_entries", key, bytes: owner.append("accepted_entries", { ...row }, key)! });
+				frames.push({
+					table: "accepted_entries",
+					key,
+					bytes: required(owner.append("accepted_entries", { ...row }, key)),
+				});
 			}
 		});
 		return { image: owner.finish(), frames };
 	};
 	const all = capture(() => true);
-	expect(journalRetirementImageOfCapturedFrames(all.frames)).toEqual(all.image);
+	expect(journalModule.journalRetirementImageOfCapturedFrames(all.frames)).toEqual(all.image);
 	let seed = 7;
 	const random = (): number => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
 	for (let trial = 0; trial < 40; trial++) {
@@ -491,16 +507,25 @@ test("the residual image assembled from a capture's frames equals a full capture
 		const subset = all.frames.filter((frame, index) =>
 			keep(frame.table, frame.table === "scopes" ? index : index - scopes.length)
 		);
-		expect(journalRetirementImageOfCapturedFrames(subset), `trial ${trial}`).toEqual(capture(keep).image);
+		expect(journalModule.journalRetirementImageOfCapturedFrames(subset), `trial ${trial}`).toEqual(capture(keep).image);
 	}
-	expect(journalRetirementImageOfCapturedFrames([])).toEqual(capture(() => false).image);
+	expect(journalModule.journalRetirementImageOfCapturedFrames([])).toEqual(capture(() => false).image);
 	// A frame that is not exactly the capture's [table, key, row] shape is not assembled (the caller captures).
 	const first = all.frames[0];
 	expect(
-		journalRetirementImageOfCapturedFrames([{ ...first, key: [...first.key.slice(0, 2), "x".repeat(64)] }])
+		journalModule.journalRetirementImageOfCapturedFrames([
+			{ ...first, key: [...first.key.slice(0, 2), "x".repeat(64)] },
+		])
 	).toBeUndefined();
-	expect(journalRetirementImageOfCapturedFrames([{ ...first, table: "accepted_entries" }])).toBeUndefined();
+	expect(
+		journalModule.journalRetirementImageOfCapturedFrames([{ ...first, table: "accepted_entries" }])
+	).toBeUndefined();
 	const truncated = first.bytes.slice();
 	truncated[1] = 0x02;
-	expect(journalRetirementImageOfCapturedFrames([{ ...first, bytes: truncated }])).toBeUndefined();
+	expect(journalModule.journalRetirementImageOfCapturedFrames([{ ...first, bytes: truncated }])).toBeUndefined();
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

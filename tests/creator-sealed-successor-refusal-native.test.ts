@@ -24,22 +24,24 @@ it.each(["changed-cut", "stale-view", "fenced-source"] as const)(
 				reopen: true,
 				host: (host) => ({
 					...host,
-					openAhe: async (name) => {
+					openAhe: async (name): ReturnType<typeof host.openAhe> => {
 						const store = await host.openAhe(name);
 						return {
 							...store,
-							swapHead: async (input) => {
+							swapHead: (input): ReturnType<typeof store.swapHead> => {
 								published++;
 								return store.swapHead(input);
 							},
-							readRetirementControl: async (objectId) => {
+							readRetirementControl: (objectId): ReturnType<NonNullable<typeof store.readRetirementControl>> => {
 								if (mode === "fenced-source") {
 									injected++;
-									return { ok: false, reason: "RETIREMENT_FENCED" } as const;
+									return Promise.resolve({ ok: false, reason: "RETIREMENT_FENCED" } as const);
 								}
 								return required(store.readRetirementControl)(objectId);
 							},
-							acquireBoundedRecoveryRoleRead: async (input) => {
+							acquireBoundedRecoveryRoleRead: async (
+								input
+							): ReturnType<typeof store.acquireBoundedRecoveryRoleRead> => {
 								const result = await store.acquireBoundedRecoveryRoleRead(input);
 								if (!result.ok) return result;
 								const reader = result.value;
@@ -48,9 +50,9 @@ it.each(["changed-cut", "stale-view", "fenced-source"] as const)(
 										...result,
 										value: {
 											...reader,
-											checkCurrency: async () => {
+											checkCurrency: (): ReturnType<typeof reader.checkCurrency> => {
 												injected++;
-												return { ok: false, reason: "READ_STALE_ROLE_VIEW" } as const;
+												return Promise.resolve({ ok: false, reason: "READ_STALE_ROLE_VIEW" } as const);
 											},
 										},
 									};

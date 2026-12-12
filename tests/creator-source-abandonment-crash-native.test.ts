@@ -8,10 +8,10 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
+import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { issuanceRetirementWrite } from "./fixtures/native-issuance-read.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
-import { issuanceRetirementWrite } from "./fixtures/native-issuance-read.js";
-import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
 
 // T9: the mutate fork dies by SIGKILL immediately AFTER a real SQLite COMMIT
 // returns: either the abandonment plan CAS or the original retirement owner's
@@ -125,7 +125,7 @@ it.runIf(INNER)(
 				statements.set(statement, { database: this, sql });
 				return statement;
 			};
-			StatementSync.prototype.run = function (...args: any[]) {
+			StatementSync.prototype.run = function (...args: unknown[]) {
 				const result = Reflect.apply(run, this, args) as ReturnType<typeof run>,
 					source = statements.get(this);
 				if (armed.value && source !== undefined) {

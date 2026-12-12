@@ -1,10 +1,22 @@
-import { spawn } from "node:child_process";
+import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { expect, it } from "vitest";
 
-function worker(directory: string, epoch: number, mode: "seal" | "reopen") {
+import { requiredValue } from "./fixtures/required-value.js";
+
+function worker(
+	directory: string,
+	epoch: number,
+	mode: "seal" | "reopen"
+): {
+	child: ChildProcessByStdio<null, Readable, Readable>;
+	result: Promise<number | null>;
+	output(): string;
+	ended(): boolean;
+} {
 	const child = spawn(
 		process.execPath,
 		["node_modules/vitest/vitest.mjs", "run", "--config", "tests/fixtures/sealed-reopen/vitest.config.ts"],
@@ -60,7 +72,7 @@ it.each([0, 2])(
 				await new Promise((resolve) => setTimeout(resolve, 50));
 			}
 			expect(nativePid, sealing.output()).toBeDefined();
-			expect(process.kill(nativePid!, "SIGKILL")).toBe(true);
+			expect(process.kill(requiredValue(nativePid), "SIGKILL")).toBe(true);
 			nativePid = undefined;
 			expect(await sealing.result, sealing.output()).not.toBe(0);
 			const reopened = worker(directory, epoch, "reopen");

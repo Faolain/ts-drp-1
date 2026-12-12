@@ -7,7 +7,14 @@ import { createDeferredSeedRunner, type DeferredSeedStats } from "../src/interna
 // unfinished older one and restarts from the new base, and a seed whose plane moved on is discarded.
 
 /** A manual host: turns run only when the test pumps them; the clock advances by each step's cost. */
-function host() {
+function host(): {
+	schedule(turn: () => void): undefined;
+	now(): number;
+	spend(ms: number): undefined;
+	pending(): number;
+	pump(): boolean;
+	drain(): number;
+} {
 	const queue: (() => void)[] = [];
 	let clock = 0;
 	return {
@@ -30,7 +37,13 @@ function host() {
 }
 
 /** A seed over `bytes` base bytes that costs `msPerByte` per byte stepped; finishes with `result`. */
-function seedOver(clock: ReturnType<typeof host>, bytes: number, msPerByte: number, result: string, log: string[]) {
+function seedOver(
+	clock: ReturnType<typeof host>,
+	bytes: number,
+	msPerByte: number,
+	result: string,
+	log: string[]
+): { step(budget: number): boolean; finish(): string } {
 	let walked = 0;
 	return {
 		step(budget: number): boolean {

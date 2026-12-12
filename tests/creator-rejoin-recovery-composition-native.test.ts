@@ -1,13 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type { DurableIssuanceOutboxRecord, SettlementDisposition } from "@ts-drp/issuance-store";
+import { LIVE_JOURNAL_RETIREMENT_LIMITS } from "@ts-drp/live-journal";
+import { type Message, V3Envelope } from "@ts-drp/types";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { LIVE_JOURNAL_RETIREMENT_LIMITS } from "@ts-drp/live-journal";
-import { V3Envelope, type Message } from "@ts-drp/types";
-import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+
 import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
+import { requiredValue } from "./fixtures/required-value.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 type MutableCompletionContext = { digest: Uint8Array; exactCanonicalContextBytes: Uint8Array };
@@ -22,13 +25,15 @@ type MutableCompletionProof = {
 type MutableSubsetMember = { leafIndex: number; treeSize: number; auditPath: Uint8Array; vertexDigest: Uint8Array };
 type MutableCompletionSubset = { cutValueDigest: string; members: MutableSubsetMember[] };
 
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,
 	text: clientOperationId,
 });
-const fixture = () =>
+const fixture = (): ReturnType<typeof chatSharesRoomFixture> =>
 	chatSharesRoomFixture({
 		members: ["genesis"],
 		format: "window",
@@ -45,7 +50,14 @@ const fixture = () =>
  * @param f - The room fixture.
  * @returns The hand-backs (clientOperationId and source epoch) and the frontier-resolved entries.
  */
-async function frontierHandBacks(f: Awaited<ReturnType<typeof fixture>>) {
+async function frontierHandBacks(f: Awaited<ReturnType<typeof fixture>>): Promise<{
+	handBacks: { sourceSequence: number; sourceEpoch: number; clientOperationId: unknown }[];
+	resolved: {
+		sourceSequence: number;
+		disposition: SettlementDisposition;
+		signed: number | undefined;
+	}[];
+}> {
 	const store = await createNodeV3RoomStorageHost({
 		directory: f.directory,
 		initialization: () => "reopen",
@@ -223,18 +235,20 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			const creator = await f.open(0);
 			let member = await f.open(1);
 			await member.room.issue(message("committed-before-revocation"));
-			const committed = (await f.issuedAfter(1, null)).at(-1)!;
+			const committed = requiredValue((await f.issuedAfter(1, null)).at(-1));
 			expect(await creator.receive(await f.issuedAfter(1, null), 1, 10_000)).toBe(true);
 			await member.room.issue(message("omitted-before-revocation"));
 			await creator.room.issue({ action: "acl", kind: "revoke", group: "writer", target: f.identities[1].author });
 			expect((await creator.room.sealEpoch()).ok).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 			await f.install(member);
-			const omitted = (await f.issuedAfter(1, committed.commit.authorSequence)).find((row) =>
-				JSON.stringify(decodeCanonical(row.commit.envelope.canonicalPreimageBytes)).includes(
-					"omitted-before-revocation"
+			const omitted = requiredValue(
+				(await f.issuedAfter(1, committed.commit.authorSequence)).find((row) =>
+					JSON.stringify(decodeCanonical(row.commit.envelope.canonicalPreimageBytes)).includes(
+						"omitted-before-revocation"
+					)
 				)
-			)!;
+			);
 			// Revoking only Writer leaves a genesis-admin a member, so the creator's frontier keeps its
 			// admissionEpoch (0) and proves the omitted row never admitted: epoch 0 is closed, terminalThrough is
 			// the committed row's sequence and the omitted row is the next one. A genesis member's revocation
@@ -316,16 +330,15 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 				await creator.room.adoptCreatorSuccessor();
 				await f.install(member);
 			}
-			Reflect.set(
-				member.networkNode,
-				"publishMessage",
-				async (_topic: string, wire: Message) =>
+			Reflect.set(member.networkNode, "publishMessage", (_topic: string, wire: Message) =>
+				Promise.resolve(
 					!JSON.stringify(decodeCanonical(V3Envelope.decode(wire.data).canonicalPreimage)).includes(
 						"committed-only-at-two"
 					)
+				)
 			);
 			await expect(member.room.issue(message("committed-only-at-two"))).rejects.toThrow("publication failed");
-			const committed = (await f.issuedAfter(1, null)).at(-1)!;
+			const committed = requiredValue((await f.issuedAfter(1, null)).at(-1));
 			expect(await creator.receive(await f.issuedAfter(1, null), 1, 10_000)).toBe(true);
 			if (sharedUnknown)
 				await member.room
@@ -355,7 +368,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			const nativeHost = createNodeV3RoomStorageHost({ directory: f.directory, initialization: () => "reopen" });
 			const journal = await nativeHost.openJournal("peer-1");
 			try {
-				const fullMembership = await journal.readClosedMembership!({
+				const fullMembership = await requiredValue(journal.readClosedMembership).call(journal, {
 					scope: {
 						objectId: f.objectId,
 						epoch: 2,
@@ -367,7 +380,7 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 					maxBytes: LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes,
 				});
 				if (!sharedUnknown) expect(fullMembership).toEqual({ ok: true, kind: "missing" });
-				const image = await journal.readRetirementImage!({ objectId: f.objectId });
+				const image = await requiredValue(journal.readRetirementImage).call(journal, { objectId: f.objectId });
 				if (!image.ok) throw new Error("fixture journal image unavailable");
 				const sourceRows = image.value.canonicalRows
 					.map((bytes) => decodeCanonical(bytes) as [string, [string, number]])
@@ -380,14 +393,18 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			let sourceContext: Uint8Array, completionContext: Uint8Array;
 			try {
 				const plan = await beforeStore.readSettlementPlan({ objectId: f.objectId, author: f.identities[1].author });
-				const entry = plan!.entries.find((value) => value.sourceSequence === committed.commit.authorSequence)!;
-				sourceContext = entry.sourceContextDigest!;
-				completionContext = entry.sourceResolutionDigest!;
+				const entry = requiredValue(
+					requiredValue(plan).entries.find((value) => value.sourceSequence === committed.commit.authorSequence)
+				);
+				sourceContext = requiredValue(entry.sourceContextDigest);
+				completionContext = requiredValue(entry.sourceResolutionDigest);
 			} finally {
 				await beforeStore.close();
 			}
-			const retained = async () =>
-				(await f.issuedAfter(1, null)).find((row) => row.commit.authorSequence === committed.commit.authorSequence)!;
+			const retained = async (): Promise<DurableIssuanceOutboxRecord> =>
+				requiredValue(
+					(await f.issuedAfter(1, null)).find((row) => row.commit.authorSequence === committed.commit.authorSequence)
+				);
 			expect((await retained()).publishState).toBe("pending");
 			await f.stop(member);
 			member = await f.open(1, { reopen: true, promote: true });
@@ -404,17 +421,19 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			};
 			let targeted = false;
 			Reflect.set(member.networkNode, "getAllPeers", () => ["connected-history-peer"]);
-			Reflect.set(member.networkNode, "sendMessage", async (_peer: string, wire: Message) => {
+			Reflect.set(member.networkNode, "sendMessage", (_peer: string, wire: Message) => {
 				targeted ||= exactSource(wire);
+
+				return Promise.resolve();
 			});
 			await member.republish("connected-history-peer");
 			expect(targeted).toBe(true);
 			expect((await retained()).publishState).toBe("pending");
 			let failed = false;
-			Reflect.set(member.networkNode, "publishMessage", async (_topic: string, wire: Message) => {
-				if (!exactSource(wire)) return true;
+			Reflect.set(member.networkNode, "publishMessage", (_topic: string, wire: Message) => {
+				if (!exactSource(wire)) return Promise.resolve(true);
 				failed = true;
-				return false;
+				return Promise.resolve(false);
 			});
 			await expect(member.republish()).rejects.toThrow("publication failed");
 			expect(failed).toBe(true);
@@ -444,9 +463,9 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 			expect((await retained()).publishState).toBe("pending");
 			member = await f.open(1, { reopen: true, promote: true });
 			let sent = false;
-			Reflect.set(member.networkNode, "publishMessage", async (_topic: string, wire: Message) => {
+			Reflect.set(member.networkNode, "publishMessage", (_topic: string, wire: Message) => {
 				sent ||= exactSource(wire);
-				return true;
+				return Promise.resolve(true);
 			});
 			await member.republish();
 			expect(sent).toBe(true);
@@ -509,7 +528,11 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 	);
 
 	it("rejects native completion forgery without granting Writer or losing accepted custody", async () => {
-		const prepare = async () => {
+		const prepare = async (): Promise<{
+			f: Awaited<ReturnType<typeof fixture>>;
+			member: Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>["open"]>>;
+			path: string;
+		}> => {
 			const f = await fixture(),
 				creator = await f.open(0),
 				member = await f.open(1);
@@ -531,26 +554,31 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 		const original = new DatabaseSync(path),
 			other = new DatabaseSync(foreign.path, { readOnly: true });
 		original.function("issuance_retirement_connection", { varargs: true }, () => 1);
-		const raw = original.prepare("SELECT entries_json FROM settlement_plans WHERE object_id=?").get(f.objectId)!;
+		const raw = requiredValue(
+			original.prepare("SELECT entries_json FROM settlement_plans WHERE object_id=?").get(f.objectId)
+		);
 		const wrapper = JSON.parse(String(raw.entries_json)) as { kind: string; bytes: string };
 		const foreignWrapper = JSON.parse(
 			String(
-				other.prepare("SELECT entries_json FROM settlement_plans WHERE object_id=?").get(foreign.f.objectId)!
-					.entries_json
+				requiredValue(
+					other.prepare("SELECT entries_json FROM settlement_plans WHERE object_id=?").get(foreign.f.objectId)
+				).entries_json
 			)
 		);
 		const foreignPlan = decodeCanonical(Buffer.from(foreignWrapper.bytes, "base64")) as MutableCompletionPlan;
-		const foreignContext = foreignPlan.sourceContexts.find(
-			(context: MutableCompletionContext) =>
-				Reflect.get(decodeCanonical(context.exactCanonicalContextBytes) as object, "kind") ===
-				"creator-settlement-source-completion-1"
-		)!;
+		const foreignContext = requiredValue(
+			foreignPlan.sourceContexts.find(
+				(context: MutableCompletionContext) =>
+					Reflect.get(decodeCanonical(context.exactCanonicalContextBytes) as object, "kind") ===
+					"creator-settlement-source-completion-1"
+			)
+		);
 		other.close();
 		const head = (await f.readHead(1)).head,
 			issued = await f.issuedAfter(1, null);
 		const floor = new DatabaseSync(join(f.directory, "peer-1-external-floor.sqlite"), { readOnly: true });
 		const floorBefore = floor.prepare("SELECT * FROM room_head").all();
-		const nativeRows = () =>
+		const nativeRows = (): Record<string, SQLOutputValue>[][] =>
 			["lineages", "issued_records", "issuance_outbox", "settlement_plans"].map((table) =>
 				original.prepare(`SELECT * FROM ${table}`).all()
 			);
@@ -566,11 +594,13 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 				"foreign-proof",
 			]) {
 				const plan = decodeCanonical(Buffer.from(wrapper.bytes, "base64")) as MutableCompletionPlan;
-				const context = plan.sourceContexts.find(
-					(value: MutableCompletionContext) =>
-						Reflect.get(decodeCanonical(value.exactCanonicalContextBytes) as object, "kind") ===
-						"creator-settlement-source-completion-1"
-				)!;
+				const context = requiredValue(
+					plan.sourceContexts.find(
+						(value: MutableCompletionContext) =>
+							Reflect.get(decodeCanonical(value.exactCanonicalContextBytes) as object, "kind") ===
+							"creator-settlement-source-completion-1"
+					)
+				);
 				const beforeDigest = new Uint8Array(context.digest);
 				const proof = decodeCanonical(context.exactCanonicalContextBytes) as MutableCompletionProof;
 				const subset = decodeCanonical(proof.exactCanonicalMembershipSubsetBytes) as MutableCompletionSubset;
@@ -590,9 +620,9 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 				if (mutation === "tree-size") subset.members[0].treeSize++;
 				if (mutation === "audit-path") subset.members[0].auditPath[0] ^= 1;
 				if (mutation === "missing-source") {
-					const referenced = plan.entries.find(
-						(entry: MutableCompletionEntry) => entry.disposition === "committed"
-					)!.sourceDigest;
+					const referenced = requiredValue(
+						plan.entries.find((entry: MutableCompletionEntry) => entry.disposition === "committed")
+					).sourceDigest;
 					subset.members = subset.members.filter(
 						(member: MutableSubsetMember) => !Buffer.from(member.vertexDigest).equals(Buffer.from(referenced))
 					);
@@ -645,9 +675,9 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 						mutation
 					).rejects.toThrow();
 					let sent = false;
-					Reflect.set(opened.value.networkNode, "publishMessage", async () => {
+					Reflect.set(opened.value.networkNode, "publishMessage", () => {
 						sent = true;
-						return true;
+						return Promise.resolve(true);
 					});
 					await expect(opened.value.republish(), mutation).rejects.toThrow();
 					expect(sent, mutation).toBe(false);
@@ -728,7 +758,9 @@ describe("native recovery across ordinary and checkpoint histories", () => {
 				initialization: () => "reopen",
 			}).openSnapshots("peer-1");
 			try {
-				const inventory = await snapshots.captureRecoveryRoleInventory!({ objectId: f.objectId });
+				const inventory = await requiredValue(snapshots.captureRecoveryRoleInventory).call(snapshots, {
+					objectId: f.objectId,
+				});
 				const receipts = await Promise.all(
 					inventory.scopes.map(({ scope }) =>
 						snapshots.lookupReceivedRecoveryCertificate({

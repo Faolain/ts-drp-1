@@ -7,6 +7,7 @@ import {
 	journalRetirementFrameDigest,
 } from "../../../packages/live-journal/src/index.js";
 import { anchorMaterial } from "../journal-anchor-read/material.js";
+import { requiredValue } from "../required-value.js";
 
 // One driver for both native journals (SQLite and IndexedDB): a closed scope's entries are drained under a
 // completed checkpoint while its closed membership witness is kept (the drain keeps every header), the completed
@@ -142,7 +143,8 @@ export async function fenceAndDrain(
 	);
 	await transition(store, "commit", (read) => read.commitPrepared());
 	const source = must(await journal.readRetirementImage(SELECTOR), "read");
-	if (source.control === null) throw new Error("completed checkpoint missing");
+	const baseControl = source.control;
+	if (baseControl === null) throw new Error("completed checkpoint missing");
 	const prefixes = fence.drained.map((scope) => {
 		const rows = source.canonicalRows.flatMap((bytes) => {
 			const [table, key, row] = decodeCanonical(bytes) as [string, unknown[], Record<string, unknown>];
@@ -162,9 +164,7 @@ export async function fenceAndDrain(
 			throw new Error(`epoch ${scope.epoch} rows are not one contiguous prefix`);
 		return { scope, highWatermark: rows.length, rows };
 	});
-	await transition(store, "begin", (read) =>
-		read.beginDrain({ baseControl: source.control!, sourceImage: source.image, prefixes })
-	);
+	await transition(store, "begin", (read) => read.beginDrain({ baseControl, sourceImage: source.image, prefixes }));
 	await transition(store, "batch", (read) => read.drainBatch());
 }
 
@@ -217,7 +217,7 @@ export async function acknowledge(store: DurableLiveJournalStore): Promise<LiveJ
 		if (result.ok) value = result.value;
 		return result;
 	});
-	return value!;
+	return requiredValue(value);
 }
 
 /** A genuine journal mutation: one local entry on the open CURRENT scope. */

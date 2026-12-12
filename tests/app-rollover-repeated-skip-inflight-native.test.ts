@@ -161,7 +161,7 @@ async function repeatedSkips(connectedEpochs: number) {
 				}
 				writerAuthor ||= rowValue((await writer.published(null))[0]).author;
 				await wire.pause();
-				for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+				for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 				wire.resume();
 				await wire.caughtUp(epoch);
 				await rows.toWriter();

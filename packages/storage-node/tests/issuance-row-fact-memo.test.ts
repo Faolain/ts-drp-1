@@ -13,6 +13,7 @@ import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
 import {
 	durableIssuancePruningMaintenanceForStore,
+	type DurableIssuanceRecoveryCensus,
 	ISSUANCE_RETIREMENT_LIMITS,
 	issuanceRetirementImage,
 } from "@ts-drp/issuance-store/maintenance";
@@ -71,14 +72,25 @@ async function populatedStore(issues: number): Promise<{ store: DurableIssuanceS
 	return { store, primaryFilename };
 }
 
-const census = (store: DurableIssuanceStore) =>
-	durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!({
+function census(store: DurableIssuanceStore): Promise<DurableIssuanceRecoveryCensus> {
+	const maintenance = required(durableIssuancePruningMaintenanceForStore(store));
+	return required(maintenance.readBoundedRecoveryCensus).call(maintenance, {
 		objectId: scope.objectId,
 		limits: ISSUANCE_RETIREMENT_LIMITS,
 	});
+}
 
 /** The census image computed afresh from its rows (every row encoded; no remembered fact). */
-const freshImage = (rows: Awaited<ReturnType<typeof census>>["rows"]) => ({
+const freshImage = (
+	rows: Awaited<ReturnType<typeof census>>["rows"]
+): {
+	imageDigest: string;
+	logicalBytes: number;
+	lineageCount: number;
+	issuedCount: number;
+	outboxCount: number;
+	planCount: number;
+} => ({
 	...issuanceRetirementImage(rows, scope.objectId),
 });
 const sameAsFresh = (value: Awaited<ReturnType<typeof census>>): void =>
@@ -121,7 +133,7 @@ it("a census read after one issue encodes only the rows that issue changed", asy
 it("a column another connection changes in place is read and measured again", async () => {
 	const { store, primaryFilename } = await populatedStore(8);
 	const before = await census(store);
-	const pending = before.rows.outbox.find((row) => row.publishState === "pending")!;
+	const pending = required(before.rows.outbox.find((row) => row.publishState === "pending"));
 	expect(pending).toBeDefined();
 	const database = new DatabaseSync(`${primaryFilename}.drp-issuance-v1.sqlite`);
 	closers.push(() => database.close());
@@ -141,3 +153,8 @@ it("a column another connection changes in place is read and measured again", as
 	expect(after.image.imageDigest).not.toBe(before.image.imageDigest);
 	sameAsFresh(after);
 }, 60_000);
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

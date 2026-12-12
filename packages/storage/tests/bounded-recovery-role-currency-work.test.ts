@@ -1,11 +1,14 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it, vi } from "vitest";
+
+import { encodeGenerationRecordV1, encodeHeadRecordV1 } from "../src/codecs.js";
 import {
 	type BoundedReadRequest,
 	boundedRecoveryRoleReadSteps,
 	createBoundedRecoveryRoleRead,
 } from "../src/internal/bounded-read.js";
-import { AHE_BOUNDED_READ_LIMITS } from "../src/types.js";
+import { AHE_BOUNDED_READ_LIMITS, type AheBoundedRecoveryRoleRead, type BlobDigest } from "../src/types.js";
+import type * as ValuesModule from "../src/values.js";
 import {
 	digestBlob,
 	digestClosure,
@@ -13,14 +16,18 @@ import {
 	parseHeadRevision,
 	parseStorageObjectId,
 } from "../src/values.js";
-import { encodeGenerationRecordV1, encodeHeadRecordV1 } from "../src/codecs.js";
+
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
 
 const hashing = vi.hoisted(() => ({ calls: 0, bytes: 0 }));
 vi.mock("../src/values.js", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../src/values.js")>();
+	const original = await importOriginal<typeof ValuesModule>();
 	return {
 		...original,
-		digestBlob: (bytes: Uint8Array) => {
+		digestBlob: (bytes: Uint8Array): ReturnType<typeof original.digestBlob> => {
 			hashing.calls++;
 			hashing.bytes += bytes.byteLength;
 			return original.digestBlob(bytes);
@@ -34,7 +41,14 @@ const must = <T>(value: { ok: true; value: T } | { ok: false }): T => {
 
 // Controlled native request responses exercise the actual storage algorithm;
 // SQLite/browser fixtures separately establish native transaction behavior.
-function fixture(count: number) {
+function fixture(count: number): {
+	reader: AheBoundedRecoveryRoleRead;
+	requests: BoundedReadRequest[];
+	bytes: Uint8Array[];
+	closure: { digest: BlobDigest; byteLength: number }[];
+	setBeforeRead(hook: ((request: BoundedReadRequest) => void) | undefined): void;
+	setTerminal(hook: (() => void) | undefined): void;
+} {
 	const objectId = must(parseStorageObjectId(`creator:${"a".repeat(32)}`)),
 		bytes = Array.from({ length: count }, (_, index) =>
 			encodeCanonical({ index, payload: new Uint8Array(256).fill(index) })
@@ -54,7 +68,7 @@ function fixture(count: number) {
 				baseExpectedHead: { kind: "none" as const, objectId },
 			};
 		}),
-		last = generations.at(-1)!,
+		last = requireFixture(generations.at(-1)),
 		head = {
 			kind: "present" as const,
 			objectId,
@@ -80,7 +94,7 @@ function fixture(count: number) {
 									objectId,
 									generationId: request.generationId,
 									record: encodeGenerationRecordV1(
-										generations.find((row) => row.generationId === request.generationId)!
+										requireFixture(generations.find((row) => row.generationId === request.generationId))
 									),
 								}
 							: request.kind === "promotion" || request.kind === "blob-preflight"
@@ -91,10 +105,10 @@ function fixture(count: number) {
 		return step.value;
 	}
 	const observation = must(drive(boundedRecoveryRoleReadSteps({ objectId, limits: AHE_BOUNDED_READ_LIMITS }))),
-		reader = createBoundedRecoveryRoleRead(observation, async (steps) => {
+		reader = createBoundedRecoveryRoleRead(observation, (steps) => {
 			const result = drive(steps);
 			terminal?.();
-			return result;
+			return Promise.resolve(result);
 		});
 	requests.length = 0;
 	hashing.calls = 0;

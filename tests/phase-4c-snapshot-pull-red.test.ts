@@ -8,7 +8,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createSqliteAheDurableStore } from "../packages/storage-node/src/index.js";
 import { createGenuinePreparedV3Fixture } from "./fixtures/phase-3a1b-p3/live-fixture.js";
 import { fakeNetwork, recoverLiveSnapshotPeer } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import {
@@ -44,6 +43,7 @@ import type {
 	SnapshotQuarantineScope,
 	SnapshotVerificationReceipt,
 } from "./fixtures/phase-4c-v3/snapshot-quarantine-types.js";
+import { createSqliteAheDurableStore } from "../packages/storage-node/src/index.js";
 
 const CURRENT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = resolve(CURRENT_DIRECTORY, "..");

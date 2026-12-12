@@ -1,13 +1,15 @@
+import type * as CanonicalModule from "@ts-drp/canonical";
 import { encodeCanonical } from "@ts-drp/canonical";
+import type * as ExactModule from "@ts-drp/canonical/exact";
 import { describe, expect, it, vi } from "vitest";
 
+import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 import { durablePreimageMatchesScopeAndSequence } from "../src/contract.js";
 import {
 	decodeDurableIssuancePreimage,
 	issuanceRetirementImage,
 	type IssuanceRetirementRows,
 } from "../src/retirement.js";
-import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 
 // Verify-once contract for durable issuance preimages. Every durable read (image,
 // census, retention, prune, copy) re-checks the scope, ordinal and epoch inside each
@@ -16,20 +18,22 @@ import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention
 // once, every other byte string is decoded and judged on its own.
 const work = vi.hoisted(() => ({ decode: 0 }));
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const original = await importOriginal<typeof CanonicalModule>();
 	return {
 		...original,
-		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>): unknown => {
 			work.decode++;
 			return original.decodeCanonical(...args);
 		},
 	};
 });
 vi.mock("@ts-drp/canonical/exact", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical/exact")>();
+	const original = await importOriginal<typeof ExactModule>();
 	return {
 		...original,
-		scanCanonicalFields: (...args: Parameters<typeof original.scanCanonicalFields>) => {
+		scanCanonicalFields: (
+			...args: Parameters<typeof original.scanCanonicalFields>
+		): Record<string, unknown> | undefined => {
 			work.decode++;
 			return original.scanCanonicalFields(...args);
 		},

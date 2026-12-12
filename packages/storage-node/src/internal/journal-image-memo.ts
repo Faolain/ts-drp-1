@@ -161,7 +161,9 @@ export class JournalRetirementImageMemo {
 		this.#bytes += bytes;
 		if (currency !== undefined) this.#currencies.set(objectId, currency);
 		while (this.#entries.size > this.#maxObjects || this.#bytes > this.#maxBytes) {
-			const [oldest, evicted] = this.#entries.entries().next().value!;
+			const entry = this.#entries.entries().next();
+			if (entry.done) break;
+			const [oldest, evicted] = entry.value;
 			this.#entries.delete(oldest);
 			this.#currencies.delete(oldest);
 			this.#bytes -= evicted.bytes;

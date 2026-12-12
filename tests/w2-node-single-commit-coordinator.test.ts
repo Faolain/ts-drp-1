@@ -2,7 +2,7 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import type { DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
 import { durableIssuanceSequenceBlocksForStore } from "@ts-drp/issuance-store/maintenance";
-import { MessageType, V3Envelope, type Message } from "@ts-drp/types";
+import { type Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,9 +10,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { closeFixtures, directories, hex, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { anchorMaterial } from "./fixtures/journal-anchor-read/material.js";
+import { closeFixtures, directories, hex, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { createNodeRoomDurableIssuanceStore } from "../packages/storage-node/src/internal/node-issuance-store.js";
 import {
 	acquireAllNodeRoomOwnerLocks,
 	acquireNodeRoomOwnerLocks,
@@ -22,7 +23,6 @@ import {
 	resolveNodeRoomSingleCommitCoordinator,
 	withNodeRoomDeferredReadSnapshot,
 } from "../packages/storage-node/src/internal/room-database.js";
-import { createNodeRoomDurableIssuanceStore } from "../packages/storage-node/src/internal/node-issuance-store.js";
 import { createNodeRoomLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
 
 // Track 12a (Wave 2 Rank 6): Node Slice 14b Single-Commit Strict Coordinator verification suite.
@@ -192,7 +192,7 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		const issuanceStore = createNodeRoomDurableIssuanceStore({ filename: roomFile });
 		const liveJournalStore = createNodeRoomLiveJournalStore({ filename: roomFile });
 		try {
-			const coordinator = resolveNodeRoomSingleCommitCoordinator(issuanceStore, liveJournalStore);
+			const coordinator = required(resolveNodeRoomSingleCommitCoordinator(issuanceStore, liveJournalStore));
 			expect(coordinator).toBeDefined();
 			const material = anchorMaterial(0);
 			expect((await liveJournalStore.installGenesis(material.install)).ok).toBe(true);
@@ -228,7 +228,7 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 
 			// Commit seq 0 atomically, then buffer markPublished(0).
 			const c0 = makeCommit(0);
-			const r0 = await coordinator!.commitSingleAtomic({
+			const r0 = await coordinator.commitSingleAtomic({
 				issuance: { scope, commits: [c0], publishState: "pending" },
 				journal: {
 					scope: jScope,
@@ -237,18 +237,18 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			});
 			expect(r0.commits.length).toBe(1);
 			expect(r0.journalRows.length).toBe(1);
-			coordinator!.bufferOutboxPublishedMark({
+			coordinator.bufferOutboxPublishedMark({
 				scope,
 				authorSequence: 0,
 				digest: new Uint8Array(c0.envelope.digest),
 			});
-			expect(coordinator!.hasPendingPublishedMarks()).toBe(true);
+			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
 
 			// Attempt seq 1 with a mismatched expectedNativeImage so journal.prepareInTx fails AFTER
 			// issuance.prepareInTx drained the buffered mark -> transaction MUST roll back atomically!
 			const c1 = makeCommit(1);
 			await expect(
-				coordinator!.commitSingleAtomic({
+				coordinator.commitSingleAtomic({
 					issuance: { scope, commits: [c1], publishState: "pending" },
 					journal: {
 						scope: jScope,
@@ -270,10 +270,10 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 				}
 			}
 			// Buffered markPublished(0) was restored on rollback (not silently dropped!).
-			expect(coordinator!.hasPendingPublishedMarks()).toBe(true);
+			expect(coordinator.hasPendingPublishedMarks()).toBe(true);
 
 			// Retrying seq 1 cleanly now commits seq 1 AND piggybacks markPublished(0)!
-			const r1 = await coordinator!.commitSingleAtomic({
+			const r1 = await coordinator.commitSingleAtomic({
 				issuance: { scope, commits: [c1], publishState: "pending" },
 				journal: {
 					scope: jScope,
@@ -281,7 +281,7 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 				},
 			});
 			expect(r1.flushedPublishedMarks).toBe(1);
-			expect(coordinator!.hasPendingPublishedMarks()).toBe(false);
+			expect(coordinator.hasPendingPublishedMarks()).toBe(false);
 			const outbox = await issuanceStore.readOutboxPage({ scope });
 			expect(outbox.map((r) => `${r.commit.authorSequence}:${r.publishState}`)).toEqual(["0:published", "1:pending"]);
 		} finally {
@@ -317,9 +317,9 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 				.all() as { author_sequence: number; publish_state: string }[];
 			const journalCount = (snap.prepare("SELECT COUNT(*) AS n FROM journal_accepted_entries").get() as { n: number })
 				.n;
-			const pendingRow = outboxRows.find((r) => r.publish_state === "pending");
+			const pendingRow = required(outboxRows.find((r) => r.publish_state === "pending"));
 			expect(pendingRow).toBeDefined();
-			pendingSeq = pendingRow!.author_sequence;
+			pendingSeq = pendingRow.author_sequence;
 			expect(journalCount).toBeGreaterThanOrEqual(1);
 		} finally {
 			snap.close();
@@ -349,9 +349,9 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		const reopenedJournal = createNodeRoomLiveJournalStore({ filename: crashRoomDb });
 		try {
 			const rows = await reopenedIssuance.readOutboxPage({});
-			const recoveredPending = rows.find((r) => r.commit.authorSequence === pendingSeq);
+			const recoveredPending = required(rows.find((r) => r.commit.authorSequence === pendingSeq));
 			expect(recoveredPending).toBeDefined();
-			expect(recoveredPending!.publishState).toBe("pending");
+			expect(recoveredPending.publishState).toBe("pending");
 			// Verify live-journal on the crashed copy also durably contains the matching entry atomically.
 			const crashProbe = new DatabaseSync(crashRoomDb, { readOnly: true });
 			try {
@@ -364,16 +364,16 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			}
 
 			// Idempotent republish transition (calling twice is a safe no-op with zero duplicate rows).
-			const pendingScope = recoveredPending!.commit.issuedRecord.scope;
+			const pendingScope = recoveredPending.commit.issuedRecord.scope;
 			await reopenedIssuance.compareAndMarkOutboxPublished({
 				scope: pendingScope,
-				authorSequence: recoveredPending!.commit.authorSequence,
-				digest: new Uint8Array(recoveredPending!.commit.envelope.digest),
+				authorSequence: recoveredPending.commit.authorSequence,
+				digest: new Uint8Array(recoveredPending.commit.envelope.digest),
 			});
 			await reopenedIssuance.compareAndMarkOutboxPublished({
 				scope: pendingScope,
-				authorSequence: recoveredPending!.commit.authorSequence,
-				digest: new Uint8Array(recoveredPending!.commit.envelope.digest),
+				authorSequence: recoveredPending.commit.authorSequence,
+				digest: new Uint8Array(recoveredPending.commit.envelope.digest),
 			});
 			const afterRepublish = await reopenedIssuance.readOutboxPage({});
 			expect(afterRepublish.length).toBe(rows.length);
@@ -579,11 +579,11 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 		// Verify readNodeRoomMaintenanceSnapshot against a live journal store facade.
 		const journalStore = createNodeRoomLiveJournalStore({ filename: roomFile });
 		try {
-			const maintenanceSnap = await readNodeRoomMaintenanceSnapshot(journalStore, "obj-snap-1");
+			const maintenanceSnap = required(await readNodeRoomMaintenanceSnapshot(journalStore, "obj-snap-1"));
 			expect(maintenanceSnap).toBeDefined();
-			expect(maintenanceSnap!.aheGenerationCount).toBe(0);
-			expect(maintenanceSnap!.journalScopeCount).toBe(0);
-			expect(maintenanceSnap!.pendingOutboxCount).toBe(0);
+			expect(maintenanceSnap.aheGenerationCount).toBe(0);
+			expect(maintenanceSnap.journalScopeCount).toBe(0);
+			expect(maintenanceSnap.pendingOutboxCount).toBe(0);
 		} finally {
 			await journalStore.close();
 		}
@@ -951,7 +951,7 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 			// reservation so same-store recovery observes the exact durable abandoned tail.
 			const signed1 = await sb.signFromBlock({
 				scope,
-				buildAndSign: async (authorSequence) => {
+				buildAndSign: (authorSequence) => {
 					const preimage1 = encodeCanonical({
 						anchor: jScope.anchorDigest,
 						author: scope.author,
@@ -968,7 +968,9 @@ describe("Wave 2 Rank 6: Node Slice 14b Single-Commit Strict Coordinator", () =>
 					const sig1 = new Uint8Array(64).fill(0x7d);
 					const env1 = Object.freeze({ canonicalPreimageBytes: preimage1, digest: digest1, signature: sig1 });
 					const rec1 = Object.freeze({ authorSequence, envelope: env1, scope });
-					return Object.freeze({ authorSequence, envelope: env1, issuedRecord: rec1, outboxEntry: rec1 });
+					return Promise.resolve(
+						Object.freeze({ authorSequence, envelope: env1, issuedRecord: rec1, outboxEntry: rec1 })
+					);
 				},
 			});
 			expect((await sb.inspectSequenceBlockState(scope))?.activeReservation?.cursor).toBe(2);

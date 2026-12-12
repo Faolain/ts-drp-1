@@ -8,6 +8,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { allowOutOfBandWrites } from "./fixtures/out-of-band-sqlite.js";
 import {
 	P4_NODE_DEATH_TUPLES,
 	P4_NODE_METHODS,
@@ -16,7 +17,6 @@ import {
 	P4_NODE_SQLITE_CATALOG,
 } from "./fixtures/phase-3a1b-p4-node-contract.js";
 import * as nodePreload from "./fixtures/phase-3a1b-p4-node-preload.mjs";
-import { allowOutOfBandWrites } from "./fixtures/out-of-band-sqlite.js";
 import {
 	isPhase3a1bP4NodeMutationScopeRead,
 	referencesPhase3a1bP4NodeTable,
@@ -427,7 +427,7 @@ describe("bounded replay pages", () => {
 				expect(ready).toMatchObject({ ok: true, ready: true });
 				// An orphan row is still read before the original absent-header result.
 				foreign.exec("DELETE FROM scopes");
-				const invoke = () =>
+				const invoke = (): Promise<Readonly<Record<string, unknown>>> =>
 					operation === "readiness"
 						? store.readiness({ scope: values.scope })
 						: store.readPage({ scope: values.scope, snapshot: ready.snapshot });
@@ -896,7 +896,7 @@ describe("SQLite bounded snapshot validation ownership", () => {
 				// A legal second-facade commit in another scope changes SQLite's
 				// data_version, forcing a complete actual read of unchanged A rows.
 				expect(
-					await other!.appendAccepted({
+					await required(other).appendAccepted({
 						...background.local,
 						authorSequence,
 						vertexDigest: (authorSequence + 10).toString(16).padStart(64, "0"),
@@ -1891,7 +1891,7 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 		for (const entry of pin.history.slice(1)) {
 			expect(entry.row, `history entry ${entry.version} cites no decision row`).not.toBeNull();
 			expect(
-				rows.has(entry.row!),
+				rows.has(required(entry.row)),
 				`history entry ${entry.version} cites row ${entry.row}, not in ${pin.decisionLog}`
 			).toBe(true);
 		}
@@ -2312,3 +2312,8 @@ describe.skipIf(!RUN_LONG)("D.93.34 p4-b genuine Node SIGKILL roster", () => {
 		}
 	}, 60_000);
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

@@ -1,12 +1,12 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	authorizeLatchedApplicationWrite,
-	openCanonicalLatchedAclSnapshot,
-	stageLatchedAclOperations,
 	type LatchedAclGroup,
 	type LatchedAclMember,
 	type LatchedAclOperation,
 	type LatchedAclSnapshot,
+	openCanonicalLatchedAclSnapshot,
+	stageLatchedAclOperations,
 } from "@ts-drp/protocol-v3/latched-acl";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -118,7 +118,7 @@ export function stageOpenBoundary(
 		const groups =
 			shape === "writer-only" ? (["writer"] as const) : (["admin", "finality", "referee", "writer"] as const);
 		for (const group of groups) {
-			grants.push(Object.freeze({ actor: genesis.members[0]!.author, group, kind: "grant", target: author(index) }));
+			grants.push(Object.freeze({ actor: genesis.members[0].author, group, kind: "grant", target: author(index) }));
 		}
 	}
 	const granted = stageLatchedAclOperations({ operations: Object.freeze(grants), snapshot: genesis });
@@ -157,6 +157,9 @@ function lookupSnapshot(permissionless: boolean): LatchedAclSnapshot {
 	return opened.snapshot;
 }
 
+/**
+ *
+ */
 export function measureMembershipLookups(): Readonly<{
 	readonly decisionsMatch: boolean;
 	readonly memberIterationsAfterOpen: number;
@@ -178,7 +181,7 @@ export function measureMembershipLookups(): Readonly<{
 		for (const snapshot of snapshots) {
 			for (let vertex = 0; vertex < W0_VERTEX_SAMPLE_COUNT; vertex += 1) {
 				const selectedAuthor =
-					vertex % 23 < snapshot.members.length ? snapshot.members[vertex % 23]!.author : author(100);
+					vertex % 23 < snapshot.members.length ? snapshot.members[vertex % 23].author : author(100);
 				const member = snapshot.members.find(({ author: candidate }) => candidate === selectedAuthor);
 				const expected = member !== undefined && (snapshot.permissionless || member.groups.includes("writer"));
 				const actual = authorizeLatchedApplicationWrite({ author: selectedAuthor, snapshot });
@@ -199,6 +202,9 @@ export function source(relative: string): string {
 	return readFileSync(resolve(relative), "utf8");
 }
 
+/**
+ *
+ */
 export function silentCreatorCloseOversizeSites(): readonly string[] {
 	const creatorClose = source("packages/node/src/creator-close.ts");
 	const sites: string[] = [];
@@ -217,6 +223,9 @@ export interface CapacitySourceAudit {
 	readonly parameterValueIsDefaultedByBuilders: boolean;
 }
 
+/**
+ *
+ */
 export function auditPerAuthorCapacitySource(): CapacitySourceAudit {
 	const live = source("packages/node/src/v3-live.ts");
 	const tree = ts.createSourceFile("v3-live.ts", live, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);

@@ -1,4 +1,3 @@
-import { LIVE_RUNTIME_EXPORTS, LIVE_DECLARATIONS, NODE_EXPORTS } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type {
 	DurableIssuanceOutboxRecord,
@@ -16,13 +15,7 @@ import path from "node:path";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
-vi.hoisted(() => {
-	const originalWarn = console.warn;
-	vi.spyOn(console, "warn").mockImplementation((...values: unknown[]) => {
-		if (values[0] !== "::v3-ingress") Reflect.apply(originalWarn, console, values);
-	});
-});
-
+import { LIVE_DECLARATIONS, LIVE_RUNTIME_EXPORTS, NODE_EXPORTS } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import {
 	createGenuinePreparedV3Fixture,
 	type GenuinePreparedV3Fixture,
@@ -39,6 +32,13 @@ import {
 	type V3PlaneActivationInputContract,
 	type V3PlaneActivationResultContract,
 } from "./fixtures/phase-3a1b-p3/seam3-contract.js";
+
+vi.hoisted(() => {
+	const originalWarn = console.warn;
+	vi.spyOn(console, "warn").mockImplementation((...values: unknown[]) => {
+		if (values[0] !== "::v3-ingress") Reflect.apply(originalWarn, console, values);
+	});
+});
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const LIVE_OWNER = path.join(ROOT, "packages/node/src/v3-live.ts");
@@ -2399,7 +2399,7 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 		expect(manifest.dependencies["@ts-drp/seal"]).toBe("0.11.0");
 		expect(manifest.exports).toEqual(NODE_EXPORTS);
 		const lock = source("pnpm-lock.yaml");
-		const importer = lock.split("\n  packages/node:\n")[1]?.split(/\n  [^\s]/u)[0] ?? "";
+		const importer = lock.split("\n  packages/node:\n")[1]?.split(/\n {2}[^\s]/u)[0] ?? "";
 		expect(exactNodeIssuanceImporterCount(importer)).toBe(1);
 		expect(nodeBoundaryViolations(manifestText, importer)).toEqual([]);
 

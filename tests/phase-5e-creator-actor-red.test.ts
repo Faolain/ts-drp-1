@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { prepareCreatorClose } from "@ts-drp/protocol-v3/creator-close";
 import {
+	type CreatorSigningDependencyRead,
 	readCreatorCloseSigningFramesForSizing,
 	reconstructCreatorFinalizedEvidence,
 	verifyCreatorFinalizedEvidence,
@@ -24,6 +25,8 @@ import {
 	REQUIRED_RED_PATHS,
 } from "./fixtures/phase-5e-v3/creator-actor-contract.js";
 import type { CreatorActorHarness } from "./fixtures/phase-5e-v3/creator-actor-driver.js";
+import { requiredValue } from "./fixtures/required-value.js";
+import type { SigningDependencyObservation as NativeSigningObservation } from "../packages/seal/src/storage-port.js";
 import { SIGNING_PARTICIPANT_SCHEMA_AUTHORITY } from "../packages/storage-browser/src/internal/schema-idb.js";
 import { openInternalSealVoteStore } from "../packages/storage-browser/src/internal/seal-vote-store.js";
 
@@ -391,16 +394,27 @@ afterEach(async () => {
 	await Promise.all(openedDatabases.splice(0).map(async (databaseName) => deleteDatabase(databaseName)));
 });
 
-type SigningDependencyRead = import("@ts-drp/seal/creator").CreatorSigningDependencyRead;
-type NativeSigningObservation = import("@ts-drp/seal/internal/storage-port").SigningDependencyObservation;
 type SigningObservationSource = "vote" | "evidence";
 type DependencyActor = CreatorActorHarness["actor"] & {
-	acquireRecoveryDependencies(trusts: readonly unknown[]): Promise<SigningDependencyRead>;
+	acquireRecoveryDependencies(trusts: readonly unknown[]): Promise<CreatorSigningDependencyRead>;
+};
+
+type SigningObservationState = {
+	alter?: "qc" | "signature" | "state" | "incarnation" | "order";
+	revoked?: SigningObservationSource;
+	failRelease?: SigningObservationSource;
+	delivered: Partial<Record<SigningObservationSource, readonly Uint8Array[]>>;
 };
 
 // Original signed actor/native observations, with only the selected observation
 // delivery/check boundary perturbed. No cryptographic verifier is substituted.
-async function signingObservationFixture() {
+async function signingObservationFixture(): Promise<{
+	harness: CreatorActorHarness;
+	actor: DependencyActor;
+	state: SigningObservationState;
+	counters: Record<SigningObservationSource, { reads: number; checks: number; releases: number }>;
+	acquire(): Promise<CreatorSigningDependencyRead>;
+}> {
 	const voteIntent = await import("../packages/seal/src/internal/seal-vote-intent.js");
 	const evidenceIntent = await import("@ts-drp/seal/internal/creator-close-intent");
 	const resolveVote = voteIntent.resolveSealStorePort;
@@ -408,12 +422,7 @@ async function signingObservationFixture() {
 	// A successful read joins its raw capture before verification, then reacquires
 	// fresh native views and checks the entire image again. Invalid input stops before reacquisition.
 	const counters = { vote: { reads: 0, checks: 0, releases: 0 }, evidence: { reads: 0, checks: 0, releases: 0 } };
-	const state: {
-		alter?: "qc" | "signature" | "state" | "incarnation" | "order";
-		revoked?: SigningObservationSource;
-		failRelease?: SigningObservationSource;
-		delivered: Partial<Record<SigningObservationSource, readonly Uint8Array[]>>;
-	} = { delivered: {} };
+	const state: SigningObservationState = { delivered: {} };
 	const wrap = (source: SigningObservationSource, observation: NativeSigningObservation): NativeSigningObservation =>
 		Object.freeze({
 			...observation,
@@ -423,7 +432,7 @@ async function signingObservationFixture() {
 					: observation.control,
 			readExactCanonicalRows() {
 				counters[source].reads++;
-				const deliver = (rows: readonly Uint8Array[]) => {
+				const deliver = (rows: readonly Uint8Array[]): readonly Uint8Array[] => {
 					state.delivered[source] = rows;
 					return rows;
 				};
@@ -446,7 +455,7 @@ async function signingObservationFixture() {
 							else {
 								const carrier = frame[2].carrier as Record<string, unknown>;
 								const signature = (carrier.signature as Uint8Array).slice();
-								signature[0] = signature[0]! ^ 1;
+								signature[0] = signature[0] ^ 1;
 								frame[2].carrier = { ...carrier, signature };
 							}
 							changed = true;
@@ -473,8 +482,8 @@ async function signingObservationFixture() {
 		if (original?.acquireSigningDependencyObservation === undefined) return original;
 		return {
 			...original,
-			acquireSigningDependencyObservation: async (input) =>
-				wrap("vote", await original.acquireSigningDependencyObservation!(input)),
+			acquireSigningDependencyObservation: async (input): Promise<NativeSigningObservation> =>
+				wrap("vote", await requiredValue(original.acquireSigningDependencyObservation).call(original, input)),
 		};
 	});
 	const evidence = vi.spyOn(evidenceIntent, "resolveCreatorCloseEvidenceStore").mockImplementation((value) => {
@@ -482,8 +491,8 @@ async function signingObservationFixture() {
 		if (original?.acquireSigningDependencyObservation === undefined) return original;
 		return {
 			...original,
-			acquireSigningDependencyObservation: async (input) =>
-				wrap("evidence", await original.acquireSigningDependencyObservation!(input)),
+			acquireSigningDependencyObservation: async (input): Promise<NativeSigningObservation> =>
+				wrap("evidence", await requiredValue(original.acquireSigningDependencyObservation).call(original, input)),
 		};
 	});
 	const databaseName = `phase5e-signing-image-${crypto.randomUUID()}`;
@@ -511,7 +520,7 @@ async function signingObservationFixture() {
 	return {
 		harness: {
 			...harness,
-			close: async () => {
+			close: async (): Promise<void> => {
 				try {
 					await owned.close();
 				} finally {
@@ -523,7 +532,8 @@ async function signingObservationFixture() {
 		actor: harness.actor as DependencyActor,
 		state,
 		counters,
-		acquire: () => (harness.actor as DependencyActor).acquireRecoveryDependencies([harness.closeInput.currentTrust]),
+		acquire: (): Promise<CreatorSigningDependencyRead> =>
+			(harness.actor as DependencyActor).acquireRecoveryDependencies([harness.closeInput.currentTrust]),
 	};
 }
 
@@ -549,7 +559,7 @@ describe("Phase 5e durable creator actor RED", () => {
 			opening.mockClear();
 			const next = await f.acquire();
 			try {
-				expect(next.readExactCanonicalRows()).toEqual(expected!);
+				expect(next.readExactCanonicalRows()).toEqual(expected);
 				expect(
 					next
 						.readExactCanonicalRows()
@@ -560,16 +570,16 @@ describe("Phase 5e durable creator actor RED", () => {
 				expect(qcs).toHaveBeenCalledTimes(0);
 				expect(opening).toHaveBeenCalledTimes(2); // Fresh role and own-evidence keys; successor content is the reused fact.
 				for (const [input] of opening.mock.calls) expect(input.trust).toBe(f.harness.closeInput.currentTrust);
-				expect(opening.mock.calls[0]![0].signerPublicKey).toEqual(opening.mock.calls[1]![0].signerPublicKey);
+				expect(opening.mock.calls[0][0].signerPublicKey).toEqual(opening.mock.calls[1][0].signerPublicKey);
 				expect(f.counters.vote.reads).toBe(4);
 				expect(f.counters.evidence.reads).toBe(4);
 				const outward = next.readExactCanonicalRows();
 				outward.forEach((bytes) => bytes.fill(0xff));
-				expect(next.readExactCanonicalRows()).toEqual(expected!);
+				expect(next.readExactCanonicalRows()).toEqual(expected);
 				const checks = [f.counters.vote.checks, f.counters.evidence.checks];
-				await next.checkWhile(async () => undefined);
-				expect(f.counters.vote.checks).toBe(checks[0]! + 2);
-				expect(f.counters.evidence.checks).toBe(checks[1]! + 2);
+				await next.checkWhile(() => Promise.resolve());
+				expect(f.counters.vote.checks).toBe(checks[0] + 2);
+				expect(f.counters.evidence.checks).toBe(checks[1] + 2);
 			} finally {
 				await next.release();
 			}
@@ -614,7 +624,7 @@ describe("Phase 5e durable creator actor RED", () => {
 			qcs.mockClear();
 			const next = await f.acquire();
 			try {
-				expect(next.readExactCanonicalRows()).toEqual(expected!);
+				expect(next.readExactCanonicalRows()).toEqual(expected);
 				expect(qcs.mock.calls.length).toBeGreaterThan(0);
 			} finally {
 				await next.release();
@@ -650,7 +660,7 @@ describe("Phase 5e durable creator actor RED", () => {
 			voting.mockClear();
 			const second = await f.acquire();
 			try {
-				expect(second.readExactCanonicalRows()).toEqual(expected!);
+				expect(second.readExactCanonicalRows()).toEqual(expected);
 				expect(voting).toHaveBeenCalledTimes(0);
 			} finally {
 				await second.release();
@@ -705,9 +715,9 @@ describe("Phase 5e durable creator actor RED", () => {
 			const changed = await f.acquire();
 			try {
 				expect(voting).toHaveBeenCalledTimes(0);
-				const voteRows = f.state.delivered.vote!;
+				const voteRows = requiredValue(f.state.delivered.vote);
 				expect(f.state.delivered.evidence).toEqual([...voteRows].reverse());
-				expect(changed.readExactCanonicalRows()).toEqual([...voteRows, ...f.state.delivered.evidence!]);
+				expect(changed.readExactCanonicalRows()).toEqual([...voteRows, ...requiredValue(f.state.delivered.evidence)]);
 			} finally {
 				await changed.release();
 			}
@@ -741,7 +751,7 @@ describe("Phase 5e durable creator actor RED", () => {
 				try {
 					expect(qcs).toHaveBeenCalledTimes(0);
 					f.state.revoked = source;
-					await expect(warm.checkWhile(async () => undefined)).rejects.toThrow(`revoked-${source}`);
+					await expect(warm.checkWhile(() => Promise.resolve())).rejects.toThrow(`revoked-${source}`);
 				} finally {
 					await warm.release();
 					Reflect.deleteProperty(f.state, "revoked");
@@ -858,7 +868,7 @@ describe("Phase 5e durable creator actor RED", () => {
 					const pristine = rows.map((bytes) => bytes.slice());
 					for (const bytes of rows) bytes.fill(0xff);
 					expect(read.readExactCanonicalRows()).toEqual(pristine);
-					await read.checkWhile(async () => undefined);
+					await read.checkWhile(() => Promise.resolve());
 				} finally {
 					await read.release();
 				}
@@ -936,7 +946,7 @@ describe("Phase 5e durable creator actor RED", () => {
 				const read = await fixture.acquire();
 				try {
 					fixture.state.revoked = source;
-					await expect(read.checkWhile(async () => undefined)).rejects.toThrow(`revoked-${source}`);
+					await expect(read.checkWhile(() => Promise.resolve())).rejects.toThrow(`revoked-${source}`);
 				} finally {
 					await read.release();
 				}
@@ -970,7 +980,7 @@ describe("Phase 5e durable creator actor RED", () => {
 				expect(fixture.counters.vote.releases).toBe(1);
 				expect(fixture.counters.evidence.releases).toBe(1);
 				expect(() => read.readExactCanonicalRows()).toThrow("unavailable");
-				await expect(read.checkWhile(async () => undefined)).rejects.toThrow("unavailable");
+				await expect(read.checkWhile(() => Promise.resolve())).rejects.toThrow("unavailable");
 			} finally {
 				resume();
 				await admitted;
@@ -1005,7 +1015,7 @@ describe("Phase 5e durable creator actor RED", () => {
 			});
 			expect(store.incarnation).toMatch(/^[0-9a-f]{32,}$/u);
 		} finally {
-			store.close();
+			await store.close();
 		}
 	});
 

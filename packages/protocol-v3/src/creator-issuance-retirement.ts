@@ -1,4 +1,3 @@
-import { verifyEd25519 } from "./internal/ed25519-verify.js";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 
@@ -7,6 +6,7 @@ import {
 	type CreatorIssuanceRetirementSigningRequest,
 	mintCreatorIssuanceRetirementSigningRequest,
 } from "./internal/creator-issuance-retirement-signing-request.js";
+import { verifyEd25519 } from "./internal/ed25519-verify.js";
 import { resolveCreatorAnchorTrustMaterial } from "./internal/seal-authority-custody.js";
 
 export const CREATOR_ISSUANCE_RETIREMENT_KIND = "drp-creator-issuance-retirement-state" as const;

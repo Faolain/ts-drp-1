@@ -1,5 +1,5 @@
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";

@@ -1,11 +1,16 @@
 /** Shared closed promotion shape and intrinsic carrier capture; none of these facts grant authority. */
 const digest = /^[0-9a-f]{64}$/u;
 const typed = Object.getPrototypeOf(Uint8Array.prototype);
-const tagGetter = Object.getOwnPropertyDescriptor(typed, Symbol.toStringTag)!.get!;
-const lengthGetter = Object.getOwnPropertyDescriptor(typed, "byteLength")!.get!;
-const offsetGetter = Object.getOwnPropertyDescriptor(typed, "byteOffset")!.get!;
-const bufferGetter = Object.getOwnPropertyDescriptor(typed, "buffer")!.get!;
-const bufferLengthGetter = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")!.get!;
+function requiredGetter(prototype: object, key: PropertyKey): () => unknown {
+	const getter = Object.getOwnPropertyDescriptor(prototype, key)?.get;
+	if (getter === undefined) throw new TypeError("Missing typed-array getter");
+	return getter;
+}
+const tagGetter = requiredGetter(typed, Symbol.toStringTag);
+const lengthGetter = requiredGetter(typed, "byteLength");
+const offsetGetter = requiredGetter(typed, "byteOffset");
+const bufferGetter = requiredGetter(typed, "buffer");
+const bufferLengthGetter = requiredGetter(ArrayBuffer.prototype, "byteLength");
 const resizableGetter = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "resizable")?.get;
 const set = Uint8Array.prototype.set;
 

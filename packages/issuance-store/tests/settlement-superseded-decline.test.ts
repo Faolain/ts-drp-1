@@ -54,9 +54,10 @@ describe("a source the drain declines as superseded", () => {
 		const next = copySettlementPlan({ ...plan([declined]), revision: 2 } as SettlementPlan, scope);
 		expect(current).toBeDefined();
 		expect(next).toBeDefined();
-		expect(() => assertSettlementPlanProgressTransition(current!, next!)).not.toThrow();
+		if (current === undefined || next === undefined) throw new Error("Expected settlement plans");
+		expect(() => assertSettlementPlanProgressTransition(current, next)).not.toThrow();
 		// Never undone, and never changed to another reason.
-		expect(() => assertSettlementPlanProgressTransition(next!, { ...current!, revision: 3 })).toThrow();
+		expect(() => assertSettlementPlanProgressTransition(next, { ...current, revision: 3 })).toThrow();
 		const other = copySettlementPlan(
 			{
 				...plan([{ ...declined, handedBack: { fromIntent: 0, reason: "admission-rejected" } }]),
@@ -64,7 +65,8 @@ describe("a source the drain declines as superseded", () => {
 			} as SettlementPlan,
 			scope
 		);
-		expect(() => assertSettlementPlanProgressTransition(next!, other!)).toThrow();
+		if (other === undefined) throw new Error("Expected alternative plan");
+		expect(() => assertSettlementPlanProgressTransition(next, other)).toThrow();
 	});
 
 	it("never declines a replaced entry", () => {

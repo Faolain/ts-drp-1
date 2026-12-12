@@ -6,9 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
-import { createBrowserDurableLiveJournalStore } from "../packages/storage-browser/src/live-journal.js";
+
 import { anchorMaterial } from "./fixtures/journal-anchor-read/material.js";
+import { requiredValue } from "./fixtures/required-value.js";
+import { createBrowserDurableLiveJournalStore } from "../packages/storage-browser/src/live-journal.js";
+import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
 
 const request = <T>(value: IDBRequest<T>): Promise<T> =>
 	new Promise((resolve, reject) => {
@@ -27,9 +29,9 @@ it.each(["sqlite", "indexeddb"] as const)(
 				backend === "sqlite"
 					? createNodeDurableLiveJournalStore({ primaryFilename: name })
 					: await createBrowserDurableLiveJournalStore({ primaryDatabaseName: name });
-			const read = store.readClosedMembership!,
-				image = store.readRetirementImage!,
-				record = store.recordClosedMembership!;
+			const read = requiredValue(store.readClosedMembership),
+				image = requiredValue(store.readRetirementImage),
+				record = requiredValue(store.recordClosedMembership);
 			const material = anchorMaterial(0),
 				scope = material.scope;
 			const bytes = encodeCanonical({ kind: "opaque-test-evidence", payload: new Uint8Array(262144).fill(19) });
@@ -103,7 +105,9 @@ it("SQLite membership export uses one bounded scope query without scanning accep
 			return original.call(this, value);
 		});
 		try {
-			expect(await store.readClosedMembership!({ scope: material.scope, maxBytes: 1 })).toEqual({
+			expect(
+				await requiredValue(store.readClosedMembership).call(store, { scope: material.scope, maxBytes: 1 })
+			).toEqual({
 				ok: true,
 				kind: "missing",
 			});

@@ -155,7 +155,7 @@ async function reopenAfterGap(gap: number) {
 			writerAuthor = rowValue((await writer.published(null))[0]).author;
 			await wire.pause();
 			const before = epoch;
-			while (epoch < before + gap) epoch = await rollCreator(creator, async () => undefined, ordinal);
+			while (epoch < before + gap) epoch = await rollCreator(creator, () => Promise.resolve(undefined), ordinal);
 			wire.resume();
 			await wire.caughtUp(epoch, 60_000);
 			await rows.toWriter();

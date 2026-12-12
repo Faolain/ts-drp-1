@@ -29,7 +29,7 @@ const aclBytes = encodeCanonical(contract.acl);
 const DEFAULT_LIMIT = 32_768;
 const ROOM_LIMIT = 131_072;
 
-function runtime() {
+function runtime(): ReturnType<typeof prepareBlueprintRuntime> {
 	const admission = prepareBlueprintAdmission({
 		canonicalBlueprintPackageBytes: packageBytes,
 		expectedBlueprintDigest: blueprintDigest,
@@ -43,7 +43,10 @@ function runtime() {
 }
 
 /** A signed snapshot whose application state is about `bytes` canonical bytes. */
-function snapshotOfState(prepared: Awaited<ReturnType<typeof runtime>>, bytes: number) {
+function snapshotOfState(
+	prepared: Awaited<ReturnType<typeof runtime>>,
+	bytes: number
+): { exported: ReturnType<typeof exportBlueprintSnapshotPayload>; stateBytes: number } {
 	const map: Record<string, string> = {};
 	for (let index = 0; encodeCanonical({ map, set: [], total: 1 }).byteLength < bytes; index++)
 		map[`k${String(index).padStart(5, "0")}`] = "v".repeat(200);
@@ -72,7 +75,7 @@ function importWith(
 	prepared: Awaited<ReturnType<typeof runtime>>,
 	exported: ReturnType<typeof snapshotOfState>["exported"],
 	extra: Readonly<Record<string, unknown>>
-) {
+): ReturnType<typeof importBlueprintSnapshotPayload> {
 	return importBlueprintSnapshotPayload({
 		exactCanonicalPayloadBytes: exported.exactCanonicalPayloadBytes,
 		expectedAnchor: contract.metadata.anchor,
@@ -119,10 +122,15 @@ describe("a snapshot import bounds the application state by the room's limit", (
 		const inputs: Record<string, unknown>[] = [];
 		const machine = {};
 		const bindings = {
-			latchedAclPreview: () => ({ next: { acl: true } }),
-			liveSnapshotMetadata: () => ({ anchor: "a", archiveIndexRoot: "r", epoch: 2, objectId: "room" }),
+			latchedAclPreview: (): { next: { acl: boolean } } => ({ next: { acl: true } }),
+			liveSnapshotMetadata: (): { anchor: string; archiveIndexRoot: string; epoch: number; objectId: string } => ({
+				anchor: "a",
+				archiveIndexRoot: "r",
+				epoch: 2,
+				objectId: "room",
+			}),
 			encodeCanonical: (): Uint8Array<ArrayBuffer> => new Uint8Array(1),
-			importBlueprintSnapshotPayload: (input: Record<string, unknown>) => {
+			importBlueprintSnapshotPayload: (input: Record<string, unknown>): { machine: Record<string, never> } => {
 				inputs.push(input);
 				return { machine };
 			},

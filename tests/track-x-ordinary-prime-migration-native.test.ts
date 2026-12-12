@@ -41,7 +41,13 @@ afterEach(async () => {
 	expect(await closeFixtures()).toEqual([]);
 });
 
-const block = (id: string, x: number) => ({ action: "placeBlock", id, kind: "stone", x, y: 1 });
+const block = (id: string, x: number): { action: string; id: string; kind: string; x: number; y: number } => ({
+	action: "placeBlock",
+	id,
+	kind: "stone",
+	x,
+	y: 1,
+});
 const blockIds = (peer: ReadinessHoldPeer): string[] =>
 	((peer.room.projection() as { blocks?: { id: string }[] }).blocks ?? []).map((each) => each.id).sort();
 
@@ -65,7 +71,10 @@ async function blocksArrive(peer: ReadinessHoldPeer, ids: readonly string[]): Pr
  * @param host - An optional wrapper of the reopened creator's storage host.
  * @returns The reopened creator, what it sends, and the target's invite and object id.
  */
-async function migrated(fixture: ReadinessHoldRoom, host?: (host: V3RoomStorageHost) => V3RoomStorageHost) {
+async function migrated(
+	fixture: ReadinessHoldRoom,
+	host?: (host: V3RoomStorageHost) => V3RoomStorageHost
+): Promise<{ creator: ReadinessHoldPeer; sent: Message[]; target: Target }> {
 	const source = await fixture.open(0);
 	await source.room.issue(block("before-migration", 1));
 	const nonce = new Uint8Array(32).fill(0x72);
@@ -86,12 +95,14 @@ async function migrated(fixture: ReadinessHoldRoom, host?: (host: V3RoomStorageH
 		reopen: true,
 		...(host === undefined ? {} : { host }),
 		onNetwork: (networkNode) => {
-			Reflect.set(networkNode, "publishMessage", async (_topic: string, message: Message) => {
+			Reflect.set(networkNode, "publishMessage", (_topic: string, message: Message) => {
 				sent.push(message);
-				return true;
+				return Promise.resolve(true);
 			});
-			Reflect.set(networkNode, "sendMessage", async (_peer: string, message: Message) => {
+			Reflect.set(networkNode, "sendMessage", (_peer: string, message: Message) => {
 				sent.push(message);
+
+				return Promise.resolve();
 			});
 		},
 	});
@@ -106,7 +117,10 @@ async function migrated(fixture: ReadinessHoldRoom, host?: (host: V3RoomStorageH
  * @param joined - The migrated creator and what it sends.
  * @returns The Writer, once its projection holds the migrated state.
  */
-async function joinTarget(fixture: ReadinessHoldRoom, joined: Awaited<ReturnType<typeof migrated>>) {
+async function joinTarget(
+	fixture: ReadinessHoldRoom,
+	joined: Awaited<ReturnType<typeof migrated>>
+): Promise<ReadinessHoldPeer> {
 	const writer = await fixture.open(1, { room: joined.target });
 	joined.sent.length = 0;
 	await joined.creator.republish();
@@ -137,7 +151,9 @@ async function admitWriterRows(
  * @param slice - Events in order.
  * @returns One entry per prime report.
  */
-const primes = (slice: readonly Event[]) =>
+const primes = (
+	slice: readonly Event[]
+): { epoch: unknown; phase: unknown; ok: unknown; before: Readonly<Record<string, unknown>> }[] =>
 	slice.flatMap((event, index) =>
 		event.kind === PRIME ? [{ epoch: event.epoch, phase: event.phase, ok: event.ok, before: slice[index - 1] }] : []
 	);
@@ -284,13 +300,13 @@ it("a corrupted census read in the mandatory cold quote is still refused before 
 	const fixture = await readinessHoldRoom();
 	const joined = await migrated(fixture, (host) => ({
 		...host,
-		openJournal: async (name: string) => faulty(await host.openJournal(name)),
+		openJournal: async (name: string): Promise<Journal> => faulty(await host.openJournal(name)),
 	}));
 	const { creator, target } = joined;
 	const writer = await joinTarget(fixture, joined);
 	await writer.room.issue(block("writer-0", 2));
 	await admitWriterRows(fixture, creator, target, ["writer-0"]);
-	const scopeRows = () => fixture.publishedAfter(0, null, target.objectId);
+	const scopeRows = (): ReturnType<typeof fixture.publishedAfter> => fixture.publishedAfter(0, null, target.objectId);
 	const beforeOutbox = encodeCanonical(await scopeRows());
 	const beforeProjection = encodeCanonical(creator.room.projection());
 	const operation = block("after-fault", 3);

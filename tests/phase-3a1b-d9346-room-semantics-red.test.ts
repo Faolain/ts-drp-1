@@ -1,9 +1,9 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Vitest mock factories infer their closed controlled shapes. */
 import "fake-indexeddb/auto";
 import { encodeCanonical } from "@ts-drp/canonical";
-import { controlledCreatorInvite, controlledRoomHead } from "./fixtures/phase-3a1b-d9346/controlled-invite.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { controlledCreatorInvite, controlledRoomHead } from "./fixtures/phase-3a1b-d9346/controlled-invite.js";
 import type {
 	V3RoomAcceptedVertex,
 	V3RoomCreatorInviteMaterial,

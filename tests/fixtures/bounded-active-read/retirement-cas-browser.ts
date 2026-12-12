@@ -10,6 +10,7 @@ import {
 	type StoreResult,
 } from "../../../packages/storage/dist/src/index.js";
 import { createBrowserAheDurableStore } from "../../../packages/storage-browser/dist/src/index.js";
+import { requiredValue } from "../required-value.js";
 
 export type RetirementImageMutation = "unchanged" | "generation" | "promotion" | "cached-blob";
 
@@ -35,7 +36,7 @@ export async function retirementBoundCompletion(name: string): Promise<unknown> 
 		must(await store.promoteReference({ objectId, generationId, digest }));
 		must(await store.completeGeneration({ objectId, generationId }));
 		const head = must(await store.swapHead({ objectId, generationId, expectedHead: noHead })).head,
-			row = must(await store.readGenerationPage({ objectId, limit: 7 })).generations[0]!;
+			row = must(await store.readGenerationPage({ objectId, limit: 7 })).generations[0];
 		const preparation: AheRetirementPreparation = {
 			head,
 			floorEpoch: 0,
@@ -52,7 +53,7 @@ export async function retirementBoundCompletion(name: string): Promise<unknown> 
 					[2 ** i, new Uint8Array(32), new Uint8Array(32), 0, new Uint8Array(32), new Uint8Array(32), 0] as const
 			),
 		};
-		const acquire = store.acquireRetirementControl!.bind(store),
+		const acquire = requiredValue(store.acquireRetirementControl).bind(store),
 			generations = {
 				recordDigests: [must(digestBlob(encodeGenerationRecordV1(row)))],
 				identities: [{ generationId, identityDigest: aheRetirementGenerationIdentity(row) }],

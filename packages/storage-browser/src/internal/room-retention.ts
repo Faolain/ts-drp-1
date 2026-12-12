@@ -321,7 +321,11 @@ export async function applyRoomRetention(
 	if (writes > bounds.maxWrites) throw new RoomRetentionRefusal("RETENTION_CAPACITY", `${writes}>${bounds.maxWrites}`);
 	const targets = new Map<RoomRetentionOwner, RoomRetentionTarget>();
 	for (const draft of drafts) targets.set(draft.owner, await draft.compose(labels));
-	for (const draft of drafts) await draft.write(targets.get(draft.owner)!, book);
+	for (const draft of drafts) {
+		const target = targets.get(draft.owner);
+		if (target === undefined) throw new RoomRetentionRefusal("RETENTION_CORRUPT", "missing retirement target");
+		await draft.write(target, book);
+	}
 	const decision = decisionOf(
 		selection,
 		drafts,

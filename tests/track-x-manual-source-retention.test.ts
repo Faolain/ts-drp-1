@@ -1,16 +1,16 @@
 import { afterEach, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 import {
 	deliver,
 	install,
 	journalHolds,
+	type OutsideRowsRoom,
 	play,
 	protectedEpochs,
 	seal,
-	type OutsideRowsRoom,
 } from "./fixtures/track-x/outside-rows-room.js";
+import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 
 afterEach(async () => expect(await closeFixtures()).toEqual([]));
 

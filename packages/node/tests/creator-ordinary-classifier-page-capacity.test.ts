@@ -13,6 +13,11 @@ import { describe, expect, it } from "vitest";
 
 import { expectPresent } from "./helpers/expect-present.js";
 import { captureJournalRetirementDrainPlan } from "../../live-journal/src/retirement.js";
+import type {
+	createCreatorClosedRollbackProofAccounting,
+	createCreatorNoneResourceProgramCompiler,
+	evaluateCreatorNoneResourceProgramForSizing,
+} from "../src/internal/creator-closed-rollback-data.js";
 
 // Actual original classifier loop/guard and shared scalar/program expressions.
 // These are resource/branch controls, not membership, signature or native grants.
@@ -32,22 +37,35 @@ function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${js}`)(bindings) as T;
 }
 const limits = { maxBytes: 4_194_304, maxItems: 65_536, maxDepth: 128 };
+type Scope = typeof scope;
+type Group = { count: number; receivedFrameByteLengths: number[]; pageCount: number; localPossible: boolean };
+type NativeFrame = [string, (number | string)[], Record<string, string>];
+type ParsedFrame = { raw: Uint8Array; frame: NativeFrame; key: NativeFrame[1]; row: NativeFrame[2] };
+type Footprint = ReturnType<typeof canonicalValueResourceForSizing>;
+type Term = Parameters<ReturnType<typeof createCreatorNoneResourceProgramCompiler>["outputNumber"]>[1];
 const original = execute<{
-	compiler(): any;
-	evaluate(program: any, parameters: Map<string, number>): Map<string, number> | undefined;
-	book(initial: any[]): any;
-	nonlocal(rows: Uint8Array[], scope: any): boolean;
+	compiler: typeof createCreatorNoneResourceProgramCompiler;
+	evaluate: typeof evaluateCreatorNoneResourceProgramForSizing;
+	book: typeof createCreatorClosedRollbackProofAccounting;
+	nonlocal(rows: Uint8Array[], scope: Scope): boolean;
 	groups(
-		frames: any[],
+		frames: ParsedFrame[],
 		currentKey: string,
-		additional: any
+		additional: { count: number; frameByteLength: number; sourceKind: string }
 	): Map<string, { count: number; receivedFrameByteLengths: number[]; pageCount: number; localPossible: boolean }>;
-	prepared(projection: any, currentKey: string, additional: any): Map<string, any>;
-	classifierResult(input: any, compiler?: any): any;
-	collectible(source: any, key: string): 0 | 1;
-	replay(input: any): any;
-	fullReplay(input: any): any;
-	retained(cuts: any[], epoch: number): any[];
+	prepared(
+		projection: object,
+		currentKey: string,
+		additional: { count: number; frameByteLength: number; sourceKind: string }
+	): Map<string, unknown>;
+	classifierResult(
+		input: object,
+		compiler?: ReturnType<typeof createCreatorNoneResourceProgramCompiler>
+	): { resultTerm: Term; readinessTerm: Term; resultWidth: number; readinessCount: number };
+	collectible(source: object, key: string): 0 | 1;
+	replay(input: object): Scope[] | undefined;
+	fullReplay(input: object): { protectedReplayScopes: Scope[] };
+	retained<T>(cuts: T[], epoch: number): T[];
 }>(
 	`
 	${[
@@ -137,7 +155,12 @@ const scope = { objectId: "room", epoch: 1, anchorDigest: "a".repeat(64) },
 	author = "b".repeat(64),
 	digest = "c".repeat(64);
 const classify = execute<
-	(rows: Uint8Array[], scopes: any[], authenticated?: any[], append?: any) => { widths: number[]; records: any[] }
+	(
+		rows: Uint8Array[],
+		scopes: Scope[],
+		authenticated?: { scope: Scope }[],
+		append?: object
+	) => { widths: number[]; records: { rows?: object[] }[] }
 >(
 	`
 	${declaration("closedJournalScopeHasNonLocalRows")}
@@ -156,7 +179,12 @@ const classify = execute<
 		closedRetirementEqual: (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
 	}
 );
-const geometry = execute<(counts: number[], compiler?: any) => { row: any; pages: number[]; term: any }>(
+const geometry = execute<
+	(
+		counts: number[],
+		compiler?: ReturnType<typeof createCreatorNoneResourceProgramCompiler>
+	) => { row: Footprint; pages: number[]; term: Term }
+>(
 	`
 	return (counts,compiler) => {
 	 const backend=compiler?.backend(limits),primitive=backend?.primitive??(value=>canonicalPrimitiveResourceForSizing(value,limits));
@@ -188,11 +216,11 @@ const geometry = execute<(counts: number[], compiler?: any) => { row: any; pages
 );
 const descriptorGeometry = execute<
 	(
-		nativeFrames: any[],
+		nativeFrames: ParsedFrame[],
 		received: boolean,
-		compiler?: any,
-		replay?: any[]
-	) => { groups: Map<string, any>; rows: any[]; physicalRows: any }
+		compiler?: ReturnType<typeof createCreatorNoneResourceProgramCompiler>,
+		replay?: Scope[]
+	) => { groups: Map<string, Group>; rows: Footprint[]; physicalRows: Footprint }
 >(
 	`
 	return (nativeFrames,received,compiler,replay)=>{
@@ -222,19 +250,21 @@ const descriptorGeometry = execute<
 		creatorOrdinaryJournalScopeCollectibleForSizing: original.collectible,
 	}
 );
-const originalMembershipRow = execute<(kind: string, bytes: Uint8Array) => any>(
+const originalMembershipRow = execute<
+	(kind: string, bytes: Uint8Array) => { exactCanonicalNativeFrameBytes?: Uint8Array }
+>(
 	`
 	return (kind,bytes)=>{const rows=[],ordinal=Number.MAX_SAFE_INTEGER,authorSequence=Number.MAX_SAFE_INTEGER;
 	 ${membershipRow} return rows[0];};`,
 	{ author, digest, journalRetirementFrameDigest: () => digest }
 );
-const parsed = (rows: Uint8Array[]) =>
+const parsed = (rows: Uint8Array[]): ParsedFrame[] =>
 	rows.map((raw) => {
-		const frame = decodeCanonical(raw) as any[];
+		const frame = decodeCanonical(raw) as NativeFrame;
 		return { raw, frame, key: frame[1], row: frame[2] };
 	});
 const currentKey = JSON.stringify([scope.objectId, scope.epoch, scope.anchorDigest]);
-const parameters = (groups: Map<string, any>, replay?: any[]): Map<string, number> =>
+const parameters = (groups: Map<string, Group>, replay?: Scope[]): Map<string, number> =>
 	new Map(
 		[...groups.entries()].flatMap(
 			([key, group], index) =>
@@ -289,7 +319,7 @@ function frames(count: number, sql: boolean, received = false): Uint8Array[] {
 const historicalScope = { ...scope, epoch: 0 };
 const historical = (rows: Uint8Array[]): Uint8Array<ArrayBufferLike>[] =>
 	rows.map((bytes) => {
-		const frame = decodeCanonical(bytes) as any[];
+		const frame = decodeCanonical(bytes) as NativeFrame;
 		frame[1][1] = 0;
 		return encodeCanonical(frame);
 	});
@@ -339,7 +369,7 @@ describe("original all-local classifier page resource geometry", () => {
 				protectedRoleScopes: [],
 			}).protectedReplayScopes;
 		expect(replay).toEqual([currentScope, { objectId: scope.objectId, epoch: 1, anchorDigest: previous }]);
-		for (const item of replay) {
+		for (const item of expectPresent(replay)) {
 			expect(fullFuture).toContainEqual(item);
 			expect(fullCurrent).toContainEqual(item);
 		}
@@ -351,7 +381,7 @@ describe("original all-local classifier page resource geometry", () => {
 		])
 			expect(original.replay({ ...basis, ...changed })).toBeUndefined();
 		expect(original.replay({ ...basis, cuts: [{ ...cuts[0], objectId: "foreign-room" }] })).toBeUndefined();
-		const key = (item: any): string => JSON.stringify([item.objectId, item.epoch, item.anchorDigest]),
+		const key = (item: Scope): string => JSON.stringify([item.objectId, item.epoch, item.anchorDigest]),
 			owner = { maintenanceResourceFacts: { ordinaryJournalReplayScopes: replay } };
 		expect(original.collectible(owner, key(currentScope))).toBe(0);
 		expect(original.collectible(owner, key({ objectId: scope.objectId, epoch: 0, anchorDigest: genesis }))).toBe(1);
@@ -377,10 +407,10 @@ describe("original all-local classifier page resource geometry", () => {
 				expect(current.physicalRows.byteLength).toBeGreaterThan(current.rows[0].byteLength);
 				expect(values?.get("group.0.bytes")).toBe(current.rows[0].byteLength);
 				expect(cold.groups.size).toBe(current.groups.size);
-				expect(current.groups.get(currentKey).count).toBe(130); // Raw geometry was not filtered.
+				expect(expectPresent(current.groups.get(currentKey)).count).toBe(130); // Raw geometry was not filtered.
 			}
 		const invalid = frames(1, false).map((bytes) => {
-			const frame = decodeCanonical(bytes) as any[];
+			const frame = decodeCanonical(bytes) as NativeFrame;
 			frame[2].sourceKind = "corrupt";
 			return encodeCanonical(frame);
 		});
@@ -405,7 +435,11 @@ describe("original all-local classifier page resource geometry", () => {
 			},
 		};
 		const sourceImage = { imageDigest: digest, scopeCount: 2, rowCount: 2, byteCharge: 4096 };
-		const prefix = (selected: any) => ({ scope: selected, highWatermark: 1, rows: [row] });
+		const prefix = (selected: Scope): { scope: Scope; highWatermark: number; rows: (typeof row)[] } => ({
+			scope: selected,
+			highWatermark: 1,
+			rows: [row],
+		});
 		expect(() =>
 			captureJournalRetirementDrainPlan({ baseControl, sourceImage, prefixes: [prefix(oldScope), prefix(scope)] })
 		).toThrow("malformed-input");
@@ -424,7 +458,7 @@ describe("original all-local classifier page resource geometry", () => {
 		// does not select the protected group either.
 		for (const replay of [undefined, [{ ...scope, anchorDigest: "f".repeat(64) }]])
 			expect(
-				descriptorGeometry(parsed(raw), false, undefined, replay).rows.every((value: any) => value.byteLength > 2)
+				descriptorGeometry(parsed(raw), false, undefined, replay).rows.every((value) => value.byteLength > 2)
 			).toBe(true);
 	});
 	it("matches the original local/received membership descriptor fields while preserving full received frames", () => {
@@ -434,11 +468,11 @@ describe("original all-local classifier page resource geometry", () => {
 					const raw = frames(count, sql, received),
 						result = descriptorGeometry(parsed(raw), false);
 					const rows = raw.map((bytes) =>
-						originalMembershipRow((decodeCanonical(bytes) as any[])[2][sql ? "source_kind" : "sourceKind"], bytes)
+						originalMembershipRow((decodeCanonical(bytes) as NativeFrame)[2][sql ? "source_kind" : "sourceKind"], bytes)
 					);
 					rows.push(originalMembershipRow("local-issued", new Uint8Array(9000)));
 					expect(result.rows[0].byteLength).toBe(encodeCanonical(rows).byteLength);
-					expect(Object.keys(rows.at(-1)).sort()).toEqual([
+					expect(Object.keys(expectPresent(rows.at(-1))).sort()).toEqual([
 						"author",
 						"authorSequence",
 						"journalSequence",
@@ -449,7 +483,7 @@ describe("original all-local classifier page resource geometry", () => {
 						expect(rows[0].exactCanonicalNativeFrameBytes).toEqual(raw[0]);
 						expect(rows[0].exactCanonicalNativeFrameBytes).not.toBe(raw[0]);
 					}
-					expect(result.groups.get(currentKey).pageCount).toBe(received ? 0 : count + 1);
+					expect(expectPresent(result.groups.get(currentKey)).pageCount).toBe(received ? 0 : count + 1);
 				}
 	});
 	it("refreshes one compiled descriptor/page program when an all-local scope gains a received row", () => {
@@ -463,7 +497,7 @@ describe("original all-local classifier page resource geometry", () => {
 			for (const received of [false, true]) {
 				const raw = frames(129, sql, received),
 					current = descriptorGeometry(parsed(raw), received),
-					group = current.groups.get(currentKey);
+					group = expectPresent(current.groups.get(currentKey));
 				const input = parameters(current.groups);
 				input.set("count.0", group.pageCount);
 				input.set("successor", 1);
@@ -474,7 +508,7 @@ describe("original all-local classifier page resource geometry", () => {
 				expect(result?.get("pages")).toBe(geometry([group.pageCount, 1]).pages.reduce((a, b) => a + b, 0));
 				if (received) expect(group.receivedFrameByteLengths).toContain(raw[0].byteLength);
 			}
-		expect(cold.groups.get(currentKey).receivedFrameByteLengths).toEqual([]);
+		expect(expectPresent(cold.groups.get(currentKey)).receivedFrameByteLengths).toEqual([]);
 	});
 	it("keeps future unknown-kind descriptor maximum AND all-local page alternatives without granting a prefix", () => {
 		for (const sql of [false, true]) {
@@ -505,7 +539,7 @@ describe("original all-local classifier page resource geometry", () => {
 				).pageCount
 			).toBe(127);
 			const invalid = frames(1, sql).map((bytes) => {
-				const frame = decodeCanonical(bytes) as any[];
+				const frame = decodeCanonical(bytes) as NativeFrame;
 				frame[2][sql ? "source_kind" : "sourceKind"] = "unknown";
 				return encodeCanonical(frame);
 			});
@@ -578,7 +612,8 @@ describe("original all-local classifier page resource geometry", () => {
 			retainedScopes: [],
 			disposition: "retain-signed-headers-and-high-watermarks-no-drain",
 		};
-		const resource = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
+		const resource = (value: unknown): ReturnType<typeof canonicalValueResourceForSizing> =>
+			canonicalValueResourceForSizing(value, 128, limits, "exact");
 		for (const size of [1, 3, 127, 128, 129]) {
 			const nullPrefix = { scope, highWatermark: 1, rows: [row], snapshot: null },
 				tokenPrefix = { ...nullPrefix, snapshot: token };
@@ -632,7 +667,7 @@ describe("original all-local classifier page resource geometry", () => {
 		for (const sql of [false, true])
 			for (const count of [0, 1, 127, 128, 129, 256]) {
 				const result = classify(historical(frames(count, sql)), [historicalScope]);
-				const pages = result.records.filter((value) => Array.isArray(value.rows)),
+				const pages = result.records.filter((value): value is { rows: object[] } => Array.isArray(value.rows)),
 					capacity = geometry([count, 0]);
 				expect(pages).toHaveLength(Math.ceil(count / 128));
 				expect(capacity.pages).toHaveLength(pages.length);
@@ -674,9 +709,9 @@ describe("original all-local classifier page resource geometry", () => {
 				both = [...local, ...mixed];
 			expect(original.nonlocal(both, scope)).toBe(false);
 			const append = { author, authorSequence: 1, vertexDigest: digest };
-			expect(classify(both, [scope], [], append).records.find((value) => Array.isArray(value.rows)).rows).toHaveLength(
-				2
-			);
+			expect(
+				expectPresent(classify(both, [scope], [], append).records.find((value) => Array.isArray(value.rows))).rows
+			).toHaveLength(2);
 		}
 	});
 	it("evaluates the same compiled row/page expressions with fresh counts and no bootstrap PRE parameter", () => {

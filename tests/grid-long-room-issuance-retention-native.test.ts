@@ -223,7 +223,7 @@ async function gridLongRoomFixture() {
 				peerId: peer.peerId,
 				getAllPeers: () =>
 					peers.filter((other) => other !== peer && other.room !== undefined).map((other) => other.peerId),
-				sendMessage: async () => undefined,
+				sendMessage: () => Promise.resolve(undefined),
 			},
 			messageQueueManager: { subscribe: () => undefined, close: () => undefined },
 			ephemeralUnreliableWebRtcSnapshot: () => undefined,

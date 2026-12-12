@@ -1,10 +1,11 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native room helpers retain fixture types. */
-import { afterEach, expect, it } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { afterEach, expect, it } from "vitest";
+
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
 
 // Cross-version probe for the removed-author FENCE release (no format change, new law).
 // One store directory, two processes: "setup" removes the author and rolls past the

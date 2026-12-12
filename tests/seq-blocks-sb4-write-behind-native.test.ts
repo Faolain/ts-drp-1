@@ -1,6 +1,6 @@
-import { DatabaseSync } from "node:sqlite";
-import { MessageType, V3Envelope, type Message } from "@ts-drp/types";
 import { decodeCanonical } from "@ts-drp/canonical";
+import { type Message, MessageType, V3Envelope } from "@ts-drp/types";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
@@ -22,7 +22,10 @@ afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 });
 
-const placeBlock = (owner: string, ordinal: number) =>
+const placeBlock = (
+	owner: string,
+	ordinal: number
+): Readonly<{ action: "placeBlock"; id: `${string}-blk-${number}`; kind: "stone"; x: number; y: number }> =>
 	Object.freeze({
 		action: "placeBlock" as const,
 		id: `${owner}-blk-${ordinal}`,
@@ -190,7 +193,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			const importantSend = sentLog.find((e) => e.action === "installRoster");
 			expect(importantSend).toBeDefined();
 			// At least 1 issuance commit + 1 journal commit happened BEFORE installRoster hit the wire!
-			expect(importantSend!.commitsBeforeSend).toBeGreaterThanOrEqual(2);
+			expect(required(importantSend).commitsBeforeSend).toBeGreaterThanOrEqual(2);
 
 			// All earlier normal moves + important move are durable in the issuance store right away!
 			const durableRows = await fixture.publishedAfter(0, null);

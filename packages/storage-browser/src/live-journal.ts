@@ -392,14 +392,18 @@ function retirementNativeCarriers(raw: unknown, objectId: string): Readonly<Reco
 	if (r.objectId !== objectId) throw new CorruptLiveJournalError();
 	return r;
 }
-function nativeRetirementRecord(control: LiveJournalRetirementControl) {
+function nativeRetirementRecord(control: LiveJournalRetirementControl): {
+	planRecord?: Uint8Array<ArrayBufferLike> | undefined;
+	objectId: string;
+	record: Uint8Array<ArrayBufferLike>;
+} {
 	const bytes = encodeJournalRetirementNativeCarriers(control);
 	return capturedNativeRetirementRecord(control.objectId, bytes);
 }
 function capturedNativeRetirementRecord(
 	objectId: string,
 	bytes: Readonly<{ controlBytes: Uint8Array; planBytes?: Uint8Array }>
-) {
+): { planRecord?: Uint8Array<ArrayBufferLike> | undefined; objectId: string; record: Uint8Array<ArrayBufferLike> } {
 	return {
 		objectId,
 		record: bytes.controlBytes,
@@ -540,11 +544,16 @@ async function retirementSnapshot(
 			requestResult(rowsStore.count(range)),
 		]);
 		if (!journalRetirementImageCountsFit(scopeCount, rowCount)) throw new Error("retirement-fenced");
-		imageCapture = createJournalRetirementImageCapture();
+		const capture = createJournalRetirementImageCapture();
+		imageCapture = capture;
 		// The counts above already bound both stores. Visit each counted range in
 		// bounded pages inside this SAME transaction instead of one cursor round
 		// trip per row; values and key order are those the cursor walked.
-		const collect = async (store: IDBObjectStore, count: number, table: "scopes" | "acceptedEntries") => {
+		const collect = async (
+			store: IDBObjectStore,
+			count: number,
+			table: "scopes" | "acceptedEntries"
+		): Promise<{ rows: unknown[]; frames: Uint8Array<ArrayBufferLike>[] }> => {
 			const rows: unknown[] = [],
 				frames: Uint8Array[] = [];
 			await visitCountedRange(store, range, count + 1, (row, primaryKey) => {
@@ -552,9 +561,10 @@ async function retirementSnapshot(
 				// page is read. The same detached canonical segments own its
 				// optional frame and complete image; no native currency or
 				// authorization is retained/reused across transactions.
-				const frame = imageCapture!.append(table, row, captureRows ? primaryKey : undefined);
+				const frame = capture.append(table, row, captureRows ? primaryKey : undefined);
 				if (captureRows) {
-					frames.push(frame!);
+					if (frame === undefined) throw new Error("retirement-fenced");
+					frames.push(frame);
 				}
 				rows.push(row);
 			});
@@ -2820,7 +2830,8 @@ function createJournalStoreOver(
 				if (
 					(carriers === undefined) !== (basis.controlBytes === undefined) ||
 					(carriers !== undefined &&
-						(!sameBytes(carriers.controlBytes, basis.controlBytes!) ||
+						basis.controlBytes !== undefined &&
+						(!sameBytes(carriers.controlBytes, basis.controlBytes) ||
 							!sameNullableBytes(carriers.planBytes ?? null, basis.planBytes ?? null))) ||
 					observation.exactCanonicalControlCarriers.length !== expectedCarriers.length ||
 					observation.exactCanonicalControlCarriers.some(
@@ -3074,7 +3085,9 @@ function createJournalStoreOver(
 		return closePromise;
 	};
 
-	const acquireNativeReadReservation = async (input: { readonly objectId: string }) => {
+	const acquireNativeReadReservation = async (input: {
+		readonly objectId: string;
+	}): Promise<Readonly<{ check(): Promise<void>; release(): Promise<void> }>> => {
 		const blocked = unavailable();
 		if (blocked !== undefined) return Promise.reject(new Error(blocked.kind));
 		const objectId = captureNativeReadReservationInput(input);
@@ -3461,11 +3474,12 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 							sequence: control.sequence + 1,
 							active: { sequence: control.sequence + 1, preparation },
 						});
+						if (prepared.active === null) return retentionStale("journal:transition");
 						committed = captureJournalRetirementControl({
 							...prepared,
 							revision: control.revision + 2,
 							active: null,
-							completed: prepared.active!.preparation,
+							completed: prepared.active.preparation,
 						});
 					} catch {
 						return retentionStale("journal:transition");

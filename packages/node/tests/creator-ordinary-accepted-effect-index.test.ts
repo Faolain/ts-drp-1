@@ -77,7 +77,19 @@ function rollbackLocalInitializer(owner: string, name: string): string {
 	return matches[0];
 }
 
-function numericalLifecycleFixture() {
+function numericalLifecycleFixture(): {
+	api: { begin(): Promise<void>; release(): Promise<void>; state(): { released: boolean; writeStarted: boolean } };
+	numerical: { current: object | undefined };
+	events: string[];
+	frame: {
+		alive: boolean;
+		headerConsumersRevoked: boolean;
+		pending: Set<Promise<void>>;
+		accounting: object;
+		reader: object;
+	};
+	join(): void;
+} {
 	let join!: () => void;
 	const pending = new Promise<void>((resolve) => {
 		join = resolve;
@@ -178,7 +190,7 @@ function acceptedNumericalFixture(withWindow = false) {
 			throw new Error("unexpected repeated construction");
 		},
 	};
-	lifetime.resolveCurrentDimensions = evaluate<(...args: any[]) => unknown>(
+	lifetime.resolveCurrentDimensions = evaluate<(...args: unknown[]) => unknown>(
 		`function resolve(value, bytes) {
 		const issuanceBorrowAvailable = state.issuanceAvailable;
 		let preparedCapacityCapture;
@@ -207,8 +219,11 @@ function acceptedNumericalFixture(withWindow = false) {
 		}
 	);
 	const accepted: Uint8Array[][] = [];
-	const material = {
-		appendAccepted: (bytes: Uint8Array[]) => {
+	interface Material {
+		appendAccepted(bytes: Uint8Array[]): Material;
+	}
+	const material: Material = {
+		appendAccepted: (bytes: Uint8Array[]): Material => {
 			accepted.push(bytes.map((value) => value.slice()));
 			return material;
 		},
@@ -621,7 +636,7 @@ describe("original accepted-close numerical effect index", () => {
 		expect(api.retainedCreatorApplicationEffectForSizing(registration, row)).toBeUndefined();
 	});
 	it("preserves journal/native append-only identity and permits only appended original classified controls", () => {
-		const matches = evaluate<any>(
+		const matches = evaluate<(prior: object, next: object) => boolean>(
 			declaration("ordinaryApplicationResourceCursorMatches"),
 			"ordinaryApplicationResourceCursorMatches",
 			{}
@@ -671,8 +686,8 @@ describe("original accepted-close numerical effect index", () => {
 		};
 		const current = { value: { runtime: { graphVersion: 1 }, currentSignedPreimagesHaveSettlementSource: true } };
 		let checks = 0;
-		const make = (linked: unknown, rows: any = native) =>
-			evaluate<any>(
+		const make = (linked: unknown, rows: object = native): (() => object | undefined) =>
+			evaluate<() => object | undefined>(
 				`const applicationCursorFacts=${nestedExpression("applicationCursorFacts")};`,
 				"applicationCursorFacts",
 				{
@@ -719,20 +734,24 @@ describe("original accepted-close numerical effect index", () => {
 			lifetime = {};
 		let checks = 0,
 			unavailable = false;
-		const read = evaluate<any>(`const read=${nestedExpression("readApplicationResourceDelta")};`, "read", {
-			...common,
-			lifetime,
-			registration,
-			ordinaryApplicationResourceCursors: new Map([[cursor, prior]]),
-			applicationCursorFacts: () => ({}),
-			ordinaryApplicationResourceCursorMatches: () => true,
-			currentJournalCapture: rows,
-			nativeIssuanceCapture: { rows: { issued: [] } },
-			retainedCreatorApplicationEffectForSizing: (_owner: unknown, row: any) =>
-				unavailable ? undefined : row.exactCanonicalVertexBytes.slice(),
-			facts: { check: () => checks++ },
-		});
-		const delta = read.call(lifetime, cursor);
+		const read = evaluate<(cursor: object) => Uint8Array[] | undefined>(
+			`const read=${nestedExpression("readApplicationResourceDelta")};`,
+			"read",
+			{
+				...common,
+				lifetime,
+				registration,
+				ordinaryApplicationResourceCursors: new Map([[cursor, prior]]),
+				applicationCursorFacts: () => ({}),
+				ordinaryApplicationResourceCursorMatches: () => true,
+				currentJournalCapture: rows,
+				nativeIssuanceCapture: { rows: { issued: [] } },
+				retainedCreatorApplicationEffectForSizing: (_owner: unknown, row: { exactCanonicalVertexBytes: Uint8Array }) =>
+					unavailable ? undefined : row.exactCanonicalVertexBytes.slice(),
+				facts: { check: () => checks++ },
+			}
+		);
+		const delta = expectPresent(read.call(lifetime, cursor));
 		expect(delta).toEqual([bytes]);
 		expect(checks).toBe(1);
 		expect((decodeCanonical(delta[0]) as { operation: unknown }).operation).toEqual(accepted.operation);
@@ -758,24 +777,28 @@ describe("original accepted-close numerical effect index", () => {
 			},
 			verified = { digest: "digest", admitted: {}, vertex: { operation: { action: "$drp.author-fence.v1" } } };
 		let qualified = false;
-		const read = evaluate<any>(`const read=${nestedExpression("readApplicationResourceDelta")};`, "read", {
-			...common,
-			lifetime,
-			registration: { payload: {}, authorization: {}, controlVertices: new Set() },
-			trust: { profileId: "creator-trusted-settlement-v1" },
-			ordinaryApplicationResourceCursors: new Map([[cursor, prior]]),
-			applicationCursorFacts: () => ({}),
-			ordinaryApplicationResourceCursorMatches: () => true,
-			currentJournalCapture: [],
-			nativeIssuanceCapture: native,
-			authenticateRecoveryVertex: () => verified,
-			lowerHexDigest: () => "digest",
-			isControlOperation: () => true,
-			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
-				a.objectId === b.objectId && a.author === b.author,
-			creatorOrdinaryNativeControlApplicationFactForSizing: () => (qualified ? {} : undefined),
-			facts: { check: () => {} },
-		});
+		const read = evaluate<(cursor: object) => Uint8Array[] | undefined>(
+			`const read=${nestedExpression("readApplicationResourceDelta")};`,
+			"read",
+			{
+				...common,
+				lifetime,
+				registration: { payload: {}, authorization: {}, controlVertices: new Set() },
+				trust: { profileId: "creator-trusted-settlement-v1" },
+				ordinaryApplicationResourceCursors: new Map([[cursor, prior]]),
+				applicationCursorFacts: () => ({}),
+				ordinaryApplicationResourceCursorMatches: () => true,
+				currentJournalCapture: [],
+				nativeIssuanceCapture: native,
+				authenticateRecoveryVertex: () => verified,
+				lowerHexDigest: () => "digest",
+				isControlOperation: () => true,
+				sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+					a.objectId === b.objectId && a.author === b.author,
+				creatorOrdinaryNativeControlApplicationFactForSizing: () => (qualified ? {} : undefined),
+				facts: { check: () => {} },
+			}
+		);
 		expect(read.call(lifetime, cursor)).toBeUndefined();
 		qualified = true;
 		expect(read.call(lifetime, cursor)).toEqual([]);
@@ -794,11 +817,11 @@ describe("original accepted-close numerical effect index", () => {
 			context = { payload };
 		let valid = true,
 			intents: unknown[] | undefined = [],
-			classified: any = {
+			classified = {
 				kind: "current",
 				authenticated: { admitted: {}, vertex: { operation: { action: "$drp.author-fence.v1" } } },
 			};
-		const qualify = evaluate<any>(
+		const qualify = evaluate<(context: object, native: object, outbox: object) => object | undefined>(
 			declaration("creatorOrdinaryNativeControlApplicationFactForSizing"),
 			"creatorOrdinaryNativeControlApplicationFactForSizing",
 			{

@@ -137,7 +137,9 @@ export function verifyCreatorSourceExpiryReceipt(
 	const receipt = openCreatorSourceExpiryReceipt(exactCanonicalReceiptBytes);
 	if (receipt === undefined || !(signature instanceof Uint8Array) || signature.byteLength !== 64) return undefined;
 	try {
-		const publicKey = Uint8Array.from(receipt.sourceAuthor.match(/../gu)!.map((byte) => Number.parseInt(byte, 16)));
+		const pairs = receipt.sourceAuthor.match(/../gu);
+		if (pairs === null) return undefined;
+		const publicKey = Uint8Array.from(pairs.map((byte) => Number.parseInt(byte, 16)));
 		return verifyEd25519(signature, creatorSourceExpiryDigest(exactCanonicalReceiptBytes), publicKey)
 			? receipt
 			: undefined;
@@ -325,7 +327,9 @@ export function verifyCreatorReplacedSourceReceipt(
 	const receipt = openCreatorReplacedSourceReceipt(exactCanonicalReceiptBytes, windowEpochs);
 	if (receipt === undefined || !(signature instanceof Uint8Array) || signature.byteLength !== 64) return undefined;
 	try {
-		const publicKey = Uint8Array.from(receipt.sourceAuthor.match(/../gu)!.map((byte) => Number.parseInt(byte, 16)));
+		const pairs = receipt.sourceAuthor.match(/../gu);
+		if (pairs === null) return undefined;
+		const publicKey = Uint8Array.from(pairs.map((byte) => Number.parseInt(byte, 16)));
 		return verifyEd25519(signature, creatorSourceExpiryDigest(exactCanonicalReceiptBytes), publicKey)
 			? receipt
 			: undefined;

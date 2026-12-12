@@ -788,7 +788,7 @@ it.skipIf(!enabled)(
 		const deferredPoll = setInterval(() => {
 			for (let index = 1; index < peersCount; index++) {
 				try {
-					const room = peers[index]?.room as { settlementStatus?: () => { deferred?: number } | null } | undefined;
+					const room = peers[index]?.room as { settlementStatus?(): { deferred?: number } | null } | undefined;
 					deferredMax[index] = Math.max(deferredMax[index] ?? 0, room?.settlementStatus?.()?.deferred ?? 0);
 				} catch {
 					continue;

@@ -118,7 +118,10 @@ export function digestClosure(closure: readonly GenerationRef[]): ParseResult<Cl
 	if (digest === undefined) {
 		digest = hex(hashDomain("ts-drp-storage/closure/v1", encodeCanonical(copied))) as ClosureDigest;
 		if (key !== undefined) {
-			if (closureDigests.size >= CLOSURE_MEMO_ENTRIES) closureDigests.delete(closureDigests.keys().next().value!);
+			if (closureDigests.size >= CLOSURE_MEMO_ENTRIES) {
+				const oldest = closureDigests.keys().next();
+				if (!oldest.done) closureDigests.delete(oldest.value);
+			}
 			closureDigests.set(key, digest);
 		}
 	}

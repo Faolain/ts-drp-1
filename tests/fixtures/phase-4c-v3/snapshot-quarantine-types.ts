@@ -1,11 +1,11 @@
 import type {
-	SnapshotRecoverySelector,
 	SnapshotReceivedRecoveryCertificate,
-	SnapshotRetirementControlRead,
-	SnapshotRetirementImageObservation,
+	SnapshotRecoveryProtection,
 	SnapshotRecoveryRoleInventory,
 	SnapshotRecoveryRoleReceipt,
-	SnapshotRecoveryProtection,
+	SnapshotRecoverySelector,
+	SnapshotRetirementControlRead,
+	SnapshotRetirementImageObservation,
 } from "../../../packages/storage/src/snapshot-transfer.js";
 import type { LocalSessionLifetime } from "../../../packages/storage-node/src/internal/local-session-lifetime.js";
 export interface SnapshotChunkDescriptor {

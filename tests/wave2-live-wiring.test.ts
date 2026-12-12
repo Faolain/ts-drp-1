@@ -54,6 +54,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import {
 	closeFixtures,
 	directories as fixtureDirectories,
@@ -231,8 +232,8 @@ function makeLoopbackNetworkPair(peerA: string, peerB: string, options?: Readonl
 		});
 		Reflect.set(net, "subscribeToGroupPeerChanges", () => () => undefined);
 		Reflect.set(net, "gossipTopicFor", (message: Message) => gossipTopics.get(message));
-		Reflect.set(net, "publishMessage", async (topic: string, message: Message) => {
-			if (suppressGossip) return true;
+		Reflect.set(net, "publishMessage", (topic: string, message: Message) => {
+			if (suppressGossip) return Promise.resolve(true);
 			for (const peer of connected.get(self) ?? []) {
 				const delivered = Message.create({
 					data: new Uint8Array(message.data),
@@ -245,10 +246,10 @@ function makeLoopbackNetworkPair(peerA: string, peerB: string, options?: Readonl
 					for (const h of handlers.get(peer) ?? []) h(delivered);
 				});
 			}
-			return true;
+			return Promise.resolve(true);
 		});
-		Reflect.set(net, "sendMessage", async (targetPeerId: string, message: Message) => {
-			if (suppressDirect) return;
+		Reflect.set(net, "sendMessage", (targetPeerId: string, message: Message) => {
+			if (suppressDirect) return Promise.resolve();
 			sentFrames.push({ from: self, to: targetPeerId, message });
 			const delivered = Message.create({
 				data: new Uint8Array(message.data),
@@ -261,6 +262,8 @@ function makeLoopbackNetworkPair(peerA: string, peerB: string, options?: Readonl
 					h(delivered);
 				}
 			});
+
+			return Promise.resolve();
 		});
 		return net;
 	};
@@ -332,7 +335,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		try {
 			const sb = durableIssuanceSequenceBlocksForStore(inspectStore);
 			expect(sb).toBeDefined();
-			const state = await sb!.inspectSequenceBlockState({
+			const state = await requiredValue(sb).inspectSequenceBlockState({
 				objectId: fixture.objectId,
 				author: fixture.identities[0].author,
 			});
@@ -357,7 +360,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		const inspectStore2 = await readHost.openIssuance("peer-0");
 		try {
 			const sb = durableIssuanceSequenceBlocksForStore(inspectStore2);
-			const state2 = await sb!.inspectSequenceBlockState({
+			const state2 = await requiredValue(sb).inspectSequenceBlockState({
 				objectId: fixture.objectId,
 				author: fixture.identities[0].author,
 			});
@@ -493,7 +496,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				if (genuine.status !== "ok") return genuine;
 				const badChunks = new Map(genuine.chunks);
 				const firstKey = badChunks.keys().next().value as string;
-				const badBytes = new Uint8Array(badChunks.get(firstKey)!);
+				const badBytes = new Uint8Array(requiredValue(badChunks.get(firstKey)));
 				badBytes[0] = (badBytes[0] ^ 0xff) & 0xff;
 				badChunks.set(firstKey, badBytes);
 				return Object.freeze({ ...genuine, chunks: badChunks });
@@ -573,7 +576,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		openPorts.add(clientPort);
 		serverPort.setArchiveSegmentHandler?.(storageProvider);
 
-		const p2pContentRes = await clientPort.requestArchiveSegment!("peer-server", {
+		const p2pContentRes = await requiredValue(clientPort.requestArchiveSegment).call(clientPort, "peer-server", {
 			archiveRootDigest: pin.archiveIndexRoot,
 			archiveIndexSize: pin.archiveIndexSize,
 			leafIndex: 0,
@@ -598,8 +601,8 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				const parsed = new URL(urlStr);
 				const readModeParam = parsed.searchParams.get("readMode");
 				const result = await storageProvider.getSegment({
-					objectId: parsed.searchParams.get("objectId")!,
-					archiveRootDigest: parsed.searchParams.get("root")!,
+					objectId: requiredValue(parsed.searchParams.get("objectId")),
+					archiveRootDigest: requiredValue(parsed.searchParams.get("root")),
 					archiveIndexSize: Number(parsed.searchParams.get("size")),
 					leafIndex: Number(parsed.searchParams.get("leaf")),
 					...(readModeParam === "content-only" ? { readMode: "content-only" as const } : {}),
@@ -762,7 +765,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		expect(writerRoom.projection().blocks.length).toBe(8);
 
 		// Verify seamless v1 fallback: a plain v1 HISTORY_REQUEST sent to live Creator still receives exact v1 envelopes!
-		const svFrame = syncFrames.find((f) => startsWithBytes(f.message.data, AUTHOR_SV_V2_PREFIX))!;
+		const svFrame = requiredValue(syncFrames.find((f) => startsWithBytes(f.message.data, AUTHOR_SV_V2_PREFIX)));
 		const framesBeforeV1 = pair.sentFrames.length;
 		await pair.netB.sendMessage(
 			"peer-creator",
@@ -835,8 +838,8 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		expect(bAddr).toBeDefined();
 		expect(defaultAddr).toBeDefined();
 
-		await nodeA.connect([bAddr!]);
-		await nodeA.connect([defaultAddr!]);
+		await nodeA.connect([bAddr]);
+		await nodeA.connect([defaultAddr]);
 
 		// Wait for libp2p Identify protocol exchange to record peer protocols.
 		const deadline = Date.now() + 5_000;
@@ -921,9 +924,12 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			availableLeafIndices: [],
 			availabilityBitmapRle: encoded,
 		};
-		const decoded: DecodedRleAvailabilityBitmap = decodeRleAvailabilityBitmap(probe.availabilityBitmapRle!, {
-			maxSegments: 10_000,
-		});
+		const decoded: DecodedRleAvailabilityBitmap = decodeRleAvailabilityBitmap(
+			requiredValue(probe.availabilityBitmapRle),
+			{
+				maxSegments: 10_000,
+			}
+		);
 		expect(decoded.availableCount).toBe(10_000);
 		expect(decoded.has(0)).toBe(true);
 		expect(decoded.has(9_999)).toBe(true);
@@ -1065,31 +1071,35 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			...manyChunkSeg.chunks.map((ch) => [ch.digest, ch.bytes] as const),
 		]);
 		const inMemoryStore = {
-			inspect: async () => ({
-				position: {
-					root: targetRoot,
-					size: 1,
-					lastOrdinal: records.length - 1,
-					revision: 1,
-				},
-			}),
-			acquireRead: async () => ({
-				readIndexPage: async () => [
-					{
-						leafIndex: 0,
-						exactCanonicalEntryBytes: manyChunkSeg.exactCanonicalIndexEntryBytes,
-						proof: { leafIndex: 0, treeSize: 1, auditPath: [] },
+			inspect: () =>
+				Promise.resolve({
+					position: {
+						root: targetRoot,
+						size: 1,
+						lastOrdinal: records.length - 1,
+						revision: 1,
 					},
-				],
-				lookupArtifact: async (digest: string) => ({
-					kind: digest === manyChunkSeg.segmentDigest ? "segment" : "chunk",
-					digest,
-					byteLength: artifactBytes.get(digest)!.byteLength,
 				}),
-				readArtifact: async (ref: ArchiveArtifactRef) => artifactBytes.get(ref.digest)!,
-				check: async () => undefined,
-				release: async () => undefined,
-			}),
+			acquireRead: () =>
+				Promise.resolve({
+					readIndexPage: () =>
+						Promise.resolve([
+							{
+								leafIndex: 0,
+								exactCanonicalEntryBytes: manyChunkSeg.exactCanonicalIndexEntryBytes,
+								proof: { leafIndex: 0, treeSize: 1, auditPath: [] },
+							},
+						]),
+					lookupArtifact: (digest: string) =>
+						Promise.resolve({
+							kind: digest === manyChunkSeg.segmentDigest ? "segment" : "chunk",
+							digest,
+							byteLength: requiredValue(artifactBytes.get(digest)).byteLength,
+						}),
+					readArtifact: (ref: ArchiveArtifactRef) => Promise.resolve(requiredValue(artifactBytes.get(ref.digest))),
+					check: () => Promise.resolve(undefined),
+					release: () => Promise.resolve(undefined),
+				}),
 		} as unknown as ArchiveStorage;
 
 		const plan = inspectArchiveSegmentChunkPlan({
@@ -1302,7 +1312,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		const senderPort = senderAdapter.open(
 			objectId,
 			peerA,
-			async () => undefined,
+			() => Promise.resolve(undefined),
 			() => undefined
 		);
 		expect(controlId.length).toBeGreaterThan(0);
@@ -1321,16 +1331,17 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				highSeqs: [24],
 				gaps: [],
 			}),
-			diff: async () => ({
-				mode: "delta" as const,
-				missingVertices: [],
-				batches,
-				remoteAhead: false,
-				signal: epochController.signal,
-				release: () => {
-					releaseCount++;
-				},
-			}),
+			diff: () =>
+				Promise.resolve({
+					mode: "delta" as const,
+					missingVertices: [],
+					batches,
+					remoteAhead: false,
+					signal: epochController.signal,
+					release: () => {
+						releaseCount++;
+					},
+				}),
 		});
 
 		// Deliver an SV v2 ask from peerB -> triggers delta send loop on senderAdapter.
@@ -1375,10 +1386,12 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			if (recvControlId.length === 0) recvControlId = topic;
 			origRecvSubscribe(topic);
 		});
-		Reflect.set(baseRecvNet, "sendMessage", async (_peerId: string, msg: Message) => {
+		Reflect.set(baseRecvNet, "sendMessage", (_peerId: string, msg: Message) => {
 			if (startsWithBytes(msg.data, AUTHOR_SV_V2_PREFIX)) {
 				recvSentRepair.push(msg);
 			}
+
+			return Promise.resolve();
 		});
 		const recvAdapter = new NodeRoomNetworkAdapter(
 			baseRecvNet as unknown as DRPNetworkNode,
@@ -1387,7 +1400,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		const recvPort = recvAdapter.open(
 			objectId,
 			peerA,
-			async () => undefined,
+			() => Promise.resolve(undefined),
 			() => undefined
 		);
 		expect(recvControlId.length).toBeGreaterThan(0);
@@ -1488,22 +1501,20 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 				if (controlId.length === 0) controlId = topic;
 				origSubscribe(topic);
 			});
-			Reflect.set(
-				baseNet,
-				"sendMessage",
-				async (_peerId: string, msg: Message, options?: { acknowledged?: boolean }) => {
-					if (options?.acknowledged === true) {
-						if (mode === "epoch-retired") {
-							diffController.abort(new Error("epoch retired"));
-						}
-						throw new Error(mode === "epoch-retired" ? "epoch retired" : "transient transport timeout");
+			Reflect.set(baseNet, "sendMessage", (_peerId: string, msg: Message, options?: { acknowledged?: boolean }) => {
+				if (options?.acknowledged === true) {
+					if (mode === "epoch-retired") {
+						diffController.abort(new Error("epoch retired"));
 					}
-					if (startsWithBytes(msg.data, AUTHOR_SV_V2_PREFIX)) {
-						const decoded = decodeAuthorSequenceVector(msg.data);
-						sentSvKinds.push(decoded.kind);
-					}
+					return Promise.reject(new Error(mode === "epoch-retired" ? "epoch retired" : "transient transport timeout"));
 				}
-			);
+				if (startsWithBytes(msg.data, AUTHOR_SV_V2_PREFIX)) {
+					const decoded = decodeAuthorSequenceVector(msg.data);
+					sentSvKinds.push(decoded.kind);
+				}
+
+				return Promise.resolve();
+			});
 
 			const adapter = new NodeRoomNetworkAdapter(
 				baseNet as unknown as DRPNetworkNode,
@@ -1512,7 +1523,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 			const port = adapter.open(
 				objectId,
 				peerA,
-				async () => undefined,
+				() => Promise.resolve(undefined),
 				() => undefined
 			);
 			const batches = frameAuthorSvDeltaBatches({
@@ -1604,7 +1615,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		});
 		const creator = await fixture.open(0);
 		const writer1 = await fixture.open(1);
-		const baseStatement = creator.room.currencyStatement!();
+		const baseStatement = requiredValue(creator.room.currencyStatement).call(creator.room);
 		const writerAuthor = fixture.identities[1].author;
 
 		await writer1.room.issue({ action: "placeBlock", id: "p19-0", kind: "wood", x: 0, y: 0 });
@@ -1621,7 +1632,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		const inspectStore = await inspectHost.openIssuance("peer-1");
 		let issuedThrough: number;
 		try {
-			const sb = durableIssuanceSequenceBlocksForStore(inspectStore)!;
+			const sb = requiredValue(durableIssuanceSequenceBlocksForStore(inspectStore));
 			const state = await sb.inspectSequenceBlockState({
 				objectId: fixture.objectId,
 				author: writerAuthor,
@@ -1636,7 +1647,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		// Reopen writer without creator auto-confirm: statement reporting admitted === issuedThrough
 		// (`< lineage.next`!) MUST return "behind-frontier".
 		const writerBehind = await fixture.open(1, { reopen: true });
-		const behindVerdict = await writerBehind.room.confirmCurrent!({
+		const behindVerdict = await requiredValue(writerBehind.room.confirmCurrent).call(writerBehind.room, {
 			...baseStatement,
 			frontiers: [[writerAuthor, issuedThrough]],
 		});
@@ -1645,7 +1656,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 
 		// Reopen again: statement reporting admitted === issuedThrough - 1 (`< issuedThrough`) MUST return "current".
 		const writerCurrent = await fixture.open(1, { reopen: true });
-		const currentVerdict = await writerCurrent.room.confirmCurrent!({
+		const currentVerdict = await requiredValue(writerCurrent.room.confirmCurrent).call(writerCurrent.room, {
 			...baseStatement,
 			frontiers: [[writerAuthor, issuedThrough - 1]],
 		});
@@ -1676,7 +1687,7 @@ describe("Wave 2 Step B: 6 Cross-Boundary Live Wirings", () => {
 		try {
 			const blockedAddr = nodeBlocked.getMultiaddrs()?.[0]?.toString();
 			expect(blockedAddr).toBeDefined();
-			await nodeProbe.connect([blockedAddr!]);
+			await nodeProbe.connect([blockedAddr]);
 			const deadline = Date.now() + 5_000;
 			while (Date.now() < deadline && !nodeProbe.peerAdvertisesProtocol(nodeBlocked.peerId, DRP_HEADS_CHUNK_PROTOCOL)) {
 				await new Promise((r) => setTimeout(r, 25));

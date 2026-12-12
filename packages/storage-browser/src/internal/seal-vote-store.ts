@@ -1,4 +1,3 @@
-import { openSigningBackend, type SigningBackend } from "./signing-backend.js";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
 	copyCreatorCloseEvidenceRecord,
@@ -6,24 +5,24 @@ import {
 	type CreatorCloseEvidenceRecord,
 } from "@ts-drp/seal/internal/creator-close-intent";
 import {
-	copyStoredCreatorCloseEvidenceRecord as copiedEvidenceRecord,
 	copyStoredSealCarrier as copiedCarrier,
+	copyStoredCreatorCloseEvidenceRecord as copiedEvidenceRecord,
 	copyStoredPendingVoteRow as copiedPendingRow,
-	sameStoredCreatorCloseEvidenceRecord as sameEvidenceRecord,
 	storedCreatorEvidenceQcRound as evidenceQcRound,
 	storedSealExactBytes as exactBytes,
+	type PendingVoteRow,
 	storedSealPlainRecord as plainRecord,
 	storedSealSafeNonnegative as safeNonnegative,
-	storedSealVoteKey as voteKey,
-	storedSealQcContainsVote,
-	type StoredSealCarrier,
-	type PendingVoteRow,
+	sameStoredCreatorCloseEvidenceRecord as sameEvidenceRecord,
 	type SealDetailRetirementIntentData,
 	type SealDetailRetirementResult,
 	SIGNING_DETAIL_RETIREMENT_BATCH_ROWS,
 	type SigningDependencyObservation,
 	type SigningNativeRead,
 	type SigningRetirementObservation,
+	type StoredSealCarrier,
+	storedSealQcContainsVote,
+	storedSealVoteKey as voteKey,
 } from "@ts-drp/seal/internal/storage-port";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 
@@ -43,6 +42,7 @@ import {
 	PHASE_5E_SEAL_EVIDENCE_STORE,
 	SIGNING_FRONTIER_SCHEMA_AUTHORITY,
 } from "./schema-idb.js";
+import { openSigningBackend, type SigningBackend } from "./signing-backend.js";
 import {
 	assertSigningCurrency,
 	readSigningFrontier,

@@ -11,6 +11,7 @@ import { openSealAuthority, prepareSealVote } from "@ts-drp/protocol-v3/seal";
 import { describe, expect, it } from "vitest";
 
 import blueprintContract from "./fixtures/phase-0i-v3/blueprint-admission-package.json" with { type: "json" };
+import { requiredValue } from "./fixtures/required-value.js";
 
 // Track 2b SB1 (Owner #35, decision row 210):
 //   - `$drp.author-gap.v1 { action, from, to, version: 1 }` reserved control operation:
@@ -111,7 +112,7 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 		expect(typeof surface.decodeAuthorGapOperation).toBe("function");
 
 		const valid = { action: "$drp.author-gap.v1", from: 0, to: 3, version: 1 };
-		const opened = surface.openAuthorGapOperation!({ authorSequence: 3, operation: valid });
+		const opened = requiredValue(surface.openAuthorGapOperation).call(surface, { authorSequence: 3, operation: valid });
 		expect(opened).toEqual({
 			ok: true,
 			operation: { action: "$drp.author-gap.v1", from: 0, to: 3, version: 1 },
@@ -122,7 +123,7 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 
 		// Gap strictly below outer sequence (to < authorSequence) and max safe integer boundary.
 		expect(
-			surface.openAuthorGapOperation!({
+			requiredValue(surface.openAuthorGapOperation).call(surface, {
 				authorSequence: 10,
 				operation: { action: "$drp.author-gap.v1", from: 2, to: 6, version: 1 },
 			})
@@ -131,7 +132,7 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 			operation: { action: "$drp.author-gap.v1", from: 2, to: 6, version: 1 },
 		});
 		expect(
-			surface.openAuthorGapOperation!({
+			requiredValue(surface.openAuthorGapOperation).call(surface, {
 				authorSequence: Number.MAX_SAFE_INTEGER,
 				operation: {
 					action: "$drp.author-gap.v1",
@@ -151,15 +152,20 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 		});
 
 		// Canonical encoding and decoding round-trip.
-		const encoded = surface.encodeAuthorGapOperation!({ authorSequence: 3, operation: valid });
+		const encoded = requiredValue(surface.encodeAuthorGapOperation).call(surface, {
+			authorSequence: 3,
+			operation: valid,
+		});
 		expect(encoded).toEqual(encodeCanonical(valid));
-		expect(surface.decodeAuthorGapOperation!({ authorSequence: 3, bytes: encoded })).toEqual({
+		expect(
+			requiredValue(surface.decodeAuthorGapOperation).call(surface, { authorSequence: 3, bytes: encoded })
+		).toEqual({
 			ok: true,
 			operation: { action: "$drp.author-gap.v1", from: 0, to: 3, version: 1 },
 		});
 		// Non-canonical trailing byte must be rejected.
 		expect(
-			surface.decodeAuthorGapOperation!({
+			requiredValue(surface.decodeAuthorGapOperation).call(surface, {
 				authorSequence: 3,
 				bytes: new Uint8Array([...encoded, 0]),
 			})
@@ -204,10 +210,12 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 
 		for (const [authorSequence, operation] of invalidCases) {
 			expect(
-				surface.openAuthorGapOperation!({ authorSequence, operation }),
+				requiredValue(surface.openAuthorGapOperation).call(surface, { authorSequence, operation }),
 				JSON.stringify({ authorSequence, operation })
 			).toEqual({ ok: false, reason: "AUTHOR_GAP_INVALID" });
-			expect(() => surface.encodeAuthorGapOperation!({ authorSequence, operation })).toThrow(TypeError);
+			expect(() =>
+				requiredValue(surface.encodeAuthorGapOperation).call(surface, { authorSequence, operation })
+			).toThrow(TypeError);
 		}
 	});
 
@@ -246,7 +254,10 @@ describe("SB1: $drp.author-gap.v1 reserved control operation", () => {
 		const publicKey = ed25519.getPublicKey(seed);
 		const author = hex(publicKey);
 		const anchor = "a".repeat(64);
-		const signVertex = (authorSequence: number, operation: Record<string, unknown>) => {
+		const signVertex = (
+			authorSequence: number,
+			operation: Record<string, unknown>
+		): { preimageBytes: Uint8Array; signature: Uint8Array } => {
 			const preimageBytes = vertexCanonicalBytes({
 				anchor,
 				author,
@@ -328,10 +339,25 @@ describe("SB1: authorSequenceBlocks: 1 room-parameter extension", () => {
 		expect(params.isRegisteredRoomParameterExtension("unknownExtension", 1)).toBe(false);
 
 		// Absent -> false (existing rooms unchanged and 100% byte-identical).
-		expect(params.roomAuthorSequenceBlocksEnabled!(BASE_PARAMETERS)).toBe(false);
-		expect(params.roomAuthorSequenceBlocksEnabled!({ ...BASE_PARAMETERS, authorSequenceBlocks: 1 })).toBe(true);
-		expect(params.roomAuthorSequenceBlocksEnabled!({ ...BASE_PARAMETERS, authorSequenceBlocks: 2 })).toBeUndefined();
-		expect(params.roomAuthorSequenceBlocksEnabled!({ ...BASE_PARAMETERS, authorSequenceBlocks: 0 })).toBeUndefined();
+		expect(requiredValue(params.roomAuthorSequenceBlocksEnabled).call(params, BASE_PARAMETERS)).toBe(false);
+		expect(
+			requiredValue(params.roomAuthorSequenceBlocksEnabled).call(params, {
+				...BASE_PARAMETERS,
+				authorSequenceBlocks: 1,
+			})
+		).toBe(true);
+		expect(
+			requiredValue(params.roomAuthorSequenceBlocksEnabled).call(params, {
+				...BASE_PARAMETERS,
+				authorSequenceBlocks: 2,
+			})
+		).toBeUndefined();
+		expect(
+			requiredValue(params.roomAuthorSequenceBlocksEnabled).call(params, {
+				...BASE_PARAMETERS,
+				authorSequenceBlocks: 0,
+			})
+		).toBeUndefined();
 
 		// Byte identity for non-sequence-block rooms: parameters bytes & digest do not change.
 		const baseBytes = encodeCanonical(BASE_PARAMETERS);
@@ -340,7 +366,7 @@ describe("SB1: authorSequenceBlocks: 1 room-parameter extension", () => {
 		expect(Object.hasOwn(decodedBase, "authorSequenceBlocks")).toBe(false);
 	});
 
-	it("round-trips authorSequenceBlocks: 1 through seal validation, refuses invalid values, and old readers fail closed", async () => {
+	it("round-trips authorSequenceBlocks: 1 through seal validation, refuses invalid values, and old readers fail closed", () => {
 		const seed = new Uint8Array(32).fill(0x71);
 		const pub = ed25519.getPublicKey(seed);
 		const pubHex = hex(pub);

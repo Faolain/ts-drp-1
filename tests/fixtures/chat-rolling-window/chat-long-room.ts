@@ -67,11 +67,13 @@ const PARAMETERS = Object.freeze({
 /** "auto": the shipped scheduling (a later task); "manual": only an explicit flush writes. */
 export type ArchiveScheduling = "auto" | "manual";
 
+type ArchiveBoundForWriter = (index: number) => ShippingChatArchiveBound | undefined;
+type ArchiveSchedulingForWriter = (index: number) => ArchiveScheduling;
 export interface ChatWindowRoomOptions {
 	/** Writers including the creator (peer 0). */
 	readonly writers: number;
-	readonly archiveBound?: (index: number) => ShippingChatArchiveBound | undefined;
-	readonly archiveScheduling?: (index: number) => ArchiveScheduling;
+	readonly archiveBound?: ArchiveBoundForWriter;
+	readonly archiveScheduling?: ArchiveSchedulingForWriter;
 }
 
 const track = Object.freeze({

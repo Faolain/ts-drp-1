@@ -36,8 +36,8 @@ const context = {
 	Uint8ArrayConstructor: Uint8Array,
 	ArrayIsArray: Array.isArray,
 	NumberIsSafeInteger: Number.isSafeInteger,
-	isObject: (value: unknown) => value !== null && typeof value === "object",
-	ownDataValue: (value: object, key: string) => Object.getOwnPropertyDescriptor(value, key)?.value,
+	isObject: (value: unknown): boolean => value !== null && typeof value === "object",
+	ownDataValue: (value: object, key: string): unknown => Object.getOwnPropertyDescriptor(value, key)?.value,
 	decodeCanonical,
 	CREATOR_AUTHOR_SETTLEMENT_KIND: "drp-creator-author-settlement-state",
 };
@@ -73,7 +73,13 @@ const rows = [
 	["b7", "writer-b", 7, ["b6", "a4"]],
 	["x2", "writer-x", 2, ["c0"]],
 ] as const;
-const graph = (included: readonly string[] = rows.map(([digest]) => digest)) => ({
+const graph = (
+	included: readonly string[] = rows.map(([digest]) => digest)
+): {
+	authors: Map<string, { author: string; authorSequence: number }>;
+	vertices: Map<string, { dependencies: readonly string[] }>;
+	charges: Map<string, number>;
+} => ({
 	authors: new Map(
 		rows
 			.filter(([digest]) => included.includes(digest))

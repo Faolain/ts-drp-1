@@ -16,7 +16,9 @@ afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 });
 
-const window = (maxApplicationBytes: number) =>
+const window = (
+	maxApplicationBytes: number
+): NonNullable<NonNullable<Parameters<typeof readinessHoldRoom>[0]>["window"]> =>
 	Object.freeze({
 		maxAdditionalLocalRows: 2048,
 		maxAdditionalReceivedRows: 2048,

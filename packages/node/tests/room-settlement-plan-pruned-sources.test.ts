@@ -42,7 +42,21 @@ const entry = (sourceSequence: number, fields: Record<string, unknown> = {}): En
 		...fields,
 	});
 
-async function merge(entries: readonly Entry[], pruned: ReadonlySet<number>, scan: readonly number[] = []) {
+async function merge(
+	entries: readonly Entry[],
+	pruned: ReadonlySet<number>,
+	scan: readonly number[] = []
+): Promise<{
+	reads: number[];
+	current: Readonly<{
+		entries: readonly Entry[];
+		fenceSequence: null;
+		revision: 4;
+		scope: { objectId: string; author: string };
+	}>;
+	dropped: ReadonlySet<number>;
+	plan: { entries: readonly Entry[]; revision: number };
+}> {
 	const reads: number[] = [];
 	const context = {
 		settlementScope: scope,
@@ -60,10 +74,10 @@ async function merge(entries: readonly Entry[], pruned: ReadonlySet<number>, sca
 		// And its source-authority records (cold reopen fix).
 		normalizeSettlementSourceAuthorities,
 		issuanceStore: {
-			readIssued: async (at: unknown, sequence: number): Promise<{ authorSequence: number } | null> => {
+			readIssued: (at: unknown, sequence: number): Promise<{ authorSequence: number } | null> => {
 				expect(at).toBe(scope);
 				reads.push(sequence);
-				return pruned.has(sequence) ? null : { authorSequence: sequence };
+				return Promise.resolve(pruned.has(sequence) ? null : { authorSequence: sequence });
 			},
 		},
 	};

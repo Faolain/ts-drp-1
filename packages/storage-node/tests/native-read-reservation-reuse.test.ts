@@ -1,11 +1,11 @@
 import { mkdtemp, rename, rm, unlink } from "node:fs/promises";
-import { DatabaseSync, StatementSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
 import { sqliteIsOpen } from "./fixtures/sqlite-is-open.js";
+import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
 
 /**
  * A native read reservation is a no-change BEGIN IMMEDIATE on a private connection: SQLite's writer
@@ -102,7 +102,7 @@ function countPrepares(): { count(): number; restore(): void } {
 	for (const method of ["run", "get", "all", "iterate"]) {
 		const original = target[method];
 		originals.set(method, original);
-		target[method] = function (this: object, ...args: unknown[]) {
+		target[method] = function (this: object, ...args: unknown[]): unknown {
 			if (!seen.has(this)) {
 				seen.add(this);
 				prepares++;
@@ -177,19 +177,20 @@ describe("native read reservation: an owner reuses its idle private connection",
 		create(filename);
 		const failure = new Error("controlled native close failure");
 		const original = DatabaseSync.prototype.close;
-		let failed: DatabaseSync | undefined;
+		const failureState: { failed?: DatabaseSync } = {};
 		DatabaseSync.prototype.close = function (this: DatabaseSync): void {
 			DatabaseSync.prototype.close = original;
-			failed = this;
+			failureState.failed = this;
 			throw failure;
 		};
 		try {
 			await expect(reservations.acquire()).rejects.toBe(failure);
 		} finally {
 			DatabaseSync.prototype.close = original;
+			const { failed } = failureState;
 			if (failed !== undefined && sqliteIsOpen(failed)) failed.close();
 		}
-		expect(failed, "the acquisition closed the idle connection").toBeDefined();
+		expect(failureState.failed, "the acquisition closed the idle connection").toBeDefined();
 		expect(writerFree(`${filename}.old`), "the failed acquisition holds nothing on the old file").toBe(true);
 		expect(writerFree(filename), "the failed acquisition holds nothing on the new file").toBe(true);
 		// The idle connection is gone either way: the next acquisition opens the file the path names.
@@ -233,16 +234,17 @@ describe("native read reservation: an owner reuses its idle private connection",
 		const held = await reservations.acquire();
 		const failure = new Error("controlled native close failure");
 		const original = DatabaseSync.prototype.close;
-		let failed: DatabaseSync | undefined;
+		const failureState: { failed?: DatabaseSync } = {};
 		DatabaseSync.prototype.close = function (this: DatabaseSync): void {
 			DatabaseSync.prototype.close = original;
-			failed = this;
+			failureState.failed = this;
 			throw failure;
 		};
 		try {
 			await expect(held.release()).rejects.toBe(failure);
 		} finally {
 			DatabaseSync.prototype.close = original;
+			const { failed } = failureState;
 			if (failed !== undefined && sqliteIsOpen(failed)) failed.close();
 		}
 	});

@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import contract from "./fixtures/phase-4a-v3/blueprint-fold-contract.json" with { type: "json" };
 import blueprintPackage from "./fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
+import { requiredValue } from "./fixtures/required-value.js";
 import { type EpochVertex as CompactionEpochVertex, topologicalOrder } from "../packages/compaction/src/index.js";
 import {
 	prepareBlueprintAdmission,
@@ -968,7 +969,9 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 			return Reflect.apply(nativeEncode, this, [input]);
 		});
 		try {
-			const execute = (runtime: PreparedBlueprintRuntime) =>
+			const execute = (
+				runtime: PreparedBlueprintRuntime
+			): Readonly<{ readonly output: unknown; readonly state: unknown }> =>
 				application.applyPreparedBlueprintOperation({
 					expectedBlueprintDigest: runtime.blueprintDigest,
 					preparedBlueprintRuntime: runtime,
@@ -1035,21 +1038,21 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 			preparedBlueprintRuntime: runtime,
 		});
 		const vertices = graph([0]);
-		const vertex = vertices.get(contract.graph.vertices[0]!.hash)!;
+		const vertex = requiredValue(vertices.get(contract.graph.vertices[0].hash));
 		vertices.set(vertex.hash, { ...vertex, operation: { action: "emit", value: {} } });
 		let authorizations = 0;
 		const input = {
 			anchorHash: contract.graph.anchorHash,
 			machine: parent,
 			vertices,
-			authorize: () => {
+			authorize: (): boolean => {
 				authorizations++;
 				return true;
 			},
 		};
 		const first = fold.foldBlueprintEpoch(input);
 		const second = fold.foldBlueprintEpoch(input);
-		const count = (result: FoldResult) => (result.outputs[0] as { calls: number }).calls;
+		const count = (result: FoldResult): number => (result.outputs[0] as { calls: number }).calls;
 		expect(count(second)).toBe(count(first) + 1);
 		expect(authorizations).toBe(2);
 		expect(errorCode(() => fold.foldBlueprintEpoch({ ...input, authorize: () => false }))).toBe(

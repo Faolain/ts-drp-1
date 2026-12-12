@@ -1,6 +1,6 @@
 import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
 import { decodeCanonical, deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
+import { prepareBlueprintAdmission, prepareBlueprintRuntime, type PreparedBlueprintRuntime } from "@ts-drp/protocol-v3";
 import {
 	applyPreparedBlueprintOperation,
 	applyPreparedBlueprintOperationShared,
@@ -9,6 +9,8 @@ import {
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+
+import { requiredValue } from "./fixtures/required-value.js";
 
 // Row 183, owner decision #32, "no broken states" condition 4: every artifact the repository ships that declares the
 // shared-state runtime profile runs its own conformance cases (its authoring source's PR and nightly cases) on the
@@ -98,7 +100,7 @@ for (const path of files) {
 	}
 }
 
-async function runtimeFor(entry: (typeof shipped)[number], path: string) {
+async function runtimeFor(entry: (typeof shipped)[number], path: string): Promise<PreparedBlueprintRuntime> {
 	const record = JSON.parse(readFileSync(join(ROOT, path), "utf8")) as {
 		catalogBytes: string;
 		assets: Record<string, string>;
@@ -148,13 +150,23 @@ describe("shared-state artifacts answer their conformance cases identically on e
 		async (_name, entry) => {
 			const source = sources.get(entry.artifactId);
 			expect(source, `${entry.artifactId} has an authoring source in the tree`).toBeDefined();
-			const { authoring } = source!;
+			const { authoring } = requiredValue(source);
 			expect(authoring.runtimeProfile).toBe(SHARED_STATE);
 			const runtime = await runtimeFor(entry, entry.path);
 			const cases = [...authoring.conformance.prCases, ...authoring.conformance.nightlyAdditionalCases];
 			expect(cases.length).toBeGreaterThan(0);
-			const operationOf = (item: Case) => ({ [authoring.operationDiscriminator]: item.action, ...item.arguments });
-			const three = (item: Case, state: { shared: unknown; cloned: unknown; bytes: Uint8Array }) => {
+			const operationOf = (item: Case): { [x: string]: unknown } => ({
+				[authoring.operationDiscriminator]: item.action,
+				...item.arguments,
+			});
+			const three = (
+				item: Case,
+				state: { shared: unknown; cloned: unknown; bytes: Uint8Array }
+			): {
+				shared: { answer: Answer; next?: unknown };
+				cloned: { answer: Answer; next?: unknown };
+				bytes: { answer: Answer; next?: unknown };
+			} => {
 				const common = {
 					expectedBlueprintDigest: entry.digest,
 					preparedBlueprintRuntime: runtime,
@@ -173,7 +185,7 @@ describe("shared-state artifacts answer their conformance cases identically on e
 					),
 				};
 			};
-			const initial = () => ({
+			const initial = (): { shared: unknown; cloned: unknown; bytes: Uint8Array } => ({
 				shared: deepCloneCanonical(authoring.conformance.initialState),
 				cloned: deepCloneCanonical(authoring.conformance.initialState),
 				bytes: encodeCanonical(authoring.conformance.initialState),

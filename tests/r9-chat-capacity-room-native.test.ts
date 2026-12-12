@@ -1224,8 +1224,8 @@ it("native creator-selected unpublished Writer Chat fallback joins recipient rep
 			});
 		return true;
 	});
-	let recipient = await f.open(false, 1, undefined, async () => {
-		throw new Error("R9_SELECTION_UNAVAILABLE");
+	let recipient = await f.open(false, 1, undefined, () => {
+		return Promise.reject(new Error("R9_SELECTION_UNAVAILABLE"));
 	});
 	const author = required(f.enrolled[1]).localAuthorId;
 	const allocation = required(recipient.room.projection().capacity.allocations.find((row) => row[0] === author));

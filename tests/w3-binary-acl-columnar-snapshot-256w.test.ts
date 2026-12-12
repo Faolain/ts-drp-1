@@ -4,6 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, describe, expect, it } from "vitest";
+
+import {
+	ScriptedSnapshotChunkPort,
+	snapshotPeerAuthorization,
+} from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
+import type { SnapshotQuarantineFixture } from "./fixtures/phase-4c-v3/snapshot-quarantine-contract.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { compareBytes, encodeCanonical, hashDomain } from "../packages/canonical/src/index.js";
 import { createV3SnapshotTransferOwner } from "../packages/node/src/snapshot-transfer.js";
 import {
@@ -25,22 +32,17 @@ import {
 } from "../packages/protocol-v3/src/columnar-snapshot-v2.js";
 import { decodeCompactFrontiers, encodeCompactFrontiers } from "../packages/protocol-v3/src/compact-frontiers.js";
 import {
-	type LatchedAclGroup,
-	type LatchedAclOperation,
-	type LatchedAclSnapshot,
 	authorizeLatchedAclOperation,
 	authorizeLatchedApplicationWrite,
 	authorizeLatchedEnvelopeAuthor,
 	deriveNextLatchedSignerSet,
+	type LatchedAclGroup,
+	type LatchedAclOperation,
+	type LatchedAclSnapshot,
 	openCanonicalLatchedAclSnapshot,
 } from "../packages/protocol-v3/src/latched-acl.js";
 import { decodeSnapshotManifest, encodeSnapshotTransfer } from "../packages/protocol-v3/src/snapshot-transfer.js";
 import { createNodeSnapshotQuarantineStore } from "../packages/storage-node/src/snapshot-transfer.js";
-import {
-	ScriptedSnapshotChunkPort,
-	snapshotPeerAuthorization,
-} from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
-import type { SnapshotQuarantineFixture } from "./fixtures/phase-4c-v3/snapshot-quarantine-contract.js";
 
 const ORD_PROOF_CAP_BYTES = 1_310_720; // 1.25 MiB hard ordinary proof cap
 const MAINT_PROOF_CAP_BYTES = 4_194_304; // 4.00 MiB hard maintenance proof cap
@@ -92,7 +94,16 @@ function buildWriterAcl(writerCount: number, epoch: number, objectId: string): L
 	});
 }
 
-function buildRealisticGridState(authors: readonly string[], epoch: number) {
+function buildRealisticGridState(
+	authors: readonly string[],
+	epoch: number
+): {
+	blocks: { author: string; color: number; epoch: number; seq: number; x: number; y: number }[];
+	epoch: number;
+	height: number;
+	width: number;
+	writerStats: { author: string; lastEpoch: number; lastVertexDigest: string; placedCount: number }[];
+} {
 	// 24x24 = 576 blocks updated across concurrent writers (matching R10 Grid board shape).
 	const blocks = Array.from({ length: 576 }, (_, i) => ({
 		author: authors[(i + epoch * 7) % authors.length],
@@ -111,7 +122,24 @@ function buildRealisticGridState(authors: readonly string[], epoch: number) {
 	return { blocks, epoch, height: 24, width: 24, writerStats };
 }
 
-function buildRealisticChatState(authors: readonly string[], epoch: number) {
+function buildRealisticChatState(
+	authors: readonly string[],
+	epoch: number
+): {
+	epoch: number;
+	members: { author: string; displayName: string; joinedEpoch: number; lastReadSeq: number }[];
+	messages: {
+		author: string;
+		channel: string;
+		epoch: number;
+		id: string;
+		replyTo: string | null;
+		seq: number;
+		text: string;
+		ts: number;
+	}[];
+	windowSize: number;
+} {
 	// Rolling 256-message chat window with per-writer reactions & receipts.
 	const messages = Array.from({ length: 256 }, (_, i) => {
 		const authorIdx = (i + epoch * 13) % authors.length;
@@ -294,7 +322,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 				retainedScopes * (aclV4Bytes.byteLength + frontiersV4HeadBytes.byteLength + latestGridV2Bytes) +
 				writerCount * unchangedJournalPerWriterBytes * 3;
 
-			const maintProofV3Bytes =
+			const _maintProofV3Bytes =
 				ordProofV3Bytes + retainedScopes * (aclV3Bytes.byteLength + latestGridV1Bytes) + writerCount * 6_400;
 			const maintProofV4Bytes =
 				ordProofV4Bytes + retainedScopes * (aclV4Bytes.byteLength + latestGridV2Bytes) + writerCount * 6_400;
@@ -427,9 +455,9 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			expect(v2Encoded.compressedBytes.byteLength).toBeLessThan(v1Payload.byteLength / 4.5);
 			expect(transferV2.chunks.length).toBeLessThanOrEqual(transferV1.chunks.length);
 
-			const storeV1 = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-v1.sqlite") });
-			const storeV2 = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-v2.sqlite") });
-			const storeBomb = await createNodeSnapshotQuarantineStore({
+			const storeV1 = createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-v1.sqlite") });
+			const storeV2 = createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-v2.sqlite") });
+			const storeBomb = createNodeSnapshotQuarantineStore({
 				primaryFilename: join(dir, "quarantine-bomb.sqlite"),
 			});
 			const fixV1 = makeQuarantineFixtureFromTransfer(objectId, epoch, anchor, transferV1);
@@ -491,8 +519,8 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 					for (const desc of fixV2.declaration.chunks) {
 						const chunk = await port.read(desc);
 						expect(chunk).toBeDefined();
-						reassembled.set(chunk!, offset);
-						offset += chunk!.byteLength;
+						reassembled.set(requiredValue(chunk), offset);
+						offset += requiredValue(chunk).byteLength;
 					}
 				} finally {
 					await port.discard();
@@ -514,9 +542,15 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 				for (let w = 0; w < writerCount; w++) {
 					const author = authors[w];
 					expect(
-						authorizeBinaryAclV4({ acl: decodedV2.snapshot.binaryAclV4!, action: "application-write", author })
+						authorizeBinaryAclV4({
+							acl: requiredValue(decodedV2.snapshot.binaryAclV4),
+							action: "application-write",
+							author,
+						})
 					).toEqual({ ok: true, authorized: true });
-					expect(decodedV2.snapshot.compactFrontiers!.entries[w].admittedAuthorSequence).toBe(epoch * 20 + w);
+					expect(requiredValue(decodedV2.snapshot.compactFrontiers).entries[w].admittedAuthorSequence).toBe(
+						epoch * 20 + w
+					);
 				}
 
 				// 5. Node transfer layer rejects zip-bomb declared size in chunk 0 BEFORE completing quarantine!

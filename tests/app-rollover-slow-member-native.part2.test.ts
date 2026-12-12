@@ -18,6 +18,7 @@ import {
 	slowFollow,
 	waitFor,
 } from "./fixtures/app-rollover-slow-member/native.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { installEnvironment } from "./fixtures/track-m-apps/app-long-room.js";
 import { type RoleEndpoint, successorWire } from "./fixtures/track-m-apps/long-room-driver.js";
 
@@ -42,7 +43,7 @@ it("a move made straight to the room while the member's install runs lands after
 	};
 	try {
 		const { creator, writer } = await openPair(directory, {
-			relay: async (request, forward) => {
+			relay: async (_request, forward) => {
 				const selected = gate;
 				if (selected !== undefined) {
 					selected.reached();
@@ -72,10 +73,12 @@ it("a move made straight to the room while the member's install runs lands after
 			const before = (await writer.authorityEpoch()) ?? 0;
 			expect(before, "the member is still in the previous epoch while its install runs").toBe(epoch - 1);
 			// A move straight to the room while the install runs.
-			const outcome = writer.issueRoom!(before, 10).then(
-				() => ({ ok: true as const }),
-				(error: unknown) => ({ ok: false as const, error: String(error) })
-			);
+			const outcome = requiredValue(writer.issueRoom)
+				.call(writer, before, 10)
+				.then(
+					() => ({ ok: true as const }),
+					(error: unknown) => ({ ok: false as const, error: String(error) })
+				);
 			await sleep(1_500);
 			const selected = gate;
 			gate = undefined;
@@ -191,7 +194,7 @@ it("a member whose install outlasts the creator's epoch carries its held moves o
 					for (const id of movesOf(value.operation))
 						own.push({ sequence: value.authorSequence, epoch: value.epoch, id });
 				}
-				ownCursor = page.at(-1)!.authorSequence;
+				ownCursor = requiredValue(page.at(-1)).authorSequence;
 			}
 		};
 		let pumping = true;
@@ -241,16 +244,18 @@ it("a member whose install outlasts the creator's epoch carries its held moves o
 					const id = `block-1-${writerOrdinal}`;
 					moves.push({
 						id,
-						outcome: writer.issueRoom!(install.from, writerOrdinal++).then(
-							() => ({ ok: true }),
-							(error: unknown) => ({ ok: false, error: String(error).slice(0, 300) })
-						),
+						outcome: requiredValue(writer.issueRoom)
+							.call(writer, install.from, writerOrdinal++)
+							.then(
+								() => ({ ok: true }),
+								(error: unknown) => ({ ok: false, error: String(error).slice(0, 300) })
+							),
 					});
 				}
 				// The first install outlasts the creator's epoch; after it, a loaded install does.
 				install.rolledDuring = installs.length === 1 || install.displaced > 0;
 				if (install.rolledDuring) {
-					await rollCreator(creator, async () => undefined, ordinal);
+					await rollCreator(creator, () => Promise.resolve(), ordinal);
 					await carryFrames();
 				}
 			};

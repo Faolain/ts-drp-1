@@ -292,7 +292,7 @@ describe("ephemeral zero-alloc CPU fast path differential verification", () => {
 		}
 	});
 
-	it("mutates Watermark in place and hits per-sender last-key cache across key switches and UTF-8 keys", async () => {
+	it("mutates Watermark in place and hits per-sender last-key cache across key switches and UTF-8 keys", () => {
 		let onIngress: ((ingress: EphemeralIngress) => void) | undefined;
 		const delivered: DeliveredEphemeralFrame[] = [];
 		const port: EphemeralTransportPort = {

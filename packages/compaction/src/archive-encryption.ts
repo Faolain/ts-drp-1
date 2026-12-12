@@ -695,8 +695,9 @@ export class ArchiveKeyRing {
 					segmentIndex: entry.segmentIndex,
 					erasedAtMs: input.erasedAtMs,
 				});
-				if (!this.#erasedSegments.has(id)) this.#erasedSegments.set(id, tombstone);
-				tombstones.push(this.#erasedSegments.get(id)!);
+				const prior = this.#erasedSegments.get(id);
+				if (prior === undefined) this.#erasedSegments.set(id, tombstone);
+				tombstones.push(prior ?? tombstone);
 			}
 		}
 		const epId = epochKeyMapId(input.roomId, input.epoch);
@@ -734,8 +735,9 @@ export class ArchiveKeyRing {
 					segmentIndex: entry.segmentIndex,
 					erasedAtMs: input.erasedAtMs,
 				});
-				if (!this.#erasedSegments.has(id)) this.#erasedSegments.set(id, tombstone);
-				tombstones.push(this.#erasedSegments.get(id)!);
+				const prior = this.#erasedSegments.get(id);
+				if (prior === undefined) this.#erasedSegments.set(id, tombstone);
+				tombstones.push(prior ?? tombstone);
 			}
 		}
 		const prev = this.#erasedBeforeEpoch.get(input.roomId);

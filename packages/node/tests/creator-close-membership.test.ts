@@ -28,7 +28,27 @@ async function fixture(
 	sameIdentity = false,
 	foreign = false,
 	operationBytes = 0
-) {
+): Promise<{
+	commitment: Awaited<ReturnType<typeof deriveCloseSetHistoryCommitment>>;
+	cut: {
+		kind: string;
+		protocolMajor: number;
+		objectId: string;
+		epoch: number;
+		previousAnchor: string;
+		previousHistorySize: number;
+		historySize: number;
+		historyRoot: string;
+		closeSetRoot: string;
+		closeSetCount: number;
+		parameters: { maxEpochVertices: number };
+	};
+	bytes: Uint8Array;
+	exactCanonicalCutValueBytes: Uint8Array;
+	exactCanonicalLatchedAclBytes: Uint8Array;
+	maxEpochVertices: number;
+	localVertexWitnesses: CreatorCloseLocalVertexWitnessInput[];
+}> {
 	const objectId = "a1".repeat(32),
 		epoch = 4,
 		maxEpochVertices = count + 1;
@@ -157,7 +177,7 @@ const opened = (
 	bytes = f.bytes,
 	cut = f.exactCanonicalCutValueBytes,
 	max = f.maxEpochVertices
-) =>
+): ReturnType<typeof openCreatorCloseMembership> =>
 	openCreatorCloseMembership({
 		bytes,
 		exactCanonicalCutValueBytes: cut,

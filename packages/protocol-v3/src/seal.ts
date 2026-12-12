@@ -1,9 +1,9 @@
-import { verifyEd25519 } from "./internal/ed25519-verify.js";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { captureCreatorSnapshotRecoveryRoles, captureForwardPromotion } from "./internal/creator-forward-promotion.js";
-import { archiveAppendMatchesCut } from "./internal/creator-archive-append.js";
 
 import type { CertifiedAnchorTrust, CurrentAnchorTrust } from "./index.js";
+import { archiveAppendMatchesCut } from "./internal/creator-archive-append.js";
+import { captureCreatorSnapshotRecoveryRoles, captureForwardPromotion } from "./internal/creator-forward-promotion.js";
+import { verifyEd25519 } from "./internal/ed25519-verify.js";
 import {
 	resolveCertifiedSealAuthorityMaterial,
 	resolveCreatorAnchorTrustMaterial,

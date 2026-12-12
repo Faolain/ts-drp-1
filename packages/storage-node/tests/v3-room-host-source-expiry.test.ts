@@ -22,7 +22,7 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 	const actual = await importOriginal<typeof Live>();
 	return {
 		...actual,
-		consumeOwnedCreatorSourceExpirySigningRequest(request: unknown) {
+		consumeOwnedCreatorSourceExpirySigningRequest(request: unknown): unknown {
 			if (request !== null && typeof request === "object" && admitted.has(request)) {
 				const value = admitted.get(request);
 				admitted.delete(request);
@@ -114,8 +114,8 @@ it("signs an admitted expiry only with the owned key inside the owner turn", asy
 	// The owner revokes during its own turn: no signature is delivered.
 	await expect(
 		lease.signing.signRequest(
-			admit(bytes, lease.signing.publicKeyBytes, async () => {
-				throw new TypeError("creator source expiry original owner is revoked");
+			admit(bytes, lease.signing.publicKeyBytes, () => {
+				return Promise.reject(new TypeError("creator source expiry original owner is revoked"));
 			})
 		)
 	).rejects.toThrow("original owner is revoked");

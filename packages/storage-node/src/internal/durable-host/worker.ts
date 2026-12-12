@@ -11,13 +11,17 @@
  *
  * Loaded only through the package export map ("@ts-drp/storage-node/durable-worker").
  */
+import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
-import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
-
-import { decodeImage, encodeImage, type Image } from "./codec.js";
+import {
+	type createNodeDurableLiveJournalStore,
+	createNodeDurableLiveJournalStoreWithHooks,
+} from "../../live-journal.js";
+import { linkHoldView, provenHoldWatch } from "../native-read-reservation.js";
+import { decodeImage, encodeImage, type Image, type ImageFunction, isImageFunction } from "./codec.js";
 import {
 	DURABLE_HOST_PROTOCOL,
 	type DurableFaultPoint,
@@ -26,10 +30,8 @@ import {
 	type HostMessage,
 	type WorkerMessage,
 } from "./protocol.js";
-import { createNodeDurableLiveJournalStore, createNodeDurableLiveJournalStoreWithHooks } from "../../live-journal.js";
-import { linkHoldView, provenHoldWatch } from "../native-read-reservation.js";
 
-type Entry = { readonly fn: Function; readonly home: object | undefined; sent: number };
+type Entry = { readonly fn: ImageFunction; readonly home: object | undefined; sent: number };
 type JournalFacade = ReturnType<typeof createNodeDurableLiveJournalStore>;
 type ReplyMessage = Extract<WorkerMessage, { t: "reply" }>;
 type Extras = Partial<Pick<ReplyMessage, "adapt" | "rows" | "alive" | "hold" | "op" | "rev">>;
@@ -114,13 +116,14 @@ const WRITER_METHODS = new Set([
 class JournalWriterQueue {
 	#held = false;
 	#writes = 0;
-	readonly #waiting: {
-		readonly hold: boolean;
-		readonly start: () => void;
-		readonly id: number;
-		readonly since: number;
-		reported?: boolean;
-	}[] = [];
+	readonly #waiting: Array<
+		Readonly<{ start(): void }> & {
+			readonly hold: boolean;
+			readonly id: number;
+			readonly since: number;
+			reported?: boolean;
+		}
+	> = [];
 	/** Diagnostics: the message id of the call being dispatched, and of the current hold's acquisition. */
 	static dispatching = 0;
 	/**
@@ -255,7 +258,8 @@ class JournalWriterQueue {
 
 	#pump(): void {
 		while (this.#waiting.length > 0 && this.#may(this.#waiting[0].hold)) {
-			const next = this.#waiting.shift()!;
+			const next = this.#waiting.shift();
+			if (next === undefined) return;
 			next.start();
 			if (next.hold) return;
 		}
@@ -273,7 +277,7 @@ const DURABLE_REPLAY_FIRST_PAGE_MAX = 128;
  * the two calls placed adjacently, each answering what it answers alone.
  * @param store - The journal store.
  * @param input - {scope, firstLimit}.
- * @returns {readiness, firstPage?, limit?}.
+ * @returns The readiness result and, when available, the first page and limit.
  */
 async function readReplay(store: JournalFacade, input: unknown): Promise<unknown> {
 	const { scope, firstLimit } = (input ?? {}) as { scope?: unknown; firstLimit?: unknown };
@@ -305,15 +309,20 @@ async function readReplay(store: JournalFacade, input: unknown): Promise<unknown
  * @param store - The journal store (its own image reader).
  * @param record - The FIFO-ordered recordClosedMembership.
  * @param input - {objectId, scope, exactCanonicalMembershipBytes}.
- * @returns {image: {ok: true} or the image failure, recorded?}.
+ * @returns The image status and, on success, the membership result.
  */
-async function recordClosedMembershipAtImage(store: JournalFacade, record: Function, input: unknown): Promise<unknown> {
+async function recordClosedMembershipAtImage(
+	store: JournalFacade,
+	record: ImageFunction,
+	input: unknown
+): Promise<unknown> {
 	const { objectId, scope, exactCanonicalMembershipBytes } = (input ?? {}) as {
 		objectId?: unknown;
 		scope?: unknown;
 		exactCanonicalMembershipBytes?: unknown;
 	};
-	const image = await store.readRetirementImage!({ objectId } as Parameters<
+	if (store.readRetirementImage === undefined) throw new TypeError("missing journal image reader");
+	const image = await store.readRetirementImage({ objectId } as Parameters<
 		NonNullable<JournalFacade["readRetirementImage"]>
 	>[0]);
 	if (image.ok !== true) return Object.freeze({ image });
@@ -341,14 +350,16 @@ function orderJournalWriters(store: JournalFacade, queue: JournalWriterQueue): J
 	for (const name of WRITER_METHODS) {
 		const member = (store as unknown as Record<string, unknown>)[name];
 		if (typeof member === "function")
-			ordered[name] = (...args: unknown[]) => queue.write(() => Reflect.apply(member, store, args));
+			ordered[name] = (...args: unknown[]): Promise<unknown> => queue.write(() => Reflect.apply(member, store, args));
 	}
 	const acquire = store.acquireNativeReadReservation;
-	ordered.acquireNativeReadReservation = (input: Readonly<{ objectId: string }>) => queue.hold(() => acquire(input));
-	ordered.readReplay = (input: unknown) => readReplay(store, input);
+	ordered.acquireNativeReadReservation = (input: Readonly<{ objectId: string }>): ReturnType<typeof acquire> =>
+		queue.hold(() => acquire(input));
+	ordered.readReplay = (input: unknown): Promise<unknown> => readReplay(store, input);
 	const record = ordered.recordClosedMembership;
-	if (typeof store.readRetirementImage === "function" && typeof record === "function")
-		ordered.recordClosedMembershipAtImage = (input: unknown) => recordClosedMembershipAtImage(store, record, input);
+	if (typeof store.readRetirementImage === "function" && isImageFunction(record))
+		ordered.recordClosedMembershipAtImage = (input: unknown): Promise<unknown> =>
+			recordClosedMembershipAtImage(store, record, input);
 	return Object.freeze(ordered) as unknown as JournalFacade;
 }
 
@@ -368,11 +379,13 @@ function start(): void {
 	// by what the JS thread still holds).
 	let nextHandle = 1;
 	const handles = new Map<number, Entry>();
-	const byFn = new Map<Function, number>();
-	const register = (fn: Function, home: object | undefined): number => {
+	const byFn = new Map<ImageFunction, number>();
+	const register = (fn: ImageFunction, home: object | undefined): number => {
 		const known = byFn.get(fn);
 		if (known !== undefined) {
-			handles.get(known)!.sent++;
+			const entry = handles.get(known);
+			if (entry === undefined) throw new Error("missing durable handle");
+			entry.sent++;
 			return known;
 		}
 		const handle = nextHandle++;
@@ -410,26 +423,26 @@ function start(): void {
 	// Members the JS side answers synchronously: the facade's probe capture (captured here, eagerly,
 	// for each delivered observation) and a control read's exact rows (captured at delivery; after
 	// each call on that read, `alive` reports whether they are still readable).
-	const kinds = new Map<Function, "readImage" | "acquireControl" | "acquireHold">();
+	const kinds = new Map<ImageFunction, "readImage" | "acquireControl" | "acquireHold">();
 	// Row 260 (formal/durable-control-read.qnt): the release member of each delivered retirement control read.
-	const controlReleases = new WeakSet<Function>();
+	const controlReleases = new WeakSet<ImageFunction>();
 	// Route A (row 201): ids of granted holds, each pushed ("unhold") at its first state-changing event.
 	let nextHold = 1;
 	// Each journal store's writers in FIFO order (one queue per store: a hold excludes writers of its own file
 	// only), the queue of each facade member, and a delivered control read's members that always write (every
 	// member but its synchronous exact-rows read runs the store's BEGIN IMMEDIATE compare).
 	const queues: JournalWriterQueue[] = [];
-	const memberQueues = new WeakMap<Function, JournalWriterQueue>();
+	const memberQueues = new WeakMap<ImageFunction, JournalWriterQueue>();
 	// Row 204: the facade each acquisition member belongs to (its image reader runs in the acquisition's turn).
-	const facadeOf = new WeakMap<Function, JournalFacade>();
+	const facadeOf = new WeakMap<ImageFunction, JournalFacade>();
 	// Row 252: each store's revision reader, by its pure-read members and its hold acquisition.
 	const revisionOf = new WeakMap<object, RevisionReader>();
-	const controlWriters = new WeakMap<Function, JournalWriterQueue>();
+	const controlWriters = new WeakMap<ImageFunction, JournalWriterQueue>();
 	// TS_DRP_DURABLE_DEBUG_WAITS=1: report long waits and every acquisition that meets an open hold (both stacks);
 	// =2 (inventory): also refuse such an acquisition at once, as the base's owner slot did.
 	const debugWaits = process.env.TS_DRP_DURABLE_DEBUG_WAITS === "1" || process.env.TS_DRP_DURABLE_DEBUG_WAITS === "2";
 	if (debugWaits)
-		JournalWriterQueue.onOverlap = (id, holder) => {
+		JournalWriterQueue.onOverlap = (id, holder): "refuse" | "queue" => {
 			port.postMessage({ t: "stuck", s: session, holder, waiting: [id], overlap: true } satisfies WorkerMessage);
 			return process.env.TS_DRP_DURABLE_DEBUG_WAITS === "2" ? "refuse" : "queue";
 		};
@@ -452,7 +465,7 @@ function start(): void {
 			}
 		}, 1000).unref();
 	const rowViews = new WeakSet<object>();
-	const methodNames = new Map<Function, string>();
+	const methodNames = new Map<ImageFunction, string>();
 	const opNames = new Map<number, string>();
 
 	// Test controls only (observeDurableWorkerSql): every SQL call on this thread's connections is reported to the
@@ -494,12 +507,12 @@ function start(): void {
 		const statement = StatementSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
 		const prepare = database.prepare,
 			exec = database.exec;
-		database.prepare = function (this: object, ...args: unknown[]) {
+		database.prepare = function (this: object, ...args: unknown[]): unknown {
 			const prepared = prepare.apply(this, args);
 			if (typeof prepared === "object" && prepared !== null) statements.set(prepared, this);
 			return prepared;
 		};
-		database.exec = function (this: object, ...args: unknown[]) {
+		database.exec = function (this: object, ...args: unknown[]): unknown {
 			const result = exec.apply(this, args);
 			report(this, "exec", String(args[0] ?? ""), 0);
 			return result;
@@ -507,7 +520,7 @@ function start(): void {
 		const sqlOf = (self: object): string => String((self as { sourceSQL?: string }).sourceSQL ?? "");
 		for (const method of ["run", "get", "all"] as const) {
 			const original = statement[method];
-			statement[method] = function (this: object, ...args: unknown[]) {
+			statement[method] = function (this: object, ...args: unknown[]): unknown {
 				const rule = sqlFault;
 				if (
 					rule !== null &&
@@ -534,7 +547,7 @@ function start(): void {
 			};
 		}
 		const iterate = statement.iterate;
-		statement.iterate = function (this: object, ...args: unknown[]) {
+		statement.iterate = function (this: object, ...args: unknown[]): IterableIterator<unknown> {
 			const iterator = iterate.apply(this, args) as IterableIterator<unknown>;
 			const owner = statements.get(this),
 				sql = sqlOf(this);
@@ -767,7 +780,7 @@ function start(): void {
 		else finish(true, result);
 	};
 
-	const faultFor = (fn: Function): DurableFaultPoint | undefined => {
+	const faultFor = (fn: ImageFunction): DurableFaultPoint | undefined => {
 		if (armed === undefined || methodNames.get(fn) !== armed.method) return undefined;
 		const fault = armed;
 		armed = undefined;
@@ -803,7 +816,7 @@ function start(): void {
 			(value) => {
 				const facade = value as JournalFacade;
 				if (debugWaits) queues.push(writers); // diagnostics only: kept for the process's life
-				const turnMembers: Function[] = [];
+				const turnMembers: ImageFunction[] = [];
 				for (const [name, member] of Object.entries(facade)) {
 					if (typeof member !== "function") continue;
 					methodNames.set(member, name);
@@ -817,7 +830,7 @@ function start(): void {
 				kinds.set(facade.acquireNativeReadReservation, "acquireHold");
 				facadeOf.set(facade.acquireNativeReadReservation, facade);
 				return {
-					late: () => {
+					late: (): Extras => {
 						const turns = turnMembers
 							.map((member) => byFn.get(member))
 							.filter((handle): handle is number => handle !== undefined);
@@ -826,7 +839,7 @@ function start(): void {
 						const close = byFn.get(facade.close);
 						const pure = Object.entries(facade)
 							.filter(([name, member]) => typeof member === "function" && PURE_READ_METHODS.has(name))
-							.map(([, member]) => byFn.get(member as Function))
+							.map(([, member]) => byFn.get(member as ImageFunction))
 							.filter((handle): handle is number => handle !== undefined);
 						const image = facade.readRetirementImage === undefined ? undefined : byFn.get(facade.readRetirementImage);
 						return {
@@ -854,7 +867,7 @@ function start(): void {
 		const view = receiver !== undefined && rowViews.has(receiver) ? (receiver as RowsView) : undefined;
 		JournalWriterQueue.dispatching = id;
 		let decoded: unknown[] | undefined;
-		const invoke = (): unknown => entry.fn.apply(receiver, (decoded = decode(args) as unknown[]));
+		const invoke = (): unknown => Reflect.apply(entry.fn, receiver, (decoded = decode(args) as unknown[]));
 		const writers = controlWriters.get(entry.fn);
 		// Row 204 (formal/durable-hold-snapshot.qnt): a proven hold freezes the journal file (the writer lock excludes
 		// foreign connections; this FIFO parks our own writers until the ROLLBACK), so the retirement image read now,
@@ -868,7 +881,8 @@ function start(): void {
 				: (): unknown =>
 						Promise.resolve(invoke()).then(async (lease: unknown) => {
 							const objectId = (decoded?.[0] as { objectId?: unknown } | undefined)?.objectId;
-							const reader = imageFacade.readRetirementImage!;
+							const reader = imageFacade.readRetirementImage;
+							if (reader === undefined) return lease;
 							if (typeof lease !== "object" || lease === null || typeof objectId !== "string") return lease;
 							if (provenHoldWatch(lease)?.provenFree() !== true) return lease;
 							try {
@@ -896,7 +910,7 @@ function start(): void {
 						});
 		settle(
 			id,
-			writers !== undefined ? () => writers.write(invoke) : (acquireWithImage ?? invoke),
+			writers !== undefined ? (): Promise<unknown> => writers.write(invoke) : (acquireWithImage ?? invoke),
 			(value) => {
 				let alive: boolean | undefined;
 				if (view !== undefined)
@@ -917,19 +931,19 @@ function start(): void {
 					} catch {
 						probe = undefined;
 					}
-					return { probe, late: () => (alive === undefined ? {} : { alive }) };
+					return { probe, late: (): Extras => (alive === undefined ? {} : { alive }) };
 				}
 				if (kind === "acquireHold" && typeof value === "object" && value !== null) {
 					// Route A: the hold's first check ran inside acquire. Granted only while proven now; the listener is
 					// registered in this same turn as the reply is posted, so no event falls between them.
 					const watch = provenHoldWatch(value);
-					const lease = value as Readonly<{ check: Function; release: Function }>;
+					const lease = value as Readonly<{ check: ImageFunction; release: ImageFunction }>;
 					if (watch?.provenFree() === true) {
 						const hold = nextHold++;
 						watch.onEnd(() => port.postMessage({ t: "unhold", s: session, hold } satisfies WorkerMessage));
 						return {
 							...(snapshot === undefined ? {} : { snapshot }),
-							late: () => {
+							late: (): Extras => {
 								const check = byFn.get(lease.check),
 									release = byFn.get(lease.release);
 								return check === undefined || release === undefined ? {} : { hold: { id: hold, check, release } };
@@ -944,11 +958,10 @@ function start(): void {
 					const owner = memberQueues.get(entry.fn);
 					if (owner !== undefined)
 						for (const member of Object.values(read))
-							if (typeof member === "function" && member !== read.readExactCanonicalRows)
-								controlWriters.set(member as Function, owner);
+							if (isImageFunction(member) && member !== read.readExactCanonicalRows) controlWriters.set(member, owner);
 					// Row 260: its release may arrive as a "release" message.
 					const release = (read as unknown as { release?: unknown }).release;
-					if (typeof release === "function") controlReleases.add(release as Function);
+					if (isImageFunction(release)) controlReleases.add(release);
 					let rows: readonly Uint8Array[] | null;
 					try {
 						rows = read.readExactCanonicalRows.call(read);
@@ -956,13 +969,13 @@ function start(): void {
 						rows = null;
 					}
 					return {
-						late: () => {
+						late: (): Extras => {
 							const fn = byFn.get(read.readExactCanonicalRows);
 							return fn === undefined ? {} : { rows: { fn, rows } };
 						},
 					};
 				}
-				return { late: () => (alive === undefined ? {} : { alive }) };
+				return { late: (): Extras => (alive === undefined ? {} : { alive }) };
 			},
 			fault,
 			// Row 252: only a pure read on its own facade is bracketed (an acquisition reads its revision under the lock).
@@ -1003,7 +1016,9 @@ function start(): void {
 				const entry = handles.get(message.h);
 				if (entry !== undefined && controlReleases.has(entry.fn))
 					try {
-						void Promise.resolve(entry.fn.apply(message.self ? entry.home : undefined, [])).catch(() => undefined);
+						void Promise.resolve(Reflect.apply(entry.fn, message.self ? entry.home : undefined, [])).catch(
+							() => undefined
+						);
 					} catch {
 						/* The store's release does not throw. */
 					}

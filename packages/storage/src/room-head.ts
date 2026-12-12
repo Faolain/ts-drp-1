@@ -95,10 +95,12 @@ type RetirementSnapshot = Pick<
 
 /** Original native schema fields. Resource slots are numerical premises only;
  * these projections perform no validation, authentication or freshness check. */
-export function roomHeadStateFields<S, P>(input: Readonly<{ stable: S; pending: P }>) {
+export function roomHeadStateFields<S, P>(input: Readonly<{ stable: S; pending: P }>): { stable: S; pending: P } {
 	return { stable: input.stable, pending: input.pending };
 }
-export function roomHeadImageFields<S, T, C>(input: Readonly<{ scope: S; state: T; control: C }>) {
+export function roomHeadImageFields<S, T, C>(
+	input: Readonly<{ scope: S; state: T; control: C }>
+): { version: 1; scope: S; state: T; control: C } {
 	return { version: 1 as const, scope: input.scope, state: input.state, control: input.control };
 }
 export function roomHeadRetirementControlFields<I, R, A, C>(
@@ -108,7 +110,7 @@ export function roomHeadRetirementControlFields<I, R, A, C>(
 		active: A;
 		completed: C;
 	}>
-) {
+): { incarnation: I; revision: R; active: A; completed: C } {
 	return { incarnation: input.incarnation, revision: input.revision, active: input.active, completed: input.completed };
 }
 

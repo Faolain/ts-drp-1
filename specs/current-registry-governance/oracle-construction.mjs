@@ -1,7 +1,7 @@
 // Reproduce design literals independently of every workspace codec/hash helper.
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import assert from "node:assert/strict";
 const vectors = JSON.parse(readFileSync(new URL("./oracle-vectors.json", import.meta.url)));
 function varuint(value) {
 	const result = [];
@@ -13,7 +13,7 @@ function varuint(value) {
 	return Buffer.from(result);
 }
 function encodedKey(value) {
-	assert.match(value, /^[\x00-\x7f]*$/u);
+	assert.match(value, /^\p{ASCII}*$/u);
 	const bytes = Buffer.from(value, "ascii");
 	return Buffer.concat([Buffer.from([5]), varuint(BigInt(bytes.length)), bytes]);
 }

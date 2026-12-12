@@ -1,4 +1,9 @@
+import type * as CreatorCheckpoint from "@ts-drp/protocol-v3/creator-checkpoint";
+import type * as CreatorClose from "@ts-drp/protocol-v3/creator-close";
+import type * as VertexAuthentication from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { afterEach, expect, it, vi } from "vitest";
+
+import type * as RollbackData from "../packages/node/src/internal/creator-closed-rollback-data.js";
 
 // Track 49 (per-move cost), seal source reuse, RED first. A seal acquires its recovery source, releases it
 // before the native membership write ("no authority survives the write boundary") and acquires it again.
@@ -32,7 +37,7 @@ function countedOpener<T extends (...args: never[]) => unknown>(original: T): T 
 }
 
 vi.mock("@ts-drp/protocol-v3/creator-checkpoint", async (importOriginal) => {
-	const real = await importOriginal<typeof import("@ts-drp/protocol-v3/creator-checkpoint")>();
+	const real = await importOriginal<typeof CreatorCheckpoint>();
 	return {
 		...real,
 		openCreatorCheckpointTrust: countedOpener(real.openCreatorCheckpointTrust),
@@ -40,7 +45,7 @@ vi.mock("@ts-drp/protocol-v3/creator-checkpoint", async (importOriginal) => {
 	};
 });
 vi.mock("@ts-drp/protocol-v3/creator-close", async (importOriginal) => {
-	const real = await importOriginal<typeof import("@ts-drp/protocol-v3/creator-close")>();
+	const real = await importOriginal<typeof CreatorClose>();
 	return {
 		...real,
 		openCreatorSuccessorTrust: countedOpener(real.openCreatorSuccessorTrust),
@@ -48,11 +53,11 @@ vi.mock("@ts-drp/protocol-v3/creator-close", async (importOriginal) => {
 	};
 });
 vi.mock("@ts-drp/protocol-v3/internal/received-vertex-authentication", async (importOriginal) => {
-	const real = await importOriginal<typeof import("@ts-drp/protocol-v3/internal/received-vertex-authentication")>();
+	const real = await importOriginal<typeof VertexAuthentication>();
 	return { ...real, openCreatorSettlementSourceTrust: countedOpener(real.openCreatorSettlementSourceTrust) };
 });
 vi.mock("../packages/node/src/internal/creator-closed-rollback-data.ts", async (importOriginal) => {
-	const real = await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.ts")>();
+	const real = await importOriginal<typeof RollbackData>();
 	const acquire = real.acquireCreatorForwardPromotionSource;
 	return {
 		...real,

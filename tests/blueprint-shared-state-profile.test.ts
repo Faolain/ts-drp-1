@@ -1,6 +1,6 @@
 import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
 import { decodeCanonical, deepCloneCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "@ts-drp/protocol-v3";
+import { prepareBlueprintAdmission, prepareBlueprintRuntime, type PreparedBlueprintRuntime } from "@ts-drp/protocol-v3";
 import {
 	applyPreparedBlueprintOperation,
 	applyPreparedBlueprintOperationShared,
@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { openShippingChatCatalogs, type ShippingChatCatalog } from "../examples/chat/src/chat-catalogs.js";
 import { createShippingV3ChatApplication } from "../examples/chat/src/v3-chat-application.js";
 import { readTrustedBlueprintCatalog as readReleasedCatalog } from "../packages/blueprint-catalog/fixtures/released-catalog-validation.js";
@@ -44,7 +45,7 @@ const codeOf = (run: () => unknown): string => {
 	return "ACCEPTED";
 };
 
-async function runtimeOf(format: ShippingChatCatalog) {
+async function runtimeOf(format: ShippingChatCatalog): Promise<PreparedBlueprintRuntime> {
 	const resolved = format.catalog.resolve(format.blueprintDigest);
 	const admission = prepareBlueprintAdmission({
 		canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes,
@@ -57,7 +58,7 @@ async function runtimeOf(format: ShippingChatCatalog) {
 		exactArtifactBytes: resolved.exactArtifactBytes,
 	});
 }
-const authoring = (directory: string) =>
+const authoring = (directory: string): { conformance: { initialState: unknown } } =>
 	JSON.parse(readFileSync(join(ROOT, directory, "blueprint.json"), "utf8")) as {
 		conformance: { initialState: unknown };
 	};
@@ -66,7 +67,11 @@ const genesis = (): unknown =>
 /** v5's own initial state (state version 5); v6's is version 6, with charges (row 183 amendment). */
 const genesisV5 = (): unknown =>
 	deepCloneCanonical(authoring("examples/chat/shares-blueprint").conformance.initialState);
-const message = (id: string, text = `hello ${id}`, displayTimeMs = 1_791_662_400_000) => ({
+const message = (
+	id: string,
+	text = `hello ${id}`,
+	displayTimeMs = 1_791_662_400_000
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId: id,
 	displayTimeMs,
@@ -87,13 +92,13 @@ describe("condition 2: an older build refuses a v6 room", () => {
 			["catalog.bin", decode(v6Material.catalogBytes)],
 			...Object.entries(v6Material.assets).map(([name, value]) => [name, decode(value)] as const),
 		]);
-		const read = (name: string): Uint8Array<ArrayBufferLike> => files.get(name)!;
+		const read = (name: string): Uint8Array<ArrayBufferLike> => requiredValue(files.get(name));
 		expect(codeOf(() => readReleasedCatalog(read))).toBe("BLUEPRINT_RUNTIME_PROFILE_UNSUPPORTED");
 		// This build opens it, and every older material still opens in both builds.
 		expect(
 			codeOf(() =>
 				openTrustedBlueprintCatalogBytes({
-					catalogBytes: files.get("catalog.bin")!,
+					catalogBytes: requiredValue(files.get("catalog.bin")),
 					assets: Object.fromEntries([...files].filter(([n]) => n !== "catalog.bin")),
 				})
 			)
@@ -109,7 +114,7 @@ describe("condition 2: an older build refuses a v6 room", () => {
 				...Object.entries(old.assets).map(([name, value]) => [name, decode(value)] as const),
 			]);
 			expect(
-				codeOf(() => readReleasedCatalog((name: string) => oldFiles.get(name)!)),
+				codeOf(() => readReleasedCatalog((name: string) => requiredValue(oldFiles.get(name)))),
 				path
 			).toBe("ACCEPTED");
 		}
@@ -145,7 +150,16 @@ describe("condition 3: a blueprint without the profile runs exactly as before", 
 			[B, { action: "nope" }], // not in the schema
 		] as const;
 		for (const [author, operation] of operations) {
-			const input = () => ({
+			const input = (): {
+				expectedBlueprintDigest: string;
+				preparedBlueprintRuntime: PreparedBlueprintRuntime;
+				state: unknown;
+				operation:
+					| { action: string; clientOperationId: string; displayTimeMs: number; text: string }
+					| { readonly action: "causalJoin" }
+					| { readonly action: "nope" };
+				executionContext: { author: string };
+			} => ({
 				expectedBlueprintDigest: digest,
 				preparedBlueprintRuntime: runtime,
 				state,
@@ -317,14 +331,26 @@ describe("a shared-state blueprint answers identically on every path", () => {
 							: kind === 4
 								? message(id, "\uFEFF".repeat(1 + next(3)) + "bom") // not stable under the codec
 								: message(id, next(3) === 0 ? "changed" : `hello ${id}`, kind === 3 ? -0 : 1_791_662_400_000);
-			const input = (state: unknown) => ({
+			const input = (
+				state: unknown
+			): {
+				expectedBlueprintDigest: string;
+				preparedBlueprintRuntime: PreparedBlueprintRuntime;
+				state: unknown;
+				operation:
+					| { action: string; clientOperationId: string; displayTimeMs: number; text: string }
+					| { action: string };
+				executionContext: { author: string };
+			} => ({
 				expectedBlueprintDigest: digest,
 				preparedBlueprintRuntime: runtime,
 				state,
 				operation,
 				executionContext: { author },
 			});
-			let sharedResult, clonedResult, bytesResult;
+			let sharedResult: ReturnType<typeof applyPreparedBlueprintOperationShared> | undefined,
+				clonedResult: ReturnType<typeof applyPreparedBlueprintOperation> | undefined,
+				bytesResult: ReturnType<typeof applyPreparedBlueprintOperationToCanonicalState> | undefined;
 			const sharedCode = codeOf(() => (sharedResult = applyPreparedBlueprintOperationShared(input(shared))));
 			const clonedCode = codeOf(() => (clonedResult = applyPreparedBlueprintOperation(input(cloned))));
 			const bytesCode = codeOf(
@@ -340,9 +366,9 @@ describe("a shared-state blueprint answers identically on every path", () => {
 			);
 			expect([sharedCode, bytesCode], `step ${step}`).toEqual([clonedCode, clonedCode]);
 			if (clonedCode !== "ACCEPTED") continue;
-			const s = sharedResult! as { state: unknown; output: unknown };
-			const c = clonedResult! as { state: unknown; output: unknown };
-			const b = bytesResult! as { exactCanonicalStateBytes: Uint8Array; output: unknown };
+			const s = requiredValue(sharedResult);
+			const c = requiredValue(clonedResult);
+			const b = requiredValue(bytesResult);
 			const hex = (value: unknown): string => Buffer.from(encodeCanonical(value)).toString("hex");
 			expect(hex(s.state)).toBe(hex(c.state));
 			// The bytes path returns the bytes the clone path's state clone decodes (encodeCanonical of the result), so

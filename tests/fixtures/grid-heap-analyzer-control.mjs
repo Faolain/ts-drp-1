@@ -1,7 +1,7 @@
 // Deliberately tiny, independent process: validates attribution on known ownership.
 import assert from "node:assert/strict";
-import { getHeapSnapshot } from "node:v8";
 import { createWriteStream } from "node:fs";
+import { getHeapSnapshot } from "node:v8";
 
 const [path] = process.argv.slice(2);
 assert.ok(path && globalThis.gc);

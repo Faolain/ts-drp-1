@@ -69,8 +69,9 @@ function creatorRoom(input: Readonly<{ exportEpochSkew?: number; sealMs?: number
 			await sleep(input.sealMs ?? 0);
 			return { epoch, successorEpoch: epoch + 1 };
 		},
-		adoptCreatorSuccessor: async () => {
+		adoptCreatorSuccessor: () => {
 			epoch++;
+			return Promise.resolve();
 		},
 		exportCreatorSuccessor: async () => {
 			calls.exports.push(epoch);
@@ -155,7 +156,6 @@ it("a member pulling from behind a successor its creator room adopted outside th
 	const fixture = creatorRoom();
 	const published: number[] = [];
 	const errors: unknown[] = [];
-	let policy: V3RoomRolloverPolicy | undefined;
 	const creator: V3RoomSuccessorDelivery = createV3RoomSuccessorDelivery({
 		role: "creator",
 		objectId: "creator-peer:catch-up",
@@ -164,7 +164,7 @@ it("a member pulling from behind a successor its creator room adopted outside th
 		hooks: { onMemberBehind: () => void policy?.publishCurrent(), onError: (error) => errors.push(error) },
 	});
 	owners.push(creator);
-	policy = createV3RoomRolloverPolicy({
+	const policy: V3RoomRolloverPolicy = createV3RoomRolloverPolicy({
 		role: "creator",
 		budget: { movesPerAuthor: 1_000, idleMs: 600_000 },
 		hooks: {
@@ -190,8 +190,9 @@ it("a member pulling from behind a successor its creator room adopted outside th
 	member.bind({
 		authority: () => ({ epoch: memberEpoch }),
 		connectedPeers: () => ["creator-peer"],
-		installCreatorSuccessor: async (request: { offer: ReturnType<typeof offerFor> }) => {
+		installCreatorSuccessor: (request: { offer: ReturnType<typeof offerFor> }) => {
 			memberEpoch = request.offer.exactCanonicalCommitQcBytes[0];
+			return Promise.resolve();
 		},
 	} as never);
 	await sleep(700);

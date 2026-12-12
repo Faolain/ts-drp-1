@@ -312,7 +312,7 @@ it.runIf(ENABLED)(
 			if (full) bump("send.coverFull");
 		});
 		const room = await measuredRoom(false);
-		let failure: unknown;
+		let cleanup: readonly unknown[];
 		try {
 			state.counting = true;
 			const windows: {
@@ -365,17 +365,14 @@ it.runIf(ENABLED)(
 			for (const summary of summaries) process.stdout.write(`RETAINED_REOFFER ${JSON.stringify(summary)}\n`);
 			write();
 			expect(summaries.length).toBeGreaterThan(0);
-		} catch (error) {
-			failure = error;
-			throw error;
 		} finally {
 			state.counting = false;
 			observeEd25519Verifications(undefined);
 			observeV3RetainedCoverLookups(undefined);
 			restoreSql();
-			const cleanup = await room.close();
-			if (failure === undefined && cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
+			cleanup = await room.close();
 		}
+		if (cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
 	},
 	600_000
 );
@@ -397,7 +394,7 @@ it.runIf(ENABLED)(
 			if (full) bump("send.coverFull");
 		});
 		const room = await measuredRoom(true);
-		let failure: unknown;
+		let cleanup: readonly unknown[];
 		try {
 			state.counting = true;
 			const windows: {
@@ -443,17 +440,14 @@ it.runIf(ENABLED)(
 			for (const summary of summaries) process.stdout.write(`RETAINED_REOFFER_ROLLOVER ${JSON.stringify(summary)}\n`);
 			write();
 			expect(room.epochOf(0)).toBeGreaterThanOrEqual(ROLLOVERS);
-		} catch (error) {
-			failure = error;
-			throw error;
 		} finally {
 			state.counting = false;
 			observeEd25519Verifications(undefined);
 			observeV3RetainedCoverLookups(undefined);
 			restoreSql();
-			const cleanup = await room.close();
-			if (failure === undefined && cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
+			cleanup = await room.close();
 		}
+		if (cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
 	},
 	900_000
 );

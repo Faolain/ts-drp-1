@@ -1,5 +1,3 @@
-import { openSigningBackend, type SigningBackend } from "./signing-backend.js";
-
 import { compareBytes } from "@ts-drp/canonical";
 import {
 	copyCreatorCloseEvidenceRecord,
@@ -12,7 +10,6 @@ import {
 	storedPeerSealEvidenceFromRow as peerEvidenceFromRow,
 	storedPeerSealIdentity as peerIdentity,
 	type PeerSealEvidence,
-	evidencePlainRecord as plainRecord,
 	storedCreatorEvidenceQcRound as recordQcRound,
 	evidenceSafeRevision as safeRevision,
 	sameStoredPeerSealEvidence as samePeerEvidence,
@@ -20,11 +17,13 @@ import {
 	type SigningDependencyObservation,
 	type SigningRetirementObservation,
 } from "@ts-drp/seal/internal/storage-port";
-export type { PeerSealEvidence } from "@ts-drp/seal/internal/storage-port";
 
 import { PHASE_5E_SEAL_EVIDENCE_STORE } from "./schema-idb.js";
 import { readSigningFrontier, VOTE_TRANSACTION_STORES } from "./seal-vote-store.js";
+import { openSigningBackend, type SigningBackend } from "./signing-backend.js";
 import { signingMutationRefusal } from "./signing-retirement.js";
+
+export type { PeerSealEvidence } from "@ts-drp/seal/internal/storage-port";
 
 export interface InternalSealEvidenceStore {
 	acquireSigningDependencyObservation(input: Readonly<{ objectId: string }>): Promise<SigningDependencyObservation>;

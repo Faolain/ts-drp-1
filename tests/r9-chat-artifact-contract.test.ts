@@ -7,8 +7,8 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-import { shippingChatGenesis } from "./fixtures/shipping-chat-admission.js";
 import { shippingChatCatalogDirectory } from "./fixtures/native-catalog.js";
+import { shippingChatGenesis } from "./fixtures/shipping-chat-admission.js";
 import {
 	captureShippingChatCapacityState,
 	restoreShippingChatCapacityState,

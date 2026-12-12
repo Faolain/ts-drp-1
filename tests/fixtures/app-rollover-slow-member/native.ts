@@ -15,6 +15,7 @@ import { afterAll, afterEach, expect } from "vitest";
 import { V3_ROOM_NOT_REACHING_HOST_MARGIN } from "../../../examples/v3-room/src/rollover.js";
 import { readV3RoomSettlementBatchCounts, V3_ROOM_LOCAL_BACKLOG_LIMIT } from "../../../packages/node/src/v3-room.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
+import { requiredValue } from "../required-value.js";
 import { installEnvironment, nodeHostFor } from "../track-m-apps/app-long-room.js";
 import { openRole, type RoleEnvironment } from "../track-m-apps/long-room-core.js";
 import { fromBase64, type RoleEndpoint, successorWire, type WireRow } from "../track-m-apps/long-room-driver.js";
@@ -530,13 +531,13 @@ export async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips 
 				conserve ? completedSkips() < minSkips && roll < CONSERVE_MAX_ROLLS : roll < rollCount;
 				roll++
 			) {
-				const epoch = await rollCreator(creator, async () => undefined, ordinal);
+				const epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 				rolls.push({ epoch, at: performance.now(), member: (await writer.authorityEpoch()) ?? 0 });
 				process.stdout.write(`SLOW_MEMBER_ROLL ${JSON.stringify(rolls.at(-1))}\n`);
 				if (conserve && roll % 4 === 3) await trace("roll");
 			}
 			const rolledFor = performance.now() - started;
-			const creatorEpoch = rolls.at(-1)!.epoch;
+			const creatorEpoch = requiredValue(rolls.at(-1)).epoch;
 			const memberAtEnd = (await writer.authorityEpoch()) ?? 0;
 			const finished = installs.filter((install) => install.ok === true);
 			process.stdout.write(
@@ -633,7 +634,7 @@ export async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips 
 				CONSERVE_BOUND_MS
 			);
 			// Close the epoch they landed in; the member follows it.
-			const epoch = await rollCreator(creator, async () => undefined, ordinal);
+			const epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 			await wire.caughtUp(epoch, CONSERVE_BOUND_MS);
 			await sleep(1_000);
 			expect(await acceptedCounts(creator, writerAuthor, ids)).toEqual(ids.map(() => 1));

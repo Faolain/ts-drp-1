@@ -15,7 +15,6 @@ import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import { ScriptedSnapshotChunkPort } from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
 import { CANVAS_GENESIS_PROFILE } from "../examples/canvas/src/profile.js";
-import { settlementProfileFor } from "../packages/protocol-v3/src/settlement-profile.js";
 import {
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomSession,
@@ -30,6 +29,7 @@ import {
 	createCreatorSuccessorMaterialServer,
 	readCreatorSuccessorExport,
 } from "../packages/node/src/creator-adoption.js";
+import { settlementProfileFor } from "../packages/protocol-v3/src/settlement-profile.js";
 import { parseStorageObjectId } from "../packages/storage/src/index.js";
 import { nodeIssuancePruningMaintenanceForStore } from "../packages/storage-node/src/internal/node-issuance-store.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";

@@ -134,7 +134,7 @@ type ReferenceNode =
 	| Readonly<{ kind: "sum" | "maximum"; children: readonly number[] }>
 	| Readonly<{ kind: "bytes" | "array-count"; child: number }>
 	| Readonly<{ kind: "product"; left: number; right: number }>;
-function createReferenceCompiler() {
+function createReferenceCompiler(): Compiler {
 	const nodes: ReferenceNode[] = [];
 	const values: number[] = [];
 	const alternatives = new Map<number, { root: number; represented: Set<number> }>();
@@ -401,7 +401,35 @@ function createReferenceCompiler() {
 }
 // ---- end REFERENCE ----
 
-type Compiler = ReturnType<typeof createReferenceCompiler>;
+type Compiler = Readonly<{
+	bind(key: string, value: number): number;
+	dominate(value: number, key: string, bound: number): void;
+	material(value: number): void;
+	maximum(widths: readonly number[]): number;
+	bindBytes(key: string, value: Uint8Array): void;
+	encodedBytes(length: number): Atom;
+	sum(widths: readonly number[], owner?: string): number;
+	measure(value: unknown): number;
+	runtimeShape(runtime: Readonly<{ items: number; maxDepth: number }>, nativeValue: unknown): void;
+	bindArray(value: readonly unknown[], key: string, count: number, completeChild: unknown): void;
+	copyFields(original: object, copied: object): void;
+	result(
+		result: Readonly<{
+			unknownEncodedLengths: readonly number[];
+			fullFutureProofEnvelopeByteLengths: readonly number[];
+		}>
+	): void;
+	native(width: number, maximum: number): void;
+	finish(): Readonly<{
+		nodes: readonly ReferenceNode[];
+		unknown: number;
+		envelopes: readonly number[];
+		shapes: readonly Readonly<{ items: number; depth: number }>[];
+		native: readonly Readonly<{ width: number; maximum: number }>[];
+		counterMaximums: readonly Readonly<{ key: string; maximum: number }>[];
+		parameterKeys: readonly string[];
+	}>;
+}>;
 type Outcome = { ok: true; value: unknown } | { ok: false; name: string; message: string };
 const run = (call: () => unknown): Outcome => {
 	try {
@@ -410,8 +438,15 @@ const run = (call: () => unknown): Outcome => {
 		return { ok: false, name: (error as Error).name, message: (error as Error).message };
 	}
 };
-/** Drives the reference and the product compiler with the same calls on the same objects. */
-function pair() {
+/** Drives the reference and the product compiler with the same calls on the same objects.
+ * @returns Both compilers and the operation that compares their outcomes.
+ */
+function pair(): {
+	both<K extends keyof Compiler>(method: K, ...args: Parameters<Compiler[K]>): Outcome;
+	reference: Compiler;
+	product: Compiler;
+	calls(): number;
+} {
 	const reference = createReferenceCompiler(),
 		product = createCreatorFinishingWidthCompiler() as unknown as Compiler;
 	let calls = 0;
@@ -430,7 +465,11 @@ function pair() {
 	return { both, reference, product, calls: (): number => calls };
 }
 
-/** Deterministic PRNG. */
+/**
+ * Deterministic PRNG.
+ * @param seed - Initial state of the deterministic sequence.
+ * @returns A generator of repeatable random numbers.
+ */
 function random(seed: number) {
 	let state = seed >>> 0;
 	return (): number => {
@@ -471,7 +510,7 @@ const SCALARS: readonly unknown[] = [
 ];
 const BYTE_LENGTHS = [0, 1, 32, 64, 127, 128, 255, 16_383, 16_384, 70_000];
 
-function generator(seed: number, compilerPair: ReturnType<typeof pair>) {
+function generator(seed: number, compilerPair: ReturnType<typeof pair>): { step(): void } {
 	const next = random(seed);
 	const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)];
 	const boundBytes: Uint8Array[] = [],
@@ -610,7 +649,16 @@ describe("finishing width compiler equivalence with the 3d630ead compiler", () =
 	it("measures each distinct scalar once and never encodes a BYTES leaf to size it", () => {
 		const digest = "ab".repeat(32),
 			payload = new Uint8Array(4096);
-		const row = (index: number) => ({
+		const row = (
+			index: number
+		): {
+			kind: string;
+			objectId: string;
+			digest: string;
+			revision: number;
+			author: string;
+			bytes: Uint8Array<ArrayBuffer>;
+		} => ({
 			kind: "v3-issuance-retirement-control-1",
 			objectId: "room",
 			digest,

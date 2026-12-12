@@ -78,7 +78,7 @@ it(`finishing template compiles per epoch (${HOST})`, async () => {
 		set: (value: unknown) => {
 			current =
 				typeof value === "function"
-					? (event: unknown) => {
+					? (event: unknown): unknown => {
 							if (event !== null && typeof event === "object") observe(event as Record<string, unknown>);
 							return (value as (event: unknown) => unknown)(event);
 						}

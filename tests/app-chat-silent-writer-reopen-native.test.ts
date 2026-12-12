@@ -16,7 +16,9 @@ import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/
 // The Chromium FPS gate's Grid member refused the same way (outbox-classification:34:displaced:published).
 const SEALS = Number(process.env.CHAT_REOPEN_SEALS ?? 5);
 const AFTER = 6;
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,
@@ -31,7 +33,9 @@ afterEach(() => {
 it("a reopened silent Chat Writer keeps installing every successor", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "app-chat-silent-reopen-"));
 	directories.push(directory);
-	const fixture = (localSelectors?: Readonly<Record<number, { slot: number; incarnation: number }>>) =>
+	const fixture = (
+		localSelectors?: Readonly<Record<number, { slot: number; incarnation: number }>>
+	): ReturnType<typeof chatSharesRoomFixture> =>
 		chatSharesRoomFixture({
 			directory,
 			members: ["genesis"],

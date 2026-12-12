@@ -72,8 +72,8 @@ it("the application projection order encodes per move independently of the epoch
 		);
 		label(role === "creator" ? "creator.admit" : "writer.receive", "receive");
 		label("harness", "published");
-		wrapped.seal = async () => {
-			throw STOP;
+		wrapped.seal = () => {
+			return Promise.reject(STOP);
 		};
 		return wrapped as unknown as RoleEndpoint;
 	};

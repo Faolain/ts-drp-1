@@ -7,7 +7,6 @@ import {
 	encodeCanonicalFragment,
 	getCanonicalEncodedFragmentBytes,
 } from "@ts-drp/canonical/exact";
-import { withAuthoredGenesisSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import {
 	applyArchiveOverlayMutation,
 	type ArchiveLimits,
@@ -37,11 +36,6 @@ import {
 	type VerifiedArchivePageViewResult,
 	verifyColdJoinPin,
 } from "@ts-drp/compaction";
-import type {
-	AuthorSequenceVector,
-	AuthorSequenceVectorKind,
-	AuthorSvDiffResult,
-} from "./internal/author-sequence-vector.js";
 import { createCurrentAnchorTrustStore } from "@ts-drp/control-plane";
 import type { EphemeralChannel, EphemeralChannelOptions } from "@ts-drp/ephemeral";
 import {
@@ -67,6 +61,7 @@ import {
 	durableIssuanceSequenceBlocksForStore,
 	nativeIssuanceSignAdmissionForStore,
 } from "@ts-drp/issuance-store/maintenance";
+import { acquireFinalitySigningExclusion, type FinalitySigningExclusion } from "@ts-drp/keychain/finality";
 import { MessageQueueManager } from "@ts-drp/message-queue";
 import { createSnapshotChunkProtocolPort, CREATOR_SUCCESSOR_PROTOCOL } from "@ts-drp/network/snapshot-transfer";
 import {
@@ -108,28 +103,7 @@ import {
 	prepareCreatorOrdinaryReadiness,
 } from "@ts-drp/node/creator-close";
 import { consumeCreatorAdoptionPendingRecovery } from "@ts-drp/node/internal/creator-adoption-recover";
-import {
-	type ArchiveManifest,
-	archiveManifestToColdJoinPin,
-	type ArchiveSegmentFetchRequest,
-	type ArchiveSegmentFetchResult,
-	type ArchiveSegmentTransport,
-	type ArchiveSegmentWireHandler,
-	type CompositeArchiveSegmentTransport,
-	type CompositeArchiveTransportTelemetry,
-	createArchiveStorageSegmentProvider,
-	createCompositeArchiveSegmentTransport,
-	createHttpArchiveMirrorTransport,
-	createVerifiedArchivePageSource,
-} from "./internal/archive-live-bridge.js";
-import { permitsStagedCreatorCheckpointFloorAdvance } from "./internal/creator-adoption-intent.js";
-import { v3RoomParametersApplicationStateLimit } from "./internal/v3-room-parameters.js";
 import { createV3SnapshotTransferOwner } from "@ts-drp/node/snapshot-transfer";
-import {
-	createCreatorSuccessorServingRouter,
-	creatorDepartedCloseAdopted,
-	type CreatorSuccessorServingRouter,
-} from "./internal/creator-successor-serving.js";
 import {
 	abandonV3UnresolvedAcceptedWork,
 	activateV3LivePlane,
@@ -213,8 +187,8 @@ import {
 	prepareBlueprintAdmission,
 	type SignRegisteredVertexDigest,
 } from "@ts-drp/protocol-v3";
+import { withAuthoredGenesisSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { digestReceivedVertexPreimage } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { acquireFinalitySigningExclusion, type FinalitySigningExclusion } from "@ts-drp/keychain/finality";
 import { openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import { ROOM_APPLICATION_STATE_DEFAULT_BYTES, roomApplicationStateLimit } from "@ts-drp/protocol-v3/room-parameters";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
@@ -234,29 +208,41 @@ import type {
 } from "@ts-drp/storage/room-head";
 import { type DRPNetworkNode, type Message, MessageType, V3Envelope } from "@ts-drp/types";
 
+import {
+	type ArchiveManifest,
+	archiveManifestToColdJoinPin,
+	type ArchiveSegmentFetchRequest,
+	type ArchiveSegmentFetchResult,
+	type ArchiveSegmentTransport,
+	type ArchiveSegmentWireHandler,
+	type CompositeArchiveSegmentTransport,
+	type CompositeArchiveTransportTelemetry,
+	createArchiveStorageSegmentProvider,
+	createCompositeArchiveSegmentTransport,
+	createHttpArchiveMirrorTransport,
+	createVerifiedArchivePageSource,
+} from "./internal/archive-live-bridge.js";
+import type {
+	AuthorSequenceVector,
+	AuthorSequenceVectorKind,
+	AuthorSvDiffResult,
+} from "./internal/author-sequence-vector.js";
 import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "./internal/cooperative-work.js";
+import { permitsStagedCreatorCheckpointFloorAdvance } from "./internal/creator-adoption-intent.js";
 import {
 	createCreatorClosedRollbackProofAccounting,
 	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
 	type CreatorLocalSessionWithdrawal,
 } from "./internal/creator-closed-rollback-data.js";
 import { pauseCreatorSuccessorRetainedReads } from "./internal/creator-successor-live.js";
-import type {
-	CreatorOrdinaryApplicationResourceBoundReader,
-	CreatorOrdinaryApplicationResourceProjection,
-	CreatorOrdinaryApplicationResourceProjectionInput,
-	CreatorOrdinaryFinishingWindowLimits,
-} from "./internal/runtime-reclamation.js";
 import {
-	type RecoveryPoolAutoMaintenanceOptions,
-	resolveRecoveryPoolAutoMaintenanceOptions,
-	startRecoveryPoolAutoScheduler,
-} from "./internal/recovery-pool-auto.js";
+	createCreatorSuccessorServingRouter,
+	creatorDepartedCloseAdopted,
+	type CreatorSuccessorServingRouter,
+} from "./internal/creator-successor-serving.js";
 import { type InterruptedCloseRetry, startInterruptedCloseRetry } from "./internal/interrupted-close-retry.js";
 import { createLullPassScheduler } from "./internal/lull-passes.js";
 import { activeMoveTrace, localMoveKey } from "./internal/move-trace.js";
-import { createScheduledRecoveryPoolLull } from "./internal/recovery-pool-scheduled.js";
-import { retainedPublicationCancelled } from "./internal/retained-publication.js";
 import {
 	attachPresentationIntents,
 	createPresentationOverlay,
@@ -268,6 +254,28 @@ import {
 	type V3RoomPresentationOptions,
 	type V3RoomPresentationRollbackReason,
 } from "./internal/presentation-overlay.js";
+import {
+	type RecoveryPoolAutoMaintenanceOptions,
+	resolveRecoveryPoolAutoMaintenanceOptions,
+	startRecoveryPoolAutoScheduler,
+} from "./internal/recovery-pool-auto.js";
+import { createScheduledRecoveryPoolLull } from "./internal/recovery-pool-scheduled.js";
+import { retainedPublicationCancelled } from "./internal/retained-publication.js";
+import { noteRoomOrderWork, roomOrderTailFaults } from "./internal/room-order-work.js";
+import type {
+	CreatorOrdinaryApplicationResourceBoundReader,
+	CreatorOrdinaryApplicationResourceProjection,
+	CreatorOrdinaryApplicationResourceProjectionInput,
+	CreatorOrdinaryFinishingWindowLimits,
+} from "./internal/runtime-reclamation.js";
+import { v3RoomParametersApplicationStateLimit } from "./internal/v3-room-parameters.js";
+import {
+	captureV3RoomStorageHost,
+	type V3RoomLocalSessionLease,
+	type V3RoomLocalSessionSelector,
+	type V3RoomStorageHost,
+} from "./v3-room-host.js";
+
 export type {
 	V3RoomPendingOperation,
 	V3RoomPresentationEvent,
@@ -275,13 +283,6 @@ export type {
 	V3RoomPresentationRollbackReason,
 	V3RoomPresentationSource,
 } from "./internal/presentation-overlay.js";
-import { noteRoomOrderWork, roomOrderTailFaults } from "./internal/room-order-work.js";
-import {
-	captureV3RoomStorageHost,
-	type V3RoomLocalSessionLease,
-	type V3RoomLocalSessionSelector,
-	type V3RoomStorageHost,
-} from "./v3-room-host.js";
 
 const CREATOR_INVITE_KEYS = Object.freeze([
 	"detachedGenesisSignature",
@@ -1280,11 +1281,11 @@ interface LocalRoomAcquisitionOwner {
 	readonly lease: V3RoomLocalSessionLease;
 	readonly control: NonNullable<V3RoomSession["localSession"]>;
 	assertCurrent(): void;
-	closeRoot?: () => Promise<void>;
+	closeRoot?(): Promise<void>;
 	closed: boolean;
 	closeTask?: Promise<void>;
 	bindingDigest?: Uint8Array;
-	prepareTerminal?: () => Promise<CreatorLocalSessionWithdrawal>;
+	prepareTerminal?(): Promise<CreatorLocalSessionWithdrawal>;
 	retireTask?: Promise<void>;
 }
 
@@ -1742,7 +1743,7 @@ function startCreatorRestoreCurrencyGate(
 	const awaiting = new Map<string, number>();
 	const admittedListeners: (() => void)[] = [];
 	const refusedListeners: ((refusal: V3RoomNotYetCurrent) => void)[] = [];
-	const deferred = () => {
+	const deferred = (): { promise: Promise<void>; resolve(): void; reject(error: Error): void } => {
 		let resolve!: () => void;
 		let reject!: (error: Error) => void;
 		const promise = new Promise<void>((done, fail) => {
@@ -1760,7 +1761,7 @@ function startCreatorRestoreCurrencyGate(
 	// Unref'd: a pending check never keeps a host process alive.
 	const after = (delayMs: number, run: () => void): void => {
 		const timer = setTimeout(run, delayMs);
-		(timer as { unref?: () => void }).unref?.();
+		(timer as { unref?(): void }).unref?.();
 		timers.push(timer);
 	};
 	const clearTimers = (): void => {
@@ -2258,7 +2259,7 @@ export type V3RoomCreatorSuccessorInstallRequest = Readonly<{
 	offer: CreatorSuccessorOffer;
 	peers: readonly string[];
 	currency?: V3RoomCurrencyStatement;
-	newest?: () =>
+	newest?():
 		| Readonly<{ offer: CreatorSuccessorOffer; peers: readonly string[]; currency?: V3RoomCurrencyStatement }>
 		| undefined;
 	/**
@@ -2271,7 +2272,7 @@ export type V3RoomCreatorSuccessorInstallRequest = Readonly<{
 	 * would only be displaced there, so they wait for that next install instead, once
 	 * (V3_ROOM_ADOPTION_CARRY_START_MS; rule C). Model: packages/node/formal/slow-member-follow.qnt.
 	 */
-	queued?: () => boolean;
+	queued?(): boolean;
 }>;
 
 /**
@@ -6115,7 +6116,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			now: () => performance.now(),
 			setTimer: (callback, milliseconds) => {
 				const handle = setTimeout(callback, milliseconds);
-				(handle as { unref?: () => void }).unref?.();
+				(handle as { unref?(): void }).unref?.();
 				return handle;
 			},
 			clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -8052,7 +8053,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			defer: (callback) => {
 				const handle = setTimeout(callback, 0);
 				// Never keep a host process alive for optional maintenance.
-				(handle as { unref?: () => void }).unref?.();
+				(handle as { unref?(): void }).unref?.();
 				return () => clearTimeout(handle);
 			},
 		});
@@ -14047,7 +14048,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			setTimer: (callback, milliseconds) => {
 				const handle = setTimeout(callback, milliseconds);
 				// Never keep a host process alive for optional maintenance.
-				(handle as { unref?: () => void }).unref?.();
+				(handle as { unref?(): void }).unref?.();
 				return handle;
 			},
 			clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),

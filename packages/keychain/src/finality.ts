@@ -1,10 +1,6 @@
 import { generateKeyPairFromSeed } from "@libp2p/crypto/keys";
 import type { Ed25519PrivateKey } from "@libp2p/interface";
 import {
-	consumeOwnedSigningRequest,
-	type OwnedSigningRequest,
-} from "@ts-drp/protocol-v3/internal/owned-signing-request";
-import {
 	consumeCreatorAnchorSigningRequest,
 	type CreatorAnchorSigningRequest,
 } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
@@ -13,16 +9,20 @@ import {
 	type CreatorIssuanceRetirementSigningRequest,
 } from "@ts-drp/protocol-v3/internal/creator-issuance-retirement-signing-request";
 import {
-	consumeSealSigningRequest,
-	type SealSigningRequest,
-	type CapturedSigningRequest,
-	type SigningNativeAdmission,
-} from "@ts-drp/protocol-v3/internal/seal-signing-request";
+	consumeOwnedSigningRequest,
+	type OwnedSigningRequest,
+} from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import {
 	ed25519NeedsAsyncWebCryptoPrewarm,
 	importWebCryptoEd25519PrivateKey,
 	signWithWebCryptoEd25519Key,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import {
+	type CapturedSigningRequest,
+	consumeSealSigningRequest,
+	type SealSigningRequest,
+	type SigningNativeAdmission,
+} from "@ts-drp/protocol-v3/internal/seal-signing-request";
 
 declare const finalitySignerBrand: unique symbol;
 
@@ -85,6 +85,15 @@ function assertSigningAdmission(state: FinalitySignerState): void {
 	state.localCustody?.assertCurrent();
 }
 
+function finishSigning(finish: (() => void) | undefined, failed: boolean, primary: unknown, message: string): void {
+	try {
+		finish?.();
+	} catch (cleanup) {
+		if (failed) throw new AggregateError([primary, cleanup], message, { cause: primary });
+		throw cleanup;
+	}
+}
+
 function executeSignature(
 	state: FinalitySignerState,
 	digest: Uint8Array,
@@ -141,15 +150,7 @@ function executeSignature(
 			outerPrimary = cause;
 			throw cause;
 		} finally {
-			try {
-				finish?.();
-			} catch (cleanup) {
-				if (outerFailed)
-					throw new AggregateError([outerPrimary, cleanup], "owned signing and lifetime release failed", {
-						cause: outerPrimary,
-					});
-				throw cleanup;
-			}
+			finishSigning(finish, outerFailed, outerPrimary, "owned signing and lifetime release failed");
 		}
 	});
 	state.execution.pending.add(task);
@@ -318,38 +319,44 @@ export async function signOwnedLocalRequest(
 	const state = signerStates.get(input.signer);
 	if (state?.localCustody === undefined) throw new TypeError("untrusted owned local signer");
 	assertSigningAdmission(state);
-	const finish = state.localCustody.enterOwnedSigning(); // Before retained check/await work.
+	const custody = state.localCustody;
+	const finish = custody.enterOwnedSigning(); // Before retained check/await work.
 	let failed = false,
 		primary: unknown;
 	try {
 		const request = consumeOwnedSigningRequest(input.request);
 		if (request === undefined || !state.publicKey.every((byte, index) => byte === request.publicKey[index]))
 			throw new TypeError("UNTRUSTED_OWNED_SIGNING_REQUEST");
-		const check = async (): Promise<void> => {
-			state.localCustody!.assertCurrent();
-			// Exhaustive: every request kind names its own native admission turn. An
-			// unclassified kind must never fall into another kind's check.
-			switch (request.kind) {
-				case "operation":
-					state.localCustody!.assertOwnedOperationSigning(request.digest);
-					break;
-				case "genesis":
-					state.localCustody!.assertOwnedGenesisSigning(request.digest);
-					break;
-				case "creator-selection":
-					state.localCustody!.assertOwnedSelectionSigning(request.digest);
-					break;
-				case "source-expiry":
-					state.localCustody!.assertOwnedSourceExpirySigning(request.digest);
-					break;
-				case "possession":
-				case "transport":
-					state.localCustody!.assertOwnedIdentityChallengeSigning(request.kind, request.digest);
-					break;
-				default:
-					throw new TypeError("UNTRUSTED_OWNED_SIGNING_REQUEST_KIND");
+		const check = (): Promise<void> => {
+			try {
+				custody.assertCurrent();
+				// Exhaustive: every request kind names its own native admission turn. An
+				// unclassified kind must never fall into another kind's check.
+				switch (request.kind) {
+					case "operation":
+						custody.assertOwnedOperationSigning(request.digest);
+						break;
+					case "genesis":
+						custody.assertOwnedGenesisSigning(request.digest);
+						break;
+					case "creator-selection":
+						custody.assertOwnedSelectionSigning(request.digest);
+						break;
+					case "source-expiry":
+						custody.assertOwnedSourceExpirySigning(request.digest);
+						break;
+					case "possession":
+					case "transport":
+						custody.assertOwnedIdentityChallengeSigning(request.kind, request.digest);
+						break;
+					default:
+						throw new TypeError("UNTRUSTED_OWNED_SIGNING_REQUEST_KIND");
+				}
+				custody.assertCurrent();
+				return Promise.resolve();
+			} catch (error) {
+				return Promise.reject(error);
 			}
-			state.localCustody!.assertCurrent();
 		};
 		await check();
 		const signature = await executeSignature(
@@ -364,13 +371,7 @@ export async function signOwnedLocalRequest(
 		primary = cause;
 		throw cause;
 	} finally {
-		try {
-			finish();
-		} catch (cleanup) {
-			if (failed)
-				throw new AggregateError([primary, cleanup], "owned request and joined release failed", { cause: primary });
-			throw cleanup;
-		}
+		finishSigning(finish, failed, primary, "owned request and joined release failed");
 	}
 }
 

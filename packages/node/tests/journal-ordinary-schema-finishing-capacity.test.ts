@@ -78,7 +78,7 @@ const owner = Function(
 	...Object.keys(bindings),
 	`"use strict"; return eval(${JSON.stringify(emitted)});`
 )(...Object.values(bindings)) as (input: Input) => Capacity;
-function countedOwner() {
+function countedOwner(): { calls: { decode: number; canonicalFrame: number; rowCharge: number }; run: typeof owner } {
 	const calls = { decode: 0, canonicalFrame: 0, rowCharge: 0 };
 	const observed = {
 		...bindings,
@@ -106,7 +106,10 @@ function countedOwner() {
 	};
 }
 
-function countedPreparedProjection() {
+function countedPreparedProjection(): {
+	calls: { decode: number; canonicalFrame: number; rowCharge: number };
+	prepare: typeof codec.prepareJournalOrdinaryFinishingCapacityProjection;
+} {
 	const calls = { decode: 0, canonicalFrame: 0, rowCharge: 0 };
 	const observed = {
 		...bindings,
@@ -180,14 +183,48 @@ const fullHeaderDrain = new Function(
 	codec.LIVE_JOURNAL_RETIREMENT_BATCH_ROWS
 );
 
-function fixture(sql: boolean, count: number, epoch = 0, wideAuthorSequence = false, oldMembership = 0) {
+function fixture(
+	sql: boolean,
+	count: number,
+	epoch = 0,
+	wideAuthorSequence = false,
+	oldMembership = 0
+): {
+	input: Input;
+	frames: Uint8Array[];
+	current: ReturnType<typeof anchorMaterial>;
+	successor: ReturnType<typeof anchorMaterial>;
+	local(
+		ordinal: number,
+		scope?: { readonly objectId: string; readonly epoch: number; readonly anchorDigest: string }
+	): {
+		scope: { readonly objectId: string; readonly epoch: number; readonly anchorDigest: string };
+		sourceKind: "local-issued";
+		author: string;
+		authorSequence: number;
+		vertexDigest: string;
+	};
+	install: {
+		objectId: string;
+		exactCanonicalAnchorPreimageBytes: Uint8Array;
+		exactCanonicalParametersCarrierBytes: Uint8Array;
+	};
+	author: string;
+	count: number;
+	sequenceBase: number;
+	finalFrames(fence: boolean): Uint8Array[];
+} {
 	const current = anchorMaterial(epoch),
 		successor = anchorMaterial(epoch + 1),
 		context = current.scope,
 		author = "1".repeat(64);
 	const sequenceBase = wideAuthorSequence ? Number.MAX_SAFE_INTEGER - count - 4 : 0;
 	const parametersDigest = (canonical.decodeCanonical(current.bytes) as { parametersDigest: string }).parametersDigest;
-	const header = (material: ReturnType<typeof anchorMaterial>, next: number, membership: number) =>
+	const header = (
+		material: ReturnType<typeof anchorMaterial>,
+		next: number,
+		membership: number
+	): Record<string, unknown> =>
 		sql
 			? {
 					object_id: material.scope.objectId,
@@ -209,7 +246,16 @@ function fixture(sql: boolean, count: number, epoch = 0, wideAuthorSequence = fa
 					exactCanonicalParametersCarrierBytes: material.install.exactCanonicalParametersCarrierBytes,
 					...(membership === 0 ? {} : { closedMembershipBytes: new Uint8Array(membership) }),
 				};
-	const local = (ordinal: number, scope = context) => ({
+	const local = (
+		ordinal: number,
+		scope = context
+	): {
+		scope: { readonly objectId: string; readonly epoch: number; readonly anchorDigest: string };
+		sourceKind: "local-issued";
+		author: string;
+		authorSequence: number;
+		vertexDigest: string;
+	} => ({
 		scope,
 		sourceKind: "local-issued" as const,
 		author,
@@ -218,7 +264,7 @@ function fixture(sql: boolean, count: number, epoch = 0, wideAuthorSequence = fa
 			canonical.hashDomain("ts-drp/journal-capacity-fixture/v1", canonical.encodeCanonical({ scope, ordinal }))
 		).toString("hex"),
 	});
-	const row = (ordinal: number, scope = context) =>
+	const row = (ordinal: number, scope = context): Record<string, unknown> =>
 		sql
 			? {
 					object_id: scope.objectId,
@@ -337,7 +383,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 			]) {
 				const f = fixture(sql, count, 128),
 					old = fixture(sql, 1, 127, false, 16_384);
-				const receivedRow = (local: Record<string, unknown>, size: number) => {
+				const receivedRow = (local: Record<string, unknown>, size: number): Record<string, unknown> => {
 					if (sql)
 						return {
 							...local,
@@ -716,7 +762,15 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 									received_preimage: new Uint8Array(512),
 									received_signature: new Uint8Array(64),
 								}
-							: (({ localAuthor: _author, localAuthorSequence: _sequence, ...rest }) => ({
+							: (({
+									localAuthor: _author,
+									localAuthorSequence: _sequence,
+									...rest
+								}): {
+									sourceKind: string;
+									exactCanonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+									detachedSignature: Uint8Array<ArrayBuffer>;
+								} => ({
 									...rest,
 									sourceKind: "received",
 									exactCanonicalPreimageBytes: new Uint8Array(512),
@@ -1006,7 +1060,15 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 										received_preimage: largePreimage,
 										received_signature: new Uint8Array(64),
 									}
-								: (({ localAuthor: _author, localAuthorSequence: _sequence, ...rest }) => ({
+								: (({
+										localAuthor: _author,
+										localAuthorSequence: _sequence,
+										...rest
+									}): {
+										sourceKind: string;
+										exactCanonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+										detachedSignature: Uint8Array<ArrayBuffer>;
+									} => ({
 										...rest,
 										sourceKind: "received",
 										exactCanonicalPreimageBytes: largePreimage,
@@ -1282,7 +1344,15 @@ describe("captured HEADER-only finishing drain capacity", () => {
 						received_preimage: new Uint8Array(200_000),
 						received_signature: new Uint8Array(64),
 					}
-				: (({ localAuthor: _a, localAuthorSequence: _s, ...rest }) => ({
+				: (({
+						localAuthor: _a,
+						localAuthorSequence: _s,
+						...rest
+					}): {
+						sourceKind: string;
+						exactCanonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+						detachedSignature: Uint8Array<ArrayBuffer>;
+					} => ({
 						...rest,
 						sourceKind: "received",
 						exactCanonicalPreimageBytes: new Uint8Array(200_000),

@@ -132,7 +132,28 @@ const prefixes = [
 	},
 ];
 
-function source(mode: "install" | "resume", withDrainSource: boolean) {
+function source(
+	mode: "install" | "resume",
+	withDrainSource: boolean
+): {
+	input: { objectId: string };
+	summary: object;
+	accounting: { charge(): boolean };
+	census: Uint8Array;
+	aheControl: null;
+	signingRows: never[];
+	floor: object;
+	rows: never[];
+	snapshots: never[];
+	snapshotImage: object;
+	journal: typeof journal;
+	journalPhysical: typeof journal;
+	journalReconstructed: boolean;
+	journalDetails: { collectiblePrefixes: typeof prefixes };
+	signingDetails: never[];
+	signingSummaries?: object;
+	acquireIssuance: { readPlanBefore(): Promise<null> };
+} {
 	const view = withDrainSource ? { ...journal, drainSource } : journal;
 	return {
 		input: { objectId: scope.objectId },

@@ -24,7 +24,10 @@ import { createNodeDurableIssuanceStore } from "../packages/storage-node/src/iss
 
 const SCOPE = Object.freeze({ author: "author:member-frontier-store", objectId: "room:member-frontier-store" });
 const DOMAIN = "ts-drp/settlement-source-context/v1";
-const context = (fill: number, length = 96) => {
+const context = (
+	fill: number,
+	length = 96
+): Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }> => {
 	const bytes = new Uint8Array(length).fill(fill);
 	return Object.freeze({ digest: hashDomain(DOMAIN, bytes), exactCanonicalContextBytes: bytes });
 };
@@ -33,7 +36,10 @@ const OTHER_FRONTIER = context(0xf2, 4096);
 const DISPLACED = context(0xc1);
 const OTHER_DISPLACED = context(0xc2);
 
-const entry = (sourceSequence: number, overrides: Readonly<Record<string, unknown>> = {}) =>
+const entry = (
+	sourceSequence: number,
+	overrides: Readonly<Record<string, unknown>> = {}
+): Readonly<{ disposition: "rebase"; replacementSequence: number; sourceDigest: Uint8Array; sourceSequence: number }> =>
 	Object.freeze({
 		disposition: "rebase",
 		replacementSequence: sourceSequence + 4,
@@ -62,7 +68,10 @@ const ENTRIES = Object.freeze([
 	entry(3, { disposition: "inherited", inheritance: INHERITANCE, replacementSequence: null }),
 	entry(4, { disposition: "transform", replacementProgress: PROGRESS, replacementSequence: 8 }),
 ]);
-const gained = (sequences: readonly number[], digest: Uint8Array) =>
+const gained = (
+	sequences: readonly number[],
+	digest: Uint8Array
+): (ReturnType<typeof entry> & { sourceContextDigest?: Uint8Array })[] =>
 	ENTRIES.map((value) =>
 		sequences.includes(value.sourceSequence) ? { ...value, sourceContextDigest: digest } : value
 	);
@@ -73,7 +82,14 @@ const plan = (
 		contexts?: readonly Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }>[];
 		memberFrontier?: Readonly<{ digest: Uint8Array; exactCanonicalContextBytes: Uint8Array }>;
 	}> = {}
-) =>
+): Readonly<{
+	revision: number;
+	scope: typeof SCOPE;
+	memberFrontier?: ReturnType<typeof context>;
+	sourceContexts?: readonly ReturnType<typeof context>[];
+	entries: readonly unknown[];
+	fenceSequence: 4;
+}> =>
 	Object.freeze({
 		entries: Object.freeze([...(input.entries ?? ENTRIES)]),
 		fenceSequence: 4,
@@ -91,7 +107,7 @@ const plan = (
 		scope: SCOPE,
 	});
 /** The first custody write at the removing close: the frontier and both completed entries' displaced context. */
-const withCustody = (revision: number, displaced = DISPLACED, frontier = FRONTIER) =>
+const withCustody = (revision: number, displaced = DISPLACED, frontier = FRONTIER): ReturnType<typeof plan> =>
 	plan(revision, { entries: gained([1, 4], displaced.digest), contexts: [displaced], memberFrontier: frontier });
 
 const snapshot = (value: unknown): unknown => {
@@ -100,12 +116,13 @@ const snapshot = (value: unknown): unknown => {
 	if (Array.isArray(value)) return value.map(snapshot);
 	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, snapshot(item)]));
 };
-const failure = async (promise: Promise<unknown>) =>
+const failure = async (promise: Promise<unknown>): Promise<unknown> =>
 	promise.then(
 		() => undefined,
 		(error: unknown) => error
 	);
-const code = (error: unknown) => (error !== null && typeof error === "object" ? Reflect.get(error, "code") : undefined);
+const code = (error: unknown): unknown =>
+	error !== null && typeof error === "object" ? Reflect.get(error, "code") : undefined;
 
 interface Store {
 	close(): Promise<void>;
@@ -206,7 +223,7 @@ describe("settlement member frontier and completed-entry custody contract", () =
 // authorized author took custody of a completed entry's source (the replacement may be lost too). It is
 // exactly `true`, written once and never cleared; older readers refuse the field at open (closed record).
 describe("settlement completed-source custody marker", () => {
-	const marked = (revision: number) =>
+	const marked = (revision: number): ReturnType<typeof plan> & { readonly completedSourceCustody: true } =>
 		Object.freeze({
 			...plan(revision, { entries: gained([1], DISPLACED.digest), contexts: [DISPLACED] }),
 			completedSourceCustody: true,

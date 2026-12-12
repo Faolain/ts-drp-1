@@ -1,11 +1,12 @@
 import "fake-indexeddb/auto";
-import {
-	controlledCreatorInvite as invite,
-	controlledRoomHead,
-} from "./fixtures/phase-3a1b-d9346/controlled-invite.js";
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- controlled module factories expose exact probes. */
 import { encodeCanonical } from "@ts-drp/canonical";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+	controlledRoomHead,
+	controlledCreatorInvite as invite,
+} from "./fixtures/phase-3a1b-d9346/controlled-invite.js";
 
 const probe = vi.hoisted(() => ({
 	projectionHandles: new WeakMap<object, { vertices: unknown[]; anchorDigest: string; controlDigests: Set<string> }>(),

@@ -18,7 +18,21 @@ const parametersDigest = (canonical.decodeCanonical(anchorMaterial(0).bytes) as 
 type Material = ReturnType<typeof anchorMaterial>;
 type Scope = Material["scope"];
 
-const header = (material: Material, next: number, membership: number) => ({
+const header = (
+	material: Material,
+	next: number,
+	membership: number
+): {
+	closedMembershipBytes?: Uint8Array<ArrayBuffer> | undefined;
+	nextJournalSequence: number;
+	exactCanonicalAnchorPreimageBytes: Uint8Array;
+	detachedAnchorSignature: Uint8Array;
+	parametersDigest: string;
+	exactCanonicalParametersCarrierBytes: Uint8Array;
+	objectId: string;
+	epoch: number;
+	anchorDigest: string;
+} => ({
 	...material.scope,
 	nextJournalSequence: next,
 	exactCanonicalAnchorPreimageBytes: material.bytes,
@@ -31,14 +45,36 @@ const digestOf = (scope: Scope, ordinal: number): string =>
 	Buffer.from(
 		canonical.hashDomain("ts-drp/journal-horizon-fixture/v1", canonical.encodeCanonical({ scope, ordinal }))
 	).toString("hex");
-const local = (scope: Scope, authorSequence: number) => ({
+const local = (
+	scope: Scope,
+	authorSequence: number
+): {
+	scope: { readonly objectId: string; readonly epoch: number; readonly anchorDigest: string };
+	sourceKind: "local-issued";
+	author: string;
+	authorSequence: number;
+	vertexDigest: string;
+} => ({
 	scope,
 	sourceKind: "local-issued" as const,
 	author,
 	authorSequence,
 	vertexDigest: digestOf(scope, authorSequence),
 });
-const localRow = (scope: Scope, journalSequence: number, authorSequence: number) => ({
+const localRow = (
+	scope: Scope,
+	journalSequence: number,
+	authorSequence: number
+): {
+	journalSequence: number;
+	sourceKind: string;
+	vertexDigest: string;
+	localAuthor: string;
+	localAuthorSequence: number;
+	objectId: string;
+	epoch: number;
+	anchorDigest: string;
+} => ({
 	...scope,
 	journalSequence,
 	sourceKind: "local-issued",
@@ -52,7 +88,13 @@ const frame = (table: string, scope: Scope, value: unknown, ordinal?: number): U
 		[scope.objectId, scope.epoch, scope.anchorDigest, ...(ordinal === undefined ? [] : [ordinal])],
 		value
 	);
-const install = (material: Material) => ({
+const install = (
+	material: Material
+): {
+	objectId: string;
+	exactCanonicalAnchorPreimageBytes: Uint8Array;
+	exactCanonicalParametersCarrierBytes: Uint8Array;
+} => ({
 	objectId: material.scope.objectId,
 	exactCanonicalAnchorPreimageBytes: material.bytes,
 	exactCanonicalParametersCarrierBytes: material.install.exactCanonicalParametersCarrierBytes,

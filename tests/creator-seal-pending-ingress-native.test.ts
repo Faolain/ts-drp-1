@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type -- Transparent test observers retain real runtime signatures. */
 // The hold-unavailable family, creator seal: a creator close whose inline recovery maintenance fires
 // (pool full, generation pressure, resume or promotion pool, creator-close bindCreatorLiveClose)
 // while the creator holds a pending ingress row.
@@ -145,13 +144,15 @@ it.each([
 			}
 		}
 		// Every move lands: the released copies are re-offered by their author in the successor epoch.
-		const landed = async (): Promise<string[]> => {
+		const landed = (): Promise<string[]> => {
 			const text = Buffer.from(
 				required(fixture.application.migration).canonicalStateBytes(creator.room.projection() as never)
 			).toString("latin1");
-			return Array.from({ length: seals.length }, (_, epoch) => [`other-a-${epoch}`, `other-b-${epoch}`])
-				.flat()
-				.filter((id) => !text.includes(id));
+			return Promise.resolve(
+				Array.from({ length: seals.length }, (_, epoch) => [`other-a-${epoch}`, `other-b-${epoch}`])
+					.flat()
+					.filter((id) => !text.includes(id))
+			);
 		};
 		let missing = await landed();
 		for (let round = 0; round < 10 && missing.length !== 0; round++) {

@@ -45,7 +45,7 @@ export function enforceNativeLocalSessionFile(
 	).get(CUSTODY_TABLE);
 	const expected = session?.captureNativeFileBinding(filename);
 	if (schema === undefined && expected === undefined) return; // Ordinary/persistent stores unchanged.
-	if (expected === undefined) throw new Error("DISPOSABLE_SESSION_NATIVE_CUSTODY_REQUIRED");
+	if (expected === undefined || session === undefined) throw new Error("DISPOSABLE_SESSION_NATIVE_CUSTODY_REQUIRED");
 	if (schema === undefined) {
 		if (!create) throw new Error("DISPOSABLE_SESSION_NATIVE_CUSTODY_LOST");
 		database.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
@@ -54,7 +54,7 @@ export function enforceNativeLocalSessionFile(
 				throw new Error("DISPOSABLE_SESSION_UNBOUND_NATIVE_BYTES");
 			database.exec(CUSTODY_SCHEMA);
 			configuredStatement(database, "INSERT INTO local_session_custody_guard VALUES(1,?)").run(expected);
-			session!.assertCurrent();
+			session.assertCurrent();
 			database.exec("COMMIT");
 		} catch (primary) {
 			try {
@@ -67,7 +67,7 @@ export function enforceNativeLocalSessionFile(
 	} else {
 		assertNativeLocalSessionFileBinding(database, expected);
 	}
-	session!.assertCurrent();
+	session.assertCurrent();
 	guardedDatabases.add(database);
 }
 /** Exact admitted custody metadata is not a second product data schema. Raw
@@ -235,8 +235,8 @@ export class LocalSessionLifetime {
 		try {
 			return await operation();
 		} finally {
-			const count = turns.get(key)!;
-			if (count === 1) turns.delete(key);
+			const count = turns.get(key);
+			if (count === undefined || count === 1) turns.delete(key);
 			else turns.set(key, count - 1);
 		}
 	}

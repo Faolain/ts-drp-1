@@ -1,16 +1,17 @@
+import { storedSealPlainRecord } from "@ts-drp/seal/internal/storage-port";
+
 import {
 	openBrowserRoomOwnerConnection,
 	openPhase2dInternalDatabase,
 	PHASE_5C_STORAGE_META_STORE,
 } from "./schema-idb.js";
 import { SigningRetirementOwner } from "./signing-retirement.js";
-import { storedSealPlainRecord } from "@ts-drp/seal/internal/storage-port";
 
 /** One original connection/incarnation/lifetime, never a database-name registry. */
 export async function openSigningBackend(
 	input: Readonly<{ databaseName: string; onVersionChange?(): void }>,
 	room = false
-) {
+): Promise<Readonly<{ database: IDBDatabase; incarnation: string; participant: SigningRetirementOwner }>> {
 	let database: IDBDatabase | undefined, participant: SigningRetirementOwner | undefined;
 	const onVersionChange = (): void => {
 		database?.close();

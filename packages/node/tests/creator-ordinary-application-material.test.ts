@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 
+import { expectPresent } from "./helpers/expect-present.js";
 import { createWorkCheckpoint } from "../src/internal/cooperative-work.js";
 
 // Actual private numerical/cold-capture bodies with controlled original owners.
@@ -34,7 +35,7 @@ function execute<T>(body: string, bindings: Record<string, unknown>): T {
 }
 const shared = execute<{
 	control(value: unknown, profile: string): boolean;
-	fields(value: Record<string, unknown>): any;
+	fields(value: Record<string, unknown>): object;
 }>(
 	`${declaration(runtimeSource, "creatorApplicationControlOperationForSizing")}
 ${declaration(runtimeSource, "creatorAuthenticatedEpochVertexFields")}
@@ -47,8 +48,10 @@ const equal = (left: unknown, right: unknown): boolean =>
 function requireLaw(value: boolean, code: string): void {
 	if (!value) throw new Error(code);
 }
-function record(bytes: Uint8Array): Record<string, any> {
-	return decodeCanonical(bytes) as Record<string, any>;
+type Preimage = Record<string, unknown> & { dependencies: string[] };
+type Material = { material: { recoveryOperations: { bytes: Uint8Array }[]; protectedOperations: unknown[] } };
+function record(bytes: Uint8Array): Preimage {
+	return decodeCanonical(bytes) as Preimage;
 }
 function fixture(sql = false) {
 	const scope = { objectId: "room", epoch: 1, anchorDigest: "a".repeat(64) },
@@ -98,9 +101,17 @@ function fixture(sql = false) {
 	};
 	const accounting = {},
 		protectedMaterial: Uint8Array[] = [];
-	const facts: any = {
+	const facts = {
 		frame: { accounting, input: { capturedCatalog: {} } },
-		sourceFacts: { catalogDigest: "catalog", blobs: [], applicationControls: [], applicationJournalRows: [captured] },
+		sourceFacts: {
+			catalogDigest: "catalog",
+			blobs: [],
+			applicationControls: [] as {
+				exactCanonicalPreimageBytes: Uint8Array;
+				exactCanonicalEpochVertexBytes: Uint8Array;
+			}[],
+			applicationJournalRows: [captured],
+		},
 		current: {
 			runtime: { objectId: "room" },
 			blueprint: {
@@ -119,12 +130,15 @@ function fixture(sql = false) {
 		},
 		proofFacts: {
 			capture: {
-				nativeIssuance: { rows: { issued: [], outbox: [], lineages: [] } },
+				nativeIssuance: { rows: { issued: [] as (typeof issued)[], outbox: [], lineages: [] } },
 				journal: { canonicalRows: [nativeFrame] },
 			},
 		},
 	};
-	const api = execute<{ input(facts: any): any; resolve(source: any, bytes: Uint8Array): any }>(
+	const api = execute<{
+		input(value: typeof facts): Material | undefined;
+		resolve(source: unknown, bytes: Uint8Array): unknown;
+	}>(
 		`
 		${declaration(rollbackSource, "creatorOrdinaryClosedJournalApplicationRowForSizing")}
 		${declaration(rollbackSource, "creatorOrdinaryApplicationResourceMaterialForSizing")}
@@ -160,16 +174,16 @@ describe("original closed application material continuation", () => {
 	it("keeps full operations when original local-issued PRE has been lawfully pruned, for both native layouts", () => {
 		for (const sql of [false, true]) {
 			const f = fixture(sql),
-				retained = f.api.input(f.facts);
+				retained = expectPresent(f.api.input(f.facts));
 			expect(retained.material.recoveryOperations).toEqual([{ action: "placeBlock", bytes: Uint8Array.of(9) }]);
 			f.facts.proofFacts.capture.nativeIssuance.rows.issued.push(f.issued);
-			const nativePresent = f.api.input(f.facts);
+			const nativePresent = expectPresent(f.api.input(f.facts));
 			expect(encodeCanonical(nativePresent.material.recoveryOperations)).toEqual(
 				encodeCanonical(retained.material.recoveryOperations)
 			);
 			expect(nativePresent.material.protectedOperations).toHaveLength(1); // The separate actual native use remains covered.
 			retained.material.recoveryOperations[0].bytes[0] = 255;
-			expect(f.api.input(f.facts).material.recoveryOperations[0].bytes).toEqual(Uint8Array.of(9));
+			expect(expectPresent(f.api.input(f.facts)).material.recoveryOperations[0].bytes).toEqual(Uint8Array.of(9));
 			expect(f.captured.exactCanonicalPreimageBytes).toEqual(f.preimage);
 			expect(f.captured.detachedSignature).toEqual(f.signature);
 		}
@@ -240,13 +254,13 @@ describe("original closed application material continuation", () => {
 			})
 		);
 		f.protectedMaterial.push(f.captured.exactCanonicalPreimageBytes, derivative);
-		expect(f.api.input(f.facts).material.recoveryOperations).toHaveLength(1);
+		expect(expectPresent(f.api.input(f.facts)).material.recoveryOperations).toHaveLength(1);
 		f.facts.sourceFacts.applicationControls.push({
 			exactCanonicalPreimageBytes: f.captured.exactCanonicalPreimageBytes.slice(),
 			exactCanonicalEpochVertexBytes: derivative.slice(),
 		});
-		expect(f.api.input(f.facts).material.recoveryOperations).toHaveLength(0);
-		expect(f.api.input(f.facts).material.protectedOperations).toHaveLength(0);
+		expect(expectPresent(f.api.input(f.facts)).material.recoveryOperations).toHaveLength(0);
+		expect(expectPresent(f.api.input(f.facts)).material.protectedOperations).toHaveLength(0);
 		f.captured.exactCanonicalPreimageBytes = encodeCanonical({ ...pre, settlementSource: { unqualified: true } });
 		f.captured.vertexData = record(f.captured.exactCanonicalPreimageBytes);
 		expect(f.api.input(f.facts)).toBeUndefined();
@@ -276,16 +290,18 @@ describe("original closed application material continuation", () => {
 		const f = fixture(),
 			pre = record(f.preimage),
 			dependencies = pre.dependencies.slice();
-		const admitted: Record<string, any> = { ...pre, digest: hex(f.captured.vertexDigest) };
-		const auth = execute<(value: any, charge: number) => any>(
-			`${declaration(liveSource, "authenticatedRecoveryVertex")}\nreturn authenticatedRecoveryVertex;`,
-			{
-				lowerHexDigest: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
-				ObjectFreeze: Object.freeze,
-				creatorAuthenticatedEpochVertexFields: shared.fields,
-				settlementSourceByVertex: new WeakMap(),
-			}
-		);
+		const admitted: Preimage = { ...pre, digest: hex(f.captured.vertexDigest) };
+		const auth = execute<
+			(
+				value: typeof admitted,
+				charge: number
+			) => { vertex: { dependencies: readonly string[] }; admitted: typeof admitted }
+		>(`${declaration(liveSource, "authenticatedRecoveryVertex")}\nreturn authenticatedRecoveryVertex;`, {
+			lowerHexDigest: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
+			ObjectFreeze: Object.freeze,
+			creatorAuthenticatedEpochVertexFields: shared.fields,
+			settlementSourceByVertex: new WeakMap(),
+		});
 		const actual = auth(admitted, f.preimage.byteLength);
 		expect(encodeCanonical(actual.vertex)).toEqual(
 			encodeCanonical({
@@ -306,7 +322,17 @@ describe("original closed application material continuation", () => {
 
 function collectorFixture() {
 	const f = fixture(),
-		frame: any = {
+		frame: {
+			alive: boolean;
+			reader: object;
+			input: { objectId: string; store?: object; liveJournalStore?: object };
+			recoveryTrusts: Set<object>;
+			headerHold: object;
+			pending: Set<Promise<unknown>>;
+			accounting: { charge(bytes: Uint8Array): boolean };
+			maintenanceCapture?: typeof capture;
+			headerConsumersRevoked?: boolean;
+		} = {
 			alive: true,
 			reader: {},
 			input: { objectId: "room" },
@@ -327,21 +353,28 @@ function collectorFixture() {
 			checks: 0,
 			delivered: false,
 			requireAuthority: false,
-			authorities: [] as any[],
+			authorities: [] as object[],
 			digestOverride: undefined as string | undefined,
 			verificationOwner: undefined as { verifyVertex(input: unknown): unknown } | undefined,
 			verificationDispatch: undefined as ((input: unknown) => unknown) | undefined,
 		};
 	const anchors = new WeakMap<object, { anchorPreimage: Uint8Array; anchorSignature: Uint8Array }>(),
-		forward: any = { certificates: [], held: [] };
+		forward: { held: object[]; certificates: object[]; currentTrust?: object } = { certificates: [], held: [] };
 	frame.maintenanceCapture = capture;
-	const api = execute<(frame: any, forward: any, capture: any, check: () => Promise<void>) => Promise<any[]>>(
+	const api = execute<
+		(
+			source: typeof frame,
+			chain: typeof forward,
+			owned: typeof capture,
+			check: () => Promise<void>
+		) => Promise<(typeof f.captured)[]>
+	>(
 		`${declaration(rollbackSource, "captureCreatorOrdinaryClosedJournalApplicationRows")}\nreturn captureCreatorOrdinaryClosedJournalApplicationRows;`,
 		{
 			frames: new Map([[frame.reader, frame]]),
 			journalHeaderHolds: new WeakSet([frame.headerHold]),
 			requireLaw,
-			resolveCreatorSnapshotRecoveryCloseHold: (value: unknown, owners: any) => {
+			resolveCreatorSnapshotRecoveryCloseHold: (value: unknown, owners: unknown) => {
 				expect(value).toBe(capture.closeHold);
 				expect(owners).toEqual({
 					store: frame.input.store,
@@ -352,7 +385,12 @@ function collectorFixture() {
 			},
 			closedNativeJournalScopes: () => [f.scope],
 			LIVE_JOURNAL_RETIREMENT_LIMITS: { maxRows: 8192 },
-			closedJournalMembershipPrefix: async (input: any) => {
+			closedJournalMembershipPrefix: async (input: {
+				authorities: object[];
+				check(): Promise<void>;
+				verifyVertex?(input: unknown): unknown;
+				captureApplicationRows(rows: (typeof f.captured)[]): void;
+			}) => {
 				state.authorities = input.authorities;
 				await input.check();
 				state.verificationDispatch = input.verifyVertex;
@@ -375,9 +413,10 @@ function collectorFixture() {
 		state,
 		anchors,
 		forward,
-		run: () =>
-			api(frame, forward, capture, async () => {
+		run: (): Promise<(typeof f.captured)[]> =>
+			api(frame, forward, capture, () => {
 				state.checks++;
+				return Promise.resolve();
 			}),
 	};
 }
@@ -392,7 +431,7 @@ describe("cold original-owner capture lifetime and book", () => {
 			answer = {};
 		let calls = 0;
 		shared.state.verificationOwner = {
-			verifyVertex(actual) {
+			verifyVertex(actual): object {
 				expect(this).toBe(shared.state.verificationOwner);
 				expect(actual).toBe(input);
 				calls++;
@@ -541,8 +580,21 @@ describe("one admitted cold source witness read", () => {
 		const reader = {},
 			accounting = { unknownEncodedBytes: 11 },
 			headerHold = {},
-			capture: any = { snapshotInventory: {}, closeHold: {} };
-		const frame: any = {
+			capture: { snapshotInventory: object; closeHold: object; receivedRecoveryScopes?: unknown[] } = {
+				snapshotInventory: {},
+				closeHold: {},
+			};
+		const frame: {
+			reader: object;
+			accounting: typeof accounting;
+			headerHold: object;
+			alive: boolean;
+			maintenanceCapture: typeof capture;
+			input: object;
+			pending: Set<Promise<unknown>>;
+			headerConsumersRevoked?: boolean;
+			headerMutation?: object;
+		} = {
 			reader,
 			accounting,
 			headerHold,
@@ -570,7 +622,14 @@ describe("one admitted cold source witness read", () => {
 			signature = Uint8Array.of(4, 5),
 			charges: Uint8Array[] = [];
 		const rows = Object.freeze([{ exactCanonicalPreimageBytes: preimage, detachedSignature: signature }]);
-		const read = execute<(frame: any, forward: any, capture: any, check: () => Promise<void>) => Promise<any>>(
+		const read = execute<
+			(
+				source: typeof frame,
+				chain: typeof forward,
+				owned: typeof capture,
+				check: () => Promise<void>
+			) => Promise<{ applicationJournalRows: typeof rows; capture: typeof capture }>
+		>(
 			`
 			${declaration(rollbackSource, "captureCreatorOrdinaryReadOnlySourceWitnesses")}
 			return captureCreatorOrdinaryReadOnlySourceWitnesses;`,
@@ -615,10 +674,11 @@ describe("one admitted cold source witness read", () => {
 				},
 			}
 		);
-		const run = () =>
-			read(frame, forward, frame.maintenanceCapture, async () => {
+		const run = (): Promise<{ applicationJournalRows: typeof rows; capture: typeof capture }> =>
+			read(frame, forward, frame.maintenanceCapture, () => {
 				state.fullChecks++;
-				if (!state.current) throw Error("controlled complete source context changed");
+				if (!state.current) return Promise.reject(Error("controlled complete source context changed"));
+				return Promise.resolve();
 			});
 		return {
 			frame,

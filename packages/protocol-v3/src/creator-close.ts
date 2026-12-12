@@ -1,11 +1,9 @@
 import { compareBytes, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 
 import type { CurrentAnchorTrust } from "./index.js";
-import { verifyEd25519RegisteredDigest } from "./internal/vertex-digest.js";
-import { archiveAppendMatchesCut, captureCreatorArchiveAppendBinding } from "./internal/creator-archive-append.js";
 import { decodeCanonicalWithExactness } from "./internal/canonical-exactness.js";
-export type { CreatorArchiveAppendBinding } from "./internal/creator-archive-append.js";
 import type { CreatorAnchorSigningRequest } from "./internal/creator-anchor-signing-request.js";
+import { archiveAppendMatchesCut, captureCreatorArchiveAppendBinding } from "./internal/creator-archive-append.js";
 import {
 	captureCreatorSnapshotRecoveryRoles,
 	captureForwardPromotion,
@@ -20,6 +18,7 @@ import {
 	scopeCreatorAnchorSigningRequest,
 } from "./internal/seal-authority-custody.js";
 import { resolveSealAuthorityIdentity } from "./internal/seal-authority-identity.js";
+import { verifyEd25519RegisteredDigest } from "./internal/vertex-digest.js";
 import {
 	isRegisteredRoomParameterExtension,
 	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
@@ -29,6 +28,8 @@ import { openSealAuthority, SEAL_CANONICAL_RECORD_MAX_BYTES, verifySealQC } from
 import { settlementProfileFor } from "./settlement-profile.js";
 import { decodeSnapshotManifest } from "./snapshot-transfer.js";
 import registryJson from "../registry/registry-v1.json" with { type: "json" };
+
+export type { CreatorArchiveAppendBinding } from "./internal/creator-archive-append.js";
 
 const registry = registryJson as unknown as {
 	readonly kinds: Readonly<

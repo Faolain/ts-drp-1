@@ -1,4 +1,4 @@
-import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { AHE_BOUNDED_READ_LIMITS, type NativeReadReservation } from "@ts-drp/storage";
 import { randomBytes } from "node:crypto";
@@ -7,12 +7,12 @@ import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
-import { heldCheckDebug, SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import {
 	enforceNativeLocalSessionFile,
-	nativeLocalSessionSchemaRows,
 	type LocalSessionLifetime,
+	nativeLocalSessionSchemaRows,
 } from "./local-session-lifetime.js";
+import { heldCheckDebug, SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import {
 	acquireNodeRoomOwnerWriteLockSync,
 	NodeRoomOwnerReadReservation,
@@ -116,14 +116,13 @@ export class SqliteSigningDatabase {
 	#transactionHold: object | undefined;
 	readonly #images = new RevisionReadMemo(8, 4 * 1024 * 1024, this.#heldRevision);
 
+	/**
+	 *
+	 */
 	get hasNativeReads(): boolean {
 		return this.#readGroup !== undefined;
 	}
 
-	/**
-	 *
-	 * @param options
-	 */
 	constructor(
 		options: Readonly<{ filename: string; initialization: "create" | "reopen" }>,
 		session?: LocalSessionLifetime,
@@ -581,9 +580,6 @@ export class SqliteSigningDatabase {
 		if (this.#memoizable()) this.#currencyAt = revision;
 	}
 
-	/**
-	 *
-	 */
 	async acquireNativeRead(session?: LocalSessionLifetime): Promise<NativeReadReservation> {
 		this.enforceLocalCustody(session);
 		this.#mechanics();

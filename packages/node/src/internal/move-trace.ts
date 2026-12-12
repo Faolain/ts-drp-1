@@ -48,9 +48,7 @@ export function installMoveTraceSink(sink: MoveTraceSink | undefined): MoveTrace
 }
 
 const processCpu = (): number => {
-	const usage = (
-		globalThis as { process?: { cpuUsage?: () => { user: number; system: number } } }
-	).process?.cpuUsage?.();
+	const usage = (globalThis as { process?: { cpuUsage?(): { user: number; system: number } } }).process?.cpuUsage?.();
 	return usage === undefined ? 0 : (usage.user + usage.system) / 1000;
 };
 

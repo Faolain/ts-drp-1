@@ -7,6 +7,10 @@ import { expect, it } from "vitest";
 
 import { creatorDeliveryRoom, type Profile } from "./fixtures/track-aa/creator-delivery-room.js";
 import { closeFixtures, directories, required } from "./fixtures/track-m/room-retention-fixture.js";
+import type {
+	DurableIssuanceRetirementControl,
+	DurableIssuanceRetirementPreparation,
+} from "../packages/issuance-store/src/retirement.js";
 
 // Run mutate in a disposable Vitest fork: this process dies by SIGKILL immediately
 // AFTER the real SQLite COMMIT returns. Run recover against that same directory in
@@ -19,13 +23,13 @@ function nativeRetirement(directory: string) {
 	try {
 		const control = required(issuance.prepare("SELECT record FROM retirement_controls").get());
 		return {
-			control: decodeCanonical(control.record as Uint8Array) as Record<string, any>,
+			control: decodeCanonical(control.record as Uint8Array) as DurableIssuanceRetirementControl,
 			issued: issuance
 				.prepare("SELECT author_sequence, canonical_preimage FROM issued_records ORDER BY author_sequence")
 				.all()
 				.map((row) => ({
 					sequence: row.author_sequence,
-					epoch: (decodeCanonical(row.canonical_preimage as Uint8Array) as any).epoch,
+					epoch: (decodeCanonical(row.canonical_preimage as Uint8Array) as { epoch: number }).epoch,
 				})),
 			journal: journal
 				.prepare("SELECT epoch, COUNT(*) AS count FROM accepted_entries GROUP BY epoch ORDER BY epoch")
@@ -51,9 +55,9 @@ it.runIf(process.env.RUN_CREATOR_CAPACITY_CRASH === "1")(
 			exec = DatabaseSync.prototype.exec;
 		const statements = new WeakMap<StatementSync, { database: DatabaseSync; sql: string }>();
 		const deleted = new WeakSet<DatabaseSync>();
-		const prepared = new WeakMap<DatabaseSync, Record<string, any>>();
-		const recovered = new WeakMap<DatabaseSync, Record<string, any>>(),
-			recoveryControls: Record<string, any>[] = [];
+		const prepared = new WeakMap<DatabaseSync, DurableIssuanceRetirementControl>();
+		const recovered = new WeakMap<DatabaseSync, DurableIssuanceRetirementControl>(),
+			recoveryControls: DurableIssuanceRetirementControl[] = [];
 		let journalCommitted = false,
 			armed = false;
 		if (mode === "mutate" || mode === "recover") {
@@ -62,15 +66,15 @@ it.runIf(process.env.RUN_CREATOR_CAPACITY_CRASH === "1")(
 				statements.set(statement, { database: this, sql });
 				return statement;
 			};
-			StatementSync.prototype.run = function (...args: any[]) {
-				const result = run.apply(this, args),
+			StatementSync.prototype.run = function (...args: unknown[]) {
+				const result = Reflect.apply(run, this, args) as ReturnType<typeof run>,
 					source = statements.get(this);
 				if (
 					mode === "recover" &&
 					source?.sql === "UPDATE retirement_controls SET record=? WHERE object_id=?" &&
 					args[0] instanceof Uint8Array
 				) {
-					const control = decodeCanonical(args[0]) as Record<string, any>;
+					const control = decodeCanonical(args[0]) as DurableIssuanceRetirementControl;
 					if (control.kind === "v3-issuance-retirement-control-1") recovered.set(source.database, control);
 				}
 				if (armed && source !== undefined) {
@@ -81,7 +85,7 @@ it.runIf(process.env.RUN_CREATOR_CAPACITY_CRASH === "1")(
 						source.sql === "UPDATE retirement_controls SET record=? WHERE object_id=?" &&
 						args[0] instanceof Uint8Array
 					) {
-						const control = decodeCanonical(args[0]) as Record<string, any>;
+						const control = decodeCanonical(args[0]) as DurableIssuanceRetirementControl;
 						if (control.kind === "v3-issuance-retirement-control-1" && control.active !== null)
 							prepared.set(source.database, control);
 					}
@@ -150,7 +154,7 @@ it.runIf(process.env.RUN_CREATOR_CAPACITY_CRASH === "1")(
 			if (edge === "issuance") expect(before.native.control.active).toEqual(before.prepared.active);
 			for (let index = 0; index < 3; index++) await creator.room.maintainRecoveryPool();
 			const after = nativeRetirement(directory),
-				completed = after.control.completed;
+				completed = required(after.control.completed);
 			expect(after.control.active).toBeNull();
 			const oldPreparation = before.native.control.active?.preparation ?? before.native.control.completed;
 			if (edge === "issuance") {
@@ -173,7 +177,8 @@ it.runIf(process.env.RUN_CREATOR_CAPACITY_CRASH === "1")(
 			expect(
 				recoveryControls.some(
 					(control) =>
-						control.completed?.throughEpoch === oldPreparation.throughEpoch &&
+						control.completed !== null &&
+						control.completed.throughEpoch === oldPreparation.throughEpoch &&
 						control.completed.sourceProofDigest !== oldPreparation.sourceProofDigest
 				)
 			).toBe(true);
@@ -184,14 +189,14 @@ it.runIf(process.env.RUN_CREATOR_CAPACITY_CRASH === "1")(
 			);
 			if (profile === "shipped") expect(eligible.length).toBeGreaterThan(0);
 			for (const row of eligible)
-				expect(completed.protectedRecords.some((hole: any) => hole.authorSequence === row.sequence)).toBe(false);
+				expect(completed.protectedRecords.some((hole) => hole.authorSequence === row.sequence)).toBe(false);
 			expect(state()).toBe(JSON.parse(readFileSync(projectionFile, "utf8")).state);
 			await creator.room.issue({ action: "placeBlock", id: "continued", kind: "stone", x: 0, y: 99 });
 			writeFileSync(
 				join(directory, "recovered.json"),
 				JSON.stringify({ edge, before, after, recoveryControls, continued: true })
 			);
-			const labels = (p: any) => ({
+			const labels = (p: DurableIssuanceRetirementPreparation) => ({
 				throughEpoch: p.throughEpoch,
 				decisionDigest: p.decisionDigest,
 				sourceProofDigest: p.sourceProofDigest,
@@ -205,7 +210,7 @@ it.runIf(process.env.RUN_CREATOR_CAPACITY_CRASH === "1")(
 					completed: labels(completed),
 					committedIntents: recoveryControls
 						.filter((control) => control.active === null)
-						.map((control) => labels(control.completed)),
+						.map((control) => labels(required(control.completed))),
 					journal: after.journal,
 					eligible: eligible.length,
 					continued: true,

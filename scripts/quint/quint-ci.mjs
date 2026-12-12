@@ -542,7 +542,11 @@ async function lintFile(file, tmp) {
 				}
 			}
 		}
-		for (const v of Object.values(e)) if (v && typeof v === "object") Array.isArray(v) ? v.forEach(visit) : visit(v);
+		for (const v of Object.values(e)) {
+			if (!v || typeof v !== "object") continue;
+			if (Array.isArray(v)) v.forEach(visit);
+			else visit(v);
+		}
 	};
 	for (const m of ir.modules) visit(m.declarations);
 	return { findings };

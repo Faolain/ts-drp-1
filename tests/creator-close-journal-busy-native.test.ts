@@ -1,12 +1,12 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
+import { closeFixtures, installEnvironment, required } from "./fixtures/track-m/room-retention-fixture.js";
+import { settlementRoom, settlementTransition } from "./fixtures/track-m/settlement-room.js";
 import {
 	acquireCreatorForwardPromotionSource,
 	resolveCreatorForwardPromotionSource,
 } from "../packages/node/src/internal/creator-closed-rollback-data.js";
-import { closeFixtures, installEnvironment, required } from "./fixtures/track-m/room-retention-fixture.js";
-import { settlementRoom, settlementTransition } from "./fixtures/track-m/settlement-room.js";
 
 // The creator's live journal has ONE native read reservation. A close's recovery and
 // promotion sources take it; so does a received append's custody, before the creator's

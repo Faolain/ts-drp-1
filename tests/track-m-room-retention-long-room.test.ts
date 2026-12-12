@@ -124,7 +124,7 @@ async function longRoom(retention: boolean): Promise<Run> {
 	const recipient = await fixture.open("observer", fixture.observer, { receiveOnly: true });
 	const run: Run = { installed: { creator: [], recipient: [] }, lulled: { creator: [], recipient: [] }, outcomes: [] };
 	const first = events.length;
-	const take = async (into: { creator: Census[]; recipient: Census[] }, epoch: number) => {
+	const take = async (into: { creator: Census[]; recipient: Census[] }, epoch: number): Promise<void> => {
 		into.creator.push(census(epoch, await dumpDatabase(fixture.host.database("creator"))));
 		into.recipient.push(census(epoch, await dumpDatabase(fixture.host.database("observer"))));
 	};

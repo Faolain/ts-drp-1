@@ -1,3 +1,4 @@
+import type { CertifiedAnchorTrust, CurrentAnchorTrust } from "../index.js";
 import {
 	type CapturedSigningRequest,
 	captureSigningRequestScope,
@@ -250,4 +251,3 @@ export function consumeCreatorAnchorSigningRequestDigest(request: unknown): Capt
 		scope: captured.scope === undefined ? undefined : captureSigningRequestScope(captured.scope),
 	});
 }
-import type { CertifiedAnchorTrust, CurrentAnchorTrust } from "../index.js";

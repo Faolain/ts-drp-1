@@ -59,11 +59,18 @@ const ENUMERABLE = 1,
 /** Hard bounds on one image (G21): a store input or result never comes near them. */
 export const IMAGE_LIMITS = Object.freeze({ maxNodes: 1_000_000, maxDepth: 512 });
 
+/** A callable identified by a handle. Its argument types belong to the originating store. */
+export type ImageFunction = (...args: never[]) => unknown;
+
 export interface EncodeHooks {
 	/** A function found in the value: returns its handle (worker) or refuses (JS-side inputs: stub). */
-	fn?(value: Function, home: object | undefined): number;
+	fn?(value: ImageFunction, home: object | undefined): number;
 	/** An object that is a known remote capability on this side: returns its handle. */
 	ref?(value: object): number | undefined;
+}
+
+export function isImageFunction(value: unknown): value is ImageFunction {
+	return typeof value === "function";
 }
 
 function objectFlags(value: object): number {
@@ -129,7 +136,7 @@ export function encodeImage(value: unknown, hooks: EncodeHooks = {}): Image {
 			return props;
 		};
 		let node: ImageNode;
-		if (typeof item === "function") {
+		if (isImageFunction(item)) {
 			const handle = hooks.fn?.(item, home) ?? -1;
 			node = {
 				k: "fn",
@@ -186,7 +193,7 @@ export interface DecodeHooks {
 	 * already delivered function (the same handle crossing again) comes back as `fresh: false`, keeping
 	 * its identity: its own properties were defined when it first crossed.
 	 */
-	fn?(handle: number, home: () => object | undefined): Readonly<{ fn: Function; fresh: boolean }>;
+	fn?(handle: number, home: () => object | undefined): Readonly<{ fn: ImageFunction; fresh: boolean }>;
 	/** Resolves a capability handle this side owns. */
 	ref?(handle: number): object;
 	/** Error classes by constructor name; unknown names decode on Error.prototype. */

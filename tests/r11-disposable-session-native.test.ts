@@ -3,37 +3,37 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { openTrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type * as Finality from "@ts-drp/keychain/finality";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { build } from "esbuild";
 import { spawn } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { build } from "esbuild";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { shippingChatCatalogDirectory } from "./fixtures/native-catalog.js";
+import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import {
 	createShippingChatGenesisStateBytes,
 	createShippingV3ChatApplication,
 	type ShippingChatProjection,
 } from "../examples/chat/src/v3-chat-application.js";
+import type { V3RoomLocalSessionSelector } from "../packages/node/src/v3-room-host.js";
 import {
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomSession,
 	type V3RoomSession,
 	waitForV3RoomStartupForDiagnostics,
 } from "../packages/node/src/v3-room.js";
-import type { V3RoomLocalSessionSelector } from "../packages/node/src/v3-room-host.js";
-import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
-import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 import { createSqliteAheDurableStore } from "../packages/storage-node/src/index.js";
 import { createNodeDurableIssuanceStore } from "../packages/storage-node/src/issuance.js";
 import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
-import { createNodeSnapshotQuarantineStore } from "../packages/storage-node/src/snapshot-transfer.js";
-import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
+import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 import { openNodeSealEvidenceStore } from "../packages/storage-node/src/seal-evidence.js";
-import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
+import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
+import { createNodeSnapshotQuarantineStore } from "../packages/storage-node/src/snapshot-transfer.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 // Pause only the existing registered, context-bound seal request. The actual
 // codec, signer, cryptography, floors and native reservations remain intact.
@@ -152,7 +152,10 @@ afterEach(async () => {
 	directories.clear();
 });
 
-export async function createDisposableNativeFixture() {
+/**
+ *
+ */
+function disposableNativeFixture() {
 	const catalogDirectory = shippingChatCatalogDirectory(directories);
 	const catalog = openTrustedBlueprintCatalog({ catalogDirectory });
 	expect(catalog.blueprintDigests).toHaveLength(1);
@@ -344,6 +347,9 @@ export async function createDisposableNativeFixture() {
 	};
 }
 
+export function createDisposableNativeFixture(): Promise<ReturnType<typeof disposableNativeFixture>> {
+	return new Promise((resolve) => resolve(disposableNativeFixture()));
+}
 async function unguardedAliasesRefuse(
 	directory: string,
 	selector: V3RoomLocalSessionSelector,
@@ -612,7 +618,7 @@ it("R11 disposable: uncovered native custody and caller-authored disposition ref
 		const accountBefore = logicalDatabaseImage(f.accountFilename),
 			ownedBefore = ownedImage(f.directory),
 			stateBefore = encodeCanonical(active.room.projection());
-		await expect(active.lease.retire({ join: async () => undefined, disposition: {} })).rejects.toThrow(
+		await expect(active.lease.retire({ join: () => Promise.resolve(), disposition: {} })).rejects.toThrow(
 			"LOCAL_SESSION_PROTOCOL_DISPOSITION_REQUIRED"
 		);
 		await expect(control(active.room).retire()).rejects.toThrow();

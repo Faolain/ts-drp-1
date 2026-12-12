@@ -1,5 +1,6 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+
 import type { V3RoomCreatorInviteMaterial, V3RoomHeadAuthority } from "../../../examples/v3-room/src/index.js";
 
 // Genuine genesis authentication for the controlled room and rebase planes.
@@ -68,7 +69,7 @@ export function controlledCreatorInvite(anchor: string): V3RoomCreatorInviteMate
 
 export function controlledRoomHead(creatorInvite: V3RoomCreatorInviteMaterial): V3RoomHeadAuthority {
 	const objectId = `creator:${"d".repeat(32)}`;
-	const state = () => ({
+	const state = (): { pending: null; stable: { currentAnchorDigest: string; epoch: number; objectId: string } } => ({
 		pending: null,
 		stable: { currentAnchorDigest: creatorInvite.pinnedGenesisAnchorDigest, epoch: 0, objectId },
 	});

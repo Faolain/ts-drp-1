@@ -35,7 +35,9 @@ describe("issuance capacity refusal", () => {
 		// The creator's received-append admission logged "received-maintenance-capture:proof-budget-exceeded"
 		// and told the rollover policy nothing: it typed the Refusal's bare kind, which names no bound. A
 		// closed-rollback Refusal is typed data, not an Error, and names itself through its string form.
-		const refusal = (kind: string) => ({ toString: (): string => `creator closed rollback refusal: ${kind}` });
+		const refusal = (kind: string): { toString(): string } => ({
+			toString: (): string => `creator closed rollback refusal: ${kind}`,
+		});
 		const typed = expectPresent(issuanceCapacityRefusalOf(refusal("proof-budget-exceeded")));
 		expect(typed.startsWith(`${ISSUANCE_CAPACITY_FORECAST_EXCEEDED}:`)).toBe(true);
 		expect(issuanceCapacityRefusal("proof-budget-exceeded")).toBeUndefined(); // The bare kind, as it was read.

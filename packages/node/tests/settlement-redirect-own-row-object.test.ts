@@ -100,17 +100,19 @@ async function merge(
 		settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities,
 		issuanceStore: {
-			readIssued: async (
+			readIssued: (
 				_scope: unknown,
 				sequence: number
 			): Promise<{ authorSequence: number; envelope: { canonicalPreimageBytes: Uint8Array } } | null> => {
 				const epoch = rows.get(sequence);
-				return epoch === undefined
-					? null
-					: {
-							authorSequence: sequence,
-							envelope: { canonicalPreimageBytes: encodeCanonical({ epoch, logicalTime: sequence }) },
-						};
+				return Promise.resolve(
+					epoch === undefined
+						? null
+						: {
+								authorSequence: sequence,
+								envelope: { canonicalPreimageBytes: encodeCanonical({ epoch, logicalTime: sequence }) },
+							}
+				);
 			},
 		},
 	};

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import * as current from "../src/internal/codec.js";
 import * as reference from "./reference/codec-v1.js";
+import * as current from "../src/internal/codec.js";
 
 /**
  * How the encoders read a plain object's own properties.
@@ -113,7 +113,7 @@ function shuffled<T>(next: () => number, items: readonly T[]): T[] {
 	const copy = [...items];
 	for (let index = copy.length - 1; index > 0; index--) {
 		const swap = Math.floor(next() * (index + 1));
-		[copy[index], copy[swap]] = [copy[swap]!, copy[index]!];
+		[copy[index], copy[swap]] = [copy[swap], copy[index]];
 	}
 	return copy;
 }
@@ -158,11 +158,11 @@ function randomObject(next: () => number, depth: number, log: string[], label: s
 	return new Proxy(
 		{},
 		{
-			ownKeys() {
+			ownKeys(): (string | symbol)[] {
 				log.push(`${label}:ownKeys`);
 				return ownKeysCalls++ === 0 ? [...spec.keys] : [...spec.secondKeys];
 			},
-			getOwnPropertyDescriptor(_target, key) {
+			getOwnPropertyDescriptor(_target, key): PropertyDescriptor | undefined {
 				log.push(`${label}:gopd:${String(key)}`);
 				const descriptor = spec.descriptors.get(key);
 				return descriptor === undefined ? undefined : { ...descriptor };
@@ -171,7 +171,7 @@ function randomObject(next: () => number, depth: number, log: string[], label: s
 				log.push(`${label}:proto`);
 				return spec.proto;
 			},
-			get(target, key, receiver) {
+			get(target, key, receiver): unknown {
 				log.push(`${label}:get:${String(key)}`);
 				return Reflect.get(target, key, receiver) as unknown;
 			},
@@ -219,12 +219,12 @@ describe("encoders observe plain objects exactly like the frozen v1 codec (prope
 				ownKeys(): string[] {
 					return ["b", "4294967295", "10", "a", "2", "01", "4294967294", "0"];
 				},
-				getOwnPropertyDescriptor(_target, key) {
+				getOwnPropertyDescriptor(_target, key): PropertyDescriptor {
 					return { value: { k: String(key) }, writable: true, enumerable: true, configurable: true };
 				},
 			}
 		);
-		const nested = (key: string) =>
+		const nested = (key: string): object =>
 			new Proxy(
 				{},
 				{
@@ -240,7 +240,7 @@ describe("encoders observe plain objects exactly like the frozen v1 codec (prope
 				ownKeys(): string[] {
 					return ["b", "4294967295", "10", "a", "2", "01", "4294967294", "0"];
 				},
-				getOwnPropertyDescriptor(_target, key) {
+				getOwnPropertyDescriptor(_target, key): PropertyDescriptor {
 					return { value: nested(String(key)), writable: true, enumerable: true, configurable: true };
 				},
 			}

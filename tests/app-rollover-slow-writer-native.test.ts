@@ -223,7 +223,7 @@ it("a slow Writer that follows by skip installs keeps following and every move i
 				ids.push(moveId(next++));
 				await rows.toCreator();
 				// The creator rolls once more; the Writer follows by installing two epochs ahead.
-				epoch = await rollCreator(creator, async () => undefined, ordinal);
+				epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 				wire.resume();
 				await follow(wire, writer, epoch);
 				await rows.toWriter();
@@ -314,7 +314,7 @@ it("a Writer that follows by ten skip installs keeps following: each departed jo
 				await wire.pause();
 				const before = (await writer.authorityEpoch()) ?? 0;
 				epoch = await rollCreator(creator, rows.toWriter, ordinal);
-				epoch = await rollCreator(creator, async () => undefined, ordinal);
+				epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 				wire.resume();
 				await follow(wire, writer, epoch);
 				if (epoch - before > 1) skips++;

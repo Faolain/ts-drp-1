@@ -1,9 +1,9 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
+	type ClosedArchiveSourceRecord,
 	type CloseSetHistoryCommitment,
 	type CloseSetHistoryCommitmentInput,
-	type ClosedArchiveSourceRecord,
 	CompactMerkleAccumulator,
 	deriveCloseSetHistoryCommitment,
 	type EpochVertex,

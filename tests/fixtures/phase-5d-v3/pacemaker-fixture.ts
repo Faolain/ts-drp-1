@@ -409,7 +409,7 @@ export async function createProductTraceDriver(
 			metrics: {
 				traceFunc:
 					(_name: string, operation: (...args: unknown[]) => unknown) =>
-					(...args: unknown[]) => {
+					(...args: unknown[]): unknown => {
 						const event = args[0];
 						if (event === null || typeof event !== "object") throw new Error("FIELDLESS_PRODUCT_EVENT");
 						productEvents.push(structuredClone(event) as PacemakerEvent);

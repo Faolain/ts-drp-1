@@ -211,7 +211,11 @@ function recorder(
 	databases: ReadonlySet<string>,
 	onWrite?: (write: Recorded, observed: ObservedWrite) => void,
 	continuationOf: (observed: ObservedWrite) => number = (observed) => applying.get(observed.database) ?? -1
-) {
+): {
+	writes: Recorded[];
+	stop(): void;
+	wire(committed: ReadonlySet<number>): (Omit<Recorded, "raw"> & { committed: boolean })[];
+} {
 	const writes: Recorded[] = [];
 	setWriteListener((observed) => {
 		if (!databases.has(observed.database)) return;
@@ -237,7 +241,7 @@ function recorder(
 	return {
 		writes,
 		stop: (): void => setWriteListener(undefined),
-		wire: (committed: ReadonlySet<number>) =>
+		wire: (committed: ReadonlySet<number>): (Omit<Recorded, "raw"> & { committed: boolean })[] =>
 			writes.map(({ raw: _raw, ...write }) => ({ ...write, committed: committed.has(write.tx) })),
 	};
 }
@@ -406,7 +410,10 @@ function planWire(planned: Json, selection: RoomRetentionSelection, model: Model
 // ---------------------------------------------------------------------------------
 // Scenario steps.
 // ---------------------------------------------------------------------------------
-async function steadyRoom(input: Input, retention = true) {
+async function steadyRoom(
+	input: Input,
+	retention = true
+): Promise<{ fixture: LullFixture; creator: OpenedRoom; recipient: Recipient }> {
 	const fixture = await lullFixture({ retention, creatorLull: true, seed: input.seed, prefix: input.prefix });
 	phase = "open";
 	const creator = await fixture.open("creator", fixture.creator);
@@ -565,12 +572,12 @@ async function case2(input: Input): Promise<Json> {
 
 /** Ordinary writes of the rows the boundary's lull retired, by each genuine owner (14b RED 3). */
 async function staleWrites(fixture: LullFixture, before: RawDump, after: RawDump): Promise<Json> {
-	const gone = (store: string) =>
+	const gone = (store: string): (readonly [unknown, unknown])[] =>
 		(before.stores[store]?.rows ?? []).filter(
 			([key]) => !(after.stores[store]?.rows ?? []).some(([other]) => stable(other) === stable(key))
 		);
 	const out: Json = {};
-	const outcome = async (run: () => Promise<unknown>) => {
+	const outcome = async (run: () => Promise<unknown>): Promise<unknown> => {
 		try {
 			return jsonable(await run());
 		} catch (error) {

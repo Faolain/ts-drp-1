@@ -435,7 +435,7 @@ export function roomHost(prefix: string, options: RoomHostOptions) {
 type LockMode = "exclusive" | "shared";
 export function createProcessLockManager() {
 	const held = new Map<string, { mode: LockMode; count: number }>();
-	const queues = new Map<string, { mode: LockMode; grant: () => void }[]>();
+	const queues = new Map<string, { mode: LockMode; grant(): void }[]>();
 	const compatible = (lockName: string, mode: LockMode) => {
 		const current = held.get(lockName);
 		return current === undefined || (current.mode === "shared" && mode === "shared");
@@ -491,10 +491,11 @@ export function createProcessLockManager() {
 			pump(lockName);
 		}
 	};
-	const query = async () => ({
-		held: [...held].map(([lockName, { mode }]) => ({ name: lockName, mode })),
-		pending: [...queues].flatMap(([lockName, queue]) => queue.map(({ mode }) => ({ name: lockName, mode }))),
-	});
+	const query = () =>
+		Promise.resolve({
+			held: [...held].map(([lockName, { mode }]) => ({ name: lockName, mode })),
+			pending: [...queues].flatMap(([lockName, queue]) => queue.map(({ mode }) => ({ name: lockName, mode }))),
+		});
 	return Object.freeze({ request, query });
 }
 

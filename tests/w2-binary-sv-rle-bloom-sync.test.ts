@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { Message, MessageType, Sync } from "@ts-drp/types";
+import { type DRPNetworkNode, Message, MessageType, Sync } from "@ts-drp/types";
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import {
 	decodeRleAvailabilityBitmap,
 	encodeRleAvailabilityBitmap,
@@ -35,8 +36,8 @@ import {
 	encodeAuthorSvDeltaBatch,
 } from "../packages/node/src/internal/author-sequence-vector.js";
 import {
-	NodeRoomNetworkAdapter,
 	type NodeRoomAuthorSequenceVectorProvider,
+	NodeRoomNetworkAdapter,
 	type NodeRoomNetworkPort,
 } from "../packages/node/src/room-network.js";
 
@@ -174,9 +175,9 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			for (let seq = 0; seq < 12; seq++) {
 				const entry = makeSyntheticEnvelope(author, seq, anchor);
 				creatorVertices.push(entry);
-				creatorSeqs.get(author)!.add(seq);
+				requiredValue(creatorSeqs.get(author)).add(seq);
 				if (seq < 4) {
-					memberSeqs.get(author)!.add(seq);
+					requiredValue(memberSeqs.get(author)).add(seq);
 					memberAdmitted.add(entry.digest);
 				}
 			}
@@ -187,12 +188,14 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const peers = ["peer-creator", "peer-member"];
 		const adapters = new Map<string, NodeRoomNetworkAdapter>();
 
-		const makeWiredPeer = (peerId: string) => {
+		const makeWiredPeer = (
+			peerId: string
+		): { net: DRPNetworkNode; adapter: NodeRoomNetworkAdapter; port: NodeRoomNetworkPort } => {
 			const net = fakeNetwork(peerId, false);
 			Object.assign(net, {
 				getAllPeers: () => peers.filter((p) => p !== peerId),
 				peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
-				sendMessage: async (to: string, message: Message) => {
+				sendMessage: (to: string, message: Message) => {
 					const prefix =
 						message.data.byteLength >= AUTHOR_SV_V2_DELTA_PREFIX.byteLength &&
 						AUTHOR_SV_V2_DELTA_PREFIX.every((b, idx) => message.data[idx] === b)
@@ -213,6 +216,8 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 							})
 						);
 					}
+
+					return Promise.resolve();
 				},
 			});
 			const adapter = new NodeRoomNetworkAdapter(net, new NodeEphemeralAdapter(net, null));
@@ -260,7 +265,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 					return;
 				}
 				memberAdmitted.add(match.digest);
-				memberSeqs.get(match.author)!.add(match.authorSequence);
+				requiredValue(memberSeqs.get(match.author)).add(match.authorSequence);
 			}
 		);
 
@@ -472,8 +477,10 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		Object.assign(netV2, {
 			getAllPeers: () => ["peer-v1-creator"],
 			peerAdvertisesProtocol: () => false, // v1 creator advertises neither summary nor sv-v2
-			sendMessage: async (_to: string, msg: Message) => {
+			sendMessage: (_to: string, msg: Message) => {
 				sentToV1.push(msg.data);
+
+				return Promise.resolve();
 			},
 		});
 		const adapterV2 = new NodeRoomNetworkAdapter(netV2, new NodeEphemeralAdapter(netV2, null));
@@ -743,12 +750,12 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		let responderPublishedToRequester = 0;
 		let requesterPublishedToResponder = 0;
 
-		const wirePeer = (peerId: string) => {
+		const wirePeer = (peerId: string): { adapter: NodeRoomNetworkAdapter; port: NodeRoomNetworkPort } => {
 			const net = fakeNetwork(peerId, false);
 			Object.assign(net, {
 				getAllPeers: () => peers.filter((p) => p !== peerId),
 				peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
-				sendMessage: async (to: string, message: Message) => {
+				sendMessage: (to: string, message: Message) => {
 					const target = adapters.get(to);
 					if (target !== undefined) {
 						target.route(
@@ -760,6 +767,8 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 							})
 						);
 					}
+
+					return Promise.resolve();
 				},
 			});
 			const adapter = new NodeRoomNetworkAdapter(net, new NodeEphemeralAdapter(net, null));
@@ -775,11 +784,15 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 
 		const resp = wirePeer("peer-resp");
 		const req = wirePeer("peer-req");
-		resp.port.setRetainedPublisher(async (target) => {
+		resp.port.setRetainedPublisher((target) => {
 			if (target === "peer-req") responderPublishedToRequester++;
+
+			return Promise.resolve();
 		});
-		req.port.setRetainedPublisher(async (target) => {
+		req.port.setRetainedPublisher((target) => {
 			if (target === "peer-resp") requesterPublishedToResponder++;
+
+			return Promise.resolve();
 		});
 		resp.port.setAuthorSequenceVectorSync?.({
 			read: (kind) =>
@@ -848,7 +861,7 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 			localAnchorDigest: anchor,
 			localAuthors: authors,
 			localVertices: honestVerts,
-			remoteSv: decodedFrag!,
+			remoteSv: requiredValue(decodedFrag),
 		});
 		expect(fragDiff.mode).toBe("delta");
 		expect(fragDiff.remoteAhead).toBe(true);
@@ -877,12 +890,12 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const peers2 = ["peer-resp2", "peer-req2"];
 		const adapters2 = new Map<string, NodeRoomNetworkAdapter>();
 		let req2PublishedToResp2 = 0;
-		const wirePeer2 = (peerId: string) => {
+		const wirePeer2 = (peerId: string): { adapter: NodeRoomNetworkAdapter; port: NodeRoomNetworkPort } => {
 			const net = fakeNetwork(peerId, false);
 			Object.assign(net, {
 				getAllPeers: () => peers2.filter((p) => p !== peerId),
 				peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
-				sendMessage: async (to: string, message: Message) => {
+				sendMessage: (to: string, message: Message) => {
 					const target = adapters2.get(to);
 					if (target !== undefined) {
 						target.route(
@@ -894,6 +907,8 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 							})
 						);
 					}
+
+					return Promise.resolve();
 				},
 			});
 			const adapter = new NodeRoomNetworkAdapter(net, new NodeEphemeralAdapter(net, null));
@@ -908,8 +923,10 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		};
 		const resp2 = wirePeer2("peer-resp2");
 		const req2 = wirePeer2("peer-req2");
-		req2.port.setRetainedPublisher(async (target) => {
+		req2.port.setRetainedPublisher((target) => {
 			if (target === "peer-resp2") req2PublishedToResp2++;
+
+			return Promise.resolve();
 		});
 		resp2.port.setAuthorSequenceVectorSync?.({
 			// Responder cannot produce a reply SV -> must fall back to exact v1 ask-back!
@@ -949,12 +966,12 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		const adapters3 = new Map<string, NodeRoomNetworkAdapter>();
 		let exactFallbackPubB = 0;
 		let exactFallbackPubA = 0;
-		const wirePeer3 = (peerId: string) => {
+		const wirePeer3 = (peerId: string): { adapter: NodeRoomNetworkAdapter; port: NodeRoomNetworkPort } => {
 			const net = fakeNetwork(peerId, false);
 			Object.assign(net, {
 				getAllPeers: () => peers3.filter((p) => p !== peerId),
 				peerAdvertisesProtocol: (_peer: string, protocol: string) => protocol === DRP_ROOM_HISTORY_SV_V2_PROTOCOL,
-				sendMessage: async (to: string, message: Message) => {
+				sendMessage: (to: string, message: Message) => {
 					const target = adapters3.get(to);
 					if (target !== undefined) {
 						target.route(
@@ -966,6 +983,8 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 							})
 						);
 					}
+
+					return Promise.resolve();
 				},
 			});
 			const adapter = new NodeRoomNetworkAdapter(net, new NodeEphemeralAdapter(net, null));
@@ -980,11 +999,15 @@ describe("Wave 2 Rank 8: Binary AuthorSequenceVector v2, Phase 7b RLE Bitmap & B
 		};
 		const peerB = wirePeer3("peer-inc-b");
 		const peerA = wirePeer3("peer-inc-a");
-		peerB.port.setRetainedPublisher(async (target) => {
+		peerB.port.setRetainedPublisher((target) => {
 			if (target === "peer-inc-a") exactFallbackPubB++;
+
+			return Promise.resolve();
 		});
-		peerA.port.setRetainedPublisher(async (target) => {
+		peerA.port.setRetainedPublisher((target) => {
 			if (target === "peer-inc-b") exactFallbackPubA++;
+
+			return Promise.resolve();
 		});
 		const vertsA = [
 			{ ...makeSyntheticEnvelope(authors[0], 0, anchor), digest: shaHex("incomp-X") },

@@ -21,7 +21,7 @@ const ALL_ROOM_NAMESPACES: readonly RoomNamespace[] = Object.freeze([
 ]);
 
 export interface NativeReadReservationPort {
-	acquireNativeReadReservation: (input: { readonly objectId: string }) => Promise<NativeReadReservation>;
+	acquireNativeReadReservation(input: { readonly objectId: string }): Promise<NativeReadReservation>;
 }
 
 export function captureNativeReadReservationInput(input: unknown): string {
@@ -166,7 +166,7 @@ class HeldReadView {
 	#release?: Promise<void>;
 	#inTurn = false;
 	#futureCheck?: Promise<void>;
-	readonly #queued: Array<{ start: () => void; reject: (cause: unknown) => void; released?: () => void }> = [];
+	readonly #queued: Array<{ start(): void; reject(cause: unknown): void; released?(): void }> = [];
 	readonly #operations = new Set<Promise<unknown>>();
 
 	constructor(database: IDBDatabase, explicitStores?: string[]) {
@@ -967,7 +967,7 @@ class HeldWriteTransaction {
 	#intentionalAbort = false;
 	#failed = false;
 	#failure: unknown;
-	readonly #queued: Array<{ start: () => void; reject: (cause: unknown) => void }> = [];
+	readonly #queued: Array<{ start(): void; reject(cause: unknown): void }> = [];
 	readonly #operations = new Set<Promise<unknown>>();
 
 	constructor(database: IDBDatabase) {
@@ -1111,8 +1111,7 @@ class HeldWriteTransaction {
 		this.#running = false;
 		await Promise.allSettled([...this.#operations]);
 		if (this.#failed) {
-			this.abort();
-			await this.#terminal.catch(() => undefined);
+			await this.abort();
 			throw this.#failure;
 		}
 		await this.#terminal;

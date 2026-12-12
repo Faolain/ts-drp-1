@@ -4,6 +4,7 @@ import { inspectCreatorHistoricalAnchorEnvelope } from "@ts-drp/protocol-v3/crea
 import * as seal from "@ts-drp/protocol-v3/seal";
 import assert from "node:assert/strict";
 
+import { requiredValue } from "../required-value.js";
 import {
 	type Candidate,
 	candidate,
@@ -59,7 +60,12 @@ export function source(chain: Chain, step: Step): SourceRecord {
 		checkpointRefs: step.controls.map((c) => [String(record(c.bytes).kind), c.ref] as const),
 	};
 }
-export function envelope(step: Step) {
+export function envelope(step: Step): {
+	objectId: string;
+	exactCanonicalAnchorPreimageBytes: Uint8Array;
+	detachedAnchorSignature: Uint8Array;
+	exactCanonicalParametersCarrierBytes: Uint8Array;
+} {
 	const r = record(step.currentRecord.bytes);
 	return {
 		objectId: step.currentTrust.objectId,
@@ -77,7 +83,55 @@ export interface Edits {
 	anchor?: Record<string, unknown>;
 	control?: Record<string, unknown>;
 }
-export function makePromotion(chain: Chain, selectedEpoch: 1 | 2, edits: Edits = {}) {
+interface ForwardPromotion {
+	kind: string;
+	version: number;
+	genesisAnchorDigest: string;
+	source: SourceRecord;
+	roles: {
+		selectedSourceCutDigest: string;
+		retainedSources: SourceRecord[];
+		currentControlRefs: (string | Candidate["ref"])[][];
+		frontiers: unknown;
+	};
+	authorizedSuccessorAclDigest: unknown;
+}
+export interface PromotionFixture {
+	chain: Chain;
+	input: {
+		currentTrust: Step["currentTrust"];
+		exactCanonicalPinnedGenesisTrustStateRecordBytes: Uint8Array;
+		expectedRoomHeadState: { stable: { objectId: string; epoch: number; currentAnchorDigest: string }; pending: null };
+		current: ReturnType<typeof closure>;
+		predecessor: ReturnType<typeof closure>;
+		proposed: ReturnType<typeof closure>;
+		currentAclBytes: Uint8Array;
+		authorizedSuccessorAclBytes: Uint8Array;
+		currentCloseSnapshot: Step["snapshot"];
+		historicalSnapshots: (Step["snapshot"] & {
+			closedEpoch: number;
+			originalAnchorEnvelope: ReturnType<typeof envelope> | null;
+		})[];
+	};
+	forwardPromotion: ForwardPromotion;
+	cut: Candidate;
+	qc: Candidate;
+	nextRecord: Candidate;
+	anchorBytes: Uint8Array;
+	anchorDigest: string;
+	controls: Candidate[];
+	valueDigest: string;
+	historical: Step;
+	current: Step;
+	preparationInput: {
+		aclDigest: unknown;
+		snapshotManifestDigest: unknown;
+		exactCanonicalSnapshotManifestBytes: Uint8Array;
+		forwardPromotion: ForwardPromotion;
+	};
+	authority: Extract<ReturnType<typeof seal.openSealAuthority>, { ok: true }>["authority"];
+}
+export function makePromotion(chain: Chain, selectedEpoch: 1 | 2, edits: Edits = {}): PromotionFixture {
 	const current = chain.steps[3],
 		historical = chain.steps[selectedEpoch],
 		c = record(current.cut.bytes);
@@ -106,7 +160,7 @@ export function makePromotion(chain: Chain, selectedEpoch: 1 | 2, edits: Edits =
 	}
 	const available = [chain.steps[2], chain.steps[1]];
 	const chosen = { ...source(chain, historical), ...edits.source } as SourceRecord;
-	const controlVector = record(current.controls.at(-1)!.bytes).frontiers;
+	const controlVector = record(requiredValue(current.controls.at(-1)).bytes).frontiers;
 	const roles = {
 		selectedSourceCutDigest: chosen.cutValueDigest,
 		retainedSources: available.filter((s) => s !== historical).map((s) => source(chain, s)),
@@ -241,7 +295,7 @@ export function makePromotion(chain: Chain, selectedEpoch: 1 | 2, edits: Edits =
 		authority: authority.authority,
 	};
 }
-export type PromotionFixture = ReturnType<typeof makePromotion>;
+
 export function replaceCandidate<T extends { candidates: readonly Candidate[]; closure: readonly Candidate["ref"][] }>(
 	value: T,
 	old: Candidate,

@@ -59,10 +59,28 @@ const js = ts.transpileModule(
 		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 	}
 ).outputText;
+interface RewriteSource {
+	input: { objectId: string };
+	summary: object;
+	accounting: { charge(): boolean };
+	census: Uint8Array;
+	aheControl: object | null;
+	signingRows: never[];
+	floor: object;
+	rows: never[];
+	snapshots: never[];
+	snapshotImage: object;
+	journal: { image: { imageDigest: string }; canonicalRows: never[]; control: null };
+	journalDetails: { collectiblePrefixes: never[] };
+	signingDetails: never[];
+	acquireIssuance: { readPlanBefore(): Promise<Uint8Array | null> };
+	journalPhysical: object;
+	journalReconstructed: boolean;
+}
 const read = new Function("bindings", `const {${Object.keys(bindings).join(",")}} = bindings; ${js}; return read;`)(
 	bindings
 ) as (
-	source: any,
+	source: RewriteSource,
 	cut: { epoch: number }
 ) => Promise<{
 	labels: { throughEpoch: number; decisionDigest: string; sourceProofDigest: string };
@@ -70,7 +88,17 @@ const read = new Function("bindings", `const {${Object.keys(bindings).join(",")}
 	completedRewrite: unknown;
 }>;
 
-async function fixture(floorEpoch?: number) {
+async function fixture(floorEpoch?: number): Promise<{
+	source: RewriteSource;
+	retry: RewriteSource;
+	target: IssuanceRetirementRows;
+	completed: DurableIssuanceRetirementControl;
+	census(rows: IssuanceRetirementRows, control: DurableIssuanceRetirementControl): Uint8Array;
+	labels: Awaited<ReturnType<typeof read>>["labels"];
+	p: ReturnType<typeof issuanceRetirementPreparationWithPlanRewrite>;
+	cut: { epoch: number };
+	dropPlanBefore(): void;
+}> {
 	const scope = { objectId: "retirement-room", author: "writer" };
 	const commits = Array.from({ length: 5 }, (_, sequence) => d109bCommit(scope, sequence, sequence));
 	// Rows 0 and 1 are already pruned: their completed entries are the rewrite's drops. A completed

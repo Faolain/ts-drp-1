@@ -1,8 +1,8 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createBrowserDurableLiveJournalStore } from "../packages/storage-browser/src/live-journal.js";
 import { appendCurrent, CASES, FENCED, gap, seed } from "./fixtures/journal-readback-fence/cases.js";
+import { createBrowserDurableLiveJournalStore } from "../packages/storage-browser/src/live-journal.js";
 
 // The IndexedDB journal runs each mutation's writer transaction and its post-write readback as two native
 // transactions with an `await` between them. A fence commit and a drain of the same scope can land in that gap

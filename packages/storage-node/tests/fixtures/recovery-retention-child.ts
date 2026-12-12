@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 
-import { fixture, outcome } from "../../../../tests/fixtures/snapshot-recovery-owner/contract.js";
 import { allowOutOfBandWrites } from "./out-of-band-sqlite.js";
+import { fixture, outcome } from "../../../../tests/fixtures/snapshot-recovery-owner/contract.js";
 import { createNodeSnapshotQuarantineStore } from "../../src/snapshot-transfer.js";
 
 const [primaryFilename, mode, control, token, objectId] = process.argv.slice(2);

@@ -60,14 +60,6 @@ import {
 	type RoomRetentionSelection,
 } from "@ts-drp/storage/room-head";
 
-import {
-	retentionStale,
-	retentionValueDigest,
-	type RoomRetentionDraftDelete,
-	type RoomRetentionTarget,
-} from "../internal/room-retention.js";
-import type { SoloSealBatchInput, SoloSealBatchResult } from "../internal/seal-vote-store.js";
-
 import { bytesToHex, OpfsSqliteError, type SqliteSyncDb } from "./engine.js";
 import {
 	acquireOpfsRoomSession,
@@ -75,6 +67,14 @@ import {
 	type OpfsRetirementTransaction,
 	type OpfsRoomDatabaseSession,
 } from "./room-database.js";
+import {
+	retentionStale,
+	retentionValueDigest,
+	type RoomRetentionDraftDelete,
+	type RoomRetentionSectionDraft,
+	type RoomRetentionTarget,
+} from "../internal/room-retention.js";
+import type { SoloSealBatchInput, SoloSealBatchResult } from "../internal/seal-vote-store.js";
 
 export type OpfsSigningTable = "signerState" | "sealEvidence" | "voteSlots" | "voteOutbox";
 export type OpfsSigningKey = readonly [string, number, string] | readonly [string, number, number, string, string];
@@ -308,7 +308,7 @@ export async function prepareOpfsSigningRetentionSection(
 		selection: RoomRetentionSelection;
 		book: RoomRetentionProofBook;
 	}>
-) {
+): Promise<RoomRetentionSectionDraft> {
 	const { db, incarnation, selection, book } = input;
 	const objectId = selection.objectId;
 	const through = selection.throughEpoch;
@@ -677,11 +677,11 @@ export async function acquireOpfsSigningRetirementObservation(
 		pinnedEpoch = tx.captureTxEpoch();
 		reservation = Object.freeze({
 			check: async (): Promise<void> => {
-				if (isStoreClosed() || !tx.isTxEpochCurrent(pinnedEpoch!)) {
-					throw new Error("NATIVE_READ_RESERVATION_STALE");
-				}
+				if (isStoreClosed() || pinnedEpoch === undefined || !tx.isTxEpochCurrent(pinnedEpoch))
+					return Promise.reject(new Error("NATIVE_READ_RESERVATION_STALE"));
+				return Promise.resolve();
 			},
-			release: async (): Promise<void> => undefined,
+			release: (): Promise<void> => Promise.resolve(),
 		});
 	} else {
 		const rawReservation = await (acquireReservation !== undefined
@@ -717,7 +717,7 @@ export async function acquireOpfsSigningRetirementObservation(
 		used = true;
 		await release();
 		if (session.closed || isStoreClosed()) return Object.freeze({ ok: false as const, reason: "STORE_CLOSED" });
-		if (tx !== undefined && !tx.isTxEpochCurrent(pinnedEpoch!)) {
+		if (tx !== undefined && (pinnedEpoch === undefined || !tx.isTxEpochCurrent(pinnedEpoch))) {
 			return Object.freeze({ ok: false as const, reason: "STALE_RETIREMENT_CONTROL" });
 		}
 		return runWrite((db) => {
@@ -751,7 +751,7 @@ export async function acquireOpfsSigningRetirementObservation(
 		used = true;
 		await release();
 		if (session.closed || isStoreClosed()) return Object.freeze({ ok: false as const, reason: "STORE_CLOSED" });
-		if (tx !== undefined && !tx.isTxEpochCurrent(pinnedEpoch!)) {
+		if (tx !== undefined && (pinnedEpoch === undefined || !tx.isTxEpochCurrent(pinnedEpoch))) {
 			return Object.freeze({ ok: false as const, reason: "STALE_RETIREMENT_CONTROL" });
 		}
 		return runWrite((db) => {
@@ -888,7 +888,8 @@ async function acquireOpfsSigningDependencyObservation(
 		},
 		readRetirementDataImage: function () {
 			if (this !== read) throw new TypeError("FOREIGN_SIGNING_OBSERVATION");
-			return obs.readRetirementDataImage!();
+			if (obs.readRetirementDataImage === undefined) throw new TypeError("missing retirement image reader");
+			return obs.readRetirementDataImage();
 		},
 		check: function () {
 			if (this !== read) return Promise.reject(new TypeError("FOREIGN_SIGNING_OBSERVATION"));
@@ -1317,7 +1318,9 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 			});
 		};
 
-		const commitVote = async (raw: unknown) => {
+		const commitVote = async (
+			raw: unknown
+		): Promise<Readonly<{ ok: false; reason: string } | { ok: true; duplicate: boolean; revision: number }>> => {
 			assertOpen();
 			if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
 			const carrier = copiedCarrier(raw.carrier);
@@ -1464,7 +1467,9 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 			});
 		};
 
-		const commitRoundChange = async (raw: unknown) => {
+		const commitRoundChange = async (
+			raw: unknown
+		): Promise<Readonly<{ ok: false; reason: string } | { ok: true; duplicate: boolean; revision: number }>> => {
 			assertOpen();
 			if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
 			const carrier = copiedCarrier(raw.carrier);
@@ -1585,7 +1590,11 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 			});
 		};
 
-		const commitQc = async (raw: unknown) => {
+		const commitQc = async (
+			raw: unknown
+		): Promise<
+			Readonly<{ ok: false; reason: string }> | Readonly<{ ok: true; duplicate: false; revision: number }>
+		> => {
 			assertOpen();
 			if (!plainRecord(raw)) return Object.freeze({ ok: false as const, reason: "MALFORMED_INPUT" });
 			if (raw.expectedIncarnation !== incarnation) return Object.freeze({ ok: false as const, reason: "STORAGE_LOSS" });
@@ -1917,7 +1926,9 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 		signingSessions.set(voteStore, reg);
 		signingSessions.set(evidenceStore, reg);
 
-		const writePeerEvidence = async (value: PeerSealEvidence) => {
+		const writePeerEvidence = async (
+			value: PeerSealEvidence
+		): Promise<Readonly<{ ok: false; reason: string } | { ok: true; duplicate: boolean }>> => {
 			assertOpen();
 			const evidence = copyStoredPeerSealEvidence(value);
 			const identity = evidence === undefined ? undefined : storedPeerSealIdentity(evidence);
@@ -1962,10 +1973,12 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 		): Promise<PeerSealEvidence | null> => {
 			assertOpen();
 			const epoch = input.epoch ?? 0;
-			return session.runReadSync((db) => {
-				const raw = getSigningRow(db, "sealEvidence", [input.objectId, epoch, input.signerId]);
-				return storedPeerSealEvidenceFromRow(raw) ?? null;
-			});
+			return Promise.resolve(
+				session.runReadSync((db) => {
+					const raw = getSigningRow(db, "sealEvidence", [input.objectId, epoch, input.signerId]);
+					return storedPeerSealEvidenceFromRow(raw) ?? null;
+				})
+			);
 		};
 
 		const voteFacet = Object.freeze({
@@ -1992,7 +2005,13 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 	}
 }
 
-export async function openOpfsBrowserRoomSealVoteStore(options: Readonly<{ databaseName: string }>) {
+export async function openOpfsBrowserRoomSealVoteStore(options: Readonly<{ databaseName: string }>): Promise<
+	Readonly<{
+		close(): Promise<void>;
+		observation: Readonly<{ incarnation: string; pendingCount: number }>;
+		store: SealStorePort;
+	}>
+> {
 	const both = await openOpfsBrowserRoomSealSigningStore(options);
 	return Object.freeze({
 		close: both.close,
@@ -2001,7 +2020,11 @@ export async function openOpfsBrowserRoomSealVoteStore(options: Readonly<{ datab
 	});
 }
 
-export async function openOpfsBrowserRoomSealEvidenceStore(options: Readonly<{ databaseName: string }>) {
+export async function openOpfsBrowserRoomSealEvidenceStore(
+	options: Readonly<{ databaseName: string }>
+): Promise<
+	Awaited<ReturnType<typeof openOpfsBrowserRoomSealSigningStore>>["evidence"] & Readonly<{ close(): Promise<void> }>
+> {
 	const both = await openOpfsBrowserRoomSealSigningStore(options);
 	return Object.freeze({
 		close: both.close,

@@ -91,7 +91,25 @@ function vertex(
 
 // Drives the overlay exactly as v3-room does: durable commit first, then the
 // atomic confirm; seals install a new authenticated base and change epoch.
-function harness(localAuthor = "local", remotePendingTimeoutMilliseconds = 1_000) {
+function harness(
+	localAuthor = "local",
+	remotePendingTimeoutMilliseconds = 1_000
+): {
+	overlay: ReturnType<typeof createPresentationOverlay<State>>;
+	events: V3RoomPresentationEvent[];
+	views: State[];
+	durableProjection(): State;
+	durableVertices(): Vertex[];
+	base(): State;
+	epoch(): number;
+	advance(milliseconds: number): void;
+	admit(
+		added: readonly Vertex[],
+		at?: number,
+		replaces?: ReadonlyMap<string, { sourceDigest: string; fromIntent: number; throughIntent: number }>
+	): void;
+	seal(): void;
+} {
 	let base = EMPTY;
 	let epoch = 0;
 	let durable: Vertex[] = [];
@@ -136,7 +154,12 @@ function harness(localAuthor = "local", remotePendingTimeoutMilliseconds = 1_000
 				else timers.push(timer);
 			}
 		},
-		/** Durable admission of `added` in the given authoritative order position (index into durable order). */
+		/**
+		 * Durable admission of `added` in the given authoritative order position (index into durable order).
+		 * @param added - Newly admitted vertices.
+		 * @param at - Insertion index, defaulting to the end.
+		 * @param replaces - Intent ranges superseded by each vertex.
+		 */
 		admit(
 			added: readonly Vertex[],
 			at?: number,
@@ -725,7 +748,7 @@ describe("presentation isolation", () => {
 				deleteProperty: (): never => {
 					throw new Error("write");
 				},
-				get: (target, key, receiver) => {
+				get: (target, key, receiver): unknown => {
 					const selected = Reflect.get(target, key, receiver);
 					return typeof selected === "object" && selected !== null ? guard(selected) : selected;
 				},
@@ -755,7 +778,7 @@ describe("presentation isolation", () => {
 			v3HandleRegistrations: new Map([["plane", registration]]),
 			currentRegistration: (): boolean => true,
 			MessageType: { MESSAGE_TYPE_V3_ENVELOPE: 9 },
-			isInstanceOf: (value: unknown) => value instanceof Uint8Array,
+			isInstanceOf: (value: unknown): boolean => value instanceof Uint8Array,
 			Uint8ArrayConstructor: Uint8Array,
 			copyDetachedBytes: (value: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(value),
 			V3Envelope: {
@@ -763,10 +786,22 @@ describe("presentation isolation", () => {
 					canonicalPreimage: Uint8Array.of(1),
 					signature: Uint8Array.of(2),
 				}),
-				encode: () => ({ finish: (): Uint8Array<ArrayBuffer> => Uint8Array.of(3) }),
+				encode: (): { finish(): Uint8Array<ArrayBuffer> } => ({
+					finish: (): Uint8Array<ArrayBuffer> => Uint8Array.of(3),
+				}),
 			},
 			sameBytes: (): boolean => true,
-			extractAuthorizedV3Vertex: () => {
+			extractAuthorizedV3Vertex: (): {
+				ok: boolean;
+				vertex: {
+					author: string;
+					epoch: number;
+					logicalTime: number;
+					operation: { action: string };
+					digest: Uint8Array<ArrayBuffer>;
+					dependencies: never[];
+				};
+			} => {
 				extracted += 1;
 				return { ok: true, vertex: admitted };
 			},
@@ -829,11 +864,12 @@ describe("presentation isolation", () => {
 		const detach = attachPresentationIntents({
 			overlay,
 			channel: {
-				publish: async (frame) => {
-					expect([frame.class, frame.key]).toEqual(["reliable-unordered", null]);
-					published.push(frame.payload);
-					return true;
-				},
+				publish: (frame) =>
+					new Promise((resolve) => {
+						expect([frame.class, frame.key]).toEqual(["reliable-unordered", null]);
+						published.push(frame.payload);
+						resolve(true);
+					}),
 				subscribe: (listener) => {
 					deliver = listener as typeof deliver;
 					return (): undefined => (deliver = undefined);
@@ -843,7 +879,11 @@ describe("presentation isolation", () => {
 			localAuthor: "local",
 			authorForPeer: (peerId) => (peerId === "peer-id" ? "peer" : peerId === "self-id" ? "local" : undefined),
 		});
-		const frame = (sender: string, payload: unknown, key: string | null = null) => ({
+		const frame = (
+			sender: string,
+			payload: unknown,
+			key: string | null = null
+		): { class: "reliable-unordered"; key: string | null; payload: Uint8Array; sequence: number; sender: string } => ({
 			class: "reliable-unordered" as const,
 			key,
 			payload: encodeCanonical(payload),

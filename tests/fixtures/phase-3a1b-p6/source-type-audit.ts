@@ -1,15 +1,13 @@
 import {
-	openCurrentEpochAuthorAuthorization,
-	resolveCurrentEpochAuthorizedAuthor,
-} from "../../../packages/protocol-v3/src/author-authorization.js";
-import type {
-	AuthenticateCurrentEpochAnchorFailureReason,
-	AuthenticateCurrentEpochAnchorSuccessProvenance,
-	CurrentEpochAuthorAuthorization,
-	OpenCurrentEpochAuthorAuthorizationInput,
-	OpenCurrentEpochAuthorAuthorizationResult,
-	ResolveCurrentEpochAuthorizedAuthorInput,
-	ResolveCurrentEpochAuthorizedAuthorResult,
+	type AuthenticateCurrentEpochAnchorFailureReason,
+	type AuthenticateCurrentEpochAnchorSuccessProvenance,
+	type CurrentEpochAuthorAuthorization,
+	type openCurrentEpochAuthorAuthorization,
+	type OpenCurrentEpochAuthorAuthorizationInput,
+	type OpenCurrentEpochAuthorAuthorizationResult,
+	type resolveCurrentEpochAuthorizedAuthor,
+	type ResolveCurrentEpochAuthorizedAuthorInput,
+	type ResolveCurrentEpochAuthorizedAuthorResult,
 } from "../../../packages/protocol-v3/src/author-authorization.js";
 import type { CurrentAnchorTrust, RawEd25519PublicKey } from "../../../packages/protocol-v3/src/public.js";
 

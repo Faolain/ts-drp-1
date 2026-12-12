@@ -3,7 +3,6 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { afterEach, expect, it } from "vitest";
 
-import { SNAPSHOT_PULL_INACTIVITY_MS } from "../packages/node/src/snapshot-transfer.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import {
 	type FloorHooks,
@@ -12,6 +11,7 @@ import {
 	readinessHoldRoom,
 } from "./fixtures/track-x/readiness-hold-room.js";
 import { linkSuccessorProtocol, type SuccessorLink } from "./fixtures/track-x/successor-link.js";
+import { SNAPSHOT_PULL_INACTIVITY_MS } from "../packages/node/src/snapshot-transfer.js";
 
 // Track X, decision row 61, option E (RED first). The successor-serving gate holds a Writer's
 // material request until the creator has adopted (5bd36214), within the server's own 10 s response
@@ -396,7 +396,7 @@ function rawMaterialRequest(room: Room, peerId: string): Promise<Readonly<{ outc
 		author: required(room.fixture.identities[1]).author,
 	};
 	const signature = ed25519.sign(hashDomain(DOMAIN, encodeCanonical(proof)), seed);
-	return (async () => {
+	return (async (): Promise<{ outcome: string; at: number }> => {
 		const stream = await room.link.open(peerId);
 		const signal = AbortSignal.timeout(30_000);
 		try {

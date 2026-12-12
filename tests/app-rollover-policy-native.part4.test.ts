@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 
 import { playPastCeiling } from "./fixtures/app-rollover-policy/native.js";
 import { installEnvironment } from "./fixtures/track-m-apps/app-long-room.js";
+import type * as RollbackData from "../packages/node/src/internal/creator-closed-rollback-data.js";
 
 // Fault injection at the creator close's role-transfer source (failed-close follow-ons): while
 // armed, the sealed source acquisitions after `skip` more return the given primary refusal, as
@@ -22,8 +23,7 @@ type RoleSourceFault = {
 };
 const roleSourceFault: { armed?: RoleSourceFault } = {};
 vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (importOriginal) => {
-	const original =
-		await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
+	const original = await importOriginal<typeof RollbackData>();
 	return {
 		...original,
 		acquireCreatorForwardPromotionSource: (async (

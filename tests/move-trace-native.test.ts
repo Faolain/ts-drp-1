@@ -36,9 +36,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
-import { installMoveTraceSink, type MoveTraceSpan } from "../packages/node/src/internal/move-trace.js";
 import { installSqliteCountSeams } from "./fixtures/perf-counts/counts.js";
 import { closeLongRooms, openLongRoom, type RoleEndpoint } from "./fixtures/track-m-apps/app-long-room.js";
+import { installMoveTraceSink, type MoveTraceSpan } from "../packages/node/src/internal/move-trace.js";
 
 const env = process.env;
 const ENABLED = env.MOVE_TRACE === "1";

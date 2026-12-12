@@ -1,7 +1,7 @@
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import { type CloseSetHistoryCommitment, CompactMerkleAccumulator } from "@ts-drp/compaction";
 import { verifySnapshotStreamWithReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
 import { copySettlementPlan, type DurableIssuanceStore, type DurableIssueScope } from "@ts-drp/issuance-store";
@@ -13,19 +13,6 @@ import {
 import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
 import type { SnapshotChunkProtocolPort } from "@ts-drp/network/snapshot-transfer";
 import { type CurrentAnchorTrust, openCurrentAnchorTrust, type SignRegisteredVertexDigest } from "@ts-drp/protocol-v3";
-import type {
-	OwnedIdentityChallengeAdmission,
-	OwnedSigningRequest,
-} from "@ts-drp/protocol-v3/internal/owned-signing-request";
-import {
-	ed25519NeedsAsyncWebCryptoPrewarm,
-	type Ed25519PrewarmTuple,
-	openCreatorSettlementSourceTrust,
-	prewarmEd25519VerifyBatch,
-	readCreatorSettlementSourceAnchor,
-	resolveCreatorSettlementAuthor,
-} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { createCreatorSigningRecoveryOwner } from "@ts-drp/seal/creator";
 import {
 	decodeCreatorReattachmentCheckpoint,
 	encodeCreatorReattachmentCheckpoint,
@@ -42,14 +29,28 @@ import {
 	capturePromotionRecord,
 	type PromotionSource,
 } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
+import type {
+	OwnedIdentityChallengeAdmission,
+	OwnedSigningRequest,
+} from "@ts-drp/protocol-v3/internal/owned-signing-request";
+import {
+	ed25519NeedsAsyncWebCryptoPrewarm,
+	type Ed25519PrewarmTuple,
+	openCreatorSettlementSourceTrust,
+	prewarmEd25519VerifyBatch,
+	readCreatorSettlementSourceAnchor,
+	resolveCreatorSettlementAuthor,
+} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { authorizeLatchedApplicationWrite, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
 import { decodeSnapshotManifest, snapshotChunkDigest } from "@ts-drp/protocol-v3/snapshot-transfer";
+import { createCreatorSigningRecoveryOwner } from "@ts-drp/seal/creator";
 import {
 	AHE_BOUNDED_READ_LIMITS,
 	type AheBoundedRecoveryRoleRead,
 	type AheBoundedRecoveryRoleStore,
 	type AheDurableStore,
+	type AheRetirementControl,
 	type ArchiveStorage,
 	decodeHeadRecordV1,
 	digestBlob,
@@ -66,11 +67,11 @@ import {
 	type PresentHead,
 	type StorageObjectId,
 } from "@ts-drp/storage";
-import {
-	type SnapshotQuarantineDeclaration,
-	type SnapshotQuarantineStore,
-	type SnapshotRecoveryStore,
-	type SnapshotVerificationReceipt,
+import type {
+	SnapshotQuarantineDeclaration,
+	SnapshotQuarantineStore,
+	SnapshotRecoveryStore,
+	SnapshotVerificationReceipt,
 } from "@ts-drp/storage/snapshot-transfer";
 
 import {
@@ -101,12 +102,6 @@ import {
 } from "./internal/creator-adoption-references.js";
 import { deriveCreatorCloseHistory, openCreatorCloseHistory } from "./internal/creator-close-history.js";
 import {
-	encodeReceivedCertificate,
-	openReceivedCertificate,
-	type ReceivedCertificate,
-} from "./internal/creator-received-certificate.js";
-export { openReceivedCertificate };
-import {
 	CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES,
 	openCreatorCloseMembership,
 	rewriteCreatorCloseMembershipWitnesses,
@@ -115,13 +110,24 @@ import {
 	acquireCreatorInstalledPromotion,
 	acquireCreatorReceivedPromotion,
 	acquireCreatorSnapshotRetirementReconstructionRequest,
+	commitCreatorReceivedSpeculativeRecoveryPass,
 	createCreatorClosedRollbackProofAccounting,
 	type CreatorClosedRollbackDataInput,
+	type CreatorClosedRollbackProofAccounting,
 	type CreatorForwardPromotionSourceMaterial,
+	type CreatorSpeculativeRecoveryPass,
+	prepareCreatorReceivedSpeculativeRecoveryPass,
+	reconcileCreatorReceivedSnapshotRecoveryRoles,
+	reconcileCreatorSnapshotRecoveryRoles,
 } from "./internal/creator-closed-rollback-data.js";
+import {
+	encodeReceivedCertificate,
+	openReceivedCertificate,
+	type ReceivedCertificate,
+} from "./internal/creator-received-certificate.js";
 import { resolveCreatorRecipientRegistration } from "./internal/creator-recipient-provenance.js";
+import type { CreatorRecoveryPoolResult } from "./internal/creator-recovery-pool.js";
 import { captureCreatorRoomHeadState, sameCreatorRoomHead } from "./internal/creator-room-head.js";
-import { openCreatorSourceCustody, resolveCreatorSourceCustody } from "./internal/creator-source-custody.js";
 import {
 	canonicalCreatorDataRecord as canonicalRecord,
 	creatorPromotedSnapshotProjectionMatches,
@@ -130,6 +136,7 @@ import {
 	validateCreatorSnapshotData,
 	verifiedCreatorSnapshotCatalog as verifiedCatalog,
 } from "./internal/creator-snapshot-data.js";
+import { openCreatorSourceCustody, resolveCreatorSourceCustody } from "./internal/creator-source-custody.js";
 import {
 	assertEmptyReceiveOnlyIssuance,
 	type CreatorSuccessorLiveMaterial,
@@ -160,6 +167,12 @@ import {
 	type VerifiedCreatorCheckpointAttachment,
 	type VerifiedCreatorForwardPromotion,
 } from "./internal/creator-transition-advance.js";
+import { v3RoomRetentionOpener } from "./internal/room-retirement.js";
+import {
+	acquireCreatorPendingClassificationCustody,
+	type CreatorSnapshotRecoveryCloseHold,
+	resolveCreatorSnapshotRecoveryCloseHold,
+} from "./internal/runtime-reclamation.js";
 import { createV3SnapshotTransferOwner } from "./snapshot-transfer.js";
 import {
 	CreatorRecoveryHoldUnavailable,
@@ -167,19 +180,8 @@ import {
 	V3LocalLineageBehindFrontier,
 	type V3PlaneHandle,
 } from "./v3-live.js";
-import {
-	commitCreatorReceivedSpeculativeRecoveryPass,
-	type CreatorSpeculativeRecoveryPass,
-	prepareCreatorReceivedSpeculativeRecoveryPass,
-	reconcileCreatorReceivedSnapshotRecoveryRoles,
-	reconcileCreatorSnapshotRecoveryRoles,
-} from "./internal/creator-closed-rollback-data.js";
-import { v3RoomRetentionOpener } from "./internal/room-retirement.js";
-import {
-	acquireCreatorPendingClassificationCustody,
-	resolveCreatorSnapshotRecoveryCloseHold,
-} from "./internal/runtime-reclamation.js";
-import type { CreatorRecoveryPoolResult } from "./internal/creator-recovery-pool.js";
+
+export { openReceivedCertificate };
 
 export {
 	captureCreatorSuccessorPeers,
@@ -406,7 +408,7 @@ interface CreatorSuccessorExportInput {
 	/** Existing room's native owners only. A ledger/intent is neither wire authority nor a live custody grant. */
 	archiveRecovery?: Readonly<{
 		store: ArchiveStorage;
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		accounting: CreatorClosedRollbackProofAccounting;
 		roomHeadAuthority: CreatorClosedRollbackDataInput["roomHeadAuthority"];
 	}>;
 }
@@ -451,12 +453,12 @@ async function readCreatorSuccessorExportMaterial(
 	selection?: Readonly<{
 		generationId: GenerationId;
 		expectedHead: PresentHead;
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		accounting: CreatorClosedRollbackProofAccounting;
 		checkFloor(): Promise<void>;
 		capture(facts: ArchiveCloseExportFacts): void;
 	}>,
 	recovery?: Readonly<{
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		accounting: CreatorClosedRollbackProofAccounting;
 		checkFloor(): Promise<void>;
 		captureClosed?(facts: LocalClosedAdoptionEvidence): void;
 	}>
@@ -1056,7 +1058,7 @@ async function recoverCreatorArchiveCloseExport(
 	const original = selected;
 	if (native.readRetirementControl === undefined)
 		throw new TypeError("archive Complete recovery native floor owner is unavailable");
-	const readNativeFloor = async () => {
+	const readNativeFloor = async (): Promise<AheRetirementControl | null> => {
 		const result = await native.readRetirementControl!(input.objectId);
 		if (!result.ok || !accounting.charge(encodeCanonical(result.value)))
 			throw new TypeError("archive Complete recovery native floor is unavailable or exhausted");
@@ -2719,7 +2721,9 @@ export async function receiveCreatorSuccessorAdoption(
 		);
 		if (chain === undefined) throw new TypeError("creator received transition is invalid");
 		let snapshot = await verifySnapshot(facts, chain);
-		const acquireReceivedPromotion = async (closeSnapshot: VerifiedSnapshot) => {
+		const acquireReceivedPromotion = async (
+			closeSnapshot: VerifiedSnapshot
+		): ReturnType<typeof acquireCreatorReceivedPromotion> => {
 			if (
 				!(input.exactCanonicalGenesisAnchorPreimageBytes instanceof Uint8Array) ||
 				!(input.detachedGenesisSignature instanceof Uint8Array)
@@ -3069,16 +3073,18 @@ type AdoptionSuccess = Readonly<{
 	readonly ok: true;
 }>;
 
+type ReleasePromotionDependencies = () => Promise<void>;
+
 type ReceivedCreatorSuccessorAdoption = Readonly<{
 	readonly handle: object;
 	readonly verified: AdoptionSuccess;
-	readonly releasePromotionDependencies?: () => Promise<void>;
+	readonly releasePromotionDependencies?: ReleasePromotionDependencies;
 }>;
 
 interface SealedAdoptionFacts {
 	readonly checkpoint?: VerifiedCreatorCheckpointAttachment;
 	/** Same original full recovery-call ledger; bookkeeping only, not source or native authority. */
-	readonly proofAccounting?: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+	readonly proofAccounting?: CreatorClosedRollbackProofAccounting;
 	readonly certifiedRecoverySourceGenerations?: CreatorSuccessorLiveSeed["certifiedRecoverySourceGenerations"];
 	readonly classifiedRecoverySourceGenerations?: CreatorSuccessorLiveSeed["classifiedRecoverySourceGenerations"];
 	readonly origin: "local-close" | "received";
@@ -3701,7 +3707,7 @@ function verifyChain(
 async function verifySnapshot(
 	facts: Pick<SealedAdoptionFacts, "snapshotDeclaration" | "snapshotStore">,
 	chain: Pick<VerifiedChain, "cut" | "successorTrust">,
-	accounting?: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting
+	accounting?: CreatorClosedRollbackProofAccounting
 ): Promise<VerifiedSnapshot | undefined> {
 	let scope: Awaited<ReturnType<SealedAdoptionFacts["snapshotStore"]["openScope"]>> | undefined;
 	let port: ReturnType<NonNullable<typeof scope>["verificationQuarantine"]["open"]> | undefined;
@@ -4501,7 +4507,7 @@ async function reopenCreatorSuccessorMaterial(
 					},
 					snapshotPayloadDigest: String(snapshot.manifest.payloadDigest),
 					stateDigest: String(snapshot.manifest.stateDigest),
-					terminalizeSource: async () => true,
+					terminalizeSource: () => Promise.resolve(true),
 				});
 				if (!(await reader.checkCurrency()).ok)
 					return coldFailure("storage-failed", "creator checkpoint cold native census changed");
@@ -7025,7 +7031,9 @@ async function recoverPendingCreatorSuccessorMaterial(
 			const projection = uniqueCandidateByKind(context.currentCandidates, context.chain.currentProjectionKind);
 			if (trust === undefined || projection === undefined)
 				return pendingRecoveryFailure("chain-invalid", "creator pending source material is unavailable");
-			const captureHold = () =>
+			const captureHold = (): Promise<
+				Readonly<{ hold: CreatorSnapshotRecoveryCloseHold; stop(): Promise<void> }> | undefined
+			> =>
 				acquireCreatorPendingClassificationCustody({
 					generation: {
 						candidates: context.currentCandidates,

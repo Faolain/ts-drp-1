@@ -7,8 +7,8 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-import { issuanceRetirementWrite } from "./fixtures/native-issuance-read.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { issuanceRetirementWrite } from "./fixtures/native-issuance-read.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
 // A recipient (owned local member, revoked Writer with one never-acknowledged

@@ -3,6 +3,8 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
+
 // Track X, decision row 73 (step 14 A, RED first). On the epoch-0 target of a migration, the
 // creator's ordinary warm source declines every capture by design
 // (creator-closed-rollback-data "native-or-cross-context-source"), so the OPTIONAL ordinary prime
@@ -28,12 +30,13 @@ function functionSource(path: string, name: string): string {
 	const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 	const found = file.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
 	expect(found, `${name} in ${path}`).toBeDefined();
-	return ts.transpileModule(found!.getText(file), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+	return ts.transpileModule(requiredValue(found).getText(file), { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+		.outputText;
 }
 
 const SOURCE = Object.freeze({ kind: "captured-ordinary-source" });
 type Stage = "acquire" | "capture" | "release" | "capture-and-release";
-type Registration = Record<string, unknown> & { hasMigrationSourceForOrdinaryPrime?: () => boolean };
+type Registration = Record<string, unknown> & { hasMigrationSourceForOrdinaryPrime?(): boolean };
 
 interface Run {
 	readonly result: string;
@@ -75,33 +78,36 @@ async function runPrime(
 		store: {},
 		liveJournalStore: {},
 		currentTrust: { currentEpoch: 0 },
-		sealIssuanceMaintenanceDependencies: async () => {
+		sealIssuanceMaintenanceDependencies: () => {
 			seals++;
-			return { hold: true };
+			return Promise.resolve({ hold: true });
 		},
 	});
 	const helper = runInNewContext(`${prime};captureCreatorOrdinarySourceWithoutForecast;`, {
 		__warmProofEvent: (event: Readonly<Record<string, unknown>>) => events.push(event),
 		isCreatorOrdinarySourceCapacityRefusal: () => false,
-		acquireCreatorIssuanceMaintenanceProof: async () => {
+		acquireCreatorIssuanceMaintenanceProof: () => {
 			acquires++;
-			if (options.fail === "acquire") throw failure("acquire");
-			return {
-				release: async () => {
+			if (options.fail === "acquire") return Promise.reject(failure("acquire"));
+			return Promise.resolve({
+				release: (): Promise<void> => {
 					releases++;
-					if (options.fail === "release" || options.fail === "capture-and-release") throw failure("release");
+					if (options.fail === "release" || options.fail === "capture-and-release")
+						return Promise.reject(failure("release"));
+					return Promise.resolve();
 				},
-			};
+			});
 		},
-		captureCreatorOrdinaryIssuanceProofSource: async (_proof: unknown, readiness: unknown) => {
+		captureCreatorOrdinaryIssuanceProofSource: (_proof: unknown, readiness: unknown) => {
 			captures.push(readiness === undefined ? "ordinary" : "readiness");
-			if (options.fail === "capture" || options.fail === "capture-and-release") throw failure("capture");
-			return SOURCE;
+			if (options.fail === "capture" || options.fail === "capture-and-release")
+				return Promise.reject(failure("capture"));
+			return Promise.resolve(SOURCE);
 		},
 	}) as (registration: object, input: object, receipt?: object, readiness?: boolean) => Promise<unknown>;
 	const input = {
 		promotionContext: {},
-		readOrdinaryApplicationResourceBound: () => undefined,
+		readOrdinaryApplicationResourceBound: (): undefined => undefined,
 		storageIncarnation: 1,
 		...(options.archive === true ? { archive: {} } : {}),
 	};
@@ -182,7 +188,7 @@ it("a readiness prime is never skipped, even for a migration source", async () =
 });
 
 it("a missing, false or failing hint keeps the original route", async () => {
-	const failing = () => {
+	const failing = (): never => {
 		throw new Error("TRACK_X_HINT_FAILURE");
 	};
 	for (const registration of [registrationWith(), registrationWith(() => false), registrationWith(failing)])
@@ -279,7 +285,17 @@ it("the live hint is exactly the recovery census's migration-source selection", 
 			creatorOriginalIssuanceStore: () => undefined,
 		}
 	) as (registration: object, ...flags: boolean[]) => { migrationSource: unknown };
-	const source = (objectId: string, activated: boolean) => ({
+	const source = (
+		objectId: string,
+		activated: boolean
+	): {
+		activationVertexDigest?: Uint8Array | undefined;
+		prepared: {
+			trust: { trust: { objectId: string } };
+			provenance: Record<string, never>;
+			input: Record<string, never>;
+		};
+	} => ({
 		prepared: { trust: { trust: { objectId } }, provenance: {}, input: {} },
 		...(activated ? { activationVertexDigest: new Uint8Array(32) } : {}),
 	});

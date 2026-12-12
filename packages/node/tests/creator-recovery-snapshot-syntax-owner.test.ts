@@ -15,6 +15,8 @@ function declaration(name: string): ts.FunctionDeclaration {
 // Execute the actual acquisition wrapper and snapshot-opening owner. Native
 // storage, signed Cut/catalog and quarantine-state premises are controlled here;
 // genuine native acceptance and the full snapshot predicate have separate tests.
+type HeldTarget = { check?: unknown; release?: unknown };
+type Parsing = { release(): void };
 function fixture() {
 	const events: string[] = [],
 		payload = Uint8Array.of(1, 2, 3),
@@ -34,29 +36,32 @@ function fixture() {
 		args: [],
 		factories: 0,
 	};
-	const snapshot = (...args: unknown[]) => {
+	const snapshot = (...args: unknown[]): typeof result | undefined => {
 		calls.owner++;
 		calls.args.push(args);
 		events.push("same-syntax");
 		return accept ? result : undefined;
 	};
 	const reader = {
-		read: async (): Promise<Uint8Array<ArrayBuffer>> => {
+		read: (): Promise<Uint8Array<ArrayBuffer>> => {
 			events.push("native-read");
-			return corrupt ? Uint8Array.of(9, 9, 9) : payload.slice();
+			return Promise.resolve(corrupt ? Uint8Array.of(9, 9, 9) : payload.slice());
 		},
-		release: async (): Promise<void> => {
+		release: (): Promise<void> => {
 			events.push("reader-release");
-			if (readerFailure) throw readerFailure;
+			if (readerFailure) return Promise.reject(readerFailure);
+			return Promise.resolve();
 		},
 	};
 	const protection = {
-		check: async (): Promise<void> => {
+		check: (): Promise<void> => {
 			events.push("native-check");
-			if (!current) throw Error("NATIVE_REVOKED");
+			if (!current) return Promise.reject(Error("NATIVE_REVOKED"));
+			return Promise.resolve();
 		},
-		release: async (): Promise<void> => {
+		release: (): Promise<void> => {
 			events.push("protection-release");
+			return Promise.resolve();
 		},
 	};
 	const descriptor = { index: 0, byteLength: payload.byteLength, digest: "chunk" };
@@ -64,14 +69,21 @@ function fixture() {
 	const input = {
 		objectId: "room",
 		signal: undefined,
-		snapshotProtection: () => Promise.resolve({ kind: "held", protection }),
-		lookup: async () => {
+		snapshotProtection: (): Promise<{ kind: string; protection: typeof protection }> =>
+			Promise.resolve({ kind: "held", protection }),
+		lookup: (): Promise<{ kind: string; state: string; retention: object; declaration: typeof stored }> => {
 			events.push("native-lookup");
-			return { kind: "present", state: "verified", retention: {}, declaration: stored };
+			return Promise.resolve({ kind: "present", state: "verified", retention: {}, declaration: stored });
 		},
-		snapshotAcquire: async () => {
+		snapshotAcquire: (): Promise<{
+			kind: string;
+			state: string;
+			retention: object;
+			declaration: typeof stored;
+			reader: typeof reader;
+		}> => {
 			events.push("native-acquire");
-			return { kind: "present", state: "verified", retention: {}, declaration: stored, reader };
+			return Promise.resolve({ kind: "present", state: "verified", retention: {}, declaration: stored, reader });
 		},
 		capturedCatalog: {},
 	};
@@ -99,11 +111,16 @@ function fixture() {
 		heldTargetLifetimes: new WeakMap(),
 		heldTargetReleases: new WeakMap(),
 		heldTargetPreparations: new WeakMap(),
-		createCreatorCanonicalSyntaxReader: () => {
+		createCreatorCanonicalSyntaxReader: (): { snapshot: typeof snapshot; record(): undefined } => {
 			calls.factories++;
 			return { snapshot, record: (): undefined => undefined };
 		},
-		createCreatorSnapshotRecoveryEvidenceJob: () => ({
+		createCreatorSnapshotRecoveryEvidenceJob: (): {
+			syntax: { snapshot: typeof snapshot; record(): undefined };
+			sourceTrust(): undefined;
+			readback(): undefined;
+			release(): void;
+		} => ({
 			syntax: context.createCreatorCanonicalSyntaxReader(),
 			sourceTrust: (): undefined => undefined,
 			readback: (): undefined => undefined,
@@ -114,24 +131,30 @@ function fixture() {
 		unique: (): undefined => undefined,
 		uniqueCreatorTransitionCandidate: (): undefined => undefined,
 		canonicalCreatorDataRecord: (): undefined => undefined,
-		validateCreatorSnapshotData: (...args: unknown[]) => {
+		validateCreatorSnapshotData: (...args: unknown[]): typeof result | undefined => {
 			calls.fresh++;
 			calls.args.push(args);
 			events.push("fresh-syntax");
 			return accept ? result : undefined;
 		},
 		checkAbort: (): void => {},
-		bindMethod: (owner: Record<string, any>, key: string) => owner[key].bind(owner),
+		bindMethod: (
+			owner: Record<string, (...args: unknown[]) => unknown>,
+			key: string
+		): ((...args: unknown[]) => unknown) => owner[key].bind(owner),
 		snapshotCall: <T>(call: () => Promise<T>): Promise<T> => call(),
 		snapshotRoleReadable: (): boolean => true,
-		decodeSnapshotManifest: () => ({ manifest: { totalBytes: payload.length }, chunks: [descriptor] }),
+		decodeSnapshotManifest: (): {
+			manifest: { totalBytes: number };
+			chunks: { index: number; byteLength: number; digest: string }[];
+		} => ({ manifest: { totalBytes: payload.length }, chunks: [descriptor] }),
 		snapshotQuarantineContract: { limits: {} },
 		snapshotChunkDigest: (_index: number, bytes: Uint8Array): "chunk" | "altered" => {
 			events.push("chunk-hash");
 			return bytes[0] === payload[0] ? "chunk" : "altered";
 		},
-		creatorSnapshotCatalogIdentity: () => ({}),
-		verifiedCreatorSnapshotCatalog: () => ({}),
+		creatorSnapshotCatalogIdentity: (): object => ({}),
+		verifiedCreatorSnapshotCatalog: (): object => ({}),
 		creatorSnapshotProjectionMatches: (): boolean => true,
 		requireLaw: (condition: unknown, kind = "chain-invalid"): void => {
 			if (!condition) throw new Refusal({ kind });
@@ -154,11 +177,14 @@ function fixture() {
 			.join("\n"),
 		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
 	);
-	const actual = new Function(...Object.keys(context), `return eval(${JSON.stringify(js)});`)(
-		...Object.values(context)
-	);
+	const actual: {
+		create(): Parsing;
+		read(source: typeof input, selected: typeof target, held?: HeldTarget[], owner?: Parsing): Promise<unknown>;
+		check(value: HeldTarget): Promise<void>;
+		release(value: HeldTarget): Promise<void>;
+	} = new Function(...Object.keys(context), `return eval(${JSON.stringify(js)});`)(...Object.values(context));
 	const parsing = actual.create(),
-		held: any[] = [];
+		held: HeldTarget[] = [];
 	return {
 		events,
 		calls,
@@ -170,8 +196,9 @@ function fixture() {
 		manifest,
 		check: actual.check,
 		release: actual.release,
-		read: (owner = parsing, targets: any[] | undefined = held) => actual.read(input, target, targets, owner),
-		readFresh: () => actual.read(input, target, held),
+		read: (owner = parsing, targets: HeldTarget[] | undefined = held): Promise<unknown> =>
+			actual.read(input, target, targets, owner),
+		readFresh: (): Promise<unknown> => actual.read(input, target, held),
 		revoke: (): void => {
 			current = false;
 		},

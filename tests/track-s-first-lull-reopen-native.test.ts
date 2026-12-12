@@ -1,14 +1,14 @@
 import { afterEach, expect, it } from "vitest";
 
+import { closeFixtures, installEnvironment, required } from "./fixtures/track-m/room-retention-fixture.js";
 import {
 	creatorRetirementControl,
-	gridRoom,
 	type GridHost,
-	lullRollover,
+	gridRoom,
 	type LullRecord,
+	lullRollover,
 	playOneMoveEach,
 } from "./fixtures/track-s/first-lull-reopen.js";
-import { closeFixtures, installEnvironment, required } from "./fixtures/track-m/room-retention-fixture.js";
 
 // Track S RED: a persisted reopen right after the creator's FIRST maintained lull must lead
 // to continued play. Grid composition (Track N's settlement room: Grid zone application,

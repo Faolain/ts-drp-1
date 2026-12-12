@@ -1,6 +1,9 @@
+import type * as CanonicalModule from "@ts-drp/canonical";
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+
+import blueprintPackage from "../../../tests/fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
 import {
 	prepareBlueprintAdmission,
 	prepareBlueprintRuntime,
@@ -8,7 +11,6 @@ import {
 } from "../../protocol-v3/src/public.js";
 import { BlueprintStateMachine, foldBlueprintEpoch } from "../src/blueprint-fold.js";
 import type { EpochVertex } from "../src/types.js";
-import blueprintPackage from "../../../tests/fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
 
 // A staging fork does not hash its state (the room's admission-time state check forks per candidate).
 // Every consumer that needs the digest still gets the exact digest of the exact bytes: snapshot(), adopt()
@@ -16,7 +18,7 @@ import blueprintPackage from "../../../tests/fixtures/phase-4a-v3/blueprint-pack
 
 const calls = vi.hoisted(() => ({ hash: 0 }));
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const actual = await importOriginal<typeof CanonicalModule>();
 	return {
 		...actual,
 		hashDomain: (...args: Parameters<typeof actual.hashDomain>): Uint8Array<ArrayBufferLike> => {
@@ -56,7 +58,7 @@ function machine(prepared: PreparedBlueprintRuntime): BlueprintStateMachine {
 		preparedBlueprintRuntime: prepared,
 	});
 }
-const exact = (value: BlueprintStateMachine) => {
+const exact = (value: BlueprintStateMachine): { digest: string; expected: string } => {
 	const snapshot = value.snapshot();
 	return { digest: snapshot.stateDigest, expected: digestOf(snapshot.exactCanonicalStateBytes) };
 };

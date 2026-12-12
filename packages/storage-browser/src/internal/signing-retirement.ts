@@ -8,6 +8,7 @@ import {
 	SIGNING_DETAIL_RETIREMENT_BATCH_ROWS,
 	type SigningDependencyObservation,
 	type SigningEvidenceRetirementPlan,
+	type SigningNativeRead,
 	type SigningRetirementControl,
 	signingRetirementDrainFields,
 	signingRetirementFrameDigest,
@@ -605,9 +606,7 @@ export class SigningRetirementOwner {
 	}
 
 	/** Signing-only RO: authentic enrollment may legitimately have no initial row. */
-	async acquireSigningAdmission(
-		input: Readonly<{ objectId: string }>
-	): Promise<import("@ts-drp/seal/internal/storage-port").SigningNativeRead> {
+	async acquireSigningAdmission(input: Readonly<{ objectId: string }>): Promise<SigningNativeRead> {
 		const copied = record(input, ["objectId"]);
 		if (typeof copied.objectId !== "string" || !copied.objectId || copied.objectId.includes("\0"))
 			throw new TypeError("INVALID_SIGNING_ADDRESS");
@@ -639,7 +638,7 @@ export class SigningRetirementOwner {
 		void joined.catch(() => undefined);
 		this.#signingHolds.add(joined);
 		let releaseTask: Promise<void> | undefined;
-		const admission: import("@ts-drp/seal/internal/storage-port").SigningNativeRead = Object.freeze({
+		const admission: SigningNativeRead = Object.freeze({
 			incarnation: this.#incarnation,
 			async check() {
 				if (this !== admission) throw new TypeError("FOREIGN_SIGNING_ADMISSION");
@@ -744,7 +743,8 @@ export class SigningRetirementOwner {
 			},
 			readRetirementDataImage: function () {
 				if (this !== read) throw new TypeError("FOREIGN_SIGNING_OBSERVATION");
-				return observation.readRetirementDataImage!();
+				if (observation.readRetirementDataImage === undefined) throw new TypeError("missing retirement image reader");
+				return observation.readRetirementDataImage();
 			},
 			check: function () {
 				if (this !== read) return Promise.reject(new TypeError("FOREIGN_SIGNING_OBSERVATION"));
@@ -826,18 +826,27 @@ export class SigningRetirementOwner {
 			};
 			this.#sharedGroup = group;
 		}
-		if (!group.open || group.objectId !== objectId || group.kind !== kind || group.roles.has(role))
+		if (
+			group.capture === undefined ||
+			!group.open ||
+			group.objectId !== objectId ||
+			group.kind !== kind ||
+			group.roles.has(role)
+		)
 			throw new Error("SIGNING_DEPENDENCY_ADMISSION_REFUSED");
 		group.roles.add(role);
 		group.remaining++;
 		const owner = this,
 			admitted = group;
+
 		const releaseSlot = (): Promise<void> => {
 			admitted.open = false;
 			admitted.remaining--;
 			if (admitted.remaining !== 0) return Promise.resolve();
-			return (admitted.release ??= admitted
-				.capture!.then(
+			const capture = admitted.capture;
+			if (capture === undefined) throw new Error("READ_RELEASED");
+			return (admitted.release ??= capture
+				.then(
 					(observation) => observation.release(),
 					() => undefined
 				)
@@ -850,7 +859,7 @@ export class SigningRetirementOwner {
 			rows: readonly Uint8Array[],
 			childControl: SigningRetirementControl;
 		try {
-			observation = await admitted.capture!;
+			observation = await group.capture;
 			await observation.check();
 			if (this.#closed) throw new Error("STORE_CLOSED");
 			rows = observation.readExactCanonicalRows();
@@ -865,6 +874,10 @@ export class SigningRetirementOwner {
 			}
 			throw primary;
 		}
+		const currentObservation = (): SigningRetirementObservation => {
+			if (observation === undefined) throw new Error("READ_RELEASED");
+			return observation;
+		};
 		let live = true,
 			releaseTask: Promise<void> | undefined;
 		const pending = new Set<Promise<unknown>>();
@@ -910,14 +923,16 @@ export class SigningRetirementOwner {
 			readRetirementDataImage: function () {
 				if (this !== child) throw new TypeError("FOREIGN_SIGNING_OBSERVATION");
 				if (!live || owner.#closed) throw new Error("READ_RELEASED");
-				return observation!.readRetirementDataImage!();
+				const current = currentObservation();
+				if (current.readRetirementDataImage === undefined) throw new TypeError("missing retirement image reader");
+				return current.readRetirementDataImage();
 			},
 			check: function () {
 				if (this !== child) return Promise.reject(new TypeError("FOREIGN_SIGNING_OBSERVATION"));
 				if (!live || owner.#closed) return Promise.reject(new Error("READ_RELEASED"));
 				const task = Promise.resolve().then(async () => {
 					if (!live || owner.#closed) throw new Error("READ_RELEASED");
-					await observation!.check();
+					await currentObservation().check();
 					if (!live || owner.#closed) throw new Error("READ_RELEASED");
 				});
 				return track(task);
@@ -936,28 +951,30 @@ export class SigningRetirementOwner {
 			...(kind === "dependency"
 				? {}
 				: {
-						checkSigningScope: function (input: Readonly<{ epoch: number; round: number; signerId: string }>) {
+						checkSigningScope: function (
+							input: Readonly<{ epoch: number; round: number; signerId: string }>
+						): Promise<Readonly<{ ok: true } | { ok: false; reason: string }>> {
 							if (this !== child) return Promise.reject(new TypeError("FOREIGN_SIGNING_OBSERVATION"));
 							if (!live || owner.#closed) return Promise.resolve({ ok: false as const, reason: "READ_RELEASED" });
-							return track(observation!.checkSigningScope(input));
+							return track(currentObservation().checkSigningScope(input));
 						},
 						prepareFence: function (value: SigningRetirementPreparation): Promise<SigningRetirementResult> {
-							return mutate(this, () => observation!.prepareFence(value));
+							return mutate(this, () => currentObservation().prepareFence(value));
 						},
 						abortPrepared: function (): Promise<SigningRetirementResult> {
-							return mutate(this, () => observation!.abortPrepared());
+							return mutate(this, () => currentObservation().abortPrepared());
 						},
 						commitPrepared: function (): Promise<SigningRetirementResult> {
-							return mutate(this, () => observation!.commitPrepared());
+							return mutate(this, () => currentObservation().commitPrepared());
 						},
 						beginEvidenceDrain: function (value: SigningEvidenceRetirementPlan): Promise<SigningRetirementResult> {
-							return mutate(this, () => observation!.beginEvidenceDrain(value));
+							return mutate(this, () => currentObservation().beginEvidenceDrain(value));
 						},
 						beginSummaryDrain: function (value: SigningSummaryRetirementPlan): Promise<SigningRetirementResult> {
-							return mutate(this, () => observation!.beginSummaryDrain(value));
+							return mutate(this, () => currentObservation().beginSummaryDrain(value));
 						},
 						drainEvidenceBatch: function (): Promise<SigningRetirementResult> {
-							return mutate(this, () => observation!.drainEvidenceBatch());
+							return mutate(this, () => currentObservation().drainEvidenceBatch());
 						},
 					}),
 		});
@@ -1258,6 +1275,7 @@ export async function acquireBrowserRoomSigningRetirement(
 		check: async function () {
 			receiver(this);
 			if (!live || used) throw new Error("READ_RELEASED");
+			return Promise.resolve();
 		},
 		checkSigningScope: async function (
 			this: SigningRetirementObservation,

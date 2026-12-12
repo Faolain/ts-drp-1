@@ -1,8 +1,15 @@
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { afterEach, expect, it } from "vitest";
+
+import {
+	type ChatSharesPeer,
+	type ChatSharesRoom,
+	chatSharesRoomFixture,
+	closeChatSharesRooms,
+} from "./fixtures/chat-membership-shares/room.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
-import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
 
 // RED (decision row 74 follow-up): one browser origin hosts several identities (Web Lock
 // slots) and names each room database by objectId alone, so two writers of one room in one
@@ -32,7 +39,9 @@ import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-mem
 // per-player-room-database-red.test.ts.
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,
@@ -44,7 +53,13 @@ const outcome = <T>(task: Promise<T>): Promise<string> =>
 		(error: unknown) => String((error as Error)?.message ?? error)
 	);
 
-async function sharedRoom() {
+async function sharedRoom(): Promise<{
+	f: ChatSharesRoom;
+	creator: ChatSharesPeer;
+	deliver(index: 1 | 2, timeoutMs?: number, name?: string): Promise<void>;
+	close(): Promise<void>;
+	aliceRows(): Promise<number[]>;
+}> {
 	const f = await chatSharesRoomFixture({
 		members: ["genesis", "genesis"],
 		format: "window",
@@ -61,7 +76,7 @@ async function sharedRoom() {
 		);
 		if (rows.length === 0) return;
 		await creator.receive(rows, index, timeoutMs);
-		sent.set(index, rows.at(-1)!.commit.authorSequence);
+		sent.set(index, requiredValue(rows.at(-1)).commit.authorSequence);
 	};
 	const close = async (): Promise<void> => {
 		expect((await creator.room.sealEpoch()).ok).toBe(true);

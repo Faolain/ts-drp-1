@@ -21,6 +21,7 @@ import {
 	signingRetirementStorageMetaRow,
 	type SigningSummaryRetirementPlan,
 } from "@ts-drp/seal/internal/storage-port";
+import { AHE_BOUNDED_READ_LIMITS as LIMITS, type NativeReadReservation } from "@ts-drp/storage";
 import {
 	roomRetentionControlDigest,
 	type RoomRetentionLabels,
@@ -28,10 +29,10 @@ import {
 	RoomRetentionRefusal,
 	roomRetentionRowDigest,
 } from "@ts-drp/storage/room-head";
-import { AHE_BOUNDED_READ_LIMITS as LIMITS, type NativeReadReservation } from "@ts-drp/storage";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
+import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 import type { NodeRoomRetirementSession } from "./room-database.js";
 import {
 	type NodeRoomRetentionDraftDelete,
@@ -63,7 +64,6 @@ export interface SqliteSigningImage {
  * @param database
  * @param objectId
  */
-import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 
 export function readSqliteSigningControl(database: SqliteSigningDatabase, objectId: string): SigningRetirementControl {
 	database.assertCurrency();
@@ -232,10 +232,6 @@ export class SqliteSigningRetirementOwner {
 	#holding = false;
 	#closed = false;
 	#closing?: Promise<void>;
-	/**
-	 *
-	 * @param database
-	 */
 	constructor(
 		database: SqliteSigningDatabase,
 		closeDatabase: () => Promise<void> = () => database.close(),
@@ -489,7 +485,8 @@ export class SqliteSigningRetirementOwner {
 			},
 			readRetirementDataImage: function () {
 				if (this !== read) throw new TypeError("FOREIGN_SIGNING_OBSERVATION");
-				return observation.readRetirementDataImage!();
+				if (observation.readRetirementDataImage === undefined) throw new TypeError("missing retirement image reader");
+				return observation.readRetirementDataImage();
 			},
 			check: function () {
 				if (this !== read) return Promise.reject(new TypeError("FOREIGN_SIGNING_OBSERVATION"));
@@ -816,11 +813,11 @@ export class SqliteSigningRetirementOwner {
 // Single-DB Node Room Signing Registry + Slice 14a/14b Session & Retention Section
 // ============================================================================
 
-interface NodeRoomSigningRegistration {
+type NodeRoomSigningRegistration = Readonly<{
 	readonly roomFilename: string;
 	readonly incarnation: string;
-	readonly isClosed: () => boolean;
-}
+	isClosed(): boolean;
+}>;
 
 const roomSigningStores = new WeakMap<object, NodeRoomSigningRegistration>();
 

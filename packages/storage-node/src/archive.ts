@@ -16,8 +16,8 @@ import {
 	digestBlob,
 } from "@ts-drp/storage";
 import { snapshotQuarantineContract } from "@ts-drp/storage/snapshot-transfer";
-import { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
 import { sqliteFilename } from "./internal/sqlite-filename.js";
@@ -105,7 +105,7 @@ function fields(value: unknown, keys: readonly string[]): Record<string, unknown
 }
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const hashBytes = (value: string): Uint8Array =>
-	Uint8Array.from(digest(value).match(/../gu)!, (part) => Number.parseInt(part, 16));
+	Uint8Array.from(digest(value).match(/../gu) ?? [], (part) => Number.parseInt(part, 16));
 const sum = (left: number, right: number): number => integer(left + right);
 const same = (left: unknown, right: unknown): boolean => canonicalValuesEqual(left, right);
 function position(value: unknown): ArchiveIndexPosition {
@@ -211,7 +211,9 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		} catch (cause) {
 			try {
 				database.exec("ROLLBACK");
-			} catch {}
+			} catch {
+				/* Preserve the original failure. */
+			}
 			throw cause;
 		}
 	};
@@ -529,7 +531,10 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			? [...path(leaf, start, split), node(start + split, size - split)]
 			: [...path(leaf - split, start + split, size - split), node(start, split)];
 	};
-	const proof = (leafIndex: number, size: number) => ({
+	const proof = (
+		leafIndex: number,
+		size: number
+	): { leafIndex: number; treeSize: number; auditPath: Uint8Array<ArrayBufferLike>[] } => ({
 		leafIndex,
 		treeSize: size,
 		auditPath: path(leafIndex, 0, size),
@@ -896,7 +901,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
-		readAppendDeclaration: (input) => {
+		readAppendDeclaration: (input): ReturnType<NonNullable<ArchiveStorage["readAppendDeclaration"]>> => {
 			let epoch!: number, anchor!: string, closeRoot!: string;
 			return admit(
 				() =>
@@ -934,7 +939,11 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
-		beginAppend: (declaration) => {
+		beginAppend: (
+			declaration
+		): Promise<
+			{ intentDigest: string; phase: "prepared" | "writing" } | { intentDigest: string; phase: "committed" }
+		> => {
 			let captured!: ArchiveAppendDeclaration;
 			return admit(
 				() => {

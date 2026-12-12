@@ -54,18 +54,38 @@ export const envelope = {
 export const scope = { objectId, epoch: 1, anchorDigest: hex(digest) };
 export const maxBytes = 8192 + 64 + 65536;
 
-function input(operation: Operation) {
+function input(
+	operation: Operation
+): { envelope: typeof envelope; maxBytes: number } | { scope: typeof scope; maxBytes: number } {
 	return operation === "importHistoricalAnchor"
 		? { envelope, maxBytes }
 		: { scope, maxBytes: operation === "readAnchorPreimage" ? 8192 : maxBytes };
 }
-function capture(operation: Operation, value: unknown) {
+function capture(
+	operation: Operation,
+	value: unknown
+):
+	| ReturnType<typeof captureLiveJournalHistoricalAnchorImportInput>
+	| ReturnType<typeof captureLiveJournalSignedAnchorReadInput>
+	| ReturnType<typeof captureLiveJournalInput> {
 	if (operation === "importHistoricalAnchor") return captureLiveJournalHistoricalAnchorImportInput(value);
 	if (operation === "readSignedAnchorEnvelope") return captureLiveJournalSignedAnchorReadInput(value);
 	return captureLiveJournalInput("anchorRead", value);
 }
 
-export async function causal(store: DurableLiveJournalStore, operation: Operation) {
+export async function causal(
+	store: DurableLiveJournalStore,
+	operation: Operation
+): Promise<{
+	controlCaptureOk: true;
+	controlTrapCount: number;
+	trapCount: number;
+	nativePromise: boolean;
+	closeJoined: boolean;
+	result: Awaited<ReturnType<DurableLiveJournalStore[Operation]>>;
+	afterCloseRead: Awaited<ReturnType<DurableLiveJournalStore["readSignedAnchorEnvelope"]>>;
+	afterCloseImport: Awaited<ReturnType<DurableLiveJournalStore["importHistoricalAnchor"]>>;
+}> {
 	// Same closed shape, same introspection hook, but without shutdown: proves
 	// this is an admissible native input rather than a malformed proxy fixture.
 	let controlTrapCount = 0;
@@ -108,7 +128,13 @@ export async function causal(store: DurableLiveJournalStore, operation: Operatio
 	};
 }
 
-export async function positive(store: DurableLiveJournalStore) {
+export async function positive(store: DurableLiveJournalStore): Promise<{
+	captureOk: true;
+	importOk: boolean;
+	readOk: boolean;
+	kind: Awaited<ReturnType<DurableLiveJournalStore["readSignedAnchorEnvelope"]>>["kind"];
+	exactAnchor: boolean;
+}> {
 	const captured = captureLiveJournalHistoricalAnchorImportInput({ envelope, maxBytes });
 	if (!captured.ok) throw new Error("NATIVE_IMPORT_INPUT_NOT_ADMITTED");
 	const imported = await store.importHistoricalAnchor({ envelope, maxBytes });
@@ -123,7 +149,15 @@ export async function positive(store: DurableLiveJournalStore) {
 	};
 }
 
-export function expected(receipt: Awaited<ReturnType<typeof causal>>) {
+export function expected(receipt: Awaited<ReturnType<typeof causal>>): Omit<
+	Awaited<ReturnType<typeof causal>>,
+	"result" | "afterCloseRead" | "afterCloseImport"
+> & {
+	result: typeof closed;
+	afterCloseRead: typeof closed;
+	afterCloseImport: typeof closed;
+	rows: never[];
+} {
 	return {
 		...receipt,
 		nativePromise: true,

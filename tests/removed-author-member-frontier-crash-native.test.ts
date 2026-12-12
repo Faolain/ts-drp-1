@@ -8,8 +8,8 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
 // G28 for the removed author's settlement plan (fix/removed-author-replaced-source-classification): the
 // mutate fork dies by SIGKILL immediately AFTER a real SQLite COMMIT returns, at
@@ -132,7 +132,7 @@ it.runIf(INNER)(
 				statements.set(statement, { database: this, sql });
 				return statement;
 			};
-			StatementSync.prototype.run = function (...args: any[]) {
+			StatementSync.prototype.run = function (...args: unknown[]) {
 				const result = Reflect.apply(run, this, args) as ReturnType<typeof run>,
 					source = statements.get(this);
 				if (

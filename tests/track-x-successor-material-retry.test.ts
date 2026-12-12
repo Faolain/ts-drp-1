@@ -3,8 +3,8 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import type { SnapshotChunkProtocolPort, SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
 import { expect, it } from "vitest";
 
-import * as material from "../packages/node/src/internal/creator-successor-transport.js";
 import { CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES } from "../packages/node/src/internal/creator-close-membership.js";
+import * as material from "../packages/node/src/internal/creator-successor-transport.js";
 import { SNAPSHOT_PULL_INACTIVITY_MS } from "../packages/node/src/snapshot-transfer.js";
 
 // Track X, decision row 61, option E (RED first): inside one install, a Writer retries transient
@@ -57,7 +57,7 @@ it("only authenticated exact checkpoint unavailability is retryable", async () =
 		const scripted = fakePort(
 			() => ({
 				kind: "serve",
-				bytes: (request) => {
+				bytes: (request): Uint8Array => {
 					const proof = {
 						kind: "creator-successor-material-unavailable",
 						version: 1,
@@ -131,7 +131,7 @@ function response(
 }
 
 type Reply =
-	| Readonly<{ kind: "serve"; bytes?: (request: Request) => Uint8Array }>
+	| Readonly<{ kind: "serve"; bytes?(request: Request): Uint8Array }>
 	| Readonly<{ kind: "reset" }>
 	| Readonly<{ kind: "invalid-length"; name: "InvalidDataLengthError" | "InvalidDataLengthLengthError" }>
 	| Readonly<{ kind: "end" }>
@@ -159,8 +159,8 @@ function fakePort(
 ): Readonly<{
 	port: SnapshotChunkProtocolPort;
 	attempts: Attempt[];
-	maxOpen: () => number;
-	open: () => number;
+	maxOpen(): number;
+	open(): number;
 	requests: Request[];
 }> {
 	const attempts: Attempt[] = [];
@@ -217,7 +217,7 @@ function fakePort(
 					options.signal.throwIfAborted();
 					if (behavior.kind === "serve") {
 						if (request === undefined) throw new Error("TRACK_X_NO_REQUEST");
-						return (behavior.bytes ?? ((value: Request) => response(value)))(request);
+						return (behavior.bytes ?? ((value: Request): Uint8Array => response(value)))(request);
 					}
 					if (behavior.kind === "reset" || behavior.kind === "uncertain-cleanup" || behavior.kind === "invalid-length")
 						throw Object.assign(
@@ -245,7 +245,7 @@ function fakePort(
  * A lifetime signal that counts its listeners.
  * @returns The controller and the live listener count.
  */
-function countedLifetime(): Readonly<{ controller: AbortController; listeners: () => number }> {
+function countedLifetime(): Readonly<{ controller: AbortController; listeners(): number }> {
 	const controller = new AbortController();
 	const { signal } = controller;
 	let listeners = 0;
@@ -288,7 +288,7 @@ it("authenticates and detaches version-2 membership beyond the manifest frame si
 	const fake = fakePort(
 		() => ({
 			kind: "serve",
-			bytes: (request) =>
+			bytes: (request): Uint8Array =>
 				response(request, {
 					version: 2,
 					exactCanonicalCloseMembershipBytes: membership,
@@ -310,7 +310,7 @@ it.each([
 	{ version: 2, exactCanonicalCloseMembershipBytes: new Uint8Array(CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES + 1) },
 ])("refuses mismatched or oversized membership response %#", async (change) => {
 	const fake = fakePort(
-		() => ({ kind: "serve", bytes: (request) => response(request, change) }),
+		() => ({ kind: "serve", bytes: (request): Uint8Array => response(request, change) }),
 		() => ["creator"]
 	);
 	await expect(receive(fake.port, ["creator"])).rejects.toThrow("creator successor material transport failed");
@@ -387,15 +387,21 @@ it("a peer that is not connected yet is waited for, and the connected candidates
 });
 
 const terminal: readonly (readonly [string, (request: Request) => Uint8Array])[] = [
-	["a bad signature", (request) => response(request, {}, { afterSigning: { signature: new Uint8Array(64).fill(7) } })],
-	["a foreign author", (request) => response(request, {}, { seed: strangerSeed, author: strangerAuthor })],
-	["a wrong source peer", (request) => response(request, { sourcePeer: "someone-else" })],
-	["a wrong requester peer", (request) => response(request, { requesterPeer: "someone-else" })],
-	["a wrong manifest", (request) => response(request, { manifestDigest: "d".repeat(64) })],
-	["a wrong nonce", (request) => response(request, { nonce: new Uint8Array(32).fill(9) })],
-	["a wrong kind", (request) => response(request, { kind: "creator-successor-material-not-ready" })],
-	["a malformed frame", (request) => response(request, {}, { afterSigning: { unexpected: 1 } })],
-	["invalid material bounds", (request) => response(request, { exactCanonicalHistoryBytes: new Uint8Array() })],
+	[
+		"a bad signature",
+		(request): Uint8Array => response(request, {}, { afterSigning: { signature: new Uint8Array(64).fill(7) } }),
+	],
+	["a foreign author", (request): Uint8Array => response(request, {}, { seed: strangerSeed, author: strangerAuthor })],
+	["a wrong source peer", (request): Uint8Array => response(request, { sourcePeer: "someone-else" })],
+	["a wrong requester peer", (request): Uint8Array => response(request, { requesterPeer: "someone-else" })],
+	["a wrong manifest", (request): Uint8Array => response(request, { manifestDigest: "d".repeat(64) })],
+	["a wrong nonce", (request): Uint8Array => response(request, { nonce: new Uint8Array(32).fill(9) })],
+	["a wrong kind", (request): Uint8Array => response(request, { kind: "creator-successor-material-not-ready" })],
+	["a malformed frame", (request): Uint8Array => response(request, {}, { afterSigning: { unexpected: 1 } })],
+	[
+		"invalid material bounds",
+		(request): Uint8Array => response(request, { exactCanonicalHistoryBytes: new Uint8Array() }),
+	],
 ];
 
 for (const name of ["InvalidDataLengthError", "InvalidDataLengthLengthError"] as const) {
@@ -451,7 +457,10 @@ it("a terminal peer is dropped while a transient one keeps its turns", async () 
 	const fake = fakePort(
 		(peer, attempt) =>
 			peer === "a"
-				? { kind: "serve", bytes: (request) => response(request, {}, { seed: strangerSeed, author: strangerAuthor }) }
+				? {
+						kind: "serve",
+						bytes: (request): Uint8Array => response(request, {}, { seed: strangerSeed, author: strangerAuthor }),
+					}
 				: attempt < 2
 					? { kind: "reset" }
 					: { kind: "serve" },

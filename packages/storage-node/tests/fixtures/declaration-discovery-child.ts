@@ -9,7 +9,7 @@ if (Object.keys(input).sort().join(",") !== "key,primaryFilename")
 const store = createNodeSnapshotQuarantineStore({ primaryFilename: input.primaryFilename });
 // An async body rather than top-level await keeps this child valid under the package's ES6 typecheck target;
 // a rejection still ends the process with a non-zero status.
-void (async () => {
+void (async (): Promise<void> => {
 	try {
 		const result = await reader(store).lookupRecoveryDeclaration(input.key);
 		process.stdout.write(`${stable({ pid: process.pid, result })}\n`);

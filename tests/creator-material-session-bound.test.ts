@@ -111,7 +111,7 @@ function portOf(server: ReturnType<typeof material.createCreatorSuccessorMateria
 	return { port, attempts: () => attempts };
 }
 
-function serverFor(options: Readonly<{ clock?: () => number; connected?: () => readonly string[] }> = {}) {
+function serverFor(options: Readonly<{ clock?(): number; connected?(): readonly string[] }> = {}) {
 	return material.createCreatorSuccessorMaterialServer({
 		identity: {
 			author: creatorAuthor,

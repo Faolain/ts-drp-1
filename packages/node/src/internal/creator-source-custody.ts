@@ -8,20 +8,39 @@ import {
 } from "@ts-drp/canonical/resource";
 import { isClosedDurableIssuanceRecord, type SettlementSourceContext } from "@ts-drp/issuance-store";
 import type { IssuanceSourceCustodyGeometry } from "@ts-drp/issuance-store/maintenance";
-import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import type { CurrentAnchorTrust } from "@ts-drp/protocol-v3";
-import {
-	openCreatorSettlementSourceTrust,
-	readCreatorSettlementSourceAnchor,
-	readCreatorSettlementSourceConstants,
-} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { type LatchedAclSnapshot, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import {
 	creatorSuccessorAnchorFields,
 	creatorSuccessorTrustFields,
 	openCreatorForwardPromotionSuccessorTrust,
 	openCreatorSuccessorTrust,
 } from "@ts-drp/protocol-v3/creator-close";
+import {
+	creatorReplacedSourceFields,
+	type CreatorReplacedSourceReceipt,
+	creatorSourceExpiryFields,
+	type CreatorSourceExpiryReceipt,
+	verifyCreatorReplacedSourceReceipt,
+	verifyCreatorSourceExpiryReceipt,
+} from "@ts-drp/protocol-v3/internal/creator-source-expiry";
+import {
+	openCreatorSettlementSourceTrust,
+	readCreatorSettlementSourceAnchor,
+	readCreatorSettlementSourceConstants,
+} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { type LatchedAclSnapshot, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
+import registry from "@ts-drp/protocol-v3/registry/registry-v1.json" with { type: "json" };
+import {
+	ROOM_APPLICATION_STATE_CEILING_BYTES,
+	ROOM_APPLICATION_STATE_LIMIT_PARAMETER,
+	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
+	ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION,
+	roomApplicationStateLimit,
+	roomAuthorSequenceBlocksEnabled,
+} from "@ts-drp/protocol-v3/room-parameters";
+import { creatorQ1SealQcFields, creatorQ1SealVoteFields } from "@ts-drp/seal/creator";
+import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+
 import {
 	captureCreatorCloseMembershipSubset,
 	creatorCloseMembershipSubsetFields,
@@ -33,24 +52,6 @@ import {
 	openReceivedCloseMembership,
 	RECEIVED_CLOSE_AUTHORITY_MAX_RECORD_BYTES,
 } from "./creator-received-close-membership.js";
-import { creatorQ1SealQcFields, creatorQ1SealVoteFields } from "@ts-drp/seal/creator";
-import registry from "@ts-drp/protocol-v3/registry/registry-v1.json" with { type: "json" };
-import {
-	ROOM_APPLICATION_STATE_CEILING_BYTES,
-	ROOM_APPLICATION_STATE_LIMIT_PARAMETER,
-	ROOM_AUTHOR_SEQUENCE_BLOCKS_PARAMETER,
-	ROOM_AUTHOR_SEQUENCE_BLOCKS_VERSION,
-	roomApplicationStateLimit,
-	roomAuthorSequenceBlocksEnabled,
-} from "@ts-drp/protocol-v3/room-parameters";
-import {
-	creatorReplacedSourceFields,
-	type CreatorReplacedSourceReceipt,
-	creatorSourceExpiryFields,
-	type CreatorSourceExpiryReceipt,
-	verifyCreatorReplacedSourceReceipt,
-	verifyCreatorSourceExpiryReceipt,
-} from "@ts-drp/protocol-v3/internal/creator-source-expiry";
 
 const KIND = "creator-settlement-source-context-1";
 const DOMAIN = "ts-drp/settlement-source-context/v1";
@@ -123,8 +124,11 @@ export function recordCreatorMemberFrontierWidth(trust: CurrentAnchorTrust, widt
 	const key = memberFrontierWidthKey(trust);
 	memberFrontierWidths.delete(key);
 	memberFrontierWidths.set(key, width);
-	while (memberFrontierWidths.size > MEMBER_FRONTIER_WIDTHS_LIMIT)
-		memberFrontierWidths.delete(memberFrontierWidths.keys().next().value!);
+	while (memberFrontierWidths.size > MEMBER_FRONTIER_WIDTHS_LIMIT) {
+		const oldest = memberFrontierWidths.keys().next();
+		if (oldest.done) break;
+		memberFrontierWidths.delete(oldest.value);
+	}
 }
 
 /** The registered member frontier width for `trust`'s anchor, or undefined when none was authenticated. */

@@ -9,11 +9,6 @@ import { expect, it } from "vitest";
 
 import { closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
 import {
-	enableDurableHostTestControls,
-	gateDurableWorkerRuns,
-	takeDurableWorkerRun,
-} from "../packages/storage-node/src/test-instrumentation.js";
-import {
 	closeScopes,
 	deliver,
 	epochOf,
@@ -28,6 +23,11 @@ import {
 	texts,
 	warmRoom,
 } from "./fixtures/creator-close-crash-recovery/native.js";
+import {
+	enableDurableHostTestControls,
+	gateDurableWorkerRuns,
+	takeDurableWorkerRun,
+} from "../packages/storage-node/src/test-instrumentation.js";
 
 // Durability E (row 277): the creator's live journal runs in the durable worker (row 200), so its writes (the
 // closed membership record is the first write after the retained commit) never reach this file's node:sqlite

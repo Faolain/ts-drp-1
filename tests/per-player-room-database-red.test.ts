@@ -4,13 +4,14 @@ import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
-import * as binding from "../examples/v3-room/src/index.js";
 import {
+	type ChatSharesRoom,
 	chatSharesRoomFixture,
 	closeChatSharesRooms,
-	type ChatSharesRoom,
 } from "./fixtures/chat-membership-shares/room.js";
+import { requiredValue } from "./fixtures/required-value.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import * as binding from "../examples/v3-room/src/index.js";
 
 // Owner decision A (2026-10-28): one room database per player. The shipped pages named a room's
 // database by objectId alone, so two identity slots of one browser origin shared it (RED 2725235d:
@@ -128,7 +129,7 @@ async function browserRoom() {
 		const rows = await f.issuedAfter(index, sent.get(index) ?? null, name);
 		if (rows.length === 0) return;
 		expect(await creator.receive(rows, index, 60_000)).toBe(true);
-		sent.set(index, rows.at(-1)!.commit.authorSequence);
+		sent.set(index, requiredValue(rows.at(-1)).commit.authorSequence);
 	};
 	const close = async () => {
 		expect((await creator.room.sealEpoch()).ok).toBe(true);

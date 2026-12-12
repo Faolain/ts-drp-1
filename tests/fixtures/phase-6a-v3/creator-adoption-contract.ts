@@ -73,6 +73,7 @@ import {
 	type GenuinePreparedV3Fixture,
 	type PrepareV3LiveGenerationForFixture,
 } from "../phase-3a1b-p3/live-fixture.js";
+import { requiredValue } from "../required-value.js";
 
 export const REPOSITORY_ROOT = resolve(import.meta.dirname, "../../..");
 
@@ -881,13 +882,18 @@ async function recoverWithDurableStores(
 		...(rawJournal.readRetirementImage === undefined ? {} : { readRetirementImage: rawJournal.readRetirementImage }),
 		...(rawJournal.readClosedMembership === undefined
 			? {}
-			: { readClosedMembership: (input) => rawJournal.readClosedMembership!(input) }),
+			: { readClosedMembership: (input) => requiredValue(rawJournal.readClosedMembership).call(rawJournal, input) }),
 		...(rawJournal.recordClosedMembership === undefined
 			? {}
-			: { recordClosedMembership: (input) => rawJournal.recordClosedMembership!(input) }),
+			: {
+					recordClosedMembership: (input) => requiredValue(rawJournal.recordClosedMembership).call(rawJournal, input),
+				}),
 		...(rawJournal.acquireRetirementControl === undefined
 			? {}
-			: { acquireRetirementControl: (input) => rawJournal.acquireRetirementControl!(input) }),
+			: {
+					acquireRetirementControl: (input) =>
+						requiredValue(rawJournal.acquireRetirementControl).call(rawJournal, input),
+				}),
 		appendAccepted: (input) => rawJournal.appendAccepted(input),
 		close: () => rawJournal.close(),
 		installEpochAnchor: (input) => rawJournal.installEpochAnchor(input),

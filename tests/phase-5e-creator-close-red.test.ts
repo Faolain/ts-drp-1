@@ -19,8 +19,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
 	AVAILABILITY_POLICY,
 	carrierSha256,
-	createCreatorCloseFixture,
 	createCreatorArchiveSnapshot,
+	createCreatorCloseFixture,
 	CREATOR_CLOSE_OWNER,
 	CREATOR_PRIVATE_KEY_SEED_HEX,
 	CREATOR_PUBLIC_KEY_HEX,
@@ -190,7 +190,7 @@ describe.sequential("Phase 5e creator-certified close RED", () => {
 				expect(
 					modules.creator.prepareCreatorClose({ ...input, archiveAppend: { ...append.binding, ...changed } })
 				).toMatchObject({ ok: false, reason: "CUT_VALUE_MISMATCH" });
-			const alteredDescriptor = Uint8Array.from(append.binding.segments[0]!.exactCanonicalDescriptorBytes);
+			const alteredDescriptor = Uint8Array.from(append.binding.segments[0].exactCanonicalDescriptorBytes);
 			alteredDescriptor[alteredDescriptor.length - 1] ^= 1;
 			expect(
 				modules.creator.prepareCreatorClose({
@@ -198,7 +198,7 @@ describe.sequential("Phase 5e creator-certified close RED", () => {
 					archiveAppend: {
 						...append.binding,
 						segments: [
-							{ ...append.binding.segments[0]!, exactCanonicalDescriptorBytes: alteredDescriptor },
+							{ ...append.binding.segments[0], exactCanonicalDescriptorBytes: alteredDescriptor },
 							...append.binding.segments.slice(1),
 						],
 					},

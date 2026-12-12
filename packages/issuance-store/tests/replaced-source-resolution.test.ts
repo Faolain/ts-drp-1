@@ -1,7 +1,7 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 
-import { assertSettlementPlanProgressTransition, copySettlementPlan, type SettlementPlan } from "../src/contract.js";
+import { assertSettlementPlanProgressTransition, copySettlementPlan } from "../src/contract.js";
 import {
 	closeIssuanceRetirementProtectedRecords,
 	type DurableIssuanceRetirementControl,
@@ -9,6 +9,7 @@ import {
 	settlementEntryPermitsSourceRelease,
 	settlementPlanPermitsAuthenticatedPruning,
 } from "../src/retirement.js";
+import type { SettlementPlan } from "../src/types.js";
 
 // fix/creator-replaced-source-resolution, design (b) (held-anchor-retention.qnt releaseFenceOverLost):
 // a completed replacement entry (rebase or transform, its replacement issued) may carry a write-once
@@ -18,7 +19,7 @@ import {
 // census authenticates the receipt on every open and fails closed.
 
 const scope = { objectId: "replaced-room", author: "writer" };
-const context = (marker: string) => {
+const context = (marker: string): { digest: Uint8Array; exactCanonicalContextBytes: Uint8Array } => {
 	const exactCanonicalContextBytes = encodeCanonical({ marker });
 	return {
 		digest: hashDomain("ts-drp/settlement-source-context/v1", exactCanonicalContextBytes),
@@ -224,7 +225,18 @@ describe("retirement law: a fenceless plan lets a frontier-resolved replaced sou
 		active: null,
 		completed: null,
 	};
-	function row(sequence: number, epoch: number, operation: unknown) {
+	function row(
+		sequence: number,
+		epoch: number,
+		operation: unknown
+	): {
+		authorSequence: number;
+		canonicalPreimageBytes: Uint8Array;
+		digest: Uint8Array<ArrayBuffer>;
+		signature: Uint8Array<ArrayBuffer>;
+		objectId: string;
+		author: string;
+	} {
 		return {
 			...scope,
 			authorSequence: sequence,

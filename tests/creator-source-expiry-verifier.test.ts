@@ -2,8 +2,9 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { openCurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import { afterEach, expect, it } from "vitest";
+
+import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
-import { creatorSourceExpiryFields } from "../packages/protocol-v3/src/internal/creator-source-expiry.js";
 import {
 	captureCreatorSourceContext,
 	captureCreatorSourceExpiry,
@@ -12,7 +13,7 @@ import {
 	openCreatorSourceCustody,
 	openCreatorSourceExpiry,
 } from "../packages/node/src/internal/creator-source-custody.js";
-import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { creatorSourceExpiryFields } from "../packages/protocol-v3/src/internal/creator-source-expiry.js";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 
@@ -47,7 +48,7 @@ it("authenticates exactly the source author's signed expiry of its own retained 
 	const writer = required(fixture.identities[1]),
 		other = required(fixture.identities[2]);
 	const expected = { sourceAuthor: writer.author, sourceSequence: 4, sourceDigest: new Uint8Array(32).fill(6) };
-	const fields = (overrides: Record<string, unknown> = {}) => ({
+	const fields = (overrides: Record<string, unknown> = {}): { [x: string]: unknown } => ({
 		...creatorSourceExpiryFields({
 			objectId: fixture.objectId,
 			pinnedGenesisAnchorDigest: fixture.invite.pinnedGenesisAnchorDigest,
@@ -62,7 +63,10 @@ it("authenticates exactly the source author's signed expiry of its own retained 
 		}),
 		...overrides,
 	});
-	const signed = (overrides: Record<string, unknown> = {}, seed = writer.seed) => {
+	const signed = (
+		overrides: Record<string, unknown> = {},
+		seed = writer.seed
+	): ReturnType<typeof captureCreatorSourceExpiry> => {
 		const bytes = encodeCanonical(fields(overrides));
 		return captureCreatorSourceExpiry(
 			bytes,
@@ -83,7 +87,7 @@ it("authenticates exactly the source author's signed expiry of its own retained 
 	const wrapper = decodeCanonical(genuine.exactCanonicalContextBytes) as Record<string, unknown>;
 	const flipped = Uint8Array.from(wrapper.detachedSignature as Uint8Array);
 	flipped[0] ^= 1;
-	const rewrap = (value: Record<string, unknown>) => {
+	const rewrap = (value: Record<string, unknown>): { digest: Uint8Array; exactCanonicalContextBytes: Uint8Array } => {
 		const bytes = encodeCanonical(value);
 		return { digest: hashDomain("ts-drp/settlement-source-context/v1", bytes), exactCanonicalContextBytes: bytes };
 	};

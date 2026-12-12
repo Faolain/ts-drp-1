@@ -90,7 +90,10 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		releaseHeldTarget: (target: { release(): Promise<void> }): Promise<void> => target.release(),
 		closedRetirementHex: (value: string): Uint8Array<ArrayBuffer> =>
 			Uint8Array.from(expectPresent(value.match(/../gu)), (pair) => Number.parseInt(pair, 16)),
-		bindMethod: (owner: Record<string, (...args: any[]) => unknown>, name: string) => owner[name].bind(owner),
+		bindMethod: (
+			owner: Record<string, (...args: unknown[]) => unknown>,
+			name: string
+		): ((...args: unknown[]) => unknown) => owner[name].bind(owner),
 		requireLaw: (ok: unknown, reason = "chain-invalid"): void => {
 			if (!ok) throw Error(reason);
 		},
@@ -103,7 +106,7 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		`"use strict";return eval(${JSON.stringify(js)});`
 	)(...Object.values(withExactStandIns(imports))) as T;
 }
-function gate() {
+function gate(): { promise: Promise<void>; open(): void } {
 	let open!: () => void;
 	const promise = new Promise<void>((resolve) => {
 		open = resolve;
@@ -117,6 +120,7 @@ type Hooks = {
 	onPage?(): void | Promise<void>;
 	onCloseCheck?(count: number): void | Promise<void>;
 };
+type Classification = { collectiblePrefixes: { snapshot: unknown }[]; retainedScopes: { reason: string }[] };
 function fixture(protectedCount = 0, hooks: Hooks = {}) {
 	const scope = { objectId: "room", epoch: 0, anchorDigest: "old" };
 	const currentScope = { objectId: "room", epoch: 20, anchorDigest: "current" };
@@ -209,12 +213,31 @@ function fixture(protectedCount = 0, hooks: Hooks = {}) {
 	};
 	const snapshot = { scope, highWatermark: 1 };
 	const journal = {
-		readiness: async () => {
+		readiness: async (): Promise<{
+			ok: boolean;
+			ready: boolean;
+			scope: typeof scope;
+			snapshot: typeof snapshot;
+			rowCount: number;
+		}> => {
 			counts.readiness++;
 			await hooks.onReadiness?.();
 			return { ok: true, ready: true, scope, snapshot, rowCount: 1 };
 		},
-		readPage: async () => {
+		readPage: async (): Promise<{
+			ok: boolean;
+			scope: { objectId: string; epoch: number; anchorDigest: string };
+			snapshot: { scope: { objectId: string; epoch: number; anchorDigest: string }; highWatermark: number };
+			rows: {
+				scope: { objectId: string; epoch: number; anchorDigest: string };
+				journalSequence: number;
+				vertexDigest: string;
+				sourceKind: string;
+				author: string;
+				authorSequence: number;
+			}[];
+			nextSequence: null;
+		}> => {
 			counts.pages++;
 			await hooks.onPage?.();
 			return {
@@ -234,7 +257,7 @@ function fixture(protectedCount = 0, hooks: Hooks = {}) {
 				nextSequence: null,
 			};
 		},
-		readRetirementImage: async () => {
+		readRetirementImage: async (): Promise<{ ok: boolean; value: typeof state.actualImage }> => {
 			counts.images++;
 			await hooks.onImage?.();
 			return { ok: true, value: state.actualImage };
@@ -253,8 +276,9 @@ function fixture(protectedCount = 0, hooks: Hooks = {}) {
 		protectedRoleScopes: protectedScopes,
 		authenticatedScopes: [scope, ...protectedJournalScopes],
 		accounting,
-		check: async (): Promise<void> => {
+		check: (): Promise<void> => {
 			counts.full++;
+			return Promise.resolve();
 		},
 	};
 	const code = `${classifierCode}
@@ -302,7 +326,26 @@ function fixture(protectedCount = 0, hooks: Hooks = {}) {
 			restoreOwner:()=>{sourceFrame.closeDependencies=savedDependencies;sourceFrame.sourceLifetime=lifetime;},
 			staleAnchor:()=>{state.anchor=false;}});`;
 	const closeHold = {};
-	const owner = execute<any>(code, {
+	const owner = execute<{
+		read(): Promise<Classification>;
+		release(): Promise<void>;
+		releaseClassified(): Promise<void>;
+		readInput: typeof readInput;
+		counts: typeof counts;
+		state: typeof state;
+		charges: Uint8Array[];
+		pendingChecks: Set<Promise<unknown>>;
+		frame: { pending: Set<Promise<unknown>> };
+		lifetime: object;
+		revoke(): void;
+		mutateHeader(): void;
+		replaceObservation(): void;
+		removeHold(): void;
+		replaceDependencies(): void;
+		replaceLifetime(): void;
+		restoreOwner(): void;
+		staleAnchor(): void;
+	}>(code, {
 		readInput,
 		floor,
 		counts,
@@ -317,14 +360,14 @@ function fixture(protectedCount = 0, hooks: Hooks = {}) {
 		captureCreatorRoomHeadState: (value: unknown) => value,
 		sameCreatorRoomHead: equal,
 		checkAbort: () => {},
-		readHeldSourcePreimage: async (_: unknown, request: any) => {
+		readHeldSourcePreimage: (_: unknown, request: { scope: typeof scope }) => {
 			counts.anchors++;
-			return {
+			return Promise.resolve({
 				ok: true,
 				kind: "present",
 				scope: request.scope,
 				exactCanonicalAnchorPreimageBytes: Uint8Array.of(1, 2, state.anchor ? 3 : 4),
-			};
+			});
 		},
 	});
 	return {
@@ -332,7 +375,8 @@ function fixture(protectedCount = 0, hooks: Hooks = {}) {
 		scope,
 		protectedScopes,
 		canonicalRows,
-		baseline: () => execute<Promise<any>>(`${classifierCode} classifyClosedJournalDetails(readInput);`, { readInput }),
+		baseline: (): Promise<Classification> =>
+			execute<Promise<Classification>>(`${classifierCode} classifyClosedJournalDetails(readInput);`, { readInput }),
 	};
 }
 
@@ -412,11 +456,20 @@ describe("SAME-owner compound closed-journal classification", () => {
 				kinds: { vertex: { domain: "vertex" } },
 				domains: { vertex: "vertex" },
 			},
-			openCreatorCloseMembership: async () => {
+			openCreatorCloseMembership: (): Promise<{
+				scope: { objectId: string; epoch: number; anchorDigest: string };
+				exactCanonicalLatchedAclBytes: Uint8Array<ArrayBuffer>;
+				orderedVertexDigests: Uint8Array<ArrayBuffer>[];
+				localVertexWitnesses: {
+					vertexDigest: string;
+					exactCanonicalPreimageBytes: Uint8Array;
+					detachedSignature: Uint8Array<ArrayBuffer>;
+				}[];
+			}> => {
 				calls.push("membership");
-				return membership;
+				return Promise.resolve(membership);
 			},
-			openCanonicalLatchedAclSnapshot: () => {
+			openCanonicalLatchedAclSnapshot: (): { ok: boolean; snapshot: object } => {
 				calls.push("acl");
 				return { ok: true, snapshot: {} };
 			},
@@ -428,14 +481,19 @@ describe("SAME-owner compound closed-journal classification", () => {
 				calls.push(`authorize:${supplied}`);
 				return { ok: true, authorized: true };
 			},
-			verifyReceivedVertex: (input: any): { accepted: boolean; digest: Uint8Array<ArrayBuffer> } => {
+			verifyReceivedVertex: (input: {
+				resolveAuthorPublicKey(author: string): { bytes: Uint8Array };
+			}): { accepted: boolean; digest: Uint8Array<ArrayBuffer> } => {
 				calls.push("signature");
 				expect(input.resolveAuthorPublicKey(author).bytes).toHaveLength(32);
 				return { accepted: true, digest: new Uint8Array(32).fill(3) };
 			},
 		};
 		expect(execute<boolean>(`${classifierCode} canPrepareClosedJournalDetails(data);`, context)).toBe(true);
-		const result = await execute<Promise<any>>(`${classifierCode} prepareClosedJournalDetails(data);`, context);
+		const result = await execute<Promise<Classification>>(
+			`${classifierCode} prepareClosedJournalDetails(data);`,
+			context
+		);
 		expect(result.collectiblePrefixes).toHaveLength(1);
 		expect(result.collectiblePrefixes[0].snapshot).toBeNull();
 		expect(calls).toEqual(["membership", "acl", "signature", `authorize:${author}`]);
@@ -524,7 +582,8 @@ describe("SAME-owner compound closed-journal classification", () => {
 				nativeIssuance: { control: { revision: 1 }, rows: { issued: [], outbox: [] } },
 			};
 			const sealed = encodeCanonical(original),
-				actual = structuredClone(original) as any;
+				actual: typeof original & { activeUnsettled?: { digest: string }[]; pendingIngress?: { digest: string }[] } =
+					structuredClone(original);
 			if (change === "activeUnsettled") actual.activeUnsettled = [{ digest: "new" }];
 			if (change === "pendingIngress") actual.pendingIngress = [{ digest: "foreign" }];
 			if (change === "nativeControl") actual.nativeIssuance.control.revision++;
@@ -538,9 +597,9 @@ describe("SAME-owner compound closed-journal classification", () => {
 					sealed,
 					calls,
 					sameBytes: (a: Uint8Array, b: Uint8Array) => compareBytes(a, b) === 0,
-					census: async () => {
+					census: () => {
 						calls.push("full-actual-census");
-						return change === "context" ? undefined : encodeCanonical(actual);
+						return Promise.resolve(change === "context" ? undefined : encodeCanonical(actual));
 					},
 					checkAbort: () => {},
 				}
@@ -586,7 +645,7 @@ describe("SAME-owner compound closed-journal classification", () => {
 			.map((statement) => statement.getText(parsed))
 			.join("\n");
 		const calls: string[] = [];
-		const result = await execute<Promise<any>>(
+		const result = await execute<Promise<{ oldRefused: boolean; newOwner: boolean }>>(
 			`(async()=>{
 			${["borrowJournalHeaderHold", "ownJournalHeaderHold", "acquireJournalHeaderHold", "joinSourceReleases"].map(declaration).join("\n")}
 			const journalHeaderHolds=new WeakMap(),nativeReservations=[],input={objectId:"room",liveJournalStore:journal,store:ahe,roomHeadAuthority:floor,pinnedGenesisAnchorDigest:"genesis"};
@@ -603,37 +662,42 @@ describe("SAME-owner compound closed-journal classification", () => {
 			{
 				calls,
 				journal: {
-					acquireNativeReadReservation: async () => {
+					acquireNativeReadReservation: () => {
 						calls.push("acquire-journal");
 						let released = false;
-						return {
-							check: async (): Promise<void> => {
-								if (released) throw Error("native-released");
+						return Promise.resolve({
+							check: (): Promise<void> => {
+								if (released) return Promise.reject(Error("native-released"));
+								return Promise.resolve();
 							},
-							release: async (): Promise<void> => {
+							release: (): Promise<void> => {
 								released = true;
 								calls.push("release-journal");
+								return Promise.resolve();
 							},
-						};
+						});
 					},
 				},
 				ahe: {
-					acquireNativeReadReservation: async () => ({
-						check: async (): Promise<void> => {},
-						release: async (): Promise<void> => {},
-					}),
+					acquireNativeReadReservation: () =>
+						Promise.resolve({
+							check: async (): Promise<void> => {},
+							release: async (): Promise<void> => {},
+						}),
 				},
 				issuer: {
-					acquireNativeReadReservation: async () => ({
-						check: async (): Promise<void> => {},
-						release: async (): Promise<void> => {},
-					}),
+					acquireNativeReadReservation: () =>
+						Promise.resolve({
+							check: async (): Promise<void> => {},
+							release: async (): Promise<void> => {},
+						}),
 				},
 				floor: {
-					acquireNativeReadReservation: async () => ({
-						check: async (): Promise<void> => {},
-						release: async (): Promise<void> => {},
-					}),
+					acquireNativeReadReservation: () =>
+						Promise.resolve({
+							check: async (): Promise<void> => {},
+							release: async (): Promise<void> => {},
+						}),
 				},
 			}
 		);
@@ -649,7 +713,7 @@ describe("SAME-owner compound closed-journal classification", () => {
 			expect(result).toEqual(expected);
 			expect(result.collectiblePrefixes).toHaveLength(1);
 			expect(result.retainedScopes).toHaveLength(count);
-			expect(result.retainedScopes.every((item: any) => item.reason === "replay-required")).toBe(true);
+			expect(result.retainedScopes.every((item) => item.reason === "replay-required")).toBe(true);
 			expect(current.charges).toEqual(old.charges);
 			expect(current.counts).toEqual({
 				full: 2,
@@ -693,7 +757,7 @@ describe("SAME-owner compound closed-journal classification", () => {
 						}
 			);
 			let delivered = false;
-			const pending = actual.read().then((value: unknown) => {
+			const pending = actual.read().then((value) => {
 				delivered = true;
 				return value;
 			});
@@ -802,7 +866,7 @@ describe("SAME-owner compound closed-journal classification", () => {
 		expect(actual.frame.pending.size).toBe(0);
 		expect(actual.pendingChecks.size).toBe(0);
 		await actual.release();
-		for (const revoke of ["replaceObservation", "removeHold", "mutateHeader"]) {
+		for (const revoke of ["replaceObservation", "removeHold", "mutateHeader"] as const) {
 			const refused = fixture(8);
 			refused[revoke]();
 			await expect(refused.read()).rejects.toThrow("snapshot-unavailable");

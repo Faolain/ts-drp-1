@@ -38,8 +38,8 @@ import {
 	verifyOutcomeCommitOperation,
 } from "@ts-drp/outcome-commit";
 
-import { GRID_GENESIS_PROFILE } from "./profile.js";
 import { fabricAgeOfInformation, fabricPercentile } from "./age-of-information.js";
+import { GRID_GENESIS_PROFILE } from "./profile.js";
 import { GRID_ROLLOVER_BUDGET } from "./rollover.js";
 import catalogMaterial from "./zone-catalog-material.json" with { type: "json" };
 import predecessorCatalogMaterial from "./zone-catalog-predecessor-material.json" with { type: "json" };

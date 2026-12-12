@@ -1,7 +1,7 @@
 import {
-	digestClosure,
 	type BlobDigest,
 	type ClosureDigest,
+	digestClosure,
 	type ExpectedHead,
 	type GenerationId,
 	type GenerationRecord,

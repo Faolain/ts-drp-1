@@ -1,3 +1,5 @@
+import { compareBytes } from "@ts-drp/canonical";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import {
 	advanceJournalRetirementMutationControl,
 	type AppendAcceptedLocalBatchInput,
@@ -72,8 +74,6 @@ import {
 	reconstructJournalRetirementDrainSource,
 	validateLiveJournalSnapshot,
 } from "@ts-drp/live-journal";
-import { compareBytes } from "@ts-drp/canonical";
-import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import type { NativeReadReservation } from "@ts-drp/storage";
 import {
 	roomRetentionControlDigest,
@@ -84,16 +84,8 @@ import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
+import type { NodeNativeReadPort } from "./index.js";
 import { backgroundSliceTurn } from "./internal/host-slice.js";
-import {
-	countOwnAppendCrossCheck,
-	deriveOwnAppend,
-	deriveOwnAppendBatch,
-	ownWriteImageDebug,
-	scopeRowHasMembership,
-} from "./internal/journal-own-append-image.js";
-import { linkHoldView, SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
-import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import {
 	beginJournalTransaction,
 	journalConnectionCurrency,
@@ -106,7 +98,13 @@ import {
 	journalRetirementImageMemo,
 	JournalRetirementImageMemo,
 } from "./internal/journal-image-memo.js";
-import { sqliteFilename } from "./internal/sqlite-filename.js";
+import {
+	countOwnAppendCrossCheck,
+	deriveOwnAppend,
+	deriveOwnAppendBatch,
+	ownWriteImageDebug,
+	scopeRowHasMembership,
+} from "./internal/journal-own-append-image.js";
 import {
 	countResidualCrossCheck,
 	deriveResidual,
@@ -114,13 +112,12 @@ import {
 	extendsDrainValidation,
 	rememberDrainValidated,
 } from "./internal/journal-residual-image.js";
-export { journalResidualImageCounts, type JournalResidualImageCounts } from "./internal/journal-residual-image.js";
 import {
 	enforceNativeLocalSessionFile,
 	type LocalSessionLifetime,
 	nativeLocalSessionSchemaRows,
 } from "./internal/local-session-lifetime.js";
-import type { NodeNativeReadPort } from "./index.js";
+import { linkHoldView, SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
 import {
 	acquireNodeRoomOwnerWriteLock,
 	isNodeRoomConnection,
@@ -142,10 +139,14 @@ import {
 	retentionStale,
 	retentionValueDigest,
 } from "./internal/room-retention.js";
+import { sqliteFilename } from "./internal/sqlite-filename.js";
+import { iterateSqliteRows } from "./internal/sqlite-iterator.js";
 import {
 	configuredStatement as rawConfiguredStatement,
 	iterationStatement as rawIterationStatement,
 } from "./internal/sqlite-statement-cache.js";
+
+export { journalResidualImageCounts, type JournalResidualImageCounts } from "./internal/journal-residual-image.js";
 
 function journalSql(database: DatabaseSync, sql: string): string {
 	if (!isNodeRoomConnection(database)) return sql;
@@ -499,7 +500,10 @@ function retirementImage(
 		memo = journalRetirementImageMemo(database);
 	const unchanged = memo.unchanged(objectId, frames !== undefined, currency);
 	if (unchanged !== undefined) {
-		if (frames !== undefined) for (const frame of unchanged.frames!) frames.push(frame.slice());
+		if (frames !== undefined) {
+			if (unchanged.frames === undefined) throw new Error("store-poisoned");
+			for (const frame of unchanged.frames) frames.push(frame.slice());
+		}
 		return unchanged.image;
 	}
 	if (frames !== undefined)
@@ -601,7 +605,7 @@ function captureRetirementImage(
 		key: unknown[] | undefined
 	): void => {
 		const frame = capture.append(table, row, key);
-		if (frame !== undefined) frames!.push(frame);
+		if (frame !== undefined && frames !== undefined) frames.push(frame);
 	};
 	const diverge = (): void => {
 		matching = false;
@@ -629,8 +633,8 @@ function captureRetirementImage(
 				key = [captured.object_id, captured.epoch, captured.anchor_digest];
 				if (table !== "scopes") key.push(captured.journal_sequence);
 			}
-			if (matching) {
-				const remembered = known!.rows[keys.length];
+			if (matching && known !== undefined) {
+				const remembered = known.rows[keys.length];
 				if (remembered !== undefined && journalImageRowMatches(remembered, table, captured)) {
 					keys.push(remembered);
 					deferred.push([table, captured, key]);
@@ -652,10 +656,13 @@ function captureRetirementImage(
 	try {
 		collect("scopes");
 		collect("accepted_entries");
-		if (matching && keys.length === known!.rows.length) {
+		if (matching && known !== undefined && keys.length === known.rows.length) {
 			memo.touch(objectId, currency);
-			if (framesRequested) for (const frame of known!.frames!) frames!.push(frame.slice());
-			return known!.image;
+			if (framesRequested) {
+				if (known.frames === undefined || frames === undefined) throw new Error("store-poisoned");
+				for (const frame of known.frames) frames.push(frame.slice());
+			}
+			return known.image;
 		}
 		if (matching) diverge();
 		const image = capture.finish();
@@ -1509,7 +1516,7 @@ export function createNodeDurableLiveJournalStore(
  * worker thread in SQLite's busy handler. Without hooks (the JS-thread store) the birth runs at once, as before.
  */
 export type LiveJournalWorkerHooks = Readonly<{
-	birthGate?: <T>(write: () => T) => Promise<T>;
+	birthGate?<T>(write: () => T): Promise<T>;
 	/**
 	 * Row 252 (formal/durable-hold-snapshot.qnt, revision seed): receives the store connection's revision reader:
 	 * [data_version, total_changes(), schema_version] read outside every transaction of that connection (undefined
@@ -2179,7 +2186,7 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 	// One drain chunk's freshly issued local rows in ONE BEGIN IMMEDIATE (each row appended exactly as its
 	// source-bound single would be: the same duplicate decision, sequence, fence admission and mutation
 	// advance), then ONE read of the header, the rows and the postimage. Whole or nothing.
-	// eslint-disable-next-line @typescript-eslint/require-await -- SQLite work is synchronous behind the async port.
+
 	const appendAcceptedLocalBatch = async (
 		input: AppendAcceptedLocalBatchInput
 	): Promise<AppendAcceptedLocalBatchResult> => {
@@ -3142,7 +3149,8 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 				if (
 					(carriers === undefined) !== (basis.controlBytes === undefined) ||
 					(carriers !== undefined &&
-						(!sameNativeControl(carriers.controlBytes, basis.controlBytes!) ||
+						basis.controlBytes !== undefined &&
+						(!sameNativeControl(carriers.controlBytes, basis.controlBytes) ||
 							!sameNativeControl(carriers.planBytes ?? null, basis.planBytes ?? null))) ||
 					observation.exactCanonicalControlCarriers.length !== expected.length ||
 					observation.exactCanonicalControlCarriers.some((bytes, i) => compareBytes(bytes, expected[i]) !== 0) ||
@@ -4185,11 +4193,12 @@ const nodeJournalRetentionSection: NodeRoomRetentionSection = Object.freeze<Node
 						sequence: control.sequence + 1,
 						active: { sequence: control.sequence + 1, preparation },
 					});
+					if (prepared.active === null) return retentionStale("journal:transition");
 					committed = captureJournalRetirementControl({
 						...prepared,
 						revision: control.revision + 2,
 						active: null,
-						completed: prepared.active!.preparation,
+						completed: prepared.active.preparation,
 					});
 				} catch {
 					return retentionStale("journal:transition");

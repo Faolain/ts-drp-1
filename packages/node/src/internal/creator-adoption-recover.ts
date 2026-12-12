@@ -5,7 +5,10 @@ import type { AheDurableStore, PresentHead } from "@ts-drp/storage";
 import type { SnapshotRecoveryStore, SnapshotVerificationReceipt } from "@ts-drp/storage/snapshot-transfer";
 
 import type { BindCreatorLiveCloseInput } from "../creator-close.js";
-import type { CreatorRollbackFloorReader } from "./creator-closed-rollback-data.js";
+import type {
+	CreatorClosedRollbackProofAccounting,
+	CreatorRollbackFloorReader,
+} from "./creator-closed-rollback-data.js";
 import type { CreatorSuccessorGenerationMaterial } from "./creator-successor-live.js";
 
 /** Captured once by the genuine room owner. These native ports are premises,
@@ -45,7 +48,7 @@ export interface CreatorAdoptionRoomHead {
 export interface CreatorAdoptionPendingRecoveryInput {
 	readonly exactCanonicalGenesisLatchedAclBytes?: Uint8Array;
 	/** Existing room maintenance book, not authority or a separate archive allowance. */
-	readonly proofAccounting?: import("./creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+	readonly proofAccounting?: CreatorClosedRollbackProofAccounting;
 	readonly authenticationProfile: "creator-only";
 	readonly catalog: TrustedBlueprintCatalog;
 	readonly detachedSignature: Uint8Array;

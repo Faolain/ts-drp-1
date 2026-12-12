@@ -17,6 +17,7 @@ import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
 import {
 	durableIssuancePruningMaintenanceForStore,
+	type DurableIssuanceRecoveryCensus,
 	ISSUANCE_RETIREMENT_LIMITS,
 } from "@ts-drp/issuance-store/maintenance";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -78,8 +79,9 @@ async function populatedStore(): Promise<{
 	return { store, primaryFilename, commits };
 }
 
-function census(store: DurableIssuanceStore) {
-	return durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!({
+function census(store: DurableIssuanceStore): Promise<DurableIssuanceRecoveryCensus> {
+	const maintenance = required(durableIssuancePruningMaintenanceForStore(store));
+	return required(maintenance.readBoundedRecoveryCensus).call(maintenance, {
 		objectId: scope.objectId,
 		limits: ISSUANCE_RETIREMENT_LIMITS,
 	});
@@ -223,7 +225,7 @@ it("no write lands while the memo lives; any write between reservations is read 
 	});
 
 	// The store's own connection (total_changes): it writes its settlement plan there.
-	const plan = (await store.readSettlementPlan(scope))!;
+	const plan = required(await store.readSettlementPlan(scope));
 	await store.transactWriteSettlementPlan({
 		scope,
 		expectedRevision: plan.revision,
@@ -231,14 +233,14 @@ it("no write lands while the memo lives; any write between reservations is read 
 	});
 	await held(store, async () => {
 		expect(await fullReads(async () => (after = await census(store))), "after the own connection's write").toBe(1);
-		expect(after!.rows.plans[0].revision).toBe(plan.revision + 1);
+		expect(required(after).rows.plans[0].revision).toBe(plan.revision + 1);
 		await settle();
 	});
 	// The store's writer connection (data_version).
 	await d109bIssue(store, scope, 9);
 	await held(store, async () => {
 		expect(await fullReads(async () => (after = await census(store))), "after the writer connection's commit").toBe(1);
-		expect(after!.rows.issued).toHaveLength(5);
+		expect(required(after).rows.issued).toHaveLength(5);
 		await settle();
 	});
 	// Another connection writes a row the census reads, then restores it: the rows end as they began.
@@ -270,7 +272,7 @@ it("the connection revision moves with every write the memo must not survive", a
 	const other = rawConnection(primaryFilename);
 	const memo = new RevisionReadMemo(4, 1 << 20);
 	let loads = 0;
-	const read = () => {
+	const read = (): { next: number } => {
 		own.exec("BEGIN");
 		try {
 			memo.begin(own);
@@ -331,7 +333,9 @@ it("the connection revision moves with every write the memo must not survive", a
 // row changed (the memo above rests on the same fact). It never outlives its reservation.
 it("a census probe stays current across later census reads of its reservation, and never outlives it", async () => {
 	const { store } = await populatedStore();
-	const read = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus! as unknown as {
+	const read = required(
+		required(durableIssuancePruningMaintenanceForStore(store)).readBoundedRecoveryCensus
+	) as unknown as {
 		(input: unknown): Promise<object>;
 		captureCurrentProbe(input: unknown, observation: object): { checkCurrent(): Promise<boolean> } | undefined;
 	};
@@ -341,13 +345,18 @@ it("a census probe stays current across later census reads of its reservation, a
 		const observation = await read(input);
 		probe = read.captureCurrentProbe.call(read, input, observation);
 		expect(probe, "a probe for the latest enrolled observation").toBeDefined();
-		expect(await probe!.checkCurrent(), "right after capture").toBe(true);
+		expect(await required(probe).checkCurrent(), "right after capture").toBe(true);
 		for (let k = 0; k < 3; k++) await read(input);
-		expect(await probe!.checkCurrent(), "after later census reads of the same reservation").toBe(true);
+		expect(await required(probe).checkCurrent(), "after later census reads of the same reservation").toBe(true);
 	});
-	expect(await probe!.checkCurrent(), "after its reservation ended").toBe(false);
+	expect(await required(probe).checkCurrent(), "after its reservation ended").toBe(false);
 	await held(store, async () => {
 		await read(input);
-		expect(await probe!.checkCurrent(), "under a later reservation").toBe(false);
+		expect(await required(probe).checkCurrent(), "under a later reservation").toBe(false);
 	});
 }, 60_000);
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

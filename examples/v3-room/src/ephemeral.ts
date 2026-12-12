@@ -21,10 +21,13 @@ export interface V3RoomEphemeralRebindEvent {
 	readonly reason: "open" | "redirect" | "rollover";
 }
 
+type ChannelReboundHandler = (event: V3RoomEphemeralRebindEvent) => void;
+type ChannelErrorHandler = (error: unknown) => void;
+
 export interface V3RoomEphemeralManagerOptions {
 	readonly options: EphemeralChannelOptions;
-	readonly onChannelRebound?: (event: V3RoomEphemeralRebindEvent) => void;
-	readonly onError?: (error: unknown) => void;
+	readonly onChannelRebound?: ChannelReboundHandler;
+	readonly onError?: ChannelErrorHandler;
 }
 
 export interface V3RoomEphemeralManager {

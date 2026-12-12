@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
-import { createNodeDurableIssuanceStore } from "../../src/issuance.js";
+
 import { durableIssuancePruningMaintenanceForStore } from "../../../issuance-store/src/maintenance.js";
+import { createNodeDurableIssuanceStore } from "../../src/issuance.js";
 
 const [primaryFilename, objectId, edge] = process.argv.slice(2);
 let armed = false;

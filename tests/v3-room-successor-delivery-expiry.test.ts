@@ -78,7 +78,7 @@ it("an install that expires is retried at once from the newest offer, the same o
 	const attempts: number[] = [];
 	const failures: number[] = [];
 	const room = {
-		authority: () => ({ epoch }),
+		authority: (): { epoch: number } => ({ epoch }),
 		connectedPeers: (): string[] => ["creator-peer"],
 		installCreatorSuccessor: async (): Promise<void> => {
 			attempts.push(performance.now());

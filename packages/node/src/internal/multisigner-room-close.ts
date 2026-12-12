@@ -183,6 +183,12 @@ export interface MultiSignerCloseCoordinatorStatus {
 	readonly stateDigest: string;
 }
 
+type RejectionListener = (rejection: MultiSignerRejectionRecord) => void;
+
+type PacemakerListener = (event: PacemakerEvent) => void;
+
+type EquivocationListener = (evidence: MultiSignerEquivocationEvidence) => void;
+
 export interface CreateMultiSignerCloseCoordinatorInput {
 	/** Authorized writer public keys keyed by lowercase hex author ID. */
 	readonly authorizedAuthors: ReadonlyMap<string, Uint8Array>;
@@ -196,9 +202,9 @@ export interface CreateMultiSignerCloseCoordinatorInput {
 	}>;
 	/** Optional local finality signer + durable SQLite/IDB SealStorePort (present for active or standby signers). */
 	readonly localSigner?: MultiSignerLocalSignerConfig;
-	readonly onEquivocation?: (evidence: MultiSignerEquivocationEvidence) => void;
-	readonly onPacemakerEvent?: (event: PacemakerEvent) => void;
-	readonly onRejection?: (rejection: MultiSignerRejectionRecord) => void;
+	readonly onEquivocation?: EquivocationListener;
+	readonly onPacemakerEvent?: PacemakerListener;
+	readonly onRejection?: RejectionListener;
 	readonly transport: MultiSignerRoomTransport;
 }
 
@@ -460,7 +466,7 @@ export async function createMultiSignerCloseCoordinator(
 
 	const epochWaiters = new Map<
 		number,
-		Set<Readonly<{ resolve: (result: MultiSignerSealResult) => void; reject: (error: Error) => void }>>
+		Set<Readonly<{ resolve(result: MultiSignerSealResult): void; reject(error: Error): void }>>
 	>();
 	const catchUpWaiters = new Set<() => void>();
 
@@ -565,7 +571,7 @@ export async function createMultiSignerCloseCoordinator(
 		const epochBound = trust.currentEpoch;
 		const metrics = Object.freeze({
 			traceFunc(_name: string, operation: (event: PacemakerEvent) => unknown) {
-				return (event: PacemakerEvent) => {
+				return (event: PacemakerEvent): unknown => {
 					input.onPacemakerEvent?.(event);
 					if (event.kind === "round_entered" && event.round >= 1 && event.epoch === epochBound) {
 						// Schedule outbox dispatch after pacemaker finishes its current turn.

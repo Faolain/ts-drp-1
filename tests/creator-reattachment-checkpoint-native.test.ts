@@ -1,34 +1,35 @@
-import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { openCurrentAnchorTrust } from "@ts-drp/protocol-v3";
+import { AHE_BOUNDED_READ_LIMITS, digestBlob, encodeHeadRecordV1 } from "@ts-drp/storage";
+import { SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES } from "@ts-drp/storage/snapshot-transfer";
 import { afterEach, describe, expect, it } from "vitest";
+
+import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
-import {
-	openCreatorCheckpointTrust,
-	encodeCreatorReattachmentCheckpoint,
-	decodeCreatorReattachmentCheckpoint,
-} from "../packages/protocol-v3/src/creator-checkpoint.js";
-import {
-	openCreatorCheckpointAttachment,
-	resolveCreatorCheckpointAttachment,
-	inspectCreatorCheckpointTransition,
-	CREATOR_CHECKPOINT_PROOF_MAX_BYTES,
-	reconstructCreatorReattachmentCheckpoint,
-	openCreatorSnapshotRecoverySourceTrust,
-} from "../packages/node/src/internal/creator-transition-advance.js";
-import {
-	CreatorCheckpointMaterialUnavailable,
-	receiveCreatorSuccessorMaterial,
-} from "../packages/node/src/internal/creator-successor-transport.js";
+import { openReceivedCertificate } from "../packages/node/src/creator-adoption.js";
 import {
 	captureCreatorSourceContext,
 	openCreatorSourceCustody,
 	resolveCreatorSourceCustody,
 } from "../packages/node/src/internal/creator-source-custody.js";
-import { AHE_BOUNDED_READ_LIMITS, digestBlob, encodeHeadRecordV1 } from "@ts-drp/storage";
-import { SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES } from "@ts-drp/storage/snapshot-transfer";
-import { openReceivedCertificate } from "../packages/node/src/creator-adoption.js";
-import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import {
+	CreatorCheckpointMaterialUnavailable,
+	receiveCreatorSuccessorMaterial,
+} from "../packages/node/src/internal/creator-successor-transport.js";
+import {
+	CREATOR_CHECKPOINT_PROOF_MAX_BYTES,
+	inspectCreatorCheckpointTransition,
+	openCreatorCheckpointAttachment,
+	openCreatorSnapshotRecoverySourceTrust,
+	reconstructCreatorReattachmentCheckpoint,
+	resolveCreatorCheckpointAttachment,
+} from "../packages/node/src/internal/creator-transition-advance.js";
+import {
+	decodeCreatorReattachmentCheckpoint,
+	encodeCreatorReattachmentCheckpoint,
+	openCreatorCheckpointTrust,
+} from "../packages/protocol-v3/src/creator-checkpoint.js";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 
@@ -61,7 +62,7 @@ describe("native current-checkpoint reattachment proof", () => {
 			sender = required(fixture.identities[0]);
 		const identity = {
 			author: recipient.author,
-			sign: (digest: Uint8Array) => Promise.resolve(ed25519.sign(digest, recipient.seed)),
+			sign: (digest: Uint8Array): Promise<Uint8Array> => Promise.resolve(ed25519.sign(digest, recipient.seed)),
 			isAuthorizedAuthor: (author: string): boolean => author === sender.author,
 		};
 		const common = { identity, peers: delivery.peers, manifestDigest: sealed.declaration.scope.manifestDigest };
@@ -86,12 +87,12 @@ describe("native current-checkpoint reattachment proof", () => {
 		let attempts = 0;
 		const transport = {
 			...delivery.port,
-			open: async (...args: Parameters<typeof delivery.port.open>) => {
+			open: async (...args: Parameters<typeof delivery.port.open>): ReturnType<typeof delivery.port.open> => {
 				attempts++;
 				const stream = await delivery.port.open(...args);
 				return {
 					...stream,
-					read: async (...readArgs: Parameters<typeof stream.read>) => {
+					read: async (...readArgs: Parameters<typeof stream.read>): ReturnType<typeof stream.read> => {
 						const bytes = await stream.read(...readArgs);
 						if (Reflect.get(decodeCanonical(bytes) as object, "kind") === "creator-successor-material-unavailable")
 							unavailableObserved();
@@ -401,7 +402,9 @@ describe("native current-checkpoint reattachment proof", () => {
 			aclBytes: carrier.exactCanonicalPredecessorAclBytes,
 			parametersBytes: sourceParameters,
 		};
-		const signedContext = (fields: Record<string, unknown>) => {
+		const signedContext = (
+			fields: Record<string, unknown>
+		): { exactCanonicalContextBytes: Uint8Array; digest: Uint8Array } => {
 			const exactCanonicalContextBytes = encodeCanonical(fields);
 			return {
 				exactCanonicalContextBytes,

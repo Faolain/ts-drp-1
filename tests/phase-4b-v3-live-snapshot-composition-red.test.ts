@@ -1,4 +1,3 @@
-import { LIVE_DECLARATIONS as V3_LIVE_EXPORT_ROSTER } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { MessageQueueManager } from "@ts-drp/message-queue";
 import { prepareBlueprintAdmission, prepareBlueprintRuntime, type PreparedBlueprintRuntime } from "@ts-drp/protocol-v3";
@@ -9,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
+import { LIVE_DECLARATIONS as V3_LIVE_EXPORT_ROSTER } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import { createGenuinePreparedV3Fixture } from "./fixtures/phase-3a1b-p3/live-fixture.js";
 import {
 	fakeNetwork,

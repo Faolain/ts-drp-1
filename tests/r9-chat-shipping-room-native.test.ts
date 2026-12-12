@@ -31,8 +31,8 @@ import {
 	readCreatorSuccessorExport,
 } from "../packages/node/src/creator-adoption.js";
 import { parseStorageObjectId } from "../packages/storage/src/index.js";
-import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 import { createNodeArchiveStorage } from "../packages/storage-node/src/archive.js";
+import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 const directories = new Set<string>();

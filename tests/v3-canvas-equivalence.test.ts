@@ -1,13 +1,13 @@
 import { expect, test } from "vitest";
 
 import { Pixel } from "../examples/canvas/src/objects/pixel.js";
-import { createV3CanvasApplication } from "../packages/node/src/applications/canvas.js";
 import {
 	type CanvasOperation,
 	createCanvasStateKernel,
 	createV3CanvasDescriptor,
 	fromCanvasWireOperation,
 } from "../packages/blueprints/src/v3-canvas.js";
+import { createV3CanvasApplication } from "../packages/node/src/applications/canvas.js";
 
 test("pure canvas preserves original Pixel additive counters and modulo-256 query", () => {
 	const kernel = createCanvasStateKernel(),

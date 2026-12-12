@@ -3,14 +3,14 @@ import { compareBytes, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { openCurrentAnchorTrust } from "./anchor-trust-singleton.js";
 import { openCreatorForwardPromotionSuccessorTrust, openCreatorSuccessorTrust } from "./creator-close.js";
 import type { CurrentAnchorTrust } from "./index.js";
-import { verifyEd25519RegisteredDigest } from "./internal/vertex-digest.js";
 import { decodeCanonicalWithExactness } from "./internal/canonical-exactness.js";
+import { copiedBytes, exactKeys, plainRecord } from "./internal/creator-reattachment-checkpoint.js";
 import {
 	mintCreatorAnchorTrustCheckpointPredecessor,
 	resolveCreatorAnchorTrustMaterial,
 } from "./internal/seal-authority-custody.js";
+import { verifyEd25519RegisteredDigest } from "./internal/vertex-digest.js";
 import { settlementProfileFor } from "./settlement-profile.js";
-import { copiedBytes, exactKeys, plainRecord } from "./internal/creator-reattachment-checkpoint.js";
 
 export {
 	CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES,

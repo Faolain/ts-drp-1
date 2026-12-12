@@ -1,4 +1,3 @@
-import { LIVE_RUNTIME_EXPORTS, LIVE_DECLARATIONS, NODE_EXPORTS } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { type decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { type assertTrustPreserved, type createCurrentAnchorTrustStore } from "@ts-drp/control-plane";
@@ -43,6 +42,7 @@ import {
 	independentHashDomain,
 	makeCreatorMaterial,
 } from "./fixtures/phase-3a0-v3/controlled-anchor-trust.js";
+import { LIVE_DECLARATIONS, LIVE_RUNTIME_EXPORTS, NODE_EXPORTS } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import packageGolden from "./fixtures/track-p2-b/forward-counter-package.json" with { type: "json" };
 import { type TrustedBlueprintCatalog } from "../packages/blueprint-catalog/src/index.js";
 import type { CausalityIndex } from "../packages/compaction/src/index.js";

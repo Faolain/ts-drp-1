@@ -1,9 +1,10 @@
-import { generateKeyPairSync, sign, verify } from "node:crypto";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import type { KeyPairKeyObjectResult } from "node:crypto";
+import { generateKeyPairSync, sign, verify } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -19,6 +20,11 @@ import {
 import { buildMerkleTree, CompactMerkleAccumulator, EMPTY_MERKLE_ROOT, inclusionProof } from "../src/ct-merkle.js";
 import { type CloseSetHistoryCommitmentInput, deriveCloseSetHistoryCommitment } from "../src/history-commitment.js";
 import type { AccumulatorSnapshot, EpochVertex } from "../src/types.js";
+
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
 
 const hex = (value: Uint8Array): string => Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const LIMITS: ArchiveLimits = {
@@ -68,7 +74,7 @@ function fixture(
 	epoch = 0,
 	previousHistorySnapshot: AccumulatorSnapshot = new CompactMerkleAccumulator().snapshot(),
 	archiveRoot = hex(EMPTY_MERKLE_ROOT)
-) {
+): { close: CloseSetHistoryCommitmentInput; sources: ClosedArchiveSourceRecord[]; keys: KeyPairKeyObjectResult[] } {
 	const previous = CompactMerkleAccumulator.fromSnapshot(previousHistorySnapshot);
 	const anchorBytes = encodeCanonical({
 		kind: "drp-epoch-anchor",
@@ -177,9 +183,9 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 		});
 		expect(plan.binding.targetArchiveIndexRoot).toBe(hex(CompactMerkleAccumulator.fromSnapshot(plan.snapshot).root()));
 		const sourceChunk = archive.segments[0].chunks[0],
-			retained = plan.artifacts.find(
-				(artifact) => artifact.ref.kind === "chunk" && artifact.ref.digest === sourceChunk.digest
-			)!;
+			retained = requireFixture(
+				plan.artifacts.find((artifact) => artifact.ref.kind === "chunk" && artifact.ref.digest === sourceChunk.digest)
+			);
 		const exact = retained.bytes.slice();
 		sourceChunk.bytes.fill(0);
 		expect(retained.bytes).toEqual(exact);
@@ -294,14 +300,14 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 		).rejects.toThrow(/duplicate/);
 		const altered = new Map(close.vertices);
 		altered.set(sources[0].vertexDigest, {
-			...altered.get(sources[0].vertexDigest)!,
+			...requireFixture(altered.get(sources[0].vertexDigest)),
 			operation: { kind: "altered" },
 		});
 		await expect(
 			produceClosedEpochArchive({ close: { ...close, vertices: altered }, sourceRecords: sources, limits: LIMITS })
 		).rejects.toThrow(/operation\/dependencies/);
 		const charges = new Map(close.authenticatedCanonicalPreimageByteLengths);
-		charges.set(sources[0].vertexDigest, charges.get(sources[0].vertexDigest)! - 1);
+		charges.set(sources[0].vertexDigest, requireFixture(charges.get(sources[0].vertexDigest)) - 1);
 		await expect(
 			produceClosedEpochArchive({
 				close: { ...close, authenticatedCanonicalPreimageByteLengths: charges },

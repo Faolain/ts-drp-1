@@ -73,26 +73,28 @@ class FakePeerConnection extends EventTarget {
 		return channel;
 	}
 
-	async createOffer(): Promise<RTCSessionDescriptionInit> {
-		return { type: "offer", sdp: "v=0" };
+	createOffer(): Promise<RTCSessionDescriptionInit> {
+		return Promise.resolve({ type: "offer", sdp: "v=0" });
 	}
 
-	async createAnswer(): Promise<RTCSessionDescriptionInit> {
-		return { type: "answer", sdp: "v=0" };
+	createAnswer(): Promise<RTCSessionDescriptionInit> {
+		return Promise.resolve({ type: "answer", sdp: "v=0" });
 	}
 
-	async setLocalDescription(desc?: RTCSessionDescriptionInit): Promise<void> {
+	setLocalDescription(desc?: RTCSessionDescriptionInit): Promise<void> {
 		this.localDescription = desc ?? { type: "offer", sdp: "v=0" };
+		return Promise.resolve();
 	}
 
-	async setRemoteDescription(desc: RTCSessionDescriptionInit): Promise<void> {
+	setRemoteDescription(desc: RTCSessionDescriptionInit): Promise<void> {
 		this.remoteDescription = desc;
+		return Promise.resolve();
 	}
 
 	async addIceCandidate(): Promise<void> {}
 
-	async getStats(): Promise<Map<string, unknown>> {
-		return new Map();
+	getStats(): Promise<Map<string, unknown>> {
+		return Promise.resolve(new Map());
 	}
 
 	close(): void {
@@ -119,11 +121,11 @@ const settle = async (ms = 25): Promise<void> => {
 
 describe("room worker RTC bridge (Track 47 Firefox resilience)", () => {
 	it("sets binaryType to arraybuffer before native transfer and handles undefined sctp.transport", async () => {
-		let workerRtc: ReturnType<typeof installWorkerRtc> | undefined;
-		const pageHost = createPageRtcHost((message) => workerRtc?.receive(message));
+		const worker: { rtc?: ReturnType<typeof installWorkerRtc> } = {};
+		const pageHost = createPageRtcHost((message) => worker.rtc?.receive(message));
 		Reflect.set(globalThis, "RTCPeerConnection", FakePeerConnection);
 		const PagePc = FakePeerConnection;
-		workerRtc = installWorkerRtc((message) => {
+		worker.rtc = installWorkerRtc((message) => {
 			// Page host executes with the real page RTCPeerConnection global.
 			const workerPc = Reflect.get(globalThis, "RTCPeerConnection");
 			Reflect.set(globalThis, "RTCPeerConnection", PagePc);
@@ -156,15 +158,15 @@ describe("room worker RTC bridge (Track 47 Firefox resilience)", () => {
 
 	it("falls back cleanly to MessagePort bridge when RTCDataChannel transfer throws DataCloneError", async () => {
 		const bridgedBefore = roomWorkerRtcStats().channelsBridged;
-		let workerRtc: ReturnType<typeof installWorkerRtc> | undefined;
+		const worker: { rtc?: ReturnType<typeof installWorkerRtc> } = {};
 		const pageHost = createPageRtcHost((message, transfer) => {
 			if (transfer?.some((item) => item instanceof FakeDataChannel)) {
 				throw new DOMException("RTCDataChannel object could not be cloned", "DataCloneError");
 			}
-			workerRtc?.receive(message);
+			worker.rtc?.receive(message);
 		});
 		const PagePc = FakePeerConnection;
-		workerRtc = installWorkerRtc((message) => {
+		worker.rtc = installWorkerRtc((message) => {
 			const workerPc = Reflect.get(globalThis, "RTCPeerConnection");
 			Reflect.set(globalThis, "RTCPeerConnection", PagePc);
 			try {
@@ -235,10 +237,10 @@ describe("room worker RTC bridge (Track 47 Firefox resilience)", () => {
 
 	it("closes PendingDataChannel cleanly when page createDataChannel throws", async () => {
 		FakePeerConnection.throwOnCreateChannel = true;
-		let workerRtc: ReturnType<typeof installWorkerRtc> | undefined;
-		const pageHost = createPageRtcHost((message) => workerRtc?.receive(message));
+		const worker: { rtc?: ReturnType<typeof installWorkerRtc> } = {};
+		const pageHost = createPageRtcHost((message) => worker.rtc?.receive(message));
 		const PagePc = FakePeerConnection;
-		workerRtc = installWorkerRtc((message) => {
+		worker.rtc = installWorkerRtc((message) => {
 			const workerPc = Reflect.get(globalThis, "RTCPeerConnection");
 			Reflect.set(globalThis, "RTCPeerConnection", PagePc);
 			try {

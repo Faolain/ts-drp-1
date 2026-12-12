@@ -841,7 +841,8 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 					retentionStale("ahe:unit-post");
 			}
 			for (const id of promotionDeletes) {
-				const row = originalPromotions.get(id)!;
+				const row = originalPromotions.get(id);
+				if (row === undefined) throw new TypeError("missing original reclamation row");
 				deletes.push(
 					Object.freeze({
 						store: PHASE_2D_PROMOTIONS_STORE,
@@ -851,7 +852,8 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 				);
 			}
 			for (const generationId of generationDeletes) {
-				const row = original.get(generationId)!;
+				const row = original.get(generationId);
+				if (row === undefined) throw new TypeError("missing original reclamation row");
 				deletes.push(
 					Object.freeze({
 						store: PHASE_2D_GENERATIONS_STORE,
@@ -861,7 +863,8 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 				);
 			}
 			for (const digest of blobDeletes) {
-				const row = originalBlobs.get(digest)!;
+				const row = originalBlobs.get(digest);
+				if (row === undefined) throw new TypeError("missing original reclamation row");
 				deletes.push(
 					Object.freeze({
 						store: PHASE_2D_BLOBS_STORE,

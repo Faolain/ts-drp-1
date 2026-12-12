@@ -13,6 +13,11 @@ import {
 	type SettlementPlan,
 } from "../src/types.js";
 
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
+
 // G22 (one bound): the merged custody sizing must be at least the written plan for every way the
 // changeable sources can end. The changeable sources are the potential rows and the existing
 // unresolved entries. Each case below writes the widest legal successor of one prior plan for one
@@ -137,7 +142,8 @@ function writtenPlan(prior: SettlementPlan, potential: number, disposition: Disp
 	};
 	const end = (entry: Entry, index: number): Entry => {
 		if (disposition === "manual-review") return entry;
-		if (joins(index)) return { ...entry, disposition: "committed", sourceResolutionDigest: completion!.digest };
+		if (joins(index))
+			return { ...entry, disposition: "committed", sourceResolutionDigest: requireFixture(completion).digest };
 		if (disposition === "replaced-source" && index > unresolved.length)
 			return {
 				...entry,
@@ -236,7 +242,10 @@ describe("merged custody sizing covers every written disposition (G22)", () => {
 			// The successor is a legal write of the prior plan, so the sizing has to cover it.
 			expect(() => assertSettlementPlanProgressTransition(prior, written), disposition).not.toThrow();
 			expect(
-				written.sourceContexts!.reduce((sum, value) => sum + value.exactCanonicalContextBytes.byteLength, 0)
+				requireFixture(written.sourceContexts).reduce(
+					(sum, value) => sum + value.exactCanonicalContextBytes.byteLength,
+					0
+				)
 			).toBeLessThanOrEqual(SETTLEMENT_REPLACEMENT_DIGEST_LIMITS.maxBytes);
 			const canonical = encodeCanonical(written, {
 				maxBytes: resource.byteLength,

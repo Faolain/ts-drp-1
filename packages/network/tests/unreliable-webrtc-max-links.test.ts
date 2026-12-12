@@ -159,7 +159,7 @@ class FakeSignalingBus {
 		string,
 		{
 			readonly connections: AuthenticatedWebRtcConnection[];
-			handler?: (connection: AuthenticatedWebRtcConnection, request: Uint8Array) => Promise<Uint8Array>;
+			handler?(connection: AuthenticatedWebRtcConnection, request: Uint8Array): Promise<Uint8Array>;
 		}
 	>();
 	#nextConnectionId = 1;
@@ -230,7 +230,11 @@ class FakeSignalingBus {
 	}
 }
 
-function makeOwner(bus: FakeSignalingBus, peerId: string, maxLinks?: number) {
+function makeOwner(
+	bus: FakeSignalingBus,
+	peerId: string,
+	maxLinks?: number
+): { owner: ReturnType<typeof createDRPUnreliableWebRtcOwner>; peerConnections: FakePeerConnection[] } {
 	const peerConnections: FakePeerConnection[] = [];
 	const signaling = bus.createPort(peerId);
 	const owner = createDRPUnreliableWebRtcOwner({

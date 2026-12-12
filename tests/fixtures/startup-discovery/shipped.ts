@@ -108,14 +108,16 @@ Object.assign(globalThis, {
 				signers,
 			}),
 			exactCanonicalSignerSetBytes: encodeCanonical(signers),
-			signGenesisAnchorDigest: async (digest) => ed25519.sign(digest, key),
+			signGenesisAnchorDigest: (digest) => Promise.resolve(ed25519.sign(digest, key)),
 		});
 		const finality = await createRecoverableFinalitySigner({ seed: key });
 		const heads: Awaited<ReturnType<typeof createBrowserRoomHeadAuthority>>[] = [];
 		const rooms: Awaited<
 			ReturnType<typeof createV3RoomSession<ReturnType<typeof application.projectAcceptedOperations>>>
 		>[] = [];
-		const open = async (kind: "create" | "reopen") => {
+		const open = async (
+			kind: "create" | "reopen"
+		): Promise<{ room: (typeof rooms)[number]; head: (typeof heads)[number] }> => {
 			const head = await createBrowserRoomHeadAuthority({
 				databaseName: identity + "--canvas-room-head",
 				initialization: { kind },
@@ -136,7 +138,7 @@ Object.assign(globalThis, {
 				onAcceptedVertex: () => undefined,
 				onProjection: () => undefined,
 				openTransport: transport(author),
-				signRegisteredVertexDigest: async (digest) => ed25519.sign(digest, key),
+				signRegisteredVertexDigest: (digest) => Promise.resolve(ed25519.sign(digest, key)),
 			});
 			rooms.push(room);
 			return { room, head };

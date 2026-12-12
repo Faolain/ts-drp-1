@@ -1,43 +1,5 @@
-import { creatorSourceCustodyGeometryForSizing } from "./internal/creator-source-custody.js";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth, scanCanonicalFields } from "@ts-drp/canonical/exact";
-
-const CANDIDATE_KIND_ONLY_KEYS = Object.freeze(["kind"] as const);
-const CANDIDATE_RECORD_KEYS = Object.freeze(["kind", "epoch", "phase", "closedEpoch", "currentEpoch"] as const);
-const CUT_SEQ_BLOCKS_KEYS = Object.freeze(["kind", "authorSequenceBlocks"] as const);
-const PRIOR_CUT_ROLE_KEYS = Object.freeze(["kind", "epoch", "forwardPromotion", "recoveryRoles"] as const);
-const PROJECTION_CANDIDATE_KEYS = Object.freeze(["kind", "epoch", "anchorDigest"] as const);
-const NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for("ts-drp.storage-node.roomSingleCommitCoordinator.v1");
-
-interface CreatorRoomMaintenanceSnapshot {
-	readonly aheGenerationCount: number;
-	readonly aheRetirementControlBytes: Uint8Array | null;
-	readonly snapshotOwner: Readonly<{
-		readonly maxRecoveryScopes: number;
-		readonly maxRecoveryContentBytes: number;
-		readonly recoveryScopes: number;
-		readonly recoveryContentBytes: number;
-		readonly legacyUnclassifiedScopes: number;
-		readonly legacyUnclassifiedContentBytes: number;
-		readonly classificationIntent: string | null;
-	}> | null;
-	readonly journalScopeCount: number;
-	readonly journalRetirementControlBytes: Uint8Array | null;
-	readonly pendingOutboxCount: number;
-}
-
-async function readCreatorRoomMaintenanceSnapshot(
-	liveJournalStore: unknown,
-	objectId: string
-): Promise<CreatorRoomMaintenanceSnapshot | undefined> {
-	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
-		| Readonly<{
-				readMaintenanceSnapshot?(journal: unknown, id: string): Promise<CreatorRoomMaintenanceSnapshot | undefined>;
-		  }>
-		| undefined;
-	if (typeof registry?.readMaintenanceSnapshot !== "function") return undefined;
-	return registry.readMaintenanceSnapshot(liveJournalStore, objectId);
-}
 import {
 	type AccumulatorSnapshot,
 	type ArchiveLimits,
@@ -65,6 +27,7 @@ import {
 	durableIssuanceSequenceBlocksForStore,
 	encodeIssuanceRetirementControl,
 	type IssuanceRetirementRows,
+	type issuanceUnsignedOwnMaterialByteLength,
 	issuanceUnsignedPostimageWidths,
 } from "@ts-drp/issuance-store/maintenance";
 import { type FinalitySigner, signCreatorIssuanceRetirementRequest } from "@ts-drp/keychain/finality";
@@ -92,6 +55,7 @@ import {
 	type VerifiedCreatorAuthorSettlement,
 } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import {
+	type CreatorArchiveAppendBinding,
 	openCreatorForwardPromotionSuccessorTrust,
 	openCreatorSuccessorTrust,
 	prepareCreatorClose,
@@ -143,6 +107,7 @@ import {
 	type CreatorCloseSigningFrameWidth,
 	type CreatorSigningDependencyPreparation,
 	type CreatorSigningDependencyRead,
+	type CreatorSigningRecoveryOwner,
 	type CreatorSigningRetirementOwners,
 	readCreatorCloseSigningFramesForSizing,
 } from "@ts-drp/seal/creator";
@@ -188,10 +153,19 @@ import {
 	revokeCreatorAdoptionFacts,
 } from "./internal/creator-adoption-intent.js";
 import {
+	createCreatorAdoptionFenceAuthenticationReplay,
+	createCreatorCloseAuthenticationReplay,
+	type CreatorCloseAuthenticationReplay,
+} from "./internal/creator-close-authentication-replay.js";
+import {
 	CREATOR_CLOSE_HISTORY_KIND,
 	CREATOR_CLOSE_HISTORY_MAX_BYTES,
 	encodeCreatorCloseHistory,
 } from "./internal/creator-close-history.js";
+import {
+	encodeCreatorCloseMembership,
+	recordClosedMembershipAtCurrentImage,
+} from "./internal/creator-close-membership.js";
 import {
 	acquireCreatorForwardPromotionSource,
 	acquireCreatorIssuanceMaintenanceProof,
@@ -205,6 +179,7 @@ import {
 	consumeCreatorRecoverySourceRetirement,
 	createCreatorSnapshotRecoveryMaintenanceJob,
 	type CreatorClosedRollbackDataInput,
+	type CreatorClosedRollbackProofAccounting,
 	creatorCloseRecoveryRoleClassifiedScopesForSizing,
 	creatorCloseRecoveryRoleInventoryScopesForSizing,
 	creatorCloseRecoveryRoleSourceRelation,
@@ -224,7 +199,7 @@ import {
 	isCreatorOrdinarySourceCapacityRefusal,
 	JOURNAL_POSTIMAGE_NOT_GROWN,
 	prepareCreatorOrdinaryIssuanceProofSourceReadiness,
-	readCreatorOrdinaryFinishingCapacityForSizing,
+	type readCreatorOrdinaryFinishingCapacityForSizing,
 	readCreatorOrdinaryPreimageCapacityForSizing,
 	readProspectiveCreatorMaintenancePrefixesForSizing,
 	readProspectiveCreatorSnapshotTurnoverForSizing,
@@ -234,18 +209,22 @@ import {
 	resolveCreatorForwardPromotionSource,
 } from "./internal/creator-closed-rollback-data.js";
 import { deriveCreatorIssuanceRetirementBoundary } from "./internal/creator-issuance-retirement-boundary.js";
+import type { ReceivedCloseAuthorityRecords } from "./internal/creator-received-close-membership.js";
 import {
-	createCreatorAdoptionFenceAuthenticationReplay,
-	createCreatorCloseAuthenticationReplay,
-	type CreatorCloseAuthenticationReplay,
-} from "./internal/creator-close-authentication-replay.js";
+	captureCreatorEarlyTurnoverToken,
+	creatorCloseRetirementResumeRequired,
+	type CreatorEarlyTurnoverToken,
+	type CreatorRecoveryPoolOptions,
+	creatorRecoveryPoolPressure,
+	type CreatorRecoveryPoolResult,
+} from "./internal/creator-recovery-pool.js";
+import { captureCreatorRoomHeadState } from "./internal/creator-room-head.js";
 import {
 	creatorSnapshotCatalogIdentity,
 	encodeCreatorSuccessorProjection,
 	verifiedCreatorSnapshotCatalog,
 } from "./internal/creator-snapshot-data.js";
-import { v3RoomRetentionOpener } from "./internal/room-retirement.js";
-import { captureCreatorRoomHeadState } from "./internal/creator-room-head.js";
+import { creatorSourceCustodyGeometryForSizing } from "./internal/creator-source-custody.js";
 import {
 	inspectCreatorTransitionAdvance,
 	isCreatorAuthenticationCapability,
@@ -255,6 +234,7 @@ import {
 	resolveCreatorSnapshotRecoveryRoleTransfer,
 	type VerifiedCreatorForwardPromotion,
 } from "./internal/creator-transition-advance.js";
+import { v3RoomRetentionOpener } from "./internal/room-retirement.js";
 import {
 	type CreatorCloseRuntimeReleaseCensus,
 	type CreatorCloseRuntimeReleasePlan,
@@ -268,20 +248,49 @@ import {
 	resolveCreatorReceivedAppendSizing,
 	resolveCreatorSnapshotRecoveryCloseHold,
 } from "./internal/runtime-reclamation.js";
-import type { V3PlaneHandle } from "./v3-live.js";
-import {
-	captureCreatorEarlyTurnoverToken,
-	creatorCloseRetirementResumeRequired,
-	type CreatorEarlyTurnoverToken,
-	type CreatorRecoveryPoolOptions,
-	creatorRecoveryPoolPressure,
-	type CreatorRecoveryPoolResult,
-} from "./internal/creator-recovery-pool.js";
-import {
-	encodeCreatorCloseMembership,
-	recordClosedMembershipAtCurrentImage,
-} from "./internal/creator-close-membership.js";
 import { v3RoomParametersAuthorSequenceBlocks } from "./internal/v3-room-parameters.js";
+import type {
+	CreatorOrdinaryRuntimeCapacityWidthInput,
+	creatorOrdinaryRuntimeCapacityWidths,
+	V3PlaneHandle,
+} from "./v3-live.js";
+
+const CANDIDATE_KIND_ONLY_KEYS = Object.freeze(["kind"] as const);
+const CANDIDATE_RECORD_KEYS = Object.freeze(["kind", "epoch", "phase", "closedEpoch", "currentEpoch"] as const);
+const CUT_SEQ_BLOCKS_KEYS = Object.freeze(["kind", "authorSequenceBlocks"] as const);
+const PRIOR_CUT_ROLE_KEYS = Object.freeze(["kind", "epoch", "forwardPromotion", "recoveryRoles"] as const);
+const PROJECTION_CANDIDATE_KEYS = Object.freeze(["kind", "epoch", "anchorDigest"] as const);
+const NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for("ts-drp.storage-node.roomSingleCommitCoordinator.v1");
+
+interface CreatorRoomMaintenanceSnapshot {
+	readonly aheGenerationCount: number;
+	readonly aheRetirementControlBytes: Uint8Array | null;
+	readonly snapshotOwner: Readonly<{
+		readonly maxRecoveryScopes: number;
+		readonly maxRecoveryContentBytes: number;
+		readonly recoveryScopes: number;
+		readonly recoveryContentBytes: number;
+		readonly legacyUnclassifiedScopes: number;
+		readonly legacyUnclassifiedContentBytes: number;
+		readonly classificationIntent: string | null;
+	}> | null;
+	readonly journalScopeCount: number;
+	readonly journalRetirementControlBytes: Uint8Array | null;
+	readonly pendingOutboxCount: number;
+}
+
+async function readCreatorRoomMaintenanceSnapshot(
+	liveJournalStore: unknown,
+	objectId: string
+): Promise<CreatorRoomMaintenanceSnapshot | undefined> {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{
+				readMaintenanceSnapshot?(journal: unknown, id: string): Promise<CreatorRoomMaintenanceSnapshot | undefined>;
+		  }>
+		| undefined;
+	if (typeof registry?.readMaintenanceSnapshot !== "function") return undefined;
+	return registry.readMaintenanceSnapshot(liveJournalStore, objectId);
+}
 
 const PROFILE: SnapshotTransferProfile = Object.freeze({
 	maxManifestBytes: 212_387,
@@ -533,8 +542,8 @@ export interface V3CreatorCloseRegistration {
 	sealRecoveryDependencies(required?: boolean): Promise<CreatorSnapshotRecoveryCloseHold | undefined>;
 	/** Received queue gate and authentic native signing custody, not a local fold. */
 	sealReceivedRecoveryDependencies(
-		signing: import("@ts-drp/seal/creator").CreatorSigningRecoveryOwner,
-		snapshots: import("@ts-drp/storage/snapshot-transfer").SnapshotRecoveryStore<SnapshotVerificationReceipt>
+		signing: CreatorSigningRecoveryOwner,
+		snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>
 	): Promise<
 		| Readonly<{ hold: CreatorSnapshotRecoveryCloseHold; readRetiredGenerations(): readonly GenerationRecord[] }>
 		| undefined
@@ -546,8 +555,8 @@ export interface V3CreatorCloseRegistration {
 	 * halt, by the ORIGINAL reconstruction; it reports "deferred" when no such
 	 * request matches. */
 	runReceivedRecoveryMaintenance(
-		signing: import("@ts-drp/seal/creator").CreatorSigningRecoveryOwner,
-		snapshots: import("@ts-drp/storage/snapshot-transfer").SnapshotRecoveryStore<SnapshotVerificationReceipt>,
+		signing: CreatorSigningRecoveryOwner,
+		snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>,
 		consume: (
 			seal: () => Promise<
 				Readonly<{ hold: CreatorSnapshotRecoveryCloseHold; readRetiredGenerations(): readonly GenerationRecord[] }>
@@ -595,13 +604,13 @@ export interface V3CreatorCloseRegistration {
 			seal: () => Promise<CreatorSnapshotRecoveryCloseHold>,
 			requireClosedWorkflowCompletion: boolean
 		) => Promise<"complete" | "continue">,
-		options?: Readonly<{ deferrable?: boolean; after?: () => Promise<void>; afterStep?: () => Promise<void> }>
+		options?: Readonly<{ deferrable?: boolean; after?(): Promise<void>; afterStep?(): Promise<void> }>
 	): Promise<"ran" | "deferred" | "continued">;
 	/** Observational unheld dependency capture for speculative lull preparation (never retirement authority). */
 	sealSpeculativeRecoveryDependencies?(): Promise<CreatorSnapshotRecoveryCloseHold | undefined>;
 	/** Observational unheld recipient dependency capture for speculative lull preparation (never retirement authority). */
 	sealSpeculativeReceivedRecoveryDependencies?(
-		signing: import("@ts-drp/seal/creator").CreatorSigningRecoveryOwner
+		signing: CreatorSigningRecoveryOwner
 	): Promise<CreatorSnapshotRecoveryCloseHold | undefined>;
 	/** Fresh runtime custody only; source and native admission remain rollback-owned. */
 	sealOrdinaryIssuanceMaintenanceRuntime(
@@ -609,8 +618,8 @@ export interface V3CreatorCloseRegistration {
 	): Promise<CreatorOrdinaryIssuanceRuntimeHold | undefined>;
 	/** Numerical dimensions from the original census field owner; never authority. */
 	readOrdinaryRuntimeCapacityWidths(
-		input: import("./v3-live.js").CreatorOrdinaryRuntimeCapacityWidthInput
-	): ReturnType<typeof import("./v3-live.js").creatorOrdinaryRuntimeCapacityWidths>;
+		input: CreatorOrdinaryRuntimeCapacityWidthInput
+	): ReturnType<typeof creatorOrdinaryRuntimeCapacityWidths>;
 	readReceivedAppendCandidate(receipt: object): Readonly<{
 		bytes: Uint8Array;
 		signature: Uint8Array;
@@ -659,7 +668,7 @@ export interface V3CreatorCloseRegistration {
 	readonly issuanceScope: DurableIssueScope;
 	readonly issuanceStore: DurableIssuanceStore;
 	/** Original native strategy's pure numerical obligation; no native capture. */
-	readOrdinarySignMaterialByteLength?: typeof import("@ts-drp/issuance-store/maintenance").issuanceUnsignedOwnMaterialByteLength;
+	readOrdinarySignMaterialByteLength?: typeof issuanceUnsignedOwnMaterialByteLength;
 	readonly liveJournalStore: DurableLiveJournalStore;
 	readonly maxEpochBytes: number;
 	readonly maxEpochVertices: number;
@@ -709,7 +718,7 @@ export interface V3CreatorCloseRegistration {
 		exactCanonicalCutValueBytes: Uint8Array,
 		exactCanonicalSettlementBytes?: Uint8Array | null,
 		exactCanonicalCloseMembershipBytes?: Uint8Array,
-		receivedAuthority?: import("./internal/creator-received-close-membership.js").ReceivedCloseAuthorityRecords
+		receivedAuthority?: ReceivedCloseAuthorityRecords
 	): Promise<boolean>;
 	/** The skip-install twin (fix/skip-scope-carrier): records the departed scope's transferred
 	 * membership with its authority exactly as recordReceivedClosedMembership does, without becoming
@@ -717,19 +726,19 @@ export interface V3CreatorCloseRegistration {
 	recordReceivedDepartedClosedMembership(
 		exactCanonicalCutValueBytes: Uint8Array,
 		exactCanonicalCloseMembershipBytes: Uint8Array,
-		receivedAuthority: import("./internal/creator-received-close-membership.js").ReceivedCloseAuthorityRecords
+		receivedAuthority: ReceivedCloseAuthorityRecords
 	): Promise<boolean>;
 	/** Exact authenticated whole-source bytes, prepared and joined under this same genuine hold. */
 	prepareClosedEpochArchive(
 		hold: CreatorSnapshotRecoveryCloseHold,
 		limits: ArchiveLimits,
-		sharedAccounting?: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting
+		sharedAccounting?: CreatorClosedRollbackProofAccounting
 	): Promise<ClosedEpochArchive | undefined>;
 	/** Exact closed owner readout for OPTIONAL next-close activation. It does
 	 * not confer target signing authority and never emits future preimages. */
 	readArchiveCloseContinuationPreimageByteLengths?(
 		hold: CreatorSnapshotRecoveryCloseHold,
-		sharedAccounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting
+		sharedAccounting: CreatorClosedRollbackProofAccounting
 	): Promise<readonly number[]>;
 	beginRetainedReplayClose(): (successful: boolean) => void;
 	terminalize(
@@ -770,7 +779,7 @@ export async function prepareCreatorClosedArchiveAppend(
 		limits: ArchiveLimits;
 		commitment: Awaited<ReturnType<typeof deriveCloseSetHistoryCommitment>>;
 		/** Same genuine admission/maintenance ledger; never a parallel archive byte counter. */
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		accounting: CreatorClosedRollbackProofAccounting;
 	}>
 ): Promise<
 	Readonly<{
@@ -803,7 +812,13 @@ export async function prepareCreatorClosedArchiveAppend(
 	if (!plainRecord(anchor) || typeof anchor.archiveIndexRoot !== "string" || typeof anchor.historySize !== "number")
 		throw new TypeError("archive append source anchor is unavailable");
 	const sourceHistorySize = anchor.historySize;
-	const perform = async () => {
+	const perform = async (): Promise<
+		Readonly<{
+			binding: CreatorArchiveAppendBinding;
+			declaration: ArchiveAppendDeclaration;
+			prepared: ArchivePreparedAppend;
+		}>
+	> => {
 		await hold.check();
 		const status = await archiveStore.inspect();
 		if (!accounting.charge(encodeCanonical(status)))
@@ -995,7 +1010,7 @@ export async function completeCreatorCertifiedArchiveAppend(
 		exactCanonicalCommitQcBytes: Uint8Array;
 		exactCanonicalTrustStateRecordBytes: Uint8Array;
 		checkCurrent(): Promise<void>;
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		accounting: CreatorClosedRollbackProofAccounting;
 	}>
 ): Promise<Readonly<{ position: ArchiveIndexPosition; exactCanonicalDeclarationBytes: Uint8Array }> | undefined> {
 	const archiveStore = input.archiveStore,
@@ -1032,7 +1047,7 @@ export async function completeCreatorCertifiedArchiveAppend(
 	});
 	if (!certified.ok) throw new TypeError(`archive successor certification failed: ${certified.reason}`);
 	if (!Object.hasOwn(cut, "archiveAppend")) return undefined;
-	const binding = cut.archiveAppend as import("@ts-drp/protocol-v3/creator-close").CreatorArchiveAppendBinding;
+	const binding = cut.archiveAppend as CreatorArchiveAppendBinding;
 	const artifacts: ArchiveAppendDeclaration["artifacts"][number][] = [],
 		indexEntries: ArchiveAppendDeclaration["indexEntries"][number][] = [];
 	for (const segment of binding.segments) {
@@ -1178,8 +1193,8 @@ export function captureCreatorArchiveSnapshotTarget(
 	input: Readonly<{
 		exactCanonicalPayloadBytes: Uint8Array;
 		applicationStateDigest: string;
-		binding: import("@ts-drp/protocol-v3/creator-close").CreatorArchiveAppendBinding;
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		binding: CreatorArchiveAppendBinding;
+		accounting: CreatorClosedRollbackProofAccounting;
 	}>
 ): Uint8Array {
 	const source = snapshotQuarantineContract.captureExactBytes(
@@ -1208,7 +1223,7 @@ export function captureCreatorArchiveSnapshotTarget(
 }
 
 interface CreatorAdoptionFacts {
-	readonly proofAccounting?: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+	readonly proofAccounting?: CreatorClosedRollbackProofAccounting;
 	readonly certifiedRecoverySourceGenerations?: readonly GenerationRecord[];
 	readonly classifiedRecoverySourceGenerations?: readonly GenerationRecord[];
 	readonly origin: "local-close";
@@ -4044,7 +4059,12 @@ function creatorIssuanceMaintenanceQuoteSizing(
 		Pick<CreatorIssuanceMaintenanceQuote, "archiveCapacity">,
 	unsignedBytes: Uint8Array,
 	planEffect?: NonNullable<DurableIssueCommit["planEffect"]>
-) {
+): {
+	knownBasis: Uint8Array[];
+	receivedSignature: Uint8Array[];
+	unknownBasis: number[];
+	fields: Omit<Parameters<typeof evaluateCreatorOrdinaryFinishingCapacityTemplate>[0], "proof">;
+} {
 	const { material, metadata, adoption, issuancePhases, signingFrames } = quote;
 	// This is the exact existing ordinary proof charge basis, projected without
 	// spending any charge before a conservative continuation is selected.
@@ -4849,9 +4869,7 @@ export async function bindCreatorLiveClose(
 		let derivedCommitment: Awaited<ReturnType<typeof deriveCloseSetHistoryCommitment>> | undefined;
 		let durableReplay: Readonly<{ verify(): Promise<boolean> }> | undefined;
 		let archivePreparation: Awaited<ReturnType<typeof prepareCreatorClosedArchiveAppend>> | undefined;
-		let archiveAccounting:
-			| import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting
-			| undefined;
+		let archiveAccounting: CreatorClosedRollbackProofAccounting | undefined;
 		let checkArchiveSourceCurrency: (() => Promise<void>) | undefined;
 		let promotionSource: CreatorForwardPromotionSourceMaterial | undefined;
 		let promotionSourceIdentity: Uint8Array | undefined;
@@ -6257,7 +6275,15 @@ export async function bindCreatorLiveClose(
 						}),
 					archivePreparation === undefined
 						? undefined
-						: (() => {
+						: ((): Readonly<{
+								archiveStore: ArchiveStorage;
+								accounting: CreatorClosedRollbackProofAccounting;
+								currentTrust: CurrentAnchorTrust;
+								checkSourceCurrency(): Promise<void>;
+								exactCanonicalCutValueBytes: Uint8Array;
+								exactCanonicalCommitQcBytes: Uint8Array;
+								exactCanonicalTrustStateRecordBytes: Uint8Array;
+							}> => {
 								if (
 									archive === undefined ||
 									archiveAccounting === undefined ||

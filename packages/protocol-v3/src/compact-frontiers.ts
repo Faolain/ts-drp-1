@@ -351,7 +351,7 @@ export function encodeCompactFrontiers(
 		}
 		for (let i = 0; i < bitmap.byteLength; i++) out.push(bitmap[i]);
 		for (const entry of entries) {
-			if (anyAdmissionEpoch) writeVarUint(out, entry.admissionEpoch!);
+			if (entry.admissionEpoch !== null) writeVarUint(out, entry.admissionEpoch);
 			writeBigVarUint(out, entry.seq === null ? BI_ZERO : BigInt(entry.seq) + BI_ONE);
 			if (anyHeadDigest) {
 				if (entry.headDigestBytes !== null) {
@@ -367,7 +367,7 @@ export function encodeCompactFrontiers(
 			const entry = entries[i];
 			const delta = i === 0 ? entry.aclIndex : entry.aclIndex - entries[i - 1].aclIndex - 1;
 			writeVarUint(out, delta);
-			if (anyAdmissionEpoch) writeVarUint(out, entry.admissionEpoch!);
+			if (entry.admissionEpoch !== null) writeVarUint(out, entry.admissionEpoch);
 			writeBigVarUint(out, entry.seq === null ? BI_ZERO : BigInt(entry.seq) + BI_ONE);
 			if (anyHeadDigest) {
 				if (entry.headDigestBytes !== null) {
@@ -561,8 +561,8 @@ export function decodeCompactFrontiers(
 			})
 		);
 		frontiers.push(Object.freeze([member.author, admittedAuthorSequence] as const));
-		if (hasAdmissionEpochs) {
-			settlementFrontiers.push(Object.freeze([member.author, admissionEpoch!, admittedAuthorSequence] as const));
+		if (admissionEpoch !== null) {
+			settlementFrontiers.push(Object.freeze([member.author, admissionEpoch, admittedAuthorSequence] as const));
 		}
 	}
 

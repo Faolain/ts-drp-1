@@ -79,7 +79,7 @@ describe("supported SDK room storage host", () => {
 	});
 
 	it("refuses a malformed combined factory rather than silently falling back", () => {
-		const host = Object.fromEntries(factoryNames.map((name) => [name, () => Promise.resolve({})]));
+		const host = Object.fromEntries(factoryNames.map((name) => [name, (): Promise<object> => Promise.resolve({})]));
 		for (const value of [null, {}, true, 1]) {
 			expect(() =>
 				captureV3RoomStorageHost({ ...host, openCreatorSigningStores: value } as unknown as V3RoomStorageHost)

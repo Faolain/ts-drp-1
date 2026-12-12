@@ -31,15 +31,34 @@ function execute<T>(body: string, bindings: Record<string, unknown>): T {
 		withExactStandIns(bindings)
 	) as T;
 }
-const record = (bytes: Uint8Array): Record<string, any> => decodeCanonical(bytes) as Record<string, any>;
+type Effect = { exactCanonicalEpochVertexBytes: Uint8Array; exactCanonicalPreimageBytes: Uint8Array };
+type Preimage = Record<string, unknown> & {
+	author: string;
+	authorSequence: number;
+	settlementSource: { sourceSignature: Uint8Array; fromIntent: number };
+};
+type Application = {
+	material: {
+		currentOperations: unknown[];
+		protectedOperations: unknown[];
+		recoveryOperations: { bytes: Uint8Array }[];
+	};
+};
+type Capture = {
+	currentSignedPreimagesHaveSettlementSource: boolean;
+	currentJournalMaximumAuthorByteLength: number;
+	effects: Effect[];
+	completedNative: { preimage: Uint8Array }[];
+};
+const record = (bytes: Uint8Array): Preimage => decodeCanonical(bytes) as Preimage;
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0;
 const hex = (value: string): Uint8Array<ArrayBuffer> => Uint8Array.from(Buffer.from(value, "hex"));
 const equal = (a: unknown, b: unknown): boolean => sameBytes(encodeCanonical(a), encodeCanonical(b));
-const fields = execute<(input: any) => any>(
+const fields = execute<(input: object) => object>(
 	`${declaration(runtime, "creatorAuthenticatedEpochVertexFields")}\nreturn creatorAuthenticatedEpochVertexFields;`,
 	{}
 );
-const effect = execute<(row: any) => any>(
+const effect = execute<(value: ReturnType<typeof row>) => Effect | undefined>(
 	`${declaration(rollback, "creatorOrdinaryClosedApplicationEffectForSizing")}\nreturn creatorOrdinaryClosedApplicationEffectForSizing;`,
 	{
 		record,
@@ -48,7 +67,22 @@ const effect = execute<(row: any) => any>(
 		creatorAuthenticatedEpochVertexFields: fields,
 	}
 );
-function row(sequence = 3, source = true) {
+function row(
+	sequence = 3,
+	source = true
+): {
+	scope: { objectId: string; epoch: number; anchorDigest: string };
+	sourceKind: string;
+	vertexData: Preimage;
+	journalSequence: number;
+	vertexDigest: string;
+	author: string;
+	authorSequence: number;
+	profileId: string;
+	exactCanonicalNativeFrameBytes: Uint8Array;
+	exactCanonicalPreimageBytes: Uint8Array;
+	detachedSignature: Uint8Array<ArrayBuffer>;
+} {
 	const scope = { objectId: "room", epoch: 2, anchorDigest: "a".repeat(64) },
 		author = "b".repeat(64),
 		digest = String(sequence).repeat(64);
@@ -107,14 +141,14 @@ function materialFixture() {
 			exactArtifactBytes: Uint8Array.of(1),
 			canonicalBlueprintPackageBytes: Uint8Array.of(2),
 		};
-	const facts: any = {
+	const facts = {
 		frame: { accounting, input: { capturedCatalog: {} } },
 		sourceFacts: {
 			catalogDigest: "catalog",
 			blobs: [],
 			applicationControls: [],
 			applicationJournalRows: [captured],
-			sourceLinkedApplicationEffects: [],
+			sourceLinkedApplicationEffects: [] as Effect[],
 		},
 		current: {
 			runtime: { objectId: "room" },
@@ -127,8 +161,8 @@ function materialFixture() {
 				maxItems: 2048,
 			},
 			applicationControls: [],
-			sourceLinkedApplicationEffects: [],
-			currentApplicationPreimageBytes: [],
+			sourceLinkedApplicationEffects: [] as Effect[],
+			currentApplicationPreimageBytes: [] as Uint8Array[],
 			currentSignedPreimagesHaveSettlementSource: true,
 			pendingIngress: { roots: [] },
 			candidate: { exactCanonicalOperationBytes: encodeCanonical({ action: "placeBlock" }) },
@@ -140,7 +174,7 @@ function materialFixture() {
 			},
 		},
 	};
-	const input = execute<(facts: any) => any>(
+	const input = execute<(value: typeof facts) => Application | undefined>(
 		`${declaration(rollback, "creatorOrdinaryClosedJournalApplicationRowForSizing")}
 		${declaration(rollback, "creatorOrdinaryApplicationResourceMaterialForSizing")}
 		${declaration(rollback, "creatorOrdinaryApplicationResourceInput")}\nreturn creatorOrdinaryApplicationResourceInput;`,
@@ -164,25 +198,25 @@ function materialFixture() {
 describe("original-owner source-linked APP-effect data", () => {
 	it("preserves current, protected and pruned historical operations without granting source authority", () => {
 		const f = materialFixture(),
-			owned = effect(f.captured),
+			owned = expectPresent(effect(f.captured)),
 			preimage = f.captured.exactCanonicalPreimageBytes.slice();
 		f.facts.sourceFacts.sourceLinkedApplicationEffects = [owned];
-		f.facts.current.sourceLinkedApplicationEffects = [effect(f.captured)];
+		f.facts.current.sourceLinkedApplicationEffects = [expectPresent(effect(f.captured))];
 		f.facts.current.currentApplicationPreimageBytes = [preimage];
 		f.protectedMaterial.push(preimage, owned.exactCanonicalEpochVertexBytes);
-		const result = f.input(f.facts);
+		const result = expectPresent(f.input(f.facts));
 		expect(result.material.currentOperations).toEqual([{ action: "placeBlock", bytes: Uint8Array.of(3) }]);
 		expect(result.material.protectedOperations).toHaveLength(2);
 		expect(result.material.recoveryOperations).toEqual([{ action: "placeBlock", bytes: Uint8Array.of(3) }]);
 		result.material.recoveryOperations[0].bytes[0] = 255;
-		expect(f.input(f.facts).material.recoveryOperations[0].bytes).toEqual(Uint8Array.of(3));
+		expect(expectPresent(f.input(f.facts)).material.recoveryOperations[0].bytes).toEqual(Uint8Array.of(3));
 		expect(f.captured.exactCanonicalPreimageBytes).toEqual(preimage);
 		expect(record(preimage).settlementSource).toBeDefined(); // Full source proof is not stripped.
 	}, 60_000);
 	it("requires exact owned correspondence; neither eleven keys nor a source/control action confers authority", () => {
 		for (const change of ["missing", "altered", "conflicting", "frame", "scope", "profile"] as const) {
 			const f = materialFixture(),
-				owned = effect(f.captured);
+				owned = expectPresent(effect(f.captured));
 			f.facts.sourceFacts.sourceLinkedApplicationEffects = [owned];
 			if (change === "missing") f.facts.sourceFacts.sourceLinkedApplicationEffects = [];
 			if (change === "altered") owned.exactCanonicalPreimageBytes[0] ^= 1;
@@ -203,7 +237,9 @@ describe("original-owner source-linked APP-effect data", () => {
 			if (change === "scope") f.captured.scope = { ...f.captured.scope, epoch: 3 };
 			if (change === "profile") {
 				f.captured.profileId = "creator-trusted-v1";
-				f.facts.sourceFacts.sourceLinkedApplicationEffects = [effect(f.captured)].filter(Boolean);
+				f.facts.sourceFacts.sourceLinkedApplicationEffects = [effect(f.captured)].filter((value): value is Effect =>
+					Boolean(value)
+				);
 			}
 			expect(f.input(f.facts), change).toBeUndefined();
 		}
@@ -231,7 +267,16 @@ function captureFixture() {
 				sourceSignature: source.detachedSignature.slice(),
 			},
 		});
-	const issued = (value: ReturnType<typeof row>) => ({
+	const issued = (
+		value: ReturnType<typeof row>
+	): {
+		objectId: string;
+		author: string;
+		authorSequence: number;
+		digest: Uint8Array<ArrayBuffer>;
+		canonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+		signature: Uint8Array<ArrayBuffer>;
+	} => ({
 		objectId: "room",
 		author: value.author,
 		authorSequence: value.authorSequence,
@@ -239,7 +284,7 @@ function captureFixture() {
 		canonicalPreimageBytes: value.exactCanonicalPreimageBytes.slice(),
 		signature: value.detachedSignature.slice(),
 	});
-	const native: any = {
+	const native = {
 		issued: [issued(source), issued(target), issued(second)],
 		plans: [
 			{
@@ -267,7 +312,9 @@ function captureFixture() {
 		reads: [] as number[],
 		charges: [] as Uint8Array[],
 	};
-	const auth = (preimage: Uint8Array) => {
+	const auth = (
+		preimage: Uint8Array
+	): { digest: string; author: string; authorSequence: number; admitted: Preimage; vertex: object } => {
 		const pre = record(preimage),
 			owned = expectPresent([source, target, second].find((value) => value.authorSequence === pre.authorSequence));
 		return {
@@ -287,25 +334,39 @@ function captureFixture() {
 		};
 	};
 	const store = {
-		readIssued: async (_scope: any, sequence: number) => {
+		readIssued: (
+			_scope: unknown,
+			sequence: number
+		): Promise<{
+			envelope: {
+				canonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+				objectId: string;
+				author: string;
+				authorSequence: number;
+				digest: Uint8Array<ArrayBuffer>;
+				signature: Uint8Array<ArrayBuffer>;
+			};
+			issuedRecord: { sequence: number };
+			outboxEntry: { sequence: number };
+		}> => {
 			state.reads.push(sequence);
-			if (state.nativeError) throw new Error("original-native-failure");
-			const found = native.issued.find((value: any) => value.authorSequence === sequence);
-			return {
+			if (state.nativeError) return Promise.reject(new Error("original-native-failure"));
+			const found = expectPresent(native.issued.find((value) => value.authorSequence === sequence));
+			return Promise.resolve({
 				envelope: {
 					...found,
 					canonicalPreimageBytes: state.nativeMismatch ? Uint8Array.of(0) : found.canonicalPreimageBytes,
 				},
 				issuedRecord: { sequence },
 				outboxEntry: { sequence },
-			};
+			});
 		},
 	};
-	const registration: any = {
+	const registration = {
 		payload: {},
 		authorization: {},
 		issuanceScope: own,
-		closeVertices: new Map(),
+		closeVertices: new Map<string, object>(),
 		closeAuthors: new Map([
 			[target.vertexDigest, { author: target.author, authorSequence: 3, sourceAuthorized: true }],
 		]),
@@ -317,7 +378,13 @@ function captureFixture() {
 		},
 	};
 	const capture = execute<
-		(registration: any, journal: any[], native: any, accounting: any, parsed: any) => Promise<any>
+		(
+			owner: typeof registration,
+			rows: typeof journal,
+			image: typeof native,
+			book: typeof accounting,
+			parsed: typeof replayCapture
+		) => Promise<Capture | undefined>
 	>(
 		`${declaration(live, "captureCreatorOrdinarySourceLinkedApplicationEffects")}\nreturn captureCreatorOrdinarySourceLinkedApplicationEffects;`,
 		{
@@ -327,28 +394,32 @@ function captureFixture() {
 			sameBytes,
 			ObjectFreeze: Object.freeze,
 			Uint8ArrayConstructor: Uint8Array,
-			authenticateRecoveryVertex: (_payload: any, _auth: any, pre: Uint8Array) => auth(pre),
+			authenticateRecoveryVertex: (_payload: unknown, _auth: unknown, pre: Uint8Array) => auth(pre),
 			verifyPortableSettlementSource: () => state.portable,
-			verifyLocalNativeSettlementSource: async () => {
+			verifyLocalNativeSettlementSource: () => {
 				state.localChecks++;
-				return state.local;
+				return Promise.resolve(state.local);
 			},
 			creatorOriginalIssuanceStore: () => store,
 			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
 				a.objectId === b.objectId && a.author === b.author,
-			outboxRowSnapshot: ({ commit }: any, scope: any) => (commit === null ? undefined : { ...commit.envelope, scope }),
-			classifyRebaseRow: (_registration: any, snapshot: any) =>
+			outboxRowSnapshot: (
+				{ commit }: { commit: Awaited<ReturnType<typeof store.readIssued>> | null },
+				scope: DurableIssueScope
+			) => (commit === null ? undefined : { ...commit.envelope, scope }),
+			classifyRebaseRow: (_registration: unknown, snapshot: { canonicalPreimageBytes: Uint8Array }) =>
 				state.classify ? { row: snapshot, authenticated: auth(snapshot.canonicalPreimageBytes) } : undefined,
 			validRebaseRow: () => state.classify,
 			createCreatorCensusVertexFacts: () => ({}),
-			createOwnEpochFenceReader: () => async () => new Map(),
-			ownSourceSettlementIsComplete: async () => {
+			createOwnEpochFenceReader: (): (() => Promise<Map<string, unknown>>) => (): Promise<Map<string, unknown>> =>
+				Promise.resolve(new Map<string, unknown>()),
+			ownSourceSettlementIsComplete: () => {
 				state.completions++;
-				return state.complete;
+				return Promise.resolve(state.complete);
 			},
 		}
 	);
-	const journal: any[] = [
+	const journal = [
 		{
 			journalSequence: 0,
 			sourceKind: "received",
@@ -370,7 +441,7 @@ function captureFixture() {
 		registration,
 		journal,
 		replayCapture,
-		run: () => capture(registration, journal, native, accounting, replayCapture),
+		run: (): Promise<Capture | undefined> => capture(registration, journal, native, accounting, replayCapture),
 	};
 }
 describe("same held invocation source/completion capture", () => {
@@ -387,7 +458,7 @@ describe("same held invocation source/completion capture", () => {
 	});
 	it("uses original source and complete-chunk verifiers, charges full leaves and isolates returned bytes", async () => {
 		const f = captureFixture(),
-			result = await f.run();
+			result = expectPresent(await f.run());
 		expect(result.currentSignedPreimagesHaveSettlementSource).toBe(true);
 		expect(result.currentJournalMaximumAuthorByteLength).toBe(encodeCanonical(f.target.author).byteLength);
 		expect(result.effects).toHaveLength(2);
@@ -407,7 +478,7 @@ describe("same held invocation source/completion capture", () => {
 		).toBe(true);
 		result.completedNative[0].preimage[0] ^= 1;
 		result.effects[0].exactCanonicalPreimageBytes[0] ^= 1;
-		expect((await f.run()).completedNative[0].preimage).toEqual(f.target.exactCanonicalPreimageBytes);
+		expect(expectPresent(await f.run()).completedNative[0].preimage).toEqual(f.target.exactCanonicalPreimageBytes);
 	});
 	it("refuses missing authority, incomplete chunks, mismatches and unpaid material; native failures remain fatal", async () => {
 		for (const change of [
@@ -451,7 +522,7 @@ function completedFixture() {
 		signature: source.detachedSignature,
 	};
 	const chunks = [3, 4].map((sequence, index) => ({ replacementSequence: sequence, throughIntent: index + 1 }));
-	const plan: any = {
+	const plan = {
 		entries: [
 			{
 				sourceSequence: 2,
@@ -506,11 +577,23 @@ function completedFixture() {
 		])
 	);
 	const store = {
-		readSettlementPlan: () => Promise.resolve(plan),
-		readIssued: async (_scope: any, sequence: number) => {
+		readSettlementPlan: (): Promise<typeof plan> => Promise.resolve(plan),
+		readIssued: (
+			_scope: unknown,
+			sequence: number
+		): Promise<{
+			envelope: {
+				scope: { objectId: string; author: string };
+				authorSequence: number;
+				digest: Uint8Array<ArrayBuffer>;
+				canonicalPreimageBytes: Uint8Array;
+				signature: Uint8Array<ArrayBuffer>;
+			};
+			issuedRecord: { sequence: number };
+		} | null> => {
 			state.reads.push(sequence);
-			if (state.fail) throw new Error("original-native-failure");
-			return commits.get(sequence) ?? null;
+			if (state.fail) return Promise.reject(new Error("original-native-failure"));
+			return Promise.resolve(commits.get(sequence) ?? null);
 		},
 	};
 	const registration = {
@@ -520,7 +603,7 @@ function completedFixture() {
 			input: {
 				settlementPolicy: {
 					blueprintDigest: "blueprint",
-					derive: () => ({
+					derive: (): { disposition: string; operations: unknown[] } => ({
 						disposition: "rebase",
 						operations: targets.map((target) => record(target.canonicalPreimageBytes).operation),
 					}),
@@ -538,7 +621,15 @@ function completedFixture() {
 			.find((value) => ts.isIdentifier(value.name) && value.name.text === "PORTABLE_SETTLEMENT_SOURCE_KEYS")
 	);
 	const sourceKeys = execute<readonly string[]>(`return ${expectPresent(sourceKeysNode.initializer).getText()};`, {});
-	const api = execute<(registration: any, selected: any, plan: any, vertexFacts?: any, book?: any) => Promise<boolean>>(
+	const api = execute<
+		(
+			owner: typeof registration,
+			selection: typeof selected,
+			current: typeof plan,
+			vertexFacts?: unknown,
+			accounting?: typeof book
+		) => Promise<boolean>
+	>(
 		`
 		${declaration(live, "verifyNestedNativeSource")}
 		${declaration(live, "ownSourceSettlementIsComplete")}\nreturn ownSourceSettlementIsComplete;`,
@@ -550,17 +641,19 @@ function completedFixture() {
 			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
 				a.objectId === b.objectId && a.author === b.author,
 			AUTHOR_FENCE_ACTION: "$drp.author-fence.v1",
-			settlementSourceOperations: (_payload: any, operation: any) => [operation],
-			derivePolicySettlement: (policy: any, operations: any) => policy.derive(operations),
+			settlementSourceOperations: (_payload: unknown, operation: unknown) => [operation],
+			derivePolicySettlement: (policy: { derive(input: unknown): unknown }, operations: unknown) =>
+				policy.derive(operations),
 			creatorOriginalIssuanceStore: () => store,
 			isObject: (value: unknown) => value !== null && typeof value === "object",
 			PORTABLE_SETTLEMENT_SOURCE_KEYS: sourceKeys,
-			snapshotClosedRecord: (value: any, keys: readonly string[]) =>
+			snapshotClosedRecord: (value: object, keys: readonly string[]) =>
 				Reflect.ownKeys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key))
 					? { ...value }
 					: undefined,
-			outboxRowSnapshot: ({ commit }: any) => (commit === null ? undefined : commit.envelope),
-			classifyRebaseRow: (_registration: any, value: any) => ({
+			outboxRowSnapshot: ({ commit }: { commit: Awaited<ReturnType<typeof store.readIssued>> }) =>
+				commit === null ? undefined : commit.envelope,
+			classifyRebaseRow: (_registration: unknown, value: typeof sourceRow) => ({
 				row: value,
 				authenticated: {
 					author: scope.author,
@@ -657,8 +750,18 @@ describe("original V1 producer completed-native gates", () => {
 		const issued = expectPresent(loops.find((node) => node.expression.getText(tree) === "rows.issued")).getText(tree);
 		const state = { terminal: true };
 		const api = execute<{
-			slots(registration: any, vertices: any, sourceLinkedApplicationCapture: any, scope: any): any;
-			issued(rows: any, sourceLinkedApplicationCapture: any, scope: any, epoch: number): any;
+			slots(
+				owner: typeof registration,
+				values: typeof vertices,
+				sourceLinkedApplicationCapture: typeof correspondence,
+				current: typeof scope
+			): true | undefined;
+			issued(
+				rows: { issued: (typeof native)[] },
+				sourceLinkedApplicationCapture: typeof correspondence,
+				current: typeof scope,
+				epoch: number
+			): true | undefined;
 		}>(
 			`
 			return {
@@ -704,7 +807,7 @@ describe("original V1 producer completed-native gates", () => {
 		expect(api.slots(registration, vertices, correspondence, scope)).toBe(true);
 		expect(api.issued({ issued: [native] }, correspondence, scope, 2)).toBe(true);
 		for (const change of ["missing", "digest", "sequence"] as const) {
-			const changed = decodeCanonical(encodeCanonical(correspondence)) as any;
+			const changed = decodeCanonical(encodeCanonical(correspondence)) as typeof correspondence;
 			if (change === "missing") changed.completedNative = [];
 			if (change === "digest") changed.completedNative[0].digest = "d".repeat(64);
 			if (change === "sequence") changed.completedNative[0].authorSequence = 4;

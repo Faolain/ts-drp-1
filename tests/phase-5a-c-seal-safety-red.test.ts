@@ -7,7 +7,6 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { nativePremise } from "./fixtures/signing-admission.js";
 import { installInput, makeCertifiedGenesis } from "./fixtures/phase-3b-v3/certified-genesis-contract.js";
 import {
 	ANCHOR,
@@ -30,11 +29,12 @@ import {
 	REPOSITORY_ROOT,
 } from "./fixtures/phase-5-v3/seal-fixture.js";
 import { EXPECTED_EXPORTS, type SealStorePort } from "./fixtures/phase-5-v3/seal-types.js";
+import { nativePremise } from "./fixtures/signing-admission.js";
 import {
-	type SigningNativeRead,
 	consumeSealVoteIntent,
 	mintSealStorePort,
 	resolveSealVoterEnrollment,
+	type SigningNativeRead,
 } from "../packages/seal/src/storage-port.js";
 
 interface SafetyContract {
@@ -109,24 +109,28 @@ function boundSealIdentity(
 
 // The in-memory oracle has no concurrent writer. Still require a genuine enrollment,
 // check its scope on every signing read, and fail after release.
-async function acquireSigningAdmission(enrollment: unknown): Promise<SigningNativeRead> {
+function acquireSigningAdmission(enrollment: unknown): Promise<SigningNativeRead> {
 	const identity = resolveSealVoterEnrollment(enrollment);
-	if (identity === undefined) throw new Error("untrusted enrollment");
+	if (identity === undefined) return Promise.reject(new Error("untrusted enrollment"));
 	let released = false;
-	return {
+	return Promise.resolve<SigningNativeRead>({
 		incarnation: "incarnation-A",
-		async check() {
-			if (released) throw new Error("READ_RELEASED");
+		check(): Promise<void> {
+			if (released) return Promise.reject(new Error("READ_RELEASED"));
+			return Promise.resolve();
 		},
-		async checkSigningScope({ epoch, signerId }: { epoch: number; signerId: string }) {
-			return epoch === identity.epoch && signerId === identity.signerId
-				? { ok: true as const }
-				: { ok: false as const, reason: "SIGNING_SCOPE_MISMATCH" };
+		checkSigningScope({ epoch, signerId }): ReturnType<SigningNativeRead["checkSigningScope"]> {
+			return Promise.resolve(
+				epoch === identity.epoch && signerId === identity.signerId
+					? { ok: true as const }
+					: { ok: false as const, reason: "SIGNING_SCOPE_MISMATCH" }
+			);
 		},
-		async release() {
+		release(): Promise<void> {
 			released = true;
+			return Promise.resolve();
 		},
-	};
+	});
 }
 
 function createOracleStore(

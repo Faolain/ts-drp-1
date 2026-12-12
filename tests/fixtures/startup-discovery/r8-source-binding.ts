@@ -1,6 +1,7 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { verifySnapshotStreamWithReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
+import type { DurableIssuanceOutboxRecord, DurableIssueCommit, DurableLineage } from "@ts-drp/issuance-store";
 import {
 	encodeJournalRetirementControl,
 	LIVE_JOURNAL_ANCHOR_READ_MAX_BYTES,
@@ -63,6 +64,15 @@ import { ScriptedSnapshotChunkPort } from "../phase-4c-v3/snapshot-pull-transpor
 import { createTransientPayloadApplication } from "../phase-6b-d110c-0c1f5b/transient-payload-application.js";
 import { stable } from "../snapshot-recovery-owner/contract.js";
 
+function checkOwnerJoins(
+	results: readonly PromiseSettledResult<unknown>[],
+	detail: string,
+	prior: readonly unknown[] = []
+): void {
+	const failures = results.flatMap((row) => (row.status === "rejected" ? [row.reason as unknown] : []));
+	if (failures.length) throw new AggregateError([...prior, ...failures], detail);
+}
+
 function requireValue<T>(value: T | undefined, detail: string): T {
 	if (value === undefined) throw new Error(detail);
 	return value;
@@ -95,8 +105,7 @@ async function copyInheritedSnapshot(
 			Promise.resolve().then(() => source.release()),
 			Promise.resolve().then(() => old.release()),
 		]);
-		const faults = joined.flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
-		if (faults.length) throw new AggregateError(faults, "original migration byte ports failed to join");
+		checkOwnerJoins(joined, "original migration byte ports failed to join");
 	}
 }
 
@@ -153,8 +162,7 @@ async function appendUnknownInheritedSnapshot(
 				joins.push({ owner: value.owner, ok: true });
 			})
 		);
-		const faults = joined.flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
-		if (faults.length) throw new AggregateError(faults, "unknown authentic source owners failed to join");
+		checkOwnerJoins(joined, "unknown authentic source owners failed to join");
 	}
 }
 
@@ -497,7 +505,12 @@ async function runInheritedMigration(
 		}
 		issuance = await createBrowserDurableIssuanceStore({ primaryDatabaseName: identity });
 		journal = await createBrowserDurableLiveJournalStore({ primaryDatabaseName: identity });
-		const pendingApplicationState = async () => {
+		const pendingApplicationState = async (): Promise<{
+			lineage: DurableLineage;
+			issued: (DurableIssueCommit | null)[];
+			outbox: readonly DurableIssuanceOutboxRecord[];
+			journal: readonly Uint8Array[];
+		}> => {
 			const store = requireValue(issuance, "migration issuance store absent");
 			const issueScope = { objectId: boot.objectId, author: input.author },
 				lineage = await store.readLineage(issueScope);
@@ -584,7 +597,7 @@ async function runInheritedMigration(
 						signingReadiness.push(await requireValue(inherited, "missing inherited snapshot store").recoveryStatus());
 						return coldInput.signRegisteredVertexDigest(value);
 					},
-					onAcceptedVertex: async (vertex) => {
+					onAcceptedVertex: (vertex) => {
 						delivered.push({
 							authorSequence: vertex.authorSequence,
 							digest: hex(vertex.digest),
@@ -592,6 +605,7 @@ async function runInheritedMigration(
 							epoch: vertex.epoch,
 							anchor: vertex.anchor,
 						});
+						return Promise.resolve();
 					},
 				});
 				await waitForV3RoomStartupForDiagnostics(room);
@@ -789,9 +803,9 @@ async function runInheritedMigration(
 		observeMaturePhase(phase);
 		let signCalls = 0;
 		const delivered: Record<string, unknown>[] = [];
-		const signer = async (value: Uint8Array): Promise<Uint8Array> => {
+		const signer = (value: Uint8Array): Promise<Uint8Array> => {
 			signCalls++;
-			return ed25519.sign(value, seed(identity));
+			return Promise.resolve(ed25519.sign(value, seed(identity)));
 		};
 		const reopenCurrent = (
 			snapshotStore = requireValue(inherited, "inherited owner absent")
@@ -1234,8 +1248,7 @@ async function runInheritedMigration(
 				joins.push({ owner: owner.name, ok: true });
 			})
 		);
-		const faults = [...stopped, ...joined].flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
-		if (faults.length) throw new AggregateError(faults, "original inherited migration native owners failed to join");
+		checkOwnerJoins([...stopped, ...joined], "original inherited migration native owners failed to join");
 		observeMaturePhase("original-native-cleanup:joined");
 	}
 	return { ...result, joins };
@@ -1272,7 +1285,7 @@ async function runHealthyTerminalMigration(
 		exactCanonicalProfileBytes: boot.invite.exactCanonicalProfileBytes,
 		exactCanonicalSignerSetBytes: boot.invite.exactCanonicalSignerSetBytes,
 		objectId: targetObjectId,
-		signGenesisAnchorDigest: async (value) => ed25519.sign(value, seed(identity)),
+		signGenesisAnchorDigest: (value) => Promise.resolve(ed25519.sign(value, seed(identity))),
 	});
 	let floor = await createBrowserRoomHeadAuthority({
 		databaseName: identity + "--startup-floor",
@@ -1440,8 +1453,7 @@ async function runHealthyTerminalMigration(
 				joins.push({ owner: value.owner, ok: true });
 			})
 		);
-		const faults = joined.flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
-		if (faults.length) throw new AggregateError(faults, "original terminal migration native owners failed to join");
+		checkOwnerJoins(joined, "original terminal migration native owners failed to join");
 	}
 	return { ...result, joins };
 }
@@ -1510,7 +1522,18 @@ export async function runSourceBinding(
 		| "stalled-ingress-barrier"
 		| "replay-read-budget",
 	sourcePayloadBytes = 0
-) {
+): Promise<
+	Record<string, unknown> & {
+		joins: Record<string, unknown>[];
+		resourceWorkload: {
+			sourcePayloadBytes: number;
+			sourceTextBytes: number[];
+			phaseDurations: { phase: string; milliseconds: number }[];
+		};
+		resourceObservations: Record<string, unknown>[];
+		resourceQualification: string;
+	}
+> {
 	if (
 		!Number.isSafeInteger(sourcePayloadBytes) ||
 		sourcePayloadBytes < 0 ||
@@ -1562,7 +1585,7 @@ export async function runSourceBinding(
 		}),
 		exactCanonicalSignerSetBytes: encodeCanonical(signers),
 		objectId,
-		signGenesisAnchorDigest: async (value) => ed25519.sign(value, seed(creatorIdentity)),
+		signGenesisAnchorDigest: (value) => Promise.resolve(ed25519.sign(value, seed(creatorIdentity))),
 	});
 	const creatorBoot: Bootstrap = {
 		identity: creatorIdentity,
@@ -1647,7 +1670,8 @@ export async function runSourceBinding(
 		ahe = await createBrowserAheDurableStore({ databaseName: creatorIdentity + "--ahe" });
 		snapshot = await createBrowserSnapshotQuarantineStore({ primaryDatabaseName: creatorIdentity });
 		const scope = { author: recipientAuthor, objectId };
-		const signer = async (value: Uint8Array): Promise<Uint8Array> => ed25519.sign(value, seed(recipientIdentity));
+		const signer = (value: Uint8Array): Promise<Uint8Array> =>
+			Promise.resolve(ed25519.sign(value, seed(recipientIdentity)));
 		const transformed = [
 			{ action: "message", clientOperationId: "owned-a", text: "transformed-" + sourceTexts[0] },
 			{ action: "message", clientOperationId: "owned-b", text: "transformed-" + sourceTexts[1] },
@@ -1869,9 +1893,10 @@ export async function runSourceBinding(
 			const beforeCalls = { readiness: replayReadinessCalls, pages: replayPageCalls };
 			let censusBytes = 0,
 				proofByteCharge = 0;
-			await source.withDependencies(async (read, charge) => {
+			await source.withDependencies((read, charge) => {
 				censusBytes = read.readExactCanonicalCensus().byteLength;
 				proofByteCharge = charge;
+				return Promise.resolve();
 			});
 			const dependencyCalls = {
 				readiness: replayReadinessCalls - beforeCalls.readiness,
@@ -2408,8 +2433,9 @@ export async function runSourceBinding(
 				if (!transition.ok) throw new Error("required terminal control refused:" + JSON.stringify(transition));
 				const resumed = transition.capability.resume();
 				let afterJoin = false;
-				await source.withDependencies(async () => {
+				await source.withDependencies(() => {
 					afterJoin = true;
+					return Promise.resolve();
 				});
 				const prefix = await source.issueReplacement(localInput);
 				const suffix = await source.issueReplacement({
@@ -2947,7 +2973,7 @@ export async function runSourceBinding(
 					authorSequence: fence.authorSequence,
 				};
 				const currentAppend = await native.appendAccepted(currentRow);
-				const checkpoint = async () => {
+				const checkpoint = async (): Promise<{ imageDigest: string; controlBytes: Uint8Array | null }> => {
 					if (!native.readRetirementImage) throw Error("journal checkpoint reader absent");
 					const image = await native.readRetirementImage({ objectId });
 					if (!image.ok) throw new Error("journal checkpoint unavailable");
@@ -3126,9 +3152,7 @@ export async function runSourceBinding(
 				joins.push({ owner: owner.name, ok: true });
 			})
 		);
-		const faults = completed.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
-		if (faults.length)
-			throw new AggregateError(failed ? [primary, ...faults] : faults, "source-binding original owner joins");
+		checkOwnerJoins(completed, "source-binding original owner joins", failed ? [primary] : []);
 	}
 	return {
 		...result,
@@ -3253,12 +3277,13 @@ async function runReceivedPending(identity: string): Promise<Record<string, unkn
 						const inbound: SnapshotChunkProtocolStream = {
 							peerId: "receiver",
 							abort: () => undefined,
-							close: async () => undefined,
-							read: async () => {
-								throw new Error("material control reread");
+							close: () => Promise.resolve(),
+							read: () => {
+								return Promise.reject(new Error("material control reread"));
 							},
-							write: async (frame) => {
+							write: (frame) => {
 								frames.push(Uint8Array.from(frame));
+								return Promise.resolve();
 							},
 						};
 						if (!(await materialServer.control(inbound, bytes)))
@@ -3274,8 +3299,9 @@ async function runReceivedPending(identity: string): Promise<Record<string, unkn
 			issuanceDatabaseName: receiverIdentity,
 			migrationDatabaseNamespace: receiverIdentity,
 			roomHeadAuthority: receiverFloor,
-			onAcceptedVertex: async (vertex: Parameters<NonNullable<typeof input.onAcceptedVertex>>[0]): Promise<void> => {
+			onAcceptedVertex: (vertex: Parameters<NonNullable<typeof input.onAcceptedVertex>>[0]): Promise<void> => {
 				deliveries.push({ sequence: vertex.authorSequence, digest: hex(vertex.digest), operation: vertex.operation });
+				return Promise.resolve();
 			},
 			openTransport: (id: string): ReturnType<ReturnType<typeof transport>> => {
 				const port = requireValue(recipientPort, "received transport absent"),
@@ -3548,8 +3574,7 @@ async function runReceivedPending(identity: string): Promise<Record<string, unkn
 				joins.push({ owner: owner.owner, ok: true });
 			})
 		);
-		const failures = joined.flatMap((row) => (row.status === "rejected" ? [row.reason] : []));
-		if (failures.length) throw new AggregateError(failures, "received pending owners failed to join");
+		checkOwnerJoins(joined, "received pending owners failed to join");
 	}
 }
 /** Existing public room buffer, actual native signing and unchanged signed pending limits. */
@@ -3685,8 +3710,7 @@ async function runRoomPendingBytes(identity: string): Promise<Record<string, unk
 			Promise.resolve().then(() => native?.close()),
 			Promise.resolve().then(() => floor?.close()),
 		]);
-		const faults = joined.flatMap((row) => (row.status === "rejected" ? [row.reason] : []));
-		if (faults.length) throw new AggregateError(faults, "public pending original owners failed to join");
+		checkOwnerJoins(joined, "public pending original owners failed to join");
 	}
 }
 Object.assign(globalThis, {

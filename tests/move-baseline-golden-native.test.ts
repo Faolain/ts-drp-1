@@ -73,8 +73,8 @@ it.skipIf(env.MB_GOLDEN !== "1")(
 				return timed(`${role}.issue`, endpoint.issue as never)(...args);
 			};
 			wrapped.receive = timed(role === "creator" ? "creator.admit" : "writer.receive", endpoint.receive as never);
-			wrapped.seal = async () => {
-				throw STOP;
+			wrapped.seal = () => {
+				return Promise.reject(STOP);
 			};
 			return wrapped as unknown as RoleEndpoint;
 		};

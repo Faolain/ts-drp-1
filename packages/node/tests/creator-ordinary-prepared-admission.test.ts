@@ -498,9 +498,9 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 				creatorOrdinaryIssuanceSourceIdentity: () => f.state.identity,
 				creatorOrdinaryPreparedNativeCurrent: f.functions.creatorOrdinaryPreparedNativeCurrent,
 				lowerHexDigest: (bytes: Uint8Array) => (bytes[0] === 1 ? "one" : undefined),
-				readCreatorReplayRows: async () => {
+				readCreatorReplayRows: () => {
 					f.state.replay++;
-					throw failure;
+					return Promise.reject(failure);
 				},
 			}
 		);
@@ -537,7 +537,24 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 });
 
 describe("same ordinary integrity owner with mutable plain DATA", () => {
-	function guard(value: unknown, initialEncodes = 2) {
+	function guard(
+		value: unknown,
+		initialEncodes = 2
+	): {
+		intact(): boolean;
+		state: {
+			encodes: number;
+			key: Uint8Array<ArrayBuffer>;
+			identity: object;
+			live: boolean;
+			replay: number;
+			resolves: number;
+			onResolve: (() => void) | undefined;
+			beforeEncode: ((value: unknown) => void) | undefined;
+			afterEncode: ((value: unknown) => void) | undefined;
+		};
+		capturedEncodes: number;
+	} {
 		const f = fixture(),
 			before = f.state.encodes;
 		const intact = f.functions.captureCreatorOrdinaryDimensionIntegrity(value) as () => boolean;
@@ -791,7 +808,7 @@ describe("same ordinary integrity owner with mutable plain DATA", () => {
 			target = { count: 1 };
 		let mutate = true;
 		const value = new Proxy(target, {
-			getOwnPropertyDescriptor(object, key) {
+			getOwnPropertyDescriptor(object, key): PropertyDescriptor | undefined {
 				const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
 				if (key === "count" && mutate) {
 					mutate = false;

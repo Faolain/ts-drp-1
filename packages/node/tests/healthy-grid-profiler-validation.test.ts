@@ -36,14 +36,31 @@ const {
 	code +
 		";return {validateCriticalCpuProfile,validateCriticalCoverage,selectCriticalTraceCategories,criticalCaptureModes,verifiedCriticalSourceReuse};"
 )();
-const valid = () => ({
+const valid = (): {
+	nodes: ({ id: number; children: number[] } | { id: number; children?: undefined })[];
+	startTime: number;
+	endTime: number;
+	samples: number[];
+	timeDeltas: number[];
+} => ({
 	nodes: [{ id: 1, children: [2] }, { id: 2 }],
 	startTime: 100,
 	endTime: 200,
 	samples: [1, 2, 2],
 	timeDeltas: [0, 30, 40],
 });
-const validCoverage = () => ({
+const validCoverage = (): {
+	timestamp: number;
+	result: {
+		scriptId: string;
+		url: string;
+		functions: {
+			functionName: string;
+			ranges: { startOffset: number; endOffset: number; count: number }[];
+			isBlockCoverage: boolean;
+		}[];
+	}[];
+} => ({
 	timestamp: 1.5,
 	result: [
 		{

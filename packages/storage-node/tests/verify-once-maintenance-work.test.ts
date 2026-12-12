@@ -1,3 +1,5 @@
+import type * as canonicalModule from "@ts-drp/canonical";
+import type * as exactModule from "@ts-drp/canonical/exact";
 import {
 	type AheRetirementPreparation,
 	decodeAheRetirementControl,
@@ -21,14 +23,14 @@ import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 // points: control admission (acquire), image point reads and control compare.
 const work = vi.hoisted(() => ({ encode: 0, decode: 0, hash: 0 }));
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const original = await importOriginal<typeof canonicalModule>();
 	return {
 		...original,
 		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>): Uint8Array<ArrayBufferLike> => {
 			work.encode++;
 			return original.encodeCanonical(...args);
 		},
-		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>): unknown => {
 			work.decode++;
 			return original.decodeCanonical(...args);
 		},
@@ -39,10 +41,12 @@ vi.mock("@ts-drp/canonical", async (importOriginal) => {
 	};
 });
 vi.mock("@ts-drp/canonical/exact", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical/exact")>();
+	const original = await importOriginal<typeof exactModule>();
 	return {
 		...original,
-		decodeCanonicalExactness: (...args: Parameters<typeof original.decodeCanonicalExactness>) => {
+		decodeCanonicalExactness: (
+			...args: Parameters<typeof original.decodeCanonicalExactness>
+		): ReturnType<typeof original.decodeCanonicalExactness> => {
 			work.decode++;
 			return original.decodeCanonicalExactness(...args);
 		},
@@ -165,7 +169,7 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 			expect(compare).toEqual({ encode: 4, decode: 1, hash: 0 });
 			// Held bytes are exactly the canonical encoding of the readback.
 			const readback = must(await f.control(f.objectId));
-			expect(encodeAheRetirementControl(readback!)).toEqual(f.controlRow());
+			expect(encodeAheRetirementControl(required(readback))).toEqual(f.controlRow());
 		} finally {
 			await f.dispose();
 		}
@@ -223,7 +227,7 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 				.run(encodeAheRetirementControl({ ...control, revision: control.revision + 5 }), f.objectId);
 			const reopened = createSqliteAheDurableStore({ filename });
 			try {
-				const after = must(await reopened.readRetirementImage!(f.objectId));
+				const after = must(await required(reopened.readRetirementImage).call(reopened, f.objectId));
 				expect(after.control?.revision).toBe(control.revision + 5);
 				expect(after.imageDigest).toBe(before.imageDigest);
 			} finally {
@@ -248,7 +252,9 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 			const born = must(await store.acquireRetirementControl(selector));
 			await born.release();
 			const first = must(await store.readRetirementImage(selector));
-			const [second, journal] = await measure(async () => must(await store.readRetirementImage!(selector)));
+			const [second, journal] = await measure(async () =>
+				must(await required(store.readRetirementImage).call(store, selector))
+			);
 			console.info("journal image point steady-state control work", JSON.stringify(journal));
 			expect(second.control).toEqual(first.control);
 			expect(second.control).not.toBe(first.control);
@@ -271,3 +277,8 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 		}
 	});
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

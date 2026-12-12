@@ -1,3 +1,4 @@
+import type * as CanonicalModule from "@ts-drp/canonical";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	applyPreparedBlueprintOperation,
@@ -12,12 +13,13 @@ import {
 	prepareBlueprintRuntime,
 	type PreparedBlueprintRuntime,
 } from "../../protocol-v3/src/public.js";
+import type { BlueprintStateMachineInput } from "../src/blueprint-fold.js";
 import { BlueprintStateMachine, foldBlueprintEpoch } from "../src/blueprint-fold.js";
 import type { EpochVertex } from "../src/types.js";
 
 const calls = vi.hoisted(() => ({ stateHash: 0 }));
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const actual = await importOriginal<typeof CanonicalModule>();
 	return {
 		...actual,
 		hashDomain: (...args: Parameters<typeof actual.hashDomain>): Uint8Array<ArrayBufferLike> => {
@@ -48,7 +50,7 @@ function runtime(): Promise<PreparedBlueprintRuntime> {
 	})());
 }
 const initial = { map: {}, set: [], total: 1 };
-function input(prepared: PreparedBlueprintRuntime, maxApplicationStateBytes?: number) {
+function input(prepared: PreparedBlueprintRuntime, maxApplicationStateBytes?: number): BlueprintStateMachineInput {
 	const bytes = encodeCanonical(initial);
 	return {
 		exactCanonicalInitialStateBytes: bytes,
@@ -84,7 +86,7 @@ class OracleMachine {
 		this.bytes = encodeCanonical(initial);
 		this.#value = decodeCanonical(this.bytes, this.#limits);
 	}
-	#validated(value: unknown) {
+	#validated(value: unknown): { bytes: Uint8Array; value: unknown } {
 		try {
 			const bytes = encodeCanonical(value, this.#limits);
 			return { bytes, value: decodeCanonical(bytes, this.#limits) };

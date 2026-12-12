@@ -90,7 +90,28 @@ const OFFER = Object.freeze({
  * @param withinMs - How long to wait.
  * @returns The install time in ms, the member's stats and the link.
  */
-async function strandedMember(link: Link, withinMs: number) {
+async function strandedMember(
+	link: Link,
+	withinMs: number
+): Promise<{
+	installedAfterMs: number | undefined;
+	stats: Readonly<{
+		announced: number;
+		answered: number;
+		requested: number;
+		received: number;
+		ignored: number;
+		installed: number;
+		refused: number;
+		oversize: number;
+		malformed: number;
+		lastError: string | undefined;
+		largestOfferBytes: number;
+		currencyAnswered: number;
+		currencyConfirmed: number;
+		behind: number;
+	}>;
+}> {
 	const [creatorChannel, memberChannel] = channelPair(link);
 	const creator = createV3RoomSuccessorDelivery({
 		role: "creator",
@@ -108,10 +129,12 @@ async function strandedMember(link: Link, withinMs: number) {
 	deliveries.push(creator, member);
 	let epoch = 0;
 	const room = {
-		authority: () => ({ epoch }),
+		authority: (): { epoch: number } => ({ epoch }),
 		connectedPeers: (): string[] => ["creator-peer"],
-		installCreatorSuccessor: async (): Promise<void> => {
+		installCreatorSuccessor: (): Promise<void> => {
 			epoch = 1;
+
+			return Promise.resolve();
 		},
 	};
 	creator.bind({ authority: () => ({ epoch: 1 }), connectedPeers: () => ["member-peer"] } as never);
@@ -130,7 +153,7 @@ it("a member whose pulls fail with a dial error still installs within a bounded 
 	const result = await strandedMember(link, 8_000);
 	console.log(`DELIVERY_LIVENESS dial-error ${JSON.stringify({ ...result, memberSends: link.memberSends })}`);
 	expect(result.installedAfterMs, "the member installed the creator's successor").toBeDefined();
-	expect(result.installedAfterMs!).toBeLessThan(8_000);
+	expect(result.installedAfterMs).toBeLessThan(8_000);
 	// Bounded pace: a handful of attempts, not a tight loop.
 	expect(link.memberSends).toBeLessThanOrEqual(6);
 	expect(result.stats.lastError).toContain("no valid addresses");

@@ -5,10 +5,6 @@ import { inspectCreatorTrustAdvance } from "@ts-drp/control-plane/creator-trust-
 import { inspectBoundedCreatorTrustAdvance } from "@ts-drp/control-plane/creator-trust-checkpoint-advance";
 import { type CurrentAnchorTrust, openCurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import {
-	openCreatorSettlementSourceTrust,
-	readCreatorSettlementSourceAnchor,
-} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import {
 	CREATOR_AUTHOR_ISSUANCE_FRONTIERS_GENESIS_SENTINEL,
 	CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND,
 	CREATOR_AUTHOR_SETTLEMENT_GENESIS_SENTINEL,
@@ -48,17 +44,21 @@ import {
 } from "@ts-drp/protocol-v3/creator-issuance-retirement";
 import {
 	captureCreatorSnapshotRecoveryRoles,
-	type CreatorSnapshotRecoveryRoles,
-	type CreatorSnapshotRecoveryScope,
 	captureForwardPromotion,
 	capturePromotionArray,
 	capturePromotionBytes,
 	capturePromotionRecord,
 	capturePromotionRef,
+	type CreatorSnapshotRecoveryRoles,
+	type CreatorSnapshotRecoveryScope,
 	type ForwardPromotion,
 	type PromotionControlRef,
 	type PromotionSource,
 } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
+import {
+	openCreatorSettlementSourceTrust,
+	readCreatorSettlementSourceAnchor,
+} from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import {
 	authorizeLatchedApplicationWrite,
 	type LatchedAclSnapshot,
@@ -69,8 +69,8 @@ import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
 import { decodeSnapshotManifest, snapshotChunkDigest } from "@ts-drp/protocol-v3/snapshot-transfer";
 import {
 	AHE_BOUNDED_READ_LIMITS,
-	decodeHeadRecordV1,
 	decodeGenerationRecordV1,
+	decodeHeadRecordV1,
 	digestBlob,
 	digestClosure,
 	encodeHeadRecordV1,
@@ -82,27 +82,27 @@ import {
 } from "@ts-drp/storage";
 
 import { backgroundCheckpoint } from "./cooperative-work.js";
-import { openCreatorCloseHistory } from "./creator-close-history.js";
-import {
-	creatorMemberFrontierWidth,
-	recordCreatorMemberFrontierWidth,
-	resolveCreatorSourceCustody,
-	type VerifiedCreatorSourceCustody,
-} from "./creator-source-custody.js";
 import {
 	deriveReceivedCreatorTransitionCandidates,
 	matchesCreatorAdoptionReferences,
 } from "./creator-adoption-references.js";
+import { openCreatorCloseHistory } from "./creator-close-history.js";
 import type { consumeCreatorRecoveryRoleRetiredReadback } from "./creator-closed-rollback-data.js";
 import {
 	canonicalCreatorDataRecord,
 	createCreatorCanonicalSyntaxReader,
 	creatorDataDigest,
 	creatorPromotedSnapshotProjectionMatches,
-	creatorSnapshotProjectionMatches,
 	creatorSnapshotProjectionAuthorityMatches,
+	creatorSnapshotProjectionMatches,
 	validateCreatorSnapshotData,
 } from "./creator-snapshot-data.js";
+import {
+	creatorMemberFrontierWidth,
+	recordCreatorMemberFrontierWidth,
+	resolveCreatorSourceCustody,
+	type VerifiedCreatorSourceCustody,
+} from "./creator-source-custody.js";
 
 // Retired scopes require proof from the native rollback owner. Its ledger and
 // in-flight frame stay private to that owner. An isolated parser has no grant.
@@ -735,20 +735,20 @@ export function inspectCreatorCheckpointTransition(
 			);
 		});
 		if (projection.length !== 1 || input.proposed.candidates.length !== point.proofCandidates.length + 2) return false;
-		const retainedProjection = projection[0]!;
+		const retainedProjection = projection[0];
 		for (const candidate of [...point.proofCandidates, retainedProjection]) {
 			const actual = input.proposed.candidates.filter((value) => sameRef(value.ref, candidate.ref));
-			if (actual.length !== 1 || compareBytes(actual[0]!.bytes, candidate.bytes) !== 0) return false;
+			if (actual.length !== 1 || compareBytes(actual[0].bytes, candidate.bytes) !== 0) return false;
 		}
 		const history = input.proposed.candidates.filter(
 			(candidate) => canonicalCreatorDataRecord(candidate.bytes)?.kind === "creator-close-history-1"
 		);
-		const cut = point.proofCandidates[0]!;
+		const cut = point.proofCandidates[0];
 		const cutRecord = canonicalCreatorDataRecord(cut.bytes);
 		return (
 			history.length === 1 &&
 			openCreatorCloseHistory({
-				bytes: history[0]!.bytes,
+				bytes: history[0].bytes,
 				exactCanonicalCutValueBytes: cut.bytes,
 				historyRoot: cutRecord?.historyRoot,
 				historySize: cutRecord?.historySize,
@@ -1682,7 +1682,17 @@ export function openVerifiedCreatorHistoricalIssuance(
 				evidence.settlement !== undefined &&
 				selected.admissionEpoch !== undefined &&
 				selected.admittedAuthorSequence !== null
-					? (() => {
+					? (():
+							| { memberFrontier?: undefined }
+							| {
+									memberFrontier: Readonly<{
+										settlementBytes: Uint8Array<ArrayBuffer>;
+										cutBytes: Uint8Array<ArrayBuffer>;
+										qcBytes: Uint8Array<ArrayBuffer>;
+										anchorPreimage: Uint8Array<ArrayBuffer>;
+										anchorSignature: Uint8Array<ArrayBuffer>;
+									}>;
+							  } => {
 							const anchor = readCreatorSettlementSourceAnchor(input.floorTrust);
 							if (anchor === undefined) return {};
 							const memberFrontier = Object.freeze({
@@ -2115,14 +2125,19 @@ function openCreatorTransitionClosedCutEvidenceOwned(
 	// Full authentication below still opens the original exact bytes and trust;
 	// the reader compares mutable input bytes on every repeated syntax access.
 	const syntax = sharedSyntax ?? createCreatorCanonicalSyntaxReader();
-	const record = (candidate: DetachedClosureCandidate) => syntax.selection(candidate.bytes);
-	const select = (candidates: readonly DetachedClosureCandidate[], kind: string, epoch?: number, phase?: string) =>
-		uniqueCreatorTransitionCandidate(candidates, kind, epoch, phase, syntax);
-	const retirementCandidates = (closure: CreatorTransitionClosure) =>
+	const record = (candidate: DetachedClosureCandidate): Readonly<Record<string, unknown>> | undefined =>
+		syntax.selection(candidate.bytes);
+	const select = (
+		candidates: readonly DetachedClosureCandidate[],
+		kind: string,
+		epoch?: number,
+		phase?: string
+	): DetachedClosureCandidate | undefined => uniqueCreatorTransitionCandidate(candidates, kind, epoch, phase, syntax);
+	const retirementCandidates = (closure: CreatorTransitionClosure): DetachedClosureCandidate[] =>
 		closure.candidates.filter((candidate) => record(candidate)?.kind === CREATOR_ISSUANCE_RETIREMENT_KIND);
-	const aggregateCandidates = (closure: CreatorTransitionClosure) =>
+	const aggregateCandidates = (closure: CreatorTransitionClosure): DetachedClosureCandidate[] =>
 		closure.candidates.filter((candidate) => record(candidate)?.kind === CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND);
-	const settlementCandidates = (closure: CreatorTransitionClosure) =>
+	const settlementCandidates = (closure: CreatorTransitionClosure): DetachedClosureCandidate[] =>
 		closure.candidates.filter((candidate) => record(candidate)?.kind === CREATOR_AUTHOR_SETTLEMENT_KIND);
 	const epoch = input.floorTrust.currentEpoch - 1;
 	const cut = select(input.closure.candidates, "drp-hard-epoch-cut", epoch);
@@ -2299,7 +2314,9 @@ function authenticatedSettlementPair(
 			readonly proposed: DetachedClosureCandidate;
 	  }>
 	| undefined {
-	const open = (...args: Parameters<typeof openCreatorTransitionSettlement>) =>
+	const open = (
+		...args: Parameters<typeof openCreatorTransitionSettlement>
+	): ReturnType<typeof openCreatorTransitionSettlement> =>
 		openSettlement === openCreatorTransitionSettlement
 			? openCreatorTransitionSettlementOwned(...args, syntax)
 			: openSettlement(...args);
@@ -2656,7 +2673,7 @@ function inspectCreatorTransitionAdvanceExact(
 	if (
 		known !== undefined &&
 		known.bytes.length === memo.bytes.length &&
-		known.bytes.every((bytes, index) => sameTransitionMemoBytes(bytes, memo.bytes[index]!))
+		known.bytes.every((bytes, index) => sameTransitionMemoBytes(bytes, memo.bytes[index]))
 	) {
 		transitionMemo.delete(memo.key);
 		transitionMemo.set(memo.key, known);
@@ -3214,7 +3231,7 @@ function promotionControls(
 		[evidence.settlement, evidence.retirement, evidence.aggregate]
 			.filter((item) => item !== undefined)
 			.map((item) =>
-				Object.freeze([String(record(item!.candidate)?.kind), Object.freeze({ ...item!.candidate.ref })] as const)
+				Object.freeze([String(record(item.candidate)?.kind), Object.freeze({ ...item.candidate.ref })] as const)
 			)
 	);
 }
@@ -3453,10 +3470,10 @@ export function openCreatorForwardPromotion(
 		}
 		if (
 			histories.length !== available.length ||
-			compareBytes(availableData[0]!.successorAclBytes, currentAclBytes) !== 0 ||
+			compareBytes(availableData[0].successorAclBytes, currentAclBytes) !== 0 ||
 			(availableData.length === 2 &&
 				compareBytes(
-					availableData[1]!.successorAclBytes,
+					availableData[1].successorAclBytes,
 					uniqueCreatorTransitionCandidate(current.candidates, "drp-v3-latched-acl", n - 1)!.bytes
 				) !== 0)
 		)
@@ -3482,12 +3499,12 @@ export function openCreatorForwardPromotion(
 				const retirement = authenticatedRetirementPair(continuity);
 				if (
 					retirement === undefined ||
-					(availableEvidence[0]!.aggregate !== undefined &&
+					(availableEvidence[0].aggregate !== undefined &&
 						authenticatedAggregatePair(continuity, retirement) === undefined)
 				)
 					return failure("PROMOTION_CURRENT_CONTINUITY_INVALID");
 				// Retirement-only retained evidence is not a new forward-output or pending-policy exception.
-				if (availableEvidence[0]!.aggregate === undefined && aggregateCandidates(predecessor).length !== 0)
+				if (availableEvidence[0].aggregate === undefined && aggregateCandidates(predecessor).length !== 0)
 					return failure("PROMOTION_CURRENT_CONTINUITY_INVALID");
 			}
 		}
@@ -3513,7 +3530,7 @@ export function openCreatorForwardPromotion(
 				available.filter((s) => s !== selected),
 				forward.roles.retainedSources
 			) ||
-			!samePromotionValue(promotionControls(availableEvidence[0]!), forward.roles.currentControlRefs)
+			!samePromotionValue(promotionControls(availableEvidence[0]), forward.roles.currentControlRefs)
 		)
 			return failure("PROMOTION_ROLES_INVALID");
 		const data = promotionSnapshotData(closeSnapshot, cut, currentTrust.profileId);
@@ -3979,7 +3996,29 @@ export function openCreatorOrdinaryHistoricalSnapshotSource(
 		closure: CreatorTransitionClosure;
 		exactCanonicalPinnedGenesisTrustStateRecordBytes: Uint8Array;
 	}>
-) {
+):
+	| Readonly<{
+			trust: CurrentAnchorTrust;
+			evidence: Readonly<{
+				cut: DetachedClosureCandidate;
+				qc: DetachedClosureCandidate;
+				representation: "settlement" | "aggregate-retirement" | "retirement-only";
+				currentAclDigest?: string;
+				retirement?: NonNullable<ReturnType<typeof openCreatorTransitionRetirement>>;
+				aggregate?: NonNullable<ReturnType<typeof openCreatorTransitionAggregate>>;
+				settlement?: NonNullable<ReturnType<typeof openCreatorTransitionSettlement>>;
+			}>;
+			binding: Readonly<{
+				ok: true;
+				cut: Readonly<Record<string, unknown>>;
+				successorAnchor: Readonly<Record<string, unknown>>;
+				successorAnchorDigest: string;
+			}>;
+			closedAclBytes: Uint8Array;
+			closedAclDigest: string;
+			projection: Readonly<Record<string, unknown>>;
+	  }>
+	| undefined {
 	try {
 		const pinBytes = input.exactCanonicalPinnedGenesisTrustStateRecordBytes,
 			pin = canonicalCreatorDataRecord(pinBytes);
@@ -4139,7 +4178,7 @@ function verifyCreatorRecoveryBranch(
  * floor, progress, inventory or retirement capability is retained here. */
 function createCreatorRecoveryEvidenceOwner(
 	authenticate: CreatorAuthenticationOpener = (_name, open, ...args) => open(...args)
-) {
+): CreatorRecoveryEvidenceOwner {
 	const syntax = createCreatorCanonicalSyntaxReader();
 	let branch: CreatorRecoveryVerifiedBranch | undefined;
 	let context: CurrentAnchorTrust | undefined;
@@ -4162,7 +4201,7 @@ function createCreatorRecoveryEvidenceOwner(
 		currentTrust: CurrentAnchorTrust,
 		envelopes: readonly (CreatorRecoveryEnvelope | undefined)[],
 		pinBytes: Uint8Array
-	) =>
+	): boolean =>
 		branch !== undefined &&
 		context !== undefined &&
 		context.objectId === currentTrust.objectId &&
@@ -4186,13 +4225,15 @@ function createCreatorRecoveryEvidenceOwner(
 	const sameClosure = (a: CreatorTransitionClosure, b: CreatorTransitionClosure): boolean =>
 		a.closure.length === b.closure.length &&
 		a.candidates.length === b.candidates.length &&
-		a.closure.every((ref, index) => sameRef(ref, b.closure[index]!)) &&
+		a.closure.every((ref, index) => sameRef(ref, b.closure[index])) &&
 		a.candidates.every(
 			(candidate, index) =>
-				sameRef(candidate.ref, b.candidates[index]!.ref) &&
-				compareBytes(candidate.bytes, b.candidates[index]!.bytes) === 0
+				sameRef(candidate.ref, b.candidates[index].ref) &&
+				compareBytes(candidate.bytes, b.candidates[index].bytes) === 0
 		);
-	const detachedResult = (result: Extract<CreatorRecoverySourceResult, { ok: true }>) =>
+	const detachedResult = (
+		result: Extract<CreatorRecoverySourceResult, { ok: true }>
+	): Extract<CreatorRecoverySourceResult, { ok: true }> =>
 		Object.freeze({
 			...result,
 			derivedPredecessorTrustStateRecordBytes: result.derivedPredecessorTrustStateRecordBytes.slice(),
@@ -4250,13 +4291,31 @@ function createCreatorRecoveryEvidenceOwner(
 		},
 	});
 }
-type CreatorRecoveryEvidenceOwner = ReturnType<typeof createCreatorRecoveryEvidenceOwner>;
+type CreatorRecoveryEvidenceOwner = Readonly<{
+	syntax: CreatorTransitionSyntax;
+	authenticate: CreatorAuthenticationOpener;
+	branch(
+		currentTrust: CurrentAnchorTrust,
+		envelopes: readonly (CreatorRecoveryEnvelope | undefined)[],
+		pinBytes: Uint8Array
+	): CreatorRecoveryVerifiedBranch | undefined;
+	source(
+		verified: CreatorRecoveryVerifiedBranch,
+		closure: CreatorTransitionClosure,
+		charge: (bytes: Uint8Array) => boolean
+	): CreatorRecoverySourceResult;
+}>;
 
 /** Internal acquisition/finite maintenance job only; no portable preverified input or authority is
  * accepted. Public byte openers retain their full defensive paths. Releasing
  * after the acquisition's original joins discards all immutable facts; deferred
  * callers then use the original cold implementation. */
-export function createCreatorSnapshotRecoveryEvidenceJob(authenticate?: CreatorAuthenticationOpener) {
+export function createCreatorSnapshotRecoveryEvidenceJob(authenticate?: CreatorAuthenticationOpener): Readonly<{
+	readonly syntax: CreatorTransitionSyntax | undefined;
+	sourceTrust(input: unknown): CreatorRecoverySourceResult;
+	readback(input: unknown): ReturnType<typeof openCreatorSnapshotRecoveryRoleReadback>;
+	release(): void;
+}> {
 	let owner: CreatorRecoveryEvidenceOwner | undefined = createCreatorRecoveryEvidenceOwner(authenticate);
 	return Object.freeze({
 		// The original acquisition borrows this genuine job-owned DATA reader;
@@ -4308,7 +4367,8 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 		// bytes are still opened and authenticated below.
 		const syntax = evidence?.syntax ?? createCreatorCanonicalSyntaxReader();
 		const authenticate: CreatorAuthenticationOpener =
-			evidence?.authenticate ?? ((_name, open, ...args) => open(...args));
+			evidence?.authenticate ??
+			(<A extends readonly unknown[], R>(_name: string, open: (...args: A) => R, ...args: A): R => open(...args));
 		// A received point's exact native capsule authenticates its historical
 		// snapshot identity independently of absent remote epochs. This creates
 		// no local CAS, writable session, replay or retirement authorization.
@@ -5205,8 +5265,8 @@ function* nativeCheckpointRecoveryRoleReadbackSteps(
 		// the CURRENT native partition still owns every present scope decision.
 		const historicalAbsenceBases: CreatorNativeCheckpointAbsenceBasis[] = [];
 		for (let index = 1; index < protectedRows.length; index++) {
-			const row = protectedRows[index]!,
-				nativeHead = protectedHeads[index]!;
+			const row = protectedRows[index],
+				nativeHead = protectedHeads[index];
 			if (row.trust === undefined || row.scope === undefined) continue;
 			historicalAbsenceBases.push(
 				Object.freeze({
@@ -5340,8 +5400,12 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 		// across its repeated metadata reads; exact byte comparisons, detached
 		// full values and every original independent opener remain unchanged.
 		const syntax = evidenceOwner?.syntax ?? createCreatorCanonicalSyntaxReader();
-		const select = (candidates: readonly DetachedClosureCandidate[], kind: string, epoch?: number, phase?: string) =>
-			uniqueCreatorTransitionCandidate(candidates, kind, epoch, phase, syntax);
+		const select = (
+			candidates: readonly DetachedClosureCandidate[],
+			kind: string,
+			epoch?: number,
+			phase?: string
+		): DetachedClosureCandidate | undefined => uniqueCreatorTransitionCandidate(candidates, kind, epoch, phase, syntax);
 		const carrier = select(current.candidates, "drp-anchor-trust-state", n),
 			cut = select(current.candidates, "drp-hard-epoch-cut", n - 1),
 			qc = select(current.candidates, "drp-seal-qc", n - 1, "commit"),
@@ -5372,7 +5436,8 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 		)
 			return failure("RECOVERY_ROLE_TRANSFER_INVALID");
 		const authenticate: CreatorAuthenticationOpener =
-			evidenceOwner?.authenticate ?? ((_name, open, ...args) => open(...args));
+			evidenceOwner?.authenticate ??
+			(<A extends readonly unknown[], R>(_name: string, open: (...args: A) => R, ...args: A): R => open(...args));
 		const opened = authenticate("readback-checkpoint-trust", openCreatorCheckpointTrust, {
 			detachedGenesisSignature: pinRecord.detachedCurrentAnchorSignature,
 			exactCanonicalGenesisAnchorPreimageBytes: pinRecord.exactCanonicalCurrentAnchorPreimageBytes,

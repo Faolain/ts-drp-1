@@ -286,16 +286,16 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 				verify: () => Promise.resolve(true),
 			} as unknown as SubtleCrypto,
 			{
-				importKey: async () => ({}) as CryptoKey,
+				importKey: () => Promise.resolve({} as CryptoKey),
 				verify: () => Promise.reject(new Error("verify exploded")),
 			} as unknown as SubtleCrypto,
 			{
-				importKey: async () => ({}) as CryptoKey,
+				importKey: () => Promise.resolve({} as CryptoKey),
 				verify: () => Promise.resolve(false),
 			} as unknown as SubtleCrypto,
 			// Broken engine that accepts everything — MUST fail RFC 8032 TEST 2 tampered check!
 			{
-				importKey: async () => ({}) as CryptoKey,
+				importKey: () => Promise.resolve({} as CryptoKey),
 				verify: () => Promise.resolve(true),
 			} as unknown as SubtleCrypto,
 		];

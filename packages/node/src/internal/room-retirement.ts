@@ -2,12 +2,12 @@ import type { DurableIssuanceRetirementControlRead } from "@ts-drp/issuance-stor
 import type { LiveJournalRetirementControlRead, LiveJournalRetirementResult } from "@ts-drp/live-journal";
 import type { SigningRetirementObservation } from "@ts-drp/seal/internal/storage-port";
 import type { AheRetirementControlRead, StorageObjectId, StoreResult } from "@ts-drp/storage";
-import {
-	type RoomRetentionApplied,
-	type RoomRetentionLabels,
-	type RoomRetentionPlanned,
-	type RoomRetentionSelection,
-	type RoomRetentionTransactionLimits,
+import type {
+	RoomRetentionApplied,
+	RoomRetentionLabels,
+	RoomRetentionPlanned,
+	RoomRetentionSelection,
+	RoomRetentionTransactionLimits,
 } from "@ts-drp/storage/room-head";
 import type { SnapshotRetirementControlRead } from "@ts-drp/storage/snapshot-transfer";
 
@@ -71,9 +71,11 @@ export interface V3RoomRetirementSession {
 	abort(cause?: unknown): Promise<void>;
 }
 
+type OpenRoomRetirementSession = () => Promise<V3RoomRetirementSession>;
+
 /** The host's session opener for one room database, and whether it opted into retention. */
 interface V3RoomRetirementRegistration {
-	readonly open: () => Promise<V3RoomRetirementSession>;
+	readonly open: OpenRoomRetirementSession;
 	/** Slice 14b: the host opted into verified-fact retention on this room path. */
 	readonly retention: boolean;
 }

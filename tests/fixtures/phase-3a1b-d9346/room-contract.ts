@@ -14,8 +14,8 @@ import type {
 	V3RoomSession,
 	V3RoomTransport,
 } from "../../../examples/v3-room/src/index.js";
-import type { V3ApplicationStateBound, V3ApplicationStateBoundSeed } from "../../../packages/node/dist/src/v3-live.js";
 import type { EphemeralChannel, EphemeralChannelOptions } from "../../../packages/ephemeral/src/index.js";
+import type { V3ApplicationStateBound, V3ApplicationStateBoundSeed } from "../../../packages/node/dist/src/v3-live.js";
 
 type Equal<Left, Right> =
 	(<Value>() => Value extends Left ? 1 : 2) extends <Value>() => Value extends Right ? 1 : 2 ? true : false;

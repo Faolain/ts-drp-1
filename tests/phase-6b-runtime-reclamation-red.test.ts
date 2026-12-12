@@ -33,6 +33,7 @@ import {
 	openD109dHotFixture,
 	REPOSITORY_ROOT,
 } from "./fixtures/phase-6b/runtime-reclamation-contract.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { readV3RuntimeOwnerCensus, routeV3Ingress, type V3PlaneHandle } from "../packages/node/src/v3-live.js";
 
 const readiness = d109dReadiness();
@@ -658,7 +659,7 @@ describe("D.109d receipt-gated installed-v3 runtime reclamation RED", () => {
 					Array.prototype.includes = originalIncludes;
 					Set.prototype.has = originalHas;
 				}
-				expect(await captured!).toMatchObject({ ok: false, code: "D109D_IDENTITY_MISMATCH" });
+				expect(await captured).toMatchObject({ ok: false, code: "D109D_IDENTITY_MISMATCH" });
 				for (const mutant of [
 					{ ...ahe, deletedGenerationIds: [...ids.slice(0, -1), "f2" + "0".repeat(62)] },
 					{ ...ahe, reclaimedGenerationIds: [...ids.slice(0, -1), ids[0]] },
@@ -666,7 +667,7 @@ describe("D.109d receipt-gated installed-v3 runtime reclamation RED", () => {
 				]) {
 					await expectCode(
 						() =>
-							candidate.reclaimInstalledV3Runtime!({
+							requiredValue(candidate.reclaimInstalledV3Runtime).call(candidate, {
 								aheReceipt: mutant,
 								issuanceReceipt: receipts.issuanceReceipt,
 								successor: {},
@@ -676,7 +677,7 @@ describe("D.109d receipt-gated installed-v3 runtime reclamation RED", () => {
 				}
 				await expectCode(
 					() =>
-						candidate.reclaimInstalledV3Runtime!({
+						requiredValue(candidate.reclaimInstalledV3Runtime).call(candidate, {
 							aheReceipt: { ...ahe, reclaimedGenerationIds: ["invalid"] },
 							issuanceReceipt: receipts.issuanceReceipt,
 							successor: {},

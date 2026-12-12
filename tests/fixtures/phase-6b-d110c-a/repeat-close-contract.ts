@@ -1,6 +1,5 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { type AccumulatorSnapshot, CompactMerkleAccumulator } from "@ts-drp/compaction";
-// eslint-disable-next-line import/no-unresolved -- Workspace subpath resolves after the required package build.
 import { createRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
 import type { LiveJournalAcceptedRow } from "@ts-drp/live-journal";
 import { type AheDurableStore, digestBlob, type GenerationRef, parseStorageObjectId } from "@ts-drp/storage";
@@ -330,11 +329,17 @@ async function hostileCarrierRefusal(
 		const replacement = replacedProjectionMaterial(material, mutant);
 		// Embedded compact history is authenticated against the certified cut
 		// when the adoption references are derived, before successor activation.
-		const room = () => ({
+		const room = (): {
+			authority: ReturnType<typeof copiedRoomHead>;
+			status: ReturnType<typeof base.handle.status>;
+		} => ({
 			authority: copiedRoomHead(prepared.plane),
 			status: base.handle.status(),
 		});
-		const durable = async () => ({
+		const durable = async (): Promise<{
+			active: Awaited<ReturnType<typeof base.evidence.aheBackend.recoverActiveGeneration>>;
+			inspection: Awaited<ReturnType<typeof base.handle.inspectDurableHead>>;
+		}> => ({
 			active: await base.evidence.aheBackend.recoverActiveGeneration(parsedObjectId.value),
 			inspection: await base.handle.inspectDurableHead(),
 		});

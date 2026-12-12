@@ -47,7 +47,7 @@ const code = [
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0;
 const plain = (value: unknown): Record<string, unknown> => JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
 const context = {
-	isObject: (value: unknown) => value !== null && typeof value === "object",
+	isObject: (value: unknown): boolean => value !== null && typeof value === "object",
 	ObjectFreeze: Object.freeze,
 	ArrayIsArray: Array.isArray,
 	NumberIsSafeInteger: Number.isSafeInteger,
@@ -62,7 +62,7 @@ const context = {
 	isReservedBatchAction: (): boolean => false,
 	settlementProfileFor: (): string => "v1",
 	creatorOriginalIssuanceStore: (registration: { store: unknown }): unknown => registration.store,
-	outboxRowSnapshot: ({ commit }: { commit: unknown }) => commit ?? undefined,
+	outboxRowSnapshot: ({ commit }: { commit: unknown }): unknown => commit ?? undefined,
 	classifyRebaseRow: (registration: { classify(row: unknown): unknown }, row: unknown): unknown =>
 		registration.classify(row),
 	validRebaseRow: (): boolean => true,
@@ -119,14 +119,42 @@ const scope = { author: "writer", objectId: "room" };
 const move = { action: "placeBlock", id: "seal-1-1", kind: "gold", x: 9, y: 5 };
 const rebased = { ...move, rebased: true };
 const digest = (sequence: number): Uint8Array<ArrayBuffer> => Uint8Array.of(sequence);
-const row = (authorSequence: number, epoch: number, operation: unknown) => ({
+const row = (
+	authorSequence: number,
+	epoch: number,
+	operation: unknown
+): {
+	scope: { author: string; objectId: string };
+	authorSequence: number;
+	digest: Uint8Array<ArrayBuffer>;
+	epoch: number;
+	operation: unknown;
+} => ({
 	scope,
 	authorSequence,
 	digest: digest(authorSequence),
 	epoch,
 	operation,
 });
-const classify = (value: ReturnType<typeof row>) => ({
+const classify = (
+	value: ReturnType<typeof row>
+): {
+	kind: string;
+	row: {
+		scope: { author: string; objectId: string };
+		authorSequence: number;
+		digest: Uint8Array<ArrayBuffer>;
+		epoch: number;
+		operation: unknown;
+	};
+	authenticated: {
+		author: string;
+		authorSequence: number;
+		digest: string;
+		admitted: { epoch: number; anchor: string; logicalTime: number };
+		vertex: { operation: unknown };
+	};
+} => ({
 	kind: "displaced",
 	row: value,
 	authenticated: {
@@ -166,7 +194,12 @@ async function completed(input: Case = {}): Promise<boolean> {
 			input: {
 				settlementPolicy: {
 					blueprintDigest: "blueprint",
-					derive: (operations: readonly Record<string, unknown>[]) => ({
+					derive: (
+						operations: readonly Record<string, unknown>[]
+					): {
+						disposition: "expire" | "rebase" | "transform" | "manual-review";
+						operations: { rebased: boolean }[];
+					} => ({
 						disposition: input.policy ?? "rebase",
 						operations:
 							input.policy === "expire" || input.policy === "manual-review"
@@ -179,7 +212,10 @@ async function completed(input: Case = {}): Promise<boolean> {
 		authorization: { writers: [scope.author] },
 		...(input.historicalIssuance === undefined ? {} : { historicalIssuance: input.historicalIssuance }),
 		issuanceScope: scope,
-		store: { readIssued: async (_scope: unknown, sequence: number) => issued.get(sequence) ?? null },
+		store: {
+			readIssued: (_scope: unknown, sequence: number): Promise<object | null> =>
+				Promise.resolve(issued.get(sequence) ?? null),
+		},
 		classify,
 	};
 	const plan = {

@@ -59,6 +59,10 @@ import {
 	createBrowserSnapshotQuarantineStore,
 } from "../../../packages/storage-browser/src/snapshot-transfer.js";
 
+function checkSnapshotCleanup(results: readonly PromiseSettledResult<unknown>[]): void {
+	const faults = results.flatMap((row) => (row.status === "rejected" ? [row.reason as unknown] : []));
+	if (faults.length) throw new AggregateError(faults, "native snapshot assertion owners failed to join");
+}
 function check(value: unknown, reason: string): asserts value {
 	if (!value) throw new Error(reason);
 }
@@ -86,6 +90,130 @@ function errorEvidence(error: unknown): unknown {
 	};
 }
 
+type GridSession = Awaited<ReturnType<typeof createV3RoomSession>>;
+type GridIssuance = Awaited<ReturnType<typeof createBrowserDurableIssuanceStore>>;
+type GridSnapshot = Awaited<ReturnType<typeof createBrowserSnapshotQuarantineStore>>;
+type GridFloor = Awaited<ReturnType<typeof createBrowserRoomHeadAuthority>>;
+type GridMaintenance = NonNullable<ReturnType<typeof browserIssuancePruningMaintenanceForStore>>;
+type GridCensus = Awaited<ReturnType<GridMaintenance["readBoundedRecoveryCensus"]>>;
+type GridPeer = ReturnType<typeof workerPeer>;
+interface GridCheckpoint {
+	index: number;
+	floor: NonNullable<Extract<Awaited<ReturnType<GridFloor["read"]>>, { ok: true }>["state"]>;
+	issuanceImage: GridCensus["image"];
+	issuanceControl: GridCensus["control"];
+	pruning: Awaited<ReturnType<GridMaintenance["inspectPruningState"]>>;
+	settlementPlan: Awaited<ReturnType<GridIssuance["readSettlementPlan"]>>;
+	snapshot: Awaited<ReturnType<GridSnapshot["recoveryStatus"]>>;
+	stateBytes: number;
+	blockCount: number;
+}
+interface RoleObserver {
+	timeOrigin: number;
+	spans: typeof spans;
+	autoPool: unknown[];
+	clockMark: typeof clockMark;
+	longTasks: unknown;
+	criticalProfiling: unknown;
+	eventLoop: unknown;
+	incrementalNativeControls: { enabled: boolean; sourcePin: unknown; qualification: string };
+	proofEvents: typeof proofEvents;
+	proofEventsTruncated: boolean;
+	proofEventBudget: number;
+	proofEventsDropped: number;
+	proofEventKindsRetained: typeof proofEventKindsRetained;
+	proofObserverMilliseconds: number;
+	proofOwnerSummaries: (ReturnType<typeof proofOwnerSummaries.get> & object)[];
+	startupTrace: typeof trace;
+	publications: GridPeer["publications"];
+	transfers: GridPeer["streamBytes"];
+	transport: ReturnType<GridPeer["status"]>;
+	harnessRecordsCounted?: Record<string, number>;
+}
+interface HealthyGridRole {
+	index: number;
+	database: string;
+	application: ReturnType<typeof gridCorpus>["application"];
+	session: GridSession;
+	floor: GridFloor;
+	issuance: GridIssuance;
+	snapshot: GridSnapshot;
+	admitted: Set<string>;
+	deliveryObservations: Map<string, { acceptedCallbackAt: number; projectionCallbackAt?: number }>;
+	native: ReturnType<typeof browserIssuancePruningMaintenanceForStore>;
+	issue(operation: Readonly<Record<string, unknown>>): ReturnType<GridSession["issue"]>;
+	presentation: boolean;
+	issueWithReceipt(operation: Readonly<Record<string, unknown>>): ReturnType<GridSession["issueWithReceipt"]>;
+	install(
+		offer: Awaited<ReturnType<GridSession["exportCreatorSuccessor"]>>,
+		peers: readonly string[]
+	): ReturnType<GridSession["installCreatorSuccessor"]>;
+	lineage(): ReturnType<GridIssuance["readLineage"]>;
+	outboxAfter(next: number): ReturnType<GridIssuance["readOutboxPage"]>;
+	checkpoint(epoch: number): Promise<GridCheckpoint>;
+	snapshotBytes(
+		raw: Awaited<ReturnType<GridSession["exportCreatorSuccessor"]>>,
+		epoch: number
+	): Promise<{
+		epoch: number;
+		payloadBytes: number;
+		manifestBytes: number;
+		chunkCount: number;
+		cutBytes: number;
+		nativeChunkPackets: { index: number; byteLength: number; packetDigest: string }[];
+	}>;
+	observer(): RoleObserver;
+	setContext(role: string, transition: number, command: string): void;
+	drainTransportRecords(): void;
+}
+type OwnerJoin = { index: number; owner: string; ok: boolean; error?: unknown };
+interface GridReport {
+	ok: boolean;
+	phase: string;
+	epoch: number;
+	error?: unknown;
+	identity: string;
+	objectId: string;
+	profileId: string;
+	activeClients: number;
+	rosterMembers: number;
+	requestedRollovers: number;
+	timeOrigin: number;
+	ordinary: Record<string, unknown>[];
+	snapshots: unknown[];
+	transitions: unknown[];
+	checkpoints: unknown[];
+	joins: OwnerJoin[];
+	suspensionEvents: unknown[];
+	spans: typeof spans;
+	roleObservers: { index: number; epoch: number; observer: RoleObserver }[];
+	harnessRecordCounts?: Record<string, number>;
+	presentation: unknown;
+	roomDatabase: boolean;
+	presentationSummary: unknown[];
+	proofEventsTruncated: boolean;
+	transfers: unknown[];
+	publications: unknown[];
+	qualification: string;
+}
+type PeerDelivery = { acceptedCallbackAt: number; timeOrigin: number; visibleAt?: number };
+type IssuedMove = {
+	digest: string;
+	issueStarted: number;
+	issueCompleted: number;
+	timeOrigin: number;
+	peerDelivery?: PeerDelivery[];
+	receiptStages?: { visibleAt?: number; durableAt?: number };
+};
+type GridClose = {
+	index: number;
+	epoch: number;
+	ok: boolean;
+	joins: OwnerJoin[];
+	errors: unknown[];
+	observer?: RoleObserver;
+};
+
 // One original module/authority realm per client, as in the accepted worker
 // benchmark. Separate loopback origins preserve the actual browser writer
 // exclusion: each simulated client owns an independent native storage origin.
@@ -97,7 +225,7 @@ async function createHealthyGridRole(input: {
 	invite: Awaited<ReturnType<typeof createV3RoomCreatorInviteMaterial>>;
 	kind: "create" | "reopen";
 	peer: ReturnType<typeof workerPeer>;
-}) {
+}): Promise<HealthyGridRole> {
 	const { index, database, identity, objectId, kind, peer } = input,
 		invite = structuredClone(input.invite);
 	Reflect.set(globalThis, "__r8HealthyAdmissionDiagnosis", true);
@@ -190,7 +318,7 @@ async function createHealthyGridRole(input: {
 			roomHeadAuthority: floor,
 			...(presentation === undefined ? {} : { presentation }),
 			openTransport: () => ({ ...peer.open(), openEphemeral: openFixtureEphemeral }),
-			signRegisteredVertexDigest: async (digest) => ed25519.sign(digest, key),
+			signRegisteredVertexDigest: (digest) => Promise.resolve(ed25519.sign(digest, key)),
 			onAcceptedVertex: (vertex) => {
 				const digest = hex(vertex.digest);
 				admitted.add(digest);
@@ -285,7 +413,7 @@ async function createHealthyGridRole(input: {
 					limit: 128,
 					afterKey: next === 0 ? null : [objectId, author, next - 1],
 				}),
-			checkpoint: async (epoch: number) => {
+			checkpoint: async (epoch: number): Promise<GridCheckpoint> => {
 				const census = await native.readBoundedRecoveryCensus({ objectId, limits: ISSUANCE_RETIREMENT_LIMITS });
 				const read = await floor.read({
 					scope: { objectId, pinnedGenesisAnchorDigest: invite.pinnedGenesisAnchorDigest },
@@ -309,7 +437,17 @@ async function createHealthyGridRole(input: {
 					blockCount: original.projection().blocks.length,
 				};
 			},
-			snapshotBytes: async (raw: Awaited<ReturnType<typeof original.exportCreatorSuccessor>>, epoch: number) => {
+			snapshotBytes: async (
+				raw: Awaited<ReturnType<typeof original.exportCreatorSuccessor>>,
+				epoch: number
+			): Promise<{
+				epoch: number;
+				payloadBytes: number;
+				manifestBytes: number;
+				chunkCount: number;
+				cutBytes: number;
+				nativeChunkPackets: { index: number; byteLength: number; packetDigest: string }[];
+			}> => {
 				const offer = structuredClone(raw),
 					cut = decodeCanonical(offer.exactCanonicalCutValueBytes);
 				check(
@@ -348,8 +486,7 @@ async function createHealthyGridRole(input: {
 						Promise.resolve().then(() => port.discard()),
 						Promise.resolve().then(() => handle.release()),
 					]);
-					const faults = results.flatMap((row) => (row.status === "rejected" ? [row.reason] : []));
-					if (faults.length) throw new AggregateError(faults, "native snapshot assertion owners failed to join");
+					checkSnapshotCleanup(results);
 				}
 				return {
 					epoch,
@@ -362,7 +499,7 @@ async function createHealthyGridRole(input: {
 			},
 			// Capture the existing bounded per-realm timer observations before close
 			// reporting removes this frame. Terminal parent-only capture is too late.
-			observer: () => ({
+			observer: (): RoleObserver => ({
 				timeOrigin: performance.timeOrigin,
 				spans: [...spans],
 				autoPool: [...autoPoolOutcomes],
@@ -458,14 +595,14 @@ function openFixtureEphemeral(
 				if (ephemeralListener === listener) ephemeralListener = undefined;
 			};
 		},
-		send: async (input: { bytes: Uint8Array; recipients: "all" | readonly string[] }): Promise<boolean> => {
+		send: (input: { bytes: Uint8Array; recipients: "all" | readonly string[] }): Promise<boolean> => {
 			const targets = input.recipients === "all" ? authorizedPeers() : input.recipients;
 			for (const target of targets)
 				window.parent.postMessage(
 					{ kind: "r8-grid-ephemeral-route", target, bytes: Uint8Array.from(input.bytes) },
 					"*"
 				);
-			return targets.length > 0;
+			return Promise.resolve(targets.length > 0);
 		},
 		authorForPeer: (peerId: string): string | undefined => provider.authorForPeer(peerId),
 		currentAuthority: (): ReturnType<typeof provider.currentAuthority> => provider.currentAuthority(),
@@ -487,8 +624,21 @@ let childProbeTimer: number | undefined,
 	childProbeTicks = 0;
 // Bounded, byte-free projection of existing completed observations only. This
 // neither polls product/native owners nor retags an in-flight product phase.
-type RoleObserver = ReturnType<Awaited<ReturnType<typeof createHealthyGridRole>>["observer"]>;
-function completedObserverCheckpoint(observer: RoleObserver) {
+
+function completedObserverCheckpoint(observer: RoleObserver): Pick<
+	RoleObserver,
+	"timeOrigin" | "criticalProfiling" | "spans" | "proofOwnerSummaries"
+> & {
+	spanCount: number;
+	spansTruncated: boolean;
+	proofOwnerCount: number;
+	proofOwnersTruncated: boolean;
+	proofEventCount: number;
+	proofEventsTruncated: boolean;
+	proofObserverMilliseconds: number;
+	publicationCount: number;
+	transferCount: number;
+} {
 	const spanLimit = 1024,
 		ownerLimit = 1024;
 	return {
@@ -511,7 +661,7 @@ harnessWindow?.addEventListener("message", (event) => {
 	if (event.source !== window.parent || event.data?.kind !== "r8-grid-rpc") return;
 	const { token, command, args } = event.data;
 	context.rpcToken = token;
-	const run = async () => {
+	const run = async (): Promise<unknown> => {
 		if (command === "init") {
 			check(childPeer === undefined, "one original child transport");
 			childIndex = args.index;
@@ -808,7 +958,16 @@ harnessWindow?.addEventListener("message", (event) => {
 					// outside issueStarted/issueCompleted. Unprofiled builds emit no points.
 					const nativeCompletion =
 						Reflect.get(globalThis, "__r8CriticalProfiling") === true
-							? (() => {
+							? ((): {
+									role: string;
+									author: unknown;
+									authorSequence: number;
+									digest: string;
+									timeOrigin: number;
+									localNativeCommittedAt: number;
+									durablePublicationAcknowledgedAt: number;
+									qualification: string;
+								} => {
 									const digest = hex(row.commit.envelope.digest),
 										roleName = childIndex === 0 ? "creator" : "recipient-" + childIndex;
 									const points = proofEvents.filter(
@@ -900,7 +1059,7 @@ harnessWindow?.addEventListener("message", (event) => {
 					};
 				});
 			case "world":
-				return product("test-only-world-projection", async () => {
+				return product("test-only-world-projection", () => {
 					// With presentation, every settled point must show exactly the durable world.
 					if (role.presentation) {
 						const pending = role.session.pendingOperations();
@@ -909,7 +1068,7 @@ harnessWindow?.addEventListener("message", (event) => {
 							"speculative view did not converge:" + JSON.stringify(pending.map((entry) => [entry.source, entry.id]))
 						);
 					}
-					return role.session.projection();
+					return Promise.resolve(role.session.projection());
 				});
 			case "presentation":
 				return {
@@ -1013,7 +1172,7 @@ export async function runHealthyGrid(
 	origins: readonly string[],
 	rollovers = 4,
 	profileId = "creator-trusted-settlement-v1"
-) {
+): Promise<GridReport> {
 	// Existing native test cap, not a gameplay latency target; endurance runs (more than 32
 	// rollovers, measurement only) scale it with the rollovers like the test deadline.
 	const fixtureWaitDeadline = Date.now() + (rollovers > 32 ? rollovers * 30_000 : 360_000);
@@ -1337,7 +1496,13 @@ export async function runHealthyGrid(
 		);
 		return { id: String(operation.id), x: operation.x, y: operation.y };
 	};
-	const rpc = (index: number, command: string, args: Record<string, unknown> = {}) => {
+	function rpc(index: number, command: "close"): Promise<GridClose>;
+	function rpc(index: number, command: "world"): Promise<{ roster: unknown }>;
+	function rpc(index: number, command: "issue", args: Record<string, unknown>): Promise<IssuedMove>;
+	function rpc(index: number, command: "admitted", args: Record<string, unknown>): Promise<PeerDelivery>;
+	function rpc(index: number, command: "seal"): ReturnType<GridSession["sealEpoch"]>;
+	function rpc(index: number, command: string, args?: Record<string, unknown>): Promise<unknown>;
+	function rpc(index: number, command: string, args: Record<string, unknown> = {}): Promise<unknown> {
 		const target = active[index];
 		check(target, "original native role unavailable");
 		const sequence = ++token;
@@ -1347,7 +1512,7 @@ export async function runHealthyGrid(
 			context.role = index === 0 ? "creator" : "recipient-" + index;
 			context.transition = epoch;
 		}
-		return new Promise<any>((resolve, reject) => {
+		return new Promise<unknown>((resolve, reject) => {
 			waits.set(sequence, {
 				resolve: (value) => {
 					end("simulator-rpc:" + command, start);
@@ -1370,7 +1535,7 @@ export async function runHealthyGrid(
 				target.origin
 			);
 		});
-	};
+	}
 	const invite = await createV3RoomCreatorInviteMaterial({
 		blueprintDigest: requireValue(application.catalog.blueprintDigests[0], "missing Grid blueprint digest"),
 		objectId,
@@ -1397,7 +1562,7 @@ export async function runHealthyGrid(
 		exactCanonicalParametersCarrierBytes: encodeCanonical(parameters),
 		exactCanonicalProfileBytes: encodeCanonical({ cryptoSuiteId: "ed25519-sha256-v3", profileId, quorum: 1, signers }),
 		exactCanonicalSignerSetBytes: encodeCanonical(signers),
-		signGenesisAnchorDigest: async (digest) => ed25519.sign(digest, gridSeed(0)),
+		signGenesisAnchorDigest: (digest) => Promise.resolve(ed25519.sign(digest, gridSeed(0))),
 	});
 	async function open(kind: "create" | "reopen"): Promise<void> {
 		active = origins.map((origin, index) => {
@@ -1443,7 +1608,8 @@ export async function runHealthyGrid(
 		for (const result of outcomes)
 			if (result.status === "fulfilled") {
 				joins.push(...result.value.joins);
-				if (result.value.observer !== undefined) roleObservers.push(result.value);
+				if (result.value.observer !== undefined)
+					roleObservers.push({ ...result.value, observer: result.value.observer });
 				if (!result.value.ok) faults.push(...result.value.errors);
 			} else faults.push(result.reason);
 		for (const role of active) {
@@ -1485,10 +1651,22 @@ export async function runHealthyGrid(
 	// Kept out of `ordinary`; ordinals >= 1000 mark them in spans.
 	// With `target` a recipient, the moves come from the creator and another
 	// recipient while that recipient runs its own lull (slots 4-5, rows 4-5).
-	async function concurrentMaintenance(target = 0) {
+	type MaintenanceMove = {
+		receiptStages?: { visible: number | null; durable: number | null } | undefined;
+		index: number;
+		delay: number;
+		issuedAt: number;
+		issueMilliseconds: number;
+		digest: string;
+		deliveredAt: number[];
+		visibleAfter: (number | null)[];
+	};
+	async function concurrentMaintenance(
+		target = 0
+	): Promise<{ target: number; maintenance: { value: unknown; endedAt: number }; moves: MaintenanceMove[] }> {
 		const started = performance.now(),
 			maintaining = rpc(target, "maintain").then((value) => ({ value, endedAt: performance.now() - started }));
-		const move = async (index: number, delay: number, slot: number) => {
+		const move = async (index: number, delay: number, slot: number): Promise<MaintenanceMove> => {
 			await new Promise((resolve) => setTimeout(resolve, delay));
 			const ordinal = 1000 + slot,
 				operation = { ...gridOperation(index, epoch), id: "integrated-block-" + (slot % 8), y: 4 + (slot % 4) },

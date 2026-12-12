@@ -7,6 +7,12 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+	decodeRleAvailabilityBitmap,
+	encodeRleAvailabilityBitmap,
+	MAX_RLE_AVAILABILITY_BITMAP_BYTES,
+	MAX_RLE_AVAILABILITY_SEGMENTS,
+} from "../src/archive-availability.js";
+import {
 	appendArchiveIndex,
 	ARCHIVE_AVAILABILITY_RECEIPT_DOMAIN,
 	ARCHIVE_AVAILABILITY_RECEIPT_PROFILE_ID,
@@ -33,13 +39,12 @@ import {
 	verifyArchiveSegmentBlobAgainstRoot,
 	verifyArchiveSegmentIntegrityFast,
 } from "../src/index.js";
-import {
-	decodeRleAvailabilityBitmap,
-	encodeRleAvailabilityBitmap,
-	MAX_RLE_AVAILABILITY_BITMAP_BYTES,
-	MAX_RLE_AVAILABILITY_SEGMENTS,
-} from "../src/archive-availability.js";
 import type { AccumulatorSnapshot, EpochVertex } from "../src/types.js";
+
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
@@ -217,16 +222,17 @@ function createInMemoryLocalStore(initial: readonly ArchiveSegmentBlob[]): Archi
 	}
 	return {
 		segments,
-		async getSegment(leafIndex: number): Promise<ArchiveSegmentBlob | undefined> {
-			return segments.get(leafIndex);
+		getSegment(leafIndex: number): Promise<ArchiveSegmentBlob | undefined> {
+			return Promise.resolve(segments.get(leafIndex));
 		},
-		async putSegmentAtomic(segment: ArchiveSegmentBlob): Promise<void> {
+		putSegmentAtomic(segment: ArchiveSegmentBlob): Promise<void> {
 			segments.set(segment.leafIndex, segment);
+			return Promise.resolve();
 		},
-		async totalPinnedBytes(): Promise<number> {
+		totalPinnedBytes(): Promise<number> {
 			let sum = 0;
 			for (const seg of segments.values()) sum += seg.byteLength;
-			return sum;
+			return Promise.resolve(sum);
 		},
 	};
 }
@@ -519,26 +525,26 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 			{
 				mirrorPeerId: "mirror-1",
 				publicKey: m1Key.publicKey,
-				async probeManifest() {
-					return { availableLeafIndices: [0, 1, 2, 3], receipt: m1Receipt };
+				probeManifest(): ReturnType<ArchiveMirrorRemotePeer["probeManifest"]> {
+					return Promise.resolve({ availableLeafIndices: [0, 1, 2, 3], receipt: m1Receipt });
 				},
-				async fetchSegment({ leafIndex }): Promise<ArchiveSegmentBlob | undefined> {
+				fetchSegment({ leafIndex }): Promise<ArchiveSegmentBlob | undefined> {
 					const b = fixture.blobs[leafIndex];
-					if (b === undefined) return undefined;
+					if (b === undefined) return Promise.resolve(undefined);
 					// Serve corrupt payload for leaf 1 and leaf 2!
-					return leafIndex === 1 || leafIndex === 2 ? corruptBlob(b) : b;
+					return Promise.resolve(leafIndex === 1 || leafIndex === 2 ? corruptBlob(b) : b);
 				},
 			},
 			{
 				mirrorPeerId: "mirror-2",
 				publicKey: m2Key.publicKey,
-				async probeManifest() {
-					return { availableLeafIndices: [0, 1, 2, 3], receipt: m2Receipt };
+				probeManifest(): ReturnType<ArchiveMirrorRemotePeer["probeManifest"]> {
+					return Promise.resolve({ availableLeafIndices: [0, 1, 2, 3], receipt: m2Receipt });
 				},
-				async fetchSegment({ leafIndex }): Promise<ArchiveSegmentBlob> {
-					return fixture.blobs[leafIndex];
+				fetchSegment({ leafIndex }): Promise<ArchiveSegmentBlob> {
+					return Promise.resolve(fixture.blobs[leafIndex]);
 				},
-				async issueReceipt(req) {
+				async issueReceipt(req): ReturnType<typeof signArchiveAvailabilityReceipt> {
 					return signArchiveAvailabilityReceipt({
 						payload: {
 							version: 1,
@@ -561,11 +567,11 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 			{
 				mirrorPeerId: "mirror-3",
 				publicKey: m3Key.publicKey,
-				async probeManifest() {
-					return { availableLeafIndices: [0, 1, 2, 3], receipt: m3ExpiredReceipt };
+				probeManifest(): ReturnType<ArchiveMirrorRemotePeer["probeManifest"]> {
+					return Promise.resolve({ availableLeafIndices: [0, 1, 2, 3], receipt: m3ExpiredReceipt });
 				},
-				async fetchSegment(): Promise<undefined> {
-					return undefined;
+				fetchSegment(): Promise<undefined> {
+					return Promise.resolve(undefined);
 				},
 			},
 		];
@@ -655,8 +661,8 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		const mirror: ArchiveMirrorRemotePeer = {
 			mirrorPeerId: "mirror-healthy",
 			publicKey: mKey.publicKey,
-			async probeManifest() {
-				return { availableLeafIndices: [0, 1, 2, 3], receipt };
+			probeManifest() {
+				return Promise.resolve({ availableLeafIndices: [0, 1, 2, 3], receipt });
 			},
 			async fetchSegment({ leafIndex }) {
 				inFlight++;
@@ -793,7 +799,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		const chunkKeys = [...validBlob.chunks.keys()];
 		expect(chunkKeys.length).toBeGreaterThanOrEqual(2);
 		for (const targetKey of [chunkKeys[0], chunkKeys[chunkKeys.length - 1]]) {
-			const originalChunk = validBlob.chunks.get(targetKey)!;
+			const originalChunk = requireFixture(validBlob.chunks.get(targetKey));
 			for (const pos of [0, originalChunk.byteLength - 1]) {
 				const tamperedChunks = new Map(validBlob.chunks);
 				tamperedChunks.set(targetKey, flipByte(originalChunk, pos));
@@ -817,7 +823,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		).toBe(false);
 
 		const truncatedChunkMap = new Map(validBlob.chunks);
-		truncatedChunkMap.set(chunkKeys[0], validBlob.chunks.get(chunkKeys[0])!.slice(0, -1));
+		truncatedChunkMap.set(chunkKeys[0], requireFixture(validBlob.chunks.get(chunkKeys[0])).slice(0, -1));
 		expect(
 			verifyArchiveSegmentIntegrityFast({
 				...baseInput,
@@ -826,7 +832,7 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		).toBe(false);
 
 		const extendedChunkMap = new Map(validBlob.chunks);
-		const origFirst = validBlob.chunks.get(chunkKeys[0])!;
+		const origFirst = requireFixture(validBlob.chunks.get(chunkKeys[0]));
 		const extended = new Uint8Array(origFirst.byteLength + 1);
 		extended.set(origFirst, 0);
 		extendedChunkMap.set(chunkKeys[0], extended);
@@ -1085,7 +1091,10 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 		const m2 = await generateArchiveMirrorKeyPair();
 		const m3 = await generateArchiveMirrorKeyPair();
 		const nowMs = 1_700_010_000_000;
-		const makeReceipt = async (peerId: string, kp: { privateKeySeed: Uint8Array; publicKey: Uint8Array }) =>
+		const makeReceipt = async (
+			peerId: string,
+			kp: { privateKeySeed: Uint8Array; publicKey: Uint8Array }
+		): ReturnType<typeof signArchiveAvailabilityReceipt> =>
 			signArchiveAvailabilityReceipt({
 				payload: {
 					version: 1,
@@ -1113,41 +1122,41 @@ describe("Phase 7b availability policy, 7b-r signed receipts & mirror repair loo
 			{
 				mirrorPeerId: "mirror-v2-rle",
 				publicKey: m1.publicKey,
-				async probeManifest() {
-					return {
+				probeManifest(): ReturnType<ArchiveMirrorRemotePeer["probeManifest"]> {
+					return Promise.resolve({
 						availabilityBitmapRle: encodeRleAvailabilityBitmap(fixture.archiveIndexSize, allLeaves),
 						receipt: m1Receipt,
-					};
+					});
 				},
-				async fetchSegment(): Promise<undefined> {
-					return undefined;
+				fetchSegment(): Promise<undefined> {
+					return Promise.resolve(undefined);
 				},
 			},
 			{
 				mirrorPeerId: "mirror-v1-list",
 				publicKey: m2.publicKey,
-				async probeManifest() {
-					return {
+				probeManifest(): ReturnType<ArchiveMirrorRemotePeer["probeManifest"]> {
+					return Promise.resolve({
 						availableLeafIndices: [0, 2],
 						receipt: m2Receipt,
-					};
+					});
 				},
-				async fetchSegment(): Promise<undefined> {
-					return undefined;
+				fetchSegment(): Promise<undefined> {
+					return Promise.resolve(undefined);
 				},
 			},
 			{
 				mirrorPeerId: "mirror-bad-rle",
 				publicKey: m3.publicKey,
-				async probeManifest() {
+				probeManifest(): ReturnType<ArchiveMirrorRemotePeer["probeManifest"]> {
 					// Oversized DoS RLE bitmap claiming archiveIndexSize + 100 leaves: must fail closed (0 leaves credited)
-					return {
+					return Promise.resolve({
 						availabilityBitmapRle: encodeRleAvailabilityBitmap(fixture.archiveIndexSize + 100, [0, 1, 2, 3]),
 						receipt: m3Receipt,
-					};
+					});
 				},
-				async fetchSegment(): Promise<undefined> {
-					return undefined;
+				fetchSegment(): Promise<undefined> {
+					return Promise.resolve(undefined);
 				},
 			},
 		];

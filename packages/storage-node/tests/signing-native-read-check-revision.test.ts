@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { SqliteSigningDatabase } from "../src/internal/signing-database.js";
 import { sqliteIsOpen } from "./fixtures/sqlite-is-open.js";
+import { SqliteSigningDatabase } from "../src/internal/signing-database.js";
 
 /**
  * The signing database's native read: a held writer reservation plus a currency check (file identity,

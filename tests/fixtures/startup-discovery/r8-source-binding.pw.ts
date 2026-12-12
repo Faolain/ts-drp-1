@@ -636,7 +636,16 @@ test(
 		if (suspendHealthyGrid)
 			await page.exposeFunction("__r8SuspendTransfer", async (metadata: { packetBytes: number }) => {
 				const origins = [local.origin, ...clients.map((client) => client.origin)];
-				const inspect = async () => {
+				const inspect = async (): Promise<
+					{
+						origin: string;
+						value: {
+							index?: number;
+							ticks: number;
+							transport: { serveJobs: number; pendingRequests: number; streams: number };
+						};
+					}[]
+				> => {
 					const selected = [...executionContexts].filter(
 						([, value]) => value.defaultContext && origins.includes(value.origin)
 					);
@@ -686,6 +695,9 @@ test(
 					([, value]) => value.defaultContext && value.origin === local.origin
 				)?.[0];
 				if (rootContext === undefined) throw new Error("owned native root context absent");
+				const verifyResumed = (failures: unknown[]): void => {
+					if (failures.length) throw new AggregateError(failures, "owned native renderers failed to resume");
+				};
 				const stopped: number[] = [],
 					stoppedStates: { pid: number; state: string }[] = [],
 					stoppedStatesAfter: { pid: number; state: string }[] = [];
@@ -748,7 +760,7 @@ test(
 						}
 					}
 					await browserCdp.detach();
-					if (failures.length) throw new AggregateError(failures, "owned native renderers failed to resume");
+					verifyResumed(failures);
 				}
 				const resumedProbe = await blockedProbe;
 				if (resumedProbe.exceptionDetails !== undefined) throw new Error("resumed native JavaScript probe failed");
@@ -799,10 +811,87 @@ test(
 			scripts = new Map<string, ParsedScript>(),
 			sourcePins = new Map<string, SourcePin>();
 		let criticalFinished = false,
-			activeCapture: any,
+			activeCapture: CriticalCapture | undefined,
 			criticalReady = false,
 			targetId: string | undefined,
 			criticalTraceFailed = false;
+		type CaptureScript = { scriptId: string; url?: string; parsed?: ParsedScript };
+		type TraceBufferUsage = { percentFull?: number; eventCount?: number; value?: number };
+		interface CriticalCapture {
+			index: number;
+			meta: CaptureMeta | { phase: "whole-workflow"; rpcToken?: never };
+			requestedAt: number;
+			contexts: ExecutionContext[];
+			frames: string[];
+			bufferUsage: (TraceBufferUsage & { at: number })[];
+			errors: { stage: string; error: string; scriptId?: string; terminalStage?: string }[];
+			contextCoverage?: {
+				expectedOrigins: string[];
+				observedOrigins: string[];
+				missingOrigins: string[];
+				qualification: string;
+			};
+			clockBegin?: Awaited<ReturnType<typeof criticalClockAnchor>>;
+			clockEnd?: Awaited<ReturnType<typeof criticalClockAnchor>>;
+			realmBegin?: RealmObservation[];
+			realmEnd?: RealmObservation[];
+			traceSkipped?: { reason: string };
+			traceCategories?: string[];
+			traceCompletePromise?: Promise<TraceCompletion>;
+			traceCompleteListener?(value: TraceCompletion): void;
+			traceBufferListener?(value: TraceBufferUsage): void;
+			traceComplete?: TraceCompletion;
+			traceCompleteReceivedAt?: number;
+			traceStarted?: boolean;
+			traceEndRequestedAt?: number;
+			traceEndAcknowledgedAt?: number;
+			tracePath?: string;
+			traceBytes?: number;
+			traceEof?: boolean;
+			traceStopControl?: {
+				receivedAt: number;
+				apiBegin?: number;
+				apiEnd?: number;
+				timeOrigin: number;
+				qualification: string;
+				returnedAt?: number;
+			};
+			coverageStart?: unknown;
+			coverageStarted?: boolean;
+			coverageReset?: Coverage;
+			allocationSampling?: {
+				samplingInterval: number;
+				stackDepth: number;
+				includeObjectsCollectedByMajorGC: boolean;
+				includeObjectsCollectedByMinorGC: boolean;
+			};
+			allocationStarted?: boolean;
+			cpuBefore?: typeof cpuBefore;
+			cpuAfter?: typeof cpuBefore;
+			profileStarted?: boolean;
+			readyAt?: number;
+			reason?: string;
+			stopRequestedAt?: number;
+			endMeta?: CaptureMeta;
+			allocationStoppedAt?: number;
+			allocationValidation?: ReturnType<typeof validateCriticalAllocationProfile>;
+			allocationScripts?: CaptureScript[];
+			partialCreatorSnapshot?: boolean;
+			cpuValidation?: ReturnType<typeof validateCriticalCpuProfile>;
+			profileScripts?: CaptureScript[];
+			coverageValidation?: ReturnType<typeof validateCriticalCoverage>;
+			coveredScripts?: CaptureScript[];
+			activeExportStartedAt?: number;
+			sourcePinScope?: string;
+			sourcePinValidation?: { valid: boolean; failures: unknown[] };
+			exportCompletedAt?: number;
+			validity?: Record<string, string | boolean>;
+			testOnlyExportMilliseconds?: number;
+			deferredBeforeExportMilliseconds?: number;
+			exportTimingQualification?: string;
+			exportDeferredUntilWorkflow?: boolean;
+			deferredFinalization?: { reason: string; startedAt: number; qualification: string };
+		}
 		type ExportResult = {
 			ok: true;
 			index: number;
@@ -958,7 +1047,43 @@ test(
 		// An opt-in OS capture answers scheduling/thread-state questions, not JS call
 		// counts. The short PID-mapping trace is completely stopped before xctrace or
 		// the original API starts; V8/precise coverage/allocation sampling stay off.
-		let systemTrace: any, systemTraceStop: Promise<void> | undefined;
+		type TraceClock = ReturnType<typeof systemTraceClock>;
+		type TraceExit = TraceClock & ({ code: number | null; signal: NodeJS.Signals | null } | { error: string });
+		interface SystemTrace {
+			path: string;
+			pid: number;
+			mainThreadId: unknown;
+			executable: string;
+			processCommand: string;
+			ownedProcesses: typeof cpuBefore;
+			frame: unknown;
+			marker: unknown;
+			creatorClock: unknown;
+			mappingBegin: TraceClock;
+			mappingEnd: TraceClock;
+			mappingBytes: number;
+			mappingDataLossOccurred?: boolean;
+			timeLimitSeconds: number;
+			allocatedOutputLimitBytes: number;
+			allocationSamples: (TraceClock & { allocated: number })[];
+			phases: unknown[];
+			errors: { stage: string; error?: string; channel?: string; allocated?: number }[];
+			stdout: string;
+			stderr: string;
+			notification: string;
+			qualification: string;
+			listener?: ReturnType<typeof spawn>;
+			child?: ReturnType<typeof spawn>;
+			exited?: Promise<TraceExit>;
+			monitor?: ReturnType<typeof setInterval>;
+			stopRequested?: TraceClock & { reason: string };
+			stopped?: TraceClock;
+			ready?: TraceClock;
+			launch?: TraceClock & { arguments: string[] };
+			recorderPid?: number;
+			exit?: TraceExit;
+		}
+		let systemTrace: SystemTrace | undefined, systemTraceStop: Promise<void> | undefined;
 		const systemTraceRawSourceHashes = new Set<string>();
 		const systemTraceClock = (): {
 			utcMilliseconds: number;
@@ -993,7 +1118,7 @@ test(
 						}
 					}
 				state.stopped = systemTraceClock();
-				const { child, listener, exited, monitor, ...metadata } = state;
+				const { child: _child, listener: _listener, exited: _exited, monitor: _monitor, ...metadata } = state;
 				await attachJson("healthy-system-trace-metadata", metadata);
 			})();
 			return systemTraceStop;
@@ -1084,7 +1209,7 @@ test(
 			await info.attach("healthy-system-trace-pid-mapping", { body: raw, contentType: "application/json" });
 			const path = info.outputPath("healthy-system-trace.trace"),
 				notification = "codex.r8.systemtrace." + process.pid + "." + Date.now();
-			const state: any = {
+			const state: SystemTrace = {
 				path,
 				pid,
 				mainThreadId: marks[0].tid,
@@ -1151,7 +1276,7 @@ test(
 			const child = spawn("/usr/bin/xcrun", args, { stdio: ["ignore", "pipe", "pipe"] });
 			state.child = child;
 			state.recorderPid = child.pid;
-			state.exited = new Promise((resolve) => {
+			state.exited = new Promise<TraceExit>((resolve) => {
 				child.on("error", (error) => resolve({ error: String(error), ...systemTraceClock() }));
 				child.on("exit", (code, signal) => resolve({ code, signal, ...systemTraceClock() }));
 			});
@@ -1203,7 +1328,7 @@ test(
 		): Promise<{ ok: true; index: number; targetId?: string }> => {
 			if (activeCapture) throw new Error("overlapping critical capture windows");
 			await initializeCritical();
-			const capture: any = {
+			const capture: CriticalCapture = {
 				index: captureWindows.length,
 				meta,
 				requestedAt: performance.now(),
@@ -1253,7 +1378,7 @@ test(
 						rendererTraceOnly,
 						rendererTaskTrace
 					);
-					capture.traceCompletePromise = new Promise((resolve) => {
+					capture.traceCompletePromise = new Promise<TraceCompletion>((resolve) => {
 						capture.traceCompleteListener = (value: TraceCompletion): void => {
 							capture.traceComplete = value;
 							capture.traceCompleteReceivedAt = performance.now();
@@ -1320,7 +1445,8 @@ test(
 			if (!capture) return;
 			activeCapture = undefined;
 			capture.reason = reason;
-			capture.stopRequestedAt = performance.now();
+			const stopRequestedAt = performance.now();
+			capture.stopRequestedAt = stopRequestedAt;
 			const prefix = "healthy-critical-window-" + capture.index;
 			let coverageForPinCheck: Coverage | undefined;
 			if (profileMode === "system-trace") {
@@ -1439,6 +1565,7 @@ test(
 						// Independent held-IDB smoke293 completed without data loss after 27.8s
 						// even after its native read had joined. Finalization is outside the product
 						// API timer/deadline; preserve the earlier 20s failures, bound export at45s.
+						if (!capture.traceCompletePromise) throw new Error("trace completion missing");
 						const completed =
 							capture.traceComplete ?? (await bounded(capture.traceCompletePromise, "Tracing.tracingComplete", 45_000));
 						if (!completed.stream) throw new Error("owned trace stream absent");
@@ -1620,7 +1747,7 @@ test(
 					preciseFunctionCounts: exactFunctionCalls
 						? capture.coverageValidation?.valid === true
 						: "not-requested-" + profileMode,
-					allExpectedRealmContexts: capture.contextCoverage.missingOrigins.length === 0,
+					allExpectedRealmContexts: capture.contextCoverage?.missingOrigins.length === 0,
 					browserTrace: capture.traceSkipped
 						? "not-requested-deferred-seal-only"
 						: captureModes.nativeTracing
@@ -1633,7 +1760,7 @@ test(
 					errorsAbsent: capture.errors.length === 0,
 				};
 				capture.testOnlyExportMilliseconds = capture.exportCompletedAt - activeExportStartedAt;
-				capture.deferredBeforeExportMilliseconds = activeExportStartedAt - capture.stopRequestedAt;
+				capture.deferredBeforeExportMilliseconds = activeExportStartedAt - stopRequestedAt;
 				capture.exportTimingQualification =
 					"Export elapsed includes trace finalization/IO waits, not CPU. Deferred-before-export time includes intervening product workflow and must not be labelled test/export overhead; original API interval remains separate.";
 				// Promises/listener closures are neither evidence nor serializable metadata.
@@ -3262,9 +3389,9 @@ test("authenticated inherited mature current and two rollback scopes preserve sh
 		expect(row.byteLength).toBeGreaterThan(0);
 		expect(new Set(row.generations).size).toBeGreaterThan(1);
 	}
-	expect(mature.sharedDependenciesAfter.map(({ unchanged, ...row }: { unchanged: boolean }) => row)).toEqual(
-		mature.sharedDependencies
-	);
+	expect(
+		mature.sharedDependenciesAfter.map(({ unchanged: _unchanged, ...row }: { unchanged: boolean }) => row)
+	).toEqual(mature.sharedDependencies);
 	expect(mature.sharedDependenciesAfter.every((row: { unchanged: boolean }) => row.unchanged)).toBe(true);
 	expect(value.exactInheritedContentUnchanged).toBe(true);
 	expect(value.afterFloor.state).toEqual(value.beforeFloor.state);
@@ -3343,7 +3470,7 @@ test("authenticated inherited pending snapshot classifies before native successo
 	expect(value.exactInheritedContentUnchanged).toBe(true);
 	expect(value.joins.every((row: { ok: boolean }) => row.ok)).toBe(true);
 	expect(value.sharedDependencies.length).toBeGreaterThan(0);
-	expect(value.sharedDependenciesAfter.map(({ unchanged, ...row }: { unchanged: boolean }) => row)).toEqual(
+	expect(value.sharedDependenciesAfter.map(({ unchanged: _unchanged, ...row }: { unchanged: boolean }) => row)).toEqual(
 		value.sharedDependencies
 	);
 	expect(value.sharedDependenciesAfter.every((row: { unchanged: boolean }) => row.unchanged)).toBe(true);

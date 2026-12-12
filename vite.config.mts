@@ -1,5 +1,5 @@
-import path from "node:path";
 import { existsSync } from "node:fs";
+import path from "node:path";
 import { defineConfig, type UserConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 
@@ -21,7 +21,7 @@ const config = defineConfig({
 		{
 			name: "current-native-source-routing",
 			enforce: "pre",
-			resolveId(id: string, importer?: string) {
+			resolveId(id: string, importer?: string): string | undefined {
 				if (!importer || !id.startsWith(".") || !id.endsWith(".js")) return;
 				const source = path.resolve(path.dirname(importer), id.slice(0, -3) + ".ts");
 				if (source.startsWith(__dirname + "/") && existsSync(source)) return source;

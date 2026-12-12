@@ -11,16 +11,16 @@ import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
 import { MessageQueueManager } from "@ts-drp/message-queue";
 import { type AheDurableStore, parseStorageObjectId, type StorageObjectId } from "@ts-drp/storage";
 import { type DRPNetworkNode, Message, MessageType, V3Envelope } from "@ts-drp/types";
+import path from "node:path";
+
 import {
-	mkdtempSync,
-	removeFixtureDirectory,
-	tmpdir,
 	createFixtureAheStore,
 	createFixtureIssuanceStore,
 	createFixtureJournalStore,
+	mkdtempSync,
+	removeFixtureDirectory,
+	tmpdir,
 } from "./native-backend.js";
-import path from "node:path";
-
 import { createV3ChatApplication } from "../../../examples/v3-chat/src/index.js";
 import {
 	activateV3LivePlane,
@@ -2149,7 +2149,7 @@ export async function runTerminalPreEffectScenario(
 										operations: [
 											{ logicalTime: 9, operation: { action: "migrationActivation", decision: { version: 1 } } },
 										],
-										signRegisteredVertexDigest: (digest: Uint8Array) => {
+										signRegisteredVertexDigest: (digest: Uint8Array): Promise<Uint8Array & Uint8Array> => {
 											signerCalls += 1;
 											return Promise.resolve(ed25519.sign(new Uint8Array(digest), hexBytes(plane.privateKeySeedHex)));
 										},
@@ -2580,7 +2580,7 @@ export async function runCrossObjectActivationScenario(
 								});
 							const pending: Promise<unknown>[] = [];
 							try {
-								pausePublication = async () => {
+								pausePublication = async (): Promise<void> => {
 									entered();
 									await gate;
 								};
@@ -2607,7 +2607,7 @@ export async function runCrossObjectActivationScenario(
 								const reentrantInput = new Proxy(
 									{ ...originalInput },
 									{
-										get(target, key, receiver) {
+										get(target, key, receiver): unknown {
 											if (key === "authorSequence") reenteredPublication = activated.handle.republishRetained();
 											return Reflect.get(target, key, receiver);
 										},

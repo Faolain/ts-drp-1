@@ -22,10 +22,12 @@
 // were reverted: an acquisition must read the store where it is called). The third and fourth rollovers' other
 // phases and the moves after the third rollover are reported (observed) here and bounded in every epoch by
 // tests/durable-trips-epoch-constant-native.test.ts (rows 254, 263). A round trip is a posted call.
+
 import { afterEach, expect, it } from "vitest";
 
-import { durableHostStatistics } from "../packages/storage-node/src/test-instrumentation.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { closeLongRooms, openLongRoom, type RoleEndpoint } from "./fixtures/track-m-apps/app-long-room.js";
+import { durableHostStatistics } from "../packages/storage-node/src/test-instrumentation.js";
 
 afterEach(async () => {
 	expect(await closeLongRooms()).toEqual([]);
@@ -97,7 +99,7 @@ it("durable worker round trips per operation are the designed minimum (move and 
 		expect(digest).toBeDefined();
 		const until = performance.now() + 10_000;
 		while (performance.now() < until) {
-			const [at] = (await other(role).acceptedAt?.([digest!])) ?? [null];
+			const [at] = (await other(role).acceptedAt?.([requiredValue(digest)])) ?? [null];
 			if (at !== null && at !== undefined) return;
 			await sleep(1);
 		}

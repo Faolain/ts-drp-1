@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
 import { openRole } from "./fixtures/track-m-apps/long-room-core.js";
 import {
@@ -286,7 +287,7 @@ type Setup = { writerAuthor: string; ids: string[]; ordinal: number };
 it.runIf(INNER)(
 	"a Writer dies inside a batched drain",
 	async () => {
-		const directory = process.env.DRAIN_BATCH_CRASH_DIRECTORY!;
+		const directory = requiredValue(process.env.DRAIN_BATCH_CRASH_DIRECTORY);
 		const edge = process.env.DRAIN_BATCH_CRASH_EDGE as Edge;
 		const deathFile = join(directory, "death.json"),
 			setupFile = join(directory, "setup.json"),

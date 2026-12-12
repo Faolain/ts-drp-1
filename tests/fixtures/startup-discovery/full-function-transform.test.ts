@@ -64,15 +64,51 @@ function source(code: string, path = "tests/product.js"): string {
 	};
 	return `${code}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString("base64")}`;
 }
-function fixture(
+interface CompiledBindings {
+	container(): (value: number) => Promise<number>;
+	unrelated(value: number): number;
+	openSource(): Promise<number>;
+	codecLeaf(): number;
+	rotr(x: number, n: number): number;
+	Chi(x: number, y: number, z: number): number;
+	Maj(x: number, y: number, z: number): number;
+	sync<T>(value: T): T;
+	throwing(): never;
+	suspended(): Promise<number>;
+	generator(): Generator<number>;
+	outer(): number;
+	object(): { v: number };
+	sequence(): number;
+	Derived: { new (): { method(): number; value: number; target: string }; method(): number };
+	identity(a?: unknown, b?: unknown): Promise<number>;
+	opaque(): { then(): never };
+	holder: { n: number; method(value: number): number };
+	optional(value: CompiledBindings["holder"] | null): number | undefined;
+	arrow(this: { n: number }, value: number): number[];
+	shadows(globalThis: object, undefined: number): void;
+	rejected(): Promise<unknown>;
+	override(): Promise<number>;
+	cancelled(): void;
+	escapes(): Promise<void>;
+	values(): Generator<number, number | undefined>;
+	collect(iterable: unknown): Promise<number>;
+	asyncValues(): AsyncGenerator<number>;
+	f(input: number[]): Promise<number>;
+}
+function fixture<Name extends keyof CompiledBindings>(
 	code: string,
-	names: string[],
+	names: Name[],
 	bindings: Record<string, unknown> = {},
 	active = true,
 	clockedOwners = false,
 	path = "tests/product.js",
 	retirementScope = false
-) {
+): {
+	result: ReturnType<typeof instrument>;
+	compiled: Pick<CompiledBindings, Name>;
+	events: ProbeEvent[];
+	global: Record<string, unknown>;
+} {
 	const events: ProbeEvent[] = [];
 	const global: Record<string, unknown> = {
 		__r8FunctionWindowActive: active,

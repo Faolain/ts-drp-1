@@ -1,6 +1,6 @@
+import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { issuanceSettlementReserveForecast } from "@ts-drp/issuance-store/maintenance";
 import type { V3RoomAcceptedVertex } from "@ts-drp/node/v3-room";
-import { canonicalWidth } from "@ts-drp/canonical/exact";
 
 /**
  * Creator-side forecast of each settlement Writer's own admission (fix/capacity-refusal-prompt-roll).
@@ -69,7 +69,7 @@ export interface V3RoomWriterCapacity {
  * @returns The forecast.
  */
 export function createV3RoomWriterCapacity(
-	input: Readonly<{ objectId: string; maxDependencies: number; now?: () => number }>
+	input: Readonly<{ objectId: string; maxDependencies: number; now?(): number }>
 ): V3RoomWriterCapacity {
 	const now = input.now ?? ((): number => performance.now());
 	const authors = new Map<string, AuthorWindow>();

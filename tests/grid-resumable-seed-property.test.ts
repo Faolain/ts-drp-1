@@ -1,6 +1,7 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import {
 	createZoneStateKernel,
 	type ZonePlacementGrowthProjection,
@@ -217,12 +218,14 @@ describe("Grid's resumable seed is its synchronous seed", () => {
 			roster: [],
 			extra: 1,
 		});
-		const seed = kernel.beginPlacementGrowthProjection({
-			exactCanonicalBaseStateBytes: [bytes],
-			currentOperations: [],
-			protectedOperations: [],
-			recoveryOperations: [],
-		})!;
+		const seed = requiredValue(
+			kernel.beginPlacementGrowthProjection({
+				exactCanonicalBaseStateBytes: [bytes],
+				currentOperations: [],
+				protectedOperations: [],
+				recoveryOperations: [],
+			})
+		);
 		expect(() => {
 			while (!seed.step(1));
 		}).toThrow();

@@ -6,13 +6,14 @@ import { copyFileSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import {
 	createV3RoomSuccessorDelivery,
 	type V3RoomSuccessorChannel,
 	type V3RoomSuccessorDelivery,
 } from "../examples/v3-room/src/index.js";
-import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
 
 // Creator restore currency (user decision 2026-11-10). A creator device restored from an old
 // backup still holds the room's creator key; the original device (or the room's members) moved
@@ -69,8 +70,8 @@ function network(options: { reach?: "reached" | "unreachable" | "none" } = {}) {
 	const connections = new Map<string, Set<(peerId: string) => void>>();
 	const delays = new Map<string, number>();
 	const link = (left: string, right: string) => {
-		(connected.get(left) ?? connected.set(left, new Set()).get(left)!).add(right);
-		(connected.get(right) ?? connected.set(right, new Set()).get(right)!).add(left);
+		(connected.get(left) ?? requiredValue(connected.set(left, new Set()).get(left))).add(right);
+		(connected.get(right) ?? requiredValue(connected.set(right, new Set()).get(right))).add(left);
 		for (const listener of [...(connections.get(left) ?? [])]) listener(right);
 		for (const listener of [...(connections.get(right) ?? [])]) listener(left);
 	};
@@ -96,7 +97,7 @@ function network(options: { reach?: "reached" | "unreachable" | "none" } = {}) {
 			connections.set(localPeerId, set);
 			return () => set.delete(listener);
 		},
-		...(options.reach === undefined ? {} : { initialReach: () => Promise.resolve(options.reach!) }),
+		...(options.reach === undefined ? {} : { initialReach: () => Promise.resolve(requiredValue(options.reach)) }),
 		close: () => undefined,
 	});
 	return { channel, link, listeners, delays };

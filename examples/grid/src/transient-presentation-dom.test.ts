@@ -97,9 +97,10 @@ describe("Grid transient DOM consumer", () => {
 	it("keeps block and peer elements stable while positions change, and removes only absent elements", () => {
 		const f = fixture();
 		renderZone(f.snapshot({ alice: { x: 0, y: 0 } }));
-		const block = f.find("blockId", "one")!,
-			peer = f.find("glowingPeerId", "alice")!,
+		const block = f.find("blockId", "one"),
+			peer = f.find("glowingPeerId", "alice"),
 			replacements = f.grid.replacements;
+		if (!block || !peer) throw new Error("Expected the initial block and peer to be rendered");
 		for (let x = 1; x < 8; x++) renderTransientZone(f.snapshot({ alice: { x, y: -2 } }));
 		expect(f.find("blockId", "one")).toBe(block);
 		expect(f.find("glowingPeerId", "alice")).toBe(peer);
@@ -121,11 +122,11 @@ describe("Grid transient DOM consumer", () => {
 		expect(f.requests.size).toBe(1);
 		expect(f.find("glowingPeerId", "alice")).toBeUndefined();
 		f.flush();
-		expect(f.find("glowingPeerId", "alice")!.style.left).toBe("calc(50% + 480px)");
+		expect(f.find("glowingPeerId", "alice")?.style.left).toBe("calc(50% + 480px)");
 		f.presentation.projection(f.snapshot({}, [{ id: "one", kind: "first", x: 2, y: 0 }]));
-		expect(f.find("blockId", "one")!.textContent).toBe("first (2, 0)");
+		expect(f.find("blockId", "one")?.textContent).toBe("first (2, 0)");
 		f.presentation.projection(f.snapshot({}, [{ id: "one", kind: "second", x: 3, y: 0 }]));
-		expect(f.find("blockId", "one")!.textContent).toBe("second (3, 0)");
+		expect(f.find("blockId", "one")?.textContent).toBe("second (3, 0)");
 	});
 
 	it("cancels stale queued overlays on full updates, same-room close/reopen, foreign room and terminal UI release", () => {

@@ -60,7 +60,10 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		journalRetirementFrameDigest,
 		closedRetirementHex: (value: string): Uint8Array<ArrayBuffer> =>
 			Uint8Array.from(expectPresent(value.match(/../gu)), (pair) => Number.parseInt(pair, 16)),
-		bindMethod: (owner: Record<string, (...args: any[]) => unknown>, name: string) => owner[name].bind(owner),
+		bindMethod: (
+			owner: Record<string, (...args: unknown[]) => unknown>,
+			name: string
+		): ((...args: unknown[]) => unknown) => owner[name].bind(owner),
 		requireLaw: (ok: unknown, reason = "chain-invalid"): void => {
 			if (!ok) throw Error(reason);
 		},
@@ -125,26 +128,45 @@ const censusBytes = encodeCanonical({
 	],
 });
 
+interface Classification {
+	retainedScopes: { scope: typeof scope; reason: string }[];
+	collectiblePrefixes: { scope: typeof scope; rows: unknown[] }[];
+}
 /**
  * One boundary's classifier inputs over a captured image, with a counting native journal.
- * @param canonicalRows
+ * @param canonicalRows - The captured scope header and any remaining journal entries.
+ * @returns Detached and held classification with native read counters.
  */
-function boundary(canonicalRows: readonly Uint8Array[]) {
+function boundary(canonicalRows: readonly Uint8Array[]): {
+	counts: { readiness: number; pages: number };
+	canPrepare(): boolean;
+	detached(): Promise<Classification>;
+	held(): Promise<Classification>;
+} {
 	const image = { canonicalRows, image: { rowCount: canonicalRows.length - 1, imageDigest: "native-image" } };
 	const counts = { readiness: 0, pages: 0 };
 	// The drained scope's native readiness refuses, as the browser journal's does once its rows are gone.
 	const rows = canonicalRows.length - 1;
 	const snapshot = { scope, highWatermark: rows };
 	const journal = {
-		readiness: async () => {
+		readiness: (): Promise<
+			| { ok: boolean; reason: string }
+			| { ok: boolean; ready: boolean; scope: typeof scope; snapshot: typeof snapshot; rowCount: number }
+		> => {
 			counts.readiness++;
-			return rows === 0
-				? { ok: false, reason: "not-ready" }
-				: { ok: true, ready: true, scope, snapshot, rowCount: rows };
+			return Promise.resolve(
+				rows === 0 ? { ok: false, reason: "not-ready" } : { ok: true, ready: true, scope, snapshot, rowCount: rows }
+			);
 		},
-		readPage: async () => {
+		readPage: (): Promise<{
+			ok: boolean;
+			scope: typeof scope;
+			snapshot: typeof snapshot;
+			rows: object[];
+			nextSequence: null;
+		}> => {
 			counts.pages++;
-			return {
+			return Promise.resolve({
 				ok: true,
 				scope,
 				snapshot,
@@ -159,9 +181,10 @@ function boundary(canonicalRows: readonly Uint8Array[]) {
 					},
 				],
 				nextSequence: null,
-			};
+			});
 		},
-		readRetirementImage: () => Promise.resolve({ ok: true, value: image }),
+		readRetirementImage: (): Promise<{ ok: boolean; value: typeof image }> =>
+			Promise.resolve({ ok: true, value: image }),
 	};
 	const data = {
 		objectId: scope.objectId,
@@ -180,13 +203,16 @@ function boundary(canonicalRows: readonly Uint8Array[]) {
 	return {
 		counts,
 		canPrepare: (): boolean => execute<boolean>(`${classifierCode} canPrepareClosedJournalDetails(data);`, { data }),
-		detached: () => execute<Promise<any>>(`${classifierCode} prepareClosedJournalDetails(data);`, { data }),
-		held: () => execute<Promise<any>>(`${classifierCode} classifyClosedJournalDetails(held);`, { held }),
+		detached: (): Promise<Classification> =>
+			execute<Promise<Classification>>(`${classifierCode} prepareClosedJournalDetails(data);`, { data }),
+		held: (): Promise<Classification> =>
+			execute<Promise<Classification>>(`${classifierCode} classifyClosedJournalDetails(held);`, { held }),
 	};
 }
-const retained = (result: any) => result.retainedScopes.map((value: any) => [value.scope.epoch, value.reason]);
-const collected = (result: any) =>
-	result.collectiblePrefixes.map((value: any) => [value.scope.epoch, value.rows.length]);
+const retained = (result: Classification): [number, string][] =>
+	result.retainedScopes.map((value) => [value.scope.epoch, value.reason]);
+const collected = (result: Classification): [number, number][] =>
+	result.collectiblePrefixes.map((value) => [value.scope.epoch, value.rows.length]);
 
 describe("a drained closed journal scope", () => {
 	it("is retained as empty from the captured image, detached or held, without a native read", async () => {

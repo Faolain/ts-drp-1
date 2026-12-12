@@ -1,7 +1,7 @@
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
 import { readFileSync } from "node:fs";
 import * as ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, type Mock, vi } from "vitest";
 
 import { expectPresent } from "./helpers/expect-present.js";
 
@@ -14,7 +14,16 @@ const owner = tree.statements.find(
 		ts.isFunctionDeclaration(node) && node.name?.text === "creatorOrdinaryNativeIssuedCorresponds"
 );
 if (owner === undefined) throw Error("missing original native correspondence owner");
-function fixture() {
+function fixture(): {
+	equal: Mock<(left: unknown, right: unknown) => boolean>;
+	corresponds(
+		present: ReturnType<typeof image>,
+		prior: ReturnType<typeof image>,
+		room: string,
+		check: (value: ReturnType<typeof row>) => boolean
+	): boolean;
+	checkNew: Mock<(value: ReturnType<typeof row>) => boolean>;
+} {
 	const equal = vi.fn(
 		(left: unknown, right: unknown) => compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0
 	);
@@ -28,7 +37,17 @@ function fixture() {
 	)(equal, compareBytes);
 	return { equal, corresponds, checkNew: vi.fn((_row: ReturnType<typeof row>) => true) };
 }
-function row(sequence: number, author = "alice") {
+function row(
+	sequence: number,
+	author = "alice"
+): {
+	objectId: string;
+	author: string;
+	authorSequence: number;
+	canonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+	digest: Uint8Array<ArrayBuffer>;
+	signature: Uint8Array<ArrayBuffer>;
+} {
 	return {
 		objectId: "room",
 		author,
@@ -38,7 +57,18 @@ function row(sequence: number, author = "alice") {
 		signature: Uint8Array.of(sequence, 3),
 	};
 }
-function image(issued = [row(0)]) {
+function image(issued = [row(0)]): {
+	issued: ReturnType<typeof row>[];
+	outbox: {
+		objectId: string;
+		author: string;
+		authorSequence: number;
+		digest: Uint8Array<ArrayBuffer>;
+		publishState: string;
+	}[];
+	lineages: never[];
+	plans: never[];
+} {
 	return {
 		issued,
 		outbox: issued.map((value) => ({

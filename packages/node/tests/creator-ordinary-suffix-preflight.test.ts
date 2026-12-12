@@ -3,6 +3,7 @@ import {
 	canonicalBytesResourceForSizing,
 	canonicalPrimitiveResourceForSizing,
 	canonicalRecordResourceForSizing,
+	type CanonicalResourceFootprint,
 	canonicalValueResourceForSizing,
 } from "@ts-drp/canonical/resource";
 import { readFileSync } from "node:fs";
@@ -33,7 +34,7 @@ function actual<T>(names: readonly string[], name: string, bindings: Record<stri
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${code}`)(bindings) as T;
 }
 const equal = (a: unknown, b: unknown): boolean => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0;
-const resource = (value: unknown) =>
+const resource = (value: unknown): CanonicalResourceFootprint =>
 	canonicalValueResourceForSizing(value, 128, { maxBytes: 4194304, maxItems: 65536 }, "exact");
 const anchor = "a".repeat(64),
 	author = "b".repeat(64),
@@ -60,7 +61,100 @@ const derivative = encodeCanonical({
 	dependencies: [anchor],
 	operation: { action: "causalJoin" },
 });
-function fixture() {
+type Frame = [string, unknown, Record<string, unknown>];
+interface ProjectionIndex {
+	project(): { whole: number; protected: number };
+	projectAdmission(): { whole: number; protected: number };
+	projectCurrentProtected(): { whole: number; protected: number };
+	appendAccepted(raw: readonly Uint8Array[]): ProjectionIndex;
+}
+type RuntimeRequest = {
+	maxAdditionalCurrentJournalRows: number;
+	maxCurrentJournalRows: number;
+	maxIssuerDescriptors: number;
+	canonicalPreimageByteLength: number;
+	canonicalEpochVertexByteLength: number;
+	successorFencePreimageByteLength: number;
+};
+type JournalRequest = {
+	maxAdditionalCurrentRows: number;
+	canonicalPreimageByteLength: number;
+	futureRows: object;
+	actualCanonicalRows: Uint8Array[];
+};
+type IssuerRequest = {
+	maxAdditionalCurrentIssued: number;
+	rows: { issued: object[] };
+	maxCanonicalPreimageByteLength: number;
+};
+type Call = ["runtime", RuntimeRequest] | ["journal", JournalRequest] | ["issuer", IssuerRequest];
+interface SuffixSource {
+	identity: object;
+	journal: { canonicalRows: Uint8Array[] };
+	capacity: {
+		template: { ordinary: { sourceBasis: { maxRecoveryContentBytes: number } } };
+		readiness?: {
+			reader(): undefined;
+			geometry: {
+				acceptedCount: number;
+				localIssuedCount: number;
+				graphVersion: number;
+				acceptedWitnessPayloadBytes: number;
+				baseWitnessPayloadBytes: number;
+				runtimeWidths: { project(input: RuntimeRequest): object };
+			};
+		};
+	};
+}
+interface SuffixFacts {
+	settlementCapacity?: { canonicalSuccessorFencePreimageByteLength: number };
+	knownResourceTotals: { unknownEncodedBytes: number };
+	current: {
+		runtime: { graphVersion: number; kind: string };
+		currentEpochVertexCount: number;
+		nativeCounts: { currentJournalRows: number };
+		currentSignedPreimageByteLengths: number[];
+		candidate: { control: boolean };
+	};
+	proofFacts: {
+		runtime: { readCapacityWidths(input: RuntimeRequest): object };
+		capture: {
+			nativeIssuance: { rows: { issued: object[]; outbox: object[] } };
+			journal: { canonicalRows: Uint8Array[]; image: { rowCount: number }; control: null | { revision: number } };
+			journalFrames: object[];
+		};
+	};
+}
+type SuffixResult = {
+	capacity: {
+		knownCarriers: Uint8Array[];
+		unknownEncodedLengths: number[];
+		fullFutureProofEnvelopeByteLengths: number[];
+	};
+};
+function fixture(): {
+	run(): SuffixResult | undefined;
+	facts: SuffixFacts;
+	source: SuffixSource;
+	suffix: {
+		additionalLocalVertices: number;
+		graphVersion: number;
+		applicationOperationCount: number;
+		exactCanonicalApplicationOperationBytes: Uint8Array;
+	};
+	result: {
+		capacity: {
+			knownCarriers: Uint8Array<ArrayBuffer>[];
+			unknownEncodedLengths: number[];
+			fullFutureProofEnvelopeByteLengths: number[];
+		};
+		commit(): never;
+	};
+	calls: Call[];
+	evaluated: ReadonlyMap<string, number>[];
+	proof: { accounting: { maxBytes: number; chargedBytes: number } };
+	excess(): void;
+} {
 	const owner = {
 		projectByteLengths: (known: readonly Uint8Array[]): { whole: number } => ({
 			whole: 10000 + known.reduce((n, raw) => n + raw.byteLength, 0),
@@ -69,15 +163,23 @@ function fixture() {
 	};
 	const proof = { accounting: { maxBytes: 1310720, chargedBytes: 10000 } };
 	const proofMaterialOwners = new WeakMap([[proof.accounting, owner]]);
-	const index = {
+	const index: ProjectionIndex = {
 		project: (): { whole: number; protected: number } => ({ whole: 30000, protected: 20000 }),
 		projectAdmission: (): { whole: number; protected: number } => ({ whole: 20000, protected: 20000 }),
 		projectCurrentProtected: (): { whole: number; protected: number } => ({ whole: 20000, protected: 20000 }),
 		appendAccepted: (_raw: readonly Uint8Array[]) => index,
 	};
-	const calls: any[] = [],
+	const calls: Call[] = [],
 		evaluated: ReadonlyMap<string, number>[] = [];
-	const runtimeResult = (n: number) => ({
+	const runtimeResult = (
+		n: number
+	): {
+		currentClose: number;
+		successorReserved: number;
+		successorEntered: number;
+		successorFinal: number;
+		runtimeCensusOverheadShape: { [k: string]: { items: number; maxDepth: number } };
+	} => ({
 		currentClose: 2000 + n * 100,
 		successorReserved: 1000,
 		successorEntered: 1000,
@@ -91,15 +193,15 @@ function fixture() {
 	});
 	const runtimeWidths = {
 		...runtimeResult(1),
-		project: (input: any) => {
+		project: (input: RuntimeRequest): ReturnType<typeof runtimeResult> => {
 			calls.push(["runtime", input]);
 			return runtimeResult(input.maxAdditionalCurrentJournalRows);
 		},
 	};
 	const rows = {
 		lineages: [{ ...scope, next: 1, exhausted: false }],
-		issued: [] as any[],
-		outbox: [] as any[],
+		issued: [] as object[],
+		outbox: [] as object[],
 		plans: [],
 	};
 	// ea4eb158: the header drain is read from the genuine journal projection,
@@ -153,7 +255,7 @@ function fixture() {
 			firstStageThroughNode: 1,
 			journalScopeKeys: [JSON.stringify(["room", 2, anchor])],
 		};
-	const source: any = {
+	const source = {
 		identity,
 		nativeIssuance: { rows, control: null },
 		journal,
@@ -213,7 +315,7 @@ function fixture() {
 			exactCanonicalOperationBytes: encodeCanonical({ action: "causalJoin" }),
 		},
 	};
-	const facts: any = {
+	const facts = {
 		sourceFacts: source,
 		current,
 		applicationResource: { value: resource({ blocks: [] }) },
@@ -227,12 +329,15 @@ function fixture() {
 			capture: {
 				nativeIssuance: { rows: structuredClone(rows), control: null },
 				journal: structuredClone(journal),
-				journalFrames: [],
+				journalFrames: [] as object[],
 				snapshot: { image: { chunkCount: 0 } },
 			},
 			runtime: {
-				readCapacityLeafWidths: () => ({ canonicalPreimageByteLength: 8334, canonicalEpochVertexByteLength: 8192 }),
-				readCapacityWidths: (input: any) => {
+				readCapacityLeafWidths: (): {
+					canonicalPreimageByteLength: number;
+					canonicalEpochVertexByteLength: number;
+				} => ({ canonicalPreimageByteLength: 8334, canonicalEpochVertexByteLength: 8192 }),
+				readCapacityWidths: (input: RuntimeRequest): ReturnType<typeof runtimeResult> => {
 					calls.push(["runtime", input]);
 					return runtimeResult(input.maxAdditionalCurrentJournalRows ?? 1);
 				},
@@ -274,7 +379,7 @@ function fixture() {
 			),
 		]);
 	};
-	const preflight = actual<(...args: any[]) => any>(
+	const preflight = actual<(...args: unknown[]) => SuffixResult | undefined>(
 		[
 			"creatorOrdinaryJournalDescriptorGroupsForSizing",
 			"creatorOrdinaryJournalScopeCollectibleForSizing",
@@ -314,7 +419,11 @@ function fixture() {
 				if (n > 4194304) throw Error("finite arithmetic");
 				return n;
 			},
-			creatorOrdinaryPreimageResourceGeometryForSizing: ({ canonicalOperationByteLength: n }: any) => ({
+			creatorOrdinaryPreimageResourceGeometryForSizing: ({
+				canonicalOperationByteLength: n,
+			}: {
+				canonicalOperationByteLength: number;
+			}) => ({
 				canonicalPreimageByteLength: Math.max(512, n) + 1536,
 				canonicalEpochVertexByteLength: Math.max(512, n) + 1400,
 			}),
@@ -323,12 +432,12 @@ function fixture() {
 			creatorOrdinaryNativeJournalFrames: () => {
 				throw Error("validated held frames must be reused");
 			},
-			creatorOrdinaryAssertCounterHorizon: (control: any, delta: number) => {
+			creatorOrdinaryAssertCounterHorizon: (control: { revision: number } | null, delta: number) => {
 				if (control !== null && control.revision > Number.MAX_SAFE_INTEGER - delta) throw Error("counter");
 			},
 			snapshotQuarantineContract: { recoveryContentBytes: (a: number, b: number) => a + b },
 			snapshotRetirementContract: { maxChunks: 256 },
-			journalOrdinarySchemaFinishingCapacityWidths: (input: any) => {
+			journalOrdinarySchemaFinishingCapacityWidths: (input: JournalRequest) => {
 				calls.push(["journal", input]);
 				return {
 					additionalFrameByteLength: 9000,
@@ -344,7 +453,7 @@ function fixture() {
 					successorFenceFrameByteLength: 9000,
 				};
 			},
-			issuanceOrdinaryFinishingCapacityWidths: (input: any) => {
+			issuanceOrdinaryFinishingCapacityWidths: (input: IssuerRequest) => {
 				calls.push(["issuer", input]);
 				const phase = { nativeCensusBytes: 1000 + input.maxAdditionalCurrentIssued * 9000 };
 				return {
@@ -369,11 +478,11 @@ function fixture() {
 		}
 	);
 	return {
-		run: () => {
+		run: (): SuffixResult | undefined => {
 			// Controlled acquisition premise: each call has its own freshly captured
 			// native correspondence; the numerical owner must not decode it again.
 			facts.proofFacts.capture.journalFrames = facts.proofFacts.capture.journal.canonicalRows.map((raw: Uint8Array) => {
-				const frame: any = decodeCanonical(raw);
+				const frame = decodeCanonical(raw) as Frame;
 				return { raw, frame, key: frame[1], row: frame[2] };
 			});
 			return preflight(facts, proof, preimage, result, suffix, options);
@@ -410,16 +519,16 @@ describe("same-proof first-genuine-join resource preflight", () => {
 	it("covers the whole requested suffix without spending I or changing the real first candidate", () => {
 		const f = fixture(),
 			before = encodeCanonical(f.result.capacity),
-			result = f.run();
+			result = expectPresent(f.run());
 		expect(result).toBeDefined();
 		expect(f.proof.accounting.chargedBytes).toBe(10000);
 		expect(result.capacity.unknownEncodedLengths).toBe(f.result.capacity.unknownEncodedLengths);
 		expect(result.capacity.knownCarriers.at(-1)).toEqual(f.suffix.exactCanonicalApplicationOperationBytes);
 		expect(result.capacity.knownCarriers.at(-1)).not.toBe(f.suffix.exactCanonicalApplicationOperationBytes);
 		expect(encodeCanonical(f.result.capacity)).toEqual(before);
-		expect(f.calls.find((call) => call[0] === "journal")[1].maxAdditionalCurrentRows).toBe(4);
-		expect(f.calls.find((call) => call[0] === "issuer")[1].maxAdditionalCurrentIssued).toBe(4);
-		expect(f.calls.find((call) => call[0] === "runtime")[1].maxAdditionalCurrentJournalRows).toBe(4);
+		expect(expectPresent(f.calls.find((call) => call[0] === "journal"))[1].maxAdditionalCurrentRows).toBe(4);
+		expect(expectPresent(f.calls.find((call) => call[0] === "issuer"))[1].maxAdditionalCurrentIssued).toBe(4);
+		expect(expectPresent(f.calls.find((call) => call[0] === "runtime"))[1].maxAdditionalCurrentJournalRows).toBe(4);
 		const evaluated = expectPresent(f.evaluated.at(-1));
 		expect(evaluated.get("witness.count")).toBe(5);
 		expect(evaluated.get("graph.count")).toBe(5);
@@ -428,7 +537,7 @@ describe("same-proof first-genuine-join resource preflight", () => {
 	it("uses the fresh heterogeneous accepted prefix and rectangularizes only the genuinely future suffix", () => {
 		const f = fixture(),
 			capture = f.facts.proofFacts.capture,
-			state = f.source.capacity.readiness.geometry;
+			state = expectPresent(f.source.capacity.readiness).geometry;
 		const acceptedPreimage = encodeCanonical({ operation: { action: "small" } }),
 			signature = new Uint8Array(64),
 			issued = {
@@ -480,12 +589,12 @@ describe("same-proof first-genuine-join resource preflight", () => {
 			throw Error("obsolete boundary geometry must not be used");
 		};
 		const exactBefore = capture.journal.canonicalRows.map((raw: Uint8Array) => raw.slice()),
-			result = f.run();
+			result = expectPresent(f.run());
 		expect(result).toBeDefined();
 		expect(f.proof.accounting.chargedBytes).toBe(10000);
-		const runtime = f.calls.find((call) => call[0] === "runtime")[1],
-			issuer = f.calls.find((call) => call[0] === "issuer")[1],
-			journal = f.calls.find((call) => call[0] === "journal")[1];
+		const runtime = expectPresent(f.calls.find((call) => call[0] === "runtime"))[1],
+			issuer = expectPresent(f.calls.find((call) => call[0] === "issuer"))[1],
+			journal = expectPresent(f.calls.find((call) => call[0] === "journal"))[1];
 		expect(runtime.maxCurrentJournalRows).toBe(4);
 		expect(runtime.maxAdditionalCurrentJournalRows).toBe(4);
 		expect(runtime.maxIssuerDescriptors).toBe(4); // One actual outbox plus N-1; wrapper contributes its final descriptor.
@@ -514,7 +623,7 @@ describe("same-proof first-genuine-join resource preflight", () => {
 		expect(evaluated.get("journal.group.0.receivedPayloadSum")).toBe(
 			exactBefore
 				.slice(1)
-				.filter((raw: Uint8Array) => (decodeCanonical(raw) as any)[2].sourceKind === "received")
+				.filter((raw: Uint8Array) => (decodeCanonical(raw) as Frame)[2].sourceKind === "received")
 				.reduce((sum: number, raw: Uint8Array) => sum + canonicalBytesResourceForSizing(raw.byteLength).byteLength, 0)
 		);
 		expect(evaluated.get("journal.group.0.receivedCount")).toBe(3); // Existing received frames remain; this suffix is wholly owner-local.
@@ -524,7 +633,7 @@ describe("same-proof first-genuine-join resource preflight", () => {
 	});
 	it("retains the all-local paging branch and full suffix obligations without inventing received frames", () => {
 		const f = fixture();
-		const frame: any = decodeCanonical(f.facts.proofFacts.capture.journal.canonicalRows[1]);
+		const frame = decodeCanonical(f.facts.proofFacts.capture.journal.canonicalRows[1]) as Frame;
 		frame[2] = {
 			objectId: "room",
 			epoch: 2,
@@ -538,7 +647,7 @@ describe("same-proof first-genuine-join resource preflight", () => {
 		const raw = encodeCanonical(frame);
 		f.facts.proofFacts.capture.journal.canonicalRows[1] = raw;
 		f.source.journal.canonicalRows[1] = raw.slice();
-		const result = f.run();
+		const result = expectPresent(f.run());
 		expect(result).toBeDefined();
 		const evaluated = expectPresent(f.evaluated.at(-1));
 		expect(evaluated.get("journal.group.0.count")).toBe(5);
@@ -554,10 +663,10 @@ describe("same-proof first-genuine-join resource preflight", () => {
 	});
 	it("retains a larger genuine fence bound and refuses missing settlement DATA without spending I", () => {
 		const f = fixture();
-		f.facts.settlementCapacity.canonicalSuccessorFencePreimageByteLength = 8192;
+		expectPresent(f.facts.settlementCapacity).canonicalSuccessorFencePreimageByteLength = 8192;
 		expect(f.run()).toBeDefined();
-		const runtime = f.calls.find((call) => call[0] === "runtime")[1],
-			issuer = f.calls.find((call) => call[0] === "issuer")[1];
+		const runtime = expectPresent(f.calls.find((call) => call[0] === "runtime"))[1],
+			issuer = expectPresent(f.calls.find((call) => call[0] === "issuer"))[1];
 		expect(runtime.successorFencePreimageByteLength).toBe(8192);
 		expect(runtime.canonicalPreimageByteLength).toBe(8192);
 		expect(issuer.maxCanonicalPreimageByteLength).toBe(8192);
@@ -570,33 +679,33 @@ describe("same-proof first-genuine-join resource preflight", () => {
 	});
 	it("refuses stale/unqualified/unseen native work before a suffix can receive a resource result", () => {
 		for (const change of [
-			(f: any): void => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.source.capacity.readiness = undefined;
 			},
-			(f: any): void => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.facts.current.runtime.kind = "received-append";
 			},
-			(f: any): void => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.suffix.graphVersion++;
 			},
-			(f: any): void => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.facts.current.candidate.control = false;
 			},
-			(f: any): void => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.facts.current.currentEpochVertexCount++;
 			},
-			(f: any): void => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.facts.proofFacts.capture.nativeIssuance.rows.issued.push({ unseen: true });
 			},
-			(f: any): void => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.facts.proofFacts.capture.journal.image.rowCount++;
 			},
-			(f: any): void => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.facts.proofFacts.runtime.readCapacityWidths = (): never => {
 					throw Error("fresh geometry unavailable");
 				};
 			},
-			(f: any): void => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.suffix.additionalLocalVertices = 0;
 			},
 		]) {
@@ -633,10 +742,12 @@ describe("same-proof first-genuine-join resource preflight", () => {
 		// 2 * nativeUnknown would falsely reject.
 		const observed = 50_000,
 			fullWithCustody = 200_000;
-		const make = (observedNativeCensusBytes: number) => {
+		const make = (
+			observedNativeCensusBytes: number
+		): { res: SuffixResult | undefined; evaluated: ReadonlyMap<string, number>[] } => {
 			const f = fixture();
 			f.facts.knownResourceTotals.unknownEncodedBytes = 1_310_720 - (observed + fullWithCustody + 90_000);
-			const preflight = actual<(...args: any[]) => any>(
+			const preflight = actual<(...args: unknown[]) => SuffixResult | undefined>(
 				[
 					"creatorOrdinaryJournalDescriptorGroupsForSizing",
 					"creatorOrdinaryJournalScopeCollectibleForSizing",
@@ -671,7 +782,11 @@ describe("same-proof first-genuine-join resource preflight", () => {
 						if (n > 4194304) throw Error("finite arithmetic");
 						return n;
 					},
-					creatorOrdinaryPreimageResourceGeometryForSizing: ({ canonicalOperationByteLength: n }: any) => ({
+					creatorOrdinaryPreimageResourceGeometryForSizing: ({
+						canonicalOperationByteLength: n,
+					}: {
+						canonicalOperationByteLength: number;
+					}) => ({
 						canonicalPreimageByteLength: Math.max(512, n) + 1536,
 						canonicalEpochVertexByteLength: Math.max(512, n) + 1400,
 					}),
@@ -734,12 +849,14 @@ describe("same-proof first-genuine-join resource preflight", () => {
 			);
 			f.facts.proofFacts.capture.journalFrames = f.facts.proofFacts.capture.journal.canonicalRows.map(
 				(raw: Uint8Array) => {
-					const frame: any = decodeCanonical(raw);
+					const frame = decodeCanonical(raw) as Frame;
 					return { raw, frame, key: frame[1], row: frame[2] };
 				}
 			);
 			return {
-				res: preflight(f.facts, f.proof, preimage, f.result, f.suffix, { reader: f.source.capacity.readiness.reader }),
+				res: preflight(f.facts, f.proof, preimage, f.result, f.suffix, {
+					reader: expectPresent(f.source.capacity.readiness).reader,
+				}),
 				evaluated: f.evaluated,
 			};
 		};

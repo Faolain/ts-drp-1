@@ -54,7 +54,7 @@ function execute<T>(body: string, bindings: Record<string, unknown>): T {
 }
 
 describe("ordinary dimension owner integrity without repeated serialization", () => {
-	function fixture() {
+	function fixture(): { capture(value: unknown): () => boolean; state: { encodes: number } } {
 		const path = new URL("../src/v3-live.ts", import.meta.url),
 			ast = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
 		const helper = ast.statements.find(
@@ -157,7 +157,7 @@ describe("ordinary dimension owner integrity without repeated serialization", ()
 	});
 	it("does not make canonical validation of new malformed or oversized structures optional", () => {
 		const f = fixture(),
-			cycle: any = {};
+			cycle: { self?: object } = {};
 		cycle.self = cycle;
 		for (const value of [
 			{ bad: "\ud800" },
@@ -243,7 +243,7 @@ function guardFixture() {
 		},
 	}));
 	const runtime = {
-		readSourceIdentity: () => {
+		readSourceIdentity: (): object => {
 			events.push("source");
 			return state.sourceCurrent ? identity : {};
 		},
@@ -256,9 +256,9 @@ function guardFixture() {
 			events.push("signing:after", "runtime:after");
 			if (state.runtimeClosed || state.readPhaseRevoked) throw new Error("runtime-revoked");
 		},
-		readNativeIssuance: async (): Promise<{ rows: string }> => {
+		readNativeIssuance: (): Promise<{ rows: string }> => {
 			events.push("issuer:full");
-			return { rows: state.issuerCurrent ? "current" : "changed" };
+			return Promise.resolve({ rows: state.issuerCurrent ? "current" : "changed" });
 		},
 	};
 	const input = {
@@ -279,17 +279,17 @@ function guardFixture() {
 			return { ready: state.ready };
 		},
 		snapshotStore: {
-			readRetirementAdmissionImage: async (): Promise<{ version: number }> => {
+			readRetirementAdmissionImage: (): Promise<{ version: number }> => {
 				events.push("snapshot:image");
 				state.onImage?.();
-				return state.snapshot;
+				return Promise.resolve(state.snapshot);
 			},
-			captureRecoveryRoleInventory: async (): Promise<{
+			captureRecoveryRoleInventory: (): Promise<{
 				scopes: { scope: string }[];
 				owner: { incarnation: string };
 			}> => {
 				events.push("snapshot:inventory");
-				return state.inventory;
+				return Promise.resolve(state.inventory);
 			},
 		},
 	};
@@ -311,10 +311,13 @@ function guardFixture() {
 		objectId: { value: "room" },
 		snapshotOwnerReadable: (_input: unknown, value: { ready: boolean }): boolean => value.ready,
 		snapshotCall: (read: () => Promise<unknown>): Promise<unknown> => read(),
-		bindMethod: (owner: Record<string, (...args: unknown[]) => unknown>, name: string) => owner[name].bind(owner),
-		readFloor: async (): Promise<{ stable: string }> => {
+		bindMethod: (
+			owner: Record<string, (...args: unknown[]) => unknown>,
+			name: string
+		): ((...args: unknown[]) => unknown) => owner[name].bind(owner),
+		readFloor: (): Promise<{ stable: string }> => {
 			events.push("floor:current");
-			return state.floor;
+			return Promise.resolve(state.floor);
 		},
 		floorScope: {},
 		floorImage,
@@ -323,9 +326,9 @@ function guardFixture() {
 		snapshot,
 		signing,
 		nativeIssuance: { rows: "current" },
-		checkCreatorOrdinaryJournalCurrentImage: async () => {
+		checkCreatorOrdinaryJournalCurrentImage: (): Promise<object> => {
 			events.push("journal:current");
-			return {};
+			return Promise.resolve({});
 		},
 		checkAbort: (signal: typeof state): void => {
 			events.push("abort");
@@ -336,9 +339,9 @@ function guardFixture() {
 		closedRetirementBytes: encodeCanonical,
 		compareBytes: bytesEqual,
 		pointProbe: {
-			checkCurrent: async (): Promise<boolean> => {
+			checkCurrent: (): Promise<boolean> => {
 				events.push("issuer:current");
-				return state.issuerCurrent;
+				return Promise.resolve(state.issuerCurrent);
 			},
 		},
 	};
@@ -450,7 +453,27 @@ function proofDataFixture() {
 		declaration("acquireCreatorOrdinaryIssuanceMaintenanceProof"),
 		(node) => ts.isVariableDeclaration(node) && node.name.getText(tree) === "proof"
 	)[0] as ts.VariableDeclaration;
-	const result = execute<any>(
+	const result = execute<{
+		proof: {
+			readIssuanceContext(): { expectedIssuanceControlBytes: Uint8Array };
+			readJournalContext(): { imageDigest: string; controlBytes: Uint8Array };
+			readSizingData(): {
+				currentTrust: object;
+				journal: typeof journal.value;
+				blobs: typeof reader.blobs;
+				signingRows: Uint8Array[];
+				sourceMaterial: { bytes: Uint8Array };
+				nativeIssuance: typeof nativeIssuance;
+			};
+			beginReceivedAppend(bytes: Uint8Array): Promise<void>;
+			beginWrite(): Promise<void>;
+			release(): Promise<void>;
+		};
+		seed: object;
+		frames: Map<object, typeof frame>;
+		ledgers: Map<object, typeof frame>;
+		begin(): Promise<void>;
+	}>(
 		`
 		let released = false, writeStarted = false, beginTask, endTask, releaseTask, journalProbe, issuanceProbe, revokeJournalCapture, preparedCapacityOnly;
 		const numerical = {}, capturedFrame = frame, capturedReader = reader, source = sourceHandle, seed = {material: {bytes: Uint8Array.of(3)},
@@ -535,8 +558,10 @@ describe("ordinary proof explicit detached DATA", () => {
 	it("rejects foreign receivers and immediately revokes both readers on either original begin invocation", async () => {
 		for (const received of [false, true]) {
 			const f = proofDataFixture();
-			for (const name of ["readIssuanceContext", "readJournalContext", "readSizingData"])
-				expect(() => f.proof[name].call({})).toThrow("snapshot-unavailable");
+			for (const name of ["readIssuanceContext", "readJournalContext", "readSizingData"] as const) {
+				const read: () => unknown = f.proof[name];
+				expect(() => read.call({})).toThrow("snapshot-unavailable");
+			}
 			const task = received ? f.proof.beginReceivedAppend(Uint8Array.of(9)) : f.proof.beginWrite();
 			expect(f.frame.headerConsumersRevoked).toBe(true);
 			expect(f.state.ended).toBe(0);
@@ -738,11 +763,11 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 			resume = deferred(),
 			first = new Error("currency-failure"),
 			later = new Error("head-failure");
-		f.state.onCurrency = async (): Promise<never> => {
-			throw first;
+		f.state.onCurrency = (): Promise<never> => {
+			return Promise.reject(first);
 		};
-		f.state.onHead = async (): Promise<never> => {
-			throw later;
+		f.state.onHead = (): Promise<never> => {
+			return Promise.reject(later);
 		};
 		f.state.onReadiness = async (): Promise<void> => {
 			await resume.promise;
@@ -993,7 +1018,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 				frame: { pending: new Set<Promise<unknown>>() },
 				proofFacts: {
 					runtime: {
-						captureApplicationResourceCursor: () => ({}),
+						captureApplicationResourceCursor: (): object => ({}),
 						readApplicationResourceDelta: (): Uint8Array<ArrayBufferLike>[] => [
 							encodeCanonical({ operation: { action: "place" } }),
 						],
@@ -1030,9 +1055,10 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 				baseResources: [],
 			};
 			const proof = {
-				check: async (): Promise<void> => {
+				check: (): Promise<void> => {
 					checks++;
-					if (checks === 2 && failed === "currency") throw error;
+					if (checks === 2 && failed === "currency") return Promise.reject(error);
+					return Promise.resolve();
 				},
 			};
 			const run = execute<
@@ -1085,11 +1111,13 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 		const order: string[] = [],
 			run = numericalRead();
 		const owner = {
-			checkReadEligibility: async (): Promise<void> => {
+			checkReadEligibility: (): Promise<void> => {
 				order.push("point");
+				return Promise.resolve();
 			},
-			check: async (): Promise<void> => {
+			check: (): Promise<void> => {
 				order.push("complete");
+				return Promise.resolve();
 			},
 		};
 		expect(
@@ -1138,8 +1166,9 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 			numericalRead()(
 				{
 					checkReadEligibility: async () => {},
-					check: async () => {
+					check: () => {
 						complete++;
+						return Promise.resolve();
 					},
 				},
 				() => {
@@ -1156,8 +1185,8 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 		await expect(
 			numericalRead()(
 				{
-					checkReadEligibility: async () => {
-						throw failure;
+					checkReadEligibility: () => {
+						return Promise.reject(failure);
 					},
 					check: async () => {},
 				},
@@ -1172,8 +1201,8 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 			numericalRead()(
 				{
 					checkReadEligibility: async () => {},
-					check: async () => {
-						throw failure;
+					check: () => {
+						return Promise.reject(failure);
 					},
 				},
 				() => undefined
@@ -1183,8 +1212,8 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 			numericalRead()(
 				{
 					checkReadEligibility: async () => {},
-					check: async () => {
-						throw failure;
+					check: () => {
+						return Promise.reject(failure);
 					},
 				},
 				() => {
@@ -1232,8 +1261,8 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 		await expect(
 			delivery(
 				{
-					check: async () => {
-						throw failure;
+					check: () => {
+						return Promise.reject(failure);
 					},
 				},
 				facts

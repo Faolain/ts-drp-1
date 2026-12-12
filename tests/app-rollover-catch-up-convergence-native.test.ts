@@ -3,9 +3,9 @@ import { decodeCanonical } from "@ts-drp/canonical";
 import type { SnapshotChunkProtocolPort } from "@ts-drp/network/snapshot-transfer";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
@@ -16,6 +16,7 @@ import {
 	successorWire,
 	type WireRow,
 } from "./fixtures/track-m-apps/long-room-driver.js";
+import type * as RollbackData from "../packages/node/src/internal/creator-closed-rollback-data.js";
 import { readV3SettlementWorkCounts } from "../packages/node/src/v3-live.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 
@@ -34,8 +35,7 @@ import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-h
 // run the SAME passes, so the injected work is the same before and after any scheduling change.
 const lull = vi.hoisted(() => ({ delayMs: 0, active: 0, entered: 0, passes: 0 }));
 vi.mock("../packages/node/src/internal/creator-closed-rollback-data.js", async (importOriginal) => {
-	const original =
-		await importOriginal<typeof import("../packages/node/src/internal/creator-closed-rollback-data.js")>();
+	const original = await importOriginal<typeof RollbackData>();
 	return {
 		...original,
 		reconcileCreatorReceivedSnapshotRecoveryRoles: async (
@@ -190,7 +190,7 @@ async function acceptedCounts(role: RoleEndpoint, author: string, ids: readonly 
 }
 async function warmUp(
 	creator: RoleEndpoint,
-	writer: RoleEndpoint,
+	_writer: RoleEndpoint,
 	wire: ReturnType<typeof successorWire>,
 	rows: ReturnType<typeof rowWire>,
 	ordinal: { next: number },

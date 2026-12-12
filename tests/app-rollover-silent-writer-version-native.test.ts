@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
 import { openRole } from "./fixtures/track-m-apps/long-room-core.js";
 import {
@@ -169,7 +170,7 @@ async function planImage(directory: string, author: string) {
 					: [{ handBacks: handBacks.map((record) => [record.sourceSequence, record.intent, record.reissueSequence]) }]),
 			];
 		} finally {
-			await (store as unknown as { close?: () => Promise<void> }).close?.();
+			await (store as unknown as { close?(): Promise<void> }).close?.();
 		}
 	} catch (cause) {
 		return { readError: chain(cause) };
@@ -179,7 +180,7 @@ async function planImage(directory: string, author: string) {
 it.runIf(PHASE === "stuck")(
 	"stuck: a move in flight, the creator unreachable past the protected scopes, then reconnected",
 	async () => {
-		const directory = DIRECTORY!;
+		const directory = requiredValue(DIRECTORY);
 		const restore = await installEnvironment("node", () => undefined);
 		const log: unknown[] = [];
 		try {
@@ -196,7 +197,7 @@ it.runIf(PHASE === "stuck")(
 					await writer.issue(1, epoch);
 					await rows.toCreator();
 				}
-				const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+				const writerAuthor = rowValue((await writer.published(null))[0]).author;
 				await writer.issue(1, 50);
 				const original = (await writer.published(null)).find((row) => rowValue(row).operation.id === moveId(50));
 				expect(original).toBeDefined();
@@ -204,7 +205,7 @@ it.runIf(PHASE === "stuck")(
 				await writer.setPeerConnected?.(false);
 				const before = epoch;
 				while (epoch < before + MAX_PROTECTED_SCOPES + 2)
-					epoch = await rollCreator(creator, async () => undefined, ordinal);
+					epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 				await writer.setPeerConnected?.(true);
 				wire.resume();
 				await wire.caughtUp(epoch, 60_000);
@@ -236,7 +237,7 @@ it.runIf(PHASE === "stuck")(
 it.runIf(PHASE === "continue")(
 	"continue: reopen the same stores; the move in flight settles exactly once",
 	async () => {
-		const directory = DIRECTORY!;
+		const directory = requiredValue(DIRECTORY);
 		const stuck = JSON.parse(readFileSync(join(directory, "stuck.json"), "utf8")) as {
 			epoch: number;
 			ordinal: number;
@@ -281,7 +282,7 @@ it.runIf(PHASE === "continue")(
 								await rows.toCreator();
 								return acceptedCounts(creator, stuck.writerAuthor, [moveId(50)]);
 							},
-							(counts) => counts[0]! >= 1,
+							(counts) => counts[0] >= 1,
 							10_000
 						).then(
 							() => true,

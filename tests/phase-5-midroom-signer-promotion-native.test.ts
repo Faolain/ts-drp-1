@@ -15,11 +15,13 @@ import {
 	validateCertifiedSignerRotation,
 } from "@ts-drp/protocol-v3/creator-close";
 import { openSealAuthority, verifySealQC } from "@ts-drp/protocol-v3/seal";
-import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+
+import { requiredValue } from "./fixtures/required-value.js";
+import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
 
 const ZERO_DIGEST = "0".repeat(64);
 const PARAMETERS = Object.freeze({
@@ -253,7 +255,8 @@ describe("Phase 5 Mid-Room Signer Set Promotion, Rotation & Single-Creator->BFT 
 					: {
 							localAuthor: {
 								authorId: options.localAuthor.publicKeyHex,
-								signRegisteredVertexDigest: (digest) => ed25519.sign(digest, options.localAuthor!.seed),
+								signRegisteredVertexDigest: (digest): ReturnType<typeof ed25519.sign> =>
+									ed25519.sign(digest, requiredValue(options.localAuthor).seed),
 							},
 						}),
 				...(localSignerCfg === undefined ? {} : { localSigner: localSignerCfg }),
@@ -349,8 +352,8 @@ describe("Phase 5 Mid-Room Signer Set Promotion, Rotation & Single-Creator->BFT 
 		await flushMicrotasks();
 
 		// Independently verify BOTH real Ed25519 CommitQCs against their respective epoch trusts!
-		const epoch0Transition = pNewPeer.transitions()[0]!;
-		const epoch1Transition = pNewPeer.transitions()[1]!;
+		const epoch0Transition = pNewPeer.transitions()[0];
+		const epoch1Transition = pNewPeer.transitions()[1];
 		const auth0 = openSealAuthority({ signerPublicKey: s0.publicKey, trust: genesis.trust });
 		expect(auth0.ok).toBe(true);
 		if (auth0.ok) {
@@ -1232,7 +1235,7 @@ describe("Phase 5 Mid-Room Signer Set Promotion, Rotation & Single-Creator->BFT 
 		const rejBeforeProposal = signer0.rejections().length;
 		await signer0.ingestMessage({
 			bundle: {
-				exactCanonicalCutValueBytes: signer0.transitions()[0]!.exactCanonicalCutValueBytes,
+				exactCanonicalCutValueBytes: signer0.transitions()[0].exactCanonicalCutValueBytes,
 				exactCanonicalLeaderVotePreimageBytes: s3Epoch1VoteBytes,
 				exactCanonicalProposalBytes: forgedProposalBytes,
 				leaderVoteSignature: s3Epoch1Sig,
@@ -1251,8 +1254,8 @@ describe("Phase 5 Mid-Room Signer Set Promotion, Rotation & Single-Creator->BFT 
 		await flushMicrotasks();
 
 		// --- 6c: Reopening cold peer at Epoch 0 strictly refuses direct Epoch 1->2 CommitQC skipping Epoch 0->1 ---
-		const epoch0Transition = signer0.transitions()[0]!;
-		const epoch1Transition = signer0.transitions()[1]!;
+		const epoch0Transition = signer0.transitions()[0];
+		const epoch1Transition = signer0.transitions()[1];
 		expect(
 			openCertifiedSuccessorTrust({
 				currentTrust: bftGenesis.trust,

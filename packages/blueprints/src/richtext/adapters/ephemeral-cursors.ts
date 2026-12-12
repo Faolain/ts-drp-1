@@ -244,11 +244,12 @@ export function encodeRichTextCursorPayload(cursor: RichTextCursorPresence): Uin
 	const hasSelection = cursor.head !== cursor.anchor;
 	const hasCompleteAnchors = cursor.anchorTag !== undefined && (!hasSelection || cursor.headTag !== undefined);
 	const headTag = cursor.headTag;
+	if (hasCompleteAnchors && hasSelection && headTag === undefined) throw new TypeError("invalid selection head");
 
 	const baseBytes =
 		1 + varUintLen(cursor.epoch) + varUintLen(cursor.anchor) + (hasSelection ? varUintLen(cursor.head) : 0) + 3;
 	const rawAnchorsBytes = hasCompleteAnchors
-		? anchorTagByteLength(cursor.anchorTag) + (hasSelection ? anchorTagByteLength(headTag!) : 0)
+		? anchorTagByteLength(cursor.anchorTag) + (hasSelection && headTag !== undefined ? anchorTagByteLength(headTag) : 0)
 		: 0;
 	const hasAnchors = hasCompleteAnchors && baseBytes + rawAnchorsBytes <= RICHTEXT_CURSOR_MAX_PAYLOAD_BYTES;
 	const anchorsBytes = hasAnchors ? rawAnchorsBytes : 0;
@@ -283,8 +284,8 @@ export function encodeRichTextCursorPayload(cursor: RichTextCursorPresence): Uin
 	}
 	if (hasAnchors) {
 		pos = writeAnchorTag(out, pos, cursor.anchorTag);
-		if (hasSelection) {
-			pos = writeAnchorTag(out, pos, headTag!);
+		if (hasSelection && headTag !== undefined) {
+			pos = writeAnchorTag(out, pos, headTag);
 		}
 	}
 	return out;
@@ -478,9 +479,9 @@ export function createRichTextEphemeralCursorSync(
 	options: Readonly<{
 		color: string;
 		name: string;
-		getState: () => RichTextState;
+		getState(): RichTextState;
 		key?: string;
-		onRemoteCursor?: (cursor: RemotePeerCursor) => void;
+		onRemoteCursor?(cursor: RemotePeerCursor): void;
 	}>
 ): RichTextEphemeralCursorSync {
 	const key = options.key ?? RICHTEXT_CURSOR_EPHEMERAL_KEY;

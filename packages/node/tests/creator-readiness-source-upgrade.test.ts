@@ -17,11 +17,14 @@ const declaration = ast.statements.find(
 );
 if (declaration === undefined) throw Error("READINESS_UPGRADE_FACTORY_MISSING");
 
-/** Executes the actual private factory. Nominal owner/native premises and the
+/**
+ * Executes the actual private factory. Nominal owner/native premises and the
  * original finishing compiler are controlled here, not established by this
- * unit fixture. Existing native and exact-bound scenarios verify those owners. */
+ * unit fixture. Existing native and exact-bound scenarios verify those owners.
+ * @returns The factory, its controlled owner state and hooks for interrupting publication.
+ */
 function fixture() {
-	const proofFacts = new WeakMap<object, any>(),
+	const proofFacts = new WeakMap<object, object>(),
 		registry = new WeakMap<object, any>();
 	const events: string[] = [],
 		pending = new Set<Promise<unknown>>(),
@@ -70,7 +73,14 @@ function fixture() {
 		prepareResult = true,
 		runtimeIdentity = identity;
 	let runtimePrepared = true;
-	let observed: any;
+	type Observation = {
+		newSource: object;
+		preparation: unknown;
+		frame: unknown;
+		actualCapture: unknown;
+		options: unknown;
+	};
+	let observed: Observation | undefined;
 	const proof = { accounting };
 	const facts = {
 		kind: "ordinary-proof",
@@ -78,8 +88,10 @@ function fixture() {
 		frame: { accounting, pending },
 		capture,
 		runtime: {
-			readSourceIdentity: () => runtimeIdentity,
-			captureReadinessPreparation: async (book: unknown) => {
+			readSourceIdentity: (): object => runtimeIdentity,
+			captureReadinessPreparation: async (
+				book: unknown
+			): Promise<{ preparation: { actualEpoch: number }; commit(): boolean } | undefined> => {
 				expect(book).toBe(accounting);
 				events.push("runtime-prepare");
 				await captureHook?.();
@@ -101,7 +113,7 @@ function fixture() {
 		},
 	};
 	proofFacts.set(proof, facts);
-	const owner: any = {
+	const owner = {
 		captureKnownMaterial: () => material.map((bytes) => bytes.slice()),
 		captureKnownMaterialUses: () => uses.map((use) => ({ ...use })),
 		captureObservationOnlyMaterial: () => undefined,
@@ -118,8 +130,8 @@ function fixture() {
 		// The production owner takes a background slice turn before each sizing call (Track 50);
 		// outside a background walk it returns undefined, so the evaluated code runs as before.
 		backgroundCheckpoint,
-		creatorOrdinaryIssuanceProofFacts: (value: object) => proofFacts.get(value),
-		creatorOrdinaryIssuanceSourceFacts: (value: object) => registry.get(value),
+		creatorOrdinaryIssuanceProofFacts: (value: object): object | undefined => proofFacts.get(value),
+		creatorOrdinaryIssuanceSourceFacts: (value: object): unknown => registry.get(value),
 		CREATOR_ORDINARY_PROOF_MAX_BYTES: maxBytes,
 		requireLaw: (condition: unknown, reason: string): void => {
 			if (!condition) throw Error(reason);
@@ -152,13 +164,13 @@ function fixture() {
 		): { bytes: unknown; annotations: unknown } => ({ bytes, annotations }),
 		maintenanceTerminalCustody: publishRegistry,
 		prepareCreatorOrdinarySourceReadinessForSizing: async (
-			newSource: any,
+			newSource: { capacity: { readiness?: object } },
 			preparation: unknown,
 			frame: unknown,
 			actualCapture: unknown,
 			options: unknown,
 			available: () => Promise<void>
-		) => {
+		): Promise<(() => void) | undefined> => {
 			events.push("numerical-prepare");
 			observed = { newSource, preparation, frame, actualCapture, options };
 			await available();
@@ -221,7 +233,7 @@ function fixture() {
 		identity(value: object): void {
 			runtimeIdentity = value;
 		},
-		get observed() {
+		get observed(): Observation | undefined {
 			return observed;
 		},
 		get publishes(): number {
@@ -260,8 +272,8 @@ describe("warm readiness source factory safety", () => {
 		expect(upgraded.replaceableJournalObservation).toBeUndefined();
 		expect(f.seed.capacity).toBe(oldCapacity);
 		expect(f.seed.knownMaterial).toEqual([Uint8Array.of(99)]);
-		expect(f.observed.actualCapture).toBe(f.capture);
-		expect(f.observed.options).toBe(f.options);
+		expect(expectPresent(f.observed).actualCapture).toBe(f.capture);
+		expect(expectPresent(f.observed).options).toBe(f.options);
 		expect(f.events.slice(-4)).toEqual(["check:2", "runtime-commit", "numerical-commit", "publish"]);
 		expect(f.accounting.chargedBytes).toBe(5);
 		expect(f.pending.size).toBe(0);
@@ -418,7 +430,7 @@ const mandatoryContext = {
 function fenceFixture() {
 	const context = { objectId: "room", currentEpoch: 4, currentAnchorDigest: "anchor" },
 		authorSequence = 7;
-	const candidate: any = {
+	const candidate = {
 		kind: "drp-vertex",
 		protocolMajor: 3,
 		objectId: "room",
@@ -477,11 +489,11 @@ function fenceFixture() {
 	};
 	const fence = { exactCanonicalPreimageBytes: bytes, author: "writer", authorSequence };
 	const copy = <T>(value: T): T => decodeCanonical(encodeCanonical(value)) as T;
-	const issuedCorrespond = executeProduction<(...args: any[]) => boolean>(
+	const issuedCorrespond = executeProduction<(...args: unknown[]) => boolean>(
 		`${productionDeclaration("creatorOrdinaryNativeIssuedCorresponds").getText(ast)}\ncreatorOrdinaryNativeIssuedCorresponds;`,
 		mandatoryContext
 	);
-	const corresponds = executeProduction<(...args: any[]) => boolean>(
+	const corresponds = executeProduction<(...args: unknown[]) => boolean>(
 		`${productionDeclaration("creatorOrdinaryMandatoryFencePlansCorrespond").getText(ast)}\ncreatorOrdinaryMandatoryFencePlansCorrespond;`,
 		{ ...mandatoryContext, creatorOrdinaryNativeIssuedCorresponds: issuedCorrespond }
 	);
@@ -631,10 +643,10 @@ describe("mandatory fence immutable-source handoff", () => {
 		const run = (change = "valid"): string => {
 			const trust = {},
 				accounting = { maxBytes: 4_194_304 },
-				frame: any = { alive: true, accounting, maintenanceCapture: { currentTrust: trust } };
+				frame = { alive: true, accounting, maintenanceCapture: { currentTrust: trust } };
 			const proof = { accounting, currentTrust: trust },
-				custody: any = { kind: "terminal", adoptionFencePurpose: true };
-			const context: any = {
+				custody: { kind: string; adoptionFencePurpose?: boolean } = { kind: "terminal", adoptionFencePurpose: true };
+			const context: Record<string, unknown> = {
 				custody,
 				frame,
 				proof,
@@ -743,8 +755,8 @@ describe("mandatory fence immutable-source handoff", () => {
 		visit(cold);
 		expect(block).toBeDefined();
 		const f = fenceFixture();
-		const run = (candidate: any, rows = f.prior) =>
-			executeProduction<any>(
+		const run = (candidate: object, rows: object = f.prior): unknown =>
+			executeProduction<unknown>(
 				`(()=>{let adoptionFencePostimage;
 			${expectPresent(block).getText(ast)};return adoptionFencePostimage;})();`,
 				{

@@ -1,9 +1,10 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native room helpers retain fixture types. */
-import { afterEach, describe, expect, it } from "vitest";
 import { decodeCanonical } from "@ts-drp/canonical";
-import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { afterEach, describe, expect, it } from "vitest";
+
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
 
 // A removed author's own join-time `$drp.author-fence.v1` no-op stays in its issuance
 // store as an `expire` plan entry with no resolution. Before the release rule, nothing

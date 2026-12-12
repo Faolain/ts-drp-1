@@ -21,7 +21,7 @@ function declaration(name: string): ts.FunctionDeclaration {
 	if (matches.length !== 1) throw Error(`MAINTENANCE_JOB_ORIGINAL_OWNER_MISSING:${name}`);
 	return matches[0];
 }
-function deferred() {
+function deferred(): { promise: Promise<void>; resolve(): void } {
 	let resolve!: () => void;
 	const promise = new Promise<void>((done) => {
 		resolve = done;
@@ -29,14 +29,63 @@ function deferred() {
 	return { promise, resolve };
 }
 
-/** Execute the actual job, defensive input capture, syntax wrapper and failure
+/**
+ * Execute the actual job, defensive input capture, syntax wrapper and failure
  * translation. The native workflow is a controlled asynchronous premise here;
  * the original native fixture separately verifies actual per-stage effects,
  * proof charges, currency, interruption and persisted reopen. No native view or
- * paid credit is supplied by this fixture's reusable parsing owner. */
-function fixture() {
+ * paid credit is supplied by this fixture's reusable parsing owner.
+ */
+type ReconcileArgs = [
+	{ objectId: string; exactCanonicalPinnedGenesisTrustStateRecordBytes: Uint8Array },
+	unknown,
+	boolean,
+	boolean,
+	object,
+	{
+		input: {
+			floorRead(request: object): Promise<unknown>;
+			acquire(request: object): Promise<unknown>;
+			capturedCatalog: { resolve(): string };
+		};
+		parsing: { record(bytes: Uint8Array): unknown };
+	},
+	boolean,
+];
+type Job = { reconcile(hold?: object, first?: boolean, second?: boolean): Promise<string>; release(): Promise<void> };
+function fixture(): {
+	value: {
+		objectId: string;
+		pinnedGenesisAnchorDigest: string;
+		exactCanonicalPinnedGenesisTrustStateRecordBytes: Uint8Array;
+		roomHeadAuthority: { read(): Promise<string> };
+		catalog: { catalogDigest: string; resolve(): string };
+		store: { acquireBoundedActiveRead?(): Promise<string> };
+		snapshotStore: object;
+		liveJournalStore: object;
+	};
+	trust: Readonly<{
+		objectId: string;
+		currentEpoch: 4;
+		currentAnchorDigest: string;
+		genesisAnchorDigest: string;
+		profileId: "creator-trusted-v1";
+	}>;
+	pin: Uint8Array;
+	events: string[];
+	calls: ReconcileArgs[];
+	create(input?: unknown, current?: unknown): Job;
+	counts(): { syntaxFactories: number; evidenceFactories: number; syntaxRelease: number };
+	block(): {
+		before: { promise: Promise<void>; resolve(): void };
+		cleanup: { promise: Promise<void>; resolve(): void };
+	};
+	advance(): void;
+	refuse(error: unknown): void;
+	typedRefusal(): { readonly diagnosticStack: string; readonly result: unknown };
+} {
 	const events: string[] = [],
-		calls: any[][] = [];
+		calls: ReconcileArgs[] = [];
 	let syntaxFactories = 0,
 		evidenceFactories = 0,
 		syntaxRelease = 0;
@@ -59,21 +108,30 @@ function fixture() {
 		profileId: "creator-trusted-v1",
 	});
 	const pin = encodeCanonical({ kind: "pin", value: 1 });
-	const value: any = {
+	const value: {
+		objectId: string;
+		pinnedGenesisAnchorDigest: string;
+		exactCanonicalPinnedGenesisTrustStateRecordBytes: Uint8Array;
+		roomHeadAuthority: { read(): Promise<string> };
+		catalog: { catalogDigest: string; resolve(): string };
+		store: { acquireBoundedActiveRead?(): Promise<string> };
+		snapshotStore: object;
+		liveJournalStore: object;
+	} = {
 		objectId,
 		pinnedGenesisAnchorDigest: trust.genesisAnchorDigest,
 		exactCanonicalPinnedGenesisTrustStateRecordBytes: pin,
 		roomHeadAuthority: {
-			read: async () => {
+			read: () => {
 				events.push("fresh-floor");
-				return freshFloor;
+				return Promise.resolve(freshFloor);
 			},
 		},
 		catalog: { catalogDigest: "catalog", resolve: () => "original-catalog" },
 		store: {
-			acquireBoundedActiveRead: async () => {
+			acquireBoundedActiveRead: () => {
 				events.push("fresh-native-image");
-				return freshImage;
+				return Promise.resolve(freshImage);
 			},
 		},
 		snapshotStore: {
@@ -87,12 +145,17 @@ function fixture() {
 		snapshotQuarantineContract,
 		parseStorageObjectId,
 		abortedGetter: expectPresent(Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")).get,
-		resolveSealRecoveryTrust: (current: unknown) => (current === trust ? trust : undefined),
-		createCreatorCanonicalSyntaxReader: () => {
+		resolveSealRecoveryTrust: (current: unknown): typeof trust | undefined => (current === trust ? trust : undefined),
+		createCreatorCanonicalSyntaxReader: (): ReturnType<typeof createCreatorCanonicalSyntaxReader> => {
 			syntaxFactories++;
 			return createCreatorCanonicalSyntaxReader();
 		},
-		createCreatorSnapshotRecoveryEvidenceJob: () => {
+		createCreatorSnapshotRecoveryEvidenceJob: (): {
+			syntax: ReturnType<typeof createCreatorCanonicalSyntaxReader>;
+			sourceTrust(): undefined;
+			readback(): undefined;
+			release(): void;
+		} => {
 			evidenceFactories++;
 			return {
 				syntax: bindings.createCreatorCanonicalSyntaxReader(),
@@ -114,7 +177,7 @@ function fixture() {
 		},
 		Refusal,
 		RoleRefusal,
-		reconcileSnapshotRecoveryRoles: async (...args: any[]): Promise<boolean> => {
+		reconcileSnapshotRecoveryRoles: async (...args: ReconcileArgs): Promise<boolean> => {
 			calls.push(args);
 			events.push("stage-start");
 			const owned = args[5];
@@ -156,22 +219,23 @@ function fixture() {
 		target: ts.ScriptTarget.ES2022,
 		module: ts.ModuleKind.None,
 	});
-	const create = new Function(...Object.keys(bindings), `return eval(${JSON.stringify(js)});`)(
-		...Object.values(bindings)
-	);
+	const create: (input: unknown, current: unknown) => Job = new Function(
+		...Object.keys(bindings),
+		`return eval(${JSON.stringify(js)});`
+	)(...Object.values(bindings));
 	return {
 		value,
 		trust,
 		pin,
 		events,
 		calls,
-		create: (input = value, current: unknown = trust) => create(input, current),
+		create: (input: unknown = value, current: unknown = trust): Job => create(input, current),
 		counts: (): { syntaxFactories: number; evidenceFactories: number; syntaxRelease: number } => ({
 			syntaxFactories,
 			evidenceFactories,
 			syntaxRelease,
 		}),
-		block: () => {
+		block: (): { before: ReturnType<typeof deferred>; cleanup: ReturnType<typeof deferred> } => {
 			before = deferred();
 			cleanup = deferred();
 			return { before, cleanup };
@@ -255,7 +319,7 @@ describe("finite creator recovery maintenance immutable ownership", () => {
 			rows: Array.from({ length: remaining + 1 }),
 			journalDetails: { collectiblePrefixes: [{ scope: "original-authenticated-prefix" }] },
 		};
-		const read = (request: boolean, state = source, post = Array.from({ length: remaining })) =>
+		const read = (request: boolean, state = source, post = Array.from({ length: remaining })): boolean =>
 			evaluate(state, {}, post, request, undefined, new WeakSet(), false, false, AHE_BOUNDED_READ_LIMITS);
 		expect(read(false)).toBe(false); // Prior creator scheduling prematurely stopped here.
 		expect(read(true)).toBe(true);
@@ -303,6 +367,7 @@ describe("finite creator recovery maintenance immutable ownership", () => {
 		f.refuse(original);
 		const error = await job.reconcile().catch((value: unknown) => value);
 		expect(error).toBeInstanceOf(TypeError);
+		if (!(error instanceof TypeError)) throw error;
 		expect(error.cause).toEqual({ kind: "floor-stale" });
 		expect(error.stack).toContain("original native refusal");
 		await job.release();

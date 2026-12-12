@@ -622,7 +622,7 @@ describe.sequential("Phase 5d model-first pacemaker RED", () => {
 			});
 			expect(opened.incarnation).toMatch(/^[0-9a-f]{32,}$/u);
 		} finally {
-			opened.close();
+			await opened.close();
 		}
 	});
 

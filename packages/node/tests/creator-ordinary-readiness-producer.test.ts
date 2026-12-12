@@ -20,6 +20,10 @@ import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE } from "../src/internal/creat
 // this unit test. Native integrated scenarios remain required.
 const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 const tree = ts.createSourceFile("producer.ts", source, ts.ScriptTarget.Latest, true);
+// Run the body synchronously and deliver thrown errors as rejected promises, like the native doubles.
+function immediate<T>(run: () => T): Promise<T> {
+	return new Promise<T>((resolve) => resolve(run()));
+}
 function declaration(name: string): string {
 	const nodes = tree.statements.filter(
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -123,7 +127,53 @@ describe("finishing readiness versus a certified window", () => {
 	});
 });
 
-function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
+interface Preparation {
+	current: { runtime: object; blueprint: { exactCanonicalBaseStateBytes: Uint8Array } };
+	cursor: object;
+	nativeCapacity: { preimage: number; vertex: number; fencePreimage: number; receivedPreimages: Uint8Array[] };
+}
+type Capture = (
+	hold: object,
+	accounting: object | undefined,
+	compound?: object
+) => Promise<{ preparation?: Preparation } | undefined>;
+function fixture(
+	profileId = "creator-trusted-v1",
+	oldPayloadBytes = 700
+): {
+	capture: Capture;
+	hold: object;
+	facts: { pending: Set<unknown>; releasing: boolean; exactCanonicalCensusBytes: Uint8Array };
+	state: {
+		live: boolean;
+		journal: boolean;
+		source: boolean;
+		owned: boolean;
+		identity: object;
+		checks: number;
+		beforeCheck: undefined | (() => void);
+		afterRead: undefined | (() => void);
+		issuerWidthError: Error | undefined;
+	};
+	accounting: { charge(): boolean };
+	registration: { blueprintMachine: object; blueprintMachineIdentity: object; pendingIngress: Map<string, object> };
+	native: { lineages: never[]; issued: never[]; outbox: never[]; plans: object[] };
+	journal: {
+		digest: string;
+		journalSequence: number;
+		sourceKind: string;
+		exactCanonicalPreimageBytes: Uint8Array;
+		exactCanonicalVertexBytes: Uint8Array;
+		detachedSignature: Uint8Array<ArrayBuffer>;
+	}[];
+	base: { blueprintDigest: string; stateDigest: string; exactCanonicalStateBytes: Uint8Array };
+	calls: unknown[][];
+	cursors: WeakMap<object, unknown> & { writes: number };
+	geometry: Map<object, unknown>;
+	compound: object;
+	compoundState: { active: boolean; commit: (() => boolean) | undefined };
+	resolveCreatorOrdinarySourceCapture(capture: object, hold: object, accounting: object): unknown;
+} {
 	const anchor = "a".repeat(64),
 		digest = "b".repeat(64),
 		author = "c".repeat(64),
@@ -142,7 +192,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 			detachedSignature: new Uint8Array(64),
 		},
 	];
-	const native = { lineages: [], issued: [], outbox: [], plans: [] as any[] };
+	const native = { lineages: [], issued: [], outbox: [], plans: [] as object[] };
 	const trust = {
 		objectId: "room",
 		currentEpoch: 2,
@@ -167,7 +217,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		exactArtifactBytes: new Uint8Array([1]),
 		canonicalBlueprintPackageBytes: encodeCanonical({ version: 1 }),
 	};
-	const registration: any = {
+	const registration = {
 		payload: {
 			parameters: { snapshotChunkBytes: 131072, maxSnapshotBytes: 100000 },
 			catalog,
@@ -205,7 +255,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		issuerWidthError: undefined as Error | undefined,
 	};
 	const accounting = { charge: (): boolean => true };
-	const calls: any[] = [],
+	const calls: unknown[][] = [],
 		cursors = new (class extends WeakMap<object, unknown> {
 			writes = 0;
 			override set(key: object, value: unknown): this {
@@ -222,18 +272,19 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		live: (): boolean => state.live,
 	};
 	const hold = {},
-		facts: any = {
+		facts = {
 			registration,
 			context: registration,
 			retirementAllowed: false,
 			releasing: false,
 			pending: new Set(),
 			exactCanonicalCensusBytes: encodeCanonical({ nativeIssuance: { rows: native } }),
-			check: async () => {
-				state.checks++;
-				state.beforeCheck?.();
-				if (!state.live) throw new Error("original native currency stale");
-			},
+			check: (): Promise<void> =>
+				immediate(() => {
+					state.checks++;
+					state.beforeCheck?.();
+					if (!state.live) throw new Error("original native currency stale");
+				}),
 		};
 	const compound = {},
 		compoundState = { active: true, commit: undefined as (() => boolean) | undefined };
@@ -281,34 +332,52 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		decodeCanonical,
 		hashDomain,
 		sameBytes: (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0,
-		isObject: (value: unknown) => value !== null && typeof value === "object",
+		isObject: (value: unknown): boolean => value !== null && typeof value === "object",
 		lowerHexDigest: (value: Uint8Array): string => Buffer.from(value).toString("hex"),
 		settlementProfileFor: (id: string): "v1" | undefined => (id === "creator-trusted-settlement-v1" ? "v1" : undefined),
 		AHE_BOUNDED_READ_LIMITS: { maxBlobBytes: 786432 },
 		preparedMigrationTargetFloors: new WeakMap(),
 		ROOM_APPLICATION_STATE_BYTES: 32_768,
-		captureCreatorRecoveryRuntime: () => runtime,
-		creatorOrdinaryIssuanceSourceIdentity: () => state.identity,
-		fullRecoveryCloseHoldFacts: (value: object) => (value === hold && state.owned ? facts : undefined),
+		captureCreatorRecoveryRuntime: (): typeof runtime => runtime,
+		creatorOrdinaryIssuanceSourceIdentity: (): object => state.identity,
+		fullRecoveryCloseHoldFacts: (value: object): typeof facts | undefined =>
+			value === hold && state.owned ? facts : undefined,
 		resolveCreatorOrdinarySourceCapture,
-		readCreatorReplayRows: async (...args: any[]) => {
-			calls.push(["replay", ...args]);
-			state.afterRead?.();
-			return state.journal ? journal : undefined;
-		},
-		captureCreatorOrdinarySourceLinkedApplicationEffects: async (...args: any[]) => {
+		readCreatorReplayRows: (...args: unknown[]): Promise<typeof journal | undefined> =>
+			immediate(() => {
+				calls.push(["replay", ...args]);
+				state.afterRead?.();
+				return state.journal ? journal : undefined;
+			}),
+		captureCreatorOrdinarySourceLinkedApplicationEffects: (
+			...args: unknown[]
+		): Promise<
+			| {
+					effects: never[];
+					completedNative: never[];
+					currentSignedPreimagesHaveSettlementSource: boolean;
+					currentJournalMaximumAuthorByteLength: number;
+			  }
+			| undefined
+		> => {
 			calls.push(["source", ...args]);
-			return state.source
-				? {
-						effects: [],
-						completedNative: [],
-						currentSignedPreimagesHaveSettlementSource: false,
-						currentJournalMaximumAuthorByteLength: encodeCanonical(author).byteLength,
-					}
-				: undefined;
+			return Promise.resolve(
+				state.source
+					? {
+							effects: [],
+							completedNative: [],
+							currentSignedPreimagesHaveSettlementSource: false,
+							currentJournalMaximumAuthorByteLength: encodeCanonical(author).byteLength,
+						}
+					: undefined
+			);
 		},
-		deriveApplicationProjectionOrder: () => ({ order: { digests: [digest], controlDigests: [] } }),
-		creatorRuntimeActiveCensusFields: () => ({
+		deriveApplicationProjectionOrder: (): { order: { digests: string[]; controlDigests: never[] } } => ({
+			order: { digests: [digest], controlDigests: [] },
+		}),
+		creatorRuntimeActiveCensusFields: (): {
+			pendingIngress: { roots: never[]; wireByteCharge: number; admission: string; graphClosure: string };
+		} => ({
 			pendingIngress: { roots: [], wireByteCharge: 0, admission: "unadmitted", graphClosure: "no-pending-roots" },
 		}),
 		liveJournalScope: (): { objectId: string; epoch: number; anchorDigest: string } => ({
@@ -316,7 +385,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 			epoch: 2,
 			anchorDigest: anchor,
 		}),
-		creatorOrdinaryRuntimeCapacityWidths: (...args: any[]): { currentClose: number } => {
+		creatorOrdinaryRuntimeCapacityWidths: (...args: unknown[]): { currentClose: number } => {
 			calls.push(["runtimeWidths", ...args]);
 			return { currentClose: 100 };
 		},
@@ -325,14 +394,14 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE,
 		DurableIssuanceContractError,
 		issuanceCapacityRefusalOf,
-		issuanceOrdinaryFinishingCapacityWidths: (...args: any[]): { nativeImageByteLength: number } => {
+		issuanceOrdinaryFinishingCapacityWidths: (...args: unknown[]): { nativeImageByteLength: number } => {
 			calls.push(["issuerWidths", ...args]);
 			if (state.issuerWidthError !== undefined) throw state.issuerWidthError;
 			return { nativeImageByteLength: 200 };
 		},
 		ordinaryApplicationResourceCursors: cursors,
 		ordinaryRuntimeCapacityGeometry: geometry,
-		captureCreatorOrdinaryPreparedAdmission: (...args: any[]) => {
+		captureCreatorOrdinaryPreparedAdmission: (...args: unknown[]): object => {
 			calls.push(["prepared", ...args]);
 			return Object.freeze({});
 		},
@@ -349,7 +418,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		"yieldToHost",
 		"bindings",
 		`const {${Object.keys(bindings).join(",")}}=bindings;\n${js}`
-	)(createWorkCheckpoint, yieldToHost, bindings) as (...args: any[]) => Promise<any>;
+	)(createWorkCheckpoint, yieldToHost, bindings) as Capture;
 	return {
 		capture,
 		hold,
@@ -373,7 +442,7 @@ describe("original whole-hold boundary readiness producer", () => {
 	it("shares only the exact entered source bracket and leaves runtime geometry staged until final outer currency", async () => {
 		const f = fixture(),
 			result = await f.capture(f.hold, f.accounting, f.compound);
-		expect(result.preparation).toBeDefined();
+		expect(result?.preparation).toBeDefined();
 		expect(f.state.checks).toBe(0);
 		expect(f.geometry.has(f.registration)).toBe(false);
 		expect(f.cursors.writes).toBe(0);
@@ -520,26 +589,27 @@ describe("original whole-hold boundary readiness producer", () => {
 	it("captures candidate-free DATA after same-book replay and source verification, with no retained hold or paid credit", async () => {
 		const f = fixture(),
 			result = await f.capture(f.hold, f.accounting);
-		expect(result.preparation.current).not.toHaveProperty("candidate");
-		expect(result.preparation.current.runtime).not.toHaveProperty("kind");
-		expect(Object.keys(result.preparation).sort()).toEqual(["current", "cursor", "nativeCapacity"]);
-		const replay = f.calls.find((call) => call[0] === "replay").slice(1),
-			source = f.calls.find((call) => call[0] === "source").slice(1);
+		const preparation = expectPresent(result?.preparation);
+		expect(preparation.current).not.toHaveProperty("candidate");
+		expect(preparation.current.runtime).not.toHaveProperty("kind");
+		expect(Object.keys(preparation).sort()).toEqual(["current", "cursor", "nativeCapacity"]);
+		const replay = expectPresent(f.calls.find((call) => call[0] === "replay")).slice(1),
+			source = expectPresent(f.calls.find((call) => call[0] === "source")).slice(1);
 		expect(replay.slice(0, 5)).toEqual([f.registration, undefined, f.accounting, f.registration, undefined]);
 		expect(source.slice(0, 4)).toEqual([f.registration, f.journal, f.native, f.accounting]);
 		expect(source[4]).toBe(replay[5]); // Exact SAME invocation-owned parsed output cell.
-		expect(result.preparation.nativeCapacity.preimage).toBe(512);
-		expect(f.calls.find((call) => call[0] === "runtimeWidths")[1]).toMatchObject({
+		expect(preparation.nativeCapacity.preimage).toBe(512);
+		expect(expectPresent(f.calls.find((call) => call[0] === "runtimeWidths"))[1]).toMatchObject({
 			canonicalPreimageByteLength: 512,
 			canonicalEpochVertexByteLength: 512,
 			successorFenceCount: 0,
 			successorFencePreimageByteLength: 0,
 		});
-		expect(f.calls.find((call) => call[0] === "issuerWidths")[1]).toMatchObject({
+		expect(expectPresent(f.calls.find((call) => call[0] === "issuerWidths"))[1]).toMatchObject({
 			maxAdditionalCurrentIssued: 1,
 			maxCanonicalPreimageByteLength: 512,
 		});
-		expect(f.cursors.get(result.preparation.cursor)).toMatchObject({
+		expect(f.cursors.get(preparation.cursor)).toMatchObject({
 			registration: f.registration,
 			sourceIdentity: f.state.identity,
 			graphVersion: 3,
@@ -547,9 +617,9 @@ describe("original whole-hold boundary readiness producer", () => {
 		expect(f.facts.pending.size).toBe(0);
 		expect(f.state.checks).toBe(2);
 		expect(f.geometry.has(f.registration)).toBe(true);
-		const retained = result.preparation.current.blueprint.exactCanonicalBaseStateBytes.slice();
+		const retained = preparation.current.blueprint.exactCanonicalBaseStateBytes.slice();
 		f.base.exactCanonicalStateBytes.fill(0);
-		expect(result.preparation.current.blueprint.exactCanonicalBaseStateBytes).toEqual(retained);
+		expect(preparation.current.blueprint.exactCanonicalBaseStateBytes).toEqual(retained);
 	});
 
 	it("keeps wide OLD replay leaves exact while only NEW symbolic row/fence samples use 512", async () => {
@@ -557,15 +627,17 @@ describe("original whole-hold boundary readiness producer", () => {
 			const f = fixture(profile, 7448),
 				before = encodeCanonical(f.journal),
 				result = await f.capture(f.hold, f.accounting);
-			const capacity = result.preparation.nativeCapacity,
-				runtime = f.calls.find((call) => call[0] === "runtimeWidths");
+			const capacity = expectPresent(result?.preparation).nativeCapacity,
+				runtime = expectPresent(f.calls.find((call) => call[0] === "runtimeWidths"));
 			expect(capacity.preimage).toBe(512);
 			expect(capacity.vertex).toBe(512);
 			expect(capacity.fencePreimage).toBe(profile === "creator-trusted-v1" ? 0 : 512);
 			expect(capacity.receivedPreimages).toEqual([f.journal[0].exactCanonicalPreimageBytes]);
 			expect(capacity.receivedPreimages[0].byteLength).toBeGreaterThan(7448);
 			expect(runtime[2]).toEqual(f.journal); // Actual original census-row producer, not a synthetic empty vector.
-			expect(f.calls.find((call) => call[0] === "issuerWidths")[1].rows).toEqual(f.native);
+			expect((expectPresent(f.calls.find((call) => call[0] === "issuerWidths"))[1] as { rows: object }).rows).toEqual(
+				f.native
+			);
 			expect(encodeCanonical(f.journal)).toEqual(before);
 			const saved = capacity.receivedPreimages[0].slice();
 			f.journal[0].exactCanonicalPreimageBytes.fill(0);
@@ -677,11 +749,31 @@ describe("original whole-hold boundary readiness producer", () => {
 	}, 60_000);
 });
 
-function nativeMetadataReadinessFixture() {
+interface MetadataRegistration {
+	store: object;
+	authorization: { kind: string };
+	issuanceScope: { objectId: string; author: string };
+	receiveOnly?: boolean;
+	blueprintClosing?: boolean;
+	operationAdmissionHalted?: boolean;
+	terminalTransitionQueued?: boolean;
+}
+function nativeMetadataReadinessFixture(): {
+	calls: string[];
+	registration: MetadataRegistration;
+	state: {
+		current: boolean;
+		supported: boolean;
+		acquire: undefined | (() => Promise<void>);
+		release: undefined | (() => Promise<void>);
+	};
+	originalControl: { revision: number; sequence: number; active: null; completed: { preserved: boolean } };
+	prepare(): Promise<void>;
+} {
 	const calls: string[] = [],
 		store = {},
 		authorization = { kind: "latched-acl" };
-	const registration: any = {
+	const registration = {
 		payload: { trust: { trust: { objectId: "room" } } },
 		authorization,
 		issuanceScope: { objectId: "room", author: "writer" },
@@ -700,14 +792,34 @@ function nativeMetadataReadinessFixture() {
 	const bindings = {
 		ObjectFreeze: Object.freeze,
 		currentRegistration: (value: object): boolean => value === registration && state.current,
-		creatorOriginalIssuanceStore: (value: typeof registration) => value.store,
+		creatorOriginalIssuanceStore: (value: typeof registration): object => value.store,
 		sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
 			a.objectId === b.objectId && a.author === b.author,
-		durableIssuancePruningMaintenanceForStore: (owner: object) =>
+		durableIssuancePruningMaintenanceForStore: (
+			owner: object
+		):
+			| {
+					acquireRetirementControl(input: unknown): Promise<{
+						control: { revision: number; sequence: number; active: null; completed: { preserved: boolean } };
+						release(): Promise<void>;
+						prepareFence(): never;
+						abortPrepared(): never;
+						commitPrepared(): never;
+					}>;
+			  }
+			| undefined =>
 			owner !== store || !state.supported
 				? undefined
 				: {
-						acquireRetirementControl: async (input: unknown) => {
+						acquireRetirementControl: async (
+							input: unknown
+						): Promise<{
+							control: { revision: number; sequence: number; active: null; completed: { preserved: boolean } };
+							release(): Promise<void>;
+							prepareFence(): never;
+							abortPrepared(): never;
+							commitPrepared(): never;
+						}> => {
 							calls.push("acquire");
 							expect(input).toEqual({ objectId: "room" });
 							await state.acquire?.();
@@ -824,9 +936,10 @@ describe("explicit readiness native metadata preparation", () => {
 			},
 		]) {
 			const f = nativeMetadataReadinessFixture();
-			f.state.acquire = async (): Promise<void> => {
-				change(f);
-			};
+			f.state.acquire = (): Promise<void> =>
+				immediate(() => {
+					change(f);
+				});
 			await expect(f.prepare()).rejects.toThrow("owner changed");
 			expect(f.calls).toEqual(["acquire", "release"]);
 		}
@@ -839,7 +952,75 @@ describe("explicit readiness native metadata preparation", () => {
 
 // Execute the actual private boundary gate. Native authenticity/atomicity and
 // planner eligibility remain controlled premises, not established by these jobs.
-function readinessMaintenanceBoundary() {
+interface Boundary {
+	available(): boolean;
+	completeRetirement(observation: object): Promise<void>;
+}
+interface ResumeControl {
+	objectId: string;
+	active: { preparation?: { head: { generationId: string }; floorEpoch: number; domains?: string[] } } | null;
+	completed: { throughEpoch: number; domains?: string[] };
+	nominee?: object;
+}
+interface BoundaryRegistration {
+	payload: {
+		input: object;
+		trust: { trust: object; head: { kind: string; generationId: string } };
+		provenance: object;
+	};
+	authorization: object;
+	issuanceScope: object;
+	liveJournalStore: object;
+	issuanceStore: object;
+	snapshotReadiness: { owner: object };
+	mode: string;
+	terminalState: string;
+	blueprintClosing: boolean;
+	blueprintFolded: boolean;
+	blueprintHandle: object;
+	pendingIngress: Map<string, object>;
+	pendingIngressBytes: number;
+	receivedTransition?: boolean;
+	operationAdmissionHalted?: boolean;
+	retirementReconstruction?: object;
+	retirementResumeControl?: ResumeControl;
+	index?: object;
+	graphVersion?: number;
+	receiveOnly?: boolean;
+	rebaseSnapshot?: object[];
+	rebaseCursor?: number;
+	retainedBootstrapHold?: boolean;
+}
+function readinessMaintenanceBoundary(): {
+	calls: string[];
+	registration: BoundaryRegistration;
+	trust: {
+		objectId: string;
+		currentEpoch: number;
+		currentAnchorDigest: string;
+		profileId: string;
+		genesisAnchorDigest: string;
+	};
+	state: {
+		current: boolean;
+		sourceBound: boolean;
+		predecessor: Promise<void>;
+		release: undefined | (() => Promise<void>);
+		completion: undefined | (() => void);
+		sourceBindings: object[];
+		boundaries: Boundary[];
+		holds: object[];
+		completionModes: boolean[];
+	};
+	run(consume: (seal: () => Promise<object>, requireClosedWorkflowCompletion: boolean) => Promise<void>): Promise<void>;
+	runRaw(
+		consume: (seal: () => Promise<object>, requireClosedWorkflowCompletion: boolean) => Promise<unknown>
+	): Promise<void>;
+	runDeferrable(
+		consume: (seal: () => Promise<object>, requireClosedWorkflowCompletion: boolean) => Promise<void>
+	): Promise<"ran" | "deferred">;
+	completedResume(withSnapshotRequest?: boolean): ResumeControl;
+} {
 	const calls: string[] = [],
 		snapshots = {},
 		plane = {},
@@ -854,7 +1035,7 @@ function readinessMaintenanceBoundary() {
 		profileId: "profile",
 		genesisAnchorDigest: "genesis",
 	};
-	const registration: any = {
+	const registration: BoundaryRegistration = {
 		payload: {
 			input: { store, settlementFloor: floor },
 			trust: { trust, head: { kind: "present", generationId: "head" } },
@@ -880,7 +1061,7 @@ function readinessMaintenanceBoundary() {
 		release: undefined as undefined | (() => Promise<void>),
 		completion: undefined as undefined | (() => void),
 		sourceBindings: [{}],
-		boundaries: [] as any[],
+		boundaries: [] as Boundary[],
 		holds: [] as object[],
 		completionModes: [] as boolean[],
 	};
@@ -888,10 +1069,13 @@ function readinessMaintenanceBoundary() {
 	const bindings = {
 		ObjectFreeze: Object.freeze,
 		sameHead: (a: unknown, b: unknown): boolean => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
-		sameCreatorRoomHead: (a: any, b: any): boolean =>
+		sameCreatorRoomHead: (
+			a: { objectId: string; epoch: number; currentAnchorDigest: string },
+			b: typeof trust
+		): boolean =>
 			a.objectId === b.objectId && a.epoch === b.currentEpoch && a.currentAnchorDigest === b.currentAnchorDigest,
 		currentRegistration: (value: object): boolean => value === registration && state.current,
-		creatorOrdinaryIssuanceRetainedSourceBindings: () => state.sourceBindings,
+		creatorOrdinaryIssuanceRetainedSourceBindings: (): typeof state.sourceBindings => state.sourceBindings,
 		preparedMigrationTargetFloors: new WeakMap(),
 		sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
 			a.objectId === b.objectId && a.author === b.author,
@@ -899,43 +1083,50 @@ function readinessMaintenanceBoundary() {
 			calls.push("enqueue");
 			return state.predecessor.then(capture());
 		},
-		captureCreatorRecoveryRuntime: () => ({ live: (): boolean => state.current, sourceBound: state.sourceBound }),
-		sealCreatorRecoveryDependencies: async (...args: any[]) => {
-			expect(args.slice(0, 4)).toEqual([registration, true, undefined, plane]);
-			expect(args.slice(4, 8)).toEqual([undefined, undefined, undefined, undefined]);
-			expect(registration.blueprintClosing).toBe(true);
-			expect(registration.blueprintFolded).toBe(false);
-			expect(registration.receivedTransition).toBeUndefined();
-			const boundary = args[8];
-			expect(boundary.available()).toBe(true);
-			state.boundaries.push(boundary);
-			calls.push("seal");
-			const hold = {};
-			state.holds.push(hold);
-			lifetimes.set(hold, {
-				release: async () => {
-					calls.push("release");
-					await state.release?.();
-				},
-			});
-			return hold;
-		},
-		resolveRecoveryCloseHold: (hold: object, owners: any): object | undefined => {
+		captureCreatorRecoveryRuntime: (): { live(): boolean; sourceBound: boolean } => ({
+			live: (): boolean => state.current,
+			sourceBound: state.sourceBound,
+		}),
+		sealCreatorRecoveryDependencies: (
+			...args: [unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown, Boundary]
+		): Promise<object> =>
+			immediate(() => {
+				expect(args.slice(0, 4)).toEqual([registration, true, undefined, plane]);
+				expect(args.slice(4, 8)).toEqual([undefined, undefined, undefined, undefined]);
+				expect(registration.blueprintClosing).toBe(true);
+				expect(registration.blueprintFolded).toBe(false);
+				expect(registration.receivedTransition).toBeUndefined();
+				const boundary = args[8];
+				expect(boundary.available()).toBe(true);
+				state.boundaries.push(boundary);
+				calls.push("seal");
+				const hold = {};
+				state.holds.push(hold);
+				lifetimes.set(hold, {
+					release: async () => {
+						calls.push("release");
+						await state.release?.();
+					},
+				});
+				return hold;
+			}),
+		resolveRecoveryCloseHold: (hold: object, owners: unknown): object | undefined => {
 			expect(owners).toEqual({ store, liveJournalStore: journal, currentTrust: trust });
 			return lifetimes.get(hold);
 		},
-		consumeCreatorRecoverySourceRetirement: async (_: object, owners: any): Promise<never[]> => {
-			expect(owners).toEqual({
-				plane,
-				store,
-				snapshotStore: snapshots,
-				liveJournalStore: journal,
-				currentTrust: trust,
-			});
-			calls.push("complete-original");
-			state.completion?.();
-			return [];
-		},
+		consumeCreatorRecoverySourceRetirement: (_: object, owners: unknown): Promise<never[]> =>
+			immediate(() => {
+				expect(owners).toEqual({
+					plane,
+					store,
+					snapshotStore: snapshots,
+					liveJournalStore: journal,
+					currentTrust: trust,
+				});
+				calls.push("complete-original");
+				state.completion?.();
+				return [];
+			}),
 	};
 	const js = ts.transpileModule(
 		`${declaration("creatorRetirementResumeRequested")}\n${declaration("runCreatorOrdinaryReadinessMaintenance")}\nreturn runCreatorOrdinaryReadinessMaintenance;`,
@@ -1286,7 +1477,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 					original = f.completedResume(withSnapshotRequest),
 					receipt = f.registration.retirementReconstruction;
 				if (active)
-					f.registration.retirementResumeControl.active = {
+					expectPresent(f.registration.retirementResumeControl).active = {
 						preparation: {
 							...original.completed,
 							floorEpoch: 2,
@@ -1340,16 +1531,16 @@ describe("quiescent readiness maintenance through the original queue", () => {
 				f.registration.retirementResumeControl = undefined;
 			},
 			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
-				f.registration.retirementResumeControl.objectId = "foreign";
+				expectPresent(f.registration.retirementResumeControl).objectId = "foreign";
 			},
 			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
-				f.registration.retirementResumeControl.completed.throughEpoch = 1;
+				expectPresent(f.registration.retirementResumeControl).completed.throughEpoch = 1;
 			},
 			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
-				f.registration.retirementResumeControl.completed.domains = undefined;
+				expectPresent(f.registration.retirementResumeControl).completed.domains = undefined;
 			},
 			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
-				f.registration.retirementResumeControl.active = {};
+				expectPresent(f.registration.retirementResumeControl).active = {};
 			},
 			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.retirementReconstruction = {
@@ -1375,22 +1566,22 @@ describe("quiescent readiness maintenance through the original queue", () => {
 
 	it("rejects active recovery with a foreign head, frontier, missing domains or unresolved nominee before entry", async () => {
 		for (const change of [
-			(control: any): void => {
-				control.active.preparation.head.generationId = "foreign";
+			(control: ResumeControl): void => {
+				expectPresent(control.active?.preparation).head.generationId = "foreign";
 			},
-			(control: any): void => {
-				control.active.preparation.floorEpoch = 1;
+			(control: ResumeControl): void => {
+				expectPresent(control.active?.preparation).floorEpoch = 1;
 			},
-			(control: any): void => {
-				control.active.preparation.domains = undefined;
+			(control: ResumeControl): void => {
+				expectPresent(control.active?.preparation).domains = undefined;
 			},
-			(control: any): void => {
+			(control: ResumeControl): void => {
 				control.nominee = {};
 			},
 		]) {
 			const f = readinessMaintenanceBoundary(),
 				control = f.completedResume();
-			f.registration.retirementResumeControl.active = {
+			expectPresent(f.registration.retirementResumeControl).active = {
 				preparation: { ...control.completed, floorEpoch: 2, head: { ...f.registration.payload.trust.head } },
 			};
 			change(control);
@@ -1407,7 +1598,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 					original = f.completedResume(true),
 					receipt = f.registration.retirementReconstruction;
 				if (active)
-					f.registration.retirementResumeControl.active = {
+					expectPresent(f.registration.retirementResumeControl).active = {
 						preparation: { ...original.completed, floorEpoch: 2, head: { ...f.registration.payload.trust.head } },
 					};
 				if (failure === "join") f.state.release = (): Promise<never> => Promise.reject(Error("native join failed"));
@@ -1429,7 +1620,32 @@ describe("quiescent readiness maintenance through the original queue", () => {
 	});
 });
 
-function terminalJournalAcknowledgement() {
+type DrainLabels = { throughEpoch: number; decisionDigest: string; sourceProofDigest: string };
+type DrainSource = { control: { completed: DrainLabels }; image: { rowCount: number } };
+interface DrainControl {
+	active: null;
+	completed: DrainLabels;
+	revision: number;
+	drain: null | {
+		cursor: number;
+		residualImageDigest: string;
+		plan: { baseControl: DrainSource["control"]; sourceImage: DrainSource["image"] };
+	};
+}
+type DrainAck = { ok: boolean; value: DrainControl };
+function terminalJournalAcknowledgement(): {
+	state: {
+		control: DrainControl;
+		charges: Uint8Array[];
+		calls: string[];
+		permit: boolean;
+		loseDelivery: boolean;
+		wrongPostimage: boolean;
+	};
+	rows: Uint8Array[];
+	labels: { throughEpoch: number; decisionDigest: string; sourceProofDigest: string };
+	run(): Promise<void>;
+} {
 	const rollback = ts.createSourceFile(
 		"rollback.ts",
 		readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
@@ -1453,7 +1669,7 @@ function terminalJournalAcknowledgement() {
 				residualImageDigest: "image",
 				plan: { baseControl: { completed: { ...labels } }, sourceImage: { rowCount: 3 } },
 			},
-		} as any,
+		} as DrainControl,
 		charges: [] as Uint8Array[],
 		calls: [] as string[],
 		permit: true,
@@ -1474,16 +1690,18 @@ function terminalJournalAcknowledgement() {
 		closedJournalRowsEqual: (a: unknown, b: unknown): boolean =>
 			compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
 		journalRetirementDrainItemCount: (): number => 1,
-		acknowledgeJournalRetirementDrainControl: (control: any) => ({
+		acknowledgeJournalRetirementDrainControl: (control: DrainControl): DrainControl => ({
 			...control,
 			revision: control.revision + 1,
 			drain: null,
 		}),
-		closedJournalNativeControlCarriers: (read: any): Uint8Array<ArrayBufferLike>[] => [encodeCanonical(read.control)],
-		closedJournalReconstructedControlCarriers: (control: any): Uint8Array<ArrayBufferLike>[] => [
+		closedJournalNativeControlCarriers: (read: { control: DrainControl }): Uint8Array<ArrayBufferLike>[] => [
+			encodeCanonical(read.control),
+		],
+		closedJournalReconstructedControlCarriers: (control: DrainControl): Uint8Array<ArrayBufferLike>[] => [
 			encodeCanonical(control),
 		],
-		joinedClosedRetirementRead: async (read: any, use: () => Promise<void>): Promise<void> => {
+		joinedClosedRetirementRead: async (read: { release(): Promise<void> }, use: () => Promise<void>): Promise<void> => {
 			try {
 				await use();
 			} finally {
@@ -1500,10 +1718,17 @@ function terminalJournalAcknowledgement() {
 		"bindings",
 		`const {${Object.keys(bindings).join(",")}}=bindings;${js}`
 	)(createWorkCheckpoint, yieldToHost, bindings);
-	const acquire = async () => {
+	const acquire = (): Promise<{
+		control: DrainControl;
+		image: typeof image;
+		drainSource: DrainSource | undefined;
+		readExactCanonicalRows(): Uint8Array[];
+		acknowledgeCompletedDrain(): Promise<DrainAck>;
+		release(): Promise<void>;
+	}> => {
 		state.calls.push("acquire");
 		const control = state.control;
-		return {
+		return Promise.resolve({
 			control,
 			image,
 			drainSource:
@@ -1511,18 +1736,20 @@ function terminalJournalAcknowledgement() {
 					? undefined
 					: { control: control.drain.plan.baseControl, image: control.drain.plan.sourceImage },
 			readExactCanonicalRows: (): Uint8Array<ArrayBufferLike>[] => rows,
-			acknowledgeCompletedDrain: async () => {
-				state.calls.push("ack");
-				for (const kind of failureKinds) expect(state.charges).toContainEqual(encodeCanonical({ ok: false, kind }));
-				const next = { ...control, revision: control.revision + 1, drain: null };
-				state.control = state.wrongPostimage ? { ...next, revision: next.revision + 1 } : next;
-				if (state.loseDelivery) throw Error("native delivery lost");
-				return { ok: true, value: next };
-			},
-			release: async (): Promise<void> => {
+			acknowledgeCompletedDrain: (): Promise<DrainAck> =>
+				immediate(() => {
+					state.calls.push("ack");
+					for (const kind of failureKinds) expect(state.charges).toContainEqual(encodeCanonical({ ok: false, kind }));
+					const next = { ...control, revision: control.revision + 1, drain: null };
+					state.control = state.wrongPostimage ? { ...next, revision: next.revision + 1 } : next;
+					if (state.loseDelivery) throw Error("native delivery lost");
+					return { ok: true, value: next };
+				}),
+			release: (): Promise<void> => {
 				state.calls.push("release");
+				return Promise.resolve();
 			},
-		};
+		});
 	};
 	return {
 		state,
@@ -1541,8 +1768,9 @@ function terminalJournalAcknowledgement() {
 				},
 				labels,
 				acquire,
-				checkCoordinator: async () => {
+				checkCoordinator: () => {
 					state.calls.push("coordinator");
+					return Promise.resolve();
 				},
 			}) as Promise<void>,
 	};
@@ -1565,13 +1793,13 @@ describe("terminal completed-drain acknowledgement", () => {
 	it("refuses partial, foreign, stale or insufficiently charged acknowledgements before the native attempt", async () => {
 		for (const change of [
 			(f: ReturnType<typeof terminalJournalAcknowledgement>): void => {
-				f.state.control.drain.cursor = 0;
+				expectPresent(f.state.control.drain).cursor = 0;
 			},
 			(f: ReturnType<typeof terminalJournalAcknowledgement>): void => {
 				f.state.control.completed.sourceProofDigest = "foreign";
 			},
 			(f: ReturnType<typeof terminalJournalAcknowledgement>): void => {
-				f.state.control.drain.residualImageDigest = "stale";
+				expectPresent(f.state.control.drain).residualImageDigest = "stale";
 			},
 			(f: ReturnType<typeof terminalJournalAcknowledgement>): void => {
 				f.state.permit = false;
@@ -1600,7 +1828,10 @@ describe("terminal completed-drain acknowledgement", () => {
 	});
 });
 
-function terminalVerificationCustody() {
+function terminalVerificationCustody(): {
+	state: { aheHeld: boolean; checks: number; participants: Map<number, boolean>; calls: string[] };
+	run(classify?: () => Promise<void>, ack?: () => Promise<void>): Promise<void>;
+} {
 	const rollback = ts.createSourceFile(
 		"rollback.ts",
 		readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
@@ -1629,47 +1860,62 @@ function terminalVerificationCustody() {
 	const journal = { control: null, image, canonicalRows: rows };
 	const input = {
 		objectId: "room",
-		liveJournalStore: { readRetirementImage: () => Promise.resolve({ ok: true, value: journal }) },
+		liveJournalStore: {
+			readRetirementImage: (): Promise<{ ok: boolean; value: typeof journal }> =>
+				Promise.resolve({ ok: true, value: journal }),
+		},
 		snapshotStore: {
 			readRetirementImage: (): Promise<{ image: { imageDigest: string } }> => Promise.resolve({ image: snapshotImage }),
 		},
 		store: {
-			acquireNativeReadReservation: async () => {
+			acquireNativeReadReservation: (): Promise<{ check(): Promise<void>; release(): Promise<void> }> => {
 				state.aheHeld = true;
 				state.calls.push("ahe-held");
-				return {
-					check: async (): Promise<void> => {
-						expect(state.aheHeld).toBe(true);
-						state.checks++;
-					},
-					release: async (): Promise<void> => {
+				return Promise.resolve({
+					check: (): Promise<void> =>
+						immediate(() => {
+							expect(state.aheHeld).toBe(true);
+							state.checks++;
+						}),
+					release: (): Promise<void> => {
 						state.calls.push("ahe-release");
 						state.aheHeld = false;
+						return Promise.resolve();
 					},
-				};
+				});
 			},
-			readRetirementImage: async () => ({
-				ok: true,
+			readRetirementImage: (): Promise<{
+				ok: boolean;
 				value: {
-					control: coordinator,
-					head,
-					imageDigest: "ahe",
-					metadataBytes: encodeCanonical(coordinator).byteLength,
-				},
-			}),
+					control: { completed: { decision: string } };
+					head: { generationId: string };
+					imageDigest: string;
+					metadataBytes: number;
+				};
+			}> =>
+				Promise.resolve({
+					ok: true,
+					value: {
+						control: coordinator,
+						head,
+						imageDigest: "ahe",
+						metadataBytes: encodeCanonical(coordinator).byteLength,
+					},
+				}),
 		},
 	};
 	const participants = [4, 8, 16].map((domain) => ({
 		commitment: [domain],
-		acquire: async () => {
+		acquire: (): Promise<{ phase: string; release(): Promise<void> }> => {
 			state.participants.set(domain, true);
-			return {
+			return Promise.resolve({
 				phase: "completed",
-				release: async (): Promise<void> => {
+				release: (): Promise<void> => {
 					state.calls.push(`release-${domain}`);
 					state.participants.set(domain, false);
+					return Promise.resolve();
 				},
-			};
+			});
 		},
 	}));
 	const bindings = {
@@ -1681,16 +1927,25 @@ function terminalVerificationCustody() {
 		expectedAheImage: "ahe",
 		journalPrefixes: [],
 		accounting: { charge: (): boolean => true },
-		acquireCoordinator: async () => {
-			expect(state.aheHeld).toBe(false); // Do not nest a coordinator RW/CAS inside the existing native RO.
-			return {
-				control: coordinator,
-				head,
-				imageDigest: "ahe",
-				release: (): Promise<undefined> => Promise.resolve(undefined),
-			};
-		},
-		bindMethod: (owner: any, key: string) => owner[key].bind(owner),
+		acquireCoordinator: (): Promise<{
+			control: { completed: { decision: string } };
+			head: { generationId: string };
+			imageDigest: string;
+			release(): Promise<undefined>;
+		}> =>
+			immediate(() => {
+				expect(state.aheHeld).toBe(false); // Do not nest a coordinator RW/CAS inside the existing native RO.
+				return {
+					control: coordinator,
+					head,
+					imageDigest: "ahe",
+					release: (): Promise<undefined> => Promise.resolve(undefined),
+				};
+			}),
+		bindMethod: (
+			owner: Record<string, (...args: unknown[]) => unknown>,
+			key: string
+		): ((...args: unknown[]) => unknown) => owner[key].bind(owner),
 		requireLaw: (value: unknown, kind: string): void => {
 			if (!value) throw Error(kind);
 		},
@@ -1725,13 +1980,15 @@ describe("terminal verification custody", () => {
 	it("holds the real coordinator exclusion across journal acknowledgement and joins it on success or failure", async () => {
 		for (const fail of [false, true]) {
 			const f = terminalVerificationCustody();
-			const task = f.run(undefined, async () => {
-				expect(f.state.aheHeld).toBe(true); // Native exclusion itself is an accepted controlled premise here.
-				expect(f.state.participants.get(8)).toBe(false); // Own journal view joins before its RW.
-				expect(f.state.participants.get(4)).toBe(true);
-				expect(f.state.participants.get(16)).toBe(true);
-				if (fail) throw Error("ACK uncertain");
-			});
+			const task = f.run(undefined, () =>
+				immediate(() => {
+					expect(f.state.aheHeld).toBe(true); // Native exclusion itself is an accepted controlled premise here.
+					expect(f.state.participants.get(8)).toBe(false); // Own journal view joins before its RW.
+					expect(f.state.participants.get(4)).toBe(true);
+					expect(f.state.participants.get(16)).toBe(true);
+					if (fail) throw Error("ACK uncertain");
+				})
+			);
 			if (fail) await expect(task).rejects.toThrow("ACK uncertain");
 			else await task;
 			expect(f.state.aheHeld).toBe(false);
@@ -1742,11 +1999,13 @@ describe("terminal verification custody", () => {
 
 	it("keeps snapshot classification distinct and refuses two mutation callbacks before acquiring views", async () => {
 		const f = terminalVerificationCustody();
-		await f.run(async () => {
-			expect(f.state.aheHeld).toBe(true);
-			expect(f.state.participants.get(4)).toBe(false);
-			expect(f.state.participants.get(8)).toBe(true);
-		});
+		await f.run(() =>
+			immediate(() => {
+				expect(f.state.aheHeld).toBe(true);
+				expect(f.state.participants.get(4)).toBe(false);
+				expect(f.state.participants.get(8)).toBe(true);
+			})
+		);
 		const invalid = terminalVerificationCustody();
 		await expect(
 			invalid.run(
@@ -1775,7 +2034,15 @@ function closeReadinessJob(
 		refresh?(): Promise<object | undefined>;
 		reconcile?(seal: () => Promise<object>): Promise<void>;
 	} = {}
-) {
+): {
+	calls: string[];
+	completionModes: boolean[];
+	run(): Promise<void>;
+	stop(): void;
+	jobs: Set<Promise<void>>;
+	ready(): boolean;
+	currentSource(): object | undefined;
+} {
 	const close = ts.createSourceFile(
 		"close.ts",
 		readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8"),
@@ -1927,7 +2194,55 @@ describe("same-owner readiness source refresh consumer", () => {
 // Run the actual source-selection prefix and its original catch/finally. The
 // downstream retirement planner is deliberately excluded: nominal sealing,
 // authentication and native reservations remain controlled premises here.
-function readinessRecoveryAcquisition() {
+interface RecoveryTrust {
+	objectId: string;
+	currentEpoch: number;
+	currentAnchorDigest: string;
+	genesisAnchorDigest: string;
+	profileId: string;
+}
+type RecoveryHead = { kind: string; objectId: string; generationId: string; closureDigest: string; revision: number };
+type RecoveryFloor = {
+	stable: { objectId: string; epoch: number; currentAnchorDigest: string };
+	pending: object | null;
+};
+interface RecoveryObservation {
+	forward?: { reader: object };
+	summary?: { head: object; floor: object; profileId: string };
+}
+function readinessRecoveryAcquisition(): {
+	calls: string[];
+	fullArguments: unknown[][];
+	state: {
+		nominal: boolean;
+		validHold: boolean;
+		staleRecensus: boolean;
+		fullFailure: boolean;
+		unionFailure: boolean;
+		failAcquire: string;
+		failRelease: string;
+		releaseGate: Promise<void> | undefined;
+		headerReleaseEntered: (() => void) | undefined;
+	};
+	trust: RecoveryTrust;
+	closeHold: object;
+	fullMaterial: {
+		currentTrust: RecoveryTrust;
+		sources: { closedEpoch: number; successorEpoch: number; successorAnchorDigest: string }[];
+	};
+	input: object;
+	borrowedHeader: object;
+	observations: WeakMap<object, RecoveryObservation>;
+	frames: WeakMap<object, object>;
+	fullToken: object;
+	reader: { head: RecoveryHead };
+	recoveryOwner: { alive: boolean; forwardMaterial: object; checkRecoverySourceCurrent?(): Promise<void> };
+	recoveryFrame: { input?: Record<string, unknown>; wholeCensus?: boolean; wholeFloor: RecoveryFloor };
+	roles: { head: RecoveryHead; floor: RecoveryFloor };
+	run(currentTrust?: unknown, hold?: unknown): Promise<boolean>;
+	runWithoutHold(): Promise<boolean>;
+	runLegacy(): Promise<boolean>;
+} {
 	const rollback = ts.createSourceFile(
 		"rollback.ts",
 		readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
@@ -1994,9 +2309,10 @@ function readinessRecoveryAcquisition() {
 		releaseGate: undefined as Promise<void> | undefined,
 		headerReleaseEntered: undefined as (() => void) | undefined,
 	};
-	const reservation = (name: string) => ({
-		check: async (): Promise<void> => {
+	const reservation = (name: string): { check(): Promise<void>; release(): Promise<void> } => ({
+		check: (): Promise<void> => {
 			calls.push(`check:${name}`);
+			return Promise.resolve();
 		},
 		release: async (): Promise<void> => {
 			calls.push(`release:${name}`);
@@ -2007,10 +2323,10 @@ function readinessRecoveryAcquisition() {
 			if (state.failRelease === name) throw Error(`release failed:${name}`);
 		},
 	});
-	const acquire = async (name: string) => {
+	const acquire = (name: string): Promise<ReturnType<typeof reservation>> => {
 		calls.push(`acquire:${name}`);
-		if (state.failAcquire === name) throw Error(`acquire failed:${name}`);
-		return reservation(name);
+		if (state.failAcquire === name) return Promise.reject(Error(`acquire failed:${name}`));
+		return Promise.resolve(reservation(name));
 	};
 	const header = reservation("header"),
 		borrowedHeader = reservation("borrowed-header");
@@ -2019,35 +2335,45 @@ function readinessRecoveryAcquisition() {
 			calls.push("sealed-census");
 			return Uint8Array.of(1);
 		},
-		check: async (): Promise<void> => {
+		check: (): Promise<void> => {
 			calls.push("check:union");
-			if (state.unionFailure) throw Error("full union revoked");
+			if (state.unionFailure) return Promise.reject(Error("full union revoked"));
+			return Promise.resolve();
 		},
 	};
 	const fullMaterial = {
 		currentTrust: { ...trust },
 		sources: [{ closedEpoch: 2, successorEpoch: 3, successorAnchorDigest: "anchor" }],
-		acquireProtectedUnion: async () => {
+		acquireProtectedUnion: (): Promise<typeof union> => {
 			calls.push("acquire:union");
-			return union;
+			return Promise.resolve(union);
 		},
-		release: async (): Promise<void> => {
+		release: (): Promise<void> => {
 			calls.push("release:full");
+			return Promise.resolve();
 		},
 	};
 	const preliminaryMaterial = {
 		currentTrust: trust,
-		checkCurrent: async (): Promise<void> => {
+		checkCurrent: (): Promise<void> => {
 			calls.push("check:preliminary");
+			return Promise.resolve();
 		},
-		release: async (): Promise<void> => {
+		release: (): Promise<void> => {
 			calls.push("release:preliminary");
+			return Promise.resolve();
 		},
 	};
 	// These are the same private observation -> forward reader -> owning frame
 	// relationships consulted by the actual prefix, not a structural resolver.
 	const reader = { head: roles.head },
-		recoveryFrame: any = {
+		recoveryFrame: {
+			reader: typeof reader;
+			wholeCensus?: boolean;
+			wholeFloor: { stable: typeof floorHead; pending: null | object };
+			currentTrust: typeof trust;
+			input?: Record<string, unknown>;
+		} = {
 			reader,
 			wholeCensus: true,
 			wholeFloor: roles.floor,
@@ -2057,11 +2383,12 @@ function readinessRecoveryAcquisition() {
 		alive: true,
 		reader,
 		forwardMaterial: fullMaterial as object,
-		checkRecoverySourceCurrent: (async () => {
+		checkRecoverySourceCurrent: (() => {
 			calls.push("check:recovery-source");
+			return Promise.resolve();
 		}) as (() => Promise<void>) | undefined,
 	};
-	const observations = new WeakMap<object, any>([
+	const observations = new WeakMap<object, RecoveryObservation>([
 		[
 			fullToken,
 			{ forward: recoveryFrame, summary: { head: roles.head, floor: floorHead, profileId: trust.profileId } },
@@ -2069,28 +2396,31 @@ function readinessRecoveryAcquisition() {
 	]);
 	const frames = new WeakMap<object, typeof recoveryOwner>([[reader, recoveryOwner]]);
 	const lifetime = {
-		acquireNativeIssuanceReservation: () => acquire("issuer"),
-		check: async (): Promise<void> => {
+		acquireNativeIssuanceReservation: (): ReturnType<typeof acquire> => acquire("issuer"),
+		check: (): Promise<void> => {
 			calls.push("check:lifetime");
+			return Promise.resolve();
 		},
-		release: async (): Promise<void> => {
+		release: (): Promise<void> => {
 			calls.push("release:lifetime");
+			return Promise.resolve();
 		},
 	};
 	const input = {
 		objectId: "room",
 		pinnedGenesisAnchorDigest: "genesis",
 		exactCanonicalPinnedGenesisTrustStateRecordBytes: Uint8Array.of(1),
-		store: { acquireNativeReadReservation: () => acquire("ahe") },
+		store: { acquireNativeReadReservation: (): ReturnType<typeof acquire> => acquire("ahe") },
 		liveJournalStore: {},
-		roomHeadAuthority: { acquireNativeReadReservation: () => acquire("floor") },
+		roomHeadAuthority: { acquireNativeReadReservation: (): ReturnType<typeof acquire> => acquire("floor") },
 		catalog: {},
 		snapshotStore: {
 			captureRecoveryRoleInventory: (): Promise<{ owner: { migration: string } }> =>
 				Promise.resolve({ owner: { migration: "ready" } }),
 			reconcileRecoveryRoles: (): Promise<undefined> => Promise.resolve(undefined),
 		},
-		floorRead: () => Promise.resolve({ stable: floorHead, pending: null }),
+		floorRead: (): Promise<{ stable: typeof floorHead; pending: null }> =>
+			Promise.resolve({ stable: floorHead, pending: null }),
 	};
 	recoveryFrame.input = input;
 	class FixtureRefusal extends Error {
@@ -2100,57 +2430,71 @@ function readinessRecoveryAcquisition() {
 	}
 	let recensus = 0;
 	const bindings = {
-		capture: () => input,
+		capture: (): typeof input => input,
 		checkAbort: (): undefined => undefined,
-		bindMethod: (owner: any, key: string) => owner[key].bind(owner),
+		bindMethod: (
+			owner: Record<string, (...args: unknown[]) => unknown>,
+			key: string
+		): ((...args: unknown[]) => unknown) => owner[key].bind(owner),
 		snapshotCall: (job: () => Promise<unknown>): Promise<unknown> => job(),
 		captureCreatorRoomHeadState: (value: unknown): { ok: boolean; state: unknown } => ({ ok: true, state: value }),
-		observeCreatorProtectedRecoveryRoles: async () => {
+		observeCreatorProtectedRecoveryRoles: (): Promise<{ ok: boolean; observation: object }> => {
 			calls.push("roles");
 			recensus++;
-			return { ok: true, observation: rolesToken };
+			return Promise.resolve({ ok: true, observation: rolesToken });
 		},
-		resolveCreatorProtectedRecoveryRoleObservation: () =>
+		resolveCreatorProtectedRecoveryRoleObservation: ():
+			| typeof roles
+			| (Omit<typeof roles, "pending"> & { pending: object }) =>
 			state.staleRecensus && recensus > 1 ? { ...roles, pending: {} } : roles,
-		resolveSealRecoveryTrust: (value: unknown) => {
+		resolveSealRecoveryTrust: (value: unknown): object | undefined => {
 			calls.push("nominal");
 			return state.nominal && value === trust ? {} : undefined;
 		},
 		sameCreatorRoomHead,
-		resolveCreatorSnapshotRecoveryCloseHold: (value: unknown, owners: any) => {
+		resolveCreatorSnapshotRecoveryCloseHold: (value: unknown, owners: unknown): typeof lifetime | undefined => {
 			calls.push("resolve:hold");
 			expect(owners).toEqual({ store: input.store, liveJournalStore: input.liveJournalStore, currentTrust: trust });
 			return state.validHold && value === closeHold ? lifetime : undefined;
 		},
-		acquireCreatorForwardPromotionSource: async () => {
+		acquireCreatorForwardPromotionSource: (): Promise<{ ok: boolean; observation: object }> => {
 			calls.push("preliminary");
-			return { ok: true, observation: preliminaryToken };
+			return Promise.resolve({ ok: true, observation: preliminaryToken });
 		},
-		resolveCreatorForwardPromotionSource: (value: unknown, store: unknown, snapshots: unknown) => {
+		resolveCreatorForwardPromotionSource: (
+			value: unknown,
+			store: unknown,
+			snapshots: unknown
+		): typeof fullMaterial | typeof preliminaryMaterial | undefined => {
 			expect(store).toBe(input.store);
 			expect(snapshots).toBe(input.snapshotStore);
 			return value === fullToken ? fullMaterial : value === preliminaryToken ? preliminaryMaterial : undefined;
 		},
-		sourceJournalHeaderHold: () => header,
-		acquireJournalHeaderHold: async (journal: unknown, objectId: string) => {
-			expect(journal).toBe(input.liveJournalStore);
-			expect(objectId).toBe(input.objectId);
-			calls.push("acquire:header");
-			return header;
-		},
-		borrowJournalHeaderHold: (original: unknown, journal: unknown) => {
+		sourceJournalHeaderHold: (): typeof header => header,
+		acquireJournalHeaderHold: (journal: unknown, objectId: string): Promise<typeof header> =>
+			immediate(() => {
+				expect(journal).toBe(input.liveJournalStore);
+				expect(objectId).toBe(input.objectId);
+				calls.push("acquire:header");
+				return header;
+			}),
+		borrowJournalHeaderHold: (original: unknown, journal: unknown): typeof borrowedHeader => {
 			expect(original).toBe(header);
 			expect(journal).toBe(input.liveJournalStore);
 			calls.push("borrow:header");
 			return borrowedHeader;
 		},
-		acquireClosedData: async (...args: unknown[]) => {
+		acquireClosedData: (
+			...args: unknown[]
+		): Promise<
+			{ ok: boolean; kind: string; observation?: undefined } | { ok: boolean; observation: object; kind?: undefined }
+		> => {
 			calls.push("full");
 			fullArguments.push(args);
-			if (state.fullFailure) return { ok: false, kind: "chain-invalid" };
-			return { ok: true, observation: fullToken };
+			if (state.fullFailure) return Promise.resolve({ ok: false, kind: "chain-invalid" });
+			return Promise.resolve({ ok: true, observation: fullToken });
 		},
-		resolveCreatorClosedRollbackDataObservation: () => {
+		resolveCreatorClosedRollbackDataObservation: (): { head: typeof roles.head; floor: typeof floorHead } => {
 			calls.push("summary");
 			return { head: roles.head, floor: floorHead };
 		},
@@ -2241,7 +2585,35 @@ describe("readiness-owned no-effect snapshot readback", () => {
 	const law = (ok: unknown, reason: string): void => {
 		if (!ok) throw Error(reason);
 	};
-	const fixture = () => {
+	const fixture = (): {
+		snapshot: {
+			control: { incarnation: string; revision: number };
+			image: {
+				imageDigest: string;
+				scopes: {
+					scope: { objectId: string; epoch: number; anchor: string; manifestDigest: string };
+					incarnation: string;
+				}[];
+				chunkCount: number;
+			};
+		};
+		inventory: {
+			custody: object;
+			scopes: {
+				scope: { objectId: string; epoch: number; anchor: string; manifestDigest: string };
+				incarnation: string;
+				contentBytes: number;
+			}[];
+			owner: {
+				migration: string;
+				recoveryScopes: number;
+				recoveryContentBytes: number;
+				limits: { maxRecoveryScopes: number };
+				temporaryScopes: number;
+				reservedBytes: number;
+			};
+		};
+	} => {
 		const scope = { objectId: "room", epoch: 3, anchor: "anchor", manifestDigest: "manifest" };
 		const snapshot = {
 			control: { incarnation: "native", revision: 2 },
@@ -2507,25 +2879,29 @@ describe("readiness-owned no-effect snapshot readback", () => {
 				`return (async () => {let readbackFailure;${boundary.getText(rollback)}\nif(readbackFailure !== undefined) throw readbackFailure;})();`,
 				{
 					unchangedSnapshotReadback: noEffect ? {} : undefined,
-					checkNativeReservations: async () => {
+					checkNativeReservations: () => {
 						calls.push("native");
+						return Promise.resolve();
 					},
 					lifetime: {
-						check: async () => {
+						check: () => {
 							calls.push("lifetime");
+							return Promise.resolve();
 						},
 					},
-					checkHeldCurrent: async () => {
+					checkHeldCurrent: () => {
 						calls.push("source");
+						return Promise.resolve();
 					},
 					closeUnion: {
-						check: async () => {
+						check: () => {
 							calls.push("union");
+							return Promise.resolve();
 						},
 					},
-					observeCreatorProtectedRecoveryRoles: async () => {
+					observeCreatorProtectedRecoveryRoles: () => {
 						calls.push("full-observer");
-						return { ok: true, observation: {} };
+						return Promise.resolve({ ok: true, observation: {} });
 					},
 					resolveCreatorProtectedRecoveryRoleObservation: () => ({ pending: null, head, floor: { stable: floor } }),
 					sameRoleHead: (a: object, b: object) => a === b,
@@ -2593,7 +2969,7 @@ describe("readiness-owned recovery source acquisition", () => {
 				current = { canonicalRows: [row], carriers: [Uint8Array.of(2)] },
 				old = { canonicalRows: [Uint8Array.of(3)], carriers: [Uint8Array.of(4)] },
 				snapshotImage = { native: "snapshot" };
-			const run = () =>
+			const run = (): unknown =>
 				new Function(
 					"sourceFrame",
 					"journal",
@@ -2710,7 +3086,7 @@ describe("readiness-owned recovery source acquisition", () => {
 					support = { generationId: "support", closure: [] },
 					support2 = { generationId: "support-2", closure: [] },
 					reader = { generations: [row, support, support2], blobs };
-				const run = () =>
+				const run = (): unknown =>
 					new Function(
 						"reader",
 						"selectProtectedRoleImage",
@@ -2857,7 +3233,7 @@ describe("readiness-owned recovery source acquisition", () => {
 					stable: { ...f.roles.floor.stable, currentAnchorDigest: "foreign" },
 				};
 			if (invalid === "head") f.reader.head = { ...f.roles.head, revision: 2 };
-			if (invalid === "profile") f.observations.get(f.fullToken).summary.profileId = "foreign";
+			if (invalid === "profile") expectPresent(f.observations.get(f.fullToken)?.summary).profileId = "foreign";
 			await expect(f.run()).rejects.toThrow();
 			expect(f.calls).not.toContain("roles");
 			expect(f.fullArguments).toHaveLength(1);
@@ -2991,9 +3367,9 @@ describe("readiness-owned recovery source acquisition", () => {
 			`${fn.getText(rollback).replace(/^export\s+/, "")}\nreturn reconcileCreatorSnapshotRecoveryRoles;`,
 			{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 		).outputText;
-		const reconcile = new Function("reconcileSnapshotRecoveryRoles", js)(async (...args: unknown[]) => {
+		const reconcile = new Function("reconcileSnapshotRecoveryRoles", js)((...args: unknown[]) => {
 			calls.push(args);
-			return false;
+			return Promise.resolve(false);
 		});
 		await expect(reconcile(input, hold, true, true, trust)).resolves.toBe("complete");
 		expect(calls[0]).toEqual([input, hold, true, true, trust]);
@@ -3029,10 +3405,11 @@ describe("original joined readiness job metadata ordering", () => {
 				hold = {},
 				registration = {
 					currentTrust: trust,
-					sealRecoveryDependencies: async (inherited: boolean) => {
-						expect(inherited).toBe(recoveryRoles !== undefined);
-						return hold;
-					},
+					sealRecoveryDependencies: (inherited: boolean): Promise<object> =>
+						immediate(() => {
+							expect(inherited).toBe(recoveryRoles !== undefined);
+							return hold;
+						}),
 				},
 				input = {},
 				actor = {},
@@ -3078,15 +3455,19 @@ describe("original joined readiness job metadata ordering", () => {
 			},
 		};
 		const bindings = {
-			capture: () => input,
+			capture: (): typeof input => input,
 			checkAbort: (): undefined => undefined,
-			bindMethod: (owner: any, key: string) => owner[key].bind(owner),
+			bindMethod: (
+				owner: Record<string, (...args: unknown[]) => unknown>,
+				key: string
+			): ((...args: unknown[]) => unknown) => owner[key].bind(owner),
 			snapshotCall: (job: () => Promise<unknown>): Promise<unknown> => job(),
 			requireLaw: (value: unknown, kind: string): void => {
 				if (!value) throw Error(kind);
 			},
-			reconcileInheritedSnapshotRecoveryRoles: async (): Promise<void> => {
+			reconcileInheritedSnapshotRecoveryRoles: (): Promise<void> => {
 				inheritedEffects++;
+				return Promise.resolve();
 			},
 		};
 		const js = ts.transpileModule(`${fn.getText(rollback)}\nreturn reconcileSnapshotRecoveryRoles;`, {
@@ -3129,32 +3510,52 @@ describe("original joined readiness job metadata ordering", () => {
 			const trust = { objectId: "room", currentEpoch: 3, currentAnchorDigest: "anchor" };
 			const calls: unknown[] = [],
 				actor = {
-					captureRetirementOwners: () => ({
-						acquireEvidence: async () => ({
-							readExactCanonicalRows: (): never[] => [],
-							check: async (): Promise<void> => {
-								calls.push("check");
-							},
-							release: async (): Promise<void> => {
-								calls.push("release");
-							},
-						}),
+					captureRetirementOwners: (): {
+						acquireEvidence(): Promise<{
+							readExactCanonicalRows(): never[];
+							check(): Promise<void>;
+							release(): Promise<void>;
+						}>;
+					} => ({
+						acquireEvidence: (): Promise<{
+							readExactCanonicalRows(): never[];
+							check(): Promise<void>;
+							release(): Promise<void>;
+						}> =>
+							Promise.resolve({
+								readExactCanonicalRows: (): never[] => [],
+								check: (): Promise<void> => {
+									calls.push("check");
+									return Promise.resolve();
+								},
+								release: (): Promise<void> => {
+									calls.push("release");
+									return Promise.resolve();
+								},
+							}),
 					}),
 				};
 			const bindings = {
 				decodeCanonical,
-				createCreatorSnapshotRecoveryMaintenanceJob: (input: { objectId: string }, currentTrust?: object) => {
+				createCreatorSnapshotRecoveryMaintenanceJob: (
+					input: { objectId: string },
+					currentTrust?: object
+				): {
+					reconcile(_hold: unknown, ack: boolean, strict: boolean): Promise<string | undefined>;
+					release(): Promise<void>;
+				} => {
 					expect(input.objectId).toBe("room");
 					expect(currentTrust).toBe(trust);
 					return {
-						reconcile: async (_hold: unknown, ack: boolean, strict: boolean): Promise<string | undefined> => {
+						reconcile: (_hold: unknown, ack: boolean, strict: boolean): Promise<string | undefined> => {
 							calls.push([ack, strict, currentTrust]);
 							const next = outcomes.shift();
-							if (next === "native-error") throw Error("native verifier refused");
-							return next;
+							if (next === "native-error") return Promise.reject(Error("native verifier refused"));
+							return Promise.resolve(next);
 						},
-						release: async (): Promise<void> => {
+						release: (): Promise<void> => {
 							calls.push("maintenance-release");
+							return Promise.resolve();
 						},
 					};
 				},
@@ -3175,9 +3576,9 @@ describe("original joined readiness job metadata ordering", () => {
 					{ promotionContext: {} },
 					actor,
 					0,
-					async () => {
+					() => {
 						calls.push("seal");
-						return {};
+						return Promise.resolve({});
 					},
 					true,
 					true,
@@ -3228,17 +3629,31 @@ describe("original joined readiness job metadata ordering", () => {
 					finishRelease = resolve;
 				});
 			const actor = {
-				captureRetirementOwners: () => ({
-					acquireEvidence: async () => ({
-						readExactCanonicalRows: (): never[] => [],
-						check: (): Promise<undefined> => Promise.resolve(undefined),
-						release: (): Promise<undefined> => Promise.resolve(undefined),
-					}),
+				captureRetirementOwners: (): {
+					acquireEvidence(): Promise<{
+						readExactCanonicalRows(): never[];
+						check(): Promise<undefined>;
+						release(): Promise<undefined>;
+					}>;
+				} => ({
+					acquireEvidence: (): Promise<{
+						readExactCanonicalRows(): never[];
+						check(): Promise<undefined>;
+						release(): Promise<undefined>;
+					}> =>
+						Promise.resolve({
+							readExactCanonicalRows: (): never[] => [],
+							check: (): Promise<undefined> => Promise.resolve(undefined),
+							release: (): Promise<undefined> => Promise.resolve(undefined),
+						}),
 				}),
 			};
 			const bindings = {
 				decodeCanonical,
-				createCreatorSnapshotRecoveryMaintenanceJob: () => ({
+				createCreatorSnapshotRecoveryMaintenanceJob: (): {
+					reconcile(): Promise<never>;
+					release(): Promise<void>;
+				} => ({
 					reconcile: (): Promise<never> => Promise.reject(Error("unreached verifier")),
 					release: async (): Promise<void> => {
 						releaseEntered();
@@ -3255,8 +3670,8 @@ describe("original joined readiness job metadata ordering", () => {
 				`const {${Object.keys(bindings).join(",")}}=bindings;${js}`
 			)(createWorkCheckpoint, yieldToHost, bindings);
 			let settled = false;
-			const task = reconcile({ objectId: "room" }, { promotionContext: {} }, actor, 0, async () => {
-				throw primary;
+			const task = reconcile({ objectId: "room" }, { promotionContext: {} }, actor, 0, () => {
+				return Promise.reject(primary);
 			});
 			const observed = task.then(
 				() => {
@@ -3494,7 +3909,7 @@ function roomVariable(name: string): string {
 }
 function roomBoundary(
 	options: { profile?: string; receiveOnly?: boolean; prepare?(plane: object): Promise<void> } = {}
-) {
+): { plane: object; calls: string[]; done: Promise<void>; swap(): void; failure(): unknown; issueBarrier(): unknown } {
 	const calls: string[] = [],
 		plane = {};
 	const body = `
@@ -3573,9 +3988,10 @@ describe("room explicit readiness boundary wiring", () => {
 
 	it("withholds ready and follows the existing joined shutdown path if the target changes during preparation", async () => {
 		const room = roomBoundary({
-			prepare: async () => {
-				room.swap();
-			},
+			prepare: () =>
+				immediate(() => {
+					room.swap();
+				}),
 		});
 		await expect(room.done).rejects.toThrow("ordinary readiness owner changed");
 		expect(room.calls.at(-1)).toBe("shutdown");

@@ -1,6 +1,6 @@
 // Prints candidate commands; never executes project gates.
-import fs from "node:fs";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 const inventory = JSON.parse(fs.readFileSync(new URL("./inventory.json", import.meta.url), "utf8"));
 const newTest = inventory.proposedNewRedFiles.filter((file) => file.endsWith(".test.ts"));

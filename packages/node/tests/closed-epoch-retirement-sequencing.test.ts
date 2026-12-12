@@ -197,10 +197,35 @@ it("keeps a legacy issuance control's ownership when its first floored preparati
 	).toThrow("native metadata ownership changed");
 });
 
-/** This exercises the real sequencer and native codecs. The fixture supplies
+/**
+ * This exercises the real sequencer and native codecs. The fixture supplies
  * already authenticated participant facts; it does not claim signature/storage
- * verification. The healthy native fixture covers those independent owners. */
-function fixture() {
+ * verification. The healthy native fixture covers those independent owners.
+ * @returns Sequencer inputs, recovery hooks and observed participant effects.
+ */
+function fixture(): {
+	input: {
+		preparation: AheRetirementPreparation;
+		generations: AheGenerationPartition;
+		acquireCoordinator(): Promise<AheRetirementControlRead>;
+		participants: { commitment: AheRetirementDomain; acquire(): Promise<ClosedEpochRetirementParticipantRead> }[];
+		verifyCompleted(): Promise<void>;
+	};
+	acquired: number[];
+	released: number[];
+	effects: string[];
+	phases: ("completed" | "old" | "prepared")[];
+	hook(
+		value:
+			| ((index: number, kind: "acquire" | "prepare" | "commit" | "release", count: number) => void | Promise<void>)
+			| undefined
+	): void;
+	resumePrepared(): void;
+	resumeCompleted(): void;
+	readonly coordinator: AheRetirementControl;
+	readonly coordinatorReleased: number;
+	readonly verified: number;
+} {
 	const objectId = `retirement-sequencing:${"a".repeat(32)}` as StorageObjectId;
 	const image = "02".repeat(32),
 		incarnation = "01".repeat(32);
@@ -273,13 +298,13 @@ function fixture() {
 	const input = {
 		preparation,
 		generations,
-		acquireCoordinator: async (): Promise<AheRetirementControlRead> => {
+		acquireCoordinator: (): Promise<AheRetirementControlRead> => {
 			const captured = coordinator;
-			return {
+			return Promise.resolve({
 				control: captured,
 				imageDigest: image,
 				head,
-				prepareBound: async () => {
+				prepareBound: () => {
 					coordinator = {
 						...captured,
 						revision: 1,
@@ -287,20 +312,21 @@ function fixture() {
 						active: { sequence: 1, phase: "prepared", preparation },
 						binding: generations,
 					};
-					return { ok: true, value: coordinator };
+					return Promise.resolve({ ok: true, value: coordinator });
 				},
-				commitPrepared: async () => {
+				commitPrepared: () => {
 					coordinator = completed();
-					return { ok: true, value: coordinator };
+					return Promise.resolve({ ok: true, value: coordinator });
 				},
-				release: async () => {
+				release: () => {
 					coordinatorReleased++;
+					return Promise.resolve();
 				},
-			} as unknown as AheRetirementControlRead; // Partial stand-in: only the members sequencing uses.
+			} as unknown as AheRetirementControlRead); // Partial stand-in: only the members sequencing uses.
 		},
 		participants: domains.slice(1).map((commitment, index) => ({
 			commitment,
-			acquire: async () => {
+			acquire: async (): Promise<ClosedEpochRetirementParticipantRead> => {
 				acquired[index]++;
 				await hook?.(index, "acquire", acquired[index]);
 				const phase = phases[index];
@@ -335,10 +361,12 @@ function fixture() {
 				};
 			},
 		})),
-		verifyCompleted: async (): Promise<void> => {
-			expect(phases.every((phase) => phase === "completed")).toBe(true);
-			verified++;
-		},
+		verifyCompleted: (): Promise<void> =>
+			new Promise((resolve) => {
+				expect(phases.every((phase) => phase === "completed")).toBe(true);
+				verified++;
+				resolve();
+			}),
 	};
 	return {
 		input,
@@ -736,7 +764,7 @@ describe("closed retirement original-view sequencing", () => {
 		for (const change of ["commitment", "phase"] as const) {
 			const f = fixture(),
 				original = f.input.participants[0].acquire;
-			f.input.participants[0].acquire = async () => {
+			f.input.participants[0].acquire = async (): Promise<ClosedEpochRetirementParticipantRead> => {
 				const read = await original();
 				return change === "commitment"
 					? {

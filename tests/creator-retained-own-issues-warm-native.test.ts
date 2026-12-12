@@ -34,7 +34,7 @@ it(`creator issues stay incremental while the creator retains its own issued row
 		set: (value: unknown) => {
 			current =
 				typeof value === "function"
-					? (event: unknown) => {
+					? (event: unknown): unknown => {
 							if (event !== null && typeof event === "object") {
 								const e = event as Record<string, unknown>;
 								if (e.kind === "ordinary-incremental-hit" || e.kind === "ordinary-incremental-fallback") {

@@ -3,10 +3,10 @@ import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { decodeSnapshotManifest } from "@ts-drp/protocol-v3/snapshot-transfer";
 import { afterEach, expect, it } from "vitest";
 
-import { SNAPSHOT_PULL_INACTIVITY_MS } from "../packages/node/src/snapshot-transfer.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 import { linkSuccessorProtocol, type SuccessorLink } from "./fixtures/track-x/successor-link.js";
+import { SNAPSHOT_PULL_INACTIVITY_MS } from "../packages/node/src/snapshot-transfer.js";
 
 // Track X, decision row 61: the bounds of the successor-serving gate (the RED is
 // tests/track-x-successor-serving-gate-red.test.ts). These are proofs of the fix, not REDs; at a

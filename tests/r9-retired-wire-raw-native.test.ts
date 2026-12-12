@@ -86,7 +86,7 @@ describe("raw retired wire causal native ingress", () => {
 	let prepared: GenuinePreparedV3Fixture;
 	let signedData: Uint8Array;
 	let signedVertex: ReturnType<GenuinePreparedV3Fixture["createRecoveryVertex"]>;
-	const rawOwners: (() => void)[] = [];
+	const rawOwners: (() => Promise<void>)[] = [];
 	let sequence = 0;
 	beforeAll(async () => {
 		sender = network();
@@ -106,7 +106,7 @@ describe("raw retired wire causal native ingress", () => {
 		}).finish();
 	}, 30_000);
 	afterAll(async () => {
-		for (const close of rawOwners.splice(0)) close();
+		await Promise.all(rawOwners.splice(0).map((close) => close()));
 		await Promise.allSettled([receiver?.stop(), sender?.stop(), prepared?.close()]);
 	});
 	async function sendRaw(bytes: Uint8Array): Promise<string> {

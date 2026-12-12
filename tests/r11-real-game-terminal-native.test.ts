@@ -1,6 +1,18 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Existing genuine native SDK fixture inference. */
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { Message, MessageType, V3Envelope } from "@ts-drp/types";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, it } from "vitest";
+
+import { materializeCatalog } from "./fixtures/native-catalog.js";
+import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
+import chess from "./fixtures/r11-native-games/chess-catalog-material.json";
+import fps from "./fixtures/r11-native-games/fps-catalog-material.json";
+import { createNativeGameApplication, type GameKind, type GameProjection } from "./game-application.js";
 import {
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomSession,
@@ -9,17 +21,6 @@ import {
 } from "../packages/node/src/v3-room.js";
 import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
-import { Message, MessageType, V3Envelope } from "@ts-drp/types";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
-import { materializeCatalog } from "./fixtures/native-catalog.js";
-import chess from "./fixtures/r11-native-games/chess-catalog-material.json";
-import fps from "./fixtures/r11-native-games/fps-catalog-material.json";
-import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
-import { createNativeGameApplication, type GameKind, type GameProjection } from "./game-application.js";
 
 const directories = new Set<string>(),
 	rooms = new Set<V3RoomSession<GameProjection>>();

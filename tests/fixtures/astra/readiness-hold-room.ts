@@ -144,7 +144,7 @@ export async function readinessHoldRoom(
 			reopen?: boolean;
 			floor?: FloorHooks;
 			/** Observes each projection the room reports (it may deliver rows; it changes nothing). */
-			onProjection?: (peer: HookPeer) => void;
+			onProjection?(peer: HookPeer): void;
 		}> = {}
 	) => {
 		const identity = required(identities[index]);

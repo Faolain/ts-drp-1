@@ -1,13 +1,11 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { encodeCanonical, hashDomain } from "../../../packages/canonical/src/index.js";
 
+import { encodeCanonical, hashDomain } from "../../../packages/canonical/src/index.js";
 // The subpath is the intentional production RED and exists only on the GREEN candidate.
-/* eslint-disable import/no-unresolved */
 import {
 	openCurrentEpochAuthorAuthorization,
 	resolveCurrentEpochAuthorizedAuthor,
 } from "../../../packages/protocol-v3/src/author-authorization.js";
-/* eslint-enable import/no-unresolved */
 import { installCreatorAnchorTrustRoot } from "../../../packages/protocol-v3/src/public.js";
 
 const PRIVATE_KEY = Uint8Array.from({ length: 32 }, (_, index) => index + 1);

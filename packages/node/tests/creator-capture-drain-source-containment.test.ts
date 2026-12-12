@@ -64,7 +64,9 @@ it("the capture journal detach encodes only the charged carrier fields and carri
 		encoded.push(value);
 		return encodeCanonical(value, CAP);
 	};
-	const closedJournalObservationControl = (control: any) => {
+	const closedJournalObservationControl = (
+		control: { revision: number; drain: { cursor: number; plan: unknown } | null } | null
+	): typeof control => {
 		projected.push(control);
 		return control?.drain == null ? control : { ...control, drain: { ...control.drain, plan: "plan-by-digest" } };
 	};

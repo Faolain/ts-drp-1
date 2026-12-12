@@ -109,7 +109,15 @@ const outsideReceived = entry(2, {
 	received_preimage: outsidePreimage,
 	received_signature: signature,
 });
-const authority = (at: typeof scope) => ({
+const authority = (
+	at: typeof scope
+): {
+	scope: { objectId: string; epoch: number; anchorDigest: string };
+	exactCanonicalCutValueBytes: Uint8Array;
+	closedAclDigest: string;
+	profileId: string;
+	suiteId: string;
+} => ({
 	scope: at,
 	exactCanonicalCutValueBytes: encodeCanonical({ parameters: { maxEpochVertices: 8 }, epoch: at.epoch }),
 	closedAclDigest: "acl",
@@ -134,7 +142,10 @@ interface Case {
 	maxScopes?: number;
 }
 
-async function classify(input: Case = {}) {
+async function classify(input: Case = {}): Promise<{
+	prefix: { highWatermark: number; rows: readonly Record<string, unknown>[] } | undefined;
+	calls: string[];
+}> {
 	const calls: string[] = [];
 	const image = {
 		canonicalRows: [
@@ -149,12 +160,14 @@ async function classify(input: Case = {}) {
 	};
 	const read =
 		input.read ??
-		(async (request: Record<string, unknown>) => {
+		((
+			request: Record<string, unknown>
+		): Promise<{ exactCanonicalPreimageBytes: Uint8Array; detachedSignature: Uint8Array<ArrayBuffer> }> => {
 			calls.push(`read:${String(request.author).slice(0, 2)}:${String(request.authorSequence)}`);
-			return {
+			return Promise.resolve({
 				exactCanonicalPreimageBytes: outsidePreimage,
 				detachedSignature: signature,
-			};
+			});
 		});
 	const context = {
 		decodeCanonical,
@@ -173,12 +186,12 @@ async function classify(input: Case = {}) {
 			kinds: { vertex: { domain: "vertex" } },
 			domains: { vertex: "vertex" },
 		},
-		openCreatorCloseMembership: async ({ bytes }: { bytes: Uint8Array }): Promise<Record<string, unknown>> => {
+		openCreatorCloseMembership: ({ bytes }: { bytes: Uint8Array }): Promise<Record<string, unknown>> => {
 			const opened = decodeCanonical(bytes) as Record<string, unknown>;
 			calls.push(`membership:${String((opened.scope as { epoch: number }).epoch)}`);
-			return opened;
+			return Promise.resolve(opened);
 		},
-		openCanonicalLatchedAclSnapshot: () => ({ ok: true, snapshot: {} }),
+		openCanonicalLatchedAclSnapshot: (): { ok: boolean; snapshot: object } => ({ ok: true, snapshot: {} }),
 		authorizeLatchedEnvelopeAuthor: (): { ok: boolean; authorized: boolean } => ({ ok: true, authorized: true }),
 		verifyReceivedVertex: (value: {
 			receivedCanonicalPreimageBytes: Uint8Array;
@@ -194,8 +207,9 @@ async function classify(input: Case = {}) {
 				authority(scope),
 				...(input.laterAuthority === false ? [] : (input.laterAuthorities ?? [later]).map(authority)),
 			],
-			check: async (): Promise<void> => {
+			check: (): Promise<void> => {
 				calls.push("check");
+				return Promise.resolve();
 			},
 			...(input.reader === false ? {} : { readSettledLocalSource: read }),
 			...(input.capture === true ? { captureApplicationRows: (): number => calls.push("capture") } : {}),
@@ -253,7 +267,9 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 			})
 		).rejects.toThrow("chain-invalid");
 		await expect(
-			classify({ read: async () => ({ exactCanonicalPreimageBytes: Uint8Array.of(1), detachedSignature: signature }) })
+			classify({
+				read: () => Promise.resolve({ exactCanonicalPreimageBytes: Uint8Array.of(1), detachedSignature: signature }),
+			})
 		).rejects.toThrow();
 	});
 
@@ -265,9 +281,9 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 
 	it("retains a received outside row until its successor installation is durable", async () => {
 		const reads: unknown[] = [];
-		const read = async (request: Record<string, unknown>): Promise<undefined> => {
+		const read = (request: Record<string, unknown>): Promise<undefined> => {
 			reads.push(request);
-			return undefined;
+			return Promise.resolve(undefined);
 		};
 		for (const installedThroughEpoch of [undefined, 0, 1])
 			expect((await classify({ outsideRow: outsideReceived, read, installedThroughEpoch })).prefix).toBeUndefined();

@@ -132,6 +132,7 @@ import {
 	settlementEntryIsAuthenticatedExpiry,
 	settlementPlanPermitsAuthenticatedPruning,
 } from "@ts-drp/issuance-store/maintenance";
+import type { NativeReadReservation } from "@ts-drp/storage";
 import {
 	roomRetentionControlDigest,
 	type RoomRetentionLabels,
@@ -1211,9 +1212,7 @@ class BrowserIssuanceImplementation {
 		if (!isValidDurableScopeField(objectId)) throw invalid("reservation objectId is malformed");
 	}
 
-	wrapSharedReadReservation(
-		handle: import("@ts-drp/storage").NativeReadReservation
-	): import("@ts-drp/storage").NativeReadReservation {
+	wrapSharedReadReservation(handle: NativeReadReservation): NativeReadReservation {
 		const transaction = this.#readReservations.view();
 		let releaseTask: Promise<void> | undefined;
 		return Object.freeze({
@@ -3072,8 +3071,8 @@ class BrowserIssuanceImplementation {
 				rawPrior === undefined
 					? { exhausted: false, next: 0, prunedThroughAuthorSequence: null }
 					: copyNativeLineage(rawPrior, scope);
-			if (current === undefined) refuse(this.#latchCorruption("stored lineage is malformed"));
-			if (!durableIssuanceLineagesEqual(current!, prior) || current!.next !== first)
+			if (current === undefined) return refuse(this.#latchCorruption("stored lineage is malformed"));
+			if (!durableIssuanceLineagesEqual(current, prior) || current.next !== first)
 				refuse(createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "author sequence changed while signing"));
 			if (this.#closed)
 				refuse(createDurableIssuanceFailure("ISSUANCE_STORE_CLOSED", "durable issuance store is closed"));
@@ -3096,15 +3095,20 @@ class BrowserIssuanceImplementation {
 				}
 			const rawPlan = await requestResult(plans.get([scope.objectId, scope.author]));
 			const plan = rawPlan === undefined ? null : copyNativeSettlementPlan(rawPlan, scope);
-			if (plan === undefined) refuse(this.#latchCorruption("stored settlement plan is malformed"));
+			if (plan === undefined) return refuse(this.#latchCorruption("stored settlement plan is malformed"));
 			if ((plan?.revision ?? null) !== expectedPlanRevision)
 				refuse(createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed"));
 			if (candidates[0].planEffect !== undefined) {
-				if (plan === null) refuse(createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent"));
-				if (marker !== undefined && !this.#bytesEqual(encodeCanonical(plan), marker.exactCanonicalPlanBytes!))
+				if (plan === null)
+					return refuse(createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent"));
+				if (
+					marker !== undefined &&
+					(marker.exactCanonicalPlanBytes === undefined ||
+						!this.#bytesEqual(encodeCanonical(plan), marker.exactCanonicalPlanBytes))
+				)
 					refuse(issuanceRetirementRefusal("issuance unsigned settlement source changed"));
 				try {
-					expectedPlan = applySettlementPlanEffects(plan!, candidates);
+					expectedPlan = applySettlementPlanEffects(plan, candidates);
 				} catch (error) {
 					refuse(error instanceof Error ? error : invalid("settlement plan effect failed"));
 				}
@@ -3114,9 +3118,9 @@ class BrowserIssuanceImplementation {
 				...scope,
 				exhausted: after.exhausted,
 				next: after.next,
-				...(current!.prunedThroughAuthorSequence === null
+				...(current.prunedThroughAuthorSequence === null
 					? {}
-					: { prunedThroughAuthorSequence: current!.prunedThroughAuthorSequence }),
+					: { prunedThroughAuthorSequence: current.prunedThroughAuthorSequence }),
 			};
 			await requestResult(rawPrior === undefined ? lineages.add(nextLineage) : lineages.put(nextLineage));
 			for (const candidate of candidates) {
@@ -4889,15 +4893,11 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 					compose: async (labels: RoomRetentionLabels) => {
 						let committed: DurableIssuanceRetirementControl;
 						try {
-							const prepared = await createIssuanceRetirementControlRead(
-								current,
-								image,
-								async (next) => next
+							const prepared = await createIssuanceRetirementControlRead(current, image, (next) =>
+								Promise.resolve(next)
 							).prepareFence(preparation(labels));
-							committed = await createIssuanceRetirementControlRead(
-								prepared,
-								image,
-								async (next) => next
+							committed = await createIssuanceRetirementControlRead(prepared, image, (next) =>
+								Promise.resolve(next)
 							).commitPrepared();
 							planBefore = issuanceRetirementTransitionPlanBefore(prepared, committed, rows);
 						} catch {
@@ -4961,7 +4961,9 @@ async function createIssuanceStoreOver(
 	database.onversionchange = (): void => implementation.versionchange();
 	try {
 		await admit(database);
-		const acquireNativeReadReservation = (input: { readonly objectId: string }) =>
+		const acquireNativeReadReservation = (input: {
+			readonly objectId: string;
+		}): ReturnType<NativeReadReservationPort["acquireNativeReadReservation"]> =>
 			implementation.acquireNativeReadReservation(input);
 		const rawStore = Object.assign(Object.create(null) as DurableIssuanceStore & NativeReadReservationPort, {
 			acquireNativeReadReservation,

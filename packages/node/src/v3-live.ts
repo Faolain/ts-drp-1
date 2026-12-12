@@ -1,9 +1,6 @@
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
-import {
-	type OwnedSigningRequest,
-	withAuthoredOperationSigningRequest,
-} from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
 import {
 	canonicalValuesEqual,
 	canonicalWidth,
@@ -12,7 +9,6 @@ import {
 	getCanonicalEncodedFragmentBytes,
 	scanCanonicalFields,
 } from "@ts-drp/canonical/exact";
-import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
 import {
 	type AccumulatorSnapshot,
 	type ArchiveLimits,
@@ -66,6 +62,10 @@ import {
 	durableIssuanceLineagesEqual,
 	durableIssuancePruningMaintenanceForStore,
 	type DurableIssuancePruningReceipt,
+	type DurableIssuanceRecoveryCensus,
+	type DurableIssuanceRecoveryCensusCarryLimits,
+	type DurableIssuanceRecoveryCensusCurrentProbe,
+	type DurableIssuanceRecoveryCensusReader,
 	type DurableIssuanceRetirementControl,
 	durableIssuanceSequenceBlocksForStore,
 	encodeIssuanceRetirementControl,
@@ -95,6 +95,8 @@ import {
 	type LiveJournalPageInput,
 	type LiveJournalPageResult,
 	type LiveJournalReadinessResult,
+	type LiveJournalRetirementImageCurrentProbe,
+	type LiveJournalRetirementImageObservation,
 	type LiveJournalScope,
 	type LiveJournalSnapshotToken,
 } from "@ts-drp/live-journal";
@@ -125,10 +127,22 @@ import {
 	resolveCreatorAuthorSettlement,
 } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import {
+	inspectCreatorClosedCutSuccessorBinding,
 	openCreatorForwardPromotionSuccessorTrust,
 	openCreatorSuccessorTrust,
 	readPreparedCreatorSuccessorAnchorForSizing,
 } from "@ts-drp/protocol-v3/creator-close";
+import {
+	CREATOR_SOURCE_EXPIRY_HEAD_DOMAIN,
+	creatorReplacedSourceFields,
+	creatorSourceExpiryDigest,
+	creatorSourceExpiryFields,
+	openCreatorSourceAuthorReceiptAuthor,
+} from "@ts-drp/protocol-v3/internal/creator-source-expiry";
+import {
+	type OwnedSigningRequest,
+	withAuthoredOperationSigningRequest,
+} from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import {
 	AUTHOR_GAP_ACTION,
 	copyCanonicalForAdmittedView,
@@ -143,14 +157,6 @@ import {
 	verifyCreatorSettlementSourceSelection,
 	verifyReceivedVertex,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import {
-	CREATOR_SOURCE_EXPIRY_HEAD_DOMAIN,
-	creatorReplacedSourceFields,
-	creatorSourceExpiryDigest,
-	creatorSourceExpiryFields,
-	openCreatorSourceAuthorReceiptAuthor,
-	verifyCreatorSourceExpiryReceipt,
-} from "@ts-drp/protocol-v3/internal/creator-source-expiry";
 import {
 	authorizeLatchedAclOperation,
 	authorizeLatchedApplicationWrite,
@@ -223,21 +229,6 @@ import type {
 import { type DRPNetworkNode, Message, MessageType, V3Envelope } from "@ts-drp/types";
 
 import {
-	AUTHOR_SV_V2_MAX_AUTHORS,
-	type AuthorSequenceVector,
-	type AuthorSequenceVectorKind,
-	type AuthorSvDiffResult,
-	type AuthorSvFallbackReason,
-	type AuthorSvVertexEntry,
-	buildAuthorSequenceVector,
-	diffAuthorSequenceVector,
-	frameAuthorSvDeltaBatches,
-} from "./internal/author-sequence-vector.js";
-import {
-	acquireCoalescedNativeReadReservations,
-	attachIssuanceSharedRoomHook,
-} from "./internal/shared-room-read-reservation.js";
-import {
 	bindCreatorLiveClose,
 	type CreatorCloseGraph,
 	type CreatorIssuanceClosePreview,
@@ -252,10 +243,20 @@ import {
 	releaseCreatorCloseHeaderCustody,
 	type V3CreatorCloseRegistration,
 } from "./creator-close.js";
+import {
+	AUTHOR_SV_V2_MAX_AUTHORS,
+	type AuthorSequenceVector,
+	type AuthorSequenceVectorKind,
+	type AuthorSvDiffResult,
+	type AuthorSvFallbackReason,
+	type AuthorSvVertexEntry,
+	buildAuthorSequenceVector,
+	diffAuthorSequenceVector,
+	frameAuthorSvDeltaBatches,
+} from "./internal/author-sequence-vector.js";
 import { planClosedEpochCleanup, planClosedEpochRoleCleanup } from "./internal/closed-epoch-cleanup.js";
-import { inspectCreatorClosedCutSuccessorBinding } from "@ts-drp/protocol-v3/creator-close";
 import { createWorkCheckpoint, scheduleHostTask, yieldToHost } from "./internal/cooperative-work.js";
-import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
+import type { CreatorPendingClassificationCustodyInput } from "./internal/creator-adoption-recover.js";
 import {
 	encodeCreatorCloseMembership,
 	openCreatorCloseMembership,
@@ -263,12 +264,25 @@ import {
 	rewriteCreatorCloseMembershipWitnesses,
 } from "./internal/creator-close-membership.js";
 import {
+	consumeCreatorRecoverySourceRetirement,
+	createCreatorClosedRollbackProofAccounting,
+	type CreatorClosedRollbackProofAccounting,
+	creatorClosedRollbackRefusalDiagnostic,
+	type CreatorOrdinaryIssuanceSuffixForSizing,
+	type CreatorOrdinarySourceCapture,
+	type CreatorSnapshotRetirementReconstructionRequest,
+	readCreatorOrdinaryCapturedJournalReplay,
+	readCreatorOrdinaryPreimageCapacityForSizing,
+	resolveCreatorOrdinarySourceCapture,
+} from "./internal/creator-closed-rollback-data.js";
+import {
 	encodeReceivedCloseMembership,
 	openReceivedCloseMembership,
 	type ReceivedCloseAuthorityRecords,
 	verifyReceivedClosedJournalAuthority,
 } from "./internal/creator-received-close-membership.js";
-import type { CreatorPendingClassificationCustodyInput } from "./internal/creator-adoption-recover.js";
+import { installCreatorRecipientResolver } from "./internal/creator-recipient-provenance.js";
+import { sameCreatorRoomHead } from "./internal/creator-room-head.js";
 import {
 	captureCreatorReplacedSourceResolution,
 	captureCreatorSourceCompletion,
@@ -285,22 +299,6 @@ import {
 	resolveCreatorSourceCustody,
 	type VerifiedCreatorSourceCustody,
 } from "./internal/creator-source-custody.js";
-import type {
-	CreatorClosedRollbackProofAccounting,
-	CreatorOrdinaryIssuanceSuffixForSizing,
-	CreatorOrdinarySourceCapture,
-	CreatorSnapshotRetirementReconstructionRequest,
-} from "./internal/creator-closed-rollback-data.js";
-import {
-	consumeCreatorRecoverySourceRetirement,
-	createCreatorClosedRollbackProofAccounting,
-	creatorClosedRollbackRefusalDiagnostic,
-	readCreatorOrdinaryCapturedJournalReplay,
-	readCreatorOrdinaryPreimageCapacityForSizing,
-	resolveCreatorOrdinarySourceCapture,
-} from "./internal/creator-closed-rollback-data.js";
-import { installCreatorRecipientResolver } from "./internal/creator-recipient-provenance.js";
-import { sameCreatorRoomHead } from "./internal/creator-room-head.js";
 import {
 	assertEmptyReceiveOnlyIssuance,
 	type CreatorSuccessorGenerationMaterial,
@@ -326,6 +324,18 @@ import {
 	type VerifiedCreatorHistoricalIssuance,
 	type VerifiedCreatorMemberFrontier,
 } from "./internal/creator-transition-advance.js";
+import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
+import {
+	activeMoveTrace,
+	localMoveKey,
+	moveTraceClose,
+	moveTraced,
+	type MoveTraceMark,
+	moveTraceOpen,
+} from "./internal/move-trace.js";
+import { noteRoomOrderWork } from "./internal/room-order-work.js";
+import { createRoomRetentionLedger, type RoomRetentionLedger } from "./internal/room-retention-ledger.js";
+import { v3RoomRetentionOpener, type V3RoomRetirementSession } from "./internal/room-retirement.js";
 import {
 	acceptCreatorCloseRecoveryRetirement,
 	borrowCreatorCloseSigningDependencies,
@@ -353,29 +363,23 @@ import {
 	installV3RuntimeReclamationKernel,
 	prepareCreatorCloseRuntimeRelease,
 } from "./internal/runtime-reclamation.js";
-export {
-	type CreatorSnapshotRecoveryCloseHold,
-	resolveCreatorSnapshotRecoveryCloseHold,
-} from "./internal/runtime-reclamation.js";
-import { v3RoomRetentionOpener, type V3RoomRetirementSession } from "./internal/room-retirement.js";
-import { createRoomRetentionLedger, type RoomRetentionLedger } from "./internal/room-retention-ledger.js";
-import { deriveV3StableTopic } from "./internal/v3-topic.js";
+import {
+	acquireCoalescedNativeReadReservations,
+	attachIssuanceSharedRoomHook,
+} from "./internal/shared-room-read-reservation.js";
 import {
 	V3_ROOM_PARAMETER_SCHEMA as PARAMETER_SCHEMA,
 	snapshotParameterRecord,
 } from "./internal/v3-room-parameters.js";
+import { deriveV3StableTopic } from "./internal/v3-topic.js";
 import type { NodeRoomDeliveryRepairTracking } from "./room-network.js";
-import {
-	activeMoveTrace,
-	localMoveKey,
-	moveTraceClose,
-	moveTraced,
-	type MoveTraceMark,
-	moveTraceOpen,
-} from "./internal/move-trace.js";
-import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { classifyV3EnvelopeScope } from "./v3-envelope-scope.js";
 import { consumeRecoveredV3LiveAuthority, installRecoveredV3LiveAuthority } from "./v3-live-recovered-authority.js";
+
+export {
+	type CreatorSnapshotRecoveryCloseHold,
+	resolveCreatorSnapshotRecoveryCloseHold,
+} from "./internal/runtime-reclamation.js";
 
 const ArrayIsArray = Array.isArray;
 const ArrayPrototype = Array.prototype;
@@ -2163,6 +2167,14 @@ interface RetainedCloseReplayDerivativeCapture {
 	value?: Readonly<{ authenticated: AuthenticatedRecoveryVertex; exactCanonicalVertexBytes: Uint8Array }>;
 }
 
+type AuthenticateSignedCurrent = (
+	payload: PreparedV3LivePayload,
+	authorization: V3LiveAuthorization,
+	preimage: Uint8Array,
+	signature: Uint8Array,
+	derivative?: RetainedCloseReplayDerivativeCapture
+) => AuthenticatedRecoveryVertex | undefined;
+
 interface CloseVertexIdentity {
 	readonly author: string;
 	readonly authorSequence: number;
@@ -2172,13 +2184,7 @@ interface CloseVertexIdentity {
 	 * never copied into census/author views or usable as admission authority. */
 	readonly applicationEffect?: Readonly<{ vertex: EpochVertex; exactCanonicalEpochVertexBytes: Uint8Array }>;
 	/** Exact original signed admission; never copied into census/public views. */
-	readonly signedCurrent?: (
-		payload: PreparedV3LivePayload,
-		authorization: V3LiveAuthorization,
-		preimage: Uint8Array,
-		signature: Uint8Array,
-		derivative?: RetainedCloseReplayDerivativeCapture
-	) => AuthenticatedRecoveryVertex | undefined;
+	readonly signedCurrent?: AuthenticateSignedCurrent;
 }
 
 function copyCloseAuthors(source: Map<string, CloseVertexIdentity>): Map<string, CloseVertexIdentity> | undefined {
@@ -3913,6 +3919,8 @@ const ordinaryRuntimeCapacityGeometry = new WeakMap<
 	}>
 >();
 
+type CheckApplicationIntegrity = () => boolean;
+
 /** DATA of the existing boundary/accepted-effect owner. No proof, reader, paid
  * book or signature/source grant is retained. Exact native captures are still
  * owed on every call. Old graph leaves are checked, never assumed immutable. */
@@ -3934,11 +3942,21 @@ interface CreatorOrdinaryPreparedAdmission {
 	readonly controls: readonly string[];
 	readonly preimageLengths: readonly number[];
 	readonly application: NonNullable<Awaited<ReturnType<typeof captureCreatorOrdinarySourceLinkedApplicationEffects>>>;
-	readonly applicationIntact: () => boolean;
+	readonly applicationIntact: CheckApplicationIntegrity;
 	readonly maximumAuthorByteLength: number;
 }
 
-function captureCreatorOrdinaryPreparedVertex(registration: V3PlaneRegistration, digest: string) {
+function captureCreatorOrdinaryPreparedVertex(
+	registration: V3PlaneRegistration,
+	digest: string
+): Readonly<{
+	authorKey?: Readonly<{ author: string; format: "raw"; bytes: Uint8Array<ArrayBuffer> }> | undefined;
+	digest: string;
+	vertex: EpochVertex;
+	identity: CloseVertexIdentity | undefined;
+	charge: number | undefined;
+	intact(): boolean;
+}> {
 	const vertex = registration.closeVertices.get(digest);
 	if (vertex === undefined || vertex.hash !== digest) throw new TypeError("ordinary prepared graph vertex unavailable");
 	const identity = registration.closeAuthors.get(digest);
@@ -4437,9 +4455,7 @@ interface RecoveryCloseHoldFacts {
 	readonly pending: Set<Promise<unknown>>;
 	readonly retirementAllowed: boolean;
 	completeRetirement?(observation: object): Promise<void>;
-	enrollCurrentJournalObservation?(
-		observation: import("@ts-drp/live-journal").LiveJournalRetirementImageObservation
-	): void;
+	enrollCurrentJournalObservation?(observation: LiveJournalRetirementImageObservation): void;
 	/** Cross-object native exclusions survive target writes until the parent joins. */
 	releaseSourceDependencies?(): Promise<void>;
 	/** A view of the native reservation the hold's source dependencies already hold for `owner`, if any
@@ -4696,7 +4712,7 @@ function prospectiveAppendCandidate(
 	registration: V3PlaneRegistration,
 	bytes: Uint8Array,
 	hold?: CreatorSnapshotRecoveryCloseHold
-) {
+): ReturnType<typeof captureIssuanceNativeSignInput> {
 	if (hold !== undefined && recoveryCloseHolds.get(hold)?.kind === "ordinary-runtime")
 		throw new TypeError("runtime-only custody supplies no complete prospective census");
 	const received = hold === undefined ? undefined : fullRecoveryCloseHoldFacts(hold)?.receivedAppend;
@@ -4723,7 +4739,7 @@ function ordinaryPreviewAppendCandidate(
 	registration: V3PlaneRegistration,
 	bytes: Uint8Array,
 	hold: CreatorOrdinaryIssuanceRuntimeHold
-) {
+): ReturnType<typeof captureIssuanceNativeSignInput> {
 	const facts = recoveryCloseHolds.get(hold);
 	if (facts?.kind !== "ordinary-runtime" || facts.registration !== registration || facts.releasing)
 		throw new TypeError("ordinary close preview custody is foreign or revoked");
@@ -4747,7 +4763,7 @@ function ordinaryPreviewAppendCandidate(
 		exactCanonicalUnsignedVertexBytes: bytes,
 	});
 }
-function ordinaryRuntimePendingIngress(facts: OrdinaryIssuanceRuntimeHoldFacts) {
+function ordinaryRuntimePendingIngress(facts: OrdinaryIssuanceRuntimeHoldFacts): unknown {
 	const pendingRoots = facts.runtime.pendingIngress.map(([digest, pending]) => ({
 		dependencyKind: "authenticated-unadmitted-pending-ingress",
 		digest,
@@ -4811,14 +4827,17 @@ function prospectiveIssuerBasis(
 	registration: V3PlaneRegistration,
 	hold: CreatorSnapshotRecoveryCloseHold,
 	bytes: Uint8Array
-) {
+): ReturnType<typeof captureIssuanceNativeSignInput> {
 	const append = prospectiveAppendCandidate(registration, bytes, hold);
 	const received = resolveCreatorReceivedAppendSizing(hold, bytes);
 	return received === undefined
 		? append
 		: { ...append, scope: registration.issuanceScope, sequence: received.localIssuerBasis.nextAuthorSequence - 1 };
 }
-function creatorReceivedJournalCensusFields(received: ReceivedAppendFacts, journalSequence: number) {
+function creatorReceivedJournalCensusFields(
+	received: ReceivedAppendFacts,
+	journalSequence: number
+): ReturnType<typeof creatorReceivedJournalCensusCarrierFields> {
 	const evidence = received.evidence;
 	return creatorReceivedJournalCensusCarrierFields({
 		journalSequence,
@@ -4840,7 +4859,15 @@ function creatorReceivedJournalCensusCarrierFields(
 		detachedSignature?: Uint8Array;
 		exactCanonicalVertexBytes?: Uint8Array;
 	}>
-) {
+): {
+	exactCanonicalVertexBytes?: Uint8Array | undefined;
+	detachedSignature?: Uint8Array | undefined;
+	exactCanonicalPreimageBytes?: Uint8Array | undefined;
+	digest?: string | undefined;
+	journalSequence: number;
+	sourceKind: string;
+	byteCharge: number;
+} {
 	return {
 		journalSequence: input.journalSequence,
 		sourceKind: "received",
@@ -4943,7 +4970,7 @@ function resolveRecoveryCloseHold(
 			: {}),
 		enrollCurrentJournalObservation: function (
 			this: CreatorSnapshotRecoveryCloseLifetime,
-			observation: import("@ts-drp/live-journal").LiveJournalRetirementImageObservation
+			observation: LiveJournalRetirementImageObservation
 		): void {
 			if (this !== lifetime || !available()) return;
 			facts.enrollCurrentJournalObservation?.(observation);
@@ -5410,12 +5437,12 @@ function resolveOrdinaryIssuanceRuntimeHold(
 		issuanceBorrowAdmitted = false;
 	let issuanceChild: NativeReadReservation | undefined;
 	let issuanceBorrowAvailable = false;
-	let nativeIssuanceCapture: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus | undefined;
+	let nativeIssuanceCapture: DurableIssuanceRecoveryCensus | undefined;
 	let nativeIssuanceCurrent:
 		| Readonly<{
-				observation: WeakRef<import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus>;
-				producer: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusReader;
-				probe: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCurrentProbe;
+				observation: WeakRef<DurableIssuanceRecoveryCensus>;
+				producer: DurableIssuanceRecoveryCensusReader;
+				probe: DurableIssuanceRecoveryCensusCurrentProbe;
 		  }>
 		| undefined;
 	let currentJournalCapture: readonly CreatorReplayRow[] | undefined;
@@ -5553,7 +5580,10 @@ function resolveOrdinaryIssuanceRuntimeHold(
 		nativeChildren.add(child);
 		return child;
 	};
-	const resolveDimensions = (readout: unknown, unsignedBytes: Uint8Array) => {
+	const resolveDimensions = (
+		readout: unknown,
+		unsignedBytes: Uint8Array
+	): CreatorOrdinaryIssuanceCurrentDimensions | CreatorOrdinaryPreparedCapacityDimensions | undefined => {
 		const enrolled = facts.currentDimensions;
 		if (
 			preparedCapacityCapture !== undefined &&
@@ -5951,7 +5981,7 @@ function resolveOrdinaryIssuanceRuntimeHold(
 		},
 		captureNativeIssuanceCurrentProbe: function (
 			this: CreatorOrdinaryIssuanceRuntimeLifetime,
-			observation: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus
+			observation: DurableIssuanceRecoveryCensus
 		) {
 			if (this !== lifetime) throw new TypeError("creator ordinary runtime lifetime is foreign");
 			facts.check();
@@ -5964,47 +5994,44 @@ function resolveOrdinaryIssuanceRuntimeHold(
 				!nativeChildren.has(issuanceChild)
 			)
 				return undefined;
-			const current: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCurrentProbe =
-				ObjectFreeze({
-					checkCurrent: function (
-						this: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCurrentProbe
-					): Promise<boolean> {
-						if (this !== current) return Promise.reject(new TypeError("creator ordinary issuer probe is foreign"));
-						return admit(async () => {
-							if (!issuanceBorrowAvailable || issuanceChild === undefined || !nativeChildren.has(issuanceChild))
-								throw new TypeError("creator ordinary issuer image lacks native exclusion");
-							await issuanceChild.check();
-							// Preserve the original facade liveness guard even while the physical child is held.
-							await registration.issuanceStore.readLineage(registration.issuanceScope);
-							const maintenance = durableIssuancePruningMaintenanceForStore(
-								creatorOriginalIssuanceStore(facts.registration)
-							);
-							if (maintenance?.readBoundedRecoveryCensus !== captured.producer) return false;
-							return captured.probe.checkCurrent();
-						});
-					},
-					readCarriedExactBytes: function (
-						this: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCurrentProbe,
-						candidate: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus,
-						limits: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCarryLimits
-					): Uint8Array | "exceeded" | undefined {
-						if (this !== current) return undefined;
-						if (
-							facts.readPhaseEnded ||
-							facts.releasing ||
-							!issuanceBorrowAvailable ||
-							issuanceChild === undefined ||
-							!nativeChildren.has(issuanceChild)
-						)
-							return undefined;
-						if (captured.observation.deref() !== candidate) return undefined;
+			const current: DurableIssuanceRecoveryCensusCurrentProbe = ObjectFreeze({
+				checkCurrent: function (this: DurableIssuanceRecoveryCensusCurrentProbe): Promise<boolean> {
+					if (this !== current) return Promise.reject(new TypeError("creator ordinary issuer probe is foreign"));
+					return admit(async () => {
+						if (!issuanceBorrowAvailable || issuanceChild === undefined || !nativeChildren.has(issuanceChild))
+							throw new TypeError("creator ordinary issuer image lacks native exclusion");
+						await issuanceChild.check();
+						// Preserve the original facade liveness guard even while the physical child is held.
+						await registration.issuanceStore.readLineage(registration.issuanceScope);
 						const maintenance = durableIssuancePruningMaintenanceForStore(
 							creatorOriginalIssuanceStore(facts.registration)
 						);
-						if (maintenance?.readBoundedRecoveryCensus !== captured.producer) return undefined;
-						return captured.probe.readCarriedExactBytes?.(candidate, limits);
-					},
-				});
+						if (maintenance?.readBoundedRecoveryCensus !== captured.producer) return false;
+						return captured.probe.checkCurrent();
+					});
+				},
+				readCarriedExactBytes: function (
+					this: DurableIssuanceRecoveryCensusCurrentProbe,
+					candidate: DurableIssuanceRecoveryCensus,
+					limits: DurableIssuanceRecoveryCensusCarryLimits
+				): Uint8Array | "exceeded" | undefined {
+					if (this !== current) return undefined;
+					if (
+						facts.readPhaseEnded ||
+						facts.releasing ||
+						!issuanceBorrowAvailable ||
+						issuanceChild === undefined ||
+						!nativeChildren.has(issuanceChild)
+					)
+						return undefined;
+					if (captured.observation.deref() !== candidate) return undefined;
+					const maintenance = durableIssuancePruningMaintenanceForStore(
+						creatorOriginalIssuanceStore(facts.registration)
+					);
+					if (maintenance?.readBoundedRecoveryCensus !== captured.producer) return undefined;
+					return captured.probe.readCarriedExactBytes?.(candidate, limits);
+				},
+			});
 			return current;
 		},
 		checkCurrentOrdinaryWork: function (
@@ -10203,7 +10230,7 @@ function extractAuthorizedV3Vertex(
 	const originalResolve =
 		retained === undefined
 			? resolveAuthorPublicKey
-			: (author: string) => {
+			: (author: string): ReturnType<typeof resolveAuthorPublicKey> => {
 					const key = resolveAuthorPublicKey(author);
 					if (key === undefined) {
 						keyStable = false;
@@ -13877,9 +13904,9 @@ type LiveJournalReplay = Readonly<{
 
 /** A journal store whose readiness and first page can be one durable operation (the durable worker's mirror). */
 type LiveJournalReplayReader = Readonly<{
-	readReplay?: (
+	readReplay?(
 		input: Readonly<{ scope: LiveJournalScope; firstLimit: number }>
-	) => Promise<Readonly<{ readiness: LiveJournalReadinessResult; firstPage?: LiveJournalPageResult; limit?: number }>>;
+	): Promise<Readonly<{ readiness: LiveJournalReadinessResult; firstPage?: LiveJournalPageResult; limit?: number }>>;
 }>;
 
 /**
@@ -13998,7 +14025,14 @@ async function readCreatorReplayRows(
 		) {
 			return undefined;
 		}
-		const pageAt = async (afterSequence: number | null, limit: number) => {
+		const pageAt = async (
+			afterSequence: number | null,
+			limit: number
+		): Promise<
+			| Readonly<{ ok: true; rows: LiveJournalAcceptedRow[]; nextSequence: number | null }>
+			| LiveJournalPageResult
+			| undefined
+		> => {
 			if (nativeReplay !== undefined) {
 				const start = afterSequence === null ? 0 : afterSequence + 1,
 					end = Math.min(rowCount, start + limit);
@@ -14785,10 +14819,11 @@ async function prepareCreatorRetainedSourceContracts(
 		// below opens and checks (creator-signed Cut membership of the replacement); the link itself is
 		// proven from signed content by the census on every install (replacementCommittedResolution).
 		if (entry.sourceResolutionKind === "replacement") {
+			const replacementSequence = entry.replacementSequence;
 			const replacement =
-				entry.replacementSequence === null
+				replacementSequence === null
 					? undefined
-					: plan?.entries.find((value) => settlementEntryNamesOwnRow(value, entry.replacementSequence!));
+					: plan?.entries.find((value) => settlementEntryNamesOwnRow(value, replacementSequence));
 			if (
 				resolution === undefined ||
 				entry.replacementSequence === null ||
@@ -14831,7 +14866,8 @@ async function prepareCreatorRetainedSourceContracts(
 		// The store admits a signed expiry structurally; only the source author's
 		// exact signature over this retained source and context authenticates it.
 		if (entry.disposition === "expire" && entry.sourceResolutionDigest !== undefined) {
-			const resolution = plan?.sourceContexts?.find((value) => sameBytes(value.digest, entry.sourceResolutionDigest!));
+			const digest = entry.sourceResolutionDigest;
+			const resolution = plan?.sourceContexts?.find((value) => sameBytes(value.digest, digest));
 			if (
 				plan == null ||
 				resolution === undefined ||
@@ -15758,7 +15794,7 @@ interface CreatorHeldRecoveryJournalCurrent {
 	readonly held: CreatorHeldIssuanceCensusRead;
 	readonly owner: DurableLiveJournalStore;
 	readonly producer: NonNullable<DurableLiveJournalStore["readRetirementImage"]>;
-	readonly probe: import("@ts-drp/live-journal").LiveJournalRetirementImageCurrentProbe;
+	readonly probe: LiveJournalRetirementImageCurrentProbe;
 	verified: boolean;
 }
 /** Only an original fully charged image can enroll this currency fact. Its
@@ -15790,7 +15826,7 @@ async function checkCreatorHeldRecoveryJournal(
 }
 interface CreatorRecoveryCensusInputCapture {
 	readonly pages: { afterKey: DurableOutboxPageInput["afterKey"]; bytes: Uint8Array }[];
-	nativeCurrent?: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCurrentProbe;
+	nativeCurrent?: DurableIssuanceRecoveryCensusCurrentProbe;
 	applicationPolicyRead: boolean;
 	retainedBytes: number;
 	overCapacity: boolean;
@@ -15833,6 +15869,21 @@ function creatorCellKeyedActiveSources(
 	}
 	return ObjectFreeze([...sources]);
 }
+
+type HeldCensusPayload = {
+	trust: CurrentAnchorTrust;
+	provenance: ProvenanceSnapshot;
+	parameters: AcceptedParameters;
+	authorization: V3LiveAuthorization;
+};
+
+type HeldCensusHistory = {
+	identity: NonNullable<ReturnType<typeof resolveVerifiedCreatorHistoricalIssuance>> | null;
+	maxEpochVertices: number;
+	scopeAuthorMatches: boolean;
+	count: number;
+	countedSequences: number[];
+} | null;
 
 /** A complete census is classified once by its original owner. Under that
  * SAME hold's native exclusion, unchanged complete inputs need fresh currency,
@@ -15971,7 +16022,7 @@ function prepareCreatorUnchangedHeldCensusRead(
 				...sequences,
 			];
 		};
-		const owners = () => {
+		const owners = (): unknown[] => {
 			const payload = registration.payload,
 				source = registration.displacedSource,
 				prior = source?.prepared;
@@ -16043,8 +16094,19 @@ function prepareCreatorUnchangedHeldCensusRead(
 				return false;
 			return creatorOrdinaryPreparedVerticesCurrent(registration, graphVertices);
 		};
-		const context = () => {
-			const history = (value: HistoricalIssuanceContext | undefined) => {
+		const context = (): {
+			current: HeldCensusPayload;
+			scope: DurableIssueScope;
+			history: HeldCensusHistory;
+			bootstrap: Uint8Array | null;
+			source: {
+				context: HeldCensusPayload;
+				scope: DurableIssueScope | null;
+				history: HeldCensusHistory;
+				bootstrap: Uint8Array | null;
+			} | null;
+		} => {
+			const history = (value: HistoricalIssuanceContext | undefined): HeldCensusHistory => {
 				if (value === undefined) return null;
 				const sequences: number[] = [],
 					iterator = ReflectApply(SetPrototypeValues, value.countedSequences, []);
@@ -16063,7 +16125,7 @@ function prepareCreatorUnchangedHeldCensusRead(
 					countedSequences: sequences,
 				};
 			};
-			const payload = (value: PreparedV3LivePayload, authorization: V3LiveAuthorization) => ({
+			const payload = (value: PreparedV3LivePayload, authorization: V3LiveAuthorization): HeldCensusPayload => ({
 				trust: value.trust.trust,
 				provenance: value.provenance,
 				parameters: value.parameters,
@@ -17440,7 +17502,24 @@ function captureCreatorRecoveryRuntime(
 	drainingReceived: boolean,
 	terminalIssuanceObservation: boolean,
 	quiescentBoundary?: () => boolean
-) {
+): {
+	graphVersion: number;
+	index: CausalityIndex;
+	displacedSource: V3DisplacedSourceAuthority | undefined;
+	rebaseSnapshot: readonly ClassifiedRebaseRow[] | undefined;
+	rebaseCursor: number | undefined;
+	pendingIngress: [string, PendingV3Ingress][];
+	pendingIngressBytes: number;
+	pendingCurrent(): boolean;
+	currentTrust: CurrentAnchorTrust;
+	nativeBranchSource: V3DisplacedSourceAuthority | undefined;
+	migrationSource: V3DisplacedSourceAuthority | undefined;
+	sourceTrust: CurrentAnchorTrust | undefined;
+	sourceBound: boolean;
+	checkpointSourceBound: boolean;
+	custodyOnlyRebase: boolean;
+	live(receivedClose?: boolean): boolean;
+} {
 	const graphVersion = registration.graphVersion;
 	const index = registration.index;
 	const displacedSource = registration.displacedSource;
@@ -18184,7 +18263,7 @@ async function runCreatorOrdinaryReadinessMaintenance(
 		seal: () => Promise<CreatorSnapshotRecoveryCloseHold>,
 		requireClosedWorkflowCompletion: boolean
 	) => Promise<"complete" | "continue">,
-	options?: Readonly<{ deferrable?: boolean; after?: () => Promise<void>; afterStep?: () => Promise<void> }>
+	options?: Readonly<{ deferrable?: boolean; after?(): Promise<void>; afterStep?(): Promise<void> }>
 ): Promise<"ran" | "deferred" | "continued"> {
 	// An opt-in pool boundary yields to ordinary work instead of halting it: an
 	// unavailable boundary before entry has minted no hold, frozen no admission
@@ -20132,7 +20211,9 @@ async function frontierRetainedResolution(
 		frontier.terminalThrough
 	);
 	const fences = await (
-		scan ?? (() => scanOwnFences(creatorOriginalIssuanceStore(registration), registration.issuanceScope))
+		scan ??
+		((): ReturnType<typeof scanOwnFences> =>
+			scanOwnFences(creatorOriginalIssuanceStore(registration), registration.issuanceScope))
 	)();
 	if (
 		rowClass === "displaced" &&
@@ -22022,16 +22103,16 @@ async function acquireLocalReplacementCustody(
 				externalSource.prepared.input.store,
 				externalSource.liveJournalStore,
 				externalSource.issuanceStore,
-			];
-			for (const owner of extOwners) {
+			].map((owner) => {
 				if (owner === undefined) throw new TypeError("replacement external native owner is unavailable");
 				const acquire: unknown = Reflect.get(owner, "acquireNativeReadReservation");
 				if (typeof acquire !== "function") throw new TypeError("replacement external native custody is unsupported");
-			}
+				return owner;
+			});
 			const coalescedExt =
 				typeof acquireCoalescedNativeReadReservations === "function"
 					? await acquireCoalescedNativeReadReservations(
-							extOwners.map((owner, index) => ({ key: String(index), owner: owner! })),
+							extOwners.map((owner, index) => ({ key: String(index), owner })),
 							sourceObjectId
 						)
 					: undefined;
@@ -22039,14 +22120,14 @@ async function acquireLocalReplacementCustody(
 				const reservation =
 					coalescedExt?.get(String(index)) ??
 					((await ReflectApply(
-						Reflect.get(owner!, "acquireNativeReadReservation") as (input: {
+						Reflect.get(owner, "acquireNativeReadReservation") as (input: {
 							objectId: string;
 						}) => Promise<NativeReadReservation>,
-						owner!,
+						owner,
 						[{ objectId: sourceObjectId }]
 					)) as NativeReadReservation);
 				reservations.push(reservation);
-				byOwner.set(owner!, reservation);
+				byOwner.set(owner, reservation);
 			}
 			const sourceFloor = externalSource.prepared.input.settlementFloor;
 			if (sourceFloor === undefined) throw new TypeError("replacement external floor is unavailable");
@@ -22653,6 +22734,23 @@ const WRITE_BEHIND_HALF_FLUSH_THRESHOLD = Math.max(1, Math.floor(SEQUENCE_BLOCK_
 
 const NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for("ts-drp.storage-node.roomSingleCommitCoordinator.v1");
 
+type ExpectedCreatorRoomCurrencyDigest = () => string | undefined;
+
+type PrepareAtomicJournal = (commit: DurableIssueCommit) =>
+	| Readonly<{
+			readonly scope: LiveJournalScope;
+			readonly rows: readonly Readonly<{
+				readonly author: string;
+				readonly authorSequence: number;
+				readonly vertexDigest: string;
+			}>[];
+			readonly expectedNativeImage?: Readonly<{
+				readonly imageDigest: string;
+				readonly controlBytes: Uint8Array | null;
+			}>;
+	  }>
+	| undefined;
+
 interface LiveNodeRoomSingleCommitCoordinator {
 	readonly roomFilename: string;
 	commitSingleAtomic(
@@ -22695,21 +22793,8 @@ interface LiveNodeRoomSingleCommitCoordinator {
 		input: Readonly<{
 			readonly scope: DurableIssueScope;
 			readonly buildAndSign: DurableBuildAndSign;
-			readonly prepareJournal: (commit: DurableIssueCommit) =>
-				| Readonly<{
-						readonly scope: LiveJournalScope;
-						readonly rows: readonly Readonly<{
-							readonly author: string;
-							readonly authorSequence: number;
-							readonly vertexDigest: string;
-						}>[];
-						readonly expectedNativeImage?: Readonly<{
-							readonly imageDigest: string;
-							readonly controlBytes: Uint8Array | null;
-						}>;
-				  }>
-				| undefined;
-			readonly expectedCreatorRoomCurrencyDigest?: () => string | undefined;
+			readonly prepareJournal: PrepareAtomicJournal;
+			readonly expectedCreatorRoomCurrencyDigest?: ExpectedCreatorRoomCurrencyDigest;
 		}>
 	): Promise<
 		| Readonly<{
@@ -22923,14 +23008,14 @@ function scheduleWriteBehindHalfFlush(registration: V3PlaneRegistration): void {
 	};
 	if (typeof setImmediate === "function") {
 		const handle = setImmediate(trigger);
-		if (typeof (handle as { unref?: () => void }).unref === "function") {
-			(handle as { unref: () => void }).unref();
+		if (typeof (handle as { unref?(): void }).unref === "function") {
+			(handle as { unref(): void }).unref();
 		}
 		return;
 	}
 	const timer = setTimeout(trigger, 0);
-	if (typeof (timer as { unref?: () => void }).unref === "function") {
-		(timer as { unref: () => void }).unref();
+	if (typeof (timer as { unref?(): void }).unref === "function") {
+		(timer as { unref(): void }).unref();
 	}
 }
 
@@ -22944,14 +23029,14 @@ function scheduleWriteBehindFlush(registration: V3PlaneRegistration): void {
 		void flushWriteBehindPrefix(registration).catch(() => undefined);
 	};
 	const idleTimer = setTimeout(trigger, WRITE_BEHIND_IDLE_FLUSH_MS);
-	if (typeof (idleTimer as { unref?: () => void }).unref === "function") {
-		(idleTimer as { unref: () => void }).unref();
+	if (typeof (idleTimer as { unref?(): void }).unref === "function") {
+		(idleTimer as { unref(): void }).unref();
 	}
 	registration.writeBehindIdleTimer = idleTimer;
 	if (registration.writeBehindMaxAgeTimer === undefined) {
 		const maxAgeTimer = setTimeout(trigger, WRITE_BEHIND_MAX_AGE_FLUSH_MS);
-		if (typeof (maxAgeTimer as { unref?: () => void }).unref === "function") {
-			(maxAgeTimer as { unref: () => void }).unref();
+		if (typeof (maxAgeTimer as { unref?(): void }).unref === "function") {
+			(maxAgeTimer as { unref(): void }).unref();
 		}
 		registration.writeBehindMaxAgeTimer = maxAgeTimer;
 	}
@@ -25229,7 +25314,9 @@ async function issueReplacementBatch(
 	}
 	for (const reservation of reservations.slice(commits.length)) releaseOperationReservation(reservation);
 	const accepted: Readonly<{ authorSequence: number; digest: string }>[] = [];
-	const committedRecord = (index: number) => {
+	const committedRecord = (
+		index: number
+	): Readonly<Pick<DurableIssueCommit, "authorSequence" | "envelope" | "issuedRecord" | "outboxEntry">> => {
 		const committed = batchElement(commits, index, "commit");
 		return ObjectFreeze({
 			authorSequence: committed.authorSequence,
@@ -26219,7 +26306,8 @@ async function replacementChainLive(
 	const stack: ClassifiedRebaseRow[] = [source];
 	let steps = 0;
 	while (stack.length > 0) {
-		const node = stack.pop()!;
+		const node = stack.pop();
+		if (node === undefined) return false;
 		const sequence = node.row.authorSequence;
 		if (visited.has(sequence) || ++steps > bound) return false;
 		visited.add(sequence);
@@ -27090,7 +27178,7 @@ async function ownedReplacementSignContext(
 	// One census a batched chunk read once for all its rows and checked its custody after
 	// (chunkReplacementSignContexts; own-object sources only); every row is still checked against it
 	// exactly as against its own read.
-	sharedCensus?: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus
+	sharedCensus?: DurableIssuanceRecoveryCensus
 ): Promise<DurableIssueSignContext> {
 	const selected = input.settlementSource;
 	if (selected === undefined) throw new TypeError("replacement owning source is unavailable");
@@ -30442,6 +30530,25 @@ interface CreatorOrdinaryRuntimeJournalGeometry {
 	readonly items: number;
 	readonly maxDepth: number;
 }
+
+type AdvanceRuntimeCapacity = (acceptedRow: unknown) => CreatorOrdinaryRuntimeCapacityWidths;
+
+type ProjectRuntimeCapacity = (
+	input: Readonly<
+		Pick<
+			CreatorOrdinaryRuntimeCapacityWidthInput,
+			| "maxIssuerDescriptors"
+			| "maxAdditionalCurrentJournalRows"
+			| "canonicalPreimageByteLength"
+			| "canonicalEpochVertexByteLength"
+			| "successorFencePreimageByteLength"
+			| "receivedPendingIngressByteLength"
+			| "futureRows"
+		>
+	> &
+		Readonly<{ maxDebtDescriptors?: number }>
+) => CreatorOrdinaryRuntimeCapacityWidths;
+
 export interface CreatorOrdinaryRuntimeCapacityWidths {
 	readonly currentClose: number;
 	readonly successorReserved: number;
@@ -30455,23 +30562,9 @@ export interface CreatorOrdinaryRuntimeCapacityWidths {
 	>;
 	/** Pure original-owner geometry only. No native/read/registration capability
 	 * or immutable PRE bytes are retained by this scalar projection. */
-	readonly project?: (
-		input: Readonly<
-			Pick<
-				CreatorOrdinaryRuntimeCapacityWidthInput,
-				| "maxIssuerDescriptors"
-				| "maxAdditionalCurrentJournalRows"
-				| "canonicalPreimageByteLength"
-				| "canonicalEpochVertexByteLength"
-				| "successorFencePreimageByteLength"
-				| "receivedPendingIngressByteLength"
-				| "futureRows"
-			>
-		> &
-			Readonly<{ maxDebtDescriptors?: number }>
-	) => CreatorOrdinaryRuntimeCapacityWidths;
+	readonly project?: ProjectRuntimeCapacity;
 	/** Only the original accepted runtime owner advances this DATA projection. */
-	readonly advance?: (acceptedRow: unknown) => CreatorOrdinaryRuntimeCapacityWidths;
+	readonly advance?: AdvanceRuntimeCapacity;
 }
 function prospectiveCensusArrayShape(
 	count: number,
@@ -30586,13 +30679,13 @@ function creatorOrdinaryRuntimeJournalGeometryForSizing(
 				existingShapes.push(prospectiveCensusRecordShape(fields, { digest: leafShape }));
 			} else {
 				if (
-					received!.sourceKind !== "received" ||
-					!(received!.exactCanonicalPreimageBytes instanceof Uint8ArrayConstructor) ||
-					!(received!.exactCanonicalVertexBytes instanceof Uint8ArrayConstructor) ||
-					!(received!.detachedSignature instanceof Uint8ArrayConstructor) ||
-					received!.detachedSignature.byteLength !== 64 ||
-					received!.byteCharge !== received!.exactCanonicalPreimageBytes.byteLength ||
-					[received!.exactCanonicalPreimageBytes.byteLength, received!.exactCanonicalVertexBytes.byteLength].some(
+					row.sourceKind !== "received" ||
+					!(row.exactCanonicalPreimageBytes instanceof Uint8ArrayConstructor) ||
+					!(row.exactCanonicalVertexBytes instanceof Uint8ArrayConstructor) ||
+					!(row.detachedSignature instanceof Uint8ArrayConstructor) ||
+					row.detachedSignature.byteLength !== 64 ||
+					row.byteCharge !== row.exactCanonicalPreimageBytes.byteLength ||
+					[row.exactCanonicalPreimageBytes.byteLength, row.exactCanonicalVertexBytes.byteLength].some(
 						(length) => length < 1 || length > AHE_BOUNDED_READ_LIMITS.maxBlobBytes
 					)
 				)
@@ -30604,9 +30697,9 @@ function creatorOrdinaryRuntimeJournalGeometryForSizing(
 				existingWidths.push(
 					prospectiveCensusRecordWidth(fields, {
 						digest: hex,
-						exactCanonicalPreimageBytes: bytesWidth(received!.exactCanonicalPreimageBytes.byteLength),
+						exactCanonicalPreimageBytes: bytesWidth(row.exactCanonicalPreimageBytes.byteLength),
 						detachedSignature: bytesWidth(64),
-						exactCanonicalVertexBytes: bytesWidth(received!.exactCanonicalVertexBytes.byteLength),
+						exactCanonicalVertexBytes: bytesWidth(row.exactCanonicalVertexBytes.byteLength),
 					})
 				);
 				existingShapes.push(
@@ -31755,7 +31848,7 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 	settlement?: CreatorPostAdoptionSettlementSizing,
 	ordinarySource?: Readonly<{
 		hold: CreatorOrdinaryIssuanceRuntimeHold;
-		native: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus;
+		native: DurableIssuanceRecoveryCensus;
 		journalRows: readonly unknown[];
 		runtime: CreatorOrdinaryIssuanceRuntimeLifetime;
 	}>
@@ -31805,7 +31898,7 @@ function prospectiveCreatorPostAdoptionCensusSizing(
 	const candidate =
 		ordinarySource === undefined
 			? prospectiveIssuerBasis(registration, hold!, unsignedBytes)
-			: (() => {
+			: ((): ReturnType<typeof captureIssuanceNativeSignInput> => {
 					const append = ordinaryPreviewAppendCandidate(registration, unsignedBytes, ordinarySource.hold);
 					if (!receivedAppend) return append;
 					const lineage = ordinarySource.native.rows.lineages.find((row) => sameScope(row, registration.issuanceScope));
@@ -34321,7 +34414,10 @@ async function recordCreatorReceivedClosedMembership(
 					),
 			});
 		} else {
-			const derive = (frontier: readonly string[], charges: ReadonlyMap<string, number>) =>
+			const derive = (
+				frontier: readonly string[],
+				charges: ReadonlyMap<string, number>
+			): ReturnType<typeof deriveCloseSetHistoryCommitment> =>
 				deriveCloseSetHistoryCommitment({
 					authenticatedCanonicalPreimageByteLengths: charges,
 					exactCanonicalEpochAnchorPreimageBytes: new Uint8ArrayConstructor(
@@ -34682,7 +34778,9 @@ async function runCreatorReceivedRecoveryMaintenance(
 				if (!accepting || !available())
 					return Promise.reject(new TypeError("creator recipient maintenance boundary was revoked"));
 				return track(
-					(async () => {
+					(async (): Promise<
+						Readonly<{ hold: CreatorSnapshotRecoveryCloseHold; readRetiredGenerations(): readonly GenerationRecord[] }>
+					> => {
 						const sealed = await seal();
 						// Resolve this just-minted private hold for joined cleanup even if
 						// an owner changed while sealing; boundary currency is checked BEFORE
@@ -35243,7 +35341,8 @@ function makeV3PlaneHandle(registration: V3PlaneRegistration): V3PlaneHandle {
 							refuse: () => ObjectFreeze({ kind: "admission-rejected" as const, ok: false as const }),
 						}
 					),
-		settlementSourceAuthority: (sourceEpoch: number) => settlementSourceAuthorityRecord(registration, sourceEpoch),
+		settlementSourceAuthority: (sourceEpoch: number): ReturnType<typeof settlementSourceAuthorityRecord> =>
+			settlementSourceAuthorityRecord(registration, sourceEpoch),
 		completeRebaseSource: (
 			input: Readonly<{ readonly authorSequence: number; readonly digest: string }>
 		): Promise<V3EgressResult> =>
@@ -37086,7 +37185,16 @@ async function readRetainedSvDeltaVertices(
 		}
 	};
 
-	const readValidatedReadiness = async () => {
+	const readValidatedReadiness = async (): Promise<
+		| Readonly<{
+				readonly ok: true;
+				readonly ready: true;
+				readonly scope: LiveJournalScope;
+				readonly snapshot: LiveJournalSnapshotToken;
+				readonly rowCount: number;
+		  }>
+		| undefined
+	> => {
 		const readiness = await registration.liveJournalStore.readiness({ scope });
 		if (
 			!currentRegistration(registration) ||
@@ -38660,7 +38768,12 @@ async function abandonCreatorUnresolvedSource(
 		limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
 	};
 	// Fresh native source state. Every caller-visible field is re-derived here.
-	const inspect = async () => {
+	const inspect = async (): Promise<{
+		read: DurableIssuanceRecoveryCensus;
+		plan: SettlementPlan;
+		entry: SettlementPlan["entries"][number];
+		retained: CreatorRetainedSourceRow;
+	}> => {
 		const read = await census(censusInput);
 		const plan = read.rows.plans.find((value) => sameScope(value.scope, scope)) ?? null;
 		const entry = plan?.entries.find((value) => settlementEntryNamesOwnRow(value, selector.sourceSequence));
@@ -39094,7 +39207,16 @@ async function resolveCreatorRetainedSourcesFromFrontier(
 	};
 	// Fresh native source state for every selected row: one census, one contract preparation and one
 	// own-fence scan per read (abandonCreatorUnresolvedSource's inspect, for all rows at once).
-	const inspect = async () => {
+	const inspect = async (): Promise<{
+		read: DurableIssuanceRecoveryCensus;
+		plan: SettlementPlan;
+		rows: Readonly<{
+			selector: Readonly<{ sourceSequence: number; sourceDigest: Uint8Array; sourceContextDigest: Uint8Array }>;
+			entry: SettlementPlan["entries"][number];
+			retained: CreatorRetainedSourceRow;
+		}>[];
+		scan(): ReturnType<typeof scanOwnFences>;
+	}> => {
 		const read = await census(censusInput);
 		const plan = read.rows.plans.find((value) => sameScope(value.scope, scope)) ?? null;
 		if (plan === null) throw new TypeError("creator source frontier resolution plan is unavailable");
@@ -39564,7 +39686,7 @@ async function resolveCreatorReplacedSources(
 		objectId: scope.objectId,
 		limits: { maxRows: ISSUANCE_RETIREMENT_LIMITS.maxRows, maxBytes: AHE_BOUNDED_READ_LIMITS.maxUnionBytes },
 	};
-	const inspect = async () => {
+	const inspect = async (): Promise<{ read: DurableIssuanceRecoveryCensus; plan: SettlementPlan | null }> => {
 		const read = await census(censusInput);
 		return { read, plan: read.rows.plans.find((value) => sameScope(value.scope, scope)) ?? null };
 	};
@@ -39587,7 +39709,17 @@ async function resolveCreatorReplacedSources(
 					currentEpoch: memberIdentity.successorEpoch,
 					terminalThrough: memberIdentity.admittedAuthorSequence,
 				}));
-	const expected = (entry: SettlementPlan["entries"][number]) => ({
+	const expected = (
+		entry: SettlementPlan["entries"][number]
+	): {
+		objectId: string;
+		pinnedGenesisAnchorDigest: string;
+		sourceAuthor: string;
+		sourceSequence: number;
+		sourceDigest: Uint8Array;
+		replacementSequence: number;
+		currentEpoch: number;
+	} => ({
 		objectId: scope.objectId,
 		pinnedGenesisAnchorDigest: payload.input.pinnedGenesisAnchorDigest,
 		sourceAuthor: scope.author,

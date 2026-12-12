@@ -81,10 +81,10 @@ export interface SnapshotActivationResult {
 
 interface ColumnarDecodeOptions {
 	readonly maxDecompressedBytes?: number;
-	readonly decodePayload?: (
+	decodePayload?(
 		compressedBytes: Uint8Array,
 		options: Readonly<{ readonly expectedPayloadDigest: string; readonly maxDecompressedBytes: number }>
-	) => {
+	): {
 		readonly aclDigest: string;
 		readonly applicationStateDigest: string;
 		readonly canonicalV1PayloadBytes: Uint8Array;

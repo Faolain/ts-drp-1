@@ -1,7 +1,8 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
+
+import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 import { assertSettlementPlanProgressTransition, copySettlementPlan } from "../src/contract.js";
-import { SETTLEMENT_HAND_BACK_LIMITS } from "../src/types.js";
 import {
 	issuanceCanonicalSettlementPlanStorageByteLength,
 	issuanceOrdinaryFinishingCapacityWidths,
@@ -9,7 +10,16 @@ import {
 	issuanceSourceCustodyPlanResourceForSizing,
 	issuanceUnsignedPostimageWidths,
 } from "../src/retirement.js";
-import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
+import { SETTLEMENT_HAND_BACK_LIMITS, type SettlementPlan } from "../src/types.js";
+
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
+
+function requireSettlementPlan(...args: Parameters<typeof copySettlementPlan>): SettlementPlan {
+	return requireFixture(copySettlementPlan(...args));
+}
 
 const scope = { objectId: "source-custody-capacity", author: "writer" };
 const geometry = {
@@ -29,7 +39,7 @@ describe("accepted source custody numerical reserve", () => {
 			digest = hashDomain("ts-drp/settlement-source-context/v1", bytes);
 		const proof = new Uint8Array(geometry.maxCompletionByteLength + count * geometry.maxCompletionMemberByteLength),
 			resolution = hashDomain("ts-drp/settlement-source-context/v1", proof);
-		const plan = copySettlementPlan(
+		const plan = requireSettlementPlan(
 			{
 				scope,
 				revision: Number.MAX_SAFE_INTEGER,
@@ -48,7 +58,7 @@ describe("accepted source custody numerical reserve", () => {
 				].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 			},
 			scope
-		)!;
+		);
 		expect(plan).toBeDefined();
 		const canonical = encodeCanonical(plan),
 			resource = issuanceSourceCustodyPlanResourceForSizing(scope, null, count, geometry, OPERATION);
@@ -72,7 +82,7 @@ describe("accepted source custody numerical reserve", () => {
 				exactCanonicalContextBytes,
 			};
 		});
-		const plan = copySettlementPlan(
+		const plan = requireSettlementPlan(
 			{
 				scope,
 				revision: Number.MAX_SAFE_INTEGER,
@@ -90,7 +100,7 @@ describe("accepted source custody numerical reserve", () => {
 				),
 			},
 			scope
-		)!;
+		);
 		// count + 1 contexts stays within the entries * 2 context cap.
 		expect(plan).toBeDefined();
 		expect(plan.sourceContexts).toHaveLength(count + 1);
@@ -123,7 +133,7 @@ describe("accepted source custody numerical reserve", () => {
 				};
 			});
 			const base = Number.MAX_SAFE_INTEGER - count;
-			const plan = copySettlementPlan(
+			const plan = requireSettlementPlan(
 				{
 					scope,
 					revision: Number.MAX_SAFE_INTEGER,
@@ -154,7 +164,7 @@ describe("accepted source custody numerical reserve", () => {
 					].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 				},
 				scope
-			)!;
+			);
 			expect(plan).toBeDefined();
 			expect(plan.entries.filter((entry) => entry.sourceResolutionKind === "frontier")).toHaveLength(count - 1);
 			const canonical = encodeCanonical(plan),
@@ -187,7 +197,7 @@ describe("accepted source custody numerical reserve", () => {
 			};
 		});
 		const base = Number.MAX_SAFE_INTEGER - 2 * count;
-		const plan = copySettlementPlan(
+		const plan = requireSettlementPlan(
 			{
 				scope,
 				revision: Number.MAX_SAFE_INTEGER,
@@ -214,7 +224,7 @@ describe("accepted source custody numerical reserve", () => {
 				})),
 			},
 			scope
-		)!;
+		);
 		expect(plan).toBeDefined();
 		expect(plan.handBacks).toHaveLength(records);
 		const canonical = encodeCanonical(plan),
@@ -236,8 +246,8 @@ describe("accepted source custody numerical reserve", () => {
 	it.each([0, 4])(
 		"charges an unconsumed hand-back record at its widest legal (consumed) width, %i potential sources",
 		(count) => {
-			const plan = (reissueSequence: number | null) =>
-				copySettlementPlan(
+			const plan = (reissueSequence: number | null): SettlementPlan =>
+				requireSettlementPlan(
 					{
 						scope,
 						revision: 1,
@@ -255,7 +265,7 @@ describe("accepted source custody numerical reserve", () => {
 						],
 					},
 					scope
-				)!;
+				);
 			const unconsumed = plan(null),
 				consumed = plan(Number.MAX_SAFE_INTEGER);
 			expect(unconsumed).toBeDefined();
@@ -280,15 +290,15 @@ describe("accepted source custody numerical reserve", () => {
 		encodeCanonical(b).byteLength > encodeCanonical(a).byteLength ? b : a
 	);
 	const RECORD_OPERATION = SETTLEMENT_HAND_BACK_LIMITS.maxOperationBytes / SETTLEMENT_HAND_BACK_LIMITS.maxRecords;
-	const sourceEntry = (disposition: "rebase" | "expire") => ({
+	const sourceEntry = (disposition: "rebase" | "expire"): SettlementPlan["entries"][number] => ({
 		sourceSequence: 5,
 		sourceDigest: new Uint8Array(32).fill(7),
 		disposition,
 		replacementSequence: null,
 		...(disposition === "expire" ? { handedBack: { fromIntent: 0, reason: widestReason } } : {}),
 	});
-	const handedBackPlan = () =>
-		copySettlementPlan(
+	const handedBackPlan = (): SettlementPlan =>
+		requireSettlementPlan(
 			{
 				scope,
 				revision: 2,
@@ -305,7 +315,7 @@ describe("accepted source custody numerical reserve", () => {
 				})),
 			},
 			scope
-		)!;
+		);
 	it.each([
 		["an existing unreplaced rebase entry", 0],
 		["an existing unreplaced rebase entry", 4],
@@ -314,13 +324,13 @@ describe("accepted source custody numerical reserve", () => {
 	] as const)(
 		"charges a refused replay's hand-back (handedBack entry, records with reason) at its widest width: %s, %i potential sources",
 		(from, count) => {
-			const planned = copySettlementPlan(
+			const planned = requireSettlementPlan(
 				{ scope, revision: 1, fenceSequence: null, entries: [sourceEntry("rebase")] },
 				scope
-			)!;
+			);
 			const prior =
 				from === "a potential source"
-					? copySettlementPlan({ scope, revision: 1, fenceSequence: null, entries: [] }, scope)!
+					? requireSettlementPlan({ scope, revision: 1, fenceSequence: null, entries: [] }, scope)
 					: planned;
 			const after = handedBackPlan();
 			expect(prior).toBeDefined();
@@ -440,7 +450,7 @@ describe("accepted source custody numerical reserve", () => {
 		);
 		expect(warmed.ordinaryFinal.canonicalRowsBytes).toBeGreaterThanOrEqual(exact.final.canonicalRowsBytes);
 		// Rule A: the control names custody plans by digest; their images are charged in the rows above.
-		expect(warmed.planRewriteResource!.byteLength).toBeLessThan(geometry.maxContextByteLength);
+		expect(requireFixture(warmed.planRewriteResource).byteLength).toBeLessThan(geometry.maxContextByteLength);
 	});
 	it("accepts the exact native carrier ceiling and refuses one byte below with maximum source and completion contexts", () => {
 		const size = issuanceSourceCustodyPlanResourceForSizing(scope, null, 128, geometry, OPERATION);
@@ -464,7 +474,10 @@ describe("accepted source custody numerical reserve", () => {
 		).toThrow("native read bound");
 	});
 	it("retains existing whole contexts when reserving another epoch completion", () => {
-		const context = (size: number, marker: number) => {
+		const context = (
+			size: number,
+			marker: number
+		): { digest: Uint8Array; exactCanonicalContextBytes: Uint8Array<ArrayBuffer> } => {
 			const exactCanonicalContextBytes = new Uint8Array(size).fill(marker);
 			return {
 				digest: hashDomain("ts-drp/settlement-source-context/v1", exactCanonicalContextBytes),
@@ -473,7 +486,7 @@ describe("accepted source custody numerical reserve", () => {
 		};
 		const source = context(geometry.maxContextByteLength, 1),
 			proof = context(geometry.maxCompletionByteLength, 2);
-		const prior = copySettlementPlan(
+		const prior = requireSettlementPlan(
 			{
 				scope,
 				revision: 0,
@@ -491,7 +504,7 @@ describe("accepted source custody numerical reserve", () => {
 				sourceContexts: [source, proof].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 			},
 			scope
-		)!;
+		);
 		const baseline = issuanceSourceCustodyPlanResourceForSizing(scope, null, 1, geometry, OPERATION);
 		const retained = issuanceSourceCustodyPlanResourceForSizing(scope, prior, 1, geometry, OPERATION);
 		expect(retained.byteLength - baseline.byteLength).toBeGreaterThan(
@@ -523,7 +536,7 @@ describe("accepted source custody numerical reserve", () => {
 	// replaced-source frontier resolution (the scope and frontier kind on a `rebase`/`transform` with its
 	// replacement) and its signed receipt context. Both forms are charged: every potential row, and every
 	// existing completed replacement entry that is still unresolved.
-	const receipts = (count: number) =>
+	const receipts = (count: number): { digest: Uint8Array; exactCanonicalContextBytes: Uint8Array<ArrayBuffer> }[] =>
 		Array.from({ length: count }, (_, index) => {
 			const exactCanonicalContextBytes = new Uint8Array(geometry.maxExpiryByteLength).fill(index % 251, 0, 4);
 			exactCanonicalContextBytes.set(new Uint8Array(new Uint32Array([index]).buffer), 4);
@@ -598,7 +611,7 @@ describe("accepted source custody numerical reserve", () => {
 				disposition: "transform" as const,
 				replacementSequence: Number.MAX_SAFE_INTEGER - index,
 			}));
-			const prior = copySettlementPlan({ scope, revision: 7, fenceSequence: null, entries: completed }, scope)!;
+			const prior = requireSettlementPlan({ scope, revision: 7, fenceSequence: null, entries: completed }, scope);
 			expect(prior).toBeDefined();
 			const resolutions = receipts(count);
 			// The reserve always holds one current-epoch context and one completion beside them: the receipts

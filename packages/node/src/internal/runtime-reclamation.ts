@@ -2,10 +2,18 @@ import type { CanonicalResourceFootprint } from "@ts-drp/canonical/resource";
 import type { EpochVertex } from "@ts-drp/compaction";
 import type {
 	DurableIssuancePruningReceipt,
+	DurableIssuanceRecoveryCensus,
+	DurableIssuanceRecoveryCensusCurrentProbe,
 	DurableIssuanceRetirementControlRead,
+	issuanceOrdinaryFinishingCapacityWidths,
 } from "@ts-drp/issuance-store/maintenance";
-import type { DurableLiveJournalStore, LiveJournalAcceptedRow } from "@ts-drp/live-journal";
+import type {
+	DurableLiveJournalStore,
+	LiveJournalAcceptedRow,
+	LiveJournalRetirementImageObservation,
+} from "@ts-drp/live-journal";
 import type { CurrentAnchorTrust } from "@ts-drp/protocol-v3";
+import type { verifyReceivedVertex } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
 import type {
 	CreatorSigningDependencyPreparation,
@@ -22,19 +30,27 @@ import type {
 } from "../creator-close.js";
 import type { CreatorOrdinaryRuntimeCapacityWidthInput, creatorOrdinaryRuntimeCapacityWidths } from "../v3-live.js";
 import type { CreatorPendingClassificationCustodyInput } from "./creator-adoption-recover.js";
-import type { CreatorOrdinarySourceCapture } from "./creator-closed-rollback-data.js";
+import type {
+	CreatorClosedRollbackProofAccounting,
+	CreatorOrdinarySourceCapture,
+} from "./creator-closed-rollback-data.js";
 import type {
 	ReceivedClosedJournalAuthority,
 	ReceivedClosedJournalAuthorityRead,
 } from "./creator-received-close-membership.js";
+import type { RoomRetentionLedger } from "./room-retention-ledger.js";
 import type { V3RoomRetirementSession } from "./room-retirement.js";
+
+type ReadRetirementPlan = () => Promise<Uint8Array | null>;
+
+type AcquireRetirementControl = (session: V3RoomRetirementSession) => Promise<DurableIssuanceRetirementControlRead>;
 
 /** The original issuance retirement owner of one recovery hold. */
 export type CreatorIssuanceRetirementOwner = (() => Promise<DurableIssuanceRetirementControlRead>) & {
 	/** Slice 14a: the same owner's original read through a room retirement session. */
-	readonly acquireIn?: (session: V3RoomRetirementSession) => Promise<DurableIssuanceRetirementControlRead>;
+	readonly acquireIn?: AcquireRetirementControl;
 	/** Rule A: the native plan-before side row, read only to reconstruct a committed source. */
-	readonly readPlanBefore?: () => Promise<Uint8Array | null>;
+	readonly readPlanBefore?: ReadRetirementPlan;
 };
 
 const INPUT_KEYS = Object.freeze(["aheReceipt", "issuanceReceipt", "successor"] as const);
@@ -266,7 +282,7 @@ export type CreatorOrdinaryApplicationControlCapture = Readonly<{
 			vertex: number;
 			fencePreimage: number;
 			runtimeWidths: ReturnType<typeof creatorOrdinaryRuntimeCapacityWidths>;
-			issuance: ReturnType<typeof import("@ts-drp/issuance-store/maintenance").issuanceOrdinaryFinishingCapacityWidths>;
+			issuance: ReturnType<typeof issuanceOrdinaryFinishingCapacityWidths>;
 		}>;
 		cursor: object;
 	}>;
@@ -345,30 +361,30 @@ export type CreatorOrdinaryApplicationResourceBoundReader = ((
 	Readonly<{
 		/** Optional SAME catalog-bound resource theorem; absent/unsupported always
 		 * uses the original complete-material callback. No wire/profile change. */
-		createIncrementalProjection?: (
+		createIncrementalProjection?(
 			input: CreatorOrdinaryApplicationResourceProjectionInput
-		) => CreatorOrdinaryApplicationResourceProjection | undefined;
+		): CreatorOrdinaryApplicationResourceProjection | undefined;
 		/** Optional resumable form of createIncrementalProjection (same input, same result), so a room
 		 * seeds its state bound in bounded turns. Absent: the room seeds with createIncrementalProjection. */
-		beginIncrementalProjection?: (
+		beginIncrementalProjection?(
 			input: CreatorOrdinaryApplicationResourceProjectionInput
-		) => CreatorOrdinaryApplicationResourceProjectionSeed | undefined;
+		): CreatorOrdinaryApplicationResourceProjectionSeed | undefined;
 	}>;
 export type CreatorOrdinaryIssuanceRuntimeLifetime = Readonly<{
 	readonly plane: object;
 	readRuntime(): CreatorOrdinaryIssuanceRuntimeReadout;
 	/** Nominal registered source context only; not portable authority. */
 	readSourceIdentity(): object;
-	readNativeIssuance(): Promise<import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus>;
+	readNativeIssuance(): Promise<DurableIssuanceRecoveryCensus>;
 	/** Original producer's exact held-current point, never census/auth/credit. */
 	captureNativeIssuanceCurrentProbe?(
-		observation: import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensus
-	): import("@ts-drp/issuance-store/maintenance").DurableIssuanceRecoveryCensusCurrentProbe | undefined;
+		observation: DurableIssuanceRecoveryCensus
+	): DurableIssuanceRecoveryCensusCurrentProbe | undefined;
 	/** Explicit-boundary candidate-free preparation through this same admitted
 	 * runtime and its fully checked native captures. Commit is private staging;
 	 * the proof owner still owes complete final currency and joined release. */
 	captureReadinessPreparation?(
-		accounting: import("./creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting
+		accounting: CreatorClosedRollbackProofAccounting
 	): Promise<
 		| Readonly<{ preparation: NonNullable<CreatorOrdinaryApplicationControlCapture["preparation"]>; commit(): boolean }>
 		| undefined
@@ -388,7 +404,7 @@ export type CreatorOrdinaryIssuanceRuntimeLifetime = Readonly<{
 	/** Fresh original reader, paired with the SAME held physical image's current
 	 * tuples. The detached DATA is neither signature nor admission authority. */
 	checkCurrentJournal(
-		accounting: import("./creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting,
+		accounting: CreatorClosedRollbackProofAccounting,
 		nativeRows: readonly LiveJournalAcceptedRow[],
 		preparedCapacityOnly?: true
 	): Promise<boolean>;
@@ -490,20 +506,18 @@ export type CreatorSnapshotRecoveryCloseLifetime = Readonly<{
 	canDetachNativePreparation?: true;
 	/** Same held, fully charged native observation only. Optional data/currency
 	 * enrollment never supplies authentication, another proof book or authority. */
-	enrollCurrentJournalObservation?(
-		observation: import("@ts-drp/live-journal").LiveJournalRetirementImageObservation
-	): void;
+	enrollCurrentJournalObservation?(observation: LiveJournalRetirementImageObservation): void;
 	/** Optional SAME private adoption's pure exact-byte verification facts.
 	 * The caller supplies its original fresh ACL resolver; no admitted view,
 	 * source/role decision, native currency or proof credit is returned. */
-	verifyVertex?: typeof import("@ts-drp/protocol-v3/internal/received-vertex-authentication").verifyReceivedVertex;
+	verifyVertex?: typeof verifyReceivedVertex;
 	/** Capture only the SAME bounded pure verification kernel. It carries no
 	 * source/lifecycle authority and still resolves the supplied closed ACL anew. */
-	captureVertexVerificationFacts?(): typeof import("@ts-drp/protocol-v3/internal/received-vertex-authentication").verifyReceivedVertex;
+	captureVertexVerificationFacts?(): typeof verifyReceivedVertex;
 	/** Slice 14b stage 2: this live plane's ledger of verified immutable facts (an opted-in
 	 * room host's retention path only). `create` starts an empty one for a plane without
 	 * one. It holds no currency, control, census, accounting or authorization. */
-	captureRoomRetentionLedger?(create: boolean): import("./room-retention-ledger.js").RoomRetentionLedger | undefined;
+	captureRoomRetentionLedger?(create: boolean): RoomRetentionLedger | undefined;
 	/** Borrow only the same lexical replacement's already-held current native owners. */
 	borrowCurrentNativeReservation?(owner: "ahe" | "journal" | "floor"): Promise<NativeReadReservation | undefined>;
 	plane?: object;
@@ -564,16 +578,16 @@ type RuntimeReclamationOwner = ((input: D109dRuntimeReclamationInput) => Promise
 	Readonly<{
 		resolveRecoveryCloseHold?: RecoveryCloseHoldResolver;
 		resolveOrdinaryIssuanceRuntimeHold?: OrdinaryIssuanceRuntimeResolver;
-		captureOrdinaryIssuanceRuntimeSourceIdentity?: (
+		captureOrdinaryIssuanceRuntimeSourceIdentity?(
 			hold: unknown,
 			capture?: CreatorOrdinarySourceCapture
-		) => Promise<object | undefined>;
-		captureOrdinaryIssuanceRuntimeApplicationControls?: (
+		): Promise<object | undefined>;
+		captureOrdinaryIssuanceRuntimeApplicationControls?(
 			hold: unknown,
-			accounting?: import("./creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting,
+			accounting?: CreatorClosedRollbackProofAccounting,
 			capture?: CreatorOrdinarySourceCapture
-		) => Promise<CreatorOrdinaryApplicationControlCapture | undefined>;
-		releaseOrdinaryIssuanceRuntimeHold?: (hold: unknown) => Promise<void>;
+		): Promise<CreatorOrdinaryApplicationControlCapture | undefined>;
+		releaseOrdinaryIssuanceRuntimeHold?(hold: unknown): Promise<void>;
 		acquirePendingClassificationCustody?: PendingClassificationCustodyOwner;
 		resolvePostAdoptionCensusSizing?: PostAdoptionCensusSizingResolver;
 		resolveReceivedAppendSizing?: ReceivedAppendSizingResolver;
@@ -588,7 +602,7 @@ type RuntimeReclamationKernel = Readonly<{
 	captureOrdinaryIssuanceRuntimeApplicationControls:
 		| ((
 				hold: unknown,
-				accounting?: import("./creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting,
+				accounting?: CreatorClosedRollbackProofAccounting,
 				capture?: CreatorOrdinarySourceCapture
 		  ) => Promise<CreatorOrdinaryApplicationControlCapture | undefined>)
 		| undefined;
@@ -746,7 +760,7 @@ export async function captureCreatorOrdinaryIssuanceRuntimeSourceIdentity(
 /** Same installed original cold runtime owner; immutable state-effect facts only. */
 export async function captureCreatorOrdinaryIssuanceRuntimeApplicationControls(
 	hold: unknown,
-	accounting?: import("./creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting,
+	accounting?: CreatorClosedRollbackProofAccounting,
 	capture?: CreatorOrdinarySourceCapture
 ): Promise<CreatorOrdinaryApplicationControlCapture | undefined> {
 	return runtimeKernel?.captureOrdinaryIssuanceRuntimeApplicationControls?.(hold, accounting, capture);
@@ -789,7 +803,15 @@ export function resolveCreatorPostAdoptionCensusSizing(
 }
 
 /** Exact private received candidate binding, not portable authentication authority. */
-export function resolveCreatorReceivedAppendSizing(hold: unknown, bytes: Uint8Array) {
+export function resolveCreatorReceivedAppendSizing(
+	hold: unknown,
+	bytes: Uint8Array
+):
+	| Readonly<{
+			signature: Uint8Array;
+			localIssuerBasis: Readonly<{ objectId: string; author: string; nextAuthorSequence: number }>;
+	  }>
+	| undefined {
 	try {
 		return runtimeKernel?.resolveReceivedAppendSizing?.(hold, bytes);
 	} catch {

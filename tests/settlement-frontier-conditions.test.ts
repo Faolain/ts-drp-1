@@ -24,7 +24,9 @@ function ancestors(result: FrontierScenarioResult, from: string): ReadonlySet<st
 }
 
 /** For each own issued row after the first: does it depend on the author's previous issued row? */
-function predecessorClosure(result: FrontierScenarioResult) {
+function predecessorClosure(
+	result: FrontierScenarioResult
+): { sequence: number; action: unknown; dependsOnPrevious: boolean }[] {
 	return result.issued.slice(1).map((vertex, index) => ({
 		sequence: vertex.authorSequence,
 		action: Reflect.get(vertex.operation, "action"),

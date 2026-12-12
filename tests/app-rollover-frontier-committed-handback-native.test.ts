@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
 import { openRole } from "./fixtures/track-m-apps/long-room-core.js";
 import {
@@ -240,7 +241,7 @@ async function committedRowsAreNeverHandedBack(moves: number, epochs: number) {
 				)
 				.filter(([, tuple]) => tuple !== undefined);
 			const memberFrontiers = [...observed.memberFrontiers.values()].filter((row) => row.author === writerAuthor);
-			const final = plans.at(-1)!;
+			const final = requiredValue(plans.at(-1));
 			const handedBack = [...records.values()];
 			const verdictOf = (sequence: number) => [
 				...new Set(

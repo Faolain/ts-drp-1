@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createV3SnapshotTransferOwner } from "../packages/node/src/snapshot-transfer.js";
-import { createNodeSnapshotQuarantineStore } from "../packages/storage-node/src/snapshot-transfer.js";
 import {
 	ScriptedSnapshotChunkPort,
 	snapshotPeerAuthorization,
 } from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
 import { createSnapshotQuarantineFixture } from "./fixtures/phase-4c-v3/snapshot-quarantine-contract.js";
+import { createV3SnapshotTransferOwner } from "../packages/node/src/snapshot-transfer.js";
+import { createNodeSnapshotQuarantineStore } from "../packages/storage-node/src/snapshot-transfer.js";
 
 const tempDirs: string[] = [];
 
@@ -30,7 +30,7 @@ describe("Track 11a Wave 1: Multiplexed Multi-Chunk Snapshot Pull", () => {
 				new Uint8Array(1024).fill(0x44),
 			],
 		});
-		const store = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "snapshot.sqlite") });
+		const store = createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "snapshot.sqlite") });
 		const scope = await store.openScope(fixture.declaration);
 		const transport = new ScriptedSnapshotChunkPort(fixture, new Map([["peer:creator", "honest"]]));
 		const owner = createV3SnapshotTransferOwner({ transport });
@@ -61,7 +61,7 @@ describe("Track 11a Wave 1: Multiplexed Multi-Chunk Snapshot Pull", () => {
 			objectId: "snap-mux-failover-room",
 			chunks: [new Uint8Array(131_072).fill(0x55), new Uint8Array(131_072).fill(0x66), new Uint8Array(1024).fill(0x77)],
 		});
-		const store = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "snapshot.sqlite") });
+		const store = createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "snapshot.sqlite") });
 		const scope = await store.openScope(fixture.declaration);
 		const transport = new ScriptedSnapshotChunkPort(
 			fixture,

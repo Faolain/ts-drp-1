@@ -3,6 +3,7 @@
 import { openTrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { decodeCanonical } from "@ts-drp/canonical";
 import type { DRPNetworkNode } from "@ts-drp/types";
+import type * as NodeFs from "node:fs";
 import { readFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
@@ -76,7 +77,7 @@ DatabaseSync.prototype.exec = function (sql: string): void {
 	}
 	if (reached) stop();
 };
-const fs = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+const fs = createRequire(import.meta.url)("node:fs") as typeof NodeFs;
 const originalUnlink = fs.unlinkSync;
 fs.unlinkSync = (filename): void => {
 	originalUnlink(filename);
@@ -119,28 +120,28 @@ const topics = new Set<string>();
 const networkNode = {
 	peerId: "r11-terminal-crash-child",
 	membershipVerifier: undefined,
-	start: async () => undefined,
-	stop: async () => undefined,
-	restart: async () => undefined,
-	isDialable: async () => true,
+	start: () => Promise.resolve(undefined),
+	stop: () => Promise.resolve(undefined),
+	restart: () => Promise.resolve(undefined),
+	isDialable: () => Promise.resolve(true),
 	changeTopicScoreParams: () => undefined,
 	removeTopicScoreParams: () => undefined,
 	subscribe: (topic: string) => topics.add(topic),
 	unsubscribe: (topic: string) => topics.delete(topic),
-	connectToBootstraps: async () => undefined,
-	connect: async () => undefined,
-	disconnect: async () => undefined,
-	getPeerMultiaddrs: async () => [],
+	connectToBootstraps: () => Promise.resolve(undefined),
+	connect: () => Promise.resolve(undefined),
+	disconnect: () => Promise.resolve(undefined),
+	getPeerMultiaddrs: () => Promise.resolve([]),
 	getBootstrapNodes: () => [],
 	getSubscribedTopics: () => [...topics],
 	getMultiaddrs: () => ["/ip4/127.0.0.1/tcp/1"],
 	getAllPeers: () => [],
 	getGroupPeers: () => [],
-	broadcastMessage: async () => undefined,
-	publishMessage: async () => true,
-	sendMessage: async () => undefined,
-	sendMessageToRandomPeer: async () => undefined,
-	sendGroupMessage: async () => undefined,
+	broadcastMessage: () => Promise.resolve(undefined),
+	publishMessage: () => Promise.resolve(true),
+	sendMessage: () => Promise.resolve(undefined),
+	sendMessageToRandomPeer: () => Promise.resolve(undefined),
+	sendGroupMessage: () => Promise.resolve(undefined),
 	subscribeToMessageQueue: () => undefined,
 	onGroupPeerChange: () => (): undefined => undefined,
 	gossipTopicFor: (packet: { objectId: string }) => packet.objectId,

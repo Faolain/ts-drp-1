@@ -110,7 +110,10 @@ export function ed25519VerifyMemoLookup(key: string): boolean | undefined {
  * @param verified - Exact noble-equivalent verdict.
  */
 export function ed25519VerifyMemoStore(key: string, verified: boolean): void {
-	if (memo.size >= MEMO_LIMIT) memo.delete(memo.keys().next().value!);
+	if (memo.size >= MEMO_LIMIT) {
+		const oldest = memo.keys().next();
+		if (!oldest.done) memo.delete(oldest.value);
+	}
 	memo.set(key, verified);
 }
 

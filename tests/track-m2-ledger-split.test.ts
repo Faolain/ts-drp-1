@@ -1,6 +1,7 @@
 import { roomRetentionRefusalOf } from "@ts-drp/storage/room-head";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import {
 	boundary,
 	type Event,
@@ -16,7 +17,6 @@ import {
 	UNIT_KINDS,
 	type UnitKind,
 } from "./fixtures/track-o/resume.js";
-import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 
 // Track M2 (slice 14b stage 2) on Track O's split points.
 //

@@ -42,7 +42,52 @@ function fixture(
 		maxClosureReferences: number;
 		maxUnionBytes: number;
 	}> = AHE_BOUNDED_READ_LIMITS
-) {
+): {
+	api: { reader: typeof createCreatorCanonicalSyntaxReader; fresh: typeof validateCreatorSnapshotData };
+	counts: { decodes: Map<string, number>; encodes: number; acl: number };
+	key(bytes: Uint8Array): string;
+	payload: {
+		kind: string;
+		protocolMajor: number;
+		schemaVersion: number;
+		objectId: string;
+		epoch: number;
+		anchor: string;
+		blueprintDigest: string;
+		archiveIndexRoot: string;
+		application: { position: number[]; name: string; data: Uint8Array<ArrayBuffer> };
+		acl: {
+			kind: string;
+			version: number;
+			epoch: number;
+			objectId: string;
+			permissionless: boolean;
+			members: { author: string; finalityKey: string; groups: string[] }[];
+		};
+	};
+	manifest: {
+		schemaVersion: number;
+		objectId: string;
+		epoch: number;
+		anchor: string;
+		totalBytes: number;
+		payloadDigest: string;
+		stateDigest: string;
+		aclDigest: string;
+	};
+	payloadBytes: Uint8Array;
+	manifestBytes: Uint8Array;
+	cut: {
+		objectId: string;
+		epoch: number;
+		previousAnchor: string;
+		archiveIndexRoot: string;
+		blueprintDigest: string;
+		stateDigest: string;
+		aclDigest: string;
+	};
+	profile: string;
+} {
 	const counts = { decodes: new Map<string, number>(), encodes: 0, acl: 0 };
 	const key = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 	const context = {
@@ -55,7 +100,7 @@ function fixture(
 			counts.decodes.set(k, (counts.decodes.get(k) ?? 0) + 1);
 			return decodeCanonical(bytes);
 		},
-		decodeCanonicalExactness: (bytes: Uint8Array) => {
+		decodeCanonicalExactness: (bytes: Uint8Array): ReturnType<typeof decodeCanonicalExactness> => {
 			const k = key(bytes);
 			counts.decodes.set(k, (counts.decodes.get(k) ?? 0) + 1);
 			return decodeCanonicalExactness(bytes);
@@ -64,7 +109,9 @@ function fixture(
 			counts.encodes++;
 			return encodeCanonical(value as Parameters<typeof encodeCanonical>[0]);
 		},
-		openCanonicalLatchedAclSnapshot: (input: Parameters<typeof openCanonicalLatchedAclSnapshot>[0]) => {
+		openCanonicalLatchedAclSnapshot: (
+			input: Parameters<typeof openCanonicalLatchedAclSnapshot>[0]
+		): ReturnType<typeof openCanonicalLatchedAclSnapshot> => {
 			counts.acl++;
 			return openCanonicalLatchedAclSnapshot(input);
 		},
@@ -219,16 +266,16 @@ describe("same-owner canonical snapshot syntax", () => {
 		const f = fixture(),
 			reader = f.api.reader();
 		const first = expectPresent(reader.snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile));
-		(first.payload.application as any).position[0] = 900;
-		(first.payload.application as any).data[0] = 200;
-		(first.payload.acl as any).members[0].groups.length = 0;
-		(first.manifest as any).stateDigest = "wrong";
+		(first.payload.application as typeof f.payload.application).position[0] = 900;
+		(first.payload.application as typeof f.payload.application).data[0] = 200;
+		(first.payload.acl as typeof f.payload.acl).members[0].groups.length = 0;
+		(first.manifest as typeof f.manifest).stateDigest = "wrong";
 		first.successorAclBytes.fill(0);
 		const next = expectPresent(reader.snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile));
 		expect(next.payload).toEqual(f.payload);
 		expect(next.manifest).toEqual(f.manifest);
 		expect(decodeCanonical(next.successorAclBytes)).toEqual(f.payload.acl);
-		expect((next.payload.application as any).name).toBe("game\ufeffname");
+		expect((next.payload.application as typeof f.payload.application).name).toBe("game\ufeffname");
 	});
 
 	it("refuses every changed source/cut/commitment or profile despite a warm syntax fact", () => {

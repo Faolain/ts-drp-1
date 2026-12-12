@@ -4,6 +4,10 @@ import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { expectPresent } from "./helpers/expect-present.js";
+import type {
+	createCreatorClosedRollbackProofAccounting,
+	CreatorClosedRollbackProofAccounting as ProofAccounting,
+} from "../src/internal/creator-closed-rollback-data.js";
 
 // Original private book and both actual numerical expressions. This is a
 // resource-union regression, not an authentication or native-currency fixture.
@@ -37,16 +41,26 @@ function visit(node: ts.Node): void {
 }
 visit(tree);
 if (!expressions.scalar || !expressions.program) throw new Error("missing original scalar/program book input");
-const material = execute<(facts: any, knownCarriers: readonly Uint8Array[]) => readonly number[]>(
+type Totals = { knownBytes: number; protectedBytes: number; unknownEncodedBytes: number };
+interface MaterialOwner {
+	chargeObservation(bytes: Uint8Array): boolean;
+	captureKnownResourceTotals(): Totals;
+	captureKnownMaterial(): readonly Uint8Array[];
+	captureKnownProtectedMaterial(): readonly Uint8Array[];
+	projectByteLengths(known: readonly Uint8Array[]): { whole: number; protected: number };
+}
+const material = execute<
+	(facts: { knownResourceTotals: Totals }, knownCarriers: readonly Uint8Array[]) => readonly number[]
+>(
 	`
 	${declaration("maintenanceWidthSum")}
 	return (facts, knownCarriers) => {const input=facts; const sum=(...values)=>maintenanceWidthSum(values);
 	 return [${expressions.scalar},${expressions.program}];};`,
 	{ CREATOR_MAINTENANCE_PROOF_MAX_BYTES: 4_194_304 }
 );
-function fixture() {
-	const proofMaterialOwners = new WeakMap<object, any>();
-	const create = execute<(initial: any[]) => any>(
+function fixture(): { accounting: ProofAccounting; owner: MaterialOwner } {
+	const proofMaterialOwners = new WeakMap<object, MaterialOwner>();
+	const create = execute<typeof createCreatorClosedRollbackProofAccounting>(
 		`${declaration("projectCreatorProofMaterialByteLengths")}
 	 ${declaration("createCreatorClosedRollbackProofAccounting")}
 	 return createCreatorClosedRollbackProofAccounting;`,
@@ -59,7 +73,7 @@ function fixture() {
 		}
 	);
 	const accounting = create([]),
-		owner = proofMaterialOwners.get(accounting);
+		owner = expectPresent(proofMaterialOwners.get(accounting));
 	return { accounting, owner };
 }
 describe("same-owner ordinary whole material union", () => {

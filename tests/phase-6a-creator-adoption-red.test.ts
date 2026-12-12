@@ -696,8 +696,11 @@ describe("D.108b read-only creator-successor adoption RED", () => {
 				(decodeCanonical(candidate.bytes) as Readonly<Record<string, unknown>>).kind === CREATOR_CLOSE_HISTORY_KIND
 		);
 		expect(historyCandidates).toHaveLength(1);
-		const nativeHistory = historyCandidates[0]!;
-		const historyMutant = (kind: string, cutValueDigest: unknown) => {
+		const nativeHistory = historyCandidates[0];
+		const historyMutant = (
+			kind: string,
+			cutValueDigest: unknown
+		): Pick<typeof first.proposed, "candidates" | "references"> => {
 			const bytes = encodeCanonical({
 				...(decodeCanonical(nativeHistory.bytes) as Readonly<Record<string, unknown>>),
 				kind,
@@ -738,7 +741,7 @@ describe("D.108b read-only creator-successor adoption RED", () => {
 		expect(advance(digestMutant), "pending-head-ref-digest").toEqual({ ok: false, reason: "TRUST_CLOSURE_INVALID" });
 	});
 
-	it("executes predecessor-lineage, close-order and append-only history mutants", async () => {
+	it("executes predecessor-lineage, close-order and append-only history mutants", () => {
 		const { closeResult, current, generations, history, proposed } = genuine.evidence;
 		expect(validGenerationLineage(generations, current.head, proposed.head), "genuine-lineage").toBe(true);
 		expect(
@@ -779,7 +782,7 @@ describe("D.108b read-only creator-successor adoption RED", () => {
 		expect([...history.closeSetOrder].reverse(), "close-order").not.toEqual(history.closeSetOrder);
 		const reopened = CompactMerkleAccumulator.fromSnapshot(history.historySnapshot);
 		expect(Buffer.from(reopened.root()).toString("hex")).toBe(cut.historyRoot);
-		await reopened.append(encodeCanonical({ kind: "history-extension-mutant" }));
+		reopened.append(encodeCanonical({ kind: "history-extension-mutant" }));
 		expect(Buffer.from(reopened.root()).toString("hex"), "history-extension").not.toBe(cut.historyRoot);
 	});
 

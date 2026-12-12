@@ -1,6 +1,6 @@
 import { compareBytes } from "@ts-drp/canonical";
+import { type CanonicalEncodingCaptureValue, createCanonicalEncodingCapture } from "@ts-drp/canonical/encoding-capture";
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
-import { createCanonicalEncodingCapture, type CanonicalEncodingCaptureValue } from "@ts-drp/canonical/encoding-capture";
 
 import {
 	compareSigningSummaryRetirementEntries,

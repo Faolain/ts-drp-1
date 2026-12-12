@@ -870,7 +870,7 @@ export async function runFrontierScenario(
 				operations: Object.freeze(
 					operations.map((entry, index) => Object.freeze({ ...entry, logicalTime: width + 3 + index }))
 				),
-				signRegisteredVertexDigest: (digest: Uint8Array) =>
+				signRegisteredVertexDigest: (digest: Uint8Array): Promise<Uint8Array> =>
 					Promise.resolve(ed25519.sign(new Uint8Array(digest), hexBytes(contract.privateKeySeedHex))),
 			};
 			// Once crypto has been entered, a failed callback leaves the outcome

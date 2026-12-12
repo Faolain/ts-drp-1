@@ -1,12 +1,13 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { expect, it } from "vitest";
+
+import { CREATOR_CLOSE_HISTORY_MAX_BYTES } from "../packages/node/src/internal/creator-close-history.js";
 import {
 	CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES,
 	decodeCreatorReattachmentCheckpoint,
 	encodeCreatorReattachmentCheckpoint,
 } from "../packages/protocol-v3/src/creator-checkpoint.js";
-import { CREATOR_CLOSE_HISTORY_MAX_BYTES } from "../packages/node/src/internal/creator-close-history.js";
 import {
 	consumeOwnedSigningRequest,
 	CREATOR_SUCCESSOR_TRANSPORT_LIMITS,
@@ -25,15 +26,17 @@ const base = {
 	exactCanonicalSettlementBytes: Uint8Array.of(1),
 	exactCanonicalHistoryBytes: Uint8Array.of(1),
 };
-async function admitted(frame: object) {
+async function admitted(
+	frame: object
+): Promise<"genesis" | "transport" | "possession" | "operation" | "creator-selection" | "source-expiry" | undefined> {
 	const bytes = encodeCanonical(frame);
 	return withAuthoredIdentityChallengeSigningRequest(
 		{ kind: "transport", exactCanonicalChallengeBytes: bytes, signerPublicKey: key },
-		async (request) => {
+		(request) => {
 			const captured = consumeOwnedSigningRequest(request);
 			expect(captured?.digest).toEqual(hashDomain("ts-drp/creator-successor-transport/v1", bytes));
 			expect(consumeOwnedSigningRequest(request)).toBeUndefined();
-			return captured?.kind;
+			return Promise.resolve(captured?.kind);
 		}
 	);
 }

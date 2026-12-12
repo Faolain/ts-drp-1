@@ -23,7 +23,7 @@ export async function countingCanonical(
 			bump("canonical.encode");
 			return original.encodeCanonical(...args);
 		},
-		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>): unknown => {
 			bump("canonical.decode");
 			return original.decodeCanonical(...args);
 		},

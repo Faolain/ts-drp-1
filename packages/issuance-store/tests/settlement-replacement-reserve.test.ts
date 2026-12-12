@@ -67,7 +67,11 @@ function writerRows(count: number, epoch: number, operationBytes: number): Issua
 		plans: [],
 	};
 }
-function move(sequence: number, epoch: number, operationBytes: number) {
+function move(
+	sequence: number,
+	epoch: number,
+	operationBytes: number
+): { authorSequence: number; canonicalPreimageBytes: Uint8Array; digest: Uint8Array } {
 	const canonicalPreimageBytes = preimage(sequence, epoch, 1, operationBytes);
 	return { authorSequence: sequence, canonicalPreimageBytes, digest: digestOf(canonicalPreimageBytes) };
 }

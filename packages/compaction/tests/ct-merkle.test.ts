@@ -342,7 +342,7 @@ describe.skipIf(!sourceExists)("Phase 0b RFC 9162-style CT Merkle contract", () 
 			expect(tree.root.buffer.byteLength).toBe(32);
 
 			const acc = new module.CompactMerkleAccumulator();
-			for (const leaf of inputs) acc.append(leaf);
+			for (const leaf of inputs) await acc.append(leaf);
 			const accRoot = await acc.root();
 			expect(accRoot).toEqual(expected);
 			expect(Object.getPrototypeOf(accRoot)).toBe(Uint8Array.prototype);

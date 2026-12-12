@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as ts from "typescript";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 
 import type { CreatorRecoveryPoolResult } from "../src/internal/creator-recovery-pool.js";
 import {
@@ -21,16 +21,20 @@ function declaration(name: string): string {
 	if (nodes.length !== 1) throw new Error(`missing actual function:${name}:${nodes.length}`);
 	return nodes[0].getText(tree);
 }
-function load(names: string[], bindings: Record<string, unknown>) {
+function load(names: string[], bindings: Record<string, unknown>): (...args: unknown[]) => unknown {
 	const js = ts.transpileModule(`${names.map(declaration).join("\n")}\nreturn ${names.at(-1)};`, {
 		compilerOptions: { target: ts.ScriptTarget.ES2022 },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js}`)(bindings);
 }
 
-function ingressFixture() {
+interface IngressRegistration {
+	blueprintClosing: boolean;
+	readinessMaintenanceEntered?: boolean;
+}
+function ingressFixture(): { calls: string[]; registration: IngressRegistration; enqueue(): Promise<void> } {
 	const calls: string[] = [],
-		registration: any = { blueprintClosing: false };
+		registration: IngressRegistration = { blueprintClosing: false };
 	class InputCaptureCapacityError extends Error {}
 	const enqueue = load(
 		["observeIngressCopyRefused", "enqueueCapturedV3Ingress", "settleIngressJob", "enqueueV3Ingress"],
@@ -49,8 +53,9 @@ function ingressFixture() {
 				calls.push(`log:${reason}`);
 			},
 			captureV3Ingress: () => ({ exactWireBytes: Uint8Array.of(1), sender: "peer", transport: "gossip" }),
-			authenticateV3Ingress: async () => {
+			authenticateV3Ingress: () => {
 				calls.push("authenticate");
+				return Promise.resolve();
 			},
 			enqueueRegistrationTask: (_: unknown, capture: (custody: object) => () => Promise<void>) => {
 				calls.push("enqueue");
@@ -84,7 +89,12 @@ describe("ingress during a quiescent pool boundary", () => {
 	});
 });
 
-function boundaryFixture() {
+function boundaryFixture(): {
+	calls: string[];
+	registration: IngressRegistration & { operationAdmissionHalted?: boolean; pendingIngress: Map<string, object> };
+	state: { slotOpen: boolean; sealFails: boolean };
+	run(options?: object): Promise<"ran" | "deferred">;
+} {
 	const calls: string[] = [],
 		snapshots = {},
 		plane = {},
@@ -99,7 +109,7 @@ function boundaryFixture() {
 		profileId: "profile",
 		genesisAnchorDigest: "genesis",
 	};
-	const registration: any = {
+	const registration: IngressRegistration & { [key: string]: unknown; pendingIngress: Map<string, object> } = {
 		payload: {
 			input: { store, settlementFloor: floor },
 			trust: { trust, head: { kind: "present" } },
@@ -138,14 +148,15 @@ function boundaryFixture() {
 			}
 		},
 		captureCreatorRecoveryRuntime: () => ({ live: (): boolean => true, sourceBound: true }),
-		sealCreatorRecoveryDependencies: async () => {
+		sealCreatorRecoveryDependencies: () => {
 			calls.push(`seal:entered=${registration.readinessMaintenanceEntered}`);
-			if (state.sealFails) throw new Error("seal failed");
-			return {};
+			if (state.sealFails) return Promise.reject(new Error("seal failed"));
+			return Promise.resolve({});
 		},
 		resolveRecoveryCloseHold: () => ({
-			release: async (): Promise<void> => {
+			release: (): Promise<void> => {
 				calls.push("release");
+				return Promise.resolve();
 			},
 		}),
 		consumeCreatorRecoverySourceRetirement: () => Promise.resolve([]),
@@ -180,13 +191,14 @@ describe("pool boundary queue slot", () => {
 		const seen: unknown[] = [];
 		await f.run({
 			deferrable: true,
-			after: async () => {
+			after: () => {
 				seen.push({
 					slotOpen: f.state.slotOpen,
 					closing: f.registration.blueprintClosing,
 					queueing: f.registration.readinessMaintenanceEntered,
 				});
 				f.calls.push("after");
+				return Promise.resolve();
 			},
 		});
 		expect(seen).toEqual([{ slotOpen: true, closing: false, queueing: false }]);
@@ -228,13 +240,21 @@ describe("automatic idle recovery-pool maintenance", () => {
 		vi.useRealTimers();
 	});
 
-	function scheduler(results: (CreatorRecoveryPoolResult | Error)[], options: object = {}) {
+	function scheduler(
+		results: (CreatorRecoveryPoolResult | Error)[],
+		options: object = {}
+	): {
+		room: { activity: unknown[]; busy: boolean; epoch: number | undefined; open: boolean };
+		outcomes: RecoveryPoolAutoMaintenanceOutcome[];
+		maintain: Mock<() => Promise<CreatorRecoveryPoolResult>>;
+		handle: Readonly<{ stop(): void }>;
+	} {
 		const room = { activity: [1] as unknown[], busy: false, epoch: 4 as number | undefined, open: true };
 		const outcomes: RecoveryPoolAutoMaintenanceOutcome[] = [];
-		const maintain = vi.fn(async (): Promise<CreatorRecoveryPoolResult> => {
+		const maintain = vi.fn((): Promise<CreatorRecoveryPoolResult> => {
 			const next = results.shift() ?? { kind: "not-needed" };
-			if (next instanceof Error) throw next;
-			return next;
+			if (next instanceof Error) return Promise.reject(next);
+			return Promise.resolve(next);
 		});
 		const handle = startRecoveryPoolAutoScheduler({
 			options: {
@@ -295,9 +315,9 @@ describe("automatic idle recovery-pool maintenance", () => {
 		const busy = { kind: "deferred", reason: "busy" } as const;
 		const s = scheduler([busy, busy, busy, busy, { kind: "maintained" }]);
 		const at: number[] = [];
-		s.maintain.mockImplementation(async () => {
+		s.maintain.mockImplementation(() => {
 			at.push(Date.now());
-			return [busy, busy, busy, busy][at.length - 1] ?? { kind: "maintained" };
+			return Promise.resolve([busy, busy, busy, busy][at.length - 1] ?? { kind: "maintained" });
 		});
 		const start = Date.now();
 		await vi.advanceTimersByTimeAsync(2_000);

@@ -12,7 +12,11 @@ import {
 } from "../../../tests/fixtures/phase-3a0-v3/controlled-anchor-trust.js";
 import { openInternalSealVoteStore } from "../../storage-browser/src/internal/seal-vote-store.js";
 
-async function custody() {
+async function custody(): Promise<{
+	input: Parameters<typeof createCreatorSigningRecoveryOwner>[0];
+	databaseName: string;
+	close(): Promise<void>;
+}> {
 	const material = makeCreatorMaterial();
 	const opened = openCurrentAnchorTrust({
 		exactCanonicalTrustStateRecordBytes: makeTrustStateRecord(material),

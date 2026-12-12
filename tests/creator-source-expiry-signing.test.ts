@@ -1,22 +1,24 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { expect, it } from "vitest";
-import {
-	consumeOwnedSigningRequest,
-	withAuthoredCreatorSelectionSigningRequest,
-	withAuthoredSourceExpirySigningRequest,
-} from "../packages/protocol-v3/src/internal/owned-signing-request.js";
+
+import { requiredValue } from "./fixtures/required-value.js";
 import {
 	CREATOR_SOURCE_EXPIRY_DOMAIN,
 	creatorSourceExpiryFields,
 	openCreatorSourceExpiryReceipt,
 	verifyCreatorSourceExpiryReceipt,
 } from "../packages/protocol-v3/src/internal/creator-source-expiry.js";
+import {
+	consumeOwnedSigningRequest,
+	withAuthoredCreatorSelectionSigningRequest,
+	withAuthoredSourceExpirySigningRequest,
+} from "../packages/protocol-v3/src/internal/owned-signing-request.js";
 
 const seed = new Uint8Array(32).fill(9),
 	key = ed25519.getPublicKey(seed);
 const author = Buffer.from(key).toString("hex");
-const receipt = (overrides: Record<string, unknown> = {}) => ({
+const receipt = (overrides: Record<string, unknown> = {}): { [x: string]: unknown } => ({
 	...creatorSourceExpiryFields({
 		objectId: "creator:expiry-unit",
 		pinnedGenesisAnchorDigest: "a".repeat(64),
@@ -31,11 +33,14 @@ const receipt = (overrides: Record<string, unknown> = {}) => ({
 	}),
 	...overrides,
 });
-const capture = async (bytes: Uint8Array, signerPublicKey = key) =>
-	withAuthoredSourceExpirySigningRequest({ exactCanonicalReceiptBytes: bytes, signerPublicKey }, async (request) => {
+const capture = async (
+	bytes: Uint8Array,
+	signerPublicKey = key
+): Promise<ReturnType<typeof consumeOwnedSigningRequest>> =>
+	withAuthoredSourceExpirySigningRequest({ exactCanonicalReceiptBytes: bytes, signerPublicKey }, (request) => {
 		const captured = consumeOwnedSigningRequest(request);
 		expect(consumeOwnedSigningRequest(request)).toBeUndefined();
-		return captured;
+		return Promise.resolve(captured);
 	});
 
 it("authors a typed one-use source-expiry request whose digest it computes itself", async () => {
@@ -53,10 +58,10 @@ it("authors a typed one-use source-expiry request whose digest it computes itsel
 	// Domain separated from the creator source-selection request over the same bytes.
 	const selection = await withAuthoredCreatorSelectionSigningRequest(
 		{ exactCanonicalSelectionBytes: bytes, signerPublicKey: key },
-		async (request) => consumeOwnedSigningRequest(request)
+		(request) => Promise.resolve(consumeOwnedSigningRequest(request))
 	);
 	expect(selection?.kind).toBe("creator-selection");
-	expect(Buffer.from(selection!.digest).equals(Buffer.from(captured!.digest))).toBe(false);
+	expect(Buffer.from(requiredValue(selection).digest).equals(Buffer.from(requiredValue(captured).digest))).toBe(false);
 });
 
 it("refuses non-canonical, open, foreign-author, retyped and completion bytes and any supplied digest", async () => {
@@ -86,7 +91,7 @@ it("refuses non-canonical, open, foreign-author, retyped and completion bytes an
 		(async (): Promise<undefined> =>
 			withAuthoredSourceExpirySigningRequest(
 				{ exactCanonicalReceiptBytes: bytes, signerPublicKey: key, digest: new Uint8Array(32) } as never,
-				async () => undefined
+				() => Promise.resolve(undefined)
 			))()
 	).rejects.toThrow("OWNED_SOURCE_EXPIRY_RECEIPT_INVALID");
 });

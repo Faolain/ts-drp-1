@@ -6,9 +6,9 @@ import { closeFixtures, hex, required } from "./fixtures/track-m/room-retention-
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import {
 	type HookPeer,
-	readinessHoldRoom,
 	type ReadinessHoldPeer,
 	type ReadinessHoldRoom,
+	readinessHoldRoom,
 } from "./fixtures/track-x/readiness-hold-room.js";
 
 // Track X, decision row 60: play during a rollover, on creator-trusted-settlement-v1 with the

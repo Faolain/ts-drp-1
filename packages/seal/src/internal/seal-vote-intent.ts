@@ -93,14 +93,20 @@ export interface SealSoloBatchIntentData {
 	readonly expectedEvidencePhase: CreatorCloseEvidencePhase | null;
 }
 
+type BuildSoloQcBytes = (carrier: ExactSealCarrier) => Uint8Array;
+
+type FinalizeSoloSuccessor = (
+	input: Readonly<{ commitQcBytes: Uint8Array; prepareQcBytes: Uint8Array }>
+) => Promise<Readonly<{ ok: true; trustBytes: Uint8Array } | { ok: false; reason: string }>>;
+
+type CheckSoloStopped = () => boolean;
+
 export interface VoterSoloSealBatchRequest {
-	readonly buildQcBytes: (carrier: ExactSealCarrier) => Uint8Array;
+	readonly buildQcBytes: BuildSoloQcBytes;
 	readonly evidenceStore: unknown;
 	readonly exactCanonicalCutValueBytes: Uint8Array;
-	readonly finalizeSuccessor: (
-		input: Readonly<{ commitQcBytes: Uint8Array; prepareQcBytes: Uint8Array }>
-	) => Promise<Readonly<{ ok: true; trustBytes: Uint8Array } | { ok: false; reason: string }>>;
-	readonly isStopped: () => boolean;
+	readonly finalizeSuccessor: FinalizeSoloSuccessor;
+	readonly isStopped: CheckSoloStopped;
 	readonly signerPublicKey: Uint8Array;
 	readonly valueDigest: string;
 }
@@ -713,7 +719,10 @@ export function signingRetirementDataDigest(rows: readonly Uint8Array[], objectI
  * @param objectId - Original addressed object, not an authority grant.
  * @returns Parsed frames and the unchanged canonical-address ordered commitment.
  */
-export function captureSigningRetirementDataImage(rows: readonly Uint8Array[], objectId: string) {
+export function captureSigningRetirementDataImage(
+	rows: readonly Uint8Array[],
+	objectId: string
+): ReturnType<typeof readSigningRetirementDataImage> {
 	return readSigningRetirementDataImage(rows, objectId, true);
 }
 
@@ -825,7 +834,23 @@ function retainedSigningDataParse(rows: readonly Uint8Array[], objectId: string)
 	return parsed;
 }
 
-function readSigningRetirementDataImage(rows: readonly Uint8Array[], objectId: string, retain: boolean) {
+function readSigningRetirementDataImage(
+	rows: readonly Uint8Array[],
+	objectId: string,
+	retain: boolean
+): Readonly<{
+	frames: readonly Readonly<{
+		index: number;
+		byteLength: number;
+		store: string;
+		epoch?: number | undefined;
+		addressKey?: string;
+	}>[];
+	digest(excluded?: ReadonlySet<number>): string;
+	readExactCanonicalRows(): readonly Uint8Array[];
+	readCanonicalAddress(index: number): Uint8Array | undefined;
+	matchesExactRows(rows: readonly Uint8Array[], addressedObjectId: string): boolean;
+}> {
 	const parsed = retain ? retainedSigningDataParse(rows, objectId) : parseSigningRetirementData(rows, objectId, false);
 	const { distinct, frames, selections } = parsed;
 	const digest = (excluded?: ReadonlySet<number>): string => {
@@ -870,7 +895,7 @@ function readSigningRetirementDataImage(rows: readonly Uint8Array[], objectId: s
 					field !== undefined &&
 					"value" in field &&
 					field.value instanceof Uint8Array &&
-					Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "buffer")!.get!.call(
+					Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "buffer")?.get?.call(
 						field.value
 					) instanceof ArrayBuffer &&
 					compareBytes(field.value, row.bytes) === 0

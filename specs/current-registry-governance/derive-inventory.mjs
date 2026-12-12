@@ -1,9 +1,9 @@
 // Design-time inventory derivation only. Does not execute project code or checkers.
-import fs from "node:fs";
-import path from "node:path";
-import crypto from "node:crypto";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");

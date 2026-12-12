@@ -1,4 +1,8 @@
+import { decodeCanonical, hashDomain } from "@ts-drp/canonical";
+
+import type { CurrentAnchorTrust } from "../index.js";
 import { verifyEd25519 } from "./ed25519-verify.js";
+import { mintCreatorAnchorTrustSourceContext, resolveCreatorAnchorTrustMaterial } from "./seal-authority-custody.js";
 
 export {
 	type Ed25519AsyncVerifyPath,
@@ -15,10 +19,6 @@ export {
 	webCryptoEd25519SignSupported,
 	webCryptoEd25519VerifySupported,
 } from "./ed25519-webcrypto.js";
-import { decodeCanonical, hashDomain } from "@ts-drp/canonical";
-
-import type { CurrentAnchorTrust } from "../index.js";
-import { mintCreatorAnchorTrustSourceContext, resolveCreatorAnchorTrustMaterial } from "./seal-authority-custody.js";
 
 export {
 	AUTHOR_GAP_ACTION,

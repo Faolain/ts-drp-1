@@ -30,8 +30,13 @@ vi.mock("../examples/v3-room/src/index.js", async (importOriginal) => {
 		...current,
 		// This boundary records the room open. Transport and per-player IDB
 		// migration are separate integration targets.
-		openV3RoomSuccessorDelivery: () => ({ role: "creator", bind: vi.fn(), close: vi.fn() }),
-		prepareV3RoomPlayerDatabase: () => Promise.resolve({ databaseName: "phase3f-player" }),
+		openV3RoomSuccessorDelivery: (): {
+			role: string;
+			bind: ReturnType<typeof vi.fn>;
+			close: ReturnType<typeof vi.fn>;
+		} => ({ role: "creator", bind: vi.fn(), close: vi.fn() }),
+		prepareV3RoomPlayerDatabase: (): Promise<{ databaseName: string }> =>
+			Promise.resolve({ databaseName: "phase3f-player" }),
 		createV3RoomSession: vi.fn(
 			(
 				input: Readonly<{

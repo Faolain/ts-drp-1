@@ -20,14 +20,66 @@ function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}} = bindings;\n${js}`)(bindings) as T;
 }
-function gate() {
+function gate(): { promise: Promise<void>; finish(): void } {
 	let finish!: () => void;
 	const promise = new Promise<void>((resolve) => {
 		finish = resolve;
 	});
 	return { promise, finish };
 }
-function fixture() {
+function fixture(): {
+	events: string[];
+	proof: {
+		accounting: {
+			readonly chargedBytes: number;
+			maxBytes: number;
+			charge(bytes: Uint8Array): boolean;
+			chargeUnknownEncodedLength(length: number): boolean;
+		};
+	};
+	accounting: {
+		readonly maxBytes: number;
+		readonly chargedBytes: number;
+		charge(bytes: Uint8Array): boolean;
+		chargeUnknownEncodedLength(length: number): boolean;
+	};
+	frame: { alive: boolean; pending: Set<Promise<unknown>> };
+	state: {
+		ownerAvailable: boolean;
+		sourceAvailable: boolean;
+		current: boolean;
+		failCheck: number;
+		checks: number;
+		dimensions: number;
+		mathFailure: boolean;
+		dimensionMiss: boolean;
+		appMiss: boolean;
+		settlementMiss: boolean;
+		settlementCalls: number;
+		noneMiss: boolean;
+		noneThrows: boolean;
+		callbackThrows: boolean;
+		advances: number;
+		commits: number;
+		onCallback: (() => void) | undefined;
+		onCommit: (() => void) | undefined;
+		onCheck: ((count: number) => Promise<void>) | undefined;
+	};
+	capacity: { application: unknown; template: unknown };
+	prior: object;
+	run(bytes?: Uint8Array<ArrayBuffer>): Promise<
+		| {
+				knownCarriers: readonly Uint8Array[];
+				unknownEncodedLengths: readonly number[];
+				fullFutureProofEnvelopeByteLengths: readonly number[];
+		  }
+		| undefined
+	>;
+	nativeFailure: Error;
+	sourceFacts: object;
+	owner: { numerical: { current?: Readonly<{ unsignedBytes: Uint8Array; value: object }> } };
+	current: object;
+} {
 	const events: string[] = [],
 		sourceHandle = {},
 		current = {},
@@ -101,7 +153,7 @@ function fixture() {
 	const originalOperationBytes = encodeCanonical({ action: "placeBlock" });
 	const runtime = {
 		resolveCurrentDimensions: (value: object): object | undefined => (state.current ? value : undefined),
-		captureApplicationResourceCursor: () => ({}),
+		captureApplicationResourceCursor: (): object => ({}),
 		readApplicationResourceDelta: (): Uint8Array<ArrayBufferLike>[] => [
 			encodeCanonical({ operation: { action: "placeBlock" } }),
 		],
@@ -233,8 +285,16 @@ function fixture() {
 			failure: (code: string) => code,
 		}
 	);
-	const run = (bytes = Uint8Array.of(1, 2)) =>
-		api(proof, bytes, { reader, storageIncarnation: "current", actualProducerChunkBytes: 131072 });
+	const run = (
+		bytes = Uint8Array.of(1, 2)
+	): Promise<
+		| {
+				knownCarriers: readonly Uint8Array[];
+				unknownEncodedLengths: readonly number[];
+				fullFutureProofEnvelopeByteLengths: readonly number[];
+		  }
+		| undefined
+	> => api(proof, bytes, { reader, storageIncarnation: "current", actualProducerChunkBytes: 131072 });
 	return { events, proof, accounting, frame, state, capacity, prior, run, nativeFailure, sourceFacts, owner, current };
 }
 
@@ -408,9 +468,11 @@ describe("one private ordinary quote delivery (controlled owners, no proof autho
 
 	it("refuses an unexpected post-charge book change during final currency without installing cells", async () => {
 		const f = fixture();
-		f.state.onCheck = async (count): Promise<void> => {
-			if (count === 2) f.accounting.chargeUnknownEncodedLength(1);
-		};
+		f.state.onCheck = (count): Promise<void> =>
+			new Promise((resolve) => {
+				if (count === 2) f.accounting.chargeUnknownEncodedLength(1);
+				resolve();
+			});
 		await expect(f.run()).rejects.toThrow("snapshot-unavailable");
 		expect(f.accounting.chargedBytes).toBe(205);
 		expect(f.state.commits).toBe(0);

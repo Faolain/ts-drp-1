@@ -1,5 +1,7 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { beforeEach, describe, expect, it } from "vitest";
+
+import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 import {
 	advanceIssuanceRetirementControl,
 	captureIssuanceRetirementControl,
@@ -15,7 +17,11 @@ import {
 	issuanceRetirementVerificationCounts,
 	reconstructIssuanceRetirementSourceRows,
 } from "../src/retirement.js";
-import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
+
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
 
 // Verify-once contract for the durable retirement control. Decoding is decode ->
 // capture -> re-encode -> exact byte compare, and the control embeds whole canonical
@@ -88,7 +94,11 @@ function completedControl(revision: number): DurableIssuanceRetirementControl {
 	return captureIssuanceRetirementControl({ ...born, revision, sequence: 1, active: null, completed });
 }
 
-const planBytes = (control: DurableIssuanceRetirementControl) => control.completed!.planRewrite!.plans[0];
+const planBytes = (control: DurableIssuanceRetirementControl): Readonly<{ before: Uint8Array; after: Uint8Array }> => {
+	const rewrite = requireFixture(control.completed?.planRewrite);
+	if (rewrite.kind !== "v3-issuance-retirement-plan-rewrite-1") throw new Error("Expected embedded plan bytes");
+	return rewrite.plans[0];
+};
 
 beforeEach(() => clearIssuanceRetirementVerifiedOnce());
 
@@ -171,7 +181,7 @@ describe("retirement control verify-once soundness", () => {
 		const first = decodeIssuanceRetirementControl(bytes);
 		expect(Object.isFrozen(first)).toBe(true);
 		expect(Object.isFrozen(first.completed)).toBe(true);
-		expect(Object.isFrozen(first.completed!.planRewrite!.plans)).toBe(true);
+		expect(Object.isFrozen(requireFixture(first.completed?.planRewrite).plans)).toBe(true);
 		planBytes(first).before.fill(0);
 		planBytes(first).after.fill(0);
 		const second = decodeIssuanceRetirementControl(bytes);
@@ -198,9 +208,9 @@ describe("retirement control verify-once soundness", () => {
 			captureIssuanceRetirementControl({
 				...control,
 				completed: {
-					...control.completed!,
+					...requireFixture(control.completed),
 					planRewrite: {
-						...control.completed!.planRewrite!,
+						...requireFixture(control.completed?.planRewrite),
 						plans: [{ before: poisoned, after: planBytes(control).after }],
 					},
 				},
@@ -212,11 +222,11 @@ describe("retirement control verify-once soundness", () => {
 	it("detaches every embedded plan read back from verified bytes", () => {
 		const source = rows();
 		const control = completedControl(2);
-		const p = control.completed!;
+		const p = requireFixture(control.completed);
 		const target = issuanceRetirementCommitRows(born, p, source);
 		const first = reconstructIssuanceRetirementSourceRows(control, p, target);
 		expect(first).toEqual(source);
-		(first.plans[0].sourceContexts![0].exactCanonicalContextBytes as Uint8Array).fill(0);
+		(requireFixture(first.plans[0].sourceContexts)[0].exactCanonicalContextBytes as Uint8Array).fill(0);
 		(first.plans[0].entries as unknown[]).length = 0;
 		expect(reconstructIssuanceRetirementSourceRows(control, p, target)).toEqual(source);
 	});

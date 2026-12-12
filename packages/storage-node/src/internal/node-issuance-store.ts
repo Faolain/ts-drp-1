@@ -1,7 +1,3 @@
-import {
-	CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND,
-	issuanceLegacySettlementPlanEntriesJson,
-} from "@ts-drp/issuance-store/maintenance";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth, encodeCanonicalSized } from "@ts-drp/canonical/exact";
 import {
@@ -58,6 +54,10 @@ import {
 	settlementReplacementLastLogicalTime,
 } from "@ts-drp/issuance-store";
 import {
+	CANONICAL_SETTLEMENT_PLAN_STORAGE_KIND,
+	issuanceLegacySettlementPlanEntriesJson,
+} from "@ts-drp/issuance-store/maintenance";
+import {
 	advanceIssuanceRetirementControl,
 	assertIssuanceInheritedTargetPruningAllowed,
 	assertIssuanceRetirementPlanAllowed,
@@ -102,6 +102,7 @@ import {
 	type DurableIssuanceReservedBlock,
 	type DurableIssuanceRetirementControl,
 	type DurableIssuanceRetirementControlRead,
+	type DurableIssuanceRetirementPreparation,
 	type DurableIssuanceSequenceBlockCapability,
 	type DurableIssuanceSequenceBlockState,
 	type DurableIssuanceSignFromBlockInput,
@@ -118,8 +119,8 @@ import {
 	issuanceRetirementImageBound,
 	issuanceRetirementPreparationWithPlanRewrite,
 	issuanceRetirementRefusal,
-	type IssuanceRetirementRowFact,
 	issuanceRetirementRowFact,
+	type IssuanceRetirementRowFact,
 	issuanceRetirementRowFactsByRow,
 	type IssuanceRetirementRows,
 	issuanceRetirementTransitionPlanBefore,
@@ -159,10 +160,15 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
+import type { NodeNativeReadPort } from "../index.js";
 import { ownWriteImageDebug } from "./journal-own-append-image.js";
+import {
+	enforceNativeLocalSessionFile,
+	type LocalSessionLifetime,
+	nativeLocalSessionSchemaRows,
+} from "./local-session-lifetime.js";
 import { SqliteNativeReadReservationOwner } from "./native-read-reservation.js";
 import { awaitNativeWriterFree, holdNativeWriter, nativeWriterHeld } from "./native-writer-gate.js";
-import type { NodeNativeReadPort } from "../index.js";
 import {
 	acquireNodeRoomOwnerWriteLock,
 	acquireNodeRoomOwnerWriteLockSync,
@@ -189,8 +195,8 @@ import {
 	retentionStale,
 	retentionValueDigest,
 } from "./room-retention.js";
-import { iterateSqliteRows } from "./sqlite-iterator.js";
 import { sqliteFilename } from "./sqlite-filename.js";
+import { iterateSqliteRows } from "./sqlite-iterator.js";
 import {
 	beginWriteTransaction,
 	connectionRevision,
@@ -2287,7 +2293,7 @@ function retirementRowsFull(
 				!sameRowFact(fact, issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes))
 			)
 				throw new Error("ISSUANCE_ROW_FACT_MEMO_DIVERGED");
-			if (fact !== undefined) seen.set(key, prior!);
+			if (fact !== undefined && prior !== undefined) seen.set(key, prior);
 			else {
 				fact = issuanceRetirementRowFact(parsed, limits.maxBytes, needBytes);
 				if (!skipMemo && fact.bytes !== undefined && fact.width <= ROW_FACT_MEMO_MAX_ROW_BYTES)
@@ -2664,9 +2670,6 @@ function bumpRetirement(database: DatabaseSync, objectId: string): number {
 		).changes
 	);
 }
-
-import type { LocalSessionLifetime } from "./local-session-lifetime.js";
-import { enforceNativeLocalSessionFile, nativeLocalSessionSchemaRows } from "./local-session-lifetime.js";
 
 // Recovery census work counts (diagnostics): every census read, and those that read and classified
 // the rows (the others were proven unchanged by the connection's exact revision).
@@ -3354,7 +3357,7 @@ class NodeIssuanceImplementation {
 		return operation;
 	}
 	// Promise rejection and synchronous native admission precede callback entry.
-	// eslint-disable-next-line @typescript-eslint/require-await
+
 	async #withNativeSignAdmission(input: unknown, sign: () => Promise<Uint8Array>): Promise<Uint8Array> {
 		this.#assertAvailable();
 		const captured = captureIssuanceNativeSignInput(input);
@@ -3825,8 +3828,8 @@ class NodeIssuanceImplementation {
 				}
 			});
 		}, delayMs);
-		if (typeof (timer as { unref?: () => void }).unref === "function") {
-			(timer as { unref: () => void }).unref();
+		if (typeof (timer as { unref?(): void }).unref === "function") {
+			(timer as { unref(): void }).unref();
 		}
 		this.#pendingPublishedTimer = timer;
 	}
@@ -6145,18 +6148,21 @@ class NodeIssuanceImplementation {
 				if (plan === null) throw failure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent");
 				if (
 					marker !== undefined &&
-					!issuanceRetirementBytesEqual(encodeCanonical(plan), marker.exactCanonicalPlanBytes!)
+					(marker.exactCanonicalPlanBytes === undefined ||
+						!issuanceRetirementBytesEqual(encodeCanonical(plan), marker.exactCanonicalPlanBytes))
 				)
 					throw issuanceRetirementRefusal("issuance unsigned settlement source changed");
 				expectedPlan = applySettlementPlanEffects(plan, candidates);
-				const planJson = settlementPlanEntriesJson(expectedPlan!);
+				if (expectedPlan === undefined || expectedPlan === null)
+					throw this.#latchCorruption("settlement plan effect is absent");
+				const planJson = settlementPlanEntriesJson(expectedPlan);
 				expectedPlanJsonBytes = Buffer.byteLength(planJson, "utf8");
 				const planChanges = configuredStatement(
 					database,
 					"UPDATE settlement_plans SET revision=?,fence_sequence=?,entries_json=? WHERE object_id=? AND author=? AND revision=?"
 				).run(
-					expectedPlan!.revision,
-					expectedPlan!.fenceSequence,
+					expectedPlan.revision,
+					expectedPlan.fenceSequence,
 					planJson,
 					scope.objectId,
 					scope.author,
@@ -7303,10 +7309,11 @@ class NodeIssuanceImplementation {
 					throw issuanceRetirementRefusal("issuance unsigned settlement or incarnation changed");
 				if (
 					pending.planEffect !== undefined &&
-					!issuanceRetirementBytesEqual(
-						encodeCanonical(readSettlementPlanRow(database, scope)),
-						pending.exactCanonicalPlanBytes!
-					)
+					(pending.exactCanonicalPlanBytes === undefined ||
+						!issuanceRetirementBytesEqual(
+							encodeCanonical(readSettlementPlanRow(database, scope)),
+							pending.exactCanonicalPlanBytes
+						))
 				)
 					throw issuanceRetirementRefusal("issuance unsigned settlement source changed");
 			}
@@ -8133,7 +8140,9 @@ export function nodeRoomIssuanceRetentionSection(roomFilename: string, store?: u
 
 			const protectedRecords = chosen.protectedRecords.map((record) => ({ ...record }));
 			const floorEpoch = chosen.floorEpoch;
-			const preparation = (labels: Readonly<{ decisionDigest: string; sourceProofDigest: string }>) =>
+			const preparation = (
+				labels: Readonly<{ decisionDigest: string; sourceProofDigest: string }>
+			): DurableIssuanceRetirementPreparation =>
 				issuanceRetirementPreparationWithPlanRewrite(
 					control,
 					captureIssuanceRetirementPreparation({
@@ -8164,7 +8173,9 @@ export function nodeRoomIssuanceRetentionSection(roomFilename: string, store?: u
 			const targetRows = issuanceRetirementCommitRows(current, probe, rows);
 			book.charge("issuance", canonicalWidth(probe));
 
-			const planValue = (plan: SettlementPlan) => ({
+			const planValue = (
+				plan: SettlementPlan
+			): { objectId: string; author: string; revision: number; fenceSequence: number | null; entriesJson: string } => ({
 				objectId: plan.scope.objectId,
 				author: plan.scope.author,
 				revision: plan.revision,
@@ -8202,15 +8213,11 @@ export function nodeRoomIssuanceRetentionSection(roomFilename: string, store?: u
 				compose: async (labels: RoomRetentionLabels) => {
 					let committed: DurableIssuanceRetirementControl;
 					try {
-						const prepared = await createIssuanceRetirementControlRead(
-							current,
-							image,
-							async (next) => next
+						const prepared = await createIssuanceRetirementControlRead(current, image, (next) =>
+							Promise.resolve(next)
 						).prepareFence(preparation(labels));
-						committed = await createIssuanceRetirementControlRead(
-							prepared,
-							image,
-							async (next) => next
+						committed = await createIssuanceRetirementControlRead(prepared, image, (next) =>
+							Promise.resolve(next)
 						).commitPrepared();
 						planBefore = issuanceRetirementTransitionPlanBefore(prepared, committed, rows);
 					} catch {

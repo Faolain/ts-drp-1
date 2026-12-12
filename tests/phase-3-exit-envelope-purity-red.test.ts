@@ -1,9 +1,9 @@
-import { LIVE_RUNTIME_EXPORTS } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { LIVE_RUNTIME_EXPORTS } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import type * as V3ScopeOwner from "../packages/node/src/v3-envelope-scope.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");

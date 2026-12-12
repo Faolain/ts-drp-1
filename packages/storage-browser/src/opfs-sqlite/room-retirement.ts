@@ -22,13 +22,6 @@ import {
 } from "@ts-drp/storage/room-head";
 import type { SnapshotQuarantineScopeKey, SnapshotRetirementControlRead } from "@ts-drp/storage/snapshot-transfer";
 
-import type { BrowserRoomRetentionOwners, BrowserRoomRetirement } from "../maintenance.js";
-import {
-	type RoomRetentionSectionDraft,
-	type RoomRetentionTarget,
-	retentionStale,
-} from "../internal/room-retention.js";
-
 import {
 	acquireOpfsRoomAheRetirement,
 	prepareOpfsAheRetentionSection,
@@ -63,6 +56,12 @@ import {
 	prepareOpfsSnapshotRetentionSection,
 	resolveOpfsRoomSnapshotSession,
 } from "./snapshot-store.js";
+import {
+	retentionStale,
+	type RoomRetentionSectionDraft,
+	type RoomRetentionTarget,
+} from "../internal/room-retention.js";
+import type { BrowserRoomRetentionOwners, BrowserRoomRetirement } from "../maintenance.js";
 
 function checkLimits(limits: RoomRetentionTransactionLimits | undefined): RoomRetentionTransactionLimits {
 	if (limits === undefined) return ROOM_RETENTION_LIMITS;

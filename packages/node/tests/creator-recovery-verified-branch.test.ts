@@ -5,7 +5,7 @@ import {
 	capturePromotionRecord,
 	capturePromotionRef,
 } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
-import { AHE_BOUNDED_READ_LIMITS, digestBlob, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
+import { AHE_BOUNDED_READ_LIMITS, type BlobDigest, digestBlob, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -30,7 +30,7 @@ const transitionCharge = execute<() => (bytes: Uint8Array) => boolean>(
 	`(${declaration("createTransitionProofCharge").getText(ast)})`,
 	{ compareBytes, LOCAL_WORKLOAD_CAPACITY }
 );
-const candidate = (value: unknown) => {
+const candidate = (value: unknown): { bytes: Uint8Array; ref: { digest: BlobDigest; byteLength: number } } => {
 	const bytes = encodeCanonical(value),
 		digest = digestBlob(bytes);
 	if (!digest.ok) throw Error("VERIFIED_BRANCH_FIXTURE_DIGEST");
@@ -40,10 +40,52 @@ const copy = <T>(value: T): T => decodeCanonical(encodeCanonical(value)) as T;
 const equal = (left: unknown, right: unknown): boolean =>
 	compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
 
-/** The real capture and semantic dispatch bodies execute here. Protocol
+type Candidate = ReturnType<typeof candidate>;
+type Closure = { candidates: Candidate[]; closure: Candidate["ref"][] };
+interface Trust {
+	objectId: string;
+	currentEpoch: number;
+	currentAnchorDigest: string;
+	genesisAnchorDigest: string;
+	profileId: string;
+}
+interface Envelope {
+	objectId: string;
+	exactCanonicalAnchorPreimageBytes: Uint8Array;
+	detachedAnchorSignature: Uint8Array;
+	exactCanonicalParametersCarrierBytes: Uint8Array;
+}
+type TrustResult = { ok: boolean; derivedPredecessorTrustStateRecordBytes?: Uint8Array };
+interface Job {
+	release(): void;
+	sourceTrust(input: object): TrustResult;
+	readback(input: object): { ok: boolean };
+}
+interface BranchFixture {
+	trust: Trust;
+	envelopes: Envelope[];
+	pinBytes: Uint8Array;
+	materials: { closure: Closure; snapshot: null }[];
+	captured: { nativeRetirementCustody: object; anchorChain: Envelope[] };
+	charged: Uint8Array[];
+	proofCharges: Uint8Array[][];
+	job: Job;
+	newGenuineTrust(patch?: Record<string, unknown>): Readonly<Trust>;
+	counts(): { chains: number; pins: number; sources: number; retired: number };
+	open(patch?: object): TrustResult;
+	warmOpen(patch?: object): TrustResult;
+	read(): { ok: boolean };
+	warmRead(): { ok: boolean };
+}
+/**
+ * The real capture and semantic dispatch bodies execute here. Protocol
  * signature/checkpoint results and native retired custody are explicit controlled
- * premises; the genuine native healthy fixture verifies those separate owners. */
-function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
+ * premises; the genuine native healthy fixture verifies those separate owners.
+ * @param cold - Reopen the trust source for every material.
+ * @param bounds - Limits for retaining verified recovery evidence.
+ * @returns Recovery entry points, mutable evidence and verification counters.
+ */
+function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS): BranchFixture {
 	const trust = {
 		objectId: "room",
 		currentEpoch: 4,
@@ -59,7 +101,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		detachedAnchorSignature: new Uint8Array(64),
 		exactCanonicalParametersCarrierBytes: encodeCanonical({ limit: 64 }),
 	}));
-	const closure = (epoch: number) => {
+	const closure = (epoch: number): Closure => {
 		const candidates = [
 			candidate({ ...trust, kind: "drp-anchor-trust-state", currentEpoch: epoch, currentAnchorDigest: `h${epoch}` }),
 			candidate({
@@ -87,9 +129,14 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		charged.push(bytes.slice());
 		return true;
 	};
-	const select = (values: any[], kind: string, epoch?: number, phase?: string) => {
+	const select = (values: Candidate[], kind: string, epoch?: number, phase?: string): Candidate | undefined => {
 		const matches = values.filter((value) => {
-			const row = decodeCanonical(value.bytes) as any;
+			const row = decodeCanonical(value.bytes) as {
+				kind: string;
+				epoch?: number;
+				currentEpoch?: number;
+				phase?: string;
+			};
 			return (
 				row.kind === kind &&
 				(epoch === undefined || (row.epoch ?? row.currentEpoch) === epoch) &&
@@ -98,13 +145,21 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		});
 		return matches.length === 1 ? matches[0] : undefined;
 	};
-	const currentTrustFor = (epoch: number) => ({ ...trust, currentEpoch: epoch, currentAnchorDigest: `h${epoch}` });
-	const checkpoint = (input: any) => {
+	const currentTrustFor = (epoch: number): typeof trust => ({
+		...trust,
+		currentEpoch: epoch,
+		currentAnchorDigest: `h${epoch}`,
+	});
+	const checkpoint = (input: {
+		exactCanonicalCurrentTrustStateRecordBytes?: Uint8Array;
+		exactCanonicalTrustStateRecordBytes: Uint8Array;
+		exactCanonicalCommitQcBytes: Uint8Array;
+	}): { ok: false } | { ok: true; currentTrust: Trust; trust: Trust; predecessorTrust: Trust } => {
 		sources++;
 		const row = decodeCanonical(
 			input.exactCanonicalCurrentTrustStateRecordBytes ?? input.exactCanonicalTrustStateRecordBytes
-		) as any;
-		const qc = decodeCanonical(input.exactCanonicalCommitQcBytes) as any;
+		) as { currentEpoch: number };
+		const qc = decodeCanonical(input.exactCanonicalCommitQcBytes) as { valid: boolean };
 		return qc.valid !== true
 			? { ok: false }
 			: {
@@ -116,14 +171,15 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 	};
 	const input = {},
 		custody = {};
-	const scope = (cut: any) => ({
+	type Cut = { objectId: string; epoch: number; previousAnchor: string; snapshotManifestDigest: string };
+	const scope = (cut: Cut): { objectId: string; epoch: number; anchor: string; manifestDigest: string } => ({
 		objectId: cut.objectId,
 		epoch: cut.epoch,
 		anchor: cut.previousAnchor,
 		manifestDigest: cut.snapshotManifestDigest,
 	});
-	const classified = materials.map((m) => scope(decodeCanonical(m.closure.candidates[1].bytes)));
-	const captured: any = { anchorChain: envelopes, nativeRetirementCustody: custody };
+	const classified = materials.map((m) => scope(decodeCanonical(m.closure.candidates[1].bytes) as Cut));
+	const captured = { anchorChain: envelopes, nativeRetirementCustody: custody };
 	const bindings: Record<string, unknown> = {
 		compareBytes,
 		decodeCanonical,
@@ -135,7 +191,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		AHE_BOUNDED_READ_LIMITS: bounds,
 		digestBlob,
 		canonicalCreatorDataRecord: decodeCanonical,
-		record: (value: any) => decodeCanonical(value.bytes),
+		record: (value: Candidate) => decodeCanonical(value.bytes),
 		uniqueCreatorTransitionCandidate: select,
 		select,
 		syntax: undefined,
@@ -155,7 +211,13 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 				return accept(bytes);
 			};
 		},
-		inspectCreatorHistoricalAnchorChain: ({ currentTrust, envelopes: actual }: any) => {
+		inspectCreatorHistoricalAnchorChain: ({
+			currentTrust,
+			envelopes: actual,
+		}: {
+			currentTrust: Trust;
+			envelopes: Envelope[];
+		}) => {
 			chains++;
 			if (
 				!genuineTrusts.has(currentTrust) ||
@@ -166,9 +228,9 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 				currentTrust.profileId !== "profile" ||
 				actual.length !== 4 ||
 				actual.some(
-					(e: any, index: number) =>
+					(e, index) =>
 						e.objectId !== "room" ||
-						(decodeCanonical(e.exactCanonicalAnchorPreimageBytes) as any).epoch !== 3 - index ||
+						(decodeCanonical(e.exactCanonicalAnchorPreimageBytes) as { epoch: number }).epoch !== 3 - index ||
 						e.detachedAnchorSignature[0] !== 0
 				)
 			)
@@ -182,7 +244,11 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 			exactCanonicalTrustStateRecordBytes,
 			expectedObjectId,
 			pinnedGenesisAnchorDigest,
-		}: any) => {
+		}: {
+			exactCanonicalTrustStateRecordBytes: Uint8Array;
+			expectedObjectId: string;
+			pinnedGenesisAnchorDigest: string;
+		}) => {
 			pins++;
 			return expectedObjectId === "room" &&
 				pinnedGenesisAnchorDigest === "h0" &&
@@ -194,7 +260,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		openCreatorCheckpointTrust: checkpoint,
 		openCreatorForwardPromotionCheckpointTrust: checkpoint,
 		capturePromotionSnapshot: () => undefined,
-		openCreatorTransitionClosedCutEvidenceOwned: ({ closure: c }: any) => ({
+		openCreatorTransitionClosedCutEvidenceOwned: ({ closure: c }: { closure: Closure }) => ({
 			cut: select(c.candidates, "drp-hard-epoch-cut"),
 			qc: select(c.candidates, "drp-seal-qc"),
 			representation: "fixture",
@@ -203,8 +269,14 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		inspectCreatorForwardPromotionClosedCutSuccessorBinding: () => ({ ok: true }),
 		recoveryScopeForCut: scope,
 		recoveryScopeKey: (s: unknown) => JSON.stringify(s),
-		openCanonicalLatchedAclSnapshot: ({ exactCanonicalLatchedAclBytes, expectedEpoch }: any) => ({
-			ok: (decodeCanonical(exactCanonicalLatchedAclBytes) as any).epoch === expectedEpoch,
+		openCanonicalLatchedAclSnapshot: ({
+			exactCanonicalLatchedAclBytes,
+			expectedEpoch,
+		}: {
+			exactCanonicalLatchedAclBytes: Uint8Array;
+			expectedEpoch: number;
+		}) => ({
+			ok: (decodeCanonical(exactCanonicalLatchedAclBytes) as { epoch: number }).epoch === expectedEpoch,
 		}),
 		creatorDataDigest: () => "cut-digest",
 		readRetiredScopes: (value: unknown, original: unknown, current: unknown, digest: string) => {
@@ -266,7 +338,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 			"if (!trust.ok || !charge(trust.derivedPredecessorTrustStateRecordBytes))"
 		);
 	}
-	const owner = execute<{ open(input: unknown): any; job(): any; read(args: any): any }>(
+	const owner = execute<{ open(input: object): TrustResult; job(): Job; read(args: object): { ok: boolean } }>(
 		`${functions}
 		function openCreatorSnapshotRecoveryRoleReadbackOwned({captured, materialValues, currentTrust, pinBytes, pinRecord, charge, input, roles}, evidenceOwner) {
 			const chainValues = captured.anchorChain;
@@ -289,13 +361,18 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 		charged,
 		proofCharges,
 		job,
-		newGenuineTrust: (patch: Record<string, unknown> = {}) => {
+		newGenuineTrust: (patch: Record<string, unknown> = {}): Readonly<typeof trust> => {
 			const next = Object.freeze({ ...trust, ...patch });
 			genuineTrusts.add(next);
 			return next;
 		},
-		counts: () => ({ chains, pins, sources, retired }),
-		open: (patch: any = {}) =>
+		counts: (): { chains: number; pins: number; sources: number; retired: number } => ({
+			chains,
+			pins,
+			sources,
+			retired,
+		}),
+		open: (patch: object = {}): TrustResult =>
 			owner.open({
 				currentTrust: trust,
 				closure: materials[1].closure,
@@ -303,7 +380,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 				exactCanonicalPinnedGenesisTrustStateRecordBytes: pinBytes,
 				...patch,
 			}),
-		warmOpen: (patch: any = {}) =>
+		warmOpen: (patch: object = {}): TrustResult =>
 			job.sourceTrust({
 				currentTrust: trust,
 				closure: materials[1].closure,
@@ -311,7 +388,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 				exactCanonicalPinnedGenesisTrustStateRecordBytes: pinBytes,
 				...patch,
 			}),
-		read: () => {
+		read: (): { ok: boolean } => {
 			charge(pinBytes);
 			return owner.read({
 				captured,
@@ -324,7 +401,7 @@ function fixture(cold = false, bounds = AHE_BOUNDED_READ_LIMITS) {
 				roles: { classifiedScopes: classified },
 			});
 		},
-		warmRead: () => {
+		warmRead: (): { ok: boolean } => {
 			charge(pinBytes);
 			return job.readback({
 				captured,
@@ -469,6 +546,7 @@ describe("one acquisition owns exact immutable recovery evidence", () => {
 		const f = fixture(),
 			first = f.warmOpen();
 		expect(first.ok).toBe(true);
+		if (!first.derivedPredecessorTrustStateRecordBytes) throw Error("Missing predecessor trust bytes");
 		const original = first.derivedPredecessorTrustStateRecordBytes.slice();
 		first.derivedPredecessorTrustStateRecordBytes.fill(255);
 		expect(f.warmOpen().derivedPredecessorTrustStateRecordBytes).toEqual(original);

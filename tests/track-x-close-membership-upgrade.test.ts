@@ -2,10 +2,10 @@ import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { journalClosedMembershipCanExtend } from "@ts-drp/live-journal";
 import { afterEach, expect, it } from "vitest";
 
-import { openReceivedCloseMembership } from "../packages/node/src/internal/creator-received-close-membership.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
+import { install, type OutsideRowsRoom, play, seal } from "./fixtures/track-x/outside-rows-room.js";
 import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
-import { install, play, seal, type OutsideRowsRoom } from "./fixtures/track-x/outside-rows-room.js";
+import { openReceivedCloseMembership } from "../packages/node/src/internal/creator-received-close-membership.js";
 
 afterEach(async () => {
 	expect(await closeFixtures()).toEqual([]);
@@ -47,13 +47,13 @@ it("retries after an old build persisted membership and crashed before successor
 			await fixture.open(1, {
 				host: (host) => ({
 					...host,
-					openJournal: async (...args) => {
+					openJournal: async (...args): ReturnType<typeof host.openJournal> => {
 						const journal = await host.openJournal(...args);
 						return {
 							...journal,
 							// The old writer predates the fused image + record operation.
 							recordClosedMembershipAtImage: undefined,
-							recordClosedMembership: async (input) => {
+							recordClosedMembership: async (input): ReturnType<NonNullable<typeof journal.recordClosedMembership>> => {
 								if (!first) return required(journal.recordClosedMembership)(input);
 								first = false;
 								original = required(

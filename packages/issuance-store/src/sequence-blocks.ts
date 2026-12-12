@@ -69,8 +69,10 @@ export interface DurableIssuanceReservedBlock {
 	readonly to: number;
 }
 
+type BuildAndSignCommit = (authorSequence: number) => Promise<DurableIssueCommit> | DurableIssueCommit;
+
 export interface DurableIssuanceSignFromBlockInput {
-	readonly buildAndSign: (authorSequence: number) => Promise<DurableIssueCommit> | DurableIssueCommit;
+	readonly buildAndSign: BuildAndSignCommit;
 	readonly scope: DurableIssueScope;
 }
 
@@ -80,12 +82,14 @@ export interface DurableIssuanceFlushIssuedInput {
 	readonly scope: DurableIssueScope;
 }
 
+type BuildAndSignGapCommit = (input: {
+	readonly authorSequence: number;
+	readonly from: number;
+	readonly to: number;
+}) => Promise<DurableIssueCommit> | DurableIssueCommit;
+
 export interface DurableIssuanceGapAndReserveInput {
-	readonly buildAndSignGap: (input: {
-		readonly authorSequence: number;
-		readonly from: number;
-		readonly to: number;
-	}) => Promise<DurableIssueCommit> | DurableIssueCommit;
+	readonly buildAndSignGap: BuildAndSignGapCommit;
 	readonly maxRowBytes?: number;
 	readonly nextBlockSize?: number;
 	readonly scope: DurableIssueScope;

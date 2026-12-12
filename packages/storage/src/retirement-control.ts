@@ -2,6 +2,7 @@ import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 
 import { encodeGenerationRecordV1 } from "./codecs.js";
+import { ExactBytesMemo } from "./internal/exact-bytes-memo.js";
 import { bytesEqual, copyExpectedHead, hasSharedBacking, isStorageObjectId } from "./internal/validation.js";
 import { type AheReclamationInput, captureAheReclamationInput } from "./maintenance.js";
 import {
@@ -14,7 +15,6 @@ import {
 	type StoreResult,
 } from "./types.js";
 import { digestBlob, digestClosure } from "./values.js";
-import { ExactBytesMemo } from "./internal/exact-bytes-memo.js";
 
 export interface AheGenerationPartition {
 	readonly recordDigests: readonly string[];

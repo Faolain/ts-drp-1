@@ -1,12 +1,13 @@
-import { afterEach, expect, it } from "vitest";
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { afterEach, expect, it } from "vitest";
+
+import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { scanOwnFences } from "../packages/node/src/v3-live.js";
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
-import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
 
 // G5 (durable store bytes are carriers, not authenticity), independent of call order. scanOwnFences is
 // the one reader of a Writer's own fence rows. The settlement "guarded" rule, the frontier's "committed"
@@ -39,7 +40,11 @@ type Forgery = "forged-epoch" | "signature" | "digest";
  * test touches its stores.
  * @returns The fixture, the Writer's scope and its issuance database path.
  */
-async function writerStores() {
+async function writerStores(): Promise<{
+	f: Awaited<ReturnType<typeof chatSharesRoomFixture>>;
+	scope: { author: string; objectId: string };
+	path: string;
+}> {
 	const f = await chatSharesRoomFixture({
 		members: ["genesis"],
 		format: "window",
@@ -67,7 +72,13 @@ async function writerStores() {
  * @param scope - The Writer's own scope.
  * @returns What the scan reported, or its refusal.
  */
-async function scan(f: Awaited<ReturnType<typeof writerStores>>["f"], scope: { objectId: string; author: string }) {
+async function scan(
+	f: Awaited<ReturnType<typeof writerStores>>["f"],
+	scope: { objectId: string; author: string }
+): Promise<
+	| { refused: { code: unknown; reason: unknown; authorSequence: unknown } }
+	| { reported: { lowest: [number, number][]; highest: number | undefined; highestEpoch: number | undefined } }
+> {
 	const store = await createNodeV3RoomStorageHost({
 		directory: f.directory,
 		initialization: () => "reopen",

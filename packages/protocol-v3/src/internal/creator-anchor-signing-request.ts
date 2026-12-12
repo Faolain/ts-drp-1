@@ -2,10 +2,10 @@ import {
 	consumeCreatorAnchorSigningRequestDigest,
 	type CreatorAnchorSigningRequest,
 } from "./seal-authority-custody.js";
+import type { CapturedSigningRequest } from "./seal-signing-request.js";
 
 export type { CreatorAnchorSigningRequest } from "./seal-authority-custody.js";
 export { bindCreatorAnchorSigningRequest } from "./seal-authority-custody.js";
-import type { CapturedSigningRequest } from "./seal-signing-request.js";
 
 /**
  * Destructively resolves one protocol-authored creator-anchor signing request.

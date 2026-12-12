@@ -1,17 +1,17 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { afterEach, expect, it } from "vitest";
 
+import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
+import { deliver, install, openOutsideRowsRoom, play, seal } from "./fixtures/track-x/outside-rows-room.js";
+import { openCreatorCloseMembership } from "../packages/node/src/internal/creator-close-membership.js";
 import {
-	type ReceivedClosedJournalAuthorityMaterial,
-	type ReceivedClosedJournalHeader,
-	verifyReceivedClosedJournalAuthority,
 	encodeReceivedCloseMembership,
 	openReceivedCloseMembership,
 	RECEIVED_CLOSE_AUTHORITY_MAX_RECORD_BYTES,
+	type ReceivedClosedJournalAuthorityMaterial,
+	type ReceivedClosedJournalHeader,
+	verifyReceivedClosedJournalAuthority,
 } from "../packages/node/src/internal/creator-received-close-membership.js";
-import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
-import { openCreatorCloseMembership } from "../packages/node/src/internal/creator-close-membership.js";
-import { deliver, install, openOutsideRowsRoom, play, seal } from "./fixtures/track-x/outside-rows-room.js";
 
 // Track X, decision row 60, the owner's W1: a kept Cut authority is re-verified against the
 // creator's immutable trust on every use. This takes real signed material from a Writer on the

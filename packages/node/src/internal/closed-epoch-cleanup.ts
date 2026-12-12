@@ -1294,9 +1294,7 @@ export async function applyClosedEpochRetirementIntent(
 			try {
 				return { read: observed, phase: phaseOf(participant, observed) };
 			} catch (error) {
-				return releaseRetirementRead(observed, async () => {
-					throw error;
-				});
+				return releaseRetirementRead(observed, () => Promise.reject(error));
 			}
 		});
 		if (after.phase !== next || failed)
@@ -1320,12 +1318,10 @@ export async function applyClosedEpochRetirementIntent(
 		try {
 			phase = phaseOf(participant, read);
 		} catch (primary) {
-			return releaseRetirementRead(read, async () => {
-				throw primary;
-			});
+			return releaseRetirementRead(read, () => Promise.reject(primary));
 		}
 		if (phase === "completed") {
-			await releaseRetirementRead(read, async () => undefined);
+			await releaseRetirementRead(read, () => Promise.resolve());
 			if (afterParticipantRelease !== undefined) await afterParticipantRelease();
 			continue;
 		}
@@ -1337,7 +1333,7 @@ export async function applyClosedEpochRetirementIntent(
 		// completion, after the full all-domain recheck and joint source proof.
 		if (phase === "old") read = await transition(participant, read, "prepare");
 		const completed = await transition(participant, read, "commit");
-		await releaseRetirementRead(completed, async () => undefined);
+		await releaseRetirementRead(completed, () => Promise.resolve());
 		if (afterParticipantRelease !== undefined) await afterParticipantRelease();
 	}
 	// Recheck every exact completed source/control after the last local commit.

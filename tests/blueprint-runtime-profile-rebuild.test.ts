@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { readTrustedBlueprintCatalog as readReleasedCatalog } from "../packages/blueprint-catalog/fixtures/released-catalog-validation.js";
 import { buildBlueprint } from "../packages/blueprint-toolchain/src/index.js";
 
@@ -80,11 +81,12 @@ function pinned(): Map<Kind, Map<string, string>> {
 		const material = JSON.parse(readFileSync(join(ROOT, path), "utf8")) as { assets: Record<string, string> };
 		for (const [name, value] of Object.entries(material.assets)) {
 			const kind = KINDS.find((candidate) => name.endsWith(`.${candidate}`));
-			if (kind !== undefined) pins.get(kind)!.set(hex(materialBytes(value)), `${path}#${name}`);
+			if (kind !== undefined) requiredValue(pins.get(kind)).set(hex(materialBytes(value)), `${path}#${name}`);
 		}
 	}
 	for (const kind of KINDS)
-		for (const path of COMMITTED[kind] ?? []) pins.get(kind)!.set(hex(readFileSync(join(ROOT, path))), path);
+		for (const path of COMMITTED[kind] ?? [])
+			requiredValue(pins.get(kind)).set(hex(readFileSync(join(ROOT, path))), path);
 	return pins;
 }
 
@@ -108,7 +110,7 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 		for (const directory of AUTHORING) {
 			const built = await rebuild(directory);
 			const where = Object.fromEntries(
-				KINDS.map((kind) => [kind, pins.get(kind)!.get(hex(built[kind])) ?? "UNPINNED"])
+				KINDS.map((kind) => [kind, requiredValue(pins.get(kind)).get(hex(built[kind])) ?? "UNPINNED"])
 			) as Record<Kind, string>;
 			report[directory] = where;
 			// A source whose package is pinned must reproduce its pinned module and lint evidence too.
@@ -121,7 +123,7 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 			}
 		}
 		console.info(`REBUILD_REPORT ${JSON.stringify(report)}`);
-		const unmatched = [...pins.get("package.bin")!].filter(
+		const unmatched = [...requiredValue(pins.get("package.bin"))].filter(
 			([bytes, where]) => !matchedPackages.has(bytes) && !NO_SOURCE.some((path) => where.startsWith(`${path}#`))
 		);
 		expect(
@@ -140,9 +142,9 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 				["catalog.bin", materialBytes(material.catalogBytes)],
 				...Object.entries(material.assets).map(([name, value]) => [name, materialBytes(value)] as const),
 			]);
-			const released = readReleasedCatalog((name: string) => files.get(name)!);
+			const released = readReleasedCatalog((name: string) => requiredValue(files.get(name)));
 			const current = openTrustedBlueprintCatalogBytes({
-				catalogBytes: files.get("catalog.bin")!,
+				catalogBytes: requiredValue(files.get("catalog.bin")),
 				assets: Object.fromEntries([...files].filter(([name]) => name !== "catalog.bin")),
 			});
 			expect(current.blueprintDigests).toEqual(released.blueprintDigests);

@@ -51,7 +51,14 @@ describe("original generation source selection after joined OLD journal completi
 	function fixture() {
 		// Actual selection body; cryptographic eligibility and exact native row
 		// partition capture are controlled premises, verified by the native case.
-		const partition = (rows: any[]) => ({
+		const partition = (
+			rows: { generationId: string }[]
+		): {
+			recordDigests: string[];
+			identities: { generationId: string; identityDigest: string }[];
+			protectedIndices: number[];
+			retireIndices: never[];
+		} => ({
 			recordDigests: rows.map((row) => row.generationId),
 			identities: rows.map((row) => ({ generationId: row.generationId, identityDigest: row.generationId })),
 			protectedIndices: rows.map((_, index) => index),
@@ -59,8 +66,8 @@ describe("original generation source selection after joined OLD journal completi
 		});
 		const selected = { generationId: "eligible" },
 			fresh = { fresh: true },
-			calls: any[] = [];
-		const select = evaluate<(input: any) => any>(
+			calls: unknown[][] = [];
+		const select = evaluate<(value: typeof input) => typeof prior | typeof fresh | undefined>(
 			`${declaration("classifyClosedGenerationSource")}\nreturn classifyClosedGenerationSource;`,
 			{
 				requireLaw: (ok: boolean, kind: string) => {
@@ -70,7 +77,7 @@ describe("original generation source selection after joined OLD journal completi
 				closedGenerationPartition: partition,
 				AHE_BOUNDED_READ_LIMITS: { maxObjectGenerations: 7 },
 				compareClosedGenerationSources: () => 0,
-				closedGenerationSourceFromSelected: (...args: any[]) => {
+				closedGenerationSourceFromSelected: (...args: unknown[]) => {
 					calls.push(args);
 					return fresh;
 				},
@@ -92,7 +99,10 @@ describe("original generation source selection after joined OLD journal completi
 				floor: { epoch: 4, currentAnchorDigest: "anchor" },
 				cuts: [{ epoch: 3, successorAnchorDigest: "anchor" }],
 			},
-			control: { active: null as any, completed: { generationDrain: { phase: "complete", source: prior } } },
+			control: {
+				active: null as { preparation: { generationSource: typeof prior } } | null,
+				completed: { generationDrain: { phase: "complete", source: prior } },
+			},
 			unclassified: false,
 			resumeCompleted: false,
 		};
@@ -141,10 +151,9 @@ describe("same original signing role index in full and incremental source captur
 	it("keeps re-derived nominal aliases from exhausting the native context bound without losing conflicts", () => {
 		// Nominal authentication is an explicit controlled premise here. The
 		// real actor still resolves every selected private trust on each read.
-		const vector = evaluate<(trusts: Iterable<any>) => readonly any[]>(
-			`${declaration("creatorSigningRoleTrustVector")}\nreturn creatorSigningRoleTrustVector;`,
-			{}
-		);
+		const vector = evaluate<
+			<T extends { currentEpoch: number; currentAnchorDigest: string }>(trusts: Iterable<T>) => readonly T[]
+		>(`${declaration("creatorSigningRoleTrustVector")}\nreturn creatorSigningRoleTrustVector;`, {});
 		const contexts = Array.from({ length: 5 }, (_, currentEpoch) =>
 			Object.freeze({ currentEpoch, currentAnchorDigest: String(currentEpoch).repeat(64) })
 		);
@@ -170,10 +179,47 @@ describe("same original signing role index in full and incremental source captur
 	});
 });
 const maxBytes = 1_310_720;
-const materialOwners = new WeakMap<object, any>();
-function fixture(compare = compareBytes) {
+type MaterialRef = { digest: string; byteLength: number };
+type MaterialUse = { protected: boolean; snapshotScopes: { epoch: number }[]; nativeReaderRefs: MaterialRef[] };
+type Projection = { whole: number; protected: number };
+type MaterialOwner = {
+	captureKnownMaterial(): readonly Uint8Array[];
+	captureKnownProtectedMaterial(): readonly Uint8Array[];
+	captureKnownMaterialUses(): readonly MaterialUse[];
+	chargeObservation(bytes: Uint8Array): boolean;
+	chargeNativeReader(blob: { bytes: Uint8Array; ref: MaterialRef }): boolean;
+	chargeSnapshotTarget(bytes: Uint8Array, scope: object): boolean;
+	captureKnownResourceTotals(): { knownBytes: number; protectedBytes: number; unknownEncodedBytes: number };
+	projectByteLengths(
+		additional: readonly Uint8Array[],
+		retired: readonly object[],
+		refs?: readonly MaterialRef[]
+	): Projection;
+};
+type MaterialIndex = {
+	project(retired?: readonly object[], refs?: readonly MaterialRef[]): Projection;
+	projectAdmission(obsolete?: Uint8Array, census?: Uint8Array, issuance?: Uint8Array): Projection;
+	projectCurrentProtected(book: object, obsolete?: Uint8Array, census?: Uint8Array): Projection;
+	appendAccepted(values: readonly Uint8Array[]): MaterialIndex;
+};
+const materialOwners = new WeakMap<object, MaterialOwner>();
+function fixture(compare = compareBytes): {
+	accounting: {
+		charge(bytes: Uint8Array): boolean;
+		chargeUnknownEncodedLength(bytes: number): boolean;
+		chargedBytes: number;
+	};
+	owner: MaterialOwner;
+	proofMaterialOwners: WeakMap<object, MaterialOwner>;
+} {
 	const proofMaterialOwners = materialOwners;
-	const create = evaluate<(initial: any[]) => any>(
+	const create = evaluate<
+		(initial: readonly object[]) => {
+			charge(bytes: Uint8Array): boolean;
+			chargeUnknownEncodedLength(bytes: number): boolean;
+			chargedBytes: number;
+		}
+	>(
 		`${declaration("projectCreatorProofMaterialByteLengths")}
 		${declaration("createCreatorClosedRollbackProofAccounting")}\nreturn createCreatorClosedRollbackProofAccounting;`,
 		{
@@ -185,10 +231,16 @@ function fixture(compare = compareBytes) {
 		}
 	);
 	const accounting = create([]),
-		owner = proofMaterialOwners.get(accounting);
+		owner = expectPresent(proofMaterialOwners.get(accounting));
 	return { accounting, owner, proofMaterialOwners };
 }
-const replay = evaluate<(seed: any, target: ReturnType<typeof fixture>, replaceable?: any) => Uint8Array | undefined>(
+const replay = evaluate<
+	(
+		source: ReturnType<typeof seed>,
+		target: ReturnType<typeof fixture>,
+		replaceable?: { identity: object; scope: object; bytes: Uint8Array }
+	) => Uint8Array | undefined
+>(
 	`
 	return (seed, target, replaceable) => {
 	 const accounting=target.accounting, materialOwner=target.owner, currentScope=seed.currentScope;
@@ -284,7 +336,14 @@ describe("same-owner original runtime census observation replacement", () => {
 			image: {},
 			control: null,
 		};
-		const census = evaluate<any>(
+		const census = evaluate<{
+			dependencyAnchors: { epoch: number; anchorDigest: string }[];
+			pendingIngress: object;
+			activeUnsettled: object;
+			currentJournal: object;
+			rows: object[];
+			debt: object[];
+		}>(
 			`${fields}\nreturn {...creatorRuntimeCensusFields(
 			{dependencyKind:"current-journal",scope,rows:[{}]},
 			[{dependencyKind:"issued",scope:issuanceScope,authorSequence:0,digest:new Uint8Array(32),classification:"terminal"}],
@@ -314,11 +373,14 @@ describe("same-owner original runtime census observation replacement", () => {
 			drainingPendingIngress: false,
 		};
 		const runtime = {
-			readSourceIdentity: () => identity,
-			readRuntime: () => current,
+			readSourceIdentity: (): object => identity,
+			readRuntime: (): typeof current => current,
 			readReceivedAppend: (): undefined => undefined,
 		};
-		const api = evaluate<any>(
+		const api = evaluate<{
+			capture(source: object): object | undefined;
+			replaces(capture: object, runtime: object, native: object, rows: object[]): boolean;
+		}>(
 			`${declaration("captureCreatorOrdinaryRuntimeCensusObservation")}
 			${declaration("creatorOrdinaryRuntimeCensusHasFreshReplacement")}
 			return {capture:captureCreatorOrdinaryRuntimeCensusObservation,replaces:creatorOrdinaryRuntimeCensusHasFreshReplacement};`,
@@ -347,7 +409,7 @@ describe("same-owner original runtime census observation replacement", () => {
 		fresh: ReturnType<typeof fixture>,
 		deferred: Uint8Array | undefined,
 		check: () => Promise<void> = async () => {}
-	) {
+	): Promise<Uint8Array | undefined> {
 		const acquire = expectPresent(
 			tree.statements.find(
 				(node): node is ts.FunctionDeclaration =>
@@ -370,7 +432,7 @@ describe("same-owner original runtime census observation replacement", () => {
 		};
 		visit(acquire);
 		if (!statement || !following) throw Error("missing original census completion");
-		return evaluate<any>(
+		return evaluate<() => Promise<Uint8Array | undefined>>(
 			`${declaration("creatorOrdinaryRuntimeCensusHasFreshReplacement")}
 			return async () => {${statement.getText(tree)}\n${following.getText(tree)}
 			await check(); return replacedRuntimeCensusObservation;};`,
@@ -449,7 +511,7 @@ describe("same-owner original runtime census observation replacement", () => {
 				f.native.rows.lineages[0].author = "foreign";
 			},
 			(f: ReturnType<typeof censusFixture>): void => {
-				f.runtime.readSourceIdentity = () => ({});
+				f.runtime.readSourceIdentity = (): object => ({});
 			},
 		]) {
 			const f = censusFixture(),
@@ -535,7 +597,13 @@ describe("same-owner original runtime census observation replacement", () => {
 		};
 		const captured = f.api.capture(input);
 		expect(captured).toBeDefined();
-		expect(Object.keys(captured).sort()).toEqual(["author", "bytes", "graphVersion", "identity", "scope"]);
+		expect(Object.keys(expectPresent(captured)).sort()).toEqual([
+			"author",
+			"bytes",
+			"graphVersion",
+			"identity",
+			"scope",
+		]);
 		expect(f.api.capture({ ...input, closeDependencies: undefined })).toBeUndefined();
 		for (const dependencyAnchors of [
 			anchors.slice(1),
@@ -578,7 +646,13 @@ const scope = (epoch: number): { objectId: string; epoch: number; anchor: string
 	manifestDigest: String(epoch).repeat(64),
 });
 const bytes = (name: string): Uint8Array<ArrayBufferLike> => encodeCanonical({ material: name });
-function seed(f: ReturnType<typeof fixture>) {
+function seed(f: ReturnType<typeof fixture>): {
+	knownMaterial: readonly Uint8Array[];
+	knownProtectedMaterial: readonly Uint8Array[];
+	knownMaterialUses: readonly MaterialUse[];
+	identity: object;
+	currentScope: { objectId: string; epoch: number; anchorDigest: string };
+} {
 	return {
 		knownMaterial: f.owner.captureKnownMaterial(),
 		knownProtectedMaterial: f.owner.captureKnownProtectedMaterial(),
@@ -587,7 +661,7 @@ function seed(f: ReturnType<typeof fixture>) {
 		currentScope: { objectId: "room", epoch: 2, anchorDigest: "a".repeat(64) },
 	};
 }
-const materialIndex = evaluate<(material: readonly Uint8Array[], uses: readonly any[]) => any>(
+const materialIndex = evaluate<(material: readonly Uint8Array[], uses: readonly MaterialUse[]) => MaterialIndex>(
 	`
 	${declaration("projectCreatorProofMaterialByteLengths")}
 	${declaration("createCreatorOrdinaryFinishingMaterialIndex")}
@@ -623,7 +697,7 @@ describe("ordinary finishing template isolates retained source bytes", () => {
 		f.accounting.charge(original);
 		const captured = seed(f),
 			index = materialIndex(captured.knownMaterial, captured.knownMaterialUses);
-		const select = evaluate<(seed: any) => readonly Uint8Array[]>(
+		const select = evaluate<(source: ReturnType<typeof seed>) => readonly Uint8Array[]>(
 			`return seed => {
 			const leaves=new Map(), known=[], template={known:[{kind:"source",index:0},{kind:"source",index:0}]};
 			${templateKnownBody()}

@@ -1,19 +1,14 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Local test helpers keep their inferred shapes. */
-import { readFileSync } from "node:fs";
 
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { MessageQueueManager } from "@ts-drp/message-queue";
 import { Message, MessageType, V3Envelope } from "@ts-drp/types";
+import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { createGenuinePreparedV3Fixture } from "./fixtures/phase-3a1b-p3/live-fixture.js";
 import { fakeNetwork, recover } from "./fixtures/phase-4b-v3/live-snapshot.js";
-import {
-	activateV3LivePlane,
-	readV3RuntimeOwnerCensus,
-	routeV3RetainedIngress,
-	type V3PlaneHandle,
-} from "../packages/node/src/v3-live.js";
+import { activateV3LivePlane, readV3RuntimeOwnerCensus, routeV3RetainedIngress } from "../packages/node/src/v3-live.js";
 
 // fix/adoption-fence-reserved-input. A creator's adoption issues its mandatory author fence (the room's
 // settlement drain, v3-room issueSettlement). That issue entered the plane through the caller input

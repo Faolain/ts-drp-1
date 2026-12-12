@@ -13,8 +13,8 @@ import {
 	prepareCreatorSuccessor,
 	readPreparedCreatorSuccessorAnchorForSizing,
 } from "@ts-drp/protocol-v3/creator-close";
-import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
 import { bindCreatorAnchorSigningRequest } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
+import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
 import { SigningAdmissionRefusal } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 import {
 	openSealAuthority,
@@ -337,7 +337,10 @@ export function creatorCloseSigningQcSummaryFields<T>(
 		proposalHash: T;
 		exactCanonicalQcBytes: T;
 	}>
-) {
+): {
+	known: { phase: "prepare" | "commit"; round: number; valueDigest: unknown };
+	unknown: { digest: T; proposalHash: T; exactCanonicalQcBytes: T };
+} {
 	return {
 		known: { phase: input.phase, round: 0, valueDigest: input.valueDigest },
 		unknown: {
@@ -355,7 +358,18 @@ export function creatorCloseSigningVotePreimageFields<T>(
 		valueDigest: unknown;
 		proposalHash: T;
 	}>
-) {
+): {
+	known: {
+		kind: string;
+		phase: "prepare" | "commit";
+		proposalDigest: unknown;
+		round: number;
+		epoch: unknown;
+		objectId: unknown;
+		signerId: unknown;
+	};
+	unknown: { proposalHash: T };
+} {
 	return {
 		known: { ...input.scope, kind: "drp-seal-vote", phase: input.phase, proposalDigest: input.valueDigest, round: 0 },
 		unknown: { proposalHash: input.proposalHash },
@@ -364,7 +378,7 @@ export function creatorCloseSigningVotePreimageFields<T>(
 
 export function creatorCloseSigningStoredCarrierFields<T>(
 	input: Readonly<{ exactCanonicalPreimageBytes: T; signature: T }>
-) {
+): { known: Record<string, never>; unknown: { exactCanonicalPreimageBytes: T; signature: T } } {
 	return {
 		known: {},
 		unknown: { exactCanonicalPreimageBytes: input.exactCanonicalPreimageBytes, signature: input.signature },
@@ -1495,9 +1509,10 @@ async function runClose(
 								mintSealVoterEnrollment({ ...signingIdentity, expectedIncarnation: state.storageIncarnation })
 							)
 						);
+						if (state.signer === undefined) return failure("SIGNING_OWNER_UNAVAILABLE");
 						const signature = await signCreatorAnchorRequest({
 							request: successor.signingRequest,
-							signer: state.signer!,
+							signer: state.signer,
 						});
 						const completed = (promotion ? completeCreatorForwardPromotionSuccessor : completeCreatorSuccessor)({
 							detachedSignature: signature,
