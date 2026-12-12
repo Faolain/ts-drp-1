@@ -74,7 +74,7 @@ import {
 } from "@ts-drp/storage/snapshot-transfer";
 
 import { completeCreatorCertifiedArchiveAppend, type CreatorLiveCloseResult, inspectHead } from "./creator-close.js";
-import { runInBackgroundLane } from "./internal/cooperative-work.js";
+import { createWorkCheckpoint, runInBackgroundLane } from "./internal/cooperative-work.js";
 import {
 	createCreatorAdoptionIntent,
 	createCreatorAuthenticatedNativeFuture,
@@ -1531,6 +1531,9 @@ type ReceivedTurnoverPassInput = Readonly<{
 	signing: ReceivedSigningOwner;
 	requireClosedWorkflowCompletion?: boolean;
 	settle?: boolean;
+	// Capture the background lane before the first native await. The per-owner
+	// retirement install later resumes in a different host task.
+	retirementCheckpoint?: ReturnType<typeof createWorkCheckpoint>;
 }>;
 /** The original turnover passes' progress, carried across passes (and, for a lull, across lulls). */
 type ReceivedTurnoverPassState = {
@@ -1636,7 +1639,8 @@ async function runReceivedRecoveryTurnoverPassScoped(
 			const committed = await commitCreatorReceivedSpeculativeRecoveryPass(
 				preparedEntry.pass,
 				speculativeSeal.hold,
-				true
+				true,
+				input.retirementCheckpoint
 			);
 			if (committed.kind === "committed") {
 				checkpoint = committed.outcome;
@@ -1686,7 +1690,8 @@ async function runReceivedRecoveryTurnoverPassScoped(
 				sealed.hold,
 				input.requireClosedWorkflowCompletion === true,
 				input.settle === true,
-				source.currentTrust
+				source.currentTrust,
+				input.retirementCheckpoint
 			);
 			state.retired.push(...sealed.readRetiredGenerations());
 		} catch (error) {
@@ -1890,6 +1895,7 @@ export async function maintainCreatorRecipientRecoveryPool(
 								signing: opened.owner,
 								requireClosedWorkflowCompletion,
 								settle: !resume,
+								...(resume ? {} : { retirementCheckpoint: createWorkCheckpoint() }),
 							},
 							seal
 						)
@@ -2098,6 +2104,7 @@ export async function stepCreatorRecipientRecoveryPool(
 						signing: opened.owner,
 						requireClosedWorkflowCompletion,
 						settle: true,
+						retirementCheckpoint: createWorkCheckpoint(),
 					};
 					run.input = passInput;
 					const progress =

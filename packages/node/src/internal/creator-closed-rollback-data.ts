@@ -31935,7 +31935,8 @@ function observeClosedRetirementRoom(outcome: string, epoch: number, started: nu
 async function installClosedRetirementSourceInRoom(
 	source: ClosedRetirementSource,
 	acknowledgeCompletedJournalDrain = false,
-	drainSuppressedJournalPrefixes = false
+	drainSuppressedJournalPrefixes = false,
+	retirementCheckpoint?: ReturnType<typeof createWorkCheckpoint>
 ): Promise<boolean> {
 	// Classification (no-deletion metadata composition) stays per-owner.
 	const open = source.inheritedClassification === undefined ? v3RoomRetirementOpener(source.input.store) : undefined;
@@ -31943,7 +31944,13 @@ async function installClosedRetirementSourceInRoom(
 		voteIn = source.signingOwners.acquireVoteIn,
 		evidenceIn = source.signingOwners.acquireEvidenceIn;
 	if (open === undefined || issuanceIn === undefined || voteIn === undefined || evidenceIn === undefined)
-		return installClosedRetirementSource(source, acknowledgeCompletedJournalDrain, drainSuppressedJournalPrefixes);
+		return installClosedRetirementSource(
+			source,
+			acknowledgeCompletedJournalDrain,
+			drainSuppressedJournalPrefixes,
+			undefined,
+			retirementCheckpoint
+		);
 	const epoch = source.floor.stable.epoch,
 		started = performance.now();
 	let session: V3RoomRetirementSession | undefined = await open();
@@ -31990,7 +31997,8 @@ async function installClosedRetirementSource(
 	source: ClosedRetirementSource,
 	acknowledgeCompletedJournalDrain = false,
 	drainSuppressedJournalPrefixes = false,
-	room?: ClosedRetirementRoom
+	room?: ClosedRetirementRoom,
+	retirementCheckpoint?: ReturnType<typeof createWorkCheckpoint>
 ): Promise<boolean> {
 	const { input, summary, accounting } = source;
 	if (source.inheritedClassification !== undefined)
@@ -32028,7 +32036,7 @@ async function installClosedRetirementSource(
 	// original read on the session's strict transaction; otherwise the ordinary one.
 	const acquireAhe: typeof ordinaryAcquireAhe = (id) =>
 		room?.session !== undefined ? room.session.acquireAhe(input.store, id) : ordinaryAcquireAhe(id);
-	const checkpoint = createWorkCheckpoint();
+	const checkpoint = retirementCheckpoint ?? createWorkCheckpoint();
 	const afterParticipantRelease =
 		room?.session === undefined && source.floor.pending === null && source.inheritedClassification === undefined
 			? async (): Promise<void> => {
@@ -36609,7 +36617,8 @@ async function reconcileSnapshotRecoveryRoles(
 	currentTrust?: CurrentAnchorTrust,
 	ownedMaintenance?: CreatorRecoveryMaintenanceFacts,
 	drainSuppressedJournalPrefixes = false,
-	receivedTurnover = false
+	receivedTurnover = false,
+	retirementCheckpoint?: ReturnType<typeof createWorkCheckpoint>
 ): Promise<boolean> {
 	const sameFloor = (left: CreatorExpectedRoomHead, right: CreatorExpectedRoomHead): boolean =>
 		left.objectId === right.objectId &&
@@ -38334,7 +38343,8 @@ async function reconcileSnapshotRecoveryRoles(
 		return await installClosedRetirementSourceInRoom(
 			retirementSource,
 			acknowledgeCompletedJournalDrain,
-			drainSuppressedJournalPrefixes
+			drainSuppressedJournalPrefixes,
+			retirementCheckpoint
 		);
 	} catch (error) {
 		if (!(error instanceof ClosedJournalReconstructionDeclined)) throw error;
@@ -38395,7 +38405,8 @@ export async function reconcileCreatorReceivedSnapshotRecoveryRoles(
 	closeHold: CreatorSnapshotRecoveryCloseHold,
 	requireClosedWorkflowCompletion = false,
 	acknowledgeCompletedJournalDrain = false,
-	currentTrust?: CurrentAnchorTrust
+	currentTrust?: CurrentAnchorTrust,
+	retirementCheckpoint?: ReturnType<typeof createWorkCheckpoint>
 ): Promise<"complete" | "fresh-summary-required"> {
 	try {
 		// Slice 14b stage 2: an opted-in room host's ledger decision on this same sealed hold;
@@ -38412,7 +38423,8 @@ export async function reconcileCreatorReceivedSnapshotRecoveryRoles(
 			currentTrust,
 			undefined,
 			true,
-			true
+			true,
+			retirementCheckpoint
 		))
 			? "fresh-summary-required"
 			: "complete";
@@ -39377,7 +39389,8 @@ async function commitSpeculativeSnapshotRecoveryRoles(
 	preparedToken: CreatorSpeculativeRecoveryPass,
 	closeHold: CreatorSnapshotRecoveryCloseHold,
 	acknowledgeCompletedJournalDrain = true,
-	drainSuppressedJournalPrefixes = true
+	drainSuppressedJournalPrefixes = true,
+	retirementCheckpoint?: ReturnType<typeof createWorkCheckpoint>
 ): Promise<
 	Readonly<{ kind: "committed"; freshSummaryRequired: boolean }> | Readonly<{ kind: "aborted"; reason: string }>
 > {
@@ -39836,7 +39849,8 @@ async function commitSpeculativeSnapshotRecoveryRoles(
 		const freshSummaryRequired = await installClosedRetirementSourceInRoom(
 			finalSource,
 			acknowledgeCompletedJournalDrain,
-			drainSuppressedJournalPrefixes
+			drainSuppressedJournalPrefixes,
+			retirementCheckpoint
 		);
 		try {
 			const observer = Reflect.get(globalThis, "__warmProofEvent");
@@ -39882,7 +39896,8 @@ export async function prepareCreatorReceivedSpeculativeRecoveryPass(
 export async function commitCreatorReceivedSpeculativeRecoveryPass(
 	prepared: CreatorSpeculativeRecoveryPass,
 	closeHold: CreatorSnapshotRecoveryCloseHold,
-	acknowledgeCompletedJournalDrain = true
+	acknowledgeCompletedJournalDrain = true,
+	retirementCheckpoint?: ReturnType<typeof createWorkCheckpoint>
 ): Promise<
 	| Readonly<{ kind: "committed"; outcome: "complete" | "fresh-summary-required" }>
 	| Readonly<{ kind: "aborted"; reason: string }>
@@ -39892,7 +39907,8 @@ export async function commitCreatorReceivedSpeculativeRecoveryPass(
 			prepared,
 			closeHold,
 			acknowledgeCompletedJournalDrain,
-			true
+			true,
+			retirementCheckpoint
 		);
 		return result.kind === "aborted"
 			? result
