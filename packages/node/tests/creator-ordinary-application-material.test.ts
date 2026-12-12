@@ -140,7 +140,9 @@ function fixture(sql = false) {
 			closedRetirementHex: hex,
 			verifiedCreatorSnapshotCatalog: () => catalog,
 			creatorOrdinaryIssuanceApplicationSources: () => [],
-			proofMaterialOwners: new Map([[accounting, { captureKnownProtectedMaterial: () => protectedMaterial }]]),
+			proofMaterialOwners: new Map([
+				[accounting, { captureKnownProtectedMaterial: (): Uint8Array<ArrayBufferLike>[] => protectedMaterial }],
+			]),
 		}
 	);
 	const issued = {
@@ -649,30 +651,30 @@ describe("one admitted cold source witness read", () => {
 	});
 	it("refuses each revoked original owner at the old inner callback before entering the next producer", async () => {
 		for (const change of [
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.frame.alive = false;
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.frame.headerConsumersRevoked = true;
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.frame.headerMutation = {};
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.frames.delete(f.frame.reader);
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.ledgers.delete(f.accounting);
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.journalHeaderHolds.delete(f.frame.headerHold);
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.frame.maintenanceCapture = { ...f.capture };
 			},
 		]) {
 			const f = fixture();
-			f.state.duringReceipt = () => change(f);
+			f.state.duringReceipt = (): void => change(f);
 			await expect(f.run()).rejects.toThrow("snapshot-unavailable");
 			expect(f.state.prefixCalls).toBe(0);
 			expect(f.state.fullChecks).toBe(1);
@@ -681,7 +683,7 @@ describe("one admitted cold source witness read", () => {
 	}, 60_000);
 	it("withholds the private result on final native/context drift and preserves original corruption/quota errors", async () => {
 		const changed = fixture();
-		changed.state.duringReceipt = () => {
+		changed.state.duringReceipt = (): void => {
 			changed.state.current = false;
 		};
 		await expect(changed.run()).rejects.toThrow("complete source context changed");

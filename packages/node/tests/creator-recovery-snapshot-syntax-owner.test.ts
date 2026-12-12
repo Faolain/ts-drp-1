@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 const path = new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url);
 const source = readFileSync(path, "utf8"),
 	ast = ts.createSourceFile(path.pathname, source, ts.ScriptTarget.Latest, true);
-function declaration(name: string) {
+function declaration(name: string): ts.FunctionDeclaration {
 	const found = ast.statements.find(
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
@@ -41,21 +41,21 @@ function fixture() {
 		return accept ? result : undefined;
 	};
 	const reader = {
-		read: async () => {
+		read: async (): Promise<Uint8Array<ArrayBuffer>> => {
 			events.push("native-read");
 			return corrupt ? Uint8Array.of(9, 9, 9) : payload.slice();
 		},
-		release: async () => {
+		release: async (): Promise<void> => {
 			events.push("reader-release");
 			if (readerFailure) throw readerFailure;
 		},
 	};
 	const protection = {
-		check: async () => {
+		check: async (): Promise<void> => {
 			events.push("native-check");
 			if (!current) throw Error("NATIVE_REVOKED");
 		},
-		release: async () => {
+		release: async (): Promise<void> => {
 			events.push("protection-release");
 		},
 	};
@@ -101,29 +101,29 @@ function fixture() {
 		heldTargetPreparations: new WeakMap(),
 		createCreatorCanonicalSyntaxReader: () => {
 			calls.factories++;
-			return { snapshot, record: () => undefined };
+			return { snapshot, record: (): undefined => undefined };
 		},
 		createCreatorSnapshotRecoveryEvidenceJob: () => ({
 			syntax: context.createCreatorCanonicalSyntaxReader(),
-			sourceTrust: () => undefined,
-			readback: () => undefined,
-			release: () => {},
+			sourceTrust: (): undefined => undefined,
+			readback: (): undefined => undefined,
+			release: (): void => {},
 		}),
-		record: () => undefined,
-		anchorOf: () => undefined,
-		unique: () => undefined,
-		uniqueCreatorTransitionCandidate: () => undefined,
-		canonicalCreatorDataRecord: () => undefined,
+		record: (): undefined => undefined,
+		anchorOf: (): undefined => undefined,
+		unique: (): undefined => undefined,
+		uniqueCreatorTransitionCandidate: (): undefined => undefined,
+		canonicalCreatorDataRecord: (): undefined => undefined,
 		validateCreatorSnapshotData: (...args: unknown[]) => {
 			calls.fresh++;
 			calls.args.push(args);
 			events.push("fresh-syntax");
 			return accept ? result : undefined;
 		},
-		checkAbort: () => {},
+		checkAbort: (): void => {},
 		bindMethod: (owner: Record<string, any>, key: string) => owner[key].bind(owner),
-		snapshotCall: <T>(call: () => Promise<T>) => call(),
-		snapshotRoleReadable: () => true,
+		snapshotCall: <T>(call: () => Promise<T>): Promise<T> => call(),
+		snapshotRoleReadable: (): boolean => true,
 		decodeSnapshotManifest: () => ({ manifest: { totalBytes: payload.length }, chunks: [descriptor] }),
 		snapshotQuarantineContract: { limits: {} },
 		snapshotChunkDigest: (_index: number, bytes: Uint8Array) => {
@@ -132,8 +132,8 @@ function fixture() {
 		},
 		creatorSnapshotCatalogIdentity: () => ({}),
 		verifiedCreatorSnapshotCatalog: () => ({}),
-		creatorSnapshotProjectionMatches: () => true,
-		requireLaw: (condition: unknown, kind = "chain-invalid") => {
+		creatorSnapshotProjectionMatches: (): boolean => true,
+		requireLaw: (condition: unknown, kind = "chain-invalid"): void => {
 			if (!condition) throw new Refusal({ kind });
 		},
 		Refusal,
@@ -172,16 +172,16 @@ function fixture() {
 		release: actual.release,
 		read: (owner = parsing, targets: any[] | undefined = held) => actual.read(input, target, targets, owner),
 		readFresh: () => actual.read(input, target, held),
-		revoke: () => {
+		revoke: (): void => {
 			current = false;
 		},
-		corrupt: () => {
+		corrupt: (): void => {
 			corrupt = true;
 		},
-		refuse: () => {
+		refuse: (): void => {
 			accept = false;
 		},
-		failReaderRelease: (error: Error) => {
+		failReaderRelease: (error: Error): void => {
 			readerFailure = error;
 		},
 	};
@@ -270,7 +270,7 @@ describe("recovery source snapshot syntax ownership", () => {
 			"authenticateHeldPendingRole",
 		]) {
 			const calls: ts.CallExpression[] = [];
-			const visit = (node: ts.Node) => {
+			const visit = (node: ts.Node): void => {
 				if (ts.isCallExpression(node) && node.expression.getText(ast) === "readTarget") calls.push(node);
 				ts.forEachChild(node, visit);
 			};

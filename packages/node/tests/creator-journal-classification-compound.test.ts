@@ -22,7 +22,7 @@ function select<T extends ts.Node>(root: ts.Node, predicate: (node: ts.Node) => 
 	};
 	visit(root);
 	if (found.length !== 1) throw Error(`PRIVATE_STATEMENT_NOT_UNIQUE:${found.length}`);
-	return found[0]!;
+	return found[0];
 }
 function declaration(name: string): string {
 	return select(
@@ -84,11 +84,12 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 		journalRetirementFrameDigest,
 		// Genuine target custody is a controlled premise of this source-owner
 		// model; exercise its original checks/releases after their private move.
-		checkHeldTarget: (target: { check(): Promise<void> }) => target.check(),
-		releaseHeldTarget: (target: { release(): Promise<void> }) => target.release(),
-		closedRetirementHex: (value: string) => Uint8Array.from(value.match(/../gu)!, (pair) => Number.parseInt(pair, 16)),
-		bindMethod: (owner: Record<string, (...args: any[]) => unknown>, name: string) => owner[name]!.bind(owner),
-		requireLaw: (ok: unknown, reason = "chain-invalid") => {
+		checkHeldTarget: (target: { check(): Promise<void> }): Promise<void> => target.check(),
+		releaseHeldTarget: (target: { release(): Promise<void> }): Promise<void> => target.release(),
+		closedRetirementHex: (value: string): Uint8Array<ArrayBuffer> =>
+			Uint8Array.from(value.match(/../gu)!, (pair) => Number.parseInt(pair, 16)),
+		bindMethod: (owner: Record<string, (...args: any[]) => unknown>, name: string) => owner[name].bind(owner),
+		requireLaw: (ok: unknown, reason = "chain-invalid"): void => {
 			if (!ok) throw Error(reason);
 		},
 		Refusal: class extends Error {
@@ -96,7 +97,7 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 				super(reason);
 			}
 		},
-		failure: (kind: string) => kind,
+		failure: (kind: string): string => kind,
 		...context,
 	};
 	return Function(
@@ -197,7 +198,7 @@ function fixture(protectedCount = 0, hooks: Hooks = {}) {
 	const state = { actualImage: image, actualFloor: floor, current: true, anchor: true, acceptCharge: true };
 	const charges: Uint8Array[] = [];
 	const accounting = {
-		charge: (bytes: Uint8Array) => {
+		charge: (bytes: Uint8Array): boolean => {
 			charges.push(bytes.slice());
 			return state.acceptCharge;
 		},
@@ -248,7 +249,7 @@ function fixture(protectedCount = 0, hooks: Hooks = {}) {
 		protectedRoleScopes: protectedScopes,
 		authenticatedScopes: [scope, ...protectedJournalScopes],
 		accounting,
-		check: async () => {
+		check: async (): Promise<void> => {
 			counts.full++;
 		},
 	};
@@ -383,7 +384,7 @@ describe("SAME-owner compound closed-journal classification", () => {
 			protectedRoleScopes: [],
 			authenticatedScopes: [scope],
 			accounting: {
-				charge: (raw: Uint8Array) => {
+				charge: (raw: Uint8Array): boolean => {
 					charges.push(raw);
 					return true;
 				},
@@ -598,19 +599,34 @@ describe("SAME-owner compound closed-journal classification", () => {
 						calls.push("acquire-journal");
 						let released = false;
 						return {
-							check: async () => {
+							check: async (): Promise<void> => {
 								if (released) throw Error("native-released");
 							},
-							release: async () => {
+							release: async (): Promise<void> => {
 								released = true;
 								calls.push("release-journal");
 							},
 						};
 					},
 				},
-				ahe: { acquireNativeReadReservation: async () => ({ check: async () => {}, release: async () => {} }) },
-				issuer: { acquireNativeReadReservation: async () => ({ check: async () => {}, release: async () => {} }) },
-				floor: { acquireNativeReadReservation: async () => ({ check: async () => {}, release: async () => {} }) },
+				ahe: {
+					acquireNativeReadReservation: async () => ({
+						check: async (): Promise<void> => {},
+						release: async (): Promise<void> => {},
+					}),
+				},
+				issuer: {
+					acquireNativeReadReservation: async () => ({
+						check: async (): Promise<void> => {},
+						release: async (): Promise<void> => {},
+					}),
+				},
+				floor: {
+					acquireNativeReadReservation: async () => ({
+						check: async (): Promise<void> => {},
+						release: async (): Promise<void> => {},
+					}),
+				},
 			}
 		);
 		expect(result).toEqual({ oldRefused: true, newOwner: true });
@@ -652,7 +668,7 @@ describe("SAME-owner compound closed-journal classification", () => {
 				8,
 				boundary === "current"
 					? {
-							onCurrent: async (count) => {
+							onCurrent: async (count): Promise<void> => {
 								if (count === 2) {
 									entered.open();
 									await resume.promise;
@@ -660,7 +676,7 @@ describe("SAME-owner compound closed-journal classification", () => {
 							},
 						}
 					: {
-							onCloseCheck: async (count) => {
+							onCloseCheck: async (count): Promise<void> => {
 								if (count === 6) {
 									entered.open();
 									await resume.promise;
@@ -715,7 +731,7 @@ describe("SAME-owner compound closed-journal classification", () => {
 	it("refuses local revocation immediately after each awaited native-read boundary", async () => {
 		for (const boundary of ["readiness", "page", "image"]) {
 			let actual: any;
-			const revoke = () => {
+			const revoke = (): void => {
 				actual.revoke();
 			};
 			actual = fixture(
@@ -740,18 +756,18 @@ describe("SAME-owner compound closed-journal classification", () => {
 				8,
 				changed === "image"
 					? {
-							onImage: () => {
+							onImage: (): void => {
 								actual.state.actualImage = { ...actual.state.actualImage, changed: true };
 							},
 						}
 					: changed === "anchor"
 						? {
-								onImage: () => {
+								onImage: (): void => {
 									actual.staleAnchor();
 								},
 							}
 						: {
-								onCurrent: (count) => {
+								onCurrent: (count): void => {
 									if (count !== 2) return;
 									if (changed === "floor")
 										actual.state.actualFloor = { ...actual.state.actualFloor, pending: "changed" };

@@ -105,7 +105,7 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			sourceSequence: 2,
 		};
 		const base = redirectedPlan();
-		const entries = [...base.entries.slice(0, 2), own, base.entries[2]!];
+		const entries = [...base.entries.slice(0, 2), own, base.entries[2]];
 		const plan = issuance.copySettlementPlan({ ...base, entries }, scope) as Plan | undefined;
 		expect(plan === undefined ? undefined : shape(plan)).toEqual([
 			"0:expire",
@@ -115,10 +115,10 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 		]);
 		// Still one entry per row, in one order: the own row first.
 		expect(
-			issuance.copySettlementPlan({ ...base, entries: [...base.entries.slice(0, 2), base.entries[2]!, own] }, scope)
+			issuance.copySettlementPlan({ ...base, entries: [...base.entries.slice(0, 2), base.entries[2], own] }, scope)
 		).toBeUndefined();
 		expect(
-			issuance.copySettlementPlan({ ...base, entries: [...base.entries, base.entries[2]!] }, scope)
+			issuance.copySettlementPlan({ ...base, entries: [...base.entries, base.entries[2]] }, scope)
 		).toBeUndefined();
 		expect(
 			issuance.copySettlementPlan(
@@ -164,9 +164,9 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			"2:expire",
 			`2:inherited@${SOURCE_ROOM}`,
 		]);
-		expect(plan!.entries[2]!.sourceDigest).toEqual(digest(0x42));
-		expect(plan!.entries[2]!.sourceContextDigest).toEqual(context.digest);
-		expect(plan!.entries[3]!.sourceDigest).toEqual(digest(0x12));
+		expect(plan!.entries[2].sourceDigest).toEqual(digest(0x42));
+		expect(plan!.entries[2].sourceContextDigest).toEqual(context.digest);
+		expect(plan!.entries[3].sourceDigest).toEqual(digest(0x12));
 	});
 
 	it("the next install merges an own displaced row beside the inherited source row at its ordinal", async () => {
@@ -181,8 +181,8 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			])
 		);
 		expect(shape(merged)).toEqual(["0:expire", "1:expire", "2:rebase", `2:inherited@${SOURCE_ROOM}`]);
-		expect(merged.entries[2]!.sourceDigest).toEqual(digest(0x42));
-		expect(merged.entries[3]!.sourceDigest).toEqual(digest(0x12));
+		expect(merged.entries[2].sourceDigest).toEqual(digest(0x42));
+		expect(merged.entries[3].sourceDigest).toEqual(digest(0x12));
 	});
 });
 
@@ -198,7 +198,7 @@ function liveFunction(name: string): string {
 	};
 	visit(liveParsed);
 	if (found.length !== 1) throw Error(`PRIVATE_FUNCTION_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(liveParsed);
+	return found[0].getText(liveParsed);
 }
 
 const FENCE = "$drp.author-fence.v1";
@@ -229,7 +229,11 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 	let stored: Plan = redirectedPlan();
 	const read = async () => ({ rows: { issued, outbox, plans: [stored], lineages: [] } });
 	const store = {
-		transactWriteSettlementPlan: async (input: { expectedRevision: number | null; plan: Plan; scope: unknown }) => {
+		transactWriteSettlementPlan: async (input: {
+			expectedRevision: number | null;
+			plan: Plan;
+			scope: unknown;
+		}): Promise<Plan> => {
 			const captured = issuance.captureSettlementPlanWriteInput(input);
 			if (captured.expectedRevision !== stored.revision) throw Error("revision changed");
 			issuance.assertSettlementPlanProgressTransition(stored as never, captured.plan, undefined);
@@ -256,7 +260,7 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 	};
 	const targetTrust = { objectId: TARGET_ROOM, genesisAnchorDigest: "genesis", currentEpoch: 3, profileId: "profile" };
 	const contextFor = {
-		currentRegistration: () => true,
+		currentRegistration: (): boolean => true,
 		readCreatorSettlementSourceAnchor: () => ({ anchorPreimage: encodeCanonical({ aclDigest: "acl" }) }),
 		decodeCanonical,
 		encodeCanonical,
@@ -267,21 +271,21 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		durableIssuancePruningMaintenanceForStore: () => ({ readBoundedRecoveryCensus: read }),
 		ISSUANCE_RETIREMENT_LIMITS: { maxRows: 4096 },
 		AHE_BOUNDED_READ_LIMITS: { maxUnionBytes: 1 << 24 },
-		sameScope: (left: typeof scope, right: typeof scope) =>
+		sameScope: (left: typeof scope, right: typeof scope): boolean =>
 			left.author === right.author && left.objectId === right.objectId,
 		captureCreatorSourceContext: () => context,
-		openCreatorSourceCustody: () => undefined,
-		captureCreatorSourceCompletion: () => {
+		openCreatorSourceCustody: (): undefined => undefined,
+		captureCreatorSourceCompletion: (): never => {
 			throw Error("no completion in this receive");
 		},
 		lowerHexDigest: hex,
-		refreshSettlementSourceAuthorities: () => undefined,
+		refreshSettlementSourceAuthorities: (): undefined => undefined,
 		prepareCreatorRetainedSourceContracts: async () => new Map(),
-		resolveVerifiedCreatorHistoricalIssuance: () => undefined,
-		captureCreatorMemberFrontier: () => undefined,
+		resolveVerifiedCreatorHistoricalIssuance: (): undefined => undefined,
+		captureCreatorMemberFrontier: (): undefined => undefined,
 		ObjectFreeze: Object.freeze,
 		sameBytes,
-		authenticateRetainedSourceVertex: () => undefined,
+		authenticateRetainedSourceVertex: (): undefined => undefined,
 		// Fences 0 and 1 are of older epochs (displaced); fence 2 is the closing epoch's current fence.
 		classifyRebaseRow: (_registration: unknown, row: { authorSequence: number; digest: Uint8Array }) => {
 			const epoch = row.authorSequence === 2 ? 2 : row.authorSequence + 1;
@@ -299,12 +303,12 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 				},
 			};
 		},
-		validRebaseRow: () => true,
+		validRebaseRow: (): boolean => true,
 		snapshotClosedRecord: (value: unknown) => value,
 		AUTHOR_FENCE_ACTION: FENCE,
-		displacedSourceFor: () => undefined,
-		settlementSourceAuthorityRecordFor: () => undefined,
-		rebaseIntents: () => [],
+		displacedSourceFor: (): undefined => undefined,
+		settlementSourceAuthorityRecordFor: (): undefined => undefined,
+		rebaseIntents: (): never[] => [],
 		Uint8ArrayConstructor: Uint8Array,
 		copySettlementPlan: issuance.copySettlementPlan,
 		normalizeSettlementSourceAuthorities: issuance.normalizeSettlementSourceAuthorities,
@@ -341,9 +345,9 @@ function closure(name: string): string {
 		ts.forEachChild(node, visit);
 	};
 	visit(roomParsed);
-	if (found.length !== 1 || found[0]!.initializer === undefined)
+	if (found.length !== 1 || found[0].initializer === undefined)
 		throw Error(`PRIVATE_CLOSURE_NOT_UNIQUE:${name}:${found.length}`);
-	return `const ${name} = ${found[0]!.initializer.getText(roomParsed)};`;
+	return `const ${name} = ${found[0].initializer.getText(roomParsed)};`;
 }
 const mergeCode = ["settlementWindowExpired", "completedSettlementSourcesPruned", "mergedSettlementPlan"]
 	.map(closure)
@@ -372,11 +376,11 @@ async function merge(
 		migrationInviteAuthority: (material: { room: string }) => ({ objectId: material.room }),
 		settlementDisposition: (displaced: { intents: readonly unknown[] }) =>
 			displaced.intents.length === 0 ? undefined : "rebase",
-		bytes: (value: Uint8Array) => value,
+		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
 		encodeCanonical,
 		decodeCanonical,
-		sameSettlementEntry: (left: Entry, right: Entry) => left === right,
+		sameSettlementEntry: (left: Entry, right: Entry): boolean => left === right,
 		settlementSourceContextsForEntries: issuance.settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities: issuance.normalizeSettlementSourceAuthorities,
 		issuanceStore: {

@@ -46,7 +46,7 @@ const bindings = {
 	issuanceRetirementImage,
 	reconstructIssuanceRetirementSourceRows,
 	CLOSED_RETIREMENT_BYTES: { maxBytes: 4194304, maxItems: 65536, maxDepth: 128 },
-	requireLaw: (ok: boolean, reason: string) => {
+	requireLaw: (ok: boolean, reason: string): void => {
 		if (!ok) throw new Error(reason);
 	},
 };
@@ -107,7 +107,10 @@ async function fixture(floorEpoch?: number) {
 		active: null,
 		completed: null,
 	};
-	const census = (value: IssuanceRetirementRows, current: DurableIssuanceRetirementControl | null) =>
+	const census = (
+		value: IssuanceRetirementRows,
+		current: DurableIssuanceRetirementControl | null
+	): Uint8Array<ArrayBufferLike> =>
 		encodeCanonical({
 			nativeIssuance: { rows: value, image: issuanceRetirementImage(value, scope.objectId), control: current },
 		});
@@ -116,7 +119,7 @@ async function fixture(floorEpoch?: number) {
 	const source = {
 		input: { objectId: scope.objectId },
 		summary: {},
-		accounting: { charge: () => true },
+		accounting: { charge: (): boolean => true },
 		census: census(rows, control),
 		aheControl: null,
 		signingRows: [],
@@ -128,7 +131,7 @@ async function fixture(floorEpoch?: number) {
 		journalDetails: { collectiblePrefixes: [] },
 		signingDetails: [],
 		// Rule A: the native side row holding a digest rewrite's BEFORE images.
-		acquireIssuance: { readPlanBefore: () => Promise.resolve(planBefore) },
+		acquireIssuance: { readPlanBefore: (): Promise<Uint8Array<ArrayBufferLike> | null> => Promise.resolve(planBefore) },
 		// An unreconstructed source observes the physical journal as its journal (8ab3c8cb).
 		journalPhysical: journal,
 		journalReconstructed: false,
@@ -167,7 +170,7 @@ async function fixture(floorEpoch?: number) {
 		labels,
 		p,
 		cut,
-		dropPlanBefore: () => {
+		dropPlanBefore: (): void => {
 			planBefore = null;
 		},
 	};
@@ -180,7 +183,7 @@ describe.each([
 	it("reconstructs the exact old source only for a matching whole-source retry", async () => {
 		const f = await fixture(floorEpoch);
 		// The rewrite drops the pruned sources' completed entries and keeps the held one (custody).
-		expect(f.target.plans[0]!.entries.map((entry) => entry.sourceSequence)).toEqual([2]);
+		expect(f.target.plans[0].entries.map((entry) => entry.sourceSequence)).toEqual([2]);
 		expect(f.p.planRewrite!.sourceImageDigest).not.toBe(f.p.planRewrite!.targetImageDigest);
 		expect(f.p.planRewrite!.kind).toBe(
 			floorEpoch === undefined ? "v3-issuance-retirement-plan-rewrite-1" : "v3-issuance-retirement-plan-rewrite-2"
@@ -220,7 +223,7 @@ describe.each([
 		await expect(
 			read({ ...active, journal: { ...active.journal, image: { imageDigest: "2".repeat(64) } } }, f.cut)
 		).rejects.toThrow("floor-stale");
-		const changed = { ...f.target, plans: [{ ...f.target.plans[0]!, revision: f.target.plans[0]!.revision + 1 }] };
+		const changed = { ...f.target, plans: [{ ...f.target.plans[0], revision: f.target.plans[0].revision + 1 }] };
 		await expect(read({ ...active, census: f.census(changed, f.completed) }, f.cut)).rejects.toThrow("floor-stale");
 	});
 });

@@ -94,10 +94,10 @@ function heldFactsFixture(
 		decodeCanonical,
 		encodeCanonical,
 		copyCanonicalForAdmittedView,
-		bytesToLowerHex: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
-		sameBytes: (left: Uint8Array, right: Uint8Array) => compareBytes(left, right) === 0,
-		copyDetachedBytes: (bytes: Uint8Array) => Uint8Array.from(bytes),
-		isObject: (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value),
+		bytesToLowerHex: (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex"),
+		sameBytes: (left: Uint8Array, right: Uint8Array): boolean => compareBytes(left, right) === 0,
+		copyDetachedBytes: (bytes: Uint8Array): Uint8Array<ArrayBuffer> => Uint8Array.from(bytes),
+		isObject: (value: unknown): boolean => value !== null && typeof value === "object" && !Array.isArray(value),
 		vertexFactFingerprint: fingerprint,
 		vertexCarryDebug: options.debug ?? ((): boolean => false),
 		VERTEX_NOT_AUTHENTICATED: Object.freeze({ ok: false, reason: "not-authenticated" }),
@@ -159,7 +159,7 @@ describe("held census exact syntax and crypto facts", () => {
 		f.facts.extract(f.input);
 		const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 		const tree = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-		const declaration = (name: string) => {
+		const declaration = (name: string): string => {
 			const found = tree.statements.find(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
@@ -192,8 +192,8 @@ describe("held census exact syntax and crypto facts", () => {
 			creatorReplayReads: registry,
 			readCreatorReplayRows: read,
 			createCreatorCensusVertexFacts: create,
-			creatorReplayCommitment: () => ({ digest: "commitment", rowCount: 1, byteCharge: rows[0]!.byteCharge }),
-			sameBytes: (a: Uint8Array, b: Uint8Array) => compareBytes(a, b) === 0,
+			creatorReplayCommitment: () => ({ digest: "commitment", rowCount: 1, byteCharge: rows[0].byteCharge }),
+			sameBytes: (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0,
 		};
 		const js = ts.transpileModule(
 			`${declaration("sealCreatorReplay")}\n${declaration("sealCreatorDurableReplay")}\nreturn sealCreatorDurableReplay;`,
@@ -215,9 +215,9 @@ describe("held census exact syntax and crypto facts", () => {
 		expect(await first.verify()).toBe(true);
 		expect(await second.verify()).toBe(true);
 		expect(read.mock.calls.length - before).toBe(2);
-		rows[0]!.detachedSignature[0] ^= 1;
+		rows[0].detachedSignature[0] ^= 1;
 		expect(await first.verify()).toBe(false);
-		rows[0]!.detachedSignature[0] ^= 1;
+		rows[0].detachedSignature[0] ^= 1;
 		f.facts.release();
 		expect(registry.get(first).vertexFacts.verify(f.input).digest[0]).toBe(8);
 		expect(f.verify).toHaveBeenCalledTimes(1);
@@ -834,11 +834,11 @@ describe("same-owner explicit readiness refresh custody", () => {
 		};
 		const input = {
 			promotionContext: { catalog: {} },
-			readOrdinaryApplicationResourceBound: () => {},
+			readOrdinaryApplicationResourceBound: (): void => {},
 			storageIncarnation: "incarnation",
 			snapshotStore: {},
 			ordinaryFinishingWindow: { maxAdditionalLocalRows: 5 },
-			prospectiveSettlementPreview: () => {},
+			prospectiveSettlementPreview: (): void => {},
 		};
 		const acquire = vi.fn(async () => {
 			calls.push("fresh-proof");
@@ -856,7 +856,7 @@ describe("same-owner explicit readiness refresh custody", () => {
 		const bindings = {
 			resolveCreatorOrdinaryIssuanceRuntimeHold: resolver,
 			releaseCreatorOrdinaryIssuanceRuntimeHold: releaseHold,
-			isCreatorOrdinarySourceCapacityRefusal: (value: unknown) => value === capacityRefusal,
+			isCreatorOrdinarySourceCapacityRefusal: (value: unknown): boolean => value === capacityRefusal,
 			acquireCreatorOrdinaryIssuanceMaintenanceProof: acquire,
 			prepareCreatorOrdinaryIssuanceProofSourceReadiness: prepare,
 		};
@@ -996,7 +996,7 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 				nativeChildren = new Set([child]),
 				registration = {};
 			const facts = {
-				check: () => {
+				check: (): void => {
 					if (!state.alive) throw Error("runtime revoked");
 				},
 			};
@@ -1017,7 +1017,7 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 			};
 			const js = ts.transpileModule(
 				`let nativeIssuanceCapture=state.native,issuanceBorrowAvailable=state.available;
-			 const method=${matches[0]!.getText(tree)};return {method,replaceNative:()=>{nativeIssuanceCapture={rows:{},control:null};}};`,
+			 const method=${matches[0].getText(tree)};return {method,replaceNative:()=>{nativeIssuanceCapture={rows:{},control:null};}};`,
 				{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 			).outputText;
 			return {
@@ -1122,20 +1122,20 @@ describe("mandatory fence immutable source handoff", () => {
 					return { proof };
 				},
 				captureCreatorOrdinaryIssuanceProofSourceForFence: capture,
-				captureCreatorOrdinaryIssuanceProofSource: () => {
+				captureCreatorOrdinaryIssuanceProofSource: (): never => {
 					throw Error("not ordinary operation authority");
 				},
 				chargeCreatorIssuanceMaintenanceQuote: charge,
-				report: () => {
+				report: (): void => {
 					events.push("observe");
 				},
 				// The job's host checkpoint between cold quote spans; its budget never expires here.
-				cooperate: async () => undefined,
+				cooperate: async (): Promise<undefined> => undefined,
 			};
 			const js = ts.transpileModule(
 				`return (async()=>{let quote,ordinaryProofSource,ordinaryTemplateReady=false;
 			 const ordinaryDomain=false,{input,planEffect,receivedReceipt}=state;
-			 ${matches[0]!.getText(tree)}
+			 ${matches[0].getText(tree)}
 			 return {quote,ordinaryProofSource,ordinaryTemplateReady};})();`,
 				{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 			).outputText;
@@ -1157,8 +1157,8 @@ describe("mandatory fence immutable source handoff", () => {
 		expect(f.capture).toHaveBeenCalledExactlyOnceWith(f.proof, f.unsignedBytes);
 		// No ordinary source reaches the compiler on the fence path (the source argument), and the
 		// fence capture is not the retained source, so no first compile is deferred.
-		expect(f.charge.mock.calls[0]![3]).toBeUndefined();
-		expect(f.charge.mock.calls[0]![4]).toBe(false);
+		expect(f.charge.mock.calls[0][3]).toBeUndefined();
+		expect(f.charge.mock.calls[0][4]).toBe(false);
 		expect(result.ordinaryProofSource).toBe(f.hint);
 		expect(result.ordinaryTemplateReady).toBe(false);
 		for (const unsupported of ["replacement", "received", "archive", "no-bound"] as const) {
@@ -1201,9 +1201,9 @@ describe("same-held census immutable input reuse", () => {
 			await store.close();
 			await new Promise<void>((resolve, reject) => {
 				const request = indexedDB.deleteDatabase(`${primaryDatabaseName}--drp-issuance-v1`);
-				request.onsuccess = () => resolve();
-				request.onerror = () => reject(request.error);
-				request.onblocked = () => reject(Error("frozen browser facade cleanup blocked"));
+				request.onsuccess = (): void => resolve();
+				request.onerror = (): void => reject(request.error);
+				request.onblocked = (): void => reject(Error("frozen browser facade cleanup blocked"));
 			});
 		}
 	});
@@ -1298,7 +1298,7 @@ describe("same-held census immutable input reuse", () => {
 				resolveV3AuthorizedAuthor: () => state.key,
 				captureCreatorOrdinaryDimensionIntegrity: (value: unknown) => {
 					const bytes = encodeCanonical(value);
-					return () => {
+					return (): boolean => {
 						try {
 							return compareBytes(encodeCanonical(value), bytes) === 0;
 						} catch {
@@ -1328,7 +1328,7 @@ describe("same-held census immutable input reuse", () => {
 		const f = fixture(),
 			check = f.make();
 		expect(check).toBeTypeOf("function");
-		f.captured.pages[0]!.bytes.fill(255);
+		f.captured.pages[0].bytes.fill(255);
 		f.captured.pages.length = 0;
 		expect(await check(f.held)).toBe(true);
 		expect(await check(f.held)).toBe(true);
@@ -1367,7 +1367,7 @@ describe("same-held census immutable input reuse", () => {
 	it("reuses only a verified same-held journal image, preserving fresh graph, charge, key and mutable-leaf checks", async () => {
 		const f = fixture(),
 			currency = vi.fn(async () => true as boolean | undefined);
-		(f.captured as any).nativeCurrent = { checkCurrent: async () => true };
+		(f.captured as any).nativeCurrent = { checkCurrent: async (): Promise<boolean> => true };
 		const check = f.make(currency);
 		expect(await check(f.held)).toBe(true);
 		expect(await check(f.held)).toBe(true);
@@ -1396,8 +1396,8 @@ describe("same-held census immutable input reuse", () => {
 	it("keeps journal currency unarmed until full verification, and refuses to reuse released or changed native owners", async () => {
 		const check = executeLiveOwner<any>(["checkCreatorHeldRecoveryJournal"], "checkCreatorHeldRecoveryJournal", {});
 		const state = { alive: true },
-			held = { available: () => state.alive },
-			producer = () => {},
+			held = { available: (): boolean => state.alive },
+			producer = (): void => {},
 			owner = { readRetirementImage: producer };
 		const native = vi.fn(async () => ({ ok: true, value: null }));
 		const current = { held, owner, producer, probe: { checkCurrent: native }, verified: false },
@@ -1410,7 +1410,7 @@ describe("same-held census immutable input reuse", () => {
 		expect(await check(current, { ...held }, registration)).toBeUndefined();
 		native.mockResolvedValueOnce({ ok: false } as any);
 		expect(await check(current, held, registration)).toBeUndefined();
-		owner.readRetirementImage = () => {};
+		owner.readRetirementImage = (): void => {};
 		expect(await check(current, held, registration)).toBeUndefined();
 		owner.readRetirementImage = producer;
 		let finish!: (value: { ok: true; value: null }) => void;
@@ -1432,7 +1432,7 @@ describe("same-held census immutable input reuse", () => {
 				check = f.make();
 			if (change === "replay") f.state.replay = false;
 			else if (change === "control") (f.state.native as any).control = { revision: 1 };
-			else f.state.native.rows.issued[0]![change][0] ^= 1;
+			else f.state.native.rows.issued[0][change][0] ^= 1;
 			expect(await check(f.held), change).toBe(false);
 		}
 	});
@@ -1484,11 +1484,11 @@ describe("same-held census immutable input reuse", () => {
 	it("treats optional context/view encoding failures as misses but preserves native and replay errors", async () => {
 		const malformed = fixture(),
 			check = malformed.make();
-		malformed.registration.authorization.value.nonCanonical = () => 1;
+		malformed.registration.authorization.value.nonCanonical = (): number => 1;
 		expect(await check(malformed.held)).toBeUndefined();
 		const view = fixture(),
 			viewCheck = view.make();
-		view.page.mockResolvedValueOnce([{ nonCanonical: () => 1 }]);
+		view.page.mockResolvedValueOnce([{ nonCanonical: (): number => 1 }]);
 		expect(await viewCheck(view.held)).toBeUndefined();
 		for (const port of ["read", "page", "replay"] as const) {
 			const f = fixture(),
@@ -1579,7 +1579,7 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" = "pin
 		scopes = new Map();
 	const bindings = {
 		checkpoint: createWorkCheckpoint(),
-		live: () => true,
+		live: (): boolean => true,
 		registration,
 		nativeRows,
 		currentTrust: { genesisAnchorDigest: "genesis" },
@@ -1595,9 +1595,9 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" = "pin
 		authenticatedSettlementSourceRow: settled,
 		settlementFrontierFromHistory: settlement,
 		creatorIssuanceCensusFields: fields,
-		lowerHexDigest: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
+		lowerHexDigest: (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex"),
 	};
-	const code = ts.transpileModule(`${capture.getText(tree)}\n${loop[0]!.getText(tree)}\nreturn {rows, scopes};`, {
+	const code = ts.transpileModule(`${capture.getText(tree)}\n${loop[0].getText(tree)}\nreturn {rows, scopes};`, {
 		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 	}).outputText;
 	const run = () =>
@@ -1633,11 +1633,11 @@ describe("hidden native outbox census verification facts", () => {
 			expect(f.count).toHaveBeenCalledExactlyOnceWith(f.historical, f.native.authorSequence);
 			for (const authenticate of [f.pinned, f.covered, f.settled]) {
 				expect(authenticate).toHaveBeenCalledTimes(1);
-				expect(authenticate.mock.calls[0]!.at(-1)).toBe(f.vertexFacts);
+				expect(authenticate.mock.calls[0].at(-1)).toBe(f.vertexFacts);
 			}
-			expect(f.covered.mock.calls[0]![4]).toBe("historical");
-			expect(f.settled.mock.calls[0]![7]).toBe(f.frontier);
-			expect(f.fields.mock.calls[0]![4]).toBe(
+			expect(f.covered.mock.calls[0][4]).toBe("historical");
+			expect(f.settled.mock.calls[0][7]).toBe(f.frontier);
+			expect(f.fields.mock.calls[0][4]).toBe(
 				kind === "pinned" ? "pinned-genesis" : kind === "covered" ? "covered-historical" : "filtered-settlement-source"
 			);
 		}
@@ -1757,8 +1757,8 @@ describe("same adoption verification facts through original close custody", () =
 			vertexFacts: historicalIssuance.vertexFacts,
 			pendingIngress: new Map(),
 			pendingIngressBytes: 0,
-			networkNode: { unsubscribe() {} },
-			messageQueueManager: { close() {} },
+			networkNode: { unsubscribe(): void {} },
+			messageQueueManager: { close(): void {} },
 			queueId: "q",
 			topic: "topic",
 		});
@@ -1841,7 +1841,7 @@ describe("same adoption verification facts through original close custody", () =
 		};
 		visit(owner);
 		expect(replacements).toHaveLength(1);
-		const code = ts.transpileModule(replacements[0]!.getText(parsed), {
+		const code = ts.transpileModule(replacements[0].getText(parsed), {
 			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 		}).outputText;
 		const retire = executeLiveOwner<(registration: unknown) => void>(

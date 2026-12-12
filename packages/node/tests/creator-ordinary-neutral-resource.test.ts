@@ -63,7 +63,7 @@ describe("room-local finishing-window preparation policy", () => {
 			};
 		// SAME room input snapshot: caller replacement does not replace its policy.
 		const application = Object.freeze({ ...configured });
-		configured.ordinaryFinishingWindow = () => {
+		configured.ordinaryFinishingWindow = (): never => {
 			throw new Error("caller replacement");
 		};
 		expect(select(application, { objectId: "room", epoch: 0 })).toBe(startup);
@@ -106,7 +106,7 @@ describe("room-local finishing-window preparation policy", () => {
 				ts.isFunctionDeclaration(node) && node.getText(roomTree).includes("bindCurrentCreatorClose = (plane)")
 		);
 		expect(bindOwners).toHaveLength(1);
-		expect(bindOwners[0]!.getText(roomTree)).toContain('reason: "CREATOR_ORDINARY_FINISHING_WINDOW_INVALID"');
+		expect(bindOwners[0].getText(roomTree)).toContain('reason: "CREATOR_ORDINARY_FINISHING_WINDOW_INVALID"');
 	});
 });
 
@@ -136,14 +136,14 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 	const proof = {
 		accounting: {
 			chargedBytes: 64,
-			charge(bytes: Uint8Array) {
+			charge(bytes: Uint8Array): boolean {
 				if (!chargedKnown.some((prior) => compareBytes(prior, bytes) === 0)) {
 					chargedKnown.push(bytes.slice());
 					this.chargedBytes += bytes.byteLength;
 				}
 				return true;
 			},
-			chargeUnknownEncodedLength(length: number) {
+			chargeUnknownEncodedLength(length: number): boolean {
 				this.chargedBytes += length;
 				return true;
 			},
@@ -212,7 +212,7 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 							throw new Error("window accessor invoked");
 						},
 					});
-				if (state.extraProjection) result.unowned = () => undefined;
+				if (state.extraProjection) result.unowned = (): undefined => undefined;
 				return result;
 			},
 		}
@@ -224,7 +224,7 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 		sourceFacts = { capacity };
 	const runtime = {
 		captureApplicationResourceCursor: () => (state.cursorAvailable ? {} : undefined),
-		readApplicationResourceDelta: () => [],
+		readApplicationResourceDelta: (): never[] => [],
 		resolveCurrentDimensions: (current: unknown) => (state.current ? current : undefined),
 	};
 	const owner = {
@@ -232,7 +232,7 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 		frame,
 		runtime,
 		numerical: {},
-		check: async () => {
+		check: async (): Promise<void> => {
 			state.checks++;
 			events.push(`check:${state.checks}`);
 			if (!frame.alive || state.checks === state.failCheck) throw new Error("original-native-currentness");
@@ -304,7 +304,7 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 						unknownEncodedLengths: [64, 128],
 						fullFutureProofEnvelopeByteLengths: [128, 256, 512, 1024],
 					},
-					commit: () => {
+					commit: (): void => {
 						events.push("commit");
 						state.commits++;
 						capacity.template = { delivered: true };
@@ -628,7 +628,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 		for (const version of ["current", "predecessor"] as const) {
 			const filename = version === "current" ? "zone-catalog-material.json" : "zone-catalog-predecessor-material.json";
 			const data = JSON.parse(readFileSync(new URL(`../../../examples/grid/src/${filename}`, import.meta.url), "utf8"));
-			const bytes = (hex: string) => Uint8Array.from(Buffer.from(hex, "hex"));
+			const bytes = (hex: string): Uint8Array<ArrayBuffer> => Uint8Array.from(Buffer.from(hex, "hex"));
 			const catalog = openTrustedBlueprintCatalogBytes({
 				catalogBytes: bytes(data.catalogBytes),
 				assets: Object.fromEntries(Object.entries(data.assets).map(([key, value]) => [key, bytes(value as string)])),
@@ -776,11 +776,11 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			const oldProgram = f.capacity.template;
 			if (change === "currency") f.state.failCheck = f.state.checks + 2;
 			if (change === "book")
-				f.state.onQuery = () => {
+				f.state.onQuery = (): void => {
 					f.proof.accounting.chargedBytes++;
 				};
 			if (change === "stamp")
-				f.state.onQuery = () => {
+				f.state.onQuery = (): void => {
 					f.state.current = false;
 				};
 			if (change === "revoked") {
@@ -807,7 +807,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 				snapshotQuarantineContract: { limits: { snapshotChunkBytes: 131072 } },
 			}
 		);
-		const reader = () => undefined,
+		const reader = (): undefined => undefined,
 			make = () => ({
 				current: {
 					runtime: {
@@ -854,7 +854,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			if (change === "generation")
 				f.proofFacts.capture.ahe.control = { completed: { generationDrain: { phase: "pending" } } };
 			if (change === "plan") delete f.settlementCapacity;
-			if (change === "reader") f.applicationResource.reader = () => undefined;
+			if (change === "reader") f.applicationResource.reader = (): undefined => undefined;
 			expect(eligible(f, options), change).toBe(false);
 		}
 	});

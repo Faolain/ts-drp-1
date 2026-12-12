@@ -35,9 +35,9 @@ function closure(name: string): string {
 		ts.forEachChild(node, visit);
 	};
 	visit(parsed);
-	if (found.length !== 1 || found[0]!.initializer === undefined)
+	if (found.length !== 1 || found[0].initializer === undefined)
 		throw Error(`PRIVATE_CLOSURE_NOT_UNIQUE:${name}:${found.length}`);
-	return `const ${name} = ${found[0]!.initializer.getText(parsed)};`;
+	return `const ${name} = ${found[0].initializer.getText(parsed)};`;
 }
 const code = ["settlementWindowExpired", "completedSettlementSourcesPruned", "mergedSettlementPlan"]
 	.map(closure)
@@ -90,13 +90,13 @@ async function merge(
 		migrationInviteAuthority: (material: { room: string }) => ({ objectId: material.room }),
 		settlementDisposition: (displaced: { intents: readonly unknown[] }) =>
 			displaced.intents.length === 0 ? undefined : "rebase",
-		bytes: (value: Uint8Array) => value,
+		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
 		encodeCanonical,
 		canonicalWidth,
 		canonicalValuesEqual,
 		decodeCanonical,
-		sameSettlementEntry: (left: Entry, right: Entry) => left === right,
+		sameSettlementEntry: (left: Entry, right: Entry): boolean => left === right,
 		settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities,
 		issuanceStore: {
@@ -197,7 +197,7 @@ describe("settlement plan on a redirected session: an own row's entry names no s
 			new Map([[0, 1]])
 		);
 		expect(shape(merged)).toEqual(["0:expire", "1:expire", "2:inherited"]);
-		expect(merged.entries[1]!.sourceContextDigest).toEqual(CONTEXT);
+		expect(merged.entries[1].sourceContextDigest).toEqual(CONTEXT);
 	});
 
 	it("writes an own displaced move's entry with no source room, so its replacement owner can replace it", async () => {

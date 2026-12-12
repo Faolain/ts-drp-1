@@ -232,7 +232,7 @@ const parsed = (rows: Uint8Array[]) =>
 		return { raw, frame, key: frame[1], row: frame[2] };
 	});
 const currentKey = JSON.stringify([scope.objectId, scope.epoch, scope.anchorDigest]);
-const parameters = (groups: Map<string, any>, replay?: any[]) =>
+const parameters = (groups: Map<string, any>, replay?: any[]): Map<string, number> =>
 	new Map(
 		[...groups.entries()].flatMap(
 			([key, group], index) =>
@@ -285,7 +285,7 @@ function frames(count: number, sql: boolean, received = false): Uint8Array[] {
 	);
 }
 const historicalScope = { ...scope, epoch: 0 };
-const historical = (rows: Uint8Array[]) =>
+const historical = (rows: Uint8Array[]): Uint8Array<ArrayBufferLike>[] =>
 	rows.map((bytes) => {
 		const frame = decodeCanonical(bytes) as any[];
 		frame[1][1] = 0;
@@ -349,7 +349,7 @@ describe("original all-local classifier page resource geometry", () => {
 		])
 			expect(original.replay({ ...basis, ...changed })).toBeUndefined();
 		expect(original.replay({ ...basis, cuts: [{ ...cuts[0], objectId: "foreign-room" }] })).toBeUndefined();
-		const key = (item: any) => JSON.stringify([item.objectId, item.epoch, item.anchorDigest]),
+		const key = (item: any): string => JSON.stringify([item.objectId, item.epoch, item.anchorDigest]),
 			owner = { maintenanceResourceFacts: { ordinaryJournalReplayScopes: replay } };
 		expect(original.collectible(owner, key(currentScope))).toBe(0);
 		expect(original.collectible(owner, key({ objectId: scope.objectId, epoch: 0, anchorDigest: genesis }))).toBe(1);
@@ -470,7 +470,7 @@ describe("original all-local classifier page resource geometry", () => {
 				expect(result?.get("group.0.items")).toBe(current.rows[0].items);
 				expect(result?.get("group.0.depth")).toBe(current.rows[0].maxDepth);
 				expect(result?.get("pages")).toBe(geometry([group.pageCount, 1]).pages.reduce((a, b) => a + b, 0));
-				if (received) expect(group.receivedFrameByteLengths).toContain(raw[0]!.byteLength);
+				if (received) expect(group.receivedFrameByteLengths).toContain(raw[0].byteLength);
 			}
 		expect(cold.groups.get(currentKey)!.receivedFrameByteLengths).toEqual([]);
 	});

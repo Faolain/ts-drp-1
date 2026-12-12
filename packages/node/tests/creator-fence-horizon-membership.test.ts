@@ -26,7 +26,7 @@ const header = (material: Material, next: number, membership: number) => ({
 	exactCanonicalParametersCarrierBytes: material.install.exactCanonicalParametersCarrierBytes,
 	...(membership === 0 ? {} : { closedMembershipBytes: new Uint8Array(membership) }),
 });
-const digestOf = (scope: Scope, ordinal: number) =>
+const digestOf = (scope: Scope, ordinal: number): string =>
 	Buffer.from(
 		canonical.hashDomain("ts-drp/journal-horizon-fixture/v1", canonical.encodeCanonical({ scope, ordinal }))
 	).toString("hex");
@@ -45,7 +45,7 @@ const localRow = (scope: Scope, journalSequence: number, authorSequence: number)
 	localAuthor: author,
 	localAuthorSequence: authorSequence,
 });
-const frame = (table: string, scope: Scope, value: unknown, ordinal?: number) =>
+const frame = (table: string, scope: Scope, value: unknown, ordinal?: number): Uint8Array<ArrayBufferLike> =>
 	codec.journalRetirementCanonicalRow(
 		table,
 		[scope.objectId, scope.epoch, scope.anchorDigest, ...(ordinal === undefined ? [] : [ordinal])],
@@ -56,7 +56,10 @@ const install = (material: Material) => ({
 	exactCanonicalAnchorPreimageBytes: material.bytes,
 	exactCanonicalParametersCarrierBytes: material.install.exactCanonicalParametersCarrierBytes,
 });
-const phaseBytes = (phase: codec.JournalFutureNativeWidths) => [phase.canonicalRowsBytes, phase.nativeImageBytes];
+const phaseBytes = (phase: codec.JournalFutureNativeWidths): number[] => [
+	phase.canonicalRowsBytes,
+	phase.nativeImageBytes,
+];
 
 it("the fence horizon reserved in epoch E covers the E+2 adoption fence after epoch E+1 closes with its fence alone", () => {
 	const epoch = 2,
@@ -108,8 +111,8 @@ it("the fence horizon reserved in epoch E covers the E+2 adoption fence after ep
 	] as const) {
 		const [boundRows, boundImage] = phaseBytes(bound),
 			[actualRows, actualImage] = phaseBytes(actual);
-		expect(boundRows, "the horizon's canonical rows dominate the chained journal").toBeGreaterThanOrEqual(actualRows!);
-		expect(boundImage, "the horizon's native image dominates the chained journal").toBeGreaterThanOrEqual(actualImage!);
+		expect(boundRows, "the horizon's canonical rows dominate the chained journal").toBeGreaterThanOrEqual(actualRows);
+		expect(boundImage, "the horizon's native image dominates the chained journal").toBeGreaterThanOrEqual(actualImage);
 		expect(bound.rowCount).toBeGreaterThanOrEqual(actual.rowCount);
 		expect(bound.scopeCount).toBeGreaterThanOrEqual(actual.scopeCount);
 	}

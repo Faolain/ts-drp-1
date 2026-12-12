@@ -193,7 +193,7 @@ function acquisitionVariable(name: string): string {
 		(node) => ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
 	) as ts.VariableDeclaration[];
 	if (declarations.length !== 1) throw new Error(`missing original acquisition guard: ${name}`);
-	const list = declarations[0]!.parent,
+	const list = declarations[0].parent,
 		statement = list.parent;
 	if (!ts.isVariableStatement(statement)) throw new Error(`invalid original acquisition guard: ${name}`);
 	return statement.getText(tree);
@@ -234,7 +234,7 @@ function guardFixture() {
 		if (!accepted) throw new Error(code);
 	};
 	const owned = ["issuer", "ahe", "floor", "journal", "snapshot"].map((name) => ({
-		check: async () => {
+		check: async (): Promise<void> => {
 			events.push(`held:${name}`);
 			await state.onHeldCheck?.(name);
 			if (state.childFailure === name) throw new Error(`closed:${name}`);
@@ -245,7 +245,7 @@ function guardFixture() {
 			events.push("source");
 			return state.sourceCurrent ? identity : {};
 		},
-		checkWhile: async (read: () => Promise<void>, actualSigning: object) => {
+		checkWhile: async (read: () => Promise<void>, actualSigning: object): Promise<void> => {
 			expect(actualSigning).toBe(signing);
 			events.push("runtime:before", "signing:before");
 			if (state.runtimeClosed) throw new Error("runtime-closed");
@@ -304,9 +304,9 @@ function guardFixture() {
 			},
 		},
 		objectId: { value: "room" },
-		snapshotOwnerReadable: (_input: unknown, value: { ready: boolean }) => value.ready,
+		snapshotOwnerReadable: (_input: unknown, value: { ready: boolean }): boolean => value.ready,
 		snapshotCall: (read: () => Promise<unknown>) => read(),
-		bindMethod: (owner: Record<string, (...args: unknown[]) => unknown>, name: string) => owner[name]!.bind(owner),
+		bindMethod: (owner: Record<string, (...args: unknown[]) => unknown>, name: string) => owner[name].bind(owner),
 		readFloor: async () => {
 			events.push("floor:current");
 			return state.floor;
@@ -322,16 +322,16 @@ function guardFixture() {
 			events.push("journal:current");
 			return {};
 		},
-		checkAbort: (signal: typeof state) => {
+		checkAbort: (signal: typeof state): void => {
 			events.push("abort");
 			if (signal.aborted) throw new Error("aborted");
 		},
-		closedRetirementEqual: (left: unknown, right: unknown) =>
+		closedRetirementEqual: (left: unknown, right: unknown): boolean =>
 			bytesEqual(encodeCanonical(left), encodeCanonical(right)) === 0,
 		closedRetirementBytes: encodeCanonical,
 		compareBytes: bytesEqual,
 		pointProbe: {
-			checkCurrent: async () => {
+			checkCurrent: async (): Promise<boolean> => {
 				events.push("issuer:current");
 				return state.issuerCurrent;
 			},
@@ -388,7 +388,7 @@ function dimensionFixture() {
 		]
 			.map((name) => declaration(name).getText(tree))
 			.join("\n")}
-		const proof = {accounting, readCurrentDimensions: ${assignments[0]!.initializer.getText(tree)}}; return proof;`,
+		const proof = {accounting, readCurrentDimensions: ${assignments[0].initializer.getText(tree)}}; return proof;`,
 		{
 			capturedFrame: fixture.capturedFrame,
 			runtime,
@@ -424,7 +424,7 @@ function proofDataFixture() {
 		reader = {
 			generations: [{ closure: [] }],
 			blobs: [{ ref: { digest: "blob", byteLength: 2 }, bytes: Uint8Array.of(7, 8) }],
-			release: async () => {},
+			release: async (): Promise<void> => {},
 		};
 	const frame = { alive: true, reader, accounting, pending: new Set(), headerConsumersRevoked: false };
 	const state = { runtime: true, detachments: 0, ended: 0 },
@@ -557,13 +557,13 @@ describe("ordinary proof explicit detached DATA", () => {
 
 describe("ordinary source immutable numerical facts", () => {
 	it("keeps the original boundary author maximum and combines fresh authenticated current/native authors without reparsing PRE", () => {
-		const variable = (owner: string, name: string) => {
+		const variable = (owner: string, name: string): string => {
 			const found = nodesWithin(
 				declaration(owner),
 				(node) => ts.isVariableDeclaration(node) && node.name.getText(tree) === name
 			) as ts.VariableDeclaration[];
 			if (found.length !== 1) throw Error(`missing actual numerical fact:${owner}:${name}`);
-			return found[0]!.initializer!.getText(tree);
+			return found[0].initializer!.getText(tree);
 		};
 		const primitive = (value: string) => ({ byteLength: encodeCanonical(value).byteLength, items: 1, maxDepth: 0 });
 		const maximum = (...values: { byteLength: number; items: number; maxDepth: number }[]) => ({
@@ -621,7 +621,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 		const f = guardFixture(),
 			entered = deferred(),
 			resume = deferred();
-		f.state.onHeldCheck = async (name) => {
+		f.state.onHeldCheck = async (name): Promise<void> => {
 			if (name === "issuer") {
 				entered.finish();
 				await resume.promise;
@@ -647,11 +647,11 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 			resume = deferred(),
 			first = new Error("first-owner"),
 			second = new Error("later-owner");
-		f.bindings.owned[0]!.check = () => {
+		f.bindings.owned[0].check = (): never => {
 			f.events.push("first:throw");
 			throw first;
 		};
-		f.state.onHeldCheck = async (name) => {
+		f.state.onHeldCheck = async (name): Promise<void> => {
 			if (name === "ahe") await resume.promise;
 			if (name === "floor") throw second;
 		};
@@ -681,7 +681,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 		const f = guardFixture(),
 			entered = deferred(),
 			resume = deferred();
-		f.state.onCurrency = async () => {
+		f.state.onCurrency = async (): Promise<void> => {
 			entered.finish();
 			await resume.promise;
 		};
@@ -699,7 +699,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 		const f = guardFixture(),
 			entered = deferred(),
 			resume = deferred();
-		f.state.onHeldCheck = async (name) => {
+		f.state.onHeldCheck = async (name): Promise<void> => {
 			if (name === "issuer") {
 				entered.finish();
 				await resume.promise;
@@ -721,13 +721,13 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 			resume = deferred(),
 			first = new Error("currency-failure"),
 			later = new Error("head-failure");
-		f.state.onCurrency = async () => {
+		f.state.onCurrency = async (): Promise<never> => {
 			throw first;
 		};
-		f.state.onHead = async () => {
+		f.state.onHead = async (): Promise<never> => {
 			throw later;
 		};
-		f.state.onReadiness = async () => {
+		f.state.onReadiness = async (): Promise<void> => {
 			await resume.promise;
 		};
 		let settled = false;
@@ -758,7 +758,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 				entered = deferred(),
 				resume = deferred();
 			let arithmetic = 0;
-			f.state.onHead = async () => {
+			f.state.onHead = async (): Promise<void> => {
 				entered.finish();
 				await resume.promise;
 			};
@@ -909,7 +909,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 		expect(healthy.capturedFrame.pending.size).toBe(0);
 		for (const changed of ["dimensions", "ledger"] as const) {
 			const fixture = dimensionFixture();
-			fixture.state.onImage = () => {
+			fixture.state.onImage = (): void => {
 				if (changed === "dimensions") fixture.stamp.current = false;
 				else fixture.accounting.chargedBytes++;
 			};
@@ -936,7 +936,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 			const fixture = guardFixture();
 			let installed = 0;
 			if (changed === "currency")
-				fixture.state.onImage = () => {
+				fixture.state.onImage = (): void => {
 					fixture.state.snapshot = { version: 2 };
 				};
 			const task = execute<Promise<unknown>>(
@@ -977,7 +977,9 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 				proofFacts: {
 					runtime: {
 						captureApplicationResourceCursor: () => ({}),
-						readApplicationResourceDelta: () => [encodeCanonical({ operation: { action: "place" } })],
+						readApplicationResourceDelta: (): Uint8Array<ArrayBufferLike>[] => [
+							encodeCanonical({ operation: { action: "place" } }),
+						],
 					},
 				},
 			};
@@ -993,7 +995,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 				{ createIncrementalProjection: () => undefined }
 			);
 			const projection = {
-				advance: () => {
+				advance: (): boolean => {
 					advances++;
 					return true;
 				},
@@ -1007,7 +1009,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 				baseResources: [],
 			};
 			const proof = {
-				check: async () => {
+				check: async (): Promise<void> => {
 					checks++;
 					if (checks === 2 && failed === "currency") throw error;
 				},
@@ -1062,10 +1064,10 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 		const order: string[] = [],
 			run = numericalRead();
 		const owner = {
-			checkReadEligibility: async () => {
+			checkReadEligibility: async (): Promise<void> => {
 				order.push("point");
 			},
-			check: async () => {
+			check: async (): Promise<void> => {
 				order.push("complete");
 			},
 		};

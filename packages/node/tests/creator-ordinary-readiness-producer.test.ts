@@ -18,12 +18,12 @@ import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE } from "../src/internal/creat
 // this unit test. Native integrated scenarios remain required.
 const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 const tree = ts.createSourceFile("producer.ts", source, ts.ScriptTarget.Latest, true);
-function declaration(name: string) {
+function declaration(name: string): string {
 	const nodes = tree.statements.filter(
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (nodes.length !== 1) throw new Error(`missing actual producer:${name}:${nodes.length}`);
-	return nodes[0]!.getText(tree);
+	return nodes[0].getText(tree);
 }
 
 describe("finishing readiness versus a certified window", () => {
@@ -67,7 +67,7 @@ describe("finishing readiness versus a certified window", () => {
 					(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 				);
 				if (found.length !== 1) throw Error(`missing original readiness check:${name}`);
-				return found[0]!.getText(rollback).replace(/^export /, "");
+				return found[0].getText(rollback).replace(/^export /, "");
 			})
 			.join("\n");
 		const owners = new WeakMap<object, unknown>();
@@ -200,11 +200,11 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		afterRead: undefined as undefined | (() => void),
 		issuerWidthError: undefined as Error | undefined,
 	};
-	const accounting = { charge: () => true };
+	const accounting = { charge: (): boolean => true };
 	const calls: any[] = [],
 		cursors = new (class extends WeakMap<object, unknown> {
 			writes = 0;
-			override set(key: object, value: unknown) {
+			override set(key: object, value: unknown): this {
 				this.writes++;
 				return super.set(key, value);
 			}
@@ -215,7 +215,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		sourceBound: true,
 		index: registration.index,
 		graphVersion: 3,
-		live: () => state.live,
+		live: (): boolean => state.live,
 	};
 	const hold = {},
 		facts: any = {
@@ -240,10 +240,10 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 				kind: "ordinary-source-capture",
 				hold,
 				accounting,
-				checkAvailable: () => {
+				checkAvailable: (): void => {
 					if (!compoundState.active || !state.live || !state.owned) throw Error("compound capture revoked");
 				},
-				stage: (commit: () => boolean) => {
+				stage: (commit: () => boolean): void => {
 					if (compoundState.commit) throw Error("duplicate preparation");
 					compoundState.commit = commit;
 				},
@@ -276,9 +276,9 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 		encodeCanonical,
 		decodeCanonical,
 		hashDomain,
-		sameBytes: (a: Uint8Array, b: Uint8Array) => compareBytes(a, b) === 0,
+		sameBytes: (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0,
 		isObject: (value: unknown) => value !== null && typeof value === "object",
-		lowerHexDigest: (value: Uint8Array) => Buffer.from(value).toString("hex"),
+		lowerHexDigest: (value: Uint8Array): string => Buffer.from(value).toString("hex"),
 		settlementProfileFor: (id: string) => (id === "creator-trusted-settlement-v1" ? "v1" : undefined),
 		AHE_BOUNDED_READ_LIMITS: { maxBlobBytes: 786432 },
 		preparedMigrationTargetFloors: new WeakMap(),
@@ -313,7 +313,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 			return { currentClose: 100 };
 		},
 		// Width/source authentication remains a controlled premise in this owner-bracket test.
-		creatorSourceCustodyGeometryForSizing: () => undefined,
+		creatorSourceCustodyGeometryForSizing: (): undefined => undefined,
 		CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE,
 		DurableIssuanceContractError,
 		issuanceCapacityRefusalOf,
@@ -328,7 +328,7 @@ function fixture(profileId = "creator-trusted-v1", oldPayloadBytes = 700) {
 			calls.push(["prepared", ...args]);
 			return Object.freeze({});
 		},
-		creatorOrdinaryNativeControlApplicationFactForSizing: () => {
+		creatorOrdinaryNativeControlApplicationFactForSizing: (): never => {
 			throw new Error("fixture has no outbox controls");
 		},
 	};
@@ -395,19 +395,19 @@ describe("original whole-hold boundary readiness producer", () => {
 			expect(f.cursors.writes).toBe(0);
 		}
 		for (const change of [
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.facts.releasing = true;
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.state.owned = false;
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.state.identity = {};
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.registration.blueprintMachine = {};
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.registration.blueprintMachineIdentity = {};
 			},
 		]) {
@@ -434,7 +434,7 @@ describe("original whole-hold boundary readiness producer", () => {
 				ts.ScriptTarget.Latest,
 				true
 			);
-		const body = (tree: ts.SourceFile, name: string) => {
+		const body = (tree: ts.SourceFile, name: string): string => {
 			const node = tree.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
 			if (!node) throw Error(`missing actual geometry:${name}`);
 			return node.getText(tree).replace(/^export /, "");
@@ -554,13 +554,13 @@ describe("original whole-hold boundary readiness producer", () => {
 			expect(capacity.preimage).toBe(512);
 			expect(capacity.vertex).toBe(512);
 			expect(capacity.fencePreimage).toBe(profile === "creator-trusted-v1" ? 0 : 512);
-			expect(capacity.receivedPreimages).toEqual([f.journal[0]!.exactCanonicalPreimageBytes]);
+			expect(capacity.receivedPreimages).toEqual([f.journal[0].exactCanonicalPreimageBytes]);
 			expect(capacity.receivedPreimages[0].byteLength).toBeGreaterThan(7448);
 			expect(runtime[2]).toEqual(f.journal); // Actual original census-row producer, not a synthetic empty vector.
 			expect(f.calls.find((call) => call[0] === "issuerWidths")[1].rows).toEqual(f.native);
 			expect(encodeCanonical(f.journal)).toEqual(before);
 			const saved = capacity.receivedPreimages[0].slice();
-			f.journal[0]!.exactCanonicalPreimageBytes.fill(0);
+			f.journal[0].exactCanonicalPreimageBytes.fill(0);
 			expect(capacity.receivedPreimages[0]).toEqual(saved);
 		}
 	});
@@ -613,7 +613,7 @@ describe("original whole-hold boundary readiness producer", () => {
 
 	it("joins the existing pending task and never enrolls a cursor after fresh native currency fails", async () => {
 		const f = fixture();
-		f.state.afterRead = () => {
+		f.state.afterRead = (): void => {
 			f.state.live = false;
 		};
 		const task = f.capture(f.hold, f.accounting);
@@ -624,7 +624,7 @@ describe("original whole-hold boundary readiness producer", () => {
 
 	it("does not enroll staged geometry before the caller's final complete custody check succeeds", async () => {
 		const f = fixture();
-		f.state.beforeCheck = () => {
+		f.state.beforeCheck = (): void => {
 			if (f.calls.some((call) => call[0] === "prepared")) {
 				expect(f.geometry.has(f.registration)).toBe(false);
 				throw new Error("final complete custody refused");
@@ -638,26 +638,26 @@ describe("original whole-hold boundary readiness producer", () => {
 
 	it("retains exact owner, revocation, source and machine guards at staged commit without overwriting prior geometry", async () => {
 		for (const change of [
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.facts.releasing = true;
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.state.owned = false;
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.state.identity = {};
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.registration.blueprintMachine = {};
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.registration.blueprintMachineIdentity = {};
 			},
 		]) {
 			const f = fixture(),
 				prior = Object.freeze({ original: true });
 			f.geometry.set(f.registration, prior);
-			f.state.beforeCheck = () => {
+			f.state.beforeCheck = (): void => {
 				if (f.state.checks === 2) change(f);
 			};
 			const result = await f.capture(f.hold, f.accounting);
@@ -691,9 +691,9 @@ function nativeMetadataReadinessFixture() {
 	const originalControl = { revision: 7, sequence: 3, active: null, completed: { preserved: true } };
 	const bindings = {
 		ObjectFreeze: Object.freeze,
-		currentRegistration: (value: object) => value === registration && state.current,
+		currentRegistration: (value: object): boolean => value === registration && state.current,
 		creatorOriginalIssuanceStore: (value: typeof registration) => value.store,
-		sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
+		sameScope: (a: any, b: any): boolean => a.objectId === b.objectId && a.author === b.author,
 		durableIssuancePruningMaintenanceForStore: (owner: object) =>
 			owner !== store || !state.supported
 				? undefined
@@ -704,17 +704,17 @@ function nativeMetadataReadinessFixture() {
 							await state.acquire?.();
 							return {
 								control: originalControl,
-								release: async () => {
+								release: async (): Promise<void> => {
 									calls.push("release");
 									await state.release?.();
 								},
-								prepareFence: () => {
+								prepareFence: (): never => {
 									throw Error("must not prepare retirement");
 								},
-								abortPrepared: () => {
+								abortPrepared: (): never => {
 									throw Error("must not abort retirement");
 								},
-								commitPrepared: () => {
+								commitPrepared: (): never => {
 									throw Error("must not commit retirement");
 								},
 							};
@@ -731,7 +731,13 @@ function nativeMetadataReadinessFixture() {
 		"bindings",
 		`const {${Object.keys(bindings).join(",")}}=bindings;${js}`
 	)(createWorkCheckpoint, yieldToHost, bindings);
-	return { calls, registration, state, originalControl, prepare: () => prepare(registration) as Promise<void> };
+	return {
+		calls,
+		registration,
+		state,
+		originalControl,
+		prepare: (): Promise<void> => prepare(registration) as Promise<void>,
+	};
 }
 
 describe("explicit readiness native metadata preparation", () => {
@@ -745,7 +751,7 @@ describe("explicit readiness native metadata preparation", () => {
 			ready = new Promise<void>((resolve) => {
 				entered = resolve;
 			});
-		f.state.release = async () => {
+		f.state.release = async (): Promise<void> => {
 			entered();
 			await gate;
 		};
@@ -763,22 +769,22 @@ describe("explicit readiness native metadata preparation", () => {
 
 	it("refuses unavailable or mismatched owners before creating metadata", async () => {
 		for (const change of [
-			(f: ReturnType<typeof nativeMetadataReadinessFixture>) => {
+			(f: ReturnType<typeof nativeMetadataReadinessFixture>): void => {
 				f.state.current = false;
 			},
-			(f: ReturnType<typeof nativeMetadataReadinessFixture>) => {
+			(f: ReturnType<typeof nativeMetadataReadinessFixture>): void => {
 				f.registration.receiveOnly = true;
 			},
-			(f: ReturnType<typeof nativeMetadataReadinessFixture>) => {
+			(f: ReturnType<typeof nativeMetadataReadinessFixture>): void => {
 				f.registration.blueprintClosing = true;
 			},
-			(f: ReturnType<typeof nativeMetadataReadinessFixture>) => {
+			(f: ReturnType<typeof nativeMetadataReadinessFixture>): void => {
 				f.registration.operationAdmissionHalted = true;
 			},
-			(f: ReturnType<typeof nativeMetadataReadinessFixture>) => {
+			(f: ReturnType<typeof nativeMetadataReadinessFixture>): void => {
 				f.registration.terminalTransitionQueued = true;
 			},
-			(f: ReturnType<typeof nativeMetadataReadinessFixture>) => {
+			(f: ReturnType<typeof nativeMetadataReadinessFixture>): void => {
 				f.registration.issuanceScope.objectId = "foreign";
 			},
 		]) {
@@ -795,28 +801,28 @@ describe("explicit readiness native metadata preparation", () => {
 
 	it("joins admitted acquisition and release but withholds readiness after revocation or owner changes", async () => {
 		for (const change of [
-			(f: ReturnType<typeof nativeMetadataReadinessFixture>) => {
+			(f: ReturnType<typeof nativeMetadataReadinessFixture>): void => {
 				f.state.current = false;
 			},
-			(f: ReturnType<typeof nativeMetadataReadinessFixture>) => {
+			(f: ReturnType<typeof nativeMetadataReadinessFixture>): void => {
 				f.registration.store = {};
 			},
-			(f: ReturnType<typeof nativeMetadataReadinessFixture>) => {
+			(f: ReturnType<typeof nativeMetadataReadinessFixture>): void => {
 				f.registration.issuanceScope.author = "other";
 			},
-			(f: ReturnType<typeof nativeMetadataReadinessFixture>) => {
+			(f: ReturnType<typeof nativeMetadataReadinessFixture>): void => {
 				f.registration.authorization = { kind: "latched-acl" };
 			},
 		]) {
 			const f = nativeMetadataReadinessFixture();
-			f.state.acquire = async () => {
+			f.state.acquire = async (): Promise<void> => {
 				change(f);
 			};
 			await expect(f.prepare()).rejects.toThrow("owner changed");
 			expect(f.calls).toEqual(["acquire", "release"]);
 		}
 		const f = nativeMetadataReadinessFixture();
-		f.state.release = async () => {
+		f.state.release = async (): Promise<never> => {
 			throw Error("original release failed");
 		};
 		await expect(f.prepare()).rejects.toThrow("original release failed");
@@ -874,18 +880,18 @@ function readinessMaintenanceBoundary() {
 	const lifetimes = new WeakMap<object, object>();
 	const bindings = {
 		ObjectFreeze: Object.freeze,
-		sameHead: (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
-		sameCreatorRoomHead: (a: any, b: any) =>
+		sameHead: (a: unknown, b: unknown): boolean => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
+		sameCreatorRoomHead: (a: any, b: any): boolean =>
 			a.objectId === b.objectId && a.epoch === b.currentEpoch && a.currentAnchorDigest === b.currentAnchorDigest,
-		currentRegistration: (value: object) => value === registration && state.current,
+		currentRegistration: (value: object): boolean => value === registration && state.current,
 		creatorOrdinaryIssuanceRetainedSourceBindings: () => state.sourceBindings,
 		preparedMigrationTargetFloors: new WeakMap(),
-		sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
-		enqueueRegistrationTask: (_: unknown, capture: () => () => Promise<void>) => {
+		sameScope: (a: any, b: any): boolean => a.objectId === b.objectId && a.author === b.author,
+		enqueueRegistrationTask: (_: unknown, capture: () => () => Promise<void>): Promise<void> => {
 			calls.push("enqueue");
 			return state.predecessor.then(capture());
 		},
-		captureCreatorRecoveryRuntime: () => ({ live: () => state.current, sourceBound: state.sourceBound }),
+		captureCreatorRecoveryRuntime: () => ({ live: (): boolean => state.current, sourceBound: state.sourceBound }),
 		sealCreatorRecoveryDependencies: async (...args: any[]) => {
 			expect(args.slice(0, 4)).toEqual([registration, true, undefined, plane]);
 			expect(args.slice(4, 8)).toEqual([undefined, undefined, undefined, undefined]);
@@ -906,11 +912,11 @@ function readinessMaintenanceBoundary() {
 			});
 			return hold;
 		},
-		resolveRecoveryCloseHold: (hold: object, owners: any) => {
+		resolveRecoveryCloseHold: (hold: object, owners: any): object | undefined => {
 			expect(owners).toEqual({ store, liveJournalStore: journal, currentTrust: trust });
 			return lifetimes.get(hold);
 		},
-		consumeCreatorRecoverySourceRetirement: async (_: object, owners: any) => {
+		consumeCreatorRecoverySourceRetirement: async (_: object, owners: any): Promise<never[]> => {
 			expect(owners).toEqual({
 				plane,
 				store,
@@ -940,14 +946,17 @@ function readinessMaintenanceBoundary() {
 		state,
 		// Controlled terminal result of the trusted ORIGINAL reconciliation owner.
 		// runRaw below also exercises incomplete/absent execution handoffs.
-		run: (consume: (seal: () => Promise<object>, requireClosedWorkflowCompletion: boolean) => Promise<void>) =>
+		run: (
+			consume: (seal: () => Promise<object>, requireClosedWorkflowCompletion: boolean) => Promise<void>
+		): Promise<void> =>
 			run(registration, plane, snapshots, async (seal: () => Promise<object>, strict: boolean) => {
 				state.completionModes.push(strict);
 				await consume(seal, strict);
 				return "complete";
 			}) as Promise<void>,
-		runRaw: (consume: (seal: () => Promise<object>, requireClosedWorkflowCompletion: boolean) => Promise<unknown>) =>
-			run(registration, plane, snapshots, consume) as Promise<void>,
+		runRaw: (
+			consume: (seal: () => Promise<object>, requireClosedWorkflowCompletion: boolean) => Promise<unknown>
+		): Promise<void> => run(registration, plane, snapshots, consume) as Promise<void>,
 		// Opt-in pool boundary: identical body, but a pre-entry miss yields.
 		runDeferrable: (
 			consume: (seal: () => Promise<object>, requireClosedWorkflowCompletion: boolean) => Promise<void>
@@ -989,8 +998,8 @@ describe("quiescent readiness maintenance through the original queue", () => {
 		r.graphVersion = 7;
 		const bindings = {
 			ObjectFreeze: Object.freeze,
-			currentRegistration: () => f.state.current,
-			nativeBranchDisplacedSource: () => undefined,
+			currentRegistration: (): boolean => f.state.current,
+			nativeBranchDisplacedSource: (): undefined => undefined,
 		};
 		const js = ts.transpileModule(
 			`${declaration("captureCreatorRecoveryRuntime")}\nreturn captureCreatorRecoveryRuntime;`,
@@ -1035,7 +1044,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 			ready = new Promise<void>((resolve) => {
 				releasing = resolve;
 			});
-		f.state.release = async () => {
+		f.state.release = async (): Promise<void> => {
 			releasing();
 			await wait;
 		};
@@ -1074,37 +1083,37 @@ describe("quiescent readiness maintenance through the original queue", () => {
 
 	it("refuses unsupported, nonquiescent or foreign owners without enqueuing native work", async () => {
 		for (const change of [
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.state.current = false;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.trust.currentEpoch = 2;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.receiveOnly = true;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.blueprintClosing = true;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.blueprintFolded = true;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.pendingIngress.set("pending", {});
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.pendingIngressBytes = 1;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.rebaseSnapshot = [{}];
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.rebaseCursor = 0;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.retainedBootstrapHold = true;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.snapshotReadiness = { owner: {} };
 			},
 		]) {
@@ -1121,22 +1130,22 @@ describe("quiescent readiness maintenance through the original queue", () => {
 
 	it("revokes changed source/context/native owners and joins minted work before leaving admission halted", async () => {
 		for (const change of [
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.state.current = false;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.state.sourceBindings = [{}];
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.liveJournalStore = {};
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.trust.currentAnchorDigest = "different";
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.trust.currentEpoch = 4;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.pendingIngress.set("late", {});
 			},
 		]) {
@@ -1156,16 +1165,16 @@ describe("quiescent readiness maintenance through the original queue", () => {
 
 	it("lets an opt-in pool boundary yield before entry without enqueuing, freezing or halting", async () => {
 		for (const change of [
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.state.current = false;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.blueprintClosing = true;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.pendingIngress.set("pending", {});
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.rebaseCursor = 0;
 			},
 		]) {
@@ -1184,13 +1193,13 @@ describe("quiescent readiness maintenance through the original queue", () => {
 	it("defers a queued opt-in boundary changed before entry, while the original boundary still halts", async () => {
 		for (const deferrable of [true, false])
 			for (const change of [
-				(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+				(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 					f.registration.pendingIngress.set("late", {});
 				},
-				(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+				(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 					f.registration.rebaseCursor = 0;
 				},
-				(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+				(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 					f.trust.currentEpoch = 4;
 				},
 			]) {
@@ -1199,7 +1208,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 				f.state.predecessor = new Promise<void>((resolve) => {
 					enter = resolve;
 				});
-				const consume = async () => {
+				const consume = async (): Promise<never> => {
 					throw Error("must not enter");
 				};
 				const task = deferrable ? f.runDeferrable(consume) : f.run(consume);
@@ -1247,7 +1256,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 			ready = new Promise<void>((resolve) => {
 				entered = resolve;
 			});
-		f.state.release = async () => {
+		f.state.release = async (): Promise<never> => {
 			entered();
 			await wait;
 			throw Error("native join failed");
@@ -1291,7 +1300,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 					ready = new Promise<void>((resolve) => {
 						entered = resolve;
 					});
-				f.state.release = async () => {
+				f.state.release = async (): Promise<void> => {
 					entered();
 					await wait;
 				};
@@ -1327,28 +1336,28 @@ describe("quiescent readiness maintenance through the original queue", () => {
 
 	it("never treats an unrelated halt, malformed active intent, foreign checkpoint or separate reconstruction as readiness recovery", async () => {
 		for (const change of [
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.retirementResumeControl = undefined;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.retirementResumeControl.objectId = "foreign";
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.retirementResumeControl.completed.throughEpoch = 1;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.retirementResumeControl.completed.domains = undefined;
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.retirementResumeControl.active = {};
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.retirementReconstruction = {
 					head: { ...f.registration.payload.trust.head, generationId: "foreign" },
 					roomHead: { objectId: "room", epoch: 3, currentAnchorDigest: "anchor" },
 				};
 			},
-			(f: ReturnType<typeof readinessMaintenanceBoundary>) => {
+			(f: ReturnType<typeof readinessMaintenanceBoundary>): void => {
 				f.registration.retirementReconstruction = {
 					head: { ...f.registration.payload.trust.head },
 					roomHead: { objectId: "room", epoch: 2, currentAnchorDigest: "anchor" },
@@ -1370,16 +1379,16 @@ describe("quiescent readiness maintenance through the original queue", () => {
 
 	it("rejects active recovery with a foreign head, frontier, missing domains or unresolved nominee before entry", async () => {
 		for (const change of [
-			(control: any) => {
+			(control: any): void => {
 				control.active.preparation.head.generationId = "foreign";
 			},
-			(control: any) => {
+			(control: any): void => {
 				control.active.preparation.floorEpoch = 1;
 			},
-			(control: any) => {
+			(control: any): void => {
 				control.active.preparation.domains = undefined;
 			},
-			(control: any) => {
+			(control: any): void => {
 				control.nominee = {};
 			},
 		]) {
@@ -1410,7 +1419,7 @@ describe("quiescent readiness maintenance through the original queue", () => {
 						preparation: { ...original.completed, floorEpoch: 2, head: { ...f.registration.payload.trust.head } },
 					};
 				if (failure === "join")
-					f.state.release = async () => {
+					f.state.release = async (): Promise<never> => {
 						throw Error("native join failed");
 					};
 				await expect(
@@ -1465,23 +1474,27 @@ function terminalJournalAcknowledgement() {
 	const failureKinds = ["retirement-stale", "outcome-unknown", "substrate-failure"];
 	const bindings = {
 		LIVE_JOURNAL_FAILURE_KINDS: failureKinds,
-		checkAbort: () => undefined,
-		requireLaw: (value: unknown, reason: string) => {
+		checkAbort: (): undefined => undefined,
+		requireLaw: (value: unknown, reason: string): void => {
 			if (!value) throw Error(reason);
 		},
 		closedRetirementBytes: encodeCanonical,
-		closedRetirementEqual: (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
+		closedRetirementEqual: (a: unknown, b: unknown): boolean =>
+			compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
 		// Row-by-row journal equality (as strict as one whole-array encode; the harness compares the arrays).
-		closedJournalRowsEqual: (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
-		journalRetirementDrainItemCount: () => 1,
+		closedJournalRowsEqual: (a: unknown, b: unknown): boolean =>
+			compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
+		journalRetirementDrainItemCount: (): number => 1,
 		acknowledgeJournalRetirementDrainControl: (control: any) => ({
 			...control,
 			revision: control.revision + 1,
 			drain: null,
 		}),
-		closedJournalNativeControlCarriers: (read: any) => [encodeCanonical(read.control)],
-		closedJournalReconstructedControlCarriers: (control: any) => [encodeCanonical(control)],
-		joinedClosedRetirementRead: async (read: any, use: () => Promise<void>) => {
+		closedJournalNativeControlCarriers: (read: any): Uint8Array<ArrayBufferLike>[] => [encodeCanonical(read.control)],
+		closedJournalReconstructedControlCarriers: (control: any): Uint8Array<ArrayBufferLike>[] => [
+			encodeCanonical(control),
+		],
+		joinedClosedRetirementRead: async (read: any, use: () => Promise<void>): Promise<void> => {
 			try {
 				await use();
 			} finally {
@@ -1508,7 +1521,7 @@ function terminalJournalAcknowledgement() {
 				control.drain == null
 					? undefined
 					: { control: control.drain.plan.baseControl, image: control.drain.plan.sourceImage },
-			readExactCanonicalRows: () => rows,
+			readExactCanonicalRows: (): Uint8Array<ArrayBufferLike>[] => rows,
 			acknowledgeCompletedDrain: async () => {
 				state.calls.push("ack");
 				for (const kind of failureKinds) expect(state.charges).toContainEqual(encodeCanonical({ ok: false, kind }));
@@ -1517,7 +1530,7 @@ function terminalJournalAcknowledgement() {
 				if (state.loseDelivery) throw Error("native delivery lost");
 				return { ok: true, value: next };
 			},
-			release: async () => {
+			release: async (): Promise<void> => {
 				state.calls.push("release");
 			},
 		};
@@ -1526,7 +1539,7 @@ function terminalJournalAcknowledgement() {
 		state,
 		rows,
 		labels,
-		run: () =>
+		run: (): Promise<void> =>
 			ack({
 				source: {
 					input: {},
@@ -1562,16 +1575,16 @@ describe("terminal completed-drain acknowledgement", () => {
 
 	it("refuses partial, foreign, stale or insufficiently charged acknowledgements before the native attempt", async () => {
 		for (const change of [
-			(f: ReturnType<typeof terminalJournalAcknowledgement>) => {
+			(f: ReturnType<typeof terminalJournalAcknowledgement>): void => {
 				f.state.control.drain.cursor = 0;
 			},
-			(f: ReturnType<typeof terminalJournalAcknowledgement>) => {
+			(f: ReturnType<typeof terminalJournalAcknowledgement>): void => {
 				f.state.control.completed.sourceProofDigest = "foreign";
 			},
-			(f: ReturnType<typeof terminalJournalAcknowledgement>) => {
+			(f: ReturnType<typeof terminalJournalAcknowledgement>): void => {
 				f.state.control.drain.residualImageDigest = "stale";
 			},
-			(f: ReturnType<typeof terminalJournalAcknowledgement>) => {
+			(f: ReturnType<typeof terminalJournalAcknowledgement>): void => {
 				f.state.permit = false;
 			},
 		]) {
@@ -1634,11 +1647,11 @@ function terminalVerificationCustody() {
 				state.aheHeld = true;
 				state.calls.push("ahe-held");
 				return {
-					check: async () => {
+					check: async (): Promise<void> => {
 						expect(state.aheHeld).toBe(true);
 						state.checks++;
 					},
-					release: async () => {
+					release: async (): Promise<void> => {
 						state.calls.push("ahe-release");
 						state.aheHeld = false;
 					},
@@ -1661,7 +1674,7 @@ function terminalVerificationCustody() {
 			state.participants.set(domain, true);
 			return {
 				phase: "completed",
-				release: async () => {
+				release: async (): Promise<void> => {
 					state.calls.push(`release-${domain}`);
 					state.participants.set(domain, false);
 				},
@@ -1676,25 +1689,27 @@ function terminalVerificationCustody() {
 		objectId: "room",
 		expectedAheImage: "ahe",
 		journalPrefixes: [],
-		accounting: { charge: () => true },
+		accounting: { charge: (): boolean => true },
 		acquireCoordinator: async () => {
 			expect(state.aheHeld).toBe(false); // Do not nest a coordinator RW/CAS inside the existing native RO.
-			return { control: coordinator, head, imageDigest: "ahe", release: async () => undefined };
+			return { control: coordinator, head, imageDigest: "ahe", release: async (): Promise<undefined> => undefined };
 		},
 		bindMethod: (owner: any, key: string) => owner[key].bind(owner),
-		requireLaw: (value: unknown, kind: string) => {
+		requireLaw: (value: unknown, kind: string): void => {
 			if (!value) throw Error(kind);
 		},
-		closedRetirementEqual: (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
-		closedJournalRowsEqual: (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
+		closedRetirementEqual: (a: unknown, b: unknown): boolean =>
+			compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
+		closedJournalRowsEqual: (a: unknown, b: unknown): boolean =>
+			compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
 		closedRetirementBytes: encodeCanonical,
 		encodeAheRetirementControl: encodeCanonical,
-		closedJournalNativeControlCarriers: () => [encodeCanonical(null)],
-		checkSourceImage: (actual: string, expected: string) => {
+		closedJournalNativeControlCarriers: (): Uint8Array<ArrayBufferLike>[] => [encodeCanonical(null)],
+		checkSourceImage: (actual: string, expected: string): void => {
 			expect(actual).toBe(expected);
 		},
 	};
-	const js = ts.transpileModule(`return ${matches[0]!.getText(rollback)};`, {
+	const js = ts.transpileModule(`return ${matches[0].getText(rollback)};`, {
 		compilerOptions: { target: ts.ScriptTarget.ES2022 },
 	}).outputText;
 	const verify = new Function(
@@ -1705,7 +1720,7 @@ function terminalVerificationCustody() {
 	)(createWorkCheckpoint, yieldToHost, bindings);
 	return {
 		state,
-		run: (classify?: () => Promise<void>, ack?: () => Promise<void>) =>
+		run: (classify?: () => Promise<void>, ack?: () => Promise<void>): Promise<void> =>
 			verify(coordinator, classify, ack) as Promise<void>,
 	};
 }
@@ -1811,7 +1826,7 @@ function closeReadinessJob(
 	 const captureCreatorOrdinarySourceWithoutForecast=async()=>{calls.push("capture");const index=captures++;return options.supported===false?undefined:{prepared:options.prepared?.[index]??true,certified:options.certified?.[index]??true};};
 	 const refreshCreatorOrdinarySourceReadiness=async(_registration,_input,prior)=>{if(prior!==options.priorSource)throw Error("foreign prior source");calls.push("refresh");return options.refresh?.();};
 	 const creatorOrdinaryIssuanceSourceReadinessPrepared=(source,_reader,requireCertificate=false)=>source.prepared&&(!requireCertificate||source.certified);
-	 const run=${matches[0]!.getText(close)};
+	 const run=${matches[0].getText(close)};
 	 return {run,stop:()=>{stopping=true;},jobs:maintenanceJobs,ready:()=>ordinaryTemplateReady,currentSource:()=>ordinaryProofSource};`;
 	const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 	return {
@@ -1986,10 +2001,10 @@ function readinessRecoveryAcquisition() {
 		headerReleaseEntered: undefined as (() => void) | undefined,
 	};
 	const reservation = (name: string) => ({
-		check: async () => {
+		check: async (): Promise<void> => {
 			calls.push(`check:${name}`);
 		},
-		release: async () => {
+		release: async (): Promise<void> => {
 			calls.push(`release:${name}`);
 			if (name === "header") {
 				state.headerReleaseEntered?.();
@@ -2006,11 +2021,11 @@ function readinessRecoveryAcquisition() {
 	const header = reservation("header"),
 		borrowedHeader = reservation("borrowed-header");
 	const union = {
-		readSealedCloseDependencies: () => {
+		readSealedCloseDependencies: (): Uint8Array<ArrayBuffer> => {
 			calls.push("sealed-census");
 			return Uint8Array.of(1);
 		},
-		check: async () => {
+		check: async (): Promise<void> => {
 			calls.push("check:union");
 			if (state.unionFailure) throw Error("full union revoked");
 		},
@@ -2022,16 +2037,16 @@ function readinessRecoveryAcquisition() {
 			calls.push("acquire:union");
 			return union;
 		},
-		release: async () => {
+		release: async (): Promise<void> => {
 			calls.push("release:full");
 		},
 	};
 	const preliminaryMaterial = {
 		currentTrust: trust,
-		checkCurrent: async () => {
+		checkCurrent: async (): Promise<void> => {
 			calls.push("check:preliminary");
 		},
-		release: async () => {
+		release: async (): Promise<void> => {
 			calls.push("release:preliminary");
 		},
 	};
@@ -2061,10 +2076,10 @@ function readinessRecoveryAcquisition() {
 	const frames = new WeakMap<object, typeof recoveryOwner>([[reader, recoveryOwner]]);
 	const lifetime = {
 		acquireNativeIssuanceReservation: () => acquire("issuer"),
-		check: async () => {
+		check: async (): Promise<void> => {
 			calls.push("check:lifetime");
 		},
-		release: async () => {
+		release: async (): Promise<void> => {
 			calls.push("release:lifetime");
 		},
 	};
@@ -2078,7 +2093,7 @@ function readinessRecoveryAcquisition() {
 		catalog: {},
 		snapshotStore: {
 			captureRecoveryRoleInventory: async () => ({ owner: { migration: "ready" } }),
-			reconcileRecoveryRoles: async () => undefined,
+			reconcileRecoveryRoles: async (): Promise<undefined> => undefined,
 		},
 		floorRead: async () => ({ stable: floorHead, pending: null }),
 	};
@@ -2091,7 +2106,7 @@ function readinessRecoveryAcquisition() {
 	let recensus = 0;
 	const bindings = {
 		capture: () => input,
-		checkAbort: () => undefined,
+		checkAbort: (): undefined => undefined,
 		bindMethod: (owner: any, key: string) => owner[key].bind(owner),
 		snapshotCall: (job: () => Promise<unknown>) => job(),
 		captureCreatorRoomHeadState: (value: unknown) => ({ ok: true, state: value }),
@@ -2144,8 +2159,8 @@ function readinessRecoveryAcquisition() {
 			calls.push("summary");
 			return { head: roles.head, floor: floorHead };
 		},
-		sameRoleHead: (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right),
-		requireLaw: (value: unknown, kind: string) => {
+		sameRoleHead: (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right),
+		requireLaw: (value: unknown, kind: string): void => {
 			if (!value) throw Error(kind);
 		},
 		failure: (kind: string) => ({ kind }),
@@ -2154,7 +2169,7 @@ function readinessRecoveryAcquisition() {
 		observations,
 		frames,
 		compareBytes,
-		closedRetirementEqual: (left: unknown, right: unknown) =>
+		closedRetirementEqual: (left: unknown, right: unknown): boolean =>
 			compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0,
 	};
 	const basis = rollback.statements.find(
@@ -2187,10 +2202,10 @@ function readinessRecoveryAcquisition() {
 		recoveryOwner,
 		recoveryFrame,
 		roles,
-		run: (currentTrust: unknown = trust, hold: unknown = closeHold) =>
+		run: (currentTrust: unknown = trust, hold: unknown = closeHold): Promise<boolean> =>
 			reconcile(input, hold, true, false, currentTrust) as Promise<boolean>,
-		runWithoutHold: () => reconcile(input, undefined, true, false, trust) as Promise<boolean>,
-		runLegacy: () => reconcile(input, closeHold, true, false) as Promise<boolean>,
+		runWithoutHold: (): Promise<boolean> => reconcile(input, undefined, true, false, trust) as Promise<boolean>,
+		runLegacy: (): Promise<boolean> => reconcile(input, closeHold, true, false) as Promise<boolean>,
 	};
 }
 
@@ -2217,7 +2232,7 @@ describe("readiness-owned no-effect snapshot readback", () => {
 		};
 		visit(reconcile);
 		if (nodes.length !== 1) throw Error(`nonunique original no-effect boundary:${nodes.length}`);
-		return nodes[0]!;
+		return nodes[0];
 	};
 	const execute = <T>(body: string, bindings: Record<string, unknown>): T => {
 		const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -2330,31 +2345,31 @@ describe("readiness-owned no-effect snapshot readback", () => {
 		});
 		expect(charges).toEqual([captured.inventoryBytes]); // Snapshot is already paid by the original RAW loop.
 		for (const mutate of [
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.snapshot.control.revision++;
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.snapshot.control.incarnation = "reopened";
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.snapshot.image.imageDigest = "altered-content";
 			},
-			(f: ReturnType<typeof fixture>) => {
-				f.snapshot.image.scopes[0]!.incarnation = "other";
+			(f: ReturnType<typeof fixture>): void => {
+				f.snapshot.image.scopes[0].incarnation = "other";
 			},
-			(f: ReturnType<typeof fixture>) => {
-				f.inventory.scopes[0]!.incarnation = "other";
+			(f: ReturnType<typeof fixture>): void => {
+				f.inventory.scopes[0].incarnation = "other";
 			},
-			(f: ReturnType<typeof fixture>) => {
-				f.inventory.scopes[0]!.contentBytes++;
+			(f: ReturnType<typeof fixture>): void => {
+				f.inventory.scopes[0].contentBytes++;
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.inventory.owner.reservedBytes++;
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.inventory.owner.limits.maxRecoveryScopes++;
 			},
-			(f: ReturnType<typeof fixture>) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.inventory.owner.migration = "classification-required";
 			},
 		]) {
@@ -2419,7 +2434,7 @@ describe("readiness-owned no-effect snapshot readback", () => {
 			};
 			visit(rollback);
 			if (nodes.length !== 1) throw Error(`nonunique original bound:${name}`);
-			return nodes[0]!;
+			return nodes[0];
 		};
 		const scalar = findVariable("rawSourcePhysical"),
 			program = findVariable("rawSourcePhysicalTerm");
@@ -2438,7 +2453,7 @@ describe("readiness-owned no-effect snapshot readback", () => {
 				owner: retainedOwner,
 			};
 			const actual = encodeCanonical(future).byteLength;
-			const exactBound = execute<number>(`return ${terms[0]!.getText(rollback)};`, {
+			const exactBound = execute<number>(`return ${terms[0].getText(rollback)};`, {
 				retainedInventory,
 				retainedOwner,
 				coldSnapshotInventoryWidths: [actual],
@@ -2447,7 +2462,7 @@ describe("readiness-owned no-effect snapshot readback", () => {
 			});
 			expect(exactBound).toBeGreaterThanOrEqual(actual);
 			const zero = { byteLength: 0 },
-				sum = (...values: number[]) => values.reduce((a, b) => a + b, 0);
+				sum = (...values: number[]): number => values.reduce((a, b) => a + b, 0);
 			const common = {
 				runtimeEnvelope: 0,
 				runtimeEnvelopeTerm: 0,
@@ -2466,8 +2481,8 @@ describe("readiness-owned no-effect snapshot readback", () => {
 				classifierTerm: 0,
 				summarySource: zero,
 				journalRawSupplement: 0,
-				inputNumber: (_key: string, value: number) => value,
-				width: (value: typeof zero) => value.byteLength,
+				inputNumber: (_key: string, value: number): number => value,
+				width: (value: typeof zero): number => value.byteLength,
 				sum,
 				compiler: { sum },
 			};
@@ -2835,7 +2850,7 @@ describe("readiness-owned recovery source acquisition", () => {
 				"floor-owner": "roomHeadAuthority",
 				"catalog": "catalog",
 			};
-			if (keys[invalid]) f.recoveryFrame.input[keys[invalid]!] = {};
+			if (keys[invalid]) f.recoveryFrame.input[keys[invalid]] = {};
 			if (invalid === "object") f.recoveryFrame.input.objectId = "foreign";
 			if (invalid === "genesis") f.recoveryFrame.input.pinnedGenesisAnchorDigest = "foreign";
 			if (invalid === "pin-bytes")
@@ -2871,7 +2886,7 @@ describe("readiness-owned recovery source acquisition", () => {
 			"profile",
 		]) {
 			const f = readinessRecoveryAcquisition(),
-				latest = f.fullMaterial.sources[0]!;
+				latest = f.fullMaterial.sources[0];
 			if (invalid === "missing") f.fullMaterial.sources = [];
 			if (invalid === "closed-epoch") latest.closedEpoch--;
 			if (invalid === "successor-epoch") latest.successorEpoch--;
@@ -2987,7 +3002,7 @@ describe("readiness-owned recovery source acquisition", () => {
 		});
 		await expect(reconcile(input, hold, true, true, trust)).resolves.toBe("complete");
 		expect(calls[0]).toEqual([input, hold, true, true, trust]);
-		expect(calls[0]![4]).toBe(trust);
+		expect(calls[0][4]).toBe(trust);
 		await expect(reconcile(input, hold)).resolves.toBe("complete");
 		expect(calls[1]).toEqual([input, hold, false, false, undefined]);
 	});
@@ -3027,7 +3042,7 @@ describe("original joined readiness job metadata ordering", () => {
 				input = {},
 				actor = {},
 				capacity = { value: { generations: [{}, {}] } };
-			const js = ts.transpileModule(`return ${calls[0]!.getText(close)};`, {
+			const js = ts.transpileModule(`return ${calls[0].getText(close)};`, {
 				compilerOptions: { target: ts.ScriptTarget.ES2022 },
 			}).outputText;
 			const invoke = new Function(
@@ -3063,18 +3078,18 @@ describe("original joined readiness job metadata ordering", () => {
 			objectId: "room",
 			snapshotStore: {
 				captureRecoveryRoleInventory: async () => ({ owner: { migration: "classification-required" } }),
-				reconcileRecoveryRoles: async () => undefined,
+				reconcileRecoveryRoles: async (): Promise<undefined> => undefined,
 			},
 		};
 		const bindings = {
 			capture: () => input,
-			checkAbort: () => undefined,
+			checkAbort: (): undefined => undefined,
 			bindMethod: (owner: any, key: string) => owner[key].bind(owner),
 			snapshotCall: (job: () => Promise<unknown>) => job(),
-			requireLaw: (value: unknown, kind: string) => {
+			requireLaw: (value: unknown, kind: string): void => {
 				if (!value) throw Error(kind);
 			},
-			reconcileInheritedSnapshotRecoveryRoles: async () => {
+			reconcileInheritedSnapshotRecoveryRoles: async (): Promise<void> => {
 				inheritedEffects++;
 			},
 		};
@@ -3120,11 +3135,11 @@ describe("original joined readiness job metadata ordering", () => {
 				actor = {
 					captureRetirementOwners: () => ({
 						acquireEvidence: async () => ({
-							readExactCanonicalRows: () => [],
-							check: async () => {
+							readExactCanonicalRows: (): never[] => [],
+							check: async (): Promise<void> => {
 								calls.push("check");
 							},
-							release: async () => {
+							release: async (): Promise<void> => {
 								calls.push("release");
 							},
 						}),
@@ -3136,13 +3151,13 @@ describe("original joined readiness job metadata ordering", () => {
 					expect(input.objectId).toBe("room");
 					expect(currentTrust).toBe(trust);
 					return {
-						reconcile: async (_hold: unknown, ack: boolean, strict: boolean) => {
+						reconcile: async (_hold: unknown, ack: boolean, strict: boolean): Promise<string | undefined> => {
 							calls.push([ack, strict, currentTrust]);
 							const next = outcomes.shift();
 							if (next === "native-error") throw Error("native verifier refused");
 							return next;
 						},
-						release: async () => {
+						release: async (): Promise<void> => {
 							calls.push("maintenance-release");
 						},
 					};
@@ -3219,19 +3234,19 @@ describe("original joined readiness job metadata ordering", () => {
 			const actor = {
 				captureRetirementOwners: () => ({
 					acquireEvidence: async () => ({
-						readExactCanonicalRows: () => [],
-						check: async () => undefined,
-						release: async () => undefined,
+						readExactCanonicalRows: (): never[] => [],
+						check: async (): Promise<undefined> => undefined,
+						release: async (): Promise<undefined> => undefined,
 					}),
 				}),
 			};
 			const bindings = {
 				decodeCanonical,
 				createCreatorSnapshotRecoveryMaintenanceJob: () => ({
-					reconcile: async () => {
+					reconcile: async (): Promise<never> => {
 						throw Error("unreached verifier");
 					},
-					release: async () => {
+					release: async (): Promise<void> => {
 						releaseEntered();
 						await gate;
 						joined = true;
@@ -3482,7 +3497,7 @@ function roomVariable(name: string): string {
 	}
 	visit(roomTree);
 	if (matches.length !== 1) throw new Error(`missing room boundary:${name}:${matches.length}`);
-	return matches[0]!.getText(roomTree);
+	return matches[0].getText(roomTree);
 }
 function roomBoundary(
 	options: { profile?: string; receiveOnly?: boolean; prepare?: (plane: object) => Promise<void> } = {}

@@ -24,7 +24,7 @@ function declaration(name: string): string {
 	};
 	visit(parsed);
 	if (found.length !== 1) throw Error(`PRIVATE_FUNCTION_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(parsed);
+	return found[0].getText(parsed);
 }
 const code = [
 	"ownSourceSettlementIsComplete",
@@ -54,38 +54,38 @@ const context = {
 	decodeCanonical,
 	hashDomain,
 	sameBytes,
-	lowerHexDigest: (value: Uint8Array) => Buffer.from(value).toString("hex"),
-	sameScope: (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right),
+	lowerHexDigest: (value: Uint8Array): string => Buffer.from(value).toString("hex"),
+	sameScope: (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right),
 	AUTHOR_FENCE_ACTION: "$drp.author-fence.v1",
 	APPLICATION_BATCH_ACTION: "applicationBatch",
-	isReservedBatchAction: () => false,
-	settlementProfileFor: () => "v1",
+	isReservedBatchAction: (): boolean => false,
+	settlementProfileFor: (): string => "v1",
 	creatorOriginalIssuanceStore: (registration: { store: unknown }) => registration.store,
 	outboxRowSnapshot: ({ commit }: { commit: unknown }) => commit ?? undefined,
 	classifyRebaseRow: (registration: { classify(row: unknown): unknown }, row: unknown) => registration.classify(row),
-	validRebaseRow: () => true,
-	verifyNestedNativeSource: async () => true,
-	snapshotClosedRecord: () => undefined,
+	validRebaseRow: (): boolean => true,
+	verifyNestedNativeSource: async (): Promise<boolean> => true,
+	snapshotClosedRecord: (): undefined => undefined,
 	PORTABLE_SETTLEMENT_SOURCE_KEYS: [],
-	verifyCreatorSettlementSourceSelection: () => false,
-	creatorSettlementSelectionBytes: () => new Uint8Array(),
-	resolveCreatorSettlementAuthor: () => "creator",
-	isV3ApplicationAuthorAuthorized: (authorization: { writers: string[] }, author: string) =>
+	verifyCreatorSettlementSourceSelection: (): boolean => false,
+	creatorSettlementSelectionBytes: (): Uint8Array<ArrayBuffer> => new Uint8Array(),
+	resolveCreatorSettlementAuthor: (): string => "creator",
+	isV3ApplicationAuthorAuthorized: (authorization: { writers: string[] }, author: string): boolean =>
 		authorization.writers.includes(author),
-	applicationBatchEntries: () => undefined,
+	applicationBatchEntries: (): undefined => undefined,
 	// The real verifier: only a capability it issued resolves (WeakMap identity); a lookalike does not.
 	resolveVerifiedCreatorHistoricalIssuance,
 	// The own-fence scan is reached only past a verified frontier, which these premises never hold.
-	ownEpochFences: async () => {
+	ownEpochFences: async (): Promise<never> => {
 		throw new Error("OWN_FENCE_SCAN_NOT_REACHED");
 	},
 	// The source epoch's ACL does not resolve: the original derivation refuses, as for any source
 	// older than the immediately closed epoch.
-	deriveOwnedReplacement: () => {
+	deriveOwnedReplacement: (): never => {
 		throw new TypeError("original replacement source Writer authority is unavailable");
 	},
-	currentRegistration: () => true,
-	isControlOperation: (operation: { action?: unknown }) =>
+	currentRegistration: (): boolean => true,
+	isControlOperation: (operation: { action?: unknown }): boolean =>
 		typeof operation.action === "string" && operation.action.startsWith("$drp."),
 	rebaseIntents: (_payload: unknown, authenticated: { vertex: { operation: unknown } }) => [
 		{ operation: authenticated.vertex.operation, logicalTime: 0, operationCount: 1, operationIndex: 0 },
@@ -115,7 +115,7 @@ const functions = Function(
 const scope = { author: "writer", objectId: "room" };
 const move = { action: "placeBlock", id: "seal-1-1", kind: "gold", x: 9, y: 5 };
 const rebased = { ...move, rebased: true };
-const digest = (sequence: number) => Uint8Array.of(sequence);
+const digest = (sequence: number): Uint8Array<ArrayBuffer> => Uint8Array.of(sequence);
 const row = (authorSequence: number, epoch: number, operation: unknown) => ({
 	scope,
 	authorSequence,
@@ -134,7 +134,7 @@ const classify = (value: ReturnType<typeof row>) => ({
 		vertex: { operation: value.operation },
 	},
 });
-const proposal = (operations: unknown) =>
+const proposal = (operations: unknown): Uint8Array<ArrayBufferLike> =>
 	hashDomain(
 		"ts-drp/settlement-transform-proposal/v1",
 		encodeCanonical(operations, { maxBytes: 1 << 20, maxDepth: 16, maxItems: 65536 })

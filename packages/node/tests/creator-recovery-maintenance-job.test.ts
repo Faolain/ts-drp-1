@@ -17,7 +17,7 @@ function declaration(name: string): ts.FunctionDeclaration {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (matches.length !== 1) throw Error(`MAINTENANCE_JOB_ORIGINAL_OWNER_MISSING:${name}`);
-	return matches[0]!;
+	return matches[0];
 }
 function deferred() {
 	let resolve!: () => void;
@@ -94,25 +94,25 @@ function fixture() {
 			evidenceFactories++;
 			return {
 				syntax: bindings.createCreatorCanonicalSyntaxReader(),
-				sourceTrust: () => undefined,
-				readback: () => undefined,
-				release: () => {
+				sourceTrust: (): undefined => undefined,
+				readback: (): undefined => undefined,
+				release: (): void => {
 					syntaxRelease++;
 					events.push("syntax-release");
 				},
 			};
 		},
 		canonicalCreatorDataRecord,
-		anchorOf: () => undefined,
-		unique: () => undefined,
-		uniqueCreatorTransitionCandidate: () => undefined,
-		validateCreatorSnapshotData: () => undefined,
-		requireLaw: (condition: unknown) => {
+		anchorOf: (): undefined => undefined,
+		unique: (): undefined => undefined,
+		uniqueCreatorTransitionCandidate: (): undefined => undefined,
+		validateCreatorSnapshotData: (): undefined => undefined,
+		requireLaw: (condition: unknown): void => {
 			if (!condition) throw Error("original syntax refusal");
 		},
 		Refusal,
 		RoleRefusal,
-		reconcileSnapshotRecoveryRoles: async (...args: any[]) => {
+		reconcileSnapshotRecoveryRoles: async (...args: any[]): Promise<boolean> => {
 			calls.push(args);
 			events.push("stage-start");
 			const owned = args[5];
@@ -170,14 +170,14 @@ function fixture() {
 			cleanup = deferred();
 			return { before, cleanup };
 		},
-		advance: () => {
+		advance: (): void => {
 			freshFloor = "floor1";
 			freshImage = "image1";
 		},
-		refuse: (error: unknown) => {
+		refuse: (error: unknown): void => {
 			refusal = error;
 		},
-		typedRefusal: () => new Refusal({ kind: "floor-stale" }),
+		typedRefusal: (): Refusal => new Refusal({ kind: "floor-stale" }),
 	};
 }
 
@@ -188,10 +188,10 @@ describe("finite creator recovery maintenance immutable ownership", () => {
 		f.pin.fill(255);
 		f.value.objectId = "foreign";
 		f.value.store = {};
-		f.value.roomHeadAuthority.read = async () => {
+		f.value.roomHeadAuthority.read = async (): Promise<never> => {
 			throw Error("replaced floor method");
 		};
-		f.value.catalog.resolve = () => "replaced-catalog";
+		f.value.catalog.resolve = (): string => "replaced-catalog";
 		const hold1 = {},
 			hold2 = {},
 			hold3 = {};
@@ -205,9 +205,9 @@ describe("finite creator recovery maintenance immutable ownership", () => {
 			[objectId, hold2, false, false, f.trust],
 			[objectId, hold3, false, false, f.trust],
 		]);
-		expect(f.calls.every((args) => args[5] === f.calls[0]![5])).toBe(true);
+		expect(f.calls.every((args) => args[5] === f.calls[0][5])).toBe(true);
 		expect(f.calls.every((args) => args[6] === true)).toBe(true);
-		expect(f.calls[0]![0].exactCanonicalPinnedGenesisTrustStateRecordBytes).toEqual(
+		expect(f.calls[0][0].exactCanonicalPinnedGenesisTrustStateRecordBytes).toEqual(
 			encodeCanonical({ kind: "pin", value: 1 })
 		);
 		expect(f.events.filter((event) => event === "fresh-native-image")).toHaveLength(3);

@@ -13,12 +13,12 @@ import type { CreatorRecoveryPoolResult } from "../src/internal/creator-recovery
 // integrated Grid benchmark's concurrent mode covers them end to end.
 const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 const tree = ts.createSourceFile("live.ts", source, ts.ScriptTarget.Latest, true);
-function declaration(name: string) {
+function declaration(name: string): string {
 	const nodes = tree.statements.filter(
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (nodes.length !== 1) throw new Error(`missing actual function:${name}:${nodes.length}`);
-	return nodes[0]!.getText(tree);
+	return nodes[0].getText(tree);
 }
 function load(names: string[], bindings: Record<string, unknown>) {
 	const js = ts.transpileModule(`${names.map(declaration).join("\n")}\nreturn ${names.at(-1)};`, {
@@ -57,7 +57,7 @@ function ingressFixture() {
 			},
 		}
 	);
-	return { calls, registration, enqueue: () => enqueue(registration, { type: 1 }) as Promise<void> };
+	return { calls, registration, enqueue: (): Promise<void> => enqueue(registration, { type: 1 }) as Promise<void> };
 }
 
 describe("ingress during a quiescent pool boundary", () => {
@@ -136,14 +136,14 @@ function boundaryFixture() {
 				calls.push("slot-released");
 			}
 		},
-		captureCreatorRecoveryRuntime: () => ({ live: () => true, sourceBound: true }),
+		captureCreatorRecoveryRuntime: () => ({ live: (): boolean => true, sourceBound: true }),
 		sealCreatorRecoveryDependencies: async () => {
 			calls.push(`seal:entered=${registration.readinessMaintenanceEntered}`);
 			if (state.sealFails) throw new Error("seal failed");
 			return {};
 		},
 		resolveRecoveryCloseHold: () => ({
-			release: async () => {
+			release: async (): Promise<void> => {
 				calls.push("release");
 			},
 		}),

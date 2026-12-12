@@ -12,7 +12,7 @@ function declaration(name: string): string {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (matches.length !== 1) throw new Error(`missing actual private body:${name}`);
-	return matches[0]!.getText(tree).replace(/^export /, "");
+	return matches[0].getText(tree).replace(/^export /, "");
 }
 function nestedExpression(name: string): string {
 	const matches: string[] = [];
@@ -29,7 +29,7 @@ function nestedExpression(name: string): string {
 	}
 	walk(tree);
 	if (matches.length !== 1) throw new Error(`missing actual private expression:${name}:${matches.length}`);
-	return matches[0]!;
+	return matches[0];
 }
 function evaluate<T>(body: string, result: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
@@ -39,7 +39,7 @@ function evaluate<T>(body: string, result: string, bindings: Record<string, unkn
 		bindings
 	) as T;
 }
-const equal = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
+const equal = (a: Uint8Array, b: Uint8Array): boolean => Buffer.from(a).equals(Buffer.from(b));
 const common = {
 	ObjectFreeze: Object.freeze,
 	Uint8ArrayConstructor: Uint8Array,
@@ -60,7 +60,7 @@ function rollbackDeclaration(name: string): ts.FunctionDeclaration {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (nodes.length !== 1) throw new Error(`missing actual rollback owner:${name}:${nodes.length}`);
-	return nodes[0]!;
+	return nodes[0];
 }
 function rollbackLocalInitializer(owner: string, name: string): string {
 	const matches: string[] = [];
@@ -71,7 +71,7 @@ function rollbackLocalInitializer(owner: string, name: string): string {
 	};
 	visit(rollbackDeclaration(owner));
 	if (matches.length !== 1) throw new Error(`missing original lexical lifecycle:${owner}:${name}:${matches.length}`);
-	return matches[0]!;
+	return matches[0];
 }
 
 function numericalLifecycleFixture() {
@@ -154,18 +154,18 @@ function acceptedNumericalFixture(withWindow = false) {
 		currentDimensions: {
 			unsignedBytes: preimage.slice(),
 			value: dimensions,
-			valueIntact: () => equal(encodeCanonical(dimensions), originalDimensionBytes),
+			valueIntact: (): boolean => equal(encodeCanonical(dimensions), originalDimensionBytes),
 			sourceIdentity,
 			machine,
 			machineIdentity,
 		},
-		check: () => {
+		check: (): void => {
 			if (!state.active) throw new Error("original runtime revoked");
 		},
 	};
 	const lifetime = {
 		resolveCurrentDimensions: undefined as unknown as (value: unknown, bytes: Uint8Array) => unknown,
-		readCurrentDimensions: () => {
+		readCurrentDimensions: (): never => {
 			state.constructions++;
 			throw new Error("unexpected repeated construction");
 		},
@@ -174,7 +174,7 @@ function acceptedNumericalFixture(withWindow = false) {
 		`function resolve(value, bytes) {
 		const issuanceBorrowAvailable = state.issuanceAvailable;
 		let preparedCapacityCapture;
-		const resolveDimensions = ${(() => {
+		const resolveDimensions = ${((): string => {
 			let initializer: ts.Expression | undefined;
 			const visit = (node: ts.Node): void => {
 				if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "resolveDimensions")
@@ -227,7 +227,7 @@ function acceptedNumericalFixture(withWindow = false) {
 	const proof = {
 		accounting: {
 			chargedBytes: 100,
-			charge: () => {
+			charge: (): boolean => {
 				state.charges++;
 				return true;
 			},
@@ -315,7 +315,7 @@ describe("original accepted-close numerical effect index", () => {
 		// Actual accounting, index, accepted callback and prepared-program material
 		// assembly; nominal proof/runtime ownership is controlled, not native auth.
 		const proofMaterialOwners = new WeakMap<object, any>(),
-			reader = () => undefined;
+			reader = (): undefined => undefined;
 		const functions = [
 			"projectCreatorProofMaterialByteLengths",
 			"createCreatorClosedRollbackProofAccounting",
@@ -344,7 +344,7 @@ describe("original accepted-close numerical effect index", () => {
 		const api = evaluate<any>(
 			`${functions}\nfunction provisional(proof, facts) {
 			const source=sourceFacts, options={reader}, profile={preparedMaterial:true}, parameters=new Map(), knownCarriers=[];
-			${blocks[0]!.getText(rollbackTree)}
+			${blocks[0].getText(rollbackTree)}
 			return parameters;
 		}`,
 			"({createCreatorClosedRollbackProofAccounting,createCreatorOrdinaryFinishingMaterialIndex,captureCreatorOrdinaryAcceptedResourceUpdateForSizing,provisional})",
@@ -409,10 +409,10 @@ describe("original accepted-close numerical effect index", () => {
 				source: sourceToken,
 				numerical: { current: { unsignedBytes: preimage.slice(), value: dimensions } },
 				runtime: {
-					readCurrentDimensions: () => {
+					readCurrentDimensions: (): never => {
 						throw new Error("unexpected repeated current-dimension construction");
 					},
-					resolveCurrentDimensions: (value: unknown, bytes: Uint8Array) =>
+					resolveCurrentDimensions: (value: unknown, bytes: Uint8Array): object | undefined =>
 						value === dimensions && equal(bytes, preimage) ? value : undefined,
 				},
 			};
@@ -728,7 +728,7 @@ describe("original accepted-close numerical effect index", () => {
 		expect(checks).toBe(1);
 		expect((decodeCanonical(delta[0]) as { operation: unknown }).operation).toEqual(accepted.operation);
 		delta[0].fill(0);
-		expect(rows[0]!.exactCanonicalVertexBytes).toEqual(bytes);
+		expect(rows[0].exactCanonicalVertexBytes).toEqual(bytes);
 		unavailable = true;
 		expect(read.call(lifetime, cursor)).toBeUndefined();
 	});

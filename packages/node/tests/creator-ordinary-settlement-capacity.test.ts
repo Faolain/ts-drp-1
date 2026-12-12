@@ -48,7 +48,7 @@ function declaration(name: string): string {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (found.length !== 1) throw new Error(`missing original numerical owner: ${name}:${found.length}`);
-	return found[0]!.getText(tree).replace(/^export /, "");
+	return found[0].getText(tree).replace(/^export /, "");
 }
 // 974f78d0/3a28ab80: every finishing/sizing owner applies the retained-fence
 // reserve through these two original helpers and the custody constant. Extract
@@ -68,7 +68,7 @@ function withReserveHelpers(names: readonly string[], bindings: Record<string, u
 	// packages/issuance-store/tests/source-custody-capacity.test.ts.
 	const custody =
 		/\bcreatorSourceCustodyGeometryForSizing\(/.test(code) && !("creatorSourceCustodyGeometryForSizing" in bindings)
-			? { creatorSourceCustodyGeometryForSizing: () => undefined }
+			? { creatorSourceCustodyGeometryForSizing: (): undefined => undefined }
 			: {};
 	return { names: [...names, ...helpers], bindings: { ...bindings, ...reserve, ...custody } };
 }
@@ -94,9 +94,9 @@ function builderExpression(name: string, firstRootChild?: number): string {
 		ts.forEachChild(node, visit);
 	}
 	visit(owner);
-	if (matches.length !== 1 || matches[0]!.initializer === undefined)
+	if (matches.length !== 1 || matches[0].initializer === undefined)
 		throw Error(`missing actual builder expression:${name}`);
-	const expression = matches[0]!.initializer!;
+	const expression = matches[0].initializer;
 	if (firstRootChild === undefined) return expression.getText(tree);
 	const array =
 		ts.isCallExpression(expression) && expression.expression.getText(tree) === "Object.freeze"
@@ -105,7 +105,7 @@ function builderExpression(name: string, firstRootChild?: number): string {
 	const first = array !== undefined && ts.isArrayLiteralExpression(array) ? array.elements[0] : undefined;
 	if (first === undefined || !ts.isCallExpression(first) || first.arguments[firstRootChild] === undefined)
 		throw Error(`missing actual root child:${name}:${firstRootChild}`);
-	return first.arguments[firstRootChild]!.getText(tree);
+	return first.arguments[firstRootChild].getText(tree);
 }
 const limits = { maxBytes: 4_194_304, maxItems: 65_536, maxDepth: 128 };
 const sum = (parts: readonly number[]): number => {
@@ -119,8 +119,8 @@ const sum = (parts: readonly number[]): number => {
 };
 function fixture(fenceCount: 0 | 1 = 1) {
 	const bytes = Uint8Array.of(1, 2, 3),
-		preview = () => undefined,
-		reader = () => undefined;
+		preview = (): undefined => undefined,
+		reader = (): undefined => undefined;
 	const state = {
 		calls: 0,
 		result: {
@@ -131,7 +131,7 @@ function fixture(fenceCount: 0 | 1 = 1) {
 		error: undefined as Error | undefined,
 	};
 	const runtime = {
-		readOrdinarySettlementCapacity(candidate: Uint8Array, callback: unknown) {
+		readOrdinarySettlementCapacity(candidate: Uint8Array, callback: unknown): Record<string, number> | undefined {
 			expect(this).toBe(runtime);
 			expect(candidate).toBe(bytes);
 			expect(callback).toBe(preview);
@@ -189,9 +189,9 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				ts.forEachChild(node, visit);
 			}
 			visit(body);
-			if (matches.length !== 1 || matches[0]!.initializer === undefined)
+			if (matches.length !== 1 || matches[0].initializer === undefined)
 				throw Error(`missing original:${owner}:${name}`);
-			return matches[0]!.initializer!.getText(tree);
+			return matches[0].initializer.getText(tree);
 		};
 		const digest = "a".repeat(64),
 			max = Number.MAX_SAFE_INTEGER,
@@ -306,7 +306,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				closedRetirementDecisionCarrierFields: decision,
 				record: (value: any) => canonicalRecordResourceForSizing(value, limits),
 				tuple: (values: any) => canonicalArrayResourcesForSizing(values, limits),
-				sum: (...values: number[]) => sum(values),
+				sum: (...values: number[]): number => sum(values),
 			};
 		const resourceBody = ["generationSourceCarrier", "generationDecisionCarrier", "generationSourceAndDecision"]
 				.map((name) => `const ${name}=${builderExpression(name)};`)
@@ -344,9 +344,9 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				digest,
 				snapshotScopes: [],
 				lHead: ordinary.head,
-				maintenanceCanonicalWidth: (value: unknown) => encodeCanonical(value).byteLength,
-				aheControls: (value: any) => serialEmitted.push(value),
-				add: () => {},
+				maintenanceCanonicalWidth: (value: unknown): number => encodeCanonical(value).byteLength,
+				aheControls: (value: any): number => serialEmitted.push(value),
+				add: (): void => {},
 			};
 		const completeJs = ts.transpileModule(
 			`return ${originalOwner("composeProspectiveCreatorMaintenancePrefixesForSizing", "completeAhe")};`,
@@ -507,10 +507,10 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				...base,
 				journalWrapper: footprint(wrapperBytes),
 				journalRawSupplement: supplement,
-				sum: (...parts: number[]) => sum(parts),
+				sum: (...parts: number[]): number => sum(parts),
 				lifetimeBase: closeDominates
 					? base.lifetimeBase
-					: (phase: string) => (phase === "currentTurnover" ? 4000 : 300) + 74,
+					: (phase: string): number => (phase === "currentTurnover" ? 4000 : 300) + 74,
 			};
 			const js = ts.transpileModule(scalarBody, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 			return new Function(
@@ -646,7 +646,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			"closedRetirementEqual",
 			bindings
 		);
-		const rows = (count: number, bytes: number, mark = 0) =>
+		const rows = (count: number, bytes: number, mark = 0): Uint8Array<ArrayBufferLike>[] =>
 			Array.from({ length: count }, (_, index) => {
 				const row = encodeCanonical({
 					author: index,
@@ -684,10 +684,10 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			ts.forEachChild(node, visit);
 		}
 		visit(tree);
-		const original = (name: string) => {
+		const original = (name: string): ts.Expression => {
 			const matches = locals.get(name);
-			if (matches?.length !== 1 || matches[0]!.initializer === undefined) throw Error(`original reservation:${name}`);
-			return matches[0]!.initializer!;
+			if (matches?.length !== 1 || matches[0].initializer === undefined) throw Error(`original reservation:${name}`);
+			return matches[0].initializer;
 		};
 		const sourceBody = original("sourcePhysicalWidths");
 		if (!ts.isArrowFunction(sourceBody) || !ts.isBlock(sourceBody.body)) throw Error("original source capture");
@@ -730,14 +730,14 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				drain: { plan, cursor, batches, residualImageDigest: digest },
 			})),
 			native = controls.map((control) => encodeJournalRetirementNativeCarriers(control as any)),
-			planBytes = native[0]!.planBytes!;
+			planBytes = native[0].planBytes!;
 		for (const sourceControl of [base, controls[0]]) {
 			const emitted: unknown[] = [],
 				bindings = {
 					digest,
 					journalRetirementNativeProgressFields,
-					maintenanceCanonicalWidth: (value: unknown) => encodeCanonical(value).byteLength,
-					add: (value: unknown) => emitted.push(value),
+					maintenanceCanonicalWidth: (value: unknown): number => encodeCanonical(value).byteLength,
+					add: (value: unknown): number => emitted.push(value),
 				};
 			const body = `const journalNativeCarrierFields=${original("journalNativeCarrierFields").getText(tree)};
 			 let reservedJournalPlan; const addJournalNativeControl=${original("addJournalNativeControl").getText(tree)};
@@ -763,8 +763,8 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			headerPlanBytes = encodeCanonical(headerPlan), // Controlled field carrier; no native header/classification authority is asserted.
 			oldPlan = { ...plan, sourceImage: { ...plan.sourceImage, imageDigest: "b".repeat(64) } },
 			oldNative = encodeJournalRetirementNativeCarriers({
-				...controls[0]!,
-				drain: { ...controls[0]!.drain, plan: oldPlan },
+				...controls[0],
+				drain: { ...controls[0].drain, plan: oldPlan },
 			} as any),
 			book = createCreatorClosedRollbackProofAccounting([], true),
 			unknown = 74;
@@ -804,7 +804,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 		expect(
 			supplement(
 				{
-					control: { ...controls[0]!, drain: { ...controls[0]!.drain, plan: oldPlan } },
+					control: { ...controls[0], drain: { ...controls[0].drain, plan: oldPlan } },
 					canonicalRows: [],
 					exactCanonicalControlCarriers: [oldNative.controlBytes, oldNative.planBytes],
 					drainSource: { control: base, canonicalRows: [] },
@@ -827,7 +827,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				nativeProgress: footprint(maxProgress),
 				evidenceEntries: zero,
 				summarySource: zero,
-				sum: (...parts: number[]) => sum(parts),
+				sum: (...parts: number[]): number => sum(parts),
 			};
 		const scalarJs = ts.transpileModule(
 				`const headerOnlyDrain=${builderExpression("headerOnlyDrain")};const drain=${builderExpression("drain")};`,
@@ -893,8 +893,8 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			/compiler\.product\(4,\s*width\(aheFrame\)\),\s*headerOnlyDrainTerm\s*,?\s*\)/u
 		);
 		const generationBindings = {
-				sum: (...parts: number[]) => sum(parts),
-				lifetimeBase: () => unknown,
+				sum: (...parts: number[]): number => sum(parts),
+				lifetimeBase: (): number => unknown,
 				rawSourcePhysical: oldNative.planBytes!.byteLength + planBytes.byteLength,
 				metadataEpisode: 0,
 				generationMetadataEpisode: 0,
@@ -1096,7 +1096,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 		// Actual private delivery/meter bodies; authenticated capture/currentness
 		// are controlled premises here, not replaced by this numerical fixture.
 		const identity = {},
-			reader = () => undefined,
+			reader = (): undefined => undefined,
 			oldObservation = encodeCanonical({ old: "OBS" }),
 			signing = encodeCanonical({ signing: "exact" }),
 			parametersBytes = encodeCanonical({ parameters: "exact" }),
@@ -1209,7 +1209,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			capacity: { ...pureCapacity, fullFutureProofEnvelopeByteLengths: [555, 666, 777, 888] },
 		});
 		const proof = { accounting: { maxBytes: 1000 }, readReceivedAppendSizing: () => received };
-		const reconstruct = () => {
+		const reconstruct = (): never => {
 			throw Error("ordinary window reconstructed a future scenario");
 		};
 		const derive = execute<any>(
@@ -1288,25 +1288,25 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 		unsigned[0] = 1;
 		expect(first.capacity.knownCarriers[0]![0]).toBe(0); // Detached caller-visible data.
 		for (const change of [
-			() => {
+			(): void => {
 				window.acceptedActions = 32;
 			},
-			() => {
+			(): void => {
 				facts.current.runtime.epoch = 4;
 			},
-			() => {
+			(): void => {
 				facts.proofFacts.capture.signingRows = [new Uint8Array(1)];
 			},
-			() => {
+			(): void => {
 				facts.proofFacts.capture.replacedRuntimeCensusObservation = new Uint8Array(1);
 			},
-			() => {
+			(): void => {
 				facts.applicationResource.value.byteLength = 16385;
 			},
-			() => {
+			(): void => {
 				facts.knownResourceTotals.unknownEncodedBytes = 8;
 			},
-			() => {
+			(): void => {
 				projected = 468;
 			},
 		]) {
@@ -1358,22 +1358,22 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 		expect(suffixCalls).toBe(1);
 		pureCapacity = suffixCapacity.capacity;
 		for (const change of [
-			() => {
+			(): void => {
 				suffix.additionalLocalVertices = 9;
 			},
-			() => {
+			(): void => {
 				window.acceptedActions = 32;
 			},
-			() => {
+			(): void => {
 				facts.current.runtime.epoch = 4;
 			},
-			() => {
+			(): void => {
 				facts.knownResourceTotals.unknownEncodedBytes = 8;
 			},
-			() => {
+			(): void => {
 				facts.applicationResource.value.byteLength = 16385;
 			},
-			() => {
+			(): void => {
 				facts.current.runtime.kind = "received-append";
 			},
 		]) {
@@ -1424,7 +1424,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				identity = {},
 				application = {},
 				program = {},
-				reader = () => undefined,
+				reader = (): undefined => undefined,
 				windowLimits = { maxAdditionalLocalRows: 5, maxAdditionalReceivedRows: 128 },
 				windowApplication = { byteLength: 10240, items: 4096, maxDepth: 8 };
 			const frame = { alive: true, headerConsumersRevoked: false, accounting: {} },
@@ -1445,7 +1445,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				options: { reader },
 				derived: {
 					program,
-					commit() {
+					commit(): void {
 						events.push("commit");
 						source.capacity.template = program;
 					},
@@ -1457,7 +1457,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 					events.push("select");
 					return selected;
 				},
-				check: async () => {
+				check: async (): Promise<void> => {
 					events.push("fresh-check");
 					if (outcome === "revoked") frame.alive = false;
 					if (outcome === "native-failure") throw Error("original-native-delivery-failure");
@@ -1500,40 +1500,40 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 	});
 	it("retains all original NONE and V1 eligibility refusals instead of authorizing from a profile", () => {
 		const changes: ((facts: any) => void)[] = [
-			(f) => {
+			(f): void => {
 				f.current.runtime.profileId = "other";
 			},
-			(f) => {
+			(f): void => {
 				f.current.runtime.pendingIngressCount = 1;
 			},
-			(f) => {
+			(f): void => {
 				f.current.runtime.pendingIngressBytes = 1;
 			},
-			(f) => {
+			(f): void => {
 				f.current.runtime.drainingPendingIngress = true;
 			},
-			(f) => {
+			(f): void => {
 				f.current.candidate.control = true;
 			},
-			(f) => {
+			(f): void => {
 				f.proofFacts.capture.nativeIssuance.rows.lineages.push({ pendingUnsigned: {} });
 			},
-			(f) => {
+			(f): void => {
 				f.sourceFacts.material.installedPromotionSource = {};
 			},
-			(f) => {
+			(f): void => {
 				f.proofFacts.capture.ahe.control = { nominee: {} };
 			},
-			(f) => {
+			(f): void => {
 				f.proofFacts.capture.ahe.control = { completed: { generationDrain: { phase: "pending" } } };
 			},
-			(f) => {
+			(f): void => {
 				f.applicationResource.value.items = 16385;
 			},
-			(f) => {
+			(f): void => {
 				f.applicationResource.value.maxDepth = 17;
 			},
-			(f) => {
+			(f): void => {
 				f.applicationResource.value.byteLength = 65537;
 			},
 		];
@@ -1740,8 +1740,8 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			before = encodeCanonical(fixture.program);
 		expect(evaluateCreatorNoneResourceProgramForSizing(fixture.program, parameters)).toBeUndefined();
 		expect(fixture.originalWrapperBytes).toBe(2117228);
-		const full = fixture.program.nodes[fixture.newPlanNode]!,
-			projected = fixture.program.nodes[fixture.classifiedPlanNode]!;
+		const full = fixture.program.nodes[fixture.newPlanNode],
+			projected = fixture.program.nodes[fixture.classifiedPlanNode];
 		expect(full.kind).toBe("sum");
 		expect(projected.kind).toBe("sum");
 		if (full.kind !== "sum" || projected.kind !== "sum") throw Error("recorded original plan shape changed");
@@ -1926,7 +1926,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			futureLeaf: 0,
 		});
 		const v1 = future({ current: { successorFenceCount: 1 } }, native, 99),
-			width = (length: number) => canonicalBytesResourceForSizing(length, limits).byteLength;
+			width = (length: number): number => canonicalBytesResourceForSizing(length, limits).byteLength;
 		expect(v1.rows).toEqual({ byteLength: 200, items: 30, maxDepth: 7 });
 		// The union-limited census point image holds FINAL rows only (ordinaryFinal or successorFinal).
 		expect(v1.unionRows).toEqual({ byteLength: 180, items: 20, maxDepth: 7 });
@@ -2049,7 +2049,7 @@ describe("candidate-free complete ordinary window certificate", () => {
 		for (const [index, phase] of ["closeAdopt", "serial", "successorJob", "cold"].entries())
 			compiler.outputNumber(
 				`envelope.${index}`,
-				compiler.sum(material[phase]!, priorUnknown, newKnown, ordinaryNative, ordinaryRuntime, futureLeaf, classifier)
+				compiler.sum(material[phase], priorUnknown, newKnown, ordinaryNative, ordinaryRuntime, futureLeaf, classifier)
 			);
 		const program = compiler.finish(),
 			key = JSON.stringify([scope.objectId, 3, anchor]);
@@ -2373,13 +2373,13 @@ describe("candidate-free complete ordinary window certificate", () => {
 						authorSequence: maximum - index,
 						logicalTime: maximum - index,
 						dependencies,
-						operation: operations[index]!,
+						operation: operations[index],
 					};
 					const preimage = encodeCanonical(fields),
 						vertex = encodeCanonical(creatorAuthenticatedEpochVertexFields({ ...fields, hash: "c".repeat(64) }));
 					expect(readCreatorOrdinaryPreimageCapacityForSizing(preimage)).toBeDefined();
-					expect(preimage.byteLength - encodedOperations[index]!.byteLength).toBe(preimageContext);
-					expect(vertex.byteLength - encodedOperations[index]!.byteLength).toBe(vertexContext);
+					expect(preimage.byteLength - encodedOperations[index].byteLength).toBe(preimageContext);
+					expect(vertex.byteLength - encodedOperations[index].byteLength).toBe(vertexContext);
 					actualPreimages += preimage.byteLength;
 					actualVertices += vertex.byteLength;
 				}
@@ -2471,16 +2471,16 @@ describe("candidate-free complete ordinary window certificate", () => {
 		).toBe(true);
 		expect(f.calls.journal.every((call) => call.successorFencePreimageByteLength === fenceCeiling)).toBe(true);
 		const [local, received] = f.calls.evaluated;
-		expect(local!.get("journal.group.0.pageCount")).toBe(3);
-		expect(local!.get("journal.group.0.localPossible")).toBe(1);
-		expect(received!.get("journal.group.0.pageCount")).toBe(0);
-		expect(received!.get("journal.group.0.localPossible")).toBe(0);
-		expect(received!.get("journal.group.0.receivedCount")).toBe(3);
-		expect(received!.get("material.priorUnknown")).toBe(74);
-		expect(received!.get("settlement.fencePreimage")).toBe(fenceCeiling);
-		expect(received!.get("application.bytes")).toBe(512);
-		expect(received!.get("application.items")).toBe(64);
-		expect(received!.get("application.depth")).toBe(4); // Declared cap, not the smaller boundary sample.
+		expect(local.get("journal.group.0.pageCount")).toBe(3);
+		expect(local.get("journal.group.0.localPossible")).toBe(1);
+		expect(received.get("journal.group.0.pageCount")).toBe(0);
+		expect(received.get("journal.group.0.localPossible")).toBe(0);
+		expect(received.get("journal.group.0.receivedCount")).toBe(3);
+		expect(received.get("material.priorUnknown")).toBe(74);
+		expect(received.get("settlement.fencePreimage")).toBe(fenceCeiling);
+		expect(received.get("application.bytes")).toBe(512);
+		expect(received.get("application.items")).toBe(64);
+		expect(received.get("application.depth")).toBe(4); // Declared cap, not the smaller boundary sample.
 		for (const [index, width] of certificate.fullFutureProofEnvelopeByteLengths.entries()) {
 			const exact = f.calls.evaluated.map(
 				(parameters) =>
@@ -2649,34 +2649,34 @@ describe("candidate-free complete ordinary window certificate", () => {
 	});
 	it("window certificate declines missing geometry, changed source/signing, exhausted counters and malformed/oversized budgets without effects", () => {
 		for (const change of [
-			(f: ReturnType<typeof windowFixture>) => {
+			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.geometry.journal = undefined;
 			},
-			(f: ReturnType<typeof windowFixture>) => {
+			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.profile.sourceIdentity = {};
 			},
-			(f: ReturnType<typeof windowFixture>) => {
+			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.profile.preparedSigning.rows = [Uint8Array.of(1)];
 			},
-			(f: ReturnType<typeof windowFixture>) => {
+			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.limits.maxAdditionalPreimageBytes = Number.MAX_SAFE_INTEGER;
 			},
-			(f: ReturnType<typeof windowFixture>) => {
+			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.limits.maxSuccessorFencePreimageByteLength = 0;
 			},
-			(f: ReturnType<typeof windowFixture>) => {
+			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.application.items = 16385;
 			},
-			(f: ReturnType<typeof windowFixture>) => {
+			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.application.byteLength = 513;
 			},
-			(f: ReturnType<typeof windowFixture>) => {
+			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.application.items = 65;
 			},
-			(f: ReturnType<typeof windowFixture>) => {
+			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.application.maxDepth = 5;
 			},
-			(f: ReturnType<typeof windowFixture>) => {
+			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.observation.journal.control = { revision: Number.MAX_SAFE_INTEGER, sequence: 0, active: null };
 			},
 		]) {

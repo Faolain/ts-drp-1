@@ -26,7 +26,7 @@ function fixture() {
 		maxBytes = 1_310_720;
 	const identity = {},
 		source = Object.freeze({}),
-		reader = () => undefined;
+		reader = (): undefined => undefined;
 	const oldMaterial = [Uint8Array.of(99)],
 		material = [Uint8Array.of(1, 2), Uint8Array.of(3, 4, 5)];
 	const uses = [
@@ -85,7 +85,7 @@ function fixture() {
 					? undefined
 					: {
 							preparation: { actualEpoch: 4 },
-							commit: () => {
+							commit: (): boolean => {
 								events.push("runtime-commit");
 								runtimeCommits++;
 								return commitResult;
@@ -93,7 +93,7 @@ function fixture() {
 						};
 			},
 		},
-		check: async () => {
+		check: async (): Promise<void> => {
 			events.push(`check:${++checks}`);
 			await checkHook?.(checks);
 		},
@@ -106,7 +106,7 @@ function fixture() {
 	};
 	const materialOwners = new Map([[accounting, owner]]);
 	const publishRegistry = {
-		set: (token: object, value: unknown) => {
+		set: (token: object, value: unknown): void => {
 			publishes++;
 			events.push("publish");
 			registry.set(token, value);
@@ -119,7 +119,7 @@ function fixture() {
 		creatorOrdinaryIssuanceProofFacts: (value: object) => proofFacts.get(value),
 		creatorOrdinaryIssuanceSourceFacts: (value: object) => registry.get(value),
 		CREATOR_ORDINARY_PROOF_MAX_BYTES: maxBytes,
-		requireLaw: (condition: unknown, reason: string) => {
+		requireLaw: (condition: unknown, reason: string): void => {
 			if (!condition) throw Error(reason);
 		},
 		proofMaterialOwners: materialOwners,
@@ -160,7 +160,7 @@ function fixture() {
 			await prepareHook?.();
 			return !prepareResult
 				? undefined
-				: () => {
+				: (): void => {
 						events.push("numerical-commit");
 						numericalCommits++;
 						newSource.capacity.readiness = { reader, sourceIdentity: identity, actualEpoch: 4 };
@@ -176,7 +176,7 @@ function fixture() {
 	) as (proof: object, options: unknown) => Promise<object | undefined>;
 	const options = { reader, window: { maxActions: 64 } };
 	return {
-		run: (value: object = proof) => run(value, options),
+		run: (value: object = proof): Promise<object | undefined> => run(value, options),
 		rawRun: run,
 		proof,
 		source,
@@ -193,40 +193,40 @@ function fixture() {
 		events,
 		pending,
 		options,
-		onCheck(fn: typeof checkHook) {
+		onCheck(fn: typeof checkHook): void {
 			checkHook = fn;
 		},
-		onCapture(fn: typeof captureHook) {
+		onCapture(fn: typeof captureHook): void {
 			captureHook = fn;
 		},
-		onPrepare(fn: typeof prepareHook) {
+		onPrepare(fn: typeof prepareHook): void {
 			prepareHook = fn;
 		},
-		commit(value: boolean) {
+		commit(value: boolean): void {
 			commitResult = value;
 		},
-		prepared(value: boolean) {
+		prepared(value: boolean): void {
 			prepareResult = value;
 		},
-		runtimePrepared(value: boolean) {
+		runtimePrepared(value: boolean): void {
 			runtimePrepared = value;
 		},
-		identity(value: object) {
+		identity(value: object): void {
 			runtimeIdentity = value;
 		},
 		get observed() {
 			return observed;
 		},
-		get publishes() {
+		get publishes(): number {
 			return publishes;
 		},
-		get checks() {
+		get checks(): number {
 			return checks;
 		},
-		get runtimeCommits() {
+		get runtimeCommits(): number {
 			return runtimeCommits;
 		},
-		get numericalCommits() {
+		get numericalCommits(): number {
 			return numericalCommits;
 		},
 	};
@@ -258,8 +258,8 @@ describe("warm readiness source factory safety", () => {
 		expect(f.events.slice(-4)).toEqual(["check:2", "runtime-commit", "numerical-commit", "publish"]);
 		expect(f.accounting.chargedBytes).toBe(5);
 		expect(f.pending.size).toBe(0);
-		f.capture.nativeIssuance.rows[0]!.fill(44);
-		f.capture.journal.rows[0]!.fill(55);
+		f.capture.nativeIssuance.rows[0].fill(44);
+		f.capture.journal.rows[0].fill(55);
 		expect(upgraded.nativeIssuance.rows[0]).toEqual(Uint8Array.of(8));
 		expect(upgraded.journal.rows[0]).toEqual(Uint8Array.of(7));
 	});
@@ -288,7 +288,7 @@ describe("warm readiness source factory safety", () => {
 		for (const change of ["unknown", "annotations", "missing-owner"] as const) {
 			const f = fixture();
 			if (change === "unknown") f.accounting.chargedBytes++;
-			if (change === "annotations") f.owner.captureKnownMaterialUses = () => [];
+			if (change === "annotations") f.owner.captureKnownMaterialUses = (): never[] => [];
 			if (change === "missing-owner") f.materialOwners.delete(f.accounting);
 			const before = f.accounting.chargedBytes;
 			expect(await f.run()).toBeUndefined();
@@ -491,7 +491,7 @@ function fenceFixture() {
 		copy,
 		corresponds,
 		verify,
-		check: (actual = present, before = prior, hint = fence, current = context) =>
+		check: (actual = present, before = prior, hint = fence, current = context): boolean =>
 			corresponds(actual, before, current, hint, verify),
 	};
 }
@@ -621,7 +621,7 @@ describe("mandatory fence immutable-source handoff", () => {
 			(node): node is ts.IfStatement => ts.isIfStatement(node) && node.expression.getText(ast).includes("custody?.kind")
 		);
 		expect(guard).toBeDefined();
-		const run = (change = "valid") => {
+		const run = (change = "valid"): string => {
 			const trust = {},
 				accounting = { maxBytes: 4_194_304 },
 				frame: any = { alive: true, accounting, maintenanceCapture: { currentTrust: trust } };
@@ -670,7 +670,7 @@ describe("mandatory fence immutable-source handoff", () => {
 		for (const mandatoryAdoptionFence of [false, true])
 			for (const terminalWithdrawal of [false, true])
 				for (const maintenancePurpose of [undefined, "archive-close"]) {
-					const value = executeProduction<Record<string, unknown>>(`(${mint[0]!.expression.getText(ast)});`, {
+					const value = executeProduction<Record<string, unknown>>(`(${mint[0].expression.getText(ast)});`, {
 						mandatoryAdoptionFence,
 						terminalWithdrawal,
 						maintenancePurpose,
@@ -701,7 +701,7 @@ describe("mandatory fence immutable-source handoff", () => {
 		};
 		visit(task!);
 		expect(nodes).toHaveLength(5);
-		const run = (bytes: number, charged: number, annotations = 1) => {
+		const run = (bytes: number, charged: number, annotations = 1): string => {
 			const accounting = { maxBytes: 40, chargedBytes: charged };
 			return executeProduction<string>(
 				`(()=>{${nodes.map((node) => node.getText(ast)).join("\n")}return "accepted";})();`,
@@ -712,7 +712,7 @@ describe("mandatory fence immutable-source handoff", () => {
 						[
 							accounting,
 							{
-								captureKnownMaterial: () => [new Uint8Array(bytes)],
+								captureKnownMaterial: (): Uint8Array<ArrayBuffer>[] => [new Uint8Array(bytes)],
 								captureKnownMaterialUses: () => Array(annotations).fill({ protected: true }),
 							},
 						],

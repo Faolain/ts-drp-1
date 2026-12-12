@@ -273,7 +273,7 @@ function fixture() {
 	const input = {
 		preparation,
 		generations,
-		acquireCoordinator: async () => {
+		acquireCoordinator: async (): Promise<AheRetirementControlRead> => {
 			const captured = coordinator;
 			return {
 				control: captured,
@@ -301,10 +301,10 @@ function fixture() {
 		participants: domains.slice(1).map((commitment, index) => ({
 			commitment,
 			acquire: async () => {
-				acquired[index]!++;
-				await hook?.(index, "acquire", acquired[index]!);
-				const phase = phases[index]!;
-				const ordinal = acquired[index]!;
+				acquired[index]++;
+				await hook?.(index, "acquire", acquired[index]);
+				const phase = phases[index];
+				const ordinal = acquired[index];
 				let live = true;
 				const available = (): void => {
 					if (!live) throw Error("released-native-view");
@@ -312,30 +312,30 @@ function fixture() {
 				return {
 					commitment,
 					phase,
-					prepareFence: async () => {
+					prepareFence: async (): Promise<void> => {
 						available();
 						await hook?.(index, "prepare", ordinal);
 						expect(phases[index]).toBe(phase);
 						effects.push(`${index}:prepare`);
 						phases[index] = "prepared";
 					},
-					commitPrepared: async () => {
+					commitPrepared: async (): Promise<void> => {
 						available();
 						expect(phases[index]).toBe(phase);
 						effects.push(`${index}:commit`);
 						phases[index] = "completed";
 						await hook?.(index, "commit", ordinal);
 					},
-					release: async () => {
+					release: async (): Promise<void> => {
 						if (!live) return;
 						live = false;
-						released[index]!++;
+						released[index]++;
 						await hook?.(index, "release", ordinal);
 					},
 				};
 			},
 		})),
-		verifyCompleted: async () => {
+		verifyCompleted: async (): Promise<void> => {
 			expect(phases.every((phase) => phase === "completed")).toBe(true);
 			verified++;
 		},
@@ -346,10 +346,10 @@ function fixture() {
 		released,
 		effects,
 		phases,
-		hook(value: typeof hook) {
+		hook(value: typeof hook): void {
 			hook = value;
 		},
-		resumePrepared() {
+		resumePrepared(): void {
 			coordinator = {
 				...coordinator,
 				revision: 1,
@@ -358,17 +358,17 @@ function fixture() {
 				binding: generations,
 			};
 		},
-		resumeCompleted() {
+		resumeCompleted(): void {
 			coordinator = completed();
 			phases.fill("completed");
 		},
-		get coordinator() {
+		get coordinator(): AheRetirementControl {
 			return coordinator;
 		},
-		get coordinatorReleased() {
+		get coordinatorReleased(): number {
 			return coordinatorReleased;
 		},
-		get verified() {
+		get verified(): number {
 			return verified;
 		},
 	};
@@ -735,8 +735,8 @@ describe("closed retirement original-view sequencing", () => {
 	it("joins and refuses foreign commitment or malformed phase before effects", async () => {
 		for (const change of ["commitment", "phase"] as const) {
 			const f = fixture(),
-				original = f.input.participants[0]!.acquire;
-			f.input.participants[0]!.acquire = async () => {
+				original = f.input.participants[0].acquire;
+			f.input.participants[0].acquire = async () => {
 				const read = await original();
 				return change === "commitment"
 					? {

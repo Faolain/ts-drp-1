@@ -58,15 +58,15 @@ function fixture() {
 	const accounting = createAccounting([{ bytes: new Uint8Array(10) }]);
 	const proof = {
 		accounting: {
-			get chargedBytes() {
+			get chargedBytes(): number {
 				return accounting.chargedBytes;
 			},
 			maxBytes: accounting.maxBytes,
-			charge(bytes: Uint8Array) {
+			charge(bytes: Uint8Array): boolean {
 				events.push(`charge:known:${[...bytes]}`);
 				return accounting.charge(bytes);
 			},
-			chargeUnknownEncodedLength(length: number) {
+			chargeUnknownEncodedLength(length: number): boolean {
 				events.push(`charge:UNKNOWN:${length}`);
 				return accounting.chargeUnknownEncodedLength(length);
 			},
@@ -100,16 +100,18 @@ function fixture() {
 		left.length === right.length && left.every((value, index) => value === right[index]) ? 0 : 1;
 	const originalOperationBytes = encodeCanonical({ action: "placeBlock" });
 	const runtime = {
-		resolveCurrentDimensions: (value: object) => (state.current ? value : undefined),
+		resolveCurrentDimensions: (value: object): object | undefined => (state.current ? value : undefined),
 		captureApplicationResourceCursor: () => ({}),
-		readApplicationResourceDelta: () => [encodeCanonical({ operation: { action: "placeBlock" } })],
+		readApplicationResourceDelta: (): Uint8Array<ArrayBufferLike>[] => [
+			encodeCanonical({ operation: { action: "placeBlock" } }),
+		],
 	};
 	const owner = {
 		source: sourceHandle,
 		frame,
 		runtime,
 		numerical: {} as { current?: Readonly<{ unsignedBytes: Uint8Array; value: typeof current }> },
-		check: async () => {
+		check: async (): Promise<void> => {
 			state.checks++;
 			events.push(`complete:${state.checks}`);
 			if (!state.ownerAvailable || !state.sourceAvailable || !frame.alive || state.failCheck === state.checks)
@@ -125,7 +127,7 @@ function fixture() {
 	};
 	const reader = Object.assign(callback, { createIncrementalProjection: () => undefined });
 	const projection = {
-		advance: () => {
+		advance: (): boolean => {
 			events.push("advance");
 			state.advances++;
 			return true;
@@ -211,7 +213,7 @@ function fixture() {
 						unknownEncodedLengths: [64, 128],
 						fullFutureProofEnvelopeByteLengths: [128, 8334, 256, 64],
 					},
-					commit: () => {
+					commit: (): void => {
 						events.push("template:commit");
 						state.onCommit?.();
 						state.commits++;
@@ -270,17 +272,17 @@ describe("one private ordinary quote delivery (controlled owners, no proof autho
 			finalEntered = gate(),
 			finalJoined = gate();
 		f.owner.numerical.current = { unsignedBytes: Uint8Array.of(9), value: {} };
-		f.state.onCheck = async (count) => {
+		f.state.onCheck = async (count): Promise<void> => {
 			expect(f.owner.numerical.current).toBeUndefined();
 			if (count === 2) {
 				finalEntered.finish();
 				await finalJoined.promise;
 			}
 		};
-		f.state.onCallback = () => {
+		f.state.onCallback = (): void => {
 			expect(f.owner.numerical.current).toBeUndefined();
 		};
-		f.state.onCommit = () => {
+		f.state.onCommit = (): void => {
 			expect(f.owner.numerical.current).toBeUndefined();
 		};
 		const task = f.run(bytes);
@@ -314,7 +316,7 @@ describe("one private ordinary quote delivery (controlled owners, no proof autho
 			expect(await f.run()).toBeDefined();
 			expect(f.owner.numerical.current).toBeDefined();
 			if (kind === "runtime")
-				f.state.onCallback = () => {
+				f.state.onCallback = (): void => {
 					f.state.current = false;
 				};
 			else if (kind === "native") f.state.failCheck = 4;
@@ -375,7 +377,7 @@ describe("one private ordinary quote delivery (controlled owners, no proof autho
 			entered = gate(),
 			joined = gate();
 		expect(f.accounting.chargeUnknownEncodedLength(f.accounting.maxBytes - 10)).toBe(true);
-		f.state.onCheck = async (count) => {
+		f.state.onCheck = async (count): Promise<void> => {
 			if (count === 2) {
 				entered.finish();
 				await joined.promise;
@@ -406,7 +408,7 @@ describe("one private ordinary quote delivery (controlled owners, no proof autho
 
 	it("refuses an unexpected post-charge book change during final currency without installing cells", async () => {
 		const f = fixture();
-		f.state.onCheck = async (count) => {
+		f.state.onCheck = async (count): Promise<void> => {
 			if (count === 2) f.accounting.chargeUnknownEncodedLength(1);
 		};
 		await expect(f.run()).rejects.toThrow("snapshot-unavailable");
@@ -422,7 +424,7 @@ describe("one private ordinary quote delivery (controlled owners, no proof autho
 			checking = gate(),
 			complete = gate();
 		let delivered = false;
-		f.state.onCheck = async (count) => {
+		f.state.onCheck = async (count): Promise<void> => {
 			if (count === 2) {
 				checking.finish();
 				await complete.promise;
@@ -511,7 +513,7 @@ describe("one private ordinary quote delivery (controlled owners, no proof autho
 
 	it("detaches the prior mutable cell before callbacks and clears it on an unexpected post-advance error", async () => {
 		const f = fixture();
-		f.state.onCallback = () => {
+		f.state.onCallback = (): void => {
 			expect(f.capacity.application).toBeUndefined();
 		};
 		f.state.noneThrows = true;
@@ -544,7 +546,7 @@ describe("one private ordinary quote delivery (controlled owners, no proof autho
 	it("does not calculate finishing or commit after callback book/runtime displacement", async () => {
 		for (const kind of ["book", "runtime"] as const) {
 			const f = fixture();
-			f.state.onCallback = () => {
+			f.state.onCallback = (): void => {
 				if (kind === "book") f.accounting.chargeUnknownEncodedLength(1);
 				else f.state.current = false;
 			};

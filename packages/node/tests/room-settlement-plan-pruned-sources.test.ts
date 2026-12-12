@@ -22,9 +22,9 @@ function closure(name: string): string {
 		ts.forEachChild(node, visit);
 	};
 	visit(parsed);
-	if (found.length !== 1 || found[0]!.initializer === undefined)
+	if (found.length !== 1 || found[0].initializer === undefined)
 		throw Error(`PRIVATE_CLOSURE_NOT_UNIQUE:${name}:${found.length}`);
-	return `const ${name} = ${found[0]!.initializer.getText(parsed)};`;
+	return `const ${name} = ${found[0].initializer.getText(parsed)};`;
 }
 const code = ["mergedSettlementPlan", "completedSettlementSourcesPruned"].map(closure).join("\n");
 
@@ -46,14 +46,14 @@ async function merge(entries: readonly Entry[], pruned: ReadonlySet<number>, sca
 	const context = {
 		settlementScope: scope,
 		sourceMaterial: undefined,
-		migrationInviteAuthority: () => {
+		migrationInviteAuthority: (): never => {
 			throw Error("no migration in this room");
 		},
-		settlementDisposition: () => "rebase",
-		bytes: (value: Uint8Array) => value,
+		settlementDisposition: (): string => "rebase",
+		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
 		encodeCanonical,
-		sameSettlementEntry: (left: Entry, right: Entry) => left === right,
+		sameSettlementEntry: (left: Entry, right: Entry): boolean => left === right,
 		// 34b08cd7: the merge carries each retained entry's exact source contexts.
 		settlementSourceContextsForEntries,
 		// And its source-authority records (cold reopen fix).

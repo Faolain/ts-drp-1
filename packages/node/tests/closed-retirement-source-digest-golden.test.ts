@@ -48,7 +48,7 @@ const bindings = {
 	issuanceRetirementImage,
 	reconstructIssuanceRetirementSourceRows,
 	CLOSED_RETIREMENT_BYTES: { maxBytes: 786_432, maxItems: 65_536, maxDepth: 128 },
-	requireLaw: (ok: boolean, reason: string) => {
+	requireLaw: (ok: boolean, reason: string): void => {
 		if (!ok) throw new Error(reason);
 	},
 };
@@ -136,7 +136,7 @@ function source(mode: "install" | "resume", withDrainSource: boolean) {
 	return {
 		input: { objectId: scope.objectId },
 		summary: { cuts: [], floor: { epoch: 3 } },
-		accounting: { charge: () => true },
+		accounting: { charge: (): boolean => true },
 		census: encodeCanonical({
 			nativeIssuance: { rows, image: issuanceRetirementImage(rows, scope.objectId), control },
 		}),
@@ -154,7 +154,7 @@ function source(mode: "install" | "resume", withDrainSource: boolean) {
 		...(mode === "resume"
 			? { signingSummaries: { entries: [], sourceDataDigest: "5".repeat(64), eligibilityFence: { epoch: 2 } } }
 			: {}),
-		acquireIssuance: { readPlanBefore: () => Promise.resolve(null) },
+		acquireIssuance: { readPlanBefore: (): Promise<null> => Promise.resolve(null) },
 	};
 }
 

@@ -170,14 +170,16 @@ function chunkFixture(
 		ObjectFreeze: Object.freeze,
 		Uint8ArrayConstructor: Uint8Array,
 		encodeCanonical,
-		hashDomain: () => new Uint8Array(32),
-		sameBytes: (a: Bytes, b: Bytes) => a.byteLength === b.byteLength && a.every((value, index) => value === b[index]),
-		sameScope: (a: typeof SCOPE, b: typeof SCOPE) => a.objectId === b.objectId && a.author === b.author,
-		currentRegistration: () => state.live,
+		hashDomain: (): Uint8Array<ArrayBuffer> => new Uint8Array(32),
+		sameBytes: (a: Bytes, b: Bytes): boolean =>
+			a.byteLength === b.byteLength && a.every((value, index) => value === b[index]),
+		sameScope: (a: typeof SCOPE, b: typeof SCOPE): boolean => a.objectId === b.objectId && a.author === b.author,
+		currentRegistration: (): boolean => state.live,
 		creatorOriginalIssuanceStore: () => nativeStore,
 		durableIssuancePruningMaintenanceForStore: (store: unknown) => (store === nativeStore ? maintenance : undefined),
 		ISSUANCE_RETIREMENT_LIMITS: { maxRows: 1024, maxBytes: 1 << 20 },
-		encodeIssuanceRetirementControl: (control: Record<string, unknown>) => encodeCanonical(control),
+		encodeIssuanceRetirementControl: (control: Record<string, unknown>): Uint8Array<ArrayBufferLike> =>
+			encodeCanonical(control),
 		// The plan key of decision row 119 (room and sequence): the production helper the derivation calls.
 		settlementEntryNamesRow,
 		// The source derivation (ACL, source authorization, permitted operations): refused for one row on demand.
@@ -214,7 +216,7 @@ function chunkFixture(
 		return contexts;
 	};
 	// A shared census handed to the derivation directly, without the chunk's custody check after its read.
-	const uncheckedShared = async () => owners.single(registration, inputs[0]!, structuredClone(census));
+	const uncheckedShared = async () => owners.single(registration, inputs[0], structuredClone(census));
 	return { state, census, sources, inputs, chunk, perRow, uncheckedShared };
 }
 
@@ -266,7 +268,7 @@ describe("a drain chunk's replacement custody checks", () => {
 			(node) => !signing.some((other) => other !== node && other.pos >= node.pos && other.end <= node.end)
 		);
 		expect(perSignature, "one per-row signature admission").toHaveLength(1);
-		const admission = perSignature[0]!.getText(liveFile);
+		const admission = perSignature[0].getText(liveFile);
 		expect(batch.includes(admission)).toBe(true);
 		const checked = admission.indexOf("await custody.check()");
 		expect(checked, "the row's custody check").toBeGreaterThan(-1);
@@ -300,7 +302,7 @@ describe("a drain chunk's replacement custody checks", () => {
 					const chunk = chunkFixture(rows, { seed, imageDigest, control });
 					if (flip !== undefined) {
 						for (const fixture of [perRow, chunk]) {
-							const issued = fixture.census.rows.issued[flip.row % rows]!;
+							const issued = fixture.census.rows.issued[flip.row % rows];
 							const bytes = issued[flip.field] as Bytes;
 							bytes[flip.byte % bytes.byteLength] ^= 1;
 						}

@@ -31,7 +31,7 @@ async function custody() {
 	return {
 		input,
 		databaseName,
-		close: async () => {
+		close: async (): Promise<void> => {
 			await Promise.all([vote.close(), evidence.close()]);
 		},
 	};

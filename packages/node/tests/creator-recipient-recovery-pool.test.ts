@@ -13,7 +13,7 @@ const untouchable = (): never =>
 	new Proxy(
 		{},
 		{
-			get(_target, key) {
+			get(_target, key): never {
 				throw new Error(`unexpected port access: ${String(key)}`);
 			},
 		}

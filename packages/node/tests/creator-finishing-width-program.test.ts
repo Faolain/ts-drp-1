@@ -215,7 +215,8 @@ describe("source finishing numerical field program (no proof authority)", () => 
 	it("compiles the SAME artifact and fourteen signing schemas once and matches fresh original scalar/codec costs", () => {
 		const limits = { maxBytes: 4_194_304, maxItems: 65_536, maxDepth: 128 },
 			digest = "0".repeat(64),
-			resource = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
+			resource = (value: unknown): CanonicalResourceFootprint =>
+				canonicalValueResourceForSizing(value, 128, limits, "exact");
 		for (const signerId of ["creator", "créateur", "🚀".repeat(16)]) {
 			const compiler = createCreatorNoneResourceProgramCompiler(),
 				leaf = resource(null),
@@ -308,7 +309,8 @@ describe("source finishing numerical field program (no proof authority)", () => 
 	});
 	it("preserves complete witness widths and the full known/protected/UNKNOWN base through the private scalar representation", () => {
 		const limits = { maxBytes: 4_194_304, maxItems: 65_536, maxDepth: 128 };
-		const resource = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
+		const resource = (value: unknown): CanonicalResourceFootprint =>
+			canonicalValueResourceForSizing(value, 128, limits, "exact");
 		const digest = "a".repeat(64),
 			signedPreimages = [127, 128, 8_334].map((length) => new Uint8Array(length)),
 			candidate = new Uint8Array(512),
@@ -356,11 +358,11 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		// The protected carrier overlaps known material intentionally. The OLD
 		// formula counts both vectors; owner scalars preserve that same occurrence
 		// law rather than deduplicating it or treating the overlap as paid credit.
-		const knownMaterial = [signedPreimages[0]!, signedPreimages[1]!],
-			knownProtectedMaterial = [signedPreimages[1]!, signedPreimages[2]!],
+		const knownMaterial = [signedPreimages[0], signedPreimages[1]],
+			knownProtectedMaterial = [signedPreimages[1], signedPreimages[2]],
 			priorUnknown = [127, 128, 8_334],
 			currentKnown = [candidate, signature];
-		const total = (values: readonly number[]) => values.reduce((sum, value) => sum + value, 0);
+		const total = (values: readonly number[]): number => values.reduce((sum, value) => sum + value, 0);
 		const knownResourceTotals = {
 			knownBytes: total(knownMaterial.map((raw) => raw.byteLength)),
 			protectedBytes: total(knownProtectedMaterial.map((raw) => raw.byteLength)),
@@ -459,7 +461,8 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		expect(Object.isFrozen(capacity)).toBe(true);
 		if (capacity === undefined) throw Error("SNAPSHOT_RESOURCE_FIXTURE_REFUSED");
 		const limits = { maxBytes: 4_194_304, maxItems: 65_536, maxDepth: 8 };
-		const resource = (value: unknown) => canonicalValueResourceForSizing(value, 8, limits, "exact");
+		const resource = (value: unknown): CanonicalResourceFootprint =>
+			canonicalValueResourceForSizing(value, 8, limits, "exact");
 		// The COMPLETE native image includes every old physical pair and birth,
 		// even though later role turnover can classify two of those old pairs.
 		const scopes = [...retained, snapshotPair(scope(3))],
@@ -547,7 +550,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 				...maintenance,
 				ordinaryRoleResourceCorrespondence: {
 					...correspondence,
-					certificates: [{ ...correspondence.certificates[0]!, supportGenerations: [supportGeneration] }],
+					certificates: [{ ...correspondence.certificates[0], supportGenerations: [supportGeneration] }],
 				},
 			},
 			{ ...maintenance, snapshotScopesAfterCurrentTurnover: [...retained, snapshotPair(scope(3))] },
@@ -997,7 +1000,8 @@ describe("source finishing numerical field program (no proof authority)", () => 
 	it("composes every original compact journal progress drain field as a complete direct child", () => {
 		const limits = { maxBytes: 4_194_304, maxItems: 65_536, maxDepth: 128 },
 			digest = "a".repeat(64);
-		const actual = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
+		const actual = (value: unknown): CanonicalResourceFootprint =>
+			canonicalValueResourceForSizing(value, 128, limits, "exact");
 		for (const count of [0, 127, 128]) {
 			const base = journalRetirementControlFields({
 				objectId: "room",
@@ -1487,7 +1491,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		const accessor = {
 			items: 1,
 			maxDepth: 0,
-			get byteLength() {
+			get byteLength(): number {
 				reads++;
 				return 1;
 			},
@@ -1529,7 +1533,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		expect(before.byteLength).toBe(3);
 		expect(Object.isFrozen(before)).toBe(true);
 		const accessorLimits = {
-			get maxItems() {
+			get maxItems(): number {
 				reads++;
 				return 100;
 			},
@@ -1675,11 +1679,11 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		const expanded = readCreatorClosedRetirementSourceCapacityForSizing({
 			...input,
 			rows: { byteLength: 3, items: 3, maxDepth: 1 },
-		})[0]!;
+		})[0];
 		const opaque = readCreatorClosedRetirementSourceCapacityForSizing({
 			...input,
 			rows: { byteLength: 3, items: 1, maxDepth: 0 },
-		})[0]!;
+		})[0];
 		expect(expanded.byteLength).toBe(opaque.byteLength);
 		expect(expanded.source.items).toBe(opaque.source.items + 2);
 		expect(expanded.source.maxDepth).toBe(opaque.source.maxDepth + 1);
@@ -1712,7 +1716,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 
 	it("keeps complete zero-fence native PRE for local and received sizing without requiring or inventing a plan", () => {
 		const scope = { objectId: "room", author: "1".repeat(64) };
-		const preimage = (sequence: number, payload: number) =>
+		const preimage = (sequence: number, payload: number): Uint8Array<ArrayBufferLike> =>
 			encodeCanonical({
 				kind: "drp-vertex",
 				protocolMajor: 3,
@@ -1806,7 +1810,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 
 	it("bounds included-current pending/final images with ordinary PRE limits without discounting OLD or future fence geometry", () => {
 		const scope = { objectId: "room", author: "1".repeat(64) };
-		const preimage = (sequence: number, payload: number) =>
+		const preimage = (sequence: number, payload: number): Uint8Array<ArrayBufferLike> =>
 			encodeCanonical({
 				kind: "drp-vertex",
 				protocolMajor: 3,
@@ -1837,7 +1841,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 		for (const count of [1, 2, 8])
 			for (const reverse of [false, true]) {
 				const raw = Array.from({ length: count }, (_, index) =>
-					preimage(index + 1, [0, 127, 128, 1024][(reverse ? count - index - 1 : index) % 4]!)
+					preimage(index + 1, [0, 127, 128, 1024][(reverse ? count - index - 1 : index) % 4])
 				);
 				const total = raw.reduce((sum, value) => sum + value.byteLength, 0);
 				const input = {
@@ -1879,7 +1883,7 @@ describe("source finishing numerical field program (no proof authority)", () => 
 					const next = pair(value, sequence);
 					current = {
 						...current,
-						lineages: [{ ...current.lineages[0]!, next: sequence + 1 }],
+						lineages: [{ ...current.lineages[0], next: sequence + 1 }],
 						issued: [...current.issued, next],
 						outbox: [
 							...current.outbox,
@@ -2016,12 +2020,12 @@ describe("source finishing numerical field program (no proof authority)", () => 
 			const result = evaluateCreatorFinishingWidthProgramForSizing(
 				program,
 				new Map([
-					["first", first!],
-					["second", second!],
+					["first", first],
+					["second", second],
 				])
 			);
 			expect(result!.unknown).toBeGreaterThanOrEqual(
-				encodeCanonical({ payload: new Uint8Array(Math.max(first!, second!)) }).byteLength
+				encodeCanonical({ payload: new Uint8Array(Math.max(first, second)) }).byteLength
 			);
 		}
 		expect(evaluateCreatorFinishingWidthProgramForSizing(program, new Map([["first", 10]]))).toBeUndefined();

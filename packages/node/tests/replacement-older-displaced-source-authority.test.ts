@@ -38,7 +38,7 @@ function declarations(name: string): ts.FunctionDeclaration[] {
 function declaration(name: string): string {
 	const found = declarations(name);
 	if (found.length !== 1) throw Error(`PRIVATE_FUNCTION_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(parsed);
+	return found[0].getText(parsed);
 }
 // The fix's helpers are absent at the RED base; the derivation itself is always present.
 const present = (name: string): boolean => declarations(name).length === 1;
@@ -68,16 +68,16 @@ const context = {
 	decodeCanonical,
 	hashDomain,
 	sameBytes: (a: Uint8Array, b: Uint8Array): boolean => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0,
-	currentRegistration: () => true,
+	currentRegistration: (): boolean => true,
 	// Premise: an authorization is a Writer list (the real check is authorizeLatchedApplicationWrite).
 	isV3ApplicationAuthorAuthorized: (
 		authorization: { writers?: string[]; value?: { writers: string[] } },
 		author: string
-	) => (authorization.writers ?? authorization.value?.writers ?? []).includes(author),
+	): boolean => (authorization.writers ?? authorization.value?.writers ?? []).includes(author),
 	verifiedNestedNativeSources: new WeakSet(),
 	// No verified historical owner names a source older than the immediately closed epoch.
-	resolveVerifiedHistoricalSourceAcl: () => undefined,
-	isControlOperation: (operation: { action?: unknown }) =>
+	resolveVerifiedHistoricalSourceAcl: (): undefined => undefined,
+	isControlOperation: (operation: { action?: unknown }): boolean =>
 		typeof operation.action === "string" && operation.action.startsWith("$drp."),
 	rebaseIntents: (_payload: unknown, authenticated: { vertex: { operation: unknown } }) => [
 		{ operation: authenticated.vertex.operation, logicalTime: 0, operationCount: 1, operationIndex: 0 },
@@ -95,7 +95,7 @@ const context = {
 	SETTLEMENT_REPLACEMENT_MAX_INTENTS: 64,
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS: { maxBytes: 1 << 20, maxDepth: 16, maxItems: 65536 },
 	V3_SETTLEMENT_OWN_WINDOW_EPOCHS: 4,
-	lowerHexDigest: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
+	lowerHexDigest: (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex"),
 	// Premise (tests/creator-source-authority-record.test.ts authenticates the real bytes): a record's
 	// bytes name its epoch, anchor and Writers; "forged" bytes do not open.
 	openCreatorSourceAuthority: (_trust: unknown, bytes: Uint8Array) => {
@@ -224,8 +224,8 @@ describe("rule R blocker (c): the source authority of a row displaced more than 
 		// Epoch 2 is at the window's edge for 6 (2 <= 6 - 4): its rows expire, so it is dropped.
 		expect(kept.map((value) => value.prepared.provenance.epoch)).toEqual([4, 3]);
 		// The same authenticated objects, nothing reauthorized.
-		expect(kept[0]!.prepared).toBe(predecessor.displacedSource.prepared);
-		expect(kept[0]!.authorization).toBe(predecessor.displacedSource.authorization);
+		expect(kept[0].prepared).toBe(predecessor.displacedSource.prepared);
+		expect(kept[0].authorization).toBe(predecessor.displacedSource.authorization);
 		// Never another object's (a migration source), another genesis (a native branch) or a later epoch.
 		expect(keep!({ payload: prepared(5), displacedSource: authority(4, [writer], "other-room") }, 6)).toEqual([]);
 		expect(
@@ -242,7 +242,11 @@ describe("rule R blocker (c): the source authority of a row displaced more than 
 	// (olderDisplacedSources). The row's source epoch authority is the plan's durable source-authority
 	// record, written with the row's entry at the install that closed its epoch, authenticated on this
 	// plane (refreshSettlementSourceAuthorities) and found by the row's signed epoch and anchor.
-	const recordBytes = (epoch: number, writers: string[] = [writer], extra: Record<string, unknown> = {}) =>
+	const recordBytes = (
+		epoch: number,
+		writers: string[] = [writer],
+		extra: Record<string, unknown> = {}
+	): Uint8Array<ArrayBuffer> =>
 		new Uint8Array(Buffer.from(JSON.stringify({ epoch, anchor: `anchor-${epoch}`, writers, ...extra })));
 	const sourceRecord = (epoch: number, writers?: string[], extra?: Record<string, unknown>) => ({
 		sourceEpoch: epoch,

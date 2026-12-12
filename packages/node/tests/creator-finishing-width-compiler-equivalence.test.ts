@@ -14,7 +14,7 @@ import {
 const CLOSED_RETIREMENT_BYTES = Object.freeze({ maxBytes: 786_432, maxItems: 65_536, maxDepth: 128 });
 const closedRetirementBytes = (value: unknown): Uint8Array => encodeCanonical(value, CLOSED_RETIREMENT_BYTES);
 // The private width-atom symbol, read off an atom the compiler itself mints.
-const atomSymbol = Object.getOwnPropertySymbols(createCreatorFinishingWidthCompiler().encodedBytes(1))[0]!;
+const atomSymbol = Object.getOwnPropertySymbols(createCreatorFinishingWidthCompiler().encodedBytes(1))[0];
 type Atom = Readonly<{ expanded?: Readonly<{ items: number; maxDepth: number }> }> & Record<symbol, number>;
 const atom = (width: number, expanded?: Readonly<{ items: number; maxDepth: number }>): Atom =>
 	Object.freeze({
@@ -102,7 +102,7 @@ function maintenanceCanonicalWidth(
 				depth + (checked.expanded?.maxDepth ?? 0) > 128
 			)
 				throw new TypeError("creator maintenance encoded container nesting is invalid");
-			return checked[atomSymbol]!;
+			return checked[atomSymbol];
 		}
 		if (Array.isArray(node)) {
 			decodedItems += node.length;
@@ -185,18 +185,18 @@ function createReferenceCompiler() {
 	const constant = (value: number): number => append({ kind: "constant", value }, value);
 	const combine = (kind: "sum" | "maximum", children: readonly number[]): number => {
 		if (children.length === 0) return constant(0);
-		if (children.length === 1) return children[0]!;
+		if (children.length === 1) return children[0];
 		const unique = kind === "maximum" ? [...new Set(children)] : children;
 		return append(
 			{ kind, children: Object.freeze([...unique]) },
 			kind === "sum"
-				? maintenanceWidthSum(unique.map((index) => values[index]!))
-				: Math.max(...unique.map((index) => values[index]!))
+				? maintenanceWidthSum(unique.map((index) => values[index]))
+				: Math.max(...unique.map((index) => values[index]))
 		);
 	};
 	const lookup = (value: number): number => alternatives.get(value)?.root ?? constant(value);
 	const register = (value: number, expression: number): number => {
-		if (values[expression]! < value) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_WIDTH_DRIFT");
+		if (values[expression] < value) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_WIDTH_DRIFT");
 		const previous = alternatives.get(value);
 		if (previous === undefined) alternatives.set(value, { root: expression, represented: new Set([expression]) });
 		else if (!previous.represented.has(expression)) {
@@ -218,11 +218,11 @@ function createReferenceCompiler() {
 		return expression;
 	};
 	const bytes = (child: number): number =>
-		append({ kind: "bytes", child }, 1 + maintenanceVarUintWidth(values[child]!) + values[child]!);
+		append({ kind: "bytes", child }, 1 + maintenanceVarUintWidth(values[child]) + values[child]);
 	const arrayCount = (child: number): number =>
-		append({ kind: "array-count", child }, 1 + maintenanceVarUintWidth(values[child]!));
+		append({ kind: "array-count", child }, 1 + maintenanceVarUintWidth(values[child]));
 	const product = (left: number, right: number): number =>
-		append({ kind: "product", left, right }, values[left]! * values[right]!);
+		append({ kind: "product", left, right }, values[left] * values[right]);
 	const counter = (node: Readonly<Record<string, unknown>>): void => {
 		if (typeof node.kind !== "string") return;
 		for (const field of ["revision", "sequence"] as const) {
@@ -237,7 +237,7 @@ function createReferenceCompiler() {
 		if (value !== null && typeof value === "object" && atomSymbol in value) {
 			const a = value as Atom;
 			return {
-				width: lookup(a[atomSymbol]!),
+				width: lookup(a[atomSymbol]),
 				items: lookup(a.expanded?.items ?? 1),
 				depth: constant(a.expanded?.maxDepth ?? 0),
 			};
@@ -320,8 +320,8 @@ function createReferenceCompiler() {
 		},
 		encodedBytes: (length: number): Atom => {
 			const expression = bytes(lookup(length));
-			register(values[expression]!, expression);
-			return maintenanceEncodedWidth(values[expression]!);
+			register(values[expression], expression);
+			return maintenanceEncodedWidth(values[expression]);
 		},
 		sum: (widths: readonly number[], owner?: string): number => {
 			const width = maintenanceWidthSum(widths, owner),
@@ -331,9 +331,9 @@ function createReferenceCompiler() {
 		measure: (value: unknown): number => {
 			const actual = maintenanceCanonicalCapacityWidth(value),
 				compiled = tree(value);
-			if (values[compiled.width]! < actual) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_FIELD_DRIFT");
+			if (values[compiled.width] < actual) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_FIELD_DRIFT");
 			shapes.push(Object.freeze({ items: compiled.items, depth: compiled.depth }));
-			return register(values[compiled.width]!, compiled.width);
+			return register(values[compiled.width], compiled.width);
 		},
 		runtimeShape: (runtime: Readonly<{ items: number; maxDepth: number }>, nativeValue: unknown): void => {
 			const child = tree(nativeValue);
@@ -426,13 +426,13 @@ function pair() {
 		expect(normalize(actual), `${String(method)} #${calls}`).toEqual(normalize(expected));
 		return expected;
 	};
-	return { both, reference, product, calls: () => calls };
+	return { both, reference, product, calls: (): number => calls };
 }
 
 /** Deterministic PRNG. */
 function random(seed: number) {
 	let state = seed >>> 0;
-	return () => {
+	return (): number => {
 		state = (Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0;
 		return state / 2 ** 32;
 	};
@@ -503,7 +503,7 @@ function generator(seed: number, compilerPair: ReturnType<typeof pair>) {
 	};
 	const widths: number[] = [];
 	return {
-		step: () => {
+		step: (): void => {
 			const roll = next(),
 				both = compilerPair.both;
 			if (roll < 0.08) {
@@ -573,7 +573,7 @@ describe("finishing width compiler equivalence with the 3d630ead compiler", () =
 			Number.POSITIVE_INFINITY,
 			undefined,
 			Symbol("s"),
-			() => 1,
+			(): number => 1,
 			"z".repeat(786_430),
 			"z".repeat(786_431),
 			new Float32Array(2),
