@@ -1,10 +1,17 @@
-import { createConfiguredRendezvousRegistries } from "@ts-drp/node";
-import { createNodeRuntime } from "@ts-drp/node/runtime";
-import { createPermissionlessACL } from "@ts-drp/object";
 import { createDnsResolver, RecordValidator } from "@ts-drp/rendezvous";
-import { ActionType, type IDRP, type ResolveConflictsType, SemanticsType, type Vertex } from "@ts-drp/types";
+import type { DRPNodeConfig } from "@ts-drp/types";
 import type { Libp2p } from "libp2p";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+
+import { createV3ZoneApi, type V3ZoneApi } from "../../../examples/grid/src/v3-zone.js";
+import type { createV3RoomSession } from "../../../examples/v3-room/src/index.js";
+import { createConfiguredRendezvousRegistries, type DRPNode } from "../../node/src/index.js";
+import { createNodeRuntime } from "../../node/src/runtime.js";
+import { createNodeRoomHeadAuthority } from "../../storage-node/src/room-head.js";
+import { createNodeV3RoomStorageHost } from "../../storage-node/src/v3-room-host.js";
 
 // LIVE fully-public two-node convergence — OPT-IN ONLY (`RUN_PUBLIC_LIVE=true`), never a CI gate.
 // It sends real traffic to public Nostr relays (relay.damus.io, nos.lol) and the canonical public
@@ -27,49 +34,82 @@ const describeLive = RUN_LIVE ? describe : describe.skip;
 const NOSTR_RELAYS = ["wss://relay.damus.io", "wss://nos.lol"];
 const RUN_TAG = `pubconv-${Date.now().toString(36)}`;
 const NAMESPACE = `drp-network:v1:${Buffer.from(RUN_TAG).toString("base64url")}`;
-const OBJECT_ID = `${RUN_TAG}-grid`;
 const TEST_TIMEOUT_MS = 200_000;
 
-/** Minimal grid DRP (positions map), same shape as examples/grid. */
-class MiniGrid implements IDRP {
-	semanticsType = SemanticsType.pair;
-	positions = new Map<string, { x: number; y: number }>();
+// The Grid example normally uses IndexedDB. Give each real node its own SQLite host,
+// keeping the shipped zone, room, signing and network paths unchanged.
+type RoomInput = Parameters<typeof createV3RoomSession>[0];
+const hosts = vi.hoisted(() => new Map<string, ReturnType<typeof createNodeV3RoomStorageHost>>());
+vi.mock("@ts-drp/example-v3-room", async (original) => {
+	const actual = await original<{ createV3RoomSession: typeof createV3RoomSession }>();
+	return {
+		...actual,
+		createV3RoomSession: (input: RoomInput): Promise<unknown> => {
+			const storageHost = hosts.get(input.author);
+			if (!storageHost) throw new Error("missing Node Grid storage");
+			return actual.createV3RoomSession({ ...input, storageHost });
+		},
+	};
+});
 
-	addUser(id: string): void {
-		this.positions.set(id, { x: 0, y: 0 });
+async function verifyGridConvergence(creator: DRPNode, writer: DRPNode): Promise<void> {
+	const directories: string[] = [];
+	const zones: V3ZoneApi[] = [];
+	const heads: ReturnType<typeof createNodeRoomHeadAuthority>[] = [];
+	function open(node: DRPNode): V3ZoneApi {
+		const directory = mkdtempSync(join(tmpdir(), "public-convergence-"));
+		directories.push(directory);
+		hosts.set(node.keychain.localAuthorId, createNodeV3RoomStorageHost({ directory, initialization: () => "create" }));
+		const zone = createV3ZoneApi(
+			node,
+			() => undefined,
+			() => {
+				const head = createNodeRoomHeadAuthority({
+					filename: join(directory, "external-floor.sqlite"),
+					initialization: { kind: "create" },
+				});
+				heads.push(head);
+				return head;
+			}
+		);
+		zones.push(zone);
+		return zone;
 	}
-
-	moveUser(id: string, dx: number, dy: number): void {
-		const p = this.positions.get(id);
-		if (p) this.positions.set(id, { x: p.x + dx, y: p.y + dy });
-	}
-
-	queryPositions(): Record<string, { x: number; y: number }> {
-		return Object.fromEntries([...this.positions.entries()].sort());
-	}
-
-	resolveConflicts(_vertices: Vertex[]): ResolveConflictsType {
-		return { action: ActionType.Nop };
+	try {
+		const first = open(creator);
+		const second = open(writer);
+		await first.create([second.snapshot().enrollment]);
+		await second.join(first.snapshot().invite);
+		await waitFor(() => first.snapshot().ready && second.snapshot().ready, 15_000, "both writers ready");
+		const blocks = [
+			{ id: "alice-1", kind: "stone", x: 2, y: 1 },
+			{ id: "bob-1", kind: "stone", x: 1, y: 3 },
+			{ id: "alice-2", kind: "stone", x: 3, y: 1 },
+			{ id: "bob-2", kind: "stone", x: 1, y: 4 },
+		] as const;
+		await Promise.all([first.placeBlock(blocks[0]), second.placeBlock(blocks[1])]);
+		await Promise.all([first.placeBlock(blocks[2]), second.placeBlock(blocks[3])]);
+		await waitFor(
+			() => zones.every((zone) => zone.snapshot().blocks.length === blocks.length),
+			90_000,
+			"grid convergence"
+		);
+		const a = first.snapshot();
+		const b = second.snapshot();
+		expect(a.blocks).toEqual(expect.arrayContaining(blocks));
+		expect(b.blocks).toEqual(a.blocks);
+		expect(a.durableVertexCount).toBeGreaterThan(2);
+		expect(b.durableVertexCount).toBe(a.durableVertexCount);
+		expect(b.acceptedOperationDigest).toBe(a.acceptedOperationDigest);
+	} finally {
+		await Promise.allSettled(zones.map((zone) => zone.close()));
+		await Promise.allSettled(heads.map((head) => head.close()));
+		hosts.clear();
+		for (const directory of directories) rmSync(directory, { recursive: true, force: true });
 	}
 }
 
-interface RuntimeNode {
-	readonly networkNode: {
-		readonly peerId: string;
-		getMultiaddrs(): unknown[];
-		connect(addr: string[]): Promise<unknown>;
-	} & Record<string, unknown>;
-	readonly keychain: { readonly secp256k1PrivateKey: unknown };
-	createObject(options: {
-		acl: ReturnType<typeof createPermissionlessACL>;
-		drp: MiniGrid;
-		id: string;
-	}): Promise<{ drp: MiniGrid; vertices: readonly { hash: string }[] }>;
-	syncObject(id: string, peerId: string): Promise<unknown>;
-	stop(): Promise<void>;
-}
-
-function makeConfig(seed: string): Record<string, unknown> {
+function makeConfig(seed: string): DRPNodeConfig {
 	return {
 		keychain_config: { private_key_seed: seed },
 		log_config: { level: "error" },
@@ -111,39 +151,62 @@ async function waitFor(fn: () => boolean | Promise<boolean>, ms: number, label: 
 	throw new Error(`timeout waiting for ${label} after ${ms}ms`);
 }
 
-const circuitAddrs = (node: RuntimeNode): string[] =>
+const circuitAddrs = (node: DRPNode): string[] =>
 	node.networkNode
 		.getMultiaddrs()
 		.map(String)
 		.filter((a) => a.includes("/p2p-circuit"));
-const libp2pOf = (node: RuntimeNode): Libp2p => node.networkNode["_node"] as Libp2p;
-const connectionsToPeer = (node: RuntimeNode, peerId: string): ReturnType<Libp2p["getConnections"]> =>
+const libp2pOf = (node: DRPNode): Libp2p => Reflect.get(node.networkNode, "_node") as Libp2p;
+const connectionsToPeer = (node: DRPNode, peerId: string): ReturnType<Libp2p["getConnections"]> =>
 	libp2pOf(node)
 		.getConnections()
 		.filter((c) => c.remotePeer.toString() === peerId);
-const fingerprint = (obj: { drp: MiniGrid; vertices: readonly { hash: string }[] }): string =>
-	JSON.stringify({ positions: obj.drp.queryPositions(), vertices: obj.vertices.map((v) => v.hash).sort() });
 
 /**
  * Read-only production Nostr directory — proves public discovery through the real reader path.
  * @param node
  */
-function makeReader(node: RuntimeNode): ReturnType<typeof createConfiguredRendezvousRegistries> {
+function makeReader(node: DRPNode): ReturnType<typeof createConfiguredRendezvousRegistries> {
 	return createConfiguredRendezvousRegistries({
 		clientId: `${node.networkNode.peerId}-reader`,
 		publicRendezvousEnabled: true,
 		rendezvousConfig: { endpoints: [], namespace: NAMESPACE, nostr: { relays: NOSTR_RELAYS }, publish: false },
-		secp256k1PrivateKey: node.keychain.secp256k1PrivateKey as never,
+		secp256k1PrivateKey: node.keychain.secp256k1PrivateKey,
 		validatorFactory: () => new RecordValidator({ addressPolicyOptions: {}, resolver: createDnsResolver() }),
 	});
 }
+
+it("converges the live test's Grid on two loopback-only nodes", async () => {
+	const start = (seed: string): ReturnType<typeof createNodeRuntime> =>
+		createNodeRuntime({
+			keychain_config: { private_key_seed: seed },
+			log_config: { level: "silent" },
+			network_config: {
+				bootstrap_peers: [],
+				listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
+				log_config: { level: "silent" },
+			},
+		});
+	const { node: creator } = await start("loopback-grid-creator");
+	try {
+		const { node: writer } = await start("loopback-grid-writer");
+		try {
+			await writer.networkNode.connect(creator.networkNode.getMultiaddrs());
+			await verifyGridConvergence(creator, writer);
+		} finally {
+			await writer.stop();
+		}
+	} finally {
+		await creator.stop();
+	}
+}, 60_000);
 
 describeLive("live fully-public two-node convergence (opt-in: RUN_PUBLIC_LIVE=true)", () => {
 	it(
 		"two DRP nodes discover over public Nostr, connect via a public relay, and converge a grid object",
 		async () => {
-			const runtimeA = (await createNodeRuntime(makeConfig(`${RUN_TAG}-a`))) as unknown as { node: RuntimeNode };
-			const runtimeB = (await createNodeRuntime(makeConfig(`${RUN_TAG}-b`))) as unknown as { node: RuntimeNode };
+			const runtimeA = await createNodeRuntime(makeConfig(`${RUN_TAG}-a`));
+			const runtimeB = await createNodeRuntime(makeConfig(`${RUN_TAG}-b`));
 			const A = runtimeA.node;
 			const B = runtimeB.node;
 			try {
@@ -191,37 +254,8 @@ describeLive("live fully-public two-node convergence (opt-in: RUN_PUBLIC_LIVE=tr
 				// The connection path must go through a circuit relay (no local/direct listen exists).
 				expect(conns.some((a) => a.includes("/p2p-circuit"))).toBe(true);
 
-				// 4. Shared object; concurrent mutations on both sides converge.
-				const objA = await A.createObject({
-					acl: createPermissionlessACL(),
-					drp: new MiniGrid(),
-					id: OBJECT_ID,
-				});
-				const objB = await B.createObject({
-					acl: createPermissionlessACL(),
-					drp: new MiniGrid(),
-					id: OBJECT_ID,
-				});
-				objA.drp.addUser("alice");
-				objA.drp.moveUser("alice", 2, 1);
-				objB.drp.addUser("bob");
-				objB.drp.moveUser("bob", -1, 3);
-
-				await waitFor(
-					async () => {
-						if (fingerprint(objA) === fingerprint(objB) && objA.vertices.length > 2) return true;
-						await A.syncObject(OBJECT_ID, B.networkNode.peerId).catch(() => undefined);
-						await B.syncObject(OBJECT_ID, A.networkNode.peerId).catch(() => undefined);
-						return false;
-					},
-					90_000,
-					"state convergence over public infra",
-					2_000
-				);
-
-				expect(fingerprint(objA)).toBe(fingerprint(objB));
-				expect(objA.vertices.length).toBeGreaterThan(2);
-				console.log(`[public-convergence] converged: ${fingerprint(objA)}`);
+				// 4. Both enrolled writers publish independent edits over the connected transport.
+				await verifyGridConvergence(A, B);
 			} finally {
 				await Promise.allSettled([A.stop(), B.stop()]);
 			}
