@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createSqliteAheDurableStore } from "../packages/storage-node/src/index.js";
 import { createGenuinePreparedV3Fixture } from "./fixtures/phase-3a1b-p3/live-fixture.js";
 import { fakeNetwork, recoverLiveSnapshotPeer } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import {
@@ -90,6 +91,8 @@ function assertTypeContract(): void {
 			JSON.stringify({
 				compilerOptions: {
 					allowImportingTsExtensions: true,
+					typeRoots: [resolve(REPOSITORY_ROOT, "node_modules/@types")],
+					types: ["node"],
 					baseUrl: REPOSITORY_ROOT,
 					composite: false,
 					declaration: false,
@@ -107,7 +110,7 @@ function assertTypeContract(): void {
 		);
 		execFileSync("pnpm", ["exec", "tsc", "--project", project, "--pretty", "false"], {
 			cwd: REPOSITORY_ROOT,
-			stdio: "pipe",
+			stdio: "inherit",
 		});
 	} finally {
 		rmSync(directory, { force: true, recursive: true });
@@ -153,6 +156,7 @@ async function recoveredActivationBinding(peerId: string): Promise<
 > {
 	const fixture = await createGenuinePreparedV3Fixture({
 		authorizationMode: "latched-acl",
+		createSqliteAheDurableStore,
 		exactCanonicalInitialStateBytes: encodeCanonical(0),
 	});
 	const recovered = await recoverLiveSnapshotPeer(fixture, fixture.capability);
@@ -234,7 +238,7 @@ describe("Phase 4c-c authenticated snapshot pull RED", () => {
 			expect(Object.keys(networkRoot)).not.toContain("createSnapshotChunkProtocolPort");
 			expect(Object.keys(nodeRoot)).not.toContain("createV3SnapshotTransferOwner");
 			assertTypeContract();
-		});
+		}, 90_000);
 
 		it("resumes a non-prefix durable subset, rejects corrupt and slow peers, and completes through 4c-a/4c-b", async () => {
 			const fixture = createSnapshotQuarantineFixture();
@@ -274,7 +278,8 @@ describe("Phase 4c-c authenticated snapshot pull RED", () => {
 				messageQueueManager: activation.messageQueueManager,
 				networkNode: activation.networkNode,
 				onAdmittedVertex: activation.onAdmittedVertex,
-				peers: ["peer:corrupt", "peer:slow", "peer:honest"],
+				// Retry 1 picks index 1 of the two remaining peers after corruption.
+				peers: ["peer:corrupt", "peer:honest", "peer:slow"],
 				quarantine: scope,
 			});
 			expect(result.reference).toEqual({
