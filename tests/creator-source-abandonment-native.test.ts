@@ -71,7 +71,13 @@ async function nativeImage(f: Fixture, index: number): Promise<NativeImage> {
 	});
 }
 
-/** Revoked Writer with one accepted, never-published source of unknown commitment. */
+/**
+ * Revokes a Writer with one accepted source of unknown commitment.
+ * @param f - Chat room fixture with a creator and a genesis Writer.
+ * @param options - Publication behavior before revocation.
+ * @param options.publishSource - Allow gossip to publish the source for the replay refusal case.
+ * @returns Both peers, the retained source and controls for observing subsequent publication.
+ */
 async function revokedWithUnresolvedWork(
 	f: Fixture,
 	options: { publishSource?: boolean } = {}
@@ -218,7 +224,11 @@ describe("explicit local-author source abandonment", () => {
 		expect(found).toHaveLength(1);
 		return required(found[0]);
 	};
-	/** Exact refusal text through wrapped causes (the reopen owner wraps its primary). */
+	/**
+	 * Reads the refusal text from the errors wrapped by the reopen owner.
+	 * @param error - Reopen failure, including any nested or aggregated causes.
+	 * @returns The messages in traversal order.
+	 */
 	const causes = (error: unknown): string => {
 		const seen: string[] = [];
 		const visit = (value: unknown): void => {

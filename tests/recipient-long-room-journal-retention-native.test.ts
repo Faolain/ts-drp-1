@@ -318,10 +318,14 @@ const verbose = (line: string): void => {
 	if (process.env.LONG_ROOM_VERBOSE === "1") process.stdout.write(`${line}\n`);
 };
 
-/** Hot journal state is a fixed window behind the current epoch, never the room's age:
+/**
+ * Hot journal state is a fixed window behind the current epoch. Each test checks that
  * the native protected set holds at most the two scopes behind the current rollback
  * pair, only the pinned genesis header survives outside a recent window, and from
- * the steady epoch on, scope and row counts never grow. */
+ * the steady epoch on, scope and row counts never grow.
+ * @param label - Peer role reported in assertion failures.
+ * @param rows - Native journal census after each successor.
+ */
 function expectBoundedJournal(
 	label: string,
 	rows: readonly Readonly<{ epoch: number; journal: JournalCensus }>[]
