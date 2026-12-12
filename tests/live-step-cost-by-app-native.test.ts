@@ -73,14 +73,14 @@ it(`live step cost by position after the epoch boundary (${APP}, ${ROLLOVER} rol
 	// each creator step, tallied per step bucket. Draining moves them out of the driver's per-epoch
 	// event tally; measurement only.
 	const events = new Map<string, Record<string, number>>();
-	const boundary = (role: string) => {
+	const boundary = (role: string): void => {
 		for (const key of [...since.keys()]) if (key.startsWith(`${role}.`)) since.set(key, 0);
 	};
 	const wrap = (role: "creator" | "writer", endpoint: RoleEndpoint): RoleEndpoint => {
 		const wrapped: Record<string, unknown> = { ...endpoint };
-		const timed = (method: "issue" | "receive", step: string) => {
+		const timed = (method: "issue" | "receive", step: string): void => {
 			const original = endpoint[method] as (...args: unknown[]) => Promise<unknown>;
-			wrapped[method] = async (...args: unknown[]) => {
+			wrapped[method] = async (...args: unknown[]): Promise<unknown> => {
 				const position = since.get(step) ?? 0;
 				const profiling = session !== undefined && PROFILE === `${step}@${bucket(position)}`;
 				if (profiling) {
@@ -121,10 +121,10 @@ it(`live step cost by position after the epoch boundary (${APP}, ${ROLLOVER} rol
 		};
 		timed("issue", `${role}.issue`);
 		timed("receive", role === "creator" ? "creator.admit" : "writer.receive");
-		const after = (method: "adopt" | "install", reset: string) => {
+		const after = (method: "adopt" | "install", reset: string): void => {
 			const original = endpoint[method] as ((...args: unknown[]) => Promise<unknown>) | undefined;
 			if (original === undefined) return;
-			wrapped[method] = async (...args: unknown[]) => {
+			wrapped[method] = async (...args: unknown[]): Promise<unknown> => {
 				try {
 					return await original(...args);
 				} finally {
@@ -139,14 +139,14 @@ it(`live step cost by position after the epoch boundary (${APP}, ${ROLLOVER} rol
 			let seen: number | null = null;
 			const issue = wrapped.issue as (...args: unknown[]) => Promise<unknown>;
 			const receive = wrapped.receive as (...args: unknown[]) => Promise<unknown>;
-			const check = async () => {
+			const check = async (): Promise<void> => {
 				const epoch = await endpoint.authorityEpoch();
 				if (epoch !== seen) {
 					if (seen !== null) boundary(role);
 					seen = epoch;
 				}
 			};
-			const spanning = async (step: string, call: () => Promise<unknown>) => {
+			const spanning = async (step: string, call: () => Promise<unknown>): Promise<unknown> => {
 				await check();
 				const before = seen;
 				try {
@@ -158,8 +158,8 @@ it(`live step cost by position after the epoch boundary (${APP}, ${ROLLOVER} rol
 					}
 				}
 			};
-			wrapped.issue = (...args: unknown[]) => spanning(`${role}.issue`, () => issue(...args));
-			wrapped.receive = (...args: unknown[]) =>
+			wrapped.issue = (...args: unknown[]): Promise<unknown> => spanning(`${role}.issue`, () => issue(...args));
+			wrapped.receive = (...args: unknown[]): Promise<unknown> =>
 				spanning(role === "creator" ? "creator.admit" : "writer.receive", () => receive(...args));
 		}
 		return wrapped as unknown as RoleEndpoint;

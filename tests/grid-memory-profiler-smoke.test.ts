@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+
 import { createGridMemoryProfiler } from "./fixtures/grid-memory-profiler.js";
 
 it.runIf(process.env.TS_DRP_GRID_MEMORY_PROFILER_SMOKE === "1")(

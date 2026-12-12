@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+
 import {
 	CanonicalEncodingError,
 	createCanonicalEncodingCapture,
@@ -48,7 +49,7 @@ describe("canonical encoder assembly preserves traversal and leaf lifetimes", ()
 			value = new Proxy(
 				{ ok: true },
 				{
-					ownKeys(target) {
+					ownKeys(target): (string | symbol)[] {
 						events.push("value-descriptors");
 						key[0] = 99;
 						return Reflect.ownKeys(target);
@@ -118,11 +119,11 @@ describe("canonical encoder assembly preserves traversal and leaf lifetimes", ()
 				},
 			}),
 			value = new Proxy(target, {
-				ownKeys(object) {
+				ownKeys(object): (string | symbol)[] {
 					ownKeys++;
 					return Reflect.ownKeys(object);
 				},
-				getOwnPropertyDescriptor(object, key) {
+				getOwnPropertyDescriptor(object, key): PropertyDescriptor | undefined {
 					descriptors++;
 					return Reflect.getOwnPropertyDescriptor(object, key);
 				},
@@ -188,7 +189,7 @@ describe("invocation-local canonical encoding capture", () => {
 		let descriptorReads = 0;
 		const original = { object_id: "room", epoch: 2, received_preimage: Uint8Array.of(7, 9), source_kind: "received" },
 			row = new Proxy(original, {
-				ownKeys(target) {
+				ownKeys(target): (string | symbol)[] {
 					descriptorReads++;
 					return Reflect.ownKeys(target);
 				},
@@ -266,7 +267,7 @@ describe("invocation-local canonical encoding capture", () => {
 		class Outside {
 			value = 1;
 		}
-		const outcome = (run: () => unknown) => {
+		const outcome = (run: () => unknown): unknown => {
 			try {
 				run();
 				return null;

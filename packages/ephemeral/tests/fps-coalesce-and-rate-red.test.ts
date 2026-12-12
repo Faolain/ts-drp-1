@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createEphemeralChannel,
 	decodeEphemeralFrame,
-	encodeEphemeralFrame,
 	type DeliveredEphemeralFrame,
+	encodeEphemeralFrame,
 	type EphemeralChannelOptions,
 	type EphemeralIngress,
 	type EphemeralTransportPort,

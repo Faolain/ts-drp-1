@@ -199,6 +199,7 @@ describe("Phase 3f-c node-owned application batching RED", () => {
 		]);
 		const signer = await runFrontierScenario(1, { failSignerAtIssuedOrdinal: 0, operations, retryAfterFailure: true });
 		expect(signer.result).toMatchObject({ ok: false, kind: "issuance-rejected" });
+		expect(signer.beforeRecovery).toMatchObject({ ok: false, kind: "admission-rejected" });
 		expect(signer.retryResult).toMatchObject({ ok: true, kind: "accepted" });
 		expect(signer.issued).toHaveLength(1);
 		const transaction = await runFrontierScenario(1, { failTransactionAtIssuedOrdinal: 0, operations });

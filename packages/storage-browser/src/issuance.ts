@@ -1,10 +1,10 @@
 import type { DurableIssuanceStore } from "@ts-drp/issuance-store";
-import type { NativeReadReservationPort } from "./internal/native-read-reservation.js";
 
 import {
 	createBrowserDurableIssuanceStoreImplementation,
 	createBrowserRoomDurableIssuanceStoreImplementation,
 } from "./internal/browser-issuance-store.js";
+import type { NativeReadReservationPort } from "./internal/native-read-reservation.js";
 
 export interface BrowserDurableIssuanceStoreOptions {
 	readonly primaryDatabaseName: string;

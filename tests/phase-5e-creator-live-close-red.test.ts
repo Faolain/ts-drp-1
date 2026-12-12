@@ -3,6 +3,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -193,7 +194,16 @@ describe.sequential("Phase 5e genuine creator live close RED", () => {
 		expect(closeSource.match(/\.swapHead\s*\(/gu) ?? []).toHaveLength(1);
 		expect(advanceSource).not.toMatch(/\.swapHead\s*\(/u);
 		for (const source of [closeSource, advanceSource]) {
-			expect(source).not.toMatch(/activateV3LivePlane|activateSnapshotTransfer|prune|adoptSuccessor/iu);
+			// Comments explain when adoption may prune. Check executable names only.
+			const names: string[] = [];
+			const collect = (node: ts.Node): void => {
+				if (ts.isIdentifier(node)) names.push(node.text);
+				ts.forEachChild(node, collect);
+			};
+			collect(ts.createSourceFile("owner.ts", source, ts.ScriptTarget.Latest));
+			expect(
+				names.filter((name) => /activateV3LivePlane|activateSnapshotTransfer|prune|adoptSuccessor/iu.test(name))
+			).toEqual([]);
 		}
 	});
 

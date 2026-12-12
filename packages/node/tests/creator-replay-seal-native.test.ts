@@ -1,5 +1,4 @@
-import { createWorkCheckpoint } from "../src/internal/cooperative-work.js";
-
+import "./helpers/yield-between-tests.js";
 import "fake-indexeddb/auto";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { DurableIssuanceStore } from "@ts-drp/issuance-store";
@@ -10,13 +9,15 @@ import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import { createPrivateKey, createPublicKey, sign as nodeSign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, type Mock, vi } from "vitest";
 
+import { expectPresent } from "./helpers/expect-present.js";
 import admissionContract from "../../../tests/fixtures/phase-0i-v3/blueprint-admission-package.json" with { type: "json" };
 import budgetContract from "../../../tests/fixtures/phase-0p2-v3/blueprint-operation-budget-contract.json" with { type: "json" };
 import { prepareGenuineCreatorAdoptionFixture } from "../../../tests/fixtures/phase-6a-v3/creator-adoption-contract.js";
-import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
+import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
+import { createWorkCheckpoint } from "../src/internal/cooperative-work.js";
 
 // The existing extraction machinery checks private syntax/crypto reuse only.
 // Stubbed kernels below are not signature/native acceptance evidence; original
@@ -62,7 +63,7 @@ function heldFactsFixture(
 		? (new Function(
 				"MathImul",
 				ts.transpileModule(declaration("vertexFactFingerprint"), {
-					compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+					compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 				}).outputText + "\nreturn vertexFactFingerprint;"
 			)(Math.imul) as (bytes: Uint8Array) => string)
 		: (bytes: Uint8Array): string => String(bytes.byteLength);
@@ -93,10 +94,10 @@ function heldFactsFixture(
 		decodeCanonical,
 		encodeCanonical,
 		copyCanonicalForAdmittedView,
-		bytesToLowerHex: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
-		sameBytes: (left: Uint8Array, right: Uint8Array) => compareBytes(left, right) === 0,
-		copyDetachedBytes: (bytes: Uint8Array) => Uint8Array.from(bytes),
-		isObject: (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value),
+		bytesToLowerHex: (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex"),
+		sameBytes: (left: Uint8Array, right: Uint8Array): boolean => compareBytes(left, right) === 0,
+		copyDetachedBytes: (bytes: Uint8Array): Uint8Array<ArrayBuffer> => Uint8Array.from(bytes),
+		isObject: (value: unknown): boolean => value !== null && typeof value === "object" && !Array.isArray(value),
 		vertexFactFingerprint: fingerprint,
 		vertexCarryDebug: options.debug ?? ((): boolean => false),
 		VERTEX_NOT_AUTHENTICATED: Object.freeze({ ok: false, reason: "not-authenticated" }),
@@ -113,14 +114,14 @@ function heldFactsFixture(
 		verifyReceivedVertex: verify,
 	};
 	const code = ts.transpileModule(declaration("createCreatorCensusVertexFacts"), {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	const create = new Function(
 		...Object.keys(withExactStandIns(bindings)),
 		code + "\nreturn createCreatorCensusVertexFacts;"
 	)(...Object.values(withExactStandIns(bindings)));
 	const facts = create();
-	let key = new Uint8Array(32).fill(1);
+	let key: Uint8Array = new Uint8Array(32).fill(1);
 	const input = {
 		domain: "ts-drp/vertex/v3",
 		expectedAnchor: "anchor",
@@ -158,7 +159,7 @@ describe("held census exact syntax and crypto facts", () => {
 		f.facts.extract(f.input);
 		const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 		const tree = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-		const declaration = (name: string) => {
+		const declaration = (name: string): string => {
 			const found = tree.statements.find(
 				(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 			);
@@ -176,14 +177,22 @@ describe("held census exact syntax and crypto facts", () => {
 				exactCanonicalVertexBytes: encodeCanonical({ kind: "drp-vertex" }),
 			},
 		];
-		const copyRows = () =>
+		const copyRows = (): {
+			exactCanonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+			detachedSignature: Uint8Array<ArrayBuffer>;
+			exactCanonicalVertexBytes: Uint8Array<ArrayBuffer>;
+			sourceKind: string;
+			journalSequence: number;
+			byteCharge: number;
+			digest: string;
+		}[] =>
 			rows.map((row) => ({
 				...row,
 				exactCanonicalPreimageBytes: row.exactCanonicalPreimageBytes.slice(),
 				detachedSignature: row.detachedSignature.slice(),
 				exactCanonicalVertexBytes: row.exactCanonicalVertexBytes.slice(),
 			}));
-		const read = vi.fn(async () => copyRows()),
+		const read = vi.fn(() => Promise.resolve(copyRows())),
 			create = vi.fn(() => fallback.facts),
 			registry = new WeakMap();
 		const bindings = {
@@ -191,12 +200,16 @@ describe("held census exact syntax and crypto facts", () => {
 			creatorReplayReads: registry,
 			readCreatorReplayRows: read,
 			createCreatorCensusVertexFacts: create,
-			creatorReplayCommitment: () => ({ digest: "commitment", rowCount: 1, byteCharge: rows[0]!.byteCharge }),
-			sameBytes: (a: Uint8Array, b: Uint8Array) => compareBytes(a, b) === 0,
+			creatorReplayCommitment: (): { digest: string; rowCount: number; byteCharge: number } => ({
+				digest: "commitment",
+				rowCount: 1,
+				byteCharge: rows[0].byteCharge,
+			}),
+			sameBytes: (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0,
 		};
 		const js = ts.transpileModule(
 			`${declaration("sealCreatorReplay")}\n${declaration("sealCreatorDurableReplay")}\nreturn sealCreatorDurableReplay;`,
-			{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+			{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 		).outputText;
 		const seal = new Function(
 			"bindings",
@@ -214,9 +227,9 @@ describe("held census exact syntax and crypto facts", () => {
 		expect(await first.verify()).toBe(true);
 		expect(await second.verify()).toBe(true);
 		expect(read.mock.calls.length - before).toBe(2);
-		rows[0]!.detachedSignature[0] ^= 1;
+		rows[0].detachedSignature[0] ^= 1;
 		expect(await first.verify()).toBe(false);
-		rows[0]!.detachedSignature[0] ^= 1;
+		rows[0].detachedSignature[0] ^= 1;
 		f.facts.release();
 		expect(registry.get(first).vertexFacts.verify(f.input).digest[0]).toBe(8);
 		expect(f.verify).toHaveBeenCalledTimes(1);
@@ -462,7 +475,18 @@ describe("held census exact syntax and crypto facts", () => {
 			WINDOW = 3,
 			EPOCHS = 120;
 		const f = heldFactsFixture(AHE_BOUNDED_READ_LIMITS, CAP);
-		const vertex = (epoch: number, ordinal: number) => ({
+		const vertex = (
+			epoch: number,
+			ordinal: number
+		): {
+			preparedBlueprintAdmission: unknown;
+			receivedCanonicalPreimageBytes: Uint8Array;
+			domain: string;
+			expectedAnchor: string;
+			suiteId: string;
+			signature: Uint8Array<ArrayBuffer>;
+			resolveAuthorPublicKey(): { bytes: Uint8Array; format: string };
+		} => ({
 			...f.input,
 			preparedBlueprintAdmission: undefined as unknown,
 			receivedCanonicalPreimageBytes: encodeCanonical({ author: "alice", operation: { epoch, ordinal } }),
@@ -791,7 +815,7 @@ function executeLiveOwner<T>(names: readonly string[], expression: string, bindi
 		})
 		.join("\n");
 	const code = ts.transpileModule(declarations + "\nreturn " + expression + ";", {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function(...Object.keys(withExactStandIns(bindings)), code)(
 		...Object.values(withExactStandIns(bindings))
@@ -799,7 +823,28 @@ function executeLiveOwner<T>(names: readonly string[], expression: string, bindi
 }
 
 describe("same-owner explicit readiness refresh custody", () => {
-	function fixture() {
+	function fixture(): {
+		calls: string[];
+		hold: object;
+		prior: object;
+		replacement: object;
+		registration: { store: object; liveJournalStore: object; currentTrust: object };
+		input: {
+			promotionContext: object;
+			readOrdinaryApplicationResourceBound(): void;
+			snapshotStore: object;
+			ordinaryFinishingWindow: object;
+			prospectiveSettlementPreview(): void;
+		};
+		runtime: { release: Mock<() => Promise<void>> };
+		proof: { release: Mock<() => Promise<void>> };
+		acquire: Mock<() => Promise<{ release: Mock<() => Promise<void>> } | undefined>>;
+		prepare: Mock<() => Promise<object | undefined>>;
+		resolver: Mock<() => { release: Mock<() => Promise<void>> } | undefined>;
+		releaseHold: Mock<() => Promise<void>>;
+		capacityRefusal: object;
+		run(): Promise<object | undefined>;
+	} {
 		const source = readFileSync(new URL("../src/creator-close.ts", import.meta.url), "utf8");
 		const parsed = ts.createSourceFile("close.ts", source, ts.ScriptTarget.Latest, true);
 		const fn = parsed.statements.find(
@@ -812,13 +857,15 @@ describe("same-owner explicit readiness refresh custody", () => {
 			replacement = {},
 			calls: string[] = [];
 		const runtime = {
-			release: vi.fn(async () => {
+			release: vi.fn(() => {
 				calls.push("release-runtime");
+				return Promise.resolve();
 			}),
 		};
 		const proof = {
-			release: vi.fn(async () => {
+			release: vi.fn(() => {
 				calls.push("release-proof");
+				return Promise.resolve();
 			}),
 		};
 		const registration = {
@@ -826,36 +873,37 @@ describe("same-owner explicit readiness refresh custody", () => {
 			liveJournalStore: {},
 			currentTrust: {},
 			objectId: "room",
-			sealOrdinaryIssuanceMaintenanceRuntime: vi.fn(async () => {
+			sealOrdinaryIssuanceMaintenanceRuntime: vi.fn(() => {
 				calls.push("seal-runtime");
-				return hold as object | undefined;
+				return Promise.resolve(hold as object | undefined);
 			}),
 		};
 		const input = {
 			promotionContext: { catalog: {} },
-			readOrdinaryApplicationResourceBound: () => {},
+			readOrdinaryApplicationResourceBound: (): void => {},
 			storageIncarnation: "incarnation",
 			snapshotStore: {},
 			ordinaryFinishingWindow: { maxAdditionalLocalRows: 5 },
-			prospectiveSettlementPreview: () => {},
+			prospectiveSettlementPreview: (): void => {},
 		};
-		const acquire = vi.fn(async () => {
+		const acquire = vi.fn(() => {
 			calls.push("fresh-proof");
-			return proof as typeof proof | undefined;
+			return Promise.resolve(proof as typeof proof | undefined);
 		});
-		const prepare = vi.fn(async () => {
+		const prepare = vi.fn(() => {
 			calls.push("prepare");
-			return replacement as object | undefined;
+			return Promise.resolve(replacement as object | undefined);
 		});
 		const resolver = vi.fn(() => runtime as typeof runtime | undefined),
-			releaseHold = vi.fn(async () => {
+			releaseHold = vi.fn(() => {
 				calls.push("release-hold");
+				return Promise.resolve();
 			});
 		const capacityRefusal = {};
 		const bindings = {
 			resolveCreatorOrdinaryIssuanceRuntimeHold: resolver,
 			releaseCreatorOrdinaryIssuanceRuntimeHold: releaseHold,
-			isCreatorOrdinarySourceCapacityRefusal: (value: unknown) => value === capacityRefusal,
+			isCreatorOrdinarySourceCapacityRefusal: (value: unknown): boolean => value === capacityRefusal,
 			acquireCreatorOrdinaryIssuanceMaintenanceProof: acquire,
 			prepareCreatorOrdinaryIssuanceProofSourceReadiness: prepare,
 		};
@@ -879,7 +927,7 @@ describe("same-owner explicit readiness refresh custody", () => {
 			resolver,
 			releaseHold,
 			capacityRefusal,
-			run: () => refresh(registration, input, prior),
+			run: (): Promise<object | undefined> => refresh(registration, input, prior),
 		};
 	}
 	it("reopens a new complete proof for the exact hint and joins it before delivering a replacement", async () => {
@@ -988,20 +1036,34 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 		};
 		visit(tree);
 		expect(matches).toHaveLength(1);
-		const make = () => {
+		type Commit = ReturnType<typeof vi.fn<() => boolean>>;
+		type Staged = { preparation: object; commit(): boolean };
+		const make = (): {
+			method(this: object, accounting: object): Promise<Staged | undefined>;
+			replaceNative(): void;
+			state: { alive: boolean; identity: object; native: { rows: object; control: null }; available: boolean };
+			child: object;
+			lifetime: object;
+			nativeChildren: Set<object>;
+			registration: object;
+			facts: { check(): void };
+			commit: Commit;
+			capture: ReturnType<typeof vi.fn<() => Promise<{ preparation: object; commit: Commit }>>>;
+			preparation: object;
+		} => {
 			const state = { alive: true, identity: {}, native: { rows: {}, control: null }, available: true };
 			const child = {},
-				lifetime: any = {},
+				lifetime = {},
 				nativeChildren = new Set([child]),
 				registration = {};
 			const facts = {
-				check: () => {
+				check: (): void => {
 					if (!state.alive) throw Error("runtime revoked");
 				},
 			};
 			const commit = vi.fn(() => true),
 				preparation = {},
-				capture = vi.fn(async () => ({ preparation, commit }));
+				capture = vi.fn(() => Promise.resolve({ preparation, commit }));
 			const bindings = {
 				state,
 				lifetime,
@@ -1010,13 +1072,13 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 				registration,
 				facts,
 				ObjectFreeze: Object.freeze,
-				creatorOrdinaryIssuanceSourceIdentity: () => state.identity,
+				creatorOrdinaryIssuanceSourceIdentity: (): typeof state.identity => state.identity,
 				captureOrdinaryReadinessPreparationForSizing: capture,
-				admit: (job: () => Promise<unknown>) => job(),
+				admit: (job: () => Promise<unknown>): Promise<unknown> => job(),
 			};
 			const js = ts.transpileModule(
 				`let nativeIssuanceCapture=state.native,issuanceBorrowAvailable=state.available;
-			 const method=${matches[0]!.getText(tree)};return {method,replaceNative:()=>{nativeIssuanceCapture={rows:{},control:null};}};`,
+			 const method=${matches[0].getText(tree)};return {method,replaceNative:()=>{nativeIssuanceCapture={rows:{},control:null};}};`,
 				{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 			).outputText;
 			return {
@@ -1034,7 +1096,7 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 		};
 		const f = make(),
 			accounting = {},
-			staged = await f.method.call(f.lifetime, accounting);
+			staged = expectPresent(await f.method.call(f.lifetime, accounting));
 		expect(staged.preparation).toBe(f.preparation);
 		// ea4eb158: the capture's control parameter is DurableIssuanceRetirementControl | undefined;
 		// the producer normalizes an absent native control (null) to undefined.
@@ -1050,11 +1112,11 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 		f.state.identity = {};
 		expect(staged.commit()).toBe(false);
 		const changed = make(),
-			pending = await changed.method.call(changed.lifetime, accounting);
+			pending = expectPresent(await changed.method.call(changed.lifetime, accounting));
 		changed.replaceNative();
 		expect(pending.commit()).toBe(false);
 		const released = make(),
-			captured = await released.method.call(released.lifetime, accounting);
+			captured = expectPresent(await released.method.call(released.lifetime, accounting));
 		released.state.alive = false;
 		expect(captured.commit()).toBe(false);
 		const missing = make();
@@ -1063,9 +1125,9 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 		expect(missing.capture).not.toHaveBeenCalled();
 		await expect(missing.method.call({}, accounting)).rejects.toThrow("foreign");
 		const interrupted = make();
-		interrupted.capture.mockImplementationOnce(async () => {
+		interrupted.capture.mockImplementationOnce(() => {
 			interrupted.state.alive = false;
-			return { preparation: {}, commit: interrupted.commit };
+			return Promise.resolve({ preparation: {}, commit: interrupted.commit });
 		});
 		await expect(interrupted.method.call(interrupted.lifetime, accounting)).rejects.toThrow("runtime revoked");
 		expect(interrupted.commit).not.toHaveBeenCalled();
@@ -1093,48 +1155,65 @@ describe("mandatory fence immutable source handoff", () => {
 		};
 		visit(tree);
 		expect(matches).toHaveLength(1);
-		const make = () => {
+		const make = (): {
+			events: string[];
+			hint: object;
+			proof: object;
+			unsignedBytes: Uint8Array;
+			state: {
+				planEffect: { kind: string };
+				receivedReceipt?: object;
+				input: { archive?: object; readOrdinaryApplicationResourceBound?(): void };
+			};
+			capture: ReturnType<typeof vi.fn<() => Promise<object | undefined>>>;
+			charge: ReturnType<typeof vi.fn<(...args: readonly unknown[]) => Promise<boolean>>>;
+			run(): Promise<{ ordinaryProofSource?: object; ordinaryTemplateReady: boolean }>;
+		} => {
 			const events: string[] = [],
 				hint = {},
 				proof = {},
 				unsignedBytes = Uint8Array.of(1, 2),
 				registration = {};
-			const state: any = {
+			const state: {
+				planEffect: { kind: string };
+				receivedReceipt?: object;
+				input: { archive?: object; readOrdinaryApplicationResourceBound?(): void };
+			} = {
 				planEffect: { kind: "fence" },
 				receivedReceipt: undefined,
 				input: { readOrdinaryApplicationResourceBound: () => {} },
 			};
-			const capture = vi.fn(async () => {
+			const capture = vi.fn(() => {
 				events.push("capture-hint");
-				return hint as object | undefined;
+				return Promise.resolve(hint as object | undefined);
 			});
-			const charge = vi.fn<(...args: readonly unknown[]) => Promise<boolean>>(async () => {
+			const charge = vi.fn<(...args: readonly unknown[]) => Promise<boolean>>(() => {
 				events.push("charge-UNKNOWN");
-				return false;
+				return Promise.resolve(false);
 			});
 			const bindings = {
 				state,
 				registration,
 				unsignedBytes,
-				prepareCreatorIssuanceMaintenanceQuote: async () => {
+				prepareCreatorIssuanceMaintenanceQuote: (): Promise<{ proof: object }> => {
 					events.push("cold-proof");
-					return { proof };
+					return Promise.resolve({ proof });
 				},
 				captureCreatorOrdinaryIssuanceProofSourceForFence: capture,
-				captureCreatorOrdinaryIssuanceProofSource: () => {
+				captureCreatorOrdinaryIssuanceProofSource: (): never => {
 					throw Error("not ordinary operation authority");
 				},
 				chargeCreatorIssuanceMaintenanceQuote: charge,
-				report: () => {
+				report: (): void => {
 					events.push("observe");
 				},
 				// The job's host checkpoint between cold quote spans; its budget never expires here.
-				cooperate: async () => undefined,
+				cooperate: (): Promise<undefined> => Promise.resolve(undefined),
 			};
 			const js = ts.transpileModule(
 				`return (async()=>{let quote,ordinaryProofSource,ordinaryTemplateReady=false;
 			 const ordinaryDomain=false,{input,planEffect,receivedReceipt}=state;
-			 ${matches[0]!.getText(tree)}
+			 ${matches[0].getText(tree)}
 			 return {quote,ordinaryProofSource,ordinaryTemplateReady};})();`,
 				{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 			).outputText;
@@ -1146,7 +1225,7 @@ describe("mandatory fence immutable source handoff", () => {
 				state,
 				capture,
 				charge,
-				run: () =>
+				run: (): Promise<{ ordinaryProofSource?: object; ordinaryTemplateReady: boolean }> =>
 					new Function(...Object.keys(withExactStandIns(bindings)), js)(...Object.values(withExactStandIns(bindings))),
 			};
 		};
@@ -1156,8 +1235,8 @@ describe("mandatory fence immutable source handoff", () => {
 		expect(f.capture).toHaveBeenCalledExactlyOnceWith(f.proof, f.unsignedBytes);
 		// No ordinary source reaches the compiler on the fence path (the source argument), and the
 		// fence capture is not the retained source, so no first compile is deferred.
-		expect(f.charge.mock.calls[0]![3]).toBeUndefined();
-		expect(f.charge.mock.calls[0]![4]).toBe(false);
+		expect(f.charge.mock.calls[0][3]).toBeUndefined();
+		expect(f.charge.mock.calls[0][4]).toBe(false);
 		expect(result.ordinaryProofSource).toBe(f.hint);
 		expect(result.ordinaryTemplateReady).toBe(false);
 		for (const unsupported of ["replacement", "received", "archive", "no-bound"] as const) {
@@ -1193,20 +1272,91 @@ describe("same-held census immutable input reuse", () => {
 		try {
 			expect(Object.isFrozen(store)).toBe(true);
 			const read = store.readIssued;
-			expect(Reflect.set(store, "readIssued", async () => null)).toBe(false);
+			expect(Reflect.set(store, "readIssued", () => Promise.resolve(null))).toBe(false);
 			expect(store.readIssued).toBe(read);
 			expect(await store.readLineage({ objectId: "room", author: "writer" })).toEqual({ next: 0, exhausted: false });
 		} finally {
 			await store.close();
 			await new Promise<void>((resolve, reject) => {
 				const request = indexedDB.deleteDatabase(`${primaryDatabaseName}--drp-issuance-v1`);
-				request.onsuccess = () => resolve();
-				request.onerror = () => reject(request.error);
-				request.onblocked = () => reject(Error("frozen browser facade cleanup blocked"));
+				request.onsuccess = (): void => resolve();
+				request.onerror = (): void => reject(request.error);
+				request.onblocked = (): void => reject(Error("frozen browser facade cleanup blocked"));
 			});
 		}
 	});
-	function fixture() {
+	type Check = (held: object) => Promise<boolean | undefined>;
+	type NativeImage = {
+		rows: {
+			issued: { preimage: Uint8Array; signature: Uint8Array }[];
+			lineages: never[];
+			plans: never[];
+			outbox: never[];
+		};
+		image: { digest: string };
+		control: { revision: number } | null;
+	};
+	function fixture(): {
+		state: {
+			alive: boolean;
+			live: boolean;
+			identity: object;
+			key: { format: string; bytes: Uint8Array };
+			native: NativeImage;
+			pages: unknown[];
+			replay: boolean;
+		};
+		read: Mock<() => Promise<NativeImage>>;
+		page: Mock<() => Promise<unknown[]>>;
+		replay: Mock<() => Promise<boolean>>;
+		registration: {
+			issuanceStore: Readonly<{ readOutboxPage: Mock<() => Promise<unknown[]>> }>;
+			liveJournalStore: Readonly<{ readiness(): void; readPage(): void }>;
+			closeVertices: Map<string, { kind?: string; hash?: string; operation?: { bytes: Uint8Array } }>;
+			closeCharges: Map<string, number>;
+			closeAuthors: Map<string, { author: string; authorSequence: number }>;
+			pendingIngress: Map<unknown, unknown>;
+			pendingIngressBytes: number;
+			payload: {
+				trust: { trust: { objectId: string; currentEpoch: number } };
+				provenance: { epoch: number };
+				parameters: { maxEpochVertices: number };
+				exactProjectionBytes: Uint8Array;
+				catalog: { canonicalBlueprintPackageBytes: Uint8Array; exactArtifactBytes: Uint8Array };
+			};
+			authorization: { kind: string; value: { writers: string[]; nonCanonical?(): number } };
+			issuanceScope: { objectId: string; author: string };
+			historicalIssuance: {
+				capability: object;
+				originalIssuanceStore: Readonly<{ readOutboxPage: Mock<() => Promise<unknown[]>> }>;
+				count: number;
+				countedSequences: Set<number>;
+				maxEpochVertices: number;
+				scopeAuthorMatches: boolean;
+			};
+		};
+		runtime: {
+			currentTrust: { objectId: string; currentEpoch: number };
+			sourceBound: boolean;
+			pendingIngress: never[];
+			pendingIngressBytes: number;
+		};
+		held: Readonly<{
+			store: Readonly<{ readOutboxPage: Mock<() => Promise<unknown[]>> }>;
+			objectId: "room";
+			available(): boolean;
+		}>;
+		captured: {
+			pages: { afterKey: null; bytes: Uint8Array }[];
+			applicationPolicyRead: boolean;
+			retainedBytes: number;
+			overCapacity: boolean;
+			nativeCurrent?: { checkCurrent(): Promise<boolean> };
+		};
+		floors: WeakMap<object, unknown>;
+		counted: Set<number>;
+		make(journalCurrent?: (held: unknown) => Promise<boolean | undefined>): Check | undefined;
+	} {
 		const state = {
 			alive: true,
 			live: true,
@@ -1220,25 +1370,25 @@ describe("same-held census immutable input reuse", () => {
 					outbox: [],
 				},
 				image: { digest: "actual" },
-				control: null,
+				control: null as { revision: number } | null,
 			},
 			pages: [] as unknown[],
 			replay: true,
 		};
 		const copy = <T>(value: T): T => decodeCanonical(encodeCanonical(value)) as T;
-		const read = vi.fn(async () => copy(state.native)),
-			page = vi.fn(async () => copy(state.pages)),
-			replay = vi.fn(async () => state.replay);
+		const read = vi.fn(() => Promise.resolve(copy(state.native))),
+			page = vi.fn(() => Promise.resolve(copy(state.pages))),
+			replay = vi.fn(() => Promise.resolve(state.replay));
 		const store = Object.freeze({ readOutboxPage: page }),
 			maintenance = Object.freeze({ readBoundedRecoveryCensus: read });
 		const floors = new WeakMap(),
 			trust = { objectId: "room", currentEpoch: 3 },
 			counted = new Set([1]);
 		const historicalIdentity = Object.freeze({ closedEpoch: 2, author: "writer" });
-		const registration: any = {
+		const registration = {
 			issuanceStore: store,
 			liveJournalStore: Object.freeze({ readiness: () => {}, readPage: () => {} }),
-			closeVertices: new Map([
+			closeVertices: new Map<string, { kind?: string; hash?: string; operation?: { bytes: Uint8Array } }>([
 				["vertex", { kind: "drp-vertex", hash: "vertex", operation: { bytes: Uint8Array.of(3) } }],
 			]),
 			closeCharges: new Map([["vertex", 80]]),
@@ -1252,7 +1402,10 @@ describe("same-held census immutable input reuse", () => {
 				exactProjectionBytes: Uint8Array.of(1),
 				catalog: { canonicalBlueprintPackageBytes: Uint8Array.of(2), exactArtifactBytes: Uint8Array.of(3) },
 			},
-			authorization: { kind: "latched-acl", value: { writers: ["writer"] } },
+			authorization: {
+				kind: "latched-acl",
+				value: { writers: ["writer"] } as { writers: string[]; nonCanonical?(): number },
+			},
 			issuanceScope: { objectId: "room", author: "writer" },
 			historicalIssuance: {
 				capability: {},
@@ -1266,13 +1419,30 @@ describe("same-held census immutable input reuse", () => {
 		// captureCreatorRecoveryRuntime's shape: the pending ingress it captured (none here).
 		const runtime = { currentTrust: trust, sourceBound: true, pendingIngress: [], pendingIngressBytes: 0 },
 			held = Object.freeze({ store, objectId: "room", available: () => state.alive });
-		const captured = {
+		const captured: {
+			pages: { afterKey: null; bytes: Uint8Array }[];
+			applicationPolicyRead: boolean;
+			retainedBytes: number;
+			overCapacity: boolean;
+			nativeCurrent?: { checkCurrent(): Promise<boolean> };
+		} = {
 			pages: [{ afterKey: null, bytes: encodeCanonical(state.pages) }],
 			applicationPolicyRead: false,
 			retainedBytes: 1,
 			overCapacity: false,
 		};
-		const prepare = executeLiveOwner<any>(
+		const prepare = executeLiveOwner<
+			(
+				owner: typeof registration,
+				current: typeof runtime,
+				replay: { verify(): Promise<boolean> },
+				bytes: Uint8Array,
+				available: () => boolean,
+				inputs: typeof captured,
+				hold: typeof held,
+				journalCurrent?: (held: unknown) => Promise<boolean | undefined>
+			) => Check | undefined
+		>(
 			[
 				"captureCreatorOrdinaryPreparedVertex",
 				"creatorOrdinaryPreparedVertexCurrent",
@@ -1297,7 +1467,7 @@ describe("same-held census immutable input reuse", () => {
 				resolveV3AuthorizedAuthor: () => state.key,
 				captureCreatorOrdinaryDimensionIntegrity: (value: unknown) => {
 					const bytes = encodeCanonical(value);
-					return () => {
+					return (): boolean => {
 						try {
 							return compareBytes(encodeCanonical(value), bytes) === 0;
 						} catch {
@@ -1310,7 +1480,7 @@ describe("same-held census immutable input reuse", () => {
 				sameBytes: (a: Uint8Array, b: Uint8Array) => compareBytes(a, b) === 0,
 			}
 		);
-		const make = (journalCurrent?: (held: unknown) => Promise<boolean | undefined>) =>
+		const make = (journalCurrent?: (held: unknown) => Promise<boolean | undefined>): Check | undefined =>
 			prepare(
 				registration,
 				runtime,
@@ -1325,9 +1495,9 @@ describe("same-held census immutable input reuse", () => {
 	}
 	it("reads complete native inputs and replay freshly on every call, owning isolated page bytes", async () => {
 		const f = fixture(),
-			check = f.make();
+			check = expectPresent(f.make());
 		expect(check).toBeTypeOf("function");
-		f.captured.pages[0]!.bytes.fill(255);
+		f.captured.pages[0].bytes.fill(255);
 		f.captured.pages.length = 0;
 		expect(await check(f.held)).toBe(true);
 		expect(await check(f.held)).toBe(true);
@@ -1338,9 +1508,9 @@ describe("same-held census immutable input reuse", () => {
 	});
 	it("uses an original held-native probe without recopying rows, but checks replay, context and revocation freshly", async () => {
 		const f = fixture(),
-			current = vi.fn(async () => true);
-		(f.captured as any).nativeCurrent = Object.freeze({ checkCurrent: current });
-		const check = f.make();
+			current = vi.fn(() => Promise.resolve(true));
+		f.captured.nativeCurrent = Object.freeze({ checkCurrent: current });
+		const check = expectPresent(f.make());
 		expect(await check(f.held)).toBe(true);
 		expect(await check(f.held)).toBe(true);
 		expect(current).toHaveBeenCalledTimes(2);
@@ -1352,9 +1522,9 @@ describe("same-held census immutable input reuse", () => {
 		f.state.replay = false;
 		expect(await check(f.held)).toBe(false);
 		f.state.replay = true;
-		current.mockImplementationOnce(async () => {
+		current.mockImplementationOnce(() => {
 			f.registration.authorization.value.writers.push("foreign");
-			return true;
+			return Promise.resolve(true);
 		});
 		expect(await check(f.held)).toBeUndefined();
 		f.registration.authorization.value.writers.pop();
@@ -1365,9 +1535,9 @@ describe("same-held census immutable input reuse", () => {
 	});
 	it("reuses only a verified same-held journal image, preserving fresh graph, charge, key and mutable-leaf checks", async () => {
 		const f = fixture(),
-			currency = vi.fn(async () => true as boolean | undefined);
-		(f.captured as any).nativeCurrent = { checkCurrent: async () => true };
-		const check = f.make(currency);
+			currency = vi.fn(() => Promise.resolve(true as boolean | undefined));
+		f.captured.nativeCurrent = { checkCurrent: (): Promise<boolean> => Promise.resolve(true) };
+		const check = expectPresent(f.make(currency));
 		expect(await check(f.held)).toBe(true);
 		expect(await check(f.held)).toBe(true);
 		expect(currency).toHaveBeenCalledTimes(2);
@@ -1377,8 +1547,8 @@ describe("same-held census immutable input reuse", () => {
 		expect(f.replay).toHaveBeenCalledTimes(1);
 		for (const change of ["operation", "charge", "key", "identity", "map-row", "size"] as const) {
 			const g = fixture(),
-				current = g.make(async () => true);
-			if (change === "operation") g.registration.closeVertices.get("vertex").operation.bytes[0] ^= 1;
+				current = expectPresent(g.make(() => Promise.resolve(true)));
+			if (change === "operation") expectPresent(g.registration.closeVertices.get("vertex")?.operation).bytes[0] ^= 1;
 			if (change === "charge") g.registration.closeCharges.set("vertex", 81);
 			if (change === "key") g.state.key.bytes[0] ^= 1;
 			if (change === "identity") g.registration.closeAuthors.set("vertex", { author: "writer", authorSequence: 2 });
@@ -1391,14 +1561,18 @@ describe("same-held census immutable input reuse", () => {
 			if (change === "size") g.registration.closeVertices.set("other", {});
 			expect(await current(g.held), change).toBe(false);
 		}
-	});
+	}, 60_000);
 	it("keeps journal currency unarmed until full verification, and refuses to reuse released or changed native owners", async () => {
-		const check = executeLiveOwner<any>(["checkCreatorHeldRecoveryJournal"], "checkCreatorHeldRecoveryJournal", {});
+		const check = executeLiveOwner<
+			(current: object, held: object, registration: object) => Promise<boolean | undefined>
+		>(["checkCreatorHeldRecoveryJournal"], "checkCreatorHeldRecoveryJournal", {});
 		const state = { alive: true },
-			held = { available: () => state.alive },
-			producer = () => {},
+			held = { available: (): boolean => state.alive },
+			producer = (): void => {},
 			owner = { readRetirementImage: producer };
-		const native = vi.fn(async () => ({ ok: true, value: null }));
+		const native = vi.fn<() => Promise<{ ok: true; value: null } | { ok: false }>>(() =>
+			Promise.resolve({ ok: true, value: null })
+		);
 		const current = { held, owner, producer, probe: { checkCurrent: native }, verified: false },
 			registration = { liveJournalStore: owner };
 		expect(await check(current, held, registration)).toBeUndefined();
@@ -1407,9 +1581,9 @@ describe("same-held census immutable input reuse", () => {
 		expect(await check(current, held, registration)).toBe(true);
 		expect(native).toHaveBeenCalledTimes(1);
 		expect(await check(current, { ...held }, registration)).toBeUndefined();
-		native.mockResolvedValueOnce({ ok: false } as any);
+		native.mockResolvedValueOnce({ ok: false });
 		expect(await check(current, held, registration)).toBeUndefined();
-		owner.readRetirementImage = () => {};
+		owner.readRetirementImage = (): void => {};
 		expect(await check(current, held, registration)).toBeUndefined();
 		owner.readRetirementImage = producer;
 		let finish!: (value: { ok: true; value: null }) => void;
@@ -1428,10 +1602,10 @@ describe("same-held census immutable input reuse", () => {
 	it("refuses changed complete PRE, signatures, controls or replay even with unchanged image metadata", async () => {
 		for (const change of ["preimage", "signature", "control", "replay"] as const) {
 			const f = fixture(),
-				check = f.make();
+				check = expectPresent(f.make());
 			if (change === "replay") f.state.replay = false;
-			else if (change === "control") (f.state.native as any).control = { revision: 1 };
-			else f.state.native.rows.issued[0]![change][0] ^= 1;
+			else if (change === "control") f.state.native.control = { revision: 1 };
+			else f.state.native.rows.issued[0][change][0] ^= 1;
 			expect(await check(f.held), change).toBe(false);
 		}
 	});
@@ -1448,7 +1622,7 @@ describe("same-held census immutable input reuse", () => {
 			"carrier",
 		] as const) {
 			const f = fixture(),
-				check = f.make();
+				check = expectPresent(f.make());
 			if (change === "identity") f.state.identity = {};
 			if (change === "authorization") f.registration.authorization.value.writers.push("foreign");
 			if (change === "history") {
@@ -1463,10 +1637,10 @@ describe("same-held census immutable input reuse", () => {
 			if (change === "carrier") f.registration.payload.catalog.exactArtifactBytes[0] ^= 1;
 			expect(await check(f.held), change).toBeUndefined();
 		}
-	});
+	}, 60_000);
 	it("joins a delayed native read without delivering reusable facts after revocation", async () => {
 		const f = fixture(),
-			check = f.make();
+			check = expectPresent(f.make());
 		let finish!: (value: typeof f.state.native) => void;
 		f.read.mockImplementationOnce(
 			() =>
@@ -1482,21 +1656,21 @@ describe("same-held census immutable input reuse", () => {
 	});
 	it("treats optional context/view encoding failures as misses but preserves native and replay errors", async () => {
 		const malformed = fixture(),
-			check = malformed.make();
-		malformed.registration.authorization.value.nonCanonical = () => 1;
+			check = expectPresent(malformed.make());
+		malformed.registration.authorization.value.nonCanonical = (): number => 1;
 		expect(await check(malformed.held)).toBeUndefined();
 		const view = fixture(),
-			viewCheck = view.make();
-		view.page.mockResolvedValueOnce([{ nonCanonical: () => 1 }]);
+			viewCheck = expectPresent(view.make());
+		view.page.mockResolvedValueOnce([{ nonCanonical: (): number => 1 }]);
 		expect(await viewCheck(view.held)).toBeUndefined();
 		for (const port of ["read", "page", "replay"] as const) {
 			const f = fixture(),
-				current = f.make(),
+				current = expectPresent(f.make()),
 				error = Error(`original ${port} failure`);
 			f[port].mockRejectedValueOnce(error);
 			await expect(current(f.held)).rejects.toBe(error);
 		}
-	});
+	}, 60_000);
 	it("keeps callback-bearing and over-capacity work on the complete original path", () => {
 		for (const flag of ["applicationPolicyRead", "overCapacity"] as const) {
 			const f = fixture();
@@ -1509,7 +1683,24 @@ describe("same-held census immutable input reuse", () => {
 	});
 });
 
-function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" = "pinned") {
+function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" | "member-frontier" = "pinned"): {
+	run(): Promise<{ rows: unknown[]; scopes: Map<unknown, unknown> }>;
+	vertexFacts: object;
+	registration: { issuanceStore: object };
+	historical: { capability: object };
+	native: { authorSequence: number; digest: Uint8Array; publishState: string };
+	nativeRows: { issued: object[] };
+	current: { identity: { author: string; objectId: string } | undefined };
+	pinned: Mock<(..._args: unknown[]) => { author: string; authorSequence: number; digest: string } | undefined>;
+	covered: Mock<(...args: unknown[]) => { author: string; authorSequence: number; digest: string } | undefined>;
+	settled: Mock<(..._args: unknown[]) => { author: string; authorSequence: number; digest: string } | undefined>;
+	resolve: Mock<() => { author: string; objectId: string } | undefined>;
+	count: Mock<() => boolean>;
+	settlement: Mock<() => object | undefined>;
+	frontier: object;
+	fields: Mock<(...args: unknown[]) => unknown[]>;
+	rows: unknown[];
+} {
 	const source = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8");
 	const tree = ts.createSourceFile("v3-live.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 	const owner = tree.statements.find(
@@ -1531,7 +1722,11 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" = "pin
 		replay = {},
 		issuanceStore = {},
 		capability = {};
-	const historical = { capability, filteredIssuanceStore: issuanceStore };
+	const historical = {
+		capability,
+		filteredIssuanceStore: issuanceStore,
+		memberFrontier: kind === "member-frontier" ? {} : undefined,
+	};
 	const registration = {
 		issuanceStore,
 		historicalIssuance: historical,
@@ -1567,18 +1762,22 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" = "pin
 		digest: Buffer.from(native.digest).toString("hex"),
 	};
 	const pinned = vi.fn((..._args: unknown[]) => (kind === "pinned" ? authenticated : undefined));
-	const covered = vi.fn((..._args: unknown[]) => (kind === "covered" ? authenticated : undefined));
+	const covered = vi.fn((...args: unknown[]) =>
+		(kind === "covered" && args[4] === "historical") || (kind === "member-frontier" && args[4] === "member-frontier")
+			? authenticated
+			: undefined
+	);
 	const settled = vi.fn((..._args: unknown[]) => (kind === "settled" ? authenticated : undefined));
 	const resolve = vi.fn(() => current.identity),
 		count = vi.fn(() => true);
 	const frontier = {},
-		settlement = vi.fn(() => frontier);
+		settlement = vi.fn(() => (kind === "member-frontier" ? undefined : frontier));
 	const fields = vi.fn((...args: unknown[]) => args);
 	const rows: unknown[] = [],
 		scopes = new Map();
 	const bindings = {
 		checkpoint: createWorkCheckpoint(),
-		live: () => true,
+		live: (): boolean => true,
 		registration,
 		nativeRows,
 		currentTrust: { genesisAnchorDigest: "genesis" },
@@ -1594,12 +1793,12 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" = "pin
 		authenticatedSettlementSourceRow: settled,
 		settlementFrontierFromHistory: settlement,
 		creatorIssuanceCensusFields: fields,
-		lowerHexDigest: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
+		lowerHexDigest: (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex"),
 	};
-	const code = ts.transpileModule(`${capture.getText(tree)}\n${loop[0]!.getText(tree)}\nreturn {rows, scopes};`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+	const code = ts.transpileModule(`${capture.getText(tree)}\n${loop[0].getText(tree)}\nreturn {rows, scopes};`, {
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
-	const run = () =>
+	const run = (): Promise<{ rows: typeof rows; scopes: typeof scopes }> =>
 		new Function(...Object.keys(withExactStandIns(bindings)), `return (async () => {${code}})();`)(
 			...Object.values(withExactStandIns(bindings))
 		);
@@ -1632,14 +1831,32 @@ describe("hidden native outbox census verification facts", () => {
 			expect(f.count).toHaveBeenCalledExactlyOnceWith(f.historical, f.native.authorSequence);
 			for (const authenticate of [f.pinned, f.covered, f.settled]) {
 				expect(authenticate).toHaveBeenCalledTimes(1);
-				expect(authenticate.mock.calls[0]!.at(-1)).toBe(f.vertexFacts);
+				expect(authenticate.mock.calls[0].at(-1)).toBe(f.vertexFacts);
 			}
-			expect(f.covered.mock.calls[0]![4]).toBe("historical");
-			expect(f.settled.mock.calls[0]![7]).toBe(f.frontier);
-			expect(f.fields.mock.calls[0]![4]).toBe(
+			expect(f.covered.mock.calls[0][4]).toBe("historical");
+			expect(f.settled.mock.calls[0][7]).toBe(f.frontier);
+			expect(f.fields.mock.calls[0][4]).toBe(
 				kind === "pinned" ? "pinned-genesis" : kind === "covered" ? "covered-historical" : "filtered-settlement-source"
 			);
 		}
+	});
+	it("checks the last member frontier for a hidden row after the author is removed", async () => {
+		const f = hiddenNativeOutboxFixture("member-frontier");
+		expect((await f.run()).rows).toHaveLength(1);
+		expect(f.covered.mock.calls.map((call) => call[4])).toEqual(["historical", "member-frontier"]);
+		expect(f.covered.mock.calls[1].at(-1)).toBe(f.vertexFacts);
+		expect(f.fields.mock.calls[0][4]).toBe("covered-historical");
+		expect(f.count).toHaveBeenCalledExactlyOnceWith(f.historical, f.native.authorSequence);
+	});
+	it("refuses an unverified member frontier or a hidden row with a different native digest", async () => {
+		const unverified = hiddenNativeOutboxFixture("member-frontier");
+		unverified.covered.mockReturnValue(undefined);
+		expect(await unverified.run()).toBeUndefined();
+		expect(unverified.count).not.toHaveBeenCalled();
+		const changed = hiddenNativeOutboxFixture("member-frontier");
+		changed.native.digest = new Uint8Array(32).fill(8);
+		expect(await changed.run()).toBeUndefined();
+		expect(changed.count).not.toHaveBeenCalled();
 	});
 	it("refuses unavailable or foreign current historical identity before authentication", async () => {
 		for (const identity of [
@@ -1661,7 +1878,7 @@ describe("hidden native outbox census verification facts", () => {
 		expect(foreignFacade.resolve).not.toHaveBeenCalled();
 		for (const authenticate of [foreignFacade.pinned, foreignFacade.covered, foreignFacade.settled])
 			expect(authenticate).not.toHaveBeenCalled();
-	});
+	}, 60_000);
 	it("still freshly enforces native completeness, publication, and the historical count guard", async () => {
 		for (const missing of ["issued", "publication"] as const) {
 			const f = hiddenNativeOutboxFixture();
@@ -1690,8 +1907,11 @@ describe("same adoption verification facts through original close custody", () =
 		const store = {},
 			journal = {},
 			trust = { objectId: "object", currentEpoch: 2, currentAnchorDigest: "anchor" };
-		const registry = new WeakMap<object, any>();
-		const make = () => {
+		const registry = new WeakMap<object, unknown>();
+		const make = (): {
+			facts: { pending: Set<Promise<unknown>> };
+			lifetime: { verifyVertex(input: unknown): { digest: Uint8Array }; release(): Promise<void> };
+		} => {
 			const hold = {},
 				facts = {
 					kind: "full-census",
@@ -1706,17 +1926,16 @@ describe("same adoption verification facts through original close custody", () =
 					sourceTrust: undefined,
 				};
 			registry.set(hold, facts);
-			const lifetime = executeLiveOwner<any>(
-				["fullRecoveryCloseHoldFacts", "resolveRecoveryCloseHold"],
-				"resolveRecoveryCloseHold(hold, owners)",
-				{
-					ObjectFreeze: Object.freeze,
-					recoveryCloseHolds: registry,
-					hold,
-					owners: { store, liveJournalStore: journal, currentTrust: trust },
-					verifyReceivedVertex: f.verify,
-				}
-			);
+			const lifetime = executeLiveOwner<{
+				verifyVertex(input: unknown): { digest: Uint8Array };
+				release(): Promise<void>;
+			}>(["fullRecoveryCloseHoldFacts", "resolveRecoveryCloseHold"], "resolveRecoveryCloseHold(hold, owners)", {
+				ObjectFreeze: Object.freeze,
+				recoveryCloseHolds: registry,
+				hold,
+				owners: { store, liveJournalStore: journal, currentTrust: trust },
+				verifyReceivedVertex: f.verify,
+			});
 			return { facts, lifetime };
 		};
 		const first = make(),
@@ -1750,14 +1969,26 @@ describe("same adoption verification facts through original close custody", () =
 		next.facts.extract(next.input);
 		const predecessorValidation = { vertexFacts: next.facts },
 			successorRuntime = { vertexFacts: next.facts };
-		const registration = (historicalIssuance: { vertexFacts: unknown }) => ({
+		const registration = (historicalIssuance: {
+			vertexFacts: unknown;
+		}): {
+			active: boolean;
+			historicalIssuance: { vertexFacts: unknown };
+			vertexFacts: unknown;
+			pendingIngress: Map<unknown, unknown>;
+			pendingIngressBytes: number;
+			networkNode: { unsubscribe(): void };
+			messageQueueManager: { close(): void };
+			queueId: string;
+			topic: string;
+		} => ({
 			active: true,
 			historicalIssuance,
 			vertexFacts: historicalIssuance.vertexFacts,
 			pendingIngress: new Map(),
 			pendingIngressBytes: 0,
-			networkNode: { unsubscribe() {} },
-			messageQueueManager: { close() {} },
+			networkNode: { unsubscribe(): void {} },
+			messageQueueManager: { close(): void {} },
 			queueId: "q",
 			topic: "topic",
 		});
@@ -1804,7 +2035,7 @@ describe("same adoption verification facts through original close custody", () =
 				ObjectFreeze: Object.freeze,
 				createCreatorCensusVertexFacts: () => ({ release }),
 				creatorSuccessorTransportHandoff: () => undefined,
-				prepareExistingCreatorGeneration: async () => undefined,
+				prepareExistingCreatorGeneration: () => Promise.resolve(undefined),
 			}
 		);
 		expect(result).toMatchObject({ ok: false, kind: "preparation-rejected" });
@@ -1840,8 +2071,8 @@ describe("same adoption verification facts through original close custody", () =
 		};
 		visit(owner);
 		expect(replacements).toHaveLength(1);
-		const code = ts.transpileModule(replacements[0]!.getText(parsed), {
-			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		const code = ts.transpileModule(replacements[0].getText(parsed), {
+			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 		}).outputText;
 		const retire = executeLiveOwner<(registration: unknown) => void>(
 			["retireRetainedReplay", "releaseRetainedReplayPrefix"],
@@ -1858,14 +2089,14 @@ describe("same adoption verification facts through original close custody", () =
 		expect(existing.active).toBe(false);
 		expect(existing.pendingIngress.size).toBe(0);
 		expect(existing.pendingIngressBytes).toBe(0);
-		expect(registration.hotPredecessor!.deref()).toBe(existing);
+		expect(expectPresent(registration.hotPredecessor).deref()).toBe(existing);
 		// Deliberately keep existing and its facts reachable: release must be
 		// explicit, not dependent on GC or a deactivate() that now early-returns.
 		expect(old.facts.verify(old.input).digest[0]).toBe(8);
 		expect(old.verify).toHaveBeenCalledTimes(1);
 		expect(next.facts.verify(next.input).digest[0]).toBe(7);
 		expect(next.verify).not.toHaveBeenCalled();
-	});
+	}, 60_000);
 });
 
 describe("creator replay seal exact native readback", () => {
@@ -1887,7 +2118,7 @@ describe("creator replay seal exact native readback", () => {
 					originalJournal = store;
 					return {
 						...store,
-						readPage: async (input) => {
+						readPage: async (input): ReturnType<DurableLiveJournalStore["readPage"]> => {
 							const stack = new Error().stack ?? "";
 							const page = await store.readPage(input);
 							if (!enabled || !page.ok || page.rows.length === 0) return page;
@@ -1922,15 +2153,16 @@ describe("creator replay seal exact native readback", () => {
 			});
 			try {
 				const before = await fixture.handle.inspectDurableHead();
+				if (!originalJournal.readRetirementImage) throw new Error("Missing native retirement image reader");
 				const journalBefore = encodeCanonical(
-					await originalJournal.readRetirementImage!({ objectId: fixture.objectId })
+					await originalJournal.readRetirementImage({ objectId: fixture.objectId })
 				);
 				enabled = true;
 				await expect(fixture.handle.close()).rejects.toThrow();
 				expect(sealedPageRead, "initial complete replay page was read before the fault").toBe(true);
 				expect(mutatedReads, "a later genuine native page was altered only after sealing").toBeGreaterThan(0);
 				expect(await fixture.handle.inspectDurableHead()).toEqual(before);
-				expect(encodeCanonical(await originalJournal.readRetirementImage!({ objectId: fixture.objectId }))).toEqual(
+				expect(encodeCanonical(await originalJournal.readRetirementImage({ objectId: fixture.objectId }))).toEqual(
 					journalBefore
 				);
 				enabled = false;

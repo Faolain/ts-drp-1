@@ -2,13 +2,13 @@
 	"schemaVersion": "ts-drp-governed-freeze-v1",
 	"gate": "protocol-v3-equivocation-evidence-projection",
 	"decisionLog": "docs/realtime-latency/README.md",
-	"version": 3,
+	"version": 4,
 	"protected": {
-		".github/workflows/protocol-v3-equivocation-evidence-projection.yml": "22beed170c09780d47caf42d1163b99bf0d7c70d22ee7d1ed91fb2515f963de1",
+		".github/workflows/protocol-v3-equivocation-evidence-projection.yml": "2464c06b5cbb1e098e89a805c2ea71c10d5b017458415b2a2644654592110ed2",
 		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
 		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
 		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/check-freeze.mjs": "adbdab50355c75fe11b0cb56c4b9e4eaad70fefccad01466aa7898fbeae71823",
-		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/freeze-policy.json": "23e727dd811d9c808bcdb44f7fdb9a6651eff7ea8e80595081a50e7d3e4712b8",
+		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/freeze-policy.json": "4bc70d5bda588d85cd28dbe6301b856d32dd6bc6b4e83b35f0c6939fe163d645",
 		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/profile.json": "39e766753cb6988a6c1db99b4dc7cac6d5ae3adbdf07173b6eb37edb2e505e61",
 		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/spec.md": "f49a3e08b2966ccdd363320a3d6eb66f6a9042aa0711a064e45255fbaafb08da",
 		"tests/fixtures/phase-0o-b1a-v3/built-package-type-audit.ts": "f4936250ca0a834ab6406044fd7512537923105c54bc251bb39e90f8a61f0cbd",
@@ -61,6 +61,15 @@
 				"tests/fixtures/phase-0o-b1a-v3/projection-contract.json"
 			],
 			"reason": "Re-pin the equivocation-digest-identity-v1 base tuple after its 0o Point API fix and governed-freeze adoption (owner #32)."
+		},
+		{
+			"version": 4,
+			"row": 628,
+			"paths": [
+				".github/workflows/protocol-v3-equivocation-evidence-projection.yml",
+				"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/freeze-policy.json"
+			],
+			"reason": "Use the workspace TypeScript 7 compiler for builds and declaration audits. Preserve the same public entry points, fixture inputs and assertions. Refresh the affected artifact and policy hashes."
 		}
 	]
 }

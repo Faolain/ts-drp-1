@@ -40,7 +40,10 @@ describe("opening a native received-certificate wrapper", () => {
 	it("re-encodes a non-exact wrapper and refuses it as before", () => {
 		// A leading BOM in the incarnation string decodes (the decoder strips it) but is not the
 		// canonical form, which omits it: the decoder reports the bytes non-exact.
-		const wrapper = encodeCanonical({ incarnation: `﻿${incarnation}`, exactReceivedCertificateBytes: certificate });
+		const wrapper = encodeCanonical({
+			incarnation: `\uFEFF${incarnation}`,
+			exactReceivedCertificateBytes: certificate,
+		});
 		let refusal: unknown;
 		const opened = encodes(() => {
 			try {

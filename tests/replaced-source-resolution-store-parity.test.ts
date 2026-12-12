@@ -1,11 +1,9 @@
 import "fake-indexeddb/auto";
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { afterEach, describe, expect, it } from "vitest";
-
-import { closeIssuanceRetirementProtectedRecords } from "../packages/issuance-store/src/retirement.js";
 
 import {
 	captureFailure,
@@ -17,6 +15,8 @@ import {
 	type TestPruningMaintenance,
 	type TestSettlementPlan,
 } from "./fixtures/phase-6b-d110c-0c1f5b0s/settlement-plan-contract.js";
+import { requiredValue } from "./fixtures/required-value.js";
+import { closeIssuanceRetirementProtectedRecords } from "../packages/issuance-store/src/retirement.js";
 
 // fix/creator-replaced-source-resolution (b), conformance parity: the three issuance stores apply one
 // structural law. Each accepts the write-once replaced-source frontier resolution on a completed rebase
@@ -82,7 +82,10 @@ const receipt = {
  * @param withResolution - Whether to add the resolution.
  * @returns The lineage after both rows.
  */
-async function replacedSource(opened: Opened, withResolution: boolean) {
+async function replacedSource(
+	opened: Opened,
+	withResolution: boolean
+): ReturnType<TestPruningMaintenance["inspectPruningState"]> {
 	const { store } = opened;
 	const source = await store.transactIssue(F5B0S_SCOPE, (authorSequence) =>
 		Promise.resolve(settlementCommit(F5B0S_SCOPE, authorSequence))
@@ -111,15 +114,15 @@ async function replacedSource(opened: Opened, withResolution: boolean) {
 	expect(linked?.entries[0]?.replacementSequence).toBe(1);
 	if (withResolution) {
 		await store.transactWriteSettlementPlan({
-			expectedRevision: linked!.revision,
+			expectedRevision: requiredValue(linked).revision,
 			scope: F5B0S_SCOPE,
 			plan: {
-				...linked!,
-				revision: linked!.revision + 1,
+				...requiredValue(linked),
+				revision: requiredValue(linked).revision + 1,
 				sourceContexts: [receipt],
 				entries: [
 					{
-						...linked!.entries[0]!,
+						...requiredValue(linked).entries[0],
 						sourceResolutionDigest: receipt.digest,
 						sourceResolutionKind: "frontier",
 						sourceResolutionScope: "replaced-source",
@@ -133,7 +136,21 @@ async function replacedSource(opened: Opened, withResolution: boolean) {
 
 type Opened2 = Opened;
 /** The store's own rows for the retirement closure (outbox page: issued and outbox rows). */
-async function retirementRows(opened: Opened2) {
+async function retirementRows(opened: Opened2): Promise<{
+	lineages: (typeof F5B0S_SCOPE & { next: number; exhausted: boolean; prunedThroughAuthorSequence: number | null })[];
+	issued: (typeof F5B0S_SCOPE & {
+		authorSequence: number;
+		canonicalPreimageBytes: Uint8Array;
+		digest: Uint8Array;
+		signature: Uint8Array;
+	})[];
+	outbox: (typeof F5B0S_SCOPE & {
+		authorSequence: number;
+		digest: Uint8Array;
+		publishState: "pending" | "published";
+	})[];
+	plans: TestSettlementPlan[];
+}> {
 	const { store } = opened;
 	const state = await opened.maintenance.inspectPruningState(F5B0S_SCOPE);
 	const page = await (
@@ -152,7 +169,7 @@ async function retirementRows(opened: Opened2) {
 	const plan = await store.readSettlementPlan(F5B0S_SCOPE);
 	// The fixture's row digests are two bytes; the closure validates 32-byte digests, so every digest
 	// (rows and plan entries alike) is widened by one injective map.
-	const wide = (digest: Uint8Array) => hashDomain("replaced-source-parity/v1", digest);
+	const wide = (digest: Uint8Array): Uint8Array<ArrayBufferLike> => hashDomain("replaced-source-parity/v1", digest);
 	return {
 		lineages: [
 			{
@@ -190,7 +207,7 @@ const control = {
 	active: null,
 	completed: null,
 } as const;
-const held = async (opened: Opened2) =>
+const held = async (opened: Opened2): Promise<number[]> =>
 	closeIssuanceRetirementProtectedRecords({
 		control: control as never,
 		rows: (await retirementRows(opened)) as never,

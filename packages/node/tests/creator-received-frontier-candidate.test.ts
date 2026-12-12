@@ -1,6 +1,6 @@
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 
 // Track X, decision row 60 (R5b, owner's B2): a recipient's closed-membership carrier candidate
@@ -21,7 +21,7 @@ function declaration(name: string): string {
 	};
 	visit(parsed);
 	if (found.length !== 1) throw Error(`PRIVATE_FUNCTION_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(parsed);
+	return found[0].getText(parsed);
 }
 const code = [
 	"creatorReceivedFrontierCandidate",
@@ -36,8 +36,8 @@ const context = {
 	Uint8ArrayConstructor: Uint8Array,
 	ArrayIsArray: Array.isArray,
 	NumberIsSafeInteger: Number.isSafeInteger,
-	isObject: (value: unknown) => value !== null && typeof value === "object",
-	ownDataValue: (value: object, key: string) => Object.getOwnPropertyDescriptor(value, key)?.value,
+	isObject: (value: unknown): boolean => value !== null && typeof value === "object",
+	ownDataValue: (value: object, key: string): unknown => Object.getOwnPropertyDescriptor(value, key)?.value,
 	decodeCanonical,
 	CREATOR_AUTHOR_SETTLEMENT_KIND: "drp-creator-author-settlement-state",
 };
@@ -45,7 +45,7 @@ type Candidate = { frontier: string[]; charges: Map<string, number>; members: Re
 const functions = Function(
 	...Object.keys(context),
 	`"use strict";${
-		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
 			.outputText
 	}return { creatorReceivedFrontierCandidate, creatorReceivedSettlementTerminalThrough };`
 )(...Object.values(context)) as {
@@ -73,7 +73,13 @@ const rows = [
 	["b7", "writer-b", 7, ["b6", "a4"]],
 	["x2", "writer-x", 2, ["c0"]],
 ] as const;
-const graph = (included: readonly string[] = rows.map(([digest]) => digest)) => ({
+const graph = (
+	included: readonly string[] = rows.map(([digest]) => digest)
+): {
+	authors: Map<string, { author: string; authorSequence: number }>;
+	vertices: Map<string, { dependencies: readonly string[] }>;
+	charges: Map<string, number>;
+} => ({
 	authors: new Map(
 		rows
 			.filter(([digest]) => included.includes(digest))
@@ -86,8 +92,9 @@ const graph = (included: readonly string[] = rows.map(([digest]) => digest)) => 
 		rows.filter(([digest]) => included.includes(digest)).map(([digest], index) => [digest, 100 + index])
 	),
 });
-const through = (entries: readonly (readonly [string, number | null])[]) => new Map(entries);
-const settlement = (fields: Record<string, unknown> = {}) =>
+const through = (entries: readonly (readonly [string, number | null])[]): Map<string, number | null> =>
+	new Map(entries);
+const settlement = (fields: Record<string, unknown> = {}): Uint8Array<ArrayBufferLike> =>
 	encodeCanonical({
 		kind: "drp-creator-author-settlement-state",
 		objectId: scope.objectId,

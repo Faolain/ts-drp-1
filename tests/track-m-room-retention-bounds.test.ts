@@ -304,20 +304,20 @@ describe("14e RED 4: census reads are bounded before they are issued", () => {
 			cont: cursorProto.continue,
 		};
 		const generations = (store: IDBObjectStore): boolean => store.name.endsWith("generations");
-		proto.getAll = function (this: IDBObjectStore, ...args: unknown[]) {
+		proto.getAll = function (this: IDBObjectStore, ...args: unknown[]): IDBRequest {
 			const request = required(originals.getAll).apply(this, args);
 			if (watching && generations(this))
 				request.addEventListener("success", () => materialised.push((request.result as unknown[]).length));
 			return request;
 		};
-		proto.getAllKeys = function (this: IDBObjectStore, ...args: unknown[]) {
+		proto.getAllKeys = function (this: IDBObjectStore, ...args: unknown[]): IDBRequest {
 			const request = required(originals.getAllKeys).apply(this, args);
 			if (watching && generations(this))
 				request.addEventListener("success", () => materialised.push((request.result as unknown[]).length));
 			return request;
 		};
 		const cursors = new WeakMap<object, number>();
-		proto.openCursor = function (this: IDBObjectStore, ...args: unknown[]) {
+		proto.openCursor = function (this: IDBObjectStore, ...args: unknown[]): IDBRequest {
 			const request = required(originals.openCursor).apply(this, args);
 			if (watching && generations(this)) {
 				const slot = materialised.push(0) - 1;
@@ -330,7 +330,7 @@ describe("14e RED 4: census reads are bounded before they are issued", () => {
 			}
 			return request;
 		};
-		cursorProto.continue = function (this: IDBCursor, ...args: unknown[]) {
+		cursorProto.continue = function (this: IDBCursor, ...args: unknown[]): void {
 			const slot = cursors.get(this);
 			if (slot !== undefined) materialised[slot] = required(materialised[slot]) + 1;
 			required(originals.cont).apply(this, args);

@@ -1,8 +1,8 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { afterEach, expect, it } from "vitest";
 
-import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { closeFixtures } from "./fixtures/track-m/room-retention-fixture.js";
+import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 import { ROOM_APPLICATION_STATE_BYTES } from "../packages/node/src/v3-live.js";
 
 // A NEW move the room refuses because it would pass the room's application state limit (row 96) is
@@ -48,7 +48,7 @@ function stateBytesWith(projection: Projection, added: readonly Block[]): number
 }
 
 /** The typed state-limit refusal's observable fields (name, kind, limit), or the plain error's message. */
-const refusalOf = (error: unknown) =>
+const refusalOf = (error: unknown): { name: string; kind: unknown; limitBytes: unknown; message: string } =>
 	error instanceof Error
 		? {
 				name: error.name,
@@ -65,10 +65,14 @@ const TYPED = {
 	message: expect.stringMatching(/application state limit/u),
 };
 
-async function creatorRoom() {
+async function creatorRoom(): Promise<{
+	creator: ReadinessHoldPeer;
+	projection(): Projection;
+	roll(): Promise<void>;
+}> {
 	const fixture = await readinessHoldRoom({ writers: 0 });
 	const creator = await fixture.open(0);
-	const projection = () => creator.room.projection() as unknown as Projection;
+	const projection = (): Projection => creator.room.projection() as unknown as Projection;
 	const roll = async (): Promise<void> => {
 		const sealed = await creator.room.sealEpoch();
 		expect((sealed as { ok?: boolean }).ok, JSON.stringify(sealed)).toBe(true);

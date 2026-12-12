@@ -23,9 +23,9 @@ import { type CanvasProjection, createV3CanvasApplication } from "../../../packa
 import { readCreatorSuccessorExport } from "../../../packages/node/src/creator-adoption.js";
 import { parseStorageObjectId } from "../../../packages/storage/src/index.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
+import { creatorCurrency } from "../creator-currency.js";
 import { fakeNetwork } from "../phase-4b-v3/live-snapshot.js";
 import { ScriptedSnapshotChunkPort } from "../phase-4c-v3/snapshot-pull-transport.js";
-import { creatorCurrency } from "../creator-currency.js";
 
 // Track M (slice 14b): the R3 room-database lull fixture (tests/room-database-retirement-
 // native.test.ts), shared by the Track M tests. One creator and one receive-only recipient
@@ -435,7 +435,7 @@ export function roomHost(prefix: string, options: RoomHostOptions) {
 type LockMode = "exclusive" | "shared";
 export function createProcessLockManager() {
 	const held = new Map<string, { mode: LockMode; count: number }>();
-	const queues = new Map<string, { mode: LockMode; grant: () => void }[]>();
+	const queues = new Map<string, { mode: LockMode; grant(): void }[]>();
 	const compatible = (lockName: string, mode: LockMode) => {
 		const current = held.get(lockName);
 		return current === undefined || (current.mode === "shared" && mode === "shared");
@@ -491,10 +491,11 @@ export function createProcessLockManager() {
 			pump(lockName);
 		}
 	};
-	const query = async () => ({
-		held: [...held].map(([lockName, { mode }]) => ({ name: lockName, mode })),
-		pending: [...queues].flatMap(([lockName, queue]) => queue.map(({ mode }) => ({ name: lockName, mode }))),
-	});
+	const query = () =>
+		Promise.resolve({
+			held: [...held].map(([lockName, { mode }]) => ({ name: lockName, mode })),
+			pending: [...queues].flatMap(([lockName, queue]) => queue.map(({ mode }) => ({ name: lockName, mode }))),
+		});
 	return Object.freeze({ request, query });
 }
 

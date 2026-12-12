@@ -13,21 +13,21 @@
 // - controls are compared by their stored bytes (decoding refuses unless the stored record is the encoding);
 // - the readback stays a full read: it checks that the writes realized the target, which no revision can prove.
 // Counted here: encodes made from the store's own frames (node-issuance-store.ts) during each transition.
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
 import {
 	closeIssuanceRetirementProtectedRecords,
-	durableIssuancePruningMaintenanceForStore,
 	ISSUANCE_RETIREMENT_LIMITS,
 	issuanceRetirementPreparationWithPlanRewrite,
 	type IssuanceRetirementRows,
 } from "@ts-drp/issuance-store/maintenance";
-import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 
+import { retirementMaintenanceForStore } from "./issuance-retirement-maintenance.js";
 import { d109bIssue, d109bPruningInput } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 
@@ -41,8 +41,12 @@ afterEach(async () => {
 
 const scope = { objectId: "transition-encodes-room", author: "writer" };
 
-/** Rows 0..4 with completed rebase entries 0 -> 1, 1 -> 2, 2 -> 3 and fence 4 (as issuance-retirement-plan-rewrite),
- * then `extra` later issued rows the retirement keeps. */
+/**
+ * Rows 0..4 with completed rebase entries 0 -> 1, 1 -> 2, 2 -> 3 and fence 4 (as issuance-retirement-plan-rewrite),
+ * then `extra` later issued rows the retirement keeps.
+ * @param extra - Number of later rows to issue.
+ * @returns The SQLite store ready for a retirement transition.
+ */
 async function seededStore(extra: number): Promise<DurableIssuanceStore> {
 	const directory = await mkdtemp(join(tmpdir(), "issuance-transition-encodes-"));
 	directories.push(directory);
@@ -63,13 +67,13 @@ async function seededStore(extra: number): Promise<DurableIssuanceStore> {
 		entries: [0, 1, 2].map((sequence) => ({
 			sourceContextDigest: context.digest,
 			sourceSequence: sequence,
-			sourceDigest: commits[sequence]!.envelope.digest,
+			sourceDigest: commits[sequence].envelope.digest,
 			disposition: "rebase" as const,
 			replacementSequence: sequence + 1,
 		})),
 	};
 	await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan });
-	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
+	const maintenance = retirementMaintenanceForStore(store);
 	await maintenance.pruneAuthenticatedSettledPrefix(
 		d109bPruningInput(await maintenance.inspectPruningState(scope), 3, 0)
 	);
@@ -77,10 +81,14 @@ async function seededStore(extra: number): Promise<DurableIssuanceStore> {
 	return store;
 }
 
-const rowCount = (rows: IssuanceRetirementRows) =>
+const rowCount = (rows: IssuanceRetirementRows): number =>
 	rows.lineages.length + rows.issued.length + rows.outbox.length + rows.plans.length;
 
-/** Encodes made from the store's own frames while `run` runs, with their call sites. */
+/**
+ * Encodes made from the store's own frames while `run` runs, with their call sites.
+ * @param run - The transition to measure.
+ * @returns Total canonical encodes and counts by call site.
+ */
 async function storeEncodes(run: () => Promise<unknown>): Promise<{ count: number; sites: Record<string, number> }> {
 	let count = 0;
 	const sites: Record<string, number> = {};
@@ -114,9 +122,9 @@ type Measured = { rows: number; prepare: number; commit: number };
 
 async function measure(extra: number, floorEpoch: number | undefined): Promise<Measured> {
 	const store = await seededStore(extra);
-	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-	const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
-	const source = await maintenance.readBoundedRecoveryCensus!({
+	const maintenance = retirementMaintenanceForStore(store);
+	const read = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
+	const source = await maintenance.readBoundedRecoveryCensus({
 		objectId: scope.objectId,
 		limits: ISSUANCE_RETIREMENT_LIMITS,
 	});
@@ -135,7 +143,7 @@ async function measure(extra: number, floorEpoch: number | undefined): Promise<M
 	);
 	const prepare = await storeEncodes(() => read.prepareFence(p));
 	await read.release();
-	const prepared = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+	const prepared = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 	const commit = await storeEncodes(() => prepared.commitPrepared());
 	await prepared.release();
 	const label = `extra=${extra} floor=${floorEpoch ?? "legacy"} rows=${rowCount(source.rows)}`;

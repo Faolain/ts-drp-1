@@ -1,5 +1,5 @@
-import type { OutcomeCommitAdmissionOperation } from "@ts-drp/outcome-commit";
 import type { CanonicalResourceFootprint } from "@ts-drp/canonical/resource";
+import type { OutcomeCommitAdmissionOperation } from "@ts-drp/outcome-commit";
 
 /** Complete original source material, supplied by its owner. No field asserts
  * authentication, native currency, operation validity or completeness. */

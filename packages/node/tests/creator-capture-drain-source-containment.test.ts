@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
@@ -61,11 +60,13 @@ it("the capture journal detach encodes only the charged carrier fields and carri
 	// as copied bytes and the in-memory drainSource is never encoded.
 	const encoded: unknown[] = [],
 		projected: unknown[] = [];
-	const closedWarmSourceBytes = (value: unknown) => {
+	const closedWarmSourceBytes = (value: unknown): Uint8Array<ArrayBufferLike> => {
 		encoded.push(value);
 		return encodeCanonical(value, CAP);
 	};
-	const closedJournalObservationControl = (control: any) => {
+	const closedJournalObservationControl = (
+		control: { revision: number; drain: { cursor: number; plan: unknown } | null } | null
+	): typeof control => {
 		projected.push(control);
 		return control?.drain == null ? control : { ...control, drain: { ...control.drain, plan: "plan-by-digest" } };
 	};

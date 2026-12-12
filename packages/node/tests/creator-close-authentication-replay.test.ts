@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
-	CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS,
 	createCreatorCloseAuthenticationReplay,
+	CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS,
 } from "../src/internal/creator-close-authentication-replay.js";
 
 // Track 49 seal source reuse: the close-scoped authentication replay. A later acquisition of the same close
@@ -31,9 +31,22 @@ function sourceRows(seed: number): {
 }
 
 /** A pure opener: authenticates the rows against the trust; mints a fresh successor trust on success. */
-function createOpener() {
+function createOpener(): {
+	open(input: {
+		trust: object;
+		closure: ReturnType<typeof sourceRows>;
+	}):
+		| Readonly<{ ok: false; reason: "SOURCE_INVALID" }>
+		| Readonly<{ ok: true; trust: object; derived: Uint8Array<ArrayBuffer> }>;
+	calls(): number;
+} {
 	let calls = 0;
-	const open = (input: { trust: object; closure: ReturnType<typeof sourceRows> }) => {
+	const open = (input: {
+		trust: object;
+		closure: ReturnType<typeof sourceRows>;
+	}):
+		| Readonly<{ ok: false; reason: "SOURCE_INVALID" }>
+		| Readonly<{ ok: true; trust: object; derived: Uint8Array<ArrayBuffer> }> => {
 		calls++;
 		const valid =
 			nominal(input.trust) &&
@@ -44,10 +57,10 @@ function createOpener() {
 		return Object.freeze({
 			ok: true as const,
 			trust: mintTrust(7),
-			derived: Uint8Array.from(input.closure.candidates[0]!.bytes),
+			derived: Uint8Array.from(input.closure.candidates[0].bytes),
 		});
 	};
-	return { open, calls: () => calls };
+	return { open, calls: (): number => calls };
 }
 
 describe("creator close authentication replay", () => {
@@ -75,7 +88,7 @@ describe("creator close authentication replay", () => {
 		const again = third.open("recovery-source-trust", opener.open, { trust, closure: sourceRows(1) });
 		third.end(true);
 		expect(opener.calls()).toBe(1);
-		expect(again.ok && again.derived).toEqual(sourceRows(1).candidates[0]!.bytes);
+		expect(again.ok && again.derived).toEqual(sourceRows(1).candidates[0].bytes);
 	});
 
 	it("a source row mutated between the two acquisitions is a miss and is authenticated afresh", () => {
@@ -88,7 +101,7 @@ describe("creator close authentication replay", () => {
 		first.end(true);
 		expect(before.ok).toBe(true);
 		// One byte of one stored row changes (its reference is unchanged): the same caller objects, mutated in place.
-		rows.candidates[1]!.bytes[17] ^= 0x01;
+		rows.candidates[1].bytes[17] ^= 0x01;
 		const second = replay.begin("recovery role transfer:5");
 		const after = second.open("recovery-source-trust", opener.open, { trust, closure: rows });
 		second.end(true);
@@ -99,7 +112,7 @@ describe("creator close authentication replay", () => {
 	it("misses for an equal-looking but different capability, another opener, another lane, and after a failure or the close", () => {
 		const opener = createOpener();
 		const trust = mintTrust(6);
-		const run = (setup: (replay: ReturnType<typeof createCreatorCloseAuthenticationReplay>) => void) => {
+		const run = (setup: (replay: ReturnType<typeof createCreatorCloseAuthenticationReplay>) => void): void => {
 			const replay = createCreatorCloseAuthenticationReplay(nominal);
 			const first = replay.begin("recovery role transfer:5");
 			first.open("recovery-source-trust", opener.open, { trust, closure: sourceRows(3) });
@@ -164,7 +177,7 @@ describe("creator close authentication replay", () => {
 		const third = replay.begin("recovery role transfer:5");
 		third.open("recovery-source-trust", opener.open, { trust, closure: new Rows() });
 		const accessor = {
-			get candidates() {
+			get candidates(): { ref: { digest: string; byteLength: number }; bytes: Uint8Array }[] {
 				return sourceRows(4).candidates;
 			},
 		};
@@ -185,9 +198,18 @@ describe("creator close authentication replay", () => {
 				return true;
 			},
 		};
-		const acquire = () => {
+		const acquire = ():
+			| Readonly<{ ok: false; reason: "SOURCE_INVALID" }>
+			| Readonly<{ ok: true; trust: object; derived: Uint8Array<ArrayBuffer> }>
+			| undefined => {
 			const session = replay.begin("recovery role transfer:5");
-			const outer = (input: { custody: typeof custody; closure: ReturnType<typeof sourceRows> }) => {
+			const outer = (input: {
+				custody: typeof custody;
+				closure: ReturnType<typeof sourceRows>;
+			}):
+				| Readonly<{ ok: false; reason: "SOURCE_INVALID" }>
+				| Readonly<{ ok: true; trust: object; derived: Uint8Array<ArrayBuffer> }>
+				| undefined => {
 				outerRuns++;
 				for (const candidate of input.closure.candidates) if (!input.custody.charge(candidate.bytes)) return undefined;
 				return session.open("inner-checkpoint-trust", opener.open, { trust, closure: input.closure });
@@ -230,9 +252,9 @@ describe("creator close authentication replay", () => {
 		for (let round = 0; round < 400; round++) {
 			const replay = createCreatorCloseAuthenticationReplay(nominal);
 			const opener = createOpener();
-			const left = { trust: trusts[random(2)]!, closure: sourceRows(random(3)) };
-			const right = { trust: trusts[random(2)]!, closure: sourceRows(random(3)) };
-			if (random(2) === 0) right.closure.candidates[random(3)]!.bytes[random(48)] ^= 1 << random(8);
+			const left = { trust: trusts[random(2)], closure: sourceRows(random(3)) };
+			const right = { trust: trusts[random(2)], closure: sourceRows(random(3)) };
+			if (random(2) === 0) right.closure.candidates[random(3)].bytes[random(48)] ^= 1 << random(8);
 			const first = replay.begin("lane");
 			const expected = opener.open(right);
 			const calls = opener.calls();
@@ -245,8 +267,8 @@ describe("creator close authentication replay", () => {
 				left.trust === right.trust &&
 				left.closure.candidates.every(
 					(candidate, index) =>
-						Buffer.compare(candidate.bytes, right.closure.candidates[index]!.bytes) === 0 &&
-						candidate.ref.digest === right.closure.candidates[index]!.ref.digest
+						Buffer.compare(candidate.bytes, right.closure.candidates[index].bytes) === 0 &&
+						candidate.ref.digest === right.closure.candidates[index].ref.digest
 				);
 			expect(opener.calls() - calls).toBe(identical ? 1 : 2);
 			expect(answered.ok).toBe(expected.ok);

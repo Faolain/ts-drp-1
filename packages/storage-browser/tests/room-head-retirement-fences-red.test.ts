@@ -324,7 +324,7 @@ describe("14c per-owner retirement fences in the host floor", () => {
 		}
 		const writes = calls.filter((call) => call[1] === "readwrite");
 		expect(writes).toHaveLength(1);
-		expect([...(writes[0]![0] as string[])].sort()).toEqual(["floor", "retirementFences"]);
-		expect(writes[0]![2]).toEqual({ durability: "strict" });
+		expect([...(writes[0][0] as string[])].sort()).toEqual(["floor", "retirementFences"]);
+		expect(writes[0][2]).toEqual({ durability: "strict" });
 	});
 });

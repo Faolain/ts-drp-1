@@ -93,7 +93,7 @@ function createFakeNetwork(): FakeNetworkControls {
 	});
 	Object.setPrototypeOf(networkNode, NativeNetworkNode.prototype);
 	return {
-		emit: (message) => {
+		emit: (message): Promise<void> => {
 			emitted.add(message);
 			return central.enqueue(message);
 		},

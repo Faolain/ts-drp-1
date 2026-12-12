@@ -1,19 +1,34 @@
+type ZoneResult = { state: unknown; output: unknown };
+type ZoneKernel = { apply(state: unknown, operation: unknown, author: string): ZoneResult };
+type Block = { id: string; kind: string; x: number; y: number };
+type Member = { author: string; peerId: string; order: number };
+type Outcome = {
+	action: string;
+	proof: {
+		action: string;
+		approvals: { signer: string; signature: Uint8Array }[];
+		clientOperationId: string;
+		exactCanonicalIntentBytes: Uint8Array;
+		exactCanonicalPayloadBytes: Uint8Array;
+	};
+};
+
 // Canonical-input transition owner. Authentication is supplied by the native
 // runtime; creator identity is immutable signed genesis/snapshot state, never
 // inferred from the first roster message. Host raw capture remains outside.
-function reject(message) {
+function reject(message): never {
 	throw message;
 }
-function canonicalValue(value) {
+function canonicalValue<T>(value: T): T {
 	return value;
 }
-function isSafeInteger(value) {
+function isSafeInteger(value): boolean {
 	return typeof value === "number" && value % 1 === 0 && value >= -9007199254740991 && value <= 9007199254740991;
 }
-function isCanonicalBytes(value) {
+function isCanonicalBytes(value): boolean {
 	return value !== null && typeof value === "object" && typeof value.subarray === "function";
 }
-function isCanonicalArray(value) {
+function isCanonicalArray(value): boolean {
 	if (value === null || typeof value !== "object" || isCanonicalBytes(value)) return false;
 	let count = 0;
 	for (const key in value) {
@@ -22,7 +37,7 @@ function isCanonicalArray(value) {
 	}
 	return count === value.length;
 }
-function exactKeys(value, keys) {
+function exactKeys(value, keys): boolean {
 	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;
 	let count = 0;
 	for (const key in value) {
@@ -31,20 +46,20 @@ function exactKeys(value, keys) {
 	}
 	return count === keys.length;
 }
-function identitySet() {
+function identitySet(): { has(value: unknown): boolean; add(value: unknown): void } {
 	const values = [];
 	return {
-		has: (value) => values.includes(value),
-		add: (value) => {
+		has: (value): boolean => values.includes(value),
+		add: (value): void => {
 			values.push(value);
 		},
 	};
 }
-function compareText(left, right) {
+function compareText(left, right): number {
 	return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function blockValue(value, operation) {
+function blockValue(value, operation): Block | undefined {
 	if (!exactKeys(value, operation ? ["action", "id", "kind", "x", "y"] : ["id", "kind", "x", "y"])) return undefined;
 	if (
 		(operation && value.action !== "placeBlock") ||
@@ -59,7 +74,7 @@ function blockValue(value, operation) {
 	return canonicalValue({ id: value.id, kind: value.kind, x: value.x, y: value.y });
 }
 
-function outcomeValue(value) {
+function outcomeValue(value): Outcome | undefined {
 	if (!exactKeys(value, ["action", "proof"]) || value.action !== "commit-outcome-v1") return undefined;
 	const proof = value.proof;
 	if (
@@ -105,7 +120,7 @@ function outcomeValue(value) {
 	});
 }
 
-function createZoneStateKernel(creatorAuthor, creatorPeerId) {
+function createZoneStateKernel(creatorAuthor, creatorPeerId): ZoneKernel {
 	if (
 		typeof creatorAuthor !== "string" ||
 		!/^[0-9a-f]{64}$/u.test(creatorAuthor) ||
@@ -114,7 +129,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId) {
 	) {
 		reject("v3 zone creator identity is invalid");
 	}
-	function rosterValue(value) {
+	function rosterValue(value): Member[] | undefined {
 		if (!isCanonicalArray(value) || value.length === 0) return undefined;
 		const entries = [];
 		const authors = identitySet();
@@ -144,7 +159,7 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId) {
 			? canonicalValue(entries)
 			: undefined;
 	}
-	function apply(state, operation, author) {
+	function apply(state, operation, author): ZoneResult {
 		if (
 			!exactKeys(state, ["version", "creatorAuthor", "creatorPeerId", "blocks", "outcomes", "roster"]) ||
 			state.version !== 2 ||
@@ -303,29 +318,29 @@ function createZoneStateKernel(creatorAuthor, creatorPeerId) {
 	}
 	return { apply };
 }
-function applicationBatchReducer(input) {
+function applicationBatchReducer(input): ZoneResult {
 	return zoneReducer(input);
 }
-function causalJoinReducer(input) {
+function causalJoinReducer(input): ZoneResult {
 	return zoneReducer(input);
 }
-function commitOutcomeReducer(input) {
+function commitOutcomeReducer(input): ZoneResult {
 	return zoneReducer(input);
 }
-function installRosterReducer(input) {
+function installRosterReducer(input): ZoneResult {
 	return zoneReducer(input);
 }
-function migrationActivationReducer(input) {
+function migrationActivationReducer(input): ZoneResult {
 	return zoneReducer(input);
 }
-function migrationRecordReducer(input) {
+function migrationRecordReducer(input): ZoneResult {
 	return zoneReducer(input);
 }
-function placeBlockReducer(input) {
+function placeBlockReducer(input): ZoneResult {
 	return zoneReducer(input);
 }
 
-function zoneReducer(input) {
+function zoneReducer(input): ZoneResult {
 	const state = input.state;
 	if (state === null || typeof state !== "object") reject("v3 zone projection state is invalid");
 	return createZoneStateKernel(state.creatorAuthor, state.creatorPeerId).apply(

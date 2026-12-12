@@ -44,7 +44,7 @@ type Selection = { survivingScopes: unknown[]; retiringScopes: unknown[] } | und
 const { selectCurrentSnapshotTurnoverInventory } = Function(
 	...Object.keys(context),
 	`"use strict";${
-		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
 			.outputText
 	}return { selectCurrentSnapshotTurnoverInventory };`
 )(...Object.values(context)) as {

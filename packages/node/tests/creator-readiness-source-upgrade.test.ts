@@ -1,11 +1,13 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { openAuthorFenceOperation } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { applySettlementPlanEffect } from "../../issuance-store/src/contract.js";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
+
 import { compileClosedJournalObservationOwner } from "./helpers/closed-journal-observation-owner.js";
+import { expectPresent } from "./helpers/expect-present.js";
+import { applySettlementPlanEffect } from "../../issuance-store/src/contract.js";
+import { backgroundCheckpoint } from "../src/internal/cooperative-work.js";
 
 const path = new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url);
 const ast = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
@@ -15,18 +17,100 @@ const declaration = ast.statements.find(
 );
 if (declaration === undefined) throw Error("READINESS_UPGRADE_FACTORY_MISSING");
 
-/** Executes the actual private factory. Nominal owner/native premises and the
+/**
+ * Executes the actual private factory. Nominal owner/native premises and the
  * original finishing compiler are controlled here, not established by this
- * unit fixture. Existing native and exact-bound scenarios verify those owners. */
-function fixture() {
-	const proofFacts = new WeakMap<object, any>(),
-		registry = new WeakMap<object, any>();
+ * unit fixture. Existing native and exact-bound scenarios verify those owners.
+ * @returns The factory, its controlled owner state and hooks for interrupting publication.
+ */
+type Source = {
+	identity: object;
+	currentTrust: object;
+	knownMaterial: Uint8Array[];
+	knownMaterialUses: object[];
+	knownProtectedMaterial: Uint8Array[];
+	runtimeCensusObservation?: object;
+	replaceableJournalObservation?: object;
+	nativeIssuance: { epoch: number; rows?: Uint8Array[] };
+	journal: { epoch: number; rows?: Uint8Array[] };
+};
+type Observation = {
+	newSource: object;
+	preparation: unknown;
+	frame: unknown;
+	actualCapture: unknown;
+	options: unknown;
+};
+function fixture(): {
+	run(value?: object): Promise<object | undefined>;
+	rawRun(proof: object, options: unknown): Promise<object | undefined>;
+	proof: object;
+	source: Readonly<object>;
+	seed: Source & {
+		identity: object;
+		currentTrust: object;
+		knownMaterial: Uint8Array[];
+		runtimeCensusObservation: { bytes: Uint8Array };
+		capacity: { readiness: object };
+	};
+	facts: {
+		frame: { accounting: { maxBytes: number; chargedBytes: number } };
+		runtime: {
+			captureReadinessPreparation(
+				book: unknown
+			): Promise<{ preparation: { actualEpoch: number }; commit(): boolean } | undefined>;
+		};
+	};
+	registry: WeakMap<object, Source>;
+	proofFacts: WeakMap<object, object>;
+	capture: { journal: { rows: Uint8Array[] }; nativeIssuance: { rows: Uint8Array[] } };
+	accounting: { maxBytes: number; chargedBytes: number };
+	material: Uint8Array[];
+	uses: Array<
+		| { protected: boolean; nativeReaderRefs: string[]; observation?: undefined }
+		| { protected: boolean; observation: string; nativeReaderRefs?: undefined }
+	>;
+	owner: {
+		captureKnownMaterialUses(): (
+			| { protected: boolean; nativeReaderRefs: string[]; observation?: undefined }
+			| { protected: boolean; observation: string; nativeReaderRefs?: undefined }
+		)[];
+	};
+	materialOwners: Map<
+		{ maxBytes: number; chargedBytes: number },
+		{
+			captureKnownMaterial(): Uint8Array[];
+			captureKnownMaterialUses(): (
+				| { protected: boolean; nativeReaderRefs: string[]; observation?: undefined }
+				| { protected: boolean; observation: string; nativeReaderRefs?: undefined }
+			)[];
+			captureObservationOnlyMaterial(): undefined;
+		}
+	>;
+	events: string[];
+	pending: Set<Promise<unknown>>;
+	options: object;
+	onCheck(fn: ((count: number) => Promise<void> | void) | undefined): void;
+	onCapture(fn: (() => Promise<void> | void) | undefined): void;
+	onPrepare(fn: (() => Promise<void> | void) | undefined): void;
+	commit(value: boolean): void;
+	prepared(value: boolean): void;
+	runtimePrepared(value: boolean): void;
+	identity(value: object): void;
+	observed: Observation | undefined;
+	publishes: number;
+	checks: number;
+	runtimeCommits: number;
+	numericalCommits: number;
+} {
+	const proofFacts = new WeakMap<object, object>(),
+		registry = new WeakMap<object, Source>();
 	const events: string[] = [],
 		pending = new Set<Promise<unknown>>(),
 		maxBytes = 1_310_720;
 	const identity = {},
 		source = Object.freeze({}),
-		reader = () => undefined;
+		reader = (): undefined => undefined;
 	const oldMaterial = [Uint8Array.of(99)],
 		material = [Uint8Array.of(1, 2), Uint8Array.of(3, 4, 5)];
 	const uses = [
@@ -68,7 +152,7 @@ function fixture() {
 		prepareResult = true,
 		runtimeIdentity = identity;
 	let runtimePrepared = true;
-	let observed: any;
+	let observed: Observation | undefined;
 	const proof = { accounting };
 	const facts = {
 		kind: "ordinary-proof",
@@ -76,8 +160,10 @@ function fixture() {
 		frame: { accounting, pending },
 		capture,
 		runtime: {
-			readSourceIdentity: () => runtimeIdentity,
-			captureReadinessPreparation: async (book: unknown) => {
+			readSourceIdentity: (): object => runtimeIdentity,
+			captureReadinessPreparation: async (
+				book: unknown
+			): Promise<{ preparation: { actualEpoch: number }; commit(): boolean } | undefined> => {
 				expect(book).toBe(accounting);
 				events.push("runtime-prepare");
 				await captureHook?.();
@@ -85,7 +171,7 @@ function fixture() {
 					? undefined
 					: {
 							preparation: { actualEpoch: 4 },
-							commit: () => {
+							commit: (): boolean => {
 								events.push("runtime-commit");
 								runtimeCommits++;
 								return commitResult;
@@ -93,20 +179,20 @@ function fixture() {
 						};
 			},
 		},
-		check: async () => {
+		check: async (): Promise<void> => {
 			events.push(`check:${++checks}`);
 			await checkHook?.(checks);
 		},
 	};
 	proofFacts.set(proof, facts);
-	const owner: any = {
-		captureKnownMaterial: () => material.map((bytes) => bytes.slice()),
-		captureKnownMaterialUses: () => uses.map((use) => ({ ...use })),
-		captureObservationOnlyMaterial: () => undefined,
+	const owner = {
+		captureKnownMaterial: (): Uint8Array[] => material.map((bytes) => bytes.slice()),
+		captureKnownMaterialUses: (): typeof uses => uses.map((use) => ({ ...use })),
+		captureObservationOnlyMaterial: (): undefined => undefined,
 	};
 	const materialOwners = new Map([[accounting, owner]]);
 	const publishRegistry = {
-		set: (token: object, value: unknown) => {
+		set: (token: object, value: Source): void => {
 			publishes++;
 			events.push("publish");
 			registry.set(token, value);
@@ -116,10 +202,10 @@ function fixture() {
 		// The production owner takes a background slice turn before each sizing call (Track 50);
 		// outside a background walk it returns undefined, so the evaluated code runs as before.
 		backgroundCheckpoint,
-		creatorOrdinaryIssuanceProofFacts: (value: object) => proofFacts.get(value),
-		creatorOrdinaryIssuanceSourceFacts: (value: object) => registry.get(value),
+		creatorOrdinaryIssuanceProofFacts: (value: object): object | undefined => proofFacts.get(value),
+		creatorOrdinaryIssuanceSourceFacts: (value: object): unknown => registry.get(value),
 		CREATOR_ORDINARY_PROOF_MAX_BYTES: maxBytes,
-		requireLaw: (condition: unknown, reason: string) => {
+		requireLaw: (condition: unknown, reason: string): void => {
 			if (!condition) throw Error(reason);
 		},
 		proofMaterialOwners: materialOwners,
@@ -134,33 +220,36 @@ function fixture() {
 			"closedWarmSourceBytes",
 			"closedJournalObservationControl",
 			`"use strict"; ${ts.transpile(
-				ast.statements
-					.find(
+				expectPresent(
+					ast.statements.find(
 						(node): node is ts.FunctionDeclaration =>
 							ts.isFunctionDeclaration(node) && node.name?.text === "detachClosedCaptureJournal"
-					)!
-					.getText(ast),
+					)
+				).getText(ast),
 				{ target: ts.ScriptTarget.ES2022 }
 			)}; return detachClosedCaptureJournal;`
 		)(decodeCanonical, encodeCanonical, compileClosedJournalObservationOwner().closedJournalObservationControl),
-		creatorIssuanceMaintenanceObservationCarriers: (value: unknown) => [value],
-		createCreatorOrdinaryFinishingMaterialIndex: (bytes: unknown, annotations: unknown) => ({ bytes, annotations }),
+		creatorIssuanceMaintenanceObservationCarriers: (value: unknown): unknown[] => [value],
+		createCreatorOrdinaryFinishingMaterialIndex: (
+			bytes: unknown,
+			annotations: unknown
+		): { bytes: unknown; annotations: unknown } => ({ bytes, annotations }),
 		maintenanceTerminalCustody: publishRegistry,
 		prepareCreatorOrdinarySourceReadinessForSizing: async (
-			newSource: any,
+			newSource: { capacity: { readiness?: object } },
 			preparation: unknown,
 			frame: unknown,
 			actualCapture: unknown,
 			options: unknown,
 			available: () => Promise<void>
-		) => {
+		): Promise<(() => void) | undefined> => {
 			events.push("numerical-prepare");
 			observed = { newSource, preparation, frame, actualCapture, options };
 			await available();
 			await prepareHook?.();
 			return !prepareResult
 				? undefined
-				: () => {
+				: (): void => {
 						events.push("numerical-commit");
 						numericalCommits++;
 						newSource.capacity.readiness = { reader, sourceIdentity: identity, actualEpoch: 4 };
@@ -168,15 +257,17 @@ function fixture() {
 		},
 	};
 	const code = ts.transpile(
-		`${declaration!.getText(ast).replace(/^export /u, "")}\nprepareCreatorOrdinaryIssuanceProofSourceReadiness;`,
-		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
+		`${expectPresent(declaration)
+			.getText(ast)
+			.replace(/^export /u, "")}\nprepareCreatorOrdinaryIssuanceProofSourceReadiness;`,
+		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 	);
 	const run = new Function(...Object.keys(context), `return eval(${JSON.stringify(code)});`)(
 		...Object.values(context)
 	) as (proof: object, options: unknown) => Promise<object | undefined>;
 	const options = { reader, window: { maxActions: 64 } };
 	return {
-		run: (value: object = proof) => run(value, options),
+		run: (value: object = proof): Promise<object | undefined> => run(value, options),
 		rawRun: run,
 		proof,
 		source,
@@ -193,40 +284,40 @@ function fixture() {
 		events,
 		pending,
 		options,
-		onCheck(fn: typeof checkHook) {
+		onCheck(fn: typeof checkHook): void {
 			checkHook = fn;
 		},
-		onCapture(fn: typeof captureHook) {
+		onCapture(fn: typeof captureHook): void {
 			captureHook = fn;
 		},
-		onPrepare(fn: typeof prepareHook) {
+		onPrepare(fn: typeof prepareHook): void {
 			prepareHook = fn;
 		},
-		commit(value: boolean) {
+		commit(value: boolean): void {
 			commitResult = value;
 		},
-		prepared(value: boolean) {
+		prepared(value: boolean): void {
 			prepareResult = value;
 		},
-		runtimePrepared(value: boolean) {
+		runtimePrepared(value: boolean): void {
 			runtimePrepared = value;
 		},
-		identity(value: object) {
+		identity(value: object): void {
 			runtimeIdentity = value;
 		},
-		get observed() {
+		get observed(): Observation | undefined {
 			return observed;
 		},
-		get publishes() {
+		get publishes(): number {
 			return publishes;
 		},
-		get checks() {
+		get checks(): number {
 			return checks;
 		},
-		get runtimeCommits() {
+		get runtimeCommits(): number {
 			return runtimeCommits;
 		},
-		get numericalCommits() {
+		get numericalCommits(): number {
 			return numericalCommits;
 		},
 	};
@@ -239,7 +330,7 @@ describe("warm readiness source factory safety", () => {
 		const token = await f.run();
 		expect(token).toBeDefined();
 		expect(token).not.toBe(f.source);
-		const upgraded = f.registry.get(token!);
+		const upgraded = expectPresent(f.registry.get(expectPresent(token)));
 		expect(upgraded.currentTrust).toBe(f.seed.currentTrust);
 		expect(upgraded.identity).toBe(f.seed.identity);
 		expect(upgraded.nativeIssuance).toEqual(f.capture.nativeIssuance);
@@ -253,15 +344,15 @@ describe("warm readiness source factory safety", () => {
 		expect(upgraded.replaceableJournalObservation).toBeUndefined();
 		expect(f.seed.capacity).toBe(oldCapacity);
 		expect(f.seed.knownMaterial).toEqual([Uint8Array.of(99)]);
-		expect(f.observed.actualCapture).toBe(f.capture);
-		expect(f.observed.options).toBe(f.options);
+		expect(expectPresent(f.observed).actualCapture).toBe(f.capture);
+		expect(expectPresent(f.observed).options).toBe(f.options);
 		expect(f.events.slice(-4)).toEqual(["check:2", "runtime-commit", "numerical-commit", "publish"]);
 		expect(f.accounting.chargedBytes).toBe(5);
 		expect(f.pending.size).toBe(0);
-		f.capture.nativeIssuance.rows[0]!.fill(44);
-		f.capture.journal.rows[0]!.fill(55);
-		expect(upgraded.nativeIssuance.rows[0]).toEqual(Uint8Array.of(8));
-		expect(upgraded.journal.rows[0]).toEqual(Uint8Array.of(7));
+		f.capture.nativeIssuance.rows[0].fill(44);
+		f.capture.journal.rows[0].fill(55);
+		expect(expectPresent(upgraded.nativeIssuance.rows)[0]).toEqual(Uint8Array.of(8));
+		expect(expectPresent(upgraded.journal.rows)[0]).toEqual(Uint8Array.of(7));
 	});
 	it("refuses copied, capacity-only, wrong-book, missing-port and already-rebased owners before preparation", async () => {
 		for (const change of [
@@ -288,7 +379,7 @@ describe("warm readiness source factory safety", () => {
 		for (const change of ["unknown", "annotations", "missing-owner"] as const) {
 			const f = fixture();
 			if (change === "unknown") f.accounting.chargedBytes++;
-			if (change === "annotations") f.owner.captureKnownMaterialUses = () => [];
+			if (change === "annotations") f.owner.captureKnownMaterialUses = (): never[] => [];
 			if (change === "missing-owner") f.materialOwners.delete(f.accounting);
 			const before = f.accounting.chargedBytes;
 			expect(await f.run()).toBeUndefined();
@@ -305,7 +396,7 @@ describe("warm readiness source factory safety", () => {
 		f.accounting.chargedBytes++;
 		const token = await f.run();
 		expect(token).toBeDefined();
-		const upgraded = f.registry.get(token!);
+		const upgraded = expectPresent(f.registry.get(expectPresent(token)));
 		expect(upgraded.runtimeCensusObservation).toBe(f.seed.runtimeCensusObservation);
 		expect(upgraded.knownMaterial).toEqual(f.material);
 		expect(upgraded.knownMaterialUses).toEqual(f.uses);
@@ -395,7 +486,7 @@ function productionDeclaration(name: string): ts.FunctionDeclaration {
 	return selected;
 }
 function executeProduction<T>(code: string, context: Record<string, unknown>): T {
-	const compiled = ts.transpile(code, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+	const compiled = ts.transpile(code, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
 	return new Function(...Object.keys(context), `return eval(${JSON.stringify(compiled)});`)(
 		...Object.values(context)
 	) as T;
@@ -408,10 +499,54 @@ const mandatoryContext = {
 	openAuthorFenceOperation,
 	applySettlementPlanEffect,
 };
-function fenceFixture() {
+type Plan = Parameters<typeof applySettlementPlanEffect>[0];
+type Lineage = { objectId: string; author: string } & {
+	next: number;
+	exhausted: boolean;
+	prunedThroughAuthorSequence: null;
+	pendingUnsigned?: object;
+};
+type Mutable<T> = T extends Uint8Array ? T : { -readonly [K in keyof T]: Mutable<T[K]> };
+type FenceRow = {
+	canonicalPreimageBytes: Uint8Array;
+	author: string;
+	authorSequence: number;
+	objectId: string;
+	digest: Uint8Array;
+	signature: Uint8Array;
+};
+type FenceRows = {
+	lineages: Lineage[];
+	plans: Plan[];
+	issued: FenceRow[];
+	outbox: (FenceRow & { publishState: string })[];
+};
+type FenceContext = { objectId: string; currentEpoch: number; currentAnchorDigest: string };
+type FenceHint = { exactCanonicalPreimageBytes: Uint8Array; author: string; authorSequence: number };
+function fenceFixture(): {
+	context: FenceContext;
+	candidate: {
+		kind: string;
+		protocolMajor: number;
+		objectId: string;
+		epoch: number;
+		anchor: string;
+		author: string;
+		authorSequence: number;
+		operation: { action: string; version: number; fenceSequence: number };
+	};
+	prior: FenceRows;
+	present: FenceRows;
+	fence: FenceHint;
+	added: FenceRow;
+	copy<T>(value: T): Mutable<T>;
+	corresponds(...args: unknown[]): boolean;
+	verify(row: unknown): boolean;
+	check(actual?: FenceRows, before?: FenceRows, hint?: FenceHint, current?: FenceContext): boolean;
+} {
 	const context = { objectId: "room", currentEpoch: 4, currentAnchorDigest: "anchor" },
 		authorSequence = 7;
-	const candidate: any = {
+	const candidate = {
 		kind: "drp-vertex",
 		protocolMajor: 3,
 		objectId: "room",
@@ -437,7 +572,7 @@ function fenceFixture() {
 		digest: new Uint8Array(32).fill(7),
 		signature: new Uint8Array(64).fill(7),
 	};
-	const prior: any = {
+	const prior: FenceRows = {
 		lineages: [
 			{ ...source, next: authorSequence, exhausted: false, prunedThroughAuthorSequence: null },
 			{ objectId: "room", author: "other", next: 3, exhausted: false, prunedThroughAuthorSequence: null },
@@ -461,7 +596,7 @@ function fenceFixture() {
 		issued: [old],
 		outbox: [{ ...old, publishState: "published" }],
 	};
-	const present: any = {
+	const present = {
 		...prior,
 		lineages: [{ ...prior.lineages[0], next: 8 }, prior.lineages[1]],
 		plans: [applySettlementPlanEffect(prior.plans[0], { kind: "fence" }, 7), prior.plans[1]],
@@ -469,12 +604,12 @@ function fenceFixture() {
 		outbox: [...prior.outbox, { ...added, publishState: "pending" }],
 	};
 	const fence = { exactCanonicalPreimageBytes: bytes, author: "writer", authorSequence };
-	const copy = <T>(value: T): T => decodeCanonical(encodeCanonical(value)) as T;
-	const issuedCorrespond = executeProduction<(...args: any[]) => boolean>(
+	const copy = <T>(value: T): Mutable<T> => decodeCanonical(encodeCanonical(value)) as Mutable<T>;
+	const issuedCorrespond = executeProduction<(...args: unknown[]) => boolean>(
 		`${productionDeclaration("creatorOrdinaryNativeIssuedCorresponds").getText(ast)}\ncreatorOrdinaryNativeIssuedCorresponds;`,
 		mandatoryContext
 	);
-	const corresponds = executeProduction<(...args: any[]) => boolean>(
+	const corresponds = executeProduction<(...args: unknown[]) => boolean>(
 		`${productionDeclaration("creatorOrdinaryMandatoryFencePlansCorrespond").getText(ast)}\ncreatorOrdinaryMandatoryFencePlansCorrespond;`,
 		{ ...mandatoryContext, creatorOrdinaryNativeIssuedCorresponds: issuedCorrespond }
 	);
@@ -491,7 +626,7 @@ function fenceFixture() {
 		copy,
 		corresponds,
 		verify,
-		check: (actual = present, before = prior, hint = fence, current = context) =>
+		check: (actual = present, before = prior, hint = fence, current = context): boolean =>
 			corresponds(actual, before, current, hint, verify),
 	};
 }
@@ -617,20 +752,21 @@ describe("mandatory fence immutable-source handoff", () => {
 	});
 	it("requires nominal fence purpose and the exact original frame/book before a maintenance proof can capture DATA", () => {
 		const cold = productionDeclaration("captureCreatorOrdinaryIssuanceProofSource");
-		const guard = cold.body!.statements.find(
+		const guard = expectPresent(cold.body).statements.find(
 			(node): node is ts.IfStatement => ts.isIfStatement(node) && node.expression.getText(ast).includes("custody?.kind")
 		);
 		expect(guard).toBeDefined();
-		const run = (change = "valid") => {
+		const run = (change = "valid"): string => {
 			const trust = {},
 				accounting = { maxBytes: 4_194_304 },
-				frame: any = { alive: true, accounting, maintenanceCapture: { currentTrust: trust } };
+				frame = { alive: true, accounting, maintenanceCapture: { currentTrust: trust } };
 			const proof = { accounting, currentTrust: trust },
-				custody: any = { kind: "terminal", adoptionFencePurpose: true };
-			const context: any = {
+				custody: { kind: string; adoptionFencePurpose?: boolean } = { kind: "terminal", adoptionFencePurpose: true };
+			const context: Record<string, unknown> = {
 				custody,
 				frame,
 				proof,
+				observation: change === "missing-observation" ? undefined : {},
 				forward: { wholeFloor: { pending: null } },
 				adoptionFenceUnsignedBytes: Uint8Array.of(1),
 				fenceBytes: Uint8Array.of(1),
@@ -646,10 +782,11 @@ describe("mandatory fence immutable-source handoff", () => {
 			if (change === "wrong-book") frame.accounting = { ...accounting };
 			if (change === "wrong-trust") proof.currentTrust = {};
 			if (change === "not-alive") frame.alive = false;
-			return executeProduction<string>(`(()=>{${guard!.getText(ast)};return "accepted";})();`, context);
+			return executeProduction<string>(`(()=>{${expectPresent(guard).getText(ast)};return "accepted";})();`, context);
 		};
 		expect(run()).toBe("accepted");
 		for (const change of [
+			"missing-observation",
 			"arbitrary-maintenance",
 			"ordinary",
 			"no-bytes",
@@ -670,7 +807,7 @@ describe("mandatory fence immutable-source handoff", () => {
 		for (const mandatoryAdoptionFence of [false, true])
 			for (const terminalWithdrawal of [false, true])
 				for (const maintenancePurpose of [undefined, "archive-close"]) {
-					const value = executeProduction<Record<string, unknown>>(`(${mint[0]!.expression.getText(ast)});`, {
+					const value = executeProduction<Record<string, unknown>>(`(${mint[0].expression.getText(ast)});`, {
 						mandatoryAdoptionFence,
 						terminalWithdrawal,
 						maintenancePurpose,
@@ -682,7 +819,7 @@ describe("mandatory fence immutable-source handoff", () => {
 	});
 	it("retains ordinary corpus and annotation ceilings even for a genuine larger maintenance allowance", () => {
 		const cold = productionDeclaration("captureCreatorOrdinaryIssuanceProofSource");
-		const task = cold.body!.statements.find(
+		const task = expectPresent(cold.body).statements.find(
 			(node): node is ts.VariableStatement =>
 				ts.isVariableStatement(node) &&
 				node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === "task")
@@ -691,17 +828,17 @@ describe("mandatory fence immutable-source handoff", () => {
 		const visit = (node: ts.Node): void => {
 			if (
 				ts.isVariableStatement(node) &&
-				node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === "knownMaterial")
+				node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === "materialOwner")
 			) {
 				const body = node.parent as ts.Block,
 					index = body.statements.indexOf(node);
-				nodes.push(...body.statements.slice(index, index + 5));
+				nodes.push(...body.statements.slice(index, index + 6));
 			}
 			ts.forEachChild(node, visit);
 		};
-		visit(task!);
-		expect(nodes).toHaveLength(5);
-		const run = (bytes: number, charged: number, annotations = 1) => {
+		visit(expectPresent(task));
+		expect(nodes).toHaveLength(6);
+		const run = (bytes: number, charged: number, annotations = 1): string => {
 			const accounting = { maxBytes: 40, chargedBytes: charged };
 			return executeProduction<string>(
 				`(()=>{${nodes.map((node) => node.getText(ast)).join("\n")}return "accepted";})();`,
@@ -712,8 +849,8 @@ describe("mandatory fence immutable-source handoff", () => {
 						[
 							accounting,
 							{
-								captureKnownMaterial: () => [new Uint8Array(bytes)],
-								captureKnownMaterialUses: () => Array(annotations).fill({ protected: true }),
+								captureKnownMaterial: (): Uint8Array<ArrayBuffer>[] => [new Uint8Array(bytes)],
+								captureKnownMaterialUses: (): { protected: boolean }[] => Array(annotations).fill({ protected: true }),
 							},
 						],
 					]),
@@ -736,10 +873,10 @@ describe("mandatory fence immutable-source handoff", () => {
 		visit(cold);
 		expect(block).toBeDefined();
 		const f = fenceFixture();
-		const run = (candidate: any, rows = f.prior) =>
-			executeProduction<any>(
+		const run = (candidate: object, rows: object = f.prior): unknown =>
+			executeProduction<unknown>(
 				`(()=>{let adoptionFencePostimage;
-			${block!.getText(ast)};return adoptionFencePostimage;})();`,
+			${expectPresent(block).getText(ast)};return adoptionFencePostimage;})();`,
 				{
 					...mandatoryContext,
 					fenceBytes: encodeCanonical(candidate),
@@ -772,6 +909,6 @@ describe("mandatory fence immutable-source handoff", () => {
 		const proof = {};
 		expect(wrapper(proof, f.fence.exactCanonicalPreimageBytes)).toBe("captured");
 		expect(forwarded).toEqual([proof, undefined, f.fence.exactCanonicalPreimageBytes]);
-		expect(forwarded![2]).toBe(f.fence.exactCanonicalPreimageBytes);
+		expect(expectPresent(forwarded)[2]).toBe(f.fence.exactCanonicalPreimageBytes);
 	});
 });

@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { CASES, SQLITE_KEYS } from "../../../tests/fixtures/bounded-active-read/contract.js";
 
@@ -17,6 +18,10 @@ const receiptCustody = process.env.BOUNDED_AHE_RUNTIME_CUSTODY;
 const CHILD_TIMEOUT_MS = 40_000;
 const CASE_TIMEOUT_MS = 2 * CHILD_TIMEOUT_MS + 10_000;
 describe("bounded AHE native fresh-process RED", () => {
+	// Synchronous subprocesses can occupy the worker for over a minute across cases.
+	// Let Vitest receive pending task acknowledgements between them.
+	afterEach(() => setImmediate());
+
 	for (const name of [...CASES, ...SQLITE_KEYS])
 		it(
 			name,

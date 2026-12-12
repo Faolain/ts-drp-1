@@ -55,7 +55,8 @@ it("measures both real runtime owners and only their existing databases after on
 	}
 	const catalogBefore = await indexedDB.databases();
 	const names = await fixture.databaseNames();
-	// The creator also owns the seal vote/evidence database at its base name.
+	// The creator also owns the seal vote/evidence database at its base name,
+	// and each peer opens a native `--room-head` external floor database.
 	const expected = [
 		creator.databaseName,
 		...fixture.peers.flatMap(({ databaseName }) => [
@@ -63,10 +64,11 @@ it("measures both real runtime owners and only their existing databases after on
 			`${databaseName}--drp-live-journal-v1`,
 			`${databaseName}--drp-snapshot-quarantine-v1`,
 			`${databaseName}--drp-issuance-v1`,
+			`${databaseName}--room-head`,
 		]),
 	].sort();
 	expect(names).toEqual(expected);
-	expect(new Set(names).size).toBe(9);
+	expect(new Set(names).size).toBe(11);
 	for (const name of names)
 		expect(
 			catalogBefore.some((entry) => entry.name === name),

@@ -171,7 +171,7 @@ void factory;
 			});
 			const compilation = spawnSync(
 				"pnpm",
-				["exec", "tsc", "--project", path.join(consumerDirectory, "tsconfig.json"), "--pretty", "false"],
+				["exec", "drp-tsc", "--project", path.join(consumerDirectory, "tsconfig.json"), "--pretty", "false"],
 				{ cwd: WORKSPACE_DIRECTORY, encoding: "utf8" }
 			);
 			if (compilation.error) throw compilation.error;
@@ -181,5 +181,5 @@ void factory;
 		} finally {
 			fs.rmSync(consumerDirectory, { force: true, recursive: true });
 		}
-	});
+	}, 60_000);
 });

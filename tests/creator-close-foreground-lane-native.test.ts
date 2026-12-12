@@ -58,7 +58,13 @@ function backgroundWalk() {
 }
 
 async function rolloverRoom() {
-	const fixture = await creatorDeliveryRoom({ profile: "shipped" });
+	// The host counters aggregate every background walk. Automatic post-install
+	// and post-adoption lulls would add unrelated turns and could satisfy the
+	// explicit Writer request with a cached result before the window starts.
+	const fixture = await creatorDeliveryRoom({
+		profile: "shipped",
+		sessionOptions: { recoveryPoolScheduledLull: false },
+	});
 	const creator = await fixture.open(0);
 	const writer = await fixture.open(1);
 	linkSuccessorProtocol(creator, writer, { joinHandlersOnClose: true });

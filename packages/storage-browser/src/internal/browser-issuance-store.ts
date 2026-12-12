@@ -5,50 +5,50 @@ import {
 	applySettlementPlanEffects,
 	assertDurableIssueBatchEffects,
 	assertDurableIssueScope,
-	captureDurableIssueBatchInput,
-	copyAndValidateDurableIssueBatch,
-	copySettlementPlanEffect,
-	durableIssueBatchFirstSequence,
-	durableIssueBatchMatchesIntents,
-	durableLineageAfterBatch,
-	type DurableBuildAndSignBatch,
-	type DurableIssueBatchInput,
-	type DurableIssueBatchSignContext,
-	type DurableUnsignedBatchIntent,
 	assertSettlementPlanProgressTransition,
+	captureDurableIssueBatchInput,
 	captureSettlementPlanWriteInput,
 	classifyDurableIssuanceTerminalSuppression,
 	cloneDurableIssueCommit,
 	cloneSettlementPlan,
 	compareDurableIssuanceCompoundKeys,
+	copyAndValidateDurableIssueBatch,
 	copyAndValidateDurableIssueCommit,
 	copyDurableIssuanceBytes,
 	copyDurableIssueScope,
 	copySettlementPlan,
+	copySettlementPlanEffect,
 	createDurableIssuanceFailure,
 	DEFAULT_DURABLE_ISSUANCE_PAGE_LIMIT,
 	type DurableBuildAndSign,
+	type DurableBuildAndSignBatch,
 	DurableIssuanceContractError,
 	DurableIssuanceInvalidArgumentError,
 	type DurableIssuanceNativeOutboxRecord,
 	type DurableIssuanceOutboxRecord,
 	type DurableIssuanceStore,
 	DurableIssuanceUnknownOutcomeError,
+	durableIssueBatchFirstSequence,
+	type DurableIssueBatchInput,
+	durableIssueBatchMatchesIntents,
+	type DurableIssueBatchSignContext,
 	type DurableIssueCommit,
 	type DurableIssuedRecord,
 	type DurableIssueScope,
 	type DurableLineage,
+	durableLineageAfterBatch,
 	type DurableOutboxPageInput,
 	type DurableOutboxPublicationTransitionInput,
 	durablePreimageMatchesScopeAndSequence,
+	type DurableUnsignedBatchIntent,
 	type DurableUnsignedVertexSignAdmission,
 	isClosedDurableIssuanceRecord,
 	isValidDurableAuthorSequence,
 	isValidDurableScopeField,
 	MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT,
+	settlementEntrySourceRoom,
 	type SettlementPlan,
 	type SettlementPlanEntry,
-	settlementEntrySourceRoom,
 	settlementPlanHasExactEffectLink,
 	settlementReplacementLastLogicalTime,
 } from "@ts-drp/issuance-store";
@@ -58,17 +58,17 @@ import {
 	assertIssuanceRetirementPlanAllowed,
 	assertIssuanceRetirementPreparationRows,
 	assertIssuanceRetirementPruningAllowed,
+	assertSettlementExpiryPublicationExclusive,
 	bindDurableIssuancePruningMaintenance,
 	bindDurableIssuanceSequenceBlocks,
 	captureDurableIssuancePruningInput,
 	captureDurableIssuanceRecoveryCensusInput,
 	captureIssuanceNativeSignContext,
-	captureReserveBlockInput,
-	issuanceSettlementReplacementReserveCharge,
 	captureIssuanceNativeSignInput,
 	captureIssuancePendingUnsignedIntent,
 	captureIssuanceRetirementObject,
 	captureIssuanceRetirementPreparation,
+	captureReserveBlockInput,
 	createDurableIssuancePruningReceipt,
 	createDurableIssuancePruningState,
 	createDurableIssuanceRecordPrunedError,
@@ -76,22 +76,22 @@ import {
 	decodeDurableIssuancePreimage,
 	decodeIssuanceRetirementControl,
 	durableIssuanceAddressIsPruned,
-	durableIssuanceLineageConsumed,
-	durableIssuanceLineagesEqual,
 	type DurableIssuanceAdoptIssuedInput,
 	type DurableIssuanceAdoptIssuedResult,
 	type DurableIssuanceFlushIssuedInput,
 	type DurableIssuanceGapAndReserveInput,
 	type DurableIssuanceGapAndReserveResult,
 	type DurableIssuanceGapRange,
+	durableIssuanceLineageConsumed,
+	durableIssuanceLineagesEqual,
 	type DurableIssuancePendingUnsignedIntent,
 	type DurableIssuancePruningReceipt,
 	type DurableIssuancePruningState,
 	DurableIssuanceRecordPrunedError,
 	type DurableIssuanceRecoveryCensus,
+	type DurableIssuanceRecoveryCensusCurrentProbe,
 	type DurableIssuanceRecoveryCensusInput,
 	type DurableIssuanceRecoveryCensusReader,
-	type DurableIssuanceRecoveryCensusCurrentProbe,
 	type DurableIssuanceReserveBlockInput,
 	type DurableIssuanceReservedBlock,
 	type DurableIssuanceRetirementControl,
@@ -103,6 +103,23 @@ import {
 	encodeIssuanceRetirementControl,
 	findCoveringGapRange,
 	ISSUANCE_RETIREMENT_LIMITS,
+	issuancePendingIntents,
+	issuanceRetirementAllows,
+	issuanceRetirementBytesEqual,
+	issuanceRetirementCommitRows,
+	issuanceRetirementFloor,
+	issuanceRetirementHex,
+	issuanceRetirementImage,
+	issuanceRetirementImageBound,
+	issuanceRetirementPreparationWithPlanRewrite,
+	issuanceRetirementRefusal,
+	type IssuanceRetirementRows,
+	issuanceRetirementTransitionPlanBefore,
+	issuanceRetirementTransitionRows,
+	issuanceSettlementReplacementReserveCharge,
+	issuanceUnsignedBatchPostimageCharge,
+	issuanceUnsignedPostimageCharge,
+	joinIssuanceNativeSign,
 	SEQUENCE_BLOCK_DEFAULT_MAX_ROW_BYTES,
 	SEQUENCE_BLOCK_DEFAULT_SIZE,
 	SEQUENCE_BLOCK_GAP_ROW_CHARGE_BYTES,
@@ -112,26 +129,10 @@ import {
 	SEQUENCE_BLOCK_MIN_MAX_ROW_BYTES,
 	SEQUENCE_BLOCK_ROW_OVERHEAD_BYTES,
 	sequenceBlockCapacityChargeBytes,
-	issuanceRetirementAllows,
-	issuanceRetirementBytesEqual,
-	issuanceRetirementCommitRows,
-	issuanceRetirementHex,
-	issuanceRetirementImage,
-	issuanceRetirementRefusal,
-	issuanceRetirementPreparationWithPlanRewrite,
-	issuanceRetirementFloor,
-	issuanceRetirementTransitionRows,
-	issuanceRetirementTransitionPlanBefore,
-	type IssuanceRetirementRows,
-	issuanceRetirementImageBound,
-	issuancePendingIntents,
-	issuanceUnsignedBatchPostimageCharge,
-	issuanceUnsignedPostimageCharge,
-	joinIssuanceNativeSign,
-	assertSettlementExpiryPublicationExclusive,
 	settlementEntryIsAuthenticatedExpiry,
 	settlementPlanPermitsAuthenticatedPruning,
 } from "@ts-drp/issuance-store/maintenance";
+import type { NativeReadReservation } from "@ts-drp/storage";
 import {
 	roomRetentionControlDigest,
 	type RoomRetentionLabels,
@@ -144,10 +145,10 @@ import {
 	captureNativeReadReservationInput,
 	isNativeReadReservationTransaction,
 	nativeReadonlyTransaction,
-	nativeReadReservationTransaction,
 	nativeReadReservationCheck,
 	NativeReadReservationOwner,
 	type NativeReadReservationPort,
+	nativeReadReservationTransaction,
 	needsNativeReadReservationTurn,
 	readCountedRangePage,
 	type RoomRetirementSession,
@@ -157,11 +158,11 @@ import {
 import {
 	chargeRetentionRow,
 	RETENTION_ABSENT_BASE,
+	retentionStale,
+	retentionValueDigest,
 	type RoomRetentionSection,
 	type RoomRetentionSectionDraft,
 	type RoomRetentionTarget,
-	retentionStale,
-	retentionValueDigest,
 } from "./room-retention.js";
 import { openBrowserRoomOwnerConnection, roomStoreName, roomStoreNames } from "./schema-idb.js";
 
@@ -894,7 +895,7 @@ async function browserRetirementRows(
 		parse: (raw: unknown) => T | undefined,
 		prefetched?: Readonly<{ values: readonly unknown[]; keys: readonly IDBValidKey[] }>
 	): Promise<T[]> => {
-		const storeCount = counts[names.indexOf(name)]!;
+		const storeCount = counts[names.indexOf(name)];
 		if (storeCount === 0) return [];
 		const output: T[] = [];
 		const visit = (value: unknown, key: IDBValidKey): void => {
@@ -932,7 +933,7 @@ async function browserRetirementRows(
 			if (prefetched.values.length !== prefetched.keys.length)
 				throw new Error("IndexedDB counted range read disagrees");
 			for (let index = 0; index < prefetched.values.length; index++)
-				visit(prefetched.values[index], prefetched.keys[index]!);
+				visit(prefetched.values[index], prefetched.keys[index]);
 			return output;
 		}
 		await visitCountedRange(
@@ -950,12 +951,12 @@ async function browserRetirementRows(
 		| Map<(typeof names)[number], Readonly<{ values: readonly unknown[]; keys: readonly IDBValidKey[] }>>
 		| undefined;
 	if (count > 0 && count <= 31) {
-		const active = names.filter((name) => counts[names.indexOf(name)]! > 0);
+		const active = names.filter((name) => counts[names.indexOf(name)] > 0);
 		if (active.length > 1) {
 			const pages = await Promise.all(
 				active.map(async (name) => {
 					const store = transaction.objectStore(roomStoreName(transaction.db, "issuance", name));
-					const want = counts[names.indexOf(name)]! + 1;
+					const want = counts[names.indexOf(name)] + 1;
 					const page = await readCountedRangePage(store, range, want);
 					return [name, page] as const;
 				})
@@ -1080,7 +1081,7 @@ async function browserWriteRetirementPlanChanges(
 		await requestResult(
 			transaction
 				.objectStore(roomStoreName(transaction.db, "issuance", "settlementPlans"))
-				.put(nativeSettlementPlan(after.plans[index]!))
+				.put(nativeSettlementPlan(after.plans[index]))
 		);
 	}
 }
@@ -1196,7 +1197,7 @@ class BrowserIssuanceImplementation {
 		return Object.freeze({
 			check: () => held.check(),
 			release: () =>
-				(releaseTask ??= (async () => {
+				(releaseTask ??= (async (): Promise<void> => {
 					try {
 						await held.release();
 					} finally {
@@ -1211,9 +1212,7 @@ class BrowserIssuanceImplementation {
 		if (!isValidDurableScopeField(objectId)) throw invalid("reservation objectId is malformed");
 	}
 
-	wrapSharedReadReservation(
-		handle: import("@ts-drp/storage").NativeReadReservation
-	): import("@ts-drp/storage").NativeReadReservation {
+	wrapSharedReadReservation(handle: NativeReadReservation): NativeReadReservation {
 		const transaction = this.#readReservations.view();
 		let releaseTask: Promise<void> | undefined;
 		return Object.freeze({
@@ -1223,7 +1222,7 @@ class BrowserIssuanceImplementation {
 				this.#assertAvailable();
 			},
 			release: () =>
-				(releaseTask ??= (async () => {
+				(releaseTask ??= (async (): Promise<void> => {
 					try {
 						await handle.release();
 					} finally {
@@ -1353,13 +1352,12 @@ class BrowserIssuanceImplementation {
 		const reference = new WeakRef(basis),
 			transactionReference = new WeakRef(basis.transaction),
 			objectId = basis.objectId;
-		const implementation = this;
+		const check = (): Promise<boolean> =>
+			this.#trackRetirement(this.#checkRecoveryCensusCurrent(reference, transactionReference, objectId));
 		const probe: DurableIssuanceRecoveryCensusCurrentProbe = Object.freeze({
 			checkCurrent: function (this: DurableIssuanceRecoveryCensusCurrentProbe): Promise<boolean> {
 				if (this !== probe) return Promise.reject(invalid("native census probe is foreign"));
-				return implementation.#trackRetirement(
-					implementation.#checkRecoveryCensusCurrent(reference, transactionReference, objectId)
-				);
+				return check();
 			},
 		});
 		return probe;
@@ -1415,7 +1413,7 @@ class BrowserIssuanceImplementation {
 		const plans = new Map(rows.plans.map((row) => [row.scope.author, row]));
 		const indexRows = <T extends { readonly author: string; readonly authorSequence: number }>(
 			values: readonly T[]
-		) => {
+		): Map<string, Map<number, T>> | undefined => {
 			const index = new Map<string, Map<number, T>>();
 			for (const row of values) {
 				let author = index.get(row.author);
@@ -2890,7 +2888,7 @@ class BrowserIssuanceImplementation {
 				const plan = rows.plans.find((value) => this.#sameScope(value.scope, scope)) ?? null;
 				if ((plan?.revision ?? null) !== expectedPlanRevision)
 					throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed");
-				const withEffects = captured[0]!.planEffect !== undefined;
+				const withEffects = captured[0].planEffect !== undefined;
 				if (withEffects && plan === null)
 					throw issuanceRetirementRefusal("native batch settlement plan is unavailable");
 				const control = priorControl ?? issuanceRetirementControlBirth(scope.objectId);
@@ -2899,11 +2897,11 @@ class BrowserIssuanceImplementation {
 					{
 						kind: "v3-issuance-pending-unsigned-1",
 						incarnation: control.incarnation,
-						authorSequence: head!.authorSequence,
-						canonicalPreimageBytes: head!.canonicalPreimageBytes,
-						digest: head!.digest,
+						authorSequence: head.authorSequence,
+						canonicalPreimageBytes: head.canonicalPreimageBytes,
+						digest: head.digest,
 						phase: "entered",
-						...(withEffects ? { planEffect: head!.planEffect, exactCanonicalPlanBytes: encodeCanonical(plan) } : {}),
+						...(withEffects ? { planEffect: head.planEffect, exactCanonicalPlanBytes: encodeCanonical(plan) } : {}),
 						...(following.length === 0 ? {} : { followingIntents: following }),
 					},
 					scope
@@ -2961,8 +2959,8 @@ class BrowserIssuanceImplementation {
 			}
 			await markerTerminal; // the batch's entered marker survives an escaped signature
 			markerJoined = true;
-			const owned = job!;
-			const expected = marker!;
+			const owned = job;
+			const expected = marker;
 			await owned.turn.run(async () => {
 				this.#assertAvailable();
 				const raw = await requestResult(
@@ -3072,8 +3070,8 @@ class BrowserIssuanceImplementation {
 				rawPrior === undefined
 					? { exhausted: false, next: 0, prunedThroughAuthorSequence: null }
 					: copyNativeLineage(rawPrior, scope);
-			if (current === undefined) refuse(this.#latchCorruption("stored lineage is malformed"));
-			if (!durableIssuanceLineagesEqual(current!, prior) || current!.next !== first)
+			if (current === undefined) return refuse(this.#latchCorruption("stored lineage is malformed"));
+			if (!durableIssuanceLineagesEqual(current, prior) || current.next !== first)
 				refuse(createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "author sequence changed while signing"));
 			if (this.#closed)
 				refuse(createDurableIssuanceFailure("ISSUANCE_STORE_CLOSED", "durable issuance store is closed"));
@@ -3096,15 +3094,20 @@ class BrowserIssuanceImplementation {
 				}
 			const rawPlan = await requestResult(plans.get([scope.objectId, scope.author]));
 			const plan = rawPlan === undefined ? null : copyNativeSettlementPlan(rawPlan, scope);
-			if (plan === undefined) refuse(this.#latchCorruption("stored settlement plan is malformed"));
+			if (plan === undefined) return refuse(this.#latchCorruption("stored settlement plan is malformed"));
 			if ((plan?.revision ?? null) !== expectedPlanRevision)
 				refuse(createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan revision changed"));
-			if (candidates[0]!.planEffect !== undefined) {
-				if (plan === null) refuse(createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent"));
-				if (marker !== undefined && !this.#bytesEqual(encodeCanonical(plan), marker.exactCanonicalPlanBytes!))
+			if (candidates[0].planEffect !== undefined) {
+				if (plan === null)
+					return refuse(createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement plan is absent"));
+				if (
+					marker !== undefined &&
+					(marker.exactCanonicalPlanBytes === undefined ||
+						!this.#bytesEqual(encodeCanonical(plan), marker.exactCanonicalPlanBytes))
+				)
 					refuse(issuanceRetirementRefusal("issuance unsigned settlement source changed"));
 				try {
-					expectedPlan = applySettlementPlanEffects(plan!, candidates);
+					expectedPlan = applySettlementPlanEffects(plan, candidates);
 				} catch (error) {
 					refuse(error instanceof Error ? error : invalid("settlement plan effect failed"));
 				}
@@ -3114,9 +3117,9 @@ class BrowserIssuanceImplementation {
 				...scope,
 				exhausted: after.exhausted,
 				next: after.next,
-				...(current!.prunedThroughAuthorSequence === null
+				...(current.prunedThroughAuthorSequence === null
 					? {}
-					: { prunedThroughAuthorSequence: current!.prunedThroughAuthorSequence }),
+					: { prunedThroughAuthorSequence: current.prunedThroughAuthorSequence }),
 			};
 			await requestResult(rawPrior === undefined ? lineages.add(nextLineage) : lineages.put(nextLineage));
 			for (const candidate of candidates) {
@@ -4230,7 +4233,7 @@ class BrowserIssuanceImplementation {
 				if (input.commits === undefined) {
 					active.unsaved.splice(0, validated.length);
 				} else {
-					while (active.unsaved.length > 0 && active.unsaved[0]!.authorSequence < newIssuedThrough) {
+					while (active.unsaved.length > 0 && active.unsaved[0].authorSequence < newIssuedThrough) {
 						active.unsaved.shift();
 					}
 				}
@@ -4827,7 +4830,9 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 				const protectedRecords = chosen.protectedRecords.map((record) => ({ ...record }));
 				// Rule H: the selection's floor (present exactly when it selected under control-2).
 				const floorEpoch = chosen.floorEpoch;
-				const preparation = (labels: Readonly<{ decisionDigest: string; sourceProofDigest: string }>) =>
+				const preparation = (
+					labels: Readonly<{ decisionDigest: string; sourceProofDigest: string }>
+				): DurableIssuanceRetirementPreparation =>
 					issuanceRetirementPreparationWithPlanRewrite(
 						control,
 						captureIssuanceRetirementPreparation({
@@ -4858,7 +4863,7 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 				book.charge("issuance", canonicalWidth(probe));
 				const rewrites = Object.freeze(
 					rows.plans.flatMap((before, index) => {
-						const after = targetRows.plans[index]!;
+						const after = targetRows.plans[index];
 						if (after === before) return [];
 						const key = [objectId, after.scope.author],
 							value = nativeSettlementPlan(after);
@@ -4887,15 +4892,11 @@ export function browserRoomIssuanceRetentionSection(databaseName: string, store?
 					compose: async (labels: RoomRetentionLabels) => {
 						let committed: DurableIssuanceRetirementControl;
 						try {
-							const prepared = await createIssuanceRetirementControlRead(
-								current,
-								image,
-								async (next) => next
+							const prepared = await createIssuanceRetirementControlRead(current, image, (next) =>
+								Promise.resolve(next)
 							).prepareFence(preparation(labels));
-							committed = await createIssuanceRetirementControlRead(
-								prepared,
-								image,
-								async (next) => next
+							committed = await createIssuanceRetirementControlRead(prepared, image, (next) =>
+								Promise.resolve(next)
 							).commitPrepared();
 							planBefore = issuanceRetirementTransitionPlanBefore(prepared, committed, rows);
 						} catch {
@@ -4959,7 +4960,9 @@ async function createIssuanceStoreOver(
 	database.onversionchange = (): void => implementation.versionchange();
 	try {
 		await admit(database);
-		const acquireNativeReadReservation = (input: { readonly objectId: string }) =>
+		const acquireNativeReadReservation = (input: {
+			readonly objectId: string;
+		}): ReturnType<NativeReadReservationPort["acquireNativeReadReservation"]> =>
 			implementation.acquireNativeReadReservation(input);
 		const rawStore = Object.assign(Object.create(null) as DurableIssuanceStore & NativeReadReservationPort, {
 			acquireNativeReadReservation,

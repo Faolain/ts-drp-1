@@ -10,10 +10,10 @@ import {
 } from "@ts-drp/seal/internal/creator-close-intent";
 import {
 	signingRetirementFrameDigest,
-	storedSealQcContainsVote,
 	type SigningRetirementPreparation,
+	storedSealQcContainsVote,
 } from "@ts-drp/seal/internal/storage-port";
-import { resolveSealStorePort, resolveCapturedSigningRetirementDataImage } from "@ts-drp/seal/internal/storage-port";
+import { resolveCapturedSigningRetirementDataImage, resolveSealStorePort } from "@ts-drp/seal/internal/storage-port";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rename, rm, stat } from "node:fs/promises";
@@ -93,9 +93,18 @@ test("SQLite public signing ports finalize genuine creator proofs and preserve e
 	// Deliberately forged, untrusted intents and enrollment: each genuine port must refuse them at runtime.
 	const raw = Object.freeze({ objectId: "forged", epoch: 0 });
 	expect(await adapter.commitVote(raw)).toEqual({ ok: false, reason: "UNTRUSTED_VOTE_INTENT" });
-	expect(await adapter.commitRoundChange!(raw)).toEqual({ ok: false, reason: "UNTRUSTED_ROUND_CHANGE_INTENT" });
-	expect(await adapter.commitQc!(raw as never, raw)).toEqual({ ok: false, reason: "UNTRUSTED_VOTER_ENROLLMENT" });
-	expect(await adapter.retireDetails!(raw)).toEqual({ ok: false, reason: "UNTRUSTED_DETAIL_RETIREMENT_INTENT" });
+	expect(await required(adapter.commitRoundChange).call(adapter, raw)).toEqual({
+		ok: false,
+		reason: "UNTRUSTED_ROUND_CHANGE_INTENT",
+	});
+	expect(await required(adapter.commitQc).call(adapter, raw as never, raw)).toEqual({
+		ok: false,
+		reason: "UNTRUSTED_VOTER_ENROLLMENT",
+	});
+	expect(await required(adapter.retireDetails).call(adapter, raw)).toEqual({
+		ok: false,
+		reason: "UNTRUSTED_DETAIL_RETIREMENT_INTENT",
+	});
 	const result = await first.actor.close({ closeInput: prepared.closeInput });
 	expect(result).toMatchObject({ ok: true });
 	if (!result.ok) throw new Error(result.reason);
@@ -117,7 +126,7 @@ test("SQLite public signing ports finalize genuine creator proofs and preserve e
 		expect(row.dispatched).toBe(true); // exact durable QC is the collector receipt
 		const qc = decodeCanonical(
 			row.phase === "prepare" ? result.exactCanonicalPrepareQcBytes : result.exactCanonicalCommitQcBytes
-		) as any;
+		) as { epoch: number; votes: object[] };
 		expect(storedSealQcContainsVote(qc, row)).toBe(true);
 		for (const altered of [
 			{ ...qc, epoch: qc.epoch + 1 },
@@ -186,8 +195,7 @@ test.each([false, true])(
 			throw Error("missing actual native signing observer");
 		const acquire = adapter.acquireSigningDependencyObservation;
 		let armed = false,
-			writerProgress = false,
-			writer: DatabaseSync | undefined;
+			writerProgress = false;
 		const events: string[] = [];
 		const observedEvidence = mintCreatorCloseEvidenceStore({
 			...adapter,
@@ -261,7 +269,7 @@ test.each([false, true])(
 			events.push("pure-verification");
 			return verify(...args);
 		});
-		writer = new DatabaseSync(file);
+		const writer = new DatabaseSync(file);
 		try {
 			writer.exec("PRAGMA busy_timeout=0");
 			armed = true;
@@ -270,8 +278,8 @@ test.each([false, true])(
 			else {
 				const read = await acquisition;
 				try {
-					expect(() => writer!.exec("BEGIN IMMEDIATE")).toThrow();
-					await read.checkWhile(async () => undefined);
+					expect(() => writer.exec("BEGIN IMMEDIATE")).toThrow();
+					await read.checkWhile(() => Promise.resolve());
 				} finally {
 					await read.release();
 				}
@@ -375,6 +383,7 @@ test.each(["unchanged", "control", "callback-failure"] as const)(
 					}
 					for (const bytes of data.rows) bytes.fill(0xff);
 					if (mode === "callback-failure") throw Error("preparation interrupted");
+					return Promise.resolve();
 				}
 			);
 			if (mode === "control") await expect(acquisition).rejects.toThrow("capture is stale");
@@ -384,7 +393,7 @@ test.each(["unchanged", "control", "callback-failure"] as const)(
 				try {
 					expect(read.readExactCanonicalRows()).toEqual(pristine);
 					expect(() => writer.exec("BEGIN IMMEDIATE")).toThrow();
-					await read.checkWhile(async () => undefined);
+					await read.checkWhile(() => Promise.resolve());
 				} finally {
 					await read.release();
 				}
@@ -403,8 +412,8 @@ test.each(["unchanged", "control", "callback-failure"] as const)(
 				acquireCreatorSigningDependenciesForPreparation(
 					{ ...opened.actor },
 					[prepared.currentTrust as CurrentAnchorTrust],
-					async () => {
-						throw Error("foreign callback executed");
+					() => {
+						return Promise.reject(Error("foreign callback executed"));
 					}
 				)
 			).rejects.toThrow(/unavailable|foreign/u);
@@ -418,9 +427,9 @@ test.each(["unchanged", "control", "callback-failure"] as const)(
 test("SQLite QC receipt abort rolls back the QC and keeps the exact vote retryable across reopen", async () => {
 	const file = await filename(),
 		prepared = prepareCreatorActorFixture();
-	let faultDatabase: DatabaseSync | undefined,
-		triggerInstalled = false;
-	const openActor = async (initialization: "create" | "reopen") => {
+	const fault: { database?: DatabaseSync } = {};
+	let triggerInstalled = false;
+	const openActor = async (initialization: "create" | "reopen"): Promise<NativeCreatorHarness> => {
 		const vote = await openNodeSealVoteStore({ filename: file, initialization });
 		const evidence = await openNodeSealEvidenceStore({ filename: file, initialization: "reopen" });
 		const signer = await createRecoverableFinalitySigner({ seed: new Uint8Array(32).fill(0x31) });
@@ -431,8 +440,8 @@ test("SQLite QC receipt abort rolls back the QC and keeps the exact vote retryab
 			signer: signer.signer,
 			storageIncarnation: vote.observation.incarnation,
 			onObservation: (event) => {
-				if (event.kind === "prepare_vote_committed" && !triggerInstalled && faultDatabase !== undefined) {
-					faultDatabase.exec(
+				if (event.kind === "prepare_vote_committed" && !triggerInstalled && fault.database !== undefined) {
+					fault.database.exec(
 						"CREATE TRIGGER fail_vote_receipt BEFORE UPDATE ON signing_rows WHEN NEW.family='voteOutbox' BEGIN SELECT RAISE(ABORT,'receipt crash'); END"
 					);
 					triggerInstalled = true;
@@ -440,7 +449,7 @@ test("SQLite QC receipt abort rolls back the QC and keeps the exact vote retryab
 			},
 		});
 		if (!opened.ok) throw Error(opened.reason);
-		const close = async () => {
+		const close = async (): Promise<void> => {
 			await opened.actor.stop();
 			await Promise.all([vote.close(), evidence.close()]);
 		};
@@ -449,7 +458,7 @@ test("SQLite QC receipt abort rolls back the QC and keeps the exact vote retryab
 	};
 	const first = await openActor("create"),
 		raw = new DatabaseSync(file);
-	faultDatabase = raw;
+	fault.database = raw;
 	try {
 		expect(await first.actor.close({ closeInput: prepared.closeInput })).toMatchObject({ ok: false });
 		expect(triggerInstalled).toBe(true);
@@ -478,7 +487,7 @@ test("SQLite QC receipt abort rolls back the QC and keeps the exact vote retryab
 			expect(new Set(rows.map((row) => Buffer.from(encodeCanonical(row)).toString("hex"))).size).toBe(2);
 			expect(rows.every((row) => (row[2] as { dispatched: boolean }).dispatched)).toBe(true);
 			expect(rows.map((row) => (row[2] as { carrier: unknown }).carrier)).toContainEqual(pending.carrier);
-			await read.checkWhile(async () => undefined);
+			await read.checkWhile(() => Promise.resolve());
 		} finally {
 			await read.release();
 		}
@@ -507,7 +516,7 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 			await Promise.all([vote.close(), evidence.close()]);
 			throw Error(opened.reason);
 		}
-		const close = async () => {
+		const close = async (): Promise<void> => {
 			await opened.actor.stop();
 			await Promise.all([vote.close(), evidence.close()]);
 		};
@@ -527,7 +536,7 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 			frames = read.readExactCanonicalRows();
 			expect(verifying.mock.calls.length).toBeGreaterThan(0);
 			expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow();
-			await read.checkWhile(async () => undefined);
+			await read.checkWhile(() => Promise.resolve());
 		} finally {
 			await read.release();
 		}
@@ -535,7 +544,7 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 		opening.mockClear();
 		const again = await first.actor.acquireRecoveryDependencies([prepared.currentTrust as CurrentAnchorTrust]);
 		try {
-			expect(again.readExactCanonicalRows()).toEqual(frames!);
+			expect(again.readExactCanonicalRows()).toEqual(frames);
 			// Reuse only completed content verification: original authority opening,
 			// native exclusion and both complete returned/charged vectors remain.
 			expect(opening.mock.calls.length).toBeGreaterThan(0);
@@ -543,8 +552,8 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 			expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow();
 			const delivered = again.readExactCanonicalRows();
 			for (const bytes of delivered) bytes.fill(0xff);
-			expect(again.readExactCanonicalRows()).toEqual(frames!);
-			await again.checkWhile(async () => undefined);
+			expect(again.readExactCanonicalRows()).toEqual(frames);
+			await again.checkWhile(() => Promise.resolve());
 		} finally {
 			await again.release();
 		}
@@ -576,14 +585,14 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 		const changedControl = await first.actor.acquireRecoveryDependencies([alias]);
 		try {
 			const actual = changedControl.readExactCanonicalRows();
-			const nonMetadata = (rows: readonly Uint8Array[]) =>
+			const nonMetadata = (rows: readonly Uint8Array[]): Uint8Array<ArrayBufferLike>[] =>
 				rows.filter((bytes) => (decodeCanonical(bytes) as unknown[])[0] !== "storageMeta");
-			expect(actual).not.toEqual(frames!);
-			expect(nonMetadata(actual)).toEqual(nonMetadata(frames!));
+			expect(actual).not.toEqual(frames);
+			expect(nonMetadata(actual)).toEqual(nonMetadata(frames));
 			expect(opening.mock.calls.length).toBeGreaterThan(0);
 			expect(verifying).toHaveBeenCalledTimes(0);
 			expect(() => raw.exec("BEGIN IMMEDIATE")).toThrow();
-			await changedControl.checkWhile(async () => undefined);
+			await changedControl.checkWhile(() => Promise.resolve());
 			frames = actual;
 		} finally {
 			await changedControl.release();
@@ -604,7 +613,7 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 		verifying.mockClear();
 		const continued = await first.actor.acquireRecoveryDependencies([prepared.currentTrust as CurrentAnchorTrust]);
 		try {
-			expect(continued.readExactCanonicalRows()).toEqual(frames!);
+			expect(continued.readExactCanonicalRows()).toEqual(frames);
 			expect(verifying.mock.calls.length).toBeGreaterThan(0);
 		} finally {
 			await continued.release();
@@ -614,7 +623,7 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 		verifying.mockClear();
 		const recovered = await reopened.actor.acquireRecoveryDependencies([prepared.currentTrust as CurrentAnchorTrust]);
 		try {
-			expect(recovered.readExactCanonicalRows()).toEqual(frames!);
+			expect(recovered.readExactCanonicalRows()).toEqual(frames);
 			expect(verifying.mock.calls.length).toBeGreaterThan(0);
 		} finally {
 			await recovered.release();
@@ -622,12 +631,14 @@ test("SQLite signing content reuse retains fresh custody, changed-byte refusal a
 		const retirement = await reopened.actor.captureRetirementOwners().acquireEvidence();
 		try {
 			expect(retirement.readRetirementDataImage).toBeTypeOf("function");
-			expect(retirement.readRetirementDataImage!().frames).toHaveLength(retirement.readExactCanonicalRows().length);
+			expect(required(retirement.readRetirementDataImage).call(retirement).frames).toHaveLength(
+				retirement.readExactCanonicalRows().length
+			);
 			await retirement.check();
 		} finally {
 			await retirement.release();
 		}
-		expect(() => retirement.readRetirementDataImage!()).toThrow();
+		expect(() => required(retirement.readRetirementDataImage).call(retirement)).toThrow();
 	} finally {
 		raw.close();
 		verifying.mockRestore();
@@ -714,13 +725,13 @@ test("SQLite signing aliases share physical exclusion but independently revoke a
 	const left = await first.retirement.acquireDependency({ objectId: "room" }),
 		right = await second.retirement.acquireDependency({ objectId: "room" });
 	expect(left.readExactCanonicalRows()).toEqual(right.readExactCanonicalRows());
-	const leftData = left.readRetirementDataImage!(),
-		rightData = right.readRetirementDataImage!();
+	const leftData = required(left.readRetirementDataImage).call(left),
+		rightData = required(right.readRetirementDataImage).call(right);
 	const leftRows = left.readExactCanonicalRows();
 	expect(resolveCapturedSigningRetirementDataImage(leftData, leftRows, "room")).toBe(leftData);
 	expect(resolveCapturedSigningRetirementDataImage(rightData, right.readExactCanonicalRows(), "room")).toBe(rightData);
-	expect(() => left.readRetirementDataImage!.call({ ...left })).toThrow("FOREIGN_SIGNING_OBSERVATION");
-	leftRows[0]!.fill(255);
+	expect(() => required(left.readRetirementDataImage).call({ ...left })).toThrow("FOREIGN_SIGNING_OBSERVATION");
+	leftRows[0].fill(255);
 	expect(resolveCapturedSigningRetirementDataImage(leftData, leftRows, "room")).toBeUndefined();
 	expect(resolveCapturedSigningRetirementDataImage(leftData, left.readExactCanonicalRows(), "room")).toBe(leftData);
 	const writer = new DatabaseSync(file);
@@ -728,7 +739,7 @@ test("SQLite signing aliases share physical exclusion but independently revoke a
 		writer.exec("PRAGMA busy_timeout=0");
 		await left.release();
 		await expect(left.check()).rejects.toThrow("READ_RELEASED");
-		expect(() => left.readRetirementDataImage!()).toThrow("READ_RELEASED");
+		expect(() => required(left.readRetirementDataImage).call(left)).toThrow("READ_RELEASED");
 		expect(resolveCapturedSigningRetirementDataImage(leftData, right.readExactCanonicalRows(), "room")).toBeUndefined();
 		await right.check();
 		expect(() => writer.exec("BEGIN IMMEDIATE")).toThrow();
@@ -1121,3 +1132,8 @@ test("native signing currency refuses changed incarnation, unsupported schema an
 	expect(() => original.transact(false, () => undefined)).toThrow("STORAGE_LOSS");
 	await held.release();
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

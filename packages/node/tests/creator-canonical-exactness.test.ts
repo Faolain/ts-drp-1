@@ -1,7 +1,8 @@
+import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
+
 import { decodeCanonicalWithExactness } from "../../protocol-v3/src/internal/canonical-exactness.js";
 import { canonicalCreatorDataRecord } from "../src/internal/creator-snapshot-data.js";
 
@@ -15,8 +16,8 @@ const declaration = source.statements.filter(
 );
 if (declaration.length !== 1) throw Error("ORIGINAL_RECORD_DECODER_NOT_UNIQUE");
 const js = ts.transpileModule(
-	`${declaration[0]!.getText(source).replace(/^export /u, "")}\ncanonicalCreatorDataRecord;`,
-	{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+	`${declaration[0].getText(source).replace(/^export /u, "")}\ncanonicalCreatorDataRecord;`,
+	{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 ).outputText;
 const original = Function(
 	"decodeCanonical",

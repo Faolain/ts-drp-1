@@ -1,11 +1,13 @@
 import "fake-indexeddb/auto";
 import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 
 import { provisionLegacy } from "./integrity.js";
 import { nodePort } from "./node-port.js";
 import { setup } from "./producer.js";
 import { provePresentBytes } from "./proof.js";
 import type { Bootstrap } from "./types.js";
+import { openNodeSealVoteStore } from "../../../packages/storage-node/dist/src/seal-vote.js";
 import { nodeOwners } from "../cold-discovery/node-owners.js";
 const [mode, identity, input] = process.argv.slice(2);
 if (!identity || !input) throw new Error("DRIVER_ARGUMENT");
@@ -26,7 +28,21 @@ if (mode === "setup") {
 		await owners.close();
 	}
 	await port.writeFloor(report.floor);
-	const integrity = config.legacy ? await provisionLegacy(port, report.bootstrap, report.floor) : undefined;
+	let integrity: unknown;
+	if (config.legacy) {
+		const signing = await openNodeSealVoteStore({
+			filename: join(identity, "fixture-signing.sqlite"),
+			initialization: "create",
+		});
+		try {
+			integrity = await provisionLegacy(port, report.bootstrap, report.floor, {
+				store: signing.store,
+				incarnation: signing.observation.incarnation,
+			});
+		} finally {
+			await signing.close();
+		}
+	}
 	const fresh = nodeOwners(identity);
 	let precondition;
 	try {

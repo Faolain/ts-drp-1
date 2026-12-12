@@ -1,51 +1,13 @@
-import { creatorSourceCustodyGeometryForSizing } from "./internal/creator-source-custody.js";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth, scanCanonicalFields } from "@ts-drp/canonical/exact";
-
-const CANDIDATE_KIND_ONLY_KEYS = Object.freeze(["kind"] as const);
-const CANDIDATE_RECORD_KEYS = Object.freeze(["kind", "epoch", "phase", "closedEpoch", "currentEpoch"] as const);
-const CUT_SEQ_BLOCKS_KEYS = Object.freeze(["kind", "authorSequenceBlocks"] as const);
-const PRIOR_CUT_ROLE_KEYS = Object.freeze(["kind", "epoch", "forwardPromotion", "recoveryRoles"] as const);
-const PROJECTION_CANDIDATE_KEYS = Object.freeze(["kind", "epoch", "anchorDigest"] as const);
-const NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for("ts-drp.storage-node.roomSingleCommitCoordinator.v1");
-
-interface CreatorRoomMaintenanceSnapshot {
-	readonly aheGenerationCount: number;
-	readonly aheRetirementControlBytes: Uint8Array | null;
-	readonly snapshotOwner: Readonly<{
-		readonly maxRecoveryScopes: number;
-		readonly maxRecoveryContentBytes: number;
-		readonly recoveryScopes: number;
-		readonly recoveryContentBytes: number;
-		readonly legacyUnclassifiedScopes: number;
-		readonly legacyUnclassifiedContentBytes: number;
-		readonly classificationIntent: string | null;
-	}> | null;
-	readonly journalScopeCount: number;
-	readonly journalRetirementControlBytes: Uint8Array | null;
-	readonly pendingOutboxCount: number;
-}
-
-async function readCreatorRoomMaintenanceSnapshot(
-	liveJournalStore: unknown,
-	objectId: string
-): Promise<CreatorRoomMaintenanceSnapshot | undefined> {
-	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
-		| Readonly<{
-				readMaintenanceSnapshot?(journal: unknown, id: string): Promise<CreatorRoomMaintenanceSnapshot | undefined>;
-		  }>
-		| undefined;
-	if (typeof registry?.readMaintenanceSnapshot !== "function") return undefined;
-	return registry.readMaintenanceSnapshot(liveJournalStore, objectId);
-}
 import {
 	type AccumulatorSnapshot,
 	type ArchiveLimits,
 	type ClosedEpochArchive,
 	deriveClosedEpochArchiveAppend,
 	deriveCloseSetHistoryCommitment,
-	measureArchiveAppendCapacityForSizing,
 	type EpochVertex,
+	measureArchiveAppendCapacityForSizing,
 } from "@ts-drp/compaction";
 import {
 	type SnapshotVerificationReceipt,
@@ -65,6 +27,7 @@ import {
 	durableIssuanceSequenceBlocksForStore,
 	encodeIssuanceRetirementControl,
 	type IssuanceRetirementRows,
+	type issuanceUnsignedOwnMaterialByteLength,
 	issuanceUnsignedPostimageWidths,
 } from "@ts-drp/issuance-store/maintenance";
 import { type FinalitySigner, signCreatorIssuanceRetirementRequest } from "@ts-drp/keychain/finality";
@@ -92,6 +55,7 @@ import {
 	type VerifiedCreatorAuthorSettlement,
 } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import {
+	type CreatorArchiveAppendBinding,
 	openCreatorForwardPromotionSuccessorTrust,
 	openCreatorSuccessorTrust,
 	prepareCreatorClose,
@@ -141,24 +105,25 @@ import {
 	acquireCreatorSigningDependenciesForPreparation,
 	createCreatorSealActor,
 	type CreatorCloseSigningFrameWidth,
-	type CreatorSigningDependencyRead,
 	type CreatorSigningDependencyPreparation,
+	type CreatorSigningDependencyRead,
+	type CreatorSigningRecoveryOwner,
 	type CreatorSigningRetirementOwners,
 	readCreatorCloseSigningFramesForSizing,
 } from "@ts-drp/seal/creator";
 import { mintSealVoterEnrollment, nativeSigningAdmissionFactory } from "@ts-drp/seal/internal/storage-port";
 import {
 	AHE_BOUNDED_READ_LIMITS,
+	type AheBoundedRecoveryRoleStore,
+	type AheDurableStore,
 	type AheRetirementControl,
 	type ArchiveAppendDeclaration,
 	type ArchiveCapacityDeclaration,
 	type ArchiveCapacityPromise,
-	type ArchiveStorageStatus,
 	type ArchiveIndexPosition,
 	type ArchivePreparedAppend,
 	type ArchiveStorage,
-	type AheBoundedRecoveryRoleStore,
-	type AheDurableStore,
+	type ArchiveStorageStatus,
 	decodeAheRetirementControl,
 	digestBlob,
 	digestClosure,
@@ -188,64 +153,78 @@ import {
 	revokeCreatorAdoptionFacts,
 } from "./internal/creator-adoption-intent.js";
 import {
+	createCreatorAdoptionFenceAuthenticationReplay,
+	createCreatorCloseAuthenticationReplay,
+	type CreatorCloseAuthenticationReplay,
+} from "./internal/creator-close-authentication-replay.js";
+import {
 	CREATOR_CLOSE_HISTORY_KIND,
 	CREATOR_CLOSE_HISTORY_MAX_BYTES,
 	encodeCreatorCloseHistory,
 } from "./internal/creator-close-history.js";
 import {
+	encodeCreatorCloseMembership,
+	recordClosedMembershipAtCurrentImage,
+} from "./internal/creator-close-membership.js";
+import {
 	acquireCreatorForwardPromotionSource,
 	acquireCreatorIssuanceMaintenanceProof,
+	acquireCreatorLocalSessionWithdrawal,
 	acquireCreatorOrdinaryIssuanceMaintenanceProof,
+	captureCreatorOrdinaryAcceptedResourceUpdateForSizing,
+	captureCreatorOrdinaryFinishingCapacityTemplate,
+	captureCreatorOrdinaryFinishingWindowLimitsForSizing,
 	captureCreatorOrdinaryIssuanceProofSource,
 	captureCreatorOrdinaryIssuanceProofSourceForFence,
-	prepareCreatorOrdinaryIssuanceProofSourceReadiness,
-	captureCreatorOrdinaryFinishingWindowLimitsForSizing,
-	creatorOrdinaryIssuanceSourceReadinessPrepared,
-	captureCreatorOrdinaryAcceptedResourceUpdateForSizing,
-	creatorCloseRecoveryRoleSourceRelation,
+	consumeCreatorRecoverySourceRetirement,
+	createCreatorSnapshotRecoveryMaintenanceJob,
+	type CreatorClosedRollbackDataInput,
+	type CreatorClosedRollbackProofAccounting,
 	creatorCloseRecoveryRoleClassifiedScopesForSizing,
 	creatorCloseRecoveryRoleInventoryScopesForSizing,
-	isCreatorOrdinarySourceCapacityRefusal,
-	reserveCreatorOrdinaryFinishingCapacity,
-	captureCreatorOrdinaryFinishingCapacityTemplate,
-	evaluateCreatorOrdinaryFinishingCapacityTemplate,
-	acquireCreatorLocalSessionWithdrawal,
-	type CreatorLocalSessionWithdrawal,
-	consumeCreatorRecoverySourceRetirement,
-	type CreatorClosedRollbackDataInput,
+	creatorCloseRecoveryRoleSourceRelation,
 	type CreatorForwardPromotionSourceMaterial,
-	type CreatorIssuanceMaintenanceProof,
 	type CreatorIssuanceMaintenancePreparationData,
+	type CreatorIssuanceMaintenanceProof,
+	type CreatorLocalSessionWithdrawal,
+	type CreatorNextEpochAdmissionForecastSink,
 	type CreatorOrdinaryIssuanceMaintenanceProof,
-	type CreatorOrdinaryIssuanceSuffixForSizing,
 	type CreatorOrdinaryIssuanceProofSource,
 	type CreatorOrdinaryIssuanceSourceMaterial,
+	creatorOrdinaryIssuanceSourceReadinessPrepared,
+	type CreatorOrdinaryIssuanceSuffixForSizing,
 	type CreatorSnapshotRetirementReconstructionRequest,
-	type CreatorNextEpochAdmissionForecastSink,
-	readProspectiveCreatorMaintenancePrefixesForSizing,
-	readCreatorOrdinaryFinishingCapacityForSizing,
-	readCreatorOrdinaryPreimageCapacityForSizing,
-	readProspectiveCreatorSnapshotTurnoverForSizing,
-	createCreatorSnapshotRecoveryMaintenanceJob,
 	type CreatorSpeculativeRecoveryPass,
+	evaluateCreatorOrdinaryFinishingCapacityTemplate,
+	isCreatorOrdinarySourceCapacityRefusal,
 	JOURNAL_POSTIMAGE_NOT_GROWN,
+	prepareCreatorOrdinaryIssuanceProofSourceReadiness,
+	type readCreatorOrdinaryFinishingCapacityForSizing,
+	readCreatorOrdinaryPreimageCapacityForSizing,
+	readProspectiveCreatorMaintenancePrefixesForSizing,
+	readProspectiveCreatorSnapshotTurnoverForSizing,
 	reconcileCreatorRoomRetentionFromLedger,
 	reconcileCreatorSnapshotRecoveryRoles,
+	reserveCreatorOrdinaryFinishingCapacity,
 	resolveCreatorForwardPromotionSource,
 } from "./internal/creator-closed-rollback-data.js";
 import { deriveCreatorIssuanceRetirementBoundary } from "./internal/creator-issuance-retirement-boundary.js";
+import type { ReceivedCloseAuthorityRecords } from "./internal/creator-received-close-membership.js";
 import {
-	type CreatorCloseAuthenticationReplay,
-	createCreatorAdoptionFenceAuthenticationReplay,
-	createCreatorCloseAuthenticationReplay,
-} from "./internal/creator-close-authentication-replay.js";
+	captureCreatorEarlyTurnoverToken,
+	creatorCloseRetirementResumeRequired,
+	type CreatorEarlyTurnoverToken,
+	type CreatorRecoveryPoolOptions,
+	creatorRecoveryPoolPressure,
+	type CreatorRecoveryPoolResult,
+} from "./internal/creator-recovery-pool.js";
+import { captureCreatorRoomHeadState } from "./internal/creator-room-head.js";
 import {
 	creatorSnapshotCatalogIdentity,
 	encodeCreatorSuccessorProjection,
 	verifiedCreatorSnapshotCatalog,
 } from "./internal/creator-snapshot-data.js";
-import { v3RoomRetentionOpener } from "./internal/room-retirement.js";
-import { captureCreatorRoomHeadState } from "./internal/creator-room-head.js";
+import { creatorSourceCustodyGeometryForSizing } from "./internal/creator-source-custody.js";
 import {
 	inspectCreatorTransitionAdvance,
 	isCreatorAuthenticationCapability,
@@ -255,33 +234,63 @@ import {
 	resolveCreatorSnapshotRecoveryRoleTransfer,
 	type VerifiedCreatorForwardPromotion,
 } from "./internal/creator-transition-advance.js";
+import { v3RoomRetentionOpener } from "./internal/room-retirement.js";
 import {
 	type CreatorCloseRuntimeReleaseCensus,
 	type CreatorCloseRuntimeReleasePlan,
-	type CreatorOrdinaryIssuanceRuntimeHold,
 	type CreatorOrdinaryApplicationResourceBoundReader,
 	type CreatorOrdinaryFinishingWindowLimits,
+	type CreatorOrdinaryIssuanceRuntimeHold,
 	type CreatorSnapshotRecoveryCloseHold,
 	installCreatorCloseRuntimeRelease,
-	resolveCreatorOrdinaryIssuanceRuntimeHold,
 	releaseCreatorOrdinaryIssuanceRuntimeHold,
+	resolveCreatorOrdinaryIssuanceRuntimeHold,
 	resolveCreatorReceivedAppendSizing,
 	resolveCreatorSnapshotRecoveryCloseHold,
 } from "./internal/runtime-reclamation.js";
-import type { V3PlaneHandle } from "./v3-live.js";
-import {
-	captureCreatorEarlyTurnoverToken,
-	creatorCloseRetirementResumeRequired,
-	creatorRecoveryPoolPressure,
-	type CreatorEarlyTurnoverToken,
-	type CreatorRecoveryPoolOptions,
-	type CreatorRecoveryPoolResult,
-} from "./internal/creator-recovery-pool.js";
-import {
-	encodeCreatorCloseMembership,
-	recordClosedMembershipAtCurrentImage,
-} from "./internal/creator-close-membership.js";
 import { v3RoomParametersAuthorSequenceBlocks } from "./internal/v3-room-parameters.js";
+import type {
+	CreatorOrdinaryRuntimeCapacityWidthInput,
+	creatorOrdinaryRuntimeCapacityWidths,
+	V3PlaneHandle,
+} from "./v3-live.js";
+
+const CANDIDATE_KIND_ONLY_KEYS = Object.freeze(["kind"] as const);
+const CANDIDATE_RECORD_KEYS = Object.freeze(["kind", "epoch", "phase", "closedEpoch", "currentEpoch"] as const);
+const CUT_SEQ_BLOCKS_KEYS = Object.freeze(["kind", "authorSequenceBlocks"] as const);
+const PRIOR_CUT_ROLE_KEYS = Object.freeze(["kind", "epoch", "forwardPromotion", "recoveryRoles"] as const);
+const PROJECTION_CANDIDATE_KEYS = Object.freeze(["kind", "epoch", "anchorDigest"] as const);
+const NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL = Symbol.for("ts-drp.storage-node.roomSingleCommitCoordinator.v1");
+
+interface CreatorRoomMaintenanceSnapshot {
+	readonly aheGenerationCount: number;
+	readonly aheRetirementControlBytes: Uint8Array | null;
+	readonly snapshotOwner: Readonly<{
+		readonly maxRecoveryScopes: number;
+		readonly maxRecoveryContentBytes: number;
+		readonly recoveryScopes: number;
+		readonly recoveryContentBytes: number;
+		readonly legacyUnclassifiedScopes: number;
+		readonly legacyUnclassifiedContentBytes: number;
+		readonly classificationIntent: string | null;
+	}> | null;
+	readonly journalScopeCount: number;
+	readonly journalRetirementControlBytes: Uint8Array | null;
+	readonly pendingOutboxCount: number;
+}
+
+async function readCreatorRoomMaintenanceSnapshot(
+	liveJournalStore: unknown,
+	objectId: string
+): Promise<CreatorRoomMaintenanceSnapshot | undefined> {
+	const registry = Reflect.get(globalThis, NODE_ROOM_SINGLE_COMMIT_COORDINATOR_SYMBOL) as
+		| Readonly<{
+				readMaintenanceSnapshot?(journal: unknown, id: string): Promise<CreatorRoomMaintenanceSnapshot | undefined>;
+		  }>
+		| undefined;
+	if (typeof registry?.readMaintenanceSnapshot !== "function") return undefined;
+	return registry.readMaintenanceSnapshot(liveJournalStore, objectId);
+}
 
 const PROFILE: SnapshotTransferProfile = Object.freeze({
 	maxManifestBytes: 212_387,
@@ -533,8 +542,8 @@ export interface V3CreatorCloseRegistration {
 	sealRecoveryDependencies(required?: boolean): Promise<CreatorSnapshotRecoveryCloseHold | undefined>;
 	/** Received queue gate and authentic native signing custody, not a local fold. */
 	sealReceivedRecoveryDependencies(
-		signing: import("@ts-drp/seal/creator").CreatorSigningRecoveryOwner,
-		snapshots: import("@ts-drp/storage/snapshot-transfer").SnapshotRecoveryStore<SnapshotVerificationReceipt>
+		signing: CreatorSigningRecoveryOwner,
+		snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>
 	): Promise<
 		| Readonly<{ hold: CreatorSnapshotRecoveryCloseHold; readRetiredGenerations(): readonly GenerationRecord[] }>
 		| undefined
@@ -546,8 +555,8 @@ export interface V3CreatorCloseRegistration {
 	 * halt, by the ORIGINAL reconstruction; it reports "deferred" when no such
 	 * request matches. */
 	runReceivedRecoveryMaintenance(
-		signing: import("@ts-drp/seal/creator").CreatorSigningRecoveryOwner,
-		snapshots: import("@ts-drp/storage/snapshot-transfer").SnapshotRecoveryStore<SnapshotVerificationReceipt>,
+		signing: CreatorSigningRecoveryOwner,
+		snapshots: SnapshotRecoveryStore<SnapshotVerificationReceipt>,
 		consume: (
 			seal: () => Promise<
 				Readonly<{ hold: CreatorSnapshotRecoveryCloseHold; readRetiredGenerations(): readonly GenerationRecord[] }>
@@ -595,13 +604,13 @@ export interface V3CreatorCloseRegistration {
 			seal: () => Promise<CreatorSnapshotRecoveryCloseHold>,
 			requireClosedWorkflowCompletion: boolean
 		) => Promise<"complete" | "continue">,
-		options?: Readonly<{ deferrable?: boolean; after?: () => Promise<void>; afterStep?: () => Promise<void> }>
+		options?: Readonly<{ deferrable?: boolean; after?(): Promise<void>; afterStep?(): Promise<void> }>
 	): Promise<"ran" | "deferred" | "continued">;
 	/** Observational unheld dependency capture for speculative lull preparation (never retirement authority). */
 	sealSpeculativeRecoveryDependencies?(): Promise<CreatorSnapshotRecoveryCloseHold | undefined>;
 	/** Observational unheld recipient dependency capture for speculative lull preparation (never retirement authority). */
 	sealSpeculativeReceivedRecoveryDependencies?(
-		signing: import("@ts-drp/seal/creator").CreatorSigningRecoveryOwner
+		signing: CreatorSigningRecoveryOwner
 	): Promise<CreatorSnapshotRecoveryCloseHold | undefined>;
 	/** Fresh runtime custody only; source and native admission remain rollback-owned. */
 	sealOrdinaryIssuanceMaintenanceRuntime(
@@ -609,8 +618,8 @@ export interface V3CreatorCloseRegistration {
 	): Promise<CreatorOrdinaryIssuanceRuntimeHold | undefined>;
 	/** Numerical dimensions from the original census field owner; never authority. */
 	readOrdinaryRuntimeCapacityWidths(
-		input: import("./v3-live.js").CreatorOrdinaryRuntimeCapacityWidthInput
-	): ReturnType<typeof import("./v3-live.js").creatorOrdinaryRuntimeCapacityWidths>;
+		input: CreatorOrdinaryRuntimeCapacityWidthInput
+	): ReturnType<typeof creatorOrdinaryRuntimeCapacityWidths>;
 	readReceivedAppendCandidate(receipt: object): Readonly<{
 		bytes: Uint8Array;
 		signature: Uint8Array;
@@ -659,7 +668,7 @@ export interface V3CreatorCloseRegistration {
 	readonly issuanceScope: DurableIssueScope;
 	readonly issuanceStore: DurableIssuanceStore;
 	/** Original native strategy's pure numerical obligation; no native capture. */
-	readOrdinarySignMaterialByteLength?: typeof import("@ts-drp/issuance-store/maintenance").issuanceUnsignedOwnMaterialByteLength;
+	readOrdinarySignMaterialByteLength?: typeof issuanceUnsignedOwnMaterialByteLength;
 	readonly liveJournalStore: DurableLiveJournalStore;
 	readonly maxEpochBytes: number;
 	readonly maxEpochVertices: number;
@@ -709,7 +718,7 @@ export interface V3CreatorCloseRegistration {
 		exactCanonicalCutValueBytes: Uint8Array,
 		exactCanonicalSettlementBytes?: Uint8Array | null,
 		exactCanonicalCloseMembershipBytes?: Uint8Array,
-		receivedAuthority?: import("./internal/creator-received-close-membership.js").ReceivedCloseAuthorityRecords
+		receivedAuthority?: ReceivedCloseAuthorityRecords
 	): Promise<boolean>;
 	/** The skip-install twin (fix/skip-scope-carrier): records the departed scope's transferred
 	 * membership with its authority exactly as recordReceivedClosedMembership does, without becoming
@@ -717,19 +726,19 @@ export interface V3CreatorCloseRegistration {
 	recordReceivedDepartedClosedMembership(
 		exactCanonicalCutValueBytes: Uint8Array,
 		exactCanonicalCloseMembershipBytes: Uint8Array,
-		receivedAuthority: import("./internal/creator-received-close-membership.js").ReceivedCloseAuthorityRecords
+		receivedAuthority: ReceivedCloseAuthorityRecords
 	): Promise<boolean>;
 	/** Exact authenticated whole-source bytes, prepared and joined under this same genuine hold. */
 	prepareClosedEpochArchive(
 		hold: CreatorSnapshotRecoveryCloseHold,
 		limits: ArchiveLimits,
-		sharedAccounting?: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting
+		sharedAccounting?: CreatorClosedRollbackProofAccounting
 	): Promise<ClosedEpochArchive | undefined>;
 	/** Exact closed owner readout for OPTIONAL next-close activation. It does
 	 * not confer target signing authority and never emits future preimages. */
 	readArchiveCloseContinuationPreimageByteLengths?(
 		hold: CreatorSnapshotRecoveryCloseHold,
-		sharedAccounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting
+		sharedAccounting: CreatorClosedRollbackProofAccounting
 	): Promise<readonly number[]>;
 	beginRetainedReplayClose(): (successful: boolean) => void;
 	terminalize(
@@ -770,7 +779,7 @@ export async function prepareCreatorClosedArchiveAppend(
 		limits: ArchiveLimits;
 		commitment: Awaited<ReturnType<typeof deriveCloseSetHistoryCommitment>>;
 		/** Same genuine admission/maintenance ledger; never a parallel archive byte counter. */
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		accounting: CreatorClosedRollbackProofAccounting;
 	}>
 ): Promise<
 	Readonly<{
@@ -803,7 +812,13 @@ export async function prepareCreatorClosedArchiveAppend(
 	if (!plainRecord(anchor) || typeof anchor.archiveIndexRoot !== "string" || typeof anchor.historySize !== "number")
 		throw new TypeError("archive append source anchor is unavailable");
 	const sourceHistorySize = anchor.historySize;
-	const perform = async () => {
+	const perform = async (): Promise<
+		Readonly<{
+			binding: CreatorArchiveAppendBinding;
+			declaration: ArchiveAppendDeclaration;
+			prepared: ArchivePreparedAppend;
+		}>
+	> => {
 		await hold.check();
 		const status = await archiveStore.inspect();
 		if (!accounting.charge(encodeCanonical(status)))
@@ -995,7 +1010,7 @@ export async function completeCreatorCertifiedArchiveAppend(
 		exactCanonicalCommitQcBytes: Uint8Array;
 		exactCanonicalTrustStateRecordBytes: Uint8Array;
 		checkCurrent(): Promise<void>;
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		accounting: CreatorClosedRollbackProofAccounting;
 	}>
 ): Promise<Readonly<{ position: ArchiveIndexPosition; exactCanonicalDeclarationBytes: Uint8Array }> | undefined> {
 	const archiveStore = input.archiveStore,
@@ -1032,7 +1047,7 @@ export async function completeCreatorCertifiedArchiveAppend(
 	});
 	if (!certified.ok) throw new TypeError(`archive successor certification failed: ${certified.reason}`);
 	if (!Object.hasOwn(cut, "archiveAppend")) return undefined;
-	const binding = cut.archiveAppend as import("@ts-drp/protocol-v3/creator-close").CreatorArchiveAppendBinding;
+	const binding = cut.archiveAppend as CreatorArchiveAppendBinding;
 	const artifacts: ArchiveAppendDeclaration["artifacts"][number][] = [],
 		indexEntries: ArchiveAppendDeclaration["indexEntries"][number][] = [];
 	for (const segment of binding.segments) {
@@ -1178,8 +1193,8 @@ export function captureCreatorArchiveSnapshotTarget(
 	input: Readonly<{
 		exactCanonicalPayloadBytes: Uint8Array;
 		applicationStateDigest: string;
-		binding: import("@ts-drp/protocol-v3/creator-close").CreatorArchiveAppendBinding;
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		binding: CreatorArchiveAppendBinding;
+		accounting: CreatorClosedRollbackProofAccounting;
 	}>
 ): Uint8Array {
 	const source = snapshotQuarantineContract.captureExactBytes(
@@ -1208,7 +1223,7 @@ export function captureCreatorArchiveSnapshotTarget(
 }
 
 interface CreatorAdoptionFacts {
-	readonly proofAccounting?: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+	readonly proofAccounting?: CreatorClosedRollbackProofAccounting;
 	readonly certifiedRecoverySourceGenerations?: readonly GenerationRecord[];
 	readonly classifiedRecoverySourceGenerations?: readonly GenerationRecord[];
 	readonly origin: "local-close";
@@ -2761,9 +2776,11 @@ function creatorOrdinaryFinishingCapacityDimensions(
 			successorFenceCount === 0
 				? 0
 				: Math.max(
-						...postAdoption.flatMap((variant) =>
-							variant.nativeJobPhases!.map((phase) => phase.canonicalUnsignedVertexByteLength)
-						)
+						...postAdoption.flatMap((variant) => {
+							if (variant.nativeJobPhases === undefined)
+								throw new TypeError("creator native job phases are unavailable");
+							return variant.nativeJobPhases.map((phase) => phase.canonicalUnsignedVertexByteLength);
+						})
 					);
 		const runtime = registration.readOrdinaryRuntimeCapacityWidths({
 			scope: registration.issuanceScope,
@@ -3023,10 +3040,11 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 			// Membership/charges come from the complete held prospective fold,
 			// including the received candidate and prepared current continuation.
 			// Do not reserve all hypothetical future ordinary maxEpoch admissions.
+			const limits = input.archive.limits;
 			const measuredCurrent = measureArchiveAppendCapacityForSizing({
 				objectId: registration.currentTrust.objectId,
 				epoch: registration.currentTrust.currentEpoch,
-				limits: input.archive.limits,
+				limits,
 				records: material.commitment.closeSetEntries.map((row) => ({
 					ordinal: row.ordinal,
 					preimageByteLength: row.authenticatedCanonicalPreimageByteLength,
@@ -3037,7 +3055,7 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 				measureArchiveAppendCapacityForSizing({
 					objectId: registration.currentTrust.objectId,
 					epoch: registration.currentTrust.currentEpoch + 1,
-					limits: input.archive!.limits,
+					limits,
 					// Completing the existing authenticated fence does not grant fresh
 					// ordinary capacity or create another self-perpetuating fence debt.
 					// The original settlement constructor has already refused unresolved
@@ -3186,7 +3204,7 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 			false,
 			undefined,
 			input.archive === undefined
-				? async (data) => {
+				? async (data): Promise<void> => {
 						prepared = await prepare(data);
 					}
 				: undefined,
@@ -3256,15 +3274,18 @@ async function reconcileCreatorBoundedRecoveryMaintenance(
 		failed = true;
 		throw error;
 	} finally {
-		try {
-			await passes.release();
-		} catch (cleanup) {
-			if (failed)
-				throw new AggregateError([primary, cleanup], "creator bounded maintenance and joined release failed", {
-					cause: primary,
-				});
-			throw cleanup;
-		}
+		const releasePasses = async (): Promise<void> => {
+			try {
+				await passes.release();
+			} catch (cleanup) {
+				if (failed)
+					throw new AggregateError([primary, cleanup], "creator bounded maintenance and joined release failed", {
+						cause: primary,
+					});
+				throw cleanup;
+			}
+		};
+		await releasePasses();
 	}
 }
 
@@ -3911,9 +3932,11 @@ async function prepareCreatorOrdinaryIssuanceMaintenanceQuote(
 			successorFenceCount === 0
 				? 0
 				: Math.max(
-						...postAdoptionCensusSizing.flatMap((variant) =>
-							variant.nativeJobPhases!.map((phase) => phase.canonicalUnsignedVertexByteLength)
-						)
+						...postAdoptionCensusSizing.flatMap((variant) => {
+							if (variant.nativeJobPhases === undefined)
+								throw new TypeError("creator native job phases are unavailable");
+							return variant.nativeJobPhases.map((phase) => phase.canonicalUnsignedVertexByteLength);
+						})
 					);
 		const actualRuntime = proof.readRuntime();
 		const debtScopes = new Set(
@@ -4044,7 +4067,12 @@ function creatorIssuanceMaintenanceQuoteSizing(
 		Pick<CreatorIssuanceMaintenanceQuote, "archiveCapacity">,
 	unsignedBytes: Uint8Array,
 	planEffect?: NonNullable<DurableIssueCommit["planEffect"]>
-) {
+): {
+	knownBasis: Uint8Array[];
+	receivedSignature: Uint8Array[];
+	unknownBasis: number[];
+	fields: Omit<Parameters<typeof evaluateCreatorOrdinaryFinishingCapacityTemplate>[0], "proof">;
+} {
 	const { material, metadata, adoption, issuancePhases, signingFrames } = quote;
 	// This is the exact existing ordinary proof charge basis, projected without
 	// spending any charge before a conservative continuation is selected.
@@ -4849,9 +4877,7 @@ export async function bindCreatorLiveClose(
 		let derivedCommitment: Awaited<ReturnType<typeof deriveCloseSetHistoryCommitment>> | undefined;
 		let durableReplay: Readonly<{ verify(): Promise<boolean> }> | undefined;
 		let archivePreparation: Awaited<ReturnType<typeof prepareCreatorClosedArchiveAppend>> | undefined;
-		let archiveAccounting:
-			| import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting
-			| undefined;
+		let archiveAccounting: CreatorClosedRollbackProofAccounting | undefined;
 		let checkArchiveSourceCurrency: (() => Promise<void>) | undefined;
 		let promotionSource: CreatorForwardPromotionSourceMaterial | undefined;
 		let promotionSourceIdentity: Uint8Array | undefined;
@@ -4902,7 +4928,7 @@ export async function bindCreatorLiveClose(
 			const receivedReceipt = candidate.kind === "received-append" ? candidate.receipt : undefined;
 			const received =
 				receivedReceipt === undefined ? undefined : registration.readReceivedAppendCandidate(receivedReceipt);
-			const bytes = candidate.kind === "local-issuance" ? candidate.exactCanonicalUnsignedVertexBytes : received!.bytes;
+			const bytes = candidate.kind === "local-issuance" ? candidate.exactCanonicalUnsignedVertexBytes : received?.bytes;
 			const effect = candidate.kind === "local-issuance" ? candidate.planEffect : undefined;
 			if (
 				stopping ||
@@ -5236,7 +5262,9 @@ export async function bindCreatorLiveClose(
 									): Promise<Readonly<{ release(): Promise<void> }>> => {
 										if (stopping || releaseTask !== undefined)
 											throw new TypeError("creator issuance maintenance admission was revoked");
-										const reservation = await floorAuthority.acquireNativeReadReservation!({ scope: floorScope });
+										if (floorAuthority.acquireNativeReadReservation === undefined)
+											throw new TypeError("creator floor reservation is unavailable");
+										const reservation = await floorAuthority.acquireNativeReadReservation({ scope: floorScope });
 										try {
 											let actualBytes: Uint8Array;
 											const readFloorRetirementImage = Reflect.get(floorAuthority, "readRetirementImage") as
@@ -5640,7 +5668,9 @@ export async function bindCreatorLiveClose(
 					const archiveSources = [promotionSource, recoverySource];
 					promotionSource = undefined;
 					recoverySource = undefined;
-					const archiveJoins = await Promise.allSettled(archiveSources.map((source) => source?.release()));
+					const archiveJoins = await Promise.allSettled(
+						archiveSources.map((source) => source?.release() ?? Promise.resolve())
+					);
 					const archiveJoinFailures = archiveJoins.flatMap((result) =>
 						result.status === "rejected" ? [result.reason] : []
 					);
@@ -5930,7 +5960,9 @@ export async function bindCreatorLiveClose(
 				const membershipSources = [promotionSource, recoverySource];
 				promotionSource = undefined;
 				recoverySource = undefined;
-				const membershipJoins = await Promise.allSettled(membershipSources.map((source) => source?.release()));
+				const membershipJoins = await Promise.allSettled(
+					membershipSources.map((source) => source?.release() ?? Promise.resolve())
+				);
 				const membershipJoinFailures = membershipJoins.flatMap((result) =>
 					result.status === "rejected" ? [result.reason] : []
 				);
@@ -6257,7 +6289,15 @@ export async function bindCreatorLiveClose(
 						}),
 					archivePreparation === undefined
 						? undefined
-						: (() => {
+						: ((): Readonly<{
+								archiveStore: ArchiveStorage;
+								accounting: CreatorClosedRollbackProofAccounting;
+								currentTrust: CurrentAnchorTrust;
+								checkSourceCurrency(): Promise<void>;
+								exactCanonicalCutValueBytes: Uint8Array;
+								exactCanonicalCommitQcBytes: Uint8Array;
+								exactCanonicalTrustStateRecordBytes: Uint8Array;
+							}> => {
 								if (
 									archive === undefined ||
 									archiveAccounting === undefined ||
@@ -6477,12 +6517,13 @@ export async function bindCreatorLiveClose(
 					input.promotionContext === undefined
 				)
 					return Promise.reject(new TypeError("LOCAL_SESSION_DISPOSITION_SOURCE_UNAVAILABLE"));
+				const promotionContext = input.promotionContext;
 				const task = (async (): Promise<CreatorLocalSessionWithdrawal> => {
 					const hold = await registration.sealIssuanceMaintenanceDependencies();
 					if (hold === undefined) throw new TypeError("LOCAL_SESSION_DISPOSITION_CENSUS_UNAVAILABLE");
 					return acquireCreatorLocalSessionWithdrawal(
 						{
-							...input.promotionContext!,
+							...promotionContext,
 							objectId: registration.objectId,
 							store: registration.store,
 							snapshotStore: input.snapshotStore as CreatorClosedRollbackDataInput["snapshotStore"],
@@ -7337,7 +7378,9 @@ export async function bindCreatorLiveClose(
 							let anyStepEntered = false;
 							if (!splitSteps || ledgerPending) {
 								await options?.holdLocalIssues?.();
-								if (!available() || maintenanceJobs.size !== 0) {
+								// As between passes, let arrivals released by the adoption hold finish first.
+								// Taking the consumer ahead of their FIFO boundary would refuse the first fence.
+								if (!available() || maintenanceJobs.size !== 0 || registration.ingressSettled?.() === false) {
 									options?.admitLocalIssues?.();
 									return busy;
 								}
@@ -7592,7 +7635,39 @@ export async function bindCreatorLiveClose(
 					captureSigningRetirementOwners: (): CreatorSigningRetirementOwners => {
 						if (stopping || dependenciesReleased || lifecycle === "successor-adopted")
 							throw new TypeError("creator signing retirement consumer is unavailable");
-						return actor.captureRetirementOwners();
+						const owners = actor.captureRetirementOwners();
+						type RetirementRead = Awaited<ReturnType<CreatorSigningRetirementOwners["acquireVote"]>>;
+						// Vote and evidence from this capture can be held together. Share one slot
+						// across the pair until the last native read releases (or acquisition fails).
+						let activeReads = 0;
+						let slot: Promise<() => void> | undefined;
+						const wrapObservationRead = async (acquire: () => Promise<RetirementRead>): Promise<RetirementRead> => {
+							activeReads++;
+							const releaseSlot = await (slot ??= acquireSigningBorrowSlot());
+							const leaveSlot = (): void => {
+								if (--activeReads === 0) {
+									slot = undefined;
+									releaseSlot();
+								}
+							};
+							let read: RetirementRead;
+							try {
+								read = await acquire();
+							} catch (error) {
+								leaveSlot();
+								throw error;
+							}
+							let releaseTask: Promise<void> | undefined;
+							return Object.freeze({
+								...read,
+								release: (): Promise<void> => (releaseTask ??= read.release().finally(leaveSlot)),
+							});
+						};
+						return Object.freeze({
+							...owners,
+							acquireVote: (): Promise<RetirementRead> => wrapObservationRead(owners.acquireVote),
+							acquireEvidence: (): Promise<RetirementRead> => wrapObservationRead(owners.acquireEvidence),
+						});
 					},
 					borrowSigningDependencies: async (
 						trusts: readonly CurrentAnchorTrust[],

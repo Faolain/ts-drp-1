@@ -1,55 +1,56 @@
 import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import {
 	advanceJournalRetirementMutationControl,
-	journalRetirementMutationShedScopes,
-	captureJournalRetirementControl,
 	type AppendAcceptedLocalBatchInput,
 	type AppendAcceptedLocalBatchResult,
 	type AppendAcceptedVertexInput,
 	type AppendAcceptedVertexResult,
-	captureJournalRetirementObject,
 	captureJournalClosedMembershipInput,
-	captureJournalClosedMembershipReadInput,
 	captureJournalClosedMembershipObservation,
-	type LiveJournalClosedMembershipReadResult,
-	journalClosedMembershipCanExtend,
+	captureJournalClosedMembershipReadInput,
+	captureJournalRetirementControl,
+	captureJournalRetirementObject,
 	captureLiveJournalAnchorReadObservation,
 	captureLiveJournalHistoricalAnchorImportInput,
 	captureLiveJournalInput,
-	validateLiveJournalSnapshot,
-	captureSourceBoundJournalAppendInput,
-	captureLocalBatchJournalAppendInput,
-	classifyLiveJournalBatchAppendObservation,
 	captureLiveJournalSignedAnchorReadInput,
 	captureLiveJournalSignedAnchorReadObservation,
+	captureLocalBatchJournalAppendInput,
+	captureSourceBoundJournalAppendInput,
+	classifyLiveJournalBatchAppendObservation,
 	classifyLiveJournalMutationObservation,
 	createJournalRetirementControlCodec,
+	createJournalRetirementDrainSourceMemo,
 	createJournalRetirementImageCapture,
 	createLiveJournalSnapshotValidation,
 	decideLiveJournalDuplicate,
 	decodeJournalRetirementControl,
 	decodeJournalRetirementNativeCarriers,
-	encodeJournalRetirementNativeCarriers,
 	deriveLiveJournalSnapshot,
 	deriveLiveJournalSnapshotReadiness,
 	type DurableLiveJournalStore,
 	encodeJournalRetirementControl,
+	encodeJournalRetirementNativeCarriers,
 	type InstallLiveJournalGenesisInput,
 	type InstallLiveJournalGenesisResult,
+	journalClosedMembershipCanExtend,
 	journalRetirementAllows,
 	journalRetirementCanonicalRow,
-	type JournalRetirementDrainRow,
-	journalRetirementFrameDigest,
-	journalRetirementDrainItemCount,
 	type JournalRetirementDrainItem,
+	journalRetirementDrainItemCount,
+	type JournalRetirementDrainRow,
+	type JournalRetirementDrainSourceMemo,
+	journalRetirementFrameDigest,
 	journalRetirementImage,
 	journalRetirementImageCountsFit,
 	journalRetirementMutationAllows,
+	journalRetirementMutationShedScopes,
 	LIVE_JOURNAL_RETIREMENT_BATCH_ROWS,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalAcceptedRow,
 	type LiveJournalAnchorReadInput,
 	type LiveJournalAnchorReadResult,
+	type LiveJournalClosedMembershipReadResult,
 	type LiveJournalFailureKind,
 	type LiveJournalHistoricalAnchorImportInput,
 	type LiveJournalHistoricalAnchorImportResult,
@@ -61,8 +62,8 @@ import {
 	type LiveJournalRetirementControlRead,
 	type LiveJournalRetirementDrainSource,
 	type LiveJournalRetirementImage,
-	type LiveJournalRetirementImageObservation,
 	type LiveJournalRetirementImageCurrentProbe,
+	type LiveJournalRetirementImageObservation,
 	type LiveJournalRetirementImageReader,
 	type LiveJournalRetirementResult,
 	type LiveJournalScope,
@@ -70,8 +71,7 @@ import {
 	type LiveJournalSignedAnchorReadResult,
 	type LiveJournalSnapshotToken,
 	reconstructJournalRetirementDrainSource,
-	createJournalRetirementDrainSourceMemo,
-	type JournalRetirementDrainSourceMemo,
+	validateLiveJournalSnapshot,
 } from "@ts-drp/live-journal";
 import { roomRetentionControlDigest, RoomRetentionRefusal } from "@ts-drp/storage/room-head";
 
@@ -96,12 +96,12 @@ import {
 import {
 	chargeRetentionRow,
 	RETENTION_ABSENT_BASE,
+	retentionStale,
+	retentionValueDigest,
 	type RoomRetentionDraftDelete,
 	type RoomRetentionDraftRewrite,
 	type RoomRetentionSection,
 	type RoomRetentionSectionDraft,
-	retentionStale,
-	retentionValueDigest,
 } from "./internal/room-retention.js";
 import { openBrowserRoomOwnerConnection, roomStoreName, roomStoreNames } from "./internal/schema-idb.js";
 
@@ -392,14 +392,18 @@ function retirementNativeCarriers(raw: unknown, objectId: string): Readonly<Reco
 	if (r.objectId !== objectId) throw new CorruptLiveJournalError();
 	return r;
 }
-function nativeRetirementRecord(control: LiveJournalRetirementControl) {
+function nativeRetirementRecord(control: LiveJournalRetirementControl): {
+	planRecord?: Uint8Array<ArrayBufferLike> | undefined;
+	objectId: string;
+	record: Uint8Array<ArrayBufferLike>;
+} {
 	const bytes = encodeJournalRetirementNativeCarriers(control);
 	return capturedNativeRetirementRecord(control.objectId, bytes);
 }
 function capturedNativeRetirementRecord(
 	objectId: string,
 	bytes: Readonly<{ controlBytes: Uint8Array; planBytes?: Uint8Array }>
-) {
+): { planRecord?: Uint8Array<ArrayBufferLike> | undefined; objectId: string; record: Uint8Array<ArrayBufferLike> } {
 	return {
 		objectId,
 		record: bytes.controlBytes,
@@ -540,11 +544,16 @@ async function retirementSnapshot(
 			requestResult(rowsStore.count(range)),
 		]);
 		if (!journalRetirementImageCountsFit(scopeCount, rowCount)) throw new Error("retirement-fenced");
-		imageCapture = createJournalRetirementImageCapture();
+		const capture = createJournalRetirementImageCapture();
+		imageCapture = capture;
 		// The counts above already bound both stores. Visit each counted range in
 		// bounded pages inside this SAME transaction instead of one cursor round
 		// trip per row; values and key order are those the cursor walked.
-		const collect = async (store: IDBObjectStore, count: number, table: "scopes" | "acceptedEntries") => {
+		const collect = async (
+			store: IDBObjectStore,
+			count: number,
+			table: "scopes" | "acceptedEntries"
+		): Promise<{ rows: unknown[]; frames: Uint8Array<ArrayBufferLike>[] }> => {
 			const rows: unknown[] = [],
 				frames: Uint8Array[] = [];
 			await visitCountedRange(store, range, count + 1, (row, primaryKey) => {
@@ -552,9 +561,10 @@ async function retirementSnapshot(
 				// page is read. The same detached canonical segments own its
 				// optional frame and complete image; no native currency or
 				// authorization is retained/reused across transactions.
-				const frame = imageCapture!.append(table, row, captureRows ? primaryKey : undefined);
+				const frame = capture.append(table, row, captureRows ? primaryKey : undefined);
 				if (captureRows) {
-					frames.push(frame!);
+					if (frame === undefined) throw new Error("retirement-fenced");
+					frames.push(frame);
 				}
 				rows.push(row);
 			});
@@ -1648,7 +1658,7 @@ function appendLocalBatchWriter(
 			reject(error);
 			return;
 		}
-		const selected = candidates[0]!.scope;
+		const selected = candidates[0].scope;
 		let outcome: BatchWriterOutcome | undefined;
 		const rejectWriter = (kind: LiveJournalFailureKind): void => {
 			outcome = { rejected: kind };
@@ -1726,7 +1736,7 @@ function appendLocalBatchWriter(
 			let postControlValue = sourceImage.control;
 			for (let index = 0; index < candidates.length; index++) {
 				admitRetirementMutation(control, selected);
-				const raw = rawRow(candidates[index]!, scope.nextJournalSequence + index);
+				const raw = rawRow(candidates[index], scope.nextJournalSequence + index);
 				entries.add(raw);
 				stored.push(raw);
 				advanceRetirementControl(transaction, control);
@@ -2732,7 +2742,7 @@ function createJournalStoreOver(
 					exactCanonicalControlCarriers: Object.freeze(
 						captured.control === null
 							? []
-							: (() => {
+							: ((): Uint8Array<ArrayBufferLike>[] => {
 									const bytes = retirementCodec.encode(captured.control);
 									return [bytes.controlBytes, ...(bytes.planBytes === undefined ? [] : [bytes.planBytes])];
 								})()
@@ -2820,14 +2830,15 @@ function createJournalStoreOver(
 				if (
 					(carriers === undefined) !== (basis.controlBytes === undefined) ||
 					(carriers !== undefined &&
-						(!sameBytes(carriers.controlBytes, basis.controlBytes!) ||
+						basis.controlBytes !== undefined &&
+						(!sameBytes(carriers.controlBytes, basis.controlBytes) ||
 							!sameNullableBytes(carriers.planBytes ?? null, basis.planBytes ?? null))) ||
 					observation.exactCanonicalControlCarriers.length !== expectedCarriers.length ||
 					observation.exactCanonicalControlCarriers.some(
-						(bytes, index) => !sameBytes(bytes, expectedCarriers[index]!)
+						(bytes, index) => !sameBytes(bytes, expectedCarriers[index])
 					) ||
 					observation.canonicalRows.length !== basis.frames.length ||
-					observation.canonicalRows.some((bytes, index) => !sameBytes(bytes, basis.frames[index]!)) ||
+					observation.canonicalRows.some((bytes, index) => !sameBytes(bytes, basis.frames[index])) ||
 					!canonicalValuesEqual(observation.image, basis.image)
 				)
 					return undefined;
@@ -3074,7 +3085,9 @@ function createJournalStoreOver(
 		return closePromise;
 	};
 
-	const acquireNativeReadReservation = async (input: { readonly objectId: string }) => {
+	const acquireNativeReadReservation = async (input: {
+		readonly objectId: string;
+	}): Promise<Readonly<{ check(): Promise<void>; release(): Promise<void> }>> => {
 		const blocked = unavailable();
 		if (blocked !== undefined) return Promise.reject(new Error(blocked.kind));
 		const objectId = captureNativeReadReservationInput(input);
@@ -3461,21 +3474,24 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 							sequence: control.sequence + 1,
 							active: { sequence: control.sequence + 1, preparation },
 						});
+						if (prepared.active === null) return retentionStale("journal:transition");
 						committed = captureJournalRetirementControl({
 							...prepared,
 							revision: control.revision + 2,
 							active: null,
-							completed: prepared.active!.preparation,
+							completed: prepared.active.preparation,
 						});
 					} catch {
 						return retentionStale("journal:transition");
 					}
 					const value = nativeRetirementRecord(committed);
-					return Object.freeze({
-						value,
-						digest: retentionValueDigest("retirementControls", objectId, value),
-						control: roomRetentionControlDigest(encodeJournalRetirementControl(committed)),
-					});
+					return Promise.resolve(
+						Object.freeze({
+							value,
+							digest: retentionValueDigest("retirementControls", objectId, value),
+							control: roomRetentionControlDigest(encodeJournalRetirementControl(committed)),
+						})
+					);
 				},
 				write: (target, writeBook) =>
 					session.run(async (writer) => {

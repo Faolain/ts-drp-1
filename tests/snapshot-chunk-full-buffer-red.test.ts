@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import { encodeCanonical } from "../packages/canonical/src/index.js";
-import { type SnapshotChunkDescriptor, verifySnapshotStream } from "../packages/compaction/src/snapshot-stream.js";
-import { encodeSnapshotTransfer, SNAPSHOT_MANIFEST_MAX_BYTES } from "../packages/protocol-v3/src/snapshot-transfer.js";
+import {
+	type SnapshotChunkDescriptor,
+	type SnapshotStreamCompletion,
+	verifySnapshotStream,
+} from "../packages/compaction/src/snapshot-stream.js";
+import {
+	type EncodedSnapshotTransfer,
+	encodeSnapshotTransfer,
+	SNAPSHOT_MANIFEST_MAX_BYTES,
+} from "../packages/protocol-v3/src/snapshot-transfer.js";
 
 // RED (room state limit, finding C): a snapshot payload larger than one chunk (131,072 bytes) can
 // never be sealed or transferred. encodeSnapshotTransfer cuts the payload into chunks with
@@ -18,9 +26,10 @@ const PROFILE = Object.freeze({
 });
 const DIGEST = "a".repeat(64);
 
-function encoded(payloadBytes: number) {
+function encoded(payloadBytes: number): EncodedSnapshotTransfer {
 	// A canonical byte-string payload of the requested total size.
-	const bytesOf = (length: number) => encodeCanonical(new Uint8Array(length).map((_, index) => index % 251));
+	const bytesOf = (length: number): Uint8Array<ArrayBufferLike> =>
+		encodeCanonical(new Uint8Array(length).map((_, index) => index % 251));
 	const header = bytesOf(payloadBytes).byteLength - payloadBytes;
 	const payload = bytesOf(payloadBytes - header);
 	expect(payload.byteLength).toBe(payloadBytes);
@@ -36,7 +45,10 @@ function encoded(payloadBytes: number) {
 	});
 }
 
-async function verify(transfer: ReturnType<typeof encoded>) {
+async function verify(transfer: ReturnType<typeof encoded>): Promise<{
+	completion: SnapshotStreamCompletion;
+	yielded: Uint8Array[];
+}> {
 	const writes = new Map<number, Uint8Array>();
 	const verified = verifySnapshotStream({
 		exactCanonicalManifestBytes: transfer.exactCanonicalManifestBytes,

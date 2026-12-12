@@ -57,12 +57,16 @@ export interface RetentionCounts {
 /** The continuation index (applies so far) of the session currently inside step B, by database. */
 export const applying = new Map<string, number>();
 
-export function trapRetention(fixture: LullFixture, hooks: RetentionHooks) {
+export function trapRetention(
+	fixture: LullFixture,
+	hooks: RetentionHooks
+): Readonly<{ counts(): RetentionCounts; release(): void }> {
 	const counts = { sessions: 0, plans: 0, applies: 0, checkpoints: 0 };
 	const wrap: SessionWrap = (session, _label, database) => {
 		let retention = false;
 		let applied = 0;
-		const call = (name: string) => session[name] as (...args: unknown[]) => Promise<unknown>;
+		const call = (name: string): ((...args: unknown[]) => Promise<unknown>) =>
+			session[name] as (...args: unknown[]) => Promise<unknown>;
 		return Object.freeze({
 			...session,
 			planRetention: async (...args: unknown[]) => {

@@ -20,7 +20,7 @@ function maintenancePlugin(packageDirectory: string): Plugin {
 				loader: "js",
 			}));
 			if (ready) {
-				builder.onLoad({ filter: /issuance-maintenance\.ts$/ }, async (args) => ({
+				builder.onLoad({ filter: /issuance-maintenance\.ts$/ }, (args) => ({
 					contents: `${readFileSync(args.path, "utf8")}\nexport const D109B_BROWSER_MAINTENANCE_READY=true;`,
 					loader: "ts",
 				}));

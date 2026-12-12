@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 
@@ -21,7 +20,7 @@ function declaration(name: string): string {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (found.length !== 1) throw new Error(`missing owner: ${name}:${found.length}`);
-	return found[0]!.getText(tree);
+	return found[0].getText(tree);
 }
 
 describe("journal headroom for the mandatory close/adoption rows", () => {

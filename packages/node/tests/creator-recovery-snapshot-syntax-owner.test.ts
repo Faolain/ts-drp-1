@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 const path = new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url);
 const source = readFileSync(path, "utf8"),
 	ast = ts.createSourceFile(path.pathname, source, ts.ScriptTarget.Latest, true);
-function declaration(name: string) {
+function declaration(name: string): ts.FunctionDeclaration {
 	const found = ast.statements.find(
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
@@ -15,7 +15,26 @@ function declaration(name: string) {
 // Execute the actual acquisition wrapper and snapshot-opening owner. Native
 // storage, signed Cut/catalog and quarantine-state premises are controlled here;
 // genuine native acceptance and the full snapshot predicate have separate tests.
-function fixture() {
+type HeldTarget = { check?: unknown; release?: unknown };
+type Parsing = { release(): void };
+function fixture(): {
+	events: string[];
+	calls: { owner: number; fresh: number; args: Array<unknown[]>; factories: number };
+	parsing: Parsing;
+	held: HeldTarget[];
+	target: { cut: { stateDigest: string }; successorTrust: { profileId: string } };
+	input: object;
+	payload: Uint8Array;
+	manifest: Uint8Array;
+	check(value: HeldTarget): Promise<void>;
+	release(value: HeldTarget): Promise<void>;
+	read(owner?: Parsing, targets?: HeldTarget[] | undefined): Promise<unknown>;
+	readFresh(): Promise<unknown>;
+	revoke(): void;
+	corrupt(): void;
+	refuse(): void;
+	failReaderRelease(error: Error): void;
+} {
 	const events: string[] = [],
 		payload = Uint8Array.of(1, 2, 3),
 		manifest = Uint8Array.of(4, 5);
@@ -34,29 +53,32 @@ function fixture() {
 		args: [],
 		factories: 0,
 	};
-	const snapshot = (...args: unknown[]) => {
+	const snapshot = (...args: unknown[]): typeof result | undefined => {
 		calls.owner++;
 		calls.args.push(args);
 		events.push("same-syntax");
 		return accept ? result : undefined;
 	};
 	const reader = {
-		read: async () => {
+		read: (): Promise<Uint8Array<ArrayBuffer>> => {
 			events.push("native-read");
-			return corrupt ? Uint8Array.of(9, 9, 9) : payload.slice();
+			return Promise.resolve(corrupt ? Uint8Array.of(9, 9, 9) : payload.slice());
 		},
-		release: async () => {
+		release: (): Promise<void> => {
 			events.push("reader-release");
-			if (readerFailure) throw readerFailure;
+			if (readerFailure) return Promise.reject(readerFailure);
+			return Promise.resolve();
 		},
 	};
 	const protection = {
-		check: async () => {
+		check: (): Promise<void> => {
 			events.push("native-check");
-			if (!current) throw Error("NATIVE_REVOKED");
+			if (!current) return Promise.reject(Error("NATIVE_REVOKED"));
+			return Promise.resolve();
 		},
-		release: async () => {
+		release: (): Promise<void> => {
 			events.push("protection-release");
+			return Promise.resolve();
 		},
 	};
 	const descriptor = { index: 0, byteLength: payload.byteLength, digest: "chunk" };
@@ -64,14 +86,21 @@ function fixture() {
 	const input = {
 		objectId: "room",
 		signal: undefined,
-		snapshotProtection: async () => ({ kind: "held", protection }),
-		lookup: async () => {
+		snapshotProtection: (): Promise<{ kind: string; protection: typeof protection }> =>
+			Promise.resolve({ kind: "held", protection }),
+		lookup: (): Promise<{ kind: string; state: string; retention: object; declaration: typeof stored }> => {
 			events.push("native-lookup");
-			return { kind: "present", state: "verified", retention: {}, declaration: stored };
+			return Promise.resolve({ kind: "present", state: "verified", retention: {}, declaration: stored });
 		},
-		snapshotAcquire: async () => {
+		snapshotAcquire: (): Promise<{
+			kind: string;
+			state: string;
+			retention: object;
+			declaration: typeof stored;
+			reader: typeof reader;
+		}> => {
 			events.push("native-acquire");
-			return { kind: "present", state: "verified", retention: {}, declaration: stored, reader };
+			return Promise.resolve({ kind: "present", state: "verified", retention: {}, declaration: stored, reader });
 		},
 		capturedCatalog: {},
 	};
@@ -99,45 +128,56 @@ function fixture() {
 		heldTargetLifetimes: new WeakMap(),
 		heldTargetReleases: new WeakMap(),
 		heldTargetPreparations: new WeakMap(),
-		createCreatorCanonicalSyntaxReader: () => {
+		createCreatorCanonicalSyntaxReader: (): { snapshot: typeof snapshot; record(): undefined } => {
 			calls.factories++;
-			return { snapshot, record: () => undefined };
+			return { snapshot, record: (): undefined => undefined };
 		},
-		createCreatorSnapshotRecoveryEvidenceJob: () => ({
+		createCreatorSnapshotRecoveryEvidenceJob: (): {
+			syntax: { snapshot: typeof snapshot; record(): undefined };
+			sourceTrust(): undefined;
+			readback(): undefined;
+			release(): void;
+		} => ({
 			syntax: context.createCreatorCanonicalSyntaxReader(),
-			sourceTrust: () => undefined,
-			readback: () => undefined,
-			release: () => {},
+			sourceTrust: (): undefined => undefined,
+			readback: (): undefined => undefined,
+			release: (): void => {},
 		}),
-		record: () => undefined,
-		anchorOf: () => undefined,
-		unique: () => undefined,
-		uniqueCreatorTransitionCandidate: () => undefined,
-		canonicalCreatorDataRecord: () => undefined,
-		validateCreatorSnapshotData: (...args: unknown[]) => {
+		record: (): undefined => undefined,
+		anchorOf: (): undefined => undefined,
+		unique: (): undefined => undefined,
+		uniqueCreatorTransitionCandidate: (): undefined => undefined,
+		canonicalCreatorDataRecord: (): undefined => undefined,
+		validateCreatorSnapshotData: (...args: unknown[]): typeof result | undefined => {
 			calls.fresh++;
 			calls.args.push(args);
 			events.push("fresh-syntax");
 			return accept ? result : undefined;
 		},
-		checkAbort: () => {},
-		bindMethod: (owner: Record<string, any>, key: string) => owner[key].bind(owner),
-		snapshotCall: <T>(call: () => Promise<T>) => call(),
-		snapshotRoleReadable: () => true,
-		decodeSnapshotManifest: () => ({ manifest: { totalBytes: payload.length }, chunks: [descriptor] }),
+		checkAbort: (): void => {},
+		bindMethod: (
+			owner: Record<string, (...args: unknown[]) => unknown>,
+			key: string
+		): ((...args: unknown[]) => unknown) => owner[key].bind(owner),
+		snapshotCall: <T>(call: () => Promise<T>): Promise<T> => call(),
+		snapshotRoleReadable: (): boolean => true,
+		decodeSnapshotManifest: (): {
+			manifest: { totalBytes: number };
+			chunks: { index: number; byteLength: number; digest: string }[];
+		} => ({ manifest: { totalBytes: payload.length }, chunks: [descriptor] }),
 		snapshotQuarantineContract: { limits: {} },
-		snapshotChunkDigest: (_index: number, bytes: Uint8Array) => {
+		snapshotChunkDigest: (_index: number, bytes: Uint8Array): "chunk" | "altered" => {
 			events.push("chunk-hash");
 			return bytes[0] === payload[0] ? "chunk" : "altered";
 		},
-		creatorSnapshotCatalogIdentity: () => ({}),
-		verifiedCreatorSnapshotCatalog: () => ({}),
-		creatorSnapshotProjectionMatches: () => true,
-		requireLaw: (condition: unknown, kind = "chain-invalid") => {
+		creatorSnapshotCatalogIdentity: (): object => ({}),
+		verifiedCreatorSnapshotCatalog: (): object => ({}),
+		creatorSnapshotProjectionMatches: (): boolean => true,
+		requireLaw: (condition: unknown, kind = "chain-invalid"): void => {
 			if (!condition) throw new Refusal({ kind });
 		},
 		Refusal,
-		failure: (kind: string) => ({ kind }),
+		failure: (kind: string): { kind: string } => ({ kind }),
 	};
 	const js = ts.transpile(
 		[
@@ -152,13 +192,16 @@ function fixture() {
 				"({create:createCreatorClosedAcquisitionSyntax,read:readTarget,check:checkHeldTarget,release:releaseHeldTarget});"
 			)
 			.join("\n"),
-		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
+		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 	);
-	const actual = new Function(...Object.keys(context), `return eval(${JSON.stringify(js)});`)(
-		...Object.values(context)
-	);
+	const actual: {
+		create(): Parsing;
+		read(source: typeof input, selected: typeof target, held?: HeldTarget[], owner?: Parsing): Promise<unknown>;
+		check(value: HeldTarget): Promise<void>;
+		release(value: HeldTarget): Promise<void>;
+	} = new Function(...Object.keys(context), `return eval(${JSON.stringify(js)});`)(...Object.values(context));
 	const parsing = actual.create(),
-		held: any[] = [];
+		held: HeldTarget[] = [];
 	return {
 		events,
 		calls,
@@ -170,18 +213,19 @@ function fixture() {
 		manifest,
 		check: actual.check,
 		release: actual.release,
-		read: (owner = parsing, targets: any[] | undefined = held) => actual.read(input, target, targets, owner),
-		readFresh: () => actual.read(input, target, held),
-		revoke: () => {
+		read: (owner = parsing, targets: HeldTarget[] | undefined = held): Promise<unknown> =>
+			actual.read(input, target, targets, owner),
+		readFresh: (): Promise<unknown> => actual.read(input, target, held),
+		revoke: (): void => {
 			current = false;
 		},
-		corrupt: () => {
+		corrupt: (): void => {
 			corrupt = true;
 		},
-		refuse: () => {
+		refuse: (): void => {
 			accept = false;
 		},
-		failReaderRelease: (error: Error) => {
+		failReaderRelease: (error: Error): void => {
 			readerFailure = error;
 		},
 	};
@@ -270,7 +314,7 @@ describe("recovery source snapshot syntax ownership", () => {
 			"authenticateHeldPendingRole",
 		]) {
 			const calls: ts.CallExpression[] = [];
-			const visit = (node: ts.Node) => {
+			const visit = (node: ts.Node): void => {
 				if (ts.isCallExpression(node) && node.expression.getText(ast) === "readTarget") calls.push(node);
 				ts.forEachChild(node, visit);
 			};

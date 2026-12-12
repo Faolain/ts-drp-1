@@ -115,6 +115,8 @@ class ControlledJournalStore implements DurableLiveJournalStore {
 
 	constructor(delegate: DurableLiveJournalStore) {
 		this.#delegate = delegate;
+		// Recovery selects installGenesis or installEpochAnchor before invoking it.
+		this.installGenesis = this.installGenesis.bind(this);
 	}
 
 	failNextLocalBeforeAppend(): void {
@@ -274,7 +276,7 @@ class RealScenarioRuntime {
 			issuanceStore: this.store,
 			liveJournalStore: this.journal,
 		});
-		if (!recovered.ok) throw new TypeError(`phase-3-exit recovery failed: ${recovered.kind}`);
+		if (!recovered.ok) throw new TypeError(`phase-3-exit recovery failed: ${recovered.kind} ${recovered.detail}`);
 		this.recovered.push(...recovered.descriptor.recoveredVertices.map((vertex) => lowerHex(vertex.digest)));
 		this.queue = new ObservedMessageQueueManager<Message>({ logConfig: { level: "silent" } });
 		this.network = testNetwork();

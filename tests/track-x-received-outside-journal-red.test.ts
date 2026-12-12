@@ -41,15 +41,15 @@ it(`a Writer that admits another Writer's move made during every seal keeps its 
 		const installed = [await install(room, 1), await install(room, 2)];
 		const kept = [await protectedEpochs(room, 1), await protectedEpochs(room, 2)];
 		history.push(
-			`epoch ${epoch + 1}: ${installed.join(",")}; protected A [${kept[0]!.join(",")}] B [${kept[1]!.join(",")}]`
+			`epoch ${epoch + 1}: ${installed.join(",")}; protected A [${kept[0].join(",")}] B [${kept[1].join(",")}]`
 		);
 		expect(installed, history.join("\n")).toEqual(["ok", "ok"]);
 		// B's replacement (and both Writers' fences) reach every peer before the next seal.
 		await deliver(room, 1);
 		await deliver(room, 2);
 		expect(blockIds(creator)).toContain(`seal-${epoch}-2`);
-		expect(kept[0]!.length, history.join("\n")).toBeLessThanOrEqual(PROTECTED_BOUND);
-		expect(kept[1]!.length, history.join("\n")).toBeLessThanOrEqual(PROTECTED_BOUND);
+		expect(kept[0].length, history.join("\n")).toBeLessThanOrEqual(PROTECTED_BOUND);
+		expect(kept[1].length, history.join("\n")).toBeLessThanOrEqual(PROTECTED_BOUND);
 	}
 	console.log(`TRACK_X_R5B ${JSON.stringify(history)}`);
 	expect(required(room.peers[1]).room.projection()).toEqual(creator.room.projection());

@@ -882,7 +882,8 @@ export async function prepareBrowserRoomDatabase(
 	const databaseName = input.databaseName;
 	if (typeof databaseName !== "string" || databaseName.length === 0) throw new TypeError("INVALID_ARGUMENT");
 	const database = await openRoom(databaseName, (event, request) => {
-		const transaction = request.transaction!;
+		const transaction = request.transaction;
+		if (transaction === null) throw new BrowserStorageSchemaError();
 		const created = request.result;
 		if (event.oldVersion === 0) {
 			if (created.objectStoreNames.length !== 0) throw new BrowserStorageSchemaError();

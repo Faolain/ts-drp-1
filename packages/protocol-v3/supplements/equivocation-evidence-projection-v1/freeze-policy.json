@@ -23,7 +23,7 @@
 	"artifactSha256": {
 		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/profile.json": "39e766753cb6988a6c1db99b4dc7cac6d5ae3adbdf07173b6eb37edb2e505e61",
 		"packages/protocol-v3/supplements/equivocation-evidence-projection-v1/spec.md": "f49a3e08b2966ccdd363320a3d6eb66f6a9042aa0711a064e45255fbaafb08da",
-		".github/workflows/protocol-v3-equivocation-evidence-projection.yml": "22beed170c09780d47caf42d1163b99bf0d7c70d22ee7d1ed91fb2515f963de1",
+		".github/workflows/protocol-v3-equivocation-evidence-projection.yml": "2464c06b5cbb1e098e89a805c2ea71c10d5b017458415b2a2644654592110ed2",
 		"tests/protocol-v3-equivocation-projection-0o-b1a.test.ts": "f61325dc019a516e8256ebfc656d2264c616fdcd6096cbc8b43555b3fb676ea3",
 		"tests/fixtures/phase-0o-b1a-v3/projection-contract.json": "219ab1a5eacb28373de3f67f5fbdca075cf36af1ca0f79b2ca111aece702a8cd",
 		"tests/fixtures/phase-0o-b1a-v3/controlled-equivocation-projection.ts": "55699b90744c37695ac174b9f8622b85e4294cf645fee6f7ab52a3a59fc0cab0",

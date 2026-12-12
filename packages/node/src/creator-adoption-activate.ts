@@ -4,7 +4,6 @@ import {
 	type PreparedCreatorSuccessorAdoptionMaterial,
 } from "./internal/creator-adoption-intent.js";
 import { captureCreatorExpectedRoomHead, sameCreatorRoomHead } from "./internal/creator-room-head.js";
-import { resolveCreatorCheckpointAttachment } from "./internal/creator-transition-advance.js";
 import {
 	consumeCreatorSuccessorHandleAlias,
 	consumeCreatorSuccessorLive,
@@ -13,6 +12,7 @@ import {
 	type CreatorSuccessorLiveOptions,
 	type CreatorSuccessorRuntimeBindings,
 } from "./internal/creator-successor-live.js";
+import { resolveCreatorCheckpointAttachment } from "./internal/creator-transition-advance.js";
 import { deriveV3StableTopic } from "./internal/v3-topic.js";
 import { captureV3LocalSettlementFloor, captureV3LocalSettlementPolicy } from "./v3-live.js";
 
@@ -203,7 +203,7 @@ function transitionHeads(
 		predecessor.genesisAnchorDigest === successor.genesisAnchorDigest &&
 		predecessor.genesisAnchorDigest === material.pinnedGenesisAnchorDigest &&
 		(successor.epoch === predecessor.epoch + 1 ||
-			(() => {
+			((): boolean => {
 				const point =
 					material.checkpoint === undefined ? undefined : resolveCreatorCheckpointAttachment(material.checkpoint);
 				return (

@@ -104,7 +104,9 @@ describe("D.110c-0b1 bounded checkpoint and control-proof GREEN", () => {
 		expect(existingAdvance).toMatchObject({ ok: false, reason: "TRUST_CLOSURE_INVALID" });
 		expect(bounded).toEqual({ kind: "successor", ok: true });
 		expect(currentCensus).toHaveLength(7);
-		expect(proposedCensus).toHaveLength(6);
+		expect(proposedCensus).toHaveLength(7);
+		expect(proposedCensus.filter((entry) => entry.kind === "creator-close-history-1")).toHaveLength(1);
+		expect(activeCensus.filter((entry) => entry.kind === "creator-close-history-1")).toHaveLength(0);
 		expect(activeCensus).toHaveLength(7);
 		expect(entries(currentCensus, "drp-creator-author-issuance-frontiers-state", 0)).toHaveLength(1);
 		expect(entries(proposedCensus, "drp-creator-author-issuance-frontiers-state", 1)).toHaveLength(1);

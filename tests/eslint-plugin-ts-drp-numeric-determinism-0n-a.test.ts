@@ -1,7 +1,7 @@
-import tsParser from "@typescript-eslint/parser";
 import { type ESLint, Linter } from "eslint";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parser as tsParser } from "typescript-eslint";
 import { describe, expect, it } from "vitest";
 
 import contract from "./fixtures/phase-0n-a-v3/numeric-determinism-contract.json" with { type: "json" };

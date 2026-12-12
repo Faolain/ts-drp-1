@@ -13,7 +13,13 @@ import {
 import type { SnapshotQuarantineScope, VerifiedSnapshotQuarantineReference } from "@ts-drp/storage/snapshot-transfer";
 import type { DRPNetworkNode, Message } from "@ts-drp/types";
 
-import { SNAPSHOT_PULL_INACTIVITY_MS } from "./internal/snapshot-pull-inactivity.js";
+import {
+	SNAPSHOT_PULL_INACTIVITY_MS,
+	SNAPSHOT_PULL_MAX_ATTEMPTS,
+	SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS,
+	SNAPSHOT_PULL_TOTAL_MS,
+	type SnapshotPeerAuthorization,
+} from "./internal/snapshot-pull-inactivity.js";
 import {
 	claimRecoveredV3LiveAuthority,
 	discardRecoveredV3LiveAuthorityClaim,
@@ -27,11 +33,14 @@ import {
 	type V3AdmittedVertexSink,
 } from "./v3-live.js";
 
-export { SNAPSHOT_PULL_INACTIVITY_MS };
-export const SNAPSHOT_PULL_TOTAL_MS = 120_000 as const;
-export const SNAPSHOT_PULL_MAX_ATTEMPTS = 3 as const;
+export {
+	SNAPSHOT_PULL_INACTIVITY_MS,
+	SNAPSHOT_PULL_MAX_ATTEMPTS,
+	SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS,
+	SNAPSHOT_PULL_TOTAL_MS,
+	type SnapshotPeerAuthorization,
+};
 export const SNAPSHOT_PULL_MAX_OUTSTANDING = 4 as const;
-export const SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS = 4 as const;
 
 const MAX_BODY_BYTES = 131_072;
 const MAX_MANIFEST_BYTES = 212_387;
@@ -70,11 +79,6 @@ export type SnapshotPullFailureCode =
 	| "session-capacity"
 	| "total-timeout"
 	| "transfer-exhausted";
-
-export interface SnapshotPeerAuthorization {
-	authorForPeer(peerId: string): string | undefined;
-	isAuthorizedAuthor(author: string): boolean;
-}
 
 export interface SnapshotTransferStats {
 	readonly selectedConnections: readonly NonNullable<SnapshotChunkProtocolStream["connection"]>[];
@@ -117,14 +121,16 @@ export interface SnapshotColumnarV2DecodeResult {
 	readonly canonicalV1PayloadDigest: string;
 }
 
+type DecodeSnapshotPayload = (
+	compressedBytes: Uint8Array,
+	options: Readonly<{
+		readonly expectedPayloadDigest: string;
+		readonly maxDecompressedBytes: number;
+	}>
+) => SnapshotColumnarV2DecodeResult;
+
 export interface SnapshotColumnarV2Options {
-	readonly decodePayload?: (
-		compressedBytes: Uint8Array,
-		options: Readonly<{
-			readonly expectedPayloadDigest: string;
-			readonly maxDecompressedBytes: number;
-		}>
-	) => SnapshotColumnarV2DecodeResult;
+	readonly decodePayload?: DecodeSnapshotPayload;
 	readonly maxDecompressedBytes?: number;
 }
 
@@ -325,7 +331,7 @@ function validateColumnarV2Chunk0Header(chunk0: Uint8Array, maxDecompressedBytes
 	if (chunk0[17] !== COLUMNAR_V2_COMPRESSION_DEFLATE_RAW) {
 		throw failure("chunk-invalid", "columnar v2 snapshot compression codec is unsupported");
 	}
-	const flags = chunk0[18]!;
+	const flags = chunk0[18];
 	if ((flags & COLUMNAR_V2_FLAG_RESERVED_MASK) !== 0 || (flags & COLUMNAR_V2_FLAG_COLUMNAR_APP) === 0) {
 		throw failure("chunk-invalid", "columnar v2 snapshot header flags are invalid");
 	}
@@ -335,7 +341,7 @@ function validateColumnarV2Chunk0Header(chunk0: Uint8Array, maxDecompressedBytes
 	let finished = false;
 	for (let i = 0; i < 8; i += 1) {
 		if (pos >= chunk0.byteLength) throw failure("chunk-invalid", "columnar v2 snapshot size varint is truncated");
-		const b = chunk0[pos++]!;
+		const b = chunk0[pos++];
 		if (i > 0 && b === 0) throw failure("chunk-invalid", "columnar v2 snapshot size varint is non-minimal");
 		const next = declared + (b & 0x7f) * mult;
 		if (!Number.isSafeInteger(next)) throw failure("chunk-invalid", "columnar v2 snapshot size varint overflowed");

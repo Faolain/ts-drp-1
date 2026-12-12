@@ -116,10 +116,23 @@ describe("D.108a successor-epoch live substrate RED", () => {
 		expect(readiness, `missing D.108a owners: ${readiness.missing.join(", ")}`).toEqual({ missing: [], ready: true });
 	});
 
-	it.skipIf(!readiness.ready)("keeps epoch-zero and epoch-one rows isolated in one durable store", async () => {
+	it("keeps epoch-zero and epoch-one rows isolated in one durable store", async () => {
 		const store = await openStore();
 		try {
-			expect(Object.keys(store).sort()).toEqual([...SUCCESSOR_JOURNAL_METHODS].sort());
+			// Keep the six D.108a methods pinned separately from the later Node journal capabilities.
+			const nodeMethods = [
+				...SUCCESSOR_JOURNAL_METHODS,
+				"acquireNativeReadReservation",
+				"acquireRetirementControl",
+				"appendAcceptedLocalBatch",
+				"importHistoricalAnchor",
+				"readAnchorPreimage",
+				"readClosedMembership",
+				"readRetirementImage",
+				"readSignedAnchorEnvelope",
+				"recordClosedMembership",
+			];
+			expect(Object.keys(store).sort()).toEqual(nodeMethods.sort());
 			const material = createSuccessorEpochMaterial();
 			expect(await store.installGenesis(material.genesis.install)).toMatchObject({
 				idempotent: false,
@@ -184,7 +197,7 @@ describe("D.108a successor-epoch live substrate RED", () => {
 		}
 	});
 
-	it.skipIf(!readiness.ready)("rejects hostile, noncanonical and unsafe successor epoch inputs closed", async () => {
+	it("rejects hostile, noncanonical and unsafe successor epoch inputs closed", async () => {
 		const material = createSuccessorEpochMaterial();
 		const anchor = decodeCanonical(material.anchorBytes) as Readonly<Record<string, unknown>>;
 		const cases = [

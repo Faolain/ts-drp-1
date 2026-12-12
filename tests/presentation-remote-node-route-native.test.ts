@@ -48,7 +48,7 @@ for (const route of ["room-transport", "node"] as const) {
 			);
 			try {
 				const { creator, recipient } = roles;
-				const until = async (check: () => Promise<boolean>) => {
+				const until = async (check: () => Promise<boolean>): Promise<void> => {
 					const deadline = performance.now() + 30_000;
 					while (performance.now() < deadline && !(await check()))
 						await new Promise((resolve) => setTimeout(resolve, 20));

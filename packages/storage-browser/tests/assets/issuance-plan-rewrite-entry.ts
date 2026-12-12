@@ -1,10 +1,4 @@
-import { createBrowserDurableIssuanceStore, createBrowserRoomDurableIssuanceStore } from "../../src/issuance.js";
-import { prepareBrowserRoomDatabase } from "../../src/internal/schema-idb.js";
-import { openRoomRetirementSession } from "../../src/internal/native-read-reservation.js";
-import {
-	acquireBrowserRoomIssuanceRetirement,
-	browserRoomIssuanceRetentionSection,
-} from "../../src/internal/browser-issuance-store.js";
+import type { DurableIssueCommit } from "@ts-drp/issuance-store";
 import {
 	closeIssuanceRetirementProtectedRecords,
 	durableIssuancePruningMaintenanceForStore,
@@ -12,15 +6,23 @@ import {
 	issuanceRetirementPreparationWithPlanRewrite,
 } from "@ts-drp/issuance-store/maintenance";
 import { createRoomRetentionProofBook, type RoomRetentionSelection } from "@ts-drp/storage/room-head";
-import type { DurableIssueCommit } from "@ts-drp/issuance-store";
+
 import { d109bIssue, d109bPruningInput } from "../../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
+import {
+	acquireBrowserRoomIssuanceRetirement,
+	browserRoomIssuanceRetentionSection,
+} from "../../src/internal/browser-issuance-store.js";
+import { openRoomRetirementSession } from "../../src/internal/native-read-reservation.js";
+import { prepareBrowserRoomDatabase } from "../../src/internal/schema-idb.js";
+import { createBrowserDurableIssuanceStore, createBrowserRoomDurableIssuanceStore } from "../../src/issuance.js";
+import { required, requireMethods } from "../fixtures/requirements.js";
 
 // Native IndexedDB mechanism evidence; synthetic signatures do not establish protocol eligibility.
 Reflect.set(globalThis, "runIssuanceRewrite", async (mode: string) => {
 	const databaseName = `rewrite-${mode}-${crypto.randomUUID()}`,
 		scope = { objectId: "rewrite-room", author: "writer" };
 	if (mode !== "legacy") await prepareBrowserRoomDatabase({ databaseName });
-	const open = () =>
+	const open = (): ReturnType<typeof createBrowserDurableIssuanceStore> =>
 		mode === "legacy"
 			? createBrowserDurableIssuanceStore({ primaryDatabaseName: databaseName })
 			: createBrowserRoomDurableIssuanceStore({ databaseName });
@@ -37,18 +39,19 @@ Reflect.set(globalThis, "runIssuanceRewrite", async (mode: string) => {
 				fenceSequence: 4,
 				entries: [0, 1, 2].map((sequence) => ({
 					sourceSequence: sequence,
-					sourceDigest: commits[sequence]!.envelope.digest,
+					sourceDigest: commits[sequence].envelope.digest,
 					disposition: "rebase",
 					replacementSequence: sequence + 1,
 				})),
 			},
 		});
-		const owner = durableIssuancePruningMaintenanceForStore(store)!;
+		const owner = required(durableIssuancePruningMaintenanceForStore(store), "issuance maintenance");
+		requireMethods(owner, "acquireRetirementControl", "readBoundedRecoveryCensus");
 		// A completed entry whose source the store still holds is custody; the rewrite
 		// drops the entries whose sources the authenticated prefix pruner removed.
 		await owner.pruneAuthenticatedSettledPrefix(d109bPruningInput(await owner.inspectPruningState(scope), 3, 2));
-		const read = await owner.acquireRetirementControl!({ objectId: scope.objectId });
-		const source = await owner.readBoundedRecoveryCensus!({
+		const read = await owner.acquireRetirementControl({ objectId: scope.objectId });
+		const source = await owner.readBoundedRecoveryCensus({
 			objectId: scope.objectId,
 			limits: ISSUANCE_RETIREMENT_LIMITS,
 		});
@@ -70,10 +73,10 @@ Reflect.set(globalThis, "runIssuanceRewrite", async (mode: string) => {
 			budgetRefused = false,
 			chargeBeforeWrites = true;
 		if (mode === "legacy") {
-			const prepare = await owner.acquireRetirementControl!({ objectId: scope.objectId });
+			const prepare = await owner.acquireRetirementControl({ objectId: scope.objectId });
 			await prepare.prepareFence(p);
 			await prepare.release();
-			const commit = await owner.acquireRetirementControl!({ objectId: scope.objectId });
+			const commit = await owner.acquireRetirementControl({ objectId: scope.objectId });
 			await commit.commitPrepared();
 			await commit.release();
 		} else if (mode === "room-owner") {
@@ -136,9 +139,10 @@ Reflect.set(globalThis, "runIssuanceRewrite", async (mode: string) => {
 		}
 		await store.close();
 		store = await open();
-		const reopened = durableIssuancePruningMaintenanceForStore(store)!;
-		const observed = await reopened.acquireRetirementControl!({ objectId: scope.objectId });
-		const census = await reopened.readBoundedRecoveryCensus!({
+		const reopened = required(durableIssuancePruningMaintenanceForStore(store), "issuance maintenance");
+		requireMethods(reopened, "acquireRetirementControl", "readBoundedRecoveryCensus");
+		const observed = await reopened.acquireRetirementControl({ objectId: scope.objectId });
+		const census = await reopened.readBoundedRecoveryCensus({
 			objectId: scope.objectId,
 			limits: ISSUANCE_RETIREMENT_LIMITS,
 		});
@@ -146,9 +150,9 @@ Reflect.set(globalThis, "runIssuanceRewrite", async (mode: string) => {
 		return {
 			image: census.image.imageDigest,
 			sourceImage: source.image.imageDigest,
-			targetImage: p.planRewrite!.targetImageDigest,
-			planRevision: census.rows.plans[0]!.revision,
-			sources: census.rows.plans[0]!.entries.map((entry) => entry.sourceSequence),
+			targetImage: required(p.planRewrite, "issuance plan rewrite").targetImageDigest,
+			planRevision: census.rows.plans[0].revision,
+			sources: census.rows.plans[0].entries.map((entry) => entry.sourceSequence),
 			controlRevision: observed.control.revision,
 			active: observed.control.active,
 			completed: observed.control.completed !== null,

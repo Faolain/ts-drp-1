@@ -1,3 +1,4 @@
+import type { DurableIssuancePublishState } from "@ts-drp/issuance-store";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -7,6 +8,7 @@ import {
 	required,
 } from "./fixtures/chat-membership-shares/room.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import type { V3RoomSuccessorAuthority } from "../examples/v3-room/src/index.js";
 
 // Track X probe for CONTRACT.md D8 (a fact-finding test, not a RED): what a Writer that is
 // removed from the ACL and later re-admitted does today, on the shipped Chat composition
@@ -63,25 +65,27 @@ async function probe(variant: Variant): Promise<void> {
 	let member = await f.open(1);
 	const author = required(f.identities[1]).author;
 	const replica = variant === "fresh-replica" ? "peer-1-fresh" : "peer-1";
-	const memberRows = async (name = replica) =>
+	const memberRows = async (
+		name = replica
+	): Promise<{ sequence: number; publishState: DurableIssuancePublishState }[]> =>
 		(await f.issuedAfter(1, null, name)).map((row) => ({
 			sequence: row.commit.authorSequence,
 			publishState: row.publishState,
 		}));
-	const rollover = async (epoch: number) =>
+	const rollover = async (epoch: number): Promise<number | undefined> =>
 		record(`creator-rollover-${epoch}`, async () => {
 			const sealed = await creator.room.sealEpoch();
 			if (!sealed.ok) throw new TypeError(`seal refused: ${JSON.stringify(sealed)}`);
 			await creator.room.adoptCreatorSuccessor();
 			return creator.room.authority().epoch;
 		});
-	const install = async (label: string) =>
+	const install = async (label: string): Promise<V3RoomSuccessorAuthority | null | undefined> =>
 		record(label, async () => {
 			await f.install(member);
 			return member.room.authority();
 		});
-	const finish = async () => {
-		await record("creator-ids", async () => ids(creator));
+	const finish = async (): Promise<void> => {
+		await record("creator-ids", () => Promise.resolve(ids(creator)));
 		console.log(`TRACK_X_D8_SUMMARY ${variant} ${JSON.stringify(steps)}`);
 	};
 
@@ -143,7 +147,7 @@ async function probe(variant: Variant): Promise<void> {
 			});
 	}
 	void sent;
-	await record("member-ids", async () => ids(member));
+	await record("member-ids", () => Promise.resolve(ids(member)));
 	return finish();
 }
 

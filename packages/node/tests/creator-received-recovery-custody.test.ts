@@ -4,14 +4,19 @@ import { openCurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import { createCreatorSigningRecoveryOwner, resolveCreatorSigningRecoveryOwner } from "@ts-drp/seal/creator";
 import { openBrowserSealEvidenceStore } from "@ts-drp/storage-browser/seal-evidence";
 import { openBrowserSealVoteStore } from "@ts-drp/storage-browser/seal-vote";
-import { openInternalSealVoteStore } from "../../storage-browser/src/internal/seal-vote-store.js";
 import { describe, expect, it } from "vitest";
+
 import {
 	makeCreatorMaterial,
 	makeTrustStateRecord,
 } from "../../../tests/fixtures/phase-3a0-v3/controlled-anchor-trust.js";
+import { openInternalSealVoteStore } from "../../storage-browser/src/internal/seal-vote-store.js";
 
-async function custody() {
+async function custody(): Promise<{
+	input: Parameters<typeof createCreatorSigningRecoveryOwner>[0];
+	databaseName: string;
+	close(): Promise<void>;
+}> {
 	const material = makeCreatorMaterial();
 	const opened = openCurrentAnchorTrust({
 		exactCanonicalTrustStateRecordBytes: makeTrustStateRecord(material),
@@ -31,7 +36,7 @@ async function custody() {
 	return {
 		input,
 		databaseName,
-		close: async () => {
+		close: async (): Promise<void> => {
 			await Promise.all([vote.close(), evidence.close()]);
 		},
 	};
@@ -57,7 +62,7 @@ describe("received recovery native signing custody", () => {
 					const rows = read.readExactCanonicalRows().map((bytes) => decodeCanonical(bytes) as unknown[]);
 					expect(rows.length).toBeGreaterThan(0);
 					expect(rows.every((row) => row[0] === "storageMeta")).toBe(true);
-					await read.checkWhile(async () => undefined);
+					await read.checkWhile(() => Promise.resolve(undefined));
 				} finally {
 					await read.release();
 				}

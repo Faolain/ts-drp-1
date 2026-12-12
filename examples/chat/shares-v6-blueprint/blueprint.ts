@@ -1,3 +1,16 @@
+type Message = { clientOperationId: string; text: string; author: string; displayTimeMs: number };
+type Capacity = {
+	version: 3;
+	basisObjectId: string;
+	allocations: [string, number, number][];
+	allowanceBytes: number;
+	windowBytes: number;
+};
+type MessageRow = [id: string, displayTimeMs: number, text: string, seq: number];
+type Lane = [author: string, charge: number, chunks: MessageRow[][], index: number[][]];
+type ChatState = { version: 6; capacity: Capacity; charges: { total: number }; lanes: Lane[]; seq: number };
+type ChatResult<Output> = { state: ChatState; output: Output };
+
 // The room owner supplies authenticated executionContext.author. Neither this
 // reducer nor a stored sender field grants membership, Writer or import authority.
 //
@@ -28,10 +41,10 @@ const CHUNK_MIN = 8;
 const BUCKET_COUNT = 8;
 const MAX_SAFE = 9007199254740991;
 
-function negativeZero(value) {
+function negativeZero(value): boolean {
 	return value === 0 && 1 / value === -Infinity;
 }
-function denseArray(value) {
+function denseArray(value): boolean {
 	if (value === null || typeof value !== "object") return false;
 	let count = 0;
 	for (const key in value) {
@@ -40,7 +53,7 @@ function denseArray(value) {
 	}
 	return count === value.length;
 }
-function exactKeys(value, keys) {
+function exactKeys(value, keys): boolean {
 	if (value === null || typeof value !== "object" || denseArray(value)) return false;
 	let count = 0;
 	for (const key in value) {
@@ -49,10 +62,10 @@ function exactKeys(value, keys) {
 	}
 	return count === keys.length;
 }
-function wholeNumber(value, maximum) {
+function wholeNumber(value, maximum): boolean {
 	return typeof value === "number" && value % 1 === 0 && value >= 0 && value <= maximum;
 }
-function hashId(id) {
+function hashId(id): number {
 	let hash = 2166136261;
 	for (let index = 0; index < id.length; index += 1) {
 		hash ^= id.charCodeAt(index);
@@ -62,7 +75,7 @@ function hashId(id) {
 }
 // A text led by U+FEFF is refused: the canonical decoder strips one leading U+FEFF per round
 // trip, so such a message's size would change under the charges carried for it.
-function captureMessage(value) {
+function captureMessage(value): Message {
 	if (
 		!exactKeys(value, ["author", "clientOperationId", "displayTimeMs", "text"]) ||
 		typeof value.author !== "string" ||
@@ -84,7 +97,7 @@ function captureMessage(value) {
 	};
 }
 // Bytes of an unsigned LEB128 varint (exact for every safe integer and twice one).
-function varintBytes(value) {
+function varintBytes(value): number {
 	let bytes = 1;
 	let rest = value;
 	while (rest >= 128) {
@@ -94,7 +107,7 @@ function varintBytes(value) {
 	return bytes;
 }
 // UTF-8 bytes of a string; an unpaired surrogate is refused, as the canonical codec does.
-function utf8Bytes(text) {
+function utf8Bytes(text): number {
 	let bytes = 0;
 	for (let index = 0; index < text.length; index += 1) {
 		const unit = text.charCodeAt(index);
@@ -114,12 +127,12 @@ function utf8Bytes(text) {
 // field and key): the object tag and count (2), its four keys (48), the author string (66)
 // and the three value tags (3) are 119 bytes; then each variable value's length varint and
 // payload, and the display time's zigzag varint.
-function flatRecordBytes(clientOperationId, displayTimeMs, text) {
+function flatRecordBytes(clientOperationId, displayTimeMs, text): number {
 	const id = utf8Bytes(clientOperationId);
 	const body = utf8Bytes(text);
 	return 119 + varintBytes(id) + id + varintBytes(displayTimeMs * 2) + varintBytes(body) + body;
 }
-function captureCapacity(value) {
+function captureCapacity(value): Capacity {
 	if (
 		!exactKeys(value, ["version", "basisObjectId", "allowanceBytes", "windowBytes", "allocations"]) ||
 		value.version !== 3 ||
@@ -134,7 +147,7 @@ function captureCapacity(value) {
 		throw "invalid chat shares";
 	const allowanceBytes = value.allowanceBytes === 0 ? 0 : value.allowanceBytes;
 	let canonical = !negativeZero(value.allowanceBytes) && !negativeZero(value.windowBytes);
-	const allocations = [];
+	const allocations: Capacity["allocations"] = [];
 	let previous = "";
 	let guaranteed = 0;
 	for (const row of value.allocations) {
@@ -164,12 +177,12 @@ function captureCapacity(value) {
 		allocations,
 	};
 }
-function rowOf(capacity, author) {
+function rowOf(capacity, author): number {
 	const rows = capacity.allocations;
 	for (let index = 0; index < rows.length; index += 1) if (rows[index][0] === author) return index;
 	return -1;
 }
-function findLane(lanes, author) {
+function findLane(lanes, author): number {
 	let lo = 0;
 	let hi = lanes.length - 1;
 	while (lo <= hi) {
@@ -181,10 +194,10 @@ function findLane(lanes, author) {
 	}
 	return -lo - 1;
 }
-function emptyIndex() {
+function emptyIndex(): number[][] {
 	return [[], [], [], [], [], [], [], []];
 }
-function indexHas(index, hash) {
+function indexHas(index, hash): boolean {
 	const bucket = index[hash & 7];
 	let lo = 0;
 	let hi = bucket.length - 1;
@@ -197,7 +210,7 @@ function indexHas(index, hash) {
 	}
 	return false;
 }
-function insertIntoIndex(index, hash) {
+function insertIntoIndex(index, hash): number[][] {
 	const slot = hash & 7;
 	const bucket = index[slot];
 	let at = bucket.length;
@@ -213,7 +226,7 @@ function insertIntoIndex(index, hash) {
 	nextIndex[slot] = nextBucket;
 	return nextIndex;
 }
-function removeFromIndex(index, hash) {
+function removeFromIndex(index, hash): number[][] {
 	const slot = hash & 7;
 	const bucket = index[slot];
 	let at = -1;
@@ -230,7 +243,7 @@ function removeFromIndex(index, hash) {
 	nextIndex[slot] = nextBucket;
 	return nextIndex;
 }
-function appendToChunks(chunks, row) {
+function appendToChunks(chunks, row): MessageRow[][] {
 	if (chunks.length === 0) return [[row]];
 	const lastIndex = chunks.length - 1;
 	const last = chunks[lastIndex];
@@ -244,7 +257,7 @@ function appendToChunks(chunks, row) {
 	}
 	return next;
 }
-function removeFromChunks(chunks, chunkIndex, rowIndex) {
+function removeFromChunks(chunks, chunkIndex, rowIndex): MessageRow[][] {
 	const chunk = chunks[chunkIndex];
 	const next = chunks.slice();
 	if (chunk.length === 1) {
@@ -284,7 +297,7 @@ function removeFromChunks(chunks, chunkIndex, rowIndex) {
 	}
 	return next;
 }
-function heldState(value) {
+function heldState(value): ChatState {
 	if (!exactKeys(value, ["version", "capacity", "charges", "lanes", "seq"]) || value.version !== 6)
 		throw "invalid chat shares state";
 	return value;
@@ -292,7 +305,7 @@ function heldState(value) {
 // Reclaim while over budget: reads lane heads only via a single merge over sorted lanes and
 // sorted share rows. Departed lanes leave first (lowest head seq), then holder lanes above
 // their guarantee (lowest head seq).
-function reclaimLanes(lanes, capacity, total) {
+function reclaimLanes(lanes, capacity, total): number {
 	const allocs = capacity.allocations;
 	let currentTotal = total;
 	while (currentTotal > capacity.windowBytes) {
@@ -335,7 +348,7 @@ function reclaimLanes(lanes, capacity, total) {
 // Full validation of an untrusted state (migrationRecord argument): checks every lane,
 // chunk, merge invariant, row, exact flat per-row byte charge, global seq uniqueness,
 // and recomputed hash buckets.
-function captureState(value) {
+function captureState(value): ChatState {
 	if (
 		!exactKeys(value, ["version", "capacity", "charges", "lanes", "seq"]) ||
 		value.version !== 6 ||
@@ -348,7 +361,7 @@ function captureState(value) {
 		throw "invalid chat shares state";
 	const capacity = captureCapacity(value.capacity);
 	const stateSeq = value.seq === 0 ? 0 : value.seq;
-	const lanes = [];
+	const lanes: Lane[] = [];
 	const seenSeq = {};
 	let previousAuthor = "";
 	let total = 0;
@@ -434,7 +447,7 @@ function captureState(value) {
 	if (value.charges.total !== total) throw "shipping chat window charges differ";
 	return { version: 6, capacity, charges: { total }, lanes, seq: stateSeq };
 }
-function capacityAllocationReducer(input) {
+function capacityAllocationReducer(input): ChatResult<null> {
 	const operation = input.operation;
 	if (
 		!exactKeys(operation, ["action", "capacity", "epoch", "aclDigest"]) ||
@@ -461,7 +474,7 @@ function capacityAllocationReducer(input) {
 		output: null,
 	};
 }
-function migrationRecordReducer(input) {
+function migrationRecordReducer(input): ChatResult<null> {
 	const operation = input.operation,
 		record = operation.record;
 	if (
@@ -482,12 +495,12 @@ function migrationRecordReducer(input) {
 	if (state.lanes.length !== 0) throw "chat inherited state requires empty target prefix";
 	return { state: captureState(record.applicationState), output: null };
 }
-function migrationActivationReducer(input) {
+function migrationActivationReducer(input): ChatResult<null> {
 	if (!exactKeys(input.operation, ["action", "decision"]) || input.operation.action !== "migrationActivation")
 		throw "invalid chat migration activation";
 	return { state: heldState(input.state), output: null };
 }
-function messageReducer(input) {
+function messageReducer(input): ChatResult<Message> {
 	const operation = input.operation,
 		context = input.executionContext;
 	if (
@@ -569,7 +582,7 @@ function messageReducer(input) {
 		},
 	};
 }
-function applicationBatchReducer(input) {
+function applicationBatchReducer(input): ChatResult<Message[]> {
 	const operation = input.operation;
 	if (
 		!exactKeys(operation, ["action", "batch"]) ||
@@ -602,9 +615,9 @@ function applicationBatchReducer(input) {
 	}
 	return { state, output };
 }
-function causalJoinReducer(input) {
+function causalJoinReducer(input): ChatResult<null> {
 	return { state: heldState(input.state), output: null };
 }
-function aclReducer(input) {
+function aclReducer(input): ChatResult<unknown> {
 	return { state: heldState(input.state), output: input.operation };
 }

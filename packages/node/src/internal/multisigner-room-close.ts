@@ -183,6 +183,12 @@ export interface MultiSignerCloseCoordinatorStatus {
 	readonly stateDigest: string;
 }
 
+type RejectionListener = (rejection: MultiSignerRejectionRecord) => void;
+
+type PacemakerListener = (event: PacemakerEvent) => void;
+
+type EquivocationListener = (evidence: MultiSignerEquivocationEvidence) => void;
+
 export interface CreateMultiSignerCloseCoordinatorInput {
 	/** Authorized writer public keys keyed by lowercase hex author ID. */
 	readonly authorizedAuthors: ReadonlyMap<string, Uint8Array>;
@@ -196,9 +202,9 @@ export interface CreateMultiSignerCloseCoordinatorInput {
 	}>;
 	/** Optional local finality signer + durable SQLite/IDB SealStorePort (present for active or standby signers). */
 	readonly localSigner?: MultiSignerLocalSignerConfig;
-	readonly onEquivocation?: (evidence: MultiSignerEquivocationEvidence) => void;
-	readonly onPacemakerEvent?: (event: PacemakerEvent) => void;
-	readonly onRejection?: (rejection: MultiSignerRejectionRecord) => void;
+	readonly onEquivocation?: EquivocationListener;
+	readonly onPacemakerEvent?: PacemakerListener;
+	readonly onRejection?: RejectionListener;
 	readonly transport: MultiSignerRoomTransport;
 }
 
@@ -370,9 +376,19 @@ async function readDurableCarrierFromStore(
  * Coordinates live multi-signer / BFT epoch sealing (delegated-trusted-v1 and attested-bft-v1)
  * using the real @ts-drp/seal voter + pacemaker state machine and @ts-drp/protocol-v3 Ed25519 QC verification.
  */
-export async function createMultiSignerCloseCoordinator(
+export function createMultiSignerCloseCoordinator(
 	input: CreateMultiSignerCloseCoordinatorInput
 ): Promise<MultiSignerCloseCoordinatorHandle> {
+	try {
+		return Promise.resolve(openMultiSignerCloseCoordinator(input));
+	} catch (error) {
+		return Promise.reject(error);
+	}
+}
+
+function openMultiSignerCloseCoordinator(
+	input: CreateMultiSignerCloseCoordinatorInput
+): MultiSignerCloseCoordinatorHandle {
 	const initialMeta = resolveCertifiedSigners(input.initialTrust);
 	if (!initialMeta.ok) {
 		throw new TypeError(`invalid certified trust root: ${initialMeta.reason}`);
@@ -460,12 +476,12 @@ export async function createMultiSignerCloseCoordinator(
 
 	const epochWaiters = new Map<
 		number,
-		Set<Readonly<{ resolve: (result: MultiSignerSealResult) => void; reject: (error: Error) => void }>>
+		Set<Readonly<{ resolve(result: MultiSignerSealResult): void; reject(error: Error): void }>>
 	>();
 	const catchUpWaiters = new Set<() => void>();
 
 	let queueTail: Promise<void> = Promise.resolve();
-	const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+	const enqueue = <T>(task: () => T | Promise<T>): Promise<T> => {
 		const next = queueTail.then(task);
 		queueTail = next.then(
 			() => undefined,
@@ -565,7 +581,7 @@ export async function createMultiSignerCloseCoordinator(
 		const epochBound = trust.currentEpoch;
 		const metrics = Object.freeze({
 			traceFunc(_name: string, operation: (event: PacemakerEvent) => unknown) {
-				return (event: PacemakerEvent) => {
+				return (event: PacemakerEvent): unknown => {
 					input.onPacemakerEvent?.(event);
 					if (event.kind === "round_entered" && event.round >= 1 && event.epoch === epochBound) {
 						// Schedule outbox dispatch after pacemaker finishes its current turn.
@@ -1427,7 +1443,7 @@ export async function createMultiSignerCloseCoordinator(
 
 	return Object.freeze({
 		attachLocalSigner(signer: MultiSignerLocalSignerConfig): Promise<void> {
-			return enqueue(async () => {
+			return enqueue(() => {
 				if (closed) throw new Error("COORDINATOR_CLOSED");
 				localSignerConfig = signer;
 				refreshActiveRosterAndRole();

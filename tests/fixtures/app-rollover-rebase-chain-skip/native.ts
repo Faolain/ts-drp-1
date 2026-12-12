@@ -24,6 +24,7 @@ import {
 } from "../../../packages/storage-node/src/internal/node-issuance-store.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
 import { callSite, installSqliteCountSeams } from "../perf-counts/counts.js";
+import { requiredValue } from "../required-value.js";
 import { installEnvironment, nodeHostFor } from "../track-m-apps/app-long-room.js";
 import { openRole, type RoleEnvironment } from "../track-m-apps/long-room-core.js";
 import { fromBase64, type RoleEndpoint, successorWire, type WireRow } from "../track-m-apps/long-room-driver.js";
@@ -151,8 +152,9 @@ export async function openPair(
  * The scripted row wire: each side's rows reach the other only in the receiver's current epoch.
  * @param creator
  * @param writer
+ * @param awaitAdmission - Wait for the receiving room to accept the carried rows.
  */
-export function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
+export function rowWire(creator: RoleEndpoint, writer: RoleEndpoint, awaitAdmission = false) {
 	const cursor = { creator: null as number | null, writer: null as number | null };
 	const carry = async (from: RoleEndpoint, to: RoleEndpoint, key: "creator" | "writer") => {
 		const published = await from.published(cursor[key]);
@@ -161,7 +163,20 @@ export function rowWire(creator: RoleEndpoint, writer: RoleEndpoint) {
 		const ahead = published.findIndex((row) => rowValue(row).epoch > current);
 		const rows = ahead < 0 ? published : published.slice(0, ahead);
 		if (rows.length === 0) return;
-		await to.inject(rows.filter((row) => rowValue(row).epoch === current));
+		const currentRows = rows.filter((row) => rowValue(row).epoch === current);
+		await to.inject(currentRows);
+		if (awaitAdmission && currentRows.length > 0) {
+			// The outbox also carries protocol rows that never enter the application's accepted set.
+			const digests = currentRows
+				.filter((row) => rowValue(row).operation?.action === "placeBlock")
+				.map((row) => row.digest);
+			expect(digests.length).toBeGreaterThan(0);
+			await waitFor(
+				`${key} rows admitted`,
+				() => to.acceptance(digests),
+				(seen) => seen.every(Boolean)
+			);
+		}
 		cursor[key] = rows.at(-1)?.authorSequence ?? cursor[key];
 	};
 	return {
@@ -278,7 +293,7 @@ export async function rebaseChainThenSkip(chainInstalls: number, followEpochs: n
 				ids.push(`block-1-${n++}`);
 				await rows.toCreator();
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			// Two moves the creator never receives (the Writer's rows are not carried) ...
 			for (let k = 0; k < 2; k++) {
 				await writer.issue(epoch, n);
@@ -293,7 +308,7 @@ export async function rebaseChainThenSkip(chainInstalls: number, followEpochs: n
 			}
 			// ... and then the Writer skip-installs past three creator epochs.
 			await wire.pause();
-			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 			wire.resume();
 			await wire.caughtUp(epoch);
 			await rows.toWriter();
@@ -397,7 +412,7 @@ export async function silentChainsAndSkips(cycles: number) {
 				ids.push(`block-1-${n++}`);
 				await rows.toCreator();
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			for (let cycle = 0; cycle < cycles; cycle++) {
 				// Two one-epoch installs with a move each (never carried): chains of replaced rows.
 				for (let install = 0; install < 2; install++) {
@@ -409,7 +424,7 @@ export async function silentChainsAndSkips(cycles: number) {
 				// A move, then a skip install past three creator epochs.
 				await move();
 				await wire.pause();
-				for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+				for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 				wire.resume();
 				await wire.caughtUp(epoch, 120_000);
 				await rows.toWriter();
@@ -479,7 +494,7 @@ export async function retainedResolutionCost(count: number) {
 			}
 			for (let k = 0; k < count; k++) await writer.issue(epoch, k);
 			await wire.pause();
-			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 			const before = readV3SettlementWorkCounts();
 			const censusBefore = nodeRecoveryCensusCounts();
 			const issuanceReads = () =>
@@ -704,7 +719,7 @@ export async function pendingDrainCost(count: number) {
 			await creatorMove(creator, ordinal);
 			const ahead = (await creator.published(null)).filter((row) => rowValue(row).epoch === next);
 			expect(ahead.length, "the creator's rows of its new epoch").toBeGreaterThanOrEqual(2);
-			const orphan = ahead.at(-1)!;
+			const orphan = requiredValue(ahead.at(-1));
 			epoch = next;
 			wire.resume();
 			// The second row reaches the Writer as soon as it has installed; its parent never does.
@@ -774,7 +789,7 @@ export async function givenBackMovesAreNotWaiting(count: number) {
 				ids.push(`block-1-${n++}`);
 				await rows.toCreator();
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			// Moves the creator never receives, then a skip install past three creator epochs: the
 			// retained rows are resolved from the frontier (never admitted) and every move is given back.
 			for (let k = 0; k < count; k++) {
@@ -782,7 +797,7 @@ export async function givenBackMovesAreNotWaiting(count: number) {
 				ids.push(`block-1-${n++}`);
 			}
 			await wire.pause();
-			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 			wire.resume();
 			await wire.caughtUp(epoch);
 			const settlement = (await writer.settlementStatus?.()) as {
@@ -904,9 +919,9 @@ export async function catchUp(moves: number, epochs: number) {
 					const value = rowValue(row);
 					published.push([value.authorSequence, value.epoch, action(value.operation)]);
 				}
-				after = page.at(-1)!.authorSequence;
+				after = requiredValue(page.at(-1)).authorSequence;
 			}
-			const author = rowValue((await writer.published(null))[0]!).author;
+			const author = rowValue((await writer.published(null))[0]).author;
 			mkdirSync(dumpDir, { recursive: true });
 			writeFileSync(
 				join(dumpDir, `plan-${moves}x${epochs}-${label}.json`),
@@ -930,7 +945,7 @@ export async function catchUp(moves: number, epochs: number) {
 				await issue();
 				await rows.toCreator();
 			}
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			// Behind: the member's rows never reach the creator; every two creator epochs it skip-installs.
 			const steps = Math.max(1, Math.floor(epochs / 2));
 			for (let step = 0; step < steps; step++) {
@@ -1179,7 +1194,7 @@ export async function backlogBoundHoldsAtInstall(offered: number) {
 			const refusals: string[] = [];
 			for (let k = 0; k < offered; k++) {
 				try {
-					await writer.issueRoom!(epoch, n++);
+					await requiredValue(writer.issueRoom).call(writer, epoch, n++);
 					accepted++;
 				} catch (error) {
 					refusals.push(String((error as Error).name ?? error));
@@ -1187,7 +1202,7 @@ export async function backlogBoundHoldsAtInstall(offered: number) {
 			}
 			// A skip install past three creator epochs retains them; the frontier proves each never admitted.
 			await wire.pause();
-			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 			wire.resume();
 			await wire.caughtUp(epoch, 600_000);
 			// The install's settlement drain resolves the retained rows; give it up to a minute.
@@ -1203,9 +1218,11 @@ export async function backlogBoundHoldsAtInstall(offered: number) {
 			const givenBack = (await status())?.undelivered.length ?? 0;
 			// One more offline move and skip install: its row is proven never admitted only if the Writer
 			// fenced its epoch first.
-			await writer.issueRoom!(epoch, n++).catch(() => undefined);
+			await requiredValue(writer.issueRoom)
+				.call(writer, epoch, n++)
+				.catch(() => undefined);
 			await wire.pause();
-			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 			wire.resume();
 			await wire.caughtUp(epoch, 600_000);
 			const afterSecond = await settled();
@@ -1262,7 +1279,9 @@ export async function admittedMovesLeaveTheBacklog(moves: number, creatorEvery: 
 	try {
 		// Rollover off: no app trigger fires in this run.
 		const { creator, writer } = await openPair(directory, {}, { movesPerAuthor: 1_000_000, idleMs: 3_600_000 });
-		const rows = rowWire(creator, writer);
+		// Ingress is asynchronous. Before each creator row, its dependencies must already
+		// include the preceding Writer rows. The pace alone cannot guarantee admission.
+		const rows = rowWire(creator, writer, true);
 		const epoch = (await creator.authorityEpoch()) ?? 0;
 		let ordinal = 0;
 		let n = 0;
@@ -1272,12 +1291,12 @@ export async function admittedMovesLeaveTheBacklog(moves: number, creatorEvery: 
 		for (let k = 0; k < moves; k++) {
 			const paced = performance.now();
 			if (k % creatorEvery === 0) {
-				await creator.issueRoom!(epoch, ordinal++);
+				await requiredValue(creator.issueRoom).call(creator, epoch, ordinal++);
 				await rows.toWriter();
 				unprovenAtEnd = 0;
 			}
 			try {
-				await writer.issueRoom!(epoch, n++);
+				await requiredValue(writer.issueRoom).call(writer, epoch, n++);
 				accepted++;
 				unprovenAtEnd++;
 			} catch (error) {
@@ -1286,21 +1305,23 @@ export async function admittedMovesLeaveTheBacklog(moves: number, creatorEvery: 
 			await rows.toCreator();
 			await sleep(Math.max(0, WRITER_PACE_MS - (performance.now() - paced)));
 		}
-		const writerAuthor = (await writer.acceptedVertices!()).find((vertex) => vertex.epoch === epoch)?.author;
-		const admitted = (await creator.acceptedVertices!()).filter((vertex) => vertex.author === writerAuthor).length;
+		const writerAuthor = rowValue((await writer.published(null))[0]).author;
+		const admitted = (await requiredValue(creator.acceptedVertices).call(creator)).filter(
+			(vertex) => vertex.author === writerAuthor
+		).length;
 		// Control: the creator falls silent; the Writer's further moves have no evidence and count.
 		let silentAccepted = 0;
 		let silentRefusal: string | undefined;
 		for (let k = 0; k < V3_ROOM_LOCAL_BACKLOG_LIMIT + creatorEvery + 8 && silentRefusal === undefined; k++) {
 			try {
-				await writer.issueRoom!(epoch, n++);
+				await requiredValue(writer.issueRoom).call(writer, epoch, n++);
 				silentAccepted++;
 			} catch (error) {
 				silentRefusal = String((error as Error).name ?? error);
 			}
 		}
 		const epochAfter = (await writer.authorityEpoch()) ?? 0;
-		const rolls = (await creator.rollover!()).events.map((event) => event.trigger);
+		const rolls = (await requiredValue(creator.rollover).call(creator)).events.map((event) => event.trigger);
 		const summary = {
 			moves,
 			creatorEvery,
@@ -1371,11 +1392,13 @@ export async function backlogCountsBatchedMoves(batch: number) {
 					deferred?: number;
 				} | null;
 			// Offline (the creator never receives them): moves made together, which Grid batches into one row.
-			const together = await Promise.allSettled(Array.from({ length: batch }, () => writer.issueRoom!(epoch, n++)));
+			const together = await Promise.allSettled(
+				Array.from({ length: batch }, () => requiredValue(writer.issueRoom).call(writer, epoch, n++))
+			);
 			const acceptedTogether = together.filter((result) => result.status === "fulfilled").length;
 			const ownRows = (await writer.published(null)).filter((row) => rowValue(row).epoch === epoch).length;
 			// A one-epoch install displaces that row; its plan write counts the Writer's backlog.
-			epoch = await rollCreator(creator, async () => undefined, ordinal);
+			epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 			await wire.caughtUp(epoch, 600_000);
 			for (let waited = 0; waited < 60_000 && !(await plan()).entries.some((entry) => entry.e >= 0); waited += 250)
 				await sleep(250);
@@ -1385,7 +1408,7 @@ export async function backlogCountsBatchedMoves(batch: number) {
 			const refusals: string[] = [];
 			for (let k = 0; k < V3_ROOM_LOCAL_BACKLOG_LIMIT + 8; k++) {
 				try {
-					await writer.issueRoom!(epoch, n++);
+					await requiredValue(writer.issueRoom).call(writer, epoch, n++);
 					acceptedAfter++;
 				} catch (error) {
 					refusals.push(String((error as Error).name ?? error));
@@ -1395,7 +1418,7 @@ export async function backlogCountsBatchedMoves(batch: number) {
 			const accepted = acceptedTogether + acceptedAfter;
 			// A skip install past three creator epochs: the window gives every undelivered move back.
 			await wire.pause();
-			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 			wire.resume();
 			await wire.caughtUp(epoch, 600_000);
 			const deadline = performance.now() + 60_000;
@@ -1490,11 +1513,11 @@ export async function deliveredReissuesLeaveTheBacklog() {
 			}
 			// Offline: moves the creator never receives, straight to the room; a skip install gives them back.
 			for (let k = 0; k < GIVEN_BACK; k++) {
-				await writer.issueRoom!(epoch, n);
+				await requiredValue(writer.issueRoom).call(writer, epoch, n);
 				ids.push(`block-1-${n++}`);
 			}
 			await wire.pause();
-			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+			for (let roll = 0; roll < 3; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 			wire.resume();
 			await wire.caughtUp(epoch, 600_000);
 			const givenBack = (
@@ -1505,7 +1528,7 @@ export async function deliveredReissuesLeaveTheBacklog() {
 			await both();
 			epoch = await rollCreator(creator, both, ordinal);
 			await wire.caughtUp(epoch, 600_000);
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			await waitFor(
 				"every reissued move admitted",
 				async () => {
@@ -1521,7 +1544,7 @@ export async function deliveredReissuesLeaveTheBacklog() {
 			);
 			await phase("reissues-admitted");
 			// Evidence: a creator row of this epoch whose causal past reaches every reissued row.
-			await creator.issueRoom!(epoch, ordinal.next++);
+			await requiredValue(creator.issueRoom).call(creator, epoch, ordinal.next++);
 			await rows.toWriter();
 			await phase("delivered");
 			// Offline again: new moves until the room refuses one at the bound.
@@ -1529,7 +1552,7 @@ export async function deliveredReissuesLeaveTheBacklog() {
 			let refusal: string | undefined;
 			while (refusal === undefined && accepted <= V3_ROOM_LOCAL_BACKLOG_LIMIT) {
 				try {
-					await writer.issueRoom!(epoch, n++);
+					await requiredValue(writer.issueRoom).call(writer, epoch, n++);
 					accepted++;
 				} catch (error) {
 					refusal = String((error as Error).name ?? error);
@@ -1705,9 +1728,9 @@ export async function profileHandBackSkipInstall(moves: number) {
 				await rows.toCreator();
 			}
 			// Offline: moves the creator never receives, straight to the room.
-			for (let k = 0; k < moves; k++) await writer.issueRoom!(epoch, n++);
+			for (let k = 0; k < moves; k++) await requiredValue(writer.issueRoom).call(writer, epoch, n++);
 			await wire.pause();
-			for (let roll = 0; roll < 2; roll++) epoch = await rollCreator(creator, async () => undefined, ordinal);
+			for (let roll = 0; roll < 2; roll++) epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 			const installA = await measured("A: retained rows resolved", moves);
 			// The next epoch: the policy offers the given-back moves again; their rows never reach the creator.
 			epoch = await rollCreator(creator, rows.toWriter, ordinal);

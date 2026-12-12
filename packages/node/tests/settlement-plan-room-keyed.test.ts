@@ -1,9 +1,11 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import * as issuance from "@ts-drp/issuance-store";
 import { issuanceSettlementPlanStorageByteLength } from "@ts-drp/issuance-store/maintenance";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // cand/int7 at 5c0e1d465, tests/app-rollover-delivery-grid-migrated-native.test.ts: the redirected Writer
@@ -62,7 +64,9 @@ const shape = (plan: Plan): string[] =>
 		return `${entry.sourceSequence}:${entry.disposition}${room === undefined ? "" : `@${room}`}`;
 	});
 
-/** The redirected Writer's plan as its receive at epoch 3 meets it: two own fences, one inherited source row. */
+/** The redirected Writer's plan as its receive at epoch 3 meets it: two own fences, one inherited source row.
+ * @returns The plan before settlement in the target room.
+ */
 function redirectedPlan(): Plan {
 	return Object.freeze({
 		entries: Object.freeze([
@@ -105,7 +109,7 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			sourceSequence: 2,
 		};
 		const base = redirectedPlan();
-		const entries = [...base.entries.slice(0, 2), own, base.entries[2]!];
+		const entries = [...base.entries.slice(0, 2), own, base.entries[2]];
 		const plan = issuance.copySettlementPlan({ ...base, entries }, scope) as Plan | undefined;
 		expect(plan === undefined ? undefined : shape(plan)).toEqual([
 			"0:expire",
@@ -115,10 +119,10 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 		]);
 		// Still one entry per row, in one order: the own row first.
 		expect(
-			issuance.copySettlementPlan({ ...base, entries: [...base.entries.slice(0, 2), base.entries[2]!, own] }, scope)
+			issuance.copySettlementPlan({ ...base, entries: [...base.entries.slice(0, 2), base.entries[2], own] }, scope)
 		).toBeUndefined();
 		expect(
-			issuance.copySettlementPlan({ ...base, entries: [...base.entries, base.entries[2]!] }, scope)
+			issuance.copySettlementPlan({ ...base, entries: [...base.entries, base.entries[2]] }, scope)
 		).toBeUndefined();
 		expect(
 			issuance.copySettlementPlan(
@@ -148,10 +152,10 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			sourceObjectId: SOURCE_ROOM,
 		});
 		expect(effect).toBeDefined();
-		const next = issuance.applySettlementPlanEffect(plan!, effect!, 7);
+		const next = issuance.applySettlementPlanEffect(expectPresent(plan), expectPresent(effect), 7);
 		expect(next?.entries.map((entry) => entry.replacementSequence)).toEqual([null, 7]);
 		const ownEffect = issuance.copySettlementPlanEffect({ kind: "replacement", sourceSequence: 2 });
-		const ownNext = issuance.applySettlementPlanEffect(plan!, ownEffect!, 8);
+		const ownNext = issuance.applySettlementPlanEffect(expectPresent(plan), expectPresent(ownEffect), 8);
 		expect(ownNext?.entries.map((entry) => entry.replacementSequence)).toEqual([8, null]);
 	});
 
@@ -164,9 +168,10 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			"2:expire",
 			`2:inherited@${SOURCE_ROOM}`,
 		]);
-		expect(plan!.entries[2]!.sourceDigest).toEqual(digest(0x42));
-		expect(plan!.entries[2]!.sourceContextDigest).toEqual(context.digest);
-		expect(plan!.entries[3]!.sourceDigest).toEqual(digest(0x12));
+		assertPresent(plan);
+		expect(plan.entries[2].sourceDigest).toEqual(digest(0x42));
+		expect(plan.entries[2].sourceContextDigest).toEqual(context.digest);
+		expect(plan.entries[3].sourceDigest).toEqual(digest(0x12));
 	});
 
 	it("the next install merges an own displaced row beside the inherited source row at its ordinal", async () => {
@@ -181,8 +186,8 @@ describe("settlement plan keys an entry by its row's room and sequence (redirect
 			])
 		);
 		expect(shape(merged)).toEqual(["0:expire", "1:expire", "2:rebase", `2:inherited@${SOURCE_ROOM}`]);
-		expect(merged.entries[2]!.sourceDigest).toEqual(digest(0x42));
-		expect(merged.entries[3]!.sourceDigest).toEqual(digest(0x12));
+		expect(merged.entries[2].sourceDigest).toEqual(digest(0x42));
+		expect(merged.entries[3].sourceDigest).toEqual(digest(0x12));
 	});
 });
 
@@ -198,7 +203,7 @@ function liveFunction(name: string): string {
 	};
 	visit(liveParsed);
 	if (found.length !== 1) throw Error(`PRIVATE_FUNCTION_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(liveParsed);
+	return found[0].getText(liveParsed);
 }
 
 const FENCE = "$drp.author-fence.v1";
@@ -207,7 +212,17 @@ const ANCHOR = "anchor-epoch-2";
 async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 	// The target's own rows: fences 0 (epoch 1) and 1 (epoch 2) in custody, and fence 2, the current fence of
 	// the closing epoch 2. Their digests are the entries' (0x40, 0x41) and a new one (0x42).
-	const issuedRow = (sequence: number, fill: number) =>
+	const issuedRow = (
+		sequence: number,
+		fill: number
+	): Readonly<{
+		objectId: "peer:target-room";
+		author: string;
+		authorSequence: number;
+		canonicalPreimageBytes: Uint8Array;
+		signature: Uint8Array<ArrayBuffer>;
+		digest: Uint8Array;
+	}> =>
 		Object.freeze({
 			objectId: TARGET_ROOM,
 			author: AUTHOR,
@@ -227,15 +242,22 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 		})
 	);
 	let stored: Plan = redirectedPlan();
-	const read = async () => ({ rows: { issued, outbox, plans: [stored], lineages: [] } });
+	const read = (): Promise<{
+		rows: { issued: typeof issued; outbox: typeof outbox; plans: Plan[]; lineages: never[] };
+	}> => Promise.resolve({ rows: { issued, outbox, plans: [stored], lineages: [] } });
 	const store = {
-		transactWriteSettlementPlan: async (input: { expectedRevision: number | null; plan: Plan; scope: unknown }) => {
-			const captured = issuance.captureSettlementPlanWriteInput(input);
-			if (captured.expectedRevision !== stored.revision) throw Error("revision changed");
-			issuance.assertSettlementPlanProgressTransition(stored as never, captured.plan, undefined);
-			stored = captured.plan as unknown as Plan;
-			return stored;
-		},
+		transactWriteSettlementPlan: (input: {
+			expectedRevision: number | null;
+			plan: Plan;
+			scope: unknown;
+		}): Promise<Plan> =>
+			new Promise((resolve) => {
+				const captured = issuance.captureSettlementPlanWriteInput(input);
+				if (captured.expectedRevision !== stored.revision) throw Error("revision changed");
+				issuance.assertSettlementPlanProgressTransition(stored as never, captured.plan, undefined);
+				stored = captured.plan as unknown as Plan;
+				resolve(stored);
+			}),
 	};
 	const payload = {
 		provenance: { objectId: TARGET_ROOM, epoch: 2, anchorDigest: ANCHOR, blueprintDigest: "blueprint" },
@@ -256,34 +278,56 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 	};
 	const targetTrust = { objectId: TARGET_ROOM, genesisAnchorDigest: "genesis", currentEpoch: 3, profileId: "profile" };
 	const contextFor = {
-		currentRegistration: () => true,
-		readCreatorSettlementSourceAnchor: () => ({ anchorPreimage: encodeCanonical({ aclDigest: "acl" }) }),
+		currentRegistration: (): boolean => true,
+		readCreatorSettlementSourceAnchor: (): { anchorPreimage: Uint8Array } => ({
+			anchorPreimage: encodeCanonical({ aclDigest: "acl" }),
+		}),
 		decodeCanonical,
 		encodeCanonical,
-		openCanonicalLatchedAclSnapshot: () => ({ ok: true, snapshot: {} }),
-		authorizeLatchedApplicationWrite: () => ({ ok: true, authorized: true }),
-		inspectCreatorClosedCutSuccessorBinding: () => ({ ok: false }),
-		creatorOriginalIssuanceStore: () => store,
-		durableIssuancePruningMaintenanceForStore: () => ({ readBoundedRecoveryCensus: read }),
+		openCanonicalLatchedAclSnapshot: (): { ok: boolean; snapshot: object } => ({ ok: true, snapshot: {} }),
+		authorizeLatchedApplicationWrite: (): { ok: boolean; authorized: boolean } => ({ ok: true, authorized: true }),
+		inspectCreatorClosedCutSuccessorBinding: (): { ok: boolean } => ({ ok: false }),
+		creatorOriginalIssuanceStore: (): typeof store => store,
+		durableIssuancePruningMaintenanceForStore: (): { readBoundedRecoveryCensus: typeof read } => ({
+			readBoundedRecoveryCensus: read,
+		}),
 		ISSUANCE_RETIREMENT_LIMITS: { maxRows: 4096 },
 		AHE_BOUNDED_READ_LIMITS: { maxUnionBytes: 1 << 24 },
-		sameScope: (left: typeof scope, right: typeof scope) =>
+		sameScope: (left: typeof scope, right: typeof scope): boolean =>
 			left.author === right.author && left.objectId === right.objectId,
-		captureCreatorSourceContext: () => context,
-		openCreatorSourceCustody: () => undefined,
-		captureCreatorSourceCompletion: () => {
+		captureCreatorSourceContext: (): Readonly<{
+			digest: Uint8Array;
+			exactCanonicalContextBytes: Uint8Array<ArrayBuffer>;
+		}> => context,
+		openCreatorSourceCustody: (): undefined => undefined,
+		captureCreatorSourceCompletion: (): never => {
 			throw Error("no completion in this receive");
 		},
 		lowerHexDigest: hex,
-		refreshSettlementSourceAuthorities: () => undefined,
-		prepareCreatorRetainedSourceContracts: async () => new Map(),
-		resolveVerifiedCreatorHistoricalIssuance: () => undefined,
-		captureCreatorMemberFrontier: () => undefined,
+		refreshSettlementSourceAuthorities: (): undefined => undefined,
+		prepareCreatorRetainedSourceContracts: (): Promise<Map<unknown, unknown>> => Promise.resolve(new Map()),
+		resolveVerifiedCreatorHistoricalIssuance: (): undefined => undefined,
+		captureCreatorMemberFrontier: (): undefined => undefined,
 		ObjectFreeze: Object.freeze,
 		sameBytes,
-		authenticateRetainedSourceVertex: () => undefined,
+		authenticateRetainedSourceVertex: (): undefined => undefined,
 		// Fences 0 and 1 are of older epochs (displaced); fence 2 is the closing epoch's current fence.
-		classifyRebaseRow: (_registration: unknown, row: { authorSequence: number; digest: Uint8Array }) => {
+		classifyRebaseRow: (
+			_registration: unknown,
+			row: { authorSequence: number; digest: Uint8Array }
+		): {
+			row: { authorSequence: number; digest: Uint8Array };
+			kind: string;
+			authenticated: {
+				digest: string;
+				admitted: { epoch: number; anchor: string };
+				vertex: {
+					epoch: number;
+					anchor: string;
+					operation: { action: string; fenceSequence: number; version: number };
+				};
+			};
+		} => {
 			const epoch = row.authorSequence === 2 ? 2 : row.authorSequence + 1;
 			return {
 				row,
@@ -299,12 +343,12 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 				},
 			};
 		},
-		validRebaseRow: () => true,
-		snapshotClosedRecord: (value: unknown) => value,
+		validRebaseRow: (): boolean => true,
+		snapshotClosedRecord: (value: unknown): unknown => value,
 		AUTHOR_FENCE_ACTION: FENCE,
-		displacedSourceFor: () => undefined,
-		settlementSourceAuthorityRecordFor: () => undefined,
-		rebaseIntents: () => [],
+		displacedSourceFor: (): undefined => undefined,
+		settlementSourceAuthorityRecordFor: (): undefined => undefined,
+		rebaseIntents: (): never[] => [],
 		Uint8ArrayConstructor: Uint8Array,
 		copySettlementPlan: issuance.copySettlementPlan,
 		normalizeSettlementSourceAuthorities: issuance.normalizeSettlementSourceAuthorities,
@@ -316,7 +360,7 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 	const js = ts.transpileModule(
 		`${liveFunction("retainCreatorAcceptedSourceCustody")}
 		retainCreatorAcceptedSourceCustody(data.registration, data.targetTrust, new Uint8Array([9]));`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	try {
 		await (Function(
@@ -341,9 +385,9 @@ function closure(name: string): string {
 		ts.forEachChild(node, visit);
 	};
 	visit(roomParsed);
-	if (found.length !== 1 || found[0]!.initializer === undefined)
+	if (found.length !== 1 || found[0].initializer === undefined)
 		throw Error(`PRIVATE_CLOSURE_NOT_UNIQUE:${name}:${found.length}`);
-	return `const ${name} = ${found[0]!.initializer.getText(roomParsed)};`;
+	return `const ${name} = ${found[0].initializer.getText(roomParsed)};`;
 }
 const mergeCode = ["settlementWindowExpired", "completedSettlementSourcesPruned", "mergedSettlementPlan"]
 	.map(closure)
@@ -369,25 +413,30 @@ async function merge(
 		V3_SETTLEMENT_OWN_WINDOW_EPOCHS: 4,
 		settlementScope: scope,
 		sourceMaterial: Object.freeze({ room: SOURCE_ROOM }),
-		migrationInviteAuthority: (material: { room: string }) => ({ objectId: material.room }),
-		settlementDisposition: (displaced: { intents: readonly unknown[] }) =>
+		migrationInviteAuthority: (material: { room: string }): { objectId: string } => ({ objectId: material.room }),
+		settlementDisposition: (displaced: { intents: readonly unknown[] }): "rebase" | undefined =>
 			displaced.intents.length === 0 ? undefined : "rebase",
-		bytes: (value: Uint8Array) => value,
+		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
 		encodeCanonical,
 		decodeCanonical,
-		sameSettlementEntry: (left: Entry, right: Entry) => left === right,
+		sameSettlementEntry: (left: Entry, right: Entry): boolean => left === right,
 		settlementSourceContextsForEntries: issuance.settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities: issuance.normalizeSettlementSourceAuthorities,
 		issuanceStore: {
-			readIssued: async (_scope: unknown, sequence: number) => {
+			readIssued: (
+				_scope: unknown,
+				sequence: number
+			): Promise<{ authorSequence: number; envelope: { canonicalPreimageBytes: Uint8Array } } | null> => {
 				const epoch = rows.get(sequence);
-				return epoch === undefined
-					? null
-					: {
-							authorSequence: sequence,
-							envelope: { canonicalPreimageBytes: encodeCanonical({ epoch, logicalTime: sequence }) },
-						};
+				return Promise.resolve(
+					epoch === undefined
+						? null
+						: {
+								authorSequence: sequence,
+								envelope: { canonicalPreimageBytes: encodeCanonical({ epoch, logicalTime: sequence }) },
+							}
+				);
 			},
 		},
 	};
@@ -403,7 +452,7 @@ async function merge(
 				reissueOrigins: undefined,
 			})(undefined, undefined);
 		})();`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	const sources = scan.map((row) => ({
 		author: scope.author,

@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 import {
 	attachPresentationIntents,
 	createPresentationOverlay,
@@ -89,13 +91,31 @@ function vertex(
 
 // Drives the overlay exactly as v3-room does: durable commit first, then the
 // atomic confirm; seals install a new authenticated base and change epoch.
-function harness(localAuthor = "local", remotePendingTimeoutMilliseconds = 1_000) {
+function harness(
+	localAuthor = "local",
+	remotePendingTimeoutMilliseconds = 1_000
+): {
+	overlay: ReturnType<typeof createPresentationOverlay<State>>;
+	events: V3RoomPresentationEvent[];
+	views: State[];
+	durableProjection(): State;
+	durableVertices(): Vertex[];
+	base(): State;
+	epoch(): number;
+	advance(milliseconds: number): void;
+	admit(
+		added: readonly Vertex[],
+		at?: number,
+		replaces?: ReadonlyMap<string, { sourceDigest: string; fromIntent: number; throughIntent: number }>
+	): void;
+	seal(): void;
+} {
 	let base = EMPTY;
 	let epoch = 0;
 	let durable: Vertex[] = [];
 	let projection = fold(base, []);
 	let clock = 0;
-	const timers: { at: number; callback: () => void; cancelled: boolean }[] = [];
+	const timers: { at: number; callback(): void; cancelled: boolean }[] = [];
 	const events: V3RoomPresentationEvent[] = [];
 	const views: State[] = [];
 	const overlay = createPresentationOverlay<State>({
@@ -106,7 +126,7 @@ function harness(localAuthor = "local", remotePendingTimeoutMilliseconds = 1_000
 			onSpeculativeProjection: (view) => views.push(view),
 		},
 		batchableOperationActions: ["place"],
-		durable: () => ({ projection, epoch, rows: () => durable.flatMap((row) => row.rows) }),
+		durable: () => ({ projection, epoch, rows: (): PresentationRow[] => durable.flatMap((row) => row.rows) }),
 		project: (rows) => fold(base, rows),
 		now: () => clock,
 		setTimer: (callback, milliseconds) => {
@@ -122,10 +142,10 @@ function harness(localAuthor = "local", remotePendingTimeoutMilliseconds = 1_000
 		overlay,
 		events,
 		views,
-		durableProjection: () => projection,
-		durableVertices: () => durable,
-		base: () => base,
-		epoch: () => epoch,
+		durableProjection: (): State => projection,
+		durableVertices: (): Vertex[] => durable,
+		base: (): State => base,
+		epoch: (): number => epoch,
 		advance(milliseconds: number): void {
 			clock += milliseconds;
 			for (const timer of timers.splice(0)) {
@@ -134,7 +154,12 @@ function harness(localAuthor = "local", remotePendingTimeoutMilliseconds = 1_000
 				else timers.push(timer);
 			}
 		},
-		/** Durable admission of `added` in the given authoritative order position (index into durable order). */
+		/**
+		 * Durable admission of `added` in the given authoritative order position (index into durable order).
+		 * @param added - Newly admitted vertices.
+		 * @param at - Insertion index, defaulting to the end.
+		 * @param replaces - Intent ranges superseded by each vertex.
+		 */
 		admit(
 			added: readonly Vertex[],
 			at?: number,
@@ -177,7 +202,7 @@ describe("speculative presentation overlay", () => {
 	it("shows a local move at once and converges atomically when durable admission accepts it", () => {
 		const h = harness();
 		const durableCalls: unknown[] = [];
-		const id = h.overlay.addLocal(op("b", 1), 3, { durable: (value) => durableCalls.push(value) })!;
+		const id = expectPresent(h.overlay.addLocal(op("b", 1), 3, { durable: (value) => durableCalls.push(value) }));
 		expect(h.overlay.projection().blocks.b).toBe("1:local");
 		expect(h.durableProjection().blocks.b).toBeUndefined();
 		expect(h.events.map((event) => event.kind)).toEqual(["pending", "visible"]);
@@ -196,7 +221,7 @@ describe("speculative presentation overlay", () => {
 
 	it("does not confirm a local move from an unrelated row at the same logical time", () => {
 		const h = harness();
-		const id = h.overlay.addLocal(op("b", 1), 3)!;
+		const id = expectPresent(h.overlay.addLocal(op("b", 1), 3));
 		h.overlay.bindLocal(id, 5);
 		h.admit([vertex("local", 5, Object.freeze({ action: "place", id: "join", x: 0 }))]);
 		expect(h.overlay.pending().map((entry) => entry.id)).toEqual([id]);
@@ -207,7 +232,9 @@ describe("speculative presentation overlay", () => {
 		const h = harness();
 		const rolled: unknown[] = [];
 		const refusal = new TypeError("v3 room new operation is not authorized: authorization-rejected");
-		const id = h.overlay.addLocal(op("b", 1), 3, { rolledBack: (reason, error) => rolled.push([reason, error]) })!;
+		const id = expectPresent(
+			h.overlay.addLocal(op("b", 1), 3, { rolledBack: (reason, error) => rolled.push([reason, error]) })
+		);
 		h.overlay.settleLocal(id, { ok: false, reason: "refused", error: refusal });
 		expect(rolled).toEqual([["refused", refusal]]);
 		expect(h.overlay.projection()).toBe(h.durableProjection());
@@ -218,8 +245,8 @@ describe("speculative presentation overlay", () => {
 	it("hides a move the pure fold refuses and never shows it", () => {
 		const h = harness();
 		const visible: unknown[] = [];
-		const id = h.overlay.addLocal(op("bad", -1), 3, { visible: (entry) => visible.push(entry) })!;
-		const good = h.overlay.addLocal(op("good", 2), 3)!;
+		const id = expectPresent(h.overlay.addLocal(op("bad", -1), 3, { visible: (entry) => visible.push(entry) }));
+		const good = expectPresent(h.overlay.addLocal(op("good", 2), 3));
 		expect(h.overlay.pending().map((entry) => [entry.id, entry.visible])).toEqual([
 			[id, false],
 			[good, true],
@@ -302,7 +329,7 @@ describe("speculative presentation overlay", () => {
 
 	it("re-bases on reorder: the overlay may predict a different winner but converges to the durable order", () => {
 		const h = harness();
-		const id = h.overlay.addLocal(op("x", 1), 10)!;
+		const id = expectPresent(h.overlay.addLocal(op("x", 1), 10));
 		const remote = vertex("peer", 12, op("x", 2));
 		h.overlay.addRemoteVertex({
 			author: "peer",
@@ -327,7 +354,7 @@ describe("speculative presentation overlay", () => {
 	it("keeps an unsigned local move across an epoch transition and re-bases it on the new authenticated base", () => {
 		const h = harness();
 		h.admit([vertex("peer", 4, op("old", 1))]);
-		const id = h.overlay.addLocal(op("next", 3), 6)!;
+		const id = expectPresent(h.overlay.addLocal(op("next", 3), 6));
 		h.seal();
 		expect(h.overlay.pending().map((entry) => entry.id)).toEqual([id]);
 		expect(h.overlay.projection().blocks).toEqual({ old: "1:peer", next: "3:local" });
@@ -440,7 +467,7 @@ describe("speculative presentation overlay", () => {
 						hookCalls.set(id, calls);
 					}
 				} else if (action === 1 && locals.length > 0) {
-					const local = locals[random(locals.length)]!;
+					const local = locals[random(locals.length)];
 					if (local.bound === undefined) {
 						local.bound = logical;
 						logical += 2;
@@ -448,8 +475,8 @@ describe("speculative presentation overlay", () => {
 					}
 				} else if (action === 2 && locals.some((local) => local.bound !== undefined)) {
 					const index = locals.findIndex((local) => local.bound !== undefined);
-					const local = locals.splice(index, 1)[0]!;
-					const issued = vertex("local", local.bound!, local.operation, h.epoch());
+					const local = locals.splice(index, 1)[0];
+					const issued = vertex("local", expectPresent(local.bound), local.operation, h.epoch());
 					h.admit([issued], random(h.durableVertices().length + 1));
 					const refused = !h.durableVertices().includes(issued);
 					// Atomic confirmation: once durable, it is never also pending (no double apply).
@@ -462,7 +489,7 @@ describe("speculative presentation overlay", () => {
 						refused ? { ok: false, reason: "projection-refused", error: new TypeError("refused") } : { ok: true }
 					);
 				} else if (action === 3 && locals.length > 0) {
-					const local = locals.splice(random(locals.length), 1)[0]!;
+					const local = locals.splice(random(locals.length), 1)[0];
 					h.overlay.settleLocal(local.id, { ok: false, reason: "refused", error: new TypeError("refused") });
 				} else if (action === 4) {
 					const remote = vertex(`peer${random(2)}`, logical + random(4), operation, h.epoch());
@@ -484,7 +511,7 @@ describe("speculative presentation overlay", () => {
 							operation,
 						});
 				} else if (action === 5 && remotes.length > 0) {
-					const remote = remotes.splice(random(remotes.length), 1)[0]!;
+					const remote = remotes.splice(random(remotes.length), 1)[0];
 					if (remote.epoch === h.epoch()) h.admit([remote], random(h.durableVertices().length + 1));
 				} else if (action === 6) {
 					h.seal();
@@ -548,7 +575,7 @@ describe("speculative presentation overlay", () => {
 
 describe("presentation isolation", () => {
 	it("never writes to the durable snapshot it reads", () => {
-		const durableRows = Object.freeze([vertex("peer", 2, op("d", 1)).rows[0]!]);
+		const durableRows = Object.freeze([vertex("peer", 2, op("d", 1)).rows[0]]);
 		const projection = fold(EMPTY, durableRows);
 		let reads = 0;
 		const overlay = createPresentationOverlay<State>({
@@ -565,7 +592,7 @@ describe("presentation isolation", () => {
 			clearTimer: () => undefined,
 		});
 		const before = JSON.stringify([durableRows, projection]);
-		const id = overlay.addLocal(op("l", 2), 3)!;
+		const id = expectPresent(overlay.addLocal(op("l", 2), 3));
 		const caller = { action: "place", id: "m", x: 1 };
 		overlay.addLocal(caller, 3);
 		caller.x = 9; // later caller mutation cannot reach the shown copy
@@ -669,9 +696,11 @@ describe("presentation isolation", () => {
 		// The active-plane entry, the sealed-plane entry (decision row 126) and their shared checks.
 		const declarations = ["speculateV3IngressVertex", "speculateV3SealedIngressVertex", "speculateOnPlane"].map(
 			(name) =>
-				file.statements.find(
-					(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
-				)!
+				expectPresent(
+					file.statements.find(
+						(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
+					)
+				)
 		);
 		const writes: string[] = [];
 		const visit = (node: ts.Node): void => {
@@ -710,16 +739,16 @@ describe("presentation isolation", () => {
 			.outputText.replace(/^export /gmu, "");
 		const guard = <T extends object>(value: T): T =>
 			new Proxy(value, {
-				set: () => {
+				set: (): never => {
 					throw new Error("write");
 				},
-				defineProperty: () => {
+				defineProperty: (): never => {
 					throw new Error("write");
 				},
-				deleteProperty: () => {
+				deleteProperty: (): never => {
 					throw new Error("write");
 				},
-				get: (target, key, receiver) => {
+				get: (target, key, receiver): unknown => {
 					const selected = Reflect.get(target, key, receiver);
 					return typeof selected === "object" && selected !== null ? guard(selected) : selected;
 				},
@@ -747,26 +776,44 @@ describe("presentation isolation", () => {
 		const bindings = {
 			ObjectFreeze: Object.freeze,
 			v3HandleRegistrations: new Map([["plane", registration]]),
-			currentRegistration: () => true,
+			currentRegistration: (): boolean => true,
 			MessageType: { MESSAGE_TYPE_V3_ENVELOPE: 9 },
-			isInstanceOf: (value: unknown) => value instanceof Uint8Array,
+			isInstanceOf: (value: unknown): boolean => value instanceof Uint8Array,
 			Uint8ArrayConstructor: Uint8Array,
-			copyDetachedBytes: (value: Uint8Array) => new Uint8Array(value),
+			copyDetachedBytes: (value: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(value),
 			V3Envelope: {
-				decode: () => ({ canonicalPreimage: Uint8Array.of(1), signature: Uint8Array.of(2) }),
-				encode: () => ({ finish: () => Uint8Array.of(3) }),
+				decode: (): { canonicalPreimage: Uint8Array<ArrayBuffer>; signature: Uint8Array<ArrayBuffer> } => ({
+					canonicalPreimage: Uint8Array.of(1),
+					signature: Uint8Array.of(2),
+				}),
+				encode: (): { finish(): Uint8Array<ArrayBuffer> } => ({
+					finish: (): Uint8Array<ArrayBuffer> => Uint8Array.of(3),
+				}),
 			},
-			sameBytes: () => true,
-			extractAuthorizedV3Vertex: () => {
+			sameBytes: (): boolean => true,
+			extractAuthorizedV3Vertex: (): {
+				ok: boolean;
+				vertex: {
+					author: string;
+					epoch: number;
+					logicalTime: number;
+					operation: { action: string };
+					digest: Uint8Array<ArrayBuffer>;
+					dependencies: never[];
+				};
+			} => {
 				extracted += 1;
 				return { ok: true, vertex: admitted };
 			},
-			digestReceivedVertexPreimage: () => new Uint8Array(32).fill(7),
-			resolveV3AuthorizedAuthor: () => ({ bytes: new Uint8Array(32), format: "raw" }),
-			lowerHexDigest: () => "07".repeat(32),
-			isControlOperation: () => false,
-			aclOperation: () => null,
-			isV3ApplicationAuthorAuthorized: () => true,
+			digestReceivedVertexPreimage: (): Uint8Array<ArrayBuffer> => new Uint8Array(32).fill(7),
+			resolveV3AuthorizedAuthor: (): { bytes: Uint8Array<ArrayBuffer>; format: string } => ({
+				bytes: new Uint8Array(32),
+				format: "raw",
+			}),
+			lowerHexDigest: (): string => "07".repeat(32),
+			isControlOperation: (): boolean => false,
+			aclOperation: (): null => null,
+			isV3ApplicationAuthorAuthorized: (): boolean => true,
 			sealIngressKeeps: new WeakMap(),
 		};
 		const speculate = new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js}`)(bindings);
@@ -797,7 +844,7 @@ describe("presentation isolation", () => {
 			localAuthor: "local",
 			options: {},
 			batchableOperationActions: ["place"],
-			durable: () => ({ projection, epoch: 0, rows: () => durableRows }),
+			durable: () => ({ projection, epoch: 0, rows: (): readonly PresentationRow[] => durableRows }),
 			project: (rows) => fold(EMPTY, rows),
 			now: () => 0,
 			setTimer: () => 0,
@@ -817,21 +864,26 @@ describe("presentation isolation", () => {
 		const detach = attachPresentationIntents({
 			overlay,
 			channel: {
-				publish: async (frame) => {
-					expect([frame.class, frame.key]).toEqual(["reliable-unordered", null]);
-					published.push(frame.payload);
-					return true;
-				},
+				publish: (frame) =>
+					new Promise((resolve) => {
+						expect([frame.class, frame.key]).toEqual(["reliable-unordered", null]);
+						published.push(frame.payload);
+						resolve(true);
+					}),
 				subscribe: (listener) => {
 					deliver = listener as typeof deliver;
-					return () => (deliver = undefined);
+					return (): undefined => (deliver = undefined);
 				},
 			},
 			key: "intent",
 			localAuthor: "local",
 			authorForPeer: (peerId) => (peerId === "peer-id" ? "peer" : peerId === "self-id" ? "local" : undefined),
 		});
-		const frame = (sender: string, payload: unknown, key: string | null = null) => ({
+		const frame = (
+			sender: string,
+			payload: unknown,
+			key: string | null = null
+		): { class: "reliable-unordered"; key: string | null; payload: Uint8Array; sequence: number; sender: string } => ({
 			class: "reliable-unordered" as const,
 			key,
 			payload: encodeCanonical(payload),
@@ -840,24 +892,25 @@ describe("presentation isolation", () => {
 		});
 		const header = { channel: "intent", version: 1, session: "0123456789abcdef" };
 		const intent = { ...header, kind: "intent", id: 1, logicalTime: 4, operation: op("i", 1) };
-		deliver!(frame("stranger", intent));
-		deliver!(frame("self-id", intent));
-		deliver!(frame("peer-id", { ...intent, channel: "other" }));
-		deliver!(frame("peer-id", intent, "keyed"));
-		deliver!(frame("peer-id", { ...intent, session: "short" }));
-		deliver!(frame("peer-id", { ...intent, operation: { action: "acl", kind: "grant" } }));
-		deliver!({ ...frame("peer-id", intent), payload: Uint8Array.of(0xff) });
+		assertPresent(deliver);
+		deliver(frame("stranger", intent));
+		deliver(frame("self-id", intent));
+		deliver(frame("peer-id", { ...intent, channel: "other" }));
+		deliver(frame("peer-id", intent, "keyed"));
+		deliver(frame("peer-id", { ...intent, session: "short" }));
+		deliver(frame("peer-id", { ...intent, operation: { action: "acl", kind: "grant" } }));
+		deliver({ ...frame("peer-id", intent), payload: Uint8Array.of(0xff) });
 		expect(overlay.pending()).toEqual([]);
-		deliver!(frame("peer-id", intent));
+		deliver(frame("peer-id", intent));
 		expect(overlay.pending().map((entry) => [entry.source, entry.author, entry.vertexDigest])).toEqual([
 			["remote-intent", "peer", undefined],
 		]);
 		expect(overlay.projection()).not.toBe(projection);
 		expect(projection.count).toBe(0);
-		deliver!(frame("peer-id", { ...header, kind: "withdraw", id: 1 }));
+		deliver(frame("peer-id", { ...header, kind: "withdraw", id: 1 }));
 		expect(overlay.projection()).toBe(projection);
 		// Local moves announce an intent and a withdrawal on refusal, keyless and namespaced.
-		const id = overlay.addLocal(op("mine", 2), 3)!;
+		const id = expectPresent(overlay.addLocal(op("mine", 2), 3));
 		overlay.settleLocal(id, { ok: false, reason: "refused", error: new TypeError("refused") });
 		expect(published).toHaveLength(2);
 		const { decodeCanonical } = await import("@ts-drp/canonical");
@@ -903,7 +956,7 @@ describe("closed-epoch display", () => {
 			...(closedEpoch ? { closedEpoch: true as const } : {}),
 		});
 	const replacementOf = (source: Vertex, logicalTime: number, epoch: number): Vertex =>
-		vertex(source.author, logicalTime, source.rows[0]!.operation, epoch, 9);
+		vertex(source.author, logicalTime, source.rows[0].operation, epoch, 9);
 
 	it("[RED] keeps a closed-epoch row across the epoch change and confirms it by its replacement, never counting it twice", () => {
 		const kept = harness("local", 10_000);

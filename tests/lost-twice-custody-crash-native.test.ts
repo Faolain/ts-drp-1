@@ -8,8 +8,8 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
 // G28 for lost-twice custody (fix/lost-twice-replacement-dependency): the mutate fork dies by SIGKILL
 // immediately AFTER the real SQLite COMMIT of the plan write in which a completed replacement entry
@@ -136,7 +136,7 @@ it.runIf(INNER)(
 				statements.set(statement, { database: this, sql });
 				return statement;
 			};
-			StatementSync.prototype.run = function (...args: any[]) {
+			StatementSync.prototype.run = function (...args: unknown[]) {
 				const result = Reflect.apply(run, this, args) as ReturnType<typeof run>,
 					source = statements.get(this);
 				if (

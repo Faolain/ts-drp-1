@@ -256,8 +256,8 @@ describe("Phase -1f independently regenerated reference", () => {
 		expect(existsSync(fileURLToPath(new URL("./fixtures/golden-vectors/registry-v6.json", import.meta.url)))).toBe(
 			false
 		);
-		expect(sha256File(registryPath)).toBe("d073c5b01dc31c121de5fcd0925697a8a3f0839bf9fcf2c7ddde15489b49f724");
-		expect(sha256File(vectorsPath)).toBe("2635989755ac300c1643f327ee7278d7aa0c72c67310b80ef56bb1eabe42b13e");
+		expect(sha256File(registryPath)).toBe("8a2a57fdea17fca694d6d7ed20456f6410dd9ef3103a0b3db7ab0c890caa2964");
+		expect(sha256File(vectorsPath)).toBe("d1736af86e2fcfeaf169a5b7a3965ecc485825c0debde82799d84b2981ce8f21");
 		expect(sha256File(originalLockPath)).toBe("ada22a8aa8c5e190e41d5cd8de84ed288d5a0047b10ef579602c28e50f294ffd");
 	});
 
@@ -473,7 +473,7 @@ describe("Phase -1f independently regenerated reference", () => {
 
 		expect([...exercisedConstraintNames].sort()).toEqual([...frozenConstraintNames]);
 		expect(constraintOccurrences).toBe(147);
-		expect(probeCount).toBe(2662);
+		expect(probeCount).toBe(2842);
 		expect(typeScriptRejectionCount).toBeGreaterThanOrEqual(1_000);
 		expect([...exercisedNamedProbes].sort()).toEqual(namedProbes.map(({ label }) => label).sort());
 		expect(

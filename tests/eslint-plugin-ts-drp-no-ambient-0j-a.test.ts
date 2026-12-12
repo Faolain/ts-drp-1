@@ -1,8 +1,8 @@
-import tsParser from "@typescript-eslint/parser";
 import { Linter } from "eslint";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parser as tsParser } from "typescript-eslint";
 import { describe, expect, it } from "vitest";
 
 import contract from "./fixtures/phase-0j-a/no-ambient-contract.json" with { type: "json" };

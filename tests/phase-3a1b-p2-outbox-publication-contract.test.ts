@@ -535,14 +535,17 @@ describe("D.93.29 Seam 2 shared durable publication contract", () => {
 			"./conformance": { import: "./dist/src/conformance.js", types: "./dist/src/conformance.d.ts" },
 			"./maintenance": { import: "./dist/src/maintenance.js", types: "./dist/src/maintenance.d.ts" },
 		});
+		// The D.109c parity census requires both adapters to own their maintenance export.
+		for (const manifest of [nodeManifest, browserManifest]) {
+			expect(Object.hasOwn(manifest.exports ?? {}, "./maintenance")).toBe(true);
+		}
 		expect(Object.keys((nodeManifest.exports as Record<string, unknown>) ?? {}).sort()).toEqual([
 			".",
+			"./durable-worker",
 			"./issuance",
 			"./issuance-maintenance",
 			"./live-journal",
-			...(Object.hasOwn((nodeManifest.exports as Record<string, unknown>) ?? {}, "./maintenance")
-				? ["./maintenance"]
-				: []),
+			"./maintenance",
 			// ea4eb158: the Node room-head, seal evidence/vote and shared v3 room host subpaths.
 			"./room-head",
 			"./seal-evidence",
@@ -552,12 +555,11 @@ describe("D.93.29 Seam 2 shared durable publication contract", () => {
 		]);
 		expect(Object.keys((browserManifest.exports as Record<string, unknown>) ?? {}).sort()).toEqual([
 			".",
+			"./archive",
 			"./issuance",
 			"./issuance-maintenance",
 			"./live-journal",
-			...(Object.hasOwn((browserManifest.exports as Record<string, unknown>) ?? {}, "./maintenance")
-				? ["./maintenance"]
-				: []),
+			"./maintenance",
 			// ea4eb158: the browser room-head and seal-signing subpaths.
 			"./room-head",
 			"./seal-evidence",
@@ -590,17 +592,28 @@ describe("D.93.29 Seam 2 shared durable publication contract", () => {
 			"IssuanceVerifiedOnceText",
 			"MAXIMUM_DURABLE_ISSUANCE_PAGE_LIMIT",
 			"MAXIMUM_DURABLE_ISSUANCE_SCOPE_UTF16_UNITS",
+			"MAXIMUM_DURABLE_ISSUE_BATCH_COMMITS",
+			"SETTLEMENT_HAND_BACK_LIMITS",
+			"SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES",
 			"SETTLEMENT_REPLACEMENT_DIGEST_LIMITS",
 			"SETTLEMENT_REPLACEMENT_MAX_INTENTS",
+			"SETTLEMENT_SOURCE_AUTHORITY_DOMAIN",
+			"SETTLEMENT_SOURCE_AUTHORITY_LIMITS",
 			"applySettlementPlanEffect",
+			"applySettlementPlanEffects",
+			"assertDurableIssueBatchEffects",
 			"assertDurableIssueScope",
 			"assertSettlementPlanProgressTransition",
+			"captureDurableIssueBatchInput",
 			"captureSettlementPlanWriteInput",
 			"classifyDurableIssuanceTerminalSuppression",
 			"cloneDurableIssueCommit",
 			"cloneDurableSignedEnvelope",
 			"cloneSettlementPlan",
 			"compareDurableIssuanceCompoundKeys",
+			"compareSettlementEntries",
+			"compareSettlementHandBacks",
+			"copyAndValidateDurableIssueBatch",
 			"copyAndValidateDurableIssueCommit",
 			"copyDurableIssuanceBytes",
 			"copyDurableIssueScope",
@@ -611,20 +624,38 @@ describe("D.93.29 Seam 2 shared durable publication contract", () => {
 			"createDurableIssuanceFailure",
 			"detachIssuanceVerifiedValue",
 			"durableIssuanceBytesEqual",
+			"durableIssueBatchFirstSequence",
+			"durableIssueBatchMatchesIntents",
 			"durableIssueScopesEqual",
+			"durableLineageAfterBatch",
 			"durablePreimageMatchesScopeAndSequence",
 			"isClosedDurableIssuanceRecord",
 			"isValidDurableAuthorSequence",
 			"isValidDurableScopeField",
 			"issuanceExactBytesEqual",
+			"normalizeSettlementSourceAuthorities",
+			"settlementBacklogMoves",
+			"settlementEntriesShareRow",
+			"settlementEntryMayGainSourceContext",
+			"settlementEntryNamesOwnRow",
+			"settlementEntryNamesRow",
+			"settlementEntryOwesReplacement",
+			"settlementEntrySourceRoom",
+			"settlementHandBacksAtOrigin",
+			"settlementHandBacksWith",
+			"settlementMoveOrigin",
+			"settlementOwnRowOrigin",
 			"settlementPlanHasExactEffectLink",
+			"settlementReissueLastCarrier",
+			"settlementReissueOriginsUnsettled",
 			"settlementReplacementLastLogicalTime",
 			"settlementReplacementLastLogicalTimeFromPreimage",
 			"settlementSourceContextsForEntries",
+			"settlementWindowHandBacks",
 		]);
 		expect(sha256(source("packages/issuance-store/src/contract.ts"))).toBe(
-			// Last changed by 110c5f2a (verify each durable preimage header once per exact bytes).
-			"030d39c3ad459f046a8634d36c7e9dde7f8841aa66a0ccc9c6b29187e76df1b8"
+			// 9f8df9ed5 binds migrated replacement progress to the original room.
+			"6b1aaabb1f2a72c332ef0dd8a6a52fe68fad55c905ba4b15fc62cd388480e7a4"
 		);
 		expect(sha256(source("packages/issuance-store/src/terminal.ts"))).toBe(
 			"a71b32967ca152c12b10adad4f3303696fb42d4379892cc27c4937af19d42a4a"

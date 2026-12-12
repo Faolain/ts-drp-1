@@ -55,10 +55,12 @@ function plainMemoView(part: unknown): part is Uint8Array {
 }
 
 // Body copies use the intrinsic length, as the frozen tree encoder's `new Uint8Array(value)` did.
-const typedArrayByteLength = Object.getOwnPropertyDescriptor(
+const lengthGetter = Object.getOwnPropertyDescriptor(
 	Object.getPrototypeOf(Uint8Array.prototype) as object,
 	"byteLength"
-)!.get!;
+)?.get;
+if (lengthGetter === undefined) throw new TypeError("Missing typed-array byteLength getter");
+const typedArrayByteLength = lengthGetter;
 const DRP_ERROR_BRAND = Symbol.for("@ts-drp/errors/DRPError");
 
 /** A value cannot be represented by the frozen canonical codec. */
@@ -290,7 +292,7 @@ function ownProperties(value: object): readonly OwnProperty[] {
 	let named = false;
 	let lastIndex = -1;
 	for (let i = 0; i < ownKeys.length; i++) {
-		const key = ownKeys[i]!;
+		const key = ownKeys[i];
 		const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
 		if (typeof key !== "string" || descriptor === undefined) continue;
 		properties.push({ key, descriptor });
@@ -304,12 +306,12 @@ function ownProperties(value: object): readonly OwnProperty[] {
 	const indices: OwnProperty[] = [];
 	const rest: OwnProperty[] = [];
 	for (let i = 0; i < properties.length; i++) {
-		const prop = properties[i]!;
+		const prop = properties[i];
 		if (arrayIndex(prop.key) >= 0) indices.push(prop);
 		else rest.push(prop);
 	}
 	indices.sort((left, right) => arrayIndex(left.key) - arrayIndex(right.key));
-	for (let i = 0; i < rest.length; i++) indices.push(rest[i]!);
+	for (let i = 0; i < rest.length; i++) indices.push(rest[i]);
 	return indices;
 }
 
@@ -548,7 +550,7 @@ class ByteWriter {
 		if (len <= 24) {
 			const buf = this.buffer;
 			let off = this.offset;
-			for (let i = 0; i < len; i++) buf[off++] = value[i]!;
+			for (let i = 0; i < len; i++) buf[off++] = value[i];
 			this.offset = off;
 			return;
 		}
@@ -758,7 +760,7 @@ function writeKey(writer: ByteWriter, key: string, depth: number, limits: Readon
 	const start = writer.offset;
 	writeString(writer, key, limits);
 	// Only one-byte lengths: the cached bytes then carry their UTF-8 length.
-	if (writer.offset - start <= 129 && writer.buffer[start + 1]! < 0x80) {
+	if (writer.offset - start <= 129 && writer.buffer[start + 1] < 0x80) {
 		if (KEY_CACHE.size >= KEY_CACHE_LIMIT) KEY_CACHE.clear();
 		KEY_CACHE.set(key, writer.buffer.slice(start, writer.offset));
 	}
@@ -797,8 +799,8 @@ function compareRanges(
 	const rightLength = rightEnd - rightStart;
 	const length = leftLength < rightLength ? leftLength : rightLength;
 	for (let index = 0; index < length; index++) {
-		const leftByte = buffer[leftStart + index]!;
-		const rightByte = buffer[rightStart + index]!;
+		const leftByte = buffer[leftStart + index];
+		const rightByte = buffer[rightStart + index];
 		if (leftByte !== rightByte) return leftByte < rightByte ? -1 : 1;
 	}
 	return leftLength === rightLength ? 0 : leftLength < rightLength ? -1 : 1;
@@ -820,7 +822,7 @@ function finishSortedFlat(
 	for (let i = 1; i < count; i++) {
 		const p = (i - 1) * 3;
 		const c = i * 3;
-		if (compareRanges(buffer, offsets[p]!, offsets[p + 1]!, offsets[c]!, offsets[c + 1]!) >= 0) {
+		if (compareRanges(buffer, offsets[p], offsets[p + 1], offsets[c], offsets[c + 1]) >= 0) {
 			sorted = false;
 			break;
 		}
@@ -830,16 +832,16 @@ function finishSortedFlat(
 			// In-place insertion sort on flat triples: zero heap allocations.
 			for (let i = 1; i < count; i++) {
 				const c = i * 3;
-				const ks = offsets[c]!;
-				const ke = offsets[c + 1]!;
-				const ee = offsets[c + 2]!;
+				const ks = offsets[c];
+				const ke = offsets[c + 1];
+				const ee = offsets[c + 2];
 				let j = i - 1;
 				while (j >= 0) {
 					const p = j * 3;
-					if (compareRanges(buffer, offsets[p]!, offsets[p + 1]!, ks, ke) <= 0) break;
-					offsets[p + 3] = offsets[p]!;
-					offsets[p + 4] = offsets[p + 1]!;
-					offsets[p + 5] = offsets[p + 2]!;
+					if (compareRanges(buffer, offsets[p], offsets[p + 1], ks, ke) <= 0) break;
+					offsets[p + 3] = offsets[p];
+					offsets[p + 4] = offsets[p + 1];
+					offsets[p + 5] = offsets[p + 2];
 					j--;
 				}
 				const dst = (j + 1) * 3;
@@ -851,11 +853,11 @@ function finishSortedFlat(
 			const entries: SortedEntry[] = new Array<SortedEntry>(count);
 			for (let i = 0; i < count; i++) {
 				const p = i * 3;
-				entries[i] = { keyStart: offsets[p]!, keyEnd: offsets[p + 1]!, end: offsets[p + 2]! };
+				entries[i] = { keyStart: offsets[p], keyEnd: offsets[p + 1], end: offsets[p + 2] };
 			}
 			entries.sort((left, right) => compareRanges(buffer, left.keyStart, left.keyEnd, right.keyStart, right.keyEnd));
 			for (let i = 0; i < count; i++) {
-				const e = entries[i]!;
+				const e = entries[i];
 				const p = i * 3;
 				offsets[p] = e.keyStart;
 				offsets[p + 1] = e.keyEnd;
@@ -866,7 +868,7 @@ function finishSortedFlat(
 			for (let i = 1; i < count; i++) {
 				const p = (i - 1) * 3;
 				const c = i * 3;
-				if (compareRanges(buffer, offsets[p]!, offsets[p + 1]!, offsets[c]!, offsets[c + 1]!) === 0) {
+				if (compareRanges(buffer, offsets[p], offsets[p + 1], offsets[c], offsets[c + 1]) === 0) {
 					throw new CanonicalEncodingError(duplicate);
 				}
 			}
@@ -883,8 +885,8 @@ function finishSortedFlat(
 		let offset = contentStart;
 		for (let i = 0; i < count; i++) {
 			const p = i * 3;
-			const ks = offsets[p]!;
-			const ee = offsets[p + 2]!;
+			const ks = offsets[p];
+			const ee = offsets[p + 2];
 			output.copyWithin(offset, scratch + ks - contentStart, scratch + ee - contentStart);
 			offset += ee - ks;
 		}
@@ -912,8 +914,8 @@ function finishSortedFlat(
 		let offset = regionStart + headerLength;
 		for (let i = 0; i < count; i++) {
 			const p = i * 3;
-			const ks = offsets[p]!;
-			const ee = offsets[p + 2]!;
+			const ks = offsets[p];
+			const ee = offsets[p + 2];
 			output.copyWithin(offset, scratch + ks - regionStart, scratch + ee - regionStart);
 			offset += ee - ks;
 		}
@@ -929,15 +931,21 @@ function finishSortedFlat(
 const SMALL_KEY_BUF: (Uint8Array | undefined)[] = new Array<Uint8Array | undefined>(16);
 const SMALL_VAL_BUF: unknown[] = new Array<unknown>(16);
 
+function smallKeyAt(index: number): Uint8Array {
+	const key = SMALL_KEY_BUF[index];
+	if (key === undefined) throw new TypeError("Missing buffered canonical key");
+	return key;
+}
+
 function compareKeyBytesFast(a: Uint8Array, b: Uint8Array): number {
 	// Both are canonical 1-byte-length TAG.STRING encodings: [0x05, len, ...utf8].
 	// Byte 1 is the UTF-8 byte length (< 128), so shorter keys ALWAYS sort strictly first!
-	const lenA = a[1]!;
-	const lenB = b[1]!;
+	const lenA = a[1];
+	const lenB = b[1];
 	if (lenA !== lenB) return lenA < lenB ? -1 : 1;
 	for (let i = 2; i < lenA + 2; i++) {
-		const ba = a[i]!;
-		const bb = b[i]!;
+		const ba = a[i];
+		const bb = b[i];
 		if (ba !== bb) return ba < bb ? -1 : 1;
 	}
 	return 0;
@@ -986,7 +994,7 @@ function writePlainObject(
 		const keys: string[] = [];
 		const vals: unknown[] = [];
 		for (let i = 0; i < ownLen; i++) {
-			const key = ownKeys[i]!;
+			const key = ownKeys[i];
 			const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
 			if (typeof key !== "string" || descriptor === undefined) continue;
 			if (ordered) {
@@ -1030,13 +1038,13 @@ function writePlainObject(
 			let keyOk = true;
 			let filled = 0;
 			for (let i = 0; i < count; i++) {
-				const kb = cachedEncodedKeyBytes(keys[i]!);
+				const kb = cachedEncodedKeyBytes(keys[i]);
 				if (kb === undefined) {
 					keyOk = false;
 					break;
 				}
 				let pos = filled;
-				while (pos > 0 && compareKeyBytesFast(SMALL_KEY_BUF[pos - 1]!, kb) > 0) {
+				while (pos > 0 && compareKeyBytesFast(smallKeyAt(pos - 1), kb) > 0) {
 					SMALL_KEY_BUF[pos] = SMALL_KEY_BUF[pos - 1];
 					SMALL_VAL_BUF[pos] = SMALL_VAL_BUF[pos - 1];
 					pos--;
@@ -1050,7 +1058,7 @@ function writePlainObject(
 					writer.byte(TAG.OBJECT);
 					writer.byte(count);
 					for (let i = 0; i < count; i++) {
-						writer.bytes(SMALL_KEY_BUF[i]!);
+						writer.bytes(smallKeyAt(i));
 						writePrimitiveDirect(writer, SMALL_VAL_BUF[i], limits);
 					}
 				} finally {
@@ -1080,7 +1088,7 @@ function reorderArrayIndexKeys(keysOut: string[], valuesOut: unknown[]): void {
 	const namedKeys: string[] = [];
 	const namedVals: unknown[] = [];
 	for (let i = 0; i < count; i++) {
-		const k = keysOut[i]!;
+		const k = keysOut[i];
 		if (arrayIndex(k) >= 0) {
 			idxKeys.push(k);
 			idxVals.push(valuesOut[i]);
@@ -1091,24 +1099,24 @@ function reorderArrayIndexKeys(keysOut: string[], valuesOut: unknown[]): void {
 	}
 	if (idxKeys.length > 1) {
 		const order = Array.from({ length: idxKeys.length }, (_, i) => i);
-		order.sort((a, b) => arrayIndex(idxKeys[a]!) - arrayIndex(idxKeys[b]!));
+		order.sort((a, b) => arrayIndex(idxKeys[a]) - arrayIndex(idxKeys[b]));
 		keysOut.length = 0;
 		valuesOut.length = 0;
 		for (let i = 0; i < order.length; i++) {
-			const o = order[i]!;
-			keysOut.push(idxKeys[o]!);
+			const o = order[i];
+			keysOut.push(idxKeys[o]);
 			valuesOut.push(idxVals[o]);
 		}
 	} else {
 		keysOut.length = 0;
 		valuesOut.length = 0;
 		for (let i = 0; i < idxKeys.length; i++) {
-			keysOut.push(idxKeys[i]!);
+			keysOut.push(idxKeys[i]);
 			valuesOut.push(idxVals[i]);
 		}
 	}
 	for (let i = 0; i < namedKeys.length; i++) {
-		keysOut.push(namedKeys[i]!);
+		keysOut.push(namedKeys[i]);
 		valuesOut.push(namedVals[i]);
 	}
 }
@@ -1121,7 +1129,7 @@ function finishSortedSmallObject(writer: ByteWriter, contentStart: number, offse
 	for (let i = 1; i < count; i++) {
 		const p = (i - 1) * 3;
 		const c = i * 3;
-		if (compareRanges(buffer, offsets[p]!, offsets[p + 1]!, offsets[c]!, offsets[c + 1]!) >= 0) {
+		if (compareRanges(buffer, offsets[p], offsets[p + 1], offsets[c], offsets[c + 1]) >= 0) {
 			sorted = false;
 			break;
 		}
@@ -1129,16 +1137,16 @@ function finishSortedSmallObject(writer: ByteWriter, contentStart: number, offse
 	if (sorted) return;
 	for (let i = 1; i < count; i++) {
 		const c = i * 3;
-		const ks = offsets[c]!;
-		const ke = offsets[c + 1]!;
-		const ee = offsets[c + 2]!;
+		const ks = offsets[c];
+		const ke = offsets[c + 1];
+		const ee = offsets[c + 2];
 		let j = i - 1;
 		while (j >= 0) {
 			const p = j * 3;
-			if (compareRanges(buffer, offsets[p]!, offsets[p + 1]!, ks, ke) <= 0) break;
-			offsets[p + 3] = offsets[p]!;
-			offsets[p + 4] = offsets[p + 1]!;
-			offsets[p + 5] = offsets[p + 2]!;
+			if (compareRanges(buffer, offsets[p], offsets[p + 1], ks, ke) <= 0) break;
+			offsets[p + 3] = offsets[p];
+			offsets[p + 4] = offsets[p + 1];
+			offsets[p + 5] = offsets[p + 2];
 			j--;
 		}
 		const dst = (j + 1) * 3;
@@ -1155,8 +1163,8 @@ function finishSortedSmallObject(writer: ByteWriter, contentStart: number, offse
 	let offset = contentStart;
 	for (let i = 0; i < count; i++) {
 		const p = i * 3;
-		const ks = offsets[p]!;
-		const ee = offsets[p + 2]!;
+		const ks = offsets[p];
+		const ee = offsets[p + 2];
 		output.copyWithin(offset, scratch + ks - contentStart, scratch + ee - contentStart);
 		offset += ee - ks;
 	}
@@ -1183,7 +1191,7 @@ function writePlainObjectEntries(
 		const offsets = SMALL_OFFSETS_POOL.pop() ?? new Int32Array(48);
 		try {
 			for (let i = 0; i < count; i++) {
-				const key = keys[i]!;
+				const key = keys[i];
 				const v = vals[i];
 				if (v === ACCESSOR_SENTINEL) {
 					throw new CanonicalEncodingError(`accessor property ${key} is outside the canonical domain`);
@@ -1210,7 +1218,7 @@ function writePlainObjectEntries(
 	const offsets = FLAT_OFFSETS_POOL.pop() ?? [];
 	try {
 		for (let i = 0; i < count; i++) {
-			const key = keys[i]!;
+			const key = keys[i];
 			const v = vals[i];
 			if (v === ACCESSOR_SENTINEL) {
 				throw new CanonicalEncodingError(`accessor property ${key} is outside the canonical domain`);
@@ -1261,7 +1269,7 @@ function readOwnEnumerableProperties(
 	let named = false;
 	let lastIndex = -1;
 	for (let i = 0; i < len; i++) {
-		const key = ownKeys[i]!;
+		const key = ownKeys[i];
 		const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
 		if (typeof key !== "string" || descriptor === undefined) continue;
 		if (ordered) {
@@ -1526,7 +1534,10 @@ export interface CanonicalEncodingCapture {
 export function createCanonicalEncodingCapture(): CanonicalEncodingCapture {
 	let live = true,
 		fragments = new WeakMap<object, CapturedEncoding>();
-	const traverse = (value: unknown, limits: Partial<CanonicalLimits>) => {
+	const traverse = (
+		value: unknown,
+		limits: Partial<CanonicalLimits>
+	): { encoded: EncodedValue; maxDepth: number; limits: Readonly<CanonicalLimits> } => {
 		if (!live) throw new CanonicalEncodingError("foreign or released canonical capture");
 		const configured = canonicalResourceLimits(limits),
 			traversal: EncodingCaptureTraversal = { fragments, maxDepth: 0 };
@@ -1611,15 +1622,15 @@ function checkedCanonicalResourceFootprint(
 		if (
 			keys.length !== 3 ||
 			["byteLength", "items", "maxDepth"].some(
-				(key) => !Object.hasOwn(descriptors, key) || !Object.hasOwn(descriptors[key]!, "value")
+				(key) => !Object.hasOwn(descriptors, key) || !Object.hasOwn(descriptors[key], "value")
 			)
 		)
 			throw new CanonicalEncodingError("canonical resource footprint requires exact data fields");
 		// Capture each scalar once. Accessors cannot alter the tuple between its
 		// validation and return, and no input object is retained in the result.
-		byteLength = descriptors.byteLength!.value;
-		items = descriptors.items!.value;
-		maxDepth = descriptors.maxDepth!.value;
+		byteLength = descriptors.byteLength.value;
+		items = descriptors.items.value;
+		maxDepth = descriptors.maxDepth.value;
 	}
 	if (
 		typeof byteLength !== "number" ||
@@ -1831,7 +1842,7 @@ class Reader {
 
 	public byte(): number {
 		if (this.offset >= this.bytes.byteLength) throw new CanonicalDecodingError("truncated canonical value");
-		return this.bytes[this.offset++]!;
+		return this.bytes[this.offset++];
 	}
 
 	public countItems(count = 1): void {
@@ -1847,7 +1858,7 @@ class Reader {
 		const bytes = this.bytes;
 		const start = this.offset;
 		if (start >= bytes.byteLength) throw new CanonicalDecodingError("truncated canonical value");
-		const b0 = bytes[start]!;
+		const b0 = bytes[start];
 		if (b0 < 0x80) {
 			this.offset = start + 1;
 			return b0;
@@ -1856,7 +1867,7 @@ class Reader {
 		let result = b0 & 0x7f;
 		for (let count = 2, shift = 7; count <= 4; count++, shift += 7) {
 			if (this.offset >= bytes.byteLength) throw new CanonicalDecodingError("truncated canonical value");
-			const byte = bytes[this.offset++]!;
+			const byte = bytes[this.offset++];
 			result |= (byte & 0x7f) << shift;
 			if ((byte & 0x80) === 0) {
 				if ((byte & 0x7f) === 0) throw new CanonicalDecodingError("non-minimal varuint");
@@ -1900,7 +1911,7 @@ function decodeUtf8Range(bytes: Uint8Array, start: number, end: number): string 
 	if (len <= 128) {
 		let ascii = true;
 		for (let index = start; index < end; index++) {
-			if (bytes[index]! >= 0x80) {
+			if (bytes[index] >= 0x80) {
 				ascii = false;
 				break;
 			}
@@ -1909,8 +1920,11 @@ function decodeUtf8Range(bytes: Uint8Array, start: number, end: number): string 
 	}
 	try {
 		return fatalUtf8Decoder.decode(bytes.subarray(start, end));
-	} catch {
-		throw new CanonicalDecodingError("invalid UTF-8 string");
+	} catch (error) {
+		// A decoder failure alone cannot establish malformed input. Validate the
+		// bytes on this exceptional path and preserve the original failure for valid UTF-8.
+		validateUtf8Range(bytes, start, end);
+		throw error;
 	}
 }
 
@@ -1918,16 +1932,16 @@ function decodeUtf8Range(bytes: Uint8Array, start: number, end: number): string 
 function validateUtf8Range(bytes: Uint8Array, start: number, end: number): void {
 	let i = start;
 	while (i < end) {
-		const b0 = bytes[i++]!;
+		const b0 = bytes[i++];
 		if (b0 < 0x80) continue;
 		if (b0 >= 0xc2 && b0 <= 0xdf) {
 			if (i >= end) throw new CanonicalDecodingError("invalid UTF-8 string");
-			const b1 = bytes[i++]!;
+			const b1 = bytes[i++];
 			if ((b1 & 0xc0) !== 0x80) throw new CanonicalDecodingError("invalid UTF-8 string");
 		} else if (b0 >= 0xe0 && b0 <= 0xef) {
 			if (i + 1 >= end) throw new CanonicalDecodingError("invalid UTF-8 string");
-			const b1 = bytes[i++]!;
-			const b2 = bytes[i++]!;
+			const b1 = bytes[i++];
+			const b2 = bytes[i++];
 			if ((b2 & 0xc0) !== 0x80) throw new CanonicalDecodingError("invalid UTF-8 string");
 			if (b0 === 0xe0) {
 				if (b1 < 0xa0 || b1 > 0xbf) throw new CanonicalDecodingError("invalid UTF-8 string");
@@ -1938,9 +1952,9 @@ function validateUtf8Range(bytes: Uint8Array, start: number, end: number): void 
 			}
 		} else if (b0 >= 0xf0 && b0 <= 0xf4) {
 			if (i + 2 >= end) throw new CanonicalDecodingError("invalid UTF-8 string");
-			const b1 = bytes[i++]!;
-			const b2 = bytes[i++]!;
-			const b3 = bytes[i++]!;
+			const b1 = bytes[i++];
+			const b2 = bytes[i++];
+			const b3 = bytes[i++];
 			if ((b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) throw new CanonicalDecodingError("invalid UTF-8 string");
 			if (b0 === 0xf0) {
 				if (b1 < 0x90 || b1 > 0xbf) throw new CanonicalDecodingError("invalid UTF-8 string");
@@ -1983,7 +1997,7 @@ function decodeObjectKey(reader: Reader, depth: number): unknown {
 		if (length === 0) return "";
 		if (length <= 48) {
 			let hash = 0x811c9dc5;
-			for (let i = start; i < end; i++) hash = Math.imul(hash ^ bytes[i]!, 0x01000193);
+			for (let i = start; i < end; i++) hash = Math.imul(hash ^ bytes[i], 0x01000193);
 			const slot = hash & KEY_DECODE_TABLE_MASK;
 			const cached = KEY_DECODE_TABLE[slot];
 			if (cached !== undefined && keyBytesEqual(cached.bytes, bytes, start, length)) return cached.key;
@@ -2087,7 +2101,7 @@ function decodeTypedArray(reader: Reader, tag: number): Float32Array | Float64Ar
 		return value;
 	}
 	for (let index = 0; index < length; index++) {
-		const item = value[index]!;
+		const item = value[index];
 		if (!Number.isFinite(item)) throw new CanonicalDecodingError("typed array contains a non-finite number");
 		if (Object.is(item, -0)) {
 			throw new CanonicalDecodingError("typed array contains non-canonical negative zero");
@@ -2427,7 +2441,7 @@ function measureImmutableFragment(
 		const keys = Reflect.ownKeys(value);
 		seen.add(value);
 		for (let i = 0; i < keys.length; i++) {
-			const key = keys[i]!;
+			const key = keys[i];
 			if (typeof key !== "string") {
 				seen.delete(value);
 				return false;
@@ -2717,7 +2731,7 @@ function skipValue(reader: Reader, depth: number): void {
 				previousEnd = -1;
 			for (let i = 0; i < length; i++) {
 				const start = reader.offset;
-				const keyTag = start < bytes.byteLength ? bytes[start]! : -1;
+				const keyTag = start < bytes.byteLength ? bytes[start] : -1;
 				skipValue(reader, depth + 1);
 				if (previousStart >= 0 && compareRanges(bytes, previousStart, previousEnd, start, reader.offset) >= 0) {
 					throw new CanonicalDecodingError("map/object keys are not in canonical order or are duplicated");
@@ -2767,7 +2781,7 @@ function compileScanPlan(wantedKeys: readonly string[]): CompiledScanPlan {
 	const unique = new Set<string>();
 	const pairs: { name: string; bytes: Uint8Array }[] = [];
 	for (let i = 0; i < wantedKeys.length; i++) {
-		const name = wantedKeys[i]!;
+		const name = wantedKeys[i];
 		if (unique.has(name)) continue;
 		unique.add(name);
 		let encoded = cachedEncodedKeyBytes(name);
@@ -2797,8 +2811,8 @@ function compareBufferRangeToBytes(buffer: Uint8Array, start: number, end: numbe
 	const rightLength = target.byteLength;
 	const length = leftLength < rightLength ? leftLength : rightLength;
 	for (let i = 0; i < length; i++) {
-		const a = buffer[start + i]!;
-		const b = target[i]!;
+		const a = buffer[start + i];
+		const b = target[i];
 		if (a !== b) return a < b ? -1 : 1;
 	}
 	return leftLength === rightLength ? 0 : leftLength < rightLength ? -1 : 1;
@@ -2896,7 +2910,7 @@ export function scanCanonicalFields(
 			}
 			let cmp = 1;
 			while (wantedIdx < wantedCount) {
-				cmp = compareBufferRangeToBytes(bytes, keyStart, keyEnd, wantedEncoded[wantedIdx]!);
+				cmp = compareBufferRangeToBytes(bytes, keyStart, keyEnd, wantedEncoded[wantedIdx]);
 				if (cmp > 0) wantedIdx++;
 				else break;
 			}
@@ -2906,7 +2920,7 @@ export function scanCanonicalFields(
 				}
 				previousStart = keyStart;
 				previousEnd = keyEnd;
-				found[wantedNames[wantedIdx]!] = decodeInternal(reader, 1);
+				found[wantedNames[wantedIdx]] = decodeInternal(reader, 1);
 				wantedIdx++;
 			} else {
 				validateUtf8Range(bytes, strStart, keyEnd);
@@ -3018,12 +3032,12 @@ export function scanCanonicalFieldSlices(
 			} else {
 				let cmp = 1;
 				while (wantedIdx < plan.names.length) {
-					cmp = compareBufferRangeToBytes(bytes, keyStart, keyEnd, plan.encodedKeys[wantedIdx]!);
+					cmp = compareBufferRangeToBytes(bytes, keyStart, keyEnd, plan.encodedKeys[wantedIdx]);
 					if (cmp > 0) wantedIdx++;
 					else break;
 				}
 				if (cmp === 0 && wantedIdx < plan.names.length) {
-					matchedName = plan.names[wantedIdx]!;
+					matchedName = plan.names[wantedIdx];
 					wantedIdx++;
 				} else {
 					validateUtf8Range(bytes, strStart, keyEnd);
@@ -3187,7 +3201,7 @@ export function createCanonicalWalker(input: Uint8Array, options: CanonicalWalke
 	};
 	/** One node at `depth`: entered when it is a collection above the split depth, else decoded whole. */
 	const node = (depth: number, key: unknown, visit: (event: CanonicalWalkEvent) => void): void => {
-		const kind = reader.offset < bytes.byteLength ? WALK_KINDS[bytes[reader.offset]!] : undefined;
+		const kind = reader.offset < bytes.byteLength ? WALK_KINDS[bytes[reader.offset]] : undefined;
 		if (kind === undefined || depth >= splitDepth) {
 			const value = decodeInternal(reader, depth);
 			exactForm();
@@ -3212,7 +3226,7 @@ export function createCanonicalWalker(input: Uint8Array, options: CanonicalWalke
 			node(0, undefined, visit);
 			return;
 		}
-		const frame = stack[stack.length - 1]!;
+		const frame = stack[stack.length - 1];
 		if (frame.index === frame.length) {
 			stack.pop();
 			visit(Object.freeze({ type: "leave" as const, depth: frame.depth, key: frame.key, kind: frame.kind }));
@@ -3548,7 +3562,7 @@ function writeSized(
 			writeKey(SIZED_KEY_WRITER, key, depth + 1, limits);
 			bytes = SIZED_KEY_WRITER.buffer.slice(0, SIZED_KEY_WRITER.offset);
 		}
-		if (sorted && entries.length !== 0 && compareBytes(entries[entries.length - 1]!.key, bytes) >= 0) sorted = false;
+		if (sorted && entries.length !== 0 && compareBytes(entries[entries.length - 1].key, bytes) >= 0) sorted = false;
 		entries.push({ key: bytes, value: descriptor.value });
 	}
 	if (!sorted) entries.sort((left, right) => compareBytes(left.key, right.key));
@@ -3829,15 +3843,15 @@ function hashMemoKey(domain: string, parts: readonly Uint8Array[], minBytes = HA
 			const words = length >>> 2;
 			const view = new Int32Array(part.buffer, part.byteOffset, words);
 			for (let word = 0; word < words; word++) {
-				const value = view[word]!;
+				const value = view[word];
 				a = Math.imul(a ^ value, 0x01000193);
 				b = Math.imul(b ^ value, 0x85ebca6b) ^ (b >>> 13);
 			}
 			index = words << 2;
 		}
 		for (; index < length; index++) {
-			a = Math.imul(a ^ part[index]!, 0x01000193);
-			b = Math.imul(b ^ part[index]!, 0x85ebca6b) ^ (b >>> 13);
+			a = Math.imul(a ^ part[index], 0x01000193);
+			b = Math.imul(b ^ part[index], 0x85ebca6b) ^ (b >>> 13);
 		}
 	}
 	return total < minBytes || total > HASH_MEMO_MAX_ENTRY_BYTES ? undefined : `${key}\u0000${a >>> 0}.${b >>> 0}`;
@@ -3933,14 +3947,14 @@ function hashDomainUncached(domain: string, parts: readonly Uint8Array[], totalP
 	let total = totalPartBytes;
 	if (total === undefined) {
 		total = 0;
-		for (let i = 0; i < parts.length; i++) total += parts[i]!.byteLength;
+		for (let i = 0; i < parts.length; i++) total += parts[i].byteLength;
 	}
 	const native = total >= NATIVE_SHA256_MIN_BYTES ? getNativeSha256Engine() : null;
 	if (native !== null) {
 		const hasher = native.createHash("sha256");
 		hasher.update(prefix);
 		for (let i = 0; i < parts.length; i++) {
-			const part = parts[i]!;
+			const part = parts[i];
 			hasher.update(writeU64beScratch(part.byteLength));
 			hasher.update(part);
 		}
@@ -3949,7 +3963,7 @@ function hashDomainUncached(domain: string, parts: readonly Uint8Array[], totalP
 	// Identical framed bytes, streamed: no whole-message concatenation copy, zero per-part u64 allocs.
 	const hasher = sha256.create().update(prefix);
 	for (let i = 0; i < parts.length; i++) {
-		const part = parts[i]!;
+		const part = parts[i];
 		hasher.update(writeU64beScratch(part.byteLength)).update(part);
 	}
 	return hasher.digest();
@@ -3972,7 +3986,7 @@ export function hashDomain(domain: string, ...parts: readonly Uint8Array[]): Uin
 	const key = hashMemoKey(domain, parts);
 	if (key === undefined) return hashDomainUncached(domain, parts);
 	const known = hashMemo.get(key);
-	if (known !== undefined && known.parts.every((part, index) => sameMemoBytes(part, parts[index]!))) {
+	if (known !== undefined && known.parts.every((part, index) => sameMemoBytes(part, parts[index]))) {
 		hashMemo.delete(key);
 		hashMemo.set(key, known);
 		return known.digest.slice();

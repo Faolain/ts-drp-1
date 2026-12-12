@@ -1,9 +1,16 @@
+import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { copyFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { afterEach, describe, expect, it } from "vitest";
+
+import {
+	type ChatSharesPeer,
+	type ChatSharesRoom,
+	chatSharesRoomFixture,
+	closeChatSharesRooms,
+} from "./fixtures/chat-membership-shares/room.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
-import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
 
 // D.108d1b as amended (owner decision, extended by the coordinator to every issuance):
 // the selected author never signs at a sequence at or below its authenticated
@@ -17,16 +24,24 @@ import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-mem
 // on cold reopen (creator-adoption), which then already sees next above the frontier.
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,
 	text: clientOperationId,
 });
-const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 
+type ConflictingRow = { authorSequence: number; publishState: DurableIssuanceOutboxRecord["publishState"] };
 /** Device A issues and is admitted through two closes; device B is Bob's pre-issue backup, reopened. */
-async function restoredDevice() {
+async function restoredDevice(): Promise<{
+	f: ChatSharesRoom;
+	member: ChatSharesPeer;
+	staleRows: number;
+	conflicting(): Promise<ConflictingRow[]>;
+}> {
 	const f = await chatSharesRoomFixture({
 		members: ["genesis"],
 		format: "window",
@@ -64,7 +79,7 @@ async function restoredDevice() {
 	);
 	const admitted = new Map(issued.map((row) => [row.commit.authorSequence, hex(row.commit.envelope.digest)]));
 	/** Every (Bob, seq) row device B issued or published whose digest differs from the admitted one. */
-	const conflicting = async () =>
+	const conflicting = async (): Promise<ConflictingRow[]> =>
 		(await f.issuedAfter(1, null))
 			.filter((row: DurableIssuanceOutboxRecord) => {
 				const original = admitted.get(row.commit.authorSequence);
@@ -156,7 +171,7 @@ describe("D.108d1b: a restored same-author device never re-signs an admitted slo
 		for (const file of bobFiles) copyFileSync(join(backup, file), join(f.directory, file));
 		member = await f.open(1, { reopen: true, promote: true, currency: false });
 		const admitted = new Map(issued.map((row) => [row.commit.authorSequence, hex(row.commit.envelope.digest)]));
-		const conflictingRows = async () =>
+		const conflictingRows = async (): Promise<DurableIssuanceOutboxRecord[]> =>
 			(await f.issuedAfter(1, null)).filter((row) => {
 				const original = admitted.get(row.commit.authorSequence);
 				return original !== undefined && original !== hex(row.commit.envelope.digest);
@@ -167,7 +182,9 @@ describe("D.108d1b: a restored same-author device never re-signs an admitted slo
 		);
 		await new Promise((resolve) => setTimeout(resolve, 2_000));
 		expect(await conflictingRows()).toEqual([]);
-		expect(await member.room.confirmCurrent?.(creator.room.currencyStatement!())).toBe("behind-frontier");
+		expect(await member.room.confirmCurrent?.(requiredValue(creator.room.currencyStatement).call(creator.room))).toBe(
+			"behind-frontier"
+		);
 		expect(member.room.localIssueCurrency?.()).toBe("not-yet-current");
 		expect(await attempted).toMatch(/V3_ROOM_NOT_YET_CURRENT: behind-frontier/u);
 		const conflicting = await conflictingRows();

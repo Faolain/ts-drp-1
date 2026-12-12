@@ -1,8 +1,8 @@
 import {
 	createEphemeralChannel,
 	decodeEntityDeltaBatch,
-	encodeEntityDeltaBatch,
 	type DeliveredEphemeralFrame,
+	encodeEntityDeltaBatch,
 	type EphemeralChannel,
 	type EphemeralChannelOptions,
 	type EphemeralIngress,
@@ -17,6 +17,8 @@ import {
 	subscribeEphemeral,
 	type V3RoomEphemeralRoom,
 } from "@ts-drp/example-v3-room";
+import { describe, expect, it } from "vitest";
+
 import { NodeEphemeralAdapter } from "../packages/node/src/ephemeral.js";
 import {
 	call,
@@ -28,7 +30,6 @@ import {
 } from "../packages/room-worker/src/index.js";
 import { createRoomWorkerClient } from "../packages/room-worker/src/page.js";
 import { createRoomWorkerServer, defineRoomWorkerApp } from "../packages/room-worker/src/worker.js";
-import { describe, expect, it } from "vitest";
 
 interface Authority {
 	readonly aclDigest: string;
@@ -183,10 +184,10 @@ function createPairedAuthorityNetwork(initialObjectId = "fps-v3-room-1"): Paired
 		return {
 			peerId,
 			room,
-			get unreliableSent() {
+			get unreliableSent(): number {
 				return unreliableCount;
 			},
-			get reliableSent() {
+			get reliableSent(): number {
 				return reliableCount;
 			},
 			setAuthority: (next: Authority): void => {
@@ -223,7 +224,7 @@ function createPairedAuthorityNetwork(initialObjectId = "fps-v3-room-1"): Paired
 		creator,
 		writer,
 		transportSentLog,
-		closeAll: () => {
+		closeAll: (): void => {
 			for (const channel of allChannels.splice(0)) channel.close();
 		},
 	};
@@ -339,7 +340,7 @@ describe("v3-room ephemeral manager: rollover continuity, successor redirect, wo
 
 			// Publishing on retired channels directly must return false (closed) and emit zero wire bytes.
 			expect(
-				await retiredCreatorChannel!.publish({
+				await retiredCreatorChannel.publish({
 					class: "unreliable-sequenced",
 					key: "move",
 					payload: Uint8Array.of(99),
@@ -401,17 +402,18 @@ describe("v3-room ephemeral manager: rollover continuity, successor redirect, wo
 	it("passes configurable receiveRateLimit cleanly through NodeEphemeralAdapter.openAuthorized", () => {
 		const fakeNetwork = {
 			peerId: "peer-local",
-			getAllPeers: () => ["peer-remote"],
-			getGroupPeers: () => ["peer-remote"],
-			subscribe: () => undefined,
-			unsubscribe: () => undefined,
-			sendMessage: async () => undefined,
+			getAllPeers: (): string[] => ["peer-remote"],
+			getGroupPeers: (): string[] => ["peer-remote"],
+			subscribe: (): undefined => undefined,
+			unsubscribe: (): undefined => undefined,
+			sendMessage: (): Promise<undefined> => Promise.resolve(undefined),
 		};
 		const adapter = new NodeEphemeralAdapter(fakeNetwork as never, null);
 		const provider = {
-			authorForPeer: (peerId: string) => (peerId === "peer-remote" ? "author-remote" : "author-local"),
-			currentAuthority: () => authorityAt("node-fps-room", 0),
-			isCurrentWriter: () => true,
+			authorForPeer: (peerId: string): "author-remote" | "author-local" =>
+				peerId === "peer-remote" ? "author-remote" : "author-local",
+			currentAuthority: (): Authority => authorityAt("node-fps-room", 0),
+			isCurrentWriter: (): boolean => true,
 		};
 		const fpsOptions: EphemeralChannelOptions = {
 			maxMessageBytes: 1_024,
@@ -599,7 +601,7 @@ describe("v3-room ephemeral manager: rollover continuity, successor redirect, wo
 						},
 					},
 					ephemeral: bindV3RoomWorkerEphemeral(context, workerMgr),
-					close: () => {
+					close: (): void => {
 						workerMgr?.close();
 					},
 				};
@@ -633,7 +635,7 @@ describe("v3-room ephemeral manager: rollover continuity, successor redirect, wo
 			// Caller buffer remains intact (copy-safe default).
 			expect(Array.from(callerPayload)).toEqual([10, 20, 30, 40]);
 			expect(remoteReceived).toHaveLength(1);
-			expect(Array.from(remoteReceived[0]!.payload)).toEqual([10, 20, 30, 40]);
+			expect(Array.from(remoteReceived[0].payload)).toEqual([10, 20, 30, 40]);
 
 			// Rollover inside worker, then remote peer publishes back -> page receives across worker boundary.
 			await client.call("rollover", 1);
@@ -644,8 +646,8 @@ describe("v3-room ephemeral manager: rollover continuity, successor redirect, wo
 			});
 			await new Promise((resolve) => setTimeout(resolve, 25));
 			expect(pageReceived).toHaveLength(1);
-			expect(pageReceived[0]!.sender).toBe("peer-writer");
-			expect(Array.from(pageReceived[0]!.payload)).toEqual([99, 88]);
+			expect(pageReceived[0].sender).toBe("peer-writer");
+			expect(Array.from(pageReceived[0].payload)).toEqual([99, 88]);
 
 			// Close worker -> G4 refusal on subsequent publish/send/subscribe, and no more frames delivered.
 			unsubPage();

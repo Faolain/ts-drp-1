@@ -13,6 +13,11 @@ import {
 	type SettlementPlan,
 } from "../src/types.js";
 
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
+
 // G22 (one bound): the merged custody sizing must be at least the written plan for every way the
 // changeable sources can end. The changeable sources are the potential rows and the existing
 // unresolved entries. Each case below writes the widest legal successor of one prior plan for one
@@ -53,7 +58,8 @@ const context = (size: number): Context => {
 	exactCanonicalContextBytes.set(new Uint8Array(new Uint32Array([++marker]).buffer).subarray(0, Math.min(4, size)));
 	return { digest: hashDomain(DOMAIN, exactCanonicalContextBytes), exactCanonicalContextBytes };
 };
-const sorted = (contexts: readonly Context[]) => [...contexts].sort((a, b) => Buffer.compare(a.digest, b.digest));
+const sorted = (contexts: readonly Context[]): Context[] =>
+	[...contexts].sort((a, b) => Buffer.compare(a.digest, b.digest));
 
 type Disposition = "manual-review" | "expire-frontier" | "committed-member" | "split" | "replaced-source";
 const DISPOSITIONS: readonly Disposition[] = [
@@ -129,14 +135,15 @@ function writtenPlan(prior: SettlementPlan, potential: number, disposition: Disp
 			? undefined
 			: context(geometry.maxCompletionByteLength + (terminal + members) * geometry.maxCompletionMemberByteLength);
 	if (completion !== undefined) contexts.push(completion);
-	const receipt = (size = geometry.maxExpiryByteLength) => {
+	const receipt = (size = geometry.maxExpiryByteLength): Uint8Array<ArrayBufferLike> => {
 		const value = context(size);
 		contexts.push(value);
 		return value.digest;
 	};
 	const end = (entry: Entry, index: number): Entry => {
 		if (disposition === "manual-review") return entry;
-		if (joins(index)) return { ...entry, disposition: "committed", sourceResolutionDigest: completion!.digest };
+		if (joins(index))
+			return { ...entry, disposition: "committed", sourceResolutionDigest: requireFixture(completion).digest };
 		if (disposition === "replaced-source" && index > unresolved.length)
 			return {
 				...entry,
@@ -157,7 +164,7 @@ function writtenPlan(prior: SettlementPlan, potential: number, disposition: Disp
 		const withContext = displaced
 			? {}
 			: {
-					sourceContextDigest: (() => {
+					sourceContextDigest: ((): Uint8Array<ArrayBufferLike> => {
 						displaced = true;
 						const value = context(geometry.maxContextByteLength);
 						contexts.push(value);
@@ -235,7 +242,10 @@ describe("merged custody sizing covers every written disposition (G22)", () => {
 			// The successor is a legal write of the prior plan, so the sizing has to cover it.
 			expect(() => assertSettlementPlanProgressTransition(prior, written), disposition).not.toThrow();
 			expect(
-				written.sourceContexts!.reduce((sum, value) => sum + value.exactCanonicalContextBytes.byteLength, 0)
+				requireFixture(written.sourceContexts).reduce(
+					(sum, value) => sum + value.exactCanonicalContextBytes.byteLength,
+					0
+				)
 			).toBeLessThanOrEqual(SETTLEMENT_REPLACEMENT_DIGEST_LIMITS.maxBytes);
 			const canonical = encodeCanonical(written, {
 				maxBytes: resource.byteLength,

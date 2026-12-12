@@ -5,7 +5,7 @@
 	"type": "module",
 	"scripts": {
 		"build": "esbuild src/index.ts --bundle --format=esm --platform=browser --target=es2022 --outfile=dist/index.js",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "drp-tsc --noEmit"
 	},
 	"dependencies": {
 		"@ts-drp/blueprint-catalog": "0.11.0",
@@ -16,6 +16,6 @@
 	},
 	"devDependencies": {
 		"esbuild": "^0.25.3",
-		"typescript": "^5.5.4"
+		"typescript": "6.0.3"
 	}
 }

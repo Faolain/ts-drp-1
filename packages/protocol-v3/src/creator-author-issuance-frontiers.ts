@@ -1,4 +1,3 @@
-import { verifyEd25519 } from "./internal/ed25519-verify.js";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 
@@ -9,9 +8,10 @@ import {
 	type CreatorIssuanceRetirementSigningRequest,
 	mintCreatorIssuanceRetirementSigningRequest,
 } from "./internal/creator-issuance-retirement-signing-request.js";
+import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "./internal/creator-settlement-limits.js";
+import { verifyEd25519 } from "./internal/ed25519-verify.js";
 import { resolveCreatorAnchorTrustMaterial } from "./internal/seal-authority-custody.js";
 import { settlementProfileFor } from "./settlement-profile.js";
-import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "./internal/creator-settlement-limits.js";
 export { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "./internal/creator-settlement-limits.js";
 
 export const CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND = "drp-creator-author-issuance-frontiers-state" as const;

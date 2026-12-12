@@ -1,36 +1,38 @@
+import type * as CanonicalModule from "@ts-drp/canonical";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	applyPreparedBlueprintOperation,
 	applyPreparedBlueprintOperationToCanonicalState,
 } from "@ts-drp/protocol-v3/blueprint-application";
-import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import blueprintPackage from "../../../tests/fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
+import { buildArtifact } from "../../../tests/fixtures/phase-4a-v3/build-artifact.js";
 import {
 	prepareBlueprintAdmission,
 	prepareBlueprintRuntime,
 	type PreparedBlueprintRuntime,
 } from "../../protocol-v3/src/public.js";
+import type { BlueprintStateMachineInput } from "../src/blueprint-fold.js";
 import { BlueprintStateMachine, foldBlueprintEpoch } from "../src/blueprint-fold.js";
 import type { EpochVertex } from "../src/types.js";
 
 const calls = vi.hoisted(() => ({ stateHash: 0 }));
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const actual = await importOriginal<typeof CanonicalModule>();
 	return {
 		...actual,
-		hashDomain: (...args: Parameters<typeof actual.hashDomain>) => {
+		hashDomain: (...args: Parameters<typeof actual.hashDomain>): Uint8Array<ArrayBufferLike> => {
 			if (args[0] === "ts-drp/state/v3") calls.stateHash++;
 			return actual.hashDomain(...args);
 		},
 	};
 });
 
-const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 let runtimePromise: Promise<PreparedBlueprintRuntime> | undefined;
-function runtime() {
-	return (runtimePromise ??= (() => {
+function runtime(): Promise<PreparedBlueprintRuntime> {
+	return (runtimePromise ??= ((): Promise<PreparedBlueprintRuntime> => {
 		const canonicalBlueprintPackageBytes = encodeCanonical(blueprintPackage);
 		const expectedBlueprintDigest = hex(hashDomain("ts-drp/blueprint-admission/v3", canonicalBlueprintPackageBytes));
 		const preparedBlueprintAdmission = prepareBlueprintAdmission({
@@ -41,14 +43,12 @@ function runtime() {
 			canonicalBlueprintPackageBytes,
 			expectedBlueprintDigest,
 			preparedBlueprintAdmission,
-			exactArtifactBytes: new Uint8Array(
-				readFileSync(new URL("../../../tests/fixtures/phase-4a-v3/application-blueprint.mjs", import.meta.url))
-			),
+			exactArtifactBytes: buildArtifact(),
 		});
 	})());
 }
 const initial = { map: {}, set: [], total: 1 };
-function input(prepared: PreparedBlueprintRuntime, maxApplicationStateBytes?: number) {
+function input(prepared: PreparedBlueprintRuntime, maxApplicationStateBytes?: number): BlueprintStateMachineInput {
 	const bytes = encodeCanonical(initial);
 	return {
 		exactCanonicalInitialStateBytes: bytes,
@@ -84,7 +84,7 @@ class OracleMachine {
 		this.bytes = encodeCanonical(initial);
 		this.#value = decodeCanonical(this.bytes, this.#limits);
 	}
-	#validated(value: unknown) {
+	#validated(value: unknown): { bytes: Uint8Array; value: unknown } {
 		try {
 			const bytes = encodeCanonical(value, this.#limits);
 			return { bytes, value: decodeCanonical(bytes, this.#limits) };

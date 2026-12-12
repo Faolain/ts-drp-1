@@ -49,7 +49,8 @@ export const enableTracing = (opts: EnableTracingOptions = {}): Promise<void> =>
 						: { exporterHeaders: { ...opts.provider.exporterHeaders } }),
 				};
 	const task = Promise.resolve().then(async () => {
-		await initContextManager();
+		// The browser implementation loads its context manager asynchronously.
+		await Promise.resolve(initContextManager());
 		if (generation !== tracingGeneration) return;
 		initProvider(options);
 		if (generation === tracingGeneration) enabled = true;

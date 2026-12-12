@@ -36,7 +36,8 @@ async function manyWriters(writers: number) {
 	const deliveries: (V3RoomSuccessorDelivery | undefined)[] = [];
 	const rollovers: { epoch: number; successorEpoch: number; at: number }[] = [];
 	const installedAt: (number | undefined)[][] = [];
-	let failure: unknown;
+	let cleanup: readonly unknown[];
+	let failed = false;
 	try {
 		const fixture = await creatorDeliveryRoom({
 			profile: "settlement",
@@ -160,15 +161,15 @@ async function manyWriters(writers: number) {
 		// HARNESS ARTIFACT: in-process members share one snapshot session bound; the delivery backs off and retries.
 		expect(errors.filter((error) => !error.includes("snapshot transfer session capacity is exhausted"))).toEqual([]);
 	} catch (error) {
-		failure = error;
+		failed = true;
 		throw error;
 	} finally {
 		for (const policy of policies) policy?.close();
 		for (const delivery of deliveries) delivery?.close();
-		const cleanup = [...(await closeFixtures()), ...(await network.close())];
-		if (failure === undefined && cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
-		directories.clear();
+		cleanup = [...(await closeFixtures()), ...(await network.close())];
+		if (failed || cleanup.length === 0) directories.clear();
 	}
+	if (cleanup.length > 0) throw new AggregateError(cleanup, "cleanup failed");
 }
 
 it(

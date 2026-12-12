@@ -196,7 +196,7 @@ export class V3RpcRoomRegistry<Projection extends V3RoomProjectionAuthority> {
 						const close = (): void => {
 							if (closed) return;
 							closed = true;
-							transport.close();
+							void transport.close();
 						};
 						entry.closeTransport = close;
 						return Object.freeze({

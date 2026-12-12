@@ -176,7 +176,8 @@ describe("D.109c shared AHE-reclamation causal RED", () => {
 		expect(planner).toContain("cursor.revision !== expectedRevision - 1");
 		expect(planner).toContain("child.baseExpectedHead.revision === expectedChildRevision - 1");
 		expect(adoption).toContain("!byId.has(generation.baseExpectedHead.generationId)");
-		expect(adoptionCommit).toContain("!byId.has(generation.baseExpectedHead.generationId)");
+		expect(adoptionCommit).toContain("generation.baseExpectedHead.generationId !== generation.generationId");
+		expect(adoptionCommit).toContain("ids.has(generation.baseExpectedHead.generationId)");
 	});
 
 	it("freezes the current storage export map before the additive maintenance subpath", () => {
@@ -188,13 +189,21 @@ describe("D.109c shared AHE-reclamation causal RED", () => {
 			"./adapter",
 			"./contract",
 			...(maintenancePresent ? ["./maintenance"] : []),
+			"./room-head",
 			"./snapshot-transfer",
 		]);
 	});
 
-	it("keeps the four authorized live census amendments readiness-conditional", () => {
+	it("requires maintenance in the parity census and preserves the three conditional export checks", () => {
 		for (const path of D109C_EXPORT_CENSUS_PATHS) {
 			const value = source(path);
+			if (path === "tests/phase-2l-d-parity-governance-red.test.ts") {
+				for (const manifest of ["browserManifest", "nodeManifest"]) {
+					const census = value.split(`expect(Object.keys(${manifest}.exports).sort()).toEqual([`)[1]?.split("]);")[0];
+					expect(census, path).toContain('"./maintenance",');
+				}
+				continue;
+			}
 			expect(value, path).toContain("Object.hasOwn(");
 			expect(value, path).toContain('"./maintenance"');
 		}

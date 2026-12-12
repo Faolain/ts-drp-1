@@ -1,6 +1,5 @@
-import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { decodeCanonicalExactness, scanCanonicalFields } from "@ts-drp/canonical/exact";
-import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalValuesEqual, decodeCanonicalExactness, scanCanonicalFields } from "@ts-drp/canonical/exact";
 
 import { durablePreimageHeader } from "./preimage-header.js";
 import {
@@ -8,9 +7,9 @@ import {
 	MAXIMUM_DURABLE_ISSUE_BATCH_COMMITS,
 	SETTLEMENT_HAND_BACK_LIMITS,
 	SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES,
+	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
 	SETTLEMENT_REPLACEMENT_MAX_INTENTS,
 	SETTLEMENT_SOURCE_AUTHORITY_LIMITS,
-	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
 } from "./types.js";
 import type {
 	DurableIssuanceError,
@@ -21,18 +20,18 @@ import type {
 	DurableIssuedRecord,
 	DurableIssueScope,
 	DurableSignedEnvelope,
+	SettlementEntryHandBackReason,
 	SettlementHandBack,
 	SettlementHandBackKey,
-	SettlementEntryHandBackReason,
 	SettlementHandBackReason,
 	SettlementInheritance,
 	SettlementPlan,
 	SettlementPlanEntry,
 	SettlementReissueOrigin,
-	SettlementSourceAuthority,
-	SettlementSourceContext,
 	SettlementReplacementChunk,
 	SettlementReplacementProgress,
+	SettlementSourceAuthority,
+	SettlementSourceContext,
 } from "./types.js";
 
 type SettlementPlanEffect = NonNullable<DurableIssueCommit["planEffect"]>;
@@ -1424,14 +1423,15 @@ export const SETTLEMENT_SOURCE_AUTHORITY_DOMAIN = "ts-drp/settlement-source-auth
  * @returns The normalized plan (the same object when nothing changes).
  */
 export function normalizeSettlementSourceAuthorities<T extends SettlementPlan>(plan: T): T {
-	if (plan.sourceAuthorities === undefined) return plan;
+	const { sourceAuthorities } = plan;
+	if (sourceAuthorities === undefined) return plan;
 	const owed = settlementOwnOwedSources(plan.entries);
-	const records = plan.sourceAuthorities
+	const records = sourceAuthorities
 		.map((record) => ({ ...record, sources: record.sources.filter((source) => owed.has(source)) }))
 		.filter((record) => record.sources.length > 0);
 	if (
-		records.length === plan.sourceAuthorities.length &&
-		records.every((record, index) => record.sources.length === plan.sourceAuthorities![index]!.sources.length)
+		records.length === sourceAuthorities.length &&
+		records.every((record, index) => record.sources.length === sourceAuthorities[index]?.sources.length)
 	)
 		return plan;
 	const { sourceAuthorities: _dropped, ...rest } = plan;
@@ -1600,17 +1600,20 @@ export function assertSettlementPlanProgressTransition(
 		const record = current?.handBacks?.find(
 			(value) => value.sourceSequence === declined.sourceSequence && value.intent === declined.intent
 		);
-		if (current === null || record === undefined || record.reissueSequence !== null)
+		if (current?.handBacks === undefined || record === undefined || record.reissueSequence !== null)
 			throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement hand-back decline is unavailable");
-		const remaining = current.handBacks!.filter((value) => value !== record);
+		const remaining = current.handBacks.filter((value) => value !== record);
 		const { handBacks: _dropped, ...rest } = current;
 		const expected: SettlementPlan = {
 			...rest,
 			revision: current.revision + 1,
 			...(remaining.length === 0 ? {} : { handBacks: remaining }),
 		};
-		const proposed: SettlementPlan =
-			next.handBacks?.length === 0 ? (({ handBacks: _empty, ...value }) => value)(next) : next;
+		let proposed = next;
+		if (next.handBacks?.length === 0) {
+			const { handBacks: _empty, ...value } = next;
+			proposed = value;
+		}
 		if (settlementPlanImage(expected) !== settlementPlanImage(proposed))
 			throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement hand-back decline changed the plan");
 		return;
@@ -1672,6 +1675,17 @@ export function assertSettlementPlanProgressTransition(
 	for (const prior of current.entries) {
 		const candidate = next.entries.find((entry) => settlementEntriesShareRow(entry, prior));
 		if (candidate === undefined) {
+			// The key includes the source room. A move with the same sequence and
+			// exact signed digest cannot be removed and reinserted under a new room.
+			if (
+				prior.sourceObjectId !== undefined &&
+				next.entries.some(
+					(entry) =>
+						entry.sourceSequence === prior.sourceSequence &&
+						durableIssuanceBytesEqual(entry.sourceDigest, prior.sourceDigest)
+				)
+			)
+				throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement source room changed");
 			if (prior.replacementProgress !== undefined && prior.replacementSequence === null) {
 				throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement replacement progress changed");
 			}
@@ -1948,9 +1962,11 @@ export function applySettlementPlanEffect(
 			throw createDurableIssuanceFailure("ISSUANCE_RETRY_REQUIRED", "settlement hand-back precondition changed");
 		}
 		const detached = cloneSettlementPlan(plan);
+		if (detached.handBacks === undefined)
+			throw createDurableIssuanceFailure("ISSUANCE_RECOVERY_CORRUPT", "settlement hand-back missing from cloned plan");
 		return {
 			...detached,
-			handBacks: detached.handBacks!.map((value, valueIndex) =>
+			handBacks: detached.handBacks.map((value, valueIndex) =>
 				valueIndex === index ? { ...value, reissueSequence: authorSequence } : value
 			),
 			// Atomic with the consumption: the reissued row maps back to its move's origin.
@@ -2304,7 +2320,8 @@ export function durableIssueBatchMatchesIntents(
 	return (
 		intents.length === commits.length &&
 		commits.every((commit, index) => {
-			const intent = intents[index]!;
+			const intent = intents[index];
+			if (intent === undefined) return false;
 			return (
 				durableIssuanceBytesEqual(intent.canonicalPreimageBytes, commit.envelope.canonicalPreimageBytes) &&
 				durableIssuanceBytesEqual(intent.digest, commit.envelope.digest) &&

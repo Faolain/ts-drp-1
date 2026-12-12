@@ -34,7 +34,7 @@ export const PACKAGE_RESOLUTION_CONTRACT = Object.freeze({
 		"@ts-drp/compaction/snapshot-stream": "packages/compaction/dist/src/snapshot-stream.js",
 	}),
 	launcher: "tests/fixtures/shared/workspace-package-subprocess.mjs",
-	requiredRootFailure: "@ts-drp/canonical",
+	rootImport: "@ts-drp/canonical",
 });
 
 /**

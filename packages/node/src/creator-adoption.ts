@@ -1,7 +1,7 @@
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 import { type CloseSetHistoryCommitment, CompactMerkleAccumulator } from "@ts-drp/compaction";
 import { verifySnapshotStreamWithReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
 import { copySettlementPlan, type DurableIssuanceStore, type DurableIssueScope } from "@ts-drp/issuance-store";
@@ -13,6 +13,22 @@ import {
 import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
 import type { SnapshotChunkProtocolPort } from "@ts-drp/network/snapshot-transfer";
 import { type CurrentAnchorTrust, openCurrentAnchorTrust, type SignRegisteredVertexDigest } from "@ts-drp/protocol-v3";
+import {
+	decodeCreatorReattachmentCheckpoint,
+	encodeCreatorReattachmentCheckpoint,
+	openCreatorCheckpointTrust,
+	openCreatorForwardPromotionCheckpointTrust,
+} from "@ts-drp/protocol-v3/creator-checkpoint";
+import {
+	openCreatorForwardPromotionSuccessorTrust,
+	openCreatorSuccessorTrust,
+} from "@ts-drp/protocol-v3/creator-close";
+import {
+	captureCreatorSnapshotRecoveryRoles,
+	capturePromotionBytes,
+	capturePromotionRecord,
+	type PromotionSource,
+} from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import type {
 	OwnedIdentityChallengeAdmission,
 	OwnedSigningRequest,
@@ -25,41 +41,22 @@ import {
 	readCreatorSettlementSourceAnchor,
 	resolveCreatorSettlementAuthor,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { createCreatorSigningRecoveryOwner } from "@ts-drp/seal/creator";
-import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
-import { CREATOR_AUTHOR_ISSUANCE_FRONTIERS_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
-import { CREATOR_ISSUANCE_RETIREMENT_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-issuance-retirement";
-import {
-	CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES,
-	decodeCreatorReattachmentCheckpoint,
-	encodeCreatorReattachmentCheckpoint,
-	openCreatorCheckpointTrust,
-	openCreatorForwardPromotionCheckpointTrust,
-} from "@ts-drp/protocol-v3/creator-checkpoint";
-import {
-	openCreatorForwardPromotionSuccessorTrust,
-	openCreatorSuccessorTrust,
-} from "@ts-drp/protocol-v3/creator-close";
-import {
-	capturePromotionBytes,
-	capturePromotionRecord,
-	captureCreatorSnapshotRecoveryRoles,
-	type PromotionSource,
-} from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import { authorizeLatchedApplicationWrite, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
 import { decodeSnapshotManifest, snapshotChunkDigest } from "@ts-drp/protocol-v3/snapshot-transfer";
+import { createCreatorSigningRecoveryOwner } from "@ts-drp/seal/creator";
 import {
 	AHE_BOUNDED_READ_LIMITS,
 	type AheBoundedRecoveryRoleRead,
 	type AheBoundedRecoveryRoleStore,
 	type AheDurableStore,
+	type AheRetirementControl,
 	type ArchiveStorage,
 	decodeHeadRecordV1,
 	digestBlob,
 	digestClosure,
-	encodeHeadRecordV1,
 	encodeGenerationRecordV1,
+	encodeHeadRecordV1,
 	type GenerationId,
 	type GenerationPageCursor,
 	type GenerationRecord,
@@ -70,16 +67,19 @@ import {
 	type PresentHead,
 	type StorageObjectId,
 } from "@ts-drp/storage";
-import {
-	SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES,
-	type SnapshotQuarantineDeclaration,
-	type SnapshotQuarantineStore,
-	type SnapshotRecoveryStore,
-	type SnapshotVerificationReceipt,
+import type {
+	SnapshotQuarantineDeclaration,
+	SnapshotQuarantineStore,
+	SnapshotRecoveryStore,
+	SnapshotVerificationReceipt,
 } from "@ts-drp/storage/snapshot-transfer";
 
-import { completeCreatorCertifiedArchiveAppend, type CreatorLiveCloseResult, inspectHead } from "./creator-close.js";
-import { runInBackgroundLane } from "./internal/cooperative-work.js";
+import {
+	completeCreatorCertifiedArchiveAppend,
+	type CreatorLiveCloseResult,
+	type inspectHead,
+} from "./creator-close.js";
+import { createWorkCheckpoint, runInBackgroundLane } from "./internal/cooperative-work.js";
 import {
 	createCreatorAdoptionIntent,
 	createCreatorAuthenticatedNativeFuture,
@@ -97,14 +97,10 @@ import {
 import {
 	deriveCreatorAdoptionReferences,
 	deriveLegacyCreatorAdoptionReferences,
-	deriveReceivedCreatorTransitionCandidates as receivedTransitionClosure,
 	matchesCreatorAdoptionReferences,
+	deriveReceivedCreatorTransitionCandidates as receivedTransitionClosure,
 } from "./internal/creator-adoption-references.js";
-import {
-	CREATOR_CLOSE_HISTORY_MAX_BYTES,
-	deriveCreatorCloseHistory,
-	openCreatorCloseHistory,
-} from "./internal/creator-close-history.js";
+import { deriveCreatorCloseHistory, openCreatorCloseHistory } from "./internal/creator-close-history.js";
 import {
 	CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES,
 	openCreatorCloseMembership,
@@ -114,13 +110,24 @@ import {
 	acquireCreatorInstalledPromotion,
 	acquireCreatorReceivedPromotion,
 	acquireCreatorSnapshotRetirementReconstructionRequest,
+	commitCreatorReceivedSpeculativeRecoveryPass,
 	createCreatorClosedRollbackProofAccounting,
 	type CreatorClosedRollbackDataInput,
+	type CreatorClosedRollbackProofAccounting,
 	type CreatorForwardPromotionSourceMaterial,
+	type CreatorSpeculativeRecoveryPass,
+	prepareCreatorReceivedSpeculativeRecoveryPass,
+	reconcileCreatorReceivedSnapshotRecoveryRoles,
+	reconcileCreatorSnapshotRecoveryRoles,
 } from "./internal/creator-closed-rollback-data.js";
+import {
+	encodeReceivedCertificate,
+	openReceivedCertificate,
+	type ReceivedCertificate,
+} from "./internal/creator-received-certificate.js";
 import { resolveCreatorRecipientRegistration } from "./internal/creator-recipient-provenance.js";
+import type { CreatorRecoveryPoolResult } from "./internal/creator-recovery-pool.js";
 import { captureCreatorRoomHeadState, sameCreatorRoomHead } from "./internal/creator-room-head.js";
-import { openCreatorSourceCustody, resolveCreatorSourceCustody } from "./internal/creator-source-custody.js";
 import {
 	canonicalCreatorDataRecord as canonicalRecord,
 	creatorPromotedSnapshotProjectionMatches,
@@ -129,17 +136,18 @@ import {
 	validateCreatorSnapshotData,
 	verifiedCreatorSnapshotCatalog as verifiedCatalog,
 } from "./internal/creator-snapshot-data.js";
+import { openCreatorSourceCustody, resolveCreatorSourceCustody } from "./internal/creator-source-custody.js";
 import {
-	type CreatorSuccessorLiveMaterial,
 	assertEmptyReceiveOnlyIssuance,
+	type CreatorSuccessorLiveMaterial,
 	type CreatorSuccessorLiveSeed,
 	type CreatorSuccessorReopenInput,
 	type CreatorSuccessorReopenResult,
 	installCreatorSuccessorReopen,
 } from "./internal/creator-successor-live.js";
 import {
-	type CreatorSuccessorAuxiliaryMaterial,
 	captureCreatorSuccessorDepartedCarrier,
+	type CreatorSuccessorAuxiliaryMaterial,
 	type CreatorSuccessorDepartedCarrier,
 	type CreatorSuccessorDepartedScope,
 	receiveCreatorSuccessorDepartedCarrier,
@@ -156,29 +164,24 @@ import {
 	resolveCreatorForwardPromotion,
 	resolveVerifiedCreatorHistoricalIssuance,
 	uniqueCreatorTransitionCandidate,
-	type VerifiedCreatorForwardPromotion,
 	type VerifiedCreatorCheckpointAttachment,
+	type VerifiedCreatorForwardPromotion,
 } from "./internal/creator-transition-advance.js";
+import { v3RoomRetentionOpener } from "./internal/room-retirement.js";
+import {
+	acquireCreatorPendingClassificationCustody,
+	type CreatorSnapshotRecoveryCloseHold,
+	resolveCreatorSnapshotRecoveryCloseHold,
+} from "./internal/runtime-reclamation.js";
 import { createV3SnapshotTransferOwner } from "./snapshot-transfer.js";
 import {
 	CreatorRecoveryHoldUnavailable,
 	sealCreatorReceivedRecoveryReplay,
-	type V3PlaneHandle,
 	V3LocalLineageBehindFrontier,
+	type V3PlaneHandle,
 } from "./v3-live.js";
-import {
-	commitCreatorReceivedSpeculativeRecoveryPass,
-	type CreatorSpeculativeRecoveryPass,
-	prepareCreatorReceivedSpeculativeRecoveryPass,
-	reconcileCreatorReceivedSnapshotRecoveryRoles,
-	reconcileCreatorSnapshotRecoveryRoles,
-} from "./internal/creator-closed-rollback-data.js";
-import { v3RoomRetentionOpener } from "./internal/room-retirement.js";
-import {
-	acquireCreatorPendingClassificationCustody,
-	resolveCreatorSnapshotRecoveryCloseHold,
-} from "./internal/runtime-reclamation.js";
-import type { CreatorRecoveryPoolResult } from "./internal/creator-recovery-pool.js";
+
+export { openReceivedCertificate };
 
 export {
 	captureCreatorSuccessorPeers,
@@ -233,7 +236,7 @@ export async function readCreatorSuccessorDepartedCarrier(
 ): Promise<CreatorSuccessorDepartedCarrier | undefined> {
 	const journalStore = input.journalStore;
 	if (journalStore?.readClosedMembership === undefined) return undefined;
-	const close = await withCreatorRecoveryCensus(input.store, input.objectId, async (reader) => {
+	const close = await withCreatorRecoveryCensus(input.store, input.objectId, (reader) => {
 		for (const generation of reader.generations) {
 			if (generation.state !== "Adopted" && generation.state !== "Superseded") continue;
 			const candidates = recoveryCensusClosure(reader, generation.closure);
@@ -291,160 +294,34 @@ export interface CreatorSuccessorOffer {
 /** Native cold sources may legitimately have no ordinary adjacent close to serve. */
 export class CreatorSuccessorExportUnavailable extends TypeError {}
 
-interface ReceivedCertificate {
-	readonly kind: "creator-received-recovery-certificate-1" | "creator-received-checkpoint-certificate-1";
-	readonly pinnedGenesisAnchorDigest: string;
-	readonly exactCanonicalOldHeadBytes: Uint8Array;
-	readonly currentTrustRef: GenerationRef;
-	readonly exactCanonicalCutValueBytes: Uint8Array;
-	readonly exactCanonicalCommitQcBytes: Uint8Array;
-	readonly exactCanonicalTrustStateRecordBytes: Uint8Array;
-	readonly exactCanonicalSettlementBytes: Uint8Array | null;
-	readonly exactCanonicalHistoryBytes: Uint8Array;
-	readonly exactCanonicalRetirementBytes?: Uint8Array;
-	readonly exactCanonicalAggregateBytes?: Uint8Array;
-	readonly exactCanonicalReattachmentCheckpointBytes?: Uint8Array;
-	readonly sealedReplayDigest: string;
-	readonly sealedReplayRowCount: number;
-	readonly sealedReplayByteCharge: number;
-	readonly candidateGenerationId: GenerationId;
-	readonly candidateClosureDigest: string;
-}
-
-const RECEIVED_CERTIFICATE_KEYS = Object.freeze([
-	"kind",
-	"pinnedGenesisAnchorDigest",
-	"exactCanonicalOldHeadBytes",
-	"currentTrustRef",
-	"exactCanonicalCutValueBytes",
-	"exactCanonicalCommitQcBytes",
-	"exactCanonicalTrustStateRecordBytes",
-	"exactCanonicalSettlementBytes",
-	"exactCanonicalHistoryBytes",
-	"sealedReplayDigest",
-	"sealedReplayRowCount",
-	"sealedReplayByteCharge",
-	"candidateGenerationId",
-	"candidateClosureDigest",
-]);
-// Frozen codec charges one root plus four items per record field (entry
-// reservation and decoded key/value). The only nested record is the two-field ref.
-const RECEIVED_CERTIFICATE_MAX_ITEMS = 1 + 4 * (RECEIVED_CERTIFICATE_KEYS.length + 2);
-const NONE_RECEIVED_CERTIFICATE_KEYS = Object.freeze([
-	...RECEIVED_CERTIFICATE_KEYS,
-	"exactCanonicalRetirementBytes",
-	"exactCanonicalAggregateBytes",
-]);
-const NONE_RECEIVED_CERTIFICATE_MAX_ITEMS = 1 + 4 * (NONE_RECEIVED_CERTIFICATE_KEYS.length + 2);
-const CHECKPOINT_RECEIVED_CERTIFICATE_KEYS = Object.freeze([
-	...RECEIVED_CERTIFICATE_KEYS,
-	"exactCanonicalReattachmentCheckpointBytes",
-]);
-
-function encodeReceivedCertificate(value: ReceivedCertificate): Uint8Array {
-	return encodeCanonical(value, {
-		maxBytes: SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES,
-		maxDepth: 2,
-		maxItems:
-			value.exactCanonicalSettlementBytes === null || value.kind === "creator-received-checkpoint-certificate-1"
-				? NONE_RECEIVED_CERTIFICATE_MAX_ITEMS
-				: RECEIVED_CERTIFICATE_MAX_ITEMS,
-	});
-}
-
-/** Internal syntax owner only; parsing never authenticates replay or grants adoption. */
-export function openReceivedCertificate(bytes: Uint8Array): ReceivedCertificate {
-	const decoded = decodeCanonical(bytes, {
-		maxBytes: SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES,
-		maxDepth: 2,
-		maxItems: NONE_RECEIVED_CERTIFICATE_MAX_ITEMS,
-	});
-	const value =
-		capturePromotionRecord(decoded, RECEIVED_CERTIFICATE_KEYS) ??
-		capturePromotionRecord(decoded, NONE_RECEIVED_CERTIFICATE_KEYS) ??
-		capturePromotionRecord(decoded, CHECKPOINT_RECEIVED_CERTIFICATE_KEYS);
-	const checkpoint = value?.kind === "creator-received-checkpoint-certificate-1";
-	if (
-		value === undefined ||
-		(value.kind !== "creator-received-recovery-certificate-1" && !checkpoint) ||
-		checkpoint !== Object.hasOwn(value, "exactCanonicalReattachmentCheckpointBytes") ||
-		(checkpoint && value.exactCanonicalSettlementBytes === null)
-	)
-		throw new TypeError("creator received certificate schema is invalid");
-	for (const key of ["pinnedGenesisAnchorDigest", "sealedReplayDigest", "candidateClosureDigest"] as const)
-		if (typeof value[key] !== "string" || !ED25519_PUBLIC_KEY_HEX.test(value[key]))
-			throw new TypeError("creator received certificate digest is invalid");
-	for (const key of ["sealedReplayRowCount", "sealedReplayByteCharge"] as const)
-		if (!Number.isSafeInteger(value[key]) || Number(value[key]) < 0)
-			throw new TypeError("creator received certificate replay is invalid");
-	const generation =
-		typeof value.candidateGenerationId === "string"
-			? parseGenerationId(value.candidateGenerationId)
-			: { ok: false as const };
-	const trust = capturePromotionRecord(value.currentTrustRef, ["digest", "byteLength"]);
-	if (
-		!generation.ok ||
-		trust === undefined ||
-		typeof trust.digest !== "string" ||
-		!ED25519_PUBLIC_KEY_HEX.test(trust.digest) ||
-		!Number.isSafeInteger(trust.byteLength) ||
-		Number(trust.byteLength) < 1 ||
-		Number(trust.byteLength) > AHE_BOUNDED_READ_LIMITS.maxBlobBytes
-	)
-		throw new TypeError("creator received certificate native identity is invalid");
-	const carriers: Record<string, Uint8Array | null> = {};
-	if (checkpoint) {
-		const bytes = capturePromotionBytes(
-			value.exactCanonicalReattachmentCheckpointBytes,
-			CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES
-		);
-		if (bytes === undefined || decodeCreatorReattachmentCheckpoint(bytes) === undefined)
-			throw new TypeError("creator received checkpoint carrier is invalid");
-		carriers.exactCanonicalReattachmentCheckpointBytes = bytes;
-	}
-	for (const [key, maximum] of [
-		["exactCanonicalOldHeadBytes", AHE_BOUNDED_READ_LIMITS.maxHeadBytes],
-		["exactCanonicalCutValueBytes", AHE_BOUNDED_READ_LIMITS.maxBlobBytes],
-		["exactCanonicalCommitQcBytes", AHE_BOUNDED_READ_LIMITS.maxBlobBytes],
-		["exactCanonicalTrustStateRecordBytes", AHE_BOUNDED_READ_LIMITS.maxBlobBytes],
-		["exactCanonicalSettlementBytes", CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES],
-		["exactCanonicalHistoryBytes", CREATOR_CLOSE_HISTORY_MAX_BYTES],
-	] as const) {
-		if (key === "exactCanonicalSettlementBytes" && value[key] === null) {
-			carriers[key] = null;
-			continue;
-		}
-		const carrier = capturePromotionBytes(value[key], maximum);
-		if (carrier === undefined) throw new TypeError("creator received certificate carrier is invalid");
-		carriers[key] = carrier;
-	}
-	for (const [key, maximum] of [
-		["exactCanonicalRetirementBytes", CREATOR_ISSUANCE_RETIREMENT_MAX_RECORD_BYTES],
-		["exactCanonicalAggregateBytes", CREATOR_AUTHOR_ISSUANCE_FRONTIERS_MAX_RECORD_BYTES],
-	] as const) {
-		if (value.exactCanonicalSettlementBytes !== null) {
-			if (value[key] !== undefined) throw new TypeError("creator received none companions differ");
-			continue;
-		}
-		const carrier = capturePromotionBytes(value[key], maximum);
-		if (carrier === undefined) throw new TypeError("creator received none companion is invalid");
-		carriers[key] = carrier;
-	}
-	const certificate = Object.freeze({
-		...value,
-		...carriers,
-		candidateGenerationId: generation.value,
-		currentTrustRef: Object.freeze({ digest: trust.digest, byteLength: trust.byteLength }),
-	}) as unknown as ReceivedCertificate;
-	if (!sameBytes(bytes, encodeReceivedCertificate(certificate)))
-		throw new TypeError("creator received certificate is noncanonical");
-	return certificate;
-}
-
 /** Absence is a profile fact only after the enclosing signed transition is verified. */
 function assertSettlementCompanionProfile(bytes: Uint8Array | null, profileId: string): void {
 	if ((bytes === null) !== (settlementProfileFor(profileId) === "none"))
 		throw new TypeError("creator settlement companion differs from authenticated profile");
+}
+
+function retirementCompanions(
+	material: Readonly<{ exactCanonicalRetirementBytes?: Uint8Array; exactCanonicalAggregateBytes?: Uint8Array }>
+): readonly Uint8Array[] {
+	const { exactCanonicalRetirementBytes, exactCanonicalAggregateBytes } = material;
+	if (exactCanonicalRetirementBytes === undefined || exactCanonicalAggregateBytes === undefined)
+		throw new TypeError("creator retirement companions are unavailable");
+	return [exactCanonicalRetirementBytes, exactCanonicalAggregateBytes];
+}
+
+function checkpointAnchor(
+	trust: Parameters<typeof readCreatorSettlementSourceAnchor>[0]
+): NonNullable<ReturnType<typeof canonicalRecord>> {
+	const source = readCreatorSettlementSourceAnchor(trust);
+	const anchor = source === undefined ? undefined : canonicalRecord(source.anchorPreimage);
+	if (anchor === undefined) throw new TypeError("creator checkpoint predecessor anchor is unavailable");
+	return anchor;
+}
+
+function checkpointAcl(checkpoint: Parameters<typeof resolveCreatorCheckpointAttachment>[0]): Uint8Array {
+	const attachment = resolveCreatorCheckpointAttachment(checkpoint);
+	if (attachment === undefined) throw new TypeError("creator checkpoint attachment is unavailable");
+	return attachment.remoteCheckpoint.exactCanonicalPredecessorAclBytes;
 }
 
 /**
@@ -555,7 +432,7 @@ interface CreatorSuccessorExportInput {
 	/** Existing room's native owners only. A ledger/intent is neither wire authority nor a live custody grant. */
 	archiveRecovery?: Readonly<{
 		store: ArchiveStorage;
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		accounting: CreatorClosedRollbackProofAccounting;
 		roomHeadAuthority: CreatorClosedRollbackDataInput["roomHeadAuthority"];
 	}>;
 }
@@ -600,12 +477,12 @@ async function readCreatorSuccessorExportMaterial(
 	selection?: Readonly<{
 		generationId: GenerationId;
 		expectedHead: PresentHead;
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		accounting: CreatorClosedRollbackProofAccounting;
 		checkFloor(): Promise<void>;
 		capture(facts: ArchiveCloseExportFacts): void;
 	}>,
 	recovery?: Readonly<{
-		accounting: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+		accounting: CreatorClosedRollbackProofAccounting;
 		checkFloor(): Promise<void>;
 		captureClosed?(facts: LocalClosedAdoptionEvidence): void;
 	}>
@@ -1046,6 +923,8 @@ async function readCreatorSuccessorExportMaterial(
 				if (exportAccounting !== undefined && !exportAccounting.charge(reattachmentCheckpoint))
 					throw new TypeError("creator successor checkpoint transfer proof charge is exhausted");
 			}
+			if (settlement === undefined && (retirement === undefined || aggregate === undefined))
+				throw new TypeError("creator retirement companions are unavailable");
 			return Object.freeze({
 				offer: captureCreatorSuccessorOffer({
 					exactCanonicalCutValueBytes: cut.bytes,
@@ -1059,10 +938,10 @@ async function readCreatorSuccessorExportMaterial(
 					...(reattachmentCheckpoint === undefined
 						? {}
 						: { exactCanonicalReattachmentCheckpointBytes: reattachmentCheckpoint }),
-					...(settlement === undefined
+					...(settlement === undefined && retirement !== undefined && aggregate !== undefined
 						? {
-								exactCanonicalRetirementBytes: Uint8Array.from(retirement!.bytes),
-								exactCanonicalAggregateBytes: Uint8Array.from(aggregate!.bytes),
+								exactCanonicalRetirementBytes: Uint8Array.from(retirement.bytes),
+								exactCanonicalAggregateBytes: Uint8Array.from(aggregate.bytes),
 							}
 						: {}),
 				}),
@@ -1074,13 +953,16 @@ async function readCreatorSuccessorExportMaterial(
 		primary = error;
 		throw error;
 	} finally {
-		try {
-			await nativePromotion?.release();
-		} catch (error) {
-			if (failed)
-				throw new AggregateError([primary, error], "creator export source cleanup failed", { cause: primary });
-			throw error;
-		}
+		const releaseExportSource = async (): Promise<void> => {
+			try {
+				await nativePromotion?.release();
+			} catch (error) {
+				if (failed)
+					throw new AggregateError([primary, error], "creator export source cleanup failed", { cause: primary });
+				throw error;
+			}
+		};
+		await releaseExportSource();
 	}
 }
 
@@ -1162,8 +1044,9 @@ async function recoverCreatorArchiveCloseExport(
 			const closure = recoveryCensusClosure(reader, generation.closure);
 			const cut = closure === undefined ? undefined : uniqueCandidateByKind(closure, "drp-hard-epoch-cut");
 			return (
+				closure !== undefined &&
 				cut !== undefined &&
-				uniqueCandidateByKind(closure!, currentProjectionKind(Number(cut.record.epoch)))?.record.epoch ===
+				uniqueCandidateByKind(closure, currentProjectionKind(Number(cut.record.epoch)))?.record.epoch ===
 					cut.record.epoch
 			);
 		});
@@ -1205,8 +1088,10 @@ async function recoverCreatorArchiveCloseExport(
 	const original = selected;
 	if (native.readRetirementControl === undefined)
 		throw new TypeError("archive Complete recovery native floor owner is unavailable");
-	const readNativeFloor = async () => {
-		const result = await native.readRetirementControl!(input.objectId);
+	const readNativeFloor = async (): Promise<AheRetirementControl | null> => {
+		if (native.readRetirementControl === undefined)
+			throw new TypeError("archive Complete recovery native floor owner is unavailable");
+		const result = await native.readRetirementControl(input.objectId);
 		if (!result.ok || !accounting.charge(encodeCanonical(result.value)))
 			throw new TypeError("archive Complete recovery native floor is unavailable or exhausted");
 		const control = result.value;
@@ -1684,6 +1569,9 @@ type ReceivedTurnoverPassInput = Readonly<{
 	signing: ReceivedSigningOwner;
 	requireClosedWorkflowCompletion?: boolean;
 	settle?: boolean;
+	// Capture the background lane before the first native await. The per-owner
+	// retirement install later resumes in a different host task.
+	retirementCheckpoint?: ReturnType<typeof createWorkCheckpoint>;
 }>;
 /** The original turnover passes' progress, carried across passes (and, for a lull, across lulls). */
 type ReceivedTurnoverPassState = {
@@ -1789,7 +1677,8 @@ async function runReceivedRecoveryTurnoverPassScoped(
 			const committed = await commitCreatorReceivedSpeculativeRecoveryPass(
 				preparedEntry.pass,
 				speculativeSeal.hold,
-				true
+				true,
+				input.retirementCheckpoint
 			);
 			if (committed.kind === "committed") {
 				checkpoint = committed.outcome;
@@ -1839,7 +1728,8 @@ async function runReceivedRecoveryTurnoverPassScoped(
 				sealed.hold,
 				input.requireClosedWorkflowCompletion === true,
 				input.settle === true,
-				source.currentTrust
+				source.currentTrust,
+				input.retirementCheckpoint
 			);
 			state.retired.push(...sealed.readRetiredGenerations());
 		} catch (error) {
@@ -2043,6 +1933,7 @@ export async function maintainCreatorRecipientRecoveryPool(
 								signing: opened.owner,
 								requireClosedWorkflowCompletion,
 								settle: !resume,
+								...(resume ? {} : { retirementCheckpoint: createWorkCheckpoint() }),
 							},
 							seal
 						)
@@ -2115,6 +2006,8 @@ export async function prepareCreatorRecipientRecoveryPoolStep(
 	const recorded = reconciledReceivedTurnovers.get(input.plane);
 	if (recorded !== undefined && !recipientLullProgress.has(input.plane)) return;
 	const context = input.recoveryContext;
+	const aborted = (): boolean => context.signal?.aborted === true;
+	if (aborted()) return;
 	let opened: Awaited<ReturnType<typeof createCreatorSigningRecoveryOwner>> | undefined;
 	try {
 		opened = await createCreatorSigningRecoveryOwner({
@@ -2123,9 +2016,10 @@ export async function prepareCreatorRecipientRecoveryPoolStep(
 			evidenceStore: context.evidenceStore,
 			storageIncarnation: context.storageIncarnation,
 		});
-		if (!opened.ok) return;
+		if (!opened.ok || aborted()) return;
 		const signingOwner = opened.owner;
 		const pass = await runInBackgroundLane(async (): Promise<CreatorSpeculativeRecoveryPass | undefined> => {
+			if (aborted()) return undefined;
 			const speculativeHold = await source.sealSpeculativeReceivedRecoveryDependencies?.(signingOwner);
 			if (speculativeHold === undefined) return undefined;
 			return prepareCreatorReceivedSpeculativeRecoveryPass(
@@ -2144,7 +2038,7 @@ export async function prepareCreatorRecipientRecoveryPoolStep(
 				source.currentTrust
 			);
 		});
-		if (pass !== undefined) recipientSpeculativePrepared.set(input.plane, Object.freeze({ epoch, pass }));
+		if (pass !== undefined && !aborted()) recipientSpeculativePrepared.set(input.plane, Object.freeze({ epoch, pass }));
 	} catch {
 		// Unheld speculative preparation never fails a lull or writes anything; the held step falls back cleanly.
 		recipientSpeculativePrepared.delete(input.plane);
@@ -2248,6 +2142,7 @@ export async function stepCreatorRecipientRecoveryPool(
 						signing: opened.owner,
 						requireClosedWorkflowCompletion,
 						settle: true,
+						retirementCheckpoint: createWorkCheckpoint(),
 					};
 					run.input = passInput;
 					const progress =
@@ -2433,7 +2328,9 @@ export async function receiveCreatorSuccessorAdoption(
 		manifest.manifest.anchor !== (checkpointRequested ? cut.previousAnchor : source.currentTrust.currentAnchorDigest)
 	)
 		throw new TypeError("creator recipient manifest predecessor scope is invalid");
-	const current = await inspectHead(source.store, source.objectId);
+	// A retained publication can still own the native writer reservation. Inspect
+	// the head on the plane queue before taking the receive hold.
+	const current = await source.inspectQueuedNativeHead();
 	const currentTrust = current.candidates.find(({ ref }) => sameRef(ref, current.trustRef));
 	if (
 		currentTrust === undefined ||
@@ -2710,15 +2607,14 @@ export async function receiveCreatorSuccessorAdoption(
 				throw new TypeError("creator received close membership differs from authenticated source");
 		}
 		const accumulator = CompactMerkleAccumulator.fromSnapshot(receivedHistory);
+		const companions = auxiliary.exactCanonicalSettlementBytes === null ? retirementCompanions(auxiliary) : [];
 		const candidates = [
 			offer.exactCanonicalCutValueBytes,
 			offer.exactCanonicalCommitQcBytes,
 			offer.exactCanonicalTrustStateRecordBytes,
 			auxiliary.exactCanonicalSettlementBytes,
 			auxiliary.exactCanonicalHistoryBytes,
-			...(auxiliary.exactCanonicalSettlementBytes === null
-				? [auxiliary.exactCanonicalRetirementBytes!, auxiliary.exactCanonicalAggregateBytes!]
-				: []),
+			...companions,
 		]
 			.filter((bytes): bytes is Uint8Array => bytes !== null)
 			.map((bytes) => {
@@ -2856,7 +2752,9 @@ export async function receiveCreatorSuccessorAdoption(
 		);
 		if (chain === undefined) throw new TypeError("creator received transition is invalid");
 		let snapshot = await verifySnapshot(facts, chain);
-		const acquireReceivedPromotion = async (closeSnapshot: VerifiedSnapshot) => {
+		const acquireReceivedPromotion = async (
+			closeSnapshot: VerifiedSnapshot
+		): ReturnType<typeof acquireCreatorReceivedPromotion> => {
 			if (
 				!(input.exactCanonicalGenesisAnchorPreimageBytes instanceof Uint8Array) ||
 				!(input.detachedGenesisSignature instanceof Uint8Array)
@@ -2998,7 +2896,7 @@ export async function receiveCreatorSuccessorAdoption(
 						: "creator-received-checkpoint-certificate-1",
 				...(checkpoint === undefined
 					? {}
-					: { exactCanonicalReattachmentCheckpointBytes: auxiliary.exactCanonicalReattachmentCheckpointBytes! }),
+					: { exactCanonicalReattachmentCheckpointBytes: auxiliary.exactCanonicalReattachmentCheckpointBytes }),
 				pinnedGenesisAnchorDigest: source.currentTrust.genesisAnchorDigest,
 				exactCanonicalOldHeadBytes: encodeHeadRecordV1(current.head),
 				currentTrustRef: current.trustRef,
@@ -3009,8 +2907,8 @@ export async function receiveCreatorSuccessorAdoption(
 				exactCanonicalHistoryBytes: auxiliary.exactCanonicalHistoryBytes,
 				...(auxiliary.exactCanonicalSettlementBytes === null
 					? {
-							exactCanonicalRetirementBytes: auxiliary.exactCanonicalRetirementBytes!,
-							exactCanonicalAggregateBytes: auxiliary.exactCanonicalAggregateBytes!,
+							exactCanonicalRetirementBytes: companions[0],
+							exactCanonicalAggregateBytes: companions[1],
 						}
 					: {}),
 				sealedReplayDigest: replay.commitment.digest,
@@ -3206,16 +3104,18 @@ type AdoptionSuccess = Readonly<{
 	readonly ok: true;
 }>;
 
+type ReleasePromotionDependencies = () => Promise<void>;
+
 type ReceivedCreatorSuccessorAdoption = Readonly<{
 	readonly handle: object;
 	readonly verified: AdoptionSuccess;
-	readonly releasePromotionDependencies?: () => Promise<void>;
+	readonly releasePromotionDependencies?: ReleasePromotionDependencies;
 }>;
 
 interface SealedAdoptionFacts {
 	readonly checkpoint?: VerifiedCreatorCheckpointAttachment;
 	/** Same original full recovery-call ledger; bookkeeping only, not source or native authority. */
-	readonly proofAccounting?: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting;
+	readonly proofAccounting?: CreatorClosedRollbackProofAccounting;
 	readonly certifiedRecoverySourceGenerations?: CreatorSuccessorLiveSeed["certifiedRecoverySourceGenerations"];
 	readonly classifiedRecoverySourceGenerations?: CreatorSuccessorLiveSeed["classifiedRecoverySourceGenerations"];
 	readonly origin: "local-close" | "received";
@@ -3482,7 +3382,7 @@ async function acquireCreatorRecoveryCensus(
 async function withCreatorRecoveryCensus<T>(
 	store: AheDurableStore,
 	objectId: StorageObjectId,
-	operation: (reader: AheBoundedRecoveryRoleRead) => Promise<T>
+	operation: (reader: AheBoundedRecoveryRoleRead) => T | Promise<T>
 ): Promise<T> {
 	const reader = await acquireCreatorRecoveryCensus(store, objectId);
 	let failed = false;
@@ -3811,9 +3711,7 @@ function verifyChain(
 		...(checkpoint === undefined
 			? {}
 			: {
-					checkpointPredecessorAnchor: canonicalRecord(
-						readCreatorSettlementSourceAnchor(checkpoint.remoteCheckpoint.predecessorTrust)!.anchorPreimage
-					)!,
+					checkpointPredecessorAnchor: checkpointAnchor(checkpoint.remoteCheckpoint.predecessorTrust),
 				}),
 		currentAnchor,
 		currentEpoch,
@@ -3838,7 +3736,7 @@ function verifyChain(
 async function verifySnapshot(
 	facts: Pick<SealedAdoptionFacts, "snapshotDeclaration" | "snapshotStore">,
 	chain: Pick<VerifiedChain, "cut" | "successorTrust">,
-	accounting?: import("./internal/creator-closed-rollback-data.js").CreatorClosedRollbackProofAccounting
+	accounting?: CreatorClosedRollbackProofAccounting
 ): Promise<VerifiedSnapshot | undefined> {
 	let scope: Awaited<ReturnType<SealedAdoptionFacts["snapshotStore"]["openScope"]>> | undefined;
 	let port: ReturnType<NonNullable<typeof scope>["verificationQuarantine"]["open"]> | undefined;
@@ -4020,9 +3918,7 @@ function successorCommitMaterial(
 			exactCanonicalProjectionBytes,
 			exactCanonicalCutValueBytes: cut.bytes,
 			predecessorExactCanonicalLatchedAclBytes:
-				facts.checkpoint === undefined
-					? facts.exactCanonicalLatchedAclBytes
-					: resolveCreatorCheckpointAttachment(facts.checkpoint)!.remoteCheckpoint.exactCanonicalPredecessorAclBytes,
+				facts.checkpoint === undefined ? facts.exactCanonicalLatchedAclBytes : checkpointAcl(facts.checkpoint),
 		};
 		let candidateReferences = deriveCreatorAdoptionReferences(referenceInput);
 		if (candidateReferences === undefined) return undefined;
@@ -4078,9 +3974,7 @@ function creatorSuccessorLiveSeed(
 		}
 		const projectionDigest = digestBlob(projected.bytes);
 		const closedAclBytes =
-			facts.checkpoint === undefined
-				? facts.exactCanonicalLatchedAclBytes
-				: resolveCreatorCheckpointAttachment(facts.checkpoint)!.remoteCheckpoint.exactCanonicalPredecessorAclBytes;
+			facts.checkpoint === undefined ? facts.exactCanonicalLatchedAclBytes : checkpointAcl(facts.checkpoint);
 		const predecessorAclDigest = digestBlob(closedAclBytes);
 		if (!projectionDigest.ok || !predecessorAclDigest.ok) return undefined;
 		const projectionRef = Object.freeze({ byteLength: projected.bytes.byteLength, digest: projectionDigest.value });
@@ -4329,7 +4223,8 @@ async function authenticatedSuccessorIssuanceScope(
 					entry.disposition === "inherited"
 				)
 					continue;
-				const context = plan?.sourceContexts?.find((value) => sameBytes(value.digest, entry.sourceContextDigest!));
+				const contextDigest = entry.sourceContextDigest;
+				const context = plan?.sourceContexts?.find((value) => sameBytes(value.digest, contextDigest));
 				const capability = context === undefined ? undefined : openCreatorSourceCustody({ currentTrust, context });
 				const source = capability === undefined ? undefined : resolveCreatorSourceCustody(capability);
 				const authorized =
@@ -4430,7 +4325,14 @@ async function authenticatedSuccessorIssuanceScope(
 		}
 		const authorBytes = Uint8Array.from(input.author.match(/.{2}/gu)?.map((byte) => Number.parseInt(byte, 16)) ?? []);
 		const publicKey = await webCrypto.subtle.importKey("raw", authorBytes, { name: "Ed25519" }, false, ["verify"]);
-		if (!(await webCrypto.subtle.verify({ name: "Ed25519" }, publicKey, signature, retainedChallenge))) {
+		if (
+			!(await webCrypto.subtle.verify(
+				{ name: "Ed25519" },
+				publicKey,
+				signature as Uint8Array<ArrayBuffer>,
+				retainedChallenge as Uint8Array<ArrayBuffer>
+			))
+		) {
 			return Object.freeze({ ok: false as const, reason: "possession" as const });
 		}
 	} catch {
@@ -4638,7 +4540,7 @@ async function reopenCreatorSuccessorMaterial(
 					},
 					snapshotPayloadDigest: String(snapshot.manifest.payloadDigest),
 					stateDigest: String(snapshot.manifest.stateDigest),
-					terminalizeSource: async () => true,
+					terminalizeSource: () => Promise.resolve(true),
 				});
 				if (!(await reader.checkCurrency()).ok)
 					return coldFailure("storage-failed", "creator checkpoint cold native census changed");
@@ -5227,9 +5129,7 @@ async function authenticateReceivedCandidateCustody(
 		certificate.exactCanonicalTrustStateRecordBytes,
 		certificate.exactCanonicalSettlementBytes,
 		certificate.exactCanonicalHistoryBytes,
-		...(certificate.exactCanonicalSettlementBytes === null
-			? [certificate.exactCanonicalRetirementBytes!, certificate.exactCanonicalAggregateBytes!]
-			: []),
+		...(certificate.exactCanonicalSettlementBytes === null ? retirementCompanions(certificate) : []),
 	]
 		.filter((bytes): bytes is Uint8Array => bytes !== null)
 		.map((bytes) => {
@@ -5330,10 +5230,7 @@ async function authenticateReceivedCandidateCustody(
 				exactCanonicalProjectionBytes: projected.bytes,
 				exactCanonicalCutValueBytes: certificate.exactCanonicalCutValueBytes,
 				predecessorExactCanonicalLatchedAclBytes:
-					context.checkpoint === undefined
-						? predecessorAclBytes
-						: resolveCreatorCheckpointAttachment(context.checkpoint)!.remoteCheckpoint
-								.exactCanonicalPredecessorAclBytes,
+					context.checkpoint === undefined ? predecessorAclBytes : checkpointAcl(context.checkpoint),
 			},
 			candidate.closure
 		)
@@ -5632,9 +5529,8 @@ async function authenticateReceivedCheckpointCandidate(
 	const chain: VerifiedChain = Object.freeze({
 		currentAnchor,
 		currentEpoch: expectedPrevious.epoch,
-		checkpointPredecessorAnchor: canonicalRecord(
-			readCreatorSettlementSourceAnchor(attachmentIdentity.remoteCheckpoint.predecessorTrust)!.anchorPreimage
-		)!,
+		checkpointPredecessorAnchor: checkpointAnchor(attachmentIdentity.remoteCheckpoint.predecessorTrust),
+
 		currentCatalog: {
 			artifactDigest: String(sourceProjection.record.artifactDigest),
 			artifactId: String(sourceProjection.record.artifactId),
@@ -5709,7 +5605,9 @@ async function authenticatePendingCandidate(
 ): Promise<AuthenticatedPendingCandidate | undefined> {
 	let installedPromotion: Awaited<ReturnType<typeof acquireCreatorInstalledPromotion>> | undefined;
 	const authenticate = async (): Promise<AuthenticatedPendingCandidate | undefined> => {
-		try {
+		// A rejected checkpoint authentication must propagate outside the malformed-candidate catch.
+		let checkpointAuthentication: ReturnType<typeof authenticateReceivedCheckpointCandidate>;
+		inspectCandidate: try {
 			const base = presentBase(candidate);
 			const baseGeneration = lineage.find(({ generationId }) => generationId === base?.generationId);
 			const baseCandidates = baseGeneration === undefined ? undefined : await readClosure(baseGeneration.closure);
@@ -5732,16 +5630,16 @@ async function authenticatePendingCandidate(
 				return undefined;
 			}
 			if (expectedNext.epoch > expectedPrevious.epoch + 1) {
-				return direct
-					? authenticateReceivedCheckpointCandidate(
-							input,
-							structure,
-							currentCandidates,
-							candidateCandidates,
-							expectedPrevious,
-							expectedNext
-						)
-					: undefined;
+				if (!direct) return undefined;
+				checkpointAuthentication = authenticateReceivedCheckpointCandidate(
+					input,
+					structure,
+					currentCandidates,
+					candidateCandidates,
+					expectedPrevious,
+					expectedNext
+				);
+				break inspectCandidate;
 			}
 			const proposedCandidates = direct
 				? receivedTransitionClosure(currentCandidates, candidateCandidates, expectedPrevious.epoch)
@@ -6026,6 +5924,7 @@ async function authenticatePendingCandidate(
 		} catch {
 			return undefined;
 		}
+		return checkpointAuthentication;
 	};
 	const result = await authenticate();
 	if (result === undefined) {
@@ -6203,7 +6102,7 @@ async function restoreLocalClosedAdoption(
 			},
 		});
 	}
-	let oldAcl = Uint8Array.from(input.exactCanonicalGenesisLatchedAclBytes);
+	let oldAcl: Uint8Array = Uint8Array.from(input.exactCanonicalGenesisLatchedAclBytes);
 	if (closed.chain.currentEpoch > 0) {
 		const priorCut = uniqueCandidateByKind(closed.closure.currentCandidates, "drp-hard-epoch-cut");
 		if (priorCut === undefined) throw new TypeError("archive local close startup source snapshot proof is missing");
@@ -6265,9 +6164,10 @@ async function restoreLocalClosedAdoption(
 	if (history === undefined) throw new TypeError("archive local close startup original compact history differs");
 	let alive = true;
 	const owner = Object.freeze({});
-	const release = async (): Promise<void> => {
+	const release = (): Promise<void> => {
 		alive = false;
 		revokeCreatorAdoptionFacts(owner);
+		return Promise.resolve();
 	};
 	const checkClosed = async (): Promise<void> => {
 		if (!alive) throw new TypeError("archive restored local close owner is released");
@@ -6415,7 +6315,9 @@ export async function selectRetainedCreatorSuccessorAdoption(
 	let promotionSource: Awaited<ReturnType<typeof acquireCreatorReceivedPromotion>> | undefined;
 	let promotionTransferred = false;
 	const candidatePromotionDependencies: NonNullable<CreatorSuccessorLiveMaterial["promotionDependencies"]>[] = [];
-	try {
+	// Start restoration immediately and join the retained readers before adopting its result.
+	let restoration: ReturnType<typeof restoreLocalClosedAdoption>;
+	selectRetained: try {
 		const readClosure = (
 			references: readonly GenerationRef[]
 		): Promise<RecoveredClosure["currentCandidates"] | undefined> =>
@@ -6472,7 +6374,7 @@ export async function selectRetainedCreatorSuccessorAdoption(
 			throw new TypeError("creator retained recovery complete successors conflict");
 		if (complete.length > 0) {
 			if (!(await reader.checkCurrency()).ok) throw new TypeError("creator retained recovery native census changed");
-			const selected = complete[0]!,
+			const selected = complete[0],
 				context = selected.candidate.receivedContext;
 			if (context.checkpoint !== undefined) {
 				if (reader.head.kind !== "present" || context.receivedCustody === undefined)
@@ -6505,9 +6407,11 @@ export async function selectRetainedCreatorSuccessorAdoption(
 				)
 					throw new TypeError("creator retained checkpoint proof is unavailable");
 				const proof = context.proposedCandidates;
-				const cut = uniqueCandidateByKind(proof, "drp-hard-epoch-cut")!,
-					qc = uniqueCandidateByKind(proof, "drp-seal-qc")!,
-					trust = uniqueCandidateByKind(proof, "drp-anchor-trust-state")!;
+				const cut = uniqueCandidateByKind(proof, "drp-hard-epoch-cut"),
+					qc = uniqueCandidateByKind(proof, "drp-seal-qc"),
+					trust = uniqueCandidateByKind(proof, "drp-anchor-trust-state");
+				if (cut === undefined || qc === undefined || trust === undefined)
+					throw new TypeError("creator retained checkpoint proof is incomplete");
 				const owner = Object.freeze({});
 				const facts: SealedAdoptionFacts = Object.freeze({
 					checkpoint: context.checkpoint,
@@ -6547,9 +6451,9 @@ export async function selectRetainedCreatorSuccessorAdoption(
 					snapshotDeclaration: observation.declaration,
 					snapshotStore: input.snapshotStore,
 					store: input.store,
-					terminalizeSource: async () => {
+					terminalizeSource: () => {
 						revokeCreatorAdoptionFacts(owner);
-						return true;
+						return Promise.resolve(true);
 					},
 				});
 				if (!installCreatorAdoptionFacts(owner, facts))
@@ -6564,8 +6468,9 @@ export async function selectRetainedCreatorSuccessorAdoption(
 					received: Object.freeze({
 						handle: owner,
 						verified,
-						releasePromotionDependencies: async () => {
+						releasePromotionDependencies: () => {
 							revokeCreatorAdoptionFacts(owner);
+							return Promise.resolve();
 						},
 					}),
 				});
@@ -6576,7 +6481,9 @@ export async function selectRetainedCreatorSuccessorAdoption(
 			const present = reader.head.kind === "present";
 			await reader.release();
 			readerReleased = true;
-			return present ? restoreLocalClosedAdoption(input) : null;
+			if (!present) return null;
+			restoration = restoreLocalClosedAdoption(input);
+			break selectRetained;
 		}
 		const { retained, certificate } = custody;
 		const decodedHead = decodeHeadRecordV1(certificate.exactCanonicalOldHeadBytes, "head");
@@ -6811,9 +6718,7 @@ export async function selectRetainedCreatorSuccessorAdoption(
 			certificate.exactCanonicalTrustStateRecordBytes,
 			certificate.exactCanonicalSettlementBytes,
 			certificate.exactCanonicalHistoryBytes,
-			...(certificate.exactCanonicalSettlementBytes === null
-				? [certificate.exactCanonicalRetirementBytes!, certificate.exactCanonicalAggregateBytes!]
-				: []),
+			...(certificate.exactCanonicalSettlementBytes === null ? retirementCompanions(certificate) : []),
 		]
 			.filter((bytes): bytes is Uint8Array => bytes !== null)
 			.map((bytes) => {
@@ -6821,6 +6726,10 @@ export async function selectRetainedCreatorSuccessorAdoption(
 				if (!digest.ok) throw new TypeError("creator retained recovery proof digest is invalid");
 				return Object.freeze({ bytes, ref: Object.freeze({ digest: digest.value, byteLength: bytes.byteLength }) });
 			});
+		const historyCandidate = proof.find((candidate) =>
+			sameBytes(candidate.bytes, certificate.exactCanonicalHistoryBytes)
+		);
+		if (historyCandidate === undefined) throw new TypeError("creator retained history is unavailable");
 		const rawCandidates = (
 			attachmentIdentity === undefined
 				? [
@@ -6835,11 +6744,7 @@ export async function selectRetainedCreatorSuccessorAdoption(
 						),
 						...proof,
 					]
-				: [
-						...attachmentIdentity.proofCandidates,
-						oldProjection,
-						proof.find((candidate) => sameBytes(candidate.bytes, certificate.exactCanonicalHistoryBytes))!,
-					]
+				: [...attachmentIdentity.proofCandidates, oldProjection, historyCandidate]
 		).sort((a, b) => a.ref.digest.localeCompare(b.ref.digest));
 		// The live receive and the occupied-custody path stage this proposal (the retiring predecessor
 		// Cut/QC/ACL leave it) before retaining or adopting it; verification accepts only the staged
@@ -6983,32 +6888,36 @@ export async function selectRetainedCreatorSuccessorAdoption(
 		failed = true;
 		throw error;
 	} finally {
-		const joined = await Promise.allSettled([
-			Promise.resolve().then(() =>
-				releaseCreatorRecoveryReader(
-					readerReleased ? undefined : reader,
-					false,
-					undefined,
-					"creator retained recovery reader cleanup failed"
-				)
-			),
-			Promise.resolve().then(() => (promotionTransferred ? undefined : promotionSource?.release())),
-			...candidatePromotionDependencies.map((source) => Promise.resolve().then(() => source.release())),
-		]);
-		const errors = joined.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-		if (errors.length > 0) {
-			try {
-				await promotionSource?.release();
-			} catch (error) {
-				errors.push(error);
+		const releaseRetainedSources = async (): Promise<void> => {
+			const joined = await Promise.allSettled([
+				Promise.resolve().then(() =>
+					releaseCreatorRecoveryReader(
+						readerReleased ? undefined : reader,
+						false,
+						undefined,
+						"creator retained recovery reader cleanup failed"
+					)
+				),
+				Promise.resolve().then(() => (promotionTransferred ? undefined : promotionSource?.release())),
+				...candidatePromotionDependencies.map((source) => Promise.resolve().then(() => source.release())),
+			]);
+			const errors = joined.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+			if (errors.length > 0) {
+				try {
+					await promotionSource?.release();
+				} catch (error) {
+					errors.push(error);
+				}
+				throw new AggregateError(
+					failed ? [primary, ...errors] : errors,
+					"creator retained promotion cleanup failed",
+					failed ? { cause: primary } : undefined
+				);
 			}
-			throw new AggregateError(
-				failed ? [primary, ...errors] : errors,
-				"creator retained promotion cleanup failed",
-				failed ? { cause: primary } : undefined
-			);
-		}
+		};
+		await releaseRetainedSources();
 	}
+	return restoration;
 }
 
 async function applyCreatorPendingNativeFuture(
@@ -7071,7 +6980,9 @@ async function recoverPendingCreatorSuccessorMaterial(
 	let primary: unknown;
 	let failed = false;
 	const promotionDependencies: NonNullable<CreatorSuccessorLiveMaterial["promotionDependencies"]>[] = [];
-	try {
+	// Join this pass before adopting the fresh pass, which owns its own failure handling.
+	let recovery: ReturnType<typeof recoverPendingCreatorSuccessorMaterial>;
+	classifyPending: try {
 		const expectedPrevious = exactRoomHead(input.expectedPreviousRoomHead);
 		const expectedNext = exactRoomHead(input.expectedNextRoomHead);
 		if (
@@ -7162,7 +7073,9 @@ async function recoverPendingCreatorSuccessorMaterial(
 			const projection = uniqueCandidateByKind(context.currentCandidates, context.chain.currentProjectionKind);
 			if (trust === undefined || projection === undefined)
 				return pendingRecoveryFailure("chain-invalid", "creator pending source material is unavailable");
-			const captureHold = () =>
+			const captureHold = (): Promise<
+				Readonly<{ hold: CreatorSnapshotRecoveryCloseHold; stop(): Promise<void> }> | undefined
+			> =>
 				acquireCreatorPendingClassificationCustody({
 					generation: {
 						candidates: context.currentCandidates,
@@ -7226,12 +7139,15 @@ async function recoverPendingCreatorSuccessorMaterial(
 					if (lifetime === undefined) throw new TypeError("creator pending classification custody is unavailable");
 					await reconcileCreatorSnapshotRecoveryRoles(value, sealed.hold);
 				} finally {
-					const joined = await Promise.allSettled([
-						Promise.resolve().then(() => lifetime?.release()),
-						Promise.resolve().then(() => sealed.stop()),
-					]);
-					const errors = joined.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-					if (errors.length) throw new AggregateError(errors, "creator pending classification owners failed to join");
+					const releaseClassificationOwners = async (): Promise<void> => {
+						const joined = await Promise.allSettled([
+							Promise.resolve().then(() => lifetime?.release()),
+							Promise.resolve().then(() => sealed.stop()),
+						]);
+						const errors = joined.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+						if (errors.length) throw new AggregateError(errors, "creator pending classification owners failed to join");
+					};
+					await releaseClassificationOwners();
 				}
 				if ((await readCreatorPendingRecoveryStatus(input.snapshotStore, input.proofAccounting)).migration === "ready")
 					break;
@@ -7241,7 +7157,8 @@ async function recoverPendingCreatorSuccessorMaterial(
 			// Ports are removed: a concurrent new held state refuses, never loops
 			// another classification. Fresh original authentication owns publication.
 			const { classificationOwners: _owners, ...freshInput } = input;
-			return recoverPendingCreatorSuccessorMaterial(freshInput);
+			recovery = recoverPendingCreatorSuccessorMaterial(freshInput);
+			break classifyPending;
 		}
 		const alreadyActive = candidates.find(({ head }) => sameHead(head, durableHead));
 		if (alreadyActive !== undefined) {
@@ -7477,20 +7394,24 @@ async function recoverPendingCreatorSuccessorMaterial(
 			cause: error,
 		});
 	} finally {
-		const joined = await Promise.allSettled([
-			Promise.resolve().then(() =>
-				releaseCreatorRecoveryReader(reader, false, undefined, "creator pending recovery reader cleanup failed")
-			),
-			...promotionDependencies.map((source) => Promise.resolve().then(() => source.release())),
-		]);
-		const errors = joined.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-		if (errors.length > 0)
-			throw new AggregateError(
-				failed ? [primary, ...errors] : errors,
-				"creator pending promotion cleanup failed",
-				failed ? { cause: primary } : undefined
-			);
+		const releasePendingSources = async (): Promise<void> => {
+			const joined = await Promise.allSettled([
+				Promise.resolve().then(() =>
+					releaseCreatorRecoveryReader(reader, false, undefined, "creator pending recovery reader cleanup failed")
+				),
+				...promotionDependencies.map((source) => Promise.resolve().then(() => source.release())),
+			]);
+			const errors = joined.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+			if (errors.length > 0)
+				throw new AggregateError(
+					failed ? [primary, ...errors] : errors,
+					"creator pending promotion cleanup failed",
+					failed ? { cause: primary } : undefined
+				);
+		};
+		await releasePendingSources();
 	}
+	return recovery;
 }
 
 if (!installCreatorSuccessorReopen(reopenCreatorSuccessorMaterial)) {

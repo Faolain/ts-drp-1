@@ -173,7 +173,7 @@ async function runSchemaScenario(databaseName: string): Promise<unknown> {
 		stores: fresh.schema.stores,
 		version: fresh.schema.version,
 	};
-	fresh.close();
+	await fresh.close();
 
 	const upgradeName = `${databaseName}-upgrade`;
 	await createLegacyDatabase(upgradeName, false);
@@ -182,7 +182,7 @@ async function runSchemaScenario(databaseName: string): Promise<unknown> {
 		stores: upgraded.schema.stores,
 		version: upgraded.schema.version,
 	};
-	upgraded.close();
+	await upgraded.close();
 	const upgradedDatabase = await openCurrentDatabase(upgradeName);
 	const upgradeCounts = await rawCounts(upgradedDatabase);
 	upgradedDatabase.close();
@@ -198,7 +198,7 @@ async function runSchemaScenario(databaseName: string): Promise<unknown> {
 	await createLegacyDatabase(malformedName, true);
 	let rejected = false;
 	try {
-		(await openInternalSealVoteStore({ databaseName: malformedName })).close();
+		await (await openInternalSealVoteStore({ databaseName: malformedName })).close();
 	} catch {
 		rejected = true;
 	}
@@ -264,7 +264,7 @@ async function runStrictVoteScenario(databaseName: string): Promise<unknown> {
 		recreated: { reason: recreated.reason, writes: recreated.writes },
 		staleRevision: { reason: staleRevision.reason, writes: staleRevision.writes },
 	});
-	store.close();
+	await store.close();
 	return result;
 }
 
@@ -296,7 +296,7 @@ async function runScopedSnapshotScenario(databaseName: string): Promise<unknown>
 	const advanced = await store.commitRound({ ...firstScope, expectedRevision: 1, round: 2 });
 	const firstAfter = await store.openSnapshot(firstScope);
 	const secondAfter = await store.openSnapshot(secondScope);
-	store.close();
+	await store.close();
 	return Object.freeze({ advanced, firstAfter, firstBefore, secondAfter, secondBefore });
 }
 
@@ -400,7 +400,7 @@ async function runSnapshotScanScenario(databaseName: string, malformedRound = fa
 		afterDatabase.close();
 		return { after, before, observation, snapshot };
 	} finally {
-		store.close();
+		await store.close();
 	}
 }
 
@@ -410,7 +410,7 @@ async function runDispatchScenario(databaseName: string, mode: string): Promise<
 	const store = await openInternalSealVoteStore({ databaseName });
 	if (mode === "inspect-only") {
 		const pending = await store.readPending();
-		store.close();
+		await store.close();
 		return Object.freeze({ committedKeys: pending.map(({ round }) => exactKey(round)), sentKeys: [] });
 	}
 	if (mode === "commit-only") {
@@ -422,7 +422,7 @@ async function runDispatchScenario(databaseName: string, mode: string): Promise<
 			if (result.ok !== true) throw new Error(`failed to commit takeover row ${round}`);
 			committedKeys.push(exactKey(round));
 		}
-		store.close();
+		await store.close();
 		return Object.freeze({ committedKeys: Object.freeze(committedKeys) });
 	}
 
@@ -469,7 +469,7 @@ async function runDispatchScenario(databaseName: string, mode: string): Promise<
 		const second = first.overflowReason === undefined ? undefined : await dispatcher.drain();
 		await dispatcher.close();
 		const committedKeys = [...new Set((await store.readPending()).map(({ round }) => exactKey(round)))];
-		store.close();
+		await store.close();
 		if (mode === "takeover-only") {
 			return Object.freeze({
 				first,
@@ -552,7 +552,7 @@ async function runVersionChangeScenario(databaseName: string): Promise<unknown> 
 		lateDispatchMarked: pending.length === 0,
 		successorPendingCount: pending.length,
 	};
-	successor.close();
+	await successor.close();
 	return Object.freeze(result);
 }
 
@@ -579,7 +579,7 @@ export async function runSealVoteWorkerRequest(
 	if (input.mode === "commit") await store.commitVote(commitInput(carrier(0), store.incarnation, 0, 0));
 	const pending = await store.readPending();
 	const result = Object.freeze({ pendingCount: pending.length, state: pending.length === 0 ? "old" : "exact-new" });
-	store.close();
+	await store.close();
 	return result;
 }
 

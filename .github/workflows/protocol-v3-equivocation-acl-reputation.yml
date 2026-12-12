@@ -48,6 +48,6 @@ jobs:
       - name: Audit public roots
         run: |
           pnpm --filter @ts-drp/protocol-v3 build
-          pnpm exec tsc -p tests/fixtures/phase-0o-b3-v3/tsconfig.public-entry-audit.json
-          pnpm exec tsc -p tests/fixtures/phase-0o-b3-v3/tsconfig.built-package-audit.json
+          pnpm exec drp-tsc -p tests/fixtures/phase-0o-b3-v3/tsconfig.public-entry-audit.json
+          pnpm exec drp-tsc -p tests/fixtures/phase-0o-b3-v3/tsconfig.built-package-audit.json
           node --import tsx tests/fixtures/phase-0o-b3-v3/public-export-contract.mjs

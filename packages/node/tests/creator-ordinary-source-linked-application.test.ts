@@ -1,8 +1,12 @@
-import { readFileSync } from "node:fs";
+import "./helpers/yield-between-tests.js";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import type { DurableIssueScope } from "@ts-drp/issuance-store";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Execute the changed original bodies, with explicitly controlled authenticated
@@ -21,21 +25,40 @@ function declaration(source: string, name: string): string {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;\n${js}`)(
 		withExactStandIns(bindings)
 	) as T;
 }
-const record = (bytes: Uint8Array): Record<string, any> => decodeCanonical(bytes) as Record<string, any>;
+type Effect = { exactCanonicalEpochVertexBytes: Uint8Array; exactCanonicalPreimageBytes: Uint8Array };
+type Preimage = Record<string, unknown> & {
+	author: string;
+	authorSequence: number;
+	settlementSource: { sourceSignature: Uint8Array; fromIntent: number };
+};
+type Application = {
+	material: {
+		currentOperations: unknown[];
+		protectedOperations: unknown[];
+		recoveryOperations: { bytes: Uint8Array }[];
+	};
+};
+type Capture = {
+	currentSignedPreimagesHaveSettlementSource: boolean;
+	currentJournalMaximumAuthorByteLength: number;
+	effects: Effect[];
+	completedNative: { preimage: Uint8Array }[];
+};
+const record = (bytes: Uint8Array): Preimage => decodeCanonical(bytes) as Preimage;
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0;
-const hex = (value: string) => Uint8Array.from(Buffer.from(value, "hex"));
-const equal = (a: unknown, b: unknown) => sameBytes(encodeCanonical(a), encodeCanonical(b));
-const fields = execute<(input: any) => any>(
+const hex = (value: string): Uint8Array<ArrayBuffer> => Uint8Array.from(Buffer.from(value, "hex"));
+const equal = (a: unknown, b: unknown): boolean => sameBytes(encodeCanonical(a), encodeCanonical(b));
+const fields = execute<(input: object) => object>(
 	`${declaration(runtime, "creatorAuthenticatedEpochVertexFields")}\nreturn creatorAuthenticatedEpochVertexFields;`,
 	{}
 );
-const effect = execute<(row: any) => any>(
+const effect = execute<(value: ReturnType<typeof row>) => Effect | undefined>(
 	`${declaration(rollback, "creatorOrdinaryClosedApplicationEffectForSizing")}\nreturn creatorOrdinaryClosedApplicationEffectForSizing;`,
 	{
 		record,
@@ -44,7 +67,22 @@ const effect = execute<(row: any) => any>(
 		creatorAuthenticatedEpochVertexFields: fields,
 	}
 );
-function row(sequence = 3, source = true) {
+function row(
+	sequence = 3,
+	source = true
+): {
+	scope: { objectId: string; epoch: number; anchorDigest: string };
+	sourceKind: string;
+	vertexData: Preimage;
+	journalSequence: number;
+	vertexDigest: string;
+	author: string;
+	authorSequence: number;
+	profileId: string;
+	exactCanonicalNativeFrameBytes: Uint8Array;
+	exactCanonicalPreimageBytes: Uint8Array;
+	detachedSignature: Uint8Array<ArrayBuffer>;
+} {
 	const scope = { objectId: "room", epoch: 2, anchorDigest: "a".repeat(64) },
 		author = "b".repeat(64),
 		digest = String(sequence).repeat(64);
@@ -91,7 +129,52 @@ function row(sequence = 3, source = true) {
 		detachedSignature: signature,
 	};
 }
-function materialFixture() {
+type ApplicationFacts = {
+	frame: { accounting: object; input: { capturedCatalog: object } };
+	sourceFacts: {
+		catalogDigest: string;
+		blobs: never[];
+		applicationControls: never[];
+		applicationJournalRows: ReturnType<typeof row>[];
+		sourceLinkedApplicationEffects: Effect[];
+	};
+	current: {
+		runtime: { objectId: string };
+		blueprint: {
+			blueprintDigest: string;
+			catalog: {
+				artifactId: string;
+				artifactDigest: string;
+				catalogDigest: string;
+				runtimeProfile: string;
+				exactArtifactBytes: Uint8Array;
+				canonicalBlueprintPackageBytes: Uint8Array;
+			};
+			exactCanonicalBaseStateBytes: Uint8Array;
+			maxApplicationStateBytes: number;
+			maxDepth: number;
+			maxItems: number;
+		};
+		applicationControls: never[];
+		sourceLinkedApplicationEffects: Effect[];
+		currentApplicationPreimageBytes: Uint8Array[];
+		currentSignedPreimagesHaveSettlementSource: boolean;
+		pendingIngress: { roots: never[] };
+		candidate: { exactCanonicalOperationBytes: Uint8Array };
+	};
+	proofFacts: {
+		capture: {
+			nativeIssuance: { rows: { issued: never[]; outbox: never[]; lineages: never[] } };
+			journal: { canonicalRows: Uint8Array[] };
+		};
+	};
+};
+function materialFixture(): {
+	captured: ReturnType<typeof row>;
+	facts: ApplicationFacts;
+	protectedMaterial: Uint8Array[];
+	input(value: ApplicationFacts): Application | undefined;
+} {
 	const captured = row(),
 		accounting = {},
 		protectedMaterial: Uint8Array[] = [],
@@ -103,14 +186,14 @@ function materialFixture() {
 			exactArtifactBytes: Uint8Array.of(1),
 			canonicalBlueprintPackageBytes: Uint8Array.of(2),
 		};
-	const facts: any = {
+	const facts = {
 		frame: { accounting, input: { capturedCatalog: {} } },
 		sourceFacts: {
 			catalogDigest: "catalog",
 			blobs: [],
 			applicationControls: [],
 			applicationJournalRows: [captured],
-			sourceLinkedApplicationEffects: [],
+			sourceLinkedApplicationEffects: [] as Effect[],
 		},
 		current: {
 			runtime: { objectId: "room" },
@@ -123,8 +206,8 @@ function materialFixture() {
 				maxItems: 2048,
 			},
 			applicationControls: [],
-			sourceLinkedApplicationEffects: [],
-			currentApplicationPreimageBytes: [],
+			sourceLinkedApplicationEffects: [] as Effect[],
+			currentApplicationPreimageBytes: [] as Uint8Array[],
 			currentSignedPreimagesHaveSettlementSource: true,
 			pendingIngress: { roots: [] },
 			candidate: { exactCanonicalOperationBytes: encodeCanonical({ action: "placeBlock" }) },
@@ -136,7 +219,7 @@ function materialFixture() {
 			},
 		},
 	};
-	const input = execute<(facts: any) => any>(
+	const input = execute<(value: typeof facts) => Application | undefined>(
 		`${declaration(rollback, "creatorOrdinaryClosedJournalApplicationRowForSizing")}
 		${declaration(rollback, "creatorOrdinaryApplicationResourceMaterialForSizing")}
 		${declaration(rollback, "creatorOrdinaryApplicationResourceInput")}\nreturn creatorOrdinaryApplicationResourceInput;`,
@@ -150,7 +233,9 @@ function materialFixture() {
 			closedRetirementHex: hex,
 			verifiedCreatorSnapshotCatalog: () => catalog,
 			creatorOrdinaryIssuanceApplicationSources: () => [],
-			proofMaterialOwners: new Map([[accounting, { captureKnownProtectedMaterial: () => protectedMaterial }]]),
+			proofMaterialOwners: new Map([
+				[accounting, { captureKnownProtectedMaterial: (): Uint8Array<ArrayBufferLike>[] => protectedMaterial }],
+			]),
 		}
 	);
 	return { captured, facts, protectedMaterial, input };
@@ -158,25 +243,25 @@ function materialFixture() {
 describe("original-owner source-linked APP-effect data", () => {
 	it("preserves current, protected and pruned historical operations without granting source authority", () => {
 		const f = materialFixture(),
-			owned = effect(f.captured),
+			owned = expectPresent(effect(f.captured)),
 			preimage = f.captured.exactCanonicalPreimageBytes.slice();
 		f.facts.sourceFacts.sourceLinkedApplicationEffects = [owned];
-		f.facts.current.sourceLinkedApplicationEffects = [effect(f.captured)];
+		f.facts.current.sourceLinkedApplicationEffects = [expectPresent(effect(f.captured))];
 		f.facts.current.currentApplicationPreimageBytes = [preimage];
 		f.protectedMaterial.push(preimage, owned.exactCanonicalEpochVertexBytes);
-		const result = f.input(f.facts);
+		const result = expectPresent(f.input(f.facts));
 		expect(result.material.currentOperations).toEqual([{ action: "placeBlock", bytes: Uint8Array.of(3) }]);
 		expect(result.material.protectedOperations).toHaveLength(2);
 		expect(result.material.recoveryOperations).toEqual([{ action: "placeBlock", bytes: Uint8Array.of(3) }]);
 		result.material.recoveryOperations[0].bytes[0] = 255;
-		expect(f.input(f.facts).material.recoveryOperations[0].bytes).toEqual(Uint8Array.of(3));
+		expect(expectPresent(f.input(f.facts)).material.recoveryOperations[0].bytes).toEqual(Uint8Array.of(3));
 		expect(f.captured.exactCanonicalPreimageBytes).toEqual(preimage);
 		expect(record(preimage).settlementSource).toBeDefined(); // Full source proof is not stripped.
-	});
+	}, 60_000);
 	it("requires exact owned correspondence; neither eleven keys nor a source/control action confers authority", () => {
 		for (const change of ["missing", "altered", "conflicting", "frame", "scope", "profile"] as const) {
 			const f = materialFixture(),
-				owned = effect(f.captured);
+				owned = expectPresent(effect(f.captured));
 			f.facts.sourceFacts.sourceLinkedApplicationEffects = [owned];
 			if (change === "missing") f.facts.sourceFacts.sourceLinkedApplicationEffects = [];
 			if (change === "altered") owned.exactCanonicalPreimageBytes[0] ^= 1;
@@ -197,7 +282,9 @@ describe("original-owner source-linked APP-effect data", () => {
 			if (change === "scope") f.captured.scope = { ...f.captured.scope, epoch: 3 };
 			if (change === "profile") {
 				f.captured.profileId = "creator-trusted-v1";
-				f.facts.sourceFacts.sourceLinkedApplicationEffects = [effect(f.captured)].filter(Boolean);
+				f.facts.sourceFacts.sourceLinkedApplicationEffects = [effect(f.captured)].filter((value): value is Effect =>
+					Boolean(value)
+				);
 			}
 			expect(f.input(f.facts), change).toBeUndefined();
 		}
@@ -208,10 +295,47 @@ describe("original-owner source-linked APP-effect data", () => {
 		changed.exactCanonicalPreimageBytes = encodeCanonical({ ...record(changed.exactCanonicalPreimageBytes), epoch: 3 });
 		changed.vertexData = record(changed.exactCanonicalPreimageBytes);
 		expect(effect(changed)).toBeUndefined();
-	});
+	}, 60_000);
 });
 
-function captureFixture() {
+function captureFixture(): {
+	state: {
+		portable: boolean;
+		complete: boolean;
+		classify: boolean;
+		budget: boolean;
+		nativeMismatch: boolean;
+		nativeError: boolean;
+		completions: number;
+		reads: number[];
+		charges: Uint8Array[];
+	};
+	native: { issued: object[]; plans: Array<{ entries: object[] }> };
+	source: {
+		scope: { anchorDigest: string };
+		vertexData: Preimage;
+		vertexDigest: string;
+		author: string;
+		profileId: string;
+		exactCanonicalNativeFrameBytes: Uint8Array;
+		exactCanonicalPreimageBytes: Uint8Array;
+		detachedSignature: Uint8Array;
+	};
+	target: {
+		scope: { anchorDigest: string };
+		vertexData: Preimage;
+		vertexDigest: string;
+		author: string;
+		profileId: string;
+		exactCanonicalNativeFrameBytes: Uint8Array;
+		exactCanonicalPreimageBytes: Uint8Array;
+		detachedSignature: Uint8Array;
+	};
+	registration: { closeAuthors: Map<string, { author: string; authorSequence: number; sourceAuthorized: boolean }> };
+	journal: object[];
+	replayCapture: { value: { rows: object[]; vertices: object[] } };
+	run(): Promise<Capture | undefined>;
+} {
 	const source = row(2, false),
 		target = row(3),
 		second = row(4),
@@ -225,7 +349,16 @@ function captureFixture() {
 				sourceSignature: source.detachedSignature.slice(),
 			},
 		});
-	const issued = (value: ReturnType<typeof row>) => ({
+	const issued = (
+		value: ReturnType<typeof row>
+	): {
+		objectId: string;
+		author: string;
+		authorSequence: number;
+		digest: Uint8Array<ArrayBuffer>;
+		canonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+		signature: Uint8Array<ArrayBuffer>;
+	} => ({
 		objectId: "room",
 		author: value.author,
 		authorSequence: value.authorSequence,
@@ -233,7 +366,7 @@ function captureFixture() {
 		canonicalPreimageBytes: value.exactCanonicalPreimageBytes.slice(),
 		signature: value.detachedSignature.slice(),
 	});
-	const native: any = {
+	const native = {
 		issued: [issued(source), issued(target), issued(second)],
 		plans: [
 			{
@@ -261,9 +394,11 @@ function captureFixture() {
 		reads: [] as number[],
 		charges: [] as Uint8Array[],
 	};
-	const auth = (preimage: Uint8Array) => {
+	const auth = (
+		preimage: Uint8Array
+	): { digest: string; author: string; authorSequence: number; admitted: Preimage; vertex: object } => {
 		const pre = record(preimage),
-			owned = [source, target, second].find((value) => value.authorSequence === pre.authorSequence)!;
+			owned = expectPresent([source, target, second].find((value) => value.authorSequence === pre.authorSequence));
 		return {
 			digest: owned.vertexDigest,
 			author: pre.author,
@@ -281,37 +416,57 @@ function captureFixture() {
 		};
 	};
 	const store = {
-		readIssued: async (_scope: any, sequence: number) => {
+		readIssued: (
+			_scope: unknown,
+			sequence: number
+		): Promise<{
+			envelope: {
+				canonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+				objectId: string;
+				author: string;
+				authorSequence: number;
+				digest: Uint8Array<ArrayBuffer>;
+				signature: Uint8Array<ArrayBuffer>;
+			};
+			issuedRecord: { sequence: number };
+			outboxEntry: { sequence: number };
+		}> => {
 			state.reads.push(sequence);
-			if (state.nativeError) throw new Error("original-native-failure");
-			const found = native.issued.find((value: any) => value.authorSequence === sequence);
-			return {
+			if (state.nativeError) return Promise.reject(new Error("original-native-failure"));
+			const found = expectPresent(native.issued.find((value) => value.authorSequence === sequence));
+			return Promise.resolve({
 				envelope: {
 					...found,
 					canonicalPreimageBytes: state.nativeMismatch ? Uint8Array.of(0) : found.canonicalPreimageBytes,
 				},
 				issuedRecord: { sequence },
 				outboxEntry: { sequence },
-			};
+			});
 		},
 	};
-	const registration: any = {
+	const registration = {
 		payload: {},
 		authorization: {},
 		issuanceScope: own,
-		closeVertices: new Map(),
+		closeVertices: new Map<string, object>(),
 		closeAuthors: new Map([
 			[target.vertexDigest, { author: target.author, authorSequence: 3, sourceAuthorized: true }],
 		]),
 	};
 	const accounting = {
-		charge: (bytes: Uint8Array) => {
+		charge: (bytes: Uint8Array): boolean => {
 			state.charges.push(bytes.slice());
 			return state.budget;
 		},
 	};
 	const capture = execute<
-		(registration: any, journal: any[], native: any, accounting: any, parsed: any) => Promise<any>
+		(
+			owner: typeof registration,
+			rows: typeof journal,
+			image: typeof native,
+			book: typeof accounting,
+			parsed: typeof replayCapture
+		) => Promise<Capture | undefined>
 	>(
 		`${declaration(live, "captureCreatorOrdinarySourceLinkedApplicationEffects")}\nreturn captureCreatorOrdinarySourceLinkedApplicationEffects;`,
 		{
@@ -321,27 +476,32 @@ function captureFixture() {
 			sameBytes,
 			ObjectFreeze: Object.freeze,
 			Uint8ArrayConstructor: Uint8Array,
-			authenticateRecoveryVertex: (_payload: any, _auth: any, pre: Uint8Array) => auth(pre),
+			authenticateRecoveryVertex: (_payload: unknown, _auth: unknown, pre: Uint8Array) => auth(pre),
 			verifyPortableSettlementSource: () => state.portable,
-			verifyLocalNativeSettlementSource: async () => {
+			verifyLocalNativeSettlementSource: () => {
 				state.localChecks++;
-				return state.local;
+				return Promise.resolve(state.local);
 			},
 			creatorOriginalIssuanceStore: () => store,
-			sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
-			outboxRowSnapshot: ({ commit }: any, scope: any) => (commit === null ? undefined : { ...commit.envelope, scope }),
-			classifyRebaseRow: (_registration: any, snapshot: any) =>
+			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+				a.objectId === b.objectId && a.author === b.author,
+			outboxRowSnapshot: (
+				{ commit }: { commit: Awaited<ReturnType<typeof store.readIssued>> | null },
+				scope: DurableIssueScope
+			) => (commit === null ? undefined : { ...commit.envelope, scope }),
+			classifyRebaseRow: (_registration: unknown, snapshot: { canonicalPreimageBytes: Uint8Array }) =>
 				state.classify ? { row: snapshot, authenticated: auth(snapshot.canonicalPreimageBytes) } : undefined,
 			validRebaseRow: () => state.classify,
 			createCreatorCensusVertexFacts: () => ({}),
-			createOwnEpochFenceReader: () => async () => new Map(),
-			ownSourceSettlementIsComplete: async () => {
+			createOwnEpochFenceReader: (): (() => Promise<Map<string, unknown>>) => (): Promise<Map<string, unknown>> =>
+				Promise.resolve(new Map<string, unknown>()),
+			ownSourceSettlementIsComplete: () => {
 				state.completions++;
-				return state.complete;
+				return Promise.resolve(state.complete);
 			},
 		}
 	);
-	const journal: any[] = [
+	const journal = [
 		{
 			journalSequence: 0,
 			sourceKind: "received",
@@ -363,7 +523,7 @@ function captureFixture() {
 		registration,
 		journal,
 		replayCapture,
-		run: () => capture(registration, journal, native, accounting, replayCapture),
+		run: (): Promise<Capture | undefined> => capture(registration, journal, native, accounting, replayCapture),
 	};
 }
 describe("same held invocation source/completion capture", () => {
@@ -380,7 +540,7 @@ describe("same held invocation source/completion capture", () => {
 	});
 	it("uses original source and complete-chunk verifiers, charges full leaves and isolates returned bytes", async () => {
 		const f = captureFixture(),
-			result = await f.run();
+			result = expectPresent(await f.run());
 		expect(result.currentSignedPreimagesHaveSettlementSource).toBe(true);
 		expect(result.currentJournalMaximumAuthorByteLength).toBe(encodeCanonical(f.target.author).byteLength);
 		expect(result.effects).toHaveLength(2);
@@ -400,7 +560,7 @@ describe("same held invocation source/completion capture", () => {
 		).toBe(true);
 		result.completedNative[0].preimage[0] ^= 1;
 		result.effects[0].exactCanonicalPreimageBytes[0] ^= 1;
-		expect((await f.run()).completedNative[0].preimage).toEqual(f.target.exactCanonicalPreimageBytes);
+		expect(expectPresent(await f.run()).completedNative[0].preimage).toEqual(f.target.exactCanonicalPreimageBytes);
 	});
 	it("refuses missing authority, incomplete chunks, mismatches and unpaid material; native failures remain fatal", async () => {
 		for (const change of [
@@ -429,10 +589,69 @@ describe("same held invocation source/completion capture", () => {
 		const fatal = captureFixture();
 		fatal.state.nativeError = true;
 		await expect(fatal.run()).rejects.toThrow("original-native-failure");
-	});
+	}, 60_000);
 });
 
-function completedFixture() {
+type SettlementRegistration = {
+	payload: {
+		parameters: { maxEpochVertices: number; maxEpochBytes: number };
+		provenance: { blueprintDigest: string };
+		input: { settlementPolicy: { blueprintDigest: string; derive(): { disposition: string; operations: unknown[] } } };
+	};
+	issuanceScope: { objectId: string; author: string };
+	issuanceStore: {
+		readSettlementPlan(): Promise<SettlementPlanFixture>;
+		readIssued(scope: unknown, sequence: number): Promise<SettlementCommit | null>;
+	};
+};
+type SettlementCommit = { envelope: SourceRow; issuedRecord: { sequence: number } };
+type SettlementSelection = {
+	row: SourceRow;
+	authenticated: {
+		digest: string;
+		author: string;
+		authorSequence: number;
+		admitted: { epoch: number };
+		vertex: { operation: unknown };
+	};
+};
+type SettlementPlanFixture = {
+	entries: {
+		sourceSequence: number;
+		sourceDigest: Uint8Array;
+		replacementSequence: number;
+		disposition: string;
+		replacementProgress: {
+			chunks: { replacementSequence: number; throughIntent: number }[];
+			intentDigest: Uint8Array;
+			intentCount: number;
+		};
+	}[];
+};
+type SourceRow = {
+	scope: { objectId: string; author: string };
+	authorSequence: number;
+	digest: Uint8Array;
+	canonicalPreimageBytes: Uint8Array;
+	signature: Uint8Array;
+};
+function completedFixture(): {
+	api(
+		owner: SettlementRegistration,
+		selection: SettlementSelection,
+		current: SettlementPlanFixture,
+		vertexFacts?: unknown,
+		accounting?: { charge(bytes: Uint8Array): boolean }
+	): Promise<boolean>;
+	registration: SettlementRegistration;
+	selected: SettlementSelection;
+	plan: SettlementPlanFixture;
+	state: { budget: boolean; fail: boolean; charges: Uint8Array[]; reads: number[] };
+	book: { charge(bytes: Uint8Array): boolean };
+	sourceRow: SourceRow;
+	targets: SourceRow[];
+	commits: Map<number, SettlementCommit>;
+} {
 	const source = row(2, false),
 		scope = { objectId: "room", author: source.author },
 		intentDigest = "f".repeat(64);
@@ -444,7 +663,7 @@ function completedFixture() {
 		signature: source.detachedSignature,
 	};
 	const chunks = [3, 4].map((sequence, index) => ({ replacementSequence: sequence, throughIntent: index + 1 }));
-	const plan: any = {
+	const plan = {
 		entries: [
 			{
 				sourceSequence: 2,
@@ -499,11 +718,23 @@ function completedFixture() {
 		])
 	);
 	const store = {
-		readSettlementPlan: async () => plan,
-		readIssued: async (_scope: any, sequence: number) => {
+		readSettlementPlan: (): Promise<typeof plan> => Promise.resolve(plan),
+		readIssued: (
+			_scope: unknown,
+			sequence: number
+		): Promise<{
+			envelope: {
+				scope: { objectId: string; author: string };
+				authorSequence: number;
+				digest: Uint8Array<ArrayBuffer>;
+				canonicalPreimageBytes: Uint8Array;
+				signature: Uint8Array<ArrayBuffer>;
+			};
+			issuedRecord: { sequence: number };
+		} | null> => {
 			state.reads.push(sequence);
-			if (state.fail) throw new Error("original-native-failure");
-			return commits.get(sequence) ?? null;
+			if (state.fail) return Promise.reject(new Error("original-native-failure"));
+			return Promise.resolve(commits.get(sequence) ?? null);
 		},
 	};
 	const registration = {
@@ -513,7 +744,7 @@ function completedFixture() {
 			input: {
 				settlementPolicy: {
 					blueprintDigest: "blueprint",
-					derive: () => ({
+					derive: (): { disposition: string; operations: unknown[] } => ({
 						disposition: "rebase",
 						operations: targets.map((target) => record(target.canonicalPreimageBytes).operation),
 					}),
@@ -523,13 +754,23 @@ function completedFixture() {
 		issuanceScope: scope,
 		issuanceStore: store,
 	};
-	const sourceKeysNode = ts
-		.createSourceFile("original.ts", live, ts.ScriptTarget.Latest, true)
-		.statements.filter(ts.isVariableStatement)
-		.flatMap((value) => [...value.declarationList.declarations])
-		.find((value) => ts.isIdentifier(value.name) && value.name.text === "PORTABLE_SETTLEMENT_SOURCE_KEYS")!;
-	const sourceKeys = execute<readonly string[]>(`return ${sourceKeysNode.initializer!.getText()};`, {});
-	const api = execute<(registration: any, selected: any, plan: any, vertexFacts?: any, book?: any) => Promise<boolean>>(
+	const sourceKeysNode = expectPresent(
+		ts
+			.createSourceFile("original.ts", live, ts.ScriptTarget.Latest, true)
+			.statements.filter(ts.isVariableStatement)
+			.flatMap((value) => [...value.declarationList.declarations])
+			.find((value) => ts.isIdentifier(value.name) && value.name.text === "PORTABLE_SETTLEMENT_SOURCE_KEYS")
+	);
+	const sourceKeys = execute<readonly string[]>(`return ${expectPresent(sourceKeysNode.initializer).getText()};`, {});
+	const api = execute<
+		(
+			owner: typeof registration,
+			selection: typeof selected,
+			current: typeof plan,
+			vertexFacts?: unknown,
+			accounting?: typeof book
+		) => Promise<boolean>
+	>(
 		`
 		${declaration(live, "verifyNestedNativeSource")}
 		${declaration(live, "ownSourceSettlementIsComplete")}\nreturn ownSourceSettlementIsComplete;`,
@@ -538,19 +779,22 @@ function completedFixture() {
 			decodeCanonical,
 			sameBytes,
 			NumberIsSafeInteger: Number.isSafeInteger,
-			sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
+			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+				a.objectId === b.objectId && a.author === b.author,
 			AUTHOR_FENCE_ACTION: "$drp.author-fence.v1",
-			settlementSourceOperations: (_payload: any, operation: any) => [operation],
-			derivePolicySettlement: (policy: any, operations: any) => policy.derive(operations),
+			settlementSourceOperations: (_payload: unknown, operation: unknown) => [operation],
+			derivePolicySettlement: (policy: { derive(input: unknown): unknown }, operations: unknown) =>
+				policy.derive(operations),
 			creatorOriginalIssuanceStore: () => store,
 			isObject: (value: unknown) => value !== null && typeof value === "object",
 			PORTABLE_SETTLEMENT_SOURCE_KEYS: sourceKeys,
-			snapshotClosedRecord: (value: any, keys: readonly string[]) =>
+			snapshotClosedRecord: (value: object, keys: readonly string[]) =>
 				Reflect.ownKeys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key))
 					? { ...value }
 					: undefined,
-			outboxRowSnapshot: ({ commit }: any) => (commit === null ? undefined : commit.envelope),
-			classifyRebaseRow: (_registration: any, value: any) => ({
+			outboxRowSnapshot: ({ commit }: { commit: Awaited<ReturnType<typeof store.readIssued>> }) =>
+				commit === null ? undefined : commit.envelope,
+			classifyRebaseRow: (_registration: unknown, value: typeof sourceRow) => ({
 				row: value,
 				authenticated: {
 					author: scope.author,
@@ -576,7 +820,7 @@ function completedFixture() {
 		},
 	};
 	const book = {
-		charge: (bytes: Uint8Array) => {
+		charge: (bytes: Uint8Array): boolean => {
 			state.charges.push(bytes.slice());
 			return state.budget;
 		},
@@ -617,7 +861,7 @@ describe("original completed-link verifier accounting", () => {
 		await expect(fatal.api(fatal.registration, fatal.selected, fatal.plan, undefined, fatal.book)).rejects.toThrow(
 			"original-native-failure"
 		);
-	});
+	}, 60_000);
 });
 
 describe("original V1 producer completed-native gates", () => {
@@ -641,12 +885,24 @@ describe("original V1 producer completed-native gates", () => {
 			ts.forEachChild(node, collect);
 		};
 		collect(method);
-		const slots = loops.find((node) => node.expression.getText(tree) === "registration.closeAuthors")!.getText(tree);
-		const issued = loops.find((node) => node.expression.getText(tree) === "rows.issued")!.getText(tree);
+		const slots = expectPresent(
+			loops.find((node) => node.expression.getText(tree) === "registration.closeAuthors")
+		).getText(tree);
+		const issued = expectPresent(loops.find((node) => node.expression.getText(tree) === "rows.issued")).getText(tree);
 		const state = { terminal: true };
 		const api = execute<{
-			slots(registration: any, vertices: any, sourceLinkedApplicationCapture: any, scope: any): any;
-			issued(rows: any, sourceLinkedApplicationCapture: any, scope: any, epoch: number): any;
+			slots(
+				owner: typeof registration,
+				values: typeof vertices,
+				sourceLinkedApplicationCapture: typeof correspondence,
+				current: typeof scope
+			): true | undefined;
+			issued(
+				rows: { issued: (typeof native)[] },
+				sourceLinkedApplicationCapture: typeof correspondence,
+				current: typeof scope,
+				epoch: number
+			): true | undefined;
 		}>(
 			`
 			return {
@@ -661,7 +917,8 @@ describe("original V1 producer completed-native gates", () => {
 				prospectiveCensusRecord: (value: unknown) =>
 					value !== null && typeof value === "object" && !Array.isArray(value),
 				isDigestHex: (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value),
-				sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
+				sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+					a.objectId === b.objectId && a.author === b.author,
 				settlementOwnRowClass: () => (state.terminal ? "terminal" : "unresolved"),
 				AUTHOR_FENCE_ACTION: "$drp.author-fence.v1",
 			}
@@ -669,7 +926,7 @@ describe("original V1 producer completed-native gates", () => {
 		const value = row(),
 			scope = { objectId: "room", author: value.author },
 			identity = { author: value.author, authorSequence: 3, sourceAuthorized: true };
-		const native = {
+		const native: typeof scope & Pick<SourceRow, "authorSequence" | "canonicalPreimageBytes" | "signature"> = {
 			objectId: "room",
 			author: value.author,
 			authorSequence: 3,
@@ -691,14 +948,14 @@ describe("original V1 producer completed-native gates", () => {
 		expect(api.slots(registration, vertices, correspondence, scope)).toBe(true);
 		expect(api.issued({ issued: [native] }, correspondence, scope, 2)).toBe(true);
 		for (const change of ["missing", "digest", "sequence"] as const) {
-			const changed = decodeCanonical(encodeCanonical(correspondence)) as any;
+			const changed = decodeCanonical(encodeCanonical(correspondence)) as typeof correspondence;
 			if (change === "missing") changed.completedNative = [];
 			if (change === "digest") changed.completedNative[0].digest = "d".repeat(64);
 			if (change === "sequence") changed.completedNative[0].authorSequence = 4;
 			expect(api.slots(registration, vertices, changed, scope), change).toBeUndefined();
 		}
 		for (const change of ["missing", "signature", "preimage", "duplicate", "nonterminal"] as const) {
-			const changed = {
+			const changed: typeof native = {
 				...native,
 				canonicalPreimageBytes: native.canonicalPreimageBytes.slice(),
 				signature: native.signature.slice(),

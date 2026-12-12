@@ -3,6 +3,7 @@ import type { DurableLiveJournalStore, LiveJournalScope } from "@ts-drp/live-jou
 import { encodeJournalRetirementControl } from "../../../packages/live-journal/src/index.js";
 import { anchorMaterial } from "../journal-anchor-read/material.js";
 import { fenceAndDrain, OLD, PROTECTED } from "../journal-drain-ack-owed/scenario.js";
+import { requiredValue } from "../required-value.js";
 
 // One driver for both native journals: a mutation's writer commits (or refuses), then, before its post-write
 // readback runs, a fence through epoch 2 commits and OLD's entries are drained (the import's gap also appends
@@ -44,7 +45,7 @@ function append(
 	}) as Promise<Outcome>;
 }
 async function nativeImage(store: Store): Promise<NativeImage> {
-	const read = await store.readRetirementImage!({ objectId: OLD.scope.objectId });
+	const read = await requiredValue(store.readRetirementImage).call(store, { objectId: OLD.scope.objectId });
 	if (!read.ok) throw new Error(`image refused: ${read.kind}`);
 	return {
 		imageDigest: read.value.image.imageDigest,
@@ -92,26 +93,39 @@ export const CASES: readonly (readonly [string, GapKind, (store: Store) => Promi
 	[
 		"install (idempotent, over entries)",
 		"old",
-		async (store) => () => store.installGenesis(OLD.install) as Promise<Outcome>,
+		(store): Promise<() => Promise<Outcome>> =>
+			Promise.resolve((): Promise<Outcome> => store.installGenesis(OLD.install) as Promise<Outcome>),
 	],
 	[
 		"install refused (genesis conflict)",
 		"old",
-		async (store) => () =>
-			store.installGenesis({
-				...OLD.install,
-				detachedAnchorSignature: OLD.install.detachedAnchorSignature.map((byte) => byte ^ 0xff),
-			}) as Promise<Outcome>,
+		(store): Promise<() => Promise<Outcome>> =>
+			Promise.resolve(
+				(): Promise<Outcome> =>
+					store.installGenesis({
+						...OLD.install,
+						detachedAnchorSignature: OLD.install.detachedAnchorSignature.map((byte) => byte ^ 0xff),
+					}) as Promise<Outcome>
+			),
 	],
-	["append", "old", async (store) => () => append(store, OLD.scope, 10)],
-	["append refused (sequence conflict)", "old", async (store) => () => append(store, OLD.scope, 1, digest(99))],
+	[
+		"append",
+		"old",
+		(store): Promise<() => Promise<Outcome>> => Promise.resolve((): Promise<Outcome> => append(store, OLD.scope, 10)),
+	],
+	[
+		"append refused (sequence conflict)",
+		"old",
+		(store): Promise<() => Promise<Outcome>> =>
+			Promise.resolve((): Promise<Outcome> => append(store, OLD.scope, 1, digest(99))),
+	],
 	[
 		"local batch",
 		"old",
 		async (store) => {
 			const image = await nativeImage(store);
 			return () =>
-				store.appendAcceptedLocalBatch!({
+				requiredValue(store.appendAcceptedLocalBatch).call(store, {
 					scope: OLD.scope,
 					rows: [{ author: "creator", authorSequence: 10, vertexDigest: digest(11) }],
 					expectedNativeImage: image,
@@ -124,7 +138,7 @@ export const CASES: readonly (readonly [string, GapKind, (store: Store) => Promi
 		async (store) => {
 			const image = await nativeImage(store);
 			return () =>
-				store.appendAcceptedLocalBatch!({
+				requiredValue(store.appendAcceptedLocalBatch).call(store, {
 					scope: OLD.scope,
 					rows: [{ author: "creator", authorSequence: 1, vertexDigest: digest(99) }],
 					expectedNativeImage: image,
@@ -134,8 +148,11 @@ export const CASES: readonly (readonly [string, GapKind, (store: Store) => Promi
 	[
 		"historical import",
 		"import",
-		async (store) => () =>
-			store.importHistoricalAnchor!({ envelope: HIST.install, maxBytes: 8192 }) as Promise<Outcome>,
+		(store): Promise<() => Promise<Outcome>> =>
+			Promise.resolve(
+				(): Promise<Outcome> =>
+					store.importHistoricalAnchor({ envelope: HIST.install, maxBytes: 8192 }) as Promise<Outcome>
+			),
 	],
 ];
 

@@ -1,7 +1,13 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
+import type {
+	createCreatorClosedRollbackProofAccounting,
+	CreatorClosedRollbackProofAccounting as ProofAccounting,
+} from "../src/internal/creator-closed-rollback-data.js";
 
 // Original private book and both actual numerical expressions. This is a
 // resource-union regression, not an authentication or native-currency fixture.
@@ -16,14 +22,14 @@ function declaration(name: string): string {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${js}`)(bindings) as T;
 }
 const expressions: { scalar?: string; program?: string } = {};
 function visit(node: ts.Node): void {
 	if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "allCurrentRaw")
-		expressions.scalar = node.initializer!.getText(tree);
+		expressions.scalar = expectPresent(node.initializer).getText(tree);
 	if (
 		ts.isCallExpression(node) &&
 		node.expression.getText(tree) === "parameters.set" &&
@@ -35,16 +41,26 @@ function visit(node: ts.Node): void {
 }
 visit(tree);
 if (!expressions.scalar || !expressions.program) throw new Error("missing original scalar/program book input");
-const material = execute<(facts: any, knownCarriers: readonly Uint8Array[]) => readonly number[]>(
+type Totals = { knownBytes: number; protectedBytes: number; unknownEncodedBytes: number };
+interface MaterialOwner {
+	chargeObservation(bytes: Uint8Array): boolean;
+	captureKnownResourceTotals(): Totals;
+	captureKnownMaterial(): readonly Uint8Array[];
+	captureKnownProtectedMaterial(): readonly Uint8Array[];
+	projectByteLengths(known: readonly Uint8Array[]): { whole: number; protected: number };
+}
+const material = execute<
+	(facts: { knownResourceTotals: Totals }, knownCarriers: readonly Uint8Array[]) => readonly number[]
+>(
 	`
 	${declaration("maintenanceWidthSum")}
 	return (facts, knownCarriers) => {const input=facts; const sum=(...values)=>maintenanceWidthSum(values);
 	 return [${expressions.scalar},${expressions.program}];};`,
 	{ CREATOR_MAINTENANCE_PROOF_MAX_BYTES: 4_194_304 }
 );
-function fixture() {
-	const proofMaterialOwners = new WeakMap<object, any>();
-	const create = execute<(initial: any[]) => any>(
+function fixture(): { accounting: ProofAccounting; owner: MaterialOwner } {
+	const proofMaterialOwners = new WeakMap<object, MaterialOwner>();
+	const create = execute<typeof createCreatorClosedRollbackProofAccounting>(
 		`${declaration("projectCreatorProofMaterialByteLengths")}
 	 ${declaration("createCreatorClosedRollbackProofAccounting")}
 	 return createCreatorClosedRollbackProofAccounting;`,
@@ -57,7 +73,7 @@ function fixture() {
 		}
 	);
 	const accounting = create([]),
-		owner = proofMaterialOwners.get(accounting)!;
+		owner = expectPresent(proofMaterialOwners.get(accounting));
 	return { accounting, owner };
 }
 describe("same-owner ordinary whole material union", () => {

@@ -1,24 +1,34 @@
-import assert from "node:assert/strict";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { CompactMerkleAccumulator, deriveCloseSetHistoryCommitment, type EpochVertex } from "@ts-drp/compaction";
-import { installCreatorAnchorTrustRoot, type CurrentAnchorTrust } from "@ts-drp/protocol-v3";
-import * as close from "@ts-drp/protocol-v3/creator-close";
-import * as seal from "@ts-drp/protocol-v3/seal";
-import * as frontiers from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
-import * as retirement from "@ts-drp/protocol-v3/creator-issuance-retirement";
 import {
 	createRecoverableFinalitySigner,
-	signSealRegisteredDigest,
 	signCreatorAnchorRequest,
 	signCreatorIssuanceRetirementRequest,
+	signSealRegisteredDigest,
 } from "@ts-drp/keychain/finality";
-import { digestBlob, type GenerationRef } from "@ts-drp/storage";
+import { type CurrentAnchorTrust, installCreatorAnchorTrustRoot } from "@ts-drp/protocol-v3";
+import * as frontiers from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
+import * as close from "@ts-drp/protocol-v3/creator-close";
+import * as retirement from "@ts-drp/protocol-v3/creator-issuance-retirement";
+import { bindCreatorAnchorSigningRequest } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
 import {
-	openCreatorTransitionClosedCutEvidence,
-	type CreatorTransitionClosure,
-} from "../../../packages/node/src/internal/creator-transition-advance.js";
+	bindCreatorIssuanceRetirementSigningRequest,
+	captureCreatorIssuanceRetirementSigningContext,
+	type CreatorIssuanceRetirementSigningRequest,
+	scopeCreatorIssuanceRetirementSigningRequest,
+} from "@ts-drp/protocol-v3/internal/creator-issuance-retirement-signing-request";
+import { bindSealSigningRequest } from "@ts-drp/protocol-v3/internal/seal-signing-request";
+import * as seal from "@ts-drp/protocol-v3/seal";
+import { digestBlob, type GenerationRef } from "@ts-drp/storage";
+import assert from "node:assert/strict";
+
 import { validateCreatorSnapshotData } from "../../../packages/node/src/internal/creator-snapshot-data.js";
+import {
+	type CreatorTransitionClosure,
+	openCreatorTransitionClosedCutEvidence,
+} from "../../../packages/node/src/internal/creator-transition-advance.js";
+import { nativePremise } from "../signing-admission.js";
 
 export const hex = (b: Uint8Array): string => Buffer.from(b).toString("hex");
 export const unhex = (s: string): Uint8Array => Uint8Array.from(Buffer.from(s, "hex"));
@@ -107,9 +117,9 @@ export function signControl(preimage: Record<string, unknown>): Uint8Array {
 	const { detachedAuthoritySignature: _a, detachedCreatorSignature: _b, ...p } = preimage;
 	const field =
 		p.kind === frontiers.CREATOR_AUTHOR_SETTLEMENT_KIND ? "detachedAuthoritySignature" : "detachedCreatorSignature";
-	const signature = ed25519.sign(unhex(digest(domains[String(p.kind)]!, encodeCanonical(p))), seed);
+	const signature = ed25519.sign(unhex(digest(domains[String(p.kind)], encodeCanonical(p))), seed);
 	assert(
-		ed25519.verify(signature, unhex(digest(domains[String(p.kind)]!, encodeCanonical(p))), ed25519.getPublicKey(seed), {
+		ed25519.verify(signature, unhex(digest(domains[String(p.kind)], encodeCanonical(p))), ed25519.getPublicKey(seed), {
 			zip215: false,
 		})
 	);
@@ -308,15 +318,17 @@ export async function makeChain(representation: Representation, fork = false, wr
 				}),
 				`ordinary ${phase}`
 			);
+			bindSealSigningRequest(vote.signingRequest, nativePremise);
 			const signature = await signSealRegisteredDigest({ request: vote.signingRequest, signer: finality.signer });
 			qcBytes = signedQc(prepared.exactCanonicalCutValueBytes, phase);
-			assert.deepEqual(hex(signature), String((record(qcBytes).votes as Record<string, unknown>[])[0]!.signature));
+			assert.deepEqual(hex(signature), String((record(qcBytes).votes as Record<string, unknown>[])[0].signature));
 			assert.equal(seal.verifySealQC({ authority, exactCanonicalQcBytes: qcBytes }).ok, true);
 		}
 		const successor = closeResult(
 			close.prepareCreatorSuccessor({ authority, close: prepared.close, exactCanonicalCommitQcBytes: qcBytes }),
 			"ordinary successor prepare"
 		);
+		bindCreatorAnchorSigningRequest(successor.signingRequest, nativePremise);
 		const signature = await signCreatorAnchorRequest({ request: successor.signingRequest, signer: finality.signer });
 		const completed = closeResult(
 			close.completeCreatorSuccessor({ preparation: successor.preparation, detachedSignature: signature }),
@@ -344,6 +356,11 @@ export async function makeChain(representation: Representation, fork = false, wr
 			currentAclDigest: String(anchor.aclDigest),
 			successorAclDigest: closeInput.aclDigest,
 		};
+		const retirementSigningScope = captureCreatorIssuanceRetirementSigningContext({
+			currentTrust: trust,
+			exactCanonicalCommitQcBytes: qcBytes,
+			valueDigest: prepared.valueDigest,
+		}).scope;
 		const controls: Candidate[] = [];
 		const governed = async (
 			p: { ok: boolean; reason?: string; digest?: string; preparation?: unknown; signingRequest?: unknown },
@@ -352,6 +369,14 @@ export async function makeChain(representation: Representation, fork = false, wr
 			assert(p.ok, p.reason);
 			assert(p.preparation);
 			assert(p.signingRequest);
+			scopeCreatorIssuanceRetirementSigningRequest(
+				p.signingRequest as CreatorIssuanceRetirementSigningRequest,
+				retirementSigningScope
+			);
+			bindCreatorIssuanceRetirementSigningRequest(
+				p.signingRequest as CreatorIssuanceRetirementSigningRequest,
+				nativePremise
+			);
 			const sig = await signCreatorIssuanceRetirementRequest({
 				request: p.signingRequest as Parameters<typeof signCreatorIssuanceRetirementRequest>[0]["request"],
 				signer: finality.signer,

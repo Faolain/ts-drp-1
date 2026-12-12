@@ -1,5 +1,4 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { build } from "esbuild";
 import { decodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	applySettlementPlanEffect,
@@ -11,6 +10,7 @@ import {
 	captureIssuanceNativeSignInput,
 	decodeIssuanceRetirementControl,
 	durableIssuancePruningMaintenanceForStore,
+	type DurableIssuanceRecoveryCensus,
 	encodeIssuanceRetirementControl,
 	ISSUANCE_RETIREMENT_LIMITS,
 	issuanceRetirementImage,
@@ -18,6 +18,8 @@ import {
 	issuanceUnsignedPostimageWidths,
 	issuanceUnsignedSuccessorFenceWidths,
 } from "@ts-drp/issuance-store/maintenance";
+import type { NativeReadReservation } from "@ts-drp/storage";
+import { build } from "esbuild";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -47,6 +49,7 @@ import registry from "../../protocol-v3/registry/registry-v1.json" with { type: 
 import {
 	createAdmissionBoundTransactionalVertexIssuer,
 	createTransactionalVertexIssuer,
+	type IssueCommit,
 	prepareBlueprintAdmission,
 	verifyReceivedVertex,
 } from "../../protocol-v3/src/index.js";
@@ -109,12 +112,10 @@ const currencyInput = { ...contract.vertex, epoch: 1, operation: contract.validO
 
 describe("Node exact-held recovery census producer", () => {
 	const input = { objectId: currencyScope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS };
-	const nativeStore = (store: DurableIssuanceStore) =>
-		store as DurableIssuanceStore & {
-			acquireNativeReadReservation(input: {
-				objectId: string;
-			}): Promise<import("@ts-drp/storage").NativeReadReservation>;
-		};
+	type NativeStore = DurableIssuanceStore & {
+		acquireNativeReadReservation(input: { objectId: string }): Promise<NativeReadReservation>;
+	};
+	const nativeStore = (store: DurableIssuanceStore): NativeStore => store as NativeStore;
 
 	// Delta Q2/Q5 (row 138, the contract changed with retirement-image-cas's held probe test): this test pinned one
 	// reservation statement per check (`expect(nativeChecks - beforeChecks).toBe(5);`). A held reservation proves its
@@ -156,10 +157,10 @@ describe("Node exact-held recovery census producer", () => {
 			await currencyIssuer(store, undefined, (digest) => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(
 				currencyInput
 			);
-			const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
+			const reader = required(required(durableIssuancePruningMaintenanceForStore(store)).readBoundedRecoveryCensus);
 			expect(Object.isFrozen(reader)).toBe(true);
 			lease = await acquireLease();
-			DatabaseSync.prototype.prepare = function (sql: string) {
+			DatabaseSync.prototype.prepare = function (sql: string): StatementSync {
 				if (/FROM (lineages|issued_records|issuance_outbox|settlement_plans)\b/.test(sql)) rowReads++;
 				if (sql === "SELECT name FROM sqlite_schema LIMIT 1") nativeChecks++;
 				return original.call(this, sql);
@@ -173,9 +174,9 @@ describe("Node exact-held recovery census producer", () => {
 			if (debug) expect(reads).toBeGreaterThan(0);
 			else expect(reads).toBe(0);
 			expect(reader.captureCurrentProbe).toBeTypeOf("function");
-			const probe = reader.captureCurrentProbe!.call(reader, input, observation)!;
+			const probe = required(required(reader.captureCurrentProbe).call(reader, input, observation));
 			expect(probe).toBeDefined();
-			expect(reader.captureCurrentProbe!.call(reader, input, observation)).toBeUndefined();
+			expect(required(reader.captureCurrentProbe).call(reader, input, observation)).toBeUndefined();
 			const beforeChecks = nativeChecks;
 			const beforeStates = nativeStates();
 			for (let index = 0; index < 5; index++) expect(await probe.checkCurrent()).toBe(true);
@@ -224,10 +225,10 @@ describe("Node exact-held recovery census producer", () => {
 			await currencyIssuer(store, undefined, (digest) => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(
 				currencyInput
 			);
-			const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
+			const reader = required(required(durableIssuancePruningMaintenanceForStore(store)).readBoundedRecoveryCensus);
 			lease = await store.acquireNativeReadReservation({ objectId: input.objectId });
 			const observation = await reader(input),
-				capture = reader.captureCurrentProbe!;
+				capture = required(reader.captureCurrentProbe);
 			expect(capture).toBeTypeOf("function");
 			expect(capture.call(reader, input, structuredClone(observation))).toBeUndefined();
 			expect(capture.call(reader, { ...input, objectId: "foreign" }, observation)).toBeUndefined();
@@ -244,7 +245,7 @@ describe("Node exact-held recovery census producer", () => {
 			});
 			expect(capture.call(reader, accessor as typeof input, observation)).toBeUndefined();
 			expect(getters).toBe(0);
-			const wrapper = (value: Parameters<typeof reader>[0]) => reader(value);
+			const wrapper = (value: Parameters<typeof reader>[0]): ReturnType<typeof reader> => reader(value);
 			expect(capture.call(wrapper, input, observation)).toBeUndefined();
 			expect(
 				capture.call(
@@ -260,10 +261,10 @@ describe("Node exact-held recovery census producer", () => {
 				)
 			).toBeUndefined();
 			expect(getters).toBe(0);
-			observation.rows.issued[0]!.signature[0] ^= 1;
+			observation.rows.issued[0].signature[0] ^= 1;
 			expect(capture.call(reader, input, observation)).toBeUndefined();
 			const fresh = await reader(input),
-				probe = capture.call(reader, input, fresh)!;
+				probe = required(capture.call(reader, input, fresh));
 			expect(await probe.checkCurrent()).toBe(true);
 		} finally {
 			await lease?.release();
@@ -279,15 +280,15 @@ describe("Node exact-held recovery census producer", () => {
 		foreign.exec("PRAGMA busy_timeout=0");
 		let lease: Awaited<ReturnType<typeof store.acquireNativeReadReservation>> | undefined;
 		try {
-			const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
+			const reader = required(required(durableIssuancePruningMaintenanceForStore(store)).readBoundedRecoveryCensus);
 			lease = await store.acquireNativeReadReservation({ objectId: input.objectId });
 			const observation = await reader(input),
-				probe = reader.captureCurrentProbe!.call(reader, input, observation)!;
+				probe = required(required(reader.captureCurrentProbe).call(reader, input, observation));
 			const check = probe.checkCurrent();
 			await Promise.resolve(); // The original fresh native check has entered; delivery is pending.
 			const released = lease.release();
 			const revokedCheck = lease.check();
-			expect(reader.captureCurrentProbe!.call(reader, input, observation)).toBeUndefined();
+			expect(required(reader.captureCurrentProbe).call(reader, input, observation)).toBeUndefined();
 			expect(() => foreign.exec("BEGIN IMMEDIATE")).toThrow();
 			await expect(revokedCheck).rejects.toThrow("NATIVE_READ_RESERVATION_RELEASED");
 			expect(await check).toBe(false);
@@ -298,7 +299,7 @@ describe("Node exact-held recovery census producer", () => {
 			expect(await probe.checkCurrent()).toBe(false);
 			lease = await store.acquireNativeReadReservation({ objectId: input.objectId });
 			const next = await reader(input),
-				nextProbe = reader.captureCurrentProbe!.call(reader, input, next)!;
+				nextProbe = required(required(reader.captureCurrentProbe).call(reader, input, next));
 			const pending = nextProbe.checkCurrent(),
 				closing = store.close();
 			await expect(pending).rejects.toMatchObject({ code: "ISSUANCE_STORE_CLOSED" });
@@ -321,10 +322,10 @@ describe("Node exact-held recovery census producer", () => {
 			await currencyIssuer(store, undefined, (digest) => Promise.resolve(ed25519.sign(digest, currencySeed))).issue(
 				currencyInput
 			);
-			const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
+			const reader = required(required(durableIssuancePruningMaintenanceForStore(store)).readBoundedRecoveryCensus);
 			lease = await store.acquireNativeReadReservation({ objectId: input.objectId });
 			const observation = await reader(input),
-				probe = reader.captureCurrentProbe!.call(reader, input, observation)!;
+				probe = required(required(reader.captureCurrentProbe).call(reader, input, observation));
 			await lease.release();
 			lease = undefined;
 			const raw = new DatabaseSync(derivedFilename(filename));
@@ -338,7 +339,7 @@ describe("Node exact-held recovery census producer", () => {
 			lease = await store.acquireNativeReadReservation({ objectId: input.objectId });
 			expect(await probe.checkCurrent()).toBe(false);
 			await expect(reader(input)).rejects.toBeInstanceOf(Error);
-			expect(reader.captureCurrentProbe!.call(reader, input, observation)).toBeUndefined();
+			expect(required(reader.captureCurrentProbe).call(reader, input, observation)).toBeUndefined();
 		} finally {
 			await lease?.release();
 			await store.close();
@@ -363,12 +364,12 @@ describe("Node exact-held recovery census producer", () => {
 						payload: new Uint8Array(131_072),
 					}),
 				};
-				return {
+				return Promise.resolve({
 					...commit,
 					envelope,
 					issuedRecord: { ...commit.issuedRecord, envelope },
 					outboxEntry: { ...commit.outboxEntry, envelope },
-				};
+				});
 			});
 		} finally {
 			await store.close();
@@ -2315,19 +2316,22 @@ describe("R8 native unsigned phase codec widths", () => {
 		const observer = createNodeDurableIssuanceStore({ primaryFilename });
 		const maintenance = durableIssuancePruningMaintenanceForStore(observer);
 		if (!maintenance?.readBoundedRecoveryCensus) throw new Error("original native census missing");
-		const read = () =>
-			maintenance.readBoundedRecoveryCensus!({ objectId: currencyScope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS });
+		const read = (): Promise<DurableIssuanceRecoveryCensus> =>
+			required(maintenance.readBoundedRecoveryCensus).call(maintenance, {
+				objectId: currencyScope.objectId,
+				limits: ISSUANCE_RETIREMENT_LIMITS,
+			});
 		const originalExec = DatabaseSync.prototype.exec;
 		let armed = false,
 			capturing = false,
 			entered = 0;
 		const observations: Array<ReturnType<typeof read>> = [];
 		const intents: Array<NonNullable<Parameters<typeof issuanceUnsignedContinuationWidths>[2]>> = [];
-		const sign = async (digest: Uint8Array) => {
+		const sign = async (digest: Uint8Array): Promise<Uint8Array> => {
 			entered++;
 			const signature = ed25519.sign(digest, currencySeed);
 			expect(ed25519.verify(signature, digest, currencyPublicKey)).toBe(true);
-			return signature;
+			return Promise.resolve(signature);
 		};
 		try {
 			const baseIssuer = currencyIssuer(store, undefined, sign);
@@ -2367,7 +2371,10 @@ describe("R8 native unsigned phase codec widths", () => {
 					capturing = false;
 				}
 			};
-			const issue = async (effect: NonNullable<DurableIssueCommit["planEffect"]>, logicalTime: number) => {
+			const issue = async (
+				effect: NonNullable<DurableIssueCommit["planEffect"]>,
+				logicalTime: number
+			): Promise<IssueCommit> => {
 				const plan = await store.readSettlementPlan(currencyScope);
 				if (!plan) throw new Error("genuine current plan missing");
 				const issuer = createTransactionalVertexIssuer({
@@ -2416,7 +2423,7 @@ describe("R8 native unsigned phase codec widths", () => {
 					armed = false;
 				}
 			};
-			const ack = async () => {
+			const ack = async (): Promise<void> => {
 				for (const row of await store.readOutboxPage({ scope: currencyScope })) {
 					if (row.publishState !== "pending") continue;
 					await store.compareAndMarkOutboxPublished({
@@ -2462,11 +2469,21 @@ describe("R8 native unsigned phase codec widths", () => {
 			const forecast = issuanceUnsignedContinuationWidths(
 				before.rows,
 				currencyScope,
-				intents[0]!,
+				intents[0],
 				before.control ?? null,
 				intents.slice(1).map((intent, index) => ({ intent, ...(index === 1 ? { initializeProgress } : {}) }))
 			);
-			const actual = (image: Awaited<ReturnType<typeof read>>) => {
+			const actual = (
+				image: Awaited<ReturnType<typeof read>>
+			): {
+				rowCount: number;
+				canonicalRowBytes: number[];
+				canonicalRowsBytes: number;
+				encodedControlBytes: number;
+				nativeCensusBytes: number;
+				nativeImageBytes: number;
+				controlRevisionDelta: number;
+			} => {
 				if (!image.control) throw new Error("genuine native control missing");
 				const canonicalRowBytes = [
 					...image.rows.lineages,
@@ -2481,7 +2498,7 @@ describe("R8 native unsigned phase codec widths", () => {
 					encodedControlBytes: encodeIssuanceRetirementControl(image.control).byteLength,
 					nativeCensusBytes: encodeCanonical(image).byteLength,
 					nativeImageBytes: encodeCanonical(image.image).byteLength,
-					controlRevisionDelta: image.control.revision - immediate.control!.revision,
+					controlRevisionDelta: image.control.revision - required(immediate.control).revision,
 				};
 			};
 			for (const projected of forecast.phases) {
@@ -2667,8 +2684,8 @@ describe("R8 native unsigned phase codec widths", () => {
 				if (settlement) expect(ownBound).toBeUndefined();
 				else {
 					const actualOwnRows = [
-						...[reserved, marked, final].map(
-							(phase) => phase.rows.lineages.find((row) => row.author === currencyScope.author)!
+						...[reserved, marked, final].map((phase) =>
+							required(phase.rows.lineages.find((row) => row.author === currencyScope.author))
 						),
 						...final.rows.issued.filter(
 							(row) => row.author === currencyScope.author && row.authorSequence === committed.authorSequence
@@ -2680,7 +2697,7 @@ describe("R8 native unsigned phase codec widths", () => {
 					const acquired =
 						actualOwnRows.reduce((sum, row) => sum + encodeCanonical(row).byteLength, 0) +
 						[reserved, marked, final].reduce(
-							(sum, phase) => sum + encodeIssuanceRetirementControl(phase.control!).byteLength,
+							(sum, phase) => sum + encodeIssuanceRetirementControl(required(phase.control)).byteLength,
 							0
 						);
 					expect(ownBound).toBe(acquired + 10 * encodeCanonical(Number.MAX_SAFE_INTEGER).byteLength);
@@ -2913,8 +2930,8 @@ describe("ordinary sign delta native currency", () => {
 		const store = createNodeDurableIssuanceStore({ primaryFilename: filename });
 		const originalExec = DatabaseSync.prototype.exec,
 			originalPrepare = DatabaseSync.prototype.prepare;
-		let writer: DatabaseSync | undefined,
-			committed = false,
+		const trace: { writer?: DatabaseSync } = {};
+		let committed = false,
 			before = 0,
 			after = 0;
 		try {
@@ -2925,11 +2942,11 @@ describe("ordinary sign delta native currency", () => {
 			const context = await currencyContext(store);
 			DatabaseSync.prototype.exec = function (sql: string): void {
 				originalExec.call(this, sql);
-				if (sql === "BEGIN IMMEDIATE" && writer === undefined) writer = this;
-				if (this === writer && sql === "COMMIT") committed = true;
+				if (sql === "BEGIN IMMEDIATE" && trace.writer === undefined) trace.writer = this;
+				if (this === trace.writer && sql === "COMMIT") committed = true;
 			};
 			DatabaseSync.prototype.prepare = function (sql: string): StatementSync {
-				if (this === writer && /^SELECT \* FROM issued_records\b/u.test(sql)) {
+				if (this === trace.writer && /^SELECT \* FROM issued_records\b/u.test(sql)) {
 					if (committed) after++;
 					else before++;
 				}
@@ -2961,8 +2978,8 @@ describe("ordinary sign delta native currency", () => {
 					const { createNodeDurableIssuanceStore } = await loadPhase2lCNodeModule();
 					const store = createNodeDurableIssuanceStore({ primaryFilename: filename });
 					const originalExec = DatabaseSync.prototype.exec;
-					let writer: DatabaseSync | undefined,
-						commits = 0,
+					const trace: { writer?: DatabaseSync } = {};
+					let commits = 0,
 						changed = false,
 						entered = 0;
 					let foreign: DatabaseSync | undefined;
@@ -2978,8 +2995,8 @@ describe("ordinary sign delta native currency", () => {
 						}
 						DatabaseSync.prototype.exec = function (sql: string): void {
 							originalExec.call(this, sql);
-							if (sql === "BEGIN IMMEDIATE" && writer === undefined) writer = this;
-							if (this !== writer || sql !== "COMMIT" || ++commits !== gap || changed) return;
+							if (sql === "BEGIN IMMEDIATE" && trace.writer === undefined) trace.writer = this;
+							if (this !== trace.writer || sql !== "COMMIT" || ++commits !== gap || changed) return;
 							changed = true;
 							const target = foreign ?? this;
 							if (mutation === "same-size-preimage") {
@@ -3037,3 +3054,8 @@ describe("ordinary sign delta native currency", () => {
 		}
 	}
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

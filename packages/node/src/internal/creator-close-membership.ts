@@ -1,11 +1,12 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { buildMerkleTree, inclusionProof, verifyInclusion, type CloseSetHistoryCommitment } from "@ts-drp/compaction";
+import { buildMerkleTree, type CloseSetHistoryCommitment, inclusionProof, verifyInclusion } from "@ts-drp/compaction";
 import {
 	type DurableLiveJournalStore,
 	encodeJournalRetirementControl,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 	type LiveJournalScope,
 } from "@ts-drp/live-journal";
+
 import { openReceivedCloseMembership, RECEIVED_CLOSE_MEMBERSHIP_KIND } from "./creator-received-close-membership.js";
 
 export const CREATOR_CLOSE_MEMBERSHIP_KIND = "creator-close-membership-1" as const;
@@ -45,9 +46,11 @@ export async function recordClosedMembershipAtCurrentImage(
 				exactCanonicalMembershipBytes: input.exactCanonicalMembershipBytes,
 			}),
 		])) as ClosedMembershipAtImage;
-	const image = await journal.readRetirementImage!({ objectId });
+	if (journal.readRetirementImage === undefined) throw new TypeError("journal retirement image reader is unavailable");
+	const image = await journal.readRetirementImage({ objectId });
 	if (!image.ok) return ObjectFreezeMembership({ image });
-	const recorded = await journal.recordClosedMembership!({
+	if (journal.recordClosedMembership === undefined) throw new TypeError("journal membership writer is unavailable");
+	const recorded = await journal.recordClosedMembership({
 		scope: input.scope,
 		exactCanonicalMembershipBytes: input.exactCanonicalMembershipBytes,
 		expectedNativeImage: {
@@ -410,8 +413,10 @@ export function openCreatorCloseMembershipSubset(
 			compareBytes(bytes, encodeCanonical(carrier, LIMITS)) !== 0
 		)
 			return undefined;
+		const pairs = cut.root.match(/../gu);
+		if (pairs === null) return undefined;
 		const result = new Set<string>(),
-			root = Uint8Array.from(cut.root.match(/../gu)!, (byte) => Number.parseInt(byte, 16));
+			root = Uint8Array.from(pairs, (byte) => Number.parseInt(byte, 16));
 		let previousIndex = -1;
 		for (const raw of carrier.members) {
 			const member = record(raw);
@@ -579,8 +584,8 @@ export async function encodeCreatorCloseMembership(
 		throw new TypeError("creator close membership commitment differs from the authenticated Cut");
 	const packed = new Uint8Array(cut.count * 32);
 	for (let index = 0; index < cut.count; index++) {
-		const entry = commitment.closeSetEntries[index]!;
-		const digest = commitment.closeSetOrder[index]!;
+		const entry = commitment.closeSetEntries[index];
+		const digest = commitment.closeSetOrder[index];
 		if (
 			typeof digest !== "string" ||
 			!DIGEST.test(digest) ||

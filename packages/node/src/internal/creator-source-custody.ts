@@ -1,39 +1,34 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 import {
-	canonicalRecordResourceForSizing,
-	canonicalBytesResourceForSizing,
 	canonicalArrayResourceForSizing,
+	canonicalBytesResourceForSizing,
+	canonicalRecordResourceForSizing,
 	type CanonicalResourceFootprint,
 } from "@ts-drp/canonical/resource";
 import { isClosedDurableIssuanceRecord, type SettlementSourceContext } from "@ts-drp/issuance-store";
 import type { IssuanceSourceCustodyGeometry } from "@ts-drp/issuance-store/maintenance";
-import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import type { CurrentAnchorTrust } from "@ts-drp/protocol-v3";
+import {
+	creatorSuccessorAnchorFields,
+	creatorSuccessorTrustFields,
+	openCreatorForwardPromotionSuccessorTrust,
+	openCreatorSuccessorTrust,
+} from "@ts-drp/protocol-v3/creator-close";
+import {
+	creatorReplacedSourceFields,
+	type CreatorReplacedSourceReceipt,
+	creatorSourceExpiryFields,
+	type CreatorSourceExpiryReceipt,
+	verifyCreatorReplacedSourceReceipt,
+	verifyCreatorSourceExpiryReceipt,
+} from "@ts-drp/protocol-v3/internal/creator-source-expiry";
 import {
 	openCreatorSettlementSourceTrust,
 	readCreatorSettlementSourceAnchor,
 	readCreatorSettlementSourceConstants,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
-import { openCanonicalLatchedAclSnapshot, type LatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
-import {
-	openCreatorSuccessorTrust,
-	openCreatorForwardPromotionSuccessorTrust,
-	creatorSuccessorAnchorFields,
-	creatorSuccessorTrustFields,
-} from "@ts-drp/protocol-v3/creator-close";
-import {
-	creatorCloseMembershipSubsetFields,
-	creatorCloseMembershipSubsetMemberFields,
-	openCreatorCloseMembership,
-	captureCreatorCloseMembershipSubset,
-	openCreatorCloseMembershipSubset,
-} from "./creator-close-membership.js";
-import {
-	openReceivedCloseMembership,
-	RECEIVED_CLOSE_AUTHORITY_MAX_RECORD_BYTES,
-} from "./creator-received-close-membership.js";
-import { creatorQ1SealQcFields, creatorQ1SealVoteFields } from "@ts-drp/seal/creator";
+import { type LatchedAclSnapshot, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import registry from "@ts-drp/protocol-v3/registry/registry-v1.json" with { type: "json" };
 import {
 	ROOM_APPLICATION_STATE_CEILING_BYTES,
@@ -43,14 +38,20 @@ import {
 	roomApplicationStateLimit,
 	roomAuthorSequenceBlocksEnabled,
 } from "@ts-drp/protocol-v3/room-parameters";
+import { creatorQ1SealQcFields, creatorQ1SealVoteFields } from "@ts-drp/seal/creator";
+import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+
 import {
-	creatorReplacedSourceFields,
-	creatorSourceExpiryFields,
-	verifyCreatorReplacedSourceReceipt,
-	verifyCreatorSourceExpiryReceipt,
-	type CreatorReplacedSourceReceipt,
-	type CreatorSourceExpiryReceipt,
-} from "@ts-drp/protocol-v3/internal/creator-source-expiry";
+	captureCreatorCloseMembershipSubset,
+	creatorCloseMembershipSubsetFields,
+	creatorCloseMembershipSubsetMemberFields,
+	openCreatorCloseMembership,
+	openCreatorCloseMembershipSubset,
+} from "./creator-close-membership.js";
+import {
+	openReceivedCloseMembership,
+	RECEIVED_CLOSE_AUTHORITY_MAX_RECORD_BYTES,
+} from "./creator-received-close-membership.js";
 
 const KIND = "creator-settlement-source-context-1";
 const DOMAIN = "ts-drp/settlement-source-context/v1";
@@ -123,8 +124,11 @@ export function recordCreatorMemberFrontierWidth(trust: CurrentAnchorTrust, widt
 	const key = memberFrontierWidthKey(trust);
 	memberFrontierWidths.delete(key);
 	memberFrontierWidths.set(key, width);
-	while (memberFrontierWidths.size > MEMBER_FRONTIER_WIDTHS_LIMIT)
-		memberFrontierWidths.delete(memberFrontierWidths.keys().next().value!);
+	while (memberFrontierWidths.size > MEMBER_FRONTIER_WIDTHS_LIMIT) {
+		const oldest = memberFrontierWidths.keys().next();
+		if (oldest.done) break;
+		memberFrontierWidths.delete(oldest.value);
+	}
 }
 
 /** The registered member frontier width for `trust`'s anchor, or undefined when none was authenticated. */
@@ -154,8 +158,8 @@ export function creatorSourceCustodyGeometryForSizing(
 	if (!acl.ok) throw new TypeError("creator source sizing ACL is not authenticated");
 	if (!Number.isSafeInteger(maxEpochVertices) || maxEpochVertices < 1)
 		throw new TypeError("creator source sizing parameters are unavailable");
-	const bytes = (length: number) => canonicalBytesResourceForSizing(length, sizingLimits);
-	const record = (fields: Readonly<Record<string, unknown>>) =>
+	const bytes = (length: number): CanonicalResourceFootprint => canonicalBytesResourceForSizing(length, sizingLimits);
+	const record = (fields: Readonly<Record<string, unknown>>): CanonicalResourceFootprint =>
 		canonicalRecordResourceForSizing(
 			fields as Readonly<Record<string, CanonicalResourceFootprint | null | boolean | number | string>>,
 			sizingLimits
@@ -531,14 +535,15 @@ export function openCreatorSourceAuthority(
 
 /** Exact inclusion is immutable historical DATA. It grants no current role,
  * native currency, or permission to collect a source with remaining consumers. */
-export async function openCreatorSourceCompletion(
+export function openCreatorSourceCompletion(
 	source: VerifiedCreatorSourceCustody,
 	context: SettlementSourceContext
 ): Promise<ReadonlySet<string> | undefined> {
 	try {
 		const identity = resolveCreatorSourceCustody(source);
 		const bytes = new Uint8Array(context.exactCanonicalContextBytes);
-		if (identity === undefined || compareBytes(hashDomain(DOMAIN, bytes), context.digest) !== 0) return undefined;
+		if (identity === undefined || compareBytes(hashDomain(DOMAIN, bytes), context.digest) !== 0)
+			return Promise.resolve(undefined);
 		const value = decodeCanonical(bytes, completionLimits);
 		if (
 			!isClosedDurableIssuanceRecord(value, [
@@ -559,7 +564,7 @@ export async function openCreatorSourceCompletion(
 			].every((field) => field instanceof Uint8Array) ||
 			compareBytes(bytes, encodeCanonical(value, completionLimits)) !== 0
 		)
-			return undefined;
+			return Promise.resolve(undefined);
 		const cutBytes = value.exactCanonicalCutValueBytes as Uint8Array;
 		const cut = decodeCanonical(cutBytes) as Record<string, unknown>;
 		const successor = (
@@ -576,15 +581,17 @@ export async function openCreatorSourceCompletion(
 			cut.epoch !== identity.trust.currentEpoch ||
 			cut.previousAnchor !== identity.trust.currentAnchorDigest
 		)
-			return undefined;
+			return Promise.resolve(undefined);
 		const parameters = decodeCanonical(identity.exactCanonicalParametersBytes) as Record<string, unknown>;
-		return openCreatorCloseMembershipSubset({
-			bytes: value.exactCanonicalMembershipSubsetBytes as Uint8Array,
-			exactCanonicalCutValueBytes: cutBytes,
-			maxEpochVertices: Number(parameters.maxEpochVertices),
-		});
+		return Promise.resolve(
+			openCreatorCloseMembershipSubset({
+				bytes: value.exactCanonicalMembershipSubsetBytes as Uint8Array,
+				exactCanonicalCutValueBytes: cutBytes,
+				maxEpochVertices: Number(parameters.maxEpochVertices),
+			})
+		);
 	} catch {
-		return undefined;
+		return Promise.resolve(undefined);
 	}
 }
 

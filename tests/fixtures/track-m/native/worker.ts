@@ -1,19 +1,8 @@
 // The observer must patch IndexedDB before any product module evaluates.
-import { type ObservedWrite, setWriteListener } from "./idb-observer.js";
-import { lockLog } from "./lock-observer.js";
 
 import { decodeCanonical } from "@ts-drp/canonical";
 import { resolveCreatorCloseEvidenceStore } from "@ts-drp/seal/internal/creator-close-intent";
 
-import { decodeGenerationRecordV1 } from "../../../../packages/storage/src/index.js";
-import {
-	RoomRetentionRefusal,
-	roomRetentionRowBytes,
-	roomRetentionRowDigest,
-	roomRetentionSourceDigest,
-	type RoomRetentionKey,
-	type RoomRetentionSelection,
-} from "../../../../packages/storage/src/room-retention.js";
 import {
 	completedLabels,
 	counts,
@@ -26,24 +15,35 @@ import {
 	rowDigest,
 	stable,
 } from "./dump.js";
+import { type ObservedWrite, setWriteListener } from "./idb-observer.js";
+import { lockLog } from "./lock-observer.js";
 import {
 	check,
 	closeFixtures,
 	dispatchSuccessorFrames,
 	type Envelope,
+	heads,
 	localRecipient,
-	lullFixture,
 	type LullFixture,
+	lullFixture,
 	type OpenedRoom,
 	type Recipient,
 	required,
-	heads,
-	rooms,
 	rollover,
+	rooms,
 	transition,
 } from "./room-fixture.js";
 import { call, receive as receiveRpc, serve } from "./rpc.js";
 import { applying, trapRetention } from "./trap.js";
+import { decodeGenerationRecordV1 } from "../../../../packages/storage/src/index.js";
+import {
+	type RoomRetentionKey,
+	RoomRetentionRefusal,
+	roomRetentionRowBytes,
+	roomRetentionRowDigest,
+	type RoomRetentionSelection,
+	roomRetentionSourceDigest,
+} from "../../../../packages/storage/src/room-retention.js";
 
 // Track M, slice 14f: the dedicated worker that runs the Track M room scenario on native
 // IndexedDB (the same product modules as the node fixture, bundled from source) and
@@ -211,7 +211,11 @@ function recorder(
 	databases: ReadonlySet<string>,
 	onWrite?: (write: Recorded, observed: ObservedWrite) => void,
 	continuationOf: (observed: ObservedWrite) => number = (observed) => applying.get(observed.database) ?? -1
-) {
+): {
+	writes: Recorded[];
+	stop(): void;
+	wire(committed: ReadonlySet<number>): (Omit<Recorded, "raw"> & { committed: boolean })[];
+} {
 	const writes: Recorded[] = [];
 	setWriteListener((observed) => {
 		if (!databases.has(observed.database)) return;
@@ -236,8 +240,8 @@ function recorder(
 	});
 	return {
 		writes,
-		stop: () => setWriteListener(undefined),
-		wire: (committed: ReadonlySet<number>) =>
+		stop: (): void => setWriteListener(undefined),
+		wire: (committed: ReadonlySet<number>): (Omit<Recorded, "raw"> & { committed: boolean })[] =>
 			writes.map(({ raw: _raw, ...write }) => ({ ...write, committed: committed.has(write.tx) })),
 	};
 }
@@ -406,7 +410,10 @@ function planWire(planned: Json, selection: RoomRetentionSelection, model: Model
 // ---------------------------------------------------------------------------------
 // Scenario steps.
 // ---------------------------------------------------------------------------------
-async function steadyRoom(input: Input, retention = true) {
+async function steadyRoom(
+	input: Input,
+	retention = true
+): Promise<{ fixture: LullFixture; creator: OpenedRoom; recipient: Recipient }> {
 	const fixture = await lullFixture({ retention, creatorLull: true, seed: input.seed, prefix: input.prefix });
 	phase = "open";
 	const creator = await fixture.open("creator", fixture.creator);
@@ -565,12 +572,12 @@ async function case2(input: Input): Promise<Json> {
 
 /** Ordinary writes of the rows the boundary's lull retired, by each genuine owner (14b RED 3). */
 async function staleWrites(fixture: LullFixture, before: RawDump, after: RawDump): Promise<Json> {
-	const gone = (store: string) =>
+	const gone = (store: string): (readonly [unknown, unknown])[] =>
 		(before.stores[store]?.rows ?? []).filter(
 			([key]) => !(after.stores[store]?.rows ?? []).some(([other]) => stable(other) === stable(key))
 		);
 	const out: Json = {};
-	const outcome = async (run: () => Promise<unknown>) => {
+	const outcome = async (run: () => Promise<unknown>): Promise<unknown> => {
 		try {
 			return jsonable(await run());
 		} catch (error) {
@@ -859,7 +866,7 @@ async function mutate(input: Input): Promise<Json> {
 					beforePlan: ({
 						database,
 						selection,
-					}: Readonly<{ database: string; selection: Readonly<Record<string, unknown>> }>) => {
+					}: Readonly<{ database: string; selection: Readonly<Record<string, unknown>> }>): void => {
 						if (database === names.room && unitCount(selection) > 1)
 							throw new RoomRetentionRefusal("RETENTION_CAPACITY", "track-o:one-unit");
 					},

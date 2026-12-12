@@ -153,26 +153,20 @@ describe("Phase 3h-b node-owned terminal transition RED", () => {
 		for (const digest of result.sourceDigests) expect(result.targetPublishedDigests).not.toContain(digest);
 	});
 
-	it("rejects oversized and irreducible multi-tip activation before signer or store effects", async () => {
-		const kinds = ["oversized", "multi-tip"] as const;
-		const results = [];
-		for (const kind of kinds) results.push(await runTerminalPreEffectScenario(kind));
-		for (const [index, kind] of kinds.entries()) {
-			const result = results[index];
-			if (result === undefined) throw new TypeError("terminal pre-effect result is absent");
-			expect(result.recovery).toMatchObject({ ok: true });
-			expect(result.begun).toMatchObject({ ok: true });
-			expect(result.publication).toMatchObject({
-				kind: "graph-rejected",
-				ok: false,
-				terminalIntent: "absent",
-			});
-			expect(result.signerCalls).toBe(0);
-			expect(result.issuanceTransactions).toBe(0);
-			if (kind === "oversized") {
-				expect(result.remainingEpochBytes).toBeLessThan(result.terminalCandidateByteCharge as number);
-				expect(result.remainingEpochBytes).toBeGreaterThanOrEqual(0);
-			}
+	it.each(["oversized", "multi-tip"] as const)("rejects %s activation before signer or store effects", async (kind) => {
+		const result = await runTerminalPreEffectScenario(kind);
+		expect(result.recovery).toMatchObject({ ok: true });
+		expect(result.begun).toMatchObject({ ok: true });
+		expect(result.publication).toMatchObject({
+			kind: "graph-rejected",
+			ok: false,
+			terminalIntent: "absent",
+		});
+		expect(result.signerCalls).toBe(0);
+		expect(result.issuanceTransactions).toBe(0);
+		if (kind === "oversized") {
+			expect(result.remainingEpochBytes).toBeLessThan(result.terminalCandidateByteCharge as number);
+			expect(result.remainingEpochBytes).toBeGreaterThanOrEqual(0);
 		}
 	});
 

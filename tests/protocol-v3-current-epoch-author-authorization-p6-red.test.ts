@@ -630,10 +630,14 @@ describe("D.93.35.3 p6 public authority causal RED", () => {
 		expect(`${checker.stdout}\n${checker.stderr}`).toContain("protocol-v3 author authorization freeze: PASS");
 		expect(checker.status).toBe(0);
 		for (const config of ["tsconfig.source.json", "tsconfig.built.json"] as const) {
-			const result = spawnSync("pnpm", ["exec", "tsc", "-p", resolve(ROOT, "tests/fixtures/phase-3a1b-p6", config)], {
-				cwd: ROOT,
-				encoding: "utf8",
-			});
+			const result = spawnSync(
+				"pnpm",
+				["exec", "drp-tsc", "-p", resolve(ROOT, "tests/fixtures/phase-3a1b-p6", config)],
+				{
+					cwd: ROOT,
+					encoding: "utf8",
+				}
+			);
 			expect(result.stdout, config).toBe("");
 			expect(result.stderr, config).toBe("");
 			expect(result.status, config).toBe(0);

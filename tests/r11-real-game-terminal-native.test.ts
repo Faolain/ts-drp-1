@@ -1,22 +1,26 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Existing genuine native SDK fixture inference. */
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import {
-	createV3RoomCreatorInviteMaterial,
-	createV3RoomSession,
-	type V3RoomSession,
-	waitForV3RoomStartupForDiagnostics,
-} from "@ts-drp/node/v3-room";
-import { createNodeRoomHeadAuthority } from "@ts-drp/storage-node/room-head";
-import { createNodeV3RoomStorageHost } from "@ts-drp/storage-node/v3-room-host";
 import { Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
+
+import { materializeCatalog } from "./fixtures/native-catalog.js";
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
+import chess from "./fixtures/r11-native-games/chess-catalog-material.json";
+import fps from "./fixtures/r11-native-games/fps-catalog-material.json";
 import { createNativeGameApplication, type GameKind, type GameProjection } from "./game-application.js";
+import {
+	createV3RoomCreatorInviteMaterial,
+	createV3RoomSession,
+	type V3RoomSession,
+	waitForV3RoomStartupForDiagnostics,
+} from "../packages/node/src/v3-room.js";
+import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 const directories = new Set<string>(),
 	rooms = new Set<V3RoomSession<GameProjection>>();
@@ -140,7 +144,11 @@ function counts(directory: string, accountFilename: string) {
 it.each(["fps", "chess"] as const)(
 	"R11 actual %s short games use native owned custody through legal play, reopen, ended-session drain and stale callback refusal",
 	async (kind: GameKind) => {
-		const root = required(process.env.R11_NATIVE_GAME_CATALOG_ROOT);
+		const root = process.env.R11_NATIVE_GAME_CATALOG_ROOT;
+		const catalogDirectory =
+			root === undefined
+				? materializeCatalog(directories, kind === "fps" ? fps : chess)
+				: join(root, `${kind}-catalog`);
 		const memoryObservations: {
 			phase: string;
 			session: number | null;
@@ -181,7 +189,7 @@ it.each(["fps", "chess"] as const)(
 			const selected = await createNativeGameApplication({
 				kind,
 				controller: lease.signing.author,
-				catalogDirectory: join(root, `${kind}-catalog`),
+				catalogDirectory,
 			});
 			const objectId = `creator:${hex(hashDomain("r11/actual-short-game/v1", new TextEncoder().encode(`${directory}/${ordinal}`))).slice(0, 32)}`;
 			const author = lease.signing.author,
@@ -374,7 +382,11 @@ it.each(["fps", "chess"] as const)(
 			// turn; this does not pretend to join arbitrary future timers or jobs.
 			await Promise.resolve();
 			await new Promise<void>((resolve) => setImmediate(resolve));
-			expect(retainedStateImage(directory, accountDirectory)).toEqual(beforeDelayed);
+			const afterDelayed = retainedStateImage(directory, accountDirectory);
+			// Compare every byte without Vitest expanding multi-megabyte typed arrays
+			// into individual properties for structural comparison.
+			for (const key of ["localDatabases", "accountDatabases", "localFiles", "accountFiles"] as const)
+				expect(Buffer.compare(afterDelayed[key], beforeDelayed[key]), key).toBe(0);
 			await expect(
 				staleIssue(
 					kind === "fps" ? { action: "fpsShot", step: 3 } : { action: "chessMove", ply: 4, from: "e1", to: "e2" }

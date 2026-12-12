@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
 import { encodeCanonical } from "@ts-drp/canonical";
 import { copyCanonicalForAdmittedView } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Controlled extraction of ORIGINAL private numerical owners. No signature,
@@ -18,7 +20,7 @@ function declaration(name: string): ts.FunctionDeclaration {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const code = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function(
 		"bindings",
@@ -29,7 +31,93 @@ type Owner = (...args: unknown[]) => unknown;
 function fixture(
 	operation: unknown = Object.freeze({ action: "app", bytes: Uint8Array.of(7) }),
 	sourcePositive = false
-) {
+): {
+	state: {
+		encodes: number;
+		key: Uint8Array;
+		identity: object;
+		live: boolean;
+		replay: number;
+		resolves: number;
+		onResolve: (() => void) | undefined;
+		beforeEncode: ((value: unknown) => void) | undefined;
+		afterEncode: ((value: unknown) => void) | undefined;
+	};
+	scope: Readonly<{ objectId: "room"; epoch: 3; anchorDigest: "anchor" }>;
+	registration: {
+		index: object;
+		payload: object;
+		authorization: object;
+		closeVertices: Map<string, unknown>;
+		closeAuthors: Map<string, unknown>;
+		closeCharges: Map<string, number>;
+		controlVertices: Set<string>;
+		graphVersion: number;
+	};
+	vertex: Readonly<{
+		kind: string;
+		hash: string;
+		objectId: string;
+		epoch: number;
+		anchor: string;
+		dependencies: readonly string[];
+		operation: unknown;
+	}>;
+	identity: Readonly<{ sourceAuthorized?: true | undefined; author: "alice"; authorSequence: 0 }>;
+	replay: Readonly<{
+		journalSequence: 0;
+		sourceKind: "local-issued";
+		digest: "one";
+		byteCharge: 4;
+		exactCanonicalPreimageBytes: Uint8Array;
+		detachedSignature: Uint8Array;
+		exactCanonicalVertexBytes: Uint8Array;
+	}>;
+	issued: {
+		objectId: string;
+		author: string;
+		authorSequence: number;
+		canonicalPreimageBytes: Uint8Array;
+		digest: Uint8Array;
+		signature: Uint8Array;
+	};
+	native: {
+		lineages: {
+			objectId: string;
+			author: string;
+			next: number;
+			exhausted: boolean;
+			prunedThroughAuthorSequence: null;
+		}[];
+		issued: {
+			objectId: string;
+			author: string;
+			authorSequence: number;
+			canonicalPreimageBytes: Uint8Array;
+			digest: Uint8Array;
+			signature: Uint8Array;
+		}[];
+		outbox: never[];
+		plans: never[];
+	};
+	rows: {
+		scope: Readonly<{ objectId: "room"; epoch: 3; anchorDigest: "anchor" }>;
+		journalSequence: number;
+		sourceKind: string;
+		vertexDigest: string;
+		author: string;
+		authorSequence: number;
+	}[];
+	application: Readonly<{
+		currentSignedPreimagesHaveSettlementSource: boolean;
+		currentJournalMaximumAuthorByteLength: 6;
+		effects: readonly never[];
+		completedNative: readonly never[];
+	}>;
+	functions: Record<string, Owner>;
+	geometry: WeakMap<object, unknown>;
+	prepared: unknown;
+} {
 	const state = {
 		encodes: 0,
 		key: Uint8Array.of(1),
@@ -135,8 +223,8 @@ function fixture(
 			},
 			Uint8ArrayConstructor: Uint8Array,
 			TypedArrayPrototype: typed,
-			TypedArrayByteLengthGetter: Object.getOwnPropertyDescriptor(typed, "byteLength")!.get,
-			TypedArrayBufferGetter: Object.getOwnPropertyDescriptor(typed, "buffer")!.get,
+			TypedArrayByteLengthGetter: expectPresent(Object.getOwnPropertyDescriptor(typed, "byteLength")).get,
+			TypedArrayBufferGetter: expectPresent(Object.getOwnPropertyDescriptor(typed, "buffer")).get,
 			FunctionHasInstance: Function.prototype[Symbol.hasInstance],
 			SharedArrayBufferConstructor: SharedArrayBuffer,
 			NumberIsSafeInteger: Number.isSafeInteger,
@@ -203,7 +291,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			settlementSelectionControllers: [],
 			releaseTerminalBarrier: undefined,
 			vertexFacts: {
-				release() {
+				release(): void {
 					releasedParsingFacts++;
 				},
 			},
@@ -212,8 +300,8 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			pendingIngressBytes: 0,
 			topic: "room",
 			queueId: "queue",
-			networkNode: { unsubscribe() {} },
-			messageQueueManager: { close() {} },
+			networkNode: { unsubscribe(): void {} },
+			messageQueueManager: { close(): void {} },
 		};
 		const heldCapture = { bytes: Uint8Array.of(1), nativeReleased: false };
 		const geometry = new WeakMap<object, unknown>([[registration, heldCapture]]);
@@ -295,7 +383,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			).toBe(false);
 		}
 	});
-	function sameAuthorTwice() {
+	function sameAuthorTwice(): { f: ReturnType<typeof fixture>; current(): unknown } {
 		const f = fixture(),
 			two = Object.freeze({ ...f.vertex, hash: "two" });
 		f.registration.closeVertices.set("two", two);
@@ -308,7 +396,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			f.application
 		);
 		expect(prepared).toBeDefined();
-		return { f, current: () => f.functions.creatorOrdinaryPreparedGraphCurrent(f.registration, prepared) };
+		return { f, current: (): unknown => f.functions.creatorOrdinaryPreparedGraphCurrent(f.registration, prepared) };
 	}
 	it("resolves each author's key once per pass and afresh on every later pass", () => {
 		const { f, current } = sameAuthorTwice();
@@ -325,7 +413,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 	it("re-resolves after the authorization object is replaced within a pass", () => {
 		const { f, current } = sameAuthorTwice();
 		f.state.resolves = 0;
-		f.state.onResolve = () => {
+		f.state.onResolve = (): void => {
 			f.state.onResolve = undefined;
 			f.registration.authorization = {};
 			f.state.key = Uint8Array.of(2);
@@ -340,9 +428,9 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			if (change === "preimage") f.issued.canonicalPreimageBytes[0] = 8;
 			if (change === "signature") f.issued.signature[0] = 8;
 			if (change === "digest") f.issued.digest[0] = 8;
-			if (change === "provenance") Reflect.set(f.rows[0]!, "sourceKind", "received");
-			if (change === "ordinal") f.rows[0]!.journalSequence = 1;
-			if (change === "scope") Reflect.set(f.rows[0]!, "scope", { ...f.scope, epoch: 4 });
+			if (change === "provenance") Reflect.set(f.rows[0], "sourceKind", "received");
+			if (change === "ordinal") f.rows[0].journalSequence = 1;
+			if (change === "scope") Reflect.set(f.rows[0], "scope", { ...f.scope, epoch: 4 });
 			expect(
 				f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, f.prepared, f.rows, f.native),
 				change
@@ -352,10 +440,10 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 	it("rejects foreign/headless debt, pending native intent and native-only progress", () => {
 		for (const change of ["foreign", "pending", "issued", "lineage"] as const) {
 			const f = fixture();
-			if (change === "foreign") f.native.lineages.push({ ...f.native.lineages[0]!, author: "foreign" });
-			if (change === "pending") Reflect.set(f.native.lineages[0]!, "pendingUnsigned", {});
+			if (change === "foreign") f.native.lineages.push({ ...f.native.lineages[0], author: "foreign" });
+			if (change === "pending") Reflect.set(f.native.lineages[0], "pendingUnsigned", {});
 			if (change === "issued") f.native.issued.push({ ...f.issued, authorSequence: 1 });
-			if (change === "lineage") f.native.lineages[0]!.next++;
+			if (change === "lineage") f.native.lineages[0].next++;
 			expect(
 				f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, f.prepared, f.rows, f.native),
 				change
@@ -368,7 +456,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			{ ...f.issued, author: "foreign", authorSequence: 0 },
 			{ ...f.issued, author: "foreign", authorSequence: 1 }
 		);
-		f.native.lineages.push({ ...f.native.lineages[0]!, author: "foreign", next: 2 });
+		f.native.lineages.push({ ...f.native.lineages[0], author: "foreign", next: 2 });
 		const prepared = f.functions.captureCreatorOrdinaryPreparedAdmission(
 			f.registration,
 			[f.replay],
@@ -376,17 +464,17 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			f.application
 		);
 		expect(f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, prepared, f.rows, f.native)).toBe(true);
-		f.native.issued[2] = { ...f.native.issued[1]! };
+		f.native.issued[2] = { ...f.native.issued[1] };
 		expect(f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, prepared, f.rows, f.native)).toBe(false);
 		const g = fixture();
-		g.native.lineages.push({ ...g.native.lineages[0]!, author: "foreign" });
+		g.native.lineages.push({ ...g.native.lineages[0], author: "foreign" });
 		const baseline = g.functions.captureCreatorOrdinaryPreparedAdmission(
 			g.registration,
 			[g.replay],
 			g.native,
 			g.application
 		);
-		g.native.lineages[1] = { ...g.native.lineages[0]! };
+		g.native.lineages[1] = { ...g.native.lineages[0] };
 		expect(g.functions.creatorOrdinaryPreparedNativeCurrent(g.registration, baseline, g.rows, g.native)).toBe(false);
 	});
 	it("does not advance the existing geometry without native postimage and graph acceptance", () => {
@@ -433,9 +521,9 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 		const native = {
 			...f.native,
 			issued: [...f.native.issued, issued],
-			lineages: [{ ...f.native.lineages[0]!, next: 2 }],
+			lineages: [{ ...f.native.lineages[0], next: 2 }],
 		};
-		const rows = [...f.rows, { ...f.rows[0]!, journalSequence: 1, vertexDigest: "two", authorSequence: 1 }];
+		const rows = [...f.rows, { ...f.rows[0], journalSequence: 1, vertexDigest: "two", authorSequence: 1 }];
 		expect(f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, next, rows, native)).toBe(true);
 		issued.signature[0] = 9;
 		expect(f.functions.creatorOrdinaryPreparedNativeCurrent(f.registration, next, rows, native)).toBe(false);
@@ -496,9 +584,9 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 				creatorOrdinaryIssuanceSourceIdentity: () => f.state.identity,
 				creatorOrdinaryPreparedNativeCurrent: f.functions.creatorOrdinaryPreparedNativeCurrent,
 				lowerHexDigest: (bytes: Uint8Array) => (bytes[0] === 1 ? "one" : undefined),
-				readCreatorReplayRows: async () => {
+				readCreatorReplayRows: () => {
 					f.state.replay++;
-					throw failure;
+					return Promise.reject(failure);
 				},
 			}
 		);
@@ -535,7 +623,24 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 });
 
 describe("same ordinary integrity owner with mutable plain DATA", () => {
-	function guard(value: unknown, initialEncodes = 2) {
+	function guard(
+		value: unknown,
+		initialEncodes = 2
+	): {
+		intact(): boolean;
+		state: {
+			encodes: number;
+			key: Uint8Array;
+			identity: object;
+			live: boolean;
+			replay: number;
+			resolves: number;
+			onResolve: (() => void) | undefined;
+			beforeEncode: ((value: unknown) => void) | undefined;
+			afterEncode: ((value: unknown) => void) | undefined;
+		};
+		capturedEncodes: number;
+	} {
 		const f = fixture(),
 			before = f.state.encodes;
 		const intact = f.functions.captureCreatorOrdinaryDimensionIntegrity(value) as () => boolean;
@@ -569,7 +674,7 @@ describe("same ordinary integrity owner with mutable plain DATA", () => {
 	it("falls back for changed detached-byte metadata and regains only the original descriptor facts", () => {
 		const owner = fixture(),
 			bytes = owner.functions.copyDetachedBytes(Uint8Array.of(1, 2)) as Uint8Array;
-		const original = Object.getOwnPropertyDescriptor(bytes, "byteLength")!,
+		const original = expectPresent(Object.getOwnPropertyDescriptor(bytes, "byteLength")),
 			f = guard({ bytes });
 		Object.defineProperty(bytes, "byteLength", { ...original, value: 1 });
 		expect(f.intact()).toBe(false);
@@ -789,7 +894,7 @@ describe("same ordinary integrity owner with mutable plain DATA", () => {
 			target = { count: 1 };
 		let mutate = true;
 		const value = new Proxy(target, {
-			getOwnPropertyDescriptor(object, key) {
+			getOwnPropertyDescriptor(object, key): PropertyDescriptor | undefined {
 				const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
 				if (key === "count" && mutate) {
 					mutate = false;
@@ -813,7 +918,7 @@ describe("same ordinary integrity owner with mutable plain DATA", () => {
 			target = { count: 1 };
 		let armed = false;
 		const value = new Proxy(target, {
-			getPrototypeOf(object) {
+			getPrototypeOf(object): object | null {
 				if (armed) {
 					armed = false;
 					object.count = 2;
@@ -821,7 +926,7 @@ describe("same ordinary integrity owner with mutable plain DATA", () => {
 				return Reflect.getPrototypeOf(object);
 			},
 		});
-		f.state.afterEncode = (input) => {
+		f.state.afterEncode = (input): void => {
 			if (input === value) armed = true;
 		};
 		const intact = f.functions.captureCreatorOrdinaryDimensionIntegrity(value) as () => boolean;

@@ -19,9 +19,11 @@ import {
 
 import { database, done, environment, request } from "./browser-owner.js";
 import { assertNativeSelectedRead, check, LIMITS } from "./contract.js";
+import type { createBrowserRoomHeadAuthority } from "../../../packages/storage-browser/dist/src/index.js";
+import type { createBrowserDurableIssuanceStore } from "../../../packages/storage-browser/dist/src/issuance.js";
+import type { createBrowserSnapshotQuarantineStore } from "../../../packages/storage-browser/dist/src/snapshot-transfer.js";
 import { state } from "../startup-discovery/floor.js";
 import { bootstrap, hex, message, openRoom, roomInput, seed } from "../startup-discovery/room.js";
-
 async function existingNativeImage(name: string): Promise<unknown> {
 	check(
 		(await indexedDB.databases()).some((entry) => entry.name === name),
@@ -110,21 +112,9 @@ Object.assign(globalThis, {
 		// successor facade at epoch two. No raw recovery or owner substitution.
 		const b = await bootstrap(identity, "creator-trusted-v1");
 		let room: Awaited<ReturnType<typeof openRoom>> | undefined;
-		let nativeFloor:
-			| Awaited<
-					ReturnType<
-						typeof import("../../../packages/storage-browser/dist/src/index.js").createBrowserRoomHeadAuthority
-					>
-			  >
-			| undefined;
+		let nativeFloor: Awaited<ReturnType<typeof createBrowserRoomHeadAuthority>> | undefined;
 		const milestones: Record<string, unknown>[] = [];
-		let snapshotObserver:
-			| Awaited<
-					ReturnType<
-						typeof import("../../../packages/storage-browser/dist/src/snapshot-transfer.js").createBrowserSnapshotQuarantineStore
-					>
-			  >
-			| undefined;
+		let snapshotObserver: Awaited<ReturnType<typeof createBrowserSnapshotQuarantineStore>> | undefined;
 		const pool = async (): Promise<unknown> => snapshotObserver?.recoveryStatus();
 		let stage = "room-setup",
 			failed = false,
@@ -133,13 +123,7 @@ Object.assign(globalThis, {
 		let unmatchedPlanNegative: Record<string, unknown> | undefined;
 		let nativeCensusPositive: Record<string, unknown> | undefined;
 		let durableRetirement: Record<string, unknown> | undefined;
-		let issuanceObserver:
-			| Awaited<
-					ReturnType<
-						typeof import("../../../packages/storage-browser/dist/src/issuance.js").createBrowserDurableIssuanceStore
-					>
-			  >
-			| undefined;
+		let issuanceObserver: Awaited<ReturnType<typeof createBrowserDurableIssuanceStore>> | undefined;
 		try {
 			if (targetEpoch === 4) {
 				// Host-selected native origin custody; this is not independent anti-rollback

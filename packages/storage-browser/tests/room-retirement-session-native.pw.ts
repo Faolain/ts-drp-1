@@ -22,7 +22,7 @@ test.beforeAll(async () => {
 		write: false,
 		nodePaths: [path.join(import.meta.dirname, "../node_modules")],
 	});
-	const script = bundled.outputFiles[0]!.contents;
+	const script = bundled.outputFiles[0].contents;
 	const html = '<!doctype html><meta charset="utf-8"><script type="module" src="/entry.js"></script>';
 	server = createServer((request, response) => {
 		if (request.url === "/entry.js") {
@@ -49,7 +49,7 @@ async function ready(page: Page): Promise<void> {
 async function run<T = Record<string, unknown>>(page: Page, name: string, arg?: string): Promise<T> {
 	return (await page.evaluate(
 		async ([caseName, caseArg]) =>
-			(Reflect.get(globalThis, "r3SessionCase") as (n: string, a?: string) => Promise<unknown>)(caseName!, caseArg),
+			(Reflect.get(globalThis, "r3SessionCase") as (n: string, a?: string) => Promise<unknown>)(caseName, caseArg),
 		[name, arg] as const
 	)) as T;
 }
@@ -83,7 +83,7 @@ test("case 2: one transaction over every owner store commits whole or not at all
 	expect(result.stores).toContain("voteSlots");
 	expect(result.afterAbort).toEqual(result.before);
 	expect(result.refusedAfterAbort).toBe(true);
-	for (const store of result.stores) expect(result.afterCommit[store], store).toBe(result.before[store]! + 1);
+	for (const store of result.stores) expect(result.afterCommit[store], store).toBe(result.before[store] + 1);
 	expect(result.ownerRefusal).toContain("owner refusal");
 	expect(result.commitAfterFailure).not.toBe("committed");
 	expect(result.afterFailure).toEqual(result.afterCommit);

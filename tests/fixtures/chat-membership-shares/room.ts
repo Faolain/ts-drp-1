@@ -90,8 +90,8 @@ export interface ChatSharesRoomOptions {
 	/** Keep each peer's shipped device archive beside the room's databases. */
 	readonly archives?: boolean;
 	/** Fault injection after an actual durable floor write. */
-	readonly afterFloorWrite?: (peer: number, phase: "begin" | "commit") => void | Promise<void>;
-	readonly beforeFloorWrite?: (peer: number, phase: "begin" | "commit") => void | Promise<void>;
+	afterFloorWrite?(peer: number, phase: "begin" | "commit"): void | Promise<void>;
+	beforeFloorWrite?(peer: number, phase: "begin" | "commit"): void | Promise<void>;
 	/**
 	 * Peers (by index, never the creator) opened through a genuine owned local
 	 * session: the host generates and keeps the key, and the room signs only

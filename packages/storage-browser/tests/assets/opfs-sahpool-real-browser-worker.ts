@@ -1,13 +1,14 @@
 import { encodeCanonical } from "@ts-drp/canonical";
+
 import {
 	createOpfsBrowserRoomAheDurableStore,
 	createOpfsBrowserRoomDurableIssuanceStore,
 	createOpfsBrowserRoomLiveJournalStore,
 	createOpfsBrowserRoomSnapshotQuarantineStore,
 	detectOpfsSahpoolSupport,
+	openOpfsBrowserRoomSealSigningStore,
 	opfsRoomDirectoryExists,
 	OpfsSqliteError,
-	openOpfsBrowserRoomSealSigningStore,
 	prepareOpfsBrowserRoomDatabase,
 } from "../../src/opfs-sqlite/index.js";
 

@@ -1,24 +1,30 @@
-import { generateKeyPairSync, sign, verify } from "node:crypto";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import type { KeyPairKeyObjectResult } from "node:crypto";
+import { generateKeyPairSync, sign, verify } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
 	appendArchiveIndex,
-	deriveClosedEpochArchiveAppend,
-	produceClosedEpochArchive,
-	measureArchiveAppendCapacityForSizing,
-	readArchiveSegment,
-	verifyArchiveIndexEntry,
 	type ArchiveLimits,
 	type ClosedArchiveSourceRecord,
+	deriveClosedEpochArchiveAppend,
+	measureArchiveAppendCapacityForSizing,
+	produceClosedEpochArchive,
+	readArchiveSegment,
+	verifyArchiveIndexEntry,
 } from "../src/archive.js";
 import { buildMerkleTree, CompactMerkleAccumulator, EMPTY_MERKLE_ROOT, inclusionProof } from "../src/ct-merkle.js";
-import { deriveCloseSetHistoryCommitment, type CloseSetHistoryCommitmentInput } from "../src/history-commitment.js";
+import { type CloseSetHistoryCommitmentInput, deriveCloseSetHistoryCommitment } from "../src/history-commitment.js";
 import type { AccumulatorSnapshot, EpochVertex } from "../src/types.js";
+
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
 
 const hex = (value: Uint8Array): string => Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const LIMITS: ArchiveLimits = {
@@ -68,7 +74,7 @@ function fixture(
 	epoch = 0,
 	previousHistorySnapshot: AccumulatorSnapshot = new CompactMerkleAccumulator().snapshot(),
 	archiveRoot = hex(EMPTY_MERKLE_ROOT)
-) {
+): { close: CloseSetHistoryCommitmentInput; sources: ClosedArchiveSourceRecord[]; keys: KeyPairKeyObjectResult[] } {
 	const previous = CompactMerkleAccumulator.fromSnapshot(previousHistorySnapshot);
 	const anchorBytes = encodeCanonical({
 		kind: "drp-epoch-anchor",
@@ -120,7 +126,7 @@ function fixture(
 		});
 		const vertexDigest = hex(digestReceivedVertexPreimage(exactCanonicalPreimageBytes));
 		const detachedSignature = new Uint8Array(
-			sign(null, digestReceivedVertexPreimage(exactCanonicalPreimageBytes), keys[index]!.privateKey)
+			sign(null, digestReceivedVertexPreimage(exactCanonicalPreimageBytes), keys[index].privateKey)
 		);
 		vertices.set(vertexDigest, {
 			kind: "drp-vertex",
@@ -176,10 +182,10 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 			previousArchiveIndexRoot: hex(EMPTY_MERKLE_ROOT),
 		});
 		expect(plan.binding.targetArchiveIndexRoot).toBe(hex(CompactMerkleAccumulator.fromSnapshot(plan.snapshot).root()));
-		const sourceChunk = archive.segments[0]!.chunks[0]!,
-			retained = plan.artifacts.find(
-				(artifact) => artifact.ref.kind === "chunk" && artifact.ref.digest === sourceChunk.digest
-			)!;
+		const sourceChunk = archive.segments[0].chunks[0],
+			retained = requireFixture(
+				plan.artifacts.find((artifact) => artifact.ref.kind === "chunk" && artifact.ref.digest === sourceChunk.digest)
+			);
 		const exact = retained.bytes.slice();
 		sourceChunk.bytes.fill(0);
 		expect(retained.bytes).toEqual(exact);
@@ -203,7 +209,7 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 		});
 		const tree = await buildMerkleTree(archive0.segments.map((segment) => segment.exactCanonicalIndexEntryBytes));
 		const previousLastEntry = {
-			exactCanonicalEntryBytes: archive0.segments[1]!.exactCanonicalIndexEntryBytes,
+			exactCanonicalEntryBytes: archive0.segments[1].exactCanonicalIndexEntryBytes,
 			proof: inclusionProof(tree, 1),
 		};
 		const history = await deriveCloseSetHistoryCommitment(first.close);
@@ -255,13 +261,13 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 		);
 		expect(restored.map((entry) => entry.ordinal)).toEqual([0, 1]);
 		for (const [index, entry] of restored.entries()) {
-			expect(entry.exactCanonicalPreimageBytes).toEqual(sources[index]!.exactCanonicalPreimageBytes);
-			expect(entry.detachedSignature).toEqual(sources[index]!.detachedSignature);
+			expect(entry.exactCanonicalPreimageBytes).toEqual(sources[index].exactCanonicalPreimageBytes);
+			expect(entry.detachedSignature).toEqual(sources[index].detachedSignature);
 			expect(
 				verify(
 					null,
 					digestReceivedVertexPreimage(entry.exactCanonicalPreimageBytes),
-					keys[index]!.publicKey,
+					keys[index].publicKey,
 					entry.detachedSignature
 				)
 			).toBe(true);
@@ -290,18 +296,18 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 			/keyset/
 		);
 		await expect(
-			produceClosedEpochArchive({ close, sourceRecords: [sources[0]!, sources[0]!], limits: LIMITS })
+			produceClosedEpochArchive({ close, sourceRecords: [sources[0], sources[0]], limits: LIMITS })
 		).rejects.toThrow(/duplicate/);
 		const altered = new Map(close.vertices);
-		altered.set(sources[0]!.vertexDigest, {
-			...altered.get(sources[0]!.vertexDigest)!,
+		altered.set(sources[0].vertexDigest, {
+			...requireFixture(altered.get(sources[0].vertexDigest)),
 			operation: { kind: "altered" },
 		});
 		await expect(
 			produceClosedEpochArchive({ close: { ...close, vertices: altered }, sourceRecords: sources, limits: LIMITS })
 		).rejects.toThrow(/operation\/dependencies/);
 		const charges = new Map(close.authenticatedCanonicalPreimageByteLengths);
-		charges.set(sources[0]!.vertexDigest, charges.get(sources[0]!.vertexDigest)! - 1);
+		charges.set(sources[0].vertexDigest, requireFixture(charges.get(sources[0].vertexDigest)) - 1);
 		await expect(
 			produceClosedEpochArchive({
 				close: { ...close, authenticatedCanonicalPreimageByteLengths: charges },
@@ -314,7 +320,7 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 	it("rejects withheld, altered and substituted segment bytes before exposing records", async () => {
 		const { close, sources } = fixture();
 		const archive = await produceClosedEpochArchive({ close, sourceRecords: sources, limits: LIMITS });
-		const segment = archive.segments[0]!;
+		const segment = archive.segments[0];
 		const chunks = new Map(segment.chunks.map((chunk) => [chunk.digest, chunk.bytes]));
 		const request = {
 			exactCanonicalDescriptorBytes: segment.exactCanonicalDescriptorBytes,
@@ -324,11 +330,11 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 		};
 		expect(() => readArchiveSegment({ ...request, chunks: new Map() })).toThrow(/missing/);
 		const altered = new Map(chunks);
-		const bytes = new Uint8Array(segment.chunks[0]!.bytes);
+		const bytes = new Uint8Array(segment.chunks[0].bytes);
 		bytes[0] ^= 1;
-		altered.set(segment.chunks[0]!.digest, bytes);
+		altered.set(segment.chunks[0].digest, bytes);
 		expect(() => readArchiveSegment({ ...request, chunks: altered })).toThrow(/digest/);
-		expect(() => readArchiveSegment({ ...request, expectedSegmentDigest: archive.segments[1]!.segmentDigest })).toThrow(
+		expect(() => readArchiveSegment({ ...request, expectedSegmentDigest: archive.segments[1].segmentDigest })).toThrow(
 			/descriptor digest/
 		);
 	});
@@ -357,7 +363,7 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 		});
 		const priorTree = await buildMerkleTree(archive0.segments.map((segment) => segment.exactCanonicalIndexEntryBytes));
 		const previousLastEntry = {
-			exactCanonicalEntryBytes: archive0.segments[1]!.exactCanonicalIndexEntryBytes,
+			exactCanonicalEntryBytes: archive0.segments[1].exactCanonicalIndexEntryBytes,
 			proof: inclusionProof(priorTree, 1),
 		};
 		const index1 = await appendArchiveIndex({
@@ -373,8 +379,8 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 		const independentTree = await buildMerkleTree(leaves);
 		expect(index1.root).toBe(hex(independentTree.root));
 		expect(index1.snapshot.size).toBe(4);
-		expect(verifyArchiveIndexEntry(leaves[0]!, inclusionProof(independentTree, 0), index1.root)).toBe(true);
-		expect(verifyArchiveIndexEntry(leaves[1]!, inclusionProof(independentTree, 0), index1.root)).toBe(false);
+		expect(verifyArchiveIndexEntry(leaves[0], inclusionProof(independentTree, 0), index1.root)).toBe(true);
+		expect(verifyArchiveIndexEntry(leaves[1], inclusionProof(independentTree, 0), index1.root)).toBe(false);
 		await expect(
 			appendArchiveIndex({
 				objectId: archive0.objectId,
@@ -398,7 +404,7 @@ describe("Phase 7 closed-epoch archive byte producer (unit scope)", () => {
 			})
 		).rejects.toThrow(/noncontiguous/);
 		// Frozen registered descriptors contain no new final Cut/QC: the source context stays in original preimages.
-		const descriptor = decodeCanonical(archive1.segments[0]!.exactCanonicalDescriptorBytes) as Record<string, unknown>;
+		const descriptor = decodeCanonical(archive1.segments[0].exactCanonicalDescriptorBytes) as Record<string, unknown>;
 		expect(Object.hasOwn(descriptor, "cutDigest")).toBe(false);
 		expect(Object.hasOwn(descriptor, "qcDigest")).toBe(false);
 	});

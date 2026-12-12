@@ -8,7 +8,7 @@ import { afterEach, expect, it } from "vitest";
 import { closeFixtures, directories, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 
 // G25 cross-version probe for a refused replay's hand-back (SettlementPlanEntry.handedBack and the
 // hand-back record's reason; no schema bump). One store directory, two processes: "setup" (this code)
@@ -21,14 +21,26 @@ const PHASE = process.env.REFUSED_REPLAY_VERSION_PHASE;
 const DIRECTORY = process.env.REFUSED_REPLAY_VERSION_DIRECTORY;
 const DOOM_EPOCH = 2;
 const fresh = Object.freeze({ kind: "fresh" as const, commit: () => "committed" as const, release: () => undefined });
-const doomingPolicy = (context: Readonly<{ epoch: number }>) =>
+const doomingPolicy = (
+	context: Readonly<{ epoch: number }>
+): Readonly<{
+	reserve(
+		operation: Readonly<Record<string, unknown>>
+	): Readonly<{ kind: "rejected" }> | Readonly<{ kind: "fresh"; commit(): "committed"; release(): undefined }>;
+}> =>
 	Object.freeze({
 		reserve: (operation: Readonly<Record<string, unknown>>) =>
 			context.epoch >= DOOM_EPOCH && String(operation.id ?? "").startsWith("doomed")
 				? Object.freeze({ kind: "rejected" as const })
 				: fresh,
 	});
-const block = (id: string, x: number) => ({ action: "placeBlock", id, kind: "stone", x, y: 0 });
+const block = (id: string, x: number): { action: string; id: string; kind: string; x: number; y: number } => ({
+	action: "placeBlock",
+	id,
+	kind: "stone",
+	x,
+	y: 0,
+});
 
 afterEach(async () => {
 	// The driver owns the directory: both processes reopen it, so the fixture must not remove it.
@@ -37,7 +49,7 @@ afterEach(async () => {
 });
 
 /** The Writer's native issuance image (every row of every table), read-only. */
-function nativeImage(directory: string) {
+function nativeImage(directory: string): { [k: string]: { [k: string]: string[] } } {
 	const prefix = createHash("sha256")
 		.update(JSON.stringify(["issuance", "peer-1"]))
 		.digest("hex");
@@ -78,7 +90,17 @@ function nativeImage(directory: string) {
 	);
 }
 
-async function room(directory: string, reopen: boolean) {
+async function room(
+	directory: string,
+	reopen: boolean
+): Promise<{
+	creator: ReadinessHoldPeer;
+	writer: ReadinessHoldPeer;
+	deliver(): Promise<void>;
+	rollover(epoch: number): Promise<void>;
+	ids(peer: ReadinessHoldPeer): string[];
+	lose(): Promise<void>;
+}> {
 	const fixture = await readinessHoldRoom({
 		directory,
 		writers: 1,

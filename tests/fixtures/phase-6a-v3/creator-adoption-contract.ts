@@ -9,7 +9,6 @@ import {
 import { createCurrentAnchorTrustStore } from "@ts-drp/control-plane";
 import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
 import type { DurableIssuancePruningMaintenance } from "@ts-drp/issuance-store/maintenance";
-// eslint-disable-next-line import/no-unresolved -- Workspace subpath resolves after the required package build.
 import { createRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
 import type {
 	DurableLiveJournalStore,
@@ -74,6 +73,7 @@ import {
 	type GenuinePreparedV3Fixture,
 	type PrepareV3LiveGenerationForFixture,
 } from "../phase-3a1b-p3/live-fixture.js";
+import { requiredValue } from "../required-value.js";
 
 export const REPOSITORY_ROOT = resolve(import.meta.dirname, "../../..");
 
@@ -96,6 +96,9 @@ export interface GenuineCreatorAdoptionFixtureModules {
 	readonly verifyCreatorSuccessorAdoption: typeof verifyCreatorSuccessorAdoption;
 }
 
+/**
+ *
+ */
 export async function defaultCreatorAdoptionFixtureModules(): Promise<GenuineCreatorAdoptionFixtureModules> {
 	const source = (relative: string): string => pathToFileURL(resolve(REPOSITORY_ROOT, relative)).href;
 	// The node src modules import each other in a cycle. Under vitest's module runner, starting
@@ -234,7 +237,25 @@ export const D108B_GREEN_PATHS = Object.freeze([
 	"packages/node/package.json",
 ] as const);
 
-export const CREATOR_ADOPTION_EXPORTS = Object.freeze(["verifyCreatorSuccessorAdoption"] as const);
+export const CREATOR_ADOPTION_EXPORTS = Object.freeze([
+	"CreatorSuccessorExportUnavailable",
+	"captureCreatorSuccessorOffer",
+	"captureCreatorSuccessorPeers",
+	"consumeOwnedCreatorPossessionSigningRequest",
+	"consumeOwnedCreatorTransportSigningRequest",
+	"createCreatorSuccessorMaterialServer",
+	"creatorRecipientRetirementResumeRequested",
+	"creatorSuccessorDepartedCarrierOf",
+	"maintainCreatorRecipientRecoveryPool",
+	"openReceivedCertificate",
+	"prepareCreatorRecipientRecoveryPoolStep",
+	"readCreatorSuccessorDepartedCarrier",
+	"readCreatorSuccessorExport",
+	"receiveCreatorSuccessorAdoption",
+	"selectRetainedCreatorSuccessorAdoption",
+	"stepCreatorRecipientRecoveryPool",
+	"verifyCreatorSuccessorAdoption",
+] as const);
 
 export const CREATOR_ADOPTION_FAILURE_KINDS = Object.freeze([
 	"malformed-input",
@@ -415,6 +436,9 @@ export interface GenuineCreatorAdoptionFixtureOptions {
 	readonly nativeAheFactory?: GenuineCreatorAdoptionFixtureModules["createSqliteAheDurableStore"];
 	/** Test-only producer seam; leaves original scope/receipt identity intact. */
 	createSnapshotStore?(): Promise<SnapshotQuarantineStore<SnapshotVerificationReceipt>>;
+	beforeCloseBinding?(
+		input: Pick<PreparedGenuineCreatorAdoptionFixture, "plane" | "signRegisteredVertexDigest">
+	): Promise<void>;
 	onCloseObservation?: Parameters<typeof bindCreatorLiveClose>[0]["onObservation"];
 	readonly applicationBatch?: boolean;
 	readonly authorizedPrivateKeySeedHexes?: readonly string[];
@@ -858,13 +882,18 @@ async function recoverWithDurableStores(
 		...(rawJournal.readRetirementImage === undefined ? {} : { readRetirementImage: rawJournal.readRetirementImage }),
 		...(rawJournal.readClosedMembership === undefined
 			? {}
-			: { readClosedMembership: (input) => rawJournal.readClosedMembership!(input) }),
+			: { readClosedMembership: (input) => requiredValue(rawJournal.readClosedMembership).call(rawJournal, input) }),
 		...(rawJournal.recordClosedMembership === undefined
 			? {}
-			: { recordClosedMembership: (input) => rawJournal.recordClosedMembership!(input) }),
+			: {
+					recordClosedMembership: (input) => requiredValue(rawJournal.recordClosedMembership).call(rawJournal, input),
+				}),
 		...(rawJournal.acquireRetirementControl === undefined
 			? {}
-			: { acquireRetirementControl: (input) => rawJournal.acquireRetirementControl!(input) }),
+			: {
+					acquireRetirementControl: (input) =>
+						requiredValue(rawJournal.acquireRetirementControl).call(rawJournal, input),
+				}),
 		appendAccepted: (input) => rawJournal.appendAccepted(input),
 		close: () => rawJournal.close(),
 		installEpochAnchor: (input) => rawJournal.installEpochAnchor(input),
@@ -1417,6 +1446,10 @@ export async function prepareGenuineCreatorAdoptionFixture(
 	const snapshotStore = decoratedSnapshotStore(rawSnapshotStore, controls, (value) => {
 		declaration = value;
 	});
+	await options.beforeCloseBinding?.({
+		plane: activation.handle,
+		signRegisteredVertexDigest: fixture.signRegisteredVertexDigest,
+	});
 	const bound = await bindCreatorLiveClose({
 		evidenceStore: evidence.store,
 		exactCanonicalAvailabilityPolicyBytes: encodeCanonical({
@@ -1657,17 +1690,18 @@ export function sourceGovernance(): Readonly<{
 	const verifier = existsSync(verifierPath) ? readFileSync(verifierPath, "utf8") : "";
 	const root = readFileSync(resolve(REPOSITORY_ROOT, "packages/node/src/index.ts"), "utf8");
 	const chat = readFileSync(resolve(REPOSITORY_ROOT, "examples/v3-chat/src/index.ts"), "utf8");
-	const room = readFileSync(resolve(REPOSITORY_ROOT, "examples/v3-room/src/index.ts"), "utf8");
+	const room = readFileSync(resolve(REPOSITORY_ROOT, "packages/node/src/v3-room.ts"), "utf8");
 	const productExists = /adoptCreatorSuccessor\s*\(/u.test(room);
 	const roomConsumesVerifier =
 		/@ts-drp\/node\/creator-adoption/u.test(room) && /verifyCreatorSuccessorAdoption/u.test(room);
 	const verifierStart = verifier.indexOf("export async function verifyCreatorSuccessorAdoption");
-	const verifierEnd = verifier.indexOf("\nfunction coldFailure", verifierStart);
+	const verifierEnd = verifier.indexOf("\n}", verifierStart);
 	const verifierOwner =
-		verifierStart >= 0 && verifierEnd > verifierStart ? verifier.slice(verifierStart, verifierEnd) : verifier;
+		verifierStart >= 0 && verifierEnd > verifierStart ? verifier.slice(verifierStart, verifierEnd) : "";
 	return Object.freeze({
 		forbiddenRootExport: /creator-adoption|verifyCreatorSuccessorAdoption/u.test(root),
 		noAheMutationInVerifier:
+			verifierOwner.length > 0 &&
 			!/\.(?:beginGeneration|putCachedBlob|promoteReference|completeGeneration|swapHead|discardGeneration)\s*\(/u.test(
 				verifierOwner
 			),

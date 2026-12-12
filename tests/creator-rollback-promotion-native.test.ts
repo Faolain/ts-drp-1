@@ -18,18 +18,20 @@
 // snapshots actually leaving custody: the promotion's own support is released
 // only after the promoted epoch closes, never earlier. Each epoch issues, so the
 // retained source's journal, issuance and signing rows are exercised too.
-import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, hex, required } from "./fixtures/chat-membership-shares/room.js";
-import { type NativeCensus, floorCensus, nativeCensus } from "./fixtures/rollback-promotion/census.js";
+import { floorCensus, nativeCensus, type NativeCensus } from "./fixtures/rollback-promotion/census.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,
@@ -42,7 +44,11 @@ type Fixture = Awaited<ReturnType<typeof chatSharesRoomFixture>>;
 type Peer = Awaited<ReturnType<Fixture["open"]>>;
 
 /** Produces the creator's own ordinary chain to `floor`, recording each closed projection. */
-async function creatorChain(floor: number) {
+async function creatorChain(floor: number): Promise<{
+	f: Fixture;
+	creator: Peer;
+	closed: Map<number, Readonly<{ state: string; messages: readonly string[] }>>;
+}> {
 	const f = await chatSharesRoomFixture({
 		members: ["genesis"],
 		format: "window",
@@ -65,14 +71,22 @@ async function creatorChain(floor: number) {
 	return { f, creator, closed };
 }
 
-const census = async (f: Fixture, peer: Peer) => ({
+const census = async (
+	f: Fixture,
+	peer: Peer
+): Promise<{
+	epoch: number | null;
+	floor: { stableEpoch: number; stableAnchor: string; pending: string | null };
+	native: NativeCensus;
+}> => ({
 	epoch: peer.room.authority()?.epoch ?? null,
 	floor: await floorCensus(peer, f.objectId, f.invite.pinnedGenesisAnchorDigest),
 	native: await nativeCensus(f.directory, f.objectId, "peer-0"),
 });
 
 /** Normalized/source-floor headers: physically present, base `none`, never a usable slot. */
-const sourceFloorHeaders = (native: NativeCensus) => native.generations.filter((row) => row.base === "none");
+const sourceFloorHeaders = (native: NativeCensus): NativeCensus["generations"][number][] =>
+	native.generations.filter((row) => row.base === "none");
 
 // Floor 3 is the first floor with a normalized source-floor header; floor 4 is
 // the first steady-state floor (bounded generations full) beside floor 6.
@@ -176,7 +190,7 @@ describe.each([2, 3, 4, 6])("original creator at floor %i", (floor) => {
 			// pre-promotion chain (every row whose projection epoch is <= the prior
 			// floor) actually leaving custody, not merely the issue refusal clearing.
 			const expected = [...historical.messages, useful, `${useful}-after-reopen`];
-			const prePromotion = (native: NativeCensus) =>
+			const prePromotion = (native: NativeCensus): NativeCensus["generations"][number][] =>
 				native.generations.filter((row) => row.projectionEpoch !== null && row.projectionEpoch <= floor);
 			let preCount = prePromotion(reopened.native).length;
 			expect(preCount).toBeGreaterThan(0);
@@ -291,7 +305,7 @@ describe.each([2, 3, 4, 6])("original creator at floor %i", (floor) => {
 			const db = new DatabaseSync(join(f.directory, `${key}.sqlite.drp-snapshot-quarantine-v1.sqlite`));
 			db.function("snapshot_writer_v4", { varargs: true }, () => 1);
 			let original: Uint8Array | undefined, row: Record<string, unknown> | undefined;
-			const scopeRows = () =>
+			const scopeRows = (): Record<string, SQLOutputValue>[] =>
 				db
 					.prepare(
 						"SELECT epoch,anchor,manifest_digest,state,retention,incarnation,expires_at,length(exact_manifest_bytes) AS manifest_bytes FROM snapshot_scopes_v2 WHERE object_id=? ORDER BY epoch"
@@ -309,7 +323,7 @@ describe.each([2, 3, 4, 6])("original creator at floor %i", (floor) => {
 				);
 				original = Uint8Array.from(row.exact_bytes as Uint8Array);
 				const tampered = Uint8Array.from(original);
-				tampered[tampered.length - 1]! ^= 1;
+				tampered[tampered.length - 1] ^= 1;
 				db.prepare(
 					"UPDATE snapshot_chunks_v2 SET exact_bytes=? WHERE object_id=? AND epoch=? AND anchor=? AND manifest_digest=? AND chunk_index=?"
 				).run(

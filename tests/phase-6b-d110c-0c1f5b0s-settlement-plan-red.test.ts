@@ -549,23 +549,23 @@ describe("D.110c-0c1f5b0s settlement-plan contract RED", () => {
 		}
 	);
 
-	it("browser fresh schema is version 2 with exactly the fourth settlementPlans object store", async () => {
+	it("browser v3 retains settlementPlans beside retirementControls", async () => {
 		const primaryDatabaseName = `d110c-f5b0s-schema-${browserCounter++}`;
 		const opened = await openBrowser(primaryDatabaseName);
 		await opened.store.close();
 		const request = indexedDB.open(`${primaryDatabaseName}--drp-issuance-v1`);
 		const database = await requestResult(request);
 		try {
-			expect.soft(database.version, "D110C_0C1F5B0S_BROWSER_SCHEMA_VERSION_NOT_BUMPED").toBe(2);
+			expect.soft(database.version, "D110C_0C1F5B0S_BROWSER_SCHEMA_VERSION_NOT_BUMPED").toBe(3);
 			expect
 				.soft([...database.objectStoreNames].sort(), "D110C_0C1F5B0S_BROWSER_STORE_SET_NOT_EXACT")
-				.toEqual(["issuanceOutbox", "issuedRecords", "lineages", "settlementPlans"]);
+				.toEqual(["issuanceOutbox", "issuedRecords", "lineages", "retirementControls", "settlementPlans"]);
 		} finally {
 			database.close();
 		}
 	});
 
-	it("node migrates the exact v2 authority to a v3 settlement_plans table in place", async () => {
+	it("node migrates the exact v2 authority through v6 and preserves settlement_plans in place", async () => {
 		const primaryFilename = await temporaryPrimary("v2-migration");
 		createLegacyNodeV2(primaryFilename);
 		const derived = nodeDerived(primaryFilename);
@@ -581,7 +581,7 @@ describe("D.110c-0c1f5b0s settlement-plan contract RED", () => {
 		try {
 			const after = new DatabaseSync(derived, { readOnly: true });
 			try {
-				expect.soft(scalar(after, "PRAGMA user_version"), "D110C_0C1F5B0S_NODE_V3_MIGRATION_MISSING").toBe(3);
+				expect.soft(scalar(after, "PRAGMA user_version"), "D110C_0C1F5B0S_NODE_V6_MIGRATION_MISSING").toBe(6);
 				expect
 					.soft(
 						scalar(after, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='settlement_plans'"),

@@ -61,7 +61,21 @@ it("a Writer whose move's replacement misses three Cuts in a row keeps installin
 			creator.inject([required(rows[0])], 1);
 			late = [required(rows[1])];
 			room.delivered[1] = required(rows[1]).commit.authorSequence;
-		} else await deliver(room, 1);
+		} else {
+			if (epoch === MISSED + CHAIN.size) {
+				// All three retries missed. The fourth install returns the move to the app.
+				const writer = required(room.peers[1]).room;
+				const status = required(writer.settlementStatus?.());
+				expect(status.window).toBe(4);
+				expect(status.undelivered).toHaveLength(1);
+				const move = required(status.undelivered[0]);
+				expect(move.operations.map((operation) => operation.id)).toEqual([`seal-${MISSED}-1`]);
+				expect(blockIds(creator)).not.toContain(`seal-${MISSED}-1`);
+				await writer.issue(required(move.operations[0]), { handBack: move.handBack });
+				expect(writer.settlementStatus?.().undelivered).toEqual([]);
+			}
+			await deliver(room, 1);
+		}
 	}
 	console.log(`TRACK_X_WINDOW_TRIPLE ${JSON.stringify(history)}`);
 	expect(blockIds(creator)).toContain(`seal-${MISSED}-1`);

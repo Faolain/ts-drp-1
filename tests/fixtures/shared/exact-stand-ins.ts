@@ -6,23 +6,22 @@
 // harness without one gets the real primitives.
 import { canonicalValuesEqual, canonicalWidth, encodeCanonicalSized } from "@ts-drp/canonical/exact";
 
-type Encode = (value: unknown, limits?: never) => Uint8Array;
+type Encode = typeof encodeCanonicalSized;
 
 /**
  * @param encode - The harness's encode stand-in.
  * @returns canonicalWidth and canonicalValuesEqual measured through `encode`, and encodeCanonicalSized as `encode`.
  */
-export function exactStandIns(encode: (value: unknown, limits?: any) => Uint8Array): {
-	canonicalWidth: (value: unknown, limits?: unknown) => number;
-	canonicalValuesEqual: (left: unknown, right: unknown, limits?: unknown) => boolean;
-	encodeCanonicalSized: (value: unknown, limits?: unknown) => Uint8Array;
+export function exactStandIns(encode: Encode): {
+	canonicalWidth(value: unknown, limits?: Parameters<Encode>[1]): number;
+	canonicalValuesEqual(left: unknown, right: unknown, limits?: Parameters<Encode>[1]): boolean;
+	encodeCanonicalSized(value: unknown, limits?: Parameters<Encode>[1]): Uint8Array;
 } {
-	const run = encode as Encode;
 	return {
-		canonicalWidth: (value, limits) => run(value, limits as never).byteLength,
+		canonicalWidth: (value, limits) => encode(value, limits).byteLength,
 		canonicalValuesEqual: (left, right, limits) =>
-			Buffer.compare(Buffer.from(run(left, limits as never)), Buffer.from(run(right, limits as never))) === 0,
-		encodeCanonicalSized: (value, limits) => run(value, limits as never),
+			Buffer.compare(Buffer.from(encode(left, limits)), Buffer.from(encode(right, limits))) === 0,
+		encodeCanonicalSized: (value, limits) => encode(value, limits),
 	};
 }
 
@@ -43,7 +42,7 @@ export function withExactStandIns<T extends Record<string, unknown>>(bindings: T
 	const closed = bindings.closedRetirementBytes as Encode | undefined;
 	const derived: Record<string, unknown> =
 		encode === undefined ? { canonicalWidth, canonicalValuesEqual, encodeCanonicalSized } : exactStandIns(encode);
-	if (closed !== undefined) derived.closedRetirementWidth = (value: unknown) => closed(value).byteLength;
+	if (closed !== undefined) derived.closedRetirementWidth = (value: unknown): number => closed(value).byteLength;
 	for (const name of Object.keys(derived)) if (Object.hasOwn(bindings, name)) delete derived[name];
 	const result = { ...derived, ...bindings };
 	extended.set(bindings, result);

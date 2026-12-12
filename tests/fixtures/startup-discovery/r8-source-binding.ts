@@ -1,6 +1,16 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { verifySnapshotStreamWithReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
+import type { DurableIssuanceOutboxRecord, DurableIssueCommit, DurableLineage } from "@ts-drp/issuance-store";
+import {
+	encodeJournalRetirementControl,
+	LIVE_JOURNAL_ANCHOR_READ_MAX_BYTES,
+	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
+} from "@ts-drp/live-journal";
 import { MessageQueueManager } from "@ts-drp/message-queue";
+import type { SnapshotChunkProtocolPort, SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
+import { captureCreatorSnapshotRecoveryRoles } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
+import { snapshotChunkDigest } from "@ts-drp/protocol-v3/snapshot-transfer";
 import {
 	AHE_BOUNDED_READ_LIMITS,
 	aheRetirementGenerationIdentity,
@@ -9,8 +19,17 @@ import {
 	parseGenerationId,
 	parseStorageObjectId,
 } from "@ts-drp/storage";
+import type {
+	SnapshotQuarantineDeclaration,
+	SnapshotQuarantineStore,
+	SnapshotVerificationReceipt,
+} from "@ts-drp/storage/snapshot-transfer";
 import { Message, V3Envelope } from "@ts-drp/types";
-import { createTransientPayloadApplication } from "../phase-6b-d110c-0c1f5b/transient-payload-application.js";
+
+import { runHealthyGrid } from "./healthy-grid.ts";
+import { control as startupControl, trace as startupTrace } from "./observation.js";
+import { bootstrap, hex, message, parameters, roomInput, seed, transport } from "./room.js";
+import type { Bootstrap } from "./types.js";
 import {
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomSession,
@@ -19,15 +38,9 @@ import {
 } from "../../../examples/v3-room/src/index.js";
 import { reopenCreatorSuccessorAdoption } from "../../../packages/node/src/creator-adoption-activate.js";
 import { recoverPendingCreatorSuccessorAdoption } from "../../../packages/node/src/creator-adoption-recover.js";
-import { control as startupControl, trace as startupTrace } from "./observation.js";
-import { AUTHOR_FENCE_ACTION } from "../../../packages/protocol-v3/src/index.js";
-import { snapshotChunkDigest } from "@ts-drp/protocol-v3/snapshot-transfer";
-import { captureCreatorSnapshotRecoveryRoles } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
-import {
-	LIVE_JOURNAL_ANCHOR_READ_MAX_BYTES,
-	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
-	encodeJournalRetirementControl,
-} from "@ts-drp/live-journal";
+import { readCreatorSuccessorExport } from "../../../packages/node/src/creator-adoption.js";
+import { bindCreatorLiveClose } from "../../../packages/node/src/creator-close.js";
+import { createCreatorSuccessorMaterialServer } from "../../../packages/node/src/internal/creator-successor-transport.js";
 import {
 	readV3RuntimeOwnerCensus,
 	routeV3RetainedIngress,
@@ -35,32 +48,30 @@ import {
 	type V3PlaneHandle,
 	type V3RebaseSource,
 } from "../../../packages/node/src/v3-live.js";
+import { AUTHOR_FENCE_ACTION } from "../../../packages/protocol-v3/src/index.js";
 import {
 	createBrowserAheDurableStore,
 	createBrowserRoomHeadAuthority,
 } from "../../../packages/storage-browser/src/index.js";
 import { createBrowserDurableIssuanceStore } from "../../../packages/storage-browser/src/issuance.js";
 import { createBrowserDurableLiveJournalStore } from "../../../packages/storage-browser/src/live-journal.js";
+import { openBrowserSealEvidenceStore } from "../../../packages/storage-browser/src/seal-evidence.js";
+import { openBrowserSealVoteStore } from "../../../packages/storage-browser/src/seal-vote.js";
 import { createBrowserSnapshotQuarantineStore } from "../../../packages/storage-browser/src/snapshot-transfer.js";
 import { createBrowserSnapshotQuarantineStore as createLegacySnapshotStore } from "../../../packages/storage-browser/tests/fixtures/legacy-snapshot-transfer.mjs";
-import { verifySnapshotStreamWithReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
-import type {
-	SnapshotQuarantineDeclaration,
-	SnapshotQuarantineStore,
-	SnapshotVerificationReceipt,
-} from "@ts-drp/storage/snapshot-transfer";
-import { bindCreatorLiveClose } from "../../../packages/node/src/creator-close.js";
-import { openBrowserSealVoteStore } from "../../../packages/storage-browser/src/seal-vote.js";
-import { openBrowserSealEvidenceStore } from "../../../packages/storage-browser/src/seal-evidence.js";
-import { stable } from "../snapshot-recovery-owner/contract.js";
-import { bootstrap, hex, message, parameters, roomInput, seed, transport } from "./room.js";
-import type { Bootstrap } from "./types.js";
-import { readCreatorSuccessorExport } from "../../../packages/node/src/creator-adoption.js";
-import { createCreatorSuccessorMaterialServer } from "../../../packages/node/src/internal/creator-successor-transport.js";
-import { ScriptedSnapshotChunkPort } from "../phase-4c-v3/snapshot-pull-transport.js";
-import type { SnapshotChunkProtocolPort, SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
 import { runCrossObjectActivationScenario } from "../phase-3g/rebase-outbox-fixture.js";
-import { runHealthyGrid } from "./healthy-grid.ts";
+import { ScriptedSnapshotChunkPort } from "../phase-4c-v3/snapshot-pull-transport.js";
+import { createTransientPayloadApplication } from "../phase-6b-d110c-0c1f5b/transient-payload-application.js";
+import { stable } from "../snapshot-recovery-owner/contract.js";
+
+function checkOwnerJoins(
+	results: readonly PromiseSettledResult<unknown>[],
+	detail: string,
+	prior: readonly unknown[] = []
+): void {
+	const failures = results.flatMap((row) => (row.status === "rejected" ? [row.reason as unknown] : []));
+	if (failures.length) throw new AggregateError([...prior, ...failures], detail);
+}
 
 function requireValue<T>(value: T | undefined, detail: string): T {
 	if (value === undefined) throw new Error(detail);
@@ -94,8 +105,7 @@ async function copyInheritedSnapshot(
 			Promise.resolve().then(() => source.release()),
 			Promise.resolve().then(() => old.release()),
 		]);
-		const faults = joined.flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
-		if (faults.length) throw new AggregateError(faults, "original migration byte ports failed to join");
+		checkOwnerJoins(joined, "original migration byte ports failed to join");
 	}
 }
 
@@ -141,10 +151,10 @@ async function appendUnknownInheritedSnapshot(
 		return selected.declaration;
 	} finally {
 		const owners = [
-			{ owner: "unknown-room", close: () => room?.close() },
-			{ owner: "unknown-ahe", close: () => ahe?.close() },
-			{ owner: "unknown-snapshot", close: () => snapshot?.close() },
-			{ owner: "unknown-floor", close: () => floor.close() },
+			{ owner: "unknown-room", close: (): Promise<void> | undefined => room?.close() },
+			{ owner: "unknown-ahe", close: (): Promise<void> | undefined => ahe?.close() },
+			{ owner: "unknown-snapshot", close: (): Promise<void> | undefined => snapshot?.close() },
+			{ owner: "unknown-floor", close: (): Promise<void> => floor.close() },
 		];
 		const joined = await Promise.allSettled(
 			owners.map(async (value) => {
@@ -152,8 +162,7 @@ async function appendUnknownInheritedSnapshot(
 				joins.push({ owner: value.owner, ok: true });
 			})
 		);
-		const faults = joined.flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
-		if (faults.length) throw new AggregateError(faults, "unknown authentic source owners failed to join");
+		checkOwnerJoins(joined, "unknown authentic source owners failed to join");
 	}
 }
 
@@ -164,17 +173,17 @@ async function corruptInheritedChunk(
 ): Promise<Record<string, unknown>> {
 	const request = indexedDB.open(identity + "--drp-snapshot-quarantine-v1");
 	const database = await new Promise<IDBDatabase>((resolve, reject) => {
-		request.onsuccess = () => resolve(request.result);
-		request.onerror = () => reject(request.error);
+		request.onsuccess = (): void => resolve(request.result);
+		request.onerror = (): void => reject(request.error);
 	});
 	try {
 		return await new Promise<Record<string, unknown>>((resolve, reject) => {
 			const transaction = database.transaction("chunks", "readwrite"),
 				chunks = transaction.objectStore("chunks");
 			let evidence: Record<string, unknown> | undefined;
-			transaction.oncomplete = () =>
+			transaction.oncomplete = (): void =>
 				evidence === undefined ? reject(new Error("corruption fault did not reach exact row")) : resolve(evidence);
-			transaction.onabort = () => reject(transaction.error ?? new Error("corruption fault transaction aborted"));
+			transaction.onabort = (): void => reject(transaction.error ?? new Error("corruption fault transaction aborted"));
 			const descriptor = declaration.chunks[0],
 				scope = declaration.scope;
 			if (descriptor === undefined) {
@@ -182,14 +191,14 @@ async function corruptInheritedChunk(
 				return;
 			}
 			const selected = chunks.get([scope.objectId, scope.epoch, scope.anchor, scope.manifestDigest, descriptor.index]);
-			selected.onsuccess = () => {
+			selected.onsuccess = (): void => {
 				try {
 					const row = selected.result as Record<string, unknown>,
 						bytes = new Uint8Array(row.exactBytes as Uint8Array);
 					const beforeDigest = snapshotChunkDigest(descriptor.index, bytes);
 					if (bytes.length === 0 || beforeDigest !== descriptor.digest)
 						throw new Error("corruption fault source was not the genuine verified chunk");
-					bytes[0] = bytes[0]! ^ 1;
+					bytes[0] = bytes[0] ^ 1;
 					const afterDigest = snapshotChunkDigest(descriptor.index, bytes);
 					chunks.put({ ...row, exactBytes: bytes });
 					evidence = {
@@ -290,7 +299,7 @@ async function runInheritedMigration(
 				await room.issue(message("inherited-mature-source-" + step));
 				observeMaturePhase(phase + ":seal");
 				const next = await room.sealEpoch();
-				if (!next.ok || next.epoch !== transitions[transitions.length - 1]!.successorEpoch)
+				if (!next.ok || next.epoch !== requireValue(transitions.at(-1), "missing migration transition").successorEpoch)
 					throw new Error("genuine mature transition differs:" + JSON.stringify(next));
 				transitions.push(next);
 				await captureMatureCut(next);
@@ -299,7 +308,7 @@ async function runInheritedMigration(
 			}
 		}
 		const authority = requireValue(room.authority() ?? undefined, "genuine adopted authority absent");
-		if (authority.epoch !== transitions[transitions.length - 1]!.successorEpoch)
+		if (authority.epoch !== requireValue(transitions.at(-1), "missing migration transition").successorEpoch)
 			throw new Error("genuine current successor absent");
 		let pendingPublication: Record<string, unknown> | undefined;
 		if (fault === "pending") {
@@ -415,14 +424,16 @@ async function runInheritedMigration(
 					roles,
 				});
 			}
-			const latest = signedRoleCuts[2]!.roles as ReturnType<typeof captureCreatorSnapshotRecoveryRoles>;
+			const latest = signedRoleCuts[2].roles as ReturnType<typeof captureCreatorSnapshotRecoveryRoles>;
 			if (
 				declarations.length !== (fault === "pending" ? 4 : 3) ||
 				latest === undefined ||
 				latest.previousClose === null ||
-				stable(latest.currentClose) !== stable(signedRoleCuts[2]!.cutScope) ||
-				stable(latest.previousClose) !== stable(signedRoleCuts[1]!.cutScope) ||
-				!latest.classifiedScopes.some((scope) => stable(scope) === stable(declarations[0]!.scope))
+				stable(latest.currentClose) !== stable(signedRoleCuts[2].cutScope) ||
+				stable(latest.previousClose) !== stable(signedRoleCuts[1].cutScope) ||
+				!latest.classifiedScopes.some(
+					(scope) => stable(scope) === stable(requireValue(declarations[0], "missing migration declaration").scope)
+				)
 			)
 				throw new Error("genuine mature current/two-rollback role chain differs");
 		}
@@ -494,19 +505,26 @@ async function runInheritedMigration(
 		}
 		issuance = await createBrowserDurableIssuanceStore({ primaryDatabaseName: identity });
 		journal = await createBrowserDurableLiveJournalStore({ primaryDatabaseName: identity });
-		const pendingApplicationState = async () => {
+		const pendingApplicationState = async (): Promise<{
+			lineage: DurableLineage;
+			issued: (DurableIssueCommit | null)[];
+			outbox: readonly DurableIssuanceOutboxRecord[];
+			journal: readonly Uint8Array[];
+		}> => {
+			const store = requireValue(issuance, "migration issuance store absent");
 			const issueScope = { objectId: boot.objectId, author: input.author },
-				lineage = await issuance!.readLineage(issueScope);
+				lineage = await store.readLineage(issueScope);
 			if (lineage.next > 16) throw new Error("pending migration native row bound exceeded");
 			const issued = await Promise.all(
-				Array.from({ length: lineage.next }, (_, sequence) => issuance!.readIssued(issueScope, sequence))
+				Array.from({ length: lineage.next }, (_, sequence) => store.readIssued(issueScope, sequence))
 			);
-			const image = await journal!.readRetirementImage!({ objectId: boot.objectId });
+			if (!journal?.readRetirementImage) throw Error("migration journal image reader absent");
+			const image = await journal.readRetirementImage({ objectId: boot.objectId });
 			if (!image.ok) throw new Error("pending migration native journal image unavailable");
 			return {
 				lineage,
 				issued,
-				outbox: await issuance!.readOutboxPage({ scope: issueScope, limit: 64 }),
+				outbox: await store.readOutboxPage({ scope: issueScope, limit: 64 }),
 				journal: image.value.canonicalRows,
 			};
 		};
@@ -576,10 +594,10 @@ async function runInheritedMigration(
 					roomHeadAuthority: floor,
 					initialLogicalTime: 100,
 					signRegisteredVertexDigest: async (value) => {
-						signingReadiness.push(await inherited!.recoveryStatus());
+						signingReadiness.push(await requireValue(inherited, "missing inherited snapshot store").recoveryStatus());
 						return coldInput.signRegisteredVertexDigest(value);
 					},
-					onAcceptedVertex: async (vertex) => {
+					onAcceptedVertex: (vertex) => {
 						delivered.push({
 							authorSequence: vertex.authorSequence,
 							digest: hex(vertex.digest),
@@ -587,6 +605,7 @@ async function runInheritedMigration(
 							epoch: vertex.epoch,
 							anchor: vertex.anchor,
 						});
+						return Promise.resolve();
 					},
 				});
 				await waitForV3RoomStartupForDiagnostics(room);
@@ -741,7 +760,7 @@ async function runInheritedMigration(
 				sharedDependencies,
 				sharedDependenciesAfter: await Promise.all(
 					(sharedDependencies ?? []).map(async (row) => {
-						const blob = await ahe!.getBlob(row.digest),
+						const blob = await requireValue(ahe, "missing AHE store").getBlob(row.digest),
 							addressed = blob.ok && blob.value !== null ? digestBlob(blob.value) : undefined;
 						return {
 							...row,
@@ -762,18 +781,20 @@ async function runInheritedMigration(
 			return { ...result, joins };
 		}
 		const applicationImage = async (): Promise<string> => {
+			const store = requireValue(issuance, "migration issuance store absent");
 			const issueScope = { objectId: boot.objectId, author: input.author },
-				lineage = await issuance!.readLineage(issueScope);
+				lineage = await store.readLineage(issueScope);
 			if (lineage.next > 8) throw new Error("migration refusal fixture native row bound exceeded");
 			const issued = await Promise.all(
-				Array.from({ length: lineage.next }, (_, sequence) => issuance!.readIssued(issueScope, sequence))
+				Array.from({ length: lineage.next }, (_, sequence) => store.readIssued(issueScope, sequence))
 			);
-			const image = await journal!.readRetirementImage!({ objectId: boot.objectId });
+			if (!journal?.readRetirementImage) throw Error("migration journal image reader absent");
+			const image = await journal.readRetirementImage({ objectId: boot.objectId });
 			if (!image.ok) throw new Error("migration refusal native journal image unavailable");
 			return stable({
 				lineage,
 				issued,
-				outbox: await issuance!.readOutboxPage({ scope: issueScope, limit: 64 }),
+				outbox: await store.readOutboxPage({ scope: issueScope, limit: 64 }),
 				journal: image.value.canonicalRows,
 			});
 		};
@@ -782,11 +803,13 @@ async function runInheritedMigration(
 		observeMaturePhase(phase);
 		let signCalls = 0;
 		const delivered: Record<string, unknown>[] = [];
-		const signer = async (value: Uint8Array) => {
+		const signer = (value: Uint8Array): Promise<Uint8Array> => {
 			signCalls++;
-			return ed25519.sign(value, seed(identity));
+			return Promise.resolve(ed25519.sign(value, seed(identity)));
 		};
-		const reopenCurrent = (snapshotStore = requireValue(inherited, "inherited owner absent")) =>
+		const reopenCurrent = (
+			snapshotStore = requireValue(inherited, "inherited owner absent")
+		): ReturnType<typeof reopenCreatorSuccessorAdoption> =>
 			reopenCreatorSuccessorAdoption({
 				settlementFloor: floor,
 				authenticationProfile: "creator-only",
@@ -834,7 +857,7 @@ async function runInheritedMigration(
 			evidence = await openBrowserSealEvidenceStore({ databaseName: identity });
 			if (vote.observation.incarnation !== evidence.observation.incarnation)
 				throw new Error("original signing incarnation disagreement");
-			const bindCurrent = (snapshotStore: NonNullable<typeof inherited>) =>
+			const bindCurrent = (snapshotStore: NonNullable<typeof inherited>): ReturnType<typeof bindCreatorLiveClose> =>
 				bindCreatorLiveClose({
 					plane: requireValue(plane, "current plane absent"),
 					signer: requireValue(input.creatorFinalitySigner, "original finality signer absent"),
@@ -900,13 +923,25 @@ async function runInheritedMigration(
 				plane = undefined;
 				close = undefined;
 				const nativeOwners = [
-					{ owner: "interrupted-inherited", close: () => inherited!.close() },
-					{ owner: "interrupted-ahe", close: () => ahe!.close() },
-					{ owner: "interrupted-issuance", close: () => issuance!.close() },
-					{ owner: "interrupted-journal", close: () => journal!.close() },
-					{ owner: "interrupted-vote", close: () => vote!.close() },
-					{ owner: "interrupted-evidence", close: () => evidence!.close() },
-					{ owner: "interrupted-floor", close: () => floor.close() },
+					{
+						owner: "interrupted-inherited",
+						close: (): Promise<void> => requireValue(inherited, "missing inherited snapshot store").close(),
+					},
+					{ owner: "interrupted-ahe", close: (): Promise<void> => requireValue(ahe, "missing AHE store").close() },
+					{
+						owner: "interrupted-issuance",
+						close: (): Promise<void> => requireValue(issuance, "missing issuance store").close(),
+					},
+					{
+						owner: "interrupted-journal",
+						close: (): Promise<void> => requireValue(journal, "missing journal").close(),
+					},
+					{ owner: "interrupted-vote", close: (): Promise<void> => requireValue(vote, "missing vote store").close() },
+					{
+						owner: "interrupted-evidence",
+						close: (): Promise<void> => requireValue(evidence, "missing evidence store").close(),
+					},
+					{ owner: "interrupted-floor", close: (): Promise<void> => floor.close() },
 				];
 				const stopped = await Promise.allSettled(
 					nativeOwners.map(async (owner) => {
@@ -1122,7 +1157,7 @@ async function runInheritedMigration(
 				? undefined
 				: await Promise.all(
 						sharedDependencies.map(async (row) => {
-							const blob = await ahe!.getBlob(row.digest);
+							const blob = await requireValue(ahe, "missing AHE store").getBlob(row.digest);
 							if (!blob.ok || blob.value === null) return { ...row, unchanged: false };
 							const addressed = digestBlob(blob.value);
 							return {
@@ -1196,16 +1231,16 @@ async function runInheritedMigration(
 		]);
 		plane?.deactivate();
 		const owners = [
-			{ name: "room", close: () => room?.close() },
-			{ name: "legacy", close: () => legacy?.close() },
-			{ name: "inherited", close: () => inherited?.close() },
-			{ name: "source-snapshot", close: () => original?.close() },
-			{ name: "ahe", close: () => ahe?.close() },
-			{ name: "issuance", close: () => issuance?.close() },
-			{ name: "journal", close: () => journal?.close() },
-			{ name: "votes", close: () => vote?.close() },
-			{ name: "evidence", close: () => evidence?.close() },
-			{ name: "floor", close: () => floor.close() },
+			{ name: "room", close: (): Promise<void> | undefined => room?.close() },
+			{ name: "legacy", close: (): Promise<void> | undefined => legacy?.close() },
+			{ name: "inherited", close: (): Promise<void> | undefined => inherited?.close() },
+			{ name: "source-snapshot", close: (): Promise<void> | undefined => original?.close() },
+			{ name: "ahe", close: (): Promise<void> | undefined => ahe?.close() },
+			{ name: "issuance", close: (): Promise<void> | undefined => issuance?.close() },
+			{ name: "journal", close: (): Promise<void> | undefined => journal?.close() },
+			{ name: "votes", close: (): Promise<void> | undefined => vote?.close() },
+			{ name: "evidence", close: (): Promise<void> | undefined => evidence?.close() },
+			{ name: "floor", close: (): Promise<void> => floor.close() },
 		];
 		const joined = await Promise.allSettled(
 			owners.map(async (owner) => {
@@ -1213,8 +1248,7 @@ async function runInheritedMigration(
 				joins.push({ owner: owner.name, ok: true });
 			})
 		);
-		const faults = [...stopped, ...joined].flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
-		if (faults.length) throw new AggregateError(faults, "original inherited migration native owners failed to join");
+		checkOwnerJoins([...stopped, ...joined], "original inherited migration native owners failed to join");
 		observeMaturePhase("original-native-cleanup:joined");
 	}
 	return { ...result, joins };
@@ -1251,7 +1285,7 @@ async function runHealthyTerminalMigration(
 		exactCanonicalProfileBytes: boot.invite.exactCanonicalProfileBytes,
 		exactCanonicalSignerSetBytes: boot.invite.exactCanonicalSignerSetBytes,
 		objectId: targetObjectId,
-		signGenesisAnchorDigest: async (value) => ed25519.sign(value, seed(identity)),
+		signGenesisAnchorDigest: (value) => Promise.resolve(ed25519.sign(value, seed(identity))),
 	});
 	let floor = await createBrowserRoomHeadAuthority({
 		databaseName: identity + "--startup-floor",
@@ -1412,15 +1446,14 @@ async function runHealthyTerminalMigration(
 		Reflect.deleteProperty(globalThis, "__r8TerminalContinuationDiagnostic");
 		const joined = await Promise.allSettled(
 			[
-				{ owner: "redirected-room", close: () => room?.close() },
-				{ owner: "native-floor", close: () => floor.close() },
+				{ owner: "redirected-room", close: (): Promise<void> | undefined => room?.close() },
+				{ owner: "native-floor", close: (): Promise<void> => floor.close() },
 			].map(async (value) => {
 				await value.close();
 				joins.push({ owner: value.owner, ok: true });
 			})
 		);
-		const faults = joined.flatMap((value) => (value.status === "rejected" ? [value.reason] : []));
-		if (faults.length) throw new AggregateError(faults, "original terminal migration native owners failed to join");
+		checkOwnerJoins(joined, "original terminal migration native owners failed to join");
 	}
 	return { ...result, joins };
 }
@@ -1432,23 +1465,23 @@ async function inheritedSnapshotImage(
 ): Promise<string> {
 	const opened = indexedDB.open(identity + suffix);
 	const database = await new Promise<IDBDatabase>((resolve, reject) => {
-		opened.onsuccess = () => resolve(opened.result);
-		opened.onerror = () => reject(opened.error);
+		opened.onsuccess = (): void => resolve(opened.result);
+		opened.onerror = (): void => reject(opened.error);
 	});
 	try {
 		const names = Array.from(database.objectStoreNames);
 		const transaction = database.transaction(names, "readonly");
 		const joined = new Promise<void>((resolve, reject) => {
-			transaction.oncomplete = () => resolve();
-			transaction.onabort = () => reject(transaction.error);
+			transaction.oncomplete = (): void => resolve();
+			transaction.onabort = (): void => reject(transaction.error);
 		});
 		const rows = await Promise.all(
 			names.map(
 				(name) =>
 					new Promise<unknown>((resolve, reject) => {
 						const request = transaction.objectStore(name).getAll();
-						request.onsuccess = () => resolve([name, request.result]);
-						request.onerror = () => reject(request.error);
+						request.onsuccess = (): void => resolve([name, request.result]);
+						request.onerror = (): void => reject(request.error);
 					})
 			)
 		);
@@ -1489,7 +1522,18 @@ export async function runSourceBinding(
 		| "stalled-ingress-barrier"
 		| "replay-read-budget",
 	sourcePayloadBytes = 0
-) {
+): Promise<
+	Record<string, unknown> & {
+		joins: Record<string, unknown>[];
+		resourceWorkload: {
+			sourcePayloadBytes: number;
+			sourceTextBytes: number[];
+			phaseDurations: { phase: string; milliseconds: number }[];
+		};
+		resourceObservations: Record<string, unknown>[];
+		resourceQualification: string;
+	}
+> {
 	if (
 		!Number.isSafeInteger(sourcePayloadBytes) ||
 		sourcePayloadBytes < 0 ||
@@ -1497,7 +1541,7 @@ export async function runSourceBinding(
 		(sourcePayloadBytes !== 0 && mode !== undefined && mode !== "stalled")
 	)
 		throw new Error("source resource workload invalid");
-	const sourceText = (label: string) =>
+	const sourceText = (label: string): string =>
 		sourcePayloadBytes === 0 ? "source-" + label : label.repeat(sourcePayloadBytes);
 	const sourceTexts = [sourceText("a"), sourceText("b")];
 	const phaseDurations: { phase: string; milliseconds: number }[] = [];
@@ -1541,7 +1585,7 @@ export async function runSourceBinding(
 		}),
 		exactCanonicalSignerSetBytes: encodeCanonical(signers),
 		objectId,
-		signGenesisAnchorDigest: async (value) => ed25519.sign(value, seed(creatorIdentity)),
+		signGenesisAnchorDigest: (value) => Promise.resolve(ed25519.sign(value, seed(creatorIdentity))),
 	});
 	const creatorBoot: Bootstrap = {
 		identity: creatorIdentity,
@@ -1589,14 +1633,22 @@ export async function runSourceBinding(
 		phase = "creator-acl-stage";
 		await creator.issue({ action: "acl", kind: "grant", group: "referee", target: recipientAuthor });
 		await creator.issue({ action: "acl", kind: "revoke", group: "writer", target: recipientAuthor });
-		const closed = await timed("creator-sealing", () => creator!.sealEpoch());
+		const closed = await timed("creator-sealing", () => requireValue(creator, "missing creator").sealEpoch());
 		if (!closed.ok) throw new Error("genuine creator close:" + JSON.stringify(closed));
 		phase = "old-recipient-after-remote-close";
 		// Remote close cannot change this independent old Writer's native replica.
 		await timed("old-writer-issue-publication", () =>
 			Promise.all([
-				recipient!.issue({ action: "message", clientOperationId: "owned-a", text: sourceTexts[0] }),
-				recipient!.issue({ action: "message", clientOperationId: "owned-b", text: sourceTexts[1] }),
+				requireValue(recipient, "missing recipient").issue({
+					action: "message",
+					clientOperationId: "owned-a",
+					text: sourceTexts[0],
+				}),
+				requireValue(recipient, "missing recipient").issue({
+					action: "message",
+					clientOperationId: "owned-b",
+					text: sourceTexts[1],
+				}),
 			])
 		);
 		// Genuine old Writer application join at a nonzero ordinal is not the
@@ -1606,7 +1658,7 @@ export async function runSourceBinding(
 		recipient = undefined;
 		joins.push({ owner: "old-recipient-room", ok: true });
 		phase = "creator-adoption";
-		await timed("creator-adoption", () => creator!.adoptCreatorSuccessor());
+		await timed("creator-adoption", () => requireValue(creator, "missing creator").adoptCreatorSuccessor());
 		const authority = creator.authority();
 		if (authority.epoch !== 1) throw new Error("genuine adopted creator head missing");
 		await creator.close();
@@ -1618,7 +1670,8 @@ export async function runSourceBinding(
 		ahe = await createBrowserAheDurableStore({ databaseName: creatorIdentity + "--ahe" });
 		snapshot = await createBrowserSnapshotQuarantineStore({ primaryDatabaseName: creatorIdentity });
 		const scope = { author: recipientAuthor, objectId };
-		const signer = async (value: Uint8Array) => ed25519.sign(value, seed(recipientIdentity));
+		const signer = (value: Uint8Array): Promise<Uint8Array> =>
+			Promise.resolve(ed25519.sign(value, seed(recipientIdentity)));
 		const transformed = [
 			{ action: "message", clientOperationId: "owned-a", text: "transformed-" + sourceTexts[0] },
 			{ action: "message", clientOperationId: "owned-b", text: "transformed-" + sourceTexts[1] },
@@ -1629,18 +1682,20 @@ export async function runSourceBinding(
 		let failFloorRelease = false,
 			floorReleaseAttempts = 0;
 		const faultJoins: Promise<void>[] = [];
+		const releaseFloor = creatorFloor;
 		const settlementFloor =
 			mode === "release"
 				? {
-						readRetirementImage: (value: Parameters<typeof creatorFloor.readRetirementImage>[0]) =>
-							creatorFloor!.readRetirementImage(value),
+						readRetirementImage: (
+							value: Parameters<typeof releaseFloor.readRetirementImage>[0]
+						): ReturnType<typeof releaseFloor.readRetirementImage> => releaseFloor.readRetirementImage(value),
 						acquireNativeReadReservation: async (
-							value: Parameters<typeof creatorFloor.acquireNativeReadReservation>[0]
-						) => {
-							const held = await creatorFloor!.acquireNativeReadReservation(value);
+							value: Parameters<typeof releaseFloor.acquireNativeReadReservation>[0]
+						): ReturnType<typeof releaseFloor.acquireNativeReadReservation> => {
+							const held = await releaseFloor.acquireNativeReadReservation(value);
 							return {
-								check: () => held.check(),
-								release: () => {
+								check: (): ReturnType<typeof held.check> => held.check(),
+								release: (): Promise<void> => {
 									floorReleaseAttempts += 1;
 									const joined = held.release();
 									if (failFloorRelease) {
@@ -1658,7 +1713,9 @@ export async function runSourceBinding(
 		const nativeNetwork = transport(recipientAuthor)(objectId).networkNode;
 		const networkNode = {
 			...nativeNetwork,
-			publishMessage: async (...args: Parameters<typeof nativeNetwork.publishMessage>) => {
+			publishMessage: async (
+				...args: Parameters<typeof nativeNetwork.publishMessage>
+			): ReturnType<typeof nativeNetwork.publishMessage> => {
 				await pauseRetainedPublication?.();
 				return nativeNetwork.publishMessage(...args);
 			},
@@ -1666,30 +1723,39 @@ export async function runSourceBinding(
 		const ingressAppends: Record<string, unknown>[] = [];
 		let replayReadinessCalls = 0,
 			replayPageCalls = 0;
+		const replayJournal = journal;
 		const ingressJournal =
 			mode === "replay-read-budget"
 				? {
 						...journal,
-						readiness: async (input: Parameters<typeof journal.readiness>[0]) => {
+						readiness: async (
+							input: Parameters<typeof replayJournal.readiness>[0]
+						): ReturnType<typeof replayJournal.readiness> => {
 							replayReadinessCalls++;
-							return journal!.readiness(input);
+							return replayJournal.readiness(input);
 						},
-						readPage: async (input: Parameters<typeof journal.readPage>[0]) => {
+						readPage: async (
+							input: Parameters<typeof replayJournal.readPage>[0]
+						): ReturnType<typeof replayJournal.readPage> => {
 							replayPageCalls++;
-							return journal!.readPage(input);
+							return replayJournal.readPage(input);
 						},
 					}
 				: mode !== "stalled-ingress-barrier"
 					? journal
 					: {
 							...journal,
-							appendAccepted: async (input: Parameters<typeof journal.appendAccepted>[0]) => {
-								const value = await journal!.appendAccepted(input);
+							appendAccepted: async (
+								input: Parameters<typeof replayJournal.appendAccepted>[0]
+							): ReturnType<typeof replayJournal.appendAccepted> => {
+								const value = await replayJournal.appendAccepted(input);
 								if (input.sourceKind === "received")
 									ingressAppends.push({
 										vertexDigest: input.vertexDigest,
-										canonicalPreimage: hex(input.exactCanonicalPreimageBytes!),
-										signature: hex(input.detachedSignature!),
+										canonicalPreimage: hex(
+											requireValue(input.exactCanonicalPreimageBytes, "missing received preimage")
+										),
+										signature: hex(requireValue(input.detachedSignature, "missing received signature")),
 										result: value,
 									});
 								return value;
@@ -1746,7 +1812,7 @@ export async function runSourceBinding(
 		if (source.intents.length !== 2) throw new Error("original complete two-intent source missing");
 		let signCalls = 0;
 		let queueForeignWriter: (() => void) | undefined;
-		const countedSigner = async (value: Uint8Array) => {
+		const countedSigner = async (value: Uint8Array): Promise<Uint8Array> => {
 			signCalls++;
 			if (mode === "release") failFloorRelease = true;
 			queueForeignWriter?.();
@@ -1781,7 +1847,11 @@ export async function runSourceBinding(
 		if (!fence.ok) throw new Error("original Referee fence:" + JSON.stringify(fence));
 		const prior = requireValue((await issuance.readSettlementPlan(scope)) ?? undefined, "fenced plan");
 		const intentDigest = hashDomain("ts-drp/settlement-replacement-intents/v1", encodeCanonical(transformed));
-		const digest = Uint8Array.from(source.vertexDigest.match(/../g)!.map((value) => Number.parseInt(value, 16)));
+		const digest = Uint8Array.from(
+			requireValue(source.vertexDigest.match(/../g) ?? undefined, "missing vertex digest bytes").map((value) =>
+				Number.parseInt(value, 16)
+			)
+		);
 		const entry = {
 			disposition: "transform" as const,
 			sourceSequence: source.authorSequence,
@@ -1803,13 +1873,13 @@ export async function runSourceBinding(
 			intentDigest,
 		};
 		const localInput = {
-			operations: [{ logicalTime: 22, operation: transformed[0]! }],
+			operations: [{ logicalTime: 22, operation: transformed[0] }],
 			planEffect: effect,
 			signRegisteredVertexDigest: countedSigner,
 		};
 		const wrongCandidate = await source.issueReplacement({
 			...localInput,
-			operations: [{ logicalTime: 22, operation: { ...transformed[0]!, text: "unrelated" } }],
+			operations: [{ logicalTime: 22, operation: { ...transformed[0], text: "unrelated" } }],
 		});
 		const wrongScope = await source.issueReplacement.call({} as V3RebaseSource, localInput);
 		const wrongSource = await source.issueReplacement({
@@ -1823,9 +1893,10 @@ export async function runSourceBinding(
 			const beforeCalls = { readiness: replayReadinessCalls, pages: replayPageCalls };
 			let censusBytes = 0,
 				proofByteCharge = 0;
-			await source.withDependencies(async (read, charge) => {
+			await source.withDependencies((read, charge) => {
 				censusBytes = read.readExactCanonicalCensus().byteLength;
 				proofByteCharge = charge;
+				return Promise.resolve();
 			});
 			const dependencyCalls = {
 				readiness: replayReadinessCalls - beforeCalls.readiness,
@@ -1834,7 +1905,7 @@ export async function runSourceBinding(
 			const prefix = await source.issueReplacement(localInput);
 			const suffix = await source.issueReplacement({
 				...localInput,
-				operations: [{ logicalTime: 23, operation: transformed[1]! }],
+				operations: [{ logicalTime: 23, operation: transformed[1] }],
 				planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 			});
 			result = {
@@ -1860,7 +1931,7 @@ export async function runSourceBinding(
 			const pending: Promise<unknown>[] = [],
 				settled: { index: number; value: unknown }[] = [];
 			try {
-				pauseRetainedPublication = async () => {
+				pauseRetainedPublication = async (): Promise<void> => {
 					entered();
 					await gate;
 				};
@@ -1891,7 +1962,7 @@ export async function runSourceBinding(
 				const prefix = await source.issueReplacement(localInput);
 				const suffix = await source.issueReplacement({
 					...localInput,
-					operations: [{ logicalTime: 23, operation: transformed[1]! }],
+					operations: [{ logicalTime: 23, operation: transformed[1] }],
 					planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 				});
 				result = {
@@ -1924,7 +1995,7 @@ export async function runSourceBinding(
 			const pending: Promise<unknown>[] = [],
 				settled: { index: number; value: unknown }[] = [];
 			try {
-				pauseRetainedPublication = async () => {
+				pauseRetainedPublication = async (): Promise<void> => {
 					entered();
 					await gate;
 				};
@@ -1957,7 +2028,7 @@ export async function runSourceBinding(
 				const prefix = await source.issueReplacement(localInput);
 				const suffix = await source.issueReplacement({
 					...localInput,
-					operations: [{ logicalTime: 23, operation: transformed[1]! }],
+					operations: [{ logicalTime: 23, operation: transformed[1] }],
 					planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 				});
 				result = {
@@ -1991,7 +2062,7 @@ export async function runSourceBinding(
 			const pending: Promise<unknown>[] = [];
 			const observations: { signCalls: number; enteredJob: number }[] = [];
 			try {
-				pauseRetainedPublication = async () => {
+				pauseRetainedPublication = async (): Promise<void> => {
 					enteredJobs++;
 					observations.push({ signCalls, enteredJob: enteredJobs });
 					if (enteredJobs === 1) {
@@ -2027,7 +2098,7 @@ export async function runSourceBinding(
 				pauseRetainedPublication = undefined;
 				const suffix = await source.issueReplacement({
 					...localInput,
-					operations: [{ logicalTime: 23, operation: transformed[1]! }],
+					operations: [{ logicalTime: 23, operation: transformed[1] }],
 					planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 				});
 				const publishedSuffix = await current.publishPending();
@@ -2063,8 +2134,13 @@ export async function runSourceBinding(
 				canonicalPreimage: issued.envelope.canonicalPreimageBytes,
 				signature: issued.envelope.signature,
 			}).finish();
-			const retained = (data: Uint8Array) =>
-				Message.create({ type: 11, objectId: current!.topic, sender: recipientAuthor, data });
+			const retained = (data: Uint8Array): Message =>
+				Message.create({
+					type: 11,
+					objectId: requireValue(current, "missing current authority").topic,
+					sender: recipientAuthor,
+					data,
+				});
 			let unblock!: () => void, entered!: () => void;
 			const gate = new Promise<void>((resolve) => {
 					unblock = resolve;
@@ -2074,7 +2150,7 @@ export async function runSourceBinding(
 				});
 			const pending: Promise<unknown>[] = [];
 			try {
-				pauseRetainedPublication = async () => {
+				pauseRetainedPublication = async (): Promise<void> => {
 					entered();
 					await gate;
 				};
@@ -2125,7 +2201,7 @@ export async function runSourceBinding(
 				const prefix = await source.issueReplacement(localInput);
 				const suffix = await source.issueReplacement({
 					...localInput,
-					operations: [{ logicalTime: 23, operation: transformed[1]! }],
+					operations: [{ logicalTime: 23, operation: transformed[1] }],
 					planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 				});
 				result = {
@@ -2184,11 +2260,11 @@ export async function runSourceBinding(
 				});
 			const pending: Promise<unknown>[] = [],
 				settled: { index: number; value: unknown }[] = [];
-			const queuedOperation = { ...transformed[0]! },
+			const queuedOperation = { ...transformed[0] },
 				queuedOperations = [{ logicalTime: 22, operation: queuedOperation }];
 			const queuedInputBytes = encodeCanonical(queuedOperation).byteLength;
 			try {
-				pauseRetainedPublication = async () => {
+				pauseRetainedPublication = async (): Promise<void> => {
 					enteredJobs++;
 					entered();
 					await gate;
@@ -2210,7 +2286,7 @@ export async function runSourceBinding(
 							signRegisteredVertexDigest: countedSigner,
 						},
 						{
-							ownKeys(target) {
+							ownKeys(target): (string | symbol)[] {
 								captureEntries++;
 								return Reflect.ownKeys(target);
 							},
@@ -2258,7 +2334,7 @@ export async function runSourceBinding(
 				const prefix = await source.issueReplacement(localInput);
 				const suffix = await source.issueReplacement({
 					...localInput,
-					operations: [{ logicalTime: 23, operation: transformed[1]! }],
+					operations: [{ logicalTime: 23, operation: transformed[1] }],
 					planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 				});
 				result = {
@@ -2301,7 +2377,10 @@ export async function runSourceBinding(
 				transitions: unknown[] = [],
 				proofCharges: number[] = [];
 			try {
-				const consume = async (read: Parameters<Parameters<typeof source.withDependencies>[0]>[0], charge: number) => {
+				const consume = async (
+					read: Parameters<Parameters<typeof source.withDependencies>[0]>[0],
+					charge: number
+				): Promise<void> => {
 					enteredJobs++;
 					proofCharges.push(charge);
 					if (read.readExactCanonicalCensus().byteLength === 0) throw new Error("native protected census absent");
@@ -2354,13 +2433,14 @@ export async function runSourceBinding(
 				if (!transition.ok) throw new Error("required terminal control refused:" + JSON.stringify(transition));
 				const resumed = transition.capability.resume();
 				let afterJoin = false;
-				await source.withDependencies(async () => {
+				await source.withDependencies(() => {
 					afterJoin = true;
+					return Promise.resolve();
 				});
 				const prefix = await source.issueReplacement(localInput);
 				const suffix = await source.issueReplacement({
 					...localInput,
-					operations: [{ logicalTime: 23, operation: transformed[1]! }],
+					operations: [{ logicalTime: 23, operation: transformed[1] }],
 					planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 				});
 				result = {
@@ -2394,7 +2474,7 @@ export async function runSourceBinding(
 				began = new Promise<void>((resolve) => {
 					entered = resolve;
 				});
-			const pausedSigner = async (value: Uint8Array) => {
+			const pausedSigner = async (value: Uint8Array): Promise<Uint8Array> => {
 				enteredJobs++;
 				entered();
 				await gate;
@@ -2443,7 +2523,7 @@ export async function runSourceBinding(
 				await Promise.all(pending);
 				const suffix = await source.issueReplacement({
 					...localInput,
-					operations: [{ logicalTime: 23, operation: transformed[1]! }],
+					operations: [{ logicalTime: 23, operation: transformed[1] }],
 					planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 				});
 				result = {
@@ -2480,7 +2560,7 @@ export async function runSourceBinding(
 				began = new Promise<void>((resolve) => {
 					entered = resolve;
 				});
-			const pausedSigner = async (value: Uint8Array) => {
+			const pausedSigner = async (value: Uint8Array): Promise<Uint8Array> => {
 				enteredJobs++;
 				entered();
 				await gate;
@@ -2490,13 +2570,16 @@ export async function runSourceBinding(
 				settled: { index: number; value: unknown }[] = [];
 			try {
 				const prefix = timed("held-replacement-prefix-inclusive", () =>
-					source!.issueReplacement({ ...localInput, signRegisteredVertexDigest: pausedSigner })
+					requireValue(source, "missing rebase source").issueReplacement({
+						...localInput,
+						signRegisteredVertexDigest: pausedSigner,
+					})
 				);
 				pending.push(prefix);
 				await began;
 				for (let index = 0; index < 40; index++) {
 					const caller = new Proxy(localInput, {
-						ownKeys(target) {
+						ownKeys(target): (string | symbol)[] {
 							captureEntries++;
 							return Reflect.ownKeys(target);
 						},
@@ -2536,7 +2619,7 @@ export async function runSourceBinding(
 					const caller = new Proxy(
 						{ operations: localInput.operations, signRegisteredVertexDigest: countedSigner },
 						{
-							ownKeys(target) {
+							ownKeys(target): (string | symbol)[] {
 								barrierCaptures++;
 								return Reflect.ownKeys(target);
 							},
@@ -2555,9 +2638,9 @@ export async function runSourceBinding(
 				const resumed = transition.capability.resume();
 				await Promise.all(waiting);
 				const suffix = await timed("replacement-suffix", () =>
-					source!.issueReplacement({
+					requireValue(source, "missing rebase source").issueReplacement({
 						...localInput,
-						operations: [{ logicalTime: 23, operation: transformed[1]! }],
+						operations: [{ logicalTime: 23, operation: transformed[1] }],
 						planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 					})
 				);
@@ -2603,7 +2686,7 @@ export async function runSourceBinding(
 			const afterFault = await issuance.readLineage(scope);
 			const halted = await source.issueReplacement({
 				...localInput,
-				operations: [{ logicalTime: 23, operation: transformed[1]! }],
+				operations: [{ logicalTime: 23, operation: transformed[1] }],
 				planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 			});
 			result = {
@@ -2712,10 +2795,11 @@ export async function runSourceBinding(
 				const original = await foreign.recoverActiveGeneration(parsedObject.value);
 				if (!original.ok || original.value.kind !== "active")
 					throw new Error("genuine adopted AHE source unavailable:" + JSON.stringify(original));
-				const beforeImage = await foreign.readRetirementAdmissionImage!(parsedObject.value);
+				if (!foreign.readRetirementAdmissionImage) throw Error("retirement admission reader absent");
+				const beforeImage = await foreign.readRetirementAdmissionImage(parsedObject.value);
 				if (!beforeImage.ok) throw new Error("native AHE preimage unavailable");
 				let foreignWrite: ReturnType<typeof foreign.beginGeneration> | undefined;
-				queueForeignWriter = () => {
+				queueForeignWriter = (): void => {
 					queueForeignWriter = undefined;
 					foreignWrite = foreign
 						.beginGeneration({
@@ -2733,7 +2817,7 @@ export async function runSourceBinding(
 				const prefix = await source.issueReplacement(localInput);
 				if (foreignWrite === undefined) throw new Error("native signer did not queue original foreign AHE writer");
 				const committed = await foreignWrite;
-				const afterImage = await foreign.readRetirementAdmissionImage!(parsedObject.value);
+				const afterImage = await foreign.readRetirementAdmissionImage(parsedObject.value);
 				if (!afterImage.ok) throw new Error("native AHE postimage unavailable");
 				const atDelivery = prefix.ok ? delivered.filter((row) => row.authorSequence === prefix.authorSequence) : [];
 				const issued = prefix.ok ? await issuance.readIssued(scope, prefix.authorSequence) : null;
@@ -2789,7 +2873,7 @@ export async function runSourceBinding(
 			};
 			let foreignWrite: Promise<unknown> | undefined;
 			try {
-				queueForeignWriter = () => {
+				queueForeignWriter = (): void => {
 					queueForeignWriter = undefined;
 					foreignWrite = observation.prepareFence(commitment).then((value) => {
 						foreignFloorCommitted = true;
@@ -2889,8 +2973,9 @@ export async function runSourceBinding(
 					authorSequence: fence.authorSequence,
 				};
 				const currentAppend = await native.appendAccepted(currentRow);
-				const checkpoint = async () => {
-					const image = await native.readRetirementImage!({ objectId });
+				const checkpoint = async (): Promise<{ imageDigest: string; controlBytes: Uint8Array | null }> => {
+					if (!native.readRetirementImage) throw Error("journal checkpoint reader absent");
+					const image = await native.readRetirementImage({ objectId });
 					if (!image.ok) throw new Error("journal checkpoint unavailable");
 					return {
 						imageDigest: image.value.image.imageDigest,
@@ -2934,14 +3019,16 @@ export async function runSourceBinding(
 			}
 		} else {
 			phase = "owned-source-transform-intervals";
-			const prefix = await timed("replacement-prefix", () => source!.issueReplacement(localInput));
+			const prefix = await timed("replacement-prefix", () =>
+				requireValue(source, "missing rebase source").issueReplacement(localInput)
+			);
 			const afterPrefix = await issuance.readSettlementPlan(scope);
 			const stalePlan = await source.issueReplacement(localInput),
 				afterStaleSignCalls = signCalls;
 			const suffix = await timed("replacement-suffix", () =>
-				source!.issueReplacement({
+				requireValue(source, "missing rebase source").issueReplacement({
 					...localInput,
-					operations: [{ logicalTime: 23, operation: transformed[1]! }],
+					operations: [{ logicalTime: 23, operation: transformed[1] }],
 					planEffect: { ...effect, fromIntent: 1, throughIntent: 2 },
 				})
 			);
@@ -2961,7 +3048,10 @@ export async function runSourceBinding(
 			const canonicalCorrespondence = await Promise.all(
 				[prefix, suffix].map(async (accepted, index) => {
 					if (!accepted.ok) return { ok: false };
-					const issued = await issuance!.readIssued(scope, accepted.authorSequence);
+					const issued = await requireValue(issuance, "missing issuance store").readIssued(
+						scope,
+						accepted.authorSequence
+					);
 					if (issued === null) return { ok: false };
 					const bytes = issued.envelope.canonicalPreimageBytes,
 						digestBytes = issued.envelope.digest,
@@ -3047,14 +3137,14 @@ export async function runSourceBinding(
 	} finally {
 		current?.deactivate();
 		const owners = [
-			{ name: "creator-room", close: () => creator?.close() },
-			{ name: "recipient-room", close: () => recipient?.close() },
-			{ name: "issuance", close: () => issuance?.close() },
-			{ name: "journal", close: () => journal?.close() },
-			{ name: "ahe", close: () => ahe?.close() },
-			{ name: "snapshot", close: () => snapshot?.close() },
-			{ name: "creator-floor", close: () => creatorFloor?.close() },
-			{ name: "recipient-floor", close: () => recipientFloor?.close() },
+			{ name: "creator-room", close: (): Promise<void> | undefined => creator?.close() },
+			{ name: "recipient-room", close: (): Promise<void> | undefined => recipient?.close() },
+			{ name: "issuance", close: (): Promise<void> | undefined => issuance?.close() },
+			{ name: "journal", close: (): Promise<void> | undefined => journal?.close() },
+			{ name: "ahe", close: (): Promise<void> | undefined => ahe?.close() },
+			{ name: "snapshot", close: (): Promise<void> | undefined => snapshot?.close() },
+			{ name: "creator-floor", close: (): Promise<void> | undefined => creatorFloor?.close() },
+			{ name: "recipient-floor", close: (): Promise<void> | undefined => recipientFloor?.close() },
 		];
 		const completed = await Promise.allSettled(
 			owners.map(async (owner) => {
@@ -3062,9 +3152,7 @@ export async function runSourceBinding(
 				joins.push({ owner: owner.name, ok: true });
 			})
 		);
-		const faults = completed.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
-		if (faults.length)
-			throw new AggregateError(failed ? [primary, ...faults] : faults, "source-binding original owner joins");
+		checkOwnerJoins(completed, "source-binding original owner joins", failed ? [primary] : []);
 	}
 	return {
 		...result,
@@ -3167,34 +3255,35 @@ async function runReceivedPending(identity: string): Promise<Record<string, unkn
 		});
 		recipientPort = {
 			localPeerId: "receiver",
-			connectedPeers: () => ["sender"],
-			close: () => scripted.close(),
-			serve: (handler) => scripted.serve(handler),
-			open: async (peer) => {
+			connectedPeers: (): string[] => ["sender"],
+			close: (): Promise<void> => scripted.close(),
+			serve: (handler): (() => void) => scripted.serve(handler),
+			open: async (peer): Promise<SnapshotChunkProtocolStream> => {
 				const chunkStream = await scripted.open(peer),
 					frames: Uint8Array[] = [];
 				let auxiliary = false;
 				return {
 					peerId: peer,
-					abort: (reason) => chunkStream.abort(reason),
-					close: () => chunkStream.close(),
-					read: async (maximum, options) =>
+					abort: (reason): void => chunkStream.abort(reason),
+					close: (): Promise<void> => chunkStream.close(),
+					read: async (maximum, options): Promise<Uint8Array<ArrayBufferLike>> =>
 						auxiliary
 							? requireValue(frames.shift(), "signed material frame missing")
 							: chunkStream.read(maximum, options),
-					write: async (bytes, options) => {
+					write: async (bytes, options): Promise<void> => {
 						if (Reflect.get(decodeCanonical(bytes) as object, "kind") !== "creator-successor-material-request")
 							return chunkStream.write(bytes, options);
 						auxiliary = true;
 						const inbound: SnapshotChunkProtocolStream = {
 							peerId: "receiver",
 							abort: () => undefined,
-							close: async () => undefined,
-							read: async () => {
-								throw new Error("material control reread");
+							close: () => Promise.resolve(),
+							read: () => {
+								return Promise.reject(new Error("material control reread"));
 							},
-							write: async (frame) => {
+							write: (frame) => {
 								frames.push(Uint8Array.from(frame));
+								return Promise.resolve();
 							},
 						};
 						if (!(await materialServer.control(inbound, bytes)))
@@ -3210,10 +3299,11 @@ async function runReceivedPending(identity: string): Promise<Record<string, unkn
 			issuanceDatabaseName: receiverIdentity,
 			migrationDatabaseNamespace: receiverIdentity,
 			roomHeadAuthority: receiverFloor,
-			onAcceptedVertex: async (vertex: Parameters<NonNullable<typeof input.onAcceptedVertex>>[0]) => {
+			onAcceptedVertex: (vertex: Parameters<NonNullable<typeof input.onAcceptedVertex>>[0]): Promise<void> => {
 				deliveries.push({ sequence: vertex.authorSequence, digest: hex(vertex.digest), operation: vertex.operation });
+				return Promise.resolve();
 			},
-			openTransport: (id: string) => {
+			openTransport: (id: string): ReturnType<ReturnType<typeof transport>> => {
 				const port = requireValue(recipientPort, "received transport absent"),
 					base = transport(input.author)(id);
 				Reflect.set(base.networkNode, "createSnapshotChunkProtocolHost", () => port);
@@ -3466,17 +3556,17 @@ async function runReceivedPending(identity: string): Promise<Record<string, unkn
 		throw new Error(phase + ": " + String(error), { cause: error });
 	} finally {
 		const owners = [
-			{ owner: "received-sender", close: () => sender?.close() },
-			{ owner: "received-recipient", close: () => receiver?.close() },
-			{ owner: "received-sender-ahe", close: () => senderStore?.close() },
-			{ owner: "received-sender-snapshots", close: () => senderSnapshots?.close() },
-			{ owner: "received-ahe", close: () => store?.close() },
-			{ owner: "received-snapshots", close: () => snapshots?.close() },
-			{ owner: "received-issuance", close: () => issuance?.close() },
-			{ owner: "received-journal", close: () => journal?.close() },
-			{ owner: "received-floor", close: () => receiverFloor.close() },
-			{ owner: "received-sender-floor", close: () => senderFloor.close() },
-			{ owner: "received-protocol", close: () => recipientPort?.close() },
+			{ owner: "received-sender", close: (): Promise<void> | undefined => sender?.close() },
+			{ owner: "received-recipient", close: (): Promise<void> | undefined => receiver?.close() },
+			{ owner: "received-sender-ahe", close: (): Promise<void> | undefined => senderStore?.close() },
+			{ owner: "received-sender-snapshots", close: (): Promise<void> | undefined => senderSnapshots?.close() },
+			{ owner: "received-ahe", close: (): Promise<void> | undefined => store?.close() },
+			{ owner: "received-snapshots", close: (): Promise<void> | undefined => snapshots?.close() },
+			{ owner: "received-issuance", close: (): Promise<void> | undefined => issuance?.close() },
+			{ owner: "received-journal", close: (): Promise<void> | undefined => journal?.close() },
+			{ owner: "received-floor", close: (): Promise<void> => receiverFloor.close() },
+			{ owner: "received-sender-floor", close: (): Promise<void> => senderFloor.close() },
+			{ owner: "received-protocol", close: (): Promise<void> | undefined => recipientPort?.close() },
 		];
 		const joined = await Promise.allSettled(
 			owners.map(async (owner) => {
@@ -3484,8 +3574,7 @@ async function runReceivedPending(identity: string): Promise<Record<string, unkn
 				joins.push({ owner: owner.owner, ok: true });
 			})
 		);
-		const failures = joined.flatMap((row) => (row.status === "rejected" ? [row.reason] : []));
-		if (failures.length) throw new AggregateError(failures, "received pending owners failed to join");
+		checkOwnerJoins(joined, "received pending owners failed to join");
 	}
 }
 /** Existing public room buffer, actual native signing and unchanged signed pending limits. */
@@ -3502,7 +3591,7 @@ async function runRoomPendingBytes(identity: string): Promise<Record<string, unk
 		began = new Promise<void>((resolve) => {
 			entered = resolve;
 		});
-	const signer = async (value: Uint8Array) => {
+	const signer = async (value: Uint8Array): Promise<Uint8Array> => {
 		if (paused) {
 			signCalls++;
 			entered();
@@ -3621,8 +3710,7 @@ async function runRoomPendingBytes(identity: string): Promise<Record<string, unk
 			Promise.resolve().then(() => native?.close()),
 			Promise.resolve().then(() => floor?.close()),
 		]);
-		const faults = joined.flatMap((row) => (row.status === "rejected" ? [row.reason] : []));
-		if (faults.length) throw new AggregateError(faults, "public pending original owners failed to join");
+		checkOwnerJoins(joined, "public pending original owners failed to join");
 	}
 }
 Object.assign(globalThis, {

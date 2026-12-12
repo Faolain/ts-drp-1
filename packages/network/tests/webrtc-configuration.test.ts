@@ -1,17 +1,19 @@
+import type * as WebRtcModule from "@libp2p/webrtc";
+import { webRTC } from "@libp2p/webrtc";
 import type { DRPNetworkNodeConfig } from "@ts-drp/types";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { DRPNetworkNode } from "../src/node.js";
+import type * as UnreliableWebRtcModule from "../src/unreliable-webrtc.js";
 import { createDRPUnreliableWebRtcOwner } from "../src/unreliable-webrtc.js";
 import { resolveWebRtcConfiguration } from "../src/webrtc-configuration.js";
-import { webRTC } from "@libp2p/webrtc";
 
 vi.mock("@libp2p/webrtc", async (original) => ({
-	...(await original<typeof import("@libp2p/webrtc")>()),
-	webRTC: vi.fn(() => () => ({})),
+	...(await original<typeof WebRtcModule>()),
+	webRTC: vi.fn(() => (): Record<string, never> => ({})),
 }));
 vi.mock("../src/unreliable-webrtc.js", async (original) => {
-	const module = await original<typeof import("../src/unreliable-webrtc.js")>();
+	const module = await original<typeof UnreliableWebRtcModule>();
 	return { ...module, createDRPUnreliableWebRtcOwner: vi.fn(module.createDRPUnreliableWebRtcOwner) };
 });
 
@@ -108,7 +110,7 @@ describe("local WebRTC ICE configuration owner", () => {
 			const node = new DRPNetworkNode(
 				{ ...localConfig, webrtc: configuration },
 				{
-					hostFactory: () => Promise.reject(stopBeforeHost),
+					hostFactory: (): Promise<never> => Promise.reject(stopBeforeHost),
 				}
 			);
 			await expect(node.start()).rejects.toBe(stopBeforeHost);
@@ -151,7 +153,7 @@ describe("local WebRTC ICE configuration owner", () => {
 			new Proxy(
 				{},
 				{
-					ownKeys: () => {
+					ownKeys: (): never => {
 						throw new Error("private-secret");
 					},
 				}
@@ -222,9 +224,10 @@ describe("local WebRTC ICE configuration owner", () => {
 		expect(node["_webRtcConfiguration"]).toBeUndefined();
 		expect(await route.send(["peer"], new Uint8Array(1))).toBe(false);
 		const next = { ...localConfig, webrtc: { ice_servers: [] } };
-		const start = vi.spyOn(node, "start").mockImplementation(async () => {
+		const start = vi.spyOn(node, "start").mockImplementation(() => {
 			node["_webRtcConfiguration"] = resolveWebRtcConfiguration(node["_config"]?.webrtc);
 			node["_activateUnreliableWebRtcOwner"]();
+			return Promise.resolve();
 		});
 		await node.restart(next);
 		expect(start).toHaveBeenCalledOnce();

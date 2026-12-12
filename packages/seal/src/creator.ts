@@ -13,8 +13,8 @@ import {
 	prepareCreatorSuccessor,
 	readPreparedCreatorSuccessorAnchorForSizing,
 } from "@ts-drp/protocol-v3/creator-close";
-import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
 import { bindCreatorAnchorSigningRequest } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
+import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
 import { SigningAdmissionRefusal } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 import {
 	openSealAuthority,
@@ -246,7 +246,7 @@ export function creatorCloseSigningPhaseFields<T>(
 		phase: string,
 		known: Readonly<Record<string, unknown>>,
 		unknown: Readonly<Record<string, T>> = {}
-	) => rows.push(Object.freeze({ store, phase, known: Object.freeze(known), unknown: Object.freeze(unknown) }));
+	): number => rows.push(Object.freeze({ store, phase, known: Object.freeze(known), unknown: Object.freeze(unknown) }));
 	const baseState = {
 		...scope,
 		anchor: input.anchor,
@@ -337,7 +337,10 @@ export function creatorCloseSigningQcSummaryFields<T>(
 		proposalHash: T;
 		exactCanonicalQcBytes: T;
 	}>
-) {
+): {
+	known: { phase: "prepare" | "commit"; round: number; valueDigest: unknown };
+	unknown: { digest: T; proposalHash: T; exactCanonicalQcBytes: T };
+} {
 	return {
 		known: { phase: input.phase, round: 0, valueDigest: input.valueDigest },
 		unknown: {
@@ -355,7 +358,18 @@ export function creatorCloseSigningVotePreimageFields<T>(
 		valueDigest: unknown;
 		proposalHash: T;
 	}>
-) {
+): {
+	known: {
+		kind: string;
+		phase: "prepare" | "commit";
+		proposalDigest: unknown;
+		round: number;
+		epoch: unknown;
+		objectId: unknown;
+		signerId: unknown;
+	};
+	unknown: { proposalHash: T };
+} {
 	return {
 		known: { ...input.scope, kind: "drp-seal-vote", phase: input.phase, proposalDigest: input.valueDigest, round: 0 },
 		unknown: { proposalHash: input.proposalHash },
@@ -364,7 +378,7 @@ export function creatorCloseSigningVotePreimageFields<T>(
 
 export function creatorCloseSigningStoredCarrierFields<T>(
 	input: Readonly<{ exactCanonicalPreimageBytes: T; signature: T }>
-) {
+): { known: Record<string, never>; unknown: { exactCanonicalPreimageBytes: T; signature: T } } {
 	return {
 		known: {},
 		unknown: { exactCanonicalPreimageBytes: input.exactCanonicalPreimageBytes, signature: input.signature },
@@ -526,7 +540,7 @@ export function readCreatorCloseSigningFramesForSizing(
 		};
 		const prepareSummary = qcSummaryWidth("prepare", input.prepareQcByteLength);
 		const commitSummary = qcSummaryWidth("commit", input.commitQcByteLength);
-		const carrierWidth = (phase: "prepare" | "commit") => {
+		const carrierWidth = (phase: "prepare" | "commit"): number => {
 			const vote = creatorCloseSigningVotePreimageFields({ scope, phase, valueDigest, proposalHash: unknownHex64 });
 			const voteWidth = signingRecordWidth(vote.known, vote.unknown);
 			const carrier = creatorCloseSigningStoredCarrierFields({
@@ -1048,12 +1062,12 @@ async function acquireSigningDependencies(
 					(prior) =>
 						prior.incarnation === image.incarnation &&
 						prior.rows.length === image.rows.length &&
-						prior.rows.every((bytes, index) => compareBytes(bytes, image.rows[index]!) === 0)
+						prior.rows.every((bytes, index) => compareBytes(bytes, image.rows[index]) === 0)
 				)
 			)
 				continue;
 			const previous = sameContentContext
-				? previousContent!.images.filter((prior) => prior.incarnation === image.incarnation)
+				? previousContent.images.filter((prior) => prior.incarnation === image.incarnation)
 				: [];
 			const content: CreatorSigningRowContentFact[] = [];
 			const incarnation = image.incarnation;
@@ -1246,7 +1260,7 @@ async function acquireSigningDependencies(
 		held.push(await acquireVote({ objectId: current.objectId }));
 		held.push(await acquireEvidence({ objectId: current.objectId }));
 		for (const [index, observation] of held.entries()) {
-			const original = captured[index]!;
+			const original = captured[index];
 			const actual = observation.readExactCanonicalRows();
 			if (
 				!sameData(observation.control, original.control) ||
@@ -1254,7 +1268,7 @@ async function acquireSigningDependencies(
 				observation.imageDigest !== original.imageDigest ||
 				observation.logicalBytes !== original.logicalBytes ||
 				actual.length !== original.rows.length ||
-				!actual.every((bytes, row) => compareBytes(bytes, original.rows[row]!) === 0)
+				!actual.every((bytes, row) => compareBytes(bytes, original.rows[row]) === 0)
 			)
 				throw new TypeError("creator signing dependency capture is stale");
 		}
@@ -1495,9 +1509,10 @@ async function runClose(
 								mintSealVoterEnrollment({ ...signingIdentity, expectedIncarnation: state.storageIncarnation })
 							)
 						);
+						if (state.signer === undefined) return failure("SIGNING_OWNER_UNAVAILABLE");
 						const signature = await signCreatorAnchorRequest({
 							request: successor.signingRequest,
-							signer: state.signer!,
+							signer: state.signer,
 						});
 						const completed = (promotion ? completeCreatorForwardPromotionSuccessor : completeCreatorSuccessor)({
 							detachedSignature: signature,

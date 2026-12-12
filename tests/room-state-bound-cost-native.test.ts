@@ -36,7 +36,11 @@ const EXACT_ONLY = process.env.STATE_BOUND_EXACT_ONLY === "1";
 /** The first moves after an install a run must sample (acceptance runs: 1000, with STATE_BOUND_MEASURE_EPOCHS=80). */
 const MIN_FIRST_MOVES = Number(process.env.STATE_BOUND_MIN_FIRST_MOVES ?? 1);
 
-/** The zone application with its resource bound reader lacking the incremental projection (seed and bound). */
+/**
+ * The zone application with its resource bound reader lacking the incremental projection (seed and bound).
+ * @param zone - Zone application under test.
+ * @returns A zone that uses the exact fold for every admission check.
+ */
 function withoutIncrementalProjection<Zone extends { readOrdinaryApplicationResourceBound?: unknown }>(
 	zone: Zone
 ): Zone {
@@ -162,7 +166,11 @@ it("the state bound's per-move cost and refold rate, per admission path and stat
 	};
 	const ordinals = [0, 0];
 	let refusal: string | undefined;
-	const move = (index: number, grow: boolean, epoch: number) => {
+	const move = (
+		index: number,
+		grow: boolean,
+		epoch: number
+	): { action: "placeBlock"; id: string; kind: string; x: number; y: number } => {
 		const ordinal = required(ordinals[index]);
 		const id = grow
 			? `${index}-${String(ordinal).padStart(5, "0")}-${"b".repeat(ID_BYTES)}`

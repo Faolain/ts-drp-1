@@ -1,5 +1,7 @@
-import { encodeAheRetirementControl, type AheRetirementControl } from "@ts-drp/storage";
+import { type AheRetirementControl, encodeAheRetirementControl } from "@ts-drp/storage";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import {
 	captureCreatorEarlyTurnoverToken,
 	creatorCloseRetirementResumeRequired,
@@ -33,7 +35,15 @@ function completed(throughEpoch: number, overrides: Partial<AheRetirementControl
 		...overrides,
 	};
 }
-const closeInput = (intent: AheRetirementControl | null, extra: object = {}) => ({
+const closeInput = (
+	intent: AheRetirementControl | null,
+	extra: object = {}
+): {
+	reconciliationPending: boolean;
+	reconstructionPresent: boolean;
+	intent: AheRetirementControl | null;
+	currentEpoch: number;
+} => ({
 	reconciliationPending: false,
 	reconstructionPresent: false,
 	intent,
@@ -62,12 +72,12 @@ describe("early turnover token", () => {
 		expect(
 			captureCreatorEarlyTurnoverToken(5, { ...control, active: {} as AheRetirementControl["active"] })
 		).toBeUndefined();
-		const { domains: _, ...withoutDomains } = control.completed!;
+		const { domains: _, ...withoutDomains } = expectPresent(control.completed);
 		expect(captureCreatorEarlyTurnoverToken(5, { ...control, completed: withoutDomains })).toBeUndefined();
 		// A pending capacity drain is unfinished native work, never a consumed boundary.
 		const pending = {
 			...control,
-			completed: { ...control.completed!, generationDrain: { phase: "pending" } },
+			completed: { ...expectPresent(control.completed), generationDrain: { phase: "pending" } },
 		} as unknown as AheRetirementControl;
 		expect(captureCreatorEarlyTurnoverToken(5, pending)).toBeUndefined();
 	});
@@ -87,7 +97,7 @@ describe("close-time resume rule", () => {
 
 	it("skips only the byte-equal control this process's same-epoch turnover produced", () => {
 		const control = completed(4),
-			earlyTurnover = captureCreatorEarlyTurnoverToken(5, control)!;
+			earlyTurnover = expectPresent(captureCreatorEarlyTurnoverToken(5, control));
 		expect(creatorCloseRetirementResumeRequired(closeInput(control, { earlyTurnover }))).toBe(false);
 		// A structurally equal reread is still the same durable record.
 		expect(creatorCloseRetirementResumeRequired(closeInput(completed(4), { earlyTurnover }))).toBe(false);
@@ -95,13 +105,13 @@ describe("close-time resume rule", () => {
 
 	it("resumes on any other epoch, revision, recorded work or pending recovery", () => {
 		const control = completed(4),
-			earlyTurnover = captureCreatorEarlyTurnoverToken(5, control)!;
+			earlyTurnover = expectPresent(captureCreatorEarlyTurnoverToken(5, control));
 		for (const input of [
 			closeInput(completed(5), { earlyTurnover, currentEpoch: 6 }),
 			closeInput(completed(4, { revision: 10 }), { earlyTurnover }),
 			closeInput(completed(4, { sequence: 5 }), { earlyTurnover }),
 			closeInput(
-				{ ...control, completed: { ...control.completed!, decisionDigest: "e".repeat(64) } },
+				{ ...control, completed: { ...expectPresent(control.completed), decisionDigest: "e".repeat(64) } },
 				{ earlyTurnover }
 			),
 			closeInput(control, { earlyTurnover: captureCreatorEarlyTurnoverToken(4, control) }),

@@ -15,7 +15,7 @@ afterEach(() => {
 	policies.clear();
 });
 
-type Gate = { promise: Promise<void>; open: () => void; entered: boolean };
+type Gate = { promise: Promise<void>; open(): void; entered: boolean };
 const gate = (): Gate => {
 	let open!: () => void;
 	const promise = new Promise<void>((resolve) => {

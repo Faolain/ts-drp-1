@@ -8,10 +8,15 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import {
+	type ReadinessHoldPeer,
+	type ReadinessHoldRoom,
+	readinessHoldRoom,
+} from "./fixtures/track-x/readiness-hold-room.js";
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 // Refused replay across process death (fix/refused-replay-settlement). A Writer's displaced move whose
@@ -29,14 +34,22 @@ const EDGES = ["before", "after"] as const;
 type Edge = (typeof EDGES)[number];
 const DOOM_EPOCH = 2;
 const fresh = Object.freeze({ kind: "fresh" as const, commit: () => "committed" as const, release: () => undefined });
-const doomingPolicy = (context: Readonly<{ epoch: number }>) =>
+const doomingPolicy = (
+	context: Readonly<{ epoch: number }>
+): Readonly<{ reserve(operation: Readonly<Record<string, unknown>>): typeof fresh | Readonly<{ kind: "rejected" }> }> =>
 	Object.freeze({
 		reserve: (operation: Readonly<Record<string, unknown>>) =>
 			context.epoch >= DOOM_EPOCH && String(operation.id ?? "").startsWith("doomed")
 				? Object.freeze({ kind: "rejected" as const })
 				: fresh,
 	});
-const block = (id: string, x: number) => ({ action: "placeBlock", id, kind: "stone", x, y: 0 });
+const block = (id: string, x: number): { action: string; id: string; kind: string; x: number; y: number } => ({
+	action: "placeBlock",
+	id,
+	kind: "stone",
+	x,
+	y: 0,
+});
 
 afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
@@ -51,7 +64,21 @@ function handedBackIn(entriesJson: string): boolean {
 	return plan.entries.some((entry) => entry.handedBack !== undefined);
 }
 
-async function scenario(directory: string, reopen: boolean) {
+async function scenario(
+	directory: string,
+	reopen: boolean
+): Promise<{
+	fixture: ReadinessHoldRoom;
+	creator: ReadinessHoldPeer;
+	writer: ReadinessHoldPeer;
+	deliver(): Promise<void>;
+	install(epoch: number): Promise<void>;
+	rollover(epoch: number): Promise<void>;
+	ids(room: ReadinessHoldPeer): string[];
+	publishedAfter(after: number | null): Promise<readonly DurableIssuanceOutboxRecord[]>;
+	delivered(): number | null;
+	setDelivered(value: number | null): void;
+}> {
 	const fixture = await readinessHoldRoom({
 		directory,
 		writers: 1,
@@ -116,7 +143,7 @@ async function scenario(directory: string, reopen: boolean) {
 		rollover,
 		ids,
 		publishedAfter,
-		delivered: () => delivered,
+		delivered: (): number | null => delivered,
 		setDelivered,
 	};
 }
@@ -124,7 +151,7 @@ async function scenario(directory: string, reopen: boolean) {
 it.runIf(INNER)(
 	"the process dies at the refused replay's hand-back write",
 	async () => {
-		const directory = process.env.REFUSED_REPLAY_CRASH_DIRECTORY!;
+		const directory = requiredValue(process.env.REFUSED_REPLAY_CRASH_DIRECTORY);
 		const edge = process.env.REFUSED_REPLAY_CRASH_EDGE as Edge;
 		const deathFile = join(directory, "death.json");
 		const watch = { armed: false, inside: false };
@@ -134,7 +161,7 @@ it.runIf(INNER)(
 			throw Error("SIGKILL_DID_NOT_TERMINATE");
 		};
 		const exec = DatabaseSync.prototype.exec;
-		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 			const commit = sql === "COMMIT" || sql.endsWith("COMMIT");
 			const issuance = this.location()?.endsWith(".drp-issuance-v1.sqlite") === true;
 			const handedBack = (): boolean => {

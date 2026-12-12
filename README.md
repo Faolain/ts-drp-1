@@ -43,6 +43,26 @@ pnpm install
 
 `postinstall` verifies native dependencies, checks workspace cycles, and builds workspace packages. Run `pnpm -r build` to build all packages and Vite example bundles, and `pnpm typecheck` to typecheck the workspace.
 
+## Workspace checks
+
+Use Node 22.18+ on the Node 22 line. Run these commands from the repository root after `pnpm install`.
+
+Package builds, watch scripts, prepack steps and declaration audits use native TypeScript 7.0.2 through `pnpm exec drp-tsc`. The root `pnpm typecheck` runs the same compiler across the workspace, including protocol-v3 and blueprints.
+
+| Command | Scope |
+| --- | --- |
+| `pnpm typecheck` | Check workspace projects and nested type audits. Pass `--jobs=2` to limit concurrency. `pnpm typecheck:fast` is an alias. |
+| `pnpm lint:fast` | Run Oxlint on tracked JS and TS sources. Use `pnpm lint:fast packages/node` to narrow the Git pathspec. Stage new files to include them. |
+| `pnpm typecheck:compare-emit` | Compare isolated compiler outputs for canonical, errors, types, utils and node. Fail on a build failure or a changed declaration entry point. Report other declaration and JS differences for review. |
+| `pnpm native-api:compare` | After building packages, compare TypeScript 6 with the 7.1 release candidate on syntax, semantic diagnostics, exports and transpilation. See the [pilot scope](scripts/native-api/ast.md). |
+| `pnpm --silent benchmark:toolchain --package protocol-v3 --suite compiler --runs 3` | Measure cold builds, unchanged rebuilds and typechecks on macOS or Linux. Use `--suite lint` to time both linters on the same package sources. |
+
+Keep running `pnpm lint` and `pnpm typecheck` before submitting. The Oxlint subset omits typed promise checks, formatting, documentation and full import resolution. It recognizes reducer names while ESLint verifies the actual manifest bindings. Lint timings therefore compare different levels of coverage.
+
+At the workspace root, `pnpm exec tsc` and `import "typescript"` resolve to TypeScript 6.0.3 for compiler API consumers, typed linting and comparison runs. The private `scripts/native-api` workspace installs TypeScript 7.1.1-rc as a development dependency. Only the pilot commands select this compiler. To compare stable compiler performance with the same scheduler, run `pnpm typecheck --legacy` with the same job count. Both modes use temporary build information and leave package outputs untouched.
+
+New blueprint builds use parser 8.74.0 and TypeScript 6.0.3. The publisher records the parser version and the v3 lint contract digest in each new evidence record. Released catalogs keep their original evidence and receipts. Loading a published blueprint uses the compiled artifact and requires no TypeScript compiler.
+
 # Testing
 
 Cross-browser expectations, WebRTC evidence, and test-lifecycle constraints are documented in [docs/cross-browser-testing.md](docs/cross-browser-testing.md).

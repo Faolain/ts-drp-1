@@ -235,7 +235,7 @@ async function appliedHistory(retention: boolean): Promise<Census[]> {
 	const peers = [await fixture.open(0), await fixture.open(1)] as const;
 	const delivered: (number | null)[] = [null, null];
 	const census: Census[] = [];
-	const read = async (peer: number) => {
+	const read = async (peer: number): Promise<{ keys: Set<string>; counts: { [k: string]: number } }> => {
 		const dump = await dumpDatabase(fixture.database(peer));
 		const keys = new Set(ISSUANCE_ROWS.flatMap((store) => (dump[store] ?? []).map(([key]) => rowId(store, key))));
 		const counts = Object.fromEntries(

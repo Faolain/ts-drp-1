@@ -569,7 +569,7 @@ describe.sequential("Phase 5d model-first pacemaker RED", () => {
 	});
 
 	it("typechecks the exact future fixture boundary before opening product readiness", () => {
-		const checked = spawnSync("pnpm", ["exec", "tsc", "-p", "tests/fixtures/phase-5d-v3/tsconfig.json"], {
+		const checked = spawnSync("pnpm", ["exec", "drp-tsc", "-p", "tests/fixtures/phase-5d-v3/tsconfig.json"], {
 			cwd: REPOSITORY_ROOT,
 			encoding: "utf8",
 		});
@@ -601,7 +601,7 @@ describe.sequential("Phase 5d model-first pacemaker RED", () => {
 		}
 	});
 
-	it("runs a real fake-indexeddb additive schema-v3 control before runtime readiness", async () => {
+	it("runs a real fake-indexeddb signing schema-v6 control before runtime readiness", async () => {
 		const databaseName = `phase5d-red-${crypto.randomUUID()}`;
 		openedDatabases.push(databaseName);
 		const opened = await openInternalSealVoteStore({ databaseName });
@@ -618,11 +618,11 @@ describe.sequential("Phase 5d model-first pacemaker RED", () => {
 					"voteOutbox",
 					"voteSlots",
 				],
-				version: 3,
+				version: 6,
 			});
 			expect(opened.incarnation).toMatch(/^[0-9a-f]{32,}$/u);
 		} finally {
-			opened.close();
+			await opened.close();
 		}
 	});
 
@@ -699,6 +699,7 @@ describe.sequential("Phase 5d model-first pacemaker RED", () => {
 				}
 			}
 		},
-		20_000
+		// Each trace starts a fresh Quint process in addition to the voter and its durable store.
+		120_000
 	);
 });

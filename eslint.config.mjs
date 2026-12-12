@@ -1,12 +1,39 @@
 import eslint from "@eslint/js";
-import tsparser from "@typescript-eslint/parser";
 import importPlugin from "eslint-plugin-import";
 import jsdoc from "eslint-plugin-jsdoc";
 import prettier from "eslint-plugin-prettier";
 import unusedImports from "eslint-plugin-unused-imports";
 import vitest from "eslint-plugin-vitest";
 import globals from "globals";
-import { configs, plugin, config as tsLintConfig } from "typescript-eslint";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { configs, parser as tsparser, plugin, config as tsLintConfig } from "typescript-eslint";
+
+// emitArtifact in blueprint-toolchain adds the reducer exports from the sibling
+// manifest after parsing. Check those references here, where ESLint sees only
+// the authoring source. Unlisted helpers still have to be used in the source.
+const reducerBindings = {
+	meta: {
+		type: "problem",
+		schema: [],
+		messages: { missing: "blueprint.json references missing reducer function '{{name}}'." },
+	},
+	create(context) {
+		return {
+			Program(node) {
+				const manifest = join(dirname(context.physicalFilename), "blueprint.json");
+				const { operations } = JSON.parse(readFileSync(manifest, "utf8"));
+				const functions = new Set(
+					node.body.filter((statement) => statement.type === "FunctionDeclaration").map((fn) => fn.id.name)
+				);
+				for (const { reducerBinding: name } of operations) {
+					if (!functions.has(name)) context.report({ node, messageId: "missing", data: { name } });
+					else context.sourceCode.markVariableAsUsed(name, node);
+				}
+			},
+		};
+	},
+};
 
 const publicationBoundaryRules = {
 	"no-restricted-globals": ["error", "structuredClone", "Buffer"],
@@ -64,13 +91,7 @@ const pinnedBlueprintPrettierExclusions = [
 	"examples/chat/capacity-blueprint/blueprint.ts",
 	"examples/chat/shares-v6-blueprint/blueprint.ts",
 	"examples/grid/blueprint/blueprint.ts",
-	"examples/grid/src/zone-state-artifact.mjs",
-	"examples/grid/src/zone-state-predecessor-artifact.mjs",
-	"examples/grid/src/zone-state-v3-artifact.mjs",
-	"examples/threejs-arena/src/zone-blueprint/zone-state-artifact.mjs",
-	"examples/threejs-arena/src/zone-blueprint/zone-state-predecessor-artifact.mjs",
 	"packages/blueprints/blueprint/canvas/blueprint.ts",
-	"packages/blueprints/src/v3-canvas-artifact.mjs",
 ];
 // Plain-ESM Node test harness fixtures shadowed by sibling .d.mts files in tsconfig.eslint.json.
 const siblingDtsShadowedMjsFixtures = [
@@ -335,6 +356,15 @@ const config = tsLintConfig(
 		},
 	},
 	{
+		files: [
+			"examples/**/blueprint.ts",
+			"packages/blueprints/blueprint/**/blueprint.ts",
+			"tests/fixtures/r11-native-games/**/blueprint.ts",
+		],
+		plugins: { blueprint: { rules: { "reducer-bindings": reducerBindings } } },
+		rules: { "blueprint/reducer-bindings": "error" },
+	},
+	{
 		files: trackP2aExactSourceFixtures,
 		rules: {
 			"@typescript-eslint/no-unused-vars": "off",
@@ -365,6 +395,16 @@ const config = tsLintConfig(
 		files: trackP2cHarnessFixtures,
 		rules: {
 			"@typescript-eslint/explicit-function-return-type": "off",
+		},
+	},
+	// The generated P2 artifact modules have no imports. Keep typed linting
+	// for the CLI checks without rebuilding the entire workspace per artifact.
+	{
+		files: ["tests/fixtures/track-p2-*/**/artifact.mjs"],
+		languageOptions: {
+			parserOptions: {
+				project: "./tsconfig.eslint-artifacts.json",
+			},
 		},
 	},
 	{

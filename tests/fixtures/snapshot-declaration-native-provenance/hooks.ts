@@ -40,6 +40,7 @@ export function installNativeHooks(boundary: NativeBoundary, value: NativeSentin
 		NativeEncoder = globalThis.TextEncoder;
 	const decode = NativeDecoder.prototype.decode,
 		encode = NativeEncoder.prototype.encode,
+		encodeInto = NativeEncoder.prototype.encodeInto,
 		parse = JSON.parse;
 	const sentinel: unknown =
 		value === "range-error"
@@ -95,12 +96,22 @@ export function installNativeHooks(boundary: NativeBoundary, value: NativeSentin
 			const instance = Reflect.construct(target, args, newTarget) as TextEncoder;
 			if (Object.getPrototypeOf(instance) !== NativeEncoder.prototype)
 				throw new Error("native encoder prototype changed");
+			Object.defineProperty(instance, "encodeInto", {
+				configurable: true,
+				value: function (
+					this: TextEncoder,
+					...args: Parameters<TextEncoder["encodeInto"]>
+				): ReturnType<TextEncoder["encodeInto"]> {
+					const stack = new Error("native discovery text re-encode").stack ?? "";
+					if (boundary === "canonical-reencode" && stack.includes("encodeCanonical") && stack.includes("decodeRecord"))
+						reach("TextEncoder.encodeInto during decodeRecord", stack);
+					return Reflect.apply(encodeInto, this, args) as ReturnType<TextEncoder["encodeInto"]>;
+				},
+			});
 			Object.defineProperty(instance, "encode", {
 				configurable: true,
 				value: function (this: TextEncoder, ...args: Parameters<TextEncoder["encode"]>): Uint8Array {
 					const stack = new Error("native discovery text encode").stack ?? "";
-					if (boundary === "canonical-reencode" && stack.includes("encodeCanonical") && stack.includes("decodeRecord"))
-						reach("TextEncoder.encode during decodeRecord", stack);
 					if (
 						boundary === "incarnation-encode" &&
 						args[0] === incarnation &&
@@ -124,7 +135,16 @@ export function installNativeHooks(boundary: NativeBoundary, value: NativeSentin
 				const stack = new Error("native discovery owned manifest copy").stack ?? "";
 				if (stack.includes("copyExactCarrier")) reach("Uint8Array protocol owned allocation", stack);
 			}
-			return Reflect.construct(target, args, newTarget) as Uint8Array;
+			const bytes = Reflect.construct(target, args, newTarget) as Uint8Array;
+			// An own view property selects decodeRecord's conservative re-encode path.
+			// Preserve the genuine allocation, prototype, length and byte contents.
+			if (
+				boundary === "canonical-reencode" &&
+				typeof args[0] === "number" &&
+				new Error().stack?.includes("copyExactCarrier")
+			)
+				Object.defineProperty(bytes, "byteLength", { value: bytes.byteLength });
+			return bytes;
 		},
 	});
 	JSON.parse = function (...args: Parameters<typeof JSON.parse>): unknown {

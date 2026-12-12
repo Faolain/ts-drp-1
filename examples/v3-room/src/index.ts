@@ -433,7 +433,7 @@ async function withRoomBackendSelectionLock<T>(databaseNames: readonly string[],
 	}
 	const acquireNext = (index: number): Promise<T> => {
 		if (index >= uniqueSorted.length) return fn();
-		return locks.request(`ts-drp-room-backend-select:${uniqueSorted[index]!}`, { mode: "exclusive" }, () =>
+		return locks.request(`ts-drp-room-backend-select:${uniqueSorted[index]}`, { mode: "exclusive" }, () =>
 			acquireNext(index + 1)
 		);
 	};

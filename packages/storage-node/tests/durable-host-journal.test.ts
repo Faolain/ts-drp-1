@@ -1,22 +1,21 @@
+import { encodeCanonical } from "@ts-drp/canonical";
+import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
+import fc from "fast-check";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
+import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import fc from "fast-check";
 import { afterAll, describe, expect, test } from "vitest";
-
-import { encodeCanonical } from "@ts-drp/canonical";
-import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
 
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import {
 	armDurableHostFault,
-	DurableHostUnknownOutcomeError,
 	durableHostStatistics,
+	DurableHostUnknownOutcomeError,
 	enableDurableHostTestControls,
 	openDurableJournalStore,
 	terminateDurableHost,
@@ -53,7 +52,17 @@ const material = anchorMaterial(0);
 type AnchorScope = typeof material.scope;
 const epochs = [material, anchorMaterial(1), anchorMaterial(2)] as const;
 const selector = { objectId: material.scope.objectId };
-const append = (sequence: number, digestSeed = sequence, scope: AnchorScope = material.scope) => ({
+const append = (
+	sequence: number,
+	digestSeed = sequence,
+	scope: AnchorScope = material.scope
+): Readonly<{
+	scope: typeof material.scope;
+	sourceKind: "local-issued";
+	author: string;
+	authorSequence: number;
+	vertexDigest: string;
+}> => ({
 	scope,
 	sourceKind: "local-issued" as const,
 	author: "creator",
@@ -297,12 +306,12 @@ describe("route A: a proven hold's check() is answered on the JS thread", () => 
 						const pending: Promise<unknown>[] = [];
 						for (const op of ops) {
 							// Each answer at its call's index: completion order differs between the threads, answers must not.
-							const record = (label: string, run: () => Promise<unknown>) => {
-								const at = answers[side]!.push(`${label}:pending`) - 1;
+							const record = (label: string, run: () => Promise<unknown>): void => {
+								const at = answers[side].push(`${label}:pending`) - 1;
 								pending.push(
 									run().then(
-										() => (answers[side]![at] = `${label}:ok`),
-										(error: unknown) => (answers[side]![at] = `${label}:${(error as Error).message}`)
+										() => (answers[side][at] = `${label}:ok`),
+										(error: unknown) => (answers[side][at] = `${label}:${(error as Error).message}`)
 									)
 								);
 							};
@@ -444,7 +453,7 @@ describe("row 208: the closed-membership image read and its CAS record are one d
 		const root = await directory("membership-cas");
 		const inline = createNodeDurableLiveJournalStore({ primaryFilename: join(root, "inline.sqlite") }) as Store;
 		const remote = await roomJournal(root, "room", "create");
-		const fused = (remote as unknown as { recordClosedMembershipAtImage?: (input: unknown) => Promise<unknown> })
+		const fused = (remote as unknown as { recordClosedMembershipAtImage?(input: unknown): Promise<unknown> })
 			.recordClosedMembershipAtImage;
 		expect(typeof fused).toBe("function");
 		const results: unknown[][] = [[], []];
@@ -458,20 +467,20 @@ describe("row 208: the closed-membership image read and its CAS record are one d
 				};
 				if (store === inline) {
 					const image = must(await store.readRetirementImage(selector));
-					const recorded = await store.recordClosedMembership!({
+					const recorded = await required(store.recordClosedMembership).call(store, {
 						...input,
 						expectedNativeImage: {
 							imageDigest: image.image.imageDigest,
 							controlBytes: image.control === null ? null : encodeJournalRetirementControl(image.control),
 						},
 					});
-					results[index]!.push({ image: { ok: true }, recorded });
+					results[index].push({ image: { ok: true }, recorded });
 				} else {
 					const before = await durableHostStatistics();
-					results[index]!.push(await fused!.call(remote, { objectId: selector.objectId, ...input }));
+					results[index].push(await required(fused).call(remote, { objectId: selector.objectId, ...input }));
 					expect((await durableHostStatistics()).calls - before.calls).toBe(1);
 				}
-				results[index]!.push(must(await store.readRetirementImage(selector)).image.imageDigest);
+				results[index].push(must(await store.readRetirementImage(selector)).image.imageDigest);
 			}
 		}
 		expect(results[1]).toEqual(results[0]);
@@ -830,12 +839,12 @@ describe("synchronous members answer as the store's own", () => {
 			const probe = read.captureCurrentProbe?.call(read, held);
 			expect(probe).toBeDefined();
 			expect(read.captureCurrentProbe?.call(read, held)).toBeUndefined();
-			expect(await probe!.checkCurrent()).toEqual({ ok: true, value: null });
+			expect(await required(probe).checkCurrent()).toEqual({ ok: true, value: null });
 			const tampered = must(await read(selector));
-			tampered.canonicalRows[0]![0]! ^= 1;
+			tampered.canonicalRows[0][0] ^= 1;
 			expect(read.captureCurrentProbe?.call(read, tampered)).toBeUndefined();
 			const release = lease.release();
-			expect(await probe!.checkCurrent()).toEqual({ ok: false, kind: "retirement-released" });
+			expect(await required(probe).checkCurrent()).toEqual({ ok: false, kind: "retirement-released" });
 			await release;
 			await store.close();
 		}
@@ -912,3 +921,8 @@ describe("the worker store answers exactly as the inline store (differential)", 
 		);
 	});
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

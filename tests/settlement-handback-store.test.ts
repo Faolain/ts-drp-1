@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { createEphemeralDurableIssuanceStore } from "../packages/issuance-store/src/conformance.js";
 import {
 	applySettlementPlanEffect,
@@ -28,7 +29,16 @@ import { createNodeDurableIssuanceStore } from "../packages/storage-node/src/iss
 const SCOPE = Object.freeze({ author: "author:handback-store", objectId: "room:handback-store" });
 const OPERATION = encodeCanonical({ action: "placeBlock", id: "block-1-1", kind: "stone", x: 1, y: 1 });
 
-const record = (overrides: Readonly<Record<string, unknown>> = {}) =>
+const record = (
+	overrides: Readonly<Record<string, unknown>> = {}
+): Readonly<{
+	exactCanonicalOperationBytes: Uint8Array;
+	intent: 0;
+	reissueSequence: null;
+	sourceDigest: Uint8Array;
+	sourceEpoch: 3;
+	sourceSequence: 7;
+}> =>
 	Object.freeze({
 		exactCanonicalOperationBytes: new Uint8Array(OPERATION),
 		intent: 0,
@@ -71,9 +81,21 @@ const origin = (
 	reissueSequence: number,
 	originSequence = 7
 ): Readonly<{ originSequence: number; reissueSequence: number }> => Object.freeze({ originSequence, reissueSequence });
-const effect = (intent = 0) => Object.freeze({ intent, kind: "hand-back", sourceSequence: 7 });
+const effect = (intent = 0): Readonly<{ intent: number; kind: "hand-back"; sourceSequence: 7 }> =>
+	Object.freeze({ intent, kind: "hand-back", sourceSequence: 7 });
 
-function commit(authorSequence: number, planEffect: unknown) {
+type IssueEnvelope = Readonly<{ canonicalPreimageBytes: Uint8Array; digest: Uint8Array; signature: Uint8Array }>;
+type IssueRecord = Readonly<{ authorSequence: number; envelope: IssueEnvelope; scope: typeof SCOPE }>;
+function commit(
+	authorSequence: number,
+	planEffect: unknown
+): Readonly<{
+	authorSequence: number;
+	envelope: IssueEnvelope;
+	issuedRecord: IssueRecord;
+	outboxEntry: IssueRecord;
+	planEffect: unknown;
+}> {
 	const canonicalPreimageBytes = encodeCanonical({
 		author: SCOPE.author,
 		authorSequence,
@@ -104,12 +126,13 @@ const snapshot = (value: unknown): unknown => {
 	if (Array.isArray(value)) return value.map(snapshot);
 	return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, snapshot(entry)]));
 };
-const failure = async (promise: Promise<unknown>) =>
+const failure = async (promise: Promise<unknown>): Promise<unknown> =>
 	promise.then(
 		() => undefined,
 		(error: unknown) => error
 	);
-const code = (error: unknown) => (error !== null && typeof error === "object" ? Reflect.get(error, "code") : undefined);
+const code = (error: unknown): unknown =>
+	error !== null && typeof error === "object" ? Reflect.get(error, "code") : undefined;
 
 interface Store {
 	close(): Promise<void>;
@@ -135,7 +158,7 @@ afterEach(async () => {
 });
 
 /** Issues sequences up to (not including) `through` without effects, so the lineage reaches it. */
-async function advance(store: Store, through: number) {
+async function advance(store: Store, through: number): Promise<void> {
 	for (let next = (await store.readLineage(SCOPE)).next; next < through; next++)
 		await store.transactIssue(SCOPE, (sequence) => {
 			const built = commit(sequence, undefined) as Record<string, unknown>;
@@ -149,23 +172,30 @@ describe("settlement hand-back record contract", () => {
 		const copied = copySettlementPlan(plan(0, [record()]), SCOPE);
 		expect(snapshot(copied)).toEqual(snapshot(plan(0, [record()])));
 		expect(snapshot(copySettlementPlanEffect(effect()))).toEqual(snapshot(effect()));
-		const linked = applySettlementPlanEffect(copied!, copySettlementPlanEffect(effect())!, 9);
+		const linked = applySettlementPlanEffect(
+			requiredValue(copied),
+			requiredValue(copySettlementPlanEffect(effect())),
+			9
+		);
 		expect(snapshot(linked)).toEqual(snapshot(plan(1, [record({ reissueSequence: 9 })], 4, [origin(9)])));
-		expect(settlementPlanHasExactEffectLink(linked, copySettlementPlanEffect(effect())!, 9)).toBe(true);
-		expect(settlementPlanHasExactEffectLink(copied, copySettlementPlanEffect(effect())!, 9)).toBe(false);
+		expect(settlementPlanHasExactEffectLink(linked, requiredValue(copySettlementPlanEffect(effect())), 9)).toBe(true);
+		expect(settlementPlanHasExactEffectLink(copied, requiredValue(copySettlementPlanEffect(effect())), 9)).toBe(false);
 		// One consumption per record.
-		expect(() => applySettlementPlanEffect(linked, copySettlementPlanEffect(effect())!, 10)).toThrow();
+		expect(() => applySettlementPlanEffect(linked, requiredValue(copySettlementPlanEffect(effect())), 10)).toThrow();
 		// No record for that intent.
-		expect(() => applySettlementPlanEffect(copied!, copySettlementPlanEffect(effect(1))!, 9)).toThrow();
+		expect(() =>
+			applySettlementPlanEffect(requiredValue(copied), requiredValue(copySettlementPlanEffect(effect(1))), 9)
+		).toThrow();
 	});
 
 	it("carries hand-back records through a retirement plan rewrite", () => {
 		// A retirement that retires an entry's source rewrites the plan; the record outlives the row.
-		const before = copySettlementPlan(
-			{ ...plan(3, [record()]), entries: [expired, { ...expired, sourceSequence: 9 }] },
-			SCOPE
-		)!;
-		const after = copySettlementPlan({ ...plan(4, [record()]), entries: [{ ...expired, sourceSequence: 9 }] }, SCOPE)!;
+		const before = requiredValue(
+			copySettlementPlan({ ...plan(3, [record()]), entries: [expired, { ...expired, sourceSequence: 9 }] }, SCOPE)
+		);
+		const after = requiredValue(
+			copySettlementPlan({ ...plan(4, [record()]), entries: [{ ...expired, sourceSequence: 9 }] }, SCOPE)
+		);
 		const preparation = captureIssuanceRetirementPreparation({
 			decisionDigest: "a".repeat(64),
 			sourceProofDigest: "b".repeat(64),
@@ -250,7 +280,11 @@ describe("settlement hand-back record contract", () => {
 		it(`${kind}: a decline drops exactly that unconsumed record and nothing else`, async () => {
 			const store = await openStore(kind);
 			const key = Object.freeze({ intent: 1, sourceSequence: 7 });
-			const decline = (expectedRevision: number, candidate: unknown, declineHandBack: unknown = key) =>
+			const decline = (
+				expectedRevision: number,
+				candidate: unknown,
+				declineHandBack: unknown = key
+			): Promise<unknown> =>
 				store.transactWriteSettlementPlan({ declineHandBack, expectedRevision, plan: candidate, scope: SCOPE });
 			try {
 				await advance(store, 8);

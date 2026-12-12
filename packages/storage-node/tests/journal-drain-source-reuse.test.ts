@@ -1,3 +1,9 @@
+import {
+	journalRetirementDrainSourceCounts,
+	journalRetirementFrameDigest,
+	type LiveJournalRetirementControl,
+	type LiveJournalRetirementImage,
+} from "@ts-drp/live-journal";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +13,6 @@ import { expect, test } from "vitest";
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "../../canonical/dist/src/index.js";
 // The adapter's own module instance (the package entry), whose counters its reads advance.
-import { journalRetirementDrainSourceCounts, journalRetirementFrameDigest } from "@ts-drp/live-journal";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 
 // A drain's ORIGINAL source (the journal image before the drain) does not change while the drain runs:
@@ -39,22 +44,33 @@ function must<T>(result: Readonly<{ ok: false }> | Readonly<{ ok: true; value: T
 function mustOk(result: Readonly<{ ok: boolean }>): void {
 	if (!result.ok) throw new TypeError(`journal fixture failed: ${JSON.stringify(result)}`);
 }
-const digest = (value: unknown) =>
+const digest = (value: unknown): string =>
 	Buffer.from(hashDomain("ts-drp/test-drain-source/v1", encodeCanonical(value))).toString("hex");
 const ROWS = 70;
 
-async function drainingJournal() {
+async function drainingJournal(): Promise<{
+	directory: string;
+	filename: string;
+	store: Store;
+	selector: { objectId: string };
+	expected: {
+		control: LiveJournalRetirementControl;
+		image: LiveJournalRetirementImage;
+		canonicalRows: readonly Uint8Array[];
+	};
+	items: number;
+}> {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-drain-source-reuse-"));
 	const filename = join(directory, "journal.sqlite");
 	const store = open(filename);
 	const materials = Array.from({ length: 20 }, (_, epoch) => anchorMaterial(epoch));
-	const selector = { objectId: materials[0]!.scope.objectId };
-	mustOk(await store.installGenesis(materials[0]!.install));
+	const selector = { objectId: materials[0].scope.objectId };
+	mustOk(await store.installGenesis(materials[0].install));
 	for (const material of materials.slice(1)) mustOk(await store.installEpochAnchor(material.install));
 	for (let sequence = 0; sequence < ROWS; sequence++)
 		mustOk(
 			await store.appendAccepted({
-				scope: materials[1]!.scope,
+				scope: materials[1].scope,
 				sourceKind: "local-issued",
 				author: "creator",
 				authorSequence: sequence,
@@ -65,7 +81,7 @@ async function drainingJournal() {
 	must(
 		await prepare.prepareFence({
 			throughEpoch: 18,
-			protectedScopes: [materials[18]!.scope],
+			protectedScopes: [materials[18].scope],
 			decisionDigest: "e".repeat(64),
 			sourceProofDigest: "f".repeat(64),
 		})
@@ -93,15 +109,15 @@ async function drainingJournal() {
 	const headers = source.canonicalRows.flatMap((bytes) => {
 		const [table, key] = decodeCanonical(bytes) as [string, unknown[]];
 		return table === "scopes" && typeof key[1] === "number" && key[1] >= 2 && key[1] <= 17
-			? [{ scope: materials[key[1]]!.scope, exactCanonicalNativeFrameBytes: bytes }]
+			? [{ scope: materials[key[1]].scope, exactCanonicalNativeFrameBytes: bytes }]
 			: [];
 	});
 	const plan = {
 		baseControl: source.control,
 		sourceImage: source.image,
-		prefixes: [{ scope: materials[1]!.scope, highWatermark: ROWS, rows }],
+		prefixes: [{ scope: materials[1].scope, highWatermark: ROWS, rows }],
 		retiredEmptyHeaders: headers,
-		protectedHeaderScopes: [materials[0]!.scope, materials[18]!.scope, materials[19]!.scope],
+		protectedHeaderScopes: [materials[0].scope, materials[18].scope, materials[19].scope],
 	};
 	const begin = must(await store.acquireRetirementControl(selector));
 	must(await begin.beginDrain(plan));
@@ -117,11 +133,10 @@ test("a drain derives its original source once and returns it byte for byte at e
 	try {
 		const golden = digest(expected);
 		const before = journalRetirementDrainSourceCounts();
-		let batches = 0,
-			reads = 0;
+		let batches = 0;
 		for (;;) {
 			const batch = must(await store.acquireRetirementControl(selector));
-			const cursor = batch.control.drain!.cursor;
+			const cursor = required(batch.control.drain).cursor;
 			if (cursor === fixture.items) {
 				await batch.release();
 				break;
@@ -130,7 +145,7 @@ test("a drain derives its original source once and returns it byte for byte at e
 			await batch.release();
 			batches++;
 			const read = must(await store.readRetirementImage(selector));
-			reads++;
+
 			expect(digest(read.drainSource), `batch ${batches}`).toBe(golden);
 			expect(read.drainSource).toEqual(expected);
 		}
@@ -203,3 +218,8 @@ test("debug mode cross-checks every reused drain source against a fresh derivati
 		await rm(fixture.directory, { recursive: true, force: true });
 	}
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

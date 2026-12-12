@@ -15,6 +15,7 @@ import type {
 	V3RoomTransport,
 } from "../../../examples/v3-room/src/index.js";
 import type { EphemeralChannel, EphemeralChannelOptions } from "../../../packages/ephemeral/src/index.js";
+import type { V3ApplicationStateBound, V3ApplicationStateBoundSeed } from "../../../packages/node/dist/src/v3-live.js";
 
 type Equal<Left, Right> =
 	(<Value>() => Value extends Left ? 1 : 2) extends <Value>() => Value extends Right ? 1 : 2 ? true : false;
@@ -22,10 +23,16 @@ type Assert<Value extends true> = Value;
 
 type ExpectedOperationAdmissionReservation =
 	| Readonly<{ readonly kind: "fresh"; commit(): "committed"; release(): void }>
-	| Readonly<{ readonly kind: "duplicate" | "conflict" | "rejected" }>;
+	| Readonly<{ readonly kind: "duplicate" | "conflict" }>
+	| Readonly<{ readonly kind: "rejected"; readonly reason?: "capacity" | "encoding" }>;
 
 interface ExpectedOperationAdmissionPolicy {
-	reserve(operation: Readonly<Record<string, unknown>>): ExpectedOperationAdmissionReservation;
+	reserve(
+		operation: Readonly<Record<string, unknown>>,
+		context?: Readonly<{ author: string }>
+	): ExpectedOperationAdmissionReservation;
+	createApplicationStateBound?(exactCanonicalBaseStateBytes: Uint8Array): V3ApplicationStateBound | undefined;
+	beginApplicationStateBound?(exactCanonicalBaseStateBytes: Uint8Array): V3ApplicationStateBoundSeed | undefined;
 }
 
 type PropertyIfPresent<Value, Key extends PropertyKey> = Key extends keyof Value ? Value[Key] : undefined;
@@ -55,8 +62,17 @@ interface ExpectedMigrationProjection {
 }
 
 interface ExpectedMigrationCapability {
+	readonly inheritAuthenticatedState?: true;
+	containsInheritedOperation?(
+		operation: Readonly<Record<string, unknown>>,
+		exactCanonicalStateBytes: Uint8Array,
+		context?: Readonly<{ sourceAuthor: string }>
+	): boolean;
 	canonicalStateBytes(projection: ExpectedProjection): Uint8Array;
-	prepare(accepted: readonly V3RoomAcceptedOperation[]): V3RoomMigrationProjection;
+	prepare(
+		accepted: readonly V3RoomAcceptedOperation[],
+		exactCanonicalSourceStateBytes?: Uint8Array
+	): V3RoomMigrationProjection;
 }
 
 interface ExpectedMigrationInput {
@@ -115,6 +131,12 @@ type _ApplicationKeys = Assert<
 		| "catalog"
 		| "displacedOperationIdentity"
 		| "displacementPolicies"
+		| "createGenesisApplicationStateBytes"
+		| "foldAcceptedOperations"
+		| "ordinaryFinishingWindow"
+		| "readOrdinaryApplicationResourceBound"
+		| "snapshotReadPolicy"
+		| "writeBehindOperationActions"
 		| "migration"
 		| "projectAcceptedOperations"
 		| "transformDisplacedOperation"
@@ -177,6 +199,15 @@ type _OperationAdmissionFactory = Assert<
 								readonly anchorDigest: string;
 								readonly epoch: number;
 								readonly objectId: string;
+								readonly authenticatedApplicationStateBytes?: Uint8Array;
+								readonly authenticatedClosedApplicationStateBytes?: Uint8Array;
+								readonly exactCanonicalLatchedAclBytes?: Uint8Array;
+								readonly authenticatedSettlementFrontiers?: readonly (readonly [
+									author: string,
+									admissionEpoch: number,
+									terminalThrough: number | null,
+								])[];
+								readonly maxApplicationStateBytes?: number;
 							}>
 					  ) => ExpectedOperationAdmissionPolicy)
 					| undefined

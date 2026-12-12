@@ -43,7 +43,10 @@ type ChainEvent = {
 };
 
 const explain = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const block = (ordinal: number, kind = "stone") => ({
+const block = (
+	ordinal: number,
+	kind = "stone"
+): { action: string; id: string; kind: string; x: number; y: number } => ({
 	action: "placeBlock",
 	id: `${String(ordinal).padStart(5, "0")}-${"b".repeat(ID_BYTES)}`,
 	kind,

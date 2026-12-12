@@ -72,8 +72,8 @@ it("the application projection order encodes per move independently of the epoch
 		);
 		label(role === "creator" ? "creator.admit" : "writer.receive", "receive");
 		label("harness", "published");
-		wrapped.seal = async () => {
-			throw STOP;
+		wrapped.seal = () => {
+			return Promise.reject(STOP);
 		};
 		return wrapped as unknown as RoleEndpoint;
 	};
@@ -101,8 +101,8 @@ it("the application projection order encodes per move independently of the epoch
 	console.info(`PROJECTION_ORDER_ENCODES ${JSON.stringify(summary)}`);
 	for (const name of ["writer.issue", "creator.admit"]) {
 		// The order must not re-validate the epoch: the same per move early and deep, at most the new vertex.
-		expect(summary[name]!.deep, `${name} deep vs early`).toBe(summary[name]!.early);
-		expect(summary[name]!.deep, `${name} per move`).toBeLessThanOrEqual(1);
+		expect(summary[name].deep, `${name} deep vs early`).toBe(summary[name].early);
+		expect(summary[name].deep, `${name} per move`).toBeLessThanOrEqual(1);
 	}
 });
 

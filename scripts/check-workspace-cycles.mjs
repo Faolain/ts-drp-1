@@ -12,13 +12,14 @@ const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependenc
 
 /**
  * The workspace package directories named by pnpm-workspace.yaml. Only the
- * forms this repository uses are supported: `- "<dir>/*"` and `- "!<dir>/<name>"`.
+ * forms this repository uses are supported: direct paths, one-level globs and exact exclusions.
  * @param root - Repository root.
  * @returns Absolute package directories that hold a package.json.
  */
 export function workspacePackageDirectories(root) {
 	const lines = readFileSync(path.join(root, "pnpm-workspace.yaml"), "utf8").split("\n");
 	const include = [],
+		direct = [],
 		exclude = new Set();
 	for (const line of lines) {
 		const match = /^\s*-\s*["']?([^"']+)["']?\s*$/.exec(line);
@@ -26,15 +27,18 @@ export function workspacePackageDirectories(root) {
 		const pattern = match[1];
 		if (pattern.startsWith("!")) exclude.add(path.resolve(root, pattern.slice(1)));
 		else if (pattern.endsWith("/*")) include.push(path.resolve(root, pattern.slice(0, -2)));
+		else if (/^[\w-]+\/[\w-]+$/u.test(pattern)) direct.push(path.resolve(root, pattern));
 		else throw new Error(`unsupported pnpm-workspace pattern: ${pattern}`);
 	}
-	return include.flatMap((parent) =>
+	const expanded = include.flatMap((parent) =>
 		existsSync(parent)
 			? readdirSync(parent, { withFileTypes: true })
 					.filter((entry) => entry.isDirectory())
 					.map((entry) => path.join(parent, entry.name))
-					.filter((directory) => !exclude.has(directory) && existsSync(path.join(directory, "package.json")))
 			: []
+	);
+	return [...new Set([...expanded, ...direct])].filter(
+		(directory) => !exclude.has(directory) && existsSync(path.join(directory, "package.json"))
 	);
 }
 

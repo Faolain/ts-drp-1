@@ -8,13 +8,13 @@ import {
 	verifyInclusion,
 } from "@ts-drp/compaction";
 import {
-	digestBlob,
-	type ArchiveArtifactRef,
 	type ArchiveAppendDeclaration,
+	type ArchiveArtifactRef,
 	type ArchiveCapacityDeclaration,
 	type ArchiveIndexPosition,
 	type ArchiveStorage,
 	type ArchiveStorageCapacity,
+	digestBlob,
 } from "@ts-drp/storage";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
@@ -23,11 +23,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { createNodeArchiveStorage } from "../src/archive.js";
-import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
 import {
-	createCreatorCloseFixture,
 	createCreatorArchiveSnapshot,
+	createCreatorCloseFixture,
 	CREATOR_PRIVATE_KEY_SEED_HEX,
 	CREATOR_PUBLIC_KEY_HEX,
 	EXACT_AVAILABILITY_POLICY_BYTES,
@@ -37,6 +35,8 @@ import {
 	loadCreatorCloseModules,
 } from "../../../tests/fixtures/phase-5e-v3/creator-close-contract.js";
 import { consumeSealSigningRequest } from "../../protocol-v3/src/internal/seal-signing-request.js";
+import { createNodeArchiveStorage } from "../src/archive.js";
+import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
 
 // Mechanical native-storage scenarios only: no authenticated Chat history/Phase 7 gate is claimed.
 const capacity: ArchiveStorageCapacity = {
@@ -82,7 +82,15 @@ afterEach(async () => {
 	for (const owner of owners.splice(0)) await owner.close();
 	for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true });
 });
-function append(expected: ArchiveIndexPosition, previous = new CompactMerkleAccumulator(), count = 2) {
+function append(
+	expected: ArchiveIndexPosition,
+	previous = new CompactMerkleAccumulator(),
+	count = 2
+): {
+	declaration: ArchiveAppendDeclaration;
+	artifacts: { ref: { kind: "index-entry"; digest: string; byteLength: number }; bytes: Uint8Array }[];
+	accumulator: CompactMerkleAccumulator;
+} {
 	const accumulator = CompactMerkleAccumulator.fromSnapshot(previous.snapshot());
 	const artifacts: Array<{ ref: { kind: "index-entry"; digest: string; byteLength: number }; bytes: Uint8Array }> = [],
 		entries = [];
@@ -117,7 +125,9 @@ function append(expected: ArchiveIndexPosition, previous = new CompactMerkleAccu
 	return { declaration, artifacts, accumulator };
 }
 function capacityRequest(plan: ReturnType<typeof append>, continuation = plan): ArchiveCapacityDeclaration {
-	const bound = (source: typeof plan) => ({
+	const bound = (
+		source: typeof plan
+	): { artifactBytes: number; artifactCount: number; indexEntries: number; maxArtifactBytes: number } => ({
 		artifactBytes: source.artifacts.reduce((n, artifact) => n + artifact.bytes.byteLength, 0),
 		artifactCount: source.artifacts.length,
 		indexEntries: source.declaration.indexEntries.length,
@@ -160,10 +170,10 @@ test("native archive pre-admission promise survives concurrent retry reopen and 
 	expect(await owner.reserveCapacity(request)).toEqual(left);
 	const begun = await owner.beginAppend(plan.declaration),
 		converting = await owner.inspect();
-	expect(converting.reservedAppendBytes + converting.capacityPromise!.reservedEncodedBytes).toBe(
+	expect(converting.reservedAppendBytes + required(converting.capacityPromise).reservedEncodedBytes).toBe(
 		left.reservedEncodedBytes
 	);
-	await owner.writeArtifact({ intentDigest: begun.intentDigest, ...plan.artifacts[0]! });
+	await owner.writeArtifact({ intentDigest: begun.intentDigest, ...plan.artifacts[0] });
 	const partial = await owner.inspect();
 	await owner.close();
 	owner = open(file, "reopen");
@@ -177,7 +187,7 @@ test("native archive pre-admission promise survives concurrent retry reopen and 
 		expected: plan.declaration.expected,
 	});
 	expect(result).toEqual(prepared.target);
-	expect((await owner.inspect()).capacityPromise!.reservedEncodedBytes).toBeGreaterThan(0);
+	expect(required((await owner.inspect()).capacityPromise).reservedEncodedBytes).toBeGreaterThan(0);
 	await owner.close();
 	owner = open(file, "reopen");
 	const read = await owner.acquireRead(result);
@@ -209,7 +219,14 @@ test("native archive incremental promise refuses extra admission before effects 
 	expect(continued.committed.lastOrdinal).toBe(3);
 	expect((await owner.inspect()).storedArtifacts).toBe(8);
 });
-async function complete(owner: ArchiveStorage, plan: ReturnType<typeof append>) {
+async function complete(
+	owner: ArchiveStorage,
+	plan: ReturnType<typeof append>
+): Promise<{
+	begun: Awaited<ReturnType<ArchiveStorage["beginAppend"]>>;
+	prepared: Awaited<ReturnType<ArchiveStorage["prepareAppend"]>>;
+	committed: ArchiveIndexPosition;
+}> {
 	const begun = await owner.beginAppend(plan.declaration);
 	for (const artifact of plan.artifacts) await owner.writeArtifact({ intentDigest: begun.intentDigest, ...artifact });
 	const prepared = await owner.prepareAppend(begun.intentDigest);
@@ -222,7 +239,9 @@ async function complete(owner: ArchiveStorage, plan: ReturnType<typeof append>) 
 function controlBytes(file: string): Uint8Array {
 	const db = new DatabaseSync(file, { readOnly: true });
 	try {
-		return new Uint8Array(db.prepare("SELECT bytes FROM archive_control WHERE id=1").get()!.bytes as Uint8Array);
+		return new Uint8Array(
+			required(db.prepare("SELECT bytes FROM archive_control WHERE id=1").get()).bytes as Uint8Array
+		);
 	} finally {
 		db.close();
 	}
@@ -248,7 +267,7 @@ test("native archive partial append exactly resumes after reopen and verifies im
 	const initial = (await owner.inspect()).position,
 		plan = append(initial),
 		begun = await owner.beginAppend(plan.declaration);
-	await owner.writeArtifact({ intentDigest: begun.intentDigest, ...plan.artifacts[0]! });
+	await owner.writeArtifact({ intentDigest: begun.intentDigest, ...plan.artifacts[0] });
 	const before = await owner.inspect();
 	await expect(owner.prepareAppend(begun.intentDigest)).rejects.toThrow(/MISSING/);
 	await owner.close();
@@ -314,9 +333,9 @@ test("native archive bounded frontier captures exact current peaks, isolates mut
 	const released = read.release();
 	await expect(read.readIndexFrontier()).rejects.toThrow(/REVOKED/);
 	const joined = await Promise.allSettled([admitted, released]);
-	expect(joined[1]!.status).toBe("fulfilled");
+	expect(joined[1].status).toBe("fulfilled");
 	// Work not yet entered may revoke; release nevertheless joins the exact admitted request.
-	if (joined[0]!.status === "rejected") expect(String(joined[0]!.reason)).toMatch(/REVOKED/);
+	if (joined[0].status === "rejected") expect(String(joined[0].reason)).toMatch(/REVOKED/);
 	expect((await owner.inspect()).position).toEqual(completed.committed);
 	const next = append(completed.committed, plan.accumulator, 1);
 	await owner.beginAppend(next.declaration);
@@ -352,7 +371,7 @@ test("native archive append-artifact count capacity refuses before effects while
 	expect(await owner.inspect()).toEqual(empty);
 	const admitted = append(empty.position, undefined, 2);
 	const begun = await owner.beginAppend(admitted.declaration);
-	await owner.writeArtifact({ intentDigest: begun.intentDigest, ...admitted.artifacts[0]! });
+	await owner.writeArtifact({ intentDigest: begun.intentDigest, ...admitted.artifacts[0] });
 	const retained = await owner.inspect(),
 		retainedControl = controlBytes(file);
 	await expect(owner.beginAppend(oversized.declaration)).rejects.toMatchObject({ code: "ARCHIVE_CAPACITY" });
@@ -523,7 +542,7 @@ test("native source-derived archive bytes remain prepared until independent crea
 	owners.push(owner);
 	const durable = await owner.readAppendDeclaration(sourceIdentity);
 	expect(durable).toEqual({ intentDigest: begun.intentDigest, declaration, phase: "committed" });
-	if (durable !== null) Reflect.set(durable.declaration.artifacts[0]!, "digest", "f".repeat(64));
+	if (durable !== null) Reflect.set(durable.declaration.artifacts[0], "digest", "f".repeat(64));
 	expect(await owner.readAppendDeclaration(sourceIdentity)).toEqual({
 		intentDigest: begun.intentDigest,
 		declaration,
@@ -564,7 +583,7 @@ test("native archive unknown/capacity admission refuses before effects and exact
 	).rejects.toThrow(/INVALID/);
 	expect(controlBytes(file)).toEqual(before);
 	const read = await owner.acquireRead(committed);
-	expect(await read.readArtifact(first.artifacts[0]!.ref)).toEqual(first.artifacts[0]!.bytes);
+	expect(await read.readArtifact(first.artifacts[0].ref)).toEqual(first.artifacts[0].bytes);
 	await read.release();
 });
 
@@ -575,7 +594,7 @@ test("native archive substituted/missing frontier bytes refuse with existing con
 	const finished = await complete(owner, first),
 		next = append(finished.committed, first.accumulator),
 		before = controlBytes(file);
-	const last = first.artifacts[first.artifacts.length - 1]!;
+	const last = first.artifacts[first.artifacts.length - 1];
 	const db = new DatabaseSync(file);
 	const altered = new Uint8Array(last.bytes);
 	altered[0] ^= 1;
@@ -606,10 +625,10 @@ test("native archive fresh FIFO admission captures bytes and bounds queued reque
 	expect(first).not.toBe(second);
 	const plan = append(first.position),
 		begun = await owner.beginAppend(plan.declaration);
-	const mutable = new Uint8Array(plan.artifacts[0]!.bytes);
+	const mutable = new Uint8Array(plan.artifacts[0].bytes);
 	const writing = owner.writeArtifact({
 		intentDigest: begun.intentDigest,
-		ref: plan.artifacts[0]!.ref,
+		ref: plan.artifacts[0].ref,
 		bytes: mutable,
 	});
 	mutable.fill(0);
@@ -619,7 +638,7 @@ test("native archive fresh FIFO admission captures bytes and bounds queued reque
 	await owner.prepareAppend(begun.intentDigest);
 	const committed = await owner.commitPreparedAppend({ intentDigest: begun.intentDigest, expected: first.position });
 	const read = await owner.acquireRead(committed);
-	expect(await read.readArtifact(plan.artifacts[0]!.ref)).toEqual(plan.artifacts[0]!.bytes);
+	expect(await read.readArtifact(plan.artifacts[0].ref)).toEqual(plan.artifacts[0].bytes);
 	await read.release();
 });
 
@@ -630,7 +649,7 @@ test("native archive FIFO includes real asynchronous reservation acquisition and
 		finished = await complete(owner, plan);
 	const original = SqliteNativeReadReservationOwner.prototype.acquire;
 	const spy = vi.spyOn(SqliteNativeReadReservationOwner.prototype, "acquire");
-	const pauseNextActualAcquisition = () => {
+	const pauseNextActualAcquisition = (): { reached: Promise<void>; continueDelivery(): void } => {
 		let acquired!: () => void, continueDelivery!: () => void;
 		const reached = new Promise<void>((resolve) => {
 			acquired = resolve;
@@ -715,7 +734,7 @@ test("native archive read reservations exclude independent writers and revoke de
 	const read = await owner.acquireRead(finished.committed);
 	expect(independentWriter(file)).toBe(5);
 	await expect(owner.acquireRead(finished.committed)).rejects.toThrow(/CAPACITY|BUSY/);
-	const pending = read.readArtifact(plan.artifacts[0]!.ref),
+	const pending = read.readArtifact(plan.artifacts[0].ref),
 		releasing = read.release();
 	await expect(pending).rejects.toThrow(/REVOKED/);
 	await releasing;
@@ -831,3 +850,8 @@ test("native archive registered segment/chunk addresses retain exact bytes and c
 	expect(await read.readArtifact(await read.lookupArtifact(chunk.digest))).toEqual(payload);
 	await read.release();
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

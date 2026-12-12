@@ -193,7 +193,8 @@ async function skipFollow(restart: boolean) {
 				await wire.pause();
 				const before = (await writer.authorityEpoch()) ?? 0;
 				epoch = await rollCreator(peers.creator, rows.toWriter, ordinal);
-				for (let roll = 1; roll < GAP; roll++) epoch = await rollCreator(peers.creator, async () => undefined, ordinal);
+				for (let roll = 1; roll < GAP; roll++)
+					epoch = await rollCreator(peers.creator, () => Promise.resolve(undefined), ordinal);
 				if (restart) {
 					// The creator restarts before the Writer's skip install reaches it.
 					await peers.creator.close();
@@ -201,7 +202,7 @@ async function skipFollow(restart: boolean) {
 					rows = rowWire(peers.creator, writer);
 					// A reopened creator's delivery has no offer to answer with until its next adoption, so
 					// it rolls once more; its in-memory carriers then hold only closes after the departed one.
-					epoch = await rollCreator(peers.creator, async () => undefined, ordinal);
+					epoch = await rollCreator(peers.creator, () => Promise.resolve(undefined), ordinal);
 				}
 				wire.resume();
 				await follow(wire, writer, epoch);

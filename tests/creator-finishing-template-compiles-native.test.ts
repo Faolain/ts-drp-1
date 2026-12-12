@@ -25,12 +25,12 @@ it(`finishing template compiles per epoch (${HOST})`, async () => {
 	const rows = new Map<number, Row>();
 	const sequence: string[] = [];
 	let epoch = -1;
-	const bump = (key: string) => {
+	const bump = (key: string): void => {
 		const row = rows.get(epoch) ?? { epoch };
 		row[key] = ((row[key] as number | undefined) ?? 0) + 1;
 		rows.set(epoch, row);
 	};
-	const observe = (e: Record<string, unknown>) => {
+	const observe = (e: Record<string, unknown>): void => {
 		const kind = String(e.kind);
 		if (typeof e.epoch === "number" && kind.startsWith("ordinary-") && e.epoch > epoch) epoch = e.epoch;
 		switch (kind) {
@@ -78,7 +78,7 @@ it(`finishing template compiles per epoch (${HOST})`, async () => {
 		set: (value: unknown) => {
 			current =
 				typeof value === "function"
-					? (event: unknown) => {
+					? (event: unknown): unknown => {
 							if (event !== null && typeof event === "object") observe(event as Record<string, unknown>);
 							return (value as (event: unknown) => unknown)(event);
 						}
@@ -100,7 +100,7 @@ it(`finishing template compiles per epoch (${HOST})`, async () => {
 	}
 	const table = [...rows.values()].sort((a, b) => Number(a.epoch) - Number(b.epoch));
 	for (const row of table) console.info(`TEMPLATE_COMPILES ${JSON.stringify(row)}`);
-	const total = (prefix: string) =>
+	const total = (prefix: string): number =>
 		table.reduce(
 			(sum, row) =>
 				sum +

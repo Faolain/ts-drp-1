@@ -1,6 +1,6 @@
-import { DatabaseSync } from "node:sqlite";
-import { MessageType, V3Envelope, type Message } from "@ts-drp/types";
 import { decodeCanonical } from "@ts-drp/canonical";
+import { type Message, MessageType, V3Envelope } from "@ts-drp/types";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
@@ -22,7 +22,10 @@ afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
 });
 
-const placeBlock = (owner: string, ordinal: number) =>
+const placeBlock = (
+	owner: string,
+	ordinal: number
+): Readonly<{ action: "placeBlock"; id: `${string}-blk-${number}`; kind: "stone"; x: number; y: number }> =>
 	Object.freeze({
 		action: "placeBlock" as const,
 		id: `${owner}-blk-${ordinal}`,
@@ -73,7 +76,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			const writer = await fixture.open(1, {
 				onNetwork: (networkNode) => {
 					const origPublish = networkNode.publishMessage.bind(networkNode);
-					networkNode.publishMessage = async (topic, message) => {
+					networkNode.publishMessage = async (topic, message): Promise<true> => {
 						const meta = decodeEnvelopeAction(message);
 						if (meta !== undefined) {
 							capturedMessages.push(message);
@@ -155,7 +158,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			const creator = await fixture.open(0, {
 				onNetwork: (networkNode) => {
 					const origPublish = networkNode.publishMessage.bind(networkNode);
-					networkNode.publishMessage = async (topic, message) => {
+					networkNode.publishMessage = async (topic, message): Promise<true> => {
 						const meta = decodeEnvelopeAction(message);
 						if (meta !== undefined && tracking) {
 							sentLog.push({
@@ -190,7 +193,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			const importantSend = sentLog.find((e) => e.action === "installRoster");
 			expect(importantSend).toBeDefined();
 			// At least 1 issuance commit + 1 journal commit happened BEFORE installRoster hit the wire!
-			expect(importantSend!.commitsBeforeSend).toBeGreaterThanOrEqual(2);
+			expect(required(importantSend).commitsBeforeSend).toBeGreaterThanOrEqual(2);
 
 			// All earlier normal moves + important move are durable in the issuance store right away!
 			const durableRows = await fixture.publishedAfter(0, null);
@@ -238,7 +241,7 @@ describe("SB4: v3-live / v3-room normal-move signFromBlock + write-behind batch 
 			const legacyWriter = await legacyFixture.open(1, {
 				onNetwork: (networkNode) => {
 					const origPublish = networkNode.publishMessage.bind(networkNode);
-					networkNode.publishMessage = async (topic, message) => {
+					networkNode.publishMessage = async (topic, message): Promise<true> => {
 						const meta = decodeEnvelopeAction(message);
 						if (meta?.action === "placeBlock" && tracking) {
 							legacyCommitsBeforeSend.push(activeCommits);

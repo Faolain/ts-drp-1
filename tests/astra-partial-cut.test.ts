@@ -1,14 +1,15 @@
 import { afterEach, expect, it } from "vitest";
-import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
+
 import {
+	blockIds,
+	deliver,
+	install,
 	openOutsideRowsRoom,
 	play,
-	seal,
-	install,
-	deliver,
 	protectedEpochs,
-	blockIds,
+	seal,
 } from "./fixtures/astra/outside-rows-room.js";
+import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 afterEach(async () => {
 	expect(await closeFixtures()).toEqual([]);
 }, 300_000);

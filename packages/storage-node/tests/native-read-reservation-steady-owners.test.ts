@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 
+import { d109bIssue } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 import { createSqliteAheDurableStore } from "../src/index.js";
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import { createNodeRoomHeadAuthority } from "../src/room-head.js";
-import { d109bIssue } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 
 /**
  * The steady move path and every retained replay turn take a native read reservation (a no-change
@@ -58,9 +58,9 @@ function countNative(): { closes(): number; prepares(): number; restore(): void 
 	const seen = new WeakSet<object>();
 	const originals = new Map<string, (...args: unknown[]) => unknown>();
 	for (const method of ["run", "get", "all", "iterate"]) {
-		const original = target[method]!;
+		const original = target[method];
 		originals.set(method, original);
-		target[method] = function (this: object, ...args: unknown[]) {
+		target[method] = function (this: object, ...args: unknown[]): unknown {
 			if (!seen.has(this)) {
 				seen.add(this);
 				prepares++;
@@ -71,7 +71,7 @@ function countNative(): { closes(): number; prepares(): number; restore(): void 
 	return {
 		closes: () => closes,
 		prepares: () => prepares,
-		restore: () => {
+		restore: (): void => {
 			DatabaseSync.prototype.close = close;
 			for (const [method, original] of originals) target[method] = original;
 		},
@@ -185,7 +185,7 @@ async function reservationConnection<T>(acquire: () => Promise<T>): Promise<{ he
 	try {
 		const held = await acquire();
 		expect(seen, "one BEGIN IMMEDIATE per acquisition").toHaveLength(1);
-		return { held, connection: seen[0]! };
+		return { held, connection: seen[0] };
 	} finally {
 		DatabaseSync.prototype.exec = exec;
 	}

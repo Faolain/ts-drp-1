@@ -13,7 +13,7 @@
 	"reviewedArtifacts": [
 		{
 			"path": "packages/protocol-v2/registry/field-registry.json",
-			"sha256": "d073c5b01dc31c121de5fcd0925697a8a3f0839bf9fcf2c7ddde15489b49f724"
+			"sha256": "8a2a57fdea17fca694d6d7ed20456f6410dd9ef3103a0b3db7ab0c890caa2964"
 		},
 		{
 			"path": "docs/protocol/amendments-v2.json",
@@ -25,7 +25,7 @@
 		},
 		{
 			"path": "packages/protocol-v2/formal/ahe-v2-variable-map.json",
-			"sha256": "3f868400972f871f666df6c8d2d1ba96f67f9752649ffb704bb5b34611eb672b"
+			"sha256": "537b5f9dab9620225e525e0addd59be8dcaf03be146ad62b66d4ef39f9664954"
 		},
 		{
 			"path": "packages/protocol-v2/tests/formal-model-variable-signoff.test.ts",

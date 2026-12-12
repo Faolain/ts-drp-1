@@ -1,15 +1,73 @@
-import { expect, test as base } from "@playwright/test";
+import { test as base, expect } from "@playwright/test";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, stat, open, appendFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { appendFile, mkdtemp, open, stat } from "node:fs/promises";
+import type { Profiler } from "node:inspector";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+
 import { server } from "./server.js";
+type CriticalValidation = { valid: boolean; failures: string[]; qualification: string };
+type Coverage = Profiler.TakePreciseCoverageReturnType & { timestamp: number };
+type AllocationNode = { id: number; selfSize: number; callFrame: unknown; children: AllocationNode[] };
+type AllocationProfile = { head: AllocationNode; samples: { nodeId: number; size: number; ordinal: number }[] };
+type ParsedScript = {
+	scriptId: string;
+	url: string;
+	hash: string;
+	sourceMapURL?: string | { inline: boolean; encodedBytes: number; sha256: string };
+	executionContextId: number;
+	startLine: number;
+	startColumn: number;
+	endLine: number;
+	endColumn: number;
+};
+type SourcePin = {
+	scriptId: string;
+	utf16Length: number;
+	encodedBytes: number;
+	sha256: string;
+	independentlyFetchedSource: boolean;
+	verificationKind: string;
+	reportedSourceHash?: string;
+	independentSourceScriptId?: string;
+	expectedArtifactSha256?: string;
+	exactArtifactMatch?: boolean;
+	rawSourceAttachment?: string;
+};
+type CaptureMeta = {
+	phase: string;
+	role: string;
+	transition: number;
+	rpcToken: number;
+	apiBegin?: number;
+	apiEnd?: number;
+	timeOrigin: number;
+};
+type RealmObservation = { url: string; creatorWindowOwnedByApiWrapper?: boolean; value?: unknown; error?: string };
+type ExecutionContext = {
+	id: number;
+	origin: string;
+	name: string;
+	auxData?: { isDefault?: boolean };
+	destroyed?: boolean;
+};
+type TraceCompletion = { stream?: string; dataLossOccurred?: boolean };
 // Never repair invalid V8 timelines by clamping negative deltas. Preserve the
 // original profile, and prohibit temporal attribution if any sample is invalid.
-function validateCriticalCpuProfile(profile: any) {
+function validateCriticalCpuProfile(profile: Profiler.Profile): CriticalValidation & {
+	negativeDeltas: number;
+	invalidDeltas: number;
+	outOfBoundsSamples: number;
+	unknownSampleIds: number;
+	samples: number;
+	nodes: number;
+	startTime: number;
+	endTime: number;
+	sumTimeDeltas: number;
+} {
 	const failures: string[] = [],
 		nodes = new Set<number>();
 	if (!Number.isFinite(profile?.startTime) || !Number.isFinite(profile?.endTime) || profile.endTime < profile.startTime)
@@ -31,7 +89,7 @@ function validateCriticalCpuProfile(profile: any) {
 		outOfBoundsSamples = 0,
 		unknownSampleIds = 0,
 		invalidDeltas = 0;
-	for (let index = 0; index < (deltas?.length ?? 0); index++) {
+	for (let index = 0; deltas != null && index < deltas.length; index++) {
 		const delta = deltas[index];
 		if (!Number.isFinite(delta) || delta < 0) {
 			invalidDeltas++;
@@ -60,7 +118,9 @@ function validateCriticalCpuProfile(profile: any) {
 			"CPU samples are not invocation counts. Invalid profiles remain raw evidence, not a valid flamegraph/wall-time partition.",
 	};
 }
-function validateCriticalCoverage(coverage: any) {
+function validateCriticalCoverage(
+	coverage: Coverage
+): CriticalValidation & { scripts: number; functions: number; calls: number; timestamp: number } {
 	let functions = 0,
 		calls = 0;
 	const failures: string[] = [];
@@ -115,19 +175,21 @@ function selectCriticalTraceCategories(
 }
 function criticalCaptureModes(
 	mode: "full-calls" | "cpu-only" | "trace-only" | "allocation-only" | "system-trace" | "self-only" | "self-trace"
-) {
+): { v8CpuProfiling: boolean; nativeTracing: boolean; allocationSampling: boolean } {
 	return {
 		v8CpuProfiling: mode === "cpu-only",
 		nativeTracing: mode !== "cpu-only" && mode !== "system-trace" && mode !== "self-only",
 		allocationSampling: mode === "allocation-only",
 	};
 }
-function verifiedCriticalSourceReuse(reportedHash: unknown, pins: Iterable<any>) {
+function verifiedCriticalSourceReuse(reportedHash: unknown, pins: Iterable<SourcePin>): SourcePin | undefined {
 	if (typeof reportedHash !== "string" || !/^[0-9a-f]{64}$/u.test(reportedHash)) return undefined;
 	for (const pin of pins) if (pin.independentlyFetchedSource === true && pin.sha256 === reportedHash) return pin;
 	return undefined;
 }
-function validateCriticalAllocationProfile(profile: any) {
+function validateCriticalAllocationProfile(
+	profile: AllocationProfile
+): CriticalValidation & { nodes: number; samples: number; nodeSelfSize: number; sampledEstimatedBytes: number } {
 	const failures: string[] = [],
 		nodes = new Set<number>(),
 		ordinals = new Set<number>(),
@@ -358,7 +420,9 @@ test(
 							else truncated = true;
 						}
 					}).observe({ type: "longtask", buffered: true });
-				} catch {}
+				} catch {
+					// Browsers without long-task entries still report an empty observation window.
+				}
 				Reflect.set(globalThis, "__rdLongTasks", () => ({
 					timeOrigin: performance.timeOrigin,
 					entries: [...entries],
@@ -478,7 +542,7 @@ test(
 			}[] = [],
 			samplingErrors: unknown[] = [];
 		const started = performance.now();
-		const sample = async () => {
+		const sample = async (): Promise<void> => {
 			const { metrics } = await cdp.send("Performance.getMetrics");
 			const used = metrics.find((metric) => metric.name === "JSHeapUsedSize")?.value,
 				total = metrics.find((metric) => metric.name === "JSHeapTotalSize")?.value;
@@ -519,15 +583,20 @@ test(
 				.map((label) => label.trim())
 				.filter(Boolean)
 		);
+		const evidenceDirectory = (): string => {
+			const directory = process.env.STARTUP_EVIDENCE;
+			if (directory === undefined) throw new Error("profiling output requires STARTUP_EVIDENCE");
+			return directory;
+		};
 		if (heapSnapshotLabels.size && process.env.STARTUP_EVIDENCE === undefined)
 			throw new Error("heap snapshots require STARTUP_EVIDENCE");
 		const heapSnapshots: unknown[] = [];
-		const takeHeapSnapshot = async (label: string) => {
-			const path = join(process.env.STARTUP_EVIDENCE!, "heap-" + label.replace(/[^a-z0-9-]/giu, "_") + ".heapsnapshot"),
+		const takeHeapSnapshot = async (label: string): Promise<void> => {
+			const path = join(evidenceDirectory(), "heap-" + label.replace(/[^a-z0-9-]/giu, "_") + ".heapsnapshot"),
 				file = await open(path, "w");
 			let bytes = 0,
 				writes = Promise.resolve();
-			const chunk = ({ chunk }: { chunk: string }) => {
+			const chunk = ({ chunk }: { chunk: string }): void => {
 				bytes += chunk.length;
 				writes = writes.then(() => file.write(chunk)).then(() => undefined);
 			};
@@ -565,9 +634,18 @@ test(
 		}
 		const suspensions: unknown[] = [];
 		if (suspendHealthyGrid)
-			await page.exposeFunction("__r8SuspendTransfer", async (metadata: any) => {
+			await page.exposeFunction("__r8SuspendTransfer", async (metadata: { packetBytes: number }) => {
 				const origins = [local.origin, ...clients.map((client) => client.origin)];
-				const inspect = async () => {
+				const inspect = async (): Promise<
+					{
+						origin: string;
+						value: {
+							index?: number;
+							ticks: number;
+							transport: { serveJobs: number; pendingRequests: number; streams: number };
+						};
+					}[]
+				> => {
 					const selected = [...executionContexts].filter(
 						([, value]) => value.defaultContext && origins.includes(value.origin)
 					);
@@ -617,14 +695,17 @@ test(
 					([, value]) => value.defaultContext && value.origin === local.origin
 				)?.[0];
 				if (rootContext === undefined) throw new Error("owned native root context absent");
+				const verifyResumed = (failures: unknown[]): void => {
+					if (failures.length) throw new AggregateError(failures, "owned native renderers failed to resume");
+				};
 				const stopped: number[] = [],
 					stoppedStates: { pid: number; state: string }[] = [],
 					stoppedStatesAfter: { pid: number; state: string }[] = [];
-				let blockedProbe: Promise<any> | undefined,
+				let blockedProbe: Promise<{ exceptionDetails?: unknown; result: { value?: unknown } }> | undefined,
 					probeSettled = false,
 					cpuBefore: { pid: number; seconds: number }[] | undefined,
 					cpuDuring: { pid: number; seconds: number }[] | undefined;
-				const cpu = async () => {
+				const cpu = async (): Promise<{ pid: number; seconds: number }[]> => {
 					const current = (await browserCdp.send("SystemInfo.getProcessInfo")).processInfo;
 					return rendererPids.map((pid) => {
 						const row = current.find((value) => value.id === pid);
@@ -679,9 +760,9 @@ test(
 						}
 					}
 					await browserCdp.detach();
-					if (failures.length) throw new AggregateError(failures, "owned native renderers failed to resume");
+					verifyResumed(failures);
 				}
-				const resumedProbe = await blockedProbe!;
+				const resumedProbe = await blockedProbe;
 				if (resumedProbe.exceptionDetails !== undefined) throw new Error("resumed native JavaScript probe failed");
 				expect(resumedProbe.result.value).toMatchObject({
 					phase: "recipient-install-4:1",
@@ -691,8 +772,11 @@ test(
 				});
 				await new Promise((resolve) => setTimeout(resolve, 100));
 				const after = await inspect();
-				for (const row of after)
-					expect(row.value.ticks).toBeGreaterThan(before.find((prior) => prior.origin === row.origin)!.value.ticks);
+				for (const row of after) {
+					const previous = before.find((prior) => prior.origin === row.origin);
+					if (!previous) throw Error("missing pre-suspension context: " + row.origin);
+					expect(row.value.ticks).toBeGreaterThan(previous.value.ticks);
+				}
 				const result = {
 					metadata,
 					before,
@@ -721,17 +805,104 @@ test(
 		// One actual renderer/isolate session covers the four same-process realms.
 		// Never create/poll a CDP session per iframe: that duplicated discovery errors
 		// and profile servicing, without adding another independently profiled VM.
-		const criticalErrors: any[] = [],
-			captureWindows: any[] = [],
-			contexts = new Map<number, any>(),
-			scripts = new Map<string, any>(),
-			sourcePins = new Map<string, any>();
+		const criticalErrors: { stage: string; id?: number; expected?: number; actual?: number }[] = [],
+			captureWindows: unknown[] = [],
+			contexts = new Map<number, ExecutionContext>(),
+			scripts = new Map<string, ParsedScript>(),
+			sourcePins = new Map<string, SourcePin>();
 		let criticalFinished = false,
-			activeCapture: any,
+			activeCapture: CriticalCapture | undefined,
 			criticalReady = false,
 			targetId: string | undefined,
 			criticalTraceFailed = false;
-		const deferredCriticalExports: { capture: any; finish: () => Promise<any> }[] = [];
+		type CaptureScript = { scriptId: string; url?: string; parsed?: ParsedScript };
+		type TraceBufferUsage = { percentFull?: number; eventCount?: number; value?: number };
+		interface CriticalCapture {
+			index: number;
+			meta: CaptureMeta | { phase: "whole-workflow"; rpcToken?: never };
+			requestedAt: number;
+			contexts: ExecutionContext[];
+			frames: string[];
+			bufferUsage: (TraceBufferUsage & { at: number })[];
+			errors: { stage: string; error: string; scriptId?: string; terminalStage?: string }[];
+			contextCoverage?: {
+				expectedOrigins: string[];
+				observedOrigins: string[];
+				missingOrigins: string[];
+				qualification: string;
+			};
+			clockBegin?: Awaited<ReturnType<typeof criticalClockAnchor>>;
+			clockEnd?: Awaited<ReturnType<typeof criticalClockAnchor>>;
+			realmBegin?: RealmObservation[];
+			realmEnd?: RealmObservation[];
+			traceSkipped?: { reason: string };
+			traceCategories?: string[];
+			traceCompletePromise?: Promise<TraceCompletion>;
+			traceCompleteListener?(value: TraceCompletion): void;
+			traceBufferListener?(value: TraceBufferUsage): void;
+			traceComplete?: TraceCompletion;
+			traceCompleteReceivedAt?: number;
+			traceStarted?: boolean;
+			traceEndRequestedAt?: number;
+			traceEndAcknowledgedAt?: number;
+			tracePath?: string;
+			traceBytes?: number;
+			traceEof?: boolean;
+			traceStopControl?: {
+				receivedAt: number;
+				apiBegin?: number;
+				apiEnd?: number;
+				timeOrigin: number;
+				qualification: string;
+				returnedAt?: number;
+			};
+			coverageStart?: unknown;
+			coverageStarted?: boolean;
+			coverageReset?: Coverage;
+			allocationSampling?: {
+				samplingInterval: number;
+				stackDepth: number;
+				includeObjectsCollectedByMajorGC: boolean;
+				includeObjectsCollectedByMinorGC: boolean;
+			};
+			allocationStarted?: boolean;
+			cpuBefore?: typeof cpuBefore;
+			cpuAfter?: typeof cpuBefore;
+			profileStarted?: boolean;
+			readyAt?: number;
+			reason?: string;
+			stopRequestedAt?: number;
+			endMeta?: CaptureMeta;
+			allocationStoppedAt?: number;
+			allocationValidation?: ReturnType<typeof validateCriticalAllocationProfile>;
+			allocationScripts?: CaptureScript[];
+			partialCreatorSnapshot?: boolean;
+			cpuValidation?: ReturnType<typeof validateCriticalCpuProfile>;
+			profileScripts?: CaptureScript[];
+			coverageValidation?: ReturnType<typeof validateCriticalCoverage>;
+			coveredScripts?: CaptureScript[];
+			activeExportStartedAt?: number;
+			sourcePinScope?: string;
+			sourcePinValidation?: { valid: boolean; failures: unknown[] };
+			exportCompletedAt?: number;
+			validity?: Record<string, string | boolean>;
+			testOnlyExportMilliseconds?: number;
+			deferredBeforeExportMilliseconds?: number;
+			exportTimingQualification?: string;
+			exportDeferredUntilWorkflow?: boolean;
+			deferredFinalization?: { reason: string; startedAt: number; qualification: string };
+		}
+		type ExportResult = {
+			ok: true;
+			index: number;
+			cpuValid?: boolean;
+			coverageValid?: boolean;
+			traceComplete: boolean;
+		};
+		const deferredCriticalExports: {
+			capture: { deferredFinalization?: { reason: string; startedAt: number; qualification: string } };
+			finish(): Promise<ExportResult>;
+		}[] = [];
 		const bounded = async <T>(promise: Promise<T>, label: string, milliseconds = 20_000): Promise<T> => {
 			let timeout: ReturnType<typeof setTimeout> | undefined;
 			try {
@@ -748,16 +919,16 @@ test(
 				if (timeout) clearTimeout(timeout);
 			}
 		};
-		const attachJson = async (name: string, value: unknown) => {
+		const attachJson = async (name: string, value: unknown): Promise<void> => {
 			const bytes = Buffer.from(JSON.stringify(value));
 			if (bytes.byteLength > 128 * 1024 * 1024) throw new Error(name + " exceeds bounded 128 MiB output");
 			await info.attach(name, { body: bytes, contentType: "application/json" });
 		};
-		const initializeCritical = async () => {
+		const initializeCritical = async (): Promise<void> => {
 			if (criticalReady) return;
 			criticalReady = true;
 			targetId = (await cdp.send("Target.getTargetInfo")).targetInfo.targetId;
-			cdp.on("Runtime.executionContextCreated", ({ context }: any) => {
+			cdp.on("Runtime.executionContextCreated", ({ context }) => {
 				if (contexts.size < 64)
 					contexts.set(context.id, {
 						id: context.id,
@@ -767,11 +938,11 @@ test(
 					});
 				else criticalErrors.push({ stage: "context-cap", id: context.id });
 			});
-			cdp.on("Runtime.executionContextDestroyed", ({ executionContextId }: any) => {
+			cdp.on("Runtime.executionContextDestroyed", ({ executionContextId }) => {
 				const context = contexts.get(executionContextId);
 				if (context) context.destroyed = true;
 			});
-			cdp.on("Debugger.scriptParsed", (script: any) => {
+			cdp.on("Debugger.scriptParsed", (script) => {
 				if (scripts.size < 4096)
 					scripts.set(script.scriptId, {
 						scriptId: script.scriptId,
@@ -797,8 +968,11 @@ test(
 			if (captureModes.v8CpuProfiling) await cdp.send("Profiler.setSamplingInterval", { interval: 4000 });
 			if (captureModes.allocationSampling) await cdp.send("HeapProfiler.enable");
 		};
-		const realmWindows = async (kind: "begin" | "end", meta: any) => {
-			const result: any[] = [];
+		const realmWindows = async (
+			kind: "begin" | "end",
+			meta: CaptureMeta | { phase: "whole-workflow" }
+		): Promise<RealmObservation[]> => {
+			const result: RealmObservation[] = [];
 			for (const frame of page.frames()) {
 				const origin = frame.url().split("/").slice(0, 3).join("/");
 				if (![local.origin, ...clients.map((client) => client.origin)].includes(origin)) continue;
@@ -831,7 +1005,14 @@ test(
 			}
 			return result;
 		};
-		const criticalClockAnchor = async () => {
+		const criticalClockAnchor = async (): Promise<{
+			hostBegin: number;
+			hostEnd: number;
+			renderer: { timeOrigin: number; now: number };
+			monotonicSecondsBefore: number;
+			monotonicSecondsAfter: number;
+			qualification: string;
+		}> => {
 			const hostBegin = performance.now();
 			const before = await bounded(cdp.send("Performance.getMetrics"), "critical clock before");
 			const creator = page
@@ -846,9 +1027,11 @@ test(
 			const monotonicSecondsBefore = before.metrics.find((row) => row.name === "Timestamp")?.value,
 				monotonicSecondsAfter = after.metrics.find((row) => row.name === "Timestamp")?.value;
 			if (
+				monotonicSecondsBefore === undefined ||
+				monotonicSecondsAfter === undefined ||
 				!Number.isFinite(monotonicSecondsBefore) ||
 				!Number.isFinite(monotonicSecondsAfter) ||
-				monotonicSecondsAfter! < monotonicSecondsBefore!
+				monotonicSecondsAfter < monotonicSecondsBefore
 			)
 				throw new Error("critical monotonic clock bracket invalid");
 			return {
@@ -864,9 +1047,49 @@ test(
 		// An opt-in OS capture answers scheduling/thread-state questions, not JS call
 		// counts. The short PID-mapping trace is completely stopped before xctrace or
 		// the original API starts; V8/precise coverage/allocation sampling stay off.
-		let systemTrace: any, systemTraceStop: Promise<void> | undefined;
+		type TraceClock = ReturnType<typeof systemTraceClock>;
+		type TraceExit = TraceClock & ({ code: number | null; signal: NodeJS.Signals | null } | { error: string });
+		interface SystemTrace {
+			path: string;
+			pid: number;
+			mainThreadId: unknown;
+			executable: string;
+			processCommand: string;
+			ownedProcesses: typeof cpuBefore;
+			frame: unknown;
+			marker: unknown;
+			creatorClock: unknown;
+			mappingBegin: TraceClock;
+			mappingEnd: TraceClock;
+			mappingBytes: number;
+			mappingDataLossOccurred?: boolean;
+			timeLimitSeconds: number;
+			allocatedOutputLimitBytes: number;
+			allocationSamples: (TraceClock & { allocated: number })[];
+			phases: unknown[];
+			errors: { stage: string; error?: string; channel?: string; allocated?: number }[];
+			stdout: string;
+			stderr: string;
+			notification: string;
+			qualification: string;
+			listener?: ReturnType<typeof spawn>;
+			child?: ReturnType<typeof spawn>;
+			exited?: Promise<TraceExit>;
+			monitor?: ReturnType<typeof setInterval>;
+			stopRequested?: TraceClock & { reason: string };
+			stopped?: TraceClock;
+			ready?: TraceClock;
+			launch?: TraceClock & { arguments: string[] };
+			recorderPid?: number;
+			exit?: TraceExit;
+		}
+		let systemTrace: SystemTrace | undefined, systemTraceStop: Promise<void> | undefined;
 		const systemTraceRawSourceHashes = new Set<string>();
-		const systemTraceClock = () => ({
+		const systemTraceClock = (): {
+			utcMilliseconds: number;
+			hostMonotonicMilliseconds: number;
+			hostTimeOrigin: number;
+		} => ({
 			utcMilliseconds: Date.now(),
 			hostMonotonicMilliseconds: performance.now(),
 			hostTimeOrigin: performance.timeOrigin,
@@ -875,7 +1098,7 @@ test(
 			if (!systemTrace) return Promise.resolve();
 			if (systemTraceStop) return systemTraceStop;
 			const state = systemTrace;
-			systemTraceStop = (async () => {
+			systemTraceStop = (async (): Promise<void> => {
 				state.stopRequested = { reason, ...systemTraceClock() };
 				if (state.monitor) clearInterval(state.monitor);
 				if (state.child?.exitCode === null && state.child?.signalCode === null) state.child.kill("SIGINT");
@@ -895,20 +1118,20 @@ test(
 						}
 					}
 				state.stopped = systemTraceClock();
-				const { child, listener, exited, monitor, ...metadata } = state;
+				const { child: _child, listener: _listener, exited: _exited, monitor: _monitor, ...metadata } = state;
 				await attachJson("healthy-system-trace-metadata", metadata);
 			})();
 			return systemTraceStop;
 		};
-		const startSystemTrace = async () => {
+		const startSystemTrace = async (): Promise<void> => {
 			if (systemTrace) return;
 			const creator = page
 				.frames()
 				.find((frame) => frame.url().split("/").slice(0, 3).join("/") === clients[0]?.origin);
 			if (!creator) throw new Error("System Trace creator frame unavailable");
 			const frameTree = (await cdp.send("Page.getFrameTree")).frameTree,
-				frames: any[] = [];
-			const visit = (row: any) => {
+				frames: (typeof frameTree.frame)[] = [];
+			const visit = (row: typeof frameTree): void => {
 				frames.push(row.frame);
 				for (const child of row.childFrames ?? []) visit(child);
 			};
@@ -918,8 +1141,8 @@ test(
 			const marker = "r8-os-pid-" + process.pid + "-" + Date.now(),
 				chunks: Buffer[] = [];
 			let bytes = 0,
-				completed: any;
-			const completion = new Promise<any>((resolve) => {
+				completed: TraceCompletion;
+			const completion = new Promise<TraceCompletion>((resolve) => {
 				browserCpu.once("Tracing.tracingComplete", resolve);
 			});
 			const mappingBegin = systemTraceClock();
@@ -933,7 +1156,7 @@ test(
 					includedCategories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink.user_timing"],
 				},
 			});
-			let creatorClock: any;
+			let creatorClock: { timeOrigin: number; now: number };
 			try {
 				creatorClock = await creator.evaluate((name) => {
 					performance.mark(name);
@@ -962,7 +1185,8 @@ test(
 				events = JSON.parse(raw.toString("utf8")).traceEvents;
 			if (!Array.isArray(events)) throw new Error("System Trace PID mapping events absent");
 			const marks = events.filter(
-				(event: any) => event.name === marker && event.cat?.split(",").includes("blink.user_timing")
+				(event: { name: string; cat?: string }) =>
+					event.name === marker && event.cat?.split(",").includes("blink.user_timing")
 			);
 			if (marks.length !== 1 || !Number.isSafeInteger(marks[0].pid) || !Number.isSafeInteger(marks[0].tid))
 				throw new Error("System Trace creator marker PID ambiguous");
@@ -985,7 +1209,7 @@ test(
 			await info.attach("healthy-system-trace-pid-mapping", { body: raw, contentType: "application/json" });
 			const path = info.outputPath("healthy-system-trace.trace"),
 				notification = "codex.r8.systemtrace." + process.pid + "." + Date.now();
-			const state: any = {
+			const state: SystemTrace = {
 				path,
 				pid,
 				mainThreadId: marks[0].tid,
@@ -1052,7 +1276,7 @@ test(
 			const child = spawn("/usr/bin/xcrun", args, { stdio: ["ignore", "pipe", "pipe"] });
 			state.child = child;
 			state.recorderPid = child.pid;
-			state.exited = new Promise((resolve) => {
+			state.exited = new Promise<TraceExit>((resolve) => {
 				child.on("error", (error) => resolve({ error: String(error), ...systemTraceClock() }));
 				child.on("exit", (code, signal) => resolve({ code, signal, ...systemTraceClock() }));
 			});
@@ -1087,17 +1311,24 @@ test(
 				);
 			}, 1000);
 		};
-		const requestCriticalTraceStop = async (capture: any) => {
+		const requestCriticalTraceStop = async (capture: {
+			index: number;
+			traceStarted?: boolean;
+			traceEndRequestedAt?: number;
+			traceEndAcknowledgedAt?: number;
+		}): Promise<void> => {
 			if (!capture.traceStarted || capture.traceEndAcknowledgedAt !== undefined) return;
 			await browserCpu.send("Tracing.recordClockSyncMarker", { syncId: "r8-critical-" + capture.index + "-end" });
 			capture.traceEndRequestedAt = performance.now();
 			await bounded(browserCpu.send("Tracing.end"), "Tracing.end command");
 			capture.traceEndAcknowledgedAt = performance.now();
 		};
-		const startCriticalWindow = async (meta: any) => {
+		const startCriticalWindow = async (
+			meta: CaptureMeta | { phase: "whole-workflow" }
+		): Promise<{ ok: true; index: number; targetId?: string }> => {
 			if (activeCapture) throw new Error("overlapping critical capture windows");
 			await initializeCritical();
-			const capture: any = {
+			const capture: CriticalCapture = {
 				index: captureWindows.length,
 				meta,
 				requestedAt: performance.now(),
@@ -1110,8 +1341,8 @@ test(
 				observedOrigins = [
 					...new Set(
 						capture.contexts
-							.filter((context: any) => context.auxData?.isDefault === true && !context.destroyed)
-							.map((context: any) => context.origin)
+							.filter((context: ExecutionContext) => context.auxData?.isDefault === true && !context.destroyed)
+							.map((context: ExecutionContext) => context.origin)
 					),
 				];
 			capture.contextCoverage = {
@@ -1147,15 +1378,19 @@ test(
 						rendererTraceOnly,
 						rendererTaskTrace
 					);
-					capture.traceCompletePromise = new Promise((resolve) => {
-						capture.traceCompleteListener = (value: any) => {
+					capture.traceCompletePromise = new Promise<TraceCompletion>((resolve) => {
+						capture.traceCompleteListener = (value: TraceCompletion): void => {
 							capture.traceComplete = value;
 							capture.traceCompleteReceivedAt = performance.now();
 							resolve(value);
 						};
 						browserCpu.once("Tracing.tracingComplete", capture.traceCompleteListener);
 					});
-					capture.traceBufferListener = (value: any) => {
+					capture.traceBufferListener = (value: {
+						percentFull?: number;
+						eventCount?: number;
+						value?: number;
+					}): void => {
 						if (capture.bufferUsage.length < 180) capture.bufferUsage.push({ at: performance.now(), ...value });
 					};
 					browserCpu.on("Tracing.bufferUsage", capture.traceBufferListener);
@@ -1202,14 +1437,18 @@ test(
 			capture.readyAt = performance.now();
 			return { ok: true, index: capture.index, targetId };
 		};
-		const stopCriticalWindow = async (reason: string, snapshot?: unknown) => {
+		const stopCriticalWindow = async (
+			reason: string,
+			snapshot?: unknown
+		): Promise<ExportResult | { ok: true; index: number; exportDeferred: true } | undefined> => {
 			const capture = activeCapture;
 			if (!capture) return;
 			activeCapture = undefined;
 			capture.reason = reason;
-			capture.stopRequestedAt = performance.now();
+			const stopRequestedAt = performance.now();
+			capture.stopRequestedAt = stopRequestedAt;
 			const prefix = "healthy-critical-window-" + capture.index;
-			let coverageForPinCheck: any;
+			let coverageForPinCheck: Coverage | undefined;
 			if (profileMode === "system-trace") {
 				systemTrace?.phases.push({
 					phase: capture.meta.phase,
@@ -1231,7 +1470,8 @@ test(
 					const allocationScriptIds = new Set<string>(),
 						pending = capture.allocationValidation.valid ? [profile.head] : [];
 					while (pending.length) {
-						const node = pending.pop()!;
+						const node = pending.pop();
+						if (node === undefined) throw Error("missing allocation profile node");
 						if (node.callFrame.scriptId !== "0") allocationScriptIds.add(node.callFrame.scriptId);
 						for (const child of node.children) pending.push(child);
 					}
@@ -1312,7 +1552,7 @@ test(
 				capture.realmEnd = await realmWindows("end", capture.meta);
 				await attachJson(prefix + "-function-snapshots", { creator: snapshot, realms: capture.realmEnd });
 			}
-			const finishExport = async () => {
+			const finishExport = async (): Promise<ExportResult> => {
 				const activeExportStartedAt = performance.now();
 				capture.activeExportStartedAt = activeExportStartedAt;
 				if (capture.traceStarted)
@@ -1325,6 +1565,7 @@ test(
 						// Independent held-IDB smoke293 completed without data loss after 27.8s
 						// even after its native read had joined. Finalization is outside the product
 						// API timer/deadline; preserve the earlier 20s failures, bound export at45s.
+						if (!capture.traceCompletePromise) throw new Error("trace completion missing");
 						const completed =
 							capture.traceComplete ?? (await bounded(capture.traceCompletePromise, "Tracing.tracingComplete", 45_000));
 						if (!completed.stream) throw new Error("owned trace stream absent");
@@ -1422,7 +1663,7 @@ test(
 							capturedSourceBytes += Buffer.byteLength(scriptSource);
 							if (capturedSourceBytes > 128 * 1024 * 1024)
 								throw new Error("bounded script source capture exceeds 128 MiB");
-							const pin: any = {
+							const pin: SourcePin = {
 								...script,
 								utf16Length: scriptSource.length,
 								encodedBytes: Buffer.byteLength(scriptSource),
@@ -1433,7 +1674,7 @@ test(
 							};
 							if (profileMode === "system-trace" && script.url?.endsWith("/r8-source-binding.mjs")) {
 								const expected = JSON.parse(readFileSync(join(directory, "artifacts.json"), "utf8")).entries.find(
-									(entry: any) => entry.name === "r8-source-binding"
+									(entry: { name: string }) => entry.name === "r8-source-binding"
 								)?.sha256;
 								if (typeof expected !== "string") throw new Error("System Trace expected bundle pin absent");
 								pin.expectedArtifactSha256 = expected;
@@ -1458,7 +1699,7 @@ test(
 						} catch (error) {
 							capture.errors.push({ stage: "script-source-pin", scriptId: script.scriptId, error: String(error) });
 						}
-				capture.sourcePinValidation = { valid: true, failures: [] as any[] };
+				capture.sourcePinValidation = { valid: true, failures: [] };
 				for (const script of capturedScripts)
 					if (!sourcePins.has(script.scriptId)) {
 						capture.sourcePinValidation.valid = false;
@@ -1506,7 +1747,7 @@ test(
 					preciseFunctionCounts: exactFunctionCalls
 						? capture.coverageValidation?.valid === true
 						: "not-requested-" + profileMode,
-					allExpectedRealmContexts: capture.contextCoverage.missingOrigins.length === 0,
+					allExpectedRealmContexts: capture.contextCoverage?.missingOrigins.length === 0,
 					browserTrace: capture.traceSkipped
 						? "not-requested-deferred-seal-only"
 						: captureModes.nativeTracing
@@ -1519,7 +1760,7 @@ test(
 					errorsAbsent: capture.errors.length === 0,
 				};
 				capture.testOnlyExportMilliseconds = capture.exportCompletedAt - activeExportStartedAt;
-				capture.deferredBeforeExportMilliseconds = activeExportStartedAt - capture.stopRequestedAt;
+				capture.deferredBeforeExportMilliseconds = activeExportStartedAt - stopRequestedAt;
 				capture.exportTimingQualification =
 					"Export elapsed includes trace finalization/IO waits, not CPU. Deferred-before-export time includes intervening product workflow and must not be labelled test/export overhead; original API interval remains separate.";
 				// Promises/listener closures are neither evidence nor serializable metadata.
@@ -1550,71 +1791,74 @@ test(
 			return finishExport();
 		};
 		if (fullFunctionCalls && !criticalTimingsOnly)
-			await page.exposeFunction("__r8FunctionCaptureBoundary", async (kind: string, meta: any, snapshot?: unknown) => {
-				if (
-					meta?.role !== "creator" ||
-					meta?.transition !== 4 ||
-					!["sealing-inclusive", "creator-adoption-inclusive"].includes(meta?.phase)
-				)
-					throw new Error("unexpected full-function capture boundary");
-				if (criticalFinished) {
-					// The fixed predeadline checkpoint closes diagnostic collection only. A
-					// later API return/next boundary must not become a synthetic product error
-					// or restart profilers after the capture has already been exported.
-					if (kind !== "begin" && kind !== "end" && kind !== "trace-stop")
-						throw new Error("unexpected postcapture boundary kind");
-					await attachJson("healthy-critical-postcapture-" + meta.rpcToken + "-" + kind, {
-						kind,
-						meta,
-						snapshot,
-						partial: true,
-						reason: "diagnostic collection already closed; original product outcome remains independent",
-					});
-					return { ok: true, partial: true, captureClosed: true };
-				}
-				if (kind === "begin") return startCriticalWindow(meta);
-				if (kind === "trace-stop") {
+			await page.exposeFunction(
+				"__r8FunctionCaptureBoundary",
+				async (kind: string, meta: CaptureMeta, snapshot?: unknown) => {
 					if (
+						meta?.role !== "creator" ||
+						meta?.transition !== 4 ||
+						!["sealing-inclusive", "creator-adoption-inclusive"].includes(meta?.phase)
+					)
+						throw new Error("unexpected full-function capture boundary");
+					if (criticalFinished) {
+						// The fixed predeadline checkpoint closes diagnostic collection only. A
+						// later API return/next boundary must not become a synthetic product error
+						// or restart profilers after the capture has already been exported.
+						if (kind !== "begin" && kind !== "end" && kind !== "trace-stop")
+							throw new Error("unexpected postcapture boundary kind");
+						await attachJson("healthy-critical-postcapture-" + meta.rpcToken + "-" + kind, {
+							kind,
+							meta,
+							snapshot,
+							partial: true,
+							reason: "diagnostic collection already closed; original product outcome remains independent",
+						});
+						return { ok: true, partial: true, captureClosed: true };
+					}
+					if (kind === "begin") return startCriticalWindow(meta);
+					if (kind === "trace-stop") {
+						if (
+							!activeCapture ||
+							activeCapture.meta.rpcToken !== meta.rpcToken ||
+							activeCapture.meta.phase !== meta.phase
+						)
+							throw new Error("unpaired tiny trace-stop boundary");
+						activeCapture.traceStopControl = {
+							receivedAt: performance.now(),
+							apiBegin: meta.apiBegin,
+							apiEnd: meta.apiEnd,
+							timeOrigin: meta.timeOrigin,
+							qualification:
+								"Tiny metadata-only binding received before bulk exact-counter/body snapshots. API/body clocks already ended; no product owner is released.",
+						};
+						try {
+							await requestCriticalTraceStop(activeCapture);
+						} catch (error) {
+							criticalTraceFailed = true;
+							activeCapture.errors.push({ stage: "tiny-trace-stop", error: String(error) });
+						} finally {
+							activeCapture.traceStopControl.returnedAt = performance.now();
+						}
+						return {
+							ok: true,
+							index: activeCapture.index,
+							traceEndAcknowledged: activeCapture.traceEndAcknowledgedAt !== undefined,
+						};
+					}
+					if (
+						kind !== "end" ||
 						!activeCapture ||
 						activeCapture.meta.rpcToken !== meta.rpcToken ||
 						activeCapture.meta.phase !== meta.phase
 					)
-						throw new Error("unpaired tiny trace-stop boundary");
-					activeCapture.traceStopControl = {
-						receivedAt: performance.now(),
-						apiBegin: meta.apiBegin,
-						apiEnd: meta.apiEnd,
-						timeOrigin: meta.timeOrigin,
-						qualification:
-							"Tiny metadata-only binding received before bulk exact-counter/body snapshots. API/body clocks already ended; no product owner is released.",
-					};
-					try {
-						await requestCriticalTraceStop(activeCapture);
-					} catch (error) {
-						criticalTraceFailed = true;
-						activeCapture.errors.push({ stage: "tiny-trace-stop", error: String(error) });
-					} finally {
-						activeCapture.traceStopControl.returnedAt = performance.now();
-					}
-					return {
-						ok: true,
-						index: activeCapture.index,
-						traceEndAcknowledged: activeCapture.traceEndAcknowledgedAt !== undefined,
-					};
+						throw new Error("unpaired full-function capture boundary");
+					activeCapture.endMeta = { ...meta };
+					return stopCriticalWindow("api-return", snapshot);
 				}
-				if (
-					kind !== "end" ||
-					!activeCapture ||
-					activeCapture.meta.rpcToken !== meta.rpcToken ||
-					activeCapture.meta.phase !== meta.phase
-				)
-					throw new Error("unpaired full-function capture boundary");
-				activeCapture.endMeta = { ...meta };
-				return stopCriticalWindow("api-return", snapshot);
-			});
+			);
 		if (criticalProfiling && !criticalTimingsOnly && !fullFunctionCalls)
 			await startCriticalWindow({ phase: "whole-workflow" });
-		const saveCriticalCapture = async (reason: string) => {
+		const saveCriticalCapture = async (reason: string): Promise<void> => {
 			if (!criticalProfiling || criticalTimingsOnly || criticalFinished) return;
 			criticalFinished = true;
 			if (activeCapture) await stopCriticalWindow(reason);
@@ -1656,7 +1900,7 @@ test(
 					"Realm snapshots outside the creator root have broader capture boundaries. Forced test GC, export, assertions, sampling and observer overhead must remain separate. Unknown wall time is not automatically contention.",
 				],
 			});
-			const loop: any[] = [];
+			const loop: { url: string; value?: unknown; error?: string }[] = [];
 			for (const frame of page.frames())
 				try {
 					loop.push({
@@ -1747,7 +1991,7 @@ test(
 		const completedCheckpoint = setTimeout(
 			() => {
 				const checkpointStarted = performance.now();
-				void (async () => {
+				void (async (): Promise<void> => {
 					const value = await page.evaluate(() => Reflect.get(globalThis, "__r8FrozenRouteObservation")?.(false, true));
 					const cpuAtCheckpoint = (await browserCpu.send("SystemInfo.getProcessInfo")).processInfo;
 					const snapshot = {
@@ -1841,7 +2085,7 @@ test(
 			.filter(Boolean);
 		if (taskTrace) {
 			await ownedBrowser.startTracing(page, {
-				path: join(process.env.STARTUP_EVIDENCE!, "task-trace.json"),
+				path: join(evidenceDirectory(), "task-trace.json"),
 				categories: ["toplevel", "blink.user_timing", ...extraTraceCategories],
 			});
 			taskTraceOpen = true;
@@ -1850,7 +2094,7 @@ test(
 			await page.exposeFunction("__rdTraceControl", async (command: string) => {
 				if (command === "start" && !taskTraceOpen) {
 					await ownedBrowser.startTracing(page, {
-						path: join(process.env.STARTUP_EVIDENCE!, "task-trace.json"),
+						path: join(evidenceDirectory(), "task-trace.json"),
 						categories: ["toplevel", "blink.user_timing", "disabled-by-default-v8.cpu_profiler"],
 					});
 					taskTraceOpen = true;
@@ -1987,73 +2231,88 @@ test(
 		expect(activeMemory.length).toBeGreaterThan(0);
 		expect(receipt.joins.every((row: { ok: boolean }) => row.ok)).toBe(true);
 		expect(receipt.proofEventsTruncated).toBe(false);
-		expect(receipt.roleObservers.every((row: any) => !row.observer.proofEventsTruncated)).toBe(true);
+		type ProofEvent = Readonly<Record<string, unknown>>;
+		const roleObservers: {
+			observer: {
+				proofEventsTruncated: boolean;
+				proofEventBudget: number;
+				proofEvents: ProofEvent[];
+				harnessRecordsCounted?: { streamBytes: number };
+			};
+		}[] = receipt.roleObservers;
+		expect(roleObservers.every((row) => !row.observer.proofEventsTruncated)).toBe(true);
 		// Every role realm observed with exactly the scaled budget, not a silent default.
-		expect(receipt.roleObservers.every((row: any) => row.observer.proofEventBudget === proofEventBudget)).toBe(true);
-		expect(
-			receipt.roleObservers.reduce((count: number, row: any) => count + row.observer.proofEvents.length, 0)
-		).toBeGreaterThan(0);
+		expect(roleObservers.every((row) => row.observer.proofEventBudget === proofEventBudget)).toBe(true);
+		expect(roleObservers.reduce((count, row) => count + row.observer.proofEvents.length, 0)).toBeGreaterThan(0);
 		if (finishingWindowFile !== undefined && !incrementalNativeControls) {
-			const events = receipt.roleObservers.flatMap((row: any) => row.observer.proofEvents);
+			const events = roleObservers.flatMap((row) => row.observer.proofEvents);
 			// Single-epoch ordinary work and later epochs share this same invariant.
 			// Boundary preparation is allowed; silently reconstructing on ordinary calls
 			// or declaring supported later work exceptional is not.
 			expect(
 				events.filter(
-					(event: any) =>
+					(event) =>
 						event.kind === "ordinary-finishing-resource-program-build" && event.phase !== "boundary-preparation"
 				)
 			).toEqual([]);
 			expect(
 				events.filter(
-					(event: any) =>
+					(event) =>
 						event.kind === "ordinary-incremental-fallback" || event.kind === "ordinary-window-delivery-declined"
 				)
 			).toEqual([]);
-			const hits = events.filter((event: any) => event.kind === "ordinary-incremental-hit");
+			const hits = events.filter((event) => event.kind === "ordinary-incremental-hit");
 			for (let epoch = 0; epoch <= rollovers; epoch++)
 				for (const phase of ["local-issuance", "received-append"])
-					expect(hits.some((event: any) => event.epoch === epoch && event.phase === phase)).toBe(true);
+					expect(hits.some((event) => event.epoch === epoch && event.phase === phase)).toBe(true);
 		}
 		if (incrementalNativeControls) {
-			const events = receipt.roleObservers.flatMap((row: any) => row.observer.proofEvents),
-				book = events.filter((event: any) => event.kind === "incremental-native-current-book-control");
+			const events = roleObservers.flatMap((row) => row.observer.proofEvents),
+				book = events.filter((event) => event.kind === "incremental-native-current-book-control");
 			expect(book.length).toBeGreaterThan(0);
-			expect(new Set(book.map((event: any) => event.phase))).toEqual(new Set(["local-issuance", "received-append"]));
+			expect(new Set(book.map((event) => event.phase))).toEqual(new Set(["local-issuance", "received-append"]));
 			expect(
 				book.every(
-					(event: any) =>
+					(event) =>
 						event.ok &&
 						event.joined &&
 						event.noFutureConstructors &&
 						event.nativeCurrencyUnchanged &&
 						event.chargedAfter === event.maxBytes &&
+						typeof event.sourcePin === "string" &&
 						/^[0-9a-f]{64}$/u.test(event.sourcePin)
 				)
 			).toBe(true);
-			expect(book.every((event: any) => event.profileId === creatorProfile)).toBe(true);
+			expect(book.every((event) => event.profileId === creatorProfile)).toBe(true);
 			// This focused settlement repair must exercise later epochs, not obtain a
 			// vacuous pass from genesis-only numerical/factory comparisons.
 			if (creatorProfile === "creator-trusted-settlement-v1") {
-				expect(new Set(book.map((event: any) => event.epoch))).toEqual(
+				expect(new Set(book.map((event) => event.epoch))).toEqual(
 					new Set(Array.from({ length: rollovers + 1 }, (_, epoch) => epoch))
 				);
 			}
-			const factory = events.filter((event: any) => event.kind === "incremental-original-factory-native-dominance");
+			const factory = events.filter((event) => event.kind === "incremental-original-factory-native-dominance");
 			expect(factory).toHaveLength(book.length);
-			expect(new Set(factory.map((event: any) => event.phase))).toEqual(new Set(["local-issuance", "received-append"]));
+			expect(new Set(factory.map((event) => event.phase))).toEqual(new Set(["local-issuance", "received-append"]));
 			expect(
 				factory.every(
-					(event: any) =>
+					(event) =>
 						event.ok &&
 						event.joined &&
 						event.distinctBook &&
 						event.exactComposer &&
 						event.profileId === creatorProfile &&
+						typeof event.chargedAfter === "number" &&
+						typeof event.chargedBefore === "number" &&
 						event.chargedAfter >= event.chargedBefore
 				)
 			).toBe(true);
 			for (const event of factory) {
+				if (
+					!Array.isArray(event.programEnvelopeByteLengths) ||
+					!Array.isArray(event.originalFactoryEnvelopeByteLengths)
+				)
+					throw Error("missing factory envelope lengths");
 				expect(event.programEnvelopeByteLengths.length).toBeGreaterThan(0);
 				expect(event.originalFactoryEnvelopeByteLengths.length).toBeGreaterThan(0);
 				expect(
@@ -2065,26 +2324,29 @@ test(
 					Math.max(...event.originalFactoryEnvelopeByteLengths)
 				);
 			}
-			expect(
-				events.filter((event: any) => event.kind === "incremental-native-valid-continuation-control")
-			).toHaveLength(book.length);
-			const sources = events.filter((event: any) => event.kind === "incremental-native-copied-source-control"),
-				charges = events.filter((event: any) => event.kind === "incremental-native-current-charge-control");
+			expect(events.filter((event) => event.kind === "incremental-native-valid-continuation-control")).toHaveLength(
+				book.length
+			);
+			const sources = events.filter((event) => event.kind === "incremental-native-copied-source-control"),
+				charges = events.filter((event) => event.kind === "incremental-native-current-charge-control");
 			expect(sources.length).toBeGreaterThanOrEqual(book.length);
-			expect(sources.every((event: any) => event.ok && event.joined)).toBe(true);
+			expect(sources.every((event) => event.ok && event.joined)).toBe(true);
 			// The separate unspent diagnostic probe has no admission context or I-spend.
 			// Every real valid-continuation quote still owes the complete charge check.
-			for (const epoch of new Set(book.map((event: any) => event.epoch)))
+			for (const epoch of new Set(book.map((event) => event.epoch)))
 				for (const phase of ["local-issuance", "received-append"]) {
 					expect(
-						charges.filter((event: any) => event.epoch === epoch && event.phase === phase).length
-					).toBeGreaterThanOrEqual(book.filter((event: any) => event.epoch === epoch && event.phase === phase).length);
+						charges.filter((event) => event.epoch === epoch && event.phase === phase).length
+					).toBeGreaterThanOrEqual(book.filter((event) => event.epoch === epoch && event.phase === phase).length);
 				}
 			expect(
 				charges.every(
-					(event: any) =>
+					(event) =>
 						event.ok &&
 						event.noFutureConstructors &&
+						typeof event.chargedBefore === "number" &&
+						typeof event.knownChargedBytes === "number" &&
+						typeof event.unknownChargedBytes === "number" &&
 						event.chargedAfter === event.chargedBefore + event.knownChargedBytes + event.unknownChargedBytes
 				)
 			).toBe(true);
@@ -2092,10 +2354,7 @@ test(
 		if (countedRecords !== undefined)
 			expect(
 				receipt.transfers.length +
-					receipt.roleObservers.reduce(
-						(count: number, row: any) => count + (row.observer.harnessRecordsCounted?.streamBytes ?? 0),
-						0
-					)
+					roleObservers.reduce((count, row) => count + (row.observer.harnessRecordsCounted?.streamBytes ?? 0), 0)
 			).toBeGreaterThan(0);
 		else expect(receipt.transfers.length).toBeGreaterThan(0);
 		expect(Math.max(...samples.map((row) => row.indexedDbAllocatedBytes))).toBeGreaterThan(0);
@@ -2328,10 +2587,10 @@ test("stalled native pending publication explicitly bounds fresh FIFO requests a
 	for (const row of value.beforeRelease.settled)
 		expect(row.value).toMatchObject({ ok: false, kind: "admission-rejected" });
 	expect(value.afterJoin.admittedPendingPublicationJobs).toBe(0);
-	expect(value.settled.filter((row: any) => row.value.ok)).toHaveLength(32);
-	expect(value.settled.filter((row: any) => row.value.ok).map((row: any) => row.index)).toEqual(
-		Array.from({ length: 32 }, (_, index) => index)
-	);
+	expect(value.settled.filter((row: { value: { ok: boolean } }) => row.value.ok)).toHaveLength(32);
+	expect(
+		value.settled.filter((row: { value: { ok: boolean } }) => row.value.ok).map((row: { index: number }) => row.index)
+	).toEqual(Array.from({ length: 32 }, (_, index) => index));
 	expect(value.admittedResultsDistinct).toBe(true);
 	expect(value.retry.ok).toBe(true);
 	expect(value.afterLineage).toEqual(value.beforeLineage);
@@ -2370,9 +2629,9 @@ test("stalled native distinct publication cuts refuse before retaining excess wo
 	for (const row of value.beforeRelease.settled)
 		expect(row.value).toMatchObject({ ok: false, kind: "admission-rejected" });
 	expect(value.afterJoin.admittedEgressControlJobs).toBe(0);
-	expect(value.settled.filter((row: any) => row.value.ok).map((row: any) => row.index)).toEqual(
-		Array.from({ length: 31 }, (_, index) => index)
-	);
+	expect(
+		value.settled.filter((row: { value: { ok: boolean } }) => row.value.ok).map((row: { index: number }) => row.index)
+	).toEqual(Array.from({ length: 31 }, (_, index) => index));
 	expect(value.retry.ok).toBe(true);
 	expect(value.afterLineage).toEqual(value.beforeLineage);
 	expect(value.prefix.ok).toBe(true);
@@ -3130,9 +3389,9 @@ test("authenticated inherited mature current and two rollback scopes preserve sh
 		expect(row.byteLength).toBeGreaterThan(0);
 		expect(new Set(row.generations).size).toBeGreaterThan(1);
 	}
-	expect(mature.sharedDependenciesAfter.map(({ unchanged, ...row }: { unchanged: boolean }) => row)).toEqual(
-		mature.sharedDependencies
-	);
+	expect(
+		mature.sharedDependenciesAfter.map(({ unchanged: _unchanged, ...row }: { unchanged: boolean }) => row)
+	).toEqual(mature.sharedDependencies);
 	expect(mature.sharedDependenciesAfter.every((row: { unchanged: boolean }) => row.unchanged)).toBe(true);
 	expect(value.exactInheritedContentUnchanged).toBe(true);
 	expect(value.afterFloor.state).toEqual(value.beforeFloor.state);
@@ -3211,7 +3470,7 @@ test("authenticated inherited pending snapshot classifies before native successo
 	expect(value.exactInheritedContentUnchanged).toBe(true);
 	expect(value.joins.every((row: { ok: boolean }) => row.ok)).toBe(true);
 	expect(value.sharedDependencies.length).toBeGreaterThan(0);
-	expect(value.sharedDependenciesAfter.map(({ unchanged, ...row }: { unchanged: boolean }) => row)).toEqual(
+	expect(value.sharedDependenciesAfter.map(({ unchanged: _unchanged, ...row }: { unchanged: boolean }) => row)).toEqual(
 		value.sharedDependencies
 	);
 	expect(value.sharedDependenciesAfter.every((row: { unchanged: boolean }) => row.unchanged)).toBe(true);
@@ -3323,7 +3582,7 @@ test(
 		}[] = [];
 		const samplingErrors: unknown[] = [];
 		const started = performance.now();
-		const sample = async () => {
+		const sample = async (): Promise<void> => {
 			if (cdp === undefined || physicalDirectory === undefined) return;
 			const { metrics } = await cdp.send("Performance.getMetrics");
 			const used = metrics.find((metric) => metric.name === "JSHeapUsedSize")?.value;
@@ -3462,19 +3721,19 @@ test(
 			expect(value.beforeResume.settled).toHaveLength(8);
 			expect(value.resumed).toEqual({ ok: true, kind: "resumed" });
 			expect(value.barrierSettled).toHaveLength(40);
-			expect(value.barrierSettled.every((row: any) => !row.ok)).toBe(true);
+			expect(value.barrierSettled.every((row: { ok: boolean }) => !row.ok)).toBe(true);
 			expect(value.completedPrefix.ok).toBe(true);
 			expect(value.suffix.ok).toBe(true);
 			expect(value.settled).toHaveLength(40);
-			expect(value.settled.every((row: any) => !row.value.ok)).toBe(true);
+			expect(value.settled.every((row: { value: { ok: boolean } }) => !row.value.ok)).toBe(true);
 			expect(value.signCalls).toBe(2);
 			expect(value.plan.entries.at(-1).replacementProgress.chunks).toHaveLength(2);
 			expect(value.joins).toHaveLength(10);
-			expect(value.joins.every((row: any) => row.ok)).toBe(true);
+			expect(value.joins.every((row: { ok: boolean }) => row.ok)).toBe(true);
 			expect(activeMemory).toHaveLength(3);
 			const charges = value.resourceObservations
-				.filter((row: any) => row.site === "active-rebase-proof-charge")
-				.map((row: any) => row.value);
+				.filter((row: { site: string }) => row.site === "active-rebase-proof-charge")
+				.map((row: { value: unknown }) => row.value);
 			expect(charges.length).toBeGreaterThanOrEqual(2);
 			for (const charge of charges) {
 				expect(charge.ownedIssue).toBe(true);
@@ -3482,10 +3741,10 @@ test(
 				expect(charge.proofByteCharge).toBeLessThanOrEqual(charge.proofLimit);
 			}
 			const censuses = value.resourceObservations
-				.filter((row: any) => row.site === "replacement-native-census")
-				.map((row: any) => row.value);
+				.filter((row: { site: string }) => row.site === "replacement-native-census")
+				.map((row: { value: unknown }) => row.value);
 			expect(censuses).toHaveLength(2);
-			expect(censuses.map((row: any) => row.replacementChunks)).toEqual([0, 1]);
+			expect(censuses.map((row: { replacementChunks: number }) => row.replacementChunks)).toEqual([0, 1]);
 			for (const census of censuses) {
 				expect(census.intentCount).toBe(2);
 				expect(census.logicalBytes).toBeGreaterThan(0);
@@ -3530,11 +3789,11 @@ test(
 		// Resource observations come from the same original consumers used by
 		// actual replacement, not a source review or separate synthetic quote.
 		const dependencyCharges = value.resourceObservations
-			.filter((row: any) => row.site === "active-rebase-proof-charge")
-			.map((row: any) => row.value);
+			.filter((row: { site: string }) => row.site === "active-rebase-proof-charge")
+			.map((row: { value: unknown }) => row.value);
 		const nativeCensuses = value.resourceObservations
-			.filter((row: any) => row.site === "replacement-native-census")
-			.map((row: any) => row.value);
+			.filter((row: { site: string }) => row.site === "replacement-native-census")
+			.map((row: { value: unknown }) => row.value);
 		expect(dependencyCharges.length).toBeGreaterThanOrEqual(2);
 		for (const charge of dependencyCharges) {
 			expect(charge.ownedIssue).toBe(true);
@@ -3542,7 +3801,7 @@ test(
 			expect(charge.proofByteCharge).toBeLessThanOrEqual(charge.proofLimit);
 		}
 		expect(nativeCensuses).toHaveLength(2);
-		expect(nativeCensuses.map((row: any) => row.replacementChunks)).toEqual([0, 1]);
+		expect(nativeCensuses.map((row: { replacementChunks: number }) => row.replacementChunks)).toEqual([0, 1]);
 		for (const census of nativeCensuses) {
 			expect(census.intentCount).toBe(2);
 			expect(census.logicalBytes).toBeGreaterThan(0);

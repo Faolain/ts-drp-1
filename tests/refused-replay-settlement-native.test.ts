@@ -12,7 +12,11 @@ import { afterEach, expect, it } from "vitest";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import {
+	type ReadinessHoldPeer,
+	type ReadinessHoldRoom,
+	readinessHoldRoom,
+} from "./fixtures/track-x/readiness-hold-room.js";
 import { V3RoomHandBackRefused, V3RoomLocalBacklogFull } from "../packages/node/src/v3-room.js";
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
@@ -47,7 +51,9 @@ afterEach(() => {
 const fresh = Object.freeze({ kind: "fresh" as const, commit: () => "committed" as const, release: () => undefined });
 
 /** Admits every move, except a "doomed" block from DOOM_EPOCH on (the rule its replay meets). */
-const doomingPolicy = (context: Readonly<{ epoch: number }>) =>
+const doomingPolicy = (
+	context: Readonly<{ epoch: number }>
+): Readonly<{ reserve(operation: Readonly<Record<string, unknown>>): typeof fresh | Readonly<{ kind: "rejected" }> }> =>
 	Object.freeze({
 		reserve: (operation: Readonly<Record<string, unknown>>) =>
 			!doomLifted &&
@@ -58,7 +64,13 @@ const doomingPolicy = (context: Readonly<{ epoch: number }>) =>
 				: fresh,
 	});
 
-const block = (id: string, x: number) => ({ action: "placeBlock", id, kind: "stone", x, y: 0 });
+const block = (id: string, x: number): { action: string; id: string; kind: string; x: number; y: number } => ({
+	action: "placeBlock",
+	id,
+	kind: "stone",
+	x,
+	y: 0,
+});
 const explain = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 it("a displaced move whose replay the room refuses is handed back typed, and the Writer keeps installing", async () => {
@@ -134,7 +146,18 @@ it("a displaced move whose replay the room refuses is handed back typed, and the
 }, 600_000);
 
 /** A creator and one Writer under the dooming policy, with manual delivery and rollover. */
-async function doomingRoom(directory?: string) {
+async function doomingRoom(directory?: string): Promise<{
+	fixture: ReadinessHoldRoom;
+	creator: ReadinessHoldPeer;
+	writer: ReadinessHoldPeer;
+	deliver(): Promise<void>;
+	lose(): Promise<number>;
+	install(epoch: number): Promise<void>;
+	adopt(): Promise<void>;
+	ids(room: ReadinessHoldPeer): string[];
+	status(): ReturnType<NonNullable<ReadinessHoldPeer["room"]["settlementStatus"]>>;
+	listed(): unknown[];
+}> {
 	const fixture = await readinessHoldRoom({
 		...(directory === undefined ? {} : { directory }),
 		writers: 1,
@@ -172,8 +195,9 @@ async function doomingRoom(directory?: string) {
 	};
 	const ids = (room: typeof creator): string[] =>
 		(room.room.projection() as { blocks: readonly { id: string }[] }).blocks.map((value) => value.id).sort();
-	const status = () => required(writer.room.settlementStatus?.());
-	const listed = () => status().undelivered.map((move) => move.operations[0]?.id);
+	const status = (): ReturnType<NonNullable<typeof writer.room.settlementStatus>> =>
+		required(writer.room.settlementStatus?.());
+	const listed = (): unknown[] => status().undelivered.map((move) => move.operations[0]?.id);
 	return { fixture, creator, writer, deliver, lose, install, adopt, ids, status, listed };
 }
 

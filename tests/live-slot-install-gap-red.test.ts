@@ -1,11 +1,11 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Test helpers: inferred fixture shapes. */
+import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { copyFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { afterEach, expect, it } from "vitest";
 
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
 // The live-slot install gap (found by creator-successor-lineage-admission.qnt,
 // testRestoreInstallReissuesLiveSlotKnownGap). The install proves only the CLOSED frontier: the

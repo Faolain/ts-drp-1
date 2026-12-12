@@ -2,10 +2,10 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import {
-	createSigningStorageCodec,
 	captureSigningRetirementDataImage,
-	releaseCapturedSigningRetirementDataImage,
+	createSigningStorageCodec,
 	isSigningSummaryRetirementPlan,
+	releaseCapturedSigningRetirementDataImage,
 	SIGNING_DETAIL_RETIREMENT_BATCH_ROWS,
 	type SigningDependencyObservation,
 	type SigningEvidenceRetirementPlan,
@@ -21,6 +21,7 @@ import {
 	signingRetirementStorageMetaRow,
 	type SigningSummaryRetirementPlan,
 } from "@ts-drp/seal/internal/storage-port";
+import { AHE_BOUNDED_READ_LIMITS as LIMITS, type NativeReadReservation } from "@ts-drp/storage";
 import {
 	roomRetentionControlDigest,
 	type RoomRetentionLabels,
@@ -28,10 +29,10 @@ import {
 	RoomRetentionRefusal,
 	roomRetentionRowDigest,
 } from "@ts-drp/storage/room-head";
-import { AHE_BOUNDED_READ_LIMITS as LIMITS, type NativeReadReservation } from "@ts-drp/storage";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
+import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 import type { NodeRoomRetirementSession } from "./room-database.js";
 import {
 	type NodeRoomRetentionDraftDelete,
@@ -63,7 +64,6 @@ export interface SqliteSigningImage {
  * @param database
  * @param objectId
  */
-import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 
 export function readSqliteSigningControl(database: SqliteSigningDatabase, objectId: string): SigningRetirementControl {
 	database.assertCurrency();
@@ -232,10 +232,6 @@ export class SqliteSigningRetirementOwner {
 	#holding = false;
 	#closed = false;
 	#closing?: Promise<void>;
-	/**
-	 *
-	 * @param database
-	 */
 	constructor(
 		database: SqliteSigningDatabase,
 		closeDatabase: () => Promise<void> = () => database.close(),
@@ -489,7 +485,8 @@ export class SqliteSigningRetirementOwner {
 			},
 			readRetirementDataImage: function () {
 				if (this !== read) throw new TypeError("FOREIGN_SIGNING_OBSERVATION");
-				return observation.readRetirementDataImage!();
+				if (observation.readRetirementDataImage === undefined) throw new TypeError("missing retirement image reader");
+				return observation.readRetirementDataImage();
 			},
 			check: function () {
 				if (this !== read) return Promise.reject(new TypeError("FOREIGN_SIGNING_OBSERVATION"));
@@ -816,11 +813,11 @@ export class SqliteSigningRetirementOwner {
 // Single-DB Node Room Signing Registry + Slice 14a/14b Session & Retention Section
 // ============================================================================
 
-interface NodeRoomSigningRegistration {
+type NodeRoomSigningRegistration = Readonly<{
 	readonly roomFilename: string;
 	readonly incarnation: string;
-	readonly isClosed: () => boolean;
-}
+	isClosed(): boolean;
+}>;
 
 const roomSigningStores = new WeakMap<object, NodeRoomSigningRegistration>();
 
@@ -983,7 +980,7 @@ export async function acquireNodeRoomSigningRetirement(
 	const objectId = input.objectId;
 	if (typeof objectId !== "string" || objectId.length === 0 || objectId.includes("\0"))
 		throw new TypeError("INVALID_SIGNING_ADDRESS");
-	return session.runWrite(async (database) => {
+	return session.runWrite((database) => {
 		const incarnation = readRoomSigningIncarnation(database, expectedIncarnation);
 		const captured = loadRawSigningImage(database, objectId, incarnation, recovery);
 		const writeControl = (actual: SqliteSigningImage, next: SigningRetirementControl, removedBytes = 0): void => {
@@ -997,7 +994,7 @@ export async function acquireNodeRoomSigningRetirement(
 			kind: "prepare" | "commit" | "abort",
 			proposed?: SigningRetirementPreparation
 		): Promise<SigningRetirementResult> =>
-			session.runWrite(async (writer) => {
+			session.runWrite((writer) => {
 				const actual = loadRawSigningImage(writer, objectId, incarnation, recovery);
 				try {
 					if (actual.digest !== captured.digest) return Object.freeze({ ok: false, reason: "REVALIDATION_REQUIRED" });
@@ -1039,7 +1036,7 @@ export async function acquireNodeRoomSigningRetirement(
 			kind: "begin" | "batch",
 			plan?: SigningEvidenceRetirementPlan | SigningSummaryRetirementPlan
 		): Promise<SigningRetirementResult> =>
-			session.runWrite(async (writer) => {
+			session.runWrite((writer) => {
 				const actual = loadRawSigningImage(writer, objectId, incarnation, recovery);
 				try {
 					if (actual.digest !== captured.digest) return Object.freeze({ ok: false, reason: "REVALIDATION_REQUIRED" });
@@ -1052,7 +1049,7 @@ export async function acquireNodeRoomSigningRetirement(
 						kind === "begin" ? 0 : Math.min(cursor + SIGNING_DETAIL_RETIREMENT_BATCH_ROWS, activePlan.entries.length);
 					const removed = new Set<string>();
 					for (let index = cursor; index < nextCursor; index++) {
-						const entry = activePlan.entries[index]!;
+						const entry = activePlan.entries[index];
 						const table = "store" in entry ? entry.store : "sealEvidence";
 						const keyBytes = encodeCanonical(entry.key, imageLimits);
 						const del = cachedStatement(writer, "DELETE FROM signing_rows WHERE family=? AND row_key=?").run(
@@ -1197,10 +1194,10 @@ export function nodeRoomSigningRetentionSection(roomFilename: string, store?: un
 						byAddress.set(frame.addressKey, frame.index);
 						continue;
 					}
-					const decoded = decodeCanonical(bytes[frame.index]!, imageLimits) as unknown[];
+					const decoded = decodeCanonical(bytes[frame.index], imageLimits) as unknown[];
 					if (decoded[1] === controlKey) {
-						base = roomRetentionRowDigest(bytes[frame.index]!);
-						controlFrame = bytes[frame.index]!;
+						base = roomRetentionRowDigest(bytes[frame.index]);
+						controlFrame = bytes[frame.index];
 					}
 				}
 				if (base === undefined || controlFrame === undefined) return signingRetentionCorrupt("control-frame");
@@ -1220,7 +1217,7 @@ export function nodeRoomSigningRetentionSection(roomFilename: string, store?: un
 					named.add(id);
 					const index = byAddress.get(id);
 					if (index === undefined) return retentionStale("signing:row-missing");
-					const frame = bytes[index]!;
+					const frame = bytes[index];
 					if (signingRetirementFrameDigest(frame) !== frameDigest) retentionStale("signing:row-changed");
 					const row = (decodeCanonical(frame, imageLimits) as unknown[])[2];
 					if (!codec.plainRecord(row) || row.objectId !== objectId || row.epoch !== key[1])

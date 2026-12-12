@@ -54,7 +54,7 @@ describe("Grid's live state is bounded by its board", () => {
 		for (let placement = 0; placement < 5_000; placement++) {
 			const x = Math.floor(next() * GRID_ZONE_BOARD.width);
 			const y = Math.floor(next() * GRID_ZONE_BOARD.height);
-			const kind = kinds[Math.floor(next() * kinds.length)]!;
+			const kind = kinds[Math.floor(next() * kinds.length)];
 			state = kernel.apply(state, zoneCellPlacement({ x, y, kind }), creatorAuthor).state;
 			// Sampled (an exact encode per placement is the slow part of this test, not of the room).
 			if (placement % 25 === 24) largest = Math.max(largest, stateBytes(state));

@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Inference preserves the original storage owners' public capability types. */
 /* eslint-disable @typescript-eslint/require-await -- Synchronous SQLite acquisition failures must reject the asynchronous SDK factories. */
-import { ROOM_HEAD_IMAGE_LIMITS, type RoomHeadAuthority, type RoomHeadInitialization } from "@ts-drp/storage";
 import { hashDomain } from "@ts-drp/canonical";
 import {
 	createRecoverableFinalitySigner,
@@ -8,13 +7,9 @@ import {
 	signOwnedLocalRequest,
 } from "@ts-drp/keychain/finality";
 import {
-	inspectOwnedGenesisSigningRequest,
-	withAuthoredCreatorSelectionSigningRequest,
-	withAuthoredIdentityChallengeSigningRequest,
-	withAuthoredSourceExpirySigningRequest,
-	type OwnedSigningRequest,
-} from "@ts-drp/protocol-v3/internal/owned-signing-request";
-import { creatorSourceExpiryDigest } from "@ts-drp/protocol-v3/internal/creator-source-expiry";
+	consumeOwnedCreatorPossessionSigningRequest,
+	consumeOwnedCreatorTransportSigningRequest,
+} from "@ts-drp/node/creator-adoption";
 import {
 	consumeOwnedCreatorSelectionSigningRequest,
 	consumeOwnedCreatorSourceExpirySigningRequest,
@@ -24,22 +19,27 @@ import {
 	consumeOwnedLocalSessionTerminalRequest,
 	resolveOwnedLocalSessionTerminalAdmission,
 } from "@ts-drp/node/v3-room";
+import { creatorSourceExpiryDigest } from "@ts-drp/protocol-v3/internal/creator-source-expiry";
 import {
-	consumeOwnedCreatorPossessionSigningRequest,
-	consumeOwnedCreatorTransportSigningRequest,
-} from "@ts-drp/node/creator-adoption";
+	inspectOwnedGenesisSigningRequest,
+	type OwnedSigningRequest,
+	withAuthoredCreatorSelectionSigningRequest,
+	withAuthoredIdentityChallengeSigningRequest,
+	withAuthoredSourceExpirySigningRequest,
+} from "@ts-drp/protocol-v3/internal/owned-signing-request";
+import { ROOM_HEAD_IMAGE_LIMITS, type RoomHeadAuthority, type RoomHeadInitialization } from "@ts-drp/storage";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
+
+import { createSqliteAheDurableStore } from "./index.js";
+import { openDurableJournalStore } from "./internal/durable-host/host.js";
 import {
 	LocalSessionCatalog,
 	type LocalSessionSelector,
 	type SessionStoreFamily,
 } from "./internal/local-session-catalog.js";
 import { LocalSessionLifetime } from "./internal/local-session-lifetime.js";
-
-import { createSqliteAheDurableStore } from "./index.js";
 import { createNodeDurableIssuanceStore } from "./issuance.js";
-import { openDurableJournalStore } from "./internal/durable-host/host.js";
 import { createNodeDurableLiveJournalStore } from "./live-journal.js";
 import {
 	createNodeRoomAheDurableStore,
@@ -53,11 +53,11 @@ import {
 	acquireNodeDisposableSessionAccount,
 	acquireNodeDisposableSessionSigning,
 	createNodeRoomHeadAuthority,
+	type NodeDisposableSessionAccountLease,
+	type NodeRoomHeadAuthority,
 	openNodeDisposableSessionRoomHead,
 	resolveNodeDisposableSessionAccount,
 	withNodeRoomGenesisCreation,
-	type NodeDisposableSessionAccountLease,
-	type NodeRoomHeadAuthority,
 } from "./room-head.js";
 import { openNodeSealEvidenceStore } from "./seal-evidence.js";
 import { openNodeSealVoteStore } from "./seal-vote.js";
@@ -257,9 +257,9 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 				kind: "resume-terminal",
 				directory: root,
 				profile: {
-					slots: options.localSessionSlots!,
-					storeScopes: options.localSessionStoreScopes!,
-					handles: options.localSessionHandles!,
+					slots: selected.slots,
+					storeScopes: selected.storeScopes,
+					handles: selected.handles,
 				},
 				selector: captured,
 			});
@@ -314,9 +314,9 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 			try {
 				if (options.localSessionAccount !== undefined) {
 					const profile = {
-						slots: options.localSessionSlots!,
-						storeScopes: options.localSessionStoreScopes!,
-						handles: options.localSessionHandles!,
+						slots: selected.slots,
+						storeScopes: selected.storeScopes,
+						handles: selected.handles,
 					};
 					accountLease = acquireNodeDisposableSessionAccount(
 						options.localSessionAccount,
@@ -459,10 +459,9 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 					if (challenge !== undefined) {
 						lifetime.assertOwnedPublicKey(challenge.publicKey);
 						const finish = lifetime.enterOwnedSigning(); // Before retained native checks / crypto.
-						let failed = false,
-							primary: unknown;
+						let signature: Uint8Array;
 						try {
-							const signature = await challenge.checkWhile(() =>
+							signature = await challenge.checkWhile(() =>
 								withAuthoredIdentityChallengeSigningRequest(
 									{
 										kind: challenge.kind,
@@ -483,34 +482,29 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 								)
 							);
 							lifetime.assertCurrent();
-							return signature;
-						} catch (cause) {
-							failed = true;
-							primary = cause;
-							throw cause;
-						} finally {
+						} catch (primary) {
 							try {
 								finish();
 							} catch (cleanup) {
-								if (failed)
-									throw new AggregateError(
-										[primary, cleanup],
-										"owned identity challenge and joined local release failed",
-										{ cause: primary }
-									);
-								throw cleanup;
+								throw new AggregateError(
+									[primary, cleanup],
+									"owned identity challenge and joined local release failed",
+									{ cause: primary }
+								);
 							}
+							throw primary;
 						}
+						finish();
+						return signature;
 					}
 					const expiry = consumeOwnedCreatorSourceExpirySigningRequest(request);
 					if (expiry !== undefined) {
 						lifetime.assertOwnedPublicKey(expiry.publicKey);
 						const finish = lifetime.enterOwnedSigning(); // Before retained native checks/crypto.
-						let failed = false,
-							primary: unknown;
+						let signature: Uint8Array;
 						try {
 							// The turn digest is recomputed from the exact receipt, never taken from the admission.
-							const signature = await expiry.checkWhile(() =>
+							signature = await expiry.checkWhile(() =>
 								lifetime.withOwnedSourceExpirySigning(creatorSourceExpiryDigest(expiry.bytes), () =>
 									withAuthoredSourceExpirySigningRequest(
 										{ exactCanonicalReceiptBytes: expiry.bytes, signerPublicKey: expiry.publicKey },
@@ -519,31 +513,26 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 								)
 							);
 							lifetime.assertCurrent();
-							return signature;
-						} catch (cause) {
-							failed = true;
-							primary = cause;
-							throw cause;
-						} finally {
+						} catch (primary) {
 							try {
 								finish();
 							} catch (cleanup) {
-								if (failed)
-									throw new AggregateError([primary, cleanup], "owned source expiry and joined local release failed", {
-										cause: primary,
-									});
-								throw cleanup;
+								throw new AggregateError([primary, cleanup], "owned source expiry and joined local release failed", {
+									cause: primary,
+								});
 							}
+							throw primary;
 						}
+						finish();
+						return signature;
 					}
 					const admitted = consumeOwnedCreatorSelectionSigningRequest(request);
 					if (admitted === undefined) return signOwnedLocalRequest({ signer: signingIdentity.signer, request });
 					lifetime.assertOwnedPublicKey(admitted.publicKey);
 					const finish = lifetime.enterOwnedSigning(); // Before retained native checks/crypto.
-					let failed = false,
-						primary: unknown;
+					let signature: Uint8Array;
 					try {
-						const signature = await admitted.checkWhile(() =>
+						signature = await admitted.checkWhile(() =>
 							lifetime.withOwnedSelectionSigning(admitted.digest, () =>
 								withAuthoredCreatorSelectionSigningRequest(
 									{ exactCanonicalSelectionBytes: admitted.bytes, signerPublicKey: admitted.publicKey },
@@ -552,22 +541,18 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 							)
 						);
 						lifetime.assertCurrent();
-						return signature;
-					} catch (cause) {
-						failed = true;
-						primary = cause;
-						throw cause;
-					} finally {
+					} catch (primary) {
 						try {
 							finish();
 						} catch (cleanup) {
-							if (failed)
-								throw new AggregateError([primary, cleanup], "owned selection and joined local release failed", {
-									cause: primary,
-								});
-							throw cleanup;
+							throw new AggregateError([primary, cleanup], "owned selection and joined local release failed", {
+								cause: primary,
+							});
 						}
+						throw primary;
 					}
+					finish();
+					return signature;
 				},
 				signGenesisRequest: async (
 					request: OwnedSigningRequest,
@@ -579,12 +564,12 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 					const captured = inspectOwnedGenesisSigningRequest(request);
 					if (captured?.genesis === undefined) throw new TypeError("UNTRUSTED_OWNED_GENESIS_REQUEST");
 					lifetime.assertOwnedPublicKey(captured.publicKey);
-					selected.assertOwnedGenesis(selector, captured.genesis.bindingDigest); // Before account-provider effects.
+					const genesis = captured.genesis;
+					selected.assertOwnedGenesis(selector, genesis.bindingDigest); // Before account-provider effects.
 					const release = lifetime.enterOwnedSigning(); // Finite admission before retained provider/signing work.
-					let failed = false,
-						primary: unknown;
+					let signature: Uint8Array;
 					try {
-						const signature = await withNodeRoomGenesisCreation(
+						signature = await withNodeRoomGenesisCreation(
 							accountHead,
 							{
 								scope: {
@@ -595,29 +580,25 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 							},
 							async () => {
 								lifetime.assertCurrent();
-								selected.bindOwnedGenesis(selector, captured.genesis!.bindingDigest);
+								selected.bindOwnedGenesis(selector, genesis.bindingDigest);
 								return lifetime.withOwnedGenesisSigning(captured.digest, () =>
 									signOwnedLocalRequest({ signer: signingIdentity.signer, request })
 								);
 							}
 						);
 						lifetime.assertCurrent();
-						return signature;
-					} catch (cause) {
-						failed = true;
-						primary = cause;
-						throw cause;
-					} finally {
+					} catch (primary) {
 						try {
 							release();
 						} catch (cleanup) {
-							if (failed)
-								throw new AggregateError([primary, cleanup], "owned genesis and local joined release failed", {
-									cause: primary,
-								});
-							throw cleanup;
+							throw new AggregateError([primary, cleanup], "owned genesis and local joined release failed", {
+								cause: primary,
+							});
 						}
+						throw primary;
 					}
+					release();
+					return signature;
 				},
 			});
 			let closed: Promise<void> | undefined;
@@ -731,7 +712,6 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 								initialization.kind === "reopen"
 							),
 			});
-			let bindingLease!: Parameters<typeof consumeOwnedLocalRoomBindingRequest>[1];
 			const lease = Object.freeze({
 				selector,
 				storageHost,
@@ -741,7 +721,7 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 				requiresAuthenticatedDisposition: accountLease !== undefined,
 				bindAuthenticatedRoom: (request: unknown): void => {
 					lifetime.assertCurrent();
-					const admitted = consumeOwnedLocalRoomBindingRequest(request, bindingLease);
+					const admitted = consumeOwnedLocalRoomBindingRequest(request, lease);
 					if (admitted === undefined) {
 						if (accountLease !== undefined || !(request instanceof Uint8Array))
 							throw new Error("DISPOSABLE_SESSION_AUTHENTICATED_ROOM_REQUEST_REQUIRED");
@@ -785,7 +765,7 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 						throw new TypeError("INVALID_LOCAL_SESSION_JOIN");
 					if (accountLease !== undefined) {
 						lifetime.assertCurrent();
-						const admission = consumeOwnedLocalSessionTerminalRequest(request.disposition, bindingLease),
+						const admission = consumeOwnedLocalSessionTerminalRequest(request.disposition, lease),
 							source = resolveOwnedLocalSessionTerminalAdmission(admission);
 						if (request.disposition !== undefined && (admission === undefined || source === undefined))
 							throw new Error("LOCAL_SESSION_PROTOCOL_DISPOSITION_REQUIRED");
@@ -893,7 +873,6 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 					selected.cleanup(selector);
 				},
 			});
-			bindingLease = lease;
 			return lease;
 		},
 	});

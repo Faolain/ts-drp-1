@@ -90,7 +90,7 @@ function openWithDigest(
 	if (!close.ok) throw new Error(close.reason);
 	// The certified cut (a creator that bypassed its own close preparation) and the successor anchor it implies.
 	const cutBytes = patched(close.exactCanonicalCutValueBytes, { blueprintDigest });
-	const cutDigest = hex(hashDomain(REGISTRY.kinds.cutValue!.domain, cutBytes));
+	const cutDigest = hex(hashDomain(REGISTRY.kinds.cutValue.domain, cutBytes));
 	const anchorBytes = patched(fixture.exactCanonicalSuccessorAnchorPreimageBytes, { blueprintDigest, cutDigest });
 	const prepare = modules.seal.prepareSealVote({
 		authority: opened.authority,
@@ -113,7 +113,7 @@ function openWithDigest(
 	if (!commit.ok) throw new Error(commit.reason);
 	const commitQc = independentQc(carrier(commit));
 	const signature = ed25519.sign(
-		hashDomain(REGISTRY.kinds.epochAnchor!.domain, anchorBytes),
+		hashDomain(REGISTRY.kinds.epochAnchor.domain, anchorBytes),
 		hexBytes(CREATOR_PRIVATE_KEY_SEED_HEX)
 	);
 	return modules.creator.openCreatorSuccessorTrust({

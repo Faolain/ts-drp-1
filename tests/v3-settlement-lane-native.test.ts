@@ -1,19 +1,14 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Local test helpers keep their inferred shapes. */
-import { readFileSync } from "node:fs";
 
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { MessageQueueManager } from "@ts-drp/message-queue";
 import { Message, MessageType, V3Envelope } from "@ts-drp/types";
+import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { createGenuinePreparedV3Fixture } from "./fixtures/phase-3a1b-p3/live-fixture.js";
 import { fakeNetwork, recover } from "./fixtures/phase-4b-v3/live-snapshot.js";
-import {
-	activateV3LivePlane,
-	readV3RuntimeOwnerCensus,
-	routeV3RetainedIngress,
-	type V3PlaneHandle,
-} from "../packages/node/src/v3-live.js";
+import { activateV3LivePlane, readV3RuntimeOwnerCensus, routeV3RetainedIngress } from "../packages/node/src/v3-live.js";
 
 // fix/adoption-fence-reserved-input. A creator's adoption issues its mandatory author fence (the room's
 // settlement drain, v3-room issueSettlement). That issue entered the plane through the caller input
@@ -143,10 +138,12 @@ it("received rows fill the plane's input jobs at a roll; the room's own settleme
 
 it("the room's settlement drain issues its fence through the settlement lane", () => {
 	const room = readFileSync(new URL("../packages/node/src/v3-room.ts", import.meta.url), "utf8");
-	expect(room).toContain("await (activeHandle.issueSettlementLocal ?? activeHandle.issueLocal)(localInput);");
+	expect(room).toContain("const handle = activeHandle;");
+	expect(room).toContain("(handle.issueSettlementLocal ?? handle.issueLocal)(localInput);");
+	expect(room).toContain(": await attemptIssue();");
 	const live = readFileSync(new URL("../packages/node/src/v3-live.ts", import.meta.url), "utf8");
 	// Replacements and frontier resolutions are the drain's own work too, and so is a batched
-	// replacement chunk (issueReplacementBatch, perf/settlement-batch-transaction).
-	expect(live.match(/pool: "settlement",/gu)?.length).toBe(3);
+	// replacement chunk and an author sequence gap owed at settlement.
+	expect(live.match(/pool: "settlement",/gu)?.length).toBe(4);
 	expect(live).toContain(': enqueueLocalIssue(registration, input, "settlement"),');
 });

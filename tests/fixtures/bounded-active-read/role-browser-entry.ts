@@ -1,8 +1,9 @@
+import { requiredValue } from "../required-value.js";
 import { database, done, environment, request } from "./browser-owner.js";
 import { check, LIMITS, must, OBJECT, OTHER, payload, ref, stable } from "./contract.js";
-import { createBrowserAheDurableStore } from "../../../packages/storage-browser/dist/src/index.js";
-import type { AheBoundedRecoveryRoleRead } from "../../../packages/storage/dist/src/index.js";
 import { type RoleCase, roleRun, roleSetup } from "./role-contract.js";
+import type { AheBoundedRecoveryRoleRead } from "../../../packages/storage/dist/src/index.js";
+import { createBrowserAheDurableStore } from "../../../packages/storage-browser/dist/src/index.js";
 import {
 	NativeReadReservationOwner,
 	runNativeReservedRead,
@@ -16,7 +17,7 @@ async function heldTailQueue(name: string): Promise<unknown> {
 		foreign = await database(name);
 	const owner = new NativeReadReservationOwner(raw);
 	let held: Awaited<ReturnType<typeof owner.acquire>> | undefined;
-	const descriptor = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "getKey")!;
+	const descriptor = requiredValue(Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "getKey"));
 	const events: string[] = [];
 	let sentinels = 0,
 		recording = false,
@@ -113,8 +114,8 @@ async function heldFuturePoint(name: string, selected: FuturePointCase): Promise
 		running = new Set<IDBTransaction>();
 	const observations: Record<string, unknown>[] = [],
 		nativeErrors = new Set<unknown>();
-	const transactionDescriptor = Object.getOwnPropertyDescriptor(IDBDatabase.prototype, "transaction")!;
-	const getKeyDescriptor = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "getKey")!;
+	const transactionDescriptor = requiredValue(Object.getOwnPropertyDescriptor(IDBDatabase.prototype, "transaction"));
+	const getKeyDescriptor = requiredValue(Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "getKey"));
 	let current: IDBTransaction | undefined, parent: { children: number } | undefined;
 	let afterPoint: ((event: Event, request: IDBRequest) => void) | undefined, afterAdmission: (() => void) | undefined;
 	let callbackFailure: unknown,
@@ -167,7 +168,7 @@ async function heldFuturePoint(name: string, selected: FuturePointCase): Promise
 			const add = request.addEventListener;
 			Reflect.apply(add, request, [
 				"error",
-				() => {
+				(): void => {
 					nativeErrors.add(request.error);
 				},
 				{ once: true },
@@ -225,7 +226,7 @@ async function heldFuturePoint(name: string, selected: FuturePointCase): Promise
 		const reservation = await owner.acquireNativeReadReservation({ objectId: OBJECT });
 		reservations.push(reservation);
 		check(current, "actual original native reservation observed");
-		return { reservation, transaction: current, count: counts.get(current)! };
+		return { reservation, transaction: current, count: requiredValue(counts.get(current)) };
 	};
 	const observe = (reservation: Reservation): Promise<PromiseSettledResult<void>> => {
 		admitted++;
@@ -248,7 +249,7 @@ async function heldFuturePoint(name: string, selected: FuturePointCase): Promise
 		const first = await acquire();
 		if (selected === "burst-and-completed-boundary") {
 			const injected: { boundary?: Record<string, unknown>; fresh?: Promise<PromiseSettledResult<void>> } = {};
-			afterPoint = (event, request) => {
+			afterPoint = (event, request): void => {
 				injected.boundary = { trusted: event.isTrusted, readyState: request.readyState, admitted, settled };
 				// This is after the native success callback returned but still inside
 				// its synchronous listener wrapper, before any promise continuation.
@@ -282,7 +283,7 @@ async function heldFuturePoint(name: string, selected: FuturePointCase): Promise
 			check(Number(first.count.points) === 1, "first sequential point");
 			await first.reservation.check();
 			check(Number(first.count.points) === 2, "completed point is not reused sequentially");
-			const parallel = await acquire(other!);
+			const parallel = await acquire(requiredValue(other));
 			check(parallel.transaction !== first.transaction, "other store has a distinct original native view");
 			await Promise.all([first.reservation.check(), parallel.reservation.check()]);
 			check(
@@ -340,7 +341,7 @@ async function heldFuturePoint(name: string, selected: FuturePointCase): Promise
 				},
 				{ once: true }
 			);
-			afterAdmission = () => {
+			afterAdmission = (): void => {
 				admissionBoundary = settled;
 				check(!writerStarted && !terminal, "foreign writer is excluded while original native points are in flight");
 				running.delete(first.transaction);
@@ -468,7 +469,7 @@ async function heldCaptureOverlap(name: string, selected: CaptureOverlapCase): P
 	const descriptors = new Map<string, PropertyDescriptor>(),
 		blobGets = new Map<string, number>();
 	const observations: Record<string, unknown>[] = [];
-	const transactionDescriptor = Object.getOwnPropertyDescriptor(IDBDatabase.prototype, "transaction")!;
+	const transactionDescriptor = requiredValue(Object.getOwnPropertyDescriptor(IDBDatabase.prototype, "transaction"));
 	let metadataGets = 0,
 		generationGets = 0,
 		headGets = 0;
@@ -485,7 +486,7 @@ async function heldCaptureOverlap(name: string, selected: CaptureOverlapCase): P
 		if (selected === "optional-corruption" || selected === "optional-oversize") {
 			const original = payload(6),
 				bytes = selected === "optional-oversize" ? payload(6, 65537) : original.slice();
-			if (selected === "optional-corruption") bytes[0] = bytes[0]! ^ 255;
+			if (selected === "optional-corruption") bytes[0] = bytes[0] ^ 255;
 			const transaction = raw.transaction("blobs", "readwrite"),
 				terminal = done(transaction);
 			transaction.objectStore("blobs").put({ digest: ref(original).digest, bytes });
@@ -507,7 +508,7 @@ async function heldCaptureOverlap(name: string, selected: CaptureOverlapCase): P
 			},
 		});
 		for (const method of ["get", "openKeyCursor"]) {
-			const descriptor = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, method)!;
+			const descriptor = requiredValue(Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, method));
 			descriptors.set(method, descriptor);
 			Object.defineProperty(IDBObjectStore.prototype, method, {
 				...descriptor,
@@ -540,20 +541,20 @@ async function heldCaptureOverlap(name: string, selected: CaptureOverlapCase): P
 			beforeGenerations = generationGets,
 			beforeHeads = headGets,
 			beforeGets = new Map(blobGets);
-		const borrowed = reader.blobs[0]!,
+		const borrowed = reader.blobs[0],
 			original = borrowed.bytes.slice();
-		if (selected === "borrowed-mutation") borrowed.bytes[0] = borrowed.bytes[0]! ^ 255;
+		if (selected === "borrowed-mutation") borrowed.bytes[0] = borrowed.bytes[0] ^ 255;
 		if (selected === "replacement-corruption") {
 			await held.release();
 			held = undefined;
 			const corrupt = original.slice();
-			corrupt[0] = corrupt[0]! ^ 255;
+			corrupt[0] = corrupt[0] ^ 255;
 			const transaction = raw.transaction("blobs", "readwrite"),
 				terminal = done(transaction);
 			transaction.objectStore("blobs").put({ digest: borrowed.ref.digest, bytes: corrupt });
 			await terminal;
 			held = await store.acquireNativeReadReservation({ objectId: OBJECT });
-		} else if (selected === "abort") nativeTransaction!.abort();
+		} else if (selected === "abort") requiredValue(nativeTransaction).abort();
 		const admission = await readAdmission(selected === "foreign-object" ? OTHER : OBJECT);
 		const reusedMaterialGets = reader.blobs.map((blob) => ({
 			digest: blob.ref.digest,
@@ -637,7 +638,7 @@ async function heldCaptureOverlap(name: string, selected: CaptureOverlapCase): P
 async function heldRoleCurrency(name: string, selected: HeldCurrencyCase): Promise<unknown> {
 	const store = await createBrowserAheDurableStore({ databaseName: name }),
 		raw = await database(name);
-	const transactionDescriptor = Object.getOwnPropertyDescriptor(IDBDatabase.prototype, "transaction")!;
+	const transactionDescriptor = requiredValue(Object.getOwnPropertyDescriptor(IDBDatabase.prototype, "transaction"));
 	const descriptors = new Map<string, PropertyDescriptor>();
 	let nativeReads = 0,
 		blobReads = 0,
@@ -673,7 +674,7 @@ async function heldRoleCurrency(name: string, selected: HeldCurrencyCase): Promi
 		},
 	});
 	for (const method of ["get", "getAllKeys", "openCursor", "openKeyCursor"]) {
-		const descriptor = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, method)!;
+		const descriptor = requiredValue(Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, method));
 		descriptors.set(method, descriptor);
 		Object.defineProperty(IDBObjectStore.prototype, method, {
 			...descriptor,
@@ -686,10 +687,17 @@ async function heldRoleCurrency(name: string, selected: HeldCurrencyCase): Promi
 			},
 		});
 	}
-	const currency = async (label: string) => {
+	const currency = async (
+		label: string
+	): Promise<{
+		label: string;
+		result: Awaited<ReturnType<AheBoundedRecoveryRoleRead["checkCurrency"]>>;
+		nativeReads: number;
+		blobReads: number;
+	}> => {
 		nativeReads = 0;
 		blobReads = 0;
-		const result = await captured!.checkCurrency();
+		const result = await requiredValue(captured).checkCurrency();
 		const observation = { label, result, nativeReads, blobReads };
 		observations.push(observation);
 		return observation;
@@ -701,7 +709,7 @@ async function heldRoleCurrency(name: string, selected: HeldCurrencyCase): Promi
 		captured = must(await store.acquireBoundedRecoveryRoleRead({ objectId: OBJECT, limits: LIMITS }));
 		check(captured.blobs.length > 1, "nonempty shared recovery union captured");
 		if (selected === "repeat-and-mutation") {
-			const blob = captured.blobs[0]!,
+			const blob = captured.blobs[0],
 				original = blob.bytes.slice();
 			writer = raw.transaction("blobs", "readwrite");
 			writerJoined = done(writer);
@@ -716,7 +724,7 @@ async function heldRoleCurrency(name: string, selected: HeldCurrencyCase): Promi
 				check(observed.nativeReads === 0 && observed.blobReads === 0, "no duplicate whole census/material recapture");
 				check(!writerStarted, "real foreign writer remains excluded before held release");
 			}
-			blob.bytes[0] = blob.bytes[0]! ^ 255;
+			blob.bytes[0] = blob.bytes[0] ^ 255;
 			const altered = await currency("borrowed-mutation");
 			check(
 				!altered.result.ok && altered.result.reason === "READ_STALE_ROLE_VIEW",
@@ -737,7 +745,7 @@ async function heldRoleCurrency(name: string, selected: HeldCurrencyCase): Promi
 				replaced.result.ok && replaced.nativeReads > 0 && replaced.blobReads > 0,
 				"different hold requires original full recapture"
 			);
-			const blob = captured.blobs[0]!,
+			const blob = captured.blobs[0],
 				original = blob.bytes.slice();
 			writer = raw.transaction("blobs", "readwrite");
 			writerJoined = done(writer);
@@ -752,7 +760,7 @@ async function heldRoleCurrency(name: string, selected: HeldCurrencyCase): Promi
 				"second check uses ONLY freshly fully qualified same native exclusion"
 			);
 			check(!writerStarted, "new native hold still physically excludes independent writer");
-			blob.bytes[0] = blob.bytes[0]! ^ 255;
+			blob.bytes[0] = blob.bytes[0] ^ 255;
 			const borrowed = await currency("new-hold-borrowed-mutation");
 			check(
 				!borrowed.result.ok && borrowed.result.reason === "READ_STALE_ROLE_VIEW" && borrowed.nativeReads === 0,
@@ -790,7 +798,7 @@ async function heldRoleCurrency(name: string, selected: HeldCurrencyCase): Promi
 			await reservation.release();
 			reservation = undefined;
 			const corrupt = blob.bytes.slice();
-			corrupt[0] = corrupt[0]! ^ 255;
+			corrupt[0] = corrupt[0] ^ 255;
 			const tx = raw.transaction("blobs", "readwrite"),
 				terminal = done(tx);
 			tx.objectStore("blobs").put({ digest: blob.ref.digest, bytes: corrupt });

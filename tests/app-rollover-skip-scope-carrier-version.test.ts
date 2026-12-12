@@ -3,8 +3,8 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import type { SnapshotChunkProtocolPort, SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
 import { afterEach, expect, it } from "vitest";
 
-import * as current from "../packages/node/src/internal/creator-successor-transport.js";
 import * as previous from "./fixtures/creator-successor-transport-cf77f260.js";
+import * as current from "../packages/node/src/internal/creator-successor-transport.js";
 
 // fix/skip-scope-carrier, cross-version probe. A member making a skip install asks the creator for
 // the departed scope's carrier on a new request kind (creator-successor-departed-request v1). Both

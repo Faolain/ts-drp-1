@@ -1531,7 +1531,15 @@ function retirementControlFields<O, I, R, S, A, C>(
 		active: A;
 		completed: C;
 	}>
-) {
+): {
+	kind: "snapshot-retirement-control-1";
+	objectId: O;
+	incarnation: I;
+	revision: R;
+	sequence: S;
+	active: A;
+	completed: C;
+} {
 	return {
 		kind: "snapshot-retirement-control-1" as const,
 		objectId: input.objectId,

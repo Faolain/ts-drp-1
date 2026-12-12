@@ -18,9 +18,9 @@ import {
 	waitForV3RoomStartupForDiagnostics,
 } from "../../../examples/v3-room/src/index.js";
 import { createRecoverableFinalitySigner } from "../../../packages/keychain/src/finality.js";
-import { awaitNativeWriterFree } from "../../../packages/storage-node/src/internal/native-writer-gate.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
 import { createNodeV3RoomStorageHost } from "../../../packages/storage-node/src/v3-room-host.js";
+import { openIssuanceForRead } from "../native-issuance-read.js";
 import { fakeNetwork } from "../phase-4b-v3/live-snapshot.js";
 import { directories, heads, hex, required, rooms } from "../track-m/room-retention-fixture.js";
 
@@ -33,9 +33,6 @@ import { directories, heads, hex, required, rooms } from "../track-m/room-retent
 // deliver rows; they never change an argument or a result. Rows can be
 // delivered as gossip (through the plane's message queue) or as retained history (straight
 // to the plane's input pool), as the genuine room transport delivers them.
-
-/** The delivery read's wait for an in-process holder of the issuance writer reservation. */
-const DELIVERY_WRITER_WAIT_MS = 10_000;
 
 const defaultParameters = Object.freeze({
 	maxDependencies: 16,
@@ -95,7 +92,7 @@ export async function readinessHoldRoom(
 		/** The shipped zone's per-epoch admission policy factory (Grid wires outcome-commit's). */
 		createOperationAdmissionPolicy?: CreateV3RoomSessionInput["createOperationAdmissionPolicy"];
 		/** Replaces parts of every peer's zone application (for example, its resource bound reader). */
-		wrapApplication?: (zone: ReturnType<typeof createV3ZoneApplication>) => ReturnType<typeof createV3ZoneApplication>;
+		wrapApplication?(zone: ReturnType<typeof createV3ZoneApplication>): ReturnType<typeof createV3ZoneApplication>;
 		/**
 		 * False: every peer runs without the scheduled lull (`recoveryPoolScheduledLull: false`), for a
 		 * test whose path is the unscheduled one. Unset keeps the SDK default.
@@ -170,7 +167,7 @@ export async function readinessHoldRoom(
 			presentation?(event: unknown): void;
 			floor?: FloorHooks;
 			/** Observes each projection the room reports (it may deliver rows; it changes nothing). */
-			onProjection?: (peer: HookPeer) => void;
+			onProjection?(peer: HookPeer): void;
 			/**
 			 * This peer's own displacement policies (the trusted local room policy, not signed),
 			 * replacing the application's for the given actions.
@@ -180,14 +177,14 @@ export async function readinessHoldRoom(
 			 * Sees this peer's network node before its room session opens (for example, to bind a
 			 * reopened creator to an existing successor link before its startup serving begins).
 			 */
-			onNetwork?: (networkNode: DRPNetworkNode) => void;
+			onNetwork?(networkNode: DRPNetworkNode): void;
 			/** Opens this peer on another object of the room (for example, a migration target). */
 			room?: Readonly<{ invite: typeof invite; objectId: string }>;
 			/**
 			 * The test's own wrapper of this peer's storage host (for example, to inject a storage
 			 * fault); unlike the hooks above, it may change results.
 			 */
-			host?: (host: V3RoomStorageHost) => V3RoomStorageHost;
+			host?(host: V3RoomStorageHost): V3RoomStorageHost;
 			/** Optional SB9 rollout options passed straight to createV3RoomSession. */
 			authorSequenceBlocksRollout?: boolean;
 			memberSequenceBlocksSupport?(): ReadonlySet<string>;
@@ -195,11 +192,11 @@ export async function readinessHoldRoom(
 			 * The test's own wrapper of this peer's vertex signer (for example, to fail one signature);
 			 * it may change results. `sign` is the peer's genuine Ed25519 signer.
 			 */
-			sign?: (
+			sign?(
 				digest: Uint8Array,
 				request: unknown,
 				sign: (digest: Uint8Array) => Promise<Uint8Array>
-			) => Promise<Uint8Array>;
+			): Promise<Uint8Array>;
 		}> = {}
 	) => {
 		const identity = required(identities[index]);
@@ -267,17 +264,28 @@ export async function readinessHoldRoom(
 					},
 				})
 			: storageHost;
-		const input: CreateV3RoomSessionInput<ReturnType<typeof application.projectAcceptedOperations>> = {
-			application:
-				openOptions.policies === undefined
-					? application
+		let peerApplication = application;
+		if (openOptions.policies !== undefined) {
+			const displacementPolicies = Object.freeze({
+				...application.displacementPolicies,
+				...openOptions.policies,
+			}) as typeof application.displacementPolicies;
+			// Manual review requires the source to remain available for the reviewer's decision.
+			const actions = application.writeBehindOperationActions;
+			peerApplication = {
+				...application,
+				displacementPolicies,
+				...(actions === undefined
+					? {}
 					: {
-							...application,
-							displacementPolicies: Object.freeze({
-								...application.displacementPolicies,
-								...openOptions.policies,
-							}) as typeof application.displacementPolicies,
-						},
+							writeBehindOperationActions: Object.freeze(
+								actions.filter((action) => displacementPolicies[action] !== "manual-review")
+							),
+						}),
+			};
+		}
+		const input: CreateV3RoomSessionInput<ReturnType<typeof application.projectAcceptedOperations>> = {
+			application: peerApplication,
 			storageHost: openOptions.host === undefined ? peerHost : openOptions.host(peerHost),
 			author: identity.author,
 			...(index === 0
@@ -440,33 +448,15 @@ export async function readinessHoldRoom(
 		await opened.floor.close();
 		heads.delete(opened.floor);
 	};
-	const publishedAfter = async (index: number, after: number | null, scopeObjectId = objectId) => {
-		// The room's own walks (its scheduled lull's native read reservation, an issue job) hold this
-		// store's writer reservation across host turns, and node:sqlite cannot wait for a holder in
-		// this same thread: a second connection's admission fails busy. The delivery read waits on the
-		// in-process writer gate first, as the room's own writers do, and opens before any await.
-		const name = `peer-${index}`;
-		const issuanceFile =
-			storageLayout === "room-database"
-				? `${join(
-						directory,
-						`${createHash("sha256")
-							.update(JSON.stringify(["room-database", name]))
-							.digest("hex")}.sqlite`
-					)}.issuance.rsv.lock`
-				: `${join(
-						directory,
-						`${createHash("sha256")
-							.update(JSON.stringify(["issuance", name]))
-							.digest("hex")}.sqlite`
-					)}.drp-issuance-v1.sqlite`;
-		if (!(await awaitNativeWriterFree(issuanceFile, DELIVERY_WRITER_WAIT_MS)))
-			throw new Error(`TRACK_X_DELIVERY_WRITER_HELD ${name}`);
+	const openIssuance = (index: number) => {
 		const readHost =
 			storageLayout === "room-database"
 				? createNodeV3RoomStorageHost({ directory, initialization: () => "reopen", storageLayout })
 				: storageHost;
-		const store = await readHost.openIssuance(name);
+		return openIssuanceForRead(readHost, directory, `peer-${index}`, storageLayout);
+	};
+	const publishedAfter = async (index: number, after: number | null, scopeObjectId = objectId) => {
+		const store = await openIssuance(index);
 		try {
 			const author = required(identities[index]).author;
 			return await store.readOutboxPage({
@@ -486,6 +476,7 @@ export async function readinessHoldRoom(
 		invite,
 		material,
 		host: { storageHost },
+		openIssuance,
 		open,
 		stop,
 		publishedAfter,

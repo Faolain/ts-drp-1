@@ -2,6 +2,7 @@
 import { afterEach, expect, it } from "vitest";
 
 import type { LongRoomOptions, WireRow } from "./fixtures/canvas-chat-lull/long-room-driver.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { openTrackZRoom, type ProofEvent, type TrackZRoom } from "./fixtures/track-z/default-room.js";
 
 // RED first (R0): a member's completed lull asks for retained history once, and only when the plane
@@ -50,7 +51,7 @@ it("a member's completed lull asks for retained history once, and only after a r
 	const room = await openTrackZRoom(options, "default", { singleRetainedRequest: true });
 	rooms.add(room);
 	const events = room.events.recipient;
-	const requests = () => room.recipient.retainedRequests!();
+	const requests = () => requiredValue(room.recipient.retainedRequests).call(room.recipient);
 	const delivered: [number | null, number | null] = [null, null];
 	const flush = async (from: 0 | 1) => {
 		const source = from === 0 ? room.creator : room.recipient;
@@ -114,8 +115,8 @@ it("a member's completed lull asks for retained history once, and only after a r
 		installedAt = events.length;
 		await room.recipient.install(exported.offer);
 		if (filler !== undefined && refusedRow !== undefined) {
-			room.recipient.inject!([filler], QUEUE);
-			room.recipient.inject!([refusedRow], 1);
+			requiredValue(room.recipient.inject).call(room.recipient, [filler], QUEUE);
+			requiredValue(room.recipient.inject).call(room.recipient, [refusedRow], 1);
 		}
 		expect(await room.recipient.authorityEpoch()).toBe(epoch + 1);
 		if (refusedRow !== undefined && epoch === REFUSE_AT)

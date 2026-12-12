@@ -18,7 +18,7 @@
 	},
 	"files": [
 		"child.ts",
-		"pull.test.ts",
+		"pull.fixture.ts",
 		"vitest.config.mts",
 		"vitest.workspace.ts",
 		"vitest.red.config.mts",

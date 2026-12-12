@@ -36,12 +36,12 @@ function creatorRoom(profileId: "creator-trusted-v1" | "creator-trusted-settleme
 		// A real session has no successor authority in its genesis epoch.
 		authority: () => (epoch === 0 ? null : ({ epoch, objectId: OBJECT, profileId } as never)),
 		issue: () => Promise.resolve() as never,
-		sealEpoch: async () => ({ epoch, successorEpoch: epoch + 1 }) as never,
-		adoptCreatorSuccessor: async () => {
+		sealEpoch: () => Promise.resolve({ epoch, successorEpoch: epoch + 1 } as never),
+		adoptCreatorSuccessor: () => {
 			epoch++;
-			return undefined as never;
+			return Promise.resolve(undefined as never);
 		},
-		exportCreatorSuccessor: async () => ({ epoch }) as never,
+		exportCreatorSuccessor: () => Promise.resolve({ epoch } as never),
 	};
 	return { room, epoch: () => epoch };
 }

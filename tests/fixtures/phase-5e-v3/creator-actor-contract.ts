@@ -94,12 +94,30 @@ export const EXPECTED_SCHEMA_V3 = Object.freeze({
 export const EXACT_VOTE_TRANSACTION_STORES = Object.freeze(["signerState", "storageMeta", "voteOutbox", "voteSlots"]);
 
 export const EXPECTED_EXPORTS = Object.freeze({
-	creator: Object.freeze(["createCreatorSealActor"]),
+	creator: Object.freeze([
+		"acquireCreatorSigningDependenciesForPreparation",
+		"createCreatorSealActor",
+		"createCreatorSigningRecoveryOwner",
+		"creatorCloseSigningPhaseFields",
+		"creatorCloseSigningQcSummaryFields",
+		"creatorCloseSigningStoredCarrierFields",
+		"creatorCloseSigningVotePreimageFields",
+		"creatorPristineSigningSourceMatchesForSizing",
+		"creatorQ1SealQcFields",
+		"creatorQ1SealVoteFields",
+		"readCreatorCloseSigningFramesForSizing",
+		"reconstructCreatorFinalizedEvidence",
+		"resolveCreatorSigningRecoveryOwner",
+		"verifyCreatorFinalizedEvidence",
+	]),
 	evidence: Object.freeze(["openBrowserSealEvidenceStore"]),
 	finality: Object.freeze([
+		"acquireFinalitySigningExclusion",
 		"createRecoverableFinalitySigner",
+		"retireRecoverableFinalitySigner",
 		"signCreatorAnchorRequest",
 		"signCreatorIssuanceRetirementRequest",
+		"signOwnedLocalRequest",
 		"signSealRegisteredDigest",
 	]),
 });

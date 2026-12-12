@@ -19,6 +19,7 @@ export type SnapshotPullFailureCode =
 
 export interface SnapshotChunkProtocolStream {
 	readonly peerId: string;
+	readonly connection?: Readonly<{ id: string; multiaddr: string; limited: boolean; protocol: string }>;
 	abort(reason?: Error): void;
 	close(): Promise<void>;
 	read(maxBytes: number, options: Readonly<{ readonly signal: AbortSignal }>): Promise<Uint8Array>;
@@ -35,7 +36,10 @@ export interface SnapshotChunkProtocolPort {
 
 export interface SnapshotChunkProtocolModule {
 	readonly SNAPSHOT_CHUNK_PROTOCOL: "/ts-drp/v3/snapshot-chunk/1.0.0";
-	createSnapshotChunkProtocolPort(networkNode: DRPNetworkNode): SnapshotChunkProtocolPort;
+	createSnapshotChunkProtocolPort(
+		networkNode: DRPNetworkNode,
+		protocol?: "/ts-drp/v3/creator-successor/1.0.0"
+	): SnapshotChunkProtocolPort;
 }
 
 export interface SnapshotPeerAuthorization {
@@ -44,6 +48,8 @@ export interface SnapshotPeerAuthorization {
 }
 
 export interface SnapshotTransferStats {
+	readonly selectedConnections: readonly NonNullable<SnapshotChunkProtocolStream["connection"]>[];
+	readonly connectionObservationsTruncated: boolean;
 	readonly attemptedPeers: readonly string[];
 	readonly exactReceivedBytes: number;
 	readonly fetchedIndices: readonly number[];
@@ -73,7 +79,28 @@ export interface SnapshotActivationResult {
 	readonly reference: SnapshotTransferResult["reference"];
 }
 
+type DecodeSnapshotPayload = (
+	compressedBytes: Uint8Array,
+	options: Readonly<{ readonly expectedPayloadDigest: string; readonly maxDecompressedBytes: number }>
+) => {
+	readonly aclDigest: string;
+	readonly applicationStateDigest: string;
+	readonly canonicalV1PayloadBytes: Uint8Array;
+	readonly canonicalV1PayloadDigest: string;
+};
+
+interface ColumnarDecodeOptions {
+	readonly maxDecompressedBytes?: number;
+	readonly decodePayload?: DecodeSnapshotPayload;
+}
+
 export interface V3SnapshotTransferOwner {
+	receiveBytes(
+		input: Omit<
+			Parameters<V3SnapshotTransferOwner["receive"]>[0],
+			"capability" | "messageQueueManager" | "networkNode" | "onAdmittedVertex"
+		>
+	): Promise<Omit<SnapshotTransferResult, "verified">>;
 	activateSmallSnapshot(
 		input: Readonly<{
 			readonly expectedApplicationStateDigest: string;
@@ -84,8 +111,10 @@ export interface V3SnapshotTransferOwner {
 	close(): Promise<void>;
 	receive(
 		input: Readonly<{
+			readonly acceptedSchemaVersions?: readonly number[];
 			readonly authorization: SnapshotPeerAuthorization;
 			readonly capability: object;
+			readonly columnarV2?: ColumnarDecodeOptions;
 			readonly descriptors: readonly SnapshotChunkDescriptor[];
 			readonly exactCanonicalManifestBytes: Uint8Array;
 			readonly expectedManifestDigest: string;
@@ -99,6 +128,9 @@ export interface V3SnapshotTransferOwner {
 	): Promise<SnapshotTransferResult>;
 	serve(
 		input: Readonly<{
+			control?(stream: SnapshotChunkProtocolStream, request: Uint8Array): Promise<boolean>;
+			onServed?(peerId: string, indices: readonly number[]): void;
+			readonly acceptedSchemaVersions?: readonly number[];
 			readonly authorization: SnapshotPeerAuthorization;
 			readonly descriptors: readonly SnapshotChunkDescriptor[];
 			readonly exactCanonicalManifestBytes: Uint8Array;

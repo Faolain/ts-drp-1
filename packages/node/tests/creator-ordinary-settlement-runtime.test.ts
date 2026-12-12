@@ -1,26 +1,29 @@
-import { readFileSync } from "node:fs";
 import * as canonical from "@ts-drp/canonical";
+import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
+import * as canonicalExact from "@ts-drp/canonical/exact";
+import type { DurableIssueScope } from "@ts-drp/issuance-store";
+import { readFileSync } from "node:fs";
+import * as ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
+import * as canonicalKeyWidth from "../../issuance-store/src/canonical-key-width.js";
 import {
 	copySettlementPlan,
 	settlementReplacementLastLogicalTimeFromPreimage,
 } from "../../issuance-store/src/contract.js";
 import * as contract from "../../issuance-store/src/contract.js";
-import * as issuanceTypes from "../../issuance-store/src/types.js";
-import * as preimageHeader from "../../issuance-store/src/preimage-header.js";
-import * as verifiedOnce from "../../issuance-store/src/verified-once.js";
-import * as canonicalKeyWidth from "../../issuance-store/src/canonical-key-width.js";
 import * as potentialEntryWidth from "../../issuance-store/src/potential-entry-width.js";
-import * as settlementReserveWidth from "../../issuance-store/src/settlement-reserve-width.js";
+import * as preimageHeader from "../../issuance-store/src/preimage-header.js";
 import {
 	captureIssuanceNativeSignInput,
 	issuanceUnsignedSuccessorFenceRevisionDeltas,
 	issuanceUnsignedSuccessorFenceWidths,
 } from "../../issuance-store/src/retirement.js";
+import * as settlementReserveWidth from "../../issuance-store/src/settlement-reserve-width.js";
+import * as issuanceTypes from "../../issuance-store/src/types.js";
+import * as verifiedOnce from "../../issuance-store/src/verified-once.js";
 import { readCreatorOrdinaryPreimageCapacityForSizing } from "../src/internal/creator-closed-rollback-data.js";
-import * as ts from "typescript";
-import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
-import * as canonicalExact from "@ts-drp/canonical/exact";
-import { describe, expect, it } from "vitest";
 
 // Actual owner bodies, controlled lifetime/current-registration responses and
 // real original codec/plan primitives. These do not mint nominal native holds
@@ -40,7 +43,7 @@ function declaration(name: string): string {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const code = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${code}`)(bindings) as T;
 }
@@ -66,9 +69,12 @@ const common = {
 	canonicalValuesEqual,
 	AUTHOR_FENCE_ACTION: "$drp.author-fence.v1",
 	copySettlementPlan,
-	sameBytes: (a: Uint8Array, b: Uint8Array) => compareBytes(a, b) === 0,
+	sameBytes: (a: Uint8Array, b: Uint8Array): boolean => compareBytes(a, b) === 0,
 };
-const shared = execute<{ frontier: Function; preview: Function }>(
+const shared = execute<{
+	frontier(input: Record<string, unknown>): readonly [string, number, number | null];
+	preview(input: Record<string, unknown>): { plan: { entries: readonly unknown[] }; checkPreview(): boolean };
+}>(
 	`${declaration("deriveCreatorAuthorSettlementFrontier")}
 	${declaration("previewCreatorOrdinarySuccessorSettlement")}
 	return {frontier: deriveCreatorAuthorSettlementFrontier, preview: previewCreatorOrdinarySuccessorSettlement};`,
@@ -76,7 +82,12 @@ const shared = execute<{ frontier: Function; preview: Function }>(
 );
 const scope = { objectId: "room", author: "f".repeat(64) },
 	anchor = "a".repeat(64);
-function preimage(sequence: number, epoch = 0, author = scope.author, operation: object = { action: "placeBlock" }) {
+function preimage(
+	sequence: number,
+	epoch = 0,
+	author = scope.author,
+	operation: object = { action: "placeBlock" }
+): Uint8Array<ArrayBufferLike> {
 	return encodeCanonical({
 		kind: "drp-vertex",
 		protocolMajor: 3,
@@ -90,7 +101,59 @@ function preimage(sequence: number, epoch = 0, author = scope.author, operation:
 		operation,
 	});
 }
-function fixture(epoch = 0, received = false) {
+type Plan = {
+	scope: typeof scope;
+	revision: number;
+	fenceSequence: number | null;
+	entries: { disposition: string; replacementSequence: number | null }[];
+};
+type PreviewInput = { priorPlan: Plan | null; minimumLogicalTime: number };
+type PreviewResult = { plan: Plan; fenceLogicalTime: number; continuationLogicalTime: number };
+interface CapacityReader {
+	readOrdinarySettlementCapacity(
+		bytes: Uint8Array,
+		preview: (input: PreviewInput) => PreviewResult
+	):
+		| {
+				successorFenceCount: number;
+				canonicalSuccessorFencePreimageByteLength: number;
+				nativeControlRevisionDelta: number;
+		  }
+		| undefined;
+	revokeSourceData(): void;
+}
+interface NativeRows {
+	lineages: (typeof scope & {
+		next: number;
+		exhausted: boolean;
+		prunedThroughAuthorSequence: null;
+		pendingUnsigned?: object;
+	})[];
+	issued: (typeof scope & {
+		authorSequence: number;
+		canonicalPreimageBytes: Uint8Array;
+		digest?: Uint8Array;
+		signature?: Uint8Array;
+	})[];
+	outbox: (typeof scope & { authorSequence: number; digest: Uint8Array; publishState: string })[];
+	plans: (Pick<Plan, "scope" | "entries"> & Partial<Plan>)[];
+}
+type NativeCapture = { rows: NativeRows; control: { active: object | null; revision: number } | null };
+function fixture(
+	epoch = 0,
+	received = false
+): {
+	api: CapacityReader;
+	state: { revoked: boolean; checks: number; callbacks: number; available: boolean };
+	facts: object;
+	rows: NativeRows;
+	plan: Plan;
+	native: NativeCapture;
+	enrolled: { sourceIdentity: object };
+	registration: { graphVersion: number };
+	unsigned: Uint8Array;
+	preview(input: PreviewInput): PreviewResult;
+} {
 	const sequence = epoch === 0 ? 0 : 3,
 		unsigned = preimage(received ? 7 : sequence, epoch, received ? "e".repeat(64) : scope.author),
 		sourceIdentity = {},
@@ -98,14 +161,14 @@ function fixture(epoch = 0, received = false) {
 		machineIdentity = {},
 		child = {},
 		graphVersion = 2;
-	const plan: any = { scope, revision: 0, fenceSequence: null, entries: [] };
-	const rows: any = {
+	const plan: Plan = { scope, revision: 0, fenceSequence: null, entries: [] };
+	const rows: NativeRows = {
 		lineages: [{ ...scope, next: received ? sequence : sequence, exhausted: false, prunedThroughAuthorSequence: null }],
 		issued: [],
 		outbox: [],
 		plans: [plan],
 	};
-	const registration: any = {
+	const registration = {
 		issuanceScope: scope,
 		graphVersion,
 		blueprintMachine: machine,
@@ -131,7 +194,7 @@ function fixture(epoch = 0, received = false) {
 		registration.closeVertices.set(key, { kind: "drp-vertex", operation: { action: "placeBlock" } });
 	}
 	const candidateDigest = Buffer.from(hashDomain("ts-drp/vertex/v3", unsigned)).toString("hex"),
-		enrolled: any = {
+		enrolled = {
 			unsignedBytes: unsigned.slice(),
 			sourceIdentity,
 			machine,
@@ -147,16 +210,16 @@ function fixture(epoch = 0, received = false) {
 			},
 		};
 	const state = { revoked: false, checks: 0, callbacks: 0, available: true },
-		native: any = { rows, control: null };
-	const facts: any = {
+		native: NativeCapture = { rows, control: null };
+	const facts = {
 		currentDimensions: enrolled,
 		receivedAppend: received ? {} : undefined,
-		check: () => {
+		check: (): void => {
 			state.checks++;
 			if (state.revoked) throw new Error("original-runtime-revoked");
 		},
 	};
-	const api = execute<any>(
+	const api = execute<CapacityReader>(
 		`${["deriveCreatorAuthorSettlementFrontier", "previewCreatorOrdinarySuccessorSettlement", "settlementOwnRowClass"].map(declaration).join("\n")}
 		// Controlled invocation DATA, not a source/replacement capability. The
 		// separate source-linked controls exercise original capture/verifier bodies.
@@ -176,7 +239,8 @@ function fixture(epoch = 0, received = false) {
 			currentJournalCapture: [],
 			creatorOrdinaryIssuanceSourceIdentity: () => sourceIdentity,
 			settlementProfileFor: (profile: string) => (profile === "creator-trusted-settlement-v1" ? "v1" : "none"),
-			sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
+			sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+				a.objectId === b.objectId && a.author === b.author,
 			ordinaryPreviewAppendCandidate: (_owner: unknown, bytes: Uint8Array) =>
 				captureIssuanceNativeSignInput({
 					scope: { objectId: scope.objectId, author: received ? "e".repeat(64) : scope.author },
@@ -192,7 +256,7 @@ function fixture(epoch = 0, received = false) {
 			settlementReplacementLastLogicalTimeFromPreimage,
 		}
 	);
-	const preview = (input: any) => {
+	const preview = (input: PreviewInput): PreviewResult => {
 		state.callbacks++;
 		return {
 			plan: {
@@ -238,7 +302,7 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 			})
 		).toEqual([scope.author, 0, 0]);
 	});
-	it("retains whole completed entries/sourceOrigin and rejects changed reset, unresolved source or unstable callback", () => {
+	it("retains whole completed entries/sourceOrigin and rejects changed reset, unresolved source or invalid preview", () => {
 		const entry = {
 				sourceObjectId: "old-room",
 				sourceSequence: 0,
@@ -248,27 +312,56 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 			},
 			plan = { scope, revision: 127, fenceSequence: 4, entries: [entry] },
 			base = { scope, epoch: 2, priorPlan: plan, priorFenceEpoch: 1, lastTime: 4, sequence: 5 };
-		const preview = (input: any) => ({
+		const preview = (input: {
+			priorPlan: typeof plan;
+		}): {
+			plan: Omit<typeof plan, "fenceSequence"> & { fenceSequence: null };
+			fenceLogicalTime: number;
+			continuationLogicalTime: number;
+		} => ({
 			plan: { ...input.priorPlan, revision: 128, fenceSequence: null },
 			fenceLogicalTime: 6,
 			continuationLogicalTime: 6,
 		});
 		expect(encodeCanonical(shared.preview({ ...base, preview }).plan.entries)).toEqual(encodeCanonical(plan.entries));
 		for (const change of [
-			(value: any) => ({ ...value, revision: 127 }),
-			(value: any) => ({ ...value, entries: [] }),
-			(value: any) => ({ ...value, entries: [{ ...entry, sourceObjectId: "other-room" }] }),
-			(value: any) => ({ ...value, entries: [{ ...entry, disposition: "rebase" }] }),
+			(value: ReturnType<typeof preview>["plan"]): ReturnType<typeof preview>["plan"] => ({ ...value, revision: 127 }),
+			(value: ReturnType<typeof preview>["plan"]): ReturnType<typeof preview>["plan"] => ({ ...value, entries: [] }),
+			(value: ReturnType<typeof preview>["plan"]): ReturnType<typeof preview>["plan"] => ({
+				...value,
+				entries: [{ ...entry, sourceObjectId: "other-room" }],
+			}),
+			(value: ReturnType<typeof preview>["plan"]): ReturnType<typeof preview>["plan"] => ({
+				...value,
+				entries: [{ ...entry, disposition: "rebase" }],
+			}),
 		])
 			expect(() =>
-				shared.preview({ ...base, preview: (input: any) => ({ ...preview(input), plan: change(preview(input).plan) }) })
+				shared.preview({
+					...base,
+					preview: (input: { priorPlan: typeof plan }) => ({ ...preview(input), plan: change(preview(input).plan) }),
+				})
 			).toThrow();
-		let clock = 6;
-		const unstable = shared.preview({
+		let clock = base.lastTime + 2;
+		const advancing = shared.preview({
 			...base,
-			preview: (input: any) => ({ ...preview(input), fenceLogicalTime: clock++ }),
+			preview: (input: { priorPlan: typeof plan }) => ({ ...preview(input), fenceLogicalTime: clock }),
 		});
-		expect(unstable.checkPreview()).toBe(false);
+		// Only the plan is sizing input. A later clock is valid if it still fits the fence.
+		clock += 1;
+		expect(advancing.checkPreview()).toBe(true);
+		clock = base.lastTime + 1;
+		expect(advancing.checkPreview()).toBe(false);
+		let revision = 128;
+		const changedPlan = shared.preview({
+			...base,
+			preview: (input: { priorPlan: typeof plan }) => ({
+				...preview(input),
+				plan: { ...preview(input).plan, revision },
+			}),
+		});
+		revision += 1;
+		expect(changedPlan.checkPreview()).toBe(false);
 		for (const key of ["lastTime", "sequence", "epoch"])
 			expect(() => shared.preview({ ...base, [key]: Number.MAX_SAFE_INTEGER, preview })).toThrow();
 	});
@@ -292,37 +385,37 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 	});
 	it("refuses foreign/mutated/no-longer-current candidate, unrepresented issued work and pending/source debt", () => {
 		for (const change of [
-			(f: any) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.enrolled.sourceIdentity = {};
 			},
-			(f: any) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.registration.graphVersion++;
 			},
-			(f: any) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.api.revokeSourceData();
 			},
-			(f: any) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.rows.lineages[0].pendingUnsigned = {};
 			},
-			(f: any) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.rows.issued.push({ ...scope, authorSequence: 9, canonicalPreimageBytes: preimage(9, 1) });
 			},
-			(f: any) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.rows.issued[0].author = "e".repeat(64);
 			},
-			(f: any) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.rows.plans[0].entries = [{ disposition: "rebase", replacementSequence: null }];
 			},
-			(f: any) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.rows.plans.push({
 					scope: { ...scope, author: "e".repeat(64) },
 					entries: [{ disposition: "manual-review", replacementSequence: null }],
 				});
 			},
-			(f: any) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.native.control = { active: {}, revision: 0 };
 			},
-			(f: any) => {
+			(f: ReturnType<typeof fixture>): void => {
 				f.native.control = { active: null, revision: Number.MAX_SAFE_INTEGER };
 			},
 		]) {
@@ -342,14 +435,14 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 		expect(revoked.state.callbacks).toBe(0);
 		const during = fixture();
 		expect(() =>
-			during.api.readOrdinarySettlementCapacity(during.unsigned, (input: any) => {
+			during.api.readOrdinarySettlementCapacity(during.unsigned, (input) => {
 				during.state.revoked = true;
 				return during.preview(input);
 			})
 		).toThrow("original-runtime-revoked");
 		const mutation = fixture();
 		expect(
-			mutation.api.readOrdinarySettlementCapacity(mutation.unsigned, (input: any) => {
+			mutation.api.readOrdinarySettlementCapacity(mutation.unsigned, (input) => {
 				mutation.unsigned[0] = 0;
 				return mutation.preview(input);
 			})
@@ -375,7 +468,7 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 					dependencies: [anchor],
 					operation: { action: "placeBlock", title: "日本語😀" },
 				};
-				const bound = readCreatorOrdinaryPreimageCapacityForSizing(encodeCanonical(unsigned))!;
+				const bound = expectPresent(readCreatorOrdinaryPreimageCapacityForSizing(encodeCanonical(unsigned)));
 				const actual = execute<number>(factory, {
 					...common,
 					horizonSequence: sequence,
@@ -416,7 +509,7 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 			"./potential-entry-width.js": potentialEntryWidth,
 			"./settlement-reserve-width.js": settlementReserveWidth,
 		};
-		const exports: any = {};
+		const exports: { issuanceUnsignedSuccessorFenceWidths?: typeof issuanceUnsignedSuccessorFenceWidths } = {};
 		new Function("exports", "require", compiled)(exports, (name: string) => {
 			if (!Object.hasOwn(modules, name)) throw Error(`oracle module unavailable:${name}`);
 			return modules[name];
@@ -459,11 +552,14 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 							},
 					successor = { plan, canonicalPreimageByteLength: 8334 };
 				expect(issuanceUnsignedSuccessorFenceWidths(rows, scope, intent, null, successor)).toEqual(
-					exports.issuanceUnsignedSuccessorFenceWidths(rows, scope, intent, null, successor)
+					expectPresent(exports.issuanceUnsignedSuccessorFenceWidths)(rows, scope, intent, null, successor)
 				);
 				const continuation: [] = [];
 				expect(issuanceUnsignedSuccessorFenceWidths(rows, scope, intent, null, { ...successor, continuation })).toEqual(
-					exports.issuanceUnsignedSuccessorFenceWidths(rows, scope, intent, null, { ...successor, continuation })
+					expectPresent(exports.issuanceUnsignedSuccessorFenceWidths)(rows, scope, intent, null, {
+						...successor,
+						continuation,
+					})
 				);
 				if (intent !== undefined)
 					for (const phase of ["reserved", "entered"] as const) {
@@ -479,11 +575,11 @@ describe("same-owner V1 ordinary settlement scalar preparation", () => {
 						const inherited = {
 							...rows,
 							lineages: [
-								{ ...rows.lineages[0]!, pendingUnsigned: { ...intent, incarnation: control.incarnation, phase } },
+								{ ...rows.lineages[0], pendingUnsigned: { ...intent, incarnation: control.incarnation, phase } },
 							],
 						};
 						expect(issuanceUnsignedSuccessorFenceWidths(inherited, scope, intent, control, successor)).toEqual(
-							exports.issuanceUnsignedSuccessorFenceWidths(inherited, scope, intent, control, successor)
+							expectPresent(exports.issuanceUnsignedSuccessorFenceWidths)(inherited, scope, intent, control, successor)
 						);
 					}
 			}

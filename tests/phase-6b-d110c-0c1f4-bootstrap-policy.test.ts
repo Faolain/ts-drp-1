@@ -192,8 +192,23 @@ describe("D.110c-0c1f4 exact pinned-genesis bootstrap policy", () => {
 			.split(/(?<!function )authenticatedPinnedGenesisOutboxRow\(/u)
 			.slice(1)
 			.map((tail) => tail.slice(0, tail.indexOf(")")));
-		expect(pinnedCalls).toHaveLength(6);
-		for (const call of pinnedCalls) {
+		// Retirement verifies the exact pinned bootstrap again before collecting
+		// its native journal scope. It has no census vertex cache.
+		expect(pinnedCalls).toHaveLength(7);
+		expect(
+			pinnedCalls
+				.at(-1)
+				?.split(",")
+				.map((argument) => argument.trim())
+		).toEqual([
+			"row",
+			"scope",
+			"registration.payload",
+			"registration.payload.trust.trust.genesisAnchorDigest",
+			"pinnedBytes",
+		]);
+		expect(live).toContain("const pinnedBytes = registration.exactCanonicalPinnedGenesisBootstrapOperationBytes;");
+		for (const call of pinnedCalls.slice(0, 6)) {
 			const args = call.split(",").map((argument) => argument.trim());
 			expect(args).toHaveLength(6);
 			expect(args[4]).toMatch(
@@ -229,7 +244,12 @@ describe("D.110c-0c1f4 exact pinned-genesis bootstrap policy", () => {
 		// optional OWN keys captured beside COLD_KEYS; the bootstrap key stays cold-only and
 		// must be an exact plain Uint8Array, copied, or the reopen fails closed.
 		expect(coldKeys).not.toContain(BOOTSTRAP_POLICY_KEY);
-		expect(coldOptional).toContain(`const optional = ["${BOOTSTRAP_POLICY_KEY}"`);
+		expect(coldOptional.slice(0, coldOptional.indexOf("].filter")).match(/"[^"]+"/gu)).toEqual([
+			JSON.stringify(BOOTSTRAP_POLICY_KEY),
+			'"exactCanonicalGenesisLatchedAclBytes"',
+			'"settlementPolicy"',
+			'"settlementFloor"',
+		]);
 		expect(coldOptional).toContain("Object.hasOwn(input, key)");
 		expect(coldOptional).toContain("captureRuntimeInput(input, [...COLD_KEYS, ...optional])");
 		expect(coldOptional).toContain("Object.getPrototypeOf(rawBootstrapOperationBytes) === Uint8Array.prototype");

@@ -77,7 +77,7 @@ async function main(): Promise<void> {
 	const sha = requiredEnvironment("SHADOW_SHA");
 	const exporterUrl = process.env.SHADOW_OTLP_EXPORTER_URL;
 	if (exporterUrl !== undefined && exporterUrl.length > 0) {
-		enableTracing({ provider: { exporterUrl, serviceName: JOB_NAME } });
+		await enableTracing({ provider: { exporterUrl, serviceName: JOB_NAME } });
 	}
 	const register = createMetricsRegister(pushgatewayUrl);
 	const handle = startStandingShadowTelemetry({

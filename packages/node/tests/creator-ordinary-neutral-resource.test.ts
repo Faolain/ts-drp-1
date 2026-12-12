@@ -1,11 +1,13 @@
-import { readFileSync } from "node:fs";
+import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalCarrierResourceForSizing } from "@ts-drp/canonical/resource";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
-import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
-import { createZoneStateKernel } from "../../../examples/grid/src/zone-state.js";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
+import { createZoneStateKernel } from "../../../examples/grid/src/zone-state.js";
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Actual original kernel and private numerical/delivery bodies, controlled
@@ -23,7 +25,7 @@ function declaration(name: string): string {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(withExactStandIns(bindings)).join(",")}}=bindings;\n${js}`)(
 		withExactStandIns(bindings)
@@ -41,19 +43,21 @@ describe("room-local finishing-window preparation policy", () => {
 	if (selectOwner === undefined) throw new Error("missing original room-local finishing policy owner");
 	// The room's application state limit is a per-room parameter (owner decision 2026-11-21): the
 	// owner is handed it. These cases are a room created without the setting (32,768 bytes).
-	const selectIn = execute<(application: any, context: any, roomStateLimitBytes: number) => any>(
-		selectOwner.getText(roomTree) + "\nreturn roomOrdinaryFinishingWindowForEpoch;",
-		{}
-	);
-	const select = (application: any, context: any): any => selectIn(application, context, 32_768);
+	type Context = { objectId: string; epoch: number };
+	type WindowLimits = { local: number; received: number; maxApplicationBytes: number };
+	const selectIn = execute<
+		(application: object, context: Context, roomStateLimitBytes: number) => WindowLimits | undefined
+	>(selectOwner.getText(roomTree) + "\nreturn roomOrdinaryFinishingWindowForEpoch;", {});
+	const select = (application: object, context: Context): WindowLimits | undefined =>
+		selectIn(application, context, 32_768);
 	it("keeps static/absent configuration and selects startup versus genuine successor/reopen context only at preparation", () => {
 		const startup = Object.freeze({ local: 8, received: 192, maxApplicationBytes: 32_768 }),
 			successor = Object.freeze({ local: 5, received: 128, maxApplicationBytes: 16_384 });
 		expect(select({}, { objectId: "room", epoch: 0 })).toBeUndefined();
 		expect(select({ ordinaryFinishingWindow: startup }, { objectId: "room", epoch: 3 })).toBe(startup);
-		const calls: any[] = [],
+		const calls: Context[] = [],
 			configured = {
-				ordinaryFinishingWindow(this: unknown, context: any) {
+				ordinaryFinishingWindow(this: unknown, context: Context): typeof startup | typeof successor {
 					expect(this).toBe(application);
 					expect(Object.isFrozen(context)).toBe(true);
 					expect(Object.keys(context)).toEqual(["objectId", "epoch"]);
@@ -63,7 +67,7 @@ describe("room-local finishing-window preparation policy", () => {
 			};
 		// SAME room input snapshot: caller replacement does not replace its policy.
 		const application = Object.freeze({ ...configured });
-		configured.ordinaryFinishingWindow = () => {
+		configured.ordinaryFinishingWindow = (): never => {
 			throw new Error("caller replacement");
 		};
 		expect(select(application, { objectId: "room", epoch: 0 })).toBe(startup);
@@ -106,11 +110,20 @@ describe("room-local finishing-window preparation policy", () => {
 				ts.isFunctionDeclaration(node) && node.getText(roomTree).includes("bindCurrentCreatorClose = (plane)")
 		);
 		expect(bindOwners).toHaveLength(1);
-		expect(bindOwners[0]!.getText(roomTree)).toContain('reason: "CREATOR_ORDINARY_FINISHING_WINDOW_INVALID"');
+		expect(bindOwners[0].getText(roomTree)).toContain('reason: "CREATOR_ORDINARY_FINISHING_WINDOW_INVALID"');
 	});
 });
 
-function kernelFixture(version: "current" | "predecessor" = "current") {
+function kernelFixture(version: "current" | "predecessor" = "current"): {
+	kernel: ReturnType<typeof createZoneStateKernel>;
+	state: ReturnType<ReturnType<typeof createZoneStateKernel>["emptyState"]>;
+	seed: {
+		exactCanonicalBaseStateBytes: Uint8Array[];
+		currentOperations: never[];
+		protectedOperations: never[];
+		recoveryOperations: never[];
+	};
+} {
 	const author = "a".repeat(64),
 		kernel = createZoneStateKernel(author, "creator-peer", version);
 	const state = kernel.apply(
@@ -126,7 +139,56 @@ function kernelFixture(version: "current" | "predecessor" = "current") {
 	};
 	return { kernel, state, seed };
 }
-function fixture(control = true, version: "current" | "predecessor" = "current") {
+type Capacity = {
+	knownCarriers: Uint8Array[];
+	unknownEncodedLengths: number[];
+	fullFutureProofEnvelopeByteLengths: number[];
+};
+type Delivery = { applicationResource: { candidateNoApplicationEffect?: boolean } };
+function fixture(
+	control = true,
+	version: "current" | "predecessor" = "current"
+): {
+	kernel: ReturnType<typeof createZoneStateKernel>;
+	seed: ReturnType<typeof kernelFixture>["seed"];
+	events: string[];
+	state: {
+		current: boolean;
+		cursorAvailable: boolean;
+		failCheck: number;
+		checks: number;
+		commits: number;
+		omitQuery: boolean;
+		accessorQuery: boolean;
+		mutateInput: boolean;
+		window: boolean;
+		accessorWindow: boolean;
+		extraProjection: boolean;
+		onQuery: (() => void) | undefined;
+	};
+	capacity: {
+		application:
+			| {
+					projection: Pick<
+						NonNullable<ReturnType<ReturnType<typeof createZoneStateKernel>["createPlacementGrowthProjection"]>>,
+						"quoteWindow"
+					>;
+			  }
+			| undefined;
+		template: { delivered: boolean } | undefined;
+		readiness?: object | undefined;
+	};
+	facts: object;
+	reader: object;
+	proof: { accounting: { chargedBytes: number } };
+	frame: { alive: boolean; pending: Set<Promise<unknown>> };
+	current: { runtime: { profileId: string }; candidate: object };
+	runtime: object;
+	unsigned: Uint8Array;
+	api: { prepare(proof: object, bytes: Uint8Array, options: object): Promise<Capacity | undefined> };
+	deliveredFacts: Delivery | undefined;
+	run(): Promise<Capacity | undefined>;
+} {
 	const { kernel, seed } = kernelFixture(version),
 		events: string[] = [],
 		sourceHandle = {},
@@ -136,14 +198,14 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 	const proof = {
 		accounting: {
 			chargedBytes: 64,
-			charge(bytes: Uint8Array) {
+			charge(bytes: Uint8Array): boolean {
 				if (!chargedKnown.some((prior) => compareBytes(prior, bytes) === 0)) {
 					chargedKnown.push(bytes.slice());
 					this.chargedBytes += bytes.byteLength;
 				}
 				return true;
 			},
-			chargeUnknownEncodedLength(length: number) {
+			chargeUnknownEncodedLength(length: number): boolean {
 				this.chargedBytes += length;
 				return true;
 			},
@@ -163,22 +225,32 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 		extraProjection: false,
 		onQuery: undefined as (() => void) | undefined,
 	};
-	const value = (bound: { byteLength: number; items: number; maxDepth: number } | undefined) =>
+	const value = (
+		bound: { byteLength: number; items: number; maxDepth: number } | undefined
+	): Readonly<{ byteLength: number; items: number; maxDepth: number }> | undefined =>
 		bound === undefined
 			? undefined
 			: Object.freeze({ byteLength: bound.byteLength, items: bound.items, maxDepth: bound.maxDepth });
 	const reader = Object.assign(
-		(input: any) => {
+		(input: { material: Parameters<typeof kernel.readPlacementGrowthBound>[0] }) => {
 			events.push("reader");
 			return value(kernel.readPlacementGrowthBound(input.material));
 		},
 		{
-			createIncrementalProjection: (input: any) => {
+			createIncrementalProjection: (input: {
+				material: Parameters<typeof kernel.createPlacementGrowthProjection>[0] & { currentOperations: unknown[] };
+			}) => {
 				events.push("create");
 				expect(input.material).not.toHaveProperty("candidateOperation");
 				const projection = kernel.createPlacementGrowthProjection(input.material);
 				if (projection === undefined) return undefined;
-				const result: any = {
+				const result: {
+					advance(operations: unknown[]): boolean;
+					quote(operation: unknown): ReturnType<typeof value>;
+					quoteWithoutApplicationCandidate?(): ReturnType<typeof value>;
+					quoteWindow?: typeof projection.quoteWindow;
+					unowned?(): undefined;
+				} = {
 					advance: (operations: unknown[]) => {
 						events.push("advance");
 						return projection.advance(operations);
@@ -189,7 +261,9 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 					},
 				};
 				if (!state.omitQuery)
-					result.quoteWithoutApplicationCandidate = () => {
+					result.quoteWithoutApplicationCandidate = ():
+						| Readonly<{ byteLength: number; items: number; maxDepth: number }>
+						| undefined => {
 						events.push("unchanged");
 						state.onQuery?.();
 						if (state.mutateInput) input.material.currentOperations.push({ action: "bad-mutation" });
@@ -202,7 +276,9 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 						},
 					});
 				if (state.window)
-					result.quoteWindow = (declaration: Parameters<typeof projection.quoteWindow>[0]) => {
+					result.quoteWindow = (
+						declaration: Parameters<typeof projection.quoteWindow>[0]
+					): ReturnType<typeof projection.quoteWindow> => {
 						events.push("window");
 						return projection.quoteWindow(declaration);
 					};
@@ -212,38 +288,46 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 							throw new Error("window accessor invoked");
 						},
 					});
-				if (state.extraProjection) result.unowned = () => undefined;
+				if (state.extraProjection) result.unowned = (): undefined => undefined;
 				return result;
 			},
 		}
 	);
-	const capacity: { application: any; template: any; readiness?: any } = {
+	const capacity: {
+			application:
+				| { projection: Pick<NonNullable<ReturnType<typeof kernel.createPlacementGrowthProjection>>, "quoteWindow"> }
+				| undefined;
+			template: { delivered: boolean } | undefined;
+			readiness?: object;
+		} = {
 			application: undefined,
 			template: undefined,
 		},
 		sourceFacts = { capacity };
 	const runtime = {
-		captureApplicationResourceCursor: () => (state.cursorAvailable ? {} : undefined),
-		readApplicationResourceDelta: () => [],
-		resolveCurrentDimensions: (current: unknown) => (state.current ? current : undefined),
+		captureApplicationResourceCursor: (): object | undefined => (state.cursorAvailable ? {} : undefined),
+		readApplicationResourceDelta: (): never[] => [],
+		resolveCurrentDimensions: (current: unknown): unknown => (state.current ? current : undefined),
 	};
 	const owner = {
 		source: sourceHandle,
 		frame,
 		runtime,
 		numerical: {},
-		check: async () => {
+		check: (): Promise<void> => {
 			state.checks++;
 			events.push(`check:${state.checks}`);
-			if (!frame.alive || state.checks === state.failCheck) throw new Error("original-native-currentness");
+			if (!frame.alive || state.checks === state.failCheck)
+				return Promise.reject(new Error("original-native-currentness"));
+			return Promise.resolve();
 		},
 	};
-	const current: any = {
+	const current = {
 		runtime: { profileId: "creator-trusted-settlement-v1" },
 		blueprint: { maxApplicationStateBytes: 65536, maxItems: 16384, maxDepth: 16 },
 		candidate: { control, exactCanonicalOperationBytes: encodeCanonical(fence) },
 	};
-	const facts: any = {
+	const facts = {
 		proof,
 		source: sourceHandle,
 		frame,
@@ -253,10 +337,10 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 		chargedBytes: proof.accounting.chargedBytes,
 		unsignedBytes: unsigned,
 	};
-	let deliveredFacts: any;
+	let deliveredFacts: Delivery | undefined;
 	const api = execute<{
-		derive(facts: any, reader: any): any;
-		prepare(proof: any, bytes: Uint8Array, options: any): Promise<any>;
+		derive(facts: object, reader: object): unknown;
+		prepare(proof: object, bytes: Uint8Array, options: object): Promise<Capacity | undefined>;
 	}>(
 		`
 		${[
@@ -295,7 +379,7 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 				chargedBytes: proof.accounting.chargedBytes,
 			}),
 			creatorOrdinarySettlementCapacityFactsForSizing: (value: unknown) => value,
-			deriveCreatorOrdinaryFinishingCapacityForSizing: (value: unknown, _proof: unknown, bytes: Uint8Array) => {
+			deriveCreatorOrdinaryFinishingCapacityForSizing: (value: Delivery, _proof: unknown, bytes: Uint8Array) => {
 				deliveredFacts = value;
 				events.push("finishing");
 				return {
@@ -304,7 +388,7 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 						unknownEncodedLengths: [64, 128],
 						fullFutureProofEnvelopeByteLengths: [128, 256, 512, 1024],
 					},
-					commit: () => {
+					commit: (): void => {
 						events.push("commit");
 						state.commits++;
 						capacity.template = { delivered: true };
@@ -329,10 +413,10 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 		runtime,
 		unsigned,
 		api,
-		get deliveredFacts() {
+		get deliveredFacts(): Delivery | undefined {
 			return deliveredFacts;
 		},
-		run: () => api.prepare(proof, unsigned, { reader }),
+		run: (): Promise<Capacity | undefined> => api.prepare(proof, unsigned, { reader }),
 	};
 }
 
@@ -390,7 +474,11 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 		expect(f.capacity.application).toBeUndefined();
 	});
 	it("captures a finite local window without aliases, accessors or protocol authority and meters actual candidate bytes", () => {
-		const api = execute<any>(
+		const api = execute<{
+			capture(input: object): typeof limits | undefined;
+			usage(current: object, bytes: Uint8Array, suffix?: object): object | undefined;
+			fits(readiness: object, current: object, bytes: Uint8Array, limits: object, suffix?: object): boolean;
+		}>(
 			`${[
 				"creatorOrdinarySizingRecord",
 				"captureCreatorOrdinaryFinishingWindowLimitsForSizing",
@@ -428,7 +516,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			maxApplicationItems: 4096,
 			maxApplicationDepth: 8,
 		};
-		const captured = api.capture(limits);
+		const captured = expectPresent(api.capture(limits));
 		expect(captured).toEqual(limits);
 		expect(captured).not.toBe(limits);
 		expect(Object.isFrozen(captured)).toBe(true);
@@ -456,7 +544,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 		expect(invoked).toBe(false);
 		const preimage = new Uint8Array(256),
 			operation = encodeCanonical({ action: "placeBlock", id: "x", kind: "stone", x: 0, y: 0 });
-		const current: any = {
+		const current = {
 			runtime: { kind: "local-issuance", graphVersion: 3, epochBytes: 256 },
 			parameters: { maxEpochVertices: 8192, maxEpochBytes: 8388608 },
 			currentEpochVertexCount: 3,
@@ -467,7 +555,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 				exactCanonicalOperationBytes: operation,
 				exactCanonicalEpochVertexBytes: new Uint8Array(192),
 			},
-			pendingIngress: { roots: [] },
+			pendingIngress: { roots: [] as Uint8Array[] },
 		};
 		const window = {
 			declaredLimits: captured,
@@ -566,7 +654,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			graphVersion: 3,
 			exactCanonicalApplicationOperationBytes: operation,
 		};
-		current.runtime.issuanceScope = { author: "a".repeat(64) };
+		Object.assign(current.runtime, { issuanceScope: { author: "a".repeat(64) } });
 		expect(api.usage(current, preimage, suffix)).toMatchObject({
 			localRows: 4,
 			receivedRows: 0,
@@ -589,7 +677,10 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			expect(f.events).toContain("unchanged");
 			expect(f.events).not.toContain("window");
 			expect(
-				f.capacity.application.projection.quoteWindow({ maxAdditionalActions: 2, maxAdditionalOperationBytes: 1024 })
+				expectPresent(f.capacity.application).projection.quoteWindow({
+					maxAdditionalActions: 2,
+					maxAdditionalOperationBytes: 1024,
+				})
 			).toBeDefined();
 			for (const invalid of ["accessorWindow", "extraProjection"] as const) {
 				const refused = fixture(true, version);
@@ -628,23 +719,25 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 		for (const version of ["current", "predecessor"] as const) {
 			const filename = version === "current" ? "zone-catalog-material.json" : "zone-catalog-predecessor-material.json";
 			const data = JSON.parse(readFileSync(new URL(`../../../examples/grid/src/${filename}`, import.meta.url), "utf8"));
-			const bytes = (hex: string) => Uint8Array.from(Buffer.from(hex, "hex"));
+			const bytes = (hex: string): Uint8Array<ArrayBuffer> => Uint8Array.from(Buffer.from(hex, "hex"));
 			const catalog = openTrustedBlueprintCatalogBytes({
 				catalogBytes: bytes(data.catalogBytes),
 				assets: Object.fromEntries(Object.entries(data.assets).map(([key, value]) => [key, bytes(value as string)])),
 			});
-			const blueprintDigest = catalog.blueprintDigests[0]!,
+			const blueprintDigest = catalog.blueprintDigests[0],
 				resolved = catalog.resolve(blueprintDigest);
-			const reader = execute<any>(
-				`${statements.map((value) => value.getText(zoneTree)).join("\n")}\nreturn resourceBoundReader;`,
-				{
-					material: { catalog, blueprintDigest, artifactVersion: version },
-					creatorAuthor: "a".repeat(64),
-					creatorPeerId: "creator-peer",
-					createZoneStateKernel,
-					sameBytes: (left: Uint8Array, right: Uint8Array) => compareBytes(left, right) === 0,
-				}
-			);
+			const reader = execute<{
+				(input: object): unknown;
+				createIncrementalProjection(
+					input: object
+				): { quoteWithoutApplicationCandidate(): unknown; quote(value: object): unknown } | undefined;
+			}>(`${statements.map((value) => value.getText(zoneTree)).join("\n")}\nreturn resourceBoundReader;`, {
+				material: { catalog, blueprintDigest, artifactVersion: version },
+				creatorAuthor: "a".repeat(64),
+				creatorPeerId: "creator-peer",
+				createZoneStateKernel,
+				sameBytes: (left: Uint8Array, right: Uint8Array) => compareBytes(left, right) === 0,
+			});
 			const { seed } = kernelFixture(version),
 				context = {
 					blueprintDigest,
@@ -655,7 +748,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 					exactArtifactBytes: resolved.exactArtifactBytes,
 					canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes,
 				};
-			const projection = reader.createIncrementalProjection({ catalog: context, material: seed });
+			const projection = expectPresent(reader.createIncrementalProjection({ catalog: context, material: seed }));
 			expect(projection.quoteWithoutApplicationCandidate()).toBeDefined();
 			expect(projection.quote(fence)).toBeUndefined();
 			expect(reader({ catalog: context, material: { ...seed, candidateOperation: fence } })).toBeUndefined();
@@ -674,10 +767,10 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 	it("uses the same current/predecessor complete-material theorem without accepting a raw fence", () => {
 		for (const version of ["current", "predecessor"] as const) {
 			const { kernel, state, seed } = kernelFixture(version),
-				projection = kernel.createPlacementGrowthProjection(seed)!;
+				projection = expectPresent(kernel.createPlacementGrowthProjection(seed));
 			expect(projection.quote(fence)).toBeUndefined();
 			expect(kernel.readPlacementGrowthBound({ ...seed, candidateOperation: fence })).toBeUndefined();
-			const resource = projection.quoteWithoutApplicationCandidate()!;
+			const resource = expectPresent(projection.quoteWithoutApplicationCandidate());
 			expect(resource.byteLength).toBeGreaterThanOrEqual(encodeCanonical(state).byteLength);
 			expect(projection.quote({ action: "causalJoin" })).toEqual(resource); // Existing codec/resource oracle only.
 			const operations = Array.from({ length: 128 }, (_, index) => ({
@@ -690,7 +783,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			expect(projection.advance(operations)).toBe(true);
 			let actual = state;
 			for (const operation of operations) actual = kernel.apply(actual, operation, "a".repeat(64)).state;
-			const changed = projection.quoteWithoutApplicationCandidate()!;
+			const changed = expectPresent(projection.quoteWithoutApplicationCandidate());
 			expect(changed.blockCount).toBe(128);
 			expect(changed.byteLength).toBeGreaterThanOrEqual(encodeCanonical(actual).byteLength);
 			expect(projection.quote(fence)).toBeUndefined();
@@ -702,10 +795,10 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 		for (const version of ["current", "predecessor"] as const) {
 			const f = fixture(true, version),
 				result = await f.run();
-			expect(result.knownCarriers).toEqual([f.unsigned]);
-			expect(result.unknownEncodedLengths).toEqual([64, 128]);
+			expect(expectPresent(result).knownCarriers).toEqual([f.unsigned]);
+			expect(expectPresent(result).unknownEncodedLengths).toEqual([64, 128]);
 			expect(f.proof.accounting.chargedBytes).toBe(64 + f.unsigned.byteLength + 64 + 128);
-			expect(f.deliveredFacts.applicationResource.candidateNoApplicationEffect).toBe(true);
+			expect(expectPresent(f.deliveredFacts).applicationResource.candidateNoApplicationEffect).toBe(true);
 			expect(f.events).toEqual(["check:1", "create", "unchanged", "finishing", "check:2", "commit"]);
 			// Finishing derivation runs provisionally before the complete final delivery check.
 			expect(f.events.indexOf("finishing")).toBeLessThan(f.events.indexOf("check:2"));
@@ -733,8 +826,8 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 				f.events.length = 0;
 				const result = await f.run();
 				expect(result).toBeDefined();
-				expect(result.knownCarriers).toEqual([f.unsigned]);
-				expect(f.deliveredFacts.applicationResource.candidateNoApplicationEffect).toBe(true);
+				expect(expectPresent(result).knownCarriers).toEqual([f.unsigned]);
+				expect(expectPresent(f.deliveredFacts).applicationResource.candidateNoApplicationEffect).toBe(true);
 				expect(f.events).toEqual([
 					`check:${attempt * 2 + 1}`,
 					"create",
@@ -776,11 +869,11 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			const oldProgram = f.capacity.template;
 			if (change === "currency") f.state.failCheck = f.state.checks + 2;
 			if (change === "book")
-				f.state.onQuery = () => {
+				f.state.onQuery = (): void => {
 					f.proof.accounting.chargedBytes++;
 				};
 			if (change === "stamp")
-				f.state.onQuery = () => {
+				f.state.onQuery = (): void => {
 					f.state.current = false;
 				};
 			if (change === "revoked") {
@@ -801,14 +894,39 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 	});
 
 	it("private unchanged-query evidence leaves every pending/native/profile eligibility gate intact", () => {
-		const eligible = execute<(facts: any, options: any) => boolean>(
+		const eligible = execute<(facts: object, options: object) => boolean>(
 			`${declaration("creatorOrdinaryResourceCurrentFactsEligible")}\nreturn creatorOrdinaryResourceCurrentFactsEligible;`,
 			{
 				snapshotQuarantineContract: { limits: { snapshotChunkBytes: 131072 } },
 			}
 		);
-		const reader = () => undefined,
-			make = () => ({
+		const reader = (): undefined => undefined,
+			make = (): {
+				current: {
+					runtime: {
+						profileId: string;
+						pendingIngressCount: number;
+						pendingIngressBytes: number;
+						drainingPendingIngress: boolean;
+					};
+					successorFenceCount: number;
+					candidate: { control: boolean };
+					blueprint: { maxItems: number; maxDepth: number; maxApplicationStateBytes: number };
+				};
+				sourceFacts: { material: { installedPromotionSource: object | null } };
+				proofFacts: {
+					capture: {
+						ahe: { control?: object };
+						nativeIssuance: { rows: { lineages: { pendingUnsigned: object }[]; plans: never[] } };
+					};
+				};
+				settlementCapacity?: { successorFenceCount: number };
+				applicationResource: {
+					reader(): undefined;
+					value: { items: number; maxDepth: number; byteLength: number };
+					candidateNoApplicationEffect?: boolean;
+				};
+			} => ({
 				current: {
 					runtime: {
 						profileId: "creator-trusted-settlement-v1",
@@ -843,7 +961,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			"plan",
 			"reader",
 		] as const) {
-			const f: any = make();
+			const f = make();
 			if (change === "evidence") delete f.applicationResource.candidateNoApplicationEffect;
 			if (change === "pending-count") f.current.runtime.pendingIngressCount = 1;
 			if (change === "pending-bytes") f.current.runtime.pendingIngressBytes = 1;
@@ -854,7 +972,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			if (change === "generation")
 				f.proofFacts.capture.ahe.control = { completed: { generationDrain: { phase: "pending" } } };
 			if (change === "plan") delete f.settlementCapacity;
-			if (change === "reader") f.applicationResource.reader = () => undefined;
+			if (change === "reader") f.applicationResource.reader = (): undefined => undefined;
 			expect(eligible(f, options), change).toBe(false);
 		}
 	});

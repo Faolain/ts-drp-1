@@ -1,10 +1,11 @@
-import { expect, type CDPSession, type Page, test } from "@playwright/test";
+import { type CDPSession, expect, type Page, test } from "@playwright/test";
 import { resolve } from "node:path";
-import type { V3ZoneApi as ProductZoneApi } from "../examples/grid/src/v3-zone";
 
 import { installGridRoomHeadAuthority } from "./fixtures/phase-3a1b/grid-room-head-authority";
 import { installRealtimeProbe } from "./fixtures/realtime-probe/page-probe.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { importWorkspacePackageExportFile } from "./fixtures/shared/workspace-package-export-file.mjs";
+import type { V3ZoneApi as ProductZoneApi } from "../examples/grid/src/v3-zone";
 
 const { decodeCanonical } = (
 	await importWorkspacePackageExportFile({
@@ -104,8 +105,8 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 	// Independent Writers own independent account floors. Joining the invited
 	// genesis explicitly creates this NEW recipient account's native floor;
 	// creator adoption must not advance a still-predecessor recipient's floor.
-	await installGridRoomHeadAuthority([contexts[0]!]);
-	await installGridRoomHeadAuthority([contexts[1]!], "__TS_DRP_GRID_ROOM_HEAD_AUTHORITY_FOR_OPEN__", "create");
+	await installGridRoomHeadAuthority([contexts[0]]);
+	await installGridRoomHeadAuthority([contexts[1]], "__TS_DRP_GRID_ROOM_HEAD_AUTHORITY_FOR_OPEN__", "create");
 	// rAF intervals, long tasks and ephemeral RTC entries come from the shared realtime probe
 	// (tests/fixtures/realtime-probe/page-probe.ts), started and stopped with each phase below.
 	for (const context of contexts)
@@ -368,11 +369,11 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 					channelIdentities.set(channel, { id: ++nextChannelId, pcId });
 					Reflect.apply(nativeChannelListen, channel, [
 						"close",
-						() => lifecycle("channel-close-event", undefined, channel),
+						(): void => lifecycle("channel-close-event", undefined, channel),
 					]);
 					Reflect.apply(nativeChannelListen, channel, [
 						"error",
-						(event: RTCErrorEvent) => lifecycle("channel-error-event", undefined, channel, event.error),
+						(event: RTCErrorEvent): void => lifecycle("channel-error-event", undefined, channel, event.error),
 					]);
 				};
 				const watchPc = (pc: RTCPeerConnection): number => {
@@ -382,7 +383,7 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 					pcIdentities.set(pc, id);
 					Reflect.apply(nativePcListen, pc, [
 						"datachannel",
-						(event: RTCDataChannelEvent) => {
+						(event: RTCDataChannelEvent): void => {
 							try {
 								watchChannel(event.channel, id);
 							} catch {
@@ -390,7 +391,7 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 							}
 						},
 					]);
-					Reflect.apply(nativePcListen, pc, ["connectionstatechange", () => lifecycle("pc-state-event", pc)]);
+					Reflect.apply(nativePcListen, pc, ["connectionstatechange", (): void => lifecycle("pc-state-event", pc)]);
 					return id;
 				};
 				// Existing native creation/listener calls discover PCs before their original
@@ -664,8 +665,8 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 			})
 		)
 	);
-	const creator = await contexts[0]!.newPage(),
-		receiver = await contexts[1]!.newPage();
+	const creator = await contexts[0].newPage(),
+		receiver = await contexts[1].newPage();
 	const evidence: unknown[] = [];
 	let profileSession: CDPSession | undefined;
 	let processCpuSession: CDPSession | undefined;
@@ -677,7 +678,7 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 	let phaseCpuBefore: ProcessCpuSnapshot | undefined;
 	const processCpuSnapshot = async (): Promise<ProcessCpuSnapshot> => {
 		const requestedAt = performance.now();
-		const value = await processCpuSession!.send("SystemInfo.getProcessInfo");
+		const value = await requiredValue(processCpuSession).send("SystemInfo.getProcessInfo");
 		return {
 			requestedAt,
 			completedAt: performance.now(),
@@ -708,7 +709,7 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 	let stopRolloverProbes = false,
 		rolloverProbesTask: Promise<void> | undefined,
 		rolloverProbeFailure: string | undefined;
-	const request = (command: string) => {
+	const request = (command: string): { command: string; requestedAt: number; completedAt?: number } => {
 		const value = { command, requestedAt: performance.now() } as {
 			command: string;
 			requestedAt: number;
@@ -749,7 +750,7 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 		const before = await zone(creator);
 		expect(before.outcomeContext?.epoch).toBe(0);
 		if (process.env.D9346_PROFILE_REAL_MOVEMENT === "1") {
-			profileSession = await contexts[0]!.newCDPSession(creator);
+			profileSession = await contexts[0].newCDPSession(creator);
 			await profileSession.send("Profiler.enable");
 			await profileSession.send("Profiler.setSamplingInterval", { interval: 1000 });
 			profileRequestedAt = performance.now();
@@ -777,7 +778,7 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 		};
 		const stop = async (phase: string, placementDetail?: Readonly<Record<string, unknown>>): Promise<void> => {
 			const cpuAfter = await processCpuSnapshot(),
-				cpuBefore = phaseCpuBefore!;
+				cpuBefore = requiredValue(phaseCpuBefore);
 			const matchedProcesses = cpuAfter.processes.flatMap((after) => {
 				const before = cpuBefore.processes.find((value) => value.id === after.id && value.type === after.type);
 				return before === undefined
@@ -850,7 +851,7 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 				expect(observations[1].observedKinds).toContain("dom-update-observed");
 			}
 			if (phase === "healthy-seal-export-adopt-install-authority-gap") {
-				const count = placementDetail!.requestedProbes as number;
+				const count = requiredValue(placementDetail).requestedProbes as number;
 				expect(sender.keydownCount).toBe(count);
 				expect(observations[1].keydownCount).toBe(0);
 				for (const observation of observations) {
@@ -888,7 +889,7 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 		for (const ordinal of [1, 2, 3] as const) {
 			const senderBefore = ordinal === 1 ? before : await zone(creator),
 				receiverBefore = await zone(receiver);
-			const position = senderBefore.transientPositions[creatorEnrollment.localPeerId]!;
+			const position = senderBefore.transientPositions[creatorEnrollment.localPeerId];
 			expect(receiverBefore.transientPositions[creatorEnrollment.localPeerId]).toEqual(position);
 			expect(senderBefore.durableVertexCount).toBe(before.durableVertexCount + ordinal - 1);
 			expect(receiverBefore.durableVertexCount).toBe(senderBefore.durableVertexCount);
@@ -898,7 +899,9 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 				const owner = Reflect.get(globalThis, "__D9346MovementObservation");
 				owner.begin();
 				try {
-					await window.__TS_DRP_V3_ZONE__!.placeBlock({ id: "bounded-movement-load", kind: "stone", x: 7, y: 11 });
+					const api = window.__TS_DRP_V3_ZONE__;
+					if (!api) throw Error("zone API unavailable");
+					await api.placeBlock({ id: "bounded-movement-load", kind: "stone", x: 7, y: 11 });
 				} finally {
 					owner.complete();
 				}
@@ -956,15 +959,15 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 					requestedKeydowns: 1,
 					durableBefore: senderBefore.durableVertexCount,
 					durableAfter: senderAfter.durableVertexCount,
-					localMovementSteps: senderAfter.transientPositions[creatorEnrollment.localPeerId]!.y - position.y,
+					localMovementSteps: senderAfter.transientPositions[creatorEnrollment.localPeerId].y - position.y,
 					remoteMovementSteps:
-						receiverAfter.transientPositions[creatorEnrollment.localPeerId]!.y -
-						receiverBefore.transientPositions[creatorEnrollment.localPeerId]!.y,
+						receiverAfter.transientPositions[creatorEnrollment.localPeerId].y -
+						receiverBefore.transientPositions[creatorEnrollment.localPeerId].y,
 				}
 			);
 		}
 
-		const rolloverPosition = (await zone(creator)).transientPositions[creatorEnrollment.localPeerId]!;
+		const rolloverPosition = (await zone(creator)).transientPositions[creatorEnrollment.localPeerId];
 		const rolloverProbeLimit = 64,
 			postInstallProbeCount = 3,
 			requestedProbeIntervalMs = 50;
@@ -990,7 +993,8 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 		const adoptionRequest = request("seal-export-adopt-evaluate");
 		const adopting = creator.evaluate(async () => {
 			const owner = Reflect.get(globalThis, "__D9346MovementObservation"),
-				api = window.__TS_DRP_V3_ZONE__!;
+				api = window.__TS_DRP_V3_ZONE__;
+			if (!api) throw Error("zone API unavailable");
 			owner.begin();
 			try {
 				let close!: Awaited<ReturnType<typeof api.sealEpoch>>,
@@ -1060,7 +1064,9 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 				owner.begin();
 				owner.stage("recipient-install", "start");
 				try {
-					await window.__TS_DRP_V3_ZONE__!.installCreatorSuccessor({
+					const api = window.__TS_DRP_V3_ZONE__;
+					if (!api) throw Error("zone API unavailable");
+					await api.installCreatorSuccessor({
 						peers: [peer],
 						offer: {
 							exactCanonicalCutValueBytes: new Uint8Array(offer.exactCanonicalCutValueBytes),
@@ -1140,9 +1146,11 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 			senderPeerId: creatorEnrollment.localPeerId,
 			receiverPeerId: receiverEnrollment.localPeerId,
 		});
-		await receiver.evaluate(() =>
-			window.__TS_DRP_V3_ZONE__!.placeBlock({ id: "bounded-post-rollover", kind: "wood", x: 13, y: 17 })
-		);
+		await receiver.evaluate(() => {
+			const api = window.__TS_DRP_V3_ZONE__;
+			if (!api) throw Error("zone API unavailable");
+			return api.placeBlock({ id: "bounded-post-rollover", kind: "wood", x: 13, y: 17 });
+		});
 		await expect
 			.poll(async () => (await zone(creator)).blocks.some((block) => block.id === "bounded-post-rollover"))
 			.toBe(true);
@@ -1161,7 +1169,7 @@ test("bounded real Grid movement overlaps placement and observes healthy rollove
 					uncertaintyMs: creatorAfter.now - creatorBefore.now,
 				};
 				const body = Buffer.from(JSON.stringify(profile));
-				if (body.byteLength > 16 * 1024 * 1024) throw Error("D9346_BOUNDED_CPU_PROFILE_TOO_LARGE");
+				expect(body.byteLength, "D9346_BOUNDED_CPU_PROFILE_TOO_LARGE").toBeLessThanOrEqual(16 * 1024 * 1024);
 				await info.attach("bounded-real-grid-creator-cpu", { body, contentType: "application/json" });
 				evidence.push({
 					phase: "test-only-cpu-profile",
@@ -1240,7 +1248,7 @@ async function zone(page: Page): Promise<ZoneSnapshot> {
 		if (api === undefined) throw new Error("D9346_V3_ZONE_API_ABSENT");
 		// A room-worker zone's snapshot() is the zone it last published; refresh() reads the current one.
 		const refresh = Reflect.get(api, "refresh") as (() => Promise<ZoneSnapshot>) | undefined;
-		return refresh === undefined ? api.snapshot() : await refresh.call(api);
+		return refresh === undefined ? api.snapshot() : refresh.call(api);
 	});
 }
 

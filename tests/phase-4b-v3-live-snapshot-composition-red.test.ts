@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
+import { LIVE_DECLARATIONS as V3_LIVE_EXPORT_ROSTER } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import { createGenuinePreparedV3Fixture } from "./fixtures/phase-3a1b-p3/live-fixture.js";
 import {
 	fakeNetwork,
@@ -40,37 +41,6 @@ const REPOSITORY_ROOT = resolve(CURRENT_DIRECTORY, "..");
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const PAYLOAD_DOMAIN = "ts-drp/snapshot-payload/v3";
 const LATCHED_ACL_ARTIFACT_SOURCE = `function aclReducer(input){return {output:null,state:input.state}}function addReducer(input){const value=input.operation.value??1;const state=input.state+value;return {output:state,state}}function readReducer(input){return {output:input.state,state:input.state}}function setReducer(input){const state=input.operation.value??0;return {output:state,state}}export const blueprint={exportSchemaVersion:1,artifactId:"counter.v1",runtimeProfile:"ecmascript-2024-sync-v1",reducers:{acl:aclReducer,add:addReducer,"read-value":readReducer,set:setReducer}};`;
-const V3_LIVE_EXPORT_ROSTER = Object.freeze([
-	"PrepareV3LiveFailureKind",
-	"PrepareV3LiveGenerationInput",
-	"PrepareV3LiveResult",
-	"PreparedV3Live",
-	"RecoverV3LiveReplicaFailureKind",
-	"RecoverV3LiveReplicaInput",
-	"RecoverV3LiveReplicaResult",
-	"RecoveredV3Live",
-	"V3AdmittedVertexSink",
-	"V3EgressResult",
-	"V3LiveDescriptor",
-	"V3LocalIssueInput",
-	"V3LocalIssueResult",
-	"V3OperationAdmissionPolicy",
-	"V3OperationAdmissionReservation",
-	"V3PlaneActivationFailureKind",
-	"V3PlaneActivationInput",
-	"V3PlaneActivationResult",
-	"V3PlaneHandle",
-	"V3TerminalPublishResult",
-	"V3TerminalTransitionResult",
-	"V3TerminalVertexClassifier",
-	"activateV3LivePlane",
-	"bindV3BlueprintLivePlane",
-	"prepareV3LiveGeneration",
-	"recoverV3LiveReplica",
-	"republishV3RetainedTo",
-	"routeV3Ingress",
-	"routeV3RetainedIngress",
-]);
 const FORBIDDEN_ROOT_AUTHORITY = Object.freeze([
 	"BlueprintStateMachine",
 	"exportBlueprintSnapshotPayload",

@@ -131,21 +131,23 @@ function rootMatches(identity: ProcessIdentity, authority: ProcessRootAuthority)
 	}
 }
 
-function darwinRendererExecutable(executablePath: string, command: string): string | undefined {
+function matchesDarwinRendererExecutable(executablePath: string, command: string): boolean {
 	const suffix = ".app/Contents/MacOS/";
 	const marker = executablePath.lastIndexOf(suffix);
-	if (marker <= 0) return undefined;
+	if (marker <= 0) return false;
 	const bundle = executablePath.slice(0, marker + 4);
 	const browser = executablePath.slice(marker + suffix.length);
-	if (browser.length === 0 || bundle !== executablePath.slice(0, marker + 4)) return undefined;
+	if (browser.length === 0) return false;
 	const prefix = `${bundle}/Contents/Frameworks/${browser} Framework.framework/Versions/`;
-	const helperSuffix = `/Helpers/${browser} Helper (Renderer).app/Contents/MacOS/${browser} Helper (Renderer)`;
-	if (!command.startsWith(prefix)) return undefined;
-	const end = command.indexOf(helperSuffix, prefix.length);
-	if (end < 0) return undefined;
+	if (!command.startsWith(prefix)) return false;
+	const end = command.indexOf("/", prefix.length);
+	if (end < 0) return false;
 	const version = command.slice(prefix.length, end);
-	if (!/^[0-9]+(?:\.[0-9]+)*$/u.test(version)) return undefined;
-	return `${prefix}${version}${helperSuffix}`;
+	if (!/^[0-9]+(?:\.[0-9]+)*$/u.test(version)) return false;
+	return ["Renderer", "Aperitif Renderer"].some((role) => {
+		const helper = `${browser} Helper (${role})`;
+		return exactPrefix(command, `${prefix}${version}/Helpers/${helper}.app/Contents/MacOS/${helper}`);
+	});
 }
 
 function hasLinuxWitness(
@@ -218,10 +220,8 @@ function hasDarwinPhase2e6Witness(
 	if (authority.scope !== "phase2e6" || authority.contentProcessClass !== "chromium-renderer") return false;
 	return forest.some((identity) => {
 		if (identity.ppid !== browser.pid || identity.pgid !== browser.pgid) return false;
-		const helper = darwinRendererExecutable(authority.executablePath, identity.command);
 		return (
-			helper !== undefined &&
-			exactPrefix(identity.command, helper) &&
+			matchesDarwinRendererExecutable(authority.executablePath, identity.command) &&
 			exactArgument(identity.command, "--type=renderer") &&
 			exactArgument(identity.command, `--user-data-dir=${authority.profilePath}`)
 		);

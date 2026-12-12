@@ -1,30 +1,32 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { afterEach, describe, expect, it } from "vitest";
 import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
 import {
-	resetIssuanceRetirementVerificationCounts,
 	closeIssuanceRetirementProtectedRecords,
 	decodeIssuanceRetirementControl,
 	durableIssuancePruningMaintenanceForStore,
+	type DurableIssuanceRecoveryCensus,
 	encodeIssuanceRetirementControl,
 	ISSUANCE_RETIREMENT_LIMITS,
 	issuanceRetirementPreparationWithPlanRewrite,
 	issuanceRetirementVerificationCounts,
+	resetIssuanceRetirementVerificationCounts,
 } from "@ts-drp/issuance-store/maintenance";
-import { createNodeDurableIssuanceStore } from "../src/issuance.js";
-import {
-	resetNodeSettlementPlanRowVerificationCounts,
-	nodeSettlementPlanRowVerificationCounts,
-} from "../src/internal/node-issuance-store.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+
 import {
 	d109bCommit,
 	d109bIssue,
 	d109bPruningInput,
 } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
+import {
+	nodeSettlementPlanRowVerificationCounts,
+	resetNodeSettlementPlanRowVerificationCounts,
+} from "../src/internal/node-issuance-store.js";
+import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 
 // Verify-once work counts for the durable issuance records that every native issue
 // re-reads: the retirement control (which embeds whole settlement-plan bytes in its
@@ -66,7 +68,7 @@ async function retiredStore(): Promise<{ store: DurableIssuanceStore; primaryFil
 			entries: [0, 1, 2].map((sequence) => ({
 				sourceContextDigest: context.digest,
 				sourceSequence: sequence,
-				sourceDigest: commits[sequence]!.envelope.digest,
+				sourceDigest: commits[sequence].envelope.digest,
 				disposition: "rebase" as const,
 				replacementSequence: sequence + 1,
 			})),
@@ -75,13 +77,13 @@ async function retiredStore(): Promise<{ store: DurableIssuanceStore; primaryFil
 	// Prune sources 0 and 1, then retire epochs 0..1: the rewrite drops their entries
 	// (a completed entry whose source is still held is custody and stays) and keeps
 	// the shared context, so both sides of the rewrite carry ~40 KB.
-	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
+	const maintenance = required(durableIssuancePruningMaintenanceForStore(store));
 	await maintenance.pruneAuthenticatedSettledPrefix(
 		d109bPruningInput(await maintenance.inspectPruningState(scope), 3, 1)
 	);
-	const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+	const read = await required(maintenance.acquireRetirementControl).call(maintenance, { objectId: scope.objectId });
 	try {
-		const native = await maintenance.readBoundedRecoveryCensus!({
+		const native = await required(maintenance.readBoundedRecoveryCensus).call(maintenance, {
 			objectId: scope.objectId,
 			limits: ISSUANCE_RETIREMENT_LIMITS,
 		});
@@ -105,7 +107,7 @@ async function retiredStore(): Promise<{ store: DurableIssuanceStore; primaryFil
 	} finally {
 		await read.release();
 	}
-	const prepared = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+	const prepared = await required(maintenance.acquireRetirementControl).call(maintenance, { objectId: scope.objectId });
 	try {
 		const committed = await prepared.commitPrepared();
 		expect(committed.completed?.planRewrite).toBeDefined();
@@ -117,8 +119,8 @@ async function retiredStore(): Promise<{ store: DurableIssuanceStore; primaryFil
 
 /** The production issue shape: census, then native admission with quote currency. */
 async function nativeIssue(store: DurableIssuanceStore, issueScope: DurableIssueScope, epoch: number): Promise<number> {
-	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-	const census = await maintenance.readBoundedRecoveryCensus!({
+	const maintenance = required(durableIssuancePruningMaintenanceForStore(store));
+	const census = await required(maintenance.readBoundedRecoveryCensus).call(maintenance, {
 		objectId: issueScope.objectId,
 		limits: ISSUANCE_RETIREMENT_LIMITS,
 	});
@@ -201,18 +203,23 @@ function rawConnection(primaryFilename: string): DatabaseSync {
 	return database;
 }
 
-function rawControl(database: DatabaseSync) {
+function rawControl(database: DatabaseSync): ReturnType<typeof decodeIssuanceRetirementControl> {
 	const row = database.prepare("SELECT record FROM retirement_controls WHERE object_id=?").get(scope.objectId) as {
 		record: Uint8Array;
 	};
 	return decodeIssuanceRetirementControl(row.record);
 }
 
-async function censusControl(store: DurableIssuanceStore) {
-	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-	return (
-		await maintenance.readBoundedRecoveryCensus!({ objectId: scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS })
-	).control!;
+async function censusControl(store: DurableIssuanceStore): Promise<ReturnType<typeof decodeIssuanceRetirementControl>> {
+	const maintenance = required(durableIssuancePruningMaintenanceForStore(store));
+	return required(
+		(
+			await required(maintenance.readBoundedRecoveryCensus).call(maintenance, {
+				objectId: scope.objectId,
+				limits: ISSUANCE_RETIREMENT_LIMITS,
+			})
+		).control
+	);
 }
 
 describe("native issuance verify-once soundness across connections, rollback and reopen", () => {
@@ -258,22 +265,25 @@ describe("native issuance verify-once soundness across connections, rollback and
 	it("re-reads a settlement plan whose exact stored row changed, through writes, refusals and reopen", async () => {
 		const { store: opened, primaryFilename } = await retiredStore();
 		let store = opened;
-		const plan = (await store.readSettlementPlan(scope))!;
+		const plan = required(await store.readSettlementPlan(scope));
 		expect(await store.readSettlementPlan(scope)).toEqual(plan);
 		// The returned plan is the caller's own: mutating it cannot reach a later read.
 		(plan.entries as unknown[]).length = 0;
-		(plan.sourceContexts![0]!.exactCanonicalContextBytes as Uint8Array).fill(0);
-		const fresh = (await store.readSettlementPlan(scope))!;
+		(required(plan.sourceContexts)[0].exactCanonicalContextBytes as Uint8Array).fill(0);
+		const fresh = required(await store.readSettlementPlan(scope));
 		expect(fresh.entries.length).toBe(1);
-		expect(fresh.sourceContexts![0]!.exactCanonicalContextBytes).toEqual(contextBytes);
+		expect(required(fresh.sourceContexts)[0].exactCanonicalContextBytes).toEqual(contextBytes);
 		// The census hands out the native row plans directly (no outer clone).
-		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-		const census = () =>
-			maintenance.readBoundedRecoveryCensus!({ objectId: scope.objectId, limits: ISSUANCE_RETIREMENT_LIMITS });
-		const censusPlan = (await census()).rows.plans[0]!;
+		const maintenance = required(durableIssuancePruningMaintenanceForStore(store));
+		const census = (): Promise<DurableIssuanceRecoveryCensus> =>
+			required(maintenance.readBoundedRecoveryCensus).call(maintenance, {
+				objectId: scope.objectId,
+				limits: ISSUANCE_RETIREMENT_LIMITS,
+			});
+		const censusPlan = (await census()).rows.plans[0];
 		expect(censusPlan).toEqual(fresh);
 		(censusPlan.entries as unknown[]).length = 0;
-		(censusPlan.sourceContexts![0]!.exactCanonicalContextBytes as Uint8Array).fill(0);
+		(required(censusPlan.sourceContexts)[0].exactCanonicalContextBytes as Uint8Array).fill(0);
 		expect((await census()).rows.plans[0]).toEqual(fresh);
 		expect(await store.readSettlementPlan(scope)).toEqual(fresh);
 		// A refused write leaves the exact prior row.
@@ -291,7 +301,7 @@ describe("native issuance verify-once soundness across connections, rollback and
 			expectedRevision: fresh.revision,
 			plan: { ...fresh, revision: fresh.revision + 1 },
 		});
-		expect((await store.readSettlementPlan(scope))!.revision).toBe(fresh.revision + 1);
+		expect(required(await store.readSettlementPlan(scope)).revision).toBe(fresh.revision + 1);
 		await store.close();
 		stores.splice(stores.indexOf(store), 1);
 		// Another connection changes only the row's revision column while the store is closed:
@@ -309,3 +319,8 @@ describe("native issuance verify-once soundness across connections, rollback and
 		await expect(store.readSettlementPlan(scope)).rejects.toThrow();
 	}, 60_000);
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

@@ -222,16 +222,26 @@ function validPositive(value: number | undefined, fallback: number, name: string
 	return value;
 }
 
+type ClearPresentationTimer = (handle: unknown) => void;
+
+type SetPresentationTimer = (callback: () => void, milliseconds: number) => unknown;
+
+type PresentationClock = () => number;
+
+type ProjectPresentation<Projection> = (rows: readonly PresentationRow[]) => Projection;
+
+type ReadDurablePresentation<Projection> = () => DurablePresentationSnapshot<Projection>;
+
 export function createPresentationOverlay<Projection>(input: {
 	readonly localAuthor: string;
 	readonly options: V3RoomPresentationOptions<Projection>;
 	readonly batchableOperationActions: readonly string[];
-	readonly durable: () => DurablePresentationSnapshot<Projection>;
+	readonly durable: ReadDurablePresentation<Projection>;
 	/** Pure application fold of durable rows followed by speculative rows. */
-	readonly project: (rows: readonly PresentationRow[]) => Projection;
-	readonly now: () => number;
-	readonly setTimer: (callback: () => void, milliseconds: number) => unknown;
-	readonly clearTimer: (handle: unknown) => void;
+	readonly project: ProjectPresentation<Projection>;
+	readonly now: PresentationClock;
+	readonly setTimer: SetPresentationTimer;
+	readonly clearTimer: ClearPresentationTimer;
 }): PresentationOverlay<Projection> {
 	const { localAuthor, options } = input;
 	const maxEntries = validPositive(options.maxPendingEntries, DEFAULT_MAX_PENDING_ENTRIES, "maxPendingEntries");

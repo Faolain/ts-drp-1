@@ -4,6 +4,7 @@ import { chain, check, fixture, type NativeEnvironment, runNativeData, runNative
 import type { NativeHooks } from "./hooks.js";
 import type { SnapshotQuarantineScopeKey } from "../../../packages/storage/src/snapshot-transfer.js";
 import { createNodeSnapshotQuarantineStore } from "../../../packages/storage-node/src/snapshot-transfer.js";
+import { allowOutOfBandWrites } from "../../../packages/storage-node/tests/fixtures/out-of-band-sqlite.js";
 
 const columns: Record<string, string> = {
 	objectId: "object_id",
@@ -76,7 +77,7 @@ export function nodeEnvironment(primaryFilename: string): NativeEnvironment {
 			),
 		put: (row): Promise<void> => {
 			use((db) =>
-				db
+				allowOutOfBandWrites(db)
 					.prepare(
 						`INSERT OR REPLACE INTO snapshot_scopes_v2 (${Object.values(columns).join(",")}) VALUES (${Object.keys(
 							columns
@@ -135,7 +136,7 @@ async function runGuard(env: NativeEnvironment, hooks: NativeHooks): Promise<unk
 				if (
 					actual !== undefined &&
 					Object.keys(actual).sort().join(",") ===
-						"chunk_count,descriptors,exact_manifest_bytes,expires_at,incarnation,retention,state,total_bytes" &&
+						"chunk_count,descriptors,exact_manifest_bytes,expires_at,incarnation,received_certificate_bytes,retention,state,total_bytes" &&
 					actual.incarnation === row.incarnation &&
 					actual.descriptors === row.descriptors
 				) {

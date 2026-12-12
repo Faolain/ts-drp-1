@@ -1,9 +1,10 @@
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueSignContext } from "@ts-drp/issuance-store";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { afterEach, describe, expect, it } from "vitest";
-import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueSignContext } from "@ts-drp/issuance-store";
+
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 
 // fix/maintenance-image-capacity, Writer side: a settlement-profile Writer's admission and its own
@@ -79,11 +80,14 @@ async function issue(
 	return commit;
 }
 
-const move = (sequence: number, epoch: number) =>
+const move = (sequence: number, epoch: number): Uint8Array<ArrayBufferLike> =>
 	preimage(sequence, epoch, 1, { action: "place", id: `block-1-${sequence}`, x: sequence % 16, y: 3 });
 
 /** The Writer's own moves of epoch 0 until its store refuses one; every refusal must be the typed capacity reason. */
-async function admitUntilRefused(store: DurableIssuanceStore, context?: DurableIssueSignContext) {
+async function admitUntilRefused(
+	store: DurableIssuanceStore,
+	context?: DurableIssueSignContext
+): Promise<{ sources: DurableIssueCommit[]; refusal: string }> {
 	const sources: DurableIssueCommit[] = [];
 	for (;;) {
 		try {
@@ -96,7 +100,12 @@ async function admitUntilRefused(store: DurableIssuanceStore, context?: DurableI
 }
 
 /** The install's settlement of epoch 0 in epoch 1: plan, fence, then one replacement per source. */
-async function settle(store: DurableIssuanceStore, sources: readonly DurableIssueCommit[]) {
+async function settle(
+	store: DurableIssuanceStore,
+	sources: readonly DurableIssueCommit[]
+): Promise<
+	{ replaced: number; stage: string; refusal: undefined } | { replaced: number; stage: string; refusal: string }
+> {
 	let stage = "plan";
 	let replaced = 0;
 	try {

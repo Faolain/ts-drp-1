@@ -71,6 +71,7 @@ interface PreparedFixture {
 	readonly author: string;
 	readonly authorPublicKey: Uint8Array;
 	readonly capability: object;
+	prepareAgain(): ReturnType<typeof prepareV3LiveGeneration>;
 	readonly descriptor: Readonly<{
 		readonly anchorDigest: string;
 		readonly objectId: string;
@@ -100,6 +101,7 @@ export interface FrontierScenarioResult {
 	readonly nestedResult?: V3LocalIssueResult;
 	readonly result: V3LocalIssueResult;
 	readonly retryResult?: V3LocalIssueResult;
+	readonly beforeRecovery?: V3LocalIssueResult;
 	readonly signerCalls: number;
 	readonly synchronousReentry: boolean;
 }
@@ -387,22 +389,25 @@ async function prepareFixture(
 			pinnedGenesisAnchorDigest: anchorDigest,
 		});
 		if (!installed.ok) throw new TypeError("frontier trust install failed");
-		const prepared = await prepareV3LiveGeneration({
-			authenticationProfile: "creator-only",
-			store,
-			objectId,
-			pinnedGenesisAnchorDigest: anchorDigest,
-			exactCanonicalAnchorPreimageBytes: anchorBytes,
-			detachedSignature: signature,
-			exactCanonicalParametersCarrierBytes: parametersBytes,
-			catalog,
-		});
+		const prepareAgain = (): ReturnType<typeof prepareV3LiveGeneration> =>
+			prepareV3LiveGeneration({
+				authenticationProfile: "creator-only",
+				store,
+				objectId,
+				pinnedGenesisAnchorDigest: anchorDigest,
+				exactCanonicalAnchorPreimageBytes: anchorBytes,
+				detachedSignature: signature,
+				exactCanonicalParametersCarrierBytes: parametersBytes,
+				catalog,
+			});
+		const prepared = await prepareAgain();
 		if (!prepared.ok)
 			throw new TypeError(`frontier preparation failed: ${"kind" in prepared ? prepared.kind : "unknown"}`);
 		return Object.freeze({
 			author,
 			authorPublicKey: ed25519.getPublicKey(hexBytes(contract.privateKeySeedHex)),
 			capability: prepared.capability,
+			prepareAgain,
 			descriptor: prepared.descriptor,
 			exactCanonicalAuthorAuthorizationBytes,
 			...(exactCanonicalInitialStateBytes === undefined ? {} : { exactCanonicalInitialStateBytes }),
@@ -621,9 +626,16 @@ export async function runDependencyBoundScenario(
 			return Object.freeze({ appendedCount, result: recovered, sinkCount });
 		}
 		const boundNetwork = network();
+		let ingressTurn: Promise<void> | undefined;
+		class JoinedIngressQueue extends MessageQueueManager<Message> {
+			override enqueueJoined(queueId: string, message: Message): Promise<void> {
+				ingressTurn = super.enqueueJoined(queueId, message);
+				return ingressTurn;
+			}
+		}
 		const activated = activateV3LivePlane({
 			capability: recovered.capability,
-			messageQueueManager: new MessageQueueManager<Message>({ logConfig: { level: "silent" } }),
+			messageQueueManager: new JoinedIngressQueue({ logConfig: { level: "silent" } }),
 			networkNode: boundNetwork,
 			onAdmittedVertex: () => {
 				sinkCount += 1;
@@ -631,13 +643,9 @@ export async function runDependencyBoundScenario(
 		});
 		if (!activated.ok) throw new TypeError(`dependency-bound activation failed: ${activated.kind}`);
 		let ingressTopicChecks = 0;
-		let resolveIngressTurn = (): void => undefined;
-		const ingressTurn = new Promise<void>((resolve) => {
-			resolveIngressTurn = resolve;
-		});
 		Reflect.set(boundNetwork, "gossipTopicFor", () => {
 			ingressTopicChecks += 1;
-			if (ingressTopicChecks === 2) setTimeout(resolveIngressTurn, 0);
+
 			return activated.handle.topic;
 		});
 		const routed = routeV3Ingress(
@@ -652,7 +660,7 @@ export async function runDependencyBoundScenario(
 				type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
 			})
 		);
-		if (!routed) throw new TypeError("dependency-bound ingress was not routed");
+		if (!routed || ingressTurn === undefined) throw new TypeError("dependency-bound ingress was not queued");
 		await ingressTurn;
 		if (ingressTopicChecks !== 2) throw new TypeError("dependency-bound ingress was not revalidated");
 		activated.handle.deactivate();
@@ -855,16 +863,45 @@ export async function runFrontierScenario(
 			},
 		} as never);
 		const nestedResult = await nestedResultPromise;
-		const retryResult =
-			options.retryAfterFailure === true && !result.ok
-				? await activated.handle.issueLocal({
-						operations: Object.freeze(
-							operations.map((entry, index) => Object.freeze({ ...entry, logicalTime: width + 3 + index }))
-						),
-						signRegisteredVertexDigest: (digest: Uint8Array) =>
-							Promise.resolve(ed25519.sign(new Uint8Array(digest), hexBytes(contract.privateKeySeedHex))),
-					} as never)
-				: undefined;
+		let beforeRecovery: V3LocalIssueResult | undefined;
+		let retryResult: V3LocalIssueResult | undefined;
+		if (options.retryAfterFailure === true && !result.ok) {
+			const retryInput = {
+				operations: Object.freeze(
+					operations.map((entry, index) => Object.freeze({ ...entry, logicalTime: width + 3 + index }))
+				),
+				signRegisteredVertexDigest: (digest: Uint8Array): Promise<Uint8Array> =>
+					Promise.resolve(ed25519.sign(new Uint8Array(digest), hexBytes(contract.privateKeySeedHex))),
+			};
+			// Once crypto has been entered, a failed callback leaves the outcome
+			// ambiguous. The plane must refuse until the durable lineage is replayed.
+			beforeRecovery = await activated.handle.issueLocal(retryInput);
+			activated.handle.deactivate();
+			const prepared = await fixture.prepareAgain();
+			if (!prepared.ok) throw new TypeError(`frontier reopen failed: ${prepared.kind}`);
+			const reopened = await recoverV3LiveReplica({
+				capability: prepared.capability,
+				exactCanonicalAuthorAuthorizationBytes: fixture.exactCanonicalAuthorAuthorizationBytes,
+				issuanceScope: scope,
+				issuanceStore,
+				liveJournalStore: journalStore,
+			});
+			if (!reopened.ok) throw new TypeError(`frontier replay failed: ${reopened.kind} ${reopened.detail}`);
+			const restarted = activateV3LivePlane({
+				capability: reopened.capability,
+				messageQueueManager: new MessageQueueManager<Message>({ logConfig: { level: "silent" } }),
+				networkNode: network(),
+				onAdmittedVertex: ({ vertex }) => {
+					admittedDigests.push(lowerHex(vertex.digest));
+				},
+			});
+			if (!restarted.ok) throw new TypeError(`frontier restart failed: ${restarted.kind}`);
+			try {
+				retryResult = await restarted.handle.issueLocal(retryInput);
+			} finally {
+				restarted.handle.deactivate();
+			}
+		}
 		const staged = binding?.ok === true ? await binding.handle.stageBlueprintEpoch() : undefined;
 		if (staged !== undefined && !staged.ok) throw new TypeError(`frontier fold failed: ${staged.kind}`);
 		activated.handle.deactivate();
@@ -886,6 +923,7 @@ export async function runFrontierScenario(
 			initialTips: Object.freeze(initialTips.sort()),
 			issued: Object.freeze(issued),
 			journalAppends,
+			beforeRecovery,
 			nestedResult,
 			result,
 			retryResult,

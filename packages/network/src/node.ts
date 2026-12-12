@@ -100,7 +100,6 @@ import {
 import { DirectMessageSessions } from "./direct-sessions.js";
 import { createMetricsRegister, type PrometheusMetricsRegister } from "./metrics/prometheus.js";
 import { PeerSelector } from "./peer-selector.js";
-import { resolveWebRtcConfiguration, type WebRtcConfigurationOwner } from "./webrtc-configuration.js";
 import { SEAL_EVIDENCE_PROTOCOL, type SealEvidenceProtocolPort } from "./seal.js";
 import {
 	CREATOR_SUCCESSOR_PROTOCOL,
@@ -131,9 +130,9 @@ import {
 	DRP_SYNC_PROTOCOLS,
 	isDirectSyncIngress,
 	isSyncProtocolMessage,
+	type SelectedSyncProtocol,
 	selectedSyncProtocol,
 	selectSyncProtocolsForHeads,
-	type SelectedSyncProtocol,
 	SyncTransportError,
 	validateNegotiatedSync,
 } from "./sync.js";
@@ -144,6 +143,7 @@ import {
 	DRP_UNRELIABLE_WEBRTC_SIGNALING_PROTOCOL,
 	type DRPUnreliableWebRtcOwner,
 } from "./unreliable-webrtc.js";
+import { resolveWebRtcConfiguration, type WebRtcConfigurationOwner } from "./webrtc-configuration.js";
 
 /** The length-prefixed stream decoder's refusals of a frame outside its byte bound. */
 const BOUND_ERRORS: ReadonlySet<string> = new Set([
@@ -1609,16 +1609,13 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		if (!this._config?.seed && bootstrapDiscovery) {
 			this._bootstrapRetryController?.abort();
 			this._bootstrapRetryController = new AbortController();
+			const node = this._node,
+				controller = this._bootstrapRetryController;
 			const firstAttempts: Promise<boolean>[] = [];
 			for (const addr of bootstrapNodes) {
 				firstAttempts.push(
 					new Promise<boolean>((resolve) => {
-						void this._dialBootstrapWithRetry(
-							multiaddr(addr),
-							this._node!,
-							this._bootstrapRetryController!.signal,
-							resolve
-						);
+						void this._dialBootstrapWithRetry(multiaddr(addr), node, controller.signal, resolve);
 					})
 				);
 			}
@@ -1684,12 +1681,12 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		if (globalDiscovery) this._pubsub?.subscribe(DRP_DISCOVERY_TOPIC);
 		this._pubsub?.subscribe(DRP_INTERVAL_DISCOVERY_TOPIC);
 
-		// start the routing loop to enqueue messages
-		void this.startEnqueueMessages();
-		this._metrics?.start(`drp-network-${this.peerId}`, 10_000);
-		this._messageQueue.start();
-		this._v3GossipAdmissionOpen = true;
 		try {
+			// Peers can negotiate immediately when start() resolves. Register every inbound handler first.
+			await this.startEnqueueMessages();
+			this._metrics?.start(`drp-network-${this.peerId}`, 10_000);
+			this._messageQueue.start();
+			this._v3GossipAdmissionOpen = true;
 			this._startRelayPolicy();
 		} catch (error) {
 			this._deactivateUnreliableWebRtcOwner();
@@ -1714,7 +1711,7 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 				await relayPolicy?.stop();
 				await host?.stop();
 			} catch (cleanupError) {
-				throw new AggregateError([error, cleanupError], "relay policy startup and cleanup failed", {
+				throw new AggregateError([error, cleanupError], "network startup and cleanup failed", {
 					cause: error,
 				});
 			}
@@ -2713,7 +2710,10 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			} else {
 				const candidates = this.dialCandidates(peerId);
 				connection = await Promise.any(
-					candidates.map((addresses) => node?.dial(addresses, ticket.bindOptions(addresses, { signal })))
+					candidates.map(
+						(addresses) =>
+							node?.dial(addresses, ticket.bindOptions(addresses, { signal })) ?? Promise.resolve(undefined)
+					)
 				);
 			}
 			this._emitDialOutcome(eventAddress, connection === undefined ? "failed" : "ok");
@@ -3095,7 +3095,15 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		message: Message,
 		options: { readonly signal?: AbortSignal; readonly acknowledged?: boolean } = {}
 	): Promise<void> {
-		const messageBuffer = this.encodeEligibleMessage(message);
+		return this.sendEncodedMessage(peerId, message, this.encodeEligibleMessage(message), options);
+	}
+
+	private async sendEncodedMessage(
+		peerId: string,
+		message: Message,
+		messageBuffer: Uint8Array,
+		options: { readonly signal?: AbortSignal; readonly acknowledged?: boolean }
+	): Promise<void> {
 		const probe: StreamSendSample | undefined = streamDiagnosticsEnabled
 			? recordSend({
 					local: this.peerId,
@@ -3387,10 +3395,12 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 	 * @param message - The message to send.
 	 */
 	async sendGroupMessageRandomPeer(group: string, message: Message): Promise<void> {
+		// Apply the same structural admission even when the mesh is empty.
+		const messageBuffer = this.encodeEligibleMessage(message);
 		const peers = this.getGroupPeers(group, "mesh");
 		if (peers.length === 0) return;
 		const peerId = peers[Math.floor(Math.random() * peers.length)];
-		await this.sendMessage(peerId, message);
+		await this.sendEncodedMessage(peerId, message, messageBuffer, {});
 	}
 
 	/**

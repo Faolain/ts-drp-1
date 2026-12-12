@@ -151,7 +151,7 @@ async function executableHistoricalIssuanceCounter(): Promise<HistoricalIssuance
 	);
 	if (matches.length !== 1) throw new TypeError("D110C_0C1F5B0D_HISTORICAL_SCAN_OWNER_MISSING");
 	const emitted = ts.transpileModule(matches[0].getText(unit), {
-		compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
+		compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 	}).outputText;
 	const load = Function(
 		"ReflectApply",

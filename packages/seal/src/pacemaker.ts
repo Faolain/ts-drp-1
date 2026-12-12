@@ -252,11 +252,11 @@ export function createSealPacemaker(
 		kind: SealObservationKind,
 		value: unknown,
 		operation: (captured: Uint8Array | Readonly<Record<string, unknown>>) => Promise<T>
-	) => {
+	): Promise<T | Readonly<{ ok: false; reason: string }>> => {
 		return enqueue(() => {
 			const captured = captureSealObservationInput({ authority, kind, value });
 			if (!captured.ok) return failure(captured.reason);
-			return () => operation(captured.value);
+			return (): Promise<T> => operation(captured.value);
 		});
 	};
 	const schedule = (): void => {
@@ -266,7 +266,7 @@ export function createSealPacemaker(
 		timer = setTimeout(() => {
 			timer = undefined;
 			if (!accepting) return;
-			void enqueue(() => async () => {
+			void enqueue(() => async (): Promise<void> => {
 				const before = voterStatus();
 				if (before.enteredRound === Number.MAX_SAFE_INTEGER) {
 					phase = "terminal";

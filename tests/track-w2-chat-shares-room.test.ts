@@ -35,7 +35,8 @@ const message = (clientOperationId: string, text: string): Readonly<Record<strin
 	text,
 });
 const ids = (peer: ChatSharesPeer): string[] => peer.room.projection().messages.map((row) => row.clientOperationId);
-const shares = (peer: ChatSharesPeer) => restoreShippingChatSharesState(peer.stateBytes()).capacity;
+const shares = (peer: ChatSharesPeer): ReturnType<typeof restoreShippingChatSharesState>["capacity"] =>
+	restoreShippingChatSharesState(peer.stateBytes()).capacity;
 const holders = (peer: ChatSharesPeer): string[] => shares(peer).allocations.map((row) => row[0]);
 const size = (row: unknown): number => encodeCanonical(row).byteLength;
 

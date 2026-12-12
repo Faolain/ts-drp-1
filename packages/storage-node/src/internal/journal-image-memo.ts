@@ -161,7 +161,9 @@ export class JournalRetirementImageMemo {
 		this.#bytes += bytes;
 		if (currency !== undefined) this.#currencies.set(objectId, currency);
 		while (this.#entries.size > this.#maxObjects || this.#bytes > this.#maxBytes) {
-			const [oldest, evicted] = this.#entries.entries().next().value!;
+			const entry = this.#entries.entries().next();
+			if (entry.done) break;
+			const [oldest, evicted] = entry.value;
 			this.#entries.delete(oldest);
 			this.#currencies.delete(oldest);
 			this.#bytes -= evicted.bytes;
@@ -304,7 +306,7 @@ export function journalImageRowMatches(
 	const columns = Object.keys(row);
 	if (key.length !== 1 + 2 * columns.length || key[0] !== table) return false;
 	for (let index = 0; index < columns.length; index++) {
-		const column = columns[index]!,
+		const column = columns[index],
 			remembered = key[1 + 2 * index + 1],
 			value = row[column];
 		if (key[1 + 2 * index] !== column || !nativeValue(value)) return false;

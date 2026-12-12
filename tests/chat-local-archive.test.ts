@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { openNodeShippingChatArchiveStore } from "../examples/chat/src/v3-chat-archive-sqlite.js";
 import {
 	openBrowserShippingChatArchiveStore,
 	openShippingChatLocalArchive,
@@ -15,7 +16,6 @@ import {
 	shippingChatDisplayOrder,
 	shippingChatHistory,
 } from "../examples/chat/src/v3-chat-archive.js";
-import { openNodeShippingChatArchiveStore } from "../examples/chat/src/v3-chat-archive-sqlite.js";
 import type { ShippingChatMessage } from "../examples/chat/src/v3-chat-message.js";
 
 // Track W: the Chat device archive. Each device keeps the messages its room projection has shown
@@ -36,12 +36,15 @@ const B = "b".repeat(64);
 const T = 1_791_662_400_000;
 const message = (author: string, id: string, text = `text of ${id}`, time = T): ShippingChatMessage =>
 	Object.freeze({ author, clientOperationId: id, displayTimeMs: time, text });
-const identity = (value: Readonly<{ author: string; clientOperationId: string }>) =>
+const identity = (value: Readonly<{ author: string; clientOperationId: string }>): string =>
 	`${value.author}\u0000${value.clientOperationId}`;
-const size = (value: ShippingChatMessage) => encodeCanonical(value).byteLength;
+const size = (value: ShippingChatMessage): number => encodeCanonical(value).byteLength;
 
 /** Counts the store's transactions; forwards everything unchanged. */
-function counted(store: ShippingChatArchiveStore) {
+function counted(store: ShippingChatArchiveStore): {
+	store: ShippingChatArchiveStore;
+	calls: { load: number; commit: number };
+} {
 	const calls = { load: 0, commit: 0 };
 	const wrapped: ShippingChatArchiveStore = {
 		load: () => {
@@ -85,7 +88,7 @@ describe("Track W: Chat's device archive", () => {
 		const rows = [message(A, "one"), message(A, "two")];
 		const projection = {
 			epoch: 1,
-			get messages() {
+			get messages(): ShippingChatMessage[] {
 				reads++;
 				return rows;
 			},
@@ -117,14 +120,14 @@ describe("Track W: Chat's device archive", () => {
 		await byCount.close();
 		const byBytes = await openShippingChatLocalArchive({
 			store: openNodeShippingChatArchiveStore(join(temporary(), "bytes.sqlite")),
-			bound: { maxMessages: 100, maxBytes: 3 * size(rows[0]!) },
+			bound: { maxMessages: 100, maxBytes: 3 * size(rows[0]) },
 		});
 		for (const row of rows) {
 			byBytes.observe({ messages: [row], epoch: 1 });
 			await byBytes.flush();
 		}
 		expect(byBytes.records().map(identity)).toEqual(rows.slice(5).map(identity));
-		expect(byBytes.stats().bytes).toBe(3 * size(rows[0]!));
+		expect(byBytes.stats().bytes).toBe(3 * size(rows[0]));
 		await byBytes.close();
 	});
 
@@ -133,8 +136,8 @@ describe("Track W: Chat's device archive", () => {
 		const file = join(temporary(), "archive.sqlite");
 		const name = shippingChatArchiveDatabaseName("creator:reopen-object", A);
 		const stores = [
-			() => openNodeShippingChatArchiveStore(file),
-			() => openBrowserShippingChatArchiveStore(name),
+			(): ShippingChatArchiveStore => openNodeShippingChatArchiveStore(file),
+			(): Promise<ShippingChatArchiveStore> => openBrowserShippingChatArchiveStore(name),
 		] as const;
 		for (const open of stores) {
 			const first = await openShippingChatLocalArchive({ store: await open() });

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Transparent fixture inference preserves the native owners' signatures. */
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { DRPNetworkNode } from "@ts-drp/network";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,8 +22,8 @@ import {
 import { toCanvasWireOperation } from "../packages/blueprints/src/v3-canvas.js";
 import { type CanvasProjection, createV3CanvasApplication } from "../packages/node/src/applications/canvas.js";
 import { DRPNode } from "../packages/node/src/index.js";
-import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 import type * as RollbackData from "../packages/node/src/internal/creator-closed-rollback-data.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 // The browser's seal failure, injected: the next sealed source acquisition inside a creator close
 // fails as the browser's did ("creator recovery role transfer source failed ... SUBSTRATE_FAILURE"),
@@ -98,16 +99,22 @@ afterEach(async () => {
 async function canvasRoom() {
 	const directory = mkdtempSync(join(tmpdir(), "unpublished-adoption-"));
 	directories.add(directory);
+	// A hang-up drops the current connection. Discovery or a member pull can
+	// dial it again, so hold the outage at both real hosts until reconnect.
+	let disconnected = false;
 	const start = async (seed: string) => {
-		const node = new DRPNode({
-			keychain_config: { private_key_seed: seed },
-			log_config: { level: "silent" },
-			network_config: {
-				bootstrap_peers: [],
-				listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
-				log_config: { level: "silent" },
-			},
+		const networkConfig = {
+			bootstrap_peers: [],
+			listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"],
+			log_config: { level: "silent" as const },
+		};
+		const networkNode = new DRPNetworkNode(networkConfig, {
+			hostPolicy: { denyDialMultiaddr: () => disconnected },
 		});
+		const node = new DRPNode(
+			{ keychain_config: { private_key_seed: seed }, log_config: { level: "silent" }, network_config: networkConfig },
+			{ networkNode }
+		);
 		nodes.add(node);
 		await node.start();
 		return node;
@@ -115,8 +122,21 @@ async function canvasRoom() {
 	const creatorNode = await start("unpublished-adoption-creator");
 	const memberNode = await start("unpublished-adoption-member");
 	const creatorPeer = creatorNode.networkNode.peerId;
+	const peers = () => [creatorNode.networkNode.getAllPeers(), memberNode.networkNode.getAllPeers()];
+	const dial = () => memberNode.networkNode.connect(creatorNode.networkNode.getMultiaddrs() ?? []);
+	const disconnect = async () => {
+		disconnected = true;
+		await memberNode.networkNode.disconnect(creatorPeer);
+		await creatorNode.networkNode.disconnect(memberNode.networkNode.peerId);
+		await expect.poll(peers, { timeout: 15_000 }).toEqual([[], []]);
+		// Exercise a redial during the outage even if the periodic pull is not due yet.
+		await dial();
+		expect(peers(), "an early redial cannot restore the link").toEqual([[], []]);
+	};
 	const connect = async () => {
-		await memberNode.networkNode.connect(creatorNode.networkNode.getMultiaddrs() ?? []);
+		if (disconnected) expect(peers(), "both hosts stayed disconnected until reconnect").toEqual([[], []]);
+		disconnected = false;
+		await dial();
 		await expect
 			.poll(() => creatorNode.networkNode.getAllPeers(), { timeout: 15_000 })
 			.toContain(memberNode.networkNode.peerId);
@@ -225,7 +245,7 @@ async function canvasRoom() {
 	};
 	const creator = await open("creator", creatorNode, "creator");
 	const member = await open("member", memberNode, "member");
-	return { creatorNode, memberNode, creatorPeer, creator, member, connect };
+	return { creator, member, disconnect, connect };
 }
 
 const epochOf = (room: V3RoomSession<CanvasProjection>): number => room.authority()?.epoch ?? 0;
@@ -302,10 +322,10 @@ it("a member whose connection to the creator dropped right after an announcement
 	const fixture = await canvasRoom();
 	const next = await rollThroughPolicy(fixture, 1, 0);
 	// Drop the link, roll once (the announcement reaches no one), then the creator goes idle.
-	await fixture.memberNode.networkNode.disconnect(fixture.creatorPeer);
-	await fixture.creatorNode.networkNode.disconnect(fixture.memberNode.networkNode.peerId);
-	await expect.poll(() => fixture.creatorNode.networkNode.getAllPeers(), { timeout: 15_000 }).toEqual([]);
+	await fixture.disconnect();
+	const announced = fixture.creator.delivery.stats().announced;
 	await rollThroughPolicy(fixture, 1, next, false);
+	expect(fixture.creator.delivery.stats().announced, "no connected target for the announcement").toBe(announced);
 	expect(epochOf(fixture.member.room), "the member missed the announcement").toBe(epochOf(fixture.creator.room) - 1);
 	await fixture.connect();
 	const installedAfterMs = await until(
@@ -319,11 +339,10 @@ it("a member whose connection to the creator dropped right after an announcement
 it("a member that reconnects to a creator whose room adopted outside its policy while they were apart installs that successor, with the creator idle", async () => {
 	const fixture = await canvasRoom();
 	await rollThroughPolicy(fixture, 1, 0);
-	await fixture.memberNode.networkNode.disconnect(fixture.creatorPeer);
-	await fixture.creatorNode.networkNode.disconnect(fixture.memberNode.networkNode.peerId);
-	await expect.poll(() => fixture.creatorNode.networkNode.getAllPeers(), { timeout: 15_000 }).toEqual([]);
+	await fixture.disconnect();
 	await fixture.creator.room.sealEpoch();
 	await fixture.creator.room.adoptCreatorSuccessor();
+	expect(epochOf(fixture.member.room), "the member is still one epoch behind").toBe(epochOf(fixture.creator.room) - 1);
 	await fixture.connect();
 	const installedAfterMs = await until(
 		() => epochOf(fixture.member.room) === epochOf(fixture.creator.room),

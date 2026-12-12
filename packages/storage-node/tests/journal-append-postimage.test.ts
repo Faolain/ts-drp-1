@@ -1,10 +1,13 @@
+import type * as canonicalModule from "@ts-drp/canonical";
+import type * as encodingCaptureModule from "@ts-drp/canonical/encoding-capture";
+import { type AppendAcceptedVertexResult, encodeJournalRetirementControl } from "@ts-drp/live-journal";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
 import { describe, expect, test, vi } from "vitest";
 
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
+import type * as sqliteIteratorModule from "../src/internal/sqlite-iterator.js";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 
 // Delta program S4 (decision row 128). A source-bound append (the creator's journal append of a settled
@@ -16,10 +19,12 @@ import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 // Native rows the store iterates (a full image scan reads each scope and accepted row once).
 const scans = vi.hoisted(() => ({ rows: 0 }));
 vi.mock("../src/internal/sqlite-iterator.js", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../src/internal/sqlite-iterator.js")>();
+	const original = await importOriginal<typeof sqliteIteratorModule>();
 	return {
 		...original,
-		iterateSqliteRows: function* (...args: Parameters<typeof original.iterateSqliteRows>) {
+		iterateSqliteRows: function* (
+			...args: Parameters<typeof original.iterateSqliteRows>
+		): ReturnType<typeof original.iterateSqliteRows> {
 			for (const row of original.iterateSqliteRows(...args)) {
 				scans.rows++;
 				yield row;
@@ -31,10 +36,10 @@ vi.mock("../src/internal/sqlite-iterator.js", async (importOriginal) => {
 // canonical encodes (the image assembly's per-frame prefix checks among them) and image hashes.
 const work = vi.hoisted(() => ({ captured: 0, encodes: 0, imageHash: 0 }));
 vi.mock("@ts-drp/canonical/encoding-capture", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical/encoding-capture")>();
+	const original = await importOriginal<typeof encodingCaptureModule>();
 	return {
 		...original,
-		createCanonicalEncodingCapture: () => {
+		createCanonicalEncodingCapture: (): ReturnType<typeof original.createCanonicalEncodingCapture> => {
 			const owner = original.createCanonicalEncodingCapture();
 			return Object.freeze({
 				capture: (...args: Parameters<typeof owner.capture>) => {
@@ -51,14 +56,14 @@ vi.mock("@ts-drp/canonical/encoding-capture", async (importOriginal) => {
 	};
 });
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const original = await importOriginal<typeof canonicalModule>();
 	return {
 		...original,
-		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>) => {
+		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>): Uint8Array<ArrayBufferLike> => {
 			work.encodes++;
 			return original.encodeCanonical(...args);
 		},
-		hashDomain: (...args: Parameters<typeof original.hashDomain>) => {
+		hashDomain: (...args: Parameters<typeof original.hashDomain>): Uint8Array<ArrayBufferLike> => {
 			if (args[0] === "ts-drp/live-journal-retirement-image/v1") work.imageHash++;
 			return original.hashDomain(...args);
 		},
@@ -79,7 +84,7 @@ async function appendWork(rows: number): Promise<Readonly<{ append: Work; readba
 	const store = createNodeDurableLiveJournalStore({ primaryFilename: join(directory, "journal.sqlite") });
 	if (!store.readRetirementImage) throw new Error("journal retirement unavailable");
 	const readImage = store.readRetirementImage.bind(store);
-	const sourceBound = async (ordinal: number) => {
+	const sourceBound = async (ordinal: number): Promise<Extract<AppendAcceptedVertexResult, { ok: true }>> => {
 		const before = must(await readImage(selector));
 		const appended = await store.appendAccepted({
 			scope: current.scope,
@@ -120,7 +125,7 @@ async function appendWork(rows: number): Promise<Readonly<{ append: Work; readba
 		await sourceBound(rows - 1);
 		const [appended, append] = await measured(() => sourceBound(rows));
 		const [after, readback] = await measured(async () => must(await readImage(selector)));
-		expect(after.image.imageDigest).toBe(appended.nativeImage!.imageDigest);
+		expect(after.image.imageDigest).toBe(required(appended.nativeImage).imageDigest);
 		return { append, readback, rowCount: after.image.rowCount };
 	} finally {
 		await store.close();
@@ -184,7 +189,11 @@ describe("a derived append postimage equals a full native capture", () => {
 				).toMatchObject({ ok: true });
 			// The store's retirement control is settled; each append also advances it (outside the image).
 			await must(await store.acquireRetirementControl(selector)).release();
-			const sourceBound = async (scope: typeof current.scope, ordinal: number, digit: string) => {
+			const sourceBound = async (
+				scope: typeof current.scope,
+				ordinal: number,
+				digit: string
+			): Promise<AppendAcceptedVertexResult> => {
 				const before = must(await readImage(selector));
 				const appended = await store.appendAccepted({
 					scope,
@@ -221,3 +230,8 @@ describe("a derived append postimage equals a full native capture", () => {
 		}
 	});
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

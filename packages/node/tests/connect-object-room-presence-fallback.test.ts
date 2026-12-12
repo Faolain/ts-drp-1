@@ -215,7 +215,7 @@ describe("current room-presence rendezvous fallback", () => {
 			await vi.waitFor(() => expect(fixture.connect).toHaveBeenCalledTimes(1), { timeout: 500 });
 
 			if (lifecycle === "unsubscribe") {
-				closeRoom(fixture.node, id);
+				await closeRoom(fixture.node, id);
 			} else {
 				await fixture.node.stop();
 			}
@@ -381,8 +381,8 @@ function connectRoom(node: DRPNode, id: string): Promise<void> {
 	return node["_connectRoomCreator"](id);
 }
 
-function closeRoom(node: DRPNode, id: string): void {
+async function closeRoom(node: DRPNode, id: string): Promise<void> {
 	const rooms = currentRoomPorts.get(node);
-	rooms?.get(id)?.close();
+	await rooms?.get(id)?.close();
 	rooms?.delete(id);
 }

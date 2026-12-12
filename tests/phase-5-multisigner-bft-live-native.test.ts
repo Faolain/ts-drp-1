@@ -15,11 +15,12 @@ import {
 	prepareCertifiedClose,
 } from "@ts-drp/protocol-v3/creator-close";
 import { openSealAuthority, prepareSealVote, verifySealQC } from "@ts-drp/protocol-v3/seal";
-import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+
+import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
 
 const ZERO_DIGEST = "0".repeat(64);
 const PARAMETERS = Object.freeze({
@@ -281,7 +282,7 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 		await flushMicrotasks();
 
 		// Seal Epoch 0 -> Epoch 1 (normal round 0 led by signer-0).
-		const seal0 = await signers[0]!.sealEpoch({ closeReason: "scheduled" });
+		const seal0 = await signers[0].sealEpoch({ closeReason: "scheduled" });
 		expect(seal0.epoch).toBe(0);
 		expect(seal0.successorEpoch).toBe(1);
 		expect(seal0.round).toBe(0);
@@ -293,10 +294,10 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 		await flushMicrotasks();
 
 		// Independently verify real Ed25519 CommitQC for Epoch 0 -> 1 via @ts-drp/protocol-v3/seal!
-		const epoch0Transition = signers[0]!.transitions()[0];
+		const epoch0Transition = signers[0].transitions()[0];
 		expect(epoch0Transition).toBeDefined();
 		const epoch0VerifyAuthority = openSealAuthority({
-			signerPublicKey: signerKeys[0]!.publicKey,
+			signerPublicKey: signerKeys[0].publicKey,
 			trust: genesis.trust,
 		});
 		expect(epoch0VerifyAuthority.ok).toBe(true);
@@ -325,7 +326,7 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 		await writerBPeer.issueOperation({ key: "epoch1Note", type: "set", value: "rolled-over" });
 		await flushMicrotasks();
 
-		const seal1 = await signers[0]!.sealEpoch({ closeReason: "scheduled" });
+		const seal1 = await signers[0].sealEpoch({ closeReason: "scheduled" });
 		expect(seal1.epoch).toBe(1);
 		expect(seal1.successorEpoch).toBe(2);
 		expect(seal1.round).toBe(0);
@@ -371,7 +372,7 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 		const mesh = createInMemoryMultiSignerMesh();
 
 		const openSignerPeer = async (index: number, dbSuffix = ""): Promise<MultiSignerCloseCoordinatorHandle> => {
-			const key = signerKeys[index]!;
+			const key = signerKeys[index];
 			const installed = installCertifiedAnchorTrustRoot(genesis.installInput);
 			if (!installed.ok) throw new Error(installed.reason);
 			const voteStore = await openNodeSealVoteStore({
@@ -530,7 +531,7 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 		// Open honest signers 1, 2, 3 and an observer (signer-0 acts as Byzantine leader!).
 		const honestSigners: MultiSignerCloseCoordinatorHandle[] = [];
 		for (const index of [1, 2, 3]) {
-			const key = signerKeys[index]!;
+			const key = signerKeys[index];
 			const installed = installCertifiedAnchorTrustRoot(genesis.installInput);
 			expect(installed.ok).toBe(true);
 			if (!installed.ok) return;
@@ -570,7 +571,17 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 		closers.push(() => observer.close());
 
 		// Construct TWO conflicting CutValues (cutA vs cutB) for (epoch=0, round=0).
-		const makeCut = (label: string) => {
+		const makeCut = (
+			label: string
+		): {
+			snapshotBytes: Uint8Array;
+			exactCanonicalCutValueBytes: Uint8Array;
+			exactCanonicalSuccessorAnchorPreimageBytes: Uint8Array;
+			ok: true;
+			successorAnchorDigest: string;
+			successorEpoch: number;
+			valueDigest: string;
+		} => {
 			const snapshotBytes = encodeCanonical({
 				authorSequences: {},
 				kind: "drp-multisigner-state-snapshot-v1",
@@ -613,25 +624,32 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 
 		// Sign conflicting votes as Byzantine signer-0 for BOTH cutA and cutB in (epoch=0, round=0)!
 		const byzAuthority = openSealAuthority({
-			signerPublicKey: signerKeys[0]!.publicKey,
+			signerPublicKey: signerKeys[0].publicKey,
 			trust: genesis.trust,
 		});
 		expect(byzAuthority.ok).toBe(true);
 		if (!byzAuthority.ok) return;
-		const byzFinality = await createRecoverableFinalitySigner({ seed: signerKeys[0]!.seed });
+		const byzFinality = await createRecoverableFinalitySigner({ seed: signerKeys[0].seed });
 
-		const signRawVote = async (
+		const signRawVote = (
 			signerIdx: number,
 			cutBytes: Uint8Array,
 			phase: "commit" | "prepare",
 			prepareQcBytes?: Uint8Array
-		) => {
-			const key = signerKeys[signerIdx]!;
+		): Promise<{
+			exactCanonicalPreimageBytes: Uint8Array;
+			proposalHash: string;
+			signature: Uint8Array;
+			signerId: string;
+			valueDigest: string;
+			voteDigest: string;
+		}> => {
+			const key = signerKeys[signerIdx];
 			const auth = openSealAuthority({ signerPublicKey: key.publicKey, trust: genesis.trust });
-			if (!auth.ok) throw new Error(auth.reason);
+			if (!auth.ok) return Promise.reject(new Error(auth.reason));
 			if (prepareQcBytes !== undefined) {
 				const verifiedPrep = verifySealQC({ authority: auth.authority, exactCanonicalQcBytes: prepareQcBytes });
-				if (!verifiedPrep.ok) throw new Error(verifiedPrep.reason);
+				if (!verifiedPrep.ok) return Promise.reject(new Error(verifiedPrep.reason));
 			}
 			const prep = prepareSealVote({
 				authority: auth.authority,
@@ -639,16 +657,16 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 				phase,
 				round: 0,
 			});
-			if (!prep.ok) throw new Error(prep.reason);
+			if (!prep.ok) return Promise.reject(new Error(prep.reason));
 			const signature = ed25519.sign(prep.registeredDigest, key.seed);
-			return {
+			return Promise.resolve({
 				exactCanonicalPreimageBytes: prep.exactCanonicalPreimageBytes,
 				proposalHash: prep.proposalHash,
 				signature,
 				signerId: key.id,
 				valueDigest: prep.valueDigest,
 				voteDigest: hex(prep.registeredDigest),
-			};
+			});
 		};
 
 		const byzVoteA = await signRawVote(0, cutA.exactCanonicalCutValueBytes, "prepare");
@@ -759,7 +777,7 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 		const commit1 = await signRawVote(1, cutA.exactCanonicalCutValueBytes, "commit", realPrepareQcBytes);
 		const commit2 = await signRawVote(2, cutA.exactCanonicalCutValueBytes, "commit", realPrepareQcBytes);
 		const tamperedSig = Uint8Array.from(commit2.signature);
-		tamperedSig[0] = (tamperedSig[0]! ^ 0xff) & 0xff;
+		tamperedSig[0] = (tamperedSig[0] ^ 0xff) & 0xff;
 		const tamperedCommitQcBytes = encodeCanonical({
 			epoch: 0,
 			kind: "drp-seal-qc",
@@ -857,15 +875,15 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 		};
 
 		// Deliver conflicting proposals to split round 0 and trigger equivocation detection on signer-1.
-		await honestSigners[0]!.ingestMessage(proposalAMsg, "signer-0");
-		await honestSigners[0]!.ingestMessage(proposalBMsg, "signer-0");
-		await honestSigners[0]!.ingestMessage(voteBMsg, "signer-0");
-		await honestSigners[1]!.ingestMessage(proposalBMsg, "signer-0");
-		await honestSigners[2]!.ingestMessage(proposalBMsg, "signer-0");
+		await honestSigners[0].ingestMessage(proposalAMsg, "signer-0");
+		await honestSigners[0].ingestMessage(proposalBMsg, "signer-0");
+		await honestSigners[0].ingestMessage(voteBMsg, "signer-0");
+		await honestSigners[1].ingestMessage(proposalBMsg, "signer-0");
+		await honestSigners[2].ingestMessage(proposalBMsg, "signer-0");
 		await flushMicrotasks();
 
 		// Verify signer-1 caught BOTH proposal-equivocation AND vote-equivocation from Byzantine signer-0!
-		const equivocations = honestSigners[0]!.equivocations();
+		const equivocations = honestSigners[0].equivocations();
 		expect(equivocations.some((entry) => entry.kind === "proposal-equivocation" && entry.signerId === "signer-0")).toBe(
 			true
 		);
@@ -875,7 +893,7 @@ describe("Phase 5 Multi-Signer / BFT live room wiring (delegated-trusted-v1 & at
 
 		// Honest signers were NOT split into conflicting epochs; pacemaker rotates to round 1 (honest signer-1)
 		// and cleanly seals Epoch 0 -> Epoch 1 with a single unique CommitQC across all honest peers + observer!
-		const recoveredSeal = await honestSigners[0]!.sealEpoch({
+		const recoveredSeal = await honestSigners[0].sealEpoch({
 			closeReason: "post-byzantine-recovery",
 			timeoutMs: 10_000,
 		});

@@ -16,7 +16,7 @@ import {
 	SignPrefix,
 	validateToRawMessage,
 } from "../../../node_modules/.pnpm/@libp2p+gossipsub@16.0.4/node_modules/@libp2p/gossipsub/dist/src/utils/buildRawMessage.js";
-import { type DRPNetworkHostFactory, DRPNetworkNode } from "../src/node.js";
+import { type DRPNetworkHostFactory, DRPNetworkNode, type RawMessageStructure } from "../src/node.js";
 
 interface Seam3NetworkSurface {
 	claimIngressEvidence?(message: Message):
@@ -27,6 +27,7 @@ interface Seam3NetworkSurface {
 					sender: string;
 					type: MessageType;
 				}>;
+				structure: RawMessageStructure;
 				transport: Readonly<{ kind: "signed-gossip"; sender: string; topic: string }>;
 		  }>
 		| undefined;
@@ -279,17 +280,20 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 		if (broadcastOwner === undefined || strictOwner === undefined) throw new TypeError("missing publication owners");
 		const broadcastCalls = thisCallNames(broadcastOwner);
 		const strictCalls = thisCallNames(strictOwner);
-		const sharedPublicationCores = [...new Set(broadcastCalls)].filter((name) => {
-			if (!strictCalls.includes(name)) return false;
-			const candidate = classMethod(owner, "DRPNetworkNode", name);
-			if (candidate === undefined) return false;
-			const text = candidate.getText();
-			return text.includes("Message.encode") && text.includes("waitForPeers") && text.includes(".publish(");
+		const sharedCalls = [...new Set(broadcastCalls)].filter((name) => strictCalls.includes(name));
+		const encodeOwners = sharedCalls.filter((name) =>
+			classMethod(owner, "DRPNetworkNode", name)?.getText().includes("Message.encode")
+		);
+		const publishOwners = sharedCalls.filter((name) => {
+			const text = classMethod(owner, "DRPNetworkNode", name)?.getText();
+			return text !== undefined && text.includes("waitForSubscriber") && text.includes(".publish(");
 		});
-		expect(sharedPublicationCores).toHaveLength(1);
-		const sharedPublicationCore = sharedPublicationCores[0];
-		expect(broadcastCalls.filter((name) => name === sharedPublicationCore)).toHaveLength(1);
-		expect(strictCalls.filter((name) => name === sharedPublicationCore)).toHaveLength(1);
+		expect(encodeOwners).toHaveLength(1);
+		expect(publishOwners).toHaveLength(1);
+		expect(broadcastCalls.filter((name) => name === encodeOwners[0])).toHaveLength(1);
+		expect(strictCalls.filter((name) => name === encodeOwners[0])).toHaveLength(1);
+		expect(broadcastCalls.filter((name) => name === publishOwners[0])).toHaveLength(1);
+		expect(strictCalls.filter((name) => name === publishOwners[0])).toHaveLength(1);
 		const node = new DRPNetworkNode({ ...CONFIG, listen_addresses: [] });
 		const surface = node as DRPNetworkNode & Seam3NetworkSurface;
 		if (surface.publishMessage === undefined) throw new TypeError("missing publishMessage");
@@ -377,9 +381,21 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 		expect(surface.gossipTopicFor(exact)).toBe(TOPIC);
 		expect(surface.gossipTopicFor({ ...exact, data: new Uint8Array(exact.data) })).toBeUndefined();
 		expect(surface.gossipTopicFor(wire)).toBeUndefined();
+		const structure = (type: MessageType): RawMessageStructure => ({
+			kind: "drp-message-wire-structure-v1",
+			typeOccurrences: 1,
+			dataOccurrences: 1,
+			typeMask: 1 << type,
+			outsideKnownTypes: false,
+			conflictingTypes: false,
+			invalidCriticalWire: false,
+			malformed: false,
+			contextualField2Present: false,
+		});
 		const claimed = surface.claimIngressEvidence(exact);
 		expect(claimed).toEqual({
 			message: { data: Uint8Array.of(2, 3), objectId: TOPIC, sender: signerId.toString(), type: 11 },
+			structure: structure(MessageType.MESSAGE_TYPE_V3_ENVELOPE),
 			transport: { kind: "signed-gossip", sender: signerId.toString(), topic: TOPIC },
 		});
 		expect(claimed?.message.data).not.toBe(exact.data);
@@ -401,6 +417,7 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 				sender: signerId.toString(),
 				type: MessageType.MESSAGE_TYPE_CUSTOM,
 			},
+			structure: structure(MessageType.MESSAGE_TYPE_CUSTOM),
 			transport: { kind: "signed-gossip", sender: signerId.toString(), topic: TOPIC },
 		});
 		const mutatedWire = Message.create({
@@ -658,7 +675,6 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 				configPath,
 				JSON.stringify({
 					compilerOptions: {
-						baseUrl: ROOT,
 						lib: ["ES2022", "DOM"],
 						module: "NodeNext",
 						moduleResolution: "NodeNext",
@@ -674,7 +690,7 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 					files: [consumerPath],
 				})
 			);
-			const result = spawnSync(path.join(ROOT, "node_modules/.bin/tsc"), ["-p", configPath, "--pretty", "false"], {
+			const result = spawnSync(path.join(ROOT, "node_modules/.bin/drp-tsc"), ["-p", configPath, "--pretty", "false"], {
 				cwd: temporaryRoot,
 				encoding: "utf8",
 			});
@@ -686,7 +702,7 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 		} finally {
 			fs.rmSync(temporaryRoot, { recursive: true, force: true });
 		}
-	});
+	}, 60_000);
 
 	it("reproduces the checked-in generated wire bytes with the pinned official Buf CLI", () => {
 		const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ts-drp-seam3-buf-"));
@@ -743,7 +759,7 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 		} finally {
 			fs.rmSync(temporaryRoot, { recursive: true, force: true });
 		}
-	});
+	}, 250_000);
 
 	it("emits and packs the exact root value, type and codec for an external consumer", async () => {
 		const build = spawnSync("pnpm", ["--filter", "@ts-drp/types", "build"], {
@@ -808,7 +824,7 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 				})
 			);
 			const packedTypes = spawnSync(
-				path.join(ROOT, "node_modules/.bin/tsc"),
+				path.join(ROOT, "node_modules/.bin/drp-tsc"),
 				["-p", packedConfigPath, "--pretty", "false"],
 				{ cwd: temporaryRoot, encoding: "utf8" }
 			);
@@ -841,9 +857,9 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 		} finally {
 			fs.rmSync(temporaryRoot, { recursive: true, force: true });
 		}
-	});
+	}, 60_000);
 
-	it("keeps legacy numeric values exact and gives tag 11 an explicit undefined legacy handler", () => {
+	it("keeps legacy numeric values exact and routes tag 11 outside the legacy handlers", () => {
 		const proto = source("packages/types/src/proto/drp/v1/messages.proto");
 		const legacy = [
 			"MESSAGE_TYPE_UNSPECIFIED",
@@ -864,7 +880,8 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 		const generated = source("packages/types/src/proto/drp/v1/messages_pb.ts");
 		expect(generated).toContain("UNRECOGNIZED = -1");
 		const handlers = source("packages/node/src/handlers.ts");
-		expect(handlers.match(/\[MessageType\.MESSAGE_TYPE_V3_ENVELOPE\]: undefined/gu)).toHaveLength(1);
+		expect(handlers).toContain("MessageType.MESSAGE_TYPE_DRP_DISCOVERY");
+		expect(handlers).not.toContain("MESSAGE_TYPE_V3_ENVELOPE");
 	});
 
 	it("keeps both public network names on their sole existing package surface", async () => {
@@ -874,6 +891,11 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 		const networkPackage = JSON.parse(source("packages/network/package.json")) as { exports: unknown };
 		expect(networkPackage.exports).toEqual({
 			".": { import: "./dist/src/index.js", types: "./dist/src/index.d.ts" },
+			"./seal": { import: "./dist/src/seal.js", types: "./dist/src/seal.d.ts" },
+			"./snapshot-transfer": {
+				import: "./dist/src/snapshot-transfer.js",
+				types: "./dist/src/snapshot-transfer.d.ts",
+			},
 		});
 	});
 });

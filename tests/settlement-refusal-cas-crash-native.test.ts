@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { createNodeDurableIssuanceStore } from "../packages/storage-node/src/issuance.js";
 
 // The batched drain writes every new transform refusal of one drain in ONE settlement-plan CAS
@@ -16,8 +17,20 @@ const INNER = process.env.RUN_REFUSAL_CAS_CRASH === "1";
 const EDGES = ["before-commit", "after-commit"] as const;
 const SCOPE = { objectId: "refusal-cas-crash", author: "a".repeat(64) } as const;
 const SOURCES = [10, 11, 12] as const;
-const digest = (seed: number) => Uint8Array.from({ length: 32 }, (_, index) => (seed + index) & 0xff);
-const entry = (sourceSequence: number, refused: boolean) => ({
+const digest = (seed: number): Uint8Array<ArrayBuffer> =>
+	Uint8Array.from({ length: 32 }, (_, index) => (seed + index) & 0xff);
+const entry = (
+	sourceSequence: number,
+	refused: boolean
+): {
+	transformRefusal?:
+		| { version: 1; kind: "admission-refused"; proposedIntentDigest: Uint8Array; reason: "capacity" }
+		| undefined;
+	sourceSequence: number;
+	sourceDigest: Uint8Array;
+	disposition: "transform";
+	replacementSequence: null;
+} => ({
 	sourceSequence,
 	sourceDigest: digest(sourceSequence),
 	disposition: "transform" as const,
@@ -55,9 +68,9 @@ it.runIf(INNER)("inner: writes one drain's refusals in one plan CAS and dies at 
 	});
 	const original = DatabaseSync.prototype.exec;
 	let armed = true;
-	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 		// The plan write's own COMMIT: its transaction (read on its own connection) holds all three refusals.
-		const pending = () =>
+		const pending = (): number =>
 			(
 				this.prepare("SELECT entries_json FROM settlement_plans WHERE author=?").get(SCOPE.author) as
 					| { entries_json: string }
@@ -121,9 +134,13 @@ it.skipIf(INNER).each(EDGES)(
 			}
 			// Either way the drain can go on: the next CAS against the revision it reads succeeds.
 			const next = await store.transactWriteSettlementPlan({
-				expectedRevision: plan!.revision,
+				expectedRevision: requiredValue(plan).revision,
 				scope: SCOPE,
-				plan: { ...plan!, revision: plan!.revision + 1, entries: SOURCES.map((sequence) => entry(sequence, true)) },
+				plan: {
+					...requiredValue(plan),
+					revision: requiredValue(plan).revision + 1,
+					entries: SOURCES.map((sequence) => entry(sequence, true)),
+				},
 			});
 			expect(next.entries.every((row) => row.transformRefusal?.reason === "capacity")).toBe(true);
 		} finally {

@@ -1,18 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, it } from "vitest";
 
+import { nativeArtifacts } from "./fixtures/rollback-data-observation/native-artifacts.js";
 import { CASES, CRASH_CASES } from "./fixtures/signed-anchor-mechanism/exercise.js";
-const bundles = process.env.SIGNED_ANCHOR_ARTIFACTS,
-	evidence = process.env.SIGNED_ANCHOR_EVIDENCE;
-if (!bundles || !evidence) throw new Error("FROZEN_BUNDLES_AND_EVIDENCE_REQUIRED");
-const outputs = bundles,
-	raw = evidence,
-	owned = mkdtempSync(join(tmpdir(), "signed-anchor-mechanism-"));
-mkdirSync(raw, { recursive: true });
+
+const owned = mkdtempSync(join(tmpdir(), "signed-anchor-mechanism-"));
+const { bundles: outputs, raw } = nativeArtifacts(owned, "signed-anchor-mechanism", "SIGNED_ANCHOR", "node-entry");
 const activeChildren = new Map<ReturnType<typeof spawn>, Promise<void>>();
 afterAll(async () => {
 	for (const processChild of activeChildren.keys()) processChild.kill("SIGKILL");
@@ -105,7 +102,13 @@ for (const mode of ["baseline", "generic-native", ...CASES])
 		);
 		if (mode.startsWith("same-u-unit-")) {
 			assert.ok(result.storageResults);
-			if (mode === "same-u-unit-equal") assert.deepEqual(result.observer, { ok: false, kind: "proof-budget-exceeded" });
+			assert.equal((result.observer as { ok: boolean }).ok, true, "qualification precedes importer pressure");
+			if (mode === "same-u-unit-equal" || mode === "same-u-unit-below")
+				assert.deepEqual(result.importerResult, {
+					ok: false,
+					kind: "proof-budget-exceeded",
+					cause: { owner: "source-journal", reason: "read-budget-exceeded" },
+				});
 			return;
 		}
 		if (
@@ -158,7 +161,10 @@ for (const mode of ["baseline", "generic-native", ...CASES])
 			assert.equal(Reflect.ownKeys(imported.material).length, 0);
 			assert.equal((result.observer as { ok: boolean }).ok, true);
 			if (mode === "in-place") {
-				const native = result.native as { modes: string[]; writes: number; reads: { sql: string }[] };
+				// Source acquisition owns separate reservation and schema transactions.
+				// Measure only the actual importer call against the populated journal.
+				const native = result.importNative as { modes: string[]; writes: number; reads: { sql: string }[] };
+				assert.ok(native.modes.length > 0);
 				assert.equal(native.writes, 0);
 				assert.ok(native.modes.every((value) => value === "BEGIN"));
 				assert.ok(native.reads.every((read) => !/accepted_entries/u.test(read.sql)));

@@ -25,7 +25,7 @@ const declarations = names.map((name) => {
 	if (!declaration) throw Error("PROFILE_VALIDATOR_MISSING:" + name);
 	return declaration.getText(ast);
 });
-const code = ts.transpile(declarations.join("\n"), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+const code = ts.transpile(declarations.join("\n"), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
 const {
 	validateCriticalCpuProfile: cpu,
 	validateCriticalCoverage: coverage,
@@ -36,14 +36,31 @@ const {
 	code +
 		";return {validateCriticalCpuProfile,validateCriticalCoverage,selectCriticalTraceCategories,criticalCaptureModes,verifiedCriticalSourceReuse};"
 )();
-const valid = () => ({
+const valid = (): {
+	nodes: ({ id: number; children: number[] } | { id: number; children?: undefined })[];
+	startTime: number;
+	endTime: number;
+	samples: number[];
+	timeDeltas: number[];
+} => ({
 	nodes: [{ id: 1, children: [2] }, { id: 2 }],
 	startTime: 100,
 	endTime: 200,
 	samples: [1, 2, 2],
 	timeDeltas: [0, 30, 40],
 });
-const validCoverage = () => ({
+const validCoverage = (): {
+	timestamp: number;
+	result: {
+		scriptId: string;
+		url: string;
+		functions: {
+			functionName: string;
+			ranges: { startOffset: number; endOffset: number; count: number }[];
+			isBlockCoverage: boolean;
+		}[];
+	}[];
+} => ({
 	timestamp: 1.5,
 	result: [
 		{
@@ -204,7 +221,10 @@ describe("healthy native profiler evidence validation", () => {
 		]);
 		expect(source).toMatch(/const\s+sourceScriptsAtBoundary\s*=\s*\[\s*\.\.\.scripts\.values\(\s*\)\s*\]/u);
 		expect(source).toMatch(
-			/capture\.deferredBeforeExportMilliseconds\s*=\s*activeExportStartedAt\s*-\s*capture\.stopRequestedAt/u
+			/const\s+stopRequestedAt\s*=\s*performance\.now\(\s*\);\s*capture\.stopRequestedAt\s*=\s*stopRequestedAt;/u
+		);
+		expect(source).toMatch(
+			/capture\.deferredBeforeExportMilliseconds\s*=\s*activeExportStartedAt\s*-\s*stopRequestedAt;/u
 		);
 		expect(source).toMatch(/traceBufferSizeInKb:\s*65536/u);
 	});

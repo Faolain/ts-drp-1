@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -13,7 +13,32 @@ const declaration = ast.statements.find(
 		ts.isFunctionDeclaration(node) && node.name?.text === "instrumentFullFunctionBundle"
 );
 if (declaration === undefined) throw Error("FULL_CALL_ORIGINAL_TRANSFORM_MISSING");
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const hash = (value: string): string => createHash("sha256").update(value).digest("hex");
+type FunctionManifest = {
+	eligibleFunctions: number;
+	eligibleProductFunctions: number;
+	scopeOmittedFunctions: number;
+	vmCountOnlyFunctions: number;
+	excludedObserverFunctions: number;
+	coverageMode: string;
+	functions: {
+		id: number;
+		name: string;
+		sourceHash: string;
+		scopeOmitted?: boolean;
+		excluded: boolean;
+		vmCountOnly: boolean;
+		parametersPreBody: { start: number; end: number }[];
+		yields: { id: string; delegated: boolean }[];
+		generatedFunctionStart: number;
+		generatedFunctionEnd: number;
+		generatedFinalLine: number;
+	}[];
+};
+type Token = { id: number; parent: unknown; flags: number };
+type ProbeEvent =
+	| ["enter", Token]
+	| ["Suspend" | "Resume" | "Returned" | "ResumeOnError" | "Thrown" | "Exit", ...unknown[]];
 const instrument = new Function(
 	"ts",
 	"TraceMap",
@@ -25,8 +50,8 @@ const instrument = new Function(
 	value: string,
 	clockedOwners?: boolean,
 	retirementScope?: boolean
-) => { code: string; manifest: any };
-function source(code: string, path = "tests/product.js") {
+) => { code: string; manifest: FunctionManifest };
+function source(code: string, path = "tests/product.js"): string {
 	const map = {
 		version: 3,
 		sources: [path],
@@ -39,31 +64,67 @@ function source(code: string, path = "tests/product.js") {
 	};
 	return `${code}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString("base64")}`;
 }
-function fixture(
+interface CompiledBindings {
+	container(): (value: number) => Promise<number>;
+	unrelated(value: number): number;
+	openSource(): Promise<number>;
+	codecLeaf(): number;
+	rotr(x: number, n: number): number;
+	Chi(x: number, y: number, z: number): number;
+	Maj(x: number, y: number, z: number): number;
+	sync<T>(value: T): T;
+	throwing(): never;
+	suspended(): Promise<number>;
+	generator(): Generator<number>;
+	outer(): number;
+	object(): { v: number };
+	sequence(): number;
+	Derived: { new (): { method(): number; value: number; target: string }; method(): number };
+	identity(a?: unknown, b?: unknown): Promise<number>;
+	opaque(): { then(): never };
+	holder: { n: number; method(value: number): number };
+	optional(value: CompiledBindings["holder"] | null): number | undefined;
+	arrow(this: { n: number }, value: number): number[];
+	shadows(globalThis: object, undefined: number): void;
+	rejected(): Promise<unknown>;
+	override(): Promise<number>;
+	cancelled(): void;
+	escapes(): Promise<void>;
+	values(): Generator<number, number | undefined>;
+	collect(iterable: unknown): Promise<number>;
+	asyncValues(): AsyncGenerator<number>;
+	f(input: number[]): Promise<number>;
+}
+function fixture<Name extends keyof CompiledBindings>(
 	code: string,
-	names: string[],
+	names: Name[],
 	bindings: Record<string, unknown> = {},
 	active = true,
 	clockedOwners = false,
 	path = "tests/product.js",
 	retirementScope = false
-) {
-	const events: any[] = [];
-	const global: any = {
+): {
+	result: ReturnType<typeof instrument>;
+	compiled: Pick<CompiledBindings, Name>;
+	events: ProbeEvent[];
+	global: Record<string, unknown>;
+} {
+	const events: ProbeEvent[] = [];
+	const global: Record<string, unknown> = {
 		__r8FunctionWindowActive: active,
-		__r8FunctionEnter: (id: number, parent: unknown, flags: number) => {
+		__r8FunctionEnter: (id: number, parent: unknown, flags: number): Token => {
 			const token = { id, parent, flags };
 			events.push(["enter", token]);
 			return token;
 		},
 	};
-	for (const kind of ["Suspend", "Resume", "Returned"])
-		global[`__r8Function${kind}`] = (token: unknown, value: unknown, detail?: unknown) => {
+	for (const kind of ["Suspend", "Resume", "Returned"] as const)
+		global[`__r8Function${kind}`] = (token: unknown, value: unknown, detail?: unknown): unknown => {
 			events.push([kind, token, value, detail]);
 			return value;
 		};
-	for (const kind of ["ResumeOnError", "Thrown", "Exit"])
-		global[`__r8Function${kind}`] = (...args: unknown[]) => events.push([kind, ...args]);
+	for (const kind of ["ResumeOnError", "Thrown", "Exit"] as const)
+		global[`__r8Function${kind}`] = (...args: unknown[]): number => events.push([kind, ...args]);
 	const result = instrument(source(code, path), clockedOwners, retirementScope);
 	const compiled = new Function("globalThis", ...Object.keys(bindings), `${result.code}\nreturn {${names.join(",")}};`)(
 		global,
@@ -88,12 +149,12 @@ function container(){return async function authenticate(v){const local=()=>unrel
 		);
 		expect(await f.compiled.container()(6)).toBe(7);
 		expect(f.compiled.unrelated(1)).toBe(2);
-		const selected = f.result.manifest.functions.filter((row: any) => !row.scopeOmitted && !row.excluded);
-		expect(selected.map((row: any) => row.name)).toEqual(["authenticate", "local"]);
+		const selected = f.result.manifest.functions.filter((row) => !row.scopeOmitted && !row.excluded);
+		expect(selected.map((row) => row.name)).toEqual(["authenticate", "local"]);
 		expect(f.result.manifest.scopeOmittedFunctions).toBe(2);
 		expect(f.result.manifest.vmCountOnlyFunctions).toBe(0);
 		expect(f.result.manifest.coverageMode).toBe("selected-retirement-owner-wall-clocks-no-vm-count-claim");
-		expect(f.events.filter((e) => e[0] === "enter").map((e) => e[1].id)).toEqual(selected.map((row: any) => row.id));
+		expect(f.events.filter((e) => e[0] === "enter").map((e) => e[1].id)).toEqual(selected.map((row) => row.id));
 		expect(f.events.filter((e) => e[0] === "Suspend")).toHaveLength(1);
 		expect(f.global.__r8FunctionClockScope).toBe("retirement");
 	});
@@ -111,10 +172,10 @@ function container(){return async function authenticate(v){const local=()=>unrel
 			const f = fixture(source, ["openSource", "codecLeaf"], {}, true, false, path, true);
 			expect(await f.compiled.openSource()).toBe(7);
 			expect(f.compiled.codecLeaf()).toBe(2);
-			expect(
-				f.result.manifest.functions.filter((r: any) => !r.excluded && !r.scopeOmitted).map((r: any) => r.name)
-			).toHaveLength(2);
-			expect(f.result.manifest.functions.find((r: any) => r.name === "codecLeaf").scopeOmitted).toBe(true);
+			expect(f.result.manifest.functions.filter((r) => !r.excluded && !r.scopeOmitted).map((r) => r.name)).toHaveLength(
+				2
+			);
+			expect(f.result.manifest.functions.find((r) => r.name === "codecLeaf")?.scopeOmitted).toBe(true);
 		}
 	});
 	it("keeps every function in VM coverage while explicitly making only syntax-checked hash arithmetic leaves count-only", () => {
@@ -135,14 +196,14 @@ function rotr8(a=1){return a+1;}
 		expect(f.result.manifest.vmCountOnlyFunctions).toBe(3);
 		expect(f.result.manifest.eligibleProductFunctions).toBe(9);
 		expect(f.result.manifest.eligibleFunctions).toBe(6);
-		expect(f.result.manifest.functions.filter((row: any) => row.vmCountOnly).map((row: any) => row.name)).toEqual([
+		expect(f.result.manifest.functions.filter((row) => row.vmCountOnly).map((row) => row.name)).toEqual([
 			"rotr",
 			"Chi",
 			"Maj",
 		]);
 		expect(
 			f.result.manifest.functions.every(
-				(row: any) => row.generatedFunctionStart >= 0 && row.generatedFunctionEnd > row.generatedFunctionStart
+				(row) => row.generatedFunctionStart >= 0 && row.generatedFunctionEnd > row.generatedFunctionStart
 			)
 		).toBe(true);
 		expect(f.events).toEqual([]);
@@ -189,7 +250,7 @@ function* generator(){yield 3;}
 		const raw = `${code}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString("base64")}\r\n`;
 		const result = instrument(raw);
 		expect(result.manifest.eligibleFunctions).toBe(1);
-		expect(result.manifest.functions[0].sourceHash).toBe(hash(map.sourcesContent[0]!));
+		expect(result.manifest.functions[0].sourceHash).toBe(hash(map.sourcesContent[0]));
 		expect(() => instrument(raw + "not-map")).toThrow("INLINE_SOURCE_MAP_REQUIRED");
 	});
 	it("covers declarations, expressions, arrow forms, nested/default callbacks, methods, accessors and constructors", () => {
@@ -212,14 +273,14 @@ class Derived extends Base { #x=7; constructor(){super();this.target=new.target.
 		expect(d.target).toBe("Derived");
 		expect(f.compiled.Derived.method()).toBe(9);
 		expect(f.result.manifest.eligibleFunctions).toBe(11);
-		expect(f.result.manifest.functions.every((row: any) => row.generatedFinalLine > 0)).toBe(true);
-		expect(f.result.manifest.functions.some((row: any) => row.parametersPreBody.length === 1)).toBe(true);
+		expect(f.result.manifest.functions.every((row) => row.generatedFinalLine > 0)).toBe(true);
+		expect(f.result.manifest.functions.some((row) => row.parametersPreBody.length === 1)).toBe(true);
 		expect(f.global.__r8FunctionManifestSize).toBe(11);
 	});
 	it("preserves Promise/thenable identity, optional calls, receiver mutation, function names/arity and original this/arguments", () => {
 		const shared = Promise.resolve(7),
 			thenable = {
-				then() {
+				then(): never {
 					throw Error("must not inspect");
 				},
 			};
@@ -255,7 +316,7 @@ function cancelled(){label:{try{return 1;}finally{break label;}}}
 async function escapes(){try{await Promise.reject(failure);}finally{record('escape-finally');}}
 `,
 			["rejected", "override", "cancelled", "escapes"],
-			{ failure, record: () => undefined }
+			{ failure, record: (): undefined => undefined }
 		);
 		expect(await f.compiled.rejected()).toBe(failure);
 		expect(await f.compiled.override()).toBe(2);
@@ -274,7 +335,7 @@ async function collect(iterable){let sum=0;for await(const value of iterable){su
 async function* asyncValues(){yield await Promise.resolve(4);}
 `,
 			["values", "collect", "asyncValues"],
-			{ record: () => undefined }
+			{ record: (): undefined => undefined }
 		);
 		const gen = f.compiled.values();
 		expect(gen.next()).toEqual({ done: false, value: 1 });
@@ -286,22 +347,20 @@ async function* asyncValues(){yield await Promise.resolve(4);}
 		expect(() => other.throw(thrown)).toThrow(thrown);
 		let closed = 0,
 			n = 0;
-		const iterable = {
-			[Symbol.asyncIterator]() {
+		const iterable: AsyncIterableIterator<number> = {
+			[Symbol.asyncIterator](): AsyncIterableIterator<number> {
 				return this;
 			},
-			next: async () => ({ value: ++n, done: false }),
-			return: async () => {
+			next: (): Promise<IteratorYieldResult<number>> => Promise.resolve({ value: ++n, done: false }),
+			return: (): Promise<IteratorReturnResult<undefined>> => {
 				closed++;
-				return { done: true };
+				return Promise.resolve({ done: true, value: undefined });
 			},
 		};
 		expect(await f.compiled.collect(iterable)).toBe(3);
 		expect(closed).toBe(1);
 		expect(await f.compiled.asyncValues().next()).toEqual({ done: false, value: 4 });
-		expect(f.result.manifest.functions.flatMap((row: any) => row.yields).some((site: any) => site.delegated)).toBe(
-			true
-		);
+		expect(f.result.manifest.functions.flatMap((row) => row.yields).some((site) => site.delegated)).toBe(true);
 		expect(f.events.some((e) => e[0] === "Suspend" && e[3] === "for-await")).toBe(true);
 	});
 	it("explicitly audits observer exclusions, preserves labelled implicit awaits and refuses missing maps instead of omitting bodies", async () => {

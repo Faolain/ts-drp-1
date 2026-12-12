@@ -8,6 +8,7 @@ import "fake-indexeddb/auto";
 
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { canonicalArrayResourcesForSizing, canonicalRecordResourceForSizing } from "@ts-drp/canonical/resource";
 import type { DurableIssuanceStore, DurableIssueCommit, SettlementPlan } from "@ts-drp/issuance-store";
 import type { DurableIssuancePruningReceipt } from "@ts-drp/issuance-store/maintenance";
 import type { V3PlaneHandle } from "@ts-drp/node/v3-live";
@@ -31,7 +32,7 @@ import {
 	waitForV3RoomStartupForDiagnostics,
 } from "../../examples/v3-room/src/index.js";
 import { createRecoverableFinalitySigner } from "../../packages/keychain/src/finality.js";
-import { readV3RuntimeOwnerCensus } from "../../packages/node/src/v3-live.js";
+import { readV3RuntimeOwnerCensus, v3RetainedSummaryHeld } from "../../packages/node/src/v3-live.js";
 import {
 	openCreatorAuthorSettlement,
 	resolveCreatorAuthorSettlement,
@@ -238,37 +239,42 @@ vi.mock("../../packages/storage-browser/dist/src/issuance.js", async () => {
 			};
 			// Observe methods on the EXACT backend facade. Its existing maintenance
 			// WeakMap identity remains intact; no capability is minted or rebound.
-			observe("transactIssue", (async (scope, build) => {
-				let selected: DurableIssueCommit | undefined;
+			// The drain now issues unchunked replacements through transactIssueBatch.
+			// Observe the native job once, then record each signed member in sequence.
+			// A receipt loss applies to that whole transaction, never a partial commit.
+			const observeIssue = async <T>(
+				scope: Parameters<typeof transactIssue>[0],
+				run: (capture: (candidates: readonly DurableIssueCommit[]) => void) => Promise<T>
+			): Promise<T> => {
+				let selected: readonly DurableIssueCommit[] = [];
 				let uncommitted: DurableIssueCommit | undefined;
 				const ambiguity = observed.ambiguous?.database === input.primaryDatabaseName ? observed.ambiguous : undefined;
 				const abandoned = new Error("F5B_AMBIGUOUS_UNCOMMITTED_ABORT");
-				const result = await transactIssue(scope, async (sequence, nativeJob) => {
-					// The native writer is entered by build's signing admission hook,
-					// not by transactIssue's callback entry. Observe before it is held.
-					const observedPlan = structuredClone(await store.readSettlementPlan(scope));
-					const candidate = await build(sequence, nativeJob);
-					observed.issuePlans.set(candidate, observedPlan);
-					observed.issueAttempts.push(candidate);
-					const effect = candidate.planEffect;
-					if (ambiguity !== undefined && ambiguity.kind === effect?.kind && !ambiguity.committed) {
-						// The native writer is held from build() until this callback settles,
-						// so durable truth cannot be read from inside it (a store read here
-						// waits on this very job). Abort the transaction and read back after.
-						uncommitted = candidate;
-						throw abandoned;
+				// Nested durable reads would block on the native signing admission.
+				const observedPlan = structuredClone(await store.readSettlementPlan(scope));
+				const result = await run((candidates) => {
+					for (const candidate of candidates) {
+						observed.issuePlans.set(candidate, observedPlan);
+						observed.issueAttempts.push(candidate);
+						const effect = candidate.planEffect;
+						if (ambiguity !== undefined && ambiguity.kind === effect?.kind && !ambiguity.committed) {
+							// The native writer is held from build() until this callback settles,
+							// so durable truth cannot be read from inside it (a store read here
+							// waits on this very job). Abort the transaction and read back after.
+							uncommitted = candidate;
+							throw abandoned;
+						}
+						if (
+							input.primaryDatabaseName === observed.failSuffixFor &&
+							effect?.kind === "replacement" &&
+							"fromIntent" in effect &&
+							effect.fromIntent > 0
+						) {
+							observed.faults += 1;
+							throw new Error("F5B_SIGNED_SUFFIX_NOT_COMMITTED");
+						}
 					}
-					if (
-						input.primaryDatabaseName === observed.failSuffixFor &&
-						effect?.kind === "replacement" &&
-						"fromIntent" in effect &&
-						effect.fromIntent > 0
-					) {
-						observed.faults += 1;
-						throw new Error("F5B_SIGNED_SUFFIX_NOT_COMMITTED");
-					}
-					selected = candidate;
-					return candidate;
+					selected = candidates;
 				}).catch(async (error: unknown) => {
 					// The store reports a callback that throws after native entry as an
 					// unknown commit outcome, so the sentinel itself does not surface here.
@@ -278,23 +284,41 @@ vi.mock("../../packages/storage-browser/dist/src/issuance.js", async () => {
 					observed.ambiguous = undefined;
 					throw new DurableIssuanceUnknownOutcomeError(scope);
 				});
-				if (selected !== undefined) {
-					observed.commits.push(selected);
+				for (const candidate of selected) {
+					observed.commits.push(candidate);
 					observed.timeline.push({
 						database: input.primaryDatabaseName,
 						kind: "commit",
-						sequence: selected.authorSequence,
+						sequence: candidate.authorSequence,
 					});
-					observed.commitHandles.set(selected, observed.planes.get(input.primaryDatabaseName));
+					observed.commitHandles.set(candidate, observed.planes.get(input.primaryDatabaseName));
 				}
-				if (ambiguity !== undefined && ambiguity.kind === selected?.planEffect?.kind && ambiguity.committed) {
-					await ambiguousReadback(selected);
+				const lost = selected.find((candidate) => candidate.planEffect?.kind === ambiguity?.kind);
+				if (ambiguity?.committed && lost !== undefined) {
+					await ambiguousReadback(lost);
 					if (ambiguity.recoveryFails === true) observed.failRecoveryReadFor = input.primaryDatabaseName;
 					observed.ambiguous = undefined;
 					throw new DurableIssuanceUnknownOutcomeError(scope);
 				}
 				return result;
-			}) satisfies DurableIssuanceStore["transactIssue"]);
+			};
+			observe("transactIssue", ((scope, build) =>
+				observeIssue(scope, (capture) =>
+					transactIssue(scope, async (sequence, nativeJob) => {
+						const candidate = await build(sequence, nativeJob);
+						capture([candidate]);
+						return candidate;
+					})
+				)) satisfies DurableIssuanceStore["transactIssue"]);
+			const transactIssueBatch = implementation.transactIssueBatch.bind(implementation);
+			observe("transactIssueBatch", ((request, build) =>
+				observeIssue(request.scope, (capture) =>
+					transactIssueBatch(request, async (sequence, nativeJob) => {
+						const candidates = await build(sequence, nativeJob);
+						capture(candidates);
+						return candidates;
+					})
+				)) satisfies NonNullable<DurableIssuanceStore["transactIssueBatch"]>);
 			const publish: DurableIssuanceStore["compareAndMarkOutboxPublished"] =
 				implementation.compareAndMarkOutboxPublished.bind(implementation);
 			observe("compareAndMarkOutboxPublished", (async (value) => {
@@ -379,6 +403,34 @@ async function waitForGridStartupForDiagnostics(phase: { readonly terminalAccoun
 			drainingPendingIngress: 0,
 		});
 	}
+}
+
+/**
+ * The fixed wide workload has four epochs of 64 messages and two transformed
+ * displacements per transition. Use the longest IDs and charge every row and
+ * collection edge under the same 32 KiB ceiling checked by the final cold reopen.
+ * @returns The complete and incremental bound for this fixed chat workload.
+ */
+function wideChatResourceBound() {
+	const ordinary = canonicalRecordResourceForSizing({ clientOperationId: "wide-3-63", text: "wide-3-63" });
+	const displaced = canonicalRecordResourceForSizing({
+		clientOperationId: "wide-displaced-2-1",
+		text: "r".repeat(256),
+	});
+	const footprint = canonicalArrayResourcesForSizing(
+		[...Array.from({ length: 64 * 4 }, () => ordinary), ...Array.from({ length: 2 * 3 }, () => displaced)],
+		{ maxBytes: 32_768 }
+	);
+	// The creator needs the same bound for the complete suffix before issuing
+	// a causal join, including the controls that leave chat state unchanged.
+	const quote = () => footprint;
+	return Object.assign(quote, {
+		createIncrementalProjection: () => ({
+			advance: Array.isArray,
+			quote,
+			quoteWithoutApplicationCandidate: quote,
+		}),
+	});
 }
 const originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
 const parameters = Object.freeze({
@@ -711,6 +763,9 @@ async function openRoom(
 	}) => CreateV3RoomSessionInput["application"],
 	initialGroups?: readonly (readonly ("admin" | "finality" | "referee" | "writer")[])[]
 ) {
+	const wideChat =
+		writerCount === 64 && applicationFactory === undefined && !transientPayload ? wideChatResourceBound() : undefined;
+	let controls = Promise.resolve();
 	const id = ++ordinal;
 	const objectId = `creator:${(8000 + id).toString(16).padStart(32, "0")}`;
 	const identities = Array.from({ length: writerCount }, (_, index) => {
@@ -835,10 +890,28 @@ async function openRoom(
 		const envelope = V3Envelope.decode(message.data);
 		const digest = hex(hashDomain("ts-drp/vertex/v3", envelope.canonicalPreimage));
 		if (received.has(digest)) return true;
-		const operation = record(envelope.canonicalPreimage).operation as Record<string, unknown>;
+		const preimage = record(envelope.canonicalPreimage);
+		const operation = preimage.operation as Record<string, unknown>;
 		const handler = required(ingress.get(target.databaseName));
 		const control =
 			operation.action === "$drp.author-fence.v1" || operation.action === "join" || operation.action === "causalJoin";
+		if (wideChat !== undefined && control) {
+			// The 63 joining writers can exceed the creator's bounded gossip queue.
+			// Pace control publications against actual admission on this same anchor.
+			controls = controls.then(async () => {
+				const plane = required(observed.planes.get(target.databaseName));
+				const anchor = required(plane.currentEphemeralAuthority()).anchorDigest;
+				expect(preimage.anchor).toBe(anchor);
+				handler(message);
+				await vi.waitUntil(() => v3RetainedSummaryHeld(plane, { anchor, heads: [digest] }), {
+					interval: 1,
+					timeout: 10_000,
+				});
+				expect(plane.currentEphemeralAuthority()?.anchorDigest).toBe(anchor);
+			});
+			await controls;
+			return true;
+		}
 		const admissionAck = control
 			? Promise.resolve()
 			: new Promise<void>((resolve, reject) => {
@@ -895,6 +968,7 @@ async function openRoom(
 			applicationFactory === undefined
 				? {
 						...base,
+						...(wideChat === undefined ? {} : { readOrdinaryApplicationResourceBound: wideChat }),
 						displacementPolicies: { message: "transform" as const },
 						transformDisplacedOperation: transientPayload
 							? required(base.transformDisplacedOperation)
@@ -930,6 +1004,7 @@ async function openRoom(
 		const room = await createV3RoomSession(input);
 		wideDiagnostic("initial-peer-open", "end", 0, databaseName);
 		sessions.add(room);
+		if (wideChat !== undefined) await waitForV3RoomStartupForDiagnostics(room);
 		const peer = { ...identity, databaseName, floor, input, room };
 		peers.push(peer);
 		if (observeEmissions) {
@@ -992,6 +1067,7 @@ async function openRoom(
 			const statement = origin.room.currencyStatement?.();
 			if (statement !== undefined) await peer.room.confirmCurrent?.(statement);
 		}
+		if (wideChat !== undefined) await waitForV3RoomStartupForDiagnostics(peer.room);
 		if (observeEmissions) {
 			required(emitted.get(peer.databaseName)).owner = peer.room;
 			emittedProjection(peer);

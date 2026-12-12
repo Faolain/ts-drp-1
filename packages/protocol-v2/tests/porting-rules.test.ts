@@ -39,7 +39,7 @@ function toHex(bytes: Uint8Array): string {
 	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
+function concatBytes(parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
 	const output = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
 	let offset = 0;
 	for (const part of parts) {
@@ -61,7 +61,7 @@ function u64be(value: number): Uint8Array {
 	return bytes;
 }
 
-function frame(domain: string, parts: readonly Uint8Array[]): Uint8Array {
+function frame(domain: string, parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
 	const domainBytes = new TextEncoder().encode(domain);
 	return concatBytes([
 		Uint8Array.of(0x44, 0x52, 0x50, 0x00),

@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { createNodeDurableLiveJournalStore } from "../packages/storage-node/dist/src/live-journal.js";
+
 import { causal, expected, operations, positive, scope } from "./fixtures/signed-anchor-close-regression/causal.js";
+import { createNodeDurableLiveJournalStore } from "../packages/storage-node/dist/src/live-journal.js";
 
 for (const operation of [...operations, "positive"] as const)
-	test("SQLite capture-close: " + operation, { timeout: 90000 }, async () => {
+	void test("SQLite capture-close: " + operation, { timeout: 90000 }, async () => {
 		const owned = mkdtempSync(join(tmpdir(), "signed-anchor-close-red-"));
 		const primaryFilename = join(owned, "journal");
 		const store = createNodeDurableLiveJournalStore({ primaryFilename });

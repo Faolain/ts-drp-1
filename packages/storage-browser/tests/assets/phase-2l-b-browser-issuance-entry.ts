@@ -24,6 +24,7 @@ import {
 	type PHASE_2L_B_FAST_CASES,
 	PHASE_2L_B_SCHEMA,
 } from "../fixtures/phase-2l-b-browser-issuance-contract.js";
+import { required } from "../fixtures/requirements.js";
 
 type FastCase = (typeof PHASE_2L_B_FAST_CASES)[number];
 
@@ -1794,9 +1795,9 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 		store = await createOriginalStore({ primaryDatabaseName: primary });
 	let held: R8HeldRead | undefined, foreign: IDBDatabase | undefined, foreignWork: Promise<void> | undefined;
 	let cryptoEntries = 0;
-	const signed = async (digest: Uint8Array): Promise<Uint8Array> => {
+	const signed = (digest: Uint8Array): Promise<Uint8Array> => {
 		cryptoEntries++;
-		return ed25519.sign(digest, r8Seed);
+		return Promise.resolve(ed25519.sign(digest, r8Seed));
 	};
 	const observations: Record<string, unknown> = {},
 		cleanup: string[] = [];
@@ -1811,7 +1812,14 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 		cursorRows: Record<string, number> = {},
 		seenTransactions = new Set<number>(),
 		getKeyRequests = 0;
-	const take = () => {
+	const take = (): {
+		transactions: number[];
+		completedTransactions: number[];
+		abortedTransactions: number[];
+		calls: Record<string, number>;
+		cursorRows: Record<string, number>;
+		getKeyRequests?: number;
+	} => {
 		const transactions = [...seenTransactions].sort((a, b) => a - b);
 		const value = {
 			calls,
@@ -1830,12 +1838,40 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 	let resumeRead: (() => void) | undefined, primaryFailure: unknown;
 	const ownListenerDescriptor = Object.getOwnPropertyDescriptor(IDBRequest.prototype, "addEventListener");
 	const originalListener = IDBRequest.prototype.addEventListener;
+	const joinOwners = async (): Promise<void> => {
+		resumeRead?.();
+		if (ownListenerDescriptor === undefined) Reflect.deleteProperty(IDBRequest.prototype, "addEventListener");
+		else Object.defineProperty(IDBRequest.prototype, "addEventListener", ownListenerDescriptor);
+		for (const [method, descriptor] of descriptors) Object.defineProperty(IDBObjectStore.prototype, method, descriptor);
+		const faults: unknown[] = [];
+		for (const joined of await Promise.allSettled([
+			...(held === undefined ? [] : [held.release()]),
+			...(foreignWork === undefined ? [] : [foreignWork]),
+		]))
+			if (joined.status === "rejected") faults.push(joined.reason);
+		if (held !== undefined) cleanup.push("reservation:joined");
+		foreign?.close();
+		try {
+			await store.close();
+			cleanup.push("store:joined");
+		} catch (error) {
+			faults.push(error);
+		}
+		await deleteDatabase(derived);
+		cleanup.push("database:deleted");
+		if (faults.length)
+			throw new AggregateError(
+				[...(primaryFailure === undefined ? [] : [primaryFailure]), ...faults],
+				"held census regression cleanup failed",
+				{ cause: primaryFailure ?? faults[0] }
+			);
+	};
 	try {
 		const issuer = r8Issuer(store, signed),
 			commits: Awaited<ReturnType<typeof issuer.issue>>[] = [];
 		for (let ordinal = 0; ordinal < 3; ordinal++) commits.push(await issuer.issue(r8Input));
 		await issuer.issue({ ...r8Input, objectId: otherScope.objectId });
-		const firstCommit = commits[0]!;
+		const firstCommit = commits[0];
 		await store.transactWriteSettlementPlan({
 			scope: r8Scope,
 			expectedRevision: null,
@@ -1912,14 +1948,17 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 		}
 		const maintenance = durableIssuancePruningMaintenanceForStore(store);
 		r8Check(maintenance?.readBoundedRecoveryCensus !== undefined, "original native maintenance census required");
+		const readCensus = maintenance.readBoundedRecoveryCensus;
 		const census = (
 			objectId = r8Scope.objectId,
 			limits: Readonly<{ maxRows: number; maxBytes: number }> = ISSUANCE_RETIREMENT_LIMITS
-		) => maintenance.readBoundedRecoveryCensus!({ objectId, limits });
+		): ReturnType<typeof readCensus> => readCensus.call(maintenance, { objectId, limits });
 		stage = "unheld-census-before-first-loan";
 		take();
 		const unheldBefore = await census();
-		await Promise.all([...seenTransactions].map((id) => nativeTerminals.get(id)!));
+		await Promise.all(
+			[...seenTransactions].map((id) => required(nativeTerminals.get(id), "native transaction terminal"))
+		);
 		observations.unheldBeforeWork = take();
 		stage = "first-real-held-census";
 		actualHeldTransaction = undefined;
@@ -1932,7 +1971,7 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 		const expectedControl = r8Hex(encodeCanonical(seed.control ?? null));
 		if (probeOnly) {
 			type Probe = { checkCurrent(): Promise<boolean> };
-			const producer = maintenance.readBoundedRecoveryCensus!;
+			const producer = maintenance.readBoundedRecoveryCensus;
 			const capture: unknown = Reflect.get(producer, "captureCurrentProbe");
 			r8Check(
 				typeof capture === "function" && Object.isFrozen(producer),
@@ -1961,8 +2000,8 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 						limits: { ...ISSUANCE_RETIREMENT_LIMITS, maxBytes: ISSUANCE_RETIREMENT_LIMITS.maxBytes - 1 },
 					}) === undefined,
 			};
-			const signature = seed.rows.issued[0]!.signature,
-				savedByte = signature[0]!;
+			const signature = seed.rows.issued[0].signature,
+				savedByte = signature[0];
 			signature[0] = savedByte ^ 1;
 			const mutated = captured(seed) === undefined;
 			signature[0] = savedByte;
@@ -1997,7 +2036,7 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 			observations.newBookWork = take();
 			observations.newBook = {
 				sameImage: newBook.image.imageDigest === expectedImage,
-				signature: ed25519.verify(newBook.rows.issued[0]!.signature, newBook.rows.issued[0]!.digest, r8PublicKey),
+				signature: ed25519.verify(newBook.rows.issued[0].signature, newBook.rows.issued[0].digest, r8PublicKey),
 			};
 			await held.release();
 			held = undefined;
@@ -2042,8 +2081,8 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 						) {
 							return Reflect.apply(originalListener, this, [
 								type,
-								(event: Event) => {
-									resumeRead = () => {
+								(event: Event): void => {
+									resumeRead = (): void => {
 										resumeRead = undefined;
 										if (typeof listener === "function") listener.call(this, event);
 										else listener.handleEvent(event);
@@ -2078,7 +2117,7 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 					}
 				);
 				void foreignWork.catch(() => undefined);
-				if (mode === "abort") (actualHeldTransaction as IDBTransaction | undefined)!.abort();
+				if (mode === "abort") required<IDBTransaction>(actualHeldTransaction, "held transaction").abort();
 				const stop = (mode === "close" ? store.close() : held.release()).then(
 					() => {
 						stopJoined = true;
@@ -2148,14 +2187,14 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 			const corrupt = foreign.transaction("issuanceOutbox", "readwrite"),
 				corruptTerminal = transactionComplete(corrupt);
 			let foreignRead = false;
-			foreignWork = (async () => {
+			foreignWork = (async (): Promise<void> => {
 				const raw: unknown = await requestResult(
 					corrupt.objectStore("issuanceOutbox").get([otherScope.objectId, otherScope.author, 0])
 				);
 				r8Check(typeof raw === "object" && raw !== null, "original foreign outbox row present");
 				foreignRead = true;
 				const digest = Uint8Array.from(Reflect.get(raw, "digest") as Uint8Array);
-				digest[0] = digest[0]! ^ 1;
+				digest[0] = digest[0] ^ 1;
 				await requestResult(corrupt.objectStore("issuanceOutbox").put({ ...raw, digest }));
 				await corruptTerminal;
 			})();
@@ -2198,11 +2237,7 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 			imageMatches: unheldBefore.image.imageDigest === expectedImage,
 			rowsetMatches: r8Hex(encodeCanonical(unheldBefore.rows)) === expectedRows,
 			controlMatches: r8Hex(encodeCanonical(unheldBefore.control ?? null)) === expectedControl,
-			signature: ed25519.verify(
-				unheldBefore.rows.issued[0]!.signature,
-				unheldBefore.rows.issued[0]!.digest,
-				r8PublicKey
-			),
+			signature: ed25519.verify(unheldBefore.rows.issued[0].signature, unheldBefore.rows.issued[0].digest, r8PublicKey),
 		};
 		const mutationAttempts: string[] = [];
 		const mutate = (label: string, action: () => void): void => {
@@ -2213,14 +2248,14 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 				mutationAttempts.push(label + ":immutable");
 			}
 		};
-		mutate("census-PRE", () => seed.rows.issued[0]!.canonicalPreimageBytes.fill(0));
-		mutate("census-signature", () => seed.rows.issued[0]!.signature.fill(0));
-		mutate("census-plan-digest", () => seed.rows.plans[0]!.entries[0]!.sourceDigest.fill(0));
+		mutate("census-PRE", () => seed.rows.issued[0].canonicalPreimageBytes.fill(0));
+		mutate("census-signature", () => seed.rows.issued[0].signature.fill(0));
+		mutate("census-plan-digest", () => seed.rows.plans[0].entries[0].sourceDigest.fill(0));
 		mutate("census-arrays", () => {
 			(seed.rows.outbox as unknown as unknown[]).pop();
 		});
 		mutate("census-lineage", () => {
-			Reflect.set(seed.rows.lineages[0]!, "next", 999);
+			Reflect.set(seed.rows.lineages[0], "next", 999);
 		});
 		stage = "repeat-census-point-plan-lineage";
 		const repeated = await census();
@@ -2237,7 +2272,7 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 		mutate("point-scope", () => {
 			Reflect.set(point.issuedRecord.scope, "objectId", "foreign");
 		});
-		mutate("plan-digest", () => plan.entries[0]!.sourceDigest.fill(0));
+		mutate("plan-digest", () => plan.entries[0].sourceDigest.fill(0));
 		mutate("plan-array", () => {
 			(plan.entries as unknown as unknown[]).pop();
 		});
@@ -2261,7 +2296,7 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 		stage = "global-page-and-other-object-fallback";
 		const firstPage = await store.readOutboxPage({ scope: r8Scope, limit: 2 });
 		observations.firstPageWork = take();
-		mutate("page-signature", () => firstPage[0]!.commit.envelope.signature.fill(0));
+		mutate("page-signature", () => firstPage[0].commit.envelope.signature.fill(0));
 		mutate("page-array", () => {
 			(firstPage as unknown as unknown[]).pop();
 		});
@@ -2277,8 +2312,8 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 			isolated:
 				firstPageAgain.length === 2 &&
 				ed25519.verify(
-					firstPageAgain[0]!.commit.envelope.signature,
-					firstPageAgain[0]!.commit.envelope.digest,
+					firstPageAgain[0].commit.envelope.signature,
+					firstPageAgain[0].commit.envelope.digest,
 					r8PublicKey
 				),
 		};
@@ -2303,14 +2338,16 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 		stage = "unheld-census-after-joined-release";
 		take();
 		const unheldAfter = await census();
-		await Promise.all([...seenTransactions].map((id) => nativeTerminals.get(id)!));
+		await Promise.all(
+			[...seenTransactions].map((id) => required(nativeTerminals.get(id), "native transaction terminal"))
+		);
 		observations.unheldAfterWork = take();
 		observations.unheldAfter = {
 			rows: unheldAfter.rows.issued.length,
 			imageMatches: unheldAfter.image.imageDigest === expectedImage,
 			rowsetMatches: r8Hex(encodeCanonical(unheldAfter.rows)) === expectedRows,
 			controlMatches: r8Hex(encodeCanonical(unheldAfter.control ?? null)) === expectedControl,
-			signature: ed25519.verify(unheldAfter.rows.issued[0]!.signature, unheldAfter.rows.issued[0]!.digest, r8PublicKey),
+			signature: ed25519.verify(unheldAfter.rows.issued[0].signature, unheldAfter.rows.issued[0].digest, r8PublicKey),
 		};
 		observations.readOnlyNativeUnchanged = before === (await r8Image(primary));
 
@@ -2352,8 +2389,8 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 						armed = false;
 						return Reflect.apply(originalListener, this, [
 							type,
-							(event: Event) => {
-								resumeRead = () => {
+							(event: Event): void => {
+								resumeRead = (): void => {
 									resumeRead = undefined;
 									if (typeof listener === "function") listener.call(this, event);
 									else listener.handleEvent(event);
@@ -2386,7 +2423,7 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 			);
 			void foreignWork.catch(() => undefined);
 			take();
-			if (mode === "abort") actualHeldTransaction!.abort();
+			if (mode === "abort") required<IDBTransaction>(actualHeldTransaction, "held transaction").abort();
 			const stop = (mode === "close" ? store.close() : held.release()).then(
 				() => {
 					stopJoined = true;
@@ -2515,14 +2552,14 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 			poisonTerminal = transactionComplete(poison);
 		let foreignRead = false,
 			foreignCommitted = false;
-		foreignWork = (async () => {
+		foreignWork = (async (): Promise<void> => {
 			const raw: unknown = await requestResult(
 				poison.objectStore("issuanceOutbox").get([otherScope.objectId, otherScope.author, 0])
 			);
 			r8Check(typeof raw === "object" && raw !== null, "genuine foreign signed row present");
 			foreignRead = true;
 			const digest = Uint8Array.from(Reflect.get(raw, "digest") as Uint8Array);
-			digest[0] = digest[0]! ^ 1;
+			digest[0] = digest[0] ^ 1;
 			await requestResult(poison.objectStore("issuanceOutbox").put({ ...raw, digest }));
 			await poisonTerminal;
 			foreignCommitted = true;
@@ -2563,32 +2600,7 @@ async function r8HeldCensusFacts(probeOnly = false): Promise<unknown> {
 		primaryFailure = new Error(stage + ": " + String(error), { cause: error });
 		throw primaryFailure;
 	} finally {
-		resumeRead?.();
-		if (ownListenerDescriptor === undefined) Reflect.deleteProperty(IDBRequest.prototype, "addEventListener");
-		else Object.defineProperty(IDBRequest.prototype, "addEventListener", ownListenerDescriptor);
-		for (const [method, descriptor] of descriptors) Object.defineProperty(IDBObjectStore.prototype, method, descriptor);
-		const faults: unknown[] = [];
-		for (const joined of await Promise.allSettled([
-			...(held === undefined ? [] : [held.release()]),
-			...(foreignWork === undefined ? [] : [foreignWork]),
-		]))
-			if (joined.status === "rejected") faults.push(joined.reason);
-		if (held !== undefined) cleanup.push("reservation:joined");
-		foreign?.close();
-		try {
-			await store.close();
-			cleanup.push("store:joined");
-		} catch (error) {
-			faults.push(error);
-		}
-		await deleteDatabase(derived);
-		cleanup.push("database:deleted");
-		if (faults.length)
-			throw new AggregateError(
-				[...(primaryFailure === undefined ? [] : [primaryFailure]), ...faults],
-				"held census regression cleanup failed",
-				{ cause: primaryFailure ?? faults[0] }
-			);
+		await joinOwners();
 	}
 }
 declare global {

@@ -1,11 +1,13 @@
-import { afterEach, expect, it } from "vitest";
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import type { SettlementPlan } from "@ts-drp/issuance-store";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { afterEach, expect, it } from "vitest";
+
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 // G5 (durable store bytes are carriers, not authenticity). The settlement "guarded" rule
 // (v3-live settlementOwnRowFenceGuarded) treats a displaced own row as never admitted when the author's
@@ -25,7 +27,9 @@ import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixture
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 
 const FENCE = "$drp.author-fence.v1";
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,
@@ -183,7 +187,7 @@ it("never hands back an admitted move on an own fence row forged mid-session", a
 		)}`
 	);
 	expect(await creator.receive(epoch2, 1, 10_000)).toBe(true);
-	const applied = () =>
+	const applied = (): number =>
 		creator.room.projection().messages.filter((row) => row.clientOperationId === "after-readmission").length;
 	expect(applied(), "the creator admitted the move at epoch 2").toBe(1);
 	for (let step = 0; step < 2; step++) {
@@ -192,7 +196,7 @@ it("never hands back an admitted move on an own fence row forged mid-session", a
 	}
 	await f.install(member);
 	expect(member.room.authority().epoch).toBe(4);
-	const plan = async () => {
+	const plan = async (): Promise<SettlementPlan | null> => {
 		const store = await createNodeV3RoomStorageHost({
 			directory: f.directory,
 			initialization: () => "reopen",

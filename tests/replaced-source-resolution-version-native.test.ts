@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 
+import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { copySettlementPlan } from "../packages/issuance-store/src/contract.js";
 import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
-import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
 
 // Cross-version probe for the replaced-source frontier resolution (fix/creator-replaced-source-resolution,
 // no schema version bump; owner decision: a downgrade after a release is unsupported and must fail

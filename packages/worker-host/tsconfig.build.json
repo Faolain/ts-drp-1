@@ -2,7 +2,16 @@
 	"extends": "./tsconfig.json",
 	"compilerOptions": {
 		"noEmit": false,
-		"outDir": "dist"
+		"outDir": "dist",
+		"paths": {
+			"@ts-drp/worker-host": ["./src/index.ts"],
+			"@ts-drp/worker-host/host": ["./src/host.ts"],
+			"@ts-drp/worker-host/worker": ["./src/worker.ts"],
+			"@ts-drp/canonical": ["../canonical/dist/src/index.d.ts"],
+			"@ts-drp/compaction": ["../compaction/dist/src/index.d.ts"],
+			"@ts-drp/compaction/ct-merkle": ["../compaction/dist/src/ct-merkle.d.ts"],
+			"@ts-drp/compaction/linearize": ["../compaction/dist/src/linearize.d.ts"]
+		}
 	},
 	"exclude": ["tests/**/*.ts"]
 }

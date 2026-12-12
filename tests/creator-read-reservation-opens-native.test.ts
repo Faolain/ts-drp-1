@@ -43,7 +43,7 @@ const siteOf = (): string => {
 
 const storeOf = (database: object): string => {
 	try {
-		const location = (database as { location?: () => string | null }).location?.() ?? "";
+		const location = (database as { location?(): string | null }).location?.() ?? "";
 		const match = /drp-([a-z-]+)-v1\.sqlite$/u.exec(location);
 		return match?.[1] ?? (location.endsWith(".sqlite") ? "main" : "unknown");
 	} catch {

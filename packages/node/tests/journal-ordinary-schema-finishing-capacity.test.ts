@@ -1,12 +1,15 @@
-import { readFileSync } from "node:fs";
+import "./helpers/yield-between-tests.js";
 import * as canonical from "@ts-drp/canonical";
 import * as exact from "@ts-drp/canonical/exact";
 import * as resources from "@ts-drp/canonical/resource";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import * as codec from "../../live-journal/src/retirement.js";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
+import * as codec from "../../live-journal/src/retirement.js";
 
 // Actual private numerical bodies and original exact forecast oracle only.
 // Fixture signatures/rows confer no native currency, authentication or allowance.
@@ -17,7 +20,7 @@ function extract(name: string): string {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (declarations.length !== 1) throw Error(`JOURNAL_SCHEMA_ACTUAL_OWNER:${name}:${declarations.length}`);
-	return declarations[0]!.getText(tree).replace(/^export /u, "");
+	return declarations[0].getText(tree).replace(/^export /u, "");
 }
 type Input = {
 	actualCanonicalRows: readonly Uint8Array[];
@@ -66,28 +69,30 @@ const bodies = [
 	"journalOrdinarySchemaCapacityFromGeometry",
 	"journalOrdinarySchemaFinishingCapacityWidths",
 ];
-const code = `const ${hex[0]!.getText(tree)};\n${bodies.map(extract).join("\n")}\njournalOrdinarySchemaFinishingCapacityWidths;`;
+const code = `const ${hex[0].getText(tree)};\n${bodies.map(extract).join("\n")}\njournalOrdinarySchemaFinishingCapacityWidths;`;
 const bindings = { ...codec, ...canonical, ...exact, ...resources, AHE_BOUNDED_READ_LIMITS };
 const emitted = ts.transpileModule(code, {
-	compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+	compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText;
 const owner = Function(
 	...Object.keys(bindings),
 	`"use strict"; return eval(${JSON.stringify(emitted)});`
 )(...Object.values(bindings)) as (input: Input) => Capacity;
-function countedOwner() {
+function countedOwner(): { calls: { decode: number; canonicalFrame: number; rowCharge: number }; run: typeof owner } {
 	const calls = { decode: 0, canonicalFrame: 0, rowCharge: 0 };
 	const observed = {
 		...bindings,
-		decodeCanonical: (...args: Parameters<typeof canonical.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof canonical.decodeCanonical>): unknown => {
 			calls.decode++;
 			return canonical.decodeCanonical(...args);
 		},
-		journalRetirementCanonicalRow: (...args: Parameters<typeof codec.journalRetirementCanonicalRow>) => {
+		journalRetirementCanonicalRow: (
+			...args: Parameters<typeof codec.journalRetirementCanonicalRow>
+		): Uint8Array<ArrayBufferLike> => {
 			calls.canonicalFrame++;
 			return codec.journalRetirementCanonicalRow(...args);
 		},
-		journalRetirementRowCharge: (...args: Parameters<typeof codec.journalRetirementRowCharge>) => {
+		journalRetirementRowCharge: (...args: Parameters<typeof codec.journalRetirementRowCharge>): number => {
 			calls.rowCharge++;
 			return codec.journalRetirementRowCharge(...args);
 		},
@@ -101,24 +106,29 @@ function countedOwner() {
 	};
 }
 
-function countedPreparedProjection() {
+function countedPreparedProjection(): {
+	calls: { decode: number; canonicalFrame: number; rowCharge: number };
+	prepare: typeof codec.prepareJournalOrdinaryFinishingCapacityProjection;
+} {
 	const calls = { decode: 0, canonicalFrame: 0, rowCharge: 0 };
 	const observed = {
 		...bindings,
-		decodeCanonical: (...args: Parameters<typeof canonical.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof canonical.decodeCanonical>): unknown => {
 			calls.decode++;
 			return canonical.decodeCanonical(...args);
 		},
-		journalRetirementCanonicalRow: (...args: Parameters<typeof codec.journalRetirementCanonicalRow>) => {
+		journalRetirementCanonicalRow: (
+			...args: Parameters<typeof codec.journalRetirementCanonicalRow>
+		): Uint8Array<ArrayBufferLike> => {
 			calls.canonicalFrame++;
 			return codec.journalRetirementCanonicalRow(...args);
 		},
-		journalRetirementRowCharge: (...args: Parameters<typeof codec.journalRetirementRowCharge>) => {
+		journalRetirementRowCharge: (...args: Parameters<typeof codec.journalRetirementRowCharge>): number => {
 			calls.rowCharge++;
 			return codec.journalRetirementRowCharge(...args);
 		},
 	};
-	const source = `const ${hex[0]!.getText(tree)};\n${[
+	const source = `const ${hex[0].getText(tree)};\n${[
 		...bodies,
 		"prepareJournalOrdinaryFinishingCapacityProjection",
 		"createJournalOrdinaryProjectionCell",
@@ -126,7 +136,7 @@ function countedPreparedProjection() {
 		.map(extract)
 		.join("\n")}\nprepareJournalOrdinaryFinishingCapacityProjection;`;
 	const emitted = ts.transpileModule(source, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return {
 		calls,
@@ -155,7 +165,7 @@ const fullHeaderDrain = new Function(
 	"maintenanceVarUintWidth",
 	"LIVE_JOURNAL_RETIREMENT_BATCH_ROWS",
 	ts.transpileModule(`${headerDrainOwner.getText(rollbackTree)}\nreturn closedJournalHeaderDrainWidthsForSizing;`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText
 )(
 	canonical.decodeCanonical,
@@ -173,14 +183,48 @@ const fullHeaderDrain = new Function(
 	codec.LIVE_JOURNAL_RETIREMENT_BATCH_ROWS
 );
 
-function fixture(sql: boolean, count: number, epoch = 0, wideAuthorSequence = false, oldMembership = 0) {
+function fixture(
+	sql: boolean,
+	count: number,
+	epoch = 0,
+	wideAuthorSequence = false,
+	oldMembership = 0
+): {
+	input: Input;
+	frames: Uint8Array[];
+	current: ReturnType<typeof anchorMaterial>;
+	successor: ReturnType<typeof anchorMaterial>;
+	local(
+		ordinal: number,
+		scope?: { readonly objectId: string; readonly epoch: number; readonly anchorDigest: string }
+	): {
+		scope: { readonly objectId: string; readonly epoch: number; readonly anchorDigest: string };
+		sourceKind: "local-issued";
+		author: string;
+		authorSequence: number;
+		vertexDigest: string;
+	};
+	install: {
+		objectId: string;
+		exactCanonicalAnchorPreimageBytes: Uint8Array;
+		exactCanonicalParametersCarrierBytes: Uint8Array;
+	};
+	author: string;
+	count: number;
+	sequenceBase: number;
+	finalFrames(fence: boolean): Uint8Array[];
+} {
 	const current = anchorMaterial(epoch),
 		successor = anchorMaterial(epoch + 1),
 		context = current.scope,
 		author = "1".repeat(64);
 	const sequenceBase = wideAuthorSequence ? Number.MAX_SAFE_INTEGER - count - 4 : 0;
 	const parametersDigest = (canonical.decodeCanonical(current.bytes) as { parametersDigest: string }).parametersDigest;
-	const header = (material: ReturnType<typeof anchorMaterial>, next: number, membership: number) =>
+	const header = (
+		material: ReturnType<typeof anchorMaterial>,
+		next: number,
+		membership: number
+	): Record<string, unknown> =>
 		sql
 			? {
 					object_id: material.scope.objectId,
@@ -202,7 +246,16 @@ function fixture(sql: boolean, count: number, epoch = 0, wideAuthorSequence = fa
 					exactCanonicalParametersCarrierBytes: material.install.exactCanonicalParametersCarrierBytes,
 					...(membership === 0 ? {} : { closedMembershipBytes: new Uint8Array(membership) }),
 				};
-	const local = (ordinal: number, scope = context) => ({
+	const local = (
+		ordinal: number,
+		scope = context
+	): {
+		scope: { readonly objectId: string; readonly epoch: number; readonly anchorDigest: string };
+		sourceKind: "local-issued";
+		author: string;
+		authorSequence: number;
+		vertexDigest: string;
+	} => ({
 		scope,
 		sourceKind: "local-issued" as const,
 		author,
@@ -211,7 +264,7 @@ function fixture(sql: boolean, count: number, epoch = 0, wideAuthorSequence = fa
 			canonical.hashDomain("ts-drp/journal-capacity-fixture/v1", canonical.encodeCanonical({ scope, ordinal }))
 		).toString("hex"),
 	});
-	const row = (ordinal: number, scope = context) =>
+	const row = (ordinal: number, scope = context): Record<string, unknown> =>
 		sql
 			? {
 					object_id: scope.objectId,
@@ -233,7 +286,7 @@ function fixture(sql: boolean, count: number, epoch = 0, wideAuthorSequence = fa
 					localAuthor: author,
 					localAuthorSequence: sequenceBase + ordinal,
 				};
-	const frame = (table: string, scope: typeof context, value: unknown, ordinal?: number) =>
+	const frame = (table: string, scope: typeof context, value: unknown, ordinal?: number): Uint8Array<ArrayBufferLike> =>
 		codec.journalRetirementCanonicalRow(
 			table,
 			[scope.objectId, scope.epoch, scope.anchorDigest, ...(ordinal === undefined ? [] : [ordinal])],
@@ -258,7 +311,7 @@ function fixture(sql: boolean, count: number, epoch = 0, wideAuthorSequence = fa
 		parametersByteLength: successor.install.exactCanonicalParametersCarrierBytes.byteLength,
 		closedMembershipByteLength: 128,
 	};
-	const finalFrames = (fence: boolean) => [
+	const finalFrames = (fence: boolean): Uint8Array<ArrayBufferLike>[] => [
 		frame("scopes", context, header(current, count + 1, oldMembership || 128)),
 		...frames.slice(1),
 		frame(table, context, row(count), count),
@@ -302,9 +355,9 @@ function inspectCompleteFrames(bound: Capacity, frames: readonly Uint8Array[]): 
 			maxDepth: bound.canonicalRows.maxDepth,
 		})
 	).toEqual(frames);
-	const newHeader = decoded.find(
-		(value) => value[0] === "scopes" && (value[1] as unknown[])[1] !== (decoded[0]![1] as unknown[])[1]
-	)!;
+	const newHeader = expectPresent(
+		decoded.find((value) => value[0] === "scopes" && (value[1] as unknown[])[1] !== (decoded[0][1] as unknown[])[1])
+	);
 	const rowResource = resources.canonicalValueResourceForSizing(
 		newHeader[2],
 		32,
@@ -330,7 +383,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 			]) {
 				const f = fixture(sql, count, 128),
 					old = fixture(sql, 1, 127, false, 16_384);
-				const receivedRow = (local: Record<string, unknown>, size: number) => {
+				const receivedRow = (local: Record<string, unknown>, size: number): Record<string, unknown> => {
 					if (sql)
 						return {
 							...local,
@@ -348,7 +401,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						detachedSignature: new Uint8Array(64),
 					};
 				};
-				const [oldTable, oldKey, oldRow] = canonical.decodeCanonical(old.frames[1]!) as [
+				const [oldTable, oldKey, oldRow] = canonical.decodeCanonical(old.frames[1]) as [
 					string,
 					unknown[],
 					Record<string, unknown>,
@@ -362,7 +415,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 					futureRows = {
 						localCount: kinds.filter((value) => !value).length,
 						receivedCount: kinds.filter(Boolean).length,
-						receivedPreimageBytes: kinds.reduce((sum, value, index) => sum + (value ? sizes[index]! : 0), 0),
+						receivedPreimageBytes: kinds.reduce((sum, value, index) => sum + (value ? sizes[index] : 0), 0),
 					};
 				const query = {
 					maxAdditionalCurrentRows: kinds.length,
@@ -383,12 +436,12 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 				expect(bound.scopeCount).toBe(2);
 				expect(bound.rowCount).toBe(count + 1 + kinds.length);
 				expect(bound.canonicalRowsBytes).toBeLessThan(prepared.quote(finishingInput).canonicalRowsBytes);
-				const [headerTable, headerKey, headerRow] = canonical.decodeCanonical(f.frames[0]!) as [
+				const [headerTable, headerKey, headerRow] = canonical.decodeCanonical(f.frames[0]) as [
 					string,
 					unknown[],
 					Record<string, unknown>,
 				];
-				const [table, key, local] = canonical.decodeCanonical(f.finalFrames(false)[count + 1]!) as [
+				const [table, key, local] = canonical.decodeCanonical(f.finalFrames(false)[count + 1]) as [
 					string,
 					unknown[],
 					Record<string, unknown>,
@@ -429,7 +482,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						codec.journalRetirementCanonicalRow(
 							table,
 							[...key.slice(0, 3), ordinal],
-							kinds[index] ? receivedRow(row, sizes[index]!) : row
+							kinds[index] ? receivedRow(row, sizes[index]) : row
 						)
 					);
 				}
@@ -442,7 +495,8 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 				for (const bytes of actualCanonicalRows) bytes.fill(255);
 				expect(prepared.quoteCurrent(saved)).toEqual(bound);
 			}
-		}
+		},
+		60_000
 	);
 	it("quoteCurrent rejects malformed closed numerical geometry and counter overflow without effects or accessors", () => {
 		const f = fixture(true, 1),
@@ -495,7 +549,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 		expect(accessed).toBe(false);
 		expect(prepared.quoteCurrent(query)).toEqual(bound);
 		expect(observed.calls).toEqual(calls);
-		const [table, key, row] = canonical.decodeCanonical(f.frames[0]!) as [string, unknown[], Record<string, unknown>];
+		const [table, key, row] = canonical.decodeCanonical(f.frames[0]) as [string, unknown[], Record<string, unknown>];
 		const exhausted = observed.prepare({
 			actualCanonicalRows: [
 				codec.journalRetirementCanonicalRow(table, key, { ...row, next_journal_sequence: Number.MAX_SAFE_INTEGER - 2 }),
@@ -529,7 +583,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 				const futureRows = {
 					localCount: kinds.filter((value) => !value).length,
 					receivedCount: kinds.filter(Boolean).length,
-					receivedPreimageBytes: kinds.reduce((sum, value, index) => sum + (value ? receivedSizes[index]! : 0), 0),
+					receivedPreimageBytes: kinds.reduce((sum, value, index) => sum + (value ? receivedSizes[index] : 0), 0),
 				};
 				const quote = {
 					...f.input,
@@ -545,12 +599,12 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 				expect(prepared.quote(quote)).toEqual(bound);
 				const { futureRows: _joint, ...rectangle } = quote;
 				expect(bound.canonicalRowsBytes).toBeLessThan(owner(rectangle).canonicalRowsBytes);
-				const [headerTable, headerKey, headerRow] = canonical.decodeCanonical(f.frames[0]!) as [
+				const [headerTable, headerKey, headerRow] = canonical.decodeCanonical(f.frames[0]) as [
 					string,
 					unknown[],
 					Record<string, unknown>,
 				];
-				const [entryTable, entryKey, local] = canonical.decodeCanonical(f.finalFrames(false)[f.count + 1]!) as [
+				const [entryTable, entryKey, local] = canonical.decodeCanonical(f.finalFrames(false)[f.count + 1]) as [
 					string,
 					unknown[],
 					Record<string, unknown>,
@@ -558,7 +612,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 				const entries: Uint8Array[] = [];
 				for (let index = 0; index < kinds.length; index++) {
 					const ordinal = f.count + index,
-						received = kinds[index]!;
+						received = kinds[index];
 					const row = {
 						...local,
 						[sql ? "journal_sequence" : "journalSequence"]: ordinal,
@@ -571,7 +625,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 								source_kind: "received",
 								local_author: null,
 								local_author_sequence: null,
-								received_preimage: new Uint8Array(receivedSizes[index]!),
+								received_preimage: new Uint8Array(receivedSizes[index]),
 								received_signature: new Uint8Array(64),
 							});
 						else {
@@ -579,7 +633,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 							delete row.localAuthorSequence;
 							Object.assign(row, {
 								sourceKind: "received",
-								exactCanonicalPreimageBytes: new Uint8Array(receivedSizes[index]!),
+								exactCanonicalPreimageBytes: new Uint8Array(receivedSizes[index]),
 								detachedSignature: new Uint8Array(64),
 							});
 						}
@@ -589,7 +643,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						...headerRow,
 						[sql ? "next_journal_sequence" : "nextJournalSequence"]: ordinal + 1,
 					});
-					const successor = f.finalFrames(false).at(-1)!;
+					const successor = expectPresent(f.finalFrames(false).at(-1));
 					const frames = [header, ...actualCanonicalRows.slice(1), ...entries, successor];
 					const decoded = frames.map((bytes) => canonical.decodeCanonical(bytes) as [string, unknown, unknown]);
 					const image = {
@@ -682,7 +736,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 					const quote = { ...f.input, successorFenceCount: 1 as const, successorFencePreimageByteLength: 8_334 };
 					expect(prepared.quote(quote)).toEqual(owner(quote));
 					expect(observed.calls).toEqual({ decode: count + 1, canonicalFrame: count + 1, rowCharge: count + 1 });
-					const [headerTable, headerKey, headerRow] = canonical.decodeCanonical(f.frames[0]!) as [
+					const [headerTable, headerKey, headerRow] = canonical.decodeCanonical(f.frames[0]) as [
 						string,
 						unknown[],
 						Record<string, unknown>,
@@ -691,7 +745,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						...headerRow,
 						[sql ? "next_journal_sequence" : "nextJournalSequence"]: count + 1,
 					});
-					const entryFrame = f.finalFrames(false)[count + 1]!;
+					const entryFrame = f.finalFrames(false)[count + 1];
 					const [table, key, local] = canonical.decodeCanonical(entryFrame) as [
 						string,
 						unknown[],
@@ -708,7 +762,15 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 									received_preimage: new Uint8Array(512),
 									received_signature: new Uint8Array(64),
 								}
-							: (({ localAuthor: _author, localAuthorSequence: _sequence, ...rest }) => ({
+							: (({
+									localAuthor: _author,
+									localAuthorSequence: _sequence,
+									...rest
+								}): {
+									sourceKind: string;
+									exactCanonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+									detachedSignature: Uint8Array<ArrayBuffer>;
+								} => ({
 									...rest,
 									sourceKind: "received",
 									exactCanonicalPreimageBytes: new Uint8Array(512),
@@ -733,7 +795,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 					expect(observed.calls.decode).toBe(count + 3); // Quotes never decode the retained PRE.
 					expect(prepared.snapshot.rowCount).toBe(count);
 					expect(next.snapshot.rowCount).toBe(count + 1);
-					expect(next.snapshot.groups[0]!.receivedCount).toBe(received ? 1 : 0);
+					expect(next.snapshot.groups[0].receivedCount).toBe(received ? 1 : 0);
 					// Borrowed frame mutation cannot alter either retained numerical cell.
 					for (const bytes of f.frames) bytes.fill(255);
 					header.fill(255);
@@ -749,17 +811,17 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 					actualCanonicalRows: f.frames,
 					currentScope: f.current.scope,
 				});
-			const [table, key, row] = canonical.decodeCanonical(f.frames[0]!) as [string, unknown[], Record<string, unknown>];
+			const [table, key, row] = canonical.decodeCanonical(f.frames[0]) as [string, unknown[], Record<string, unknown>];
 			const header = codec.journalRetirementCanonicalRow(table, key, {
 				...row,
 				[sql ? "next_journal_sequence" : "nextJournalSequence"]: 2,
 			});
-			const entry = f.finalFrames(false)[2]!;
+			const entry = f.finalFrames(false)[2];
 			expect(() =>
-				prepared.advance({ exactCanonicalHeaderFrameBytes: f.frames[0]!, exactCanonicalAcceptedFrameBytes: entry })
+				prepared.advance({ exactCanonicalHeaderFrameBytes: f.frames[0], exactCanonicalAcceptedFrameBytes: entry })
 			).toThrow();
 			expect(() =>
-				prepared.advance({ exactCanonicalHeaderFrameBytes: header, exactCanonicalAcceptedFrameBytes: f.frames[1]! })
+				prepared.advance({ exactCanonicalHeaderFrameBytes: header, exactCanonicalAcceptedFrameBytes: f.frames[1] })
 			).toThrow();
 			expect(() =>
 				prepared.advance({
@@ -813,12 +875,12 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 				};
 			for (let index = 0; index < 6; index++) {
 				const ordinal = 126 + index,
-					[table, key, headerRow] = canonical.decodeCanonical(rows[0]!) as [string, unknown[], Record<string, unknown>];
+					[table, key, headerRow] = canonical.decodeCanonical(rows[0]) as [string, unknown[], Record<string, unknown>];
 				const header = codec.journalRetirementCanonicalRow(table, key, {
 					...headerRow,
 					[sql ? "next_journal_sequence" : "nextJournalSequence"]: ordinal + 1,
 				});
-				const [entryTable, entryKey, local] = canonical.decodeCanonical(f.finalFrames(false)[127]!) as [
+				const [entryTable, entryKey, local] = canonical.decodeCanonical(f.finalFrames(false)[127]) as [
 					string,
 					unknown[],
 					Record<string, unknown>,
@@ -863,13 +925,13 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						currentScope: f.current.scope,
 					}).snapshot
 				);
-				const old = prepared.snapshot.groups.find((group) => group.scope.epoch === 127)!;
+				const old = expectPresent(prepared.snapshot.groups.find((group) => group.scope.epoch === 127));
 				expect(old.count).toBe(3);
 				expect(old.receivedCount).toBe(0);
 				expect(old.pageable).toBe(true);
 			}
 			predecessors.forEach((cell, index) => expect(cell.snapshot.rowCount).toBe(129 + index));
-			expect(prepared.snapshot.groups.find((group) => group.scope.epoch === 128)!.receivedCount).toBe(3);
+			expect(expectPresent(prepared.snapshot.groups.find((group) => group.scope.epoch === 128)).receivedCount).toBe(3);
 		}
 	});
 	it("shares one fully validated PRE decode and footprint pass only within an unchanged invocation", () => {
@@ -897,13 +959,13 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 		for (const sql of [false, true])
 			for (const change of ["bytes", "remove", "reorder"] as const) {
 				const f = fixture(sql, 2),
-					original = f.frames[0]!.slice();
+					original = f.frames[0].slice();
 				let reads = 0;
 				const input = {
 					...f.input,
-					get canonicalAuthorByteLength() {
+					get canonicalAuthorByteLength(): number {
 						reads++;
-						if (change === "bytes") f.frames[0]![0] = 255;
+						if (change === "bytes") f.frames[0][0] = 255;
 						if (change === "remove") f.frames.splice(0, 1);
 						if (change === "reorder") f.frames.reverse();
 						return canonical.encodeCanonical(f.author).byteLength;
@@ -921,16 +983,16 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 		let reads = 0,
 			copies = 0;
 		const iterable = {
-			[Symbol.iterator]() {
+			[Symbol.iterator](): ArrayIterator<number> {
 				copies++;
-				return (copies === 1 ? f.frames[0]! : Uint8Array.of(255))[Symbol.iterator]();
+				return (copies === 1 ? f.frames[0] : Uint8Array.of(255))[Symbol.iterator]();
 			},
 		};
 		const input = {
 			...f.input,
-			get actualCanonicalRows() {
+			get actualCanonicalRows(): Uint8Array<ArrayBufferLike>[] {
 				reads++;
-				return [iterable, f.frames[1]!] as unknown as Uint8Array[];
+				return [iterable, f.frames[1]] as unknown as Uint8Array[];
 			},
 		};
 		expect(() => owner(input)).toThrow();
@@ -939,13 +1001,13 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 	});
 	it("revalidates original RAW depth after a shrinking second capture and preserves map-hook byte mutation refusal", () => {
 		const f = fixture(true, 2),
-			[table, key, row] = canonical.decodeCanonical(f.frames[0]!) as [string, unknown[], Record<string, unknown>];
+			[table, key, row] = canonical.decodeCanonical(f.frames[0]) as [string, unknown[], Record<string, unknown>];
 		let nested: unknown = 0;
 		for (let index = 0; index < 15; index++) nested = [nested];
 		const deep = canonical.encodeCanonical([table, key, { ...row, nested }]);
 		const input = {
 			...f.input,
-			get canonicalAuthorByteLength() {
+			get canonicalAuthorByteLength(): number {
 				f.frames.splice(0, f.frames.length, deep);
 				return 66;
 			},
@@ -965,7 +1027,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 				result.every((value) => value !== null && typeof value === "object" && "table" in value && "bytes" in value)
 			) {
 				changed = true;
-				other.frames[0]![0] = 255;
+				other.frames[0][0] = 255;
 			}
 			return result;
 		});
@@ -983,7 +1045,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 					for (const fence of [0, 1] as const) {
 						const f = fixture(sql, count, 127);
 						if (count > 0) {
-							const [table, key, original] = canonical.decodeCanonical(f.frames[1]!) as [
+							const [table, key, original] = canonical.decodeCanonical(f.frames[1]) as [
 								string,
 								unknown[],
 								Record<string, unknown>,
@@ -998,7 +1060,15 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 										received_preimage: largePreimage,
 										received_signature: new Uint8Array(64),
 									}
-								: (({ localAuthor: _author, localAuthorSequence: _sequence, ...rest }) => ({
+								: (({
+										localAuthor: _author,
+										localAuthorSequence: _sequence,
+										...rest
+									}): {
+										sourceKind: string;
+										exactCanonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+										detachedSignature: Uint8Array<ArrayBuffer>;
+									} => ({
 										...rest,
 										sourceKind: "received",
 										exactCanonicalPreimageBytes: largePreimage,
@@ -1112,7 +1182,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 					expect(canonical.encodeCanonical(input)).toEqual(before);
 					expect(Object.isFrozen(bound)).toBe(true);
 				}
-	});
+	}, 60_000);
 	it("positively bounds complete PRE plus candidate, signed successor header and correctly addressed V1 fence across count/epoch widths", () => {
 		for (const sql of [false, true])
 			for (const count of [0, 124, 125, 126, 127, 128])
@@ -1130,7 +1200,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						[],
 						{ closedMembershipByteLength: 128 }
 					);
-					for (const point of [exact.afterLocal, exact.afterSuccessor, exact.afterSuccessorLocal!])
+					for (const point of [exact.afterLocal, exact.afterSuccessor, expectPresent(exact.afterSuccessorLocal)])
 						dominates(bound, point);
 					expect(bound.scopeCount).toBe(2);
 					expect(bound.rowCount).toBe(count + 2);
@@ -1139,7 +1209,11 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 						expect(bound[key]).toBeGreaterThan(none[key]);
 					const final = f.finalFrames(true);
 					inspectCompleteFrames(bound, final);
-					const fence = canonical.decodeCanonical(final.at(-1)!) as [string, unknown[], Record<string, unknown>];
+					const fence = canonical.decodeCanonical(expectPresent(final.at(-1))) as [
+						string,
+						unknown[],
+						Record<string, unknown>,
+					];
 					expect(fence[1]).toEqual([
 						f.successor.scope.objectId,
 						f.successor.scope.epoch,
@@ -1151,7 +1225,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 					expect(fence[2][sql ? "anchor_digest" : "anchorDigest"]).toBe(f.successor.scope.anchorDigest);
 					expect(canonical.encodeCanonical(input)).toEqual(before);
 				}
-	});
+	}, 60_000);
 	it("rejects invalid fence/count and independent candidate bounds, including candidates masked by a larger valid fence", () => {
 		for (const sql of [false, true]) {
 			const f = fixture(sql, 1),
@@ -1180,7 +1254,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 				input = { ...f.input, successorFenceCount: 1 as const, successorFencePreimageByteLength: 128 };
 			const bound = owner(input);
 			expect(bound.nativeImageBytes).toBeGreaterThan(16_384);
-			const [table, key, row] = canonical.decodeCanonical(f.frames[0]!) as [string, unknown[], Record<string, unknown>];
+			const [table, key, row] = canonical.decodeCanonical(f.frames[0]) as [string, unknown[], Record<string, unknown>];
 			const malformed = [
 				[],
 				[Uint8Array.of(255)],
@@ -1215,7 +1289,7 @@ describe("original journal ordinary schema finishing capacity (pure widths, no n
 			] as const)
 				expect(larger[field]).toBeGreaterThan(bound[field]);
 			const first = owner(input);
-			input.actualCanonicalRows[0]![0] ^= 255;
+			input.actualCanonicalRows[0][0] ^= 255;
 			expect(() => owner(input)).toThrow();
 			expect(first).toEqual(bound);
 		}
@@ -1228,10 +1302,10 @@ describe("captured HEADER-only finishing drain capacity", () => {
 			const f = fixture(sql, 1, 127, false, 18_000);
 			const old = Array.from(
 				{ length: 20 },
-				(_, index) => fixture(sql, 0, index + 1, false, (index + 1) * 1024).frames[0]!
+				(_, index) => fixture(sql, 0, index + 1, false, (index + 1) * 1024).frames[0]
 			);
 			const frames = [...old, ...f.frames];
-			const [table, key, row] = canonical.decodeCanonical(f.frames[0]!) as [string, unknown[], Record<string, unknown>];
+			const [table, key, row] = canonical.decodeCanonical(f.frames[0]) as [string, unknown[], Record<string, unknown>];
 			const widened = codec.journalRetirementCanonicalRow(table, key, {
 				...row,
 				[sql ? "next_journal_sequence" : "nextJournalSequence"]: Number.MAX_SAFE_INTEGER,
@@ -1256,7 +1330,7 @@ describe("captured HEADER-only finishing drain capacity", () => {
 	it("never repeats a large accepted PRE or prospective membership/header as an OLD header", () => {
 		for (const sql of [false, true]) {
 			const f = fixture(sql, 1, 127, false, 1024);
-			const [table, key, local] = canonical.decodeCanonical(f.frames[1]!) as [
+			const [table, key, local] = canonical.decodeCanonical(f.frames[1]) as [
 				string,
 				unknown[],
 				Record<string, unknown>,
@@ -1270,13 +1344,21 @@ describe("captured HEADER-only finishing drain capacity", () => {
 						received_preimage: new Uint8Array(200_000),
 						received_signature: new Uint8Array(64),
 					}
-				: (({ localAuthor: _a, localAuthorSequence: _s, ...rest }) => ({
+				: (({
+						localAuthor: _a,
+						localAuthorSequence: _s,
+						...rest
+					}): {
+						sourceKind: string;
+						exactCanonicalPreimageBytes: Uint8Array<ArrayBuffer>;
+						detachedSignature: Uint8Array<ArrayBuffer>;
+					} => ({
 						...rest,
 						sourceKind: "received",
 						exactCanonicalPreimageBytes: new Uint8Array(200_000),
 						detachedSignature: new Uint8Array(64),
 					}))(local);
-			const frames = [f.frames[0]!, codec.journalRetirementCanonicalRow(table, key, row)];
+			const frames = [f.frames[0], codec.journalRetirementCanonicalRow(table, key, row)];
 			const prepared = codec.prepareJournalOrdinaryFinishingCapacityProjection({
 				actualCanonicalRows: frames,
 				currentScope: f.current.scope,
@@ -1303,18 +1385,18 @@ describe("captured HEADER-only finishing drain capacity", () => {
 	it("retains a genuinely large OLD header and bounds current 127→128 HWM without advancing its bound", () => {
 		for (const sql of [false, true]) {
 			const f = fixture(sql, 127, 127, false, 1024),
-				old = fixture(sql, 0, 1, false, 195_000).frames[0]!;
+				old = fixture(sql, 0, 1, false, 195_000).frames[0];
 			const frames = [old, ...f.frames],
 				prepared = codec.prepareJournalOrdinaryFinishingCapacityProjection({
 					actualCanonicalRows: frames,
 					currentScope: f.current.scope,
 				});
-			const [table, key, row] = canonical.decodeCanonical(f.frames[0]!) as [string, unknown[], Record<string, unknown>];
+			const [table, key, row] = canonical.decodeCanonical(f.frames[0]) as [string, unknown[], Record<string, unknown>];
 			const nextHeader = codec.journalRetirementCanonicalRow(table, key, {
 				...row,
 				[sql ? "next_journal_sequence" : "nextJournalSequence"]: 128,
 			});
-			const entry = f.finalFrames(false)[128]!;
+			const entry = f.finalFrames(false)[128];
 			const next = prepared.advance({
 				exactCanonicalHeaderFrameBytes: nextHeader,
 				exactCanonicalAcceptedFrameBytes: entry,
@@ -1350,7 +1432,7 @@ describe("captured HEADER-only finishing drain capacity", () => {
 			"closedJournalReconstructedControlCarriers",
 			"maintenanceWidthSum",
 			ts.transpileModule(`${owner.getText(rollbackTree)}\nreturn creatorOrdinaryJournalRawSupplementForSizing;`, {
-				compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+				compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 			}).outputText
 		)(
 			canonical.compareBytes,

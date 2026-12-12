@@ -1,13 +1,13 @@
 import { encodeCanonical } from "@ts-drp/canonical";
-import { AHE_BOUNDED_READ_LIMITS, digestBlob, parseStorageObjectId } from "@ts-drp/storage";
+import { AHE_BOUNDED_READ_LIMITS, digestBlob, LOCAL_WORKLOAD_CAPACITY, parseStorageObjectId } from "@ts-drp/storage";
+
+import type { CompositionMode } from "./contract.js";
+import { configure, dispatches, events, owners, results } from "./hooks.js";
 import {
 	authenticateCreatorClosedRollbackData,
 	createCreatorClosedRollbackProofAccounting,
 	resolveCreatorClosedRollbackDataObservation,
-} from "same-u-observer-under-test";
-
-import type { CompositionMode } from "./contract.js";
-import { configure, dispatches, events, owners, results } from "./hooks.js";
+} from "./under-test.js";
 import { application, digest, hex, unhex } from "../cold-discovery/application.js";
 import { nodeOwners } from "../cold-discovery/node-owners.js";
 import { nodePort } from "../rollback-data-observation/node-port.js";
@@ -19,7 +19,7 @@ if (!bootstrapText || !modeText) throw new Error("COMPOSITION_ARGUMENTS");
 const b = JSON.parse(bootstrapText) as Bootstrap,
 	native = nodeOwners(b.identity),
 	port = nodePort(b.identity);
-const U = AHE_BOUNDED_READ_LIMITS.maxUnionBytes;
+const U = LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes;
 try {
 	const floor = await port.readFloor(),
 		parsed = parseStorageObjectId(b.objectId);

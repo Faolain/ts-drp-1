@@ -7,7 +7,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -111,6 +112,10 @@ function governedCommands(): GovernedCommand[] {
 const COMMANDS = governedCommands();
 
 describe("governed freeze families (decision rows 188-197)", () => {
+	// Synchronous subprocesses can occupy the worker for over a minute across cases.
+	// Let Vitest receive pending task acknowledgements between them.
+	afterEach(() => setImmediate());
+
 	let clone = "";
 	let base = "";
 

@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import contract from "./fixtures/phase-4a-v3/blueprint-fold-contract.json" with { type: "json" };
 import blueprintPackage from "./fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
+import { buildArtifact } from "./fixtures/phase-4a-v3/build-artifact.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { type EpochVertex as CompactionEpochVertex, topologicalOrder } from "../packages/compaction/src/index.js";
 import {
 	prepareBlueprintAdmission,
@@ -116,7 +118,6 @@ interface RuntimePreparationSurface {
 
 const CURRENT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = resolve(CURRENT_DIRECTORY, "..");
-const FIXTURE_DIRECTORY = resolve(CURRENT_DIRECTORY, "fixtures/phase-4a-v3");
 const APPLICATION_SOURCE = resolve(REPOSITORY_ROOT, "packages/protocol-v3/src/blueprint-application.ts");
 const FOLD_SOURCE = resolve(REPOSITORY_ROOT, "packages/compaction/src/blueprint-fold.ts");
 const STAGED_TYPE_SOURCE = resolve(REPOSITORY_ROOT, "packages/types/src/staged-state-machine.ts");
@@ -126,7 +127,7 @@ const APPLICATION_MODULE_PATH: string = "../packages/protocol-v3/src/blueprint-a
 const FOLD_MODULE_PATH: string = "../packages/compaction/src/blueprint-fold.js";
 const ORACLE_MODULE_PATH: string = "../packages/test-utils/src/deterministic-state-machine.js";
 const FOREIGN_PROTOCOL_MODULE_PATH: string = "../packages/protocol-v3/src/index.js?phase4a-foreign";
-const artifactBytes = new Uint8Array(readFileSync(resolve(FIXTURE_DIRECTORY, contract.files.artifact)));
+const artifactBytes = buildArtifact();
 const exactCanonicalBlueprintPackageBytes = encodeCanonical(blueprintPackage);
 const expectedBlueprintDigest = hex(hashDomain(contract.domains.blueprint, exactCanonicalBlueprintPackageBytes));
 const exactCanonicalInitialStateBytes = encodeCanonical(contract.initialState);
@@ -968,7 +969,9 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 			return Reflect.apply(nativeEncode, this, [input]);
 		});
 		try {
-			const execute = (runtime: PreparedBlueprintRuntime) =>
+			const execute = (
+				runtime: PreparedBlueprintRuntime
+			): Readonly<{ readonly output: unknown; readonly state: unknown }> =>
 				application.applyPreparedBlueprintOperation({
 					expectedBlueprintDigest: runtime.blueprintDigest,
 					preparedBlueprintRuntime: runtime,
@@ -1035,21 +1038,21 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 			preparedBlueprintRuntime: runtime,
 		});
 		const vertices = graph([0]);
-		const vertex = vertices.get(contract.graph.vertices[0]!.hash)!;
+		const vertex = requiredValue(vertices.get(contract.graph.vertices[0].hash));
 		vertices.set(vertex.hash, { ...vertex, operation: { action: "emit", value: {} } });
 		let authorizations = 0;
 		const input = {
 			anchorHash: contract.graph.anchorHash,
 			machine: parent,
 			vertices,
-			authorize: () => {
+			authorize: (): boolean => {
 				authorizations++;
 				return true;
 			},
 		};
 		const first = fold.foldBlueprintEpoch(input);
 		const second = fold.foldBlueprintEpoch(input);
-		const count = (result: FoldResult) => (result.outputs[0] as { calls: number }).calls;
+		const count = (result: FoldResult): number => (result.outputs[0] as { calls: number }).calls;
 		expect(count(second)).toBe(count(first) + 1);
 		expect(authorizations).toBe(2);
 		expect(errorCode(() => fold.foldBlueprintEpoch({ ...input, authorize: () => false }))).toBe(
@@ -1137,6 +1140,7 @@ describe.skipIf(!phase4aReady)("Phase 4a bounded staged machine", () => {
 			expectedExactCanonicalAclBytes: aclBytes,
 			exactCanonicalPayloadBytes: exported.exactCanonicalPayloadBytes,
 			preparedBlueprintRuntime: runtime,
+			maxApplicationStateBytes: maximum,
 			maxSnapshotBytes: maximumSnapshotBytes,
 		});
 		expect(imported.machine.fork().apply({ action: "emit", value: state })).toEqual(state);

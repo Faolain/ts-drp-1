@@ -9,6 +9,7 @@ import type { FutureJournal } from "./contract.js";
 import { MAX_ENVELOPE } from "./contract.js";
 import type { Case, NativeMechanism } from "./exercise.js";
 import { createNodeDurableLiveJournalStore } from "../../../packages/storage-node/dist/src/live-journal.js";
+import { allowOutOfBandWrites } from "../../../packages/storage-node/tests/fixtures/out-of-band-sqlite.js";
 
 export function nodeMechanism(identity: string, scope: LiveJournalScope, destination: FutureJournal): NativeMechanism {
 	const donorFilename = join(identity, "journal.sqlite.drp-live-journal-v1.sqlite"),
@@ -26,6 +27,7 @@ export function nodeMechanism(identity: string, scope: LiveJournalScope, destina
 		mutate: (mode: Case): Promise<void> => {
 			if (mode.startsWith("physical-")) {
 				use(donorFilename, (db) => {
+					allowOutOfBandWrites(db);
 					const changes: Record<string, readonly [string, unknown]> = {
 						"physical-signature": ["detached_anchor_signature", new Uint8Array(65)],
 						"physical-parameters": ["exact_parameters_carrier", new Uint8Array(65537)],
@@ -41,6 +43,7 @@ export function nodeMechanism(identity: string, scope: LiveJournalScope, destina
 				});
 			} else
 				use(destinationFilename, (db) => {
+					allowOutOfBandWrites(db);
 					if (mode === "nonzero-empty") {
 						db.prepare(
 							"UPDATE scopes SET next_journal_sequence=1 WHERE object_id=? AND epoch=? AND anchor_digest=?"

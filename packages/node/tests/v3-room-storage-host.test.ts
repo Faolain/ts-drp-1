@@ -72,13 +72,14 @@ describe("supported SDK room storage host", () => {
 		const captured = captureV3RoomStorageHost(host);
 		expect(calls).toEqual([]);
 		host.openCreatorSigningStores = refuse;
-		await expect(captured.openCreatorSigningStores!("native-primary")).rejects.toBe(original);
+		if (!captured.openCreatorSigningStores) throw new Error("Expected captured.openCreatorSigningStores");
+		await expect(captured.openCreatorSigningStores("native-primary")).rejects.toBe(original);
 		expect(calls).toEqual(["native-primary"]);
 		expect(Object.isFrozen(captured)).toBe(true);
 	});
 
 	it("refuses a malformed combined factory rather than silently falling back", () => {
-		const host = Object.fromEntries(factoryNames.map((name) => [name, () => Promise.resolve({})]));
+		const host = Object.fromEntries(factoryNames.map((name) => [name, (): Promise<object> => Promise.resolve({})]));
 		for (const value of [null, {}, true, 1]) {
 			expect(() =>
 				captureV3RoomStorageHost({ ...host, openCreatorSigningStores: value } as unknown as V3RoomStorageHost)

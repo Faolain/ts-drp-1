@@ -74,9 +74,9 @@ async function measureSteadyMoves(debugMode: boolean): Promise<{
 
 	const wrap = (role: "creator" | "writer", endpoint: RoleEndpoint): RoleEndpoint => {
 		const wrapped: Record<string, unknown> = { ...endpoint };
-		const label = (name: string, method: keyof RoleEndpoint, enter?: (args: unknown[]) => void) => {
+		const label = (name: string, method: keyof RoleEndpoint, enter?: (args: unknown[]) => void): void => {
 			const original = endpoint[method] as (...args: unknown[]) => Promise<unknown>;
-			wrapped[method] = async (...args: unknown[]) => {
+			wrapped[method] = async (...args: unknown[]): Promise<unknown> => {
 				enter?.(args);
 				const prev = step;
 				step = name;
@@ -94,9 +94,9 @@ async function measureSteadyMoves(debugMode: boolean): Promise<{
 		});
 		label(role === "creator" ? "creator.admit" : "writer.receive", "receive");
 		label("harness", "published");
-		wrapped.seal = async () => {
+		wrapped.seal = (): Promise<never> => {
 			recording = false;
-			throw STOP;
+			return Promise.reject(STOP);
 		};
 		return wrapped as unknown as RoleEndpoint;
 	};

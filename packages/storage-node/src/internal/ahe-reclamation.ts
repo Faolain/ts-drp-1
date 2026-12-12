@@ -770,7 +770,8 @@ export const nodeAheRetentionSection: NodeRoomRetentionSection = Object.freeze<N
 		}
 
 		for (const id of promotionDeletes) {
-			const row = originalPromotions.get(id)!;
+			const row = originalPromotions.get(id);
+			if (row === undefined) throw new TypeError("missing original reclamation row");
 			deletes.push(
 				Object.freeze({
 					store: "promotions",
@@ -780,7 +781,8 @@ export const nodeAheRetentionSection: NodeRoomRetentionSection = Object.freeze<N
 			);
 		}
 		for (const generationId of generationDeletes) {
-			const row = original.get(generationId)!;
+			const row = original.get(generationId);
+			if (row === undefined) throw new TypeError("missing original reclamation row");
 			deletes.push(
 				Object.freeze({
 					store: "generations",
@@ -790,7 +792,8 @@ export const nodeAheRetentionSection: NodeRoomRetentionSection = Object.freeze<N
 			);
 		}
 		for (const digest of blobDeletes) {
-			const row = originalBlobs.get(digest)!;
+			const row = originalBlobs.get(digest);
+			if (row === undefined) throw new TypeError("missing original reclamation row");
 			deletes.push(
 				Object.freeze({
 					store: "blobs",
@@ -935,6 +938,6 @@ export const nodeAheRetentionSection: NodeRoomRetentionSection = Object.freeze<N
 				}
 			},
 		});
-		return section;
+		return Promise.resolve(section);
 	},
 });

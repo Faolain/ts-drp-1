@@ -1,12 +1,13 @@
 // Exploratory census/diagnostic probes only (not a gate). Opt-in via EXPLORE_* env.
-import { afterEach, expect, it } from "vitest";
 import { inspect } from "node:util";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { afterEach, expect, it } from "vitest";
+
 import { chatSharesRoomFixture, closeChatSharesRooms, hex } from "./fixtures/chat-membership-shares/room.js";
 import { floorCensus, nativeCensus } from "./fixtures/rollback-promotion/census.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
-const message = (id: string) => ({
+const message = (id: string): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId: id,
 	displayTimeMs: 1_791_662_400_000,
@@ -33,7 +34,7 @@ const cases = (process.env.EXPLORE_CASES ?? "6:5")
 			expect((await creator.room.sealEpoch()).ok).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 		}
-		const log = (label: string, value: unknown) => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
+		const log = (label: string, value: unknown): void => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
 		log("live", {
 			target,
 			epoch: creator.room.authority()?.epoch,
@@ -82,7 +83,7 @@ const cases = (process.env.EXPLORE_CASES ?? "6:5")
 it.runIf(process.env.EXPLORE_REOPEN_ISSUE === "1")(
 	"explores issue after epoch-2 promotion across a cold reopen",
 	async () => {
-		const log = (label: string, value: unknown) => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
+		const log = (label: string, value: unknown): void => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
 		const f = await chatSharesRoomFixture({
 			members: ["genesis"],
 			format: "window",
@@ -127,7 +128,7 @@ it.runIf(process.env.EXPLORE_REOPEN_ISSUE === "1")(
 it.runIf(process.env.EXPLORE_REPLICA === "1")(
 	"explores a second same-creator replica installing genuine exports",
 	async () => {
-		const log = (label: string, value: unknown) => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
+		const log = (label: string, value: unknown): void => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
 		const f = await chatSharesRoomFixture({
 			members: ["genesis"],
 			format: "window",
@@ -168,13 +169,13 @@ it.runIf(process.env.EXPLORE_BUSY === "1")(
 		};
 		const original = prototype.acquire;
 		const holders = new Map<object, string>();
-		const frames = (stack: string | undefined) =>
+		const frames = (stack: string | undefined): string[] =>
 			(stack ?? "")
 				.split("\n")
 				.filter((line) => /creator-|v3-room|live-journal|room-head|issuance/u.test(line))
 				.slice(0, 12)
 				.map((line) => line.trim());
-		prototype.acquire = async function (this: object, ...args: unknown[]) {
+		prototype.acquire = async function (this: object, ...args: unknown[]): Promise<{ release(): Promise<void> }> {
 			const file = String(Reflect.get(this, "filename")).split("/").at(-1);
 			try {
 				const reservation = (await Reflect.apply(original, this, args)) as { release(): Promise<void> };
@@ -223,8 +224,10 @@ const continueCases = (process.env.EXPLORE_CONTINUE ?? "2:1")
 (process.env.EXPLORE_CONTINUE === undefined ? it.skip : it).each(continueCases)(
 	"explores epochs after promoting floor %i slot %i",
 	async (target, selected) => {
-		const log = (label: string, value: unknown) => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
-		const shape = (native: Awaited<ReturnType<typeof nativeCensus>>) => ({
+		const log = (label: string, value: unknown): void => console.log(`CENSUS ${label} ${JSON.stringify(value)}`);
+		const shape = (
+			native: Awaited<ReturnType<typeof nativeCensus>>
+		): { head: string | undefined; rows: string[]; snapshots: string[]; scopes: number } => ({
 			head: native.head.generationId?.slice(0, 12),
 			rows: native.generations.map(
 				(row) =>

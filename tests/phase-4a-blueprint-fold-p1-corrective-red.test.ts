@@ -1,12 +1,13 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import contract from "./fixtures/phase-4a-v3/blueprint-fold-contract.json" with { type: "json" };
 import blueprintPackage from "./fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
+import { buildArtifact } from "./fixtures/phase-4a-v3/build-artifact.js";
 import {
 	prepareBlueprintAdmission,
 	prepareBlueprintRuntime,
@@ -39,7 +40,6 @@ interface FoldModule {
 
 const CURRENT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = resolve(CURRENT_DIRECTORY, "..");
-const FIXTURE_DIRECTORY = resolve(CURRENT_DIRECTORY, "fixtures/phase-4a-v3");
 const FOLD_SOURCE = resolve(REPOSITORY_ROOT, "packages/compaction/src/blueprint-fold.ts");
 const APPLICATION_SOURCE = resolve(REPOSITORY_ROOT, "packages/protocol-v3/src/blueprint-application.ts");
 const STAGED_TYPE_SOURCE = resolve(REPOSITORY_ROOT, "packages/types/src/staged-state-machine.ts");
@@ -74,7 +74,7 @@ async function fixtureRuntime(): Promise<PreparedBlueprintRuntime> {
 	});
 	return prepareBlueprintRuntime({
 		canonicalBlueprintPackageBytes,
-		exactArtifactBytes: new Uint8Array(readFileSync(resolve(FIXTURE_DIRECTORY, contract.files.artifact))),
+		exactArtifactBytes: buildArtifact(),
 		expectedBlueprintDigest,
 		preparedBlueprintAdmission: admission,
 	});
@@ -219,7 +219,7 @@ describe.skipIf(!productReady)("Phase 4a product-P1 corrective GREEN", () => {
 	});
 
 	it("accepts the public add_mul operation type without a cast", () => {
-		const result = spawnSync("pnpm", ["exec", "tsc", "-p", TYPE_PROJECT], {
+		const result = spawnSync("pnpm", ["exec", "drp-tsc", "-p", TYPE_PROJECT], {
 			cwd: REPOSITORY_ROOT,
 			encoding: "utf8",
 			timeout: 30_000,

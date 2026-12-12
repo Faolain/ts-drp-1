@@ -1,22 +1,28 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
+
+import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 import {
 	captureIssuanceRetirementControl,
 	closeIssuanceRetirementProtectedRecords,
 	decodeIssuanceRetirementControl,
+	type DurableIssuanceRetirementControl,
+	type DurableIssuanceRetirementPreparation,
 	encodeIssuanceRetirementControl,
 	issuanceRetirementAllows,
 	issuanceRetirementControlKind,
 	issuanceRetirementPlanRewriteResourceForSizing,
 	issuanceRetirementPreparationWithPlanRewrite,
+	type IssuanceRetirementRows,
 	issuanceRetirementTransitionPlanBefore,
 	issuanceRetirementTransitionRows,
 	reconstructIssuanceRetirementSourceRows,
-	type DurableIssuanceRetirementControl,
-	type DurableIssuanceRetirementPreparation,
-	type IssuanceRetirementRows,
 } from "../src/retirement.js";
-import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
+
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
 
 // Control-2 (fix/maintenance-image-capacity; model packages/node/formal/issuance-image-capacity.qnt):
 // rule A names a retirement's plan images by digest and moves the BEFORE images to one native side row
@@ -53,7 +59,7 @@ function fixture(): IssuanceRetirementRows {
 				fenceSequence: 4,
 				entries: [0, 1, 2].map((sequence) => ({
 					sourceSequence: sequence,
-					sourceDigest: commits[sequence]!.envelope.digest,
+					sourceDigest: commits[sequence].envelope.digest,
 					disposition: "rebase",
 					replacementSequence: sequence + 1,
 				})),
@@ -92,7 +98,12 @@ function commitOf(
 	rows: IssuanceRetirementRows,
 	p: DurableIssuanceRetirementPreparation,
 	base: DurableIssuanceRetirementControl = control
-) {
+): {
+	prepared: DurableIssuanceRetirementControl;
+	completed: DurableIssuanceRetirementControl;
+	target: IssuanceRetirementRows;
+	planBefore: Uint8Array | null | undefined;
+} {
 	const prepared = decodeIssuanceRetirementControl(
 		encodeIssuanceRetirementControl({
 			...base,
@@ -124,13 +135,15 @@ describe("issuance retirement control-2", () => {
 		expect(encodeIssuanceRetirementControl(completed).byteLength).toBeLessThan(
 			encodeCanonical(rows.plans[0]).byteLength + 600
 		);
-		expect(target.plans[0]!.entries.map((entry) => entry.sourceSequence)).toEqual([2]);
+		expect(target.plans[0].entries.map((entry) => entry.sourceSequence)).toEqual([2]);
 		expect(planBefore).toBeInstanceOf(Uint8Array);
-		expect(reconstructIssuanceRetirementSourceRows(completed, p, target, planBefore!)).toEqual(rows);
+		expect(reconstructIssuanceRetirementSourceRows(completed, p, target, requireFixture(planBefore))).toEqual(rows);
 		// The side row is required, and only this decision's opens.
 		expect(() => reconstructIssuanceRetirementSourceRows(completed, p, target)).toThrow("plan before is unavailable");
 		const other = { ...p, decisionDigest: "d".repeat(64) };
-		expect(() => reconstructIssuanceRetirementSourceRows(completed, other, target, planBefore!)).toThrow("stale");
+		expect(() => reconstructIssuanceRetirementSourceRows(completed, other, target, requireFixture(planBefore))).toThrow(
+			"stale"
+		);
 	});
 
 	it("rule A: a commit without a digest rewrite deletes the side row; a metadata transition keeps it", () => {
@@ -149,9 +162,12 @@ describe("issuance retirement control-2", () => {
 		const hole = {
 			author: scope.author,
 			authorSequence: 1,
-			digest: Buffer.from(rows.issued[1]!.digest).toString("hex"),
+			digest: Buffer.from(rows.issued[1].digest).toString("hex"),
 		};
-		const prepareWith = (floorEpoch: number | undefined, seeds: (typeof hole)[]) => {
+		const prepareWith = (
+			floorEpoch: number | undefined,
+			seeds: (typeof hole)[]
+		): DurableIssuanceRetirementPreparation => {
 			const protectedRecords = closeIssuanceRetirementProtectedRecords({
 				control,
 				rows,
@@ -165,7 +181,7 @@ describe("issuance retirement control-2", () => {
 				rows
 			);
 		};
-		const allowed = (p: DurableIssuanceRetirementPreparation) => {
+		const allowed = (p: DurableIssuanceRetirementPreparation): number[] => {
 			const { completed } = commitOf(rows, p);
 			return rows.issued
 				.filter((row) =>
@@ -237,10 +253,10 @@ describe("issuance retirement control-2", () => {
 
 	it("sizes the digest rewrite independently of the plan's bytes", () => {
 		const rows = fixture();
-		const big = issuanceRetirementPlanRewriteResourceForSizing(rows.plans)!;
-		const small = issuanceRetirementPlanRewriteResourceForSizing([
-			{ ...rows.plans[0]!, entries: rows.plans[0]!.entries.slice(0, 1) },
-		])!;
+		const big = requireFixture(issuanceRetirementPlanRewriteResourceForSizing(rows.plans));
+		const small = requireFixture(
+			issuanceRetirementPlanRewriteResourceForSizing([{ ...rows.plans[0], entries: rows.plans[0].entries.slice(0, 1) }])
+		);
 		expect(big.byteLength).toBe(small.byteLength);
 		expect(small.byteLength).toBeLessThan(512);
 	});

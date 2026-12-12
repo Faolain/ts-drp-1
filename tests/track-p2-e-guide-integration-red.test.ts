@@ -622,7 +622,7 @@ describe.sequential("Track P2-e authoring guide and injected-proven-digest integ
 				compilerOptions: { module: "NodeNext", moduleResolution: "NodeNext", noEmit: true, strict: true },
 			})
 		);
-		commandOutput("pnpm", ["exec", "tsc", "-p", path.join(consumer, "tsconfig.json")]);
+		commandOutput("pnpm", ["exec", "drp-tsc", "-p", path.join(consumer, "tsconfig.json")]);
 	});
 
 	it("provides a durable guide that points to owners and forbids live authority in the authoring path", () => {

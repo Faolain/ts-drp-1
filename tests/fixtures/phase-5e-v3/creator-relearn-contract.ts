@@ -90,7 +90,7 @@ export function creatorRelearnReadiness(): CreatorRelearnReadiness {
 			if (!vite.includes(`"${subpath}"`)) missing.push(`${subpath} Vite alias`);
 		}
 		const browserEvidence = readFileSync(
-			resolve(REPOSITORY_ROOT, "packages/storage-browser/src/seal-evidence.ts"),
+			resolve(REPOSITORY_ROOT, "packages/storage-browser/src/seal-signing.ts"),
 			"utf8"
 		);
 		for (const method of ["persistPeerEvidence", "restorePeerEvidence", "servePeerEvidence"]) {

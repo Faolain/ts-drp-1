@@ -1,14 +1,15 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
-import {
-	issuanceRetirementImage,
-	reconstructIssuanceRetirementSourceRows,
-	type IssuanceRetirementRows,
-	type DurableIssuanceRetirementControl,
-} from "../../issuance-store/src/retirement.js";
+import { describe, expect, it } from "vitest";
+
 import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
+import {
+	type DurableIssuanceRetirementControl,
+	issuanceRetirementImage,
+	type IssuanceRetirementRows,
+	reconstructIssuanceRetirementSourceRows,
+} from "../../issuance-store/src/retirement.js";
 
 // fix/maintenance-image-capacity (i) and the capture-journal detach: golden bytes for the closed-retirement
 // install source (sourceProofDigest, decisionDigest) and the resume basis (summary resumeBasisDigest). These are
@@ -48,7 +49,7 @@ const bindings = {
 	issuanceRetirementImage,
 	reconstructIssuanceRetirementSourceRows,
 	CLOSED_RETIREMENT_BYTES: { maxBytes: 786_432, maxItems: 65_536, maxDepth: 128 },
-	requireLaw: (ok: boolean, reason: string) => {
+	requireLaw: (ok: boolean, reason: string): void => {
 		if (!ok) throw new Error(reason);
 	},
 };
@@ -56,7 +57,7 @@ const js = ts.transpileModule(
 	`${helpers}\nasync function read(source,cut) {const {input,summary,accounting}=source;
 	const record=decodeCanonical; ${prefix} return {labels, resumeBasisDigest: summarySource?.resumeBasisDigest};}`,
 	{
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}
 ).outputText;
 const read = new Function("bindings", `const {${Object.keys(bindings).join(",")}} = bindings; ${js}; return read;`)(
@@ -131,12 +132,33 @@ const prefixes = [
 	},
 ];
 
-function source(mode: "install" | "resume", withDrainSource: boolean) {
+function source(
+	mode: "install" | "resume",
+	withDrainSource: boolean
+): {
+	input: { objectId: string };
+	summary: object;
+	accounting: { charge(): boolean };
+	census: Uint8Array;
+	aheControl: null;
+	signingRows: never[];
+	floor: object;
+	rows: never[];
+	snapshots: never[];
+	snapshotImage: object;
+	journal: typeof journal;
+	journalPhysical: typeof journal;
+	journalReconstructed: boolean;
+	journalDetails: { collectiblePrefixes: typeof prefixes };
+	signingDetails: never[];
+	signingSummaries?: object;
+	acquireIssuance: { readPlanBefore(): Promise<null> };
+} {
 	const view = withDrainSource ? { ...journal, drainSource } : journal;
 	return {
 		input: { objectId: scope.objectId },
 		summary: { cuts: [], floor: { epoch: 3 } },
-		accounting: { charge: () => true },
+		accounting: { charge: (): boolean => true },
 		census: encodeCanonical({
 			nativeIssuance: { rows, image: issuanceRetirementImage(rows, scope.objectId), control },
 		}),
@@ -154,7 +176,7 @@ function source(mode: "install" | "resume", withDrainSource: boolean) {
 		...(mode === "resume"
 			? { signingSummaries: { entries: [], sourceDataDigest: "5".repeat(64), eligibilityFence: { epoch: 2 } } }
 			: {}),
-		acquireIssuance: { readPlanBefore: () => Promise.resolve(null) },
+		acquireIssuance: { readPlanBefore: (): Promise<null> => Promise.resolve(null) },
 	};
 }
 

@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 
 // The owner's journal observation projection (C1), compiled from its own declarations for source-transpiling harnesses:
@@ -25,21 +24,22 @@ function declaration(name: string): string {
 export function compileClosedJournalObservationOwner(
 	maintenanceWidthAtom: symbol = Symbol("maintenance-width")
 ): Readonly<{
-	closedJournalObservationControl: (control: unknown, digestOf?: (items: unknown) => unknown) => unknown;
-	closedJournalDrainPlanCarriers: (
+	closedJournalObservationControl(control: unknown, digestOf?: (items: unknown) => unknown): unknown;
+	closedJournalDrainPlanCarriers(
 		plan: unknown,
 		digestOf: (items: unknown) => unknown,
 		build?: Readonly<{
-			record: (fields: Record<string, unknown>) => unknown;
-			array: (items: readonly unknown[]) => unknown;
+			record(fields: Record<string, unknown>): unknown;
+			array(items: readonly unknown[]): unknown;
 		}>
-	) => Readonly<{ plan: unknown; observed: unknown }>;
-	closedJournalObservationRowsDigest: (items: unknown) => string;
+	): Readonly<{ plan: unknown; observed: unknown }>;
+	closedJournalObservationRowsDigest(items: unknown): string;
 }> {
-	const closedRetirementBytes = (value: unknown) => encodeCanonical(value, CLOSED_RETIREMENT_BYTES);
-	const closedRetirementDigest = (domain: string, ...bytes: readonly Uint8Array[]) =>
+	const closedRetirementBytes = (value: unknown): Uint8Array<ArrayBufferLike> =>
+		encodeCanonical(value, CLOSED_RETIREMENT_BYTES);
+	const closedRetirementDigest = (domain: string, ...bytes: readonly Uint8Array[]): string =>
 		[...hashDomain(domain, ...bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-	const requireLaw = (ok: boolean, reason = "internal-invariant") => {
+	const requireLaw = (ok: boolean, reason = "internal-invariant"): void => {
 		if (!ok) throw new TypeError(reason);
 	};
 	return new Function(

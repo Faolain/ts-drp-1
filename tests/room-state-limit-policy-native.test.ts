@@ -1,11 +1,11 @@
-import { createOutcomeCommitAdmissionPolicy } from "@ts-drp/outcome-commit";
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
+import { createOutcomeCommitAdmissionPolicy } from "@ts-drp/outcome-commit";
 import { afterEach, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 
 // Owner decision 2026-11-21: the room's application state limit is a per-room setting chosen when the
 // room is created (the optional `maxApplicationStateBytes` of the room's signed parameters). A room
@@ -33,7 +33,7 @@ const block = (owner: string, ordinal: number): Block => ({
 	y: Math.floor(ordinal / 16),
 });
 
-const refusalOf = (error: unknown) =>
+const refusalOf = (error: unknown): { name: string; kind: unknown; limitBytes: unknown } =>
 	error instanceof Error
 		? {
 				name: error.name,
@@ -42,7 +42,7 @@ const refusalOf = (error: unknown) =>
 			}
 		: { name: typeof error, kind: undefined, limitBytes: undefined };
 
-const typed = (limitBytes: number) => ({
+const typed = (limitBytes: number): { name: string; kind: string; limitBytes: number } => ({
 	name: "V3RoomStateLimitRefused",
 	kind: "application-state-limit",
 	limitBytes,
@@ -50,7 +50,9 @@ const typed = (limitBytes: number) => ({
 
 /** The shipped zone's admission policy, recording the limit it is handed and every authenticated state. */
 function zonePolicy(seen: { states: number[]; limits: (number | undefined)[] }) {
-	return (context: Parameters<typeof createOutcomeCommitAdmissionPolicy>[0] & Record<string, unknown>) => {
+	return (
+		context: Parameters<typeof createOutcomeCommitAdmissionPolicy>[0] & Record<string, unknown>
+	): ReturnType<typeof createOutcomeCommitAdmissionPolicy> => {
 		const state = context.authenticatedApplicationStateBytes as Uint8Array | undefined;
 		if (state !== undefined) seen.states.push(state.byteLength);
 		seen.limits.push(context.maxApplicationStateBytes as number | undefined);
@@ -68,7 +70,10 @@ function zonePolicy(seen: { states: number[]; limits: (number | undefined)[] }) 
 	};
 }
 
-async function creatorRoom(parameters: Readonly<Record<string, number>>, seen: Parameters<typeof zonePolicy>[0]) {
+async function creatorRoom(
+	parameters: Readonly<Record<string, number>>,
+	seen: Parameters<typeof zonePolicy>[0]
+): Promise<{ creator: ReadinessHoldPeer; stateBytes(): number; roll(): Promise<void> }> {
 	const fixture = await readinessHoldRoom({
 		writers: 0,
 		parameters,

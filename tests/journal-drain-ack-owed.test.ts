@@ -5,22 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { decodeCanonical, encodeCanonical, hashDomain } from "../packages/canonical/dist/src/index.js";
-import {
-	acknowledgeJournalRetirementDrainControl,
-	captureJournalRetirementControl,
-	encodeJournalRetirementNativeCarriers,
-	journalRetirementCanonicalRow,
-	journalRetirementOwedSizingControl,
-	journalRetirementOwedSizingMargin,
-	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
-	LIVE_JOURNAL_RETIREMENT_LIMITS,
-	LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX,
-	type LiveJournalRetirementControl,
-	type LiveJournalScope,
-} from "../packages/live-journal/src/index.js";
-import { createBrowserDurableLiveJournalStore } from "../packages/storage-browser/src/live-journal.js";
-import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
+import { anchorMaterial } from "./fixtures/journal-anchor-read/material.js";
 import {
 	acknowledge,
 	completedDrain,
@@ -36,9 +21,32 @@ import {
 	preBAcknowledgedRecord,
 	PROTECTED,
 } from "./fixtures/journal-drain-ack-owed/scenario.js";
-import { anchorMaterial } from "./fixtures/journal-anchor-read/material.js";
+import { decodeCanonical, encodeCanonical, hashDomain } from "../packages/canonical/dist/src/index.js";
+import {
+	acknowledgeJournalRetirementDrainControl,
+	captureJournalRetirementControl,
+	type DurableLiveJournalStore,
+	encodeJournalRetirementNativeCarriers,
+	journalRetirementCanonicalRow,
+	journalRetirementOwedSizingControl,
+	journalRetirementOwedSizingMargin,
+	LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES,
+	LIVE_JOURNAL_RETIREMENT_LIMITS,
+	LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX,
+	type LiveJournalRetirementControl,
+	type LiveJournalRetirementResult,
+	type LiveJournalScope,
+} from "../packages/live-journal/src/index.js";
+import { createBrowserDurableLiveJournalStore } from "../packages/storage-browser/src/live-journal.js";
+import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
 
 const NEXT = anchorMaterial(3);
+
+async function requiredControl(store: DurableLiveJournalStore): Promise<LiveJournalRetirementControl> {
+	const current = await control(store);
+	if (current === null) throw new Error("expected a persisted journal retirement control");
+	return current;
+}
 
 // Track 50 candidate B (docs/realtime-latency/tracks/50-turnover-off-close/DESIGN.md, rejoin retention):
 // acknowledging a completed journal drain keeps the journal image (the acknowledgement is the completed
@@ -56,31 +64,33 @@ function sqliteAdapter(): OwedAdapter {
 	const directory = mkdtempSync(join(tmpdir(), "journal-owed-"));
 	const primaryFilename = join(directory, "journal.sqlite");
 	cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
-	const raw = <T>(use: (database: DatabaseSync) => T): T => {
-		const database = new DatabaseSync(`${primaryFilename}.drp-live-journal-v1.sqlite`);
-		try {
-			return use(database);
-		} finally {
-			database.close();
-		}
-	};
+	const raw = <T>(use: (database: DatabaseSync) => T): Promise<T> =>
+		Promise.resolve().then((): T => {
+			const database = new DatabaseSync(`${primaryFilename}.drp-live-journal-v1.sqlite`);
+			try {
+				return use(database);
+			} finally {
+				database.close();
+			}
+		});
 	return {
 		name: "sqlite",
-		open: async (reopen) => {
-			const store = createNodeDurableLiveJournalStore({
-				primaryFilename,
-				...(reopen ? { initialization: "reopen" as const } : {}),
-			});
-			cleanups.push(() => store.close());
-			return store;
-		},
-		writeRawControl: async (objectId, controlBytes) =>
+		open: (reopen): Promise<DurableLiveJournalStore> =>
+			Promise.resolve().then((): DurableLiveJournalStore => {
+				const store = createNodeDurableLiveJournalStore({
+					primaryFilename,
+					...(reopen ? { initialization: "reopen" as const } : {}),
+				});
+				cleanups.push(() => store.close());
+				return store;
+			}),
+		writeRawControl: (objectId, controlBytes): Promise<void> =>
 			raw((database) => {
 				database
 					.prepare("UPDATE retirement_controls SET record=?, plan_record=NULL WHERE object_id=?")
 					.run(controlBytes, objectId);
 			}),
-		readRawControl: async (objectId) =>
+		readRawControl: (objectId): ReturnType<OwedAdapter["readRawControl"]> =>
 			raw((database) => {
 				const row = database
 					.prepare("SELECT record, plan_record FROM retirement_controls WHERE object_id=?")
@@ -103,8 +113,8 @@ function indexedDbAdapter(): OwedAdapter {
 	): Promise<T | undefined> => {
 		const database = await new Promise<IDBDatabase>((resolve, reject) => {
 			const request = indexedDB.open(name);
-			request.onsuccess = () => resolve(request.result);
-			request.onerror = () => reject(request.error);
+			request.onsuccess = (): void => resolve(request.result);
+			request.onerror = (): void => reject(request.error);
 		});
 		try {
 			const storeName = [...database.objectStoreNames].find((candidate) => candidate.endsWith("retirementControls"));
@@ -112,8 +122,8 @@ function indexedDbAdapter(): OwedAdapter {
 			const transaction = database.transaction(storeName, mode);
 			const request = use(transaction.objectStore(storeName));
 			await new Promise<void>((resolve, reject) => {
-				transaction.oncomplete = () => resolve();
-				transaction.onerror = () => reject(transaction.error);
+				transaction.oncomplete = (): void => resolve();
+				transaction.onerror = (): void => reject(transaction.error);
 			});
 			return request?.result;
 		} finally {
@@ -122,15 +132,15 @@ function indexedDbAdapter(): OwedAdapter {
 	};
 	return {
 		name: "indexeddb",
-		open: async () => {
+		open: async (): Promise<DurableLiveJournalStore> => {
 			const store = await createBrowserDurableLiveJournalStore({ primaryDatabaseName });
 			cleanups.push(() => store.close());
 			return store;
 		},
-		writeRawControl: async (objectId, controlBytes) => {
+		writeRawControl: async (objectId, controlBytes): Promise<void> => {
 			await raw("readwrite", (store) => store.put({ objectId, record: controlBytes }));
 		},
-		readRawControl: async (objectId) => {
+		readRawControl: async (objectId): ReturnType<OwedAdapter["readRawControl"]> => {
 			const value = (await raw("readonly", (store) => store.get(objectId))) as {
 				record: Uint8Array;
 				planRecord?: Uint8Array;
@@ -154,7 +164,7 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 		let store = await adapter.open(false);
 		await completedDrain(store);
 		const before = await image(store);
-		const completed = (await control(store))!;
+		const completed = await requiredControl(store);
 		expect(await membership(store, OLD.scope)).not.toBeNull();
 		const acknowledged = await acknowledge(store);
 		// The acknowledgement changes no data or header bytes: the image is the completed drain's.
@@ -173,7 +183,7 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 		// The genuine mutation shed the owed witness, kept the protected one, and owes nothing.
 		expect(await membership(store, OLD.scope)).toBeNull();
 		expect(await membership(store, PROTECTED.scope)).not.toBeNull();
-		const advanced = (await control(store))!;
+		const advanced = await requiredControl(store);
 		expect(advanced.owedScopes).toBeUndefined();
 		expect(advanced).toEqual({ ...completed, revision: completed.revision + 2, drain: null });
 	});
@@ -183,7 +193,7 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 		const adapter = makeAdapter();
 		let store = await adapter.open(false);
 		await completedDrain(store);
-		const completed = (await control(store))!;
+		const completed = await requiredControl(store);
 		await store.close();
 		const stored = await adapter.readRawControl(OLD.scope.objectId);
 		const { drain, ...base } = completed;
@@ -196,7 +206,8 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 			"revision",
 			"sequence",
 		]);
-		const plan = encodeCanonical(drain!.plan);
+		if (!drain) throw new Error("expected a completed drain with a persisted plan");
+		const plan = encodeCanonical(drain.plan);
 		expect(stored.plan).toEqual(plan);
 		const planDigest = Array.from(hashDomain("ts-drp/live-journal-retirement-native-plan/v1", plan), (byte) =>
 			byte.toString(16).padStart(2, "0")
@@ -208,9 +219,9 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 				drain: {
 					planDigest,
 					planByteLength: plan.byteLength,
-					cursor: drain!.cursor,
-					batches: drain!.batches,
-					residualImageDigest: drain!.residualImageDigest,
+					cursor: drain.cursor,
+					batches: drain.batches,
+					residualImageDigest: drain.residualImageDigest,
 				},
 			})
 		);
@@ -224,7 +235,7 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 		const legacy = makeAdapter();
 		store = await legacy.open(false);
 		await completedDrain(store);
-		const legacyCompleted = (await control(store))!;
+		const legacyCompleted = await requiredControl(store);
 		await store.close();
 		const preB = preBAcknowledgedRecord(legacyCompleted);
 		await legacy.writeRawControl(OLD.scope.objectId, preB);
@@ -234,12 +245,12 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 			drain: null,
 		});
 		store = await legacy.open(true);
-		const decoded = (await control(store))!;
+		const decoded = await requiredControl(store);
 		expect(decoded.owedScopes).toBeUndefined();
 		expect(decoded).toEqual({ ...legacyCompleted, revision: legacyCompleted.revision + 1, drain: null });
 		expect((await mutate(store)).ok).toBe(true);
 		expect((await mutate(store, 5)).ok).toBe(true);
-		expect((await control(store))!.revision).toBe(legacyCompleted.revision + 3);
+		expect((await requiredControl(store)).revision).toBe(legacyCompleted.revision + 3);
 		// What a pre-B acknowledgement already kept is not recorded anywhere; the next drain acknowledgement owes
 		// it from the journal image (the next test).
 	});
@@ -249,11 +260,11 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 		const legacy = makeAdapter();
 		let store = await legacy.open(false);
 		await completedDrain(store);
-		const completed = (await control(store))!;
+		const completed = await requiredControl(store);
 		await store.close();
 		await legacy.writeRawControl(OLD.scope.objectId, preBAcknowledgedRecord(completed));
 		store = await legacy.open(true);
-		expect((await control(store))!.owedScopes).toBeUndefined();
+		expect((await requiredControl(store)).owedScopes).toBeUndefined();
 		expect(await membership(store, OLD.scope)).not.toBeNull();
 		// A later turnover: NEXT opens, a fence through epoch 2 (PROTECTED kept) drains CURRENT, and is acknowledged.
 		expect((await store.installEpochAnchor(NEXT.install)).ok).toBe(true);
@@ -276,16 +287,17 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 		).toBe(true);
 		expect(await membership(store, OLD.scope)).toBeNull();
 		expect(await membership(store, PROTECTED.scope)).not.toBeNull();
-		expect((await control(store))!.owedScopes).toBeUndefined();
+		expect((await requiredControl(store)).owedScopes).toBeUndefined();
 	});
 
 	it("the acknowledgement owes only drained, fenced, witnessed headers, ascending, up to the bound", async () => {
 		const store = await makeAdapter().open(false);
 		await completedDrain(store);
-		const completed = (await control(store))!;
+		const completed = await requiredControl(store);
 		const rows = (await image(store)).rows;
 		const decoded = rows.map((bytes) => decodeCanonical(bytes) as [string, unknown[], Record<string, unknown>]);
-		const old = decoded.find(([table, key]) => table === "scopes" && key[1] === OLD.scope.epoch)!;
+		const old = decoded.find(([table, key]) => table === "scopes" && key[1] === OLD.scope.epoch);
+		if (!old) throw new Error("missing old journal scope header");
 		const sql = Object.hasOwn(old[2], "object_id");
 		const [anchorField, nextField, witnessField] = sql
 			? ["anchor_digest", "next_journal_sequence", "closed_membership_bytes"]
@@ -303,7 +315,8 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 			anchorDigest: anchor(n),
 		});
 		const entryOf = (epoch: number, n: number): Uint8Array => {
-			const entry = decoded.find(([table]) => table !== "scopes")!;
+			const entry = decoded.find(([table]) => table !== "scopes");
+			if (!entry) throw new Error("expected a journal entry outside the scope table");
 			return journalRetirementCanonicalRow(entry[0], [OLD.scope.objectId, epoch, anchor(n), 0], entry[2]);
 		};
 		const owedWith = (extra: readonly Uint8Array[]): readonly LiveJournalScope[] | undefined =>
@@ -339,7 +352,7 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 		let store = await adapter.open(false);
 		await completedDrain(store);
 		await acknowledge(store);
-		const owing = (await control(store))!;
+		const owing = await requiredControl(store);
 		// Fill the owed list to its bound with scopes of closed epochs (no header needs to exist to be owed).
 		const filler: LiveJournalScope[] = Array.from({ length: LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX - 1 }, (_, i) => ({
 			objectId: OLD.scope.objectId,
@@ -363,10 +376,13 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 		// and is refused later, at its native frame correspondence (the scope has no rows), so the refusal is the bound.
 		const extra = { objectId: OLD.scope.objectId, epoch: 0, anchorDigest: "0".repeat(64) };
 		const sites: string[] = [];
-		const begin = async (base: LiveJournalRetirementControl) => {
-			const source = await store.readRetirementImage!({ objectId: OLD.scope.objectId });
+		const begin = async (
+			base: LiveJournalRetirementControl
+		): Promise<LiveJournalRetirementResult<LiveJournalRetirementControl>> => {
+			if (!store.readRetirementImage || !store.acquireRetirementControl) throw new Error("missing retirement hooks");
+			const source = await store.readRetirementImage({ objectId: OLD.scope.objectId });
 			if (!source.ok) throw new Error("read refused");
-			const read = await store.acquireRetirementControl!({ objectId: OLD.scope.objectId });
+			const read = await store.acquireRetirementControl({ objectId: OLD.scope.objectId });
 			if (!read.ok) throw new Error("acquire refused");
 			Reflect.set(globalThis, "__warmProofEvent", (event: { kind?: string; site?: string }) => {
 				if (event.kind === "native-journal-drain-refused" && event.site !== undefined) sites.push(event.site);
@@ -407,7 +423,7 @@ describe.each(adapters)("%s journal", (_name, makeAdapter) => {
 		expect(sites).toEqual(["owed-bound", "native-frame-correspondence"]);
 		expect(await control(store)).toEqual(six);
 		expect((await mutate(store)).ok).toBe(true);
-		expect((await control(store))!.owedScopes).toBeUndefined();
+		expect((await requiredControl(store)).owedScopes).toBeUndefined();
 		expect(await membership(store, OLD.scope)).toBeNull();
 	});
 });
@@ -434,8 +450,8 @@ describe("cross-adapter conformance", () => {
 		// byte-identical advanced records from the same input.
 		const advanced: Record<string, Uint8Array> = {};
 		for (const [adapter, foreign] of [
-			[sqlite, records.indexeddb!],
-			[browser, records.sqlite!],
+			[sqlite, records.indexeddb],
+			[browser, records.sqlite],
 		] as const) {
 			await adapter.writeRawControl(OLD.scope.objectId, foreign);
 			const store = await adapter.open(true);
@@ -447,17 +463,17 @@ describe("cross-adapter conformance", () => {
 				await adapter.readRawControl(OLD.scope.objectId)
 			).record;
 		}
-		const fromSqlite = decodeJournalRetirementNativeCarriers(records.sqlite!);
+		const { owedScopes: _sqliteOwed, ...fromSqlite } = decodeJournalRetirementNativeCarriers(records.sqlite);
 		expect(advanced["indexeddb<-sqlite"]).toEqual(
 			encodeJournalRetirementNativeCarriers({
-				...(({ owedScopes: _o, ...rest }) => rest)(fromSqlite),
+				...fromSqlite,
 				revision: fromSqlite.revision + 1,
 			}).controlBytes
 		);
-		const fromBrowser = decodeJournalRetirementNativeCarriers(records.indexeddb!);
+		const { owedScopes: _browserOwed, ...fromBrowser } = decodeJournalRetirementNativeCarriers(records.indexeddb);
 		expect(advanced["sqlite<-indexeddb"]).toEqual(
 			encodeJournalRetirementNativeCarriers({
-				...(({ owedScopes: _o, ...rest }) => rest)(fromBrowser),
+				...fromBrowser,
 				revision: fromBrowser.revision + 1,
 			}).controlBytes
 		);
@@ -513,6 +529,8 @@ describe("owed sizing (G22)", () => {
 		for (let seed = 1; seed <= 400; seed++) {
 			const next = random(seed);
 			const quoted = controlOf(next, Math.floor(next() * (LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX + 1)));
+			const completed = quoted.completed;
+			if (completed === null) throw new Error("expected a completed sizing control");
 			const sized = encodeCanonical(journalRetirementOwedSizingControl(quoted)).byteLength;
 			const nativeBound =
 				encodeJournalRetirementNativeCarriers(quoted).controlBytes.byteLength +
@@ -520,11 +538,14 @@ describe("owed sizing (G22)", () => {
 			// Any owed list up to the bound over the same object and frontier: what an acknowledgement may write.
 			for (let count = 0; count <= LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX; count++) {
 				const writtenNext = random(seed * 31 + count);
-				const owedScopes = Array.from({ length: count }, () => ({
-					objectId: quoted.objectId,
-					epoch: Math.floor(writtenNext() * (quoted.completed!.throughEpoch + 1)),
-					anchorDigest: hex(writtenNext),
-				})).sort((a, b) => a.epoch - b.epoch || (a.anchorDigest < b.anchorDigest ? -1 : 1));
+				const owedScopes = Array.from(
+					{ length: count },
+					(): LiveJournalScope => ({
+						objectId: quoted.objectId,
+						epoch: Math.floor(writtenNext() * (completed.throughEpoch + 1)),
+						anchorDigest: hex(writtenNext),
+					})
+				).sort((a, b) => a.epoch - b.epoch || (a.anchorDigest < b.anchorDigest ? -1 : 1));
 				const { owedScopes: _prior, ...rest } = quoted;
 				const written = captureJournalRetirementControl({ ...rest, ...(count === 0 ? {} : { owedScopes }) });
 				const writtenBytes = encodeJournalRetirementNativeCarriers(written).controlBytes.byteLength;

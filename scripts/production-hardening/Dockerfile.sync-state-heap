@@ -22,7 +22,7 @@ COPY . .
 RUN pnpm install --frozen-lockfile --prod --ignore-scripts --filter-prod . --filter-prod '@ts-drp/node...' \
 	&& test -z "$(find node_modules/.pnpm -maxdepth 1 -name 'pprof@*' -print -quit)" \
 	&& pnpm exec esbuild --version \
-	&& pnpm exec tsc --version \
+	&& pnpm exec drp-tsc --version \
 	&& pnpm --dir node_modules/.pnpm/node-datachannel@0.32.3/node_modules/node-datachannel exec prebuild-install -r napi \
 	&& echo '18ffa3e08a07578c9fea053cd32350a69506f2bfa615c077c6e5ad5843df27a3  node_modules/.pnpm/node-datachannel@0.32.3/node_modules/node-datachannel/build/Release/node_datachannel.node' \
 		| sha256sum --check --strict \

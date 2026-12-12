@@ -1,5 +1,5 @@
-import path from "node:path";
 import { existsSync } from "node:fs";
+import path from "node:path";
 import { defineConfig, type UserConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 
@@ -21,7 +21,7 @@ const config = defineConfig({
 		{
 			name: "current-native-source-routing",
 			enforce: "pre",
-			resolveId(id: string, importer?: string) {
+			resolveId(id: string, importer?: string): string | undefined {
 				if (!importer || !id.startsWith(".") || !id.endsWith(".js")) return;
 				const source = path.resolve(path.dirname(importer), id.slice(0, -3) + ".ts");
 				if (source.startsWith(__dirname + "/") && existsSync(source)) return source;
@@ -195,73 +195,19 @@ const config = defineConfig({
 			"tests/forward-promotion-capture-regression.test.mts",
 			"tests/signed-anchor-close-regression-browser.test.mts",
 			"tests/signed-anchor-close-regression-node.test.mts",
+			// The unimplemented D110c redesign expects a RED result. Its opt-in
+			// workspace and verification instructions live in specs/current-registry-governance.
+			"tests/protocol-v3-current-registry-contract-d110c-red.test.ts",
 			// Historical tests exercise activation owners retired by slice 6d.
 			// The originals remain recoverable; current/mixed controls stay active.
 			"packages/object/tests/**",
-			"packages/compaction/tests/order-exhaustive.test.ts",
-			"packages/node/tests/anti-entropy.test.ts",
-			"packages/node/tests/applied-vertex-lookup.test.ts",
 			"packages/node/tests/async-drp.test.ts",
-			"packages/node/tests/async-observer-containment-0q-c-red.test.ts",
-			"packages/node/tests/attestation-budget.test.ts",
-			"packages/node/tests/authenticated-boundary-corrective-b1-b4-red.test.ts",
-			"packages/node/tests/authenticated-commit-packaging-1o-g-corrective-red.test.ts",
-			"packages/node/tests/authenticated-commit-rejected-handler-1o-g-corrective-red.test.ts",
-			"packages/node/tests/authenticated-object-ingress-1e-red.test.ts",
-			"packages/node/tests/authn-residuals.test.ts",
 			"packages/node/tests/browser/fixtures/blueprint-fold.page.ts",
-			"packages/node/tests/compact-history-observer-1i-b-red.test.ts",
-			"packages/node/tests/concrete-execution-capability-1e-red.test.ts",
-			"packages/node/tests/connect-object-genesis.test.ts",
-			"packages/node/tests/core-heads-sync-1n-b-red.test.ts",
-			"packages/node/tests/custom-id-permissioned-default-1l-red.test.ts",
-			"packages/node/tests/fetch-state-amplification.test.ts",
 			"packages/node/tests/fetch-state-miss.test.ts",
-			"packages/node/tests/fetch-state-serialized-seam-1d-i-red.test.ts",
-			"packages/node/tests/finality-sync-retention-0k-a.test.ts",
 			"packages/node/tests/handler-missing-object.test.ts",
-			"packages/node/tests/handlers.test.ts",
-			"packages/node/tests/helpers/compact-history-scale-1i-b.ts",
-			"packages/node/tests/helpers/observer-mode-scale.ts",
-			"packages/node/tests/initial-sync.test.ts",
-			"packages/node/tests/interval-discovery.test.ts",
-			"packages/node/tests/invalid-vertex-budget-1k-red.test.ts",
-			"packages/node/tests/node-object-finality-config.test.ts",
-			"packages/node/tests/node.bench.ts",
-			"packages/node/tests/node.test.ts",
-			"packages/node/tests/object-store.test.ts",
-			"packages/node/tests/permissioned-default-1l-red.test.ts",
-			"packages/node/tests/permissionless-acl-auth.test.ts",
-			"packages/node/tests/post-commit-publication-0q-b2-red.test.ts",
-			"packages/node/tests/proptest/multi-node-convergence.test.ts",
-			"packages/node/tests/proptest/spawn.ts",
-			"packages/node/tests/proptest/spawn-scaling.test.ts",
-			"packages/node/tests/rejected-boundary-consumers-0q-b3-red.test.ts",
-			"packages/node/tests/sync-aggregate-acceptance-1n-d-red.test.ts",
-			"packages/node/tests/sync-aggregate-egress-entitlement-1o-b-red.test.ts",
-			"packages/node/tests/sync-bounded-codec-state-1n-c-red.test.ts",
-			"packages/node/tests/sync-branch-cut-retention-1o-e-red.test.ts",
-			"packages/node/tests/sync-clock-pending-provenance-1n-a-red.test.ts",
-			"packages/node/tests/sync-exact-retained-hash-ingress-1o-d-red.test.ts",
-			"packages/node/tests/sync-ledger-resource-governance-1o-a-red.test.ts",
-			"packages/node/tests/sync-lockup/e2e-lockup.test.ts",
-			"packages/node/tests/sync-lockup/queue-lockup.test.ts",
-			"packages/node/tests/sync-lockup/sync-livelock.test.ts",
-			"packages/node/tests/sync-no-progress-corrective-1n-a-red.test.ts",
-			"packages/node/tests/sync-pair-capacity-1o-f-ii-red.test.ts",
-			"packages/node/tests/sync-peerless-negotiated-egress-1n-c-red.test.ts",
 			"packages/node/tests/sync-perf-contract.test.ts",
-			"packages/node/tests/sync-productive-peer-fairness-1o-g-red.test.ts",
-			"packages/node/tests/sync-reciprocity-attempt-neutrality-1n-b-red.test.ts",
-			"packages/node/tests/sync-recovery.test.ts",
-			"packages/node/tests/sync-request-attempt-lifecycle-1n-b-red.test.ts",
-			"packages/node/tests/sync-retry-owner-provenance-1n-d-i-red.test.ts",
 			"packages/node/tests/sync-state-heap-recharacterization-1o-f-ii-red.test.ts",
-			"packages/node/tests/sync-state-retention-1o-c-red.test.ts",
-			"packages/node/tests/sync-unmanaged-restore-1n-d-i-red.test.ts",
 			"packages/node/tests/update-batch-cap.test.ts",
-			"packages/node/tests/utils.test.ts",
-			"packages/node/tests/validation.test.ts",
 			"tests/protocol-v3-independent-reference-vectors-n1prime-c.test.ts",
 		],
 		coverage: {

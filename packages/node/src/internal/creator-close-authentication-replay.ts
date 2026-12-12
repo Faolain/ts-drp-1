@@ -55,9 +55,11 @@ export const CREATOR_CLOSE_AUTHENTICATION_REPLAY_LIMITS = Object.freeze({
 
 const UNREPLAYABLE = Symbol("unreplayable");
 
+type ReplayFunction = (...args: never[]) => unknown;
+
 interface ReplayRecord {
 	readonly name: string;
-	readonly fn: (...args: never[]) => unknown;
+	readonly fn: ReplayFunction;
 	readonly key: readonly Token[];
 	/** A private copy of the result, or UNREPLAYABLE when it holds anything but data and nominal capabilities. */
 	readonly result: unknown;
@@ -102,8 +104,8 @@ function copyResult(value: unknown, nominal: NominalInput, depth = 0): unknown {
 		return UNREPLAYABLE;
 	const out: Record<string, unknown> = prototype === null ? (Object.create(null) as Record<string, unknown>) : {};
 	for (const key of Object.getOwnPropertyNames(value)) {
-		const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
-		if (!("value" in descriptor) || !descriptor.enumerable) return UNREPLAYABLE;
+		const descriptor = Object.getOwnPropertyDescriptor(value, key);
+		if (descriptor === undefined || !("value" in descriptor) || !descriptor.enumerable) return UNREPLAYABLE;
 		const item = copyResult(descriptor.value, nominal, depth + 1);
 		if (item === UNREPLAYABLE) return UNREPLAYABLE;
 		out[key] = item;
@@ -161,8 +163,8 @@ function inputTokens(
 		if (keys.length !== Object.getOwnPropertyNames(item).length) return false;
 		tokens.push({ kind: "open", keys: JSON.stringify(keys) });
 		for (const key of keys) {
-			const descriptor = Object.getOwnPropertyDescriptor(item, key)!;
-			if (!("value" in descriptor) || !walk(descriptor.value, depth + 1)) return false;
+			const descriptor = Object.getOwnPropertyDescriptor(item, key);
+			if (descriptor === undefined || !("value" in descriptor) || !walk(descriptor.value, depth + 1)) return false;
 		}
 		return true;
 	};
@@ -172,8 +174,8 @@ function inputTokens(
 function sameTokens(left: readonly Token[], right: readonly Token[]): boolean {
 	if (left.length !== right.length) return false;
 	for (let index = 0; index < left.length; index++) {
-		const a = left[index]!,
-			b = right[index]!;
+		const a = left[index],
+			b = right[index];
 		if (a.kind !== b.kind) return false;
 		switch (a.kind) {
 			case "bytes":
@@ -397,7 +399,7 @@ export function createCreatorAdoptionFenceAuthenticationReplay(
 					const bucket = byFn.get(fn);
 					if (bucket !== undefined) {
 						for (let index = 0; index < bucket.length; index++) {
-							const hit = bucket[index]!;
+							const hit = bucket[index];
 							if (sameTokens(hit.key, input.tokens)) return copyResult(hit.result, nominal) as R;
 						}
 					}

@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { normalizeSettlementSourceAuthorities, settlementSourceContextsForEntries } from "@ts-drp/issuance-store";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 // cand/int7-c5 (93ee9e8ad) and ec7d04fbc, tests/app-rollover-delivery-grid-migrated-native.test.ts: the
@@ -35,9 +35,9 @@ function closure(name: string): string {
 		ts.forEachChild(node, visit);
 	};
 	visit(parsed);
-	if (found.length !== 1 || found[0]!.initializer === undefined)
+	if (found.length !== 1 || found[0].initializer === undefined)
 		throw Error(`PRIVATE_CLOSURE_NOT_UNIQUE:${name}:${found.length}`);
-	return `const ${name} = ${found[0]!.initializer.getText(parsed)};`;
+	return `const ${name} = ${found[0].initializer.getText(parsed)};`;
 }
 const code = ["settlementWindowExpired", "completedSettlementSourcesPruned", "mergedSettlementPlan"]
 	.map(closure)
@@ -87,27 +87,32 @@ async function merge(
 		settlementScope: scope,
 		// The redirected session keeps the source room's invite for its whole life.
 		sourceMaterial: Object.freeze({ room: SOURCE_ROOM }),
-		migrationInviteAuthority: (material: { room: string }) => ({ objectId: material.room }),
-		settlementDisposition: (displaced: { intents: readonly unknown[] }) =>
+		migrationInviteAuthority: (material: { room: string }): { objectId: string } => ({ objectId: material.room }),
+		settlementDisposition: (displaced: { intents: readonly unknown[] }): "rebase" | undefined =>
 			displaced.intents.length === 0 ? undefined : "rebase",
-		bytes: (value: Uint8Array) => value,
+		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
 		encodeCanonical,
 		canonicalWidth,
 		canonicalValuesEqual,
 		decodeCanonical,
-		sameSettlementEntry: (left: Entry, right: Entry) => left === right,
+		sameSettlementEntry: (left: Entry, right: Entry): boolean => left === right,
 		settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities,
 		issuanceStore: {
-			readIssued: async (_scope: unknown, sequence: number) => {
+			readIssued: (
+				_scope: unknown,
+				sequence: number
+			): Promise<{ authorSequence: number; envelope: { canonicalPreimageBytes: Uint8Array } } | null> => {
 				const epoch = rows.get(sequence);
-				return epoch === undefined
-					? null
-					: {
-							authorSequence: sequence,
-							envelope: { canonicalPreimageBytes: encodeCanonical({ epoch, logicalTime: sequence }) },
-						};
+				return Promise.resolve(
+					epoch === undefined
+						? null
+						: {
+								authorSequence: sequence,
+								envelope: { canonicalPreimageBytes: encodeCanonical({ epoch, logicalTime: sequence }) },
+							}
+				);
 			},
 		},
 	};
@@ -123,7 +128,7 @@ async function merge(
 				reissueOrigins: undefined,
 			})(undefined, undefined);
 		})();`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	const sources = scan.map((row) => ({
 		author: scope.author,
@@ -197,7 +202,7 @@ describe("settlement plan on a redirected session: an own row's entry names no s
 			new Map([[0, 1]])
 		);
 		expect(shape(merged)).toEqual(["0:expire", "1:expire", "2:inherited"]);
-		expect(merged.entries[1]!.sourceContextDigest).toEqual(CONTEXT);
+		expect(merged.entries[1].sourceContextDigest).toEqual(CONTEXT);
 	});
 
 	it("writes an own displaced move's entry with no source room, so its replacement owner can replace it", async () => {

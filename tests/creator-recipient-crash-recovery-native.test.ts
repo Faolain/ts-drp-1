@@ -1,7 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native probe inference. */
-import { decodeCanonical } from "@ts-drp/canonical";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
@@ -9,20 +8,24 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { issuanceRetirementWrite } from "./fixtures/native-issuance-read.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
 // A recipient (owned local member, revoked Writer with one never-acknowledged
-// source) dies by SIGKILL immediately AFTER a real SQLite COMMIT inside its
-// own successor install, while the creator keeps sealing. A separate recover
+// source) dies by SIGKILL immediately AFTER a real SQLite COMMIT before or
+// during its successor install, while the creator keeps sealing. A separate recover
 // fork reopens the SAME directory; the member then installs a successor two
 // epochs ahead (a checkpoint past the epoch it died in) and keeps installing.
 // No native write, signature, verifier or transaction is mocked.
 //   received-scope-open: the receive's predecessor quarantine scope INSERT
 //     (the scope stays temporary and is never retained by the dead install).
 //   issuance-through-3:  the removed author's first issuance retirement
-//     preparation through epoch 3 (control: no quarantine is open at death).
+//     preparation through epoch 3, after verifying the received predecessor
+//     snapshot and before retaining it for recovery.
+//   issuance-through-3-lull: the same preparation during pool maintenance
+//     before the receive opens a scope.
 const INNER = process.env.RUN_RECIPIENT_CRASH === "1";
-const EDGES = ["received-scope-open", "issuance-through-3"] as const;
+const EDGES = ["received-scope-open", "issuance-through-3", "issuance-through-3-lull"] as const;
 type Edge = (typeof EDGES)[number];
 
 const message = (clientOperationId: string) => ({
@@ -32,11 +35,12 @@ const message = (clientOperationId: string) => ({
 	text: clientOperationId,
 });
 
-function memberSnapshotFile(directory: string): string {
-	const found = readdirSync(join(directory, "local-sessions")).filter((name) =>
-		name.endsWith(".drp-snapshot-quarantine-v1.sqlite")
-	);
-	return join(directory, "local-sessions", required(found.length === 1 ? found[0] : undefined));
+function memberFile(directory: string, suffix: string): string {
+	const sessions = join(directory, "local-sessions");
+	const found = readdirSync(sessions, { recursive: true })
+		.map(String)
+		.filter((name) => name.endsWith(suffix));
+	return realpathSync(join(sessions, required(found.length === 1 ? found[0] : undefined)));
 }
 
 /**
@@ -45,29 +49,43 @@ function memberSnapshotFile(directory: string): string {
  * @returns Every durable scope epoch and its retention.
  */
 function quarantine(directory: string) {
-	const database = new DatabaseSync(memberSnapshotFile(directory), { readOnly: true });
+	const database = new DatabaseSync(memberFile(directory, ".drp-snapshot-quarantine-v1.sqlite"), { readOnly: true });
 	try {
 		return database
-			.prepare("SELECT epoch, retention FROM snapshot_scopes_v2 ORDER BY epoch")
+			.prepare(
+				"SELECT epoch, retention, state, received_certificate_bytes IS NOT NULL AS certified FROM snapshot_scopes_v2 ORDER BY epoch"
+			)
 			.all()
-			.map((row) => ({ epoch: Number(row.epoch), retention: String(row.retention) }));
+			.map((row) => ({
+				epoch: Number(row.epoch),
+				retention: String(row.retention),
+				state: String(row.state),
+				certified: Boolean(row.certified),
+			}));
 	} finally {
 		database.close();
 	}
 }
 
-const fixture = (directory: string, localSelectors?: Readonly<Record<number, { slot: number; incarnation: number }>>) =>
+const fixture = (
+	directory: string,
+	localSelectors?: Readonly<Record<number, { slot: number; incarnation: number }>>,
+	mutationEdge?: Edge
+) =>
 	chatSharesRoomFixture({
 		directory,
 		members: ["genesis"],
 		format: "window",
 		localMembers: [1],
+		// A scheduled lull and the install run the same retirement. Drive the
+		// two orders explicitly during mutation. Recovery keeps the SDK default.
+		...(mutationEdge !== undefined && mutationEdge !== "received-scope-open" ? { scheduledLull: false as const } : {}),
 		...(localSelectors === undefined ? {} : { localSelectors }),
 		genesisStateBytes: createShippingChatWindowGenesisStateBytes,
 	});
 
 it.runIf(INNER)(
-	"a recipient survives process death inside its successor install",
+	"a recipient survives process death before or during its successor install",
 	async () => {
 		const directory = required(process.env.RECIPIENT_CRASH_DIRECTORY);
 		const edge = required(process.env.RECIPIENT_CRASH_EDGE) as Edge;
@@ -78,9 +96,9 @@ it.runIf(INNER)(
 			run = StatementSync.prototype.run,
 			exec = DatabaseSync.prototype.exec;
 		const statements = new WeakMap<StatementSync, { database: DatabaseSync; sql: string }>();
-		const written = new WeakSet<DatabaseSync>();
-		// The scope edge is armed only around the member's own install (the creator's close opens scopes too).
-		const armed = { value: false, author: "", seal: -1 };
+		// Bind each crash to the recipient's database and the predecessor epoch named by its write.
+		const written = new WeakMap<DatabaseSync, number>();
+		const armed = { value: false, author: "", seal: -1, file: "" };
 		if (mode === "mutate") {
 			DatabaseSync.prototype.prepare = function (sql: string) {
 				const statement = prepare.call(this, sql);
@@ -90,28 +108,32 @@ it.runIf(INNER)(
 			StatementSync.prototype.run = function (...args: unknown[]) {
 				const result = Reflect.apply(run, this, args) as ReturnType<typeof run>,
 					source = statements.get(this);
-				if (armed.value && source !== undefined) {
+				if (armed.value && source !== undefined && result.changes === 1) {
+					// DatabaseSync.location is present from Node 22.16, ahead of the pinned types.
+					const isMember = () => {
+						const location = (source.database as DatabaseSync & { location(): string | null }).location();
+						return location !== null && realpathSync(location) === armed.file;
+					};
 					if (
 						edge === "received-scope-open" &&
 						armed.seal >= 1 &&
-						source.sql.startsWith("INSERT INTO snapshot_scopes_v2")
+						source.sql.startsWith("INSERT INTO snapshot_scopes_v2") &&
+						isMember()
 					)
-						written.add(source.database);
+						written.set(source.database, Number(args[1]));
 					if (
-						edge === "issuance-through-3" &&
+						edge !== "received-scope-open" &&
 						source.sql === "UPDATE retirement_controls SET record=? WHERE object_id=?" &&
-						args[0] instanceof Uint8Array
+						args[0] instanceof Uint8Array &&
+						isMember()
 					) {
-						const control = decodeCanonical(args[0]) as {
-							kind?: string;
-							active: { preparation: { throughEpoch: number; protectedRecords: { author: string }[] } } | null;
-						};
+						const control = issuanceRetirementWrite(args[0]);
+						if (control === undefined) return result;
 						if (
-							control.kind === "v3-issuance-retirement-control-1" &&
 							control.active?.preparation.throughEpoch === 3 &&
 							control.active.preparation.protectedRecords.some((hole) => hole.author === armed.author)
 						)
-							written.add(source.database);
+							written.set(source.database, control.active.preparation.throughEpoch + 1);
 					}
 				}
 				return result;
@@ -127,6 +149,7 @@ it.runIf(INNER)(
 							pid: process.pid,
 							signal: "SIGKILL",
 							seal: armed.seal,
+							predecessorEpoch: written.get(this),
 							quarantine: quarantine(directory),
 						})
 					);
@@ -138,7 +161,7 @@ it.runIf(INNER)(
 		}
 		try {
 			if (mode === "mutate") {
-				const f = await fixture(directory);
+				const f = await fixture(directory, undefined, edge);
 				const creator = await f.open(0),
 					member = await f.open(1);
 				Reflect.set(member.networkNode, "publishMessage", () => Promise.resolve(false)); // Accepted, never acknowledged.
@@ -149,26 +172,51 @@ it.runIf(INNER)(
 				await creator.room.adoptCreatorSuccessor();
 				await f.install(member);
 				writeFileSync(setupFile, JSON.stringify({ selectors: f.localSelectors }));
+				armed.file = memberFile(
+					directory,
+					edge === "received-scope-open" ? ".drp-snapshot-quarantine-v1.sqlite" : ".drp-issuance-v1.sqlite"
+				);
 				for (let seal = 0; seal < 6; seal++) {
 					armed.seal = seal;
-					armed.value = edge === "issuance-through-3";
+					armed.value = false;
 					expect((await creator.room.sealEpoch()).ok).toBe(true);
 					await creator.room.adoptCreatorSuccessor();
-					armed.value = true;
+					if (edge === "issuance-through-3-lull") {
+						armed.value = true;
+						await member.room.maintainRecoveryPool();
+					}
+					armed.value = edge !== "issuance-through-3-lull";
 					await f.install(member);
 				}
 				throw Error(`NATIVE_COMMITTED_EDGE_NOT_REACHED:${edge}`);
 			}
 			const death = JSON.parse(readFileSync(reportFile, "utf8")) as {
-				quarantine: { epoch: number; retention: string }[];
+				seal: number;
+				predecessorEpoch: number;
+				quarantine: ReturnType<typeof quarantine>;
 			};
 			const setup = JSON.parse(readFileSync(setupFile, "utf8")) as {
 				selectors: Record<number, { slot: number; incarnation: number }>;
 			};
-			const orphaned = death.quarantine.filter((scope) => scope.retention === "temporary").map((scope) => scope.epoch);
-			// The committed boundary: only the received-scope edge leaves an unretained quarantine.
-			if (edge === "received-scope-open") expect(orphaned).toHaveLength(1);
-			else expect(orphaned).toEqual([]);
+			// The lull runs before opening E. Inside the install, opening commits an
+			// empty scope, then turnover through Cut E-1 runs after verifying E and
+			// before retainForRecovery attaches its certificate.
+			const { predecessorEpoch } = death;
+			expect(predecessorEpoch).toBe(death.seal + 1);
+			expect(quarantine(directory)).toEqual(death.quarantine);
+			const pending = death.quarantine.filter(
+				(scope) => scope.epoch >= predecessorEpoch || scope.retention === "temporary"
+			);
+			if (edge === "issuance-through-3-lull") expect(pending).toEqual([]);
+			else
+				expect(pending).toEqual([
+					{
+						epoch: predecessorEpoch,
+						retention: "temporary",
+						state: edge === "received-scope-open" ? "open" : "verified",
+						certified: false,
+					},
+				]);
 			const f = await fixture(directory, setup.selectors);
 			const creator = await f.open(0, { reopen: true }),
 				member = await f.open(1, { reopen: true, promote: true });
@@ -178,11 +226,18 @@ it.runIf(INNER)(
 				expect((await creator.room.sealEpoch()).ok).toBe(true);
 				await creator.room.adoptCreatorSuccessor();
 				await f.install(member);
+				// The first checkpoint supersedes the dead receive immediately. It must
+				// never become a retained recovery scope or linger until its TTL.
+				const scopes = quarantine(directory);
+				expect(scopes.some((scope) => scope.epoch === predecessorEpoch || scope.retention === "temporary")).toBe(false);
+				expect(scopes).toContainEqual({
+					epoch: predecessorEpoch + 1 + seal,
+					retention: "recovery",
+					state: "verified",
+					certified: true,
+				});
 			}
 			const after = quarantine(directory);
-			// No quarantine scope is left below the member's recovery pool by the dead receive.
-			for (const epoch of orphaned)
-				expect(after.some((scope) => scope.epoch === epoch && scope.retention === "temporary")).toBe(false);
 			await expect(member.room.issue(message("still-not-a-writer"))).rejects.toThrow();
 			writeFileSync(join(directory, "recovered.json"), JSON.stringify({ edge, death, after }));
 		} finally {

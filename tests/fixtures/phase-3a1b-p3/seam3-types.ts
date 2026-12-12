@@ -17,12 +17,16 @@ import type {
 	RecoverV3LiveReplicaInput,
 	routeV3Ingress,
 	V3AdmittedVertexSink,
+	V3ApplicationStateBound,
+	V3ApplicationStateBoundSeed,
 	V3EgressResult,
 	V3LocalIssueInput,
 	V3LocalIssueResult,
 	V3PlaneActivationInput,
 	V3PlaneActivationResult,
 	V3PlaneHandle,
+	V3SettlementSourceSelectionApproval,
+	V3SettlementSourceSelectionRequest,
 } from "../../../packages/node/src/v3-live.js";
 
 export type Seam3V3RoomMigrationCapability = V3RoomMigrationCapability;
@@ -35,10 +39,16 @@ type Assert<T extends true> = T;
 
 type ExpectedOperationAdmissionReservation =
 	| Readonly<{ readonly kind: "fresh"; commit(): "committed"; release(): void }>
-	| Readonly<{ readonly kind: "duplicate" | "conflict" | "rejected" }>;
+	| Readonly<{ readonly kind: "duplicate" | "conflict" }>
+	| Readonly<{ readonly kind: "rejected"; readonly reason?: "capacity" | "encoding" }>;
 
 interface ExpectedOperationAdmissionPolicy {
-	reserve(operation: Readonly<Record<string, unknown>>): ExpectedOperationAdmissionReservation;
+	reserve(
+		operation: Readonly<Record<string, unknown>>,
+		context?: Readonly<{ author: string }>
+	): ExpectedOperationAdmissionReservation;
+	createApplicationStateBound?(exactCanonicalBaseStateBytes: Uint8Array): V3ApplicationStateBound | undefined;
+	beginApplicationStateBound?(exactCanonicalBaseStateBytes: Uint8Array): V3ApplicationStateBoundSeed | undefined;
 }
 
 type ExpectedV3Envelope = {
@@ -67,6 +77,18 @@ interface ExpectedHandle {
 	readonly queueId: string;
 	currentEphemeralAuthority(): ExpectedEphemeralAuthority | undefined;
 	issueLocal(input: ExpectedLocalIssueInput): Promise<ExpectedLocalIssueResult>;
+	issueSettlementLocal?(input: ExpectedLocalIssueInput): Promise<ExpectedLocalIssueResult>;
+	authorizeSettlementSourceSelection?(
+		input: V3SettlementSourceSelectionRequest &
+			Readonly<{
+				approve(request: V3SettlementSourceSelectionApproval): Promise<boolean>;
+				signRegisteredVertexDigest: SignRegisteredVertexDigest;
+			}>
+	): Promise<Uint8Array>;
+	settlementSourceAuthority?(
+		sourceEpoch: number
+	): Readonly<{ digest: Uint8Array; exactCanonicalAuthorityBytes: Uint8Array }> | undefined;
+	publishPendingCached?(): Promise<ExpectedEgress>;
 	readRebaseOutbox(): Promise<ExpectedRebaseOutboxResult>;
 	completeRebaseSource(
 		input: Readonly<{ readonly authorSequence: number; readonly digest: string }>
@@ -125,17 +147,34 @@ type ExpectedTerminalClassifier = (
 	}>
 ) => "ordinary" | "terminal-authorized" | "reject";
 
-type ExpectedRebaseSource = Readonly<{
-	readonly author: string;
-	readonly authorSequence: number;
-	readonly vertexDigest: string;
-	readonly intents: readonly Readonly<{
-		readonly logicalTime: number;
-		readonly operation: Readonly<Record<string, unknown>>;
-		readonly operationCount: number;
-		readonly operationIndex: number;
-	}>[];
-}>;
+// Match the transport data exactly and require the six native settlement
+// methods, whose detailed call contracts belong to the settlement tests.
+type ReplacementMethods = Pick<
+	Extract<Awaited<ReturnType<V3PlaneHandle["readRebaseOutbox"]>>, { kind: "displaced" }>["source"],
+	| "issueReplacement"
+	| "issueReplacements"
+	| "prepareReplacement"
+	| "prepareReplacements"
+	| "authorizeReplacement"
+	| "withDependencies"
+>;
+type ExpectedRebaseSource = Readonly<
+	ReplacementMethods & {
+		readonly epoch: number;
+		readonly frontierDisplaced: boolean;
+		readonly sourceObjectId?: string;
+		readonly requiresCreatorSelection: boolean;
+		readonly author: string;
+		readonly authorSequence: number;
+		readonly vertexDigest: string;
+		readonly intents: readonly Readonly<{
+			readonly logicalTime: number;
+			readonly operation: Readonly<Record<string, unknown>>;
+			readonly operationCount: number;
+			readonly operationIndex: number;
+		}>[];
+	}
+>;
 
 type ExpectedRebaseOutboxResult =
 	| Readonly<{ readonly ok: true; readonly kind: "empty" }>
@@ -149,7 +188,11 @@ type ExpectedRebaseOutboxResult =
 			readonly kind: "displaced";
 			readonly source: ExpectedRebaseSource & Readonly<{ readonly publishState: "pending" | "published" }>;
 	  }>
-	| Readonly<{ readonly ok: false; readonly kind: "not-active" | "record-rejected" | "store-failed" }>;
+	| Readonly<{
+			readonly ok: false;
+			readonly kind: "not-active" | "record-rejected" | "store-failed" | "admission-rejected";
+			readonly detail?: string;
+	  }>;
 
 interface ExpectedEphemeralAuthority {
 	readonly aclDigest: string;
@@ -157,6 +200,7 @@ interface ExpectedEphemeralAuthority {
 	readonly epoch: number;
 	readonly objectId: string;
 	isCurrentWriter(author: string): boolean;
+	isCurrentMember(author: string): boolean;
 }
 
 interface ExpectedLocalIssueInput {
@@ -184,6 +228,7 @@ type ExpectedLocalIssueResult =
 				| "issuance-rejected"
 				| "admission-rejected"
 				| "journal-rejected"
+				| "application-state-limit"
 				| "graph-rejected";
 			readonly detail: string;
 	  }>;
@@ -267,6 +312,9 @@ type ExpectedRecoveryInput =
 			readonly displacedSource: Readonly<{
 				readonly capability: PreparedV3Live;
 				readonly exactCanonicalLatchedAclBytes: Uint8Array;
+				readonly issuanceScope?: DurableIssueScope;
+				readonly issuanceStore?: DurableIssuanceStore;
+				readonly liveJournalStore?: DurableLiveJournalStore;
 			}>;
 			readonly exactCanonicalLatchedAclBytes: Uint8Array;
 			readonly issuanceScope: DurableIssueScope;
@@ -321,6 +369,7 @@ type _RecoveryInput = Assert<
 					RecoverV3LiveReplicaInput,
 					ExpectedRecoveryInput &
 						Readonly<{
+							readonly receiveOnly?: true;
 							readonly exactCanonicalPinnedGenesisBootstrapOperationBytes?: Uint8Array;
 							readonly operationAdmissionPolicy?: ExpectedOperationAdmissionPolicy;
 						}>

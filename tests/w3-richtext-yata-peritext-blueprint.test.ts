@@ -6,6 +6,7 @@ import {
 	type EphemeralTransportPort,
 	type EphemeralTransportSendInput,
 } from "@ts-drp/ephemeral";
+import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -2967,7 +2968,7 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		expect(resolveRichTextMarks(applyRichTextOperation(p41Emoji, p41Mk))).toEqual([]);
 	}, 30_000);
 
-	it("50,000-op randomized differential fuzz: compact wire + incremental cursor cache matches verbose + cold uncached fold bit-for-bit across 8 writers, all 7 marks, 10 epoch cuts, and displaced rebases", () => {
+	it("50,000-op randomized differential fuzz: compact wire + incremental cursor cache matches verbose + cold uncached fold bit-for-bit across 8 writers, all 7 marks, 10 epoch cuts, and displaced rebases", async () => {
 		const desc = createV3RichTextDescriptor("Seed text for 50k rich-text differential fuzz. ");
 		const writers = Array.from({ length: 8 }, (_, i) => (i + 1).toString(16).repeat(64));
 		const seqs = new Int32Array(8);
@@ -3003,6 +3004,8 @@ describe("Track 13c — Native Epoch-Compacted YATA/RGA + Peritext Rich-Text Blu
 		let displacedApplied = 0;
 
 		for (let ep = 0; ep < EPOCHS; ep += 1) {
+			// Keep Vitest's worker channel responsive without interrupting an epoch's edit sequence.
+			await setImmediate();
 			for (let i = 0; i < OPS_PER_EPOCH; i += 1) {
 				const globalIdx = ep * OPS_PER_EPOCH + i;
 				const wIdx = nextRand() & 7;

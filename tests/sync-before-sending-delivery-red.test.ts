@@ -68,10 +68,10 @@ function memberRoom(epoch: number) {
 		connectedPeers: () => ["creator"],
 		installCreatorSuccessor: () => Promise.resolve(),
 		localIssueCurrency: () => (current ? ("current" as const) : ("not-yet-current" as const)),
-		confirmCurrent: async (value: unknown) => {
+		confirmCurrent: (value: unknown) => {
 			confirmed.push(value);
 			current = true;
-			return "current" as const;
+			return Promise.resolve("current" as const);
 		},
 	};
 }
@@ -138,14 +138,17 @@ function installingMember(epoch: number, refuseWithoutStatement = false) {
 		authority: () => (installed === 0 ? null : ({ epoch: installed } as never)),
 		connectedPeers: () => ["creator"],
 		localIssueCurrency: () => "not-yet-current" as const,
-		confirmCurrent: async () => "other-epoch" as const,
-		installCreatorSuccessor: async (input: { currency?: unknown }) => {
+		confirmCurrent: () => Promise.resolve("other-epoch" as const),
+		installCreatorSuccessor: (input: { currency?: unknown }) => {
 			installs.push({ currency: input.currency });
 			if (refuseWithoutStatement && input.currency === undefined)
-				throw Object.assign(new TypeError("V3_ROOM_NOT_YET_CURRENT: statement-required"), {
-					reason: "statement-required",
-				});
+				return Promise.reject(
+					Object.assign(new TypeError("V3_ROOM_NOT_YET_CURRENT: statement-required"), {
+						reason: "statement-required",
+					})
+				);
 			installed = 3;
+			return Promise.resolve();
 		},
 	};
 }

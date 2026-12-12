@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { installEnvironment, nodeHostFor } from "./fixtures/track-m-apps/app-long-room.js";
 import { openRole } from "./fixtures/track-m-apps/long-room-core.js";
 import {
@@ -253,7 +254,7 @@ type Setup = { writerAuthor: string; ids: string[]; epoch: number; ordinal: numb
 it.runIf(INNER)(
 	"a Writer dies right after a hand-back commit",
 	async () => {
-		const directory = process.env.HANDBACK_CRASH_DIRECTORY!;
+		const directory = requiredValue(process.env.HANDBACK_CRASH_DIRECTORY);
 		const edge = process.env.HANDBACK_CRASH_EDGE as Edge;
 		const deathFile = join(directory, "death.json"),
 			setupFile = join(directory, "setup.json"),
@@ -391,7 +392,7 @@ it.runIf(INNER)(
 				await rows.toWriter();
 				await writer.issue(1, epoch);
 				ids.push(moveId(epoch));
-				if (watch.author === "") watch.author = rowValue((await writer.published(null))[0]!).author;
+				if (watch.author === "") watch.author = rowValue((await writer.published(null))[0]).author;
 				save(false);
 				const status = (await writer.rolloverStatus?.()) as Status;
 				process.stdout.write(

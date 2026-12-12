@@ -1,4 +1,7 @@
+import { decodeCanonical } from "@ts-drp/canonical";
+import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	copyFileSync,
 	existsSync,
@@ -9,16 +12,14 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { decodeCanonical } from "@ts-drp/canonical";
-import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { afterEach, describe, expect, it } from "vitest";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
 // G6 probe (measurement, not yet a RED): what happens today when a Writer's own fence row is missing
 // from its store. A move m1 the creator never received is displaced by the epoch-0 close; the Writer's
@@ -45,14 +46,14 @@ afterEach(async () => {
 });
 
 type Loss = "delete-row" | "suffix" | "restore" | "restore-undelivered" | "restore-fence-only" | "none";
-const fixture = (directory?: string) =>
+const fixture = (directory?: string): ReturnType<typeof chatSharesRoomFixture> =>
 	chatSharesRoomFixture({
 		...(directory === undefined ? {} : { directory }),
 		members: ["genesis"],
 		format: "window",
 		genesisStateBytes: createShippingChatWindowGenesisStateBytes,
 	});
-const issuanceFile = (directory: string) =>
+const issuanceFile = (directory: string): string =>
 	join(
 		directory,
 		`${createHash("sha256")
@@ -61,7 +62,7 @@ const issuanceFile = (directory: string) =>
 	);
 
 /** Arms a SIGKILL of this process at the first COMMIT of any store, or kills it now. */
-function deathWatch(directory: string, edge: KillEdge) {
+function deathWatch(directory: string, edge: KillEdge): { arm(): void; die(installed: unknown): never } {
 	const exec = DatabaseSync.prototype.exec;
 	const die = (detail: Record<string, unknown>): never => {
 		writeFileSync(
@@ -72,45 +73,62 @@ function deathWatch(directory: string, edge: KillEdge) {
 		throw Error("SIGKILL_DID_NOT_TERMINATE");
 	};
 	return {
-		arm: () => {
+		arm: (): void => {
 			if (edge !== "first-commit") return;
-			DatabaseSync.prototype.exec = function (sql: string) {
+			DatabaseSync.prototype.exec = function (sql: string): void {
 				const result = exec.call(this, sql);
 				if (sql === "COMMIT" || sql.endsWith("COMMIT")) die({ at: "commit", location: this.location() });
 				return result;
 			};
 		},
-		die: (installed: unknown) => die({ at: "after-install", installed }),
+		die: (installed: unknown): never => die({ at: "after-install", installed }),
 	};
 }
 const FENCE = "$drp.author-fence.v1";
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,
 	text: clientOperationId,
 });
 type Preimage = { epoch: number; authorSequence: number; operation?: Record<string, unknown> };
-const preimageOf = (row: DurableIssuanceOutboxRecord) =>
+const preimageOf = (row: DurableIssuanceOutboxRecord): Preimage =>
 	decodeCanonical(row.commit.envelope.canonicalPreimageBytes) as Preimage;
-const describeRow = (row: DurableIssuanceOutboxRecord) => {
+const describeRow = (row: DurableIssuanceOutboxRecord): string => {
 	const value = preimageOf(row);
 	const operation = value.operation ?? {};
 	return `${value.authorSequence}:e${value.epoch}:${String(operation.action ?? "?")}${
 		typeof operation.clientOperationId === "string" ? `(${operation.clientOperationId})` : ""
 	}${operation.action === FENCE ? `@${String(operation.fenceSequence)}` : ""}`;
 };
-const outcome = async <T>(run: () => Promise<T>) =>
+const outcome = async <T>(run: () => Promise<T>): Promise<{ ok: false; error: string } | { ok: true; value: T }> =>
 	run().then(
 		(value) => ({ ok: true as const, value }),
 		(error: unknown) => ({ ok: false as const, error: String((error as Error)?.message ?? error).slice(0, 300) })
 	);
 
-async function probe(loss: Loss, death?: Readonly<{ directory: string; edge: KillEdge }>) {
+type ProbeOutcome = Awaited<ReturnType<typeof outcome>>;
+interface ProbeResult {
+	f: Awaited<ReturnType<typeof fixture>>;
+	loss: Loss;
+	reopen: string;
+	installed?: ProbeOutcome;
+	retried?: ProbeOutcome;
+	issued?: ProbeOutcome;
+	givenBack?: boolean;
+	planAtReopen?: ReturnType<typeof readPlan>;
+	planAfterInstall?: ReturnType<typeof readPlan>;
+	planAfterRetry?: ReturnType<typeof readPlan>;
+	authorityAtReopen?: number;
+	authorityAfterInstall?: number;
+}
+async function probe(loss: Loss, death?: Readonly<{ directory: string; edge: KillEdge }>): Promise<ProbeResult> {
 	const f = await fixture(death?.directory);
-	const log = (label: string, value: unknown) =>
+	const log = (label: string, value: unknown): boolean =>
 		process.stdout.write(`OWN_FENCE_FRESHNESS ${loss} ${label} ${JSON.stringify(value)}\n`);
-	const plan = () => readPlan(issuanceFile(f.directory));
+	const plan = (): ReturnType<typeof readPlan> => readPlan(issuanceFile(f.directory));
 	const creator = await f.open(0);
 	const before = new Set(readdirSync(f.directory));
 	let member = await f.open(1);
@@ -238,7 +256,22 @@ async function probe(loss: Loss, death?: Readonly<{ directory: string; edge: Kil
 }
 
 /** The Writer's stored settlement plan: [sourceSequence, disposition, replacementSequence] per entry. */
-function readPlan(path: string) {
+function readPlan(path: string):
+	| string
+	| (
+			| {
+					revision: SQLOutputValue;
+					fence: SQLOutputValue;
+					raw: string;
+					entries?: undefined;
+			  }
+			| {
+					revision: SQLOutputValue;
+					fence: SQLOutputValue;
+					entries: unknown[][];
+					raw?: undefined;
+			  }
+	  )[] {
 	const database = new DatabaseSync(path, { readOnly: true });
 	try {
 		return database
@@ -378,7 +411,7 @@ describe.skipIf(INNER)("SIGKILL around a behind-frontier refusal", () => {
 			const f = await fixture(directory);
 			const creator = await f.open(0, { reopen: true });
 			const member = await f.open(1, { reopen: true, promote: true });
-			const plan = () => readPlan(issuanceFile(directory));
+			const plan = (): ReturnType<typeof readPlan> => readPlan(issuanceFile(directory));
 			const reopened = { plan: plan(), authority: member.room.authority()?.epoch ?? 0 };
 			const installed = await outcome(() => f.install(member));
 			const after = { plan: plan(), authority: member.room.authority()?.epoch ?? 0 };

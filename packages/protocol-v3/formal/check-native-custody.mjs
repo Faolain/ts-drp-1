@@ -1,11 +1,12 @@
 // Reproducible adjunct checks. Every subprocess owns a watchdog process group;
 // expected counterexamples require a real checker verdict, never an error.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { checkerInputs, sha, watchdog } from "./checker-inputs.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const mode = process.argv[2] ?? "all";
@@ -15,18 +16,13 @@ mkdirSync(dir, { recursive: true });
 const native = "packages/protocol-v3/formal/native-retirement-custody.qnt";
 const repair = "packages/protocol-v3/formal/room-repair-custody.qnt";
 const fence = "packages/protocol-v3/formal/settlement-replacement-retirement-fence-proof.qnt";
-const watchdog = "packages/protocol-v3/formal/settlement-replacement-retirement-mutations/run-check.mjs";
 const quint = resolve(root, "node_modules/.bin/quint");
-const sha = (file) =>
-	createHash("sha256")
-		.update(readFileSync(resolve(root, file)))
-		.digest("hex");
 const sourceHashes = Object.fromEntries(
 	[
 		native,
 		repair,
 		fence,
-		watchdog,
+		...checkerInputs,
 		"packages/protocol-v3/formal/settlement-replacement-retirement.qnt",
 		"packages/protocol-v3/formal/check-native-custody.mjs",
 	].map((file) => [file, sha(file)])

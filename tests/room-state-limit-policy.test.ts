@@ -2,6 +2,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 
+import { requiredValue } from "./fixtures/required-value.js";
 import { createV3ZoneApplication } from "../examples/grid/src/v3-zone.js";
 import { createV3RoomCreatorInviteMaterial, type V3RoomCreatorInviteMaterial } from "../examples/v3-room/src/index.js";
 import { authenticateV3RoomApplicationStateLimit } from "../packages/node/src/v3-room.js";
@@ -34,10 +35,19 @@ const roster = [{ author: creatorAuthor, order: 0, peerId: "room-state-limit-pee
 const application = createV3ZoneApplication(roster, "room-state-limit-peer-0", creatorAuthor);
 const objectId = `creator:${"a1".repeat(16)}`;
 
-function inviteInput(parameters: Readonly<Record<string, number>>) {
+function inviteInput(parameters: Readonly<Record<string, number>>): {
+	blueprintDigest: string;
+	exactCanonicalApplicationStateBytes: Uint8Array;
+	exactCanonicalLatchedAclBytes: Uint8Array;
+	exactCanonicalParametersCarrierBytes: Uint8Array;
+	exactCanonicalProfileBytes: Uint8Array;
+	exactCanonicalSignerSetBytes: Uint8Array;
+	objectId: string;
+	signGenesisAnchorDigest(digest: Uint8Array): Promise<Uint8Array>;
+} {
 	return {
-		blueprintDigest: application.catalog.blueprintDigests[0]!,
-		exactCanonicalApplicationStateBytes: application.migration!.canonicalStateBytes(
+		blueprintDigest: application.catalog.blueprintDigests[0],
+		exactCanonicalApplicationStateBytes: requiredValue(application.migration).canonicalStateBytes(
 			application.projectAcceptedOperations({ authenticatedBase: undefined, currentEpochOperations: [] })
 		),
 		exactCanonicalLatchedAclBytes: encodeCanonical({
@@ -57,7 +67,7 @@ function inviteInput(parameters: Readonly<Record<string, number>>) {
 		}),
 		exactCanonicalSignerSetBytes: encodeCanonical([{ publicKey: creatorAuthor, signerId: "creator" }]),
 		objectId,
-		signGenesisAnchorDigest: async (digest: Uint8Array) => ed25519.sign(digest, seed),
+		signGenesisAnchorDigest: (digest: Uint8Array): Promise<Uint8Array> => Promise.resolve(ed25519.sign(digest, seed)),
 	};
 }
 
@@ -101,7 +111,7 @@ async function signedInviteWith(parameters: Readonly<Record<string, number>>): P
 	});
 }
 
-const authenticate = (creatorInvite: string) => ({
+const authenticate = (creatorInvite: string): { maxApplicationStateBytes: number } => ({
 	maxApplicationStateBytes: authenticateV3RoomApplicationStateLimit({ creatorInvite, application }),
 });
 

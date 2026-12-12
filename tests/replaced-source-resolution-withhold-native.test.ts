@@ -8,9 +8,9 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
 
 // fix/creator-replaced-source-resolution (b), the reachable native path: a plan whose author fence is
 // withheld for good ("withhold": the author is no longer a member) keeps every completed replacement

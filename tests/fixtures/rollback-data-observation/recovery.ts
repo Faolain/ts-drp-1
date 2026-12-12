@@ -1,22 +1,42 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type, @typescript-eslint/no-non-null-assertion -- Fixture-selected positions follow actual-byte prerequisites; native callback inference is retained. */
 /* eslint-disable jsdoc/require-jsdoc -- Product invocation and causal assertions stay independent from setup. */
 import { encodeCanonical } from "@ts-drp/canonical";
-import { AHE_BOUNDED_READ_LIMITS, parseStorageObjectId } from "@ts-drp/storage";
-import {
-	authenticateCreatorClosedRollbackData,
-	resolveCreatorClosedRollbackDataObservation,
-} from "rollback-observer-under-test";
+import { AHE_BOUNDED_READ_LIMITS, digestBlob, parseGenerationId, parseStorageObjectId } from "@ts-drp/storage";
 
 import { arm, events, reset } from "./events.js";
 import { mutateProof } from "./proof-faults.js";
 import { provePresentBytes, requireThat } from "./proof.js";
 import type { Bootstrap, Fault, Floor, NativeOwners, NativePort } from "./types.js";
+import { authenticateCreatorClosedRollbackData, resolveCreatorClosedRollbackDataObservation } from "./under-test.js";
 import { application, unhex } from "../cold-discovery/application.js";
 export async function recover(b: Bootstrap, fault: Fault, owners: NativeOwners, port: NativePort) {
 	const floor = await port.readFloor();
 	requireThat(floor, "real refreshed trusted host floor");
 	const parsed = parseStorageObjectId(b.objectId);
 	requireThat(parsed.ok, "admitted object");
+	// Successful publication prunes superseded rows. Fill the native table
+	// through ordinary staging so the read still observes a real eighth row.
+	if (fault === "unpruned-g8") {
+		const objectId = parsed.value;
+		const head = await owners.ahe.readHead(objectId);
+		requireThat(head.ok && head.value.kind === "present", "committed head before extra staging");
+		const rows = (await port.image()).generations.length;
+		for (let n = rows; n <= AHE_BOUNDED_READ_LIMITS.maxObjectGenerations; n++) {
+			const id = parseGenerationId(String(n).padStart(64, "0"));
+			const bytes = encodeCanonical({ kind: "test-retained-generation", n });
+			const d = digestBlob(bytes);
+			requireThat(id.ok && d.ok, "retained generation identity");
+			const row = { objectId, generationId: id.value };
+			const closure = [{ digest: d.value, byteLength: bytes.length }];
+			requireThat(
+				(await owners.ahe.beginGeneration({ ...row, baseExpectedHead: head.value, closure })).ok,
+				"stage extra row"
+			);
+			requireThat((await owners.ahe.putCachedBlob({ ...row, digest: d.value, bytes })).ok, "cache extra blob");
+			requireThat((await owners.ahe.promoteReference({ ...row, digest: d.value })).ok, "promote extra reference");
+			requireThat((await owners.ahe.completeGeneration(row)).ok, "complete extra generation");
+		}
+	}
 	const precondition =
 		fault === "unpruned-g8"
 			? {

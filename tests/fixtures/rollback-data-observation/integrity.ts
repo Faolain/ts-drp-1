@@ -6,6 +6,16 @@ import {
 	prepareCreatorAuthorIssuanceFrontiers,
 } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import {
+	bindCreatorIssuanceRetirementSigningRequest,
+	captureCreatorIssuanceRetirementSigningContext,
+	scopeCreatorIssuanceRetirementSigningRequest,
+} from "@ts-drp/protocol-v3/internal/creator-issuance-retirement-signing-request";
+import {
+	mintSealVoterEnrollment,
+	nativeSigningAdmissionFactory,
+	type SealStorePort,
+} from "@ts-drp/seal/internal/storage-port";
+import {
 	type AheBoundedActiveRead,
 	decodeGenerationRecordV1,
 	decodeHeadRecordV1,
@@ -23,16 +33,6 @@ import {
 	createRecoverableFinalitySigner,
 	signCreatorIssuanceRetirementRequest,
 } from "../../../packages/keychain/dist/src/finality.js";
-import {
-	bindCreatorIssuanceRetirementSigningRequest,
-	captureCreatorIssuanceRetirementSigningContext,
-	scopeCreatorIssuanceRetirementSigningRequest,
-} from "@ts-drp/protocol-v3/internal/creator-issuance-retirement-signing-request";
-import {
-	mintSealVoterEnrollment,
-	nativeSigningAdmissionFactory,
-	type SealStorePort,
-} from "@ts-drp/seal/internal/storage-port";
 import { seed } from "../cold-discovery/application.js";
 export function imageReader(image: NativeImage): AheBoundedActiveRead {
 	const h = decodeHeadRecordV1(image.heads[0]!.record);

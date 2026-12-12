@@ -1,7 +1,11 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import type { DurableIssueScope } from "@ts-drp/issuance-store";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
+import type { CreatorClosedRollbackProofAccounting as Accounting } from "../src/internal/creator-closed-rollback-data.js";
 
 // Actual private numerical bodies under controlled nominal/native owners.
 // These tests do not claim signatures, native exclusion or source authority.
@@ -12,7 +16,7 @@ function declaration(name: string): string {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (matches.length !== 1) throw new Error(`missing actual private body:${name}`);
-	return matches[0]!.getText(tree).replace(/^export /, "");
+	return matches[0].getText(tree).replace(/^export /, "");
 }
 function nestedExpression(name: string): string {
 	const matches: string[] = [];
@@ -29,17 +33,17 @@ function nestedExpression(name: string): string {
 	}
 	walk(tree);
 	if (matches.length !== 1) throw new Error(`missing actual private expression:${name}:${matches.length}`);
-	return matches[0]!;
+	return matches[0];
 }
 function evaluate<T>(body: string, result: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;${js};return ${result};`)(
 		bindings
 	) as T;
 }
-const equal = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
+const equal = (a: Uint8Array, b: Uint8Array): boolean => Buffer.from(a).equals(Buffer.from(b));
 const common = {
 	ObjectFreeze: Object.freeze,
 	Uint8ArrayConstructor: Uint8Array,
@@ -60,7 +64,7 @@ function rollbackDeclaration(name: string): ts.FunctionDeclaration {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (nodes.length !== 1) throw new Error(`missing actual rollback owner:${name}:${nodes.length}`);
-	return nodes[0]!;
+	return nodes[0];
 }
 function rollbackLocalInitializer(owner: string, name: string): string {
 	const matches: string[] = [];
@@ -71,10 +75,22 @@ function rollbackLocalInitializer(owner: string, name: string): string {
 	};
 	visit(rollbackDeclaration(owner));
 	if (matches.length !== 1) throw new Error(`missing original lexical lifecycle:${owner}:${name}:${matches.length}`);
-	return matches[0]!;
+	return matches[0];
 }
 
-function numericalLifecycleFixture() {
+function numericalLifecycleFixture(): {
+	api: { begin(): Promise<void>; release(): Promise<void>; state(): { released: boolean; writeStarted: boolean } };
+	numerical: { current: object | undefined };
+	events: string[];
+	frame: {
+		alive: boolean;
+		headerConsumersRevoked: boolean;
+		pending: Set<Promise<void>>;
+		accounting: object;
+		reader: object;
+	};
+	join(): void;
+} {
 	let join!: () => void;
 	const pending = new Promise<void>((resolve) => {
 		join = resolve;
@@ -116,7 +132,73 @@ function numericalLifecycleFixture() {
 	return { api, numerical, events, frame, join };
 }
 
-function acceptedNumericalFixture(withWindow = false) {
+interface Material {
+	appendAccepted(bytes: Uint8Array[]): Material;
+}
+function acceptedNumericalFixture(withWindow = false): {
+	preimage: Uint8Array;
+	derivative: Uint8Array;
+	dimensions: { candidate: { exactCanonicalEpochVertexBytes: Uint8Array; exactCanonicalOperationBytes: Uint8Array } };
+	registration: { blueprintMachine: object; blueprintMachineIdentity: object };
+	owner: {
+		numerical: {
+			current?:
+				| Readonly<{
+						unsignedBytes: Uint8Array;
+						value: {
+							candidate: {
+								exactCanonicalEpochVertexBytes: Uint8Array;
+								operationCount: number;
+								exactCanonicalOperationBytes: Uint8Array;
+								control: boolean;
+							};
+							parameters: { maxEpochVertices: number; maxEpochBytes: number };
+							currentEpochVertexCount: number;
+							runtime: { graphVersion: number; kind: string; epochBytes: number };
+							blueprint: { baseStateDigest: string; exactCanonicalBaseStateBytes: Uint8Array };
+						};
+				  }>
+				| undefined;
+		};
+	};
+	proof: object;
+	state: {
+		active: boolean;
+		sourceAvailable: boolean;
+		issuanceAvailable: boolean;
+		constructions: number;
+		charges: number;
+		sourceIdentity: object;
+		baseState: Uint8Array;
+	};
+	accepted: Array<Uint8Array[]>;
+	capture(
+		proof: unknown,
+		bytes: Uint8Array
+	):
+		| ((signed: {
+				exactCanonicalPreimageBytes: Uint8Array;
+				detachedSignature: Uint8Array;
+				exactCanonicalEpochVertexBytes: Uint8Array;
+		  }) => void)
+		| undefined;
+	sourceFacts: {
+		capacity: {
+			material: Material;
+			readiness: {
+				window?:
+					| {
+							acceptedActions: number;
+							acceptedOperationBytes: number;
+							acceptedPreimageBytes: number;
+							acceptedEpochVertexBytes: number;
+					  }
+					| undefined;
+				geometry: object;
+			};
+		};
+	};
+} {
 	const preimage = encodeCanonical({ candidate: 3 }),
 		derivative = encodeCanonical({ derivative: 3 }),
 		baseState = encodeCanonical({ base: true }),
@@ -143,7 +225,12 @@ function acceptedNumericalFixture(withWindow = false) {
 		runtime: { graphVersion: 3, kind: "local-issuance", epochBytes: 0 },
 		blueprint: { baseStateDigest: "base-digest", exactCanonicalBaseStateBytes: baseState.slice() },
 	};
-	const machine = { snapshot: () => ({ stateDigest: "base-digest", exactCanonicalStateBytes: state.baseState }) },
+	const machine = {
+			snapshot: (): { stateDigest: string; exactCanonicalStateBytes: Uint8Array } => ({
+				stateDigest: "base-digest",
+				exactCanonicalStateBytes: state.baseState,
+			}),
+		},
 		machineIdentity = {};
 	const registration: { blueprintMachine: object; blueprintMachineIdentity: object } = {
 		blueprintMachine: machine,
@@ -154,27 +241,27 @@ function acceptedNumericalFixture(withWindow = false) {
 		currentDimensions: {
 			unsignedBytes: preimage.slice(),
 			value: dimensions,
-			valueIntact: () => equal(encodeCanonical(dimensions), originalDimensionBytes),
+			valueIntact: (): boolean => equal(encodeCanonical(dimensions), originalDimensionBytes),
 			sourceIdentity,
 			machine,
 			machineIdentity,
 		},
-		check: () => {
+		check: (): void => {
 			if (!state.active) throw new Error("original runtime revoked");
 		},
 	};
 	const lifetime = {
 		resolveCurrentDimensions: undefined as unknown as (value: unknown, bytes: Uint8Array) => unknown,
-		readCurrentDimensions: () => {
+		readCurrentDimensions: (): never => {
 			state.constructions++;
 			throw new Error("unexpected repeated construction");
 		},
 	};
-	lifetime.resolveCurrentDimensions = evaluate<(...args: any[]) => unknown>(
+	lifetime.resolveCurrentDimensions = evaluate<(...args: unknown[]) => unknown>(
 		`function resolve(value, bytes) {
 		const issuanceBorrowAvailable = state.issuanceAvailable;
 		let preparedCapacityCapture;
-		const resolveDimensions = ${(() => {
+		const resolveDimensions = ${((): string => {
 			let initializer: ts.Expression | undefined;
 			const visit = (node: ts.Node): void => {
 				if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "resolveDimensions")
@@ -199,13 +286,13 @@ function acceptedNumericalFixture(withWindow = false) {
 		}
 	);
 	const accepted: Uint8Array[][] = [];
-	const material = {
-		appendAccepted: (bytes: Uint8Array[]) => {
+	const material: Material = {
+		appendAccepted: (bytes: Uint8Array[]): Material => {
 			accepted.push(bytes.map((value) => value.slice()));
 			return material;
 		},
 	};
-	const sourceFacts: any = {
+	const sourceFacts = {
 		identity: sourceIdentity,
 		capacity: {
 			material,
@@ -227,7 +314,7 @@ function acceptedNumericalFixture(withWindow = false) {
 	const proof = {
 		accounting: {
 			chargedBytes: 100,
-			charge: () => {
+			charge: (): boolean => {
 				state.charges++;
 				return true;
 			},
@@ -283,7 +370,7 @@ describe("original accepted-close numerical effect index", () => {
 	it("meters a finishing window once at the original accepted-effect boundary and keeps uncertain effects protected", () => {
 		const f = acceptedNumericalFixture(true),
 			before = f.sourceFacts.capacity.readiness.window;
-		const update = f.capture(f.proof, f.preimage)!;
+		const update = expectPresent(f.capture(f.proof, f.preimage));
 		expect(f.sourceFacts.capacity.readiness.window).toBe(before);
 		expect(f.accepted).toEqual([]);
 		const signed = {
@@ -305,7 +392,7 @@ describe("original accepted-close numerical effect index", () => {
 		expect(f.accepted).toHaveLength(1);
 		const uncertain = acceptedNumericalFixture(true),
 			original = uncertain.sourceFacts.capacity.material;
-		uncertain.capture(uncertain.proof, uncertain.preimage)!(undefined as never);
+		expectPresent(uncertain.capture(uncertain.proof, uncertain.preimage))(undefined as never);
 		expect(uncertain.sourceFacts.capacity.readiness).toBeUndefined();
 		expect(uncertain.sourceFacts.capacity.material).toBe(original);
 		expect(uncertain.accepted).toEqual([]);
@@ -314,8 +401,20 @@ describe("original accepted-close numerical effect index", () => {
 	it("keeps protected read wrappers in their own quote, not in the next accepted-effect index", () => {
 		// Actual accounting, index, accepted callback and prepared-program material
 		// assembly; nominal proof/runtime ownership is controlled, not native auth.
-		const proofMaterialOwners = new WeakMap<object, any>(),
-			reader = () => undefined;
+		interface MaterialOwner {
+			chargeNativeReader(input: { bytes: Uint8Array; ref: object }): boolean;
+			chargeSnapshotTarget(bytes: Uint8Array, scope: object): boolean;
+			captureKnownMaterial(): readonly Uint8Array[];
+			captureKnownMaterialUses(): readonly object[];
+			captureKnownResourceTotals(): { unknownEncodedBytes: number };
+		}
+		interface MaterialIndex {
+			appendAccepted(bytes: Uint8Array[]): MaterialIndex;
+			project(scopes?: object[], refs?: object[]): { whole: number; protected: number };
+		}
+		type Proof = { accounting: Accounting };
+		const proofMaterialOwners = new WeakMap<object, MaterialOwner>(),
+			reader = (): undefined => undefined;
 		const functions = [
 			"projectCreatorProofMaterialByteLengths",
 			"createCreatorClosedRollbackProofAccounting",
@@ -338,13 +437,33 @@ describe("original accepted-close numerical effect index", () => {
 		}
 		visit(rollbackDeclaration("deriveCreatorOrdinarySourceResourceProgramForSizing"));
 		if (blocks.length !== 1) throw new Error(`missing actual provisional material block:${blocks.length}`);
-		let activeProof: any, proofFacts: any;
+		let activeProof: Proof | undefined, proofFacts: { source: object; numerical: object; runtime: object } | undefined;
 		const sourceToken = {},
-			sourceFacts: any = { identity: {}, capacity: {} };
-		const api = evaluate<any>(
+			sourceFacts: { identity: object; capacity: { material?: MaterialIndex; readiness?: object } } = {
+				identity: {},
+				capacity: {},
+			};
+		const api = evaluate<{
+			createCreatorClosedRollbackProofAccounting(bytes: Uint8Array[]): Accounting;
+			createCreatorOrdinaryFinishingMaterialIndex(
+				material: readonly Uint8Array[],
+				uses: readonly object[]
+			): MaterialIndex;
+			captureCreatorOrdinaryAcceptedResourceUpdateForSizing(
+				proof: Proof,
+				preimage: Uint8Array
+			):
+				| ((signed: {
+						exactCanonicalPreimageBytes: Uint8Array;
+						detachedSignature: Uint8Array;
+						exactCanonicalEpochVertexBytes: Uint8Array;
+				  }) => void)
+				| undefined;
+			provisional(proof: Proof, facts: { knownResourceTotals: { unknownEncodedBytes: number } }): Map<string, number>;
+		}>(
 			`${functions}\nfunction provisional(proof, facts) {
 			const source=sourceFacts, options={reader}, profile={preparedMaterial:true}, parameters=new Map(), knownCarriers=[];
-			${blocks[0]!.getText(rollbackTree)}
+			${blocks[0].getText(rollbackTree)}
 			return parameters;
 		}`,
 			"({createCreatorClosedRollbackProofAccounting,createCreatorOrdinaryFinishingMaterialIndex,captureCreatorOrdinaryAcceptedResourceUpdateForSizing,provisional})",
@@ -365,7 +484,7 @@ describe("original accepted-close numerical effect index", () => {
 			}
 		);
 		const baseline = api.createCreatorClosedRollbackProofAccounting([]),
-			baselineOwner = proofMaterialOwners.get(baseline)!;
+			baselineOwner = expectPresent(proofMaterialOwners.get(baseline));
 		const raw = encodeCanonical({ source: "old full signed PRE" }),
 			scoped = encodeCanonical({ source: "old native and snapshot bytes" }),
 			scope = { objectId: "room", epoch: 0, anchor: "a".repeat(64), manifestDigest: "b".repeat(64) },
@@ -386,7 +505,7 @@ describe("original accepted-close numerical effect index", () => {
 		let acceptedBytes = 0;
 		for (let ordinal = 0; ordinal < 2; ordinal++) {
 			const accounting = api.createCreatorClosedRollbackProofAccounting([]),
-				owner = proofMaterialOwners.get(accounting)!;
+				owner = expectPresent(proofMaterialOwners.get(accounting));
 			const page = encodeCanonical({
 					rows: Array.from({ length: ordinal + 1 }, (_, row) => ({ row, payload: new Uint8Array(256) })),
 				}),
@@ -409,17 +528,17 @@ describe("original accepted-close numerical effect index", () => {
 				source: sourceToken,
 				numerical: { current: { unsignedBytes: preimage.slice(), value: dimensions } },
 				runtime: {
-					readCurrentDimensions: () => {
+					readCurrentDimensions: (): never => {
 						throw new Error("unexpected repeated current-dimension construction");
 					},
-					resolveCurrentDimensions: (value: unknown, bytes: Uint8Array) =>
+					resolveCurrentDimensions: (value: unknown, bytes: Uint8Array): object | undefined =>
 						value === dimensions && equal(bytes, preimage) ? value : undefined,
 				},
 			};
-			const persistentBefore = sourceFacts.capacity.material,
+			const persistentBefore: MaterialIndex = expectPresent(sourceFacts.capacity.material),
 				beforeCharge = accounting.chargedBytes,
 				beforeUses = owner.captureKnownMaterialUses();
-			const update = api.captureCreatorOrdinaryAcceptedResourceUpdateForSizing(activeProof, preimage);
+			const update = expectPresent(api.captureCreatorOrdinaryAcceptedResourceUpdateForSizing(activeProof, preimage));
 			expect(sourceFacts.capacity.material).toBe(persistentBefore);
 			// A quote must use the SAME owner's numeric view, not detach the
 			// protected corpus or construct a persistent accepted-effect version.
@@ -454,7 +573,7 @@ describe("original accepted-close numerical effect index", () => {
 			};
 			update(signed);
 			acceptedBytes += acceptedThisCall;
-			const after = sourceFacts.capacity.material;
+			const after = expectPresent(sourceFacts.capacity.material);
 			expect(after.project()).toEqual({
 				whole: raw.byteLength + scoped.byteLength + acceptedBytes,
 				protected: raw.byteLength + scoped.byteLength + acceptedBytes,
@@ -490,15 +609,16 @@ describe("original accepted-close numerical effect index", () => {
 			exactCanonicalEpochVertexBytes: f.derivative.slice(),
 		};
 		f.dimensions.candidate.exactCanonicalEpochVertexBytes.fill(9);
-		f.owner.numerical.current!.unsignedBytes.fill(8);
-		update!(signed);
+		expectPresent(f.owner.numerical.current).unsignedBytes.fill(8);
+		assertPresent(update);
+		update(signed);
 		expect(f.accepted).toHaveLength(1);
 		expect(f.accepted[0]).toEqual([
 			signed.exactCanonicalPreimageBytes,
 			signed.detachedSignature,
 			signed.exactCanonicalEpochVertexBytes,
 		]);
-		update!(signed);
+		update(signed);
 		expect(f.accepted).toHaveLength(1);
 		expect(f.state.constructions).toBe(before);
 		expect(f.state.charges).toBe(0);
@@ -522,7 +642,7 @@ describe("original accepted-close numerical effect index", () => {
 			let bytes = f.preimage;
 			if (kind === "missing") f.owner.numerical.current = undefined;
 			if (kind === "candidate") bytes = Uint8Array.of(99);
-			if (kind === "captured-candidate") f.owner.numerical.current!.unsignedBytes.fill(7);
+			if (kind === "captured-candidate") expectPresent(f.owner.numerical.current).unsignedBytes.fill(7);
 			if (kind === "dimensions") f.dimensions.candidate.exactCanonicalEpochVertexBytes.fill(7);
 			if (kind === "revoked") f.state.active = false;
 			if (kind === "source-owner") f.state.sourceAvailable = false;
@@ -576,7 +696,20 @@ describe("original accepted-close numerical effect index", () => {
 			counts = new Map(),
 			charges = new Map();
 		let current = true;
-		const api = evaluate<any>(
+		const api = evaluate<{
+			retainCloseVertex(
+				vertices: Map<string, object>,
+				authors: Map<string, object>,
+				counts: Map<string, number>,
+				entry: typeof accepted,
+				charges: Map<string, number>,
+				sourceAuthorized: boolean
+			): void;
+			retainedCreatorApplicationEffectForSizing(
+				owner: typeof registration,
+				row: { digest: string; exactCanonicalVertexBytes: Uint8Array }
+			): Uint8Array | undefined;
+		}>(
 			[declaration("retainCloseVertex"), declaration("retainedCreatorApplicationEffectForSizing")].join("\n"),
 			"({retainCloseVertex,retainedCreatorApplicationEffectForSizing})",
 			{
@@ -603,7 +736,7 @@ describe("original accepted-close numerical effect index", () => {
 		expect(Object.keys(identity.applicationEffect).sort()).toEqual(["exactCanonicalEpochVertexBytes", "vertex"]);
 		const row = { digest: vertex.hash, exactCanonicalVertexBytes: encodeCanonical(vertex) };
 		const first = api.retainedCreatorApplicationEffectForSizing(registration, row);
-		first.fill(0);
+		expectPresent(first).fill(0);
 		expect(api.retainedCreatorApplicationEffectForSizing(registration, row)).toEqual(encodeCanonical(vertex));
 		registration.closeVertices.set(vertex.hash, { ...vertex });
 		expect(api.retainedCreatorApplicationEffectForSizing(registration, row)).toBeUndefined();
@@ -612,7 +745,7 @@ describe("original accepted-close numerical effect index", () => {
 		expect(api.retainedCreatorApplicationEffectForSizing(registration, row)).toBeUndefined();
 	});
 	it("preserves journal/native append-only identity and permits only appended original classified controls", () => {
-		const matches = evaluate<any>(
+		const matches = evaluate<(prior: object, next: object) => boolean>(
 			declaration("ordinaryApplicationResourceCursorMatches"),
 			"ordinaryApplicationResourceCursorMatches",
 			{}
@@ -662,8 +795,8 @@ describe("original accepted-close numerical effect index", () => {
 		};
 		const current = { value: { runtime: { graphVersion: 1 }, currentSignedPreimagesHaveSettlementSource: true } };
 		let checks = 0;
-		const make = (linked: unknown, rows: any = native) =>
-			evaluate<any>(
+		const make = (linked: unknown, rows: object = native): (() => object | undefined) =>
+			evaluate<() => object | undefined>(
 				`const applicationCursorFacts=${nestedExpression("applicationCursorFacts")};`,
 				"applicationCursorFacts",
 				{
@@ -710,25 +843,29 @@ describe("original accepted-close numerical effect index", () => {
 			lifetime = {};
 		let checks = 0,
 			unavailable = false;
-		const read = evaluate<any>(`const read=${nestedExpression("readApplicationResourceDelta")};`, "read", {
-			...common,
-			lifetime,
-			registration,
-			ordinaryApplicationResourceCursors: new Map([[cursor, prior]]),
-			applicationCursorFacts: () => ({}),
-			ordinaryApplicationResourceCursorMatches: () => true,
-			currentJournalCapture: rows,
-			nativeIssuanceCapture: { rows: { issued: [] } },
-			retainedCreatorApplicationEffectForSizing: (_owner: unknown, row: any) =>
-				unavailable ? undefined : row.exactCanonicalVertexBytes.slice(),
-			facts: { check: () => checks++ },
-		});
-		const delta = read.call(lifetime, cursor);
+		const read = evaluate<(cursor: object) => Uint8Array[] | undefined>(
+			`const read=${nestedExpression("readApplicationResourceDelta")};`,
+			"read",
+			{
+				...common,
+				lifetime,
+				registration,
+				ordinaryApplicationResourceCursors: new Map([[cursor, prior]]),
+				applicationCursorFacts: () => ({}),
+				ordinaryApplicationResourceCursorMatches: () => true,
+				currentJournalCapture: rows,
+				nativeIssuanceCapture: { rows: { issued: [] } },
+				retainedCreatorApplicationEffectForSizing: (_owner: unknown, row: { exactCanonicalVertexBytes: Uint8Array }) =>
+					unavailable ? undefined : row.exactCanonicalVertexBytes.slice(),
+				facts: { check: () => checks++ },
+			}
+		);
+		const delta = expectPresent(read.call(lifetime, cursor));
 		expect(delta).toEqual([bytes]);
 		expect(checks).toBe(1);
 		expect((decodeCanonical(delta[0]) as { operation: unknown }).operation).toEqual(accepted.operation);
 		delta[0].fill(0);
-		expect(rows[0]!.exactCanonicalVertexBytes).toEqual(bytes);
+		expect(rows[0].exactCanonicalVertexBytes).toEqual(bytes);
 		unavailable = true;
 		expect(read.call(lifetime, cursor)).toBeUndefined();
 	});
@@ -749,23 +886,28 @@ describe("original accepted-close numerical effect index", () => {
 			},
 			verified = { digest: "digest", admitted: {}, vertex: { operation: { action: "$drp.author-fence.v1" } } };
 		let qualified = false;
-		const read = evaluate<any>(`const read=${nestedExpression("readApplicationResourceDelta")};`, "read", {
-			...common,
-			lifetime,
-			registration: { payload: {}, authorization: {}, controlVertices: new Set() },
-			trust: { profileId: "creator-trusted-settlement-v1" },
-			ordinaryApplicationResourceCursors: new Map([[cursor, prior]]),
-			applicationCursorFacts: () => ({}),
-			ordinaryApplicationResourceCursorMatches: () => true,
-			currentJournalCapture: [],
-			nativeIssuanceCapture: native,
-			authenticateRecoveryVertex: () => verified,
-			lowerHexDigest: () => "digest",
-			isControlOperation: () => true,
-			sameScope: (a: any, b: any) => a.objectId === b.objectId && a.author === b.author,
-			creatorOrdinaryNativeControlApplicationFactForSizing: () => (qualified ? {} : undefined),
-			facts: { check: () => {} },
-		});
+		const read = evaluate<(cursor: object) => Uint8Array[] | undefined>(
+			`const read=${nestedExpression("readApplicationResourceDelta")};`,
+			"read",
+			{
+				...common,
+				lifetime,
+				registration: { payload: {}, authorization: {}, controlVertices: new Set() },
+				trust: { profileId: "creator-trusted-settlement-v1" },
+				ordinaryApplicationResourceCursors: new Map([[cursor, prior]]),
+				applicationCursorFacts: () => ({}),
+				ordinaryApplicationResourceCursorMatches: () => true,
+				currentJournalCapture: [],
+				nativeIssuanceCapture: native,
+				authenticateRecoveryVertex: () => verified,
+				lowerHexDigest: () => "digest",
+				isControlOperation: () => true,
+				sameScope: (a: DurableIssueScope, b: DurableIssueScope): boolean =>
+					a.objectId === b.objectId && a.author === b.author,
+				creatorOrdinaryNativeControlApplicationFactForSizing: () => (qualified ? {} : undefined),
+				facts: { check: () => {} },
+			}
+		);
 		expect(read.call(lifetime, cursor)).toBeUndefined();
 		qualified = true;
 		expect(read.call(lifetime, cursor)).toEqual([]);
@@ -784,11 +926,11 @@ describe("original accepted-close numerical effect index", () => {
 			context = { payload };
 		let valid = true,
 			intents: unknown[] | undefined = [],
-			classified: any = {
+			classified = {
 				kind: "current",
 				authenticated: { admitted: {}, vertex: { operation: { action: "$drp.author-fence.v1" } } },
 			};
-		const qualify = evaluate<any>(
+		const qualify = evaluate<(context: object, native: object, outbox: object) => object | undefined>(
 			declaration("creatorOrdinaryNativeControlApplicationFactForSizing"),
 			"creatorOrdinaryNativeControlApplicationFactForSizing",
 			{

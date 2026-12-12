@@ -1,9 +1,9 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
-	issuanceUnsignedContinuationWidths,
-	issuanceUnsignedSuccessorFenceWidths,
 	issuanceRetirementImage,
 	type IssuanceRetirementRows,
+	issuanceUnsignedContinuationWidths,
+	issuanceUnsignedSuccessorFenceWidths,
 } from "@ts-drp/issuance-store/maintenance";
 import { describe, expect, it } from "vitest";
 
@@ -57,8 +57,8 @@ describe("received candidate keeps its actual local future-job basis", () => {
 	it("refuses an absent, exhausted, foreign or pending local basis before projection", () => {
 		for (const bad of [
 			{ ...rows, lineages: [] },
-			{ ...rows, lineages: [{ ...rows.lineages[0]!, exhausted: true }] },
-			{ ...rows, lineages: [{ ...rows.lineages[0]!, author: "e".repeat(64) }] },
+			{ ...rows, lineages: [{ ...rows.lineages[0], exhausted: true }] },
+			{ ...rows, lineages: [{ ...rows.lineages[0], author: "e".repeat(64) }] },
 		])
 			expect(() => issuanceUnsignedContinuationWidths(bad, scope, undefined, null, [])).toThrow();
 		expect(() =>

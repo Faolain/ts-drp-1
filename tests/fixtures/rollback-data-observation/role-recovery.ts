@@ -465,26 +465,36 @@ async function mutate(b: RoleBootstrap, floor: Floor, owners: NativeOwners, port
 			})
 		)
 			return { nativeGeneric: true };
-		const held = all.find(
-			(g) =>
-				g.state === "Superseded" && candidates(image, g).every((x) => record(x.bytes).kind === "drp-anchor-trust-state")
-		)!;
-		requireThat(held, "genuine unselected initial trust row");
-		const bytes = encodeCanonical({ kind: "test-owned-held-generic-bytes" }),
-			d = digestBlob(bytes);
-		requireThat(d.ok, "held generic digest");
-		const closure = [...held.closure, { digest: d.value, byteLength: bytes.length }].sort((a, b) =>
-				a.digest.localeCompare(b.digest)
-			),
-			cd = digestClosure(closure);
+		// Publication now reclaims the initial trust-only generation. Persist a
+		// distinct, unselected superseded row with the same genuine genesis pin
+		// and one additional generic blob to exercise full native union charging.
+		const id = (await import("@ts-drp/storage")).parseGenerationId("a".repeat(64));
+		requireThat(id.ok && !all.some((g) => g.generationId === id.value), "unselected generation id");
+		const pin = unhex(b.exactCanonicalPinnedGenesisTrustStateRecordBytes);
+		const generic = encodeCanonical({ kind: "test-owned-held-generic-bytes" });
+		const closure = [pin, generic]
+			.map((bytes) => {
+				const d = digestBlob(bytes);
+				requireThat(d.ok, "held generic digest");
+				if (!image.blobs.some((row) => row.digest === d.value)) image.blobs.push({ digest: d.value, bytes });
+				image.promotions.push({ objectId: b.objectId, generationId: id.value, digest: d.value });
+				return { digest: d.value, byteLength: bytes.length };
+			})
+			.sort((a, b) => a.digest.localeCompare(b.digest));
+		const cd = digestClosure(closure);
 		requireThat(cd.ok, "held generic closure");
-		image.generations.find((r) => r.generationId === held.generationId)!.record = encodeGenerationRecordV1({
-			...held,
-			closure,
-			closureDigest: cd.value,
+		image.generations.push({
+			objectId: b.objectId,
+			generationId: id.value,
+			record: encodeGenerationRecordV1({
+				objectId: l.objectId,
+				generationId: id.value,
+				baseExpectedHead: { kind: "none", objectId: l.objectId },
+				state: "Superseded",
+				closure,
+				closureDigest: cd.value,
+			}),
 		});
-		image.blobs.push({ digest: d.value, bytes });
-		image = editRefs(image, new Map());
 		await port.replace(image);
 		return { nativeGeneric: true };
 	}

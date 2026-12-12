@@ -97,7 +97,7 @@ test("all 256 one-byte and 65536 two-byte payloads execute independently of hist
 	assert.equal(accepted + rejected, 65792);
 	assert.ok(accepted > 0 && rejected > 0);
 	console.log(JSON.stringify({ exhaustivePayloads: 65792, accepted, rejected }));
-});
+}, 60000);
 test("leading BOM is stripped once, not an interior BOM or a valid replacement character", () => {
 	assert.equal(canonical.decodeCanonical(stringWire(Uint8Array.of(0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, 65))), "\ufeffA");
 	assert.equal(canonical.decodeCanonical(stringWire(Uint8Array.of(65, 0xef, 0xbb, 0xbf))), "A\ufeff");

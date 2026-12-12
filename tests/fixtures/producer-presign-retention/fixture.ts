@@ -21,6 +21,7 @@ import { createBrowserSnapshotQuarantineStore } from "../../../packages/storage-
 import { createNodeSnapshotQuarantineStore } from "../../../packages/storage-node/src/snapshot-transfer.js";
 import {
 	type GenuineCreatorAdoptionFixtureModules,
+	type GenuineCreatorAdoptionFixtureOptions,
 	type PreparedGenuineCreatorAdoptionFixture,
 	prepareGenuineCreatorAdoptionFixture,
 } from "../phase-6a-v3/creator-adoption-contract.js";
@@ -186,6 +187,7 @@ export function observeIndexedDb(emit: (operation: Operation) => void): {
 	let sealDatabase: string | undefined;
 	const strict: { requested: string; reported: string; database: string }[] = [];
 	const transaction = IDBDatabase.prototype.transaction;
+	const openKeyCursor = IDBObjectStore.prototype.openKeyCursor;
 	const put = IDBObjectStore.prototype.put;
 	const add = IDBObjectStore.prototype.add;
 	const remove = IDBObjectStore.prototype.delete;
@@ -196,10 +198,6 @@ export function observeIndexedDb(emit: (operation: Operation) => void): {
 			strict.push({ requested: args[2].durability, reported: result.durability, database: this.name });
 		if (this.name === sealDatabase) {
 			const names = Array.from(result.objectStoreNames).sort();
-			// This exact readonly transaction is the real internal openSnapshot enrollment call.
-			if (result.mode === "readonly" && names.join(",") === "signerState,voteOutbox") {
-				emit({ lane: "seal", name: "enrollment-call" });
-			}
 			if (result.mode === "readwrite") emit({ lane: "seal", name: "write-transaction", detail: names });
 		}
 		return result;
@@ -209,6 +207,18 @@ export function observeIndexedDb(emit: (operation: Operation) => void): {
 		const row = value !== null && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
 		emit({ lane: "seal", name: `${store.name}:${method}`, detail: { phase: row?.phase, epoch: row?.epoch } });
 	}
+	// Enrollment reads the epoch's outbox keys under the full native reservation.
+	// A read-only transaction alone can also be a different signing observation.
+	IDBObjectStore.prototype.openKeyCursor = function (...args): IDBRequest<IDBCursor | null> {
+		if (
+			this.transaction.db.name === sealDatabase &&
+			this.name === "voteOutbox" &&
+			this.transaction.mode === "readonly" &&
+			args[0] != null
+		)
+			emit({ lane: "seal", name: "enrollment-call" });
+		return Reflect.apply(openKeyCursor, this, args);
+	};
 	IDBObjectStore.prototype.put = function (...args): IDBRequest<IDBValidKey> {
 		observeWrite(this, "put", args[0]);
 		return Reflect.apply(put, this, args) as IDBRequest<IDBValidKey>;
@@ -232,6 +242,7 @@ export function observeIndexedDb(emit: (operation: Operation) => void): {
 		},
 		restore: (): void => {
 			IDBDatabase.prototype.transaction = transaction;
+			IDBObjectStore.prototype.openKeyCursor = openKeyCursor;
 			IDBObjectStore.prototype.put = put;
 			IDBObjectStore.prototype.add = add;
 			IDBObjectStore.prototype.delete = remove;
@@ -273,6 +284,7 @@ export async function openProducerFixture(input: {
 	readonly adapter: AdapterRuntime;
 	readonly recoveryLimits?: SnapshotRecoveryLimits;
 	readonly primaryFilename?: string;
+	readonly beforeCloseBinding?: GenuineCreatorAdoptionFixtureOptions["beforeCloseBinding"];
 	readonly modules?: GenuineCreatorAdoptionFixtureModules;
 }): Promise<ProducerFixture> {
 	const directory = input.primaryFilename === undefined ? mkdtempSync(join(tmpdir(), "producer-presign-")) : undefined;
@@ -362,6 +374,7 @@ export async function openProducerFixture(input: {
 	};
 	try {
 		prepared = await prepareGenuineCreatorAdoptionFixture({
+			...(input.beforeCloseBinding === undefined ? {} : { beforeCloseBinding: input.beforeCloseBinding }),
 			...(input.modules === undefined ? {} : { modules: input.modules }),
 			createSnapshotStore: () => Promise.resolve(observed),
 			onCloseObservation: (event) => emit({ lane: "close", name: "observation", detail: event }),

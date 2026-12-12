@@ -1,11 +1,12 @@
 // Bounded, source-hashed pending-floor authority adjunct checks. A negative control
 // passes only on an actual counterexample, never a timeout or translation error.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { checkerInputs, sha, watchdog } from "./checker-inputs.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const mode = process.argv[2] ?? "all";
@@ -14,17 +15,12 @@ const dir = process.env.PENDING_FLOOR_LOGS ?? mkdtempSync(resolve(tmpdir(), "pen
 mkdirSync(dir, { recursive: true });
 const formal = "packages/protocol-v3/formal/";
 const model = formal + "pending-floor-ephemeral.qnt";
-const watchdog = formal + "settlement-replacement-retirement-mutations/run-check.mjs";
 const quint = resolve(root, "node_modules/.bin/quint");
-const sha = (file) =>
-	createHash("sha256")
-		.update(readFileSync(resolve(root, file)))
-		.digest("hex");
 // Inspected source identities are evidence provenance, not TS/native refinement.
 const sourceHashes = Object.fromEntries(
 	[
 		model,
-		watchdog,
+		...checkerInputs,
 		formal + "check-pending-floor.mjs",
 		"packages/node/src/v3-live.ts",
 		"packages/node/src/v3-room.ts",
@@ -144,7 +140,7 @@ for (const test of selectedCases) {
 						: code === 124
 							? "timeout"
 							: "error";
-	const inputHashes = Object.fromEntries([test.args[0], watchdog].map((file) => [file, sha(file)]));
+	const inputHashes = Object.fromEntries([test.args[0], ...checkerInputs].map((file) => [file, sha(file)]));
 	const result = { ...test, inputHashes, code, got, seconds: Math.round((Date.now() - started) / 1000), log };
 	results.push(result);
 	const unchanged = Object.entries(sourceHashes).every(([file, hash]) => sha(file) === hash);

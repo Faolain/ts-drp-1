@@ -140,9 +140,16 @@ function header(value: unknown, key: IDBValidKey, objectId: string, epoch: numbe
 		decoded.manifest.objectId === objectId && decoded.manifest.epoch === epoch && decoded.manifest.anchor === row.anchor
 	);
 	requireShape(row.totalBytes === decoded.manifest.totalBytes && row.chunkCount === decoded.chunks.length);
+	// Retirement facts compare the canonical scope and the exact stored incarnation.
+	const scope = snapshotQuarantineContract.captureScope({
+		anchor: decoded.manifest.anchor,
+		epoch: decoded.manifest.epoch,
+		manifestDigest: decoded.manifestDigest,
+		objectId: decoded.manifest.objectId,
+	});
 	const descriptors = snapshotQuarantineContract.captureRecoveryDescriptorCarrier(
 		row.descriptors,
-		{ objectId, epoch, anchor: row.anchor, manifestDigest: row.manifestDigest },
+		scope,
 		row.incarnation
 	).chunks;
 	requireShape(Array.isArray(descriptors) && descriptors.length === decoded.chunks.length);
@@ -159,12 +166,7 @@ function header(value: unknown, key: IDBValidKey, objectId: string, epoch: numbe
 		declaration: {
 			chunks: decoded.chunks,
 			exactCanonicalManifestBytes: decoded.exactCanonicalManifestBytes,
-			scope: {
-				anchor: decoded.manifest.anchor,
-				epoch: decoded.manifest.epoch,
-				manifestDigest: decoded.manifestDigest,
-				objectId: decoded.manifest.objectId,
-			},
+			scope,
 			totalBytes: decoded.manifest.totalBytes as number,
 		},
 		incarnation: row.incarnation,

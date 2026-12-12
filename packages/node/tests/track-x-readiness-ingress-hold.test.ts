@@ -195,8 +195,9 @@ describe("readiness ingress hold: arrivals wait outside the FIFO", () => {
 		// A FIFO task queued after the held arrivals (the job's own maintenance slot, a local
 		// issue) runs while they wait: nothing in the FIFO waits on the hold.
 		const order: string[] = [];
-		await f.task(f.registration, () => async () => {
+		await f.task(f.registration, () => (): Promise<void> => {
 			order.push("fifo-task");
+			return Promise.resolve();
 		});
 		expect(order).toEqual(["fifo-task"]);
 		expect(f.decoded).toEqual([]);
@@ -218,7 +219,7 @@ describe("readiness ingress hold: arrivals wait outside the FIFO", () => {
 		const f = plane();
 		const earlier = deferred();
 		const order: string[] = [];
-		const queued = f.task(f.registration, () => async () => {
+		const queued = f.task(f.registration, () => async (): Promise<void> => {
 			await earlier.promise;
 			order.push("earlier-task");
 		});
@@ -271,7 +272,7 @@ describe("readiness ingress hold: the closing gate", () => {
 		// The entered boundary holds its FIFO slot; the arrival queues behind it.
 		const boundary = plane();
 		const slot = deferred();
-		const boundarySlot = boundary.task(boundary.registration, () => async () => {
+		const boundarySlot = boundary.task(boundary.registration, () => async (): Promise<void> => {
 			await slot.promise;
 			boundary.registration.blueprintClosing = false;
 			boundary.registration.readinessMaintenanceEntered = false;
@@ -330,13 +331,17 @@ describe("readiness ingress hold: the bounded input pool", () => {
 	 * @param count - The number of arrivals to send.
 	 * @returns The logs, decodes and counters at the moment the pool is full, and after.
 	 */
-	async function fill(block: "hold" | "busy-fifo", maxPendingBytes: number, count: number) {
+	async function fill(
+		block: "hold" | "busy-fifo",
+		maxPendingBytes: number,
+		count: number
+	): Promise<{ full: { logs: string[]; jobs: number; bytes: number }; decoded: number; after: number }> {
 		const f = plane(maxPendingBytes);
 		const busy = deferred();
 		let release = (_successful: boolean): void => busy.resolve();
 		let busyTask: Promise<void> | undefined;
 		if (block === "hold") release = await f.hold(f.registration);
-		else busyTask = f.task(f.registration, () => () => busy.promise);
+		else busyTask = f.task(f.registration, () => (): Promise<void> => busy.promise);
 		const arrivals = Array.from({ length: count }, (_, index) => f.enqueue(f.registration, { id: index, bytes: 10 }));
 		await settle();
 		const full = {
@@ -417,11 +422,11 @@ describe("readiness ingress hold: release on every path", () => {
 			const calls: string[] = [];
 			const handle = {};
 			const owner = {
-				holdIngressForReadiness: async () => {
+				holdIngressForReadiness: (): Promise<(successful: boolean) => number> => {
 					calls.push("hold");
-					return (successful: boolean): number => calls.push(`release:${successful}`);
+					return Promise.resolve((successful: boolean): number => calls.push(`release:${successful}`));
 				},
-				prepareOrdinaryReadiness: async () => {
+				prepareOrdinaryReadiness: async (): Promise<void> => {
 					calls.push("prepare");
 					await Promise.resolve();
 					await job();
@@ -450,9 +455,11 @@ describe("readiness ingress hold: release on every path", () => {
 		const calls: string[] = [];
 		const handle = {};
 		const owner = {
-			holdIngressForReadiness: () => Promise.reject(new TypeError("creator readiness ingress hold is unavailable")),
-			prepareOrdinaryReadiness: async () => {
+			holdIngressForReadiness: (): Promise<never> =>
+				Promise.reject(new TypeError("creator readiness ingress hold is unavailable")),
+			prepareOrdinaryReadiness: (): Promise<void> => {
 				calls.push("prepare");
+				return Promise.resolve();
 			},
 		};
 		const prepare = load(closeTree, ["prepareCreatorOrdinaryReadiness"], {

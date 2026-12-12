@@ -317,7 +317,7 @@ describe.skipIf(!sourceExists)("Phase 0b RFC 9162-style CT Merkle contract", () 
 			if (inputs.length === 0) return nobleSha256(new Uint8Array());
 			const leaves = inputs.map(nobleLeaf);
 			const range = (start: number, length: number): Uint8Array => {
-				if (length === 1) return leaves[start]!;
+				if (length === 1) return leaves[start];
 				const split = 2 ** Math.floor(Math.log2(length - 1));
 				return nobleNode(range(start, split), range(start + split, length - split));
 			};
@@ -342,7 +342,7 @@ describe.skipIf(!sourceExists)("Phase 0b RFC 9162-style CT Merkle contract", () 
 			expect(tree.root.buffer.byteLength).toBe(32);
 
 			const acc = new module.CompactMerkleAccumulator();
-			for (const leaf of inputs) acc.append(leaf);
+			for (const leaf of inputs) await acc.append(leaf);
 			const accRoot = await acc.root();
 			expect(accRoot).toEqual(expected);
 			expect(Object.getPrototypeOf(accRoot)).toBe(Uint8Array.prototype);
@@ -351,7 +351,7 @@ describe.skipIf(!sourceExists)("Phase 0b RFC 9162-style CT Merkle contract", () 
 				const sampleIndices = [...new Set([0, 1, Math.floor(size / 2), size - 1].filter((idx) => idx < size))];
 				for (const idx of sampleIndices) {
 					const proof = await module.inclusionProof(tree, idx);
-					expect(await module.verifyInclusion(inputs[idx]!, proof, expected)).toBe(true);
+					expect(await module.verifyInclusion(inputs[idx], proof, expected)).toBe(true);
 				}
 			}
 		}

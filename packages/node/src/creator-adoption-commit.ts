@@ -37,8 +37,8 @@ import type {
 } from "./internal/creator-closed-rollback-data.js";
 import { completeCreatorSuccessorLiveMaterial } from "./internal/creator-successor-live.js";
 import {
-	inspectCreatorTransitionAdvance,
 	inspectCreatorCheckpointTransition,
+	inspectCreatorTransitionAdvance,
 	resolveCreatorCheckpointAttachment,
 	resolveCreatorForwardPromotion,
 	type VerifiedCreatorCheckpointAttachment,
@@ -922,15 +922,19 @@ async function nominatedFuture(
 		primary = error;
 		throw error;
 	} finally {
-		try {
-			await current.value.release();
-			// Received/installed snapshot-only sources have no whole AHE role reader to rebind.
-			if (submitted) await facts.promotion?.source.rebindAfterOwnedNomination?.(material, phase, current.value.control);
-		} catch (cleanup) {
-			if (primary !== undefined)
-				throw new AggregateError([primary, cleanup], "creator native nomination readback failed", { cause: primary });
-			throw cleanup;
-		}
+		const releaseNomination = async (): Promise<void> => {
+			try {
+				await current.value.release();
+				// Received/installed snapshot-only sources have no whole AHE role reader to rebind.
+				if (submitted)
+					await facts.promotion?.source.rebindAfterOwnedNomination?.(material, phase, current.value.control);
+			} catch (cleanup) {
+				if (primary !== undefined)
+					throw new AggregateError([primary, cleanup], "creator native nomination readback failed", { cause: primary });
+				throw cleanup;
+			}
+		};
+		await releaseNomination();
 	}
 }
 

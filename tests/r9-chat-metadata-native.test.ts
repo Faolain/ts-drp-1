@@ -6,16 +6,18 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
+import { shippingChatGenesis } from "./fixtures/shipping-chat-admission.js";
+import { captureShippingChatOperation, SHIPPING_CHAT_STATE_LIMITS } from "../examples/chat/src/v3-chat-application.js";
 import {
-	captureShippingChatOperation,
-	createShippingChatAdmissionPolicy,
-	restoreShippingChatState,
-	SHIPPING_CHAT_STATE_LIMITS,
-	shippingChatCanonicalStateBytes,
-} from "../examples/chat/src/v3-chat-application.js";
+	createShippingChatCapacityAdmissionPolicy,
+	restoreShippingChatCapacityState,
+	shippingChatCapacityStateBytes,
+} from "../examples/chat/src/v3-chat-capacity.js";
 
 const alice = "a".repeat(64),
 	bob = "b".repeat(64);
+const scope = shippingChatGenesis([alice, bob]);
+const genesis = restoreShippingChatCapacityState(scope.exactCanonicalGenesisStateBytes);
 const send = (id = "immutable-1", text = "棋 ♟ café", displayTimeMs = 1791662400000) =>
 	Object.freeze({ action: "message" as const, clientOperationId: id, displayTimeMs, text });
 const entry = (author = alice, operation = send()) =>
@@ -38,7 +40,7 @@ describe("shipping Chat metadata/identity narrow native component", () => {
 		expect(() => captureShippingChatOperation(send(), "peer-id-is-not-wire-authority")).toThrow();
 	});
 	it("exact retries reserve under authenticated author; conflicting immutable fields refuse before commit", () => {
-		const policy = createShippingChatAdmissionPolicy();
+		const policy = createShippingChatCapacityAdmissionPolicy(scope);
 		const first = policy.reserve(send(), { author: alice });
 		expect(first.kind).toBe("fresh");
 		if (first.kind !== "fresh") throw new TypeError("expected reservation");
@@ -56,7 +58,7 @@ describe("shipping Chat metadata/identity narrow native component", () => {
 		expect(policy.reserve(send()).kind).toBe("rejected");
 	});
 	it("joins reservations: releasing one exact retry cannot release another's retained identity", () => {
-		const policy = createShippingChatAdmissionPolicy();
+		const policy = createShippingChatCapacityAdmissionPolicy(scope);
 		const first = policy.reserve(send(), { author: alice }),
 			second = policy.reserve(send(), { author: alice });
 		if (first.kind !== "fresh" || second.kind !== "fresh") throw new TypeError("expected reservations");
@@ -73,16 +75,19 @@ describe("shipping Chat metadata/identity narrow native component", () => {
 			const filename = join(directory, "native.sqlite");
 			db = new DatabaseSync(filename);
 			db.exec("CREATE TABLE snapshot (id INTEGER PRIMARY KEY, bytes BLOB NOT NULL)");
-			const state = [entry(alice), entry(bob)];
-			const exactBytes = shippingChatCanonicalStateBytes(state);
+			const state = { ...genesis, messages: [entry(alice), entry(bob)] };
+			const exactBytes = shippingChatCapacityStateBytes(state);
 			db.prepare("INSERT INTO snapshot (id, bytes) VALUES (?, ?)").run(1, exactBytes);
 			db.close();
 			db = new DatabaseSync(filename, { readOnly: true });
 			const row = db.prepare("SELECT bytes FROM snapshot WHERE id = ?").get(1);
 			if (!(row?.bytes instanceof Uint8Array)) throw new TypeError("native snapshot missing");
 			expect(compareBytes(row.bytes, exactBytes)).toBe(0);
-			expect(restoreShippingChatState(row.bytes)).toEqual(state);
-			const policy = createShippingChatAdmissionPolicy({ authenticatedApplicationStateBytes: row.bytes });
+			expect(restoreShippingChatCapacityState(row.bytes)).toEqual(state);
+			const policy = createShippingChatCapacityAdmissionPolicy({
+				...scope,
+				authenticatedApplicationStateBytes: row.bytes,
+			});
 			expect(policy.reserve(send(), { author: alice }).kind).toBe("fresh");
 			expect(policy.reserve(send("immutable-1", "changed"), { author: alice }).kind).toBe("conflict");
 			expect(policy.reserve(send("independent-2"), { author: alice }).kind).toBe("fresh");
@@ -107,22 +112,25 @@ describe("shipping Chat metadata/identity narrow native component", () => {
 			}
 		}
 		const exact = send("limit", "x".repeat(low));
-		expect(shippingChatCanonicalStateBytes([entry(alice, exact)]).byteLength).toBe(32768);
+		expect(encodeCanonical([entry(alice, exact)]).byteLength).toBe(32768);
 		expect(captureShippingChatOperation(exact, alice)).toEqual(exact);
 		expect(() => captureShippingChatOperation(send("limit", "x".repeat(low + 1)), alice)).toThrow();
 		expect(() => captureShippingChatOperation(send("limit", "棋".repeat(low)), alice)).toThrow();
 		expect(
-			createShippingChatAdmissionPolicy().reserve(send("limit", "x".repeat(low + 1)), { author: alice }).kind
+			createShippingChatCapacityAdmissionPolicy(scope).reserve(send("limit", "x".repeat(low + 1)), { author: alice })
+				.kind
 		).toBe("rejected");
 		expect(encodeCanonical([entry(alice, send("limit", "x".repeat(low + 1)))]).byteLength).toBe(32769);
 	});
 	it("rejects duplicate/conflicting snapshot identities, noncanonical order and unrecognized metadata", () => {
-		expect(() => shippingChatCanonicalStateBytes([entry(), entry()])).toThrow();
-		expect(() => shippingChatCanonicalStateBytes([entry(bob), entry(alice)])).toThrow();
-		expect(() => shippingChatCanonicalStateBytes([{ ...entry(), transportPeerId: "untrusted" }])).toThrow();
+		expect(() => shippingChatCapacityStateBytes({ ...genesis, messages: [entry(), entry()] })).toThrow();
+		expect(() => shippingChatCapacityStateBytes({ ...genesis, messages: [entry(bob), entry(alice)] })).toThrow();
+		expect(() =>
+			shippingChatCapacityStateBytes({ ...genesis, messages: [{ ...entry(), transportPeerId: "untrusted" }] })
+		).toThrow();
 	});
 	it("reserves batches atomically with exact metadata; a later conflicting entry cannot retain the first", () => {
-		const policy = createShippingChatAdmissionPolicy();
+		const policy = createShippingChatCapacityAdmissionPolicy(scope);
 		const batch = Object.freeze({
 			action: "applicationBatch",
 			batch: {
@@ -151,7 +159,11 @@ describe("shipping Chat metadata/identity narrow native component", () => {
 		};
 		expect(encodeCanonical(batch).byteLength).toBeLessThan(65_536);
 		expect(encodeCanonical([entry(alice, operation), entry(alice, operation)]).byteLength).toBeGreaterThan(32_768);
-		const policy = createShippingChatAdmissionPolicy();
+		// Give the writer the full ledger so a single large message fits its entitlement.
+		const policy = createShippingChatCapacityAdmissionPolicy(shippingChatGenesis([alice]));
+		const single = policy.reserve(operation, { author: alice });
+		expect(single.kind).toBe("fresh");
+		if (single.kind === "fresh") single.release();
 		expect(policy.reserve(batch, { author: alice }).kind).toBe("rejected");
 		expect(policy.reserve(send("large-exact-retry", "different later command"), { author: alice }).kind).toBe("fresh");
 	});

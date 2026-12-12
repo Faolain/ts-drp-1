@@ -3,8 +3,8 @@ import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type * as Live from "@ts-drp/node/v3-live";
 import { creatorSourceExpiryFields } from "@ts-drp/protocol-v3/internal/creator-source-expiry";
 import {
-	withAuthoredSourceExpirySigningRequest,
 	type OwnedSigningRequest,
+	withAuthoredSourceExpirySigningRequest,
 } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +22,7 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 	const actual = await importOriginal<typeof Live>();
 	return {
 		...actual,
-		consumeOwnedCreatorSourceExpirySigningRequest(request: unknown) {
+		consumeOwnedCreatorSourceExpirySigningRequest(request: unknown): unknown {
 			if (request !== null && typeof request === "object" && admitted.has(request)) {
 				const value = admitted.get(request);
 				admitted.delete(request);
@@ -41,7 +41,7 @@ afterEach(async () => {
 	for (const directory of directories) rmSync(directory, { recursive: true, force: true });
 	directories.clear();
 });
-async function session() {
+async function session(): ReturnType<ReturnType<typeof createNodeV3RoomStorageHost>["acquireLocalSession"]> {
 	const directory = mkdtempSync(join(tmpdir(), "source-expiry-host-"));
 	directories.add(directory);
 	const host = createNodeV3RoomStorageHost({
@@ -114,8 +114,8 @@ it("signs an admitted expiry only with the owned key inside the owner turn", asy
 	// The owner revokes during its own turn: no signature is delivered.
 	await expect(
 		lease.signing.signRequest(
-			admit(bytes, lease.signing.publicKeyBytes, async () => {
-				throw new TypeError("creator source expiry original owner is revoked");
+			admit(bytes, lease.signing.publicKeyBytes, () => {
+				return Promise.reject(new TypeError("creator source expiry original owner is revoked"));
 			})
 		)
 	).rejects.toThrow("original owner is revoked");

@@ -70,7 +70,8 @@ export class ExactBytesMemo<V> {
 			this.#buckets.delete(key);
 		} else bucket = [];
 		if (bucket.length >= BUCKET_ENTRIES) {
-			const dropped = bucket.shift()!;
+			const dropped = bucket.shift();
+			if (dropped === undefined) throw new Error("Empty memo bucket");
 			this.#entries--;
 			this.#bytes -= dropped.bytes.byteLength;
 		}
@@ -79,8 +80,11 @@ export class ExactBytesMemo<V> {
 		this.#entries++;
 		this.#bytes += length;
 		while (this.#entries > this.#maxEntries || this.#bytes > this.#maxBytes) {
-			const [oldestKey, oldest] = this.#buckets.entries().next().value!;
-			const dropped = oldest.shift()!;
+			const entry = this.#buckets.entries().next();
+			if (entry.done) throw new Error("Missing memo bucket");
+			const [oldestKey, oldest] = entry.value;
+			const dropped = oldest.shift();
+			if (dropped === undefined) throw new Error("Empty memo bucket");
 			this.#entries--;
 			this.#bytes -= dropped.bytes.byteLength;
 			if (oldest.length === 0) this.#buckets.delete(oldestKey);
@@ -111,7 +115,7 @@ function fingerprint(bytes: Uint8Array): string {
 	let h1 = 0x811c9dc5 ^ length,
 		h2 = 0x01000193 ^ Math.imul(length, 0x9e3779b1);
 	const mix = (index: number): void => {
-		const byte = bytes[index]!;
+		const byte = bytes[index];
 		h1 = Math.imul(h1 ^ byte, 0x01000193);
 		h2 = Math.imul(h2 ^ (byte + index), 0x85ebca6b) ^ (h2 >>> 13);
 	};

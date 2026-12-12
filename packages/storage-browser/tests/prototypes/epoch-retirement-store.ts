@@ -1,3 +1,4 @@
+import { required } from "../fixtures/requirements.js";
 /**
  * Opt-in, UNWIRED single-database epoch retirement store (Track R2, Step 4
  * mechanism). It is a prototype kept under tests/: it is typechecked and
@@ -72,6 +73,8 @@ export interface RetainedBlobInput {
 
 export type RowClass = "retire" | "block" | "malformed";
 
+type ClassifyRow = (bytes: Uint8Array, key: RetainedRowKey) => RowClass;
+
 export interface RetirementOwnerDecision {
 	readonly owner: string;
 	/** Retire this owner's rows with epoch <= through (subject to classification). */
@@ -79,7 +82,7 @@ export interface RetirementOwnerDecision {
 	/** Reviewed bound on rows read for this owner in one retirement. */
 	readonly cap: number;
 	/** Owner policy over exact bytes (for example issuance: only paired, published rows retire). */
-	readonly classify: (bytes: Uint8Array, key: RetainedRowKey) => RowClass;
+	readonly classify: ClassifyRow;
 }
 
 export interface RetirementRewrite {
@@ -136,13 +139,15 @@ export type RetirementOutcome =
 	  }
 	| { readonly kind: "refused"; readonly reason: RetirementRefusal; readonly detail: string };
 
+type VerifyRow = (bytes: Uint8Array, key: RetainedRowKey) => boolean;
+
 export interface OpenVerification {
 	/** Exact verified head bytes the caller expects (host floor + verified chain). */
 	readonly head: Uint8Array;
 	readonly protectedFrom: number;
 	readonly owners: readonly string[];
 	/** Re-verify one retained row against verified facts; false fails the open closed. */
-	readonly verifyRow: (bytes: Uint8Array, key: RetainedRowKey) => boolean;
+	readonly verifyRow: VerifyRow;
 	/** Bound on rows read per owner while verifying. */
 	readonly cap: number;
 	readonly blobCap: number;
@@ -196,13 +201,17 @@ interface ReceiptRecord {
 	readonly digest: Uint8Array;
 }
 
+type DigestBytes = (bytes: Uint8Array) => Uint8Array;
+
+type ObserveStep = (step: RetirementStep | MigrationStep) => void;
+
 export interface EpochRetirementStoreOptions {
 	readonly databaseName: string;
 	readonly floor: EpochRetirementFloorPort;
 	/** Synchronous digest used for verify-on-arrival of blobs and for migration receipts. */
-	readonly digest: (bytes: Uint8Array) => Uint8Array;
+	readonly digest: DigestBytes;
 	/** Step observer. A throw aborts at that step; tests use it to model process death there. */
-	readonly observe?: (step: RetirementStep | MigrationStep) => void;
+	readonly observe?: ObserveStep;
 }
 
 export function rowKeyText(key: RetainedRowKey): string {
@@ -276,8 +285,8 @@ const NO_MARK: MarkRecord = Object.freeze({ fence: NONE, drained: NONE, revision
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
 	return new Promise((resolve, reject) => {
-		req.onsuccess = () => resolve(req.result);
-		req.onerror = () => reject(req.error ?? new Error("IndexedDB request failed"));
+		req.onsuccess = (): void => resolve(req.result);
+		req.onerror = (): void => reject(req.error ?? new Error("IndexedDB request failed"));
 	});
 }
 
@@ -324,16 +333,16 @@ function openDatabase(
 ): Promise<IDBDatabase> {
 	return new Promise((resolve, reject) => {
 		const open = indexedDB.open(name, version);
-		open.onupgradeneeded = () => {
+		open.onupgradeneeded = (): void => {
 			try {
-				upgrade?.(open.result, open.transaction!);
+				upgrade?.(open.result, required(open.transaction, "upgrade transaction"));
 			} catch (cause) {
 				open.transaction?.abort();
 				reject(cause);
 			}
 		};
-		open.onsuccess = () => resolve(open.result);
-		open.onerror = () => reject(open.error ?? new Error("IndexedDB open failed"));
+		open.onsuccess = (): void => resolve(open.result);
+		open.onerror = (): void => reject(open.error ?? new Error("IndexedDB open failed"));
 	});
 }
 
@@ -348,7 +357,7 @@ export async function openEpochRetirementFloor(
 	const database = await openDatabase(databaseName, 1, (db) => {
 		db.createObjectStore("retiredThrough");
 	});
-	database.onversionchange = () => database.close();
+	database.onversionchange = (): void => database.close();
 	const scopeRange = (scope: string): IDBKeyRange => IDBKeyRange.bound([scope, ""], [scope, []]);
 	const collect = async (store: IDBObjectStore, scope: string): Promise<Record<string, number>> => {
 		const [keys, values] = await Promise.all([
@@ -366,10 +375,10 @@ export async function openEpochRetirementFloor(
 	};
 	return {
 		close: () => database.close(),
-		async read(scope) {
+		async read(scope): Promise<Record<string, number>> {
 			return collect(database.transaction("retiredThrough", "readonly").objectStore("retiredThrough"), scope);
 		},
-		async fence(scope, through) {
+		async fence(scope, through): Promise<Record<string, number>> {
 			for (const value of Object.values(through))
 				if (value !== NONE && !isEpoch(value)) throw new EpochRetirementError("INVALID_DECISION", "floor fence epoch");
 			const transaction = strictWrite(database, ["retiredThrough"]);
@@ -413,7 +422,7 @@ export class EpochRetirementStore {
 		this.#options = options;
 		// A newer schema (or a migration fence) closes this connection: a stale
 		// writer can never keep writing under an older format.
-		database.onversionchange = () => {
+		database.onversionchange = (): void => {
 			this.#closed = true;
 			database.close();
 		};
@@ -703,7 +712,7 @@ export class EpochRetirementStore {
 			if (outcome !== "complete") throw new EpochRetirementError("ABORTED", "retirement transaction aborted");
 			this.#observe("after-commit");
 		}
-		return result!;
+		return required(result, "retirement outcome");
 	}
 
 	#noteFloor(scope: string, floor: FloorFences): void {
@@ -899,7 +908,7 @@ export class EpochRetirementStore {
 			verified = 0;
 		const raise: string[] = [];
 		for (const owner of verification.owners) {
-			const mark = marks.get(owner)!;
+			const mark = required(marks.get(owner), "owner mark");
 			const ownerFloor = floorOf(floor, owner);
 			if (mark.fence > ownerFloor)
 				return {
@@ -911,7 +920,7 @@ export class EpochRetirementStore {
 				return { kind: "refused", reason: "CORRUPT", detail: `${owner} fence reaches the protected set` };
 			const fence = Math.max(mark.fence, ownerFloor);
 			if (ownerFloor > mark.fence) raise.push(owner);
-			const { values, keys } = rowsByOwner.get(owner)!;
+			const { values, keys } = required(rowsByOwner.get(owner), "owner rows");
 			for (let index = 0; index < values.length; index++) {
 				const key: unknown = keys[index];
 				const value: unknown = values[index];
@@ -1101,7 +1110,7 @@ export class EpochRetirementStore {
 		}
 		const rows: RetainedRowInput[] = [];
 		for (const store of source.stores) {
-			for (const [key, value] of image.get(store)!) {
+			for (const [key, value] of required(image.get(store), "legacy store image")) {
 				const carried = source.carry(store, key, value);
 				if (carried === undefined) continue;
 				if (
@@ -1129,6 +1138,12 @@ export class EpochRetirementStore {
 	}
 }
 
+type CarryLegacyRow = (store: string, key: IDBValidKey, value: unknown) => RetainedRowInput | undefined;
+
+type ReadLegacyMarks = (
+	image: ReadonlyMap<string, ReadonlyArray<readonly [IDBValidKey, unknown]>>
+) => Readonly<Record<string, number>>;
+
 export interface LegacyRetentionSource {
 	readonly databaseName: string;
 	readonly stores: readonly string[];
@@ -1139,11 +1154,9 @@ export interface LegacyRetentionSource {
 	 * retained bytes. undefined drops an unprotected row (retains less, deletes
 	 * nothing protected); a throw fails the whole migration closed.
 	 */
-	readonly carry: (store: string, key: IDBValidKey, value: unknown) => RetainedRowInput | undefined;
+	readonly carry: CarryLegacyRow;
 	/** Completed legacy retirement per JSON [scope, owner]; absent means -1 (retain everything). */
-	readonly marks: (
-		image: ReadonlyMap<string, ReadonlyArray<readonly [IDBValidKey, unknown]>>
-	) => Readonly<Record<string, number>>;
+	readonly marks: ReadLegacyMarks;
 }
 
 export type MigrationReport =
@@ -1176,7 +1189,7 @@ async function fenceLegacy(name: string, version: number): Promise<{ database: I
 	// Already fenced (a crash after step 1): reopen at its current version.
 	const probe = await openDatabase(name, version);
 	if (probe.objectStoreNames.contains(FENCE_STORE)) {
-		probe.onversionchange = () => probe.close();
+		probe.onversionchange = (): void => probe.close();
 		return { database: probe, version };
 	}
 	probe.close();
@@ -1184,15 +1197,15 @@ async function fenceLegacy(name: string, version: number): Promise<{ database: I
 		db.createObjectStore(FENCE_STORE);
 		transaction.objectStore(FENCE_STORE).put({ fencedFrom: version }, "fence");
 	});
-	database.onversionchange = () => database.close();
+	database.onversionchange = (): void => database.close();
 	return { database, version: version + 1 };
 }
 
 function deleteDatabase(name: string): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const deletion = indexedDB.deleteDatabase(name);
-		deletion.onsuccess = () => resolve();
-		deletion.onerror = () => reject(deletion.error ?? new Error("IndexedDB delete failed"));
+		deletion.onsuccess = (): void => resolve();
+		deletion.onerror = (): void => reject(deletion.error ?? new Error("IndexedDB delete failed"));
 	});
 }
 

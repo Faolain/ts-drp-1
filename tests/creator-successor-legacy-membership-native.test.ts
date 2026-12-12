@@ -1,9 +1,10 @@
-import { afterEach, expect, it } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
-import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
+import { afterEach, expect, it } from "vitest";
+
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
+import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
+import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 
 afterEach(async () => {
 	expect(await closeFixtures()).toEqual([]);
@@ -25,11 +26,11 @@ it("a sparse recipient installed from v1 material can retry and reopen persisted
 	// Genuine old wire shape: strip the new field and sign the complete v1 frame.
 	const legacy = {
 		...delivery.port,
-		open: async (...args: Parameters<typeof delivery.port.open>) => {
+		open: async (...args: Parameters<typeof delivery.port.open>): ReturnType<typeof delivery.port.open> => {
 			const stream = await delivery.port.open(...args);
 			return {
 				...stream,
-				read: async (...readArgs: Parameters<typeof stream.read>) => {
+				read: async (...readArgs: Parameters<typeof stream.read>): ReturnType<typeof stream.read> => {
 					const bytes = await stream.read(...readArgs);
 					let record: Record<string, unknown>;
 					try {

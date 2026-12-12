@@ -10,8 +10,20 @@ import path, { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
 
+import type {
+	SnapshotChunkProtocolPort,
+	SnapshotChunkProtocolStream,
+} from "../../../packages/network/src/snapshot-transfer.js";
 import { reopenCreatorSuccessorAdoption } from "../../../packages/node/src/creator-adoption-activate.js";
-
+import {
+	publishStagedCreatorSuccessorAdoption,
+	stageCreatorSuccessorAdoption,
+} from "../../../packages/node/src/creator-adoption-stage.js";
+import {
+	createCreatorSuccessorMaterialServer,
+	readCreatorSuccessorExport,
+	receiveCreatorSuccessorAdoption,
+} from "../../../packages/node/src/creator-adoption.js";
 import {
 	activateV3LivePlane,
 	bindV3BlueprintLivePlane,
@@ -19,35 +31,24 @@ import {
 	routeV3Ingress,
 	routeV3RetainedIngress,
 	type V3LocalIssueResult,
+	type V3OperationAdmissionPolicy,
 	type V3PlaneHandle,
 } from "../../../packages/node/src/v3-live.js";
+import { type AheDurableStore, parseStorageObjectId } from "../../../packages/storage/src/index.js";
 import { createNodeDurableIssuanceStore } from "../../../packages/storage-node/src/issuance.js";
 import { createNodeDurableLiveJournalStore } from "../../../packages/storage-node/src/live-journal.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
 import { createNodeSnapshotQuarantineStore } from "../../../packages/storage-node/src/snapshot-transfer.js";
-import {
-	createCreatorSuccessorMaterialServer,
-	readCreatorSuccessorExport,
-	receiveCreatorSuccessorAdoption,
-} from "../../../packages/node/src/creator-adoption.js";
-import {
-	stageCreatorSuccessorAdoption,
-	publishStagedCreatorSuccessorAdoption,
-} from "../../../packages/node/src/creator-adoption-stage.js";
-import { parseStorageObjectId, type AheDurableStore } from "../../../packages/storage/src/index.js";
-import type {
-	SnapshotChunkProtocolPort,
-	SnapshotChunkProtocolStream,
-} from "../../../packages/network/src/snapshot-transfer.js";
-import { ScriptedSnapshotChunkPort } from "../phase-4c-v3/snapshot-pull-transport.js";
+import { contract, hexBytes } from "../phase-3a0-v3/controlled-anchor-trust.js";
 import { createGenuinePreparedV3Fixture } from "../phase-3a1b-p3/live-fixture.js";
 import { fakeNetwork, recover } from "../phase-4b-v3/live-snapshot.js";
-import { contract, hexBytes } from "../phase-3a0-v3/controlled-anchor-trust.js";
+import { ScriptedSnapshotChunkPort } from "../phase-4c-v3/snapshot-pull-transport.js";
 import {
 	commitGenuineCreatorAdoptionFixture,
 	defaultCreatorAdoptionFixtureModules,
 	openGenuineCreatorAdoptionFixture,
 } from "../phase-6a-v3/creator-adoption-contract.js";
+import { requiredValue } from "../required-value.js";
 
 export const AUTHOR_FENCE_ACTION = "$drp.author-fence.v1";
 
@@ -88,11 +89,12 @@ export async function runNativeHistoricalReplacement(
 	const issuanceStore = createNodeDurableIssuanceStore({ primaryFilename: path.join(directory, "issuance.sqlite") });
 	const journal = createNodeDurableLiveJournalStore({ primaryFilename: path.join(directory, "journal.sqlite") });
 	const scope = { author: follower, objectId: original.objectId };
-	const signer = async (value: Uint8Array): Promise<Uint8Array> => ed25519.sign(value, hexBytes(followerSeed));
+	const signer = (value: Uint8Array): Promise<Uint8Array> =>
+		Promise.resolve(ed25519.sign(value, hexBytes(followerSeed)));
 	const admission = { refusals: 0, targetRefusals: 0, committed: 0, released: 0 };
 	let refuseRecipientOriginal = false;
-	const createOperationAdmissionPolicy = () => ({
-		reserve: (operation: Readonly<Record<string, unknown>>) => {
+	const createOperationAdmissionPolicy = (): V3OperationAdmissionPolicy => ({
+		reserve: (operation: Readonly<Record<string, unknown>>): ReturnType<V3OperationAdmissionPolicy["reserve"]> => {
 			if (refuseRecipientOriginal && operation.action === "add" && operation.value === 10) {
 				admission.targetRefusals++;
 				return { kind: "rejected" as const, reason: "capacity" as const };
@@ -103,11 +105,11 @@ export async function runNativeHistoricalReplacement(
 			}
 			return {
 				kind: "fresh" as const,
-				commit: () => {
+				commit: (): "committed" => {
 					admission.committed++;
 					return "committed" as const;
 				},
-				release: () => {
+				release: (): void => {
 					admission.released++;
 				},
 			};
@@ -225,7 +227,11 @@ export async function runNativeHistoricalReplacement(
 		const blueprintDigest = original.descriptor.blueprintDigest;
 		const settlementPolicy = {
 			blueprintDigest,
-			derive: (operations: readonly Readonly<Record<string, unknown>>[]) =>
+			derive: (
+				operations: readonly Readonly<Record<string, unknown>>[]
+			):
+				| { disposition: "transform"; operations: { action: string; value: number }[] }
+				| { disposition: "rebase"; operations: readonly Readonly<Record<string, unknown>>[] } =>
 				fallback
 					? { disposition: "transform" as const, operations: [{ action: "add", value: 99 }] }
 					: { disposition: "rebase" as const, operations },
@@ -240,7 +246,9 @@ export async function runNativeHistoricalReplacement(
 			stable,
 		});
 		if (!installedFloor.ok) throw new TypeError("historical native successor floor refused");
-		const openCurrent = (overrides: Partial<Parameters<typeof reopenCreatorSuccessorAdoption>[0]> = {}) =>
+		const openCurrent = (
+			overrides: Partial<Parameters<typeof reopenCreatorSuccessorAdoption>[0]> = {}
+		): ReturnType<typeof reopenCreatorSuccessorAdoption> =>
 			reopenCreatorSuccessorAdoption({
 				authenticationProfile: "creator-only",
 				author: follower,
@@ -432,8 +440,8 @@ export async function runNativeHistoricalReplacement(
 			});
 		}
 		if (remote)
-			await source.authorizeReplacement(async ({ digest }) =>
-				ed25519.sign(digest, hexBytes(contract.privateKeySeedHex))
+			await source.authorizeReplacement(({ digest }) =>
+				Promise.resolve(ed25519.sign(digest, hexBytes(contract.privateKeySeedHex)))
 			);
 		let signerCalls = 0;
 		const replacement = await source.issueReplacement({
@@ -508,7 +516,7 @@ export async function runNativeHistoricalReplacement(
 			});
 			recipientJournal = {
 				...rawRecipientJournal,
-				appendAccepted: async (input) => {
+				appendAccepted: async (input): ReturnType<typeof rawRecipientJournal.appendAccepted> => {
 					const outcome = await rawRecipientJournal.appendAccepted(input);
 					if (interruptNextReceived && input.sourceKind === "received" && outcome.ok && !outcome.idempotent) {
 						interruptNextReceived = false;
@@ -547,7 +555,8 @@ export async function runNativeHistoricalReplacement(
 				primaryFilename: path.join(directory, "recipient-snapshots.sqlite"),
 			});
 			const sink = vi.fn();
-			const receiverSigner = async (value: Uint8Array) => ed25519.sign(value, hexBytes(receiverSeed));
+			const receiverSigner = (value: Uint8Array): Promise<Uint8Array> =>
+				Promise.resolve(ed25519.sign(value, hexBytes(receiverSeed)));
 			const ownBootstrap = recipientFixture.createRegisteredVertex({
 				authorSequence: 0,
 				dependencies: [original.anchorDigest],
@@ -619,18 +628,18 @@ export async function runNativeHistoricalReplacement(
 			});
 			recipientPort = {
 				localPeerId: "portable-recipient",
-				connectedPeers: () => ["portable-source"],
-				close: () => scripted.close(),
-				serve: (handler) => scripted.serve(handler),
-				open: async (peer) => {
+				connectedPeers: (): string[] => ["portable-source"],
+				close: (): Promise<void> => scripted.close(),
+				serve: (handler): (() => void) => scripted.serve(handler),
+				open: async (peer): Promise<SnapshotChunkProtocolStream> => {
 					const stream = await scripted.open(peer),
 						frames: Uint8Array[] = [];
 					let materialRequest = false;
 					return {
 						peerId: peer,
-						abort: (reason) => stream.abort(reason),
-						close: () => stream.close(),
-						read: async (maximum, request) => {
+						abort: (reason): void => stream.abort(reason),
+						close: (): Promise<void> => stream.close(),
+						read: async (maximum, request): Promise<Uint8Array> => {
 							if (!materialRequest) return stream.read(maximum, request);
 							request.signal.throwIfAborted();
 							const frame = frames.shift();
@@ -638,7 +647,7 @@ export async function runNativeHistoricalReplacement(
 								throw new TypeError("portable material frame invalid");
 							return frame;
 						},
-						write: async (bytes, request) => {
+						write: async (bytes, request): Promise<void> => {
 							const value = decodeCanonical(bytes) as Record<string, unknown>;
 							if (value.kind !== "creator-successor-material-request") return stream.write(bytes, request);
 							materialRequest = true;
@@ -677,7 +686,7 @@ export async function runNativeHistoricalReplacement(
 				capability: staged.capability,
 			});
 			if (published.ok !== true) throw new TypeError(`portable recipient publish refused:${JSON.stringify(published)}`);
-			await recipient.deactivate();
+			recipient.deactivate();
 			const floorScope = { objectId: original.objectId, pinnedGenesisAnchorDigest: original.anchorDigest };
 			const preparedFloor = await recipientFloor.begin({
 				scope: floorScope,
@@ -688,7 +697,7 @@ export async function runNativeHistoricalReplacement(
 				throw new TypeError("portable recipient target floor begin refused");
 			const advancedFloor = await recipientFloor.commit({ scope: floorScope, expected: preparedFloor.state });
 			if (!advancedFloor.ok) throw new TypeError("portable recipient target floor commit refused");
-			const openRecipient = () =>
+			const openRecipient = (): ReturnType<typeof reopenCreatorSuccessorAdoption> =>
 				reopenCreatorSuccessorAdoption({
 					authenticationProfile: "creator-only",
 					author: receiverAuthor,
@@ -698,57 +707,59 @@ export async function runNativeHistoricalReplacement(
 					exactCanonicalParametersCarrierBytes: original.exactCanonicalParametersCarrierBytes,
 					exactCanonicalPinnedGenesisBootstrapOperationBytes: encodeCanonical({ action: "add", value: 0 }),
 					expectedRoomHead: stable,
-					issuanceStore: recipientIssuance!,
-					liveJournalStore: recipientJournal!,
+					issuanceStore: requiredValue(recipientIssuance),
+					liveJournalStore: requiredValue(recipientJournal),
 					messageQueueManager: new MessageQueueManager<Message>({ logConfig: { level: "silent" } }),
 					networkNode: fakeNetwork(`portable-recipient-${crypto.randomUUID()}`),
 					onAdmittedVertex: sink,
 					pinnedGenesisAnchorDigest: original.anchorDigest,
 					signRegisteredVertexDigest: receiverSigner,
-					snapshotStore: recipientSnapshots!,
-					store: recipientStore!,
-					settlementFloor: recipientFloor!,
+					snapshotStore: requiredValue(recipientSnapshots),
+					store: requiredValue(recipientStore),
+					settlementFloor: requiredValue(recipientFloor),
 					settlementPolicy,
 					...(fallback ? { createOperationAdmissionPolicy } : {}),
 				});
 			const opened = await openRecipient();
 			if (!opened.ok) throw new TypeError(`portable recipient reopen refused:${JSON.stringify(opened)}`);
 			recipient = opened.handle;
-			const journalCount = () => {
+			const journalCount = (): number => {
 				const db = new DatabaseSync(path.join(directory, "recipient-journal.sqlite.drp-live-journal-v1.sqlite"), {
 					readOnly: true,
 				});
 				try {
 					return Number(
-						db
-							.prepare(
-								"SELECT count(*) AS n FROM accepted_entries WHERE object_id=? AND epoch=1 AND source_kind='received'"
-							)
-							.get(original.objectId)!.n
+						requiredValue(
+							db
+								.prepare(
+									"SELECT count(*) AS n FROM accepted_entries WHERE object_id=? AND epoch=1 AND source_kind='received'"
+								)
+								.get(original.objectId)
+						).n
 					);
 				} finally {
 					db.close();
 				}
 			};
-			const transfer = async (sequence: number) => {
+			const transfer = async (sequence: number): Promise<void> => {
 				const issued = await issuanceStore.readIssued(scope, sequence);
 				if (issued === null) throw new TypeError("portable carrier missing");
 				if (
 					!routeV3RetainedIngress(
-						recipient!,
+						requiredValue(recipient),
 						Message.create({
 							data: V3Envelope.encode({
 								canonicalPreimage: issued.envelope.canonicalPreimageBytes,
 								signature: issued.envelope.signature,
 							}).finish(),
-							objectId: recipient!.topic,
+							objectId: requiredValue(recipient).topic,
 							sender: "peer:source-bound-sender",
 							type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
 						})
 					)
 				)
 					throw new TypeError("portable route refused");
-				await recipient!.publishPending();
+				await requiredValue(recipient).publishPending();
 			};
 			let queued: Readonly<{ journal: number; sink: number }> | undefined;
 			let beforeReordered: Readonly<{ journal: number; sink: number }> | undefined;
@@ -763,22 +774,22 @@ export async function runNativeHistoricalReplacement(
 			await transfer(2);
 			const replacementRecord = await issuanceStore.readIssued(scope, 3);
 			if (replacementRecord === null) throw new TypeError("portable signed replacement missing");
-			const sendSigned = async (vertex: Readonly<Record<string, unknown>>, seed = followerSeed) => {
+			const sendSigned = async (vertex: Readonly<Record<string, unknown>>, seed = followerSeed): Promise<void> => {
 				const preimage = encodeCanonical(vertex),
 					signature = ed25519.sign(hashDomain("ts-drp/vertex/v3", preimage), hexBytes(seed));
 				if (
 					!routeV3RetainedIngress(
-						recipient!,
+						requiredValue(recipient),
 						Message.create({
 							data: V3Envelope.encode({ canonicalPreimage: preimage, signature }).finish(),
-							objectId: recipient!.topic,
+							objectId: requiredValue(recipient).topic,
 							sender: "peer:signed-negative-control",
 							type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
 						})
 					)
 				)
 					throw new TypeError("portable signed control route refused");
-				await recipient!.publishPending();
+				await requiredValue(recipient).publishPending();
 			};
 			const negativeResults: Record<string, Readonly<{ journal: number; sink: number }>> = {};
 			const reject = async (
@@ -786,7 +797,7 @@ export async function runNativeHistoricalReplacement(
 				mutate: (vertex: Record<string, unknown>, proof: Record<string, unknown>) => void,
 				seed = followerSeed,
 				creatorReselect = false
-			) => {
+			): Promise<void> => {
 				const vertex = decodeCanonical(replacementRecord.envelope.canonicalPreimageBytes) as Record<string, unknown>,
 					proof = vertex.settlementSource as Record<string, unknown>;
 				mutate(vertex, proof);
@@ -942,7 +953,7 @@ export async function runNativeHistoricalReplacement(
 			let interrupted: Readonly<Record<string, unknown>> | undefined;
 			if (interrupt) {
 				interrupted = { journal: journalCount() - before.journal, sink: sink.mock.calls.length - before.sink };
-				await recipient.deactivate();
+				recipient.deactivate();
 				const recoveredInterrupted = await openRecipient();
 				if (!recoveredInterrupted.ok)
 					throw new TypeError(`portable interrupted replay refused:${JSON.stringify(recoveredInterrupted)}`);
@@ -959,13 +970,13 @@ export async function runNativeHistoricalReplacement(
 				vertex.logicalTime = 7;
 				vertex.dependencies = [replacement.digest];
 			});
-			await recipient.deactivate();
+			recipient.deactivate();
 			const cold = await openRecipient();
 			if (!cold.ok) throw new TypeError(`portable recipient persisted reopen refused:${JSON.stringify(cold)}`);
 			recipient = cold.handle;
 			const continuation = await recipient.issueLocal({
 				operations: [{ logicalTime: 8, operation: { action: "add", value: 1 } }],
-				signRegisteredVertexDigest: async (value) => ed25519.sign(value, hexBytes(receiverSeed)),
+				signRegisteredVertexDigest: (value) => Promise.resolve(ed25519.sign(value, hexBytes(receiverSeed))),
 			});
 			remoteResult = {
 				accepted,
@@ -981,16 +992,16 @@ export async function runNativeHistoricalReplacement(
 		let localReopened = false;
 		let custodyRefusals: readonly unknown[] | undefined;
 		if (!remote && replacement.ok) {
-			await current.deactivate();
+			current.deactivate();
 			const foreignSeed = "44".repeat(32),
 				foreignAuthor = Buffer.from(ed25519.getPublicKey(hexBytes(foreignSeed))).toString("hex");
 			custodyRefusals = [
 				await openCurrent({
 					author: foreignAuthor,
-					signRegisteredVertexDigest: async (digest) => ed25519.sign(digest, hexBytes(foreignSeed)),
+					signRegisteredVertexDigest: (digest) => Promise.resolve(ed25519.sign(digest, hexBytes(foreignSeed))),
 				}),
 				await openCurrent({
-					signRegisteredVertexDigest: async (digest) => ed25519.sign(digest, hexBytes(foreignSeed)),
+					signRegisteredVertexDigest: (digest) => Promise.resolve(ed25519.sign(digest, hexBytes(foreignSeed))),
 				}),
 				await openCurrent({
 					issuanceStore: {

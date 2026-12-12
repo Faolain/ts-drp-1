@@ -46,7 +46,7 @@ beforeAll(async () => {
 		plugins: [
 			{
 				name: "existing-vite-raw-import",
-				setup(context) {
+				setup(context): void {
 					context.onResolve({ filter: /\?raw$/ }, ({ path, resolveDir }) => ({ path: resolve(resolveDir, path) }));
 					context.onLoad({ filter: /\?raw$/ }, ({ path }) => ({
 						contents: `export default ${JSON.stringify(readFileSync(path.slice(0, -4), "utf8"))};`,
@@ -89,7 +89,7 @@ describe("D.93.46b shared room contract", () => {
 	});
 
 	it("requires deterministic projection, a signed transport roster, and room-bound E1", () => {
-		const result = spawnSync("pnpm", ["exec", "tsc", "-p", typeContract, "--pretty", "false"], {
+		const result = spawnSync("pnpm", ["exec", "drp-tsc", "-p", typeContract, "--pretty", "false"], {
 			cwd: repositoryRoot,
 			encoding: "utf8",
 		});

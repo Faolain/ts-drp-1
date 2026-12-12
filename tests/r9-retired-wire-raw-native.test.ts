@@ -86,7 +86,7 @@ describe("raw retired wire causal native ingress", () => {
 	let prepared: GenuinePreparedV3Fixture;
 	let signedData: Uint8Array;
 	let signedVertex: ReturnType<GenuinePreparedV3Fixture["createRecoveryVertex"]>;
-	const rawOwners: (() => void)[] = [];
+	const rawOwners: (() => Promise<void>)[] = [];
 	let sequence = 0;
 	beforeAll(async () => {
 		sender = network();
@@ -106,7 +106,7 @@ describe("raw retired wire causal native ingress", () => {
 		}).finish();
 	}, 30_000);
 	afterAll(async () => {
-		for (const close of rawOwners.splice(0)) close();
+		await Promise.all(rawOwners.splice(0).map((close) => close()));
 		await Promise.allSettled([receiver?.stop(), sender?.stop(), prepared?.close()]);
 	});
 	async function sendRaw(bytes: Uint8Array): Promise<string> {
@@ -348,7 +348,8 @@ describe("raw retired wire causal native ingress", () => {
 			const id = `raw-wire-discovery-${sequence++}`;
 			expect(await sendRaw(outer([type], [new Uint8Array()], id))).toBe("closed");
 			await barrier();
-			expect(receiver.get(id)).toBeUndefined();
+			expect(receiver.messageQueueManager.hasQueue(id)).toBe(false);
+			expect(receiver["_roomNetwork"].activeObjectIds()).not.toContain(id);
 		}
 		expect(discovery.mock.calls.filter(([, message]) => [9, 10].includes(message.type))).toHaveLength(2);
 		discovery.mockRestore();

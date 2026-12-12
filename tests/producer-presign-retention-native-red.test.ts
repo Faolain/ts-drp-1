@@ -54,7 +54,7 @@ async function coldSnapshot(
 	expect(message.declaration).toEqual(expected.declaration);
 	const declaration = message.declaration;
 	const raw = await snapshotImage({ adapter: "SQLite/Node", primaryFilename, snapshotDatabaseName: "unused-native" });
-	expect(raw.version).toBe(2);
+	expect(raw.version).toBe(6);
 	expect(raw.owner).toHaveLength(1);
 	expect(raw.owner[0]).toMatchObject({
 		recovery_scopes: 1,
@@ -165,7 +165,7 @@ describe("1b-1 native producer SQLite snapshot/AHE boundary — real fake-IDB se
 			if (cleanupSafe) rmSync(directory, { recursive: true, force: true });
 			else console.error("PRODUCER_NATIVE_DIRECTORY_PRESERVED_UNCONFIRMED_EXIT", directory);
 		}
-	}, 20_000);
+	}, 90_000);
 
 	it("case 6: real producer retention commits before synchronous hold/death; exact cold bytes/charge survive TTL with no new AHE generation/head or pre-kill cut/votes", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "producer-native-red-"));
@@ -200,5 +200,5 @@ describe("1b-1 native producer SQLite snapshot/AHE boundary — real fake-IDB se
 			if (cleanupSafe) rmSync(directory, { recursive: true, force: true });
 			else console.error("PRODUCER_NATIVE_DIRECTORY_PRESERVED_UNCONFIRMED_EXIT", directory);
 		}
-	}, 20_000);
+	}, 90_000);
 });

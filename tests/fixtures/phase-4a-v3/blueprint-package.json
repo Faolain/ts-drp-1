@@ -3,7 +3,7 @@
 	"protocolMajor": 3,
 	"schemaVersion": 1,
 	"implementation": {
-		"artifactDigest": "ff0daee89bad3bc1704816cd86c4ec448b82d66024207613a39c819581abf31a",
+		"artifactDigest": "0c84373669bf8a469d64c7190176df6260036ee30e9c987fcc32d5728e5cf531",
 		"artifactId": "@example/phase-4a-blueprint@1.0.0",
 		"runtimeProfile": "ecmascript-2024-sync-v1"
 	},

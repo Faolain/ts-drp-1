@@ -1,23 +1,24 @@
-import { snapshotQuarantineContract, snapshotRetirementContract } from "@ts-drp/storage/snapshot-transfer";
-import { AHE_BOUNDED_READ_LIMITS, ROOM_HEAD_IMAGE_LIMITS } from "@ts-drp/storage";
-import { createSigningStorageCodec } from "@ts-drp/seal/internal/storage-port";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { resolveOwnedLocalSessionTerminalAdmission } from "@ts-drp/node/v3-room";
+import { createSigningStorageCodec } from "@ts-drp/seal/internal/storage-port";
+import { AHE_BOUNDED_READ_LIMITS, ROOM_HEAD_IMAGE_LIMITS } from "@ts-drp/storage";
+import { snapshotQuarantineContract, snapshotRetirementContract } from "@ts-drp/storage/snapshot-transfer";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
 import {
 	describeNodeDisposableSessionAccount,
-	resolveNodeDisposableSessionAccount,
 	type NodeDisposableSessionAccountLease,
 	type NodeRoomHeadAuthority,
-} from "../room-head.js";
+	resolveNodeDisposableSessionAccount,
+} from "./disposable-session-account.js";
 import {
 	assertNativeLocalSessionFileBinding,
 	enforceNativeLocalSessionFile,
 	type LocalSessionLifetime,
 } from "./local-session-lifetime.js";
-import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { acquireSnapshotDependencyLock } from "./snapshot-dependency-lock.js";
 import { sqliteFilename } from "./sqlite-filename.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
@@ -38,7 +39,7 @@ const SCHEMA = Object.freeze([
 ]);
 const ACCOUNT_SCHEMA =
 	"CREATE TABLE local_session_account(id INTEGER PRIMARY KEY CHECK(id=1),identity BLOB NOT NULL CHECK(length(identity)=32),owner BLOB NOT NULL CHECK(length(owner)=32)) STRICT";
-const ACCOUNT_KEY_SCHEMA = SCHEMA[3]!.replace(
+const ACCOUNT_KEY_SCHEMA = SCHEMA[3].replace(
 	"seed BLOB NOT NULL CHECK(length(seed)=32)",
 	"seed BLOB CHECK(seed IS NULL)"
 );
@@ -126,6 +127,10 @@ export class LocalSessionCatalog {
 		this.#transaction(true, () => undefined);
 		this.#initialized = true;
 	}
+	get #requiredAccountIdentity(): Readonly<{ identity: Uint8Array; owner: Uint8Array }> {
+		if (this.#accountIdentity === undefined) throw new Error("LOCAL_SESSION_INDEPENDENT_ACQUISITION_REQUIRED");
+		return this.#accountIdentity;
+	}
 	#lockFile(slot: number): string {
 		return join(this.directory, `.r11-local-slot-${slot}.sqlite`);
 	}
@@ -143,8 +148,8 @@ export class LocalSessionCatalog {
 				profile: { slots: this.slots, storeScopes: this.storeScopes, handles: this.handles },
 			});
 			if (
-				!Buffer.from(actual.identity).equals(this.#accountIdentity!.identity) ||
-				!Buffer.from(actual.owner).equals(this.#accountIdentity!.owner)
+				!Buffer.from(actual.identity).equals(this.#requiredAccountIdentity.identity) ||
+				!Buffer.from(actual.owner).equals(this.#requiredAccountIdentity.owner)
 			)
 				throw new Error("LOCAL_SESSION_ACCOUNT_IDENTITY_CHANGED");
 		}
@@ -442,8 +447,8 @@ export class LocalSessionCatalog {
 		if (
 			this.account === undefined ||
 			account.authority !== this.account ||
-			!Buffer.from(account.identity).equals(this.#accountIdentity!.identity) ||
-			!Buffer.from(account.owner).equals(this.#accountIdentity!.owner)
+			!Buffer.from(account.identity).equals(this.#requiredAccountIdentity.identity) ||
+			!Buffer.from(account.owner).equals(this.#requiredAccountIdentity.owner)
 		)
 			throw new Error("LOCAL_SESSION_ACCOUNT_IDENTITY_CHANGED");
 		const selector = this.capture(account.selector);
@@ -508,8 +513,8 @@ export class LocalSessionCatalog {
 		const frame = encodeCanonical(
 			[
 				"r11-native-terminal-v2",
-				this.#accountIdentity!.identity,
-				this.#accountIdentity!.owner,
+				this.#requiredAccountIdentity.identity,
+				this.#requiredAccountIdentity.owner,
 				selector.slot,
 				selector.incarnation,
 				original.author,
@@ -560,8 +565,8 @@ export class LocalSessionCatalog {
 				admission,
 				authority: this.account,
 				selector,
-				identity: Uint8Array.from(this.#accountIdentity!.identity),
-				owner: Uint8Array.from(this.#accountIdentity!.owner),
+				identity: Uint8Array.from(this.#requiredAccountIdentity.identity),
+				owner: Uint8Array.from(this.#requiredAccountIdentity.owner),
 				frame,
 				digest,
 				empty: false,
@@ -577,7 +582,8 @@ export class LocalSessionCatalog {
 		preparationHandle: ReturnType<typeof acquireSnapshotDependencyLock>
 	): object {
 		const handleIndex = this.#preparationHandleIndex(preparationHandle);
-		if (this.account === undefined) throw new Error("LOCAL_SESSION_INDEPENDENT_ACQUISITION_REQUIRED");
+		const authority = this.account;
+		if (authority === undefined) throw new Error("LOCAL_SESSION_INDEPENDENT_ACQUISITION_REQUIRED");
 		session.assertCurrent();
 		return this.#transaction(true, (database) => {
 			if (
@@ -606,8 +612,8 @@ export class LocalSessionCatalog {
 			const frame = encodeCanonical(
 				[
 					"r11-native-terminal-v2",
-					this.#accountIdentity!.identity,
-					this.#accountIdentity!.owner,
+					this.#requiredAccountIdentity.identity,
+					this.#requiredAccountIdentity.owner,
 					selector.slot,
 					selector.incarnation,
 					author,
@@ -628,10 +634,10 @@ export class LocalSessionCatalog {
 				token,
 				Object.freeze({
 					admission: undefined,
-					authority: this.account!,
+					authority,
 					selector,
-					identity: Uint8Array.from(this.#accountIdentity!.identity),
-					owner: Uint8Array.from(this.#accountIdentity!.owner),
+					identity: Uint8Array.from(this.#requiredAccountIdentity.identity),
+					owner: Uint8Array.from(this.#requiredAccountIdentity.owner),
 					frame,
 					digest,
 					empty: true,
@@ -811,8 +817,8 @@ export class LocalSessionCatalog {
 			fields[0] !== "r11-native-terminal-v2" ||
 			!(fields[1] instanceof Uint8Array) ||
 			!(fields[2] instanceof Uint8Array) ||
-			!Buffer.from(fields[1]).equals(this.#accountIdentity!.identity) ||
-			!Buffer.from(fields[2]).equals(this.#accountIdentity!.owner) ||
+			!Buffer.from(fields[1]).equals(this.#requiredAccountIdentity.identity) ||
+			!Buffer.from(fields[2]).equals(this.#requiredAccountIdentity.owner) ||
 			fields[3] !== selector.slot ||
 			fields[4] !== selector.incarnation ||
 			!Array.isArray(fields[8]) ||
@@ -1079,7 +1085,14 @@ export class LocalSessionCatalog {
 			[];
 		const objectTables: Readonly<Record<Exclude<SessionStoreFamily, "room-head">, readonly string[]>> = {
 			ahe: ["objects", "generations", "promotions", "retirement_controls"],
-			issuance: ["lineages", "issued_records", "issuance_outbox", "settlement_plans", "retirement_controls"],
+			issuance: [
+				"lineages",
+				"issued_records",
+				"issuance_outbox",
+				"settlement_plans",
+				"retirement_controls",
+				"retirement_plan_before",
+			],
 			journal: ["scopes", "accepted_entries", "retirement_controls"],
 			snapshots: [
 				"snapshot_scopes_v2",
@@ -1120,6 +1133,14 @@ export class LocalSessionCatalog {
 					session.declareNativeFile(primary, family);
 					const release = session.reserveNativeHandle();
 					let connection: DatabaseSync | undefined;
+					const closeConnection = (): void => {
+						try {
+							connection?.close();
+						} catch (cleanup) {
+							session.fail(cleanup);
+							throw cleanup;
+						}
+					};
 					try {
 						connection = new DatabaseSync(sqliteFilename(primary, "reopen"));
 						enforceNativeLocalSessionFile(connection, primary, session, false);
@@ -1176,9 +1197,8 @@ export class LocalSessionCatalog {
 						session.assertCurrent();
 					} catch (primaryError) {
 						try {
-							connection?.close();
+							closeConnection();
 						} catch (cleanup) {
-							session.fail(cleanup);
 							throw new AggregateError([primaryError, cleanup], "terminal native census and close failed", {
 								cause: primaryError,
 							});
@@ -1194,12 +1214,7 @@ export class LocalSessionCatalog {
 						throw primaryError;
 					} finally {
 						if (connection !== undefined) {
-							try {
-								connection.close();
-							} catch (cleanup) {
-								session.fail(cleanup);
-								throw cleanup;
-							}
+							closeConnection();
 							release();
 						}
 					}
@@ -1233,7 +1248,7 @@ export class LocalSessionCatalog {
 		)
 			throw new Error("LOCAL_SESSION_TERMINAL_SOURCE_MISMATCH");
 		account?.checkCleanup();
-		const terminalDigest = account?.terminalDigest();
+		const terminal = account === undefined ? undefined : { account, digest: account.terminalDigest() };
 		const exclusive = acquireSnapshotDependencyLock(this.#lockFile(selector.slot), "exclusive");
 		try {
 			// Exclusive original native custody is held before erasing recoverable
@@ -1243,7 +1258,7 @@ export class LocalSessionCatalog {
 			this.#transaction(true, (database) => {
 				account?.checkCleanup();
 				const row = this.#row(database, selector);
-				if (account !== undefined) this.#checkTerminalIntent(database, selector, terminalDigest!);
+				if (terminal !== undefined) this.#checkTerminalIntent(database, selector, terminal.digest);
 				if (row.status === "free") return;
 				if (row.status !== "retiring") throw new Error("LOCAL_SESSION_NOT_RETIRING");
 				// A native file declaration proves mechanical ownership, not lawful
@@ -1294,8 +1309,8 @@ export class LocalSessionCatalog {
 									: family === "snapshots"
 										? ".drp-snapshot-quarantine-v1.sqlite"
 										: "";
-						if (account !== undefined) {
-							const fields = this.#checkTerminalIntent(database, selector, terminalDigest!);
+						if (terminal !== undefined) {
+							const fields = this.#checkTerminalIntent(database, selector, terminal.digest);
 							const primary = `${base}${suffix}`;
 							if (this.#exists(primary)) {
 								const handle = this.reserveHandle();
@@ -1381,11 +1396,12 @@ export class LocalSessionCatalog {
 						done = true;
 					}
 				});
-			if (account !== undefined) {
+			if (terminal !== undefined) {
+				const account = terminal.account;
 				const check = (): void =>
 					this.#transaction(false, (database) => {
 						account.checkCleanup();
-						this.#checkTerminalIntent(database, selector, terminalDigest!);
+						this.#checkTerminalIntent(database, selector, terminal.digest);
 						if (
 							this.#row(database, selector).status !== "free" ||
 							cachedStatement(
@@ -1408,11 +1424,11 @@ export class LocalSessionCatalog {
 				cleanupReceipts.set(receipt, {
 					check,
 					facts: Object.freeze({
-						authority: this.account!,
+						authority: account.authority,
 						selector,
-						identity: Uint8Array.from(this.#accountIdentity!.identity),
-						owner: Uint8Array.from(this.#accountIdentity!.owner),
-						digest: Uint8Array.from(terminalDigest!),
+						identity: Uint8Array.from(this.#requiredAccountIdentity.identity),
+						owner: Uint8Array.from(this.#requiredAccountIdentity.owner),
+						digest: Uint8Array.from(terminal.digest),
 					}),
 				});
 				return receipt;
@@ -1430,12 +1446,11 @@ export class LocalSessionCatalog {
 			manifest = fields[8] as unknown[];
 		if (typeof fields[5] !== "string" || !/^[0-9a-f]{64}$/u.test(fields[5]) || !(fields[7] instanceof Uint8Array))
 			throw new Error("LOCAL_SESSION_TERMINAL_INTENT_MISMATCH");
-		if (
-			(cachedStatement(database, "SELECT count(*) AS n FROM local_session_files WHERE slot=? AND incarnation=?").get(
-				selector.slot,
-				selector.incarnation
-			)!.n as number) > manifest.length
-		)
+		const count = cachedStatement(
+			database,
+			"SELECT count(*) AS n FROM local_session_files WHERE slot=? AND incarnation=?"
+		).get(selector.slot, selector.incarnation);
+		if (count === undefined || (count.n as number) > manifest.length)
 			throw new Error("LOCAL_SESSION_TERMINAL_MANIFEST_MISMATCH");
 		for (const file of database
 			.prepare(`SELECT ${fileProjection},installed FROM local_session_files WHERE slot=? AND incarnation=?`)

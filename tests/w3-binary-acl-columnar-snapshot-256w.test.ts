@@ -4,6 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, describe, expect, it } from "vitest";
+
+import {
+	ScriptedSnapshotChunkPort,
+	snapshotPeerAuthorization,
+} from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
+import type { SnapshotQuarantineFixture } from "./fixtures/phase-4c-v3/snapshot-quarantine-contract.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { compareBytes, encodeCanonical, hashDomain } from "../packages/canonical/src/index.js";
 import { createV3SnapshotTransferOwner } from "../packages/node/src/snapshot-transfer.js";
 import {
@@ -25,22 +32,17 @@ import {
 } from "../packages/protocol-v3/src/columnar-snapshot-v2.js";
 import { decodeCompactFrontiers, encodeCompactFrontiers } from "../packages/protocol-v3/src/compact-frontiers.js";
 import {
-	type LatchedAclGroup,
-	type LatchedAclOperation,
-	type LatchedAclSnapshot,
 	authorizeLatchedAclOperation,
 	authorizeLatchedApplicationWrite,
 	authorizeLatchedEnvelopeAuthor,
 	deriveNextLatchedSignerSet,
+	type LatchedAclGroup,
+	type LatchedAclOperation,
+	type LatchedAclSnapshot,
 	openCanonicalLatchedAclSnapshot,
 } from "../packages/protocol-v3/src/latched-acl.js";
 import { decodeSnapshotManifest, encodeSnapshotTransfer } from "../packages/protocol-v3/src/snapshot-transfer.js";
 import { createNodeSnapshotQuarantineStore } from "../packages/storage-node/src/snapshot-transfer.js";
-import {
-	ScriptedSnapshotChunkPort,
-	snapshotPeerAuthorization,
-} from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
-import type { SnapshotQuarantineFixture } from "./fixtures/phase-4c-v3/snapshot-quarantine-contract.js";
 
 const ORD_PROOF_CAP_BYTES = 1_310_720; // 1.25 MiB hard ordinary proof cap
 const MAINT_PROOF_CAP_BYTES = 4_194_304; // 4.00 MiB hard maintenance proof cap
@@ -70,7 +72,7 @@ function makeRng(seed: number): () => number {
 function percentile(sorted: readonly number[], p: number): number {
 	if (sorted.length === 0) return 0;
 	const idx = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p));
-	return sorted[idx]!;
+	return sorted[idx];
 }
 
 function buildWriterAcl(writerCount: number, epoch: number, objectId: string): LatchedAclSnapshot {
@@ -92,10 +94,19 @@ function buildWriterAcl(writerCount: number, epoch: number, objectId: string): L
 	});
 }
 
-function buildRealisticGridState(authors: readonly string[], epoch: number) {
+function buildRealisticGridState(
+	authors: readonly string[],
+	epoch: number
+): {
+	blocks: { author: string; color: number; epoch: number; seq: number; x: number; y: number }[];
+	epoch: number;
+	height: number;
+	width: number;
+	writerStats: { author: string; lastEpoch: number; lastVertexDigest: string; placedCount: number }[];
+} {
 	// 24x24 = 576 blocks updated across concurrent writers (matching R10 Grid board shape).
 	const blocks = Array.from({ length: 576 }, (_, i) => ({
-		author: authors[(i + epoch * 7) % authors.length]!,
+		author: authors[(i + epoch * 7) % authors.length],
 		color: (i + epoch) % 16,
 		epoch: Math.max(0, epoch - (i % 3)),
 		seq: epoch * 10 + (i % 12),
@@ -111,12 +122,29 @@ function buildRealisticGridState(authors: readonly string[], epoch: number) {
 	return { blocks, epoch, height: 24, width: 24, writerStats };
 }
 
-function buildRealisticChatState(authors: readonly string[], epoch: number) {
+function buildRealisticChatState(
+	authors: readonly string[],
+	epoch: number
+): {
+	epoch: number;
+	members: { author: string; displayName: string; joinedEpoch: number; lastReadSeq: number }[];
+	messages: {
+		author: string;
+		channel: string;
+		epoch: number;
+		id: string;
+		replyTo: string | null;
+		seq: number;
+		text: string;
+		ts: number;
+	}[];
+	windowSize: number;
+} {
 	// Rolling 256-message chat window with per-writer reactions & receipts.
 	const messages = Array.from({ length: 256 }, (_, i) => {
 		const authorIdx = (i + epoch * 13) % authors.length;
 		return {
-			author: authors[authorIdx]!,
+			author: authors[authorIdx],
 			channel: i % 4 === 0 ? "general" : i % 4 === 1 ? "design" : i % 4 === 2 ? "ops" : "random",
 			epoch,
 			id: detHex32(`chat-msg:${epoch}:${i}`),
@@ -294,7 +322,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 				retainedScopes * (aclV4Bytes.byteLength + frontiersV4HeadBytes.byteLength + latestGridV2Bytes) +
 				writerCount * unchangedJournalPerWriterBytes * 3;
 
-			const maintProofV3Bytes =
+			const _maintProofV3Bytes =
 				ordProofV3Bytes + retainedScopes * (aclV3Bytes.byteLength + latestGridV1Bytes) + writerCount * 6_400;
 			const maintProofV4Bytes =
 				ordProofV4Bytes + retainedScopes * (aclV4Bytes.byteLength + latestGridV2Bytes) + writerCount * 6_400;
@@ -427,9 +455,9 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			expect(v2Encoded.compressedBytes.byteLength).toBeLessThan(v1Payload.byteLength / 4.5);
 			expect(transferV2.chunks.length).toBeLessThanOrEqual(transferV1.chunks.length);
 
-			const storeV1 = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-v1.sqlite") });
-			const storeV2 = await createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-v2.sqlite") });
-			const storeBomb = await createNodeSnapshotQuarantineStore({
+			const storeV1 = createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-v1.sqlite") });
+			const storeV2 = createNodeSnapshotQuarantineStore({ primaryFilename: join(dir, "quarantine-v2.sqlite") });
+			const storeBomb = createNodeSnapshotQuarantineStore({
 				primaryFilename: join(dir, "quarantine-bomb.sqlite"),
 			});
 			const fixV1 = makeQuarantineFixtureFromTransfer(objectId, epoch, anchor, transferV1);
@@ -491,8 +519,8 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 					for (const desc of fixV2.declaration.chunks) {
 						const chunk = await port.read(desc);
 						expect(chunk).toBeDefined();
-						reassembled.set(chunk!, offset);
-						offset += chunk!.byteLength;
+						reassembled.set(requiredValue(chunk), offset);
+						offset += requiredValue(chunk).byteLength;
 					}
 				} finally {
 					await port.discard();
@@ -512,11 +540,17 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 
 				// Every writer in the 128/256-writer cohort sees identical authorization & frontier sequence!
 				for (let w = 0; w < writerCount; w++) {
-					const author = authors[w]!;
+					const author = authors[w];
 					expect(
-						authorizeBinaryAclV4({ acl: decodedV2.snapshot.binaryAclV4!, action: "application-write", author })
+						authorizeBinaryAclV4({
+							acl: requiredValue(decodedV2.snapshot.binaryAclV4),
+							action: "application-write",
+							author,
+						})
 					).toEqual({ ok: true, authorized: true });
-					expect(decodedV2.snapshot.compactFrontiers!.entries[w]!.admittedAuthorSequence).toBe(epoch * 20 + w);
+					expect(requiredValue(decodedV2.snapshot.compactFrontiers).entries[w].admittedAuthorSequence).toBe(
+						epoch * 20 + w
+					);
 				}
 
 				// 5. Node transfer layer rejects zip-bomb declared size in chunk 0 BEFORE completing quarantine!
@@ -572,7 +606,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 
 		// ---- Part A: 400 random ACL differential checks against drp-v3-latched-acl ----
 		for (let t = 0; t < 400; t++) {
-			const version = ([1, 2, 3] as const)[Math.floor(rng() * 3)]!;
+			const version = ([1, 2, 3] as const)[Math.floor(rng() * 3)];
 			const maxMembers = version === 3 ? 40 : 16;
 			const count = 1 + Math.floor(rng() * maxMembers);
 			const permissionless = rng() < 0.35;
@@ -627,7 +661,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			expect(deriveBinaryAclV4SignerSet(v4Res.acl)).toEqual(
 				deriveNextLatchedSignerSet({ snapshot: openedV3.snapshot })
 			);
-			const sampleAuthor = authors[Math.floor(rng() * count)]!;
+			const sampleAuthor = authors[Math.floor(rng() * count)];
 			const outsider = detHex32(`fuzz-outsider:${t}`);
 			for (const a of [sampleAuthor, outsider]) {
 				expect(authorizeBinaryAclV4({ acl: v4Res.acl, action: "envelope", author: a })).toEqual(
@@ -673,7 +707,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 
 			// Flip a byte in aclDigest (bytes 3..34) -> MUST fail with acl-digest-mismatch
 			const badAcl = encoded.slice();
-			badAcl[3 + (t % 32)]! ^= 0x01;
+			badAcl[3 + (t % 32)] ^= 0x01;
 			expect(decodeCompactFrontiers({ acl, bytes: badAcl })).toEqual({ ok: false, reason: "acl-digest-mismatch" });
 
 			// Append trailing byte -> MUST fail with trailing-bytes
@@ -690,7 +724,7 @@ describe("Wave 3 Rank 11: Binary-Digest ACL v4 + Compact Frontiers + Columnar Sn
 			const authors = acl.members.map((m) => m.author);
 			const rowCount = 2 + Math.floor(rng() * 24);
 			const rows = Array.from({ length: rowCount }, (_, r) => ({
-				author: authors[Math.floor(rng() * writers)]!,
+				author: authors[Math.floor(rng() * writers)],
 				flag: rng() < 0.5,
 				id: detHex32(`item:${t}:${r}`),
 				score: Math.floor((rng() - 0.5) * 10_000),

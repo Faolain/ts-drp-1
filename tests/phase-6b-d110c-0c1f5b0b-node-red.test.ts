@@ -6,14 +6,14 @@ import { afterEach, describe, expect, it, type Mock } from "vitest";
 import { runSharedPlaneScenario } from "./fixtures/phase-3g/rebase-outbox-fixture.js";
 import {
 	auditNodeSettlementSource,
-	runNativeHistoricalReplacement,
 	issueFence,
 	issueReplacement,
-	type OpenSettlementNode,
 	openSettlementNode,
+	type OpenSettlementNode,
 	reopenSettlementNode,
 	routeSignedOperation,
 	runDurableFenceRestart,
+	runNativeHistoricalReplacement,
 	settlementPlan,
 	writeSettlementPlan,
 } from "./fixtures/phase-6b-d110c-0c1f5b0b/node-settlement-contract.js";

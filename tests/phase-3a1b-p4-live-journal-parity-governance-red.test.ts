@@ -35,40 +35,120 @@ const EXACT_EXPORT = Object.freeze({
 	types: "./dist/src/live-journal.d.ts",
 });
 const SHARED_RUNTIME_EXPORTS = Object.freeze([
+	"JournalRetirementDrainSourceMemo",
 	"LIVE_JOURNAL_ANCHOR_READ_MAX_BYTES",
+	"LIVE_JOURNAL_APPEND_BATCH_MAX_ROWS",
 	"LIVE_JOURNAL_DOMAINS",
 	"LIVE_JOURNAL_FAILURE_KINDS",
-	"captureLiveJournalInput",
+	"LIVE_JOURNAL_RETIREMENT_BATCH_ROWS",
+	"LIVE_JOURNAL_RETIREMENT_CONTROL_MAX_BYTES",
+	"LIVE_JOURNAL_RETIREMENT_LIMITS",
+	"LIVE_JOURNAL_RETIREMENT_OWED_SCOPES_MAX",
+	"acknowledgeJournalRetirementDrainControl",
+	"advanceJournalRetirementControl",
+	"advanceJournalRetirementMutationControl",
+	"captureJournalClosedMembershipInput",
+	"captureJournalClosedMembershipObservation",
+	"captureJournalClosedMembershipReadInput",
+	"captureJournalRetirementControl",
+	"captureJournalRetirementDrainPlan",
+	"captureJournalRetirementObject",
 	"captureLiveJournalAnchorReadObservation",
+	"captureLiveJournalHistoricalAnchorImportInput",
+	"captureLiveJournalInput",
+	"captureLiveJournalSignedAnchorReadInput",
+	"captureLiveJournalSignedAnchorReadObservation",
+	"captureLocalBatchJournalAppendInput",
+	"captureSourceBoundJournalAppendInput",
+	"classifyLiveJournalBatchAppendObservation",
 	"classifyLiveJournalMutationObservation",
+	"createJournalRetirementControlCodec",
+	"createJournalRetirementControlRead",
+	"createJournalRetirementDrainSourceMemo",
+	"createJournalRetirementImageCapture",
+	"createLiveJournalSnapshotValidation",
 	"decideLiveJournalDuplicate",
+	"decodeJournalRetirementControl",
+	"decodeJournalRetirementNativeCarriers",
 	"deriveLiveJournalSnapshot",
+	"deriveLiveJournalSnapshotReadiness",
+	"encodeJournalRetirementControl",
+	"encodeJournalRetirementNativeCarriers",
+	"journalClosedMembershipCanExtend",
+	"journalFutureAppendPostimageWidths",
+	"journalMutationShedWitnessBytes",
+	"journalOrdinaryFinishingCapacityWidths",
+	"journalOrdinarySchemaFinishingCapacityWidths",
+	"journalResidualImageDebug",
+	"journalRetirementAllows",
+	"journalRetirementCanonicalRow",
+	"journalRetirementControlFields",
+	"journalRetirementDrainItemCount",
+	"journalRetirementDrainSourceCounts",
+	"journalRetirementFrameDigest",
+	"journalRetirementImage",
+	"journalRetirementImageCountsFit",
+	"journalRetirementImageOfCapturedFrames",
+	"journalRetirementMutationAllows",
+	"journalRetirementMutationShedScopes",
+	"journalRetirementNativeProgressFields",
+	"journalRetirementOwedSizingControl",
+	"journalRetirementOwedSizingMargin",
+	"journalRetirementRowCharge",
+	"journalRetirementShedRows",
+	"prepareJournalOrdinaryFinishingCapacityProjection",
+	"reconstructJournalRetirementDrainSource",
+	"validateLiveJournalSnapshot",
 ]);
 const SHARED_DECLARATION_EXPORTS = Object.freeze([
-	"AppendAcceptedVertexInput",
-	"AppendAcceptedVertexResult",
-	"DurableLiveJournalStore",
-	"InstallLiveJournalGenesisInput",
-	"InstallLiveJournalGenesisResult",
-	"LIVE_JOURNAL_ANCHOR_READ_MAX_BYTES",
-	"LIVE_JOURNAL_DOMAINS",
-	"LIVE_JOURNAL_FAILURE_KINDS",
-	"LiveJournalAcceptedRow",
-	"LiveJournalAnchorReadFailureKind",
-	"LiveJournalAnchorReadInput",
-	"LiveJournalAnchorReadResult",
-	"LiveJournalFailureKind",
-	"LiveJournalPageInput",
-	"LiveJournalPageResult",
-	"LiveJournalReadinessInput",
-	"LiveJournalReadinessResult",
-	"LiveJournalScope",
-	"LiveJournalSnapshotToken",
-	"captureLiveJournalInput",
-	"captureLiveJournalAnchorReadObservation",
-	"classifyLiveJournalMutationObservation",
-	"decideLiveJournalDuplicate",
-	"deriveLiveJournalSnapshot",
+	...SHARED_RUNTIME_EXPORTS,
+	...[
+		"AppendAcceptedLocalBatchInput",
+		"AppendAcceptedLocalBatchResult",
+		"AppendAcceptedVertexInput",
+		"AppendAcceptedVertexResult",
+		"DurableLiveJournalStore",
+		"InstallLiveJournalGenesisInput",
+		"InstallLiveJournalGenesisResult",
+		"JournalFutureNativeWidths",
+		"JournalOrdinaryFinishingCapacityProjection",
+		"JournalOrdinaryPhysicalGeometry",
+		"JournalOrdinarySchemaFinishingCapacityInput",
+		"JournalRetirementCapturedFrame",
+		"JournalRetirementDrainHeader",
+		"JournalRetirementDrainItem",
+		"JournalRetirementDrainRow",
+		"JournalRetirementDrainSourceCounts",
+		"LiveJournalAcceptedRow",
+		"LiveJournalAnchorReadFailureKind",
+		"LiveJournalAnchorReadInput",
+		"LiveJournalAnchorReadResult",
+		"LiveJournalClosedMembershipReadInput",
+		"LiveJournalClosedMembershipReadResult",
+		"LiveJournalFailureKind",
+		"LiveJournalHistoricalAnchorImportInput",
+		"LiveJournalHistoricalAnchorImportResult",
+		"LiveJournalPageInput",
+		"LiveJournalPageResult",
+		"LiveJournalReadinessInput",
+		"LiveJournalReadinessResult",
+		"LiveJournalRetirementControl",
+		"LiveJournalRetirementControlRead",
+		"LiveJournalRetirementDrainPlan",
+		"LiveJournalRetirementDrainSource",
+		"LiveJournalRetirementDrainState",
+		"LiveJournalRetirementImage",
+		"LiveJournalRetirementImageCurrentProbe",
+		"LiveJournalRetirementImageObservation",
+		"LiveJournalRetirementImageReader",
+		"LiveJournalRetirementLocalPrefix",
+		"LiveJournalRetirementPreparation",
+		"LiveJournalRetirementResult",
+		"LiveJournalScope",
+		"LiveJournalSignedAnchorReadInput",
+		"LiveJournalSignedAnchorReadResult",
+		"LiveJournalSnapshotToken",
+	],
 ]);
 interface AdapterManifest {
 	readonly dependencies?: Readonly<Record<string, string>>;
@@ -143,8 +223,8 @@ function sourceFiles(directory: string): readonly string[] {
 		);
 }
 
-function resolvedExportNames(filename: string): readonly string[] {
-	const program = ts.createProgram([filename], {
+function resolvedExportNames(filenames: readonly string[]): ReadonlyMap<string, readonly string[]> {
+	const program = ts.createProgram(filenames, {
 		allowJs: true,
 		module: ts.ModuleKind.NodeNext,
 		moduleResolution: ts.ModuleResolutionKind.NodeNext,
@@ -152,17 +232,22 @@ function resolvedExportNames(filename: string): readonly string[] {
 		skipLibCheck: true,
 		target: ts.ScriptTarget.ES2022,
 	});
-	const source = program.getSourceFile(filename);
-	if (source === undefined) throw new Error(`${filename}: source was not loaded`);
-	const symbol = program.getTypeChecker().getSymbolAtLocation(source);
-	if (symbol === undefined) throw new Error(`${filename}: module symbol was not resolved`);
-	return Object.freeze(
-		program
-			.getTypeChecker()
-			.getExportsOfModule(symbol)
-			.map(({ name }) => name)
-			.sort()
-	);
+	const checker = program.getTypeChecker();
+	const names = new Map<string, readonly string[]>();
+	for (const filename of filenames) {
+		const source = program.getSourceFile(filename);
+		if (source === undefined) throw new Error(`${filename}: source was not loaded`);
+		const symbol = checker.getSymbolAtLocation(source);
+		if (symbol === undefined) throw new Error(`${filename}: module symbol was not resolved`);
+		names.set(
+			filename,
+			checker
+				.getExportsOfModule(symbol)
+				.map(({ name }) => name)
+				.sort()
+		);
+	}
+	return names;
 }
 
 function addressedObservationFixture(sourceKind: "local-issued" | "received" = "received"): Readonly<{
@@ -262,14 +347,37 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 		expect(
 			adapterViolations(
 				node,
-				["@ts-drp/compaction", "@ts-drp/issuance-store", "@ts-drp/live-journal", "@ts-drp/storage"],
-				[".", "./issuance", "./issuance-maintenance", "./live-journal", "./maintenance", "./snapshot-transfer"]
+				[
+					"@ts-drp/canonical",
+					"@ts-drp/compaction",
+					"@ts-drp/issuance-store",
+					"@ts-drp/keychain",
+					"@ts-drp/live-journal",
+					"@ts-drp/node",
+					"@ts-drp/protocol-v3",
+					"@ts-drp/seal",
+					"@ts-drp/storage",
+				],
+				[
+					".",
+					"./durable-worker",
+					"./issuance",
+					"./issuance-maintenance",
+					"./live-journal",
+					"./maintenance",
+					"./room-head",
+					"./seal-evidence",
+					"./seal-vote",
+					"./snapshot-transfer",
+					"./v3-room-host",
+				]
 			)
 		).toEqual([]);
 		expect(
 			adapterViolations(
 				browser,
 				[
+					"@sqlite.org/sqlite-wasm",
 					"@ts-drp/canonical",
 					"@ts-drp/compaction",
 					"@ts-drp/issuance-store",
@@ -279,11 +387,14 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 				],
 				[
 					".",
+					"./archive",
 					"./issuance",
 					"./issuance-maintenance",
 					"./live-journal",
 					"./maintenance",
+					"./room-head",
 					"./seal-evidence",
+					"./seal-signing",
 					"./seal-vote",
 					"./snapshot-transfer",
 				]
@@ -320,12 +431,12 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 		expect(mutants.map((mutant) => adapterViolations(mutant, expected).length > 0)).toEqual(Array(6).fill(true));
 	});
 
-	it("keeps every old root byte and public runtime root unchanged while adding no node-facing journal seam", async () => {
+	it("pins storage roots and exposes no node-facing journal seam", async () => {
 		expect(sha256("packages/storage-node/src/index.ts")).toBe(
-			"14688ec0442cf331f329a5cb944bfa893f6a6ef08eeedd8bb6352651283d7211"
+			"3048a62cce8e5519ccb3cfadc70f1bffbca1dde3dd9719a4d7d56b343d88cdc2"
 		);
 		expect(sha256("packages/storage-browser/src/index.ts")).toBe(
-			"30d32c3b4e9f9b4a7036602fe2338315167112bec41ca83a753b4feaba3bf56c"
+			"fb78d479d1c0e71db7d105955c5fd24700dad1f1287927c4a29daaba777ab2e7"
 		);
 		const nodeRoot = await import("@ts-drp/storage-node");
 		const browserRoot = await import("@ts-drp/storage-browser");
@@ -343,13 +454,14 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 		const declarationPath = path.join(ROOT, "packages/live-journal/dist/src/index.d.ts");
 		const source = fs.readFileSync(sourcePath, "utf8");
 		const declaration = fs.readFileSync(declarationPath, "utf8");
-		expect(resolvedExportNames(sourcePath)).toEqual([...SHARED_DECLARATION_EXPORTS].sort());
-		expect(resolvedExportNames(declarationPath)).toEqual([...SHARED_DECLARATION_EXPORTS].sort());
+		const exports = resolvedExportNames([sourcePath, declarationPath]);
+		expect(exports.get(sourcePath)).toEqual([...SHARED_DECLARATION_EXPORTS].sort());
+		expect(exports.get(declarationPath)).toEqual([...SHARED_DECLARATION_EXPORTS].sort());
 		for (const text of [source, declaration]) {
 			expect(text).not.toMatch(/\b(?:LiveJournalBackend|createDurableLiveJournalStore)\b/u);
 		}
 		expect(sha256("packages/live-journal/dist/src/contract.d.ts")).toBe(
-			"7706e5716d8e7e9b070e491010cdc79c26aa4df0215ed8aac77192eb5ac737c3"
+			"3818555d2bd5272d5588ba0232c88a2576da14441baa63e84c1e9c157cabce9f"
 		);
 	});
 
@@ -635,21 +747,46 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 	});
 
 	it("pins both adapter source declarations and built runtime inventories exactly", async () => {
-		for (const [packageName, factory, options] of [
-			["storage-node", "createNodeDurableLiveJournalStore", "NodeDurableLiveJournalStoreOptions"],
-			["storage-browser", "createBrowserDurableLiveJournalStore", "BrowserDurableLiveJournalStoreOptions"],
-		] as const) {
+		const adapters = [
+			[
+				"storage-node",
+				"createNodeDurableLiveJournalStore",
+				["NodeDurableLiveJournalStoreOptions", "JournalResidualImageCounts", "LiveJournalWorkerHooks"],
+				[
+					"journalResidualImageCounts",
+					"createNodeDurableLiveJournalStoreWithHooks",
+					"createNodeRoomLiveJournalStore",
+					"acquireNodeRoomJournalRetirement",
+					"nodeRoomJournalRetentionSection",
+				],
+			],
+			[
+				"storage-browser",
+				"createBrowserDurableLiveJournalStore",
+				["BrowserDurableLiveJournalStoreOptions"],
+				[
+					"createBrowserRoomLiveJournalStore",
+					"acquireBrowserRoomJournalRetirement",
+					"browserRoomJournalRetentionSection",
+				],
+			],
+		] as const;
+		const entries = adapters.map(([packageName, factory, types, functions]) => {
 			const directory = path.join(ROOT, `packages/${packageName}`);
-			expect(resolvedExportNames(path.join(directory, "src/live-journal.ts"))).toEqual([factory, options].sort());
-			expect(resolvedExportNames(path.join(directory, "dist/src/live-journal.d.ts"))).toEqual(
-				[factory, options].sort()
-			);
+			const source = path.join(directory, "src/live-journal.ts");
+			const declaration = path.join(directory, "dist/src/live-journal.d.ts");
+			return { directory, source, declaration, factory, types, functions };
+		});
+		const exports = resolvedExportNames(entries.flatMap(({ source, declaration }) => [source, declaration]));
+		for (const { directory, source, declaration, factory, types, functions } of entries) {
+			expect(exports.get(source)).toEqual([factory, ...types, ...functions].sort());
+			expect(exports.get(declaration)).toEqual([factory, ...types, ...functions].sort());
 			const runtime = (await import(pathToFileURL(path.join(directory, "dist/src/live-journal.js")).href)) as Record<
 				string,
 				unknown
 			>;
-			expect(Object.keys(runtime).sort()).toEqual([factory]);
-			expect(typeof runtime[factory]).toBe("function");
+			expect(Object.keys(runtime).sort()).toEqual([factory, ...functions].sort());
+			for (const name of [factory, ...functions]) expect(typeof runtime[name]).toBe("function");
 		}
 	});
 
@@ -664,13 +801,17 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 		]) {
 			expect(serialized).not.toContain(domain);
 		}
-		expect(sha256("packages/protocol-v3/registry/registry-v1.json")).toBe(
-			"2fd6f51286e06f2c3c634c244a0242a55da186258664ec54a371f19b814a11d9"
-		);
+		// The registry has a governed byte freeze that also covers subsequent amendments.
+		const registry = "packages/protocol-v3/registry/registry-v1.json";
+		const freeze = json("packages/protocol-v3/conformance/governed-freeze/protocol-v3-registry.json") as {
+			protected: Record<string, string>;
+		};
+		expect(sha256(registry)).toBe(freeze.protected[registry]);
 	});
 
-	it("ships source, declarations and runtime only through the three exact package subpaths", () => {
-		for (const packageName of ["storage-node", "storage-browser"] as const) {
+	it.each(["storage-node", "storage-browser"] as const)(
+		"%s ships source, declarations and runtime only through the three exact package subpaths",
+		(packageName) => {
 			const directory = path.join(ROOT, `packages/${packageName}`);
 			const manifest = json(`packages/${packageName}/package.json`);
 			expect(manifest.files).toEqual(
@@ -686,6 +827,7 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 			const packed = JSON.parse(
 				execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", destination], {
 					cwd: directory,
+					env: { ...process.env, npm_config_cache: path.join(destination, "cache") },
 					encoding: "utf8",
 				})
 			) as readonly [{ readonly files: readonly { readonly path: string }[] }];
@@ -717,7 +859,7 @@ describe("D.93.34 p4-d parity and governance RED", () => {
 				]);
 			}
 		}
-	});
+	);
 
 	it("keeps analyzer-only positive and negative semantic-equivalence fixtures", () => {
 		assertSharedDecisionAnalyzerCases();

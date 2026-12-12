@@ -8,19 +8,21 @@ interface SharedRoomReadReservationHandle extends NativeReadReservation {
 	handle(namespace: string): NativeReadReservation;
 }
 
+type AcquireSharedRoomRead = (
+	input: Readonly<{
+		databaseName: string;
+		objectId: string;
+		namespaces: readonly string[];
+		ownerTokens?: ReadonlyMap<string, object>;
+	}>
+) => Promise<SharedRoomReadReservationHandle>;
+
 export interface SharedRoomReadParticipant {
 	readonly databaseName: string;
 	readonly namespace: string;
 	readonly originalAcquire: unknown;
 	readonly ownerToken?: object;
-	readonly acquireShared: (
-		input: Readonly<{
-			databaseName: string;
-			objectId: string;
-			namespaces: readonly string[];
-			ownerTokens?: ReadonlyMap<string, object>;
-		}>
-	) => Promise<SharedRoomReadReservationHandle>;
+	readonly acquireShared: AcquireSharedRoomRead;
 	validateAndPrepare(objectId: string): void;
 	wrapHandle(handle: NativeReadReservation): NativeReadReservation;
 }
@@ -129,13 +131,14 @@ export async function acquireCoalescedNativeReadReservations<K extends string>(
 		seenNamespaces.add(participant.namespace);
 		resolved.push({ key: entry.key, participant });
 	}
+	if (databaseName === undefined || acquireShared === undefined) return undefined;
 	for (const { participant } of resolved) participant.validateAndPrepare(objectId);
 	const ownerTokens = new Map<string, object>();
 	for (const { participant } of resolved) {
 		if (participant.ownerToken !== undefined) ownerTokens.set(participant.namespace, participant.ownerToken);
 	}
-	const shared = await acquireShared!({
-		databaseName: databaseName!,
+	const shared = await acquireShared({
+		databaseName,
 		objectId,
 		namespaces: resolved.map(({ participant }) => participant.namespace),
 		...(ownerTokens.size === resolved.length ? { ownerTokens } : {}),

@@ -306,7 +306,7 @@ describe("Phase 2a head CAS and atomicity", () => {
 		}
 		const outcomes = await Promise.all(
 			[GENERATION_A, GENERATION_B].map((generationId) =>
-				harness.swapHead({ objectId: OBJECT_A, generationId, expectedHead: noHead() })
+				Promise.resolve(harness.swapHead({ objectId: OBJECT_A, generationId, expectedHead: noHead() }))
 			)
 		);
 		expect(outcomes.filter((result) => result.ok)).toHaveLength(1);

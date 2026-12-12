@@ -100,13 +100,13 @@
 		"benchmark": "pnpm run benchmark:throughput",
 		"benchmark:memory": "tsx tests/node.memory.bench.ts",
 		"benchmark:throughput": "tsx tests/node.bench.ts",
-		"build": "tsc -b tsconfig.build.json && node build.mjs",
+		"build": "drp-tsc -b tsconfig.build.json && node build.mjs",
 		"clean": "rm -rf dist/ node_modules/",
-		"prepack": "tsc -b",
+		"prepack": "drp-tsc -b",
 		"test": "pnpm --dir ../.. exec vitest run packages/node/tests",
-		"typecheck": "tsc --noEmit -p tsconfig.typecheck.json && pnpm typecheck:producer-presign-tests",
-		"typecheck:producer-presign-tests": "tsc -p ../../tests/fixtures/producer-presign-retention/tsconfig.json",
-		"watch": "tsc -b -w"
+		"typecheck": "drp-tsc --noEmit -p tsconfig.typecheck.json && pnpm typecheck:producer-presign-tests",
+		"typecheck:producer-presign-tests": "drp-tsc -p ../../tests/fixtures/producer-presign-retention/tsconfig.json",
+		"watch": "drp-tsc -b -w"
 	},
 	"devDependencies": {
 		"@ts-drp/test-utils": "0.11.0",

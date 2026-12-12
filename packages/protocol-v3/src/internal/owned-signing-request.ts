@@ -1,8 +1,9 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { digestReceivedVertexPreimage, vertexCanonicalBytes } from "../index.js";
+
 import { prepareCreatorAnchorSigningRequest } from "../creator-close.js";
 import { decodeCreatorReattachmentCheckpoint } from "./creator-reattachment-checkpoint.js";
 import { creatorSourceExpiryDigest, openCreatorSourceAuthorReceiptAuthor } from "./creator-source-expiry.js";
+import { digestReceivedVertexPreimage, vertexCanonicalBytes } from "./vertex-digest.js";
 
 declare const ownedSigningRequestBrand: unique symbol;
 export interface OwnedSigningRequest {
@@ -125,15 +126,15 @@ export function withAuthoredGenesisSigningRequest<T>(
 export function inspectOwnedGenesisSigningRequest(request: unknown): CapturedOwnedSigningRequest | undefined {
 	if (request === null || typeof request !== "object") return undefined;
 	const captured = requests.get(request as OwnedSigningRequest);
-	return captured?.kind !== "genesis"
+	return captured?.kind !== "genesis" || captured.genesis === undefined
 		? undefined
 		: {
 				...captured,
 				digest: Uint8Array.from(captured.digest),
 				publicKey: Uint8Array.from(captured.publicKey),
 				genesis: {
-					objectId: captured.genesis!.objectId,
-					bindingDigest: Uint8Array.from(captured.genesis!.bindingDigest),
+					objectId: captured.genesis.objectId,
+					bindingDigest: Uint8Array.from(captured.genesis.bindingDigest),
 				},
 			};
 }
@@ -330,11 +331,13 @@ export function withAuthoredOperationSigningRequest<T>(
 	const author = Reflect.get(decoded as object, "author");
 	if (typeof author !== "string" || !/^[0-9a-f]{64}$/u.test(author))
 		throw new TypeError("OWNED_OPERATION_AUTHOR_INVALID");
+	const pairs = author.match(/../gu);
+	if (pairs === null) throw new TypeError("OWNED_OPERATION_AUTHOR_INVALID");
 	return withRequest(
 		{
 			kind: "operation",
 			digest: digestReceivedVertexPreimage(canonical),
-			publicKey: Uint8Array.from(author.match(/../gu)!.map((byte) => Number.parseInt(byte, 16))),
+			publicKey: Uint8Array.from(pairs.map((byte) => Number.parseInt(byte, 16))),
 		},
 		action
 	);

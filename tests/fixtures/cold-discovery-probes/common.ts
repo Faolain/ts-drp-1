@@ -7,6 +7,7 @@ import {
 import { digestBlob, parseBlobDigest } from "../../../packages/storage/dist/src/index.js";
 import { hex } from "../cold-discovery/application.js";
 import type { NativeMutations, NativeOwners, RecoveryCase, SetupReport } from "../cold-discovery/types.js";
+import { requiredValue } from "../required-value.js";
 
 export const modes = [
 	"delete-after-lookup",
@@ -64,7 +65,7 @@ export async function probe(
 			);
 		});
 		if (candidates.length !== 1) throw new Error("PROBE_BLOB_TARGET_NOT_UNIQUE");
-		const original = candidates[0]!;
+		const original = candidates[0];
 		const parsed = parseBlobDigest(original.digest);
 		if (!parsed.ok) throw new Error("PROBE_BLOB_KEY_INVALID");
 		stages.before = {
@@ -123,7 +124,7 @@ export async function probe(
 		const reads: unknown[] = [];
 		stages.reads = reads;
 		const read = async (descriptor: (typeof decoded.chunks)[number]): Promise<Uint8Array | undefined> => {
-			const bytes = await port!.read(descriptor);
+			const bytes = await requiredValue(port).read(descriptor);
 			const actualDigest = bytes === undefined ? undefined : snapshotChunkDigest(descriptor.index, bytes);
 			reads.push({
 				index: descriptor.index,

@@ -1,6 +1,30 @@
 # Current registry governance
 
-## Next agent prompt
+## Archived D110c proposal
+
+The D110c redesign stopped at RED. Of its 567 cases, 559 require a prospective
+registry checker to accept a proposed baseline. The eight independent parameter
+checks also run in the [current suite](../../tests/protocol-v3-parameter-identity.test.ts).
+The [gate plan](./gate-plan.mjs) records exit code 1 for that stage. The
+current [atomic freeze workflow](../../.github/workflows/protocol-v3-registry.yml)
+follows [decision 189](../../docs/realtime-latency/README.md) and checks the
+governed registry against the current tree.
+
+The original test and fixtures remain at their recorded paths. The ordinary
+Vitest suite leaves out this proposal. To run it explicitly from a built
+checkout, use the dedicated workspace.
+
+```sh
+pnpm exec vitest run --workspace specs/current-registry-governance/vitest.workspace.mts --no-coverage --maxWorkers=1 --minWorkers=1
+```
+
+The command propagates the assertion failures. The retained baseline expects an
+executable pacemaker checker. [Decision 193](../../docs/realtime-latency/README.md)
+changed that file to mode 100644, so the snapshot check now fails before the
+proposed evaluator runs. This failure does not reproduce the original RED.
+The review instructions below apply only if work on the proposal resumes.
+
+## Historical handoff
 
 **Re-scoped by the user on 2026-09-06:** retain this unfinished work, but do not
 continue its full redesign by default or serialize grid integration behind it.

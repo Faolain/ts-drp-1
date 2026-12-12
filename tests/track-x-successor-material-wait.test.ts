@@ -3,7 +3,6 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { afterEach, expect, it } from "vitest";
 
-import { SNAPSHOT_PULL_INACTIVITY_MS } from "../packages/node/src/snapshot-transfer.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import {
 	type FloorHooks,
@@ -12,6 +11,7 @@ import {
 	readinessHoldRoom,
 } from "./fixtures/track-x/readiness-hold-room.js";
 import { linkSuccessorProtocol, type SuccessorLink } from "./fixtures/track-x/successor-link.js";
+import { SNAPSHOT_PULL_INACTIVITY_MS } from "../packages/node/src/snapshot-transfer.js";
 
 // Track X, decision row 61, option E (RED first). The successor-serving gate holds a Writer's
 // material request until the creator has adopted (5bd36214), within the server's own 10 s response
@@ -124,57 +124,55 @@ function expectNoNewWire(link: SuccessorLink): void {
 }
 
 it("one install outwaits an adoption held past two response deadlines, and is served only after it", async () => {
-	let armed = false;
-	let delayed = false;
-	const room = await sealedRoom({
-		creatorFloor: {
-			beforeReserve: async () => {
-				if (!armed) return;
-				armed = false;
-				delayed = true;
-				await sleep(2 * SNAPSHOT_PULL_INACTIVITY_MS + 2_000);
-			},
-		},
-	});
+	const room = await sealedRoom();
 	const started = performance.now();
 	const installed = room.install();
 	await until(() => room.link.requests.length === 1, "the Writer's first material request");
-	armed = true;
-	const adoptedAt = room.peers[0].room.adoptCreatorSuccessor().then(() => performance.now());
+	// Row 117 opens serving before the post-activation floor read. Hold the adoption itself
+	// until two complete response attempts expire, with the same public install still waiting.
+	await until(() => room.link.requests.length >= 3, "two response deadlines elapsed");
+	expect(performance.now() - started).toBeGreaterThanOrEqual(2 * SNAPSHOT_PULL_INACTIVITY_MS - 5);
+	expect(room.link.responses).toEqual([]);
+	let activated = 0;
+	await room.peers[0].room.adoptCreatorSuccessor({
+		onServing: () => {
+			activated = performance.now();
+		},
+	});
 	const outcome = await installed;
-	const adopted = await adoptedAt;
 	console.log(
 		`TRACK_X_OUTWAIT ${JSON.stringify({
 			outcome,
-			delayed,
-			adoptedMs: Math.round(adopted - started),
+			activatedMs: Math.round(activated - started),
 			installedMs: Math.round(performance.now() - started),
 			requests: room.link.requests.map((at) => Math.round(at - started)),
 			responses: room.link.responses.map((at) => Math.round(at - started)),
 		})}`
 	);
-	expect(delayed, "the adoption was held at its floor").toBe(true);
+	expect(activated, "the successor serving was activated").toBeGreaterThan(started);
 	expect(outcome, "the one public install").toBe("ok");
 	expect(room.link.requests.length, "several attempts within that install").toBeGreaterThanOrEqual(3);
 	expect(room.link.responses.length, "one material response").toBe(1);
-	expect(required(room.link.responses[0]), "served only after the adoption").toBeGreaterThanOrEqual(adopted - 5);
+	expect(required(room.link.responses[0]), "served only after activation").toBeGreaterThanOrEqual(activated);
 	expect(
-		room.link.frames.filter(({ from, at }) => from === "creator" && at < adopted - 5),
-		"nothing served before the adoption"
+		room.link.frames.filter(({ from, at }) => from === "creator" && at < activated),
+		"nothing served before activation"
 	).toEqual([]);
 	expectNoNewWire(room.link);
 	expect(room.peers[1].room.authority()?.epoch).toBe(1);
 	await expectLive(room, "after");
 }, 240_000);
 
-it("a Writer whose creator adopts within one response window is served on its first request", async () => {
+it("activation replaces the held seal request and serves the Writer on its first retry", async () => {
 	const room = await sealedRoom();
 	const installed = room.install();
 	await until(() => room.link.requests.length === 1, "the Writer's first material request");
 	await sleep(500);
 	await room.peers[0].room.adoptCreatorSuccessor();
 	expect(await installed).toBe("ok");
-	expect(room.link.requests, "no further attempt").toHaveLength(1);
+	expect(room.link.requests, "the held request and one retry against the active serving").toHaveLength(2);
+	expect(room.link.responses).toHaveLength(1);
+	expect(required(room.link.requests[1]) - required(room.link.requests[0])).toBeLessThan(SNAPSHOT_PULL_INACTIVITY_MS);
 	expectNoNewWire(room.link);
 	await expectLive(room, "after");
 }, 240_000);
@@ -367,7 +365,7 @@ it("a Writer whose creator never adopts ends its install with a typed material e
 	expect(typeof outcome === "object" && outcome.ok, "nothing was adopted, so nothing installs").toBe(false);
 	expect(error?.name).toBe("V3RoomSuccessorInstallExpired");
 	expect(error?.stage).toBe("material");
-	expect(room.link.responses, "nothing served before the adoption").toEqual([]);
+	expect(room.link.responses, "nothing served before activation").toEqual([]);
 	expect(room.peers[1].room.authority()?.epoch ?? 0, "the refused install changed nothing").toBe(0);
 	// The creator adopts; the Writer's next install of the same offer succeeds.
 	await room.peers[0].room.adoptCreatorSuccessor();
@@ -398,7 +396,7 @@ function rawMaterialRequest(room: Room, peerId: string): Promise<Readonly<{ outc
 		author: required(room.fixture.identities[1]).author,
 	};
 	const signature = ed25519.sign(hashDomain(DOMAIN, encodeCanonical(proof)), seed);
-	return (async () => {
+	return (async (): Promise<{ outcome: string; at: number }> => {
 		const stream = await room.link.open(peerId);
 		const signal = AbortSignal.timeout(30_000);
 		try {
@@ -423,12 +421,13 @@ it("a held request of a peer that disconnected is released when another peer's r
 	console.log(
 		`TRACK_X_DISCONNECTED_HOLD ${JSON.stringify({ outcome: ended.outcome, ms: Math.round(ended.at - admitted) })}`
 	);
-	expect(ended.outcome, "the disconnected peer's held request ends without a response").toMatch(/^ended: /u);
+	expect(ended.outcome, "the disconnected peer's held request ends without a response").toBe(
+		"ended: snapshot serving request was rejected"
+	);
 	expect(ended.at - admitted, "released at the next admission, not at its deadline").toBeLessThan(5_000);
 	await room.peers[0].room.adoptCreatorSuccessor();
-	expect((await second).outcome, "the connected peer's held request is served").toBe(
-		"creator-successor-material-response"
-	);
+	expect((await second).outcome).toBe("ended: creator successor serving closed");
+	expect((await rawMaterialRequest(room, "track-x-ghost-1")).outcome).toBe("creator-successor-material-response");
 }, 240_000);
 
 it("a newer request from the same peer supersedes its held one", async () => {
@@ -439,8 +438,9 @@ it("a newer request from the same peer supersedes its held one", async () => {
 	const again = performance.now();
 	const second = rawMaterialRequest(room, "track-x-ghost-0");
 	const ended = await first;
-	expect(ended.outcome).toMatch(/^ended: /u);
+	expect(ended.outcome).toBe("ended: snapshot serving request was rejected");
 	expect(ended.at - again).toBeLessThan(5_000);
 	await room.peers[0].room.adoptCreatorSuccessor();
-	expect((await second).outcome).toBe("creator-successor-material-response");
+	expect((await second).outcome).toBe("ended: creator successor serving closed");
+	expect((await rawMaterialRequest(room, "track-x-ghost-0")).outcome).toBe("creator-successor-material-response");
 }, 240_000);

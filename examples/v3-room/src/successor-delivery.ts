@@ -189,7 +189,7 @@ export function createV3RoomSuccessorChannel(node: V3RoomSuccessorNode, objectId
 		onPeerConnected: (listener: (peerId: string) => void): (() => void) =>
 			node.networkNode.subscribeToPeerConnections?.(listener) ?? ((): void => undefined),
 		...(typeof node.networkNode.initialReach === "function"
-			? { initialReach: (): Promise<"reached" | "unreachable" | "none"> => node.networkNode.initialReach!() }
+			? { initialReach: node.networkNode.initialReach.bind(node.networkNode) }
 			: {}),
 		infrastructure: (peerId: string): boolean => bootstrapPeers.has(peerId),
 		close: (): void => {
@@ -737,7 +737,8 @@ export function createV3RoomSuccessorDelivery(
 				}
 			}
 			const now = Date.now();
-			const newer = latest !== undefined && latest.successorEpoch > frame.epoch;
+			const offer = latest;
+			const newer = offer !== undefined && offer.successorEpoch > frame.epoch;
 			// Sync before sending: a member at this creator's epoch learns that it is current.
 			let currency: Uint8Array | undefined;
 			if (!newer && frame.epoch === epoch() && room?.currencyStatement !== undefined) {
@@ -757,21 +758,21 @@ export function createV3RoomSuccessorDelivery(
 				// with this creator's statement for the offered epoch, so the statement goes first, in the
 				// same answer (no extra round trip).
 				let statement: Uint8Array | undefined;
-				if (room?.currencyStatement !== undefined && epoch() === latest!.successorEpoch) {
+				if (room?.currencyStatement !== undefined && epoch() === offer.successorEpoch) {
 					try {
 						statement = encodeCurrency(room.currencyStatement());
 					} catch (error) {
 						report(error);
 					}
 				}
-				const offerBytes = latest!.bytes;
+				const offerBytes = offer.bytes;
 				void (async (): Promise<void> => {
 					if (statement !== undefined && (await send(sender, statement))) stats.currencyAnswered++;
 					await send(sender, offerBytes);
 				})();
-			} else {
+			} else if (currency !== undefined) {
 				stats.currencyAnswered++;
-				void send(sender, currency!);
+				void send(sender, currency);
 			}
 			return;
 		}

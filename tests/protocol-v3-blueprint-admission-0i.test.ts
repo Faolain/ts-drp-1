@@ -2,10 +2,11 @@ import { createHash, createPrivateKey, createPublicKey, sign as nodeSign } from 
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import contract from "./fixtures/phase-0i-v3/blueprint-admission-package.json" with { type: "json" };
 import protocolV3Package from "../packages/protocol-v3/package.json" with { type: "json" };
+import { observeEd25519Verifications } from "../packages/protocol-v3/src/instrumentation.js";
 
 interface CanonicalModule {
 	decodeCanonical(bytes: Uint8Array): unknown;
@@ -16,14 +17,12 @@ interface Ed25519Module {
 	ed25519: {
 		getPublicKey(privateKey: Uint8Array): Uint8Array;
 		sign(message: Uint8Array, privateKey: Uint8Array): Uint8Array;
-		verify(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array, options?: unknown): boolean;
 	};
 }
 
 const instrumentation = vi.hoisted(() => ({
 	encodeCalls: 0,
 	signCalls: 0,
-	verifyCalls: 0,
 }));
 
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
@@ -47,13 +46,12 @@ vi.mock("../packages/protocol-v3/node_modules/@noble/curves/ed25519.js", async (
 				instrumentation.signCalls++;
 				return actual.ed25519.sign(message, privateKey);
 			},
-			verify(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array, options?: unknown): boolean {
-				instrumentation.verifyCalls++;
-				return actual.ed25519.verify(signature, message, publicKey, options);
-			},
 		},
 	};
 });
+
+// Count every authentication, including the native fast path and exact-byte memo.
+afterEach(() => observeEd25519Verifications(undefined));
 
 const { decodeCanonical, encodeCanonical } = await import("@ts-drp/canonical");
 
@@ -342,6 +340,27 @@ function sourceFiles(directory: string): readonly string[] {
 	return files;
 }
 
+function hasForbiddenImport(path: string, source: string): boolean {
+	// Package conformance tests exercise the internal primitives directly. Application
+	// sources must always use the public entry and its prepared admission capability.
+	const packageTest = /^packages\/[^/]+\/tests\/.+\.test\.ts$/u.test(path);
+	const staticImport = /import\s+([\s\S]*?)\s+from\s+["']([^"']+)["']/gu;
+	const dynamicDeepImport = /import\(\s*["'][^"']*protocol-v3\/src\/index(?:\.[jt]s)?["']\s*\)/u;
+	const primitiveName = /\b(?:verifyReceivedVertex|createTransactionalVertexIssuer)\b/u;
+	if (dynamicDeepImport.test(source)) return true;
+	for (const match of source.matchAll(staticImport)) {
+		const clause = match[1] ?? "";
+		const specifier = match[2] ?? "";
+		if (/protocol-v3\/src\/index(?:\.[jt]s)?$/u.test(specifier)) {
+			if (!packageTest || !/^\{[^}]+\}$/u.test(clause)) return true;
+		}
+		if (specifier === "@ts-drp/protocol-v3" && (primitiveName.test(clause) || /\*\s+as\b/u.test(clause))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 async function requireSurfaceFunction<Key extends keyof ProtocolV3Surface>(
 	name: Key
 ): Promise<NonNullable<ProtocolV3Surface[Key]>> {
@@ -457,7 +476,19 @@ describe("Phase 0i-v3 digest-bound blueprint ABI RED", () => {
 		expect(signedRemote(contract.validOperation).signature).toHaveLength(64);
 	});
 
-	it("uses a distinct package-root application entry with no primitive values or repository imports", async () => {
+	it("allows named conformance imports only in package tests", () => {
+		const named = 'import { verifyReceivedVertex } from "../../protocol-v3/src/index.js"';
+		const test = "packages/node/tests/fixture.test.ts";
+		expect(hasForbiddenImport(test, named)).toBe(false);
+		for (const path of ["packages/node/src/index.ts", "examples/grid/src/main.ts", "site/src/index.ts"]) {
+			expect(hasForbiddenImport(path, named), path).toBe(true);
+		}
+		expect(hasForbiddenImport(test, 'import * as primitives from "../../protocol-v3/src/index.js"')).toBe(true);
+		expect(hasForbiddenImport(test, 'import("../../protocol-v3/src/index.ts")')).toBe(true);
+		expect(hasForbiddenImport(test, 'import { verifyReceivedVertex } from "@ts-drp/protocol-v3"')).toBe(true);
+	});
+
+	it("uses a distinct package-root application entry with no primitive values or application imports", async () => {
 		expect(packageRootImport).not.toBe("./dist/src/index.js");
 		expect(packageRootTypes).not.toBe("./dist/src/index.d.ts");
 		expect(packageRootImport.replace(/\.js$/u, "")).toBe(packageRootTypes.replace(/\.d\.ts$/u, ""));
@@ -478,27 +509,12 @@ describe("Phase 0i-v3 digest-bound blueprint ABI RED", () => {
 		);
 		expect(publicSource).not.toMatch(/export\s+\*\s+from/u);
 
-		const staticImport = /import\s+([\s\S]*?)\s+from\s+["']([^"']+)["']/gu;
-		const dynamicDeepImport = /import\(\s*["'][^"']*protocol-v3\/src\/index(?:\.js)?["']\s*\)/u;
-		const primitiveName = /\b(?:verifyReceivedVertex|createTransactionalVertexIssuer)\b/u;
 		const sourceRoots = ["packages", "examples", "site"].map((root) => resolve(REPOSITORY_ROOT, root));
 		const violations = sourceRoots
 			.flatMap((root) => sourceFiles(root))
 			.filter((path) => path !== resolve(PROTOCOL_V3_DIRECTORY, "src/index.ts"))
-			.filter((path) => {
-				const source = readFileSync(path, "utf8");
-				if (dynamicDeepImport.test(source)) return true;
-				for (const match of source.matchAll(staticImport)) {
-					const clause = match[1] ?? "";
-					const specifier = match[2] ?? "";
-					if (/protocol-v3\/src\/index(?:\.js)?$/u.test(specifier)) return true;
-					if (specifier === "@ts-drp/protocol-v3" && (primitiveName.test(clause) || /\*\s+as\b/u.test(clause))) {
-						return true;
-					}
-				}
-				return false;
-			})
-			.map((path) => path.slice(REPOSITORY_ROOT.length + 1));
+			.map((path) => path.slice(REPOSITORY_ROOT.length + 1))
+			.filter((path) => hasForbiddenImport(path, readFileSync(resolve(REPOSITORY_ROOT, path), "utf8")));
 		expect(violations).toEqual([]);
 	});
 
@@ -509,7 +525,8 @@ describe("Phase 0i-v3 digest-bound blueprint ABI RED", () => {
 		const preparedBlueprintAdmission = await preparedOrLegacyPlaceholder();
 		const resolveAuthorPublicKey = vi.fn(remoteInput(remote, undefined).resolveAuthorPublicKey);
 		instrumentation.encodeCalls = 0;
-		instrumentation.verifyCalls = 0;
+		const verify = vi.fn();
+		observeEd25519Verifications(verify);
 
 		const result = admitReceivedVertex({
 			...remoteInput(remote, preparedBlueprintAdmission),
@@ -518,7 +535,7 @@ describe("Phase 0i-v3 digest-bound blueprint ABI RED", () => {
 			validateOperation: () => true,
 		});
 
-		expect(instrumentation.verifyCalls).toBe(1);
+		expect(verify).toHaveBeenCalledOnce();
 		expect(resolveAuthorPublicKey).toHaveBeenCalledOnce();
 		expect(resolveAuthorPublicKey).toHaveBeenCalledWith(contract.vertex.author);
 		expect(instrumentation.encodeCalls).toBe(0);
@@ -533,7 +550,8 @@ describe("Phase 0i-v3 digest-bound blueprint ABI RED", () => {
 		const invalidSignature = new Uint8Array(remote.signature);
 		invalidSignature[0] ^= 0x01;
 		const resolveAuthorPublicKey = vi.fn(remoteInput(remote, undefined).resolveAuthorPublicKey);
-		instrumentation.verifyCalls = 0;
+		const verify = vi.fn();
+		observeEd25519Verifications(verify);
 
 		const decision = admitReceivedVertex(
 			remoteInput(remote, prepared, {
@@ -544,7 +562,7 @@ describe("Phase 0i-v3 digest-bound blueprint ABI RED", () => {
 
 		expect(resolveAuthorPublicKey).toHaveBeenCalledOnce();
 		expect(resolveAuthorPublicKey).toHaveBeenCalledWith(contract.vertex.author);
-		expect(instrumentation.verifyCalls).toBe(1);
+		expect(verify).toHaveBeenCalledOnce();
 		expect(decision).toEqual({ admitted: false });
 		expect(decision).not.toHaveProperty("digest");
 	});

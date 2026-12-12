@@ -1,3 +1,5 @@
+import type * as CanonicalModule from "@ts-drp/canonical";
+import type * as ExactModule from "@ts-drp/canonical/exact";
 import { describe, expect, it, vi } from "vitest";
 
 import { encodeGenerationRecordV1, encodeHeadRecordV1 } from "../src/codecs.js";
@@ -12,7 +14,13 @@ import {
 	decodeAheRetirementControl,
 	encodeAheRetirementControl,
 } from "../src/retirement-control.js";
-import { AHE_BOUNDED_READ_LIMITS } from "../src/types.js";
+import {
+	AHE_BOUNDED_READ_LIMITS,
+	type BlobDigest,
+	type GenerationId,
+	type GenerationRecord,
+	type StorageObjectId,
+} from "../src/types.js";
 import {
 	digestBlob,
 	digestClosure,
@@ -21,32 +29,39 @@ import {
 	parseStorageObjectId,
 } from "../src/values.js";
 
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
+
 // Count actual codec work underneath every storage entry point. These are the
 // operations the continued-play maintenance profile attributes to the codec.
 const work = vi.hoisted(() => ({ encode: 0, decode: 0, hash: 0 }));
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const original = await importOriginal<typeof CanonicalModule>();
 	return {
 		...original,
-		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>) => {
+		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>): Uint8Array<ArrayBufferLike> => {
 			work.encode++;
 			return original.encodeCanonical(...args);
 		},
-		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>): unknown => {
 			work.decode++;
 			return original.decodeCanonical(...args);
 		},
-		hashDomain: (...args: Parameters<typeof original.hashDomain>) => {
+		hashDomain: (...args: Parameters<typeof original.hashDomain>): Uint8Array<ArrayBufferLike> => {
 			work.hash++;
 			return original.hashDomain(...args);
 		},
 	};
 });
 vi.mock("@ts-drp/canonical/exact", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical/exact")>();
+	const original = await importOriginal<typeof ExactModule>();
 	return {
 		...original,
-		decodeCanonicalExactness: (...args: Parameters<typeof original.decodeCanonicalExactness>) => {
+		decodeCanonicalExactness: (
+			...args: Parameters<typeof original.decodeCanonicalExactness>
+		): ReturnType<typeof original.decodeCanonicalExactness> => {
 			work.decode++;
 			return original.decodeCanonicalExactness(...args);
 		},
@@ -69,7 +84,14 @@ const must = <T>(value: { ok: true; value: T } | { ok: false }): T => {
 let fixtureSeed = 0;
 // Controlled native responses drive the real storage algorithms; SQLite and
 // IndexedDB fixtures separately establish native transaction behavior.
-function nativeImage(count: number) {
+function nativeImage(count: number): {
+	objectId: StorageObjectId;
+	blobs: Uint8Array<ArrayBuffer>[];
+	byDigest: Map<BlobDigest, Uint8Array<ArrayBuffer>>;
+	generations: GenerationRecord[];
+	records: Map<GenerationId, Uint8Array>;
+	drive<T>(steps: Generator<RetirementAdmissionRequest, T, unknown>): T;
+} {
 	const seed = ++fixtureSeed;
 	const objectId = must(parseStorageObjectId(`creator:${seed.toString(16).padStart(32, "0")}`)),
 		blobs = Array.from({ length: count }, (_, index) => {
@@ -92,7 +114,7 @@ function nativeImage(count: number) {
 				baseExpectedHead: { kind: "none" as const, objectId },
 			};
 		}),
-		last = generations.at(-1)!,
+		last = requireFixture(generations.at(-1)),
 		head = {
 			kind: "present" as const,
 			objectId,
@@ -113,7 +135,11 @@ function nativeImage(count: number) {
 					: request.kind === "keys"
 						? generations.map((row) => row.generationId)
 						: request.kind === "generation"
-							? { objectId, generationId: request.generationId, record: records.get(request.generationId)!.slice() }
+							? {
+									objectId,
+									generationId: request.generationId,
+									record: requireFixture(records.get(request.generationId)).slice(),
+								}
 							: request.kind === "promotions"
 								? generations.flatMap((row) =>
 										row.closure.map((ref) => ({ generationId: row.generationId, digest: ref.digest }))
@@ -173,7 +199,7 @@ describe("verify-once maintenance work", () => {
 		const image = nativeImage(7);
 		const warm = must(image.drive(boundedRetirementAdmissionSteps(image.objectId, 900, false)));
 		// Same-length in-place blob corruption: the same digest key, different bytes.
-		const victim = image.blobs[3]!;
+		const victim = image.blobs[3];
 		victim[victim.length >>> 1] ^= 1;
 		expect(image.drive(boundedRetirementAdmissionSteps(image.objectId, 900, false))).toEqual({
 			ok: false,
@@ -183,8 +209,8 @@ describe("verify-once maintenance work", () => {
 		expect(must(image.drive(boundedRetirementAdmissionSteps(image.objectId, 900, false)))).toEqual(warm);
 		// Same-length generation record rewrite (Superseded -> Discarded is not
 		// same length, so flip a closure-digest nibble): exact refusal, not a hit.
-		const generationId = image.generations[0]!.generationId,
-			record = image.records.get(generationId)!,
+		const generationId = image.generations[0].generationId,
+			record = requireFixture(image.records.get(generationId)),
 			original = record.slice(),
 			position = record.lastIndexOf(0x61 /* "a"..."f" digit in a digest */);
 		if (position >= 0) {
@@ -206,7 +232,7 @@ describe("verify-once maintenance work", () => {
 		expect(second).not.toBe(first);
 		// Each decode still returns a detached value whose byte carriers are fresh.
 		const domains = (second.completed as unknown as { domains: Uint8Array[][] }).domains;
-		domains[0]![1]!.fill(9);
+		domains[0][1].fill(9);
 		expect(must(decodeAheRetirementControl(bytes))).toEqual(first);
 		expect(counts).toEqual({ encode: 0, decode: 0, hash: 0 });
 	});
@@ -237,9 +263,9 @@ describe("verify-once maintenance work", () => {
 		console.info("baseline-intact currency steady-state work", counts);
 		expect(counts).toEqual({ encode: 0, decode: 0, hash: 0 });
 		// A borrowed carrier mutated after warming is still refused.
-		reader.blobs[2]!.bytes[5] ^= 1;
+		reader.blobs[2].bytes[5] ^= 1;
 		expect(await reader.checkCurrency()).toEqual({ ok: false, reason: "READ_STALE_ROLE_VIEW" });
-		reader.blobs[2]!.bytes[5] ^= 1;
+		reader.blobs[2].bytes[5] ^= 1;
 		expect(await reader.checkCurrency()).toEqual({ ok: true, value: { kind: "current" } });
 		await reader.release();
 	});

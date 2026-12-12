@@ -109,7 +109,7 @@ return { hold: holdUntilSuccessorAdopted, adopt: adoptCreatorSuccessor, adopted:
 	count: () => successorServingHolds.size, terminal: () => terminalFailure, log: () => [...steps],
 	authorityEpoch: () => successorProjectionAuthority?.epoch };`;
 	const compiled = transpileModule(body, {
-		compilerOptions: { target: ScriptTarget.ES2022, module: ModuleKind.None },
+		compilerOptions: { target: ScriptTarget.ES2022, module: ModuleKind.ESNext },
 	}).outputText;
 	return new Function("stop", "receiveOnly", compiled)(stop, receiveOnly) as Extracted;
 }

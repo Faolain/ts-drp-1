@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { journalRetirementFrameDigest } from "@ts-drp/live-journal";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 
 // Journal retirement consumes one held completion reader: an own outside source must have
 // signed terminal coverage and locally completed immutable policy settlement. The reader's
@@ -21,7 +23,7 @@ function declaration(name: string): string {
 	};
 	visit(parsed);
 	if (found.length !== 1) throw Error(`PRIVATE_FUNCTION_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(parsed);
+	return found[0].getText(parsed);
 }
 const classifierCode = [
 	"closedJournalMembershipPrefix",
@@ -33,7 +35,7 @@ const classifierCode = [
 const compareBytes = (a: Uint8Array, b: Uint8Array): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const equal = (a: unknown, b: unknown): boolean => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0;
 const hexBytes = (value: string): Uint8Array =>
-	Uint8Array.from(value.match(/../gu)!, (pair) => Number.parseInt(pair, 16));
+	Uint8Array.from(expectPresent(value.match(/../gu)), (pair) => Number.parseInt(pair, 16));
 
 const objectId = "room";
 const scope = { objectId, epoch: 1, anchorDigest: "a1".repeat(32) };
@@ -59,7 +61,11 @@ const digestOf = new Map([
 	[Buffer.from(outsidePreimage).toString("hex"), digests.outside],
 ]);
 
-const carrier = (at: typeof scope, members: readonly string[], witnesses: readonly Record<string, unknown>[]) =>
+const carrier = (
+	at: typeof scope,
+	members: readonly string[],
+	witnesses: readonly Record<string, unknown>[]
+): Uint8Array<ArrayBufferLike> =>
 	encodeCanonical({
 		scope: at,
 		exactCanonicalLatchedAclBytes: Uint8Array.of(1),
@@ -71,13 +77,13 @@ const memberWitness = {
 	exactCanonicalPreimageBytes: memberPreimage,
 	detachedSignature: signature,
 };
-const header = (at: typeof scope, next: number, bytes?: Uint8Array) =>
+const header = (at: typeof scope, next: number, bytes?: Uint8Array): Uint8Array<ArrayBufferLike> =>
 	encodeCanonical([
 		"scopes",
 		[objectId, at.epoch, at.anchorDigest],
 		{ next_journal_sequence: next, ...(bytes === undefined ? {} : { closed_membership_bytes: bytes }) },
 	]);
-const entry = (ordinal: number, row: Record<string, unknown>) =>
+const entry = (ordinal: number, row: Record<string, unknown>): Uint8Array<ArrayBufferLike> =>
 	encodeCanonical(["accepted_entries", [objectId, scope.epoch, scope.anchorDigest, ordinal], row]);
 const received = entry(0, {
 	vertex_digest: digests.creator,
@@ -103,7 +109,15 @@ const outsideReceived = entry(2, {
 	received_preimage: outsidePreimage,
 	received_signature: signature,
 });
-const authority = (at: typeof scope) => ({
+const authority = (
+	at: typeof scope
+): {
+	scope: { objectId: string; epoch: number; anchorDigest: string };
+	exactCanonicalCutValueBytes: Uint8Array;
+	closedAclDigest: string;
+	profileId: string;
+	suiteId: string;
+} => ({
 	scope: at,
 	exactCanonicalCutValueBytes: encodeCanonical({ parameters: { maxEpochVertices: 8 }, epoch: at.epoch }),
 	closedAclDigest: "acl",
@@ -115,7 +129,7 @@ interface Case {
 	outsideRow?: Uint8Array;
 	laterMembers?: readonly string[];
 	laterAuthority?: boolean;
-	read?: (request: Record<string, unknown>) => Promise<unknown>;
+	read?(request: Record<string, unknown>): Promise<unknown>;
 	reader?: false;
 	capture?: boolean;
 	installedThroughEpoch?: number;
@@ -128,7 +142,10 @@ interface Case {
 	maxScopes?: number;
 }
 
-async function classify(input: Case = {}) {
+async function classify(input: Case = {}): Promise<{
+	prefix: { highWatermark: number; rows: readonly Record<string, unknown>[] } | undefined;
+	calls: string[];
+}> {
 	const calls: string[] = [];
 	const image = {
 		canonicalRows: [
@@ -143,12 +160,14 @@ async function classify(input: Case = {}) {
 	};
 	const read =
 		input.read ??
-		(async (request: Record<string, unknown>) => {
+		((
+			request: Record<string, unknown>
+		): Promise<{ exactCanonicalPreimageBytes: Uint8Array; detachedSignature: Uint8Array<ArrayBuffer> }> => {
 			calls.push(`read:${String(request.author).slice(0, 2)}:${String(request.authorSequence)}`);
-			return {
+			return Promise.resolve({
 				exactCanonicalPreimageBytes: outsidePreimage,
 				detachedSignature: signature,
-			};
+			});
 		});
 	const context = {
 		decodeCanonical,
@@ -159,7 +178,7 @@ async function classify(input: Case = {}) {
 		closedRetirementHex: hexBytes,
 		journalRetirementFrameDigest,
 		LIVE_JOURNAL_RETIREMENT_LIMITS: { maxScopes: input.maxScopes ?? 7 },
-		requireLaw: (ok: unknown, reason = "chain-invalid") => {
+		requireLaw: (ok: unknown, reason = "chain-invalid"): void => {
 			if (!ok) throw Error(reason);
 		},
 		registry: {
@@ -167,14 +186,16 @@ async function classify(input: Case = {}) {
 			kinds: { vertex: { domain: "vertex" } },
 			domains: { vertex: "vertex" },
 		},
-		openCreatorCloseMembership: async ({ bytes }: { bytes: Uint8Array }) => {
+		openCreatorCloseMembership: ({ bytes }: { bytes: Uint8Array }): Promise<Record<string, unknown>> => {
 			const opened = decodeCanonical(bytes) as Record<string, unknown>;
 			calls.push(`membership:${String((opened.scope as { epoch: number }).epoch)}`);
-			return opened;
+			return Promise.resolve(opened);
 		},
-		openCanonicalLatchedAclSnapshot: () => ({ ok: true, snapshot: {} }),
-		authorizeLatchedEnvelopeAuthor: () => ({ ok: true, authorized: true }),
-		verifyReceivedVertex: (value: { receivedCanonicalPreimageBytes: Uint8Array }) => {
+		openCanonicalLatchedAclSnapshot: (): { ok: boolean; snapshot: object } => ({ ok: true, snapshot: {} }),
+		authorizeLatchedEnvelopeAuthor: (): { ok: boolean; authorized: boolean } => ({ ok: true, authorized: true }),
+		verifyReceivedVertex: (value: {
+			receivedCanonicalPreimageBytes: Uint8Array;
+		}): { accepted: boolean; digest?: undefined } | { accepted: boolean; digest: Uint8Array } => {
 			const digest = digestOf.get(Buffer.from(value.receivedCanonicalPreimageBytes).toString("hex"));
 			calls.push(`signature:${digest?.slice(0, 2) ?? "unknown"}`);
 			return digest === undefined ? { accepted: false } : { accepted: true, digest: hexBytes(digest) };
@@ -186,18 +207,19 @@ async function classify(input: Case = {}) {
 				authority(scope),
 				...(input.laterAuthority === false ? [] : (input.laterAuthorities ?? [later]).map(authority)),
 			],
-			check: async () => {
+			check: (): Promise<void> => {
 				calls.push("check");
+				return Promise.resolve();
 			},
 			...(input.reader === false ? {} : { readSettledLocalSource: read }),
-			...(input.capture === true ? { captureApplicationRows: () => calls.push("capture") } : {}),
+			...(input.capture === true ? { captureApplicationRows: (): number => calls.push("capture") } : {}),
 			...(input.installedThroughEpoch === undefined
 				? {}
-				: { installedThroughEpoch: () => input.installedThroughEpoch }),
+				: { installedThroughEpoch: (): number | undefined => input.installedThroughEpoch }),
 		},
 	};
 	const js = ts.transpileModule(`${classifierCode} closedJournalMembershipPrefix(data);`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	const prefix = (await Function(
 		...Object.keys(context),
@@ -230,11 +252,9 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 	it("retains when the owner cannot prove both terminal coverage and exact local settlement", async () => {
 		for (const input of [
 			{ reader: false as const },
-			{ read: async () => undefined },
+			{ read: (): Promise<undefined> => Promise.resolve(undefined) },
 			{
-				read: async () => {
-					throw new TypeError("close hold unavailable");
-				},
+				read: (): Promise<never> => Promise.reject(new TypeError("close hold unavailable")),
 			},
 		])
 			expect((await classify(input)).prefix).toBeUndefined();
@@ -242,10 +262,14 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 
 	it("re-verifies the returned original bytes against the exact native digest and closed ACL", async () => {
 		await expect(
-			classify({ read: async () => ({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }) })
+			classify({
+				read: () => Promise.resolve({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }),
+			})
 		).rejects.toThrow("chain-invalid");
 		await expect(
-			classify({ read: async () => ({ exactCanonicalPreimageBytes: Uint8Array.of(1), detachedSignature: signature }) })
+			classify({
+				read: () => Promise.resolve({ exactCanonicalPreimageBytes: Uint8Array.of(1), detachedSignature: signature }),
+			})
 		).rejects.toThrow();
 	});
 
@@ -257,9 +281,9 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 
 	it("retains a received outside row until its successor installation is durable", async () => {
 		const reads: unknown[] = [];
-		const read = async (request: Record<string, unknown>) => {
+		const read = (request: Record<string, unknown>): Promise<undefined> => {
 			reads.push(request);
-			return undefined;
+			return Promise.resolve(undefined);
 		};
 		for (const installedThroughEpoch of [undefined, 0, 1])
 			expect((await classify({ outsideRow: outsideReceived, read, installedThroughEpoch })).prefix).toBeUndefined();
@@ -278,7 +302,7 @@ describe("journal Done: own outside rows with terminal coverage and local settle
 			classify({
 				outsideRow: outsideReceived,
 				members: [digests.creator, digests.outside],
-				read: async () => ({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }),
+				read: () => Promise.resolve({ exactCanonicalPreimageBytes: memberPreimage, detachedSignature: signature }),
 			})
 		).rejects.toThrow("chain-invalid");
 	});

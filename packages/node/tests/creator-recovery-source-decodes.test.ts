@@ -12,7 +12,7 @@ import {
 	capturePromotionRecord,
 	capturePromotionRef,
 } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
-import { AHE_BOUNDED_READ_LIMITS, digestBlob } from "@ts-drp/storage";
+import { AHE_BOUNDED_READ_LIMITS, digestBlob, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
@@ -50,7 +50,7 @@ function declaration(name: string): string {
 	return only.getText(ast).replace(/^export /, "");
 }
 function execute<T>(source: string, context: Record<string, unknown>): T {
-	const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+	const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
 	return new Function(...Object.keys(context), `return eval(${JSON.stringify(js)});`)(...Object.values(context)) as T;
 }
 
@@ -113,7 +113,13 @@ describe("default recovery source opener decodes", () => {
 	it("selects a reattachment closure's six evidence kinds with one selection decode per candidate", () => {
 		let checkpoints = 0;
 		const opener = execute<(input: unknown) => { ok: boolean; reason?: string }>(
-			`${["failure", "exactCandidate", "capturePromotionClosure", "openCreatorSnapshotRecoverySourceTrustOwned"]
+			`${[
+				"failure",
+				"exactCandidate",
+				"capturePromotionClosure",
+				"createTransitionProofCharge",
+				"openCreatorSnapshotRecoverySourceTrustOwned",
+			]
 				.map(declaration)
 				.join("\n")}
 			(input => openCreatorSnapshotRecoverySourceTrustOwned(input));`,
@@ -126,7 +132,8 @@ describe("default recovery source opener decodes", () => {
 				capturePromotionRecord,
 				capturePromotionRef,
 				createCreatorCanonicalSyntaxReader,
-				createCreatorClosedRollbackProofAccounting: (): { charge(): boolean } => ({ charge: (): boolean => true }),
+				compareBytes,
+				LOCAL_WORKLOAD_CAPACITY,
 				decodeCreatorReattachmentCheckpoint,
 				digestBlob,
 				exactCreatorTransitionOccurrence,
@@ -173,6 +180,7 @@ describe("default recovery source opener decodes", () => {
 				"record",
 				"exactCandidate",
 				"capturePromotionClosure",
+				"createTransitionProofCharge",
 				"verifyCreatorRecoveryBranch",
 				"openCreatorSnapshotRecoverySourceTrustFromVerifiedBranch",
 				"openCreatorSnapshotRecoverySourceTrustOwned",
@@ -189,7 +197,8 @@ describe("default recovery source opener decodes", () => {
 				capturePromotionRecord,
 				capturePromotionRef,
 				createCreatorCanonicalSyntaxReader,
-				createCreatorClosedRollbackProofAccounting: (): { charge(): boolean } => ({ charge: (): boolean => true }),
+				compareBytes,
+				LOCAL_WORKLOAD_CAPACITY,
 				decodeCanonical,
 				decodeCreatorReattachmentCheckpoint,
 				digestBlob,

@@ -168,7 +168,7 @@ function loop(period: number, step: (index: number) => Promise<void>): Play {
 		}
 	})();
 	return {
-		stop: async () => {
+		stop: async (): Promise<void> => {
 			stopped = true;
 			await task;
 		},
@@ -178,7 +178,7 @@ function loop(period: number, step: (index: number) => Promise<void>): Play {
 
 function together(plays: readonly Play[]): Play {
 	return {
-		stop: async () => {
+		stop: async (): Promise<void> => {
 			await Promise.all(plays.map((play) => play.stop()));
 		},
 		failure: () => plays.map((play) => play.failure()).find((value) => value !== undefined),
@@ -284,7 +284,7 @@ function gridDriver(): AppDriver {
 		});
 	return {
 		origin,
-		installAuthority: async (contexts) => {
+		installAuthority: async (contexts): Promise<void> => {
 			await installGridRoomHeadAuthority([contexts[0] as BrowserContext]);
 			await installGridRoomHeadAuthority(
 				[contexts[1] as BrowserContext],
@@ -292,7 +292,7 @@ function gridDriver(): AppDriver {
 				"create"
 			);
 		},
-		open: async (creator, member) => {
+		open: async (creator, member): Promise<void> => {
 			await Promise.all([open(creator), open(member)]);
 			const [creatorView, memberView] = await Promise.all([zone(creator), zone(member)]);
 			peer.set("creator", creatorView.localPeerId);
@@ -330,7 +330,7 @@ function gridDriver(): AppDriver {
 				startRaw.set(role, view.rawTransport);
 			}
 		},
-		play: (creator, member, meter) => {
+		play: (creator, member, meter): Play => {
 			const pages = new Map<Role, Page>([
 				["creator", creator],
 				["member", member],
@@ -384,7 +384,7 @@ function gridDriver(): AppDriver {
 			}
 			return together(plays);
 		},
-		consume: (meter) => {
+		consume: (meter): void => {
 			for (const role of ["creator", "member"] as const) {
 				const keys = (meter.keydowns.get(role) as [number, string][]).splice(0);
 				const expected = expectedKeys.get(role) as { key: string; x: number; y: number }[];
@@ -423,10 +423,11 @@ function gridDriver(): AppDriver {
 				}
 			}
 		},
-		conserve: async (creator, member) => {
+		conserve: async (creator, member): ReturnType<AppDriver["conserve"]> => {
 			const expected = new Map<string, { id: string; kind: string; x: number; y: number }>();
 			for (const placement of placements) if (placement.ok) expected.set(placement.id, placement.block);
-			const sorted = (blocks: ZoneView["blocks"]) => [...blocks].sort((a, b) => a.id.localeCompare(b.id));
+			const sorted = (blocks: ZoneView["blocks"]): Readonly<{ id: string; kind: string; x: number; y: number }>[] =>
+				[...blocks].sort((a, b) => a.id.localeCompare(b.id));
 			const want = sorted([...expected.values()]);
 			let views: [ZoneView, ZoneView] | undefined;
 			const deadline = Date.now() + 180_000;
@@ -447,7 +448,7 @@ function gridDriver(): AppDriver {
 				["member", m],
 			] as const)
 				finalRaw.set(role, view.rawTransport);
-			const missing = (view: ZoneView) =>
+			const missing = (view: ZoneView): string[] =>
 				want
 					.filter((block) => !view.blocks.some((value) => JSON.stringify(value) === JSON.stringify(block)))
 					.map((block) => block.id);
@@ -470,9 +471,9 @@ function gridDriver(): AppDriver {
 			};
 		},
 		issues: () => placements.map(({ role, start, end, ok }) => ({ role, start, end, ok })),
-		report: (meter) => {
+		report: (meter): ReturnType<AppDriver["report"]> => {
 			const inWindow = (from: number, to: number): boolean => meter.overlapsWindow(from, to);
-			const latency = (role: Role) => {
+			const latency = (role: Role): ReturnType<FixedHistogram["summary"]> => {
 				const histogram = new FixedHistogram();
 				for (const placement of placements)
 					if (placement.role === role && placement.ok) histogram.add(placement.end - placement.start);
@@ -888,7 +889,7 @@ function chatDriver(): AppDriver {
 	};
 	return {
 		origin,
-		installAuthority: async (contexts) => {
+		installAuthority: async (contexts): Promise<void> => {
 			await installGridRoomHeadAuthority(
 				[contexts[0] as BrowserContext],
 				"__TS_DRP_CHAT_ROOM_HEAD_AUTHORITY_FOR_OPEN__"
@@ -899,7 +900,7 @@ function chatDriver(): AppDriver {
 				"create"
 			);
 		},
-		open: async (creator, member) => {
+		open: async (creator, member): Promise<void> => {
 			const url = `${origin}/${runtimeQuery("chat")}`;
 			await Promise.all([creator.goto(url), member.goto(url)]);
 			await Promise.all([waitForRelay(creator), waitForRelay(member)]);
@@ -927,7 +928,7 @@ function chatDriver(): AppDriver {
 				timeout: 60_000,
 			});
 		},
-		play: (creator, member) => {
+		play: (creator, member): Play => {
 			const started = Date.now();
 			let memberSends = 0;
 			return together([
@@ -943,7 +944,7 @@ function chatDriver(): AppDriver {
 				}),
 			]);
 		},
-		consume: (meter) => {
+		consume: (meter): void => {
 			for (const role of ["creator", "member"] as const) {
 				const queue = sent.get(role) as Sent[];
 				for (const [at, key] of (meter.keydowns.get(role) as [number, string][]).splice(0)) {
@@ -985,7 +986,7 @@ function chatDriver(): AppDriver {
 				}
 			}
 		},
-		conserve: async (creator, member) => {
+		conserve: async (creator, member): ReturnType<AppDriver["conserve"]> => {
 			const deadline = Date.now() + 180_000;
 			const ours = (values: string[]): string[] => values.filter((text) => text.startsWith("fps ")).sort();
 			let pair: [string[], string[]];
@@ -999,7 +1000,7 @@ function chatDriver(): AppDriver {
 			const missing = (values: string[]): string[] => union.filter((text) => !values.includes(text));
 			const duplicated = (values: string[]): string[] =>
 				[...new Set(values)].filter((text) => values.filter((value) => value === text).length !== 1);
-			const counts = (values: string[]) => ({
+			const counts = (values: string[]): { creatorMessages: number; memberMessages: number } => ({
 				creatorMessages: values.filter((text) => text.startsWith(prefix.creator)).length,
 				memberMessages: values.filter((text) => text.startsWith(prefix.member)).length,
 			});
@@ -1080,7 +1081,31 @@ function describeConsoleValue(value: unknown): string {
  * @param meter
  * @param driver
  */
-function issueLatency(meter: RolloverMeter, driver: AppDriver) {
+function issueLatency(
+	meter: RolloverMeter,
+	driver: AppDriver
+): {
+	windows: ReturnType<RolloverMeter["rolloverWindows"]>;
+	memberOverBound: number;
+	rolloverIssueLatency: {
+		windowRule: string;
+		member: {
+			boundMs: number;
+			windowsWithMemberIssues: number;
+			overBound: number;
+			worstPerWindowMs: ReturnType<FixedHistogram["summary"]>;
+		};
+		creator: { worstPerWindowMs: ReturnType<FixedHistogram["summary"]> };
+		perWindow: {
+			successorEpoch: number;
+			creatorMs: number;
+			sealMs: number;
+			installEndAfterSealMs: number | null;
+			worstCreatorIssueMs: number | null;
+			worstMemberIssueMs: number | null;
+		}[];
+	};
+} {
 	const windows = meter.rolloverWindows();
 	const issues = driver.issues();
 	const perWindow = windows.map((window) => {
@@ -1093,7 +1118,7 @@ function issueLatency(meter: RolloverMeter, driver: AppDriver) {
 		};
 		return { ...window, worstCreatorIssueMs: worst("creator"), worstMemberIssueMs: worst("member") };
 	});
-	const distribution = (values: readonly (number | null)[]) => {
+	const distribution = (values: readonly (number | null)[]): ReturnType<FixedHistogram["summary"]> => {
 		const histogram = new FixedHistogram();
 		for (const value of values) if (value !== null) histogram.add(value);
 		return histogram.summary();

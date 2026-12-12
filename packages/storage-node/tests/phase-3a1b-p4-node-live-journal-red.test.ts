@@ -8,6 +8,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { allowOutOfBandWrites } from "./fixtures/out-of-band-sqlite.js";
 import {
 	P4_NODE_DEATH_TUPLES,
 	P4_NODE_METHODS,
@@ -16,7 +17,6 @@ import {
 	P4_NODE_SQLITE_CATALOG,
 } from "./fixtures/phase-3a1b-p4-node-contract.js";
 import * as nodePreload from "./fixtures/phase-3a1b-p4-node-preload.mjs";
-import { allowOutOfBandWrites } from "./fixtures/out-of-band-sqlite.js";
 import {
 	isPhase3a1bP4NodeMutationScopeRead,
 	referencesPhase3a1bP4NodeTable,
@@ -391,7 +391,7 @@ async function measuredPage(
 	const all = StatementSync.prototype.all;
 	const sql = new WeakMap<StatementSync, string>();
 	const materialized: { sql: string; rows: number }[] = [];
-	DatabaseSync.prototype.prepare = function (query: string) {
+	DatabaseSync.prototype.prepare = function (query: string): StatementSync {
 		const value = prepare.call(this, query);
 		sql.set(value, query);
 		return value;
@@ -427,7 +427,7 @@ describe("bounded replay pages", () => {
 				expect(ready).toMatchObject({ ok: true, ready: true });
 				// An orphan row is still read before the original absent-header result.
 				foreign.exec("DELETE FROM scopes");
-				const invoke = () =>
+				const invoke = (): Promise<Readonly<Record<string, unknown>>> =>
 					operation === "readiness"
 						? store.readiness({ scope: values.scope })
 						: store.readPage({ scope: values.scope, snapshot: ready.snapshot });
@@ -676,7 +676,7 @@ describe("bounded replay pages", () => {
 					{
 						phase,
 						occurrence: 1,
-						callback: () => {
+						callback: (): void => {
 							const foreign = allowOutOfBandWrites(new DatabaseSync(`${filename}.drp-live-journal-v1.sqlite`));
 							try {
 								foreign.exec("UPDATE accepted_entries SET vertex_digest='malformed' WHERE journal_sequence=7");
@@ -896,7 +896,7 @@ describe("SQLite bounded snapshot validation ownership", () => {
 				// A legal second-facade commit in another scope changes SQLite's
 				// data_version, forcing a complete actual read of unchanged A rows.
 				expect(
-					await other!.appendAccepted({
+					await required(other).appendAccepted({
 						...background.local,
 						authorSequence,
 						vertexDigest: (authorSequence + 10).toString(16).padStart(64, "0"),
@@ -1858,7 +1858,7 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 			history: { version: number; row: number | null; adds: string[]; removes: string[]; reason: string }[];
 		};
 		// Append-only: the earlier entries' bytes are frozen here (a rewrite of history fails); a new version appends.
-		const entryDigest = (entry: unknown) => createHash("sha256").update(JSON.stringify(entry)).digest("hex");
+		const entryDigest = (entry: unknown): string => createHash("sha256").update(JSON.stringify(entry)).digest("hex");
 		expect(pin.history.slice(0, 2).map(entryDigest)).toEqual([
 			"004bd67911a22d0cccee376320bde60e3eea88541a4d2cee870f81dc856114aa",
 			"ddd8babbef6aafecfa06430c16300b3eb056367bb8b1fd476f2f8c8aa655a52a",
@@ -1866,7 +1866,7 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 		expect(pin.history.map((entry) => entry.version)).toEqual(pin.history.map((_, index) => index + 1));
 		expect(pin.version).toBe(pin.history.length);
 		// Version 1 is exactly this test's original list (before the pin was versioned).
-		expect(pin.history[0]!.adds).toEqual([
+		expect(pin.history[0].adds).toEqual([
 			".",
 			"./issuance",
 			"./issuance-maintenance",
@@ -1891,7 +1891,7 @@ describe("D.93.34 p4-b Node strict live-journal RED", () => {
 		for (const entry of pin.history.slice(1)) {
 			expect(entry.row, `history entry ${entry.version} cites no decision row`).not.toBeNull();
 			expect(
-				rows.has(entry.row!),
+				rows.has(required(entry.row)),
 				`history entry ${entry.version} cites row ${entry.row}, not in ${pin.decisionLog}`
 			).toBe(true);
 		}
@@ -2312,3 +2312,8 @@ describe.skipIf(!RUN_LONG)("D.93.34 p4-b genuine Node SIGKILL roster", () => {
 		}
 	}, 60_000);
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

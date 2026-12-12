@@ -1,9 +1,10 @@
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
-import { resolveVerifiedCreatorHistoricalIssuance } from "../src/internal/creator-transition-advance.js";
+
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
+import { resolveVerifiedCreatorHistoricalIssuance } from "../src/internal/creator-transition-advance.js";
 
 // Track X, decision row 60 (R6, owner's R6-A): the recovery census recognizes a displaced own
 // source as settled by a completed nonportable replacement (completedNonportableReplacementChunk)
@@ -24,7 +25,7 @@ function declaration(name: string): string {
 	};
 	visit(parsed);
 	if (found.length !== 1) throw Error(`PRIVATE_FUNCTION_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(parsed);
+	return found[0].getText(parsed);
 }
 const code = [
 	"ownSourceSettlementIsComplete",
@@ -46,7 +47,7 @@ const code = [
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0;
 const plain = (value: unknown): Record<string, unknown> => JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
 const context = {
-	isObject: (value: unknown) => value !== null && typeof value === "object",
+	isObject: (value: unknown): boolean => value !== null && typeof value === "object",
 	ObjectFreeze: Object.freeze,
 	ArrayIsArray: Array.isArray,
 	NumberIsSafeInteger: Number.isSafeInteger,
@@ -54,44 +55,46 @@ const context = {
 	decodeCanonical,
 	hashDomain,
 	sameBytes,
-	lowerHexDigest: (value: Uint8Array) => Buffer.from(value).toString("hex"),
-	sameScope: (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right),
+	lowerHexDigest: (value: Uint8Array): string => Buffer.from(value).toString("hex"),
+	sameScope: (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right),
 	AUTHOR_FENCE_ACTION: "$drp.author-fence.v1",
 	APPLICATION_BATCH_ACTION: "applicationBatch",
-	isReservedBatchAction: () => false,
-	settlementProfileFor: () => "v1",
-	creatorOriginalIssuanceStore: (registration: { store: unknown }) => registration.store,
-	outboxRowSnapshot: ({ commit }: { commit: unknown }) => commit ?? undefined,
-	classifyRebaseRow: (registration: { classify(row: unknown): unknown }, row: unknown) => registration.classify(row),
-	validRebaseRow: () => true,
-	verifyNestedNativeSource: async () => true,
-	snapshotClosedRecord: () => undefined,
+	isReservedBatchAction: (): boolean => false,
+	settlementProfileFor: (): string => "v1",
+	creatorOriginalIssuanceStore: (registration: { store: unknown }): unknown => registration.store,
+	outboxRowSnapshot: ({ commit }: { commit: unknown }): unknown => commit ?? undefined,
+	classifyRebaseRow: (registration: { classify(row: unknown): unknown }, row: unknown): unknown =>
+		registration.classify(row),
+	validRebaseRow: (): boolean => true,
+	verifyNestedNativeSource: (): Promise<boolean> => Promise.resolve(true),
+	snapshotClosedRecord: (): undefined => undefined,
 	PORTABLE_SETTLEMENT_SOURCE_KEYS: [],
-	verifyCreatorSettlementSourceSelection: () => false,
-	creatorSettlementSelectionBytes: () => new Uint8Array(),
-	resolveCreatorSettlementAuthor: () => "creator",
-	isV3ApplicationAuthorAuthorized: (authorization: { writers: string[] }, author: string) =>
+	verifyCreatorSettlementSourceSelection: (): boolean => false,
+	creatorSettlementSelectionBytes: (): Uint8Array<ArrayBuffer> => new Uint8Array(),
+	resolveCreatorSettlementAuthor: (): string => "creator",
+	isV3ApplicationAuthorAuthorized: (authorization: { writers: string[] }, author: string): boolean =>
 		authorization.writers.includes(author),
-	applicationBatchEntries: () => undefined,
+	applicationBatchEntries: (): undefined => undefined,
 	// The real verifier: only a capability it issued resolves (WeakMap identity); a lookalike does not.
 	resolveVerifiedCreatorHistoricalIssuance,
 	// The own-fence scan is reached only past a verified frontier, which these premises never hold.
-	ownEpochFences: async () => {
-		throw new Error("OWN_FENCE_SCAN_NOT_REACHED");
-	},
+	ownEpochFences: (): Promise<never> => Promise.reject(new Error("OWN_FENCE_SCAN_NOT_REACHED")),
 	// The source epoch's ACL does not resolve: the original derivation refuses, as for any source
 	// older than the immediately closed epoch.
-	deriveOwnedReplacement: () => {
+	deriveOwnedReplacement: (): never => {
 		throw new TypeError("original replacement source Writer authority is unavailable");
 	},
-	currentRegistration: () => true,
-	isControlOperation: (operation: { action?: unknown }) =>
+	currentRegistration: (): boolean => true,
+	isControlOperation: (operation: { action?: unknown }): boolean =>
 		typeof operation.action === "string" && operation.action.startsWith("$drp."),
-	rebaseIntents: (_payload: unknown, authenticated: { vertex: { operation: unknown } }) => [
+	rebaseIntents: (
+		_payload: unknown,
+		authenticated: { vertex: { operation: unknown } }
+	): { operation: unknown; logicalTime: number; operationCount: number; operationIndex: number }[] => [
 		{ operation: authenticated.vertex.operation, logicalTime: 0, operationCount: 1, operationIndex: 0 },
 	],
-	detachedCanonicalOperation: (operation: unknown) => plain(operation),
-	canonicalRecord: (value: unknown, keys: readonly string[]) =>
+	detachedCanonicalOperation: (operation: unknown): Record<string, unknown> => plain(operation),
+	canonicalRecord: (value: unknown, keys: readonly string[]): Record<string, unknown> | undefined =>
 		value !== null &&
 		typeof value === "object" &&
 		Object.keys(value).length === keys.length &&
@@ -105,7 +108,7 @@ const context = {
 const functions = Function(
 	...Object.keys(withExactStandIns(context)),
 	`"use strict";${
-		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
 			.outputText
 	}return { ownSourceSettlementIsComplete };`
 )(...Object.values(withExactStandIns(context))) as {
@@ -115,15 +118,43 @@ const functions = Function(
 const scope = { author: "writer", objectId: "room" };
 const move = { action: "placeBlock", id: "seal-1-1", kind: "gold", x: 9, y: 5 };
 const rebased = { ...move, rebased: true };
-const digest = (sequence: number) => Uint8Array.of(sequence);
-const row = (authorSequence: number, epoch: number, operation: unknown) => ({
+const digest = (sequence: number): Uint8Array<ArrayBuffer> => Uint8Array.of(sequence);
+const row = (
+	authorSequence: number,
+	epoch: number,
+	operation: unknown
+): {
+	scope: { author: string; objectId: string };
+	authorSequence: number;
+	digest: Uint8Array<ArrayBuffer>;
+	epoch: number;
+	operation: unknown;
+} => ({
 	scope,
 	authorSequence,
 	digest: digest(authorSequence),
 	epoch,
 	operation,
 });
-const classify = (value: ReturnType<typeof row>) => ({
+const classify = (
+	value: ReturnType<typeof row>
+): {
+	kind: string;
+	row: {
+		scope: { author: string; objectId: string };
+		authorSequence: number;
+		digest: Uint8Array<ArrayBuffer>;
+		epoch: number;
+		operation: unknown;
+	};
+	authenticated: {
+		author: string;
+		authorSequence: number;
+		digest: string;
+		admitted: { epoch: number; anchor: string; logicalTime: number };
+		vertex: { operation: unknown };
+	};
+} => ({
 	kind: "displaced",
 	row: value,
 	authenticated: {
@@ -134,7 +165,7 @@ const classify = (value: ReturnType<typeof row>) => ({
 		vertex: { operation: value.operation },
 	},
 });
-const proposal = (operations: unknown) =>
+const proposal = (operations: unknown): Uint8Array<ArrayBufferLike> =>
 	hashDomain(
 		"ts-drp/settlement-transform-proposal/v1",
 		encodeCanonical(operations, { maxBytes: 1 << 20, maxDepth: 16, maxItems: 65536 })
@@ -163,7 +194,12 @@ async function completed(input: Case = {}): Promise<boolean> {
 			input: {
 				settlementPolicy: {
 					blueprintDigest: "blueprint",
-					derive: (operations: readonly Record<string, unknown>[]) => ({
+					derive: (
+						operations: readonly Record<string, unknown>[]
+					): {
+						disposition: "expire" | "rebase" | "transform" | "manual-review";
+						operations: { rebased: boolean }[];
+					} => ({
 						disposition: input.policy ?? "rebase",
 						operations:
 							input.policy === "expire" || input.policy === "manual-review"
@@ -176,7 +212,10 @@ async function completed(input: Case = {}): Promise<boolean> {
 		authorization: { writers: [scope.author] },
 		...(input.historicalIssuance === undefined ? {} : { historicalIssuance: input.historicalIssuance }),
 		issuanceScope: scope,
-		store: { readIssued: async (_scope: unknown, sequence: number) => issued.get(sequence) ?? null },
+		store: {
+			readIssued: (_scope: unknown, sequence: number): Promise<object | null> =>
+				Promise.resolve(issued.get(sequence) ?? null),
+		},
 		classify,
 	};
 	const plan = {

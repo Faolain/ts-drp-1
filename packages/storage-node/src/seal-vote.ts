@@ -15,14 +15,14 @@ import {
 	type SealDetailRetirementResult,
 	type SealStorePort,
 	SIGNING_DETAIL_RETIREMENT_BATCH_ROWS,
-	storedSealVoteKey as voteKey,
 	storedSealQcContainsVote,
+	storedSealVoteKey as voteKey,
 } from "@ts-drp/seal/internal/storage-port";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 
+import type { LocalSessionLifetime } from "./internal/local-session-lifetime.js";
 import { type SigningKey, type SigningTable } from "./internal/signing-database.js";
 import { acquireSqliteSigningLease, type NodeSigningStoreOptions } from "./internal/signing-lease.js";
-import type { LocalSessionLifetime } from "./internal/local-session-lifetime.js";
 import {
 	readSqliteSigningFrontier,
 	readSqliteSigningImage,

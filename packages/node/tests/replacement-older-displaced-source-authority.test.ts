@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 
 // fix/browser-rollover-member-stall, blocker (c) of rule R (replacement retarget).
 //
@@ -38,7 +40,7 @@ function declarations(name: string): ts.FunctionDeclaration[] {
 function declaration(name: string): string {
 	const found = declarations(name);
 	if (found.length !== 1) throw Error(`PRIVATE_FUNCTION_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!.getText(parsed);
+	return found[0].getText(parsed);
 }
 // The fix's helpers are absent at the RED base; the derivation itself is always present.
 const present = (name: string): boolean => declarations(name).length === 1;
@@ -47,6 +49,7 @@ const names = [
 	"derivePolicyReplacement",
 	"derivePolicySettlement",
 	"settlementOwnRowWindowExpired",
+	"requiredDigestHex",
 	...[
 		"displacedSourceFor",
 		"keptDisplacedSources",
@@ -68,37 +71,49 @@ const context = {
 	decodeCanonical,
 	hashDomain,
 	sameBytes: (a: Uint8Array, b: Uint8Array): boolean => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0,
-	currentRegistration: () => true,
+	currentRegistration: (): boolean => true,
 	// Premise: an authorization is a Writer list (the real check is authorizeLatchedApplicationWrite).
 	isV3ApplicationAuthorAuthorized: (
 		authorization: { writers?: string[]; value?: { writers: string[] } },
 		author: string
-	) => (authorization.writers ?? authorization.value?.writers ?? []).includes(author),
+	): boolean => (authorization.writers ?? authorization.value?.writers ?? []).includes(author),
 	verifiedNestedNativeSources: new WeakSet(),
 	// No verified historical owner names a source older than the immediately closed epoch.
-	resolveVerifiedHistoricalSourceAcl: () => undefined,
-	isControlOperation: (operation: { action?: unknown }) =>
+	resolveVerifiedHistoricalSourceAcl: (): undefined => undefined,
+	isControlOperation: (operation: { action?: unknown }): boolean =>
 		typeof operation.action === "string" && operation.action.startsWith("$drp."),
-	rebaseIntents: (_payload: unknown, authenticated: { vertex: { operation: unknown } }) => [
+	rebaseIntents: (
+		_payload: unknown,
+		authenticated: { vertex: { operation: unknown } }
+	): { operation: unknown; logicalTime: number; operationCount: number; operationIndex: number }[] => [
 		{ operation: authenticated.vertex.operation, logicalTime: 0, operationCount: 1, operationIndex: 0 },
 	],
-	detachedCanonicalOperation: (operation: unknown) => plain(operation),
-	canonicalRecord: (value: unknown, keys: readonly string[]) =>
+	detachedCanonicalOperation: (operation: unknown): Record<string, unknown> => plain(operation),
+	canonicalRecord: (value: unknown, keys: readonly string[]): Record<string, unknown> | undefined =>
 		value !== null &&
 		typeof value === "object" &&
 		Object.keys(value).length === keys.length &&
 		keys.every((key) => key in value)
 			? (value as Record<string, unknown>)
 			: undefined,
-	ownDataValue: (value: object, key: string) => Reflect.get(value, key),
+	ownDataValue: (value: object, key: string): unknown => Reflect.get(value, key),
 	ISSUANCE_RETIREMENT_LIMITS: { maxBytes: 1 << 20 },
 	SETTLEMENT_REPLACEMENT_MAX_INTENTS: 64,
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS: { maxBytes: 1 << 20, maxDepth: 16, maxItems: 65536 },
 	V3_SETTLEMENT_OWN_WINDOW_EPOCHS: 4,
-	lowerHexDigest: (bytes: Uint8Array) => Buffer.from(bytes).toString("hex"),
+	lowerHexDigest: (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex"),
 	// Premise (tests/creator-source-authority-record.test.ts authenticates the real bytes): a record's
 	// bytes name its epoch, anchor and Writers; "forged" bytes do not open.
-	openCreatorSourceAuthority: (_trust: unknown, bytes: Uint8Array) => {
+	openCreatorSourceAuthority: (
+		_trust: unknown,
+		bytes: Uint8Array
+	):
+		| {
+				trust: { currentEpoch: number; currentAnchorDigest: string };
+				acl: { permissionless: boolean; members: { author: string; groups: string[] }[]; writers: string[] };
+				context: { digest: Uint8Array<ArrayBuffer>; exactCanonicalContextBytes: Uint8Array };
+		  }
+		| undefined => {
 		const value = JSON.parse(Buffer.from(bytes).toString("utf8")) as {
 			epoch: number;
 			anchor: string;
@@ -121,7 +136,7 @@ const context = {
 const functions = Function(
 	...Object.keys(context),
 	`"use strict";${
-		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
 			.outputText
 	}return { deriveOwnedReplacement, keptDisplacedSources: typeof keptDisplacedSources === "function" ? keptDisplacedSources : undefined,
 		refreshSettlementSourceAuthorities: typeof refreshSettlementSourceAuthorities === "function" ? refreshSettlementSourceAuthorities : undefined };`
@@ -131,8 +146,8 @@ const functions = Function(
 		selected: unknown,
 		input: unknown
 	): { disposition: string; operations: unknown[] };
-	keptDisplacedSources?: (predecessor: unknown, successorEpoch: number) => readonly unknown[];
-	refreshSettlementSourceAuthorities?: (registration: unknown, plan: unknown) => void;
+	keptDisplacedSources?(predecessor: unknown, successorEpoch: number): readonly unknown[];
+	refreshSettlementSourceAuthorities?(registration: unknown, plan: unknown): void;
 };
 
 const writer = "writer";
@@ -140,23 +155,77 @@ const scope = { author: writer, objectId: "room" };
 const move = { action: "placeBlock", id: "seal-1-1", kind: "gold", x: 9, y: 5 };
 const policy = {
 	blueprintDigest: "blueprint",
-	derive: (operations: readonly Record<string, unknown>[]) => ({
+	derive: (
+		operations: readonly Record<string, unknown>[]
+	): { disposition: string; operations: { rebased: boolean }[] } => ({
 		disposition: "rebase",
 		operations: operations.map((operation) => ({ ...operation, rebased: true })),
 	}),
 };
-const prepared = (epoch: number, objectId = "room", genesis = "genesis") => ({
+const prepared = (
+	epoch: number,
+	objectId = "room",
+	genesis = "genesis"
+): {
+	parameters: { maxEpochVertices: number };
+	trust: { trust: { profileId: string; genesisAnchorDigest: string } };
+	provenance: { epoch: number; anchorDigest: string; blueprintDigest: string; objectId: string };
+	input: {
+		settlementPolicy: {
+			blueprintDigest: string;
+			derive(operations: readonly Record<string, unknown>[]): {
+				disposition: string;
+				operations: { rebased: boolean }[];
+			};
+		};
+	};
+} => ({
 	parameters: { maxEpochVertices: 8 },
 	trust: { trust: { profileId: "creator-trusted-settlement-v1", genesisAnchorDigest: genesis } },
 	provenance: { epoch, anchorDigest: `anchor-${epoch}`, blueprintDigest: "blueprint", objectId },
 	input: { settlementPolicy: policy },
 });
-const authority = (epoch: number, writers: string[] = [writer], objectId = "room", genesis = "genesis") => ({
+const authority = (
+	epoch: number,
+	writers: string[] = [writer],
+	objectId = "room",
+	genesis = "genesis"
+): {
+	authorization: { writers: string[] };
+	pinnedGenesisAnchorDigest: string;
+	prepared: {
+		parameters: { maxEpochVertices: number };
+		trust: { trust: { profileId: string; genesisAnchorDigest: string } };
+		provenance: { epoch: number; anchorDigest: string; blueprintDigest: string; objectId: string };
+		input: {
+			settlementPolicy: {
+				blueprintDigest: string;
+				derive(operations: readonly Record<string, unknown>[]): {
+					disposition: string;
+					operations: { rebased: boolean }[];
+				};
+			};
+		};
+	};
+} => ({
 	authorization: { writers },
 	pinnedGenesisAnchorDigest: "genesis-pin",
 	prepared: prepared(epoch, objectId, genesis),
 });
-const displaced = (epoch: number, anchor = `anchor-${epoch}`) => ({
+const displaced = (
+	epoch: number,
+	anchor = `anchor-${epoch}`
+): {
+	kind: string;
+	row: { scope: { author: string; objectId: string }; authorSequence: number; digest: Uint8Array<ArrayBuffer> };
+	authenticated: {
+		author: string;
+		authorSequence: number;
+		digest: string;
+		admitted: { epoch: number; anchor: string; logicalTime: number };
+		vertex: { operation: { action: string; id: string; kind: string; x: number; y: number } };
+	};
+} => ({
 	kind: "displaced",
 	row: { scope, authorSequence: 7, digest: Uint8Array.of(7) },
 	authenticated: {
@@ -168,7 +237,45 @@ const displaced = (epoch: number, anchor = `anchor-${epoch}`) => ({
 	},
 });
 // The install to epoch 6: its displaced source is epoch 5 (the epoch it closed).
-const registration = (older?: readonly unknown[]) => ({
+const registration = (
+	older?: readonly unknown[]
+): {
+	olderDisplacedSources?: readonly unknown[] | undefined;
+	payload: {
+		parameters: { maxEpochVertices: number };
+		trust: { trust: { profileId: string; genesisAnchorDigest: string } };
+		provenance: { epoch: number; anchorDigest: string; blueprintDigest: string; objectId: string };
+		input: {
+			settlementPolicy: {
+				blueprintDigest: string;
+				derive(operations: readonly Record<string, unknown>[]): {
+					disposition: string;
+					operations: { rebased: boolean }[];
+				};
+			};
+		};
+	};
+	authorization: { writers: string[] };
+	issuanceScope: { author: string; objectId: string };
+	displacedSource: {
+		authorization: { writers: string[] };
+		pinnedGenesisAnchorDigest: string;
+		prepared: {
+			parameters: { maxEpochVertices: number };
+			trust: { trust: { profileId: string; genesisAnchorDigest: string } };
+			provenance: { epoch: number; anchorDigest: string; blueprintDigest: string; objectId: string };
+			input: {
+				settlementPolicy: {
+					blueprintDigest: string;
+					derive(operations: readonly Record<string, unknown>[]): {
+						disposition: string;
+						operations: { rebased: boolean }[];
+					};
+				};
+			};
+		};
+	};
+} => ({
 	payload: prepared(6),
 	authorization: { writers: [writer] },
 	issuanceScope: scope,
@@ -179,7 +286,8 @@ const input = {
 	operations: [{ operation: { ...move, rebased: true } }],
 	planEffect: { kind: "replacement", sourceSequence: 7 },
 };
-const derive = (value: unknown, selected: unknown) => functions.deriveOwnedReplacement(value, selected, input);
+const derive = (value: unknown, selected: unknown): { disposition: string; operations: unknown[] } =>
+	functions.deriveOwnedReplacement(value, selected, input);
 const UNAVAILABLE = "original replacement source Writer authority is unavailable";
 
 describe("rule R blocker (c): the source authority of a row displaced more than one epoch back", () => {
@@ -220,43 +328,57 @@ describe("rule R blocker (c): the source authority of a row displaced more than 
 			displacedSource: authority(4),
 			olderDisplacedSources: [authority(3), authority(2)],
 		};
-		const kept = keep!(predecessor, 6) as readonly ReturnType<typeof authority>[];
+		const kept = expectPresent(keep)(predecessor, 6) as readonly ReturnType<typeof authority>[];
 		// Epoch 2 is at the window's edge for 6 (2 <= 6 - 4): its rows expire, so it is dropped.
 		expect(kept.map((value) => value.prepared.provenance.epoch)).toEqual([4, 3]);
 		// The same authenticated objects, nothing reauthorized.
-		expect(kept[0]!.prepared).toBe(predecessor.displacedSource.prepared);
-		expect(kept[0]!.authorization).toBe(predecessor.displacedSource.authorization);
+		expect(kept[0].prepared).toBe(predecessor.displacedSource.prepared);
+		expect(kept[0].authorization).toBe(predecessor.displacedSource.authorization);
 		// Never another object's (a migration source), another genesis (a native branch) or a later epoch.
-		expect(keep!({ payload: prepared(5), displacedSource: authority(4, [writer], "other-room") }, 6)).toEqual([]);
+		assertPresent(keep);
+		expect(keep({ payload: prepared(5), displacedSource: authority(4, [writer], "other-room") }, 6)).toEqual([]);
+		expect(keep({ payload: prepared(5), displacedSource: authority(4, [writer], "room", "other-genesis") }, 6)).toEqual(
+			[]
+		);
+		expect(keep({ payload: prepared(5), displacedSource: authority(5) }, 6)).toEqual([]);
 		expect(
-			keep!({ payload: prepared(5), displacedSource: authority(4, [writer], "room", "other-genesis") }, 6)
+			keep({ payload: prepared(5), displacedSource: { ...authority(4), activationVertexDigest: "ab".repeat(32) } }, 6)
 		).toEqual([]);
-		expect(keep!({ payload: prepared(5), displacedSource: authority(5) }, 6)).toEqual([]);
-		expect(
-			keep!({ payload: prepared(5), displacedSource: { ...authority(4), activationVertexDigest: "ab".repeat(32) } }, 6)
-		).toEqual([]);
-		expect(keep!({ payload: prepared(5) }, 6)).toEqual([]);
+		expect(keep({ payload: prepared(5) }, 6)).toEqual([]);
 	});
 
 	// Cold reopen (RED 134ea30e): a plane that reopens cold keeps no authority from a live predecessor
 	// (olderDisplacedSources). The row's source epoch authority is the plan's durable source-authority
 	// record, written with the row's entry at the install that closed its epoch, authenticated on this
 	// plane (refreshSettlementSourceAuthorities) and found by the row's signed epoch and anchor.
-	const recordBytes = (epoch: number, writers: string[] = [writer], extra: Record<string, unknown> = {}) =>
+	const recordBytes = (
+		epoch: number,
+		writers: string[] = [writer],
+		extra: Record<string, unknown> = {}
+	): Uint8Array<ArrayBuffer> =>
 		new Uint8Array(Buffer.from(JSON.stringify({ epoch, anchor: `anchor-${epoch}`, writers, ...extra })));
-	const sourceRecord = (epoch: number, writers?: string[], extra?: Record<string, unknown>) => ({
+	const sourceRecord = (
+		epoch: number,
+		writers?: string[],
+		extra?: Record<string, unknown>
+	): {
+		sourceEpoch: number;
+		sources: number[];
+		digest: Uint8Array<ArrayBuffer>;
+		exactCanonicalAuthorityBytes: Uint8Array<ArrayBuffer>;
+	} => ({
 		sourceEpoch: epoch,
 		sources: [7],
 		digest: Uint8Array.of(epoch, ...(extra === undefined ? [] : [0xee])),
 		exactCanonicalAuthorityBytes: recordBytes(epoch, writers, extra),
 	});
-	const coldReopened = (records: readonly unknown[]) => {
+	const coldReopened = (records: readonly unknown[]): Record<string, unknown> => {
 		const value: Record<string, unknown> = registration();
 		const refresh = functions.refreshSettlementSourceAuthorities;
 		expect(refresh, "refreshSettlementSourceAuthorities (the plane authenticates the plan's records)").toBeTypeOf(
 			"function"
 		);
-		refresh!(value, { sourceAuthorities: records });
+		expectPresent(refresh)(value, { sourceAuthorities: records });
 		return value;
 	};
 

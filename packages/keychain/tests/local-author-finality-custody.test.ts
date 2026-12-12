@@ -1,21 +1,21 @@
 import type * as CryptoKeys from "@libp2p/crypto/keys";
 import type { Ed25519PrivateKey } from "@libp2p/interface";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { creatorSourceExpiryFields } from "@ts-drp/protocol-v3/internal/creator-source-expiry";
+import type * as OwnedRequests from "@ts-drp/protocol-v3/internal/owned-signing-request";
+import {
+	withAuthoredCreatorSelectionSigningRequest,
+	withAuthoredSourceExpirySigningRequest,
+} from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import {
 	bindSealSigningRequest,
 	mintSealSigningRequest,
 	type SigningNativeAdmission,
 } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 import { beforeEach, expect, test, vi } from "vitest";
-import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import type * as OwnedRequests from "@ts-drp/protocol-v3/internal/owned-signing-request";
-import {
-	withAuthoredCreatorSelectionSigningRequest,
-	withAuthoredSourceExpirySigningRequest,
-} from "@ts-drp/protocol-v3/internal/owned-signing-request";
-import { creatorSourceExpiryFields } from "@ts-drp/protocol-v3/internal/creator-source-expiry";
-import { LocalSessionLifetime } from "../../storage-node/src/internal/local-session-lifetime.js";
 
+import { LocalSessionLifetime } from "../../storage-node/src/internal/local-session-lifetime.js";
 import {
 	createRecoverableFinalitySigner,
 	type FinalitySigner,
@@ -29,7 +29,11 @@ vi.mock("@ts-drp/protocol-v3/internal/owned-signing-request", async (importOrigi
 	const actual = await importOriginal<typeof OwnedRequests>();
 	return {
 		...actual,
-		consumeOwnedSigningRequest(request: unknown) {
+		consumeOwnedSigningRequest(
+			request: unknown
+		):
+			| (Omit<NonNullable<ReturnType<typeof actual.consumeOwnedSigningRequest>>, "kind"> & { kind: string })
+			| undefined {
 			const captured = actual.consumeOwnedSigningRequest(request);
 			return captured === undefined || forgedKind.kind === undefined
 				? captured
@@ -202,11 +206,17 @@ test("shutdown joins an in-flight creator acquisition without delivering a stale
 	expect(joined).toBe(true);
 });
 
-async function ownedExpirySigner() {
+async function ownedExpirySigner(): Promise<{
+	lifetime: LocalSessionLifetime;
+	created: Readonly<{ publicKey: Uint8Array; signer: FinalitySigner }>;
+	receipt: Uint8Array;
+	expiryDigest: Uint8Array;
+	signExpiry(): Promise<Uint8Array>;
+}> {
 	const seed = new Uint8Array(32).fill(5);
 	const lifetime = new LocalSessionLifetime(
 		() => undefined,
-		() => ({ release: () => undefined })
+		() => ({ release: (): undefined => undefined })
 	);
 	const created = await createRecoverableFinalitySigner({ seed: Uint8Array.from(seed) }, lifetime);
 	const author = Buffer.from(created.publicKey).toString("hex");

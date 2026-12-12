@@ -9,6 +9,7 @@ import {
 	TaskCounter,
 } from "./page-probe.js";
 import { fabricAgeOfInformation } from "../../../examples/grid/src/age-of-information.js";
+import { requiredValue } from "../required-value.js";
 
 // Harness side of the browser FPS gate. It drains both pages' probe rings on a short period, keeps
 // every rollover stage bracket of both pages (absolute times), and folds each frame interval, long
@@ -142,7 +143,6 @@ export class RolloverMeter {
 
 	/**
 	 *
-	 * @param roles
 	 */
 	constructor(private readonly roles: ReadonlyMap<Role, Page>) {}
 
@@ -178,7 +178,15 @@ export class RolloverMeter {
 
 	/** Calibration history (bounded): offsets and round trips. */
 	clockCalibration(): Readonly<Record<string, unknown>> {
-		const summary = (role: Role) => {
+		const summary = (
+			role: Role
+		): {
+			samples: number;
+			firstOffsetMs: number;
+			lastOffsetMs: number | undefined;
+			offsetRangeMs: number;
+			worstRttMs: number;
+		} | null => {
 			const rows = this.calibrations.filter((row) => row.role === role);
 			if (rows.length === 0) return null;
 			const offsets = rows.map((row) => row.offset);
@@ -322,7 +330,6 @@ export class RolloverMeter {
 
 	/**
 	 *
-	 * @param role
 	 */
 	epoch(role: Role): number | null {
 		return (this.pages.get(role) as PageAccumulator).epoch;
@@ -330,7 +337,6 @@ export class RolloverMeter {
 
 	/**
 	 *
-	 * @param role
 	 */
 	totals(role: Role): ProbeTotals | undefined {
 		return (this.pages.get(role) as PageAccumulator).totals;
@@ -338,7 +344,6 @@ export class RolloverMeter {
 
 	/**
 	 *
-	 * @param role
 	 */
 	report(role: Role): PageReport {
 		const page = this.pages.get(role) as PageAccumulator;
@@ -451,10 +456,6 @@ export function parseGridOffset(value: string): number | undefined {
 	return match[1] === "-" ? -magnitude : magnitude;
 }
 
-/**
- *
- * @param value
- */
 export function parseGridPosition(value: string): Readonly<{ x: number; y: number }> | undefined {
 	const [left, top] = value.split(";");
 	const x = parseGridOffset(left ?? "");
@@ -499,8 +500,6 @@ export class MovementDirection {
 
 	/**
 	 *
-	 * @param label
-	 * @param expiryMs
 	 */
 	constructor(
 		readonly label: string,
@@ -509,9 +508,6 @@ export class MovementDirection {
 
 	/**
 	 *
-	 * @param sentAt
-	 * @param x
-	 * @param y
 	 */
 	send(sentAt: number, x: number, y: number): void {
 		this.sent++;
@@ -527,10 +523,6 @@ export class MovementDirection {
 
 	/**
 	 *
-	 * @param at
-	 * @param x
-	 * @param y
-	 * @param inWindow
 	 */
 	render(at: number, x: number, y: number, inWindow: (from: number, to: number) => boolean): void {
 		while (this.pending.length > 0 && at - (this.pending[0] as PendingMove).sentAt > this.expiryMs) {
@@ -573,7 +565,7 @@ export class MovementDirection {
 		const inside = new FixedHistogram();
 		const outside = new FixedHistogram();
 		ages.forEach((age, index) => {
-			const sampledAt = this.firstSentAt! + index * intervalMs;
+			const sampledAt = requiredValue(this.firstSentAt) + index * intervalMs;
 			all.add(age);
 			(inWindow(sampledAt, sampledAt) ? inside : outside).add(age);
 		});

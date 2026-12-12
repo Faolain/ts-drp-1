@@ -1,29 +1,37 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type { SettlementDisposition, SettlementPlan } from "@ts-drp/issuance-store";
 import {
 	AHE_BOUNDED_READ_LIMITS,
-	parseStorageObjectId,
 	decodeGenerationRecordV1,
-	encodeGenerationRecordV1,
 	decodeHeadRecordV1,
+	encodeGenerationRecordV1,
 	encodeHeadRecordV1,
+	type ExpectedHead,
+	type GenerationRecord,
+	parseStorageObjectId,
 } from "@ts-drp/storage";
-import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import type { SnapshotRecoveryRoleInventory } from "@ts-drp/storage/snapshot-transfer";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import type { V3RoomSettlementStatus } from "../examples/v3-room/src/index.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: "message"; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,
 	text: clientOperationId,
 });
-const fixture = () =>
+const fixture = (): ReturnType<typeof chatSharesRoomFixture> =>
 	chatSharesRoomFixture({
 		members: ["genesis"],
 		format: "window",
@@ -35,7 +43,7 @@ const fixture = () =>
  * @param f - The room fixture.
  * @returns peer-1's plan.
  */
-async function memberPlan(f: Awaited<ReturnType<typeof fixture>>) {
+async function memberPlan(f: Awaited<ReturnType<typeof fixture>>): Promise<SettlementPlan | null> {
 	const store = await createNodeV3RoomStorageHost({
 		directory: f.directory,
 		initialization: () => "reopen",
@@ -58,7 +66,10 @@ async function memberPlan(f: Awaited<ReturnType<typeof fixture>>) {
  * @param f - The room fixture.
  * @returns The unconsumed hand-backs (clientOperationId and source epoch) and the frontier-resolved entries.
  */
-async function frontierHandBacks(f: Awaited<ReturnType<typeof fixture>>) {
+async function frontierHandBacks(f: Awaited<ReturnType<typeof fixture>>): Promise<{
+	handBacks: { sourceSequence: number; sourceEpoch: number; clientOperationId: unknown }[];
+	resolved: { sourceSequence: number; disposition: SettlementDisposition; signed: number | undefined }[];
+}> {
 	const plan = await memberPlan(f);
 	return {
 		handBacks: (plan?.handBacks ?? [])
@@ -79,7 +90,21 @@ async function frontierHandBacks(f: Awaited<ReturnType<typeof fixture>>) {
 	};
 }
 
-async function retainedPointRoles(f: Awaited<ReturnType<typeof fixture>>, index: number) {
+async function retainedPointRoles(
+	f: Awaited<ReturnType<typeof fixture>>,
+	index: number
+): Promise<{
+	roles: number[];
+	bases: string[];
+	normalizedPoints: number;
+	head: ExpectedHead;
+	headers: (Pick<GenerationRecord, "generationId" | "closureDigest" | "state" | "baseExpectedHead"> & {
+		projectionEpoch: unknown;
+	})[];
+	generations: number;
+	snapshots: number[];
+	owner: SnapshotRecoveryRoleInventory["owner"];
+}> {
 	const host = createNodeV3RoomStorageHost({ directory: f.directory, initialization: () => "reopen" });
 	const ahe = await host.openAhe(`peer-${index}--ahe`),
 		snapshots = await host.openSnapshots(`peer-${index}`);
@@ -115,7 +140,9 @@ async function retainedPointRoles(f: Awaited<ReturnType<typeof fixture>>, index:
 				bases.push(generation.baseExpectedHead.kind);
 				head = generation.baseExpectedHead;
 			}
-			const inventory = await snapshots.captureRecoveryRoleInventory!({ objectId: f.objectId });
+			const inventory = await required(snapshots.captureRecoveryRoleInventory).call(snapshots, {
+				objectId: f.objectId,
+			});
 			const normalizedPoints = read.generations.filter(
 				(row) =>
 					row.baseExpectedHead.kind === "none" &&
@@ -365,7 +392,7 @@ describe("native same-replica creator recovery", () => {
 				db.prepare("UPDATE generations SET record=? WHERE object_id=? AND generation_id=?").run(
 					original,
 					f.objectId,
-					selectedId!
+					required(selectedId)
 				);
 			db.close();
 		}
@@ -420,155 +447,142 @@ describe("native same-replica creator recovery", () => {
 		expect(floor).toMatchObject({ state: { stable: { epoch: 0 } } });
 	}, 120_000);
 
-	it("rejects a historical absence receipt relabelled as current protected-scope authority", async () => {
-		const f = await fixture(),
-			creator = await f.open(0),
-			member = await f.open(1);
-		await member.room.issue(message("absence-receipt-custody"));
-		for (let target = 2; target <= 12; target += 2) {
+	// An invalid retirement receipt closes the session. Exercise each refusal on a fresh
+	// native chain so the second install reaches certificate classification.
+	it.each(["BINDING", "CLASSIFICATION"] as const)(
+		"rejects a historical absence receipt relabelled as current protected-scope authority (%s)",
+		async (check) => {
+			const f = await fixture(),
+				creator = await f.open(0),
+				member = await f.open(1);
+			await member.room.issue(message("absence-receipt-custody"));
+			for (let target = 2; target <= 12; target += 2) {
+				for (let step = 0; step < 2; step++) {
+					expect((await creator.room.sealEpoch()).ok).toBe(true);
+					await creator.room.adoptCreatorSuccessor();
+				}
+				await f.install(member);
+			}
+			const census = await retainedPointRoles(f, 1);
+			expect(census.roles).toEqual([12, 10, 8]);
 			for (let step = 0; step < 2; step++) {
 				expect((await creator.room.sealEpoch()).ok).toBe(true);
 				await creator.room.adoptCreatorSuccessor();
 			}
-			await f.install(member);
-		}
-		const census = await retainedPointRoles(f, 1);
-		expect(census.roles).toEqual([12, 10, 8]);
-		for (let step = 0; step < 2; step++) {
-			expect((await creator.room.sealEpoch()).ok).toBe(true);
-			await creator.room.adoptCreatorSuccessor();
-		}
-		const key = createHash("sha256")
-			.update(JSON.stringify(["snapshots", "peer-1"]))
-			.digest("hex");
-		const db = new DatabaseSync(join(f.directory, `${key}.sqlite.drp-snapshot-quarantine-v1.sqlite`));
-		db.function("snapshot_writer_v4", { varargs: true }, () => 1);
-		let original: string | undefined,
-			descriptorDelta = 0;
-		const beforeHead = (await f.readHead(1)).head;
-		const floorScope = { objectId: f.objectId, pinnedGenesisAnchorDigest: f.invite.pinnedGenesisAnchorDigest };
-		const beforeFloor = await member.floor.read({ scope: floorScope });
-		try {
-			const rows = db
-				.prepare(
-					"SELECT object_id,epoch,anchor,manifest_digest,incarnation,descriptors FROM snapshot_scopes_v2 WHERE object_id=? ORDER BY epoch"
-				)
-				.all(f.objectId);
-			const historical = required(
-				rows
-					.map((row) => ({ epoch: Number(row.epoch), descriptor: JSON.parse(String(row.descriptors)) }))
-					.find((row) => row.epoch < 11 && row.descriptor.retirement?.retired?.length > 0)
-			);
-			expect(historical.descriptor.retirement.currentHead.epoch).toBeLessThan(12);
-			original = String(required(rows.find((row) => row.epoch === 11)).descriptors);
-			const current = JSON.parse(original),
-				currentRow = required(rows.find((row) => row.epoch === 11));
-			if (!beforeFloor.ok) throw Error("fixture floor unavailable");
-			const currentScope = {
-				objectId: f.objectId,
-				epoch: 11,
-				anchor: String(currentRow.anchor),
-				manifestDigest: String(currentRow.manifest_digest),
-			};
-			const changed = JSON.stringify({
-				kind: "creator-snapshot-recovery-descriptors",
-				version: 1,
-				chunks: Array.isArray(current) ? current : current.chunks,
-				retirement: {
-					...historical.descriptor.retirement,
-					currentHead: beforeFloor.state.stable,
-					survivor: { scope: currentScope, incarnation: String(currentRow.incarnation) },
-				},
-			});
-			descriptorDelta = Buffer.byteLength(changed) - Buffer.byteLength(original);
-			db.exec("BEGIN IMMEDIATE");
-			db.prepare("UPDATE snapshot_scopes_v2 SET descriptors=? WHERE object_id=? AND epoch=11").run(changed, f.objectId);
-			db.prepare("UPDATE snapshot_owner_v2 SET recovery_content_bytes=recovery_content_bytes+? WHERE id=1").run(
-				descriptorDelta
-			);
-			db.exec("COMMIT");
-			const protectedBefore = db
-				.prepare(
-					"SELECT epoch,anchor,manifest_digest,exact_manifest_bytes FROM snapshot_scopes_v2 WHERE object_id=? AND epoch IN (7,9,11) ORDER BY epoch"
-				)
-				.all(f.objectId);
-			expect(protectedBefore).toHaveLength(3);
-			await expect(f.install(member)).rejects.toThrow("RECOVERY_CERTIFICATE_RETIREMENT_BINDING");
-			expect((await f.readHead(1)).head).toEqual(beforeHead);
-			expect(await member.floor.read({ scope: floorScope })).toEqual(beforeFloor);
-			expect(
-				db
+			const key = createHash("sha256")
+				.update(JSON.stringify(["snapshots", "peer-1"]))
+				.digest("hex");
+			const db = new DatabaseSync(join(f.directory, `${key}.sqlite.drp-snapshot-quarantine-v1.sqlite`));
+			db.function("snapshot_writer_v4", { varargs: true }, () => 1);
+			let original: string | undefined,
+				descriptorDelta = 0;
+			const beforeHead = (await f.readHead(1)).head;
+			const floorScope = { objectId: f.objectId, pinnedGenesisAnchorDigest: f.invite.pinnedGenesisAnchorDigest };
+			const beforeFloor = await member.floor.read({ scope: floorScope });
+			try {
+				const rows = db
 					.prepare(
-						"SELECT epoch,anchor,manifest_digest,exact_manifest_bytes FROM snapshot_scopes_v2 WHERE object_id=? AND epoch IN (7,9,11) ORDER BY epoch"
+						"SELECT object_id,epoch,anchor,manifest_digest,incarnation,descriptors FROM snapshot_scopes_v2 WHERE object_id=? ORDER BY epoch"
 					)
-					.all(f.objectId)
-			).toEqual(protectedBefore);
-			// Even a recomputed unkeyed current certificate identity cannot turn an
-			// old native receipt into permission to delete a currently protected point.
-			const rollback = required(rows.find((row) => row.epoch === 7));
-			const rebound = JSON.stringify({
-				kind: "creator-snapshot-recovery-descriptors",
-				version: 1,
-				chunks: Array.isArray(current) ? current : current.chunks,
-				retirement: {
-					...historical.descriptor.retirement,
-					currentHead: beforeFloor.state.stable,
-					survivor: { scope: currentScope, incarnation: String(currentRow.incarnation) },
-					certificateDigest: Buffer.from(
-						hashDomain(
-							"ts-drp/native-checkpoint-recovery-roles/v1",
-							encodeCanonical({
-								genesisAnchorDigest: f.invite.pinnedGenesisAnchorDigest,
-								currentAnchorDigest: beforeFloor.state.stable.currentAnchorDigest,
-								nativeHead: beforeHead,
-							})
-						)
-					).toString("hex"),
-					retired: [
-						...historical.descriptor.retirement.retired,
-						{
-							scope: {
-								objectId: f.objectId,
-								epoch: 7,
-								anchor: String(rollback.anchor),
-								manifestDigest: String(rollback.manifest_digest),
-							},
-							incarnation: String(rollback.incarnation),
-						},
-					],
-				},
-			});
-			const added = Buffer.byteLength(rebound) - Buffer.byteLength(changed);
-			descriptorDelta += added;
-			db.exec("BEGIN IMMEDIATE");
-			db.prepare("UPDATE snapshot_scopes_v2 SET descriptors=? WHERE object_id=? AND epoch=11").run(rebound, f.objectId);
-			db.prepare("UPDATE snapshot_owner_v2 SET recovery_content_bytes=recovery_content_bytes+? WHERE id=1").run(added);
-			db.exec("COMMIT");
-			await expect(f.install(member)).rejects.toThrow("RECOVERY_CERTIFICATE_RETIREMENT_CLASSIFICATION");
-			expect((await f.readHead(1)).head).toEqual(beforeHead);
-			expect(await member.floor.read({ scope: floorScope })).toEqual(beforeFloor);
-			expect(
-				db
-					.prepare(
-						"SELECT epoch,anchor,manifest_digest,exact_manifest_bytes FROM snapshot_scopes_v2 WHERE object_id=? AND epoch IN (7,9,11) ORDER BY epoch"
-					)
-					.all(f.objectId)
-			).toEqual(protectedBefore);
-		} finally {
-			if (original !== undefined) {
+					.all(f.objectId);
+				const historical = required(
+					rows
+						.map((row) => ({ epoch: Number(row.epoch), descriptor: JSON.parse(String(row.descriptors)) }))
+						.find((row) => row.epoch < 11 && row.descriptor.retirement?.retired?.length > 0)
+				);
+				expect(historical.descriptor.retirement.currentHead.epoch).toBeLessThan(12);
+				original = String(required(rows.find((row) => row.epoch === 11)).descriptors);
+				const current = JSON.parse(original),
+					currentRow = required(rows.find((row) => row.epoch === 11));
+				if (!beforeFloor.ok) throw Error("fixture floor unavailable");
+				const currentScope = {
+					objectId: f.objectId,
+					epoch: 11,
+					anchor: String(currentRow.anchor),
+					manifestDigest: String(currentRow.manifest_digest),
+				};
+				// Recomputing the current certificate identity still cannot authorize deletion
+				// of the protected epoch-7 rollback point.
+				const rollback = required(rows.find((row) => row.epoch === 7));
+				const changed = JSON.stringify({
+					kind: "creator-snapshot-recovery-descriptors",
+					version: 1,
+					chunks: Array.isArray(current) ? current : current.chunks,
+					retirement: {
+						...historical.descriptor.retirement,
+						currentHead: beforeFloor.state.stable,
+						survivor: { scope: currentScope, incarnation: String(currentRow.incarnation) },
+						...(check === "CLASSIFICATION"
+							? {
+									certificateDigest: Buffer.from(
+										hashDomain(
+											"ts-drp/native-checkpoint-recovery-roles/v1",
+											encodeCanonical({
+												genesisAnchorDigest: f.invite.pinnedGenesisAnchorDigest,
+												currentAnchorDigest: beforeFloor.state.stable.currentAnchorDigest,
+												nativeHead: beforeHead,
+											})
+										)
+									).toString("hex"),
+									retired: [
+										...historical.descriptor.retirement.retired,
+										{
+											scope: {
+												objectId: f.objectId,
+												epoch: 7,
+												anchor: String(rollback.anchor),
+												manifestDigest: String(rollback.manifest_digest),
+											},
+											incarnation: String(rollback.incarnation),
+										},
+									],
+								}
+							: {}),
+					},
+				});
+				descriptorDelta = Buffer.byteLength(changed) - Buffer.byteLength(original);
 				db.exec("BEGIN IMMEDIATE");
 				db.prepare("UPDATE snapshot_scopes_v2 SET descriptors=? WHERE object_id=? AND epoch=11").run(
-					original,
+					changed,
 					f.objectId
 				);
-				db.prepare("UPDATE snapshot_owner_v2 SET recovery_content_bytes=recovery_content_bytes-? WHERE id=1").run(
+				db.prepare("UPDATE snapshot_owner_v2 SET recovery_content_bytes=recovery_content_bytes+? WHERE id=1").run(
 					descriptorDelta
 				);
 				db.exec("COMMIT");
+				const protectedBefore = db
+					.prepare(
+						"SELECT epoch,anchor,manifest_digest,exact_manifest_bytes FROM snapshot_scopes_v2 WHERE object_id=? AND epoch IN (7,9,11) ORDER BY epoch"
+					)
+					.all(f.objectId);
+				expect(protectedBefore).toHaveLength(3);
+				await expect(f.install(member)).rejects.toThrow(`RECOVERY_CERTIFICATE_RETIREMENT_${check}`);
+				expect((await f.readHead(1)).head).toEqual(beforeHead);
+				expect(await member.floor.read({ scope: floorScope })).toEqual(beforeFloor);
+				expect(
+					db
+						.prepare(
+							"SELECT epoch,anchor,manifest_digest,exact_manifest_bytes FROM snapshot_scopes_v2 WHERE object_id=? AND epoch IN (7,9,11) ORDER BY epoch"
+						)
+						.all(f.objectId)
+				).toEqual(protectedBefore);
+			} finally {
+				if (original !== undefined) {
+					db.exec("BEGIN IMMEDIATE");
+					db.prepare("UPDATE snapshot_scopes_v2 SET descriptors=? WHERE object_id=? AND epoch=11").run(
+						original,
+						f.objectId
+					);
+					db.prepare("UPDATE snapshot_owner_v2 SET recovery_content_bytes=recovery_content_bytes-? WHERE id=1").run(
+						descriptorDelta
+					);
+					db.exec("COMMIT");
+				}
+				db.close();
 			}
-			db.close();
-		}
-	}, 180_000);
+		},
+		180_000
+	);
 
 	it("reopens both actual rollback points after authorized source-base normalization before publication", async () => {
 		let stopBeforeFloor = false;
@@ -713,7 +727,7 @@ describe("native same-replica creator recovery", () => {
 			database
 				.prepare("UPDATE issued_records SET signature=? WHERE object_id=? AND author=? AND author_sequence=?")
 				.run(signature, f.objectId, required(f.identities[1]).author, original.commit.authorSequence);
-			const rows = () =>
+			const rows = (): ReturnType<StatementSync["all"]> =>
 				database
 					.prepare("SELECT canonical_preimage,digest,signature FROM issued_records ORDER BY author_sequence")
 					.all();
@@ -745,8 +759,9 @@ describe("native same-replica creator recovery", () => {
 		}
 		await f.install(member);
 		expect(member.room.authority().epoch).toBe(2);
-		const ids = () => creator.room.projection().messages.map((row) => row.clientOperationId);
-		const undelivered = () => required(member.room.settlementStatus?.()).undelivered;
+		const ids = (): string[] => creator.room.projection().messages.map((row) => row.clientOperationId);
+		const undelivered = (): V3RoomSettlementStatus["undelivered"] =>
+			required(member.room.settlementStatus?.()).undelivered;
 		expect(ids()).not.toContain("offline-accepted");
 		expect(await member.room.unresolvedAcceptedWork(), "proven never admitted: not manual review").toEqual([]);
 		const given = undelivered();

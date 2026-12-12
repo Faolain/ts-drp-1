@@ -133,7 +133,8 @@ if (mode === "setup") {
 					destination as FutureJournal,
 					port,
 					control,
-					nodeMechanism(identity, control.scope, destination as FutureJournal)
+					nodeMechanism(identity, control.scope, destination as FutureJournal),
+					owners.journal
 				)
 			);
 			console.log(JSON.stringify({ pid: process.pid, precondition, ...observed.value, native: observed.evidence }));

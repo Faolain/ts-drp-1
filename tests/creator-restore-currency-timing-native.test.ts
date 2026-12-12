@@ -1,13 +1,14 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Measurement helpers: inferred fixture shapes. */
 import { afterEach, describe, expect, it } from "vitest";
 
+import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import {
 	createV3RoomSuccessorDelivery,
 	type V3RoomSuccessorChannel,
 	type V3RoomSuccessorDelivery,
 } from "../examples/v3-room/src/index.js";
-import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
 
 // Creator restore currency timing (measurement, CREATOR_CURRENCY_TIMING=1). How long a creator waits
 // before its first signature: a new room, a lone reopen, and a reopen with 1 or 3 connected members.
@@ -47,8 +48,8 @@ function network() {
 	const connected = new Map<string, Set<string>>();
 	const connections = new Map<string, Set<(peerId: string) => void>>();
 	const link = (left: string, right: string) => {
-		(connected.get(left) ?? connected.set(left, new Set()).get(left)!).add(right);
-		(connected.get(right) ?? connected.set(right, new Set()).get(right)!).add(left);
+		(connected.get(left) ?? requiredValue(connected.set(left, new Set()).get(left))).add(right);
+		(connected.get(right) ?? requiredValue(connected.set(right, new Set()).get(right))).add(left);
 		for (const listener of [...(connections.get(left) ?? [])]) listener(right);
 		for (const listener of [...(connections.get(right) ?? [])]) listener(left);
 	};
@@ -145,7 +146,9 @@ async function measuredReopen(
 		openMs: ms(opened),
 		askAtMs: ms(marks.ask),
 		firstAnswerMs: ms(marks.answers[0] === undefined ? undefined : marks.answers[0] - (marks.ask ?? 0)),
-		lastAnswerMs: ms(marks.answers.at(-1) === undefined ? undefined : marks.answers.at(-1)! - (marks.ask ?? 0)),
+		lastAnswerMs: ms(
+			marks.answers.at(-1) === undefined ? undefined : requiredValue(marks.answers.at(-1)) - (marks.ask ?? 0)
+		),
 		answers: marks.answers.length,
 		askSettledMs: ms(marks.settled === undefined ? undefined : marks.settled - (marks.ask ?? 0)),
 		decidedMs: ms(decidedAt - (marks.ask ?? 0)),
@@ -289,7 +292,7 @@ describe.skipIf(!enabled)("creator restore currency timing (measurement)", () =>
 					pollMs: 600_000,
 				});
 				deliveries.add(delivery);
-				delivery.bind(rooms[peer - 1]!.room as never);
+				delivery.bind(rooms[peer - 1].room as never);
 				net.link(CREATOR_PEER, peerId);
 			}
 			const delivery = createV3RoomSuccessorDelivery({

@@ -274,7 +274,9 @@ describe("Phase 3f-c real chat and zone batching composition RED", () => {
 		});
 		expect(application.projectAcceptedOperations).toBeTypeOf("function");
 		const initialState = Object.freeze({
-			version: 1,
+			version: 2,
+			creatorAuthor: author,
+			creatorPeerId: "peer:creator",
 			blocks: [
 				{ id: "a", kind: "dirt", x: -1, y: -2 },
 				{ id: "retained", kind: "stone", x: 7, y: 8 },

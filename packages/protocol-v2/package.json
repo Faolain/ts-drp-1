@@ -24,13 +24,13 @@
 		"./registry/field-registry.json": "./registry/field-registry.json"
 	},
 	"scripts": {
-		"build": "tsc -b tsconfig.build.json",
+		"build": "drp-tsc -b tsconfig.build.json",
 		"clean": "rm -rf dist/ node_modules/",
-		"prepack": "tsc -b",
+		"prepack": "drp-tsc -b",
 		"test": "vitest run",
 		"test:mutation": "cd ../.. && stryker run packages/protocol-v2/stryker.config.mjs",
-		"typecheck": "tsc --noEmit",
-		"watch": "tsc -b -w"
+		"typecheck": "drp-tsc --noEmit",
+		"watch": "drp-tsc -b -w"
 	},
 	"dependencies": {
 		"@noble/curves": "2.2.0",

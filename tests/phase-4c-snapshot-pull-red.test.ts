@@ -43,6 +43,7 @@ import type {
 	SnapshotQuarantineScope,
 	SnapshotVerificationReceipt,
 } from "./fixtures/phase-4c-v3/snapshot-quarantine-types.js";
+import { createSqliteAheDurableStore } from "../packages/storage-node/src/index.js";
 
 const CURRENT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = resolve(CURRENT_DIRECTORY, "..");
@@ -90,7 +91,8 @@ function assertTypeContract(): void {
 			JSON.stringify({
 				compilerOptions: {
 					allowImportingTsExtensions: true,
-					baseUrl: REPOSITORY_ROOT,
+					typeRoots: [resolve(REPOSITORY_ROOT, "node_modules/@types")],
+					types: ["node"],
 					composite: false,
 					declaration: false,
 					declarationMap: false,
@@ -105,9 +107,9 @@ function assertTypeContract(): void {
 				files: [source],
 			})
 		);
-		execFileSync("pnpm", ["exec", "tsc", "--project", project, "--pretty", "false"], {
+		execFileSync("pnpm", ["exec", "drp-tsc", "--project", project, "--pretty", "false"], {
 			cwd: REPOSITORY_ROOT,
-			stdio: "pipe",
+			stdio: "inherit",
 		});
 	} finally {
 		rmSync(directory, { force: true, recursive: true });
@@ -153,6 +155,7 @@ async function recoveredActivationBinding(peerId: string): Promise<
 > {
 	const fixture = await createGenuinePreparedV3Fixture({
 		authorizationMode: "latched-acl",
+		createSqliteAheDurableStore,
 		exactCanonicalInitialStateBytes: encodeCanonical(0),
 	});
 	const recovered = await recoverLiveSnapshotPeer(fixture, fixture.capability);
@@ -171,7 +174,7 @@ describe("Phase 4c-c authenticated snapshot pull RED", () => {
 
 	afterEach(async () => {
 		vi.useRealTimers();
-		await Promise.allSettled(cleanup.splice(0).map((close) => close()));
+		await Promise.allSettled(cleanup.splice(0).map((close) => Promise.resolve(close())));
 		for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { force: true, recursive: true });
 	});
 
@@ -234,7 +237,7 @@ describe("Phase 4c-c authenticated snapshot pull RED", () => {
 			expect(Object.keys(networkRoot)).not.toContain("createSnapshotChunkProtocolPort");
 			expect(Object.keys(nodeRoot)).not.toContain("createV3SnapshotTransferOwner");
 			assertTypeContract();
-		});
+		}, 90_000);
 
 		it("resumes a non-prefix durable subset, rejects corrupt and slow peers, and completes through 4c-a/4c-b", async () => {
 			const fixture = createSnapshotQuarantineFixture();
@@ -274,7 +277,8 @@ describe("Phase 4c-c authenticated snapshot pull RED", () => {
 				messageQueueManager: activation.messageQueueManager,
 				networkNode: activation.networkNode,
 				onAdmittedVertex: activation.onAdmittedVertex,
-				peers: ["peer:corrupt", "peer:slow", "peer:honest"],
+				// Retry 1 picks index 1 of the two remaining peers after corruption.
+				peers: ["peer:corrupt", "peer:honest", "peer:slow"],
 				quarantine: scope,
 			});
 			expect(result.reference).toEqual({

@@ -468,7 +468,7 @@ void [inspect, request];
 			);
 			const compilation = spawnSync(
 				"pnpm",
-				["exec", "tsc", "--project", path.join(consumerDirectory, "tsconfig.json"), "--pretty", "false"],
+				["exec", "drp-tsc", "--project", path.join(consumerDirectory, "tsconfig.json"), "--pretty", "false"],
 				{
 					cwd: WORKSPACE_DIRECTORY,
 					encoding: "utf8",

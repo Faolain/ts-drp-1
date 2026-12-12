@@ -1,10 +1,15 @@
+import type * as canonicalModule from "@ts-drp/canonical";
+import type * as exactModule from "@ts-drp/canonical/exact";
 import {
 	type AheRetirementPreparation,
+	type BlobDigest,
 	decodeAheRetirementControl,
 	digestBlob,
 	encodeAheRetirementControl,
+	type ExpectedHead,
 	parseGenerationId,
 	parseStorageObjectId,
+	type StorageObjectId,
 	type StoreResult,
 } from "@ts-drp/storage";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -21,28 +26,30 @@ import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 // points: control admission (acquire), image point reads and control compare.
 const work = vi.hoisted(() => ({ encode: 0, decode: 0, hash: 0 }));
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const original = await importOriginal<typeof canonicalModule>();
 	return {
 		...original,
-		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>) => {
+		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>): Uint8Array<ArrayBufferLike> => {
 			work.encode++;
 			return original.encodeCanonical(...args);
 		},
-		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>): unknown => {
 			work.decode++;
 			return original.decodeCanonical(...args);
 		},
-		hashDomain: (...args: Parameters<typeof original.hashDomain>) => {
+		hashDomain: (...args: Parameters<typeof original.hashDomain>): Uint8Array<ArrayBufferLike> => {
 			work.hash++;
 			return original.hashDomain(...args);
 		},
 	};
 });
 vi.mock("@ts-drp/canonical/exact", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical/exact")>();
+	const original = await importOriginal<typeof exactModule>();
 	return {
 		...original,
-		decodeCanonicalExactness: (...args: Parameters<typeof original.decodeCanonicalExactness>) => {
+		decodeCanonicalExactness: (
+			...args: Parameters<typeof original.decodeCanonicalExactness>
+		): ReturnType<typeof original.decodeCanonicalExactness> => {
 			work.decode++;
 			return original.decodeCanonicalExactness(...args);
 		},
@@ -71,7 +78,20 @@ function mustOk(result: Readonly<{ ok: boolean }>): void {
 }
 
 let fixtureSeed = 0;
-async function fixture() {
+type FixtureStore = ReturnType<typeof createSqliteAheDurableStore>;
+async function fixture(): Promise<{
+	store: FixtureStore;
+	raw: DatabaseSync;
+	objectId: StorageObjectId;
+	head: ExpectedHead;
+	blobs: { bytes: Uint8Array; digest: BlobDigest }[];
+	preparation: AheRetirementPreparation;
+	acquire: NonNullable<FixtureStore["acquireRetirementControl"]>;
+	image: NonNullable<FixtureStore["readRetirementImage"]>;
+	control: NonNullable<FixtureStore["readRetirementControl"]>;
+	controlRow(): Uint8Array;
+	dispose(): Promise<void>;
+}> {
 	const seed = ++fixtureSeed;
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-verify-once-"));
 	const filename = join(directory, "store.sqlite");
@@ -131,9 +151,9 @@ async function fixture() {
 		acquire: store.acquireRetirementControl.bind(store),
 		image: store.readRetirementImage.bind(store),
 		control: store.readRetirementControl.bind(store),
-		controlRow: () =>
+		controlRow: (): Uint8Array<ArrayBufferLike> =>
 			raw.prepare("SELECT record FROM retirement_controls WHERE object_id=?").get(objectId)?.record as Uint8Array,
-		async dispose() {
+		async dispose(): Promise<void> {
 			raw.close();
 			await store.close();
 			await rm(directory, { recursive: true, force: true });
@@ -165,7 +185,7 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 			expect(compare).toEqual({ encode: 4, decode: 1, hash: 0 });
 			// Held bytes are exactly the canonical encoding of the readback.
 			const readback = must(await f.control(f.objectId));
-			expect(encodeAheRetirementControl(readback!)).toEqual(f.controlRow());
+			expect(encodeAheRetirementControl(required(readback))).toEqual(f.controlRow());
 		} finally {
 			await f.dispose();
 		}
@@ -191,7 +211,7 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 			expect(await view.prepare(f.preparation)).toEqual({ ok: false, reason: "READ_STALE_ROLE_VIEW" });
 			await view.release();
 			// An in-place blob corruption keeps its digest key but not its bytes.
-			const victim = f.blobs[4]!,
+			const victim = f.blobs[4],
 				corrupt = victim.bytes.slice();
 			corrupt[1000] ^= 1;
 			f.raw.prepare("UPDATE blobs SET bytes=? WHERE digest=?").run(corrupt, victim.digest);
@@ -223,7 +243,7 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 				.run(encodeAheRetirementControl({ ...control, revision: control.revision + 5 }), f.objectId);
 			const reopened = createSqliteAheDurableStore({ filename });
 			try {
-				const after = must(await reopened.readRetirementImage!(f.objectId));
+				const after = must(await required(reopened.readRetirementImage).call(reopened, f.objectId));
 				expect(after.control?.revision).toBe(control.revision + 5);
 				expect(after.imageDigest).toBe(before.imageDigest);
 			} finally {
@@ -248,7 +268,9 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 			const born = must(await store.acquireRetirementControl(selector));
 			await born.release();
 			const first = must(await store.readRetirementImage(selector));
-			const [second, journal] = await measure(async () => must(await store.readRetirementImage!(selector)));
+			const [second, journal] = await measure(async () =>
+				must(await required(store.readRetirementImage).call(store, selector))
+			);
 			console.info("journal image point steady-state control work", JSON.stringify(journal));
 			expect(second.control).toEqual(first.control);
 			expect(second.control).not.toBe(first.control);
@@ -271,3 +293,8 @@ describe("native AHE maintenance verifies each exact byte string once", () => {
 		}
 	});
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

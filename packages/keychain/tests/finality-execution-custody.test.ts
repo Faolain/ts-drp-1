@@ -18,7 +18,6 @@ import {
 	mintCreatorAnchorSigningRequest,
 	scopeCreatorAnchorSigningRequest,
 } from "../../protocol-v3/src/internal/seal-authority-custody.js";
-
 import * as finality from "../src/finality.js";
 
 const hooks = vi.hoisted(() => ({

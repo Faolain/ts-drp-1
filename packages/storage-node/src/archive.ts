@@ -2,22 +2,22 @@ import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { CompactMerkleAccumulator, merkleLeafHash, merkleNodeHash, verifyInclusion } from "@ts-drp/compaction";
 import {
-	digestBlob,
-	type ArchiveAppendDeclaration,
 	type ArchiveAppendCapacityBound,
+	type ArchiveAppendDeclaration,
+	type ArchiveArtifactRef,
 	type ArchiveCapacityDeclaration,
 	type ArchiveCapacityPromise,
-	type ArchiveArtifactRef,
 	type ArchiveIndexPosition,
 	type ArchivePreparedAppend,
 	type ArchiveStorage,
 	type ArchiveStorageCapacity,
 	type ArchiveStorageRead,
 	type ArchiveStorageStatus,
+	digestBlob,
 } from "@ts-drp/storage";
 import { snapshotQuarantineContract } from "@ts-drp/storage/snapshot-transfer";
-import { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
 import { sqliteFilename } from "./internal/sqlite-filename.js";
@@ -105,7 +105,7 @@ function fields(value: unknown, keys: readonly string[]): Record<string, unknown
 }
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const hashBytes = (value: string): Uint8Array =>
-	Uint8Array.from(digest(value).match(/../gu)!, (part) => Number.parseInt(part, 16));
+	Uint8Array.from(digest(value).match(/../gu) ?? [], (part) => Number.parseInt(part, 16));
 const sum = (left: number, right: number): number => integer(left + right);
 const same = (left: unknown, right: unknown): boolean => canonicalValuesEqual(left, right);
 function position(value: unknown): ArchiveIndexPosition {
@@ -211,7 +211,9 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 		} catch (cause) {
 			try {
 				database.exec("ROLLBACK");
-			} catch {}
+			} catch {
+				/* Preserve the original failure. */
+			}
 			throw cause;
 		}
 	};
@@ -529,7 +531,10 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 			? [...path(leaf, start, split), node(start + split, size - split)]
 			: [...path(leaf - split, start + split, size - split), node(start, split)];
 	};
-	const proof = (leafIndex: number, size: number) => ({
+	const proof = (
+		leafIndex: number,
+		size: number
+	): { leafIndex: number; treeSize: number; auditPath: Uint8Array<ArrayBufferLike>[] } => ({
 		leafIndex,
 		treeSize: size,
 		auditPath: path(leafIndex, 0, size),
@@ -736,7 +741,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 
 	return {
 		inspect: () => admit(() => transact(false, () => status(load()))),
-		reserveCapacity: (declaration) => {
+		reserveCapacity: (declaration): Promise<ArchiveCapacityPromise> => {
 			let captured!: ArchiveCapacityDeclaration;
 			return admit(
 				() =>
@@ -896,13 +901,13 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
-		readAppendDeclaration: (input) => {
+		readAppendDeclaration: (input): ReturnType<NonNullable<ArchiveStorage["readAppendDeclaration"]>> => {
 			let epoch!: number, anchor!: string, closeRoot!: string;
 			return admit(
 				() =>
 					transact(false, () => {
 						const control = load(),
-							matches = (declaration: ArchiveAppendDeclaration) =>
+							matches = (declaration: ArchiveAppendDeclaration): boolean =>
 								declaration.sourceEpoch === epoch &&
 								declaration.sourceAnchorDigest === anchor &&
 								declaration.sourceCloseSetRoot === closeRoot;
@@ -934,7 +939,11 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
-		beginAppend: (declaration) => {
+		beginAppend: (
+			declaration
+		): Promise<
+			{ intentDigest: string; phase: "prepared" | "writing" } | { intentDigest: string; phase: "committed" }
+		> => {
 			let captured!: ArchiveAppendDeclaration;
 			return admit(
 				() => {
@@ -1085,7 +1094,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
-		writeArtifact: (input) => {
+		writeArtifact: (input): Promise<void> => {
 			let capturedId!: string, reference!: ArchiveArtifactRef, exact!: Uint8Array;
 			return admit(
 				() => {
@@ -1243,7 +1252,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 					return verifyPrepared();
 				})
 			),
-		commitPreparedAppend: (input) => {
+		commitPreparedAppend: (input): Promise<ArchiveIndexPosition> => {
 			let id!: string, expected!: ArchiveIndexPosition;
 			return admit(
 				() =>
@@ -1288,7 +1297,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
-		acquireRead: (expected) => {
+		acquireRead: (expected): Promise<ArchiveStorageRead> => {
 			let captured!: ArchiveIndexPosition;
 			return admit(
 				async () => {
@@ -1400,7 +1409,7 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 						check: () => read(() => undefined),
 						release: () => {
 							released = true;
-							return (releaseTask ??= (async () => {
+							return (releaseTask ??= (async (): Promise<void> => {
 								await Promise.allSettled([...readJobs]);
 								await held.release();
 								reads.delete(handle);
@@ -1422,10 +1431,10 @@ export function createNodeArchiveStorage(options: NodeArchiveStorageOptions): Ar
 				}
 			);
 		},
-		close: () => {
+		close: (): Promise<void> => {
 			closed = true;
 			reservations.revoke();
-			return (closing ??= (async () => {
+			return (closing ??= (async (): Promise<void> => {
 				await Promise.allSettled([...jobs]);
 				await Promise.all([...reads].map((read) => read.release()));
 				await reservations.close();

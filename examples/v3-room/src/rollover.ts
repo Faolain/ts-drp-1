@@ -741,7 +741,7 @@ export function createV3RoomRolloverPolicy(
 			served = resolve;
 		});
 		let sealedCut: Awaited<ReturnType<RolloverRoom["sealEpoch"]>> | undefined;
-		const cut = (async () => {
+		const cut = (async (): ReturnType<RolloverRoom["sealEpoch"]> => {
 			const sealed = await observeV3RolloverStage("creator-seal", () => selected.sealEpoch());
 			sealedCut = sealed;
 			await observeV3RolloverStage("creator-adopt", () => selected.adoptCreatorSuccessor({ onServing: served }));

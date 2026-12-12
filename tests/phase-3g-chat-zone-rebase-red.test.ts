@@ -59,7 +59,8 @@ describe("Grid placement-only resource growth", () => {
 				protectedOperations: [{ action: "placeBlock", id: "base-000", kind: "protected".repeat(40), x: 0, y: 0 }],
 				recoveryOperations: [],
 			};
-			const projection = kernel.createPlacementGrowthProjection(seed)!;
+			const projection = kernel.createPlacementGrowthProjection(seed);
+			if (!projection?.quoteWindow) throw new TypeError("missing Grid window projection");
 			const operations = [
 				{
 					action: "placeBlock",
@@ -75,11 +76,13 @@ describe("Grid placement-only resource growth", () => {
 				batch: { version: 1, entries: operations.map((operation, index) => ({ logicalTime: 127 + index, operation })) },
 			};
 			const budget = encodeCanonical(batch).byteLength;
-			const before = projection.quoteWithoutApplicationCandidate()!;
-			const window = projection.quoteWindow!({
+			const before = projection.quoteWithoutApplicationCandidate();
+			if (!before) throw new TypeError("missing initial Grid quote");
+			const window = projection.quoteWindow({
 				maxAdditionalActions: operations.length,
 				maxAdditionalOperationBytes: budget,
-			})!;
+			});
+			if (!window) throw new TypeError("missing aggregate Grid window");
 			// One complete aggregate encoding budget, not that budget per action
 			// or separate copies for possible blocks and possible roster growth.
 			expect(window.byteLength).toBe(before.byteLength + budget + 1);
@@ -93,7 +96,7 @@ describe("Grid placement-only resource growth", () => {
 				).toEqual(actual);
 			}
 			expect(projection.quoteWithoutApplicationCandidate()).toEqual(before);
-			expect(projection.quoteWindow!({ maxAdditionalActions: 0, maxAdditionalOperationBytes: budget })).toEqual({
+			expect(projection.quoteWindow({ maxAdditionalActions: 0, maxAdditionalOperationBytes: budget })).toEqual({
 				byteLength: before.byteLength,
 				items: before.items,
 				maxDepth: before.maxDepth,
@@ -124,10 +127,12 @@ describe("Grid placement-only resource growth", () => {
 				currentOperations: [],
 				protectedOperations: [protectedPlacement],
 				recoveryOperations: [{ action: "causalJoin" }],
-			})!;
+			});
+			if (!projection?.quoteWindow) throw new TypeError("missing Grid window projection");
 			const join = { action: "causalJoin" },
 				budget = encodeCanonical(roster).byteLength + encodeCanonical(join).byteLength;
-			const window = projection.quoteWindow!({ maxAdditionalActions: 2, maxAdditionalOperationBytes: budget })!;
+			const window = projection.quoteWindow({ maxAdditionalActions: 2, maxAdditionalOperationBytes: budget });
+			if (!window) throw new TypeError("missing aggregate Grid window");
 			const actual = kernel.apply(kernel.apply(base, roster, creator).state, protectedPlacement, creator).state;
 			expect(actual.roster).toHaveLength(128);
 			const bytes = encodeCanonical(actual);
@@ -146,10 +151,12 @@ describe("Grid placement-only resource growth", () => {
 			currentOperations: [],
 			protectedOperations: [],
 			recoveryOperations: [],
-		})!;
+		});
+		if (!projection?.quoteWindow) throw new TypeError("missing Grid window projection");
 		const declaration = { maxAdditionalActions: 2, maxAdditionalOperationBytes: 1024 };
 		const before = projection.quoteWithoutApplicationCandidate(),
-			expected = projection.quoteWindow!(declaration);
+			expected = projection.quoteWindow(declaration);
+		if (!expected) throw new TypeError("missing reference Grid window");
 		let getterCalls = 0;
 		const accessor = Object.defineProperty({ ...declaration }, "maxAdditionalActions", {
 			get() {
@@ -172,21 +179,21 @@ describe("Grid placement-only resource growth", () => {
 			Object.assign(Object.create({ inherited: true }), declaration),
 			Object.defineProperty({ ...declaration }, "maxAdditionalOperationBytes", { enumerable: false, value: 1024 }),
 		])
-			expect(Reflect.apply(projection.quoteWindow!, projection, [invalid])).toBeUndefined();
+			expect(Reflect.apply(projection.quoteWindow, projection, [invalid])).toBeUndefined();
 		expect(getterCalls).toBe(0);
 		declaration.maxAdditionalOperationBytes = 1;
 		expect(projection.quoteWithoutApplicationCandidate()).toEqual(before);
-		expect(projection.quoteWindow!({ maxAdditionalActions: 2, maxAdditionalOperationBytes: 1024 })).toEqual(expected);
-		expect(projection.quoteWindow!({ maxAdditionalActions: 2, maxAdditionalOperationBytes: 0 })).toEqual(
+		expect(projection.quoteWindow({ maxAdditionalActions: 2, maxAdditionalOperationBytes: 1024 })).toEqual(expected);
+		expect(projection.quoteWindow({ maxAdditionalActions: 2, maxAdditionalOperationBytes: 0 })).toEqual(
 			before === undefined
 				? undefined
 				: { byteLength: before.byteLength, items: before.items, maxDepth: before.maxDepth }
 		);
 		const accepted = { action: "placeBlock", id: "accepted", kind: "stone", x: 1, y: 2 };
 		expect(projection.advance([accepted])).toBe(true);
-		expect(
-			projection.quoteWindow!({ maxAdditionalActions: 2, maxAdditionalOperationBytes: 1024 })!.byteLength
-		).toBeGreaterThan(expected!.byteLength);
+		const advanced = projection.quoteWindow({ maxAdditionalActions: 2, maxAdditionalOperationBytes: 1024 });
+		if (!advanced) throw new TypeError("missing advanced Grid window");
+		expect(advanced.byteLength).toBeGreaterThan(expected.byteLength);
 	});
 
 	it("incremental accepted deltas equal the complete theorem while quotes retain no rejected candidates", async () => {
@@ -291,7 +298,7 @@ describe("Grid placement-only resource growth", () => {
 		if (projection === undefined) throw new TypeError("incremental projection unavailable");
 		const before = projection.quote(join);
 		operation.kind = "mutated".repeat(100);
-		seed.exactCanonicalBaseStateBytes[0]!.fill(255);
+		seed.exactCanonicalBaseStateBytes[0].fill(255);
 		expect(projection.quote(join)).toEqual(before);
 		const delta = { action: "placeBlock", id: "delta", kind: "wood", x: 1, y: 2 };
 		expect(projection.advance([delta])).toBe(true);
@@ -519,7 +526,7 @@ describe("Grid placement-only resource growth", () => {
 			const placement = { action: "placeBlock", id: "recipient-bootstrap", kind: "stone", x: 7, y: 11 };
 			const projection = kernel.createPlacementGrowthProjection(seed);
 			if (projection === undefined) throw new TypeError("recipient bootstrap resource projection unavailable");
-			const compare = () => {
+			const compare = (): void => {
 				const bound = projection.quote(placement),
 					complete = kernel.readPlacementGrowthBound({ ...seed, candidateOperation: placement });
 				expect(bound).toEqual(complete);
@@ -529,7 +536,6 @@ describe("Grid placement-only resource growth", () => {
 				expect(decodeCanonical(exact, { maxItems: bound.items, maxDepth: bound.maxDepth })).toEqual(
 					kernel.apply(installed, placement, creator).state
 				);
-				return bound;
 			};
 			compare();
 			expect(projection.advance([foreign])).toBe(true);
@@ -540,7 +546,7 @@ describe("Grid placement-only resource growth", () => {
 			expect(projection.advance([placement])).toBe(true);
 			const after = projection.quote(placement);
 			// Projection holds resource numbers, not aliases of the supplied roster.
-			foreign.roster.entries[0]!.order = -1;
+			foreign.roster.entries[0].order = -1;
 			expect(projection.quote(placement)).toEqual(after);
 			expect(kernel.readPlacementGrowthBound({ ...seed, candidateOperation: placement })).toBeUndefined();
 			const wrongCreator = {
@@ -679,24 +685,30 @@ describe("Grid ordinary resource callback catalog binding", () => {
 		if (expected === undefined || read === undefined) throw new TypeError("Grid resource callback unavailable");
 		const result = read({ catalog, material });
 		expect(result).toEqual({ byteLength: expected.byteLength, items: expected.items, maxDepth: expected.maxDepth });
-		expect(Object.keys(result!)).toEqual(["byteLength", "items", "maxDepth"]);
+		if (!result) throw new TypeError("missing application resource quote");
+		expect(Object.keys(result)).toEqual(["byteLength", "items", "maxDepth"]);
 		const { candidateOperation: _candidate, ...seed } = material;
 		const projection = read.createIncrementalProjection?.({ catalog, material: seed });
-		const expectedWindow = kernel.createPlacementGrowthProjection(seed)!.quoteWindow!({
+		const reference = kernel.createPlacementGrowthProjection(seed);
+		if (!reference?.quoteWindow) throw new TypeError("missing Grid window projection");
+		const expectedWindow = reference.quoteWindow({
 			maxAdditionalActions: 16,
 			maxAdditionalOperationBytes: 2048,
 		});
+		if (!expectedWindow) throw new TypeError("missing kernel window quote");
 		expect(projection?.quoteWindow?.({ maxAdditionalActions: 16, maxAdditionalOperationBytes: 2048 })).toEqual(
 			expectedWindow
 		);
-		expect(Object.keys(expectedWindow!)).toEqual(["byteLength", "items", "maxDepth"]);
+		expect(Object.keys(expectedWindow)).toEqual(["byteLength", "items", "maxDepth"]);
 		expect(
 			read.createIncrementalProjection?.({ catalog: { ...catalog, catalogDigest: "unknown" }, material: seed })
 		).toBeUndefined();
-		const publicFirst = app.canonicalBlueprintPackageBytes[0]!;
+		const publicFirst = app.canonicalBlueprintPackageBytes[0];
+		if (publicFirst === undefined || resolved.exactArtifactBytes.length === 0)
+			throw new TypeError("empty Grid artifact");
 		try {
 			app.canonicalBlueprintPackageBytes[0] = publicFirst ^ 1;
-			resolved.exactArtifactBytes[0] = resolved.exactArtifactBytes[0]! ^ 1;
+			resolved.exactArtifactBytes[0] = resolved.exactArtifactBytes[0] ^ 1;
 			expect(read({ catalog, material })).toEqual(result);
 		} finally {
 			app.canonicalBlueprintPackageBytes[0] = publicFirst;
@@ -735,7 +747,8 @@ describe("Grid ordinary resource callback catalog binding", () => {
 			expect(read({ catalog: { ...catalog, [key]: "unknown" }, material })).toBeUndefined();
 		for (const key of ["exactArtifactBytes", "canonicalBlueprintPackageBytes"] as const) {
 			const changed = catalog[key].slice();
-			changed[0] = changed[0]! ^ 1;
+			if (changed.length === 0) throw new TypeError("empty catalog identity");
+			changed[0] = changed[0] ^ 1;
 			expect(read({ catalog: { ...catalog, [key]: changed }, material })).toBeUndefined();
 		}
 		const missing = { ...catalog } as Partial<typeof catalog>;
@@ -842,7 +855,13 @@ describe("Phase 3g chat and zone stable rebase identity RED", () => {
 		).toThrow();
 	});
 
-	it("mints a distinct client operation identity through each public chat send", async () => {
+	it("mints a distinct client operation identity through each public chat send", async ({ onTestFinished }) => {
+		// This mocked room has no network peer to acknowledge automatic
+		// rollover. Use the demo's manual mode to test public issue identity.
+		vi.stubGlobal("__TS_DRP_V3_CHAT_ROLLOVER__", "manual");
+		onTestFinished(() => {
+			vi.unstubAllGlobals();
+		});
 		await import("../examples/v3-chat/src/index.js");
 		const api = Reflect.get(globalThis, "d9336V3Chat") as Readonly<{
 			close(): Promise<void>;

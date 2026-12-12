@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 
+import { required } from "./fixtures/requirements.js";
 import * as aheModule from "../src/internal/idb-adapter.js";
 import * as schemaModule from "../src/internal/schema-idb.js";
 import * as issuanceModule from "../src/issuance.js";
@@ -109,10 +110,12 @@ describe("14a owners in room mode", () => {
 		await prepare(name);
 		// Rebuild the same room at a raw version 8 whose journal namespace lost an index.
 		const db = await request(
-			(() => {
+			((): IDBOpenDBRequest => {
 				const r = indexedDB.open(name, 8);
 				r.onupgradeneeded = (): void => {
-					r.transaction!.objectStore("journal:acceptedEntries").deleteIndex("localRefUniq");
+					required(r.transaction, "schema upgrade transaction")
+						.objectStore("journal:acceptedEntries")
+						.deleteIndex("localRefUniq");
 				};
 				return r;
 			})()
@@ -148,7 +151,7 @@ describe("14a owners in room mode", () => {
 		raw.close();
 		const copy = fresh("namespace-7-copy");
 		const rebuilt = await request(
-			(() => {
+			((): IDBOpenDBRequest => {
 				const r = indexedDB.open(copy, 7);
 				r.onupgradeneeded = (): void => {
 					for (const shape of shapes) {

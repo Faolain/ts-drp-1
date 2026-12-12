@@ -117,7 +117,7 @@ function census(candidates: readonly Candidate[]): readonly D110c0b1ClosureEntry
  * @returns Three causal missing-seam observations plus the inherited cleanup owner.
  */
 export async function openD110c0b1RedFixture(): Promise<D110c0b1RedFixture> {
-	const fixture = await openD110cARepeatCloseFixture({ retainedControls: false });
+	const fixture = await openD110cARepeatCloseFixture({ creator: { nativeAheOwner: true }, retainedControls: false });
 	try {
 		await fixture.advancePendingSuccessor();
 		const material = await fixture.captureD110c0b1RedMaterial();
@@ -156,7 +156,13 @@ export async function openD110c0b1RedFixture(): Promise<D110c0b1RedFixture> {
 		const authenticatedControlRefs = [...material.current.candidates, ...material.proposed.candidates]
 			.filter((entry) => {
 				const kind = record(entry).kind;
-				return kind === CREATOR_ISSUANCE_RETIREMENT_KIND || kind === CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND;
+				// inspectCreatorTransitionAdvance authenticated this pending history
+				// against the new cut. It is embedded in the adopted projection.
+				return (
+					kind === CREATOR_ISSUANCE_RETIREMENT_KIND ||
+					kind === CREATOR_AUTHOR_ISSUANCE_FRONTIERS_KIND ||
+					kind === "creator-close-history-1"
+				);
 			})
 			.map((entry) => entry.ref);
 		const isAuthenticatedControlRef = (ref: Candidate["ref"]): boolean =>

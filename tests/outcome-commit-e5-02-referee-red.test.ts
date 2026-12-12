@@ -125,10 +125,38 @@ function refereeAdmission(selected = prepared(), seed = REFEREE_SEED): Admission
 	return createRefereeAdmission({ decision: approval(selected, seed), prepared: selected });
 }
 
-it("E5-02 RED has one causal failure for the missing referee outcome owner", () => {
-	expect(refereeOwnerReady, "GREEN must install the ACL-bound referee outcome owner").toBe(true);
+it("preserves the complete two-counterparty branch without requiring referee custody", () => {
+	const selected = prepared();
+	const proof = outcomeCommit.createOutcomeCommitOperation({
+		approvals: [approval(selected, BOB_SEED), approval(selected, ALICE_SEED)],
+		prepared: selected,
+	});
+	const policy = outcomeCommit.createOutcomeCommitAdmissionPolicy({
+		aclDigest: selected.intent.aclDigest,
+		anchorDigest: selected.intent.anchorDigest,
+		epoch: selected.intent.epoch,
+		maxEntries: 8,
+		objectId: selected.intent.objectId,
+	});
+	// A genuine signature by a non-counterparty must not create an outcome or
+	// consume the reservation for the two authorized counterparties.
+	expect(
+		policy.reserve({
+			action: "commit-outcome-v1",
+			proof: { ...proof, approvals: [approval(selected, REFEREE_SEED)] },
+		})
+	).toEqual({ kind: "rejected" });
+	expect(policy.reserve(outcomeCommit.createOutcomeCommitAdmissionOperation(proof)).kind).toBe("fresh");
+	expect(
+		policy.reserve({
+			action: "commit-outcome-v1",
+			proof: { ...proof, approvals: [proof.approvals[0] as outcomeCommit.OutcomeApproval] },
+		})
+	).toEqual({ kind: "rejected" });
 });
 
+// The E5-02 referee arm is a deferred product contract. Keep it executable as
+// soon as the dedicated API is exported (specs/e3-e5-fabric-golden-path/slices/09-referee-arm.md).
 describe.skipIf(!refereeOwnerReady)("E5-02 authenticated referee outcome admission", () => {
 	it("accepts one current referee decision and keeps exact replay idempotent", () => {
 		const selectedContext = context();
@@ -156,28 +184,6 @@ describe.skipIf(!refereeOwnerReady)("E5-02 authenticated referee outcome admissi
 			outcomeKind: selected.intent.outcomeKind,
 		});
 		expect(policy.reserve(refereeAdmission(conflicting))).toEqual({ kind: "conflict" });
-	});
-
-	it("preserves the complete two-counterparty branch without requiring referee custody", () => {
-		const selected = prepared();
-		const proof = outcomeCommit.createOutcomeCommitOperation({
-			approvals: [approval(selected, BOB_SEED), approval(selected, ALICE_SEED)],
-			prepared: selected,
-		});
-		const policy = outcomeCommit.createOutcomeCommitAdmissionPolicy({
-			aclDigest: selected.intent.aclDigest,
-			anchorDigest: selected.intent.anchorDigest,
-			epoch: selected.intent.epoch,
-			maxEntries: 8,
-			objectId: selected.intent.objectId,
-		});
-		expect(policy.reserve(outcomeCommit.createOutcomeCommitAdmissionOperation(proof)).kind).toBe("fresh");
-		expect(
-			policy.reserve({
-				action: "commit-outcome-v1",
-				proof: { ...proof, approvals: [proof.approvals[0] as outcomeCommit.OutcomeApproval] },
-			})
-		).toEqual({ kind: "rejected" });
 	});
 
 	it.each([

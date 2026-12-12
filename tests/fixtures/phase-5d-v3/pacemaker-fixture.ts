@@ -1,9 +1,11 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { installCertifiedAnchorTrustRoot } from "@ts-drp/protocol-v3";
+import { bindSealSigningRequest, type SealSigningRequest } from "@ts-drp/protocol-v3/internal/seal-signing-request";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { nativePremise } from "../signing-admission.js";
 import type {
 	ItfTrace,
 	ItfTraceState,
@@ -290,6 +292,7 @@ export async function createProductTraceDriver(
 		) {
 			throw new Error(prepared.reason ?? "vote-prepare-failed");
 		}
+		bindSealSigningRequest(prepared.signingRequest as SealSigningRequest, nativePremise);
 		const signature = await modules.keychain.signSealRegisteredDigest({
 			request: prepared.signingRequest,
 			signer: opened.signer,
@@ -346,6 +349,7 @@ export async function createProductTraceDriver(
 		if (!prepared.ok || prepared.exactCanonicalPreimageBytes === undefined) {
 			throw new Error(prepared.reason ?? "round-change-prepare-failed");
 		}
+		bindSealSigningRequest(prepared.signingRequest as SealSigningRequest, nativePremise);
 		return Object.freeze({
 			exactCanonicalRoundChangeBytes: prepared.exactCanonicalPreimageBytes,
 			signature: await modules.keychain.signSealRegisteredDigest({
@@ -405,7 +409,7 @@ export async function createProductTraceDriver(
 			metrics: {
 				traceFunc:
 					(_name: string, operation: (...args: unknown[]) => unknown) =>
-					(...args: unknown[]) => {
+					(...args: unknown[]): unknown => {
 						const event = args[0];
 						if (event === null || typeof event !== "object") throw new Error("FIELDLESS_PRODUCT_EVENT");
 						productEvents.push(structuredClone(event) as PacemakerEvent);

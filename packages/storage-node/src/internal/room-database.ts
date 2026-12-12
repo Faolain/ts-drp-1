@@ -794,7 +794,7 @@ export async function acquireNodeRoomOwnerLocks(
 		let contendedLockFile: string | undefined;
 		try {
 			for (let index = 0; index < ordered.length; index++) {
-				const owner = ordered[index]!;
+				const owner = ordered[index];
 				const lockFile = ownerLockFilename(roomFilename, owner);
 				if (index === 0) {
 					const remaining = deadline - Date.now();

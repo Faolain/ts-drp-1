@@ -1,4 +1,5 @@
-import { decodeCanonical, encodeCanonical, hashDomain } from "../../../packages/canonical/dist/src/index.js";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+
 import archived from "../phase-3a1b-p4/material.json" with { type: "json" };
 
 export interface AnchorMaterial {

@@ -20,14 +20,25 @@ afterAll(async () => {
 	for (const directory of directories) await rm(directory, { recursive: true, force: true });
 });
 const material = anchorMaterial(0);
-const append = (sequence: number) => ({
+const append = (
+	sequence: number
+): Readonly<{
+	scope: typeof material.scope;
+	sourceKind: "local-issued";
+	author: string;
+	authorSequence: number;
+	vertexDigest: string;
+}> => ({
 	scope: material.scope,
 	sourceKind: "local-issued" as const,
 	author: "creator",
 	authorSequence: sequence,
 	vertexDigest: sequence.toString(16).padStart(64, "0"),
 });
-async function roomJournal(label: string) {
+async function roomJournal(label: string): Promise<{
+	journal: Awaited<ReturnType<ReturnType<typeof createNodeV3RoomStorageHost>["openJournal"]>>;
+	file: string;
+}> {
 	const root = await mkdtemp(join(tmpdir(), `ts-drp-durable-red-${label}-`));
 	directories.push(root);
 	const host = createNodeV3RoomStorageHost({ directory: root, initialization: () => "create" });

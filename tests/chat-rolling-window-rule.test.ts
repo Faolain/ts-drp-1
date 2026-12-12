@@ -49,7 +49,9 @@ const aclDigest = (bytes: Uint8Array): string => hex(hashDomain("ts-drp/latched-
 function message(author: string, clientOperationId: string, text: string, displayTimeMs = T): ShippingChatMessage {
 	return { author, clientOperationId, displayTimeMs, text };
 }
-const operationOf = (value: ShippingChatMessage) => ({
+const operationOf = (
+	value: ShippingChatMessage
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId: value.clientOperationId,
 	displayTimeMs: value.displayTimeMs,
@@ -57,7 +59,10 @@ const operationOf = (value: ShippingChatMessage) => ({
 });
 
 /** A version-4 state with explicit ceilings (rows sorted by author). */
-function windowState(ceilings: readonly (readonly [string, number])[], messages: readonly ShippingChatMessage[] = []) {
+function windowState(
+	ceilings: readonly (readonly [string, number])[],
+	messages: readonly ShippingChatMessage[] = []
+): Uint8Array<ArrayBufferLike> {
 	return shippingChatWindowStateBytes({
 		version: 4,
 		messages,
@@ -83,7 +88,7 @@ function project(
 	application: ShippingChatApplication,
 	base: Uint8Array,
 	operations: readonly (readonly [author: string, operation: Readonly<Record<string, unknown>>])[]
-) {
+): ReturnType<ShippingChatApplication["projectAcceptedOperations"]> {
 	return application.projectAcceptedOperations({
 		authenticatedBase: {
 			blueprintDigest: catalogs.window.blueprintDigest,
@@ -103,14 +108,23 @@ function project(
 		})),
 	});
 }
-const windowIdentities = (application: ShippingChatApplication, base: Uint8Array, messages: ShippingChatMessage[]) =>
+const windowIdentities = (
+	application: ShippingChatApplication,
+	base: Uint8Array,
+	messages: ShippingChatMessage[]
+): string[] =>
 	project(
 		application,
 		base,
 		messages.map((value) => [value.author, operationOf(value)] as const)
 	).messages.map(identity);
 
-function policy(input: { epoch?: number; base?: Uint8Array; closed?: Uint8Array; writers?: readonly string[] }) {
+function policy(input: {
+	epoch?: number;
+	base?: Uint8Array;
+	closed?: Uint8Array;
+	writers?: readonly string[];
+}): ReturnType<typeof createShippingChatWindowAdmissionPolicy> {
 	const epoch = input.epoch ?? 7;
 	const acl = aclBytes(epoch, input.writers);
 	return createShippingChatWindowAdmissionPolicy({
@@ -159,13 +173,13 @@ describe("Track W: Chat's new-room window format", () => {
 		});
 		const empty = { authenticatedBase: undefined, currentEpochOperations: [] };
 		expect(
-			decodeCanonical(lifetime.migration!.canonicalStateBytes(lifetime.projectAcceptedOperations(empty)))
+			decodeCanonical(required(lifetime.migration).canonicalStateBytes(lifetime.projectAcceptedOperations(empty)))
 		).toMatchObject({
 			version: 3,
 		});
 		const window = await windowApplication();
 		expect(
-			decodeCanonical(window.migration!.canonicalStateBytes(window.projectAcceptedOperations(empty)))
+			decodeCanonical(required(window.migration).canonicalStateBytes(window.projectAcceptedOperations(empty)))
 		).toMatchObject({
 			version: 4,
 		});
@@ -211,7 +225,7 @@ describe("Track W: Chat's new-room window format", () => {
 
 	it("a member's new message pushes out only that member's own oldest messages", async () => {
 		const application = await windowApplication();
-		const pad = (index: number) => String(index).padStart(2, "0");
+		const pad = (index: number): string => String(index).padStart(2, "0");
 		const a = Array.from({ length: 12 }, (_, index) => message(A, `a-${pad(index)}`, `alpha ${pad(index)}`));
 		const b = Array.from({ length: 3 }, (_, index) => message(B, `b-${pad(index)}`, `bravo ${pad(index)}`));
 		const share = 4 * size(required(a[0]));
@@ -275,7 +289,7 @@ describe("Track W: Chat's new-room window format", () => {
 		});
 		const base = windowState(ceilings, old);
 		const sent = Array.from({ length: 120 }, (_, index) => message(A, `new-${index}`, `new message ${index}`));
-		const admit = (rows: readonly ShippingChatMessage[], input: Parameters<typeof policy>[0]) => {
+		const admit = (rows: readonly ShippingChatMessage[], input: Parameters<typeof policy>[0]): string[] => {
 			const admission = policy(input);
 			return rows.map((row) => {
 				const reservation = admission.reserve(operationOf(row), { author: A });
@@ -302,7 +316,7 @@ describe("Track W: Chat's new-room window format", () => {
 			base,
 			admitted.map((row) => [A, operationOf(row)] as const)
 		);
-		const postimage = application.migration!.canonicalStateBytes(sealed);
+		const postimage = required(application.migration).canonicalStateBytes(sealed);
 		expect(sealed.messages.filter((row) => row.author === A).map(identity)).toEqual(admitted.map(identity));
 		expect(admit(admitted, { closed: postimage }).every((kind) => kind === "fresh")).toBe(true);
 		// A released reservation frees its bytes.
@@ -341,25 +355,25 @@ describe("Track W: Chat's new-room window format", () => {
 				[C, []],
 			]);
 			for (let index = 0; index < 60; index++) {
-				const author = [A, B, C][Math.floor(next() * 3)]!;
+				const author = [A, B, C][Math.floor(next() * 3)];
 				const text = "m".repeat(1 + Math.floor(next() * 400));
 				const candidate =
-					next() < 0.1 && admitted.get(author)!.length > 0
-						? admitted.get(author)![Math.floor(next() * admitted.get(author)!.length)]!
+					next() < 0.1 && required(admitted.get(author)).length > 0
+						? required(admitted.get(author))[Math.floor(next() * required(admitted.get(author)).length)]
 						: message(author, `r${round}-${index}`, text, T + index);
 				const reservation = admission.reserve(operationOf(candidate), { author });
 				if (reservation.kind !== "fresh") continue;
 				reservation.commit();
-				admitted.get(author)!.push(candidate);
+				required(admitted.get(author)).push(candidate);
 			}
 			// Two interleavings that keep each member's own order.
-			const interleave = () => {
-				const queues = [A, B, C].map((author) => [...admitted.get(author)!]);
+			const interleave = (): (readonly [string, Record<string, unknown>])[] => {
+				const queues = [A, B, C].map((author) => [...required(admitted.get(author))]);
 				const out: (readonly [string, Record<string, unknown>])[] = [];
 				while (queues.some((queue) => queue.length > 0)) {
 					const open = queues.filter((queue) => queue.length > 0);
-					const queue = open[Math.floor(next() * open.length)]!;
-					const row = queue.shift()!;
+					const queue = open[Math.floor(next() * open.length)];
+					const row = required(queue.shift());
 					out.push([row.author, operationOf(row)]);
 				}
 				return out;
@@ -376,7 +390,7 @@ describe("Track W: Chat's new-room window format", () => {
 		}
 	});
 
-	it("admission refuses a member without a share, a message larger than the share, and counts batch entries", async () => {
+	it("admission refuses a member without a share, a message larger than the share, and counts batch entries", () => {
 		const share = 1_000;
 		const base = windowState([
 			[A, share],
@@ -421,7 +435,7 @@ describe("Track W: Chat's new-room window format", () => {
 		).toThrow();
 		const application = await windowApplication();
 		expect(() =>
-			application.migration!.prepare(
+			required(application.migration).prepare(
 				[],
 				createShippingChatGenesisStateBytes({ exactCanonicalLatchedAclBytes: aclBytes(0) })
 			)
@@ -445,7 +459,17 @@ describe("Track W: Chat's new-room window format", () => {
 	it("states Track Q's ordinary resource bound for its own catalog entry and window states only", async () => {
 		const application = await windowApplication();
 		const read = required(application.readOrdinaryApplicationResourceBound);
-		const entry = (catalog: (typeof catalogs)["window"]) => {
+		const entry = (
+			catalog: (typeof catalogs)["window"]
+		): {
+			blueprintDigest: string;
+			artifactId: string;
+			artifactDigest: string;
+			catalogDigest: string;
+			runtimeProfile: ReturnType<typeof catalog.catalog.resolve>["runtimeProfile"];
+			exactArtifactBytes: Uint8Array;
+			canonicalBlueprintPackageBytes: Uint8Array;
+		} => {
 			const resolved = catalog.catalog.resolve(catalog.blueprintDigest);
 			return {
 				blueprintDigest: resolved.blueprintDigest,
@@ -457,7 +481,15 @@ describe("Track W: Chat's new-room window format", () => {
 				canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes.slice(),
 			};
 		};
-		const material = (bases: readonly Uint8Array[]) => ({
+		const material = (
+			bases: readonly Uint8Array[]
+		): {
+			exactCanonicalBaseStateBytes: Uint8Array[];
+			currentOperations: never[];
+			protectedOperations: never[];
+			recoveryOperations: never[];
+			candidateOperation: null;
+		} => ({
 			exactCanonicalBaseStateBytes: [...bases],
 			currentOperations: [],
 			protectedOperations: [],
@@ -483,8 +515,10 @@ describe("Track W: Chat's new-room window format", () => {
 			messages: full,
 			capacity: (decodeCanonical(genesis) as { capacity: unknown }).capacity,
 		});
-		const input = (catalog = entry(catalogs.window), bases: readonly Uint8Array[] = [genesis, fullState]) =>
-			({ catalog, material: material(bases) }) as unknown as Parameters<typeof read>[0];
+		const input = (
+			catalog = entry(catalogs.window),
+			bases: readonly Uint8Array[] = [genesis, fullState]
+		): Parameters<typeof read>[0] => ({ catalog, material: material(bases) }) as unknown as Parameters<typeof read>[0];
 		// The same value as the lifetime format (approved 2026-10-20), and every window state fits it.
 		expect(read(input())).toEqual({ byteLength: 32_768, items: 16_384, maxDepth: 16 });
 		expect(fullState.byteLength).toBeLessThanOrEqual(32_768);

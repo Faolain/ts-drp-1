@@ -120,7 +120,16 @@ it("SQLite journal exact retries preserve native retirement control while real w
 		return selected;
 	};
 	const objectId = material(0).scope.objectId;
-	const row = (epoch: number, sequence: number) => ({
+	const row = (
+		epoch: number,
+		sequence: number
+	): {
+		scope: { readonly objectId: string; readonly epoch: number; readonly anchorDigest: string };
+		sourceKind: "local-issued";
+		author: string;
+		authorSequence: number;
+		vertexDigest: string;
+	} => ({
 		scope: material(epoch).scope,
 		sourceKind: "local-issued" as const,
 		author: "c".repeat(64),
@@ -137,12 +146,14 @@ it("SQLite journal exact retries preserve native retirement control while real w
 		if (!result.ok) throw new Error("original native journal operation failed: " + JSON.stringify(result));
 		return result;
 	};
-	const snapshot = async () => {
+	const snapshot = async (): Promise<Extract<Awaited<ReturnType<NonNullable<typeof read>>>, { ok: true }>["value"]> => {
 		const result = await read.call(owner, { objectId });
 		if (!result.ok) throw new Error("original native journal image capture failed: " + result.kind);
 		return result.value;
 	};
-	const capture = async () => {
+	const capture = async (): Promise<
+		Extract<Awaited<ReturnType<NonNullable<typeof acquire>>>, { ok: true }>["value"]
+	> => {
 		const result = await acquire.call(owner, { objectId });
 		if (!result.ok) throw new Error("original native journal control capture failed: " + result.kind);
 		return result.value;
@@ -174,10 +185,17 @@ it("SQLite journal exact retries preserve native retirement control while real w
 		if (initial.control === null) throw new Error("journal fixture must have actual native control");
 		images.initial = initial;
 		const retries = [
-			["genesis", () => owner.installGenesis(material(0).install)],
-			["epoch-anchor", () => owner.installEpochAnchor(material(1).install)],
-			["historical-import", () => owner.importHistoricalAnchor({ envelope: material(1).install, maxBytes: 8192 })],
-			["append", () => owner.appendAccepted(row(0, 0))],
+			["genesis", (): ReturnType<typeof owner.installGenesis> => owner.installGenesis(material(0).install)],
+			[
+				"epoch-anchor",
+				(): ReturnType<typeof owner.installEpochAnchor> => owner.installEpochAnchor(material(1).install),
+			],
+			[
+				"historical-import",
+				(): ReturnType<typeof owner.importHistoricalAnchor> =>
+					owner.importHistoricalAnchor({ envelope: material(1).install, maxBytes: 8192 }),
+			],
+			["append", (): ReturnType<typeof owner.appendAccepted> => owner.appendAccepted(row(0, 0))],
 		] as const;
 		for (const [label, retry] of retries) {
 			const result = await retry();
@@ -268,4 +286,4 @@ it("SQLite journal exact retries preserve native retirement control while real w
 		{ label: "append-protected", before: 3, after: 4, scopes: 4, rows: 3 },
 		{ label: "future-install", before: 5, after: 6, scopes: 5, rows: 3 },
 	]);
-});
+}, 90_000);

@@ -50,8 +50,8 @@ it("real snapshot-delivery refusal cannot advance the recipient floor", async ()
 	await fixture.issue(recipient, "delivery-floor-writer");
 	await fixture.close();
 	await creator.room.adoptCreatorSuccessor();
-	const before = recipient.floor.read();
-	expect(creator.floor.read().stable.epoch).toBe(1);
+	const before = await recipient.floor.read();
+	expect((await creator.floor.read()).stable.epoch).toBe(1);
 	expect(before.stable.epoch).toBe(0);
 	const database = await request(indexedDB.open(creator.databaseName + "--drp-snapshot-quarantine-v1"));
 	try {
@@ -69,6 +69,6 @@ it("real snapshot-delivery refusal cannot advance the recipient floor", async ()
 		database.close();
 	}
 	await expect(fixture.reopen(recipient, 0, true)).rejects.toBeDefined();
-	expect(recipient.floor.read()).toEqual(before);
-	expect(creator.floor.read().stable.epoch).toBe(1);
+	expect(await recipient.floor.read()).toEqual(before);
+	expect((await creator.floor.read()).stable.epoch).toBe(1);
 });

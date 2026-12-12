@@ -1,11 +1,12 @@
 // Bounded, source-hashed replay/retirement adjunct checks. A negative control
 // passes only on an actual counterexample, never a timeout or translation error.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { checkerInputs, sha, watchdog } from "./checker-inputs.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const mode = process.argv[2] ?? "all";
@@ -22,12 +23,7 @@ const bridge = formal + "current-fence-bridge.qnt";
 const recovery = formal + "retirement-recovery-admission.qnt";
 const currency = formal + "issuance-quote-currency.qnt";
 const age = formal + "source-age-projection.qnt";
-const watchdog = formal + "settlement-replacement-retirement-mutations/run-check.mjs";
 const quint = resolve(root, "node_modules/.bin/quint");
-const sha = (file) =>
-	createHash("sha256")
-		.update(readFileSync(resolve(root, file)))
-		.digest("hex");
 const sourceHashes = Object.fromEntries(
 	[
 		phase,
@@ -39,7 +35,7 @@ const sourceHashes = Object.fromEntries(
 		recovery,
 		currency,
 		age,
-		watchdog,
+		...checkerInputs,
 		formal + "check-replay-custody.mjs",
 		formal + "settlement-replacement-retirement.qnt",
 		"packages/node/src/v3-live.ts",

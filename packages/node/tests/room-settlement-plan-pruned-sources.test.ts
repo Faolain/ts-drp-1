@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { encodeCanonical } from "@ts-drp/canonical";
 import { normalizeSettlementSourceAuthorities, settlementSourceContextsForEntries } from "@ts-drp/issuance-store";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
 import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Track X, decision row 60 (R5, piece 2): the room's merged settlement plan carries prior entries
@@ -22,9 +23,9 @@ function closure(name: string): string {
 		ts.forEachChild(node, visit);
 	};
 	visit(parsed);
-	if (found.length !== 1 || found[0]!.initializer === undefined)
+	if (found.length !== 1 || found[0].initializer === undefined)
 		throw Error(`PRIVATE_CLOSURE_NOT_UNIQUE:${name}:${found.length}`);
-	return `const ${name} = ${found[0]!.initializer.getText(parsed)};`;
+	return `const ${name} = ${found[0].initializer.getText(parsed)};`;
 }
 const code = ["mergedSettlementPlan", "completedSettlementSourcesPruned"].map(closure).join("\n");
 
@@ -41,28 +42,42 @@ const entry = (sourceSequence: number, fields: Record<string, unknown> = {}): En
 		...fields,
 	});
 
-async function merge(entries: readonly Entry[], pruned: ReadonlySet<number>, scan: readonly number[] = []) {
+async function merge(
+	entries: readonly Entry[],
+	pruned: ReadonlySet<number>,
+	scan: readonly number[] = []
+): Promise<{
+	reads: number[];
+	current: Readonly<{
+		entries: readonly Entry[];
+		fenceSequence: null;
+		revision: 4;
+		scope: { objectId: string; author: string };
+	}>;
+	dropped: ReadonlySet<number>;
+	plan: { entries: readonly Entry[]; revision: number };
+}> {
 	const reads: number[] = [];
 	const context = {
 		settlementScope: scope,
 		sourceMaterial: undefined,
-		migrationInviteAuthority: () => {
+		migrationInviteAuthority: (): never => {
 			throw Error("no migration in this room");
 		},
-		settlementDisposition: () => "rebase",
-		bytes: (value: Uint8Array) => value,
+		settlementDisposition: (): string => "rebase",
+		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
 		encodeCanonical,
-		sameSettlementEntry: (left: Entry, right: Entry) => left === right,
+		sameSettlementEntry: (left: Entry, right: Entry): boolean => left === right,
 		// 34b08cd7: the merge carries each retained entry's exact source contexts.
 		settlementSourceContextsForEntries,
 		// And its source-authority records (cold reopen fix).
 		normalizeSettlementSourceAuthorities,
 		issuanceStore: {
-			readIssued: async (at: unknown, sequence: number) => {
+			readIssued: (at: unknown, sequence: number): Promise<{ authorSequence: number } | null> => {
 				expect(at).toBe(scope);
 				reads.push(sequence);
-				return pruned.has(sequence) ? null : { authorSequence: sequence };
+				return Promise.resolve(pruned.has(sequence) ? null : { authorSequence: sequence });
 			},
 		},
 	};
@@ -74,7 +89,7 @@ async function merge(entries: readonly Entry[], pruned: ReadonlySet<number>, sca
 			const dropped = await completedSettlementSourcesPruned(current, sources);
 			return { dropped, plan: mergedSettlementPlan(sources, current, new Map(), dropped)(undefined, undefined) };
 		})();`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	const current = Object.freeze({ entries: Object.freeze([...entries]), fenceSequence: null, revision: 4, scope });
 	const sources = scan.map((sequence) => ({ authorSequence: sequence, intents: [], vertexDigest: digest(sequence) }));

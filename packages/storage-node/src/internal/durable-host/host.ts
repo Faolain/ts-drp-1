@@ -43,7 +43,7 @@ import { Worker } from "node:worker_threads";
 
 import { backgroundSliceTurn } from "../host-slice.js";
 import { deepDiagnosticStack } from "../native-read-reservation.js";
-import { decodeImage, encodeImage, type Image } from "./codec.js";
+import { decodeImage, encodeImage, type Image, type ImageFunction, isImageFunction } from "./codec.js";
 import {
 	DURABLE_HOST_PROTOCOL,
 	DURABLE_WORKER_SPECIFIER,
@@ -58,9 +58,6 @@ import {
 /** An operation whose outcome is unknown: the worker died before replying. */
 export class DurableHostUnknownOutcomeError extends Error {
 	readonly code = "DURABLE_HOST_UNKNOWN_OUTCOME";
-	/**
-	 *
-	 */
 	constructor(readonly reason: string) {
 		super(`DURABLE_HOST_UNKNOWN_OUTCOME: ${reason}`);
 		this.name = "DurableHostUnknownOutcomeError";
@@ -71,9 +68,10 @@ export class DurableHostUnknownOutcomeError extends Error {
 export const DURABLE_HOST_MAX_IN_FLIGHT = 4096;
 
 type ReplyMessage = Extract<WorkerMessage, { t: "reply" }>;
-type Pending = {
-	readonly resolve: (value: unknown) => void;
-	readonly reject: (error: unknown) => void;
+type Pending = Readonly<{
+	resolve(value: unknown): void;
+	reject(error: unknown): void;
+}> & {
 	readonly rows: RowsState | undefined;
 	/** Row 204: the store the call belongs to, whether the member is a pure read, the store's epoch after posting. */
 	store?: number;
@@ -121,13 +119,13 @@ type Snapshot = {
 	readonly gen: number;
 	readonly objectId: string;
 	readonly image: Image;
-	readonly probe: Readonly<{ checkCurrent: Function }> | undefined;
+	readonly probe: Readonly<{ checkCurrent(): Promise<unknown> }> | undefined;
 	/** The acquisition's probe is handed out with the first local answer; later answers get forwarding probes. */
 	probeDelivered: boolean;
 	/** Row 208: pure reads kept from ok replies posted under this snapshot. */
 	readonly reads: MemoRead[];
 };
-type MirrorEntry = { readonly ref: WeakRef<Function>; received: number; reported: boolean };
+type MirrorEntry = { readonly ref: WeakRef<ImageFunction>; received: number; reported: boolean };
 type RowsState = { inflight: number; alive: boolean };
 /**
  * Row 260 (formal/durable-control-read.qnt): a delivered retirement control read (a one-use view): its rows, its
@@ -513,7 +511,7 @@ class DurableHost {
 	private snapshotGen = 0;
 	private readonly pending = new Map<number, Pending>();
 	private readonly mirrors = new Map<number, MirrorEntry>();
-	private readonly handleOf = new WeakMap<Function, number>();
+	private readonly handleOf = new WeakMap<ImageFunction, number>();
 	private readonly turns = new Set<number>();
 	private readonly closes = new Set<number>();
 	private readonly probeCaptures = new Set<number>();
@@ -585,7 +583,8 @@ class DurableHost {
 					);
 					return;
 				}
-				const describe = (id: number | undefined) => `#${id} ${(id === undefined ? "" : debugStacks.get(id)) ?? ""}`;
+				const describe = (id: number | undefined): string =>
+					`#${id} ${(id === undefined ? "" : debugStacks.get(id)) ?? ""}`;
 				console.error(
 					`${message.overlap === true ? "DURABLE-OVERLAP acquisition during an open hold" : "durable writer queue"}: ${message.waiting.map(describe).join("\n---\n")}\n=== behind hold ${describe(message.holder)}`
 				);
@@ -595,7 +594,7 @@ class DurableHost {
 		});
 		this.worker.on("error", (error: unknown) => this.die(error instanceof Error ? error.message : "worker error"));
 		this.worker.on("exit", (code: number) => this.die(`worker exited (${code})`));
-		this.dying = (reason) => refuse(new DurableHostUnknownOutcomeError(reason));
+		this.dying = (reason): void => refuse(new DurableHostUnknownOutcomeError(reason));
 		this.post({ t: "hello", s: this.session, v: DURABLE_HOST_PROTOCOL });
 		if (testControls && sqlListener !== undefined) this.observe(true);
 	}
@@ -721,11 +720,9 @@ class DurableHost {
 		} else if (original !== undefined) {
 			// The worker would capture a new probe for this observation over the same basis (same token): it answers
 			// what the original probe answers, and the original's own call decides local or posted.
-			const forwarding: Readonly<{ checkCurrent: () => Promise<unknown> }> = Object.freeze({
+			const forwarding: Readonly<{ checkCurrent(): Promise<unknown> }> = Object.freeze({
 				checkCurrent: function (this: unknown): Promise<unknown> {
-					return (original.checkCurrent as (this: unknown) => Promise<unknown>).call(
-						this === forwarding ? original : undefined
-					);
+					return original.checkCurrent.call(this === forwarding ? original : undefined);
 				},
 			});
 			probe = forwarding;
@@ -844,7 +841,8 @@ class DurableHost {
 		}
 		const checkCurrent = (probe as { checkCurrent?: unknown } | null | undefined)?.checkCurrent;
 		const gen = ++this.snapshotGen;
-		const usable = typeof checkCurrent === "function" ? (probe as Readonly<{ checkCurrent: Function }>) : undefined;
+		const usable =
+			typeof checkCurrent === "function" ? (probe as Readonly<{ checkCurrent(): Promise<unknown> }>) : undefined;
 		this.snapshots.set(store, { check, epoch, gen, objectId, image, probe: usable, probeDelivered, reads: [] });
 		const probeHandle = usable === undefined ? undefined : this.handleOf.get(usable.checkCurrent);
 		if (probeHandle !== undefined) this.probeChecks.set(probeHandle, { store, gen });
@@ -889,7 +887,7 @@ class DurableHost {
 			answer?.ok === true && typeof answer.value === "object" && answer.value !== null ? answer.value : undefined;
 		const rows = read === undefined ? undefined : this.rowsStates.get(read);
 		const releaseFn = (read as { release?: unknown } | undefined)?.release;
-		const release = typeof releaseFn === "function" ? this.handleOf.get(releaseFn) : undefined;
+		const release = isImageFunction(releaseFn) ? this.handleOf.get(releaseFn) : undefined;
 		if (read === undefined || rows === undefined || release === undefined) return;
 		const view: ControlView = { rows, release, store, calls: 0, released: false };
 		for (const member of Object.values(read)) {
@@ -1187,13 +1185,13 @@ class DurableHost {
 			this.decodingStore = undefined;
 		}
 		const settledStore = pending.store === undefined ? undefined : this.storeStates.get(pending.store);
-		if (settledStore !== undefined && pending.pure === true) {
+		if (pending.store !== undefined && settledStore !== undefined && pending.pure === true) {
 			settledStore.pureInflight--;
 			// A pure read that answered anything but ok may have poisoned the store: its snapshot ends.
 			if (!message.ok || !pureAnsweredOk(root.v)) settledStore.epoch++;
 			// Row 208: an ok reply of a read posted under the snapshot that still stands enters its memo.
 			const memo = pending.memo;
-			const snapshot = this.snapshots.get(pending.store!);
+			const snapshot = this.snapshots.get(pending.store);
 			if (
 				memo !== undefined &&
 				message.ok &&
@@ -1296,7 +1294,7 @@ class DurableHost {
 		handle: number,
 		home: () => object | undefined,
 		rows: ReplyMessage["rows"]
-	): Readonly<{ fn: Function; fresh: boolean }> {
+	): Readonly<{ fn: ImageFunction; fresh: boolean }> {
 		const known = this.mirrors.get(handle);
 		const alive = known?.ref.deref();
 		if (known !== undefined && alive !== undefined && !known.reported) return { fn: alive, fresh: false };
@@ -1310,8 +1308,8 @@ class DurableHost {
 		return { fn, fresh: true };
 	}
 
-	private build(handle: number, home: () => object | undefined, rows: ReplyMessage["rows"]): Function {
-		const host = this;
+	private build(handle: number, home: () => object | undefined, rows: ReplyMessage["rows"]): ImageFunction {
+		const probes = this.probes;
 		if (rows !== undefined && rows.fn === handle) {
 			const exact = rows.rows;
 			const owner = home();
@@ -1326,54 +1324,56 @@ class DurableHost {
 		if (this.probeCaptures.has(handle))
 			return function captureCurrentProbe(this: unknown, observation: unknown): unknown {
 				if (this !== home() || observation === null || typeof observation !== "object") return undefined;
-				const entry = host.probes.get(observation);
+				const entry = probes.get(observation);
 				if (entry === undefined) return undefined;
-				host.probes.delete(observation);
+				probes.delete(observation);
 				return sameImage(encodeImage(observation), entry.snapshot) ? entry.probe : undefined;
 			};
 		const turn = this.turns.has(handle),
 			close = this.closes.has(handle),
 			image = this.imageHandles.has(handle);
 		let closing: Promise<undefined> | undefined;
-		const remote = function (this: unknown, ...args: unknown[]): Promise<unknown> {
+		const invoke = (receiver: unknown, args: unknown[]): Promise<unknown> => {
 			// Row 260: a control read's release with no member call on its view in flight answers here.
-			const view = host.controlViews.get(handle);
-			if (view !== undefined && handle === view.release && host.dead === undefined && view.calls === 0)
-				return host.localRelease(view, this !== undefined && this === home());
+			const view = this.controlViews.get(handle);
+			if (view !== undefined && handle === view.release && this.dead === undefined && view.calls === 0)
+				return this.localRelease(view, receiver !== undefined && receiver === home());
 			// Route A: a granted hold's check answers success here; its release or the store's close drops grants first.
-			if (host.dead === undefined) {
-				if (host.grants.has(handle)) {
-					host.statistics.localChecks++;
+			if (this.dead === undefined) {
+				if (this.grants.has(handle)) {
+					this.statistics.localChecks++;
 					return Promise.resolve(undefined);
 				}
-				const granted = host.grantByRelease.get(handle);
-				if (granted !== undefined) host.ungrant(granted);
-				if (close) host.ungrantStore(host.storeOf.get(handle));
+				const granted = this.grantByRelease.get(handle);
+				if (granted !== undefined) this.ungrant(granted);
+				if (close) this.ungrantStore(this.storeOf.get(handle));
 				// Row 204: a snapshot probe's checkCurrent on its own probe object.
-				if (this !== undefined && this === home()) {
-					const local = host.localProbeCheck(handle);
+				if (receiver !== undefined && receiver === home()) {
+					const local = this.localProbeCheck(handle);
 					if (local !== undefined) return local;
 				}
 			}
 			const owner = home();
-			const self = owner !== undefined && this === owner;
-			const rowsState = self ? host.rowsStates.get(owner) : undefined;
-			const send = (): Promise<unknown> => host.invoke(handle, self, rowsState, args);
+			const self = owner !== undefined && receiver === owner;
+			const rowsState = self ? this.rowsStates.get(owner) : undefined;
+			const send = (): Promise<unknown> => this.invoke(handle, self, rowsState, args);
 			// Close is one stable promise per store; a native close failure (an idle connection's,
 			// rule C1) crosses as the close reply's error and rejects it, as the inline store's close does.
 			if (close) return (closing ??= send().then(() => undefined));
 			// Row 204: the image reader answers from the store's snapshot when it still answers (after the host turn);
 			// row 208: a pure read from the snapshot's memo.
 			const answer = image
-				? (): Promise<unknown> => host.localImage(handle, args[0]) ?? send()
-				: (): Promise<unknown> => host.localRead(handle, self, args) ?? send();
+				? (): Promise<unknown> => this.localImage(handle, args[0]) ?? send()
+				: (): Promise<unknown> => this.localRead(handle, self, args) ?? send();
 			if (turn) {
 				const wait = backgroundSliceTurn();
 				if (wait !== undefined) return wait.then(answer);
 			}
 			return answer();
 		};
-		return remote;
+		return function remote(this: unknown, ...args: unknown[]): Promise<unknown> {
+			return invoke(this, args);
+		};
 	}
 }
 

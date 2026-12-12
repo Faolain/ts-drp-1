@@ -2844,7 +2844,7 @@ const api = Object.freeze({
 			observe(api.adoptSuccessor(), () => undefined),
 			observe(api.adoptSuccessor(), () => undefined),
 		]);
-		return Object.freeze([left, right]);
+		return Object.freeze([left, right] as const);
 	},
 	create(input: unknown): Promise<string> {
 		return productApi().create(input);

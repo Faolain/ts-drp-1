@@ -19,11 +19,11 @@ export async function countingCanonical(
 	const original = await importOriginal<typeof Canonical>();
 	return {
 		...original,
-		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>) => {
+		encodeCanonical: (...args: Parameters<typeof original.encodeCanonical>): Uint8Array<ArrayBufferLike> => {
 			bump("canonical.encode");
 			return original.encodeCanonical(...args);
 		},
-		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>) => {
+		decodeCanonical: (...args: Parameters<typeof original.decodeCanonical>): unknown => {
 			bump("canonical.decode");
 			return original.decodeCanonical(...args);
 		},

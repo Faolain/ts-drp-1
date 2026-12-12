@@ -82,7 +82,9 @@ it.skipIf(!ENABLED)(
 		for (const [index, record] of ledger.run.epochs.entries()) {
 			const base = stage1.run.epochs[index];
 			for (const role of ["creator", "recipient"] as const) {
-				const rows = (census: Readonly<Record<string, readonly [number, number]>> | undefined) =>
+				const rows = (
+					census: Readonly<Record<string, readonly [number, number]>> | undefined
+				): { [k: string]: number } =>
 					Object.fromEntries(Object.entries(census ?? {}).map(([store, [count]]) => [store, count]));
 				expect({ epoch: record.epoch, role, rows: rows(record.lulled[role]) }).toEqual({
 					epoch: base?.epoch,

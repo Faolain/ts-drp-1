@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
-
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
@@ -65,15 +64,15 @@ const compiled = new Function(
 	},
 	Symbol("maintenance-width")
 ) as {
-	detach: <T>(journal: T) => T;
-	carriers: (input: Record<string, unknown>) => readonly unknown[];
-	carrierBytes: (value: unknown) => Uint8Array | undefined;
+	detach<T>(journal: T): T;
+	carriers(input: Record<string, unknown>): readonly unknown[];
+	carrierBytes(value: unknown): Uint8Array | undefined;
 };
 
 // j19 widths (closed-journal-observation-carrier-plan.test.ts): 692 received rows of about 1.1 KB (about 765 KB), and the
 // adoption drain's plan for epoch 0's 385 rows (about 520 KB).
 const objectId = "j19-room";
-const hex = (seed: number) => seed.toString(16).padStart(8, "0").repeat(8);
+const hex = (seed: number): string => seed.toString(16).padStart(8, "0").repeat(8);
 const scopes = [0, 1, 2].map((epoch) => ({ objectId, epoch, anchorDigest: hex(0xa0 + epoch) }));
 function receivedFrame(scope: (typeof scopes)[number], sequence: number): Uint8Array {
 	return encodeCanonical([
@@ -88,7 +87,7 @@ function receivedFrame(scope: (typeof scopes)[number], sequence: number): Uint8A
 		},
 	]);
 }
-const header = (scope: (typeof scopes)[number], next: number) =>
+const header = (scope: (typeof scopes)[number], next: number): Uint8Array<ArrayBufferLike> =>
 	encodeCanonical([
 		"scopes",
 		[scope.objectId, scope.epoch, scope.anchorDigest],
@@ -96,9 +95,9 @@ const header = (scope: (typeof scopes)[number], next: number) =>
 	]);
 const perEpoch = [385, 160, 147];
 const frames = scopes.map((scope, index) =>
-	Array.from({ length: perEpoch[index]! }, (_, sequence) => receivedFrame(scope, sequence))
+	Array.from({ length: perEpoch[index] }, (_, sequence) => receivedFrame(scope, sequence))
 );
-const canonicalRows = scopes.flatMap((scope, index) => [header(scope, perEpoch[index]!), ...frames[index]!]);
+const canonicalRows = scopes.flatMap((scope, index) => [header(scope, perEpoch[index]), ...frames[index]]);
 const WIDE = { maxBytes: 8_388_608 };
 const rowsBytes = encodeCanonical(canonicalRows, WIDE).byteLength;
 const image = { imageDigest: hex(0xbeef), scopeCount: 3, rowCount: 692, byteCharge: rowsBytes };
@@ -123,8 +122,8 @@ const plan = {
 	prefixes: [
 		{
 			scope: scopes[0],
-			highWatermark: frames[0]!.length,
-			rows: frames[0]!.map((bytes, sequence) => ({
+			highWatermark: frames[0].length,
+			rows: frames[0].map((bytes, sequence) => ({
 				journalSequence: sequence,
 				vertexDigest: hex(sequence),
 				author: hex(0x5000 + (sequence % 4)),
@@ -203,7 +202,7 @@ describe("a creator's warm source detaches every journal its acquisition charged
 	});
 
 	it("backstop: a journal whose carrier itself passes the cap is the typed budget refusal, never the codec's", () => {
-		const wide = Array.from({ length: 80 }, (_, sequence) => receivedFrame(scopes[2]!, 1_000 + sequence));
+		const wide = Array.from({ length: 80 }, (_, sequence) => receivedFrame(scopes[2], 1_000 + sequence));
 		const over = { ...journal, canonicalRows: [...canonicalRows, ...wide] };
 		expect(compiled.carrierBytes(compiled.carriers({ journal: over, ...rest })[0])).toBeUndefined();
 		expect(outcome(() => compiled.detach(over))).toBe("typed:proof-budget-exceeded");

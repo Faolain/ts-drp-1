@@ -6,6 +6,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 
 import { requireThat } from "./proof.js";
 import type { Floor, NativeImage, NativePort } from "./types.js";
+import { allowOutOfBandWrites } from "../../../packages/storage-node/tests/fixtures/out-of-band-sqlite.js";
 const fixtureDatabases = new WeakSet<DatabaseSync>(),
 	fixtureStatements = new WeakMap<StatementSync, string>();
 function use<T>(filename: string, call: (db: DatabaseSync) => T): T {
@@ -152,6 +153,7 @@ export function nodePort(identity: string): NativePort {
 		},
 		journalFault: (fault, objectId, epoch) => {
 			use(journal, (db) => {
+				allowOutOfBandWrites(db);
 				if (fault === "missing-anchor")
 					db.prepare("DELETE FROM scopes WHERE object_id=? AND epoch=?").run(objectId, epoch);
 				if (fault === "anchor-neighbor")
@@ -170,7 +172,7 @@ export function nodePort(identity: string): NativePort {
 			return Promise.resolve();
 		},
 		prepareReplacement: async (objectId, epoch) => {
-			const db = new DatabaseSync(snapshot),
+			const db = allowOutOfBandWrites(new DatabaseSync(snapshot)),
 				r = db.prepare("SELECT * FROM snapshot_scopes_v2 WHERE object_id=? AND epoch=?").get(objectId, epoch);
 			requireThat(r, "actual replacement scope");
 			fixtureDatabases.add(db);
@@ -227,15 +229,6 @@ export function nodePort(identity: string): NativePort {
 			const evidence = { ...empty(), fixture: empty() };
 			let failed = false;
 			DatabaseSync.prototype.prepare = function (sql) {
-				if (nativeFailure?.ready() && !failed && !fixtureDatabases.has(this) && /FROM generations/u.test(sql)) {
-					failed = true;
-					try {
-						Reflect.apply(prepare, this, ["SELECT * FROM role_fixture_missing_native_table"]);
-					} catch (error) {
-						nativeFailure.trigger();
-						throw error;
-					}
-				}
 				const s = Reflect.apply(prepare, this, [sql]);
 				sqls.set(s, sql);
 				if (fixtureDatabases.has(this)) fixtures.add(s);
@@ -255,7 +248,18 @@ export function nodePort(identity: string): NativePort {
 					value: function (this: StatementSync, ...args: unknown[]) {
 						const fixture = fixtures.has(this) || fixtureStatements.has(this),
 							target = fixture ? evidence.fixture : evidence,
-							sql = sqls.get(this) ?? fixtureStatements.get(this) ?? "";
+							sql = sqls.get(this) ?? fixtureStatements.get(this) ?? this.sourceSQL;
+						// Currency checks may execute a cached native statement. Trigger the
+						// real SQLite error at execution, even when preparation preceded custody.
+						if (!fixture && nativeFailure?.ready() && !failed && /FROM (?:ahe_)?generations/u.test(sql)) {
+							failed = true;
+							try {
+								use(ahe, (db) => db.prepare("SELECT * FROM role_fixture_missing_native_table"));
+							} catch (error) {
+								nativeFailure.trigger();
+								throw error;
+							}
+						}
 						const value = Reflect.apply(d.value, this, args);
 						if (m === "run" && /\b(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b/iu.test(sql)) target.writes++;
 						else
@@ -271,8 +275,17 @@ export function nodePort(identity: string): NativePort {
 										: r
 								),
 							});
-						if (!fixture && m === "get" && value && /FROM snapshot_chunks_v2/u.test(sql) && /exact_bytes/u.test(sql))
+						if (!fixture && m === "get" && value && /FROM snapshot_chunks_v2/u.test(sql) && /exact_bytes/u.test(sql)) {
 							nativeChunk?.();
+							// Invalidate the role reader's revision memo with one real external
+							// commit. Its currency check must re-read the identical logical rows.
+							if (nativeFailure?.ready())
+								use(ahe, (db) =>
+									db.exec(
+										"BEGIN IMMEDIATE; CREATE TABLE fixture_revision(n INTEGER); DROP TABLE fixture_revision; COMMIT"
+									)
+								);
+						}
 						return value;
 					},
 				});

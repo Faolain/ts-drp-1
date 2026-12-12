@@ -44,7 +44,7 @@ const NativeDecoder = globalThis.TextDecoder;
 const NativeEncoder = globalThis.TextEncoder;
 const NativeBytes = globalThis.Uint8Array;
 const nativeDecode = NativeDecoder.prototype.decode;
-const nativeEncode = NativeEncoder.prototype.encode;
+const nativeEncode = NativeEncoder.prototype.encodeInto;
 const sentinel: unknown =
 	thrownValue === "range-error"
 		? new RangeError("controlled local conversion failure")
@@ -102,16 +102,19 @@ globalThis.TextEncoder = new Proxy(NativeEncoder, {
 	construct(target, args, newTarget): TextEncoder {
 		const instance = Reflect.construct(target, args, newTarget) as TextEncoder;
 		assert.equal(Object.getPrototypeOf(instance), NativeEncoder.prototype);
-		Object.defineProperty(instance, "encode", {
+		Object.defineProperty(instance, "encodeInto", {
 			configurable: true,
 			writable: true,
-			value: function (this: TextEncoder, ...args: Parameters<TextEncoder["encode"]>): Uint8Array {
+			value: function (
+				this: TextEncoder,
+				...args: Parameters<TextEncoder["encodeInto"]>
+			): ReturnType<TextEncoder["encodeInto"]> {
 				if (boundary === "protocol-canonical-reencode") {
 					const stack = new Error("selected native re-encode").stack ?? "";
 					if (stack.includes("encodeCanonical") && stack.includes("decodeRecord"))
-						reach("TextEncoder.encode during decodeRecord", stack);
+						reach("TextEncoder.encodeInto during decodeRecord", stack);
 				}
-				return Reflect.apply(nativeEncode, this, args) as Uint8Array;
+				return Reflect.apply(nativeEncode, this, args) as ReturnType<TextEncoder["encodeInto"]>;
 			},
 		});
 		return instance;
@@ -127,7 +130,16 @@ globalThis.Uint8Array = new Proxy(NativeBytes, {
 			const stack = new Error("selected native protocol allocation").stack ?? "";
 			if (stack.includes("copyExactCarrier")) reach("Uint8Array copyExactCarrier allocation", stack);
 		}
-		return Reflect.construct(target, args, newTarget) as Uint8Array;
+		const bytes = Reflect.construct(target, args, newTarget) as Uint8Array;
+		// An own view property selects decodeRecord's conservative re-encode path.
+		// Preserve the genuine allocation, prototype, length and byte contents.
+		if (
+			boundary === "protocol-canonical-reencode" &&
+			typeof args[0] === "number" &&
+			new Error().stack?.includes("copyExactCarrier")
+		)
+			Object.defineProperty(bytes, "byteLength", { value: bytes.byteLength });
+		return bytes;
 	},
 });
 
@@ -142,7 +154,8 @@ try {
 	assert.equal(globalThis.TextEncoder.prototype, NativeEncoder.prototype);
 	const profile = { maxManifestBytes: 212387, maxSnapshotBytes: 268435456, snapshotChunkBytes: 131072 } as const;
 	const encoded = protocol.encodeSnapshotTransfer({
-		objectId: "local-codec-provenance",
+		// Long non-ASCII text exercises native decode and encodeInto.
+		objectId: "local-codec-provenance-" + "é".repeat(64),
 		epoch: 1,
 		schemaVersion: 1,
 		anchor: "a".repeat(64),

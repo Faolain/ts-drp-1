@@ -18,7 +18,6 @@ import {
 	copyDurableIssuanceBytes,
 	copyDurableIssueScope,
 	copySettlementPlan,
-	settlementSourceContextsForEntries,
 	copySettlementPlanEffect,
 	createDurableIssuanceFailure,
 	DurableIssuanceInvalidArgumentError,
@@ -30,6 +29,7 @@ import {
 	settlementEntryNamesOwnRow,
 	settlementEntrySourceRoom,
 	settlementReplacementLastLogicalTimeFromPreimage,
+	settlementSourceContextsForEntries,
 } from "./contract.js";
 import { potentialEntryCharge } from "./potential-entry-width.js";
 import { durablePreimageHeader } from "./preimage-header.js";
@@ -43,8 +43,8 @@ import {
 	SETTLEMENT_HAND_BACK_LIMITS,
 	SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES,
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
-	type SettlementEntryHandBackReason,
 	SETTLEMENT_SOURCE_AUTHORITY_LIMITS,
+	type SettlementEntryHandBackReason,
 	type SettlementPlan,
 } from "./types.js";
 import {
@@ -315,7 +315,7 @@ export function captureIssuancePendingUnsignedIntent(
 		canonicalPreimageBytes: captured.bytes,
 		digest: captured.digest,
 		phase: input.phase,
-		...(planEffect === undefined ? {} : { planEffect, exactCanonicalPlanBytes: planBytes! }),
+		...(planEffect === undefined || planBytes === undefined ? {} : { planEffect, exactCanonicalPlanBytes: planBytes }),
 		...(followingIntents === undefined ? {} : { followingIntents }),
 	};
 	canonicalWidth(detached, {
@@ -593,7 +593,7 @@ export function issuanceSourceCustodyPlanResourceForSizing(
 		geometry.maxContextByteLength + geometry.maxCompletionByteLength > geometry.maxNativeReadByteLength
 	)
 		throw invalid();
-	const bytesWidth = (length: number) => 1 + unsignedVaruintWidth(length) + length;
+	const bytesWidth = (length: number): number => 1 + unsignedVaruintWidth(length) + length;
 	const digest = bytesWidth(32),
 		integer = canonicalWidth(Number.MAX_SAFE_INTEGER);
 	const leaf = Object.freeze({ items: 1, maxDepth: 0 });
@@ -603,7 +603,7 @@ export function issuanceSourceCustodyPlanResourceForSizing(
 	// frontier: charge it as expire with the frontier kind too, keeping the wider form. A completed
 	// replacement entry may instead gain a replaced-source resolution (kind and scope; its receipt is
 	// charged with the contexts below).
-	const originalEntryForms = (entry: SettlementPlan["entries"][number]) => {
+	const originalEntryForms = (entry: SettlementPlan["entries"][number]): Record<string, unknown>[] => {
 		const { sourceContextDigest: _context, sourceResolutionDigest: _resolution, ...fields } = entry;
 		// The wider of the two replaced-source kinds ("replacement") is charged.
 		if (replacedSourceResolvable(entry))
@@ -681,7 +681,7 @@ export function issuanceSourceCustodyPlanResourceForSizing(
 			(entry.disposition === "rebase" || entry.disposition === "transform")
 	);
 	const fixedExtraContexts = replacedSourceReceipts + (completedWithoutContext ? 1 : 0);
-	const contextWidth = (length: number) =>
+	const contextWidth = (length: number): number =>
 		unsignedRecordWidth({}, { digest, exactCanonicalContextBytes: bytesWidth(length) });
 	const existingContextBytes = contexts.reduce(
 		(sum, context) => sum + context.exactCanonicalContextBytes.byteLength,
@@ -2346,9 +2346,10 @@ function issuanceOrdinaryWidthsBody(
 	)
 		throw invalid();
 	const aggregatePreimageBytes = Object.hasOwn(input, "maxAdditionalCurrentPreimageBytes")
-		? input.maxAdditionalCurrentPreimageBytes!
+		? input.maxAdditionalCurrentPreimageBytes
 		: count * ordinaryPreimage;
 	if (
+		aggregatePreimageBytes === undefined ||
 		!Number.isSafeInteger(aggregatePreimageBytes) ||
 		aggregatePreimageBytes < count ||
 		aggregatePreimageBytes > count * ordinaryPreimage ||
@@ -2380,7 +2381,7 @@ function issuanceOrdinaryWidthsBody(
 					active: null,
 					completed: null,
 				}
-			: (() => {
+			: ((): Omit<DurableIssuanceRetirementControl, "revision"> => {
 					const { revision: _revision, ...fields } = control;
 					return fields;
 				})();
@@ -2402,7 +2403,11 @@ function issuanceOrdinaryWidthsBody(
 	const lineageFields =
 		lineage === undefined
 			? { ...scope, exhausted: false, prunedThroughAuthorSequence: null }
-			: (({ next: _next, pendingUnsigned: _pending, ...fields }) => fields)(lineage);
+			: (({
+					next: _next,
+					pendingUnsigned: _pending,
+					...fields
+				}): Omit<IssuanceRetirementRows["lineages"][number], "next" | "pendingUnsigned"> => fields)(lineage);
 	const lineageIndex = lineage === undefined ? rows.lineages.length : rows.lineages.indexOf(lineage);
 	const lineageWidths = rows.lineages.map((row) =>
 		row === lineage
@@ -2634,7 +2639,10 @@ function issuanceOrdinaryWidthsBody(
 				? [...planShapes.slice(0, -1), resource]
 				: rows.plans.map((row) => (row === ownPlan ? resource : unsignedCanonicalShape(row)));
 	}
-	const rowsShape = (lineages: readonly IssuanceUnsignedCanonicalShape[], successor: boolean) =>
+	const rowsShape = (
+		lineages: readonly IssuanceUnsignedCanonicalShape[],
+		successor: boolean
+	): IssuanceUnsignedCanonicalShape =>
 		unsignedRecordShape(
 			{},
 			{
@@ -2802,7 +2810,11 @@ export function issuanceOrdinarySuccessorPlanResourceForSizing(
 	const fields =
 		captured === null
 			? { scope: copyDurableIssueScope(scope), entries: [] }
-			: (({ revision: _revision, fenceSequence: _fence, ...rest }) => rest)(captured);
+			: (({
+					revision: _revision,
+					fenceSequence: _fence,
+					...rest
+				}): Omit<SettlementPlan, "revision" | "fenceSequence"> => rest)(captured);
 	const integerWidth = canonicalWidth(Number.MAX_SAFE_INTEGER);
 	const shape = unsignedRecordShape(fields, {
 		revision: { items: 1, maxDepth: 0 },
@@ -3238,7 +3250,7 @@ export function issuanceUnsignedSuccessorFenceWidths(
 	type RowWidth = Readonly<{ key: readonly [string, string, number]; width: number }>;
 	const orderedWidths = (widths: readonly RowWidth[]): number[] =>
 		[...widths].sort((left, right) => compareDurableIssuanceCompoundKeys(left.key, right.key)).map((row) => row.width);
-	const issuedBefore: RowWidth[] = immediate.issued.map((row, index) => ({
+	const issuedBefore: RowWidth[] = immediate.issued.map((row) => ({
 		key: [row.objectId, row.author, row.authorSequence],
 		width: !("signature" in row)
 			? unsignedRecordWidth(row, { signature: unknown64 })
@@ -3852,7 +3864,15 @@ export function issuanceRetirementControlFields<O, I, R, S, A, C>(
 		active: A;
 		completed: C;
 	}>
-) {
+): {
+	kind: DurableIssuanceRetirementControlKind;
+	objectId: O;
+	incarnation: I;
+	revision: R;
+	sequence: S;
+	active: A;
+	completed: C;
+} {
 	return {
 		kind: issuanceRetirementControlKind(input.active, input.completed),
 		objectId: input.objectId,
@@ -3874,7 +3894,8 @@ export function issuanceRetirementControlKind(
 	completed: unknown
 ): DurableIssuanceRetirementControlKind {
 	const preparation = typeof active === "object" && active !== null ? Reflect.get(active, "preparation") : undefined;
-	const floored = (value: unknown) => typeof value === "object" && value !== null && Object.hasOwn(value, "floorEpoch");
+	const floored = (value: unknown): boolean =>
+		typeof value === "object" && value !== null && Object.hasOwn(value, "floorEpoch");
 	return floored(preparation) || floored(completed)
 		? "v3-issuance-retirement-control-2"
 		: "v3-issuance-retirement-control-1";
@@ -4104,7 +4125,7 @@ export function issuanceRetirementRowFactsByRow(
 	if (all.length !== facts.length) return into;
 	for (let index = 0; index < all.length; index++) {
 		const row = all[index];
-		if (typeof row === "object" && row !== null) into.set(row, facts[index]!);
+		if (typeof row === "object" && row !== null) into.set(row, facts[index]);
 	}
 	return into;
 }
@@ -4191,7 +4212,7 @@ function issuanceRetirementImageBytes(
 		width = 1 + unsignedVaruintWidth(ISSUANCE_RETIREMENT_ROW_KEYS.length);
 	for (const key of ISSUANCE_RETIREMENT_ROW_KEYS) {
 		offsets.set(key, offset);
-		const count = record[key]!.length;
+		const count = record[key].length;
 		offset += count;
 		width += canonicalKeyWidth(key) + 1 + unsignedVaruintWidth(count);
 	}
@@ -4212,12 +4233,14 @@ function issuanceRetirementImageBytes(
 	for (const { key, bytes } of ISSUANCE_RETIREMENT_IMAGE_KEYS) {
 		output.set(bytes, at);
 		at += bytes.byteLength;
-		const count = record[key]!.length,
-			first = offsets.get(key)!;
+		const count = record[key].length,
+			first = offsets.get(key);
+		if (first === undefined) throw invalid();
 		output[at++] = 0x07;
 		varuint(count);
 		for (let index = first; index < first + count; index++) {
-			const rowBytes = facts[index]!.bytes!;
+			const rowBytes = facts[index].bytes;
+			if (rowBytes === undefined) throw invalid();
 			output.set(rowBytes, at);
 			at += rowBytes.byteLength;
 		}
@@ -4858,7 +4881,7 @@ export function issuanceRetirementPreparationWithPlanRewrite(
 	const target = issuanceRetirementTargetRows(control, plain, rows);
 	const plans = rows.plans
 		.flatMap((before, index) => {
-			const after = target.plans[index]!;
+			const after = target.plans[index];
 			return after === before ? [] : [{ before: retirementPlanBytes(before), after: retirementPlanBytes(after) }];
 		})
 		.sort((left, right) => {
@@ -5057,19 +5080,20 @@ export function reconstructIssuanceRetirementSourceRows(
 			? rewrite.plans.map((change) => ({
 					author: verifiedRetirementPlan(change.after).plan.scope.author,
 					before: change.before,
-					matches: (bytes: Uint8Array) => issuanceRetirementBytesEqual(bytes, change.after),
+					matches: (bytes: Uint8Array): boolean => issuanceRetirementBytesEqual(bytes, change.after),
 				}))
 			: openIssuanceRetirementPlanBefore(planBefore, control.objectId, p).map((before, index) => ({
-					author: rewrite.plans[index]!.author,
+					author: rewrite.plans[index].author,
 					before,
-					matches: (bytes: Uint8Array) => issuanceRetirementPlanDigest(bytes) === rewrite.plans[index]!.afterDigest,
+					matches: (bytes: Uint8Array): boolean =>
+						issuanceRetirementPlanDigest(bytes) === rewrite.plans[index].afterDigest,
 				}));
 	for (const change of changes) {
 		const before = retirementPlanFromBytes(change.before);
 		const index = plans.findIndex(
 			(plan) => plan.scope.objectId === control.objectId && plan.scope.author === change.author
 		);
-		if (index < 0 || !change.matches(retirementPlanBytes(plans[index]!)))
+		if (index < 0 || !change.matches(retirementPlanBytes(plans[index])))
 			throw issuanceRetirementRefusal("issuance retirement rewrite plan changed");
 		plans[index] = before;
 	}

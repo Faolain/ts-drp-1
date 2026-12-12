@@ -6,6 +6,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import blueprintPackage from "./fixtures/phase-4a-v3/blueprint-package.json" with { type: "json" };
+import { buildArtifact } from "./fixtures/phase-4a-v3/build-artifact.js";
 import contract from "./fixtures/phase-4b-v3/blueprint-snapshot-contract.json" with { type: "json" };
 import { BlueprintStateMachine } from "../packages/compaction/src/blueprint-fold.js";
 import {
@@ -22,14 +23,14 @@ import { prepareBlueprintAdmission, prepareBlueprintRuntime } from "../packages/
 
 const here = dirname(fileURLToPath(import.meta.url));
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
-const artifactBytes = new Uint8Array(readFileSync(resolve(here, "fixtures/phase-4a-v3/application-blueprint.mjs")));
+const artifactBytes = buildArtifact();
 const packageBytes = encodeCanonical(blueprintPackage);
 const blueprintDigest = hex(hashDomain(contract.domains.blueprint, packageBytes));
 const aclBytes = encodeCanonical(contract.acl);
 const DEFAULT_LIMIT = 32_768;
 const ROOM_LIMIT = 131_072;
 
-function runtime() {
+function runtime(): ReturnType<typeof prepareBlueprintRuntime> {
 	const admission = prepareBlueprintAdmission({
 		canonicalBlueprintPackageBytes: packageBytes,
 		expectedBlueprintDigest: blueprintDigest,
@@ -43,7 +44,10 @@ function runtime() {
 }
 
 /** A signed snapshot whose application state is about `bytes` canonical bytes. */
-function snapshotOfState(prepared: Awaited<ReturnType<typeof runtime>>, bytes: number) {
+function snapshotOfState(
+	prepared: Awaited<ReturnType<typeof runtime>>,
+	bytes: number
+): { exported: ReturnType<typeof exportBlueprintSnapshotPayload>; stateBytes: number } {
 	const map: Record<string, string> = {};
 	for (let index = 0; encodeCanonical({ map, set: [], total: 1 }).byteLength < bytes; index++)
 		map[`k${String(index).padStart(5, "0")}`] = "v".repeat(200);
@@ -72,7 +76,7 @@ function importWith(
 	prepared: Awaited<ReturnType<typeof runtime>>,
 	exported: ReturnType<typeof snapshotOfState>["exported"],
 	extra: Readonly<Record<string, unknown>>
-) {
+): ReturnType<typeof importBlueprintSnapshotPayload> {
 	return importBlueprintSnapshotPayload({
 		exactCanonicalPayloadBytes: exported.exactCanonicalPayloadBytes,
 		expectedAnchor: contract.metadata.anchor,
@@ -114,15 +118,20 @@ describe("a snapshot import bounds the application state by the room's limit", (
 		);
 		if (owner === undefined) throw new Error("missing importLiveSnapshotMachine");
 		const js = ts.transpileModule(`${owner.getText(tree)}\nreturn importLiveSnapshotMachine;`, {
-			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 		}).outputText;
 		const inputs: Record<string, unknown>[] = [];
 		const machine = {};
 		const bindings = {
-			latchedAclPreview: () => ({ next: { acl: true } }),
-			liveSnapshotMetadata: () => ({ anchor: "a", archiveIndexRoot: "r", epoch: 2, objectId: "room" }),
-			encodeCanonical: () => new Uint8Array(1),
-			importBlueprintSnapshotPayload: (input: Record<string, unknown>) => {
+			latchedAclPreview: (): { next: { acl: boolean } } => ({ next: { acl: true } }),
+			liveSnapshotMetadata: (): { anchor: string; archiveIndexRoot: string; epoch: number; objectId: string } => ({
+				anchor: "a",
+				archiveIndexRoot: "r",
+				epoch: 2,
+				objectId: "room",
+			}),
+			encodeCanonical: (): Uint8Array<ArrayBuffer> => new Uint8Array(1),
+			importBlueprintSnapshotPayload: (input: Record<string, unknown>): { machine: Record<string, never> } => {
 				inputs.push(input);
 				return { machine };
 			},
@@ -148,6 +157,6 @@ describe("a snapshot import bounds the application state by the room's limit", (
 		});
 		expect(result).toBe(machine);
 		expect(inputs).toHaveLength(1);
-		expect(inputs[0]!.maxApplicationStateBytes, "the room's authenticated limit").toBe(ROOM_LIMIT);
+		expect(inputs[0].maxApplicationStateBytes, "the room's authenticated limit").toBe(ROOM_LIMIT);
 	});
 });

@@ -1,6 +1,13 @@
-import { readFileSync } from "node:fs";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalValueResourceForSizing } from "@ts-drp/canonical/resource";
+import { readFileSync } from "node:fs";
+import * as ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+import {
+	normalizeSettlementSourceAuthorities,
+	settlementSourceContextsForEntries,
+} from "../../issuance-store/src/contract.js";
 import {
 	issuanceOrdinaryFinishingCapacityWidths,
 	issuanceOrdinarySuccessorPlanResourceForSizing,
@@ -8,12 +15,6 @@ import {
 } from "../../issuance-store/src/retirement.js";
 import type { IssuanceRetirementRows } from "../../issuance-store/src/retirement.js";
 import type { SettlementPlan } from "../../issuance-store/src/types.js";
-import {
-	normalizeSettlementSourceAuthorities,
-	settlementSourceContextsForEntries,
-} from "../../issuance-store/src/contract.js";
-import * as ts from "typescript";
-import { describe, expect, it } from "vitest";
 
 // Resource/constructor controls, not native custody, authorization or a proof.
 // Invoke the ORIGINAL unchanged room merge body for sources=[] as the oracle.
@@ -39,12 +40,12 @@ const originalMerge = new Function(
 	"normalizeSettlementSourceAuthorities",
 	ts.transpileModule(
 		`const mergedSettlementPlan = ${mergeDeclaration.initializer.getText(roomTree)};\nreturn mergedSettlementPlan;`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText
 );
 const scope = Object.freeze({ objectId: "room", author: "a".repeat(64) });
 const limits = { maxBytes: 4_194_304, maxItems: 131_072, maxDepth: 128 };
-const equal = (left: unknown, right: unknown) =>
+const equal = (left: unknown, right: unknown): boolean =>
 	Buffer.from(encodeCanonical(left)).equals(Buffer.from(encodeCanonical(right)));
 function successor(prior: SettlementPlan | null, priorFenceEpoch: number | undefined, epoch: number): SettlementPlan {
 	return originalMerge(
@@ -155,7 +156,7 @@ describe("original issuer candidate-free plan-birth resource projection", () => 
 		};
 		const bound = issuanceOrdinarySuccessorPlanResourceForSizing(scope, prior),
 			copy = { ...bound };
-		prior.entries[0]!.sourceDigest.fill(3);
+		prior.entries[0].sourceDigest.fill(3);
 		prior.scope.author = "b".repeat(64);
 		prior.entries.length = 0;
 		expect(bound).toEqual(copy);

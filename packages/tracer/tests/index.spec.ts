@@ -4,8 +4,8 @@ import { WebTracerProvider } from "@opentelemetry/sdk-trace-web";
 import { type IMetrics } from "@ts-drp/types";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-import { disableTracing, enableTracing, flush, isTracingEnabled, OpentelemetryMetrics } from "../src/index.js";
 import * as contextManager from "../src/context-manager.js";
+import { disableTracing, enableTracing, flush, isTracingEnabled, OpentelemetryMetrics } from "../src/index.js";
 
 // Mock OpenTelemetry dependencies
 vi.mock("@opentelemetry/api", () => {
@@ -177,7 +177,8 @@ describe("tracing lifecycle", () => {
 		const gate = new Promise<void>((resolve) => {
 			resume = resolve;
 		});
-		const initialize = vi.spyOn(contextManager, "initContextManager").mockImplementationOnce(() => gate);
+		const manager: { initContextManager(): void | Promise<void> } = contextManager;
+		const initialize = vi.spyOn(manager, "initContextManager").mockImplementationOnce(() => gate);
 		try {
 			const options = { provider: { exporterUrl: "http://localhost:7777", exporterHeaders: { "x-test": "original" } } };
 			const first = enableTracing(options),
@@ -206,7 +207,8 @@ describe("tracing lifecycle", () => {
 		const gate = new Promise<void>((resolve) => {
 			resume = resolve;
 		});
-		const initialize = vi.spyOn(contextManager, "initContextManager").mockImplementationOnce(() => gate);
+		const manager: { initContextManager(): void | Promise<void> } = contextManager;
+		const initialize = vi.spyOn(manager, "initContextManager").mockImplementationOnce(() => gate);
 		try {
 			const pending = enableTracing();
 			await Promise.resolve();

@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import {
 	importWebCryptoEd25519PrivateKey,
@@ -11,7 +9,11 @@ import {
 	webCryptoEd25519SignSupported,
 	webCryptoEd25519VerifySupported,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const DIFF_DIR = resolve(REPO_ROOT, "tests/fixtures/ed25519-differential");
@@ -81,7 +83,7 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 			// Cross-verify: WebCrypto sign -> Noble strict verify + deterministic byte equality
 			const cryptoKey = await importWebCryptoEd25519PrivateKey(seed);
 			expect(cryptoKey).not.toBeNull();
-			const webCryptoSig = await signWithWebCryptoEd25519Key(cryptoKey!, digest);
+			const webCryptoSig = await signWithWebCryptoEd25519Key(expectPresent(cryptoKey), digest);
 			expect(webCryptoSig).toEqual(nobleSig);
 			expect(nobleStrict(webCryptoSig, digest, publicKey)).toBe(true);
 			const crossTraced = await verifyEd25519StrictAsyncTraced(webCryptoSig, digest, publicKey, {
@@ -178,7 +180,7 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 
 		for (let i = 0; i < 64; i++) {
 			const flipped = new Uint8Array(sig);
-			flipped[i]! ^= 0x01 << i % 8;
+			flipped[i] ^= 0x01 << i % 8;
 			const expected = nobleStrict(flipped, message, pub);
 			const traced = await verifyEd25519StrictAsyncTraced(flipped, message, pub, { forceWebCrypto: true });
 			expect(traced.answer).toBe(expected);
@@ -186,10 +188,10 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 		}
 		for (let i = 0; i < 32; i++) {
 			const flippedMsg = new Uint8Array(message);
-			flippedMsg[i]! ^= 0x80;
+			flippedMsg[i] ^= 0x80;
 			expect((await verifyEd25519StrictAsyncTraced(sig, flippedMsg, pub, { forceWebCrypto: true })).answer).toBe(false);
 			const flippedPub = new Uint8Array(pub);
-			flippedPub[i]! ^= 0x40;
+			flippedPub[i] ^= 0x40;
 			expect((await verifyEd25519StrictAsyncTraced(sig, message, flippedPub, { forceWebCrypto: true })).answer).toBe(
 				false
 			);
@@ -275,30 +277,26 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 		const msg = new Uint8Array(32).fill(0xab);
 		const validSig = ed25519.sign(msg, seed);
 		const badSig = new Uint8Array(validSig);
-		badSig[10]! ^= 0xff;
+		badSig[10] ^= 0xff;
 
 		const faultyEngines: readonly (SubtleCrypto | null)[] = [
 			null,
 			{
-				importKey: async () => {
-					throw new Error("importKey exploded");
-				},
-				verify: async () => true,
+				importKey: () => Promise.reject(new Error("importKey exploded")),
+				verify: () => Promise.resolve(true),
 			} as unknown as SubtleCrypto,
 			{
-				importKey: async () => ({}) as CryptoKey,
-				verify: async () => {
-					throw new Error("verify exploded");
-				},
+				importKey: () => Promise.resolve({} as CryptoKey),
+				verify: () => Promise.reject(new Error("verify exploded")),
 			} as unknown as SubtleCrypto,
 			{
-				importKey: async () => ({}) as CryptoKey,
-				verify: async () => false,
+				importKey: () => Promise.resolve({} as CryptoKey),
+				verify: () => Promise.resolve(false),
 			} as unknown as SubtleCrypto,
 			// Broken engine that accepts everything — MUST fail RFC 8032 TEST 2 tampered check!
 			{
-				importKey: async () => ({}) as CryptoKey,
-				verify: async () => true,
+				importKey: () => Promise.resolve({} as CryptoKey),
+				verify: () => Promise.resolve(true),
 			} as unknown as SubtleCrypto,
 		];
 
@@ -320,7 +318,7 @@ describe("WebCrypto Ed25519 strict non-malleable parity (E1)", () => {
 		const sig1 = ed25519.sign(msg1, seed);
 		const sig2 = ed25519.sign(msg2, seed);
 		const badSig = new Uint8Array(sig2);
-		badSig[0]! ^= 0x01;
+		badSig[0] ^= 0x01;
 
 		await prewarmEd25519Verify(sig1, msg1, pub);
 		await prewarmEd25519VerifyBatch([

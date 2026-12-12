@@ -17,6 +17,7 @@ import {
 	D110C_0C1A_RETIREMENT_KIND,
 	openD110c0c1aRetirementCheckpointFixture,
 } from "./fixtures/phase-6b-d110c-0c1a/retirement-checkpoint-contract.js";
+import { nativePremise } from "./fixtures/signing-admission.js";
 import {
 	createRecoverableFinalitySigner,
 	signCreatorAnchorRequest,
@@ -37,6 +38,21 @@ import {
 	prepareCreatorIssuanceRetirement,
 	resolveCreatorIssuanceRetirement,
 } from "../packages/protocol-v3/src/creator-issuance-retirement.js";
+import {
+	bindCreatorIssuanceRetirementSigningRequest,
+	captureCreatorIssuanceRetirementSigningContext,
+	type CreatorIssuanceRetirementSigningRequest,
+	scopeCreatorIssuanceRetirementSigningRequest,
+} from "../packages/protocol-v3/src/internal/creator-issuance-retirement-signing-request.js";
+import type { SigningRequestScope } from "../packages/protocol-v3/src/internal/seal-signing-request.js";
+
+function bindRetirementSigningCustody(
+	request: CreatorIssuanceRetirementSigningRequest,
+	scope: SigningRequestScope
+): void {
+	scopeCreatorIssuanceRetirementSigningRequest(request, scope);
+	bindCreatorIssuanceRetirementSigningRequest(request, nativePremise);
+}
 
 interface Candidate {
 	readonly bytes: Uint8Array;
@@ -308,7 +324,17 @@ describe("D.110c-0c1a creator issuance-retirement checkpoint RED", () => {
 			});
 			expect(recreated).toMatchObject({ ok: true });
 			if (!recreated.ok) throw new TypeError("D110C_0C1A_GREEN_PREPARATION_UNAVAILABLE");
+			const commitQcCandidate = fixture.evidence.proposed.candidates.find(
+				({ ref }) => ref.digest === closeResult.commitQcRef.digest
+			);
+			if (commitQcCandidate === undefined) throw new TypeError("D110C_0C1A_COMMIT_QC_CANDIDATE_UNAVAILABLE");
+			const retirementSigningScope = captureCreatorIssuanceRetirementSigningContext({
+				currentTrust: fixture.evidence.currentTrust,
+				exactCanonicalCommitQcBytes: commitQcCandidate.bytes,
+				valueDigest: candidate.value.cutValueDigest as string,
+			}).scope;
 			const signer = await createRecoverableFinalitySigner({ seed: hexBytes(contract.privateKeySeedHex) });
+			bindRetirementSigningCustody(recreated.signingRequest, retirementSigningScope);
 			await expect(
 				signCreatorAnchorRequest({ request: recreated.signingRequest as never, signer: signer.signer })
 			).rejects.toThrow("untrusted or consumed creator-anchor signing request");
@@ -395,6 +421,15 @@ describe("D.110c-0c1a creator issuance-retirement checkpoint RED", () => {
 			expect(prepared).toMatchObject({ ok: true });
 			if (!prepared.ok) throw new TypeError("D110C_0C1A_SAME_BOUNDARY_PREPARE_FAILED");
 			const signer = await createRecoverableFinalitySigner({ seed: hexBytes(contract.privateKeySeedHex) });
+			const proposedCutValueDigest = Buffer.from(hashDomain("ts-drp/hard-epoch-cut/v3", proposedCut.bytes)).toString(
+				"hex"
+			);
+			const retirementSigningScope = captureCreatorIssuanceRetirementSigningContext({
+				currentTrust: checkpoint.predecessorTrust,
+				exactCanonicalCommitQcBytes: proposedQc.bytes,
+				valueDigest: proposedCutValueDigest,
+			}).scope;
+			bindRetirementSigningCustody(prepared.signingRequest, retirementSigningScope);
 			const signature = await signCreatorIssuanceRetirementRequest({
 				request: prepared.signingRequest,
 				signer: signer.signer,
@@ -437,6 +472,7 @@ describe("D.110c-0c1a creator issuance-retirement checkpoint RED", () => {
 			});
 			expect(preparedAggregate).toMatchObject({ ok: true });
 			if (!preparedAggregate.ok) throw new TypeError("D110C_0C1A_SAME_BOUNDARY_AGGREGATE_PREPARE_FAILED");
+			bindRetirementSigningCustody(preparedAggregate.signingRequest, retirementSigningScope);
 			const aggregateSignature = await signCreatorIssuanceRetirementRequest({
 				request: preparedAggregate.signingRequest,
 				signer: signer.signer,
@@ -518,6 +554,7 @@ describe("D.110c-0c1a creator issuance-retirement checkpoint RED", () => {
 			});
 			expect(forkPrepared).toMatchObject({ ok: true });
 			if (!forkPrepared.ok) throw new TypeError("D110C_0C1A_FORK_PREPARE_FAILED");
+			bindRetirementSigningCustody(forkPrepared.signingRequest, retirementSigningScope);
 			const forkSignature = await signCreatorIssuanceRetirementRequest({
 				request: forkPrepared.signingRequest,
 				signer: signer.signer,

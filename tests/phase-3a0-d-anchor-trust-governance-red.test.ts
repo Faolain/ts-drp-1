@@ -56,7 +56,7 @@ describe("Phase 3a0-D browser parity governance RED", () => {
 		const dedicatedConfig = JSON.parse(await readFile(dedicatedTsconfig, "utf8")) as { files?: readonly string[] };
 		expect(dedicatedConfig.files).toContain("./browser-entry.ts");
 		await expect(
-			execFileAsync("pnpm", ["exec", "tsc", "--noEmit", "--project", dedicatedTsconfig], { cwd: repositoryRoot })
+			execFileAsync("pnpm", ["exec", "drp-tsc", "--noEmit", "--project", dedicatedTsconfig], { cwd: repositoryRoot })
 		).resolves.toMatchObject({ stderr: "" });
 	});
 });

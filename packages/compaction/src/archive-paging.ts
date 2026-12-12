@@ -1,3 +1,4 @@
+import type { ArchiveContentRecord, ArchiveSchemaVersion } from "./archive-columnar.js";
 import {
 	type ArchiveLimits,
 	type ArchiveRecord,
@@ -5,7 +6,6 @@ import {
 	readArchiveSegmentWithDescriptor,
 	verifyAndDecodeArchiveIndexEntry,
 } from "./archive.js";
-import type { ArchiveContentRecord, ArchiveSchemaVersion } from "./archive-columnar.js";
 import { EMPTY_MERKLE_ROOT } from "./ct-merkle.js";
 import type { InclusionProof } from "./types.js";
 
@@ -616,18 +616,17 @@ export function applyArchiveOverlayMutation<TValue>(
  * @returns Resolved visible items with edits applied and tombstoned items withheld.
  */
 export function resolveArchivedPageWithOverlay<TValue>(
-	input: Readonly<{
-		page: VerifiedArchivePage;
-		overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>>;
-		extract(record: ArchiveRecord): Readonly<{ key: string; value: TValue }>;
-	}>
-): readonly ResolvedArchivedItem<TValue>[];
-export function resolveArchivedPageWithOverlay<TValue>(
-	input: Readonly<{
-		page: VerifiedArchiveContentPage;
-		overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>>;
-		extract(record: ArchiveContentRecord): Readonly<{ key: string; value: TValue }>;
-	}>
+	input:
+		| Readonly<{
+				page: VerifiedArchivePage;
+				overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>>;
+				extract(record: ArchiveRecord): Readonly<{ key: string; value: TValue }>;
+		  }>
+		| Readonly<{
+				page: VerifiedArchiveContentPage;
+				overlay: ReadonlyMap<string, ArchiveOverlayEntry<TValue>>;
+				extract(record: ArchiveContentRecord): Readonly<{ key: string; value: TValue }>;
+		  }>
 ): readonly ResolvedArchivedItem<TValue>[];
 export function resolveArchivedPageWithOverlay<TValue>(
 	input: Readonly<{

@@ -1,6 +1,10 @@
+type Message = { clientOperationId: string; text: string };
+type ChatState = Message[];
+type ChatResult<Output> = { state: ChatState; output: Output };
+
 // Runtime admission detaches operations/state into canonical records and dense arrays.
 // An array's length is non-enumerable; a canonical record cannot inherit a length.
-function isCanonicalArray(value) {
+function isCanonicalArray(value): boolean {
 	if (value === null || typeof value !== "object") return false;
 	let count = 0;
 	for (const key in value) {
@@ -9,7 +13,7 @@ function isCanonicalArray(value) {
 	}
 	return count === value.length;
 }
-function exactKeys(value, keys) {
+function exactKeys(value, keys): boolean {
 	if (value === null || typeof value !== "object" || isCanonicalArray(value)) return false;
 	let count = 0;
 	for (const key in value) {
@@ -19,10 +23,10 @@ function exactKeys(value, keys) {
 	return count === keys.length;
 }
 
-function aclReducer(input) {
+function aclReducer(input): ChatResult<unknown> {
 	return { output: input.operation, state: input.state };
 }
-function applicationBatchReducer(input) {
+function applicationBatchReducer(input): ChatResult<Message[]> {
 	const operation = input.operation;
 	if (
 		!exactKeys(operation, ["action", "batch"]) ||
@@ -59,13 +63,13 @@ function applicationBatchReducer(input) {
 	}
 	return { output, state };
 }
-function causalJoinReducer(input) {
+function causalJoinReducer(input): ChatResult<null> {
 	return { output: null, state: input.state };
 }
-function joinReducer(input) {
+function joinReducer(input): ChatResult<string> {
 	return { output: input.operation.clientId, state: input.state };
 }
-function messageReducer(input) {
+function messageReducer(input): ChatResult<Message> {
 	if (
 		!exactKeys(input.operation, ["action", "clientOperationId", "text"]) ||
 		typeof input.operation.clientOperationId !== "string" ||
@@ -77,7 +81,7 @@ function messageReducer(input) {
 	const state = [...input.state, message];
 	return { output: message, state };
 }
-function migrationActivationReducer(input) {
+function migrationActivationReducer(input): ChatResult<null> {
 	const operation = input.operation;
 	if (
 		!exactKeys(operation, ["action", "decision"]) ||
@@ -89,7 +93,7 @@ function migrationActivationReducer(input) {
 		throw "invalid migration activation";
 	return { output: null, state: input.state };
 }
-function migrationRecordReducer(input) {
+function migrationRecordReducer(input): ChatResult<null> {
 	const migrationKeys = [
 		"applicationStateDigest",
 		"archivePolicy",

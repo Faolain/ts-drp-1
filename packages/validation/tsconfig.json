@@ -3,6 +3,5 @@
 	"compilerOptions": {
 		"outDir": "dist"
 	},
-	"include": ["src/**/*.ts", "src/**/*.js", "tests/**/*.ts"],
-	"exclude": ["tests/compact-history-observer-1i-b-red.test.ts"]
+	"include": ["src/**/*.ts", "src/**/*.js", "tests/**/*.ts"]
 }

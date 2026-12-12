@@ -21,11 +21,13 @@ const workflowPath = ".github/workflows/protocol-v3-blueprint-numeric-determinis
 const redPath = "tests/eslint-plugin-ts-drp-numeric-determinism-0n-a.test.ts";
 const contractPath = "tests/fixtures/phase-0n-a-v3/numeric-determinism-contract.json";
 const rulePath = "packages/eslint-plugin-ts-drp/src/index.ts";
-const lintContractPath = "packages/blueprint-toolchain/contracts/no-ambient-lint-v2.json";
+const releasedLintContractPath = "packages/blueprint-toolchain/contracts/no-ambient-lint-v2.json";
+const lintContractPath = "packages/blueprint-toolchain/contracts/no-ambient-lint-v3.json";
 const toolchainPath = "packages/blueprint-toolchain/src/index.js";
 const trackAuthoringPath = "tests/track-p2-a-authoring-emitter-lint-red.test.ts";
 const trackCorrectivePath = "tests/track-p2-a-opus-corrective-red.test.ts";
-const trackLintFixturePath = "tests/fixtures/track-p2-a/no-ambient-lint-v2.json";
+const releasedTrackLintFixturePath = "tests/fixtures/track-p2-a/no-ambient-lint-v2.json";
+const trackLintFixturePath = "tests/fixtures/track-p2-a/no-ambient-lint-v3.json";
 const trackPreservationPath = "tests/fixtures/track-p2-a/preservation.json";
 const trackMetadataPath = "tests/fixtures/track-p2-d/fixture-metadata.json";
 const packagePath = "packages/protocol-v3/package.json";
@@ -41,10 +43,12 @@ const protectedArtifacts = Object.freeze([
 	redPath,
 	contractPath,
 	rulePath,
+	releasedLintContractPath,
 	lintContractPath,
 	toolchainPath,
 	trackAuthoringPath,
 	trackCorrectivePath,
+	releasedTrackLintFixturePath,
 	trackLintFixturePath,
 	trackPreservationPath,
 	trackMetadataPath,
@@ -61,7 +65,7 @@ const bootstrapArtifacts = Object.freeze([
 	lintContractPath,
 ]);
 const sealedRedHashes = Object.freeze({
-	[redPath]: "a1cd3f34ee7a2b5858a7ed7b34f28b9bd6c010e528531b4a6575db11fddd12d2",
+	[redPath]: "575e4fa7ba04d64ae432778065354c2acdea9bd7fbca169870caf89075a80b11",
 	[contractPath]: "50ded55cebc5e69d776e67fd9747d9c1a2a14e1008f7335127e089cd18aca4c2",
 });
 
@@ -204,15 +208,23 @@ function validateCurrentBundle(runningCheckerBytes) {
 		fail("profile claims differ");
 	}
 	if (
-		lintContract.schemaVersion !== 2 ||
+		lintContract.schemaVersion !== 3 ||
+		!isDeepStrictEqual(lintContract, {
+			...readJson(releasedLintContractPath),
+			schemaVersion: 3,
+			parserVersion: "8.74.0",
+		}) ||
+		!readWorking(trackLintFixturePath).equals(readWorking(lintContractPath)) ||
+		!readWorking(releasedTrackLintFixturePath).equals(readWorking(releasedLintContractPath)) ||
 		!isDeepStrictEqual(lintContract.messages, { ...lintContract.messages, ...contract.messages })
 	) {
 		fail("additive lint contract differs");
 	}
+	// The synthetic P2-d receipt was published with the v2 parser contract.
 	const metadata = readJson(trackMetadataPath);
 	if (
 		metadata.ruleSourceSha256 !== sha256(readWorking(rulePath)) ||
-		metadata.lintContractSha256 !== sha256(readWorking(lintContractPath))
+		metadata.lintContractSha256 !== sha256(readWorking(releasedLintContractPath))
 	) {
 		fail("Track P2-d metadata binding differs");
 	}

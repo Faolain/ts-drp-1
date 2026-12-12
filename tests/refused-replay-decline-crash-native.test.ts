@@ -1,5 +1,5 @@
 import { decodeCanonical } from "@ts-drp/canonical";
-import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
+import type { DurableIssuanceOutboxRecord, SettlementHandBack } from "@ts-drp/issuance-store";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { afterEach, expect, it } from "vitest";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
 import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 // Declining a given-back move across process death (fix/refused-replay-settlement, declineHandBack).
@@ -29,14 +29,26 @@ const EDGES = ["before", "after"] as const;
 type Edge = (typeof EDGES)[number];
 const DOOM_EPOCH = 2;
 const fresh = Object.freeze({ kind: "fresh" as const, commit: () => "committed" as const, release: () => undefined });
-const doomingPolicy = (context: Readonly<{ epoch: number }>) =>
+const doomingPolicy = (
+	context: Readonly<{ epoch: number }>
+): Readonly<{
+	reserve(
+		operation: Readonly<Record<string, unknown>>
+	): Readonly<{ kind: "rejected" }> | Readonly<{ kind: "fresh"; commit(): "committed"; release(): undefined }>;
+}> =>
 	Object.freeze({
 		reserve: (operation: Readonly<Record<string, unknown>>) =>
 			context.epoch >= DOOM_EPOCH && String(operation.id ?? "").startsWith("doomed")
 				? Object.freeze({ kind: "rejected" as const })
 				: fresh,
 	});
-const block = (id: string, x: number) => ({ action: "placeBlock", id, kind: "stone", x, y: 0 });
+const block = (id: string, x: number): { action: string; id: string; kind: string; x: number; y: number } => ({
+	action: "placeBlock",
+	id,
+	kind: "stone",
+	x,
+	y: 0,
+});
 
 afterEach(async () => {
 	expect(await closeFixtures(), "native admitted work and owners join").toEqual([]);
@@ -54,7 +66,20 @@ function planState(entriesJson: string): Readonly<{ handedBack: boolean; records
 	};
 }
 
-async function scenario(directory: string, reopen: boolean) {
+async function scenario(
+	directory: string,
+	reopen: boolean
+): Promise<{
+	creator: ReadinessHoldPeer;
+	writer: ReadinessHoldPeer;
+	deliver(): Promise<void>;
+	rollover(epoch: number): Promise<void>;
+	ids(peer: ReadinessHoldPeer): string[];
+	publishedAfter(after: number | null): Promise<readonly DurableIssuanceOutboxRecord[]>;
+	records(): Promise<SettlementHandBack[]>;
+	delivered(): number | null;
+	setDelivered(value: number | null): void;
+}> {
 	const fixture = await readinessHoldRoom({
 		directory,
 		writers: 1,
@@ -86,7 +111,7 @@ async function scenario(directory: string, reopen: boolean) {
 		}
 	};
 	/** The Writer's durable unconsumed hand-back records, read from its own store. */
-	const records = async () => {
+	const records = async (): Promise<SettlementHandBack[]> => {
 		const store = await host.openIssuance("peer-1");
 		try {
 			return ((await store.readSettlementPlan(scope))?.handBacks ?? []).filter(
@@ -117,13 +142,23 @@ async function scenario(directory: string, reopen: boolean) {
 	};
 	const ids = (room: typeof creator): string[] =>
 		(room.room.projection() as { blocks: readonly { id: string }[] }).blocks.map((value) => value.id).sort();
-	return { creator, writer, deliver, rollover, ids, publishedAfter, records, delivered: () => delivered, setDelivered };
+	return {
+		creator,
+		writer,
+		deliver,
+		rollover,
+		ids,
+		publishedAfter,
+		records,
+		delivered: (): number | null => delivered,
+		setDelivered,
+	};
 }
 
 it.runIf(INNER)(
 	"the process dies at the decline's plan write",
 	async () => {
-		const directory = process.env.DECLINE_CRASH_DIRECTORY!;
+		const directory = required(process.env.DECLINE_CRASH_DIRECTORY);
 		const edge = process.env.DECLINE_CRASH_EDGE as Edge;
 		const deathFile = join(directory, "death.json");
 		const watch = { armed: false, inside: false };
@@ -133,7 +168,7 @@ it.runIf(INNER)(
 			throw Error("SIGKILL_DID_NOT_TERMINATE");
 		};
 		const exec = DatabaseSync.prototype.exec;
-		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+		DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 			const commit = sql === "COMMIT" || sql.endsWith("COMMIT");
 			const issuance = this.location()?.endsWith(".drp-issuance-v1.sqlite") === true;
 			// The connection sees its own uncommitted write: a handed-back plan with its record dropped.

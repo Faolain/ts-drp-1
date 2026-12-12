@@ -3,13 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
 	createEphemeralChannel,
 	decodeEphemeralFrame,
-	encodeEphemeralFrame,
-	inspectEphemeralDeliveryClass,
 	type DeliveredEphemeralFrame,
+	encodeEphemeralFrame,
 	type EphemeralFrame,
 	type EphemeralIngress,
 	type EphemeralTransportPort,
 	type EphemeralTransportSendInput,
+	inspectEphemeralDeliveryClass,
 } from "../src/index.js";
 
 function hexToBytes(hex: string): Uint8Array {
@@ -171,7 +171,7 @@ describe("ephemeral zero-alloc CPU fast path differential verification", () => {
 				sent.push({ bytes: input.bytes.slice(), class: input.class, recipients: input.recipients });
 				if (hold) {
 					return new Promise<boolean>((resolve) => {
-						gate = () => resolve(true);
+						gate = (): void => resolve(true);
 					});
 				}
 				return Promise.resolve(true);
@@ -292,7 +292,7 @@ describe("ephemeral zero-alloc CPU fast path differential verification", () => {
 		}
 	});
 
-	it("mutates Watermark in place and hits per-sender last-key cache across key switches and UTF-8 keys", async () => {
+	it("mutates Watermark in place and hits per-sender last-key cache across key switches and UTF-8 keys", () => {
 		let onIngress: ((ingress: EphemeralIngress) => void) | undefined;
 		const delivered: DeliveredEphemeralFrame[] = [];
 		const port: EphemeralTransportPort = {

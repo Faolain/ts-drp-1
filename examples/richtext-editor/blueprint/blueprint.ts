@@ -80,8 +80,9 @@ function validHex64(value: unknown): value is string {
 }
 function validCrdtAuthor(value: unknown, expectedAuthor?: string): value is string {
 	if (typeof value !== "string") return false;
-	if (!/^[0-9a-f]{64}(\u001fe(0|[1-9][0-9]*))?$/u.test(value)) return false;
-	return expectedAuthor === undefined || value.slice(0, 64) === expectedAuthor;
+	const author = value.slice(0, 64);
+	if (!validHex64(author) || (expectedAuthor !== undefined && author !== expectedAuthor)) return false;
+	return value.length === 64 || (value[64] === "\u001f" && /^e(0|[1-9][0-9]*)$/u.test(value.slice(65)));
 }
 function keysSubsetOf(value: unknown, allowed: readonly string[]): value is BlueprintRecord {
 	if (value === null || typeof value !== "object" || isCanonicalArray(value) || isCanonicalBytes(value)) return false;

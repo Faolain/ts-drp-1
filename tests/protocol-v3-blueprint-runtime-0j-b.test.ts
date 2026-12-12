@@ -1,4 +1,5 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { nativeCompiler } from "drp-native-compiler";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -265,8 +266,7 @@ describe("Phase 0j-b exact blueprint artifact/runtime preparation RED", () => {
 	});
 
 	it("publishes the runtime preparer and capability types only through the application public entry", () => {
-		const tscPath = resolve(REPOSITORY_ROOT, "node_modules/typescript/bin/tsc");
-		const result = spawnSync(process.execPath, [tscPath, "-p", TYPE_AUDIT_CONFIG, "--pretty", "false"], {
+		const result = spawnSync(process.execPath, [nativeCompiler, "-p", TYPE_AUDIT_CONFIG, "--pretty", "false"], {
 			cwd: REPOSITORY_ROOT,
 			encoding: "utf8",
 		});

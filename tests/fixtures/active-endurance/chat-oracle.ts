@@ -1,5 +1,6 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 
+import { requiredValue } from "../required-value.js";
 import type { RoleEndpoint } from "../track-m-apps/long-room-driver.js";
 
 interface Message {
@@ -65,7 +66,7 @@ function unpackLanes(state: State): { messages: Message[]; total: number; byAuth
 	if (state.charges.total !== total) throw new Error("ENDURANCE_CHAT_TOTAL_CHARGE");
 	entries.sort((left, right) => left.seq - right.seq);
 	for (let i = 1; i < entries.length; i += 1) {
-		if (entries[i]!.seq === entries[i - 1]!.seq) throw new Error("ENDURANCE_CHAT_DUPLICATE_SEQ");
+		if (entries[i].seq === entries[i - 1].seq) throw new Error("ENDURANCE_CHAT_DUPLICATE_SEQ");
 	}
 	return { messages: entries.map((entry) => entry.message), total, byAuthor };
 }
@@ -87,7 +88,9 @@ export class ChatWindowOracle {
 		const isLanes = state.version === 6 && Array.isArray(state.lanes);
 		if (
 			(state.version !== 5 && state.version !== 6) ||
-			(isLanes ? state.lanes!.length !== 0 : !Array.isArray(state.messages) || state.messages.length !== 0)
+			(isLanes
+				? requiredValue(state.lanes).length !== 0
+				: !Array.isArray(state.messages) || state.messages.length !== 0)
 		)
 			throw new Error("ENDURANCE_CHAT_GENESIS");
 		this.bases.set(0, {

@@ -366,15 +366,19 @@ export type RoomRetentionTraceEvent = Readonly<
 	| { kind: "control"; owner: RoomRetentionOwner }
 >;
 
+type ReadRetentionCharge = () => number;
+
+type ReadRetentionTrace = () => readonly RoomRetentionTraceEvent[];
+
 /** A fresh, operation-local maintenance proof book: charge only, never refund. */
 export interface RoomRetentionProofBook {
 	readonly limit: number;
-	readonly charged: () => number;
+	readonly charged: ReadRetentionCharge;
 	/** Charges exact bytes; refuses RETENTION_BUDGET once the total exceeds the limit. */
 	charge(owner: RoomRetentionOwner | "room", bytes: number): void;
 	/** Records a write; refuses if any charge happens after the first write. */
 	write(event: Exclude<RoomRetentionTraceEvent, { kind: "charge" }>): void;
-	readonly trace: () => readonly RoomRetentionTraceEvent[];
+	readonly trace: ReadRetentionTrace;
 }
 
 /**

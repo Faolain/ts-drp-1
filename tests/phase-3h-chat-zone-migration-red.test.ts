@@ -1,5 +1,5 @@
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import {
 	prepareChatMigration,
 	prepareZoneMigration,
 } from "./fixtures/phase-3h/migration-rehearsal-fixture.js";
+import { expectMatchingArtifact } from "./fixtures/typed-blueprint-artifact.js";
 
 vi.mock("../packages/storage-browser/dist/src/index.js", async (importOriginal) => ({
 	...(await importOriginal()),
@@ -33,13 +34,14 @@ describe("Phase 3h chat and zone migration composition RED", () => {
 		});
 		const predecessorDigest = "f9bfacb0c2a26815aff3d36122e0ddfdb5459b45ed6fa76e75712b762787c557";
 		expect(catalog.blueprintDigests).toEqual([predecessorDigest]);
-		const exactArtifact = readFileSync(
-			new URL("../examples/grid/src/zone-state-predecessor-artifact.mjs", import.meta.url)
+		const exactArtifact = catalog.resolve(predecessorDigest).exactArtifactBytes;
+		expectMatchingArtifact(
+			new URL("../examples/grid/src/zone-state-predecessor-artifact.mts", import.meta.url),
+			exactArtifact
 		);
 		expect(createHash("sha256").update(exactArtifact).digest("hex")).toBe(
 			"8134d30e8769f21f65ce34efc008a44fc72e9f60e4d729eee2ca0286f1e60fc2"
 		);
-		expect(catalog.resolve(predecessorDigest).exactArtifactBytes).toEqual(new Uint8Array(exactArtifact));
 		const { createZoneStateKernel } = await import("../examples/grid/src/zone-state.js");
 		const creator = "a".repeat(64),
 			peer = "retained-creator";

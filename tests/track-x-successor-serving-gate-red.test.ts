@@ -93,17 +93,17 @@ function pipeStream(
 ): SnapshotChunkProtocolStream {
 	return {
 		peerId,
-		abort: (reason) => {
+		abort: (reason): void => {
 			const error = reason ?? new Error("TRACK_X_GATE_STREAM_ABORTED");
 			inbox.fail(error);
 			outbox.fail(error);
 		},
-		close: () => {
+		close: (): Promise<void> => {
 			outbox.end();
 			return Promise.resolve();
 		},
 		read: (maxBytes, options) => inbox.next(maxBytes, options.signal),
-		write: (bytes, options) => {
+		write: (bytes, options): Promise<void> => {
 			options.signal.throwIfAborted();
 			onWrite(bytes);
 			outbox.push(bytes);

@@ -1,6 +1,16 @@
 // The room owner supplies authenticated executionContext.author. Neither this
 // reducer nor a stored sender field grants membership, Writer or import authority.
-function denseArray(value) {
+type ChatValue = null | boolean | number | string | Uint8Array | ChatValue[] | { [key: string]: ChatValue };
+type ShippingChatMessage = {
+	author: string;
+	clientOperationId: string;
+	displayTimeMs: number;
+	text: string;
+};
+type ShippingChatResult<Output> = { state: ShippingChatMessage[]; output: Output };
+type ShippingChatInput = { state: ShippingChatMessage[]; operation: ChatValue; executionContext: ChatValue };
+
+function denseArray(value: ChatValue): value is ChatValue[] | Uint8Array {
 	if (value === null || typeof value !== "object") return false;
 	let count = 0;
 	for (const key in value) {
@@ -9,7 +19,7 @@ function denseArray(value) {
 	}
 	return count === value.length;
 }
-function exactKeys(value, keys) {
+function exactKeys(value: ChatValue, keys: string[]): value is Record<string, ChatValue> {
 	if (value === null || typeof value !== "object" || denseArray(value)) return false;
 	let count = 0;
 	for (const key in value) {
@@ -18,7 +28,7 @@ function exactKeys(value, keys) {
 	}
 	return count === keys.length;
 }
-function captureMessage(value) {
+function captureMessage(value: ChatValue): ShippingChatMessage {
 	if (
 		!exactKeys(value, ["author", "clientOperationId", "displayTimeMs", "text"]) ||
 		typeof value.author !== "string" ||
@@ -40,7 +50,7 @@ function captureMessage(value) {
 		text: value.text,
 	};
 }
-function compareIdentity(left, right) {
+function compareIdentity(left: ShippingChatMessage, right: ShippingChatMessage): number {
 	if (left.author !== right.author) return left.author < right.author ? -1 : 1;
 	return left.clientOperationId < right.clientOperationId
 		? -1
@@ -48,7 +58,7 @@ function compareIdentity(left, right) {
 			? 1
 			: 0;
 }
-function captureState(value) {
+function captureState(value: ChatValue): ShippingChatMessage[] {
 	if (!denseArray(value)) throw "invalid shipping chat state";
 	const result = [];
 	let previous = null;
@@ -61,7 +71,7 @@ function captureState(value) {
 	}
 	return result;
 }
-function messageReducer(input) {
+function messageReducer(input: ShippingChatInput): ShippingChatResult<ShippingChatMessage> {
 	const operation = input.operation,
 		context = input.executionContext;
 	if (
@@ -87,7 +97,7 @@ function messageReducer(input) {
 	state.sort(compareIdentity);
 	return { output: message, state };
 }
-function applicationBatchReducer(input) {
+function applicationBatchReducer(input: ShippingChatInput): ShippingChatResult<ShippingChatMessage[]> {
 	const operation = input.operation;
 	if (
 		!exactKeys(operation, ["action", "batch"]) ||
@@ -119,9 +129,9 @@ function applicationBatchReducer(input) {
 	}
 	return { state, output };
 }
-function causalJoinReducer(input) {
+function causalJoinReducer(input: { state: ChatValue }): ShippingChatResult<null> {
 	return { state: captureState(input.state), output: null };
 }
-function aclReducer(input) {
+function aclReducer<Operation>(input: { state: ChatValue; operation: Operation }): ShippingChatResult<Operation> {
 	return { state: captureState(input.state), output: input.operation };
 }

@@ -141,7 +141,7 @@ async function evidenceDigest(value: unknown): Promise<string> {
 
 async function observedNativeDigest(
 	algorithm: "SHA-256",
-	input: Uint8Array,
+	input: Uint8Array<ArrayBuffer>,
 	events: DigestCallEvent[]
 ): Promise<ArrayBuffer> {
 	if (!(globalThis instanceof Window)) throw new TypeError("native digest boundary is outside Window");
@@ -354,7 +354,15 @@ async function workerResponsiveness(
 			pending = undefined;
 			acceptedOutputs.push(exactSummary(summary, oracle));
 			workerResultAcceptedAtMs = performance.now();
-			if (workerResultAcceptedAtMs - started >= 100 && acceptedOutputs.length >= input.minimumRepetitionCount) break;
+			// The two window endpoints and at least 18 real timer ticks form
+			// the required 20 samples. If a tick is late, keep running actual
+			// Worker requests and retain every gap in the original window.
+			if (
+				workerResultAcceptedAtMs - started >= 100 &&
+				realTimerTickCount >= 18 &&
+				acceptedOutputs.length >= input.minimumRepetitionCount
+			)
+				break;
 		}
 		const windowMs = workerResultAcceptedAtMs - started;
 		sampleOffsetsMs.push(windowMs);

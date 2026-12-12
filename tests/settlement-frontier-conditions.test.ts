@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { runFrontierScenario, type FrontierScenarioResult } from "./fixtures/phase-3f-b/frontier-reduction-fixture.js";
+import { type FrontierScenarioResult, runFrontierScenario } from "./fixtures/phase-3f-b/frontier-reduction-fixture.js";
 import { deriveCreatorAuthorSettlementFrontier } from "../packages/node/src/creator-close.js";
 
 // The two conditions the frontier-classification path (departed-carrier pin) rests on. The creator's
@@ -24,7 +24,9 @@ function ancestors(result: FrontierScenarioResult, from: string): ReadonlySet<st
 }
 
 /** For each own issued row after the first: does it depend on the author's previous issued row? */
-function predecessorClosure(result: FrontierScenarioResult) {
+function predecessorClosure(
+	result: FrontierScenarioResult
+): { sequence: number; action: unknown; dependsOnPrevious: boolean }[] {
 	return result.issued.slice(1).map((vertex, index) => ({
 		sequence: vertex.authorSequence,
 		action: Reflect.get(vertex.operation, "action"),

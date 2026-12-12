@@ -389,12 +389,19 @@ async function gridFixture(
 									// native capture, not a second semantic page. Alter only
 									// the actual acquisition read while the fault is enabled;
 									// keep the original seal/census page injector below.
-									if (
+									const issuanceReplay =
 										method === "readRetirementImage" &&
 										original.ok &&
-										replayFault?.enabled &&
-										stack.includes("acquireCreatorOrdinaryIssuanceMaintenanceProof")
-									) {
+										(stack.includes("acquireCreatorOrdinaryIssuanceMaintenanceProof") ||
+											stack.includes("acquireCreatorIssuanceMaintenanceProof"));
+									if (
+										issuanceReplay &&
+										replayFault !== undefined &&
+										!replayFault.enabled &&
+										original.value.image.rowCount > 0
+									)
+										replayFault.sealedReads += 1;
+									if (issuanceReplay && replayFault?.enabled) {
 										const frames: [string, [string, number, string, number?], Record<string, unknown>][] =
 											original.value.canonicalRows.map(
 												(bytes: Uint8Array) =>
@@ -405,7 +412,7 @@ async function gridFixture(
 										// a historical row by an action or an epoch heuristic.
 										const headers = frames.filter(([table]) => table === "scopes");
 										if (headers.length !== 1) throw Error("R10_NATIVE_CURRENT_FAULT_SCOPE_REQUIRED");
-										const scope = headers[0]![1],
+										const scope = headers[0][1],
 											kind = replayFault.mutation === "signature" ? "received" : "local-issued";
 										const selected = frames.findIndex(
 											([table, key, row]) =>
@@ -416,7 +423,7 @@ async function gridFixture(
 												(row.sourceKind ?? row.source_kind) === kind
 										);
 										if (selected < 0) throw Error("R10_NATIVE_CENSUS_FAULT_SOURCE_REQUIRED");
-										const [table, key, row] = frames[selected]!,
+										const [table, key, row] = frames[selected],
 											sql = table === "accepted_entries";
 										let altered: Record<string, unknown>;
 										if (kind === "received") {
@@ -574,7 +581,7 @@ async function gridFixture(
 												(row) => row.sourceKind === (replayFault.mutation === "signature" ? "received" : "local-issued")
 											);
 											if (selected < 0) throw new Error("R10_NATIVE_CENSUS_FAULT_SOURCE_REQUIRED");
-											const row = page.rows[selected]!;
+											const row = page.rows[selected];
 											let altered: typeof row;
 											if (row.sourceKind === "received") {
 												const detachedSignature = Uint8Array.from(row.detachedSignature);
@@ -1109,9 +1116,8 @@ it("native Grid reserved-fence readback checks committed bytes after an expired 
 	let observationTime = 0;
 	let deliver: (() => void) | undefined;
 	let wakes = 0;
-	let exactFence: DurableIssueCommit | undefined;
 	const exactNativeFence = async () => {
-		const commit = required(exactFence);
+		const commit = fence.commit;
 		const vertex = decodeCanonical(commit.envelope.canonicalPreimageBytes) as Record<string, unknown>;
 		const scope = {
 			objectId: String(vertex.objectId),
@@ -1177,7 +1183,6 @@ it("native Grid reserved-fence readback checks committed bytes after an expired 
 		)
 	);
 	expect(fence.publishState).toBe("published");
-	exactFence = fence.commit;
 	// Establish the genuine signed source prefix before observing its fence.
 	const prefix = outbox.filter((row) => row.commit.authorSequence < fence.commit.authorSequence);
 	if (prefix.length > 0) {
@@ -3403,6 +3408,9 @@ it.each([3, 4])(
 			};
 			expect(after.lineage.next).toBe(4);
 			expect(after.rows.slice(0, cut - 1)).toEqual(before.rows);
+			expect(required(after.rows[cut - 1]).commit.envelope.digest).toEqual(
+				required(fixture.signing.digests[calls - 1])
+			);
 			expect(after.rows).toHaveLength(4);
 			expect(
 				(

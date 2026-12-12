@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
 
 // A removed player must exit cleanly: a Writer removed in epoch E >= 1 while its issuance store still
 // holds an own row of an earlier epoch must keep installing every later epoch the creator offers.

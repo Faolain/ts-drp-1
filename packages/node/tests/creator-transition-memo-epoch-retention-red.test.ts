@@ -69,7 +69,7 @@ function loadMemo(): {
 } {
 	const js = ts.transpileModule(
 		`${memoSection()}\n({ inspect: inspectCreatorTransitionAdvanceExact, memo: transitionMemo });`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	const materials = new WeakMap<Trust, Readonly<Record<string, unknown>>>();
 	let calls = 0;

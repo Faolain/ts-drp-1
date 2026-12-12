@@ -213,7 +213,7 @@ it("a slow Writer that follows by skip installs keeps following and every move i
 				// In step: a move the creator receives in the same epoch.
 				await writer.issue(1, next);
 				ids.push(moveId(next++));
-				if (writerAuthor === "") writerAuthor = rowValue((await writer.published(null))[0]!).author;
+				if (writerAuthor === "") writerAuthor = rowValue((await writer.published(null))[0]).author;
 				await rows.toCreator();
 				// Lagging: the creator rolls while the Writer does not follow; its next move is made in the
 				// epoch it is still at, which the creator has closed without it.
@@ -223,7 +223,7 @@ it("a slow Writer that follows by skip installs keeps following and every move i
 				ids.push(moveId(next++));
 				await rows.toCreator();
 				// The creator rolls once more; the Writer follows by installing two epochs ahead.
-				epoch = await rollCreator(creator, async () => undefined, ordinal);
+				epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 				wire.resume();
 				await follow(wire, writer, epoch);
 				await rows.toWriter();
@@ -314,7 +314,7 @@ it("a Writer that follows by ten skip installs keeps following: each departed jo
 				await wire.pause();
 				const before = (await writer.authorityEpoch()) ?? 0;
 				epoch = await rollCreator(creator, rows.toWriter, ordinal);
-				epoch = await rollCreator(creator, async () => undefined, ordinal);
+				epoch = await rollCreator(creator, () => Promise.resolve(), ordinal);
 				wire.resume();
 				await follow(wire, writer, epoch);
 				if (epoch - before > 1) skips++;

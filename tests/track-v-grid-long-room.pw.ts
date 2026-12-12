@@ -488,7 +488,15 @@ test(`the shipped Grid page runs ${EPOCHS} creator successors with an enrolled W
 				throw new Error(`TRACK_Z_ROLLOVER_HUNG ${phase} epoch ${epoch + 1}`);
 			};
 			const play = PLAY_THROUGH ? playThrough(receiver, epoch) : undefined;
-			const transition = async () => {
+			const transition = async (): Promise<{
+				rollover: {
+					close: { ok: true; epoch: number; successorEpoch: number };
+					ms: { seal: number; export: number; adoption: number };
+					marks: number[];
+				};
+				installed: { start: number; end: number };
+				install: number;
+			}> => {
 				// The Writer's page installs the successor through its own delivery; this watch records
 				// (absolute page time) when its room first reaches the successor epoch. It starts before
 				// the creator's rollover so a fast install is not missed.

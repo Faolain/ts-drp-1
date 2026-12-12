@@ -14,17 +14,17 @@ import { createBrowserSnapshotQuarantineStore } from "@ts-drp/storage-browser/sn
 import { type DRPNetworkNode, Message, MessageType, V3Envelope } from "@ts-drp/types";
 
 import { declinedMove } from "./declined-move.js";
-import { genesisProfileFor } from "./genesis-profile.js";
+import { type GenesisProfile, genesisProfileFor } from "./genesis-profile.js";
 import {
 	type AppKind,
 	type ArchiveObservation,
 	type ChatFormat,
+	type DeclinedMove,
 	fromBase64,
 	type HostKind,
 	type LongRoomOptions,
 	type ObservedEvent,
 	type RoleEndpoint,
-	type DeclinedMove,
 	type RolloverObservation,
 	type StoreCensus,
 	toBase64,
@@ -453,7 +453,7 @@ function appRolloverPolicy(
 	context: Readonly<{
 		objectId: string;
 		chatFormat: ChatFormat;
-		profileId: string;
+		profileId: GenesisProfile["profileId"];
 		override?: LongRoomOptions["rolloverBudget"];
 	}>,
 	hooks: V3RoomRolloverHooks
@@ -469,7 +469,7 @@ function appRolloverPolicy(
 		// A capacity trigger, not a budget value: kept under a test override, as the native refusal trigger is.
 		writerCapacity: {
 			maxDependencies: PARAMETERS.maxDependencies,
-			profileId: context.profileId === "creator-trusted-v1" ? "creator-trusted-v1" : "creator-trusted-settlement-v1",
+			profileId: context.profileId,
 		},
 		hooks: chat ? { ...hooks, clearedByRollover: shippingChatRefusalClearedByRollover } : hooks,
 	});

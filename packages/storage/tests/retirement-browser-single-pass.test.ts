@@ -1,8 +1,22 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
-import { boundedRetirementAdmissionSteps, type RetirementAdmissionRequest } from "../src/internal/bounded-read.js";
+
 import { encodeGenerationRecordV1, encodeHeadRecordV1 } from "../src/codecs.js";
-import { AHE_BOUNDED_READ_LIMITS as limits, type GenerationRecord } from "../src/types.js";
+import {
+	boundedRetirementAdmissionSteps,
+	type RetirementAdmission,
+	type RetirementAdmissionRequest,
+} from "../src/internal/bounded-read.js";
+import {
+	type BlobDigest,
+	type ClosureDigest,
+	type GenerationId,
+	type GenerationRecord,
+	type HeadRevision,
+	AHE_BOUNDED_READ_LIMITS as limits,
+	type StorageObjectId,
+	type StoreResult,
+} from "../src/types.js";
 import {
 	digestBlob,
 	digestClosure,
@@ -11,12 +25,35 @@ import {
 	parseStorageObjectId,
 } from "../src/values.js";
 
+function requireFixture<T>(value: T | undefined | null): T {
+	if (value == null) throw new Error("Missing test fixture");
+	return value;
+}
+
 const must = <T>(value: { ok: true; value: T } | { ok: false }): T => {
 	if (!value.ok) throw Error("invalid native fixture");
 	return value.value;
 };
-const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
-function fixture(count = 16) {
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+function fixture(count = 16): {
+	objectId: StorageObjectId;
+	head: {
+		kind: "present";
+		objectId: StorageObjectId;
+		generationId: GenerationId;
+		closureDigest: ClosureDigest;
+		revision: HeadRevision;
+	};
+	generations: GenerationRecord[];
+	promotions: { generationId: GenerationId; digest: BlobDigest }[];
+	refs: { digest: BlobDigest; byteLength: number }[];
+	blobs: Map<BlobDigest, Uint8Array>;
+	replacements: Map<string, unknown>;
+	requests: RetirementAdmissionRequest[];
+	drive(browser: boolean): StoreResult<RetirementAdmission>;
+	failure: Error;
+	setFailOn(digest: string): void;
+} {
 	const objectId = must(parseStorageObjectId(`creator:${"a".repeat(32)}`));
 	const payloads = Array.from({ length: count }, (_, index) =>
 		encodeCanonical({ index, payload: new Uint8Array(128).fill(index) })
@@ -36,7 +73,7 @@ function fixture(count = 16) {
 			baseExpectedHead: { kind: "none", objectId },
 		};
 	});
-	const last = generations.at(-1)!;
+	const last = requireFixture(generations.at(-1));
 	const head = {
 		kind: "present" as const,
 		objectId,
@@ -51,7 +88,7 @@ function fixture(count = 16) {
 	const replacements = new Map<string, unknown>();
 	let failOn: string | undefined;
 	const failure = Error("original native failure");
-	function drive(browser: boolean) {
+	function drive(browser: boolean): StoreResult<RetirementAdmission> {
 		requests.length = 0;
 		const driver = boundedRetirementAdmissionSteps(objectId, 100, browser);
 		let step = driver.next();
@@ -66,7 +103,9 @@ function fixture(count = 16) {
 				response = {
 					objectId,
 					generationId: request.generationId,
-					record: encodeGenerationRecordV1(generations.find((g) => g.generationId === request.generationId)!),
+					record: encodeGenerationRecordV1(
+						requireFixture(generations.find((g) => g.generationId === request.generationId))
+					),
 				};
 			else if (request.kind === "promotions") response = promotions;
 			else if (request.kind === "blob-preflight") response = true;
@@ -103,7 +142,7 @@ function fixture(count = 16) {
 		requests,
 		drive,
 		failure,
-		setFailOn: (digest: string) => {
+		setFailOn: (digest: string): void => {
 			failOn = digest;
 		},
 	};
@@ -144,7 +183,7 @@ describe("single-pass browser native retirement census", () => {
 					encodeCanonical({
 						store: "blobs",
 						key: ref.digest,
-						value: { digest: ref.digest, bytes: f.blobs.get(ref.digest)! },
+						value: { digest: ref.digest, bytes: requireFixture(f.blobs.get(ref.digest)) },
 					})
 				),
 			];
@@ -166,8 +205,8 @@ describe("single-pass browser native retirement census", () => {
 	it("preserves preflight budget precedence over earlier missing or corrupt material", () => {
 		for (const earlier of [null, new Uint8Array(3), "not bytes"]) {
 			const f = fixture(4);
-			f.replacements.set(f.refs[0]!.digest, earlier);
-			f.replacements.set(f.refs[3]!.digest, new Uint8Array(limits.maxBlobBytes + 1));
+			f.replacements.set(f.refs[0].digest, earlier);
+			f.replacements.set(f.refs[3].digest, new Uint8Array(limits.maxBlobBytes + 1));
 			expect(f.drive(true)).toEqual({ ok: false, reason: "READ_BUDGET_EXCEEDED" });
 			expect(f.drive(false)).toEqual({ ok: false, reason: "READ_BUDGET_EXCEEDED" });
 		}
@@ -179,14 +218,14 @@ describe("single-pass browser native retirement census", () => {
 			["bad", "BLOB_CORRUPT"],
 		] as const) {
 			const f = fixture(4);
-			f.replacements.set(f.refs[0]!.digest, replacement);
+			f.replacements.set(f.refs[0].digest, replacement);
 			expect(f.drive(true)).toEqual({ ok: false, reason });
 			expect(f.requests.filter((r) => r.kind === "blob")).toHaveLength(4);
 		}
 		const f = fixture(4),
-			changed = f.blobs.get(f.refs[0]!.digest)!.slice();
+			changed = requireFixture(f.blobs.get(f.refs[0].digest)).slice();
 		changed[0] ^= 1;
-		f.replacements.set(f.refs[0]!.digest, changed);
+		f.replacements.set(f.refs[0].digest, changed);
 		expect(f.drive(true)).toEqual({ ok: false, reason: "BLOB_CORRUPT" });
 	});
 	it("enforces the complete actual-byte union even when declared reference lengths are small", () => {
@@ -197,8 +236,8 @@ describe("single-pass browser native retirement census", () => {
 	});
 	it("does not swallow a later native failure behind a deferred integrity refusal", () => {
 		const f = fixture(4);
-		f.replacements.set(f.refs[0]!.digest, null);
-		f.setFailOn(f.refs[3]!.digest);
+		f.replacements.set(f.refs[0].digest, null);
+		f.setFailOn(f.refs[3].digest);
 		expect(() => f.drive(true)).toThrow(f.failure);
 	});
 });

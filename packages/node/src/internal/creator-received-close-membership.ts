@@ -1,12 +1,12 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { LIVE_JOURNAL_RETIREMENT_LIMITS, type LiveJournalScope } from "@ts-drp/live-journal";
 import { openCurrentAnchorTrust } from "@ts-drp/protocol-v3";
-import { SEAL_CANONICAL_RECORD_MAX_BYTES } from "@ts-drp/protocol-v3/seal";
 import {
 	openCreatorCheckpointTrust,
 	openCreatorForwardPromotionCheckpointTrust,
 } from "@ts-drp/protocol-v3/creator-checkpoint";
 import { openCreatorSuccessorTrust } from "@ts-drp/protocol-v3/creator-close";
+import { SEAL_CANONICAL_RECORD_MAX_BYTES } from "@ts-drp/protocol-v3/seal";
 
 /** Received-only durable material. These bytes carry no authority until reopened against the
  * immutable genesis and the original signed journal header on each classification. */

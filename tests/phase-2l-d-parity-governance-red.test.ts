@@ -1,4 +1,5 @@
 import { MAXIMUM_DURABLE_ISSUANCE_SCOPE_UTF16_UNITS } from "@ts-drp/issuance-store";
+import { nativeCompiler } from "drp-native-compiler";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -115,15 +116,14 @@ describe("Phase 2l-d parity inventory and public binding", () => {
 	});
 
 	it("compile-proves mutual issuer/store assignability through only public package subpaths", () => {
-		const compiler = resolve(REPOSITORY_ROOT, "node_modules/typescript/lib/tsc.js");
 		const config = resolve(CURRENT_DIRECTORY, "fixtures/phase-2l-d/tsconfig.json");
-		const result = spawnSync(process.execPath, [compiler, "-p", config], {
+		const result = spawnSync(process.execPath, [nativeCompiler, "-p", config], {
 			cwd: REPOSITORY_ROOT,
 			encoding: "utf8",
 		});
 		expect(`${result.stdout}${result.stderr}`).toBe("");
 		expect(result.status).toBe(0);
-	});
+	}, 60_000);
 
 	it("keeps issuance factories on exact explicit subpaths and absent from both roots", async () => {
 		const browserManifest = JSON.parse(
@@ -134,21 +134,29 @@ describe("Phase 2l-d parity inventory and public binding", () => {
 		) as { exports: Record<string, unknown> };
 		expect(Object.keys(browserManifest.exports).sort()).toEqual([
 			".",
+			"./archive",
 			"./issuance",
 			"./issuance-maintenance",
 			"./live-journal",
-			...(Object.hasOwn(browserManifest.exports, "./maintenance") ? ["./maintenance"] : []),
+			"./maintenance",
+			"./room-head",
 			"./seal-evidence",
+			"./seal-signing",
 			"./seal-vote",
 			"./snapshot-transfer",
 		]);
 		expect(Object.keys(nodeManifest.exports).sort()).toEqual([
 			".",
+			"./durable-worker",
 			"./issuance",
 			"./issuance-maintenance",
 			"./live-journal",
-			...(Object.hasOwn(nodeManifest.exports, "./maintenance") ? ["./maintenance"] : []),
+			"./maintenance",
+			"./room-head",
+			"./seal-evidence",
+			"./seal-vote",
 			"./snapshot-transfer",
+			"./v3-room-host",
 		]);
 		expect(contract.backends.map(({ factorySubpath }) => factorySubpath)).toEqual([
 			"@ts-drp/storage-browser/issuance",

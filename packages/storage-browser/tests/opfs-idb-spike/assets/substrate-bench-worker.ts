@@ -178,7 +178,7 @@ function applyWrites(snapshot: MutableSnapshot, writes: readonly StorageAdapterW
 }
 
 function makeScript(): Readonly<{
-	bytes: Uint8Array;
+	bytes: Uint8Array<ArrayBuffer>;
 	commands: readonly JsonCommand[];
 	blobBDigest: BlobDigest;
 	expectedGenerations: unknown;
@@ -257,7 +257,7 @@ function makeScript(): Readonly<{
 	};
 }
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
 	return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
 		.map((value) => value.toString(16).padStart(2, "0"))
 		.join("");

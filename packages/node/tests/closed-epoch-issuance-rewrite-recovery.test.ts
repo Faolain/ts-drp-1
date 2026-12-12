@@ -1,18 +1,20 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
+import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 import {
-	issuanceRetirementImage,
-	issuanceRetirementPreparationWithPlanRewrite,
+	type DurableIssuanceRetirementControl,
 	issuanceRetirementCommitRows,
 	issuanceRetirementControlKind,
+	issuanceRetirementImage,
+	issuanceRetirementPreparationWithPlanRewrite,
+	type IssuanceRetirementRows,
 	issuanceRetirementTransitionPlanBefore,
 	reconstructIssuanceRetirementSourceRows,
-	type IssuanceRetirementRows,
-	type DurableIssuanceRetirementControl,
 } from "../../issuance-store/src/retirement.js";
-import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 
 // Execute the original source/label selection prefix with controlled authenticated
 // facts. This verifies recovery identity; it does not mint protocol authentication.
@@ -46,7 +48,7 @@ const bindings = {
 	issuanceRetirementImage,
 	reconstructIssuanceRetirementSourceRows,
 	CLOSED_RETIREMENT_BYTES: { maxBytes: 4194304, maxItems: 65536, maxDepth: 128 },
-	requireLaw: (ok: boolean, reason: string) => {
+	requireLaw: (ok: boolean, reason: string): void => {
 		if (!ok) throw new Error(reason);
 	},
 };
@@ -54,13 +56,31 @@ const js = ts.transpileModule(
 	`${helpers}\nasync function read(source,cut) {const {input,summary,accounting}=source;
 	const record=decodeCanonical; ${prefix} return {labels, issuanceImage, completedRewrite};}`,
 	{
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}
 ).outputText;
+interface RewriteSource {
+	input: { objectId: string };
+	summary: object;
+	accounting: { charge(): boolean };
+	census: Uint8Array;
+	aheControl: object | null;
+	signingRows: never[];
+	floor: object;
+	rows: never[];
+	snapshots: never[];
+	snapshotImage: object;
+	journal: { image: { imageDigest: string }; canonicalRows: never[]; control: null };
+	journalDetails: { collectiblePrefixes: never[] };
+	signingDetails: never[];
+	acquireIssuance: { readPlanBefore(): Promise<Uint8Array | null> };
+	journalPhysical: object;
+	journalReconstructed: boolean;
+}
 const read = new Function("bindings", `const {${Object.keys(bindings).join(",")}} = bindings; ${js}; return read;`)(
 	bindings
 ) as (
-	source: any,
+	source: RewriteSource,
 	cut: { epoch: number }
 ) => Promise<{
 	labels: { throughEpoch: number; decisionDigest: string; sourceProofDigest: string };
@@ -68,7 +88,17 @@ const read = new Function("bindings", `const {${Object.keys(bindings).join(",")}
 	completedRewrite: unknown;
 }>;
 
-async function fixture(floorEpoch?: number) {
+async function fixture(floorEpoch?: number): Promise<{
+	source: RewriteSource;
+	retry: RewriteSource;
+	target: IssuanceRetirementRows;
+	completed: DurableIssuanceRetirementControl;
+	census(rows: IssuanceRetirementRows, control: DurableIssuanceRetirementControl): Uint8Array;
+	labels: Awaited<ReturnType<typeof read>>["labels"];
+	p: ReturnType<typeof issuanceRetirementPreparationWithPlanRewrite>;
+	cut: { epoch: number };
+	dropPlanBefore(): void;
+}> {
 	const scope = { objectId: "retirement-room", author: "writer" };
 	const commits = Array.from({ length: 5 }, (_, sequence) => d109bCommit(scope, sequence, sequence));
 	// Rows 0 and 1 are already pruned: their completed entries are the rewrite's drops. A completed
@@ -91,7 +121,7 @@ async function fixture(floorEpoch?: number) {
 				fenceSequence: 4,
 				entries: [0, 1, 2].map((sequence) => ({
 					sourceSequence: sequence,
-					sourceDigest: commits[sequence]!.envelope.digest,
+					sourceDigest: commits[sequence].envelope.digest,
 					disposition: "rebase",
 					replacementSequence: sequence + 1,
 				})),
@@ -107,7 +137,10 @@ async function fixture(floorEpoch?: number) {
 		active: null,
 		completed: null,
 	};
-	const census = (value: IssuanceRetirementRows, current: DurableIssuanceRetirementControl | null) =>
+	const census = (
+		value: IssuanceRetirementRows,
+		current: DurableIssuanceRetirementControl | null
+	): Uint8Array<ArrayBufferLike> =>
 		encodeCanonical({
 			nativeIssuance: { rows: value, image: issuanceRetirementImage(value, scope.objectId), control: current },
 		});
@@ -116,7 +149,7 @@ async function fixture(floorEpoch?: number) {
 	const source = {
 		input: { objectId: scope.objectId },
 		summary: {},
-		accounting: { charge: () => true },
+		accounting: { charge: (): boolean => true },
 		census: census(rows, control),
 		aheControl: null,
 		signingRows: [],
@@ -128,7 +161,7 @@ async function fixture(floorEpoch?: number) {
 		journalDetails: { collectiblePrefixes: [] },
 		signingDetails: [],
 		// Rule A: the native side row holding a digest rewrite's BEFORE images.
-		acquireIssuance: { readPlanBefore: () => Promise.resolve(planBefore) },
+		acquireIssuance: { readPlanBefore: (): Promise<Uint8Array<ArrayBufferLike> | null> => Promise.resolve(planBefore) },
 		// An unreconstructed source observes the physical journal as its journal (8ab3c8cb).
 		journalPhysical: journal,
 		journalReconstructed: false,
@@ -167,7 +200,7 @@ async function fixture(floorEpoch?: number) {
 		labels,
 		p,
 		cut,
-		dropPlanBefore: () => {
+		dropPlanBefore: (): void => {
 			planBefore = null;
 		},
 	};
@@ -180,15 +213,15 @@ describe.each([
 	it("reconstructs the exact old source only for a matching whole-source retry", async () => {
 		const f = await fixture(floorEpoch);
 		// The rewrite drops the pruned sources' completed entries and keeps the held one (custody).
-		expect(f.target.plans[0]!.entries.map((entry) => entry.sourceSequence)).toEqual([2]);
-		expect(f.p.planRewrite!.sourceImageDigest).not.toBe(f.p.planRewrite!.targetImageDigest);
-		expect(f.p.planRewrite!.kind).toBe(
+		expect(f.target.plans[0].entries.map((entry) => entry.sourceSequence)).toEqual([2]);
+		expect(expectPresent(f.p.planRewrite).sourceImageDigest).not.toBe(expectPresent(f.p.planRewrite).targetImageDigest);
+		expect(expectPresent(f.p.planRewrite).kind).toBe(
 			floorEpoch === undefined ? "v3-issuance-retirement-plan-rewrite-1" : "v3-issuance-retirement-plan-rewrite-2"
 		);
 		expect(await read(f.retry, f.cut)).toMatchObject({
 			labels: f.labels,
 			completedRewrite: f.p,
-			issuanceImage: { imageDigest: f.p.planRewrite!.sourceImageDigest },
+			issuanceImage: { imageDigest: expectPresent(f.p.planRewrite).sourceImageDigest },
 		});
 		expect(
 			(await read({ ...f.retry, aheControl: { active: { preparation: f.labels }, completed: null } }, f.cut)).labels
@@ -209,7 +242,7 @@ describe.each([
 			const fresh = { ...f.retry, ...change },
 				result = await read(fresh, f.cut);
 			expect(result.completedRewrite).toBeUndefined();
-			expect(result.issuanceImage.imageDigest).toBe(f.p.planRewrite!.targetImageDigest);
+			expect(result.issuanceImage.imageDigest).toBe(expectPresent(f.p.planRewrite).targetImageDigest);
 			expect(result.labels).toEqual((await read({ ...fresh, aheControl: null }, f.cut)).labels);
 			expect(result.labels).not.toEqual(f.labels);
 		}
@@ -220,7 +253,7 @@ describe.each([
 		await expect(
 			read({ ...active, journal: { ...active.journal, image: { imageDigest: "2".repeat(64) } } }, f.cut)
 		).rejects.toThrow("floor-stale");
-		const changed = { ...f.target, plans: [{ ...f.target.plans[0]!, revision: f.target.plans[0]!.revision + 1 }] };
+		const changed = { ...f.target, plans: [{ ...f.target.plans[0], revision: f.target.plans[0].revision + 1 }] };
 		await expect(read({ ...active, census: f.census(changed, f.completed) }, f.cut)).rejects.toThrow("floor-stale");
 	});
 });

@@ -98,7 +98,7 @@ function enclosingFunctionName(node: ts.Node): string | undefined {
 
 function compileIsolatedPredicate(source: string, label: string): Utf16Predicate {
 	const transpiled = ts.transpileModule(source, {
-		compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
+		compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 		fileName: `${label}.ts`,
 		reportDiagnostics: true,
 	});

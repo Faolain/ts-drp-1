@@ -9,13 +9,14 @@ import {
 import { LIVE_JOURNAL_RETIREMENT_LIMITS } from "@ts-drp/live-journal";
 import { describe, expect, it } from "vitest";
 
+import { assertPresent, expectPresent } from "./helpers/expect-present.js";
 import {
-	encodeCreatorCloseMembership,
 	captureCreatorCloseMembershipSubset,
-	openCreatorCloseMembershipSubset,
-	openCreatorCloseMembership,
-	rewriteCreatorCloseMembershipWitnesses,
 	type CreatorCloseLocalVertexWitnessInput,
+	encodeCreatorCloseMembership,
+	openCreatorCloseMembership,
+	openCreatorCloseMembershipSubset,
+	rewriteCreatorCloseMembershipWitnesses,
 } from "../src/internal/creator-close-membership.js";
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -27,12 +28,32 @@ async function fixture(
 	sameIdentity = false,
 	foreign = false,
 	operationBytes = 0
-) {
+): Promise<{
+	commitment: Awaited<ReturnType<typeof deriveCloseSetHistoryCommitment>>;
+	cut: {
+		kind: string;
+		protocolMajor: number;
+		objectId: string;
+		epoch: number;
+		previousAnchor: string;
+		previousHistorySize: number;
+		historySize: number;
+		historyRoot: string;
+		closeSetRoot: string;
+		closeSetCount: number;
+		parameters: { maxEpochVertices: number };
+	};
+	bytes: Uint8Array;
+	exactCanonicalCutValueBytes: Uint8Array;
+	exactCanonicalLatchedAclBytes: Uint8Array;
+	maxEpochVertices: number;
+	localVertexWitnesses: CreatorCloseLocalVertexWitnessInput[];
+}> {
 	const objectId = "a1".repeat(32),
 		epoch = 4,
 		maxEpochVertices = count + 1;
 	const previous = new CompactMerkleAccumulator();
-	for (let index = 0; index < historyStart; index++) await previous.append(encodeCanonical({ old: index }));
+	for (let index = 0; index < historyStart; index++) previous.append(encodeCanonical({ old: index }));
 	const exactCanonicalLatchedAclBytes = encodeCanonical({
 		kind: "drp-v3-latched-acl",
 		objectId,
@@ -156,7 +177,7 @@ const opened = (
 	bytes = f.bytes,
 	cut = f.exactCanonicalCutValueBytes,
 	max = f.maxEpochVertices
-) =>
+): ReturnType<typeof openCreatorCloseMembership> =>
 	openCreatorCloseMembership({
 		bytes,
 		exactCanonicalCutValueBytes: cut,
@@ -173,30 +194,33 @@ describe("bounded native closed-membership carrier", () => {
 	it("retains sparse original inclusion paths with exact index, tree size and Cut root bindings", async () => {
 		const f = await fixture(17, 11),
 			original = await opened(f);
-		const selected = [original!.orderedVertexDigests[1]!, original!.orderedVertexDigests[15]!];
+		const selected = [
+			expectPresent(original).orderedVertexDigests[1],
+			expectPresent(original).orderedVertexDigests[15],
+		];
 		const bytes = await captureCreatorCloseMembershipSubset({ ...f, vertexDigests: selected });
-		const open = (candidate = bytes, cut = f.exactCanonicalCutValueBytes) =>
+		const open = (candidate = bytes, cut = f.exactCanonicalCutValueBytes): ReadonlySet<string> | undefined =>
 			openCreatorCloseMembershipSubset({ ...f, bytes: candidate, exactCanonicalCutValueBytes: cut });
-		expect([...open()!]).toEqual(selected.map(hex));
+		expect([...expectPresent(open())]).toEqual(selected.map(hex));
 		for (const mutate of [
-			(value: Record<string, unknown>) => {
+			(value: Record<string, unknown>): void => {
 				value.leafIndex = Number(value.leafIndex) + 1;
 			},
-			(value: Record<string, unknown>) => {
+			(value: Record<string, unknown>): void => {
 				value.treeSize = Number(value.treeSize) + 1;
 			},
-			(value: Record<string, unknown>) => {
+			(value: Record<string, unknown>): void => {
 				(value.vertexDigest as Uint8Array)[0] ^= 1;
 			},
-			(value: Record<string, unknown>) => {
+			(value: Record<string, unknown>): void => {
 				(value.auditPath as Uint8Array)[0] ^= 1;
 			},
-			(value: Record<string, unknown>) => {
+			(value: Record<string, unknown>): void => {
 				value.auditPath = (value.auditPath as Uint8Array).slice(32);
 			},
 		]) {
 			const subset = decodeCanonical(bytes) as { members: Record<string, unknown>[] };
-			mutate(subset.members[0]!);
+			mutate(subset.members[0]);
 			expect(open(encodeCanonical(subset))).toBeUndefined();
 		}
 		for (const changedCut of [
@@ -214,7 +238,7 @@ describe("bounded native closed-membership carrier", () => {
 	it("detaches inclusion projection inputs before asynchronous work and rejects nonmembers", async () => {
 		const f = await fixture(3, 4),
 			original = await opened(f),
-			selected = new Uint8Array(original!.orderedVertexDigests[1]!);
+			selected = new Uint8Array(expectPresent(original).orderedVertexDigests[1]);
 		const bytes = new Uint8Array(f.bytes),
 			cut = new Uint8Array(f.exactCanonicalCutValueBytes);
 		const pending = captureCreatorCloseMembershipSubset({
@@ -226,8 +250,8 @@ describe("bounded native closed-membership carrier", () => {
 		bytes.fill(0);
 		cut.fill(0);
 		selected.fill(0);
-		expect([...openCreatorCloseMembershipSubset({ ...f, bytes: await pending })!]).toEqual([
-			hex(original!.orderedVertexDigests[1]!),
+		expect([...expectPresent(openCreatorCloseMembershipSubset({ ...f, bytes: await pending }))]).toEqual([
+			hex(expectPresent(original).orderedVertexDigests[1]),
 		]);
 		await expect(captureCreatorCloseMembershipSubset({ ...f, vertexDigests: [new Uint8Array(32)] })).rejects.toThrow(
 			"outside the Cut"
@@ -264,7 +288,7 @@ describe("bounded native closed-membership carrier", () => {
 		await expect(
 			rewriteCreatorCloseMembershipWitnesses({
 				...f,
-				localVertexWitnesses: [{ ...f.localVertexWitnesses[0]!, vertexDigest: "ff".repeat(32) }],
+				localVertexWitnesses: [{ ...f.localVertexWitnesses[0], vertexDigest: "ff".repeat(32) }],
 			})
 		).rejects.toThrow("local witness");
 	});
@@ -294,17 +318,17 @@ describe("bounded native closed-membership carrier", () => {
 	it("rejects changed digest, order, missing and extra members", async () => {
 		const f = await fixture();
 		for (const update of [
-			(v: Record<string, unknown>) => {
+			(v: Record<string, unknown>): void => {
 				(v.orderedVertexDigests as Uint8Array)[0] ^= 1;
 			},
-			(v: Record<string, unknown>) => {
+			(v: Record<string, unknown>): void => {
 				const b = v.orderedVertexDigests as Uint8Array;
 				v.orderedVertexDigests = Uint8Array.from([...b.slice(32), ...b.slice(0, 32)]);
 			},
-			(v: Record<string, unknown>) => {
+			(v: Record<string, unknown>): void => {
 				v.orderedVertexDigests = (v.orderedVertexDigests as Uint8Array).slice(0, 32);
 			},
-			(v: Record<string, unknown>) => {
+			(v: Record<string, unknown>): void => {
 				v.orderedVertexDigests = new Uint8Array(96);
 			},
 		])
@@ -312,7 +336,7 @@ describe("bounded native closed-membership carrier", () => {
 	});
 	it("rejects duplicate identities even if the supplied root was computed over duplicates", async () => {
 		const f = await fixture();
-		const digest = f.commitment.closeSetOrder[0]!;
+		const digest = f.commitment.closeSetOrder[0];
 		const leaves = [0, 1].map((ordinal) =>
 			encodeCanonical({
 				epoch: f.cut.epoch,
@@ -337,19 +361,19 @@ describe("bounded native closed-membership carrier", () => {
 	it("rejects foreign scope, exact Cut binding and history-start changes", async () => {
 		const f = await fixture(2, 5);
 		for (const update of [
-			(v: Record<string, unknown>) => {
+			(v: Record<string, unknown>): void => {
 				(v.scope as Record<string, unknown>).objectId = "ff".repeat(32);
 			},
-			(v: Record<string, unknown>) => {
+			(v: Record<string, unknown>): void => {
 				(v.scope as Record<string, unknown>).epoch = 5;
 			},
-			(v: Record<string, unknown>) => {
+			(v: Record<string, unknown>): void => {
 				(v.scope as Record<string, unknown>).anchorDigest = "ff".repeat(32);
 			},
-			(v: Record<string, unknown>) => {
+			(v: Record<string, unknown>): void => {
 				v.cutValueDigest = "ff".repeat(32);
 			},
-			(v: Record<string, unknown>) => {
+			(v: Record<string, unknown>): void => {
 				v.historyStart = 0;
 			},
 		])
@@ -415,7 +439,7 @@ describe("bounded native closed-membership carrier", () => {
 		cut.fill(0);
 		const first = await pending;
 		expect(first?.orderedVertexDigests.map(hex)).toEqual(f.commitment.closeSetOrder);
-		first!.orderedVertexDigests[0]!.fill(0);
+		expectPresent(first).orderedVertexDigests[0].fill(0);
 		expect((await opened(f))?.orderedVertexDigests.map(hex)).toEqual(f.commitment.closeSetOrder);
 	});
 	it("encoder refuses altered commitment scope, members, order and original leaf bytes", async () => {
@@ -430,11 +454,11 @@ describe("bounded native closed-membership carrier", () => {
 			{ ...f.commitment, closeSetEntries: entries.slice(1) },
 			{
 				...f.commitment,
-				closeSetEntries: [{ ...entries[0]!, ordinal: 1 }, entries[1]!],
+				closeSetEntries: [{ ...entries[0], ordinal: 1 }, entries[1]],
 			},
 			{
 				...f.commitment,
-				closeSetEntries: [{ ...entries[0]!, exactCanonicalHistoryLeafBytes: Uint8Array.of(0) }, entries[1]!],
+				closeSetEntries: [{ ...entries[0], exactCanonicalHistoryLeafBytes: Uint8Array.of(0) }, entries[1]],
 			},
 		])
 			await expect(
@@ -476,23 +500,23 @@ describe("bounded native closed-membership carrier", () => {
 	it("rejects changed local preimage, digest, signature shape and unknown witness fields", async () => {
 		const f = await fixture(2, 0, true);
 		for (const update of [
-			(w: Record<string, unknown>) => {
+			(w: Record<string, unknown>): void => {
 				(w.exactCanonicalPreimageBytes as Uint8Array)[0] ^= 1;
 			},
-			(w: Record<string, unknown>) => {
+			(w: Record<string, unknown>): void => {
 				w.vertexDigest = "ff".repeat(32);
 			},
-			(w: Record<string, unknown>) => {
+			(w: Record<string, unknown>): void => {
 				w.detachedSignature = new Uint8Array(63);
 			},
-			(w: Record<string, unknown>) => {
+			(w: Record<string, unknown>): void => {
 				w.author = "native-unverified-author";
 			},
 		])
 			expect(
 				await opened(
 					f,
-					changed(f, (v) => update((v.localVertexWitnesses as Record<string, unknown>[])[0]!))
+					changed(f, (v) => update((v.localVertexWitnesses as Record<string, unknown>[])[0]))
 				)
 			).toBeUndefined();
 	});
@@ -531,13 +555,14 @@ describe("bounded native closed-membership carrier", () => {
 	it("detaches original local witnesses and leaves actual signature verification to the protocol owner", async () => {
 		const f = await fixture(1, 0, true);
 		const first = await opened(f);
-		first!.localVertexWitnesses[0]!.exactCanonicalPreimageBytes.fill(0);
-		first!.localVertexWitnesses[0]!.detachedSignature.fill(0);
+		assertPresent(first);
+		first.localVertexWitnesses[0].exactCanonicalPreimageBytes.fill(0);
+		first.localVertexWitnesses[0].detachedSignature.fill(0);
 		expect((await opened(f))?.localVertexWitnesses[0]?.exactCanonicalPreimageBytes).toEqual(
 			f.localVertexWitnesses[0]?.exactCanonicalPreimageBytes
 		);
 		const changedSignature = changed(f, (v) => {
-			((v.localVertexWitnesses as Record<string, unknown>[])[0]!.detachedSignature as Uint8Array).fill(9);
+			((v.localVertexWitnesses as Record<string, unknown>[])[0].detachedSignature as Uint8Array).fill(9);
 		});
 		// Shape is not authentication. The independent owner must reject bad signatures.
 		expect(await opened(f, changedSignature)).toBeDefined();
@@ -571,7 +596,7 @@ describe("bounded native closed-membership carrier", () => {
 				maxEpochVertices: f.maxEpochVertices,
 				localVertexWitnesses: [
 					{
-						...f.localVertexWitnesses[0]!,
+						...f.localVertexWitnesses[0],
 						exactCanonicalPreimageBytes: new Uint8Array(LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes),
 					},
 				],
@@ -583,7 +608,7 @@ describe("bounded native closed-membership carrier", () => {
 		const f = await fixture(1, 0, true);
 		const first = await opened(f);
 		expect(first?.exactCanonicalLatchedAclBytes).toEqual(f.exactCanonicalLatchedAclBytes);
-		first!.exactCanonicalLatchedAclBytes.fill(0);
+		expectPresent(first).exactCanonicalLatchedAclBytes.fill(0);
 		expect((await opened(f))?.exactCanonicalLatchedAclBytes).toEqual(f.exactCanonicalLatchedAclBytes);
 		const acl = new Uint8Array(f.exactCanonicalLatchedAclBytes);
 		const pending = encodeCreatorCloseMembership({
@@ -665,11 +690,11 @@ describe("bounded native closed-membership carrier", () => {
 			})),
 		});
 		expect(largerAcl.byteLength).toBeLessThan(LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes);
-		expect(f.localVertexWitnesses[0]!.exactCanonicalPreimageBytes.byteLength).toBeLessThan(
+		expect(f.localVertexWitnesses[0].exactCanonicalPreimageBytes.byteLength).toBeLessThan(
 			LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
 		);
 		expect(f.bytes.byteLength).toBeLessThan(LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes);
-		expect(f.localVertexWitnesses[0]!.exactCanonicalPreimageBytes.byteLength + largerAcl.byteLength).toBeGreaterThan(
+		expect(f.localVertexWitnesses[0].exactCanonicalPreimageBytes.byteLength + largerAcl.byteLength).toBeGreaterThan(
 			LIVE_JOURNAL_RETIREMENT_LIMITS.maxImageBytes
 		);
 		await expect(

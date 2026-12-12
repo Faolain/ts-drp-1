@@ -1,4 +1,3 @@
-import tsParser from "@typescript-eslint/parser";
 import { transformSync } from "esbuild";
 import { Linter } from "eslint";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
@@ -8,11 +7,12 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { parser as tsParser } from "typescript-eslint";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import acceptedLintContract from "./fixtures/phase-0j-a/no-ambient-contract.json" with { type: "json" };
 import numericContract from "./fixtures/phase-0n-a-v3/numeric-determinism-contract.json" with { type: "json" };
-import lintContract from "./fixtures/track-p2-a/no-ambient-lint-v2.json" with { type: "json" };
+import lintContract from "./fixtures/track-p2-a/no-ambient-lint-v3.json" with { type: "json" };
 import preservation from "./fixtures/track-p2-a/preservation.json" with { type: "json" };
 import { decodeCanonical, hashDomain } from "../packages/canonical/src/index.js";
 
@@ -67,7 +67,7 @@ const AUTHORING_FIXTURE = path.join(FIXTURE_ROOT, "forward-counter");
 const EXPECTED_ARTIFACT = fs.readFileSync(path.join(AUTHORING_FIXTURE, "artifact.mjs"));
 const DATE_CONTROL_ROOT = path.join(FIXTURE_ROOT, "date-controls");
 const EXPECTED_DATE_ARTIFACT = fs.readFileSync(path.join(DATE_CONTROL_ROOT, "artifact.mjs"));
-const EXPECTED_LINT_CONTRACT = fs.readFileSync(path.join(FIXTURE_ROOT, "no-ambient-lint-v2.json"));
+const EXPECTED_LINT_CONTRACT = fs.readFileSync(path.join(FIXTURE_ROOT, "no-ambient-lint-v3.json"));
 const EXPECTED_V1_LINT_CONTRACT = fs.readFileSync(path.join(FIXTURE_ROOT, "no-ambient-lint-v1.json"));
 const TOOLCHAIN_DIRECTORY = path.join(REPOSITORY_ROOT, "packages/blueprint-toolchain");
 const CATALOG_DIRECTORY = path.join(REPOSITORY_ROOT, "packages/blueprint-catalog");
@@ -236,7 +236,7 @@ describe("Track P2-a package and preservation boundaries", () => {
 			"@ts-drp/blueprint-catalog": "0.11.0",
 			"@ts-drp/canonical": "0.11.0",
 			"@ts-drp/protocol-v3": "0.11.0",
-			"@typescript-eslint/parser": "8.29.0",
+			"@typescript-eslint/parser": "8.74.0",
 			"es-module-lexer": "1.6.0",
 			"esbuild": "0.25.3",
 			"eslint": "9.23.0",
@@ -244,6 +244,7 @@ describe("Track P2-a package and preservation boundaries", () => {
 			"yaml": "2.8.0",
 		});
 		expect(toolchain?.devDependencies).toHaveProperty("@playwright/test");
+		expect(toolchain?.devDependencies).toHaveProperty("typescript", "6.0.3");
 		expect(toolchain?.dependencies).not.toHaveProperty("@playwright/test");
 	});
 
@@ -277,8 +278,19 @@ describe("Track P2-a exact emission and lint evidence causal RED", () => {
 
 	it("writes the exact compact lint contract and canonical clean lint evidence over the copied bytes", () => {
 		const { output } = requireSuccessfulBuild();
-		const productionContract = fs.readFileSync(path.join(TOOLCHAIN_DIRECTORY, "contracts/no-ambient-lint-v2.json"));
+		const productionContract = fs.readFileSync(path.join(TOOLCHAIN_DIRECTORY, "contracts/no-ambient-lint-v3.json"));
 		expect(productionContract).toEqual(EXPECTED_LINT_CONTRACT);
+		const released = fs.readFileSync(path.join(TOOLCHAIN_DIRECTORY, "contracts/no-ambient-lint-v2.json"));
+		expect(released).toEqual(fs.readFileSync(path.join(FIXTURE_ROOT, "no-ambient-lint-v2.json")));
+		const requireFromToolchain = createRequire(path.join(TOOLCHAIN_DIRECTORY, "package.json"));
+		const parser = requireFromToolchain("@typescript-eslint/parser") as { readonly version: string };
+		const requireFromParser = createRequire(requireFromToolchain.resolve("@typescript-eslint/parser"));
+		expect(requireFromParser("typescript").version).toBe("6.0.3");
+		expect(lintContract).toEqual({
+			...JSON.parse(released.toString("utf8")),
+			schemaVersion: 3,
+			parserVersion: parser.version,
+		});
 		const evidence = decodeCanonical(new Uint8Array(fs.readFileSync(path.join(output, "lint.bin")))) as LintEvidence;
 		const artifact = fs.readFileSync(path.join(output, "artifact.mjs"));
 		const source = fs.readFileSync(path.join(AUTHORING_FIXTURE, "blueprint.ts"));
@@ -291,7 +303,7 @@ describe("Track P2-a exact emission and lint evidence causal RED", () => {
 			eslintVersion: "9.23.0",
 			kind: "ts-drp-blueprint-lint-evidence",
 			lintContractSha256: sha256(productionContract),
-			parserVersion: "8.29.0",
+			parserVersion: "8.74.0",
 			result: "clean",
 			ruleId: "drp/no-ambient-in-reducer",
 			rulePackage: "eslint-plugin-ts-drp",
@@ -642,7 +654,7 @@ describe("Track P2-a anti-hollow controls", () => {
 		const text = EXPECTED_LINT_CONTRACT.toString("utf8");
 		for (const mutant of [
 			text.replace('"eslintVersion":"9.23.0"', '"eslintVersion":"9.24.0"'),
-			text.replace('"parserVersion":"8.29.0"', '"parserVersion":"8.30.0"'),
+			text.replace('"parserVersion":"8.74.0"', '"parserVersion":"8.29.0"'),
 			text.replace('"noInlineConfig":true', '"noInlineConfig":false'),
 			text.replace("Ambient or unresolved", "Unresolved"),
 			text.replace('{"schemaVersion"', '{ "schemaVersion"'),

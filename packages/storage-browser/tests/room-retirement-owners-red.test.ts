@@ -1,21 +1,21 @@
 import "fake-indexeddb/auto";
 import {
+	type AheDurableStore,
+	type AheGenerationPartition,
 	aheRetirementGenerationIdentity,
+	type AheRetirementPreparation,
 	digestBlob,
 	encodeGenerationRecordV1,
-	type AheDurableStore,
-	type AheRetirementControl,
-	type AheRetirementPreparation,
 	type StoreResult,
 } from "@ts-drp/storage";
 import { describe, expect, it } from "vitest";
 
-import { createBrowserAheDurableStore } from "../src/internal/idb-adapter.js";
+import { required, requireMethods } from "./fixtures/requirements.js";
 import * as aheModule from "../src/internal/idb-adapter.js";
 import { prepareBrowserRoomDatabase } from "../src/internal/schema-idb.js";
 import { openInternalSealVoteStore } from "../src/internal/seal-vote-store.js";
-import * as issuanceModule from "../src/issuance.js";
 import { resolveBrowserDurableIssuancePruningMaintenance } from "../src/issuance-maintenance.js";
+import * as issuanceModule from "../src/issuance.js";
 import * as journalModule from "../src/live-journal.js";
 import * as maintenance from "../src/maintenance.js";
 import * as snapshotModule from "../src/snapshot-transfer.js";
@@ -31,43 +31,19 @@ function must<T>(result: StoreResult<T>): T {
 	return result.value;
 }
 
-type Read = Readonly<Record<string, unknown>> & {
-	control: Readonly<Record<string, unknown>>;
-	release(): Promise<void>;
-};
-type Retirement = Readonly<{
-	acquireAhe(store: AheDurableStore, objectId: string): Promise<StoreResult<Read>>;
-	acquireSnapshot(store: unknown, input: Readonly<{ objectId: string }>): Promise<Read>;
-	acquireJournal(store: unknown, input: Readonly<{ objectId: string }>): Promise<Readonly<Record<string, unknown>>>;
-	acquireIssuance(input: Readonly<{ objectId: string }>): Promise<Read>;
-	acquireSigning(input: Readonly<{ objectId: string }>, recovery?: boolean): Promise<Read>;
-	checkpoint(): Promise<void>;
-	commit(): Promise<void>;
-	abort(cause?: unknown): Promise<void>;
-}>;
-
-function named<T>(module: object, name: string): T {
-	const value = Reflect.get(module, name) as T | undefined;
-	if (typeof value !== "function") throw new Error(`${name} is missing`);
-	return value;
-}
-const openRetirement = (databaseName: string): Promise<Retirement> =>
-	named<(input: Readonly<{ databaseName: string }>) => Promise<Retirement>>(
-		maintenance,
-		"openBrowserRoomRetirement"
-	)({ databaseName });
-const openAhe = (databaseName: string): Promise<Awaited<ReturnType<typeof createBrowserAheDurableStore>>> =>
-	named<(input: Readonly<{ databaseName: string }>) => ReturnType<typeof createBrowserAheDurableStore>>(
-		aheModule,
-		"createBrowserRoomAheDurableStore"
-	)({ databaseName });
+const openRetirement = (databaseName: string): Promise<maintenance.BrowserRoomRetirement> =>
+	maintenance.openBrowserRoomRetirement({ databaseName });
+const openAhe = (databaseName: string): ReturnType<typeof aheModule.createBrowserRoomAheDurableStore> =>
+	aheModule.createBrowserRoomAheDurableStore({ databaseName });
 
 let counter = 0;
 const fresh = (label: string): string => `room-owner-retirement-${label}-${++counter}`;
 const objectId = `room-retire:${"a".repeat(32)}` as never;
 const withoutIncarnation = (control: unknown): unknown => ({ ...(control as object), incarnation: "*" });
 
-async function seedAdopted(store: AheDurableStore) {
+async function seedAdopted(
+	store: AheDurableStore
+): Promise<{ preparation: AheRetirementPreparation; generations: AheGenerationPartition }> {
 	const generationId = "b".repeat(64) as never,
 		bytes = Uint8Array.of(1),
 		digest = must(digestBlob(bytes));
@@ -117,13 +93,6 @@ async function seedAdopted(store: AheDurableStore) {
 	return { preparation, generations };
 }
 
-type AheRead = Readonly<{
-	control: AheRetirementControl;
-	prepareBound(input: unknown): Promise<StoreResult<unknown>>;
-	commitPrepared(input: unknown): Promise<StoreResult<unknown>>;
-	release(): Promise<void>;
-}>;
-
 describe("14a owner retirement inside one room session", () => {
 	it("refuses a database that is not a ready room", async () => {
 		await expect(openRetirement(fresh("missing"))).rejects.toThrow();
@@ -137,26 +106,28 @@ describe("14a owner retirement inside one room session", () => {
 		const ordinary = await openAhe(ordinaryName),
 			inSession = await openAhe(sessionName);
 		try {
+			requireMethods(ordinary, "acquireRetirementControl", "readRetirementImage");
+			requireMethods(inSession, "readRetirementImage");
 			const plan = await seedAdopted(ordinary);
 			await seedAdopted(inSession);
 			const labels = { decisionDigest: "d".repeat(64), sourceProofDigest: "e".repeat(64) };
 
-			const first = must(await ordinary.acquireRetirementControl!(objectId)) as unknown as AheRead;
+			const first = must(await ordinary.acquireRetirementControl(objectId));
 			must(await first.prepareBound(plan));
 			await first.release();
-			const second = must(await ordinary.acquireRetirementControl!(objectId)) as unknown as AheRead;
+			const second = must(await ordinary.acquireRetirementControl(objectId));
 			must(await second.commitPrepared(labels));
 			await second.release();
-			const expected = must(await ordinary.readRetirementImage!(objectId));
+			const expected = must(await ordinary.readRetirementImage(objectId));
 
 			const retirement = await openRetirement(sessionName);
-			const prepare = must(await retirement.acquireAhe(inSession, objectId)) as unknown as AheRead;
+			const prepare = must(await retirement.acquireAhe(inSession, objectId));
 			must(await prepare.prepareBound(plan));
-			const commit = must(await retirement.acquireAhe(inSession, objectId)) as unknown as AheRead;
+			const commit = must(await retirement.acquireAhe(inSession, objectId));
 			expect(commit.control.active).not.toBeNull();
 			must(await commit.commitPrepared(labels));
 			await retirement.commit();
-			const actual = must(await inSession.readRetirementImage!(objectId));
+			const actual = must(await inSession.readRetirementImage(objectId));
 
 			expect(withoutIncarnation(actual.control)).toEqual(withoutIncarnation(expected.control));
 			expect(actual.head).toEqual(expected.head);
@@ -171,13 +142,14 @@ describe("14a owner retirement inside one room session", () => {
 		await prepareBrowserRoomDatabase({ databaseName: name });
 		const store = await openAhe(name);
 		try {
+			requireMethods(store, "readRetirementImage");
 			const plan = await seedAdopted(store);
 			const retirement = await openRetirement(name);
-			const read = must(await retirement.acquireAhe(store, objectId)) as unknown as AheRead;
+			const read = must(await retirement.acquireAhe(store, objectId));
 			must(await read.prepareBound(plan));
 			await retirement.abort(new Error("test abort"));
 			// The birth and the prepared fence were in the aborted transaction.
-			expect(await store.readRetirementImage!(objectId)).toEqual({ ok: false, reason: "INVALID_ARGUMENT" });
+			expect(await store.readRetirementImage(objectId)).toEqual({ ok: false, reason: "INVALID_ARGUMENT" });
 		} finally {
 			await store.close();
 		}
@@ -186,7 +158,7 @@ describe("14a owner retirement inside one room session", () => {
 	it("refuses an AHE store that is not a room-mode store of this database", async () => {
 		const name = fresh("ahe-foreign");
 		await prepareBrowserRoomDatabase({ databaseName: name });
-		const legacy = await createBrowserAheDurableStore({ databaseName: `${name}--legacy` });
+		const legacy = await aheModule.createBrowserAheDurableStore({ databaseName: `${name}--legacy` });
 		const other = fresh("ahe-other");
 		await prepareBrowserRoomDatabase({ databaseName: other });
 		const foreign = await openAhe(other);
@@ -201,20 +173,21 @@ describe("14a owner retirement inside one room session", () => {
 	});
 
 	it("issuance prepare and commit in one session write exactly the ordinary path's control", async () => {
-		const open = named<(input: Readonly<{ databaseName: string }>) => Promise<Record<string, unknown>>>(
-			issuanceModule,
-			"createBrowserRoomDurableIssuanceStore"
-		);
+		const open = issuanceModule.createBrowserRoomDurableIssuanceStore;
 		const ordinaryName = fresh("issuance-ordinary"),
 			sessionName = fresh("issuance-session");
 		await prepareBrowserRoomDatabase({ databaseName: ordinaryName });
 		await prepareBrowserRoomDatabase({ databaseName: sessionName });
-		type IssuanceNative = {
-			acquireRetirementControl(input: Readonly<{ objectId: string }>): Promise<Read & Record<string, any>>;
+		const nativeOf = (
+			store: Awaited<ReturnType<typeof open>>
+		): Required<
+			Pick<NonNullable<ReturnType<typeof resolveBrowserDurableIssuancePruningMaintenance>>, "acquireRetirementControl">
+		> => {
+			const owner = required(resolveBrowserDurableIssuancePruningMaintenance(store), "issuance maintenance");
+			requireMethods(owner, "acquireRetirementControl");
+			return owner;
 		};
-		const nativeOf = (store: unknown): IssuanceNative =>
-			resolveBrowserDurableIssuancePruningMaintenance(store as never) as unknown as IssuanceNative;
-		const ordinaryStore = (await open({ databaseName: ordinaryName })) as { close(): Promise<void> };
+		const ordinaryStore = await open({ databaseName: ordinaryName });
 		const ordinary = nativeOf(ordinaryStore);
 		const p = {
 			throughEpoch: 3,
@@ -228,10 +201,10 @@ describe("14a owner retirement inside one room session", () => {
 			const expected = (await ordinary.acquireRetirementControl({ objectId })).control;
 
 			const retirement = await openRetirement(sessionName);
-			await ((await retirement.acquireIssuance({ objectId })) as Record<string, any>).prepareFence(p);
-			await ((await retirement.acquireIssuance({ objectId })) as Record<string, any>).commitPrepared();
+			await (await retirement.acquireIssuance({ objectId })).prepareFence(p);
+			await (await retirement.acquireIssuance({ objectId })).commitPrepared();
 			await retirement.commit();
-			const reader = (await open({ databaseName: sessionName })) as { close(): Promise<void> };
+			const reader = await open({ databaseName: sessionName });
 			try {
 				const actual = (await nativeOf(reader).acquireRetirementControl({ objectId })).control;
 				expect(withoutIncarnation(actual)).toEqual(withoutIncarnation(expected));
@@ -256,24 +229,22 @@ describe("14a owner retirement inside one room session", () => {
 			sourceProofDigest: "e".repeat(64),
 		};
 		try {
-			const first = (await ordinary.acquireRecoveryRetirementObservation({ objectId })) as unknown as Read &
-				Record<string, any>;
+			const first = await ordinary.acquireRecoveryRetirementObservation({ objectId });
 			expect((await first.prepareFence(p)).ok).toBe(true);
-			const second = (await ordinary.acquireRecoveryRetirementObservation({ objectId })) as unknown as Read &
-				Record<string, any>;
+			const second = await ordinary.acquireRecoveryRetirementObservation({ objectId });
 			expect((await second.commitPrepared()).ok).toBe(true);
-			const expected = (await ordinary.acquireRecoveryRetirementObservation({ objectId })) as unknown as Read;
+			const expected = await ordinary.acquireRecoveryRetirementObservation({ objectId });
 			await expected.release();
 
 			const retirement = await openRetirement(sessionName);
-			const prepare = (await retirement.acquireSigning({ objectId }, true)) as Record<string, any>;
+			const prepare = await retirement.acquireSigning({ objectId }, true);
 			expect((await prepare.prepareFence(p)).ok).toBe(true);
-			const commit = (await retirement.acquireSigning({ objectId }, true)) as Record<string, any>;
+			const commit = await retirement.acquireSigning({ objectId }, true);
 			expect((await commit.commitPrepared()).ok).toBe(true);
 			await retirement.commit();
 			const reader = await openInternalSealVoteStore({ databaseName: sessionName }, true);
 			try {
-				const actual = (await reader.acquireRecoveryRetirementObservation({ objectId })) as unknown as Read;
+				const actual = await reader.acquireRecoveryRetirementObservation({ objectId });
 				expect(withoutIncarnation(actual.control)).toEqual(withoutIncarnation(expected.control));
 				await actual.release();
 			} finally {
@@ -287,15 +258,11 @@ describe("14a owner retirement inside one room session", () => {
 	it("journal and snapshot refuse an uninstalled object exactly as their ordinary paths do", async () => {
 		const name = fresh("uninstalled");
 		await prepareBrowserRoomDatabase({ databaseName: name });
-		const journal = (await named<(input: Readonly<{ databaseName: string }>) => Promise<Record<string, any>>>(
-			journalModule,
-			"createBrowserRoomLiveJournalStore"
-		)({ databaseName: name })) as Record<string, any>;
-		const snapshot = (await named<(input: Readonly<{ databaseName: string }>) => Promise<Record<string, any>>>(
-			snapshotModule,
-			"createBrowserRoomSnapshotQuarantineStore"
-		)({ databaseName: name })) as Record<string, any>;
+		const journal = await journalModule.createBrowserRoomLiveJournalStore({ databaseName: name });
+		const snapshot = await snapshotModule.createBrowserRoomSnapshotQuarantineStore({ databaseName: name });
 		try {
+			requireMethods(journal, "acquireRetirementControl");
+			requireMethods(snapshot, "acquireRetirementControl");
 			const ordinaryJournal = await journal.acquireRetirementControl({ objectId });
 			const ordinarySnapshot = await snapshot.acquireRetirementControl({ objectId }).then(
 				() => "acquired",

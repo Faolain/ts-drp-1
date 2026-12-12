@@ -1,3 +1,5 @@
+import type { CreatorArchiveAppendBinding } from "@ts-drp/protocol-v3/creator-close";
+
 export interface ExactSealCarrier {
 	readonly exactCanonicalPreimageBytes: Uint8Array;
 	readonly signature: Uint8Array;
@@ -48,7 +50,7 @@ export interface CreatorCloseModule {
 		input: Readonly<{
 			aclDigest: string;
 			archiveIndexRoot: string;
-			archiveAppend?: import("@ts-drp/protocol-v3/creator-close").CreatorArchiveAppendBinding;
+			archiveAppend?: CreatorArchiveAppendBinding;
 			blueprintDigest: string;
 			closeReason: string;
 			closeSetCount: number;
@@ -181,29 +183,46 @@ export interface CreatorCloseCandidateModules {
 
 export const EXPECTED_EXPORTS = Object.freeze({
 	creator: Object.freeze([
+		"assembleSealQC",
+		"buildProposalBundle",
 		"completeCreatorForwardPromotionSuccessor",
 		"completeCreatorSuccessor",
+		"creatorCutFields",
+		"creatorSuccessorAnchorFields",
+		"creatorSuccessorTrustFields",
 		"inspectCreatorClosedCutSuccessorBinding",
+		"inspectCreatorForwardPromotionClosedCutSuccessorBinding",
+		"inspectCreatorHistoricalAnchorChain",
 		"inspectCreatorHistoricalAnchorEnvelope",
+		"openCertifiedSuccessorTrust",
 		"openCreatorForwardPromotionSuccessorTrust",
 		"openCreatorSuccessorTrust",
+		"prepareCertifiedClose",
 		"prepareCreatorAnchorSigningRequest",
 		"prepareCreatorClose",
 		"prepareCreatorForwardPromotion",
 		"prepareCreatorForwardPromotionSuccessor",
 		"prepareCreatorSuccessor",
+		"readPreparedCreatorSuccessorAnchorForSizing",
+		"resolveCertifiedSigners",
+		"validateCertifiedSignerRotation",
 	]),
-	request: Object.freeze(["consumeCreatorAnchorSigningRequest"]),
+	request: Object.freeze(["bindCreatorAnchorSigningRequest", "consumeCreatorAnchorSigningRequest"]),
 	seal: Object.freeze([
+		"SEAL_CANONICAL_RECORD_MAX_BYTES",
+		"captureSealObservationInput",
 		"openSealAuthority",
 		"prepareRoundChange",
 		"prepareSealVote",
+		"resolveSealRecoveryTrust",
 		"verifyProposalBundle",
 		"verifyRoundChange",
 		"verifySealQC",
+		"verifySealVoteCarrier",
 	]),
 	snapshot: Object.freeze([
 		"SNAPSHOT_MANIFEST_MAX_BYTES",
+		"creatorSnapshotManifestFields",
 		"decodeSnapshotManifest",
 		"encodeSnapshotTransfer",
 		"snapshotChunkDigest",

@@ -1,5 +1,5 @@
-import { createOutcomeCommitAdmissionPolicy } from "@ts-drp/outcome-commit";
 import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
+import { createOutcomeCommitAdmissionPolicy } from "@ts-drp/outcome-commit";
 import { afterEach, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
@@ -31,7 +31,9 @@ const explain = (error: unknown): string => (error instanceof Error ? error.mess
 
 /** The shipped zone's admission policy, observing every authenticated state it is handed. */
 function zonePolicy(seen: number[]) {
-	return (context: Parameters<typeof createOutcomeCommitAdmissionPolicy>[0] & Record<string, unknown>) => {
+	return (
+		context: Parameters<typeof createOutcomeCommitAdmissionPolicy>[0] & Record<string, unknown>
+	): ReturnType<typeof createOutcomeCommitAdmissionPolicy> => {
 		const state = context.authenticatedApplicationStateBytes as Uint8Array | undefined;
 		if (state !== undefined) seen.push(state.byteLength);
 		return createOutcomeCommitAdmissionPolicy({
@@ -48,7 +50,7 @@ function zonePolicy(seen: number[]) {
 	};
 }
 
-const block = (owner: string, ordinal: number) => ({
+const block = (owner: string, ordinal: number): { action: string; id: string; kind: string; x: number; y: number } => ({
 	action: "placeBlock",
 	id: `${owner}-${String(ordinal).padStart(5, "0")}-${"b".repeat(ID_BYTES)}`,
 	kind: "stone",
@@ -135,7 +137,7 @@ it("concurrent Writers whose moves together pass 32 KiB: the creator refuses the
 				continue;
 			}
 			const refused = new Promise<"refused">((resolve) => {
-				onCreatorRefusal = () => resolve("refused");
+				onCreatorRefusal = (): void => resolve("refused");
 			});
 			receiving = true;
 			const received = to.receive([row], from);

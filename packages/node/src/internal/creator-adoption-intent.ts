@@ -12,9 +12,9 @@ import {
 	type PresentHead,
 } from "@ts-drp/storage";
 
+import type { CreatorExpectedRoomHead } from "./creator-room-head.js";
 import type { CreatorSuccessorLiveMaterial, CreatorSuccessorLiveSeed } from "./creator-successor-live.js";
 import { resolveCreatorCheckpointAttachment } from "./creator-transition-advance.js";
-import type { CreatorExpectedRoomHead } from "./creator-room-head.js";
 
 export type CreatorAdoptionIntent = Readonly<Record<never, never>>;
 export type PreparedCreatorSuccessorAdoption = Readonly<Record<never, never>>;

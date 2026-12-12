@@ -1,11 +1,13 @@
 import { build } from "esbuild";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { beforeAll, expect, test } from "vitest";
 
 import { nativeCases, type NativeObservation } from "./fixtures/snapshot-declaration-native-provenance/cases.js";
 
+const execute = promisify(execFile);
 let bundle: string;
 let bootstrap: string;
 let bundleSha256: string;
@@ -47,21 +49,17 @@ beforeAll(async () => {
 		expect(Object.keys(result.metafile.inputs)).toContain(path);
 });
 for (const selected of nativeCases("sqlite")) {
-	test(`native SQLite provenance: ${selected.label}`, () => {
-		const child = spawnSync(process.execPath, ["--input-type=module", "--eval", bootstrap], {
-			input: JSON.stringify({
-				bundle,
-				boundary: selected.boundary,
-				sentinel: selected.sentinel,
-				mode: selected.mode,
-			}),
+	test(`native SQLite provenance: ${selected.label}`, async () => {
+		const request = execute(process.execPath, ["--input-type=module", "--eval", bootstrap], {
 			encoding: "utf8",
 			timeout: 15000,
 			maxBuffer: 4 * 1024 * 1024,
 		});
-		expect(child.error, child.stderr).toBeUndefined();
-		expect(child.status, child.stderr).toBe(0);
-		const observation = JSON.parse(child.stdout) as NativeObservation;
+		request.child.stdin?.end(
+			JSON.stringify({ bundle, boundary: selected.boundary, sentinel: selected.sentinel, mode: selected.mode })
+		);
+		const { stdout } = await request;
+		const observation = JSON.parse(stdout) as NativeObservation;
 		results.push(observation);
 		console.log(
 			`NATIVE_PROVENANCE_RESULT ${JSON.stringify({ selected, observation, bundleSha256, sourceOwner: "packages/storage-node/src/snapshot-transfer.ts", builtDependencies: ["packages/storage/dist/src/snapshot-transfer.js", "packages/protocol-v3/dist/src/snapshot-transfer.js", "packages/canonical/dist/src/index.js"] })}`

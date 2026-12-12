@@ -1,9 +1,10 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import { afterEach, describe, expect, it } from "vitest";
+
 import {
-	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
 	createCreatorFinishingWidthCompiler,
+	CREATOR_MAINTENANCE_PROOF_MAX_BYTES,
 } from "../src/internal/creator-closed-rollback-data.js";
 
 // The finishing width compiler must emit exactly the program, return values and refusals of the
@@ -14,7 +15,7 @@ import {
 const CLOSED_RETIREMENT_BYTES = Object.freeze({ maxBytes: 786_432, maxItems: 65_536, maxDepth: 128 });
 const closedRetirementBytes = (value: unknown): Uint8Array => encodeCanonical(value, CLOSED_RETIREMENT_BYTES);
 // The private width-atom symbol, read off an atom the compiler itself mints.
-const atomSymbol = Object.getOwnPropertySymbols(createCreatorFinishingWidthCompiler().encodedBytes(1))[0]!;
+const atomSymbol = Object.getOwnPropertySymbols(createCreatorFinishingWidthCompiler().encodedBytes(1))[0];
 type Atom = Readonly<{ expanded?: Readonly<{ items: number; maxDepth: number }> }> & Record<symbol, number>;
 const atom = (width: number, expanded?: Readonly<{ items: number; maxDepth: number }>): Atom =>
 	Object.freeze({
@@ -102,7 +103,7 @@ function maintenanceCanonicalWidth(
 				depth + (checked.expanded?.maxDepth ?? 0) > 128
 			)
 				throw new TypeError("creator maintenance encoded container nesting is invalid");
-			return checked[atomSymbol]!;
+			return checked[atomSymbol];
 		}
 		if (Array.isArray(node)) {
 			decodedItems += node.length;
@@ -133,7 +134,7 @@ type ReferenceNode =
 	| Readonly<{ kind: "sum" | "maximum"; children: readonly number[] }>
 	| Readonly<{ kind: "bytes" | "array-count"; child: number }>
 	| Readonly<{ kind: "product"; left: number; right: number }>;
-function createReferenceCompiler() {
+function createReferenceCompiler(): Compiler {
 	const nodes: ReferenceNode[] = [];
 	const values: number[] = [];
 	const alternatives = new Map<number, { root: number; represented: Set<number> }>();
@@ -185,18 +186,18 @@ function createReferenceCompiler() {
 	const constant = (value: number): number => append({ kind: "constant", value }, value);
 	const combine = (kind: "sum" | "maximum", children: readonly number[]): number => {
 		if (children.length === 0) return constant(0);
-		if (children.length === 1) return children[0]!;
+		if (children.length === 1) return children[0];
 		const unique = kind === "maximum" ? [...new Set(children)] : children;
 		return append(
 			{ kind, children: Object.freeze([...unique]) },
 			kind === "sum"
-				? maintenanceWidthSum(unique.map((index) => values[index]!))
-				: Math.max(...unique.map((index) => values[index]!))
+				? maintenanceWidthSum(unique.map((index) => values[index]))
+				: Math.max(...unique.map((index) => values[index]))
 		);
 	};
 	const lookup = (value: number): number => alternatives.get(value)?.root ?? constant(value);
 	const register = (value: number, expression: number): number => {
-		if (values[expression]! < value) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_WIDTH_DRIFT");
+		if (values[expression] < value) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_WIDTH_DRIFT");
 		const previous = alternatives.get(value);
 		if (previous === undefined) alternatives.set(value, { root: expression, represented: new Set([expression]) });
 		else if (!previous.represented.has(expression)) {
@@ -218,11 +219,11 @@ function createReferenceCompiler() {
 		return expression;
 	};
 	const bytes = (child: number): number =>
-		append({ kind: "bytes", child }, 1 + maintenanceVarUintWidth(values[child]!) + values[child]!);
+		append({ kind: "bytes", child }, 1 + maintenanceVarUintWidth(values[child]) + values[child]);
 	const arrayCount = (child: number): number =>
-		append({ kind: "array-count", child }, 1 + maintenanceVarUintWidth(values[child]!));
+		append({ kind: "array-count", child }, 1 + maintenanceVarUintWidth(values[child]));
 	const product = (left: number, right: number): number =>
-		append({ kind: "product", left, right }, values[left]! * values[right]!);
+		append({ kind: "product", left, right }, values[left] * values[right]);
 	const counter = (node: Readonly<Record<string, unknown>>): void => {
 		if (typeof node.kind !== "string") return;
 		for (const field of ["revision", "sequence"] as const) {
@@ -237,7 +238,7 @@ function createReferenceCompiler() {
 		if (value !== null && typeof value === "object" && atomSymbol in value) {
 			const a = value as Atom;
 			return {
-				width: lookup(a[atomSymbol]!),
+				width: lookup(a[atomSymbol]),
 				items: lookup(a.expanded?.items ?? 1),
 				depth: constant(a.expanded?.maxDepth ?? 0),
 			};
@@ -320,8 +321,8 @@ function createReferenceCompiler() {
 		},
 		encodedBytes: (length: number): Atom => {
 			const expression = bytes(lookup(length));
-			register(values[expression]!, expression);
-			return maintenanceEncodedWidth(values[expression]!);
+			register(values[expression], expression);
+			return maintenanceEncodedWidth(values[expression]);
 		},
 		sum: (widths: readonly number[], owner?: string): number => {
 			const width = maintenanceWidthSum(widths, owner),
@@ -331,9 +332,9 @@ function createReferenceCompiler() {
 		measure: (value: unknown): number => {
 			const actual = maintenanceCanonicalCapacityWidth(value),
 				compiled = tree(value);
-			if (values[compiled.width]! < actual) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_FIELD_DRIFT");
+			if (values[compiled.width] < actual) throw new TypeError("ORDINARY_FINISHING_TEMPLATE_FIELD_DRIFT");
 			shapes.push(Object.freeze({ items: compiled.items, depth: compiled.depth }));
-			return register(values[compiled.width]!, compiled.width);
+			return register(values[compiled.width], compiled.width);
 		},
 		runtimeShape: (runtime: Readonly<{ items: number; maxDepth: number }>, nativeValue: unknown): void => {
 			const child = tree(nativeValue);
@@ -400,7 +401,35 @@ function createReferenceCompiler() {
 }
 // ---- end REFERENCE ----
 
-type Compiler = ReturnType<typeof createReferenceCompiler>;
+type Compiler = Readonly<{
+	bind(key: string, value: number): number;
+	dominate(value: number, key: string, bound: number): void;
+	material(value: number): void;
+	maximum(widths: readonly number[]): number;
+	bindBytes(key: string, value: Uint8Array): void;
+	encodedBytes(length: number): Atom;
+	sum(widths: readonly number[], owner?: string): number;
+	measure(value: unknown): number;
+	runtimeShape(runtime: Readonly<{ items: number; maxDepth: number }>, nativeValue: unknown): void;
+	bindArray(value: readonly unknown[], key: string, count: number, completeChild: unknown): void;
+	copyFields(original: object, copied: object): void;
+	result(
+		result: Readonly<{
+			unknownEncodedLengths: readonly number[];
+			fullFutureProofEnvelopeByteLengths: readonly number[];
+		}>
+	): void;
+	native(width: number, maximum: number): void;
+	finish(): Readonly<{
+		nodes: readonly ReferenceNode[];
+		unknown: number;
+		envelopes: readonly number[];
+		shapes: readonly Readonly<{ items: number; depth: number }>[];
+		native: readonly Readonly<{ width: number; maximum: number }>[];
+		counterMaximums: readonly Readonly<{ key: string; maximum: number }>[];
+		parameterKeys: readonly string[];
+	}>;
+}>;
 type Outcome = { ok: true; value: unknown } | { ok: false; name: string; message: string };
 const run = (call: () => unknown): Outcome => {
 	try {
@@ -409,8 +438,15 @@ const run = (call: () => unknown): Outcome => {
 		return { ok: false, name: (error as Error).name, message: (error as Error).message };
 	}
 };
-/** Drives the reference and the product compiler with the same calls on the same objects. */
-function pair() {
+/** Drives the reference and the product compiler with the same calls on the same objects.
+ * @returns Both compilers and the operation that compares their outcomes.
+ */
+function pair(): {
+	both<K extends keyof Compiler>(method: K, ...args: Parameters<Compiler[K]>): Outcome;
+	reference: Compiler;
+	product: Compiler;
+	calls(): number;
+} {
 	const reference = createReferenceCompiler(),
 		product = createCreatorFinishingWidthCompiler() as unknown as Compiler;
 	let calls = 0;
@@ -426,13 +462,17 @@ function pair() {
 		expect(normalize(actual), `${String(method)} #${calls}`).toEqual(normalize(expected));
 		return expected;
 	};
-	return { both, reference, product, calls: () => calls };
+	return { both, reference, product, calls: (): number => calls };
 }
 
-/** Deterministic PRNG. */
+/**
+ * Deterministic PRNG.
+ * @param seed - Initial state of the deterministic sequence.
+ * @returns A generator of repeatable random numbers.
+ */
 function random(seed: number) {
 	let state = seed >>> 0;
-	return () => {
+	return (): number => {
 		state = (Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0;
 		return state / 2 ** 32;
 	};
@@ -470,9 +510,9 @@ const SCALARS: readonly unknown[] = [
 ];
 const BYTE_LENGTHS = [0, 1, 32, 64, 127, 128, 255, 16_383, 16_384, 70_000];
 
-function generator(seed: number, compilerPair: ReturnType<typeof pair>) {
+function generator(seed: number, compilerPair: ReturnType<typeof pair>): { step(): void } {
 	const next = random(seed);
-	const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!;
+	const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)];
 	const boundBytes: Uint8Array[] = [],
 		boundArrays: unknown[][] = [];
 	const sharedRows: unknown[] = [];
@@ -503,7 +543,7 @@ function generator(seed: number, compilerPair: ReturnType<typeof pair>) {
 	};
 	const widths: number[] = [];
 	return {
-		step: () => {
+		step: (): void => {
 			const roll = next(),
 				both = compilerPair.both;
 			if (roll < 0.08) {
@@ -573,7 +613,7 @@ describe("finishing width compiler equivalence with the 3d630ead compiler", () =
 			Number.POSITIVE_INFINITY,
 			undefined,
 			Symbol("s"),
-			() => 1,
+			(): number => 1,
 			"z".repeat(786_430),
 			"z".repeat(786_431),
 			new Float32Array(2),
@@ -609,7 +649,16 @@ describe("finishing width compiler equivalence with the 3d630ead compiler", () =
 	it("measures each distinct scalar once and never encodes a BYTES leaf to size it", () => {
 		const digest = "ab".repeat(32),
 			payload = new Uint8Array(4096);
-		const row = (index: number) => ({
+		const row = (
+			index: number
+		): {
+			kind: string;
+			objectId: string;
+			digest: string;
+			revision: number;
+			author: string;
+			bytes: Uint8Array<ArrayBuffer>;
+		} => ({
 			kind: "v3-issuance-retirement-control-1",
 			objectId: "room",
 			digest,

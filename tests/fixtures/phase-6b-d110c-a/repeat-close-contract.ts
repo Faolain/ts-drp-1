@@ -1,13 +1,12 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { type AccumulatorSnapshot, CompactMerkleAccumulator } from "@ts-drp/compaction";
-// eslint-disable-next-line import/no-unresolved -- Workspace subpath resolves after the required package build.
 import { createRecoverableFinalitySigner } from "@ts-drp/keychain/finality";
 import type { LiveJournalAcceptedRow } from "@ts-drp/live-journal";
 import { type AheDurableStore, digestBlob, type GenerationRef, parseStorageObjectId } from "@ts-drp/storage";
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 
 import { reopenCreatorSuccessorAdoption } from "../../../packages/node/src/creator-adoption-activate.js";
 import type {
@@ -33,6 +32,7 @@ import {
 	type GenuineCreatorAdoptionFixture,
 	type GenuineCreatorAdoptionFixtureOptions,
 	openGenuineCreatorAdoptionFixture,
+	prepareGenuineCreatorAdoptionFixture,
 } from "../phase-6a-v3/creator-adoption-contract.js";
 import { type D109dHotFixture, openD109dHotFixture } from "../phase-6b/runtime-reclamation-contract.js";
 
@@ -55,6 +55,7 @@ export interface D110cAHostileCarrierEvidence {
 	readonly carrier: D110cAHostileCarrier;
 	readonly durableHeadUnchanged: boolean;
 	readonly reason: string;
+	readonly detail: string;
 	readonly roomHeadUnchanged: boolean;
 }
 
@@ -72,7 +73,12 @@ export interface D110cARepeatCloseEvidence {
 	}>;
 	readonly closeAttempts: 1;
 	readonly closeResult: CreatorLiveCloseResult;
-	readonly closureBytes: Readonly<{ readonly after: number; readonly before: number; readonly delta: number }>;
+	readonly closureBytes: Readonly<{
+		readonly after: number;
+		readonly before: number;
+		readonly delta: number;
+		readonly history: number;
+	}>;
 	readonly cutValue: Readonly<Record<string, unknown>>;
 	readonly duplicateCloseErrors: Readonly<{ readonly concurrent: string; readonly sequential: string }>;
 	readonly independentHistory: Readonly<{
@@ -310,16 +316,9 @@ async function hostileCarrierRefusal(
 	carrier: D110cAHostileCarrier,
 	foreignHistory: AccumulatorSnapshot
 ): Promise<D110cAHostileCarrierEvidence> {
-	const base = await openGenuineCreatorAdoptionFixture();
-	const primaryDatabaseName = `d110c-a-hostile-seal-${crypto.randomUUID()}`;
-	const snapshotDatabaseName = `d110c-a-hostile-snapshot-${crypto.randomUUID()}`;
-	const closers: StoreCloser[] = [];
-	let successor: V3PlaneHandle | undefined;
-	let primaryFailure: unknown;
-	let failed = false;
-	let output: D110cAHostileCarrierEvidence | undefined;
-	const failures: unknown[] = [];
+	const prepared = await prepareGenuineCreatorAdoptionFixture();
 	try {
+		const base = await prepared.finish(await prepared.handle.close());
 		const parsedObjectId = parseStorageObjectId(base.scope.objectId);
 		if (!parsedObjectId.ok) throw new TypeError("D110C_A_HOSTILE_FIXTURE_OBJECT_ID_INVALID");
 		const verified = await base.modules.verifyCreatorSuccessorAdoption({ catalog: base.catalog, handle: base.handle });
@@ -328,79 +327,40 @@ async function hostileCarrierRefusal(
 		if (material === undefined) throw new TypeError("D110C_A_HOSTILE_INTENT_UNAVAILABLE");
 		const mutant = mutatedProjection(material.exactCanonicalProjectionBytes, carrier, foreignHistory);
 		const replacement = replacedProjectionMaterial(material, mutant);
+		// Embedded compact history is authenticated against the certified cut
+		// when the adoption references are derived, before successor activation.
+		const room = (): {
+			authority: ReturnType<typeof copiedRoomHead>;
+			status: ReturnType<typeof base.handle.status>;
+		} => ({
+			authority: copiedRoomHead(prepared.plane),
+			status: base.handle.status(),
+		});
+		const durable = async (): Promise<{
+			active: Awaited<ReturnType<typeof base.evidence.aheBackend.recoverActiveGeneration>>;
+			inspection: Awaited<ReturnType<typeof base.handle.inspectDurableHead>>;
+		}> => ({
+			active: await base.evidence.aheBackend.recoverActiveGeneration(parsedObjectId.value),
+			inspection: await base.handle.inspectDurableHead(),
+		});
+		const beforeRoom = room();
+		const beforeDurable = await durable();
+		if (!beforeDurable.active.ok) throw new TypeError("D110C_A_HOSTILE_ACTIVE_HEAD_UNAVAILABLE");
 		const committed = await base.modules.commitCreatorSuccessorAdoption({
 			handle: base.handle,
 			intent: createCreatorAdoptionIntent(base.handle, replacement),
 		});
-		if (!committed.ok) throw new TypeError(`D110C_A_HOSTILE_COMMIT_FAILED:${committed.kind}`);
-		const activated = await base.modules.activateCreatorSuccessorAdoption({
-			capability: committed.capability,
-			expectedRoomHead: Object.freeze({
-				currentAnchorDigest: String(committed.descriptor.anchorDigest),
-				epoch: Number(committed.descriptor.epoch),
-				objectId: String(committed.descriptor.objectId),
-			}),
-			handle: base.handle,
-			...base.runtimeBindings,
-		});
-		if (!activated.ok || activated.handle === null || typeof activated.handle !== "object") {
-			throw new TypeError(`D110C_A_HOSTILE_ACTIVATION_FAILED:${String(activated.kind)}`);
-		}
-		successor = activated.handle as V3PlaneHandle;
-		const beforeRoomHead = copiedRoomHead(successor);
-		const beforeDurable = await base.evidence.aheBackend.recoverActiveGeneration(parsedObjectId.value);
-		const signer = await createRecoverableFinalitySigner({ seed: hexBytes(contract.privateKeySeedHex) });
-		const [vote, evidenceStore, snapshotStore] = await Promise.all([
-			base.modules.openBrowserSealVoteStore({ databaseName: primaryDatabaseName }),
-			base.modules.openBrowserSealEvidenceStore({ databaseName: primaryDatabaseName }),
-			base.modules.createBrowserSnapshotQuarantineStore({ primaryDatabaseName: snapshotDatabaseName }),
-		]);
-		closers.push(vote, evidenceStore, snapshotStore);
-		const bound = await base.modules.bindCreatorLiveClose({
-			evidenceStore: evidenceStore.store,
-			exactCanonicalAvailabilityPolicyBytes: encodeCanonical({
-				minLocalCopies: 1,
-				minMirrorReceipts: 0,
-				minRollbackGenerations: 2,
-				mode: "local-only",
-			}),
-			onObservation: () => undefined,
-			plane: successor,
-			signer: signer.signer,
-			snapshotStore,
-			storageIncarnation: vote.observation.incarnation,
-			voteStore: vote.store,
-		});
-		const afterDurable = await base.evidence.aheBackend.recoverActiveGeneration(parsedObjectId.value);
-		output = Object.freeze({
+		if (committed.ok) throw new TypeError(`D110C_A_HOSTILE_COMMIT_ACCEPTED:${carrier}`);
+		return Object.freeze({
 			carrier,
-			durableHeadUnchanged: JSON.stringify(afterDurable) === JSON.stringify(beforeDurable),
-			reason: bound.ok ? "UNEXPECTED_SUCCESS" : bound.reason,
-			roomHeadUnchanged: JSON.stringify(copiedRoomHead(successor)) === JSON.stringify(beforeRoomHead),
+			detail: committed.detail,
+			durableHeadUnchanged: isDeepStrictEqual(await durable(), beforeDurable),
+			reason: committed.kind,
+			roomHeadUnchanged: isDeepStrictEqual(room(), beforeRoom),
 		});
-	} catch (error) {
-		failed = true;
-		primaryFailure = error;
-		throw error;
 	} finally {
-		for (const action of [
-			(): Promise<void> => Promise.resolve(successor?.deactivate()),
-			...closers.map((closer) => (): Promise<void> => closer.close()),
-			(): Promise<void> => base.close(),
-			(): Promise<void> => deleteDatabase(primaryDatabaseName),
-			(): Promise<void> => deleteDatabase(snapshotDatabaseName),
-		]) {
-			try {
-				await action();
-			} catch (error) {
-				failures.push(error);
-			}
-		}
-		if (failed) attachCleanupErrors(primaryFailure, failures);
+		await prepared.close();
 	}
-	if (failures.length > 0) throw new AggregateError(failures, "D110C_A_HOSTILE_CLEANUP_FAILED");
-	if (output === undefined) throw new Error("D110C_A_HOSTILE_OUTPUT_UNAVAILABLE");
-	return output;
 }
 
 async function hostileCarrierRefusals(): Promise<readonly D110cAHostileCarrierEvidence[]> {
@@ -645,6 +605,8 @@ export async function openD110cARepeatCloseFixture(
 				},
 			}),
 		});
+		// End the predecessor's adoption-only snapshot instrumentation before the next close.
+		hot.base.controls.adoptionPhase = false;
 	} catch (error) {
 		const cleanupErrors: unknown[] = [];
 		for (const owner of predecessorOwners) {
@@ -661,7 +623,6 @@ export async function openD110cARepeatCloseFixture(
 		throw error;
 	}
 	const primaryDatabaseName = `d110c-a-seal-${crypto.randomUUID()}`;
-	const snapshotDatabaseName = `d110c-a-snapshot-${crypto.randomUUID()}`;
 	const closers: StoreCloser[] = [];
 	let closeHandle: CreatorLiveCloseHandle | undefined;
 	let latestSuccessor: D109dHotFixture["successor"] | undefined;
@@ -702,11 +663,7 @@ export async function openD110cARepeatCloseFixture(
 		await attempt(() => closeHandle?.stop());
 		await attempt(() => hot.close());
 		for (const closer of [...closers, ...predecessorOwners]) await attempt(() => closer.close());
-		for (const name of [
-			primaryDatabaseName,
-			snapshotDatabaseName,
-			`${predecessorSnapshotDatabaseName}--drp-snapshot-quarantine-v1`,
-		])
+		for (const name of [primaryDatabaseName, `${predecessorSnapshotDatabaseName}--drp-snapshot-quarantine-v1`])
 			await attempt(() => deleteDatabase(name));
 		if (failures.length > 0) throw new AggregateError(failures, "D110C_A_CLEANUP_FAILED");
 	};
@@ -791,12 +748,12 @@ export async function openD110cARepeatCloseFixture(
 		const previousHistory = copiedCompactHistory(hot.base.evidence.exactCanonicalProjectionBytes);
 		await options.beforeRepeatCloseBinding?.(repeatCloseMutationContext);
 		const signer = await createRecoverableFinalitySigner({ seed: hexBytes(contract.privateKeySeedHex) });
-		const [vote, evidenceStore, snapshotStore] = await Promise.all([
+		const [vote, evidenceStore] = await Promise.all([
 			hot.base.modules.openBrowserSealVoteStore({ databaseName: primaryDatabaseName }),
 			hot.base.modules.openBrowserSealEvidenceStore({ databaseName: primaryDatabaseName }),
-			hot.base.modules.createBrowserSnapshotQuarantineStore({ primaryDatabaseName: snapshotDatabaseName }),
 		]);
-		closers.push(vote, evidenceStore, snapshotStore);
+		const snapshotStore = hot.base.evidence.snapshotStore;
+		closers.push(vote, evidenceStore);
 		if (vote.observation.incarnation !== evidenceStore.observation.incarnation) {
 			throw new TypeError("D110C_A_SEAL_INCARNATION_MISMATCH");
 		}
@@ -839,10 +796,15 @@ export async function openD110cARepeatCloseFixture(
 		);
 		const afterHead = await closeHandle.inspectDurableHead();
 		const cutValue = canonicalRecord(await blobForRef(hot, closeResult.cutValueRef));
+		let historyBytes = 0;
 		let authorIssuanceFrontiers: D110cARepeatCloseEvidence["authorIssuanceFrontiers"] | undefined;
 		for (const ref of afterHead.references) {
 			const bytes = await blobForRef(hot, ref);
 			const record = canonicalRecord(bytes);
+			if (record.kind === "creator-close-history-1") {
+				if (historyBytes !== 0) throw new TypeError("D110C_A_MULTIPLE_PENDING_HISTORIES");
+				historyBytes = bytes.byteLength;
+			}
 			if (record.kind !== "drp-creator-author-issuance-frontiers-state") continue;
 			if (authorIssuanceFrontiers !== undefined) {
 				throw new TypeError("D110C_A_AUTHOR_ISSUANCE_FRONTIERS_AMBIGUOUS");
@@ -865,7 +827,12 @@ export async function openD110cARepeatCloseFixture(
 				beforeHead,
 				closeAttempts: 1 as const,
 				closeResult,
-				closureBytes: Object.freeze({ after: afterBytes, before: beforeBytes, delta: afterBytes - beforeBytes }),
+				closureBytes: Object.freeze({
+					after: afterBytes,
+					before: beforeBytes,
+					delta: afterBytes - beforeBytes,
+					history: historyBytes,
+				}),
 				cutValue,
 				duplicateCloseErrors: Object.freeze({
 					concurrent: await concurrentCloseError,
@@ -1125,7 +1092,7 @@ export async function openD110cARepeatCloseFixture(
 						liveJournalStore: hot.base.journal,
 						pinnedGenesisAnchorDigest: hot.base.evidence.currentTrust.genesisAnchorDigest,
 						signRegisteredVertexDigest: hot.base.signRegisteredVertexDigest,
-						snapshotStore,
+						snapshotStore: predecessorSnapshotStore,
 						store: coldFacts.store,
 						...hot.runtimeBindings,
 					}),

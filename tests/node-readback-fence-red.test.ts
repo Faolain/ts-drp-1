@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
 import { appendCurrent, CASES, FENCED, seed } from "./fixtures/journal-readback-fence/cases.js";
+import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
 
 // The SQLite journal commits a mutation's writer transaction and then reads it back in a second transaction.
 // In-process nothing runs between the two (the adapter is synchronous), but another connection to the same
@@ -26,7 +26,7 @@ afterEach(async () => {
 let armed: (() => void) | undefined;
 let writer = false;
 const nativeExec = DatabaseSync.prototype.exec;
-DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 	if (armed !== undefined && sql === "BEGIN IMMEDIATE") writer = true;
 	const result = nativeExec.call(this, sql);
 	if (armed !== undefined && writer && (sql === "COMMIT" || sql === "ROLLBACK")) {
@@ -64,7 +64,7 @@ describe("SQLite journal: another connection's fence and drain between a mutatio
 				});
 				worker.once("error", reject);
 			});
-			armed = () => {
+			armed = (): void => {
 				Atomics.store(flags, 0, 1);
 				Atomics.notify(flags, 0);
 				Atomics.wait(flags, 1, 0, 30_000);

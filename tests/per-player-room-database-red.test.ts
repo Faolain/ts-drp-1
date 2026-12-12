@@ -4,13 +4,14 @@ import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
-import * as binding from "../examples/v3-room/src/index.js";
 import {
+	type ChatSharesRoom,
 	chatSharesRoomFixture,
 	closeChatSharesRooms,
-	type ChatSharesRoom,
 } from "./fixtures/chat-membership-shares/room.js";
+import { requiredValue } from "./fixtures/required-value.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import * as binding from "../examples/v3-room/src/index.js";
 
 // Owner decision A (2026-10-28): one room database per player. The shipped pages named a room's
 // database by objectId alone, so two identity slots of one browser origin shared it (RED 2725235d:
@@ -128,7 +129,7 @@ async function browserRoom() {
 		const rows = await f.issuedAfter(index, sent.get(index) ?? null, name);
 		if (rows.length === 0) return;
 		expect(await creator.receive(rows, index, 60_000)).toBe(true);
-		sent.set(index, rows.at(-1)!.commit.authorSequence);
+		sent.set(index, requiredValue(rows.at(-1)).commit.authorSequence);
 	};
 	const close = async () => {
 		expect((await creator.room.sealEpoch()).ok).toBe(true);
@@ -180,13 +181,13 @@ describe("decision A: the shared database migrates once into per-player database
 				legacyName: "shared",
 				playerName,
 				objectId: f.objectId,
-				author: f.identities[index]!.author,
+				author: f.identities[index].author,
 			});
 		const aliceMigration = await migrate(1, "alice");
 		const bobMigration = await migrate(2, "bob");
 		expect(aliceMigration.kind).toBe("claimed-filtered");
 		expect(bobMigration.kind).toBe("claimed-filtered");
-		expect([...aliceMigration.writers].sort()).toEqual([aliceId!.author, bobId!.author].sort());
+		expect([...aliceMigration.writers].sort()).toEqual([aliceId.author, bobId.author].sort());
 		// Once: a second run changes nothing.
 		expect((await migrate(1, "alice")).kind).toBe("present");
 		// Each player's database holds its own lineage, exactly as it was, and nobody else's.
@@ -236,7 +237,7 @@ describe("decision A: the shared database migrates once into per-player database
 			legacyName: "shared",
 			playerName: "alice",
 			objectId: f.objectId,
-			author: f.identities[1]!.author,
+			author: f.identities[1].author,
 		});
 		expect(aliceMigration.kind).toBe("claimed");
 		expect(
@@ -245,7 +246,7 @@ describe("decision A: the shared database migrates once into per-player database
 					legacyName: "shared",
 					playerName: "bob",
 					objectId: f.objectId,
-					author: f.identities[2]!.author,
+					author: f.identities[2].author,
 				})
 			).kind
 		).toBe("fresh");
@@ -281,7 +282,7 @@ describe("decision A: the shared database migrates once into per-player database
 		await deliver(1, "shared");
 		const aliceShared = await sequences(f, 1, "shared");
 		await f.stop(alice);
-		const input = { legacyName: "shared", playerName: "alice", objectId: f.objectId, author: f.identities[1]!.author };
+		const input = { legacyName: "shared", playerName: "alice", objectId: f.objectId, author: f.identities[1].author };
 		// A crash after the copy committed but before the migration finished leaves its pending mark.
 		await expect(
 			room.migrateV3RoomPlayerDatabase({

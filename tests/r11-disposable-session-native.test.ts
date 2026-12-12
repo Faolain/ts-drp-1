@@ -3,36 +3,37 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { openTrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type * as Finality from "@ts-drp/keychain/finality";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { build } from "esbuild";
 import { spawn } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { build } from "esbuild";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { shippingChatCatalogDirectory } from "./fixtures/native-catalog.js";
+import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import {
 	createShippingChatGenesisStateBytes,
 	createShippingV3ChatApplication,
 	type ShippingChatProjection,
 } from "../examples/chat/src/v3-chat-application.js";
+import type { V3RoomLocalSessionSelector } from "../packages/node/src/v3-room-host.js";
 import {
 	createV3RoomCreatorInviteMaterial,
 	createV3RoomSession,
 	type V3RoomSession,
 	waitForV3RoomStartupForDiagnostics,
 } from "../packages/node/src/v3-room.js";
-import type { V3RoomLocalSessionSelector } from "../packages/node/src/v3-room-host.js";
-import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
-import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 import { createSqliteAheDurableStore } from "../packages/storage-node/src/index.js";
 import { createNodeDurableIssuanceStore } from "../packages/storage-node/src/issuance.js";
 import { createNodeDurableLiveJournalStore } from "../packages/storage-node/src/live-journal.js";
-import { createNodeSnapshotQuarantineStore } from "../packages/storage-node/src/snapshot-transfer.js";
-import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
+import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-head.js";
 import { openNodeSealEvidenceStore } from "../packages/storage-node/src/seal-evidence.js";
-import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
+import { openNodeSealVoteStore } from "../packages/storage-node/src/seal-vote.js";
+import { createNodeSnapshotQuarantineStore } from "../packages/storage-node/src/snapshot-transfer.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 // Pause only the existing registered, context-bound seal request. The actual
 // codec, signer, cryptography, floors and native reservations remain intact.
@@ -151,8 +152,12 @@ afterEach(async () => {
 	directories.clear();
 });
 
-export async function createDisposableNativeFixture() {
-	const catalog = openTrustedBlueprintCatalog({ catalogDirectory: required(process.env.SHIPPING_CHAT_CATALOG_DIR) });
+/**
+ *
+ */
+function disposableNativeFixture() {
+	const catalogDirectory = shippingChatCatalogDirectory(directories);
+	const catalog = openTrustedBlueprintCatalog({ catalogDirectory });
 	expect(catalog.blueprintDigests).toHaveLength(1);
 	const blueprintDigest = required(catalog.blueprintDigests[0]);
 	const directory = mkdtempSync(join(tmpdir(), "r11-disposable-owned-"));
@@ -290,7 +295,7 @@ export async function createDisposableNativeFixture() {
 	) => ({
 		directory,
 		accountFilename,
-		catalogDirectory: required(process.env.SHIPPING_CHAT_CATALOG_DIR),
+		catalogDirectory,
 		disposableSessionProfile: limits,
 		selector: { ...selector },
 		creatorInvite: invite,
@@ -342,6 +347,9 @@ export async function createDisposableNativeFixture() {
 	};
 }
 
+export function createDisposableNativeFixture(): Promise<ReturnType<typeof disposableNativeFixture>> {
+	return new Promise((resolve) => resolve(disposableNativeFixture()));
+}
 async function unguardedAliasesRefuse(
 	directory: string,
 	selector: V3RoomLocalSessionSelector,
@@ -403,7 +411,7 @@ async function unguardedAliasesRefuse(
 		} finally {
 			await unexpected?.close();
 		}
-		expect(ownedImage(directory)).toEqual(before);
+		expect(Buffer.compare(ownedImage(directory), before)).toBe(0);
 		expect(logicalDatabaseImage(accountFilename)).toEqual(accountBefore);
 	}
 }
@@ -524,7 +532,7 @@ it("R11 disposable: restoring old owned files cannot reactivate a retired incarn
 	const restored = ownedImage(f.directory);
 	const restoredHost = createNodeV3RoomStorageHost(f.options);
 	await expect(restoredHost.acquireLocalSession({ kind: "reopen", selector })).rejects.toThrow();
-	expect(ownedImage(f.directory)).toEqual(restored);
+	expect(Buffer.compare(ownedImage(f.directory), restored)).toBe(0);
 	expect(logicalDatabaseImage(f.accountFilename)).toEqual(accountBefore);
 	expect(f.account.inspectDisposableSessions()).toEqual(sessionsBefore);
 	await expect(selected.lease.signing.signRequest({} as never)).rejects.toThrow();
@@ -564,6 +572,41 @@ it("R11 disposable: pending publication prevents terminal fencing while normal p
 	await expect(f.host.acquireLocalSession({ kind: "reopen", selector })).rejects.toThrow();
 }, 60000);
 
+it("R11 disposable: another object’s issuance retirement before-image prevents cleanup before the account fence", async () => {
+	const f = await createDisposableNativeFixture();
+	const selected = await f.material("foreign-retirement");
+	const active = await f.open(selected);
+	await active.room.issue(message("owned"));
+	const selector = { ...control(active.room).selector };
+	const files = readdirSync(f.directory).filter((name) => name.endsWith(".drp-issuance-v1.sqlite"));
+	expect(files).toHaveLength(1);
+	const file = join(f.directory, required(files[0]));
+	const db = new DatabaseSync(file);
+	try {
+		db.prepare("INSERT INTO retirement_plan_before(object_id, record) VALUES (?, ?)").run(
+			"creator:foreign",
+			encodeCanonical({ unrelated: true })
+		);
+	} finally {
+		db.close();
+	}
+	const before = logicalDatabaseImage(f.accountFilename);
+	await expect(control(active.room).retire()).rejects.toThrow("LOCAL_SESSION_FOREIGN_PROTECTED_SCOPE");
+	expect(logicalDatabaseImage(f.accountFilename)).toEqual(before);
+	expect(f.account.inspectDisposableSessions().find((row) => row.slot === selector.slot)).toMatchObject({
+		...selector,
+		status: "active",
+	});
+	const retained = new DatabaseSync(file, { readOnly: true });
+	try {
+		expect(retained.prepare("SELECT object_id FROM retirement_plan_before").all()).toEqual([
+			{ object_id: "creator:foreign" },
+		]);
+	} finally {
+		retained.close();
+	}
+}, 60_000);
+
 it("R11 disposable: uncovered native custody and caller-authored disposition refuse before effects while admitted gameplay remains usable", async () => {
 	const f = await createDisposableNativeFixture(),
 		selected = await f.material("uncovered-native"),
@@ -575,7 +618,7 @@ it("R11 disposable: uncovered native custody and caller-authored disposition ref
 		const accountBefore = logicalDatabaseImage(f.accountFilename),
 			ownedBefore = ownedImage(f.directory),
 			stateBefore = encodeCanonical(active.room.projection());
-		await expect(active.lease.retire({ join: async () => undefined, disposition: {} })).rejects.toThrow(
+		await expect(active.lease.retire({ join: () => Promise.resolve(), disposition: {} })).rejects.toThrow(
 			"LOCAL_SESSION_PROTOCOL_DISPOSITION_REQUIRED"
 		);
 		await expect(control(active.room).retire()).rejects.toThrow();
@@ -761,16 +804,6 @@ it.each([
 			target: "node22",
 			absWorkingDir: main,
 			nodePaths: [join(main, "node_modules")],
-			alias: {
-				...aliases,
-				"@ts-drp/storage/snapshot-transfer": join(main, "packages/storage/src/snapshot-transfer.ts"),
-				"@ts-drp/canonical": join(main, "packages/canonical/src/index.ts"),
-				"@ts-drp/blueprint-catalog": join(main, "packages/blueprint-catalog/src/index.ts"),
-				"@ts-drp/protocol-v3/internal/owned-signing-request": join(
-					candidate,
-					"packages/protocol-v3/src/internal/owned-signing-request.ts"
-				),
-			},
 			plugins: [
 				{
 					name: "existing-native-child-source-routing",
@@ -785,6 +818,9 @@ it.each([
 								!args.importer.startsWith(candidate + "/")
 							)
 								return;
+							// esbuild's alias option also rewrites subpaths (canonical/exact would
+							// resolve below index.ts). Route only exact source aliases here.
+							if (Object.hasOwn(aliases, args.path)) return { path: aliases[args.path] };
 							const resolved = await builder.resolve(args.path, {
 								kind: args.kind,
 								resolveDir: dirname(resolve(main, relative(candidate, args.importer))),

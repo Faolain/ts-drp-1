@@ -5,6 +5,9 @@ import { createBrowserDurableLiveJournalStore } from "../../../packages/storage-
 // Factory boundary only: the shared scenario still installs and authenticates
 // all bytes through the original native owners. No database images are copied.
 const directories = new Set<string>();
+/**
+ *
+ */
 export function tmpdir(): string {
 	return "/r8-native-completion";
 }
@@ -13,13 +16,19 @@ export function mkdtempSync(prefix: string): string {
 	directories.add(directory);
 	return directory;
 }
-export async function createFixtureAheStore(input: { filename: string }) {
+export async function createFixtureAheStore(input: {
+	filename: string;
+}): ReturnType<typeof createBrowserAheDurableStore> {
 	return createBrowserAheDurableStore({ databaseName: input.filename });
 }
-export async function createFixtureIssuanceStore(input: { primaryFilename: string }) {
+export async function createFixtureIssuanceStore(input: {
+	primaryFilename: string;
+}): ReturnType<typeof createBrowserDurableIssuanceStore> {
 	return createBrowserDurableIssuanceStore({ primaryDatabaseName: input.primaryFilename });
 }
-export async function createFixtureJournalStore(input: { primaryFilename: string }) {
+export async function createFixtureJournalStore(input: {
+	primaryFilename: string;
+}): ReturnType<typeof createBrowserDurableLiveJournalStore> {
 	return createBrowserDurableLiveJournalStore({ primaryDatabaseName: input.primaryFilename });
 }
 export async function removeFixtureDirectory(directory: string): Promise<void> {
@@ -32,9 +41,9 @@ export async function removeFixtureDirectory(directory: string): Promise<void> {
 			return [
 				new Promise<void>((resolve, reject) => {
 					const deletion = indexedDB.deleteDatabase(name);
-					deletion.onsuccess = () => resolve();
-					deletion.onerror = () => reject(deletion.error);
-					deletion.onblocked = () => reject(new Error("NATIVE_FIXTURE_DATABASE_OWNER_NOT_JOINED"));
+					deletion.onsuccess = (): void => resolve();
+					deletion.onerror = (): void => reject(deletion.error);
+					deletion.onblocked = (): void => reject(new Error("NATIVE_FIXTURE_DATABASE_OWNER_NOT_JOINED"));
 				}),
 			];
 		})

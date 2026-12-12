@@ -5,7 +5,6 @@ import {
 	type DurableIssueScope,
 } from "@ts-drp/issuance-store";
 import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
-// eslint-disable-next-line import/no-unresolved -- Workspace subpath resolves after the required package build.
 import { CREATOR_ISSUANCE_RETIREMENT_UNAVAILABLE } from "@ts-drp/protocol-v3/creator-issuance-retirement";
 
 import { openGenuineCreatorAdoptionFixture } from "../phase-6a-v3/creator-adoption-contract.js";
@@ -15,7 +14,8 @@ import {
 } from "../phase-6b-d110c-a/repeat-close-contract.js";
 
 export const D110C_0C1B_RED_TOKEN = "D110C_0C1B_COMMITTED_ISSUANCE_RECOVERY_REQUIRED" as const;
-export const D110C_0C1B_PREBOUND_REFUSAL = "creator snapshot export failed: not-active" as const;
+export const D110C_0C1B_PREBOUND_REFUSAL =
+	"creator snapshot export failed: not-active: v3 blueprint fold requires live recovery" as const;
 export const D110C_0C1B_UNBOUND_REFUSAL = "D110C_A_CLOSE_BIND_FAILED:CREATOR_CLOSE_UNAVAILABLE" as const;
 
 interface Deferred {
@@ -123,8 +123,12 @@ function assertCommittedFailure(
  */
 export async function proveD110c0c1bCommittedIssuanceRecovery(): Promise<D110c0c1bRedEvidence> {
 	let armed = false;
-	let entered = deferred();
-	let release = deferred();
+	const entered = deferred();
+	const release = deferred();
+	const signing = deferred();
+	const permitSignature = deferred();
+	let issued!: Promise<Readonly<Record<string, unknown>>>;
+	let priorOutbox!: readonly DurableIssuanceOutboxRecord[];
 	const journalWriteDelegated = false;
 	let captured: CapturedCommittedFailure | undefined;
 	let repeatCloseError: string | undefined;
@@ -135,6 +139,7 @@ export async function proveD110c0c1bCommittedIssuanceRecovery(): Promise<D110c0c
 	let secondIssueRowDelta: number | undefined;
 	const decorateLiveJournalStore = (store: DurableLiveJournalStore): DurableLiveJournalStore =>
 		Object.freeze({
+			...store,
 			appendAccepted: async (input) => {
 				if (!armed || input.sourceKind !== "local-issued") return store.appendAccepted(input);
 				armed = false;
@@ -142,11 +147,6 @@ export async function proveD110c0c1bCommittedIssuanceRecovery(): Promise<D110c0c
 				await release.promise;
 				throw new TypeError("D110C_0C1B_INJECTED_JOURNAL_REJECTION");
 			},
-			close: () => store.close(),
-			installEpochAnchor: (input) => store.installEpochAnchor(input),
-			installGenesis: (input) => store.installGenesis(input),
-			readiness: (input) => store.readiness(input),
-			readPage: (input) => store.readPage(input),
 		});
 
 	let fixture: D110cARepeatCloseFixture | undefined;
@@ -177,7 +177,7 @@ export async function proveD110c0c1bCommittedIssuanceRecovery(): Promise<D110c0c
 				secondIssueRowDelta = after.length - before.length;
 				const recovered = await recoverCurrentSuccessor();
 				if (recovered.ok !== true || recovered.handle === null || typeof recovered.handle !== "object") {
-					throw new TypeError("D110C_0C1B_RECOVERY_FAILED");
+					throw new TypeError(`D110C_0C1B_RECOVERY_FAILED:${String(recovered.detail)}:${String(recovered.cause)}`);
 				}
 				const recoveredPlane = recovered.handle as typeof plane;
 				const target = captured?.after.filter(
@@ -195,27 +195,45 @@ export async function proveD110c0c1bCommittedIssuanceRecovery(): Promise<D110c0c
 				});
 				recoveredSequenceDelta = Number(recoveredIssue.authorSequence) - target.commit.authorSequence;
 			},
-			beforeRepeatClose: async ({ issuanceScope, issuanceStore, plane, signRegisteredVertexDigest }) => {
-				const before = await issuanceStore.readOutboxPage({ limit: 128, scope: issuanceScope });
-				entered = deferred();
-				release = deferred();
+			// Queue the genuine issue at its signing barrier. Bind the close handle
+			// before the signature can commit, then hold journal admission until close.
+			beforeRepeatCloseBinding: async ({ issuanceScope, issuanceStore, plane, signRegisteredVertexDigest }) => {
+				priorOutbox = await issuanceStore.readOutboxPage({ limit: 128, scope: issuanceScope });
 				armed = true;
-				const issued = plane.issueLocal({
+				issued = plane.issueLocal({
 					operations: Object.freeze([
 						Object.freeze({ logicalTime: 42, operation: Object.freeze({ action: "add", value: 19 }) }),
 					]),
-					signRegisteredVertexDigest,
+					signRegisteredVertexDigest: async (digest, request) => {
+						signing.resolve();
+						await permitSignature.promise;
+						return signRegisteredVertexDigest(digest, request);
+					},
 				});
-				await entered.promise;
+				await Promise.race([
+					signing.promise,
+					issued.then((result) => {
+						throw new TypeError(`D110C_0C1B_SIGNATURE_NOT_REACHED:${JSON.stringify(result)}`);
+					}),
+				]);
+			},
+			beforeRepeatClose: async ({ issuanceScope, issuanceStore }) => {
+				permitSignature.resolve();
+				await Promise.race([
+					entered.promise,
+					issued.then((result) => {
+						throw new TypeError(`D110C_0C1B_JOURNAL_NOT_REACHED:${JSON.stringify(result)}`);
+					}),
+				]);
 				const completed = (async (): Promise<Readonly<Record<string, unknown>>> => {
 					const issue = await issued;
 					const after = await issuanceStore.readOutboxPage({ limit: 128, scope: issuanceScope });
-					captured = Object.freeze({ after, before, issue, scope: issuanceScope });
+					captured = Object.freeze({ after, before: priorOutbox, issue, scope: issuanceScope });
 					return issue;
 				})();
 				return Object.freeze({ completed, release: () => release.resolve() });
 			},
-			creator: Object.freeze({ decorateLiveJournalStore }),
+			creator: Object.freeze({ decorateLiveJournalStore, nativeAheOwner: true }),
 			retainedControls: false,
 		});
 
@@ -260,6 +278,8 @@ export async function proveD110c0c1bCommittedIssuanceRecovery(): Promise<D110c0c
 		}
 		return assertCommittedFailure(captured, journalWriteDelegated);
 	} finally {
+		permitSignature.resolve();
+		release.resolve();
 		await fixture?.close();
 	}
 }
@@ -277,11 +297,7 @@ export async function proveD110c0c1bUnknownIssuanceOutcome(): Promise<D110c0c1bU
 	let pendingRowDelta: number | undefined;
 	const decorateIssuanceStore = (store: DurableIssuanceStore): DurableIssuanceStore =>
 		Object.freeze({
-			close: () => store.close(),
-			compareAndMarkOutboxPublished: (input) => store.compareAndMarkOutboxPublished(input),
-			readIssued: (scope, authorSequence) => store.readIssued(scope, authorSequence),
-			readLineage: (scope) => store.readLineage(scope),
-			readOutboxPage: (input) => store.readOutboxPage(input),
+			...store,
 			transactIssue: async (scope, buildAndSign) => {
 				const commit = await store.transactIssue(scope, buildAndSign);
 				if (!armed) return commit;

@@ -1,27 +1,34 @@
 import "fake-indexeddb/auto";
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type {
+	DurableIssuanceStore,
+	DurableIssueCommit,
+	SettlementPlan,
+	SettlementPlanEntry,
+	SettlementSourceContext,
+} from "@ts-drp/issuance-store";
+import {
+	closeIssuanceRetirementProtectedRecords,
+	encodeIssuanceRetirementControl,
+	ISSUANCE_RETIREMENT_LIMITS,
+	issuanceRetirementCommitRows,
+	issuanceRetirementImage,
+	issuanceRetirementPlanRewriteResourceForSizing,
+	issuanceRetirementPreparationWithPlanRewrite,
+	reconstructIssuanceRetirementSourceRows,
+} from "@ts-drp/issuance-store/maintenance";
+import { build } from "esbuild";
+import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { spawn } from "node:child_process";
-import { build } from "esbuild";
-import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { afterEach, describe, expect, it } from "vitest";
-import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
-import {
-	closeIssuanceRetirementProtectedRecords,
-	durableIssuancePruningMaintenanceForStore,
-	ISSUANCE_RETIREMENT_LIMITS,
-	issuanceRetirementPreparationWithPlanRewrite,
-	issuanceRetirementCommitRows,
-	issuanceRetirementImage,
-	encodeIssuanceRetirementControl,
-	issuanceRetirementPlanRewriteResourceForSizing,
-	reconstructIssuanceRetirementSourceRows,
-} from "@ts-drp/issuance-store/maintenance";
-import { createNodeDurableIssuanceStore } from "../src/issuance.js";
-import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
+
+import { retirementMaintenanceForStore } from "./issuance-retirement-maintenance.js";
 import { d109bIssue, d109bPruningInput } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
+import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
+import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 
 const directories: string[] = [];
 const stores: DurableIssuanceStore[] = [];
@@ -63,9 +70,9 @@ it("SQLite SIGKILL reopens exact prepared-old or completed-new at every rewrite 
 		let store = createNodeDurableIssuanceStore({ primaryFilename });
 		stores.push(store);
 		await seed(store);
-		const owner = durableIssuancePruningMaintenanceForStore(store)!;
-		const read = await owner.acquireRetirementControl!({ objectId: scope.objectId });
-		const source = await owner.readBoundedRecoveryCensus!({
+		const owner = retirementMaintenanceForStore(store);
+		const read = await owner.acquireRetirementControl({ objectId: scope.objectId });
+		const source = await owner.readBoundedRecoveryCensus({
 			objectId: scope.objectId,
 			limits: ISSUANCE_RETIREMENT_LIMITS,
 		});
@@ -101,8 +108,9 @@ it("SQLite SIGKILL reopens exact prepared-old or completed-new at every rewrite 
 		});
 		let checkpointed = false,
 			stderr = "";
-		child.stderr!.setEncoding("utf8");
-		child.stderr!.on("data", (data) => {
+		if (child.stderr === null) throw new Error("rewrite child stderr pipe is missing");
+		child.stderr.setEncoding("utf8");
+		child.stderr.on("data", (data) => {
 			stderr += data;
 		});
 		await new Promise<void>((resolve, reject) => {
@@ -129,9 +137,9 @@ it("SQLite SIGKILL reopens exact prepared-old or completed-new at every rewrite 
 		});
 		store = createNodeDurableIssuanceStore({ primaryFilename });
 		stores.push(store);
-		const reopened = durableIssuancePruningMaintenanceForStore(store)!;
-		const observed = await reopened.acquireRetirementControl!({ objectId: scope.objectId });
-		const census = await reopened.readBoundedRecoveryCensus!({
+		const reopened = retirementMaintenanceForStore(store);
+		const observed = await reopened.acquireRetirementControl({ objectId: scope.objectId });
+		const census = await reopened.readBoundedRecoveryCensus({
 			objectId: scope.objectId,
 			limits: ISSUANCE_RETIREMENT_LIMITS,
 		});
@@ -146,7 +154,8 @@ it("SQLite SIGKILL reopens exact prepared-old or completed-new at every rewrite 
 			issuanceRetirementImage(committed ? target : source.rows, scope.objectId).imageDigest
 		);
 		// The side row commits atomically with the control: present exactly after a committed digest rewrite.
-		const before = await reopened.readRetirementPlanBefore!({ objectId: scope.objectId });
+		if (reopened.readRetirementPlanBefore === undefined) throw new TypeError("retirement plan reader is unavailable");
+		const before = await reopened.readRetirementPlanBefore({ objectId: scope.objectId });
 		if (committed && floorEpoch !== undefined) {
 			expect(before, edge).toBeInstanceOf(Uint8Array);
 			expect(reconstructIssuanceRetirementSourceRows(observed.control, p, census.rows, before), edge).toEqual(
@@ -157,10 +166,15 @@ it("SQLite SIGKILL reopens exact prepared-old or completed-new at every rewrite 
 	}
 }, 120_000);
 const scope = { objectId: "rewrite-room", author: "writer" };
-/** Rows 0..4 with completed rebase entries 0 -> 1, 1 -> 2, 2 -> 3 and fence 4. A completed
+/**
+ * Rows 0..4 with completed rebase entries 0 -> 1, 1 -> 2, 2 -> 3 and fence 4. A completed
  * entry is custody while its source is held, so the retirement rewrite drops only the
- * entries whose sources the authenticated prefix pruner already removed (through `pruned`). */
-async function seed(store: DurableIssuanceStore, pruned = 0) {
+ * entries whose sources the authenticated prefix pruner already removed (through `pruned`).
+ * @param store - The store to seed.
+ * @param pruned - Last author sequence to remove before retirement.
+ * @returns The initial settlement plan before rewriting.
+ */
+async function seed(store: DurableIssuanceStore, pruned = 0): Promise<SettlementPlan> {
 	const commits: DurableIssueCommit[] = [];
 	for (let epoch = 0; epoch < 5; epoch++) commits.push(await d109bIssue(store, scope, epoch));
 	const contextBytes = encodeCanonical({ historicalSource: "mechanical-custody-fixture" });
@@ -176,17 +190,25 @@ async function seed(store: DurableIssuanceStore, pruned = 0) {
 		entries: [0, 1, 2].map((sequence) => ({
 			sourceContextDigest: context.digest,
 			sourceSequence: sequence,
-			sourceDigest: commits[sequence]!.envelope.digest,
+			sourceDigest: commits[sequence].envelope.digest,
 			disposition: "rebase" as const,
 			replacementSequence: sequence + 1,
 		})),
 	};
 	await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan });
-	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
+	const maintenance = retirementMaintenanceForStore(store);
 	await maintenance.pruneAuthenticatedSettledPrefix(
 		d109bPruningInput(await maintenance.inspectPruningState(scope), 3, pruned)
 	);
 	return plan;
+}
+
+function context(kind: string): SettlementSourceContext {
+	const exactCanonicalContextBytes = encodeCanonical({ kind });
+	return {
+		digest: hashDomain("ts-drp/settlement-source-context/v1", exactCanonicalContextBytes),
+		exactCanonicalContextBytes,
+	};
 }
 
 describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (backend) => {
@@ -195,7 +217,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		directories.push(directory);
 		const primaryFilename = join(directory, "primary.sqlite"),
 			primaryDatabaseName = `terminal-proof-${crypto.randomUUID()}`;
-		const open = () =>
+		const open = (): DurableIssuanceStore | Promise<DurableIssuanceStore> =>
 			backend === "sqlite"
 				? createNodeDurableIssuanceStore({ primaryFilename })
 				: createBrowserDurableIssuanceStore({ primaryDatabaseName });
@@ -203,13 +225,6 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		stores.push(store);
 		const commits: DurableIssueCommit[] = [];
 		for (let epoch = 0; epoch < 5; epoch++) commits.push(await d109bIssue(store, scope, epoch, epoch !== 0));
-		const context = (kind: string) => {
-			const exactCanonicalContextBytes = encodeCanonical({ kind });
-			return {
-				digest: hashDomain("ts-drp/settlement-source-context/v1", exactCanonicalContextBytes),
-				exactCanonicalContextBytes,
-			};
-		};
 		const source = context("mechanical-source"),
 			proof = context("mechanical-completion");
 		const before = {
@@ -219,7 +234,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			entries: [
 				{
 					sourceSequence: 0,
-					sourceDigest: commits[0]!.envelope.digest,
+					sourceDigest: commits[0].envelope.digest,
 					sourceContextDigest: source.digest,
 					sourceResolutionDigest: proof.digest,
 					disposition: "committed" as const,
@@ -229,11 +244,11 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			sourceContexts: [source, proof].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 		};
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan: before });
-		const retire = async () => {
-			const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-			const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+		const retire = async (): Promise<void> => {
+			const maintenance = retirementMaintenanceForStore(store);
+			const read = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 			try {
-				const native = await maintenance.readBoundedRecoveryCensus!({
+				const native = await maintenance.readBoundedRecoveryCensus({
 					objectId: scope.objectId,
 					limits: ISSUANCE_RETIREMENT_LIMITS,
 				});
@@ -257,15 +272,16 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 					},
 					native.rows
 				);
-				if (p.planRewrite !== undefined)
-					expect(encodeCanonical(p.planRewrite).byteLength).toBeLessThanOrEqual(
-						issuanceRetirementPlanRewriteResourceForSizing(native.rows.plans)!.byteLength
-					);
+				if (p.planRewrite !== undefined) {
+					const resource = issuanceRetirementPlanRewriteResourceForSizing(native.rows.plans);
+					if (resource === undefined) throw new Error("missing resource bound for prepared plan rewrite");
+					expect(encodeCanonical(p.planRewrite).byteLength).toBeLessThanOrEqual(resource.byteLength);
+				}
 				await read.prepareFence(p);
 			} finally {
 				await read.release();
 			}
-			const prepared = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+			const prepared = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 			try {
 				await prepared.commitPrepared();
 			} finally {
@@ -274,7 +290,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		};
 		await expect(retire()).rejects.toThrow("pending publication is unprotected");
 		expect((await store.readOutboxPage({ scope, limit: 1 }))[0]?.publishState).toBe("pending");
-		await store.compareAndMarkOutboxPublished({ scope, authorSequence: 0, digest: commits[0]!.envelope.digest });
+		await store.compareAndMarkOutboxPublished({ scope, authorSequence: 0, digest: commits[0].envelope.digest });
 		await retire();
 		expect(await store.readSettlementPlan(scope)).toEqual(before);
 		// An independent current write changes the exact target image. Durable
@@ -286,7 +302,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		store = await open();
 		stores.push(store);
 		expect(await store.readSettlementPlan(scope)).toEqual({ ...before, revision: 1 });
-		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
+		const maintenance = retirementMaintenanceForStore(store);
 		await maintenance.pruneAuthenticatedSettledPrefix(
 			d109bPruningInput(await maintenance.inspectPruningState(scope), 3, 0)
 		);
@@ -310,19 +326,19 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		stores.push(store);
 		const commits: DurableIssueCommit[] = [];
 		for (let epoch = 0; epoch < 5; epoch++) commits.push(await d109bIssue(store, scope, epoch));
-		const entry = (sequence: number) => ({
+		const entry = (sequence: number): SettlementPlanEntry => ({
 			sourceSequence: sequence,
-			sourceDigest: commits[sequence]!.envelope.digest,
+			sourceDigest: commits[sequence].envelope.digest,
 			disposition: "rebase" as const,
 			replacementSequence: sequence + 1,
 		});
 		const before = { scope, revision: 0, fenceSequence: 4, entries: [entry(0), entry(1)] };
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan: before });
-		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-		const retire = async () => {
-			const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+		const maintenance = retirementMaintenanceForStore(store);
+		const retire = async (): Promise<void> => {
+			const read = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 			try {
-				const native = await maintenance.readBoundedRecoveryCensus!({
+				const native = await maintenance.readBoundedRecoveryCensus({
 					objectId: scope.objectId,
 					limits: ISSUANCE_RETIREMENT_LIMITS,
 				});
@@ -344,7 +360,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			} finally {
 				await read.release();
 			}
-			const prepared = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+			const prepared = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 			try {
 				await prepared.commitPrepared();
 			} finally {
@@ -388,7 +404,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		directories.push(directory);
 		const primaryFilename = join(directory, "primary.sqlite"),
 			primaryDatabaseName = `fenceless-${crypto.randomUUID()}`;
-		const open = () =>
+		const open = (): DurableIssuanceStore | Promise<DurableIssuanceStore> =>
 			backend === "sqlite"
 				? createNodeDurableIssuanceStore({ primaryFilename })
 				: createBrowserDurableIssuanceStore({ primaryDatabaseName });
@@ -396,13 +412,6 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		stores.push(store);
 		const commits: DurableIssueCommit[] = [];
 		for (let epoch = 0; epoch < 5; epoch++) commits.push(await d109bIssue(store, scope, epoch));
-		const context = (kind: string) => {
-			const exactCanonicalContextBytes = encodeCanonical({ kind });
-			return {
-				digest: hashDomain("ts-drp/settlement-source-context/v1", exactCanonicalContextBytes),
-				exactCanonicalContextBytes,
-			};
-		};
 		const source = context("fenceless-source"),
 			proof = context("fenceless-completion");
 		// A custody-born plan for a fully removed author: no Writer grant, no FENCE.
@@ -413,7 +422,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			entries: [
 				{
 					sourceSequence: 0,
-					sourceDigest: commits[0]!.envelope.digest,
+					sourceDigest: commits[0].envelope.digest,
 					sourceContextDigest: source.digest,
 					sourceResolutionDigest: proof.digest,
 					disposition: "committed" as const,
@@ -423,11 +432,11 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			sourceContexts: [source, proof].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 		};
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan });
-		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-		const retire = async (expectProtected: boolean) => {
-			const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+		const maintenance = retirementMaintenanceForStore(store);
+		const retire = async (expectProtected: boolean): Promise<void> => {
+			const read = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 			try {
-				const native = await maintenance.readBoundedRecoveryCensus!({
+				const native = await maintenance.readBoundedRecoveryCensus({
 					objectId: scope.objectId,
 					limits: ISSUANCE_RETIREMENT_LIMITS,
 				});
@@ -448,7 +457,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			} finally {
 				await read.release();
 			}
-			const prepared = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+			const prepared = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 			try {
 				await prepared.commitPrepared();
 			} finally {
@@ -470,7 +479,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		directories.push(directory);
 		const primaryFilename = join(directory, "primary.sqlite"),
 			primaryDatabaseName = `fenceless-neg-${crypto.randomUUID()}`;
-		const open = () =>
+		const open = (): DurableIssuanceStore | Promise<DurableIssuanceStore> =>
 			backend === "sqlite"
 				? createNodeDurableIssuanceStore({ primaryFilename })
 				: createBrowserDurableIssuanceStore({ primaryDatabaseName });
@@ -478,13 +487,6 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		stores.push(store);
 		const commits: DurableIssueCommit[] = [];
 		for (let epoch = 0; epoch < 5; epoch++) commits.push(await d109bIssue(store, scope, epoch));
-		const context = (kind: string) => {
-			const exactCanonicalContextBytes = encodeCanonical({ kind });
-			return {
-				digest: hashDomain("ts-drp/settlement-source-context/v1", exactCanonicalContextBytes),
-				exactCanonicalContextBytes,
-			};
-		};
 		const [source, sibling, proof] = [context("s0"), context("s1"), context("p0")];
 		const plan = {
 			scope,
@@ -493,7 +495,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			entries: [
 				{
 					sourceSequence: 0,
-					sourceDigest: commits[0]!.envelope.digest,
+					sourceDigest: commits[0].envelope.digest,
 					sourceContextDigest: source.digest,
 					sourceResolutionDigest: proof.digest,
 					disposition: "committed" as const,
@@ -501,7 +503,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 				},
 				{
 					sourceSequence: 1,
-					sourceDigest: commits[1]!.envelope.digest,
+					sourceDigest: commits[1].envelope.digest,
 					sourceContextDigest: sibling.digest,
 					disposition: "manual-review" as const,
 					replacementSequence: null,
@@ -510,10 +512,10 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			sourceContexts: [source, sibling, proof].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 		};
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan });
-		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-		const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+		const maintenance = retirementMaintenanceForStore(store);
+		const read = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 		try {
-			const native = await maintenance.readBoundedRecoveryCensus!({
+			const native = await maintenance.readBoundedRecoveryCensus({
 				objectId: scope.objectId,
 				limits: ISSUANCE_RETIREMENT_LIMITS,
 			});
@@ -538,7 +540,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		directories.push(directory);
 		const primaryFilename = join(directory, "primary.sqlite"),
 			primaryDatabaseName = `abandoned-${crypto.randomUUID()}`;
-		const open = () =>
+		const open = (): DurableIssuanceStore | Promise<DurableIssuanceStore> =>
 			backend === "sqlite"
 				? createNodeDurableIssuanceStore({ primaryFilename })
 				: createBrowserDurableIssuanceStore({ primaryDatabaseName });
@@ -546,13 +548,6 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		stores.push(store);
 		const commits: DurableIssueCommit[] = [];
 		for (let epoch = 0; epoch < 5; epoch++) commits.push(await d109bIssue(store, scope, epoch, epoch !== 0));
-		const context = (kind: string) => {
-			const exactCanonicalContextBytes = encodeCanonical({ kind });
-			return {
-				digest: hashDomain("ts-drp/settlement-source-context/v1", exactCanonicalContextBytes),
-				exactCanonicalContextBytes,
-			};
-		};
 		const [source, expiry, sibling] = [
 			context("abandoned-source"),
 			context("abandoned-expiry"),
@@ -566,21 +561,21 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			entries: [
 				{
 					sourceSequence: 0,
-					sourceDigest: commits[0]!.envelope.digest,
+					sourceDigest: commits[0].envelope.digest,
 					sourceContextDigest: source.digest,
 					disposition: "manual-review" as const,
 					replacementSequence: null,
 				},
 				{
 					sourceSequence: 1,
-					sourceDigest: commits[1]!.envelope.digest,
+					sourceDigest: commits[1].envelope.digest,
 					sourceContextDigest: sibling.digest,
 					disposition: "manual-review" as const,
 					replacementSequence: null,
 				},
 				{
 					sourceSequence: 2,
-					sourceDigest: commits[2]!.envelope.digest,
+					sourceDigest: commits[2].envelope.digest,
 					sourceContextDigest: sibling.digest,
 					disposition: "expire" as const,
 					replacementSequence: null,
@@ -589,11 +584,11 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			sourceContexts: [source, sibling].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 		};
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan: reviewed });
-		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-		const protectedNow = async () => {
-			const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+		const maintenance = retirementMaintenanceForStore(store);
+		const protectedNow = async (): Promise<number[]> => {
+			const read = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 			try {
-				const native = await maintenance.readBoundedRecoveryCensus!({
+				const native = await maintenance.readBoundedRecoveryCensus({
 					objectId: scope.objectId,
 					limits: ISSUANCE_RETIREMENT_LIMITS,
 				});
@@ -607,10 +602,10 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 				await read.release();
 			}
 		};
-		const retire = async () => {
-			const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+		const retire = async (): Promise<void> => {
+			const read = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 			try {
-				const native = await maintenance.readBoundedRecoveryCensus!({
+				const native = await maintenance.readBoundedRecoveryCensus({
 					objectId: scope.objectId,
 					limits: ISSUANCE_RETIREMENT_LIMITS,
 				});
@@ -630,7 +625,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			} finally {
 				await read.release();
 			}
-			const prepared = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+			const prepared = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 			try {
 				await prepared.commitPrepared();
 			} finally {
@@ -643,9 +638,9 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			...reviewed,
 			revision: 1,
 			entries: [
-				{ ...reviewed.entries[0]!, disposition: "expire" as const, sourceResolutionDigest: expiry.digest },
-				reviewed.entries[1]!,
-				reviewed.entries[2]!,
+				{ ...reviewed.entries[0], disposition: "expire" as const, sourceResolutionDigest: expiry.digest },
+				reviewed.entries[1],
+				reviewed.entries[2],
 			],
 			sourceContexts: [source, expiry, sibling].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 		};
@@ -666,7 +661,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			scope,
 			revision: 2,
 			fenceSequence: null,
-			entries: [abandoned.entries[0]!],
+			entries: [abandoned.entries[0]],
 			sourceContexts: [source, expiry].sort((a, b) => Buffer.compare(a.digest, b.digest)),
 		};
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: 1, plan: only });
@@ -687,7 +682,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		directories.push(directory);
 		const primaryFilename = join(directory, "primary.sqlite"),
 			primaryDatabaseName = `exclusive-${crypto.randomUUID()}`;
-		const open = () =>
+		const open = (): DurableIssuanceStore | Promise<DurableIssuanceStore> =>
 			backend === "sqlite"
 				? createNodeDurableIssuanceStore({ primaryFilename })
 				: createBrowserDurableIssuanceStore({ primaryDatabaseName });
@@ -695,17 +690,10 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		stores.push(store);
 		const commits: DurableIssueCommit[] = [];
 		for (let epoch = 0; epoch < 3; epoch++) commits.push(await d109bIssue(store, scope, epoch, epoch === 1));
-		const context = (kind: string) => {
-			const exactCanonicalContextBytes = encodeCanonical({ kind });
-			return {
-				digest: hashDomain("ts-drp/settlement-source-context/v1", exactCanonicalContextBytes),
-				exactCanonicalContextBytes,
-			};
-		};
 		const [source, expiry] = [context("exclusive-source"), context("exclusive-expiry")];
-		const reviewed = (sequence: number) => ({
+		const reviewed = (sequence: number): SettlementPlanEntry => ({
 			sourceSequence: sequence,
-			sourceDigest: commits[sequence]!.envelope.digest,
+			sourceDigest: commits[sequence].envelope.digest,
 			sourceContextDigest: source.digest,
 			disposition: "manual-review" as const,
 			replacementSequence: null,
@@ -718,7 +706,7 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			sourceContexts: [source],
 		};
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: null, plan: prior });
-		const expire = (sequence: number) => ({
+		const expire = (sequence: number): SettlementPlan => ({
 			...prior,
 			revision: 1,
 			entries: prior.entries.map((entry) =>
@@ -736,11 +724,11 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		await store.transactWriteSettlementPlan({ scope, expectedRevision: 0, plan: expire(0) });
 		// Publication of an authenticated-expiry source is refused; the row stays pending.
 		await expect(
-			store.compareAndMarkOutboxPublished({ scope, authorSequence: 0, digest: commits[0]!.envelope.digest })
+			store.compareAndMarkOutboxPublished({ scope, authorSequence: 0, digest: commits[0].envelope.digest })
 		).rejects.toThrow("expiry and publication are exclusive");
 		expect((await store.readOutboxPage({ scope, limit: 1 }))[0]?.publishState).toBe("pending");
 		// Unrelated sources still publish.
-		await store.compareAndMarkOutboxPublished({ scope, authorSequence: 2, digest: commits[2]!.envelope.digest });
+		await store.compareAndMarkOutboxPublished({ scope, authorSequence: 2, digest: commits[2].envelope.digest });
 		expect((await store.readOutboxPage({ scope, limit: 3 }))[2]?.publishState).toBe("published");
 	});
 
@@ -749,20 +737,21 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		directories.push(directory);
 		const primaryFilename = join(directory, "primary.sqlite"),
 			primaryDatabaseName = `rewrite-${crypto.randomUUID()}`;
-		const open = () =>
+		const open = (): DurableIssuanceStore | Promise<DurableIssuanceStore> =>
 			backend === "sqlite"
 				? createNodeDurableIssuanceStore({ primaryFilename })
 				: createBrowserDurableIssuanceStore({ primaryDatabaseName });
 		let store = await open();
 		stores.push(store);
 		const before = await seed(store);
-		const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-		const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
-		const source = await maintenance.readBoundedRecoveryCensus!({
+		const maintenance = retirementMaintenanceForStore(store);
+		const read = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
+		const source = await maintenance.readBoundedRecoveryCensus({
 			objectId: scope.objectId,
 			limits: ISSUANCE_RETIREMENT_LIMITS,
 		});
-		const replacement = source.rows.issued.find((row) => row.authorSequence === 1)!;
+		const replacement = source.rows.issued.find((row) => row.authorSequence === 1);
+		if (replacement === undefined) throw new Error("missing replacement issue at sequence 1");
 		const protectedRecords = closeIssuanceRetirementProtectedRecords({
 			control: read.control,
 			rows: source.rows,
@@ -779,19 +768,21 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		await read.prepareFence(p);
 		await read.release();
 		expect(await store.readSettlementPlan(scope)).toEqual(before);
-		const prepared = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+		const prepared = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 		expect(prepared.image.imageDigest).toBe(source.image.imageDigest);
 		const committed = await prepared.commitPrepared();
 		await prepared.release();
 		expect(committed.completed).toEqual(p);
 		expect(committed.active).toBeNull();
 		const after = await store.readSettlementPlan(scope);
+		if (after === null) throw new Error("missing committed settlement plan");
 		expect(after).toEqual({ ...before, revision: 1, entries: before.entries.slice(1) });
-		const target = await maintenance.readBoundedRecoveryCensus!({
+		const target = await maintenance.readBoundedRecoveryCensus({
 			objectId: scope.objectId,
 			limits: ISSUANCE_RETIREMENT_LIMITS,
 		});
-		expect(target.image.imageDigest).toBe(p.planRewrite!.targetImageDigest);
+		if (p.planRewrite === undefined) throw new Error("expected a retirement plan rewrite");
+		expect(target.image.imageDigest).toBe(p.planRewrite.targetImageDigest);
 		expect(target.rows.issued).toEqual(source.rows.issued);
 		await store.close();
 		stores.splice(stores.indexOf(store), 1);
@@ -801,10 +792,10 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		await expect(
 			store.transactWriteSettlementPlan({
 				scope,
-				expectedRevision: after!.revision,
-				plan: { ...after!, revision: after!.revision + 1 },
+				expectedRevision: after.revision,
+				plan: { ...after, revision: after.revision + 1 },
 			})
-		).resolves.toEqual({ ...after!, revision: 2 });
+		).resolves.toEqual({ ...after, revision: 2 });
 	});
 	it("keeps private transition rows separate from caller census mutations and rejects preparation getters", async () => {
 		const directory = await mkdtemp(join(tmpdir(), "issuance-plan-owned-"));
@@ -814,9 +805,9 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 			: createBrowserDurableIssuanceStore({ primaryDatabaseName: `rewrite-owned-${crypto.randomUUID()}` }));
 		stores.push(store);
 		const before = await seed(store, 2);
-		const owner = durableIssuancePruningMaintenanceForStore(store)!;
-		const read = await owner.acquireRetirementControl!({ objectId: scope.objectId });
-		const census = await owner.readBoundedRecoveryCensus!({
+		const owner = retirementMaintenanceForStore(store);
+		const read = await owner.acquireRetirementControl({ objectId: scope.objectId });
+		const census = await owner.readBoundedRecoveryCensus({
 			objectId: scope.objectId,
 			limits: ISSUANCE_RETIREMENT_LIMITS,
 		});
@@ -843,11 +834,11 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		expect(getterCalls).toBe(0);
 		await read.prepareFence(preparation);
 		await read.release();
-		const prepared = await owner.acquireRetirementControl!({ objectId: scope.objectId });
+		const prepared = await owner.acquireRetirementControl({ objectId: scope.objectId });
 		// The returned census is caller-owned DATA. It is not the detached native
 		// image captured inside this one-use control or its subsequent writer.
-		census.rows.issued[1]!.canonicalPreimageBytes.fill(0);
-		census.rows.plans[0]!.entries[1]!.sourceDigest.fill(0);
+		census.rows.issued[1].canonicalPreimageBytes.fill(0);
+		census.rows.plans[0].entries[1].sourceDigest.fill(0);
 		Object.defineProperty(census.rows, "outbox", {
 			enumerable: true,
 			get() {
@@ -860,11 +851,12 @@ describe.each(["sqlite", "indexeddb"] as const)("%s atomic plan retirement", (ba
 		expect(completed.completed).toEqual(preparation);
 		const { sourceContexts: _released, ...plain } = before;
 		expect(await store.readSettlementPlan(scope)).toEqual({ ...plain, revision: 1, entries: [] });
-		const actual = await owner.readBoundedRecoveryCensus!({
+		const actual = await owner.readBoundedRecoveryCensus({
 			objectId: scope.objectId,
 			limits: ISSUANCE_RETIREMENT_LIMITS,
 		});
-		expect(actual.image.imageDigest).toBe(preparation.planRewrite!.targetImageDigest);
+		if (preparation.planRewrite === undefined) throw new Error("expected a retirement plan rewrite");
+		expect(actual.image.imageDigest).toBe(preparation.planRewrite.targetImageDigest);
 	});
 });
 
@@ -875,9 +867,9 @@ it("SQLite rereads a changed native plan under BEGIN before committing a capture
 	const store = createNodeDurableIssuanceStore({ primaryFilename });
 	stores.push(store);
 	const before = await seed(store);
-	const owner = durableIssuancePruningMaintenanceForStore(store)!;
-	const initial = await owner.acquireRetirementControl!({ objectId: scope.objectId });
-	const source = await owner.readBoundedRecoveryCensus!({
+	const owner = retirementMaintenanceForStore(store);
+	const initial = await owner.acquireRetirementControl({ objectId: scope.objectId });
+	const source = await owner.readBoundedRecoveryCensus({
 		objectId: scope.objectId,
 		limits: ISSUANCE_RETIREMENT_LIMITS,
 	});
@@ -894,7 +886,7 @@ it("SQLite rereads a changed native plan under BEGIN before committing a capture
 	);
 	await initial.prepareFence(preparation);
 	await initial.release();
-	const prepared = await owner.acquireRetirementControl!({ objectId: scope.objectId });
+	const prepared = await owner.acquireRetirementControl({ objectId: scope.objectId });
 	const expectedControl = encodeIssuanceRetirementControl(prepared.control);
 	const foreign = new DatabaseSync(`${primaryFilename}.drp-issuance-v1.sqlite`);
 	const exec = DatabaseSync.prototype.exec;

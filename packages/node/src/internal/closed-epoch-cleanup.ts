@@ -976,7 +976,7 @@ export async function createClosedEpochRetirementMetadataParticipant(
 	const preparation = input.preparation;
 	const acquire = input.acquire.bind(input);
 	const projectCompleted = input.projectCompleted?.bind(input);
-	const commitment = await releaseRetirementRead(input.initial, async () => {
+	const commitment = await releaseRetirementRead(input.initial, () => {
 		const captured =
 			input.durableCommitment ??
 			captureClosedEpochRetirementMetadataDomain(
@@ -1068,7 +1068,7 @@ function retirementEqual(left: unknown, right: unknown): boolean {
 function retirementRefusal(message: string): never {
 	throw new TypeError(`closed epoch retirement refused: ${message}`);
 }
-async function releaseRetirementRead<T>(read: { release(): Promise<void> }, action: () => Promise<T>): Promise<T> {
+async function releaseRetirementRead<T>(read: { release(): Promise<void> }, action: () => T | Promise<T>): Promise<T> {
 	let primary: unknown;
 	let failed = false;
 	let result: T | undefined;
@@ -1137,7 +1137,7 @@ export async function applyClosedEpochRetirementIntent(
 		nativeDomains.some(([roles]) => ![4, 8, 16, 32, 64, 128, 192].includes(roles))
 	)
 		retirementRefusal("native role partition");
-	const coordinatorCommitment = ahe[0]!;
+	const coordinatorCommitment = ahe[0];
 	const hex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 	for (let index = 0; index < originals.length; index++) {
 		const participant = originals[index];
@@ -1146,7 +1146,7 @@ export async function applyClosedEpochRetirementIntent(
 	}
 	const participants: readonly ClosedEpochRetirementParticipant[] = Object.freeze(
 		originals.map((participant, index) =>
-			Object.freeze({ commitment: nativeDomains[index]!, acquire: participant.acquire.bind(participant) })
+			Object.freeze({ commitment: nativeDomains[index], acquire: participant.acquire.bind(participant) })
 		)
 	);
 	const completedMatches = (control: AheRetirementControl): boolean => {
@@ -1189,7 +1189,7 @@ export async function applyClosedEpochRetirementIntent(
 		control.nominee == null;
 	const readCoordinator = async (): Promise<AheRetirementControl> => {
 		const read = await acquireCoordinator();
-		return releaseRetirementRead(read, async () => {
+		return releaseRetirementRead(read, () => {
 			const control = captureAheRetirementControl(read.control);
 			if (
 				control.objectId !== preparation.head.objectId ||
@@ -1264,7 +1264,7 @@ export async function applyClosedEpochRetirementIntent(
 		participant: ClosedEpochRetirementParticipant
 	): Promise<ClosedEpochRetirementParticipantRead["phase"]> => {
 		const read = await participant.acquire(coordinator);
-		return releaseRetirementRead(read, async () => phaseOf(participant, read));
+		return releaseRetirementRead(read, () => phaseOf(participant, read));
 	};
 	const transition = async (
 		participant: ClosedEpochRetirementParticipant,
@@ -1294,13 +1294,11 @@ export async function applyClosedEpochRetirementIntent(
 			try {
 				return { read: observed, phase: phaseOf(participant, observed) };
 			} catch (error) {
-				return releaseRetirementRead(observed, async () => {
-					throw error;
-				});
+				return releaseRetirementRead(observed, () => Promise.reject(error));
 			}
 		});
 		if (after.phase !== next || failed)
-			return releaseRetirementRead(after.read, async () => {
+			return releaseRetirementRead(after.read, () => {
 				if (failed) throw primary;
 				return retirementRefusal("native outcome is not exact new state");
 			});
@@ -1320,12 +1318,10 @@ export async function applyClosedEpochRetirementIntent(
 		try {
 			phase = phaseOf(participant, read);
 		} catch (primary) {
-			return releaseRetirementRead(read, async () => {
-				throw primary;
-			});
+			return releaseRetirementRead(read, () => Promise.reject(primary));
 		}
 		if (phase === "completed") {
-			await releaseRetirementRead(read, async () => undefined);
+			await releaseRetirementRead(read, () => Promise.resolve());
 			if (afterParticipantRelease !== undefined) await afterParticipantRelease();
 			continue;
 		}
@@ -1337,7 +1333,7 @@ export async function applyClosedEpochRetirementIntent(
 		// completion, after the full all-domain recheck and joint source proof.
 		if (phase === "old") read = await transition(participant, read, "prepare");
 		const completed = await transition(participant, read, "commit");
-		await releaseRetirementRead(completed, async () => undefined);
+		await releaseRetirementRead(completed, () => Promise.resolve());
 		if (afterParticipantRelease !== undefined) await afterParticipantRelease();
 	}
 	// Recheck every exact completed source/control after the last local commit.

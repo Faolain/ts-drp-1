@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
 
 // A player on a bad link loses a move and then loses its replay, across two epochs. The Writer's move
 // m1 is signed in epoch 0 and never reaches the creator; epoch 0 closes without it. The adjacent

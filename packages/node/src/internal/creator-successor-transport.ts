@@ -1,32 +1,33 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
-import { type SnapshotChunkProtocolPort, type SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
+import type { SnapshotChunkProtocolPort, SnapshotChunkProtocolStream } from "@ts-drp/network/snapshot-transfer";
 import type { SignRegisteredVertexDigest } from "@ts-drp/protocol-v3";
-import type {
-	OwnedIdentityChallengeAdmission,
-	OwnedSigningRequest,
-} from "@ts-drp/protocol-v3/internal/owned-signing-request";
-import { CREATOR_SUCCESSOR_TRANSPORT_LIMITS } from "@ts-drp/protocol-v3/internal/owned-signing-request";
-import { decodeCreatorReattachmentCheckpoint } from "@ts-drp/protocol-v3/creator-checkpoint";
 import {
 	CREATOR_AUTHOR_ISSUANCE_FRONTIERS_MAX_RECORD_BYTES,
 	CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES,
 } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
+import { decodeCreatorReattachmentCheckpoint } from "@ts-drp/protocol-v3/creator-checkpoint";
 import { CREATOR_ISSUANCE_RETIREMENT_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-issuance-retirement";
 import { capturePromotionArray } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
-
 import {
+	CREATOR_SUCCESSOR_TRANSPORT_LIMITS,
+	type OwnedIdentityChallengeAdmission,
+	type OwnedSigningRequest,
+} from "@ts-drp/protocol-v3/internal/owned-signing-request";
+
+import { CREATOR_CLOSE_HISTORY_MAX_BYTES } from "./creator-close-history.js";
+import { CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES } from "./creator-close-membership.js";
+import {
+	SNAPSHOT_PULL_INACTIVITY_MS,
 	SNAPSHOT_PULL_MAX_ATTEMPTS,
 	SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS,
 	SNAPSHOT_PULL_TOTAL_MS,
 	type SnapshotPeerAuthorization,
-} from "../snapshot-transfer.js";
-import { CREATOR_CLOSE_HISTORY_MAX_BYTES } from "./creator-close-history.js";
-import { CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES } from "./creator-close-membership.js";
+} from "./snapshot-pull-inactivity.js";
+
 // Imported from its import-free module, not through snapshot-transfer: this module is inside the import
-// cycle snapshot-transfer -> v3-live -> creator-adoption -> creator-successor-transport and reads the bound
+// cycle snapshot-transfer -> v3-live -> creator-adoption -> creator-successor-transport and reads bounds
 // at module top (CREATOR_MATERIAL_SESSION_IDLE_MS).
-import { SNAPSHOT_PULL_INACTIVITY_MS } from "./snapshot-pull-inactivity.js";
 
 // One bounded checkpoint plus its compact close membership. Requests keep their
 // original manifest-frame ceiling; a response additionally carries at most one

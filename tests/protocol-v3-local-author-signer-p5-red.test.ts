@@ -8,6 +8,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	realpathSync,
 	renameSync,
 	rmSync,
@@ -279,7 +280,7 @@ function diagnostics(result: ReturnType<typeof spawnSync>): string {
 }
 
 function runTsc(config: string): ReturnType<typeof spawnSync> {
-	return spawnSync("pnpm", ["exec", "tsc", "-p", config], {
+	return spawnSync("pnpm", ["exec", "drp-tsc", "-p", config], {
 		cwd: REPOSITORY_ROOT,
 		encoding: "utf8",
 	});
@@ -811,20 +812,21 @@ describe("D.93.35 p5 protocol-v3 callback-arm causal RED", () => {
 			const extraction = spawnSync("tar", ["-xzf", archive, "-C", scope], { encoding: "utf8" });
 			expect(extraction.status, diagnostics(extraction)).toBe(0);
 			renameSync(path.join(scope, "package"), path.join(scope, "protocol-v3"));
-			for (const dependency of ["canonical"]) {
-				symlinkSync(path.join(REPOSITORY_ROOT, "packages", dependency), path.join(scope, dependency), "dir");
+			// As in the P6 consumer, only dependencies declared in the archive may resolve.
+			const archived = JSON.parse(readFileSync(path.join(scope, "protocol-v3/package.json"), "utf8")) as {
+				readonly dependencies: Readonly<Record<string, string>>;
+			};
+			expect(Object.keys(archived.dependencies).sort()).toEqual([
+				"@noble/curves",
+				"@ts-drp/canonical",
+				"@ts-drp/errors",
+				"es-module-lexer",
+			]);
+			for (const name of Object.keys(archived.dependencies)) {
+				const target = path.join(consumer, "node_modules", name);
+				mkdirSync(path.dirname(target), { recursive: true });
+				symlinkSync(realpathSync(path.join(REPOSITORY_ROOT, "packages/protocol-v3/node_modules", name)), target, "dir");
 			}
-			mkdirSync(path.join(consumer, "node_modules/@noble"), { recursive: true });
-			symlinkSync(
-				realpathSync(path.join(REPOSITORY_ROOT, "packages/protocol-v3/node_modules/@noble/curves")),
-				path.join(consumer, "node_modules/@noble/curves"),
-				"dir"
-			);
-			symlinkSync(
-				realpathSync(path.join(REPOSITORY_ROOT, "packages/protocol-v3/node_modules/es-module-lexer")),
-				path.join(consumer, "node_modules/es-module-lexer"),
-				"dir"
-			);
 			cpSync(path.resolve(FIXTURE_DIRECTORY, "protocol-package-type-audit.ts"), path.join(consumer, "consumer.ts"));
 			writeFileSync(
 				path.join(consumer, "tsconfig.json"),

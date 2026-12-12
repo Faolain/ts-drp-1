@@ -25,9 +25,10 @@ describe("Phase 2l-b literal browser issuance authorities", () => {
 		});
 		expect(manifest.dependencies?.["@ts-drp/issuance-store"]).toBe("0.11.0");
 		const rootBytes = fs.readFileSync(path.join(packageDirectory, "src/index.ts"));
-		// Re-pinned after the room-head and native-read-reservation root exports.
+		// Re-pinned after commit 0003c4bc7 routed navigator.storage via internal/storage-manager.ts without changing root exports.
+		expect(rootBytes.toString("utf8")).not.toMatch(/issuance|Issuance/u);
 		expect(createHash("sha256").update(rootBytes).digest("hex")).toBe(
-			"7cb5878a4b5099864a753cf67be3b1b72d80a6774f3afe2362c15dec1575263f"
+			"fb78d479d1c0e71db7d105955c5fd24700dad1f1287927c4a29daaba777ab2e7"
 		);
 	});
 

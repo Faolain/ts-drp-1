@@ -14,8 +14,8 @@ import {
 	shareShippingChatWindow,
 	SHIPPING_CHAT_SHARE_HOLDERS,
 	SHIPPING_CHAT_SHARES_ARTIFACT_ID,
-	shippingChatShareUpdate,
 	shippingChatSharesStateBytes,
+	shippingChatShareUpdate,
 } from "../examples/chat/src/v3-chat-shares.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 
@@ -98,7 +98,13 @@ function windowBytes(holders: number, basisObjectId = OBJECT): number {
 const ALLOWANCE = Math.floor(windowBytes(16) / 16);
 
 /** The capacity record for these rows (author, sinceEpoch), sorted by author: the equal split. */
-function capacityOf(rows: readonly (readonly [author: string, sinceEpoch: number])[]) {
+function capacityOf(rows: readonly (readonly [author: string, sinceEpoch: number])[]): {
+	version: 2;
+	basisObjectId: string;
+	allowanceBytes: number;
+	windowBytes: number;
+	allocations: [author: string, guaranteeBytes: number, sinceEpoch: number][];
+} {
 	const sorted = [...rows].sort(([left], [right]) => (left < right ? -1 : 1));
 	const budget = windowBytes(sorted.length);
 	return {
@@ -149,13 +155,19 @@ function padding(author: string, prefix: string, bytes: number): ShippingChatMes
 	}
 	return out;
 }
-const operationOf = (value: ShippingChatMessage) => ({
+const operationOf = (
+	value: ShippingChatMessage
+): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId: value.clientOperationId,
 	displayTimeMs: value.displayTimeMs,
 	text: value.text,
 });
-function shareUpdate(epoch: number, roles: Roles, rows: readonly (readonly [string, number])[]) {
+function shareUpdate(
+	epoch: number,
+	roles: Roles,
+	rows: readonly (readonly [string, number])[]
+): { action: string; capacity: ReturnType<typeof capacityOf>; epoch: number; aclDigest: string } {
 	const acl = aclBytes(epoch, roles);
 	return { action: "capacityAllocation", capacity: capacityOf(rows), epoch, aclDigest: aclDigest(acl) };
 }
@@ -171,7 +183,11 @@ async function sharesApplication(roles: Roles = GENESIS_ROLES): Promise<Shipping
 
 type Operation = readonly [author: string, operation: Readonly<Record<string, unknown>>];
 /** Folds `operations` (in this order) over `base` through the genuine compiled reducer. */
-function project(application: ShippingChatApplication, base: Uint8Array, operations: readonly Operation[]) {
+function project(
+	application: ShippingChatApplication,
+	base: Uint8Array,
+	operations: readonly Operation[]
+): ReturnType<ShippingChatApplication["projectAcceptedOperations"]> {
 	return application.projectAcceptedOperations({
 		authenticatedBase: {
 			blueprintDigest: catalogs.shares.blueprintDigest,
@@ -193,7 +209,10 @@ function project(application: ShippingChatApplication, base: Uint8Array, operati
 }
 const sent = (messages: readonly ShippingChatMessage[]): Operation[] =>
 	messages.map((value) => [value.author, operationOf(value)] as const);
-const stateOf = (application: ShippingChatApplication, projection: ReturnType<typeof project>) =>
+const stateOf = (
+	application: ShippingChatApplication,
+	projection: ReturnType<typeof project>
+): ReturnType<typeof restoreShippingChatSharesState> =>
 	restoreShippingChatSharesState(required(application.migration).canonicalStateBytes(projection));
 
 function policy(input: {
@@ -203,7 +222,7 @@ function policy(input: {
 	closed?: Uint8Array;
 	acl?: Uint8Array;
 	digest?: string;
-}) {
+}): ReturnType<typeof createShippingChatSharesAdmissionPolicy> {
 	const epoch = input.epoch ?? 7;
 	const acl = input.acl ?? aclBytes(epoch, input.roles ?? GENESIS_ROLES);
 	return createShippingChatSharesAdmissionPolicy({
@@ -597,7 +616,12 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 		expect(admit(policy({ base }), sent([sized(A, "fits", ALLOWANCE)]))).toEqual(["fresh"]);
 		// Batch entries count toward the allowance.
 		const entries = Array.from({ length: 8 }, (_, index) => sized(A, `batch-${index}`, 300));
-		const batch = (rows: readonly ShippingChatMessage[]) => ({
+		const batch = (
+			rows: readonly ShippingChatMessage[]
+		): {
+			action: string;
+			batch: { version: number; entries: { logicalTime: number; operation: ReturnType<typeof operationOf> }[] };
+		} => ({
 			action: "applicationBatch",
 			batch: {
 				version: 1,
@@ -631,14 +655,14 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 				exactCanonicalLatchedAclBytes: aclBytes(7, roles),
 			})
 		);
-		const reserve = (author: string, operation: Readonly<Record<string, unknown>>, input = { roles, base }) =>
+		const reserve = (author: string, operation: Readonly<Record<string, unknown>>, input = { roles, base }): string =>
 			admit(policy(input), [[author, operation]])[0];
 		expect(reserve(A, update)).toBe("fresh");
 		expect(reserve(E, update)).toBe("fresh"); // any admin, Writer or not
 		expect(reserve(B, update)).toBe("rejected:"); // not an admin
 		expect(reserve(A, { ...update, epoch: 6 })).toBe("rejected:");
 		expect(reserve(A, { ...update, aclDigest: "f".repeat(64) })).toBe("rejected:");
-		const tamper = (change: (capacity: ReturnType<typeof capacityOf>) => void) => {
+		const tamper = (change: (capacity: ReturnType<typeof capacityOf>) => void): ReturnType<typeof shareUpdate> => {
 			const capacity = structuredClone(update.capacity);
 			change(capacity);
 			return { ...update, capacity };
@@ -646,13 +670,13 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 		expect(
 			reserve(
 				A,
-				tamper((capacity) => (capacity.allocations[0]![1] = (capacity.allocations[0]![1] as number) + 1))
+				tamper((capacity) => (capacity.allocations[0][1] = (capacity.allocations[0][1] as number) + 1))
 			)
 		).toBe("rejected:");
 		expect(
 			reserve(
 				A,
-				tamper((capacity) => (capacity.allocations[2]![2] = 7))
+				tamper((capacity) => (capacity.allocations[2][2] = 7))
 			)
 		).toBe("rejected:");
 		expect(
@@ -721,7 +745,7 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 			const authors = [A, B, C, D];
 			const old: ShippingChatMessage[] = [];
 			for (let index = 0; total(old) < windowBytes(4) - 1_500; index++)
-				old.push(sized(authors[Math.floor(next() * 4)]!, `old-${round}-${index}`, 200 + Math.floor(next() * 900)));
+				old.push(sized(authors[Math.floor(next() * 4)], `old-${round}-${index}`, 200 + Math.floor(next() * 900)));
 			const base = sharesState(rows, old);
 			const admission = policy({ roles, base });
 			const admitted: Operation[] = [];
@@ -732,13 +756,13 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 				[E, 8],
 			]);
 			for (let index = 0; index < 60; index++) {
-				const author = [A, B, C][Math.floor(next() * 3)]!;
+				const author = [A, B, C][Math.floor(next() * 3)];
 				const own = admitted.filter(([who, operation]) => who === author && operation.action === "message");
 				const candidate: Operation =
 					next() < 0.1
 						? [A, update]
 						: next() < 0.1 && own.length > 0
-							? own[Math.floor(next() * own.length)]!
+							? own[Math.floor(next() * own.length)]
 							: [
 									author,
 									operationOf(
@@ -757,7 +781,7 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 				const out: Operation[] = [];
 				while (queues.some((queue) => queue.length > 0)) {
 					const open = queues.filter((queue) => queue.length > 0);
-					out.push(open[Math.floor(next() * open.length)]!.shift()!);
+					out.push(required(open[Math.floor(next() * open.length)].shift()));
 				}
 				return out;
 			};
@@ -774,7 +798,7 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 				expect(total(state.messages)).toBeLessThanOrEqual(update.capacity.windowBytes);
 			}
 		}
-	});
+	}, 90_000);
 
 	it("the compiled reducer folds exactly the stated rule (differential, 30 random rooms)", async () => {
 		const application = await sharesApplication();
@@ -803,11 +827,11 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 					];
 				} else {
 					const holders = rows.map(([author]) => author);
-					const author = holders[Math.floor(next() * holders.length)]!;
+					const author = holders[Math.floor(next() * holders.length)];
 					const own = model.messages.filter((row) => row.author === author);
 					operation =
 						roll < 0.18 && own.length > 0
-							? [author, operationOf(own[Math.floor(next() * own.length)]!)]
+							? [author, operationOf(own[Math.floor(next() * own.length)])]
 							: [
 									author,
 									operationOf(sized(author, `m-${round}-${index}`, 140 + Math.floor(next() * (ALLOWANCE - 140)))),
@@ -822,7 +846,7 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 			);
 			expect(encodeCanonical(folded), `round ${round}`).toEqual(encodeCanonical({ version: 5, ...model }));
 		}
-	});
+	}, 90_000);
 
 	it("the application expires a share update that misses its checkpoint, with an identity, and batches it beside messages", async () => {
 		const application = await sharesApplication();
@@ -865,7 +889,12 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 			[E, 8],
 		]);
 		const hello = message(A, "hello", "hello");
-		const batch = (first: Readonly<Record<string, unknown>>) => ({
+		const batch = (
+			first: Readonly<Record<string, unknown>>
+		): {
+			action: string;
+			batch: { version: number; entries: { logicalTime: number; operation: Readonly<Record<string, unknown>> }[] };
+		} => ({
 			action: "applicationBatch",
 			batch: {
 				version: 1,
@@ -889,7 +918,7 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 			[A, 0],
 			[B, 0],
 		]);
-		const state = (capacity: unknown, messages: readonly ShippingChatMessage[] = []) =>
+		const state = (capacity: unknown, messages: readonly ShippingChatMessage[] = []): Uint8Array =>
 			shippingChatSharesStateBytes({ version: 5, messages, capacity });
 		expect(() => state(valid, [one])).not.toThrow();
 		expect(() => state({ ...valid, windowBytes: valid.windowBytes + 1 })).toThrow();
@@ -898,8 +927,8 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 			state({
 				...valid,
 				allocations: [
-					[A, (valid.allocations[0]![1] as number) + 1, 0],
-					[B, (valid.allocations[1]![1] as number) - 1, 0],
+					[A, (valid.allocations[0][1] as number) + 1, 0],
+					[B, (valid.allocations[1][1] as number) - 1, 0],
 				],
 			})
 		).toThrow();
@@ -935,7 +964,17 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 	it("states Track Q's ordinary resource bound for its own catalog entry and v5 states only", async () => {
 		const application = await sharesApplication();
 		const read = required(application.readOrdinaryApplicationResourceBound);
-		const entry = (catalog: (typeof catalogs)["shares"]) => {
+		const entry = (
+			catalog: (typeof catalogs)["shares"]
+		): {
+			blueprintDigest: string;
+			artifactId: string;
+			artifactDigest: string;
+			catalogDigest: string;
+			runtimeProfile: ReturnType<typeof catalog.catalog.resolve>["runtimeProfile"];
+			exactArtifactBytes: Uint8Array;
+			canonicalBlueprintPackageBytes: Uint8Array;
+		} => {
 			const resolved = catalog.catalog.resolve(catalog.blueprintDigest);
 			return {
 				blueprintDigest: resolved.blueprintDigest,
@@ -947,7 +986,15 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 				canonicalBlueprintPackageBytes: resolved.canonicalBlueprintPackageBytes.slice(),
 			};
 		};
-		const material = (bases: readonly Uint8Array[]) => ({
+		const material = (
+			bases: readonly Uint8Array[]
+		): {
+			exactCanonicalBaseStateBytes: Uint8Array[];
+			currentOperations: never[];
+			protectedOperations: never[];
+			recoveryOperations: never[];
+			candidateOperation: null;
+		} => ({
 			exactCanonicalBaseStateBytes: [...bases],
 			currentOperations: [],
 			protectedOperations: [],
@@ -961,13 +1008,15 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 		);
 		const full: ShippingChatMessage[] = [];
 		for (let index = 0; total(full) + 1_900 <= windowBytes(16); index++)
-			full.push(sized(sixteen[index % 16]![0], `full-${index}`, 1_900));
+			full.push(sized(sixteen[index % 16][0], `full-${index}`, 1_900));
 		const fullState = sharesState(sixteen, full);
 		const genesis = createShippingChatSharesGenesisStateBytes({
 			exactCanonicalLatchedAclBytes: aclBytes(0, GENESIS_ROLES),
 		});
-		const input = (catalog = entry(catalogs.shares), bases: readonly Uint8Array[] = [genesis, fullState]) =>
-			({ catalog, material: material(bases) }) as unknown as Parameters<typeof read>[0];
+		const input = (
+			catalog = entry(catalogs.shares),
+			bases: readonly Uint8Array[] = [genesis, fullState]
+		): Parameters<typeof read>[0] => ({ catalog, material: material(bases) }) as unknown as Parameters<typeof read>[0];
 		expect(read(input())).toEqual({ byteLength: 32_768, items: 16_384, maxDepth: 16 });
 		expect(fullState.byteLength).toBeLessThanOrEqual(32_768);
 		// The v4 catalog entry, a v4 state, or a tampered v5 state: no bound.

@@ -1,18 +1,18 @@
 /* eslint @typescript-eslint/explicit-function-return-type: "off" -- Executable JavaScript host boundary; public types are declared in zone-state.d.ts. */
 // Raw host boundary. Arithmetic and application authority transitions delegate
 // to the exact toolchain artifact used by the genuine catalog.
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
+import { createCanonicalWalker } from "@ts-drp/canonical/exact";
 import {
 	canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing,
 	canonicalBytesResourceForSizing,
 	canonicalRecordResourceForSizing,
 } from "@ts-drp/canonical/resource";
-import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { createCanonicalWalker } from "@ts-drp/canonical/exact";
 
-import { blueprint } from "./zone-state-artifact.mjs";
-import { blueprint as predecessorBlueprint } from "./zone-state-predecessor-artifact.mjs";
-import { blueprint as blueprintV3 } from "./zone-state-v3-artifact.mjs";
+import { blueprint } from "./zone-state-artifact.mts";
+import { blueprint as predecessorBlueprint } from "./zone-state-predecessor-artifact.mts";
+import { blueprint as blueprintV3 } from "./zone-state-v3-artifact.mts";
 
 function exactKeys(value, keys) {
 	if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -1279,7 +1279,7 @@ function encodeZoneStateV3Canonical(state) {
 }
 
 /**
- * Creates the chunked `v3-zone.v3` shared-state kernel backed by `zone-state-v3-artifact.mjs`
+ * Creates the chunked `v3-zone.v3` shared-state kernel backed by `zone-state-v3-artifact.mts`
  * under `ecmascript-2024-sync-shared-state-v1`. Untouched 16-block chunks are structurally shared
  * across transitions and their canonical byte encodings are cached via WeakMap.
  */

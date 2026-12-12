@@ -222,34 +222,37 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 		});
 		expect(host.roomRetention).toBe(true);
 		const store = await host.openIssuance("room-sb-peer");
-		const sb = durableIssuanceSequenceBlocksForStore(store);
+		const sb = required(durableIssuanceSequenceBlocksForStore(store));
 		expect(sb).toBeDefined();
 
-		const block = await sb!.reserveBlock({ blockSize: 8, maxRowBytes: 4096, scope });
+		const block = await sb.reserveBlock({ blockSize: 8, maxRowBytes: 4096, scope });
 		expect(block.from).toBe(0);
 		expect(block.to).toBe(8);
 
 		// Sign 3 rows in memory; flush only rows 0..1 and leave row 2 (plus 3..7) unflushed to simulate crash.
-		const c0 = await sb!.signFromBlock({
+		const c0 = await sb.signFromBlock({
 			scope,
-			buildAndSign: async (seq) => makeSignedCommit(seed, scope, anchor, seq, { action: "placeBlock", n: seq }),
+			buildAndSign: (seq) =>
+				Promise.resolve(makeSignedCommit(seed, scope, anchor, seq, { action: "placeBlock", n: seq })),
 		});
-		const c1 = await sb!.signFromBlock({
+		const c1 = await sb.signFromBlock({
 			scope,
-			buildAndSign: async (seq) => makeSignedCommit(seed, scope, anchor, seq, { action: "placeBlock", n: seq }),
+			buildAndSign: (seq) =>
+				Promise.resolve(makeSignedCommit(seed, scope, anchor, seq, { action: "placeBlock", n: seq })),
 		});
-		const escapedC2 = await sb!.signFromBlock({
+		const escapedC2 = await sb.signFromBlock({
 			scope,
-			buildAndSign: async (seq) => makeSignedCommit(seed, scope, anchor, seq, { action: "placeBlock", n: seq }),
+			buildAndSign: (seq) =>
+				Promise.resolve(makeSignedCommit(seed, scope, anchor, seq, { action: "placeBlock", n: seq })),
 		});
-		const flushed = await sb!.flushIssued({ commits: [c0, c1], publishState: "published", scope });
+		const flushed = await sb.flushIssued({ commits: [c0, c1], publishState: "published", scope });
 		expect(flushed.map((c) => c.authorSequence)).toEqual([0, 1]);
 		await store.close();
 
 		// Verify ONE room SQLite file exists with the prefixed sequence-block tables populated.
 		const sqliteFiles = readdirSync(dir).filter((f) => f.endsWith(".sqlite"));
 		expect(sqliteFiles).toHaveLength(1);
-		const rawDb = new DatabaseSync(join(dir, sqliteFiles[0]!), { readOnly: true });
+		const rawDb = new DatabaseSync(join(dir, sqliteFiles[0]), { readOnly: true });
 		try {
 			const sbRow = rawDb
 				.prepare(
@@ -270,7 +273,7 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 		});
 		const reopened = await reopenHost.openIssuance("room-sb-peer");
 		try {
-			const sb2 = durableIssuanceSequenceBlocksForStore(reopened)!;
+			const sb2 = required(durableIssuanceSequenceBlocksForStore(reopened));
 			const stateBefore = await sb2.inspectSequenceBlockState(scope);
 			expect(stateBefore.owedRange).toEqual({ from: 2, to: 8 });
 
@@ -278,13 +281,15 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 				scope,
 				nextBlockSize: 8,
 				maxRowBytes: 4096,
-				buildAndSignGap: async ({ authorSequence: gapSequence, from, to }) =>
-					makeSignedCommit(seed, scope, anchor, gapSequence, {
-						action: AUTHOR_GAP_ACTION,
-						from,
-						to,
-						version: 1,
-					}),
+				buildAndSignGap: ({ authorSequence: gapSequence, from, to }) =>
+					Promise.resolve(
+						makeSignedCommit(seed, scope, anchor, gapSequence, {
+							action: AUTHOR_GAP_ACTION,
+							from,
+							to,
+							version: 1,
+						})
+					),
 			});
 			expect(gapResult.gapRange).toEqual({ from: 2, gapSequence: 8, to: 8 });
 			expect(gapResult.reservedBlock?.from).toBe(9);
@@ -344,7 +349,7 @@ describe.runIf(!INNER)("Cross-feature: Slice 14b room-database x Reserved Sequen
 
 		const creator = await fixture.open(0);
 		// Deliver one escaped wire envelope (seq 1st crashed move) directly to Creator BEFORE writer reopens.
-		const escapedEnv = crashed.envelopes[0]!;
+		const escapedEnv = crashed.envelopes[0];
 		const escapedMsg = Message.create({
 			data: new Uint8Array(Buffer.from(escapedEnv.wireHex, "hex")),
 			objectId: escapedEnv.topic,

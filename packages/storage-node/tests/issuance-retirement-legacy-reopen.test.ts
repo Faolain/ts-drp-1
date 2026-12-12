@@ -1,25 +1,26 @@
 import "fake-indexeddb/auto";
+import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
+import {
+	closeIssuanceRetirementProtectedRecords,
+	type DurableIssuanceRetirementControl,
+	type DurableIssuanceRetirementPreparation,
+	encodeIssuanceRetirementControl,
+	ISSUANCE_RETIREMENT_LIMITS,
+	issuanceRetirementPreparationWithPlanRewrite,
+	type IssuanceRetirementRows,
+	reconstructIssuanceRetirementSourceRows,
+} from "@ts-drp/issuance-store/maintenance";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { afterEach, describe, expect, it } from "vitest";
-import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
-import {
-	closeIssuanceRetirementProtectedRecords,
-	durableIssuancePruningMaintenanceForStore,
-	encodeIssuanceRetirementControl,
-	ISSUANCE_RETIREMENT_LIMITS,
-	issuanceRetirementPreparationWithPlanRewrite,
-	reconstructIssuanceRetirementSourceRows,
-	type DurableIssuanceRetirementControl,
-	type DurableIssuanceRetirementPreparation,
-	type IssuanceRetirementRows,
-} from "@ts-drp/issuance-store/maintenance";
-import { createNodeDurableIssuanceStore } from "../src/issuance.js";
-import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
+
+import { retirementMaintenanceForStore } from "./issuance-retirement-maintenance.js";
 import { d109bIssue, d109bPruningInput } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
+import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";
+import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 
 // Control-2 lazy upgrade (fix/maintenance-image-capacity, rule A + H). A store written by the
 // previous format (native schema 5; browser stores keep their layout) reopens under this code
@@ -37,7 +38,15 @@ afterEach(async () => {
 });
 
 type Backend = "sqlite" | "indexeddb";
-async function location(backend: Backend) {
+interface StoreLocation {
+	open(): Promise<DurableIssuanceStore>;
+	close(store: DurableIssuanceStore): Promise<void>;
+	toPreviousFormat(): void;
+	nativeSchema(): { version: number; sideTable: boolean };
+	setNativeVersion(version: number): void;
+}
+
+async function location(backend: Backend): Promise<StoreLocation> {
 	const directory = await mkdtemp(join(tmpdir(), "issuance-legacy-reopen-"));
 	directories.push(directory);
 	const primaryFilename = join(directory, "primary.sqlite"),
@@ -50,12 +59,12 @@ async function location(backend: Backend) {
 		stores.push(store);
 		return store;
 	};
-	const close = async (store: DurableIssuanceStore) => {
+	const close = async (store: DurableIssuanceStore): Promise<void> => {
 		stores.splice(stores.indexOf(store), 1);
 		await store.close();
 	};
 	/** Returns the closed store to the previous format: native schema 5 has no side-row table. */
-	const toPreviousFormat = () => {
+	const toPreviousFormat = (): void => {
 		if (backend !== "sqlite") return;
 		const database = new DatabaseSync(`${primaryFilename}${DATABASE_SUFFIX}`);
 		try {
@@ -66,11 +75,13 @@ async function location(backend: Backend) {
 			database.close();
 		}
 	};
-	const nativeSchema = () => {
+	const nativeSchema = (): ReturnType<StoreLocation["nativeSchema"]> => {
 		const database = new DatabaseSync(`${primaryFilename}${DATABASE_SUFFIX}`, { readOnly: true });
 		try {
+			const version = database.prepare("PRAGMA user_version").get()?.user_version;
+			if (typeof version !== "number") throw new Error("missing SQLite schema version");
 			return {
-				version: (database.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+				version,
 				sideTable:
 					database.prepare("SELECT name FROM sqlite_schema WHERE name = 'retirement_plan_before'").get() !== undefined,
 			};
@@ -78,7 +89,7 @@ async function location(backend: Backend) {
 			database.close();
 		}
 	};
-	const setNativeVersion = (version: number) => {
+	const setNativeVersion = (version: number): void => {
 		const database = new DatabaseSync(`${primaryFilename}${DATABASE_SUFFIX}`);
 		try {
 			database.exec(`PRAGMA user_version=${version}`);
@@ -89,8 +100,11 @@ async function location(backend: Backend) {
 	return { open, close, toPreviousFormat, nativeSchema, setNativeVersion };
 }
 
-/** Rows 0..4 with completed rebase entries 0 -> 1, 1 -> 2, 2 -> 3, fence 4; the prefix pruner removed row 0. */
-async function seed(store: DurableIssuanceStore) {
+/**
+ * Seeds rows 0..4 with completed rebases 0 -> 1, 1 -> 2 and 2 -> 3, sets fence 4 and prunes row 0.
+ * @param store - The store to seed.
+ */
+async function seed(store: DurableIssuanceStore): Promise<void> {
 	const commits: DurableIssueCommit[] = [];
 	for (let epoch = 0; epoch < 5; epoch++) commits.push(await d109bIssue(store, scope, epoch));
 	const contextBytes = encodeCanonical({ historicalSource: "legacy-reopen-fixture" });
@@ -109,7 +123,7 @@ async function seed(store: DurableIssuanceStore) {
 			entries: [0, 1, 2].map((sequence) => ({
 				sourceContextDigest: context.digest,
 				sourceSequence: sequence,
-				sourceDigest: commits[sequence]!.envelope.digest,
+				sourceDigest: commits[sequence].envelope.digest,
 				disposition: "rebase" as const,
 				replacementSequence: sequence + 1,
 			})),
@@ -117,22 +131,22 @@ async function seed(store: DurableIssuanceStore) {
 	});
 	await prune(store, 0);
 }
-async function prune(store: DurableIssuanceStore, through: number) {
-	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
+async function prune(store: DurableIssuanceStore, through: number): Promise<void> {
+	const maintenance = retirementMaintenanceForStore(store);
 	await maintenance.pruneAuthenticatedSettledPrefix(
 		d109bPruningInput(await maintenance.inspectPruningState(scope), 3, through)
 	);
 }
 async function census(store: DurableIssuanceStore): Promise<IssuanceRetirementRows> {
 	return (
-		await durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!({
+		await retirementMaintenanceForStore(store).readBoundedRecoveryCensus({
 			objectId: scope.objectId,
 			limits: ISSUANCE_RETIREMENT_LIMITS,
 		})
 	).rows;
 }
 async function control(store: DurableIssuanceStore): Promise<DurableIssuanceRetirementControl> {
-	const read = await durableIssuancePruningMaintenanceForStore(store)!.acquireRetirementControl!({
+	const read = await retirementMaintenanceForStore(store).acquireRetirementControl({
 		objectId: scope.objectId,
 	});
 	try {
@@ -142,16 +156,24 @@ async function control(store: DurableIssuanceStore): Promise<DurableIssuanceReti
 	}
 }
 async function planBefore(store: DurableIssuanceStore): Promise<Uint8Array | null> {
-	return durableIssuancePruningMaintenanceForStore(store)!.readRetirementPlanBefore!({ objectId: scope.objectId });
+	const owner = retirementMaintenanceForStore(store);
+	if (owner.readRetirementPlanBefore === undefined) throw new TypeError("retirement plan reader is unavailable");
+	return owner.readRetirementPlanBefore({ objectId: scope.objectId });
 }
-/** Prepares one retirement through epoch 3; floorEpoch undefined writes the previous (control-1) form. */
+/**
+ * Prepares one retirement through epoch 3.
+ * @param store - The store to prepare.
+ * @param floorEpoch - Retirement floor, or undefined for the legacy control-1 form.
+ * @param decision - Hex digit repeated to form the decision digest.
+ * @returns The preparation and the source rows it covers.
+ */
 async function prepare(
 	store: DurableIssuanceStore,
 	floorEpoch: number | undefined,
 	decision: string
 ): Promise<{ p: DurableIssuanceRetirementPreparation; source: IssuanceRetirementRows }> {
-	const maintenance = durableIssuancePruningMaintenanceForStore(store)!;
-	const read = await maintenance.acquireRetirementControl!({ objectId: scope.objectId });
+	const maintenance = retirementMaintenanceForStore(store);
+	const read = await maintenance.acquireRetirementControl({ objectId: scope.objectId });
 	try {
 		const source = await census(store),
 			floor = floorEpoch === undefined ? {} : { floorEpoch };
@@ -183,7 +205,7 @@ async function finish(
 	store: DurableIssuanceStore,
 	how: "commit" | "abort" = "commit"
 ): Promise<DurableIssuanceRetirementControl> {
-	const read = await durableIssuancePruningMaintenanceForStore(store)!.acquireRetirementControl!({
+	const read = await retirementMaintenanceForStore(store).acquireRetirementControl({
 		objectId: scope.objectId,
 	});
 	try {
@@ -192,8 +214,17 @@ async function finish(
 		await read.release();
 	}
 }
-/** The first preparation this code writes: floored, control-2, with the BEFORE images in the side row. */
-async function upgradeByNextRetirement(store: DurableIssuanceStore, floorEpoch: number, decision: string) {
+/**
+ * Commits a control-2 preparation and verifies the stored plan images.
+ * @param store - The reopened store.
+ * @param floorEpoch - Floor for the next retirement.
+ * @param decision - Hex digit repeated to form the decision digest.
+ */
+async function upgradeByNextRetirement(
+	store: DurableIssuanceStore,
+	floorEpoch: number,
+	decision: string
+): Promise<void> {
 	const { p, source } = await prepare(store, floorEpoch, decision);
 	expect(p.floorEpoch).toBe(floorEpoch);
 	const completed = await finish(store);

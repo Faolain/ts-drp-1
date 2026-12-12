@@ -1,14 +1,15 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 
-import { assertSettlementPlanProgressTransition, copySettlementPlan, type SettlementPlan } from "../src/contract.js";
+import { assertSettlementPlanProgressTransition, copySettlementPlan } from "../src/contract.js";
 import {
 	closeIssuanceRetirementProtectedRecords,
-	settlementEntryPermitsSourceRelease,
-	settlementPlanPermitsAuthenticatedPruning,
 	type DurableIssuanceRetirementControl,
 	type IssuanceRetirementRows,
+	settlementEntryPermitsSourceRelease,
+	settlementPlanPermitsAuthenticatedPruning,
 } from "../src/retirement.js";
+import type { SettlementPlan } from "../src/types.js";
 
 // fix/creator-replaced-source-resolution, design (b) (held-anchor-retention.qnt releaseFenceOverLost):
 // a completed replacement entry (rebase or transform, its replacement issued) may carry a write-once
@@ -18,7 +19,7 @@ import {
 // census authenticates the receipt on every open and fails closed.
 
 const scope = { objectId: "replaced-room", author: "writer" };
-const context = (marker: string) => {
+const context = (marker: string): { digest: Uint8Array; exactCanonicalContextBytes: Uint8Array } => {
 	const exactCanonicalContextBytes = encodeCanonical({ marker });
 	return {
 		digest: hashDomain("ts-drp/settlement-source-context/v1", exactCanonicalContextBytes),
@@ -27,7 +28,8 @@ const context = (marker: string) => {
 };
 const receipt = context("replaced-source-receipt");
 const fenceContext = context("fence-context");
-const bytes = (seed: number, length: number) => Uint8Array.from({ length }, (_, index) => (seed + index) % 256);
+const bytes = (seed: number, length: number): Uint8Array<ArrayBuffer> =>
+	Uint8Array.from({ length }, (_, index) => (seed + index) % 256);
 
 type Entry = SettlementPlan["entries"][number];
 const resolved = {
@@ -223,7 +225,18 @@ describe("retirement law: a fenceless plan lets a frontier-resolved replaced sou
 		active: null,
 		completed: null,
 	};
-	function row(sequence: number, epoch: number, operation: unknown) {
+	function row(
+		sequence: number,
+		epoch: number,
+		operation: unknown
+	): {
+		authorSequence: number;
+		canonicalPreimageBytes: Uint8Array;
+		digest: Uint8Array<ArrayBuffer>;
+		signature: Uint8Array<ArrayBuffer>;
+		objectId: string;
+		author: string;
+	} {
 		return {
 			...scope,
 			authorSequence: sequence,
@@ -256,10 +269,10 @@ describe("retirement law: a fenceless plan lets a frontier-resolved replaced sou
 				digest: value.digest,
 				publishState: "published" as const,
 			})),
-			plans: [plan([{ ...entry, sourceDigest: issued[2]!.digest }], fenceSequence)],
+			plans: [plan([{ ...entry, sourceDigest: issued[2].digest }], fenceSequence)],
 		};
 	}
-	const held = (rows: IssuanceRetirementRows) =>
+	const held = (rows: IssuanceRetirementRows): number[] =>
 		closeIssuanceRetirementProtectedRecords({ control, rows, throughEpoch: 5, protectedRecords: [] }).map(
 			(value) => value.authorSequence
 		);

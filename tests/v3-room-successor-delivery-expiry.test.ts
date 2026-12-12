@@ -31,10 +31,10 @@ function channelPair(): [V3RoomSuccessorChannel, V3RoomSuccessorChannel] {
 	const channel = (index: 0 | 1): V3RoomSuccessorChannel => ({
 		localPeerId: ids[index],
 		peers: () => [ids[1 - index] as string],
-		send: (_peer, bytes) => {
+		send: (_peer, bytes): Promise<void> => {
 			const copy = Uint8Array.from(bytes);
 			setTimeout(() => {
-				for (const listener of listeners[1 - index]!) listener(ids[index], copy);
+				for (const listener of listeners[1 - index]) listener(ids[index], copy);
 			}, 5);
 			return Promise.resolve();
 		},
@@ -78,9 +78,9 @@ it("an install that expires is retried at once from the newest offer, the same o
 	const attempts: number[] = [];
 	const failures: number[] = [];
 	const room = {
-		authority: () => ({ epoch }),
-		connectedPeers: () => ["creator-peer"],
-		installCreatorSuccessor: async () => {
+		authority: (): { epoch: number } => ({ epoch }),
+		connectedPeers: (): string[] => ["creator-peer"],
+		installCreatorSuccessor: async (): Promise<void> => {
 			attempts.push(performance.now());
 			await sleep(20);
 			if (attempts.length <= 3) {

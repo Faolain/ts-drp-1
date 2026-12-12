@@ -99,7 +99,7 @@ export async function nativeCensus(directory: string, objectId: string, name: st
 				chain.push(facts.projectionEpoch);
 				head = row.baseExpectedHead;
 			}
-			const inventory = await snapshots.captureRecoveryRoleInventory!({ objectId });
+			const inventory = await required(snapshots.captureRecoveryRoleInventory).call(snapshots, { objectId });
 			return {
 				head:
 					read.head.kind === "present"

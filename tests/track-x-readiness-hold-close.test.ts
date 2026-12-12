@@ -5,9 +5,9 @@ import { closeFixtures, hex, required } from "./fixtures/track-m/room-retention-
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import {
 	type FloorHooks,
-	readinessHoldRoom,
 	type ReadinessHoldPeer,
 	type ReadinessHoldRoom,
+	readinessHoldRoom,
 } from "./fixtures/track-x/readiness-hold-room.js";
 
 // Track X, decision row 51: the readiness ingress hold meets a close and a seal. The creator

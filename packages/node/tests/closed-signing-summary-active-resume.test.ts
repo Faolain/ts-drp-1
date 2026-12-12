@@ -81,7 +81,7 @@ const context = {
 const { classifyClosedSigningSummaries, classifyClosedSigningEvidence } = Function(
 	...Object.keys(context),
 	`"use strict";${
-		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
 			.outputText
 	}return { classifyClosedSigningSummaries, classifyClosedSigningEvidence };`
 )(...Object.values(context)) as {

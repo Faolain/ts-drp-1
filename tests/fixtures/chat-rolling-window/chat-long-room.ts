@@ -12,15 +12,15 @@ import { DatabaseSync } from "node:sqlite";
 
 import { openShippingChatCatalogs } from "../../../examples/chat/src/chat-catalogs.js";
 import {
-	type ShippingChatArchiveBound,
-	type ShippingChatLocalArchive,
-	openShippingChatLocalArchive,
-} from "../../../examples/chat/src/v3-chat-archive.js";
-import { openNodeShippingChatArchiveStore } from "../../../examples/chat/src/v3-chat-archive-sqlite.js";
-import {
 	createShippingV3ChatApplication,
 	type ShippingChatProjection,
 } from "../../../examples/chat/src/v3-chat-application.js";
+import { openNodeShippingChatArchiveStore } from "../../../examples/chat/src/v3-chat-archive-sqlite.js";
+import {
+	openShippingChatLocalArchive,
+	type ShippingChatArchiveBound,
+	type ShippingChatLocalArchive,
+} from "../../../examples/chat/src/v3-chat-archive.js";
 import { createShippingChatWindowGenesisStateBytes } from "../../../examples/chat/src/v3-chat-window.js";
 import {
 	createV3RoomCreatorInviteMaterial,
@@ -67,11 +67,13 @@ const PARAMETERS = Object.freeze({
 /** "auto": the shipped scheduling (a later task); "manual": only an explicit flush writes. */
 export type ArchiveScheduling = "auto" | "manual";
 
+type ArchiveBoundForWriter = (index: number) => ShippingChatArchiveBound | undefined;
+type ArchiveSchedulingForWriter = (index: number) => ArchiveScheduling;
 export interface ChatWindowRoomOptions {
 	/** Writers including the creator (peer 0). */
 	readonly writers: number;
-	readonly archiveBound?: (index: number) => ShippingChatArchiveBound | undefined;
-	readonly archiveScheduling?: (index: number) => ArchiveScheduling;
+	readonly archiveBound?: ArchiveBoundForWriter;
+	readonly archiveScheduling?: ArchiveSchedulingForWriter;
 }
 
 const track = Object.freeze({

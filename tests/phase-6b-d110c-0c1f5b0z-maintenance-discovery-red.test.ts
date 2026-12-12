@@ -355,9 +355,27 @@ describe("D.110c-0c1f5b0z backend-neutral AHE maintenance discovery", () => {
 			const keys = [Reflect.ownKeys(browser.store), Reflect.ownKeys(sqlite.store)];
 			// Exact preexisting own-field shapes, derived from the custodied classes
 			// and parameter-property constructors, also cover initial registration.
-			expect(new Set(keys[0])).toEqual(new Set(["lifecycle", "capabilities", "recoveryCertificates"]));
+			expect(new Set(keys[0])).toEqual(
+				new Set([
+					"lifecycle",
+					"capabilities",
+					"recoveryCertificates",
+					Symbol.for("ts-drp.storage-browser.aheCommitStagedGenerationBatch"),
+				])
+			);
 			expect(new Set(keys[1])).toEqual(
-				new Set(["connection", "fault", "crashObserver", "capabilities", "closed", "poisoned", "recoveryCertificates"])
+				new Set([
+					"connection",
+					"fault",
+					"crashObserver",
+					"capabilities",
+					"locallyClosed",
+					"poisoned",
+					"recoveryCertificates",
+					"boundedReads",
+					"readReservations",
+					"session",
+				])
 			);
 			const plumbingFacade = createMemoryAheDurableStore();
 			const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");

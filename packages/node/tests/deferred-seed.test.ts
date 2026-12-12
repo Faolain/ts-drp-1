@@ -7,14 +7,21 @@ import { createDeferredSeedRunner, type DeferredSeedStats } from "../src/interna
 // unfinished older one and restarts from the new base, and a seed whose plane moved on is discarded.
 
 /** A manual host: turns run only when the test pumps them; the clock advances by each step's cost. */
-function host() {
+function host(): {
+	schedule(turn: () => void): undefined;
+	now(): number;
+	spend(ms: number): undefined;
+	pending(): number;
+	pump(): boolean;
+	drain(): number;
+} {
 	const queue: (() => void)[] = [];
 	let clock = 0;
 	return {
-		schedule: (turn: () => void) => void queue.push(turn),
-		now: () => clock,
-		spend: (ms: number) => void (clock += ms),
-		pending: () => queue.length,
+		schedule: (turn: () => void): undefined => void queue.push(turn),
+		now: (): number => clock,
+		spend: (ms: number): undefined => void (clock += ms),
+		pending: (): number => queue.length,
 		pump(): boolean {
 			const turn = queue.shift();
 			if (turn === undefined) return false;
@@ -30,7 +37,13 @@ function host() {
 }
 
 /** A seed over `bytes` base bytes that costs `msPerByte` per byte stepped; finishes with `result`. */
-function seedOver(clock: ReturnType<typeof host>, bytes: number, msPerByte: number, result: string, log: string[]) {
+function seedOver(
+	clock: ReturnType<typeof host>,
+	bytes: number,
+	msPerByte: number,
+	result: string,
+	log: string[]
+): { step(budget: number): boolean; finish(): string } {
 	let walked = 0;
 	return {
 		step(budget: number): boolean {
@@ -40,7 +53,7 @@ function seedOver(clock: ReturnType<typeof host>, bytes: number, msPerByte: numb
 			log.push(`${result}:${walked}`);
 			return walked === bytes;
 		},
-		finish: () => result,
+		finish: (): string => result,
 	};
 }
 
@@ -62,7 +75,7 @@ describe("deferred seed runner", () => {
 		const turns = clock.drain();
 		expect(started).toBe(1);
 		expect(results).toHaveLength(1);
-		const [result, stats] = results[0]!;
+		const [result, stats] = results[0];
 		expect(result).toBe("base-1");
 		expect(stats.turns).toBe(turns);
 		expect(turns).toBeGreaterThan(5);
@@ -79,7 +92,7 @@ describe("deferred seed runner", () => {
 		const results: (string | undefined)[] = [];
 		const discarded: DeferredSeedStats[] = [];
 		let base = "base-1";
-		const install = (name: string) => {
+		const install = (name: string): void => {
 			base = name;
 			runner.begin(owner, {
 				start: () => seedOver(clock, 32_768, 0.0001, name, log),
@@ -95,7 +108,7 @@ describe("deferred seed runner", () => {
 		expect(log.some((entry) => entry.startsWith("base-1:"))).toBe(true);
 		install("base-2");
 		expect(discarded).toHaveLength(1);
-		expect(discarded[0]!.turns).toBe(2);
+		expect(discarded[0].turns).toBe(2);
 		const before = log.length;
 		clock.drain();
 		expect(results, "only the new base's seed delivers").toEqual(["base-2"]);
@@ -143,7 +156,7 @@ describe("deferred seed runner", () => {
 		const before = clock.now();
 		const forced = runner.finishNow(owner);
 		expect(results, "delivered in the caller's turn").toHaveLength(1);
-		const [result, stats] = results[0]!;
+		const [result, stats] = results[0];
 		expect(result).toBe("base-1");
 		expect(forced).toEqual(stats);
 		expect(stats.forced).toBe(true);
@@ -206,10 +219,10 @@ describe("deferred seed runner", () => {
 		const results: (string | undefined)[] = [];
 		runner.begin(refusing, {
 			start: () => ({
-				step: () => {
+				step: (): never => {
 					throw new TypeError("refused base");
 				},
-				finish: () => "never",
+				finish: (): string => "never",
 			}),
 			current: () => true,
 			done: (result) => void results.push(result),

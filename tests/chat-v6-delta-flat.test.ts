@@ -5,6 +5,7 @@ import {
 	applyPreparedBlueprintOperationShared,
 } from "@ts-drp/protocol-v3/blueprint-application";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { resolve } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,7 +34,7 @@ const B = "b".repeat(64);
 const C = "c".repeat(64);
 
 interface Reducers {
-	readonly messageReducer: (input: unknown) => { state: unknown; output: unknown };
+	messageReducer(input: unknown): { state: unknown; output: unknown };
 	readonly counts: { heldRowChecks: number };
 	readonly held: WeakSet<object>;
 }
@@ -45,7 +46,8 @@ interface Reducers {
  */
 function instrumentedReducers(): Reducers {
 	const context = createContext({});
-	runInContext(readFileSync(resolve(ROOT, SOURCE, "blueprint.ts"), "utf8"), context);
+	const source = readFileSync(resolve(ROOT, SOURCE, "blueprint.ts"), "utf8");
+	runInContext(stripTypeScriptTypes(source), context);
 	const counts = { heldRowChecks: 0 };
 	const held = new WeakSet<object>();
 	const scope = context as Record<string, unknown>;
@@ -68,7 +70,12 @@ function deepFreeze<T>(value: T): T {
 	return value;
 }
 
-const tiny = (id: string) => ({ action: "message", clientOperationId: id, displayTimeMs: 1, text: "x" });
+const tiny = (id: string): { action: string; clientOperationId: string; displayTimeMs: number; text: string } => ({
+	action: "message",
+	clientOperationId: id,
+	displayTimeMs: 1,
+	text: "x",
+});
 
 /**
  * Held-message checks while the reducer applies one message to a window of `size` messages.
@@ -252,7 +259,16 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 		};
 		const initial = authoring.conformance.initialState;
 		const allowance = initial.capacity.allowanceBytes;
-		const capacityFor = (authors: readonly string[], windowBytes: number) => ({
+		const capacityFor = (
+			authors: readonly string[],
+			windowBytes: number
+		): {
+			version: number;
+			basisObjectId: string;
+			allowanceBytes: number;
+			windowBytes: number;
+			allocations: (string | number)[][];
+		} => ({
 			version: 3,
 			basisObjectId: initial.capacity.basisObjectId,
 			allowanceBytes: allowance,
@@ -272,7 +288,7 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 			charges: { total: number };
 			seq: number;
 		};
-		const recomputed = (state: Held) => {
+		const recomputed = (state: Held): { total: number; byLane: number[] } => {
 			let total = 0;
 			const byLane = state.lanes.map(([author, , chunks]) => {
 				let sum = 0;
@@ -287,7 +303,7 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 			return { total, byLane };
 		};
 		let seed = 0xc4a7;
-		const next = (bound: number) => {
+		const next = (bound: number): number => {
 			seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
 			return (seed >>> 8) % bound;
 		};
@@ -296,14 +312,14 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 		let updates = 0;
 		for (let step = 0; step < 1000; step++) {
 			const kind = next(12);
-			const author = [A, B, C, D][next(4)]!;
+			const author = [A, B, C, D][next(4)];
 			const operation =
 				kind === 0
 					? {
 							action: "capacityAllocation",
 							capacity: capacityFor(
-								[[A, B], [A, C], [B, C, D], [A], [A, B, C, D]][next(5)]!,
-								[6000, 9000, 12000][next(3)]!
+								[[A, B], [A, C], [B, C, D], [A], [A, B, C, D]][next(5)],
+								[6000, 9000, 12000][next(3)]
 							),
 							epoch: step,
 							aclDigest: "e".repeat(64),
@@ -351,7 +367,7 @@ describe("Chat v6 per-move work is flat in the window (row 183 amendment)", () =
 			executionContext: { author: A },
 		}).state as Held;
 		const inherited = { ...structuredClone(sample), charges: { total: 0 } };
-		const inherit = (applicationState: unknown) => () =>
+		const inherit = (applicationState: unknown) => (): ReturnType<typeof applyPreparedBlueprintOperation> =>
 			applyPreparedBlueprintOperation({
 				expectedBlueprintDigest: v6.blueprintDigest,
 				preparedBlueprintRuntime: runtime,

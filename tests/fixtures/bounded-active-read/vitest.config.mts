@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { mergeConfig } from "vitest/config";
 
 import base from "../../../vite.config.mts";
+import { requiredValue } from "../required-value.js";
 const config = mergeConfig(base, {
 	root: fileURLToPath(new URL("../../../", import.meta.url)),
 	test: {
@@ -28,7 +29,7 @@ export default {
 					new URL("../../../packages/protocol-v3/src/internal/creator-forward-promotion.ts", import.meta.url)
 				),
 			},
-			...Object.entries(base.resolve!.alias as Record<string, string>).map(([find, replacement]) => ({
+			...Object.entries(requiredValue(base.resolve).alias as Record<string, string>).map(([find, replacement]) => ({
 				find,
 				replacement,
 			})),

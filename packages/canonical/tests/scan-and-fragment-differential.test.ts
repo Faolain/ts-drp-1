@@ -114,7 +114,7 @@ function randomCanonicalValue(next: () => number, depth: number, primitiveLeaves
 				const obj: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
 				const count = Math.floor(next() * 6);
 				for (let i = 0; i < count; i++) {
-					obj[KEYS[Math.floor(next() * (KEYS.length - 2))]!] = randomCanonicalValue(next, depth + 1, true);
+					obj[KEYS[Math.floor(next() * (KEYS.length - 2))]] = randomCanonicalValue(next, depth + 1, true);
 				}
 				return obj;
 			}
@@ -129,7 +129,7 @@ function randomCanonicalValue(next: () => number, depth: number, primitiveLeaves
 			const obj: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
 			const count = Math.floor(next() * 7);
 			for (let i = 0; i < count; i++) {
-				const k = KEYS[Math.floor(next() * KEYS.length)]!;
+				const k = KEYS[Math.floor(next() * KEYS.length)];
 				obj[k] = randomCanonicalValue(next, depth + 1, primitiveLeavesOnly);
 			}
 			return obj;
@@ -205,7 +205,7 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 			const wantedCount = Math.floor(next() * 6);
 			const wanted: string[] = [];
 			for (let i = 0; i < wantedCount; i++) {
-				wanted.push(KEYS[Math.floor(next() * KEYS.length)]!);
+				wanted.push(KEYS[Math.floor(next() * KEYS.length)]);
 			}
 			if (seed % 17 === 0) wanted.push("\ud800"); // Unpaired surrogate wanted key must be safely ignored.
 			const frozenWanted = Object.freeze(wanted);
@@ -218,7 +218,7 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 			variants.push(mutated);
 
 			for (const [vIndex, variant] of variants.entries()) {
-				const limits = LIMITS[(seed + vIndex) % LIMITS.length]!;
+				const limits = LIMITS[(seed + vIndex) % LIMITS.length];
 				const expected = outcome(() => projectFromDecoded(reference.decodeCanonical(variant, limits), frozenWanted));
 				const actual = outcome(() => scanCanonicalFields(variant, frozenWanted, { limits, earlyExit: false }));
 				expect(actual, `seed=${seed} variant=${vIndex}`).toEqual(expected);
@@ -260,7 +260,9 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 		];
 		const wanted = Object.freeze(["kind", "epoch"]);
 		for (const hex of malformedHex) {
-			const bytes = Uint8Array.from(hex.match(/../gu)!, (b) => Number.parseInt(b, 16));
+			const pairs = hex.match(/../gu);
+			if (pairs === null) throw new Error("Invalid hex fixture");
+			const bytes = Uint8Array.from(pairs, (b) => Number.parseInt(b, 16));
 			expect(
 				outcome(() => scanCanonicalFields(bytes, wanted)),
 				hex
@@ -339,15 +341,16 @@ describe("scanCanonicalFields differential and fuzz parity vs decodeCanonical", 
 		const payloadBytes = encodeCanonical(snapshotPayload);
 		const scanned = scanCanonicalFieldSlices(payloadBytes, ["kind", "blueprintDigest"], ["application"]);
 		expect(scanned).toBeDefined();
-		expect(scanned!.exact).toBe(true);
-		expect(scanned!.fields).toEqual({
+		if (scanned === undefined) throw new Error("Expected field slices");
+		expect(scanned.exact).toBe(true);
+		expect(scanned.fields).toEqual({
 			kind: "drp-snapshot-payload",
 			blueprintDigest: "c".repeat(64),
 		});
-		expect(scanned!.slices.application).toBeDefined();
-		expect(scanned!.slices.application!.exact).toBe(true);
-		expect(scanned!.slices.application!.bytes).toEqual(encodeCanonical(appState));
-		expect(scanned!.slices.application!.maxDepth).toBe(3);
+		expect(scanned.slices.application).toBeDefined();
+		expect(scanned.slices.application.exact).toBe(true);
+		expect(scanned.slices.application.bytes).toEqual(encodeCanonical(appState));
+		expect(scanned.slices.application.maxDepth).toBe(3);
 	});
 });
 
@@ -360,7 +363,7 @@ describe("CanonicalEncodedFragment splicing differential, fuzz, and resource-lim
 			const frag =
 				seed % 2 === 0
 					? encodeCanonicalFragment(inner)
-					: (() => {
+					: ((): { value: unknown; bytes: Uint8Array; exact: boolean } => {
 							const dec = decodeCanonicalExactness(refInnerBytes, undefined, { freeze: true });
 							return { value: dec.value, bytes: refInnerBytes, exact: dec.exact };
 						})();

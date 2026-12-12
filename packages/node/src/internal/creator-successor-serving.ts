@@ -176,7 +176,7 @@ export function createCreatorSuccessorServingRouter(): CreatorSuccessorServingRo
 			const previous = [attached, draining];
 			attached = undefined;
 			draining = undefined;
-			await Promise.allSettled(previous.map((port) => port?.close()));
+			await Promise.allSettled(previous.map((port) => port?.close() ?? Promise.resolve()));
 		},
 	});
 }

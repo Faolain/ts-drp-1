@@ -81,7 +81,7 @@ async function fileSha256(path) {
 async function freshBuild(repositoryRoot) {
 	const startedAt = new Date().toISOString();
 	command("pnpm", ["--dir", "packages/node", "run", "prebuild"]);
-	command("pnpm", ["--dir", "packages/node", "exec", "tsc", "-b", "tsconfig.build.json", "--force"]);
+	command("pnpm", ["--dir", "packages/node", "exec", "drp-tsc", "-b", "tsconfig.build.json", "--force"]);
 	command(process.execPath, ["build.mjs"], { cwd: join(repositoryRoot, "packages/node") });
 	const sourcePath = join(repositoryRoot, "packages/node/src/sync-state.ts");
 	const builtPath = join(repositoryRoot, "packages/node/dist/src/sync-state.js");
@@ -90,7 +90,7 @@ async function freshBuild(repositoryRoot) {
 		builtAt: new Date(builtStat.mtimeMs).toISOString(),
 		builtSha256: await fileSha256(builtPath),
 		command:
-			"pnpm --dir packages/node run prebuild && pnpm --dir packages/node exec tsc -b tsconfig.build.json --force && node packages/node/build.mjs",
+			"pnpm --dir packages/node run prebuild && pnpm --dir packages/node exec drp-tsc -b tsconfig.build.json --force && node packages/node/build.mjs",
 		sourceSha256: await fileSha256(sourcePath),
 		startedAt,
 	};

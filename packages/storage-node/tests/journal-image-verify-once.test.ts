@@ -1,11 +1,14 @@
+import type * as canonicalModule from "@ts-drp/canonical";
+import type * as encodingCaptureModule from "@ts-drp/canonical/encoding-capture";
+import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { encodeJournalRetirementControl } from "@ts-drp/live-journal";
 import { describe, expect, test, vi } from "vitest";
 
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
+import type * as sqliteIteratorModule from "../src/internal/sqlite-iterator.js";
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 
 // Verify-once contract for the native live-journal retirement image. Every
@@ -18,10 +21,12 @@ const work = vi.hoisted(() => ({ captured: 0, imageHash: 0 }));
 // Native rows the store iterates (every full image scan reads each scope and accepted row).
 const scans = vi.hoisted(() => ({ rows: 0 }));
 vi.mock("../src/internal/sqlite-iterator.js", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../src/internal/sqlite-iterator.js")>();
+	const original = await importOriginal<typeof sqliteIteratorModule>();
 	return {
 		...original,
-		iterateSqliteRows: function* (...args: Parameters<typeof original.iterateSqliteRows>) {
+		iterateSqliteRows: function* (
+			...args: Parameters<typeof original.iterateSqliteRows>
+		): ReturnType<typeof original.iterateSqliteRows> {
 			for (const row of original.iterateSqliteRows(...args)) {
 				scans.rows++;
 				yield row;
@@ -30,10 +35,10 @@ vi.mock("../src/internal/sqlite-iterator.js", async (importOriginal) => {
 	};
 });
 vi.mock("@ts-drp/canonical/encoding-capture", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical/encoding-capture")>();
+	const original = await importOriginal<typeof encodingCaptureModule>();
 	return {
 		...original,
-		createCanonicalEncodingCapture: () => {
+		createCanonicalEncodingCapture: (): ReturnType<typeof original.createCanonicalEncodingCapture> => {
 			const owner = original.createCanonicalEncodingCapture();
 			return Object.freeze({
 				capture: (...args: Parameters<typeof owner.capture>) => {
@@ -50,10 +55,10 @@ vi.mock("@ts-drp/canonical/encoding-capture", async (importOriginal) => {
 	};
 });
 vi.mock("@ts-drp/canonical", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@ts-drp/canonical")>();
+	const original = await importOriginal<typeof canonicalModule>();
 	return {
 		...original,
-		hashDomain: (...args: Parameters<typeof original.hashDomain>) => {
+		hashDomain: (...args: Parameters<typeof original.hashDomain>): Uint8Array<ArrayBufferLike> => {
 			if (args[0] === "ts-drp/live-journal-retirement-image/v1") work.imageHash++;
 			return original.hashDomain(...args);
 		},
@@ -73,12 +78,21 @@ function must<T>(result: Readonly<{ ok: true; value: T }> | Readonly<{ ok: false
 }
 
 const ROWS = 6;
-async function journal() {
+type JournalStore = ReturnType<typeof createNodeDurableLiveJournalStore>;
+type RetirementStore = JournalStore & Required<Pick<JournalStore, "readRetirementImage" | "acquireRetirementControl">>;
+async function journal(): Promise<{
+	directory: string;
+	current: ReturnType<typeof anchorMaterial>;
+	selector: { objectId: string };
+	store: RetirementStore;
+	raw: DatabaseSync;
+	open(): RetirementStore;
+}> {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-image-once-"));
 	const primaryFilename = join(directory, "journal.sqlite");
 	const current = anchorMaterial(0),
 		selector = { objectId: current.scope.objectId };
-	const open = () => {
+	const open = (): RetirementStore => {
 		const store = createNodeDurableLiveJournalStore({ primaryFilename });
 		if (!store.readRetirementImage || !store.acquireRetirementControl)
 			throw new Error("journal retirement unavailable");

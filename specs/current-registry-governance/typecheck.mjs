@@ -1,9 +1,10 @@
 // Bounded selected-root compiler collector. Execution requires released stage custody.
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
-import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
+
+import { diagnosticIdentities, normalize, sha, transientBundles, typeEntry } from "./compiler-evidence.ts";
 import { plan } from "./gate-plan.mjs";
 
 const [stage, requestedRoot, requestedOutput, baselineFile, ...extra] = process.argv.slice(2);
@@ -23,8 +24,6 @@ const target = path.join(output, `typecheck-${stage}.json`);
 assert.equal(fs.existsSync(target), false, "refuse to overwrite evidence");
 const files = plan.strictCompiler.roots;
 for (const file of files) assert.ok(fs.statSync(path.join(root, file)).isFile(), `missing selected root: ${file}`);
-const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
-const normalize = (value) => JSON.parse(JSON.stringify(value).replaceAll(root, "<checkout>"));
 const baseline = baselineFile ? JSON.parse(fs.readFileSync(baselineFile, "utf8")) : undefined;
 if (baseline) {
 	assert.equal(baseline.stage, "baseline");
@@ -43,12 +42,6 @@ const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
 assert.equal(parsed.errors.length, 0, "tsconfig options must parse");
 const paths = { ...parsed.options.paths };
 const configurationInputs = [configFile];
-function typeEntry(value) {
-	if (typeof value === "string") return value;
-	if (!value || typeof value !== "object") return undefined;
-	if (typeof value.types === "string") return value.types;
-	return typeEntry(value.import) ?? typeEntry(value.default);
-}
 for (const group of ["packages", "examples"]) {
 	for (const directory of fs.readdirSync(path.join(root, group), { withFileTypes: true })) {
 		if (!directory.isDirectory()) continue;
@@ -65,27 +58,7 @@ for (const group of ["packages", "examples"]) {
 		}
 	}
 }
-const transientBundles = () =>
-	Object.fromEntries(
-		[root, path.join(root, "node_modules/.vite-temp")]
-			.flatMap((directory) => {
-				if (!fs.existsSync(directory)) return [];
-				return fs
-					.readdirSync(directory)
-					.filter((name) => /^vite\.config\.mts\.timestamp-[0-9]+-[a-f0-9]+\.mjs$/u.test(name))
-					.flatMap((name) => {
-						const file = path.join(directory, name);
-						try {
-							return [[file, sha(fs.readFileSync(file))]];
-						} catch (error) {
-							if (error.code === "ENOENT") return [];
-							throw error;
-						}
-					});
-			})
-			.sort(([left], [right]) => left.localeCompare(right))
-	);
-const transientBefore = transientBundles();
+const transientBefore = transientBundles(root);
 const loaded = await loadConfigFromFile({ command: "serve", mode: "test" }, path.join(root, "vite.config.mts"));
 assert.ok(loaded, "actual Vite config required");
 assert.ok(
@@ -155,9 +128,8 @@ const resolvedTypeReferences = ts.getAutomaticTypeDirectiveNames(options, ts.sys
 		ts.resolveTypeReferenceDirective(name, path.join(root, "__compiler_environment__.ts"), options, ts.sys)
 			.resolvedTypeReferenceDirective?.resolvedFileName ?? null,
 }));
-const diagnosticIdentities = (items) => items.map(({ line, column, ...identity }) => JSON.stringify(identity)).sort();
 const optionsEquivalent =
-	!baseline || JSON.stringify(normalize(options)) === JSON.stringify(baseline.normalizedOptions);
+	!baseline || JSON.stringify(normalize(options, root)) === JSON.stringify(baseline.normalizedOptions);
 const diagnosticsEquivalent =
 	!baseline ||
 	JSON.stringify(diagnosticIdentities(diagnostics)) === JSON.stringify(diagnosticIdentities(baseline.diagnostics));
@@ -170,7 +142,7 @@ const cleanupDeadline = Date.now() + 2000;
 let transientAfter;
 do {
 	await new Promise((resolve) => setTimeout(resolve, 50));
-	transientAfter = transientBundles();
+	transientAfter = transientBundles(root);
 } while (JSON.stringify(transientAfter) !== JSON.stringify(transientBefore) && Date.now() < cleanupDeadline);
 const transientCleanupComplete = JSON.stringify(transientAfter) === JSON.stringify(transientBefore);
 const report = {
@@ -178,7 +150,7 @@ const report = {
 	root,
 	selectedRoots: files,
 	rootNames: program.getRootFileNames(),
-	normalizedOptions: normalize(options),
+	normalizedOptions: normalize(options, root),
 	compilerVersion: ts.version,
 	compilerPath,
 	compilerSha256: sha(fs.readFileSync(compilerPath)),

@@ -15,6 +15,6 @@ describe("workspace dependency graph", () => {
 
 	it("sees the packages that formed the original cycle", () => {
 		const names = (workspacePackageDirectories(ROOT) as string[]).map((directory) => path.basename(directory));
-		expect(names).toEqual(expect.arrayContaining(["node", "storage-node", "cli"]));
+		expect(names).toEqual(expect.arrayContaining(["node", "storage-node", "cli", "native-api"]));
 	});
 });

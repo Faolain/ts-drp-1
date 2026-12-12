@@ -1,14 +1,14 @@
-import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { execFile, execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { stripVTControlCharacters } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const CLEAN_SNAPSHOT_CHILD = "PHASE_2B_CLEAN_SNAPSHOT_CHILD";
-const PACKAGE_GATE_TIMEOUT_MS = 120_000;
+const PACKAGE_GATE_TIMEOUT_MS = 480_000;
 const CORRECTIVE_FILES = Object.freeze([
 	"packages/storage-browser/tests/corrective-clean-checkout-red.test.ts",
 	"packages/storage-browser/tests/corrective-failure-finalization-red.test.ts",
@@ -19,7 +19,7 @@ const CORRECTIVE_FILES = Object.freeze([
 
 it.skipIf(process.env[CLEAN_SNAPSHOT_CHILD] === "1")(
 	"runs the default storage-browser Vitest package gate from tracked files without campaign logs",
-	() => {
+	async () => {
 		const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "phase-2b-clean-vitest-"));
 		const snapshotRoot = path.join(temporaryRoot, "snapshot");
 		fs.mkdirSync(snapshotRoot);
@@ -60,10 +60,33 @@ it.skipIf(process.env[CLEAN_SNAPSHOT_CHILD] === "1")(
 					fs.symlinkSync(sourceNodeModules, path.join(snapshotPackage, "node_modules"), "dir");
 				}
 			}
-			const result = spawnSync("pnpm", ["--dir", path.join(snapshotRoot, "packages/storage-browser"), "test"], {
-				encoding: "utf8",
-				env: { ...process.env, [CLEAN_SNAPSHOT_CHILD]: "1" },
-				timeout: PACKAGE_GATE_TIMEOUT_MS,
+			// The Phase 6b browser entry imports this package's built declarations. Generate them
+			// from the snapshot so the ownership check can type-check the entire original program.
+			const packageRoot = path.join(snapshotRoot, "packages/storage-browser");
+			await promisify(execFile)("pnpm", ["--dir", packageRoot, "build"], { timeout: 90_000 });
+			const result = await new Promise<PackageGateChildResult>((resolve) => {
+				// Keep the Vitest worker responsive for the entire nested run. pnpm can turn
+				// a timeout's SIGTERM into status 0, so track the timeout independently.
+				const child = execFile(
+					"pnpm",
+					["--dir", packageRoot, "test"],
+					{ encoding: "utf8", env: { ...process.env, [CLEAN_SNAPSHOT_CHILD]: "1" } },
+					(error, stdout, stderr) => {
+						clearTimeout(timer);
+						resolve({
+							error: timeoutError ?? error ?? undefined,
+							signal: child.signalCode,
+							status: child.exitCode,
+							stderr,
+							stdout,
+						});
+					}
+				);
+				let timeoutError: Error | undefined;
+				const timer = setTimeout(() => {
+					timeoutError = Object.assign(new Error("package gate timed out"), { code: "ETIMEDOUT" });
+					child.kill();
+				}, PACKAGE_GATE_TIMEOUT_MS);
 			});
 			const diagnostic = [result.stdout, result.stderr].filter(Boolean).join("\n");
 			expect(classifyPackageGateChild(result, PACKAGE_GATE_TIMEOUT_MS), diagnostic).toEqual({ passed: true });
@@ -71,7 +94,7 @@ it.skipIf(process.env[CLEAN_SNAPSHOT_CHILD] === "1")(
 			fs.rmSync(temporaryRoot, { recursive: true, force: true });
 		}
 	},
-	130_000
+	PACKAGE_GATE_TIMEOUT_MS + 110_000
 );
 
 type PackageGateChildResult = Pick<SpawnSyncReturns<string>, "error" | "signal" | "status" | "stderr" | "stdout">;
@@ -80,10 +103,10 @@ type PackageGateChildVerdict = { readonly passed: true } | { readonly passed: fa
 /**
  * Decides whether the package gate child run counts as a pass. Only a child that
  * finished on its own, exited 0 and printed a clean Vitest summary passes: a
- * spawnSync timeout comes back as `{ status: 0, error: ETIMEDOUT }` once pnpm
+ * timeout can come back as `{ status: 0, error: ETIMEDOUT }` once pnpm
  * has turned the SIGTERM into a clean exit, so the exit status alone is not
  * evidence that the gate ran to completion.
- * @param result - the spawnSync result of the package gate child
+ * @param result - the result of the package gate child
  * @param timeoutMs - the timeout the child was spawned with, for the refusal message
  * @returns `{ passed: true }`, or `{ passed: false, reason }` naming why the run is not a pass
  */
@@ -158,13 +181,13 @@ describe("package gate child classification", () => {
 			PACKAGE_GATE_TIMEOUT_MS
 		);
 		expect(verdict.passed).toBe(false);
-		expect(reasonOf(verdict)).toMatch(/timed out after 120000 ms/);
+		expect(reasonOf(verdict)).toContain(`timed out after ${PACKAGE_GATE_TIMEOUT_MS} ms`);
 	});
 
 	it("fails a child that hit the timeout even when a passing summary was already printed", () => {
 		const verdict = classifyPackageGateChild(child({ error: timedOut() }), PACKAGE_GATE_TIMEOUT_MS);
 		expect(verdict.passed).toBe(false);
-		expect(reasonOf(verdict)).toMatch(/timed out after 120000 ms/);
+		expect(reasonOf(verdict)).toContain(`timed out after ${PACKAGE_GATE_TIMEOUT_MS} ms`);
 	});
 
 	it("fails a child that was killed by a signal", () => {

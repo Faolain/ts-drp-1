@@ -44,8 +44,8 @@ describe("D.107b.1 Phase-4c fresh subprocess resolution RED", () => {
 		expect(PACKAGE_RESOLUTION_CONTRACT.currentChildBareImports).toEqual(["@noble/hashes/sha2", "@ts-drp/canonical"]);
 	});
 
-	it("isolates the root canonical failure while the package graph selects exact built exports", () => {
-		const specifier = PACKAGE_RESOLUTION_CONTRACT.requiredRootFailure;
+	it("resolves the exact same built canonical package from root and from compaction", () => {
+		const specifier = PACKAGE_RESOLUTION_CONTRACT.rootImport;
 		const direct = spawnSync(
 			process.execPath,
 			["--input-type=module", "--eval", `console.log(import.meta.resolve(${JSON.stringify(specifier)}))`],
@@ -56,8 +56,10 @@ describe("D.107b.1 Phase-4c fresh subprocess resolution RED", () => {
 				timeout: 10_000,
 			}
 		);
-		expect(direct.status).not.toBe(0);
-		expect(`${direct.stdout}${direct.stderr}`).toMatch(new RegExp(`ERR_MODULE_NOT_FOUND[\\s\\S]*${specifier}`));
+		expect(direct.status, direct.stderr).toBe(0);
+		expect(fileURLToPath(direct.stdout.trim())).toBe(
+			resolve(REPOSITORY_ROOT, PACKAGE_RESOLUTION_CONTRACT.expectedBuiltImports[specifier])
+		);
 
 		const packageDirectory = resolve(REPOSITORY_ROOT, PACKAGE_RESOLUTION_CONTRACT.anchor, "..");
 		const expectedImports = Object.entries(PACKAGE_RESOLUTION_CONTRACT.expectedBuiltImports);

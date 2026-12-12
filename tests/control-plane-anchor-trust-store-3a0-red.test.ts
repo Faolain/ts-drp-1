@@ -24,6 +24,7 @@ import {
 	type StorageObjectId,
 } from "@ts-drp/storage";
 import { createMemoryAheDurableStore } from "@ts-drp/storage";
+import { nativeCompiler } from "drp-native-compiler";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -599,11 +600,10 @@ async function settledResult(operation: () => Promise<unknown>): Promise<unknown
 }
 
 function runPublicTypeAudit(): ReturnType<typeof spawnSync> {
-	return spawnSync(
-		process.execPath,
-		[resolve(REPOSITORY_ROOT, "node_modules/typescript/bin/tsc"), "-p", PUBLIC_TYPE_AUDIT_CONFIG, "--pretty", "false"],
-		{ cwd: REPOSITORY_ROOT, encoding: "utf8" }
-	);
+	return spawnSync(process.execPath, [nativeCompiler, "-p", PUBLIC_TYPE_AUDIT_CONFIG, "--pretty", "false"], {
+		cwd: REPOSITORY_ROOT,
+		encoding: "utf8",
+	});
 }
 
 async function simulateCombinedGeneration(

@@ -1,12 +1,12 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
+import { closeFixtures, installEnvironment, required } from "./fixtures/track-m/room-retention-fixture.js";
+import { settlementRoom, settlementTransition } from "./fixtures/track-m/settlement-room.js";
 import {
 	acquireCreatorForwardPromotionSource,
 	resolveCreatorForwardPromotionSource,
 } from "../packages/node/src/internal/creator-closed-rollback-data.js";
-import { closeFixtures, installEnvironment, required } from "./fixtures/track-m/room-retention-fixture.js";
-import { settlementRoom, settlementTransition } from "./fixtures/track-m/settlement-room.js";
 
 // The creator's live journal has ONE native read reservation. A close's recovery and
 // promotion sources take it; so does a received append's custody, before the creator's
@@ -21,7 +21,7 @@ import { settlementRoom, settlementTransition } from "./fixtures/track-m/settlem
 //    custody (the refusal's drain, queued behind the close's stage) is held until the seal settles.
 // Mechanism evidence on fake-indexeddb (Track M's settlement room, creator-trusted-settlement-v1).
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, ms));
 let restore: (() => void) | undefined;
 beforeEach(() => {
 	restore = installEnvironment(() => undefined);

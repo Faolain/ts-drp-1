@@ -90,7 +90,7 @@ export async function probe(): Promise<ProbeResult> {
 		 * @param input - Native input text.
 		 * @returns The unchanged native bytes.
 		 */
-		override encode(input?: string): Uint8Array {
+		override encode(input?: string): ReturnType<TextEncoder["encode"]> {
 			const bytes = super.encode(input);
 			events.push({ kind: "encode", id: this.captureId, text: input ?? "", bytes: Array.from(bytes) });
 			return bytes;

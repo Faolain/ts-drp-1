@@ -44,13 +44,21 @@ function closure(name: string): string {
 	};
 	visit(parsed);
 	if (found.length !== 1) throw Error(`PRIVATE_CLOSURE_NOT_UNIQUE:${name}:${found.length}`);
-	return found[0]!;
+	return found[0];
 }
 const code = `const handBackRefusedReplay = ${closure("handBackRefusedReplay")};`;
 
 const SCOPE = Object.freeze({ author: "author:refused-replay-authority", objectId: "room:refused-replay-authority" });
 const digestOf = (sequence: number): Uint8Array => new Uint8Array(32).fill(sequence);
-const record = (sourceEpoch: number, sources: readonly number[]) => {
+const record = (
+	sourceEpoch: number,
+	sources: readonly number[]
+): Readonly<{
+	digest: Uint8Array;
+	exactCanonicalAuthorityBytes: Uint8Array;
+	sourceEpoch: number;
+	sources: readonly number[];
+}> => {
 	const bytes = new Uint8Array(512).fill(sourceEpoch);
 	return Object.freeze({
 		digest: hashDomain(SETTLEMENT_SOURCE_AUTHORITY_DOMAIN, bytes),
@@ -59,14 +67,22 @@ const record = (sourceEpoch: number, sources: readonly number[]) => {
 		sources: Object.freeze([...sources]),
 	});
 };
-const entry = (sourceSequence: number, disposition = "rebase") =>
+const entry = (
+	sourceSequence: number,
+	disposition = "rebase"
+): Readonly<{ disposition: string; replacementSequence: null; sourceDigest: Uint8Array; sourceSequence: number }> =>
 	Object.freeze({ disposition, replacementSequence: null, sourceDigest: digestOf(sourceSequence), sourceSequence });
-const move = (sequence: number) => ({ action: "placeBlock", id: `move-${sequence}`, x: sequence, y: 1 });
+const move = (sequence: number): { action: string; id: string; x: number; y: number } => ({
+	action: "placeBlock",
+	id: `move-${sequence}`,
+	x: sequence,
+	y: 1,
+});
 
 type Harness = Readonly<{
 	store: ReturnType<typeof createEphemeralDurableIssuanceStore>;
-	handBack: (source: unknown, fromIntent: number, reason: string) => Promise<void>;
-	deferred: () => number;
+	handBack(source: unknown, fromIntent: number, reason: string): Promise<void>;
+	deferred(): number;
 }>;
 function harness(): Harness {
 	const store = createEphemeralDurableIssuanceStore();
@@ -84,13 +100,21 @@ function harness(): Harness {
 	const made = Function(
 		...Object.keys(context),
 		`"use strict"; let windowDeferredMoves = 0;${
-			ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+			ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
 				.outputText
 		} return { handBackRefusedReplay, deferred: () => windowDeferredMoves };`
-	)(...Object.values(context)) as { handBackRefusedReplay: Harness["handBack"]; deferred: () => number };
+	)(...Object.values(context)) as { handBackRefusedReplay: Harness["handBack"]; deferred(): number };
 	return { store, handBack: made.handBackRefusedReplay, deferred: made.deferred };
 }
-const displaced = (sequence: number, epoch: number) =>
+const displaced = (
+	sequence: number,
+	epoch: number
+): Readonly<{
+	authorSequence: number;
+	vertexDigest: Uint8Array;
+	epoch: number;
+	intents: { operation: { action: string; id: string; x: number; y: number } }[];
+}> =>
 	Object.freeze({
 		authorSequence: sequence,
 		vertexDigest: digestOf(sequence),
@@ -110,7 +134,7 @@ async function seed(store: Harness["store"], records: readonly unknown[] | undef
 		},
 	});
 }
-const sources = (plan: SettlementPlan | null) =>
+const sources = (plan: SettlementPlan | null): { epoch: number; sources: number[] }[] =>
 	(plan?.sourceAuthorities ?? []).map((value) => ({ epoch: value.sourceEpoch, sources: [...value.sources] }));
 
 describe("a refused replay's hand-back of a row a source-authority record names (int7 row 97 x rule R records)", () => {

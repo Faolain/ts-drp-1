@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	encodeJournalRetirementNativeCarriers,
@@ -14,12 +12,14 @@ import {
 	capturePromotionRecord,
 } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
+import { expectPresent } from "./helpers/expect-present.js";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 import { ISSUANCE_RETIREMENT_LIMITS } from "../../issuance-store/src/retirement.js";
 import { JOURNAL_POSTIMAGE_NOT_GROWN } from "../src/internal/creator-closed-rollback-data.js";
-import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // fix/maintenance-image-capacity C1: the journal observation carrier {control, image, canonicalRows} is one encode
 // under the close's 786,432-byte cap (CLOSED_RETIREMENT_BYTES, the one-bound rule). A drain control carries its plan,
@@ -67,12 +67,12 @@ const compiled = new Function(
 	},
 	Symbol("maintenance-width")
 ) as {
-	carriers: (input: Record<string, unknown>) => readonly unknown[];
-	carrierBytes: (value: unknown) => Uint8Array | undefined;
+	carriers(input: Record<string, unknown>): readonly unknown[];
+	carrierBytes(value: unknown): Uint8Array | undefined;
 };
 
 const objectId = "j19-room";
-const hex = (seed: number) => seed.toString(16).padStart(8, "0").repeat(8);
+const hex = (seed: number): string => seed.toString(16).padStart(8, "0").repeat(8);
 const scopes = [0, 1, 2].map((epoch) => ({ objectId, epoch, anchorDigest: hex(0xa0 + epoch) }));
 // A received native row (SQLite shape): about 1,105 B per frame, as j19 measured.
 function receivedFrame(scope: (typeof scopes)[number], sequence: number): Uint8Array {
@@ -88,7 +88,7 @@ function receivedFrame(scope: (typeof scopes)[number], sequence: number): Uint8A
 		},
 	]);
 }
-const header = (scope: (typeof scopes)[number], next: number) =>
+const header = (scope: (typeof scopes)[number], next: number): Uint8Array<ArrayBufferLike> =>
 	encodeCanonical([
 		"scopes",
 		[scope.objectId, scope.epoch, scope.anchorDigest],
@@ -96,9 +96,9 @@ const header = (scope: (typeof scopes)[number], next: number) =>
 	]);
 const perEpoch = [385, 160, 147]; // 692 rows; epoch 0's 385 are collectible at epoch 2's adoption (throughEpoch 0).
 const frames = scopes.map((scope, index) =>
-	Array.from({ length: perEpoch[index]! }, (_, sequence) => receivedFrame(scope, sequence))
+	Array.from({ length: perEpoch[index] }, (_, sequence) => receivedFrame(scope, sequence))
 );
-const canonicalRows = scopes.flatMap((scope, index) => [header(scope, perEpoch[index]!), ...frames[index]!]);
+const canonicalRows = scopes.flatMap((scope, index) => [header(scope, perEpoch[index]), ...frames[index]]);
 const rowsBytes = encodeCanonical(canonicalRows, { maxBytes: 4_194_304 }).byteLength;
 const image = { imageDigest: hex(0xbeef), scopeCount: 3, rowCount: 692, byteCharge: rowsBytes };
 const completed = {
@@ -117,7 +117,38 @@ const baseControl = {
 	completed,
 	drain: null,
 };
-function planFor(rows: readonly Uint8Array[]) {
+function planFor(rows: readonly Uint8Array[]): {
+	baseControl: {
+		kind: string;
+		objectId: string;
+		incarnation: string;
+		revision: number;
+		sequence: number;
+		active: null;
+		completed: {
+			decisionDigest: string;
+			sourceProofDigest: string;
+			throughEpoch: number;
+			protectedScopes: { objectId: string; epoch: number; anchorDigest: string }[];
+		};
+		drain: null;
+	};
+	sourceImage: { imageDigest: string; scopeCount: number; rowCount: number; byteCharge: number };
+	prefixes: {
+		scope: { objectId: string; epoch: number; anchorDigest: string };
+		highWatermark: number;
+		rows: {
+			journalSequence: number;
+			vertexDigest: string;
+			author: string;
+			authorSequence: number;
+			nativeFrameDigest: string;
+			exactCanonicalNativeFrameBytes: Uint8Array;
+		}[];
+	}[];
+	retiredEmptyHeaders: never[];
+	protectedHeaderScopes: { objectId: string; epoch: number; anchorDigest: string }[];
+} {
 	return {
 		baseControl,
 		sourceImage: image,
@@ -141,7 +172,24 @@ function planFor(rows: readonly Uint8Array[]) {
 		protectedHeaderScopes: [scopes[1], scopes[2]],
 	};
 }
-const drainControl = (plan: unknown, cursor = 0) => ({
+const drainControl = (
+	plan: unknown,
+	cursor = 0
+): {
+	revision: number;
+	drain: { plan: unknown; cursor: number; batches: number; residualImageDigest: string };
+	kind: string;
+	objectId: string;
+	incarnation: string;
+	sequence: number;
+	active: null;
+	completed: {
+		decisionDigest: string;
+		sourceProofDigest: string;
+		throughEpoch: number;
+		protectedScopes: { objectId: string; epoch: number; anchorDigest: string }[];
+	};
+} => ({
 	...baseControl,
 	revision: 7 + cursor / 16,
 	drain: { plan, cursor, batches: cursor / 16, residualImageDigest: hex(0xe0) },
@@ -152,14 +200,14 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 	it("the fixture has j19's widths: about 765 KB of rows, a plan of about 520 KB for epoch 0's 385 rows", () => {
 		expect(rowsBytes).toBeGreaterThan(760_000);
 		expect(rowsBytes).toBeLessThan(CAP.maxBytes);
-		const planBytes = encodeCanonical(planFor(frames[0]!), { maxBytes: 4_194_304 }).byteLength;
+		const planBytes = encodeCanonical(planFor(frames[0]), { maxBytes: 4_194_304 }).byteLength;
 		expect(planBytes).toBeGreaterThan(480_000);
 		expect(planBytes).toBeLessThan(CAP.maxBytes);
 	});
 
 	it("a drain control's carrier fits the one encode cap: the plan rides by digest, not beside the rows it duplicates", () => {
 		const carrier = compiled.carriers({
-			journal: { control: drainControl(planFor(frames[0]!)), image, canonicalRows },
+			journal: { control: drainControl(planFor(frames[0])), image, canonicalRows },
 			...rest,
 		})[0];
 		const bytes = compiled.carrierBytes(carrier);
@@ -191,7 +239,7 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 			if (!ts.isCallExpression(value) || !ts.isIdentifier(value.expression)) return false;
 			if (value.expression.text === "closedJournalObservationControl") return true;
 			// A resource footprint of the projected control (readiness geometry).
-			return value.expression.text === "resource" && value.arguments.length === 1 && projected(value.arguments[0]!);
+			return value.expression.text === "resource" && value.arguments.length === 1 && projected(value.arguments[0]);
 		};
 		const offenders: string[] = [];
 		const check = (literal: ts.ObjectLiteralExpression, viaOwner: boolean): void => {
@@ -259,17 +307,20 @@ describe("journal observation carrier at j19 widths (C1)", () => {
 
 // What the projection must not weaken: the exact plan stays the native carrier, compared byte for byte and charged on its
 // own; the carrier's digest still distinguishes every plan; sizing mirrors measure the same projection.
-const requireLaw = (ok: unknown, reason = "internal-invariant") => {
+const requireLaw = (ok: unknown, reason = "internal-invariant"): void => {
 	if (!ok) throw new TypeError(reason);
 };
-const owner = (names: readonly string[], bindings: Record<string, unknown>) =>
+const owner = (
+	names: readonly string[],
+	bindings: Record<string, unknown>
+): Record<string, (...args: unknown[]) => unknown> =>
 	new Function(
 		...Object.keys(withExactStandIns(bindings)),
-		`"use strict"; ${names.map((name) => ts.transpile(declaration(name)!, { target: ts.ScriptTarget.ES2022 })).join("\n")}
+		`"use strict"; ${names.map((name) => ts.transpile(expectPresent(declaration(name)), { target: ts.ScriptTarget.ES2022 })).join("\n")}
 	return {${names.join(", ")}};`
-	)(...Object.values(withExactStandIns(bindings))) as Record<string, (...args: any[]) => any>;
-const closedRetirementBytes = (value: unknown) => encodeCanonical(value, CAP);
-const closedRetirementDigest = (domain: string, ...parts: readonly Uint8Array[]) =>
+	)(...Object.values(withExactStandIns(bindings))) as Record<string, (...args: unknown[]) => unknown>;
+const closedRetirementBytes = (value: unknown): Uint8Array<ArrayBufferLike> => encodeCanonical(value, CAP);
+const closedRetirementDigest = (domain: string, ...parts: readonly Uint8Array[]): string =>
 	[...hashDomain(domain, ...parts)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 const plans = owner(
 	["closedJournalDrainPlanCarriers", "closedJournalObservationRowsDigest", "closedJournalObservationControl"],
@@ -288,7 +339,23 @@ const nativeBase: LiveJournalRetirementControl = {
 	drain: null,
 	completed: { decisionDigest: digest, sourceProofDigest: digest, throughEpoch: 0, protectedScopes: [] },
 };
-const nativePlan = (vertexSeed = 0) => ({
+const nativePlan = (
+	vertexSeed = 0
+): {
+	baseControl: LiveJournalRetirementControl;
+	sourceImage: { imageDigest: string; scopeCount: number; rowCount: number; byteCharge: number };
+	prefixes: {
+		scope: { objectId: string; epoch: number; anchorDigest: string };
+		highWatermark: number;
+		rows: {
+			journalSequence: number;
+			vertexDigest: string;
+			author: string;
+			authorSequence: number;
+			nativeFrameDigest: string;
+		}[];
+	}[];
+} => ({
 	baseControl: nativeBase,
 	sourceImage: { imageDigest: digest, scopeCount: 1, rowCount: 17, byteCharge: 1 },
 	prefixes: [
@@ -332,11 +399,18 @@ describe("C1 keeps the exact plan where it was", () => {
 				Buffer.from(encodeCanonical(a)).equals(Buffer.from(encodeCanonical(b))),
 		}
 	);
-	const observation = (control: LiveJournalRetirementControl) => {
+	const observation = (
+		control: LiveJournalRetirementControl
+	): {
+		control: LiveJournalRetirementControl;
+		exactCanonicalControlCarriers: Uint8Array[];
+		image: { imageDigest: string; scopeCount: number; rowCount: number; byteCharge: number };
+		canonicalRows: Uint8Array<ArrayBuffer>[];
+	} => {
 		const carriers = encodeJournalRetirementNativeCarriers(control);
 		return {
 			control,
-			exactCanonicalControlCarriers: [carriers.controlBytes, carriers.planBytes!],
+			exactCanonicalControlCarriers: [carriers.controlBytes, expectPresent(carriers.planBytes)],
 			image: { imageDigest: digest, scopeCount: 1, rowCount: 1, byteCharge: 9 },
 			canonicalRows: [Uint8Array.of(1, 2, 3)],
 		};
@@ -349,7 +423,7 @@ describe("C1 keeps the exact plan where it was", () => {
 		const other = observation(nativeDrain(nativePlan(1)));
 		expect(native.closedJournalNativeObservationEqual(value, other)).toBe(false);
 		const flipped = value.exactCanonicalControlCarriers.map((bytes) => bytes.slice());
-		flipped[1]![flipped[1]!.length - 1] ^= 1;
+		flipped[1][flipped[1].length - 1] ^= 1;
 		expect(
 			native.closedJournalNativeObservationEqual(value, { ...value, exactCanonicalControlCarriers: flipped })
 		).toBe(false);
@@ -388,14 +462,14 @@ describe("C1 keeps the exact plan where it was", () => {
 		};
 		const right = plans.closedJournalObservationControl(nativeDrain(nativePlan(1)));
 		expect(encodeCanonical(left)).not.toEqual(encodeCanonical(right));
-		expect(left.drain.plan.prefixes[0]!.rowsDigest).toBe(
-			plans.closedJournalObservationRowsDigest(nativePlan().prefixes[0]!.rows)
+		expect(left.drain.plan.prefixes[0].rowsDigest).toBe(
+			plans.closedJournalObservationRowsDigest(nativePlan().prefixes[0].rows)
 		);
 		// Frames too: j19's received rows differ only inside exactCanonicalNativeFrameBytes.
-		const altered = frames[0]!.map((bytes) => bytes.slice());
-		altered[200]![300] ^= 1;
+		const altered = frames[0].map((bytes) => bytes.slice());
+		altered[200][300] ^= 1;
 		const a = compiled.carriers({
-			journal: { control: drainControl(planFor(frames[0]!)), image, canonicalRows },
+			journal: { control: drainControl(planFor(frames[0])), image, canonicalRows },
 			...rest,
 		})[0];
 		const b = compiled.carriers({
@@ -404,7 +478,7 @@ describe("C1 keeps the exact plan where it was", () => {
 		})[0];
 		expect(encodeCanonical(a, { maxBytes: 4_194_304 })).not.toEqual(encodeCanonical(b, { maxBytes: 4_194_304 }));
 		// Retired empty headers ride by digest too.
-		const withHeaders = (bytes: Uint8Array) =>
+		const withHeaders = (bytes: Uint8Array): unknown =>
 			plans.closedJournalObservationControl({
 				...baseControl,
 				drain: {
@@ -418,7 +492,7 @@ describe("C1 keeps the exact plan where it was", () => {
 	});
 
 	it("a sizing mirror measures the same projection: a digest-width leaf has the real digest's width", () => {
-		const control = drainControl(planFor(frames[0]!));
+		const control = drainControl(planFor(frames[0]));
 		const real = encodeCanonical(plans.closedJournalObservationControl(control), CAP).byteLength;
 		const sized = encodeCanonical(
 			plans.closedJournalObservationControl(control, () => "0".repeat(64)),
@@ -464,8 +538,8 @@ describe("single-epoch plan bound (readiness, same owner as the carrier)", () =>
 		rows: readonly Uint8Array[],
 		scope: (typeof scopes)[number],
 		appendReceived = false,
-		appendFrame = rows.at(-1)!.byteLength
-	) =>
+		appendFrame = expectPresent(rows.at(-1)).byteLength
+	): number =>
 		sizing.closedJournalCurrentEpochPlanWidthForSizing({
 			canonicalRows: rows,
 			currentScope: scope,
@@ -477,27 +551,27 @@ describe("single-epoch plan bound (readiness, same owner as the carrier)", () =>
 		}) as number;
 
 	it("measures the plan codec's per-row cost: at least the actual plan, and the collectible-to-plan ratio is derived", () => {
-		const epoch0 = [canonicalRows[0]!, ...frames[0]!];
-		const bound = width(epoch0, scopes[0]!);
-		const actual = encodeCanonical(planFor(frames[0]!), { maxBytes: 4_194_304 }).byteLength;
+		const epoch0 = [canonicalRows[0], ...frames[0]];
+		const bound = width(epoch0, scopes[0]);
+		const actual = encodeCanonical(planFor(frames[0]), { maxBytes: 4_194_304 }).byteLength;
 		expect(bound).toBeGreaterThanOrEqual(actual);
 		expect(bound).toBeLessThan(actual * 1.1);
 		// About 0.82 collectible bytes per plan byte at j19's row width: frame over frame-plus-descriptor.
-		const collectible = frames[0]!.reduce((total, bytes) => total + bytes.byteLength, 0);
+		const collectible = frames[0].reduce((total, bytes) => total + bytes.byteLength, 0);
 		expect(collectible / bound).toBeGreaterThan(0.75);
 		expect(collectible / bound).toBeLessThan(0.9);
 		expect(bound).toBeLessThan(CAP.maxBytes);
 	});
 
 	it("refuses the admission that would make one epoch's own plan outgrow the cap", () => {
-		const scope = scopes[0]!;
+		const scope = scopes[0];
 		const many = Array.from({ length: 640 }, (_, sequence) => receivedFrame(scope, sequence));
 		expect(width([header(scope, many.length), ...many], scope)).toBeGreaterThan(CAP.maxBytes);
 		// One more received row: its whole canonical growth is charged as a frame.
 		const fits = many.slice(0, 500);
 		const before = width([header(scope, fits.length), ...fits], scope);
-		const after = width([header(scope, fits.length), ...fits], scope, true, fits[0]!.byteLength);
-		expect(after - before).toBeGreaterThanOrEqual(fits[0]!.byteLength);
+		const after = width([header(scope, fits.length), ...fits], scope, true, fits[0].byteLength);
+		expect(after - before).toBeGreaterThanOrEqual(fits[0].byteLength);
 	});
 
 	it("the composer and the template evaluator both bound the same function's width", () => {

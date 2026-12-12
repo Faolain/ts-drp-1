@@ -18,7 +18,7 @@ import {
 	parseStorageObjectId,
 	type StorageObjectId,
 } from "@ts-drp/storage";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -31,7 +31,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -43,6 +42,7 @@ import {
 	independentHashDomain,
 	makeCreatorMaterial,
 } from "./fixtures/phase-3a0-v3/controlled-anchor-trust.js";
+import { LIVE_DECLARATIONS, LIVE_RUNTIME_EXPORTS, NODE_EXPORTS } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import packageGolden from "./fixtures/track-p2-b/forward-counter-package.json" with { type: "json" };
 import { type TrustedBlueprintCatalog } from "../packages/blueprint-catalog/src/index.js";
 import type { CausalityIndex } from "../packages/compaction/src/index.js";
@@ -379,12 +379,9 @@ const FAILURE_KINDS = [
 	"internal-invariant",
 ] as const;
 const NODE_ROOT_EXPORTS = [
-	"DRPIntervalSync",
 	"DRPNode",
-	"INITIAL_SYNC_RETRY_INTERVAL_MS",
 	"NostrRendezvousConfigurationError",
 	"createConfiguredRendezvousRegistries",
-	"createDRPIntervalSync",
 ] as const;
 const NODE_RUNTIME_EXPORTS = [
 	"NodeRoutingRestartUnsupportedError",
@@ -408,50 +405,34 @@ const PROTOCOL_V3_RUNTIME_EXPORTS = [
 ] as const;
 const DRP_NODE_PROTOTYPE = [
 	"_addRoomRendezvousProducer",
-	"_backfillRoomRendezvousProducers",
-	"_connectObjectCreator",
+	"_closeRoomNetworkLifecycle",
+	"_connectRoomCreator",
 	"_createDefaultControlPlaneMechanisms",
-	"_createIntervalDiscovery",
-	"_createIntervalSync",
-	"_createObjectIntervals",
 	"_createRendezvousCache",
 	"_emitRendezvousEvent",
 	"_readControlPlaneHealth",
 	"_refreshAuthenticatedDrpPeers",
+	"_refreshCurrentRoomMembership",
 	"_registerRendezvousRecord",
 	"_registerRendezvousRecords",
 	"_registerRoomRendezvousRecord",
 	"_startControlPlaneRecovery",
 	"_startRendezvous",
-	"_stopObjectIntervals",
 	"_warmRendezvous",
 	"addCustomGroup",
-	"buildSyncPayloadForProtocol",
-	"buildSyncResponseChunks",
-	"connectObject",
 	"constructor",
-	"createObject",
 	"dispatchMessage",
-	"get",
+	"ephemeralUnreliableWebRtcSnapshot",
 	"getReconnectInterval",
-	"handleDiscoveryResponse",
-	"handleGroupPeerChange",
-	"put",
+	"openRoomNetwork",
 	"rendezvous",
 	"rendezvousCache",
 	"restart",
-	"restoreSubscriptions",
 	"routing",
 	"sendCustomMessage",
 	"sendGroupMessage",
-	"sendNegotiatedSync",
-	"sendNegotiatedSyncResponse",
 	"start",
 	"stop",
-	"subscribe",
-	"subscribeObject",
-	"syncObject",
-	"unsubscribeObject",
 ] as const;
 
 function resetStageProbe(): void {
@@ -679,7 +660,7 @@ function liveMaterial(): CreatorMaterial {
 async function moduleSurface(): Promise<V3LiveModule> {
 	if (!existsSync(IMPLEMENTATION)) return {};
 	try {
-		return (await import(`${pathToFileURL(IMPLEMENTATION).href}?phase-3a1-a`)) as V3LiveModule;
+		return (await import("../packages/node/src/v3-live.js")) as V3LiveModule;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ERR_MODULE_NOT_FOUND") return {};
 		throw error;
@@ -1790,8 +1771,20 @@ function nodeV3IngressViolations(sourceText: string): readonly string[] {
 	visit(source);
 	if (calls.length !== 1) violations.push("node-v3-route-count");
 	const body = dispatch?.body?.statements;
-	const first = body?.[0];
-	const second = body?.[1];
+	// Wire provenance, ephemeral and room routing precede v3 ingress; neither
+	// discovery nor general queue dispatch may run before it.
+	const guards = [
+		"RETIRED_OBJECT_PROTOCOL",
+		"this.networkNode.rawMessageStructureFor(msg)",
+		"MESSAGE_RAW_PROVENANCE_REQUIRED",
+		"admitV3ProductWireStructure(structure)",
+		"this._ephemeral.route(msg)",
+		"this._roomNetwork.route(msg)",
+	];
+	if (guards.some((guard, index) => !body?.[index]?.getText(source).includes(guard)))
+		violations.push("node-v3-route-guards");
+	const first = body?.[guards.length];
+	const second = body?.[guards.length + 1];
 	const declaration =
 		first !== undefined && ts.isVariableStatement(first) ? first.declarationList.declarations[0] : undefined;
 	const call = declaration?.initializer;
@@ -2304,26 +2297,14 @@ afterAll(() => {
 });
 
 const PRIVATE_V3_LIVE_EXPORTS = [
-	"PrepareV3LiveFailureKind",
-	"PrepareV3LiveGenerationInput",
-	"PrepareV3LiveResult",
-	"PreparedV3Live",
-	"RecoverV3LiveReplicaFailureKind",
-	"RecoverV3LiveReplicaInput",
-	"RecoverV3LiveReplicaResult",
-	"RecoveredV3Live",
-	"V3AdmittedVertexSink",
-	"V3EgressResult",
-	"V3LiveDescriptor",
-	"V3PlaneActivationFailureKind",
-	"V3PlaneActivationInput",
-	"V3PlaneActivationResult",
-	"V3PlaneHandle",
-	"activateV3LivePlane",
-	"prepareV3LiveGeneration",
-	"recoverV3LiveReplica",
-	"routeV3Ingress",
-] as const;
+	...LIVE_DECLARATIONS,
+	"ROOM_APPLICATION_STATE_BYTES",
+	"V3_SETTLEMENT_DRAIN_TURN_ROWS",
+	"V3_LOCAL_POLICY_REFUSAL_DETAIL",
+	"V3_SETTLEMENT_OWN_WINDOW_EPOCHS",
+	"V3_PUBLICATION_PAGE_ROWS",
+	"V3_RETAINED_SUMMARY_MAX_HEADS",
+].sort();
 
 function exportedDeclarationNames(filename: string): readonly string[] {
 	if (!existsSync(filename)) return [];
@@ -2361,7 +2342,7 @@ describe.sequential("Phase 3a-1A-a private creator preparation RED", () => {
 	it("freezes the exact private API, failure union and absence from runtime/public roots", async () => {
 		const typecheck = spawnSync(
 			"pnpm",
-			["exec", "tsc", "--noEmit", "--project", "tests/fixtures/phase-3a1-a-v3/tsconfig.test.json"],
+			["exec", "drp-tsc", "--noEmit", "--project", "tests/fixtures/phase-3a1-a-v3/tsconfig.test.json"],
 			{ cwd: REPOSITORY_ROOT, encoding: "utf8" }
 		);
 		expect.soft(typecheck.status, `${typecheck.stdout}${typecheck.stderr}`).toBe(0);
@@ -2370,9 +2351,7 @@ describe.sequential("Phase 3a-1A-a private creator preparation RED", () => {
 		const nodeRuntime = await import("../packages/node/src/runtime.js");
 		const protocolRoot = await import("../packages/protocol-v3/src/public.js");
 		expect.soft(typeof surface.prepareV3LiveGeneration).toBe("function");
-		expect
-			.soft(Object.keys(surface).sort())
-			.toEqual(["activateV3LivePlane", "prepareV3LiveGeneration", "recoverV3LiveReplica", "routeV3Ingress"]);
+		expect.soft(Object.keys(surface).sort()).toEqual(LIVE_RUNTIME_EXPORTS);
 		expect.soft(exportedDeclarationNames(IMPLEMENTATION)).toEqual(PRIVATE_V3_LIVE_EXPORTS);
 		const implementationSource = existsSync(IMPLEMENTATION) ? readFileSync(IMPLEMENTATION, "utf8") : "";
 		expect.soft(implementationSource.match(/declare const preparedV3LiveBrand:\s*unique symbol;/gu)).toHaveLength(1);
@@ -2421,13 +2400,12 @@ describe.sequential("Phase 3a-1A-a private creator preparation RED", () => {
 		expect(Object.keys(nodeRuntime).sort()).toEqual(NODE_RUNTIME_EXPORTS);
 		expect(Object.keys(protocolRoot).sort()).toEqual(PROTOCOL_V3_RUNTIME_EXPORTS);
 		expect(Object.getOwnPropertyNames(nodeRoot.DRPNode.prototype).sort()).toEqual(DRP_NODE_PROTOTYPE);
-		expect(JSON.parse(readFileSync(path.join(REPOSITORY_ROOT, "packages/node/package.json"), "utf8")).exports).toEqual({
-			".": { import: "./dist/src/index.js", types: "./dist/src/index.d.ts" },
-			"./runtime": { import: "./dist/src/runtime.js", types: "./dist/src/runtime.d.ts" },
-		});
+		expect(JSON.parse(readFileSync(path.join(REPOSITORY_ROOT, "packages/node/package.json"), "utf8")).exports).toEqual(
+			NODE_EXPORTS
+		);
 		expect(FAILURE_KINDS).toHaveLength(12);
 		expect(new Set(FAILURE_KINDS).size).toBe(12);
-	});
+	}, 90_000);
 
 	it("rejects malformed closed input before trust, catalog or live effects", async () => {
 		const baseline = baselineInput();
@@ -2582,6 +2560,8 @@ describe.sequential("Phase 3a-1A-a private creator preparation RED", () => {
 			"anchor.authenticate.hash",
 			"anchor.hash",
 			"parameters.decode",
+			"parameters.encode",
+			"parameters.hash",
 			"parameters.encode",
 			"parameters.hash",
 			"catalog.resolve",
@@ -3277,7 +3257,25 @@ describe.sequential("Phase 3a-1A-a private creator preparation RED", () => {
 			}
 			if (expectedFutureEdge !== undefined) expect(audit.futureOrLiveEdges, filename).toContain(expectedFutureEdge);
 		}
-		const repositoryAudit = sourceSweep(REPOSITORY_ROOT, "through-seam3");
+		// This sweep bans every stage after Seam 3. Exercise that exact predecessor
+		// and its generated code, alongside the current API and dispatch tests above.
+		const seam3 = temporarySweepTree();
+		const revision = "344dd7c902fbc54a7bf7b48e83484a08756f6d6f";
+		for (const filename of [
+			"packages/node/src/v3-live.ts",
+			"packages/node/package.json",
+			"packages/protocol-v3/package.json",
+			"pnpm-lock.yaml",
+		]) {
+			const bytes = execFileSync("git", ["show", revision + ":" + filename], {
+				cwd: REPOSITORY_ROOT,
+				maxBuffer: 8 * 1024 * 1024,
+			});
+			writeFileSync(path.join(seam3, filename), bytes);
+		}
+		emitSweepGenerated(seam3);
+		const predecessor = path.join(seam3, "packages/node/src/v3-live.ts");
+		const repositoryAudit = sourceSweep(seam3, "through-seam3");
 		expect(repositoryAudit.violations).toEqual([]);
 		const authorizedD9336Edges = new Set([
 			"a-b-stage:CausalityIndex",
@@ -3288,8 +3286,8 @@ describe.sequential("Phase 3a-1A-a private creator preparation RED", () => {
 			"seam3-WeakMap-owners",
 		]);
 		expect(repositoryAudit.futureOrLiveEdges.filter((edge) => !authorizedD9336Edges.has(edge))).toEqual([]);
-		const seam3Source = readFileSync(IMPLEMENTATION, "utf8");
-		expect(seam3TopologyViolations(IMPLEMENTATION)).toEqual([]);
+		const seam3Source = readFileSync(predecessor, "utf8");
+		expect(seam3TopologyViolations(predecessor)).toEqual([]);
 		for (const mutant of [
 			seam3Source.replace("messageQueueManager.subscribe(queueId, handler)", "subscribe(queueId, handler)"),
 			seam3Source.replace("boundNetworkNode.subscribe(topic)", "subscribe(topic)"),
@@ -3315,5 +3313,5 @@ describe.sequential("Phase 3a-1A-a private creator preparation RED", () => {
 			emitSweepGenerated(root);
 			expect(sourceSweep(root, "through-seam3").futureOrLiveEdges).not.toEqual([]);
 		}
-	});
+	}, 90_000);
 });

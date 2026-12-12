@@ -42,10 +42,20 @@ export function initialGameState(kind: GameKind, controller: string): Readonly<R
  * authority, portable permission or cleanup decision owner. */
 export async function createNativeGameApplication(
 	input: Readonly<{ kind: GameKind; catalogDirectory: string; controller: string }>
-) {
+): Promise<{
+	application: V3RoomApplication<GameProjection>;
+	blueprintDigest: string;
+	createOperationAdmissionPolicy: V3OperationAdmissionPolicyFactory;
+	exactCanonicalGenesisStateBytes: Uint8Array;
+	apply(
+		state: unknown,
+		operation: Readonly<Record<string, unknown>>,
+		author: string
+	): Readonly<Record<string, unknown>>;
+}> {
 	const catalog = openTrustedBlueprintCatalog({ catalogDirectory: input.catalogDirectory });
 	if (catalog.blueprintDigests.length !== 1) throw new TypeError("game needs its exact single-entry compiler catalog");
-	const blueprintDigest = catalog.blueprintDigests[0]!;
+	const blueprintDigest = catalog.blueprintDigests[0];
 	const resolved = catalog.resolve(blueprintDigest);
 	const artifactId = input.kind === "fps" ? "r11-native-fps-arena.v1" : "r11-native-short-chess.v1";
 	if (resolved.artifactId !== artifactId) throw new TypeError("game catalog artifact differs");

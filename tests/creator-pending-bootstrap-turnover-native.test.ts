@@ -1,14 +1,15 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Native fixtures preserve inferred owner types. */
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { ed25519 } from "@noble/curves/ed25519.js";
-import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { afterEach, expect, it } from "vitest";
-import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
+
 import { creatorDeliveryRoom, eventually } from "./fixtures/track-aa/creator-delivery-room.js";
-import { closeFixtures, directories, heads, rooms, required } from "./fixtures/track-m/room-retention-fixture.js";
+import { closeFixtures, directories, heads, required, rooms } from "./fixtures/track-m/room-retention-fixture.js";
 import { linkSuccessorProtocol } from "./fixtures/track-x/successor-link.js";
+import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-room-host.js";
 
 afterEach(async () => expect(await closeFixtures()).toEqual([]));
 
@@ -136,7 +137,7 @@ it.each([
 		const bytes = encodeCanonical(substituted),
 			digest = hashDomain("ts-drp/vertex/v3", bytes);
 		const signature = ed25519.sign(digest, required(f.fixture.identities[change === "author" ? 0 : 1]).seed);
-		if (change === "signature") signature[0] = signature[0]! ^ 1;
+		if (change === "signature") signature[0] = signature[0] ^ 1;
 		const address = createHash("sha256")
 			.update(JSON.stringify(["issuance", f.recipient.name]))
 			.digest("hex");

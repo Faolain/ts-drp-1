@@ -63,16 +63,16 @@ function createEphemeralHarness(): EphemeralHarness {
 			captured = context;
 			return {
 				info: { ok: true },
-				commands: { ping: () => "pong" },
+				commands: { ping: (): string => "pong" },
 				ephemeral: {
-					publish: (input) => {
+					publish: (input): boolean => {
 						published.push({
 							...input,
 							payload: input.payload.slice(),
 						});
 						return acceptPublish;
 					},
-					onSubscriptionChange: (active) => {
+					onSubscriptionChange: (active): void => {
 						subChanges.push(active);
 					},
 				},
@@ -91,11 +91,11 @@ function createEphemeralHarness(): EphemeralHarness {
 		worker: channel.port2,
 		published,
 		subChanges,
-		context: () => {
+		context: (): RoomWorkerContext<unknown> => {
 			if (captured === undefined) throw new Error("worker not open");
 			return captured;
 		},
-		setAcceptPublish: (accept: boolean) => {
+		setAcceptPublish: (accept: boolean): void => {
 			acceptPublish = accept;
 		},
 	};
@@ -196,7 +196,7 @@ describe("room worker ephemeral wire grammar and bridge", () => {
 		expect(Array.from(workerPayload)).toEqual([4, 5, 6]);
 		await settle();
 		expect(received).toHaveLength(1);
-		expect(Array.from(received[0]!.payload)).toEqual([4, 5, 6]);
+		expect(Array.from(received[0].payload)).toEqual([4, 5, 6]);
 
 		// Copy-safe publish preserves caller's Uint8Array; transfer:true transfers zero-copy.
 		const copySafeBuf = Uint8Array.of(11, 22, 33);

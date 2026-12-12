@@ -1,9 +1,9 @@
-import tsParser from "@typescript-eslint/parser";
 import { Linter } from "eslint";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parser as tsParser } from "typescript-eslint";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { buildBlueprint } from "../packages/blueprint-toolchain/src/index.js";
@@ -32,7 +32,7 @@ function authoringWithSource(
 }
 
 function runTsc(project: string): ReturnType<typeof spawnSync> {
-	return spawnSync("pnpm", ["exec", "tsc", "-p", project], {
+	return spawnSync("pnpm", ["exec", "drp-tsc", "-p", project], {
 		cwd: REPOSITORY_ROOT,
 		encoding: "utf8",
 		timeout: 30_000,
@@ -152,10 +152,12 @@ describe("Track P2-a exact-byte fixture governance", () => {
 		const governed = [
 			"packages/blueprint-toolchain/contracts/no-ambient-lint-v1.json",
 			"packages/blueprint-toolchain/contracts/no-ambient-lint-v2.json",
+			"packages/blueprint-toolchain/contracts/no-ambient-lint-v3.json",
 			"tests/fixtures/track-p2-a/date-controls/artifact.mjs",
 			"tests/fixtures/track-p2-a/forward-counter/artifact.mjs",
 			"tests/fixtures/track-p2-a/no-ambient-lint-v1.json",
 			"tests/fixtures/track-p2-a/no-ambient-lint-v2.json",
+			"tests/fixtures/track-p2-a/no-ambient-lint-v3.json",
 		];
 		const before = Object.fromEntries(
 			governed.map((filename) => [filename, fs.readFileSync(path.join(REPOSITORY_ROOT, filename))])

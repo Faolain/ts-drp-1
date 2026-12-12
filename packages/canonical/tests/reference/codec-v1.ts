@@ -418,7 +418,10 @@ export interface CanonicalEncodingCapture {
 export function createCanonicalEncodingCapture(): CanonicalEncodingCapture {
 	let live = true,
 		fragments = new WeakMap<object, CapturedEncoding>();
-	const traverse = (value: unknown, limits: Partial<CanonicalLimits>) => {
+	const traverse = (
+		value: unknown,
+		limits: Partial<CanonicalLimits>
+	): { encoded: EncodedValue; maxDepth: number; limits: Readonly<CanonicalLimits> } => {
 		if (!live) throw new CanonicalEncodingError("foreign or released canonical capture");
 		const configured = canonicalResourceLimits(limits),
 			traversal: EncodingCaptureTraversal = { fragments, maxDepth: 0 };
@@ -472,15 +475,15 @@ function checkedCanonicalResourceFootprint(
 	if (
 		keys.length !== 3 ||
 		["byteLength", "items", "maxDepth"].some(
-			(key) => !Object.hasOwn(descriptors, key) || !Object.hasOwn(descriptors[key]!, "value")
+			(key) => !Object.hasOwn(descriptors, key) || !Object.hasOwn(descriptors[key], "value")
 		)
 	)
 		throw new CanonicalEncodingError("canonical resource footprint requires exact data fields");
 	// Capture each scalar once. Accessors cannot alter the tuple between its
 	// validation and return, and no input object is retained in the result.
-	const byteLength = descriptors.byteLength!.value,
-		items = descriptors.items!.value,
-		maxDepth = descriptors.maxDepth!.value;
+	const byteLength = descriptors.byteLength.value,
+		items = descriptors.items.value,
+		maxDepth = descriptors.maxDepth.value;
 	if (
 		typeof byteLength !== "number" ||
 		!Number.isSafeInteger(byteLength) ||

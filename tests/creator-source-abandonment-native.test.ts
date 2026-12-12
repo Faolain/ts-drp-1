@@ -1,22 +1,33 @@
-import { afterEach, describe, expect, it } from "vitest";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import type {
+	DurableIssuanceOutboxRecord,
+	DurableIssuancePublishState,
+	DurableLineage,
+	SettlementPlan,
+} from "@ts-drp/issuance-store";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
-import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+
 import { chatSharesRoomFixture, closeChatSharesRooms, required } from "./fixtures/chat-membership-shares/room.js";
+import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
+import { durableIssuancePruningMaintenanceForStore } from "../packages/issuance-store/src/maintenance.js";
 
 afterEach(async () => expect(await closeChatSharesRooms()).toEqual([]));
 
-const message = (clientOperationId: string) => ({
+const message = (
+	clientOperationId: string
+): { action: "message"; clientOperationId: string; displayTimeMs: number; text: string } => ({
 	action: "message",
 	clientOperationId,
 	displayTimeMs: 1_791_662_400_000,
 	text: clientOperationId,
 });
 // Peer 1 is a genuine owned local session (Q3: abandonment is local-owned only).
-const fixture = (options: { local?: boolean; members?: "genesis"[]; localMembers?: number[] } = {}) =>
+const fixture = (
+	options: { local?: boolean; members?: "genesis"[]; localMembers?: number[] } = {}
+): ReturnType<typeof chatSharesRoomFixture> =>
 	chatSharesRoomFixture({
 		members: options.members ?? ["genesis"],
 		format: "window",
@@ -25,7 +36,17 @@ const fixture = (options: { local?: boolean; members?: "genesis"[]; localMembers
 	});
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-async function nativeImage(f: Fixture, index: number) {
+type Peer = Awaited<ReturnType<Fixture["open"]>>;
+type NativeImage = {
+	plan: SettlementPlan | null;
+	lineage: DurableLineage;
+	outbox: { sequence: number; digest: string; publishState: DurableIssuancePublishState; action: unknown }[];
+	holes: number[] | undefined;
+	retiredThroughEpoch: number | undefined;
+	prunedThrough: number | null;
+};
+
+async function nativeImage(f: Fixture, index: number): Promise<NativeImage> {
 	const author = required(f.identities[index]).author,
 		scope = { objectId: f.objectId, author };
 	return f.withIssuance(index, async (store) => {
@@ -50,8 +71,25 @@ async function nativeImage(f: Fixture, index: number) {
 	});
 }
 
-/** Revoked Writer with one accepted, never-published source of unknown commitment. */
-async function revokedWithUnresolvedWork(f: Fixture, options: { publishSource?: boolean } = {}) {
+/**
+ * Revokes a Writer with one accepted source of unknown commitment.
+ * @param f - Chat room fixture with a creator and a genesis Writer.
+ * @param options - Publication behavior before revocation.
+ * @param options.publishSource - Allow gossip to publish the source for the replay refusal case.
+ * @returns Both peers, the retained source and controls for observing subsequent publication.
+ */
+async function revokedWithUnresolvedWork(
+	f: Fixture,
+	options: { publishSource?: boolean } = {}
+): Promise<{
+	creator: Peer;
+	member: Peer;
+	original: DurableIssuanceOutboxRecord;
+	author: string;
+	unresolved: Awaited<ReturnType<Peer["room"]["unresolvedAcceptedWork"]>>[number];
+	published: Uint8Array[];
+	gossip: { allowed: boolean };
+}> {
 	const creator = await f.open(0),
 		member = await f.open(1);
 	const published: Uint8Array[] = [];
@@ -136,14 +174,16 @@ describe("explicit local-author source abandonment", () => {
 		expect(await reopened.room.unresolvedAcceptedWork()).toEqual([]);
 		// The ORIGINAL retirement owner retires the abandoned pending source: it is
 		// no longer a protected hole, yet its outbox row never becomes published.
-		let retired: readonly number[] | undefined;
 		for (let seal = 0; seal < 4; seal++) {
 			expect((await creator.room.sealEpoch()).ok).toBe(true);
 			await creator.room.adoptCreatorSuccessor();
 			await f.install(reopened);
 		}
+		// The install queues recipient maintenance. Join it before inspecting the completed cut.
+		const outcome = await reopened.room.maintainRecoveryPool();
+		expect(outcome.kind).not.toBe("deferred");
 		const drained = await nativeImage(f, 1);
-		retired = drained.holes;
+		const retired = required(drained.holes);
 		expect(drained.retiredThroughEpoch).toBeGreaterThanOrEqual(3);
 		expect(retired).not.toContain(original.commit.authorSequence);
 		expect(drained.outbox.find((row) => row.sequence === original.commit.authorSequence)?.publishState).toBe("pending");
@@ -182,9 +222,13 @@ describe("explicit local-author source abandonment", () => {
 		};
 		walk(root);
 		expect(found).toHaveLength(1);
-		return found[0]!;
+		return required(found[0]);
 	};
-	/** Exact refusal text through wrapped causes (the reopen owner wraps its primary). */
+	/**
+	 * Reads the refusal text from the errors wrapped by the reopen owner.
+	 * @param error - Reopen failure, including any nested or aggregated causes.
+	 * @returns The messages in traversal order.
+	 */
 	const causes = (error: unknown): string => {
 		const seen: string[] = [];
 		const visit = (value: unknown): void => {
@@ -196,11 +240,15 @@ describe("explicit local-author source abandonment", () => {
 		visit(error);
 		return seen.join(" <- ");
 	};
-	const expiryKind = (context: { exactCanonicalContextBytes: Uint8Array }) =>
+	const expiryKind = (context: { exactCanonicalContextBytes: Uint8Array }): unknown =>
 		Reflect.get(decodeCanonical(context.exactCanonicalContextBytes) as object, "kind");
 
 	it("refuses forged, retargeted and foreign signed expiry at reopen with byte-identical rows, head and floor", async () => {
-		const prepare = async () => {
+		const prepare = async (): Promise<{
+			f: Fixture;
+			result: Awaited<ReturnType<Peer["room"]["abandonUnresolvedAcceptedWork"]>>;
+			path: string;
+		}> => {
 			const f = await fixture();
 			const state = await revokedWithUnresolvedWork(f);
 			const result = await state.member.room.abandonUnresolvedAcceptedWork({
@@ -209,7 +257,7 @@ describe("explicit local-author source abandonment", () => {
 				sourceContextDigest: state.unresolved.sourceContextDigest,
 			});
 			await f.stop(state.member);
-			return { f, ...state, result, path: issuanceDatabase(f) };
+			return { f, result, path: issuanceDatabase(f) };
 		};
 		const { f, result, path } = await prepare(),
 			foreign = await prepare();
@@ -218,18 +266,14 @@ describe("explicit local-author source abandonment", () => {
 		original.function("issuance_retirement_connection", { varargs: true }, () => 1);
 		const floor = new DatabaseSync(join(f.directory, "peer-1-external-floor.sqlite"), { readOnly: true });
 		try {
-			const raw = original.prepare("SELECT entries_json FROM settlement_plans WHERE object_id=?").get(f.objectId)!;
-			const wrapper = JSON.parse(String(raw.entries_json)) as { kind: string; bytes: string };
+			const readPlan = (db: DatabaseSync, objectId: string): string => {
+				const row = required(db.prepare("SELECT entries_json FROM settlement_plans WHERE object_id=?").get(objectId));
+				return String(row.entries_json);
+			};
+			const rawPlan = readPlan(original, f.objectId);
+			const wrapper = JSON.parse(rawPlan) as { kind: string; bytes: string };
 			const foreignPlan = decodeCanonical(
-				Buffer.from(
-					JSON.parse(
-						String(
-							other.prepare("SELECT entries_json FROM settlement_plans WHERE object_id=?").get(foreign.f.objectId)!
-								.entries_json
-						)
-					).bytes,
-					"base64"
-				)
+				Buffer.from(JSON.parse(readPlan(other, foreign.f.objectId)).bytes, "base64")
 			) as Mutable;
 			const foreignExpiry = required(
 				foreignPlan.sourceContexts.find((context) => expiryKind(context) === "creator-settlement-source-expiry-1")
@@ -237,7 +281,7 @@ describe("explicit local-author source abandonment", () => {
 			const head = (await f.readHead(1)).head,
 				issued = await f.issuedAfter(1, null);
 			const floorBefore = floor.prepare("SELECT * FROM room_head").all();
-			const nativeRows = () =>
+			const nativeRows = (): ReturnType<StatementSync["all"]>[] =>
 				["lineages", "issued_records", "issuance_outbox", "settlement_plans"].map((table) =>
 					original.prepare(`SELECT * FROM ${table}`).all()
 				);
@@ -262,7 +306,10 @@ describe("explicit local-author source abandonment", () => {
 					string,
 					Uint8Array | string | number
 				>;
-				if (mutation === "signature") (carrier.detachedSignature as Uint8Array)[0]! ^= 1;
+				if (mutation === "signature") {
+					const signature = carrier.detachedSignature as Uint8Array;
+					signature[0] = required(signature[0]) ^ 1;
+				}
 				if (mutation === "receipt-field") {
 					const receipt = decodeCanonical(carrier.exactCanonicalReceiptBytes as Uint8Array) as Record<string, unknown>;
 					receipt.signingEpoch = Number(receipt.signingEpoch) + 1;
@@ -298,9 +345,9 @@ describe("explicit local-author source abandonment", () => {
 					);
 					await expect(opened.value.room.issue(message("forged-expiry-cannot-write")), mutation).rejects.toThrow();
 					let sent = false;
-					Reflect.set(opened.value.networkNode, "publishMessage", async () => {
+					Reflect.set(opened.value.networkNode, "publishMessage", () => {
 						sent = true;
-						return true;
+						return Promise.resolve(true);
 					});
 					await expect(opened.value.republish(), mutation).rejects.toThrow();
 					expect(sent, mutation).toBe(false);
@@ -318,9 +365,7 @@ describe("explicit local-author source abandonment", () => {
 				expect(floor.prepare("SELECT * FROM room_head").all(), mutation).toEqual(floorBefore);
 			}
 			// The genuine plan reopens and stays terminal.
-			original
-				.prepare("UPDATE settlement_plans SET entries_json=? WHERE object_id=?")
-				.run(String(raw.entries_json), f.objectId);
+			original.prepare("UPDATE settlement_plans SET entries_json=? WHERE object_id=?").run(rawPlan, f.objectId);
 			const reopened = await f.open(1, { reopen: true, promote: true });
 			expect(await reopened.room.unresolvedAcceptedWork()).toEqual([]);
 			expect(
@@ -343,7 +388,12 @@ describe("explicit local-author source abandonment", () => {
 		const other = await f.open(2);
 		const floor = new DatabaseSync(join(f.directory, "peer-1-external-floor.sqlite"), { readOnly: true });
 		try {
-			const image = async () => ({
+			const image = async (): Promise<{
+				native: NativeImage;
+				other: NativeImage;
+				head: Awaited<ReturnType<Fixture["readHead"]>>["head"];
+				floor: ReturnType<StatementSync["all"]>;
+			}> => ({
 				native: await nativeImage(f, 1),
 				other: await nativeImage(f, 2),
 				head: (await f.readHead(1)).head,
@@ -355,19 +405,20 @@ describe("explicit local-author source abandonment", () => {
 				sourceDigest: unresolved.sourceDigest,
 				sourceContextDigest: unresolved.sourceContextDigest,
 			};
-			const flip = (hex: string) => (hex[0] === "0" ? "1" : "0") + hex.slice(1);
+			const flip = (hex: string): string => (hex[0] === "0" ? "1" : "0") + hex.slice(1);
 			const cancelled = new AbortController();
 			cancelled.abort();
 			const differs = "creator source abandonment selector differs from the retained source";
 			const refusals: [string, () => Promise<unknown>, string][] = [
 				[
 					"wrong-digest",
-					() => member.room.abandonUnresolvedAcceptedWork({ ...selector, sourceDigest: flip(selector.sourceDigest) }),
+					(): Promise<unknown> =>
+						member.room.abandonUnresolvedAcceptedWork({ ...selector, sourceDigest: flip(selector.sourceDigest) }),
 					differs,
 				],
 				[
 					"wrong-context",
-					() =>
+					(): Promise<unknown> =>
 						member.room.abandonUnresolvedAcceptedWork({
 							...selector,
 							sourceContextDigest: flip(selector.sourceContextDigest),
@@ -376,21 +427,23 @@ describe("explicit local-author source abandonment", () => {
 				],
 				[
 					"wrong-sequence",
-					() => member.room.abandonUnresolvedAcceptedWork({ ...selector, sourceSequence: selector.sourceSequence + 7 }),
+					(): Promise<unknown> =>
+						member.room.abandonUnresolvedAcceptedWork({ ...selector, sourceSequence: selector.sourceSequence + 7 }),
 					differs,
 				],
 				[
 					"extra-field",
-					() => member.room.abandonUnresolvedAcceptedWork({ ...selector, sourceAuthor: "00" } as typeof selector),
+					(): Promise<unknown> =>
+						member.room.abandonUnresolvedAcceptedWork({ ...selector, sourceAuthor: "00" } as typeof selector),
 					"creator source abandonment input is invalid",
 				],
 				[
 					"cancelled",
-					() => member.room.abandonUnresolvedAcceptedWork({ ...selector, signal: cancelled.signal }),
+					(): Promise<unknown> => member.room.abandonUnresolvedAcceptedWork({ ...selector, signal: cancelled.signal }),
 					"creator source abandonment owner is unavailable",
 				],
 				// Another author's own owned session cannot abandon this author's source.
-				["foreign-author", () => other.room.abandonUnresolvedAcceptedWork(selector), differs],
+				["foreign-author", (): Promise<unknown> => other.room.abandonUnresolvedAcceptedWork(selector), differs],
 			];
 			for (const [label, refusal, reason] of refusals) await expect(refusal(), label).rejects.toThrow(reason);
 			expect(await image()).toEqual(before);

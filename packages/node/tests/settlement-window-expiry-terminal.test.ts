@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { normalizeSettlementSourceAuthorities, settlementSourceContextsForEntries } from "@ts-drp/issuance-store";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 // cand/int7-c3 browser gate m71 r2 (2026-11-21): a member's install threw "v3 room settlement plan
@@ -33,9 +33,9 @@ function closure(name: string): string {
 		ts.forEachChild(node, visit);
 	};
 	visit(parsed);
-	if (found.length !== 1 || found[0]!.initializer === undefined)
+	if (found.length !== 1 || found[0].initializer === undefined)
 		throw Error(`PRIVATE_CLOSURE_NOT_UNIQUE:${name}:${found.length}`);
-	return `const ${name} = ${found[0]!.initializer.getText(parsed)};`;
+	return `const ${name} = ${found[0].initializer.getText(parsed)};`;
 }
 const code = ["settlementWindowExpired", "completedSettlementSourcesPruned", "mergedSettlementPlan"]
 	.map(closure)
@@ -64,6 +64,11 @@ const entry = (sourceSequence: number, fields: Record<string, unknown> = {}): En
  * One drain's merge (writeMergedSettlementPlan's order): the window, the pruned completed entries,
  * then the merged plan. A row the window resolves for the first time would also get its hand-back
  * records in that write; they are not what this test is about, so none are written.
+ * @param current - Settlement plan before the drain.
+ * @param active - Current epoch.
+ * @param rows - Epochs of the unretired rows, indexed by sequence.
+ * @param scan - Sequences to consider during the drain.
+ * @returns The merged plan and sequences that expired in the window.
  */
 async function merge(
 	current: Plan,
@@ -85,21 +90,23 @@ async function merge(
 		V3_SETTLEMENT_OWN_WINDOW_EPOCHS: WINDOW,
 		settlementScope: scope,
 		sourceMaterial: undefined,
-		migrationInviteAuthority: () => {
+		migrationInviteAuthority: (): never => {
 			throw Error("no migration in this room");
 		},
-		settlementDisposition: (displaced: { intents: readonly unknown[] }) =>
+		settlementDisposition: (displaced: { intents: readonly unknown[] }): "rebase" | undefined =>
 			displaced.intents.length === 0 ? undefined : "rebase",
-		bytes: (value: Uint8Array) => value,
+		bytes: (value: Uint8Array): Uint8Array<ArrayBufferLike> => value,
 		sameBytes,
 		encodeCanonical,
 		canonicalWidth,
 		canonicalValuesEqual,
 		decodeCanonical,
-		sameSettlementEntry: (left: Entry, right: Entry) => left === right,
+		sameSettlementEntry: (left: Entry, right: Entry): boolean => left === right,
 		settlementSourceContextsForEntries,
 		normalizeSettlementSourceAuthorities,
-		issuanceStore: { readIssued: async (_scope: unknown, sequence: number) => issued(sequence) },
+		issuanceStore: {
+			readIssued: (_scope: unknown, sequence: number): Promise<unknown> => Promise.resolve(issued(sequence)),
+		},
 	};
 	const js = ts.transpileModule(
 		`${code}
@@ -114,7 +121,7 @@ async function merge(
 			})(undefined, undefined);
 			return { plan, windowExpired: [...windowExpired] };
 		})();`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	// The displaced rows of the rebase scan: frontier-displaced own moves, one intent each.
 	const sources = scan.map((sequence) => ({

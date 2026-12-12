@@ -1,12 +1,12 @@
 import { NodeGlobalsPolyfillPlugin } from "@esbuild-plugins/node-globals-polyfill";
 import { NodeModulesPolyfillPlugin } from "@esbuild-plugins/node-modules-polyfill";
 import { builtinsPolyfills } from "@esbuild-plugins/node-modules-polyfill/dist/polyfills.js";
+import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping";
 import { build, type Plugin } from "esbuild";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
-import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping";
 
 import { requireValue } from "./assert.js";
 import { cacheProbePlugin } from "../cache-probe/plugin.js";
@@ -180,7 +180,7 @@ function canonicalCallsites(ast: ts.SourceFile, path: string): CanonicalCallsite
 	};
 	visit(ast);
 	const starts = new Set(sites.map((site) => site.start));
-	if (starts.size !== sites.length || sites.some((site, index) => index !== 0 && sites[index - 1]!.end > site.start))
+	if (starts.size !== sites.length || sites.some((site, index) => index !== 0 && sites[index - 1].end > site.start))
 		throw new Error("CRITICAL_CANONICAL_CALLSITE_OVERLAP");
 	// The codec's local clone/resource calls are not imported bindings. Definitions
 	// are never wrapped as callsites; the original definition metrics remain.
@@ -217,6 +217,62 @@ function addCanonicalCallsites(sites: readonly CanonicalCallsite[], insertions: 
 		insertions.push({ offset: site.start, end: site.end, text });
 	}
 }
+function addCompletionObservation(
+	ast: ts.SourceFile,
+	node: ts.FunctionDeclaration | ts.MethodDeclaration,
+	id: string,
+	phase: string,
+	insertions: ObservationInsertion[]
+): void {
+	if (!node.body) throw Error("CRITICAL_MISSING_BODY");
+	const synchronous = !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword);
+	if (!synchronous) {
+		const collectReturns = (part: ts.Node): void => {
+			if (
+				part !== node.body &&
+				(ts.isFunctionDeclaration(part) ||
+					ts.isArrowFunction(part) ||
+					ts.isFunctionExpression(part) ||
+					ts.isMethodDeclaration(part) ||
+					ts.isGetAccessorDeclaration(part) ||
+					ts.isSetAccessorDeclaration(part) ||
+					ts.isConstructorDeclaration(part))
+			)
+				return;
+			if (ts.isReturnStatement(part)) {
+				if (part.expression)
+					insertions.push(
+						{
+							offset: part.expression.getStart(ast),
+							text: `((globalThis as any).__warmMetricReturned??((_token:any,value:any)=>value))(${id},`,
+						},
+						{ offset: part.expression.end, text: ")" }
+					);
+				else
+					insertions.push(
+						{
+							offset: part.getStart(ast),
+							text: `{(globalThis as any).__warmMetricReturned?.(${id},undefined);`,
+						},
+						{ offset: part.end, text: "}" }
+					);
+			}
+			ts.forEachChild(part, collectReturns);
+		};
+		collectReturns(node.body);
+	}
+	insertions.push(
+		{
+			offset: node.body.getStart(ast) + 1,
+			text: `\nconst ${id}=(globalThis as any).__warmMetricBegin?.(${JSON.stringify(phase)},0,${synchronous});try {\n`,
+		},
+		{
+			offset: node.body.end - 1,
+			text: `\n}catch(error){(globalThis as any).__warmMetricFailure?.(${id});throw error;} finally {(globalThis as any).${synchronous ? "__warmMetricEnd" : "__warmMetricFinish"}?.(${id});}\n`,
+		}
+	);
+}
+
 function applyObservationInsertions(raw: string, insertions: ObservationInsertion[]): string {
 	let code = raw;
 	// Callee replacement precedes an outer observation insertion at the SAME
@@ -247,12 +303,12 @@ function canonicalCaptureObservationInsertions(ast: ts.SourceFile): ObservationI
 		if (ts.isMethodDeclaration(node) && ["capture", "encode"].includes(node.name.getText(ast))) methods.push(node);
 		ts.forEachChild(node, find);
 	};
-	find(factories[0]!);
+	find(factories[0]);
 	const findReuse = (node: ts.Node): void => {
 		if (ts.isReturnStatement(node) && node.expression?.getText(ast) === "original.encoded") reused.push(node);
 		ts.forEachChild(node, findReuse);
 	};
-	findReuse(encoders[0]!);
+	findReuse(encoders[0]);
 	if (methods.length !== 2 || new Set(methods.map((node) => node.name.getText(ast))).size !== 2 || reused.length !== 1)
 		throw Error("CRITICAL_CANONICAL_CAPTURE_BOUNDARIES_CHANGED");
 	const edits: ObservationInsertion[] = [];
@@ -267,8 +323,8 @@ function canonicalCaptureObservationInsertions(ast: ts.SourceFile): ObservationI
 			returned = method.body.statements.filter(ts.isReturnStatement);
 		if (
 			returned.length !== 1 ||
-			returned[0]!.expression === undefined ||
-			returned[0]!.expression!.getText(ast).replace(/\s/gu, "") !==
+			returned[0].expression === undefined ||
+			returned[0].expression.getText(ast).replace(/\s/gu, "") !==
 				(name === "capture" ? "handle" : "flattenEncoded(traverse(value,limits).encoded)")
 		)
 			throw Error("CRITICAL_CANONICAL_CAPTURE_RETURN_CHANGED");
@@ -284,9 +340,9 @@ function canonicalCaptureObservationInsertions(ast: ts.SourceFile): ObservationI
 				offset: method.body.end - 1,
 				text: `}catch(error){(globalThis as any).__warmMetricFailure?.(${id});throw error;}finally{(globalThis as any).__warmMetricEnd?.(${id});}`,
 			},
-			{ offset: returned[0]!.getStart(ast), end: returned[0]!.expression!.getStart(ast), text: `{const ${value}=` },
+			{ offset: returned[0].getStart(ast), end: returned[0].expression.getStart(ast), text: `{const ${value}=` },
 			{
-				offset: returned[0]!.end,
+				offset: returned[0].end,
 				text: `;(globalThis as any).__warmMetricBytes?.(${id},${value}.byteLength,true);return ${value};}`,
 			}
 		);
@@ -294,7 +350,7 @@ function canonicalCaptureObservationInsertions(ast: ts.SourceFile): ObservationI
 	// This point is reached only after the original exact-fragment ownership,
 	// dominating limits and insertion-depth checks. Never probe byte recursion.
 	edits.push({
-		offset: reused[0]!.getStart(ast),
+		offset: reused[0].getStart(ast),
 		text: `(globalThis as any).__warmMetricEnd?.((globalThis as any).__warmMetricBegin?.("canonical-capture-reused-fragment",original.encoded.byteLength,true));`,
 	});
 	return edits;
@@ -377,7 +433,8 @@ function instrumentFullFunctionBundle(
 		byId = new Map<number, Row>(),
 		boundaryRanges: Record<string, unknown>[] = [];
 	const sourceHashes = new Map<number, string>();
-	const runnable = (node: ts.Node): node is FunctionNode =>
+	type Runnable = FunctionNode & { body: ts.ConciseBody };
+	const runnable = (node: ts.Node): node is Runnable =>
 		(ts.isFunctionDeclaration(node) ||
 			ts.isFunctionExpression(node) ||
 			ts.isArrowFunction(node) ||
@@ -386,7 +443,7 @@ function instrumentFullFunctionBundle(
 			ts.isGetAccessorDeclaration(node) ||
 			ts.isSetAccessorDeclaration(node)) &&
 		node.body !== undefined;
-	const arithmeticLeaf = (node: FunctionNode): boolean => {
+	const arithmeticLeaf = (node: Runnable): boolean => {
 		if (
 			node.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ||
 			("asteriskToken" in node && node.asteriskToken !== undefined) ||
@@ -426,15 +483,17 @@ function instrumentFullFunctionBundle(
 								arithmetic.has(value.operatorToken.kind) &&
 								expression(value.left) &&
 								expression(value.right);
-		const body = node.body!;
+		const body = node.body;
 		return ts.isBlock(body)
 			? body.statements.length === 1 &&
-					ts.isReturnStatement(body.statements[0]!) &&
+					ts.isReturnStatement(body.statements[0]) &&
 					body.statements[0].expression !== undefined &&
 					expression(body.statements[0].expression)
 			: expression(body);
 	};
-	const locate = (node: ts.Node) => {
+	const locate = (
+		node: ts.Node
+	): Pick<Row, "source" | "sourceHash" | "sourceLine" | "sourceColumn" | "inputBundleLine" | "inputBundleColumn"> => {
 		const p = ast.getLineAndCharacterOfPosition(node.getStart(ast));
 		const mapped = originalPositionFor(mapping, { line: p.line + 1, column: p.character });
 		const index = mapped.source === null ? -1 : mapping.resolvedSources.indexOf(mapped.source);
@@ -456,7 +515,7 @@ function instrumentFullFunctionBundle(
 	const bodyOwner = (node: ts.Node): Row | undefined => {
 		for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
 			const owner = owners.get(parent);
-			if (owner !== undefined && runnable(parent) && node.pos >= parent.body!.pos && node.end <= parent.body!.end)
+			if (owner !== undefined && runnable(parent) && node.pos >= parent.body.pos && node.end <= parent.body.end)
 				return owner;
 		}
 		return undefined;
@@ -492,8 +551,9 @@ function instrumentFullFunctionBundle(
 					(/(?:^|\/)healthy-grid\.ts$/u.test(position.source) && name === "product"),
 				...(parent === undefined ? {} : { lexicalParentId: parent.id }),
 				parametersPreBody: node.parameters
-					.filter((p) => p.initializer !== undefined)
-					.map((p) => ({ start: p.initializer!.getStart(ast), end: p.initializer!.end })),
+					.map((p) => p.initializer)
+					.filter((initializer) => initializer !== undefined)
+					.map((initializer) => ({ start: initializer.getStart(ast), end: initializer.end })),
 				awaits: [],
 				yields: [],
 				returns: 0,
@@ -628,19 +688,19 @@ function instrumentFullFunctionBundle(
 		if (!functions.some((row) => !row.excluded && !row.scopeOmitted)) throw Error("RETIREMENT_CLOCK_ROOTS_MISSING");
 	}
 	const f = ts.factory;
-	const absent = () => f.createVoidExpression(f.createNumericLiteral(0));
-	const globalCall = (name: string, args: readonly ts.Expression[]) =>
+	const absent = (): ts.VoidExpression => f.createVoidExpression(f.createNumericLiteral(0));
+	const globalCall = (name: string, args: readonly ts.Expression[]): ts.CallExpression =>
 		f.createCallExpression(
 			f.createPropertyAccessExpression(f.createIdentifier("__r8FullCallGlobal"), `__r8Function${name}`),
 			undefined,
 			args
 		);
-	const token = (row: Row) => f.createIdentifier(row.token);
-	const present = (row: Row) =>
+	const token = (row: Row): ts.Identifier => f.createIdentifier(row.token);
+	const present = (row: Row): ts.BinaryExpression =>
 		f.createBinaryExpression(token(row), f.createToken(ts.SyntaxKind.ExclamationEqualsEqualsToken), absent());
-	const statement = (name: string, row: Row, args: readonly ts.Expression[] = []) =>
+	const statement = (name: string, row: Row, args: readonly ts.Expression[] = []): ts.IfStatement =>
 		f.createIfStatement(present(row), f.createExpressionStatement(globalCall(name, [token(row), ...args])));
-	const returned = (row: Row, value: ts.Expression) => {
+	const returned = (row: Row, value: ts.Expression): ts.ParenthesizedExpression => {
 		const captured = f.createIdentifier(`${row.token}_return`);
 		return f.createParenthesizedExpression(
 			f.createCommaListExpression([
@@ -706,12 +766,13 @@ function instrumentFullFunctionBundle(
 						return forAwait(ts.visitEachChild(inner, visit, context) as ts.ForOfStatement, inner, owner, labels);
 				}
 				if (runnable(node)) {
-					const row = owners.get(node)!;
+					const row = owners.get(node);
+					if (row === undefined) throw Error("FULL_FUNCTION_CALLS_OWNER_MISSING");
 					if (row.scopeOmitted) return ts.visitEachChild(node, visit, context);
 					if (row.excluded || row.vmCountOnly) return node;
-					const updated = ts.visitEachChild(node, visit, context) as FunctionNode;
-					const originalBody = updated.body!;
-					let statements = ts.isBlock(originalBody)
+					const updated = ts.visitEachChild(node, visit, context);
+					const originalBody = updated.body;
+					const statements = ts.isBlock(originalBody)
 						? [...originalBody.statements]
 						: [f.createReturnStatement(returned(row, originalBody))];
 					if (!ts.isBlock(originalBody)) row.returns++;
@@ -720,8 +781,10 @@ function instrumentFullFunctionBundle(
 						statements[0] !== undefined &&
 						ts.isExpressionStatement(statements[0]) &&
 						ts.isStringLiteral(statements[0].expression)
-					)
-						directives.push(statements.shift()!);
+					) {
+						directives.push(statements[0]);
+						statements.shift();
+					}
 					const lexical = row.lexicalParentId === undefined ? undefined : byId.get(row.lexicalParentId);
 					const flags = Number(row.async) + 2 * Number(row.generator);
 					const enter = globalCall("Enter", [
@@ -925,7 +988,7 @@ function instrumentFullFunctionBundle(
 					);
 				return updated;
 			};
-			return (node) => ts.visitNode(node, visit) as ts.SourceFile;
+			return (node): ts.SourceFile => ts.visitNode(node, visit) as ts.SourceFile;
 		},
 	]);
 	const bootstrap =
@@ -1066,9 +1129,9 @@ function observation(directory: string, classificationFault = false, pendingPubl
 								(node): node is ts.FunctionDeclaration =>
 									ts.isFunctionDeclaration(node) && node.name?.text === "loadBrowserBoundedReadRequest"
 							);
-							if (load.length !== 1 || !load[0]!.body) throw Error("CRITICAL_NATIVE_CENSUS_LOADER_NOT_UNIQUE");
+							if (load.length !== 1 || !load[0].body) throw Error("CRITICAL_NATIVE_CENSUS_LOADER_NOT_UNIQUE");
 							edits.push({
-								offset: load[0]!.body!.getStart(ast) + 1,
+								offset: load[0].body.getStart(ast) + 1,
 								text: '(globalThis as any).__warmMetricCount?.("native-ahe-census-request:"+request.kind);',
 							});
 							const gets: ts.CallExpression[] = [];
@@ -1080,7 +1143,7 @@ function observation(directory: string, classificationFault = false, pendingPubl
 									gets.push(node);
 								ts.forEachChild(node, visitGets);
 							};
-							visitGets(load[0]!);
+							visitGets(load[0]);
 							if (gets.length !== 2) throw Error("CRITICAL_NATIVE_CENSUS_BLOB_GET_SEAMS_CHANGED");
 							for (const get of gets)
 								edits.push(
@@ -1099,15 +1162,15 @@ function observation(directory: string, classificationFault = false, pendingPubl
 							};
 							visit(ast);
 							const owners = nodes.filter(
-								(node): node is ts.VariableDeclaration =>
+								(node): node is ts.VariableDeclaration & { initializer: ts.ArrowFunction } =>
 									ts.isVariableDeclaration(node) &&
 									node.name.getText(ast) === "includeOperation" &&
 									node.initializer !== undefined &&
 									ts.isArrowFunction(node.initializer)
 							);
-							if (owners.length !== 1 || !ts.isArrowFunction(owners[0]!.initializer!))
+							if (owners.length !== 1 || !ts.isArrowFunction(owners[0].initializer))
 								throw new Error("CRITICAL_GRID_RESOURCE_DECLINE_OWNER_CHANGED");
-							const owner = owners[0]!.initializer as ts.ArrowFunction;
+							const owner = owners[0].initializer;
 							const returns = nodes.filter(
 								(node): node is ts.ReturnStatement =>
 									ts.isReturnStatement(node) &&
@@ -1608,11 +1671,11 @@ function observation(directory: string, classificationFault = false, pendingPubl
 						if (
 							exactFallbacks.length !== 2 ||
 							incompleteFallbacks.length !== 1 ||
-							!ts.isReturnStatement(incompleteFallbacks[0]!.thenStatement)
+							!ts.isReturnStatement(incompleteFallbacks[0].thenStatement)
 						)
 							throw new Error("FINISHING_ENVELOPE_SHADOW_COMPOSER_FALLBACKS_CHANGED");
 						const fallbackChoices: [ts.ReturnStatement, string, string][] = [
-							[incompleteFallbacks[0]!.thenStatement, "current-alternative-refusal", "undefined"],
+							[incompleteFallbacks[0].thenStatement, "current-alternative-refusal", "undefined"],
 						];
 						for (const statement of exactFallbacks) {
 							if (!ts.isIfStatement(statement.parent))
@@ -1645,14 +1708,14 @@ function observation(directory: string, classificationFault = false, pendingPubl
 								(node): node is ts.FunctionDeclaration =>
 									ts.isFunctionDeclaration(node) && node.name?.text === materialOwner
 							);
-							if (owner.length !== 1 || owner[0]!.body === undefined)
+							if (owner.length !== 1 || owner[0].body === undefined)
 								throw new Error("CRITICAL_APPLICATION_INPUT_DECLINE_OWNER_CHANGED");
 							const nodes: ts.Node[] = [];
 							const visit = (node: ts.Node): void => {
 								nodes.push(node);
 								ts.forEachChild(node, visit);
 							};
-							visit(owner[0]!.body!);
+							visit(owner[0].body);
 							const direct = nodes.filter((node): node is ts.ReturnStatement => {
 								if (!ts.isReturnStatement(node) || node.expression?.getText(ast) !== "undefined") return false;
 								let parent: ts.Node | undefined = node.parent;
@@ -1665,7 +1728,7 @@ function observation(directory: string, classificationFault = false, pendingPubl
 									parent = parent.parent;
 								return parent === owner[0];
 							});
-							const terminal = owner[0]!.body!.statements.find(ts.isTryStatement)?.catchClause;
+							const terminal = owner[0].body.statements.find(ts.isTryStatement)?.catchClause;
 							if (
 								direct.length !== 16 ||
 								terminal === undefined ||
@@ -1700,11 +1763,11 @@ function observation(directory: string, classificationFault = false, pendingPubl
 							find(ast);
 							if (
 								declarations.length !== 1 ||
-								declarations[0]!.initializer === undefined ||
-								!ts.isArrowFunction(declarations[0]!.initializer!)
+								declarations[0].initializer === undefined ||
+								!ts.isArrowFunction(declarations[0].initializer)
 							)
 								throw new Error("CRITICAL_APPLICATION_RESOURCE_CAPTURE_OWNER_CHANGED");
-							const capture = declarations[0]!.initializer as ts.ArrowFunction,
+							const capture = declarations[0].initializer as ts.ArrowFunction,
 								parts: ts.ReturnStatement[] = [];
 							const collect = (node: ts.Node): void => {
 								if (ts.isReturnStatement(node)) parts.push(node);
@@ -1718,11 +1781,11 @@ function observation(directory: string, classificationFault = false, pendingPubl
 							collect(capture.body);
 							if (
 								parts.length !== 3 ||
-								parts[0]!.expression?.getText(ast) !== "undefined" ||
-								parts[1]!.expression?.getText(ast) !== "undefined" ||
-								parts[2]!.expression === undefined ||
-								!ts.isConditionalExpression(parts[2]!.expression) ||
-								parts[2]!.expression.whenFalse.getText(ast) !== "undefined"
+								parts[0].expression?.getText(ast) !== "undefined" ||
+								parts[1].expression?.getText(ast) !== "undefined" ||
+								parts[2].expression === undefined ||
+								!ts.isConditionalExpression(parts[2].expression) ||
+								parts[2].expression.whenFalse.getText(ast) !== "undefined"
 							)
 								throw new Error("CRITICAL_APPLICATION_RESOURCE_CAPTURE_SITES_CHANGED");
 							for (const [index, part] of parts.slice(0, 2).entries()) {
@@ -1735,7 +1798,7 @@ function observation(directory: string, classificationFault = false, pendingPubl
 									{ offset: part.end, text: "}" }
 								);
 							}
-							const range = (parts[2]!.expression as ts.ConditionalExpression).whenFalse,
+							const range = (parts[2].expression as ts.ConditionalExpression).whenFalse,
 								line = ast.getLineAndCharacterOfPosition(range.getStart(ast)).line + 1;
 							insertions.push(
 								{
@@ -1968,22 +2031,19 @@ function observation(directory: string, classificationFault = false, pendingPubl
 							) {
 								let owner: ts.Node | undefined = node.parent;
 								while (owner && !ts.isFunctionDeclaration(owner)) owner = owner.parent;
-								if (
-									owner &&
-									ts.isFunctionDeclaration(owner) &&
-									["verifyCreatorRecoveryBranch"].includes(owner.name?.text ?? "")
-								)
-									observeExpression(node, "recovery-anchor-chain:" + owner.name!.text);
+								if (owner && ts.isFunctionDeclaration(owner) && owner.name?.text === "verifyCreatorRecoveryBranch")
+									observeExpression(node, "recovery-anchor-chain:" + owner.name.text);
 							}
 							if (
 								path.endsWith("/creator-closed-rollback-data.ts") &&
 								ts.isFunctionDeclaration(node) &&
 								node.body &&
+								node.name !== undefined &&
 								["acquireClosedData", "acquireRecoveryRoleCertificate", "readTarget", "authenticate"].includes(
-									node.name?.text ?? ""
+									node.name.text
 								)
 							) {
-								const owner = "sealing-source-" + node.name!.text;
+								const owner = "sealing-source-" + node.name.text;
 								// Observe the same source owner during adoption too. Context
 								// labels alone do not establish causality; API bounds and the
 								// original RPC token select the actual blocking call offline.
@@ -1993,7 +2053,7 @@ function observation(directory: string, classificationFault = false, pendingPubl
 									.forEach((statement, index) =>
 										observeSequentialOwner(statement.tryBlock, owner + "-try" + (index + 1))
 									);
-								if (node.name!.text === "authenticate")
+								if (node.name.text === "authenticate")
 									for (const statement of node.body.statements) {
 										if (
 											ts.isIfStatement(statement) &&
@@ -2009,7 +2069,7 @@ function observation(directory: string, classificationFault = false, pendingPubl
 												);
 										}
 									}
-								if (node.name!.text === "acquireClosedData") {
+								if (node.name.text === "acquireClosedData") {
 									const detail = (part: ts.Node): void => {
 										if (
 											ts.isIfStatement(part) &&
@@ -2093,13 +2153,13 @@ function observation(directory: string, classificationFault = false, pendingPubl
 									const result = node.body.statements.filter(ts.isReturnStatement);
 									if (
 										result.length !== 1 ||
-										!result[0]!.expression ||
-										!ts.isObjectLiteralExpression(result[0]!.expression)
+										!result[0].expression ||
+										!ts.isObjectLiteralExpression(result[0].expression)
 									)
 										throw Error("CRITICAL_SIGNING_IMAGE_RESULT_CHANGED");
 									// Existing commitments/lengths only: no extra decode, hash,
 									// native read, retained frame or product return substitution.
-									const expression = result[0]!.expression;
+									const expression = result[0].expression;
 									insertions.push(
 										{
 											offset: expression.getStart(ast),
@@ -2110,11 +2170,11 @@ function observation(directory: string, classificationFault = false, pendingPubl
 								}
 								if (node.name?.text === "request" || node.name?.text === "terminal") {
 									const result = node.body.statements.filter(ts.isReturnStatement);
-									if (result.length !== 1 || !result[0]!.expression)
+									if (result.length !== 1 || !result[0].expression)
 										throw Error("CRITICAL_SIGNING_NATIVE_REQUEST_RETURN_CHANGED");
 									// Timing starts after the original request is created. It
 									// includes callback dispatch, not exclusive backend/lock time.
-									observeExpression(result[0]!.expression, "native-signing-" + node.name.text + "-service");
+									observeExpression(result[0].expression, "native-signing-" + node.name.text + "-service");
 								}
 							}
 							if (
@@ -2134,11 +2194,12 @@ function observation(directory: string, classificationFault = false, pendingPubl
 								/\/storage-browser\/(?:dist\/)?src\/live-journal\.(?:ts|js)$/u.test(path) &&
 								ts.isFunctionDeclaration(node) &&
 								node.body &&
-								["requestResult", "transactionComplete"].includes(node.name?.text ?? "")
+								node.name !== undefined &&
+								["requestResult", "transactionComplete"].includes(node.name.text)
 							) {
 								for (const result of node.body.statements.filter(ts.isReturnStatement))
 									if (result.expression)
-										observeExpression(result.expression, "native-journal-" + node.name!.text + "-service");
+										observeExpression(result.expression, "native-journal-" + node.name.text + "-service");
 							}
 							if (
 								/\/storage-browser\/(?:dist\/)?src\/live-journal\.(?:ts|js)$/u.test(path) &&
@@ -2238,13 +2299,14 @@ function observation(directory: string, classificationFault = false, pendingPubl
 								path.endsWith("/creator-closed-rollback-data.ts") &&
 								ts.isFunctionDeclaration(node) &&
 								node.body &&
-								["reconcileSnapshotRecoveryRoles", "installClosedRetirementSource"].includes(node.name?.text ?? "")
+								node.name !== undefined &&
+								["reconcileSnapshotRecoveryRoles", "installClosedRetirementSource"].includes(node.name.text)
 							) {
 								// The reconciliation body returns installation's promise without
 								// awaiting it. Partition its executed prefix separately; the
 								// corrected named-function metric observes actual settlement.
 								const owner =
-									node.name!.text === "reconcileSnapshotRecoveryRoles"
+									node.name.text === "reconcileSnapshotRecoveryRoles"
 										? "reconciliation-prefix"
 										: "retirement-installation";
 								observeSequentialOwner(node.body, owner, "sealing-inclusive");
@@ -2389,7 +2451,7 @@ function observation(directory: string, classificationFault = false, pendingPubl
 									ts.forEachChild(child, find);
 								};
 								find(dispatch.initializer.body);
-								if (starts.length !== 1 || !ts.isBlock(starts[0]!.body))
+								if (starts.length !== 1 || !ts.isBlock(starts[0].body))
 									throw Error("CRITICAL_ROOM_QUEUE_START_CHANGED");
 								criticalSites["room-lifetime-queue-waits"] = (criticalSites["room-lifetime-queue-waits"] ?? 0) + 1;
 								insertions.push(
@@ -2402,7 +2464,7 @@ function observation(directory: string, classificationFault = false, pendingPubl
 										text: `(globalThis as any).__warmMetricEnd?.(${id});${id}Tail=(globalThis as any).__warmMetricBegin?.("room-lifetime-tail-wait",0,false,${id}?.token);`,
 									},
 									{
-										offset: starts[0]!.body.getStart(ast) + 1,
+										offset: starts[0].body.getStart(ast) + 1,
 										text: `(globalThis as any).__warmMetricEnd?.(${id}Tail);`,
 									}
 								);
@@ -2595,8 +2657,8 @@ function observation(directory: string, classificationFault = false, pendingPubl
 								ts.isIdentifier(node.expression) &&
 								node.expression.text === "openVerifiedCreatorHistoricalIssuance" &&
 								node.arguments.length === 1 &&
-								ts.isObjectLiteralExpression(node.arguments[0]!) &&
-								node.arguments[0]!.properties.some(
+								ts.isObjectLiteralExpression(node.arguments[0]) &&
+								node.arguments[0].properties.some(
 									(property) =>
 										ts.isPropertyAssignment(property) &&
 										ts.isIdentifier(property.name) &&
@@ -3008,7 +3070,7 @@ if(__incrementalPositiveControl){if(quote===undefined||!("kind" in quote)||quote
 								);
 								if (
 									capacity.length !== 1 ||
-									!capacity[0]!.getText(ast).includes("await reserveCreatorOrdinaryFinishingCapacity(")
+									!capacity[0].getText(ast).includes("await reserveCreatorOrdinaryFinishingCapacity(")
 								)
 									throw new Error("INCREMENTAL_RESERVATION_CALL_SEAM_CHANGED");
 								const lastParameter = node.parameters.at(-1);
@@ -3021,7 +3083,7 @@ if(__incrementalPositiveControl){if(quote===undefined||!("kind" in quote)||quote
 								insertions.push(
 									{ offset: lastParameter.end, text: ", __nativeProbeOnly?: boolean" },
 									{
-										offset: capacity[0]!.getStart(ast),
+										offset: capacity[0].getStart(ast),
 										text: `if(__nativeProbeOnly===true){
  if(suffix!==undefined)throw new Error("INCREMENTAL_UNSPENT_PROBE_SUFFIX_UNSUPPORTED");
  const __probeOptions={reader,storageIncarnation:input.storageIncarnation,actualProducerChunkBytes:131_072 as const,
@@ -3072,8 +3134,8 @@ if(__incrementalPositiveControl){if(quote===undefined||!("kind" in quote)||quote
 								if (graph.length !== 1 || projection.length !== 1)
 									throw new Error("CRITICAL_ORDINARY_FULL_CONTEXT_BRANCH_CHANGED");
 								for (const [phase, statement] of [
-									["ordinary-full-dimension-graph-reconstruction", graph[0]!],
-									["ordinary-full-dimension-application-projection", projection[0]!],
+									["ordinary-full-dimension-graph-reconstruction", graph[0]],
+									["ordinary-full-dimension-application-projection", projection[0]],
 								] as const) {
 									criticalSites[phase] = (criticalSites[phase] ?? 0) + 1;
 									insertions.push({
@@ -3161,7 +3223,7 @@ if(__incrementalPositiveControl){if(quote===undefined||!("kind" in quote)||quote
 								node.body &&
 								(method || (ts.isIdentifier(node.name) && functionPhases[node.name.text]))
 							) {
-								const phase = method ?? functionPhases[(node.name as ts.Identifier).text]!,
+								const phase = method ?? functionPhases[(node.name as ts.Identifier).text],
 									id = "__criticalMetric" + node.pos;
 								criticalSites[phase] = (criticalSites[phase] ?? 0) + 1;
 								if (
@@ -3219,7 +3281,7 @@ if(__incrementalPositiveControl){if(quote===undefined||!("kind" in quote)||quote
 										insertions.push(
 											{
 												offset: part.getStart(ast),
-												text: `{(globalThis as any).__warmMetricCount?.(${JSON.stringify(part.expression!.getText(ast) === "verified" ? "ordinary-retained-signed-fact-hit" : "ordinary-retained-signed-fact-miss")});`,
+												text: `{(globalThis as any).__warmMetricCount?.(${JSON.stringify(part.expression?.getText(ast) === "verified" ? "ordinary-retained-signed-fact-hit" : "ordinary-retained-signed-fact-miss")});`,
 											},
 											{ offset: part.end, text: "}" }
 										);
@@ -3230,7 +3292,7 @@ if(__incrementalPositiveControl){if(quote===undefined||!("kind" in quote)||quote
 										node.name?.text ?? ""
 									)
 								) {
-									const combined = node.name!.text === "reserveCreatorOrdinaryFinishingCapacity";
+									const combined = node.name.text === "reserveCreatorOrdinaryFinishingCapacity";
 									const calls: ts.CallExpression[] = [];
 									const collect = (child: ts.Node): void => {
 										if (ts.isCallExpression(child)) calls.push(child);
@@ -3251,13 +3313,13 @@ if(__incrementalPositiveControl){if(quote===undefined||!("kind" in quote)||quote
 									)
 										throw new Error("CRITICAL_APPLICATION_GROWTH_CURRENCY_SEAMS_CHANGED");
 									observeExpression(
-										currency[0]!,
+										currency[0],
 										combined
 											? "maintenance-combined-currency-initial"
 											: "maintenance-application-growth-currency-initial"
 									);
 									observeExpression(
-										currency[1]!,
+										currency[1],
 										combined ? "maintenance-combined-currency-final" : "maintenance-application-growth-currency-final"
 									);
 									// These non-async owners return joined work. Observe the actual
@@ -3298,8 +3360,8 @@ if(__incrementalPositiveControl){if(quote===undefined||!("kind" in quote)||quote
 											);
 											if (
 												capture.length !== 1 ||
-												!ts.isBinaryExpression(capture[0]!.parent) ||
-												!ts.isExpressionStatement(capture[0]!.parent.parent)
+												!ts.isBinaryExpression(capture[0].parent) ||
+												!ts.isExpressionStatement(capture[0].parent.parent)
 											)
 												throw new Error("INCREMENTAL_RESERVED_DIMENSION_CAPTURE_SEAM_CHANGED");
 											criticalSites["incremental-native-current-charge-control"] = 1;
@@ -3309,11 +3371,11 @@ if(__incrementalPositiveControl){if(quote===undefined||!("kind" in quote)||quote
 													text: 'let __incrementalScalarControl:any,__incrementalScalarBook:number|undefined,__incrementalChargeBefore:number|undefined,__incrementalKnownAfter:number|undefined;const __incrementalFuturePhases=["maintenance-quote-prepare","maintenance-material-prepare","maintenance-material-shared-construction","maintenance-application-preview","maintenance-compose-total","maintenance-schedule"];const __incrementalFutureCount=()=>{const snapshot=(globalThis as any).__r8CriticalSnapshot?.();if(snapshot===undefined||snapshot.metricsTruncated)throw new Error("INCREMENTAL_FUTURE_OBSERVATIONS_INCOMPLETE");return snapshot.metrics.reduce((sum:number,row:any)=>sum+(__incrementalFuturePhases.includes(row.phase)?row.entered:0),0);};const __incrementalFutureBefore=__incrementalFutureCount();\n',
 												},
 												{
-													offset: unknown[0]!.getStart(ast),
+													offset: unknown[0].getStart(ast),
 													text: "__incrementalKnownAfter=proof.accounting.chargedBytes;\n",
 												},
 												{
-													offset: returns[0]!.getStart(ast),
+													offset: returns[0].getStart(ast),
 													text: 'if(__incrementalChargeBefore===undefined||__incrementalKnownAfter===undefined||proof.accounting.chargedBytes!==__incrementalKnownAfter+derived.capacity.unknownEncodedLengths.reduce((sum,length)=>sum+length,0)||__incrementalKnownAfter<__incrementalChargeBefore)throw new Error("INCREMENTAL_CURRENT_KNOWN_UNKNOWN_CHARGE_DIFFERS");if(__incrementalFutureCount()!==__incrementalFutureBefore)throw new Error("INCREMENTAL_POSITIVE_CONSTRUCTED_FUTURE");(globalThis as any).__warmProofEvent?.({kind:"incremental-native-current-charge-control",ok:true,noFutureConstructors:true,chargedBefore:__incrementalChargeBefore,knownChargedBytes:__incrementalKnownAfter-__incrementalChargeBefore,unknownOccurrenceCount:derived.capacity.unknownEncodedLengths.length,unknownChargedBytes:proof.accounting.chargedBytes-__incrementalKnownAfter,chargedAfter:proof.accounting.chargedBytes,epoch:creatorOrdinaryIssuanceSourceFacts(proof.source)?.currentTrust.currentEpoch,phase:facts!.current.runtime.kind});\n',
 												}
 											);
@@ -3323,7 +3385,7 @@ if(__incrementalPositiveControl){if(quote===undefined||!("kind" in quote)||quote
 											// Only detached numerical results survive this control capture.
 											insertions.push(
 												{
-													offset: capture[0]!.parent.parent.getStart(ast),
+													offset: capture[0].parent.parent.getStart(ast),
 													text: `
 await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action()))("test-only-finishing-program-parity",async()=>{
  __incrementalScalarBook=proof.accounting.chargedBytes;
@@ -3337,7 +3399,7 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 `,
 												},
 												{
-													offset: known[0]!.getStart(ast),
+													offset: known[0].getStart(ast),
 													text: `
  const __paidBefore=proof.accounting.chargedBytes,__capacity=derived!.capacity,__scalar=__incrementalScalarControl;
  const __sameBytes=(a:Uint8Array,b:Uint8Array)=>a.byteLength===b.byteLength&&a.every((value,index)=>value===b[index]);
@@ -3363,7 +3425,7 @@ __incrementalChargeBefore=proof.accounting.chargedBytes;
 											);
 										}
 										insertions.push({
-											offset: returns[0]!.getStart(ast),
+											offset: returns[0].getStart(ast),
 											text: `{const __capacity=derived!.capacity;(globalThis as any).__warmProofEvent?.({kind:"incremental-finishing-capacity-bound",owner:(globalThis as any).__warmProofIdentity?.(proof.accounting),epoch:creatorOrdinaryIssuanceSourceFacts(proof.source)?.currentTrust.currentEpoch,fullFutureProofEnvelopeByteLengths:[...__capacity.fullFutureProofEnvelopeByteLengths],chargedBytes:proof.accounting.chargedBytes,knownCarrierByteLengths:__capacity.knownCarriers.map(bytes=>bytes.byteLength),unknownEncodedLengths:[...__capacity.unknownEncodedLengths],qualification:"Four conservative complete finishing proof-lifetime envelopes after complete combined delivery,not actual encoded work,peak memory,native storage quotas or indefinite admission credit."});}\n`,
 										});
 									}
@@ -3399,34 +3461,34 @@ __incrementalChargeBefore=proof.accounting.chargedBytes;
 									// projection reuse legitimately skips the full input/callback.
 									if (
 										material.length !== 1 ||
-										!ts.isConditionalExpression(material[0]!.parent) ||
-										material[0]!.parent.whenTrue !== material[0] ||
-										!ts.isVariableDeclaration(material[0]!.parent.parent) ||
-										material[0]!.parent.parent.name.getText(ast) !== "input" ||
+										!ts.isConditionalExpression(material[0].parent) ||
+										material[0].parent.whenTrue !== material[0] ||
+										!ts.isVariableDeclaration(material[0].parent.parent) ||
+										material[0].parent.parent.name.getText(ast) !== "input" ||
 										callback.length !== 1 ||
-										!ts.isCallExpression(callback[0]!.parent) ||
-										callback[0]!.parent.expression.getText(ast) !== "captureResource" ||
-										!ts.isConditionalExpression(callback[0]!.parent.parent) ||
-										callback[0]!.parent.parent.whenFalse !== callback[0]!.parent ||
-										callback[0]!.parent.parent.condition.getText(ast) !== "unchangedApplication" ||
-										!ts.isVariableDeclaration(callback[0]!.parent.parent.parent) ||
-										callback[0]!.parent.parent.parent.name.getText(ast) !== "result" ||
+										!ts.isCallExpression(callback[0].parent) ||
+										callback[0].parent.expression.getText(ast) !== "captureResource" ||
+										!ts.isConditionalExpression(callback[0].parent.parent) ||
+										callback[0].parent.parent.whenFalse !== callback[0].parent ||
+										callback[0].parent.parent.condition.getText(ast) !== "unchangedApplication" ||
+										!ts.isVariableDeclaration(callback[0].parent.parent.parent) ||
+										callback[0].parent.parent.parent.name.getText(ast) !== "result" ||
 										inputEncodes.length !== 3 ||
 										mutation.length !== 2 ||
 										mutation.some((call, index) => call.arguments[0] !== inputEncodes[index + 1]) ||
-										!ts.isBinaryExpression(inputEncodes[0]!.parent) ||
-										inputEncodes[0]!.parent.left.getText(ast) !== "exactInputBytes" ||
-										inputEncodes[0]!.parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken
+										!ts.isBinaryExpression(inputEncodes[0].parent) ||
+										inputEncodes[0].parent.left.getText(ast) !== "exactInputBytes" ||
+										inputEncodes[0].parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken
 									)
 										throw new Error("CRITICAL_APPLICATION_GROWTH_SUBPHASE_SEAMS_CHANGED");
 									// observeExpression returns each exact original result/Promise.
 									// The mutation phase includes its re-encode and byte comparison;
 									// all rows are inclusive elapsed metrics, not additive CPU time.
-									observeExpression(material[0]!, "maintenance-application-growth-material-preparation");
-									observeExpression(callback[0]!, "maintenance-application-growth-callback");
-									observeExpression(inputEncodes[0]!, "maintenance-application-growth-input-encode");
-									observeExpression(mutation[0]!, "maintenance-application-growth-input-mutation-compare");
-									observeExpression(mutation[1]!, "maintenance-application-growth-seed-mutation-compare");
+									observeExpression(material[0], "maintenance-application-growth-material-preparation");
+									observeExpression(callback[0], "maintenance-application-growth-callback");
+									observeExpression(inputEncodes[0], "maintenance-application-growth-input-encode");
+									observeExpression(mutation[0], "maintenance-application-growth-input-mutation-compare");
+									observeExpression(mutation[1], "maintenance-application-growth-seed-mutation-compare");
 								}
 								if (
 									incrementalNativeControls &&
@@ -3443,7 +3505,7 @@ __incrementalChargeBefore=proof.accounting.chargedBytes;
 									if (returns.length !== 1) throw new Error("CRITICAL_STANDALONE_CAPACITY_RETURN_NOT_UNIQUE");
 									// Preserve parity for the independently delivered native control.
 									insertions.push({
-										offset: returns[0]!.getStart(ast),
+										offset: returns[0].getStart(ast),
 										text: `
 await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action()))("test-only-finishing-program-parity",async()=>{
  const __paidBefore=proof.accounting.chargedBytes,{knownCarriers,unknownEncodedLengths,fullFutureProofEnvelopeByteLengths:envelopes}=derived!.capacity;
@@ -3498,7 +3560,7 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 									findSuccessfulReturn(node.body);
 									if (successfulReturns.length !== 1)
 										throw new Error("CRITICAL_INCREMENTAL_CAPACITY_RETURN_NOT_UNIQUE");
-									const capacityOwner = node.name!.text;
+									const capacityOwner = node.name.text;
 									criticalSites["incremental-finishing-capacity-bound-observation:" + capacityOwner] = 1;
 									// Pure-core results are provisional until the surrounding owner
 									// joins complete delivery currency. Do not label them accepted.
@@ -3511,7 +3573,7 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 											? "owner:(globalThis as any).__warmProofIdentity?.(input.source),epoch:input.current.runtime.epoch,capturedBookBytes:input.knownResourceTotals.knownBytes+input.knownResourceTotals.unknownEncodedBytes"
 											: "owner:(globalThis as any).__warmProofIdentity?.(proof.accounting),epoch:creatorOrdinaryIssuanceSourceFacts(proof.source)?.currentTrust.currentEpoch,chargedBytes:proof.accounting.chargedBytes";
 									insertions.push({
-										offset: successfulReturns[0]!.getStart(ast),
+										offset: successfulReturns[0].getStart(ast),
 										text: `(globalThis as any).__warmProofEvent?.({kind:${JSON.stringify(boundKind)},${context},fullFutureProofEnvelopeByteLengths:[...envelopes],knownCarrierByteLengths:knownCarriers.map(bytes=>bytes.byteLength),unknownEncodedLengths:[...unknownEncodedLengths],qualification:"Provisional numerical finishing proof-lifetime envelopes before complete delivery;not accepted authority,actual encoded work,peak memory,native storage quotas or indefinite admission credit."});\n`,
 									});
 								}
@@ -3523,52 +3585,7 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 									ts.forEachChild(node, instrument);
 									return;
 								}
-								const synchronous = !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword);
-								if (!synchronous) {
-									const collectReturns = (part: ts.Node): void => {
-										if (
-											part !== node.body &&
-											(ts.isFunctionDeclaration(part) ||
-												ts.isArrowFunction(part) ||
-												ts.isFunctionExpression(part) ||
-												ts.isMethodDeclaration(part) ||
-												ts.isGetAccessorDeclaration(part) ||
-												ts.isSetAccessorDeclaration(part) ||
-												ts.isConstructorDeclaration(part))
-										)
-											return;
-										if (ts.isReturnStatement(part)) {
-											if (part.expression)
-												insertions.push(
-													{
-														offset: part.expression.getStart(ast),
-														text: `((globalThis as any).__warmMetricReturned??((_token:any,value:any)=>value))(${id},`,
-													},
-													{ offset: part.expression.end, text: ")" }
-												);
-											else
-												insertions.push(
-													{
-														offset: part.getStart(ast),
-														text: `{(globalThis as any).__warmMetricReturned?.(${id},undefined);`,
-													},
-													{ offset: part.end, text: "}" }
-												);
-										}
-										ts.forEachChild(part, collectReturns);
-									};
-									collectReturns(node.body);
-								}
-								insertions.push(
-									{
-										offset: node.body.getStart(ast) + 1,
-										text: `\nconst ${id}=(globalThis as any).__warmMetricBegin?.(${JSON.stringify(phase)},0,${synchronous});try {\n`,
-									},
-									{
-										offset: node.body.end - 1,
-										text: `\n}catch(error){(globalThis as any).__warmMetricFailure?.(${id});throw error;} finally {(globalThis as any).${synchronous ? "__warmMetricEnd" : "__warmMetricFinish"}?.(${id});}\n`,
-									}
-								);
+								addCompletionObservation(ast, node, id, phase, insertions);
 								if (
 									path.endsWith("/creator-closed-rollback-data.ts") &&
 									ts.isFunctionDeclaration(node) &&
@@ -3576,7 +3593,7 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 										node.name?.text ?? ""
 									)
 								) {
-									const name = node.name!.text;
+									const name = node.name.text;
 									const fields =
 										name === "authenticate"
 											? "epoch:floor.epoch,anchorDigest:floor.currentAnchorDigest,head:reader.head,generations:reader.generations.map(row=>({generationId:row.generationId,closureDigest:row.closureDigest,state:row.state})),proofBook:(globalThis as any).__warmProofIdentity?.(accounting)"
@@ -3666,7 +3683,7 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 									statement.getText(ast).replace(/\s+/gu, "").startsWith(normalizedPrefix)
 								);
 								if (matches.length !== 1) throw new Error(`CRITICAL_ORDINARY_ACQUISITION_BOUNDARY_CHANGED:${prefix}`);
-								return matches[0]!;
+								return matches[0];
 							};
 							for (const [phase, first, after] of [
 								["maintenance-ordinary-native-exclusion-acquire", "for (const [role, owner]", "const objectId ="],
@@ -3750,7 +3767,7 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 							const commonMatches = [
 								...raw.matchAll(/const\s+commonBranchSeeds\s*=\s*copyProspectiveMaintenanceBranchSeeds\s*\(/gu),
 							];
-							const common = commonMatches.length === 1 ? (commonMatches[0]!.index ?? -1) : -1;
+							const common = commonMatches.length === 1 ? (commonMatches[0].index ?? -1) : -1;
 							const compose = ast.statements.find(
 								(node) =>
 									ts.isFunctionDeclaration(node) &&
@@ -3916,12 +3933,12 @@ await ((globalThis as any).__warmObserveMetric??((_phase:any,action:any)=>action
 								!ts.isCallExpression(censusConditional.whenTrue) ||
 								censusConditional.whenTrue.expression.getText(ast) !== "encodeCanonical" ||
 								censusConditional.whenTrue.arguments.length !== 1 ||
-								!ts.isObjectLiteralExpression(censusConditional.whenTrue.arguments[0]!) ||
-								!censusConditional.whenTrue.arguments[0]!.getText(ast).includes("nativeIssuance:") ||
+								!ts.isObjectLiteralExpression(censusConditional.whenTrue.arguments[0]) ||
+								!censusConditional.whenTrue.arguments[0].getText(ast).includes("nativeIssuance:") ||
 								captures.length !== 1 ||
 								finalChecks.length !== 1 ||
-								!ts.isAwaitExpression(captures[0]!.parent) ||
-								!ts.isAwaitExpression(finalChecks[0]!.parent)
+								!ts.isAwaitExpression(captures[0].parent) ||
+								!ts.isAwaitExpression(finalChecks[0].parent)
 							)
 								throw new Error("CRITICAL_RECOVERY_CENSUS_SERIALIZATION_OR_NATIVE_BOUNDARY_CHANGED");
 							// Partition this SAME fresh census owner without omitting a read.
@@ -3962,8 +3979,8 @@ return (__criticalCensusValue:Parameters<typeof encodeCanonical>[0])=>{
 								},
 								{ offset: censusEncode.end, text: ")" }
 							);
-							observeExpression(captures[0]!, "recovery-complete-census-native-issuance-capture");
-							observeExpression(finalChecks[0]!, "recovery-complete-census-final-replay-check");
+							observeExpression(captures[0], "recovery-complete-census-native-issuance-capture");
+							observeExpression(finalChecks[0], "recovery-complete-census-final-replay-check");
 							for (const phase of [
 								"recovery-complete-census-read-and-validation",
 								"recovery-complete-census-full-encode",
@@ -4006,7 +4023,7 @@ return (__criticalCensusValue:Parameters<typeof encodeCanonical>[0])=>{
 								)
 							)
 								throw new Error("CRITICAL_RECOVERY_CENSUS_NATIVE_CALL_COHORTS_CHANGED");
-							for (const [index, call] of nativeCalls.entries()) observeExpression(call, nativeCohorts[index]![1]);
+							for (const [index, call] of nativeCalls.entries()) observeExpression(call, nativeCohorts[index][1]);
 							// Logical plan accesses are not native invocations. Observe the
 							// existing hit return directly, without additional reads/copies.
 							const planGetters = censusNodes.filter(
@@ -4038,25 +4055,25 @@ return (__criticalCensusValue:Parameters<typeof encodeCanonical>[0])=>{
 							);
 							if (
 								classifiers.length !== 1 ||
-								classifiers[0]!.arguments.length !== 13 ||
-								classifiers[0]!.arguments[6]?.getText(ast) !== "row.canonicalPreimageBytes" ||
-								classifiers[0]!.arguments[12]?.getText(ast) !== "vertexFacts" ||
-								!ts.isVariableDeclaration(classifiers[0]!.parent) ||
-								classifiers[0]!.parent.name.getText(ast) !== "classified"
+								classifiers[0].arguments.length !== 13 ||
+								classifiers[0].arguments[6]?.getText(ast) !== "row.canonicalPreimageBytes" ||
+								classifiers[0].arguments[12]?.getText(ast) !== "vertexFacts" ||
+								!ts.isVariableDeclaration(classifiers[0].parent) ||
+								classifiers[0].parent.name.getText(ast) !== "classified"
 							)
 								throw new Error("CRITICAL_RECOVERY_CENSUS_CLASSIFICATION_COHORT_CHANGED");
 							// observeExpression preserves the original synchronous return;
 							// entered/completed count actual calls, not sampled occurrences.
-							observeExpression(classifiers[0]!, "recovery-census-classify-plane-vertex:visible-outbox");
+							observeExpression(classifiers[0], "recovery-census-classify-plane-vertex:visible-outbox");
 							const owners = ast.statements.filter(
 								(node) => ts.isFunctionDeclaration(node) && node.name?.text === "enqueueRegistrationTask"
 							);
-							if (owners.length !== 1 || !ts.isFunctionDeclaration(owners[0]!) || !owners[0]!.body)
+							if (owners.length !== 1 || !ts.isFunctionDeclaration(owners[0]) || !owners[0].body)
 								throw new Error("CRITICAL_QUEUE_OWNER_NOT_UNIQUE");
-							const queueBody = (owners[0] as ts.FunctionDeclaration).body!,
+							const queueBody = owners[0].body,
 								queueStart = queueBody.getStart(ast),
 								queueText = raw.slice(queueStart, queueBody.end);
-							const seam = (marker: string, text: string) => {
+							const seam = (marker: string, text: string): void => {
 								const local = queueText.indexOf(marker);
 								if (local < 0 || local !== queueText.lastIndexOf(marker))
 									throw new Error(`CRITICAL_QUEUE_SEAM_NOT_UNIQUE:${marker}`);
@@ -4332,7 +4349,7 @@ return (__criticalCensusValue:Parameters<typeof encodeCanonical>[0])=>{
 										(condition !== "!currentRegistration(registration)" || node.expression.getText(ast) === "true")
 									) {
 										const marker = healthyBranch(
-											names[condition]!,
+											names[condition],
 											"authenticated.digest",
 											"authenticated.admitted.epoch",
 											"authenticated.vertex.operation",

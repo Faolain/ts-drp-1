@@ -12,9 +12,9 @@ import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
 import {
 	durableIssuancePruningMaintenanceForStore,
-	ISSUANCE_RETIREMENT_LIMITS,
 	type DurableIssuanceRecoveryCensus,
 	type DurableIssuanceRecoveryCensusCurrentProbe,
+	ISSUANCE_RETIREMENT_LIMITS,
 } from "@ts-drp/issuance-store/maintenance";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -83,7 +83,7 @@ async function populatedStore(): Promise<{
 			entries: [0, 1].map((sequence) => ({
 				sourceContextDigest: context.digest,
 				sourceSequence: sequence,
-				sourceDigest: commits[sequence]!.envelope.digest,
+				sourceDigest: commits[sequence].envelope.digest,
 				disposition: "rebase" as const,
 				replacementSequence: sequence + 2,
 			})),
@@ -144,7 +144,7 @@ async function countCanonical<T>(run: () => Promise<T> | T): Promise<{
 
 it("census read + probe capture performs 0 encodes; carried exact bytes encodes once and reuses across unchanged revision", async () => {
 	const { store } = await populatedStore();
-	const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
+	const reader = required(required(durableIssuancePruningMaintenanceForStore(store)).readBoundedRecoveryCensus);
 
 	await held(store, async () => {
 		// Count whole-census encodes (excluding per-row image hashing inside issuanceRetirementImage).
@@ -178,15 +178,15 @@ it("census read + probe capture performs 0 encodes; carried exact bytes encodes 
 		expect(censusEnrollEncodes, "readBoundedRecoveryCensus must not eagerly encode whole census").toBe(0);
 		expect(probeEncodes, "captureRecoveryCensusCurrentProbe must not re-encode whole census").toBe(0);
 
-		const firstCharge = await countCanonical(() => probe!.readCarriedExactBytes?.(observation, CLOSED_CAP));
+		const firstCharge = await countCanonical(() => required(probe).readCarriedExactBytes?.(observation, CLOSED_CAP));
 		expect(firstCharge.result).toBeInstanceOf(Uint8Array);
 		expect(firstCharge.encodes, "first carried bytes materialization encodes once").toBe(1);
 		const expectedBytes = encodeCanonical(observation, CLOSED_CAP);
 		expect(firstCharge.result).toEqual(expectedBytes);
 		// Returned buffer is a private copy: mutating it never alters the store's carried bytes.
-		(firstCharge.result as Uint8Array)[0]! ^= 0xff;
+		(firstCharge.result as Uint8Array)[0] ^= 0xff;
 
-		const secondCharge = await countCanonical(() => probe!.readCarriedExactBytes?.(observation, CLOSED_CAP));
+		const secondCharge = await countCanonical(() => required(probe).readCarriedExactBytes?.(observation, CLOSED_CAP));
 		expect(secondCharge.result).toEqual(expectedBytes);
 		expect(secondCharge.encodes, "repeat carried bytes inside same hold performs 0 encodes").toBe(0);
 	});
@@ -196,7 +196,7 @@ it("census read + probe capture performs 0 encodes; carried exact bytes encodes 
 		const observation = await reader(censusInput);
 		const probe = reader.captureCurrentProbe?.call(reader, censusInput, observation) as ProbeWithCarry | undefined;
 		expect(probe).toBeDefined();
-		const crossHold = await countCanonical(() => probe!.readCarriedExactBytes?.(observation, CLOSED_CAP));
+		const crossHold = await countCanonical(() => required(probe).readCarriedExactBytes?.(observation, CLOSED_CAP));
 		expect(crossHold.result).toEqual(encodeCanonical(observation, CLOSED_CAP));
 		expect(crossHold.encodes, "unchanged SQLite revision on same connection performs 0 encodes").toBe(0);
 	});
@@ -204,7 +204,7 @@ it("census read + probe capture performs 0 encodes; carried exact bytes encodes 
 
 it("census carried bytes fail closed on observation mutation, release, foreign write, reopen, and over-cap width (G5/G10/G11/G22)", async () => {
 	const { store, primaryFilename } = await populatedStore();
-	const reader = durableIssuancePruningMaintenanceForStore(store)!.readBoundedRecoveryCensus!;
+	const reader = required(required(durableIssuancePruningMaintenanceForStore(store)).readBoundedRecoveryCensus);
 
 	let releasedProbe: ProbeWithCarry | undefined;
 	let releasedObservation: DurableIssuanceRecoveryCensus | undefined;
@@ -212,7 +212,7 @@ it("census carried bytes fail closed on observation mutation, release, foreign w
 	await held(store, async () => {
 		// Mutation BEFORE captureCurrentProbe is refused.
 		const mutatedBefore = await reader(censusInput);
-		mutatedBefore.rows.issued[0]!.signature[0]! ^= 1;
+		mutatedBefore.rows.issued[0].signature[0] ^= 1;
 		expect(reader.captureCurrentProbe?.call(reader, censusInput, mutatedBefore)).toBeUndefined();
 
 		// Mutation AFTER captureCurrentProbe is refused by readCarriedExactBytes.
@@ -220,26 +220,26 @@ it("census carried bytes fail closed on observation mutation, release, foreign w
 		const probe = reader.captureCurrentProbe?.call(reader, censusInput, observation) as ProbeWithCarry | undefined;
 		expect(probe).toBeDefined();
 		const expectedBytes = encodeCanonical(observation, CLOSED_CAP);
-		expect(probe!.readCarriedExactBytes?.(observation, CLOSED_CAP)).toEqual(expectedBytes);
+		expect(required(probe).readCarriedExactBytes?.(observation, CLOSED_CAP)).toEqual(expectedBytes);
 
 		// G22: over-cap limits return "exceeded", never under-charged bytes.
 		expect(
-			probe!.readCarriedExactBytes?.(observation, { maxBytes: 64, maxItems: 65_536, maxDepth: 128 }),
+			required(probe).readCarriedExactBytes?.(observation, { maxBytes: 64, maxItems: 65_536, maxDepth: 128 }),
 			"over-cap carried census must signal exceeded"
 		).toBe("exceeded");
 
 		// Tamper after probe capture: fail closed (undefined).
-		observation.rows.issued[0]!.signature[0]! ^= 1;
-		expect(probe!.readCarriedExactBytes?.(observation, CLOSED_CAP)).toBeUndefined();
+		observation.rows.issued[0].signature[0] ^= 1;
+		expect(required(probe).readCarriedExactBytes?.(observation, CLOSED_CAP)).toBeUndefined();
 		// Restore byte so we can test post-release refusal on the exact object.
-		observation.rows.issued[0]!.signature[0]! ^= 1;
-		expect(probe!.readCarriedExactBytes?.(observation, CLOSED_CAP)).toEqual(expectedBytes);
+		observation.rows.issued[0].signature[0] ^= 1;
+		expect(required(probe).readCarriedExactBytes?.(observation, CLOSED_CAP)).toEqual(expectedBytes);
 		releasedProbe = probe;
 		releasedObservation = observation;
 	});
 
 	// After lease release: probe carried bytes must fail closed (G10/G11).
-	expect(releasedProbe!.readCarriedExactBytes?.(releasedObservation!, CLOSED_CAP)).toBeUndefined();
+	expect(required(releasedProbe).readCarriedExactBytes?.(required(releasedObservation), CLOSED_CAP)).toBeUndefined();
 
 	// Foreign/writer commit between reservations moves SQLite data_version: must NOT return stale bytes.
 	await d109bIssue(store, scope, 9);
@@ -247,23 +247,25 @@ it("census carried bytes fail closed on observation mutation, release, foreign w
 		const fresh = await reader(censusInput);
 		const freshProbe = reader.captureCurrentProbe?.call(reader, censusInput, fresh) as ProbeWithCarry | undefined;
 		expect(freshProbe).toBeDefined();
-		const afterCommit = await countCanonical(() => freshProbe!.readCarriedExactBytes?.(fresh, CLOSED_CAP));
+		const afterCommit = await countCanonical(() => required(freshProbe).readCarriedExactBytes?.(fresh, CLOSED_CAP));
 		expect(afterCommit.result).toEqual(encodeCanonical(fresh, CLOSED_CAP));
 		expect(afterCommit.encodes, "changed revision must re-encode fresh census bytes").toBe(1);
-		expect(afterCommit.result).not.toEqual(encodeCanonical(releasedObservation!, CLOSED_CAP));
+		expect(afterCommit.result).not.toEqual(encodeCanonical(required(releasedObservation), CLOSED_CAP));
 	});
 
 	// Reopen (new connection): connection-local bytes cache starts empty (G11).
 	const reopened = createNodeDurableIssuanceStore({ primaryFilename, initialization: "reopen" });
 	stores.push(reopened);
-	const reopenedReader = durableIssuancePruningMaintenanceForStore(reopened)!.readBoundedRecoveryCensus!;
+	const reopenedReader = required(
+		required(durableIssuancePruningMaintenanceForStore(reopened)).readBoundedRecoveryCensus
+	);
 	await held(reopened, async () => {
 		const obs = await reopenedReader(censusInput);
 		const probe = reopenedReader.captureCurrentProbe?.call(reopenedReader, censusInput, obs) as
 			| ProbeWithCarry
 			| undefined;
 		expect(probe).toBeDefined();
-		const afterReopen = await countCanonical(() => probe!.readCarriedExactBytes?.(obs, CLOSED_CAP));
+		const afterReopen = await countCanonical(() => required(probe).readCarriedExactBytes?.(obs, CLOSED_CAP));
 		expect(afterReopen.result).toEqual(encodeCanonical(obs, CLOSED_CAP));
 		expect(afterReopen.encodes, "reopened connection must encode fresh bytes").toBe(1);
 	});
@@ -281,13 +283,13 @@ it("rawLineage memoizes verified rawPending by exact bytes and fails closed on c
 	await expect(
 		store.transactIssue(scope, async (authorSequence, admit) => {
 			const preimage = d109bCommit(scope, authorSequence, 4).envelope.canonicalPreimageBytes;
-			await admit!(preimage, async () => {
+			await required(admit)(preimage, () => {
 				const live = raw
 					.prepare("SELECT next, pending_unsigned FROM lineages WHERE object_id=? AND author=?")
 					.get(scope.objectId, scope.author) as { next: number; pending_unsigned: Uint8Array | null };
 				capturedNext = live.next;
 				if (live.pending_unsigned instanceof Uint8Array) validPending = new Uint8Array(live.pending_unsigned);
-				throw abortSentinel;
+				return Promise.reject(abortSentinel);
 			});
 			throw abortSentinel;
 		})
@@ -333,9 +335,14 @@ it("rawLineage memoizes verified rawPending by exact bytes and fails closed on c
 
 	// Tamper 3: flip one byte in pending_unsigned -> must fail closed (never hit memo).
 	const corrupted = new Uint8Array(pendingBytes);
-	corrupted[corrupted.length - 1]! ^= 0xff;
+	corrupted[corrupted.length - 1] ^= 0xff;
 	raw
 		.prepare("UPDATE lineages SET pending_unsigned=? WHERE object_id=? AND author=?")
 		.run(corrupted, scope.objectId, scope.author);
 	await expect(store.readLineage(scope), "corrupted pending_unsigned bytes must be refused").rejects.toThrow();
 }, 60_000);
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

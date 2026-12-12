@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 
 // Actual existing accounting/projection bodies and warm replay loop. These
 // controls assume the enclosing source/native correspondence has succeeded;
@@ -13,11 +15,11 @@ function declaration(name: string): string {
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
 	if (nodes.length !== 1) throw new Error(`missing original owner:${name}:${nodes.length}`);
-	return nodes[0]!.getText(tree).replace(/^export /, "");
+	return nodes[0].getText(tree).replace(/^export /, "");
 }
 function evaluate<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${js}`)(bindings) as T;
 }
@@ -29,8 +31,10 @@ function warmReplayBody(): string {
 	}
 	visit(tree);
 	if (nodes.length !== 1) throw new Error(`missing original source-use replay:${nodes.length}`);
-	return nodes[0]!.getText(tree);
+	return nodes[0].getText(tree);
 }
+const replayBody = warmReplayBody();
+
 function templateKnownBody(): string {
 	const nodes: ts.ForOfStatement[] = [];
 	function visit(node: ts.Node): void {
@@ -39,14 +43,62 @@ function templateKnownBody(): string {
 	}
 	visit(tree);
 	if (nodes.length !== 1) throw new Error(`missing original template material selection:${nodes.length}`);
-	return nodes[0]!.getText(tree);
+	return nodes[0].getText(tree);
 }
-const equal = (left: unknown, right: unknown) => compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
+const equal = (left: unknown, right: unknown): boolean =>
+	compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0;
 describe("original generation source selection after joined OLD journal completion", () => {
-	function fixture() {
+	type GenerationSource = {
+		reclamation: { closedEpoch: number; expectedHead: { id: string } };
+		generations: {
+			recordDigests: string[];
+			identities: { generationId: string; identityDigest: string }[];
+			protectedIndices: number[];
+			retireIndices: never[];
+		};
+		postGenerations: {
+			recordDigests: string[];
+			identities: { generationId: string; identityDigest: string }[];
+			protectedIndices: number[];
+			retireIndices: never[];
+		};
+		resumeBasisDigest: string;
+	};
+	type GenerationPartition = { generationId: string }[];
+	type SelectionInput = {
+		frame: { reader: { generations: GenerationPartition }; authenticatedExcludedGenerations: GenerationPartition };
+		summary: {
+			head: { id: string };
+			floor: { epoch: number; currentAnchorDigest: string };
+			cuts: { epoch: number; successorAnchorDigest: string }[];
+		};
+		control: {
+			active: { preparation: { generationSource: GenerationSource } } | null;
+			completed: { generationDrain: { phase: string; source: GenerationSource } };
+		};
+		unclassified: boolean;
+		resumeCompleted: boolean;
+	};
+	function fixture(): {
+		select(value: SelectionInput): GenerationSource | { fresh: boolean } | undefined;
+		input: SelectionInput;
+		before: GenerationPartition;
+		after: GenerationPartition;
+		prior: GenerationSource;
+		fresh: { fresh: boolean };
+		selected: { generationId: string };
+		calls: unknown[][];
+	} {
 		// Actual selection body; cryptographic eligibility and exact native row
 		// partition capture are controlled premises, verified by the native case.
-		const partition = (rows: any[]) => ({
+		const partition = (
+			rows: { generationId: string }[]
+		): {
+			recordDigests: string[];
+			identities: { generationId: string; identityDigest: string }[];
+			protectedIndices: number[];
+			retireIndices: never[];
+		} => ({
 			recordDigests: rows.map((row) => row.generationId),
 			identities: rows.map((row) => ({ generationId: row.generationId, identityDigest: row.generationId })),
 			protectedIndices: rows.map((_, index) => index),
@@ -54,8 +106,8 @@ describe("original generation source selection after joined OLD journal completi
 		});
 		const selected = { generationId: "eligible" },
 			fresh = { fresh: true },
-			calls: any[] = [];
-		const select = evaluate<(input: any) => any>(
+			calls: unknown[][] = [];
+		const select = evaluate<(value: typeof input) => typeof prior | typeof fresh | undefined>(
 			`${declaration("classifyClosedGenerationSource")}\nreturn classifyClosedGenerationSource;`,
 			{
 				requireLaw: (ok: boolean, kind: string) => {
@@ -65,7 +117,7 @@ describe("original generation source selection after joined OLD journal completi
 				closedGenerationPartition: partition,
 				AHE_BOUNDED_READ_LIMITS: { maxObjectGenerations: 7 },
 				compareClosedGenerationSources: () => 0,
-				closedGenerationSourceFromSelected: (...args: any[]) => {
+				closedGenerationSourceFromSelected: (...args: unknown[]) => {
 					calls.push(args);
 					return fresh;
 				},
@@ -87,7 +139,10 @@ describe("original generation source selection after joined OLD journal completi
 				floor: { epoch: 4, currentAnchorDigest: "anchor" },
 				cuts: [{ epoch: 3, successorAnchorDigest: "anchor" }],
 			},
-			control: { active: null as any, completed: { generationDrain: { phase: "complete", source: prior } } },
+			control: {
+				active: null as { preparation: { generationSource: typeof prior } } | null,
+				completed: { generationDrain: { phase: "complete", source: prior } },
+			},
 			unclassified: false,
 			resumeCompleted: false,
 		};
@@ -136,10 +191,9 @@ describe("same original signing role index in full and incremental source captur
 	it("keeps re-derived nominal aliases from exhausting the native context bound without losing conflicts", () => {
 		// Nominal authentication is an explicit controlled premise here. The
 		// real actor still resolves every selected private trust on each read.
-		const vector = evaluate<(trusts: Iterable<any>) => readonly any[]>(
-			`${declaration("creatorSigningRoleTrustVector")}\nreturn creatorSigningRoleTrustVector;`,
-			{}
-		);
+		const vector = evaluate<
+			<T extends { currentEpoch: number; currentAnchorDigest: string }>(trusts: Iterable<T>) => readonly T[]
+		>(`${declaration("creatorSigningRoleTrustVector")}\nreturn creatorSigningRoleTrustVector;`, {});
 		const contexts = Array.from({ length: 5 }, (_, currentEpoch) =>
 			Object.freeze({ currentEpoch, currentAnchorDigest: String(currentEpoch).repeat(64) })
 		);
@@ -165,10 +219,47 @@ describe("same original signing role index in full and incremental source captur
 	});
 });
 const maxBytes = 1_310_720;
-const materialOwners = new WeakMap<object, any>();
-function fixture(compare = compareBytes) {
+type MaterialRef = { digest: string; byteLength: number };
+type MaterialUse = { protected: boolean; snapshotScopes: { epoch: number }[]; nativeReaderRefs: MaterialRef[] };
+type Projection = { whole: number; protected: number };
+type MaterialOwner = {
+	captureKnownMaterial(): readonly Uint8Array[];
+	captureKnownProtectedMaterial(): readonly Uint8Array[];
+	captureKnownMaterialUses(): readonly MaterialUse[];
+	chargeObservation(bytes: Uint8Array): boolean;
+	chargeNativeReader(blob: { bytes: Uint8Array; ref: MaterialRef }): boolean;
+	chargeSnapshotTarget(bytes: Uint8Array, scope: object): boolean;
+	captureKnownResourceTotals(): { knownBytes: number; protectedBytes: number; unknownEncodedBytes: number };
+	projectByteLengths(
+		additional: readonly Uint8Array[],
+		retired: readonly object[],
+		refs?: readonly MaterialRef[]
+	): Projection;
+};
+type MaterialIndex = {
+	project(retired?: readonly object[], refs?: readonly MaterialRef[]): Projection;
+	projectAdmission(obsolete?: Uint8Array, census?: Uint8Array, issuance?: Uint8Array): Projection;
+	projectCurrentProtected(book: object, obsolete?: Uint8Array, census?: Uint8Array): Projection;
+	appendAccepted(values: readonly Uint8Array[]): MaterialIndex;
+};
+const materialOwners = new WeakMap<object, MaterialOwner>();
+function fixture(compare = compareBytes): {
+	accounting: {
+		charge(bytes: Uint8Array): boolean;
+		chargeUnknownEncodedLength(bytes: number): boolean;
+		chargedBytes: number;
+	};
+	owner: MaterialOwner;
+	proofMaterialOwners: WeakMap<object, MaterialOwner>;
+} {
 	const proofMaterialOwners = materialOwners;
-	const create = evaluate<(initial: any[]) => any>(
+	const create = evaluate<
+		(initial: readonly object[]) => {
+			charge(bytes: Uint8Array): boolean;
+			chargeUnknownEncodedLength(bytes: number): boolean;
+			chargedBytes: number;
+		}
+	>(
 		`${declaration("projectCreatorProofMaterialByteLengths")}
 		${declaration("createCreatorClosedRollbackProofAccounting")}\nreturn createCreatorClosedRollbackProofAccounting;`,
 		{
@@ -180,15 +271,21 @@ function fixture(compare = compareBytes) {
 		}
 	);
 	const accounting = create([]),
-		owner = proofMaterialOwners.get(accounting)!;
+		owner = expectPresent(proofMaterialOwners.get(accounting));
 	return { accounting, owner, proofMaterialOwners };
 }
-const replay = evaluate<(seed: any, target: ReturnType<typeof fixture>, replaceable?: any) => Uint8Array | undefined>(
+const replay = evaluate<
+	(
+		source: ReturnType<typeof seed>,
+		target: ReturnType<typeof fixture>,
+		replaceable?: { identity: object; scope: object; bytes: Uint8Array }
+	) => Uint8Array | undefined
+>(
 	`
 	return (seed, target, replaceable) => {
 	 const accounting=target.accounting, materialOwner=target.owner, currentScope=seed.currentScope;
 	 let deferredRuntimeCensusObservation;
-	 ${warmReplayBody()}
+	 ${replayBody}
 	 return deferredRuntimeCensusObservation;
 	};`,
 	{
@@ -216,7 +313,7 @@ describe("same-owner proof union rejects unequal lengths before byte comparison"
 		expect(accounting.chargedBytes).toBe(actualBytes);
 		expect(comparisons).toHaveLength(carriers.length);
 		expect(comparisons.every(([left, right]) => left === right)).toBe(true);
-		const different = carriers[0]!.slice();
+		const different = carriers[0].slice();
 		different[different.length - 1] = 8;
 		expect(accounting.charge(different)).toBe(true);
 		expect(accounting.chargedBytes).toBe(actualBytes + different.byteLength);
@@ -245,16 +342,12 @@ describe("same-owner proof union rejects unequal lengths before byte comparison"
 });
 
 describe("same-owner original runtime census observation replacement", () => {
-	// Controlled nominal source/runtime premises, NOT native or cryptographic
-	// authentication. Original native tests cover the actual producer boundary.
-	function censusFixture(kind: "observation" | "raw" | "native" | "snapshot" = "observation") {
-		const book = fixture(),
-			identity = {},
-			currentScope = { objectId: "room", epoch: 3, anchorDigest: "a".repeat(64) },
-			issuanceScope = { objectId: "room", author: "local" };
+	// All cases read the same source. Keep only the two declarations and
+	// evaluate them with fresh native rows and bindings in each fixture.
+	function readCensusFields(): string {
 		const liveSource = readFileSync(new URL("../src/v3-live.ts", import.meta.url), "utf8"),
 			liveTree = ts.createSourceFile("live.ts", liveSource, ts.ScriptTarget.Latest, true);
-		const fields = ["creatorRuntimeCensusFields", "creatorRuntimeActiveCensusFields"]
+		return ["creatorRuntimeCensusFields", "creatorRuntimeActiveCensusFields"]
 			.map((name) => {
 				const node = liveTree.statements.find(
 					(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
@@ -263,6 +356,49 @@ describe("same-owner original runtime census observation replacement", () => {
 				return node.getText(liveTree);
 			})
 			.join("\n");
+	}
+	const fields = readCensusFields();
+
+	// Controlled nominal source/runtime premises, NOT native or cryptographic
+	// authentication. Original native tests cover the actual producer boundary.
+	function censusFixture(kind: "observation" | "raw" | "native" | "snapshot" = "observation"): {
+		book: {
+			accounting: { chargeUnknownEncodedLength(bytes: number): boolean; chargedBytes: number };
+			owner: MaterialOwner;
+		};
+		identity: object;
+		currentScope: { anchorDigest: string };
+		native: { rows: { lineages: Array<{ author: string }> } };
+		census: { pendingIngress: object; activeUnsettled: object; currentJournal: object; rows: object[]; debt: object[] };
+		exact: Uint8Array;
+		raw: Uint8Array;
+		current: {
+			vertexCount: number;
+			pendingIngressCount: number;
+			pendingIngressBytes: number;
+			drainingPendingIngress: boolean;
+			anchorDigest: string;
+			kind: string;
+		};
+		runtime: { readSourceIdentity(): object };
+		api: {
+			capture(source: object): object | undefined;
+			replaces(capture: object, runtime: object, native: object, rows: object[]): boolean;
+		};
+		input: { trust: { genesisAnchorDigest: string } };
+		captured: {
+			identity: object;
+			currentScope: { objectId: string; epoch: number; anchorDigest: string };
+			runtimeCensusObservation: object | undefined;
+			knownMaterial: readonly Uint8Array[];
+			knownProtectedMaterial: readonly Uint8Array[];
+			knownMaterialUses: readonly MaterialUse[];
+		};
+	} {
+		const book = fixture(),
+			identity = {},
+			currentScope = { objectId: "room", epoch: 3, anchorDigest: "a".repeat(64) },
+			issuanceScope = { objectId: "room", author: "local" };
 		const native = {
 			rows: {
 				lineages: [{ ...issuanceScope, next: 1 }],
@@ -273,7 +409,14 @@ describe("same-owner original runtime census observation replacement", () => {
 			image: {},
 			control: null,
 		};
-		const census = evaluate<any>(
+		const census = evaluate<{
+			dependencyAnchors: { epoch: number; anchorDigest: string }[];
+			pendingIngress: object;
+			activeUnsettled: object;
+			currentJournal: object;
+			rows: object[];
+			debt: object[];
+		}>(
 			`${fields}\nreturn {...creatorRuntimeCensusFields(
 			{dependencyKind:"current-journal",scope,rows:[{}]},
 			[{dependencyKind:"issued",scope:issuanceScope,authorSequence:0,digest:new Uint8Array(32),classification:"terminal"}],
@@ -303,11 +446,14 @@ describe("same-owner original runtime census observation replacement", () => {
 			drainingPendingIngress: false,
 		};
 		const runtime = {
-			readSourceIdentity: () => identity,
-			readRuntime: () => current,
-			readReceivedAppend: () => undefined,
+			readSourceIdentity: (): object => identity,
+			readRuntime: (): typeof current => current,
+			readReceivedAppend: (): undefined => undefined,
 		};
-		const api = evaluate<any>(
+		const api = evaluate<{
+			capture(source: object): object | undefined;
+			replaces(capture: object, runtime: object, native: object, rows: object[]): boolean;
+		}>(
 			`${declaration("captureCreatorOrdinaryRuntimeCensusObservation")}
 			${declaration("creatorOrdinaryRuntimeCensusHasFreshReplacement")}
 			return {capture:captureCreatorOrdinaryRuntimeCensusObservation,replaces:creatorOrdinaryRuntimeCensusHasFreshReplacement};`,
@@ -336,13 +482,15 @@ describe("same-owner original runtime census observation replacement", () => {
 		fresh: ReturnType<typeof fixture>,
 		deferred: Uint8Array | undefined,
 		check: () => Promise<void> = async () => {}
-	) {
-		const acquire = tree.statements.find(
-			(node): node is ts.FunctionDeclaration =>
-				ts.isFunctionDeclaration(node) && node.name?.text === "acquireCreatorOrdinaryIssuanceMaintenanceProof"
-		)!;
+	): Promise<Uint8Array | undefined> {
+		const acquire = expectPresent(
+			tree.statements.find(
+				(node): node is ts.FunctionDeclaration =>
+					ts.isFunctionDeclaration(node) && node.name?.text === "acquireCreatorOrdinaryIssuanceMaintenanceProof"
+			)
+		);
 		let statement: ts.VariableStatement | undefined, following: ts.Statement | undefined;
-		const visit = (node: ts.Node) => {
+		const visit = (node: ts.Node): void => {
 			if (
 				ts.isVariableStatement(node) &&
 				node.declarationList.declarations.some(
@@ -357,7 +505,7 @@ describe("same-owner original runtime census observation replacement", () => {
 		};
 		visit(acquire);
 		if (!statement || !following) throw Error("missing original census completion");
-		return evaluate<any>(
+		return evaluate<() => Promise<Uint8Array | undefined>>(
 			`${declaration("creatorOrdinaryRuntimeCensusHasFreshReplacement")}
 			return async () => {${statement.getText(tree)}\n${following.getText(tree)}
 			await check(); return replacedRuntimeCensusObservation;};`,
@@ -426,17 +574,17 @@ describe("same-owner original runtime census observation replacement", () => {
 	});
 	it("unsupported or stale replacement pays the old observation and final currency failure publishes no completed fact", async () => {
 		for (const alter of [
-			(f: ReturnType<typeof censusFixture>) => {
+			(f: ReturnType<typeof censusFixture>): void => {
 				f.current.vertexCount++;
 			},
-			(f: ReturnType<typeof censusFixture>) => {
+			(f: ReturnType<typeof censusFixture>): void => {
 				f.current.pendingIngressCount = 1;
 			},
-			(f: ReturnType<typeof censusFixture>) => {
+			(f: ReturnType<typeof censusFixture>): void => {
 				f.native.rows.lineages[0].author = "foreign";
 			},
-			(f: ReturnType<typeof censusFixture>) => {
-				f.runtime.readSourceIdentity = () => ({});
+			(f: ReturnType<typeof censusFixture>): void => {
+				f.runtime.readSourceIdentity = (): object => ({});
 			},
 		]) {
 			const f = censusFixture(),
@@ -450,9 +598,7 @@ describe("same-owner original runtime census observation replacement", () => {
 			fresh = fixture(),
 			deferred = replay(f.captured, fresh);
 		await expect(
-			complete(f, fresh, deferred, async () => {
-				throw Error("ORIGINAL_FINAL_CURRENCY_FAILURE");
-			})
+			complete(f, fresh, deferred, () => Promise.reject(Error("ORIGINAL_FINAL_CURRENCY_FAILURE")))
 		).rejects.toThrow("ORIGINAL_FINAL_CURRENCY_FAILURE");
 		const acquire = declaration("acquireCreatorOrdinaryIssuanceMaintenanceProof");
 		const beginIndex = acquire.indexOf("const begin =");
@@ -465,12 +611,14 @@ describe("same-owner original runtime census observation replacement", () => {
 		expect(acquire).toMatch(
 			/\.\.\.\(replacedRuntimeCensusObservation === undefined \? \{\} : \{\s*replacedRuntimeCensusObservation\s*\}\)/u
 		);
-		const suffix = tree.statements.find(
-			(node): node is ts.FunctionDeclaration =>
-				ts.isFunctionDeclaration(node) && node.name?.text === "creatorOrdinarySuffixCapacityForSizing"
-		)!;
+		const suffix = expectPresent(
+			tree.statements.find(
+				(node): node is ts.FunctionDeclaration =>
+					ts.isFunctionDeclaration(node) && node.name?.text === "creatorOrdinarySuffixCapacityForSizing"
+			)
+		);
 		let projection: ts.CallExpression | undefined;
-		const findProjection = (node: ts.Node) => {
+		const findProjection = (node: ts.Node): void => {
 			if (
 				ts.isCallExpression(node) &&
 				node.expression.getText(tree) === "source.capacity.material.projectCurrentProtected"
@@ -522,7 +670,13 @@ describe("same-owner original runtime census observation replacement", () => {
 		};
 		const captured = f.api.capture(input);
 		expect(captured).toBeDefined();
-		expect(Object.keys(captured).sort()).toEqual(["author", "bytes", "graphVersion", "identity", "scope"]);
+		expect(Object.keys(expectPresent(captured)).sort()).toEqual([
+			"author",
+			"bytes",
+			"graphVersion",
+			"identity",
+			"scope",
+		]);
 		expect(f.api.capture({ ...input, closeDependencies: undefined })).toBeUndefined();
 		for (const dependencyAnchors of [
 			anchors.slice(1),
@@ -558,14 +712,20 @@ describe("same-owner original runtime census observation replacement", () => {
 		expect(f.api.replaces(f.captured, f.runtime, f.native, [{}])).toBe(false);
 	});
 });
-const scope = (epoch: number) => ({
+const scope = (epoch: number): { objectId: string; epoch: number; anchor: string; manifestDigest: string } => ({
 	objectId: "room",
 	epoch,
 	anchor: "a".repeat(64),
 	manifestDigest: String(epoch).repeat(64),
 });
-const bytes = (name: string) => encodeCanonical({ material: name });
-function seed(f: ReturnType<typeof fixture>) {
+const bytes = (name: string): Uint8Array<ArrayBufferLike> => encodeCanonical({ material: name });
+function seed(f: ReturnType<typeof fixture>): {
+	knownMaterial: readonly Uint8Array[];
+	knownProtectedMaterial: readonly Uint8Array[];
+	knownMaterialUses: readonly MaterialUse[];
+	identity: object;
+	currentScope: { objectId: string; epoch: number; anchorDigest: string };
+} {
 	return {
 		knownMaterial: f.owner.captureKnownMaterial(),
 		knownProtectedMaterial: f.owner.captureKnownProtectedMaterial(),
@@ -574,7 +734,7 @@ function seed(f: ReturnType<typeof fixture>) {
 		currentScope: { objectId: "room", epoch: 2, anchorDigest: "a".repeat(64) },
 	};
 }
-const materialIndex = evaluate<(material: readonly Uint8Array[], uses: readonly any[]) => any>(
+const materialIndex = evaluate<(material: readonly Uint8Array[], uses: readonly MaterialUse[]) => MaterialIndex>(
 	`
 	${declaration("projectCreatorProofMaterialByteLengths")}
 	${declaration("createCreatorOrdinaryFinishingMaterialIndex")}
@@ -610,7 +770,7 @@ describe("ordinary finishing template isolates retained source bytes", () => {
 		f.accounting.charge(original);
 		const captured = seed(f),
 			index = materialIndex(captured.knownMaterial, captured.knownMaterialUses);
-		const select = evaluate<(seed: any) => readonly Uint8Array[]>(
+		const select = evaluate<(source: ReturnType<typeof seed>) => readonly Uint8Array[]>(
 			`return seed => {
 			const leaves=new Map(), known=[], template={known:[{kind:"source",index:0},{kind:"source",index:0}]};
 			${templateKnownBody()}
@@ -623,8 +783,8 @@ describe("ordinary finishing template isolates retained source bytes", () => {
 		expect(first[0]).toEqual(original);
 		expect(first[0]).not.toBe(captured.knownMaterial[0]);
 		expect(first[0]).not.toBe(first[1]);
-		first[0]!.fill(0);
-		structuredClone(first[1]!, { transfer: [first[1]!.buffer] });
+		first[0].fill(0);
+		structuredClone(first[1], { transfer: [first[1].buffer] });
 		expect(captured.knownMaterial).toEqual([original]);
 		expect(index.project()).toEqual(before);
 		const second = select(captured);

@@ -6,13 +6,14 @@ import { copyFileSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
+import { requiredValue } from "./fixtures/required-value.js";
 import { createShippingChatWindowGenesisStateBytes } from "../examples/chat/src/v3-chat-window.js";
 import {
 	createV3RoomSuccessorDelivery,
 	type V3RoomSuccessorChannel,
 	type V3RoomSuccessorDelivery,
 } from "../examples/v3-room/src/index.js";
-import { chatSharesRoomFixture, closeChatSharesRooms } from "./fixtures/chat-membership-shares/room.js";
 
 // Creator restore currency (user decision 2026-11-10). A creator device restored from an old
 // backup still holds the room's creator key; the original device (or the room's members) moved
@@ -69,8 +70,8 @@ function network(options: { reach?: "reached" | "unreachable" | "none" } = {}) {
 	const connections = new Map<string, Set<(peerId: string) => void>>();
 	const delays = new Map<string, number>();
 	const link = (left: string, right: string) => {
-		(connected.get(left) ?? connected.set(left, new Set()).get(left)!).add(right);
-		(connected.get(right) ?? connected.set(right, new Set()).get(right)!).add(left);
+		(connected.get(left) ?? requiredValue(connected.set(left, new Set()).get(left))).add(right);
+		(connected.get(right) ?? requiredValue(connected.set(right, new Set()).get(right))).add(left);
 		for (const listener of [...(connections.get(left) ?? [])]) listener(right);
 		for (const listener of [...(connections.get(right) ?? [])]) listener(left);
 	};
@@ -96,7 +97,7 @@ function network(options: { reach?: "reached" | "unreachable" | "none" } = {}) {
 			connections.set(localPeerId, set);
 			return () => set.delete(listener);
 		},
-		...(options.reach === undefined ? {} : { initialReach: () => Promise.resolve(options.reach!) }),
+		...(options.reach === undefined ? {} : { initialReach: () => Promise.resolve(requiredValue(options.reach)) }),
 		close: () => undefined,
 	});
 	return { channel, link, listeners, delays };
@@ -171,7 +172,7 @@ async function backedUpCreator(members: readonly "genesis"[] = ["genesis"]) {
 	creator = await f.open(0, { reopen: true });
 	const opened = [];
 	for (let peer = 1; peer <= members.length; peer++) opened.push(await f.open(peer));
-	const member = opened[0]!;
+	const member = opened[0];
 	/** Replaces the creator device's files with the backup (the original device is stopped). */
 	const restore = () => {
 		for (const file of files(f.directory).filter(creatorFile)) rmSync(join(f.directory, file));
@@ -395,7 +396,7 @@ describe("creator restore currency: a restored creator checks the members' view 
 		// Only member 3 received the original's moves after the backup.
 		const atBackupSequences = new Set(atBackup.map((row) => row.commit.authorSequence));
 		expect(
-			await members[2]!.receive(
+			await members[2].receive(
 				original.filter((row) => !atBackupSequences.has(row.commit.authorSequence)),
 				0
 			)
@@ -591,7 +592,7 @@ describe("creator restore currency: a restored creator checks the members' view 
 		let creator = await f.open(0);
 		await creator.room.issue(message("creator-1"));
 		await f.stop(creator);
-		const creatorAuthor = f.identities[0]!.author;
+		const creatorAuthor = f.identities[0].author;
 		const limits = { maxBytes: 120 * 1024, maxDepth: 4, maxItems: 64 };
 		const forgedAnchor = encodeCanonical({
 			kind: "drp-epoch-anchor",

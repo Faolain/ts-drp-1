@@ -1,16 +1,23 @@
-import { readFileSync } from "node:fs";
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
 import {
-	canonicalPrimitiveResourceForSizing,
-	canonicalBytesResourceForSizing,
-	canonicalRecordResourceForSizing,
 	canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing,
+	canonicalBytesResourceForSizing,
+	canonicalPrimitiveResourceForSizing,
+	canonicalRecordResourceForSizing,
 	canonicalValueResourceForSizing,
 } from "@ts-drp/canonical/resource";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
 import { compileClosedJournalObservationOwner } from "./helpers/closed-journal-observation-owner.js";
+import { expectPresent } from "./helpers/expect-present.js";
+import type {
+	createCreatorClosedRollbackProofAccounting,
+	createCreatorNoneResourceProgramCompiler,
+	evaluateCreatorNoneResourceProgramForSizing,
+} from "../src/internal/creator-closed-rollback-data.js";
 
 // Actual scalar/program expressions against the UNCHANGED original composer
 // literal and codec. These controls prove numerical lifetime composition, not
@@ -26,7 +33,7 @@ function declaration(name: string): string {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${js}`)(bindings) as T;
 }
@@ -50,10 +57,10 @@ function visit(node: ts.Node): void {
 		ts.isCallExpression(node) &&
 		node.expression.getText(tree) === "maintenanceWidthSum" &&
 		node.arguments.length === 2 &&
-		node.arguments[1]!.getText(tree).startsWith("`successor-job-${index}")
+		node.arguments[1].getText(tree).startsWith("`successor-job-${index}")
 	) {
-		if (!ts.isArrayLiteralExpression(node.arguments[0]!)) throw new Error("independent original job literal changed");
-		originalJob = node.arguments[0]!.getText(tree);
+		if (!ts.isArrayLiteralExpression(node.arguments[0])) throw new Error("independent original job literal changed");
+		originalJob = node.arguments[0].getText(tree);
 	}
 	if (ts.isExpressionStatement(node) && node.getText(tree).startsWith("successorObservations.forEach"))
 		observationLimits = node.getText(tree);
@@ -71,17 +78,18 @@ const bindings = {
 	canonicalArrayResourceForSizing,
 	canonicalArrayResourcesForSizing,
 	compareBytes,
-	closedRetirementEqual: (a: unknown, b: unknown) => compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
+	closedRetirementEqual: (a: unknown, b: unknown): boolean =>
+		compareBytes(encodeCanonical(a), encodeCanonical(b)) === 0,
 	// The owner's journal observation projection (C1).
 	closedJournalObservationControl: compileClosedJournalObservationOwner().closedJournalObservationControl,
 };
 const original = execute<{
-	compiler(): any;
-	evaluate(program: any, parameters: Map<string, number>): Map<string, number> | undefined;
-	book(): any;
-	parts(input: any): number[];
-	observations(input: any): any[];
-	exact(input: any): number;
+	compiler: typeof createCreatorNoneResourceProgramCompiler;
+	evaluate: typeof evaluateCreatorNoneResourceProgramForSizing;
+	book(): ReturnType<typeof createCreatorClosedRollbackProofAccounting>;
+	parts(input: object): number[];
+	observations(input: object): unknown[];
+	exact(input: object): number;
 }>(
 	`
 	${[
@@ -104,9 +112,10 @@ const original = execute<{
 	 const phase={canonicalUnsignedVertexByteLength:unsignedPreimage};return maintenanceWidthSum(${originalJob});}};`,
 	{ ...bindings, proofMaterialOwners: new WeakMap() }
 );
-const sum = (...parts: number[]) => parts.reduce((a, b) => a + b, 0);
-const resource = (value: unknown) => canonicalValueResourceForSizing(value, 128, limits, "exact");
-const scalar = execute<(f: any) => number[]>(
+const sum = (...parts: number[]): number => parts.reduce((a, b) => a + b, 0);
+const resource = (value: unknown): ReturnType<typeof canonicalValueResourceForSizing> =>
+	canonicalValueResourceForSizing(value, 128, limits, "exact");
+const scalar = execute<(f: ReturnType<typeof fixture>) => number[]>(
 	`
 	${declaration("creatorSuccessorJobProofEnvelopePartsForSizing")}
 	return f=>{const {base,fencePreimage,runtimeEnvelopeTerms,successorObservations,signingData,signing,signingControlFrame,aheFrame,
@@ -118,7 +127,36 @@ const scalar = execute<(f: any) => number[]>(
 	 return ${initializers.get("envelopes")};};`,
 	{ sum }
 );
-function fixture(epoch = 0, preimage = 512, rows = 1, fenceCount: 0 | 1 = 1) {
+function fixture(
+	epoch = 0,
+	preimage = 512,
+	rows = 1,
+	fenceCount: 0 | 1 = 1
+): {
+	book: ReturnType<typeof createCreatorClosedRollbackProofAccounting>;
+	fenceCount: 0 | 1;
+	base: number;
+	fencePreimage: number;
+	runtimeEnvelopeTerms: number[];
+	successorObservations: ReturnType<typeof canonicalValueResourceForSizing>[];
+	observationValues: unknown[];
+	signingData: Uint8Array[];
+	signing: { finalPhaseBytes: number };
+	signingControlFrame: ReturnType<typeof canonicalValueResourceForSizing>;
+	aheFrame: ReturnType<typeof canonicalValueResourceForSizing>;
+	physical: number;
+	currentTurnover: number;
+	generationTransitions: number;
+	floorImage: ReturnType<typeof canonicalValueResourceForSizing>;
+	aheControl: ReturnType<typeof canonicalValueResourceForSizing>;
+	metadataEpisode: number;
+	generationMetadataEpisode: number;
+	drain: number;
+	headerOnlyDrain: number;
+	generationSource: ReturnType<typeof canonicalValueResourceForSizing>;
+	futureInventory: ReturnType<typeof canonicalValueResourceForSizing>;
+	newFact: ReturnType<typeof canonicalValueResourceForSizing>;
+} {
 	const old = encodeCanonical({ fullPRE: new Uint8Array(8334).fill(7), signature: new Uint8Array(64).fill(3) });
 	const book = original.book();
 	expect(book.charge(old)).toBe(true);
@@ -200,7 +238,15 @@ function fixture(epoch = 0, preimage = 512, rows = 1, fenceCount: 0 | 1 = 1) {
 		newFact: resource({ epoch }),
 	};
 }
-const compiled = execute<(f: any, compiler: any) => { program: any; parameters: Map<string, number> }>(
+const compiled = execute<
+	(
+		f: ReturnType<typeof fixture>,
+		compiler: ReturnType<typeof createCreatorNoneResourceProgramCompiler>
+	) => {
+		program: ReturnType<ReturnType<typeof createCreatorNoneResourceProgramCompiler>["finish"]>;
+		parameters: Map<string, number>;
+	}
+>(
 	`
 	${declaration("creatorSuccessorJobProofEnvelopePartsForSizing")}
 	return(f,compiler)=>{const parameters=new Map();
@@ -289,7 +335,7 @@ describe("successor native jobs use distinct complete proof lifetimes", () => {
 						{ parameters } = compiled(f, original.compiler());
 					const values = original.evaluate(program, parameters);
 					expect(values).toBeDefined();
-					expect([0, 1, 2, 3].map((i) => values!.get(`envelope.${i}`))).toEqual(scalar(f));
+					expect([0, 1, 2, 3].map((i) => expectPresent(values).get(`envelope.${i}`))).toEqual(scalar(f));
 				}
 		const { parameters } = compiled(seed, original.compiler());
 		parameters.delete("settlement.fencePreimage");
@@ -316,14 +362,16 @@ describe("successor native jobs use distinct complete proof lifetimes", () => {
 				6 * none.aheControl.byteLength
 		);
 		expect(
-			[0, 1, 2, 3].map((i) => original.evaluate(compiledNone.program, compiledNone.parameters)!.get(`envelope.${i}`))
+			[0, 1, 2, 3].map((i) =>
+				expectPresent(original.evaluate(compiledNone.program, compiledNone.parameters)).get(`envelope.${i}`)
+			)
 		).toEqual(result);
 		const cached = declaration("deriveCreatorOrdinarySourceResourceProgramForSizing"),
 			signing = declaration("readCreatorPlacementSigningCapacityForSizing");
 		expect(cached).toContain('parameters.set("settlement.fencePreimage", fencePreimage)');
 		expect(cached).toContain('parameters.set("settlement.futureLeaf", futureNative.futureLeaf)');
 		expect(signing).toMatch(/outputNumber\(\s*"signing\.finalPhaseBytes"/u);
-		expect(signing).toContain("correlatedPhases[correlatedPhases.length - 1]!.frames.map");
+		expect(signing).toContain("correlatedPhases[correlatedPhases.length - 1].frames.map");
 	});
 });
 
@@ -350,7 +398,7 @@ describe("the finishing program's census phases follow the exact composer's life
 		expect([...found.keys()].sort()).toEqual(["finalRuntimeTerms", "phaseCensus", "unionCensus"]);
 		const census = { rows: "all phases" },
 			unionCensus = { rows: "final" };
-		const phaseCensus = execute<(phase: string) => unknown>(`return ${found.get("phaseCensus")!};`, {
+		const phaseCensus = execute<(phase: string) => unknown>(`return ${expectPresent(found.get("phaseCensus"))};`, {
 			census,
 			unionCensus,
 		});
@@ -362,7 +410,7 @@ describe("the finishing program's census phases follow the exact composer's life
 		]);
 		// Close/serial lifetimes take only the post-adoption phases; successor jobs keep terms 1 and 2.
 		expect(
-			execute<unknown[]>(`return ${found.get("finalRuntimeTerms")!};`, {
+			execute<unknown[]>(`return ${expectPresent(found.get("finalRuntimeTerms"))};`, {
 				runtimeEnvelopeTerms: ["close", "reserved", "entered", "final"],
 			})
 		).toEqual(["close", "final"]);
@@ -371,7 +419,7 @@ describe("the finishing program's census phases follow the exact composer's life
 	it("bounds the union-limited census with final rows, the native image and the issuance control bound", () => {
 		const control = { kind: "issuance control bound" },
 			image = { kind: "image" };
-		const union = execute<unknown>(`return ${found.get("unionCensus")!};`, {
+		const union = execute<unknown>(`return ${expectPresent(found.get("unionCensus"))};`, {
 			record: (fields: unknown) => fields,
 			inputResource: (key: string, value: unknown) => ({ key, value }),
 			futureNative: { unionRows: "final rows" },

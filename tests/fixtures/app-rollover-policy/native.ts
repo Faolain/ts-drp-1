@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect } from "vitest";
 
+import { restoreShippingChatSharesState } from "../../../examples/chat/src/v3-chat-shares.js";
 import { ROOM_APPLICATION_STATE_BYTES } from "../../../packages/node/src/v3-live.js";
 import { createNodeRoomHeadAuthority } from "../../../packages/storage-node/src/room-head.js";
 import { nodeHostFor } from "../track-m-apps/app-long-room.js";
@@ -333,10 +334,10 @@ export async function playPastCeiling(
 	expect(await other.authorityEpoch()).toBe(policy?.epoch);
 	const [left, right] = [await creator.state(), await other.state()];
 	expect(left).toBe(right);
-	const state = decodeCanonical(Uint8Array.from(Buffer.from(left, "hex"))) as {
+	const stateBytes = Uint8Array.from(Buffer.from(left, "hex"));
+	const state = decodeCanonical(stateBytes) as {
 		counters?: number[][];
 		blocks?: { id: string; x: number }[];
-		messages?: { clientOperationId: string }[];
 	};
 	// A move the app was told was accepted and then declined at the state limit (and only such a move) leaves
 	// the accepted moves: the app was told it did not happen. Grid only (the hot writer).
@@ -363,10 +364,13 @@ export async function playPastCeiling(
 		expect(state.blocks?.map((block) => block.id).sort()).toEqual(
 			accepted.map((row) => `block-${row.role}-${row.ordinal}`).sort()
 		);
-	else
-		expect(new Set(state.messages?.map((message) => message.clientOperationId))).toEqual(
-			new Set(accepted.map((row) => `m-${row.role}-0-${row.ordinal}`))
+	else {
+		// The shared v6 state stores compact wire rows. Compare all restored IDs, including multiplicity.
+		const { messages } = restoreShippingChatSharesState(stateBytes, 6);
+		expect(messages.map((message) => message.clientOperationId).sort()).toEqual(
+			accepted.map((row) => `m-${row.role}-0-${row.ordinal}`).sort()
 		);
+	}
 	for (const audit of [await creator.settlementAudit(), await other.settlementAudit()])
 		expect(audit.missing).toEqual([]);
 	return policy;

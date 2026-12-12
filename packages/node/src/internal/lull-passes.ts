@@ -107,7 +107,7 @@ export function createLullPassScheduler(
 					if ((ran || input.beforeAdmit !== undefined) && input.ingressSettled !== undefined) {
 						await awaitIngressSettled(
 							input.beforeAdmit !== undefined && input.localIdle !== undefined
-								? () => input.localIdle!() && input.ingressSettled!()
+								? (): boolean => (input.localIdle?.() ?? true) && (input.ingressSettled?.() ?? true)
 								: input.ingressSettled,
 							input.stopped
 						);
@@ -125,7 +125,10 @@ export function createLullPassScheduler(
 						// Yield one host turn and let any local move triggered during unheld preparation
 						// complete before entering the short held commit barrier.
 						if (input.localIdle !== undefined) {
-							await awaitIngressSettled(() => input.localIdle!() && (input.ingressSettled?.() ?? true), input.stopped);
+							await awaitIngressSettled(
+								() => (input.localIdle?.() ?? true) && (input.ingressSettled?.() ?? true),
+								input.stopped
+							);
 							if (input.stopped?.() === true) {
 								deferred = true;
 								break;

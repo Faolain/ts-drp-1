@@ -1,10 +1,12 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { expectPresent } from "./helpers/expect-present.js";
 import type {
 	createCreatorCanonicalSyntaxReader,
 	validateCreatorSnapshotData,
@@ -30,46 +32,93 @@ const declarations = [
 			(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 		);
 		if (matches.length !== 1) throw Error(`SNAPSHOT_OWNER_NOT_UNIQUE:${name}`);
-		return matches[0]!.getText(source).replace(/^export /u, "");
+		return matches[0].getText(source).replace(/^export /u, "");
 	})
 	.join("\n");
-const digest = (domain: string, bytes: Uint8Array) => Buffer.from(hashDomain(domain, bytes)).toString("hex");
+const digest = (domain: string, bytes: Uint8Array): string => Buffer.from(hashDomain(domain, bytes)).toString("hex");
 function fixture(
 	bounds: Readonly<{
 		maxObjectGenerations: number;
 		maxClosureReferences: number;
 		maxUnionBytes: number;
 	}> = AHE_BOUNDED_READ_LIMITS
-) {
+): {
+	api: { reader: typeof createCreatorCanonicalSyntaxReader; fresh: typeof validateCreatorSnapshotData };
+	counts: { decodes: Map<string, number>; encodes: number; acl: number };
+	key(bytes: Uint8Array): string;
+	payload: {
+		kind: string;
+		protocolMajor: number;
+		schemaVersion: number;
+		objectId: string;
+		epoch: number;
+		anchor: string;
+		blueprintDigest: string;
+		archiveIndexRoot: string;
+		application: { position: number[]; name: string; data: Uint8Array<ArrayBuffer> };
+		acl: {
+			kind: string;
+			version: number;
+			epoch: number;
+			objectId: string;
+			permissionless: boolean;
+			members: { author: string; finalityKey: string; groups: string[] }[];
+		};
+	};
+	manifest: {
+		schemaVersion: number;
+		objectId: string;
+		epoch: number;
+		anchor: string;
+		totalBytes: number;
+		payloadDigest: string;
+		stateDigest: string;
+		aclDigest: string;
+	};
+	payloadBytes: Uint8Array;
+	manifestBytes: Uint8Array;
+	cut: {
+		objectId: string;
+		epoch: number;
+		previousAnchor: string;
+		archiveIndexRoot: string;
+		blueprintDigest: string;
+		stateDigest: string;
+		aclDigest: string;
+	};
+	profile: string;
+} {
 	const counts = { decodes: new Map<string, number>(), encodes: 0, acl: 0 };
-	const key = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+	const key = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 	const context = {
 		compareBytes,
 		hashDomain,
 		registry,
 		AHE_BOUNDED_READ_LIMITS: bounds,
-		decodeCanonical: (bytes: Uint8Array) => {
+		decodeCanonical: (bytes: Uint8Array): unknown => {
 			const k = key(bytes);
 			counts.decodes.set(k, (counts.decodes.get(k) ?? 0) + 1);
 			return decodeCanonical(bytes);
 		},
-		decodeCanonicalExactness: (bytes: Uint8Array) => {
+		decodeCanonicalExactness: (bytes: Uint8Array): ReturnType<typeof decodeCanonicalExactness> => {
 			const k = key(bytes);
 			counts.decodes.set(k, (counts.decodes.get(k) ?? 0) + 1);
 			return decodeCanonicalExactness(bytes);
 		},
-		encodeCanonical: (value: unknown) => {
+		encodeCanonical: (value: unknown): Uint8Array<ArrayBufferLike> => {
 			counts.encodes++;
 			return encodeCanonical(value as Parameters<typeof encodeCanonical>[0]);
 		},
-		openCanonicalLatchedAclSnapshot: (input: Parameters<typeof openCanonicalLatchedAclSnapshot>[0]) => {
+		openCanonicalLatchedAclSnapshot: (
+			input: Parameters<typeof openCanonicalLatchedAclSnapshot>[0]
+		): ReturnType<typeof openCanonicalLatchedAclSnapshot> => {
 			counts.acl++;
 			return openCanonicalLatchedAclSnapshot(input);
 		},
 	};
 	const js = ts.transpileModule(
 		`${declarations}\n({reader:createCreatorCanonicalSyntaxReader, fresh:validateCreatorSnapshotData});`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	const api = Function(
 		...Object.keys(context),
@@ -145,9 +194,11 @@ describe("same-owner canonical snapshot syntax", () => {
 			exactCanonicalCurrentAnchorPreimageBytes: f.payloadBytes,
 			application: f.payload.application,
 		});
-		const first = reader.metadata(bytes, true)!.exactCanonicalCurrentAnchorPreimageBytes as Uint8Array;
+		const first = expectPresent(reader.metadata(bytes, true)).exactCanonicalCurrentAnchorPreimageBytes as Uint8Array;
 		first.fill(255);
-		expect(reader.metadata(bytes.slice(), true)!.exactCanonicalCurrentAnchorPreimageBytes).toEqual(f.payloadBytes);
+		expect(expectPresent(reader.metadata(bytes.slice(), true)).exactCanonicalCurrentAnchorPreimageBytes).toEqual(
+			f.payloadBytes
+		);
 		expect(reader.metadata(bytes)).toMatchObject({
 			kind: "drp-anchor-trust-state",
 			objectId: "room",
@@ -170,7 +221,7 @@ describe("same-owner canonical snapshot syntax", () => {
 		const reentrant = f.api.reader(),
 			carrier = bytes.slice();
 		reentrant.metadata(carrier);
-		const count = f.counts.decodes.get(f.key(bytes))!;
+		const count = expectPresent(f.counts.decodes.get(f.key(bytes)));
 		Object.defineProperty(carrier, "byteLength", {
 			get: () => {
 				reentrant.release();
@@ -214,17 +265,17 @@ describe("same-owner canonical snapshot syntax", () => {
 	it("returns detached mutable trees and byte arrays without corrupting retained facts", () => {
 		const f = fixture(),
 			reader = f.api.reader();
-		const first = reader.snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile)!;
-		(first.payload.application as any).position[0] = 900;
-		(first.payload.application as any).data[0] = 200;
-		(first.payload.acl as any).members[0].groups.length = 0;
-		(first.manifest as any).stateDigest = "wrong";
+		const first = expectPresent(reader.snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile));
+		(first.payload.application as typeof f.payload.application).position[0] = 900;
+		(first.payload.application as typeof f.payload.application).data[0] = 200;
+		(first.payload.acl as typeof f.payload.acl).members[0].groups.length = 0;
+		(first.manifest as typeof f.manifest).stateDigest = "wrong";
 		first.successorAclBytes.fill(0);
-		const next = reader.snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile)!;
+		const next = expectPresent(reader.snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile));
 		expect(next.payload).toEqual(f.payload);
 		expect(next.manifest).toEqual(f.manifest);
 		expect(decodeCanonical(next.successorAclBytes)).toEqual(f.payload.acl);
-		expect((next.payload.application as any).name).toBe("game\ufeffname");
+		expect((next.payload.application as typeof f.payload.application).name).toBe("game\ufeffname");
 	});
 
 	it("refuses every changed source/cut/commitment or profile despite a warm syntax fact", () => {
@@ -256,7 +307,7 @@ describe("same-owner canonical snapshot syntax", () => {
 			reader = f.api.reader(),
 			bytes = f.payloadBytes.slice();
 		expect(reader.snapshot(bytes, f.manifestBytes, f.cut, f.profile)).toBeDefined();
-		bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 1;
+		bytes[bytes.length - 1] = bytes[bytes.length - 1] ^ 1;
 		expect(reader.snapshot(bytes, f.manifestBytes, f.cut, f.profile)).toBeUndefined();
 		expect(reader.snapshot(Uint8Array.of(255), f.manifestBytes, f.cut, f.profile)).toBeUndefined();
 		expect(reader.snapshot(f.payloadBytes, Uint8Array.of(255), f.cut, f.profile)).toBeUndefined();
@@ -266,7 +317,7 @@ describe("same-owner canonical snapshot syntax", () => {
 		expect(reader.record(bom)).toBeUndefined();
 		expect(reader.snapshot(bom, f.manifestBytes, f.cut, f.profile)).toBeUndefined();
 		expect(f.api.fresh(bom, f.manifestBytes, f.cut, f.profile)).toBeUndefined();
-		const before = f.counts.decodes.get(f.key(f.payloadBytes))!;
+		const before = expectPresent(f.counts.decodes.get(f.key(f.payloadBytes)));
 		expect(f.api.reader().snapshot(f.payloadBytes, f.manifestBytes, f.cut, f.profile)).toBeDefined();
 		expect(f.counts.decodes.get(f.key(f.payloadBytes))).toBe(before + 1);
 	});

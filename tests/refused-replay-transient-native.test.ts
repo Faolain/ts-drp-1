@@ -1,14 +1,15 @@
 import { decodeCanonical } from "@ts-drp/canonical";
+import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
-import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
-import { readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { type ReadinessHoldPeer, readinessHoldRoom } from "./fixtures/track-x/readiness-hold-room.js";
+import { RevisionReadMemo } from "../packages/storage-node/src/internal/sqlite-revision.js";
 
 // A Writer's displaced move whose replay its own admission refuses for a TRANSIENT reason at an install
 // (here: the snapshot readiness read fails, "v3 snapshot readiness is unavailable"). A failed install is
@@ -30,7 +31,13 @@ const WRITER_ISSUANCE = createHash("sha256")
 	.update(JSON.stringify(["issuance", "peer-1"]))
 	.digest("hex");
 const OWNER_STATUS_SQL = "SELECT COUNT(*) AS count FROM snapshot_owner_v2";
-const block = (id: string, x: number) => ({ action: "placeBlock", id, kind: "stone", x, y: 0 });
+const block = (id: string, x: number): { action: string; id: string; kind: string; x: number; y: number } => ({
+	action: "placeBlock",
+	id,
+	kind: "stone",
+	x,
+	y: 0,
+});
 
 /** A stored settlement plan row: whether a replay decision is pending, and whether one was handed back. */
 function planState(entriesJson: string): Readonly<{ pendingReplay: boolean; handedBack: boolean }> {
@@ -56,10 +63,13 @@ function planState(entriesJson: string): Readonly<{ pendingReplay: boolean; hand
 }
 
 /** Arms the fault: from the install's replay decision on, the snapshot owner status read throws. */
-function snapshotReadinessFault(failures: number) {
+function snapshotReadinessFault(failures: number): {
+	fault: { watching: boolean; armed: boolean; inside: boolean; thrown: number; failures: number };
+	restore(): void;
+} {
 	const fault = { watching: false, armed: false, inside: false, thrown: 0, failures };
 	const exec = DatabaseSync.prototype.exec;
-	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+	DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string): void {
 		const result = exec.call(this, sql);
 		if (
 			fault.watching &&
@@ -84,6 +94,17 @@ function snapshotReadinessFault(failures: number) {
 		}
 		return result;
 	};
+	// Force the owner-status query even when the store has memoized the same revision.
+	const load = RevisionReadMemo.prototype.load;
+	const probe = RevisionReadMemo.prototype.probe;
+	RevisionReadMemo.prototype.probe = function (this: RevisionReadMemo, database, key, hold) {
+		if (fault.armed && key === "recovery-status") return undefined;
+		return probe.call(this, database, key, hold);
+	} as typeof probe;
+	RevisionReadMemo.prototype.load = function (this: RevisionReadMemo, key, read) {
+		if (fault.armed && key === "recovery-status") return read();
+		return load.call(this, key, read);
+	} as typeof load;
 	const get = StatementSync.prototype.get;
 	StatementSync.prototype.get = function (this: StatementSync, ...parameters: never[]) {
 		if (fault.armed && this.sourceSQL === OWNER_STATUS_SQL) {
@@ -96,11 +117,21 @@ function snapshotReadinessFault(failures: number) {
 	const restore = (): void => {
 		DatabaseSync.prototype.exec = exec;
 		StatementSync.prototype.get = get;
+		RevisionReadMemo.prototype.probe = probe;
+		RevisionReadMemo.prototype.load = load;
 	};
 	return { fault, restore };
 }
 
-async function writerRoom() {
+async function writerRoom(): Promise<{
+	creator: ReadinessHoldPeer;
+	writer: ReadinessHoldPeer;
+	deliver(): Promise<void>;
+	rollover(epoch: number): Promise<void>;
+	ids(peer: ReadinessHoldPeer): string[];
+	lose(): Promise<number>;
+	status(): ReturnType<NonNullable<ReadinessHoldPeer["room"]["settlementStatus"]>>;
+}> {
 	const fixture = await readinessHoldRoom({ writers: 1 });
 	const creator = await fixture.open(0);
 	const writer = await fixture.open(1);
@@ -131,12 +162,13 @@ async function writerRoom() {
 	};
 	const ids = (room: typeof creator): string[] =>
 		(room.room.projection() as { blocks: readonly { id: string }[] }).blocks.map((value) => value.id).sort();
-	const status = () => required(writer.room.settlementStatus?.());
+	const status = (): ReturnType<NonNullable<typeof writer.room.settlementStatus>> =>
+		required(writer.room.settlementStatus?.());
 	return { creator, writer, deliver, lose, rollover, ids, status };
 }
 
 /** Epoch 0 lands w-0; epoch 1's lost-1 never reaches the creator, so the epoch-2 install replays it. */
-async function lostMove() {
+async function lostMove(): ReturnType<typeof writerRoom> {
 	const room = await writerRoom();
 	await room.writer.room.issue(block("w-0", 0));
 	await room.deliver();

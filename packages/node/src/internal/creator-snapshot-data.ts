@@ -67,6 +67,27 @@ function canonicalCreatorDataRecordByExactness(bytes: Uint8Array): Readonly<Reco
 
 export { canonicalCreatorDataRecordByExactness as canonicalCreatorDataRecord };
 
+type CreatorCanonicalSyntaxReader = Readonly<{
+	release(): void;
+	decode(bytes: Uint8Array): unknown;
+	metadata(bytes: Uint8Array, includeCurrentAnchor?: boolean): Readonly<Record<string, unknown>> | undefined;
+	selection(bytes: Uint8Array): Readonly<Record<string, unknown>> | undefined;
+	canonicalSelection(bytes: Uint8Array): Readonly<Record<string, unknown>> | undefined;
+	snapshot(
+		payloadBytes: Uint8Array,
+		manifestBytes: Uint8Array,
+		cut: Readonly<Record<string, unknown>>,
+		profileId?: string
+	): CreatorSnapshotData | undefined;
+	snapshotEvidence(
+		payloadBytes: Uint8Array,
+		manifestBytes: Uint8Array,
+		cut: Readonly<Record<string, unknown>>,
+		profileId?: string
+	): Omit<CreatorSnapshotData, "payload"> | undefined;
+	record(bytes: Uint8Array): Readonly<Record<string, unknown>> | undefined;
+}>;
+
 /**
  * Private syntax reuse for one lifecycle inspection/sizing tree or explicitly
  * owned bounded read-only acquisition job.
@@ -85,7 +106,7 @@ export { canonicalCreatorDataRecordByExactness as canonicalCreatorDataRecord };
  * That owner must discard this reader after completion/refusal and joined work;
  * parsed syntax never supplies authority or survives into another job.
  */
-export function createCreatorCanonicalSyntaxReader() {
+export function createCreatorCanonicalSyntaxReader(): CreatorCanonicalSyntaxReader {
 	const Bytes = Uint8Array,
 		Floats32 = Float32Array,
 		Floats64 = Float64Array,
@@ -202,7 +223,7 @@ export function createCreatorCanonicalSyntaxReader() {
 		// match to this owner's private capture; lengths merely select candidates.
 		// Do not enroll the new alias: arbitrarily many copies must not enlarge
 		// retention, or keep a released acquisition's syntax alive in another job.
-		let matching: { key: Uint8Array; entry: typeof previous } | undefined;
+		let matching: { key: Uint8Array; entry: NonNullable<typeof previous> } | undefined;
 		const candidates = hasOwn(byLength, bytes.byteLength) ? byLength[bytes.byteLength] : undefined;
 		if (candidates !== undefined) {
 			setForEach.call(candidates, (key: Uint8Array) => {
@@ -214,8 +235,8 @@ export function createCreatorCanonicalSyntaxReader() {
 		if (!live) return read(bytes);
 		if (matching !== undefined) {
 			entries.delete(matching.key);
-			entries.set(matching.key, matching.entry!);
-			return matching.entry!;
+			entries.set(matching.key, matching.entry);
+			return matching.entry;
 		}
 		const captured = new Bytes(bytes);
 		// The capture is this owner's own plain array, so its exactness decode is
@@ -252,7 +273,15 @@ export function createCreatorCanonicalSyntaxReader() {
 		}
 		return entry;
 	};
-	const selectionFields = (record: Readonly<Record<string, unknown>>) =>
+	const selectionFields = (
+		record: Readonly<Record<string, unknown>>
+	): Readonly<{
+		kind: string | undefined;
+		epoch: number | undefined;
+		currentEpoch: number | undefined;
+		phase: string | undefined;
+		currentAclDigest: string | undefined;
+	}> =>
 		Object.freeze({
 			kind: typeof record.kind === "string" ? record.kind : undefined,
 			epoch: typeof record.epoch === "number" ? record.epoch : undefined,
@@ -260,7 +289,7 @@ export function createCreatorCanonicalSyntaxReader() {
 			phase: typeof record.phase === "string" ? record.phase : undefined,
 			currentAclDigest: typeof record.currentAclDigest === "string" ? record.currentAclDigest : undefined,
 		});
-	const checkedSnapshotEntry = (bytes: Uint8Array) => {
+	const checkedSnapshotEntry = (bytes: Uint8Array): ReturnType<typeof read> => {
 		const entry = read(bytes);
 		if (!entry.recordChecked) {
 			const value = entry.value;

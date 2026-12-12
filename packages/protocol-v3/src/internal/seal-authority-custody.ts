@@ -1,8 +1,9 @@
+import type { CertifiedAnchorTrust, CurrentAnchorTrust } from "../index.js";
 import {
-	captureSigningRequestScope,
 	type CapturedSigningRequest,
-	type SigningRequestScope,
+	captureSigningRequestScope,
 	type SigningNativeAdmissionFactory,
+	type SigningRequestScope,
 } from "./seal-signing-request.js";
 
 export interface CertifiedSealAuthorityMaterial {
@@ -250,4 +251,3 @@ export function consumeCreatorAnchorSigningRequestDigest(request: unknown): Capt
 		scope: captured.scope === undefined ? undefined : captureSigningRequestScope(captured.scope),
 	});
 }
-import type { CertifiedAnchorTrust, CurrentAnchorTrust } from "../index.js";

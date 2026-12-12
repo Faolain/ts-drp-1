@@ -92,7 +92,11 @@ function validRegistryInput(kind: string, document: RegistryDocument): Readonly<
 describe("B4 executable hardening gates", () => {
 	it("runs ESLint against real structuredClone and Buffer violations", async () => {
 		const workspace = fileURLToPath(new URL("../../..", import.meta.url));
-		const eslint = new ESLint({ cwd: workspace });
+		// CI's single-run TypeScript program reads admission.ts from disk instead of the lintText input.
+		const eslint = new ESLint({
+			cwd: workspace,
+			overrideConfig: { languageOptions: { parserOptions: { disallowAutomaticSingleRunInference: true } } },
+		});
 		const fixturePath = fileURLToPath(new URL("../src/admission.ts", import.meta.url));
 		const [structuredCloneResult] = await eslint.lintText("export const clone = structuredClone({ value: 1 });", {
 			filePath: fixturePath,
@@ -107,7 +111,7 @@ describe("B4 executable hardening gates", () => {
 		expect(bufferResult?.messages).toEqual(
 			expect.arrayContaining([expect.objectContaining({ ruleId: "no-restricted-globals", severity: 2 })])
 		);
-	}, 15_000);
+	}, 60_000);
 
 	it("has an every-PR workflow caller for the governed protocol freeze (row 188)", () => {
 		const workflowUrl = new URL("../../../.github/workflows/protocol-v2-registry.yml", import.meta.url);

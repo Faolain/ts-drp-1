@@ -1,11 +1,13 @@
+import { chromium, firefox, webkit } from "@playwright/test";
+import { build } from "esbuild";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { chromium, firefox, webkit } from "@playwright/test";
-import { build } from "esbuild";
+
+import { requiredValue } from "../required-value.js";
 import { modes } from "./common.js";
 import type { SetupReport } from "../cold-discovery/types.js";
 
@@ -57,7 +59,7 @@ for (const name of ["node-entry", "browser-entry"]) {
 			? { banner: { js: 'import { createRequire } from "node:module"; const require=createRequire(import.meta.url);' } }
 			: {}),
 	});
-	const file = result.outputFiles[0]!;
+	const file = result.outputFiles[0];
 	writeFileSync(join(out, `${name}.mjs`), file.contents, { flag: "wx" });
 	entries.push({
 		name,
@@ -99,7 +101,7 @@ function child(name: string, file: string, args: string[], dir: string): unknown
 		{ flag: "wx" }
 	);
 	assert.equal(result.status, 0, `${name}:${result.stderr}`);
-	return JSON.parse(result.stdout.trim().split("\n").at(-1)!);
+	return JSON.parse(requiredValue(result.stdout.trim().split("\n").at(-1)));
 }
 for (const epoch of [1, 2] as const)
 	for (const mode of modes) {
@@ -108,7 +110,7 @@ for (const epoch of [1, 2] as const)
 		mkdirSync(dir);
 		const setupResult = child(
 			"setup",
-			frozen.entries.find((e) => e.name === "node-setup")!.outputPath,
+			requiredValue(frozen.entries.find((e) => e.name === "node-setup")).outputPath,
 			[dir, String(epoch)],
 			dir
 		) as { kind: string; report: SetupReport };
@@ -119,7 +121,7 @@ for (const epoch of [1, 2] as const)
 		reports.push({ engine: "node", epoch, mode, report: result.report });
 		console.log(JSON.stringify({ engine: "node", epoch, mode, report: result.report }));
 	}
-const setupBytes = readFileSync(frozen.entries.find((e) => e.name === "browser-setup")!.outputPath);
+const setupBytes = readFileSync(requiredValue(frozen.entries.find((e) => e.name === "browser-setup")).outputPath);
 const probeBytes = readFileSync(join(out, "browser-entry.mjs"));
 const server = createServer((req, res) => {
 	if (req.url === "/setup.mjs") res.writeHead(200, { "content-type": "text/javascript" }).end(setupBytes);
@@ -156,7 +158,7 @@ try {
 							await page.goto(`${origin}/setup`);
 							await page.waitForFunction(() => typeof Reflect.get(globalThis, "coldSetup") === "function");
 							const setup = (await page.evaluate(
-								async ({ identity, epoch }) => Reflect.get(globalThis, "coldSetup")(identity, epoch),
+								({ identity, epoch }) => Reflect.get(globalThis, "coldSetup")(identity, epoch),
 								{ identity, epoch }
 							)) as SetupReport;
 							assert.equal(setup.bootstrap.expectedRoomHead.epoch, epoch);
@@ -165,7 +167,7 @@ try {
 							await next.goto(`${origin}/probe`);
 							await next.waitForFunction(() => typeof Reflect.get(globalThis, "directStorageProbe") === "function");
 							const report = await next.evaluate(
-								async ({ setup, mode }) => Reflect.get(globalThis, "directStorageProbe")(setup, mode),
+								({ setup, mode }) => Reflect.get(globalThis, "directStorageProbe")(setup, mode),
 								{ setup, mode }
 							);
 							const result = { engine, epoch, mode, setupPageClosed: page.isClosed(), report };
@@ -174,12 +176,13 @@ try {
 							console.log(JSON.stringify(result));
 							await next.evaluate(async (identity) => {
 								for (const row of await indexedDB.databases()) {
-									if (!row.name?.startsWith(identity)) continue;
+									const name = row.name;
+									if (!name?.startsWith(identity)) continue;
 									await new Promise<void>((resolve, reject) => {
-										const request = indexedDB.deleteDatabase(row.name!);
-										request.onsuccess = () => resolve();
-										request.onerror = () => reject(request.error);
-										request.onblocked = () => reject(new Error("PROBE_CLEANUP_BLOCKED"));
+										const request = indexedDB.deleteDatabase(name);
+										request.onsuccess = (): void => resolve();
+										request.onerror = (): void => reject(request.error);
+										request.onblocked = (): void => reject(new Error("PROBE_CLEANUP_BLOCKED"));
 									});
 								}
 							}, identity);

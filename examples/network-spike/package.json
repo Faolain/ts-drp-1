@@ -13,7 +13,7 @@
 		"fixtures:routing-only": "node fixtures/delegated-server.mjs --routing-only",
 		"fixtures": "node fixtures/delegated-server.mjs",
 		"start": "vite preview --host --port 4174",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "drp-tsc --noEmit"
 	},
 	"dependencies": {
 		"@ts-drp/example-browser-network": "workspace:*",
@@ -23,7 +23,7 @@
 		"@ts-drp/routing-browser": "workspace:*"
 	},
 	"devDependencies": {
-		"typescript": "^5.5.4",
+		"typescript": "6.0.3",
 		"vite": "^6.2.7",
 		"vite-plugin-node-polyfills": "^0.22.0",
 		"ws": "^8.21.0"

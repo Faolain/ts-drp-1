@@ -1,4 +1,5 @@
 import { type BrowserContext, expect, test, type TestInfo } from "@playwright/test";
+import { decodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -6,8 +7,7 @@ import http from "node:http";
 import path from "node:path";
 
 import { type AnchorEvidence, expectedAnchorOutcomes } from "../../../tests/fixtures/journal-anchor-read/assertions.js";
-import { type AnchorCase, ANCHOR_CASES, anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
-import { decodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { ANCHOR_CASES, type AnchorCase, anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 
 // Page globals installed by the bundled journal-anchor browser entry, which
 // lives outside this package's program (see its own declarations).

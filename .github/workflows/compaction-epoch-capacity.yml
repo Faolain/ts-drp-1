@@ -40,5 +40,5 @@ jobs:
       - name: Audit public types
         run: |
           pnpm --filter @ts-drp/compaction build
-          pnpm exec tsc -p tests/fixtures/phase-0p1-v3/tsconfig.public-entry-audit.json
-          pnpm exec tsc -p tests/fixtures/phase-0p1-v3/tsconfig.built-package-audit.json
+          pnpm exec drp-tsc -p tests/fixtures/phase-0p1-v3/tsconfig.public-entry-audit.json
+          pnpm exec drp-tsc -p tests/fixtures/phase-0p1-v3/tsconfig.built-package-audit.json

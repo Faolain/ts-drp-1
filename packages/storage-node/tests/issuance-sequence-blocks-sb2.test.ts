@@ -1,9 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import type { DurableIssueCommit, DurableIssueScope, DurableIssuanceStore } from "@ts-drp/issuance-store";
+import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
 import {
 	durableIssuancePruningMaintenanceForStore,
 	ISSUANCE_RETIREMENT_LIMITS,
@@ -13,6 +9,10 @@ import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";
@@ -68,25 +68,29 @@ interface SequenceBlockCapabilitySurface {
 		readonly maxRowBytes: number;
 		readonly reservedBytes: number;
 	}>;
-	signFromBlock(input: {
-		readonly scope: DurableIssueScope;
-		readonly buildAndSign: (authorSequence: number) => Promise<DurableIssueCommit> | DurableIssueCommit;
-	}): Promise<DurableIssueCommit>;
+	signFromBlock(
+		input: Readonly<{
+			readonly scope: DurableIssueScope;
+			buildAndSign(authorSequence: number): Promise<DurableIssueCommit> | DurableIssueCommit;
+		}>
+	): Promise<DurableIssueCommit>;
 	flushIssued(input: {
 		readonly scope: DurableIssueScope;
 		readonly commits?: readonly DurableIssueCommit[];
 		readonly publishState?: "pending" | "published";
 	}): Promise<readonly DurableIssueCommit[]>;
-	issueGapAndReserve(input: {
-		readonly scope: DurableIssueScope;
-		readonly buildAndSignGap: (input: {
-			readonly authorSequence: number;
-			readonly from: number;
-			readonly to: number;
-		}) => Promise<DurableIssueCommit> | DurableIssueCommit;
-		readonly nextBlockSize?: number;
-		readonly maxRowBytes?: number;
-	}): Promise<{
+	issueGapAndReserve(
+		input: Readonly<{
+			readonly scope: DurableIssueScope;
+			buildAndSignGap(input: {
+				readonly authorSequence: number;
+				readonly from: number;
+				readonly to: number;
+			}): Promise<DurableIssueCommit> | DurableIssueCommit;
+			readonly nextBlockSize?: number;
+			readonly maxRowBytes?: number;
+		}>
+	): Promise<{
 		readonly gapCommit: DurableIssueCommit;
 		readonly gapRange: { readonly from: number; readonly to: number; readonly gapSequence: number };
 		readonly reservedBlock: {
@@ -111,11 +115,13 @@ interface SequenceBlockCapabilitySurface {
 	}>;
 }
 
-async function resolveSequenceBlocks(store: DurableIssuanceStore): Promise<SequenceBlockCapabilitySurface | undefined> {
+async function resolveSequenceBlocks(store: DurableIssuanceStore): Promise<SequenceBlockCapabilitySurface> {
 	const mod = (await import("@ts-drp/issuance-store/maintenance")) as unknown as {
-		durableIssuanceSequenceBlocksForStore?: (s: DurableIssuanceStore) => SequenceBlockCapabilitySurface | undefined;
+		durableIssuanceSequenceBlocksForStore?(s: DurableIssuanceStore): SequenceBlockCapabilitySurface | undefined;
 	};
-	return mod.durableIssuanceSequenceBlocksForStore?.(store);
+	const blocks = mod.durableIssuanceSequenceBlocksForStore?.(store);
+	if (blocks === undefined) throw new Error("missing sequence block capability");
+	return blocks;
 }
 
 function makeSignedCommit(
@@ -192,7 +198,7 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 
 		// 1. Reserve a block of 8 sequences: exactly 1 COMMIT, bumps schema 6 -> 7, persists next=8 and issuedThrough=0.
 		const reservedRun = await countCommits(() =>
-			blocks!.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE })
+			blocks.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE })
 		);
 		expect(reservedRun.commits).toBe(1);
 		expect(reservedRun.result).toMatchObject({
@@ -216,7 +222,7 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		const signed: DurableIssueCommit[] = [];
 		const signRun = await countCommits(async () => {
 			for (let i = 0; i < 3; i += 1) {
-				const commit = await blocks!.signFromBlock({
+				const commit = await blocks.signFromBlock({
 					buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: i, y: 0 }),
 					scope: SCOPE,
 				});
@@ -230,11 +236,11 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		expect(await store.readIssued(SCOPE, 2)).toBeNull();
 
 		// 3. Flush all 3 rows + outbox (published) + advance issuedThrough in ONE commit without capacity failure.
-		const flushRun = await countCommits(() => blocks!.flushIssued({ publishState: "published", scope: SCOPE }));
+		const flushRun = await countCommits(() => blocks.flushIssued({ publishState: "published", scope: SCOPE }));
 		expect(flushRun.commits).toBe(1);
 		expect(flushRun.result.map((c) => c.authorSequence)).toEqual([0, 1, 2]);
 
-		const state = await blocks!.inspectSequenceBlockState(SCOPE);
+		const state = await blocks.inspectSequenceBlockState(SCOPE);
 		expect(state.issuedThrough).toBe(3);
 		expect(state.lineage).toEqual({ exhausted: false, next: 8 });
 		expect(await store.readIssued(SCOPE, 0)).toEqual(signed[0]);
@@ -249,7 +255,7 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		// 4. G4 session currency: closed store cannot signFromBlock.
 		await store.close();
 		await expect(
-			blocks!.signFromBlock({
+			blocks.signFromBlock({
 				buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 9, y: 0 }),
 				scope: SCOPE,
 			})
@@ -262,17 +268,17 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		expect(blocks).toBeDefined();
 
 		// Reserve [0, 8), sign & flush seq 0, then sign seq 1 & 2 in memory and crash (close without flush).
-		await blocks!.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE });
-		const seq0 = await blocks!.signFromBlock({
+		await blocks.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE });
+		const seq0 = await blocks.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 0, y: 0 }),
 			scope: SCOPE,
 		});
-		await blocks!.flushIssued({ publishState: "published", scope: SCOPE });
-		const lostSeq1 = await blocks!.signFromBlock({
+		await blocks.flushIssued({ publishState: "published", scope: SCOPE });
+		const lostSeq1 = await blocks.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 1, y: 0 }),
 			scope: SCOPE,
 		});
-		await blocks!.signFromBlock({
+		await blocks.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 2, y: 0 }),
 			scope: SCOPE,
 		});
@@ -282,7 +288,7 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		const reopened = await openTempStore(primaryFilename);
 		const blocks2 = await resolveSequenceBlocks(reopened.store);
 		expect(blocks2).toBeDefined();
-		const beforeRecovery = await blocks2!.inspectSequenceBlockState(SCOPE);
+		const beforeRecovery = await blocks2.inspectSequenceBlockState(SCOPE);
 		expect(beforeRecovery.issuedThrough).toBe(1);
 		expect(beforeRecovery.lineage).toEqual({ exhausted: false, next: 8 });
 		expect(beforeRecovery.owedRange).toEqual({ from: 1, to: 8 });
@@ -294,13 +300,13 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		expect(await reopened.store.readIssued(SCOPE, 7)).toBeNull();
 
 		// Calling reserveBlock before resolving the owed gap must fail closed.
-		await expect(blocks2!.reserveBlock({ blockSize: 4, scope: SCOPE })).rejects.toMatchObject({
+		await expect(blocks2.reserveBlock({ blockSize: 4, scope: SCOPE })).rejects.toMatchObject({
 			code: "ISSUANCE_RETRY_REQUIRED",
 		});
 
 		// issueGapAndReserve commits $drp.author-gap.v1 at seq 8 covering [1, 8) + reserves [9, 13) in ONE transaction!
 		const gapRun = await countCommits(() =>
-			blocks2!.issueGapAndReserve({
+			blocks2.issueGapAndReserve({
 				buildAndSignGap: ({ authorSequence, from, to }) =>
 					makeSignedCommit(SCOPE, authorSequence, { action: AUTHOR_GAP_ACTION, from, to, version: 1 }),
 				maxRowBytes: 4_096,
@@ -313,7 +319,7 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		expect(gapRun.result.gapCommit.authorSequence).toBe(8);
 		expect(gapRun.result.reservedBlock).toMatchObject({ from: 9, issuedThrough: 9, to: 13 });
 
-		const afterRecovery = await blocks2!.inspectSequenceBlockState(SCOPE);
+		const afterRecovery = await blocks2.inspectSequenceBlockState(SCOPE);
 		expect(afterRecovery.issuedThrough).toBe(9);
 		expect(afterRecovery.lineage).toEqual({ exhausted: false, next: 13 });
 		expect(afterRecovery.owedRange).toBeNull();
@@ -325,14 +331,14 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		expect(await reopened.store.readIssued(SCOPE, 8)).toEqual(gapRun.result.gapCommit);
 
 		// Next signed move takes sequence 9 (never reuses any sequence in [1, 8)!).
-		const seq9 = await blocks2!.signFromBlock({
+		const seq9 = await blocks2.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 9, y: 0 }),
 			scope: SCOPE,
 		});
 		expect(seq9.authorSequence).toBe(9);
 
 		// Adopt lostSeq1 (exact bytes) inside abandoned range [1, 8) -> succeeds once, idempotent second time!
-		const adopted1 = await blocks2!.adoptIssued({
+		const adopted1 = await blocks2.adoptIssued({
 			authorPublicKey: PUBLIC_KEY,
 			authorSequence: 1,
 			envelope: lostSeq1.envelope,
@@ -342,7 +348,7 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		expect(adopted1).toMatchObject({ adopted: true, alreadyPresent: false });
 		expect(await reopened.store.readIssued(SCOPE, 1)).toEqual(lostSeq1);
 
-		const adoptedAgain = await blocks2!.adoptIssued({
+		const adoptedAgain = await blocks2.adoptIssued({
 			authorPublicKey: PUBLIC_KEY,
 			authorSequence: 1,
 			envelope: lostSeq1.envelope,
@@ -354,7 +360,7 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		// Adopt refusals: outside abandoned range, bad signature, foreign lineage.
 		const outside = makeSignedCommit(SCOPE, 10, { action: "placeBlock", x: 10, y: 0 });
 		await expect(
-			blocks2!.adoptIssued({
+			blocks2.adoptIssued({
 				authorPublicKey: PUBLIC_KEY,
 				authorSequence: 10,
 				envelope: outside.envelope,
@@ -366,7 +372,7 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 		const forgedSeed = new Uint8Array(32).fill(0x99);
 		const forged = makeSignedCommit(SCOPE, 2, { action: "placeBlock", x: 2, y: 0 }, forgedSeed);
 		await expect(
-			blocks2!.adoptIssued({
+			blocks2.adoptIssued({
 				authorPublicKey: PUBLIC_KEY,
 				authorSequence: 2,
 				envelope: forged.envelope,
@@ -416,24 +422,24 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 
 		// 2. G22 capacity check: block pre-charge exceeding ISSUANCE_RETIREMENT_LIMITS.maxBytes is refused before commit.
 		// 64 rows * 16_384 = 1_048_640 -> with row overhead + gap record exceeds maxBytes (1_048_640)!
-		await expect(blocks!.reserveBlock({ blockSize: 64, maxRowBytes: 16_384, scope: SCOPE })).rejects.toMatchObject({
+		await expect(blocks.reserveBlock({ blockSize: 64, maxRowBytes: 16_384, scope: SCOPE })).rejects.toMatchObject({
 			code: "ISSUANCE_RETRY_REQUIRED",
 		});
 		// Failed reserve rolled back cleanly: store stays at schema version 6 and next === 0!
 		expect(await store.readLineage(SCOPE)).toEqual({ exhausted: false, next: 0 });
 
 		// 3. Reserve [0, 4), flush seq 0, crash, gap at seq 4 covering [1, 4), mark gap published, prune through 4!
-		await blocks!.reserveBlock({ blockSize: 4, maxRowBytes: 4_096, scope: SCOPE });
-		await blocks!.signFromBlock({
+		await blocks.reserveBlock({ blockSize: 4, maxRowBytes: 4_096, scope: SCOPE });
+		await blocks.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 0, y: 0 }),
 			scope: SCOPE,
 		});
-		await blocks!.flushIssued({ publishState: "published", scope: SCOPE });
+		await blocks.flushIssued({ publishState: "published", scope: SCOPE });
 		await store.close();
 
 		const reopened = await openTempStore(primaryFilename);
 		const blocks2 = await resolveSequenceBlocks(reopened.store);
-		const { gapCommit } = await blocks2!.issueGapAndReserve({
+		const { gapCommit } = await blocks2.issueGapAndReserve({
 			buildAndSignGap: ({ authorSequence, from, to }) =>
 				makeSignedCommit(SCOPE, authorSequence, { action: AUTHOR_GAP_ACTION, from, to, version: 1 }),
 			maxRowBytes: 4_096,
@@ -446,7 +452,8 @@ describe("SB2: Node issuance-store sequence block reservation, flush, gap recove
 			scope: SCOPE,
 		});
 
-		const maintenance = durableIssuancePruningMaintenanceForStore(reopened.store)!;
+		const maintenance = durableIssuancePruningMaintenanceForStore(reopened.store);
+		if (!maintenance) throw new Error("missing issuance maintenance");
 		const pruneState = await maintenance.inspectPruningState(SCOPE);
 		// Prune at or above issuedThrough (seq 5 >= issuedThrough 5) must be refused (G19)!
 		await expect(

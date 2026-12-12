@@ -62,7 +62,7 @@ describe("SB5: Node SQLite live-journal write-behind batch append + revision-bra
 		}
 
 		// Warm the retirement image memo on `batched`.
-		const preImage = await batched.readRetirementImage!({ objectId: scope.objectId });
+		const preImage = await required(batched.readRetirementImage).call(batched, { objectId: scope.objectId });
 		expect(preImage.ok).toBe(true);
 
 		const chunk = Array.from({ length: 6 }, (_, i) => ({
@@ -76,7 +76,7 @@ describe("SB5: Node SQLite live-journal write-behind batch append + revision-bra
 			const res = await singles.appendAccepted({ ...row, scope, sourceKind: "local-issued" });
 			expect(res.ok).toBe(true);
 		}
-		const singlesImage = await singles.readRetirementImage!({ objectId: scope.objectId });
+		const singlesImage = await required(singles.readRetirementImage).call(singles, { objectId: scope.objectId });
 		expect(singlesImage.ok).toBe(true);
 
 		// Write-behind batch flush on `batched` WITHOUT `expectedNativeImage`: MUST commit in 1 txn and derive memo!
@@ -108,7 +108,7 @@ describe("SB5: Node SQLite live-journal write-behind batch append + revision-bra
 		expect(result.rows.map((r) => r.journalSequence)).toEqual([2, 3, 4, 5, 6, 7]);
 		expect(journalOwnAppendImageCounts().derived).toBeGreaterThan(derivedBefore);
 
-		const batchedImage = await batched.readRetirementImage!({ objectId: scope.objectId });
+		const batchedImage = await required(batched.readRetirementImage).call(batched, { objectId: scope.objectId });
 		expect(batchedImage.ok).toBe(true);
 		if (!batchedImage.ok || !singlesImage.ok) return;
 		expect(batchedImage.value.image.imageDigest).toBe(singlesImage.value.image.imageDigest);
@@ -132,7 +132,7 @@ describe("SB5: Node SQLite live-journal write-behind batch append + revision-bra
 			).ok
 		).toBe(true);
 
-		const before = await store.readRetirementImage!({ objectId: scope.objectId });
+		const before = await required(store.readRetirementImage).call(store, { objectId: scope.objectId });
 		expect(before.ok).toBe(true);
 
 		// Batch contains valid seq 1, then conflicting seq 0 (already journaled with different digest), then seq 2.
@@ -151,7 +151,7 @@ describe("SB5: Node SQLite live-journal write-behind batch append + revision-bra
 		});
 		expect(bad).toEqual({ kind: "evidence-conflict", ok: false });
 
-		const afterBad = await store.readRetirementImage!({ objectId: scope.objectId });
+		const afterBad = await required(store.readRetirementImage).call(store, { objectId: scope.objectId });
 		expect(afterBad.ok).toBe(true);
 		if (!before.ok || !afterBad.ok) return;
 		expect(afterBad.value.image.imageDigest).toBe(before.value.image.imageDigest);
@@ -173,3 +173,8 @@ describe("SB5: Node SQLite live-journal write-behind batch append + revision-bra
 		if (good.ok) expect(good.rows.map((r) => r.journalSequence)).toEqual([1, 2]);
 	});
 });
+
+function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("expected fixture value is missing");
+	return value;
+}

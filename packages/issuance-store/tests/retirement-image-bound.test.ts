@@ -1,12 +1,13 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
+
+import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 import {
 	ISSUANCE_RETIREMENT_LIMITS,
 	issuanceRetirementImage,
 	issuanceRetirementImageBound,
 	type IssuanceRetirementRows,
 } from "../src/retirement.js";
-import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 
 // issuanceRetirementImageBound is the gate form of issuanceRetirementImage for callers that
 // discard the image (the reserved-postimage check in reserveUnsignedIntent). It must throw iff
@@ -22,14 +23,23 @@ function outcome(run: () => number): Outcome {
 		return { ok: false, message: (error as Error).message, name: (error as Error).name };
 	}
 }
-const original = (rows: unknown) =>
+const original = (rows: unknown): Outcome =>
 	outcome(() => issuanceRetirementImage(rows as IssuanceRetirementRows, objectId).logicalBytes);
-const bound = (rows: unknown) => outcome(() => issuanceRetirementImageBound(rows as IssuanceRetirementRows, objectId));
+const bound = (rows: unknown): Outcome =>
+	outcome(() => issuanceRetirementImageBound(rows as IssuanceRetirementRows, objectId));
 function same(rows: unknown): Outcome {
 	const expected = original(rows);
 	expect(bound(rows)).toEqual(expected);
 	return expected;
 }
+
+type MutableRows = {
+	lineages: Record<string, unknown>[];
+	issued: [Record<string, unknown>, Record<string, unknown>, ...unknown[]];
+	outbox: unknown[];
+	plans: Record<string, unknown>[];
+	note?: string[];
+};
 
 /** One author per entry of `held`: `held[i]` issued rows still retained after `pruned` pruned ones. */
 function rows(
@@ -109,31 +119,31 @@ describe("issuanceRetirementImageBound throws iff issuanceRetirementImage throws
 		}
 	});
 	it("agrees on every refusal before the image bound, with the same message at the same check", () => {
-		const base = () => rows({ authors: [{ held: 3, pruned: 1 }], plan: true }) as unknown as Record<string, any[]>;
-		const cases: ((value: Record<string, any[]>) => void)[] = [
-			(value) => {
+		const base = (): MutableRows => rows({ authors: [{ held: 3, pruned: 1 }], plan: true }) as unknown as MutableRows;
+		const cases: ((value: MutableRows) => void)[] = [
+			(value): void => {
 				value.issued[0] = { ...value.issued[0], objectId: "other-room" };
 			},
-			(value) => {
+			(value): void => {
 				value.outbox.pop();
 			},
-			(value) => {
+			(value): void => {
 				value.issued[1] = { ...value.issued[1], digest: new Uint8Array(32).fill(9) };
 			},
-			(value) => {
+			(value): void => {
 				value.lineages[0] = { ...value.lineages[0], next: 9 };
 			},
-			(value) => {
+			(value): void => {
 				value.plans[0] = { ...value.plans[0], scope: { objectId, author: "nobody" } };
 			},
-			(value) => {
+			(value): void => {
 				value.issued.push(undefined);
 			},
-			(value) => {
+			(value): void => {
 				value.lineages = Array.from({ length: ISSUANCE_RETIREMENT_LIMITS.maxRows + 1 }, () => value.lineages[0]);
 			},
 			// A deep row that also fails classification: the classification message comes first.
-			(value) => {
+			(value): void => {
 				value.lineages[0] = { ...value.lineages[0], next: 9, extra: nested(15) };
 			},
 		];
@@ -148,22 +158,22 @@ describe("issuanceRetirementImageBound throws iff issuanceRetirementImage throws
 		// Rows sit two levels inside the image: a row whose own depth fits the per-row encode (16)
 		// but exceeds 14 fails only the whole image, with the encoder's depth message.
 		for (const levels of [12, 13, 14, 15, 16, 17]) {
-			const value = rows() as unknown as Record<string, any[]>;
+			const value = rows() as unknown as MutableRows;
 			value.lineages[0] = { ...value.lineages[0], extra: nested(levels) };
 			same(value);
 		}
-		const deep = rows() as unknown as Record<string, any[]>;
+		const deep = rows() as unknown as MutableRows;
 		deep.lineages[0] = { ...deep.lineages[0], extra: nested(14) };
 		expect(original(deep)).toMatchObject({ ok: false, message: "canonical value exceeds maximum nesting depth" });
 	});
 	it("agrees at maxBytes - 1, maxBytes and maxBytes + 1 of the whole image", () => {
 		const max = ISSUANCE_RETIREMENT_LIMITS.maxBytes;
-		const padded = (length: number) => {
-			const value = rows({ authors: [{ held: 2 }], plan: true }) as unknown as Record<string, any[]>;
+		const padded = (length: number): MutableRows => {
+			const value = rows({ authors: [{ held: 2 }], plan: true }) as unknown as MutableRows;
 			value.lineages[0] = { ...value.lineages[0], pad: "x".repeat(length) };
 			return value;
 		};
-		const width = (length: number) =>
+		const width = (length: number): number =>
 			encodeCanonical(padded(length), { maxBytes: 2 * max, maxDepth: 64, maxItems: 1 << 20 }).byteLength;
 		let length = max - width(0);
 		for (let step = 0; step < 8 && width(length) !== max; step++) length += max - width(length);
