@@ -1,6 +1,6 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { digestReceivedVertexPreimage, vertexCanonicalBytes } from "../index.js";
 import { prepareCreatorAnchorSigningRequest } from "../creator-close.js";
+import { digestReceivedVertexPreimage, vertexCanonicalBytes } from "./vertex-digest.js";
 import { decodeCreatorReattachmentCheckpoint } from "./creator-reattachment-checkpoint.js";
 import { creatorSourceExpiryDigest, openCreatorSourceAuthorReceiptAuthor } from "./creator-source-expiry.js";
 

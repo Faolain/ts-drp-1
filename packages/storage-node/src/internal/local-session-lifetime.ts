@@ -1,7 +1,10 @@
 import { compareBytes, encodeCanonical } from "@ts-drp/canonical";
 import type { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
-import { resolveNodeDisposableSessionAccount, type NodeDisposableSessionAccountLease } from "../room-head.js";
+import {
+	resolveNodeDisposableSessionAccount,
+	type NodeDisposableSessionAccountLease,
+} from "./disposable-session-account.js";
 import { configuredStatement } from "./sqlite-statement-cache.js";
 
 const CUSTODY_TABLE = "local_session_custody_guard";

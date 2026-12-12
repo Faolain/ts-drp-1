@@ -1,6 +1,7 @@
 import { compareBytes, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 
-import { type CurrentAnchorTrust, verifyEd25519RegisteredDigest } from "./index.js";
+import type { CurrentAnchorTrust } from "./index.js";
+import { verifyEd25519RegisteredDigest } from "./internal/vertex-digest.js";
 import { archiveAppendMatchesCut, captureCreatorArchiveAppendBinding } from "./internal/creator-archive-append.js";
 import { decodeCanonicalWithExactness } from "./internal/canonical-exactness.js";
 export type { CreatorArchiveAppendBinding } from "./internal/creator-archive-append.js";

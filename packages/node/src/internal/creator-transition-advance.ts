@@ -76,6 +76,7 @@ import {
 	encodeHeadRecordV1,
 	type GenerationRecord,
 	type GenerationRef,
+	LOCAL_WORKLOAD_CAPACITY,
 	type PresentHead,
 	type StorageObjectId,
 } from "@ts-drp/storage";
@@ -92,10 +93,7 @@ import {
 	deriveReceivedCreatorTransitionCandidates,
 	matchesCreatorAdoptionReferences,
 } from "./creator-adoption-references.js";
-import {
-	consumeCreatorRecoveryRoleRetiredReadback,
-	createCreatorClosedRollbackProofAccounting,
-} from "./creator-closed-rollback-data.js";
+import type { consumeCreatorRecoveryRoleRetiredReadback } from "./creator-closed-rollback-data.js";
 import {
 	canonicalCreatorDataRecord,
 	createCreatorCanonicalSyntaxReader,
@@ -105,6 +103,34 @@ import {
 	creatorSnapshotProjectionAuthorityMatches,
 	validateCreatorSnapshotData,
 } from "./creator-snapshot-data.js";
+
+// Retired scopes require proof from the native rollback owner. Its ledger and
+// in-flight frame stay private to that owner. An isolated parser has no grant.
+type RetiredReadback = typeof consumeCreatorRecoveryRoleRetiredReadback;
+let readRetiredScopes: RetiredReadback | undefined;
+
+/** Install the sole native ledger reader during rollback owner initialization.
+ * @param reader - The original synchronous, single-use custody check.
+ */
+export function installCreatorRecoveryRoleRetiredReadback(reader: RetiredReadback): void {
+	if (readRetiredScopes !== undefined) throw new TypeError("creator recovery readback already installed");
+	readRetiredScopes = reader;
+}
+
+// Pure transition parsers start with no native blobs. Only an exact byte match
+// can share an ordinary proof charge, even when two carriers have equal width.
+function createTransitionProofCharge(): (bytes: Uint8Array) => boolean {
+	const sequences: Uint8Array[] = [];
+	let remaining = LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes;
+	return (bytes) => {
+		if (sequences.some((prior) => prior.byteLength === bytes.byteLength && compareBytes(prior, bytes) === 0))
+			return true;
+		if (bytes.byteLength > remaining) return false;
+		sequences.push(bytes);
+		remaining -= bytes.byteLength;
+		return true;
+	};
+}
 
 const CREATOR_SNAPSHOT_PROFILE = Object.freeze({
 	maxManifestBytes: 212_387,
@@ -3217,8 +3243,7 @@ export function openCreatorForwardPromotion(
 			"historicalSnapshots",
 		]);
 		if (captured === undefined) return failure("PROMOTION_INPUT_INVALID");
-		const ledger = createCreatorClosedRollbackProofAccounting([]),
-			charge = (bytes: Uint8Array): boolean => ledger.charge(bytes);
+		const charge = createTransitionProofCharge();
 		const current = capturePromotionClosure(captured.current, charge),
 			predecessor = capturePromotionClosure(captured.predecessor, charge),
 			proposed = capturePromotionClosure(captured.proposed, charge);
@@ -3657,8 +3682,7 @@ export function openCreatorSnapshotRecoveryRoleTransfer(
 		const captured =
 			capturePromotionRecord(input, keys) ?? capturePromotionRecord(input, [...keys, "currentRoleTransfer"]);
 		if (captured === undefined) return failure("RECOVERY_ROLE_INPUT_INVALID");
-		const ledger = createCreatorClosedRollbackProofAccounting([]),
-			charge = (bytes: Uint8Array): boolean => ledger.charge(bytes);
+		const charge = createTransitionProofCharge();
 		const current = capturePromotionClosure(captured.current, charge),
 			predecessor = capturePromotionClosure(captured.predecessor, charge),
 			proposed = capturePromotionClosure(captured.proposed, charge),
@@ -4272,8 +4296,7 @@ function openCreatorSnapshotRecoverySourceTrustOwned(
 					])
 				: { ...adjacent, anchorChain: [] };
 		if (c === undefined) return failure("RECOVERY_ROLE_INPUT_INVALID");
-		const ledger = createCreatorClosedRollbackProofAccounting([]),
-			charge = (bytes: Uint8Array): boolean => ledger.charge(bytes);
+		const charge = createTransitionProofCharge();
 		const closure = capturePromotionClosure(c.closure, charge),
 			pinBytes = capturePromotionBytes(c.exactCanonicalPinnedGenesisTrustStateRecordBytes, 8192, charge),
 			values = capturePromotionArray(c.anchorChain, 6);
@@ -4866,8 +4889,7 @@ function* nativeCheckpointRecoveryRoleReadbackSteps(
 			head.value.objectId !== currentTrust.objectId
 		)
 			return failure("RECOVERY_ROLE_LINEAGE_INVALID");
-		const ledger = createCreatorClosedRollbackProofAccounting([]),
-			charge = (bytes: Uint8Array): boolean => ledger.charge(bytes);
+		const charge = createTransitionProofCharge();
 		const rows: {
 			generation: GenerationRecord;
 			closure: CreatorTransitionClosure;
@@ -5287,8 +5309,7 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 			capturePromotionRecord(input, [...keys, "nativeRetirementCustody"]) ??
 			capturePromotionRecord(input, [...keys, "currentLive", "nativeRetirementCustody"]);
 		if (captured === undefined) return failure("RECOVERY_ROLE_INPUT_INVALID");
-		const ledger = createCreatorClosedRollbackProofAccounting([]),
-			charge = (bytes: Uint8Array): boolean => ledger.charge(bytes);
+		const charge = createTransitionProofCharge();
 		const current = capturePromotionClosure(captured.current, charge),
 			predecessor = capturePromotionClosure(captured.predecessor, charge),
 			latest = capturePromotionSnapshot(captured.currentSnapshot),
@@ -5727,7 +5748,7 @@ function openCreatorSnapshotRecoveryRoleReadbackOwned(
 			].map(recoveryScopeKey)
 		);
 		if (Object.hasOwn(captured, "nativeRetirementCustody")) {
-			const retired = consumeCreatorRecoveryRoleRetiredReadback(
+			const retired = readRetiredScopes?.(
 				captured.nativeRetirementCustody,
 				input,
 				currentTrust,

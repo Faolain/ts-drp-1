@@ -26,11 +26,7 @@ import {
 	resolveCreatorSettlementAuthor,
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { createCreatorSigningRecoveryOwner } from "@ts-drp/seal/creator";
-import { CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
-import { CREATOR_AUTHOR_ISSUANCE_FRONTIERS_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
-import { CREATOR_ISSUANCE_RETIREMENT_MAX_RECORD_BYTES } from "@ts-drp/protocol-v3/creator-issuance-retirement";
 import {
-	CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES,
 	decodeCreatorReattachmentCheckpoint,
 	encodeCreatorReattachmentCheckpoint,
 	openCreatorCheckpointTrust,
@@ -71,7 +67,6 @@ import {
 	type StorageObjectId,
 } from "@ts-drp/storage";
 import {
-	SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES,
 	type SnapshotQuarantineDeclaration,
 	type SnapshotQuarantineStore,
 	type SnapshotRecoveryStore,
@@ -100,11 +95,13 @@ import {
 	deriveReceivedCreatorTransitionCandidates as receivedTransitionClosure,
 	matchesCreatorAdoptionReferences,
 } from "./internal/creator-adoption-references.js";
+import { deriveCreatorCloseHistory, openCreatorCloseHistory } from "./internal/creator-close-history.js";
 import {
-	CREATOR_CLOSE_HISTORY_MAX_BYTES,
-	deriveCreatorCloseHistory,
-	openCreatorCloseHistory,
-} from "./internal/creator-close-history.js";
+	encodeReceivedCertificate,
+	openReceivedCertificate,
+	type ReceivedCertificate,
+} from "./internal/creator-received-certificate.js";
+export { openReceivedCertificate };
 import {
 	CREATOR_CLOSE_MEMBERSHIP_MAX_BYTES,
 	openCreatorCloseMembership,
@@ -290,156 +287,6 @@ export interface CreatorSuccessorOffer {
 
 /** Native cold sources may legitimately have no ordinary adjacent close to serve. */
 export class CreatorSuccessorExportUnavailable extends TypeError {}
-
-interface ReceivedCertificate {
-	readonly kind: "creator-received-recovery-certificate-1" | "creator-received-checkpoint-certificate-1";
-	readonly pinnedGenesisAnchorDigest: string;
-	readonly exactCanonicalOldHeadBytes: Uint8Array;
-	readonly currentTrustRef: GenerationRef;
-	readonly exactCanonicalCutValueBytes: Uint8Array;
-	readonly exactCanonicalCommitQcBytes: Uint8Array;
-	readonly exactCanonicalTrustStateRecordBytes: Uint8Array;
-	readonly exactCanonicalSettlementBytes: Uint8Array | null;
-	readonly exactCanonicalHistoryBytes: Uint8Array;
-	readonly exactCanonicalRetirementBytes?: Uint8Array;
-	readonly exactCanonicalAggregateBytes?: Uint8Array;
-	readonly exactCanonicalReattachmentCheckpointBytes?: Uint8Array;
-	readonly sealedReplayDigest: string;
-	readonly sealedReplayRowCount: number;
-	readonly sealedReplayByteCharge: number;
-	readonly candidateGenerationId: GenerationId;
-	readonly candidateClosureDigest: string;
-}
-
-const RECEIVED_CERTIFICATE_KEYS = Object.freeze([
-	"kind",
-	"pinnedGenesisAnchorDigest",
-	"exactCanonicalOldHeadBytes",
-	"currentTrustRef",
-	"exactCanonicalCutValueBytes",
-	"exactCanonicalCommitQcBytes",
-	"exactCanonicalTrustStateRecordBytes",
-	"exactCanonicalSettlementBytes",
-	"exactCanonicalHistoryBytes",
-	"sealedReplayDigest",
-	"sealedReplayRowCount",
-	"sealedReplayByteCharge",
-	"candidateGenerationId",
-	"candidateClosureDigest",
-]);
-// Frozen codec charges one root plus four items per record field (entry
-// reservation and decoded key/value). The only nested record is the two-field ref.
-const RECEIVED_CERTIFICATE_MAX_ITEMS = 1 + 4 * (RECEIVED_CERTIFICATE_KEYS.length + 2);
-const NONE_RECEIVED_CERTIFICATE_KEYS = Object.freeze([
-	...RECEIVED_CERTIFICATE_KEYS,
-	"exactCanonicalRetirementBytes",
-	"exactCanonicalAggregateBytes",
-]);
-const NONE_RECEIVED_CERTIFICATE_MAX_ITEMS = 1 + 4 * (NONE_RECEIVED_CERTIFICATE_KEYS.length + 2);
-const CHECKPOINT_RECEIVED_CERTIFICATE_KEYS = Object.freeze([
-	...RECEIVED_CERTIFICATE_KEYS,
-	"exactCanonicalReattachmentCheckpointBytes",
-]);
-
-function encodeReceivedCertificate(value: ReceivedCertificate): Uint8Array {
-	return encodeCanonical(value, {
-		maxBytes: SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES,
-		maxDepth: 2,
-		maxItems:
-			value.exactCanonicalSettlementBytes === null || value.kind === "creator-received-checkpoint-certificate-1"
-				? NONE_RECEIVED_CERTIFICATE_MAX_ITEMS
-				: RECEIVED_CERTIFICATE_MAX_ITEMS,
-	});
-}
-
-/** Internal syntax owner only; parsing never authenticates replay or grants adoption. */
-export function openReceivedCertificate(bytes: Uint8Array): ReceivedCertificate {
-	const decoded = decodeCanonical(bytes, {
-		maxBytes: SNAPSHOT_RECEIVED_CERTIFICATE_MAX_BYTES,
-		maxDepth: 2,
-		maxItems: NONE_RECEIVED_CERTIFICATE_MAX_ITEMS,
-	});
-	const value =
-		capturePromotionRecord(decoded, RECEIVED_CERTIFICATE_KEYS) ??
-		capturePromotionRecord(decoded, NONE_RECEIVED_CERTIFICATE_KEYS) ??
-		capturePromotionRecord(decoded, CHECKPOINT_RECEIVED_CERTIFICATE_KEYS);
-	const checkpoint = value?.kind === "creator-received-checkpoint-certificate-1";
-	if (
-		value === undefined ||
-		(value.kind !== "creator-received-recovery-certificate-1" && !checkpoint) ||
-		checkpoint !== Object.hasOwn(value, "exactCanonicalReattachmentCheckpointBytes") ||
-		(checkpoint && value.exactCanonicalSettlementBytes === null)
-	)
-		throw new TypeError("creator received certificate schema is invalid");
-	for (const key of ["pinnedGenesisAnchorDigest", "sealedReplayDigest", "candidateClosureDigest"] as const)
-		if (typeof value[key] !== "string" || !ED25519_PUBLIC_KEY_HEX.test(value[key]))
-			throw new TypeError("creator received certificate digest is invalid");
-	for (const key of ["sealedReplayRowCount", "sealedReplayByteCharge"] as const)
-		if (!Number.isSafeInteger(value[key]) || Number(value[key]) < 0)
-			throw new TypeError("creator received certificate replay is invalid");
-	const generation =
-		typeof value.candidateGenerationId === "string"
-			? parseGenerationId(value.candidateGenerationId)
-			: { ok: false as const };
-	const trust = capturePromotionRecord(value.currentTrustRef, ["digest", "byteLength"]);
-	if (
-		!generation.ok ||
-		trust === undefined ||
-		typeof trust.digest !== "string" ||
-		!ED25519_PUBLIC_KEY_HEX.test(trust.digest) ||
-		!Number.isSafeInteger(trust.byteLength) ||
-		Number(trust.byteLength) < 1 ||
-		Number(trust.byteLength) > AHE_BOUNDED_READ_LIMITS.maxBlobBytes
-	)
-		throw new TypeError("creator received certificate native identity is invalid");
-	const carriers: Record<string, Uint8Array | null> = {};
-	if (checkpoint) {
-		const bytes = capturePromotionBytes(
-			value.exactCanonicalReattachmentCheckpointBytes,
-			CREATOR_REATTACHMENT_CHECKPOINT_MAX_BYTES
-		);
-		if (bytes === undefined || decodeCreatorReattachmentCheckpoint(bytes) === undefined)
-			throw new TypeError("creator received checkpoint carrier is invalid");
-		carriers.exactCanonicalReattachmentCheckpointBytes = bytes;
-	}
-	for (const [key, maximum] of [
-		["exactCanonicalOldHeadBytes", AHE_BOUNDED_READ_LIMITS.maxHeadBytes],
-		["exactCanonicalCutValueBytes", AHE_BOUNDED_READ_LIMITS.maxBlobBytes],
-		["exactCanonicalCommitQcBytes", AHE_BOUNDED_READ_LIMITS.maxBlobBytes],
-		["exactCanonicalTrustStateRecordBytes", AHE_BOUNDED_READ_LIMITS.maxBlobBytes],
-		["exactCanonicalSettlementBytes", CREATOR_AUTHOR_SETTLEMENT_MAX_RECORD_BYTES],
-		["exactCanonicalHistoryBytes", CREATOR_CLOSE_HISTORY_MAX_BYTES],
-	] as const) {
-		if (key === "exactCanonicalSettlementBytes" && value[key] === null) {
-			carriers[key] = null;
-			continue;
-		}
-		const carrier = capturePromotionBytes(value[key], maximum);
-		if (carrier === undefined) throw new TypeError("creator received certificate carrier is invalid");
-		carriers[key] = carrier;
-	}
-	for (const [key, maximum] of [
-		["exactCanonicalRetirementBytes", CREATOR_ISSUANCE_RETIREMENT_MAX_RECORD_BYTES],
-		["exactCanonicalAggregateBytes", CREATOR_AUTHOR_ISSUANCE_FRONTIERS_MAX_RECORD_BYTES],
-	] as const) {
-		if (value.exactCanonicalSettlementBytes !== null) {
-			if (value[key] !== undefined) throw new TypeError("creator received none companions differ");
-			continue;
-		}
-		const carrier = capturePromotionBytes(value[key], maximum);
-		if (carrier === undefined) throw new TypeError("creator received none companion is invalid");
-		carriers[key] = carrier;
-	}
-	const certificate = Object.freeze({
-		...value,
-		...carriers,
-		candidateGenerationId: generation.value,
-		currentTrustRef: Object.freeze({ digest: trust.digest, byteLength: trust.byteLength }),
-	}) as unknown as ReceivedCertificate;
-	if (!sameBytes(bytes, encodeReceivedCertificate(certificate)))
-		throw new TypeError("creator received certificate is noncanonical");
-	return certificate;
-}
 
 /** Absence is a profile fact only after the enclosing signed transition is verified. */
 function assertSettlementCompanionProfile(bytes: Uint8Array | null, profileId: string): void {

@@ -8,7 +8,7 @@ import {
 	resolveNodeDisposableSessionAccount,
 	type NodeDisposableSessionAccountLease,
 	type NodeRoomHeadAuthority,
-} from "../room-head.js";
+} from "./disposable-session-account.js";
 import {
 	assertNativeLocalSessionFileBinding,
 	enforceNativeLocalSessionFile,

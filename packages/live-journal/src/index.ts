@@ -2,8 +2,6 @@ export {
 	captureLiveJournalAnchorReadObservation,
 	captureLiveJournalInput,
 	validateLiveJournalSnapshot,
-	captureSourceBoundJournalAppendInput,
-	captureLocalBatchJournalAppendInput,
 	classifyLiveJournalBatchAppendObservation,
 	captureLiveJournalHistoricalAnchorImportInput,
 	captureLiveJournalSignedAnchorReadInput,
@@ -14,6 +12,7 @@ export {
 	deriveLiveJournalSnapshotReadiness,
 	createLiveJournalSnapshotValidation,
 } from "./contract.js";
+export { captureSourceBoundJournalAppendInput, captureLocalBatchJournalAppendInput } from "./source-bound-append.js";
 export {
 	LIVE_JOURNAL_ANCHOR_READ_MAX_BYTES,
 	LIVE_JOURNAL_APPEND_BATCH_MAX_ROWS,

@@ -13,7 +13,13 @@ import {
 import type { SnapshotQuarantineScope, VerifiedSnapshotQuarantineReference } from "@ts-drp/storage/snapshot-transfer";
 import type { DRPNetworkNode, Message } from "@ts-drp/types";
 
-import { SNAPSHOT_PULL_INACTIVITY_MS } from "./internal/snapshot-pull-inactivity.js";
+import {
+	SNAPSHOT_PULL_INACTIVITY_MS,
+	SNAPSHOT_PULL_MAX_ATTEMPTS,
+	SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS,
+	SNAPSHOT_PULL_TOTAL_MS,
+	type SnapshotPeerAuthorization,
+} from "./internal/snapshot-pull-inactivity.js";
 import {
 	claimRecoveredV3LiveAuthority,
 	discardRecoveredV3LiveAuthorityClaim,
@@ -27,11 +33,14 @@ import {
 	type V3AdmittedVertexSink,
 } from "./v3-live.js";
 
-export { SNAPSHOT_PULL_INACTIVITY_MS };
-export const SNAPSHOT_PULL_TOTAL_MS = 120_000 as const;
-export const SNAPSHOT_PULL_MAX_ATTEMPTS = 3 as const;
+export {
+	SNAPSHOT_PULL_INACTIVITY_MS,
+	SNAPSHOT_PULL_MAX_ATTEMPTS,
+	SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS,
+	SNAPSHOT_PULL_TOTAL_MS,
+	type SnapshotPeerAuthorization,
+};
 export const SNAPSHOT_PULL_MAX_OUTSTANDING = 4 as const;
-export const SNAPSHOT_PULL_MAX_GLOBAL_SESSIONS = 4 as const;
 
 const MAX_BODY_BYTES = 131_072;
 const MAX_MANIFEST_BYTES = 212_387;
@@ -70,11 +79,6 @@ export type SnapshotPullFailureCode =
 	| "session-capacity"
 	| "total-timeout"
 	| "transfer-exhausted";
-
-export interface SnapshotPeerAuthorization {
-	authorForPeer(peerId: string): string | undefined;
-	isAuthorizedAuthor(author: string): boolean;
-}
 
 export interface SnapshotTransferStats {
 	readonly selectedConnections: readonly NonNullable<SnapshotChunkProtocolStream["connection"]>[];

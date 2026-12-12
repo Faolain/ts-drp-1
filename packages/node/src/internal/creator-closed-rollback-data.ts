@@ -278,7 +278,7 @@ import {
 	deriveReceivedCreatorTransitionCandidates,
 	matchesCreatorAdoptionReferences,
 } from "./creator-adoption-references.js";
-import { openReceivedCertificate } from "../creator-adoption.js";
+import { openReceivedCertificate } from "./creator-received-certificate.js";
 import { deriveCreatorCloseHistory } from "./creator-close-history.js";
 import {
 	type CreatorAdoptionIntentMaterial,
@@ -307,6 +307,7 @@ import {
 	inspectCreatorAdoptionCandidateLineage,
 	inspectCreatorTransitionAdvance,
 	inspectCreatorCheckpointTransition,
+	installCreatorRecoveryRoleRetiredReadback,
 	openCreatorCheckpointAttachment,
 	openCreatorCheckpointPoint,
 	resolveCreatorCheckpointPoint,
@@ -2078,6 +2079,8 @@ export function consumeCreatorRecoveryRoleRetiredReadback(
 		? proof.scopes
 		: undefined;
 }
+installCreatorRecoveryRoleRetiredReadback(consumeCreatorRecoveryRoleRetiredReadback);
+
 const requirements = new WeakMap<ClosedAclAnchorRequirement, AnchorRequirementFacts>();
 const preparedRequirements = new WeakMap<
 	ClosedAclAnchorRequirement,

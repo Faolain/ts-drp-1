@@ -7,7 +7,7 @@ import {
 	hashDomain,
 } from "@ts-drp/canonical";
 import { canonicalValuesEqual, canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
-import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
+import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import {
 	canonicalPrimitiveResourceForSizing,
 	canonicalBytesResourceForSizing,
@@ -17,6 +17,7 @@ import {
 } from "@ts-drp/canonical/resource";
 import { createCanonicalEncodingCapture, type CanonicalEncodingCaptureValue } from "@ts-drp/canonical/encoding-capture";
 
+import { LIVE_JOURNAL_RETIREMENT_LIMITS } from "./limits.js";
 import { captureLiveJournalInput, captureLiveJournalUnsignedSuccessorInput } from "./contract.js";
 import type {
 	LiveJournalFailureKind,
@@ -34,15 +35,7 @@ import type {
 	LiveJournalScope,
 } from "./types.js";
 
-// Native journal capacity is separate from cumulative proof/AHE-reader budgets.
-// maxScopes bounds authenticated protected
-// scopes/eligible prefixes; complete physical headers use the native row-work
-// ceiling and image bytes, never the AHE generation count as a header policy.
-export const LIVE_JOURNAL_RETIREMENT_LIMITS = Object.freeze({
-	maxScopes: AHE_BOUNDED_READ_LIMITS.maxObjectGenerations,
-	maxRows: LOCAL_WORKLOAD_CAPACITY.journalRows,
-	maxImageBytes: LOCAL_WORKLOAD_CAPACITY.journalImageBytes,
-});
+export { LIVE_JOURNAL_RETIREMENT_LIMITS };
 export const LIVE_JOURNAL_RETIREMENT_BATCH_ROWS = 16;
 /** The bound on a control's owed scopes (`owedScopes`): the same bound as one drain plan's
  * prefixes (maxScopes). A drain whose acknowledgement would owe more does not begin. */

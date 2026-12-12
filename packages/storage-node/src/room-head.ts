@@ -29,6 +29,7 @@ import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
+import { installDisposableSessionAccountReaders } from "./internal/disposable-session-account.js";
 import { SqliteNativeReadReservationOwner } from "./internal/native-read-reservation.js";
 import type { LocalSessionLifetime } from "./internal/local-session-lifetime.js";
 import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lock.js";
@@ -135,6 +136,8 @@ export function resolveNodeDisposableSessionAccount(lease: unknown): AccountLeas
 	if (facts === undefined) throw new TypeError("UNTRUSTED_DISPOSABLE_SESSION_ACCOUNT_LEASE");
 	return facts;
 }
+installDisposableSessionAccountReaders(describeNodeDisposableSessionAccount, resolveNodeDisposableSessionAccount);
+
 /** Same original floor implementation, indexed by the genuine independent slot.
  * No new per-room file, alternate adapter or portable authority is created. */
 export function openNodeDisposableSessionRoomHead(
