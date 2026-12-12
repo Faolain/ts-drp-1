@@ -11,12 +11,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { shippingChatCatalogDirectory } from "./fixtures/native-catalog.js";
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import { ScriptedSnapshotChunkPort } from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
 import {
-	createShippingChatAdmissionPolicy,
+	createShippingChatGenesisStateBytes,
 	createShippingV3ChatApplication,
-	shippingChatCanonicalStateBytes,
 	type ShippingChatProjection,
 } from "../examples/chat/src/v3-chat-application.js";
 import {
@@ -75,13 +75,11 @@ async function fixture(
 	archiveEnabled = false,
 	interruptArchiveCommitOnce = false
 ) {
-	const catalogDirectory = process.env.SHIPPING_CHAT_CATALOG_DIR;
-	if (catalogDirectory === undefined) throw new TypeError("SHIPPING_CHAT_CATALOG_DIR must name genuine nightly output");
+	const catalogDirectory = shippingChatCatalogDirectory(directories);
 	const catalog = openTrustedBlueprintCatalog({ catalogDirectory });
 	const blueprintDigest = catalog.blueprintDigests[0];
 	if (blueprintDigest === undefined || catalog.blueprintDigests.length !== 1)
 		throw new TypeError("expected exact shipping Chat catalog");
-	const application = await createShippingV3ChatApplication({ catalog, blueprintDigest });
 	const directory = mkdtempSync(join(tmpdir(), "shipping-chat-room-"));
 	directories.add(directory);
 	const keychain = new Keychain({ private_key_seed: "shipping-chat-native-creator-v2" });
@@ -103,32 +101,38 @@ async function fixture(
 	const accepted = enrolled.map(() => new Set<string>());
 	const objectId = `creator:${hex(hashDomain("shipping-chat-native-object/v2", new TextEncoder().encode(directory))).slice(0, 32)}`;
 	const signers = [{ publicKey: keychain.localAuthorId, signerId: "creator" }];
+	const exactCanonicalLatchedAclBytes = encodeCanonical({
+		epoch: 0,
+		kind: "drp-v3-latched-acl",
+		objectId,
+		members: [
+			{
+				author: keychain.localAuthorId,
+				finalityKey: keychain.localAuthorId,
+				groups: roleShape === "same-target" ? ["admin", "finality"] : ["admin", "finality", "writer"],
+			},
+			...(recipientKeychain === undefined
+				? []
+				: [
+						{
+							author: recipientKeychain.localAuthorId,
+							finalityKey: null,
+							groups: roleShape === "same-target" ? ["admin", "writer"] : ["admin"],
+						},
+					]),
+		].sort((left, right) => left.author.localeCompare(right.author)),
+		permissionless: false,
+		version: 1,
+	});
+	const application = await createShippingV3ChatApplication({
+		catalog,
+		blueprintDigest,
+		exactCanonicalGenesisLatchedAclBytes: exactCanonicalLatchedAclBytes,
+	});
 	const invite = await createV3RoomCreatorInviteMaterial({
 		blueprintDigest,
-		exactCanonicalApplicationStateBytes: shippingChatCanonicalStateBytes([]),
-		exactCanonicalLatchedAclBytes: encodeCanonical({
-			epoch: 0,
-			kind: "drp-v3-latched-acl",
-			objectId,
-			members: [
-				{
-					author: keychain.localAuthorId,
-					finalityKey: keychain.localAuthorId,
-					groups: roleShape === "same-target" ? ["admin", "finality"] : ["admin", "finality", "writer"],
-				},
-				...(recipientKeychain === undefined
-					? []
-					: [
-							{
-								author: recipientKeychain.localAuthorId,
-								finalityKey: null,
-								groups: roleShape === "same-target" ? ["admin", "writer"] : ["admin"],
-							},
-						]),
-			].sort((left, right) => left.author.localeCompare(right.author)),
-			permissionless: false,
-			version: 1,
-		}),
+		exactCanonicalApplicationStateBytes: createShippingChatGenesisStateBytes({ exactCanonicalLatchedAclBytes }),
+		exactCanonicalLatchedAclBytes,
 		exactCanonicalParametersCarrierBytes: encodeCanonical({
 			maxDependencies: 16,
 			maxEpochBytes: 8_388_608,
@@ -148,6 +152,7 @@ async function fixture(
 		objectId,
 		signGenesisAnchorDigest: (digest) => keychain.signWithLocalAuthor(digest),
 	});
+	let creatorSession: V3RoomSession<ShippingChatProjection> | undefined;
 	const open = async (reopen = false, index = 0, protocol?: SnapshotChunkProtocolPort) => {
 		const owner = enrolled[index];
 		if (owner === undefined) throw new TypeError("missing enrolled native Chat identity");
@@ -208,7 +213,7 @@ async function fixture(
 							};
 						},
 					}),
-			createOperationAdmissionPolicy: (context) => createShippingChatAdmissionPolicy(context),
+			createOperationAdmissionPolicy: application.createOperationAdmissionPolicy,
 			databaseName: name,
 			issuanceDatabaseName: name,
 			migrationDatabaseNamespace: name,
@@ -240,6 +245,14 @@ async function fixture(
 		});
 		rooms.add(room);
 		await waitForV3RoomStartupForDiagnostics(room);
+		// Mirror successor delivery's bind-time exchange. In this profile an
+		// Admin without Writer authority signs no bootstrap, so even its first
+		// ACL grant needs the same statement as a reopened Writer.
+		if (index === 0) creatorSession = room;
+		else if (room.localIssueCurrency?.() === "not-yet-current") {
+			const statement = required(creatorSession?.currencyStatement?.());
+			expect(await room.confirmCurrent?.(statement)).toBe("current");
+		}
 		return { room, head, index, name };
 	};
 	const nextOrdinal = async () => {
@@ -404,7 +417,11 @@ it("R12 actual source archive certifies target root through healthy creator/reci
 	expect(cut.archiveIndexRoot).toBe(native.status.position.root);
 	expect(native.entries.length).toBeGreaterThan(0);
 	f.transferPorts.set(1, delivery.port);
-	await recipient.room.installCreatorSuccessor({ offer: delivery.offer, peers: delivery.peers });
+	await recipient.room.installCreatorSuccessor({
+		currency: required(creator.room.currencyStatement)(),
+		offer: delivery.offer,
+		peers: delivery.peers,
+	});
 	expect(recipient.room.projection().messages).toEqual(creator.room.projection().messages);
 	for (const current of [creator, recipient]) {
 		await current.room.close();
@@ -431,7 +448,10 @@ it("R12 exact Complete-Q cold reopen finishes original archive intent/CAS then s
 	const f = await fixture(undefined, true, true);
 	let current = await f.open();
 	await current.room.issue(send("archive-interrupted", "original source before Complete-Q interruption"));
-	await expect(current.room.sealEpoch()).rejects.toThrow("R12_ARCHIVE_COMMIT_INTERRUPT");
+	await expect(current.room.sealEpoch()).rejects.toMatchObject({
+		message: "archive certified commit did not reach its exact native target",
+		cause: { message: "R12_ARCHIVE_COMMIT_INTERRUPT" },
+	});
 	const store = await f.host.openAhe("shipping-chat--ahe");
 	let original: Awaited<ReturnType<typeof store.readGenerationPage>>;
 	try {
@@ -784,7 +804,11 @@ it.each(["same-target", "distinct-target"] as const)(
 				const before = f.nativeImage(),
 					signatures = f.signing[1];
 				await expect(
-					recipient.room.installCreatorSuccessor({ offer: refused.offer, peers: refused.peers })
+					recipient.room.installCreatorSuccessor({
+						currency: required(creator.room.currencyStatement)(),
+						offer: refused.offer,
+						peers: refused.peers,
+					})
 				).rejects.toThrow("creator successor material transport failed");
 				expect(f.nativeImage()).toEqual(before);
 				expect(refused.requestDigests).toHaveLength(1);
@@ -795,7 +819,11 @@ it.each(["same-target", "distinct-target"] as const)(
 			}
 			f.transferPorts.set(1, delivery.port);
 		}
-		await recipient.room.installCreatorSuccessor({ offer: delivery.offer, peers: delivery.peers });
+		await recipient.room.installCreatorSuccessor({
+			currency: required(creator.room.currencyStatement)(),
+			offer: delivery.offer,
+			peers: delivery.peers,
+		});
 		expect(recipient.room.previewLatchedAcl().current).toEqual(expectedAcl);
 		expect(recipient.room.authority()?.aclDigest).toBe(
 			hex(hashDomain("ts-drp/latched-acl/v3", encodeCanonical(expectedAcl)))
@@ -804,7 +832,7 @@ it.each(["same-target", "distinct-target"] as const)(
 			native: f.nativeImage(),
 			signing: [...f.signing],
 			publications: [...f.publications],
-			state: shippingChatCanonicalStateBytes(recipient.room.projection().messages),
+			state: encodeCanonical(recipient.room.projection()),
 		};
 		await expect(
 			recipient.room.issue({ action: "acl", group: "admin", kind: "grant", target: recipientAuthor })
@@ -812,7 +840,7 @@ it.each(["same-target", "distinct-target"] as const)(
 		expect(f.nativeImage()).toEqual(revoked.native);
 		expect(f.signing).toEqual(revoked.signing);
 		expect(f.publications).toEqual(revoked.publications);
-		expect(shippingChatCanonicalStateBytes(recipient.room.projection().messages)).toEqual(revoked.state);
+		expect(encodeCanonical(recipient.room.projection())).toEqual(revoked.state);
 		await recipient.room.issue(send("writer-after-recipient-activation"));
 		expect(recipient.room.projection().messages).toHaveLength(1);
 		await recipient.room.close();
