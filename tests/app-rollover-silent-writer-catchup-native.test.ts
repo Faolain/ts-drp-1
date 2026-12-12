@@ -35,7 +35,7 @@ import { createNodeRoomHeadAuthority } from "../packages/storage-node/src/room-h
 // closed, the creator's signed frontier excluded it) that has waited the window is resolved as
 // expired on that signed exclusion, so its scope is collected and its rows retire; a move that has
 // waited the window is no longer replaced and is given back to the application, which keeps it and
-// offers it again once the Writer's moves reach the creator. Two epochs before the window the page
+// can re-offer it even while the Writer's moves do not reach the creator. Two epochs before the window the page
 // is told ("not-reaching-host"). With the creator unreachable the member is read-only (its moves are
 // kept, not issued) and resumes by itself. An expired original can never be admitted later: its
 // epoch is closed and ingress admits only the current epoch's anchor.
@@ -240,13 +240,62 @@ it("a Writer silent for 13 epochs stays within the settlement window, is told, g
 				await rows.toWriter();
 				await writer.issue(1, epoch);
 				ids.push(moveId(epoch));
-				const own = await writer.published(null);
+				// The page can re-offer a handed-back move during this very epoch.
+				// Read across that atomic hand-off until the published and still-undelivered
+				// rows account for every logical move, exactly once.
+				const { own, pending } = await waitFor(
+					"every move is either current or durably handed back",
+					async () => {
+						const own = await writer.published(null);
+						const settlement = (await writer.settlementStatus?.()) as {
+							undelivered: { operations: { id: string }[] }[];
+						};
+						const pending = settlement.undelivered.flatMap((record) =>
+							record.operations.map((operation) => operation.id)
+						);
+						const live = own
+							.map(rowValue)
+							.filter((row) => row.epoch === epoch && typeof row.operation.id === "string")
+							.map((row) => row.operation.id);
+						return { own, pending, accounted: [...live, ...pending] };
+					},
+					({ accounted }) => accounted.length === ids.length && ids.every((id) => accounted.includes(id))
+				);
+				expect(pending.every((id) => ids.indexOf(id) < epoch - WINDOW)).toBe(true);
 				if (epoch === 1) {
 					original = own.find((row) => rowValue(row).operation.id === moveId(1));
 					writerAuthor = rowValue(own[0]!).author;
 				}
 				const journal = journalRetirement(directory, "recipient");
 				const plan = await writer.settlementAudit();
+				// The settlement window applies to each signed source. Earlier moves can
+				// acquire fresh rows, so count their actual sources instead of assuming
+				// that exactly one move per epoch ever enters the active window.
+				const sources = own.map(rowValue);
+				const displaced = sources.filter((r) => r.epoch < epoch && !("roster" in r.operation));
+				expect(plan.missing).toEqual([]);
+				expect(plan.replacements.map((entry) => entry.sourceSequence).sort((a, b) => a - b)).toEqual(
+					displaced.map((r) => r.authorSequence).sort((a, b) => a - b)
+				);
+				for (const row of sources) {
+					expect(row.epoch).toBeGreaterThanOrEqual(epoch - WINDOW);
+					expect(row.epoch).toBeLessThanOrEqual(epoch);
+				}
+				for (const sourceEpoch of new Set(sources.map((row) => row.epoch))) {
+					const held = sources.filter((row) => row.epoch === sourceEpoch && !("roster" in row.operation));
+					const operations = held.map((row) => row.operation.id);
+					expect(new Set(operations).size).toBe(held.length);
+					expect(
+						operations.every(
+							(id) => id === undefined || (typeof id === "string" && ids.slice(0, sourceEpoch).includes(id))
+						)
+					).toBe(true);
+					expect(operations.filter((id) => id === undefined)).toHaveLength(1); // epoch fence
+					const reoffers = operations.filter(
+						(id) => typeof id === "string" && ids.indexOf(id) < sourceEpoch - WINDOW
+					).length;
+					expect(held.length - reoffers).toBeLessThanOrEqual(WINDOW + 1);
+				}
 				const status = await policyStatus(writer);
 				observed.push({
 					epoch,
@@ -266,38 +315,41 @@ it("a Writer silent for 13 epochs stays within the settlement window, is told, g
 			}
 			expect(original).toBeDefined();
 
-			// Bounded by the window: per epoch one fence, at most WINDOW - 1 moves still being replaced
-			// and one new move, retained WINDOW (plan) or WINDOW + 1 (rows) epochs.
+			// The first Writer move is in epoch one. The warning begins two
+			// unsettled epochs later, regardless of the absolute floor epoch.
 			for (const record of observed) {
-				expect(record.plan).toBeLessThanOrEqual(WINDOW * (WINDOW + 1));
-				expect(record.outbox).toBeLessThanOrEqual((WINDOW + 1) * (WINDOW + 1));
+				const age = Math.min(record.epoch - 1, WINDOW - 1);
+				expect(record.unsettled).toBe(age);
+				expect(record.state, `epoch ${record.epoch}`).toBe(age >= WINDOW - 2 ? "not-reaching-host" : "ready");
 			}
-			const steady = observed.filter((record) => record.epoch >= 8);
-			expect(Math.max(...steady.map((record) => record.plan))).toBeLessThanOrEqual(steady[0]!.plan);
-			expect(Math.max(...steady.map((record) => record.outbox))).toBeLessThanOrEqual(steady[0]!.outbox);
-			// Told two epochs before the window, and from then on.
-			for (const record of observed.filter((value) => value.epoch >= WINDOW - 2))
-				expect(record.state, `epoch ${record.epoch}`).toBe("not-reaching-host");
-			// The moves the window gave back are kept, in order: every move that has waited the window
-			// (moves 1..9 at epoch 13; moves 10..13 are still being replaced).
-			expect((await policyStatus(writer)).kept.map((operation) => operation.id)).toEqual(
-				ids.slice(0, SILENT_EPOCHS - WINDOW)
-			);
-
-			// Reconnect: the Writer's current rows reach the creator (its fence and the moves still being
-			// replaced), the creator rolls over, the Writer installs, its settlement lands, and the policy
-			// offers the given-back moves again.
+			// Injection queues ingress. Wait for each current move before driving the
+			// seal. The fence is a control row and has no application admission event.
+			const current = (await writer.published(null)).filter((row) => {
+				const value = rowValue(row);
+				return value.epoch === SILENT_EPOCHS && typeof value.operation.id === "string";
+			});
+			expect(current.length).toBeGreaterThan(0);
 			await rows.toCreator();
-			let epoch = await rollCreator(creator, rows.toWriter, ordinal);
+			await waitFor(
+				"the creator admits the current writer rows",
+				() => creator.acceptance(current.map((row) => row.digest)),
+				(accepted) => accepted.every(Boolean)
+			);
+			let epoch = (await creator.authorityEpoch()) ?? 0;
+			if (epoch === SILENT_EPOCHS) epoch = await rollCreator(creator, rows.toWriter, ordinal);
 			await follow(wire, writer, epoch);
 			await rows.toWriter();
-			const reconnected = epoch;
+			const reconnected = SILENT_EPOCHS + 1;
 			const ready = await waitFor(
 				"the policy offers its kept moves again",
-				() => policyStatus(writer),
+				async () => {
+					await rows.toCreator();
+					await rows.toWriter();
+					return policyStatus(writer);
+				},
 				(status) => status.kept.length === 0 && status.state === "ready"
 			);
-			expect(ready.unsettledEpochs).toBe(0);
+			expect(ready.unsettledEpochs).toBeLessThan(WINDOW - 2);
 			await waitFor(
 				"the creator admits every move of the Writer",
 				async () => {
@@ -324,6 +376,13 @@ it("a Writer silent for 13 epochs stays within the settlement window, is told, g
 			await follow(wire, writer, epoch);
 			await rows.toWriter();
 			await rows.toCreator();
+			// The policy can report ready while the last re-offers still await a seal.
+			const settled = await waitFor(
+				"the creator has sealed every move",
+				() => policyStatus(writer),
+				(status) => status.unsettledEpochs === 0
+			);
+			expect(settled.unsettledEpochs).toBe(0);
 			// Exactly once on the creator (its history), across the silent moves and the reissues.
 			expect(await acceptedCounts(creator, writerAuthor, [...ids, moveId(100)])).toEqual(
 				[...ids, moveId(100)].map(() => 1)
