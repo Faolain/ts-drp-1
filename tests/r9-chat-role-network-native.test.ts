@@ -199,6 +199,33 @@ async function fixture(shape: "same-target" | "distinct-target") {
 			await store.close();
 		}
 	};
+	// Local startup finishes before the other peer necessarily persists its bootstrap
+	// and author fence. These controls have no application acceptance callback.
+	const waitForStartupDelivery = async (sender: 0 | 1): Promise<void> => {
+		const expected = (await rows(sender)).map(({ commit }) => hex(commit.envelope.digest)).sort();
+		expect(expected).toHaveLength(2);
+		const journal = await host.openJournal(sender === 0 ? "recipient" : "creator");
+		const scope = { objectId, epoch: 0, anchorDigest: invite.pinnedGenesisAnchorDigest };
+		try {
+			await expect
+				.poll(
+					async () => {
+						const ready = await journal.readiness({ scope });
+						if (!ready.ok || !ready.ready) throw new Error("native Chat journal not ready");
+						const page = await journal.readPage({ scope, snapshot: ready.snapshot, afterSequence: null, limit: 128 });
+						if (!page.ok) throw new Error("native Chat journal page unavailable");
+						return page.rows
+							.filter((row) => row.sourceKind === "received")
+							.map((row) => row.vertexDigest)
+							.sort();
+					},
+					{ timeout: 15000 }
+				)
+				.toEqual(expected);
+		} finally {
+			await journal.close();
+		}
+	};
 	const successor = async () => {
 		const id = parseStorageObjectId(objectId);
 		if (!id.ok) throw new Error("invalid fixture object ID");
@@ -277,6 +304,7 @@ async function fixture(shape: "same-target" | "distinct-target") {
 		accepted,
 		open,
 		rows,
+		waitForStartupDelivery,
 		successor,
 		effects,
 		refusedPublications,
@@ -294,6 +322,7 @@ it.each(["same-target", "distinct-target"] as const)(
 		const granted = shape === "same-target" ? creator : recipient;
 		const grantedAuthor =
 			shape === "same-target" ? f.creator.keychain.localAuthorId : f.recipient.keychain.localAuthorId;
+		await Promise.all([f.waitForStartupDelivery(0), f.waitForStartupDelivery(1)]);
 		const before = f.effects();
 		await expect(granted.room.issue(message("not-yet-writer"))).rejects.toThrow();
 		// Exact causalJoin is a v1 settlement control. Gameplay fields must not
