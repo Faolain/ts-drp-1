@@ -3,6 +3,7 @@
 import * as grpc from "@grpc/grpc-js";
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { DurableIssueCommit } from "@ts-drp/issuance-store";
+import { DRPNetworkNode } from "@ts-drp/network";
 import { Message, MessageType, V3Envelope } from "@ts-drp/types";
 import { mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ import { startConfiguredV3CanvasDaemon } from "../packages/cli/src/v3-canvas.js"
 import { Keychain } from "../packages/keychain/src/keychain.js";
 import { type CanvasProjection, createV3CanvasApplication } from "../packages/node/src/applications/canvas.js";
 import { DRPNode } from "../packages/node/src/index.js";
+import { deriveV3StableTopic } from "../packages/node/src/internal/v3-topic.js";
 import { startV3NodeDaemon, type V3NodeDaemonHost } from "../packages/node/src/rpc/v3-daemon.js";
 import {
 	type V3RpcRoomAcquisition,
@@ -148,30 +150,35 @@ function headScope(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 function configuredCanvasNetwork(f: Awaited<ReturnType<typeof fixture>>) {
-	// The existing runtime network injection controls transport only. Actual Node
-	// message middleware, room-network acquisition/scheduler, SDK authentication,
-	// Keychain and configured SQLite owners execute unchanged. Not libp2p evidence.
-	const network = fakeNetwork("configured-observer", false);
-	let ingress: ((message: Message) => void) | undefined;
+	// The repair scheduler still addresses the scripted creator. Deliver its replies
+	// over an actual loopback stream so the Node receives authenticated wire evidence.
+	const localNetwork = () =>
+		new DRPNetworkNode(
+			{ bootstrap_peers: [], listen_addresses: ["/ip4/127.0.0.1/tcp/0/ws"], log_config: { level: "silent" } },
+			{ hostPolicy: { bootstrapDiscovery: false, coldStartPubsubDiscovery: false, gossipSubPeerExchange: false } }
+		);
+	const network = localNetwork();
 	let requests = 0;
 	let reply = false;
 	const jobs: Promise<void>[] = [];
-	Reflect.set(network, "subscribeToMessageQueue", (handler: (message: Message) => void) => {
-		ingress = handler;
-	});
-	Reflect.set(network, "subscribeToGroupPeerChanges", () => () => undefined);
-	Reflect.set(network, "getAllPeers", () => ["creator"]);
-	Reflect.set(network, "gossipTopicFor", (message: Message) =>
-		message.type === MessageType.MESSAGE_TYPE_V3_ENVELOPE ? message.objectId : undefined
-	);
+	vi.spyOn(network, "getAllPeers").mockReturnValue(["creator"]);
+	let sender: Promise<DRPNetworkNode> | undefined;
+	const connect = async () => {
+		const peer = localNetwork();
+		cleanup.push(() => peer.stop());
+		await peer.start();
+		await peer.connect(network.getMultiaddrs());
+		return peer;
+	};
 	const deliver = async (rows: readonly DurableIssueCommit[]) => {
-		const topics = network.getSubscribedTopics();
-		const topic = topics.find((value) => !value.startsWith("/ts-drp/room-history/1/"));
+		const peer = await (sender ??= connect());
+		const topic = deriveV3StableTopic(f.objectId, headScope(f).pinnedGenesisAnchorDigest);
+		expect(network.getSubscribedTopics()).toContain(topic);
 		for (const row of rows)
-			required(ingress)(
+			await peer.sendMessage(
+				network.peerId,
 				Message.create({
-					objectId: required(topic),
-					sender: "creator",
+					objectId: topic,
 					type: MessageType.MESSAGE_TYPE_V3_ENVELOPE,
 					data: V3Envelope.encode({
 						canonicalPreimage: row.envelope.canonicalPreimageBytes,
@@ -179,12 +186,16 @@ function configuredCanvasNetwork(f: Awaited<ReturnType<typeof fixture>>) {
 					}).finish(),
 				})
 			);
-		await tick();
 	};
 	Reflect.set(network, "sendMessage", (peerId: string, message: Message) => {
-		if (message.type === MessageType.MESSAGE_TYPE_CUSTOM && message.objectId.startsWith("/ts-drp/room-history/1/")) {
+		// Capability advertisements share the control topic. Only an exact plain
+		// history request to this scripted peer can trigger a retained reply.
+		if (
+			message.type === MessageType.MESSAGE_TYPE_CUSTOM &&
+			message.objectId.startsWith("/ts-drp/room-history/1/") &&
+			new TextDecoder().decode(message.data) === "ts-drp-room-history-request-v1"
+		) {
 			expect(peerId).toBe("creator");
-			expect(new TextDecoder().decode(message.data)).toBe("ts-drp-room-history-request-v1");
 			requests++;
 			if (reply) {
 				const job = f.issued().then(deliver);
@@ -254,7 +265,8 @@ it("native configured Canvas CLI opens authentic native room queries repairs reo
 	const receipt = await rpc.open().result;
 	expect(receipt).toMatchObject({ applicationId: f.applicationId, objectId: f.objectId, receiveOnly: true });
 	expect(openRoomNetwork).toHaveBeenCalledWith(f.objectId);
-	expect(daemon.node.get(f.objectId)).toBeUndefined();
+	expect(daemon.node).not.toHaveProperty("get");
+	expect(daemon.node["_roomNetwork"].activeObjectIds()).toEqual([f.objectId]);
 	expect((await rpc.query(receipt.subscriptionId, 1).result).entries).toEqual([]);
 	await expect.poll(n.requests).toBeGreaterThan(0);
 	await f.paint("configured-repair-native");
@@ -263,8 +275,10 @@ it("native configured Canvas CLI opens authentic native room queries repairs reo
 	expect(await rpc.repair(receipt.subscriptionId).result).toEqual({ kind: "scheduled" });
 	await expect.poll(n.requests).toBeGreaterThan(before);
 	const rows = await f.issued();
-	await expect.poll(async () => (await rpc.query(receipt.subscriptionId, 128).result).entries.length).toBe(rows.length);
 	await n.joined();
+	await expect
+		.poll(async () => (await rpc.query(receipt.subscriptionId, 128).result).entries.length, { timeout: 5000 })
+		.toBe(rows.length);
 	const page = await rpc.query(receipt.subscriptionId, 1).result;
 	expect(page.coverage).toBe("current-epoch-retained-accepted-window");
 	expect(page.scope.objectId).toBe(f.objectId);
@@ -312,9 +326,10 @@ it("native configured Canvas CLI opens authentic native room queries repairs reo
 	await f.paint("configured-after-reopen");
 	await reopenedNetwork.deliver((await f.issued()).slice(rows.length));
 	await expect
-		.poll(async () => (await reopenedRpc.query(reopened.subscriptionId, 128).result).entries.length)
+		.poll(async () => (await reopenedRpc.query(reopened.subscriptionId, 128).result).entries.length, { timeout: 5000 })
 		.toBe(rows.length + 1);
-	expect(reopenedDaemon.node.get(f.objectId)).toBeUndefined();
+	expect(reopenedDaemon.node).not.toHaveProperty("get");
+	expect(reopenedDaemon.node["_roomNetwork"].activeObjectIds()).toEqual([f.objectId]);
 	await reopenedDaemon.close();
 	const finalHead = await host.openRoomHead("configured", { kind: "reopen" });
 	try {
@@ -345,7 +360,8 @@ it("native configured Canvas CLI refuses foreign room genesis and bare module pa
 		});
 		if (wrongGenesis) await expect(rpc.open().result).rejects.toMatchObject({ code: grpc.status.FAILED_PRECONDITION });
 		expect(readdirSync(directory)).toEqual([]);
-		expect(daemon.node.get(f.objectId)).toBeUndefined();
+		expect(daemon.node).not.toHaveProperty("get");
+		expect(daemon.node["_roomNetwork"].activeObjectIds()).toEqual([]);
 		const client = new grpc.Client(`127.0.0.1:${daemon.port}`, grpc.credentials.createInsecure());
 		try {
 			await expect(
@@ -405,7 +421,8 @@ it("native configured Canvas CLI missing retained store refuses noncreating reop
 	const reopenRpc = await rpcFixture(f, undefined, reopened);
 	await expect(reopenRpc.open().result).rejects.toMatchObject({ code: grpc.status.FAILED_PRECONDITION });
 	expect(readdirSync(directory).sort()).toEqual(before);
-	expect(reopened.node.get(f.objectId)).toBeUndefined();
+	expect(reopened.node).not.toHaveProperty("get");
+	expect(reopened.node["_roomNetwork"].activeObjectIds()).toEqual([]);
 	await reopened.close();
 }, 120_000);
 
@@ -714,7 +731,7 @@ it("native gRPC v2 daemon joins native callbacks before host and actual Node sig
 	// they differ from daemon Node identity. This proves composition ordering,
 	// not fully packaged CLI acquisition or real app transport convergence.
 	expect(node.keychain.localAuthorId).not.toBe(f.observer.localAuthorId);
-	expect(node.get(f.objectId)).toBeUndefined();
+	expect(node).not.toHaveProperty("get");
 	const rpc = await rpcFixture(f, undefined, daemon);
 	const opened = await rpc.open().result;
 	const bootstrap = await f.issued();
@@ -745,7 +762,7 @@ it("native gRPC v2 daemon joins native callbacks before host and actual Node sig
 	}
 	expect(order).toEqual(["host-close", "node-stop", "signing-stop"]);
 	expect(substitutedHostClose).not.toHaveBeenCalled();
-	expect(node.get(f.objectId)).toBeUndefined();
+	expect(node).not.toHaveProperty("get");
 	expect(f.counts()).toEqual({ acquired: 1, released: 1, transportClosed: 1 });
 	f.reopen();
 	const reopenedDaemon = await start();
@@ -753,7 +770,7 @@ it("native gRPC v2 daemon joins native callbacks before host and actual Node sig
 	const reopenedRpc = await rpcFixture(f, undefined, reopenedDaemon);
 	const reopened = await reopenedRpc.open().result;
 	expect(reopened.objectId).toBe(opened.objectId);
-	expect(node.get(f.objectId)).toBeUndefined();
+	expect(node).not.toHaveProperty("get");
 	expect(f.latest().state.counters[3]).toEqual([7, 8, 9]);
 	await reopenedRpc.unsubscribe(reopened.subscriptionId).result;
 	await reopenedDaemon.close();

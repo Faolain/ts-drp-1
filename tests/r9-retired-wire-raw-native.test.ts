@@ -348,7 +348,8 @@ describe("raw retired wire causal native ingress", () => {
 			const id = `raw-wire-discovery-${sequence++}`;
 			expect(await sendRaw(outer([type], [new Uint8Array()], id))).toBe("closed");
 			await barrier();
-			expect(receiver.get(id)).toBeUndefined();
+			expect(receiver.messageQueueManager.hasQueue(id)).toBe(false);
+			expect(receiver["_roomNetwork"].activeObjectIds()).not.toContain(id);
 		}
 		expect(discovery.mock.calls.filter(([, message]) => [9, 10].includes(message.type))).toHaveLength(2);
 		discovery.mockRestore();

@@ -3095,7 +3095,15 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 		message: Message,
 		options: { readonly signal?: AbortSignal; readonly acknowledged?: boolean } = {}
 	): Promise<void> {
-		const messageBuffer = this.encodeEligibleMessage(message);
+		return this.sendEncodedMessage(peerId, message, this.encodeEligibleMessage(message), options);
+	}
+
+	private async sendEncodedMessage(
+		peerId: string,
+		message: Message,
+		messageBuffer: Uint8Array,
+		options: { readonly signal?: AbortSignal; readonly acknowledged?: boolean }
+	): Promise<void> {
 		const probe: StreamSendSample | undefined = streamDiagnosticsEnabled
 			? recordSend({
 					local: this.peerId,
@@ -3387,10 +3395,12 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 	 * @param message - The message to send.
 	 */
 	async sendGroupMessageRandomPeer(group: string, message: Message): Promise<void> {
+		// Apply the same structural admission even when the mesh is empty.
+		const messageBuffer = this.encodeEligibleMessage(message);
 		const peers = this.getGroupPeers(group, "mesh");
 		if (peers.length === 0) return;
 		const peerId = peers[Math.floor(Math.random() * peers.length)];
-		await this.sendMessage(peerId, message);
+		await this.sendEncodedMessage(peerId, message, messageBuffer, {});
 	}
 
 	/**
