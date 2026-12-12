@@ -1,0 +1,201 @@
+name: Phase 4d Shadow Ledger PR
+
+# Accumulates verified zero-mismatch nightly shadow runs into docs/production-hardening/shadow-soak-ledger.json
+# via an auditable pull request. Kept separate from .github/workflows/phase-4d-shadow-comparison.yml so the
+# comparison workflow stays strictly read-only (`contents: read`) and untrusted PR code never runs with write tokens.
+on:
+  workflow_run:
+    workflows:
+      - Phase 4d Shadow Comparison
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Completed Phase 4d Shadow Comparison run ID
+        required: true
+        type: string
+      run_attempt:
+        description: Optional run attempt number (defaults to latest attempt of run_id)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: phase-4d-shadow-ledger-pr
+  cancel-in-progress: false
+
+jobs:
+  open-ledger-pr:
+    name: Verify nightly shadow ledger and open PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.workflow_run.conclusion == 'success' &&
+        (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') &&
+        github.event.workflow_run.head_branch == github.event.repository.default_branch
+      )
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+
+      - name: Resolve and validate triggering workflow run
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RUN_ID: ${{ github.event.inputs.run_id }}
+          INPUT_RUN_ATTEMPT: ${{ github.event.inputs.run_attempt }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            run_id="$INPUT_RUN_ID"
+            run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
+            run_name="$(node -e 'const r = JSON.parse(process.argv[1]); process.stdout.write(String(r.name ?? ""));' "$run_json")"
+            run_conclusion="$(node -e 'const r = JSON.parse(process.argv[1]); process.stdout.write(String(r.conclusion ?? ""));' "$run_json")"
+            run_event="$(node -e 'const r = JSON.parse(process.argv[1]); process.stdout.write(String(r.event ?? ""));' "$run_json")"
+            run_branch="$(node -e 'const r = JSON.parse(process.argv[1]); process.stdout.write(String(r.head_branch ?? ""));' "$run_json")"
+            run_attempt="${INPUT_RUN_ATTEMPT:-$(node -e 'const r = JSON.parse(process.argv[1]); process.stdout.write(String(r.run_attempt ?? "1"));' "$run_json")}"
+            if [ "$run_name" != "Phase 4d Shadow Comparison" ]; then
+              echo "Refusing run ${run_id}: unexpected workflow name '${run_name}'" >&2
+              exit 1
+            fi
+            if [ "$run_conclusion" != "success" ]; then
+              echo "Refusing run ${run_id}: conclusion is '${run_conclusion}', expected 'success'" >&2
+              exit 1
+            fi
+            if [ "$run_event" != "schedule" ] && [ "$run_event" != "workflow_dispatch" ]; then
+              echo "Refusing run ${run_id}: event '${run_event}' is not eligible for ledger accumulation" >&2
+              exit 1
+            fi
+            if [ "$run_branch" != "$DEFAULT_BRANCH" ]; then
+              echo "Refusing run ${run_id}: head_branch '${run_branch}' != '${DEFAULT_BRANCH}'" >&2
+              exit 1
+            fi
+          else
+            run_id="$WORKFLOW_RUN_ID"
+            run_attempt="$WORKFLOW_RUN_ATTEMPT"
+          fi
+          echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+          echo "run_attempt=${run_attempt}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=phase-4d-shadow-${run_id}-${run_attempt}" >> "$GITHUB_OUTPUT"
+
+      - name: Download reviewed shadow artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+          ARTIFACT_NAME: ${{ steps.resolve.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/shadow-ledger-artifact"
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          gh run download "$RUN_ID" --name "$ARTIFACT_NAME" --dir "$dest"
+          test -f "$dest/shadow-run-report.json"
+          test -f "$dest/proposed-shadow-soak-ledger.json"
+
+      - name: Verify zero-mismatch nightly candidate and monotonic ledger append
+        id: verify
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/shadow-ledger-artifact"
+          result_json="$RUNNER_TEMP/shadow-ledger-verification.json"
+          node scripts/production-hardening/verify-shadow-soak-ledger.mjs verify-candidate \
+            --base docs/production-hardening/shadow-soak-ledger.json \
+            --report "$dest/shadow-run-report.json" \
+            --proposed "$dest/proposed-shadow-soak-ledger.json" \
+            --allow-non-nightly-skip \
+            --json > "$result_json"
+          cat "$result_json"
+          node -e '
+            const fs = require("node:fs");
+            const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const lines = [`action=${r.action}`];
+            if (r.action === "accept") {
+              lines.push(
+                `report_date=${r.reportDate}`,
+                `report_sha=${r.reportSha}`,
+                `report_seed=${r.reportSeed}`,
+                `distinct_days=${r.summary.distinctDays}`,
+                `min_days=${r.summary.exitBar.minDays}`,
+                `total_epochs=${r.summary.totalEpochs}`,
+                `min_epochs=${r.summary.exitBar.minEpochs}`,
+                `exit_bar_met=${r.summary.exitBar.met}`
+              );
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
+          ' "$result_json"
+
+      - name: Create or update shadow soak ledger PR
+        if: steps.verify.outputs.action == 'accept'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+          REPORT_DATE: ${{ steps.verify.outputs.report_date }}
+          REPORT_SHA: ${{ steps.verify.outputs.report_sha }}
+          REPORT_SEED: ${{ steps.verify.outputs.report_seed }}
+          DISTINCT_DAYS: ${{ steps.verify.outputs.distinct_days }}
+          MIN_DAYS: ${{ steps.verify.outputs.min_days }}
+          TOTAL_EPOCHS: ${{ steps.verify.outputs.total_epochs }}
+          MIN_EPOCHS: ${{ steps.verify.outputs.min_epochs }}
+          EXIT_BAR_MET: ${{ steps.verify.outputs.exit_bar_met }}
+        run: |
+          set -euo pipefail
+          branch="chore/shadow-soak-ledger-${REPORT_DATE}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+
+          cp "$RUNNER_TEMP/shadow-ledger-artifact/proposed-shadow-soak-ledger.json" \
+            docs/production-hardening/shadow-soak-ledger.json
+
+          node scripts/production-hardening/verify-shadow-soak-ledger.mjs verify-ledger \
+            docs/production-hardening/shadow-soak-ledger.json
+
+          changed="$(git diff --name-only)"
+          if [ "$changed" != "docs/production-hardening/shadow-soak-ledger.json" ]; then
+            echo "Unexpected modified files: ${changed}" >&2
+            exit 1
+          fi
+
+          git add docs/production-hardening/shadow-soak-ledger.json
+          git commit -m "chore(soak): record nightly shadow run for ${REPORT_DATE} (${DISTINCT_DAYS}/${MIN_DAYS} days)"
+          git push --force-with-lease origin "HEAD:refs/heads/${branch}"
+
+          pr_title="chore(soak): record nightly shadow run ${REPORT_DATE} (${DISTINCT_DAYS}/${MIN_DAYS} days)"
+          pr_body="$(cat <<EOF
+          Automated nightly Phase 4d shadow soak ledger update verified by \`scripts/production-hardening/verify-shadow-soak-ledger.mjs\`.
+
+          - **Source run:** \`${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}\`
+          - **UTC date:** \`${REPORT_DATE}\`
+          - **Evaluated SHA:** \`${REPORT_SHA}\`
+          - **Derived seed:** \`${REPORT_SEED}\`
+          - **Mismatches:** \`0\`
+          - **Phase 6 exit bar progress:** \`${DISTINCT_DAYS}/${MIN_DAYS}\` distinct UTC days, \`${TOTAL_EPOCHS}/${MIN_EPOCHS}\` completed epochs (\`exitBarMet=${EXIT_BAR_MET}\`)
+          EOF
+          )"
+
+          existing_pr="$(gh pr list --base "$DEFAULT_BRANCH" --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing_pr" ]; then
+            gh pr edit "$existing_pr" --title "$pr_title" --body "$pr_body"
+          else
+            gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --title "$pr_title" --body "$pr_body"
+          fi

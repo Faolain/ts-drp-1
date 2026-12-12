@@ -1,6 +1,7 @@
 {
 	"compilerOptions": {
 		"strict": true,
+		"types": ["node"],
 		"allowJs": true,
 		"target": "ES6",
 		"module": "NodeNext",

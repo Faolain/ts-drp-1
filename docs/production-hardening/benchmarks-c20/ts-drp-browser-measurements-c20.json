@@ -1,0 +1,4975 @@
+{
+  "meta": {
+    "reportId": "ts-drp-browser-measurements-c20",
+    "generatedAtUtc": "2026-12-08T18:46:00Z",
+    "sha": "da7f761ef374c5025cbe50e84eb940039f7b1eb4",
+    "branch": "codex/phase3a1b-p6-golden-path (cand/int7-c20 785629b7d)",
+    "baselineSha": "bac4533f7c0d730dbf1ee5acdb22da936767bf73",
+    "boxId": "bx_33jetwpv",
+    "host": {
+      "boxId": "bx_33jetwpv",
+      "os": "Ubuntu 24.04.4 LTS (Linux 6.8.0-117-generic x86_64)",
+      "cpu": "AMD EPYC (8 vCPU x86_64)",
+      "ram": "15.62 GiB",
+      "node": "v22.23.4",
+      "pnpm": "12.26.0 / 10.24.0",
+      "playwright": "1.65.2",
+      "chromium": "159.0.8154.6",
+      "firefox": "159.0"
+    },
+    "repoModified": false,
+    "stealCaveat": "Native legs (12:46-13:46 UTC) ran at 0.00%-0.47% mean steal. Browser legs (17:35-18:45 UTC) experienced hypervisor noisy-neighbor CPU steal (3.25% mean on Chromium R1 chat/grid & 3.55% on Chromium R2 canvas; 19.16% VOID on Chromium R2 chat/grid; 11.83% mean on Firefox; 13.69% mean on Three.js Arena). All steal windows are reported honestly per-app."
+  },
+  "leg1_chromium159_worker_30epoch": {
+    "engine": "chromium",
+    "engineVersion": "159.0.8154.6",
+    "mode": "worker",
+    "epochsTarget": 30,
+    "legCpuStealRun1ChatGrid": {
+      "samples": 671,
+      "meanStealPct": 3.2487,
+      "p95StealPct": 10.24,
+      "maxStealPct": 16.82,
+      "meanIowaitPct": 0.093,
+      "maxIowaitPct": 8.78,
+      "void": false
+    },
+    "legCpuStealRun2Full": {
+      "samples": 1465,
+      "meanStealPct": 19.1587,
+      "p95StealPct": 38.1,
+      "maxStealPct": 48.05,
+      "meanIowaitPct": 0.1178,
+      "maxIowaitPct": 9.78,
+      "void": true
+    },
+    "apps": {
+      "canvas": {
+        "app": "canvas",
+        "engine": "chromium",
+        "engineVersion": "159.0.8154.6",
+        "roomWorker": {
+          "qualification": "per page frame from play start: library = the room worker bridge's main-thread work (worker message handling, less the Grid rendering it ran, plus posts); render = Grid's DOM rendering (projection, network panel, the transient frame). The page probe's RTC entry counts see no data channels in this mode (they are transferred to the worker).",
+          "roles": {
+            "creator": {
+              "libraryMsPerFrame": {
+                "count": 12212,
+                "p50": 0,
+                "p95": 0.3,
+                "p99": 0.4,
+                "max": 5.4,
+                "mean": 0.064
+              },
+              "renderMsPerFrame": {
+                "count": 12212,
+                "p50": 0,
+                "p95": 0,
+                "p99": 0.3,
+                "max": 1.2,
+                "mean": 0.007
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 12212,
+                "p50": 0,
+                "p95": 0.3,
+                "p99": 0.6,
+                "max": 5.4,
+                "mean": 0.071
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "storage",
+                  "count": 1469,
+                  "totalMs": 213.6,
+                  "maxMs": 5.4,
+                  "heavyFrames": 32,
+                  "heavyMs": 30.2
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 21,
+                  "totalMs": 18.5,
+                  "maxMs": 2.3,
+                  "heavyFrames": 18,
+                  "heavyMs": 17.5
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 4061,
+                  "totalMs": 152.7,
+                  "maxMs": 2.6,
+                  "heavyFrames": 45,
+                  "heavyMs": 15.9
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 1247,
+                  "totalMs": 71,
+                  "maxMs": 0.4,
+                  "heavyFrames": 22,
+                  "heavyMs": 3.2
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 994,
+                  "totalMs": 64.1,
+                  "maxMs": 0.8,
+                  "heavyFrames": 15,
+                  "heavyMs": 2.5
+                },
+                {
+                  "kind": "post:call:paint",
+                  "count": 581,
+                  "totalMs": 23.7,
+                  "maxMs": 1.1,
+                  "heavyFrames": 5,
+                  "heavyMs": 1.8
+                },
+                {
+                  "kind": "measure",
+                  "count": 581,
+                  "totalMs": 27.7,
+                  "maxMs": 0.6,
+                  "heavyFrames": 8,
+                  "heavyMs": 1.7
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 1020,
+                  "totalMs": 61,
+                  "maxMs": 0.3,
+                  "heavyFrames": 16,
+                  "heavyMs": 1.4
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 604,
+                  "totalMs": 37.7,
+                  "maxMs": 0.6,
+                  "heavyFrames": 9,
+                  "heavyMs": 1.4
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 21,
+                  "totalMs": 1.1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 18,
+                  "heavyMs": 1
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 404,
+                  "totalMs": 23.5,
+                  "maxMs": 0.2,
+                  "heavyFrames": 8,
+                  "heavyMs": 0.9
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 673,
+                  "totalMs": 27.1,
+                  "maxMs": 0.3,
+                  "heavyFrames": 6,
+                  "heavyMs": 0.5
+                },
+                {
+                  "kind": "result",
+                  "count": 562,
+                  "totalMs": 11.1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 4,
+                  "heavyMs": 0.3
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 111,
+                  "totalMs": 4.4,
+                  "maxMs": 0.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 2.3,
+                  "maxMs": 0.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "post:credit:canvas",
+                  "count": 245,
+                  "totalMs": 6.9,
+                  "maxMs": 0.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 26,
+                  "totalMs": 1.1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 111,
+                  "totalMs": 2.3,
+                  "maxMs": 0.1,
+                  "heavyFrames": 1,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "stream:canvas",
+                  "count": 245,
+                  "totalMs": 25.6,
+                  "maxMs": 0.3,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 2.1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-release",
+                  "count": 60,
+                  "totalMs": 4.4,
+                  "maxMs": 0.4,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 26,
+                  "totalMs": 1.7,
+                  "maxMs": 0.1,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                }
+              ],
+              "heavyFrames": 83,
+              "latency": {},
+              "libraryP99WithinHalfMs": true,
+              "dataChannels": {
+                "peerConnections": 1,
+                "channelsCreated": 25,
+                "channelsReceived": 114,
+                "channelsAttached": 25,
+                "attachMs": {
+                  "count": 25,
+                  "p50": 2.1,
+                  "p95": 23.2,
+                  "p99": 34.1,
+                  "max": 34.1,
+                  "mean": 4.916
+                },
+                "signallingCalls": 7,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.683,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            },
+            "member": {
+              "libraryMsPerFrame": {
+                "count": 12219,
+                "p50": 0,
+                "p95": 0.2,
+                "p99": 0.5,
+                "max": 4,
+                "mean": 0.044
+              },
+              "renderMsPerFrame": {
+                "count": 12219,
+                "p50": 0,
+                "p95": 0,
+                "p99": 0.3,
+                "max": 1.5,
+                "mean": 0.006
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 12219,
+                "p50": 0,
+                "p95": 0.3,
+                "p99": 0.6,
+                "max": 4,
+                "mean": 0.05
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 111,
+                  "totalMs": 64.6,
+                  "maxMs": 4,
+                  "heavyFrames": 61,
+                  "heavyMs": 50.3
+                },
+                {
+                  "kind": "storage",
+                  "count": 1472,
+                  "totalMs": 211,
+                  "maxMs": 3.6,
+                  "heavyFrames": 47,
+                  "heavyMs": 42.1
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 111,
+                  "totalMs": 6.6,
+                  "maxMs": 0.2,
+                  "heavyFrames": 61,
+                  "heavyMs": 5.1
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 875,
+                  "totalMs": 63.5,
+                  "maxMs": 1.5,
+                  "heavyFrames": 10,
+                  "heavyMs": 4.4
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 1543,
+                  "totalMs": 61,
+                  "maxMs": 1.5,
+                  "heavyFrames": 23,
+                  "heavyMs": 4.3
+                },
+                {
+                  "kind": "stream:canvas",
+                  "count": 245,
+                  "totalMs": 29.1,
+                  "maxMs": 2.1,
+                  "heavyFrames": 2,
+                  "heavyMs": 2.4
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 326,
+                  "totalMs": 18.3,
+                  "maxMs": 0.4,
+                  "heavyFrames": 13,
+                  "heavyMs": 1.8
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 285,
+                  "totalMs": 15.6,
+                  "maxMs": 0.4,
+                  "heavyFrames": 8,
+                  "heavyMs": 1.2
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 189,
+                  "totalMs": 8.3,
+                  "maxMs": 0.2,
+                  "heavyFrames": 10,
+                  "heavyMs": 0.8
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 3.3,
+                  "maxMs": 0.6,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.6
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 50,
+                  "totalMs": 2.9,
+                  "maxMs": 0.4,
+                  "heavyFrames": 3,
+                  "heavyMs": 0.6
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 139,
+                  "totalMs": 8.9,
+                  "maxMs": 0.3,
+                  "heavyFrames": 5,
+                  "heavyMs": 0.5
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 50,
+                  "totalMs": 3.2,
+                  "maxMs": 0.2,
+                  "heavyFrames": 3,
+                  "heavyMs": 0.3
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 444,
+                  "totalMs": 27.4,
+                  "maxMs": 0.3,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "host-release",
+                  "count": 63,
+                  "totalMs": 3.4,
+                  "maxMs": 0.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "stream:network",
+                  "count": 1,
+                  "totalMs": 0.1,
+                  "maxMs": 0.1,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "post:credit:network",
+                  "count": 1,
+                  "totalMs": 0,
+                  "maxMs": 0,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 21,
+                  "totalMs": 1.1,
+                  "maxMs": 0.1,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 21,
+                  "totalMs": 0.7,
+                  "maxMs": 0.1,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "post:credit:canvas",
+                  "count": 245,
+                  "totalMs": 8,
+                  "maxMs": 0.2,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 1.6,
+                  "maxMs": 0.1,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                }
+              ],
+              "heavyFrames": 118,
+              "latency": {},
+              "libraryP99WithinHalfMs": true,
+              "dataChannels": {
+                "peerConnections": 1,
+                "channelsCreated": 114,
+                "channelsReceived": 25,
+                "channelsAttached": 114,
+                "attachMs": {
+                  "count": 114,
+                  "p50": 0.7,
+                  "p95": 4.8,
+                  "p99": 11.8,
+                  "max": 21.2,
+                  "mean": 1.417
+                },
+                "signallingCalls": 7,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.683,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            }
+          }
+        },
+        "epochsTarget": 30,
+        "rolloversObserved": 30,
+        "startedAt": "2026-12-08T17:48:53.581Z",
+        "playMs": 203476,
+        "verdict": {
+          "passed": true,
+          "failures": []
+        },
+        "cpuSteal": {
+          "samples": 208,
+          "meanStealPct": 3.861,
+          "p95StealPct": 11.7,
+          "maxStealPct": 16.59,
+          "meanIowaitPct": 0.1042,
+          "maxIowaitPct": 1.74,
+          "void": false
+        },
+        "stageDurationsMs": {
+          "seal": {
+            "p50": 900,
+            "p95": 2100,
+            "p99": 2540,
+            "max": 2540
+          },
+          "adopt": {
+            "p50": 2100,
+            "p95": 4700,
+            "p99": 5855.5,
+            "max": 5855.5
+          },
+          "install": {
+            "p50": 800,
+            "p95": 1700,
+            "p99": 2125.199951171875,
+            "max": 2125.199951171875
+          }
+        },
+        "frames": {
+          "creator": {
+            "count": 12389,
+            "p50": 17,
+            "p95": 18,
+            "p99": 20,
+            "max": 137.29999999701977,
+            "over50": 8
+          },
+          "member": {
+            "count": 12384,
+            "p50": 17,
+            "p95": 18,
+            "p99": 20,
+            "max": 138.19999999925494,
+            "over50": 10
+          }
+        },
+        "conservation": {
+          "rule": "every click produced a creator paint and the observer's 100 pixels equal the creator's",
+          "clicks": 581,
+          "paintsShownOnCreator": 581,
+          "clicksWithoutPaint": 0,
+          "unpaintedClicks": [],
+          "differingPixels": [],
+          "passed": true
+        },
+        "harnessBridgeViolations": [],
+        "pageErrors": [],
+        "issueOrClickMs": {
+          "creator": {
+            "p50": 1100,
+            "p95": 4200
+          },
+          "member": null
+        },
+        "remoteRenderMs": {
+          "creatorToMember": {
+            "p50": 1300,
+            "p95": 4800
+          },
+          "memberToCreator": null
+        }
+      },
+      "chat": {
+        "app": "chat",
+        "engine": "chromium",
+        "engineVersion": "159.0.8154.6",
+        "roomWorker": {
+          "qualification": "per page frame from play start: library = the room worker bridge's main-thread work (worker message handling, less the Grid rendering it ran, plus posts); render = Grid's DOM rendering (projection, network panel, the transient frame). The page probe's RTC entry counts see no data channels in this mode (they are transferred to the worker).",
+          "roles": {
+            "creator": {
+              "libraryMsPerFrame": {
+                "count": 17008,
+                "p50": 0,
+                "p95": 0.3,
+                "p99": 0.5,
+                "max": 6.1,
+                "mean": 0.092
+              },
+              "renderMsPerFrame": {
+                "count": 17008,
+                "p50": 0,
+                "p95": 0,
+                "p99": 17.2,
+                "max": 58.6,
+                "mean": 0.382
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 17008,
+                "p50": 0,
+                "p95": 0.4,
+                "p99": 17.5,
+                "max": 59,
+                "mean": 0.474
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "storage",
+                  "count": 2040,
+                  "totalMs": 275.5,
+                  "maxMs": 3.1,
+                  "heavyFrames": 54,
+                  "heavyMs": 33.4
+                },
+                {
+                  "kind": "stream:chat",
+                  "count": 458,
+                  "totalMs": 119,
+                  "maxMs": 1.6,
+                  "heavyFrames": 76,
+                  "heavyMs": 32.1
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 11433,
+                  "totalMs": 413.5,
+                  "maxMs": 1.1,
+                  "heavyFrames": 155,
+                  "heavyMs": 27.8
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 28,
+                  "totalMs": 27.1,
+                  "maxMs": 6,
+                  "heavyFrames": 20,
+                  "heavyMs": 24
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 4894,
+                  "totalMs": 258.3,
+                  "maxMs": 0.8,
+                  "heavyFrames": 96,
+                  "heavyMs": 16.6
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 4282,
+                  "totalMs": 205.2,
+                  "maxMs": 2.4,
+                  "heavyFrames": 70,
+                  "heavyMs": 11.4
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 860,
+                  "totalMs": 46.1,
+                  "maxMs": 0.6,
+                  "heavyFrames": 70,
+                  "heavyMs": 6.9
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 1317,
+                  "totalMs": 87.6,
+                  "maxMs": 1.1,
+                  "heavyFrames": 28,
+                  "heavyMs": 4.8
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 28,
+                  "totalMs": 2.1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 20,
+                  "heavyMs": 2
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 672,
+                  "totalMs": 39.2,
+                  "maxMs": 0.3,
+                  "heavyFrames": 14,
+                  "heavyMs": 1.5
+                },
+                {
+                  "kind": "post:call:send",
+                  "count": 131,
+                  "totalMs": 6,
+                  "maxMs": 0.8,
+                  "heavyFrames": 2,
+                  "heavyMs": 0.9
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 612,
+                  "totalMs": 37.1,
+                  "maxMs": 0.6,
+                  "heavyFrames": 5,
+                  "heavyMs": 0.8
+                },
+                {
+                  "kind": "post:credit:chat",
+                  "count": 458,
+                  "totalMs": 18.1,
+                  "maxMs": 0.4,
+                  "heavyFrames": 5,
+                  "heavyMs": 0.6
+                },
+                {
+                  "kind": "measure",
+                  "count": 131,
+                  "totalMs": 6.1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "result",
+                  "count": 131,
+                  "totalMs": 5.9,
+                  "maxMs": 0.2,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 1.8,
+                  "maxMs": 0.2,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 3.3,
+                  "maxMs": 0.2,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 118,
+                  "totalMs": 6,
+                  "maxMs": 0.4,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 118,
+                  "totalMs": 2.8,
+                  "maxMs": 0.3,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-release",
+                  "count": 73,
+                  "totalMs": 5.5,
+                  "maxMs": 0.3,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "stream:network",
+                  "count": 2,
+                  "totalMs": 0.2,
+                  "maxMs": 0.1,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "post:credit:network",
+                  "count": 2,
+                  "totalMs": 0,
+                  "maxMs": 0,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 27,
+                  "totalMs": 2.3,
+                  "maxMs": 0.2,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 27,
+                  "totalMs": 1.5,
+                  "maxMs": 0.1,
+                  "heavyFrames": 1,
+                  "heavyMs": 0
+                }
+              ],
+              "heavyFrames": 211,
+              "latency": {},
+              "libraryP99WithinHalfMs": true,
+              "dataChannels": {
+                "peerConnections": 1,
+                "channelsCreated": 33,
+                "channelsReceived": 122,
+                "channelsAttached": 33,
+                "attachMs": {
+                  "count": 33,
+                  "p50": 1.4,
+                  "p95": 20.1,
+                  "p99": 23.4,
+                  "max": 23.4,
+                  "mean": 3.391
+                },
+                "signallingCalls": 7,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.551,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            },
+            "member": {
+              "libraryMsPerFrame": {
+                "count": 16990,
+                "p50": 0,
+                "p95": 0.3,
+                "p99": 0.6,
+                "max": 11.6,
+                "mean": 0.07
+              },
+              "renderMsPerFrame": {
+                "count": 16990,
+                "p50": 0,
+                "p95": 0,
+                "p99": 19,
+                "max": 61.2,
+                "mean": 0.461
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 16990,
+                "p50": 0,
+                "p95": 0.4,
+                "p99": 19.3,
+                "max": 61.6,
+                "mean": 0.532
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 118,
+                  "totalMs": 87.1,
+                  "maxMs": 6.9,
+                  "heavyFrames": 66,
+                  "heavyMs": 73
+                },
+                {
+                  "kind": "stream:chat",
+                  "count": 539,
+                  "totalMs": 153.9,
+                  "maxMs": 11.4,
+                  "heavyFrames": 54,
+                  "heavyMs": 35.2
+                },
+                {
+                  "kind": "storage",
+                  "count": 2046,
+                  "totalMs": 259.6,
+                  "maxMs": 1.8,
+                  "heavyFrames": 57,
+                  "heavyMs": 31.2
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 4753,
+                  "totalMs": 200.9,
+                  "maxMs": 2.1,
+                  "heavyFrames": 81,
+                  "heavyMs": 26.4
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 2308,
+                  "totalMs": 154.7,
+                  "maxMs": 1,
+                  "heavyFrames": 54,
+                  "heavyMs": 8.2
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 1542,
+                  "totalMs": 93.4,
+                  "maxMs": 1.2,
+                  "heavyFrames": 43,
+                  "heavyMs": 7.7
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 118,
+                  "totalMs": 8.4,
+                  "maxMs": 0.7,
+                  "heavyFrames": 66,
+                  "heavyMs": 7.2
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 1423,
+                  "totalMs": 76.2,
+                  "maxMs": 0.4,
+                  "heavyFrames": 50,
+                  "heavyMs": 4.8
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 564,
+                  "totalMs": 34,
+                  "maxMs": 0.4,
+                  "heavyFrames": 23,
+                  "heavyMs": 2.1
+                },
+                {
+                  "kind": "result",
+                  "count": 203,
+                  "totalMs": 11,
+                  "maxMs": 0.9,
+                  "heavyFrames": 2,
+                  "heavyMs": 1
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 614,
+                  "totalMs": 30.7,
+                  "maxMs": 0.4,
+                  "heavyFrames": 18,
+                  "heavyMs": 0.8
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 28,
+                  "totalMs": 1.6,
+                  "maxMs": 0.5,
+                  "heavyFrames": 3,
+                  "heavyMs": 0.7
+                },
+                {
+                  "kind": "host-release",
+                  "count": 89,
+                  "totalMs": 5.4,
+                  "maxMs": 0.4,
+                  "heavyFrames": 4,
+                  "heavyMs": 0.7
+                },
+                {
+                  "kind": "post:credit:chat",
+                  "count": 539,
+                  "totalMs": 21.3,
+                  "maxMs": 0.3,
+                  "heavyFrames": 9,
+                  "heavyMs": 0.5
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 50,
+                  "totalMs": 3.2,
+                  "maxMs": 0.5,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.5
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 449,
+                  "totalMs": 27.2,
+                  "maxMs": 0.4,
+                  "heavyFrames": 4,
+                  "heavyMs": 0.4
+                },
+                {
+                  "kind": "measure",
+                  "count": 203,
+                  "totalMs": 9.7,
+                  "maxMs": 0.2,
+                  "heavyFrames": 6,
+                  "heavyMs": 0.4
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 28,
+                  "totalMs": 0.8,
+                  "maxMs": 0.1,
+                  "heavyFrames": 3,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 1.6,
+                  "maxMs": 0.1,
+                  "heavyFrames": 1,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 3.2,
+                  "maxMs": 0.3,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "post:call:send",
+                  "count": 203,
+                  "totalMs": 7.5,
+                  "maxMs": 0.3,
+                  "heavyFrames": 1,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "post:credit:status",
+                  "count": 2,
+                  "totalMs": 0,
+                  "maxMs": 0,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "stream:status",
+                  "count": 2,
+                  "totalMs": 0.4,
+                  "maxMs": 0.2,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "stream:network",
+                  "count": 2,
+                  "totalMs": 0.2,
+                  "maxMs": 0.1,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                }
+              ],
+              "heavyFrames": 210,
+              "latency": {},
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 1,
+                "channelsCreated": 122,
+                "channelsReceived": 33,
+                "channelsAttached": 122,
+                "attachMs": {
+                  "count": 122,
+                  "p50": 0.8,
+                  "p95": 6.3,
+                  "p99": 18.1,
+                  "max": 24.6,
+                  "mean": 1.884
+                },
+                "signallingCalls": 7,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.551,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            }
+          }
+        },
+        "epochsTarget": 30,
+        "rolloversObserved": 30,
+        "startedAt": "2026-12-08T17:36:36.727Z",
+        "playMs": 281379,
+        "verdict": {
+          "passed": false,
+          "failures": [
+            "member issues above 5000 ms in a rollover window: 5 > 0"
+          ]
+        },
+        "cpuSteal": {
+          "samples": 290,
+          "meanStealPct": 3.439,
+          "p95StealPct": 11.96,
+          "maxStealPct": 16.82,
+          "meanIowaitPct": 0.0478,
+          "maxIowaitPct": 0.76,
+          "void": false
+        },
+        "stageDurationsMs": {
+          "seal": {
+            "p50": 1500,
+            "p95": 3296,
+            "p99": 3296,
+            "max": 3296
+          },
+          "adopt": {
+            "p50": 2000,
+            "p95": 3100,
+            "p99": 3816.699951171875,
+            "max": 3816.699951171875
+          },
+          "install": {
+            "p50": 3100,
+            "p95": 4200,
+            "p99": 4772.89990234375,
+            "max": 4772.89990234375
+          }
+        },
+        "frames": {
+          "creator": {
+            "count": 17078,
+            "p50": 17,
+            "p95": 20,
+            "p99": 36,
+            "max": 76.40000000223517,
+            "over50": 23
+          },
+          "member": {
+            "count": 17047,
+            "p50": 17,
+            "p95": 20,
+            "p99": 40,
+            "max": 85.19999999925494,
+            "over50": 23
+          }
+        },
+        "conservation": {
+          "rule": "every message either page sent is shown exactly once on both pages",
+          "onCreatorPage": {
+            "creatorMessages": 131,
+            "memberMessages": 203
+          },
+          "onMemberPage": {
+            "creatorMessages": 131,
+            "memberMessages": 203
+          },
+          "missingOnCreator": [],
+          "missingOnMember": [],
+          "duplicated": [],
+          "passed": true
+        },
+        "harnessBridgeViolations": [],
+        "pageErrors": [],
+        "issueOrClickMs": {
+          "creator": {
+            "p50": 900,
+            "p95": 3400
+          },
+          "member": {
+            "p50": 160,
+            "p95": 4100
+          }
+        },
+        "remoteRenderMs": {
+          "creatorToMember": {
+            "p50": 1800,
+            "p95": 4100
+          },
+          "memberToCreator": {
+            "p50": 5200,
+            "p95": 8300
+          }
+        }
+      },
+      "grid": {
+        "app": "grid",
+        "engine": "chromium",
+        "engineVersion": "159.0.8154.6",
+        "roomWorker": {
+          "qualification": "per page frame from play start: library = the room worker bridge's main-thread work (worker message handling, less the Grid rendering it ran, plus posts); render = Grid's DOM rendering (projection, network panel, the transient frame). The page probe's RTC entry counts see no data channels in this mode (they are transferred to the worker).",
+          "roles": {
+            "creator": {
+              "libraryMsPerFrame": {
+                "count": 17309,
+                "p50": 0.1,
+                "p95": 0.4,
+                "p99": 0.6,
+                "max": 5.2,
+                "mean": 0.121
+              },
+              "renderMsPerFrame": {
+                "count": 17309,
+                "p50": 0,
+                "p95": 0.2,
+                "p99": 0.9,
+                "max": 3.1,
+                "mean": 0.044
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 17309,
+                "p50": 0.1,
+                "p95": 0.5,
+                "p99": 1.2,
+                "max": 5.2,
+                "mean": 0.165
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "stream:transient",
+                  "count": 5602,
+                  "totalMs": 493.4,
+                  "maxMs": 1.2,
+                  "heavyFrames": 267,
+                  "heavyMs": 58.1
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 11826,
+                  "totalMs": 417.7,
+                  "maxMs": 3.9,
+                  "heavyFrames": 278,
+                  "heavyMs": 40.6
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 5086,
+                  "totalMs": 251.4,
+                  "maxMs": 2.7,
+                  "heavyFrames": 217,
+                  "heavyMs": 27.1
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 29,
+                  "totalMs": 28.8,
+                  "maxMs": 5.1,
+                  "heavyFrames": 23,
+                  "heavyMs": 26.3
+                },
+                {
+                  "kind": "post:credit:transient",
+                  "count": 5602,
+                  "totalMs": 148.8,
+                  "maxMs": 0.7,
+                  "heavyFrames": 267,
+                  "heavyMs": 25.4
+                },
+                {
+                  "kind": "measure",
+                  "count": 2999,
+                  "totalMs": 139.3,
+                  "maxMs": 3.5,
+                  "heavyFrames": 188,
+                  "heavyMs": 17.3
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 4406,
+                  "totalMs": 192.5,
+                  "maxMs": 1.5,
+                  "heavyFrames": 165,
+                  "heavyMs": 15.5
+                },
+                {
+                  "kind": "stream:projection",
+                  "count": 401,
+                  "totalMs": 63,
+                  "maxMs": 0.4,
+                  "heavyFrames": 55,
+                  "heavyMs": 12.3
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 1334,
+                  "totalMs": 83.3,
+                  "maxMs": 1.3,
+                  "heavyFrames": 88,
+                  "heavyMs": 9.7
+                },
+                {
+                  "kind": "post:send:move",
+                  "count": 2837,
+                  "totalMs": 113.5,
+                  "maxMs": 1.5,
+                  "heavyFrames": 17,
+                  "heavyMs": 9
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 917,
+                  "totalMs": 37.3,
+                  "maxMs": 0.2,
+                  "heavyFrames": 73,
+                  "heavyMs": 3.8
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 698,
+                  "totalMs": 40.9,
+                  "maxMs": 0.2,
+                  "heavyFrames": 55,
+                  "heavyMs": 3.6
+                },
+                {
+                  "kind": "storage",
+                  "count": 50,
+                  "totalMs": 8.3,
+                  "maxMs": 0.8,
+                  "heavyFrames": 4,
+                  "heavyMs": 1.9
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 29,
+                  "totalMs": 1.7,
+                  "maxMs": 0.2,
+                  "heavyFrames": 23,
+                  "heavyMs": 1.6
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 606,
+                  "totalMs": 34.5,
+                  "maxMs": 0.7,
+                  "heavyFrames": 20,
+                  "heavyMs": 1.5
+                },
+                {
+                  "kind": "post:credit:projection",
+                  "count": 401,
+                  "totalMs": 12.8,
+                  "maxMs": 0.4,
+                  "heavyFrames": 12,
+                  "heavyMs": 1.3
+                },
+                {
+                  "kind": "post:call:placeBlock",
+                  "count": 162,
+                  "totalMs": 5.4,
+                  "maxMs": 0.2,
+                  "heavyFrames": 8,
+                  "heavyMs": 0.4
+                },
+                {
+                  "kind": "result",
+                  "count": 162,
+                  "totalMs": 7,
+                  "maxMs": 0.2,
+                  "heavyFrames": 11,
+                  "heavyMs": 0.4
+                },
+                {
+                  "kind": "host-release",
+                  "count": 78,
+                  "totalMs": 5.2,
+                  "maxMs": 0.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 119,
+                  "totalMs": 5.4,
+                  "maxMs": 0.3,
+                  "heavyFrames": 4,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 1.6,
+                  "maxMs": 0.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 119,
+                  "totalMs": 2.7,
+                  "maxMs": 0.2,
+                  "heavyFrames": 4,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 1.9,
+                  "maxMs": 0.2,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 27,
+                  "totalMs": 1.2,
+                  "maxMs": 0.1,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                }
+              ],
+              "heavyFrames": 345,
+              "latency": {
+                "moveHop": {
+                  "count": 2837,
+                  "p50": 0.2,
+                  "p95": 4.2,
+                  "p99": 16.8,
+                  "max": 65,
+                  "mean": 0.964
+                },
+                "transientPacing": {
+                  "count": 5602,
+                  "p50": 0,
+                  "p95": 0.6,
+                  "p99": 7.9,
+                  "max": 27.1,
+                  "mean": 0.264
+                },
+                "transientHop": {
+                  "count": 5602,
+                  "p50": 0.7,
+                  "p95": 14.5,
+                  "p99": 16.7,
+                  "max": 25.7,
+                  "mean": 4.131
+                },
+                "transientFrameWait": {
+                  "count": 4818,
+                  "p50": 15,
+                  "p95": 17,
+                  "p99": 18.7,
+                  "max": 30.4,
+                  "mean": 12.382
+                }
+              },
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 2,
+                "channelsCreated": 34,
+                "channelsReceived": 125,
+                "channelsAttached": 34,
+                "attachMs": {
+                  "count": 34,
+                  "p50": 1.7,
+                  "p95": 14.1,
+                  "p99": 25.8,
+                  "max": 25.8,
+                  "mean": 4.035
+                },
+                "signallingCalls": 14,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.554,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            },
+            "member": {
+              "libraryMsPerFrame": {
+                "count": 17329,
+                "p50": 0,
+                "p95": 0.4,
+                "p99": 0.6,
+                "max": 5,
+                "mean": 0.101
+              },
+              "renderMsPerFrame": {
+                "count": 17329,
+                "p50": 0,
+                "p95": 0.2,
+                "p99": 0.9,
+                "max": 4.3,
+                "mean": 0.052
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 17329,
+                "p50": 0.1,
+                "p95": 0.5,
+                "p99": 1.3,
+                "max": 5.2,
+                "mean": 0.153
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 119,
+                  "totalMs": 87.4,
+                  "maxMs": 4.7,
+                  "heavyFrames": 76,
+                  "heavyMs": 76.7
+                },
+                {
+                  "kind": "stream:transient",
+                  "count": 5599,
+                  "totalMs": 531.5,
+                  "maxMs": 2.1,
+                  "heavyFrames": 216,
+                  "heavyMs": 54.9
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 5390,
+                  "totalMs": 205.8,
+                  "maxMs": 2.2,
+                  "heavyFrames": 158,
+                  "heavyMs": 26.2
+                },
+                {
+                  "kind": "post:credit:transient",
+                  "count": 5599,
+                  "totalMs": 173.7,
+                  "maxMs": 0.9,
+                  "heavyFrames": 216,
+                  "heavyMs": 25.2
+                },
+                {
+                  "kind": "stream:projection",
+                  "count": 564,
+                  "totalMs": 90.5,
+                  "maxMs": 3.6,
+                  "heavyFrames": 56,
+                  "heavyMs": 14.1
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 1692,
+                  "totalMs": 86.1,
+                  "maxMs": 2,
+                  "heavyFrames": 109,
+                  "heavyMs": 11.6
+                },
+                {
+                  "kind": "measure",
+                  "count": 3050,
+                  "totalMs": 135.2,
+                  "maxMs": 1.1,
+                  "heavyFrames": 148,
+                  "heavyMs": 11
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 1925,
+                  "totalMs": 100.6,
+                  "maxMs": 0.5,
+                  "heavyFrames": 103,
+                  "heavyMs": 8.1
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 119,
+                  "totalMs": 7.5,
+                  "maxMs": 0.3,
+                  "heavyFrames": 76,
+                  "heavyMs": 6.7
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 1215,
+                  "totalMs": 78.7,
+                  "maxMs": 0.6,
+                  "heavyFrames": 43,
+                  "heavyMs": 3.9
+                },
+                {
+                  "kind": "post:send:move",
+                  "count": 2837,
+                  "totalMs": 115.2,
+                  "maxMs": 1.1,
+                  "heavyFrames": 31,
+                  "heavyMs": 3.4
+                },
+                {
+                  "kind": "post:call:placeBlock",
+                  "count": 213,
+                  "totalMs": 10.3,
+                  "maxMs": 1.4,
+                  "heavyFrames": 12,
+                  "heavyMs": 2.9
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 565,
+                  "totalMs": 29.2,
+                  "maxMs": 0.4,
+                  "heavyFrames": 40,
+                  "heavyMs": 2.7
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 614,
+                  "totalMs": 29.1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 26,
+                  "heavyMs": 1.8
+                },
+                {
+                  "kind": "post:credit:projection",
+                  "count": 564,
+                  "totalMs": 19.1,
+                  "maxMs": 1,
+                  "heavyFrames": 19,
+                  "heavyMs": 1.7
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 437,
+                  "totalMs": 23.9,
+                  "maxMs": 0.2,
+                  "heavyFrames": 13,
+                  "heavyMs": 1.1
+                },
+                {
+                  "kind": "result",
+                  "count": 213,
+                  "totalMs": 9.4,
+                  "maxMs": 0.2,
+                  "heavyFrames": 9,
+                  "heavyMs": 0.5
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 49,
+                  "totalMs": 3.9,
+                  "maxMs": 0.3,
+                  "heavyFrames": 2,
+                  "heavyMs": 0.5
+                },
+                {
+                  "kind": "host-release",
+                  "count": 92,
+                  "totalMs": 4.8,
+                  "maxMs": 0.2,
+                  "heavyFrames": 5,
+                  "heavyMs": 0.4
+                },
+                {
+                  "kind": "storage",
+                  "count": 30,
+                  "totalMs": 3.6,
+                  "maxMs": 0.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.4
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 29,
+                  "totalMs": 1.2,
+                  "maxMs": 0.1,
+                  "heavyFrames": 12,
+                  "heavyMs": 0.3
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 29,
+                  "totalMs": 0.6,
+                  "maxMs": 0.1,
+                  "heavyFrames": 12,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 3.1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 49,
+                  "totalMs": 3.2,
+                  "maxMs": 0.3,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.1
+                }
+              ],
+              "heavyFrames": 304,
+              "latency": {
+                "moveHop": {
+                  "count": 2837,
+                  "p50": 0.3,
+                  "p95": 3.8,
+                  "p99": 15.5,
+                  "max": 34.2,
+                  "mean": 0.95
+                },
+                "transientPacing": {
+                  "count": 5599,
+                  "p50": 0,
+                  "p95": 0.1,
+                  "p99": 9.1,
+                  "max": 42.3,
+                  "mean": 0.214
+                },
+                "transientHop": {
+                  "count": 5599,
+                  "p50": 0.8,
+                  "p95": 14.6,
+                  "p99": 16.5,
+                  "max": 34.3,
+                  "mean": 4.084
+                },
+                "transientFrameWait": {
+                  "count": 5017,
+                  "p50": 14.9,
+                  "p95": 17,
+                  "p99": 18.5,
+                  "max": 31.3,
+                  "mean": 12.329
+                }
+              },
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 2,
+                "channelsCreated": 125,
+                "channelsReceived": 34,
+                "channelsAttached": 125,
+                "attachMs": {
+                  "count": 125,
+                  "p50": 0.9,
+                  "p95": 8.8,
+                  "p99": 16.6,
+                  "max": 30.4,
+                  "mean": 2.418
+                },
+                "signallingCalls": 13,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.554,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            }
+          }
+        },
+        "epochsTarget": 30,
+        "rolloversObserved": 30,
+        "startedAt": "2026-12-08T17:41:43.841Z",
+        "playMs": 286795,
+        "verdict": {
+          "passed": false,
+          "failures": [
+            "member issues above 5000 ms in a rollover window: 7 > 0",
+            "M->C render p95 55555 ms > 5000 ms",
+            "C->M render p95 5200 ms > 5000 ms"
+          ]
+        },
+        "cpuSteal": {
+          "samples": 298,
+          "meanStealPct": 3.5978,
+          "p95StealPct": 9.26,
+          "maxStealPct": 14.57,
+          "meanIowaitPct": 0.0722,
+          "maxIowaitPct": 5.98,
+          "void": false
+        },
+        "stageDurationsMs": {
+          "seal": {
+            "p50": 1500,
+            "p95": 2400,
+            "p99": 2790.5,
+            "max": 2790.5
+          },
+          "adopt": {
+            "p50": 2100,
+            "p95": 3200,
+            "p99": 3725.10009765625,
+            "max": 3725.10009765625
+          },
+          "install": {
+            "p50": 4000,
+            "p95": 6900,
+            "p99": 9285.800048828125,
+            "max": 9285.800048828125
+          }
+        },
+        "frames": {
+          "creator": {
+            "count": 17423,
+            "p50": 17,
+            "p95": 19,
+            "p99": 20,
+            "max": 31.899999998509884,
+            "over50": 0
+          },
+          "member": {
+            "count": 17423,
+            "p50": 17,
+            "p95": 19,
+            "p99": 21,
+            "max": 29.199999999254942,
+            "over50": 0
+          }
+        },
+        "conservation": {
+          "rule": "every block id's latest accepted placement (ids cycle through 32 per author) is present, identically, in both replicas; every placement call was accepted",
+          "placements": 375,
+          "placementsRefused": 0,
+          "expectedBlocks": 64,
+          "creatorBlocks": 64,
+          "memberBlocks": 64,
+          "missingInCreator": [],
+          "missingInMember": [],
+          "identical": true,
+          "passed": true
+        },
+        "harnessBridgeViolations": [],
+        "pageErrors": [],
+        "issueOrClickMs": {
+          "creator": {
+            "p50": 1600,
+            "p95": 4000
+          },
+          "member": {
+            "p50": 400,
+            "p95": 4200
+          }
+        },
+        "remoteRenderMs": {
+          "creatorToMember": {
+            "p50": 2200,
+            "p95": 5200
+          },
+          "memberToCreator": {
+            "p50": 6600,
+            "p95": 55554.921875
+          }
+        },
+        "ephemeralMovement": {
+          "creatorToMember": {
+            "sent": 2837,
+            "shown": 2761,
+            "shownPct": 97.32,
+            "p50Ms": 14,
+            "p95Ms": 28,
+            "neverShown": 0
+          },
+          "memberToCreator": {
+            "sent": 2837,
+            "shown": 2765,
+            "shownPct": 97.46,
+            "p50Ms": 14,
+            "p95Ms": 28,
+            "neverShown": 0
+          },
+          "keyMismatch": 0
+        }
+      }
+    },
+    "voidNoisyNeighborRun2ChatGrid": {
+      "note": "VOID (>15% hypervisor steal: 19.16% mean / 48.05% max across 17:52-18:13 UTC); retained for full scientific auditability.",
+      "chat": {
+        "app": "chat",
+        "engine": "chromium",
+        "engineVersion": "159.0.8154.6",
+        "roomWorker": {
+          "qualification": "per page frame from play start: library = the room worker bridge's main-thread work (worker message handling, less the Grid rendering it ran, plus posts); render = Grid's DOM rendering (projection, network panel, the transient frame). The page probe's RTC entry counts see no data channels in this mode (they are transferred to the worker).",
+          "roles": {
+            "creator": {
+              "libraryMsPerFrame": {
+                "count": 24663,
+                "p50": 0,
+                "p95": 0.4,
+                "p99": 0.8,
+                "max": 37.8,
+                "mean": 0.095
+              },
+              "renderMsPerFrame": {
+                "count": 24663,
+                "p50": 0,
+                "p95": 0,
+                "p99": 15.9,
+                "max": 84.6,
+                "mean": 0.321
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 24663,
+                "p50": 0,
+                "p95": 0.4,
+                "p99": 16.3,
+                "max": 84.8,
+                "mean": 0.416
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "storage",
+                  "count": 2934,
+                  "totalMs": 563.9,
+                  "maxMs": 6.6,
+                  "heavyFrames": 180,
+                  "heavyMs": 182.4
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 11439,
+                  "totalMs": 573.9,
+                  "maxMs": 2.6,
+                  "heavyFrames": 310,
+                  "heavyMs": 113.1
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 42,
+                  "totalMs": 95,
+                  "maxMs": 37.6,
+                  "heavyFrames": 38,
+                  "heavyMs": 93.2
+                },
+                {
+                  "kind": "stream:chat",
+                  "count": 500,
+                  "totalMs": 150.1,
+                  "maxMs": 2.6,
+                  "heavyFrames": 110,
+                  "heavyMs": 54.2
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 4846,
+                  "totalMs": 320,
+                  "maxMs": 1.1,
+                  "heavyFrames": 158,
+                  "heavyMs": 29.6
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 4261,
+                  "totalMs": 249.8,
+                  "maxMs": 1.2,
+                  "heavyFrames": 116,
+                  "heavyMs": 20.9
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 1835,
+                  "totalMs": 147.9,
+                  "maxMs": 2,
+                  "heavyFrames": 83,
+                  "heavyMs": 18.4
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 706,
+                  "totalMs": 61.2,
+                  "maxMs": 3.3,
+                  "heavyFrames": 30,
+                  "heavyMs": 12
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 901,
+                  "totalMs": 57.6,
+                  "maxMs": 1.2,
+                  "heavyFrames": 100,
+                  "heavyMs": 11.6
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 612,
+                  "totalMs": 47.8,
+                  "maxMs": 1.2,
+                  "heavyFrames": 16,
+                  "heavyMs": 4.2
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 42,
+                  "totalMs": 4.2,
+                  "maxMs": 0.9,
+                  "heavyFrames": 38,
+                  "heavyMs": 4
+                },
+                {
+                  "kind": "post:credit:chat",
+                  "count": 500,
+                  "totalMs": 24.6,
+                  "maxMs": 1,
+                  "heavyFrames": 15,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "measure",
+                  "count": 137,
+                  "totalMs": 8.6,
+                  "maxMs": 0.6,
+                  "heavyFrames": 8,
+                  "heavyMs": 1.3
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 132,
+                  "totalMs": 7.8,
+                  "maxMs": 1.1,
+                  "heavyFrames": 3,
+                  "heavyMs": 1.2
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 3.6,
+                  "maxMs": 1.1,
+                  "heavyFrames": 2,
+                  "heavyMs": 1.2
+                },
+                {
+                  "kind": "post:call:send",
+                  "count": 137,
+                  "totalMs": 6,
+                  "maxMs": 0.6,
+                  "heavyFrames": 2,
+                  "heavyMs": 0.7
+                },
+                {
+                  "kind": "host-release",
+                  "count": 86,
+                  "totalMs": 6.1,
+                  "maxMs": 0.5,
+                  "heavyFrames": 3,
+                  "heavyMs": 0.7
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 27,
+                  "totalMs": 3.5,
+                  "maxMs": 0.7,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.7
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 132,
+                  "totalMs": 4.5,
+                  "maxMs": 0.2,
+                  "heavyFrames": 3,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "result",
+                  "count": 137,
+                  "totalMs": 8.2,
+                  "maxMs": 0.5,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 27,
+                  "totalMs": 1.4,
+                  "maxMs": 0.1,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 3.4,
+                  "maxMs": 0.4,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                }
+              ],
+              "heavyFrames": 514,
+              "latency": {},
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 1,
+                "channelsCreated": 46,
+                "channelsReceived": 135,
+                "channelsAttached": 46,
+                "attachMs": {
+                  "count": 46,
+                  "p50": 2.8,
+                  "p95": 21,
+                  "p99": 140,
+                  "max": 140,
+                  "mean": 7.965
+                },
+                "signallingCalls": 4,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.439,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            },
+            "member": {
+              "libraryMsPerFrame": {
+                "count": 24617,
+                "p50": 0,
+                "p95": 0.3,
+                "p99": 0.8,
+                "max": 8.6,
+                "mean": 0.079
+              },
+              "renderMsPerFrame": {
+                "count": 24617,
+                "p50": 0,
+                "p95": 0,
+                "p99": 18.4,
+                "max": 81.2,
+                "mean": 0.389
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 24617,
+                "p50": 0,
+                "p95": 0.4,
+                "p99": 18.7,
+                "max": 81.5,
+                "mean": 0.468
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "storage",
+                  "count": 2960,
+                  "totalMs": 580.9,
+                  "maxMs": 7.4,
+                  "heavyFrames": 192,
+                  "heavyMs": 212.3
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 132,
+                  "totalMs": 129.5,
+                  "maxMs": 5.6,
+                  "heavyFrames": 110,
+                  "heavyMs": 122
+                },
+                {
+                  "kind": "stream:chat",
+                  "count": 587,
+                  "totalMs": 210.7,
+                  "maxMs": 8.5,
+                  "heavyFrames": 98,
+                  "heavyMs": 83.5
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 4969,
+                  "totalMs": 280.5,
+                  "maxMs": 4,
+                  "heavyFrames": 143,
+                  "heavyMs": 58.9
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 3291,
+                  "totalMs": 290,
+                  "maxMs": 7.4,
+                  "heavyFrames": 155,
+                  "heavyMs": 50.6
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 132,
+                  "totalMs": 13.5,
+                  "maxMs": 3,
+                  "heavyFrames": 110,
+                  "heavyMs": 13
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 1621,
+                  "totalMs": 117.7,
+                  "maxMs": 0.9,
+                  "heavyFrames": 62,
+                  "heavyMs": 10.4
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 1499,
+                  "totalMs": 102.4,
+                  "maxMs": 1.2,
+                  "heavyFrames": 74,
+                  "heavyMs": 9.7
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 647,
+                  "totalMs": 39.7,
+                  "maxMs": 2.1,
+                  "heavyFrames": 31,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "post:credit:chat",
+                  "count": 587,
+                  "totalMs": 34.6,
+                  "maxMs": 1,
+                  "heavyFrames": 20,
+                  "heavyMs": 4.7
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 597,
+                  "totalMs": 45.8,
+                  "maxMs": 0.7,
+                  "heavyFrames": 31,
+                  "heavyMs": 4.2
+                },
+                {
+                  "kind": "post:call:send",
+                  "count": 197,
+                  "totalMs": 14.2,
+                  "maxMs": 1.3,
+                  "heavyFrames": 6,
+                  "heavyMs": 3.9
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 3.8,
+                  "maxMs": 2.1,
+                  "heavyFrames": 3,
+                  "heavyMs": 2.4
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 444,
+                  "totalMs": 33.6,
+                  "maxMs": 0.9,
+                  "heavyFrames": 9,
+                  "heavyMs": 1.7
+                },
+                {
+                  "kind": "measure",
+                  "count": 197,
+                  "totalMs": 12.3,
+                  "maxMs": 1,
+                  "heavyFrames": 10,
+                  "heavyMs": 1.4
+                },
+                {
+                  "kind": "host-release",
+                  "count": 90,
+                  "totalMs": 7.1,
+                  "maxMs": 0.3,
+                  "heavyFrames": 6,
+                  "heavyMs": 0.4
+                },
+                {
+                  "kind": "stream:status",
+                  "count": 2,
+                  "totalMs": 0.4,
+                  "maxMs": 0.2,
+                  "heavyFrames": 2,
+                  "heavyMs": 0.4
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 42,
+                  "totalMs": 1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 2,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "stream:network",
+                  "count": 2,
+                  "totalMs": 0.2,
+                  "maxMs": 0.1,
+                  "heavyFrames": 2,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 50,
+                  "totalMs": 3.2,
+                  "maxMs": 0.3,
+                  "heavyFrames": 3,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "post:credit:status",
+                  "count": 2,
+                  "totalMs": 0.1,
+                  "maxMs": 0.1,
+                  "heavyFrames": 2,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "host-call:markWriterReplica.null",
+                  "count": 1,
+                  "totalMs": 0.1,
+                  "maxMs": 0.1,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.1
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 42,
+                  "totalMs": 2.1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 2,
+                  "heavyMs": 0
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 3,
+                  "maxMs": 0.3,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                }
+              ],
+              "heavyFrames": 499,
+              "latency": {},
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 1,
+                "channelsCreated": 135,
+                "channelsReceived": 46,
+                "channelsAttached": 135,
+                "attachMs": {
+                  "count": 135,
+                  "p50": 1.5,
+                  "p95": 19,
+                  "p99": 52.6,
+                  "max": 58.6,
+                  "mean": 3.704
+                },
+                "signallingCalls": 5,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.439,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            }
+          }
+        },
+        "epochsTarget": 30,
+        "rolloversObserved": 30,
+        "startedAt": "2026-12-08T17:52:41.925Z",
+        "playMs": 412200,
+        "verdict": {
+          "passed": false,
+          "failures": [
+            "member issues above 5000 ms in a rollover window: 22 > 0"
+          ]
+        },
+        "cpuSteal": {
+          "samples": 481,
+          "meanStealPct": 12.2648,
+          "p95StealPct": 21.94,
+          "maxStealPct": 27.21,
+          "meanIowaitPct": 0.1395,
+          "maxIowaitPct": 9.78,
+          "void": false
+        },
+        "stageDurationsMs": {
+          "seal": {
+            "p50": 2200,
+            "p95": 4200,
+            "p99": 4381.10009765625,
+            "max": 4381.10009765625
+          },
+          "adopt": {
+            "p50": 3100,
+            "p95": 4300,
+            "p99": 4900.800048828125,
+            "max": 4900.800048828125
+          },
+          "install": {
+            "p50": 4400,
+            "p95": 6100,
+            "p99": 6678.400146484375,
+            "max": 6678.400146484375
+          }
+        },
+        "frames": {
+          "creator": {
+            "count": 24849,
+            "p50": 17,
+            "p95": 20,
+            "p99": 39,
+            "max": 171.79999999701977,
+            "over50": 71
+          },
+          "member": {
+            "count": 24778,
+            "p50": 17,
+            "p95": 20,
+            "p99": 41,
+            "max": 325.9000000022352,
+            "over50": 87
+          }
+        },
+        "conservation": {
+          "rule": "every message either page sent is shown exactly once on both pages",
+          "onCreatorPage": {
+            "creatorMessages": 137,
+            "memberMessages": 197
+          },
+          "onMemberPage": {
+            "creatorMessages": 137,
+            "memberMessages": 197
+          },
+          "missingOnCreator": [],
+          "missingOnMember": [],
+          "duplicated": [],
+          "passed": true
+        },
+        "harnessBridgeViolations": [],
+        "pageErrors": [],
+        "issueOrClickMs": {
+          "creator": {
+            "p50": 1000,
+            "p95": 5600
+          },
+          "member": {
+            "p50": 220,
+            "p95": 6300
+          }
+        },
+        "remoteRenderMs": {
+          "creatorToMember": {
+            "p50": 2600,
+            "p95": 6300
+          },
+          "memberToCreator": {
+            "p50": 7300,
+            "p95": 13370.626953125
+          }
+        }
+      },
+      "grid": {
+        "app": "grid",
+        "engine": "chromium",
+        "engineVersion": "159.0.8154.6",
+        "roomWorker": {
+          "qualification": "per page frame from play start: library = the room worker bridge's main-thread work (worker message handling, less the Grid rendering it ran, plus posts); render = Grid's DOM rendering (projection, network panel, the transient frame). The page probe's RTC entry counts see no data channels in this mode (they are transferred to the worker).",
+          "roles": {
+            "creator": {
+              "libraryMsPerFrame": {
+                "count": 38204,
+                "p50": 0,
+                "p95": 0.4,
+                "p99": 1.7,
+                "max": 18.3,
+                "mean": 0.137
+              },
+              "renderMsPerFrame": {
+                "count": 38204,
+                "p50": 0,
+                "p95": 0.2,
+                "p99": 0.7,
+                "max": 33,
+                "mean": 0.041
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 38204,
+                "p50": 0.1,
+                "p95": 0.5,
+                "p99": 2,
+                "max": 33,
+                "mean": 0.179
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "stream:transient",
+                  "count": 11492,
+                  "totalMs": 1808.6,
+                  "maxMs": 13.4,
+                  "heavyFrames": 958,
+                  "heavyMs": 718.5
+                },
+                {
+                  "kind": "post:credit:transient",
+                  "count": 11492,
+                  "totalMs": 707.2,
+                  "maxMs": 9,
+                  "heavyFrames": 958,
+                  "heavyMs": 394.2
+                },
+                {
+                  "kind": "post:send:move",
+                  "count": 5884,
+                  "totalMs": 603.9,
+                  "maxMs": 6.7,
+                  "heavyFrames": 256,
+                  "heavyMs": 327.2
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 7257,
+                  "totalMs": 537,
+                  "maxMs": 9.3,
+                  "heavyFrames": 520,
+                  "heavyMs": 244
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 64,
+                  "totalMs": 236.1,
+                  "maxMs": 10.9,
+                  "heavyFrames": 63,
+                  "heavyMs": 235.8
+                },
+                {
+                  "kind": "measure",
+                  "count": 6092,
+                  "totalMs": 418.7,
+                  "maxMs": 6.3,
+                  "heavyFrames": 563,
+                  "heavyMs": 145.1
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 2745,
+                  "totalMs": 244.4,
+                  "maxMs": 8.9,
+                  "heavyFrames": 177,
+                  "heavyMs": 70.5
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 2395,
+                  "totalMs": 176.2,
+                  "maxMs": 3.9,
+                  "heavyFrames": 159,
+                  "heavyMs": 36.5
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 2437,
+                  "totalMs": 156.8,
+                  "maxMs": 1.3,
+                  "heavyFrames": 169,
+                  "heavyMs": 28.8
+                },
+                {
+                  "kind": "storage",
+                  "count": 96,
+                  "totalMs": 34.4,
+                  "maxMs": 10.2,
+                  "heavyFrames": 12,
+                  "heavyMs": 22.6
+                },
+                {
+                  "kind": "stream:projection",
+                  "count": 278,
+                  "totalMs": 56.2,
+                  "maxMs": 1.2,
+                  "heavyFrames": 59,
+                  "heavyMs": 20.7
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 973,
+                  "totalMs": 66.2,
+                  "maxMs": 9.2,
+                  "heavyFrames": 106,
+                  "heavyMs": 18.4
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 706,
+                  "totalMs": 57.5,
+                  "maxMs": 4.1,
+                  "heavyFrames": 63,
+                  "heavyMs": 13.8
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 64,
+                  "totalMs": 12.5,
+                  "maxMs": 5.1,
+                  "heavyFrames": 63,
+                  "heavyMs": 12.5
+                },
+                {
+                  "kind": "post:call:placeBlock",
+                  "count": 208,
+                  "totalMs": 20.1,
+                  "maxMs": 4.2,
+                  "heavyFrames": 25,
+                  "heavyMs": 12.1
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 630,
+                  "totalMs": 46.7,
+                  "maxMs": 1.6,
+                  "heavyFrames": 47,
+                  "heavyMs": 9.5
+                },
+                {
+                  "kind": "post:credit:projection",
+                  "count": 278,
+                  "totalMs": 20.5,
+                  "maxMs": 2.1,
+                  "heavyFrames": 21,
+                  "heavyMs": 8.9
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 28,
+                  "totalMs": 3.8,
+                  "maxMs": 1.2,
+                  "heavyFrames": 3,
+                  "heavyMs": 2.2
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 28,
+                  "totalMs": 4,
+                  "maxMs": 1.5,
+                  "heavyFrames": 3,
+                  "heavyMs": 1.8
+                },
+                {
+                  "kind": "host-release",
+                  "count": 86,
+                  "totalMs": 8.1,
+                  "maxMs": 0.7,
+                  "heavyFrames": 6,
+                  "heavyMs": 1.6
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 157,
+                  "totalMs": 9.2,
+                  "maxMs": 0.5,
+                  "heavyFrames": 7,
+                  "heavyMs": 1.5
+                },
+                {
+                  "kind": "result",
+                  "count": 208,
+                  "totalMs": 11.8,
+                  "maxMs": 0.8,
+                  "heavyFrames": 17,
+                  "heavyMs": 1.4
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 31,
+                  "totalMs": 4.5,
+                  "maxMs": 1.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 1.2
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 31,
+                  "totalMs": 3,
+                  "maxMs": 0.7,
+                  "heavyFrames": 2,
+                  "heavyMs": 0.8
+                }
+              ],
+              "heavyFrames": 1392,
+              "latency": {
+                "moveHop": {
+                  "count": 5884,
+                  "p50": 0.5,
+                  "p95": 7.2,
+                  "p99": 31.3,
+                  "max": 398.4,
+                  "mean": 2.187
+                },
+                "transientPacing": {
+                  "count": 11492,
+                  "p50": 0,
+                  "p95": 0.1,
+                  "p99": 7.9,
+                  "max": 64.5,
+                  "mean": 0.236
+                },
+                "transientHop": {
+                  "count": 11492,
+                  "p50": 1.5,
+                  "p95": 14.7,
+                  "p99": 20.3,
+                  "max": 90.6,
+                  "mean": 4.296
+                },
+                "transientFrameWait": {
+                  "count": 10823,
+                  "p50": 13.6,
+                  "p95": 19.5,
+                  "p99": 24.5,
+                  "max": 88.7,
+                  "mean": 12.258
+                }
+              },
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 2,
+                "channelsCreated": 69,
+                "channelsReceived": 163,
+                "channelsAttached": 69,
+                "attachMs": {
+                  "count": 69,
+                  "p50": 8.3,
+                  "p95": 27.6,
+                  "p99": 48.8,
+                  "max": 48.8,
+                  "mean": 10.859
+                },
+                "signallingCalls": 14,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.377,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            },
+            "member": {
+              "libraryMsPerFrame": {
+                "count": 38216,
+                "p50": 0,
+                "p95": 0.4,
+                "p99": 1.8,
+                "max": 135.9,
+                "mean": 0.141
+              },
+              "renderMsPerFrame": {
+                "count": 38216,
+                "p50": 0,
+                "p95": 0.2,
+                "p99": 0.8,
+                "max": 189.1,
+                "mean": 0.054
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 38216,
+                "p50": 0.1,
+                "p95": 0.6,
+                "p99": 2.3,
+                "max": 190.2,
+                "mean": 0.194
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "stream:transient",
+                  "count": 11499,
+                  "totalMs": 1824.3,
+                  "maxMs": 17.7,
+                  "heavyFrames": 974,
+                  "heavyMs": 799.1
+                },
+                {
+                  "kind": "post:credit:transient",
+                  "count": 11499,
+                  "totalMs": 783.6,
+                  "maxMs": 8.6,
+                  "heavyFrames": 974,
+                  "heavyMs": 464
+                },
+                {
+                  "kind": "post:send:move",
+                  "count": 5883,
+                  "totalMs": 711.4,
+                  "maxMs": 72.6,
+                  "heavyFrames": 258,
+                  "heavyMs": 432.4
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 157,
+                  "totalMs": 257.6,
+                  "maxMs": 10.4,
+                  "heavyFrames": 145,
+                  "heavyMs": 252.8
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 4950,
+                  "totalMs": 449.3,
+                  "maxMs": 11.1,
+                  "heavyFrames": 417,
+                  "heavyMs": 233.2
+                },
+                {
+                  "kind": "stream:projection",
+                  "count": 489,
+                  "totalMs": 245.5,
+                  "maxMs": 135.9,
+                  "heavyFrames": 88,
+                  "heavyMs": 173.7
+                },
+                {
+                  "kind": "measure",
+                  "count": 5975,
+                  "totalMs": 389.5,
+                  "maxMs": 5.5,
+                  "heavyFrames": 552,
+                  "heavyMs": 125.1
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 2628,
+                  "totalMs": 225.6,
+                  "maxMs": 8.4,
+                  "heavyFrames": 167,
+                  "heavyMs": 62.2
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 2193,
+                  "totalMs": 177.2,
+                  "maxMs": 4.6,
+                  "heavyFrames": 214,
+                  "heavyMs": 44.5
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 1455,
+                  "totalMs": 108.6,
+                  "maxMs": 5,
+                  "heavyFrames": 130,
+                  "heavyMs": 27.8
+                },
+                {
+                  "kind": "post:credit:projection",
+                  "count": 489,
+                  "totalMs": 40.3,
+                  "maxMs": 3.8,
+                  "heavyFrames": 38,
+                  "heavyMs": 20.8
+                },
+                {
+                  "kind": "storage",
+                  "count": 96,
+                  "totalMs": 27,
+                  "maxMs": 5.6,
+                  "heavyFrames": 14,
+                  "heavyMs": 18
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 157,
+                  "totalMs": 17.4,
+                  "maxMs": 2.6,
+                  "heavyFrames": 145,
+                  "heavyMs": 17.3
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 368,
+                  "totalMs": 28.4,
+                  "maxMs": 3.3,
+                  "heavyFrames": 37,
+                  "heavyMs": 7.9
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 377,
+                  "totalMs": 28.5,
+                  "maxMs": 1.5,
+                  "heavyFrames": 27,
+                  "heavyMs": 6.1
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 410,
+                  "totalMs": 24.9,
+                  "maxMs": 1.1,
+                  "heavyFrames": 48,
+                  "heavyMs": 5.9
+                },
+                {
+                  "kind": "post:call:placeBlock",
+                  "count": 92,
+                  "totalMs": 8.8,
+                  "maxMs": 2.1,
+                  "heavyFrames": 16,
+                  "heavyMs": 5.2
+                },
+                {
+                  "kind": "host-release",
+                  "count": 93,
+                  "totalMs": 6.5,
+                  "maxMs": 1,
+                  "heavyFrames": 8,
+                  "heavyMs": 1.8
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 43,
+                  "totalMs": 4.5,
+                  "maxMs": 0.8,
+                  "heavyFrames": 5,
+                  "heavyMs": 1.6
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 43,
+                  "totalMs": 3.9,
+                  "maxMs": 0.5,
+                  "heavyFrames": 6,
+                  "heavyMs": 0.9
+                },
+                {
+                  "kind": "result",
+                  "count": 92,
+                  "totalMs": 5.2,
+                  "maxMs": 0.5,
+                  "heavyFrames": 10,
+                  "heavyMs": 0.3
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 31,
+                  "totalMs": 3.1,
+                  "maxMs": 0.2,
+                  "heavyFrames": 2,
+                  "heavyMs": 0.3
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 64,
+                  "totalMs": 3.6,
+                  "maxMs": 0.2,
+                  "heavyFrames": 2,
+                  "heavyMs": 0.2
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 31,
+                  "totalMs": 2.5,
+                  "maxMs": 0.2,
+                  "heavyFrames": 1,
+                  "heavyMs": 0.2
+                }
+              ],
+              "heavyFrames": 1470,
+              "latency": {
+                "moveHop": {
+                  "count": 5883,
+                  "p50": 0.4,
+                  "p95": 6.4,
+                  "p99": 24.5,
+                  "max": 194.9,
+                  "mean": 1.749
+                },
+                "transientPacing": {
+                  "count": 11499,
+                  "p50": 0,
+                  "p95": 0.1,
+                  "p99": 8.2,
+                  "max": 49.7,
+                  "mean": 0.231
+                },
+                "transientHop": {
+                  "count": 11499,
+                  "p50": 1.7,
+                  "p95": 15.3,
+                  "p99": 21.6,
+                  "max": 162.3,
+                  "mean": 4.592
+                },
+                "transientFrameWait": {
+                  "count": 10551,
+                  "p50": 13.6,
+                  "p95": 20.1,
+                  "p99": 25.7,
+                  "max": 202.7,
+                  "mean": 12.573
+                }
+              },
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 2,
+                "channelsCreated": 163,
+                "channelsReceived": 69,
+                "channelsAttached": 163,
+                "attachMs": {
+                  "count": 163,
+                  "p50": 2.8,
+                  "p95": 15.2,
+                  "p99": 20,
+                  "max": 28.7,
+                  "mean": 4.712
+                },
+                "signallingCalls": 14,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.377,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            }
+          }
+        },
+        "epochsTarget": 30,
+        "rolloversObserved": 34,
+        "startedAt": "2026-12-08T18:00:13.818Z",
+        "playMs": 615777,
+        "verdict": {
+          "passed": false,
+          "failures": [
+            "member issues above 5000 ms in a rollover window: 30 > 0",
+            "M->C render p95 535710 ms > 5000 ms",
+            "C->M render p95 32515 ms > 5000 ms"
+          ]
+        },
+        "cpuSteal": {
+          "samples": 727,
+          "meanStealPct": 28.6324,
+          "p95StealPct": 40.2,
+          "maxStealPct": 48.05,
+          "meanIowaitPct": 0.1062,
+          "maxIowaitPct": 4.05,
+          "void": true
+        },
+        "stageDurationsMs": {
+          "seal": {
+            "p50": 3300,
+            "p95": 6500,
+            "p99": 6723.199951171875,
+            "max": 6723.199951171875
+          },
+          "adopt": {
+            "p50": 6400,
+            "p95": 9796.199951171875,
+            "p99": 9796.199951171875,
+            "max": 9796.199951171875
+          },
+          "install": {
+            "p50": 30445.900146484375,
+            "p95": 30445.900146484375,
+            "p99": 30445.900146484375,
+            "max": 30445.900146484375
+          }
+        },
+        "frames": {
+          "creator": {
+            "count": 43914,
+            "p50": 17,
+            "p95": 23,
+            "p99": 28,
+            "max": 214.30000000074506,
+            "over50": 44
+          },
+          "member": {
+            "count": 43818,
+            "p50": 17,
+            "p95": 23,
+            "p99": 29,
+            "max": 227.10000000149012,
+            "over50": 65
+          }
+        },
+        "conservation": {
+          "rule": "every block id's latest accepted placement (ids cycle through 32 per author) is present, identically, in both replicas; every placement call was accepted",
+          "placements": 300,
+          "placementsRefused": 0,
+          "expectedBlocks": 64,
+          "creatorBlocks": 64,
+          "memberBlocks": 64,
+          "missingInCreator": [],
+          "missingInMember": [],
+          "identical": true,
+          "passed": true
+        },
+        "harnessBridgeViolations": [],
+        "pageErrors": [],
+        "issueOrClickMs": {
+          "creator": {
+            "p50": 1500,
+            "p95": 15393.5
+          },
+          "member": {
+            "p50": 1100,
+            "p95": 46520.199951171875
+          }
+        },
+        "remoteRenderMs": {
+          "creatorToMember": {
+            "p50": 2300,
+            "p95": 32514.822265625
+          },
+          "memberToCreator": {
+            "p50": 535710.4174804688,
+            "p95": 535710.4174804688
+          }
+        },
+        "ephemeralMovement": {
+          "creatorToMember": {
+            "sent": 5884,
+            "shown": 5596,
+            "shownPct": 95.11,
+            "p50Ms": 19,
+            "p95Ms": 40,
+            "neverShown": 0
+          },
+          "memberToCreator": {
+            "sent": 5883,
+            "shown": 5585,
+            "shownPct": 94.93,
+            "p50Ms": 18,
+            "p95Ms": 39,
+            "neverShown": 0
+          },
+          "keyMismatch": 0
+        }
+      }
+    }
+  },
+  "leg2_firefox159_worker_30epoch": {
+    "engine": "firefox",
+    "engineVersion": "159.0",
+    "mode": "worker",
+    "epochsTarget": 30,
+    "legCpuSteal": {
+      "samples": 1710,
+      "meanStealPct": 11.8277,
+      "p95StealPct": 30.58,
+      "maxStealPct": 45.47,
+      "meanIowaitPct": 0.4808,
+      "maxIowaitPct": 16.15,
+      "void": false
+    },
+    "apps": {
+      "canvas": {
+        "app": "canvas",
+        "engine": "firefox",
+        "engineVersion": "159.0",
+        "roomWorker": {
+          "qualification": "per page frame from play start: library = the room worker bridge's main-thread work (worker message handling, less the Grid rendering it ran, plus posts); render = Grid's DOM rendering (projection, network panel, the transient frame). The page probe's RTC entry counts see no data channels in this mode (they are transferred to the worker).",
+          "roles": {
+            "creator": {
+              "libraryMsPerFrame": {
+                "count": 22665,
+                "p50": 0,
+                "p95": 0,
+                "p99": 1,
+                "max": 5,
+                "mean": 0.048
+              },
+              "renderMsPerFrame": {
+                "count": 22665,
+                "p50": 0,
+                "p95": 0,
+                "p99": 0,
+                "max": 2,
+                "mean": 0.005
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 22665,
+                "p50": 0,
+                "p95": 0,
+                "p99": 1,
+                "max": 5,
+                "mean": 0.053
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "storage",
+                  "count": 2122,
+                  "totalMs": 200,
+                  "maxMs": 4,
+                  "heavyFrames": 234,
+                  "heavyMs": 200
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 4408,
+                  "totalMs": 172,
+                  "maxMs": 4,
+                  "heavyFrames": 556,
+                  "heavyMs": 172
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 1352,
+                  "totalMs": 139,
+                  "maxMs": 2,
+                  "heavyFrames": 224,
+                  "heavyMs": 139
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 1141,
+                  "totalMs": 115,
+                  "maxMs": 1,
+                  "heavyFrames": 191,
+                  "heavyMs": 115
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 1587,
+                  "totalMs": 98,
+                  "maxMs": 4,
+                  "heavyFrames": 165,
+                  "heavyMs": 98
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 742,
+                  "totalMs": 66,
+                  "maxMs": 3,
+                  "heavyFrames": 132,
+                  "heavyMs": 66
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 604,
+                  "totalMs": 55,
+                  "maxMs": 1,
+                  "heavyFrames": 94,
+                  "heavyMs": 55
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 456,
+                  "totalMs": 53,
+                  "maxMs": 1,
+                  "heavyFrames": 83,
+                  "heavyMs": 53
+                },
+                {
+                  "kind": "post:call:paint",
+                  "count": 1079,
+                  "totalMs": 48,
+                  "maxMs": 4,
+                  "heavyFrames": 107,
+                  "heavyMs": 48
+                },
+                {
+                  "kind": "measure",
+                  "count": 1079,
+                  "totalMs": 47,
+                  "maxMs": 3,
+                  "heavyFrames": 122,
+                  "heavyMs": 47
+                },
+                {
+                  "kind": "stream:canvas",
+                  "count": 260,
+                  "totalMs": 31,
+                  "maxMs": 2,
+                  "heavyFrames": 53,
+                  "heavyMs": 31
+                },
+                {
+                  "kind": "result",
+                  "count": 1062,
+                  "totalMs": 17,
+                  "maxMs": 1,
+                  "heavyFrames": 37,
+                  "heavyMs": 17
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 38,
+                  "totalMs": 14,
+                  "maxMs": 3,
+                  "heavyFrames": 14,
+                  "heavyMs": 14
+                },
+                {
+                  "kind": "post:credit:canvas",
+                  "count": 260,
+                  "totalMs": 6,
+                  "maxMs": 1,
+                  "heavyFrames": 24,
+                  "heavyMs": 6
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 6,
+                  "maxMs": 1,
+                  "heavyFrames": 8,
+                  "heavyMs": 6
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 128,
+                  "totalMs": 5,
+                  "maxMs": 1,
+                  "heavyFrames": 14,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 38,
+                  "totalMs": 5,
+                  "maxMs": 2,
+                  "heavyFrames": 14,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "host-release",
+                  "count": 62,
+                  "totalMs": 4,
+                  "maxMs": 1,
+                  "heavyFrames": 10,
+                  "heavyMs": 4
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 128,
+                  "totalMs": 4,
+                  "maxMs": 1,
+                  "heavyFrames": 14,
+                  "heavyMs": 4
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 4,
+                  "maxMs": 1,
+                  "heavyFrames": 7,
+                  "heavyMs": 4
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 26,
+                  "totalMs": 3,
+                  "maxMs": 1,
+                  "heavyFrames": 5,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 26,
+                  "totalMs": 0,
+                  "maxMs": 0,
+                  "heavyFrames": 0,
+                  "heavyMs": 0
+                }
+              ],
+              "heavyFrames": 1021,
+              "latency": {},
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 1,
+                "channelsCreated": 42,
+                "channelsReceived": 131,
+                "channelsAttached": 42,
+                "attachMs": {
+                  "count": 42,
+                  "p50": 7,
+                  "p95": 33,
+                  "p99": 82,
+                  "max": 82,
+                  "mean": 11.143
+                },
+                "signallingCalls": 6,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.457,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            },
+            "member": {
+              "libraryMsPerFrame": {
+                "count": 22719,
+                "p50": 0,
+                "p95": 0,
+                "p99": 1,
+                "max": 4,
+                "mean": 0.029
+              },
+              "renderMsPerFrame": {
+                "count": 22719,
+                "p50": 0,
+                "p95": 0,
+                "p99": 0,
+                "max": 3,
+                "mean": 0.005
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 22719,
+                "p50": 0,
+                "p95": 0,
+                "p99": 1,
+                "max": 4,
+                "mean": 0.034
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "storage",
+                  "count": 2322,
+                  "totalMs": 243,
+                  "maxMs": 2,
+                  "heavyFrames": 253,
+                  "heavyMs": 243
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 1535,
+                  "totalMs": 100,
+                  "maxMs": 4,
+                  "heavyFrames": 125,
+                  "heavyMs": 100
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 1371,
+                  "totalMs": 61,
+                  "maxMs": 4,
+                  "heavyFrames": 179,
+                  "heavyMs": 61
+                },
+                {
+                  "kind": "stream:canvas",
+                  "count": 260,
+                  "totalMs": 40,
+                  "maxMs": 4,
+                  "heavyFrames": 40,
+                  "heavyMs": 40
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 446,
+                  "totalMs": 39,
+                  "maxMs": 2,
+                  "heavyFrames": 73,
+                  "heavyMs": 39
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 227,
+                  "totalMs": 35,
+                  "maxMs": 2,
+                  "heavyFrames": 57,
+                  "heavyMs": 35
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 128,
+                  "totalMs": 32,
+                  "maxMs": 3,
+                  "heavyFrames": 30,
+                  "heavyMs": 32
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 268,
+                  "totalMs": 28,
+                  "maxMs": 2,
+                  "heavyFrames": 54,
+                  "heavyMs": 28
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 160,
+                  "totalMs": 19,
+                  "maxMs": 1,
+                  "heavyFrames": 33,
+                  "heavyMs": 19
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 110,
+                  "totalMs": 13,
+                  "maxMs": 2,
+                  "heavyFrames": 26,
+                  "heavyMs": 13
+                },
+                {
+                  "kind": "post:credit:canvas",
+                  "count": 260,
+                  "totalMs": 12,
+                  "maxMs": 1,
+                  "heavyFrames": 21,
+                  "heavyMs": 12
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 51,
+                  "totalMs": 8,
+                  "maxMs": 1,
+                  "heavyFrames": 9,
+                  "heavyMs": 8
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 128,
+                  "totalMs": 5,
+                  "maxMs": 1,
+                  "heavyFrames": 30,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 5,
+                  "maxMs": 1,
+                  "heavyFrames": 5,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 3,
+                  "maxMs": 1,
+                  "heavyFrames": 7,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "host-release",
+                  "count": 41,
+                  "totalMs": 3,
+                  "maxMs": 1,
+                  "heavyFrames": 4,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 50,
+                  "totalMs": 3,
+                  "maxMs": 1,
+                  "heavyFrames": 7,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 38,
+                  "totalMs": 2,
+                  "maxMs": 1,
+                  "heavyFrames": 5,
+                  "heavyMs": 2
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 38,
+                  "totalMs": 1,
+                  "maxMs": 1,
+                  "heavyFrames": 5,
+                  "heavyMs": 1
+                }
+              ],
+              "heavyFrames": 597,
+              "latency": {},
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 1,
+                "channelsCreated": 131,
+                "channelsReceived": 42,
+                "channelsAttached": 131,
+                "attachMs": {
+                  "count": 131,
+                  "p50": 2,
+                  "p95": 15,
+                  "p99": 63,
+                  "max": 148,
+                  "mean": 5.824
+                },
+                "signallingCalls": 6,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.457,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            }
+          }
+        },
+        "epochsTarget": 30,
+        "rolloversObserved": 30,
+        "startedAt": "2026-12-08T18:17:43.501Z",
+        "playMs": 378484,
+        "verdict": {
+          "passed": true,
+          "failures": []
+        },
+        "cpuSteal": {
+          "samples": 388,
+          "meanStealPct": 8.1696,
+          "p95StealPct": 25.43,
+          "maxStealPct": 31.78,
+          "meanIowaitPct": 0.4714,
+          "maxIowaitPct": 4.82,
+          "void": false
+        },
+        "stageDurationsMs": {
+          "seal": {
+            "p50": 1800,
+            "p95": 5200,
+            "p99": 6120,
+            "max": 6120
+          },
+          "adopt": {
+            "p50": 3700,
+            "p95": 9600,
+            "p99": 10491,
+            "max": 10491
+          },
+          "install": {
+            "p50": 1400,
+            "p95": 3700,
+            "p99": 4075,
+            "max": 4075
+          }
+        },
+        "frames": {
+          "creator": {
+            "count": 22804,
+            "p50": 17,
+            "p95": 19,
+            "p99": 23,
+            "max": 111,
+            "over50": 12
+          },
+          "member": {
+            "count": 22810,
+            "p50": 17,
+            "p95": 19,
+            "p99": 22,
+            "max": 192,
+            "over50": 10
+          }
+        },
+        "conservation": {
+          "rule": "every click produced a creator paint and the observer's 100 pixels equal the creator's",
+          "clicks": 1079,
+          "paintsShownOnCreator": 1079,
+          "clicksWithoutPaint": 0,
+          "unpaintedClicks": [],
+          "differingPixels": [],
+          "passed": true
+        },
+        "harnessBridgeViolations": [],
+        "pageErrors": [],
+        "issueOrClickMs": {
+          "creator": {
+            "p50": 2600,
+            "p95": 16857.8076171875
+          },
+          "member": null
+        },
+        "remoteRenderMs": {
+          "creatorToMember": {
+            "p50": 2900,
+            "p95": 19692.468017578125
+          },
+          "memberToCreator": null
+        }
+      },
+      "chat": {
+        "app": "chat",
+        "engine": "firefox",
+        "engineVersion": "159.0",
+        "roomWorker": {
+          "qualification": "per page frame from play start: library = the room worker bridge's main-thread work (worker message handling, less the Grid rendering it ran, plus posts); render = Grid's DOM rendering (projection, network panel, the transient frame). The page probe's RTC entry counts see no data channels in this mode (they are transferred to the worker).",
+          "roles": {
+            "creator": {
+              "libraryMsPerFrame": {
+                "count": 50933,
+                "p50": 0,
+                "p95": 1,
+                "p99": 1,
+                "max": 18,
+                "mean": 0.061
+              },
+              "renderMsPerFrame": {
+                "count": 50933,
+                "p50": 0,
+                "p95": 0,
+                "p99": 13,
+                "max": 156,
+                "mean": 0.423
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 50933,
+                "p50": 0,
+                "p95": 1,
+                "p99": 14,
+                "max": 156,
+                "mean": 0.484
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "post:host-result",
+                  "count": 13189,
+                  "totalMs": 745,
+                  "maxMs": 13,
+                  "heavyFrames": 1560,
+                  "heavyMs": 745
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 5719,
+                  "totalMs": 580,
+                  "maxMs": 6,
+                  "heavyFrames": 880,
+                  "heavyMs": 580
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 5000,
+                  "totalMs": 524,
+                  "maxMs": 6,
+                  "heavyFrames": 757,
+                  "heavyMs": 524
+                },
+                {
+                  "kind": "storage",
+                  "count": 4508,
+                  "totalMs": 519,
+                  "maxMs": 6,
+                  "heavyFrames": 629,
+                  "heavyMs": 519
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 3417,
+                  "totalMs": 208,
+                  "maxMs": 3,
+                  "heavyFrames": 392,
+                  "heavyMs": 208
+                },
+                {
+                  "kind": "stream:chat",
+                  "count": 657,
+                  "totalMs": 148,
+                  "maxMs": 5,
+                  "heavyFrames": 148,
+                  "heavyMs": 148
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 949,
+                  "totalMs": 105,
+                  "maxMs": 2,
+                  "heavyFrames": 204,
+                  "heavyMs": 105
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 773,
+                  "totalMs": 91,
+                  "maxMs": 6,
+                  "heavyFrames": 140,
+                  "heavyMs": 91
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 636,
+                  "totalMs": 80,
+                  "maxMs": 18,
+                  "heavyFrames": 95,
+                  "heavyMs": 80
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 88,
+                  "totalMs": 38,
+                  "maxMs": 3,
+                  "heavyFrames": 33,
+                  "heavyMs": 38
+                },
+                {
+                  "kind": "post:credit:chat",
+                  "count": 657,
+                  "totalMs": 36,
+                  "maxMs": 6,
+                  "heavyFrames": 115,
+                  "heavyMs": 36
+                },
+                {
+                  "kind": "result",
+                  "count": 119,
+                  "totalMs": 14,
+                  "maxMs": 1,
+                  "heavyFrames": 16,
+                  "heavyMs": 14
+                },
+                {
+                  "kind": "host-release",
+                  "count": 152,
+                  "totalMs": 9,
+                  "maxMs": 1,
+                  "heavyFrames": 15,
+                  "heavyMs": 9
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 178,
+                  "totalMs": 8,
+                  "maxMs": 1,
+                  "heavyFrames": 21,
+                  "heavyMs": 8
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 178,
+                  "totalMs": 5,
+                  "maxMs": 1,
+                  "heavyFrames": 21,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "post:call:send",
+                  "count": 119,
+                  "totalMs": 4,
+                  "maxMs": 1,
+                  "heavyFrames": 7,
+                  "heavyMs": 4
+                },
+                {
+                  "kind": "measure",
+                  "count": 119,
+                  "totalMs": 4,
+                  "maxMs": 1,
+                  "heavyFrames": 13,
+                  "heavyMs": 4
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 88,
+                  "totalMs": 2,
+                  "maxMs": 1,
+                  "heavyFrames": 33,
+                  "heavyMs": 2
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 2,
+                  "maxMs": 1,
+                  "heavyFrames": 3,
+                  "heavyMs": 2
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 2,
+                  "maxMs": 1,
+                  "heavyFrames": 2,
+                  "heavyMs": 2
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 27,
+                  "totalMs": 1,
+                  "maxMs": 1,
+                  "heavyFrames": 1,
+                  "heavyMs": 1
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 27,
+                  "totalMs": 1,
+                  "maxMs": 1,
+                  "heavyFrames": 3,
+                  "heavyMs": 1
+                }
+              ],
+              "heavyFrames": 2717,
+              "latency": {},
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 1,
+                "channelsCreated": 92,
+                "channelsReceived": 181,
+                "channelsAttached": 92,
+                "attachMs": {
+                  "count": 92,
+                  "p50": 11,
+                  "p95": 39,
+                  "p99": 85,
+                  "max": 85,
+                  "mean": 15.163
+                },
+                "signallingCalls": 6,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.314,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            },
+            "member": {
+              "libraryMsPerFrame": {
+                "count": 50464,
+                "p50": 0,
+                "p95": 0,
+                "p99": 1,
+                "max": 9,
+                "mean": 0.052
+              },
+              "renderMsPerFrame": {
+                "count": 50464,
+                "p50": 0,
+                "p95": 0,
+                "p99": 23,
+                "max": 194,
+                "mean": 0.475
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 50464,
+                "p50": 0,
+                "p95": 1,
+                "p99": 23,
+                "max": 194,
+                "mean": 0.527
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "post:host-result",
+                  "count": 7991,
+                  "totalMs": 586,
+                  "maxMs": 8,
+                  "heavyFrames": 1121,
+                  "heavyMs": 586
+                },
+                {
+                  "kind": "storage",
+                  "count": 4803,
+                  "totalMs": 501,
+                  "maxMs": 4,
+                  "heavyFrames": 585,
+                  "heavyMs": 501
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 2489,
+                  "totalMs": 307,
+                  "maxMs": 6,
+                  "heavyFrames": 488,
+                  "heavyMs": 307
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 2594,
+                  "totalMs": 293,
+                  "maxMs": 7,
+                  "heavyFrames": 467,
+                  "heavyMs": 293
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 6617,
+                  "totalMs": 257,
+                  "maxMs": 9,
+                  "heavyFrames": 394,
+                  "heavyMs": 257
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 1119,
+                  "totalMs": 164,
+                  "maxMs": 4,
+                  "heavyFrames": 234,
+                  "heavyMs": 164
+                },
+                {
+                  "kind": "stream:chat",
+                  "count": 726,
+                  "totalMs": 133,
+                  "maxMs": 7,
+                  "heavyFrames": 128,
+                  "heavyMs": 133
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 1170,
+                  "totalMs": 125,
+                  "maxMs": 4,
+                  "heavyFrames": 230,
+                  "heavyMs": 125
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 178,
+                  "totalMs": 80,
+                  "maxMs": 5,
+                  "heavyFrames": 67,
+                  "heavyMs": 80
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 455,
+                  "totalMs": 53,
+                  "maxMs": 4,
+                  "heavyFrames": 80,
+                  "heavyMs": 53
+                },
+                {
+                  "kind": "post:credit:chat",
+                  "count": 726,
+                  "totalMs": 44,
+                  "maxMs": 4,
+                  "heavyFrames": 93,
+                  "heavyMs": 44
+                },
+                {
+                  "kind": "post:call:send",
+                  "count": 219,
+                  "totalMs": 15,
+                  "maxMs": 4,
+                  "heavyFrames": 13,
+                  "heavyMs": 15
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 178,
+                  "totalMs": 14,
+                  "maxMs": 4,
+                  "heavyFrames": 67,
+                  "heavyMs": 14
+                },
+                {
+                  "kind": "result",
+                  "count": 219,
+                  "totalMs": 12,
+                  "maxMs": 2,
+                  "heavyFrames": 20,
+                  "heavyMs": 12
+                },
+                {
+                  "kind": "measure",
+                  "count": 219,
+                  "totalMs": 11,
+                  "maxMs": 2,
+                  "heavyFrames": 22,
+                  "heavyMs": 11
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 88,
+                  "totalMs": 6,
+                  "maxMs": 1,
+                  "heavyFrames": 12,
+                  "heavyMs": 6
+                },
+                {
+                  "kind": "host-release",
+                  "count": 133,
+                  "totalMs": 6,
+                  "maxMs": 1,
+                  "heavyFrames": 11,
+                  "heavyMs": 6
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 52,
+                  "totalMs": 6,
+                  "maxMs": 1,
+                  "heavyFrames": 7,
+                  "heavyMs": 6
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 5,
+                  "maxMs": 1,
+                  "heavyFrames": 7,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 52,
+                  "totalMs": 5,
+                  "maxMs": 1,
+                  "heavyFrames": 7,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 88,
+                  "totalMs": 3,
+                  "maxMs": 1,
+                  "heavyFrames": 12,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 3,
+                  "maxMs": 1,
+                  "heavyFrames": 4,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "post:credit:network",
+                  "count": 2,
+                  "totalMs": 1,
+                  "maxMs": 1,
+                  "heavyFrames": 1,
+                  "heavyMs": 1
+                },
+                {
+                  "kind": "post:credit:status",
+                  "count": 2,
+                  "totalMs": 0,
+                  "maxMs": 0,
+                  "heavyFrames": 1,
+                  "heavyMs": 0
+                }
+              ],
+              "heavyFrames": 2274,
+              "latency": {},
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 1,
+                "channelsCreated": 181,
+                "channelsReceived": 92,
+                "channelsAttached": 181,
+                "attachMs": {
+                  "count": 181,
+                  "p50": 6,
+                  "p95": 24,
+                  "p99": 36,
+                  "max": 191,
+                  "mean": 8.801
+                },
+                "signallingCalls": 6,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.314,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            }
+          }
+        },
+        "epochsTarget": 30,
+        "rolloversObserved": 30,
+        "startedAt": "2026-12-08T18:24:41.929Z",
+        "playMs": 868516,
+        "verdict": {
+          "passed": false,
+          "failures": [
+            "member longest heartbeat stall in rollover windows (ms): 708 > 560",
+            "member issues above 5000 ms in a rollover window: 28 > 0"
+          ]
+        },
+        "cpuSteal": {
+          "samples": 875,
+          "meanStealPct": 18.6984,
+          "p95StealPct": 32.05,
+          "maxStealPct": 45.47,
+          "meanIowaitPct": 0.5519,
+          "maxIowaitPct": 5.7,
+          "void": true
+        },
+        "stageDurationsMs": {
+          "seal": {
+            "p50": 5600,
+            "p95": 12707,
+            "p99": 12707,
+            "max": 12707
+          },
+          "adopt": {
+            "p50": 5200,
+            "p95": 12153,
+            "p99": 12153,
+            "max": 12153
+          },
+          "install": {
+            "p50": 5700,
+            "p95": 18062,
+            "p99": 18062,
+            "max": 18062
+          }
+        },
+        "frames": {
+          "creator": {
+            "count": 51089,
+            "p50": 17,
+            "p95": 23,
+            "p99": 45,
+            "max": 769,
+            "over50": 368
+          },
+          "member": {
+            "count": 50569,
+            "p50": 17,
+            "p95": 24,
+            "p99": 51,
+            "max": 775,
+            "over50": 509
+          }
+        },
+        "conservation": {
+          "rule": "every message either page sent is shown exactly once on both pages",
+          "onCreatorPage": {
+            "creatorMessages": 119,
+            "memberMessages": 219
+          },
+          "onMemberPage": {
+            "creatorMessages": 119,
+            "memberMessages": 219
+          },
+          "missingOnCreator": [],
+          "missingOnMember": [],
+          "duplicated": [],
+          "passed": true
+        },
+        "harnessBridgeViolations": [],
+        "pageErrors": [],
+        "issueOrClickMs": {
+          "creator": {
+            "p50": 3200,
+            "p95": 20196.549560546875
+          },
+          "member": {
+            "p50": 430,
+            "p95": 30811.1416015625
+          }
+        },
+        "remoteRenderMs": {
+          "creatorToMember": {
+            "p50": 5200,
+            "p95": 21311.990966796875
+          },
+          "memberToCreator": {
+            "p50": 42790.66015625,
+            "p95": 42790.66015625
+          }
+        }
+      },
+      "grid": {
+        "app": "grid",
+        "engine": "firefox",
+        "engineVersion": "159.0",
+        "roomWorker": {
+          "qualification": "per page frame from play start: library = the room worker bridge's main-thread work (worker message handling, less the Grid rendering it ran, plus posts); render = Grid's DOM rendering (projection, network panel, the transient frame). The page probe's RTC entry counts see no data channels in this mode (they are transferred to the worker).",
+          "roles": {
+            "creator": {
+              "libraryMsPerFrame": {
+                "count": 18951,
+                "p50": 0,
+                "p95": 1,
+                "p99": 2,
+                "max": 4,
+                "mean": 0.107
+              },
+              "renderMsPerFrame": {
+                "count": 18951,
+                "p50": 0,
+                "p95": 1,
+                "p99": 1,
+                "max": 3,
+                "mean": 0.071
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 18951,
+                "p50": 0,
+                "p95": 1,
+                "p99": 2,
+                "max": 4,
+                "mean": 0.178
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "stream:transient",
+                  "count": 5676,
+                  "totalMs": 476,
+                  "maxMs": 2,
+                  "heavyFrames": 881,
+                  "heavyMs": 476
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 4905,
+                  "totalMs": 336,
+                  "maxMs": 4,
+                  "heavyFrames": 784,
+                  "heavyMs": 336
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 11478,
+                  "totalMs": 316,
+                  "maxMs": 1,
+                  "heavyFrames": 1263,
+                  "heavyMs": 316
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 4279,
+                  "totalMs": 286,
+                  "maxMs": 2,
+                  "heavyFrames": 661,
+                  "heavyMs": 286
+                },
+                {
+                  "kind": "post:credit:transient",
+                  "count": 5676,
+                  "totalMs": 119,
+                  "maxMs": 1,
+                  "heavyFrames": 881,
+                  "heavyMs": 119
+                },
+                {
+                  "kind": "measure",
+                  "count": 3271,
+                  "totalMs": 90,
+                  "maxMs": 2,
+                  "heavyFrames": 522,
+                  "heavyMs": 90
+                },
+                {
+                  "kind": "post:send:move",
+                  "count": 3111,
+                  "totalMs": 84,
+                  "maxMs": 1,
+                  "heavyFrames": 469,
+                  "heavyMs": 84
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 895,
+                  "totalMs": 64,
+                  "maxMs": 1,
+                  "heavyFrames": 170,
+                  "heavyMs": 64
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 677,
+                  "totalMs": 58,
+                  "maxMs": 1,
+                  "heavyFrames": 145,
+                  "heavyMs": 58
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 1332,
+                  "totalMs": 57,
+                  "maxMs": 1,
+                  "heavyFrames": 177,
+                  "heavyMs": 57
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 609,
+                  "totalMs": 46,
+                  "maxMs": 1,
+                  "heavyFrames": 93,
+                  "heavyMs": 46
+                },
+                {
+                  "kind": "stream:projection",
+                  "count": 392,
+                  "totalMs": 38,
+                  "maxMs": 1,
+                  "heavyFrames": 80,
+                  "heavyMs": 38
+                },
+                {
+                  "kind": "result",
+                  "count": 160,
+                  "totalMs": 12,
+                  "maxMs": 1,
+                  "heavyFrames": 36,
+                  "heavyMs": 12
+                },
+                {
+                  "kind": "post:credit:projection",
+                  "count": 392,
+                  "totalMs": 9,
+                  "maxMs": 1,
+                  "heavyFrames": 63,
+                  "heavyMs": 9
+                },
+                {
+                  "kind": "post:call:placeBlock",
+                  "count": 160,
+                  "totalMs": 6,
+                  "maxMs": 1,
+                  "heavyFrames": 33,
+                  "heavyMs": 6
+                },
+                {
+                  "kind": "storage",
+                  "count": 33,
+                  "totalMs": 6,
+                  "maxMs": 2,
+                  "heavyFrames": 6,
+                  "heavyMs": 6
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 121,
+                  "totalMs": 5,
+                  "maxMs": 1,
+                  "heavyFrames": 16,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 31,
+                  "totalMs": 5,
+                  "maxMs": 1,
+                  "heavyFrames": 6,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 3,
+                  "maxMs": 1,
+                  "heavyFrames": 7,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 27,
+                  "totalMs": 3,
+                  "maxMs": 1,
+                  "heavyFrames": 5,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "host-release",
+                  "count": 57,
+                  "totalMs": 2,
+                  "maxMs": 1,
+                  "heavyFrames": 11,
+                  "heavyMs": 2
+                },
+                {
+                  "kind": "post:rtc:datachannel",
+                  "count": 121,
+                  "totalMs": 2,
+                  "maxMs": 1,
+                  "heavyFrames": 16,
+                  "heavyMs": 2
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 31,
+                  "totalMs": 2,
+                  "maxMs": 1,
+                  "heavyFrames": 6,
+                  "heavyMs": 2
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 2,
+                  "maxMs": 1,
+                  "heavyFrames": 5,
+                  "heavyMs": 2
+                }
+              ],
+              "heavyFrames": 1770,
+              "latency": {
+                "moveHop": {
+                  "count": 3111,
+                  "p50": 0,
+                  "p95": 261,
+                  "p99": 494,
+                  "max": 669,
+                  "mean": 28.357
+                },
+                "transientPacing": {
+                  "count": 5676,
+                  "p50": 0,
+                  "p95": 0,
+                  "p99": 8,
+                  "max": 366,
+                  "mean": 0.295
+                },
+                "transientHop": {
+                  "count": 5676,
+                  "p50": 1,
+                  "p95": 2,
+                  "p99": 3,
+                  "max": 7,
+                  "mean": 0.964
+                },
+                "transientFrameWait": {
+                  "count": 5240,
+                  "p50": 8,
+                  "p95": 16,
+                  "p99": 17,
+                  "max": 18,
+                  "mean": 8.131
+                }
+              },
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 2,
+                "channelsCreated": 36,
+                "channelsReceived": 126,
+                "channelsAttached": 36,
+                "attachMs": {
+                  "count": 36,
+                  "p50": 6,
+                  "p95": 25,
+                  "p99": 32,
+                  "max": 32,
+                  "mean": 8.389
+                },
+                "signallingCalls": 13,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.517,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            },
+            "member": {
+              "libraryMsPerFrame": {
+                "count": 18978,
+                "p50": 0,
+                "p95": 1,
+                "p99": 2,
+                "max": 4,
+                "mean": 0.09
+              },
+              "renderMsPerFrame": {
+                "count": 18978,
+                "p50": 0,
+                "p95": 1,
+                "p99": 2,
+                "max": 6,
+                "mean": 0.092
+              },
+              "libraryPlusRenderMsPerFrame": {
+                "count": 18978,
+                "p50": 0,
+                "p95": 1,
+                "p99": 2,
+                "max": 6,
+                "mean": 0.181
+              },
+              "framesDropped": 0,
+              "kinds": [
+                {
+                  "kind": "stream:transient",
+                  "count": 5800,
+                  "totalMs": 446,
+                  "maxMs": 2,
+                  "heavyFrames": 816,
+                  "heavyMs": 446
+                },
+                {
+                  "kind": "post:host-result",
+                  "count": 7207,
+                  "totalMs": 230,
+                  "maxMs": 2,
+                  "heavyFrames": 850,
+                  "heavyMs": 230
+                },
+                {
+                  "kind": "host-call:handle.readRetirementImage",
+                  "count": 2843,
+                  "totalMs": 200,
+                  "maxMs": 2,
+                  "heavyFrames": 535,
+                  "heavyMs": 200
+                },
+                {
+                  "kind": "host-call:handle.check",
+                  "count": 2315,
+                  "totalMs": 185,
+                  "maxMs": 2,
+                  "heavyFrames": 474,
+                  "heavyMs": 185
+                },
+                {
+                  "kind": "measure",
+                  "count": 3334,
+                  "totalMs": 112,
+                  "maxMs": 2,
+                  "heavyFrames": 516,
+                  "heavyMs": 112
+                },
+                {
+                  "kind": "post:credit:transient",
+                  "count": 5800,
+                  "totalMs": 103,
+                  "maxMs": 1,
+                  "heavyFrames": 816,
+                  "heavyMs": 103
+                },
+                {
+                  "kind": "post:send:move",
+                  "count": 3111,
+                  "totalMs": 100,
+                  "maxMs": 2,
+                  "heavyFrames": 477,
+                  "heavyMs": 100
+                },
+                {
+                  "kind": "host-call:handle.acquireNativeReadReservation",
+                  "count": 701,
+                  "totalMs": 65,
+                  "maxMs": 2,
+                  "heavyFrames": 146,
+                  "heavyMs": 65
+                },
+                {
+                  "kind": "stream:projection",
+                  "count": 678,
+                  "totalMs": 61,
+                  "maxMs": 1,
+                  "heavyFrames": 137,
+                  "heavyMs": 61
+                },
+                {
+                  "kind": "diagnostic",
+                  "count": 1239,
+                  "totalMs": 49,
+                  "maxMs": 2,
+                  "heavyFrames": 127,
+                  "heavyMs": 49
+                },
+                {
+                  "kind": "host-call:handle.release",
+                  "count": 751,
+                  "totalMs": 48,
+                  "maxMs": 1,
+                  "heavyFrames": 137,
+                  "heavyMs": 48
+                },
+                {
+                  "kind": "rtc:createDataChannel",
+                  "count": 122,
+                  "totalMs": 34,
+                  "maxMs": 1,
+                  "heavyFrames": 40,
+                  "heavyMs": 34
+                },
+                {
+                  "kind": "host-call:handle.read",
+                  "count": 438,
+                  "totalMs": 23,
+                  "maxMs": 1,
+                  "heavyFrames": 50,
+                  "heavyMs": 23
+                },
+                {
+                  "kind": "post:credit:projection",
+                  "count": 678,
+                  "totalMs": 12,
+                  "maxMs": 1,
+                  "heavyFrames": 99,
+                  "heavyMs": 12
+                },
+                {
+                  "kind": "post:rtc:channel",
+                  "count": 122,
+                  "totalMs": 8,
+                  "maxMs": 1,
+                  "heavyFrames": 40,
+                  "heavyMs": 8
+                },
+                {
+                  "kind": "host-release",
+                  "count": 58,
+                  "totalMs": 6,
+                  "maxMs": 2,
+                  "heavyFrames": 7,
+                  "heavyMs": 6
+                },
+                {
+                  "kind": "host-call:handle.begin",
+                  "count": 30,
+                  "totalMs": 6,
+                  "maxMs": 1,
+                  "heavyFrames": 9,
+                  "heavyMs": 6
+                },
+                {
+                  "kind": "result",
+                  "count": 223,
+                  "totalMs": 5,
+                  "maxMs": 1,
+                  "heavyFrames": 28,
+                  "heavyMs": 5
+                },
+                {
+                  "kind": "storage",
+                  "count": 33,
+                  "totalMs": 4,
+                  "maxMs": 1,
+                  "heavyFrames": 4,
+                  "heavyMs": 4
+                },
+                {
+                  "kind": "host-call:handle.commit",
+                  "count": 30,
+                  "totalMs": 3,
+                  "maxMs": 1,
+                  "heavyFrames": 7,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "host-call:handle.acquireRetirementControl",
+                  "count": 50,
+                  "totalMs": 3,
+                  "maxMs": 1,
+                  "heavyFrames": 10,
+                  "heavyMs": 3
+                },
+                {
+                  "kind": "host-call:handle.fenceDecision",
+                  "count": 50,
+                  "totalMs": 2,
+                  "maxMs": 1,
+                  "heavyFrames": 12,
+                  "heavyMs": 2
+                },
+                {
+                  "kind": "post:call:placeBlock",
+                  "count": 223,
+                  "totalMs": 1,
+                  "maxMs": 1,
+                  "heavyFrames": 29,
+                  "heavyMs": 1
+                },
+                {
+                  "kind": "post:rtc:state",
+                  "count": 31,
+                  "totalMs": 0,
+                  "maxMs": 0,
+                  "heavyFrames": 1,
+                  "heavyMs": 0
+                }
+              ],
+              "heavyFrames": 1474,
+              "latency": {
+                "moveHop": {
+                  "count": 3111,
+                  "p50": 1,
+                  "p95": 132,
+                  "p99": 357,
+                  "max": 488,
+                  "mean": 17.405
+                },
+                "transientPacing": {
+                  "count": 5800,
+                  "p50": 0,
+                  "p95": 0,
+                  "p99": 7,
+                  "max": 43,
+                  "mean": 0.164
+                },
+                "transientHop": {
+                  "count": 5800,
+                  "p50": 0,
+                  "p95": 1,
+                  "p99": 2,
+                  "max": 11,
+                  "mean": 0.323
+                },
+                "transientFrameWait": {
+                  "count": 5296,
+                  "p50": 8,
+                  "p95": 16,
+                  "p99": 17,
+                  "max": 19,
+                  "mean": 7.978
+                }
+              },
+              "libraryP99WithinHalfMs": false,
+              "dataChannels": {
+                "peerConnections": 2,
+                "channelsCreated": 127,
+                "channelsReceived": 36,
+                "channelsAttached": 127,
+                "attachMs": {
+                  "count": 127,
+                  "p50": 2,
+                  "p95": 9,
+                  "p99": 28,
+                  "max": 32,
+                  "mean": 3.087
+                },
+                "signallingCalls": 14,
+                "syntheticOpens": 0,
+                "channelsBridged": 0,
+                "opensPerSecondOverPlay": 0.52,
+                "qualification": "counts since the worker opened (join included); attachMs is createDataChannel in the worker to the page's transferred channel attaching (one page round trip per worker-created channel); received channels are transferred on arrival with no round trip"
+              }
+            }
+          }
+        },
+        "epochsTarget": 30,
+        "rolloversObserved": 31,
+        "startedAt": "2026-12-08T18:39:48.935Z",
+        "playMs": 313163,
+        "verdict": {
+          "passed": false,
+          "failures": [
+            "member issues above 5000 ms in a rollover window: 15 > 0"
+          ]
+        },
+        "cpuSteal": {
+          "samples": 358,
+          "meanStealPct": 0.9564,
+          "p95StealPct": 5.34,
+          "maxStealPct": 13.64,
+          "meanIowaitPct": 0.3227,
+          "maxIowaitPct": 3.11,
+          "void": false
+        },
+        "stageDurationsMs": {
+          "seal": {
+            "p50": 1600,
+            "p95": 2800,
+            "p99": 3050,
+            "max": 3050
+          },
+          "adopt": {
+            "p50": 2300,
+            "p95": 2900,
+            "p99": 3245,
+            "max": 3245
+          },
+          "install": {
+            "p50": 5000,
+            "p95": 7100,
+            "p99": 8767,
+            "max": 8767
+          }
+        },
+        "frames": {
+          "creator": {
+            "count": 19612,
+            "p50": 17,
+            "p95": 18,
+            "p99": 19,
+            "max": 41,
+            "over50": 0
+          },
+          "member": {
+            "count": 19612,
+            "p50": 17,
+            "p95": 18,
+            "p99": 19,
+            "max": 37,
+            "over50": 0
+          }
+        },
+        "conservation": {
+          "rule": "every block id's latest accepted placement (ids cycle through 32 per author) is present, identically, in both replicas; every placement call was accepted",
+          "placements": 383,
+          "placementsRefused": 0,
+          "expectedBlocks": 64,
+          "creatorBlocks": 64,
+          "memberBlocks": 64,
+          "missingInCreator": [],
+          "missingInMember": [],
+          "identical": true,
+          "passed": true
+        },
+        "harnessBridgeViolations": [],
+        "pageErrors": [],
+        "issueOrClickMs": {
+          "creator": {
+            "p50": 1600,
+            "p95": 4200
+          },
+          "member": {
+            "p50": 410,
+            "p95": 5200
+          }
+        },
+        "remoteRenderMs": {
+          "creatorToMember": {
+            "p50": 2200,
+            "p95": 5600
+          },
+          "memberToCreator": {
+            "p50": 64232.71044921875,
+            "p95": 64232.71044921875
+          }
+        },
+        "ephemeralMovement": {
+          "creatorToMember": {
+            "sent": 3111,
+            "shown": 2725,
+            "shownPct": 87.59,
+            "p50Ms": 16,
+            "p95Ms": 73,
+            "neverShown": 0
+          },
+          "memberToCreator": {
+            "sent": 3111,
+            "shown": 2728,
+            "shownPct": 87.69,
+            "p50Ms": 16,
+            "p95Ms": 75,
+            "neverShown": 0
+          },
+          "keyMismatch": 0
+        }
+      }
+    }
+  },
+  "leg3_threejs_arena_and_host_migration_e2e": {
+    "cpuSteal": {
+      "samples": 169,
+      "meanStealPct": 13.6878,
+      "p95StealPct": 26.36,
+      "maxStealPct": 30.24,
+      "meanIowaitPct": 0.0907,
+      "maxIowaitPct": 2.92,
+      "void": false
+    },
+    "specs": {
+      "hostMigrationBackup1of2Failover": {
+        "passed": false,
+        "functionalFailoverSucceeded": true,
+        "reason": "Transient console.error: drp::network ::connect:group AggregateError (same transient flake seen in c18 Run 1)",
+        "summary": {
+          "scenario": "3d-arena-backup-1of2-failover",
+          "preFailoverEpoch": 1,
+          "postFailoverEpoch": 2,
+          "postFailoverNextEpoch": 3,
+          "failoverCount": 1,
+          "failoverRound": 1,
+          "blocksAfterFailover": 5,
+          "screenshot": "/home/user/int7/examples/threejs-arena/e2e/screenshots/member-failover-3d.png"
+        }
+      },
+      "hostMigrationHandoff1of1": {
+        "passed": true,
+        "summary": null
+      },
+      "threejsArenaFullE2E": {
+        "passed": true,
+        "metrics": {
+          "mode": "worker",
+          "webgl": {
+            "creator": {
+              "width": 1280,
+              "height": 800,
+              "distinctColors": 108
+            },
+            "member": {
+              "width": 1280,
+              "height": 800,
+              "distinctColors": 106
+            }
+          },
+          "epoch": {
+            "creator": 1,
+            "member": 1
+          },
+          "rolloverMs": 3391.7,
+          "rolloverRebinds": {
+            "creator": 1,
+            "member": 1
+          },
+          "ephemeral": {
+            "creatorSent": 79,
+            "creatorReceived": 60,
+            "memberSent": 76,
+            "memberReceived": 60,
+            "creatorPulsesReceived": 2,
+            "memberPulsesReceived": 2,
+            "authorityMismatch": {
+              "creator": 0,
+              "member": 0
+            }
+          },
+          "durable": {
+            "authorSequenceBlocks": true,
+            "blocksConverged": 10,
+            "creatorIssueMs": [
+              100.9,
+              20.2,
+              51.1,
+              20.9
+            ],
+            "memberIssueMs": [
+              42.8,
+              19.6,
+              12.7,
+              46.3
+            ]
+          },
+          "errors": {
+            "creator": 0,
+            "member": 0
+          }
+        }
+      }
+    }
+  }
+}

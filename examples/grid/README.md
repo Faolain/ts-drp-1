@@ -104,15 +104,14 @@ grid id; in the other, paste it into **GRID ID** and click **JOIN**. Move with
 
 ## Verify
 
-Automated checks that confirm nodes converge to identical positions:
+These checks exercise the current Grid room API across replicas.
 
 ```bash
-# Cross-replica convergence property test (2D + 3D position maps; asserts every
-# replica ends with identical positions, frontier, and linearization)
-pnpm vitest run packages/object/tests/proptest/convergence.test.ts --coverage.enabled=false
+# Three nodes over local libp2p, including a Writer that rejoins after three rollovers
+pnpm exec vitest run tests/app-rollover-delivery-grid-native.test.ts --coverage.enabled=false
 
-# Real multi-node convergence over libp2p (identical serialized state across nodes)
-pnpm vitest run packages/node/tests/proptest/multi-node-convergence.test.ts --coverage.enabled=false
+# Successor delivery after zone migration
+pnpm exec vitest run tests/app-rollover-delivery-grid-migrated-native.test.ts --coverage.enabled=false
 
 # Modular grid browser end-to-end on Chromium + WebKit (no fixed bootstrap;
 # starts its own registries, delegated-routing fixture and operator-diverse relays)

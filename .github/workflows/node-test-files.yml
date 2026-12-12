@@ -1,0 +1,41 @@
+name: Node Test Files
+# The repository's `node:test` suites (tests/*.test.mts). They use `node:test`, not Vitest, so the root Vitest
+# config leaves them out and this workflow runs them with Node's own runner. They read built package output
+# (`dist/`), so the packages are built first.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  node-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - shell: bash
+        run: |
+          pnpm install --no-frozen-lockfile
+
+      - shell: bash
+        run: |
+          pnpm build
+
+      - shell: bash
+        run: |
+          pnpm exec playwright install --with-deps chromium
+
+      - shell: bash
+        run: |
+          node --import tsx --test tests/*.test.mts

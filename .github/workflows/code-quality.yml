@@ -7,17 +7,34 @@ on:
 
 jobs:
   quality:
-    name: Run linter
+    name: Run linter (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    # `eslint .` (type-aware rules over every package) peaked at 11.5 GB RSS on an 8-vCPU/16 GB box (2026-12-05); at
+    # node's default heap (~4 GB) it dies with a heap OOM (exit 134). One run took 9.5-11.8 min against this 10 min
+    # timeout, ~350 s of it in rules (import/no-cycle 31%, prettier 28%, typed promise rules 19%) and ~40 s parsing.
+    # The timeout is not raised: scripts/lint-shard.mjs runs `eslint .` as three rule shards on three runners
+    # (import/no-cycle; prettier/prettier; every other rule), which together report exactly what `eslint .` reports.
+    # Splitting files instead does not pay: one third of the files took 89% of the time (shared module-graph and
+    # type-checker work).
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [cycles, prettier, rest]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
           version: 10.24.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
       - shell: bash
         run: |
           pnpm install --no-frozen-lockfile
 
       - shell: bash
-        run: pnpm run lint
+        env:
+          NODE_OPTIONS: --max-old-space-size=12288
+        run: node scripts/lint-shard.mjs ${{ matrix.shard }}

@@ -55,20 +55,24 @@
 			"types": "./dist/src/serialization/index.d.ts",
 			"import": "./dist/src/serialization/index.js"
 		},
+		"./serialization/equality": {
+			"types": "./dist/src/serialization/equality.d.ts",
+			"import": "./dist/src/serialization/equality.js"
+		},
 		"./memory-benchmark": {
 			"types": "./dist/src/memory-benchmark/index.d.ts",
 			"import": "./dist/src/memory-benchmark/index.js"
 		}
 	},
 	"scripts": {
-		"build": "tsc -b tsconfig.build.json && node build.mjs",
+		"build": "drp-tsc -b tsconfig.build.json && node build.mjs",
 		"clean": "rm -rf dist/ node_modules/",
 		"cli": "tsx ./src/run.ts",
 		"prebuild": "node -p \"'export const VERSION = ' + JSON.stringify(require('./package.json').version) + ';'\" > src/version.ts",
-		"prepack": "tsc -b",
+		"prepack": "drp-tsc -b",
 		"test": "vitest",
-		"typecheck": "tsc --noEmit",
-		"watch": "tsc -b -w"
+		"typecheck": "drp-tsc --noEmit",
+		"watch": "drp-tsc -b -w"
 	},
 	"dependencies": {
 		"@msgpack/msgpack": "^3.0.1",

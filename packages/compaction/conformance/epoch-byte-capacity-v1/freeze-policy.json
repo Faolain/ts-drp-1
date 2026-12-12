@@ -1,0 +1,33 @@
+{
+	"schemaVersion": "ts-drp-compaction-epoch-byte-capacity-freeze-v1",
+	"profile": "compaction-epoch-byte-capacity-v1",
+	"checker": "check-freeze.mjs",
+	"workflow": ".github/workflows/compaction-epoch-byte-capacity.yml",
+	"protectedArtifacts": [
+		"packages/compaction/conformance/epoch-byte-capacity-v1/check-freeze.mjs",
+		"packages/compaction/conformance/epoch-byte-capacity-v1/freeze-policy.json",
+		"packages/compaction/conformance/epoch-byte-capacity-v1/profile.json",
+		"packages/compaction/conformance/epoch-byte-capacity-v1/spec.md",
+		".github/workflows/compaction-epoch-byte-capacity.yml",
+		"tests/compaction-epoch-byte-capacity-0p3.test.ts",
+		"tests/fixtures/phase-0p3-v3/epoch-byte-capacity-contract.json",
+		"tests/fixtures/phase-0p3-v3/controlled-epoch-byte-capacity.ts",
+		"tests/fixtures/phase-0p3-v3/public-entry-type-audit.ts",
+		"tests/fixtures/phase-0p3-v3/built-package-type-audit.ts",
+		"tests/fixtures/phase-0p3-v3/tsconfig.public-entry-audit.json",
+		"tests/fixtures/phase-0p3-v3/tsconfig.built-package-audit.json"
+	],
+	"checkerSha256": "2df2ac39097c326ffbf5e5fbdbe8758013824d1c6accf029b78cb06bc07ac55b",
+	"artifactSha256": {
+		"packages/compaction/conformance/epoch-byte-capacity-v1/profile.json": "1e381342bb6e249d5788efb38940780adb3d3aaa2f7ad90155bb14b3a662d3a0",
+		"packages/compaction/conformance/epoch-byte-capacity-v1/spec.md": "fba91d3af628a4a73368ba89f996ee0c36e74d4668f639bdb8704a7c7f557125",
+		".github/workflows/compaction-epoch-byte-capacity.yml": "0adc8887d20ca5edc5d3f3d4a4a877169545bf9c9708167c4b0135ecb6b3de23",
+		"tests/compaction-epoch-byte-capacity-0p3.test.ts": "dd8fa7777f1f5fbd7e1beecc4d20d9c65ef7233f2e2b95681256dae48b2aea90",
+		"tests/fixtures/phase-0p3-v3/epoch-byte-capacity-contract.json": "40e9d0042af097b85a20731a4712869808a73b81e18efdefa7cc3fc4eb6ed046",
+		"tests/fixtures/phase-0p3-v3/controlled-epoch-byte-capacity.ts": "65ff8e569209bfb2731f0870f2fcc269a36585eb8cc9eb0c0ac0cf448ce23964",
+		"tests/fixtures/phase-0p3-v3/public-entry-type-audit.ts": "117ce25e428e0dc7ee27d5afc2de6e7c619574fa9b29c6530f4d535beff50074",
+		"tests/fixtures/phase-0p3-v3/built-package-type-audit.ts": "20606a8d4b3618ac37f8a180e8e2938cae0eb21f2256715e610ef326214e8970",
+		"tests/fixtures/phase-0p3-v3/tsconfig.public-entry-audit.json": "87dc1234414739f55ea859c36569c4c3a7350a679c006237f2c0889198e30a5e",
+		"tests/fixtures/phase-0p3-v3/tsconfig.built-package-audit.json": "c00988ca6c0c5611de974da48f0d25eae568a442ef1d4757c5bb09da363498fe"
+	}
+}

@@ -1,0 +1,101 @@
+{
+	"schemaVersion": "ts-drp-governed-freeze-v1",
+	"gate": "protocol-v3-blueprint-artifact-profile",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 6,
+	"protected": {
+		".github/workflows/protocol-v3-blueprint-artifact-profile.yml": "a861eaff002e15f04ae1b48696815454efa1d043f9c9293b344349bcc411297b",
+		"docs/protocol/blueprint-artifact-profile-v3.json": "e1136cd9cb5d24ede01d888255a5914c333da6773e0c13ed31886bce457bfc4f",
+		"docs/protocol/blueprint-artifact-profile-v3.md": "1ffe2ccd8b5416f5d2d63af62f27a7963115247ff6bceebada0d2148022612ce",
+		"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json": "b43416db55a7908b30b045fe7344963bac2bccde555735390bc1d45420693886",
+		"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs": "63b853363f8e3680d0615d4d20a7a3d02fef52b3f2c21a185e68671f43aa2afc",
+		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
+		"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json": "a9231feff5e27a4852ea4672c89b6b5de94ed6ca6b588973052ab66428cb5434",
+		"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json": "fadbb2622c268023ee0c29ede03b1455f9aa65cd74d713349763698fb9d10fc9",
+		"tests/fixtures/phase-0j-b-v3/chat-blueprint.mjs": "69f15bd856d2aeb2970db15252ab2718fe00b1469f14dab90c91b5347cef758c",
+		"tests/fixtures/phase-0j-b-v3/public-entry-type-audit.ts": "16bb7100eef78791d6cf440dc122c8a7688cf166cd1afb5079f424c45d72c180",
+		"tests/fixtures/phase-0j-b-v3/tsconfig.public-entry-audit.json": "43e3bd46979761347514c75f80e28e6b15692aede6dfd71bdf8bbcb202f9e88a",
+		"tests/protocol-v3-blueprint-runtime-0j-b.test.ts": "a013e84774207f3d34b00bc8100ebfed7dece587acea04cf1df3eb23d7e9b9f2"
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": 186,
+			"paths": [
+				"docs/protocol/blueprint-artifact-profile-v3.json",
+				"docs/protocol/blueprint-artifact-profile-v3.md",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+				"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+				"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
+				"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json"
+			],
+			"reason": "Re-baseline: pins that were already stale on the merge base move to the bytes the tree has (frozen tuple, numeric v1 workflow/toolchain/opus RED/package pins and their mirrors)."
+		},
+		{
+			"version": 2,
+			"row": 187,
+			"paths": [
+				".github/workflows/protocol-v3-blueprint-artifact-profile.yml",
+				"docs/protocol/blueprint-artifact-profile-v3.json",
+				"docs/protocol/blueprint-artifact-profile-v3.md",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+				"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+				"packages/protocol-v3/scripts/governed-freeze.mjs",
+				"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
+				"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json",
+				"tests/fixtures/phase-0j-b-v3/chat-blueprint.mjs",
+				"tests/fixtures/phase-0j-b-v3/public-entry-type-audit.ts",
+				"tests/fixtures/phase-0j-b-v3/tsconfig.public-entry-audit.json",
+				"tests/protocol-v3-blueprint-runtime-0j-b.test.ts"
+			],
+			"reason": "Governed freeze gate adopted: the head checker runs, every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker)."
+		},
+		{
+			"version": 3,
+			"row": 183,
+			"paths": [
+				"docs/protocol/blueprint-artifact-profile-v3.json",
+				"docs/protocol/blueprint-artifact-profile-v3.md",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+				"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+				"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
+				"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json",
+				"tests/protocol-v3-blueprint-runtime-0j-b.test.ts"
+			],
+			"reason": "Shared-state runtime profile: the toolchain takes each artifact's runtime profile and the artifact profile lists ecmascript-2024-sync-shared-state-v1 (owner decisions #30, #32)."
+		},
+		{
+			"version": 4,
+			"row": 189,
+			"paths": [
+				"docs/protocol/blueprint-artifact-profile-v3.json",
+				"docs/protocol/blueprint-artifact-profile-v3.md",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+				"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+				"packages/protocol-v3/supplements/blueprint-artifact-profile-v1/profile.json",
+				"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json"
+			],
+			"reason": "Cascade of rows 189 and 190: the frozen tuple moves to checkpoint 2bd5457ea (freeze-policy-v3.json 54aa7e55..., protected-state digest 97f110b2..., 47 paths) and the closure re-pins the shas of the re-baselined protocol-v3 checker and policy and Ed25519 v1 policy, checker and vectors that it names; no artifact profile or numeric rule changes."
+		},
+		{
+			"version": 5,
+			"row": 190,
+			"paths": [
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+				"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+				"tests/fixtures/phase-0j-b-v3/blueprint-runtime-contract.json"
+			],
+			"reason": "Formatting only: prettier line breaks in the row 190 Ed25519 checker edits, with the digest cascade they cause (checker pins in the profile policies, the 0j-b contract and the artifact profile checker and policy). No rule changes."
+		},
+		{
+			"version": 6,
+			"row": 628,
+			"paths": [
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-artifact-profile-v1.json",
+				"packages/protocol-v3/scripts/check-blueprint-artifact-profile-freeze.mjs",
+				"tests/protocol-v3-blueprint-runtime-0j-b.test.ts"
+			],
+			"reason": "Use the workspace TypeScript 7 compiler for builds and declaration audits. Preserve the same public entry points, fixture inputs and assertions. Refresh the affected artifact and policy hashes."
+		}
+	]
+}

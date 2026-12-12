@@ -5,8 +5,96 @@ on:
   pull_request:
     branches: [main]
 jobs:
-  tests:
+  # Decision 189 pins the original grammar and registry fixtures. Run them in
+  # their original tree and verify all ten test files still match this checkout.
+  # The Protocol v3 Freeze workflow independently checks the current tree.
+  history:
+    name: Protocol v3 landing contracts
     permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: node scripts/test-protocol-v3-history.mjs
+
+  # The current suite runs as 28 shards. scripts/vitest-shard-sequencer.mjs
+  # packs the files by measured duration (scripts/vitest-shard-weights.json) and leaves out the long-test files,
+  # which the Long Tests workflow runs. Every shard uploads a blob report with its results and coverage.
+  tests:
+    name: tests (${{ matrix.shard }}/28)
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+    steps:
+      # Freeze successor tests read the committed predecessor trees.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - shell: bash
+        run: |
+          pnpm install --no-frozen-lockfile
+
+      # The sequencer assigns every cross-engine suite to shard 1.
+      - name: Install conformance browsers
+        if: matrix.shard == 1
+        shell: bash
+        run: |
+          pnpm exec playwright install --with-deps chromium firefox webkit
+
+      - shell: bash
+        env:
+          TEST_SHARD: ${{ matrix.shard }}/28
+        run: |
+          # Keep browser hooks, nested ESLint and the native install benchmark serial.
+          if [[ "$TEST_SHARD" == 1/* ]]; then
+            export VITEST_MIN_FORKS=1 VITEST_MAX_FORKS=1
+          fi
+          pnpm test
+
+      - name: Upload blob report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: blob-report-${{ matrix.shard }}
+          path: .vitest-reports/*
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # Merges every shard's blob: the merged run reports every shard's failures again and exits non-zero if any test
+  # failed, and writes the whole-suite coverage, which `pnpm run coverage` checks against the 70% line threshold.
+  # A shard that wrote no blob (cancelled or timed out) fails this job before the merge.
+  coverage:
+    needs: tests
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
       pull-requests: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -25,12 +113,27 @@ jobs:
         run: |
           pnpm install --no-frozen-lockfile
 
-      - shell: bash
-        run: |
-          pnpm test
+      - uses: actions/download-artifact@v4
+        with:
+          path: .vitest-reports
+          pattern: blob-report-*
+          merge-multiple: true
 
-      - shell: bash
+      - name: Every shard reported
+        shell: bash
+        run: |
+          test "$(find .vitest-reports -name 'blob-*-28.json' | wc -l)" -eq 28
+
+      - name: Merge shard reports
+        shell: bash
+        run: |
+          pnpm exec vitest --merge-reports
+
+      - name: Coverage threshold
+        if: ${{ !cancelled() }}
+        shell: bash
         run: |
           pnpm run coverage
       - name: "Report coverage"
+        if: ${{ !cancelled() }}
         uses: davelosert/vitest-coverage-report-action@v2

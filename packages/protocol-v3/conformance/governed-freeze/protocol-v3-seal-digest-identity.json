@@ -1,0 +1,49 @@
+{
+	"schemaVersion": "ts-drp-governed-freeze-v1",
+	"gate": "protocol-v3-seal-digest-identity",
+	"decisionLog": "docs/realtime-latency/README.md",
+	"version": 2,
+	"protected": {
+		".github/workflows/protocol-v3-seal-digest-identity.yml": "9ac80ddc4786393ceb906f3208c286db3a4609bb92be0c484cf5d690b65c9316",
+		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
+		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
+		"packages/protocol-v3/supplements/seal-digest-identity-v1/check-freeze.mjs": "1483d5d810369e70d9423c9928bad4670e7a39b0aba438c2d1eaf28e1564c23e",
+		"packages/protocol-v3/supplements/seal-digest-identity-v1/freeze-policy.json": "2b6c5e4398a7683460c3a8f3d885eaf5dac1465456d9c9168260fabad0c37e31",
+		"packages/protocol-v3/supplements/seal-digest-identity-v1/profile.json": "130e7322def1dd5f7e0caae9d77c7f7875a0e682f22f8ab025ab6c8e02f28bcf",
+		"packages/protocol-v3/supplements/seal-digest-identity-v1/schema.json": "81ec693a6ec6c6a397b89a52163ac4984787eb263f3af8351a956b999b1c0c20",
+		"packages/protocol-v3/supplements/seal-digest-identity-v1/spec.md": "9b4da9bbfdbf2b81c5b621312415b9a693a77828a53746bd4a1cd6707e2dc0bd",
+		"packages/protocol-v3/supplements/seal-digest-identity-v1/vectors.json": "394e838d75362aec66c65ddd5466639aec2afea07f331f919843157fd8a5c461",
+		"tests/fixtures/phase-5-v3/seal-digest-law-contract.json": "b100d48e34210e328b38ea0fa5d84a3e66d941e47c16cc2bea5d7101aa76a628",
+		"tests/phase-5a-seal-digest-law-red.test.ts": "bd3c0bb6cf1ff91f2ecff5718ff5e18336c383aeca23045d40a3133aa5109bbc"
+	},
+	"history": [
+		{
+			"version": 1,
+			"row": 194,
+			"paths": [
+				"packages/protocol-v3/supplements/seal-digest-identity-v1/check-freeze.mjs",
+				"packages/protocol-v3/supplements/seal-digest-identity-v1/freeze-policy.json",
+				"tests/fixtures/phase-5-v3/seal-digest-law-contract.json"
+			],
+			"reason": "Re-baseline: the RED contract's and the checker's base tuple re-pin registry-v1.json and its schema to the tree's bytes (stale since 0d6e38c21, 7a8b475c4, 261a23e04, ea4eb1582); the supplement policy re-pins the contract and the checker."
+		},
+		{
+			"version": 2,
+			"row": 194,
+			"paths": [
+				".github/workflows/protocol-v3-seal-digest-identity.yml",
+				"packages/protocol-v3/scripts/governed-freeze-job.mjs",
+				"packages/protocol-v3/scripts/governed-freeze.mjs",
+				"packages/protocol-v3/supplements/seal-digest-identity-v1/check-freeze.mjs",
+				"packages/protocol-v3/supplements/seal-digest-identity-v1/freeze-policy.json",
+				"packages/protocol-v3/supplements/seal-digest-identity-v1/profile.json",
+				"packages/protocol-v3/supplements/seal-digest-identity-v1/schema.json",
+				"packages/protocol-v3/supplements/seal-digest-identity-v1/spec.md",
+				"packages/protocol-v3/supplements/seal-digest-identity-v1/vectors.json",
+				"tests/fixtures/phase-5-v3/seal-digest-law-contract.json",
+				"tests/phase-5a-seal-digest-law-red.test.ts"
+			],
+			"reason": "Governed freeze gate adopted: the seal digest identity head checker runs after this policy, every protected file is pinned here, and every policy change cites a decision row (replaces the merge-base-pinned checker and its no-change transition rule)."
+		}
+	]
+}

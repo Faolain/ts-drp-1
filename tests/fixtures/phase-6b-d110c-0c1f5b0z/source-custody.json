@@ -1,0 +1,296 @@
+{
+	"whole": {
+		"packages/storage/src/index.ts": "36fb6e602fcf07752d02713ad2ba01628917e2c3efee6c3ec4c5776176881ab1",
+		"packages/storage/src/types.ts": "fba9149689ba9c748ef34a38e4d9ff6e20a0ef43e2cc65184f017d84789bc805",
+		"packages/storage/package.json": "9df46fd6ad332575667cb6ea599d6a809a688ec14c8ec2616350f90254ef4bc1",
+		"packages/storage-browser/src/index.ts": "fb78d479d1c0e71db7d105955c5fd24700dad1f1287927c4a29daaba777ab2e7",
+		"packages/storage-browser/src/maintenance.ts": "79f00d7206eb4d63ea41d77e73651496eb018315f1b90d47ebd088e5a4f393cd",
+		"packages/storage-browser/package.json": "8f99641a40fe12d82ee48dbb79b2b1abb7487f9623db75dbd508c9e5eac0430d",
+		"packages/storage-node/src/index.ts": "3048a62cce8e5519ccb3cfadc70f1bffbca1dde3dd9719a4d7d56b343d88cdc2",
+		"packages/storage-node/src/maintenance.ts": "d986835aee9bc908fe39e1b3842d306e8c903d1e0e3e4041137544801c37b80c",
+		"packages/storage-node/package.json": "afc0e8faa53e026005380dfdbcb2ea06caf61b6ed7cb52d506a742245af200a2",
+		"packages/storage-browser/src/internal/idb-adapter.ts": "6a91b3151e19b63912ded4ddf801a2daa3b768ee777c8f87ef5fd911ff123cf2",
+		"packages/storage-node/src/internal/create-scaffold.ts": "53a1ff7be36bf49709686252ed3c923a55cadf7091171006f56bedf71dc6e955",
+		"packages/issuance-store/src/maintenance.ts": "0ca9a13f9ffd569e12c970526e883c4e739129560f1ce9c4fbf032c2399d0448"
+	},
+	"spans": {
+		"packages/storage/src/maintenance.ts": [
+			{
+				"name": "AHE_RECLAMATION_LOCAL_ONLY_POLICY_DIGEST",
+				"sha256": "0fd38212484b0b4695d19f4aaf82002ea69e4c6bbf6fbf5f08dbe27dede1bf72"
+			},
+			{
+				"name": "AHE_RECLAMATION_ERROR_CODES",
+				"sha256": "1166e5f45318c189502ab96e83d2cba6df1f40123a500c851a131f515ab63d68"
+			},
+			{
+				"name": "AheReclamationErrorCode",
+				"sha256": "c356d24db09e67fdee6a8a548f1160f780703cde56c1e3d4f82cd21923c89cfe"
+			},
+			{
+				"name": "AheReclamationInput",
+				"sha256": "ce41d3e30f0bde8e1c361458b6b267f25a6b71972720fd42fd4c945daf224848"
+			},
+			{
+				"name": "AheReclamationReceipt",
+				"sha256": "bc251f43244d23b214205318fda43f61ca4d57628a4f06f684f2505baf102095"
+			},
+			{
+				"name": "AheReclamationMaintenance",
+				"sha256": "0f0f3abe879e838c4f1fdc57bae819884ccdff825945a0e9144eff4febe75c33"
+			},
+			{
+				"name": "AheReclamationPromotion",
+				"sha256": "72575a2f89ca2e663a48b6f725f3f7bf080537ed90ca45a996e301aa5bb57b5d"
+			},
+			{
+				"name": "AheReclamationBlobObservation",
+				"sha256": "25df6a6f2cbb210f11f21bbae9a38126ce6cc1ddb959b2bf82ab06a2fc7c3a6d"
+			},
+			{
+				"name": "AheReclamationSnapshot",
+				"sha256": "0882b958e017ce0682effd66963818e78926051ca6cfbd773b9163567a3c0bdd"
+			},
+			{
+				"name": "AheReclamationDecision",
+				"sha256": "e0f28f6c4c4c6eeaa4ed2654eb3d0882bb23a88aa2cd189ec06d8e1a57f4453e"
+			},
+			{
+				"name": "AheReclamationError",
+				"sha256": "23ee8b0333b6679f4e04d5ef33ad888aee78bfa7ee9416b748a98c88f74163cd"
+			},
+			{
+				"name": "failure",
+				"sha256": "ea019946f62d6b3780837e62da1e0960533bbcb415416b3fc8fc9c19dc223eff"
+			},
+			{
+				"name": "invalid",
+				"sha256": "0cb6bc7bee33963ded20d8a8239b7d50b53355133142a26551a33960b49d7312"
+			},
+			{
+				"name": "retry",
+				"sha256": "0ecce1cc937ab2a1459fab25d0fe6aec3e33c6bba109e37d484eb0e0086acede"
+			},
+			{
+				"name": "corrupt",
+				"sha256": "fd8a5dfb8a008fe10005433512f219cce54c7260e40ef0d1fa8e70fafd82eb20"
+			},
+			{
+				"name": "cloneHead",
+				"sha256": "d4ee1fb8c9d3e50158d3d7b873552c36e0aa7d3de9e780a3871083258137a787"
+			},
+			{
+				"name": "cloneGeneration",
+				"sha256": "d7c3392754b01bda94e1855a14afa2ae378681b5292ae1f80656a450c91ff294"
+			},
+			{
+				"name": "copyGenerationIds",
+				"sha256": "bc42f85c3b41c951189b17c6bf4c2eb4c58f6dbb13f94cd364f54316bf8997de"
+			},
+			{
+				"name": "copyRollbackIds",
+				"sha256": "7486b71cfd35c7af924c1ea65884b1b092b5c790833a4587262ccf9a575e2337"
+			},
+			{
+				"name": "captureAheReclamationInput",
+				"sha256": "6166d94a77bd03a8ac06a05b4ebd54566deb54e5e522a3ef1871b588f889b896"
+			},
+			{
+				"name": "generationKey",
+				"sha256": "2222a032279bb7614a434a93b3c6ca39c48419a431c9c094f7184b963fb7c150"
+			},
+			{
+				"name": "promotionKey",
+				"sha256": "6ab2750ede5c2cfe9b762790c8aeed3bc5300e7c87c525e5fb8945629a61f3f6"
+			},
+			{
+				"name": "copyPromotions",
+				"sha256": "bc1a2c968df489b71df6c9f40e044b87435db00a2b1a701bce38a8dde8b83973"
+			},
+			{
+				"name": "copyGenerations",
+				"sha256": "a9fd1a6a582e9dfde3857a73058b6c459b0b76cf1cdb6c845df9b70aa860162f"
+			},
+			{
+				"name": "copyBlobFacts",
+				"sha256": "bc3137b160f965b198db511da48075cef7fdf22d2b34cb69b06615b8af5d1bb1"
+			},
+			{
+				"name": "verifyPromotionsAndBlobs",
+				"sha256": "c8b1aa90065e5bc229668c7e3da513a8f1eb62df41c775f1801ce7788e2bc2a5"
+			},
+			{
+				"name": "parentMatches",
+				"sha256": "41f58bbe7ac56e5ff25ffeb4593658375797bc44604925d4df100202f07b7e69"
+			},
+			{
+				"name": "sameIds",
+				"sha256": "57a229a47a3efa603ae95a482777f4ffd05693a5e675e1c0157a9e138e03b372"
+			},
+			{
+				"name": "classifyAheReclamation",
+				"sha256": "347b9d592a731a0307d8a3b5b08e2c319af0a9654b75f4c13459ca001c3bf7d6"
+			},
+			{
+				"name": "createAheReclamationReceipt",
+				"sha256": "2bc49405f9932645af151bc0885ba12e20697316f5561b946a768b620d47e508"
+			},
+			{
+				"name": "createAheReclamationError",
+				"sha256": "4ccf049161cd982aa787298e1dd1860e2f1e1f8c5916b4c92b52d7c51454adf9"
+			}
+		],
+		"packages/storage-browser/src/internal/ahe-reclamation.ts": [
+			{
+				"name": "BrowserAheReclamationCrashEdge",
+				"sha256": "51df9f272fd95239ff7e5b77f1b4b950706122430a8f2a8f6ce55af7e0f0c01f"
+			},
+			{
+				"name": "BrowserAheReclamationCrashObserver",
+				"sha256": "6e78485bac3d18bdf3d39d0374610adeb193f5502faabad7a8a4f7eca22aa0df"
+			},
+			{
+				"name": "BrowserAheReclamationCountFault",
+				"sha256": "51250cc2973d3e1301b1bda10ab0d0ca1c24763391e5d4f156d5d253cab5c259"
+			},
+			{
+				"name": "BrowserAheReclamationLifecycle",
+				"sha256": "05e192ff24776cda5c3c0f595b83ede7f3446934f76be5f8860a912312abb97c"
+			},
+			{
+				"name": "TransactionOutcome",
+				"sha256": "35b1835cbff38e805d714ff258a3c2a3d365ad6c732a26b789ba09560d372780"
+			},
+			{
+				"name": "maintenanceByStore",
+				"sha256": "709f0bdcc0fc626a5bd5ac95e5297095ca307b06e99d5b4363c44944437b9db9"
+			},
+			{
+				"name": "crashObserverByStore",
+				"sha256": "ce442dc4e74ec6abb1b7f233e142453138a3cb04bced4c4ed5d8091ed4727065"
+			},
+			{
+				"name": "countFaultByStore",
+				"sha256": "bd2cc4a937ab06229227b315bffe1f54122d748231414a8b1422ad1550c93dd0"
+			},
+			{
+				"name": "rowProperty",
+				"sha256": "be675ff8506d840a6658f1cffd6a6c52fdd6dab43b1473247f531bbb27884932"
+			},
+			{
+				"name": "bytes",
+				"sha256": "af68c0b4286270b0890c53278f9a7b752bffd9c8f8bd675fc2f1d1ca7827b435"
+			},
+			{
+				"name": "requestValue",
+				"sha256": "6c6ffc5458b37e78fe820b0ac75e60f26e87b5a91a9429cdc436e4c511c8a350"
+			},
+			{
+				"name": "transactionOutcome",
+				"sha256": "3c9f7694c9e75cf8cbab923b84d9858eaeaa69ce972a90f61e97b1f56a45ab85"
+			},
+			{
+				"name": "abortIfActive",
+				"sha256": "870fbd4c7090c088d2f4a9c46ba8e63ce926460362f4166363260d1932843d8f"
+			},
+			{
+				"name": "expectKey",
+				"sha256": "575f9829487b67cb6534dd7f8d8869f64dd73d8ef1db07335495afa7ff775db6"
+			},
+			{
+				"name": "loadSnapshot",
+				"sha256": "b9376b26df9b73e7bdf01f3b61f76cb548365f35d2a84f6324ee7c0f465f0af6"
+			},
+			{
+				"name": "BrowserAheReclamationMaintenance",
+				"sha256": "834c3501cd6d97b4a42b9248394ad16815560f58ece3d1d4510b7d7837bf04f1"
+			},
+			{
+				"name": "browserAheReclamationMaintenanceForStore",
+				"sha256": "8e6412dddeff5b232f6d36d55deffe9c096b093ad4b6a0a27c7fc46c304486b0"
+			},
+			{
+				"name": "installBrowserAheReclamationCrashObserver",
+				"sha256": "a6fd179376e138b48f62328518d8986f343cfe75acd2d238b815352174750685"
+			},
+			{
+				"name": "installBrowserAheReclamationCountFault",
+				"sha256": "5ab2dcd3fcf035fd088a873f82d8d3bb8120ae8ffa2f53af1ab42caac8965021"
+			},
+			{
+				"name": "applyBrowserBoundedAheReclamation",
+				"sha256": "5f7b0aa3e55bb3fcf878f46a6bcccd21e3cd06b445e8c3db883a12be1de1dbf9"
+			}
+		],
+		"packages/storage-node/src/internal/ahe-reclamation.ts": [
+			{
+				"name": "NodeAheReclamationCrashEdge",
+				"sha256": "840ba5c62a361d0033f93a469f3f56666a3d11fa89cb70e70f88c476d5a914b7"
+			},
+			{
+				"name": "NodeAheReclamationCrashObserver",
+				"sha256": "16bccd3bce8bd1a309ef35a8fa905135b9190079e6324385926477aaa8940f81"
+			},
+			{
+				"name": "NodeAheReclamationCountFault",
+				"sha256": "1e48cfca070b9b2e6b183ef7b345c99cdf8b6d446f745bcfc0002941d74572b9"
+			},
+			{
+				"name": "Lifecycle",
+				"sha256": "732b3f8969c7961e40126f201d0033627e6caee01676f2b4690f221479f67777"
+			},
+			{
+				"name": "Row",
+				"sha256": "228cd751420adb30afddb42faca2cefd0265a23c5ce3671abb3c1898b7e30344"
+			},
+			{
+				"name": "maintenanceByStore",
+				"sha256": "709f0bdcc0fc626a5bd5ac95e5297095ca307b06e99d5b4363c44944437b9db9"
+			},
+			{
+				"name": "crashObserverByStore",
+				"sha256": "960dd1d5e592fc28eec9eb644c9f64788e4fcb8ea337efbd6d57a41a8525a34b"
+			},
+			{
+				"name": "countFaultByStore",
+				"sha256": "d402c77c9676d55c63a6d37c1c53828c4a7ce35f50b4cd46d8140df82f701374"
+			},
+			{
+				"name": "databaseBytes",
+				"sha256": "250bb5aa27ac5e020fd94648194824d72fdabb76a6de0d1e35952341eb8775e9"
+			},
+			{
+				"name": "loadSnapshot",
+				"sha256": "4f42436d0ba0e4c6da5c9394c30cc96638f36139bc8cccc2fbee6f8ab0ef5c24"
+			},
+			{
+				"name": "changed",
+				"sha256": "c9ae16e91a0c2366fb46d7b5049abe16c4d391513fecd02d9fc0aaf5b1670984"
+			},
+			{
+				"name": "expectCount",
+				"sha256": "e6f033425501bab1c3d5bb09abf5c0dab237ed365c9958c0ec0c252ec536c465"
+			},
+			{
+				"name": "NodeAheReclamationMaintenance",
+				"sha256": "bd63cb1e3b975d9edc4d8249921be8dd76381bee84107ed2dc490b99254425e7"
+			},
+			{
+				"name": "nodeAheReclamationMaintenanceForStore",
+				"sha256": "5792ac2eac09cda934b32f1a3f44a9ee6f39b21f297e373816a0972e60e5d2f2"
+			},
+			{
+				"name": "installNodeAheReclamationCrashObserver",
+				"sha256": "087a9424a702c83214e61f1cd9ce54e092cddbeb7be1981bdd58ddadf07f6b48"
+			},
+			{
+				"name": "installNodeAheReclamationCountFault",
+				"sha256": "aba2aff21d22de72387d1b3a9d42a73e8bb9407a04f80447f69e88dce209601a"
+			},
+			{
+				"name": "applyNodeBoundedAheReclamation",
+				"sha256": "c1a0e6b1708dff8f5c5e3204ac36cf3e00ba348d646218ae271b7a7cffd6dbd0"
+			}
+		]
+	}
+}

@@ -13,6 +13,10 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 10.24.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
       - shell: bash
         run: |
           pnpm install --no-frozen-lockfile
@@ -35,6 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
         example: ${{ fromJSON(needs.generate-matrix.outputs.examples) }}
     steps:
@@ -42,8 +47,21 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 10.24.0
-      - shell: bash
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - name: Install example dependencies
+        shell: bash
         run: |
-          pnpm install --no-frozen-lockfile
-          cd examples/${{ matrix.example }}
-          pnpm build
+          log="$RUNNER_TEMP/example-install.log"
+          if ! pnpm install --no-frozen-lockfile 2>&1 | tee "$log"; then
+            # A failed native download can leave pnpm's package directory incomplete.
+            grep -Fq 'node-datachannel install: prebuild-install warn install No prebuilt binaries found' "$log" || exit 1
+            grep -Fq 'node-datachannel install: Failed' "$log" || exit 1
+            sleep 5
+            pnpm install --no-frozen-lockfile --force
+          fi
+      - name: Build example
+        working-directory: examples/${{ matrix.example }}
+        run: pnpm build

@@ -1,6 +1,5 @@
 import type { DRPNetworkHostFactory } from "@ts-drp/network";
 import { DRPNetworkNode } from "@ts-drp/network";
-import { DRPNode } from "@ts-drp/node";
 import {
 	CIRCUIT_RELAY_V2_HOP_PROTOCOL,
 	Libp2pRelayClient,
@@ -9,10 +8,10 @@ import {
 	type RelayPolicyResult,
 } from "@ts-drp/relay-policy";
 import { attachNodeRouting, createAminoHostExtensions, createNodeRouting } from "@ts-drp/routing-node";
-import { ActionType, type IDRP, type ResolveConflictsType, SemanticsType, type Vertex } from "@ts-drp/types";
 import type { Libp2p } from "libp2p";
 import { describe, expect, it } from "vitest";
 
+import { DRPNode } from "../../node/src/index.js";
 import {
 	PublicOnlyNodePublisher,
 	type PublicOnlyNodePublisherError,
@@ -92,7 +91,14 @@ describe("PublicOnlyNodePublisher", () => {
 });
 
 it("proves one real DRP identity owns local Amino publication, a real relay listener, and the grid", async () => {
-	const dhtServer = await createNodeRouting({ allowInsecureWebSocketFixture: true, mode: "server", network: "local" });
+	// This topology has exactly one publisher. Finish after the server observes it,
+	// without walking an empty routing table for additional providers.
+	const dhtServer = await createNodeRouting({
+		allowInsecureWebSocketFixture: true,
+		limits: { maxResults: 1 },
+		mode: "server",
+		network: "local",
+	});
 	const relayNode = new DRPNode({
 		keychain_config: { private_key_seed: "public-only-publisher-relay" },
 		network_config: {
@@ -104,7 +110,7 @@ it("proves one real DRP identity owns local Amino publication, a real relay list
 	});
 	let host: Libp2p | undefined;
 	const hostFactory: DRPNetworkHostFactory = async (context) => {
-		host = await context.createHost(createAminoHostExtensions({ network: "local" }));
+		host = await context.createHost(createAminoHostExtensions({ mode: "client", network: "local" }));
 		return host;
 	};
 	const networkConfig = {
@@ -120,6 +126,7 @@ it("proves one real DRP identity owns local Amino publication, a real relay list
 	let relayClient: Libp2pRelayClient | undefined;
 	let relayPolicy: RelayPolicy | undefined;
 	const providerObservations: Array<{ addresses: readonly string[]; peerId: string }> = [];
+	let grid: ReturnType<DRPNode["openRoomNetwork"]> | undefined;
 	await relayNode.start();
 	try {
 		const relayNetwork = relayNode.networkNode;
@@ -151,14 +158,19 @@ it("proves one real DRP identity owns local Amino publication, a real relay list
 				}
 			},
 			node: {
-				createGrid: async (objectId): Promise<void> => {
-					await drp.createObject({ drp: new PublisherGrid(), id: objectId });
+				createGrid: (objectId): Promise<void> => {
+					expect(objectId).toBe("local-public-only-grid");
+					grid = drp.openRoomNetwork(objectId);
+					return Promise.resolve();
 				},
 				get peerId(): string {
 					return network.peerId;
 				},
 				start: (): Promise<void> => drp.start(),
-				stop: (): Promise<void> => drp.stop(),
+				stop: async (): Promise<void> => {
+					await grid?.close();
+					await drp.stop();
+				},
 			},
 			reserveRelay: async (queryKey, signal): ReturnType<PublicOnlyNodePublisherOptions["reserveRelay"]> => {
 				if (host === undefined) throw new Error("publisher host missing");
@@ -202,6 +214,8 @@ it("proves one real DRP identity owns local Amino publication, a real relay list
 			AbortSignal.timeout(12_000)
 		);
 		expect(result.peerId).toBe(network.peerId);
+		expect(grid?.networkNode).toBe(network);
+		expect(() => drp.openRoomNetwork("local-public-only-grid")).toThrow("already active");
 		expect(result.circuitAddress).toContain(`/p2p/${relayPeerId}/p2p-circuit`);
 		expect(result.relay.reservations).toHaveLength(1);
 		expect(providerObservations).toEqual(
@@ -291,12 +305,4 @@ function localRelayCandidate(peerId: string, address: string): RelayCandidate {
 			routingSource: "connected-peers",
 		},
 	};
-}
-
-class PublisherGrid implements IDRP {
-	semanticsType = SemanticsType.pair;
-
-	resolveConflicts(_vertices: Vertex[]): ResolveConflictsType {
-		return { action: ActionType.Nop };
-	}
 }
