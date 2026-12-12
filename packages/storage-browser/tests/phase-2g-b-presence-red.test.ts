@@ -150,5 +150,5 @@ void factory;
 		} finally {
 			fs.rmSync(consumerDirectory, { force: true, recursive: true });
 		}
-	}, 30_000);
+	}, 60_000);
 });

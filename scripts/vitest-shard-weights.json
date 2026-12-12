@@ -370,7 +370,7 @@
 		"packages/storage-browser/tests/asset-server-controls.test.ts": 0.1,
 		"packages/storage-browser/tests/browser-idb-tx-collapse.test.ts": 0.1,
 		"packages/storage-browser/tests/cleanup-authority-corrective-red.test.ts": 0,
-		"packages/storage-browser/tests/corrective-clean-checkout-red.test.ts": 122,
+		"packages/storage-browser/tests/corrective-clean-checkout-red.test.ts": 336.8,
 		"packages/storage-browser/tests/corrective-failure-finalization-red.test.ts": 0,
 		"packages/storage-browser/tests/corrective-persisted-artifacts-red.test.ts": 0,
 		"packages/storage-browser/tests/counted-range-visit.test.ts": 0.2,
