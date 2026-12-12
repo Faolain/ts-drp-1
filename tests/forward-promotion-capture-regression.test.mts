@@ -1,16 +1,17 @@
+import { capturePromotionBytes, promotionByteLength } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { capturePromotionBytes, promotionByteLength } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
-import { openCreatorForwardPromotion } from "../packages/node/src/internal/creator-transition-advance.js";
-import { createCreatorClosedRollbackProofAccounting } from "../packages/node/src/internal/creator-closed-rollback-data.js";
-import { makeChain } from "./fixtures/forward-promotion/reference.mjs";
+
 import { makePromotion } from "./fixtures/forward-promotion/promotion.mjs";
+import { makeChain } from "./fixtures/forward-promotion/reference.mjs";
+import { createCreatorClosedRollbackProofAccounting } from "../packages/node/src/internal/creator-closed-rollback-data.js";
+import { openCreatorForwardPromotion } from "../packages/node/src/internal/creator-transition-advance.js";
 
 for (const [brand, carrier] of [
 	["Uint8ClampedArray", new Uint8ClampedArray([1, 2])],
 	["Uint16Array", new Uint16Array([257, 258])],
 ] as const)
-	test(`capture refuses re-prototyped ${brand} before charge or element conversion`, () => {
+	void test(`capture refuses re-prototyped ${brand} before charge or element conversion`, () => {
 		Object.setPrototypeOf(carrier, Uint8Array.prototype);
 		let charges = 0;
 		const captured = capturePromotionBytes(carrier, 65_536, () => {
@@ -22,7 +23,7 @@ for (const [brand, carrier] of [
 		assert.equal(promotionByteLength(carrier, 65_536), undefined);
 	});
 
-test("bounded byte capture does not enumerate a per-index property roster", () => {
+void test("bounded byte capture does not enumerate a per-index property roster", () => {
 	const source = new Uint8Array(262_144);
 	source[0] = 7;
 	source[source.length - 1] = 11;
@@ -30,7 +31,7 @@ test("bounded byte capture does not enumerate a per-index property roster", () =
 	let indexedRosters = 0;
 	let copied: Uint8Array | undefined;
 	// Isolated unit mechanism instrumentation, not heap/crash/native telemetry.
-	Reflect.ownKeys = (target) => {
+	Reflect.ownKeys = (target): (string | symbol)[] => {
 		if (target === source) indexedRosters++;
 		return ownKeys(target);
 	};
@@ -48,10 +49,10 @@ test("bounded byte capture does not enumerate a per-index property roster", () =
 	assert.equal(copied.at(-1), 11);
 });
 
-test("genuine full-span capture detaches exact bytes and never invokes caller shadows during accounting", () => {
+void test("genuine full-span capture detaches exact bytes and never invokes caller shadows during accounting", () => {
 	const source = new Uint8Array([1, 2, 3, 4]);
 	let getters = 0;
-	const shadow = () => {
+	const shadow = (): never => {
 		getters++;
 		throw new Error("caller byte shadow invoked");
 	};
@@ -76,7 +77,7 @@ test("genuine full-span capture detaches exact bytes and never invokes caller sh
 	assert.equal(accounting.chargedBytes, 4);
 });
 
-test("intrinsic capture keeps full-span and backing exclusions", () => {
+void test("intrinsic capture keeps full-span and backing exclusions", () => {
 	assert.equal(capturePromotionBytes(new Uint8Array(new ArrayBuffer(4), 1, 3), 4), undefined);
 	assert.equal(capturePromotionBytes(new Uint8Array(new ArrayBuffer(4), 0, 3), 4), undefined);
 	assert.equal(capturePromotionBytes(new Uint8Array(new SharedArrayBuffer(4)), 4), undefined);
@@ -89,7 +90,7 @@ test("intrinsic capture keeps full-span and backing exclusions", () => {
 	assert.equal(capturePromotionBytes(new Foreign(4), 4), undefined);
 });
 
-test(
+void test(
 	"genuine Node promotion refuses a foreign-brand current ACL with genuine canonical contents",
 	async () => {
 		const fixture = makePromotion(await makeChain("settlement"), 1);

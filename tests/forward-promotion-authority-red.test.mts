@@ -1,57 +1,59 @@
-import assert from "node:assert/strict";
-import { before, test } from "node:test";
-import { readFileSync } from "node:fs";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical } from "@ts-drp/canonical";
-import * as protocol from "@ts-drp/protocol-v3/creator-close";
-import * as seal from "@ts-drp/protocol-v3/seal";
-import { openCreatorCheckpointTrust } from "@ts-drp/protocol-v3/creator-checkpoint";
-import { CREATOR_AUTHOR_ISSUANCE_FRONTIERS_GENESIS_SENTINEL } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
 import {
-	signSealRegisteredDigest,
-	signCreatorAnchorRequest,
 	createRecoverableFinalitySigner,
+	signCreatorAnchorRequest,
+	signSealRegisteredDigest,
 } from "@ts-drp/keychain/finality";
+import { CREATOR_AUTHOR_ISSUANCE_FRONTIERS_GENESIS_SENTINEL } from "@ts-drp/protocol-v3/creator-author-issuance-frontiers";
+import { openCreatorCheckpointTrust } from "@ts-drp/protocol-v3/creator-checkpoint";
+import * as protocol from "@ts-drp/protocol-v3/creator-close";
 import {
 	bindCreatorAnchorSigningRequest,
 	type CreatorAnchorSigningRequest,
 } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
 import { bindSealSigningRequest } from "@ts-drp/protocol-v3/internal/seal-signing-request";
+import * as seal from "@ts-drp/protocol-v3/seal";
 import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
-import * as transition from "../packages/node/src/internal/creator-transition-advance.js";
-import { createCreatorClosedRollbackProofAccounting } from "../packages/node/src/internal/creator-closed-rollback-data.js";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { before, test } from "node:test";
+
 import {
-	validateCreatorSnapshotData,
-	creatorSnapshotProjectionMatches,
-} from "../packages/node/src/internal/creator-snapshot-data.js";
+	actualUnion,
+	corrupt,
+	type Edits,
+	makePromotion,
+	type PromotionFixture,
+	proofBytes,
+	replaceCandidate,
+	source,
+} from "./fixtures/forward-promotion/promotion.mjs";
 import {
+	acl,
+	author,
+	candidate,
+	type Candidate,
+	type Chain,
+	closeResult,
+	closure,
+	digest,
 	makeChain,
 	record,
-	candidate,
-	closure,
-	signControl,
-	author,
 	removedAuthor,
-	acl,
-	digest,
-	seed,
-	unhex,
-	type Chain,
 	type Representation,
-	closeResult,
+	seed,
+	signControl,
+	type Step,
+	unhex,
 } from "./fixtures/forward-promotion/reference.mjs";
-import {
-	makePromotion,
-	source,
-	replaceCandidate,
-	corrupt,
-	actualUnion,
-	proofBytes,
-	type PromotionFixture,
-	type Edits,
-} from "./fixtures/forward-promotion/promotion.mjs";
-
 import { nativePremise } from "./fixtures/signing-admission.js";
+import { createCreatorClosedRollbackProofAccounting } from "../packages/node/src/internal/creator-closed-rollback-data.js";
+import {
+	creatorSnapshotProjectionMatches,
+	validateCreatorSnapshotData,
+} from "../packages/node/src/internal/creator-snapshot-data.js";
+import * as transition from "../packages/node/src/internal/creator-transition-advance.js";
 
 const forms: Representation[] = ["settlement", "aggregate-retirement", "retirement-only"];
 const chains = new Map<Representation, Chain>();
@@ -63,7 +65,13 @@ before(
 	},
 	{ timeout: 90_000 }
 );
-const chain = (form: Representation = "settlement"): Chain => chains.get(form)!;
+function required<T>(value: T | undefined): T {
+	assert(value !== undefined, "missing reference fixture value");
+	return value;
+}
+const chain = (form: Representation = "settlement"): Chain => required(chains.get(form));
+const step = (index: number, owner: Chain = chain()): Step => required(owner.steps[index]);
+const control = (index: number, owner: Chain = chain()): Candidate => required(step(index, owner).controls[0]);
 const fixture = (form: Representation = "settlement", epoch: 1 | 2 = 1, edits: Edits = {}): PromotionFixture =>
 	makePromotion(chain(form), epoch, edits);
 type Result = {
@@ -126,7 +134,7 @@ function accepted(f: PromotionFixture, input: unknown = f.input): object {
 	return r.promotion;
 }
 
-test("G1 reference prerequisite: genuine two profiles/three forms and both sources; no promotion export required", () => {
+void test("G1 reference prerequisite: genuine two profiles/three forms and both sources; no promotion export required", () => {
 	for (const form of forms)
 		for (const e of [1, 2] as const) {
 			const f = fixture(form, e);
@@ -159,7 +167,7 @@ test("G1 reference prerequisite: genuine two profiles/three forms and both sourc
 				f.forwardPromotion.source.manifestRef.digest,
 				candidate(f.historical.snapshot.exactCanonicalManifestBytes).ref.digest
 			);
-			for (const s of [chain(form).steps[1]!, chain(form).steps[2]!]) {
+			for (const s of [step(1, chain(form)), step(2, chain(form))]) {
 				const material = closure([s.successorRecord, s.cut, s.qc, s.closedAcl, ...s.controls]);
 				assert(
 					transition.openCreatorTransitionClosedCutEvidence({
@@ -183,11 +191,11 @@ test("G1 reference prerequisite: genuine two profiles/three forms and both sourc
 });
 for (const form of forms)
 	for (const e of [1, 2] as const)
-		test(`G1 whole pure opening ${form} C${e} to operational N4`, { timeout: 90_000 }, () => {
+		void test(`G1 whole pure opening ${form} C${e} to operational N4`, { timeout: 90_000 }, () => {
 			accepted(fixture(form, e));
 		});
 
-test("G2 genuine governed promotion signing branch is distinct and whole-Cut-bound", async () => {
+void test("G2 genuine governed promotion signing branch is distinct and whole-Cut-bound", async () => {
 	const f = fixture(),
 		signer = await createRecoverableFinalitySigner({ seed: Uint8Array.from(seed) });
 	const prepared = api(protocol, "prepareCreatorForwardPromotion")(f.preparationInput);
@@ -290,16 +298,16 @@ for (const [name, edits] of [
 	["signed archive policy substitution", { anchor: { archiveIndexRoot: "f".repeat(64) } }],
 	["signed profile substitution", { anchor: { profileDigest: "f".repeat(64) } }],
 ] as const)
-	test(`G2 fresh genuine QC/signature cannot grant ${name}`, () => {
+	void test(`G2 fresh genuine QC/signature cannot grant ${name}`, () => {
 		const changed: Edits =
 			name === "old controls as current roster"
 				? {
-						roles: { currentControlRefs: chain().steps[1]!.controls.map((c) => [String(record(c.bytes).kind), c.ref]) },
+						roles: { currentControlRefs: step(1).controls.map((c) => [String(record(c.bytes).kind), c.ref]) },
 					}
 				: edits;
 		refusal(fixture("settlement", 1, changed));
 	});
-test("G2 old ordinary QC and altered anchor signature cannot authorize promotion", () => {
+void test("G2 old ordinary QC and altered anchor signature cannot authorize promotion", () => {
 	const f = fixture();
 	refusal(f, { ...f.input, proposed: replaceCandidate(f.input.proposed, f.qc, f.current.qc) });
 	const r = record(f.nextRecord.bytes),
@@ -309,7 +317,7 @@ test("G2 old ordinary QC and altered anchor signature cannot authorize promotion
 	refusal(f, { ...f.input, proposed: replaceCandidate(f.input.proposed, f.nextRecord, replacement) });
 	refusal(f, { ...f.input, administratorSignature: new Uint8Array(64), selectedSourceEpoch: 1 });
 });
-test("G2 old QC is genuinely valid but commits the ordinary value, not the new decision (no promotion API)", () => {
+void test("G2 old QC is genuinely valid but commits the ordinary value, not the new decision (no promotion API)", () => {
 	const f = fixture(),
 		old = seal.verifySealQC({ authority: f.authority, exactCanonicalQcBytes: f.current.qc.bytes });
 	assert(old.ok);
@@ -326,11 +334,11 @@ for (const [name, edits] of [
 	["nonadjacent source epoch", { source: { closedEpoch: 0 } }],
 	["source signed successor identity", { source: { successorAnchorDigest: "f".repeat(64) } }],
 ] as const)
-	test(`G3 reference-signed refusal ${name}`, () => {
+	void test(`G3 reference-signed refusal ${name}`, () => {
 		refusal(fixture("settlement", 1, edits));
 	});
 for (const name of ["manifest domain", "manifest length", "QC length", "Cut length"] as const)
-	test(`G3 exact single reference killer: ${name}`, () => {
+	void test(`G3 exact single reference killer: ${name}`, () => {
 		const baseline = fixture(),
 			s = baseline.forwardPromotion.source;
 		const changed =
@@ -343,19 +351,19 @@ for (const name of ["manifest domain", "manifest length", "QC length", "Cut leng
 						: { cutRef: { ...s.cutRef, byteLength: s.cutRef.byteLength + 1 } };
 		refusal(fixture("settlement", 1, { source: changed }));
 	});
-test("G3 genuine same-pin signed fork cannot replace the adjacent predecessor source", async () => {
+void test("G3 genuine same-pin signed fork cannot replace the adjacent predecessor source", async () => {
 	const fork = await makeChain("settlement", true),
-		s = fork.steps[1]!,
+		s = step(1, fork),
 		f = fixture("settlement", 1, { source: source(fork, s) });
 	assert.equal(fork.pin, f.chain.pin);
 	assert.notEqual(s.successorTrust.currentAnchorDigest, f.historical.successorTrust.currentAnchorDigest);
-	const predecessor = closure([s.successorRecord, s.cut, s.qc, s.closedAcl, fork.steps[2]!.closedAcl, ...s.controls]);
+	const predecessor = closure([s.successorRecord, s.cut, s.qc, s.closedAcl, step(2, fork).closedAcl, ...s.controls]);
 	const historicalSnapshots = f.input.historicalSnapshots.map((h) =>
 		h.closedEpoch === 1 ? { closedEpoch: 1, ...s.snapshot, originalAnchorEnvelope: null } : h
 	);
 	refusal(f, { ...f.input, predecessor, historicalSnapshots });
 });
-test("G3 pin, floor/pending, actual snapshot scope/bytes and retirement anchor bind independently", () => {
+void test("G3 pin, floor/pending, actual snapshot scope/bytes and retirement anchor bind independently", () => {
 	const f = fixture();
 	refusal(f, { ...f.input, currentTrust: { ...f.input.currentTrust } });
 	refusal(f, {
@@ -386,7 +394,7 @@ test("G3 pin, floor/pending, actual snapshot scope/bytes and retirement anchor b
 	refusal(f, {
 		...f.input,
 		historicalSnapshots: f.input.historicalSnapshots.map((s) =>
-			s.closedEpoch === 1 ? { ...s, ...chain().steps[2]!.snapshot } : s
+			s.closedEpoch === 1 ? { ...s, ...step(2).snapshot } : s
 		),
 	});
 	refusal(f, { ...f.input, predecessor: f.input.current });
@@ -399,19 +407,19 @@ test("G3 pin, floor/pending, actual snapshot scope/bytes and retirement anchor b
 		...retired.input,
 		historicalSnapshots: retired.input.historicalSnapshots.map((s) => ({
 			...s,
-			originalAnchorEnvelope: retired.input.historicalSnapshots[0]!.originalAnchorEnvelope,
+			originalAnchorEnvelope: required(retired.input.historicalSnapshots[0]).originalAnchorEnvelope,
 		})),
 	});
 });
-test("G3 repaired old ACL occurrence/source digest cannot overrule the genuine old signed control", () => {
-	const old = chain().steps[1]!.closedAcl,
+void test("G3 repaired old ACL occurrence/source digest cannot overrule the genuine old signed control", () => {
+	const old = step(1).closedAcl,
 		changed = candidate(acl(1, false, true));
 	const f = fixture("settlement", 1, { source: { closedAclDigest: digest("ts-drp/latched-acl/v3", changed.bytes) } });
 	refusal(f, { ...f.input, predecessor: replaceCandidate(f.input.predecessor, old, changed) });
 });
 
-test("G4 current-derived ACL/new admission control prerequisite (no promotion API)", () => {
-	const prior = chain().steps[2]!.controls[0]!;
+void test("G4 current-derived ACL/new admission control prerequisite (no promotion API)", () => {
+	const prior = control(2);
 	const advance = {
 		currentAcl: JSON.parse(JSON.stringify(record(acl(3, false, true)))),
 		successorAcl: JSON.parse(JSON.stringify(record(acl(4, true, true)))),
@@ -435,20 +443,20 @@ test("G4 current-derived ACL/new admission control prerequisite (no promotion AP
 			false
 		);
 });
-test("G4 current-derived terminal/frontier/prior-control law, not historical replay", () => {
+void test("G4 current-derived terminal/frontier/prior-control law, not historical replay", () => {
 	const f = fixture(),
-		prior = record(chain().steps[2]!.controls[0]!.bytes);
+		prior = record(control(2).bytes);
 	assert.deepEqual(f.forwardPromotion.roles.frontiers, [[author, 0, 3]]);
 	assert.deepEqual(prior.frontiers, [[author, 0, 2]]);
-	assert.equal(record(f.controls[0]!.bytes).priorCheckpointDigest, chain().steps[2]!.controls[0]!.ref.digest);
+	assert.equal(record(required(f.controls[0]).bytes).priorCheckpointDigest, control(2).ref.digest);
 	accepted(f);
 	refusal(fixture("settlement", 1, { roles: { frontiers: [[author, 0, 1]] } }));
 	refusal(fixture("settlement", 1, { roles: { frontiers: [[author, 4, null]] } }));
-	refusal(fixture("settlement", 1, { control: { priorCheckpointDigest: chain().steps[1]!.controls[0]!.ref.digest } }));
+	refusal(fixture("settlement", 1, { control: { priorCheckpointDigest: control(1).ref.digest } }));
 	refusal(fixture("aggregate-retirement", 1, { roles: { frontiers: [[author, 1]] } }));
 	refusal(
 		fixture("aggregate-retirement", 1, {
-			control: { priorRetirementCandidateDigest: chain("aggregate-retirement").steps[1]!.controls[0]!.ref.digest },
+			control: { priorRetirementCandidateDigest: control(1, chain("aggregate-retirement")).ref.digest },
 		})
 	);
 	const currentAcl = JSON.parse(JSON.stringify(record(acl(3, false, true)))),
@@ -457,7 +465,7 @@ test("G4 current-derived terminal/frontier/prior-control law, not historical rep
 		currentAcl,
 		successorAcl,
 		predecessor: {
-			candidateDigest: chain().steps[2]!.controls[0]!.ref.digest,
+			candidateDigest: control(2).ref.digest,
 			closedEpoch: 2,
 			successorEpoch: 3,
 			frontiers: [[author, 0, 2]],
@@ -466,7 +474,7 @@ test("G4 current-derived terminal/frontier/prior-control law, not historical rep
 			closedEpoch: 3,
 			successorEpoch: 4,
 			priorCheckpointKind: "settled-v1",
-			priorCheckpointDigest: chain().steps[2]!.controls[0]!.ref.digest,
+			priorCheckpointDigest: control(2).ref.digest,
 			frontiers: [author, removedAuthor].sort().map((a) => (a === author ? [a, 0, 3] : [a, 4, null])),
 		},
 	};
@@ -483,7 +491,7 @@ test("G4 current-derived terminal/frontier/prior-control law, not historical rep
 	assert.equal((decision as Record<string, unknown>).install, undefined);
 	assert.equal((decision as Record<string, unknown>).issuanceStore, undefined);
 });
-test("G4 reintroduced grant receives N4 admission, never its historical admission", () => {
+void test("G4 reintroduced grant receives N4 admission, never its historical admission", () => {
 	const vector = [author, removedAuthor].sort().map((a) => (a === author ? [a, 0, 3] : [a, 4, null]));
 	const good = fixture("settlement", 1, { authorizedAcl: acl(4, true, true), roles: { frontiers: vector } });
 	const bad = fixture("settlement", 1, {
@@ -505,15 +513,15 @@ test("G4 reintroduced grant receives N4 admission, never its historical admissio
 function aggregateOutputMutants(
 	current: PromotionFixture["input"]["current"],
 	proposed: PromotionFixture["input"]["proposed"]
-) {
+): { missing: transition.CreatorTransitionClosure; sentinel: transition.CreatorTransitionClosure; reset: Candidate } {
 	const kind = "drp-creator-author-issuance-frontiers-state";
 	const existing = current.candidates.filter((c) => record(c.bytes).kind === kind);
 	const outputs = proposed.candidates.filter((c) => record(c.bytes).kind === kind);
 	assert.equal(existing.length, 1);
 	assert.equal(outputs.length, 1);
-	const aggregate = outputs[0]!,
+	const aggregate = required(outputs[0]),
 		original = record(aggregate.bytes);
-	assert.equal(original.priorAggregateCandidateDigest, existing[0]!.ref.digest);
+	assert.equal(original.priorAggregateCandidateDigest, required(existing[0]).ref.digest);
 	const reset = candidate(
 		signControl({ ...original, priorAggregateCandidateDigest: CREATOR_AUTHOR_ISSUANCE_FRONTIERS_GENESIS_SENTINEL })
 	);
@@ -534,12 +542,12 @@ function aggregateOutputMutants(
 	}
 	return { missing, sentinel, reset };
 }
-test("G4 aggregate continuity mutant construction and ordinary controls (no promotion API)", () => {
+void test("G4 aggregate continuity mutant construction and ordinary controls (no promotion API)", () => {
 	const f = fixture("aggregate-retirement"),
 		s = f.current;
 	const proposed = closure([s.successorRecord, s.cut, s.qc, s.closedAcl, ...s.controls]);
 	const changed = aggregateOutputMutants(f.input.current, proposed);
-	const inspect = (p: typeof proposed) =>
+	const inspect = (p: typeof proposed): ReturnType<typeof transition.inspectCreatorTransitionAdvance> =>
 		transition.inspectCreatorTransitionAdvance({
 			current: f.input.current,
 			currentTrust: s.currentTrust,
@@ -563,17 +571,17 @@ test("G4 aggregate continuity mutant construction and ordinary controls (no prom
 	);
 	assert.equal(initial.length, 1);
 	assert.equal(
-		record(initial[0]!.bytes).priorAggregateCandidateDigest,
+		record(required(initial[0]).bytes).priorAggregateCandidateDigest,
 		CREATOR_AUTHOR_ISSUANCE_FRONTIERS_GENESIS_SENTINEL
 	);
 	aggregateOutputMutants(f.input.current, f.input.proposed);
 });
-test("G4 legacy forward output requires its proposed aggregate", () => {
+void test("G4 legacy forward output requires its proposed aggregate", () => {
 	const f = fixture("aggregate-retirement"),
 		changed = aggregateOutputMutants(f.input.current, f.input.proposed);
 	refusal(f, { ...f.input, proposed: changed.missing });
 });
-test("G4 legacy forward output cannot reset an existing aggregate to genesis", () => {
+void test("G4 legacy forward output cannot reset an existing aggregate to genesis", () => {
 	const f = fixture("aggregate-retirement"),
 		changed = aggregateOutputMutants(f.input.current, f.input.proposed);
 	refusal(f, { ...f.input, proposed: changed.sentinel });
@@ -595,12 +603,12 @@ function forbiddenAclCarriers(f: PromotionFixture): Uint8Array[] {
 	assert.equal(offset.byteOffset, 1);
 	return carriers;
 }
-test("G5 forbidden carrier construction preserves genuine canonical ACL contents (no promotion API)", () => {
+void test("G5 forbidden carrier construction preserves genuine canonical ACL contents (no promotion API)", () => {
 	const f = fixture();
 	for (const bytes of forbiddenAclCarriers(f)) assert.deepEqual(record(bytes), record(f.input.currentAclBytes));
 });
 
-test("G5 intrinsic records/carriers are fail-closed before accessors, decoding or allocation", () => {
+void test("G5 intrinsic records/carriers are fail-closed before accessors, decoding or allocation", () => {
 	const f = fixture(),
 		carriers = forbiddenAclCarriers(f);
 	let gets = 0;
@@ -655,24 +663,34 @@ test("G5 intrinsic records/carriers are fail-closed before accessors, decoding o
 	});
 	refusal(fixture("settlement", 1, { promotion: { padding: new Uint8Array(65536) } }));
 });
-function boundaryFixture() {
+function addCandidates(
+	current: transition.CreatorTransitionClosure,
+	additions: readonly Candidate[]
+): transition.CreatorTransitionClosure {
+	return closure([...current.candidates, ...additions]);
+}
+function boundaryFixture(): {
+	wide: PromotionFixture;
+	currentPadding: Candidate;
+	oldPadding: Candidate;
+	oldLength: number;
+	boundary: PromotionFixture["input"];
+} {
 	const wide = wideFixture,
 		base = actualUnion(proofBytes(wide));
 	const currentPadding = candidate(new Uint8Array(65536).fill(0x81));
 	const oldLength = 262144 - base - currentPadding.bytes.length;
 	assert(oldLength > 0 && oldLength < 65536);
 	const oldPadding = candidate(new Uint8Array(oldLength).fill(0x82));
-	const add = (c: typeof wide.input.current, additions: readonly (typeof oldPadding)[]) =>
-		closure([...c.candidates, ...additions]);
 	const boundary = {
 		...wide.input,
-		current: add(wide.input.current, [currentPadding]),
-		predecessor: add(wide.input.predecessor, [oldPadding]),
-		proposed: add(wide.input.proposed, [currentPadding]),
+		current: addCandidates(wide.input.current, [currentPadding]),
+		predecessor: addCandidates(wide.input.predecessor, [oldPadding]),
+		proposed: addCandidates(wide.input.proposed, [currentPadding]),
 	};
 	return { wide, currentPadding, oldPadding, oldLength, boundary };
 }
-test("G5 genuine exact-U twin construction and inherited ordinary classification (no promotion API)", () => {
+void test("G5 genuine exact-U twin construction and inherited ordinary classification (no promotion API)", () => {
 	const { wide, currentPadding, oldPadding, boundary } = boundaryFixture();
 	const ledger = createCreatorClosedRollbackProofAccounting([]);
 	for (const b of proofBytes(wide).concat([currentPadding.bytes, oldPadding.bytes])) assert(ledger.charge(b));
@@ -683,7 +701,7 @@ test("G5 genuine exact-U twin construction and inherited ordinary classification
 	assert.equal(ledger.chargedBytes, LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes);
 	assert(ledger.charge(Uint8Array.from(fill)));
 	assert.equal(ledger.charge(Uint8Array.of(0x84)), false);
-	const s = wide.chain.steps[3]!,
+	const s = step(3, wide.chain),
 		ordinaryProposed = closure([s.successorRecord, s.cut, s.qc, s.closedAcl, ...s.controls, currentPadding]);
 	const ordinary = transition.inspectCreatorTransitionAdvance({
 		current: boundary.current,
@@ -709,7 +727,7 @@ test("G5 genuine exact-U twin construction and inherited ordinary classification
 		})
 	);
 });
-test("G5 one actual-equality ordinary-proof ledger; duplicate bytes discount, unequal bytes do not", () => {
+void test("G5 one actual-equality ordinary-proof ledger; duplicate bytes discount, unequal bytes do not", () => {
 	assert.deepEqual(AHE_BOUNDED_READ_LIMITS, {
 		maxObjectGenerations: 7,
 		maxHeadBytes: 3326,
@@ -733,13 +751,11 @@ test("G5 one actual-equality ordinary-proof ledger; duplicate bytes discount, un
 	assert(!ledger.charge(new Uint8Array([0xee])));
 	assert.equal(ledger.chargedBytes, LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes);
 	const duplicate = candidate(new Uint8Array(60000).fill(0xab));
-	const add = (c: typeof f.input.current, additions: readonly (typeof duplicate)[]) =>
-		closure([...c.candidates, ...additions]);
 	accepted(f, {
 		...f.input,
-		current: add(f.input.current, [duplicate]),
-		predecessor: add(f.input.predecessor, [duplicate]),
-		proposed: add(f.input.proposed, [duplicate]),
+		current: addCandidates(f.input.current, [duplicate]),
+		predecessor: addCandidates(f.input.predecessor, [duplicate]),
+		proposed: addCandidates(f.input.proposed, [duplicate]),
 	});
 	const { wide, currentPadding, oldPadding, oldLength, boundary } = boundaryFixture();
 	const boundaryUnion = proofBytes(wide).concat([currentPadding.bytes, oldPadding.bytes]);
@@ -751,18 +767,18 @@ test("G5 one actual-equality ordinary-proof ledger; duplicate bytes discount, un
 	// Both sides of the former ordinary proof limit fit within the current limit.
 	const oneMore = candidate(new Uint8Array(oldLength + 1).fill(0x82));
 	assert.equal(actualUnion(proofBytes(wide).concat([currentPadding.bytes, oneMore.bytes])), 262145);
-	accepted(wide, { ...boundary, predecessor: add(wide.input.predecessor, [oneMore]) });
+	accepted(wide, { ...boundary, predecessor: addCandidates(wide.input.predecessor, [oneMore]) });
 	const oversizedBlob = candidate(new Uint8Array(AHE_BOUNDED_READ_LIMITS.maxBlobBytes + 1).fill(0x82));
-	refusal(f, { ...f.input, current: add(f.input.current, [oversizedBlob]) });
+	refusal(f, { ...f.input, current: addCandidates(f.input.current, [oversizedBlob]) });
 	const tooMany = Array.from({ length: 3 }, (_, i) => candidate(new Uint8Array([i + 90])));
-	refusal(f, { ...f.input, current: add(f.input.current, tooMany) });
+	refusal(f, { ...f.input, current: addCandidates(f.input.current, tooMany) });
 });
 
-test("G6 unchanged ordinary close/checkpoint/current-derived controls and old/fork/gap refusal", () => {
+void test("G6 unchanged ordinary close/checkpoint/current-derived controls and old/fork/gap refusal", () => {
 	for (const form of forms) {
 		const c = chain(form),
-			s = c.steps[3]!,
-			prior = c.steps[2]!;
+			s = step(3, c),
+			prior = step(2, c);
 		const checkpoint = openCreatorCheckpointTrust({
 			detachedGenesisSignature: record(c.genesis.bytes).detachedCurrentAnchorSignature,
 			exactCanonicalGenesisAnchorPreimageBytes: record(c.genesis.bytes).exactCanonicalCurrentAnchorPreimageBytes,
