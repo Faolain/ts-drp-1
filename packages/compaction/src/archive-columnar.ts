@@ -1,10 +1,20 @@
 import { sha256 as nobleSha256 } from "@noble/hashes/sha2";
-import { compareBytes, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { decodeCanonicalExactness } from "@ts-drp/canonical/exact";
+import {
+	CanonicalDecodingError,
+	type CanonicalLimits,
+	compareBytes,
+	encodeCanonical,
+	hashDomain,
+} from "@ts-drp/canonical";
+import { decodeCanonicalExactness, scanCanonicalFieldSlices } from "@ts-drp/canonical/exact";
 import { vertexCanonicalBytes } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 
 import { copyExactByteCarrier } from "./exact-byte-carrier.js";
-import { deflateRawWasm, packColumnarArchiveSegmentWasm } from "./wasm-accelerator/index.js";
+import {
+	deflateRawWasm,
+	digestReconstructedVertexWasm,
+	packColumnarArchiveSegmentWasm,
+} from "./wasm-accelerator/index.js";
 
 /** Archive segment schema version (`1` = legacy canonical v1 default, `2` = Automerge-style columnar `drp-columnar-v1`). */
 export type ArchiveSchemaVersion = 1 | 2;
@@ -64,6 +74,7 @@ const KEY_AUTHOR_SEQUENCE = encodeCanonical("authorSequence");
 const KEY_SETTLEMENT_SOURCE = encodeCanonical("settlementSource");
 const VAL_KIND_VERTEX = encodeCanonical("drp-vertex");
 const VAL_PROTOCOL_MAJOR_3 = encodeCanonical(3);
+const TAG_INTEGER = 0x03;
 const TAG_ARRAY = 0x07;
 const TAG_OBJECT = 0x08;
 
@@ -202,7 +213,7 @@ function resolveVertexSha256(): ResolvedVertexSha256 {
 	return resolvedVertexSha256;
 }
 
-function hashVertexPreimageHex(preimage: Uint8Array): string {
+function hashVertexPreimageHex(preimage: Uint8Array, forcePureFallback = false): string {
 	const { oneshotHex, createHash } = resolveVertexSha256();
 	if (oneshotHex !== null) {
 		const total = VERTEX_DOMAIN_PREFIX.byteLength + 8 + preimage.byteLength;
@@ -224,6 +235,8 @@ function hashVertexPreimageHex(preimage: Uint8Array): string {
 		h.update(preimage);
 		return h.digest("hex");
 	}
+	const fastDigest = forcePureFallback ? null : digestReconstructedVertexWasm(preimage);
+	if (fastDigest !== null) return fastDigest;
 	const h = nobleSha256.create();
 	h.update(VERTEX_DOMAIN_PREFIX);
 	U64_VIEW.setUint32(0, Math.floor(preimage.byteLength / 0x1_0000_0000), false);
@@ -366,6 +379,15 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
 	};
 
 	const decodeSymbol = (table: HuffmanTable): number => {
+		if (table === FIXED_DIST_TABLE) return FIXED_DIST_LOOKUP[readBits(5)];
+		if (table === FIXED_LIT_TABLE && bytePos + 1 < input.byteLength) {
+			// Peek two bytes. Only consume the matched code, never the next
+			// block header or a trailing byte. Keep the original tail path.
+			const lookahead = bitBuf | ((input[bytePos] | (input[bytePos + 1] << 8)) << bitCount);
+			const symbol = FIXED_LIT_LOOKUP[lookahead & 511];
+			readBits(FIXED_LIT_BITS[symbol]);
+			return symbol;
+		}
 		let code = 0;
 		let first = 0;
 		let index = 0;
@@ -476,6 +498,11 @@ export function inflateRawBoundedPure(input: Uint8Array, maxDecompressedBytes: n
 					if (dist > outPos) throw new TypeError("RFC 1951 back-reference exceeds output history");
 					ensureCapacity(outPos + matchLen);
 					let src = outPos - dist;
+					if (matchLen >= 16 && matchLen <= dist) {
+						out.copyWithin(outPos, src, src + matchLen);
+						outPos += matchLen;
+						continue;
+					}
 					for (let k = 0; k < matchLen; k++) {
 						out[outPos++] = out[src++];
 					}
@@ -522,8 +549,15 @@ const FIXED_LIT_BITS = new Uint8Array(288);
 })();
 
 const FIXED_DIST_CODES = new Uint8Array(30);
+const FIXED_LIT_LOOKUP = new Uint16Array(512);
+const FIXED_DIST_LOOKUP = new Uint8Array(32);
 ((): void => {
 	for (let i = 0; i < 30; i++) FIXED_DIST_CODES[i] = reverseBits(i, 5);
+	for (let sym = 0; sym < 32; sym++) FIXED_DIST_LOOKUP[reverseBits(sym, 5)] = sym;
+	for (let sym = 0; sym < 288; sym++) {
+		const step = 1 << FIXED_LIT_BITS[sym];
+		for (let i = FIXED_LIT_CODES[sym]; i < 512; i += step) FIXED_LIT_LOOKUP[i] = sym;
+	}
 })();
 
 function deflateRawStoredPure(input: Uint8Array): Uint8Array {
@@ -877,12 +911,22 @@ class ByteReader {
 	}
 
 	readVaruint(): number {
+		const byte = this.#buf[this.#pos];
+		if (byte < 128) {
+			this.#pos++;
+			return byte;
+		}
 		const bi = this.readVaruintBigInt();
 		if (bi > MAX_SAFE_BIGINT) throw new RangeError("varuint exceeds MAX_SAFE_INTEGER");
 		return Number(bi);
 	}
 
 	readZigZag(): number {
+		const byte = this.#buf[this.#pos];
+		if (byte < 128) {
+			this.#pos++;
+			return (byte >>> 1) ^ -(byte & 1);
+		}
 		const u = this.readVaruintBigInt();
 		const signed = (u & BI_ONE) === BI_ZERO ? u >> BI_ONE : -((u + BI_ONE) >> BI_ONE);
 		if (signed < -MAX_SAFE_BIGINT || signed > MAX_SAFE_BIGINT) {
@@ -1017,8 +1061,10 @@ function assembleCanonicalVertexBytes(
 		settlementSourceBytes: Uint8Array | null;
 	}>
 ): Uint8Array {
-	const encLogicalTime = encodeCanonical(input.logicalTime);
-	const encAuthorSeq = encodeCanonical(input.authorSequence);
+	// Both are checked non-negative safe integers. Multiplying by 2 is exact
+	// even when the result exceeds MAX_SAFE_INTEGER since it is always even.
+	const encodedTime = input.logicalTime * 2;
+	const encodedSeq = input.authorSequence * 2;
 	const fieldCount = input.settlementSourceBytes !== null ? 11 : 10;
 	const depCount = input.dependencies.length;
 	const depArrayHeaderLen = 1 + varuintWidth(depCount);
@@ -1041,14 +1087,16 @@ function assembleCanonicalVertexBytes(
 		KEY_OPERATION.byteLength +
 		input.opBytes.byteLength +
 		KEY_LOGICAL_TIME.byteLength +
-		encLogicalTime.byteLength +
+		1 +
+		varuintWidth(encodedTime) +
 		KEY_DEPENDENCIES.byteLength +
 		depArrayHeaderLen +
 		depItemsLen +
 		KEY_PROTOCOL_MAJOR.byteLength +
 		VAL_PROTOCOL_MAJOR_3.byteLength +
 		KEY_AUTHOR_SEQUENCE.byteLength +
-		encAuthorSeq.byteLength;
+		1 +
+		varuintWidth(encodedSeq);
 	if (input.settlementSourceBytes !== null) {
 		total += KEY_SETTLEMENT_SOURCE.byteLength + input.settlementSourceBytes.byteLength;
 	}
@@ -1090,8 +1138,8 @@ function assembleCanonicalVertexBytes(
 
 	out.set(KEY_LOGICAL_TIME, p);
 	p += KEY_LOGICAL_TIME.byteLength;
-	out.set(encLogicalTime, p);
-	p += encLogicalTime.byteLength;
+	out[p++] = TAG_INTEGER;
+	p = writeVaruintToArray(encodedTime, out, p);
 
 	out.set(KEY_DEPENDENCIES, p);
 	p += KEY_DEPENDENCIES.byteLength;
@@ -1113,8 +1161,8 @@ function assembleCanonicalVertexBytes(
 
 	out.set(KEY_AUTHOR_SEQUENCE, p);
 	p += KEY_AUTHOR_SEQUENCE.byteLength;
-	out.set(encAuthorSeq, p);
-	p += encAuthorSeq.byteLength;
+	out[p++] = TAG_INTEGER;
+	p = writeVaruintToArray(encodedSeq, out, p);
 
 	if (input.settlementSourceBytes !== null) {
 		out.set(KEY_SETTLEMENT_SOURCE, p);
@@ -1234,7 +1282,7 @@ export function encodeColumnarArchiveSegmentChunks(
 		if (sig.byteLength !== 64) {
 			throw new TypeError("columnar archive detachedSignature must be 64 bytes");
 		}
-		if (hashVertexPreimageHex(preimage) !== rec.vertexDigest) {
+		if (hashVertexPreimageHex(preimage, forcePureFallback) !== rec.vertexDigest) {
 			throw new TypeError("columnar archive vertexDigest does not match preimage");
 		}
 		signatureChunk.set(sig, i * 64);
@@ -1458,6 +1506,29 @@ export function encodeColumnarArchiveSegmentChunks(
 		signatureChunk,
 		uncompressedContentBytes: uncompressedBody.byteLength,
 	});
+}
+
+const NO_FIELDS: readonly string[] = Object.freeze([]);
+
+// Neither field is materialized in the output. Requesting no fields still checks
+// every nested value, the root object tag, canonical ordering and resource limits.
+function checkColumnarObject(
+	bytes: Uint8Array,
+	limits: CanonicalLimits,
+	field: "operation" | "settlementSource"
+): void {
+	try {
+		// The bounded frame already enforces maxBytes on these private slices. The scanner's
+		// defaults use the same item and depth limits, and larger slices fall through.
+		if (scanCanonicalFieldSlices(bytes, NO_FIELDS, NO_FIELDS)?.exact === true) return;
+	} catch (error) {
+		// Preserve the decoder's failure order and diagnostics for malformed inputs.
+		if (!(error instanceof CanonicalDecodingError)) throw error;
+	}
+	const { value, exact } = decodeCanonicalExactness(bytes, limits);
+	if (!isPlainObject(value) || (!exact && compareBytes(encodeCanonical(value, limits), bytes) !== 0)) {
+		throw new TypeError(`columnar vertex ${field} is not a canonical plain object`);
+	}
 }
 
 /**
@@ -1737,18 +1808,18 @@ export function decodeColumnarArchiveContentChunk(
 		}
 
 		const prevSeq = lastAuthorSeq.get(authorIdx) ?? 0;
-		const nextSeqBi = BigInt(prevSeq) + BigInt(authorSeqDeltas[c]);
-		if (nextSeqBi < BI_ZERO || nextSeqBi > MAX_SAFE_BIGINT) {
+		// Both operands are checked safe integers. An out-of-range sum cannot round
+		// into the safe range because ±2^53 are exactly representable.
+		const authorSequence = prevSeq + authorSeqDeltas[c];
+		if (!Number.isSafeInteger(authorSequence) || authorSequence < 0) {
 			throw new TypeError("columnar authorSequence out of valid safe integer range");
 		}
-		const authorSequence = Number(nextSeqBi);
 		lastAuthorSeq.set(authorIdx, authorSequence);
 
-		const nextLogicalTimeBi = BigInt(prevLogicalTime) + BigInt(logicalTimeDeltas[c]);
-		if (nextLogicalTimeBi < BI_ONE || nextLogicalTimeBi > MAX_SAFE_BIGINT) {
+		const logicalTime = prevLogicalTime + logicalTimeDeltas[c];
+		if (!Number.isSafeInteger(logicalTime) || logicalTime < 1) {
 			throw new TypeError("columnar logicalTime out of valid safe integer range");
 		}
-		const logicalTime = Number(nextLogicalTimeBi);
 		prevLogicalTime = logicalTime;
 
 		const dc = depCounts[c];
@@ -1782,19 +1853,12 @@ export function decodeColumnarArchiveContentChunk(
 		const opLen = opLengths[c];
 		const opBytes = opBlob.subarray(opOffset, opOffset + opLen);
 		opOffset += opLen;
-		const { value: opVal, exact: opExact } = decodeCanonicalExactness(opBytes, canonicalLimits);
-		if (!isPlainObject(opVal) || (!opExact && compareBytes(encodeCanonical(opVal, canonicalLimits), opBytes) !== 0)) {
-			throw new TypeError("columnar vertex operation is not a canonical plain object");
-		}
+		checkColumnarObject(opBytes, canonicalLimits, "operation");
 
 		let settlementSourceBytes: Uint8Array | null = null;
 		if (hasSettlementSource && settlementPresence[c] === 1) {
-			const sb = settlementSlices[settlementCursor++];
-			const { value: sVal, exact: sExact } = decodeCanonicalExactness(sb, canonicalLimits);
-			if (!isPlainObject(sVal) || (!sExact && compareBytes(encodeCanonical(sVal, canonicalLimits), sb) !== 0)) {
-				throw new TypeError("columnar vertex settlementSource is not a canonical plain object");
-			}
-			settlementSourceBytes = sb;
+			settlementSourceBytes = settlementSlices[settlementCursor++];
+			checkColumnarObject(settlementSourceBytes, canonicalLimits, "settlementSource");
 		}
 
 		const preimage = assembleCanonicalVertexBytes({

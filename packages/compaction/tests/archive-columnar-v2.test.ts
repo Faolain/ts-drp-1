@@ -1,6 +1,8 @@
 import { generateKeyPairSync, sign, verify, webcrypto } from "node:crypto";
 import { deflateRawSync as nodeDeflateRawSync } from "node:zlib";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
+import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import {
 	digestReceivedVertexPreimage,
 	vertexCanonicalBytes,
@@ -56,6 +58,7 @@ import { verifyArchiveSegmentDigestIntegrity } from "../src/archive.js";
 import { buildMerkleTree, inclusionProof } from "../src/ct-merkle.js";
 import { deriveCloseSetHistoryCommitment, type CloseSetHistoryCommitmentInput } from "../src/history-commitment.js";
 import type { AccumulatorSnapshot, EpochVertex } from "../src/types.js";
+import { digestReconstructedVertexWasm } from "../src/wasm-accelerator/index.js";
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const EMPTY_ROOT_HEX = hex(EMPTY_MERKLE_ROOT);
@@ -198,6 +201,114 @@ function makeEpochFixture(input: {
 	};
 	return { anchor, anchorBytes, close, sources, keys, authors };
 }
+
+describe("Columnar content reconstruction", () => {
+	it("hashes reconstructed vertices across SHA-256 padding boundaries and caps WASM scratch", () => {
+		const bytes = makeRng(0x57564535).nextBytes(8193);
+		for (const length of [1, 23, 24, 31, 32, 33, 87, 88, 95, 96, 97, 8191, 8192]) {
+			const input = bytes.subarray(1, 1 + length);
+			expect(digestReconstructedVertexWasm(input)).toBe(hex(hashDomain("ts-drp/vertex/v3", input)));
+		}
+		expect(digestReconstructedVertexWasm(bytes)).toBeNull();
+		expect(digestReconstructedVertexWasm(new Uint8Array())).toBeNull();
+	});
+
+	it("peeks fixed codes without consuming the next stored block or accepting reserved symbols", () => {
+		// Empty non-final fixed block (10 bits) immediately followed by a final stored block.
+		const stream = Uint8Array.of(0x02, 0x04, 1, 0, 0xfe, 0xff, 65);
+		expect(inflateRawBoundedPure(stream, 1)).toEqual(Uint8Array.of(65));
+		expect(() => inflateRawBoundedPure(Uint8Array.of(...stream, 0), 1)).toThrow(/trailing data/);
+		// Reserved fixed literal/length 286, then length 3 with reserved distances 30 and 31.
+		expect(() => inflateRawBoundedPure(Uint8Array.of(0x1b, 3, 0), 1)).toThrow(/invalid RFC 1951 length symbol/);
+		for (const second of [0x3e, 0x7e]) {
+			expect(() => inflateRawBoundedPure(Uint8Array.of(3, second, 0), 1)).toThrow(/invalid RFC 1951 distance symbol/);
+		}
+	});
+
+	it("preserves exact object bytes and rejects malformed slices and overflowing deltas", () => {
+		const frame = { objectId: "room:scan", epoch: 1, startOrdinal: 0, recordCount: 2, maxDecompressedBytes: 65536 };
+		const anchor = "ab".repeat(32);
+		const operation = { a: "abc" };
+		const settlementSource = { b: "def" };
+		const max = Number.MAX_SAFE_INTEGER;
+		const records = [0, 1].map((ordinal) => {
+			const exactCanonicalPreimageBytes = encodeCanonical({
+				kind: "drp-vertex",
+				protocolMajor: 3,
+				objectId: frame.objectId,
+				epoch: frame.epoch,
+				anchor,
+				author: "alice",
+				authorSequence: max - 1 + ordinal,
+				logicalTime: max - 2 + ordinal * 2,
+				dependencies: [anchor],
+				operation,
+				settlementSource,
+			});
+			return {
+				ordinal,
+				exactCanonicalPreimageBytes,
+				detachedSignature: new Uint8Array(64),
+				vertexDigest: hex(hashDomain("ts-drp/vertex/v3", exactCanonicalPreimageBytes)),
+			};
+		});
+		const { contentChunk } = encodeColumnarArchiveSegmentChunks({ ...frame, records, forcePureFallback: true });
+		const read = (chunk: Uint8Array): ReturnType<typeof decodeColumnarArchiveContentChunk> =>
+			decodeColumnarArchiveContentChunk({ ...frame, contentChunk: chunk });
+		const close = openCanonicalDecodeScope();
+		let decodes = 0;
+		observeCanonicalCalls((kind) => {
+			if (kind === "decode") decodes++;
+		});
+		try {
+			expect(read(contentChunk).records).toEqual(
+				records.map(({ ordinal, vertexDigest, exactCanonicalPreimageBytes }) => ({
+					ordinal,
+					vertexDigest,
+					exactCanonicalPreimageBytes,
+				}))
+			);
+			expect(decodes).toBe(0);
+		} finally {
+			observeCanonicalCalls(undefined);
+			close();
+		}
+
+		let offset = ARCHIVE_COLUMNAR_MAGIC.length + 1;
+		while (contentChunk[offset++] >= 128) {
+			/* skip declared length */
+		}
+		const body = Buffer.from(inflateRawBoundedPure(contentChunk.subarray(offset), frame.maxDecompressedBytes));
+		const replace = (from: Uint8Array, to: Uint8Array): Uint8Array => {
+			const at = body.indexOf(from);
+			expect(at).toBeGreaterThanOrEqual(0);
+			expect(to.length).toBe(from.length);
+			const changed = Uint8Array.from(body);
+			changed.set(to, at);
+			return Uint8Array.of(...contentChunk.subarray(0, offset), ...deflateRawPure(changed));
+		};
+		for (const [field, value] of Object.entries({ operation, settlementSource })) {
+			const encoded = encodeCanonical(value);
+			const badRoot = encoded.slice();
+			badRoot[0] = 9; // MAP is well formed but not an object.
+			const bom = encoded.slice();
+			bom.set([0xef, 0xbb, 0xbf], bom.length - 3);
+			for (const invalid of [badRoot, bom]) {
+				const changed = replace(encoded, invalid);
+				expect(() => read(changed)).toThrow(`columnar vertex ${field} is not a canonical plain object`);
+			}
+			const malformed = encoded.slice();
+			malformed[malformed.length - 1] = 0xff;
+			const changed = replace(encoded, malformed);
+			expect(() => read(changed)).toThrow("invalid UTF-8 string");
+		}
+		for (const [field, delta] of Object.entries({ authorSequence: max - 1, logicalTime: max - 2 })) {
+			// Increase just the first signed delta, causing the second sum to reach 2^53.
+			const changed = replace(encodeCanonical(delta).subarray(1), encodeCanonical(delta + 1).subarray(1));
+			expect(() => read(changed)).toThrow(`columnar ${field} out of valid safe integer range`);
+		}
+	});
+});
 
 describe("Wave 2 Rank 7: Columnar Archive Segment v2 (drp-columnar-v1), Split Chunks & Compress-Before-7c-AEAD", () => {
 	it("proves differential RFC 1951 deflate-raw parity between native node:zlib and pure-TS fallback + zip-bomb defense", () => {
