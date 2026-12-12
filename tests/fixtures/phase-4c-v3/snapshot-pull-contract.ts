@@ -35,7 +35,9 @@ export const SNAPSHOT_PULL_RESPONSE_FIELDS = Object.freeze({
 });
 
 export const SNAPSHOT_PULL_NETWORK_EXPORTS = Object.freeze([
+	"CREATOR_SUCCESSOR_PROTOCOL",
 	"SNAPSHOT_CHUNK_PROTOCOL",
+	"SNAPSHOT_PROTOCOL_MAX_STREAMS",
 	"createSnapshotChunkProtocolPort",
 ] as const);
 
