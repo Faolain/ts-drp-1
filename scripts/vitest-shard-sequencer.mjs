@@ -32,7 +32,7 @@ const weightsPath = join(import.meta.dirname, "vitest-shard-weights.json");
 /** Seconds of import and collection per file, on top of its measured run time. */
 const FILE_OVERHEAD_SECONDS = 1;
 // Only shard 1 installs Playwright's three engines in the Test Packages workflow.
-// Keep these suites in the coverage merge and count their weight before packing the rest.
+// Keep these suites in the coverage merge on a dedicated single-worker runner.
 const browserFiles = new Set([
 	"tests/protocol-v3-blueprint-conformance-0j-c.test.ts",
 	"tests/track-p2-a-authoring-emitter-lint-red.test.ts",
@@ -115,22 +115,22 @@ export class DurationShardSequencer {
 	 */
 	shard(files) {
 		const { index, count } = this.ctx.config.shard;
-		const loads = this.#loads ?? Array.from({ length: count }, () => 0);
+		// The browser hooks and nested ESLint controls have fixed deadlines. In
+		// the matrix, reserve the first runner across *all* Vitest pools. Local
+		// 1/1 runs still execute the browser and ordinary suites together.
+		const reserved = count > 1 ? 1 : 0;
 		const browser = [];
 		const remaining = [];
 		for (const file of files) {
 			const path = repositoryPath(file.moduleId);
 			if (this.#weights.longFiles.has(path) || historyFiles.has(path)) continue;
-			const item = this.#weigh(file);
-			if (browserFiles.has(path)) {
-				browser.push(item);
-				loads[0] += item.weight;
-			} else remaining.push(item);
+			if (reserved && browserFiles.has(path)) browser.push(file);
+			else remaining.push(this.#weigh(file));
 		}
-		const bins = packByWeight(remaining, count, loads);
-		bins[0].items.push(...browser);
+		if (reserved && index === 1) return Promise.resolve(browser);
+		const bins = packByWeight(remaining, count - reserved, this.#loads);
 		this.#loads = bins.map((bin) => bin.load);
-		return Promise.resolve(bins[index - 1].items.map((item) => item.specification));
+		return Promise.resolve(bins[index - 1 - reserved].items.map((item) => item.specification));
 	}
 
 	/**

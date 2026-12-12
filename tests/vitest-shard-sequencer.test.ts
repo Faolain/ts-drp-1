@@ -39,12 +39,14 @@ it("routes browsers to shard 1 and covers each file once across shards, long tes
 	const history = workflow.split("\n  history:\n")[1]?.split("\n  tests:\n")[0];
 	expect(history).toContain("fetch-depth: 0");
 	expect(history).toContain("- run: node scripts/test-protocol-v3-history.mjs");
-	for (const path of [
+	const browsers = [
 		"tests/protocol-v3-blueprint-conformance-0j-c.test.ts",
 		"tests/track-p2-a-authoring-emitter-lint-red.test.ts",
 		"tests/track-p2-c-control-selection-corrective-red.test.ts",
 		"tests/track-p2-c-generic-conformance-red.test.ts",
 		"tests/track-p2-e-guide-integration-red.test.ts",
-	])
-		expect(shards[0]).toContain(resolve(root, path));
+	].map((path) => resolve(root, path));
+	expect(shards[0].sort()).toEqual(browsers.sort());
+	const local = new DurationShardSequencer({ config: { shard: { index: 1, count: 1 } } });
+	expect((await local.shard(files)).map((file) => file.moduleId).sort()).toEqual(shards.flat().sort());
 });

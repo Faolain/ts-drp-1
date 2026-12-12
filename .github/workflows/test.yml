@@ -71,6 +71,10 @@ jobs:
         env:
           TEST_SHARD: ${{ matrix.shard }}/28
         run: |
+          # Give the browser hooks and their ESLint subprocesses the runner.
+          if [[ "$TEST_SHARD" == 1/* ]]; then
+            export VITEST_MIN_FORKS=1 VITEST_MAX_FORKS=1
+          fi
           pnpm test
 
       - name: Upload blob report
