@@ -152,9 +152,7 @@ async function waitFor(fn: () => boolean | Promise<boolean>, ms: number, label: 
 }
 
 const circuitAddrs = (node: DRPNode): string[] =>
-	(node.networkNode.getMultiaddrs() ?? [])
-		.map(String)
-		.filter((a) => a.includes("/p2p-circuit"));
+	(node.networkNode.getMultiaddrs() ?? []).map(String).filter((a) => a.includes("/p2p-circuit"));
 const libp2pOf = (node: DRPNode): Libp2p => Reflect.get(node.networkNode, "_node") as Libp2p;
 const connectionsToPeer = (node: DRPNode, peerId: string): ReturnType<Libp2p["getConnections"]> =>
 	libp2pOf(node)
