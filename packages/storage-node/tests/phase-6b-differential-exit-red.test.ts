@@ -25,6 +25,9 @@ const PACKAGE_DIRECTORY = resolve(import.meta.dirname, "..");
 const REPOSITORY_ROOT = resolve(PACKAGE_DIRECTORY, "../..");
 const CHILD_FIXTURE = resolve(import.meta.dirname, "fixtures/phase-6b-differential-exit-child.mjs");
 const ISSUANCE_DATABASE_SUFFIX = ".drp-issuance-v1.sqlite";
+// The child runs a fresh Vitest process, including module transformation.
+// Its selected lifecycle test keeps its own timeout, independent of startup.
+const FRESH_LIFECYCLE_PROCESS_TIMEOUT_MS = 120_000;
 const D109F_LIFECYCLE_TITLE =
 	"D.109f preserves owner-observed Discord and MMORPG projections with zero deleted durable reads";
 const directories: string[] = [];
@@ -74,7 +77,7 @@ function runFreshLifecycle(): Promise<Readonly<Record<string, unknown>>> {
 		child.stderr.setEncoding("utf8");
 		child.stdout.on("data", (value: string) => (stdout += value));
 		child.stderr.on("data", (value: string) => (stderr += value));
-		const timeout = setTimeout(() => child.kill("SIGKILL"), 120_000);
+		const timeout = setTimeout(() => child.kill("SIGKILL"), FRESH_LIFECYCLE_PROCESS_TIMEOUT_MS);
 		child.once("error", reject);
 		child.once("exit", (code, signal) => {
 			clearTimeout(timeout);
@@ -463,21 +466,25 @@ describe("D.109f Node differential exit RED", () => {
 		await expect(promise).rejects.toBeDefined();
 	});
 
-	it("runs the genuine close, adopt, reclaim and next-live golden paths in a fresh process", async () => {
-		const result = await runFreshLifecycle();
-		expect(result).toMatchObject({
-			numFailedTests: 0,
-			numPassedTests: 1,
-			success: true,
-		});
-		const testResults = result.testResults as readonly Readonly<Record<string, unknown>>[];
-		expect(testResults).toHaveLength(1);
-		expect(String(testResults[0]?.name)).toBe(
-			resolve(REPOSITORY_ROOT, "tests/phase-6b-runtime-reclamation-red.test.ts")
-		);
-		const assertionResults = testResults[0]?.assertionResults as readonly Readonly<Record<string, unknown>>[];
-		expect(assertionResults.filter(({ status }) => status === "passed")).toEqual([
-			expect.objectContaining({ status: "passed", title: D109F_LIFECYCLE_TITLE }),
-		]);
-	});
+	it(
+		"runs the genuine close, adopt, reclaim and next-live golden paths in a fresh process",
+		async () => {
+			const result = await runFreshLifecycle();
+			expect(result).toMatchObject({
+				numFailedTests: 0,
+				numPassedTests: 1,
+				success: true,
+			});
+			const testResults = result.testResults as readonly Readonly<Record<string, unknown>>[];
+			expect(testResults).toHaveLength(1);
+			expect(String(testResults[0]?.name)).toBe(
+				resolve(REPOSITORY_ROOT, "tests/phase-6b-runtime-reclamation-red.test.ts")
+			);
+			const assertionResults = testResults[0]?.assertionResults as readonly Readonly<Record<string, unknown>>[];
+			expect(assertionResults.filter(({ status }) => status === "passed")).toEqual([
+				expect.objectContaining({ status: "passed", title: D109F_LIFECYCLE_TITLE }),
+			]);
+		},
+		FRESH_LIFECYCLE_PROCESS_TIMEOUT_MS + 5_000
+	);
 });

@@ -25,6 +25,7 @@ it("routes browsers to shard 1 and covers each file once across shards, long tes
 		})
 	);
 	for (const path of [
+		"tests/phase-3h-v3-terminal-transition-red.test.ts",
 		"tests/phase-6b-d110c-0c1f5b-integration-red.test.ts",
 		"tests/phase-6b-d110c-0c1k-w0-runtime-red.test.ts",
 	])
