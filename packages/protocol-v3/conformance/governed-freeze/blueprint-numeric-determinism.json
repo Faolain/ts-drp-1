@@ -2,7 +2,7 @@
 	"schemaVersion": "ts-drp-governed-freeze-v1",
 	"gate": "protocol-v3-blueprint-numeric-determinism",
 	"decisionLog": "docs/realtime-latency/README.md",
-	"version": 8,
+	"version": 9,
 	"protected": {
 		".github/workflows/protocol-v3-blueprint-numeric-determinism.yml": "7042b5c6482fbd2b158c1a186af74c5b383bdd20b30c3416f5042e7bd2ff8bda",
 		".prettierignore": "071dcf2530914ab05b8f2e99d064371f63255004ddc8573229f09fb16c965a4a",
@@ -12,10 +12,10 @@
 		"packages/blueprint-toolchain/src/index.js": "14d934053642c2546a015886304433e551f318c15f31245b0c235f734a38c024",
 		"packages/eslint-plugin-ts-drp/src/index.ts": "1d80e3117a574fe24ff41c763c70c5132d49014f36b04e4ea25491558d95a0a0",
 		"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/check-freeze.mjs": "07b3495303e4a9e48e1d8438f5ca0402f91e6fce17fbdf224991d717f7623814",
-		"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/freeze-policy.json": "556237b8abba4eec188debd00d77e17841f3acb56f70523558be41738d062511",
+		"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/freeze-policy.json": "609c5eb71588e24f455c5664b0b68076410dd4ee5a48d1af7ba9bb9beac3c060",
 		"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/profile.json": "a35df747060ac622bf3f1c747d3514ee7140f91f2fa0a344ba47140d0e3ca91c",
 		"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/spec.md": "9193340f546605445439eb596779092f41e38dcdc3b0085620bc7154bb0ad481",
-		"packages/protocol-v3/conformance/freeze-policy-blueprint-numeric-determinism-v1.json": "8b6eb09c1b9d2a48ec5b73cd67b2f3120f477ba78d5d8b741aebcd7f6d4061c6",
+		"packages/protocol-v3/conformance/freeze-policy-blueprint-numeric-determinism-v1.json": "db124a207ac42d1e7ae64cace6790983e5aa15ca62b3ddc4f0067bdb80002976",
 		"packages/protocol-v3/package.json": "dc2fe97bbc6e370e19ce62ed4cdd8586c36b69766cbd5b868a2e3af67ab7077c",
 		"packages/protocol-v3/scripts/check-blueprint-numeric-determinism-freeze.mjs": "2cae5336e123603f98142f3d3836b56a9545e226942e2ce714bc1c6d324dd027",
 		"packages/protocol-v3/scripts/governed-freeze.mjs": "2b4f632527479457dc45baf846deab9cfe69d2d59ad8d6f09304fe57bfdd4e5a",
@@ -26,7 +26,7 @@
 		"tests/fixtures/track-p2-a/no-ambient-lint-v3.json": "eb019088c7da5dc303253f90c7175060cc0f929c9aa3c8526ae753a7f8f18ee4",
 		"tests/fixtures/track-p2-a/preservation.json": "545968f04a231e2b161b2f6fe2a5f61272f531f1776efaeca08acba2d2938fb9",
 		"tests/fixtures/track-p2-d/fixture-metadata.json": "ebf00effd42acaff49e4758a6cf77d2496688581baf3b3d0b7bd0c7b47529f11",
-		"tests/track-p2-a-authoring-emitter-lint-red.test.ts": "b5b3ea833dfccbb43135c725b7e35f8ae6c96fe0803a6bd4b061cfa8c778d61c",
+		"tests/track-p2-a-authoring-emitter-lint-red.test.ts": "aabf2df3e8e4b29080d6fca8c1459b45db831ee00e1c9bbe6a47cfb0d9be992d",
 		"tests/track-p2-a-opus-corrective-red.test.ts": "bf11a977c3823286fd3c1219ca6fef174ec40f1675403f3e26e9d6863bdbc0a8"
 	},
 	"history": [
@@ -142,6 +142,16 @@
 				"tests/track-p2-a-opus-corrective-red.test.ts"
 			],
 			"reason": "Pin the v3 lint contract and its fixture alongside v2. Update the publisher, parser checks, numeric profile and dependent policies. Released catalogs and the synthetic P2-d v2 receipt keep their original evidence."
+		},
+		{
+			"version": 9,
+			"row": 630,
+			"paths": [
+				"packages/protocol-v3/conformance/blueprint-numeric-determinism-successor-v2/freeze-policy.json",
+				"packages/protocol-v3/conformance/freeze-policy-blueprint-numeric-determinism-v1.json",
+				"tests/track-p2-a-authoring-emitter-lint-red.test.ts"
+			],
+			"reason": "Allow 30 seconds for the two instrumented authoring CLI builds in the read-once test. Keep the subprocess limits, byte comparisons and mutation checks unchanged."
 		}
 	]
 }

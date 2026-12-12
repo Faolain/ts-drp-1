@@ -317,6 +317,7 @@ describe("Track P2-a exact emission and lint evidence causal RED", () => {
 		});
 	});
 
+	// The baseline and mutation audits each launch a fresh CLI build with filesystem instrumentation.
 	it("reads each authoring file once into copied bytes", () => {
 		requireSuccessfulBuild();
 		const authoring = copyAuthoring("read-once");
@@ -356,7 +357,7 @@ describe("Track P2-a exact emission and lint evidence causal RED", () => {
 			new Uint8Array(fs.readFileSync(path.join(mutationOutput, "lint.bin")))
 		) as LintEvidence;
 		expect(evidence.sourceSha256).toBe(sha256(fs.readFileSync(path.join(AUTHORING_FIXTURE, "blueprint.ts"))));
-	});
+	}, 30_000);
 
 	it("rejects closed-input, byte-grammar, schema and binding mutants without an admissible product", () => {
 		requireSuccessfulBuild();

@@ -9,7 +9,7 @@
 	},
 	"predecessor": {
 		"policyPath": "packages/protocol-v3/conformance/freeze-policy-blueprint-numeric-determinism-v1.json",
-		"policySha256": "8b6eb09c1b9d2a48ec5b73cd67b2f3120f477ba78d5d8b741aebcd7f6d4061c6",
+		"policySha256": "db124a207ac42d1e7ae64cace6790983e5aa15ca62b3ddc4f0067bdb80002976",
 		"checkerPath": "packages/protocol-v3/scripts/check-blueprint-numeric-determinism-freeze.mjs",
 		"checkerSha256": "2cae5336e123603f98142f3d3836b56a9545e226942e2ce714bc1c6d324dd027",
 		"workflowPath": ".github/workflows/protocol-v3-blueprint-numeric-determinism.yml",
@@ -48,7 +48,7 @@
 			"packages/blueprint-toolchain/contracts/no-ambient-lint-v2.json": "5be07a8ce05d6e81000514df2d974b1d6aeaa504df597247bd6a76df854c02e3",
 			"packages/blueprint-toolchain/contracts/no-ambient-lint-v3.json": "eb019088c7da5dc303253f90c7175060cc0f929c9aa3c8526ae753a7f8f18ee4",
 			"packages/blueprint-toolchain/src/index.js": "14d934053642c2546a015886304433e551f318c15f31245b0c235f734a38c024",
-			"tests/track-p2-a-authoring-emitter-lint-red.test.ts": "b5b3ea833dfccbb43135c725b7e35f8ae6c96fe0803a6bd4b061cfa8c778d61c",
+			"tests/track-p2-a-authoring-emitter-lint-red.test.ts": "aabf2df3e8e4b29080d6fca8c1459b45db831ee00e1c9bbe6a47cfb0d9be992d",
 			"tests/track-p2-a-opus-corrective-red.test.ts": "bf11a977c3823286fd3c1219ca6fef174ec40f1675403f3e26e9d6863bdbc0a8",
 			"tests/fixtures/track-p2-a/no-ambient-lint-v2.json": "5be07a8ce05d6e81000514df2d974b1d6aeaa504df597247bd6a76df854c02e3",
 			"tests/fixtures/track-p2-a/no-ambient-lint-v3.json": "eb019088c7da5dc303253f90c7175060cc0f929c9aa3c8526ae753a7f8f18ee4",
