@@ -152,8 +152,7 @@ async function waitFor(fn: () => boolean | Promise<boolean>, ms: number, label: 
 }
 
 const circuitAddrs = (node: DRPNode): string[] =>
-	node.networkNode
-		.getMultiaddrs()
+	(node.networkNode.getMultiaddrs() ?? [])
 		.map(String)
 		.filter((a) => a.includes("/p2p-circuit"));
 const libp2pOf = (node: DRPNode): Libp2p => Reflect.get(node.networkNode, "_node") as Libp2p;
@@ -191,7 +190,9 @@ it("converges the live test's Grid on two loopback-only nodes", async () => {
 	try {
 		const { node: writer } = await start("loopback-grid-writer");
 		try {
-			await writer.networkNode.connect(creator.networkNode.getMultiaddrs());
+			const addresses = creator.networkNode.getMultiaddrs();
+			if (!addresses?.length) throw new Error("loopback Grid did not bind a listener");
+			await writer.networkNode.connect(addresses);
 			await verifyGridConvergence(creator, writer);
 		} finally {
 			await writer.stop();
