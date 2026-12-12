@@ -178,7 +178,7 @@ vi.mock("@ts-drp/protocol-v3", async (importOriginal) => {
 			input: Parameters<ProtocolV3Module["prepareBlueprintRuntime"]>[0]
 		): Promise<Awaited<ReturnType<ProtocolV3Module["prepareBlueprintRuntime"]>>> {
 			a_cProbe.protocolRuntimes += 1;
-			return await genuine.prepareBlueprintRuntime(input);
+			return genuine.prepareBlueprintRuntime(input);
 		},
 	};
 });
