@@ -1,16 +1,17 @@
 import "./helpers/yield-between-tests.js";
-import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "../src/internal/cooperative-work.js";
-import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { DurableIssuanceContractError } from "@ts-drp/issuance-store";
 import { issuanceRetirementRefusal } from "@ts-drp/issuance-store/maintenance";
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
+
 import "../src/index.js";
+import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 import { issuanceCapacityRefusalOf } from "../src/creator-close.js";
+import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "../src/internal/cooperative-work.js";
 import { sameCreatorRoomHead } from "../src/internal/creator-room-head.js";
 import { CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE } from "../src/internal/creator-source-custody.js";
-import { withExactStandIns } from "../../../tests/fixtures/shared/exact-stand-ins.js";
 
 // Execute the actual boundary producer bodies. Authentication/storage and the
 // original numerical width laws are controlled premises here, not proved by
