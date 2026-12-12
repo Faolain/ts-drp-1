@@ -4085,7 +4085,6 @@ export function openCreatorOrdinaryHistoricalSnapshotSource(
 				undefined,
 				syntax
 			);
-		const projectionRecord = projection === undefined ? undefined : canonicalCreatorDataRecord(projection.bytes);
 		if (
 			evidence === undefined ||
 			evidence.representation !== "settlement" ||
@@ -4093,7 +4092,6 @@ export function openCreatorOrdinaryHistoricalSnapshotSource(
 			binding?.ok !== true ||
 			binding.cut.forwardPromotion !== undefined ||
 			acl === undefined ||
-			projectionRecord === undefined ||
 			projection === undefined ||
 			!openCanonicalLatchedAclSnapshot({
 				exactCanonicalLatchedAclBytes: acl.bytes,
@@ -4101,7 +4099,12 @@ export function openCreatorOrdinaryHistoricalSnapshotSource(
 				expectedEpoch: trust.currentEpoch - 1,
 				expectedObjectId: trust.objectId,
 				expectedProfileId: trust.profileId,
-			}).ok ||
+			}).ok
+		)
+			return undefined;
+		const projectionRecord = canonicalCreatorDataRecord(projection.bytes);
+		if (
+			projectionRecord === undefined ||
 			!creatorSnapshotProjectionAuthorityMatches(projectionRecord, binding.successorAnchor, trust.currentAnchorDigest)
 		)
 			return undefined;

@@ -221,6 +221,8 @@ function assertTypeContract(): void {
 			JSON.stringify({
 				compilerOptions: {
 					allowImportingTsExtensions: true,
+					typeRoots: [resolve(REPOSITORY_ROOT, "node_modules/@types")],
+					types: ["node"],
 					composite: false,
 					declaration: false,
 					declarationMap: false,
@@ -230,9 +232,9 @@ function assertTypeContract(): void {
 				files: [source],
 			})
 		);
-		execFileSync("pnpm", ["exec", "tsc", "--project", project, "--pretty", "false"], {
+		execFileSync("pnpm", ["exec", "drp-tsc", "--project", project, "--pretty", "false"], {
 			cwd: REPOSITORY_ROOT,
-			stdio: "pipe",
+			stdio: "inherit",
 		});
 	} finally {
 		rmSync(directory, { force: true, recursive: true });

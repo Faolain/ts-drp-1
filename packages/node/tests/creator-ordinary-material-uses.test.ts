@@ -19,7 +19,7 @@ function declaration(name: string): string {
 }
 function evaluate<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${js}`)(bindings) as T;
 }

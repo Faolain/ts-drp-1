@@ -675,7 +675,6 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 				configPath,
 				JSON.stringify({
 					compilerOptions: {
-						baseUrl: ROOT,
 						lib: ["ES2022", "DOM"],
 						module: "NodeNext",
 						moduleResolution: "NodeNext",
@@ -691,7 +690,7 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 					files: [consumerPath],
 				})
 			);
-			const result = spawnSync(path.join(ROOT, "node_modules/.bin/tsc"), ["-p", configPath, "--pretty", "false"], {
+			const result = spawnSync(path.join(ROOT, "node_modules/.bin/drp-tsc"), ["-p", configPath, "--pretty", "false"], {
 				cwd: temporaryRoot,
 				encoding: "utf8",
 			});
@@ -825,7 +824,7 @@ describe("Phase 3a-1B Seam 3 network and generated-wire RED", () => {
 				})
 			);
 			const packedTypes = spawnSync(
-				path.join(ROOT, "node_modules/.bin/tsc"),
+				path.join(ROOT, "node_modules/.bin/drp-tsc"),
 				["-p", packedConfigPath, "--pretty", "false"],
 				{ cwd: temporaryRoot, encoding: "utf8" }
 			);

@@ -100,7 +100,7 @@ function harness(): Harness {
 	const made = Function(
 		...Object.keys(context),
 		`"use strict"; let windowDeferredMoves = 0;${
-			ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+			ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
 				.outputText
 		} return { handBackRefusedReplay, deferred: () => windowDeferredMoves };`
 	)(...Object.values(context)) as { handBackRefusedReplay: Harness["handBack"]; deferred(): number };

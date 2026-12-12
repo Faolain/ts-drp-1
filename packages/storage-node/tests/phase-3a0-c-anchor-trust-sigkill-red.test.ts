@@ -464,7 +464,7 @@ describe("Phase 3a-0-C storage-node creator-trust process death RED", () => {
 			"../../../packages/storage-node/tests/phase-3a0-c-anchor-trust-sigkill-red.test.ts"
 		);
 		await expect(
-			execFileAsync("pnpm", ["exec", "tsc", "--noEmit", "--project", fileURLToPath(dedicatedTsconfigUrl)], {
+			execFileAsync("pnpm", ["exec", "drp-tsc", "--noEmit", "--project", fileURLToPath(dedicatedTsconfigUrl)], {
 				cwd: fileURLToPath(new URL("../../../", import.meta.url)),
 			})
 		).resolves.toMatchObject({ stderr: "" });
@@ -484,7 +484,7 @@ describe("Phase 3a-0-C storage-node creator-trust process death RED", () => {
 		);
 		let mutantDiagnostics = "";
 		try {
-			await execFileAsync("pnpm", ["exec", "tsc", "--noEmit", "--project", fileURLToPath(mutantUrl)], {
+			await execFileAsync("pnpm", ["exec", "drp-tsc", "--noEmit", "--project", fileURLToPath(mutantUrl)], {
 				cwd: fileURLToPath(new URL("../", import.meta.url)),
 			});
 		} catch (error) {

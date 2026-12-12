@@ -35,6 +35,6 @@
 		"watch": "drp-tsc -b tsconfig.build.json -w"
 	},
 	"devDependencies": {
-		"typescript": "^5.7.3"
+		"typescript": "6.0.3"
 	}
 }

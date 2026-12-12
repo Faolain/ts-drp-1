@@ -56,7 +56,7 @@ const js = ts.transpileModule(
 	`${helpers}\nasync function read(source,cut) {const {input,summary,accounting}=source;
 	const record=decodeCanonical; ${prefix} return {labels, issuanceImage, completedRewrite};}`,
 	{
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}
 ).outputText;
 interface RewriteSource {

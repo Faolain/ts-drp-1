@@ -99,7 +99,7 @@ function assertTypeContract(): void {
 				files: [source],
 			})
 		);
-		execFileSync("pnpm", ["exec", "tsc", "--project", project, "--pretty", "false"], {
+		execFileSync("pnpm", ["exec", "drp-tsc", "--project", project, "--pretty", "false"], {
 			cwd: REPOSITORY_ROOT,
 			stdio: "inherit",
 		});

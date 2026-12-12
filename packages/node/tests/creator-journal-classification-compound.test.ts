@@ -70,7 +70,7 @@ if (privateStart < 0 || privateEnd < privateStart) throw Error("PRIVATE_CLASSIFI
 const privateCallsite = source.slice(privateStart, privateEnd);
 function execute<T>(code: string, context: Record<string, unknown>): T {
 	const js = ts.transpileModule(code, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	// The production owner takes a background slice turn between scopes (Track 50); outside a
 	// background walk it returns undefined, so the evaluated code runs as before.

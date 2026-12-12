@@ -28,7 +28,7 @@ function declaration(source: string, name: string): string {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	bindings = { createWorkCheckpoint, ...bindings };
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${js}`)(bindings) as T;

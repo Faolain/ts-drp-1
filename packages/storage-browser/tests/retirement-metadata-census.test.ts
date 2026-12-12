@@ -303,7 +303,7 @@ describe("same-transaction metadata retirement census", () => {
 			`async function run(mutation, admitted, admitBrowserRetirementControl, transaction, objectId, bytes) {
 			return ${required(selected[0].initializer, "admission expression").getText(ast)};
 		}`,
-			{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
+			{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 		);
 		const run = new Function(`${expression}; return run;`)();
 		const before = { ok: true, value: { imageDigest: "before" } },

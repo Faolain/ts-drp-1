@@ -280,7 +280,7 @@ function diagnostics(result: ReturnType<typeof spawnSync>): string {
 }
 
 function runTsc(config: string): ReturnType<typeof spawnSync> {
-	return spawnSync("pnpm", ["exec", "tsc", "-p", config], {
+	return spawnSync("pnpm", ["exec", "drp-tsc", "-p", config], {
 		cwd: REPOSITORY_ROOT,
 		encoding: "utf8",
 	});

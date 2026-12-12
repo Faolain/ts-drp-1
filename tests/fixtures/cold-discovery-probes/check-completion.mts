@@ -18,7 +18,7 @@ const files = [
 const hash = (bytes: string | Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 const receipts = [];
 for (const [name, args] of [
-	["typecheck", ["exec", "tsc", "-p", "tests/fixtures/cold-discovery-probes/tsconfig.completion.json"]],
+	["typecheck", ["exec", "drp-tsc", "-p", "tests/fixtures/cold-discovery-probes/tsconfig.completion.json"]],
 	["lint", ["exec", "eslint", ...files.filter((file) => !file.endsWith(".json"))]],
 	["format", ["exec", "prettier", "--check", ...files]],
 	["diff", null],

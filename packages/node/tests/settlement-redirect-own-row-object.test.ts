@@ -128,7 +128,7 @@ async function merge(
 				reissueOrigins: undefined,
 			})(undefined, undefined);
 		})();`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	const sources = scan.map((row) => ({
 		author: scope.author,

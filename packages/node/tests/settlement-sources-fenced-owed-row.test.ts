@@ -54,7 +54,7 @@ const functions = Function(
 	...Object.keys(context),
 	`"use strict";${
 		ts.transpileModule(declaration("readSettlementSources"), {
-			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 		}).outputText
 	}return { readSettlementSources };`
 )(...Object.values(context)) as {

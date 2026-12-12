@@ -260,7 +260,7 @@ function fixture(): {
 		`${expectPresent(declaration)
 			.getText(ast)
 			.replace(/^export /u, "")}\nprepareCreatorOrdinaryIssuanceProofSourceReadiness;`,
-		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
+		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 	);
 	const run = new Function(...Object.keys(context), `return eval(${JSON.stringify(code)});`)(
 		...Object.values(context)
@@ -486,7 +486,7 @@ function productionDeclaration(name: string): ts.FunctionDeclaration {
 	return selected;
 }
 function executeProduction<T>(code: string, context: Record<string, unknown>): T {
-	const compiled = ts.transpile(code, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+	const compiled = ts.transpile(code, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
 	return new Function(...Object.keys(context), `return eval(${JSON.stringify(compiled)});`)(
 		...Object.values(context)
 	) as T;

@@ -118,7 +118,7 @@ function fixture(
 	};
 	const js = ts.transpileModule(
 		`${declarations}\n({reader:createCreatorCanonicalSyntaxReader, fresh:validateCreatorSnapshotData});`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	const api = Function(
 		...Object.keys(context),

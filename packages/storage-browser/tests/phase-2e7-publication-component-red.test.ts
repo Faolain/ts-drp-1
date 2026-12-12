@@ -51,7 +51,7 @@ function writeJson(file: string, value: unknown): void {
 }
 
 function compileConsumer(project: string): ConsumerCompilation {
-	const compilation = spawnSync("pnpm", ["exec", "tsc", "--project", project, "--pretty", "false"], {
+	const compilation = spawnSync("pnpm", ["exec", "drp-tsc", "--project", project, "--pretty", "false"], {
 		cwd: WORKSPACE_DIRECTORY,
 		encoding: "utf8",
 	});

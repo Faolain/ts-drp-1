@@ -25,12 +25,12 @@
 		}
 	},
 	"scripts": {
-		"build": "tsc -b tsconfig.build.json && node build.mjs",
-		"typecheck": "tsc --noEmit",
+		"build": "drp-tsc -b tsconfig.build.json && node build.mjs",
+		"typecheck": "drp-tsc --noEmit",
 		"clean": "rm -rf dist/ node_modules/",
-		"prepack": "tsc -b",
+		"prepack": "drp-tsc -b",
 		"test": "vitest",
-		"watch": "tsc -b -w"
+		"watch": "drp-tsc -b -w"
 	},
 	"dependencies": {
 		"@ts-drp/canonical": "0.11.0",

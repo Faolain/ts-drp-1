@@ -108,7 +108,7 @@ const context = {
 const functions = Function(
 	...Object.keys(withExactStandIns(context)),
 	`"use strict";${
-		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
 			.outputText
 	}return { ownSourceSettlementIsComplete };`
 )(...Object.values(withExactStandIns(context))) as {

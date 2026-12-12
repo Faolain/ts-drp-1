@@ -108,7 +108,7 @@ describe("D.93.35.3 p6 packed public surfaces RED", () => {
 					files: ["consumer.ts"],
 				})
 			);
-			const types = spawnSync("pnpm", ["exec", "tsc", "-p", join(consumer, "tsconfig.json")], {
+			const types = spawnSync("pnpm", ["exec", "drp-tsc", "-p", join(consumer, "tsconfig.json")], {
 				cwd: ROOT,
 				encoding: "utf8",
 			});

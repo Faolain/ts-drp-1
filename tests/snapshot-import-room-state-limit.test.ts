@@ -118,7 +118,7 @@ describe("a snapshot import bounds the application state by the room's limit", (
 		);
 		if (owner === undefined) throw new Error("missing importLiveSnapshotMachine");
 		const js = ts.transpileModule(`${owner.getText(tree)}\nreturn importLiveSnapshotMachine;`, {
-			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 		}).outputText;
 		const inputs: Record<string, unknown>[] = [];
 		const machine = {};

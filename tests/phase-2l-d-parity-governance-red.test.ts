@@ -1,4 +1,5 @@
 import { MAXIMUM_DURABLE_ISSUANCE_SCOPE_UTF16_UNITS } from "@ts-drp/issuance-store";
+import { nativeCompiler } from "drp-native-compiler";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -115,9 +116,8 @@ describe("Phase 2l-d parity inventory and public binding", () => {
 	});
 
 	it("compile-proves mutual issuer/store assignability through only public package subpaths", () => {
-		const compiler = resolve(REPOSITORY_ROOT, "node_modules/typescript/lib/tsc.js");
 		const config = resolve(CURRENT_DIRECTORY, "fixtures/phase-2l-d/tsconfig.json");
-		const result = spawnSync(process.execPath, [compiler, "-p", config], {
+		const result = spawnSync(process.execPath, [nativeCompiler, "-p", config], {
 			cwd: REPOSITORY_ROOT,
 			encoding: "utf8",
 		});

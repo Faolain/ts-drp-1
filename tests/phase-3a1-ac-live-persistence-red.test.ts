@@ -1367,7 +1367,7 @@ function compileTokenConsumer(
 ): (token: object) => unknown {
 	const helperSource = withoutDelete ? evidence.withoutDeleteSource : evidence.helperSource;
 	const transpiled = ts.transpileModule(`const ${evidence.ownerName} = injectedOwner;\n${helperSource}`, {
-		compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
+		compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 		fileName: "isolated-v3-live-token-consumer.ts",
 		reportDiagnostics: true,
 	});

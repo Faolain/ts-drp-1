@@ -2,19 +2,19 @@
 	"schemaVersion": "ts-drp-governed-freeze-v1",
 	"gate": "protocol-v3-freeze-successor",
 	"decisionLog": "docs/realtime-latency/README.md",
-	"version": 3,
+	"version": 4,
 	"protected": {
 		".github/workflows/protocol-v3-blueprint-operation-budget.yml": "7ab9eb8cff6b958275eb7463a2811cd2b5cfdb28a54cdfbdb6cc6b9597b6e6e0",
 		".github/workflows/protocol-v3-blueprint-work-budget.yml": "0a554d5316a192b5758ad2310bf792414198d4baf5d79148ca9451d80ee0e538",
-		".github/workflows/protocol-v3-equivocation-acl-reputation.yml": "413e3d801527ae627b03912ebb4f4449ef6fd0d17c9103e3ca9a4607195a3c8f",
-		".github/workflows/protocol-v3-equivocation-author-projection.yml": "807532c009fb2793578be9eccd960493ea2ccf4aa0766104f6bc22d07954b8d0",
-		".github/workflows/protocol-v3-equivocation-gossip-budget.yml": "553ad25ae02112917de8c89212a0ef644e48b619d7949b5a3e8b2986b3268faf",
+		".github/workflows/protocol-v3-equivocation-acl-reputation.yml": "e1fe32d5fa2ded556928c7c55e39f5ea55c01651a22cfdefbdffcc440f1a24de",
+		".github/workflows/protocol-v3-equivocation-author-projection.yml": "c65033e08db766ad4016fc33754db5cb02090246fb38fd8cfc9e9fb61f38497e",
+		".github/workflows/protocol-v3-equivocation-gossip-budget.yml": "07f7e9fd85454065c527bef76544a0a4aba935bea9a348d20b7dbcf8eb38b9b5",
 		"packages/protocol-v3/conformance/blueprint-operation-budget-v1/check-freeze.mjs": "f8e6d0f552f2f311a8a7d6e8e560243557e5204faa9f119e21c880ad74a6009b",
 		"packages/protocol-v3/conformance/blueprint-operation-budget-v1/freeze-policy.json": "46727cb89addf081956065ff30d0111ed70dee76e674afcf536d9cc61b354c15",
 		"packages/protocol-v3/conformance/blueprint-operation-budget-v1/profile.json": "978797b08311955ebcd73579f22bbb2866a62f0441213d235f490d24e8cb9b88",
 		"packages/protocol-v3/conformance/blueprint-operation-budget-v1/spec.md": "da05fee8420376abf6ccd7781fa8eb0be4395f9415e36edc2c31a944d6958e5f",
 		"packages/protocol-v3/conformance/freeze-successor-v1/check-freeze.mjs": "6ab05cd5255d30cf4b9d55e80199a43e08f2e29e00fc5df83d7a814dc2ddd071",
-		"packages/protocol-v3/conformance/freeze-successor-v1/freeze-policy.json": "bc9ce01bf51418b76e6e47d90e4c096aea7ad5eaee91172c7090685e3618adac",
+		"packages/protocol-v3/conformance/freeze-successor-v1/freeze-policy.json": "acc836c833fcb435ec18bd4aced912944199ab69405f5e9c0f000cd09768573c",
 		"packages/protocol-v3/conformance/freeze-successor-v1/profile.json": "93eb06f974da9247e1745303632197c934d3d280da37f814eedbad7ff04d397a",
 		"packages/protocol-v3/conformance/freeze-successor-v1/spec.md": "66029ed9d8abf01c946a42bef1fda047f2e8a1bd8f81f4cb41b28a026d739bbf",
 		"packages/protocol-v3/scripts/governed-freeze-job.mjs": "cf95a90a5509f1bbf65c6a3afcb826e8461dc75d62703701623936f531605b6b",
@@ -165,6 +165,17 @@
 				"packages/protocol-v3/conformance/freeze-successor-v1/freeze-policy.json"
 			],
 			"reason": "The three downstream equivocation freeze workflows run the governed equivocation-digest-identity policy and its head checker instead of passing BASE_SHA to the legacy transition check (owner #32)."
+		},
+		{
+			"version": 4,
+			"row": 628,
+			"paths": [
+				".github/workflows/protocol-v3-equivocation-acl-reputation.yml",
+				".github/workflows/protocol-v3-equivocation-author-projection.yml",
+				".github/workflows/protocol-v3-equivocation-gossip-budget.yml",
+				"packages/protocol-v3/conformance/freeze-successor-v1/freeze-policy.json"
+			],
+			"reason": "Use the workspace TypeScript 7 compiler for builds and declaration audits. Preserve the same public entry points, fixture inputs and assertions. Refresh the affected artifact and policy hashes."
 		}
 	]
 }

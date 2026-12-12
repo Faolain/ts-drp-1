@@ -1,5 +1,6 @@
 import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { digestBlob, parseStorageObjectId } from "@ts-drp/storage";
+import { nativeCompiler } from "drp-native-compiler";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -208,14 +209,10 @@ function mutateCanonical(bytes: Uint8Array, changes: Readonly<Record<string, unk
 }
 
 function runTsc(config: string): ReturnType<typeof spawnSync> {
-	return spawnSync(
-		process.execPath,
-		[resolve(REPOSITORY_ROOT, "node_modules/typescript/bin/tsc"), "-p", config, "--pretty", "false"],
-		{
-			cwd: REPOSITORY_ROOT,
-			encoding: "utf8",
-		}
-	);
+	return spawnSync(process.execPath, [nativeCompiler, "-p", config, "--pretty", "false"], {
+		cwd: REPOSITORY_ROOT,
+		encoding: "utf8",
+	});
 }
 
 function diagnostics(result: ReturnType<typeof spawnSync>): string {

@@ -442,7 +442,8 @@ describe.sequential("Phase 5e creator-certified close RED", () => {
 			"pnpm",
 			[
 				"exec",
-				"tsc",
+				"drp-tsc",
+				"--ignoreConfig",
 				"--noEmit",
 				"--pretty",
 				"false",

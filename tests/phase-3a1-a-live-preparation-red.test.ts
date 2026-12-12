@@ -2342,7 +2342,7 @@ describe.sequential("Phase 3a-1A-a private creator preparation RED", () => {
 	it("freezes the exact private API, failure union and absence from runtime/public roots", async () => {
 		const typecheck = spawnSync(
 			"pnpm",
-			["exec", "tsc", "--noEmit", "--project", "tests/fixtures/phase-3a1-a-v3/tsconfig.test.json"],
+			["exec", "drp-tsc", "--noEmit", "--project", "tests/fixtures/phase-3a1-a-v3/tsconfig.test.json"],
 			{ cwd: REPOSITORY_ROOT, encoding: "utf8" }
 		);
 		expect.soft(typecheck.status, `${typecheck.stdout}${typecheck.stderr}`).toBe(0);

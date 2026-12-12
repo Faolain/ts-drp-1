@@ -569,7 +569,7 @@ describe.sequential("Phase 5d model-first pacemaker RED", () => {
 	});
 
 	it("typechecks the exact future fixture boundary before opening product readiness", () => {
-		const checked = spawnSync("pnpm", ["exec", "tsc", "-p", "tests/fixtures/phase-5d-v3/tsconfig.json"], {
+		const checked = spawnSync("pnpm", ["exec", "drp-tsc", "-p", "tests/fixtures/phase-5d-v3/tsconfig.json"], {
 			cwd: REPOSITORY_ROOT,
 			encoding: "utf8",
 		});

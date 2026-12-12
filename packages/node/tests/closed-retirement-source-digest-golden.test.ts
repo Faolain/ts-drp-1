@@ -57,7 +57,7 @@ const js = ts.transpileModule(
 	`${helpers}\nasync function read(source,cut) {const {input,summary,accounting}=source;
 	const record=decodeCanonical; ${prefix} return {labels, resumeBasisDigest: summarySource?.resumeBasisDigest};}`,
 	{
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}
 ).outputText;
 const read = new Function("bindings", `const {${Object.keys(bindings).join(",")}} = bindings; ${js}; return read;`)(

@@ -25,7 +25,7 @@ const declarations = names.map((name) => {
 	if (!declaration) throw Error("PROFILE_VALIDATOR_MISSING:" + name);
 	return declaration.getText(ast);
 });
-const code = ts.transpile(declarations.join("\n"), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+const code = ts.transpile(declarations.join("\n"), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
 const {
 	validateCriticalCpuProfile: cpu,
 	validateCriticalCoverage: coverage,
@@ -221,7 +221,10 @@ describe("healthy native profiler evidence validation", () => {
 		]);
 		expect(source).toMatch(/const\s+sourceScriptsAtBoundary\s*=\s*\[\s*\.\.\.scripts\.values\(\s*\)\s*\]/u);
 		expect(source).toMatch(
-			/capture\.deferredBeforeExportMilliseconds\s*=\s*activeExportStartedAt\s*-\s*capture\.stopRequestedAt/u
+			/const\s+stopRequestedAt\s*=\s*performance\.now\(\s*\);\s*capture\.stopRequestedAt\s*=\s*stopRequestedAt;/u
+		);
+		expect(source).toMatch(
+			/capture\.deferredBeforeExportMilliseconds\s*=\s*activeExportStartedAt\s*-\s*stopRequestedAt;/u
 		);
 		expect(source).toMatch(/traceBufferSizeInKb:\s*65536/u);
 	});

@@ -96,7 +96,7 @@ describe("room presence rendezvous publishing", () => {
 		const fixture = await publishingHarness({ enabled: true, max_rooms: 2 });
 		nodes.push(fixture.node);
 		const ids = ["capped-room-a", "capped-room-b", "capped-room-c"];
-		await expect(Promise.all(ids.map((id) => openRoom(fixture.node, id)))).resolves.toHaveLength(3);
+		await expect(Promise.all(ids.map((id) => Promise.resolve(openRoom(fixture.node, id))))).resolves.toHaveLength(3);
 
 		const cycle = await fixture.runCycle();
 		const roomNamespaces = [
@@ -113,7 +113,7 @@ describe("room presence rendezvous publishing", () => {
 		const fixture = await publishingHarness({ enabled: true });
 		nodes.push(fixture.node);
 		const ids = Array.from({ length: 8 }, (_, index) => `default-capped-room-${index}`);
-		await Promise.all(ids.map((id) => openRoom(fixture.node, id)));
+		await Promise.all(ids.map((id) => Promise.resolve(openRoom(fixture.node, id))));
 
 		const cycle = await fixture.runCycle();
 		const roomNamespaces = new Set(
@@ -150,7 +150,7 @@ describe("room presence rendezvous publishing", () => {
 		);
 		nodes.push(fixture.node);
 		const ids = ["slow-room-a", "fast-room-b"];
-		await Promise.all(ids.map((id) => openRoom(fixture.node, id)));
+		await Promise.all(ids.map((id) => Promise.resolve(openRoom(fixture.node, id))));
 
 		const startedAtMs = performance.now();
 		const cycle = await fixture.runCycle();

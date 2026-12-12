@@ -2,6 +2,7 @@
 	"extends": "../packages/blueprint-toolchain/tsconfig.json",
 	"compilerOptions": {
 		"checkJs": true,
+		"rootDir": "../packages/blueprint-toolchain",
 		"composite": false,
 		"declaration": false,
 		"declarationMap": false,

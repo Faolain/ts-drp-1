@@ -17,7 +17,7 @@ const declaration = source.statements.filter(
 if (declaration.length !== 1) throw Error("ORIGINAL_RECORD_DECODER_NOT_UNIQUE");
 const js = ts.transpileModule(
 	`${declaration[0].getText(source).replace(/^export /u, "")}\ncanonicalCreatorDataRecord;`,
-	{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+	{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 ).outputText;
 const original = Function(
 	"decodeCanonical",

@@ -1,5 +1,5 @@
 {
-	"packages/blueprints/package.json": "9a0b7de33c81799c359acc98a6b36dc7a5ed5e7934f4b2a5424fb3e221a34144",
+	"packages/blueprints/package.json": "20f7d76e2f99cb59daceb3543fab1a437c46cc1617c09080091cf3e0d9576b00",
 	"packages/blueprints/src/index.ts": "17ae7ecf05f0bd5309577af0448e2892a5b9bf18871cdcdf5130b80718a80d6c",
 	"packages/blueprints/build.mjs": "f1bf8f83b87d5326f3c7b5df4c4d5484894d3a006814a45ec5a98b37cec09a39",
 	"packages/protocol-v3/src/public.ts": "0e06942f11d212e8f1caef1c1084b7a56b80412f14a01526bb02b371bade39e8",

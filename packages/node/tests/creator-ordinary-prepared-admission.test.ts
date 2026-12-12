@@ -20,7 +20,7 @@ function declaration(name: string): ts.FunctionDeclaration {
 }
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const code = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function(
 		"bindings",

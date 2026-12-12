@@ -192,7 +192,7 @@ function fixture(): {
 				"({create:createCreatorClosedAcquisitionSyntax,read:readTarget,check:checkHeldTarget,release:releaseHeldTarget});"
 			)
 			.join("\n"),
-		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
+		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 	);
 	const actual: {
 		create(): Parsing;

@@ -63,7 +63,7 @@ function heldFactsFixture(
 		? (new Function(
 				"MathImul",
 				ts.transpileModule(declaration("vertexFactFingerprint"), {
-					compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+					compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 				}).outputText + "\nreturn vertexFactFingerprint;"
 			)(Math.imul) as (bytes: Uint8Array) => string)
 		: (bytes: Uint8Array): string => String(bytes.byteLength);
@@ -114,7 +114,7 @@ function heldFactsFixture(
 		verifyReceivedVertex: verify,
 	};
 	const code = ts.transpileModule(declaration("createCreatorCensusVertexFacts"), {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	const create = new Function(
 		...Object.keys(withExactStandIns(bindings)),
@@ -209,7 +209,7 @@ describe("held census exact syntax and crypto facts", () => {
 		};
 		const js = ts.transpileModule(
 			`${declaration("sealCreatorReplay")}\n${declaration("sealCreatorDurableReplay")}\nreturn sealCreatorDurableReplay;`,
-			{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+			{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 		).outputText;
 		const seal = new Function(
 			"bindings",
@@ -815,7 +815,7 @@ function executeLiveOwner<T>(names: readonly string[], expression: string, bindi
 		})
 		.join("\n");
 	const code = ts.transpileModule(declarations + "\nreturn " + expression + ";", {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function(...Object.keys(withExactStandIns(bindings)), code)(
 		...Object.values(withExactStandIns(bindings))
@@ -1796,7 +1796,7 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" | "mem
 		lowerHexDigest: (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex"),
 	};
 	const code = ts.transpileModule(`${capture.getText(tree)}\n${loop[0].getText(tree)}\nreturn {rows, scopes};`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	const run = (): Promise<{ rows: typeof rows; scopes: typeof scopes }> =>
 		new Function(...Object.keys(withExactStandIns(bindings)), `return (async () => {${code}})();`)(
@@ -2072,7 +2072,7 @@ describe("same adoption verification facts through original close custody", () =
 		visit(owner);
 		expect(replacements).toHaveLength(1);
 		const code = ts.transpileModule(replacements[0].getText(parsed), {
-			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 		}).outputText;
 		const retire = executeLiveOwner<(registration: unknown) => void>(
 			["retireRetainedReplay", "releaseRetainedReplayPrefix"],

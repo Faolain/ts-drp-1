@@ -1,5 +1,4 @@
 import eslint from "@eslint/js";
-import tsparser from "@typescript-eslint/parser";
 import importPlugin from "eslint-plugin-import";
 import jsdoc from "eslint-plugin-jsdoc";
 import prettier from "eslint-plugin-prettier";
@@ -8,7 +7,7 @@ import vitest from "eslint-plugin-vitest";
 import globals from "globals";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { configs, plugin, config as tsLintConfig } from "typescript-eslint";
+import { configs, parser as tsparser, plugin, config as tsLintConfig } from "typescript-eslint";
 
 // emitArtifact in blueprint-toolchain adds the reducer exports from the sibling
 // manifest after parsing. Check those references here, where ESLint sees only

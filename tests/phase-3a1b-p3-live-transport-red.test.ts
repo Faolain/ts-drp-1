@@ -2471,7 +2471,7 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 
 	it("causally compiles the mutually exact A and Seam3 private type contracts", () => {
 		const result = spawnSync(
-			path.join(ROOT, "node_modules/.bin/tsc"),
+			path.join(ROOT, "node_modules/.bin/drp-tsc"),
 			["-p", path.join(ROOT, "tests/fixtures/phase-3a1b-p3/tsconfig.test.json")],
 			{ cwd: ROOT, encoding: "utf8" }
 		);

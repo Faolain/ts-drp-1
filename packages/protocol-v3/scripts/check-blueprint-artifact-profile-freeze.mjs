@@ -55,7 +55,7 @@ const profileIdentity = Object.freeze({
 	runtimeProfiles: Object.freeze(["ecmascript-2024-sync-shared-state-v1", "ecmascript-2024-sync-v1"]),
 });
 const sealedRedHashes = Object.freeze({
-	[redPath]: "3f1925f7d4f928aad0edc9c4815484d779dec0c98122a76640f7142bf58cd3db",
+	[redPath]: "a013e84774207f3d34b00bc8100ebfed7dece587acea04cf1df3eb23d7e9b9f2",
 	[contractPath]: "fadbb2622c268023ee0c29ede03b1455f9aa65cd74d713349763698fb9d10fc9",
 	[artifactPath]: "69f15bd856d2aeb2970db15252ab2718fe00b1469f14dab90c91b5347cef758c",
 	[typeAuditPath]: "16bb7100eef78791d6cf440dc122c8a7688cf166cd1afb5079f424c45d72c180",

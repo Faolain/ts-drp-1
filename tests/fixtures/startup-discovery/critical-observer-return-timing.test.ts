@@ -35,7 +35,7 @@ const { applyObservationInsertions: apply, addCompletionObservation } = new Func
 			loadHelper("addCompletionObservation"),
 			"return {applyObservationInsertions, addCompletionObservation};",
 		].join("\n"),
-		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
+		{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 	)
 )(ts);
 
@@ -49,7 +49,7 @@ function runCompletion(
 	const ast = ts.createSourceFile("case.ts", raw, ts.ScriptTarget.Latest, true);
 	const edits: { offset: number; text: string }[] = [];
 	addCompletionObservation(ast, ast.statements[0], "__metric", phase, edits);
-	const code = ts.transpile(apply(raw, edits), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+	const code = ts.transpile(apply(raw, edits), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
 	return new Function("promise", "intercept", code + "\nreturn run();")(promise, intercept);
 }
 beforeEach(() => {

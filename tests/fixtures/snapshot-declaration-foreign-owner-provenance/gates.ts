@@ -84,7 +84,7 @@ function main(): void {
 	const before = Object.fromEntries(paths.map((path) => [path, hash(path)]));
 	writeFileSync(`${evidence}/before.json`, JSON.stringify({ counts, hashes: before }, null, 2));
 	const commands = [
-		["strict", "pnpm", ["exec", "tsc", "-p", `${fixture}/tsconfig.json`]],
+		["strict", "pnpm", ["exec", "drp-tsc", "-p", `${fixture}/tsconfig.json`]],
 		["lint", "pnpm", ["exec", "eslint", fixture, "--max-warnings=0"]],
 		["format", "pnpm", ["exec", "prettier", "--check", fixture]],
 		[

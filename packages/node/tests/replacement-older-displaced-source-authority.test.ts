@@ -49,6 +49,7 @@ const names = [
 	"derivePolicyReplacement",
 	"derivePolicySettlement",
 	"settlementOwnRowWindowExpired",
+	"requiredDigestHex",
 	...[
 		"displacedSourceFor",
 		"keptDisplacedSources",
@@ -135,7 +136,7 @@ const context = {
 const functions = Function(
 	...Object.keys(context),
 	`"use strict";${
-		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
 			.outputText
 	}return { deriveOwnedReplacement, keptDisplacedSources: typeof keptDisplacedSources === "function" ? keptDisplacedSources : undefined,
 		refreshSettlementSourceAuthorities: typeof refreshSettlementSourceAuthorities === "function" ? refreshSettlementSourceAuthorities : undefined };`

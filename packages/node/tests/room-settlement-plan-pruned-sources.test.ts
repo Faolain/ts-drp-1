@@ -89,7 +89,7 @@ async function merge(
 			const dropped = await completedSettlementSourcesPruned(current, sources);
 			return { dropped, plan: mergedSettlementPlan(sources, current, new Map(), dropped)(undefined, undefined) };
 		})();`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	const current = Object.freeze({ entries: Object.freeze([...entries]), fenceSequence: null, revision: 4, scope });
 	const sources = scan.map((sequence) => ({ authorSequence: sequence, intents: [], vertexDigest: digest(sequence) }));

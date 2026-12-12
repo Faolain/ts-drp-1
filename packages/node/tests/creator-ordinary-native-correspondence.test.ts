@@ -28,7 +28,7 @@ function fixture(): {
 		(left: unknown, right: unknown) => compareBytes(encodeCanonical(left), encodeCanonical(right)) === 0
 	);
 	const code = ts.transpileModule(expectPresent(owner).getText(tree), {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	const corresponds = new Function(
 		"closedRetirementEqual",

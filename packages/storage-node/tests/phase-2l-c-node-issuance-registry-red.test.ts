@@ -83,7 +83,6 @@ describe("Phase 2l-c literal Node issuance authorities", () => {
 				path.join(fixtureDirectory, "tsconfig.json"),
 				JSON.stringify({
 					compilerOptions: {
-						baseUrl: ".",
 						composite: false,
 						declaration: false,
 						declarationMap: false,
@@ -97,8 +96,8 @@ describe("Phase 2l-c literal Node issuance authorities", () => {
 					include: ["index.ts"],
 				})
 			);
-			const compiler = path.resolve(packageDirectory, "../../node_modules/typescript/lib/tsc.js");
-			const result = spawnSync(process.execPath, [compiler, "-p", path.join(fixtureDirectory, "tsconfig.json")], {
+			const compiler = path.resolve(packageDirectory, "../../node_modules/.bin/drp-tsc");
+			const result = spawnSync(compiler, ["-p", path.join(fixtureDirectory, "tsconfig.json")], {
 				encoding: "utf8",
 			});
 			expect(`${result.stdout}${result.stderr}`).toBe("");

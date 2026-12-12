@@ -2710,7 +2710,10 @@ export class DRPNetworkNode implements DRPNetworkNodeInterface {
 			} else {
 				const candidates = this.dialCandidates(peerId);
 				connection = await Promise.any(
-					candidates.map((addresses) => node?.dial(addresses, ticket.bindOptions(addresses, { signal })))
+					candidates.map(
+						(addresses) =>
+							node?.dial(addresses, ticket.bindOptions(addresses, { signal })) ?? Promise.resolve(undefined)
+					)
 				);
 			}
 			this._emitDialOutcome(eventAddress, connection === undefined ? "failed" : "ok");

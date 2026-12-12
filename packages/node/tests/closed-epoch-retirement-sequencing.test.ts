@@ -416,7 +416,7 @@ describe("closed retirement original-view sequencing", () => {
 		if (statement === undefined) throw Error("missing original released-participant checkpoint");
 		const js = ts.transpile(
 			`${declaration("isAborted").getText(ast)}\n${declaration("checkAbort").getText(ast)}\n${statement.getText(ast)}\nafterParticipantRelease;`,
-			{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
+			{ target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 		);
 		const abortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")?.get;
 		if (abortedGetter === undefined) throw Error("missing native AbortSignal getter");

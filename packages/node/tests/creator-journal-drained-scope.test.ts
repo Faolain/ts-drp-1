@@ -46,7 +46,7 @@ const classifierCode = [
 	.join("\n");
 function execute<T>(code: string, context: Record<string, unknown>): T {
 	const js = ts.transpileModule(code, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	const imports = {
 		backgroundCheckpoint,

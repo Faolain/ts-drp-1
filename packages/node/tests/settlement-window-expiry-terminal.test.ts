@@ -121,7 +121,7 @@ async function merge(
 			})(undefined, undefined);
 			return { plan, windowExpired: [...windowExpired] };
 		})();`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	// The displaced rows of the rebase scan: frontier-displaced own moves, one intent each.
 	const sources = scan.map((sequence) => ({

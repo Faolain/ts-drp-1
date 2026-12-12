@@ -23,7 +23,7 @@ function declaration(name: string): ts.FunctionDeclaration {
 	return found[0];
 }
 function execute<T>(source: string, context: Record<string, unknown>): T {
-	const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+	const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
 	return new Function(...Object.keys(context), `return eval(${JSON.stringify(js)});`)(...Object.values(context)) as T;
 }
 const transitionCharge = execute<() => (bytes: Uint8Array) => boolean>(

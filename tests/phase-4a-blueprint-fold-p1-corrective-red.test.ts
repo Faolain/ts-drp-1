@@ -219,7 +219,7 @@ describe.skipIf(!productReady)("Phase 4a product-P1 corrective GREEN", () => {
 	});
 
 	it("accepts the public add_mul operation type without a cast", () => {
-		const result = spawnSync("pnpm", ["exec", "tsc", "-p", TYPE_PROJECT], {
+		const result = spawnSync("pnpm", ["exec", "drp-tsc", "-p", TYPE_PROJECT], {
 			cwd: REPOSITORY_ROOT,
 			encoding: "utf8",
 			timeout: 30_000,

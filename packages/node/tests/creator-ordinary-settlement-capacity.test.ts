@@ -81,7 +81,7 @@ function withReserveHelpers(
 function execute<T>(requested: readonly string[], result: string, requestedBindings: Record<string, unknown>): T {
 	const { names, bindings } = withReserveHelpers(requested, requestedBindings);
 	const js = ts.transpileModule(names.map(declaration).join("\n"), {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function(
 		"bindings",
@@ -1530,7 +1530,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				.slice(first)
 				.map((node) => node.getText(tree))
 				.join("\n")}};`,
-			{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+			{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 		).outputText;
 		for (const outcome of ["inconclusive", "certified", "revoked", "native-failure"] as const) {
 			const events: string[] = [],

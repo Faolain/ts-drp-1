@@ -45,7 +45,7 @@ type Candidate = { frontier: string[]; charges: Map<string, number>; members: Re
 const functions = Function(
 	...Object.keys(context),
 	`"use strict";${
-		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } })
+		ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
 			.outputText
 	}return { creatorReceivedFrontierCandidate, creatorReceivedSettlementTerminalThrough };`
 )(...Object.values(context)) as {

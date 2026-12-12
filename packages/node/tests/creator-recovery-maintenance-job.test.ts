@@ -217,7 +217,7 @@ function fixture(): {
 		.join("\n");
 	const js = ts.transpile(`${functions}\ncreateCreatorSnapshotRecoveryMaintenanceJob;`, {
 		target: ts.ScriptTarget.ES2022,
-		module: ts.ModuleKind.None,
+		module: ts.ModuleKind.ESNext,
 	});
 	const create: (input: unknown, current: unknown) => Job = new Function(
 		...Object.keys(bindings),
@@ -311,7 +311,7 @@ describe("finite creator recovery maintenance immutable ownership", () => {
 		];
 		const js = ts.transpile(`${selected}\nneedsFreshSummary;`, {
 			target: ts.ScriptTarget.ES2022,
-			module: ts.ModuleKind.None,
+			module: ts.ModuleKind.ESNext,
 		});
 		const evaluate = new Function(...parameters, `return eval(${JSON.stringify(js)});`);
 		const remaining = AHE_BOUNDED_READ_LIMITS.maxObjectGenerations - 2;

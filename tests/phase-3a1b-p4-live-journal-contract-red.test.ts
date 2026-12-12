@@ -1,5 +1,6 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { parseStorageObjectId } from "@ts-drp/storage";
+import { nativeCompiler } from "drp-native-compiler";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -838,11 +839,7 @@ describe("D.93.34 p4-a frozen shared contract", () => {
 	it("compile-pins the public package and both exact adapter subpaths", () => {
 		const result = spawnSync(
 			process.execPath,
-			[
-				resolve(REPOSITORY_ROOT, "node_modules/typescript/lib/tsc.js"),
-				"-p",
-				resolve(import.meta.dirname, "fixtures/phase-3a1b-p4/tsconfig.test.json"),
-			],
+			[nativeCompiler, "-p", resolve(import.meta.dirname, "fixtures/phase-3a1b-p4/tsconfig.test.json")],
 			{ cwd: REPOSITORY_ROOT, encoding: "utf8" }
 		);
 		expect(`${result.stdout}${result.stderr}`).toBe("");

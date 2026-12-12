@@ -1,4 +1,5 @@
 import { openTrustedBlueprintCatalogBytes } from "@ts-drp/blueprint-catalog/bytes";
+import { decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +15,8 @@ import { buildBlueprint } from "../packages/blueprint-toolchain/src/index.js";
 
 // Row 183, owner decision #32, "no broken states" condition 1: the blueprint toolchain now takes the runtime profile
 // from each artifact's authoring source instead of a hardcoded string. Every artifact the repository pins must still
-// build byte for byte through it: the artifact module, the lint evidence and the canonical package (the receipt is a
+// retain its exact artifact and package. New lint evidence must match the released record with only the
+// parser and contract identity updated by the publisher migration (the receipt is a
 // conformance run's record, not a build output). A pinned artifact is any embedded catalog material asset or any
 // committed toolchain output; each authoring source in the tree is rebuilt and matched against them by bytes.
 
@@ -51,8 +53,7 @@ const COMMITTED: Readonly<Record<string, readonly string[]>> = {
 		"tests/fixtures/track-p2-a/forward-counter/artifact.mjs",
 		"tests/fixtures/track-p2-e/message-register/artifact.mjs",
 	],
-	// tests/fixtures/track-p2-e/message-register/lint.bin is not listed: it records the lint plugin's source hash
-	// of its day (eslint-plugin-ts-drp has changed since; already so before this change), so it is no rebuild pin.
+	"lint.bin": ["tests/fixtures/track-p2-e/message-register/lint.bin"],
 	"package.bin": ["tests/fixtures/track-p2-e/message-register/package.bin"],
 };
 /**
@@ -75,6 +76,20 @@ const materialBytes = (value: string): Uint8Array =>
 const scratch = mkdtempSync(join(tmpdir(), "blueprint-runtime-profile-rebuild-"));
 afterAll(() => rmSync(scratch, { force: true, recursive: true }));
 
+// Never rewrite a released catalog or pass this derived expectation to a runtime validator.
+// The current toolchain must independently produce every byte, including all source and rule hashes.
+function expectedLintAfterUpgrade(bytes: Uint8Array): Uint8Array {
+	const evidence = decodeCanonical(bytes) as Record<string, unknown>;
+	const hash = (version: number): string =>
+		createHash("sha256")
+			.update(readFileSync(join(ROOT, `packages/blueprint-toolchain/contracts/no-ambient-lint-v${version}.json`)))
+			.digest("hex");
+	expect(hex(encodeCanonical(evidence))).toBe(hex(bytes));
+	expect(evidence.parserVersion).toBe("8.29.0");
+	expect(evidence.lintContractSha256).toBe(hash(2));
+	return encodeCanonical({ ...evidence, parserVersion: "8.74.0", lintContractSha256: hash(3) });
+}
+
 /** Every pinned output, keyed by its kind, mapped to where it is pinned. */
 function pinned(): Map<Kind, Map<string, string>> {
 	const pins = new Map<Kind, Map<string, string>>(KINDS.map((kind) => [kind, new Map()]));
@@ -82,7 +97,12 @@ function pinned(): Map<Kind, Map<string, string>> {
 		const material = JSON.parse(readFileSync(join(ROOT, path), "utf8")) as { assets: Record<string, string> };
 		for (const [name, value] of Object.entries(material.assets)) {
 			const kind = KINDS.find((candidate) => name.endsWith(`.${candidate}`));
-			if (kind !== undefined) requiredValue(pins.get(kind)).set(hex(materialBytes(value)), `${path}#${name}`);
+			if (kind === undefined) continue;
+			const bytes = materialBytes(value);
+			requiredValue(pins.get(kind)).set(
+				hex(kind === "lint.bin" ? expectedLintAfterUpgrade(bytes) : bytes),
+				`${path}#${name}`
+			);
 		}
 	}
 	for (const kind of KINDS)
@@ -176,7 +196,7 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 		}
 	});
 
-	it("rebuilds every pinned artifact byte for byte, and every pinned package has its source in the tree", async () => {
+	it("rebuilds pinned modules and packages byte for byte and verifies the new lint evidence", async () => {
 		const pins = pinned();
 		const matchedPackages = new Set<string>();
 		const report: Record<string, Record<Kind, string>> = {};
@@ -198,9 +218,8 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 			if (where["package.bin"] !== "UNPINNED") {
 				matchedPackages.add(hex(built["package.bin"]));
 				expect(where["artifact.mjs"], `${directory}: artifact module`).not.toBe("UNPINNED");
-				// A catalog pins the lint evidence beside the package; it must be reproduced too.
-				if (where["package.bin"].includes("#"))
-					expect(where["lint.bin"], `${directory}: lint evidence`).not.toBe("UNPINNED");
+
+				expect(where["lint.bin"], `${directory}: lint evidence`).not.toBe("UNPINNED");
 			}
 		}
 		console.info(`REBUILD_REPORT ${JSON.stringify(report)}`);
@@ -213,8 +232,8 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 		).toEqual([]);
 	}, 300_000);
 
-	it("a pinned package without a source still opens under the released and the current catalog validator", () => {
-		for (const path of NO_SOURCE) {
+	it("all released catalogs open and the source-less predecessor still matches the released validator", () => {
+		for (const path of MATERIALS) {
 			const material = JSON.parse(readFileSync(join(ROOT, path), "utf8")) as {
 				catalogBytes: string;
 				assets: Record<string, string>;
@@ -223,11 +242,13 @@ describe("the parameterized blueprint toolchain (row 183, owner decision #32)", 
 				["catalog.bin", materialBytes(material.catalogBytes)],
 				...Object.entries(material.assets).map(([name, value]) => [name, materialBytes(value)] as const),
 			]);
-			const released = readReleasedCatalog((name: string) => requiredValue(files.get(name)));
 			const current = openTrustedBlueprintCatalogBytes({
 				catalogBytes: requiredValue(files.get("catalog.bin")),
 				assets: Object.fromEntries([...files].filter(([name]) => name !== "catalog.bin")),
 			});
+			expect(current.blueprintDigests.length).toBeGreaterThan(0);
+			if (!NO_SOURCE.some((file) => file === path)) continue;
+			const released = readReleasedCatalog((name: string) => requiredValue(files.get(name)));
 			expect(current.blueprintDigests).toEqual(released.blueprintDigests);
 			for (const digest of current.blueprintDigests) {
 				expect(current.resolve(digest).runtimeProfile).toBe("ecmascript-2024-sync-v1");

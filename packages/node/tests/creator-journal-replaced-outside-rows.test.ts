@@ -219,7 +219,7 @@ async function classify(input: Case = {}): Promise<{
 		},
 	};
 	const js = ts.transpileModule(`${classifierCode} closedJournalMembershipPrefix(data);`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	const prefix = (await Function(
 		...Object.keys(context),

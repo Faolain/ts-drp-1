@@ -688,17 +688,23 @@ async function loadRule(ruleSource) {
 }
 
 async function loadLintPolicy() {
+	const [{ default: parser }, { Linter: LinterConstructor }] = await Promise.all([
+		import("@typescript-eslint/parser"),
+		import("eslint"),
+	]);
 	const root = repositoryRoot();
 	const ruleBytes = fs.readFileSync(path.join(root, "packages/eslint-plugin-ts-drp/src/index.ts"));
 	const contractBytes = fs.readFileSync(
-		path.join(root, "packages/blueprint-toolchain/contracts/no-ambient-lint-v2.json")
+		path.join(root, "packages/blueprint-toolchain/contracts/no-ambient-lint-v3.json")
 	);
 	const contract = JSON.parse(decodeExactText(contractBytes, "lint contract"));
 	if (
-		contract.schemaVersion !== 2 ||
+		contract.schemaVersion !== 3 ||
 		contract.ruleId !== "drp/no-ambient-in-reducer" ||
 		contract.eslintVersion !== "9.23.0" ||
-		contract.parserVersion !== "8.29.0"
+		contract.parserVersion !== "8.74.0" ||
+		contract.parserVersion !== parser.version ||
+		contract.eslintVersion !== LinterConstructor.version
 	) {
 		throw new TypeError("lint contract versions are unsupported");
 	}
@@ -707,7 +713,7 @@ async function loadLintPolicy() {
 	if (JSON.stringify(ruleMessages) !== JSON.stringify(contract.messages)) {
 		throw new TypeError("lint contract messages differ from the production rule");
 	}
-	return { contract, contractBytes, plugin, ruleBytes };
+	return { contract, contractBytes, LinterConstructor, parser, plugin, ruleBytes };
 }
 
 /** @param {string} text @param {'artifact'|'source'} kind @param {import("eslint").ESLint.Plugin} plugin @param {import("eslint").Linter.Parser} parser @param {typeof import("eslint").Linter} LinterConstructor @param {Record<string, any>} contract */
@@ -742,11 +748,7 @@ function lintTarget(text, kind, plugin, parser, LinterConstructor, contract) {
 
 /** @param {Buffer} sourceBytes @param {Buffer} authoringBytes @param {Buffer} artifact */
 async function createLintEvidence(sourceBytes, authoringBytes, artifact) {
-	const [{ default: parser }, { Linter: LinterConstructor }] = await Promise.all([
-		import("@typescript-eslint/parser"),
-		import("eslint"),
-	]);
-	const { contract, contractBytes, plugin, ruleBytes } = await loadLintPolicy();
+	const { contract, contractBytes, LinterConstructor, parser, plugin, ruleBytes } = await loadLintPolicy();
 	lintTarget(sourceBytes.toString("utf8"), "source", plugin, parser, LinterConstructor, contract);
 	lintTarget(artifact.toString("utf8"), "artifact", plugin, parser, LinterConstructor, contract);
 	const artifactSha256 = sha256(artifact);
@@ -831,11 +833,7 @@ function controlReducerBinding(name, operationName, selectedAction) {
 
 /** @param {string} source */
 async function proveAmbientLintRejects(source) {
-	const [{ default: parser }, { Linter: LinterConstructor }] = await Promise.all([
-		import("@typescript-eslint/parser"),
-		import("eslint"),
-	]);
-	const { contract, plugin } = await loadLintPolicy();
+	const { contract, LinterConstructor, parser, plugin } = await loadLintPolicy();
 	try {
 		lintTarget(source, "source", plugin, parser, LinterConstructor, contract);
 	} catch {

@@ -411,7 +411,7 @@ function fixture(
 	};
 	const bodies = `${declaration("creatorJournalCensusRows")}\n${declaration("captureOrdinaryReadinessPreparationForSizing")}\n${declaration("captureOrdinaryIssuanceRuntimeApplicationControls")}\nreturn captureOrdinaryIssuanceRuntimeApplicationControls;`;
 	const js = ts.transpileModule(bodies, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	const capture = new Function(
 		"createWorkCheckpoint",
@@ -3931,7 +3931,7 @@ function roomBoundary(
 	 return {done:rebasePromise,swap:()=>{activeHandle={};},failure:()=>terminalFailure,issueBarrier:()=>poolMaintenanceBarrier};
 	`;
 	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return { plane, calls, ...new Function("options", "plane", "calls", js)(options, plane, calls) } as {
 		plane: object;

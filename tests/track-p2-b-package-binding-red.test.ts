@@ -202,7 +202,7 @@ describe("Track P2-b type, package and slice boundary controls", () => {
 			"@ts-drp/blueprint-catalog": "0.11.0",
 			"@ts-drp/canonical": "0.11.0",
 			"@ts-drp/protocol-v3": "0.11.0",
-			"@typescript-eslint/parser": "8.29.0",
+			"@typescript-eslint/parser": "8.74.0",
 			"es-module-lexer": "1.6.0",
 			"esbuild": "0.25.3",
 			"eslint": "9.23.0",

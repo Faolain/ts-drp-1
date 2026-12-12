@@ -72,7 +72,7 @@ const bodies = [
 const code = `const ${hex[0].getText(tree)};\n${bodies.map(extract).join("\n")}\njournalOrdinarySchemaFinishingCapacityWidths;`;
 const bindings = { ...codec, ...canonical, ...exact, ...resources, AHE_BOUNDED_READ_LIMITS };
 const emitted = ts.transpileModule(code, {
-	compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+	compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText;
 const owner = Function(
 	...Object.keys(bindings),
@@ -136,7 +136,7 @@ function countedPreparedProjection(): {
 		.map(extract)
 		.join("\n")}\nprepareJournalOrdinaryFinishingCapacityProjection;`;
 	const emitted = ts.transpileModule(source, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return {
 		calls,
@@ -165,7 +165,7 @@ const fullHeaderDrain = new Function(
 	"maintenanceVarUintWidth",
 	"LIVE_JOURNAL_RETIREMENT_BATCH_ROWS",
 	ts.transpileModule(`${headerDrainOwner.getText(rollbackTree)}\nreturn closedJournalHeaderDrainWidthsForSizing;`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText
 )(
 	canonical.decodeCanonical,
@@ -1432,7 +1432,7 @@ describe("captured HEADER-only finishing drain capacity", () => {
 			"closedJournalReconstructedControlCarriers",
 			"maintenanceWidthSum",
 			ts.transpileModule(`${owner.getText(rollbackTree)}\nreturn creatorOrdinaryJournalRawSupplementForSizing;`, {
-				compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+				compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 			}).outputText
 		)(
 			canonical.compareBytes,

@@ -997,7 +997,9 @@ test.beforeAll(async ({ browser }) => {
 test.afterAll(async () => {
 	await Promise.allSettled(
 		[creator, established, late].map((page) =>
-			page?.isClosed() === false ? page.evaluate(() => window.phase6aCreatorSuccessorProduct.close()) : undefined
+			page?.isClosed() === false
+				? page.evaluate(() => window.phase6aCreatorSuccessorProduct.close())
+				: Promise.resolve()
 		)
 	);
 	await context?.close();

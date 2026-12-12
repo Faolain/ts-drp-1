@@ -4,7 +4,7 @@
 	"protocolMajor": 3,
 	"baseProfile": "ts-drp-blueprint-artifact-profile-v1",
 	"ruleId": "drp/no-ambient-in-reducer",
-	"lintContract": "packages/blueprint-toolchain/contracts/no-ambient-lint-v2.json",
+	"lintContract": "packages/blueprint-toolchain/contracts/no-ambient-lint-v3.json",
 	"forbiddenMathMembers": [
 		"acos",
 		"acosh",

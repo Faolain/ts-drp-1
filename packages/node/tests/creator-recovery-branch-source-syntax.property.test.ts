@@ -41,7 +41,7 @@ function execute<T>(source: string, context: Record<string, unknown>): T {
 	const key = `${names.join(",")}\n${source}`;
 	let evaluate = compiled.get(key);
 	if (evaluate === undefined) {
-		const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+		const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
 		evaluate = new Function(...names, `return eval(${JSON.stringify(js)});`) as (...premises: unknown[]) => unknown;
 		compiled.set(key, evaluate);
 	}

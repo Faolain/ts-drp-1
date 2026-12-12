@@ -25,7 +25,7 @@ type AdjacentClaim = { consume(target?: AdjacentTarget): boolean };
 type NumericalRead = <T>(owner: DeliveryOwner, read: () => T) => Promise<T>;
 function numericalRead(): NumericalRead {
 	const js = ts.transpileModule(declaration("runCreatorOrdinaryNumericalReadForSizing").getText(tree), {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function(`${js}\nreturn runCreatorOrdinaryNumericalReadForSizing;`)() as NumericalRead;
 }
@@ -48,7 +48,7 @@ function nodesWithin(node: ts.Node, predicate: (node: ts.Node) => boolean): ts.N
 
 function execute<T>(body: string, bindings: Record<string, unknown>): T {
 	const js = ts.transpileModule(body, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}} = bindings;\n${js}`)(bindings) as T;
 }
@@ -1333,7 +1333,7 @@ describe("original ordinary numerical delivery boundaries (no proof authority)",
 		if (statement === undefined) throw new Error("missing original callback-delivery invalidation");
 		const js = ts.transpileModule(
 			`async function delivery(proof: any, facts: any) {const initial = facts; ${statement.getText(tree)}}`,
-			{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+			{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 		).outputText;
 		const delivery = new Function(`${js}\nreturn delivery;`)() as (
 			proof: { check(): Promise<void> },

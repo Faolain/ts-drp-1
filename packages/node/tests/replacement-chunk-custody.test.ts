@@ -56,7 +56,7 @@ function execute<T>(code: string, context: Record<string, unknown>): T {
 	let js = transpiled.get(code);
 	if (js === undefined) {
 		js = ts.transpileModule(code, {
-			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 		}).outputText;
 		transpiled.set(code, js);
 	}

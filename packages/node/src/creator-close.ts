@@ -5668,7 +5668,9 @@ export async function bindCreatorLiveClose(
 					const archiveSources = [promotionSource, recoverySource];
 					promotionSource = undefined;
 					recoverySource = undefined;
-					const archiveJoins = await Promise.allSettled(archiveSources.map((source) => source?.release()));
+					const archiveJoins = await Promise.allSettled(
+						archiveSources.map((source) => source?.release() ?? Promise.resolve())
+					);
 					const archiveJoinFailures = archiveJoins.flatMap((result) =>
 						result.status === "rejected" ? [result.reason] : []
 					);
@@ -5958,7 +5960,9 @@ export async function bindCreatorLiveClose(
 				const membershipSources = [promotionSource, recoverySource];
 				promotionSource = undefined;
 				recoverySource = undefined;
-				const membershipJoins = await Promise.allSettled(membershipSources.map((source) => source?.release()));
+				const membershipJoins = await Promise.allSettled(
+					membershipSources.map((source) => source?.release() ?? Promise.resolve())
+				);
 				const membershipJoinFailures = membershipJoins.flatMap((result) =>
 					result.status === "rejected" ? [result.reason] : []
 				);

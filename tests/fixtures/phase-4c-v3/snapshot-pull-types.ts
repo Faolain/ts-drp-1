@@ -79,17 +79,19 @@ export interface SnapshotActivationResult {
 	readonly reference: SnapshotTransferResult["reference"];
 }
 
+type DecodeSnapshotPayload = (
+	compressedBytes: Uint8Array,
+	options: Readonly<{ readonly expectedPayloadDigest: string; readonly maxDecompressedBytes: number }>
+) => {
+	readonly aclDigest: string;
+	readonly applicationStateDigest: string;
+	readonly canonicalV1PayloadBytes: Uint8Array;
+	readonly canonicalV1PayloadDigest: string;
+};
+
 interface ColumnarDecodeOptions {
 	readonly maxDecompressedBytes?: number;
-	decodePayload?(
-		compressedBytes: Uint8Array,
-		options: Readonly<{ readonly expectedPayloadDigest: string; readonly maxDecompressedBytes: number }>
-	): {
-		readonly aclDigest: string;
-		readonly applicationStateDigest: string;
-		readonly canonicalV1PayloadBytes: Uint8Array;
-		readonly canonicalV1PayloadDigest: string;
-	};
+	readonly decodePayload?: DecodeSnapshotPayload;
 }
 
 export interface V3SnapshotTransferOwner {

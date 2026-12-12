@@ -360,7 +360,7 @@ async function custody(): Promise<{ plan?: Plan; error?: unknown }> {
 	const js = ts.transpileModule(
 		`${liveFunction("retainCreatorAcceptedSourceCustody")}
 		retainCreatorAcceptedSourceCustody(data.registration, data.targetTrust, new Uint8Array([9]));`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	try {
 		await (Function(
@@ -452,7 +452,7 @@ async function merge(
 				reissueOrigins: undefined,
 			})(undefined, undefined);
 		})();`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText;
 	const sources = scan.map((row) => ({
 		author: scope.author,

@@ -89,7 +89,7 @@ describe("D.93.46b shared room contract", () => {
 	});
 
 	it("requires deterministic projection, a signed transport roster, and room-bound E1", () => {
-		const result = spawnSync("pnpm", ["exec", "tsc", "-p", typeContract, "--pretty", "false"], {
+		const result = spawnSync("pnpm", ["exec", "drp-tsc", "-p", typeContract, "--pretty", "false"], {
 			cwd: repositoryRoot,
 			encoding: "utf8",
 		});

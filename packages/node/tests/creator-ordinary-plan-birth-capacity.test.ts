@@ -40,7 +40,7 @@ const originalMerge = new Function(
 	"normalizeSettlementSourceAuthorities",
 	ts.transpileModule(
 		`const mergedSettlementPlan = ${mergeDeclaration.initializer.getText(roomTree)};\nreturn mergedSettlementPlan;`,
-		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }
+		{ compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
 	).outputText
 );
 const scope = Object.freeze({ objectId: "room", author: "a".repeat(64) });

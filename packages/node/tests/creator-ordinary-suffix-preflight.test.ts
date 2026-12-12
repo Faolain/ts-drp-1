@@ -29,7 +29,7 @@ function declaration(name: string): string {
 }
 function actual<T>(names: readonly string[], name: string, bindings: Record<string, unknown>): T {
 	const code = ts.transpileModule(`${names.map(declaration).join("\n")}\nreturn ${name};`, {
-		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 	}).outputText;
 	return new Function("bindings", `const {${Object.keys(bindings).join(",")}}=bindings;\n${code}`)(bindings) as T;
 }
