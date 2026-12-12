@@ -27,14 +27,22 @@ import {
 } from "./fixtures/phase-3a1b-p4/live-journal-contract.js";
 import {
 	captureLiveJournalInput,
-	validateLiveJournalSnapshot,
 	createLiveJournalSnapshotValidation,
 	deriveLiveJournalSnapshot,
 	deriveLiveJournalSnapshotReadiness,
+	validateLiveJournalSnapshot,
 } from "../packages/live-journal/src/contract.js";
 
 describe("live-journal readiness projection", () => {
-	function durableReceived(count: number) {
+	// The corruption probes mutate private copies of the durable input.
+	type Durable = Parameters<typeof deriveLiveJournalSnapshot>[0]["durable"];
+	type Mutable<T> = { -readonly [Key in keyof T]: T[Key] };
+	type ReceivedFixture = {
+		scope: Mutable<Durable["scope"]>;
+		rows: Mutable<Extract<Durable["rows"][number], { sourceKind: "received" }>>[];
+	};
+
+	function durableReceived(count: number): ReceivedFixture {
 		const material = createLiveJournalMaterial();
 		const scope = { anchorDigest: material.anchorDigest, epoch: 0, objectId: material.objectId };
 		const vertex = decodeCanonical(material.vertexBytes) as Record<string, unknown>;
@@ -69,11 +77,11 @@ describe("live-journal readiness projection", () => {
 	it("removes exactly the discarded received-row copies while preserving exact tokens and detached replay rows", () => {
 		const durable = durableReceived(4);
 		const NativeUint8Array = globalThis.Uint8Array;
-		function measured<T>(action: () => T) {
+		function measured<T>(action: () => T): { value: T; copies: number; bytes: number } {
 			let copies = 0;
 			let bytes = 0;
 			globalThis.Uint8Array = new Proxy(NativeUint8Array, {
-				construct(target, arguments_) {
+				construct(target, arguments_): Uint8Array {
 					const input = arguments_[0];
 					if (input instanceof NativeUint8Array) {
 						copies++;
@@ -116,8 +124,9 @@ describe("live-journal readiness projection", () => {
 	it("reuses only exact private leaf facts and preserves fresh closure/refusal laws", () => {
 		const validation = createLiveJournalSnapshotValidation();
 		const durable = durableReceived(3);
-		const fresh = () => structuredClone(durable);
-		const derive = (value: ReturnType<typeof fresh>) => deriveLiveJournalSnapshot({ durable: value, validation });
+		const fresh = (): ReceivedFixture => structuredClone(durable);
+		const derive = (value: ReceivedFixture): ReturnType<typeof deriveLiveJournalSnapshot> =>
+			deriveLiveJournalSnapshot({ durable: value, validation });
 		const baseline = derive(fresh());
 		expect(baseline.ok).toBe(true);
 		if (!baseline.ok) throw new Error("valid fixture refused");
@@ -127,31 +136,31 @@ describe("live-journal readiness projection", () => {
 		first.detachedSignature.fill(255);
 		expect(derive(fresh())).toEqual(deriveLiveJournalSnapshot({ durable: fresh() }));
 		const cases = [
-			(value: ReturnType<typeof fresh>) => {
+			(value: ReceivedFixture): void => {
 				value.rows[0].exactCanonicalPreimageBytes.fill(255);
 			},
-			(value: ReturnType<typeof fresh>) => {
+			(value: ReceivedFixture): void => {
 				value.rows[0].detachedSignature.fill(7);
 			},
-			(value: ReturnType<typeof fresh>) => {
+			(value: ReceivedFixture): void => {
 				value.rows[0].vertexDigest = "f".repeat(64);
 			},
-			(value: ReturnType<typeof fresh>) => {
+			(value: ReceivedFixture): void => {
 				value.rows[1] = { ...value.rows[0], journalSequence: 1 };
 			},
-			(value: ReturnType<typeof fresh>) => {
+			(value: ReceivedFixture): void => {
 				value.rows[1].scope = { ...value.rows[1].scope, epoch: 1 };
 			},
-			(value: ReturnType<typeof fresh>) => {
+			(value: ReceivedFixture): void => {
 				value.scope.exactCanonicalAnchorPreimageBytes.fill(255);
 			},
-			(value: ReturnType<typeof fresh>) => {
+			(value: ReceivedFixture): void => {
 				value.scope.exactCanonicalParametersCarrierBytes.fill(255);
 			},
-			(value: ReturnType<typeof fresh>) => {
+			(value: ReceivedFixture): void => {
 				value.scope.detachedAnchorSignature = new Uint8Array(63);
 			},
-			(value: ReturnType<typeof fresh>) => {
+			(value: ReceivedFixture): void => {
 				value.scope.nextJournalSequence--;
 			},
 		];
@@ -168,7 +177,7 @@ describe("live-journal readiness projection", () => {
 		// A structural lookalike supplies no facts and cannot bypass validation.
 		const bad = fresh();
 		bad.rows[0].exactCanonicalPreimageBytes.fill(255);
-		expect(deriveLiveJournalSnapshot({ durable: bad, validation: { release() {} } })).toEqual({
+		expect(deriveLiveJournalSnapshot({ durable: bad, validation: { release(): void {} } })).toEqual({
 			ok: false,
 			kind: "store-poisoned",
 		});
@@ -177,7 +186,8 @@ describe("live-journal readiness projection", () => {
 	it("native closure validation preserves complete checks and keeps all captured leaf facts private", () => {
 		const durable = durableReceived(3);
 		const validation = createLiveJournalSnapshotValidation();
-		const capture = () => validateLiveJournalSnapshot({ durable: structuredClone(durable), validation });
+		const capture = (): ReturnType<typeof validateLiveJournalSnapshot> =>
+			validateLiveJournalSnapshot({ durable: structuredClone(durable), validation });
 		expect(capture()).toEqual({ ok: true });
 		const full = deriveLiveJournalSnapshot({ durable });
 		if (!full.ok) throw new Error("valid fixture refused");
@@ -206,34 +216,34 @@ describe("live-journal readiness projection", () => {
 		expect(deriveLiveJournalSnapshot({ durable, validation })).toEqual(full);
 		expect(capture()).toEqual({ ok: true });
 		const changes = [
-			(value: typeof durable) => {
+			(value: typeof durable): void => {
 				value.rows[0].exactCanonicalPreimageBytes.fill(255);
 			},
-			(value: typeof durable) => {
+			(value: typeof durable): void => {
 				value.rows[0].vertexDigest = "f".repeat(64);
 			},
-			(value: typeof durable) => {
+			(value: typeof durable): void => {
 				value.rows[1] = { ...value.rows[0], journalSequence: 1 };
 			},
-			(value: typeof durable) => {
+			(value: typeof durable): void => {
 				value.rows[1].journalSequence = 0;
 			},
-			(value: typeof durable) => {
+			(value: typeof durable): void => {
 				value.rows[1].scope = { ...value.rows[1].scope, epoch: 1 };
 			},
-			(value: typeof durable) => {
+			(value: typeof durable): void => {
 				value.scope.exactCanonicalAnchorPreimageBytes.fill(255);
 			},
-			(value: typeof durable) => {
+			(value: typeof durable): void => {
 				value.scope.exactCanonicalParametersCarrierBytes.fill(255);
 			},
-			(value: typeof durable) => {
+			(value: typeof durable): void => {
 				value.scope.detachedAnchorSignature = new Uint8Array(63);
 			},
-			(value: typeof durable) => {
+			(value: typeof durable): void => {
 				value.scope.nextJournalSequence--;
 			},
-			(value: typeof durable) => {
+			(value: typeof durable): void => {
 				Object.defineProperty(value.rows, "map", {
 					value: () => [{ ...value.rows[0], detachedSignature: new Uint8Array(0) }],
 				});
@@ -243,7 +253,7 @@ describe("live-journal readiness projection", () => {
 			const value = structuredClone(durable);
 			change(value);
 			expect(deriveLiveJournalSnapshot({ durable: value })).toEqual({ ok: false, kind: "store-poisoned" });
-			for (const owner of [undefined, validation, { release() {} }]) {
+			for (const owner of [undefined, validation, { release(): void {} }]) {
 				expect(validateLiveJournalSnapshot({ durable: value, validation: owner })).toEqual({
 					ok: false,
 					kind: "store-poisoned",
@@ -309,7 +319,7 @@ describe("live-journal readiness projection", () => {
 		for (let repeat = 0; repeat < 2; repeat++) {
 			const original = TextDecoder.prototype.decode;
 			let strings = 0;
-			TextDecoder.prototype.decode = function (...args) {
+			TextDecoder.prototype.decode = function (...args): string {
 				strings++;
 				return original.apply(this, args);
 			};
@@ -561,6 +571,25 @@ interface JournalStore {
 	installGenesis(input: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>>;
 	readiness(input: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>>;
 	readPage(input: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>>;
+}
+
+function firstReceivedRow(page: Readonly<Record<string, unknown>>): {
+	exactCanonicalPreimageBytes: Uint8Array;
+	detachedSignature: Uint8Array;
+} {
+	if (!Array.isArray(page.rows)) throw new TypeError("expected a journal page");
+	const row: unknown = page.rows[0];
+	if (
+		typeof row !== "object" ||
+		row === null ||
+		!("exactCanonicalPreimageBytes" in row) ||
+		!("detachedSignature" in row)
+	)
+		throw new TypeError("expected a received row");
+	const { exactCanonicalPreimageBytes, detachedSignature } = row;
+	if (!(exactCanonicalPreimageBytes instanceof Uint8Array) || !(detachedSignature instanceof Uint8Array))
+		throw new TypeError("expected typed journal evidence");
+	return { exactCanonicalPreimageBytes, detachedSignature };
 }
 
 interface NodeCandidate {
@@ -908,8 +937,8 @@ describe("D.93.34 p4-a frozen shared contract", () => {
 			const ready = await store.readiness({ scope });
 			const first = await store.readPage({ scope, snapshot: ready.snapshot });
 			const second = await store.readPage({ scope, snapshot: ready.snapshot });
-			const firstRow = first.rows[0];
-			const secondRow = second.rows[0];
+			const firstRow = firstReceivedRow(first);
+			const secondRow = firstReceivedRow(second);
 			expect(firstRow.exactCanonicalPreimageBytes).toEqual(expectedPreimage);
 			expect(firstRow.detachedSignature).toEqual(expectedSignature);
 			expect(firstRow.exactCanonicalPreimageBytes).not.toBe(preimage);
@@ -990,7 +1019,9 @@ describe("D.93.34 p4-a frozen shared contract", () => {
 				store.installGenesis({ ...values.install, exactCanonicalAnchorPreimageBytes: hostileBytes })
 			).resolves.toEqual({ kind: "malformed-input", ok: false });
 			expect(typedOwnKeys).toBe(0);
-			const shared = new Uint8Array(new SharedArrayBuffer(values.install.exactCanonicalAnchorPreimageBytes.byteLength));
+			const anchor = values.install.exactCanonicalAnchorPreimageBytes;
+			if (!(anchor instanceof Uint8Array)) throw new TypeError("missing anchor preimage");
+			const shared = new Uint8Array(new SharedArrayBuffer(anchor.byteLength));
 			expect(
 				await store.installGenesis({
 					...values.install,
@@ -1036,6 +1067,7 @@ describe("D.93.34 p4-a frozen shared contract", () => {
 
 			const ready = await unopened.readiness({ scope: values.scope });
 			const snapshot = ready.snapshot;
+			if (typeof snapshot !== "object" || snapshot === null) throw new TypeError("missing readiness snapshot");
 			for (const afterSequence of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
 				expect(await unopened.readPage({ afterSequence, scope: values.scope, snapshot })).toEqual({
 					kind: "malformed-input",
@@ -1049,6 +1081,7 @@ describe("D.93.34 p4-a frozen shared contract", () => {
 				});
 			}
 			class NonPlainPageInput {
+				readonly [key: string]: unknown;
 				public sentinel(): void {}
 			}
 			expect(
