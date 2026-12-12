@@ -1,8 +1,14 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Vitest mock factories infer their closed controlled shapes. */
+import "fake-indexeddb/auto";
 import { encodeCanonical } from "@ts-drp/canonical";
+import { controlledCreatorInvite, controlledRoomHead } from "./fixtures/phase-3a1b-d9346/controlled-invite.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { V3RoomAcceptedVertex, V3RoomCreatorInviteMaterial } from "../examples/v3-room/src/index.js";
+import type {
+	V3RoomAcceptedVertex,
+	V3RoomCreatorInviteMaterial,
+	V3RoomHeadAuthority,
+} from "../examples/v3-room/src/index.js";
 import type { EphemeralChannel, EphemeralChannelOptions } from "../packages/ephemeral/src/index.js";
 
 interface Projection {
@@ -29,6 +35,8 @@ interface ExpectedApplication {
 	readonly bootstrapOperation: Readonly<Record<string, unknown>>;
 	readonly canonicalBlueprintPackageBytes: Uint8Array;
 	readonly catalog: unknown;
+	readonly displacementPolicies: Readonly<{ message: "rebase" }>;
+	displacedOperationIdentity(operation: Readonly<Record<string, unknown>>): string;
 	projectAcceptedOperations(input: {
 		readonly authenticatedBase: undefined;
 		readonly currentEpochOperations: readonly AcceptedOperation[];
@@ -56,7 +64,7 @@ interface ExpectedInput {
 	onProjection(projection: Projection): void;
 	openTransport(): Readonly<Record<string, unknown>>;
 	readonly publicKeyBytes: Uint8Array;
-	readonly roomHeadAuthority: never;
+	readonly roomHeadAuthority: V3RoomHeadAuthority;
 	signRegisteredVertexDigest(): Promise<Uint8Array>;
 	readonly storageHost: typeof sixDatabaseStorageHost;
 }
@@ -76,6 +84,8 @@ interface LocalIssueInput {
 }
 
 const probe = vi.hoisted(() => ({
+	bootstrapped: new WeakSet<object>(),
+	pendingBootstrap: false,
 	projectionHandles: new WeakMap<object, { vertices: unknown[]; anchorDigest: string; controlDigests: Set<string> }>(),
 	projectionAnchor: "a".repeat(64),
 	projectionOrderOverride: undefined as readonly string[] | undefined,
@@ -127,7 +137,7 @@ function controlledProjectionOrder(
 				];
 	return Object.freeze({
 		controlDigests: Object.freeze([...controlDigests].sort()),
-		objectId: probe.projectionOrderFault === "objectId" ? "wrong-room" : "controlled-v3-room",
+		objectId: probe.projectionOrderFault === "objectId" ? "wrong-room" : `creator:${"d".repeat(32)}`,
 		epoch: probe.projectionOrderFault === "epoch" ? 1 : 0,
 		anchorDigest: probe.projectionOrderFault === "anchorDigest" ? "f".repeat(64) : anchorDigest,
 		digests: Object.freeze(probe.projectionOrderFault === "missing" ? selected.slice(0, -1) : selected),
@@ -160,6 +170,8 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => ({
 			? { ok: false, kind: "not-active", detail: "controlled projection plane is inactive" }
 			: { ok: true, order: controlledProjectionOrder(state.vertices, state.anchorDigest, state.controlDigests) };
 	},
+	authorizeV3NewLocalOperation: () => ({ ok: true }),
+	deactivateV3LivePlaneJoined: (handle: { deactivate(): void }) => Promise.resolve(handle.deactivate()),
 	activateV3LivePlane: (input: { onAdmittedVertex(value: { readonly vertex: unknown }): unknown }) => {
 		const vertices: unknown[] = [...probe.recovered];
 		// This legacy-profile fixture declares no authenticated protocol controls.
@@ -170,13 +182,15 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => ({
 		};
 		const result = {
 			handle: {
+				epoch: 0,
 				currentEphemeralAuthority: () =>
 					Object.freeze({
 						aclDigest: "c".repeat(64),
-						anchorDigest: "a".repeat(64),
+						anchorDigest: probe.projectionAnchor,
 						epoch: 0,
+						isCurrentMember: (author: string) => author === "author-writer" || author === "author-reader",
 						isCurrentWriter: (author: string): boolean => author === "author-writer",
-						objectId: "controlled-v3-room",
+						objectId: `creator:${"d".repeat(32)}`,
 					}),
 				deactivate: (): void => {
 					probe.deactivations += 1;
@@ -219,7 +233,12 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => ({
 							// The shipped node logs post-commit sink failure and returns its durable result.
 						}
 					}
-					return { ok: true };
+					return {
+						ok: true,
+						kind: "accepted",
+						digest: probe.issueInputs.length.toString(16).padStart(64, "0"),
+						authorSequence: probe.issueInputs.length,
+					};
 				},
 				publishPending: () => {
 					probe.publishCalls += 1;
@@ -242,45 +261,64 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => ({
 		Promise.resolve({
 			capability: {},
 			descriptor: {
-				anchorDigest: "a".repeat(64),
+				anchorDigest: probe.projectionAnchor,
 				blueprintDigest: "b".repeat(64),
-				objectId: "controlled-v3-room",
+				objectId: `creator:${"d".repeat(32)}`,
 				epoch: 0,
 			},
 			ok: true,
 		}),
-	recoverV3LiveReplica: () =>
-		Promise.resolve({
+	recoverV3LiveReplica: ({ issuanceStore }: { issuanceStore: object }) => {
+		if (!probe.bootstrapped.has(issuanceStore)) {
+			probe.bootstrapped.add(issuanceStore);
+			probe.pendingBootstrap = true;
+			return Promise.resolve({
+				ok: false,
+				kind: "issuance-rejected",
+				detail: "v3 recovery issued record chain is empty",
+			});
+		}
+		return Promise.resolve({
 			capability: {},
 			descriptor: {
 				recoveredVertices: [...probe.recovered],
 				applicationProjectionOrder: controlledProjectionOrder(probe.recovered),
 			},
 			ok: true,
-		}),
+		});
+	},
 	routeV3Ingress: () => undefined,
 	routeV3RetainedIngress: () => {
 		if (probe.retainedVertex !== undefined) void probe.activatedSink?.({ vertex: probe.retainedVertex });
 	},
 }));
 
-vi.mock("../packages/protocol-v3/dist/src/public.js", async (importOriginal) => ({
+vi.mock("@ts-drp/protocol-v3", async (importOriginal) => ({
 	...(await importOriginal()),
-	createAdmissionBoundTransactionalVertexIssuer: () => {
-		throw new Error("D9346_UNEXPECTED_BOOTSTRAP_ISSUER");
-	},
+	createAdmissionBoundTransactionalVertexIssuer: () => ({
+		issue: () => {
+			if (!probe.pendingBootstrap) throw new Error("D9346_UNEXPECTED_BOOTSTRAP_ISSUER");
+			probe.pendingBootstrap = false;
+			return Promise.resolve({});
+		},
+	}),
 	prepareBlueprintAdmission: () => ({}),
 }));
 
 vi.mock("../packages/storage/dist/src/index.js", async (importOriginal) => ({
 	...(await importOriginal()),
-	parseStorageObjectId: () => ({ ok: true, value: "controlled-v3-room" }),
+	parseStorageObjectId: () => ({ ok: true, value: `creator:${"d".repeat(32)}` }),
 }));
 
 vi.mock("../packages/storage-browser/dist/src/index.js", async (importOriginal) => ({
 	...(await importOriginal()),
 	createBrowserAheDurableStore: () =>
 		Promise.resolve({
+			acquireBoundedRecoveryRoleRead: ({ objectId }: { objectId: string }) =>
+				Promise.resolve({
+					ok: true,
+					value: { head: { kind: "none", objectId }, generations: [], release: () => Promise.resolve() },
+				}),
 			close: (): void => {
 				probe.closeCounts.ahe += 1;
 			},
@@ -296,6 +334,7 @@ vi.mock("../packages/storage-browser/dist/src/issuance.js", async (importOrigina
 				probe.closeCounts.issuance += 1;
 			},
 			readLineage: () => Promise.resolve({ next: 1 }),
+			readOutboxPage: () => Promise.resolve([]),
 		});
 	},
 }));
@@ -326,7 +365,7 @@ function accepted(
 	return {
 		...input,
 		digest: typeof digestBytes === "number" ? new Uint8Array(32).fill(digestBytes) : new Uint8Array(digestBytes),
-		objectId: "controlled-v3-room",
+		objectId: `creator:${"d".repeat(32)}`,
 		operation: input.operation ?? Object.freeze({ action: "message" }),
 	} as unknown as V3RoomAcceptedVertex;
 }
@@ -357,36 +396,7 @@ function project(input: {
 	});
 }
 
-function creatorInvite(): V3RoomCreatorInviteMaterial {
-	const objectId = "controlled-v3-room";
-	const creatorAuthor = "1".repeat(64);
-	return Object.freeze({
-		detachedGenesisSignature: new Uint8Array(64).fill(1),
-		exactCanonicalGenesisAnchorPreimageBytes: encodeCanonical({
-			blueprintDigest: "b".repeat(64),
-			objectId,
-		}),
-		exactCanonicalLatchedAclBytes: encodeCanonical({
-			members: Object.freeze([
-				Object.freeze({
-					author: creatorAuthor,
-					finalityKey: creatorAuthor,
-					groups: Object.freeze(["admin", "finality", "writer"]),
-				}),
-			]),
-			objectId,
-		}),
-		exactCanonicalParametersCarrierBytes: encodeCanonical({}),
-		exactCanonicalProfileBytes: encodeCanonical({
-			cryptoSuiteId: "ed25519-sha256-v3",
-			profileId: "creator-trusted-v1",
-			quorum: 1,
-			signers: [{ publicKey: creatorAuthor, signerId: "creator" }],
-		}),
-		exactCanonicalSignerSetBytes: encodeCanonical([{ publicKey: creatorAuthor, signerId: "creator" }]),
-		pinnedGenesisAnchorDigest: "a".repeat(64),
-	});
-}
+const authenticatedInvite = controlledCreatorInvite("shared-room");
 
 function channel(): EphemeralChannel {
 	return Object.freeze({
@@ -422,10 +432,10 @@ function input(application: ExpectedApplication, onProjection: (projection: Proj
 	return {
 		application,
 		author: "author-local",
-		creatorInvite: creatorInvite(),
+		creatorInvite: authenticatedInvite,
 		databaseName: "controlled-room",
 		initialLogicalTime: 3,
-		objectId: "controlled-v3-room",
+		objectId: `creator:${"d".repeat(32)}`,
 		onAcceptedVertex: () => undefined,
 		onProjection,
 		openTransport: () => ({
@@ -448,25 +458,49 @@ function input(application: ExpectedApplication, onProjection: (projection: Proj
 			setRetainedPublisher: () => undefined,
 		}),
 		publicKeyBytes: Uint8Array.of(1),
-		roomHeadAuthority: undefined as never,
+		roomHeadAuthority: controlledRoomHead(authenticatedInvite),
 		signRegisteredVertexDigest: () => Promise.resolve(new Uint8Array(64)),
 		storageHost: sixDatabaseStorageHost,
 	};
 }
 
 function application(projector: ExpectedApplication["projectAcceptedOperations"] = project): ExpectedApplication {
+	const canonicalBlueprintPackageBytes = encodeCanonical({
+		manifest: {
+			operations: [
+				{
+					name: "message",
+					maxCanonicalOperationBytes: 65_536,
+					argumentSchema: {
+						kind: "closed-record",
+						fields: [
+							{ name: "clientOperationId", required: true, type: "string" },
+							{ name: "text", required: true, type: "string" },
+						],
+					},
+				},
+			],
+		},
+	});
 	return {
 		batchableOperationActions: Object.freeze(["message"]),
+		displacementPolicies: Object.freeze({ message: "rebase" }),
+		displacedOperationIdentity: (operation) => String(operation.clientOperationId),
 		bootstrapOperation: Object.freeze({ action: "join", peerId: "peer-local" }),
-		canonicalBlueprintPackageBytes: Uint8Array.of(1),
-		catalog: {} as never,
+		canonicalBlueprintPackageBytes,
+		catalog: {
+			resolve(blueprintDigest: string) {
+				if (blueprintDigest !== "b".repeat(64)) throw new TypeError("unknown shared-room blueprint");
+				return { blueprintDigest, canonicalBlueprintPackageBytes };
+			},
+		},
 		projectAcceptedOperations: projector,
 	};
 }
 
 beforeEach(() => {
 	probe.projectionHandles = new WeakMap();
-	probe.projectionAnchor = "a".repeat(64);
+	probe.projectionAnchor = authenticatedInvite.pinnedGenesisAnchorDigest;
 	probe.projectionOrderOverride = undefined;
 	probe.projectionOrderFault = undefined;
 	probe.activatedSink = undefined;
@@ -590,8 +624,8 @@ describe("D.93.46b real shared-room semantics", () => {
 			issuanceDatabaseName: "controlled-room-shared-issuance",
 		});
 		const session = await Reflect.apply(currentCreateV3RoomSession, undefined, [candidateInput]);
-		expect(session.roomId).toBe("a".repeat(64));
-		expect(probe.issuanceNames).toEqual(["controlled-room-shared-issuance"]);
+		expect(session.roomId).toBe(authenticatedInvite.pinnedGenesisAnchorDigest);
+		expect(probe.issuanceNames).toEqual(["controlled-room-shared-issuance", "controlled-room-shared-issuance"]);
 		await session.close();
 	});
 
@@ -1139,14 +1173,14 @@ describe("D.93.46b real shared-room semantics", () => {
 				)
 			)
 		).rejects.toThrow("D9346_PROJECTOR_FAILURE");
-		expect(probe.closeCounts).toEqual({ ahe: 1, issuance: 1, journal: 1, queue: 0, transport: 0 });
+		expect(probe.closeCounts).toEqual({ ahe: 2, issuance: 2, journal: 2, queue: 0, transport: 0 });
 
 		const recovered: Projection[] = [];
 		const session = await createV3RoomSession(input(application(), (value) => recovered.push(value)));
 		expect(recovered).toHaveLength(1);
 		await session.close();
 		await session.close();
-		expect(probe.closeCounts).toEqual({ ahe: 2, issuance: 2, journal: 2, queue: 1, transport: 1 });
+		expect(probe.closeCounts).toEqual({ ahe: 4, issuance: 4, journal: 4, queue: 1, transport: 1 });
 		expect(probe.deactivations).toBe(1);
 	});
 
@@ -1182,10 +1216,11 @@ describe("D.93.46b real shared-room semantics", () => {
 		expect(provider?.authorForPeer("peer-writer")).toBe("author-writer");
 		expect(provider?.currentAuthority()).toEqual({
 			aclDigest: "c".repeat(64),
-			anchorDigest: "a".repeat(64),
+			anchorDigest: probe.projectionAnchor,
 			epoch: 0,
+			isCurrentMember: expect.any(Function),
 			isCurrentWriter: expect.any(Function),
-			objectId: "controlled-v3-room",
+			objectId: `creator:${"d".repeat(32)}`,
 		});
 		expect(provider?.isCurrentWriter("author-writer")).toBe(true);
 		expect(provider?.isCurrentWriter(provider.authorForPeer("peer-reader") ?? "")).toBe(false);
