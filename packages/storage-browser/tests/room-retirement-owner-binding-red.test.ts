@@ -12,16 +12,6 @@ import * as signingModule from "../src/seal-signing.js";
 // owner's captured incarnation and lifetime exactly as its ordinary path does.
 // fake-indexeddb is mechanism evidence only (native: 14f).
 
-type Read = Readonly<Record<string, unknown>> & {
-	control: Readonly<Record<string, unknown>>;
-	release(): Promise<void>;
-};
-type Retirement = Readonly<{
-	acquireIssuance(input: Readonly<{ objectId: string }>, store?: unknown): Promise<Read>;
-	acquireSigning(input: Readonly<{ objectId: string }>, recovery?: boolean, store?: unknown): Promise<Read>;
-	commit(): Promise<void>;
-	abort(cause?: unknown): Promise<void>;
-}>;
 type Closeable = { close(): Promise<void> };
 
 function named<T>(module: object, name: string): T {
@@ -29,11 +19,8 @@ function named<T>(module: object, name: string): T {
 	if (typeof value !== "function") throw new Error(`${name} is missing`);
 	return value;
 }
-const openRetirement = (databaseName: string): Promise<Retirement> =>
-	named<(input: Readonly<{ databaseName: string }>) => Promise<Retirement>>(
-		maintenance,
-		"openBrowserRoomRetirement"
-	)({ databaseName });
+const openRetirement = (databaseName: string): Promise<maintenance.BrowserRoomRetirement> =>
+	maintenance.openBrowserRoomRetirement({ databaseName });
 const openRoomIssuance = (databaseName: string): Promise<Closeable> =>
 	named<(input: Readonly<{ databaseName: string }>) => Promise<Closeable>>(
 		issuanceModule,
@@ -62,7 +49,7 @@ describe("14a session acquisition bound to a named owner", () => {
 		const store = await openRoomIssuance(name);
 		try {
 			const retirement = await openRetirement(name);
-			const read = (await retirement.acquireIssuance({ objectId }, store)) as Record<string, any>;
+			const read = await retirement.acquireIssuance({ objectId }, store);
 			await read.prepareFence(p);
 			await retirement.commit();
 		} finally {
@@ -99,7 +86,7 @@ describe("14a session acquisition bound to a named owner", () => {
 		const vote = await openRoomVote(name);
 		try {
 			const retirement = await openRetirement(name);
-			const read = (await retirement.acquireSigning({ objectId }, true, vote.store)) as Record<string, any>;
+			const read = await retirement.acquireSigning({ objectId }, true, vote.store);
 			expect(
 				(
 					await read.prepareFence({

@@ -15,15 +15,15 @@ test("native reservation queues real reads before the next keepalive", async ({ 
 	await page.goto(served.origin + "/role");
 	await page.waitForFunction(() => Reflect.has(globalThis, "boundedHeldTailQueue"));
 	try {
-		await page.evaluate(async (name) => Reflect.get(globalThis, "boundedRoleSetup")(name, "whole-view"), name);
-		const result = await page.evaluate(async (name) => Reflect.get(globalThis, "boundedHeldTailQueue")(name), name);
+		await page.evaluate((name) => Reflect.get(globalThis, "boundedRoleSetup")(name, "whole-view"), name);
+		const result = await page.evaluate((name) => Reflect.get(globalThis, "boundedHeldTailQueue")(name), name);
 		await info.attach("native-reservation-tail-queue", {
 			body: JSON.stringify(result),
 			contentType: "application/json",
 		});
 		expect(result).toMatchObject({ passed: true, sentinels: 1, writerStarted: true });
 	} finally {
-		await page.evaluate(async (name) => Reflect.get(globalThis, "boundedRoleDelete")(name), name);
+		await page.evaluate((name) => Reflect.get(globalThis, "boundedRoleDelete")(name), name);
 	}
 });
 for (const selected of ["burst-and-completed-boundary", "release", "abort", "close", "sequential-and-views"] as const)
@@ -32,9 +32,9 @@ for (const selected of ["burst-and-completed-boundary", "release", "abort", "clo
 		await page.goto(served.origin + "/role");
 		await page.waitForFunction(() => Reflect.has(globalThis, "boundedHeldFuturePoint"));
 		try {
-			await page.evaluate(async (name) => Reflect.get(globalThis, "boundedRoleSetup")(name, "whole-view"), name);
+			await page.evaluate((name) => Reflect.get(globalThis, "boundedRoleSetup")(name, "whole-view"), name);
 			const result = await page.evaluate(
-				async ({ name, selected }) => Reflect.get(globalThis, "boundedHeldFuturePoint")(name, selected),
+				({ name, selected }) => Reflect.get(globalThis, "boundedHeldFuturePoint")(name, selected),
 				{ name, selected }
 			);
 			await info.attach("native-reservation-future-point", {
@@ -43,7 +43,7 @@ for (const selected of ["burst-and-completed-boundary", "release", "abort", "clo
 			});
 			expect(result).toMatchObject({ selected, passed: true, emergency: false });
 		} finally {
-			await page.evaluate(async (name) => Reflect.get(globalThis, "boundedRoleDelete")(name), name);
+			await page.evaluate((name) => Reflect.get(globalThis, "boundedRoleDelete")(name), name);
 		}
 	});
 for (const selected of [
@@ -61,9 +61,9 @@ for (const selected of [
 		await page.goto(served.origin + "/role");
 		await page.waitForFunction(() => Reflect.has(globalThis, "boundedHeldCaptureOverlap"));
 		try {
-			await page.evaluate(async (name) => Reflect.get(globalThis, "boundedRoleSetup")(name, "whole-view"), name);
+			await page.evaluate((name) => Reflect.get(globalThis, "boundedRoleSetup")(name, "whole-view"), name);
 			const result = await page.evaluate(
-				async ({ name, selected }) => Reflect.get(globalThis, "boundedHeldCaptureOverlap")(name, selected),
+				({ name, selected }) => Reflect.get(globalThis, "boundedHeldCaptureOverlap")(name, selected),
 				{ name, selected }
 			);
 			await info.attach("native-held-capture-overlap", {
@@ -72,7 +72,7 @@ for (const selected of [
 			});
 			expect(result).toMatchObject({ selected, passed: true });
 		} finally {
-			await page.evaluate(async (name) => Reflect.get(globalThis, "boundedRoleDelete")(name), name);
+			await page.evaluate((name) => Reflect.get(globalThis, "boundedRoleDelete")(name), name);
 		}
 	});
 for (const selected of ["repeat-and-mutation", "replacement-and-corruption", "abort", "close"] as const)
@@ -81,9 +81,9 @@ for (const selected of ["repeat-and-mutation", "replacement-and-corruption", "ab
 		await page.goto(served.origin + "/role");
 		await page.waitForFunction(() => Reflect.has(globalThis, "boundedHeldRoleCurrency"));
 		try {
-			await page.evaluate(async (name) => Reflect.get(globalThis, "boundedRoleSetup")(name, "whole-view"), name);
+			await page.evaluate((name) => Reflect.get(globalThis, "boundedRoleSetup")(name, "whole-view"), name);
 			const result = await page.evaluate(
-				async ({ name, selected }) => Reflect.get(globalThis, "boundedHeldRoleCurrency")(name, selected),
+				({ name, selected }) => Reflect.get(globalThis, "boundedHeldRoleCurrency")(name, selected),
 				{ name, selected }
 			);
 			await info.attach("native-exact-held-currency", {
@@ -111,7 +111,7 @@ for (const selected of ["repeat-and-mutation", "replacement-and-corruption", "ab
 				);
 			}
 		} finally {
-			await page.evaluate(async (name) => Reflect.get(globalThis, "boundedRoleDelete")(name), name);
+			await page.evaluate((name) => Reflect.get(globalThis, "boundedRoleDelete")(name), name);
 		}
 	});
 for (const selected of ROLE_CASES.filter((name) => supported(name, "idb")))

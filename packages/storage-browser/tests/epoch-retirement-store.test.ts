@@ -1,23 +1,23 @@
 import "fake-indexeddb/auto";
-import { createHash, createHmac } from "node:crypto";
 import fc from "fast-check";
+import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
 	EpochRetirementError,
+	type EpochRetirementFloorPort,
 	EpochRetirementStore,
 	hex,
-	openEpochRetirementFloor,
-	rowKeyText,
-	type EpochRetirementFloorPort,
 	type LegacyRetentionSource,
 	type MigrationStep,
+	openEpochRetirementFloor,
 	type RetainedBlobInput,
 	type RetainedRowInput,
 	type RetainedRowKey,
 	type RetirementDecision,
 	type RetirementStep,
 	type RowClass,
+	rowKeyText,
 } from "./prototypes/epoch-retirement-store.js";
 
 // Mechanism tests over fake-indexeddb. They are NOT native evidence (G28):
@@ -206,8 +206,8 @@ async function restart(harness: Harness): Promise<ReturnType<EpochRetirementStor
 
 function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 	return new Promise((resolve, reject) => {
-		request.onsuccess = () => resolve(request.result);
-		request.onerror = () => reject(request.error);
+		request.onsuccess = (): void => resolve(request.result);
+		request.onerror = (): void => reject(request.error);
 	});
 }
 
@@ -264,8 +264,8 @@ async function tamper(name: string, stores: string[], change: (transaction: IDBT
 	const database = await raw(name);
 	const transaction = database.transaction(stores, "readwrite");
 	const done = new Promise<void>((resolve, reject) => {
-		transaction.oncomplete = () => resolve();
-		transaction.onabort = () => reject(transaction.error);
+		transaction.oncomplete = (): void => resolve();
+		transaction.onabort = (): void => reject(transaction.error);
 	});
 	change(transaction);
 	await done;
@@ -296,7 +296,7 @@ async function roomAt(epoch: number): Promise<Harness> {
 	return harness;
 }
 
-async function close(harness: Harness): Promise<void> {
+function close(harness: Harness): void {
 	harness.store.close();
 	harness.floor.close();
 }
@@ -322,7 +322,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			expect(await harness.store.read([row.owner, row.scope, row.epoch, row.kind, row.id])).toEqual(row.bytes);
 		for (const row of epochRows(57))
 			expect(await harness.store.read([row.owner, row.scope, row.epoch, row.kind, row.id])).toBeUndefined();
-		await close(harness);
+		close(harness);
 	});
 
 	it("replays idempotently: the same decision twice deletes nothing more and never lowers a mark", async () => {
@@ -340,7 +340,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 		const stale = await harness.store.retire(older);
 		expect(stale.kind).toBe("retired");
 		expect(await dump(harness.names.retention)).toEqual(once);
-		await close(harness);
+		close(harness);
 	});
 
 	describe("crash at every step: old XOR new, and replay converges to the crash-free state", () => {
@@ -350,7 +350,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				const reference = await roomAt(7);
 				expect((await reference.store.retire(decisionFor(reference))).kind).toBe("retired");
 				const expected = await dump(reference.names.retention);
-				await close(reference);
+				close(reference);
 
 				const harness = await roomAt(7);
 				const before = await dump(harness.names.retention);
@@ -387,7 +387,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				expect(converged.rows).toEqual(expected.rows);
 				expect(converged.blobs).toEqual(expected.blobs);
 				expect(converged.marks).toEqual(expected.marks);
-				await close(harness);
+				close(harness);
 			});
 		}
 	});
@@ -405,7 +405,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			expect(await dump(harness.names.retention)).toEqual(before);
 			// Exact-bytes immutability: a different body under an existing key conflicts.
 			await expectCode(harness.store.append([signedRow("journal", 6, "journal-6-0", "rewritten")]), "CONFLICT");
-			await close(harness);
+			close(harness);
 		});
 
 		it("answers a late acknowledgement below the mark with RECORD_PRUNED", async () => {
@@ -426,7 +426,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				live.bytes,
 				signedRow("issuance", 6, "issuance-6-0", "acked").bytes
 			);
-			await close(harness);
+			close(harness);
 		});
 
 		it("a newer schema closes this connection natively, and code pinned to the old version cannot reopen", async () => {
@@ -452,7 +452,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			await expectCode(harness.store.retire(decisionFor(harness)), "UNVERIFIED");
 			expect((await harness.store.verifyOnOpen(SCOPE, openVerification(harness))).kind).toBe("verified");
 			expect((await harness.store.retire(decisionFor(harness))).kind).toBe("retired");
-			await close(harness);
+			close(harness);
 		});
 	});
 
@@ -491,7 +491,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			await expectCode(harness.store.append([signedRow("ahe", 3, "resurrect")]), "RETIRED");
 			expect((await harness.store.retire(decisionFor(harness))).kind).toBe("retired");
 			expect((await harness.store.counts()).rows).toBe(windowRowCount(7));
-			await close(harness);
+			close(harness);
 		});
 
 		it("the whole retention database rolled back (older head) fails closed against the verified head", async () => {
@@ -501,7 +501,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				transaction.objectStore("retainedHeads").put({ bytes: signedHead(5), revision: 5 }, SCOPE);
 			});
 			expect(await restart(harness)).toMatchObject({ kind: "refused", reason: "HEAD_MISMATCH" });
-			await close(harness);
+			close(harness);
 		});
 
 		it("a mark rolled forward (poisoned) above the floor or into the protected set fails closed with zero writes", async () => {
@@ -510,7 +510,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			const early = { ...decision, owners: decision.owners.map((owner) => ({ ...owner, through: 3 })), blobThrough: 3 };
 			expect((await harness.store.retire(early)).kind).toBe("retired");
 			expect(await floorFor(harness, "snapshot")).toBe(3);
-			const poison = (fence: number) =>
+			const poison = (fence: number): Promise<void> =>
 				tamper(harness.names.retention, ["retirementMarks"], (transaction) => {
 					transaction
 						.objectStore("retirementMarks")
@@ -529,7 +529,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			const before = await dump(harness.names.retention);
 			expect(await harness.store.retire(decision)).toMatchObject({ kind: "refused", reason: "CORRUPT" });
 			expect(await dump(harness.names.retention)).toEqual(before);
-			await close(harness);
+			close(harness);
 		});
 
 		it("a regressed host floor is never repaired: marks above it fail the open closed", async () => {
@@ -540,7 +540,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			});
 			expect(await restart(harness)).toMatchObject({ kind: "refused", reason: "CORRUPT" });
 			expect(await floorFor(harness)).toBe(1);
-			await close(harness);
+			close(harness);
 		});
 	});
 
@@ -554,7 +554,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				transaction.objectStore("retainedRows").put(poisoned, [row.owner, row.scope, row.epoch, row.kind, row.id])
 			);
 			expect(await restart(harness)).toMatchObject({ kind: "refused", reason: "POISONED" });
-			await close(harness);
+			close(harness);
 		});
 
 		it("a malformed or pending issuance candidate blocks issuance only, with zero issuance writes; other owners advance", async () => {
@@ -582,7 +582,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			expect([...after.rows.keys()].filter((key) => key.startsWith('["journal"')).length).toBe(
 				ROWS_PER_OWNER_EPOCH * 3
 			);
-			await close(harness);
+			close(harness);
 		});
 
 		it("pending work the planner knows of holds back only its own owner; it stays readable and finishable (G19, G2)", async () => {
@@ -607,7 +607,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			expect((await harness.store.retire(decisionFor(harness))).kind).toBe("retired");
 			expect(await harness.store.read(key)).toBeUndefined();
 			await expectCode(harness.store.replace(key, published.bytes, pending.bytes), "RECORD_PRUNED");
-			await close(harness);
+			close(harness);
 		});
 
 		it("a mis-keyed row (valid signature, wrong key) is malformed: it blocks its owner and fails verify-on-open", async () => {
@@ -622,7 +622,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				owners: { snapshot: { kind: "blocked", reason: "malformed" } },
 			});
 			expect(await harness.store.read(["snapshot", SCOPE, 7, "row", "snapshot-7-0"])).toEqual(protectedRow.bytes);
-			await close(harness);
+			close(harness);
 			const second = await roomAt(3);
 			await tamper(second.names.retention, ["retainedRows"], (transaction) =>
 				transaction
@@ -630,7 +630,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 					.put(signedRow("snapshot", 3, "snapshot-3-0").bytes, ["snapshot", SCOPE, 2, "row", "moved"])
 			);
 			expect(await restart(second)).toMatchObject({ kind: "refused", reason: "POISONED" });
-			await close(second);
+			close(second);
 		});
 
 		it("a protected key inside a retired range means the decision and the store disagree: CORRUPT, zero writes", async () => {
@@ -644,7 +644,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				reason: "CORRUPT",
 			});
 			expect(await dump(harness.names.retention)).toEqual({ ...before });
-			await close(harness);
+			close(harness);
 		});
 
 		it("a foreign head change between verification and retirement refuses HEAD_CHANGED with zero writes", async () => {
@@ -660,7 +660,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			});
 			expect(await dump(harness.names.retention)).toEqual(tampered);
 			expect(tampered.rows).toEqual(before.rows);
-			await close(harness);
+			close(harness);
 		});
 
 		it("blobs: lastRef only selects (a poisoned lastRef never deletes a protected blob); bad bytes are refused on arrival and on open", async () => {
@@ -685,7 +685,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			);
 			await expectCode(harness.store.readBlob(SCOPE, target.digest), "POISONED");
 			expect(await restart(harness)).toMatchObject({ kind: "refused", reason: "POISONED" });
-			await close(harness);
+			close(harness);
 		});
 
 		it("over-budget or over-cap census refuses or blocks before any delete", async () => {
@@ -705,7 +705,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				kind: "retired",
 				owners: { ahe: { kind: "blocked", reason: "capacity" }, journal: { kind: "advanced" } },
 			});
-			await close(harness);
+			close(harness);
 		});
 
 		it("an owner rewrite (AHE lineage floor) is exact-compared and lands atomically with the deletes", async () => {
@@ -728,7 +728,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			).toMatchObject({ kind: "retired" });
 			expect(await harness.store.read(["ahe", SCOPE, 5, "row", "ahe-5-0"])).toEqual(rewritten.bytes);
 			expect((await harness.store.counts()).rows).toBe(windowRowCount(7));
-			await close(harness);
+			close(harness);
 		});
 	});
 
@@ -738,12 +738,12 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 		async function legacyJournal(name: string, epochs: number, completedThrough: number): Promise<void> {
 			const database = await new Promise<IDBDatabase>((resolve, reject) => {
 				const open = indexedDB.open(name, LEGACY_VERSION);
-				open.onupgradeneeded = () => {
+				open.onupgradeneeded = (): void => {
 					open.result.createObjectStore("acceptedEntries");
 					open.result.createObjectStore("retirementControls");
 				};
-				open.onsuccess = () => resolve(open.result);
-				open.onerror = () => reject(open.error);
+				open.onsuccess = (): void => resolve(open.result);
+				open.onerror = (): void => reject(open.error);
 			});
 			const transaction = database.transaction(["acceptedEntries", "retirementControls"], "readwrite");
 			for (let epoch = completedThrough + 1; epoch <= epochs; epoch++)
@@ -756,8 +756,8 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 						]);
 			transaction.objectStore("retirementControls").put({ completedThrough }, SCOPE);
 			await new Promise<void>((resolve, reject) => {
-				transaction.oncomplete = () => resolve();
-				transaction.onabort = () => reject(transaction.error);
+				transaction.oncomplete = (): void => resolve();
+				transaction.onabort = (): void => reject(transaction.error);
 			});
 			database.close();
 		}
@@ -767,7 +767,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				databaseName: name,
 				stores: ["acceptedEntries", "retirementControls"],
 				cap: 1000,
-				carry: (store, _key, value) => {
+				carry: (store, _key, value): RetainedRowInput | undefined => {
 					if (store !== "acceptedEntries") return undefined;
 					onCarry?.();
 					const entry = value as { epoch: number; index: number; bytes: Uint8Array };
@@ -779,7 +779,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 						throw new Error(`unverifiable legacy journal row ${entry.epoch}`);
 					return { ...row, bytes };
 				},
-				marks: (image) => {
+				marks: (image): Record<string, number> => {
 					const control = image.get("retirementControls")?.find(([key]) => key === SCOPE)?.[1] as
 						| { completedThrough: number }
 						| undefined;
@@ -810,7 +810,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			const harness = await migrationHarness();
 			const old = await requestResult(indexedDB.open(harness.legacy, LEGACY_VERSION));
 			let oldClosed = false;
-			old.onversionchange = () => {
+			old.onversionchange = (): void => {
 				oldClosed = true;
 				old.close();
 			};
@@ -828,7 +828,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				signedRow("journal", 3, "journal-3-0").bytes
 			);
 			await expectCode(harness.store.append([signedRow("journal", 2, "resurrect")]), "RETIRED");
-			await close(harness);
+			close(harness);
 		});
 
 		it("crash after the fence: old code cannot reopen; the next open resumes and migrates", async () => {
@@ -846,7 +846,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			expect(await harness.store.migrateLegacy([journalSource(harness.legacy)])).toEqual([
 				{ databaseName: harness.legacy, kind: "migrated", rows: 10 },
 			]);
-			await close(harness);
+			close(harness);
 		});
 
 		it("crash after the copy: the receipt makes the legacy database a deletion target only (never read again, never copied twice)", async () => {
@@ -868,7 +868,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 			expect(carried).toBe(0);
 			expect((await indexedDB.databases()).some((info) => info.name === harness.legacy)).toBe(false);
 			expect((await dump(harness.names.retention)).rows).toEqual(copied.rows);
-			await close(harness);
+			close(harness);
 		});
 
 		it("an unverifiable legacy row fails the migration closed: nothing copied, no receipt, legacy kept fenced", async () => {
@@ -884,7 +884,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 				(cause: unknown) => cause
 			);
 			expect((stale as DOMException).name).toBe("VersionError");
-			await close(harness);
+			close(harness);
 		});
 	});
 
@@ -952,7 +952,7 @@ describe("opt-in single-database epoch retirement (Step 4 mechanism)", () => {
 					const floor = Math.max(-1, harness.epoch - 3);
 					for (const key of after.rows.keys()) expect((JSON.parse(key) as RetainedRowKey)[2]).toBeGreaterThan(floor);
 				} finally {
-					await close(harness);
+					close(harness);
 				}
 			}),
 			{ numRuns: 25 }

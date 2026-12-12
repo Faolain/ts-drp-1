@@ -59,7 +59,7 @@ function syntheticRow(store: IDBObjectStore): { value: unknown; key?: IDBValidKe
 		const parts = path.split(".");
 		let at = value;
 		for (const part of parts.slice(0, -1)) at = (at[part] ??= {}) as Record<string, unknown>;
-		at[parts.at(-1)!] = id;
+		at[parts[parts.length - 1]] = id;
 	}
 	// Index key paths absent from a value are skipped natively; unique values never collide.
 	return { value };
@@ -86,8 +86,8 @@ const cases: Record<string, (arg?: string) => Promise<unknown>> = {
 		await prepareBrowserRoomDatabase({ databaseName: name });
 		const session = await openRoomRetirementSession({ databaseName: name });
 		try {
-			const durability = await session.run(async (tx) => tx.durability);
-			const mode = await session.run(async (tx) => tx.mode);
+			const durability = await session.run((tx) => Promise.resolve(tx.durability));
+			const mode = await session.run((tx) => Promise.resolve(tx.mode));
 			await session.commit();
 			return { ok: true, durability, mode };
 		} catch (cause) {
@@ -113,7 +113,7 @@ const cases: Record<string, (arg?: string) => Promise<unknown>> = {
 		await aborted.abort(new Error("abort at the last request"));
 		const afterAbort = await counts(name, stores);
 		const refusedAfterAbort = await aborted
-			.run(async () => "ran")
+			.run(() => Promise.resolve("ran"))
 			.then(
 				() => false,
 				() => true
@@ -126,9 +126,7 @@ const cases: Record<string, (arg?: string) => Promise<unknown>> = {
 		const failed = await openRoomRetirementSession({ databaseName: name });
 		await failed.run(async (tx) => writeEveryStore(tx));
 		const ownerRefusal = await failed
-			.run(async () => {
-				throw new Error("owner refusal");
-			})
+			.run(() => Promise.reject(new Error("owner refusal")))
 			.then(
 				() => "resolved",
 				(cause: unknown) => describe(cause)
@@ -172,7 +170,8 @@ const cases: Record<string, (arg?: string) => Promise<unknown>> = {
 	},
 	// Case 3 (session side): opens a session, writes, and holds it until told to commit.
 	async "hold-open"(name?: string) {
-		const databaseName = name!;
+		if (name === undefined) throw new Error("Room database name is required");
+		const databaseName = name;
 		await prepareBrowserRoomDatabase({ databaseName });
 		const session = await openRoomRetirementSession({ databaseName });
 		await session.run(async (tx) => {
@@ -201,7 +200,8 @@ const cases: Record<string, (arg?: string) => Promise<unknown>> = {
 	},
 	// Case 3 (foreign writer, another page): a strict write on an overlapping store.
 	async "foreign-write"(name?: string) {
-		const db = await openPlain(name!);
+		if (name === undefined) throw new Error("Room database name is required");
+		const db = await openPlain(name);
 		const writer = db.transaction(["journal:retirementControls"], "readwrite", { durability: "strict" });
 		writer.objectStore("journal:retirementControls").put(control("o", 9));
 		const startedAt = performance.timeOrigin + performance.now();
@@ -212,10 +212,11 @@ const cases: Record<string, (arg?: string) => Promise<unknown>> = {
 		return { startedAt, settledEarly };
 	},
 	async "foreign-done"(name?: string) {
+		if (name === undefined) throw new Error("Room database name is required");
 		const foreign = Reflect.get(globalThis, "__r3Foreign") as { db: IDBDatabase; done: Promise<number> };
 		const completedAt = await foreign.done;
 		foreign.db.close();
-		const db = await openPlain(name!);
+		const db = await openPlain(name);
 		const tx = db.transaction(["journal:retirementControls"], "readonly");
 		const rows = await request(tx.objectStore("journal:retirementControls").getAll());
 		await terminal(tx);
@@ -223,7 +224,8 @@ const cases: Record<string, (arg?: string) => Promise<unknown>> = {
 		return { completedAt, rows: rows.map((row) => Array.from((row as { record: Uint8Array }).record)) };
 	},
 	async "journal-rows"(name?: string) {
-		const db = await openPlain(name!);
+		if (name === undefined) throw new Error("Room database name is required");
+		const db = await openPlain(name);
 		const tx = db.transaction(["journal:retirementControls"], "readonly");
 		const rows = await request(tx.objectStore("journal:retirementControls").getAll());
 		await terminal(tx);
@@ -232,7 +234,8 @@ const cases: Record<string, (arg?: string) => Promise<unknown>> = {
 	},
 	// Case 4 (another page): opens the room database at a higher version.
 	async "upgrade"(name?: string) {
-		const opened = indexedDB.open(name!, 8);
+		if (name === undefined) throw new Error("Room database name is required");
+		const opened = indexedDB.open(name, 8);
 		opened.onupgradeneeded = (): void => undefined;
 		let blocked = false;
 		opened.onblocked = (): void => {
@@ -245,12 +248,13 @@ const cases: Record<string, (arg?: string) => Promise<unknown>> = {
 	},
 	// Case 4: code pinned to version 7 is refused once the database moved on.
 	async "reopen-pinned"(name?: string) {
-		const session = await openRoomRetirementSession({ databaseName: name! }).then(
+		if (name === undefined) throw new Error("Room database name is required");
+		const session = await openRoomRetirementSession({ databaseName: name }).then(
 			(value) => ({ ok: true as const, value }),
 			(cause: unknown) => ({ ok: false as const, error: describe(cause) })
 		);
 		if (session.ok) await session.value.abort();
-		const pinned = await request(indexedDB.open(name!, 7)).then(
+		const pinned = await request(indexedDB.open(name, 7)).then(
 			(db) => {
 				db.close();
 				return "opened";

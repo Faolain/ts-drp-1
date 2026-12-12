@@ -1,7 +1,4 @@
 import "fake-indexeddb/auto";
-import { readFileSync } from "node:fs";
-import ts from "typescript";
-import { describe, expect, it } from "vitest";
 import { CanonicalEncodingError, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
 import {
 	createJournalRetirementImageCapture,
@@ -11,9 +8,14 @@ import {
 	journalRetirementRowCharge,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
 } from "@ts-drp/live-journal";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+import { required } from "./fixtures/requirements.js";
 import { visitCountedRange } from "../src/internal/native-read-reservation.js";
 
-const outcome = (run: () => unknown) => {
+const outcome = (run: () => unknown): unknown => {
 	try {
 		run();
 		return null;
@@ -23,18 +25,29 @@ const outcome = (run: () => unknown) => {
 };
 const requestResult = <T>(request: IDBRequest<T>): Promise<T> =>
 	new Promise((resolve, reject) => {
-		request.onsuccess = () => resolve(request.result);
-		request.onerror = () => reject(request.error);
+		request.onsuccess = (): void => resolve(request.result);
+		request.onerror = (): void => reject(request.error);
 	});
 const terminal = (transaction: IDBTransaction): Promise<boolean> =>
 	new Promise((resolve) => {
-		transaction.oncomplete = () => resolve(true);
-		transaction.onabort = () => resolve(false);
-		transaction.onerror = () => resolve(false);
+		transaction.oncomplete = (): void => resolve(true);
+		transaction.onabort = (): void => resolve(false);
+		transaction.onerror = (): void => resolve(false);
 	});
 const stores = ["scopes", "acceptedEntries", "retirementControls"];
 
-function nativeSnapshot(captures: { table: string; row: unknown; key: unknown }[]) {
+type NativeSnapshot = (
+	database: IDBDatabase,
+	objectId: string,
+	write?: undefined,
+	captureRows?: boolean
+) => Promise<{
+	image: ReturnType<typeof journalRetirementImage>;
+	frames: Uint8Array[];
+	scopes: unknown[];
+	rows: unknown[];
+}>;
+function nativeSnapshot(captures: { table: string; row: unknown; key: unknown }[]): NativeSnapshot {
 	const source = readFileSync(new URL("../src/live-journal.ts", import.meta.url), "utf8");
 	const ast = ts.createSourceFile("live-journal.ts", source, ts.ScriptTarget.Latest, true);
 	const declaration = ast.statements.find(
@@ -42,10 +55,11 @@ function nativeSnapshot(captures: { table: string; row: unknown; key: unknown }[
 	);
 	if (declaration === undefined) throw Error("original retirement snapshot missing");
 	const dependencies = {
-		needsNativeReadReservationTurn: () => false,
-		nativeReadReservationTransaction: () => undefined,
-		isNativeReadReservationTransaction: () => false,
-		strictTransaction: (db: IDBDatabase, names: string[], mode: IDBTransactionMode) => db.transaction(names, mode),
+		needsNativeReadReservationTurn: (): boolean => false,
+		nativeReadReservationTransaction: (): undefined => undefined,
+		isNativeReadReservationTransaction: (): boolean => false,
+		strictTransaction: (db: IDBDatabase, names: string[], mode: IDBTransactionMode): IDBTransaction =>
+			db.transaction(names, mode),
 		signedTransactionTerminal: terminal,
 		JOURNAL_STORES: stores,
 		IDBKeyRange,
@@ -53,11 +67,15 @@ function nativeSnapshot(captures: { table: string; row: unknown; key: unknown }[
 		visitCountedRange,
 		journalRetirementImageCountsFit,
 		CorruptLiveJournalError: class extends Error {},
-		retirementControl: () => null,
-		createJournalRetirementImageCapture: () => {
+		retirementControl: (): null => null,
+		createJournalRetirementImageCapture: (): ReturnType<typeof createJournalRetirementImageCapture> => {
 			const owner = createJournalRetirementImageCapture();
 			return {
-				append: (table: "scopes" | "acceptedEntries", row: unknown, key?: unknown) => {
+				append: (
+					table: "scopes" | "acceptedEntries",
+					row: unknown,
+					key?: unknown
+				): Uint8Array<ArrayBufferLike> | undefined => {
 					captures.push({ table, row, key });
 					return owner.append(table, row, key);
 				},
@@ -69,17 +87,7 @@ function nativeSnapshot(captures: { table: string; row: unknown; key: unknown }[
 	return new Function(
 		...Object.keys(dependencies),
 		`${ts.transpile(declaration.getText(ast), { target: ts.ScriptTarget.ES2022 })};return retirementSnapshot;`
-	)(...Object.values(dependencies)) as (
-		database: IDBDatabase,
-		objectId: string,
-		write?: undefined,
-		captureRows?: boolean
-	) => Promise<{
-		image: ReturnType<typeof journalRetirementImage>;
-		frames: Uint8Array[];
-		scopes: unknown[];
-		rows: unknown[];
-	}>;
+	)(...Object.values(dependencies)) as NativeSnapshot;
 }
 
 describe("journal native single-capture image ownership", () => {
@@ -89,7 +97,7 @@ describe("journal native single-capture image ownership", () => {
 			const source = Uint8Array.of(1, 3),
 				raw = { payload: source, absent: null };
 			const row = new Proxy(raw, {
-				ownKeys(value) {
+				ownKeys(value): (string | symbol)[] {
 					traversals++;
 					return Reflect.ownKeys(value);
 				},
@@ -97,7 +105,7 @@ describe("journal native single-capture image ownership", () => {
 			const expected = journalRetirementImage([], [raw]),
 				key = ["room", 1, "a", 0];
 			const owner = createJournalRetirementImageCapture(),
-				frame = owner.append(table, row, key)!;
+				frame = required(owner.append(table, row, key), "captured journal frame");
 			// Original encoder asks once for symbols and once for descriptors.
 			expect(traversals).toBe(2);
 			expect(frame).toEqual(journalRetirementCanonicalRow(table, key, raw));
@@ -196,7 +204,7 @@ describe("journal native single-capture image ownership", () => {
 	});
 	it("the original browser cursor path captures each actual native row once and rereads changes on the next transaction", async () => {
 		const open = indexedDB.open(`journal-image-single-${crypto.randomUUID()}`, 1);
-		open.onupgradeneeded = () => {
+		open.onupgradeneeded = (): void => {
 			open.result.createObjectStore("scopes", { keyPath: ["objectId", "epoch", "anchorDigest"] });
 			open.result.createObjectStore("acceptedEntries", {
 				keyPath: ["objectId", "epoch", "anchorDigest", "journalSequence"],
@@ -231,13 +239,13 @@ describe("journal native single-capture image ownership", () => {
 			]);
 			for (let i = 0; i < first.frames.length; i++) {
 				const entry = captures.find(
-					(entry) => encodeCanonical([entry.table, entry.key, entry.row]).toString() === first.frames[i]!.toString()
+					(entry) => encodeCanonical([entry.table, entry.key, entry.row]).toString() === first.frames[i].toString()
 				);
 				expect(entry).toBeDefined();
 			}
 			const change = db.transaction(stores, "readwrite"),
 				changed = terminal(change);
-			rows[0]!.bytes = Uint8Array.of(9);
+			rows[0].bytes = Uint8Array.of(9);
 			change.objectStore("acceptedEntries").put(rows[0]);
 			expect(await changed).toBe(true);
 			captures.length = 0;

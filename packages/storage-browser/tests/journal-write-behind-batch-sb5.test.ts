@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { requireMethods } from "./fixtures/requirements.js";
 import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/material.js";
 import { prepareBrowserRoomDatabase } from "../src/internal/schema-idb.js";
 import { createBrowserRoomLiveJournalStore } from "../src/live-journal.js";
@@ -47,7 +48,8 @@ describe("SB5: Browser IDB live-journal write-behind batch append", () => {
 		for (const row of chunk) {
 			expect((await singles.appendAccepted({ ...row, scope, sourceKind: "local-issued" })).ok).toBe(true);
 		}
-		const singlesImage = await singles.readRetirementImage!({ objectId: scope.objectId });
+		requireMethods(singles, "readRetirementImage");
+		const singlesImage = await singles.readRetirementImage({ objectId: scope.objectId });
 		expect(singlesImage.ok).toBe(true);
 
 		const proto = IDBDatabase.prototype;
@@ -97,7 +99,8 @@ describe("SB5: Browser IDB live-journal write-behind batch append", () => {
 			).ok
 		).toBe(true);
 
-		const before = await store.readRetirementImage!({ objectId: scope.objectId });
+		requireMethods(store, "readRetirementImage");
+		const before = await store.readRetirementImage({ objectId: scope.objectId });
 		const bad = await (
 			store.appendAcceptedLocalBatch as unknown as (input: {
 				scope: typeof scope;
@@ -112,7 +115,7 @@ describe("SB5: Browser IDB live-journal write-behind batch append", () => {
 		});
 		expect(bad).toEqual({ kind: "evidence-conflict", ok: false });
 
-		const after = await store.readRetirementImage!({ objectId: scope.objectId });
+		const after = await store.readRetirementImage({ objectId: scope.objectId });
 		expect(before.ok && after.ok).toBe(true);
 		if (before.ok && after.ok) expect(after.value.image.imageDigest).toBe(before.value.image.imageDigest);
 	});

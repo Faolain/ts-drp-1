@@ -80,7 +80,7 @@ describe("14a room retirement session", () => {
 		// Nothing is visible to another connection before the commit.
 		const reader = request(indexedDB.open(name));
 		const db = await reader;
-		const pending = (async () => {
+		const pending = (async (): Promise<unknown[]> => {
 			const tx = db.transaction(["journal:retirementControls"], "readonly");
 			const values = await request(tx.objectStore("journal:retirementControls").getAll());
 			await terminal(tx);
@@ -109,7 +109,7 @@ describe("14a room retirement session", () => {
 		await session.abort(new Error("test abort"));
 		expect(await rows(name, "journal:retirementControls")).toEqual([]);
 		expect(await rows(name, "snapshot:retirementControls")).toEqual([]);
-		await expect(session.run(async () => undefined)).rejects.toThrow();
+		await expect(session.run(() => Promise.resolve())).rejects.toThrow();
 	});
 
 	it("never commits after a failed operation", async () => {
