@@ -535,6 +535,10 @@ describe("D.93.29 Seam 2 shared durable publication contract", () => {
 			"./conformance": { import: "./dist/src/conformance.js", types: "./dist/src/conformance.d.ts" },
 			"./maintenance": { import: "./dist/src/maintenance.js", types: "./dist/src/maintenance.d.ts" },
 		});
+		// The D.109c parity census requires both adapters to own their maintenance export.
+		for (const manifest of [nodeManifest, browserManifest]) {
+			expect(Object.hasOwn(manifest.exports ?? {}, "./maintenance")).toBe(true);
+		}
 		expect(Object.keys((nodeManifest.exports as Record<string, unknown>) ?? {}).sort()).toEqual([
 			".",
 			"./durable-worker",

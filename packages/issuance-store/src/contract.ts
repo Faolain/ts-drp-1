@@ -1,5 +1,6 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { canonicalValuesEqual, decodeCanonicalExactness, scanCanonicalFields } from "@ts-drp/canonical/exact";
+import { decodeCanonicalExactness, scanCanonicalFields } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
 
 import { durablePreimageHeader } from "./preimage-header.js";
 import {
@@ -7,9 +8,9 @@ import {
 	MAXIMUM_DURABLE_ISSUE_BATCH_COMMITS,
 	SETTLEMENT_HAND_BACK_LIMITS,
 	SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES,
-	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
 	SETTLEMENT_REPLACEMENT_MAX_INTENTS,
 	SETTLEMENT_SOURCE_AUTHORITY_LIMITS,
+	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
 } from "./types.js";
 import type {
 	DurableIssuanceError,
@@ -20,18 +21,18 @@ import type {
 	DurableIssuedRecord,
 	DurableIssueScope,
 	DurableSignedEnvelope,
-	SettlementEntryHandBackReason,
 	SettlementHandBack,
 	SettlementHandBackKey,
+	SettlementEntryHandBackReason,
 	SettlementHandBackReason,
 	SettlementInheritance,
 	SettlementPlan,
 	SettlementPlanEntry,
 	SettlementReissueOrigin,
-	SettlementReplacementChunk,
-	SettlementReplacementProgress,
 	SettlementSourceAuthority,
 	SettlementSourceContext,
+	SettlementReplacementChunk,
+	SettlementReplacementProgress,
 } from "./types.js";
 
 type SettlementPlanEffect = NonNullable<DurableIssueCommit["planEffect"]>;
@@ -1430,7 +1431,7 @@ export function normalizeSettlementSourceAuthorities<T extends SettlementPlan>(p
 		.filter((record) => record.sources.length > 0);
 	if (
 		records.length === plan.sourceAuthorities.length &&
-		records.every((record, index) => record.sources.length === plan.sourceAuthorities![index].sources.length)
+		records.every((record, index) => record.sources.length === plan.sourceAuthorities![index]!.sources.length)
 	)
 		return plan;
 	const { sourceAuthorities: _dropped, ...rest } = plan;
@@ -2314,7 +2315,7 @@ export function durableIssueBatchMatchesIntents(
 	return (
 		intents.length === commits.length &&
 		commits.every((commit, index) => {
-			const intent = intents[index];
+			const intent = intents[index]!;
 			return (
 				durableIssuanceBytesEqual(intent.canonicalPreimageBytes, commit.envelope.canonicalPreimageBytes) &&
 				durableIssuanceBytesEqual(intent.digest, commit.envelope.digest) &&
