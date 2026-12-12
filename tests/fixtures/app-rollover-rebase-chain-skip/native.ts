@@ -103,7 +103,7 @@ export const idOf = (operation: string): string | undefined => {
 	return typeof value?.id === "string" ? value.id : undefined;
 };
 
-export type MemberHooks = Pick<RoleEnvironment, "deliveryRoom"> &
+export type MemberHooks = Pick<RoleEnvironment, "deliveryRoom" | "rolloverRoom"> &
 	Readonly<{ relay?(request: string, forward: () => Promise<string[]>): Promise<string[]> }>;
 
 /**
@@ -142,6 +142,7 @@ export async function openPair(
 	const writer = await openRole(options, 1, {
 		...env,
 		...(member.deliveryRoom === undefined ? {} : { deliveryRoom: member.deliveryRoom }),
+		...(member.rolloverRoom === undefined ? {} : { rolloverRoom: member.rolloverRoom }),
 		relay: (request) =>
 			member.relay === undefined ? creator.dispatch(request) : member.relay(request, () => creator.dispatch(request)),
 	});
@@ -481,7 +482,12 @@ export async function retainedResolutionCost(count: number) {
 	const directory = mkdtempSync(join(tmpdir(), "app-rollover-retained-cost-"));
 	directories.push(directory);
 	try {
-		const { creator, writer } = await openPair(directory);
+		// Measure the install and both recovery lulls before the app issues any given-back moves
+		// again. On a slow host the policy's settlement poll and re-offer timer can both fire
+		// inside this window. The native room still exposes every hand-back to the assertion.
+		const { creator, writer } = await openPair(directory, {
+			rolloverRoom: ({ settlementStatus: _status, ...room }) => room,
+		});
 		const wire = successorWire(() => [creator, writer] as const);
 		const rows = rowWire(creator, writer);
 		const ordinal = { next: 0 };
@@ -510,8 +516,6 @@ export async function retainedResolutionCost(count: number) {
 			wire.resume();
 			await wire.caughtUp(epoch, 1_200_000);
 			// The given-back moves as the install leaves them (an in-memory snapshot, no store read).
-			// Since 727b32f2 an idle member re-offers given-back moves in their listing epoch, so a
-			// later read can find some already re-offered.
 			const status = (await writer.settlementStatus?.()) as { undelivered?: unknown[] } | null;
 			// The window ends when both roles' once-per-epoch recovery-pool lull for this epoch has
 			// settled, so it always contains them. The creator's lull is requested by its last
@@ -579,6 +583,10 @@ export async function retainedResolutionCost(count: number) {
 			return result;
 		} finally {
 			await wire.stop();
+			// The native counters are process-wide. Stop both policies and their background work
+			// before the next sample starts in this same test.
+			await writer.close();
+			await creator.close();
 		}
 	} finally {
 		restore();

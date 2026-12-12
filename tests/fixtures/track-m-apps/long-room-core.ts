@@ -112,6 +112,8 @@ export interface RoleEnvironment {
 	 * wraps it to model a slow host, e.g. an install that starts late.
 	 */
 	deliveryRoom?(room: Awaited<ReturnType<typeof createV3RoomSession>>): Parameters<V3RoomSuccessorDelivery["bind"]>[0];
+	/** App mode: customize the rollover policy's view without changing the room or successor delivery. */
+	rolloverRoom?(room: Awaited<ReturnType<typeof createV3RoomSession>>): Parameters<V3RoomRolloverPolicy["bind"]>[0];
 	/**
 	 * Test hook around this role's signer (the room's `signRegisteredVertexDigest`, awaited once per
 	 * own row the room signs, inside that row's issuance). It must return what `sign` returns. A test
@@ -839,7 +841,7 @@ export async function openRole(options: LongRoomOptions, index: 0 | 1, env: Role
 	};
 	const room = await createV3RoomSession(input as unknown as Parameters<typeof createV3RoomSession>[0]);
 	track.rooms.add(room);
-	policy?.bind(room);
+	policy?.bind(env.rolloverRoom?.(room) ?? room);
 	await waitForV3RoomStartupForDiagnostics(room);
 	delivery?.bind(env.deliveryRoom?.(room) ?? room);
 	observe(room.projection());

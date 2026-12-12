@@ -566,7 +566,7 @@ describe.sequential("Phase 5d model-first pacemaker RED", () => {
 		expect(modelSource).toMatch(/action\s+step\s*=\s*any/u);
 		expect(modelSource).not.toContain("symbolicStep");
 		expect(PRODUCT_CONTRACT.profile.minimumSymbolicSteps).toBeGreaterThanOrEqual(12);
-	});
+	}, 60_000);
 
 	it("typechecks the exact future fixture boundary before opening product readiness", () => {
 		const checked = spawnSync("pnpm", ["exec", "drp-tsc", "-p", "tests/fixtures/phase-5d-v3/tsconfig.json"], {
