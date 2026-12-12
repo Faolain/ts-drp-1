@@ -8,7 +8,6 @@ import {
 
 const BOUNDARY_REGRESSED = "creator issuance-frontier boundary regressed";
 const AUTHOR_SLOT_AMBIGUOUS = "creator issuance-frontier author slot is ambiguous";
-const SNAPSHOT_NOT_ACTIVE = "creator snapshot export failed: not-active";
 
 type RepeatCloseContext = Parameters<NonNullable<D110cARepeatCloseOptions["beforeRepeatCloseBinding"]>>[0];
 
@@ -124,13 +123,25 @@ async function assertAdoption(fixture: D110cARepeatCloseFixture, label: string):
 	}
 }
 
-function revokedForeignCreatorOptions(
+function revokedForeignOptions(
 	creator: ReturnType<typeof d108d1bChatAuthorities>[number],
 	foreign: ReturnType<typeof d108d1bChatAuthorities>[number]
-): NonNullable<D110cARepeatCloseOptions["creator"]> {
-	return Object.freeze({
-		authorizedPrivateKeySeedHexes: Object.freeze([creator.privateKeySeedHex, foreign.privateKeySeedHex]),
-		beforeCreatorClose: async ({ firstLogicalTime, plane, signRegisteredVertexDigest }) => {
+): D110cARepeatCloseOptions {
+	const witness = d108d1bChatAuthorities().find(({ id }) => id === "carol");
+	if (witness === undefined) throw new TypeError("D110C_0C1F5_WITNESS_UNAVAILABLE");
+	type CreatorOptions = NonNullable<D110cARepeatCloseOptions["creator"]>;
+	type CreatorContext = Parameters<NonNullable<CreatorOptions["beforeCreatorClose"]>>[0];
+	let ingress: Pick<CreatorContext, "routeRegisteredVertexUnchecked" | "wasRegisteredVertexAdmitted"> | undefined;
+	const creatorOptions: CreatorOptions = {
+		authorizedPrivateKeySeedHexes: [creator.privateKeySeedHex, foreign.privateKeySeedHex, witness.privateKeySeedHex],
+		beforeCreatorClose: async ({
+			firstLogicalTime,
+			plane,
+			signRegisteredVertexDigest,
+			routeRegisteredVertexUnchecked,
+			wasRegisteredVertexAdmitted,
+		}) => {
+			ingress = { routeRegisteredVertexUnchecked, wasRegisteredVertexAdmitted };
 			const result = await plane.issueLocal({
 				operations: Object.freeze([
 					Object.freeze({
@@ -147,7 +158,40 @@ function revokedForeignCreatorOptions(
 			});
 			return acceptedIssue(result, "D110C_0C1F5_INITIAL_REVOKE_FAILED");
 		},
-	});
+	};
+	return {
+		creator: creatorOptions,
+		beforeRepeatCloseBinding: async (context) => {
+			const authority = context.plane.currentEphemeralAuthority();
+			if (
+				ingress === undefined ||
+				authority?.isCurrentWriter(foreign.author) !== false ||
+				!authority.isCurrentWriter(witness.author)
+			) {
+				throw new TypeError("D110C_0C1F5_REVOKED_WRITER_AUTHORITY_INVALID");
+			}
+			const input = {
+				anchor: context.currentAnchorDigest,
+				authorSequence: 1,
+				dependencies: [context.latestDependencyDigest],
+				epoch: context.currentEpoch,
+				logicalTime: 63,
+				objectId: context.plane.objectId,
+				operation: Object.freeze({ action: "add", value: 63 }),
+			};
+			const revoked = context.createRegisteredVertex({ ...input, privateKeySeedHex: foreign.privateKeySeedHex });
+			if (!ingress.routeRegisteredVertexUnchecked(revoked, "d110c-0c1f5-revoked")) {
+				throw new TypeError("D110C_0C1F5_REVOKED_VERTEX_NOT_CLAIMED");
+			}
+			// Current ACL enforcement rejects the revoked write before snapshot export. A matching
+			// authorized write behind it in the same ingress FIFO proves the queue has drained.
+			const allowed = context.createRegisteredVertex({ ...input, privateKeySeedHex: witness.privateKeySeedHex });
+			await context.routeRegisteredVertex(allowed, "d110c-0c1f5-witness");
+			if (ingress.wasRegisteredVertexAdmitted(revoked) || !ingress.wasRegisteredVertexAdmitted(allowed)) {
+				throw new TypeError("D110C_0C1F5_REVOKED_WRITER_ADMISSION_INVALID");
+			}
+		},
+	};
 }
 
 function exactFrontiers(record: Readonly<Record<string, unknown>>): readonly (readonly [string, number | null])[] {
@@ -387,19 +431,10 @@ export async function proveD110c0c1f5ForeignAuthorCloseLiveness(): Promise<void>
 		await deauthorized.close();
 	}
 
-	await observedCloseError(
-		{
-			creator: revokedForeignCreatorOptions(creator, foreign),
-			beforeRepeatCloseBinding: async (context) => {
-				await routeVertex(context, {
-					authorSequence: 1,
-					logicalTime: 63,
-					privateKeySeedHex: foreign.privateKeySeedHex,
-					value: 63,
-				});
-			},
-		},
-		SNAPSHOT_NOT_ACTIVE,
-		"D110C_0C1F5_CURRENTLY_UNAUTHORIZED_FOREIGN"
-	);
+	await acceptedForeignClose(revokedForeignOptions(creator, foreign), {
+		expectedClosedVertexCount: 2,
+		expectedForeignBoundary: "absent",
+		foreignAuthor: foreign.author,
+		label: "D110C_0C1F5_CURRENTLY_UNAUTHORIZED_FOREIGN",
+	});
 }
