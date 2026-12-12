@@ -67,6 +67,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 					"--coverage.enabled=false",
 					"--minWorkers=1",
 					"--maxWorkers=1",
+					// The governance cases each reconstruct a Git tree. Allow time for that
+					// setup while retaining the frozen peer and differential deadlines.
+					"--testTimeout=60000",
 					"--reporter=default",
 					"--reporter=json",
 					"--outputFile.json=" + report,
