@@ -192,7 +192,11 @@ async function midDrainRoom(label: string) {
 				}
 			},
 		});
+		// SQLite creates the file before the schema transaction commits. Wait
+		// for the creator's real open, then sample before any Writer connects.
+		const peers = [await fixture.open(0)];
 		probe = journalDrainProbe(join(fixture.directory, "peer-0"), "peer-0");
+		expect(observe(), "creator journal initialized before sampling").toBeDefined();
 		sampler = setInterval(() => {
 			try {
 				observe();
@@ -211,8 +215,7 @@ async function midDrainRoom(label: string) {
 				errors.push(`probe: ${errorText(error)}`);
 			}
 		});
-		const peers: Awaited<ReturnType<typeof fixture.open>>[] = [];
-		for (let index = 0; index <= WRITERS; index++) peers.push(await fixture.open(index));
+		for (let index = 1; index <= WRITERS; index++) peers.push(await fixture.open(index));
 		const creatorPeer = required(peers[0]).peerId;
 		let installTail: Promise<void> = Promise.resolve();
 		// A Writer's moves reach the creator batched (up to 16 per vertex): the budget counts every move
