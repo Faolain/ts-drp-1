@@ -2,12 +2,14 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
 import { context, criticalMetrics } from "./critical-observer.js";
+import type * as CanonicalCodec from "../../../packages/canonical/src/internal/codec.js";
 
 const requireCanonical = createRequire(new URL("../../../packages/canonical/package.json", import.meta.url));
 const build = readFileSync(new URL("./build.ts", import.meta.url), "utf8");
 const buildAst = ts.createSourceFile("build.ts", build, ts.ScriptTarget.Latest, true);
-const declaration = (name: string) => {
+const declaration = (name: string): string => {
 	const node = buildAst.statements.find(
 		(node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name
 	);
@@ -26,17 +28,20 @@ const apply = new Function(
 		target: ts.ScriptTarget.ES2022,
 	})
 )();
-function codec(observed: boolean) {
+type Codec = Pick<typeof CanonicalCodec, "encodeCanonical" | "createCanonicalEncodingCapture">;
+function codec(observed: boolean): Codec {
 	const raw = readFileSync(new URL("../../../packages/canonical/src/internal/codec.ts", import.meta.url), "utf8");
 	const ast = ts.createSourceFile("codec.ts", raw, ts.ScriptTarget.Latest, true);
 	const source = observed ? apply(raw, counters(ast)) : raw;
-	const out: any = {};
+	const out: Partial<Codec> = {};
 	new Function(
 		"require",
 		"exports",
 		ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS })
 	)(requireCanonical, out);
-	return out;
+	const { encodeCanonical, createCanonicalEncodingCapture } = out;
+	if (!encodeCanonical || !createCanonicalEncodingCapture) throw Error("Missing canonical codec exports");
+	return { encodeCanonical, createCanonicalEncodingCapture };
 }
 
 describe("existing canonical capture observations", () => {
@@ -92,7 +97,7 @@ describe("existing canonical capture observations", () => {
 			row = new Proxy(
 				{},
 				{
-					ownKeys() {
+					ownKeys(): never {
 						throw failure;
 					},
 				}

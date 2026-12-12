@@ -5,7 +5,6 @@ import { createBrowserRoomHeadAuthority } from "@ts-drp/storage-browser/room-hea
 
 import { event, trace } from "./observation.js";
 import { hex, parameters, seed, transport } from "./room.js";
-import { createV3CanvasApplication } from "../../../packages/node/src/applications/canvas.js";
 import { createV3ZoneApi, type V3ZoneApi } from "../../../examples/grid/src/v3-zone.js";
 import "../../../examples/v3-chat/src/index.js";
 import {
@@ -16,6 +15,7 @@ import {
 } from "../../../examples/v3-room/src/index.js";
 import { createRecoverableFinalitySigner } from "../../../packages/keychain/src/finality.js";
 import type { DRPNode } from "../../../packages/node/dist/src/index.js";
+import { createV3CanvasApplication } from "../../../packages/node/src/applications/canvas.js";
 
 type Chat = {
 	create(input: {

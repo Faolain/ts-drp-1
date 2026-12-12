@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
 import { beginFullFunctionWindow, endFullFunctionWindow } from "./critical-observer.js";
 
-const api = (name: string, ...args: unknown[]) => Reflect.get(globalThis, "__r8Function" + name)(...args);
+const api = (name: string, ...args: unknown[]): unknown => Reflect.get(globalThis, "__r8Function" + name)(...args);
 const meta = { phase: "sealing-inclusive", role: "creator", transition: 4, rpcToken: 9, timeOrigin: 0 };
 let now = 0;
 beforeEach(() => {
@@ -15,8 +16,16 @@ afterEach(() => {
 	endFullFunctionWindow();
 	vi.restoreAllMocks();
 });
-function row(snapshot: any, id: number) {
-	return snapshot.rows.find((r: any) => r.id === id);
+type Snapshot = NonNullable<ReturnType<typeof endFullFunctionWindow>>;
+function finishWindow(): Snapshot {
+	const snapshot = endFullFunctionWindow();
+	if (snapshot === undefined) throw Error("Missing function window snapshot");
+	return snapshot;
+}
+function row(snapshot: Snapshot, id: number): Snapshot["rows"][number] {
+	const result = snapshot.rows.find((r) => r.id === id);
+	if (result === undefined) throw Error("Missing observed function " + id);
+	return result;
 }
 describe("complete function observer execution ownership", () => {
 	it("refuses selected-clock measurements from a mismatched build", () => {
@@ -40,7 +49,7 @@ describe("complete function observer execution ownership", () => {
 		now = 10;
 		api("Exit", a);
 		now = 12;
-		const s: any = endFullFunctionWindow();
+		const s = finishWindow();
 		expect(Reflect.get(globalThis, "__r8FunctionWindowActive")).toBe(false);
 		expect(row(s, 1)).toMatchObject({ entered: 1, bodyExited: 1, selfMilliseconds: 5, bodyElapsedMilliseconds: 10 });
 		expect(row(s, 2)).toMatchObject({ entered: 1, bodyExited: 1, selfMilliseconds: 5 });
@@ -72,7 +81,7 @@ describe("complete function observer execution ownership", () => {
 		expect(api("Resume", a, 7)).toBe(7);
 		now = 14;
 		api("Exit", a);
-		const s: any = endFullFunctionWindow();
+		const s = finishWindow();
 		expect(row(s, 1)).toMatchObject({ selfMilliseconds: 4, awaitMilliseconds: 10, suspensions: 1, resumptions: 1 });
 		expect(row(s, 2).selfMilliseconds).toBe(4);
 		expect(s).toMatchObject({
@@ -85,7 +94,7 @@ describe("complete function observer execution ownership", () => {
 			{ begin: 2, end: 5, milliseconds: 3, previous: { kind: "suspend", id: 1 }, next: { kind: "enter", id: 2 } },
 			{ begin: 9, end: 12, milliseconds: 3, previous: { kind: "exit", id: 2 }, next: { kind: "resume", id: 1 } },
 		]);
-		expect(s.unownedIntervals.reduce((n: number, row: any) => n + row.milliseconds, 0)).toBe(s.unownedWallMilliseconds);
+		expect(s.unownedIntervals.reduce((n, row) => n + row.milliseconds, 0)).toBe(s.unownedWallMilliseconds);
 	});
 	it("enrolls pre-capture continuations without inventing a new body invocation", () => {
 		endFullFunctionWindow();
@@ -96,7 +105,7 @@ describe("complete function observer execution ownership", () => {
 		api("Resume", a, undefined);
 		now = 8;
 		api("Exit", a);
-		const s: any = endFullFunctionWindow();
+		const s = finishWindow();
 		expect(row(s, 1)).toMatchObject({ entered: 0, enteredBeforeCapture: 1, bodyExited: 1, selfMilliseconds: 3 });
 		expect(s.invalid).toEqual([]);
 	});
@@ -110,7 +119,7 @@ describe("complete function observer execution ownership", () => {
 		const failure = Error("original");
 		api("Thrown", a, failure);
 		api("Exit", a);
-		const s: any = endFullFunctionWindow();
+		const s = finishWindow();
 		expect(row(s, 1)).toMatchObject({ selfMilliseconds: 3, awaitMilliseconds: 5, thrown: 1 });
 		expect(s.reconciliationResidualMilliseconds).toBe(0);
 	});
@@ -122,7 +131,7 @@ describe("complete function observer execution ownership", () => {
 		const b = api("Enter", 2);
 		let accesses = 0;
 		const thenable = {
-			get then() {
+			get then(): never {
 				accesses++;
 				throw Error("must not read");
 			},
@@ -133,7 +142,7 @@ describe("complete function observer execution ownership", () => {
 			proxy = new Proxy(
 				{},
 				{
-					getPrototypeOf() {
+					getPrototypeOf(): never {
 						throw Error("must not inspect");
 					},
 				}
@@ -142,7 +151,7 @@ describe("complete function observer execution ownership", () => {
 		api("Exit", c);
 		await promise;
 		await Promise.resolve();
-		const s: any = endFullFunctionWindow();
+		const s = finishWindow();
 		expect(accesses).toBe(0);
 		expect(row(s, 1)).toMatchObject({ selectedReturns: 1 });
 		expect(row(s, 2).selectedReturns).toBe(1);
@@ -156,7 +165,7 @@ describe("complete function observer execution ownership", () => {
 		api("Resume", a, undefined);
 		now = 12;
 		api("Exit", a);
-		const s: any = endFullFunctionWindow();
+		const s = finishWindow();
 		expect(row(s, 1)).toMatchObject({ selfMilliseconds: 2, delegatedMilliseconds: 10, awaitMilliseconds: 0 });
 	});
 	it("reports open work, unknown IDs and stack failures instead of declaring complete attribution", () => {
@@ -164,7 +173,7 @@ describe("complete function observer execution ownership", () => {
 		api("Enter", 2);
 		api("Suspend", a, undefined);
 		api("Enter", 99);
-		const s: any = endFullFunctionWindow();
+		const s = finishWindow();
 		expect(s.invalid.length).toBeGreaterThan(0);
 		expect(s.openBodies.length).toBeGreaterThan(0);
 	});
@@ -173,7 +182,7 @@ describe("complete function observer execution ownership", () => {
 		now = 1;
 		api("Suspend", held, undefined, "await", "lifetime-held");
 		now = 4;
-		const s: any = endFullFunctionWindow();
+		const s = finishWindow();
 		expect(s.currentExecutingBody).toBeNull();
 		expect(s.invalid).toEqual([]);
 		expect(s.openBodies).toEqual([
@@ -195,7 +204,7 @@ describe("complete function observer execution ownership", () => {
 		api("Resume", a, undefined);
 		now = 9;
 		api("Exit", a);
-		const s: any = endFullFunctionWindow();
+		const s = finishWindow();
 		expect(s.begin).toBe(7);
 		expect(row(s, 1).enteredBeforeCapture).toBe(1);
 		expect(endFullFunctionWindow()).toBe(s);
