@@ -200,7 +200,7 @@ describe("14a room database format", () => {
 		// A version-5 database: the room upgrade only starts from 0 or 6.
 		const v5 = fresh("v5");
 		const opened = await request(
-			(() => {
+			((): IDBOpenDBRequest => {
 				const r = indexedDB.open(v5, 5);
 				r.onupgradeneeded = (): void => {
 					r.result.createObjectStore("storageMeta", { keyPath: "key" });
@@ -215,7 +215,7 @@ describe("14a room database format", () => {
 		// A version-6 database with an unexpected extra store.
 		const rebuilt = fresh("v6-extra");
 		const raw = await request(
-			(() => {
+			((): IDBOpenDBRequest => {
 				const r = indexedDB.open(rebuilt, 6);
 				r.onupgradeneeded = (): void => {
 					for (const [storeName, shape] of Object.entries(SIGNING_AND_LEGACY))
@@ -235,7 +235,7 @@ describe("14a room database format", () => {
 		// A version-7 database that is not the room catalog.
 		const foreign = fresh("v7-foreign");
 		const seven = await request(
-			(() => {
+			((): IDBOpenDBRequest => {
 				const r = indexedDB.open(foreign, 7);
 				r.onupgradeneeded = (): void => {
 					r.result.createObjectStore("room:layout");

@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { parseStorageObjectId, type StorageObjectId } from "@ts-drp/storage";
 import { describe, expect, it } from "vitest";
 
+import { requireMethods } from "./fixtures/requirements.js";
 import { createBrowserRoomAheDurableStore } from "../src/internal/idb-adapter.js";
 import { prepareBrowserRoomDatabase } from "../src/internal/schema-idb.js";
 
@@ -35,7 +36,8 @@ describe("a released native read reservation does not fail other readers", () =>
 			const objectId = objectIdOf("queued");
 			const reservation = await store.acquireNativeReadReservation({ objectId: HOLDER });
 			// Not on the view's native turn: the read queues for the next one. The holder releases first.
-			const read = store.readRetirementControl!(objectId);
+			requireMethods(store, "readRetirementControl");
+			const read = store.readRetirementControl(objectId);
 			const released = reservation.release();
 			await expect(read).resolves.toEqual({ ok: true, value: null });
 			await released;
@@ -51,7 +53,8 @@ describe("a released native read reservation does not fail other readers", () =>
 			const reservation = await store.acquireNativeReadReservation({ objectId: HOLDER });
 			const released = reservation.release();
 			// The view is released but its native transaction has not completed yet.
-			const read = store.readRetirementControl!(objectId);
+			requireMethods(store, "readRetirementControl");
+			const read = store.readRetirementControl(objectId);
 			await expect(read).resolves.toEqual({ ok: true, value: null });
 			await released;
 		} finally {

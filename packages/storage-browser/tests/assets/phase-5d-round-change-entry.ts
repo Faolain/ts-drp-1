@@ -1,27 +1,27 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
 	createRecoverableFinalitySigner,
+	type FinalitySigner,
 	retireRecoverableFinalitySigner,
 	signSealRegisteredDigest,
-	type FinalitySigner,
 } from "@ts-drp/keychain/finality";
+import { installCertifiedAnchorTrustRoot } from "@ts-drp/protocol-v3";
+import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
 import {
 	bindSealSigningRequest,
 	type SealSigningRequest,
 	SigningAdmissionRefusal,
 } from "@ts-drp/protocol-v3/internal/seal-signing-request";
-import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
-import { installCertifiedAnchorTrustRoot } from "@ts-drp/protocol-v3";
 import {
-	openSealAuthority,
 	captureSealObservationInput,
+	openSealAuthority,
 	prepareRoundChange,
 	prepareSealVote,
+	type SealAuthority,
 	verifyProposalBundle,
 	verifyRoundChange,
 	verifySealQC,
 	verifySealVoteCarrier,
-	type SealAuthority,
 } from "@ts-drp/protocol-v3/seal";
 import { createSealVoter, type SealVoterHandle } from "@ts-drp/seal";
 import { createSealPacemaker, leaderForRound, type PacemakerEvent } from "@ts-drp/seal/pacemaker";
@@ -35,13 +35,13 @@ import {
 	resolveSealStorePort,
 	type SealDetailRetirementIntentData,
 } from "../../../seal/src/internal/seal-vote-intent.js";
+import { createInternalVoteDispatcher } from "../../src/internal/seal-vote-dispatch.js";
+import { openInternalSealVoteStore, VOTE_TRANSACTION_STORES } from "../../src/internal/seal-vote-store.js";
+import { openBrowserSealVoteStore } from "../../src/seal-vote.js";
 
 // Browser stores type their port through the built seal package; this entry
 // calls the seal source, whose port type carries its own brand.
 type SourceSealStorePort = Parameters<typeof nativeSigningAdmissionFactory>[0];
-import { createInternalVoteDispatcher } from "../../src/internal/seal-vote-dispatch.js";
-import { openInternalSealVoteStore, VOTE_TRANSACTION_STORES } from "../../src/internal/seal-vote-store.js";
-import { openBrowserSealVoteStore } from "../../src/seal-vote.js";
 
 type Signer = Readonly<{
 	privateKeySeedHex: string;
@@ -627,7 +627,7 @@ async function runStalledDirectVoter(databaseName: string): Promise<unknown> {
 		await began;
 		// All public direct entry points must refuse at their existing active
 		// owner before reading or retaining new caller-controlled arguments.
-		const unexpectedRead = () => {
+		const unexpectedRead = (): Uint8Array<ArrayBuffer> => {
 			getterCalls++;
 			return new Uint8Array(65537);
 		};
@@ -698,20 +698,20 @@ async function runStalledPacemakerTimer(databaseName: string): Promise<unknown> 
 		await opened.pacemaker.observePrepareQc(qc);
 		foreign = await new Promise<IDBDatabase>((resolve, reject) => {
 			const request = indexedDB.open(databaseName);
-			request.onsuccess = () => resolve(request.result);
-			request.onerror = () => reject(request.error);
+			request.onsuccess = (): void => resolve(request.result);
+			request.onerror = (): void => reject(request.error);
 		});
 		const transaction = foreign.transaction(["storageMeta", "signerState"], "readwrite", { durability: "strict" });
 		joined = new Promise<void>((resolve, reject) => {
-			transaction.oncomplete = () => resolve();
-			transaction.onabort = () => reject(transaction.error);
+			transaction.oncomplete = (): void => resolve();
+			transaction.onabort = (): void => reject(transaction.error);
 		});
 		await new Promise<void>((resolve, reject) => {
 			let first = true;
-			const pump = () => {
+			const pump = (): void => {
 				const request = transaction.objectStore("storageMeta").get("singleton");
-				request.onerror = () => reject(request.error);
-				request.onsuccess = () => {
+				request.onerror = (): void => reject(request.error);
+				request.onsuccess = (): void => {
 					if (held) pump();
 					if (first) {
 						first = false;

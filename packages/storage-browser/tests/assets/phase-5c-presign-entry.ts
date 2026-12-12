@@ -1,24 +1,24 @@
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
+	createRecoverableFinalitySigner,
 	signCreatorAnchorRequest,
 	signSealRegisteredDigest,
-	createRecoverableFinalitySigner,
 } from "@ts-drp/keychain/finality";
 import {
 	completeCreatorSuccessor,
 	prepareCreatorClose,
 	prepareCreatorSuccessor,
 } from "@ts-drp/protocol-v3/creator-close";
-import { prepareRoundChange, prepareSealVote } from "@ts-drp/protocol-v3/seal";
-import { openCreatorActorHarness } from "./phase-5e-creator-actor-entry.js";
-import { openInternalSealVoteStore } from "../../src/internal/seal-vote-store.js";
-import { openBrowserSealVoteStore } from "../../src/seal-vote.js";
+import { bindCreatorAnchorSigningRequest } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
+import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
+import { prepareRoundChange, prepareSealVote, verifySealQC } from "@ts-drp/protocol-v3/seal";
 import { createSealVoter } from "@ts-drp/seal";
 import { mintSealStorePort, resolveSealStorePort } from "@ts-drp/seal/internal/storage-port";
-import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { verifySealQC } from "@ts-drp/protocol-v3/seal";
-import { resolveSealAuthorityIdentity } from "@ts-drp/protocol-v3/internal/seal-authority-identity";
-import { bindCreatorAnchorSigningRequest } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
+
+import { openCreatorActorHarness } from "./phase-5e-creator-actor-entry.js";
 import { mintSealVoterEnrollment, nativeSigningAdmissionFactory } from "../../../seal/src/internal/seal-vote-intent.js";
+import { openInternalSealVoteStore } from "../../src/internal/seal-vote-store.js";
+import { openBrowserSealVoteStore } from "../../src/seal-vote.js";
 
 // The browser store's port is typed through the built seal package; this entry
 // calls the seal source, whose port type carries its own brand.
@@ -143,11 +143,12 @@ async function anchorRun(name: string): Promise<unknown> {
 			mintSealVoterEnrollment({ ...identity, expectedIncarnation: facade.observation.incarnation })
 		);
 		const authoredScopes: unknown[] = [];
+		const { authority } = harness;
 		const makeSigning = (): Promise<Uint8Array> => {
 			const prepared = prepareCreatorSuccessor({
-				authority: harness!.authority,
+				authority,
 				close: close.close,
-				exactCanonicalCommitQcBytes: commitQc!,
+				exactCanonicalCommitQcBytes: commitQc,
 			});
 			if (!prepared.ok) throw new Error(`GENUINE_SUCCESSOR:${prepared.reason}`);
 			const wire = decodeCanonical(prepared.exactCanonicalAnchorPreimageBytes) as Record<string, unknown>;
@@ -214,7 +215,11 @@ async function anchorRun(name: string): Promise<unknown> {
 	} finally {
 		gate.resolve();
 		await Promise.allSettled([signing]);
-		for (const close of [() => facade?.close(), () => native?.close(), () => harness?.close()]) {
+		for (const close of [
+			(): Promise<void> | undefined => facade?.close(),
+			(): Promise<void> | undefined => native?.close(),
+			(): Promise<void> | undefined => harness?.close(),
+		]) {
 			try {
 				await close();
 				cleanup.push({ status: "fulfilled" });
@@ -417,7 +422,11 @@ async function boundRun(
 		const joins = await Promise.allSettled([signing, closing, foreign]);
 		for (const result of joins)
 			if (result.status === "rejected") cleanup.push({ status: "rejected", cause: String(result.reason) });
-		for (const close of [() => facade?.close(), () => native?.close(), () => harness?.close()]) {
+		for (const close of [
+			(): Promise<void> | undefined => facade?.close(),
+			(): Promise<void> | undefined => native?.close(),
+			(): Promise<void> | undefined => harness?.close(),
+		]) {
 			try {
 				await close();
 				cleanup.push({ status: "fulfilled" });
@@ -484,7 +493,8 @@ async function run(name: string, kind: "vote" | "round" | "anchor"): Promise<unk
 				exactCanonicalCommitQcBytes: closed.exactCanonicalCommitQcBytes,
 			});
 			if (!successor.ok) throw new Error(`PREPARE_SUCCESSOR:${successor.reason}`);
-			sign = () => signCreatorAnchorRequest({ signer: signer.signer, request: successor.signingRequest });
+			sign = (): Promise<Uint8Array<ArrayBufferLike>> =>
+				signCreatorAnchorRequest({ signer: signer.signer, request: successor.signingRequest });
 		} else {
 			const prepared =
 				kind === "round"
@@ -496,7 +506,8 @@ async function run(name: string, kind: "vote" | "round" | "anchor"): Promise<unk
 							round: 1,
 						});
 			if (!prepared.ok) throw new Error(`PREPARE_REQUEST:${prepared.reason}`);
-			sign = () => signSealRegisteredDigest({ signer: signer.signer, request: prepared.signingRequest });
+			sign = (): Promise<Uint8Array<ArrayBufferLike>> =>
+				signSealRegisteredDigest({ signer: signer.signer, request: prepared.signingRequest });
 		}
 		emit({ kind: "original-sign-invoked", requestKind: kind });
 		try {
@@ -509,7 +520,10 @@ async function run(name: string, kind: "vote" | "round" | "anchor"): Promise<unk
 	} catch (cause) {
 		outcome = { setupFailure: String(cause) };
 	} finally {
-		for (const close of [() => harness?.close(), () => native?.close()]) {
+		for (const close of [
+			(): Promise<void> | undefined => harness?.close(),
+			(): Promise<void> | undefined => native?.close(),
+		]) {
 			try {
 				await close();
 				cleanup.push({ status: "fulfilled" });

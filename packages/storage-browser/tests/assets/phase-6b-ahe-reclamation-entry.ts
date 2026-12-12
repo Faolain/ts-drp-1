@@ -1527,25 +1527,26 @@ async function runRetirementAdmissionImage(databaseName: string): Promise<Record
 				},
 			});
 		}
-		const measured = async () => {
+		const readAdmission = store.readRetirementAdmissionImage;
+		const measured = async (): Promise<{ value: Awaited<ReturnType<typeof readAdmission>>; rawReads: number }> => {
 			rawReads = 0;
 			measuring = true;
 			try {
-				return { value: await store.readRetirementAdmissionImage!(objectId), rawReads };
+				return { value: await readAdmission.call(store, objectId), rawReads };
 			} finally {
 				measuring = false;
 			}
 		};
-		const acquire = async () => {
+		const acquire = async (): Promise<NativeReadReservation> => {
 			captureLease = true;
 			try {
-				held = await store.acquireNativeReadReservation({ objectId });
+				return await store.acquireNativeReadReservation({ objectId });
 			} finally {
 				captureLease = false;
 			}
 		};
 		try {
-			await acquire();
+			held = await acquire();
 			const first = await measured(),
 				repeated = await measured();
 			if (first.rawReads === 0 || repeated.rawReads !== 0) throw new TypeError("R8_HELD_RAW_ADMISSION_NOT_ONCE");
@@ -1576,12 +1577,12 @@ async function runRetirementAdmissionImage(databaseName: string): Promise<Record
 					{ once: true }
 				);
 			writer.commit();
-			await held!.check();
+			await held.check();
 			boundedCheckpointEqual(d109cMust((await measured()).value), repeatedValue, "held-foreign-write-exclusion");
 			if (writerDelivered) throw new TypeError("R8_HELD_FOREIGN_WRITE_ENTERED");
-			await held!.release();
+			await held.release();
 			try {
-				await held!.check();
+				await held.check();
 				throw new TypeError("R8_HELD_RELEASE_NOT_REVOKED");
 			} catch (cause) {
 				if (cause instanceof TypeError && cause.message === "R8_HELD_RELEASE_NOT_REVOKED") throw cause;
@@ -1591,50 +1592,50 @@ async function runRetirementAdmissionImage(databaseName: string): Promise<Record
 			foreignDone = undefined;
 			foreign.close();
 			foreign = undefined;
-			await acquire();
+			held = await acquire();
 			const afterWrite = await measured();
 			if (afterWrite.rawReads === 0 || d109cMust(afterWrite.value).imageDigest === repeatedValue.imageDigest)
 				throw new TypeError("R8_HELD_REACQUIRE_REUSED_OLD_IMAGE");
 			if ((await measured()).rawReads !== 0) throw new TypeError("R8_HELD_REACQUIRE_RAW_REPEAT");
-			await held!.release();
+			await held.release();
 			held = undefined;
 			await boundedCheckpointTransaction(databaseName, "readwrite", async (tx) => {
 				await requestValue(tx.objectStore(PHASE_2D_BLOBS_STORE).put({ digest, bytes: Uint8Array.of(255) }));
 			});
 			const originalRefusal = await store.readRetirementAdmissionImage(objectId);
 			if (originalRefusal.ok) throw new TypeError("R8_HELD_PRELEASE_CORRUPTION_ACCEPTED");
-			await acquire();
+			held = await acquire();
 			const corrupt = await measured();
 			if (corrupt.rawReads === 0) throw new TypeError("R8_HELD_PRELEASE_CORRUPTION_NOT_SCANNED");
 			boundedCheckpointEqual(corrupt.value, originalRefusal, "held-original-same-count-corruption-refusal");
-			await held!.release();
+			await held.release();
 			held = undefined;
 			await boundedCheckpointTransaction(databaseName, "readwrite", async (tx) => {
 				await requestValue(tx.objectStore(PHASE_2D_BLOBS_STORE).put({ digest, bytes }));
 			});
-			await acquire();
+			held = await acquire();
 			d109cMust((await measured()).value);
 			if (captured.heldTransaction === undefined) throw new TypeError("R8_HELD_NATIVE_TRANSACTION_NOT_CAPTURED");
 			captured.heldTransaction.abort();
 			let failedJoin = false;
 			try {
-				await held!.release();
+				await held.release();
 			} catch {
 				failedJoin = true;
 			}
 			if (!failedJoin) throw new TypeError("R8_HELD_UNEXPECTED_ABORT_JOIN_ACCEPTED");
 			held = undefined;
-			await acquire();
+			held = await acquire();
 			if ((await measured()).rawReads === 0) throw new TypeError("R8_HELD_FAILED_JOIN_REUSE");
 			await store.close();
 			let revoked = false;
 			try {
-				await held!.check();
+				await held.check();
 			} catch {
 				revoked = true;
 			}
 			if (!revoked) throw new TypeError("R8_HELD_CLOSED_LEASE_NOT_REVOKED");
-			await held!.release();
+			await held.release();
 			held = undefined;
 		} finally {
 			for (const [name, descriptor] of descriptors) Object.defineProperty(IDBObjectStore.prototype, name, descriptor);

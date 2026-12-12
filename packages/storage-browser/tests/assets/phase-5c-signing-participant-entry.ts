@@ -6,9 +6,9 @@ import {
 	type SigningEvidenceRetirementEntry,
 	type SigningRetirementControl,
 	type SigningRetirementControlWidth,
-	type SigningRetirementObservation,
 	signingRetirementDataDigest,
 	signingRetirementFrameDigest,
+	type SigningRetirementObservation,
 	signingRetirementPrefixWidths,
 	type SigningRetirementPreparation,
 	type SigningRetirementResult,
@@ -18,8 +18,9 @@ import {
 import { SIGNING_FRONTIER_SCHEMA_AUTHORITY } from "../../src/internal/schema-idb.js";
 import { type InternalSealVoteStore, openInternalSealVoteStore } from "../../src/internal/seal-vote-store.js";
 import { openBrowserSealEvidenceStore } from "../../src/seal-evidence.js";
-import { openBrowserSealVoteStore } from "../../src/seal-vote.js";
 import { openBrowserSealSigningStore } from "../../src/seal-signing.js";
+import { openBrowserSealVoteStore } from "../../src/seal-vote.js";
+import { requireMethods } from "../fixtures/requirements.js";
 
 // Original native consumers with synthetic mechanical carriers. No signature,
 // source-eligibility, external execution, all-owner or deletion claim.
@@ -614,7 +615,10 @@ async function runSigningAcquisitionCycle(name: string): Promise<unknown> {
 			evidencePort?.acquireSigningDependencyObservation === undefined
 		)
 			throw new Error("NATIVE_SIGNING_DEPENDENCY_PORT_REQUIRED");
-		IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>) {
+		IDBDatabase.prototype.transaction = function (
+			this: IDBDatabase,
+			...args: Parameters<IDBDatabase["transaction"]>
+		): IDBTransaction {
 			const tx = Reflect.apply(originalTransaction, this, args) as IDBTransaction;
 			if (this.name === name) {
 				const row = { id: transactions.length + 1, mode: tx.mode, stage, terminal: undefined as string | undefined };
@@ -692,8 +696,8 @@ async function runSigningAcquisitionCycle(name: string): Promise<unknown> {
 			voteRows.length !== evidenceRows.length ||
 			voteRows.some(
 				(bytes, index) =>
-					bytes.length !== evidenceRows[index]!.length ||
-					bytes.some((value, offset) => value !== evidenceRows[index]![offset])
+					bytes.length !== evidenceRows[index].length ||
+					bytes.some((value, offset) => value !== evidenceRows[index][offset])
 			)
 		)
 			throw new Error("NOOP_WRITER_CHANGED_CAPTURED_SIGNING_ROWS");
@@ -714,12 +718,12 @@ async function runSigningAcquisitionCycle(name: string): Promise<unknown> {
 			}
 		}
 		const work = [
-			["vote-read", () => voteRead?.release()],
-			["evidence-read", () => evidenceRead?.release()],
-			["vote-owner", () => vote?.close()],
-			["evidence-owner", () => evidence?.close()],
-			["evidence-acquisition", () => evidenceTask?.then(() => undefined)],
-			["foreign-writer", () => writerTask],
+			["vote-read", (): Promise<void> | undefined => voteRead?.release()],
+			["evidence-read", (): Promise<void> | undefined => evidenceRead?.release()],
+			["vote-owner", (): Promise<void> | undefined => vote?.close()],
+			["evidence-owner", (): Promise<void> | undefined => evidence?.close()],
+			["evidence-acquisition", (): Promise<undefined> | undefined => evidenceTask?.then(() => undefined)],
+			["foreign-writer", (): Promise<void> | undefined => writerTask],
 		] as const;
 		const results = await Promise.allSettled(
 			work.map(async ([, close]) => {
@@ -728,7 +732,7 @@ async function runSigningAcquisitionCycle(name: string): Promise<unknown> {
 		);
 		for (const [index, result] of results.entries())
 			cleanup.push({
-				label: work[index]![0],
+				label: work[index][0],
 				status: result.status,
 				...(result.status === "rejected" ? { reason: String(result.reason) } : {}),
 			});
@@ -763,6 +767,8 @@ async function runSharedSigningAcquisition(name: string, retirement = false): Pr
 		evidence?.acquireSigningDependencyObservation === undefined
 	)
 		throw Error("SHARED_SIGNING_NATIVE_PORT_REQUIRED");
+	requireMethods(votes, "acquireRetirementObservation", "acquireSigningDependencyObservation");
+	requireMethods(evidence, "acquireRetirementObservation", "acquireSigningDependencyObservation");
 	const seed = raw.transaction("signerState", "readwrite", { durability: "strict" }),
 		seeded = terminal(seed);
 	seed.objectStore("signerState").put({ objectId, epoch: 0, signerId, enteredRound: 0, revision: 0 });
@@ -781,20 +787,23 @@ async function runSharedSigningAcquisition(name: string, retirement = false): Pr
 	const transactions: { mode: string; stage: string; terminal?: string }[] = [];
 	const events: string[] = [],
 		checks: Record<string, unknown> = {};
-	const acquireVote = (address = objectId) =>
+	const acquireVote = (address = objectId): Promise<SigningDependencyObservation> =>
 		retirement
-			? votes.acquireRetirementObservation!({ objectId: address })
-			: votes.acquireSigningDependencyObservation!({ objectId: address });
-	const acquireEvidence = (address = objectId) =>
+			? votes.acquireRetirementObservation({ objectId: address })
+			: votes.acquireSigningDependencyObservation({ objectId: address });
+	const acquireEvidence = (address = objectId): Promise<SigningDependencyObservation> =>
 		retirement
-			? evidence.acquireRetirementObservation!({ objectId: address })
-			: evidence.acquireSigningDependencyObservation!({ objectId: address });
+			? evidence.acquireRetirementObservation({ objectId: address })
+			: evidence.acquireSigningDependencyObservation({ objectId: address });
 	const sameRows = (a: readonly Uint8Array[], b: readonly Uint8Array[]): boolean =>
 		a.length === b.length &&
 		a.every(
-			(bytes, index) => bytes.length === b[index]!.length && bytes.every((value, offset) => value === b[index]![offset])
+			(bytes, index) => bytes.length === b[index].length && bytes.every((value, offset) => value === b[index][offset])
 		);
-	IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>) {
+	IDBDatabase.prototype.transaction = function (
+		this: IDBDatabase,
+		...args: Parameters<IDBDatabase["transaction"]>
+	): IDBTransaction {
 		const tx = Reflect.apply(originalTransaction, this, args) as IDBTransaction;
 		if (this.name === name) {
 			const item = { mode: tx.mode, stage, terminal: undefined as string | undefined };
@@ -816,14 +825,17 @@ async function runSharedSigningAcquisition(name: string, retirement = false): Pr
 		}
 		return tx;
 	};
-	IDBObjectStore.prototype.get = function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["get"]>) {
+	IDBObjectStore.prototype.get = function (
+		this: IDBObjectStore,
+		...args: Parameters<IDBObjectStore["get"]>
+	): ReturnType<IDBObjectStore["get"]> {
 		if (this.transaction.db.name === name && this.transaction.mode === "readonly") imageReads++;
 		return Reflect.apply(originalGet, this, args) as IDBRequest;
 	};
 	IDBObjectStore.prototype.openKeyCursor = function (
 		this: IDBObjectStore,
 		...args: Parameters<IDBObjectStore["openKeyCursor"]>
-	) {
+	): ReturnType<IDBObjectStore["openKeyCursor"]> {
 		if (this.transaction.db.name === name && this.transaction.mode === "readonly") imageReads++;
 		return Reflect.apply(originalCursor, this, args) as IDBRequest;
 	};
@@ -867,7 +879,7 @@ async function runSharedSigningAcquisition(name: string, retirement = false): Pr
 		await vote.check();
 		checks.writerExcludedWithBoth = !writerStarted && !writerFinished;
 		checks.sameCompleteRows = sameRows(originalRows, peer.readExactCanonicalRows());
-		originalRows[0]![0] ^= 255;
+		originalRows[0][0] ^= 255;
 		checks.detachedRows =
 			!sameRows(originalRows, peer.readExactCanonicalRows()) &&
 			sameRows(vote.readExactCanonicalRows(), peer.readExactCanonicalRows());
@@ -883,7 +895,7 @@ async function runSharedSigningAcquisition(name: string, retirement = false): Pr
 		checks.duplicateEvidenceRefused = await refuses(() => acquireEvidence());
 		checks.foreignObjectRefused = await refuses(() => acquireEvidence("foreign"));
 		if (retirement) {
-			checks.mixedPurposeRefused = await refuses(() => votes.acquireSigningDependencyObservation!({ objectId }));
+			checks.mixedPurposeRefused = await refuses(() => votes.acquireSigningDependencyObservation({ objectId }));
 			checks.mutationBeforeJoin = await (peer as SigningRetirementObservation).prepareFence(proposal(0, [0]));
 		}
 		await vote.release();
@@ -898,7 +910,8 @@ async function runSharedSigningAcquisition(name: string, retirement = false): Pr
 			checks.mutationDuringCheck = await (peer as SigningRetirementObservation).prepareFence(proposal(0, [0]));
 			await admittedCheck;
 			checks.prepareAfterJoin = await (peer as SigningRetirementObservation).prepareFence(proposal(0, [0]));
-			checks.mutationRevokesRead = await refuses(() => peer!.check());
+			const revoked = peer;
+			checks.mutationRevokesRead = await refuses(() => revoked.check());
 			checks.mutationOneUse = await (peer as SigningRetirementObservation).prepareFence(proposal(0, [0]));
 		}
 		await peer.release();

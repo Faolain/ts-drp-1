@@ -39,8 +39,8 @@ test.beforeAll(async () => {
 	const sqlitePkgDir = path.dirname(req.resolve("@sqlite.org/sqlite-wasm/package.json"));
 	const wasmBytes = readFileSync(path.join(sqlitePkgDir, "dist/sqlite3.wasm"));
 
-	const entryJs = bundledEntry.outputFiles[0]!.contents;
-	const workerJs = bundledWorker.outputFiles[0]!.contents;
+	const entryJs = bundledEntry.outputFiles[0].contents;
+	const workerJs = bundledWorker.outputFiles[0].contents;
 	const html = '<!doctype html><meta charset="utf-8"><script type="module" src="/entry.js"></script>';
 
 	// Intentionally serve WITHOUT COOP/COEP headers to prove zero SharedArrayBuffer / crossOriginIsolated requirement!

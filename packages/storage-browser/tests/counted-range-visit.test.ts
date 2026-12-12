@@ -5,20 +5,21 @@ import { visitCountedRange } from "../src/internal/native-read-reservation.js";
 
 const requestResult = <T>(request: IDBRequest<T>): Promise<T> =>
 	new Promise((resolve, reject) => {
-		request.onsuccess = () => resolve(request.result);
-		request.onerror = () => reject(request.error);
+		request.onsuccess = (): void => resolve(request.result);
+		request.onerror = (): void => reject(request.error);
 	});
 
 async function seeded(rows: number): Promise<IDBDatabase> {
 	const open = indexedDB.open(`counted-range-${crypto.randomUUID()}`, 1);
-	open.onupgradeneeded = () => open.result.createObjectStore("rows", { keyPath: ["objectId", "sequence"] });
+	open.onupgradeneeded = (): IDBObjectStore =>
+		open.result.createObjectStore("rows", { keyPath: ["objectId", "sequence"] });
 	const db = await requestResult(open);
 	const write = db.transaction("rows", "readwrite");
 	for (const objectId of ["a", "room", "room\0", "roomz"])
 		for (let sequence = 0; sequence < rows; sequence++) write.objectStore("rows").put({ objectId, sequence });
 	await new Promise<void>((resolve, reject) => {
-		write.oncomplete = () => resolve();
-		write.onabort = () => reject(write.error);
+		write.oncomplete = (): void => resolve();
+		write.onabort = (): void => reject(write.error);
 	});
 	return db;
 }
@@ -27,8 +28,8 @@ async function cursorWalk(db: IDBDatabase, range: IDBKeyRange): Promise<IDBValid
 	const keys: IDBValidKey[] = [];
 	const request = db.transaction("rows").objectStore("rows").openCursor(range);
 	await new Promise<void>((resolve, reject) => {
-		request.onerror = () => reject(request.error);
-		request.onsuccess = () => {
+		request.onerror = (): void => reject(request.error);
+		request.onsuccess = (): void => {
 			const cursor = request.result;
 			if (cursor === null) return resolve();
 			keys.push(cursor.primaryKey);

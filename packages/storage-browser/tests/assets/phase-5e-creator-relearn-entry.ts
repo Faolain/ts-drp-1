@@ -65,7 +65,7 @@ async function readExactEvidence(databaseName: string): Promise<ExactCreatorPeer
 						row.epoch === evidence.epoch
 				);
 			if (commits.length !== 1) throw new Error("expected one durable creator commit vote");
-			carrier = commits[0]![2].carrier;
+			carrier = commits[0][2].carrier;
 			await view.check();
 		} finally {
 			await view.release();
@@ -82,8 +82,7 @@ async function readExactEvidence(databaseName: string): Promise<ExactCreatorPeer
 			signerPublicKey: Uint8Array.from(evidence.signerPublicKey),
 		});
 	} finally {
-		evidenceStore.close();
-		voteStore.close();
+		await Promise.all([evidenceStore.close(), voteStore.close()]);
 	}
 }
 

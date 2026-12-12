@@ -1,19 +1,20 @@
 import "fake-indexeddb/auto";
 import { encodeCanonical } from "@ts-drp/canonical";
 import { verifySnapshotStreamWithReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
+import type { SnapshotVerificationReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
 import {
-	digestBlob,
-	parseGenerationId,
-	parseStorageObjectId,
 	type BlobDigest,
+	digestBlob,
 	type GenerationId,
 	type GenerationRef,
+	parseGenerationId,
+	parseStorageObjectId,
 	type StorageObjectId,
 } from "@ts-drp/storage";
-import type { SnapshotVerificationReceipt } from "@ts-drp/compaction/snapshot-quarantine-receipt";
 import type { SnapshotQuarantineScope, VerifiedSnapshotQuarantineReference } from "@ts-drp/storage/snapshot-transfer";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { required, requireMethods } from "./fixtures/requirements.js";
 import { createSnapshotQuarantineFixture } from "../../../tests/fixtures/phase-4c-v3/snapshot-quarantine-contract.js";
 import { createBrowserRoomAheDurableStore } from "../src/internal/idb-adapter.js";
 import { acquireSharedRoomReadReservation } from "../src/internal/native-read-reservation.js";
@@ -64,7 +65,7 @@ function countTransactions(): Readonly<{
 	const counts = { readwriteStrict: 0, readwriteRelaxed: 0, readonly: 0 };
 	const proto = IDBDatabase.prototype;
 	const original = proto.transaction;
-	proto.transaction = function (this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>) {
+	proto.transaction = function (this: IDBDatabase, ...args: Parameters<IDBDatabase["transaction"]>): IDBTransaction {
 		const mode = args[1] ?? "readonly";
 		const opts = args[2];
 		if (mode === "readwrite") {
@@ -79,16 +80,16 @@ function countTransactions(): Readonly<{
 		proto.transaction = original;
 	});
 	return {
-		get readwriteStrict() {
+		get readwriteStrict(): number {
 			return counts.readwriteStrict;
 		},
-		get readwriteRelaxed() {
+		get readwriteRelaxed(): number {
 			return counts.readwriteRelaxed;
 		},
-		get readonly() {
+		get readonly(): number {
 			return counts.readonly;
 		},
-		reset() {
+		reset(): void {
 			counts.readwriteStrict = 0;
 			counts.readwriteRelaxed = 0;
 			counts.readonly = 0;
@@ -324,7 +325,7 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			| undefined;
 		expect(batchHook).toBeDefined();
 		counter.reset();
-		batchHook!.begin();
+		required(batchHook, "small snapshot batch hook").begin();
 		const verified = verifySnapshotStreamWithReceipt({
 			exactCanonicalManifestBytes: fixture2.declaration.exactCanonicalManifestBytes,
 			expectedManifestDigest: fixture2.declaration.scope.manifestDigest,
@@ -332,7 +333,7 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			profile: { maxManifestBytes: 212_387, maxSnapshotBytes: 268_435_456, snapshotChunkBytes: 131_072 },
 			quarantine: scope2.verificationQuarantine,
 			source: {
-				read: (descriptor) => Promise.resolve(new Uint8Array(fixture2.chunks[descriptor.index]!)),
+				read: (descriptor) => Promise.resolve(new Uint8Array(fixture2.chunks[descriptor.index])),
 			},
 		});
 		const ref2 = await scope2.complete(await verified.receipt);
@@ -416,7 +417,8 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 		};
 
 		const counter = countTransactions();
-		const res = await voteStore.commitSoloSealBatch!({
+		requireMethods(voteStore, "commitSoloSealBatch");
+		const res = await voteStore.commitSoloSealBatch({
 			anchor,
 			epoch: 0,
 			expectedIncarnation: backend.incarnation,
@@ -490,7 +492,7 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			proposalHash,
 			votes: [{ signerId, signature: sig, exactCanonicalPreimageBytes: commitPreimageR1 }],
 		});
-		const finalizedConflict = await voteStore.commitSoloSealBatch!({
+		const finalizedConflict = await voteStore.commitSoloSealBatch({
 			anchor,
 			epoch: 0,
 			expectedIncarnation: backend.incarnation,
@@ -556,7 +558,7 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 			proposalHash,
 			votes: [{ signerId, signature: sig, exactCanonicalPreimageBytes: commitPreimageE2 }],
 		});
-		const staleIncarnation = await voteStore.commitSoloSealBatch!({
+		const staleIncarnation = await voteStore.commitSoloSealBatch({
 			anchor,
 			epoch: 2,
 			expectedIncarnation: "stale-incarnation-value",
@@ -587,7 +589,7 @@ describe("Track 11a Wave 1: Browser IDB Hold & Transaction Collapse", () => {
 
 		// Multi-signer requests are rejected fail-closed with zero writes.
 		counter.reset();
-		const bad = await voteStore.commitSoloSealBatch!({
+		const bad = await voteStore.commitSoloSealBatch({
 			anchor,
 			epoch: 1,
 			expectedIncarnation: backend.incarnation,

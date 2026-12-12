@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import type { DurableIssueCommit, DurableIssueScope, DurableIssuanceStore } from "@ts-drp/issuance-store";
+import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
 import {
 	durableIssuancePruningMaintenanceForStore,
 	durableIssuanceSequenceBlocksForStore,
@@ -13,6 +13,7 @@ import {
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { required } from "./fixtures/requirements.js";
 import { prepareBrowserRoomDatabase } from "../src/internal/schema-idb.js";
 import { createBrowserDurableIssuanceStore, createBrowserRoomDurableIssuanceStore } from "../src/issuance.js";
 
@@ -145,12 +146,12 @@ function rawIdbTxComplete(tx: IDBTransaction): Promise<void> {
 describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 	it("reserveBlock commits in 1 readwrite IDB txn, signFromBlock does 0 txns, flushIssued commits in 1 txn, and G4 session currency holds", async () => {
 		const { store } = await openDedicatedStore();
-		const blocks = durableIssuanceSequenceBlocksForStore(store);
+		const blocks = required(durableIssuanceSequenceBlocksForStore(store), "issuance blocks");
 		expect(blocks).toBeDefined();
 
 		// 1. Reserve a block of 8 sequences: 1 readwrite IDB txn, persists next=8 and issuedThrough=0.
 		const reservedRun = await countIdbTransactions(() =>
-			blocks!.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE })
+			blocks.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE })
 		);
 		expect(reservedRun.readwriteTxns).toBe(1);
 		expect(reservedRun.result).toMatchObject({
@@ -166,7 +167,7 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		const signed: DurableIssueCommit[] = [];
 		const signRun = await countIdbTransactions(async () => {
 			for (let i = 0; i < 3; i += 1) {
-				const commit = await blocks!.signFromBlock({
+				const commit = await blocks.signFromBlock({
 					buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: i, y: 0 }),
 					scope: SCOPE,
 				});
@@ -181,11 +182,11 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		expect(await store.readIssued(SCOPE, 2)).toBeNull();
 
 		// 3. Flush all 3 rows + outbox (published) + advance issuedThrough in ONE readwrite IDB txn.
-		const flushRun = await countIdbTransactions(() => blocks!.flushIssued({ publishState: "published", scope: SCOPE }));
+		const flushRun = await countIdbTransactions(() => blocks.flushIssued({ publishState: "published", scope: SCOPE }));
 		expect(flushRun.readwriteTxns).toBe(1);
 		expect(flushRun.result.map((c) => c.authorSequence)).toEqual([0, 1, 2]);
 
-		const state = await blocks!.inspectSequenceBlockState(SCOPE);
+		const state = await blocks.inspectSequenceBlockState(SCOPE);
 		expect(state.issuedThrough).toBe(3);
 		expect(state.lineage).toEqual({ exhausted: false, next: 8 });
 		expect(await store.readIssued(SCOPE, 0)).toEqual(signed[0]);
@@ -200,7 +201,7 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		// 4. G4 session currency: closed store refuses signFromBlock.
 		await store.close();
 		await expect(
-			blocks!.signFromBlock({
+			blocks.signFromBlock({
 				buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 9, y: 0 }),
 				scope: SCOPE,
 			})
@@ -209,20 +210,20 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 
 	it("crash/reopen exposes owed range [issuedThrough, next), issueGapAndReserve commits gap + next block in 1 txn without reuse, adoptIssued verifies G5, and real corruption latches", async () => {
 		const { idbName, primaryDatabaseName, store } = await openDedicatedStore();
-		const blocks = durableIssuanceSequenceBlocksForStore(store);
+		const blocks = required(durableIssuanceSequenceBlocksForStore(store), "issuance blocks");
 		expect(blocks).toBeDefined();
 
-		await blocks!.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE });
-		const seq0 = await blocks!.signFromBlock({
+		await blocks.reserveBlock({ blockSize: 8, maxRowBytes: 4_096, scope: SCOPE });
+		const seq0 = await blocks.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 0, y: 0 }),
 			scope: SCOPE,
 		});
-		await blocks!.flushIssued({ publishState: "published", scope: SCOPE });
-		const lostSeq1 = await blocks!.signFromBlock({
+		await blocks.flushIssued({ publishState: "published", scope: SCOPE });
+		const lostSeq1 = await blocks.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 1, y: 0 }),
 			scope: SCOPE,
 		});
-		await blocks!.signFromBlock({
+		await blocks.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 2, y: 0 }),
 			scope: SCOPE,
 		});
@@ -230,9 +231,9 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		await store.close();
 
 		const reopened = await openDedicatedStore(primaryDatabaseName);
-		const blocks2 = durableIssuanceSequenceBlocksForStore(reopened.store);
+		const blocks2 = required(durableIssuanceSequenceBlocksForStore(reopened.store), "reopened issuance blocks");
 		expect(blocks2).toBeDefined();
-		const beforeRecovery = await blocks2!.inspectSequenceBlockState(SCOPE);
+		const beforeRecovery = await blocks2.inspectSequenceBlockState(SCOPE);
 		expect(beforeRecovery.issuedThrough).toBe(1);
 		expect(beforeRecovery.lineage).toEqual({ exhausted: false, next: 8 });
 		expect(beforeRecovery.owedRange).toEqual({ from: 1, to: 8 });
@@ -244,13 +245,13 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		expect(await reopened.store.readIssued(SCOPE, 7)).toBeNull();
 
 		// Calling reserveBlock before resolving owed range fails closed.
-		await expect(blocks2!.reserveBlock({ blockSize: 4, scope: SCOPE })).rejects.toMatchObject({
+		await expect(blocks2.reserveBlock({ blockSize: 4, scope: SCOPE })).rejects.toMatchObject({
 			code: "ISSUANCE_RETRY_REQUIRED",
 		});
 
 		// issueGapAndReserve commits $drp.author-gap.v1 at seq 8 covering [1, 8) + reserves [9, 13) in 1 readwrite txn.
 		const gapRun = await countIdbTransactions(() =>
-			blocks2!.issueGapAndReserve({
+			blocks2.issueGapAndReserve({
 				buildAndSignGap: ({ authorSequence, from, to }) =>
 					makeSignedCommit(SCOPE, authorSequence, { action: AUTHOR_GAP_ACTION, from, to, version: 1 }),
 				maxRowBytes: 4_096,
@@ -263,7 +264,7 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		expect(gapRun.result.gapCommit.authorSequence).toBe(8);
 		expect(gapRun.result.reservedBlock).toMatchObject({ from: 9, issuedThrough: 9, to: 13 });
 
-		const afterRecovery = await blocks2!.inspectSequenceBlockState(SCOPE);
+		const afterRecovery = await blocks2.inspectSequenceBlockState(SCOPE);
 		expect(afterRecovery.issuedThrough).toBe(9);
 		expect(afterRecovery.lineage).toEqual({ exhausted: false, next: 13 });
 		expect(afterRecovery.owedRange).toBeNull();
@@ -275,14 +276,14 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		expect(await reopened.store.readIssued(SCOPE, 8)).toEqual(gapRun.result.gapCommit);
 
 		// Next signed move takes sequence 9 (never reuses [1, 8)!).
-		const seq9 = await blocks2!.signFromBlock({
+		const seq9 = await blocks2.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 9, y: 0 }),
 			scope: SCOPE,
 		});
 		expect(seq9.authorSequence).toBe(9);
 
 		// Adopt lostSeq1 inside abandoned range [1, 8): succeeds once, idempotent second time.
-		const adopted1 = await blocks2!.adoptIssued({
+		const adopted1 = await blocks2.adoptIssued({
 			authorPublicKey: PUBLIC_KEY,
 			authorSequence: 1,
 			envelope: lostSeq1.envelope,
@@ -292,7 +293,7 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		expect(adopted1).toMatchObject({ adopted: true, alreadyPresent: false });
 		expect(await reopened.store.readIssued(SCOPE, 1)).toEqual(lostSeq1);
 
-		const adoptedAgain = await blocks2!.adoptIssued({
+		const adoptedAgain = await blocks2.adoptIssued({
 			authorPublicKey: PUBLIC_KEY,
 			authorSequence: 1,
 			envelope: lostSeq1.envelope,
@@ -304,7 +305,7 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		// Adopt refusals: outside abandoned range, forged signature.
 		const outside = makeSignedCommit(SCOPE, 10, { action: "placeBlock", x: 10, y: 0 });
 		await expect(
-			blocks2!.adoptIssued({
+			blocks2.adoptIssued({
 				authorPublicKey: PUBLIC_KEY,
 				authorSequence: 10,
 				envelope: outside.envelope,
@@ -316,7 +317,7 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		const forgedSeed = new Uint8Array(32).fill(0x99);
 		const forged = makeSignedCommit(SCOPE, 2, { action: "placeBlock", x: 2, y: 0 }, forgedSeed);
 		await expect(
-			blocks2!.adoptIssued({
+			blocks2.adoptIssued({
 				authorPublicKey: PUBLIC_KEY,
 				authorSequence: 2,
 				envelope: forged.envelope,
@@ -342,31 +343,31 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 
 	it("prunes across gap-covered prefixes below issuedThrough, enforces G22 capacity, preserves non-block schema, and fails closed on future formatVersion", async () => {
 		const { idbName, primaryDatabaseName, store } = await openDedicatedStore();
-		const blocks = durableIssuanceSequenceBlocksForStore(store);
+		const blocks = required(durableIssuanceSequenceBlocksForStore(store), "issuance blocks");
 		expect(blocks).toBeDefined();
 
 		// 1. Fresh store without sequence blocks keeps exact v3 schema (formatVersion 3).
-		const initialState = await blocks!.inspectSequenceBlockState(SCOPE);
+		const initialState = await blocks.inspectSequenceBlockState(SCOPE);
 		expect(initialState.formatVersion).toBe(3);
 
 		// 2. G22 capacity check: block pre-charge exceeding ISSUANCE_RETIREMENT_LIMITS.maxBytes is refused.
-		await expect(blocks!.reserveBlock({ blockSize: 64, maxRowBytes: 16_384, scope: SCOPE })).rejects.toMatchObject({
+		await expect(blocks.reserveBlock({ blockSize: 64, maxRowBytes: 16_384, scope: SCOPE })).rejects.toMatchObject({
 			code: "ISSUANCE_RETRY_REQUIRED",
 		});
 		expect(await store.readLineage(SCOPE)).toEqual({ exhausted: false, next: 0 });
 
 		// 3. Reserve [0, 4), flush seq 0, crash, gap at seq 4 covering [1, 4), mark published, prune through 4.
-		await blocks!.reserveBlock({ blockSize: 4, maxRowBytes: 4_096, scope: SCOPE });
-		await blocks!.signFromBlock({
+		await blocks.reserveBlock({ blockSize: 4, maxRowBytes: 4_096, scope: SCOPE });
+		await blocks.signFromBlock({
 			buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 0, y: 0 }),
 			scope: SCOPE,
 		});
-		await blocks!.flushIssued({ publishState: "published", scope: SCOPE });
+		await blocks.flushIssued({ publishState: "published", scope: SCOPE });
 		await store.close();
 
 		const reopened = await openDedicatedStore(primaryDatabaseName);
-		const blocks2 = durableIssuanceSequenceBlocksForStore(reopened.store);
-		const { gapCommit } = await blocks2!.issueGapAndReserve({
+		const blocks2 = required(durableIssuanceSequenceBlocksForStore(reopened.store), "reopened issuance blocks");
+		const { gapCommit } = await blocks2.issueGapAndReserve({
 			buildAndSignGap: ({ authorSequence, from, to }) =>
 				makeSignedCommit(SCOPE, authorSequence, { action: AUTHOR_GAP_ACTION, from, to, version: 1 }),
 			maxRowBytes: 4_096,
@@ -379,7 +380,7 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 			scope: SCOPE,
 		});
 
-		const maintenance = durableIssuancePruningMaintenanceForStore(reopened.store)!;
+		const maintenance = required(durableIssuancePruningMaintenanceForStore(reopened.store), "issuance maintenance");
 		const pruneState = await maintenance.inspectPruningState(SCOPE);
 		// Prune at or above issuedThrough (5 >= 5) must fail closed (G19).
 		await expect(
@@ -436,16 +437,16 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 
 	it("supports sequence blocks in room-database mode while keeping ROOM_CATALOG store names unchanged", async () => {
 		const { databaseName, store } = await openRoomStore();
-		const blocks = durableIssuanceSequenceBlocksForStore(store);
+		const blocks = required(durableIssuanceSequenceBlocksForStore(store), "issuance blocks");
 		expect(blocks).toBeDefined();
 
 		const reserveRun = await countIdbTransactions(() =>
-			blocks!.reserveBlock({ blockSize: 4, maxRowBytes: 4_096, scope: SCOPE })
+			blocks.reserveBlock({ blockSize: 4, maxRowBytes: 4_096, scope: SCOPE })
 		);
 		expect(reserveRun.readwriteTxns).toBe(1);
 
 		const signRun = await countIdbTransactions(() =>
-			blocks!.signFromBlock({
+			blocks.signFromBlock({
 				buildAndSign: (seq) => makeSignedCommit(SCOPE, seq, { action: "placeBlock", x: 1, y: 1 }),
 				scope: SCOPE,
 			})
@@ -453,7 +454,7 @@ describe("SB3: Browser IndexedDB issuance-store sequence blocks parity", () => {
 		expect(signRun.totalTxns).toBe(0);
 		expect(signRun.result.authorSequence).toBe(0);
 
-		const flushRun = await countIdbTransactions(() => blocks!.flushIssued({ publishState: "published", scope: SCOPE }));
+		const flushRun = await countIdbTransactions(() => blocks.flushIssued({ publishState: "published", scope: SCOPE }));
 		expect(flushRun.readwriteTxns).toBe(1);
 		expect(await store.readIssued(SCOPE, 0)).toEqual(signRun.result);
 

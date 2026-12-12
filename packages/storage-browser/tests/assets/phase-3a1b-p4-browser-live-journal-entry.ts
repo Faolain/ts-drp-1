@@ -1,9 +1,11 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
+	type DurableLiveJournalStore,
 	encodeJournalRetirementControl,
 	journalRetirementFrameDigest,
 	LIVE_JOURNAL_RETIREMENT_LIMITS,
-	type DurableLiveJournalStore,
+	type LiveJournalRetirementControlRead,
+	type LiveJournalRetirementImageObservation,
 	type LiveJournalScope,
 } from "@ts-drp/live-journal";
 
@@ -14,6 +16,7 @@ import {
 	observePhase3a1bP4BrowserOperation,
 	takePhase3a1bP4BrowserObservationLedger,
 } from "#phase-3a1b-p4-browser-test-control"; // eslint-disable-line import/no-unresolved -- private RED bundler alias.
+import { requireMethods } from "../fixtures/requirements.js";
 
 // The static observer bootstrap above must finish before this dynamic candidate import.
 async function loadCandidate(): Promise<{
@@ -25,7 +28,11 @@ async function loadCandidate(): Promise<{
 	}>;
 }
 
-interface JournalStore {
+interface JournalStore
+	extends Pick<
+		DurableLiveJournalStore,
+		"readRetirementImage" | "acquireRetirementControl" | "recordClosedMembership" | "installEpochAnchor"
+	> {
 	acquireNativeReadReservation(input: { readonly objectId: string }): Promise<{
 		check(): Promise<void>;
 		release(): Promise<void>;
@@ -844,14 +851,20 @@ async function seededPageStore(count: number): Promise<{
 	}
 }
 
+type RetirementJournal = Required<JournalStore>;
+function retirementJournal(store: JournalStore): RetirementJournal {
+	requireMethods(store, "readRetirementImage", "acquireRetirementControl", "recordClosedMembership");
+	return store;
+}
+
 // Native mechanical regression only: these fixture preparations/opaque bytes do
 // not establish protocol eligibility or authenticate a close certificate.
 async function closedMembershipAfterDrain(): Promise<unknown> {
 	const { primary, derived, store: opened, values } = await seededPageStore(1);
-	let store = opened as unknown as DurableLiveJournalStore;
+	let store = retirementJournal(opened);
 	const scope = values.scope as LiveJournalScope;
-	const acquire = async () => {
-		const result = await store.acquireRetirementControl!({ objectId: scope.objectId });
+	const acquire = async (): Promise<LiveJournalRetirementControlRead> => {
+		const result = await store.acquireRetirementControl({ objectId: scope.objectId });
 		if (!result.ok) throw new TypeError(`native regression acquisition: ${result.kind}`);
 		return result.value;
 	};
@@ -921,22 +934,22 @@ async function closedMembershipAfterDrain(): Promise<unknown> {
 		};
 		await view.release();
 		const membership = encodeCanonical({ kind: "native-membership-regression", epoch: 1 });
-		const fresh = await store.recordClosedMembership!({
+		const fresh = await store.recordClosedMembership({
 			scope: nextScope,
 			exactCanonicalMembershipBytes: membership,
 			expectedNativeImage,
 		});
-		const stale = await store.recordClosedMembership!({
+		const stale = await store.recordClosedMembership({
 			scope: nextScope,
 			exactCanonicalMembershipBytes: membership,
 			expectedNativeImage,
 		});
-		const afterStale = await store.readRetirementImage!({ objectId: scope.objectId });
+		const afterStale = await store.readRetirementImage({ objectId: scope.objectId });
 		if (!fresh.ok) return { completedDrain, fresh, stale, afterStale };
 		await store.close();
-		store = (await open(primary)) as unknown as DurableLiveJournalStore;
-		const reopened = await store.readRetirementImage!({ objectId: scope.objectId });
-		const retry = await store.recordClosedMembership!({
+		store = retirementJournal(await open(primary));
+		const reopened = await store.readRetirementImage({ objectId: scope.objectId });
+		const retry = await store.recordClosedMembership({
 			scope: nextScope,
 			exactCanonicalMembershipBytes: membership,
 			expectedNativeImage: { imageDigest: fresh.value.imageDigest, controlBytes: fresh.value.controlBytes },
@@ -952,7 +965,7 @@ async function closedMembershipAfterDrain(): Promise<unknown> {
 		} finally {
 			database.close();
 		}
-		const inlineRejected = await store.readRetirementImage!({ objectId: scope.objectId });
+		const inlineRejected = await store.readRetirementImage({ objectId: scope.objectId });
 		return { completedDrain, fresh, stale, afterStale, reopened, retry, inlineRejected };
 	} finally {
 		await store.close();
@@ -962,14 +975,16 @@ async function closedMembershipAfterDrain(): Promise<unknown> {
 
 async function closedMembershipUpgrade(): Promise<unknown> {
 	const { primary, derived, store: opened, values } = await seededPageStore(1);
-	let store = opened as unknown as DurableLiveJournalStore;
+	let store = retirementJournal(opened);
 	const scope = values.scope as LiveJournalScope;
-	const read = async () => {
-		const result = await store.readRetirementImage!({ objectId: scope.objectId });
+	const read = async (): Promise<LiveJournalRetirementImageObservation> => {
+		const result = await store.readRetirementImage({ objectId: scope.objectId });
 		if (!result.ok) throw new TypeError(result.kind);
 		return result.value;
 	};
-	const currency = (value: Awaited<ReturnType<typeof read>>) => ({
+	const currency = (
+		value: LiveJournalRetirementImageObservation
+	): { imageDigest: string; controlBytes: Uint8Array | null } => ({
 		imageDigest: value.image.imageDigest,
 		controlBytes: value.control === null ? null : encodeJournalRetirementControl(value.control),
 	});
@@ -983,8 +998,11 @@ async function closedMembershipUpgrade(): Promise<unknown> {
 		exactCanonicalSuccessorTrustStateRecordBytes: Uint8Array.of(3),
 	};
 	const extended = encodeCanonical(fields);
-	const record = (bytes: Uint8Array, expectedNativeImage: ReturnType<typeof currency>) =>
-		store.recordClosedMembership!({ scope, exactCanonicalMembershipBytes: bytes, expectedNativeImage });
+	const record = (
+		bytes: Uint8Array,
+		expectedNativeImage: ReturnType<typeof currency>
+	): ReturnType<RetirementJournal["recordClosedMembership"]> =>
+		store.recordClosedMembership({ scope, exactCanonicalMembershipBytes: bytes, expectedNativeImage });
 	try {
 		const empty = await read(),
 			fresh = await record(original, currency(empty)),
@@ -1011,7 +1029,7 @@ async function closedMembershipUpgrade(): Promise<unknown> {
 		const upgrade = await record(extended, currency(legacy)),
 			upgraded = await read();
 		await store.close();
-		store = (await open(primary)) as unknown as DurableLiveJournalStore;
+		store = retirementJournal(await open(primary));
 		const reopened = await read(),
 			retry = await record(extended, currency(reopened));
 		const downgrade = await record(original, currency(reopened));
@@ -1065,7 +1083,7 @@ async function measuredRetirementRead<T>(
 		transactions.add(identity);
 		observeTransaction?.(transaction);
 	};
-	IDBObjectStore.prototype.openCursor = function (...args) {
+	IDBObjectStore.prototype.openCursor = function (...args): IDBRequest<IDBCursorWithValue | null> {
 		const request = Reflect.apply(cursor, this, args);
 		if (this.name === "scopes" || this.name === "acceptedEntries") {
 			cursors[this.name]++;
@@ -1073,7 +1091,7 @@ async function measuredRetirementRead<T>(
 		}
 		return request;
 	};
-	IDBObjectStore.prototype.getKey = function (...args) {
+	IDBObjectStore.prototype.getKey = function (...args): IDBRequest<IDBValidKey | undefined> {
 		const request = Reflect.apply(getKey, this, args);
 		getKeyInvocations++;
 		observe(this.transaction);
@@ -1089,32 +1107,31 @@ async function measuredRetirementRead<T>(
 
 async function reservedRetirementReuse(): Promise<unknown> {
 	const { primary, derived, store, values } = await seededPageStore(4);
-	const journal = store as unknown as DurableLiveJournalStore,
+	const journal = retirementJournal(store),
 		objectId = (values.scope as LiveJournalScope).objectId;
 	let held: Awaited<ReturnType<JournalStore["acquireNativeReadReservation"]>> | undefined;
 	let second: JournalStore | undefined, write: Promise<unknown> | undefined;
 	try {
-		const control = await journal.acquireRetirementControl!({ objectId });
+		const control = await journal.acquireRetirementControl({ objectId });
 		if (!control.ok) throw new TypeError("native retirement control birth failed");
 		await control.value.release();
 		// Opening a facade performs the original RW schema admission. Complete
 		// it before the held RO book that must genuinely exclude native writers.
 		second = await open(primary);
 		held = await store.acquireNativeReadReservation({ objectId });
-		const first = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
+		const first = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
 		if (!first.value.ok) throw new TypeError("initial native retirement capture failed");
 		const pristine = lowerHex(encodeCanonical(first.value));
-		first.value.value.canonicalRows[0]!.fill(255);
-		first.value.value.exactCanonicalControlCarriers[0]!.fill(255);
-		const repeated = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
+		first.value.value.canonicalRows[0].fill(255);
+		first.value.value.exactCanonicalControlCarriers[0].fill(255);
+		const repeated = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
 		const isolated = lowerHex(encodeCanonical(repeated.value)) === pristine;
 		const wrongObject = await measuredRetirementRead(() =>
-			journal.readRetirementImage!({ objectId: "uninstalled-object" })
+			journal.readRetirementImage({ objectId: "uninstalled-object" })
 		);
-		const recaptured = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
-		const foreignFacade = await measuredRetirementRead(() =>
-			(second as unknown as DurableLiveJournalStore).readRetirementImage!({ objectId })
-		);
+		const recaptured = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
+		const otherJournal = retirementJournal(second);
+		const foreignFacade = await measuredRetirementRead(() => otherJournal.readRetirementImage({ objectId }));
 		let committed = false;
 		write = second.appendAccepted(pageVertex(values, 4)).then((value) => {
 			committed = true;
@@ -1122,22 +1139,22 @@ async function reservedRetirementReuse(): Promise<unknown> {
 		});
 		await new Promise((resolve) => setTimeout(resolve, 30));
 		const excluded = !committed;
-		const duringForeign = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
+		const duringForeign = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
 		// The hit must await a genuine native turn; release revokes this queued call.
-		const queued = journal.readRetirementImage!({ objectId });
+		const queued = journal.readRetirementImage({ objectId });
 		const releasing = held.release();
-		const afterRevocation = await journal.readRetirementImage!({ objectId });
+		const afterRevocation = await journal.readRetirementImage({ objectId });
 		const revokedQueued = await queued;
 		await releasing;
 		held = undefined;
 		const appended = await write;
-		const ordinary = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
+		const ordinary = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
 		held = await store.acquireNativeReadReservation({ objectId });
-		const replacement = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
-		const replacementRepeat = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
-		const queuedClose = journal.readRetirementImage!({ objectId });
+		const replacement = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
+		const replacementRepeat = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
+		const queuedClose = journal.readRetirementImage({ objectId });
 		const closing = store.close();
-		const afterClose = await journal.readRetirementImage!({ objectId }),
+		const afterClose = await journal.readRetirementImage({ objectId }),
 			closedQueued = await queuedClose;
 		await closing;
 		return {
@@ -1171,13 +1188,13 @@ async function reservedRetirementReuse(): Promise<unknown> {
 
 async function reservedRetirementAbort(): Promise<unknown> {
 	const { derived, store, values } = await seededPageStore(4);
-	const journal = store as unknown as DurableLiveJournalStore,
+	const journal = retirementJournal(store),
 		objectId = (values.scope as LiveJournalScope).objectId;
 	const held = await store.acquireNativeReadReservation({ objectId });
 	try {
 		let transaction: IDBTransaction | undefined;
 		const first = await measuredRetirementRead(
-			() => journal.readRetirementImage!({ objectId }),
+			() => journal.readRetirementImage({ objectId }),
 			(value) => {
 				transaction = value;
 			}
@@ -1192,7 +1209,7 @@ async function reservedRetirementAbort(): Promise<unknown> {
 		} catch {
 			checkRejected = true;
 		}
-		const afterAbort = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
+		const afterAbort = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
 		const release = await Promise.allSettled([held.release()]);
 		return {
 			checkRejected,
@@ -1210,7 +1227,7 @@ async function reservedRetirementAdmission(): Promise<unknown> {
 	const results: Record<string, unknown> = {};
 	for (const fate of ["control-corruption", "native-byte-quota", "poisoned-facade"] as const) {
 		const { derived, store, values } = await seededPageStore(4);
-		const journal = store as unknown as DurableLiveJournalStore,
+		const journal = retirementJournal(store),
 			objectId = (values.scope as LiveJournalScope).objectId;
 		let held: Awaited<ReturnType<JournalStore["acquireNativeReadReservation"]>> | undefined;
 		try {
@@ -1220,7 +1237,7 @@ async function reservedRetirementAdmission(): Promise<unknown> {
 				held = await store.acquireNativeReadReservation({ objectId });
 				// Retirement raw commitments are not authentication. A separate
 				// original replay reader must still poison this facade in the SAME book.
-				const initial = await journal.readRetirementImage!({ objectId });
+				const initial = await journal.readRetirementImage({ objectId });
 				if (!initial.ok) throw new TypeError("initial raw retirement commitment failed");
 				const probe = journal.readRetirementImage?.captureCurrentProbe?.(initial.value);
 				if (probe === undefined) throw new TypeError("genuine held retirement probe absent");
@@ -1228,12 +1245,12 @@ async function reservedRetirementAdmission(): Promise<unknown> {
 				results[fate] = {
 					readiness,
 					probeAfterPoison: await probe.checkCurrent(),
-					after: await measuredRetirementRead(() => journal.readRetirementImage!({ objectId })),
+					after: await measuredRetirementRead(() => journal.readRetirementImage({ objectId })),
 				};
 				continue;
 			}
 			held = await store.acquireNativeReadReservation({ objectId });
-			const initial = await journal.readRetirementImage!({ objectId });
+			const initial = await journal.readRetirementImage({ objectId });
 			if (!initial.ok) throw new TypeError("initial native retirement capture failed");
 			await held.release();
 			held = undefined;
@@ -1255,10 +1272,10 @@ async function reservedRetirementAdmission(): Promise<unknown> {
 				});
 			}
 			// Ordinary original capture pins the existing failure classification.
-			const ordinary = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
+			const ordinary = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
 			held = await store.acquireNativeReadReservation({ objectId });
-			const fresh = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
-			const repeated = await measuredRetirementRead(() => journal.readRetirementImage!({ objectId }));
+			const fresh = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
+			const repeated = await measuredRetirementRead(() => journal.readRetirementImage({ objectId }));
 			results[fate] = { ordinary, fresh, repeated };
 		} finally {
 			await Promise.allSettled([Promise.resolve().then(() => held?.release()), store.close()]);
@@ -1270,14 +1287,14 @@ async function reservedRetirementAdmission(): Promise<unknown> {
 
 async function reservedRetirementCurrentProbe(): Promise<unknown> {
 	const { primary, derived, store, values } = await seededPageStore(4);
-	const journal = store as unknown as DurableLiveJournalStore,
+	const journal = retirementJournal(store),
 		read = journal.readRetirementImage;
 	const objectId = (values.scope as LiveJournalScope).objectId;
 	if (read?.captureCurrentProbe === undefined) throw new TypeError("current probe native port absent");
 	let held: Awaited<ReturnType<JournalStore["acquireNativeReadReservation"]>> | undefined;
 	let second: JournalStore | undefined, write: Promise<unknown> | undefined;
 	try {
-		const control = await journal.acquireRetirementControl!({ objectId });
+		const control = await journal.acquireRetirementControl({ objectId });
 		if (!control.ok) throw new TypeError("native retirement control birth failed");
 		await control.value.release();
 		second = await open(primary);
@@ -1293,14 +1310,14 @@ async function reservedRetirementCurrentProbe(): Promise<unknown> {
 		const probe = read.captureCurrentProbe(first.value.value);
 		if (probe === undefined) throw new TypeError("genuine initial current probe absent");
 		const consumedEnrollmentRefused = read.captureCurrentProbe(first.value.value) === undefined;
-		first.value.value.canonicalRows[0]!.fill(255);
-		first.value.value.exactCanonicalControlCarriers[0]!.fill(255);
+		first.value.value.canonicalRows[0].fill(255);
+		first.value.value.exactCanonicalControlCarriers[0].fill(255);
 		const isolated = await measuredRetirementRead(() => probe.checkCurrent());
 		const harmlessRead = await measuredRetirementRead(() => read({ objectId }));
 		const afterHarmlessRead = await measuredRetirementRead(() => probe.checkCurrent());
 		const mutated = await read({ objectId });
 		if (!mutated.ok) throw new TypeError("same-book mutation control absent");
-		mutated.value.canonicalRows[0]!.fill(254);
+		mutated.value.canonicalRows[0].fill(254);
 		const mutatedObservationRefused = read.captureCurrentProbe(mutated.value) === undefined;
 		const afterMutatedObservation = await measuredRetirementRead(() => probe.checkCurrent());
 		const wrongProbeReceiver = await Object.freeze({ ...probe }).checkCurrent();
@@ -1380,6 +1397,15 @@ async function reservedRetirementCurrentProbe(): Promise<unknown> {
 async function reservedReadinessReuse(): Promise<unknown> {
 	const { derived, store, values } = await seededPageStore(64);
 	let held: Awaited<ReturnType<JournalStore["acquireNativeReadReservation"]>> | undefined;
+	const joinOwners = async (): Promise<void> => {
+		const joined = await Promise.allSettled([
+			Promise.resolve().then(() => held?.release()),
+			Promise.resolve().then(() => store.close()),
+		]);
+		await deleteDatabase(derived);
+		const failures = joined.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+		if (failures.length) throw new AggregateError(failures, "original repeated-readiness owners failed to join");
+	};
 	try {
 		const first = await measuredPageRead(async () => {
 			held = await store.acquireNativeReadReservation({
@@ -1411,13 +1437,7 @@ async function reservedReadinessReuse(): Promise<unknown> {
 		});
 		return { first, append, afterAppend };
 	} finally {
-		const joined = await Promise.allSettled([
-			Promise.resolve().then(() => held?.release()),
-			Promise.resolve().then(() => store.close()),
-		]);
-		await deleteDatabase(derived);
-		const failures = joined.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-		if (failures.length) throw new AggregateError(failures, "original repeated-readiness owners failed to join");
+		await joinOwners();
 	}
 }
 
@@ -1432,7 +1452,7 @@ async function reservedReadinessScopes(): Promise<unknown> {
 		const nextBytes = encodeCanonical({ ...anchor, epoch: 1, previousAnchor: scope.anchorDigest });
 		const nextScope = { ...scope, epoch: 1, anchorDigest: lowerHex(hashDomain("ts-drp/epoch-anchor/v3", nextBytes)) };
 		expectDataSuccess(
-			await (store as unknown as DurableLiveJournalStore).installEpochAnchor({
+			await store.installEpochAnchor({
 				...install,
 				exactCanonicalAnchorPreimageBytes: nextBytes,
 			} as never)
@@ -1478,21 +1498,25 @@ async function reservedReadinessScopes(): Promise<unknown> {
 async function incrementalReplayValidation(): Promise<unknown> {
 	const { primary, derived, store, values } = await seededPageStore(8);
 	let other: JournalStore | undefined;
-	const measure = async <T>(operation: () => Promise<T>) => {
+	const measure = async <T>(
+		operation: () => Promise<T>
+	): ReturnType<typeof measuredPageRead<{ value: T; strings(): number }>> => {
 		const original = TextDecoder.prototype.decode;
 		let strings = 0;
-		TextDecoder.prototype.decode = function (...args) {
+		TextDecoder.prototype.decode = function (...args): string {
 			strings++;
 			return original.apply(this, args);
 		};
 		try {
-			return await measuredPageRead(async () => ({ value: await operation(), strings: () => strings }));
+			return await measuredPageRead(async () => ({ value: await operation(), strings: (): number => strings }));
 		} finally {
 			TextDecoder.prototype.decode = original;
 		}
 	};
 	// Return plain scalar observations; never serialize a function as evidence.
-	const read = async (owner: JournalStore) => {
+	const read = async (
+		owner: JournalStore
+	): Promise<Awaited<ReturnType<typeof measuredPageRead<Readonly<Record<string, unknown>>>>> & { strings: number }> => {
 		const measured = await measure(() => owner.readiness({ scope: values.scope }));
 		return { ...measured, value: measured.value.value, strings: measured.value.strings() };
 	};

@@ -3,9 +3,11 @@ import { build } from "esbuild";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
+import { required } from "./fixtures/requirements.js";
+
 let server: Server, origin: string;
 test.beforeAll(async () => {
-	const source = (path: string) => new URL(path, import.meta.url).pathname;
+	const source = (path: string): string => new URL(path, import.meta.url).pathname;
 	const bundle = await build({
 		entryPoints: [source("./assets/issuance-plan-rewrite-entry.ts")],
 		bundle: true,
@@ -23,7 +25,7 @@ test.beforeAll(async () => {
 		response.writeHead(200, { "content-type": request.url === "/entry.js" ? "text/javascript" : "text/html" });
 		response.end(
 			request.url === "/entry.js"
-				? Buffer.from(bundle.outputFiles[0]!.contents)
+				? Buffer.from(bundle.outputFiles[0].contents)
 				: '<!doctype html><script type="module" src="/entry.js"></script>'
 		);
 	});
@@ -37,10 +39,15 @@ for (const mode of ["legacy", "room-owner", "room-commit", "room-abort", "room-b
 	test(`${mode}: exact native issuance plan/control postimage`, async ({ page, browserName }) => {
 		await page.goto(origin);
 		await page.waitForFunction(() => typeof Reflect.get(globalThis, "runIssuanceRewrite") === "function");
-		const result = await page.evaluate(async (mode) => Reflect.get(globalThis, "runIssuanceRewrite")(mode), mode);
+		const result = await page.evaluate((mode) => Reflect.get(globalThis, "runIssuanceRewrite")(mode), mode);
 		test.info().annotations.push({
 			type: "native-evidence",
-			description: JSON.stringify({ browserName, version: page.context().browser()!.version(), mode, result }),
+			description: JSON.stringify({
+				browserName,
+				version: required(page.context().browser(), "Playwright browser").version(),
+				mode,
+				result,
+			}),
 		});
 		const committed = mode !== "room-abort" && mode !== "room-budget";
 		expect(result.image).toBe(committed ? result.targetImage : result.sourceImage);

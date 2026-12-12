@@ -4,7 +4,7 @@ let nextId = 1;
 
 class WorkerClient {
 	readonly #worker: Worker;
-	readonly #pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
+	readonly #pending = new Map<number, { resolve(value: unknown): void; reject(err: Error): void }>();
 
 	constructor() {
 		this.#worker = new Worker("/worker.js", { type: "module" });
@@ -46,7 +46,7 @@ class WorkerClient {
 	}
 }
 
-async function runSuite(runId: string) {
+async function runSuite(runId: string): Promise<Record<string, unknown>> {
 	const mainThread = {
 		crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
 		supported: detectOpfsSahpoolSupport(),
