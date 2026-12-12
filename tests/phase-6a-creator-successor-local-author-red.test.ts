@@ -144,7 +144,7 @@ describe("D.108d1b authenticated peer-local cold issuance RED", () => {
 			"utf8"
 		);
 		for (const name of D108E2D_CHILD_BEHAVIORS) expect(childSource).toContain(name);
-		expect((childSource.match(/it\(D108E2D_CHILD_BEHAVIORS\[0\]/gu) ?? []).length).toBe(1);
+		expect((childSource.match(/it\(\s*D108E2D_CHILD_BEHAVIORS\[0\]/gu) ?? []).length).toBe(1);
 	});
 
 	it("freezes the exact D.108e2e four-RED/one-GREEN skip-budget ownership", () => {
@@ -258,8 +258,14 @@ describe("D.108d1b authenticated peer-local cold issuance RED", () => {
 			/function expectReciprocalRawUnreliableLinks[\s\S]*?ts-drp-ephemeral\/1[\s\S]*?maxRetransmits:\s*0[\s\S]*?ordered:\s*false[\s\S]*?fallbackCount[\s\S]*?toBe\(0\)/u
 		);
 		const movementCalls = [...zone.matchAll(/await expectOneMeasuredRawMovement\(\{/gu)];
-		expect(movementCalls).toHaveLength(3);
-		expect(zone.match(/keyboard\.press\(/gu)).toHaveLength(1);
+		// Two rollover probes and three recovery probes use the same single-key helper.
+		expect(movementCalls.filter((call) => call.index < helperStart)).toHaveLength(2);
+		expect(movementCalls.filter((call) => call.index > helperEnd)).toHaveLength(3);
+		expect(zone.slice(0, helperStart).match(/keyboard\.press\([^)]*\)/gu)).toEqual([
+			'keyboard.press("w")',
+			'keyboard.press("d")',
+		]);
+		expect(zone.slice(helperStart).match(/keyboard\.press\(/gu)).toHaveLength(1);
 		expect(zone).not.toMatch(/\.poll\(\s*async\s*\(\)\s*=>\s*\{[\s\S]{0,400}?keyboard\.press\(/u);
 		const config = readFileSync(resolve(REPOSITORY_ROOT, "playwright.phase-3a1b-d9346-zone.config.ts"), "utf8");
 		expect(config).toContain("expect: { timeout: 20_000 }");
@@ -318,6 +324,8 @@ describe("D.108d1b authenticated peer-local cold issuance RED", () => {
 		);
 		for (const name of D108D1B_CHILD_BEHAVIORS) expect(childSource).toContain(name);
 		expect((childSource.match(/it\.skipIf\(/gu) ?? []).length).toBe(0);
-		expect((childSource.match(/it\(D108D1B_CHILD_BEHAVIORS\[0\]/gu) ?? []).length).toBe(D108D1B_CHILD_BEHAVIORS.length);
+		expect((childSource.match(/it\(\s*D108D1B_CHILD_BEHAVIORS\[0\]/gu) ?? []).length).toBe(
+			D108D1B_CHILD_BEHAVIORS.length
+		);
 	});
 });

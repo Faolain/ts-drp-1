@@ -1,17 +1,17 @@
 {
 	"whole": {
-		"packages/storage/src/index.ts": "f44b3384bf938a5d821208c760daf251f2a61e83cfc5ec69959b1d9e0e1bb8dd",
-		"packages/storage/src/types.ts": "74590f4cab68a5fce21cca8804d41e77215b164362c67a2ade2036eecd80f6c6",
-		"packages/storage/package.json": "f7d47bd5aa959f98933ed87028d7d11f58f585e7da8b8052bd2a623d83ee0f93",
-		"packages/storage-browser/src/index.ts": "30d32c3b4e9f9b4a7036602fe2338315167112bec41ca83a753b4feaba3bf56c",
-		"packages/storage-browser/src/maintenance.ts": "98549a8aa34e893c58e7d0fc754f51c5a9e4b43467dcb5368a8df2edda8d69a1",
-		"packages/storage-browser/package.json": "778e423600035d673a89a7bdbe57f377466f0fcd9b3e63f6437a45c525dbdfca",
-		"packages/storage-node/src/index.ts": "14688ec0442cf331f329a5cb944bfa893f6a6ef08eeedd8bb6352651283d7211",
-		"packages/storage-node/src/maintenance.ts": "5265f78aa8a5651efc3db311bfe44c4de77b042618cef7d81c21e4a649d3eed3",
-		"packages/storage-node/package.json": "1f9622ff045cf8aaf00599f96c4bd751ca98e88a713e02f76cda0e13fa8c5c1f",
-		"packages/storage-browser/src/internal/idb-adapter.ts": "7fff06a2bcf36b567ba117477dc552472bd91d22ce8ae4a1e190a16ae83d76db",
-		"packages/storage-node/src/internal/create-scaffold.ts": "2bae60012a81e9cb55cc95751dd8637670a070dda8a570ad5842c5dbafda5dc8",
-		"packages/issuance-store/src/maintenance.ts": "636950d28fdb26a95d222ad8c744c5280f0011630f3649e0c1863e4c930c3b05"
+		"packages/storage/src/index.ts": "36fb6e602fcf07752d02713ad2ba01628917e2c3efee6c3ec4c5776176881ab1",
+		"packages/storage/src/types.ts": "19c10afe8836fa79193ac036ba33c9c461e625da354f9f7d6af2d15faa17639c",
+		"packages/storage/package.json": "0ef07f5e0775229a9d2e05e964f9c4debdf948f73992b06aed6fffd5cb07cc97",
+		"packages/storage-browser/src/index.ts": "fb78d479d1c0e71db7d105955c5fd24700dad1f1287927c4a29daaba777ab2e7",
+		"packages/storage-browser/src/maintenance.ts": "79f00d7206eb4d63ea41d77e73651496eb018315f1b90d47ebd088e5a4f393cd",
+		"packages/storage-browser/package.json": "7270137410521814c5c713344287aee2cc4724fa2eabe80ffa0c7bb027c0b6af",
+		"packages/storage-node/src/index.ts": "3048a62cce8e5519ccb3cfadc70f1bffbca1dde3dd9719a4d7d56b343d88cdc2",
+		"packages/storage-node/src/maintenance.ts": "d986835aee9bc908fe39e1b3842d306e8c903d1e0e3e4041137544801c37b80c",
+		"packages/storage-node/package.json": "ea2199407d9b14cd32d5198166d12bd89d476c4edac0b8ab3443a5ddd9c9eb99",
+		"packages/storage-browser/src/internal/idb-adapter.ts": "4926f25912574904991cfc816d2d5e871dcee2138372bc95ac90a1882f672a49",
+		"packages/storage-node/src/internal/create-scaffold.ts": "4d9498a96eaeb3d7fd5268d0e656ef0ece52cc1e0007f58918eaf35e1926f3bc",
+		"packages/issuance-store/src/maintenance.ts": "4527e475a99c0a8da9c10b4fdc4ee1448c83ec27c5cb4dace6126f46feeb3489"
 	},
 	"spans": {
 		"packages/storage/src/maintenance.ts": [
@@ -29,11 +29,11 @@
 			},
 			{
 				"name": "AheReclamationInput",
-				"sha256": "e069418f1037685871a47da75c3fb95dbfce0eb7fe554dd3f3326112397d540b"
+				"sha256": "ce41d3e30f0bde8e1c361458b6b267f25a6b71972720fd42fd4c945daf224848"
 			},
 			{
 				"name": "AheReclamationReceipt",
-				"sha256": "db3c6f01264fd92bfc19f617ae8f652d2e7db1da84109edb35590d5beb0e913d"
+				"sha256": "bc251f43244d23b214205318fda43f61ca4d57628a4f06f684f2505baf102095"
 			},
 			{
 				"name": "AheReclamationMaintenance",
@@ -53,7 +53,7 @@
 			},
 			{
 				"name": "AheReclamationDecision",
-				"sha256": "b4d5fcdb2f75296fe16cefdaeef0b2d6f14feeae5aaa9592d481e367a9d8226f"
+				"sha256": "e0f28f6c4c4c6eeaa4ed2654eb3d0882bb23a88aa2cd189ec06d8e1a57f4453e"
 			},
 			{
 				"name": "AheReclamationError",
@@ -93,7 +93,7 @@
 			},
 			{
 				"name": "captureAheReclamationInput",
-				"sha256": "1a9e8455ab928b5b24d7563ebe4bd57c7c857211bc8295e42d97b80374a72618"
+				"sha256": "6166d94a77bd03a8ac06a05b4ebd54566deb54e5e522a3ef1871b588f889b896"
 			},
 			{
 				"name": "generationKey",
@@ -129,11 +129,11 @@
 			},
 			{
 				"name": "classifyAheReclamation",
-				"sha256": "34bb256af3a360dc120446bc5cf59fed9c7ed360bb3105c4b9e64dd7bccd5147"
+				"sha256": "347b9d592a731a0307d8a3b5b08e2c319af0a9654b75f4c13459ca001c3bf7d6"
 			},
 			{
 				"name": "createAheReclamationReceipt",
-				"sha256": "a1a93ed3e85679f9c59ff03e863e44706d05c7a67d87b20f8adb15a1659d3a30"
+				"sha256": "2bc49405f9932645af151bc0885ba12e20697316f5561b946a768b620d47e508"
 			},
 			{
 				"name": "createAheReclamationError",
@@ -199,11 +199,11 @@
 			},
 			{
 				"name": "loadSnapshot",
-				"sha256": "6e1a2f87ca5f9613807d6b50aa97aadb9303238be4590e93c3a4f9499ebd8b9d"
+				"sha256": "b9376b26df9b73e7bdf01f3b61f76cb548365f35d2a84f6324ee7c0f465f0af6"
 			},
 			{
 				"name": "BrowserAheReclamationMaintenance",
-				"sha256": "19249da5ebc9b941e0f805c5c67029a4078f1b7352aa482a8dd779af0ff533a1"
+				"sha256": "834c3501cd6d97b4a42b9248394ad16815560f58ece3d1d4510b7d7837bf04f1"
 			},
 			{
 				"name": "browserAheReclamationMaintenanceForStore",
@@ -216,6 +216,10 @@
 			{
 				"name": "installBrowserAheReclamationCountFault",
 				"sha256": "5ab2dcd3fcf035fd088a873f82d8d3bb8120ae8ffa2f53af1ab42caac8965021"
+			},
+			{
+				"name": "applyBrowserBoundedAheReclamation",
+				"sha256": "5f7b0aa3e55bb3fcf878f46a6bcccd21e3cd06b445e8c3db883a12be1de1dbf9"
 			}
 		],
 		"packages/storage-node/src/internal/ahe-reclamation.ts": [
@@ -257,7 +261,7 @@
 			},
 			{
 				"name": "loadSnapshot",
-				"sha256": "97597021adb2d7f2fea5b275d0d357b3af3db96f07b4296a07202125cd23632f"
+				"sha256": "4f42436d0ba0e4c6da5c9394c30cc96638f36139bc8cccc2fbee6f8ab0ef5c24"
 			},
 			{
 				"name": "changed",
@@ -269,7 +273,7 @@
 			},
 			{
 				"name": "NodeAheReclamationMaintenance",
-				"sha256": "d19930b30d9c7e5d51f5de0d7fb52fb86c66ac6f17aceda49743a7d559ce0494"
+				"sha256": "bd63cb1e3b975d9edc4d8249921be8dd76381bee84107ed2dc490b99254425e7"
 			},
 			{
 				"name": "nodeAheReclamationMaintenanceForStore",
@@ -282,6 +286,10 @@
 			{
 				"name": "installNodeAheReclamationCountFault",
 				"sha256": "aba2aff21d22de72387d1b3a9d42a73e8bb9407a04f80447f69e88dce209601a"
+			},
+			{
+				"name": "applyNodeBoundedAheReclamation",
+				"sha256": "c1a0e6b1708dff8f5c5e3204ac36cf3e00ba348d646218ae271b7a7cffd6dbd0"
 			}
 		]
 	}

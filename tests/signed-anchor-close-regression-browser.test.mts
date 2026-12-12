@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { chromium } from "@playwright/test";
@@ -6,8 +10,24 @@ import { server } from "./fixtures/signed-anchor-mechanism/browser-server.js";
 import { expected, operations } from "./fixtures/signed-anchor-close-regression/causal.js";
 
 test("actual browser IDB capture-close", { timeout: 360000 }, async (suite) => {
-	const artifacts = process.env.SIGNED_ANCHOR_ARTIFACTS;
-	if (!artifacts) throw new Error("FROZEN_BUNDLES_REQUIRED");
+	let artifacts = process.env.SIGNED_ANCHOR_ARTIFACTS;
+	if (!artifacts) {
+		const owned = mkdtempSync(join(tmpdir(), "signed-anchor-close-browser-"));
+		suite.after(() => rmSync(owned, { recursive: true, force: true }));
+		artifacts = join(owned, "bundles");
+		execFileSync(
+			process.execPath,
+			[
+				"--import",
+				"tsx",
+				join(import.meta.dirname, "fixtures/signed-anchor-mechanism/build.ts"),
+				artifacts,
+				"capture-close",
+				"browser-cleanup",
+			],
+			{ cwd: join(import.meta.dirname, "..") }
+		);
+	}
 	const local = await server(artifacts);
 	let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
 	try {

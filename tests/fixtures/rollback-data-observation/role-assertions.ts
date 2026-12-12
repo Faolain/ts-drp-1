@@ -1,6 +1,6 @@
 /* eslint-disable jsdoc/require-jsdoc -- Finite controller-only oracles, never product input. */
 /* eslint-disable @typescript-eslint/explicit-function-return-type, @typescript-eslint/no-non-null-assertion -- Controller-only shape helpers and positions follow explicit assertions. */
-import type { GenerationRecord, GenerationRef, PresentHead } from "@ts-drp/storage";
+import { type GenerationRecord, type GenerationRef, LOCAL_WORKLOAD_CAPACITY, type PresentHead } from "@ts-drp/storage";
 import type { SnapshotChunkDescriptor, SnapshotQuarantineScopeKey } from "@ts-drp/storage/snapshot-transfer";
 import assert from "node:assert/strict";
 
@@ -166,17 +166,13 @@ export const negativeCases: readonly { name: string; config: RoleConfig; fault: 
 ).map((name) => ({
 	name,
 	config:
-		name === "current-acl"
+		name === "current-acl" || name === "unclassified-complete"
 			? { epoch: 1, profile: "creator-trusted-v1" }
 			: name.includes("settlement")
 				? settlement
 				: name === "published-equivalent-l"
 					? { ...pending, stop: "already-published", stagePublishedEquivalent: true }
-					: name === "stable-q" ||
-						  name.includes("equivalent") ||
-						  name.includes("contradictory") ||
-						  name === "unclassified-complete" ||
-						  name === "missing-l"
+					: name === "stable-q" || name.includes("equivalent") || name.includes("contradictory") || name === "missing-l"
 						? { ...pending, epoch: 1 }
 						: pending,
 	fault: name as RoleFault,
@@ -494,6 +490,10 @@ export function assertRoleObservation(value: RoleReport, oracle: RoleOracle, fau
 			[...value.summary.heldGenerations].sort((a, b) => a.generationId.localeCompare(b.generationId)),
 			[...oracle.heldGenerations].sort((a, b) => a.generationId.localeCompare(b.generationId))
 		);
+		if (fault === "union-generic") {
+			assert.equal(value.mutation?.nativeGeneric, true);
+			assert.ok(value.summary.heldGenerations.some((generation) => generation.generationId === "a".repeat(64)));
+		}
 		assert.equal(value.summary.currency, "point-observed-no-incarnation");
 		assert.deepEqual(
 			acquisitions.map((e) => e.epoch),
@@ -526,7 +526,7 @@ export function assertRoleObservation(value: RoleReport, oracle: RoleOracle, fau
 				"actual equal controls share native union seed bytes"
 			);
 		for (const e of value.events.filter((e) => e.name === "proof-charge"))
-			assert.ok((e.detail as { chargedBytes: number }).chargedBytes <= 262144);
+			assert.ok((e.detail as { chargedBytes: number }).chargedBytes <= LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes);
 	} else {
 		assert.ok(value.legacy);
 		assert.equal(value.legacy.ok, true, "narrow original selection/custody law");

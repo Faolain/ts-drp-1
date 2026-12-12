@@ -3,6 +3,20 @@ import { describe, expect, it } from "vitest";
 import { maximalEntries } from "./fixtures/phase-3f-c/application-batching-fixture.js";
 import { runSharedPlaneScenario } from "./fixtures/phase-3g/rebase-outbox-fixture.js";
 
+// A displaced row now also carries its own epoch and native replacement
+// authority. Match the full result, including the absence of a foreign source id.
+const localReplacement = {
+	epoch: 0,
+	frontierDisplaced: false,
+	requiresCreatorSelection: false,
+	withDependencies: expect.any(Function),
+	issueReplacement: expect.any(Function),
+	issueReplacements: expect.any(Function),
+	prepareReplacement: expect.any(Function),
+	prepareReplacements: expect.any(Function),
+	authorizeReplacement: expect.any(Function),
+};
+
 describe("Phase 3g authenticated-plane rebase outbox RED", () => {
 	it("uses one real issue/close/reopen lineage and publishes only the current target row", async () => {
 		const result = await runSharedPlaneScenario();
@@ -22,6 +36,7 @@ describe("Phase 3g authenticated-plane rebase outbox RED", () => {
 			kind: "displaced",
 			ok: true,
 			source: {
+				...localReplacement,
 				author: result.sourceRowAuthor,
 				authorSequence: 1,
 				intents: [
@@ -53,6 +68,7 @@ describe("Phase 3g authenticated-plane rebase outbox RED", () => {
 				kind: "displaced",
 				ok: true,
 				source: {
+					...localReplacement,
 					author: result.sourceRowAuthor,
 					authorSequence: 1,
 					intents: maximalEntries("counter", count).map((entry, operationIndex) => ({
@@ -73,6 +89,7 @@ describe("Phase 3g authenticated-plane rebase outbox RED", () => {
 			kind: "displaced",
 			ok: true,
 			source: {
+				...localReplacement,
 				author: structural.sourceRowAuthor,
 				authorSequence: 1,
 				intents: [],
@@ -221,6 +238,7 @@ describe("Phase 3g authenticated-plane rebase outbox RED", () => {
 			kind: "displaced",
 			ok: true,
 			source: {
+				...localReplacement,
 				author: result.sourceRowAuthor,
 				authorSequence: 1,
 				intents: [
@@ -247,6 +265,7 @@ describe("Phase 3g authenticated-plane rebase outbox RED", () => {
 			kind: "displaced",
 			ok: true,
 			source: {
+				...localReplacement,
 				author: result.sourceRowAuthor,
 				authorSequence: 1,
 				intents: [
@@ -271,6 +290,7 @@ describe("Phase 3g authenticated-plane rebase outbox RED", () => {
 			kind: "displaced",
 			ok: true,
 			source: {
+				...localReplacement,
 				intents: [{ operation: { action: "add", value: 1 } }],
 				vertexDigest: result.sourceDigest,
 			},

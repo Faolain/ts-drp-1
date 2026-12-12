@@ -50,12 +50,15 @@ describe("D.110c-0b0 authenticated room-head floor causal RED", () => {
 			| undefined;
 		expect(correct?.activation).toMatchObject({ epoch: 1, ok: true });
 
-		const roomSource = readFileSync(resolve(REPOSITORY_ROOT, "examples/v3-room/src/index.ts"), "utf8");
+		const roomSource = readFileSync(resolve(REPOSITORY_ROOT, "packages/node/src/v3-room.ts"), "utf8");
 		const activationSource = readFileSync(
 			resolve(REPOSITORY_ROOT, "packages/node/src/creator-adoption-activate.ts"),
 			"utf8"
 		);
-		expect(roomSource).toContain("export interface V3RoomHeadAuthority");
+		expect(readFileSync(resolve(REPOSITORY_ROOT, "packages/storage/src/room-head.ts"), "utf8")).toContain(
+			"export interface RoomHeadAuthority"
+		);
+		expect(roomSource).toContain("RoomHeadAuthority as V3RoomHeadAuthority");
 		expect(roomSource).toContain("readonly roomHeadAuthority: V3RoomHeadAuthority");
 		expect(activationSource).toContain('"expectedRoomHead"');
 	});

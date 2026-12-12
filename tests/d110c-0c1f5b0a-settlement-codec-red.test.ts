@@ -737,7 +737,7 @@ describe("D.110c-0c1f5b0a settlement protocol codecs RED", () => {
 			"packages/node/src/internal/creator-transition-advance.ts",
 			"packages/node/src/creator-close.ts",
 			"packages/node/src/v3-live.ts",
-			"examples/v3-room/src/index.ts",
+			"packages/node/src/v3-room.ts",
 		] as const;
 		const missing = consumers.filter((path) => {
 			const absolute = resolve(ROOT, path);

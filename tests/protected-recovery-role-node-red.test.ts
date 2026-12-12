@@ -1,12 +1,14 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Finite fixture helpers retain strict inferred native result types. */
+import { AHE_BOUNDED_READ_LIMITS, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, it } from "vitest";
 
+import { nativeArtifacts } from "./fixtures/rollback-data-observation/native-artifacts.js";
 import {
 	assertRoleObservation,
 	extraCases,
@@ -21,15 +23,17 @@ import {
 import { createCreatorClosedRollbackProofAccounting } from "../packages/node/src/internal/creator-closed-rollback-data.js";
 const execute = promisify(execFile),
 	directory = mkdtempSync(join(tmpdir(), "protected-role-native-")),
-	artifacts = process.env.ROLLBACK_ARTIFACTS,
-	raw = process.env.ROLLBACK_EVIDENCE;
-if (!artifacts || !raw) throw Error("ROLE_FROZEN_ARTIFACTS_AND_EVIDENCE_REQUIRED");
-const artifactDirectory = artifacts,
-	evidence = raw;
-mkdirSync(evidence, { recursive: true });
+	{ bundles: artifactDirectory, raw: evidence } = nativeArtifacts(
+		directory,
+		"rollback-data-observation",
+		"ROLLBACK",
+		"role-node-entry",
+		"role-node-recovery"
+	);
 let serial = 0;
 afterAll(() => {
 	rmSync(directory, { recursive: true, force: true });
+	if (!process.env.ROLLBACK_EVIDENCE) return;
 	writeFileSync(
 		join(evidence, "node-cleanup.json"),
 		JSON.stringify({ exactOwnedTemporary: directory, childrenJoined: true, removed: true })
@@ -62,7 +66,7 @@ it("genuine native reachability stable n2 and pending n1 both phases/profiles (n
 			{ epoch: 2 as const, profile, stop: "already-published" as const },
 		]) {
 			const value = await produce(config);
-			assert.ok(value.oracle.nativeUnionBytes <= 262144);
+			assert.ok(value.oracle.nativeUnionBytes <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes);
 			assert.ok(value.oracle.allGenerations.length <= 7);
 			assert.ok(value.oracle.preconditions.every((p) => p.early && p.deferred));
 			assert.equal(value.oracle.current.roomHead.epoch, config.stop ? 1 : 2);
@@ -129,10 +133,10 @@ it("pure accounting equality, unequal same length and exact fixed boundary (not 
 	assert.equal(owner.chargedBytes, 2);
 	assert.equal(owner.charge(Uint8Array.of(2, 1)), true);
 	assert.equal(owner.chargedBytes, 4);
-	assert.equal(owner.charge(new Uint8Array(262140)), true);
-	assert.equal(owner.chargedBytes, 262144);
+	assert.equal(owner.charge(new Uint8Array(LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes - 4)), true);
+	assert.equal(owner.chargedBytes, LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes);
 	assert.equal(owner.charge(Uint8Array.of(9)), false);
-	assert.equal(owner.chargedBytes, 262144);
+	assert.equal(owner.chargedBytes, LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes);
 });
 it("source guard: retirement-only policy stays genuine-evidence gated and original aggregate producer stays intact", () => {
 	const source = readFileSync("packages/node/src/internal/creator-closed-rollback-data.ts", "utf8"),

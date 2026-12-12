@@ -2225,7 +2225,15 @@ export async function runRetainedBootstrapHoldScenario(
 		);
 		const activationOperation = Object.freeze({
 			action: "migrationActivation",
-			decision: Object.freeze({ sourceObjectId, targetObjectId, version: 1 }),
+			decision: Object.freeze({
+				sourceObjectId,
+				targetObjectId,
+				targetAnchorDigest: target.anchorDigest,
+				targetBlueprintDigest: (
+					decodeCanonical(target.exactCanonicalAnchorPreimageBytes) as { blueprintDigest: string }
+				).blueprintDigest,
+				version: 1,
+			}),
 		});
 		const sourceActivation = await sourceStore.transactIssue(sourceScope, (authorSequence) =>
 			Promise.resolve(
