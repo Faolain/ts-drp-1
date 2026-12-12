@@ -2,13 +2,12 @@ import "fake-indexeddb/auto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { openNodeSealVoteStore } from "../../../packages/storage-node/dist/src/seal-vote.js";
-
 import { provisionLegacy } from "./integrity.js";
 import { nodePort } from "./node-port.js";
 import { setup } from "./producer.js";
 import { provePresentBytes } from "./proof.js";
 import type { Bootstrap } from "./types.js";
+import { openNodeSealVoteStore } from "../../../packages/storage-node/dist/src/seal-vote.js";
 import { nodeOwners } from "../cold-discovery/node-owners.js";
 const [mode, identity, input] = process.argv.slice(2);
 if (!identity || !input) throw new Error("DRIVER_ARGUMENT");

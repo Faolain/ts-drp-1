@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { beforeAll, onTestFinished, expect, test } from "vitest";
+import { beforeAll, expect, onTestFinished, test } from "vitest";
 
 import { type Artifact, compile } from "./fixtures/snapshot-recovery-read/build.js";
 import { READ_CASES } from "./fixtures/snapshot-recovery-read/cases.js";

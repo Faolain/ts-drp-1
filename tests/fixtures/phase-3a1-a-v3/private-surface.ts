@@ -8,6 +8,8 @@ import type {
 	PrepareV3LiveGenerationInput,
 	PrepareV3LiveResult,
 	V3LiveDescriptor,
+	V3LocalSettlementFloor,
+	V3LocalSettlementPolicy,
 } from "../../../packages/node/src/v3-live.js";
 
 type Equal<Left, Right> =
@@ -23,6 +25,8 @@ type ExpectedInput = Readonly<{
 	detachedSignature: Uint8Array;
 	exactCanonicalParametersCarrierBytes: Uint8Array;
 	catalog: TrustedBlueprintCatalog;
+	settlementFloor?: V3LocalSettlementFloor;
+	settlementPolicy?: V3LocalSettlementPolicy;
 }>;
 
 type ExpectedFailureKind =
@@ -50,7 +54,7 @@ type ExpectedDescriptor = Readonly<{
 	artifactDigest: string;
 	artifactId: string;
 	catalogDigest: string;
-	runtimeProfile: "ecmascript-2024-sync-v1";
+	runtimeProfile: "ecmascript-2024-sync-v1" | "ecmascript-2024-sync-shared-state-v1";
 	trustProfile: "creator-only";
 	trustRef: GenerationRef;
 	maxEpochVertices: number;

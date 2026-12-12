@@ -15,7 +15,10 @@ import { consumeSealSigningRequest } from "../packages/protocol-v3/src/internal/
 import { openSealAuthority, prepareSealVote, verifySealQC } from "../packages/protocol-v3/src/seal.js";
 import { encodeSnapshotTransfer } from "../packages/protocol-v3/src/snapshot-transfer.js";
 import { createCreatorSealActor } from "../packages/seal/src/creator.js";
-import { PHASE_5E_SEAL_EVIDENCE_STORE } from "../packages/storage-browser/src/internal/schema-idb.js";
+import {
+	PHASE_5C_VOTE_OUTBOX_STORE,
+	PHASE_5E_SEAL_EVIDENCE_STORE,
+} from "../packages/storage-browser/src/internal/schema-idb.js";
 import {
 	openInternalSealEvidenceStore,
 	type PeerSealEvidence,
@@ -143,7 +146,7 @@ describe("D.110c-0a browser epoch-custody causal RED", () => {
 		});
 		expect(prepared, "D110C_0A_BROWSER_EPOCH_ZERO_VOTE").toMatchObject({ ok: true });
 		if (!prepared.ok) return;
-		const prepareDigest = consumeSealSigningRequest(prepared.signingRequest);
+		const prepareDigest = consumeSealSigningRequest(prepared.signingRequest)?.digest;
 		expect(prepareDigest, "D110C_0A_BROWSER_PREPARE_SIGNING_REQUEST").toBeDefined();
 		if (prepareDigest === undefined) return;
 		const prepareCarrier = Object.freeze({
@@ -165,7 +168,7 @@ describe("D.110c-0a browser epoch-custody causal RED", () => {
 		});
 		expect(committed, "D110C_0A_BROWSER_EPOCH_ZERO_COMMIT_VOTE").toMatchObject({ ok: true });
 		if (!committed.ok) return;
-		const registeredDigest = consumeSealSigningRequest(committed.signingRequest);
+		const registeredDigest = consumeSealSigningRequest(committed.signingRequest)?.digest;
 		expect(registeredDigest, "D110C_0A_BROWSER_COMMIT_SIGNING_REQUEST").toBeDefined();
 		if (registeredDigest === undefined) return;
 		const epochZeroCarrier = Object.freeze({
@@ -263,7 +266,7 @@ describe("D.110c-0a browser epoch-custody causal RED", () => {
 			),
 			"D110C_0A_STALE_EPOCH_ZERO_ACTOR_ROW"
 		).toMatchObject({ ok: true });
-		staleEvidenceWriter.close();
+		await staleEvidenceWriter.close();
 		const finality = await createRecoverableFinalitySigner({ seed: hexBytes(contract.privateKeySeedHex) });
 		const openedActor = await createCreatorSealActor({
 			currentTrust: successor.trust,
@@ -306,8 +309,25 @@ describe("D.110c-0a browser epoch-custody causal RED", () => {
 			const actorRows = await actorEvidenceReader.readAll();
 			const actorPending = await actorVoteReader.readPending();
 			const actorRow = actorRows.find(({ epoch }) => epoch === 1);
-			const prepareRow = actorPending.find(({ epoch, phase }) => epoch === 1 && phase === "prepare");
-			const commitRow = actorPending.find(({ epoch, phase }) => epoch === 1 && phase === "commit");
+			// A solo seal installs both votes and their exact QCs atomically. The
+			// covered votes remain in the outbox, already dispatched on reopen.
+			expect(actorPending).toEqual([]);
+			const readVote = async (phase: "prepare" | "commit"): Promise<{ carrier: ExactCarrier }> => {
+				const key = [objectId, 1, 0, phase, authority.signerId];
+				const row = await readRaw(actorDatabase, PHASE_5C_VOTE_OUTBOX_STORE, key);
+				expect(row).toMatchObject({
+					objectId,
+					epoch: 1,
+					round: 0,
+					phase,
+					signerId: authority.signerId,
+					dispatched: true,
+					carrier: { exactCanonicalPreimageBytes: expect.any(Uint8Array), signature: expect.any(Uint8Array) },
+				});
+				return row as { carrier: ExactCarrier };
+			};
+			const prepareRow = await readVote("prepare");
+			const commitRow = await readVote("commit");
 			expect(
 				actorRows.map(({ epoch }) => epoch).sort((left, right) => left - right),
 				"D110C_0A_STALE_AND_CURRENT_ACTOR_ROWS"
@@ -334,8 +354,8 @@ describe("D.110c-0a browser epoch-custody causal RED", () => {
 				signerPublicKey: actorRow.signerPublicKey,
 			});
 		} finally {
-			actorEvidenceReader.close();
-			actorVoteReader.close();
+			await actorEvidenceReader.close();
+			await actorVoteReader.close();
 		}
 
 		const evidence = await openBrowserSealEvidenceStore({ databaseName: evidenceDatabase });
@@ -469,7 +489,7 @@ describe("D.110c-0a browser epoch-custody causal RED", () => {
 			}
 			expect.soft(dispatchedCall, "D110C_0A_DISPATCH_USES_ROW_EPOCH").toContain("row.epoch");
 		} finally {
-			vote.close();
+			await vote.close();
 			await evidence.close();
 			await Promise.all([
 				deleteDatabase(actorDatabase),

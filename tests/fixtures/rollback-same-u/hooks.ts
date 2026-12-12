@@ -1,6 +1,6 @@
 /* eslint-disable jsdoc/require-jsdoc -- Unit-composition observation, not authority or an alternate accounting owner. */
 import type { LiveJournalAnchorReadInput, LiveJournalAnchorReadResult } from "@ts-drp/live-journal";
-import { LOCAL_WORKLOAD_CAPACITY, type AheBoundedActiveRead } from "@ts-drp/storage";
+import { type AheBoundedActiveRead, LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 
 import type { CompositionMode, ProofAccounting } from "./contract.js";
 

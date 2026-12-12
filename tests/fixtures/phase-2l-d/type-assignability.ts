@@ -21,10 +21,14 @@ type Equal<Left, Right> =
 		: false;
 type Assert<Value extends true> = Value;
 
+// The store can attach a planEffect and the native admission can take
+// settlement context. The original protocol callbacks must still work in both directions.
+type AssignableBothWays<L, R> = [L, R] extends [R, L] ? true : false;
+
 type _Scope = Assert<Equal<DurableIssueScope, IssueScope>>;
-type _Commit = Assert<Equal<DurableIssueCommit, IssueCommit>>;
-type _Builder = Assert<Equal<DurableBuildAndSign, BuildAndSign>>;
-type _Transaction = Assert<Equal<DurableTransactIssue, TransactIssue>>;
+type _Commit = Assert<Equal<Omit<DurableIssueCommit, "planEffect">, IssueCommit>>;
+type _Builder = Assert<AssignableBothWays<DurableBuildAndSign, BuildAndSign>>;
+type _Transaction = Assert<AssignableBothWays<DurableTransactIssue, TransactIssue>>;
 
 const browserOptions: BrowserDurableIssuanceStoreOptions = { primaryDatabaseName: "phase-2l-d" };
 const nodeOptions: NodeDurableIssuanceStoreOptions = { primaryFilename: "phase-2l-d" };

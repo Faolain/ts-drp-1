@@ -1,15 +1,22 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- controlled module factories expose exact room/plane probes. */
+import "fake-indexeddb/auto";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type { SettlementPlan } from "@ts-drp/issuance-store";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { microtaskTurns, observeResult } from "./fixtures/phase-6b-d110c-0c1f5b0w/manual-review-probe.js";
 import type { V3RoomCreatorInviteMaterial } from "../examples/v3-room/src/index.js";
+import type * as CreatorAdoption from "../packages/node/src/creator-adoption.js";
+import type * as Live from "../packages/node/src/v3-live.js";
 
 const probe = vi.hoisted(() => ({
 	projectionHandles: new WeakMap<object, { vertices: unknown[]; anchorDigest: string; controlDigests: Set<string> }>(),
 	projectionAnchor: "b".repeat(64),
+	issued: new Map<number, Uint8Array>(),
+	reserved: false,
 	activationCount: 0,
+	policy: undefined as undefined | { derive(operations: unknown[]): object },
 	afterEffect: undefined as undefined | ((sequence: number) => void),
 	acceptedActions: [] as string[],
 	completedSources: [] as unknown[],
@@ -29,10 +36,11 @@ const probe = vi.hoisted(() => ({
 	settlementPlanWrites: [] as Readonly<Record<string, unknown>>[],
 	splitPrefixLength: null as number | null,
 	sourceOwners: [] as number[],
-	ownedLaterSourceFixture: false,
 }));
 
-const AUTHOR = "1".repeat(64);
+const seed = new Uint8Array(32).fill(71);
+const publicKey = ed25519.getPublicKey(seed);
+const AUTHOR = Buffer.from(publicKey).toString("hex");
 const OBJECT_ID = `creator:${"d".repeat(32)}`;
 
 function detachedPlan(plan: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
@@ -161,14 +169,11 @@ vi.mock("@ts-drp/storage-browser", async (importOriginal) => ({
 }));
 
 vi.mock("@ts-drp/node/creator-adoption", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../packages/node/src/creator-adoption.js")>();
+	const original = await importOriginal<typeof CreatorAdoption>();
 	return {
 		...original,
-		// Only the new functional trace declares genesis/no retained successor.
-		selectRetainedCreatorSuccessorAdoption: (
-			...args: Parameters<typeof original.selectRetainedCreatorSuccessorAdoption>
-		) =>
-			probe.ownedLaterSourceFixture ? Promise.resolve(null) : original.selectRetainedCreatorSuccessorAdoption(...args),
+		// This controlled plane always starts at its authenticated genesis.
+		selectRetainedCreatorSuccessorAdoption: () => Promise.resolve(null),
 	};
 });
 
@@ -178,7 +183,14 @@ vi.mock("../packages/storage-browser/dist/src/issuance.js", async (importOrigina
 		Promise.resolve({
 			close: () => Promise.resolve(),
 			compareAndMarkOutboxPublished: () => Promise.resolve(),
-			readIssued: () => Promise.resolve(null),
+			readIssued: (_scope: unknown, sequence: number) => {
+				const canonicalPreimageBytes = probe.issued.get(sequence);
+				return Promise.resolve(
+					canonicalPreimageBytes === undefined
+						? null
+						: { envelope: { canonicalPreimageBytes }, issuedRecord: { envelope: { canonicalPreimageBytes } } }
+				);
+			},
 			readLineage: () => Promise.resolve({ exhausted: false, next: probe.nextSequence }),
 			readOutboxPage: () => Promise.resolve([]),
 			readSettlementPlan: () => {
@@ -213,14 +225,14 @@ vi.mock("../packages/storage-browser/dist/src/live-journal.js", async (importOri
 					ok: true,
 					ready: true,
 					rowCount: 1,
-					scope: { anchorDigest: "b".repeat(64), epoch: 0, objectId: `creator:${"d".repeat(32)}` },
+					scope: { anchorDigest: probe.projectionAnchor, epoch: 0, objectId: `creator:${"d".repeat(32)}` },
 					snapshot: {
 						genesisDigest: "1".repeat(64),
 						highWatermark: 0,
 						kind: "v3-live-journal-snapshot-token-1",
 						orderedRowDigest: "2".repeat(64),
 						parametersDigest: "3".repeat(64),
-						scope: { anchorDigest: "b".repeat(64), epoch: 0, objectId: `creator:${"d".repeat(32)}` },
+						scope: { anchorDigest: probe.projectionAnchor, epoch: 0, objectId: `creator:${"d".repeat(32)}` },
 						snapshotDigest: "4".repeat(64),
 					},
 				}),
@@ -240,10 +252,10 @@ function acceptedVertex(
 	digestByte: number
 ): Readonly<Record<string, unknown>> {
 	return Object.freeze({
-		anchor: "b".repeat(64),
+		anchor: probe.projectionAnchor,
 		author: AUTHOR,
 		authorSequence,
-		dependencies: Object.freeze(["b".repeat(64)]),
+		dependencies: Object.freeze([probe.projectionAnchor]),
 		digest: new Uint8Array(32).fill(digestByte),
 		epoch: 0,
 		kind: "drp-vertex",
@@ -255,15 +267,21 @@ function acceptedVertex(
 }
 
 vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../packages/node/src/v3-live.js")>();
+	const original = await importOriginal<typeof Live>();
 	return {
 		...original,
+		deactivateV3LivePlaneJoined: (plane: { deactivate(): void }) => {
+			plane.deactivate();
+			return Promise.resolve();
+		},
+		resumeV3PendingIssuanceIntent: (plane: object) => {
+			if (!probe.projectionHandles.has(plane)) throw new TypeError("inactive controlled resume owner");
+			return Promise.resolve({ ok: true, kind: "none" });
+		},
 		authorizeV3NewLocalOperation: (input: Parameters<typeof original.authorizeV3NewLocalOperation>[0]) =>
-			!probe.ownedLaterSourceFixture
-				? original.authorizeV3NewLocalOperation(input)
-				: typeof input.plane === "object" && input.plane !== null && probe.projectionHandles.has(input.plane)
-					? { ok: true }
-					: { ok: false, kind: "not-active", detail: "controlled current-Writer fixture plane is inactive" },
+			typeof input.plane === "object" && input.plane !== null && probe.projectionHandles.has(input.plane)
+				? { ok: true }
+				: { ok: false, kind: "not-active", detail: "controlled current-Writer fixture plane is inactive" },
 		readV3ApplicationProjectionOrder: (input: { plane?: unknown }) => {
 			const plane = input?.plane;
 			const state = typeof plane === "object" && plane !== null ? probe.projectionHandles.get(plane) : undefined;
@@ -271,8 +289,13 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 				? { ok: false, kind: "not-active", detail: "controlled projection plane is inactive" }
 				: { ok: true, order: controlledProjectionOrder(state.vertices, state.anchorDigest, state.controlDigests) };
 		},
-		prepareV3LiveGeneration: (input: { pinnedGenesisAnchorDigest: string }) => {
-			probe.projectionAnchor = input.pinnedGenesisAnchorDigest;
+		prepareV3LiveGeneration: (input: {
+			pinnedGenesisAnchorDigest: string;
+			settlementPolicy: { derive(operations: unknown[]): object };
+		}) => {
+			probe.policy = input.settlementPolicy;
+			// Both target and displaced material are prepared before journal readiness.
+			// Only activation can replace the current projection anchor.
 			probe.nextCapabilityId += 1;
 			return Promise.resolve({
 				capability: Object.freeze({ anchor: input.pinnedGenesisAnchorDigest, id: probe.nextCapabilityId }),
@@ -317,6 +340,7 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 			};
 			const result = {
 				handle: {
+					epoch: 0,
 					beginTerminalTransition: () => Promise.resolve({ kind: "not-active", ok: false }),
 					completeRebaseSource: (source: unknown) => {
 						probe.completedSources.push(source);
@@ -328,6 +352,7 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 						probe.projectionHandles.delete(result.handle);
 					},
 					issueLocal: async (issueInput: Readonly<Record<string, unknown>>) => {
+						if (probe.reserved) throw new Error("controlled floor reservation must end before issuance");
 						probe.issueInputs.push(issueInput);
 						const operations = Reflect.get(issueInput, "operations") as readonly Readonly<Record<string, unknown>>[];
 						if (probe.splitPrefixLength !== null && operations.length > probe.splitPrefixLength) {
@@ -366,6 +391,7 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 							(selectedOutcome?.applyEffect !== false || selectedOutcome === undefined)
 						) {
 							applyPlanEffect(effectivePlanEffect, sequence);
+							probe.issued.set(sequence, encodeCanonical({ epoch: 0, logicalTime: first.logicalTime, operation }));
 						}
 						if (selectedOutcome !== undefined) {
 							probe.afterEffect?.(sequence);
@@ -408,6 +434,33 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 						const row = Reflect.get(page, "source") as Record<string, unknown>;
 						const ownedSource = Object.freeze({
 							...row,
+							epoch: 0,
+							frontierDisplaced: false,
+							requiresCreatorSelection: false,
+							withDependencies: (
+								inspect: (view: { readExactCanonicalCensus(): Uint8Array }, bytes: number) => Promise<void>
+							) => {
+								if (!probe.reserved || !probe.projectionHandles.has(result.handle) || probe.plan === null)
+									throw new Error("controlled source custody is inactive");
+								const bytes = encodeCanonical({
+									activeUnsettled: {
+										sourceSequence: row.authorSequence,
+										sourceDigest: new Uint8Array(Buffer.from(String(row.vertexDigest), "hex")),
+									},
+									currentJournal: { scope: { objectId: OBJECT_ID, epoch: 0, anchorDigest: probe.projectionAnchor } },
+									debt: [{ scope: { author: AUTHOR, objectId: OBJECT_ID }, planIndex: 0 }],
+									nativeIssuance: { rows: { plans: [detachedPlan(probe.plan)] } },
+								});
+								return inspect({ readExactCanonicalCensus: () => bytes.slice() }, bytes.byteLength);
+							},
+							prepareReplacements: (sources: { intents: { operation: unknown }[] }[]) => {
+								const policy = probe.policy;
+								if (!probe.projectionHandles.has(result.handle) || !policy)
+									throw new TypeError("inactive controlled preparation owner");
+								return Promise.resolve(
+									sources.map((source) => policy.derive(source.intents.map((intent) => intent.operation)))
+								);
+							},
 							issueReplacement: (input: Readonly<Record<string, unknown>>) => {
 								probe.sourceOwners.push(ownerId);
 								return result.handle.issueLocal(input);
@@ -430,13 +483,12 @@ vi.mock("@ts-drp/node/v3-live", async (importOriginal) => {
 const roomModule = import("../examples/v3-room/src/index.js");
 const sixDatabaseStorageHost = (await roomModule).createBrowserV3SixDatabaseStorageHost();
 
-function invite(anchor: string): V3RoomCreatorInviteMaterial {
-	return Object.freeze({
-		detachedGenesisSignature: new Uint8Array(64).fill(anchor === "a".repeat(64) ? 1 : 2),
-		exactCanonicalGenesisAnchorPreimageBytes: encodeCanonical({
-			blueprintDigest: "b".repeat(64),
-			objectId: OBJECT_ID,
-		}),
+async function invite(target: boolean): Promise<V3RoomCreatorInviteMaterial> {
+	const signers = [{ publicKey: AUTHOR, signerId: "creator" }];
+	return (await roomModule).createV3RoomCreatorInviteMaterial({
+		blueprintDigest: "b".repeat(64),
+		objectId: OBJECT_ID,
+		exactCanonicalApplicationStateBytes: encodeCanonical([target]),
 		exactCanonicalLatchedAclBytes: encodeCanonical({
 			epoch: 0,
 			kind: "drp-v3-latched-acl",
@@ -464,10 +516,10 @@ function invite(anchor: string): V3RoomCreatorInviteMaterial {
 			cryptoSuiteId: "ed25519-sha256-v3",
 			profileId: probe.profileId,
 			quorum: 1,
-			signers: [AUTHOR],
+			signers,
 		}),
-		exactCanonicalSignerSetBytes: encodeCanonical({ signers: [AUTHOR] }),
-		pinnedGenesisAnchorDigest: anchor,
+		exactCanonicalSignerSetBytes: encodeCanonical(signers),
+		signGenesisAnchorDigest: (value) => Promise.resolve(ed25519.sign(value, seed)),
 	});
 }
 
@@ -491,7 +543,10 @@ function application(
 			blueprintDigests: Object.freeze(["b".repeat(64)]),
 			catalogDigest: "c".repeat(64),
 			resolve: () =>
-				Object.freeze({ blueprintDigest: "b".repeat(64), canonicalBlueprintPackageBytes: new Uint8Array() }),
+				Object.freeze({
+					blueprintDigest: "b".repeat(64),
+					canonicalBlueprintPackageBytes: encodeCanonical({ manifest: { operations: [] } }),
+				}),
 		}),
 		displacedOperationIdentity: (operation: Readonly<Record<string, unknown>>) => {
 			const action = String(Reflect.get(operation, "action"));
@@ -511,7 +566,7 @@ function roomInput(selectedApplication = application()): Readonly<Record<string,
 		application: selectedApplication,
 		storageHost: sixDatabaseStorageHost,
 		author: AUTHOR,
-		creatorInvite: invite("b".repeat(64)),
+
 		databaseName: "settlement-target-plane",
 		initialLogicalTime: 40,
 		issuanceDatabaseName: "settlement-shared-lineage",
@@ -526,8 +581,8 @@ function roomInput(selectedApplication = application()): Readonly<Record<string,
 			setIngressHandler: () => undefined,
 			setRetainedPublisher: () => undefined,
 		}),
-		publicKeyBytes: Uint8Array.of(1),
-		rebaseSourceInvite: invite("a".repeat(64)),
+		publicKeyBytes: publicKey,
+
 		signRegisteredVertexDigest: () => Promise.resolve(new Uint8Array(64)),
 	});
 }
@@ -615,32 +670,80 @@ function selectedActions(): readonly string[] {
 	});
 }
 
-async function openRoom(withCurrentFloor = false): Promise<{
+async function openRoom(): Promise<{
 	close(): Promise<void>;
 	issue(operation: Readonly<Record<string, unknown>>): Promise<void>;
 }> {
 	const create = Reflect.get(await roomModule, "createV3RoomSession") as (input: unknown) => Promise<{
+		confirmCurrent(statement: {
+			objectId: string;
+			epoch: number;
+			anchorDigest: string;
+			frontiers: [];
+		}): Promise<string>;
 		close(): Promise<void>;
 		issue(operation: Readonly<Record<string, unknown>>): Promise<void>;
 	}>;
-	return create({
+	const creatorInvite = await invite(true);
+	probe.projectionAnchor = creatorInvite.pinnedGenesisAnchorDigest;
+	// A persisted fence can be reused only after reopening its own epoch.
+	const priorFence = probe.plan?.fenceSequence;
+	if (typeof priorFence === "number" && !probe.issued.has(priorFence)) {
+		probe.issued.set(
+			priorFence,
+			encodeCanonical({
+				epoch: 0,
+				logicalTime: 40,
+				operation: { action: "$drp.author-fence.v1", fenceSequence: priorFence, version: 1 },
+			})
+		);
+	}
+	const session = await create({
 		...roomInput(),
-		...(withCurrentFloor
-			? {
-					roomHeadAuthority: {
-						initialization: { kind: "reopen" },
-						begin: async () => ({ ok: false, reason: "conflict" }),
-						commit: async () => ({ ok: false, reason: "conflict" }),
-						create: async () => ({ ok: false, reason: "conflict" }),
-						migrate: async () => ({ ok: false, reason: "conflict" }),
-						read: async () => ({
-							ok: true,
-							state: { stable: { objectId: OBJECT_ID, epoch: 0, currentAnchorDigest: "b".repeat(64) }, pending: null },
-						}),
+		creatorInvite,
+		rebaseSourceInvite: await invite(false),
+		roomHeadAuthority: {
+			initialization: { kind: "reopen" },
+			acquireNativeReadReservation: () => {
+				if (probe.reserved) throw new TypeError("overlapping controlled floor reservations");
+				probe.reserved = true;
+				return Promise.resolve({
+					check: () => {
+						expect(probe.reserved).toBe(true);
+						return Promise.resolve();
 					},
-				}
-			: {}),
+					release: () => {
+						expect(probe.reserved).toBe(true);
+						probe.reserved = false;
+						return Promise.resolve();
+					},
+				});
+			},
+			begin: () => Promise.resolve({ ok: false, reason: "conflict" }),
+			commit: () => Promise.resolve({ ok: false, reason: "conflict" }),
+			create: () => Promise.resolve({ ok: false, reason: "conflict" }),
+			migrate: () => Promise.resolve({ ok: false, reason: "conflict" }),
+			read: () =>
+				Promise.resolve({
+					ok: true,
+					state: {
+						stable: { objectId: OBJECT_ID, epoch: 0, currentAnchorDigest: creatorInvite.pinnedGenesisAnchorDigest },
+						pending: null,
+					},
+				}),
+		},
 	});
+	// This controlled writer has a prior local lineage. The creator's authenticated
+	// current view of the target genesis contains no admitted predecessor rows.
+	expect(
+		await session.confirmCurrent({
+			objectId: OBJECT_ID,
+			epoch: 0,
+			anchorDigest: creatorInvite.pinnedGenesisAnchorDigest,
+			frontiers: [],
+		})
+	).toBe("current");
+	return session;
 }
 
 async function settleRoomWork(): Promise<void> {
@@ -650,6 +753,8 @@ async function settleRoomWork(): Promise<void> {
 beforeEach(() => {
 	probe.projectionHandles = new WeakMap();
 	probe.projectionAnchor = "b".repeat(64);
+	probe.issued.clear();
+	probe.reserved = false;
 	probe.activationCount = 0;
 	probe.afterEffect = undefined;
 	probe.acceptedActions = [];
@@ -670,13 +775,10 @@ beforeEach(() => {
 	probe.settlementPlanWrites = [];
 	probe.splitPrefixLength = null;
 	probe.sourceOwners = [];
-	probe.ownedLaterSourceFixture = false;
 });
 
 describe("D.110c-0c1f5b0u room reconciliation boundaries", () => {
 	it("reacquires exact later source through the original bounded ordered owner after signed unchanged recovery", async () => {
-		probe.ownedLaterSourceFixture = true;
-		await import("fake-indexeddb/auto");
 		const first = displaced(5, "05".repeat(32), [intent("message", "first-5", 5)]);
 		const later = displaced(7, "07".repeat(32), [intent("message", "later-7", 7)]);
 		probe.rebasePages = [first, later, { kind: "empty", ok: true }, first, later];
@@ -685,11 +787,12 @@ describe("D.110c-0c1f5b0u room reconciliation boundaries", () => {
 			{ ok: true, kind: "accepted", authorSequence: 21, digest: "15".repeat(32) },
 			{ ok: false, kind: "issuance-rejected", applyEffect: false, signedUnchanged: true },
 		];
-		const session = await openRoom(true);
+		const session = await openRoom();
 		try {
 			await session.issue({ action: "message", clientOperationId: "after-later-source-recovery" });
 			expect(probe.activationCount).toBe(2);
-			expect(probe.rebaseReads).toBe(5);
+			// Each owner reads both sources and the empty terminator.
+			expect(probe.rebaseReads).toBe(6);
 			expect(probe.sourceOwners).toEqual([1, 1, 2]);
 			expect(probe.plan).toMatchObject({
 				entries: [
@@ -876,7 +979,7 @@ describe("D.110c-0c1f5b0c room settlement orchestration RED", () => {
 			.catch((error: unknown) => {
 				issueFailure = error;
 			});
-		await settleRoomWork();
+		await publicIssue;
 		const effects = probe.issueInputs.flatMap((input) => {
 			const effect = Reflect.get(input, "planEffect");
 			return effect !== null && typeof effect === "object" && Reflect.get(effect, "kind") === "replacement"
@@ -906,7 +1009,6 @@ describe("D.110c-0c1f5b0c room settlement orchestration RED", () => {
 			],
 			fenceSequence: 20,
 		});
-		await publicIssue;
 		expect.soft(issueFailure).toBeUndefined();
 		await session.close();
 		// Fence 20, chunks 21/22 and the awaited public issue 23 are the only allocations; the rejected split allocates none.
@@ -1128,7 +1230,10 @@ describe("D.110c-0c1f5b0c room settlement orchestration RED", () => {
 	});
 
 	it("[RED] clears a displaced fence and drops terminal plan rows before issuing one larger fence", async () => {
-		probe.plan = plan([entry(5, "rebase"), entry(7, "rebase")], 10, 4) as unknown as Readonly<Record<string, unknown>>;
+		// Only completed sources that native storage has pruned may leave the plan.
+		probe.plan = plan([entry(5, "rebase", 11), entry(7, "rebase")], 10, 4) as unknown as Readonly<
+			Record<string, unknown>
+		>;
 		probe.nextSequence = 20;
 		probe.rebasePages = [
 			displaced(10, "0a".repeat(32), []),

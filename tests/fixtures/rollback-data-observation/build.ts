@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { rollbackOwner } from "./owner.js";
 import { readerInstrumentation } from "./instrument.js";
+import { rollbackOwner } from "./owner.js";
 const destination = process.argv[2];
 if (!destination) throw new Error("FRESH_OUTPUT_REQUIRED");
 mkdirSync(destination);

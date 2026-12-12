@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, it } from "vitest";
 
-import { CASES, CRASH_CASES } from "./fixtures/signed-anchor-mechanism/exercise.js";
 import { nativeArtifacts } from "./fixtures/rollback-data-observation/native-artifacts.js";
+import { CASES, CRASH_CASES } from "./fixtures/signed-anchor-mechanism/exercise.js";
 
 const owned = mkdtempSync(join(tmpdir(), "signed-anchor-mechanism-"));
 const { bundles: outputs, raw } = nativeArtifacts(owned, "signed-anchor-mechanism", "SIGNED_ANCHOR", "node-entry");

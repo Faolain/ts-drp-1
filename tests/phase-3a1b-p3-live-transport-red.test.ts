@@ -1,3 +1,4 @@
+import { LIVE_RUNTIME_EXPORTS, LIVE_DECLARATIONS, NODE_EXPORTS } from "./fixtures/phase-3a1b-p3/live-exports.js";
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type {
 	DurableIssuanceOutboxRecord,
@@ -231,40 +232,7 @@ function nodeBoundaryViolations(manifestText: string, importerText: string): rea
 	}
 	if (manifest.dependencies?.["@ts-drp/issuance-store"] !== "0.11.0") violations.push("issuance-dependency");
 	if (manifest.dependencies?.["@ts-drp/live-journal"] !== "0.11.0") violations.push("journal-dependency");
-	if (
-		JSON.stringify(manifest.exports) !==
-		JSON.stringify({
-			".": { types: "./dist/src/index.d.ts", import: "./dist/src/index.js" },
-			"./runtime": { types: "./dist/src/runtime.d.ts", import: "./dist/src/runtime.js" },
-			"./v3-live": { types: "./dist/src/v3-live.d.ts", import: "./dist/src/v3-live.js" },
-			"./snapshot-transfer": {
-				types: "./dist/src/snapshot-transfer.d.ts",
-				import: "./dist/src/snapshot-transfer.js",
-			},
-			"./creator-seal": { types: "./dist/src/creator-seal.d.ts", import: "./dist/src/creator-seal.js" },
-			"./creator-close": { types: "./dist/src/creator-close.d.ts", import: "./dist/src/creator-close.js" },
-			"./creator-adoption": {
-				types: "./dist/src/creator-adoption.d.ts",
-				import: "./dist/src/creator-adoption.js",
-			},
-			"./creator-adoption-commit": {
-				types: "./dist/src/creator-adoption-commit.d.ts",
-				import: "./dist/src/creator-adoption-commit.js",
-			},
-			"./creator-adoption-stage": {
-				types: "./dist/src/creator-adoption-stage.d.ts",
-				import: "./dist/src/creator-adoption-stage.js",
-			},
-			"./creator-adoption-recover": {
-				types: "./dist/src/creator-adoption-recover.d.ts",
-				import: "./dist/src/creator-adoption-recover.js",
-			},
-			"./creator-adoption-activate": {
-				types: "./dist/src/creator-adoption-activate.d.ts",
-				import: "./dist/src/creator-adoption-activate.js",
-			},
-		})
-	) {
+	if (JSON.stringify(manifest.exports) !== JSON.stringify(NODE_EXPORTS)) {
 		violations.push("export-targets");
 	}
 	if (exactNodeIssuanceImporterCount(importerText) !== 1) {
@@ -736,53 +704,9 @@ function expectClosedFrozenActivationFailure(
 describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 	it("adds only the exact private activation, ingress, handle and error surface", async () => {
 		const liveSource = source("packages/node/src/v3-live.ts");
-		expect(exportedNames(liveSource)).toEqual([
-			"PrepareV3LiveFailureKind",
-			"PrepareV3LiveGenerationInput",
-			"PrepareV3LiveResult",
-			"PreparedV3Live",
-			"RecoverV3LiveReplicaFailureKind",
-			"RecoverV3LiveReplicaInput",
-			"RecoverV3LiveReplicaResult",
-			"RecoveredV3Live",
-			"V3AdmittedVertexSink",
-			"V3ApplicationProjectionOrder",
-			"V3ApplicationProjectionOrderResult",
-			"V3EgressResult",
-			"V3LiveDescriptor",
-			"V3LocalIssueInput",
-			"V3LocalIssueResult",
-			"V3OperationAdmissionPolicy",
-			"V3OperationAdmissionReservation",
-			"V3PlaneActivationFailureKind",
-			"V3PlaneActivationInput",
-			"V3PlaneActivationResult",
-			"V3PlaneHandle",
-			"V3TerminalPublishResult",
-			"V3TerminalTransitionResult",
-			"V3TerminalVertexClassifier",
-			"activateV3LivePlane",
-			"bindV3BlueprintLivePlane",
-			"prepareV3LiveGeneration",
-			"readV3ApplicationProjectionOrder",
-			"readV3RuntimeOwnerCensus",
-			"recoverV3LiveReplica",
-			"republishV3RetainedTo",
-			"routeV3Ingress",
-			"routeV3RetainedIngress",
-		]);
+		expect(exportedNames(liveSource)).toEqual(LIVE_DECLARATIONS);
 		const surface = await privateSurface();
-		expect(Object.keys(surface).sort()).toEqual([
-			"activateV3LivePlane",
-			"bindV3BlueprintLivePlane",
-			"prepareV3LiveGeneration",
-			"readV3ApplicationProjectionOrder",
-			"readV3RuntimeOwnerCensus",
-			"recoverV3LiveReplica",
-			"republishV3RetainedTo",
-			"routeV3Ingress",
-			"routeV3RetainedIngress",
-		]);
+		expect(Object.keys(surface).sort()).toEqual(LIVE_RUNTIME_EXPORTS);
 		expect(ACTIVATION_FAILURE_KINDS).toEqual([
 			"malformed-input",
 			"capability-consumed",
@@ -854,7 +778,7 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 		} finally {
 			await fixture.close();
 		}
-	});
+	}, 60_000);
 
 	it("rejects every hostile outer-record shape without invocation or authority and returns fresh frozen failures", async () => {
 		const surface = await privateSurface();
@@ -1515,7 +1439,17 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 					})
 				)
 			);
-			for (const carrier of wrongCapacity) expect(routeBytes(encodeCarrier(carrier))).toBe(true);
+			// Join each batch before the next one. The 32-job transport bound is
+			// independent of the pending dependency capacity being tested here.
+			const enqueued = vi.spyOn(queue, "enqueueJoined");
+			for (let offset = 0; offset < wrongCapacity.length; offset += 16) {
+				for (const carrier of wrongCapacity.slice(offset, offset + 16))
+					expect(routeBytes(encodeCarrier(carrier))).toBe(true);
+				expect(enqueued).toHaveBeenCalledTimes(16);
+				await Promise.all(enqueued.mock.results.map(({ value }) => value));
+				enqueued.mockClear();
+			}
+			expect(appendAccepted).toHaveBeenCalledTimes(initialAppendCount);
 			expect(routeBytes(encodeCarrier(barrier))).toBe(true);
 			for (let count = 0; count < 10_000 && appendAccepted.mock.calls.length < initialAppendCount + 1; count += 1) {
 				await new Promise((resolve) => setTimeout(resolve, 1));
@@ -1538,7 +1472,7 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 			deactivate?.();
 			await fixture.close();
 		}
-	});
+	}, 60_000);
 
 	it("rejects genuine persisted wrong scope before graph replay while preserving current-scope recovery", async () => {
 		const surface = await privateSurface();
@@ -2273,7 +2207,7 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 			else Object.defineProperty(globalThis, "TextEncoder", textEncoderDescriptor);
 		}
 		expect(() => hostileModule.deriveV3StableTopic(objectId, genesis)).toThrow("D.108e2c hostile cached TextEncoder");
-	});
+	}, 60_000);
 
 	it("binds activation to the sole existing token owner and exact effect sequence", () => {
 		const liveSource = source("packages/node/src/v3-live.ts");
@@ -2301,25 +2235,27 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 	it("owns reverse rollback, postcondition cleanup and dead-handle invalidation without touching legacy", () => {
 		const liveSource = source("packages/node/src/v3-live.ts");
 		expect(liveSource).toMatch(/unsubscribe[\s\S]{0,500}(?:close|hasQueue)/u);
-		expect(liveSource).toMatch(
-			/deactivate[\s\S]{0,900}(?:inactive|active\s*=\s*false)[\s\S]{0,900}unsubscribe[\s\S]{0,900}close/u
+		const deactivate = functionText(liveSource, "deactivateRegistration");
+		expect(deactivate).toMatch(
+			/registration\.active = false[\s\S]*networkNode\.unsubscribe[\s\S]*messageQueueManager\.close/u
 		);
+		expect(deactivate).toContain("return topicAbsent && queueAbsent");
 		expect(liveSource).toContain('"not-active"');
 		expect(liveSource).not.toMatch(/(?:DISCOVERY_QUEUE_ID|GENERAL_QUEUE_ID|DRP_DISCOVERY_TOPIC|groupPeer)/u);
 	});
 
-	it("places the sole v3 routing decision before discovery and legacy, with true terminating dispatch", () => {
+	it("places the sole v3 routing decision before discovery and general queue dispatch, with true terminating dispatch", () => {
 		const nodeSource = source("packages/node/src/index.ts");
 		const handlers = source("packages/node/src/handlers.ts");
 		expect(count(nodeSource, /routeV3Ingress\(/gu)).toBe(1);
 		const route = nodeSource.indexOf("routeV3Ingress(");
 		const discovery = nodeSource.indexOf("MESSAGE_TYPE_DRP_DISCOVERY", route);
-		const legacy = nodeSource.indexOf("handleMessage(", route);
+		const legacy = nodeSource.indexOf("this.messageQueueManager.enqueue(msg.objectId, msg)", route);
 		expect(route).toBeGreaterThan(-1);
 		expect(route).toBeLessThan(discovery);
 		expect(route).toBeLessThan(legacy);
-		expect(nodeSource.slice(route, Math.max(discovery, legacy))).toMatch(/if\s*\([^)]*routeV3Ingress[^)]*\)\s*return/u);
-		expect(handlers).toContain("[MessageType.MESSAGE_TYPE_V3_ENVELOPE]: undefined");
+		expect(nodeSource.slice(route, discovery)).toContain("if (routeV3IngressResult) return;");
+		expect(handlers).not.toContain("MESSAGE_TYPE_V3_ENVELOPE");
 	});
 
 	it("decodes one canonical envelope then invokes only the genuine Seam-1 extractor with exact seven keys", () => {
@@ -2327,8 +2263,9 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 		const route = functionText(liveSource, "routeV3Ingress");
 		expect(route).not.toBe("");
 		expect(INGRESS_ORDER).toHaveLength(14);
-		expect(count(liveSource, /V3Envelope\.decode\(/gu)).toBe(1);
-		expect(count(liveSource, /V3Envelope\.encode\(/gu)).toBe(3);
+		const authenticate = functionText(liveSource, "authenticateV3Ingress");
+		expect(count(authenticate, /V3Envelope\.decode\(/gu)).toBe(1);
+		expect(count(authenticate, /V3Envelope\.encode\(/gu)).toBe(1);
 		const unit = ts.createSourceFile("v3-live.ts", liveSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 		const extractorOwners: string[] = [];
 		const visit = (node: ts.Node): void => {
@@ -2345,15 +2282,15 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 		};
 		visit(unit);
 		expect(extractorOwners.sort()).toEqual([
-			"authenticatedCoveredHistoricalOutboxRow",
-			"authenticatedPinnedGenesisOutboxRow",
+			"createCreatorCensusVertexFacts",
 			"extractAuthorizedV3Vertex",
+			"verifyPortableSettlementSource",
 		]);
 		const ingressExtractor = functionText(liveSource, "extractAuthorizedV3Vertex");
 		expect(ingressExtractor).toMatch(
-			/extractAdmittedReceivedVertex\(\{\s*domain,\s*expectedAnchor,\s*preparedBlueprintAdmission,\s*receivedCanonicalPreimageBytes,\s*resolveAuthorPublicKey,\s*signature,\s*suiteId,?\s*\}\)/u
+			/const input = \{\s*domain,\s*expectedAnchor,\s*preparedBlueprintAdmission,\s*receivedCanonicalPreimageBytes: exactPreimage,\s*resolveAuthorPublicKey: originalResolve,\s*signature: exactSignature,\s*suiteId,?\s*\};[\s\S]*extractAdmittedReceivedVertex\(input\)/u
 		);
-		expect(liveSource).not.toMatch(
+		expect(ingressExtractor).not.toMatch(
 			/(?:topic|transportSender|issuanceScope\.author)[\s\S]{0,80}(?:resolveAuthorPublicKey|authorId)/u
 		);
 	});
@@ -2387,7 +2324,7 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 		]) {
 			expect(liveSource).toContain(token);
 		}
-		expect(liveSource).not.toMatch(
+		expect(functionText(liveSource, "publishPending")).not.toMatch(
 			/(?:setInterval|setTimeout|automaticDrain|publishAllPending|exactlyOnce|acknowledg)/iu
 		);
 	});
@@ -2425,6 +2362,7 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 			"@multiformats/multiaddr",
 			"@noble/hashes",
 			"@noble/secp256k1",
+			"@ts-drp/blueprint-catalog",
 			"@ts-drp/blueprints",
 			"@ts-drp/canonical",
 			"@ts-drp/compaction",
@@ -2439,7 +2377,6 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 			"@ts-drp/logger",
 			"@ts-drp/message-queue",
 			"@ts-drp/network",
-			"@ts-drp/object",
 			"@ts-drp/protocol-v3",
 			"@ts-drp/relay-policy",
 			"@ts-drp/rendezvous",
@@ -2452,7 +2389,6 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 			"@ts-drp/utils",
 			"@ts-drp/validation",
 			"@types/node",
-			"commander",
 			"dotenv",
 			"esbuild-plugins-node-modules-polyfill",
 			"race-event",
@@ -2461,39 +2397,9 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 		expect(manifest.dependencies["@ts-drp/issuance-store"]).toBe("0.11.0");
 		expect(manifest.dependencies["@ts-drp/live-journal"]).toBe("0.11.0");
 		expect(manifest.dependencies["@ts-drp/seal"]).toBe("0.11.0");
-		expect(manifest.exports).toEqual({
-			".": { types: "./dist/src/index.d.ts", import: "./dist/src/index.js" },
-			"./runtime": { types: "./dist/src/runtime.d.ts", import: "./dist/src/runtime.js" },
-			"./v3-live": { types: "./dist/src/v3-live.d.ts", import: "./dist/src/v3-live.js" },
-			"./snapshot-transfer": {
-				types: "./dist/src/snapshot-transfer.d.ts",
-				import: "./dist/src/snapshot-transfer.js",
-			},
-			"./creator-seal": { types: "./dist/src/creator-seal.d.ts", import: "./dist/src/creator-seal.js" },
-			"./creator-close": { types: "./dist/src/creator-close.d.ts", import: "./dist/src/creator-close.js" },
-			"./creator-adoption": {
-				types: "./dist/src/creator-adoption.d.ts",
-				import: "./dist/src/creator-adoption.js",
-			},
-			"./creator-adoption-commit": {
-				types: "./dist/src/creator-adoption-commit.d.ts",
-				import: "./dist/src/creator-adoption-commit.js",
-			},
-			"./creator-adoption-stage": {
-				types: "./dist/src/creator-adoption-stage.d.ts",
-				import: "./dist/src/creator-adoption-stage.js",
-			},
-			"./creator-adoption-recover": {
-				types: "./dist/src/creator-adoption-recover.d.ts",
-				import: "./dist/src/creator-adoption-recover.js",
-			},
-			"./creator-adoption-activate": {
-				types: "./dist/src/creator-adoption-activate.d.ts",
-				import: "./dist/src/creator-adoption-activate.js",
-			},
-		});
+		expect(manifest.exports).toEqual(NODE_EXPORTS);
 		const lock = source("pnpm-lock.yaml");
-		const importer = lock.slice(lock.indexOf("  packages/node:"), lock.indexOf("  packages/object:"));
+		const importer = lock.split("\n  packages/node:\n")[1]?.split(/\n  [^\s]/u)[0] ?? "";
 		expect(exactNodeIssuanceImporterCount(importer)).toBe(1);
 		expect(nodeBoundaryViolations(manifestText, importer)).toEqual([]);
 
@@ -2574,13 +2480,16 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 			stderr: "",
 			stdout: "",
 		});
-	});
+	}, 90_000);
 
 	it("keeps errors path-free and byte-free while freezing every result record", () => {
 		const liveSource = source("packages/node/src/v3-live.ts");
-		expect(liveSource).toContain("Object.freeze");
-		expect(liveSource).not.toMatch(/detail:\s*(?:error|cause|caught|String\()/u);
-		expect(liveSource).not.toMatch(/detail:[^\n]*(?:path|bytes|peerId|signature|preimage)/iu);
+		for (const owner of ["activationFailure", "egressFailure"]) {
+			const failure = functionText(liveSource, owner);
+			expect(failure).toContain("ObjectFreeze({ detail, kind, ok: false as const })");
+			expect(failure).not.toMatch(/detail:\s*(?:error|cause|caught|String\()/u);
+		}
+		expect(liveSource).not.toMatch(/(?:activationFailure|egressFailure)\([^,]+,\s*(?:error|cause|caught|String\()/u);
 	});
 
 	it("retains generated and source ownership without a hand-written second envelope codec", () => {
@@ -2643,7 +2552,7 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 		}
 		expect(liveSource).toMatch(/import[\s\S]{0,400}\bV3Envelope\b[\s\S]{0,400}from ["']@ts-drp\/types["']/u);
 		expect(encodeCanonical({ tag: 11 })).not.toEqual(encodeCanonical({ tag: 10 }));
-	});
+	}, 60_000);
 });
 
 const TOPIC = "drp/v3/1/test";

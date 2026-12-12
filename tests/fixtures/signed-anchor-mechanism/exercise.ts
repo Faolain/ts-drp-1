@@ -137,7 +137,7 @@ export async function exercise(
 					read.envelope.exactCanonicalAnchorPreimageBytes,
 					read.envelope.detachedAnchorSignature,
 					read.envelope.exactCanonicalParametersCarrierBytes,
-				],
+				] as const,
 				total = bytes.reduce((sum, value) => sum + value.length, 0),
 				accounting = actual.accounting;
 			if (mode === "same-u-unit-dedup")
@@ -179,7 +179,7 @@ export async function exercise(
 					);
 				else requireThat(result.ok, "precharged genuine equal envelope rereads execute importer success");
 				requireThat(
-					accounting.chargedBytes === (mode === "same-u-unit-equal" ? accounting.maxBytes - bytes[0]!.length : before),
+					accounting.chargedBytes === (mode === "same-u-unit-equal" ? accounting.maxBytes - bytes[0].length : before),
 					"ALL three carriers charged once; equal rereads cannot rebill"
 				);
 				const after = accounting.chargedBytes;
@@ -190,7 +190,7 @@ export async function exercise(
 					);
 				// The original anchor was already charged during qualification.
 				// A distinct carrier of exactly its size fills the remaining space.
-				const unequal = new Uint8Array(bytes[0]!.length).fill(0xcc);
+				const unequal = new Uint8Array(bytes[0].length).fill(0xcc);
 				requireThat(
 					!bytes.some((carrier) => compareBytes(carrier, unequal) === 0),
 					"unequal same-length actual carrier"
@@ -466,11 +466,12 @@ export async function exercise(
 	};
 	// A requirement derived during authentication is only prepared. The importer
 	// needs the qualified, still-held source returned by forward promotion.
-	arm(async (actual) => {
+	arm((actual) => {
 		frame = actual;
+		return Promise.resolve();
 	});
 	let observer: unknown;
-	const input = {
+	const input: privateOwner.CreatorClosedRollbackDataInput = {
 		objectId: b.objectId,
 		pinnedGenesisAnchorDigest: b.pinnedGenesisAnchorDigest,
 		exactCanonicalPinnedGenesisTrustStateRecordBytes: unhex(b.exactCanonicalPinnedGenesisTrustStateRecordBytes),
