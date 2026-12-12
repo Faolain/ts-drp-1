@@ -655,15 +655,26 @@ describe("Phase 4a live blueprint fold", () => {
 			if (!bindings[0]?.ok || !bindings[1]?.ok || !bindings[2]?.ok) throw new TypeError("binding failed");
 
 			if (!activations[2]?.ok) throw new TypeError("closed fold setup failed");
-			const issuedPromise = activations[2].handle.issueLocal({
+			const issued = await activations[2].handle.issueLocal({
 				operations: Object.freeze([
 					Object.freeze({ logicalTime: 2, operation: Object.freeze({ action: "add", value: 2 }) }),
 				]),
 				signRegisteredVertexDigest: fixture.signRegisteredVertexDigest,
 			});
-			const closedStagePromise = bindings[2].handle.stageBlueprintEpoch();
-			const [issued, closedStage] = await Promise.all([issuedPromise, closedStagePromise]);
 			expect(issued.ok).toBe(true);
+			const racedIssuePromise = activations[2].handle.issueLocal({
+				operations: Object.freeze([
+					Object.freeze({ logicalTime: 3, operation: Object.freeze({ action: "add", value: 4 }) }),
+				]),
+				signRegisteredVertexDigest: fixture.signRegisteredVertexDigest,
+			});
+			const closedStagePromise = bindings[2].handle.stageBlueprintEpoch();
+			const [racedIssue, closedStage] = await Promise.all([racedIssuePromise, closedStagePromise]);
+			expect(racedIssue).toEqual({
+				detail: "v3 plane is not accepting local issues",
+				kind: "not-active",
+				ok: false,
+			});
 			if (!closedStage.ok) throw new TypeError("closed fold failed");
 			expect(closedStage.outputs).toEqual([1, 3]);
 			expect(closedStage.adopt().ok).toBe(true);

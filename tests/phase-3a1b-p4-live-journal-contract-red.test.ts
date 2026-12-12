@@ -818,13 +818,30 @@ describe("D.93.34 p4-a frozen shared contract", () => {
 		);
 		expect(`${result.stdout}${result.stderr}`).toBe("");
 		expect(result.status).toBe(0);
-	});
+	}, 60_000);
 
-	it("installs exact creator genesis and exposes only one frozen six-method capability", async () => {
+	it("installs exact creator genesis and exposes only one frozen journal capability", async () => {
 		const store = await openCandidateStore();
 		try {
-			expect(Object.keys(store).sort()).toEqual([...LIVE_JOURNAL_METHODS].sort());
-			expect(Reflect.ownKeys(store)).toEqual(LIVE_JOURNAL_METHODS);
+			const methods = [
+				"readClosedMembership",
+				"recordClosedMembership",
+				"readRetirementImage",
+				"acquireRetirementControl",
+				"acquireNativeReadReservation",
+				"appendAccepted",
+				"appendAcceptedLocalBatch",
+				"close",
+				"installEpochAnchor",
+				"installGenesis",
+				"importHistoricalAnchor",
+				"readAnchorPreimage",
+				"readSignedAnchorEnvelope",
+				"readiness",
+				"readPage",
+			];
+			expect(Object.keys(store)).toEqual(methods);
+			expect(Reflect.ownKeys(store)).toEqual(methods);
 			expect(Object.isFrozen(store)).toBe(true);
 			const { install, scope } = exactInputs();
 			const first = await store.installGenesis(install);

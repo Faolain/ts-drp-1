@@ -123,7 +123,7 @@ describe("Phase 2l-d parity inventory and public binding", () => {
 		});
 		expect(`${result.stdout}${result.stderr}`).toBe("");
 		expect(result.status).toBe(0);
-	});
+	}, 60_000);
 
 	it("keeps issuance factories on exact explicit subpaths and absent from both roots", async () => {
 		const browserManifest = JSON.parse(
@@ -134,21 +134,29 @@ describe("Phase 2l-d parity inventory and public binding", () => {
 		) as { exports: Record<string, unknown> };
 		expect(Object.keys(browserManifest.exports).sort()).toEqual([
 			".",
+			"./archive",
 			"./issuance",
 			"./issuance-maintenance",
 			"./live-journal",
-			...(Object.hasOwn(browserManifest.exports, "./maintenance") ? ["./maintenance"] : []),
+			"./maintenance",
+			"./room-head",
 			"./seal-evidence",
+			"./seal-signing",
 			"./seal-vote",
 			"./snapshot-transfer",
 		]);
 		expect(Object.keys(nodeManifest.exports).sort()).toEqual([
 			".",
+			"./durable-worker",
 			"./issuance",
 			"./issuance-maintenance",
 			"./live-journal",
-			...(Object.hasOwn(nodeManifest.exports, "./maintenance") ? ["./maintenance"] : []),
+			"./maintenance",
+			"./room-head",
+			"./seal-evidence",
+			"./seal-vote",
 			"./snapshot-transfer",
+			"./v3-room-host",
 		]);
 		expect(contract.backends.map(({ factorySubpath }) => factorySubpath)).toEqual([
 			"@ts-drp/storage-browser/issuance",

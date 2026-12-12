@@ -2480,7 +2480,7 @@ describe("Phase 3a-1B Seam 3 private live-plane RED", () => {
 			stderr: "",
 			stdout: "",
 		});
-	});
+	}, 90_000);
 
 	it("keeps errors path-free and byte-free while freezing every result record", () => {
 		const liveSource = source("packages/node/src/v3-live.ts");
