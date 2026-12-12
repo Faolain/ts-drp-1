@@ -1087,7 +1087,7 @@ export async function openD110cARepeatCloseFixture(
 						liveJournalStore: hot.base.journal,
 						pinnedGenesisAnchorDigest: hot.base.evidence.currentTrust.genesisAnchorDigest,
 						signRegisteredVertexDigest: hot.base.signRegisteredVertexDigest,
-						snapshotStore,
+						snapshotStore: predecessorSnapshotStore,
 						store: coldFacts.store,
 						...hot.runtimeBindings,
 					}),

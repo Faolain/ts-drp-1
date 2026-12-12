@@ -141,7 +141,10 @@ describe("D.110c-0b1 bounded protocol and control boundaries", () => {
 		if (!inspected.ok) throw new TypeError("genuine full transition rejected");
 		expect(inspected.proposed).toBe(transition.proposed);
 		expect(transition.current.closure).toHaveLength(7);
-		expect(transition.proposed.closure).toHaveLength(6);
+		expect(transition.proposed.closure).toHaveLength(7);
+		expect(
+			transition.proposed.candidates.filter((entry) => record(entry.bytes).kind === "creator-close-history-1")
+		).toHaveLength(1);
 		const signature = Uint8Array.from(record(proposedAggregate.bytes).detachedCreatorSignature as Uint8Array);
 		signature[0] = (signature[0] as number) ^ 1;
 		const invalidSignature = mutatedCandidate(proposedAggregate, { detachedCreatorSignature: signature });
