@@ -22,6 +22,7 @@ import { parse } from "yaml";
 import contract from "./fixtures/phase-5d-v3/pacemaker-law-contract.json" with { type: "json" };
 
 interface RegistryField {
+	readonly required: boolean;
 	readonly constraints?: Readonly<Record<string, unknown>>;
 	readonly name: string;
 	readonly type: string;
@@ -784,9 +785,21 @@ describe("D.106a governed protocol-v3 pacemaker profile RED", () => {
 			"seal-qc|null"
 		);
 
-		expect(registry.kinds.cutValue?.fields.map(({ name }) => name).sort()).toEqual(
-			Object.keys(contract.vectors.crypto.cutValue).sort()
-		);
+		// The signed law vector predates the optional extensions. Keep its required
+		// field set exact and pin the optional fields separately (decision 627).
+		const cutFields = registry.kinds.cutValue?.fields;
+		expect(
+			cutFields
+				?.filter(({ required }) => required === true)
+				.map(({ name }) => name)
+				.sort()
+		).toEqual(Object.keys(contract.vectors.crypto.cutValue).sort());
+		expect(cutFields?.filter(({ required }) => required === false).map(({ name }) => name)).toEqual([
+			"forwardPromotion",
+			"recoveryRoles",
+			"archiveAppend",
+		]);
+		expect(cutFields).toHaveLength(Object.keys(contract.vectors.crypto.cutValue).length + 3);
 		expect(contract.profile).toEqual(expectedProfileFromDecision());
 		expect(contract.vectors.parameters).toEqual({
 			firstCappedRound: 5,
