@@ -1,16 +1,16 @@
+import type { CanonicalResourceFootprint } from "@ts-drp/canonical/resource";
+import type { EpochVertex } from "@ts-drp/compaction";
 import type {
 	DurableIssuancePruningReceipt,
 	DurableIssuanceRetirementControlRead,
 } from "@ts-drp/issuance-store/maintenance";
-import type { CanonicalResourceFootprint } from "@ts-drp/canonical/resource";
-import type { EpochVertex } from "@ts-drp/compaction";
 import type { DurableLiveJournalStore, LiveJournalAcceptedRow } from "@ts-drp/live-journal";
 import type { CurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
 import type {
+	CreatorSigningDependencyPreparation,
 	CreatorSigningDependencyRead,
 	CreatorSigningRetirementOwners,
-	CreatorSigningDependencyPreparation,
 } from "@ts-drp/seal/creator";
 import type { AheDurableStore, NativeReadReservation } from "@ts-drp/storage";
 import type { AheReclamationReceipt } from "@ts-drp/storage/maintenance";

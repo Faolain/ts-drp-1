@@ -5,9 +5,9 @@ import {
 	openBrowserRoomOwnerConnection,
 	roomConnectionDatabaseName,
 	roomConnectionNamespace,
+	type RoomNamespace,
 	roomNamespacesStoreNames,
 	roomOwnerStoreNames,
-	type RoomNamespace,
 	validateBrowserRoomNamespaces,
 } from "./schema-idb.js";
 

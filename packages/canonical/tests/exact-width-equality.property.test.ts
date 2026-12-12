@@ -8,6 +8,7 @@ import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
+	type CanonicalLimits,
 	canonicalValuesEqual,
 	canonicalWidth,
 	compareBytes,
@@ -15,7 +16,6 @@ import {
 	encodeCanonical,
 	encodeCanonicalSized,
 	observeCanonicalCalls,
-	type CanonicalLimits,
 } from "../src/internal/codec.js";
 
 type Outcome = { ok: unknown } | { error: string; message: string };

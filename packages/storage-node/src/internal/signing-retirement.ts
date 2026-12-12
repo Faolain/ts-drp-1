@@ -2,10 +2,10 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 import { backgroundCheckpoint } from "@ts-drp/node/cooperative-work";
 import {
-	createSigningStorageCodec,
 	captureSigningRetirementDataImage,
-	releaseCapturedSigningRetirementDataImage,
+	createSigningStorageCodec,
 	isSigningSummaryRetirementPlan,
+	releaseCapturedSigningRetirementDataImage,
 	SIGNING_DETAIL_RETIREMENT_BATCH_ROWS,
 	type SigningDependencyObservation,
 	type SigningEvidenceRetirementPlan,

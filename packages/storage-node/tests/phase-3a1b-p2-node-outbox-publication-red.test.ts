@@ -5,7 +5,6 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { allowOutOfBandWrites } from "./fixtures/out-of-band-sqlite.js";
-
 import { derivedFilename, loadPhase2lCNodeModule } from "./fixtures/phase-2l-c-node-issuance-contract.js";
 import {
 	errorShape,

@@ -1,11 +1,12 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
+
 import {
+	captureIssuanceNativeSignContext,
 	ISSUANCE_RETIREMENT_LIMITS,
+	type IssuanceRetirementRows,
 	issuanceSettlementReplacementReserveCharge,
 	issuanceSettlementReserveForecast,
-	captureIssuanceNativeSignContext,
-	type IssuanceRetirementRows,
 } from "../src/retirement.js";
 
 // fix/maintenance-image-capacity: a settlement-profile Writer's own move is admitted only if one

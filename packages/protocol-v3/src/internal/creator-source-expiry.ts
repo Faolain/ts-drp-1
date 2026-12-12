@@ -1,5 +1,5 @@
-import { compareBytes, decodeCanonical, encodeCanonical } from "@ts-drp/canonical";
-import { hashDomain } from "@ts-drp/canonical";
+import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+
 import { verifyEd25519 } from "./ed25519-verify.js";
 
 /** Original local-author abandonment receipt kind (single definition). */

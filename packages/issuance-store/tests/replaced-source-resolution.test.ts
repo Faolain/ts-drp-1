@@ -4,10 +4,10 @@ import { describe, expect, it } from "vitest";
 import { assertSettlementPlanProgressTransition, copySettlementPlan, type SettlementPlan } from "../src/contract.js";
 import {
 	closeIssuanceRetirementProtectedRecords,
-	settlementEntryPermitsSourceRelease,
-	settlementPlanPermitsAuthenticatedPruning,
 	type DurableIssuanceRetirementControl,
 	type IssuanceRetirementRows,
+	settlementEntryPermitsSourceRelease,
+	settlementPlanPermitsAuthenticatedPruning,
 } from "../src/retirement.js";
 
 // fix/creator-replaced-source-resolution, design (b) (held-anchor-retention.qnt releaseFenceOverLost):

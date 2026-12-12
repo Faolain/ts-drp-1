@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 
+import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 import { SqliteSigningDatabase } from "./signing-database.js";
 import { SqliteSigningRetirementOwner } from "./signing-retirement.js";
-import type { LocalSessionLifetime } from "./local-session-lifetime.js";
 
 export interface NodeSigningStoreOptions {
 	readonly filename: string;

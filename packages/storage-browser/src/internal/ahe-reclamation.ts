@@ -53,13 +53,13 @@ import {
 import {
 	chargeRetentionRow,
 	RETENTION_ABSENT_BASE,
+	retentionStale,
+	retentionValueDigest,
 	type RoomRetentionDraftDelete,
 	type RoomRetentionDraftRewrite,
 	type RoomRetentionSection,
 	type RoomRetentionSectionDraft,
 	type RoomRetentionTarget,
-	retentionStale,
-	retentionValueDigest,
 } from "./room-retention.js";
 import {
 	browserAheControlStores,

@@ -4,17 +4,17 @@ import {
 	captureIssuanceRetirementControl,
 	closeIssuanceRetirementProtectedRecords,
 	decodeIssuanceRetirementControl,
+	type DurableIssuanceRetirementControl,
+	type DurableIssuanceRetirementPreparation,
 	encodeIssuanceRetirementControl,
 	issuanceRetirementAllows,
 	issuanceRetirementControlKind,
 	issuanceRetirementPlanRewriteResourceForSizing,
 	issuanceRetirementPreparationWithPlanRewrite,
+	type IssuanceRetirementRows,
 	issuanceRetirementTransitionPlanBefore,
 	issuanceRetirementTransitionRows,
 	reconstructIssuanceRetirementSourceRows,
-	type DurableIssuanceRetirementControl,
-	type DurableIssuanceRetirementPreparation,
-	type IssuanceRetirementRows,
 } from "../src/retirement.js";
 import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 

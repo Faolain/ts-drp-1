@@ -5,9 +5,9 @@ import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical"
 import { resolveOwnedLocalSessionTerminalAdmission } from "@ts-drp/node/v3-room";
 import {
 	describeNodeDisposableSessionAccount,
-	resolveNodeDisposableSessionAccount,
 	type NodeDisposableSessionAccountLease,
 	type NodeRoomHeadAuthority,
+	resolveNodeDisposableSessionAccount,
 } from "./disposable-session-account.js";
 import {
 	assertNativeLocalSessionFileBinding,

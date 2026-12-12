@@ -1,7 +1,7 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 
-import type { ArchiveChunk, ArchiveSegment } from "./archive.js";
 import type { ArchiveSchemaVersion } from "./archive-columnar.js";
+import type { ArchiveChunk, ArchiveSegment } from "./archive.js";
 import { buildMerkleTree, inclusionProof, verifyInclusion } from "./ct-merkle.js";
 import { copyExactByteCarrier } from "./exact-byte-carrier.js";
 import type { InclusionProof } from "./types.js";

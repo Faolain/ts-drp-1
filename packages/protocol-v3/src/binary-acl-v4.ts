@@ -1,4 +1,5 @@
 import { compareBytes, hashDomain } from "@ts-drp/canonical";
+
 import type {
 	DeriveLatchedSignerSetResult,
 	LatchedAclGroup,

@@ -1,4 +1,5 @@
 import { compareBytes, hashDomain } from "@ts-drp/canonical";
+
 import { BINARY_ACL_V4_MAX_MEMBERS, type BinaryAclV4, lookupBinaryAclV4Index } from "./binary-acl-v4.js";
 import type {
 	CreatorAuthorIssuanceFrontier,

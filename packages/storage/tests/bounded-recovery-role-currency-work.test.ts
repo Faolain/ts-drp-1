@@ -1,9 +1,9 @@
 import { encodeCanonical } from "@ts-drp/canonical";
 import { describe, expect, it, vi } from "vitest";
 import {
+	type BoundedReadRequest,
 	boundedRecoveryRoleReadSteps,
 	createBoundedRecoveryRoleRead,
-	type BoundedReadRequest,
 } from "../src/internal/bounded-read.js";
 import { AHE_BOUNDED_READ_LIMITS } from "../src/types.js";
 import {

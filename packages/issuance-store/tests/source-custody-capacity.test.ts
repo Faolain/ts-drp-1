@@ -4,10 +4,10 @@ import { assertSettlementPlanProgressTransition, copySettlementPlan } from "../s
 import { SETTLEMENT_HAND_BACK_LIMITS } from "../src/types.js";
 import {
 	issuanceCanonicalSettlementPlanStorageByteLength,
-	issuanceSourceCustodyPlanResourceForSizing,
-	issuanceUnsignedPostimageWidths,
 	issuanceOrdinaryFinishingCapacityWidths,
 	type IssuanceRetirementRows,
+	issuanceSourceCustodyPlanResourceForSizing,
+	issuanceUnsignedPostimageWidths,
 } from "../src/retirement.js";
 import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 

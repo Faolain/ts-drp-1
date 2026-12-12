@@ -8,13 +8,13 @@ import {
 	verifyInclusion,
 } from "@ts-drp/compaction";
 import {
-	digestBlob,
-	type ArchiveArtifactRef,
 	type ArchiveAppendDeclaration,
+	type ArchiveArtifactRef,
 	type ArchiveCapacityDeclaration,
 	type ArchiveIndexPosition,
 	type ArchiveStorage,
 	type ArchiveStorageCapacity,
+	digestBlob,
 } from "@ts-drp/storage";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
@@ -26,8 +26,8 @@ import { afterEach, expect, test, vi } from "vitest";
 import { createNodeArchiveStorage } from "../src/archive.js";
 import { SqliteNativeReadReservationOwner } from "../src/internal/native-read-reservation.js";
 import {
-	createCreatorCloseFixture,
 	createCreatorArchiveSnapshot,
+	createCreatorCloseFixture,
 	CREATOR_PRIVATE_KEY_SEED_HEX,
 	CREATOR_PUBLIC_KEY_HEX,
 	EXACT_AVAILABILITY_POLICY_BYTES,

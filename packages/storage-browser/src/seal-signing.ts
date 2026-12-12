@@ -13,14 +13,14 @@ import {
 } from "@ts-drp/seal/internal/creator-close-intent";
 import { CURRENT_BROWSER_SCHEMA_VERSION } from "./internal/schema-idb.js";
 import {
-	openInternalSealVoteStore,
 	createInternalSealVoteStore,
 	type InternalSealVoteStore,
+	openInternalSealVoteStore,
 } from "./internal/seal-vote-store.js";
 import {
-	openInternalSealEvidenceStore,
 	createInternalSealEvidenceStore,
 	type InternalSealEvidenceStore,
+	openInternalSealEvidenceStore,
 	type PeerSealEvidence,
 } from "./internal/seal-evidence-store.js";
 import { openSigningBackend } from "./internal/signing-backend.js";

@@ -6,7 +6,6 @@ import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
 import {
-	resetIssuanceRetirementVerificationCounts,
 	closeIssuanceRetirementProtectedRecords,
 	decodeIssuanceRetirementControl,
 	durableIssuancePruningMaintenanceForStore,
@@ -14,11 +13,12 @@ import {
 	ISSUANCE_RETIREMENT_LIMITS,
 	issuanceRetirementPreparationWithPlanRewrite,
 	issuanceRetirementVerificationCounts,
+	resetIssuanceRetirementVerificationCounts,
 } from "@ts-drp/issuance-store/maintenance";
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 import {
-	resetNodeSettlementPlanRowVerificationCounts,
 	nodeSettlementPlanRowVerificationCounts,
+	resetNodeSettlementPlanRowVerificationCounts,
 } from "../src/internal/node-issuance-store.js";
 import {
 	d109bCommit,

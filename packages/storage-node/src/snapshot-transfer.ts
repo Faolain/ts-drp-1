@@ -42,8 +42,8 @@ import { acquireSnapshotDependencyLock } from "./internal/snapshot-dependency-lo
 import { afterBackgroundSlice } from "./internal/host-slice.js";
 import {
 	enforceNativeLocalSessionFile,
-	nativeLocalSessionSchemaRows,
 	type LocalSessionLifetime,
+	nativeLocalSessionSchemaRows,
 } from "./internal/local-session-lifetime.js";
 import { type NodeRoomRetirementSession, openNodeRoomOwnerDatabase } from "./internal/room-database.js";
 import {

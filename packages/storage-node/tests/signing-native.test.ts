@@ -10,10 +10,10 @@ import {
 } from "@ts-drp/seal/internal/creator-close-intent";
 import {
 	signingRetirementFrameDigest,
-	storedSealQcContainsVote,
 	type SigningRetirementPreparation,
+	storedSealQcContainsVote,
 } from "@ts-drp/seal/internal/storage-port";
-import { resolveSealStorePort, resolveCapturedSigningRetirementDataImage } from "@ts-drp/seal/internal/storage-port";
+import { resolveCapturedSigningRetirementDataImage, resolveSealStorePort } from "@ts-drp/seal/internal/storage-port";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rename, rm, stat } from "node:fs/promises";

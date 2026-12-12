@@ -8,7 +8,6 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
 import { allowOutOfBandWrites } from "./fixtures/out-of-band-sqlite.js";
-
 import { fixture, outcome, receiptFor, stable } from "../../../tests/fixtures/snapshot-recovery-owner/contract.js";
 import { createNodeSnapshotQuarantineStore } from "../src/snapshot-transfer.js";
 

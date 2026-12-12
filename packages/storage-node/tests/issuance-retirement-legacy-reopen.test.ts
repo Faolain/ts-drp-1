@@ -9,13 +9,13 @@ import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-
 import {
 	closeIssuanceRetirementProtectedRecords,
 	durableIssuancePruningMaintenanceForStore,
+	type DurableIssuanceRetirementControl,
+	type DurableIssuanceRetirementPreparation,
 	encodeIssuanceRetirementControl,
 	ISSUANCE_RETIREMENT_LIMITS,
 	issuanceRetirementPreparationWithPlanRewrite,
-	reconstructIssuanceRetirementSourceRows,
-	type DurableIssuanceRetirementControl,
-	type DurableIssuanceRetirementPreparation,
 	type IssuanceRetirementRows,
+	reconstructIssuanceRetirementSourceRows,
 } from "@ts-drp/issuance-store/maintenance";
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";
 import { createBrowserDurableIssuanceStore } from "../../storage-browser/src/issuance.js";

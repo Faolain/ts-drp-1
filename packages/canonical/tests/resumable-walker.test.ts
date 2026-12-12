@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import * as codec from "../src/internal/codec.js";
-import type { CanonicalWalkEvent, CanonicalWalker, CanonicalWalkerOptions } from "../src/internal/codec.js";
+import type { CanonicalWalker, CanonicalWalkerOptions, CanonicalWalkEvent } from "../src/internal/codec.js";
 
 // The resumable canonical walker (createCanonicalWalker) seeds an application's state bound over a
 // room's base state in bounded steps instead of one whole-value decode. It must accept exactly the

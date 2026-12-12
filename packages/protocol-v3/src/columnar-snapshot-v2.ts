@@ -1,9 +1,10 @@
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
+
 import { type BinaryAclV4, binaryAclV4ToLatchedAclV3, decodeBinaryAclV4, encodeBinaryAclV4 } from "./binary-acl-v4.js";
 import {
 	type CompactFrontierEntryInput,
-	type DecodedCompactFrontiers,
 	decodeCompactFrontiers,
+	type DecodedCompactFrontiers,
 	encodeCompactFrontiers,
 } from "./compact-frontiers.js";
 import type {

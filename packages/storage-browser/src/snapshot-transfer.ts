@@ -50,14 +50,14 @@ import {
 import {
 	chargeRetentionRow,
 	RETENTION_ABSENT_BASE,
+	retentionStale,
+	retentionValueDigest,
 	type RoomRetentionContext,
 	type RoomRetentionDraftDelete,
 	type RoomRetentionDraftRewrite,
 	type RoomRetentionSection,
 	type RoomRetentionSectionDraft,
 	type RoomRetentionTarget,
-	retentionStale,
-	retentionValueDigest,
 } from "./internal/room-retention.js";
 import { openBrowserRoomOwnerConnection, roomStoreName, roomStoreNames } from "./internal/schema-idb.js";
 

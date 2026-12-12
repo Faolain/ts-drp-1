@@ -1,10 +1,10 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { canonicalWidth } from "@ts-drp/canonical/exact";
 import {
-	createSigningStorageCodec,
 	captureSigningRetirementDataImage,
-	releaseCapturedSigningRetirementDataImage,
+	createSigningStorageCodec,
 	isSigningSummaryRetirementPlan,
+	releaseCapturedSigningRetirementDataImage,
 	SIGNING_DETAIL_RETIREMENT_BATCH_ROWS,
 	type SigningDependencyObservation,
 	type SigningEvidenceRetirementPlan,
@@ -29,12 +29,12 @@ import {
 
 import { NativeReadReservationOwner, type RoomRetirementSession } from "./native-read-reservation.js";
 import {
+	retentionStale,
+	retentionValueDigest,
 	type RoomRetentionDraftDelete,
 	type RoomRetentionSection,
 	type RoomRetentionSectionDraft,
 	type RoomRetentionTarget,
-	retentionStale,
-	retentionValueDigest,
 } from "./room-retention.js";
 import { assertCurrentBrowserSchema, SIGNING_PARTICIPANT_SCHEMA_AUTHORITY } from "./schema-idb.js";
 

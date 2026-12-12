@@ -10,7 +10,7 @@ import {
 } from "@ts-drp/canonical";
 import { canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { DRPError } from "@ts-drp/errors";
-import { withAuthoredOperationSigningRequest, type OwnedSigningRequest } from "./internal/owned-signing-request.js";
+import { type OwnedSigningRequest, withAuthoredOperationSigningRequest } from "./internal/owned-signing-request.js";
 import {
 	certifiedAnchorTrustSuccessorMinter,
 	type CertifiedSealAuthorityMaterial,
@@ -44,15 +44,15 @@ import {
 	ownDataProperty,
 	registeredVertex,
 	validateDigestHex,
+	verifyEd25519RegisteredDigest,
 	VERTEX_DOMAIN,
 	VERTEX_SUITE_ID,
-	VertexValidationError,
-	verifyEd25519RegisteredDigest,
 	vertexCanonicalBytes,
 	vertexDigest,
 	vertexPreimage,
+	VertexValidationError,
 } from "./internal/vertex-digest.js";
-import { settlementProfileFor, type SettlementProfile } from "./settlement-profile.js";
+import { type SettlementProfile, settlementProfileFor } from "./settlement-profile.js";
 import blueprintArtifactProfileJson from "../supplements/blueprint-artifact-profile-v1/profile.json" with { type: "json" };
 
 export {

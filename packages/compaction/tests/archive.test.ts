@@ -8,16 +8,16 @@ import { describe, expect, it } from "vitest";
 
 import {
 	appendArchiveIndex,
-	deriveClosedEpochArchiveAppend,
-	produceClosedEpochArchive,
-	measureArchiveAppendCapacityForSizing,
-	readArchiveSegment,
-	verifyArchiveIndexEntry,
 	type ArchiveLimits,
 	type ClosedArchiveSourceRecord,
+	deriveClosedEpochArchiveAppend,
+	measureArchiveAppendCapacityForSizing,
+	produceClosedEpochArchive,
+	readArchiveSegment,
+	verifyArchiveIndexEntry,
 } from "../src/archive.js";
 import { buildMerkleTree, CompactMerkleAccumulator, EMPTY_MERKLE_ROOT, inclusionProof } from "../src/ct-merkle.js";
-import { deriveCloseSetHistoryCommitment, type CloseSetHistoryCommitmentInput } from "../src/history-commitment.js";
+import { type CloseSetHistoryCommitmentInput, deriveCloseSetHistoryCommitment } from "../src/history-commitment.js";
 import type { AccumulatorSnapshot, EpochVertex } from "../src/types.js";
 
 const hex = (value: Uint8Array): string => Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("");

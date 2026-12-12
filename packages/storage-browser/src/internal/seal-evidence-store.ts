@@ -1,4 +1,5 @@
 import { openSigningBackend, type SigningBackend } from "./signing-backend.js";
+
 import { compareBytes } from "@ts-drp/canonical";
 import {
 	copyCreatorCloseEvidenceRecord,
@@ -6,16 +7,16 @@ import {
 	type CreatorCloseEvidenceRecord,
 } from "@ts-drp/seal/internal/creator-close-intent";
 import {
-	evidencePlainRecord as plainRecord,
-	evidenceSafeRevision as safeRevision,
-	copyStoredCreatorCloseEvidenceRecord as copiedRecord,
 	copyStoredPeerSealEvidence as copiedPeerEvidence,
-	sameStoredPeerSealEvidence as samePeerEvidence,
-	storedPeerSealIdentity as peerIdentity,
+	copyStoredCreatorCloseEvidenceRecord as copiedRecord,
 	storedPeerSealEvidenceFromRow as peerEvidenceFromRow,
-	storedCreatorEvidenceQcRound as recordQcRound,
-	sameStoredCreatorCloseEvidenceRecord as sameRecord,
+	storedPeerSealIdentity as peerIdentity,
 	type PeerSealEvidence,
+	evidencePlainRecord as plainRecord,
+	storedCreatorEvidenceQcRound as recordQcRound,
+	evidenceSafeRevision as safeRevision,
+	sameStoredPeerSealEvidence as samePeerEvidence,
+	sameStoredCreatorCloseEvidenceRecord as sameRecord,
 	type SigningDependencyObservation,
 	type SigningRetirementObservation,
 } from "@ts-drp/seal/internal/storage-port";

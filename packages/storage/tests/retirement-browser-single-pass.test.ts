@@ -2,7 +2,7 @@ import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 import { boundedRetirementAdmissionSteps, type RetirementAdmissionRequest } from "../src/internal/bounded-read.js";
 import { encodeGenerationRecordV1, encodeHeadRecordV1 } from "../src/codecs.js";
-import { AHE_BOUNDED_READ_LIMITS as limits, type GenerationRecord } from "../src/types.js";
+import { type GenerationRecord, AHE_BOUNDED_READ_LIMITS as limits } from "../src/types.js";
 import {
 	digestBlob,
 	digestClosure,

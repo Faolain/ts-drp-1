@@ -1,7 +1,7 @@
 import type { DurableIssuanceStore } from "@ts-drp/issuance-store";
 import type { FinalitySigner } from "@ts-drp/keychain/finality";
-import type { OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import type { DurableLiveJournalStore } from "@ts-drp/live-journal";
+import type { OwnedSigningRequest } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import type { CreatorCloseEvidenceStore } from "@ts-drp/seal/internal/creator-close-intent";
 import type { SealStorePort } from "@ts-drp/seal/internal/storage-port";
 import type {

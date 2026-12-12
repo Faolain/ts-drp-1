@@ -1,7 +1,6 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 
 import { ExactBytesMemo } from "./internal/exact-bytes-memo.js";
-
 import {
 	copyClosure,
 	hasSharedBacking,

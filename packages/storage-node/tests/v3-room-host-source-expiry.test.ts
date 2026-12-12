@@ -3,8 +3,8 @@ import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import type * as Live from "@ts-drp/node/v3-live";
 import { creatorSourceExpiryFields } from "@ts-drp/protocol-v3/internal/creator-source-expiry";
 import {
-	withAuthoredSourceExpirySigningRequest,
 	type OwnedSigningRequest,
+	withAuthoredSourceExpirySigningRequest,
 } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

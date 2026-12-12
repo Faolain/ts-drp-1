@@ -12,9 +12,9 @@ import { observeCanonicalCalls } from "@ts-drp/canonical/instrumentation";
 import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
 import {
 	durableIssuancePruningMaintenanceForStore,
-	ISSUANCE_RETIREMENT_LIMITS,
 	type DurableIssuanceRecoveryCensus,
 	type DurableIssuanceRecoveryCensusCurrentProbe,
+	ISSUANCE_RETIREMENT_LIMITS,
 } from "@ts-drp/issuance-store/maintenance";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

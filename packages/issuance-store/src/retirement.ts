@@ -18,7 +18,6 @@ import {
 	copyDurableIssuanceBytes,
 	copyDurableIssueScope,
 	copySettlementPlan,
-	settlementSourceContextsForEntries,
 	copySettlementPlanEffect,
 	createDurableIssuanceFailure,
 	DurableIssuanceInvalidArgumentError,
@@ -30,6 +29,7 @@ import {
 	settlementEntryNamesOwnRow,
 	settlementEntrySourceRoom,
 	settlementReplacementLastLogicalTimeFromPreimage,
+	settlementSourceContextsForEntries,
 } from "./contract.js";
 import { potentialEntryCharge } from "./potential-entry-width.js";
 import { durablePreimageHeader } from "./preimage-header.js";
@@ -43,8 +43,8 @@ import {
 	SETTLEMENT_HAND_BACK_LIMITS,
 	SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES,
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
-	type SettlementEntryHandBackReason,
 	SETTLEMENT_SOURCE_AUTHORITY_LIMITS,
+	type SettlementEntryHandBackReason,
 	type SettlementPlan,
 } from "./types.js";
 import {

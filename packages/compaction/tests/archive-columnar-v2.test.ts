@@ -54,7 +54,7 @@ import {
 } from "../src/index.js";
 import { verifyArchiveSegmentDigestIntegrity } from "../src/archive.js";
 import { buildMerkleTree, inclusionProof } from "../src/ct-merkle.js";
-import { deriveCloseSetHistoryCommitment, type CloseSetHistoryCommitmentInput } from "../src/history-commitment.js";
+import { type CloseSetHistoryCommitmentInput, deriveCloseSetHistoryCommitment } from "../src/history-commitment.js";
 import type { AccumulatorSnapshot, EpochVertex } from "../src/types.js";
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");

@@ -6,14 +6,14 @@ import {
 	clearIssuanceRetirementVerifiedOnce,
 	closeIssuanceRetirementProtectedRecords,
 	decodeIssuanceRetirementControl,
+	type DurableIssuanceRetirementControl,
 	encodeIssuanceRetirementControl,
 	issuanceRetirementBytesEqual,
+	issuanceRetirementCommitRows,
 	issuanceRetirementPreparationWithPlanRewrite,
+	type IssuanceRetirementRows,
 	issuanceRetirementVerificationCounts,
 	reconstructIssuanceRetirementSourceRows,
-	issuanceRetirementCommitRows,
-	type DurableIssuanceRetirementControl,
-	type IssuanceRetirementRows,
 } from "../src/retirement.js";
 import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 

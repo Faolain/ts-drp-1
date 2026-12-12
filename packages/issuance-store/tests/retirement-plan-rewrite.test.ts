@@ -1,23 +1,23 @@
-import { encodeCanonical, decodeCanonical, hashDomain } from "@ts-drp/canonical";
+import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
 import {
 	assertIssuanceRetirementPreparationRows,
 	closeIssuanceRetirementProtectedRecords,
-	encodeIssuanceRetirementControl,
 	decodeIssuanceRetirementControl,
-	issuanceRetirementCommitRows,
-	issuanceRetirementTransitionRows,
-	issuanceRetirementImage,
-	issuanceRetirementPreparationWithPlanRewrite,
-	issuanceRetirementPlanRewriteResourceForSizing,
-	reconstructIssuanceRetirementSourceRows,
-	settlementPlanPermitsAuthenticatedPruning,
 	type DurableIssuanceRetirementControl,
 	type DurableIssuanceRetirementPreparation,
+	encodeIssuanceRetirementControl,
+	issuanceRetirementCommitRows,
+	issuanceRetirementImage,
+	issuanceRetirementPlanRewriteResourceForSizing,
+	issuanceRetirementPreparationWithPlanRewrite,
 	type IssuanceRetirementRows,
+	issuanceRetirementTransitionRows,
+	reconstructIssuanceRetirementSourceRows,
+	settlementPlanPermitsAuthenticatedPruning,
 } from "../src/retirement.js";
 import { d109bCommit } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
-import { copySettlementPlan, cloneSettlementPlan, assertSettlementPlanProgressTransition } from "../src/contract.js";
+import { assertSettlementPlanProgressTransition, cloneSettlementPlan, copySettlementPlan } from "../src/contract.js";
 import { createEphemeralDurableIssuanceStore } from "../src/conformance.js";
 import { d109bIssue } from "../../../tests/fixtures/phase-6b/issuance-retention-contract.js";
 

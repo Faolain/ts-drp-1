@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import { nativeLocalSessionSchemaRows, nativeLocalSessionSchemaExtraRows } from "./local-session-lifetime.js";
+
+import { nativeLocalSessionSchemaExtraRows, nativeLocalSessionSchemaRows } from "./local-session-lifetime.js";
 import { isNodeRoomConnection, verifyNodeRoomDatabaseCatalog } from "./room-database.js";
 import { cachedStatement } from "./sqlite-statement-cache.js";
 

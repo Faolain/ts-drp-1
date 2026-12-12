@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+
 import { compareBytes, encodeCanonical, hashDomain } from "../../canonical/src/index.js";
 import {
+	authorizeBinaryAclV4,
+	authorizeBinaryAclV4Operation,
 	BINARY_ACL_V4_ROLE_ADMIN,
 	BINARY_ACL_V4_ROLE_FINALITY,
 	BINARY_ACL_V4_ROLE_REFEREE,
 	BINARY_ACL_V4_ROLE_WRITER,
-	authorizeBinaryAclV4,
-	authorizeBinaryAclV4Operation,
 	binaryAclV4Digest,
 	binaryAclV4ToLatchedAclV3,
 	decodeBinaryAclV4,
@@ -30,13 +31,13 @@ import {
 } from "../src/columnar-snapshot-v2.js";
 import { compactFrontiersDigest, decodeCompactFrontiers, encodeCompactFrontiers } from "../src/compact-frontiers.js";
 import {
-	type LatchedAclGroup,
-	type LatchedAclOperation,
-	type LatchedAclSnapshot,
 	authorizeLatchedAclOperation,
 	authorizeLatchedApplicationWrite,
 	authorizeLatchedEnvelopeAuthor,
 	deriveNextLatchedSignerSet,
+	type LatchedAclGroup,
+	type LatchedAclOperation,
+	type LatchedAclSnapshot,
 	openCanonicalLatchedAclSnapshot,
 } from "../src/latched-acl.js";
 

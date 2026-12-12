@@ -9,20 +9,20 @@ import {
 import { canonicalValuesEqual, canonicalWidth, decodeCanonicalExactness } from "@ts-drp/canonical/exact";
 import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import {
-	canonicalPrimitiveResourceForSizing,
-	canonicalBytesResourceForSizing,
 	canonicalArrayResourcesForSizing,
+	canonicalBytesResourceForSizing,
+	canonicalPrimitiveResourceForSizing,
 	canonicalRecordResourceForSizing,
 	type CanonicalResourceFootprint,
 } from "@ts-drp/canonical/resource";
-import { createCanonicalEncodingCapture, type CanonicalEncodingCaptureValue } from "@ts-drp/canonical/encoding-capture";
+import { type CanonicalEncodingCaptureValue, createCanonicalEncodingCapture } from "@ts-drp/canonical/encoding-capture";
 
 import { LIVE_JOURNAL_RETIREMENT_LIMITS } from "./limits.js";
 import { captureLiveJournalInput, captureLiveJournalUnsignedSuccessorInput } from "./contract.js";
 import type {
-	LiveJournalFailureKind,
 	LiveJournalClosedMembershipReadInput,
 	LiveJournalClosedMembershipReadResult,
+	LiveJournalFailureKind,
 	LiveJournalRetirementControl,
 	LiveJournalRetirementControlRead,
 	LiveJournalRetirementDrainPlan,

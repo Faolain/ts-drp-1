@@ -1,7 +1,7 @@
 import type { ResolvedBlueprintBytes, TrustedBlueprintCatalog } from "@ts-drp/blueprint-catalog";
 import {
-	withAuthoredOperationSigningRequest,
 	type OwnedSigningRequest,
+	withAuthoredOperationSigningRequest,
 } from "@ts-drp/protocol-v3/internal/owned-signing-request";
 import { CanonicalEncodingError, compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import {
@@ -16,8 +16,8 @@ import { openCanonicalDecodeScope } from "@ts-drp/canonical/decode-scope";
 import {
 	type AccumulatorSnapshot,
 	type ArchiveLimits,
-	type ClosedEpochArchive,
 	CausalityIndex,
+	type ClosedEpochArchive,
 	CompactMerkleAccumulator,
 	deriveCloseSetHistoryCommitment,
 	type EpochVertex,
@@ -44,12 +44,12 @@ import {
 	type DurableIssueScope,
 	type DurableIssueSignContext,
 	type DurableOutboxPageInput,
+	type DurableOutboxPublicationTransitionInput,
 	MAXIMUM_DURABLE_ISSUE_BATCH_COMMITS,
 	normalizeSettlementSourceAuthorities,
-	SETTLEMENT_SOURCE_AUTHORITY_DOMAIN,
-	type DurableOutboxPublicationTransitionInput,
 	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
 	SETTLEMENT_REPLACEMENT_MAX_INTENTS,
+	SETTLEMENT_SOURCE_AUTHORITY_DOMAIN,
 	settlementEntryNamesOwnRow,
 	settlementEntryNamesRow,
 	settlementEntrySourceRoom,
@@ -65,27 +65,27 @@ import {
 	durableIssuanceLineageConsumed,
 	durableIssuanceLineagesEqual,
 	durableIssuancePruningMaintenanceForStore,
-	durableIssuanceSequenceBlocksForStore,
 	type DurableIssuancePruningReceipt,
 	type DurableIssuanceRetirementControl,
+	durableIssuanceSequenceBlocksForStore,
 	encodeIssuanceRetirementControl,
 	findCoveringGapRange,
 	ISSUANCE_RETIREMENT_LIMITS,
-	SEQUENCE_BLOCK_DEFAULT_SIZE,
-	SEQUENCE_BLOCK_MAX_UNSAVED_ROWS,
+	issuanceOrdinaryFinishingCapacityWidths,
+	issuancePotentialSourceCustody,
+	issuanceRetirementAllows,
+	issuanceRetirementFloor,
+	issuanceRetirementPlanRewriteResourceForSizing,
 	type IssuanceRetirementRows,
+	issuanceSettlementPlanStorageByteLength,
 	type IssuanceUnsignedContinuationJob,
 	issuanceUnsignedContinuationWidths,
 	issuanceUnsignedPostimageWidths,
-	issuanceSettlementPlanStorageByteLength,
-	issuanceUnsignedSuccessorFenceWidths,
 	issuanceUnsignedSuccessorFenceRevisionDeltas,
-	issuanceOrdinaryFinishingCapacityWidths,
-	issuanceRetirementAllows,
-	issuanceRetirementPlanRewriteResourceForSizing,
-	issuancePotentialSourceCustody,
+	issuanceUnsignedSuccessorFenceWidths,
+	SEQUENCE_BLOCK_DEFAULT_SIZE,
+	SEQUENCE_BLOCK_MAX_UNSAVED_ROWS,
 	settlementPlanPermitsAuthenticatedPruning,
-	issuanceRetirementFloor,
 } from "@ts-drp/issuance-store/maintenance";
 import {
 	type DurableLiveJournalStore,
@@ -145,8 +145,8 @@ import {
 } from "@ts-drp/protocol-v3/internal/received-vertex-authentication";
 import {
 	CREATOR_SOURCE_EXPIRY_HEAD_DOMAIN,
-	creatorSourceExpiryDigest,
 	creatorReplacedSourceFields,
+	creatorSourceExpiryDigest,
 	creatorSourceExpiryFields,
 	openCreatorSourceAuthorReceiptAuthor,
 	verifyCreatorSourceExpiryReceipt,
@@ -172,8 +172,8 @@ import {
 } from "@ts-drp/protocol-v3/room-parameters";
 import { settlementProfileFor } from "@ts-drp/protocol-v3/settlement-profile";
 import {
-	createCreatorSealActor,
 	acquireCreatorSigningDependenciesForPreparation,
+	createCreatorSealActor,
 	type CreatorSigningDependencyPreparation,
 	type CreatorSigningDependencyRead,
 	type CreatorSigningRecoveryOwner,
@@ -239,8 +239,6 @@ import {
 } from "./internal/shared-room-read-reservation.js";
 import {
 	bindCreatorLiveClose,
-	deriveCreatorAuthorSettlementFrontier,
-	releaseCreatorCloseHeaderCustody,
 	type CreatorCloseGraph,
 	type CreatorIssuanceClosePreview,
 	type CreatorIssuanceMaintenanceAdmission,
@@ -248,9 +246,11 @@ import {
 	type CreatorPostAdoptionCensusSizing,
 	type CreatorPostAdoptionSettlementSizing,
 	type CreatorRoomSettlementPreview,
-	type V3CreatorCloseRegistration,
+	deriveCreatorAuthorSettlementFrontier,
 	inspectHead,
 	issuanceCapacityRefusalOf,
+	releaseCreatorCloseHeaderCustody,
+	type V3CreatorCloseRegistration,
 } from "./creator-close.js";
 import { planClosedEpochCleanup, planClosedEpochRoleCleanup } from "./internal/closed-epoch-cleanup.js";
 import { inspectCreatorClosedCutSuccessorBinding } from "@ts-drp/protocol-v3/creator-close";
@@ -259,45 +259,45 @@ import { createDeferredSeedRunner } from "./internal/deferred-seed.js";
 import {
 	encodeCreatorCloseMembership,
 	openCreatorCloseMembership,
-	rewriteCreatorCloseMembershipWitnesses,
 	recordClosedMembershipAtCurrentImage,
+	rewriteCreatorCloseMembershipWitnesses,
 } from "./internal/creator-close-membership.js";
 import {
 	encodeReceivedCloseMembership,
 	openReceivedCloseMembership,
-	verifyReceivedClosedJournalAuthority,
 	type ReceivedCloseAuthorityRecords,
+	verifyReceivedClosedJournalAuthority,
 } from "./internal/creator-received-close-membership.js";
 import type { CreatorPendingClassificationCustodyInput } from "./internal/creator-adoption-recover.js";
 import {
+	captureCreatorReplacedSourceResolution,
+	captureCreatorSourceCompletion,
+	captureCreatorSourceContext,
+	captureCreatorSourceExpiry,
 	CREATOR_SETTLEMENT_RETAINED_FENCE_RESERVE,
 	creatorSourceCustodyGeometryForSizing,
-	captureCreatorSourceContext,
-	openCreatorSourceCustody,
-	resolveCreatorSourceCustody,
-	captureCreatorSourceCompletion,
-	openCreatorSourceCompletion,
-	captureCreatorSourceExpiry,
-	openCreatorSourceExpiry,
-	captureCreatorReplacedSourceResolution,
+	type CreatorSourceCustodyIdentity,
 	openCreatorReplacedSourceResolution,
 	openCreatorSourceAuthority,
+	openCreatorSourceCompletion,
+	openCreatorSourceCustody,
+	openCreatorSourceExpiry,
+	resolveCreatorSourceCustody,
 	type VerifiedCreatorSourceCustody,
-	type CreatorSourceCustodyIdentity,
 } from "./internal/creator-source-custody.js";
 import type {
 	CreatorClosedRollbackProofAccounting,
-	CreatorSnapshotRetirementReconstructionRequest,
 	CreatorOrdinaryIssuanceSuffixForSizing,
 	CreatorOrdinarySourceCapture,
+	CreatorSnapshotRetirementReconstructionRequest,
 } from "./internal/creator-closed-rollback-data.js";
 import {
 	consumeCreatorRecoverySourceRetirement,
-	creatorClosedRollbackRefusalDiagnostic,
 	createCreatorClosedRollbackProofAccounting,
-	resolveCreatorOrdinarySourceCapture,
-	readCreatorOrdinaryPreimageCapacityForSizing,
+	creatorClosedRollbackRefusalDiagnostic,
 	readCreatorOrdinaryCapturedJournalReplay,
+	readCreatorOrdinaryPreimageCapacityForSizing,
+	resolveCreatorOrdinarySourceCapture,
 } from "./internal/creator-closed-rollback-data.js";
 import { installCreatorRecipientResolver } from "./internal/creator-recipient-provenance.js";
 import { sameCreatorRoomHead } from "./internal/creator-room-head.js";
@@ -315,31 +315,31 @@ import {
 	captureCreatorMemberFrontier,
 	openCreatorMemberFrontier,
 	openVerifiedCreatorHistoricalIssuance,
+	resolveCreatorCheckpointAttachment,
 	resolveCreatorMemberFrontier,
 	resolveVerifiedCreatorHistoricalIssuance,
+	resolveVerifiedHistoricalSettlementFrontiers,
 	resolveVerifiedHistoricalSourceAcl,
 	resolveVerifiedHistoricalSourceContext,
 	resolveVerifiedHistoricalSourceFrontier,
-	resolveVerifiedHistoricalSettlementFrontiers,
-	resolveCreatorCheckpointAttachment,
 	type VerifiedCreatorCheckpointAttachment,
 	type VerifiedCreatorHistoricalIssuance,
 	type VerifiedCreatorMemberFrontier,
 } from "./internal/creator-transition-advance.js";
 import {
 	acceptCreatorCloseRecoveryRetirement,
-	creatorApplicationControlOperationForSizing,
-	creatorAuthenticatedEpochVertexFields,
 	borrowCreatorCloseSigningDependencies,
 	captureCreatorCloseSigningRetirementOwners,
+	creatorApplicationControlOperationForSizing,
+	creatorAuthenticatedEpochVertexFields,
 	type CreatorCloseRuntimeReleaseCensus,
+	type CreatorOrdinaryApplicationControlCapture,
+	type CreatorOrdinaryApplicationControlFact,
+	type CreatorOrdinaryIssuanceCurrentDimensions,
 	type CreatorOrdinaryIssuanceRuntimeHold,
 	type CreatorOrdinaryIssuanceRuntimeLifetime,
 	type CreatorOrdinaryIssuanceRuntimeReadout,
-	type CreatorOrdinaryIssuanceCurrentDimensions,
 	type CreatorOrdinaryPreparedCapacityDimensions,
-	type CreatorOrdinaryApplicationControlCapture,
-	type CreatorOrdinaryApplicationControlFact,
 	type CreatorSettledLocalSource,
 	type CreatorSettledLocalSourceRead,
 	type CreatorSnapshotRecoveryCloseDependencyRead,
@@ -361,17 +361,17 @@ import { v3RoomRetentionOpener, type V3RoomRetirementSession } from "./internal/
 import { createRoomRetentionLedger, type RoomRetentionLedger } from "./internal/room-retention-ledger.js";
 import { deriveV3StableTopic } from "./internal/v3-topic.js";
 import {
-	snapshotParameterRecord,
 	V3_ROOM_PARAMETER_SCHEMA as PARAMETER_SCHEMA,
+	snapshotParameterRecord,
 } from "./internal/v3-room-parameters.js";
 import type { NodeRoomDeliveryRepairTracking } from "./room-network.js";
 import {
 	activeMoveTrace,
 	localMoveKey,
 	moveTraceClose,
-	moveTraceOpen,
 	moveTraced,
 	type MoveTraceMark,
+	moveTraceOpen,
 } from "./internal/move-trace.js";
 import { noteRoomOrderWork } from "./internal/room-order-work.js";
 import { classifyV3EnvelopeScope } from "./v3-envelope-scope.js";

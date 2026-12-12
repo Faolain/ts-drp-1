@@ -2,18 +2,18 @@ import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-
 import { canonicalValuesEqual, canonicalWidth } from "@ts-drp/canonical/exact";
 import { CompactMerkleAccumulator, merkleLeafHash, merkleNodeHash, verifyInclusion } from "@ts-drp/compaction";
 import {
-	digestBlob,
-	type ArchiveAppendDeclaration,
 	type ArchiveAppendCapacityBound,
+	type ArchiveAppendDeclaration,
+	type ArchiveArtifactRef,
 	type ArchiveCapacityDeclaration,
 	type ArchiveCapacityPromise,
-	type ArchiveArtifactRef,
 	type ArchiveIndexPosition,
 	type ArchivePreparedAppend,
 	type ArchiveStorage,
 	type ArchiveStorageCapacity,
 	type ArchiveStorageRead,
 	type ArchiveStorageStatus,
+	digestBlob,
 } from "@ts-drp/storage";
 import { snapshotQuarantineContract } from "@ts-drp/storage/snapshot-transfer";
 import { DatabaseSync } from "node:sqlite";

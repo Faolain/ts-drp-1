@@ -37,9 +37,9 @@ import {
 	openCreatorSuccessorTrust,
 } from "@ts-drp/protocol-v3/creator-close";
 import {
+	captureCreatorSnapshotRecoveryRoles,
 	capturePromotionBytes,
 	capturePromotionRecord,
-	captureCreatorSnapshotRecoveryRoles,
 	type PromotionSource,
 } from "@ts-drp/protocol-v3/internal/creator-forward-promotion";
 import { authorizeLatchedApplicationWrite, openCanonicalLatchedAclSnapshot } from "@ts-drp/protocol-v3/latched-acl";
@@ -54,8 +54,8 @@ import {
 	decodeHeadRecordV1,
 	digestBlob,
 	digestClosure,
-	encodeHeadRecordV1,
 	encodeGenerationRecordV1,
+	encodeHeadRecordV1,
 	type GenerationId,
 	type GenerationPageCursor,
 	type GenerationRecord,
@@ -96,8 +96,8 @@ import {
 import {
 	deriveCreatorAdoptionReferences,
 	deriveLegacyCreatorAdoptionReferences,
-	deriveReceivedCreatorTransitionCandidates as receivedTransitionClosure,
 	matchesCreatorAdoptionReferences,
+	deriveReceivedCreatorTransitionCandidates as receivedTransitionClosure,
 } from "./internal/creator-adoption-references.js";
 import { deriveCreatorCloseHistory, openCreatorCloseHistory } from "./internal/creator-close-history.js";
 import {
@@ -131,16 +131,16 @@ import {
 	verifiedCreatorSnapshotCatalog as verifiedCatalog,
 } from "./internal/creator-snapshot-data.js";
 import {
-	type CreatorSuccessorLiveMaterial,
 	assertEmptyReceiveOnlyIssuance,
+	type CreatorSuccessorLiveMaterial,
 	type CreatorSuccessorLiveSeed,
 	type CreatorSuccessorReopenInput,
 	type CreatorSuccessorReopenResult,
 	installCreatorSuccessorReopen,
 } from "./internal/creator-successor-live.js";
 import {
-	type CreatorSuccessorAuxiliaryMaterial,
 	captureCreatorSuccessorDepartedCarrier,
+	type CreatorSuccessorAuxiliaryMaterial,
 	type CreatorSuccessorDepartedCarrier,
 	type CreatorSuccessorDepartedScope,
 	receiveCreatorSuccessorDepartedCarrier,
@@ -157,15 +157,15 @@ import {
 	resolveCreatorForwardPromotion,
 	resolveVerifiedCreatorHistoricalIssuance,
 	uniqueCreatorTransitionCandidate,
-	type VerifiedCreatorForwardPromotion,
 	type VerifiedCreatorCheckpointAttachment,
+	type VerifiedCreatorForwardPromotion,
 } from "./internal/creator-transition-advance.js";
 import { createV3SnapshotTransferOwner } from "./snapshot-transfer.js";
 import {
 	CreatorRecoveryHoldUnavailable,
 	sealCreatorReceivedRecoveryReplay,
-	type V3PlaneHandle,
 	V3LocalLineageBehindFrontier,
+	type V3PlaneHandle,
 } from "./v3-live.js";
 import {
 	commitCreatorReceivedSpeculativeRecoveryPass,

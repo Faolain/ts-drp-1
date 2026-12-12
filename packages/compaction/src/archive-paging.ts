@@ -1,3 +1,4 @@
+import type { ArchiveContentRecord, ArchiveSchemaVersion } from "./archive-columnar.js";
 import {
 	type ArchiveLimits,
 	type ArchiveRecord,
@@ -5,7 +6,6 @@ import {
 	readArchiveSegmentWithDescriptor,
 	verifyAndDecodeArchiveIndexEntry,
 } from "./archive.js";
-import type { ArchiveContentRecord, ArchiveSchemaVersion } from "./archive-columnar.js";
 import { EMPTY_MERKLE_ROOT } from "./ct-merkle.js";
 import type { InclusionProof } from "./types.js";
 

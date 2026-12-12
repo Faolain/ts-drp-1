@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
+import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,8 +15,8 @@ import { anchorMaterial } from "../../../tests/fixtures/journal-anchor-read/mate
 import { createNodeDurableLiveJournalStore } from "../src/live-journal.js";
 import {
 	armDurableHostFault,
-	DurableHostUnknownOutcomeError,
 	durableHostStatistics,
+	DurableHostUnknownOutcomeError,
 	enableDurableHostTestControls,
 	openDurableJournalStore,
 	terminateDurableHost,

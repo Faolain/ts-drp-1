@@ -1,15 +1,16 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
 import { describe, expect, it } from "vitest";
+
+import type { SettlementPlan } from "../src/contract.js";
 import {
 	assertIssuanceRetirementPreparationRows,
 	closeIssuanceRetirementProtectedRecords,
+	type DurableIssuanceRetirementControl,
 	issuanceRetirementCommitRows,
 	issuanceRetirementFenceIsReleasable,
 	issuanceRetirementPreparationWithPlanRewrite,
-	type DurableIssuanceRetirementControl,
 	type IssuanceRetirementRows,
 } from "../src/retirement.js";
-import type { SettlementPlan } from "../src/contract.js";
 
 // Releasing a removed author's retained FENCE (FENCE-DESIGN.md candidate A; model
 // formal/removed-author-fence-release.qnt). The T9 shape: seq 0 join, seq 1 the

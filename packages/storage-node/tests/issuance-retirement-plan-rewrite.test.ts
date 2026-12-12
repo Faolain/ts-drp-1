@@ -11,12 +11,12 @@ import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-
 import {
 	closeIssuanceRetirementProtectedRecords,
 	durableIssuancePruningMaintenanceForStore,
+	encodeIssuanceRetirementControl,
 	ISSUANCE_RETIREMENT_LIMITS,
-	issuanceRetirementPreparationWithPlanRewrite,
 	issuanceRetirementCommitRows,
 	issuanceRetirementImage,
-	encodeIssuanceRetirementControl,
 	issuanceRetirementPlanRewriteResourceForSizing,
+	issuanceRetirementPreparationWithPlanRewrite,
 	reconstructIssuanceRetirementSourceRows,
 } from "@ts-drp/issuance-store/maintenance";
 import { createNodeDurableIssuanceStore } from "../src/issuance.js";

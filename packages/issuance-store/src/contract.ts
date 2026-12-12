@@ -1,6 +1,5 @@
 import { decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import { decodeCanonicalExactness, scanCanonicalFields } from "@ts-drp/canonical/exact";
-import { canonicalValuesEqual } from "@ts-drp/canonical/exact";
+import { canonicalValuesEqual, decodeCanonicalExactness, scanCanonicalFields } from "@ts-drp/canonical/exact";
 
 import { durablePreimageHeader } from "./preimage-header.js";
 import {
@@ -8,9 +7,9 @@ import {
 	MAXIMUM_DURABLE_ISSUE_BATCH_COMMITS,
 	SETTLEMENT_HAND_BACK_LIMITS,
 	SETTLEMENT_MEMBER_FRONTIER_MAX_BYTES,
+	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
 	SETTLEMENT_REPLACEMENT_MAX_INTENTS,
 	SETTLEMENT_SOURCE_AUTHORITY_LIMITS,
-	SETTLEMENT_REPLACEMENT_DIGEST_LIMITS,
 } from "./types.js";
 import type {
 	DurableIssuanceError,
@@ -21,18 +20,18 @@ import type {
 	DurableIssuedRecord,
 	DurableIssueScope,
 	DurableSignedEnvelope,
+	SettlementEntryHandBackReason,
 	SettlementHandBack,
 	SettlementHandBackKey,
-	SettlementEntryHandBackReason,
 	SettlementHandBackReason,
 	SettlementInheritance,
 	SettlementPlan,
 	SettlementPlanEntry,
 	SettlementReissueOrigin,
-	SettlementSourceAuthority,
-	SettlementSourceContext,
 	SettlementReplacementChunk,
 	SettlementReplacementProgress,
+	SettlementSourceAuthority,
+	SettlementSourceContext,
 } from "./types.js";
 
 type SettlementPlanEffect = NonNullable<DurableIssueCommit["planEffect"]>;

@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
 	ArchiveKeyRing,
 	type ArchiveMirrorLocalStore,
-	ArchiveMirrorRepairController,
 	type ArchiveMirrorRemotePeer,
+	ArchiveMirrorRepairController,
 	type ArchiveSegmentBlob,
 	buildArchiveSegmentAad,
 	commitEncryptedArchiveSegments,
