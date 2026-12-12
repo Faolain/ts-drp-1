@@ -41,6 +41,7 @@ it("isolates browser and timing checks on shard 1 and covers each file once acro
 	expect(history).toContain("- run: node scripts/test-protocol-v3-history.mjs");
 	const serial = [
 		"tests/app-rollover-rebase-chain-skip-native.part5.test.ts",
+		"tests/phase-6b-d110c-0c1f5b0u-room-runtime-red.test.ts",
 		"tests/protocol-v3-blueprint-conformance-0j-c.test.ts",
 		"tests/track-p2-a-authoring-emitter-lint-red.test.ts",
 		"tests/track-p2-c-control-selection-corrective-red.test.ts",
