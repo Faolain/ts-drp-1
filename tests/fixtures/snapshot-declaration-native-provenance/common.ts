@@ -43,8 +43,10 @@ export function fixture(): {
 		totalBytes: number;
 	};
 } {
+	// Exercise native UTF-8 conversion beyond the codec’s short ASCII fast paths.
+	const objectId = "native-provenance-" + "é".repeat(64);
 	const encoded = encodeSnapshotTransfer({
-		objectId: "native-provenance-valid",
+		objectId,
 		epoch: 1,
 		schemaVersion: 1,
 		anchor: "a".repeat(64),
@@ -62,7 +64,7 @@ export function fixture(): {
 		encoded,
 		declaration: {
 			scope: {
-				objectId: "native-provenance-valid",
+				objectId,
 				epoch: 1,
 				anchor: "a".repeat(64),
 				manifestDigest: encoded.manifestDigest,

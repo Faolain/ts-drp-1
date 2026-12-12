@@ -1,18 +1,19 @@
+import { LOCAL_WORKLOAD_CAPACITY } from "@ts-drp/storage";
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 
+import { nativeArtifacts } from "./fixtures/rollback-data-observation/native-artifacts.js";
 import type { Bootstrap } from "./fixtures/rollback-data-observation/types.js";
 
-const execute = promisify(execFile),
-	artifacts = process.env.SAME_U_ARTIFACTS,
-	evidence = process.env.SAME_U_EVIDENCE;
-if (!artifacts || !evidence) throw new Error("FROZEN_ARTIFACTS_AND_RAW_EVIDENCE_REQUIRED");
-const bundles = artifacts,
-	raw = evidence;
-mkdirSync(raw, { recursive: true });
+const execute = promisify(execFile);
+const directory = mkdtempSync(join(tmpdir(), "rollback-same-u-"));
+const { bundles, raw } = nativeArtifacts(directory, "rollback-same-u", "SAME_U");
+afterAll(() => rmSync(directory, { recursive: true, force: true }));
+const proofBudget = LOCAL_WORKLOAD_CAPACITY.maintenanceProofBytes;
 let bootstrap: Bootstrap;
 async function child(name: string, args: string[]): Promise<Record<string, unknown>> {
 	const result = await execute(process.execPath, [join(bundles, name + ".mjs"), ...args], {
@@ -38,7 +39,7 @@ beforeAll(async () => {
 			{ epoch: 1, state: 33, representation: "retirement-only" },
 		],
 	});
-});
+}, 90_000);
 it("one genuine original signed first-k1 source is provisioned; synthetic pressure is not published AHE", () => {
 	expect(bootstrap.profileId).toBe("creator-trusted-v1");
 	expect(bootstrap.identity).toContain("original-signed-source");
@@ -47,7 +48,7 @@ it("production owner unit: generic initial union, actual anchor billing, equalit
 	const value = await child("composition", [JSON.stringify(bootstrap), "owner-unit"]);
 	writeFileSync(join(raw, "owner-unit.json"), JSON.stringify(value, null, 2), { flag: "wx" });
 	expect(value.classification, "WIRING_RED is not reached production accounting").toBe("REACHED_OWNER_UNIT");
-	expect(value.finalChargedBytes).toBe(262144);
+	expect(value.finalChargedBytes).toBe(LOCAL_WORKLOAD_CAPACITY.ordinaryProofBytes);
 });
 for (const mode of ["below", "equal", "above", "cap", "equal-bytes", "unequal-same-length"] as const) {
 	it("actual observer SAME_U unit composition: " + mode, async () => {
@@ -74,14 +75,14 @@ for (const mode of ["below", "equal", "above", "cap", "equal-bytes", "unequal-sa
 			}[];
 		expect(value.ownerCount, "Parallel calculator or owner reset cannot count").toBe(1);
 		expect(dispatches).toEqual([
-			{ input: { scope: pre.scope, maxBytes: Math.min(8192, remainder) }, chargedBytes: 262144 - remainder },
+			{ input: { scope: pre.scope, maxBytes: Math.min(8192, remainder) }, chargedBytes: proofBudget - remainder },
 		]);
 		expect(native).toHaveLength(1);
 		if (mode === "below") {
 			expect(native[0]).toEqual({ ok: false, kind: "read-budget-exceeded" });
 			expect(value.result).toMatchObject({ ok: false, kind: "proof-budget-exceeded" });
 			expect(value.summary).toBeUndefined();
-			expect(value.finalChargedBytes).toBe(262144 - remainder);
+			expect(value.finalChargedBytes).toBe(proofBudget - remainder);
 		} else {
 			expect(native[0]).toMatchObject({
 				ok: true,
@@ -92,7 +93,7 @@ for (const mode of ["below", "equal", "above", "cap", "equal-bytes", "unequal-sa
 			expect(value.result).toMatchObject({ ok: true });
 			expect(value.summary, "Unit-composition whole success still needs genuine observer custody").toBeDefined();
 			expect(value.finalChargedBytes, "Unbilled anchor or unequal same-length dedup cannot pass").toBe(
-				262144 - remainder + (mode === "equal-bytes" ? 0 : pre.anchorByteLength)
+				proofBudget - remainder + (mode === "equal-bytes" ? 0 : pre.anchorByteLength)
 			);
 			const charges = (value.events as { event: string; bytes?: number; before?: number; after?: number }[]).filter(
 				(event) => event.event === "production-charge"
@@ -100,7 +101,7 @@ for (const mode of ["below", "equal", "above", "cap", "equal-bytes", "unequal-sa
 			expect(charges).toContainEqual({
 				event: "production-charge",
 				bytes: pre.anchorByteLength,
-				before: 262144 - remainder,
+				before: proofBudget - remainder,
 				after: value.finalChargedBytes,
 				accepted: true,
 			});

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- Fixture-selected positions follow actual-byte prerequisites; native callback inference is retained. */
 /* eslint-disable jsdoc/require-jsdoc -- Shared outer assertions; expected state never crosses into recovery. */
+import { AHE_BOUNDED_READ_LIMITS } from "@ts-drp/storage";
 import assert from "node:assert/strict";
 
 import type { Fault, TargetOracle } from "./types.js";
@@ -33,7 +34,7 @@ export function assertPresentPrecondition(
 		precondition.targets.map((t) => t.state),
 		states.slice(-2).reverse()
 	);
-	assert.ok(precondition.proofBytes <= 262144);
+	assert.ok(precondition.proofBytes <= AHE_BOUNDED_READ_LIMITS.maxUnionBytes);
 	assert.equal(precondition.rows, epochs === 0 ? 1 : 3);
 	if (epochs >= 2) {
 		assert.notEqual(precondition.targets[0]!.stateDigest, precondition.targets[1]!.stateDigest);
@@ -104,7 +105,13 @@ export function assertObservation(value: ObservationReport, expected: readonly T
 	}
 	assert.ok(value.native);
 	assert.equal(value.native.writes, 0);
-	assert.ok(value.native.modes.every((m) => m === "readonly" || m === "BEGIN"));
+	if (value.native.modes.length && value.native.modes[0] !== "readonly") {
+		// SQLite now holds one journal header reservation around the operation.
+		// Only that outer transaction takes a writer lock, and it always rolls back.
+		assert.equal(value.native.modes[0], "BEGIN IMMEDIATE");
+		assert.equal(value.native.terminals.at(-1), "ROLLBACK");
+		assert.ok(value.native.modes.slice(1).every((m) => m === "BEGIN"));
+	} else assert.ok(value.native.modes.every((m) => m === "readonly"));
 	assert.equal(value.native.terminals.length, value.native.modes.length);
 	if (fault === "none" && expected.length === 0)
 		assert.ok(

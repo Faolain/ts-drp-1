@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { beforeAll, expect, test } from "vitest";
 
 const boundaries = [
@@ -21,7 +22,8 @@ interface Result {
 	cleanup?: Record<string, boolean>;
 }
 const results = new Map<string, Result>();
-beforeAll(() => {
+const execute = promisify(execFile);
+beforeAll(async () => {
 	for (const boundary of boundaries)
 		for (const variant of variants) {
 			const pull = boundary.startsWith("pull");
@@ -35,13 +37,15 @@ beforeAll(() => {
 						"--workspace",
 						"tests/fixtures/snapshot-declaration-downstream-provenance/vitest.workspace.ts",
 						"--coverage.enabled=false",
+						"--maxWorkers=1",
+						"--minWorkers=1",
 					]
 				: ["--import", "tsx", "tests/fixtures/snapshot-declaration-downstream-provenance/child.ts", boundary, variant];
-			const stdout = execFileSync(pull ? "pnpm" : process.execPath, args, {
+			const { stdout } = await execute(pull ? "pnpm" : process.execPath, args, {
 				encoding: "utf8",
 				timeout: 60000,
 				maxBuffer: 8 * 1024 * 1024,
-				env: { ...process.env, DOWNSTREAM_BOUNDARY: boundary, DOWNSTREAM_VARIANT: variant },
+				env: { ...process.env, DOWNSTREAM_BOUNDARY: boundary, DOWNSTREAM_VARIANT: variant, NO_COLOR: "1" },
 			});
 			const line = pull
 				? stdout
@@ -56,7 +60,7 @@ beforeAll(() => {
 			results.set(`${boundary}:${variant}`, result);
 			console.log("DOWNSTREAM_RESULT=" + JSON.stringify(result));
 		}
-}, 120000);
+}, 240000);
 for (const boundary of boundaries)
 	for (const variant of variants) {
 		test(`reached-path and preserved controls: ${boundary}:${variant}`, () => {

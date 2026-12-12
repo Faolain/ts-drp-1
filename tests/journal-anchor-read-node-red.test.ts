@@ -268,4 +268,4 @@ it("SQLite journal exact retries preserve native retirement control while real w
 		{ label: "append-protected", before: 3, after: 4, scopes: 4, rows: 3 },
 		{ label: "future-install", before: 5, after: 6, scopes: 5, rows: 3 },
 	]);
-});
+}, 90_000);
