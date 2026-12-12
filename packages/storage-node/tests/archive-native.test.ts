@@ -82,7 +82,15 @@ afterEach(async () => {
 	for (const owner of owners.splice(0)) await owner.close();
 	for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true });
 });
-function append(expected: ArchiveIndexPosition, previous = new CompactMerkleAccumulator(), count = 2) {
+function append(
+	expected: ArchiveIndexPosition,
+	previous = new CompactMerkleAccumulator(),
+	count = 2
+): {
+	declaration: ArchiveAppendDeclaration;
+	artifacts: { ref: { kind: "index-entry"; digest: string; byteLength: number }; bytes: Uint8Array }[];
+	accumulator: CompactMerkleAccumulator;
+} {
 	const accumulator = CompactMerkleAccumulator.fromSnapshot(previous.snapshot());
 	const artifacts: Array<{ ref: { kind: "index-entry"; digest: string; byteLength: number }; bytes: Uint8Array }> = [],
 		entries = [];
@@ -211,7 +219,14 @@ test("native archive incremental promise refuses extra admission before effects 
 	expect(continued.committed.lastOrdinal).toBe(3);
 	expect((await owner.inspect()).storedArtifacts).toBe(8);
 });
-async function complete(owner: ArchiveStorage, plan: ReturnType<typeof append>) {
+async function complete(
+	owner: ArchiveStorage,
+	plan: ReturnType<typeof append>
+): Promise<{
+	begun: Awaited<ReturnType<ArchiveStorage["beginAppend"]>>;
+	prepared: Awaited<ReturnType<ArchiveStorage["prepareAppend"]>>;
+	committed: ArchiveIndexPosition;
+}> {
 	const begun = await owner.beginAppend(plan.declaration);
 	for (const artifact of plan.artifacts) await owner.writeArtifact({ intentDigest: begun.intentDigest, ...artifact });
 	const prepared = await owner.prepareAppend(begun.intentDigest);

@@ -980,7 +980,7 @@ export async function acquireNodeRoomSigningRetirement(
 	const objectId = input.objectId;
 	if (typeof objectId !== "string" || objectId.length === 0 || objectId.includes("\0"))
 		throw new TypeError("INVALID_SIGNING_ADDRESS");
-	return session.runWrite(async (database) => {
+	return session.runWrite((database) => {
 		const incarnation = readRoomSigningIncarnation(database, expectedIncarnation);
 		const captured = loadRawSigningImage(database, objectId, incarnation, recovery);
 		const writeControl = (actual: SqliteSigningImage, next: SigningRetirementControl, removedBytes = 0): void => {
@@ -994,7 +994,7 @@ export async function acquireNodeRoomSigningRetirement(
 			kind: "prepare" | "commit" | "abort",
 			proposed?: SigningRetirementPreparation
 		): Promise<SigningRetirementResult> =>
-			session.runWrite(async (writer) => {
+			session.runWrite((writer) => {
 				const actual = loadRawSigningImage(writer, objectId, incarnation, recovery);
 				try {
 					if (actual.digest !== captured.digest) return Object.freeze({ ok: false, reason: "REVALIDATION_REQUIRED" });
@@ -1036,7 +1036,7 @@ export async function acquireNodeRoomSigningRetirement(
 			kind: "begin" | "batch",
 			plan?: SigningEvidenceRetirementPlan | SigningSummaryRetirementPlan
 		): Promise<SigningRetirementResult> =>
-			session.runWrite(async (writer) => {
+			session.runWrite((writer) => {
 				const actual = loadRawSigningImage(writer, objectId, incarnation, recovery);
 				try {
 					if (actual.digest !== captured.digest) return Object.freeze({ ok: false, reason: "REVALIDATION_REQUIRED" });

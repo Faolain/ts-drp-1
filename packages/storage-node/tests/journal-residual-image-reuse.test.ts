@@ -272,7 +272,15 @@ async function drainingJournal(): Promise<DrainingTemplate & { filename: string;
 }
 
 /** One batch the way the creator's close drains (drainClosedJournalDetails): acquire and drain, then read back. */
-async function batch(store: Store, selector: Readonly<{ objectId: string }>) {
+async function batch(
+	store: Store,
+	selector: Readonly<{ objectId: string }>
+): Promise<{
+	control: journalModule.LiveJournalRetirementControl;
+	image: journalModule.LiveJournalRetirementImage;
+	rows: readonly Uint8Array[];
+	read: journalModule.LiveJournalRetirementImageObservation;
+}> {
 	const drain = must(await store.acquireRetirementControl(selector));
 	must(await drain.drainBatch());
 	await drain.release();

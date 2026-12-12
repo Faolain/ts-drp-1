@@ -195,8 +195,7 @@ test.each([false, true])(
 			throw Error("missing actual native signing observer");
 		const acquire = adapter.acquireSigningDependencyObservation;
 		let armed = false,
-			writerProgress = false,
-			writer: DatabaseSync | undefined;
+			writerProgress = false;
 		const events: string[] = [];
 		const observedEvidence = mintCreatorCloseEvidenceStore({
 			...adapter,
@@ -270,7 +269,7 @@ test.each([false, true])(
 			events.push("pure-verification");
 			return verify(...args);
 		});
-		writer = new DatabaseSync(file);
+		const writer = new DatabaseSync(file);
 		try {
 			writer.exec("PRAGMA busy_timeout=0");
 			armed = true;
@@ -428,9 +427,9 @@ test.each(["unchanged", "control", "callback-failure"] as const)(
 test("SQLite QC receipt abort rolls back the QC and keeps the exact vote retryable across reopen", async () => {
 	const file = await filename(),
 		prepared = prepareCreatorActorFixture();
-	let faultDatabase: DatabaseSync | undefined,
-		triggerInstalled = false;
-	const openActor = async (initialization: "create" | "reopen") => {
+	const fault: { database?: DatabaseSync } = {};
+	let triggerInstalled = false;
+	const openActor = async (initialization: "create" | "reopen"): Promise<NativeCreatorHarness> => {
 		const vote = await openNodeSealVoteStore({ filename: file, initialization });
 		const evidence = await openNodeSealEvidenceStore({ filename: file, initialization: "reopen" });
 		const signer = await createRecoverableFinalitySigner({ seed: new Uint8Array(32).fill(0x31) });
@@ -441,8 +440,8 @@ test("SQLite QC receipt abort rolls back the QC and keeps the exact vote retryab
 			signer: signer.signer,
 			storageIncarnation: vote.observation.incarnation,
 			onObservation: (event) => {
-				if (event.kind === "prepare_vote_committed" && !triggerInstalled && faultDatabase !== undefined) {
-					faultDatabase.exec(
+				if (event.kind === "prepare_vote_committed" && !triggerInstalled && fault.database !== undefined) {
+					fault.database.exec(
 						"CREATE TRIGGER fail_vote_receipt BEFORE UPDATE ON signing_rows WHEN NEW.family='voteOutbox' BEGIN SELECT RAISE(ABORT,'receipt crash'); END"
 					);
 					triggerInstalled = true;
@@ -459,7 +458,7 @@ test("SQLite QC receipt abort rolls back the QC and keeps the exact vote retryab
 	};
 	const first = await openActor("create"),
 		raw = new DatabaseSync(file);
-	faultDatabase = raw;
+	fault.database = raw;
 	try {
 		expect(await first.actor.close({ closeInput: prepared.closeInput })).toMatchObject({ ok: false });
 		expect(triggerInstalled).toBe(true);

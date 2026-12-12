@@ -906,7 +906,7 @@ describe("same-owner explicit readiness refresh custody", () => {
 			resolver,
 			releaseHold,
 			capacityRefusal,
-			run: () => refresh(registration, input, prior),
+			run: (): Promise<object | undefined> => refresh(registration, input, prior),
 		};
 	}
 	it("reopens a new complete proof for the exact hint and joins it before delivering a replacement", async () => {
@@ -1015,7 +1015,21 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 		};
 		visit(tree);
 		expect(matches).toHaveLength(1);
-		const make = () => {
+		type Commit = ReturnType<typeof vi.fn<() => boolean>>;
+		type Staged = { preparation: object; commit(): boolean };
+		const make = (): {
+			method(this: object, accounting: object): Promise<Staged | undefined>;
+			replaceNative(): void;
+			state: { alive: boolean; identity: object; native: { rows: object; control: null }; available: boolean };
+			child: object;
+			lifetime: object;
+			nativeChildren: Set<object>;
+			registration: object;
+			facts: { check(): void };
+			commit: Commit;
+			capture: ReturnType<typeof vi.fn<() => Promise<{ preparation: object; commit: Commit }>>>;
+			preparation: object;
+		} => {
 			const state = { alive: true, identity: {}, native: { rows: {}, control: null }, available: true };
 			const child = {},
 				lifetime = {},
@@ -1061,7 +1075,7 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 		};
 		const f = make(),
 			accounting = {},
-			staged = await f.method.call(f.lifetime, accounting);
+			staged = expectPresent(await f.method.call(f.lifetime, accounting));
 		expect(staged.preparation).toBe(f.preparation);
 		// ea4eb158: the capture's control parameter is DurableIssuanceRetirementControl | undefined;
 		// the producer normalizes an absent native control (null) to undefined.
@@ -1077,11 +1091,11 @@ describe("ordinary runtime candidate-free readiness producer", () => {
 		f.state.identity = {};
 		expect(staged.commit()).toBe(false);
 		const changed = make(),
-			pending = await changed.method.call(changed.lifetime, accounting);
+			pending = expectPresent(await changed.method.call(changed.lifetime, accounting));
 		changed.replaceNative();
 		expect(pending.commit()).toBe(false);
 		const released = make(),
-			captured = await released.method.call(released.lifetime, accounting);
+			captured = expectPresent(await released.method.call(released.lifetime, accounting));
 		released.state.alive = false;
 		expect(captured.commit()).toBe(false);
 		const missing = make();
@@ -1120,7 +1134,20 @@ describe("mandatory fence immutable source handoff", () => {
 		};
 		visit(tree);
 		expect(matches).toHaveLength(1);
-		const make = () => {
+		const make = (): {
+			events: string[];
+			hint: object;
+			proof: object;
+			unsignedBytes: Uint8Array;
+			state: {
+				planEffect: { kind: string };
+				receivedReceipt?: object;
+				input: { archive?: object; readOrdinaryApplicationResourceBound?(): void };
+			};
+			capture: ReturnType<typeof vi.fn<() => Promise<object | undefined>>>;
+			charge: ReturnType<typeof vi.fn<(...args: readonly unknown[]) => Promise<boolean>>>;
+			run(): Promise<{ ordinaryProofSource?: object; ordinaryTemplateReady: boolean }>;
+		} => {
 			const events: string[] = [],
 				hint = {},
 				proof = {},
@@ -1663,7 +1690,7 @@ function hiddenNativeOutboxFixture(kind: "pinned" | "covered" | "settled" | "mem
 	const code = ts.transpileModule(`${capture.getText(tree)}\n${loop[0].getText(tree)}\nreturn {rows, scopes};`, {
 		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 	}).outputText;
-	const run = () =>
+	const run = (): Promise<{ rows: typeof rows; scopes: typeof scopes }> =>
 		new Function(...Object.keys(withExactStandIns(bindings)), `return (async () => {${code}})();`)(
 			...Object.values(withExactStandIns(bindings))
 		);
@@ -1773,7 +1800,10 @@ describe("same adoption verification facts through original close custody", () =
 			journal = {},
 			trust = { objectId: "object", currentEpoch: 2, currentAnchorDigest: "anchor" };
 		const registry = new WeakMap<object, unknown>();
-		const make = () => {
+		const make = (): {
+			facts: { pending: Set<Promise<unknown>> };
+			lifetime: { verifyVertex(input: unknown): { digest: Uint8Array }; release(): Promise<void> };
+		} => {
 			const hold = {},
 				facts = {
 					kind: "full-census",
@@ -1831,7 +1861,19 @@ describe("same adoption verification facts through original close custody", () =
 		next.facts.extract(next.input);
 		const predecessorValidation = { vertexFacts: next.facts },
 			successorRuntime = { vertexFacts: next.facts };
-		const registration = (historicalIssuance: { vertexFacts: unknown }) => ({
+		const registration = (historicalIssuance: {
+			vertexFacts: unknown;
+		}): {
+			active: boolean;
+			historicalIssuance: { vertexFacts: unknown };
+			vertexFacts: unknown;
+			pendingIngress: Map<unknown, unknown>;
+			pendingIngressBytes: number;
+			networkNode: { unsubscribe(): void };
+			messageQueueManager: { close(): void };
+			queueId: string;
+			topic: string;
+		} => ({
 			active: true,
 			historicalIssuance,
 			vertexFacts: historicalIssuance.vertexFacts,

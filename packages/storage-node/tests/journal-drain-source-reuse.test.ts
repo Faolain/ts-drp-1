@@ -1,4 +1,9 @@
-import { journalRetirementDrainSourceCounts, journalRetirementFrameDigest } from "@ts-drp/live-journal";
+import {
+	journalRetirementDrainSourceCounts,
+	journalRetirementFrameDigest,
+	type LiveJournalRetirementControl,
+	type LiveJournalRetirementImage,
+} from "@ts-drp/live-journal";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -43,7 +48,18 @@ const digest = (value: unknown): string =>
 	Buffer.from(hashDomain("ts-drp/test-drain-source/v1", encodeCanonical(value))).toString("hex");
 const ROWS = 70;
 
-async function drainingJournal() {
+async function drainingJournal(): Promise<{
+	directory: string;
+	filename: string;
+	store: Store;
+	selector: { objectId: string };
+	expected: {
+		control: LiveJournalRetirementControl;
+		image: LiveJournalRetirementImage;
+		canonicalRows: readonly Uint8Array[];
+	};
+	items: number;
+}> {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-drain-source-reuse-"));
 	const filename = join(directory, "journal.sqlite");
 	const store = open(filename);

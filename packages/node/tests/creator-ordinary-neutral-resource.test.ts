@@ -188,12 +188,20 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 			return value(kernel.readPlacementGrowthBound(input.material));
 		},
 		{
-			createIncrementalProjection: (input: any) => {
+			createIncrementalProjection: (input: {
+				material: Parameters<typeof kernel.createPlacementGrowthProjection>[0] & { currentOperations: unknown[] };
+			}) => {
 				events.push("create");
 				expect(input.material).not.toHaveProperty("candidateOperation");
 				const projection = kernel.createPlacementGrowthProjection(input.material);
 				if (projection === undefined) return undefined;
-				const result: any = {
+				const result: {
+					advance(operations: unknown[]): boolean;
+					quote(operation: unknown): ReturnType<typeof value>;
+					quoteWithoutApplicationCandidate?(): ReturnType<typeof value>;
+					quoteWindow?: typeof projection.quoteWindow;
+					unowned?(): undefined;
+				} = {
 					advance: (operations: unknown[]) => {
 						events.push("advance");
 						return projection.advance(operations);
@@ -236,7 +244,13 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 			},
 		}
 	);
-	const capacity: { application: any; template: any; readiness?: any } = {
+	const capacity: {
+			application:
+				| { projection: Pick<NonNullable<ReturnType<typeof kernel.createPlacementGrowthProjection>>, "quoteWindow"> }
+				| undefined;
+			template: { delivered: boolean } | undefined;
+			readiness?: object;
+		} = {
 			application: undefined,
 			template: undefined,
 		},
@@ -274,10 +288,16 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 		chargedBytes: proof.accounting.chargedBytes,
 		unsignedBytes: unsigned,
 	};
-	let deliveredFacts: any;
+	type Delivery = { applicationResource: { candidateNoApplicationEffect?: boolean } };
+	type Capacity = {
+		knownCarriers: Uint8Array[];
+		unknownEncodedLengths: number[];
+		fullFutureProofEnvelopeByteLengths: number[];
+	};
+	let deliveredFacts: Delivery | undefined;
 	const api = execute<{
 		derive(facts: object, reader: object): unknown;
-		prepare(proof: object, bytes: Uint8Array, options: object): Promise<any>;
+		prepare(proof: object, bytes: Uint8Array, options: object): Promise<Capacity | undefined>;
 	}>(
 		`
 		${[
@@ -316,7 +336,7 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 				chargedBytes: proof.accounting.chargedBytes,
 			}),
 			creatorOrdinarySettlementCapacityFactsForSizing: (value: unknown) => value,
-			deriveCreatorOrdinaryFinishingCapacityForSizing: (value: unknown, _proof: unknown, bytes: Uint8Array) => {
+			deriveCreatorOrdinaryFinishingCapacityForSizing: (value: Delivery, _proof: unknown, bytes: Uint8Array) => {
 				deliveredFacts = value;
 				events.push("finishing");
 				return {
@@ -350,10 +370,10 @@ function fixture(control = true, version: "current" | "predecessor" = "current")
 		runtime,
 		unsigned,
 		api,
-		get deliveredFacts() {
+		get deliveredFacts(): Delivery | undefined {
 			return deliveredFacts;
 		},
-		run: () => api.prepare(proof, unsigned, { reader }),
+		run: (): Promise<Capacity | undefined> => api.prepare(proof, unsigned, { reader }),
 	};
 }
 
@@ -411,7 +431,11 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 		expect(f.capacity.application).toBeUndefined();
 	});
 	it("captures a finite local window without aliases, accessors or protocol authority and meters actual candidate bytes", () => {
-		const api = execute<any>(
+		const api = execute<{
+			capture(input: object): typeof limits | undefined;
+			usage(current: object, bytes: Uint8Array, suffix?: object): object | undefined;
+			fits(readiness: object, current: object, bytes: Uint8Array, limits: object, suffix?: object): boolean;
+		}>(
 			`${[
 				"creatorOrdinarySizingRecord",
 				"captureCreatorOrdinaryFinishingWindowLimitsForSizing",
@@ -449,7 +473,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			maxApplicationItems: 4096,
 			maxApplicationDepth: 8,
 		};
-		const captured = api.capture(limits);
+		const captured = expectPresent(api.capture(limits));
 		expect(captured).toEqual(limits);
 		expect(captured).not.toBe(limits);
 		expect(Object.isFrozen(captured)).toBe(true);
@@ -477,7 +501,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 		expect(invoked).toBe(false);
 		const preimage = new Uint8Array(256),
 			operation = encodeCanonical({ action: "placeBlock", id: "x", kind: "stone", x: 0, y: 0 });
-		const current: any = {
+		const current = {
 			runtime: { kind: "local-issuance", graphVersion: 3, epochBytes: 256 },
 			parameters: { maxEpochVertices: 8192, maxEpochBytes: 8388608 },
 			currentEpochVertexCount: 3,
@@ -488,7 +512,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 				exactCanonicalOperationBytes: operation,
 				exactCanonicalEpochVertexBytes: new Uint8Array(192),
 			},
-			pendingIngress: { roots: [] },
+			pendingIngress: { roots: [] as Uint8Array[] },
 		};
 		const window = {
 			declaredLimits: captured,
@@ -587,7 +611,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			graphVersion: 3,
 			exactCanonicalApplicationOperationBytes: operation,
 		};
-		current.runtime.issuanceScope = { author: "a".repeat(64) };
+		Object.assign(current.runtime, { issuanceScope: { author: "a".repeat(64) } });
 		expect(api.usage(current, preimage, suffix)).toMatchObject({
 			localRows: 4,
 			receivedRows: 0,
@@ -610,7 +634,10 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			expect(f.events).toContain("unchanged");
 			expect(f.events).not.toContain("window");
 			expect(
-				f.capacity.application.projection.quoteWindow({ maxAdditionalActions: 2, maxAdditionalOperationBytes: 1024 })
+				expectPresent(f.capacity.application).projection.quoteWindow({
+					maxAdditionalActions: 2,
+					maxAdditionalOperationBytes: 1024,
+				})
 			).toBeDefined();
 			for (const invalid of ["accessorWindow", "extraProjection"] as const) {
 				const refused = fixture(true, version);
@@ -725,10 +752,10 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 		for (const version of ["current", "predecessor"] as const) {
 			const f = fixture(true, version),
 				result = await f.run();
-			expect(result.knownCarriers).toEqual([f.unsigned]);
-			expect(result.unknownEncodedLengths).toEqual([64, 128]);
+			expect(expectPresent(result).knownCarriers).toEqual([f.unsigned]);
+			expect(expectPresent(result).unknownEncodedLengths).toEqual([64, 128]);
 			expect(f.proof.accounting.chargedBytes).toBe(64 + f.unsigned.byteLength + 64 + 128);
-			expect(f.deliveredFacts.applicationResource.candidateNoApplicationEffect).toBe(true);
+			expect(expectPresent(f.deliveredFacts).applicationResource.candidateNoApplicationEffect).toBe(true);
 			expect(f.events).toEqual(["check:1", "create", "unchanged", "finishing", "check:2", "commit"]);
 			// Finishing derivation runs provisionally before the complete final delivery check.
 			expect(f.events.indexOf("finishing")).toBeLessThan(f.events.indexOf("check:2"));
@@ -756,8 +783,8 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 				f.events.length = 0;
 				const result = await f.run();
 				expect(result).toBeDefined();
-				expect(result.knownCarriers).toEqual([f.unsigned]);
-				expect(f.deliveredFacts.applicationResource.candidateNoApplicationEffect).toBe(true);
+				expect(expectPresent(result).knownCarriers).toEqual([f.unsigned]);
+				expect(expectPresent(f.deliveredFacts).applicationResource.candidateNoApplicationEffect).toBe(true);
 				expect(f.events).toEqual([
 					`check:${attempt * 2 + 1}`,
 					"create",
@@ -843,13 +870,18 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 					candidate: { control: boolean };
 					blueprint: { maxItems: number; maxDepth: number; maxApplicationStateBytes: number };
 				};
-				sourceFacts: { material: { installedPromotionSource: null } };
-				proofFacts: { capture: { ahe: object; nativeIssuance: { rows: { lineages: never[]; plans: never[] } } } };
-				settlementCapacity: { successorFenceCount: number };
+				sourceFacts: { material: { installedPromotionSource: object | null } };
+				proofFacts: {
+					capture: {
+						ahe: { control?: object };
+						nativeIssuance: { rows: { lineages: { pendingUnsigned: object }[]; plans: never[] } };
+					};
+				};
+				settlementCapacity?: { successorFenceCount: number };
 				applicationResource: {
 					reader(): undefined;
 					value: { items: number; maxDepth: number; byteLength: number };
-					candidateNoApplicationEffect: boolean;
+					candidateNoApplicationEffect?: boolean;
 				};
 			} => ({
 				current: {
@@ -886,7 +918,7 @@ describe("explicit unchanged-APP numerical query (no operation authority)", () =
 			"plan",
 			"reader",
 		] as const) {
-			const f: any = make();
+			const f = make();
 			if (change === "evidence") delete f.applicationResource.candidateNoApplicationEffect;
 			if (change === "pending-count") f.current.runtime.pendingIngressCount = 1;
 			if (change === "pending-bytes") f.current.runtime.pendingIngressBytes = 1;

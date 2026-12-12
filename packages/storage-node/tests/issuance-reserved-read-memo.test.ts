@@ -8,7 +8,13 @@
 // answer is a private deep copy; reads outside a reservation are always full and each reservation starts
 // empty; no write lands while the memo lives, and writes between reservations are read by the next.
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import type { DurableIssuanceStore, DurableIssueCommit } from "@ts-drp/issuance-store";
+import type {
+	DurableIssuanceOutboxRecord,
+	DurableIssuanceStore,
+	DurableIssueCommit,
+	DurableLineage,
+	SettlementPlan,
+} from "@ts-drp/issuance-store";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,7 +87,12 @@ async function held<T>(store: DurableIssuanceStore, run: () => Promise<T>): Prom
 }
 
 /** Every read kind the dependency check makes, once each (two outbox pages). */
-async function readAll(store: DurableIssuanceStore) {
+async function readAll(store: DurableIssuanceStore): Promise<{
+	pages: (readonly DurableIssuanceOutboxRecord[])[];
+	issued: DurableIssueCommit | null;
+	plan: SettlementPlan | null;
+	lineage: DurableLineage;
+}> {
 	const first = await store.readOutboxPage({ afterKey: null, limit: 2 });
 	const last = required(first.at(-1));
 	const second = await store.readOutboxPage({

@@ -1133,6 +1133,14 @@ export class LocalSessionCatalog {
 					session.declareNativeFile(primary, family);
 					const release = session.reserveNativeHandle();
 					let connection: DatabaseSync | undefined;
+					const closeConnection = (): void => {
+						try {
+							connection?.close();
+						} catch (cleanup) {
+							session.fail(cleanup);
+							throw cleanup;
+						}
+					};
 					try {
 						connection = new DatabaseSync(sqliteFilename(primary, "reopen"));
 						enforceNativeLocalSessionFile(connection, primary, session, false);
@@ -1189,9 +1197,8 @@ export class LocalSessionCatalog {
 						session.assertCurrent();
 					} catch (primaryError) {
 						try {
-							connection?.close();
+							closeConnection();
 						} catch (cleanup) {
-							session.fail(cleanup);
 							throw new AggregateError([primaryError, cleanup], "terminal native census and close failed", {
 								cause: primaryError,
 							});
@@ -1207,12 +1214,7 @@ export class LocalSessionCatalog {
 						throw primaryError;
 					} finally {
 						if (connection !== undefined) {
-							try {
-								connection.close();
-							} catch (cleanup) {
-								session.fail(cleanup);
-								throw cleanup;
-							}
+							closeConnection();
 							release();
 						}
 					}

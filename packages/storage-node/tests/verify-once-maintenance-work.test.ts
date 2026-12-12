@@ -2,11 +2,14 @@ import type * as canonicalModule from "@ts-drp/canonical";
 import type * as exactModule from "@ts-drp/canonical/exact";
 import {
 	type AheRetirementPreparation,
+	type BlobDigest,
 	decodeAheRetirementControl,
 	digestBlob,
 	encodeAheRetirementControl,
+	type ExpectedHead,
 	parseGenerationId,
 	parseStorageObjectId,
+	type StorageObjectId,
 	type StoreResult,
 } from "@ts-drp/storage";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -75,7 +78,20 @@ function mustOk(result: Readonly<{ ok: boolean }>): void {
 }
 
 let fixtureSeed = 0;
-async function fixture() {
+type FixtureStore = ReturnType<typeof createSqliteAheDurableStore>;
+async function fixture(): Promise<{
+	store: FixtureStore;
+	raw: DatabaseSync;
+	objectId: StorageObjectId;
+	head: ExpectedHead;
+	blobs: { bytes: Uint8Array; digest: BlobDigest }[];
+	preparation: AheRetirementPreparation;
+	acquire: NonNullable<FixtureStore["acquireRetirementControl"]>;
+	image: NonNullable<FixtureStore["readRetirementImage"]>;
+	control: NonNullable<FixtureStore["readRetirementControl"]>;
+	controlRow(): Uint8Array;
+	dispose(): Promise<void>;
+}> {
 	const seed = ++fixtureSeed;
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-verify-once-"));
 	const filename = join(directory, "store.sqlite");

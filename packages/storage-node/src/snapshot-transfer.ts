@@ -2621,7 +2621,10 @@ export function createNodeSnapshotQuarantineStore(
 		sweepExpired,
 	});
 	if (roomMode) {
-		const roleInventoryOn = (db: DatabaseSync, objectId: string) => {
+		const roleInventoryOn = (
+			db: DatabaseSync,
+			objectId: string
+		): Pick<SnapshotRecoveryRoleInventory, "owner" | "scopes"> => {
 			const owner = ownerStatus(db);
 			if (owner.migration !== "ready") throw new RoomRetentionRefusal("RETENTION_STALE", "snapshot:migration");
 			const count = Number(
@@ -2705,7 +2708,7 @@ export function createNodeSnapshotQuarantineStore(
 			input: unknown
 		): Promise<SnapshotRetirementControlRead> => {
 			const objectId = snapshotRetirementContract.captureObject(input);
-			return roomSession.runWrite(async (db) => {
+			return roomSession.runWrite((db) => {
 				const captured = { control: readControl(objectId, db), image: nativeImage(objectId, false, db) };
 				if (captured.image.scopeCount === 0 && captured.control === null)
 					throw failure("incomplete", "snapshot retirement object is not installed");
@@ -2730,7 +2733,7 @@ export function createNodeSnapshotQuarantineStore(
 					control,
 					captured.image,
 					(next) =>
-						roomSession.runWrite(async (writer) => {
+						roomSession.runWrite((writer) => {
 							const actual = readControl(objectId, writer);
 							if (
 								actual === null ||

@@ -3433,6 +3433,7 @@ describe("closed membership synchronous validation and fresh delivery currency",
 				${declaration("closedNativeJournalScopes")}
 				${declaration("closedJournalMembershipPrefix")}
 				${declaration("prepareClosedJournalMembershipPrefix")}
+				${declaration("bindMethod")}
 				${declaration("collectSourceOwnedClosedJournalMembershipPrefixes")}
 				${declaration("joinSourceReleases")}
 				let aliasRevoked = false, aliasRelease, nominationSource, nominationTask;
@@ -11179,7 +11180,7 @@ describe("conservative CURRENT to FUTURE capacity envelope", () => {
 			expect(select(basis, forward)).toBe(false);
 		const originalRead = declaration("readProspectiveCreatorMaintenancePrefixesForSizing").replace(/\s+/g, " ");
 		expect(originalRead).toContain("memberships, syntax, conservativeCurrentFuture");
-		const readPrefixesAt = originalRead.indexOf("source!.readClosedJournalMembershipPrefixes()");
+		const readPrefixesAt = originalRead.indexOf("source.readClosedJournalMembershipPrefixes()");
 		const flagAt = originalRead.indexOf("const conservativeCurrentFuture");
 		expect(readPrefixesAt).toBeGreaterThanOrEqual(0);
 		expect(readPrefixesAt).toBeLessThan(flagAt);
@@ -15641,7 +15642,24 @@ describe("ordinary finishing journal scalar capacity affected controls", () => {
 		canonicalRowsBytes: number;
 		nativeImageBytes: number;
 	};
-	async function fixture(sql: boolean, count: number, oldMembership = 0) {
+	async function fixture(
+		sql: boolean,
+		count: number,
+		oldMembership = 0
+	): Promise<{
+		codec: { journalFutureAppendPostimageWidths: typeof journalFutureAppendPostimageWidths };
+		owner(input: Input): Capacity;
+		input: Input;
+		original: ReturnType<typeof journalFutureAppendPostimageWidths>;
+		local(sequence: number): LocalAppend;
+		install: Pick<
+			ReturnType<typeof anchorMaterial>["install"],
+			"objectId" | "exactCanonicalAnchorPreimageBytes" | "exactCanonicalParametersCarrierBytes"
+		>;
+		author: string;
+		count: number;
+		membershipByteLength: number;
+	}> {
 		const codec = await import("../../live-journal/src/retirement.js"),
 			canonical = await import("@ts-drp/canonical");
 		const path = new URL("../../live-journal/src/retirement.ts", import.meta.url);
@@ -19990,7 +20008,19 @@ describe("ordinary cold journal observation replacement affected controls", () =
 			}
 		);
 	}
-	function fixture(sql: boolean) {
+	function fixture(sql: boolean): {
+		scope: Scope;
+		other: Scope;
+		header(selected: Scope, next: number): Record<string, unknown>;
+		row(selected: Scope, sequence: number): Record<string, unknown>;
+		key(selected: Scope): (string | number)[];
+		table: string;
+		h(selected: Scope, next: number): Uint8Array;
+		r(selected: Scope, sequence: number): Uint8Array;
+		image(canonicalRows: readonly Uint8Array[]): Image;
+		prior: Image;
+		present: Image;
+	} {
 		const material = anchorMaterial(0),
 			scope = material.scope;
 		const parametersDigest = (decodeCanonical(material.bytes) as { parametersDigest: string }).parametersDigest;

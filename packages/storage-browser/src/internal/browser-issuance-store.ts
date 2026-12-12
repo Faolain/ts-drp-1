@@ -1352,13 +1352,12 @@ class BrowserIssuanceImplementation {
 		const reference = new WeakRef(basis),
 			transactionReference = new WeakRef(basis.transaction),
 			objectId = basis.objectId;
-		const implementation = this;
+		const check = (): Promise<boolean> =>
+			this.#trackRetirement(this.#checkRecoveryCensusCurrent(reference, transactionReference, objectId));
 		const probe: DurableIssuanceRecoveryCensusCurrentProbe = Object.freeze({
 			checkCurrent: function (this: DurableIssuanceRecoveryCensusCurrentProbe): Promise<boolean> {
 				if (this !== probe) return Promise.reject(invalid("native census probe is foreign"));
-				return implementation.#trackRetirement(
-					implementation.#checkRecoveryCensusCurrent(reference, transactionReference, objectId)
-				);
+				return check();
 			},
 		});
 		return probe;

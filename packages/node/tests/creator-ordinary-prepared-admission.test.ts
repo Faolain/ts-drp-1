@@ -297,7 +297,7 @@ describe("existing ordinary prepared-capacity DATA owner", () => {
 			).toBe(false);
 		}
 	});
-	function sameAuthorTwice() {
+	function sameAuthorTwice(): { f: ReturnType<typeof fixture>; current(): unknown } {
 		const f = fixture(),
 			two = Object.freeze({ ...f.vertex, hash: "two" });
 		f.registration.closeVertices.set("two", two);

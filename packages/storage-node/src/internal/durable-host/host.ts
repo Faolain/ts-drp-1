@@ -1309,7 +1309,7 @@ class DurableHost {
 	}
 
 	private build(handle: number, home: () => object | undefined, rows: ReplyMessage["rows"]): ImageFunction {
-		const host = this;
+		const probes = this.probes;
 		if (rows !== undefined && rows.fn === handle) {
 			const exact = rows.rows;
 			const owner = home();
@@ -1324,54 +1324,56 @@ class DurableHost {
 		if (this.probeCaptures.has(handle))
 			return function captureCurrentProbe(this: unknown, observation: unknown): unknown {
 				if (this !== home() || observation === null || typeof observation !== "object") return undefined;
-				const entry = host.probes.get(observation);
+				const entry = probes.get(observation);
 				if (entry === undefined) return undefined;
-				host.probes.delete(observation);
+				probes.delete(observation);
 				return sameImage(encodeImage(observation), entry.snapshot) ? entry.probe : undefined;
 			};
 		const turn = this.turns.has(handle),
 			close = this.closes.has(handle),
 			image = this.imageHandles.has(handle);
 		let closing: Promise<undefined> | undefined;
-		const remote = function (this: unknown, ...args: unknown[]): Promise<unknown> {
+		const invoke = (receiver: unknown, args: unknown[]): Promise<unknown> => {
 			// Row 260: a control read's release with no member call on its view in flight answers here.
-			const view = host.controlViews.get(handle);
-			if (view !== undefined && handle === view.release && host.dead === undefined && view.calls === 0)
-				return host.localRelease(view, this !== undefined && this === home());
+			const view = this.controlViews.get(handle);
+			if (view !== undefined && handle === view.release && this.dead === undefined && view.calls === 0)
+				return this.localRelease(view, receiver !== undefined && receiver === home());
 			// Route A: a granted hold's check answers success here; its release or the store's close drops grants first.
-			if (host.dead === undefined) {
-				if (host.grants.has(handle)) {
-					host.statistics.localChecks++;
+			if (this.dead === undefined) {
+				if (this.grants.has(handle)) {
+					this.statistics.localChecks++;
 					return Promise.resolve(undefined);
 				}
-				const granted = host.grantByRelease.get(handle);
-				if (granted !== undefined) host.ungrant(granted);
-				if (close) host.ungrantStore(host.storeOf.get(handle));
+				const granted = this.grantByRelease.get(handle);
+				if (granted !== undefined) this.ungrant(granted);
+				if (close) this.ungrantStore(this.storeOf.get(handle));
 				// Row 204: a snapshot probe's checkCurrent on its own probe object.
-				if (this !== undefined && this === home()) {
-					const local = host.localProbeCheck(handle);
+				if (receiver !== undefined && receiver === home()) {
+					const local = this.localProbeCheck(handle);
 					if (local !== undefined) return local;
 				}
 			}
 			const owner = home();
-			const self = owner !== undefined && this === owner;
-			const rowsState = self ? host.rowsStates.get(owner) : undefined;
-			const send = (): Promise<unknown> => host.invoke(handle, self, rowsState, args);
+			const self = owner !== undefined && receiver === owner;
+			const rowsState = self ? this.rowsStates.get(owner) : undefined;
+			const send = (): Promise<unknown> => this.invoke(handle, self, rowsState, args);
 			// Close is one stable promise per store; a native close failure (an idle connection's,
 			// rule C1) crosses as the close reply's error and rejects it, as the inline store's close does.
 			if (close) return (closing ??= send().then(() => undefined));
 			// Row 204: the image reader answers from the store's snapshot when it still answers (after the host turn);
 			// row 208: a pure read from the snapshot's memo.
 			const answer = image
-				? (): Promise<unknown> => host.localImage(handle, args[0]) ?? send()
-				: (): Promise<unknown> => host.localRead(handle, self, args) ?? send();
+				? (): Promise<unknown> => this.localImage(handle, args[0]) ?? send()
+				: (): Promise<unknown> => this.localRead(handle, self, args) ?? send();
 			if (turn) {
 				const wait = backgroundSliceTurn();
 				if (wait !== undefined) return wait.then(answer);
 			}
 			return answer();
 		};
-		return remote;
+		return function remote(this: unknown, ...args: unknown[]): Promise<unknown> {
+			return invoke(this, args);
+		};
 	}
 }
 

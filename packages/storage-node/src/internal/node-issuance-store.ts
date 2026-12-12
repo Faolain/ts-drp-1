@@ -606,6 +606,19 @@ function failure(
 	return createDurableIssuanceFailure(code, message);
 }
 
+function releaseIssueWriter(
+	release: (() => void) | undefined,
+	cleanup: unknown,
+	failure?: { operation: "issue" | "batch"; cause: unknown }
+): void {
+	release?.();
+	if (cleanup === undefined) return;
+	if (failure === undefined) throw cleanup;
+	throw new AggregateError([failure.cause, cleanup], `native ${failure.operation} and release failed`, {
+		cause: failure.cause,
+	});
+}
+
 function errorNumber(error: unknown): number | undefined {
 	if (typeof error !== "object" || error === null) return undefined;
 	const value = Reflect.get(error, "errcode");
@@ -3170,11 +3183,12 @@ class NodeIssuanceImplementation {
 		imageToken: object,
 		revision: string
 	): DurableIssuanceRecoveryCensusCurrentProbe {
-		const implementation = this;
+		const check = (): Promise<boolean> => this.#checkCensusCurrent(leaseToken, imageToken, revision);
+		const read = this.#readCarriedCensusBytes.bind(this, leaseToken, imageToken, revision);
 		const probe: DurableIssuanceRecoveryCensusCurrentProbe = Object.freeze({
 			checkCurrent: function (this: DurableIssuanceRecoveryCensusCurrentProbe): Promise<boolean> {
 				if (this !== probe) return Promise.reject(invalid("native census probe is foreign"));
-				return implementation.#checkCensusCurrent(leaseToken, imageToken, revision);
+				return check();
 			},
 			readCarriedExactBytes: function (
 				this: DurableIssuanceRecoveryCensusCurrentProbe,
@@ -3182,7 +3196,7 @@ class NodeIssuanceImplementation {
 				limits: DurableIssuanceRecoveryCensusCarryLimits
 			): Uint8Array | "exceeded" | undefined {
 				if (this !== probe) return undefined;
-				return implementation.#readCarriedCensusBytes(leaseToken, imageToken, revision, observation, limits);
+				return read(observation, limits);
 			},
 		});
 		return probe;
@@ -5334,11 +5348,7 @@ class NodeIssuanceImplementation {
 						cleanup =
 							cleanup === undefined ? error : new AggregateError([cleanup, error], "native issue release failed");
 					}
-				releaseWriter?.();
-				if (cleanup !== undefined)
-					throw primaryFailed
-						? new AggregateError([primary, cleanup], "native issue and release failed", { cause: primary })
-						: cleanup;
+				releaseIssueWriter(releaseWriter, cleanup, primaryFailed ? { operation: "issue", cause: primary } : undefined);
 			}
 		}
 	}
@@ -5671,8 +5681,8 @@ class NodeIssuanceImplementation {
 							cleanup === undefined ? error : new AggregateError([cleanup, error], "native issue release failed");
 					}
 				}
-				releaseWriter?.();
-				if (cleanup !== undefined && !primaryFailed) throw cleanup;
+				// An active-block issue preserves the original failure when both operations fail.
+				releaseIssueWriter(releaseWriter, primaryFailed ? undefined : cleanup);
 			}
 		}
 	}
@@ -6078,11 +6088,7 @@ class NodeIssuanceImplementation {
 						cleanup =
 							cleanup === undefined ? error : new AggregateError([cleanup, error], "native batch release failed");
 					}
-				releaseWriter?.();
-				if (cleanup !== undefined)
-					throw primaryFailed
-						? new AggregateError([primary, cleanup], "native batch and release failed", { cause: primary })
-						: cleanup;
+				releaseIssueWriter(releaseWriter, cleanup, primaryFailed ? { operation: "batch", cause: primary } : undefined);
 			}
 		}
 	}
@@ -8008,7 +8014,7 @@ export async function acquireNodeRoomIssuanceRetirement(
 	input: Readonly<{ objectId: string }>
 ): Promise<DurableIssuanceRetirementControlRead> {
 	const objectId = captureIssuanceRetirementObject(input);
-	return session.runWrite(async (database) => {
+	return session.runWrite((database) => {
 		let control = readRetirementControl(database, objectId);
 		const rows = retirementRowsFull(database, objectId, ISSUANCE_RETIREMENT_LIMITS);
 		const image = issuanceRetirementImage(rows, objectId);
@@ -8021,7 +8027,7 @@ export async function acquireNodeRoomIssuanceRetirement(
 		}
 		const expected = encodeIssuanceRetirementControl(control);
 		return createIssuanceRetirementControlRead(control, image, (next) =>
-			session.runWrite(async (writer) => {
+			session.runWrite((writer) => {
 				const live = readRetirementControl(writer, objectId);
 				const liveRows = retirementRowsFull(writer, objectId, ISSUANCE_RETIREMENT_LIMITS);
 				if (

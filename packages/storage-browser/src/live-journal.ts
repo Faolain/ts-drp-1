@@ -3485,11 +3485,13 @@ const journalRetentionSection: RoomRetentionSection = Object.freeze<RoomRetentio
 						return retentionStale("journal:transition");
 					}
 					const value = nativeRetirementRecord(committed);
-					return Object.freeze({
-						value,
-						digest: retentionValueDigest("retirementControls", objectId, value),
-						control: roomRetentionControlDigest(encodeJournalRetirementControl(committed)),
-					});
+					return Promise.resolve(
+						Object.freeze({
+							value,
+							digest: retentionValueDigest("retirementControls", objectId, value),
+							control: roomRetentionControlDigest(encodeJournalRetirementControl(committed)),
+						})
+					);
 				},
 				write: (target, writeBook) =>
 					session.run(async (writer) => {

@@ -628,7 +628,9 @@ export class SigningRetirementOwner {
 			}
 			throw primary;
 		}
-		const owner = this;
+		const isClosed = (): boolean => this.#closed;
+		const holds = this.#signingHolds;
+		const checkScope = this.#checkSigningScope.bind(this);
 		let released = false;
 		let resolveJoin!: () => void, rejectJoin!: (cause: unknown) => void;
 		const joined = new Promise<void>((resolve, reject) => {
@@ -642,24 +644,24 @@ export class SigningRetirementOwner {
 			incarnation: this.#incarnation,
 			async check() {
 				if (this !== admission) throw new TypeError("FOREIGN_SIGNING_ADMISSION");
-				if (released || owner.#closed) throw new Error("READ_RELEASED");
+				if (released || isClosed()) throw new Error("READ_RELEASED");
 				await held.check();
 			},
 			async checkSigningScope(input: Readonly<{ epoch: number; round: number; signerId: string }>) {
 				if (this !== admission) throw new TypeError("FOREIGN_SIGNING_ADMISSION");
-				if (released || owner.#closed) return { ok: false as const, reason: "READ_RELEASED" };
-				return owner.#checkSigningScope(held, objectId, input);
+				if (released || isClosed()) return { ok: false as const, reason: "READ_RELEASED" };
+				return checkScope(held, objectId, input);
 			},
 			release() {
 				if (this !== admission) return Promise.reject(new TypeError("FOREIGN_SIGNING_ADMISSION"));
 				released = true;
 				return (releaseTask ??= held.release().then(
 					() => {
-						owner.#signingHolds.delete(joined);
+						holds.delete(joined);
 						resolveJoin();
 					},
 					(cause) => {
-						owner.#signingHolds.delete(joined);
+						holds.delete(joined);
 						rejectJoin(cause);
 						throw cause;
 					}
@@ -836,8 +838,8 @@ export class SigningRetirementOwner {
 			throw new Error("SIGNING_DEPENDENCY_ADMISSION_REFUSED");
 		group.roles.add(role);
 		group.remaining++;
-		const owner = this,
-			admitted = group;
+		const isClosed = (): boolean => this.#closed;
+		const admitted = group;
 
 		const releaseSlot = (): Promise<void> => {
 			admitted.open = false;
@@ -852,7 +854,7 @@ export class SigningRetirementOwner {
 				)
 				.finally(() => {
 					admitted.capture = undefined;
-					if (owner.#sharedGroup === admitted) owner.#sharedGroup = undefined;
+					if (this.#sharedGroup === admitted) this.#sharedGroup = undefined;
 				}));
 		};
 		let observation: SigningRetirementObservation | undefined,
@@ -883,15 +885,15 @@ export class SigningRetirementOwner {
 		const pending = new Set<Promise<unknown>>();
 		const track = <T>(task: Promise<T>): Promise<T> => {
 			pending.add(task);
-			owner.#operations.add(task);
+			this.#operations.add(task);
 			void task.then(
 				() => {
 					pending.delete(task);
-					owner.#operations.delete(task);
+					this.#operations.delete(task);
 				},
 				() => {
 					pending.delete(task);
-					owner.#operations.delete(task);
+					this.#operations.delete(task);
 				}
 			);
 			return task;
@@ -901,7 +903,7 @@ export class SigningRetirementOwner {
 			action: () => Promise<SigningRetirementResult>
 		): Promise<SigningRetirementResult> => {
 			if (self !== child) return Promise.reject(new TypeError("FOREIGN_SIGNING_OBSERVATION"));
-			if (!live || owner.#closed) return Promise.resolve({ ok: false, reason: "READ_RELEASED" });
+			if (!live || isClosed()) return Promise.resolve({ ok: false, reason: "READ_RELEASED" });
 			if (admitted.remaining !== 1 || pending.size !== 0)
 				return Promise.resolve({ ok: false, reason: "READ_JOIN_REQUIRED" });
 			// Synchronous revocation prevents a sibling or new check from racing
@@ -917,23 +919,23 @@ export class SigningRetirementOwner {
 			logicalBytes: observation.logicalBytes,
 			readExactCanonicalRows: function () {
 				if (this !== child) throw new TypeError("FOREIGN_SIGNING_OBSERVATION");
-				if (!live || owner.#closed) throw new Error("READ_RELEASED");
+				if (!live || isClosed()) throw new Error("READ_RELEASED");
 				return Object.freeze(rows.map((bytes) => bytes.slice()));
 			},
 			readRetirementDataImage: function () {
 				if (this !== child) throw new TypeError("FOREIGN_SIGNING_OBSERVATION");
-				if (!live || owner.#closed) throw new Error("READ_RELEASED");
+				if (!live || isClosed()) throw new Error("READ_RELEASED");
 				const current = currentObservation();
 				if (current.readRetirementDataImage === undefined) throw new TypeError("missing retirement image reader");
 				return current.readRetirementDataImage();
 			},
 			check: function () {
 				if (this !== child) return Promise.reject(new TypeError("FOREIGN_SIGNING_OBSERVATION"));
-				if (!live || owner.#closed) return Promise.reject(new Error("READ_RELEASED"));
+				if (!live || isClosed()) return Promise.reject(new Error("READ_RELEASED"));
 				const task = Promise.resolve().then(async () => {
-					if (!live || owner.#closed) throw new Error("READ_RELEASED");
+					if (!live || isClosed()) throw new Error("READ_RELEASED");
 					await currentObservation().check();
-					if (!live || owner.#closed) throw new Error("READ_RELEASED");
+					if (!live || isClosed()) throw new Error("READ_RELEASED");
 				});
 				return track(task);
 			},
@@ -955,7 +957,7 @@ export class SigningRetirementOwner {
 							input: Readonly<{ epoch: number; round: number; signerId: string }>
 						): Promise<Readonly<{ ok: true } | { ok: false; reason: string }>> {
 							if (this !== child) return Promise.reject(new TypeError("FOREIGN_SIGNING_OBSERVATION"));
-							if (!live || owner.#closed) return Promise.resolve({ ok: false as const, reason: "READ_RELEASED" });
+							if (!live || isClosed()) return Promise.resolve({ ok: false as const, reason: "READ_RELEASED" });
 							return track(currentObservation().checkSigningScope(input));
 						},
 						prepareFence: function (value: SigningRetirementPreparation): Promise<SigningRetirementResult> {
@@ -1009,7 +1011,8 @@ export class SigningRetirementOwner {
 		}
 		let live = true,
 			used = false;
-		const owner = this;
+		const isClosed = (): boolean => this.#closed;
+		const checkScope = this.#checkSigningScope.bind(this);
 		let released: Promise<void> | undefined;
 		const release = (): Promise<void> => {
 			live = false;
@@ -1110,12 +1113,12 @@ export class SigningRetirementOwner {
 		const observation: SigningRetirementObservation = Object.freeze({
 			readRetirementDataImage: function () {
 				receiver(this);
-				if (!live || used || owner.#closed) throw new Error("READ_RELEASED");
+				if (!live || used || isClosed()) throw new Error("READ_RELEASED");
 				return captured.data;
 			},
 			readExactCanonicalRows: function () {
 				receiver(this);
-				if (!live || used || owner.#closed) throw new Error("READ_RELEASED");
+				if (!live || used || isClosed()) throw new Error("READ_RELEASED");
 				return captured.frames;
 			},
 			control: captured.control,
@@ -1132,7 +1135,7 @@ export class SigningRetirementOwner {
 			): Promise<Readonly<{ ok: true } | { ok: false; reason: string }>> {
 				receiver(this);
 				if (!live || used) return Object.freeze({ ok: false as const, reason: "READ_RELEASED" });
-				return owner.#checkSigningScope(held, objectId, input);
+				return checkScope(held, objectId, input);
 			},
 			release: function () {
 				receiver(this);
@@ -1585,12 +1588,14 @@ export function browserRoomSigningRetentionSection(databaseName: string, store?:
 							const width = canonicalWidth(["storageMeta", row.key, row], controlLimits);
 							if (logicalBytes - controlBytes - removedBytes + width > LIMITS.maxUnionBytes)
 								throw new RoomRetentionRefusal("RETENTION_CAPACITY", "signing:union");
-							return Object.freeze({
-								value: row,
-								digest: retentionValueDigest("storageMeta", row.key, row),
-								// The control frame exactly as the next read's image carries it.
-								control: roomRetentionControlDigest(encodeCanonical(["storageMeta", row.key, row], controlLimits)),
-							});
+							return Promise.resolve(
+								Object.freeze({
+									value: row,
+									digest: retentionValueDigest("storageMeta", row.key, row),
+									// The control frame exactly as the next read's image carries it.
+									control: roomRetentionControlDigest(encodeCanonical(["storageMeta", row.key, row], controlLimits)),
+								})
+							);
 						},
 						write: (target: RoomRetentionTarget, writeBook: RoomRetentionProofBook) =>
 							session.run(async (writer) => {

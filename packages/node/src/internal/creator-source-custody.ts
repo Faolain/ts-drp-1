@@ -535,14 +535,15 @@ export function openCreatorSourceAuthority(
 
 /** Exact inclusion is immutable historical DATA. It grants no current role,
  * native currency, or permission to collect a source with remaining consumers. */
-export async function openCreatorSourceCompletion(
+export function openCreatorSourceCompletion(
 	source: VerifiedCreatorSourceCustody,
 	context: SettlementSourceContext
 ): Promise<ReadonlySet<string> | undefined> {
 	try {
 		const identity = resolveCreatorSourceCustody(source);
 		const bytes = new Uint8Array(context.exactCanonicalContextBytes);
-		if (identity === undefined || compareBytes(hashDomain(DOMAIN, bytes), context.digest) !== 0) return undefined;
+		if (identity === undefined || compareBytes(hashDomain(DOMAIN, bytes), context.digest) !== 0)
+			return Promise.resolve(undefined);
 		const value = decodeCanonical(bytes, completionLimits);
 		if (
 			!isClosedDurableIssuanceRecord(value, [
@@ -563,7 +564,7 @@ export async function openCreatorSourceCompletion(
 			].every((field) => field instanceof Uint8Array) ||
 			compareBytes(bytes, encodeCanonical(value, completionLimits)) !== 0
 		)
-			return undefined;
+			return Promise.resolve(undefined);
 		const cutBytes = value.exactCanonicalCutValueBytes as Uint8Array;
 		const cut = decodeCanonical(cutBytes) as Record<string, unknown>;
 		const successor = (
@@ -580,15 +581,17 @@ export async function openCreatorSourceCompletion(
 			cut.epoch !== identity.trust.currentEpoch ||
 			cut.previousAnchor !== identity.trust.currentAnchorDigest
 		)
-			return undefined;
+			return Promise.resolve(undefined);
 		const parameters = decodeCanonical(identity.exactCanonicalParametersBytes) as Record<string, unknown>;
-		return openCreatorCloseMembershipSubset({
-			bytes: value.exactCanonicalMembershipSubsetBytes as Uint8Array,
-			exactCanonicalCutValueBytes: cutBytes,
-			maxEpochVertices: Number(parameters.maxEpochVertices),
-		});
+		return Promise.resolve(
+			openCreatorCloseMembershipSubset({
+				bytes: value.exactCanonicalMembershipSubsetBytes as Uint8Array,
+				exactCanonicalCutValueBytes: cutBytes,
+				maxEpochVertices: Number(parameters.maxEpochVertices),
+			})
+		);
 	} catch {
-		return undefined;
+		return Promise.resolve(undefined);
 	}
 }
 

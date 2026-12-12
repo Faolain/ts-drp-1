@@ -944,11 +944,13 @@ export const aheRetentionSection: RoomRetentionSection = Object.freeze<RoomReten
 					}
 					const value = { key: controlKey, record: encodeAheRetirementControl(next) };
 					composed = Object.freeze({ value, control: next });
-					return Object.freeze({
-						value,
-						digest: retentionValueDigest(PHASE_5C_STORAGE_META_STORE, controlKey, value),
-						control: roomRetentionControlDigest(value.record),
-					});
+					return Promise.resolve(
+						Object.freeze({
+							value,
+							digest: retentionValueDigest(PHASE_5C_STORAGE_META_STORE, controlKey, value),
+							control: roomRetentionControlDigest(value.record),
+						})
+					);
 				},
 				write: (target: RoomRetentionTarget, writeBook: RoomRetentionProofBook) =>
 					session.run(async (writer) => {

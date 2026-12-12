@@ -422,7 +422,7 @@ describe("readiness ingress hold: release on every path", () => {
 			const calls: string[] = [];
 			const handle = {};
 			const owner = {
-				holdIngressForReadiness: () => {
+				holdIngressForReadiness: (): Promise<(successful: boolean) => number> => {
 					calls.push("hold");
 					return Promise.resolve((successful: boolean): number => calls.push(`release:${successful}`));
 				},

@@ -1560,8 +1560,7 @@ function createSnapshotStoreOver(
 			return (async (): Promise<SnapshotRecoveryRoleReceipt> => {
 				let acquiredProtection: SnapshotRecoveryProtection | undefined;
 				let borrowed: BorrowedExclusion | undefined;
-				let primary: unknown;
-				let failed = false;
+				let outcome: { receipt: SnapshotRecoveryRoleReceipt; failed: false } | { primary: unknown; failed: true };
 				try {
 					if (exclusionScopes.length !== 0) {
 						const scopes = snapshotQuarantineContract.captureRecoveryRetirementScopes({
@@ -1579,7 +1578,7 @@ function createSnapshotStoreOver(
 						if (owner === undefined) throw failure("stale-scope", "snapshot backend exclusion is unavailable");
 						borrowed = owner.borrow();
 					}
-					return await schedule(async () => {
+					const result = await schedule(async () => {
 						await borrowed?.check();
 						const readImage = async (
 							transaction: IDBTransaction,
@@ -1823,27 +1822,26 @@ function createSnapshotStoreOver(
 							throw failure("storage-failed", "snapshot retirement native result is unavailable");
 						return receipt;
 					});
+					outcome = { receipt: result, failed: false };
 				} catch (error) {
-					primary = error;
-					failed = true;
-				} finally {
-					const releases = await Promise.allSettled([
-						...(borrowed === undefined ? [] : [borrowed.release()]),
-						...(acquiredProtection === undefined ? [] : [acquiredProtection.release()]),
-					]);
-					const causes = releases.flatMap((outcome) =>
-						outcome.status === "rejected" ? [outcome.reason as unknown] : []
-					);
-					if (failed && causes.length !== 0)
-						throw new AggregateError([primary, ...causes], "snapshot backend retirement cleanup failed", {
-							cause: primary,
-						});
-					if (failed) throw primary;
-					if (causes.length === 1) throw causes[0];
-					if (causes.length > 1)
-						throw new AggregateError(causes, "snapshot backend exclusion release failed", { cause: causes[0] });
+					outcome = { primary: error, failed: true };
 				}
-				throw primary;
+				const releases = await Promise.allSettled([
+					...(borrowed === undefined ? [] : [borrowed.release()]),
+					...(acquiredProtection === undefined ? [] : [acquiredProtection.release()]),
+				]);
+				const causes = releases.flatMap((outcome) =>
+					outcome.status === "rejected" ? [outcome.reason as unknown] : []
+				);
+				if (outcome.failed && causes.length !== 0)
+					throw new AggregateError([outcome.primary, ...causes], "snapshot backend retirement cleanup failed", {
+						cause: outcome.primary,
+					});
+				if (outcome.failed) throw outcome.primary;
+				if (causes.length === 1) throw causes[0];
+				if (causes.length > 1)
+					throw new AggregateError(causes, "snapshot backend exclusion release failed", { cause: causes[0] });
+				return outcome.receipt;
 			})();
 		});
 	const acquireRecoveryRead: SnapshotRecoveryStore<SnapshotVerificationReceipt>["acquireRecoveryRead"] = (
@@ -3131,11 +3129,13 @@ function createSnapshotStoreOver(
 				} catch {
 					return retentionStale("snapshot:transition");
 				}
-				return Object.freeze({
-					value: bytes,
-					digest: retentionValueDigest("retirementControls", objectId, bytes),
-					control: roomRetentionControlDigest(bytes),
-				});
+				return Promise.resolve(
+					Object.freeze({
+						value: bytes,
+						digest: retentionValueDigest("retirementControls", objectId, bytes),
+						control: roomRetentionControlDigest(bytes),
+					})
+				);
 			},
 			write: (target: RoomRetentionTarget, writeBook: RoomRetentionProofBook) =>
 				session.run(async (writer) => {

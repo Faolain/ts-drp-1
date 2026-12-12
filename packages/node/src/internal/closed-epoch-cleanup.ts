@@ -976,7 +976,7 @@ export async function createClosedEpochRetirementMetadataParticipant(
 	const preparation = input.preparation;
 	const acquire = input.acquire.bind(input);
 	const projectCompleted = input.projectCompleted?.bind(input);
-	const commitment = await releaseRetirementRead(input.initial, async () => {
+	const commitment = await releaseRetirementRead(input.initial, () => {
 		const captured =
 			input.durableCommitment ??
 			captureClosedEpochRetirementMetadataDomain(
@@ -1068,7 +1068,7 @@ function retirementEqual(left: unknown, right: unknown): boolean {
 function retirementRefusal(message: string): never {
 	throw new TypeError(`closed epoch retirement refused: ${message}`);
 }
-async function releaseRetirementRead<T>(read: { release(): Promise<void> }, action: () => Promise<T>): Promise<T> {
+async function releaseRetirementRead<T>(read: { release(): Promise<void> }, action: () => T | Promise<T>): Promise<T> {
 	let primary: unknown;
 	let failed = false;
 	let result: T | undefined;
@@ -1189,7 +1189,7 @@ export async function applyClosedEpochRetirementIntent(
 		control.nominee == null;
 	const readCoordinator = async (): Promise<AheRetirementControl> => {
 		const read = await acquireCoordinator();
-		return releaseRetirementRead(read, async () => {
+		return releaseRetirementRead(read, () => {
 			const control = captureAheRetirementControl(read.control);
 			if (
 				control.objectId !== preparation.head.objectId ||
@@ -1264,7 +1264,7 @@ export async function applyClosedEpochRetirementIntent(
 		participant: ClosedEpochRetirementParticipant
 	): Promise<ClosedEpochRetirementParticipantRead["phase"]> => {
 		const read = await participant.acquire(coordinator);
-		return releaseRetirementRead(read, async () => phaseOf(participant, read));
+		return releaseRetirementRead(read, () => phaseOf(participant, read));
 	};
 	const transition = async (
 		participant: ClosedEpochRetirementParticipant,
@@ -1298,7 +1298,7 @@ export async function applyClosedEpochRetirementIntent(
 			}
 		});
 		if (after.phase !== next || failed)
-			return releaseRetirementRead(after.read, async () => {
+			return releaseRetirementRead(after.read, () => {
 				if (failed) throw primary;
 				return retirementRefusal("native outcome is not exact new state");
 			});

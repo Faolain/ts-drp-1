@@ -12,9 +12,10 @@ export async function openSigningBackend(
 	input: Readonly<{ databaseName: string; onVersionChange?(): void }>,
 	room = false
 ): Promise<Readonly<{ database: IDBDatabase; incarnation: string; participant: SigningRetirementOwner }>> {
-	let database: IDBDatabase | undefined, participant: SigningRetirementOwner | undefined;
+	const connection: { database?: IDBDatabase } = {};
+	let participant: SigningRetirementOwner | undefined;
 	const onVersionChange = (): void => {
-		database?.close();
+		connection.database?.close();
 		void participant?.close().catch(() => {
 			/* Native versionchange already revoked the connection. */
 		});
@@ -22,9 +23,10 @@ export async function openSigningBackend(
 	};
 	// Room mode (slice 14a): the same version-6 signing stores inside a ready version-7
 	// room database, on the signing owner's own connection; never created or upgraded here.
-	database = room
+	const database = room
 		? await openBrowserRoomOwnerConnection(input.databaseName, "signing", onVersionChange)
 		: ((await openPhase2dInternalDatabase({ databaseName: input.databaseName }, onVersionChange)) as IDBDatabase);
+	connection.database = database;
 	let terminal: Promise<void> | undefined;
 	try {
 		const transaction = database.transaction(PHASE_5C_STORAGE_META_STORE, "readonly");

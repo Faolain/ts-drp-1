@@ -78,12 +78,21 @@ function must<T>(result: Readonly<{ ok: true; value: T }> | Readonly<{ ok: false
 }
 
 const ROWS = 6;
-async function journal() {
+type JournalStore = ReturnType<typeof createNodeDurableLiveJournalStore>;
+type RetirementStore = JournalStore & Required<Pick<JournalStore, "readRetirementImage" | "acquireRetirementControl">>;
+async function journal(): Promise<{
+	directory: string;
+	current: ReturnType<typeof anchorMaterial>;
+	selector: { objectId: string };
+	store: RetirementStore;
+	raw: DatabaseSync;
+	open(): RetirementStore;
+}> {
 	const directory = await mkdtemp(join(tmpdir(), "ts-drp-journal-image-once-"));
 	const primaryFilename = join(directory, "journal.sqlite");
 	const current = anchorMaterial(0),
 		selector = { objectId: current.scope.objectId };
-	const open = () => {
+	const open = (): RetirementStore => {
 		const store = createNodeDurableLiveJournalStore({ primaryFilename });
 		if (!store.readRetirementImage || !store.acquireRetirementControl)
 			throw new Error("journal retirement unavailable");

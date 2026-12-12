@@ -769,7 +769,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 		expect(originalCapture).toContain("reservedJournalPlan = journalNativeCarriers.length === 2");
 		const digest = "a".repeat(64),
 			base = {
-				kind: "v3-live-journal-retirement-control-2",
+				kind: "v3-live-journal-retirement-control-2" as const,
 				objectId: "room",
 				incarnation: digest,
 				revision: 2,
@@ -800,7 +800,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				revision: 3 + batches,
 				drain: { plan, cursor, batches, residualImageDigest: digest },
 			})),
-			native = controls.map((control) => encodeJournalRetirementNativeCarriers(control as any)),
+			native = controls.map((control) => encodeJournalRetirementNativeCarriers(control)),
 			planBytes = expectPresent(native[0].planBytes);
 		for (const sourceControl of [base, controls[0]]) {
 			const emitted: unknown[] = [],
@@ -836,7 +836,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			oldNative = encodeJournalRetirementNativeCarriers({
 				...controls[0],
 				drain: { ...controls[0].drain, plan: oldPlan },
-			} as any),
+			}),
 			book = createCreatorClosedRollbackProofAccounting([], true),
 			unknown = 74;
 		expect(book.chargeUnknownEncodedLength(unknown)).toBe(true);
@@ -880,7 +880,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 					exactCanonicalControlCarriers: [oldNative.controlBytes, oldNative.planBytes],
 					drainSource: { control: base, canonicalRows: [] },
 				},
-				[oldNative.controlBytes, encodeJournalRetirementNativeCarriers(base as any).controlBytes]
+				[oldNative.controlBytes, encodeJournalRetirementNativeCarriers(base).controlBytes]
 			)
 		).toBe(expectPresent(oldNative.planBytes).byteLength);
 		const footprint = (byteLength: number): { byteLength: number; items: number; maxDepth: number } => ({
@@ -1006,7 +1006,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 		const control = (
 			revision: number
 		): {
-			kind: string;
+			kind: "v3-live-journal-retirement-control-2";
 			objectId: string;
 			incarnation: string;
 			revision: number;
@@ -1026,8 +1026,8 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 		});
 		const prior = control(0),
 			current = control(1),
-			original = encodeJournalRetirementNativeCarriers(prior as any),
-			present = encodeJournalRetirementNativeCarriers(current as any),
+			original = encodeJournalRetirementNativeCarriers(prior),
+			present = encodeJournalRetirementNativeCarriers(current),
 			header = encodeCanonical(["scopes", ["room", 0], { fullHeaderPRE: new Uint8Array(4096) }]),
 			row = encodeCanonical([
 				"acceptedEntries",
@@ -1071,7 +1071,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			])
 		).toBe(expected);
 		const changed = control(2),
-			changedBytes = encodeJournalRetirementNativeCarriers(changed as any).controlBytes;
+			changedBytes = encodeJournalRetirementNativeCarriers(changed).controlBytes;
 		expect(
 			supplement({ ...journal, drainSource: { ...journal.drainSource, control: changed } }, [
 				header,
@@ -1257,7 +1257,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 			localIssuedCount: 0,
 			journal: { parametersBytes },
 		};
-		const facts: any = {
+		const facts = {
 			sourceFacts: {
 				identity,
 				runtimeCensusObservation: { bytes: oldObservation },
@@ -1443,14 +1443,16 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 		context.profileId = "creator-trusted-settlement-v1";
 		facts.current.runtime.profileId = context.profileId;
 		facts.current.successorFenceCount = 1;
-		facts.settlementCapacity = {
-			successorFenceCount: 1,
-			canonicalSuccessorFencePreimageByteLength: 512,
-			nativeControlRevisionDelta: 1,
-		};
+		Object.assign(facts, {
+			settlementCapacity: {
+				successorFenceCount: 1,
+				canonicalSuccessorFencePreimageByteLength: 512,
+				nativeControlRevisionDelta: 1,
+			},
+		});
 		window.limits = { ...policy, maxAdditionalLocalRows: 1 };
 		facts.current.candidate.control = true;
-		facts.current.runtime.issuanceScope = { author: "b".repeat(64) };
+		Object.assign(facts.current.runtime, { issuanceScope: { author: "b".repeat(64) } });
 		const suffix = {
 			additionalLocalVertices: 5,
 			applicationOperationCount: 1,
@@ -1519,7 +1521,7 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				(node) =>
 					ts.isVariableStatement(node) &&
 					node.declarationList.declarations.some(
-						(declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === "selectedWindow"
+						(declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === "windowOwner"
 					)
 			);
 		if (first < 0) throw Error("missing actual readiness publication");
@@ -1539,7 +1541,18 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				windowLimits = { maxAdditionalLocalRows: 5, maxAdditionalReceivedRows: 128 },
 				windowApplication = { byteLength: 10240, items: 4096, maxDepth: 8 };
 			const frame = { alive: true, headerConsumersRevoked: false, accounting: {} },
-				source: any = { identity, capacity: {} },
+				source: {
+					identity: object;
+					capacity: {
+						template?: object;
+						application?: object;
+						readiness?: {
+							sourceIdentity: object;
+							geometry: object;
+							window: { limits: typeof windowLimits; certificate?: object };
+						};
+					};
+				} = { identity, capacity: {} },
 				geometry = {};
 			const certificate = { ordinaryProofEnvelopeByteLength: 100, fullFutureProofEnvelopeByteLengths: [200] },
 				selected =
@@ -1602,9 +1615,10 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 				expect(events).toEqual(["select", "fresh-check", "commit"]);
 				expect(source.capacity.template).toBe(program);
 				expect(source.capacity.application).toBe(application);
-				expect(source.capacity.readiness.sourceIdentity).toBe(identity);
-				expect(source.capacity.readiness.geometry).toBe(geometry);
-				expect(source.capacity.readiness.window).toMatchObject({
+				const readiness = expectPresent(source.capacity.readiness);
+				expect(readiness.sourceIdentity).toBe(identity);
+				expect(readiness.geometry).toBe(geometry);
+				expect(readiness.window).toMatchObject({
 					declaredLimits: windowLimits,
 					application: windowApplication,
 					priorUnknownByteLength: 7,
@@ -1613,8 +1627,8 @@ describe("ordinary settlement finite capacity through existing owners (no proof 
 					acceptedPreimageBytes: 0,
 					acceptedEpochVertexBytes: 0,
 				});
-				expect(source.capacity.readiness.window.limits).toEqual(selected?.limits ?? windowLimits);
-				expect(source.capacity.readiness.window.certificate).toBe(selected?.certificate);
+				expect(readiness.window.limits).toEqual(selected?.limits ?? windowLimits);
+				expect(readiness.window.certificate).toBe(selected?.certificate);
 			}
 		}
 	});
@@ -2187,15 +2201,20 @@ describe("candidate-free complete ordinary window certificate", () => {
 		const program = compiler.finish(),
 			key = JSON.stringify([scope.objectId, 3, anchor]);
 		const calls = {
-			runtime: [] as any[],
-			journal: [] as any[],
-			currentJournal: [] as any[],
-			issuance: [] as any[],
+			runtime: [] as ProjectionRequest[],
+			journal: [] as JournalRequest[],
+			currentJournal: [] as Pick<
+				JournalRequest,
+				"maxAdditionalCurrentRows" | "canonicalPreimageByteLength" | "canonicalAuthorByteLength" | "futureRows"
+			>[],
+			issuance: [] as Parameters<typeof issuanceOrdinaryFinishingCapacityWidths>[0][],
 			evaluated: [] as Map<string, number>[],
 			declines: [] as unknown[],
 		};
 		type ProjectionRequest = {
+			maxIssuerDescriptors: number;
 			futureRows: {
+				issuerDescriptorGrowth: number;
 				localCount: number;
 				receivedCount: number;
 				receivedPreimageBytes: number;
@@ -2204,6 +2223,7 @@ describe("candidate-free complete ordinary window certificate", () => {
 			receivedPendingIngressByteLength?: number;
 		};
 		type JournalRequest = {
+			canonicalAuthorByteLength: number;
 			maxAdditionalCurrentRows: number;
 			futureRows: { receivedPreimageBytes: number };
 			canonicalPreimageByteLength: number;
@@ -2293,10 +2313,11 @@ describe("candidate-free complete ordinary window certificate", () => {
 				};
 			},
 		};
+		type JournalControl = { revision: number; sequence: number; active: null; completed?: object };
 		const observation = {
 			journal: {
-				control: null,
-				exactCanonicalControlCarriers: [],
+				control: null as JournalControl | null,
+				exactCanonicalControlCarriers: [] as Uint8Array[],
 				canonicalRows: [encodeCanonical(["old", 1])],
 				image: { scopeCount: 1, rowCount: 1, imageDigest: "journal" },
 			},
@@ -2367,7 +2388,7 @@ describe("candidate-free complete ordinary window certificate", () => {
 				profileId: "creator-trusted-settlement-v1",
 				snapshotChunkBytes: 131072,
 			},
-			preparedSigning: { rows: [], control: null },
+			preparedSigning: { rows: [] as Uint8Array[], control: null },
 			journalScopeKeys: [key],
 			sourceBasis: {
 				generationCount: 3,
@@ -2411,7 +2432,16 @@ describe("candidate-free complete ordinary window certificate", () => {
 			maxApplicationItems: 64,
 			maxApplicationDepth: 4,
 		};
-		const run = execute<(input: any) => any>(
+		const run = execute<
+			(input: object) =>
+				| {
+						ordinaryProofEnvelopeByteLength: number;
+						fullFutureProofEnvelopeByteLengths: readonly number[];
+						nativeUnknownByteLength: number;
+						runtimeUnknownByteLength: number;
+				  }
+				| undefined
+		>(
 			[
 				"creatorOrdinarySizingRecord",
 				"creatorOrdinaryFinishingLifetimeMaterialForSizing",
@@ -2462,7 +2492,7 @@ describe("candidate-free complete ordinary window certificate", () => {
 				CLOSED_RETIREMENT_BYTES: { maxBytes: CLOSED_OBSERVATION_CARRIER_CAP, maxItems: 65_536, maxDepth: 128 },
 			}
 		);
-		const input: any = {
+		const input = {
 			source: sourceFacts,
 			preparation,
 			observation,
@@ -2601,7 +2631,7 @@ describe("candidate-free complete ordinary window certificate", () => {
 		);
 		const preimageContext = geometry.canonicalPreimageByteLength - 65_536;
 		const old = encodeCanonical(f.input.observation.nativeIssuance.rows);
-		const certificate = f.run(f.input);
+		const certificate = expectPresent(f.run(f.input));
 		expect(certificate, JSON.stringify(f.calls.declines)).toBeDefined();
 		expect(f.calls.issuance[0].maxAdditionalCurrentPreimageBytes).toBe(32768 + 8 * preimageContext);
 		expect(f.calls.issuance[0].maxCanonicalPreimageByteLength).toBe(10000); // Existing independent leaf maximum.
@@ -2609,7 +2639,7 @@ describe("candidate-free complete ordinary window certificate", () => {
 		expect(encodeCanonical(f.input.observation.nativeIssuance.rows)).toEqual(old);
 		const broad = windowFixture(8, 0);
 		Object.assign(broad.input.limits, f.input.limits, { maxAdditionalOperationBytes: 72000 });
-		const originalRectangle = broad.run(broad.input);
+		const originalRectangle = expectPresent(broad.run(broad.input));
 		expect(originalRectangle).toBeDefined();
 		expect(broad.calls.issuance[0].maxAdditionalCurrentPreimageBytes).toBe(80000);
 		expect(certificate.ordinaryProofEnvelopeByteLength).toBeLessThan(originalRectangle.ordinaryProofEnvelopeByteLength);
@@ -2621,14 +2651,16 @@ describe("candidate-free complete ordinary window certificate", () => {
 			maxAdditionalOperationBytes: 512,
 		});
 		expect(mixed.run(mixed.input), JSON.stringify(mixed.calls.declines)).toBeDefined();
-		const received = mixed.calls.runtime.find((call) => call.receivedPendingIngressByteLength !== undefined).futureRows;
+		const received = expectPresent(
+			mixed.calls.runtime.find((call) => call.receivedPendingIngressByteLength !== undefined)
+		).futureRows;
 		expect(received.receivedPreimageBytes).toBe(512 + 3 * preimageContext);
 		expect(received.receivedEpochVertexBytes).toBe(512 + 3 * (geometry.canonicalEpochVertexByteLength - 65_536));
 	});
 	it("window certificate separates all-local prefix paging from received prefixes and derives the fence ceiling from enforced operation geometry", () => {
 		const f = windowFixture(),
 			before = encodeCanonical(f.input.limits),
-			certificate = f.run(f.input);
+			certificate = expectPresent(f.run(f.input));
 		const runtime = f.input.preparation.current.runtime;
 		const fenceCeiling = expectPresent(
 			creatorOrdinaryPreimageResourceGeometryForSizing({
@@ -2739,10 +2771,10 @@ describe("candidate-free complete ordinary window certificate", () => {
 				}
 			}
 		const baseline = windowFixture(),
-			before = baseline.run(baseline.input);
+			before = expectPresent(baseline.run(baseline.input));
 		const broadDeclaration = windowFixture();
 		broadDeclaration.input.limits.maxSuccessorFencePreimageByteLength = 16384;
-		const after = broadDeclaration.run(broadDeclaration.input);
+		const after = expectPresent(broadDeclaration.run(broadDeclaration.input));
 		expect(after, JSON.stringify(broadDeclaration.calls.declines)).toEqual(before);
 		const tooSmall = windowFixture();
 		tooSmall.input.limits.maxSuccessorFencePreimageByteLength = 1;
@@ -2754,12 +2786,12 @@ describe("candidate-free complete ordinary window certificate", () => {
 	});
 	it("window certificate separates current empty-ingress/local-issue geometry from complete future ingress/fence lifetimes", () => {
 		const baseline = windowFixture(),
-			before = baseline.run(baseline.input);
+			before = expectPresent(baseline.run(baseline.input));
 		expect(before, JSON.stringify(baseline.calls.declines)).toBeDefined();
 		const future = windowFixture();
 		future.input.limits.maxReceivedPendingIngressByteLength += 1000;
 		future.input.limits.maxSuccessorFencePreimageByteLength += 4096;
-		const after = future.run(future.input);
+		const after = expectPresent(future.run(future.input));
 		expect(after, JSON.stringify(future.calls.declines)).toBeDefined();
 		expect(after.ordinaryProofEnvelopeByteLength).toBe(before.ordinaryProofEnvelopeByteLength);
 		expect(after.nativeUnknownByteLength).toBe(before.nativeUnknownByteLength);
@@ -2772,7 +2804,7 @@ describe("candidate-free complete ordinary window certificate", () => {
 	});
 	it("window certificate keeps current ordinary journal reads separate from complete close/adopt geometry without shrinking finishing lifetimes", () => {
 		const baseline = windowFixture(),
-			before = baseline.run(baseline.input);
+			before = expectPresent(baseline.run(baseline.input));
 		expect(before, JSON.stringify(baseline.calls.declines)).toBeDefined();
 		expect(baseline.calls.currentJournal).toHaveLength(2);
 		for (const [index, current] of baseline.calls.currentJournal.entries()) {
@@ -2790,14 +2822,14 @@ describe("candidate-free complete ordinary window certificate", () => {
 		const future = windowFixture(),
 			futureOwner = future.input.geometry.journal.projection;
 		const quote = futureOwner.quote;
-		futureOwner.quote = (request: unknown): { canonicalRows: { byteLength: number } } => {
+		futureOwner.quote = (request): ReturnType<typeof quote> => {
 			const result = quote(request);
 			return {
 				...result,
 				canonicalRows: { ...result.canonicalRows, byteLength: result.canonicalRows.byteLength + 100_000 },
 			};
 		};
-		const after = future.run(future.input);
+		const after = expectPresent(future.run(future.input));
 		expect(after, JSON.stringify(future.calls.declines)).toBeDefined();
 		expect(after.ordinaryProofEnvelopeByteLength).toBe(before.ordinaryProofEnvelopeByteLength);
 		expect(after.fullFutureProofEnvelopeByteLengths[0]).toBe(before.fullFutureProofEnvelopeByteLengths[0] + 100_000);
@@ -2809,28 +2841,28 @@ describe("candidate-free complete ordinary window certificate", () => {
 		const current = windowFixture(),
 			currentOwner = current.input.geometry.journal.projection;
 		const quoteCurrent = currentOwner.quoteCurrent;
-		currentOwner.quoteCurrent = (request: unknown): { canonicalRows: { byteLength: number } } => {
+		currentOwner.quoteCurrent = (request): ReturnType<typeof quoteCurrent> => {
 			const result = quoteCurrent(request);
 			return {
 				...result,
 				canonicalRows: { ...result.canonicalRows, byteLength: result.canonicalRows.byteLength + 10_000 },
 			};
 		};
-		const enlarged = current.run(current.input);
+		const enlarged = expectPresent(current.run(current.input));
 		expect(enlarged, JSON.stringify(current.calls.declines)).toBeDefined();
 		expect(enlarged.ordinaryProofEnvelopeByteLength).toBe(before.ordinaryProofEnvelopeByteLength + 10_000);
 		expect(enlarged.fullFutureProofEnvelopeByteLengths).toEqual(before.fullFutureProofEnvelopeByteLengths);
 	});
 	it("window certificate keeps prior UNKNOWN/old resumable controls and protected growth in their original separate lifetimes", () => {
 		const f = windowFixture(0, 3),
-			before = f.run(f.input);
+			before = expectPresent(f.run(f.input));
 		expect(before, JSON.stringify(f.calls.declines)).toBeDefined();
 		expect(
 			f.calls.runtime.every((call) => call.maxIssuerDescriptors === 1 && call.futureRows.issuerDescriptorGrowth === 0)
 		).toBe(true);
 		const changed = windowFixture(0, 3);
 		changed.input.knownResourceTotals.unknownEncodedBytes += 200;
-		const after = changed.run(changed.input);
+		const after = expectPresent(changed.run(changed.input));
 		expect(after.ordinaryProofEnvelopeByteLength - before.ordinaryProofEnvelopeByteLength).toBe(200);
 		expect(after.fullFutureProofEnvelopeByteLengths).toEqual(
 			before.fullFutureProofEnvelopeByteLengths.map((width: number) => width + 200)
@@ -2841,7 +2873,7 @@ describe("candidate-free complete ordinary window certificate", () => {
 		changed.input.observation.journal.exactCanonicalControlCarriers = [encodeCanonical(oldControl)];
 		changed.input.geometry.journalObservationFields.control = resource;
 		changed.input.geometry.journalContextControlWidth = resource.byteLength;
-		const retained = changed.run(changed.input);
+		const retained = expectPresent(changed.run(changed.input));
 		expect(retained.ordinaryProofEnvelopeByteLength).toBeGreaterThan(after.ordinaryProofEnvelopeByteLength + 8192);
 		for (const parameters of changed.calls.evaluated.slice(-2)) {
 			expect(parameters.get("material.closeAdopt")).toBeGreaterThan(
@@ -2853,7 +2885,7 @@ describe("candidate-free complete ordinary window certificate", () => {
 	it("window certificate declines missing geometry, changed source/signing, exhausted counters and malformed/oversized budgets without effects", () => {
 		for (const change of [
 			(f: ReturnType<typeof windowFixture>): void => {
-				f.input.geometry.journal = undefined;
+				Object.assign(f.input.geometry, { journal: undefined });
 			},
 			(f: ReturnType<typeof windowFixture>): void => {
 				f.input.profile.sourceIdentity = {};
@@ -2940,10 +2972,10 @@ describe("candidate-free complete ordinary window certificate", () => {
 	it("selects a fully certified effective window only at the boundary, retaining OLD/UNKNOWN and coherent enforced aggregate caps", () => {
 		const f = windowFixture();
 		f.input.limits.maxAdditionalOperationBytes = 1000;
-		const declared = structuredClone(f.input.limits),
+		const declared: Record<string, number> = structuredClone(f.input.limits),
 			old = encodeCanonical(f.input.observation);
-		const upper = f.run(f.input),
-			base = f.run({ ...f.input, limits: { ...declared, maxAdditionalReceivedRows: 0 } });
+		const upper = expectPresent(f.run(f.input)),
+			base = expectPresent(f.run({ ...f.input, limits: { ...declared, maxAdditionalReceivedRows: 0 } }));
 		expect(upper).toBeDefined();
 		expect(base).toBeDefined();
 		const pressure =

@@ -2910,7 +2910,7 @@ export async function createV3RoomCreatorInviteMaterial(
 	});
 	const anchorDigest = hashDomain("ts-drp/epoch-anchor/v3", exactCanonicalGenesisAnchorPreimageBytes);
 	const detachedGenesisSignature = strictDetachedBytes(
-		lease === undefined
+		lease === undefined || ownedGenesis === undefined
 			? await signGenesisAnchorDigest(new Uint8Array(anchorDigest))
 			: await withAuthoredGenesisSigningRequest(
 					{
@@ -2920,7 +2920,7 @@ export async function createV3RoomCreatorInviteMaterial(
 						exactCanonicalLatchedAclBytes,
 						signerPublicKey: lease.signing.publicKeyBytes,
 					},
-					(request) => lease.signing.signGenesisRequest(request, ownedGenesis!.roomHeadAuthority as V3RoomHeadAuthority)
+					(request) => lease.signing.signGenesisRequest(request, ownedGenesis.roomHeadAuthority as V3RoomHeadAuthority)
 				),
 		"genesis anchor signature",
 		64
@@ -4343,13 +4343,13 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 	const lease = localSession.lease;
 	lease.assertCurrent();
 	const signing = lease.signing;
-	let owner!: LocalRoomAcquisitionOwner;
+
 	const control = Object.freeze({
 		selector: lease.selector,
 		retire: (): Promise<void> => {
-			if (owner.closeRoot === undefined)
-				return Promise.reject(new TypeError("v3 local room acquisition is not complete"));
-			if (lease.requiresAuthenticatedDisposition !== true) return lease.retire({ join: owner.closeRoot });
+			const join = owner.closeRoot;
+			if (join === undefined) return Promise.reject(new TypeError("v3 local room acquisition is not complete"));
+			if (lease.requiresAuthenticatedDisposition !== true) return lease.retire({ join });
 			if (owner.retireTask !== undefined) return owner.retireTask;
 			const task = (async (): Promise<void> => {
 				owner.assertCurrent();
@@ -4372,7 +4372,7 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 				let failed = false,
 					primary: unknown;
 				try {
-					await lease.retire({ join: owner.closeRoot!, disposition: request });
+					await lease.retire({ join, disposition: request });
 				} catch (cause) {
 					failed = true;
 					primary = cause;
@@ -4380,16 +4380,19 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 				} finally {
 					ownedLocalTerminalRequests.delete(request);
 					if (entry.admission !== undefined) ownedLocalTerminalAdmissions.delete(entry.admission);
-					try {
-						await proof.release();
-					} catch (cleanup) {
-						// Original admitted native reads/signing join.
-						if (failed)
-							throw new AggregateError([primary, cleanup], "terminal disposition and joined proof release failed", {
-								cause: primary,
-							});
-						throw cleanup;
-					}
+					const releaseProof = async (): Promise<void> => {
+						try {
+							await proof.release();
+						} catch (cleanup) {
+							// Original admitted native reads/signing join.
+							if (failed)
+								throw new AggregateError([primary, cleanup], "terminal disposition and joined proof release failed", {
+									cause: primary,
+								});
+							throw cleanup;
+						}
+					};
+					await releaseProof();
 				}
 			})();
 			owner.retireTask = task;
@@ -4399,7 +4402,7 @@ export async function createV3RoomSession<Projection extends V3RoomProjectionAut
 			return task;
 		},
 	});
-	owner = {
+	const owner: LocalRoomAcquisitionOwner = {
 		lease,
 		control,
 		closed: false,
@@ -5320,7 +5323,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// The own rows among them, by author sequence: a consumed hand-back record whose reissued row is
 	// here is delivered and leaves the backlog (settlementBacklogNow).
 	const creatorReachedOwnSequences = new Set<number>();
-	let noteCreatorReachedOwnRow: ((identity: string) => void) | undefined;
+
 	const markCreatorReached = (creatorRow: V3RoomAcceptedVertex): void => {
 		const pending = [hex(creatorRow.digest)];
 		for (let identity = pending.pop(); identity !== undefined; identity = pending.pop()) {
@@ -5330,7 +5333,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 			creatorReachedRows.add(identity);
 			if (reached.author === input.author) {
 				creatorReachedOwnSequences.add(reached.authorSequence);
-				noteCreatorReachedOwnRow?.(identity);
+				noteCreatorReachedOwnRow(identity);
 			}
 			pending.push(...reached.dependencies);
 		}
@@ -8699,7 +8702,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		for (const counted of [...uncountedLocalMoves.keys()]) if (counted < epoch) uncountedLocalMoves.delete(counted);
 		for (const [row, counted] of [...uncountedLocalRows]) if (counted.epoch < epoch) uncountedLocalRows.delete(row);
 	};
-	noteCreatorReachedOwnRow = (row: string): void => {
+	const noteCreatorReachedOwnRow = (row: string): void => {
 		const counted = uncountedLocalRows.get(row);
 		if (counted === undefined) return;
 		uncountedLocalRows.delete(row);

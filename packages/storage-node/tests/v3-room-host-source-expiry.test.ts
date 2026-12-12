@@ -41,7 +41,7 @@ afterEach(async () => {
 	for (const directory of directories) rmSync(directory, { recursive: true, force: true });
 	directories.clear();
 });
-async function session() {
+async function session(): ReturnType<ReturnType<typeof createNodeV3RoomStorageHost>["acquireLocalSession"]> {
 	const directory = mkdtempSync(join(tmpdir(), "source-expiry-host-"));
 	directories.add(directory);
 	const host = createNodeV3RoomStorageHost({

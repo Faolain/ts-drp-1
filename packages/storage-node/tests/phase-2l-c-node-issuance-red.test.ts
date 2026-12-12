@@ -364,12 +364,12 @@ describe("Node exact-held recovery census producer", () => {
 						payload: new Uint8Array(131_072),
 					}),
 				};
-				return {
+				return Promise.resolve({
 					...commit,
 					envelope,
 					issuedRecord: { ...commit.issuedRecord, envelope },
 					outboxEntry: { ...commit.outboxEntry, envelope },
-				};
+				});
 			});
 		} finally {
 			await store.close();
@@ -2473,7 +2473,17 @@ describe("R8 native unsigned phase codec widths", () => {
 				before.control ?? null,
 				intents.slice(1).map((intent, index) => ({ intent, ...(index === 1 ? { initializeProgress } : {}) }))
 			);
-			const actual = (image: Awaited<ReturnType<typeof read>>) => {
+			const actual = (
+				image: Awaited<ReturnType<typeof read>>
+			): {
+				rowCount: number;
+				canonicalRowBytes: number[];
+				canonicalRowsBytes: number;
+				encodedControlBytes: number;
+				nativeCensusBytes: number;
+				nativeImageBytes: number;
+				controlRevisionDelta: number;
+			} => {
 				if (!image.control) throw new Error("genuine native control missing");
 				const canonicalRowBytes = [
 					...image.rows.lineages,

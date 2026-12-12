@@ -6,57 +6,57 @@ import { getHeapSnapshot } from "node:v8";
 const [path] = process.argv.slice(2);
 assert.ok(path && globalThis.gc);
 class GridExclusiveOwner {
-	constructor() {
-		this.payload = new Uint8Array(128 * 1024);
-	}
+	payload = new Uint8Array(128 * 1024);
 }
 class GridSharedOwner {
+	payload;
+
 	constructor(payload) {
 		this.payload = payload;
 	}
 }
 class GridReleasedOwner {
-	constructor() {
-		this.payload = new Uint8Array(64 * 1024);
-	}
+	payload = new Uint8Array(64 * 1024);
 }
 class GridLiveWeakTarget {
-	constructor() {
-		this.payload = new Uint8Array(32 * 1024);
-	}
+	payload = new Uint8Array(32 * 1024);
 }
 class GridLiveKey {}
 class GridDeadKey {}
 class GridEphemeronValue {
-	constructor() {
-		this.payload = new Uint8Array(64 * 1024);
-	}
+	payload = new Uint8Array(64 * 1024);
 }
 class GridDeadEphemeronValue {
+	key;
+	payload = new Uint8Array(64 * 1024);
+
 	constructor(key) {
 		this.key = key;
-		this.payload = new Uint8Array(64 * 1024);
 	}
 }
-globalThis.gridHeapControl = {
-	exclusive: new GridExclusiveOwner(),
-	shared: (() => {
-		const bytes = new Uint8Array(256 * 1024);
-		return [new GridSharedOwner(bytes), new GridSharedOwner(bytes)];
-	})(),
-	...(() => {
-		const liveWeakTarget = new GridLiveWeakTarget();
-		const liveKey = new GridLiveKey();
-		const weakMap = new WeakMap([[liveKey, new GridEphemeronValue()]]);
-		const deadKey = new GridDeadKey();
-		weakMap.set(deadKey, new GridDeadEphemeronValue(deadKey));
-		return { liveWeakTarget, liveWeakRef: new WeakRef(liveWeakTarget), liveKey, weakMap };
-	})(),
-	weak: (() => {
-		const released = new GridReleasedOwner();
-		return new WeakRef(released);
-	})(),
-};
+
+// Return from the allocation frame before GC so locals cannot retain the dead key.
+function createHeapControl() {
+	const exclusive = new GridExclusiveOwner();
+	const bytes = new Uint8Array(256 * 1024);
+	const shared = [new GridSharedOwner(bytes), new GridSharedOwner(bytes)];
+	const liveWeakTarget = new GridLiveWeakTarget();
+	const liveKey = new GridLiveKey();
+	const weakMap = new WeakMap([[liveKey, new GridEphemeronValue()]]);
+	const deadKey = new GridDeadKey();
+	weakMap.set(deadKey, new GridDeadEphemeronValue(deadKey));
+	return {
+		exclusive,
+		shared,
+		liveWeakTarget,
+		liveWeakRef: new WeakRef(liveWeakTarget),
+		liveKey,
+		weakMap,
+		weak: new WeakRef(new GridReleasedOwner()),
+	};
+}
+
+globalThis.gridHeapControl = createHeapControl();
 for (let turn = 0; turn < 3; turn++) {
 	await new Promise((resolve) => setImmediate(resolve));
 	globalThis.gc();

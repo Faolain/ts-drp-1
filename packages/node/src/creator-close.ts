@@ -2776,9 +2776,11 @@ function creatorOrdinaryFinishingCapacityDimensions(
 			successorFenceCount === 0
 				? 0
 				: Math.max(
-						...postAdoption.flatMap((variant) =>
-							variant.nativeJobPhases!.map((phase) => phase.canonicalUnsignedVertexByteLength)
-						)
+						...postAdoption.flatMap((variant) => {
+							if (variant.nativeJobPhases === undefined)
+								throw new TypeError("creator native job phases are unavailable");
+							return variant.nativeJobPhases.map((phase) => phase.canonicalUnsignedVertexByteLength);
+						})
 					);
 		const runtime = registration.readOrdinaryRuntimeCapacityWidths({
 			scope: registration.issuanceScope,
@@ -3038,10 +3040,11 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 			// Membership/charges come from the complete held prospective fold,
 			// including the received candidate and prepared current continuation.
 			// Do not reserve all hypothetical future ordinary maxEpoch admissions.
+			const limits = input.archive.limits;
 			const measuredCurrent = measureArchiveAppendCapacityForSizing({
 				objectId: registration.currentTrust.objectId,
 				epoch: registration.currentTrust.currentEpoch,
-				limits: input.archive.limits,
+				limits,
 				records: material.commitment.closeSetEntries.map((row) => ({
 					ordinal: row.ordinal,
 					preimageByteLength: row.authenticatedCanonicalPreimageByteLength,
@@ -3052,7 +3055,7 @@ async function prepareCreatorIssuanceMaintenanceQuote(
 				measureArchiveAppendCapacityForSizing({
 					objectId: registration.currentTrust.objectId,
 					epoch: registration.currentTrust.currentEpoch + 1,
-					limits: input.archive!.limits,
+					limits,
 					// Completing the existing authenticated fence does not grant fresh
 					// ordinary capacity or create another self-perpetuating fence debt.
 					// The original settlement constructor has already refused unresolved
@@ -3271,15 +3274,18 @@ async function reconcileCreatorBoundedRecoveryMaintenance(
 		failed = true;
 		throw error;
 	} finally {
-		try {
-			await passes.release();
-		} catch (cleanup) {
-			if (failed)
-				throw new AggregateError([primary, cleanup], "creator bounded maintenance and joined release failed", {
-					cause: primary,
-				});
-			throw cleanup;
-		}
+		const releasePasses = async (): Promise<void> => {
+			try {
+				await passes.release();
+			} catch (cleanup) {
+				if (failed)
+					throw new AggregateError([primary, cleanup], "creator bounded maintenance and joined release failed", {
+						cause: primary,
+					});
+				throw cleanup;
+			}
+		};
+		await releasePasses();
 	}
 }
 
@@ -3926,9 +3932,11 @@ async function prepareCreatorOrdinaryIssuanceMaintenanceQuote(
 			successorFenceCount === 0
 				? 0
 				: Math.max(
-						...postAdoptionCensusSizing.flatMap((variant) =>
-							variant.nativeJobPhases!.map((phase) => phase.canonicalUnsignedVertexByteLength)
-						)
+						...postAdoptionCensusSizing.flatMap((variant) => {
+							if (variant.nativeJobPhases === undefined)
+								throw new TypeError("creator native job phases are unavailable");
+							return variant.nativeJobPhases.map((phase) => phase.canonicalUnsignedVertexByteLength);
+						})
 					);
 		const actualRuntime = proof.readRuntime();
 		const debtScopes = new Set(
@@ -4920,7 +4928,7 @@ export async function bindCreatorLiveClose(
 			const receivedReceipt = candidate.kind === "received-append" ? candidate.receipt : undefined;
 			const received =
 				receivedReceipt === undefined ? undefined : registration.readReceivedAppendCandidate(receivedReceipt);
-			const bytes = candidate.kind === "local-issuance" ? candidate.exactCanonicalUnsignedVertexBytes : received!.bytes;
+			const bytes = candidate.kind === "local-issuance" ? candidate.exactCanonicalUnsignedVertexBytes : received?.bytes;
 			const effect = candidate.kind === "local-issuance" ? candidate.planEffect : undefined;
 			if (
 				stopping ||
@@ -5254,7 +5262,9 @@ export async function bindCreatorLiveClose(
 									): Promise<Readonly<{ release(): Promise<void> }>> => {
 										if (stopping || releaseTask !== undefined)
 											throw new TypeError("creator issuance maintenance admission was revoked");
-										const reservation = await floorAuthority.acquireNativeReadReservation!({ scope: floorScope });
+										if (floorAuthority.acquireNativeReadReservation === undefined)
+											throw new TypeError("creator floor reservation is unavailable");
+										const reservation = await floorAuthority.acquireNativeReadReservation({ scope: floorScope });
 										try {
 											let actualBytes: Uint8Array;
 											const readFloorRetirementImage = Reflect.get(floorAuthority, "readRetirementImage") as
@@ -6503,12 +6513,13 @@ export async function bindCreatorLiveClose(
 					input.promotionContext === undefined
 				)
 					return Promise.reject(new TypeError("LOCAL_SESSION_DISPOSITION_SOURCE_UNAVAILABLE"));
+				const promotionContext = input.promotionContext;
 				const task = (async (): Promise<CreatorLocalSessionWithdrawal> => {
 					const hold = await registration.sealIssuanceMaintenanceDependencies();
 					if (hold === undefined) throw new TypeError("LOCAL_SESSION_DISPOSITION_CENSUS_UNAVAILABLE");
 					return acquireCreatorLocalSessionWithdrawal(
 						{
-							...input.promotionContext!,
+							...promotionContext,
 							objectId: registration.objectId,
 							store: registration.store,
 							snapshotStore: input.snapshotStore as CreatorClosedRollbackDataInput["snapshotStore"],

@@ -1,5 +1,10 @@
 import { encodeCanonical, hashDomain } from "@ts-drp/canonical";
-import type { DurableIssuanceStore, DurableIssueCommit, DurableIssueScope } from "@ts-drp/issuance-store";
+import type {
+	DurableIssuanceStore,
+	DurableIssueCommit,
+	DurableIssueScope,
+	SettlementPlan,
+} from "@ts-drp/issuance-store";
 import { nativeIssuanceSignAdmissionForStore } from "@ts-drp/issuance-store/maintenance";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -105,7 +110,7 @@ async function seed(store: DurableIssuanceStore): Promise<DurableIssueCommit> {
 	return commit;
 }
 
-function planFor(commit: DurableIssueCommit, revision: number) {
+function planFor(commit: DurableIssueCommit, revision: number): SettlementPlan {
 	const contextBytes = encodeCanonical({ historicalSource: "in-process-writer-contention" });
 	const context = {
 		digest: hashDomain("ts-drp/settlement-source-context/v1", contextBytes),

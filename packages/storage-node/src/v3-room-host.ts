@@ -712,7 +712,6 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 								initialization.kind === "reopen"
 							),
 			});
-			let bindingLease!: Parameters<typeof consumeOwnedLocalRoomBindingRequest>[1];
 			const lease = Object.freeze({
 				selector,
 				storageHost,
@@ -722,7 +721,7 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 				requiresAuthenticatedDisposition: accountLease !== undefined,
 				bindAuthenticatedRoom: (request: unknown): void => {
 					lifetime.assertCurrent();
-					const admitted = consumeOwnedLocalRoomBindingRequest(request, bindingLease);
+					const admitted = consumeOwnedLocalRoomBindingRequest(request, lease);
 					if (admitted === undefined) {
 						if (accountLease !== undefined || !(request instanceof Uint8Array))
 							throw new Error("DISPOSABLE_SESSION_AUTHENTICATED_ROOM_REQUEST_REQUIRED");
@@ -766,7 +765,7 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 						throw new TypeError("INVALID_LOCAL_SESSION_JOIN");
 					if (accountLease !== undefined) {
 						lifetime.assertCurrent();
-						const admission = consumeOwnedLocalSessionTerminalRequest(request.disposition, bindingLease),
+						const admission = consumeOwnedLocalSessionTerminalRequest(request.disposition, lease),
 							source = resolveOwnedLocalSessionTerminalAdmission(admission);
 						if (request.disposition !== undefined && (admission === undefined || source === undefined))
 							throw new Error("LOCAL_SESSION_PROTOCOL_DISPOSITION_REQUIRED");
@@ -874,7 +873,6 @@ export function createNodeV3RoomStorageHost(options: NodeV3RoomStorageHostOption
 					selected.cleanup(selector);
 				},
 			});
-			bindingLease = lease;
 			return lease;
 		},
 	});

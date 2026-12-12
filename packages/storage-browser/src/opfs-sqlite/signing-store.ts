@@ -314,6 +314,7 @@ export async function prepareOpfsSigningRetentionSection(
 	const through = selection.throughEpoch;
 	const chosen = selection.signing;
 
+	let section: RoomRetentionSectionDraft;
 	let actual: OpfsSigningImage;
 	try {
 		actual = loadOpfsSigningImage(db, objectId, incarnation, true);
@@ -455,7 +456,7 @@ export async function prepareOpfsSigningRetentionSection(
 		const logicalBytes = actual.logicalBytes;
 		const controlBytes = actual.controlBytes;
 
-		return Object.freeze({
+		section = Object.freeze({
 			owner: "signing" as const,
 			base,
 			control: roomRetentionControlDigest(controlFrame),
@@ -497,11 +498,13 @@ export async function prepareOpfsSigningRetentionSection(
 				if (logicalBytes - controlBytes - removedBytes + width > LIMITS.maxUnionBytes) {
 					throw new RoomRetentionRefusal("RETENTION_CAPACITY", "signing:union");
 				}
-				return Object.freeze({
-					value: row,
-					digest: retentionValueDigest("storageMeta", row.key, row),
-					control: roomRetentionControlDigest(encodeCanonical(["storageMeta", row.key, row], codec.controlLimits)),
-				});
+				return Promise.resolve(
+					Object.freeze({
+						value: row,
+						digest: retentionValueDigest("storageMeta", row.key, row),
+						control: roomRetentionControlDigest(encodeCanonical(["storageMeta", row.key, row], codec.controlLimits)),
+					})
+				);
 			},
 			write: async (target: RoomRetentionTarget, writeBook: RoomRetentionProofBook): Promise<void> => {
 				for (const row of deletes) {
@@ -513,11 +516,13 @@ export async function prepareOpfsSigningRetentionSection(
 				writeBook.write({ kind: "control", owner: "signing" });
 				const metaRow = target.value as Readonly<{ key: string; value: SigningRetirementControl }>;
 				putSigningMeta(db, metaRow.key, metaRow);
+				return Promise.resolve();
 			},
 		});
 	} finally {
 		releaseCapturedSigningRetirementDataImage(actual.data);
 	}
+	return Promise.resolve(section);
 }
 
 // ============================================================================
@@ -907,7 +912,25 @@ async function acquireOpfsSigningDependencyObservation(
 // Public OPFS Signing Store Constructors
 // ============================================================================
 
-export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ databaseName: string }>) {
+type WritePeerEvidence = (
+	input: Readonly<{ evidence: PeerSealEvidence }>
+) => Promise<Readonly<{ ok: false; reason: string } | { ok: true; duplicate: boolean }>>;
+type OpfsSigningStore = Readonly<{
+	close(): Promise<void>;
+	vote: Readonly<{ observation: Readonly<{ incarnation: string; pendingCount: number }>; store: SealStorePort }>;
+	evidence: Readonly<{
+		observation: Readonly<{ incarnation: string; evidenceCount: number }>;
+		persistPeerEvidence: WritePeerEvidence;
+		restorePeerEvidence: WritePeerEvidence;
+		servePeerEvidence(
+			input: Readonly<{ objectId: string; signerId: string; epoch?: number }>
+		): Promise<PeerSealEvidence | null>;
+		store: CreatorCloseEvidenceStore;
+	}>;
+}>;
+export async function openOpfsBrowserRoomSealSigningStore(
+	options: Readonly<{ databaseName: string }>
+): Promise<OpfsSigningStore> {
 	const session = await acquireOpfsRoomSession(options.databaseName);
 	try {
 		let closed = false;
@@ -1741,66 +1764,84 @@ export async function openOpfsBrowserRoomSealSigningStore(options: Readonly<{ da
 				signerId: string;
 				expectedIncarnation: string;
 			}>
-		) => {
+		): Promise<
+			| Readonly<{ enteredRound: 0; incarnation: string; revision: 0; storageLoss: true }>
+			| Readonly<{
+					durableCommitQcCount: number;
+					durablePrepareQcCount: number;
+					enteredRound: number;
+					finalizedCommitQcBytes: Uint8Array | null;
+					finalizedValueDigest: string | null;
+					highestPrepareQcBytes: Uint8Array | null;
+					highestPrepareQcDigest: string | null;
+					incarnation: string;
+					lockedValueDigest: string | null;
+					pendingRoundChangeCount: number;
+					revision: number;
+					retiredBeforeRound: number;
+			  }>
+		> => {
 			assertOpen();
 			if (scoped.expectedIncarnation !== incarnation) {
 				return Object.freeze({ enteredRound: 0, incarnation, revision: 0, storageLoss: true });
 			}
-			return session.runReadSync((db) => {
-				const retiredBeforeRound = readSigningFrontier(db, scoped);
-				const stateKey = [scoped.objectId, scoped.epoch, scoped.signerId] as const;
-				const state = getSigningRow(db, "signerState", stateKey);
-				let pendingRoundChangeCount = 0;
-				for (const { key, value } of listSigningRows(db, "voteOutbox", scoped.objectId)) {
-					if (
-						key[1] === scoped.epoch &&
-						key[3] === "round-change" &&
-						key[4] === scoped.signerId &&
-						plainRecord(value)
-					) {
-						pendingRoundChangeCount++;
+			return Promise.resolve(
+				session.runReadSync((db) => {
+					const retiredBeforeRound = readSigningFrontier(db, scoped);
+					const stateKey = [scoped.objectId, scoped.epoch, scoped.signerId] as const;
+					const state = getSigningRow(db, "signerState", stateKey);
+					let pendingRoundChangeCount = 0;
+					for (const { key, value } of listSigningRows(db, "voteOutbox", scoped.objectId)) {
+						if (
+							key[1] === scoped.epoch &&
+							key[3] === "round-change" &&
+							key[4] === scoped.signerId &&
+							plainRecord(value)
+						) {
+							pendingRoundChangeCount++;
+						}
 					}
-				}
-				if (state === undefined) {
+					if (state === undefined) {
+						return Object.freeze({
+							durableCommitQcCount: 0,
+							durablePrepareQcCount: 0,
+							enteredRound: 0,
+							finalizedCommitQcBytes: null,
+							finalizedValueDigest: null,
+							highestPrepareQcBytes: null,
+							highestPrepareQcDigest: null,
+							incarnation,
+							lockedValueDigest: null,
+							pendingRoundChangeCount,
+							revision: 0,
+							retiredBeforeRound,
+						});
+					}
+					if (
+						!plainRecord(state) ||
+						(scoped.anchor !== undefined && state.anchor !== scoped.anchor) ||
+						state.epoch !== scoped.epoch
+					) {
+						throw new Error("invalid scoped signer state snapshot");
+					}
+					const highest = plainRecord(state.highestPrepareQC) ? state.highestPrepareQC : null;
+					const finalized = plainRecord(state.finalizedCommitQC) ? state.finalizedCommitQC : null;
 					return Object.freeze({
-						durableCommitQcCount: 0,
-						durablePrepareQcCount: 0,
-						enteredRound: 0,
-						finalizedCommitQcBytes: null,
-						finalizedValueDigest: null,
-						highestPrepareQcBytes: null,
-						highestPrepareQcDigest: null,
+						durableCommitQcCount: safeNonnegative(state.durableCommitQcCount) ? state.durableCommitQcCount : 0,
+						durablePrepareQcCount: safeNonnegative(state.durablePrepareQcCount) ? state.durablePrepareQcCount : 0,
+						enteredRound: safeNonnegative(state.enteredRound) ? state.enteredRound : 0,
+						finalizedCommitQcBytes: finalized === null ? null : exactBytes(finalized.exactCanonicalQcBytes),
+						finalizedValueDigest: typeof state.finalizedValueDigest === "string" ? state.finalizedValueDigest : null,
+						highestPrepareQcBytes: highest === null ? null : exactBytes(highest.exactCanonicalQcBytes),
+						highestPrepareQcDigest: highest === null || typeof highest.digest !== "string" ? null : highest.digest,
 						incarnation,
-						lockedValueDigest: null,
+						lockedValueDigest: typeof state.lockedValueDigest === "string" ? state.lockedValueDigest : null,
 						pendingRoundChangeCount,
-						revision: 0,
+						revision: safeNonnegative(state.revision) ? state.revision : 0,
 						retiredBeforeRound,
 					});
-				}
-				if (
-					!plainRecord(state) ||
-					(scoped.anchor !== undefined && state.anchor !== scoped.anchor) ||
-					state.epoch !== scoped.epoch
-				) {
-					throw new Error("invalid scoped signer state snapshot");
-				}
-				const highest = plainRecord(state.highestPrepareQC) ? state.highestPrepareQC : null;
-				const finalized = plainRecord(state.finalizedCommitQC) ? state.finalizedCommitQC : null;
-				return Object.freeze({
-					durableCommitQcCount: safeNonnegative(state.durableCommitQcCount) ? state.durableCommitQcCount : 0,
-					durablePrepareQcCount: safeNonnegative(state.durablePrepareQcCount) ? state.durablePrepareQcCount : 0,
-					enteredRound: safeNonnegative(state.enteredRound) ? state.enteredRound : 0,
-					finalizedCommitQcBytes: finalized === null ? null : exactBytes(finalized.exactCanonicalQcBytes),
-					finalizedValueDigest: typeof state.finalizedValueDigest === "string" ? state.finalizedValueDigest : null,
-					highestPrepareQcBytes: highest === null ? null : exactBytes(highest.exactCanonicalQcBytes),
-					highestPrepareQcDigest: highest === null || typeof highest.digest !== "string" ? null : highest.digest,
-					incarnation,
-					lockedValueDigest: typeof state.lockedValueDigest === "string" ? state.lockedValueDigest : null,
-					pendingRoundChangeCount,
-					revision: safeNonnegative(state.revision) ? state.revision : 0,
-					retiredBeforeRound,
-				});
-			});
+				})
+			);
 		};
 
 		const voteStore: SealStorePort = mintSealStorePort({
@@ -2022,9 +2063,7 @@ export async function openOpfsBrowserRoomSealVoteStore(options: Readonly<{ datab
 
 export async function openOpfsBrowserRoomSealEvidenceStore(
 	options: Readonly<{ databaseName: string }>
-): Promise<
-	Awaited<ReturnType<typeof openOpfsBrowserRoomSealSigningStore>>["evidence"] & Readonly<{ close(): Promise<void> }>
-> {
+): Promise<OpfsSigningStore["evidence"] & Readonly<{ close(): Promise<void> }>> {
 	const both = await openOpfsBrowserRoomSealSigningStore(options);
 	return Object.freeze({
 		close: both.close,

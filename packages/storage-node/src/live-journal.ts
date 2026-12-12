@@ -2441,14 +2441,16 @@ export function createNodeDurableLiveJournalStoreWithHooks(
 		if (stableVersion !== undefined && stableVersion === writeVersion && observed?.scope != null)
 			establishWatermark(observed.scope, stableVersion);
 		else invalidateWatermark(selected);
-		return Object.freeze({
-			ok: true,
-			scope: Object.freeze({ ...selected }),
-			rows: Object.freeze(
-				appended.map((row) => Object.freeze({ journalSequence: row.journalSequence, vertexDigest: row.vertexDigest }))
-			),
-			nativeImage,
-		});
+		return Promise.resolve(
+			Object.freeze({
+				ok: true,
+				scope: Object.freeze({ ...selected }),
+				rows: Object.freeze(
+					appended.map((row) => Object.freeze({ journalSequence: row.journalSequence, vertexDigest: row.vertexDigest }))
+				),
+				nativeImage,
+			})
+		);
 	};
 
 	// eslint-disable-next-line @typescript-eslint/require-await -- SQLite work is synchronous behind the async port.
@@ -3857,7 +3859,7 @@ export async function acquireNodeRoomJournalRetirement(
 	if (entry === undefined || entry.roomFilename !== resolve(roomFilename))
 		throw new TypeError("RETENTION_FOREIGN_OWNER");
 	const objectId = captureJournalRetirementObject(input);
-	return session.runWrite(async (database) => {
+	return session.runWrite((database) => {
 		const frames: Uint8Array[] = [];
 		const image = retirementImage(database, objectId, frames);
 		if (image.scopeCount === 0) return failed("not-installed");
@@ -3881,7 +3883,7 @@ export async function acquireNodeRoomJournalRetirement(
 				control,
 				image,
 				(next, deletions) =>
-					session.runWrite(async (writer) => {
+					session.runWrite((writer) => {
 						const actual = readRetirementControl(writer, objectId);
 						if (
 							actual === null ||

@@ -5,6 +5,7 @@ import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { assertPresent, expectPresent } from "./helpers/expect-present.js";
+import type { CreatorClosedRollbackProofAccounting as Accounting } from "../src/internal/creator-closed-rollback-data.js";
 
 // Actual private numerical bodies under controlled nominal/native owners.
 // These tests do not claim signatures, native exclusion or source authority.
@@ -228,7 +229,7 @@ function acceptedNumericalFixture(withWindow = false) {
 			return material;
 		},
 	};
-	const sourceFacts: any = {
+	const sourceFacts = {
 		identity: sourceIdentity,
 		capacity: {
 			material,
@@ -337,7 +338,19 @@ describe("original accepted-close numerical effect index", () => {
 	it("keeps protected read wrappers in their own quote, not in the next accepted-effect index", () => {
 		// Actual accounting, index, accepted callback and prepared-program material
 		// assembly; nominal proof/runtime ownership is controlled, not native auth.
-		const proofMaterialOwners = new WeakMap<object, any>(),
+		interface MaterialOwner {
+			chargeNativeReader(input: { bytes: Uint8Array; ref: object }): boolean;
+			chargeSnapshotTarget(bytes: Uint8Array, scope: object): boolean;
+			captureKnownMaterial(): readonly Uint8Array[];
+			captureKnownMaterialUses(): readonly object[];
+			captureKnownResourceTotals(): { unknownEncodedBytes: number };
+		}
+		interface MaterialIndex {
+			appendAccepted(bytes: Uint8Array[]): MaterialIndex;
+			project(scopes?: object[], refs?: object[]): { whole: number; protected: number };
+		}
+		type Proof = { accounting: Accounting };
+		const proofMaterialOwners = new WeakMap<object, MaterialOwner>(),
 			reader = (): undefined => undefined;
 		const functions = [
 			"projectCreatorProofMaterialByteLengths",
@@ -361,10 +374,30 @@ describe("original accepted-close numerical effect index", () => {
 		}
 		visit(rollbackDeclaration("deriveCreatorOrdinarySourceResourceProgramForSizing"));
 		if (blocks.length !== 1) throw new Error(`missing actual provisional material block:${blocks.length}`);
-		let activeProof: any, proofFacts: any;
+		let activeProof: Proof | undefined, proofFacts: { source: object; numerical: object; runtime: object } | undefined;
 		const sourceToken = {},
-			sourceFacts: any = { identity: {}, capacity: {} };
-		const api = evaluate<any>(
+			sourceFacts: { identity: object; capacity: { material?: MaterialIndex; readiness?: object } } = {
+				identity: {},
+				capacity: {},
+			};
+		const api = evaluate<{
+			createCreatorClosedRollbackProofAccounting(bytes: Uint8Array[]): Accounting;
+			createCreatorOrdinaryFinishingMaterialIndex(
+				material: readonly Uint8Array[],
+				uses: readonly object[]
+			): MaterialIndex;
+			captureCreatorOrdinaryAcceptedResourceUpdateForSizing(
+				proof: Proof,
+				preimage: Uint8Array
+			):
+				| ((signed: {
+						exactCanonicalPreimageBytes: Uint8Array;
+						detachedSignature: Uint8Array;
+						exactCanonicalEpochVertexBytes: Uint8Array;
+				  }) => void)
+				| undefined;
+			provisional(proof: Proof, facts: { knownResourceTotals: { unknownEncodedBytes: number } }): Map<string, number>;
+		}>(
 			`${functions}\nfunction provisional(proof, facts) {
 			const source=sourceFacts, options={reader}, profile={preparedMaterial:true}, parameters=new Map(), knownCarriers=[];
 			${blocks[0].getText(rollbackTree)}
@@ -388,7 +421,7 @@ describe("original accepted-close numerical effect index", () => {
 			}
 		);
 		const baseline = api.createCreatorClosedRollbackProofAccounting([]),
-			baselineOwner = proofMaterialOwners.get(baseline);
+			baselineOwner = expectPresent(proofMaterialOwners.get(baseline));
 		const raw = encodeCanonical({ source: "old full signed PRE" }),
 			scoped = encodeCanonical({ source: "old native and snapshot bytes" }),
 			scope = { objectId: "room", epoch: 0, anchor: "a".repeat(64), manifestDigest: "b".repeat(64) },
@@ -409,7 +442,7 @@ describe("original accepted-close numerical effect index", () => {
 		let acceptedBytes = 0;
 		for (let ordinal = 0; ordinal < 2; ordinal++) {
 			const accounting = api.createCreatorClosedRollbackProofAccounting([]),
-				owner = proofMaterialOwners.get(accounting);
+				owner = expectPresent(proofMaterialOwners.get(accounting));
 			const page = encodeCanonical({
 					rows: Array.from({ length: ordinal + 1 }, (_, row) => ({ row, payload: new Uint8Array(256) })),
 				}),
@@ -439,10 +472,10 @@ describe("original accepted-close numerical effect index", () => {
 						value === dimensions && equal(bytes, preimage) ? value : undefined,
 				},
 			};
-			const persistentBefore = sourceFacts.capacity.material,
+			const persistentBefore: MaterialIndex = expectPresent(sourceFacts.capacity.material),
 				beforeCharge = accounting.chargedBytes,
 				beforeUses = owner.captureKnownMaterialUses();
-			const update = api.captureCreatorOrdinaryAcceptedResourceUpdateForSizing(activeProof, preimage);
+			const update = expectPresent(api.captureCreatorOrdinaryAcceptedResourceUpdateForSizing(activeProof, preimage));
 			expect(sourceFacts.capacity.material).toBe(persistentBefore);
 			// A quote must use the SAME owner's numeric view, not detach the
 			// protected corpus or construct a persistent accepted-effect version.
@@ -477,7 +510,7 @@ describe("original accepted-close numerical effect index", () => {
 			};
 			update(signed);
 			acceptedBytes += acceptedThisCall;
-			const after = sourceFacts.capacity.material;
+			const after = expectPresent(sourceFacts.capacity.material);
 			expect(after.project()).toEqual({
 				whole: raw.byteLength + scoped.byteLength + acceptedBytes,
 				protected: raw.byteLength + scoped.byteLength + acceptedBytes,
@@ -600,7 +633,20 @@ describe("original accepted-close numerical effect index", () => {
 			counts = new Map(),
 			charges = new Map();
 		let current = true;
-		const api = evaluate<any>(
+		const api = evaluate<{
+			retainCloseVertex(
+				vertices: Map<string, object>,
+				authors: Map<string, object>,
+				counts: Map<string, number>,
+				entry: typeof accepted,
+				charges: Map<string, number>,
+				sourceAuthorized: boolean
+			): void;
+			retainedCreatorApplicationEffectForSizing(
+				owner: typeof registration,
+				row: { digest: string; exactCanonicalVertexBytes: Uint8Array }
+			): Uint8Array | undefined;
+		}>(
 			[declaration("retainCloseVertex"), declaration("retainedCreatorApplicationEffectForSizing")].join("\n"),
 			"({retainCloseVertex,retainedCreatorApplicationEffectForSizing})",
 			{
@@ -627,7 +673,7 @@ describe("original accepted-close numerical effect index", () => {
 		expect(Object.keys(identity.applicationEffect).sort()).toEqual(["exactCanonicalEpochVertexBytes", "vertex"]);
 		const row = { digest: vertex.hash, exactCanonicalVertexBytes: encodeCanonical(vertex) };
 		const first = api.retainedCreatorApplicationEffectForSizing(registration, row);
-		first.fill(0);
+		expectPresent(first).fill(0);
 		expect(api.retainedCreatorApplicationEffectForSizing(registration, row)).toEqual(encodeCanonical(vertex));
 		registration.closeVertices.set(vertex.hash, { ...vertex });
 		expect(api.retainedCreatorApplicationEffectForSizing(registration, row)).toBeUndefined();

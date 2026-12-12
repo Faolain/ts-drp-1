@@ -61,6 +61,20 @@ type SignedRow = {
 	authorSequence: number;
 	objectId: string;
 };
+type Operation = { bytes: Uint8Array; map: Map<string, Set<number>> };
+type Authenticated = {
+	digest: string;
+	vertex: { operation: Operation };
+	admitted: { digest: Uint8Array; operation: Operation };
+};
+type Derivative = { value?: { authenticated: Authenticated; exactCanonicalVertexBytes: Uint8Array } };
+type ReplayCapture = {
+	value?: { rows: readonly unknown[]; vertices: readonly { author: string; hasSettlementSource: boolean }[] };
+};
+type JournalRow = { journalSequence: number; vertexDigest: string } & (
+	| { sourceKind: "received"; exactCanonicalPreimageBytes: Uint8Array; detachedSignature: Uint8Array }
+	| { sourceKind: "local-issued"; author: string; authorSequence: number }
+);
 function fixture(profile = "creator-trusted-v1") {
 	const domain = "ts-drp/vertex/v3",
 		suite = "ed25519-registered-digest-v1",
@@ -106,15 +120,23 @@ function fixture(profile = "creator-trusted-v1") {
 			parameters: { maxEpochBytes: 65536, maxEpochVertices: 128 },
 			input: { exactCanonicalAnchorPreimageBytes: Uint8Array.of(1) },
 		};
-	const closeVertices = new Map<string, any>([
-			[anchor, { kind: "drp-epoch-anchor", objectId: "room", epoch: 1, hash: anchor, dependencies: [] }],
-		]),
+	const closeVertices = new Map<
+			string,
+			{
+				operation?: Operation;
+				kind?: string;
+				objectId?: string;
+				epoch?: number;
+				hash?: string;
+				dependencies?: string[];
+			}
+		>([[anchor, { kind: "drp-epoch-anchor", objectId: "room", epoch: 1, hash: anchor, dependencies: [] }]]),
 		closeAuthors = new Map<string, RetainedIdentity>(),
 		closeCharges = new Map<string, number>([[anchor, 1]]);
 	const authorVertexCounts = new Map<string, number>();
 	const nativeReads = { readiness: 0, pages: 0, issued: 0 },
 		charges: Uint8Array[] = [],
-		rows: any[] = [];
+		rows: JournalRow[] = [];
 	const issued = new Map<number, SignedRow>();
 	const observedEncode = (
 		value: unknown,
@@ -238,9 +260,9 @@ function fixture(profile = "creator-trusted-v1") {
 			signature: Uint8Array,
 			facts?: unknown,
 			retained?: { value?: object }
-		): any;
+		): Authenticated | undefined;
 		retain(
-			vertices: Map<string, any>,
+			vertices: typeof closeVertices,
 			authors: Map<string, RetainedIdentity>,
 			counts: Map<string, number>,
 			authenticated: object,
@@ -254,8 +276,8 @@ function fixture(profile = "creator-trusted-v1") {
 			bytes: Uint8Array,
 			signature: Uint8Array,
 			digest: string,
-			derivative?: { value?: any }
-		): any;
+			derivative?: Derivative
+		): Authenticated | undefined;
 		copy(authors: Map<string, RetainedIdentity>): Map<string, RetainedIdentity> | undefined;
 		replay(
 			registration: object,
@@ -263,11 +285,16 @@ function fixture(profile = "creator-trusted-v1") {
 			accounting?: { charge(bytes: Uint8Array): boolean },
 			retainedOwner?: object,
 			nativeRows?: readonly unknown[],
-			capture?: {
-				value?: { rows: readonly unknown[]; vertices: readonly { author: string; hasSettlementSource: boolean }[] };
-			},
+			capture?: ReplayCapture,
 			nativeReplay?: { rows: readonly unknown[]; issued: readonly SignedRow[] }
-		): Promise<any[] | undefined>;
+		): Promise<
+			| {
+					exactCanonicalVertexBytes: Uint8Array;
+					exactCanonicalPreimageBytes: Uint8Array;
+					detachedSignature: Uint8Array;
+			  }[]
+			| undefined
+		>;
 		work(row: SignedRow): boolean;
 	}>(
 		`
@@ -431,7 +458,17 @@ describe("original ordinary captured journal book DATA", () => {
 	it("enrolls only through the private producer, binds the exact runtime and never carries paid credit", () => {
 		const source = readFileSync(new URL("../src/internal/creator-closed-rollback-data.ts", import.meta.url), "utf8"),
 			tree = ts.createSourceFile("rollback.ts", source, ts.ScriptTarget.Latest, true),
-			owners = new WeakMap<object, any>();
+			owners = new WeakMap<
+				object,
+				{
+					bindOrdinaryJournalCapture(input: {
+						runtime: object;
+						rows: typeof rows;
+						nativeImageDigest: string;
+						available(): boolean;
+					}): () => void;
+				}
+			>();
 		const declarations = ["createCreatorClosedRollbackProofAccounting", "readCreatorOrdinaryCapturedJournalReplay"]
 			.map((name) => {
 				const node = tree.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
@@ -439,7 +476,10 @@ describe("original ordinary captured journal book DATA", () => {
 				return node.getText(tree).replace(/^export /, "");
 			})
 			.join("\n");
-		const api = execute<any>(
+		const api = execute<{
+			create(initial: Uint8Array[]): { chargedBytes: number; bindOrdinaryJournalCapture?: never };
+			read(book: object, runtime: object): { rows: typeof rows } | null | undefined;
+		}>(
 			declarations +
 				"\nreturn {create:createCreatorClosedRollbackProofAccounting,read:readCreatorOrdinaryCapturedJournalReplay};",
 			{
@@ -466,17 +506,20 @@ describe("original ordinary captured journal book DATA", () => {
 				detachedSignature: new Uint8Array(64),
 			},
 		];
-		const revoke = owners
-			.get(book)
-			.bindOrdinaryJournalCapture({ runtime, rows, nativeImageDigest: "image", available: () => available });
+		const revoke = expectPresent(owners.get(book)).bindOrdinaryJournalCapture({
+			runtime,
+			rows,
+			nativeImageDigest: "image",
+			available: () => available,
+		});
 		expect(api.read(book, {})).toBeNull();
-		const captured = api.read(book, runtime);
+		const captured = expectPresent(api.read(book, runtime));
 		expect(captured.rows).toEqual(rows);
 		expect(captured.rows).not.toBe(rows);
 		expect(captured.rows[0].scope).not.toBe(rows[0].scope);
 		captured.rows[0].exactCanonicalPreimageBytes.fill(9);
 		captured.rows[0].detachedSignature.fill(9);
-		expect(api.read(book, runtime).rows).toEqual(rows);
+		expect(expectPresent(api.read(book, runtime)).rows).toEqual(rows);
 		expect(book.chargedBytes).toBe(0);
 		available = false;
 		expect(api.read(book, runtime)).toBeNull();
@@ -484,11 +527,16 @@ describe("original ordinary captured journal book DATA", () => {
 		revoke();
 		expect(api.read(book, runtime)).toBeNull();
 		expect(() =>
-			owners.get(book).bindOrdinaryJournalCapture({ runtime, rows, nativeImageDigest: "image", available: () => true })
+			expectPresent(owners.get(book)).bindOrdinaryJournalCapture({
+				runtime,
+				rows,
+				nativeImageDigest: "image",
+				available: () => true,
+			})
 		).toThrow("already captured");
 		const interrupted = api.create([]);
 		let stop = (): void => {};
-		stop = owners.get(interrupted).bindOrdinaryJournalCapture({
+		stop = expectPresent(owners.get(interrupted)).bindOrdinaryJournalCapture({
 			runtime,
 			rows,
 			nativeImageDigest: "image",
@@ -506,7 +554,9 @@ describe("original retained-close signed provenance (no native authority)", () =
 		const f = fixture(),
 			retained: { value?: object } = {},
 			captured: unknown[] = [];
-		const authenticated = f.api.authenticate(f.payload, f.authorization, f.bytes, f.signature, undefined, retained);
+		const authenticated = expectPresent(
+			f.api.authenticate(f.payload, f.authorization, f.bytes, f.signature, undefined, retained)
+		);
 		expect(authenticated).toBeDefined();
 		expect(f.state.calls).toBe(1);
 		const facts = {
@@ -554,18 +604,20 @@ describe("original retained-close signed provenance (no native authority)", () =
 	it("delivers derivative DATA only for the exact fresh matched return and detaches every byte delivery", () => {
 		const f = fixture();
 		f.install();
-		const capture: { value?: any } = {},
+		const capture: Derivative = {},
 			effect = expectPresent(expectPresent(f.closeAuthors.get(f.keyOf())).applicationEffect),
 			expected = effect.exactCanonicalEpochVertexBytes.slice();
 		const verified = f.api.read(f.registration, f.bytes, f.signature, f.keyOf(), capture);
-		expect(capture.value.authenticated).toBe(verified);
-		expect(capture.value.exactCanonicalVertexBytes).toEqual(expected);
-		expect(capture.value.exactCanonicalVertexBytes).not.toBe(effect.exactCanonicalEpochVertexBytes);
-		capture.value.exactCanonicalVertexBytes.fill(0);
-		verified.vertex.operation.bytes.fill(99);
+		const firstDelivery = expectPresent(capture.value);
+		expect(firstDelivery.authenticated).toBe(verified);
+		expect(firstDelivery.exactCanonicalVertexBytes).toEqual(expected);
+		expect(firstDelivery.exactCanonicalVertexBytes).not.toBe(effect.exactCanonicalEpochVertexBytes);
+		firstDelivery.exactCanonicalVertexBytes.fill(0);
+		expectPresent(verified).vertex.operation.bytes.fill(99);
 		const next = f.api.read(f.registration, f.bytes, f.signature, f.keyOf(), capture);
-		expect(capture.value.authenticated).toBe(next);
-		expect(capture.value.exactCanonicalVertexBytes).toEqual(expected);
+		const nextDelivery = expectPresent(capture.value);
+		expect(nextDelivery.authenticated).toBe(next);
+		expect(nextDelivery.exactCanonicalVertexBytes).toEqual(expected);
 		expect(effect.exactCanonicalEpochVertexBytes).toEqual(expected);
 		f.state.allowed = false;
 		expect(f.api.read(f.registration, f.bytes, f.signature, f.keyOf(), capture)).toBeUndefined();
@@ -600,10 +652,10 @@ describe("original retained-close signed provenance (no native authority)", () =
 			const f = fixture();
 			f.install();
 			f.received();
-			const vertex = f.closeVertices.get(f.keyOf());
-			if (change === "bytes") vertex.operation.bytes[0] ^= 1;
-			if (change === "map") vertex.operation.map.set("injected", new Set([99]));
-			if (change === "set") vertex.operation.map.get("nested").add(99);
+			const operation = expectPresent(f.closeVertices.get(f.keyOf())?.operation);
+			if (change === "bytes") operation.bytes[0] ^= 1;
+			if (change === "map") operation.map.set("injected", new Set([99]));
+			if (change === "set") expectPresent(operation.map.get("nested")).add(99);
 			f.state.trackEncoding = true;
 			expect(await f.api.replay(f.registration, undefined, f.accounting, f.registration), change).toBeUndefined();
 			expect(f.state.reconstructedEncodes, change).toBe(0);
@@ -656,7 +708,7 @@ describe("original retained-close signed provenance (no native authority)", () =
 				...row,
 				scope: { objectId: "room", epoch: 1, anchorDigest: f.raw.anchor },
 			}));
-			const capture: any = {},
+			const capture: ReplayCapture = {},
 				source = { rows: physical, issued: [f.row] };
 			const result = await f.api.replay(
 				f.registration,
@@ -668,7 +720,8 @@ describe("original retained-close signed provenance (no native authority)", () =
 				source
 			);
 			expect(result).toHaveLength(1);
-			expect(capture.value.rows).toBe(result);
+			const replay = expectPresent(capture.value);
+			expect(replay.rows).toBe(result);
 			expect(f.nativeReads).toEqual({ readiness: 0, pages: 0, issued: 0 });
 			for (const bytes of [f.bytes, f.signature, encodeCanonical(f.closeVertices.get(f.keyOf()))])
 				expect(f.charges.some((value) => compareBytes(value, bytes) === 0)).toBe(true);
@@ -690,8 +743,8 @@ describe("original retained-close signed provenance (no native authority)", () =
 				...row,
 				scope: { objectId: "room", epoch: 1, anchorDigest: f.raw.anchor },
 			}));
-			const capture: any = {},
-				source: any = { rows: physical.map((row) => ({ ...row })), issued: [f.row] };
+			const capture: ReplayCapture = {},
+				source = { rows: physical.map((row) => ({ ...row })), issued: [f.row] };
 			if (corruption === "physical-kind")
 				source.rows = [
 					{
@@ -716,15 +769,16 @@ describe("original retained-close signed provenance (no native authority)", () =
 	it("publishes detached primitive replay metadata only after complete physical/authenticated correspondence", async () => {
 		for (const received of [false, true]) {
 			const f = fixture(),
-				capture: any = {};
+				capture: ReplayCapture = {};
 			f.install();
 			if (received) f.received();
 			else f.local();
 			const result = await f.api.replay(f.registration, undefined, f.accounting, f.registration, undefined, capture);
-			expect(capture.value.rows).toBe(result);
-			expect(capture.value.vertices).toEqual([{ author: f.author, hasSettlementSource: false }]);
-			expect(Object.isFrozen(capture.value.vertices)).toBe(true);
-			expect(Object.isFrozen(capture.value.vertices[0])).toBe(true);
+			const replay = expectPresent(capture.value);
+			expect(replay.rows).toBe(result);
+			expect(replay.vertices).toEqual([{ author: f.author, hasSettlementSource: false }]);
+			expect(Object.isFrozen(replay.vertices)).toBe(true);
+			expect(Object.isFrozen(replay.vertices[0])).toBe(true);
 			expect(f.state.calls).toBe(1); // Exact retained crypto fact, original fresh role/key checks still run.
 			f.rows[0].vertexDigest = "f".repeat(64);
 			expect(
@@ -883,6 +937,7 @@ describe("original retained-close signed provenance (no native authority)", () =
 		f.received();
 		const signature = f.signature.slice();
 		signature[0] ^= 1;
+		if (f.rows[0].sourceKind !== "received") throw Error("expected received row");
 		f.rows[0].detachedSignature = signature;
 		expect(await f.api.replay(f.registration, undefined, f.accounting, f.registration)).toBeUndefined();
 		expect(f.state.calls).toBe(2);
@@ -893,7 +948,9 @@ describe("original retained-close signed provenance (no native authority)", () =
 			bytes = f.bytes.slice(),
 			signature = f.signature.slice(),
 			retained: { value?: object } = {};
-		const authenticated = f.api.authenticate(f.payload, f.authorization, bytes, signature, undefined, retained);
+		const authenticated = expectPresent(
+			f.api.authenticate(f.payload, f.authorization, bytes, signature, undefined, retained)
+		);
 		bytes.fill(0);
 		signature.fill(0);
 		f.api.retain(
@@ -914,14 +971,14 @@ describe("original retained-close signed provenance (no native authority)", () =
 		f.install();
 		const originalBytes = f.bytes.slice(),
 			originalSignature = f.signature.slice();
-		const first = f.api.read(f.registration, f.bytes, f.signature, f.keyOf());
+		const first = expectPresent(f.api.read(f.registration, f.bytes, f.signature, f.keyOf()));
 		first.admitted.operation.bytes[0] = 99;
-		first.vertex.operation.map.get("nested").add(99);
+		expectPresent(first.vertex.operation.map.get("nested")).add(99);
 		first.admitted.operation.map.set("injected", new Set([99]));
 		first.admitted.digest[0] ^= 1;
-		const second = f.api.read(f.registration, f.bytes, f.signature, f.keyOf());
+		const second = expectPresent(f.api.read(f.registration, f.bytes, f.signature, f.keyOf()));
 		expect(second.admitted.operation.bytes[0]).toBe(3);
-		expect([...second.vertex.operation.map.get("nested")]).toEqual([3]);
+		expect([...expectPresent(second.vertex.operation.map.get("nested"))]).toEqual([3]);
 		expect(second.admitted.operation.map.has("injected")).toBe(false);
 		expect(second.digest).toBe(f.keyOf());
 		expect(f.bytes).toEqual(originalBytes);
@@ -942,7 +999,9 @@ describe("original retained-close signed provenance (no native authority)", () =
 	it("does not install an admitted view mutated by a later callback as original signed provenance", () => {
 		const f = fixture(),
 			retained: { value?: object } = {};
-		const authenticated = f.api.authenticate(f.payload, f.authorization, f.bytes, f.signature, undefined, retained);
+		const authenticated = expectPresent(
+			f.api.authenticate(f.payload, f.authorization, f.bytes, f.signature, undefined, retained)
+		);
 		authenticated.vertex.operation.bytes[0] = 99;
 		f.api.retain(
 			f.closeVertices,

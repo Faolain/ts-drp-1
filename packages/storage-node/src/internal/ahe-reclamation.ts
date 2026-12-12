@@ -938,6 +938,6 @@ export const nodeAheRetentionSection: NodeRoomRetentionSection = Object.freeze<N
 				}
 			},
 		});
-		return section;
+		return Promise.resolve(section);
 	},
 });
