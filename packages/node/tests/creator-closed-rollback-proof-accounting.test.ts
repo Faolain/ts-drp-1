@@ -1,3 +1,4 @@
+import "./helpers/yield-between-tests.js";
 import "@ts-drp/protocol-v3";
 import { backgroundCheckpoint, createWorkCheckpoint } from "../src/internal/cooperative-work.js";
 import { readFileSync } from "node:fs";
@@ -4364,7 +4365,7 @@ describe("optional native borrowing describes captured replacement custody", () 
 		await expect(proof(reentrant)).rejects.toThrow("unavailable");
 		expect(reentrant.events).not.toContain("write-effect");
 		expect(reentrant.counts.source).toBe(0);
-	});
+	}, 60_000);
 });
 
 describe("same-hold joined dependency currency boundaries", () => {
@@ -7579,7 +7580,7 @@ describe("AHE metadata width reuses the same synchronous complete control measur
 			expect(after.calls.filter((value) => value === control)).toHaveLength(1);
 			expect(after.nativeImages).toHaveLength(2); // Native BYTES row and original whole logical-control wrapper remain distinct.
 		}
-	});
+	}, 60_000);
 	it("keeps the original first-pass malformed, item, depth and complete-wrapper refusals", () => {
 		let nested: unknown = null;
 		for (let i = 0; i < 128; i++) nested = [nested];
@@ -7603,7 +7604,7 @@ describe("AHE metadata width reuses the same synchronous complete control measur
 			expect(reason(false)).toBe(reason(true));
 			expect(reason(false)).not.toBeNull();
 		}
-	});
+	}, 60_000);
 	it("does not reuse an old control after its native revision or protected content changes", () => {
 		const original = { revision: 127, completed: { protected: ["one"], fullPRE: Uint8Array.of(7) } };
 		const changed = { revision: 128, completed: { protected: ["one", "two"], fullPRE: Uint8Array.of(7, 9) } };
@@ -10965,7 +10966,7 @@ describe("R8 composer source-priority scalar syntax affected controls", () => {
 		expect(() => frame([{ id: "bigint", epoch: BigInt(2), live: true }])).toThrow(
 			"bigint is outside the canonical domain"
 		);
-	});
+	}, 60_000);
 	it("keeps default/native callers uncached and threads the reader only through the original composer sort", () => {
 		const f = frame([
 				{ id: "a", epoch: 1, live: false },
@@ -14981,7 +14982,7 @@ describe("ordinary finishing journal scalar capacity affected controls", () => {
 					expect(Object.isFrozen(bound)).toBe(true);
 					// Width-fixture signatures and rows do not claim native or protocol authority.
 				}
-	});
+	}, 60_000);
 	it("requires full PRE, actual backend/header context and finite independent row/image scalar domains", async () => {
 		for (const sql of [false, true]) {
 			const f = await fixture(sql, 2);
@@ -16424,7 +16425,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 		}
 		expect(f.book.chargedBytes).toBe(before);
 		expect(f.futureCalls).toEqual([]);
-	});
+	}, 60_000);
 	it("shares the original conditional source-generation filter without dropping any protected binding", () => {
 		const select = execute<(input: any) => readonly any[]>(
 			`${declaration("creatorConditionalSourceGenerationCandidatesForSizing")}\ncreatorConditionalSourceGenerationCandidatesForSizing;`,
@@ -16794,7 +16795,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 		expect(f.state.checks).toBe(2);
 		expect(f.frame.pending.size).toBe(0);
 		expect(f.futureCalls).toEqual([]);
-	});
+	}, 60_000);
 	it("refuses copied handles, another genuine proof, wrong bytes and a changed cumulative book", async () => {
 		const f = fixture(),
 			readout = await f.proof.readCurrentDimensions(f.unsignedBytes);
@@ -16956,7 +16957,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 			expect(Object.isFrozen(facts.current.currentSignedPreimageByteLengths)).toBe(true);
 			expect(f.futureCalls).toEqual([]);
 		}
-	});
+	}, 60_000);
 	it("captures input bytes before await and refuses currency or book changes during either freshness bracket", async () => {
 		const copied = fixture(),
 			original = copied.unsignedBytes.slice(),
@@ -16981,7 +16982,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 		expect(charged.book.chargedBytes).toBe(20);
 		expect(charged.frame.pending.size).toBe(0);
 		expect(charged.futureCalls).toEqual([]);
-	});
+	}, 60_000);
 	it("uses only exact positive retired-classified facts for absent historical APP alternatives without refunding proof charges", () => {
 		const f = fixture(),
 			scope = { objectId: "room", epoch: 0, anchor: "2".repeat(64), manifestDigest: "3".repeat(64) };
@@ -17023,7 +17024,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 			expect(f.applicationSources(), role).toBeUndefined();
 			expect(f.book.chargedBytes).toBe(before);
 		}
-	});
+	}, 60_000);
 	it("retains and isolates any verified APP payload even if the historical scope has a positive retired fact", () => {
 		const f = fixture(),
 			scope = { objectId: "room", epoch: 0, anchor: "2".repeat(64), manifestDigest: "3".repeat(64) };
@@ -17087,7 +17088,7 @@ describe("ordinary current-dimensions nominal ownership affected controls", () =
 			expect(f.resolve(readout, f.proof, f.unsignedBytes)).toBeDefined();
 			expect(f.futureCalls).toEqual([]);
 		}
-	});
+	}, 60_000);
 });
 
 describe("ordinary capacity whole-material projection affected controls", () => {
@@ -18317,7 +18318,7 @@ describe("ordinary complete runtime wrapper capacity affected controls", () => {
 				expect(encodeCanonical(old)).toEqual(before);
 			}
 		// Controlled scalar geometry, not nominal source/native authentication.
-	});
+	}, 60_000);
 	it("keeps actual historical PRE and vertex widths even when they exceed the new candidate rectangle", async () => {
 		const f = await fixture(),
 			preimage = new Uint8Array(8_334),

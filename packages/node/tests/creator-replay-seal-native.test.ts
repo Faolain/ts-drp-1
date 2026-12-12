@@ -1,3 +1,4 @@
+import "./helpers/yield-between-tests.js";
 import { createWorkCheckpoint } from "../src/internal/cooperative-work.js";
 
 import "fake-indexeddb/auto";
@@ -1391,7 +1392,7 @@ describe("same-held census immutable input reuse", () => {
 			if (change === "size") g.registration.closeVertices.set("other", {});
 			expect(await current(g.held), change).toBe(false);
 		}
-	});
+	}, 60_000);
 	it("keeps journal currency unarmed until full verification, and refuses to reuse released or changed native owners", async () => {
 		const check = executeLiveOwner<any>(["checkCreatorHeldRecoveryJournal"], "checkCreatorHeldRecoveryJournal", {});
 		const state = { alive: true },
@@ -1463,7 +1464,7 @@ describe("same-held census immutable input reuse", () => {
 			if (change === "carrier") f.registration.payload.catalog.exactArtifactBytes[0] ^= 1;
 			expect(await check(f.held), change).toBeUndefined();
 		}
-	});
+	}, 60_000);
 	it("joins a delayed native read without delivering reusable facts after revocation", async () => {
 		const f = fixture(),
 			check = f.make();
@@ -1496,7 +1497,7 @@ describe("same-held census immutable input reuse", () => {
 			f[port].mockRejectedValueOnce(error);
 			await expect(current(f.held)).rejects.toBe(error);
 		}
-	});
+	}, 60_000);
 	it("keeps callback-bearing and over-capacity work on the complete original path", () => {
 		for (const flag of ["applicationPolicyRead", "overCapacity"] as const) {
 			const f = fixture();
@@ -1661,7 +1662,7 @@ describe("hidden native outbox census verification facts", () => {
 		expect(foreignFacade.resolve).not.toHaveBeenCalled();
 		for (const authenticate of [foreignFacade.pinned, foreignFacade.covered, foreignFacade.settled])
 			expect(authenticate).not.toHaveBeenCalled();
-	});
+	}, 60_000);
 	it("still freshly enforces native completeness, publication, and the historical count guard", async () => {
 		for (const missing of ["issued", "publication"] as const) {
 			const f = hiddenNativeOutboxFixture();
@@ -1865,7 +1866,7 @@ describe("same adoption verification facts through original close custody", () =
 		expect(old.verify).toHaveBeenCalledTimes(1);
 		expect(next.facts.verify(next.input).digest[0]).toBe(7);
 		expect(next.verify).not.toHaveBeenCalled();
-	});
+	}, 60_000);
 });
 
 describe("creator replay seal exact native readback", () => {

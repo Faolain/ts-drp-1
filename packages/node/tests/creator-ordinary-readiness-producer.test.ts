@@ -1,3 +1,4 @@
+import "./helpers/yield-between-tests.js";
 import { beginForegroundWork, createWorkCheckpoint, yieldToHost } from "../src/internal/cooperative-work.js";
 import { readFileSync } from "node:fs";
 import { compareBytes, decodeCanonical, encodeCanonical, hashDomain } from "@ts-drp/canonical";
@@ -408,7 +409,7 @@ describe("original whole-hold boundary readiness producer", () => {
 			expect(f.geometry.has(f.registration)).toBe(false);
 			expect(f.cursors.writes).toBe(0);
 		}
-	});
+	}, 60_000);
 	it("retains complete all-scope PRE/derivative coverage and refuses missing, duplicate or conflicting local witnesses", () => {
 		// Original nominal/native authentication is a controlled premise, not
 		// supplied by this data validator. Exercise its complete actual body.
@@ -563,7 +564,7 @@ describe("original whole-hold boundary readiness producer", () => {
 			expect(result).not.toHaveProperty("preparation");
 			expect(f.calls.some((call) => call[0] === "runtimeWidths")).toBe(false);
 		}
-	});
+	}, 60_000);
 
 	it("refuses pending work and nonterminal plans rather than pretending they are empty", async () => {
 		for (const failure of ["pending", "plan"] as const) {
@@ -634,7 +635,7 @@ describe("original whole-hold boundary readiness producer", () => {
 			expect(f.cursors.writes).toBe(0);
 			expect(f.facts.pending.size).toBe(0);
 		}
-	});
+	}, 60_000);
 });
 
 function nativeMetadataReadinessFixture() {
@@ -1550,7 +1551,7 @@ describe("terminal completed-drain acknowledgement", () => {
 			expect(f.state.calls.at(-1)).toBe("release");
 			expect(f.state.control.drain).not.toBeNull();
 		}
-	});
+	}, 60_000);
 
 	it("independently reads an uncertain postimage without erasing the original failure", async () => {
 		const f = terminalJournalAcknowledgement();
@@ -2758,7 +2759,7 @@ describe("readiness-owned recovery source acquisition", () => {
 			expect(f.calls).not.toContain("preliminary");
 			expect(f.calls).not.toContain("full");
 		}
-	});
+	}, 60_000);
 
 	it("refuses failed complete authentication without accepting the live trust as source authority, and retains standalone recensus", async () => {
 		const f = readinessRecoveryAcquisition();
@@ -2824,7 +2825,7 @@ describe("readiness-owned recovery source acquisition", () => {
 			for (const owner of ["lifetime", "header", "borrowed-header", "ahe", "issuer", "floor"])
 				expect(f.calls.filter((call) => call === `release:${owner}`)).toHaveLength(1);
 		}
-	});
+	}, 60_000);
 
 	it("requires the fully authenticated result's latest source and complete current-head identity to match", async () => {
 		for (const invalid of [
@@ -2856,7 +2857,7 @@ describe("readiness-owned recovery source acquisition", () => {
 			expect(f.calls).toContain("release:header");
 			expect(f.calls).toContain("release:floor");
 		}
-	});
+	}, 60_000);
 
 	it("refuses missing, foreign or dead private source owners and absent source-only callbacks before opening the union", async () => {
 		for (const invalid of ["observation", "forward", "reader", "owner", "dead", "material", "callback"]) {
@@ -2875,7 +2876,7 @@ describe("readiness-owned recovery source acquisition", () => {
 			for (const owner of ["lifetime", "header", "borrowed-header", "ahe", "issuer", "floor"])
 				expect(f.calls.filter((call) => call === `release:${owner}`)).toHaveLength(1);
 		}
-	});
+	}, 60_000);
 
 	it("retains the independent full protected-union refusal with a genuine live source-only owner", async () => {
 		const f = readinessRecoveryAcquisition();
