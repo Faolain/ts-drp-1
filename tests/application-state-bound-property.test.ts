@@ -27,7 +27,7 @@ function prng(seed: number): () => number {
 
 function randomOperation(random: () => number, pool: number): Record<string, unknown> {
 	const pick = random();
-	const block = () => ({
+	const block = (): { action: string; id: string; kind: string; x: number; y: number } => ({
 		action: "placeBlock",
 		id: `id-${Math.floor(random() * pool)}-${"x".repeat(Math.floor(random() * 40))}`.slice(
 			0,
@@ -72,11 +72,19 @@ function shuffled<T>(values: readonly T[], random: () => number): T[] {
 }
 
 describe("Grid's state bound dominates every exact state", () => {
-	it("over random sequences, re-placed variants, batches, joins and roster declarations, in any order", () => {
+	// Each seed starts from a fresh roster. Keep all its operations and four
+	// shuffles together, and report the exact range to reproduce slow cases.
+	if (!Number.isSafeInteger(SEEDS) || SEEDS < 1) throw new RangeError("Expected a positive number of seeds");
+	const seedsPerCase = 50;
+	const ranges = Array.from(
+		{ length: Math.ceil(SEEDS / seedsPerCase) },
+		(_, group) => [group * seedsPerCase + 1, Math.min(SEEDS, (group + 1) * seedsPerCase)] as const
+	);
+	it.each(ranges)("seeds %i–%i cover re-placed variants, batches, joins and rosters in any order", (first, last) => {
 		const kernel = createZoneStateKernel(CREATOR, PEER);
 		let checked = 0;
 		let tightest = Number.POSITIVE_INFINITY;
-		for (let seed = 1; seed <= SEEDS; seed++) {
+		for (let seed = first; seed <= last; seed++) {
 			const random = prng(seed);
 			const pool = 1 + Math.floor(random() * 24);
 			// A base state reached by some admitted prefix (sealed exactly as the room seals it).
@@ -102,32 +110,35 @@ describe("Grid's state bound dominates every exact state", () => {
 				protectedOperations: [],
 				recoveryOperations: [],
 			});
-			expect(projection, `seed ${seed}: the bound covers its own base`).toBeDefined();
-			expect(baseBytes.byteLength).toBeLessThanOrEqual(projection!.quoteWithoutApplicationCandidate()!.byteLength);
+			const baseQuote = projection?.quoteWithoutApplicationCandidate();
+			if (!projection || !baseQuote) throw new Error(`seed ${seed} has no base projection or quote`);
+			expect(baseBytes.byteLength).toBeLessThanOrEqual(baseQuote.byteLength);
 			let state = base;
 			const admitted: Record<string, unknown>[] = [];
 			for (let count = 0; count < 40; count++) {
 				const operation = randomOperation(random, pool);
-				const quote = projection!.quote(operation);
+				const quote = projection.quote(operation);
 				let next;
 				try {
 					next = kernel.apply(state, operation, CREATOR).state;
 				} catch {
 					continue;
 				}
-				expect(quote, `seed ${seed}: the bound covers ${String(operation.action)}`).toBeDefined();
+				if (!quote) throw new Error(`seed ${seed} has no quote for ${String(operation.action)}`);
 				const exact = encodeCanonical(next).byteLength;
-				expect(exact, `seed ${seed} step ${count}: exact ${exact} <= bound ${quote!.byteLength}`).toBeLessThanOrEqual(
-					quote!.byteLength
+				expect(exact, `seed ${seed} step ${count}: exact ${exact} <= bound ${quote.byteLength}`).toBeLessThanOrEqual(
+					quote.byteLength
 				);
-				tightest = Math.min(tightest, quote!.byteLength - exact);
-				expect(projection!.advance([operation])).toBe(true);
+				tightest = Math.min(tightest, quote.byteLength - exact);
+				expect(projection.advance([operation])).toBe(true);
 				state = next;
 				admitted.push(operation);
 				checked++;
 			}
 			// Any other order of the same admitted operations stays within the advanced bound.
-			const bound = projection!.quoteWithoutApplicationCandidate()!.byteLength;
+			const advanced = projection.quoteWithoutApplicationCandidate();
+			if (!advanced) throw new Error(`seed ${seed} has no advanced quote`);
+			const bound = advanced.byteLength;
 			for (let order = 0; order < 4; order++) {
 				let reordered = base;
 				for (const operation of shuffled(admitted, random)) {
@@ -140,7 +151,10 @@ describe("Grid's state bound dominates every exact state", () => {
 				}
 			}
 		}
-		console.log(`GRID_STATE_BOUND_PROPERTY ${JSON.stringify({ seeds: SEEDS, checked, tightestSlack: tightest })}`);
-		expect(checked).toBeGreaterThan(SEEDS);
+		const seeds = last - first + 1;
+		console.log(
+			`GRID_STATE_BOUND_PROPERTY ${JSON.stringify({ first, last, seeds, checked, tightestSlack: tightest })}`
+		);
+		expect(checked).toBeGreaterThan(seeds);
 	});
 });
