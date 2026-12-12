@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import * as current from "../src/internal/codec.js";
 import * as reference from "./reference/codec-v1.js";
+import * as current from "../src/internal/codec.js";
 
 /** Deterministic PRNG so every failure is reproducible from its seed. */
 function rng(seed: number): () => number {
@@ -12,6 +12,12 @@ function rng(seed: number): () => number {
 		state ^= state << 5;
 		return (state >>> 0) / 0x1_0000_0000;
 	};
+}
+
+function decodeHexFixture(hex: string): Uint8Array {
+	const pairs = hex.match(/[0-9a-f]{2}/giu);
+	if (pairs === null || pairs.length * 2 !== hex.length) throw new TypeError("Invalid hex fixture");
+	return Uint8Array.from(pairs, (byte) => Number.parseInt(byte, 16));
 }
 
 const STRINGS = [
@@ -192,7 +198,7 @@ describe("fast codec is byte- and error-identical to the frozen v1 codec", () =>
 			"0a020301030100",
 		];
 		for (const hex of cases) {
-			const bytes = Uint8Array.from(hex.match(/../gu)!, (byte) => Number.parseInt(byte, 16));
+			const bytes = decodeHexFixture(hex);
 			expect(
 				outcome(() => current.decodeCanonical(bytes)),
 				hex
@@ -216,7 +222,7 @@ describe("fast codec is byte- and error-identical to the frozen v1 codec", () =>
 		expect(current.hashDomain("ts-drp/test/v1")).toEqual(reference.hashDomain("ts-drp/test/v1"));
 		const inner = { a: 1 };
 		const reentrant = new Proxy(inner, {
-			ownKeys(target) {
+			ownKeys(target): (string | symbol)[] {
 				expect(current.encodeCanonical({ nested: "x".repeat(2000) })).toEqual(
 					reference.encodeCanonical({ nested: "x".repeat(2000) })
 				);
@@ -314,12 +320,33 @@ describe("hashDomain exact-input memo", () => {
 		expect(currentReads).toBe(reads);
 	});
 	it("bounds retained bytes by evicting least-recently used entries", () => {
+		const domain = "ts-drp-storage/blob/v1";
 		const large = Array.from({ length: 12 }, (_, index) => new Uint8Array(4 * 1024 * 1024).fill(index + 1));
-		for (const blob of large) current.hashDomain("ts-drp-storage/blob/v1", blob);
-		for (const blob of large)
-			expect(current.hashDomain("ts-drp-storage/blob/v1", blob)).toEqual(
-				reference.hashDomain("ts-drp-storage/blob/v1", blob)
-			);
+		// Keep both passes over 48 MiB in insertion order to exceed the 32 MiB memo.
+		// The frozen v1 codec's JS SHA-256 is expensive under coverage. Run it live
+		// at both ends and pin its exact digests for fill bytes 2 through 11.
+		// Regenerate each with reference.hashDomain(domain, new Uint8Array(4 * 1024 * 1024).fill(byte)).
+		const middle = [
+			"6c0471feb6c37b96f1904727fb99e4331204eb4c33c6389908e1c73746c9fa44",
+			"212f90e07d8b08eaa5653d410e2b37da1217fadf8e7caad8fc2d3bfa6b7c32e8",
+			"9a7dcd6053c8b34ee2878d36e612e331226717ded974927d843086e2690df13b",
+			"10dca7f7a1ae682e5bea529603ca63dd0f509ec5da4d29be57bfa714c945dfc0",
+			"2397e052378ce520a0032dc2485c79b9953b769a77fc3d147e4c8d793f265fe1",
+			"cd44378145c1630a9ab71ea1684dcf64f4edbc70e6ba358a9281a4cf8337558b",
+			"3d25dae4f7be5b9f063907b669bfbf9ff2550eef1fca7dde821bfff2a2c35cf1",
+			"215e02b4cd77c3db70f420bc052cb5a129e6dd2e507d12f8ddf1b77e8ecc2961",
+			"88d508a7c25d34d5e8b976ea72f65436e937cfddbc44e705c3fd04ae0a180084",
+			"b456f39c195a861eebda7f444b40234eb48a0d20c11054d40bed3e83100ab5a2",
+		].map(decodeHexFixture);
+		const expected = [
+			reference.hashDomain(domain, large[0]),
+			...middle,
+			reference.hashDomain(domain, large[large.length - 1]),
+		];
+		expect(expected).toHaveLength(large.length);
+		for (const blob of large) current.hashDomain(domain, blob);
+		for (const [index, blob] of large.entries())
+			expect(current.hashDomain(domain, blob), `fill byte ${index + 1}`).toEqual(expected[index]);
 	});
 });
 
