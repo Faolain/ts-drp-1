@@ -62,7 +62,7 @@ export default defineConfig({
 	},
 	test: {
 		server: { deps: { external: [/packages\/.*\/dist\//] } },
-		include: ["tests/fixtures/snapshot-declaration-downstream-provenance/pull.test.ts"],
+		include: ["tests/fixtures/snapshot-declaration-downstream-provenance/pull.fixture.ts"],
 		coverage: { enabled: false },
 		testTimeout: 60000,
 	},
