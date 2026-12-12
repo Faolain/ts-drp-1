@@ -151,6 +151,7 @@ describe("Phase 3f-b genuine node-owned frontier reduction RED", () => {
 			retryAfterFailure: true,
 		});
 		expect(laterSignerFailure.result).toMatchObject({ ok: false, kind: "issuance-rejected" });
+		expect(laterSignerFailure.beforeRecovery).toMatchObject({ ok: false, kind: "admission-rejected" });
 		expect(laterSignerFailure.retryResult).toMatchObject({ ok: true, kind: "accepted" });
 		expect(laterSignerFailure.issued.map(({ operation }) => operation)).toEqual([
 			{ action: "causalJoin" },
@@ -159,9 +160,10 @@ describe("Phase 3f-b genuine node-owned frontier reduction RED", () => {
 		expect(laterSignerFailure.issued.map(({ authorSequence }) => authorSequence)).toEqual([17, 18]);
 		expect(laterSignerFailure.issued.map(({ logicalTime }) => logicalTime)).toEqual([18, 20]);
 		expectEveryIssuedVertexDelivered(laterSignerFailure);
-		expect(laterSignerFailure.issued[1]?.dependencies).toEqual(
-			[laterSignerFailure.initialTips.at(-1), laterSignerFailure.issued[0]?.digest].sort()
+		expect(laterSignerFailure.issued.map(({ dependencies }) => dependencies)).toEqual(
+			exactDependencyClasses(laterSignerFailure)
 		);
+		expect(laterSignerFailure.initialTips.every((tip) => reachableInitialTips(laterSignerFailure).has(tip))).toBe(true);
 	});
 
 	it("requires the exact reserved causalJoin ABI and current authorization", async () => {
