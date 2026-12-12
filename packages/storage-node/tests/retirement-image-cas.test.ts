@@ -17,6 +17,7 @@ import {
 	parseStorageObjectId,
 	type StoreResult,
 } from "@ts-drp/storage";
+import { deepStrictEqual } from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -755,7 +756,9 @@ test("journal source-bound append refuses an oversized actual postwrite image be
 		).toEqual({ ok: false, kind: "retirement-fenced" });
 		expect(raw.prepare("SELECT count(*) AS n FROM accepted_entries").get()?.n).toBe(0);
 		expect(raw.prepare("SELECT next_journal_sequence FROM scopes").get()?.next_journal_sequence).toBe(0);
-		expect(must(await store.readRetirementImage(selector))).toEqual(before);
+		// Compare the entire rollback image, including the near-2 MiB frame, with
+		// Node's native typed-array comparison instead of walking each byte in JS.
+		deepStrictEqual(must(await store.readRetirementImage(selector)), before);
 		raw
 			.prepare("UPDATE scopes SET exact_parameters_carrier=? WHERE epoch=0")
 			.run(original.exact_parameters_carrier as Uint8Array);
