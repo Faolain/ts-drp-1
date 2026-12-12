@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -57,6 +57,18 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 			symlinkSync(join(scratch, "packages/canonical"), join(scope, "canonical"), "dir");
 			execFileSync("pnpm", ["exec", "tsc", "-b", "packages/canonical/tsconfig.build.json"], options);
 
+			const testEnv = {
+				...env,
+				// e3 makes disposable commits. Keep machine-specific hooks and
+				// signing settings out of those repositories.
+				GIT_CONFIG_GLOBAL: devNull,
+				GIT_CONFIG_NOSYSTEM: "1",
+				// d starts hundreds of one-request Node processes in sequence. Share
+				// only compiled code within this replay and keep per-process pools small.
+				NODE_COMPILE_CACHE: join(scratch, ".git", "node-compile-cache"),
+				NODE_OPTIONS: [env.NODE_OPTIONS, "--v8-pool-size=1"].filter(Boolean).join(" "),
+				UV_THREADPOOL_SIZE: "1",
+			};
 			const report = join(scratch, "history-results.json");
 			execFileSync(
 				"pnpm",
@@ -75,7 +87,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 					"--outputFile.json=" + report,
 					...historicalProtocolV3Tests,
 				],
-				options
+				{ ...options, env: testEnv }
 			);
 			const results = JSON.parse(readFileSync(report, "utf8"));
 			assert.deepEqual(
