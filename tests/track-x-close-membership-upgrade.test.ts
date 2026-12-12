@@ -51,6 +51,8 @@ it("retries after an old build persisted membership and crashed before successor
 						const journal = await host.openJournal(...args);
 						return {
 							...journal,
+							// The old writer predates the fused image + record operation.
+							recordClosedMembershipAtImage: undefined,
 							recordClosedMembership: async (input) => {
 								if (!first) return required(journal.recordClosedMembership)(input);
 								first = false;

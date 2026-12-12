@@ -143,10 +143,12 @@ it("received rows fill the plane's input jobs at a roll; the room's own settleme
 
 it("the room's settlement drain issues its fence through the settlement lane", () => {
 	const room = readFileSync(new URL("../packages/node/src/v3-room.ts", import.meta.url), "utf8");
-	expect(room).toContain("await (activeHandle.issueSettlementLocal ?? activeHandle.issueLocal)(localInput);");
+	expect(room).toContain("const handle = activeHandle;");
+	expect(room).toContain("(handle.issueSettlementLocal ?? handle.issueLocal)(localInput);");
+	expect(room).toContain(": await attemptIssue();");
 	const live = readFileSync(new URL("../packages/node/src/v3-live.ts", import.meta.url), "utf8");
 	// Replacements and frontier resolutions are the drain's own work too, and so is a batched
-	// replacement chunk (issueReplacementBatch, perf/settlement-batch-transaction).
-	expect(live.match(/pool: "settlement",/gu)?.length).toBe(3);
+	// replacement chunk and an author sequence gap owed at settlement.
+	expect(live.match(/pool: "settlement",/gu)?.length).toBe(4);
 	expect(live).toContain(': enqueueLocalIssue(registration, input, "settlement"),');
 });

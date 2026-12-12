@@ -36,13 +36,14 @@ it("keeps a manual-review source open while installing and collecting unrelated 
 		expect(outcome, JSON.stringify(history)).toBe("ok");
 		expect(scopes.length, JSON.stringify(history)).toBeLessThanOrEqual(4);
 		expect(await journalHolds(room, 1, required(source).commit.envelope.digest)).toBe(true);
-		const issuance = await fixture.host.storageHost.openIssuance("peer-1");
+		const issuance = await fixture.openIssuance(1);
 		try {
 			const plan = await issuance.readSettlementPlan({
 				objectId: fixture.objectId,
 				author: required(fixture.identities[1]).author,
 			});
-			expect(plan?.entries).toEqual([
+			// The plan also carries committed controls. Only this move should need review.
+			expect(plan?.entries.filter((entry) => entry.disposition !== "committed")).toEqual([
 				expect.objectContaining({
 					sourceSequence: required(source).commit.authorSequence,
 					disposition: "manual-review",

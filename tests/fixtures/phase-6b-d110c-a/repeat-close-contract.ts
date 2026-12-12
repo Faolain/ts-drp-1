@@ -645,6 +645,8 @@ export async function openD110cARepeatCloseFixture(
 				},
 			}),
 		});
+		// End the predecessor's adoption-only snapshot instrumentation before the next close.
+		hot.base.controls.adoptionPhase = false;
 	} catch (error) {
 		const cleanupErrors: unknown[] = [];
 		for (const owner of predecessorOwners) {
@@ -661,7 +663,6 @@ export async function openD110cARepeatCloseFixture(
 		throw error;
 	}
 	const primaryDatabaseName = `d110c-a-seal-${crypto.randomUUID()}`;
-	const snapshotDatabaseName = `d110c-a-snapshot-${crypto.randomUUID()}`;
 	const closers: StoreCloser[] = [];
 	let closeHandle: CreatorLiveCloseHandle | undefined;
 	let latestSuccessor: D109dHotFixture["successor"] | undefined;
@@ -702,11 +703,7 @@ export async function openD110cARepeatCloseFixture(
 		await attempt(() => closeHandle?.stop());
 		await attempt(() => hot.close());
 		for (const closer of [...closers, ...predecessorOwners]) await attempt(() => closer.close());
-		for (const name of [
-			primaryDatabaseName,
-			snapshotDatabaseName,
-			`${predecessorSnapshotDatabaseName}--drp-snapshot-quarantine-v1`,
-		])
+		for (const name of [primaryDatabaseName, `${predecessorSnapshotDatabaseName}--drp-snapshot-quarantine-v1`])
 			await attempt(() => deleteDatabase(name));
 		if (failures.length > 0) throw new AggregateError(failures, "D110C_A_CLEANUP_FAILED");
 	};
@@ -791,12 +788,12 @@ export async function openD110cARepeatCloseFixture(
 		const previousHistory = copiedCompactHistory(hot.base.evidence.exactCanonicalProjectionBytes);
 		await options.beforeRepeatCloseBinding?.(repeatCloseMutationContext);
 		const signer = await createRecoverableFinalitySigner({ seed: hexBytes(contract.privateKeySeedHex) });
-		const [vote, evidenceStore, snapshotStore] = await Promise.all([
+		const [vote, evidenceStore] = await Promise.all([
 			hot.base.modules.openBrowserSealVoteStore({ databaseName: primaryDatabaseName }),
 			hot.base.modules.openBrowserSealEvidenceStore({ databaseName: primaryDatabaseName }),
-			hot.base.modules.createBrowserSnapshotQuarantineStore({ primaryDatabaseName: snapshotDatabaseName }),
 		]);
-		closers.push(vote, evidenceStore, snapshotStore);
+		const snapshotStore = hot.base.evidence.snapshotStore;
+		closers.push(vote, evidenceStore);
 		if (vote.observation.incarnation !== evidenceStore.observation.incarnation) {
 			throw new TypeError("D110C_A_SEAL_INCARNATION_MISMATCH");
 		}

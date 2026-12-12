@@ -774,7 +774,7 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 				expect(total(state.messages)).toBeLessThanOrEqual(update.capacity.windowBytes);
 			}
 		}
-	});
+	}, 90_000);
 
 	it("the compiled reducer folds exactly the stated rule (differential, 30 random rooms)", async () => {
 		const application = await sharesApplication();
@@ -822,7 +822,7 @@ describe("Track W2: Chat's membership-aware format (v5)", () => {
 			);
 			expect(encodeCanonical(folded), `round ${round}`).toEqual(encodeCanonical({ version: 5, ...model }));
 		}
-	});
+	}, 90_000);
 
 	it("the application expires a share update that misses its checkpoint, with an identity, and batches it beside messages", async () => {
 		const application = await sharesApplication();

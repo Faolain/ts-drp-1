@@ -12289,6 +12289,9 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// Lull "A": the session's maintenance passes run one bounded step per lifecycle admission (each
 	// holding the issue barrier only for that step), so an install or a local move waits for at most
 	// one step, never a whole lull. internal/lull-passes.ts.
+	// Preparation runs outside the lifecycle FIFO. An install must join its native signing
+	// reads before opening the next turnover. A pending install prevents the next prepare.
+	let recipientSpeculativePrepare: Readonly<{ controller: AbortController; done: Promise<void> }> | undefined;
 	const lullPasses = createLullPassScheduler({
 		stopped: () => closed,
 		// Decision row 198: a step after the lull's first waits until the moves received during the
@@ -12311,13 +12314,26 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				roomHead = openedRoomHeadState?.stable;
 			if (plane === undefined || roomHead === undefined || openedRoomHeadState?.pending !== null || roomHead.epoch < 2)
 				return;
-			await prepareCreatorRecipientRecoveryPoolStep({
-				plane,
-				catalog: input.application.catalog,
-				expectedRoomHead: roomHead,
-				snapshotStore: await ownRecipientSnapshots(),
-				recoveryContext: await recipientRecoveryContext(),
-			});
+			const controller = new AbortController();
+			const signal = AbortSignal.any([sessionLifetime.signal, controller.signal]);
+			const done = (async (): Promise<void> => {
+				const snapshotStore = await ownRecipientSnapshots();
+				const recoveryContext = await recipientRecoveryContext();
+				if (signal.aborted || activeHandle !== plane) return;
+				await prepareCreatorRecipientRecoveryPoolStep({
+					plane,
+					catalog: input.application.catalog,
+					expectedRoomHead: roomHead,
+					snapshotStore,
+					recoveryContext: { ...recoveryContext, signal },
+				});
+			})();
+			recipientSpeculativePrepare = { controller, done };
+			try {
+				await done;
+			} finally {
+				recipientSpeculativePrepare = undefined;
+			}
 		},
 		admit: (step) =>
 			enqueueLifetimeTransition(async () => {
@@ -12602,7 +12618,10 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 		// Moves carried from the install before wait for this one (it holds them from here on).
 		const carriedIn = carryHolds;
 		endCarry();
+		const preparing = recipientSpeculativePrepare;
+		preparing?.controller.abort(new TypeError("recipient speculative recovery prepare superseded"));
 		const attempt = enqueueLifetimeTransition(async () => {
+			if (preparing !== undefined) await preparing.done.catch(() => undefined);
 			assertSessionOpen();
 			// The moves held by the adoption before this one (and any issue in flight) go out first, on
 			// the plane that adoption left, so back-to-back installs never starve them. Moves made from
@@ -12884,6 +12903,7 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 				await creatorSuccessorAdoptionTask?.catch(() => undefined);
 				await rebasePromise.catch(() => undefined);
 				await lifetimeTransitionTail;
+				await recipientLullRun?.catch(() => undefined);
 				await migrationCompletionBarrier;
 				await drainPendingIssues();
 			} catch (error) {

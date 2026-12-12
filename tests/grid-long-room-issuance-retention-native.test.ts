@@ -13,6 +13,7 @@ import { performance } from "node:perf_hooks";
 import { StatementSync } from "node:sqlite";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
+import { openIssuanceForRead } from "./fixtures/native-issuance-read.js";
 import { fakeNetwork } from "./fixtures/phase-4b-v3/live-snapshot.js";
 import { ScriptedSnapshotChunkPort } from "./fixtures/phase-4c-v3/snapshot-pull-transport.js";
 import { GRID_GENESIS_PROFILE } from "../examples/grid/src/profile.js";
@@ -40,8 +41,8 @@ import { createNodeV3RoomStorageHost } from "../packages/storage-node/src/v3-roo
 // plane and its seal, adoption and install calls. Only the host wiring a browser page would
 // supply is replaced: each peer's room opens on genuine SQLite in its own directory (the
 // zone names its databases per zone, not per peer), the external room-head floor is the
-// native one, and signed rows travel over scripted native bytes. The shipped zone exposes
-// no recovery-pool lull, so none runs here.
+// native one, and signed rows travel over scripted native bytes. The room runs its scheduled
+// recovery-pool maintenance during play.
 //
 // GRID_LONG_ROOM_MEASUREMENT=1 records the per-epoch census, per-move native work and
 // latency of whatever profile the zone signs (for base-against-head runs) and asserts no
@@ -217,7 +218,14 @@ async function gridLongRoomFixture() {
 		});
 		const node = {
 			keychain: peer.keychain,
-			networkNode: { peerId: peer.peerId },
+			// Both pages are connected. The harness delivers each successor explicitly below.
+			networkNode: {
+				peerId: peer.peerId,
+				getAllPeers: () =>
+					peers.filter((other) => other !== peer && other.room !== undefined).map((other) => other.peerId),
+				sendMessage: async () => undefined,
+			},
+			messageQueueManager: { subscribe: () => undefined, close: () => undefined },
 			ephemeralUnreliableWebRtcSnapshot: () => undefined,
 			openRoomNetwork: () => {
 				const networkNode = fakeNetwork(peer.peerId, false);
@@ -331,7 +339,7 @@ async function gridLongRoomFixture() {
 	// Native census only: the issuance owner's own bounded recovery image and pruning
 	// watermark, never a grant; plus the bytes the peer's directory holds on disk.
 	const issuance = async (peer: Peer) => {
-		const store = await peer.host.openIssuance(required(peer.issuanceDatabaseName));
+		const store = await openIssuanceForRead(peer.host, peer.directory, required(peer.issuanceDatabaseName));
 		try {
 			const scope = { objectId, author: peer.author };
 			const maintenance = required(nodeIssuancePruningMaintenanceForStore(store));
@@ -376,7 +384,7 @@ async function gridLongRoomFixture() {
 		);
 	// Every published row above the last delivered ordinal, in issue order.
 	const publishedAfter = async (peer: Peer, after: number | null) => {
-		const store = await peer.host.openIssuance(required(peer.issuanceDatabaseName));
+		const store = await openIssuanceForRead(peer.host, peer.directory, required(peer.issuanceDatabaseName));
 		try {
 			const rows = await store.readOutboxPage({
 				scope: { objectId, author: peer.author },

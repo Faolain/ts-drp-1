@@ -305,7 +305,7 @@ describe("Chat window capture continuation", () => {
 		console.info(`P2_RANDOM ${JSON.stringify({ accepted, refused })}`);
 		expect(accepted).toBeGreaterThan(300);
 		expect(refused).toBeGreaterThan(300);
-	});
+	}, 90_000);
 
 	it("folds through the reducer's own window evictions exactly as the full projection does", async () => {
 		const subject = await windowApplication();

@@ -7337,7 +7337,9 @@ export async function bindCreatorLiveClose(
 							let anyStepEntered = false;
 							if (!splitSteps || ledgerPending) {
 								await options?.holdLocalIssues?.();
-								if (!available() || maintenanceJobs.size !== 0) {
+								// As between passes, let arrivals released by the adoption hold finish first.
+								// Taking the consumer ahead of their FIFO boundary would refuse the first fence.
+								if (!available() || maintenanceJobs.size !== 0 || registration.ingressSettled?.() === false) {
 									options?.admitLocalIssues?.();
 									return busy;
 								}
@@ -7592,7 +7594,39 @@ export async function bindCreatorLiveClose(
 					captureSigningRetirementOwners: (): CreatorSigningRetirementOwners => {
 						if (stopping || dependenciesReleased || lifecycle === "successor-adopted")
 							throw new TypeError("creator signing retirement consumer is unavailable");
-						return actor.captureRetirementOwners();
+						const owners = actor.captureRetirementOwners();
+						type RetirementRead = Awaited<ReturnType<CreatorSigningRetirementOwners["acquireVote"]>>;
+						// Vote and evidence from this capture can be held together. Share one slot
+						// across the pair until the last native read releases (or acquisition fails).
+						let activeReads = 0;
+						let slot: Promise<() => void> | undefined;
+						const wrapObservationRead = async (acquire: () => Promise<RetirementRead>): Promise<RetirementRead> => {
+							activeReads++;
+							const releaseSlot = await (slot ??= acquireSigningBorrowSlot());
+							const leaveSlot = (): void => {
+								if (--activeReads === 0) {
+									slot = undefined;
+									releaseSlot();
+								}
+							};
+							let read: RetirementRead;
+							try {
+								read = await acquire();
+							} catch (error) {
+								leaveSlot();
+								throw error;
+							}
+							let releaseTask: Promise<void> | undefined;
+							return Object.freeze({
+								...read,
+								release: (): Promise<void> => (releaseTask ??= read.release().finally(leaveSlot)),
+							});
+						};
+						return Object.freeze({
+							...owners,
+							acquireVote: (): Promise<RetirementRead> => wrapObservationRead(owners.acquireVote),
+							acquireEvidence: (): Promise<RetirementRead> => wrapObservationRead(owners.acquireEvidence),
+						});
 					},
 					borrowSigningDependencies: async (
 						trusts: readonly CurrentAnchorTrust[],

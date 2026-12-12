@@ -5,6 +5,7 @@ import type { DurableIssuanceOutboxRecord } from "@ts-drp/issuance-store";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 
+import { RevisionReadMemo } from "../packages/storage-node/src/internal/sqlite-revision.js";
 import { closeFixtures, required } from "./fixtures/track-m/room-retention-fixture.js";
 import { settlementDelivery, type SettlementRoom } from "./fixtures/track-m/settlement-room.js";
 import { isControl } from "./fixtures/track-x/outside-rows-room.js";
@@ -84,6 +85,17 @@ function snapshotReadinessFault(failures: number) {
 		}
 		return result;
 	};
+	// Force the owner-status query even when the store has memoized the same revision.
+	const load = RevisionReadMemo.prototype.load;
+	const probe = RevisionReadMemo.prototype.probe;
+	RevisionReadMemo.prototype.probe = function (this: RevisionReadMemo, database, key, hold) {
+		if (fault.armed && key === "recovery-status") return undefined;
+		return probe.call(this, database, key, hold);
+	} as typeof probe;
+	RevisionReadMemo.prototype.load = function (this: RevisionReadMemo, key, read) {
+		if (fault.armed && key === "recovery-status") return read();
+		return load.call(this, key, read);
+	} as typeof load;
 	const get = StatementSync.prototype.get;
 	StatementSync.prototype.get = function (this: StatementSync, ...parameters: never[]) {
 		if (fault.armed && this.sourceSQL === OWNER_STATUS_SQL) {
@@ -96,6 +108,8 @@ function snapshotReadinessFault(failures: number) {
 	const restore = (): void => {
 		DatabaseSync.prototype.exec = exec;
 		StatementSync.prototype.get = get;
+		RevisionReadMemo.prototype.probe = probe;
+		RevisionReadMemo.prototype.load = load;
 	};
 	return { fault, restore };
 }
