@@ -41,6 +41,7 @@ import {
 	type PresentHead,
 } from "@ts-drp/storage";
 import { snapshotRetirementContract } from "@ts-drp/storage/snapshot-transfer";
+import { deepStrictEqual } from "node:assert/strict";
 import { describe, expect, it } from "vitest";
 
 import { assertPresent, expectPresent } from "./helpers/expect-present.js";
@@ -983,7 +984,8 @@ describe("source finishing numerical field program (no proof authority)", () => 
 			};
 			const projected = creatorCloseMembershipFields(slots),
 				exact = { kind: "creator-close-membership-1", ...slots };
-			expect(encodeCanonical(projected)).toEqual(encodeCanonical(exact));
+			// Use native byte equality for the full encodings, which exceed 1 MiB at 127 and 128 witnesses.
+			deepStrictEqual(encodeCanonical(projected), encodeCanonical(exact));
 			const footprint = canonicalRecordResourceForSizing(
 				Object.fromEntries(
 					Object.entries(projected).map(([key, value]) => [
