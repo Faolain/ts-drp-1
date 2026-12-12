@@ -1,14 +1,20 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
 
+import { historicalProtocolV3Tests } from "../scripts/protocol-v3-history-files.mjs";
 import { DurationShardSequencer, readWeights } from "../scripts/vitest-shard-sequencer.mjs";
 
-it("routes browser suites to shard 1 and covers every non-long file once across pools", async () => {
+it("routes browsers to shard 1 and covers each file once across shards, long tests and history", async () => {
 	const { table, longFiles } = readWeights();
 	const project = { name: "root" };
 	const root = resolve(import.meta.dirname, "..");
-	const paths = new Set<string>([...Object.keys(table), ...longFiles, "tests/unmeasured.test.ts"]);
+	const paths = new Set<string>([
+		...Object.keys(table),
+		...longFiles,
+		...historicalProtocolV3Tests,
+		"tests/unmeasured.test.ts",
+	]);
 	const files = [...paths].map((path) => ({ moduleId: resolve(root, path), project }));
 	const shards = await Promise.all(
 		Array.from({ length: 28 }, async (_, shard) => {
@@ -18,13 +24,15 @@ it("routes browser suites to shard 1 and covers every non-long file once across 
 			return [...first, ...second].map((file) => file.moduleId);
 		})
 	);
-	for (const path of longFiles) expect(existsSync(resolve(root, path)), path).toBe(true);
-	expect(shards.flat().sort()).toEqual(
-		[...paths]
-			.filter((path) => !longFiles.has(path))
-			.map((path) => resolve(root, path))
-			.sort()
+	const dedicated = [...longFiles, ...historicalProtocolV3Tests];
+	for (const path of dedicated) expect(existsSync(resolve(root, path)), path).toBe(true);
+	expect([...shards.flat(), ...dedicated.map((path) => resolve(root, path))].sort()).toEqual(
+		[...paths].map((path) => resolve(root, path)).sort()
 	);
+	const workflow = readFileSync(resolve(root, ".github/workflows/test.yml"), "utf8");
+	const history = workflow.split("\n  history:\n")[1]?.split("\n  tests:\n")[0];
+	expect(history).toContain("fetch-depth: 0");
+	expect(history).toContain("- run: node scripts/test-protocol-v3-history.mjs");
 	for (const path of [
 		"tests/protocol-v3-blueprint-conformance-0j-c.test.ts",
 		"tests/track-p2-c-control-selection-corrective-red.test.ts",

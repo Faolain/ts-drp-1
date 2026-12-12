@@ -5,7 +5,31 @@ on:
   pull_request:
     branches: [main]
 jobs:
-  # The root suite runs as 28 shards. scripts/vitest-shard-sequencer.mjs
+  # Decision 189 pins the original grammar and registry fixtures. Run them in
+  # their original tree and verify all ten test files still match this checkout.
+  # The Protocol v3 Freeze workflow independently checks the current tree.
+  history:
+    name: Protocol v3 landing contracts
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: node scripts/test-protocol-v3-history.mjs
+
+  # The current suite runs as 28 shards. scripts/vitest-shard-sequencer.mjs
   # packs the files by measured duration (scripts/vitest-shard-weights.json) and leaves out the long-test files,
   # which the Long Tests workflow runs. Every shard uploads a blob report with its results and coverage.
   tests:

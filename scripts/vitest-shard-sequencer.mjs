@@ -9,7 +9,8 @@
  * `longFiles` in the weights table are files holding a single test longer than any 15-minute shard can fit, or a suite
  * whose tests share one reference run in module state (it cannot be split into part files unchanged). A shard leaves
  * them out and the Long Tests workflow (.github/workflows/long-tests.yml) runs each of them on its own runner,
- * so the sharded runs and the long-test runs together cover exactly the files of one unsharded run.
+ * and the history job replays the immutable protocol suites against their original landing.
+ * Together the three routes cover the files of one unsharded run.
  *
  * Every other file lands in exactly one shard: the weights only decide which. A file missing from the table (new or
  * renamed) weighs the table's median, so it runs too. Every file also weighs a fixed second for its import and collection,
@@ -22,6 +23,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { historicalProtocolV3Tests } from "./protocol-v3-history-files.mjs";
+
+// These run in the mandatory history job, with their original registry and grammar.
+const historyFiles = new Set(historicalProtocolV3Tests);
 const repositoryRoot = join(import.meta.dirname, "..");
 const weightsPath = join(import.meta.dirname, "vitest-shard-weights.json");
 /** Seconds of import and collection per file, on top of its measured run time. */
@@ -103,7 +108,7 @@ export class DurationShardSequencer {
 	}
 
 	/**
-	 * Selects this shard's files from a duration-balanced packing of every file except the long files.
+	 * Selects this shard's files from a duration-balanced packing of files outside the long and history jobs.
 	 * @param files - Every test file of one pool.
 	 * @returns A promise of the files of shard `config.shard.index`.
 	 */
@@ -114,7 +119,7 @@ export class DurationShardSequencer {
 		const remaining = [];
 		for (const file of files) {
 			const path = repositoryPath(file.moduleId);
-			if (this.#weights.longFiles.has(path)) continue;
+			if (this.#weights.longFiles.has(path) || historyFiles.has(path)) continue;
 			const item = this.#weigh(file);
 			if (browserFiles.has(path)) {
 				browser.push(item);

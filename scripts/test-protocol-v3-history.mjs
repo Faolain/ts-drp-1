@@ -6,22 +6,12 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { historicalProtocolV3Tests } from "./protocol-v3-history-files.mjs";
+
 // Decision row 189 preserves these tests and their original registry, grammar,
 // codec and bootstrap assumptions. The governed checks on HEAD remain separate.
 const landing = "aaebf1de3dc198d396296d43a6afb03cb1ac984e";
 const root = join(import.meta.dirname, "..");
-export const historicalProtocolV3Tests = Object.freeze([
-	"tests/protocol-v3-canonical-grammar-n1prime-b2a.test.ts",
-	"tests/protocol-v3-codec-grammar-decision-n1prime-b2b.test.ts",
-	"tests/protocol-v3-freeze-governance-n1prime-e.test.ts",
-	"tests/protocol-v3-freeze-governance-n1prime-e2.test.ts",
-	"tests/protocol-v3-freeze-governance-n1prime-e3.test.ts",
-	"tests/protocol-v3-freeze-governance-n1prime-e4.test.ts",
-	"tests/protocol-v3-independent-reference-vectors-n1prime-c2.test.ts",
-	"tests/protocol-v3-regenerated-reference-n1prime-d.test.ts",
-	"tests/protocol-v3-regenerated-reference-remediation-n1prime-d2.test.ts",
-	"tests/protocol-v3-registry-spec-n1prime-b.test.ts",
-]);
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 	const args = process.argv.slice(2);
