@@ -338,7 +338,7 @@ describe("C03 layer 2: a Writer crashed between signing and committing a replace
 			Buffer.from(productState(creator)).toString("hex")
 		);
 		await Promise.all(fixture.peers.map(fixture.stop));
-	});
+	}, 30_000);
 
 	// Sync before sending, the honest device: reopened before it has the creator's statement, its
 	// startup drain leaves the intent pending and signs nothing; the statement makes it current

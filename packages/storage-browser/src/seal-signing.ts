@@ -227,11 +227,17 @@ async function buildBrowserSealEvidenceStore(
 	});
 }
 
+type BrowserSealSigningStore = Readonly<{
+	vote: Omit<Awaited<ReturnType<typeof buildBrowserSealVoteStore>>, "close">;
+	evidence: Omit<Awaited<ReturnType<typeof buildBrowserSealEvidenceStore>>, "close">;
+	close(): Promise<void>;
+}>;
+
 /** Opens both original signing facets over ONE native connection and lifetime.
  * Facets have no independent close; the returned root revokes and joins both. */
 export async function openBrowserSealSigningStore(
 	input: Readonly<{ databaseName: string }>
-): ReturnType<typeof openSigningFacets> {
+): Promise<BrowserSealSigningStore> {
 	if (
 		input === null ||
 		typeof input !== "object" ||
@@ -246,13 +252,7 @@ export async function openBrowserSealSigningStore(
 async function openSigningFacets(
 	backend: Awaited<ReturnType<typeof openSigningBackend>>,
 	input: Readonly<{ databaseName: string }>
-): Promise<
-	Readonly<{
-		vote: Omit<Awaited<ReturnType<typeof buildBrowserSealVoteStore>>, "close">;
-		evidence: Omit<Awaited<ReturnType<typeof buildBrowserSealEvidenceStore>>, "close">;
-		close(): Promise<void>;
-	}>
-> {
+): Promise<BrowserSealSigningStore> {
 	try {
 		const evidence = await buildBrowserSealEvidenceStore(createInternalSealEvidenceStore(backend, true));
 		const vote = await buildBrowserSealVoteStore(createInternalSealVoteStore(backend, input, true), evidence.store);

@@ -5324,6 +5324,39 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	// here is delivered and leaves the backlog (settlementBacklogNow).
 	const creatorReachedOwnSequences = new Set<number>();
 
+	// Recovery can mark creator rows while committing a successor projection during open.
+	// New own moves the plan does not count yet: a move is in no plan until the first install after its
+	// epoch settles it, but it is undelivered until then, and an offline Writer's next skip install
+	// needs one hand-back record for each (a retained row past the record bound stays unresolved,
+	// withholds the author fence, and leaves the Writer's later rows unprovable). Counted by the epoch
+	// the room was in when the move was accepted (never earlier than the epoch it was signed in), plus
+	// those still in flight; an epoch leaves the count once a plan write at a later epoch counts it. A
+	// move leaves it earlier once a received creator row reaches its row (markCreatorReached): the
+	// creator admitted it, so no window expiry can hold it. Moves without that evidence keep counting.
+	const uncountedLocalMoves = new Map<number, number>();
+	// The counted moves of each own row (by identity), for the evidence that removes them.
+	const uncountedLocalRows = new Map<string, Readonly<{ epoch: number; moves: number }>>();
+	let uncountedLocalMovesInFlight = 0;
+	let localMovesCountedBelow = 0;
+	const undeliveredLocalMoves = (): number => {
+		let count = uncountedLocalMovesInFlight;
+		for (const [epoch, moves] of uncountedLocalMoves) if (epoch >= localMovesCountedBelow) count += moves;
+		return count;
+	};
+	const localMovesCountedFrom = (epoch: number): void => {
+		if (epoch <= localMovesCountedBelow) return;
+		localMovesCountedBelow = epoch;
+		for (const counted of [...uncountedLocalMoves.keys()]) if (counted < epoch) uncountedLocalMoves.delete(counted);
+		for (const [row, counted] of [...uncountedLocalRows]) if (counted.epoch < epoch) uncountedLocalRows.delete(row);
+	};
+	const noteCreatorReachedOwnRow = (row: string): void => {
+		const counted = uncountedLocalRows.get(row);
+		if (counted === undefined) return;
+		uncountedLocalRows.delete(row);
+		const left = (uncountedLocalMoves.get(counted.epoch) ?? 0) - counted.moves;
+		if (left > 0) uncountedLocalMoves.set(counted.epoch, left);
+		else uncountedLocalMoves.delete(counted.epoch);
+	};
 	const markCreatorReached = (creatorRow: V3RoomAcceptedVertex): void => {
 		const pending = [hex(creatorRow.digest)];
 		for (let identity = pending.pop(); identity !== undefined; identity = pending.pop()) {
@@ -8678,38 +8711,6 @@ async function createV3RoomSessionOwned<Projection extends V3RoomProjectionAutho
 	};
 	// The last drain's frontier classification of unproven retained rows, by source sequence.
 	let retainedUnproven: ReadonlyMap<number, "awaiting-frontier" | "never" | "provable" | undefined> = new Map();
-	// New own moves the plan does not count yet: a move is in no plan until the first install after its
-	// epoch settles it, but it is undelivered until then, and an offline Writer's next skip install
-	// needs one hand-back record for each (a retained row past the record bound stays unresolved,
-	// withholds the author fence, and leaves the Writer's later rows unprovable). Counted by the epoch
-	// the room was in when the move was accepted (never earlier than the epoch it was signed in), plus
-	// those still in flight; an epoch leaves the count once a plan write at a later epoch counts it. A
-	// move leaves it earlier once a received creator row reaches its row (markCreatorReached): the
-	// creator admitted it, so no window expiry can hold it. Moves without that evidence keep counting.
-	const uncountedLocalMoves = new Map<number, number>();
-	// The counted moves of each own row (by identity), for the evidence that removes them.
-	const uncountedLocalRows = new Map<string, Readonly<{ epoch: number; moves: number }>>();
-	let uncountedLocalMovesInFlight = 0;
-	let localMovesCountedBelow = 0;
-	const undeliveredLocalMoves = (): number => {
-		let count = uncountedLocalMovesInFlight;
-		for (const [epoch, moves] of uncountedLocalMoves) if (epoch >= localMovesCountedBelow) count += moves;
-		return count;
-	};
-	const localMovesCountedFrom = (epoch: number): void => {
-		if (epoch <= localMovesCountedBelow) return;
-		localMovesCountedBelow = epoch;
-		for (const counted of [...uncountedLocalMoves.keys()]) if (counted < epoch) uncountedLocalMoves.delete(counted);
-		for (const [row, counted] of [...uncountedLocalRows]) if (counted.epoch < epoch) uncountedLocalRows.delete(row);
-	};
-	const noteCreatorReachedOwnRow = (row: string): void => {
-		const counted = uncountedLocalRows.get(row);
-		if (counted === undefined) return;
-		uncountedLocalRows.delete(row);
-		const left = (uncountedLocalMoves.get(counted.epoch) ?? 0) - counted.moves;
-		if (left > 0) uncountedLocalMoves.set(counted.epoch, left);
-		else uncountedLocalMoves.delete(counted.epoch);
-	};
 	// The displaced own rows of the last rebase scan, each with its number of moves (intents).
 	let settlementDisplaced: ReadonlyMap<number, number> = new Map();
 	// The displaced sources of the last rebase scan (recordSettlementStatus), for a status recomputed

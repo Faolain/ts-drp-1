@@ -286,7 +286,6 @@ async function runChatWindowRoom(): Promise<LongRoomRun> {
 		const states = opened.map((peer) => peer.stateBytes());
 		const expected = modelStateBytes();
 		agreement.push({ epoch: epoch + 1, digests: states.map(digest), model: digest(expected) });
-		const census = opened.map((_, index) => room.census(index));
 		const lull: number[] = [];
 		const lullKinds: string[] = [];
 		for (const peer of opened) {
@@ -295,6 +294,9 @@ async function runChatWindowRoom(): Promise<LongRoomRun> {
 			const value = result.value as Readonly<{ kind: string; reason?: string }>;
 			lullKinds.push(value.reason === undefined ? value.kind : `${value.kind}:${value.reason}`);
 		}
+		// The first Writer can retire a snapshot while the second Writer installs.
+		// Sample every store at the same boundary, after joining scheduled maintenance.
+		const census = opened.map((_, index) => room.census(index));
 		await flushArchives();
 		archives.push({ epoch: epoch + 1, keys: archiveKeys() });
 		if ([...room.identities].every(({ author }) => (model.evictions.get(author) ?? 0) > 0))

@@ -261,8 +261,14 @@ it.each(["targeted", "requested"])(
 				await eventually(() => recipient.accepted.has(digest), 5_000),
 				"the healthy native recipient admits the new issue"
 			).toBe(true);
-			expect(sender.census().admittedEgressControlJobs).toBe(1);
+			// Recipient admission can precede the sender releasing its other egress
+			// job. Keep the replay blocked until it is the only remaining charge.
+			expect(
+				await eventually(() => sender.census().admittedEgressControlJobs === 1, 5_000),
+				"only the held replay remains charged"
+			).toBe(true);
 			expect(sender.census()).toMatchObject({
+				admittedEgressControlJobs: 1,
 				retainedReplayBufferedRows: 1,
 				retainedReplayNativeSends: 1,
 				retainedReplayReadJobs: 0,
@@ -272,6 +278,7 @@ it.each(["targeted", "requested"])(
 			sender.release();
 			await Promise.all([replay, issue]);
 		}
+		expect(await eventually(() => sender.census().admittedEgressControlJobs === 0, 5_000)).toBe(true);
 	},
 	30_000
 );

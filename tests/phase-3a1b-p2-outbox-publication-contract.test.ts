@@ -654,8 +654,8 @@ describe("D.93.29 Seam 2 shared durable publication contract", () => {
 			"settlementWindowHandBacks",
 		]);
 		expect(sha256(source("packages/issuance-store/src/contract.ts"))).toBe(
-			// 9f8df9ed5 binds migrated replacement progress to the original room.
-			"6b1aaabb1f2a72c332ef0dd8a6a52fe68fad55c905ba4b15fc62cd388480e7a4"
+			// a0f80d11b adds explicit guards for missing hand-backs and batch intents.
+			"5e9719ef495d81456fc5788769895b6bd08ca04e127eb23cf336f4bd7e73a0b3"
 		);
 		expect(sha256(source("packages/issuance-store/src/terminal.ts"))).toBe(
 			"a71b32967ca152c12b10adad4f3303696fb42d4379892cc27c4937af19d42a4a"
