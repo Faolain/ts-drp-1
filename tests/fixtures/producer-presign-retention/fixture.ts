@@ -209,7 +209,7 @@ export function observeIndexedDb(emit: (operation: Operation) => void): {
 	}
 	// Enrollment reads the epoch's outbox keys under the full native reservation.
 	// A read-only transaction alone can also be a different signing observation.
-	IDBObjectStore.prototype.openKeyCursor = function (...args) {
+	IDBObjectStore.prototype.openKeyCursor = function (...args): IDBRequest<IDBCursor | null> {
 		if (
 			this.transaction.db.name === sealDatabase &&
 			this.name === "voteOutbox" &&

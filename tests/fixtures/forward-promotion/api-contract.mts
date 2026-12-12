@@ -1,23 +1,24 @@
 import type { CurrentAnchorTrust } from "@ts-drp/protocol-v3";
 import {
+	completeCreatorForwardPromotionSuccessor,
+	type CreatorAnchorPreparation,
+	type CreatorForwardPromotionAnchorPreparation,
+	type CreatorForwardPromotionPreparation,
+	openCreatorForwardPromotionSuccessorTrust,
 	prepareCreatorForwardPromotion,
 	prepareCreatorForwardPromotionSuccessor,
-	completeCreatorForwardPromotionSuccessor,
-	openCreatorForwardPromotionSuccessorTrust,
-	type CreatorForwardPromotionPreparation,
-	type CreatorForwardPromotionAnchorPreparation,
 	type VerifiedCreatorClose,
-	type CreatorAnchorPreparation,
 } from "@ts-drp/protocol-v3/creator-close";
+import type { CreatorAnchorSigningRequest } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
+import type { SealAuthority } from "@ts-drp/protocol-v3/seal";
+
+import type { PromotionFixture } from "./promotion.mjs";
+import type { CreatorSuccessorLiveMaterial } from "../../../packages/node/src/internal/creator-successor-live.js";
 import {
 	openCreatorForwardPromotion,
 	resolveCreatorForwardPromotion,
 	type VerifiedCreatorForwardPromotion,
 } from "../../../packages/node/src/internal/creator-transition-advance.js";
-import type { CreatorSuccessorLiveMaterial } from "../../../packages/node/src/internal/creator-successor-live.js";
-import type { CreatorAnchorSigningRequest } from "@ts-drp/protocol-v3/internal/creator-anchor-signing-request";
-import type { SealAuthority } from "@ts-drp/protocol-v3/seal";
-import type { PromotionFixture } from "./promotion.mjs";
 
 declare const fixture: PromotionFixture;
 declare const authority: SealAuthority;

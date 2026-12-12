@@ -81,12 +81,12 @@ async function main(): Promise<void> {
 			else if (text.startsWith("TM14FC:")) {
 				const [, id, index, total] = text.split(":", 4);
 				const header = `TM14FC:${id}:${index}:${total}:`;
-				const parts = chunks.get(id!) ?? new Array<string>(Number(total)).fill("");
+				const parts = chunks.get(id) ?? new Array<string>(Number(total)).fill("");
 				parts[Number(index)] = text.slice(header.length);
-				chunks.set(id!, parts);
+				chunks.set(id, parts);
 				// The page logs a record's chunks in order; the last one completes it.
 				if (Number(index) === Number(total) - 1) {
-					chunks.delete(id!);
+					chunks.delete(id);
 					deliver(role, JSON.parse(parts.join("")) as { kind?: string });
 				}
 			}

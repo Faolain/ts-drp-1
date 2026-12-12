@@ -64,7 +64,7 @@ export async function probe(
 			);
 		});
 		if (candidates.length !== 1) throw new Error("PROBE_BLOB_TARGET_NOT_UNIQUE");
-		const original = candidates[0]!;
+		const original = candidates[0];
 		const parsed = parseBlobDigest(original.digest);
 		if (!parsed.ok) throw new Error("PROBE_BLOB_KEY_INVALID");
 		stages.before = {

@@ -1,11 +1,12 @@
+import { chromium, firefox, webkit } from "@playwright/test";
+import { build } from "esbuild";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
-import { chromium, firefox, webkit } from "@playwright/test";
-import { build } from "esbuild";
+
 import { modes } from "./common.js";
 import type { SetupReport } from "../cold-discovery/types.js";
 
@@ -57,7 +58,7 @@ for (const name of ["node-entry", "browser-entry"]) {
 			? { banner: { js: 'import { createRequire } from "node:module"; const require=createRequire(import.meta.url);' } }
 			: {}),
 	});
-	const file = result.outputFiles[0]!;
+	const file = result.outputFiles[0];
 	writeFileSync(join(out, `${name}.mjs`), file.contents, { flag: "wx" });
 	entries.push({
 		name,
@@ -177,9 +178,9 @@ try {
 									if (!row.name?.startsWith(identity)) continue;
 									await new Promise<void>((resolve, reject) => {
 										const request = indexedDB.deleteDatabase(row.name!);
-										request.onsuccess = () => resolve();
-										request.onerror = () => reject(request.error);
-										request.onblocked = () => reject(new Error("PROBE_CLEANUP_BLOCKED"));
+										request.onsuccess = (): void => resolve();
+										request.onerror = (): void => reject(request.error);
+										request.onblocked = (): void => reject(new Error("PROBE_CLEANUP_BLOCKED"));
 									});
 								}
 							}, identity);

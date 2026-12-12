@@ -70,17 +70,17 @@ function pipeStream(
 ): SnapshotChunkProtocolStream {
 	return {
 		peerId,
-		abort: (reason) => {
+		abort: (reason): void => {
 			const error = reason ?? new Error("TRACK_X_LINK_STREAM_ABORTED");
 			inbox.fail(error);
 			outbox.fail(error);
 		},
-		close: () => {
+		close: (): Promise<void> => {
 			outbox.end();
 			return Promise.resolve();
 		},
 		read: (maxBytes, options) => inbox.next(maxBytes, options.signal),
-		write: (bytes, options) => {
+		write: (bytes, options): Promise<void> => {
 			options.signal.throwIfAborted();
 			onWrite(bytes);
 			outbox.push(bytes);
@@ -232,7 +232,7 @@ export function linkSuccessorProtocol(
 		activeHandlers: () => inbound.size,
 		rebindCreator,
 		rebindWriter,
-		setConnected: (peers) => {
+		setConnected: (peers): void => {
 			connected = peers === undefined ? undefined : [...peers];
 		},
 		open: (peerId) => open(creatorPeer, new AbortController().signal, peerId ?? writerPeer),

@@ -214,11 +214,11 @@ test("case 3: a foreign strict writer is ordered after step B, then stale owner 
 	expect(foreign).toMatchObject({ ok: true });
 	// Requested and issued while step B held the room, before its writes.
 	expect(sequence["foreign-requested"]).toBeLessThan(Number(foreign.issuedAt));
-	expect(Number(foreign.issuedAt)).toBeLessThan(sequence["step-b-applied"]!);
-	expect(sequence["step-b-applied"]).toBeLessThan(sequence["checkpoint-0-committed"]!);
+	expect(Number(foreign.issuedAt)).toBeLessThan(sequence["step-b-applied"]);
+	expect(sequence["step-b-applied"]).toBeLessThan(sequence["checkpoint-0-committed"]);
 	// It could not interleave: it completed after step B, and its read saw exactly the
 	// control the first continuation committed (not the pre-state, not a later one).
-	expect(Number(foreign.completedAt)).toBeGreaterThan(sequence["step-b-applied"]!);
+	expect(Number(foreign.completedAt)).toBeGreaterThan(sequence["step-b-applied"]);
 	expect(control.afterFirstContinuation).not.toBeNull();
 	expect(foreign.readDigest).not.toBe(control.before);
 	expect(foreign.readDigest).toBe(control.afterFirstContinuation);
@@ -390,7 +390,7 @@ for (const [number, edge] of EDGES)
 			putsOutsideRewritesAndControls: target
 				.filter((write) => write.op !== "delete")
 				.map((write) => `${write.store} ${write.key}`)
-				.filter((row) => !rewrites.has(row) && !CONTROL_STORES.has(row.split(" ")[0]!)),
+				.filter((row) => !rewrites.has(row) && !CONTROL_STORES.has(row.split(" ")[0])),
 			namedRowsExactInPreState: { verified: plan.verified, named: plan.named, unverified: plan.unverified },
 		};
 		// S3 (14c): the floor fence may lead a committed retirement, never lag it.
@@ -558,7 +558,7 @@ test("case 11: a long room keeps the steady-state bounds", async ({ browserName,
 				findings.push(`${who} installed ${row.epoch}: headers ${row.journalEpochs}`);
 		}
 		const after = lulled.map((row) => row[who]).filter((row) => row.epoch >= STEADY_EPOCH);
-		const first = after[0]!;
+		const first = after[0];
 		for (const row of after) {
 			if (row.journalThrough !== Number(first.journalThrough) + row.epoch - first.epoch)
 				findings.push(`${who} lulled ${row.epoch}: through ${row.journalThrough}`);

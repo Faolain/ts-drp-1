@@ -40,7 +40,7 @@ function sourcePlugin(aliases: Record<string, string>, distResolved: Set<string>
 				const exact = aliases[args.path];
 				if (exact !== undefined && existsSync(exact)) return { path: exact };
 				const match = /^(@ts-drp\/[^/]+)(?:\/(.+))?$/.exec(args.path);
-				const directory = match === null ? undefined : packages.get(match[1]!);
+				const directory = match === null ? undefined : packages.get(match[1]);
 				if (match === null || directory === undefined) return undefined;
 				const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as {
 					exports?: Record<string, string | { import?: string; default?: string }>;

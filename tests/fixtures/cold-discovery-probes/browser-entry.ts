@@ -1,13 +1,13 @@
-import { browserOwners } from "../cold-discovery/browser-owners.js";
-import { browserMutations } from "../cold-discovery/browser-mutations.js";
+import { type Mode, probe } from "./common.js";
 import { hex } from "../cold-discovery/application.js";
+import { browserMutations } from "../cold-discovery/browser-mutations.js";
+import { browserOwners } from "../cold-discovery/browser-owners.js";
 import type { SetupReport } from "../cold-discovery/types.js";
-import { probe, type Mode } from "./common.js";
 
 function request<T>(value: IDBRequest<T>): Promise<T> {
 	return new Promise((resolve, reject) => {
-		value.onsuccess = () => resolve(value.result);
-		value.onerror = () => reject(value.error);
+		value.onsuccess = (): void => resolve(value.result);
+		value.onerror = (): void => reject(value.error);
 	});
 }
 async function read(name: string, stores: string[]): Promise<Record<string, Record<string, unknown>[]>> {
@@ -15,8 +15,8 @@ async function read(name: string, stores: string[]): Promise<Record<string, Reco
 	try {
 		const tx = db.transaction(stores, "readonly");
 		const done = new Promise<void>((resolve, reject) => {
-			tx.oncomplete = () => resolve();
-			tx.onabort = () => reject(tx.error);
+			tx.oncomplete = (): void => resolve();
+			tx.onabort = (): void => reject(tx.error);
 		});
 		const result = Object.fromEntries(
 			await Promise.all(stores.map(async (name) => [name, await request(tx.objectStore(name).getAll())]))
@@ -41,10 +41,10 @@ Object.assign(globalThis, {
 						row.epoch === scope.epoch &&
 						row.anchor === scope.anchor &&
 						row.manifestDigest === scope.manifestDigest;
-					return { scopes: rows.scopes!.filter(matches), chunks: rows.chunks!.filter(matches), owner: rows.owner };
+					return { scopes: rows.scopes.filter(matches), chunks: rows.chunks.filter(matches), owner: rows.owner };
 				},
 				blobs: async () =>
-					(await read(`${identity}--ahe`, ["blobs"])).blobs!.map((row) => ({
+					(await read(`${identity}--ahe`, ["blobs"])).blobs.map((row) => ({
 						digest: String(row.digest),
 						bytes: Uint8Array.from(row.bytes as Uint8Array),
 					})),

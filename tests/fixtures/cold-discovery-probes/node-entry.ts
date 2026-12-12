@@ -1,12 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { nodeOwners } from "../cold-discovery/node-owners.js";
-import { nodeMutations } from "../cold-discovery/node-mutations.js";
-import type { SetupReport } from "../cold-discovery/types.js";
-import { probe, type Mode } from "./common.js";
 
-const setup = JSON.parse(readFileSync(process.argv[2]!, "utf8")) as SetupReport;
+import { type Mode, probe } from "./common.js";
+import { nodeMutations } from "../cold-discovery/node-mutations.js";
+import { nodeOwners } from "../cold-discovery/node-owners.js";
+import type { SetupReport } from "../cold-discovery/types.js";
+
+const setup = JSON.parse(readFileSync(process.argv[2], "utf8")) as SetupReport;
 const identity = setup.bootstrap.identity;
 const owners = nodeOwners(identity);
 try {

@@ -615,7 +615,7 @@ export async function slowFollow(conserve: boolean, rollCount = ROLLS, minSkips 
 			slow = false;
 			let landingPolls = 0;
 			await trace("caught-up");
-			const writerAuthor = rowValue((await writer.published(null))[0]!).author;
+			const writerAuthor = rowValue((await writer.published(null))[0]).author;
 			const ids = issued.map((move) => move.id);
 			await waitFor(
 				"the creator admits every move of the member",

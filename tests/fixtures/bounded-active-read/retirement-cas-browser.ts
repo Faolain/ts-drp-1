@@ -1,7 +1,7 @@
 import { database, done, request } from "./browser-owner.js";
 import {
-	type AheRetirementPreparation,
 	aheRetirementGenerationIdentity,
+	type AheRetirementPreparation,
 	decodeGenerationRecordV1,
 	digestBlob,
 	encodeGenerationRecordV1,

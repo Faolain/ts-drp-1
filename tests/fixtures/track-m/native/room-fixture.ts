@@ -5,6 +5,7 @@ import type { DurableIssueCommit } from "@ts-drp/issuance-store";
 import type { SnapshotChunkProtocolPort } from "@ts-drp/network/snapshot-transfer";
 import { type DRPNetworkNode, Message, MessageType, V3Envelope } from "@ts-drp/types";
 
+import { hex, jsonable, stable } from "./dump.js";
 import {
 	createBrowserV3RoomDatabaseStorageHost,
 	createV3RoomCreatorInviteMaterial,
@@ -19,7 +20,6 @@ import { readCreatorSuccessorExport } from "../../../../packages/node/src/creato
 import { parseStorageObjectId } from "../../../../packages/storage/src/index.js";
 import { createBrowserRoomHeadAuthority } from "../../../../packages/storage-browser/src/room-head.js";
 import { ScriptedSnapshotChunkPort } from "../../phase-4c-v3/snapshot-pull-transport.js";
-import { hex, jsonable, stable } from "./dump.js";
 
 // Track M, slice 14f: the browser counterpart of tests/fixtures/track-m/room-retention-fixture.ts.
 // The SAME room set-up (one canvas creator and one receive-only observer on the opt-in

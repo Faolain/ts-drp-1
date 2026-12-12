@@ -1,6 +1,6 @@
 import { environment, request } from "./browser-owner.js";
 import { type Case, precondition, run, setup } from "./contract.js";
-import { retirementImageCAS, retirementBoundCompletion } from "./retirement-cas-browser.js";
+import { retirementBoundCompletion, retirementImageCAS } from "./retirement-cas-browser.js";
 
 Object.assign(globalThis, {
 	retirementImageCAS,

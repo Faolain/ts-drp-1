@@ -1,5 +1,5 @@
+import { causal, type Operation, positive, scope } from "./causal.js";
 import { createBrowserDurableLiveJournalStore } from "../../../packages/storage-browser/dist/src/live-journal.js";
-import { causal, positive, scope, type Operation } from "./causal.js";
 
 function request<T>(native: IDBRequest<T>): Promise<T> {
 	return new Promise((resolve, reject) => {
@@ -54,9 +54,9 @@ Object.assign(globalThis, {
 			// Delete only this random test-owned name after store and inspection close.
 			await new Promise<void>((resolve, reject) => {
 				const deletion = indexedDB.deleteDatabase(actualName);
-				deletion.onsuccess = () => resolve();
-				deletion.onerror = () => reject(deletion.error);
-				deletion.onblocked = () => reject(new Error("OWNED_DATABASE_DELETE_BLOCKED:" + actualName));
+				deletion.onsuccess = (): void => resolve();
+				deletion.onerror = (): void => reject(deletion.error);
+				deletion.onblocked = (): void => reject(new Error("OWNED_DATABASE_DELETE_BLOCKED:" + actualName));
 			});
 		}
 		return {

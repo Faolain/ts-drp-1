@@ -272,7 +272,7 @@ export function realtimeProbeInitScript(options: RealtimeProbeOptions): void {
 				watched.add(this);
 				Reflect.apply(nativeListen, this, [
 					"message",
-					() => {
+					(): void => {
 						if (!active) return;
 						totals.rtcMessageEntries++;
 						totals.lastRtcMessageEntryAt = now();
@@ -507,7 +507,7 @@ export function drainProbe(page: Page): Promise<ProbeDrain> {
 // Harness side: fixed-bucket histograms with exact counters.
 
 /** Bucket upper bounds (ms): 1 ms to 100 ms, 10 ms to 500 ms, 100 ms to 10 s; then overflow. */
-const BOUNDS: readonly number[] = (() => {
+const BOUNDS: readonly number[] = ((): number[] => {
 	const bounds: number[] = [];
 	for (let value = 1; value <= 100; value++) bounds.push(value);
 	for (let value = 110; value <= 500; value += 10) bounds.push(value);

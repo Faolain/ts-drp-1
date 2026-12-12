@@ -65,7 +65,7 @@ function unpackLanes(state: State): { messages: Message[]; total: number; byAuth
 	if (state.charges.total !== total) throw new Error("ENDURANCE_CHAT_TOTAL_CHARGE");
 	entries.sort((left, right) => left.seq - right.seq);
 	for (let i = 1; i < entries.length; i += 1) {
-		if (entries[i]!.seq === entries[i - 1]!.seq) throw new Error("ENDURANCE_CHAT_DUPLICATE_SEQ");
+		if (entries[i].seq === entries[i - 1].seq) throw new Error("ENDURANCE_CHAT_DUPLICATE_SEQ");
 	}
 	return { messages: entries.map((entry) => entry.message), total, byAuthor };
 }

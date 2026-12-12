@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+
 import { closeFixtures } from "../track-m/room-retention-fixture.js";
 import { readinessHoldRoom } from "../track-x/readiness-hold-room.js";
 
@@ -24,7 +25,7 @@ it("native sealed successor process-death worker", async () => {
 	} else {
 		try {
 			expect(creator.room.authority()?.epoch).toBe(epoch + 1);
-			const ids = () =>
+			const ids = (): string[] =>
 				(creator.room.projection() as unknown as { blocks: { id: string }[] }).blocks.map((row) => row.id);
 			for (let current = 0; current <= epoch; current++) expect(ids()).toContain(`durable-${current}`);
 			await creator.room.issue({ action: "placeBlock", id: "after-kill", kind: "stone", x: 2, y: epoch + 1 });
